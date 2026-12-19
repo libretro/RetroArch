@@ -33,7 +33,7 @@ FLAGS="-fsyntax-only -std=gnu99 -I. -Ilibretro-common/include -Ideps \
  -DHAVE_GFX_WIDGETS -DHAVE_SHADERPIPELINE -DHAVE_CG -DHAVE_GLSL \
  -DHAVE_OPENGL -DHAVE_OPENGL_CORE -DHAVE_DSOUND -DHAVE_AUDIOMIXER \
  -DHAVE_TRANSLATE -DHAVE_SCREENSHOTS -DHAVE_PATCH -DHAVE_BSV_MOVIE \
- -DHAVE_HID -DHAVE_WINUSB -DHAVE_WGI -DHAVE_TEMPORAL_UPSCALER"
+ -DHAVE_HID -DHAVE_WINUSB -DHAVE_WGI -DHAVE_TEMPORAL_UPSCALER -DHAVE_CHEATS"
 
 if [ "$1" = "--consumers-of" ]; then
    shift
@@ -69,7 +69,7 @@ C89FLAGS="-fsyntax-only -std=c89 -ansi -pedantic -Werror=pedantic \
  -DRARCH_INTERNAL -DHAVE_THREADS -DHAVE_CONFIGFILE -DHAVE_MENU \
  -DHAVE_NETWORKING -DHAVE_CHEEVOS -DHAVE_RUNAHEAD -DHAVE_REWIND \
  -DHAVE_AUDIOMIXER -DHAVE_OVERLAY -DHAVE_RGUI -DHAVE_XMB -DHAVE_OZONE \
- -DHAVE_VULKAN -DHAVE_SCREENSHOTS"
+ -DHAVE_VULKAN -DHAVE_SCREENSHOTS -DHAVE_CHEATS"
 # A Windows-only translation unit is only ever built with the Win32
 # feature set of pass 1, so pass 2 takes those defines for it too:
 # without them it checks code no build compiles and misses code every

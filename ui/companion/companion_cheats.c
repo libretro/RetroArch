@@ -30,6 +30,8 @@
 #include "../../configuration.h"
 #include "../../msg_hash.h"
 #include "../../command.h"
+#include "../../paths.h"
+#include "../../retroarch.h"
 #include "../../runloop.h"
 #include "../../cheat_manager.h"
 
@@ -37,604 +39,590 @@
 
 #ifdef HAVE_CHEATS
 
-/* --- Baseline ------------------------------------------------------- */
-
-typedef struct companion_cheat_base
+/* What a cheat was when the list was first seen here: taken on its
+ * first change from here. Its text is the cheat's own, lent, until a
+ * change from here replaces it; then the old text moves here. */
+typedef struct companion_cheat_snap
 {
-   struct item_cheat c;  /* desc and code are the baseline's own copies */
-} companion_cheat_base_t;
+   struct item_cheat c;
+   bool own_desc;
+   bool own_code;
+   bool fresh;          /* added here: nothing to go back to */
+} companion_cheat_snap_t;
 
-static companion_cheat_base_t *cc_base  = NULL;
-static unsigned cc_base_n               = 0;
-/* For each cheat in the list, the baseline it came from; -1 for none */
-static int *cc_base_of                  = NULL;
-static unsigned cc_base_of_n            = 0;
-/* What the list was as the companion last left it */
-static unsigned cc_known_hash           = 0;
-static bool     cc_known                = false;
+static companion_cheat_snap_t *cc_snap = NULL;
+static unsigned *cc_view               = NULL;
+static size_t cc_snap_n                = 0;
+static size_t cc_snap_cap              = 0;
+static size_t cc_view_n                = 0;
+static size_t cc_view_cap              = 0;
+static unsigned cc_known_gen           = 0; /* the list as left here */
+static unsigned cc_view_gen            = 0;
+static unsigned cc_seen_gen            = 0;
+static unsigned cc_seen_match_gen      = 0;
+static char cc_filter[256]             = {0};
+static bool cc_known                   = false;
+static bool cc_view_built              = false;
+static bool cc_hex                     = false;
 
-static char *cc_strdup(const char *s)
+static cheat_manager_t *cc_st(void)
 {
-   return strdup(s ? s : "");
-}
-
-static unsigned cc_hash_str(unsigned h, const char *s)
-{
-   if (s)
-      for (; *s; s++)
-         h = (h ^ (unsigned char)*s) * 16777619u;
-   return (h ^ 0xffu) * 16777619u;
-}
-
-static unsigned cc_hash_u(unsigned h, unsigned v)
-{
-   return (h ^ v) * 16777619u;
-}
-
-/* The list's content, but for what a toggle changes */
-static unsigned cc_hash(void)
-{
-   unsigned i;
-   cheat_manager_t *st = &cheat_manager_state;
-   unsigned h          = 2166136261u;
-   h                   = cc_hash_u(h, st->size);
-   for (i = 0; st->cheats && i < st->size; i++)
-   {
-      const struct item_cheat *c = &st->cheats[i];
-      h = cc_hash_str(h, c->desc);
-      h = cc_hash_str(h, c->code);
-      h = cc_hash_u(h, c->handler);
-      h = cc_hash_u(h, c->memory_search_size);
-      h = cc_hash_u(h, c->cheat_type);
-      h = cc_hash_u(h, c->value);
-      h = cc_hash_u(h, c->address);
-      h = cc_hash_u(h, c->address_mask);
-      h = cc_hash_u(h, c->repeat_count);
-      h = cc_hash_u(h, c->repeat_add_to_value);
-      h = cc_hash_u(h, c->repeat_add_to_address);
-      h = cc_hash_u(h, c->rumble_type);
-      h = cc_hash_u(h, c->rumble_value);
-      h = cc_hash_u(h, c->rumble_port);
-      h = cc_hash_u(h, c->rumble_primary_strength);
-      h = cc_hash_u(h, c->rumble_primary_duration);
-      h = cc_hash_u(h, c->rumble_secondary_strength);
-      h = cc_hash_u(h, c->rumble_secondary_duration);
-      h = cc_hash_u(h, c->big_endian ? 1 : 0);
-   }
-   return h;
-}
-
-static void cc_base_free(void)
-{
-   unsigned i;
-   for (i = 0; i < cc_base_n; i++)
-   {
-      free(cc_base[i].c.desc);
-      free(cc_base[i].c.code);
-   }
-   free(cc_base);
-   free(cc_base_of);
-   cc_base      = NULL;
-   cc_base_of   = NULL;
-   cc_base_n    = 0;
-   cc_base_of_n = 0;
-}
-
-/* Takes the list as it is for the baseline */
-static void cc_base_take(void)
-{
-   unsigned i;
-   cheat_manager_t *st = &cheat_manager_state;
-   cc_base_free();
-   if (st->cheats && st->size)
-   {
-      cc_base    = (companion_cheat_base_t*)calloc(st->size, sizeof(*cc_base));
-      cc_base_of = (int*)malloc(st->size * sizeof(*cc_base_of));
-      if (!cc_base || !cc_base_of)
-      {
-         cc_base_free();
-         cc_known      = true;
-         cc_known_hash = cc_hash();
-         return;
-      }
-      for (i = 0; i < st->size; i++)
-      {
-         memcpy(&cc_base[i].c, &st->cheats[i], sizeof(struct item_cheat));
-         cc_base[i].c.desc = cc_strdup(st->cheats[i].desc);
-         cc_base[i].c.code = cc_strdup(st->cheats[i].code);
-         cc_base_of[i]     = (int)i;
-      }
-      cc_base_n    = st->size;
-      cc_base_of_n = st->size;
-   }
-   cc_known      = true;
-   cc_known_hash = cc_hash();
-}
-
-/* The cheats from @old_n on are new: their values are their baseline */
-static void cc_base_extend(unsigned old_n)
-{
-   unsigned i;
-   cheat_manager_t *st = &cheat_manager_state;
-   companion_cheat_base_t *b;
-   int *of;
-   if (     !cc_base_of || cc_base_of_n != old_n || old_n > st->size
-         || !st->cheats)
-   {
-      cc_base_take();
-      return;
-   }
-   b  = (companion_cheat_base_t*)realloc(cc_base,
-         (cc_base_n + st->size - old_n) * sizeof(*b));
-   if (!b)
-   {
-      cc_base_take();
-      return;
-   }
-   cc_base = b;
-   of = (int*)realloc(cc_base_of, st->size * sizeof(*of));
-   if (!of)
-   {
-      cc_base_take();
-      return;
-   }
-   cc_base_of = of;
-   for (i = old_n; i < st->size; i++)
-   {
-      companion_cheat_base_t *nb = &cc_base[cc_base_n];
-      memcpy(&nb->c, &st->cheats[i], sizeof(struct item_cheat));
-      nb->c.desc    = cc_strdup(st->cheats[i].desc);
-      nb->c.code    = cc_strdup(st->cheats[i].code);
-      cc_base_of[i] = (int)cc_base_n++;
-   }
-   cc_base_of_n = st->size;
-}
-
-/* Before anything reads the list: a list that is not the one the
- * companion left is a new one, with a new baseline. */
-static void cc_sync(void)
-{
-   if (!cc_known || cc_hash() != cc_known_hash
-         || cc_base_of_n != cheat_manager_state.size)
-      cc_base_take();
-}
-
-/* After the companion changed the list itself */
-static void cc_commit(void)
-{
-   cc_known      = true;
-   cc_known_hash = cc_hash();
+   return &cheat_manager_state;
 }
 
 static bool cc_valid(size_t i)
 {
-   cheat_manager_t *st = &cheat_manager_state;
-   return st->cheats && i < st->size;
+   return cheat_manager_state.cheats && i < cheat_manager_state.size;
 }
 
-/* --- The list ------------------------------------------------------- */
+static void cc_snaps_drop(void)
+{
+   size_t i;
+   for (i = 0; i < cc_snap_n; i++)
+   {
+      if (cc_snap[i].own_desc)
+         free(cc_snap[i].c.desc);
+      if (cc_snap[i].own_code)
+         free(cc_snap[i].c.code);
+   }
+   cc_snap_n = 0;
+}
+
+/* A list changed elsewhere is a new one: what it was starts over */
+static void cc_sync(void)
+{
+   if (!cc_known || cheat_manager_state.gen != cc_known_gen)
+      cc_snaps_drop();
+   cc_known     = true;
+   cc_known_gen = cheat_manager_state.gen;
+}
+
+/* After a change from here: neither a new list nor news to tell */
+static void cc_commit(void)
+{
+   cc_known_gen = cheat_manager_state.gen;
+   cc_seen_gen  = cheat_manager_state.gen;
+}
+
+static companion_cheat_snap_t *cc_snap_of(unsigned uid)
+{
+   size_t i;
+   for (i = 0; i < cc_snap_n; i++)
+      if (cc_snap[i].c.uid == uid)
+         return &cc_snap[i];
+   return NULL;
+}
+
+static companion_cheat_snap_t *cc_snap_new(void)
+{
+   if (cc_snap_n == cc_snap_cap)
+   {
+      size_t cap = cc_snap_cap ? cc_snap_cap * 2 : 16;
+      companion_cheat_snap_t *p = (companion_cheat_snap_t*)realloc(
+            cc_snap, cap * sizeof(*p));
+      if (!p)
+         return NULL;
+      cc_snap     = p;
+      cc_snap_cap = cap;
+   }
+   memset(&cc_snap[cc_snap_n], 0, sizeof(*cc_snap));
+   return &cc_snap[cc_snap_n++];
+}
+
+/* Before cheat @i changes from here */
+static void cc_touch(size_t i)
+{
+   companion_cheat_snap_t *s;
+   const struct item_cheat *c = &cheat_manager_state.cheats[i];
+   if (cc_snap_of(c->uid) || !(s = cc_snap_new()))
+      return;
+   s->c = *c;
+}
+
+static void cc_mark_fresh(size_t i)
+{
+   companion_cheat_snap_t *s;
+   if (cc_valid(i) && (s = cc_snap_new()))
+   {
+      s->c.uid = cheat_manager_state.cheats[i].uid;
+      s->fresh = true;
+   }
+}
+
+static bool cc_same_text(const char *a, const char *b)
+{
+   return a == b || !strcmp(a ? a : "", b ? b : "");
+}
+
+static bool cc_same(const struct item_cheat *a, const struct item_cheat *b)
+{
+   return a->state                     == b->state
+      && a->handler                   == b->handler
+      && a->memory_search_size        == b->memory_search_size
+      && a->cheat_type                == b->cheat_type
+      && a->value                     == b->value
+      && a->address                   == b->address
+      && a->address_mask              == b->address_mask
+      && a->big_endian                == b->big_endian
+      && a->repeat_count              == b->repeat_count
+      && a->repeat_add_to_value       == b->repeat_add_to_value
+      && a->repeat_add_to_address     == b->repeat_add_to_address
+      && a->rumble_type               == b->rumble_type
+      && a->rumble_value              == b->rumble_value
+      && a->rumble_port               == b->rumble_port
+      && a->rumble_primary_strength   == b->rumble_primary_strength
+      && a->rumble_primary_duration   == b->rumble_primary_duration
+      && a->rumble_secondary_strength == b->rumble_secondary_strength
+      && a->rumble_secondary_duration == b->rumble_secondary_duration
+      && cc_same_text(a->desc, b->desc)
+      && cc_same_text(a->code, b->code);
+}
+
+static bool cc_reset(size_t i)
+{
+   struct item_cheat *c = &cheat_manager_state.cheats[i];
+   companion_cheat_snap_t *s = cc_snap_of(c->uid);
+   unsigned idx              = c->idx;
+   char *desc                = c->desc;
+   char *code                = c->code;
+   if (!s || s->fresh || cc_same(c, &s->c))
+      return false;
+   /* the text it had comes back from the snapshot, which lends it again */
+   if (s->own_desc)
+   {
+      free(desc);
+      desc        = s->c.desc;
+      s->own_desc = false;
+   }
+   if (s->own_code)
+   {
+      free(code);
+      code        = s->c.code;
+      s->own_code = false;
+   }
+   *c          = s->c;
+   c->desc     = desc;
+   c->code     = code;
+   c->idx      = idx;
+   cheat_manager_state.gen++;
+   return true;
+}
+
+/* @fmt as the menu words it, with @a and @b where its conversions
+ * ask; a translation with other conversions is shown as it is */
+static size_t cc_format(char *s, size_t len, const char *fmt,
+      const char *want, unsigned a, unsigned b)
+{
+   const char *p;
+   const char *w = want;
+   for (p = fmt; (p = strchr(p, '%')); p += 2)
+   {
+      if (p[1] == '%')
+         continue;
+      if (!*w || p[1] != *w++)
+         return strlcpy(s, fmt, len);
+   }
+   if (*w)
+      return strlcpy(s, fmt, len);
+   return (size_t)snprintf(s, len, fmt, a, b);
+}
+
+static bool cc_parse(const char *text, bool hex, unsigned *value)
+{
+   char *end;
+   unsigned long v;
+   while (text && (*text == ' ' || *text == '\t'))
+      text++;
+   if (string_is_empty(text))
+      return false;
+   errno = 0;
+   v     = strtoul(text, &end, hex ? 16 : 0);
+   while (*end == ' ' || *end == '\t')
+      end++;
+   /* "262 (0x106)": the number shown with its hexadecimal */
+   if (*end == '(')
+      end += strlen(end);
+   if (errno || end == text || *end || v > 0xFFFFFFFFul)
+      return false;
+   *value = (unsigned)v;
+   return true;
+}
+
+/* --- State ---------------------------------------------------------- */
 
 bool companion_cheats_available(void)
 {
    return true;
 }
 
-size_t companion_cheats_count(void)
+static void cc_view_fresh(void)
 {
-   return cheat_manager_state.cheats ? cheat_manager_state.size : 0;
-}
-
-const char *companion_cheats_desc(size_t i)
-{
-   if (!cc_valid(i) || !cheat_manager_state.cheats[i].desc)
-      return "";
-   return cheat_manager_state.cheats[i].desc;
-}
-
-size_t companion_cheats_location(size_t i, char *s, size_t len)
-{
-   size_t n;
-   const struct item_cheat *c;
-   if (!s || !len)
-      return 0;
-   *s = '\0';
-   if (!cc_valid(i))
-      return 0;
-   c = &cheat_manager_state.cheats[i];
-   if (c->handler == CHEAT_HANDLER_TYPE_RETRO)
-      return snprintf(s, len, "0x%X", c->address);
-   if (string_is_empty(c->code))
-      return 0;
-   /* the first of the codes a "+" joins */
-   n = strcspn(c->code, "+ ");
-   if (n >= len)
-      n = len - 1;
-   memcpy(s, c->code, n);
-   s[n] = '\0';
-   return n;
-}
-
-bool companion_cheats_enabled(size_t i)
-{
-   return cc_valid(i) && cheat_manager_state.cheats[i].state;
-}
-
-void companion_cheats_set_enabled(size_t i, bool on)
-{
-   settings_t *settings = config_get_ptr();
-   if (!cc_valid(i) || !settings
-         || cheat_manager_state.cheats[i].state == on)
+   size_t i;
+   cheat_manager_t *st = cc_st();
+   size_t n            = st->cheats ? st->size : 0;
+   if (cc_view_built && cc_view_gen == st->gen)
       return;
-   cheat_manager_toggle_index(
-         settings->bools.apply_cheats_after_toggle,
-         settings->bools.notification_show_cheats_applied, (unsigned)i);
-}
-
-size_t companion_cheats_filter(const char *text, unsigned *out, size_t max)
-{
-   size_t i, n = 0;
-   size_t count = companion_cheats_count();
-   for (i = 0; i < count; i++)
+   cc_view_built = true;
+   cc_view_gen   = st->gen;
+   cc_view_n     = n;
+   if (!*cc_filter)
+      return;
+   if (n > cc_view_cap)
    {
-      if (    !string_is_empty(text)
-            && !compat_strcasestr(companion_cheats_desc(i), text))
-         continue;
-      if (out && n < max)
-         out[n] = (unsigned)i;
-      n++;
+      unsigned *p = (unsigned*)realloc(cc_view, n * sizeof(*p));
+      if (!p)
+      {
+         cc_view_n = 0;
+         return;
+      }
+      cc_view     = p;
+      cc_view_cap = n;
    }
-   return n < max || !out ? n : max;
+   cc_view_n = 0;
+   for (i = 0; i < n; i++)
+      if (st->cheats[i].desc && compat_strcasestr(st->cheats[i].desc, cc_filter))
+         cc_view[cc_view_n++] = (unsigned)i;
 }
 
-/* --- Settings ------------------------------------------------------- */
-
-bool companion_cheats_apply_after_load(void)
+size_t companion_cheats_view(const char *filter)
 {
-   settings_t *settings = config_get_ptr();
-   return settings && settings->bools.apply_cheats_after_load;
-}
-
-void companion_cheats_set_apply_after_load(bool on)
-{
-   settings_t *settings = config_get_ptr();
-   if (settings)
-      settings->bools.apply_cheats_after_load = on;
-}
-
-bool companion_cheats_apply_after_toggle(void)
-{
-   settings_t *settings = config_get_ptr();
-   return settings && settings->bools.apply_cheats_after_toggle;
-}
-
-void companion_cheats_set_apply_after_toggle(bool on)
-{
-   settings_t *settings = config_get_ptr();
-   if (settings)
-      settings->bools.apply_cheats_after_toggle = on;
-}
-
-void companion_cheats_apply(void)
-{
-   command_event(CMD_EVENT_CHEATS_APPLY, NULL);
-}
-
-/* --- Manage --------------------------------------------------------- */
-
-const char *companion_cheats_manage_label(enum companion_cheats_manage what)
-{
-   switch (what)
+   if (filter && strcmp(filter, cc_filter))
    {
-      case COMPANION_CHEATS_LOAD_REPLACE:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD);
-      case COMPANION_CHEATS_LOAD_APPEND:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD_APPEND);
-      case COMPANION_CHEATS_SAVE_AS:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILE_SAVE_AS);
-      case COMPANION_CHEATS_ADD_TOP:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_TOP);
-      case COMPANION_CHEATS_ADD_BOTTOM:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_BOTTOM);
-      case COMPANION_CHEATS_DELETE_ALL:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_DELETE_ALL);
-      case COMPANION_CHEATS_RELOAD_GAME:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_RELOAD_CHEATS);
+      strlcpy(cc_filter, filter, sizeof(cc_filter));
+      cc_view_built = false;
+   }
+   cc_view_fresh();
+   return cc_view_n;
+}
+
+size_t companion_cheats_view_cheat(size_t row)
+{
+   cc_view_fresh();
+   if (row >= cc_view_n)
+      return (size_t)-1;
+   return *cc_filter ? cc_view[row] : row;
+}
+
+void companion_cheats_status(companion_cheats_status_t *out)
+{
+   settings_t *settings  = config_get_ptr();
+   cheat_manager_t *st   = cc_st();
+   const char *core_path = path_get(RARCH_PATH_CORE);
+   cc_view_fresh();
+   out->rows        = cc_view_n;
+   out->matches     = (st->prev_memory_buf && st->matches) ? st->num_matches : 0;
+   out->search_size = st->search_bit_size;
+   out->flags       = 0;
+   if (settings && settings->bools.apply_cheats_after_load)
+      out->flags   |= COMPANION_CHEATS_F_APPLY_AFTER_LOAD;
+   if (settings && settings->bools.apply_cheats_after_toggle)
+      out->flags   |= COMPANION_CHEATS_F_APPLY_AFTER_TOGGLE;
+   if (st->big_endian)
+      out->flags   |= COMPANION_CHEATS_F_BIG_ENDIAN;
+   if (cc_hex)
+      out->flags   |= COMPANION_CHEATS_F_HEX;
+   if (st->prev_memory_buf && st->matches)
+      out->flags   |= COMPANION_CHEATS_F_SEARCHING;
+   if (!*cc_filter)
+      out->flags   |= COMPANION_CHEATS_F_MOVABLE;
+   if (     core_path && *core_path
+         && retroarch_ctl(RARCH_CTL_IS_CORE_LOADED, (void*)core_path))
+      out->flags   |= COMPANION_CHEATS_F_CORE;
+}
+
+void companion_cheats_set_flag(unsigned flag, bool on)
+{
+   settings_t *settings = config_get_ptr();
+   switch (flag)
+   {
+      case COMPANION_CHEATS_F_APPLY_AFTER_LOAD:
+         if (settings)
+            settings->bools.apply_cheats_after_load = on;
+         break;
+      case COMPANION_CHEATS_F_APPLY_AFTER_TOGGLE:
+         if (settings)
+            settings->bools.apply_cheats_after_toggle = on;
+         break;
+      case COMPANION_CHEATS_F_BIG_ENDIAN:
+         cc_st()->big_endian = on;
+         break;
+      case COMPANION_CHEATS_F_HEX:
+         cc_hex = on;
+         break;
       default:
          break;
    }
-   return "";
 }
 
-bool companion_cheats_browse_dir(unsigned which, char *dir, size_t len)
+unsigned companion_cheats_changes(void)
+{
+   unsigned what       = 0;
+   cheat_manager_t *st = cc_st();
+   if (st->gen != cc_seen_gen)
+      what |= COMPANION_CHEATS_CHANGED_LIST;
+   if (st->match_gen != cc_seen_match_gen)
+      what |= COMPANION_CHEATS_CHANGED_MATCHES;
+   cc_seen_gen       = st->gen;
+   cc_seen_match_gen = st->match_gen;
+   return what;
+}
+
+size_t companion_cheats_text(enum companion_cheats_text which,
+      char *s, size_t len)
+{
+   cheat_manager_t *st = cc_st();
+   unsigned n          = (st->prev_memory_buf && st->matches) ? st->num_matches : 0;
+   const char *file;
+   size_t _len;
+   if (!s || !len)
+      return 0;
+   switch (which)
+   {
+      case COMPANION_CHEATS_TEXT_FILE:
+         file = cheat_manager_get_current_file();
+         _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_CURRENT), len);
+         if (!string_is_empty(file) && _len + 1 < len)
+         {
+            s[_len++] = ' ';
+            _len     += strlcpy(s + _len, path_basename(file), len - _len);
+         }
+         return _len;
+      case COMPANION_CHEATS_TEXT_MATCHES:
+         return cc_format(s, len, msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_QT_CHEATS_MATCHES), "u", n, 0);
+      case COMPANION_CHEATS_TEXT_ADD_ALL:
+         return cc_format(s, len, msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_CHEAT_ADD_MATCHES), "u", n, 0);
+   }
+   *s = '\0';
+   return 0;
+}
+
+bool companion_cheats_row(size_t i, companion_cheats_row_t *row)
+{
+   size_t n;
+   const struct item_cheat *c;
+   companion_cheat_snap_t *s;
+   if (!cc_valid(i))
+      return false;
+   cc_sync();
+   c              = &cheat_manager_state.cheats[i];
+   row->desc      = c->desc ? c->desc : "";
+   row->code      = (c->handler != CHEAT_HANDLER_TYPE_RETRO && c->code) ? c->code : "";
+   row->enabled   = c->state;
+   s              = cc_snap_of(c->uid);
+   row->can_reset = s && !s->fresh && !cc_same(c, &s->c);
+   if (c->handler == CHEAT_HANDLER_TYPE_RETRO)
+      snprintf(row->location, sizeof(row->location), "0x%X", c->address);
+   else
+   {
+      /* the first of the codes a "+" joins */
+      n = strcspn(row->code, "+ ");
+      if (n >= sizeof(row->location))
+         n = sizeof(row->location) - 1;
+      memcpy(row->location, row->code, n);
+      row->location[n] = '\0';
+   }
+   return true;
+}
+
+/* --- Actions -------------------------------------------------------- */
+
+const char *companion_cheats_action_label(enum companion_cheats_action what)
+{
+   static const unsigned labels[COMPANION_CHEATS_ACTION_COUNT] = {
+      MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD,
+      MENU_ENUM_LABEL_VALUE_CHEAT_FILE_LOAD_APPEND,
+      MENU_ENUM_LABEL_VALUE_CHEAT_FILE_SAVE_AS,
+      MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_TOP,
+      MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_BOTTOM,
+      MENU_ENUM_LABEL_VALUE_CHEAT_DELETE_ALL,
+      MENU_ENUM_LABEL_VALUE_CHEAT_RELOAD_CHEATS,
+      MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_AFTER,
+      MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_BEFORE,
+      MENU_ENUM_LABEL_VALUE_CHEAT_COPY_AFTER,
+      MENU_ENUM_LABEL_VALUE_CHEAT_COPY_BEFORE,
+      MENU_ENUM_LABEL_VALUE_CHEAT_DELETE,
+      MENU_ENUM_LABEL_VALUE_QT_RESET,
+      MENU_ENUM_LABEL_VALUE_CHEAT_STATE,
+      MENU_ENUM_LABEL_VALUE_QT_MOVE_UP,
+      MENU_ENUM_LABEL_VALUE_QT_MOVE_DOWN,
+      MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_CHANGES
+   };
+   if ((unsigned)what >= COMPANION_CHEATS_ACTION_COUNT)
+      return "";
+   return msg_hash_to_str((enum msg_hash_enums)labels[what]);
+}
+
+bool companion_cheats_browse_dir(char *dir, size_t len)
 {
    const char *d;
    settings_t *settings = config_get_ptr();
-   if (dir && len)
-      *dir = '\0';
-   if (!settings || !dir)
+   if (!dir || !len)
       return false;
-   if (which == 0 && !cheat_manager_user_dir_active(
-            settings->paths.path_cheat_database,
-            settings->paths.path_cheat_user))
+   *dir = '\0';
+   if (!settings)
       return false;
    d = cheat_manager_browse_dir(settings->paths.path_cheat_database,
-         settings->paths.path_cheat_user, which == 0);
+         settings->paths.path_cheat_user,
+         cheat_manager_user_dir_active(settings->paths.path_cheat_database,
+            settings->paths.path_cheat_user));
    if (string_is_empty(d))
       return false;
    strlcpy(dir, d, len);
    return true;
 }
 
-/* Puts a new cheat at @pos, as the menu's Add New does (the new one is
- * made last, then moved). @copy_of is the cheat it is a copy of, or
- * -1 for an empty one. */
-static bool cc_insert(unsigned pos, int copy_of)
+static bool cc_manage(enum companion_cheats_action what, const char *arg,
+      settings_t *settings)
 {
-   unsigned i;
-   struct item_cheat tmp;
-   struct item_cheat dup;
-   cheat_manager_t *st = &cheat_manager_state;
-   if (copy_of >= 0)
-   {
-      if (!cc_valid((size_t)copy_of))
-         return false;
-      /* before the list is reallocated, which may move it */
-      memcpy(&dup, &st->cheats[copy_of], sizeof(dup));
-      dup.desc = cc_strdup(st->cheats[copy_of].desc);
-      dup.code = cc_strdup(st->cheats[copy_of].code);
-      if (!dup.desc || !dup.code)
-      {
-         free(dup.desc);
-         free(dup.code);
-         return false;
-      }
-   }
-   if (!cheat_manager_realloc(cheat_manager_get_size() + 1,
-            copy_of >= 0 ? CHEAT_HANDLER_TYPE_RETRO : CHEAT_HANDLER_TYPE_EMU))
-   {
-      if (copy_of >= 0)
-      {
-         free(dup.desc);
-         free(dup.code);
-      }
-      return false;
-   }
-   if (pos > st->size - 1)
-      pos = st->size - 1;
-   memcpy(&tmp, &st->cheats[st->size - 1], sizeof(tmp));
-   for (i = st->size - 1; i > pos; i--)
-   {
-      memcpy(&st->cheats[i], &st->cheats[i - 1], sizeof(tmp));
-      st->cheats[i].idx = i;
-   }
-   if (copy_of >= 0)
-   {
-      free(tmp.desc);
-      free(tmp.code);
-      memcpy(&tmp, &dup, sizeof(tmp));
-   }
-   memcpy(&st->cheats[pos], &tmp, sizeof(tmp));
-   st->cheats[pos].idx = pos;
-   /* the baseline of the others stays theirs; the new one has none */
-   if (cc_base_of && cc_base_of_n + 1 == st->size)
-   {
-      int *p = (int*)realloc(cc_base_of, st->size * sizeof(*p));
-      if (p)
-      {
-         cc_base_of = p;
-         for (i = st->size - 1; i > pos; i--)
-            cc_base_of[i] = cc_base_of[i - 1];
-         cc_base_of[pos] = -1;
-         cc_base_of_n    = st->size;
-      }
-   }
-   return true;
-}
-
-/* Takes cheat @at out of the list: moved last, where the shrinking
- * list frees it */
-static bool cc_remove(unsigned at)
-{
-   unsigned i;
-   struct item_cheat tmp;
-   cheat_manager_t *st = &cheat_manager_state;
-   if (!cc_valid(at))
-      return false;
-   memcpy(&tmp, &st->cheats[at], sizeof(tmp));
-   for (i = at; i + 1 < st->size; i++)
-   {
-      memcpy(&st->cheats[i], &st->cheats[i + 1], sizeof(tmp));
-      st->cheats[i].idx = i;
-      if (cc_base_of && i + 1 < cc_base_of_n)
-         cc_base_of[i] = cc_base_of[i + 1];
-   }
-   memcpy(&st->cheats[st->size - 1], &tmp, sizeof(tmp));
-   if (cc_base_of_n == st->size)
-      cc_base_of_n--;
-   /* a list that goes to no cheat at all is "failed" for the realloc,
-    * which frees it: that is what was asked for */
-   return cheat_manager_realloc(st->size - 1, CHEAT_HANDLER_TYPE_RETRO)
-      || !cheat_manager_state.cheats;
-}
-
-bool companion_cheats_manage(enum companion_cheats_manage what,
-      const char *arg)
-{
-   bool ok              = false;
-   settings_t *settings = config_get_ptr();
-   cheat_manager_alloc_if_empty();
-   cc_sync();
+   bool ok = false;
    switch (what)
    {
       case COMPANION_CHEATS_LOAD_REPLACE:
-         if (string_is_empty(arg))
-            return false;
-         cheat_manager_state_free();
-         ok = cheat_manager_load(arg, false);
-         cc_base_take();
-         break;
       case COMPANION_CHEATS_LOAD_APPEND:
          if (string_is_empty(arg))
             return false;
-         {
-            unsigned old_n = cheat_manager_get_size();
-            ok = cheat_manager_load(arg, true);
-            if (ok)
-               cc_base_extend(old_n);
-         }
+         if (what == COMPANION_CHEATS_LOAD_REPLACE)
+            cheat_manager_state_free();
+         ok = cheat_manager_load(arg, what == COMPANION_CHEATS_LOAD_APPEND);
          break;
       case COMPANION_CHEATS_SAVE_AS:
-         if (string_is_empty(arg) || !settings)
+         if (string_is_empty(arg))
             return false;
+         /* a path from a save panel, or a name for the cheat folder */
+         if (path_is_absolute(arg))
+            return cheat_manager_save(arg, NULL, true);
          return cheat_manager_save_as(arg,
                settings->paths.path_cheat_database,
                settings->paths.path_cheat_user);
       case COMPANION_CHEATS_ADD_TOP:
-         ok = cc_insert(0, -1);
-         break;
+         if ((ok = cheat_manager_insert(0, (unsigned)-1,
+                     CHEAT_HANDLER_TYPE_EMU)))
+            cc_mark_fresh(0);
+         return ok;
       case COMPANION_CHEATS_ADD_BOTTOM:
-         ok = cc_insert(cheat_manager_get_size(), -1);
-         break;
+         ok = cheat_manager_insert(cheat_manager_get_size(), (unsigned)-1,
+               CHEAT_HANDLER_TYPE_EMU);
+         if (ok)
+            cc_mark_fresh(cheat_manager_get_size() - 1);
+         return ok;
       case COMPANION_CHEATS_DELETE_ALL:
-         ok = cheat_manager_realloc(0, CHEAT_HANDLER_TYPE_EMU);
-         cc_base_take();
-         break;
+         cheat_manager_realloc(0, CHEAT_HANDLER_TYPE_EMU);
+         return true;
       case COMPANION_CHEATS_RELOAD_GAME:
-         if (!settings)
-            return false;
          cheat_manager_realloc(0, CHEAT_HANDLER_TYPE_EMU);
          cheat_manager_load_game_specific_cheats(
                settings->paths.path_cheat_database,
                settings->paths.path_cheat_user);
-         cc_base_take();
          ok = true;
-         break;
-      default:
-         break;
-   }
-   cc_commit();
-   if (ok && cheat_manager_state.size
-         && (what == COMPANION_CHEATS_LOAD_REPLACE
-            || what == COMPANION_CHEATS_LOAD_APPEND
-            || what == COMPANION_CHEATS_RELOAD_GAME)
-         && companion_cheats_apply_after_load())
-      companion_cheats_apply();
-   return ok;
-}
-
-const char *companion_cheats_file(void)
-{
-   const char *file = cheat_manager_get_current_file();
-   return string_is_empty(file) ? "" : path_basename(file);
-}
-
-/* --- One cheat's actions -------------------------------------------- */
-
-const char *companion_cheats_row_label(enum companion_cheats_row what)
-{
-   switch (what)
-   {
-      case COMPANION_CHEATS_ROW_ADD_AFTER:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_AFTER);
-      case COMPANION_CHEATS_ROW_ADD_BEFORE:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_NEW_BEFORE);
-      case COMPANION_CHEATS_ROW_COPY_AFTER:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_COPY_AFTER);
-      case COMPANION_CHEATS_ROW_COPY_BEFORE:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_COPY_BEFORE);
-      case COMPANION_CHEATS_ROW_REMOVE:
-         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_DELETE);
-      default:
-         break;
-   }
-   return "";
-}
-
-bool companion_cheats_row_action(enum companion_cheats_row what, size_t i)
-{
-   bool ok;
-   if (!cc_valid(i))
-      return false;
-   cc_sync();
-   switch (what)
-   {
-      case COMPANION_CHEATS_ROW_ADD_AFTER:
-         ok = cc_insert((unsigned)i + 1, -1);
-         break;
-      case COMPANION_CHEATS_ROW_ADD_BEFORE:
-         ok = cc_insert((unsigned)i, -1);
-         break;
-      case COMPANION_CHEATS_ROW_COPY_AFTER:
-         ok = cc_insert((unsigned)i + 1, (int)i);
-         break;
-      case COMPANION_CHEATS_ROW_COPY_BEFORE:
-         ok = cc_insert((unsigned)i, (int)i);
-         break;
-      case COMPANION_CHEATS_ROW_REMOVE:
-         ok = cc_remove((unsigned)i);
          break;
       default:
          return false;
    }
+   /* a new list is the baseline */
+   cc_snaps_drop();
+   if (ok && cheat_manager_state.size && settings->bools.apply_cheats_after_load)
+      command_event(CMD_EVENT_CHEATS_APPLY, NULL);
+   return ok;
+}
+
+static bool cc_row_action(enum companion_cheats_action what, size_t i,
+      settings_t *settings)
+{
+   unsigned at = (unsigned)i;
+   if (!cc_valid(i))
+      return false;
+   switch (what)
+   {
+      case COMPANION_CHEATS_ADD_AFTER:
+      case COMPANION_CHEATS_ADD_BEFORE:
+      case COMPANION_CHEATS_COPY_AFTER:
+      case COMPANION_CHEATS_COPY_BEFORE:
+         if (what == COMPANION_CHEATS_ADD_AFTER || what == COMPANION_CHEATS_COPY_AFTER)
+            at++;
+         if (!cheat_manager_insert(at,
+                  (what == COMPANION_CHEATS_COPY_AFTER
+                   || what == COMPANION_CHEATS_COPY_BEFORE) ? (unsigned)i : (unsigned)-1,
+                  CHEAT_HANDLER_TYPE_EMU))
+            return false;
+         cc_mark_fresh(at);
+         return true;
+      case COMPANION_CHEATS_REMOVE:
+         return cheat_manager_remove(at);
+      case COMPANION_CHEATS_RESET:
+         return cc_reset(i);
+      case COMPANION_CHEATS_TOGGLE:
+         cc_touch(i);
+         cheat_manager_toggle_index(settings->bools.apply_cheats_after_toggle,
+               settings->bools.notification_show_cheats_applied, at);
+         return true;
+      case COMPANION_CHEATS_MOVE_UP:
+         return at > 0 && cheat_manager_move(at, at - 1);
+      case COMPANION_CHEATS_MOVE_DOWN:
+         return cheat_manager_move(at, at + 1);
+      default:
+         break;
+   }
+   return false;
+}
+
+bool companion_cheats_action(enum companion_cheats_action what,
+      size_t cheat, const char *arg)
+{
+   bool ok;
+   settings_t *settings = config_get_ptr();
+   if (!settings)
+      return false;
+   if (what == COMPANION_CHEATS_APPLY)
+   {
+      command_event(CMD_EVENT_CHEATS_APPLY, NULL);
+      return true;
+   }
+   cc_sync();
+   if (what <= COMPANION_CHEATS_MANAGE_LAST)
+      ok = cc_manage(what, arg, settings);
+   else
+      ok = cc_row_action(what, cheat, settings);
    cc_commit();
    return ok;
 }
 
-/* --- Order ---------------------------------------------------------- */
-
 bool companion_cheats_move(size_t from, size_t to)
 {
-   size_t i;
-   struct item_cheat tmp;
-   int tmp_base;
-   cheat_manager_t *st = &cheat_manager_state;
-   if (!cc_valid(from) || !cc_valid(to))
+   bool ok;
+   if (*cc_filter || !cc_valid(from) || !cc_valid(to))
       return false;
    cc_sync();
-   if (from == to)
-      return true;
-   memcpy(&tmp, &st->cheats[from], sizeof(tmp));
-   tmp_base = (cc_base_of && from < cc_base_of_n) ? cc_base_of[from] : -1;
-   if (from < to)
-      for (i = from; i < to; i++)
-      {
-         memcpy(&st->cheats[i], &st->cheats[i + 1], sizeof(tmp));
-         if (cc_base_of && i + 1 < cc_base_of_n)
-            cc_base_of[i] = cc_base_of[i + 1];
-      }
-   else
-      for (i = from; i > to; i--)
-      {
-         memcpy(&st->cheats[i], &st->cheats[i - 1], sizeof(tmp));
-         if (cc_base_of && i < cc_base_of_n)
-            cc_base_of[i] = cc_base_of[i - 1];
-      }
-   memcpy(&st->cheats[to], &tmp, sizeof(tmp));
-   if (cc_base_of && to < cc_base_of_n)
-      cc_base_of[to] = tmp_base;
-   for (i = 0; i < st->size; i++)
-      st->cheats[i].idx = (unsigned)i;
+   ok = cheat_manager_move((unsigned)from, (unsigned)to);
    cc_commit();
-   return true;
+   return ok;
 }
 
-/* --- Editing -------------------------------------------------------- */
-
-static bool cc_is_retro(size_t i)
-{
-   return cheat_manager_state.cheats[i].handler == CHEAT_HANDLER_TYPE_RETRO;
-}
+/* --- One cheat's fields --------------------------------------------- */
 
 bool companion_cheats_field(size_t i, enum companion_cheat_field field,
       companion_cheat_field_info_t *info)
 {
    companion_cheat_field_info_t f;
    const struct item_cheat *c;
+   bool retro;
+   unsigned size;
    if (!cc_valid(i))
       return false;
-   c = &cheat_manager_state.cheats[i];
+   c     = &cheat_manager_state.cheats[i];
+   retro = c->handler == CHEAT_HANDLER_TYPE_RETRO;
+   if (field == COMPANION_CHEAT_CODE ? retro
+         : (field > COMPANION_CHEAT_CODE && !retro))
+      return false;
+   if (field == COMPANION_CHEAT_BIT_POSITION && c->memory_search_size >= 3)
+      return false;
+   if (!info)
+      return field < COMPANION_CHEAT_FIELD_COUNT;
    memset(&f, 0, sizeof(f));
    f.kind = COMPANION_CHEAT_KIND_NUMBER;
+   size   = cheat_manager_get_state_search_size(c->memory_search_size > 5
+         ? 3 : c->memory_search_size);
    switch (field)
    {
       case COMPANION_CHEAT_DESC:
@@ -646,24 +634,17 @@ bool companion_cheats_field(size_t i, enum companion_cheat_field field,
          f.kind  = COMPANION_CHEAT_KIND_CHOICE;
          f.min   = CHEAT_HANDLER_TYPE_EMU;
          f.max   = CHEAT_HANDLER_TYPE_RETRO;
+         f.flags = COMPANION_CHEAT_FIELD_RELAYOUT;
          break;
       case COMPANION_CHEAT_CODE:
-         if (cc_is_retro(i))
-            return false;
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_CODE;
          f.kind  = COMPANION_CHEAT_KIND_TEXT;
          break;
-      default:
-         if (!cc_is_retro(i))
-            return false;
-         break;
-   }
-   switch (field)
-   {
       case COMPANION_CHEAT_SEARCH_SIZE:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_MEMORY_SEARCH_SIZE;
          f.kind  = COMPANION_CHEAT_KIND_CHOICE;
          f.max   = 5;
+         f.flags = COMPANION_CHEAT_FIELD_RELAYOUT;
          break;
       case COMPANION_CHEAT_TYPE:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_TYPE;
@@ -673,23 +654,16 @@ bool companion_cheats_field(size_t i, enum companion_cheat_field field,
          break;
       case COMPANION_CHEAT_VALUE:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_VALUE;
-         f.max   = cheat_manager_get_state_search_size(c->memory_search_size);
-         f.hex   = true;
+         f.max   = size;
          break;
       case COMPANION_CHEAT_ADDRESS:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS;
-         if (!cheat_manager_state.memory_initialized)
-            cheat_manager_initialize_memory(NULL, 0, true);
-         f.max   = cheat_manager_state.total_memory_size
-            ? cheat_manager_state.total_memory_size - 1 : 0xffffffffu;
-         f.hex   = true;
+         size    = cheat_manager_memory_size();
+         f.max   = size ? size - 1 : 0xFFFFFFFFu;
          break;
       case COMPANION_CHEAT_BIT_POSITION:
-         if (c->memory_search_size >= 3)
-            return false;
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_ADDRESS_BIT_POSITION;
          f.max   = 255;
-         f.hex   = true;
          break;
       case COMPANION_CHEAT_BIG_ENDIAN:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_BIG_ENDIAN;
@@ -708,8 +682,7 @@ bool companion_cheats_field(size_t i, enum companion_cheat_field field,
          break;
       case COMPANION_CHEAT_REPEAT_ADD_VALUE:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_REPEAT_ADD_TO_VALUE;
-         f.max   = 0xffff;
-         f.hex   = true;
+         f.max   = 0xFFFF;
          break;
       case COMPANION_CHEAT_RUMBLE_TYPE:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_RUMBLE_TYPE;
@@ -718,8 +691,7 @@ bool companion_cheats_field(size_t i, enum companion_cheat_field field,
          break;
       case COMPANION_CHEAT_RUMBLE_VALUE:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_RUMBLE_VALUE;
-         f.max   = cheat_manager_get_state_search_size(c->memory_search_size);
-         f.hex   = true;
+         f.max   = size;
          break;
       case COMPANION_CHEAT_RUMBLE_PORT:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_RUMBLE_PORT;
@@ -729,7 +701,6 @@ bool companion_cheats_field(size_t i, enum companion_cheat_field field,
       case COMPANION_CHEAT_RUMBLE_PRIMARY_STRENGTH:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_RUMBLE_PRIMARY_STRENGTH;
          f.max   = 65535;
-         f.hex   = true;
          break;
       case COMPANION_CHEAT_RUMBLE_PRIMARY_DURATION:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_RUMBLE_PRIMARY_DURATION;
@@ -738,72 +709,39 @@ bool companion_cheats_field(size_t i, enum companion_cheat_field field,
       case COMPANION_CHEAT_RUMBLE_SECONDARY_STRENGTH:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_RUMBLE_SECONDARY_STRENGTH;
          f.max   = 65535;
-         f.hex   = true;
          break;
       case COMPANION_CHEAT_RUMBLE_SECONDARY_DURATION:
          f.label = MENU_ENUM_LABEL_VALUE_CHEAT_RUMBLE_SECONDARY_DURATION;
          f.max   = 5000;
          break;
       default:
-         break;
+         return false;
    }
-   if (info)
-      *info = f;
+   *info = f;
    return true;
 }
 
-const char *companion_cheats_field_text(size_t i,
+static unsigned *cc_field_ptr(struct item_cheat *c,
       enum companion_cheat_field field)
 {
-   const char *s;
-   if (!cc_valid(i))
-      return "";
-   s = field == COMPANION_CHEAT_CODE
-      ? cheat_manager_state.cheats[i].code
-      : cheat_manager_state.cheats[i].desc;
-   return s ? s : "";
-}
-
-bool companion_cheats_field_set_text(size_t i,
-      enum companion_cheat_field field, const char *text)
-{
-   char **dst;
-   char *copy;
-   if (!cc_valid(i) || !companion_cheats_field(i, field, NULL)
-         || (field != COMPANION_CHEAT_DESC && field != COMPANION_CHEAT_CODE))
-      return false;
-   if (!(copy = strdup(text ? text : "")))
-      return false;
-   dst = field == COMPANION_CHEAT_CODE
-      ? &cheat_manager_state.cheats[i].code
-      : &cheat_manager_state.cheats[i].desc;
-   free(*dst);
-   *dst = copy;
-   cc_commit();
-   return true;
-}
-
-static unsigned *cc_field_ptr(size_t i, enum companion_cheat_field field)
-{
-   struct item_cheat *c = &cheat_manager_state.cheats[i];
    switch (field)
    {
-      case COMPANION_CHEAT_HANDLER:                  return &c->handler;
-      case COMPANION_CHEAT_SEARCH_SIZE:              return &c->memory_search_size;
-      case COMPANION_CHEAT_TYPE:                     return &c->cheat_type;
-      case COMPANION_CHEAT_VALUE:                    return &c->value;
-      case COMPANION_CHEAT_ADDRESS:                  return &c->address;
-      case COMPANION_CHEAT_BIT_POSITION:             return &c->address_mask;
-      case COMPANION_CHEAT_REPEAT_COUNT:             return &c->repeat_count;
-      case COMPANION_CHEAT_REPEAT_ADD_ADDRESS:       return &c->repeat_add_to_address;
-      case COMPANION_CHEAT_REPEAT_ADD_VALUE:         return &c->repeat_add_to_value;
-      case COMPANION_CHEAT_RUMBLE_TYPE:              return &c->rumble_type;
-      case COMPANION_CHEAT_RUMBLE_VALUE:             return &c->rumble_value;
-      case COMPANION_CHEAT_RUMBLE_PORT:              return &c->rumble_port;
-      case COMPANION_CHEAT_RUMBLE_PRIMARY_STRENGTH:  return &c->rumble_primary_strength;
-      case COMPANION_CHEAT_RUMBLE_PRIMARY_DURATION:  return &c->rumble_primary_duration;
-      case COMPANION_CHEAT_RUMBLE_SECONDARY_STRENGTH:return &c->rumble_secondary_strength;
-      case COMPANION_CHEAT_RUMBLE_SECONDARY_DURATION:return &c->rumble_secondary_duration;
+      case COMPANION_CHEAT_HANDLER:                   return &c->handler;
+      case COMPANION_CHEAT_SEARCH_SIZE:               return &c->memory_search_size;
+      case COMPANION_CHEAT_TYPE:                      return &c->cheat_type;
+      case COMPANION_CHEAT_VALUE:                     return &c->value;
+      case COMPANION_CHEAT_ADDRESS:                   return &c->address;
+      case COMPANION_CHEAT_BIT_POSITION:              return &c->address_mask;
+      case COMPANION_CHEAT_REPEAT_COUNT:              return &c->repeat_count;
+      case COMPANION_CHEAT_REPEAT_ADD_ADDRESS:        return &c->repeat_add_to_address;
+      case COMPANION_CHEAT_REPEAT_ADD_VALUE:          return &c->repeat_add_to_value;
+      case COMPANION_CHEAT_RUMBLE_TYPE:               return &c->rumble_type;
+      case COMPANION_CHEAT_RUMBLE_VALUE:              return &c->rumble_value;
+      case COMPANION_CHEAT_RUMBLE_PORT:               return &c->rumble_port;
+      case COMPANION_CHEAT_RUMBLE_PRIMARY_STRENGTH:   return &c->rumble_primary_strength;
+      case COMPANION_CHEAT_RUMBLE_PRIMARY_DURATION:   return &c->rumble_primary_duration;
+      case COMPANION_CHEAT_RUMBLE_SECONDARY_STRENGTH: return &c->rumble_secondary_strength;
+      case COMPANION_CHEAT_RUMBLE_SECONDARY_DURATION: return &c->rumble_secondary_duration;
       default:
          break;
    }
@@ -818,32 +756,59 @@ unsigned companion_cheats_field_value(size_t i,
       return 0;
    if (field == COMPANION_CHEAT_BIG_ENDIAN)
       return cheat_manager_state.cheats[i].big_endian ? 1 : 0;
-   p = cc_field_ptr(i, field);
+   p = cc_field_ptr(&cheat_manager_state.cheats[i], field);
    return p ? *p : 0;
+}
+
+const char *companion_cheats_field_text(size_t i,
+      enum companion_cheat_field field, char *s, size_t len)
+{
+   unsigned v;
+   companion_cheat_field_info_t info;
+   if (s && len)
+      *s = '\0';
+   if (!companion_cheats_field(i, field, &info))
+      return "";
+   if (info.kind == COMPANION_CHEAT_KIND_TEXT)
+   {
+      const char *t = field == COMPANION_CHEAT_CODE
+         ? cheat_manager_state.cheats[i].code
+         : cheat_manager_state.cheats[i].desc;
+      return t ? t : "";
+   }
+   if (!s || !len)
+      return "";
+   v = companion_cheats_field_value(i, field);
+   if (info.kind == COMPANION_CHEAT_KIND_NUMBER)
+      snprintf(s, len, "%u (0x%X)", v, v);
+   else if (info.kind == COMPANION_CHEAT_KIND_CHOICE)
+      strlcpy(s, companion_cheats_field_choice(field, v), len);
+   return s;
 }
 
 bool companion_cheats_field_set_value(size_t i,
       enum companion_cheat_field field, unsigned value)
 {
    unsigned *p;
+   struct item_cheat *c;
    companion_cheat_field_info_t f;
-   if (!cc_valid(i) || !companion_cheats_field(i, field, &f))
+   if (!companion_cheats_field(i, field, &f) || f.kind == COMPANION_CHEAT_KIND_TEXT)
       return false;
+   cc_sync();
+   cc_touch(i);
+   c = &cheat_manager_state.cheats[i];
    if (value < f.min)
       value = f.min;
    if (value > f.max)
       value = f.max;
    if (field == COMPANION_CHEAT_BIG_ENDIAN)
-      cheat_manager_state.cheats[i].big_endian = value != 0;
-   else if ((p = cc_field_ptr(i, field)))
+      c->big_endian = value != 0;
+   else if ((p = cc_field_ptr(c, field)))
       *p = value;
-   else
-      return false;
-   /* A smaller search size narrows what the others may hold */
+   /* a smaller size narrows what the others may hold */
    if (field == COMPANION_CHEAT_SEARCH_SIZE)
    {
       unsigned max = cheat_manager_get_state_search_size(value);
-      struct item_cheat *c = &cheat_manager_state.cheats[i];
       if (c->value > max)
          c->value = max;
       if (c->rumble_value > max)
@@ -851,12 +816,51 @@ bool companion_cheats_field_set_value(size_t i,
       if (value >= 3)
          c->address_mask = 0;
    }
+   cheat_manager_state.gen++;
    cc_commit();
    return true;
 }
 
-const char *companion_cheats_field_choice(
-      enum companion_cheat_field field, unsigned value)
+bool companion_cheats_field_set_text(size_t i,
+      enum companion_cheat_field field, const char *text)
+{
+   char **dst;
+   char *copy;
+   unsigned v;
+   companion_cheat_snap_t *s;
+   companion_cheat_field_info_t f;
+   if (!companion_cheats_field(i, field, &f))
+      return false;
+   if (f.kind != COMPANION_CHEAT_KIND_TEXT)
+      return cc_parse(text, false, &v)
+         && companion_cheats_field_set_value(i, field, v);
+   cc_sync();
+   dst = field == COMPANION_CHEAT_CODE
+      ? &cheat_manager_state.cheats[i].code
+      : &cheat_manager_state.cheats[i].desc;
+   if (cc_same_text(*dst, text))
+      return true;
+   if (!(copy = strdup(text ? text : "")))
+      return false;
+   cc_touch(i);
+   /* a lent text the snapshot still holds moves to it */
+   s = cc_snap_of(cheat_manager_state.cheats[i].uid);
+   if (     s && !s->fresh && field == COMPANION_CHEAT_CODE
+         && !s->own_code && s->c.code == *dst)
+      s->own_code = true;
+   else if (s && !s->fresh && field == COMPANION_CHEAT_DESC
+         && !s->own_desc && s->c.desc == *dst)
+      s->own_desc = true;
+   else
+      free(*dst);
+   *dst = copy;
+   cheat_manager_state.gen++;
+   cc_commit();
+   return true;
+}
+
+const char *companion_cheats_field_choice(enum companion_cheat_field field,
+      unsigned value)
 {
    unsigned base;
    switch (field)
@@ -882,41 +886,11 @@ const char *companion_cheats_field_choice(
    return msg_hash_to_str((enum msg_hash_enums)(base + value));
 }
 
-/* --- Search ----------------------------------------------------------- */
-
-/* Only the pointer matters to the start: it is how the menu says "a
- * search starts" */
-static rarch_setting_t cc_search_flag;
-
-static void cc_search_meta(unsigned size, unsigned *bytes, unsigned *mask,
-      unsigned *bits)
-{
-   static const unsigned b[6] = { 1, 1, 1, 1, 2, 4 };
-   static const unsigned n[6] = { 1, 2, 4, 8, 8, 8 };
-   static const unsigned m[6] = { 0x01, 0x03, 0x0F, 0xFF, 0xFFFF, 0xFFFFFFFFu };
-   if (size > 5)
-      size = 3;
-   *bytes = b[size];
-   *bits  = n[size];
-   *mask  = m[size];
-}
-
-bool companion_cheats_search_active(void)
-{
-   cheat_manager_t *st = &cheat_manager_state;
-   return st->prev_memory_buf && st->matches && st->num_memory_buffers
-      && st->memory_regions;
-}
+/* --- The search ------------------------------------------------------- */
 
 bool companion_cheats_search_start(void)
 {
-   cheat_manager_initialize_memory(&cc_search_flag, 0, true);
-   return companion_cheats_search_active();
-}
-
-unsigned companion_cheats_search_size(void)
-{
-   return cheat_manager_state.search_bit_size;
+   return cheat_manager_search_start();
 }
 
 bool companion_cheats_search_set_size(unsigned size)
@@ -924,30 +898,7 @@ bool companion_cheats_search_set_size(unsigned size)
    if (size > 5)
       return false;
    cheat_manager_state.search_bit_size = size;
-   return companion_cheats_search_start();
-}
-
-unsigned companion_cheats_search_max_value(void)
-{
-   return cheat_manager_get_state_search_size(
-         cheat_manager_state.search_bit_size > 5
-         ? 3 : cheat_manager_state.search_bit_size);
-}
-
-bool companion_cheats_search_big_endian(void)
-{
-   return cheat_manager_state.big_endian;
-}
-
-void companion_cheats_search_set_big_endian(bool on)
-{
-   cheat_manager_state.big_endian = on;
-}
-
-size_t companion_cheats_search_count(void)
-{
-   return companion_cheats_search_active()
-      ? cheat_manager_state.num_matches : 0;
+   return cheat_manager_search_start();
 }
 
 bool companion_cheats_search_uses_value(enum companion_cheats_search what)
@@ -957,62 +908,68 @@ bool companion_cheats_search_uses_value(enum companion_cheats_search what)
       || what == COMPANION_CHEATS_SEARCH_EQMINUS;
 }
 
-size_t companion_cheats_search_label(enum companion_cheats_search what,
-      unsigned value, char *s, size_t len)
+/* The value box as a number held to the size's range; false when it
+ * is not one */
+static bool cc_search_value(const char *text, unsigned *value)
 {
-   unsigned label;
-   switch (what)
-   {
-      case COMPANION_CHEATS_SEARCH_EXACT:
-         label = MENU_ENUM_LABEL_CHEAT_SEARCH_EXACT_VAL;
-         break;
-      case COMPANION_CHEATS_SEARCH_LT:
-         label = MENU_ENUM_LABEL_CHEAT_SEARCH_LT_VAL;
-         break;
-      case COMPANION_CHEATS_SEARCH_LTE:
-         label = MENU_ENUM_LABEL_CHEAT_SEARCH_LTE_VAL;
-         break;
-      case COMPANION_CHEATS_SEARCH_GT:
-         label = MENU_ENUM_LABEL_CHEAT_SEARCH_GT_VAL;
-         break;
-      case COMPANION_CHEATS_SEARCH_GTE:
-         label = MENU_ENUM_LABEL_CHEAT_SEARCH_GTE_VAL;
-         break;
-      case COMPANION_CHEATS_SEARCH_EQ:
-         label = MENU_ENUM_LABEL_CHEAT_SEARCH_EQ_VAL;
-         break;
-      case COMPANION_CHEATS_SEARCH_NEQ:
-         label = MENU_ENUM_LABEL_CHEAT_SEARCH_NEQ_VAL;
-         break;
-      case COMPANION_CHEATS_SEARCH_EQPLUS:
-         label = MENU_ENUM_LABEL_CHEAT_SEARCH_EQPLUS_VAL;
-         break;
-      case COMPANION_CHEATS_SEARCH_EQMINUS:
-         label = MENU_ENUM_LABEL_CHEAT_SEARCH_EQMINUS_VAL;
-         break;
-      default:
-         if (s && len)
-            *s = '\0';
-         return 0;
-   }
+   unsigned max = cheat_manager_get_state_search_size(
+         cheat_manager_state.search_bit_size > 5
+         ? 3 : cheat_manager_state.search_bit_size);
+   if (!cc_parse(text, cc_hex, value))
+      return false;
+   if (*value > max)
+      *value = max;
+   return true;
+}
+
+bool companion_cheats_search_ready(enum companion_cheats_search what,
+      const char *text)
+{
+   unsigned v;
+   cheat_manager_t *st = cc_st();
+   if (!st->prev_memory_buf || !st->matches)
+      return false;
+   return !companion_cheats_search_uses_value(what) || cc_search_value(text, &v);
+}
+
+size_t companion_cheats_search_label(enum companion_cheats_search what,
+      const char *text, char *s, size_t len)
+{
+   static const unsigned labels[COMPANION_CHEATS_SEARCH_COUNT] = {
+      MENU_ENUM_LABEL_CHEAT_SEARCH_EXACT_VAL,
+      MENU_ENUM_LABEL_CHEAT_SEARCH_LT_VAL,
+      MENU_ENUM_LABEL_CHEAT_SEARCH_LTE_VAL,
+      MENU_ENUM_LABEL_CHEAT_SEARCH_GT_VAL,
+      MENU_ENUM_LABEL_CHEAT_SEARCH_GTE_VAL,
+      MENU_ENUM_LABEL_CHEAT_SEARCH_EQ_VAL,
+      MENU_ENUM_LABEL_CHEAT_SEARCH_NEQ_VAL,
+      MENU_ENUM_LABEL_CHEAT_SEARCH_EQPLUS_VAL,
+      MENU_ENUM_LABEL_CHEAT_SEARCH_EQMINUS_VAL
+   };
+   unsigned v = 0;
    if (!s || !len)
       return 0;
-   /* the menu's wording holds "%u (%X)" for the comparisons with a value */
-   if (companion_cheats_search_uses_value(what))
-      return snprintf(s, len, msg_hash_to_str((enum msg_hash_enums)label),
-            value, value);
-   return strlcpy(s, msg_hash_to_str((enum msg_hash_enums)label), len);
+   if ((unsigned)what >= COMPANION_CHEATS_SEARCH_COUNT)
+   {
+      *s = '\0';
+      return 0;
+   }
+   if (!companion_cheats_search_uses_value(what))
+      return strlcpy(s, msg_hash_to_str((enum msg_hash_enums)labels[what]), len);
+   cc_search_value(text, &v);
+   return cc_format(s, len, msg_hash_to_str((enum msg_hash_enums)labels[what]),
+         "uX", v, v);
 }
 
 bool companion_cheats_search_run(enum companion_cheats_search what,
-      unsigned value)
+      const char *text)
 {
-   cheat_manager_t *st = &cheat_manager_state;
-   unsigned max        = companion_cheats_search_max_value();
-   if (!companion_cheats_search_active())
+   unsigned value      = 0;
+   cheat_manager_t *st = cc_st();
+   if (!companion_cheats_search_ready(what, text))
       return false;
-   if (value > max)
-      value = max;
+   if (companion_cheats_search_uses_value(what))
+      cc_search_value(text, &value);
    switch (what)
    {
       case COMPANION_CHEATS_SEARCH_EXACT:
@@ -1048,272 +1005,57 @@ bool companion_cheats_search_run(enum companion_cheats_search what,
       default:
          return false;
    }
+   cc_seen_match_gen = st->match_gen;
    return true;
 }
 
-/* The item of @bytes at @address as a number */
-static unsigned cc_item(const uint8_t *p, unsigned bytes, bool big_endian)
+size_t companion_cheats_match_text(size_t ordinal, unsigned column,
+      char *s, size_t len)
 {
-   unsigned i;
-   unsigned v = 0;
-   for (i = 0; i < bytes; i++)
-      v |= big_endian
-         ? (unsigned)p[i] << (8 * (bytes - 1 - i))
-         : (unsigned)p[i] << (8 * i);
-   return v;
-}
-
-/* Where the core holds @bytes at @address, NULL if not all in one region */
-static const uint8_t *cc_core_at(unsigned address, unsigned bytes)
-{
-   unsigned r;
-   unsigned start      = 0;
-   cheat_manager_t *st = &cheat_manager_state;
-   for (r = 0; r < st->num_memory_buffers; r++)
-   {
-      unsigned len = st->memory_regions[r].size;
-      if (address - start < len)
-         return bytes <= len - (address - start)
-            ? st->memory_regions[r].base + (address - start) : NULL;
-      start += len;
-   }
-   return NULL;
-}
-
-size_t companion_cheats_search_matches(size_t first,
-      companion_cheats_match_t *out, size_t max)
-{
-   unsigned idx, bytes, mask, bits, part;
-   size_t n     = 0;
-   size_t given = 0;
-   cheat_manager_t *st = &cheat_manager_state;
-   if (!out || !max || !companion_cheats_search_active())
+   unsigned address, mask, curr, prev;
+   if (!s || !len)
       return 0;
-   cc_search_meta(st->search_bit_size, &bytes, &mask, &bits);
-   for (idx = 0; idx < st->total_memory_size; idx += bytes)
-   {
-      const uint8_t *core;
-      unsigned curr, prev;
-      if (!st->matches[idx])
-         continue;
-      if (!(core = cc_core_at(idx, bytes)))
-         continue;
-      curr = cc_item(core, bytes, st->big_endian);
-      prev = cc_item(st->prev_memory_buf + idx, bytes, st->big_endian);
-      for (part = 0; part < 8 / bits; part++)
-      {
-         unsigned shift = part * bits;
-         unsigned hit   = bits < 8
-            ? st->matches[idx] & (mask << shift) : st->matches[idx];
-         if (!hit)
-            continue;
-         if (n++ < first)
-            continue;
-         out[given].address = idx;
-         out[given].mask    = bits < 8 ? (mask << shift) : 0xFF;
-         out[given].curr    = curr;
-         out[given].prev    = prev;
-         if (++given == max)
-            return given;
-      }
-   }
-   return given;
+   *s = '\0';
+   if (!cheat_manager_match_get((unsigned)ordinal, &address, &mask,
+            &curr, &prev))
+      return 0;
+   if (column == 0)
+      return (size_t)snprintf(s, len, "%06X", address);
+   return (size_t)snprintf(s, len, cc_hex ? "%X" : "%u",
+         column == 1 ? curr : prev);
 }
 
-bool companion_cheats_search_add(const companion_cheats_match_t *match)
+bool companion_cheats_match_add(size_t ordinal)
 {
    bool ok;
-   unsigned old_n;
-   cheat_manager_t *st = &cheat_manager_state;
-   if (!match)
+   unsigned address, mask, curr;
+   cheat_manager_t *st = cc_st();
+   if (!cheat_manager_match_get((unsigned)ordinal, &address, &mask,
+            &curr, NULL))
       return false;
-   cheat_manager_alloc_if_empty();
    cc_sync();
-   old_n = cheat_manager_get_size();
-   ok    = cheat_manager_add_new_code(st->search_bit_size, match->address,
-         match->mask, st->big_endian, match->curr);
-   if (ok)
-      cc_base_extend(old_n);
+   if ((ok = cheat_manager_add_new_code(st->search_bit_size, address, mask,
+               st->big_endian, curr)))
+      cc_mark_fresh(st->size - 1);
    cc_commit();
    return ok;
 }
 
-size_t companion_cheats_search_add_all(void)
+bool companion_cheats_match_remove(size_t ordinal)
 {
-   unsigned old_n;
-   cheat_manager_alloc_if_empty();
+   return cheat_manager_match_remove((unsigned)ordinal);
+}
+
+size_t companion_cheats_match_add_all(void)
+{
+   unsigned i, old_n;
    cc_sync();
    old_n = cheat_manager_get_size();
    cheat_manager_add_matches(NULL, NULL, 0, 0, 0);
-   if (cheat_manager_get_size() != old_n)
-      cc_base_extend(old_n);
+   for (i = old_n; i < cheat_manager_get_size(); i++)
+      cc_mark_fresh(i);
    cc_commit();
    return cheat_manager_get_size() - old_n;
 }
-
-bool companion_cheats_search_remove(const companion_cheats_match_t *match)
-{
-   unsigned bytes, mask, bits;
-   cheat_manager_t *st = &cheat_manager_state;
-   if (!match || !companion_cheats_search_active()
-         || match->address >= st->total_memory_size
-         || !st->matches[match->address])
-      return false;
-   cc_search_meta(st->search_bit_size, &bytes, &mask, &bits);
-   if (bits < 8)
-      st->matches[match->address] &= (~match->mask) & 0xFF;
-   else
-      memset(st->matches + match->address, 0, bytes);
-   if (st->num_matches > 0)
-      st->num_matches--;
-   return true;
-}
-
-bool companion_cheats_parse_number(const char *text, unsigned *value)
-{
-   char *end;
-   unsigned long v;
-   if (string_is_empty(text))
-      return false;
-   errno = 0;
-   v     = strtoul(text, &end, 0);
-   while (*end == ' ')
-      end++;
-   if (errno || end == text || *end || v > 0xFFFFFFFFul)
-      return false;
-   if (value)
-      *value = (unsigned)v;
-   return true;
-}
-
-size_t companion_cheats_format_value(char *s, size_t len, unsigned value,
-      bool hex)
-{
-   return snprintf(s, len, hex ? "%X" : "%u", value);
-}
-
-/* --- Reset ---------------------------------------------------------- */
-
-static const companion_cheat_base_t *cc_base_for(size_t i)
-{
-   int b;
-   if (!cc_base_of || i >= cc_base_of_n)
-      return NULL;
-   b = cc_base_of[i];
-   if (b < 0 || (unsigned)b >= cc_base_n)
-      return NULL;
-   return &cc_base[b];
-}
-
-bool companion_cheats_can_reset(size_t i)
-{
-   const struct item_cheat *b, *c;
-   const companion_cheat_base_t *base;
-   if (!cc_valid(i))
-      return false;
-   cc_sync();
-   if (!(base = cc_base_for(i)))
-      return false;
-   b = &base->c;
-   c = &cheat_manager_state.cheats[i];
-   return     c->state != b->state
-      || strcmp(c->desc ? c->desc : "", b->desc ? b->desc : "")
-      || strcmp(c->code ? c->code : "", b->code ? b->code : "")
-      || c->handler               != b->handler
-      || c->memory_search_size    != b->memory_search_size
-      || c->cheat_type            != b->cheat_type
-      || c->value                 != b->value
-      || c->address               != b->address
-      || c->address_mask          != b->address_mask
-      || c->big_endian            != b->big_endian
-      || c->repeat_count          != b->repeat_count
-      || c->repeat_add_to_value   != b->repeat_add_to_value
-      || c->repeat_add_to_address != b->repeat_add_to_address
-      || c->rumble_type           != b->rumble_type
-      || c->rumble_value          != b->rumble_value
-      || c->rumble_port           != b->rumble_port
-      || c->rumble_primary_strength   != b->rumble_primary_strength
-      || c->rumble_primary_duration   != b->rumble_primary_duration
-      || c->rumble_secondary_strength != b->rumble_secondary_strength
-      || c->rumble_secondary_duration != b->rumble_secondary_duration;
-}
-
-bool companion_cheats_reset(size_t i)
-{
-   char *desc, *code;
-   struct item_cheat *c;
-   const struct item_cheat *b;
-   const companion_cheat_base_t *base;
-   if (!cc_valid(i))
-      return false;
-   cc_sync();
-   if (!(base = cc_base_for(i)))
-      return false;
-   b    = &base->c;
-   c    = &cheat_manager_state.cheats[i];
-   desc = cc_strdup(b->desc);
-   code = cc_strdup(b->code);
-   if (!desc || !code)
-   {
-      free(desc);
-      free(code);
-      return false;
-   }
-   free(c->desc);
-   free(c->code);
-   memcpy(c, b, sizeof(*c));
-   c->desc = desc;
-   c->code = code;
-   c->idx  = (unsigned)i;
-   cc_commit();
-   return true;
-}
-
-#else /* !HAVE_CHEATS */
-
-bool companion_cheats_available(void) { return false; }
-size_t companion_cheats_count(void) { return 0; }
-const char *companion_cheats_desc(size_t i) { (void)i; return ""; }
-size_t companion_cheats_location(size_t i, char *s, size_t l) { (void)i; if (s && l) *s = '\0'; return 0; }
-bool companion_cheats_enabled(size_t i) { (void)i; return false; }
-void companion_cheats_set_enabled(size_t i, bool on) { (void)i; (void)on; }
-size_t companion_cheats_filter(const char *t, unsigned *o, size_t m) { (void)t; (void)o; (void)m; return 0; }
-bool companion_cheats_apply_after_load(void) { return false; }
-void companion_cheats_set_apply_after_load(bool on) { (void)on; }
-bool companion_cheats_apply_after_toggle(void) { return false; }
-void companion_cheats_set_apply_after_toggle(bool on) { (void)on; }
-void companion_cheats_apply(void) { }
-const char *companion_cheats_manage_label(enum companion_cheats_manage w) { (void)w; return ""; }
-bool companion_cheats_browse_dir(unsigned w, char *d, size_t l) { (void)w; if (d && l) *d = '\0'; return false; }
-bool companion_cheats_manage(enum companion_cheats_manage w, const char *a) { (void)w; (void)a; return false; }
-const char *companion_cheats_file(void) { return ""; }
-const char *companion_cheats_row_label(enum companion_cheats_row w) { (void)w; return ""; }
-bool companion_cheats_row_action(enum companion_cheats_row w, size_t i) { (void)w; (void)i; return false; }
-bool companion_cheats_move(size_t f, size_t t) { (void)f; (void)t; return false; }
-bool companion_cheats_field(size_t i, enum companion_cheat_field f, companion_cheat_field_info_t *n) { (void)i; (void)f; (void)n; return false; }
-const char *companion_cheats_field_text(size_t i, enum companion_cheat_field f) { (void)i; (void)f; return ""; }
-bool companion_cheats_field_set_text(size_t i, enum companion_cheat_field f, const char *t) { (void)i; (void)f; (void)t; return false; }
-unsigned companion_cheats_field_value(size_t i, enum companion_cheat_field f) { (void)i; (void)f; return 0; }
-bool companion_cheats_field_set_value(size_t i, enum companion_cheat_field f, unsigned v) { (void)i; (void)f; (void)v; return false; }
-const char *companion_cheats_field_choice(enum companion_cheat_field f, unsigned v) { (void)f; (void)v; return ""; }
-bool companion_cheats_search_active(void) { return false; }
-bool companion_cheats_search_start(void) { return false; }
-unsigned companion_cheats_search_size(void) { return 0; }
-bool companion_cheats_search_set_size(unsigned s) { (void)s; return false; }
-unsigned companion_cheats_search_max_value(void) { return 0; }
-bool companion_cheats_search_big_endian(void) { return false; }
-void companion_cheats_search_set_big_endian(bool on) { (void)on; }
-size_t companion_cheats_search_count(void) { return 0; }
-bool companion_cheats_search_uses_value(enum companion_cheats_search w) { (void)w; return false; }
-size_t companion_cheats_search_label(enum companion_cheats_search w, unsigned v, char *s, size_t l) { (void)w; (void)v; if (s && l) *s = '\0'; return 0; }
-bool companion_cheats_search_run(enum companion_cheats_search w, unsigned v) { (void)w; (void)v; return false; }
-size_t companion_cheats_search_matches(size_t f, companion_cheats_match_t *o, size_t m) { (void)f; (void)o; (void)m; return 0; }
-bool companion_cheats_search_add(const companion_cheats_match_t *m) { (void)m; return false; }
-size_t companion_cheats_search_add_all(void) { return 0; }
-bool companion_cheats_search_remove(const companion_cheats_match_t *m) { (void)m; return false; }
-bool companion_cheats_parse_number(const char *t, unsigned *v) { (void)t; (void)v; return false; }
-size_t companion_cheats_format_value(char *s, size_t l, unsigned v, bool h) { (void)v; (void)h; if (s && l) *s = '\0'; return 0; }
-bool companion_cheats_can_reset(size_t i) { (void)i; return false; }
-bool companion_cheats_reset(size_t i) { (void)i; return false; }
 
 #endif

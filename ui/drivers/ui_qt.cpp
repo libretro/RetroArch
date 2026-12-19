@@ -1788,7 +1788,9 @@ MainWindow::MainWindow(QWidget *parent) :
 #endif
    ,m_coreOptionsDialog(new CoreOptionsDialog())
    ,m_controlsDialog(new ControlsDialog())
+#ifdef HAVE_CHEATS
    ,m_cheatsDialog(new CheatsDialog())
+#endif
    ,m_downloadingPlaylistThumbnails(false)
    ,m_thumbnailDownloadProgressDialog(new QProgressDialog(this))
    ,m_pendingThumbnailDownloadTypes()
@@ -2513,7 +2515,9 @@ MainWindow::~MainWindow()
    /* the Quick Menu windows are top-level windows of their own */
    delete m_coreOptionsDialog;
    delete m_controlsDialog;
+#ifdef HAVE_CHEATS
    delete m_cheatsDialog;
+#endif
 #if defined(HAVE_MENU)
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    delete m_shaderParamsDialog;
@@ -3133,7 +3137,11 @@ QWidget *MainWindow::cycleWidget(enum companion_cycle_window window)
          break;
 #endif
       case COMPANION_CYCLE_CHEATS:
+#ifdef HAVE_CHEATS
          return m_cheatsDialog;
+#else
+         break;
+#endif
       default:
          break;
    }
@@ -3170,8 +3178,10 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
    if (m_shaderParamsDialog)
       windows |= COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS);
 #endif
-   if (m_cheatsDialog && companion_cheats_available())
+#ifdef HAVE_CHEATS
+   if (m_cheatsDialog)
       windows |= COMPANION_CYCLE_MASK(COMPANION_CYCLE_CHEATS);
+#endif
 
    if (!companion_core_cycle_step(core, fromRetroArch, windows, &showWindow, &hideWindow))
    {
@@ -3253,19 +3263,28 @@ void MainWindow::onControlsClicked()
    m_controlsDialog->refresh();
 }
 
-/* Cheats are a running core's, as the controls are */
+/* Cheats are a running core's */
 void MainWindow::onCheatsClicked()
 {
-   const char *core_path = path_get(RARCH_PATH_CORE);
-
-   if (!core_path || !*core_path
-       || !retroarch_ctl(RARCH_CTL_IS_CORE_LOADED, (void*)core_path)
-       || !m_cheatsDialog)
+#ifdef HAVE_CHEATS
+   companion_cheats_status_t st;
+   companion_cheats_status(&st);
+   if (!(st.flags & COMPANION_CHEATS_F_CORE) || !m_cheatsDialog)
       return;
-
    updateQuickMenuOpacity();
    m_cheatsDialog->show();
    m_cheatsDialog->refresh();
+#endif
+}
+
+void MainWindow::cheatsChanged(unsigned what)
+{
+#ifdef HAVE_CHEATS
+   if (m_cheatsDialog)
+      m_cheatsDialog->cheatsChanged(what);
+#else
+   (void)what;
+#endif
 }
 
 void MainWindow::onCoreOptionsClicked()
@@ -3303,8 +3322,10 @@ void MainWindow::updateQuickMenuOpacity()
       m_coreOptionsDialog->setWindowOpacity(opacity);
    if (m_controlsDialog)
       m_controlsDialog->setWindowOpacity(opacity);
+#ifdef HAVE_CHEATS
    if (m_cheatsDialog)
       m_cheatsDialog->setWindowOpacity(opacity);
+#endif
 #if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
    if (m_shaderParamsDialog)
       m_shaderParamsDialog->setWindowOpacity(opacity);
@@ -7078,6 +7099,13 @@ static void ui_companion_qt_core_on_delete_finished(void *ud,
             Q_ARG(bool, ok));
 }
 
+static void ui_companion_qt_core_on_cheats_changed(void *ud, unsigned what)
+{
+   (void)ud;
+   if (ui_window.qtWindow)
+      ui_window.qtWindow->cheatsChanged(what);
+}
+
 static const companion_callbacks_t ui_companion_qt_core_callbacks = {
    NULL, /* on_playlists_changed */
    ui_companion_qt_core_on_playlist_changed,
@@ -7088,7 +7116,8 @@ static const companion_callbacks_t ui_companion_qt_core_callbacks = {
    ui_companion_qt_core_on_thumbnail_downloaded,
    ui_companion_qt_core_on_browse_changed,
    NULL, /* on_thumbnails_changed */
-   ui_companion_qt_core_on_delete_finished
+   ui_companion_qt_core_on_delete_finished,
+   ui_companion_qt_core_on_cheats_changed
 };
 
 ThumbnailWidget::ThumbnailWidget(QWidget *parent) { }

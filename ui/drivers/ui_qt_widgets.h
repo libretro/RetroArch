@@ -12,10 +12,9 @@
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QPainter>
+#include <QAbstractTableModel>
 #include <QButtonGroup>
-#include <QListWidget>
-#include <QTableWidget>
-#include <QMenu>
+#include <QTableView>
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
@@ -67,6 +66,7 @@ class QButtonGroup;
  * declarations below are gated; all use sites in ui_qt.cpp are
  * already gated as well. */
 class ShaderParamsDialog;
+class CheatsDialog;
 
 /* A monochrome XMB asset tinted to the theme's text colour, as the
  * Settings list and the Shortcuts dock draw them. */
@@ -1028,8 +1028,31 @@ protected:
 
 #endif /* HAVE_MENU + shader stack - shader-preset editor */
 
-/* The Cheats window: the cheat list of the quick menu's Cheats page.
- * All state and every action are companion_cheats.h's; this draws it. */
+#ifdef HAVE_CHEATS
+/* A table over companion_cheats.h: the rows of its view, or the
+ * matches of the search, read as they are drawn */
+class CheatsModel : public QAbstractTableModel
+{
+   Q_OBJECT
+public:
+   CheatsModel(bool matches, QObject *parent = 0);
+   int rowCount(const QModelIndex &parent = QModelIndex()) const;
+   int columnCount(const QModelIndex &parent = QModelIndex()) const;
+   QVariant data(const QModelIndex &index, int role) const;
+   QVariant headerData(int section, Qt::Orientation o, int role) const;
+   bool setData(const QModelIndex &index, const QVariant &value, int role);
+   Qt::ItemFlags flags(const QModelIndex &index) const;
+   Qt::DropActions supportedDropActions() const;
+   QStringList mimeTypes() const;
+   QMimeData *mimeData(const QModelIndexList &indexes) const;
+   bool dropMimeData(const QMimeData *data, Qt::DropAction action,
+         int row, int column, const QModelIndex &parent);
+   void reload();
+private:
+   bool m_matches;
+};
+
+/* The Cheats window: companion_cheats.h drawn, as Win32 and Cocoa do */
 class CheatsDialog : public QDialog
 {
    Q_OBJECT
@@ -1038,70 +1061,58 @@ public:
 signals:
    void closed();
 public slots:
-   /* On show: the rows made again from the list */
    void refresh();
+   void cheatsChanged(unsigned what);
 private slots:
-   void rebuild();
    void onFilterChanged();
-   void onClearClicked();
+   void onManage(QAction *action);
+   void onRowMenu(const QPoint &pos);
+   void onRowAction(QAction *action);
+   void onButton();
+   void onSelection();
+   void onFlag(bool on);
    void onSearchToggled();
-   void onApplyClicked();
-   void onApplyAfterLoadToggled(bool on);
-   void onApplyAfterToggleToggled(bool on);
-   void onActionsAboutToShow();
-   void onManageTriggered(QAction *action);
-   void onEnabledToggled(bool on);
-   void onEditClicked();
-   void onResetClicked();
-   void onTextEdited();
-   void onChoiceChanged(int index);
-   void onNumberChanged(double value);
-   void onBoolToggled(bool on);
-   void onRowsMoved(const QModelIndex &parent, int start, int end,
-         const QModelIndex &dest, int row);
-   void onContextMenu(const QPoint &pos);
-   /* the search page */
+   void onFieldText();
+   void onFieldChoice(int index);
+   void onFieldBool(bool on);
+   void buildEditor();
    void onSearchRun();
    void onSearchReset();
-   void onSearchAdd();
-   void onSearchSize();
-   void onSearchOptionChanged();
-   void onSearchBigEndian(bool on);
-   void onResultsContextMenu(const QPoint &pos);
+   void onSearchSize(int size);
+   void onSearchLabels();
+   void onMatchesMenu(const QPoint &pos);
 private:
-   QWidget *makeSearchPage();
-   void fillResults();
-   void updateSearchLabels();
-   bool searchValue(unsigned *value);
-   QWidget *makeRow(unsigned idx);
-   void fillEditor(QWidget *row);
-   void updateRow(QWidget *row);
-   QPointer<QListWidget> m_list;
+   int selectedCheat() const;
+   void act(int what, int cheat);
+   void editCheat(int cheat);
+   void fillMatches();
+   void matchesEach(bool add);
+   void fieldDone(QObject *control);
+   CheatsModel *m_list;
+   CheatsModel *m_matches;
+   QPointer<QTableView> m_listView;
+   QPointer<QTableView> m_matchView;
    QPointer<QStackedWidget> m_pages;
-   QPointer<QPushButton> m_searchButton;
-   QPointer<QPushButton> m_applyButton;
+   QPointer<QDialog> m_editor;
    QPointer<QLabel> m_file;
-   QPointer<QCheckBox> m_applyAfterLoad;
-   QPointer<QCheckBox> m_applyAfterToggle;
+   QPointer<QLabel> m_count;
    QPointer<QLineEdit> m_filter;
-   QPointer<QWidget> m_manageButton;
-   QPointer<QTableWidget> m_results;
-   QPointer<QLabel> m_matchCount;
+   QPointer<QLineEdit> m_value;
+   QPointer<QPushButton> m_searchButton;
+   QPointer<QPushButton> m_run;
+   QPointer<QPushButton> m_add;
    QPointer<QButtonGroup> m_compare;
    QPointer<QButtonGroup> m_sizes;
-   QPointer<QLineEdit> m_value;
-   QPointer<QCheckBox> m_hex;
-   QPointer<QCheckBox> m_bigEndian;
-   QPointer<QPushButton> m_runButton;
-   QPointer<QPushButton> m_addButton;
-   bool m_building;
+   QPushButton *m_buttons[4]; /* edit, reset, up, down */
+   QCheckBox *m_flags[4];     /* after load, after toggle, big endian, hex */
+   size_t m_editing;
 protected:
    void closeEvent(QCloseEvent *event);
    void showEvent(QShowEvent *event);
    void moveEvent(QMoveEvent *event);
    void resizeEvent(QResizeEvent *event);
-   void paintEvent(QPaintEvent *event);
 };
+#endif
 
 class ViewOptionsWidget : public QWidget
 {

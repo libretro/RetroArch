@@ -52,6 +52,8 @@
 #include "../../../ui/companion/companion_core.h"
 #include "../../../ui/companion/companion_cheats.h"
 #include "../../../runloop.h"
+#include "../../../paths.h"
+#include "../../../cheat_manager.h"
 #include "../../../core_option_manager.h"
 #include <file/file_path.h>
 extern runloop_state_t test_runloop;
@@ -150,6 +152,7 @@ struct wimp_peek { companion_core_t *core; void *controller; };
 /* The controller's dock methods this harness drives, declared as an
  * informal category so the calls compile against the private class. */
 extern void companion_cheats_test_seed(void);
+extern bool companion_test_core_loaded;
 
 @interface NSObject (RACompanionDockTesting)
 - (int)paneViews:(int)pane into:(NSView**)views max:(int)max;
@@ -167,7 +170,7 @@ extern void companion_cheats_test_seed(void);
 - (void)chtSearchToggle:(id)sender;
 - (void)chtSearchAdd:(id)sender;
 - (void)chtMatchesChosen:(id)sender;
-- (BOOL)chtManage:(enum companion_cheats_manage)what with:(const char*)arg;
+- (BOOL)chtManage:(enum companion_cheats_action)what with:(const char*)arg;
 @end
 
 /* The first view of dock pane @pane (companion_dock_id), through the
@@ -947,8 +950,14 @@ int main(int argc, char **argv)
          NSTextField *cf;
          NSMenuItem *mi;
          NSUInteger fields_before, fields_after;
+         NSString *other;
+         FILE *f;
          id cds;
+         companion_cheats_row_t r;
+         companion_cheats_status_t st;
          companion_cheats_test_seed();
+         path_set(RARCH_PATH_CORE, "test_core");
+         companion_test_core_loaded = true;
          [ctrl performSelector:NSSelectorFromString(@"showCheats:") withObject:nil];
          pump(data, 200);
          cw = [ctrl valueForKey:@"chtWindow"];
@@ -966,7 +975,7 @@ int main(int argc, char **argv)
          /* the switch */
          [cds tableView:ct setObjectValue:[NSNumber numberWithBool:YES]
             forTableColumn:[ct tableColumnWithIdentifier:@"on"] row:0];
-         CHECK(companion_cheats_enabled(0), "the switch turns the cheat on");
+         CHECK(companion_cheats_row(0, &r) && r.enabled, "the switch turns the cheat on");
          CHECK([[cds tableView:ct objectValueForTableColumn:[ct tableColumnWithIdentifier:@"on"] row:0]
                boolValue], "and the row shows it");
          /* the filter */
@@ -981,20 +990,23 @@ int main(int argc, char **argv)
             notificationWithName:NSControlTextDidChangeNotification object:cf]];
          CHECK([ct numberOfRows] == 3, "and clearing it brings them back");
          /* the order */
-         CHECK([ctrl chtMoveFrom:0 to:2] && !strcmp(companion_cheats_desc(2), "Alpha")
-               && !strcmp(companion_cheats_desc(0), "Beta"), "a cheat moves (Beta, Gamma, Alpha)");
+         CHECK([ctrl chtMoveFrom:0 to:2] && companion_cheats_row(2, &r) && !strcmp(r.desc, "Alpha")
+               && companion_cheats_row(0, &r) && !strcmp(r.desc, "Beta"),
+               "a cheat moves (Beta, Gamma, Alpha)");
          CHECK([ct selectedRow] == 2, "and stays selected");
          /* a cheat's menu: copy after, then remove the copy */
          mi = [[[NSMenuItem alloc] initWithTitle:@"" action:NULL keyEquivalent:@""] autorelease];
          [ct selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
-         [mi setTag:COMPANION_CHEATS_ROW_COPY_AFTER];
+         [mi setTag:COMPANION_CHEATS_COPY_AFTER];
          [ctrl performSelector:NSSelectorFromString(@"chtRowChosen:") withObject:mi];
-         CHECK(companion_cheats_count() == 4 && !strcmp(companion_cheats_desc(1), "Beta"),
-               "Copy this cheat after (%lu cheats)", (unsigned long)companion_cheats_count());
-         [mi setTag:COMPANION_CHEATS_ROW_REMOVE];
+         companion_cheats_status(&st);
+         CHECK(st.rows == 4 && companion_cheats_row(1, &r) && !strcmp(r.desc, "Beta"),
+               "Copy this cheat after (%lu cheats)", (unsigned long)st.rows);
+         [mi setTag:COMPANION_CHEATS_REMOVE];
          [ct selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
          [ctrl performSelector:NSSelectorFromString(@"chtRowChosen:") withObject:mi];
-         CHECK(companion_cheats_count() == 3 && [ct numberOfRows] == 3, "Remove this cheat");
+         companion_cheats_status(&st);
+         CHECK(st.rows == 3 && [ct numberOfRows] == 3, "Remove this cheat");
          /* the fields: a handler change changes which apply */
          [ct selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
          [ctrl performSelector:NSSelectorFromString(@"chtEditCheat:") withObject:nil];
@@ -1008,17 +1020,30 @@ int main(int argc, char **argv)
                "the Emulator handler has fewer fields (%lu to %lu)",
                (unsigned long)fields_before, (unsigned long)fields_after);
          [ed orderOut:nil];
+         /* a change made elsewhere: the window follows */
+         cheat_manager_toggle_index(false, false, 1);
+         companion_core_iterate(peek->core, 1000);
+         CHECK([[cds tableView:ct objectValueForTableColumn:[ct tableColumnWithIdentifier:@"on"] row:1]
+               boolValue], "a toggle elsewhere shows");
          /* a file loaded: the current cheat follows */
-         CHECK([ctrl chtManage:COMPANION_CHEATS_LOAD_REPLACE with:"/cheats/Other.cht"]
+         other = [NSTemporaryDirectory() stringByAppendingPathComponent:@"Other.cht"];
+         if ((f = fopen([other UTF8String], "w")))
+         {
+            fputs("cheats = 2\ncheat0_desc = \"One\"\ncheat1_desc = \"Two\"\n", f);
+            fclose(f);
+         }
+         CHECK([ctrl chtManage:COMPANION_CHEATS_LOAD_REPLACE with:[other UTF8String]]
                && [ct numberOfRows] == 2
                && [[[ctrl valueForKey:@"chtFile"] stringValue] hasSuffix:@"Other.cht"],
                "Load Cheat File (Replace)");
+         remove([other UTF8String]);
          /* the search page */
          companion_cheats_test_seed();
          [ctrl performSelector:NSSelectorFromString(@"chtFill")];
          [ctrl chtSearchToggle:nil];
          mt = [ctrl valueForKey:@"chtMatches"];
-         CHECK(companion_cheats_search_active() && [mt numberOfRows] == 16,
+         companion_cheats_status(&st);
+         CHECK((st.flags & COMPANION_CHEATS_F_SEARCHING) && [mt numberOfRows] == 16,
                "the search starts, 16 matches (%ld)", (long)[mt numberOfRows]);
          CHECK([[[mt dataSource] tableView:mt objectValueForTableColumn:
                [mt tableColumnWithIdentifier:@"maddr"] row:5] isEqual:@"000005"],
@@ -1026,11 +1051,15 @@ int main(int argc, char **argv)
          [mt selectRowIndexes:[NSIndexSet indexSetWithIndex:4] byExtendingSelection:NO];
          [mt selectRowIndexes:[NSIndexSet indexSetWithIndex:6] byExtendingSelection:YES];
          [ctrl chtSearchAdd:nil];
-         CHECK(companion_cheats_count() == 5, "Add Cheat adds a cheat per selected row (%lu)",
-               (unsigned long)companion_cheats_count());
+         companion_cheats_status(&st);
+         CHECK(st.rows == 5, "Add Cheat adds a cheat per selected row (%lu)",
+               (unsigned long)st.rows);
          [ctrl chtSearchToggle:nil];
          CHECK([ct numberOfRows] == 5, "back on the list: the new cheats show");
          [cw orderOut:nil];
+         cheat_manager_state_free();
+         companion_test_core_loaded = false;
+         path_set(RARCH_PATH_CORE, "");
       }
       core_option_manager_free(test_runloop.core_options);
       test_runloop.core_options = NULL;

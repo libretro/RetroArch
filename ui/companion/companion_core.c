@@ -84,6 +84,7 @@
 #endif
 
 #include "companion_core.h"
+#include "companion_cheats.h"
 
 /* the entries and macros there can be (input_driver.c) */
 #define COMPANION_SHORTCUTS_MAX 16
@@ -2297,6 +2298,8 @@ void companion_core_iterate(companion_core_t *core, unsigned budget_us)
 
    if (!core)
       return;
+   if ((ret = (int)companion_cheats_changes()) && core->cb.on_cheats_changed)
+      core->cb.on_cheats_changed(core->ud, (unsigned)ret);
    companion_core_browse_poll(core);
    if (core->delete_done && core->delete_done->size)
       companion_core_delete_tell(core);

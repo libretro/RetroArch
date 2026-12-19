@@ -664,6 +664,7 @@ public slots:
    /* companion core download results (see ui_companion_qt_core_callbacks) */
    void onCoreThumbnailDownloaded(QString system, QString title, QString path, bool success);
    void onBrowseChanged();
+   void cheatsChanged(unsigned what);
    /* The stored thumbnail matches changed. */
    void onThumbnailsChanged(const QString &playlistPath);
    void onSingleThumbnailDownloadFinishedInternal(QString system, QString title, QString path, bool success);

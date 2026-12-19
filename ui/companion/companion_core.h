@@ -82,6 +82,9 @@ typedef struct companion_callbacks
     * not all of it (@ok false). Fired from companion_core_iterate()
     * after the listing it re-made has landed. (Last, as above.) */
    void (*on_delete_finished)(void *ud, const char *path, bool ok);
+   /* The cheats or the cheat search changed elsewhere (the menu, a
+    * hotkey): COMPANION_CHEATS_CHANGED_* in @what. (Last, as above.) */
+   void (*on_cheats_changed)(void *ud, unsigned what);
 } companion_callbacks_t;
 
 /* Lifecycle */
