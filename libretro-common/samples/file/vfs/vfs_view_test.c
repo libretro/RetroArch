@@ -426,6 +426,60 @@ static int64_t RETRO_CALLCONV paired_view_cb(struct retro_vfs_file_handle *f,
    return copy_view_cb(f, len > 4096 ? 4096 : len, ptr);
 }
 
+static unsigned cmp_opens, cmp_closes, cmp_fail_close;
+static bool cmp_fail_size;
+
+static struct retro_vfs_file_handle *RETRO_CALLCONV cmp_open(
+      const char *path, unsigned mode, unsigned hints)
+{
+   cmp_opens++;
+   if (!strcmp(path, "missing"))
+      return NULL;
+   return retro_vfs_file_open_impl(path, mode, hints);
+}
+
+static int64_t RETRO_CALLCONV cmp_size(struct retro_vfs_file_handle *f)
+{
+   return cmp_fail_size ? -1 : retro_vfs_file_size_impl(f);
+}
+
+static int RETRO_CALLCONV cmp_close(struct retro_vfs_file_handle *f)
+{
+   int ret = retro_vfs_file_close_impl(f);
+   return ++cmp_closes == cmp_fail_close ? -1 : ret;
+}
+
+static void test_compare_cleanup(void)
+{
+   struct retro_vfs_interface_info info;
+   install_shim_vfs(true);
+   shim_iface.open  = cmp_open;
+   shim_iface.size  = cmp_size;
+   shim_iface.close = cmp_close;
+   info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
+   info.iface = &shim_iface;
+   filestream_vfs_init(&info);
+
+   cmp_opens = cmp_closes = cmp_fail_close = 0;
+   CHECK(filestream_cmp("missing", FIXTURE) == -1
+         && cmp_opens == 1 && !cmp_closes, "missing source skips destination");
+   cmp_opens = cmp_closes = 0;
+   cmp_fail_size = true;
+   CHECK(filestream_cmp(FIXTURE, FIXTURE) == -1
+         && cmp_opens == 1 && cmp_closes == 1, "failed source size closes only source");
+   cmp_fail_size = false;
+   cmp_opens = cmp_closes = 0;
+   CHECK(filestream_cmp(FIXTURE, "missing") == -1
+         && cmp_opens == 2 && cmp_closes == 1, "missing destination closes source");
+   for (cmp_fail_close = 1; cmp_fail_close <= 2; cmp_fail_close++)
+   {
+      cmp_opens = cmp_closes = 0;
+      CHECK(filestream_cmp(FIXTURE, FIXTURE) == -1
+            && cmp_opens == 2 && cmp_closes == 2, "either close failure prevents equality");
+   }
+   install_shim_vfs(false);
+}
+
 static void test_short_io(void)
 {
    const char *copy = "vfs_view_copy.bin";
@@ -553,6 +607,7 @@ int main(void)
    test_update_stream();
    test_frontend_mapping();
    test_frontend_v7_mapping();
+   test_compare_cleanup();
    test_short_io();
    test_sha1();
 

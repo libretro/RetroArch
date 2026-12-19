@@ -2100,13 +2100,15 @@ int filestream_cmp(const char *src, const char *dst)
 {
    int ret = -1;
    int64_t left;
+   RFILE *fp_dst = NULL;
    RFILE *fp_src = filestream_open(src, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
-   RFILE *fp_dst = filestream_open(dst, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
-
-   if (fp_src && fp_dst && (left = filestream_get_size(fp_src)) >= 0
-         && left == filestream_get_size(fp_dst))
+   if (!fp_src)
+      return -1;
+   if ((left = filestream_get_size(fp_src)) >= 0)
+      fp_dst = filestream_open(dst, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (fp_dst && left == filestream_get_size(fp_dst))
    {
       ret = 0;
       while (left)
@@ -2138,16 +2140,10 @@ int filestream_cmp(const char *src, const char *dst)
       }
    }
 
-   if (fp_src)
-   {
-      filestream_close(fp_src);
-      fp_src = NULL;
-   }
-   if (fp_dst)
-   {
-      filestream_close(fp_dst);
-      fp_dst = NULL;
-   }
+   if (filestream_close(fp_src) != 0)
+      ret = -1;
+   if (fp_dst && filestream_close(fp_dst) != 0)
+      ret = -1;
    return ret;
 }
 
@@ -2649,8 +2645,10 @@ int filestream_close(RFILE *stream)
             (libretro_vfs_implementation_file*)fp);
 
    /* VFS close consumes the handle even on failure (VFS API v1). */
-   free(stream->rbuf);
-   free(stream->pbuf);
+   if (stream->rbuf)
+      free(stream->rbuf);
+   if (stream->pbuf)
+      free(stream->pbuf);
    free(stream);
 
    return output;
