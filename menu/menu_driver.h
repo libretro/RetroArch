@@ -1144,6 +1144,10 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
           || id == MENU_ENUM_LABEL_AUDIO_LATENCY
           || menu_setting_is_save_interval(id)
+#if defined(HAVE_SCREENSHOTS) && defined(HAVE_GFX_WIDGETS)
+          || id == MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_DURATION
+          || id == MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_FLASH
+#endif
           || id == MENU_ENUM_LABEL_MIDI_VOLUME
           || id == MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE
           || id == MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR

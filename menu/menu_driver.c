@@ -100,6 +100,9 @@
 #endif
 
 #include "../gfx/gfx_animation.h"
+#if defined(HAVE_SCREENSHOTS) && defined(HAVE_GFX_WIDGETS)
+#include "../gfx/gfx_widgets.h"
+#endif
 #include "../gfx/gfx_thumbnail_results.h"
 #include "../gfx/gfx_thumbnail.h"
 #include <streams/image_texture_file.h>
@@ -5306,6 +5309,30 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
+#if defined(HAVE_SCREENSHOTS) && defined(HAVE_GFX_WIDGETS)
+   if (id == MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_DURATION)
+   {
+      /* Widget hold times: 5 s, 2 s, 500 ms and a minimum visible tick. */
+      int width = value == NOTIFICATION_SHOW_SCREENSHOT_DURATION_NORMAL ? 30
+                : value == NOTIFICATION_SHOW_SCREENSHOT_DURATION_FAST ? 12
+                : value == NOTIFICATION_SHOW_SCREENSHOT_DURATION_VERY_FAST ? 3 : 1;
+      rect(ctx, dims, x - 15 * u, y, 30 * u, u, idle);
+      rect(ctx, dims, x - 15 * u, y - 2 * u, width * u, 5 * u, color);
+      return;
+   }
+   if (id == MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_FLASH)
+   {
+      /* Static pulse. Fast halves both the rise and the fade time. */
+      int step = value == NOTIFICATION_SHOW_SCREENSHOT_FLASH_FAST ? 2 : 4;
+      int left = x - 15 * u;
+      rect(ctx, dims, left, y + 3 * u, 30 * u, u, idle);
+      if (value != NOTIFICATION_SHOW_SCREENSHOT_FLASH_OFF)
+         for (i = 0; i < 7; i++)
+            rect(ctx, dims, left + (int)i * step * u, y + ((int)i - 4) * u,
+                  step * u, (7 - i) * u, color);
+      return;
+   }
+#endif
    if (menu_setting_is_save_interval(id))
    {
       /* Separate the first few seconds, then widen the gap once per
