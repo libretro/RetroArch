@@ -10754,9 +10754,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    unsigned video_height          = VIDEO_SCALE_H(video_info->dims);
    unsigned
       materialui_color_theme      = video_info->materialui_color_theme;
-   bool video_fullscreen          = video_info->fullscreen;
-   bool mouse_grabbed             = video_info->input_driver_grab_mouse_state;
-   bool menu_mouse_enable         = video_info->menu_mouse_enable;
+   bool cursor_visible            = video_info->menu_mouse_enable &&
+         (video_info->fullscreen || video_info->input_driver_grab_mouse_state);
    gfx_animation_t *p_anim        = anim_get_ptr();
 
    if (!mui)
@@ -10833,12 +10832,14 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
     * Media controls can change bar visibility at the start of a frame. */
    {
       uintptr_t tex_list[MUI_FRAME_TEXTURE_COUNT];
-      uintptr_t tex_bg = GFX_SURFACE_HANDLE(mui->textures.bg);
+      uintptr_t tex_bg = libretro_running ? 0 : GFX_SURFACE_HANDLE(mui->textures.bg);
       bool show_bars = !mui->media.view.statusbars_hidden;
       unsigned nav_dims = show_bars ? materialui_visible_nav_dims(mui) : 0;
 
-      tex_list[MUI_TEXTURE_POINTER] =
-            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]);
+      /* Unset navigation tabs also index slot zero (the pointer). */
+      if (nav_dims || cursor_visible)
+         tex_list[MUI_TEXTURE_POINTER] =
+               GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]);
       if (show_bars)
       {
          unsigned tex_end = video_info->battery_level_enable
@@ -11156,7 +11157,8 @@ draw_viewer:
    menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_MATERIAL, mui->font_data.list.font);
 
    /* Draw mouse cursor */
-   if (     (mui->flags & MUI_FLAG_SHOW_MOUSE)
+   if (     cursor_visible
+         && (mui->flags & MUI_FLAG_SHOW_MOUSE)
          && (mui->pointer.type != MENU_POINTER_DISABLED))
    {
       float color_white[16] = {
@@ -11165,20 +11167,17 @@ draw_viewer:
          1.0f, 1.0f, 1.0f, 1.0f,
          1.0f, 1.0f, 1.0f, 1.0f
       };
-      bool cursor_visible   = (video_fullscreen || mouse_grabbed) &&
-            menu_mouse_enable;
 
-      if (cursor_visible)
-         gfx_display_draw_cursor(
-               p_disp,
-               userdata,
-               video_info->dims,
-               cursor_visible,
-               color_white,
-               mui->cursor_size,
-               tex_list[MUI_TEXTURE_POINTER],
-               VIDEO_POS_X(mui->pointer.pos),
-               VIDEO_POS_Y(mui->pointer.pos));
+      gfx_display_draw_cursor(
+            p_disp,
+            userdata,
+            video_info->dims,
+            cursor_visible,
+            color_white,
+            mui->cursor_size,
+            tex_list[MUI_TEXTURE_POINTER],
+            VIDEO_POS_X(mui->pointer.pos),
+            VIDEO_POS_Y(mui->pointer.pos));
    }
 
    /* Undo any transparency adjustments caused
