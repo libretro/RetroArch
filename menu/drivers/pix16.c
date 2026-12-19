@@ -2911,39 +2911,37 @@ static const char *pix16_help_label(pix16_t *pix, file_list_t *list, size_t i)
    return *pix->entry.rich_label ? pix->entry.rich_label : path;
 }
 
-static const char *pix16_list_title(pix16_t *pix, file_list_t *list,
-      size_t i, bool split)
+/* Both views are consumed before the next row reuses pix->entry. */
+static const char *pix16_list_row(pix16_t *pix, file_list_t *list,
+      size_t i, bool split, const char **value)
 {
-   const char *path;
+   const struct item_file *item = &list->list[i];
+   const char *path, *badge = NULL;
    MENU_ENTRY_INITIALIZE(pix->entry);
    pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
-                    | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                    | MENU_ENTRY_FLAG_VALUE_ENABLED;
-   /* The preview panel hides file badges. Skip their value callbacks
-    * when the draw can borrow the path, but keep size and date values. */
-   if (split && (list->browser_sortable || list->browser_preview)
-         && menu_entry_is_filename(list->list[i].type))
+                    | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+   if (!(split && menu_entry_is_filename(item->type)
+            && menu_entry_has_browser_badge(list, i)))
    {
-      const menu_file_list_cbs_t *cbs =
-            (const menu_file_list_cbs_t*)list->list[i].actiondata;
-      if (cbs && !cbs->setting && !cbs->file_unit)
-         pix->entry.flags &= ~MENU_ENTRY_FLAG_VALUE_ENABLED;
+      if (list->browser_sortable || list->browser_preview)
+         badge = menu_cbs_get_file_badge(item, &pix->entry.spacing);
+      if (!badge)
+         pix->entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    }
    path = menu_entry_get_draw(&pix->entry, i, list);
-   return *pix->entry.rich_label ? pix->entry.rich_label : path;
-}
 
-static const char *pix16_entry_value(const menu_entry_t *entry,
-      bool split, unsigned type)
-{
-   /* In the preview layout the extension already identifies a file.
-    * Keep directory markers, but give filenames the rest of the row. */
-   if (split && type != FILE_TYPE_DIRECTORY && type != FILE_TYPE_PARENT_DIRECTORY
-         && !entry->file_metadata)
-      return NULL;
-   if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
-      return entry->password_value;
-   return entry->value;
+   /* The preview panel hides file badges, but keeps directory
+    * markers and size or date metadata. */
+   if (split && item->type != FILE_TYPE_DIRECTORY
+         && item->type != FILE_TYPE_PARENT_DIRECTORY && !pix->entry.file_metadata)
+      *value = NULL;
+   else if (badge)
+      *value = badge;
+   else if (pix->entry.enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
+      *value = pix->entry.password_value;
+   else
+      *value = pix->entry.value;
+   return *pix->entry.rich_label ? pix->entry.rich_label : path;
 }
 
 static void pix16_diagram_rect(void *ctx, unsigned dims, int x, int y,
@@ -3178,9 +3176,24 @@ static void pix16_dropdown(pix16_t *pix, int right, int y, uint16_t color)
 static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       int left, int right, int y, uint16_t color, bool selected)
 {
-   size_t units = pix16_measure_units(value, 24);
-   size_t cols  = units > 24 ? 12 : (units + 1) / 2;
-   int width    = (int)(units > 24 ? 24 : units) * PIX16_UNIT_W;
+   size_t units;
+   size_t cols;
+   int width;
+
+   /* File badges and formatted metadata already have an ASCII
+    * column count. Hidden badges never reach this function. */
+   if ((pix->entry.file_metadata
+            || !(pix->entry.flags & MENU_ENTRY_FLAG_VALUE_ENABLED))
+         && pix->entry.spacing && pix->entry.spacing <= 12)
+   {
+      cols = pix->entry.spacing;
+      pix16_text(pix, right - (int)cols * 2 * PIX16_UNIT_W, y, value, color, 1, 0);
+      return cols;
+   }
+
+   units = pix16_measure_units(value, 24);
+   cols  = units > 24 ? 12 : (units + 1) / 2;
+   width = (int)(units > 24 ? 24 : units) * PIX16_UNIT_W;
    if (menu_entry_is_settings_link(&pix->entry))
    {
       int i;
@@ -3456,8 +3469,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
 
       int text_y = row_y + (PIX16_ROW_H - 7) / 2;
       pix16_hit_add(pix, inner_x, row_y, inner_w, PIX16_ROW_H, PIX16_HIT_ENTRY, i);
-      label = pix16_list_title(pix, list, i, split);
-      value = pix16_entry_value(&pix->entry, split, list->list[i].type);
+      label = pix16_list_row(pix, list, i, split, &value);
 
       if (selected)
       {
@@ -7323,8 +7335,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
       int right        = x + w - 12;
 
       pix16_hit_add(pix, x + 6, row_y, w - 12, PIX16_J_ROW_H, PIX16_HIT_ENTRY, i);
-      label = pix16_list_title(pix, list, i, split);
-      value = pix16_entry_value(&pix->entry, split, list->list[i].type);
+      label = pix16_list_row(pix, list, i, split, &value);
       if (list->list[i].label && string_is_equal(list->list[i].label, PIX16_FAV_LABEL))
          value = NULL;   /* the toggle has no "..." */
 
