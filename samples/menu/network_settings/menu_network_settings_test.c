@@ -510,6 +510,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
       goto restore;
    }
    preview_fixture_duplicate_names = true;
+   preview_fixture_case_pair = extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS;
    settings->uints.menu_file_browser_extension_display = extension_mode;
    strlcpy(settings->arrays.smb_client_server_address, "preview.test",
          sizeof(settings->arrays.smb_client_server_address));
@@ -674,12 +675,15 @@ static void smb_progressive_browser(enum menu_action completion_action,
          "SMB completion preserves the selected filename across publication");
    {
       bool correct = true;
+      bool saw_case_pair = false;
       for (index = 0; buf && index < buf->size; index++)
       {
          menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)buf->list[index].actiondata;
          const char *name = buf->list[index].path;
          unsigned expected = extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS
             ? MENU_FILE_BROWSER_EXTENSION_STATE_FULL : MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+         if (string_is_equal(name, "Z_0017.rom"))
+            saw_case_pair = true;
          if (!cbs || buf->list[index].type == FILE_TYPE_PARENT_DIRECTORY)
             continue;
          if (extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY
@@ -715,6 +719,8 @@ static void smb_progressive_browser(enum menu_action completion_action,
             }
          }
       }
+      if (preview_fixture_case_pair)
+         CHECK(saw_case_pair, "SMB publication includes the case variant of the selected file");
       CHECK(correct, "staged SMB rows preserve extension display and duplicate hints");
    }
 finish:

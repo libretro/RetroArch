@@ -11489,8 +11489,8 @@ static size_t menu_preview_find_row(const file_list_t *list, size_t previous,
       return previous;
 
    /* Probe large name-sorted lists without building a separate index.
-    * Archive groups and case ties can break the assumed order, so only
-    * accept an exact hit and keep the scan for all other cases. */
+    * Archive groups can break name ordering, so keep the full scan
+    * as a fallback whenever the probe cannot find an exact match. */
    if (list->browser_sortable && list->size >= 64
          && (type == FILE_TYPE_DIRECTORY || menu_entry_is_filename(type)))
    {
@@ -11515,6 +11515,14 @@ static size_t menu_preview_find_row(const file_list_t *list, size_t previous,
             {
                if (item->type == type && string_is_equal(item->path, path))
                   return mid;
+               /* Case-sensitive shares can have several spellings of
+                * the same folded name. Check the tied run first. */
+               i = mid;
+               while (i > lo && string_is_equal_noncase(list->list[i - 1].path, path))
+                  i--;
+               for (; i < hi && string_is_equal_noncase(list->list[i].path, path); i++)
+                  if (list->list[i].type == type && string_is_equal(list->list[i].path, path))
+                     return i;
                break;
             }
             if (order < 0)
