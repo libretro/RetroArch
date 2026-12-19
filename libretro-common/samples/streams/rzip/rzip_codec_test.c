@@ -535,6 +535,29 @@ static void check_printf(const char *path)
       CHECK(expected && read_back(path, expected, len, &ms),
             "formatted output round trip");
    }
+   /* End the small buffer with a NUL and cross a chunk with a
+    * literal percent. Widths and longer formats still use printf. */
+   st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_WRITE);
+   CHECK(st, "open single-byte writer");
+   if (st && expected)
+   {
+      memset(expected, 'x', chunk);
+      expected[8191] = 0;
+      memcpy(expected + chunk, "%\n\xff  Z!", 7);
+      CHECK(rzipstream_printf(st, "") == 0
+            && rzipstream_write(st, expected, 8191) == 8191
+            && rzipstream_printf(st, "%c", 0) == 1
+            && rzipstream_write(st, expected + 8192, chunk - 8192) == chunk - 8192
+            && rzipstream_printf(st, "%%") == 1
+            && rzipstream_printf(st, "\n") == 1
+            && rzipstream_printf(st, "%c", 255) == 1
+            && rzipstream_printf(st, "%3c", 'Z') == 3
+            && rzipstream_printf(st, "!") == 1
+            && rzipstream_tell(st) == chunk + 7, "single-byte formatting");
+   }
+   if (st)
+      CHECK(!rzipstream_close(st) && expected
+            && read_back(path, expected, chunk + 7, &ms), "single-byte output");
    /* Leave 63 or 64 bytes in the small input buffer. Check growth
     * before formatting, an exact fit and a retry with a fresh va_list. */
    if (expected)

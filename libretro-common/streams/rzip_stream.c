@@ -1578,13 +1578,14 @@ static bool rzipstream_printf_prepare(rzipstream_t *stream)
 }
 
 /* Format directly into uncommitted space in the current chunk. */
-int rzipstream_vprintf(rzipstream_t *stream, const char* format, va_list args)
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int rzipstream_format_line(rzipstream_t *stream, const char* format, va_list args)
 {
    va_list copy;
    size_t avail;
    int len;
-   if (!stream || !stream->is_writing || stream->write_failed || !format)
-      return -1;
    if (stream->in_buf_size - stream->in_buf_ptr < 64
          && !rzipstream_printf_prepare(stream))
       goto error;
@@ -1615,6 +1616,30 @@ int rzipstream_vprintf(rzipstream_t *stream, const char* format, va_list args)
 error:
    stream->write_failed = true;
    return -1;
+}
+
+int rzipstream_vprintf(rzipstream_t *stream, const char* format, va_list args)
+{
+   int c;
+   if (!stream || !stream->is_writing || stream->write_failed || !format)
+      return -1;
+
+   /* Single bytes need neither formatting nor speculative growth.
+    * Leave widths, modifiers and compound formats to vsnprintf. */
+   if (!*format)
+      return 0;
+   if (*format == '%')
+   {
+      if ((format[1] != 'c' && format[1] != '%') || format[2])
+         return rzipstream_format_line(stream, format, args);
+      c = format[1] == 'c' ? va_arg(args, int) : '%';
+   }
+   else if (format[1])
+      return rzipstream_format_line(stream, format, args);
+   else
+      c = *format;
+
+   return rzipstream_putc(stream, c) == EOF ? -1 : 1;
 }
 
 /* Writes formatted output to an RZIP file.
