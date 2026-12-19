@@ -1919,21 +1919,46 @@ static int filestream_copy_loop(const char *src, const char *dst)
    }
    if (n < 0)
    {
-      /* Bulk reads normally bypass read-ahead. Stop probing once
-       * lending ends and continue at the first unread byte. */
-      char *bulk = buf ? (char*)realloc(buf, buf_len) : (char*)malloc(buf_len);
-      if (bulk)
-         scratch = buf = bulk;
-      else
+      /* A frontend handle need not be a native file. Use the size
+       * only to choose scratch space, never to bound the copy. */
+      int64_t size = filestream_open_cb && !filestream_size_cb
+         ? -1 : filestream_backend_size(fp_src);
+      size_t capacity = (uint64_t)size < buf_len ? (size_t)size : buf_len;
+      for (;;)
       {
-         /* A failed realloc leaves the long parent buffer intact. */
-         scratch = stack_buf;
-         buf_len = sizeof(stack_buf);
+         if (capacity <= sizeof(stack_buf))
+         {
+            scratch = stack_buf;
+            capacity = sizeof(stack_buf);
+         }
+         else
+         {
+            char *bulk = buf ? (char*)realloc(buf, capacity)
+                             : (char*)malloc(capacity);
+            if (bulk)
+               scratch = buf = bulk;
+            else
+            {
+               scratch = stack_buf;
+               capacity = sizeof(stack_buf);
+               buf_len = capacity;
+            }
+         }
+
+         while ((n = filestream_backend_read(fp_src, scratch, capacity)) > 0)
+         {
+            if ((uint64_t)n > capacity
+                  || !filestream_write_all(fp_dst, (const uint8_t*)scratch, n, NULL))
+               goto end;
+            /* Switch to bulk reads if a growing or synthetic source
+             * exceeds its reported length. */
+            if (capacity < buf_len && (size -= n) < 0)
+               break;
+         }
+         if (n <= 0)
+            break;
+         capacity = buf_len;
       }
-      while ((n = filestream_backend_read(fp_src, scratch, buf_len)) > 0)
-         if (n > (int64_t)buf_len
-               || !filestream_write_all(fp_dst, (const uint8_t*)scratch, n, NULL))
-            goto end;
    }
    ret = (n < 0) ? -1 : 0;
 

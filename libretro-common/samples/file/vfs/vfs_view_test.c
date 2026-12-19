@@ -602,6 +602,58 @@ static void test_copy_parent(void)
    install_shim_vfs(false);
 }
 
+static int64_t copy_size_hint;
+static uint64_t first_request, largest_request;
+
+static int64_t RETRO_CALLCONV copy_size(struct retro_vfs_file_handle *f)
+{
+   (void)f;
+   return copy_size_hint;
+}
+
+static int64_t RETRO_CALLCONV copy_read(struct retro_vfs_file_handle *f,
+      void *buf, uint64_t len)
+{
+   if (!first_request)
+      first_request = len;
+   if (len > largest_request)
+      largest_request = len;
+   return short_read_cb(f, buf, len);
+}
+
+static void test_copy_size_hints(void)
+{
+   const char *copy = "vfs_view_hint_copy.bin";
+   static const int hints[] = { -2, -1, 0, 1, 512, 513, 4096 };
+   struct retro_vfs_interface_info info;
+   unsigned i;
+   install_shim_vfs(true);
+   filestream_set_mapped_ptr_cb(NULL);
+   info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
+   info.iface = &shim_iface;
+   shim_iface.read = copy_read;
+   shim_iface.write = short_write_cb;
+   for (i = 0; i < sizeof(hints) / sizeof(hints[0]); i++)
+   {
+      copy_size_hint = hints[i];
+      first_request = largest_request = 0;
+      shim_iface.size = copy_size_hint == -2 ? NULL : copy_size;
+      filestream_vfs_init(&info);
+      CHECK(!filestream_copy(FIXTURE, copy), "copy reads beyond the size hint");
+      if (copy_size_hint >= 0)
+         CHECK(first_request == (copy_size_hint <= 512
+                  ? 512 : (uint64_t)copy_size_hint),
+               "initial read uses the stack window or reported size");
+      CHECK(largest_request > 4096, "underreported size returns to bulk reads");
+      shim_iface.size = retro_vfs_file_size_impl;
+      filestream_vfs_init(&info);
+      CHECK(filestream_matches_buf(copy, body, FILE_LEN),
+            "short reads and writes preserve bytes across buffer growth");
+   }
+   install_shim_vfs(false);
+   filestream_delete(copy);
+}
+
 static void test_short_io(void)
 {
    const char *copy = "vfs_view_copy.bin";
@@ -764,6 +816,7 @@ int main(void)
    test_frontend_v7_mapping();
    test_compare_cleanup();
    test_copy_parent();
+   test_copy_size_hints();
    test_short_io();
    test_sha1();
 
