@@ -72,6 +72,8 @@
 #include <streams/file_stream.h>
 static unsigned io_seeks, io_reads, io_ats;
 static uint64_t io_bytes;
+static int64_t io_limit;
+static int io_force_seek, io_stop;
 int64_t __real_filestream_seek(RFILE *stream, int64_t offset, int origin);
 int64_t __real_filestream_read(RFILE *stream, void *data, int64_t length);
 int64_t __real_filestream_read_at(RFILE *stream, void *data, int64_t length,
@@ -83,6 +85,10 @@ int64_t __wrap_filestream_seek(RFILE *stream, int64_t offset, int origin)
 }
 int64_t __wrap_filestream_read(RFILE *stream, void *data, int64_t length)
 {
+   if (io_stop && io_reads)
+      return 0;
+   if (io_limit && length > io_limit)
+      length = io_limit;
    io_reads++;
    if (length > 0) io_bytes += (uint64_t)length;
    return __real_filestream_read(stream, data, length);
@@ -92,7 +98,14 @@ int64_t __wrap_filestream_read(RFILE *stream, void *data, int64_t length)
 int64_t __wrap_filestream_read_at(RFILE *stream, void *data, int64_t length,
       int64_t offset)
 {
-   int64_t got = __real_filestream_read_at(stream, data, length, offset);
+   int64_t got;
+   if (io_force_seek)
+      return -1;
+   if (io_stop && io_reads)
+      return 0;
+   if (io_limit && length > io_limit)
+      length = io_limit;
+   got = __real_filestream_read_at(stream, data, length, offset);
    if (got >= 0)
    {
       io_reads++; io_ats++;
@@ -1130,6 +1143,49 @@ static int far_feed_check(void)
    return 0;
 }
 
+#ifdef DT_COUNT_IO
+/* Cap real file reads to split a complete head into 16 pieces. A
+ * positional retry must advance the offset, and the seek fallback
+ * must only reposition once. The eager path should stay resident. */
+static void test_split_file_reads(const char *path, const uint8_t *ref)
+{
+   static const char *cases[] = {
+      "split file reads at successive offsets",
+      "split file reads after a single seek",
+      "split file reads into the resident buffer"
+   };
+   data_transfer_t *dt;
+   unsigned mode;
+   io_limit = KEEP / 16;
+   for (mode = 0; mode < 3; mode++)
+   {
+      const uint8_t *base;
+      size_t len = 0;
+      io_force_seek = mode == 1;
+      io_reads = io_ats = io_seeks = 0;
+      dt = mode == 2 ? data_transfer_open_window_ex(path, 0, KEEP)
+                     : data_transfer_open_window(path, KEEP);
+      base = dt ? data_transfer_window_base(dt, &len) : NULL;
+      if (!base || len != KEEP || data_transfer_window_resident(dt) != len
+            || io_reads != 16 || io_seeks != (mode == 2 || io_ats ? 0u : 1u)
+            || (mode == 2 && (io_ats || data_transfer_window_is_reserved(dt)))
+            || memcmp(base, ref, KEEP))
+         fail(cases[mode]);
+      else
+         ok(cases[mode]);
+      data_transfer_free(dt);
+   }
+   io_reads = 0;
+   io_stop  = 1;
+   dt = data_transfer_open_window(path, KEEP);
+   if (dt)
+      fail("EOF after a partial head must fail the open");
+   data_transfer_free(dt);
+   io_stop = 0;
+   io_limit = 0;
+}
+#endif
+
 int main(void)
 {
    const char *path = "dtwin.bin";
@@ -1143,6 +1199,9 @@ int main(void)
    /* A whole first read can use an owned buffer. The same file
     * one byte over the limit still uses a moving window. */
    f = fopen(path, "wb"); fwrite(ref, 1, 65536, f); fclose(f);
+#ifdef DT_COUNT_IO
+   test_split_file_reads(path, ref);
+#endif
    if (!(dt = data_transfer_open_window_ex(path, 0, 65536)))
    { fail("open resident window"); return 1; }
    base = data_transfer_window_base(dt, &blen);
