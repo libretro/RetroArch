@@ -27,19 +27,28 @@ static record_audio_queue_t *record_audio_queue_create(unsigned channels,
          || max_frames>((size_t)-1-sizeof(record_audio_packet_t))/frame_bytes
          || capacity_bytes<sizeof(record_audio_packet_t)+max_frames*frame_bytes
          || capacity_bytes>(size_t)-1/2) return NULL;
-   /* The queue owns one maximum packet of staging until teardown.
-    * Keep its samples off the cache line updated by the producer and
-    * leave them untouched until a packet actually needs copying. */
    if (max_frames*frame_bytes>(size_t)-1-sizeof(*q)-padding) return NULL;
-   q=(record_audio_queue_t*)malloc(sizeof(*q)+padding+max_frames*frame_bytes);
-   if (!q) return NULL;
-   memset(q,0,sizeof(*q));
+   q=NULL;
+   if (mirror)
+   {
+      /* Both peeks can lend every packet, even across a wrap. */
+      q=(record_audio_queue_t*)calloc(1,sizeof(*q));
+      if (!q) return NULL;
+      if (!retro_spsc_try_init_mirrored(&q->data,capacity_bytes))
+      { free(q); q=NULL; }
+   }
+   if (!q)
+   {
+      /* Keep one aligned packet for split payloads in the plain ring. */
+      q=(record_audio_queue_t*)malloc(sizeof(*q)+padding+max_frames*frame_bytes);
+      if (!q) return NULL;
+      memset(q,0,sizeof(*q));
+      start=(uint8_t*)(q+1)+padding;
+      q->staging=(int16_t*)(start-((uintptr_t)start%RETRO_SPSC_CACHE_LINE));
+      if (!retro_spsc_init(&q->data,capacity_bytes))
+      { free(q); return NULL; }
+   }
    q->max_frames=max_frames; q->frame_bytes=frame_bytes;
-   start=(uint8_t*)(q+1)+padding;
-   q->staging=(int16_t*)(start-((uintptr_t)start%RETRO_SPSC_CACHE_LINE));
-   if (!(mirror ? retro_spsc_init_mirrored(&q->data,capacity_bytes)
-                : retro_spsc_init(&q->data,capacity_bytes)))
-   { free(q); return NULL; }
    q->slack=q->data.capacity-capacity_bytes;
    retro_atomic_int_init(&q->closed,0); return q;
 }
@@ -194,7 +203,7 @@ static int record_audio_queue_view(record_audio_queue_t *q,const int16_t **sampl
 int record_audio_queue_peek(record_audio_queue_t *q,const int16_t **samples,
       size_t *frames,uint64_t *timestamp)
 {
-   return record_audio_queue_view(q,samples,frames,timestamp,false);
+   return record_audio_queue_view(q,samples,frames,timestamp,q && q->data.mirror);
 }
 int record_audio_queue_peek_lend(record_audio_queue_t *q,const int16_t **samples,
       size_t *frames,uint64_t *timestamp)

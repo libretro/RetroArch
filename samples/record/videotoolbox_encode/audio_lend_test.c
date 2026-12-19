@@ -155,6 +155,7 @@ static void float_packets(bool mirror)
    converting = mirror ? record_audio_queue_new_mirrored(3, 3, 64)
                        : record_audio_queue_new(3, 3, 64);
    assert(converting && converting->data.capacity == 64);
+   assert((converting->staging == NULL) == (converting->data.mirror != 0));
    packets = (converting->data.mask + 1) / 2;
    converted = copies = 0;
    for (i = 0; i < packets; i++)
@@ -167,8 +168,14 @@ static void float_packets(bool mirror)
       assert(record_audio_queue_push_float(converting, input, 3, i * 3 + 3, narrow)
             == RECORD_AUDIO_BUSY);
       assert(converted == calls);
-      assert(record_audio_queue_peek_lend(converting, &pcm, &frames, &pts)
-            == RECORD_AUDIO_OK);
+      if (converting->data.mirror && (i & 1))
+         assert(record_audio_queue_peek(converting, &pcm, &frames, &pts)
+               == RECORD_AUDIO_OK);
+      else
+         assert(record_audio_queue_peek_lend(converting, &pcm, &frames, &pts)
+               == RECORD_AUDIO_OK);
+      if (converting->data.mirror)
+         assert(retro_spsc_read_avail(&converting->data) == 9 * sizeof(*pcm));
       assert(frames == 3 && pts == i * 3);
       for (j = 0; j < 9; j++) assert(pcm[j] == (int16_t)input[j]);
       assert(record_audio_queue_ack(converting));

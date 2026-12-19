@@ -251,7 +251,7 @@ bool retro_spsc_init(retro_spsc_t *q, size_t min_capacity)
    return true;
 }
 
-bool retro_spsc_init_mirrored(retro_spsc_t *q, size_t min_capacity)
+bool retro_spsc_try_init_mirrored(retro_spsc_t *q, size_t min_capacity)
 {
 #ifdef SPSC_MIRROR
    size_t   cap, size, granule;
@@ -278,8 +278,17 @@ bool retro_spsc_init_mirrored(retro_spsc_t *q, size_t min_capacity)
       retro_atomic_size_init(&q->tail, 0);
       return true;
    }
+#else
+   (void)q;
+   (void)min_capacity;
 #endif
-   return retro_spsc_init(q, min_capacity);
+   return false;
+}
+
+bool retro_spsc_init_mirrored(retro_spsc_t *q, size_t min_capacity)
+{
+   return retro_spsc_try_init_mirrored(q, min_capacity)
+       || retro_spsc_init(q, min_capacity);
 }
 
 void retro_spsc_free(retro_spsc_t *q)

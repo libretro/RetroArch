@@ -214,6 +214,10 @@ bool retro_spsc_init(retro_spsc_t *q, size_t min_capacity);
  */
 bool retro_spsc_init_mirrored(retro_spsc_t *q, size_t min_capacity);
 
+/* As above, but return false without allocating a plain ring if the
+ * caller needs a different storage layout for the fallback. */
+bool retro_spsc_try_init_mirrored(retro_spsc_t *q, size_t min_capacity);
+
 /**
  * retro_spsc_free:
  * @q : The queue.

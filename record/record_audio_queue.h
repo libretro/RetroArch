@@ -14,8 +14,9 @@ enum record_audio_queue_result
  * hard byte budget including per-packet headers, not a rounded ring limit. */
 record_audio_queue_t *record_audio_queue_new(unsigned channels,
       size_t max_frames,size_t capacity_bytes);
-/* Same packet budget. Try mapping the ring twice so peek_lend also
- * borrows across wraps. Fall back to the ordinary queue when unavailable. */
+/* Same packet budget. On a successful double mapping both peek functions
+ * borrow across wraps and retain payload capacity until ack. Otherwise
+ * fall back to the ordinary queue. */
 record_audio_queue_t *record_audio_queue_new_mirrored(unsigned channels,
       size_t max_frames,size_t capacity_bytes);
 /* Immutable format; zero for NULL. */
