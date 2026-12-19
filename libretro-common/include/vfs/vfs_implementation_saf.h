@@ -72,6 +72,17 @@ bool retro_vfs_init_saf(JNIEnv *(*get_jni_env)(void), jobject activity_object);
  */
 bool retro_vfs_deinit_saf(void);
 
+/* Free only tree. The path points into serialized_path, which must
+ * remain valid until the caller finishes using the view. */
+struct retro_vfs_saf_path_view
+{
+   char *tree;
+   const char *path;
+};
+
+bool retro_vfs_path_view_saf(struct retro_vfs_saf_path_view *out,
+      const char *serialized_path);
+
 /*
  * Split a serialized "saf://" path string into tree and path components for use with this backend.
  * Returns true if successful or false if not.

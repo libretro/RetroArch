@@ -1681,12 +1681,11 @@ static libretro_vfs_implementation_file *vfs_file_open(
 #if defined(ANDROID) && defined(HAVE_SAF)
          case VFS_SCHEME_SAF:
             {
-               struct libretro_vfs_implementation_saf_path_split_result saf_split_result;
+               struct retro_vfs_saf_path_view saf_split_result;
                int fd;
-               if (!retro_vfs_path_split_saf(&saf_split_result, path))
+               if (!retro_vfs_path_view_saf(&saf_split_result, path))
                   goto error;
                fd = retro_vfs_file_open_saf(saf_split_result.tree, saf_split_result.path, mode);
-               free(saf_split_result.path);
                free(saf_split_result.tree);
                if (fd == -1)
                   goto error;
@@ -1833,11 +1832,10 @@ static libretro_vfs_implementation_file *vfs_file_open(
 #if defined(ANDROID) && defined(HAVE_SAF)
          case VFS_SCHEME_SAF:
             {
-               struct libretro_vfs_implementation_saf_path_split_result saf_split_result;
-               if (!retro_vfs_path_split_saf(&saf_split_result, path))
+               struct retro_vfs_saf_path_view saf_split_result;
+               if (!retro_vfs_path_view_saf(&saf_split_result, path))
                   goto error;
                stream->fd = retro_vfs_file_open_saf(saf_split_result.tree, saf_split_result.path, mode);
-               free(saf_split_result.path);
                free(saf_split_result.tree);
             }
             break;
@@ -4280,11 +4278,10 @@ int retro_vfs_file_remove_impl(const char *path)
 #if defined(ANDROID) && defined(HAVE_SAF)
       if (path_is_saf(path))
       {
-         struct libretro_vfs_implementation_saf_path_split_result saf_split_result;
-         if (!retro_vfs_path_split_saf(&saf_split_result, path))
+         struct retro_vfs_saf_path_view saf_split_result;
+         if (!retro_vfs_path_view_saf(&saf_split_result, path))
             return -1;
          ret = retro_vfs_file_remove_saf(saf_split_result.tree, saf_split_result.path);
-         free(saf_split_result.path);
          free(saf_split_result.tree);
          return ret;
       }
@@ -4428,19 +4425,16 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
       if (path_is_saf(old_path) && path_is_saf(new_path))
       {
          int ret;
-         struct libretro_vfs_implementation_saf_path_split_result saf_split_result_old, saf_split_result_new;
-         if (!retro_vfs_path_split_saf(&saf_split_result_old, old_path))
+         struct retro_vfs_saf_path_view saf_split_result_old, saf_split_result_new;
+         if (!retro_vfs_path_view_saf(&saf_split_result_old, old_path))
             return -1;
-         if (!retro_vfs_path_split_saf(&saf_split_result_new, new_path))
+         if (!retro_vfs_path_view_saf(&saf_split_result_new, new_path))
          {
-            free(saf_split_result_old.path);
             free(saf_split_result_old.tree);
             return -1;
          }
          ret = retro_vfs_file_rename_saf(saf_split_result_old.tree, saf_split_result_old.path, saf_split_result_new.tree, saf_split_result_new.path);
-         free(saf_split_result_new.path);
          free(saf_split_result_new.tree);
-         free(saf_split_result_old.path);
          free(saf_split_result_old.tree);
          return ret;
       }
@@ -5807,11 +5801,10 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (path_is_saf(path))
    {
-      struct libretro_vfs_implementation_saf_path_split_result saf_split_result;
-      if (!retro_vfs_path_split_saf(&saf_split_result, path))
+      struct retro_vfs_saf_path_view saf_split_result;
+      if (!retro_vfs_path_view_saf(&saf_split_result, path))
          return 0;
       ret = retro_vfs_stat_saf(saf_split_result.tree, saf_split_result.path, size);
-      free(saf_split_result.path);
       free(saf_split_result.tree);
       return ret;
    }
@@ -6067,11 +6060,10 @@ int retro_vfs_mkdir_impl(const char *dir)
    if (path_is_saf(dir))
    {
       int ret;
-      struct libretro_vfs_implementation_saf_path_split_result saf_split_result;
-      if (!retro_vfs_path_split_saf(&saf_split_result, dir))
+      struct retro_vfs_saf_path_view saf_split_result;
+      if (!retro_vfs_path_view_saf(&saf_split_result, dir))
          return -1;
       ret = retro_vfs_mkdir_saf(saf_split_result.tree, saf_split_result.path);
-      free(saf_split_result.path);
       free(saf_split_result.tree);
       return ret;
    }
@@ -6152,12 +6144,11 @@ int retro_vfs_rmdir_impl(const char *dir)
    if (path_is_saf(dir))
    {
       int ret;
-      struct libretro_vfs_implementation_saf_path_split_result saf_split_result;
-      if (!retro_vfs_path_split_saf(&saf_split_result, dir))
+      struct retro_vfs_saf_path_view saf_split_result;
+      if (!retro_vfs_path_view_saf(&saf_split_result, dir))
          return -1;
       ret = retro_vfs_file_remove_saf(saf_split_result.tree,
             saf_split_result.path);
-      free(saf_split_result.path);
       free(saf_split_result.tree);
       return ret == 0 ? 0 : -1;
    }
@@ -6797,13 +6788,12 @@ static int vfs_copy_open_fd(const char *path, bool write)
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (path_is_saf(path))
    {
-      struct libretro_vfs_implementation_saf_path_split_result split;
+      struct retro_vfs_saf_path_view split;
       int fd;
-      if (!retro_vfs_path_split_saf(&split, path))
+      if (!retro_vfs_path_view_saf(&split, path))
          return -1;
       fd = retro_vfs_file_open_saf(split.tree, split.path,
             write ? RETRO_VFS_FILE_ACCESS_WRITE : RETRO_VFS_FILE_ACCESS_READ);
-      free(split.path);
       free(split.tree);
       return fd;
    }
@@ -7255,14 +7245,13 @@ static libretro_vfs_implementation_dir *vfs_native_opendir(
 
    if (path_is_saf(name))
    {
-      struct libretro_vfs_implementation_saf_path_split_result saf_split_result;
-      if (!retro_vfs_path_split_saf(&saf_split_result, name))
+      struct retro_vfs_saf_path_view saf_split_result;
+      if (!retro_vfs_path_view_saf(&saf_split_result, name))
       {
          free(rdir);
          return NULL;
       }
       rdir->saf_directory = retro_vfs_opendir_saf(saf_split_result.tree, saf_split_result.path, include_hidden);
-      free(saf_split_result.path);
       free(saf_split_result.tree);
       if (rdir->saf_directory == NULL)
       {

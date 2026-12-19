@@ -50,6 +50,37 @@ static void check(int ok, const char *what)
       failures++;
 }
 
+static void test_path_view(void)
+{
+   char input[] = "saf://a%2Fb%25/dir/file%20name";
+   const char root[] = "saf://tree";
+   struct retro_vfs_saf_path_view view;
+   struct libretro_vfs_implementation_saf_path_split_result owned;
+
+   check(retro_vfs_path_view_saf(&view, input)
+         && !strcmp(view.tree, "a/b%")
+         && view.path == input + sizeof("saf://a%2Fb%25/") - 1,
+         "only the tree is decoded and the suffix is borrowed");
+   free(view.tree);
+   check(retro_vfs_path_view_saf(&view, root)
+         && view.path == root + sizeof(root) - 1,
+         "the tree root borrows the terminating NUL");
+   free(view.tree);
+   check(!retro_vfs_path_view_saf(&view, "other://tree")
+         && !view.tree && !view.path, "invalid scheme clears the view");
+
+   if (retro_vfs_path_split_saf(&owned, input))
+   {
+      memset(input, 0, sizeof(input));
+      check(!strcmp(owned.tree, "a/b%") && !strcmp(owned.path, "dir/file%20name"),
+            "the owning splitter still returns independent strings");
+      free(owned.path);
+      free(owned.tree);
+   }
+   else
+      check(0, "owning split");
+}
+
 static void test_stat(void)
 {
    int64_t size = -1;
@@ -160,6 +191,7 @@ int main(void)
    check(retro_vfs_init_saf(get_env, activity), "init finds every class and method it uses");
    if (!failures)
    {
+      test_path_view();
       test_stat();
       test_readdir();
       test_mutations();
