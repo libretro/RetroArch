@@ -2196,62 +2196,45 @@ static int filestream_compare_windows(
       int64_t left,
       const uint8_t *a, int64_t n, const uint8_t *b, int64_t m)
 {
-   uint8_t scratch[2][FILESTREAM_MATCHES_BUF_WINDOW];
-   uint8_t *buf_src = scratch[0];
-   uint8_t *buf_dst = scratch[1];
-   bool reverse = false;
+   uint8_t buf_src[FILESTREAM_MATCHES_BUF_WINDOW];
+   uint8_t buf_dst[FILESTREAM_MATCHES_BUF_WINDOW];
+   const uint8_t *pa, *pb;
 
+   /* Keep the original span pointers as lending state. Only refill
+    * exhausted spans, so each reader can use its entire window. */
    if (n < 0)
-   {
       a = buf_src;
-      if ((n = filestream_compare_span(src, left, buf_src, &a)) <= 0)
-         return -1;
-   }
    if (m < 0)
-   {
       b = buf_dst;
-      if ((m = filestream_compare_span(dst, left, buf_dst, &b)) <= 0)
-         return -1;
-   }
-   /* Drive the comparison from the larger first span. Each loan stays
-    * valid across calls on the other handle. */
-   if (n < m)
-   {
-      struct retro_vfs_file_handle *file = src;
-      const uint8_t *ptr = a;
-      int64_t len = n;
-      src = dst;
-      dst = file;
-      a = b;
-      b = ptr;
-      n = m;
-      m = len;
-      buf_src = scratch[1];
-      buf_dst = scratch[0];
-      reverse = true;
-   }
-
+   pa = a;
+   pb = b;
    for (;;)
    {
-      const uint8_t *cursor = a;
-      left -= n;
-      for (;;)
+      int ret;
+      size_t step;
+      if (n <= 0)
       {
-         int ret = memcmp(cursor, b, (size_t)m);
-         if (ret)
-            return reverse ? (ret < 0 ? 1 : -1) : ret;
-         if (n == m)
-            break;
-         cursor += m;
-         n -= m;
-         if ((m = filestream_compare_span(dst, n, buf_dst, &b)) <= 0)
+         if ((n = filestream_compare_span(src, left, buf_src, &a)) <= 0)
             return -1;
+         pa = a;
       }
+      if (m <= 0)
+      {
+         if ((m = filestream_compare_span(dst, left, buf_dst, &b)) <= 0)
+            return -1;
+         pb = b;
+      }
+      step = (size_t)(n < m ? n : m);
+      ret = memcmp(pa, pb, step);
+      if (ret)
+         return ret;
+      left -= step;
       if (!left)
          return 0;
-      if ((n = filestream_compare_span(src, left, buf_src, &a)) <= 0 ||
-            (m = filestream_compare_span(dst, n, buf_dst, &b)) <= 0)
-         return -1;
+      pa += step;
+      pb += step;
+      n -= step;
+      m -= step;
    }
 }
 
