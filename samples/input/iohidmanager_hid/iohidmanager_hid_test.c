@@ -71,33 +71,34 @@ Boolean CFStringGetCString(CFStringRef s, char *b, CFIndex l, uint32_t e)
 CFRange CFRangeMake(CFIndex a, CFIndex b) { CFRange r; r.location = a; r.length = b; return r; }
 CFIndex CFArrayGetCount(CFArrayRef a) { (void)a; return test_element_count; }
 const void *CFArrayGetValueAtIndex(CFArrayRef a, CFIndex i) {
-   static struct __IOHIDElement button;
+   static struct __IOHIDElement buttons[300];
    (void)a;
-   button.type = kIOHIDElementTypeInput_Button;
-   button.page = kHIDPage_Button;
-   button.usage = (uint32_t)i + 1;
-   button.cookie = (IOHIDElementCookie)(100 + i);
+   buttons[i].type = kIOHIDElementTypeInput_Button;
+   buttons[i].page = kHIDPage_Button;
+   buttons[i].usage = (uint32_t)i + 1;
+   buttons[i].cookie = (IOHIDElementCookie)(100 + i);
    if (test_duplicate_usages)
    {
       static const uint32_t usages[] = { 7, 7, 3, 3, 7, 5 };
       if (i < (CFIndex)ARRAY_SIZE(usages))
-         button.usage = usages[i];
+         buttons[i].usage = usages[i];
       else
       {
-         button.type = kIOHIDElementTypeInput_Misc;
-         button.page = kHIDPage_GenericDesktop;
-         button.usage = i == 8 ? kHIDUsage_GD_Y : kHIDUsage_GD_X;
+         buttons[i].type = kIOHIDElementTypeInput_Misc;
+         buttons[i].page = kHIDPage_GenericDesktop;
+         buttons[i].usage = i == 8 ? kHIDUsage_GD_Y : kHIDUsage_GD_X;
       }
    }
-   return &button;
+   return &buttons[i];
 }
 CFMutableArrayRef CFArrayCreateMutable(CFAllocatorRef a, CFIndex n,
       const CFArrayCallBacks *c) { (void)a; (void)n; (void)c; return NULL; }
+static unsigned test_array_copies, test_array_sorts;
 CFMutableArrayRef CFArrayCreateMutableCopy(CFAllocatorRef a, CFIndex n,
-      CFArrayRef s) { (void)a; (void)n; (void)s; return &test_elements; }
+      CFArrayRef s) { (void)a; (void)n; (void)s; test_array_copies++; return &test_elements; }
 void CFArrayAppendValue(CFMutableArrayRef a, const void *v) { (void)a; (void)v; }
 void CFArraySortValues(CFMutableArrayRef a, CFRange r, CFComparatorFunction f,
-      void *c) { (void)a; (void)r; (void)f; (void)c; }
+      void *c) { (void)a; (void)r; (void)f; (void)c; test_array_sorts++; }
 CFMutableDictionaryRef CFDictionaryCreateMutable(CFAllocatorRef a, CFIndex n,
       const CFDictionaryKeyCallBacks *k, const CFDictionaryValueCallBacks *v)
 { (void)a; (void)n; (void)k; (void)v; return NULL; }
@@ -286,6 +287,11 @@ int main(void)
       test_element_count = 300;
       iohidmanager_hid_device_add(device, test_hid);
       a = (struct iohidmanager_hid_adapter*)test_hid->slots[0].data;
+      if (test_array_copies || test_array_sorts)
+      {
+         printf("FAIL: ordered elements copied or sorted\n");
+         return 1;
+      }
       if (!a || test_value_callbacks != 1 || a->input.controls.button_count != 32)
          return 1;
       for (i = 0; i < 32; i++)
@@ -303,6 +309,8 @@ int main(void)
       test_element_count = 64;
       iohidmanager_hid_device_add(device, test_hid);
       a = (struct iohidmanager_hid_adapter*)test_hid->slots[0].data;
+      if (test_array_copies != 1 || test_array_sorts != 1)
+         return 1;
       if (!a || a->input.controls.axis_count != AXES
             || a->input.controls.button_count != ARRAY_SIZE(expected))
          return 1;

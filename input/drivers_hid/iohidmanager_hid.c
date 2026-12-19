@@ -103,18 +103,35 @@ static CFComparisonResult iohidmanager_sort_elements(const void *val1, const voi
 {
    uint32_t page1   = (uint32_t)IOHIDElementGetUsagePage((IOHIDElementRef)val1);
    uint32_t page2   = (uint32_t)IOHIDElementGetUsagePage((IOHIDElementRef)val2);
-   uint32_t use1    = (uint32_t)IOHIDElementGetUsage((IOHIDElementRef)val1);
-   uint32_t use2    = (uint32_t)IOHIDElementGetUsage((IOHIDElementRef)val2);
-   uint32_t cookie1 = (uint32_t)IOHIDElementGetCookie((IOHIDElementRef)val1);
-   uint32_t cookie2 = (uint32_t)IOHIDElementGetCookie((IOHIDElementRef)val2);
+   uint32_t use1, use2, cookie1, cookie2;
 
    if (page1 != page2)
       return (CFComparisonResult)(page1 > page2);
 
+   use1 = (uint32_t)IOHIDElementGetUsage((IOHIDElementRef)val1);
+   use2 = (uint32_t)IOHIDElementGetUsage((IOHIDElementRef)val2);
    if (use1 != use2)
-       return (CFComparisonResult)(use1 > use2);
+      return (CFComparisonResult)(use1 > use2);
 
+   cookie1 = (uint32_t)IOHIDElementGetCookie((IOHIDElementRef)val1);
+   cookie2 = (uint32_t)IOHIDElementGetCookie((IOHIDElementRef)val2);
    return (CFComparisonResult)(cookie1 > cookie2);
+}
+
+static bool iohidmanager_elements_ordered(CFArrayRef elements, CFIndex count)
+{
+   CFIndex i;
+   const void *previous = NULL;
+   for (i = 0; i < count; i++)
+   {
+      const void *element = CFArrayGetValueAtIndex(elements, i);
+      if (!element)
+         continue;
+      if (previous && iohidmanager_sort_elements(previous, element, NULL) > 0)
+         return false;
+      previous = element;
+   }
+   return true;
 }
 
 /* Map button usages to the bit positions expected by autoconfig.
@@ -500,9 +517,7 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
 {
    int i;
    IOReturn ret;
-   CFRange range;
-   CFMutableArrayRef elements;
-   CFArrayRef elements_raw;
+   CFArrayRef elements;
    uint16_t dev_vid, dev_pid;
    CFIndex count, element_idx;
    struct iohidmanager_hid_adapter *adapter = NULL;
@@ -605,24 +620,25 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
    }
 
    /* scan for buttons, axis, hats */
-   elements_raw = IOHIDDeviceCopyMatchingElements(device, NULL, kIOHIDOptionsTypeNone);
-
-   if (!elements_raw)
-      goto error;
-
-   count        = CFArrayGetCount(elements_raw);
-   elements     = CFArrayCreateMutableCopy(
-         kCFAllocatorDefault,(CFIndex)count,elements_raw);
-   range        = CFRangeMake(0,count);
-
-   CFRelease(elements_raw);
+   elements = IOHIDDeviceCopyMatchingElements(device, NULL, kIOHIDOptionsTypeNone);
    if (!elements)
       goto error;
 
-   controls = &adapter->input.controls;
-   CFArraySortValues(elements,
-         range, iohidmanager_sort_elements, NULL);
+   /* Keep the owned array when the device already supplies control order. */
+   count = CFArrayGetCount(elements);
+   if (!iohidmanager_elements_ordered(elements, count))
+   {
+      CFMutableArrayRef sorted = CFArrayCreateMutableCopy(
+            kCFAllocatorDefault, count, elements);
+      CFRelease(elements);
+      if (!sorted)
+         goto error;
+      CFArraySortValues(sorted, CFRangeMake(0, count),
+            iohidmanager_sort_elements, NULL);
+      elements = sorted;
+   }
 
+   controls = &adapter->input.controls;
    for (element_idx = 0; element_idx < count; element_idx++)
    {
       IOHIDElementType type;
