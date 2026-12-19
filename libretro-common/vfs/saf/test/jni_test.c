@@ -81,6 +81,24 @@ static void test_path_view(void)
       check(0, "owning split");
 }
 
+static void test_tree_buffer(void)
+{
+   struct retro_vfs_saf_path_buffer buffer;
+   char input[sizeof(buffer.local_tree) + 10] = "saf://";
+   size_t n;
+
+   for (n = sizeof(buffer.local_tree) - 1; n <= sizeof(buffer.local_tree); n++)
+   {
+      memset(input + 6, 'a', n);
+      memcpy(input + 6 + n, "/x", 3);
+      check(retro_vfs_path_buffer_saf(&buffer, input)
+            && (buffer.view.tree == buffer.local_tree) == (n < sizeof(buffer.local_tree))
+            && strlen(buffer.view.tree) == n && buffer.view.path == input + 7 + n,
+            n < sizeof(buffer.local_tree) ? "tree fits with terminator" : "long tree uses heap");
+      retro_vfs_path_buffer_free_saf(&buffer);
+   }
+}
+
 static void test_stat(void)
 {
    int64_t size = -1;
@@ -192,6 +210,7 @@ int main(void)
    if (!failures)
    {
       test_path_view();
+      test_tree_buffer();
       test_stat();
       test_readdir();
       test_mutations();

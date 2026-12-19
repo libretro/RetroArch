@@ -83,6 +83,18 @@ struct retro_vfs_saf_path_view
 bool retro_vfs_path_view_saf(struct retro_vfs_saf_path_view *out,
       const char *serialized_path);
 
+/* For synchronous calls. Keep the buffer and input in place until
+ * retro_vfs_path_buffer_free_saf releases any oversized tree. */
+struct retro_vfs_saf_path_buffer
+{
+   struct retro_vfs_saf_path_view view;
+   char local_tree[256];
+};
+
+bool retro_vfs_path_buffer_saf(struct retro_vfs_saf_path_buffer *buffer,
+      const char *serialized_path);
+void retro_vfs_path_buffer_free_saf(struct retro_vfs_saf_path_buffer *buffer);
+
 /*
  * Split a serialized "saf://" path string into tree and path components for use with this backend.
  * Returns true if successful or false if not.

@@ -232,8 +232,8 @@ bool retro_vfs_deinit_saf(void)
    return true;
 }
 
-bool retro_vfs_path_view_saf(struct retro_vfs_saf_path_view *out,
-      const char *serialized_path)
+static bool vfs_saf_decode_path(struct retro_vfs_saf_path_view *out,
+      const char *serialized_path, char *local_tree, size_t capacity)
 {
    char *tree;
    char *tree_ptr;
@@ -247,7 +247,8 @@ bool retro_vfs_path_view_saf(struct retro_vfs_saf_path_view *out,
    serialized_path += sizeof "saf://" - 1;
 
    end  = serialized_path + strcspn(serialized_path, "/");
-   tree = (char *)malloc((size_t)(end - serialized_path) + 1);
+   tree = (size_t)(end - serialized_path) < capacity
+      ? local_tree : (char *)malloc((size_t)(end - serialized_path) + 1);
    if (tree == NULL)
       return false;
    tree_ptr = tree;
@@ -294,6 +295,25 @@ bool retro_vfs_path_view_saf(struct retro_vfs_saf_path_view *out,
    out->tree = tree;
    out->path = *end ? end + 1 : end;
    return true;
+}
+
+bool retro_vfs_path_view_saf(struct retro_vfs_saf_path_view *out,
+      const char *serialized_path)
+{
+   return vfs_saf_decode_path(out, serialized_path, NULL, 0);
+}
+
+bool retro_vfs_path_buffer_saf(struct retro_vfs_saf_path_buffer *buffer,
+      const char *serialized_path)
+{
+   return vfs_saf_decode_path(&buffer->view, serialized_path,
+         buffer->local_tree, sizeof(buffer->local_tree));
+}
+
+void retro_vfs_path_buffer_free_saf(struct retro_vfs_saf_path_buffer *buffer)
+{
+   if (buffer->view.tree != buffer->local_tree)
+      free(buffer->view.tree);
 }
 
 bool retro_vfs_path_split_saf(struct libretro_vfs_implementation_saf_path_split_result *out, const char *serialized_path)
