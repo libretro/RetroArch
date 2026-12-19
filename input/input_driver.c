@@ -7702,6 +7702,7 @@ INPUT_NOINLINE static void input_poll_overlay(
       for (i = 0; i < ol_state->touch_count; i++)
       {
          input_overlay_state_t polled_data;
+         input_overlay_state_t *out = i ? &polled_data : ol_state;
          int old_i           = input_st->old_touch_index_lut[i];
          bool hitbox_pressed = false;
 
@@ -7725,9 +7726,6 @@ INPUT_NOINLINE static void input_poll_overlay(
             }
          }
 
-         /* its keys, sticks and buttons: its touches are not used */
-         memset(&polled_data, 0, offsetof(input_overlay_state_t, touch));
-
          /* Check hitboxes only if this touch pointer
           * is not controlling a pointing device.
           * Drivers hide the overlay while views draw the UI per eye. */
@@ -7735,31 +7733,40 @@ INPUT_NOINLINE static void input_poll_overlay(
              && !(ol->flags & INPUT_OVERLAY_GAMEPAD_HIDDEN)
              && !(views && views->ui_per_eye)
              && !BIT16_GET(ptrdev_touch_mask, i))
+         {
+            /* The first touch owns the cleared frame state. Later
+             * touches need private storage for exclusive hitboxes. */
+            if (i)
+               memset(out, 0, offsetof(input_overlay_state_t, touch));
             hitbox_pressed = input_overlay_poll(
-                  ol, &polled_data, i, old_i,
+                  ol, out, i, old_i,
                   VIDEO_POS_X(ol_state->touch[i]),
                   VIDEO_POS_Y(ol_state->touch[i]), touch_scale);
+         }
          else
             ol->flags &= ~INPUT_OVERLAY_BLOCKED;
 
          if (hitbox_pressed)
          {
             /* Block touch pointer if overlay_next was pressed */
-            if (BIT256_GET(polled_data.buttons, RARCH_OVERLAY_NEXT))
+            if (BIT256_GET(out->buttons, RARCH_OVERLAY_NEXT))
                blocked_touch_idx = i;
 
-            bits_or_bits(ol_state->buttons.data,
-                  polled_data.buttons.data,
-                  ARRAY_SIZE(polled_data.buttons.data));
+            if (i)
+            {
+               bits_or_bits(ol_state->buttons.data,
+                     polled_data.buttons.data,
+                     ARRAY_SIZE(polled_data.buttons.data));
 
-            for (j = 0; j < (int)ARRAY_SIZE(ol_state->keys); j++)
-               ol_state->keys[j] |= polled_data.keys[j];
+               for (j = 0; j < (int)ARRAY_SIZE(ol_state->keys); j++)
+                  ol_state->keys[j] |= polled_data.keys[j];
 
-            /* Fingers pressed later take priority and matched up
-             * with overlay poll priorities. */
-            for (j = 0; j < 4; j++)
-               if (polled_data.analog[j])
-                  ol_state->analog[j] = polled_data.analog[j];
+               /* Fingers pressed later take priority and matched up
+                * with overlay poll priorities. */
+               for (j = 0; j < 4; j++)
+                  if (polled_data.analog[j])
+                     ol_state->analog[j] = polled_data.analog[j];
+            }
 
             hitbox_touch_mask |= (1 << i);
          }
