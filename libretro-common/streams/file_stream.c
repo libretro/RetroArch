@@ -573,16 +573,27 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
 
 /* Consume at most one buffered span. A short result without a newline
  * exhausts the span, so the caller can refill without another scan. */
-static INLINE size_t filestream_gets_span(RFILE *stream, char *s, size_t want)
+static INLINE size_t filestream_gets_span(RFILE *stream, char *s, size_t want,
+      bool *newline)
 {
    const uint8_t *span = stream->rbuf + stream->rbuf_pos;
    const uint8_t *nl;
    size_t take = stream->rbuf_len - stream->rbuf_pos;
    if (take > want)
       take = want;
-   if ((nl = (const uint8_t*)memchr(span, '\n', take)))
-      take = (size_t)(nl - span) + 1;
-   memcpy(s, span, take);
+   *newline = *span == '\n';
+   if (*newline || take == 1)
+   {
+      s[0] = (char)*span;
+      take = 1;
+   }
+   else
+   {
+      if ((nl = (const uint8_t*)memchr(span, '\n', take)))
+         take = (size_t)(nl - span) + 1;
+      *newline = nl != NULL;
+      memcpy(s, span, take);
+   }
    stream->rbuf_pos += take;
    if (stream->rbuf_pos == stream->rbuf_len)
       stream->rbuf_pos = stream->rbuf_len = 0;
@@ -638,6 +649,7 @@ static char *filestream_gets_refill(RFILE *stream, char *s, size_t want,
 
    while (done < want)
    {
+      bool newline;
       int filled = filestream_rbuf_fill(stream);
       if (!filled)
          break;
@@ -664,8 +676,8 @@ static char *filestream_gets_refill(RFILE *stream, char *s, size_t want,
          }
          break;
       }
-      done += filestream_gets_span(stream, s + done, want - done);
-      if (s[done - 1] == '\n')
+      done += filestream_gets_span(stream, s + done, want - done, &newline);
+      if (newline)
          break;
    }
 
@@ -676,14 +688,15 @@ static char *filestream_gets_refill(RFILE *stream, char *s, size_t want,
 
 char* filestream_gets(RFILE *stream, char *s, size_t len)
 {
+   bool newline = false;
    size_t done = 0;
    size_t want;
    if (!stream || !len)
       return NULL;
    want = len - 1;
    if (want && stream->rbuf_pos < stream->rbuf_len)
-      done = filestream_gets_span(stream, s, want);
-   if (done == want || (done && s[done - 1] == '\n'))
+      done = filestream_gets_span(stream, s, want, &newline);
+   if (done == want || newline)
    {
       s[done] = '\0';
       return s;
