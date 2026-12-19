@@ -172,9 +172,26 @@ done:
    remove(path); remove(refpath);
 }
 
+static void reset_case(void)
+{
+   static float pcm[1536 * 6];
+   static uint8_t first[RAC3_MAX_FRAME_BYTES], again[RAC3_MAX_FRAME_BYTES];
+   rac3_encoder_t *enc = rac3_encoder_new(44100, 0x60f, 384);
+   size_t n, m;
+   if (!enc) { CHECK(0, "reset: encoder creation failed"); return; }
+   make_signal(pcm, 1536, 6, 44100, SIG_TONES, 3);
+   n = rac3_encode_frame(enc, pcm, first, sizeof(first));
+   rac3_encoder_reset(enc);
+   m = rac3_encode_frame(enc, pcm, again, sizeof(again));
+   CHECK(n && n == m && !memcmp(first, again, n),
+         "reset: first frame changed after restarting the encoder");
+   rac3_encoder_free(enc);
+}
+
 int main(void)
 {
    printf("rac3 encode:\n");
+   reset_case();
    if (!have_ffmpeg())
    {
       printf("   (ffmpeg not installed: skipped)\n");

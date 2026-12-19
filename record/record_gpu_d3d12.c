@@ -1074,11 +1074,7 @@ record_gpu_output_d3d12_t *record_gpu_output_d3d12_new(
       mux.ac3_header = p->packet;
       mux.ac3_header_size = size;
       /* Header generation must not advance the live encoder's history. */
-      rac3_encoder_free(p->encoder);
-      p->encoder = rac3_encoder_new(p->rate, config->audio_layout,
-            config->audio_kbps);
-      if (!p->encoder)
-         goto error;
+      rac3_encoder_reset(p->encoder);
    }
    else
    {

@@ -181,6 +181,10 @@ int rac3_layout_acmod(uint32_t layout);
  * sides; each with or without the LFE). kbps: one of the standard's
  * nineteen rates, 32 to 640. NULL if any is not. */
 rac3_encoder_t *rac3_encoder_new(unsigned rate, uint32_t layout, unsigned kbps);
+
+/* Start a new stream with the same format, clearing the transform
+ * history and restarting the 44.1 kHz frame-size sequence. */
+void rac3_encoder_reset(rac3_encoder_t *e);
 void            rac3_encoder_free(rac3_encoder_t *e);
 
 /* The bytes one frame of this encoder takes (at 44.1 kHz the two

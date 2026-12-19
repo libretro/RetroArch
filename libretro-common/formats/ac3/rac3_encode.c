@@ -189,6 +189,15 @@ rac3_encoder_t *rac3_encoder_new(unsigned rate, uint32_t layout, unsigned kbps)
    return e;
 }
 
+void rac3_encoder_reset(rac3_encoder_t *e)
+{
+   if (!e)
+      return;
+   /* The remaining work buffers are overwritten for each frame. */
+   e->size_acc = 0;
+   memset(e->prev, 0, sizeof(e->prev));
+}
+
 void rac3_encoder_free(rac3_encoder_t *e)
 {
    free(e);
