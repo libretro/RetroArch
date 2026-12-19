@@ -5995,6 +5995,26 @@ static struct config_int_setting *populate_settings_int(
    return tmp;
 }
 
+/* Only for fixed-size settings buffers. Include the terminator so
+ * paths beginning with "default" still count as custom paths. */
+static INLINE bool config_path_is_default(const char *path)
+{
+   return memcmp(path, "default", sizeof("default")) == 0;
+}
+
+/* Creating a config keeps the default marker and never migrates files. */
+static void config_init_builtin_playlist(char path[PATH_MAX_LENGTH],
+      char directory[DIR_MAX_LENGTH], const char *builtin_dir,
+      const char *filename)
+{
+   if (!*path)
+      strlcpy_lit(directory, "default", DIR_MAX_LENGTH);
+   else if (*directory && !config_path_is_default(directory))
+      builtin_dir = directory;
+
+   fill_pathname_join_special(path, builtin_dir, filename, PATH_MAX_LENGTH);
+}
+
 /* Custom directories bypass migration from the legacy config directory. */
 static void config_set_builtin_playlist(char playlist_path[PATH_MAX_LENGTH],
       char directory[DIR_MAX_LENGTH], bool reset_directory,
@@ -6002,7 +6022,7 @@ static void config_set_builtin_playlist(char playlist_path[PATH_MAX_LENGTH],
       char legacy_path[PATH_MAX_LENGTH])
 {
    const size_t size = PATH_MAX_LENGTH;
-   if (!reset_directory && *directory && !string_is_equal(directory, "default"))
+   if (!reset_directory && *directory && !config_path_is_default(directory))
    {
       fill_pathname_join_special(playlist_path, directory, playlist_tag, size);
       return;
@@ -6810,95 +6830,21 @@ void config_set_defaults(settings_t *target)
             && !path_is_directory(new_path))
          path_mkdir(new_path);
 
-      if (!*settings->paths.path_content_favorites)
-         strlcpy_lit(settings->paths.directory_content_favorites, "default",
-               sizeof(settings->paths.directory_content_favorites));
-
-      if (     !*settings->paths.directory_content_favorites
-            || string_is_equal(settings->paths.directory_content_favorites, "default"))
-         fill_pathname_join_special(
-               settings->paths.path_content_favorites,
-               new_path,
-               FILE_PATH_CONTENT_FAVORITES,
-               sizeof(settings->paths.path_content_favorites));
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_favorites,
-               settings->paths.directory_content_favorites,
-               FILE_PATH_CONTENT_FAVORITES,
-               sizeof(settings->paths.path_content_favorites));
-
-      if (!*settings->paths.path_content_history)
-         strlcpy_lit(settings->paths.directory_content_history, "default",
-               sizeof(settings->paths.directory_content_history));
-
-      if (     !*settings->paths.directory_content_history
-            || string_is_equal(settings->paths.directory_content_history, "default"))
-         fill_pathname_join_special(
-               settings->paths.path_content_history,
-               new_path,
-               FILE_PATH_CONTENT_HISTORY,
-               sizeof(settings->paths.path_content_history));
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_history,
-               settings->paths.directory_content_history,
-               FILE_PATH_CONTENT_HISTORY,
-               sizeof(settings->paths.path_content_history));
-
-      if (!*settings->paths.path_content_image_history)
-         strlcpy_lit(settings->paths.directory_content_image_history, "default",
-               sizeof(settings->paths.directory_content_image_history));
-
-      if (     !*settings->paths.directory_content_image_history
-            || string_is_equal(settings->paths.directory_content_image_history, "default"))
-         fill_pathname_join_special(
-               settings->paths.path_content_image_history,
-               new_path,
-               FILE_PATH_CONTENT_IMAGE_HISTORY,
-               sizeof(settings->paths.path_content_image_history));
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_image_history,
-               settings->paths.directory_content_image_history,
-               FILE_PATH_CONTENT_IMAGE_HISTORY,
-               sizeof(settings->paths.path_content_image_history));
-
-      if (!*settings->paths.path_content_music_history)
-         strlcpy_lit(settings->paths.directory_content_music_history, "default",
-               sizeof(settings->paths.directory_content_music_history));
-
-      if (     !*settings->paths.directory_content_music_history
-            || string_is_equal(settings->paths.directory_content_music_history, "default"))
-         fill_pathname_join_special(
-               settings->paths.path_content_music_history,
-               new_path,
-               FILE_PATH_CONTENT_MUSIC_HISTORY,
-               sizeof(settings->paths.path_content_music_history));
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_music_history,
-               settings->paths.directory_content_music_history,
-               FILE_PATH_CONTENT_MUSIC_HISTORY,
-               sizeof(settings->paths.path_content_music_history));
-
-      if (!*settings->paths.path_content_video_history)
-         strlcpy_lit(settings->paths.directory_content_video_history, "default",
-               sizeof(settings->paths.directory_content_video_history));
-
-      if (     !*settings->paths.directory_content_video_history
-            || string_is_equal(settings->paths.directory_content_video_history, "default"))
-         fill_pathname_join_special(
-               settings->paths.path_content_video_history,
-               new_path,
-               FILE_PATH_CONTENT_VIDEO_HISTORY,
-               sizeof(settings->paths.path_content_video_history));
-      else
-         fill_pathname_join_special(
-               settings->paths.path_content_video_history,
-               settings->paths.directory_content_video_history,
-               FILE_PATH_CONTENT_VIDEO_HISTORY,
-               sizeof(settings->paths.path_content_video_history));
+      config_init_builtin_playlist(settings->paths.path_content_favorites,
+            settings->paths.directory_content_favorites,
+            new_path, FILE_PATH_CONTENT_FAVORITES);
+      config_init_builtin_playlist(settings->paths.path_content_history,
+            settings->paths.directory_content_history,
+            new_path, FILE_PATH_CONTENT_HISTORY);
+      config_init_builtin_playlist(settings->paths.path_content_image_history,
+            settings->paths.directory_content_image_history,
+            new_path, FILE_PATH_CONTENT_IMAGE_HISTORY);
+      config_init_builtin_playlist(settings->paths.path_content_music_history,
+            settings->paths.directory_content_music_history,
+            new_path, FILE_PATH_CONTENT_MUSIC_HISTORY);
+      config_init_builtin_playlist(settings->paths.path_content_video_history,
+            settings->paths.directory_content_video_history,
+            new_path, FILE_PATH_CONTENT_VIDEO_HISTORY);
    }
 
 #ifdef HAVE_CONFIGFILE
@@ -9087,7 +9033,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
    if (*settings->paths.directory_screenshot)
    {
-      if (string_is_equal(settings->paths.directory_screenshot, "default"))
+      if (config_path_is_default(settings->paths.directory_screenshot))
          *settings->paths.directory_screenshot = '\0';
       else if (!path_is_directory(settings->paths.directory_screenshot))
       {
@@ -9106,9 +9052,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
             settings->paths.network_buildbot_url, DEFAULT_BUILDBOT_SERVER_URL);
 #endif
 
-   if (string_is_equal(settings->paths.path_menu_wallpaper, "default"))
+   if (config_path_is_default(settings->paths.path_menu_wallpaper))
       *settings->paths.path_menu_wallpaper = '\0';
-   if (string_is_equal(settings->paths.path_rgui_theme_preset, "default"))
+   if (config_path_is_default(settings->paths.path_rgui_theme_preset))
       *settings->paths.path_rgui_theme_preset = '\0';
 
    libretro_video_shader_directory = getenv("LIBRETRO_VIDEO_SHADER_DIRECTORY");
@@ -9119,7 +9065,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       configuration_set_string(settings, settings->paths.directory_video_shader,
             libretro_video_shader_directory);
    }
-   else if (string_is_equal(settings->paths.directory_video_shader, "default"))
+   else if (config_path_is_default(settings->paths.directory_video_shader))
       *settings->paths.directory_video_shader = '\0';
 
    libretro_video_filter_directory = getenv("LIBRETRO_VIDEO_FILTER_DIRECTORY");
@@ -9131,18 +9077,18 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 		       settings->paths.directory_video_filter,
 		       libretro_video_filter_directory);
    }
-   else if (string_is_equal(settings->paths.directory_video_filter, "default"))
+   else if (config_path_is_default(settings->paths.directory_video_filter))
       *settings->paths.directory_video_filter = '\0';
 
-   if (string_is_equal(settings->paths.directory_audio_filter, "default"))
+   if (config_path_is_default(settings->paths.directory_audio_filter))
       *settings->paths.directory_audio_filter = '\0';
-   if (string_is_equal(settings->paths.directory_dlss, "default"))
+   if (config_path_is_default(settings->paths.directory_dlss))
       *settings->paths.directory_dlss = '\0';
-   if (string_is_equal(settings->paths.directory_fsr, "default"))
+   if (config_path_is_default(settings->paths.directory_fsr))
       *settings->paths.directory_fsr = '\0';
-   if (string_is_equal(settings->paths.directory_xess, "default"))
+   if (config_path_is_default(settings->paths.directory_xess))
       *settings->paths.directory_xess = '\0';
-   if (string_is_equal(settings->paths.directory_core_assets, "default"))
+   if (config_path_is_default(settings->paths.directory_core_assets))
       *settings->paths.directory_core_assets = '\0';
 
    libretro_assets_directory = getenv("LIBRETRO_ASSETS_DIRECTORY");
@@ -9153,47 +9099,47 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       configuration_set_string(settings,
            settings->paths.directory_assets, libretro_assets_directory);
    }
-   else if (string_is_equal(settings->paths.directory_assets, "default"))
+   else if (config_path_is_default(settings->paths.directory_assets))
       *settings->paths.directory_assets = '\0';
 
 #ifdef _3DS
-   if (string_is_equal(settings->paths.directory_bottom_assets, "default"))
+   if (config_path_is_default(settings->paths.directory_bottom_assets))
       configuration_set_string(settings,
             settings->paths.directory_bottom_assets,
             g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS]);
 #endif
-   if (string_is_equal(settings->paths.directory_input_remapping, "default"))
+   if (config_path_is_default(settings->paths.directory_input_remapping))
       configuration_set_string(settings,
             settings->paths.directory_input_remapping,
             g_defaults.dirs[DEFAULT_DIR_REMAP]);
-   if (string_is_equal(settings->paths.directory_dynamic_wallpapers, "default"))
+   if (config_path_is_default(settings->paths.directory_dynamic_wallpapers))
       *settings->paths.directory_dynamic_wallpapers = '\0';
-   if (string_is_equal(settings->paths.directory_thumbnails, "default"))
+   if (config_path_is_default(settings->paths.directory_thumbnails))
       *settings->paths.directory_thumbnails = '\0';
-   if (string_is_equal(settings->paths.directory_playlist, "default"))
+   if (config_path_is_default(settings->paths.directory_playlist))
       *settings->paths.directory_playlist = '\0';
-   if (string_is_equal(settings->paths.directory_runtime_log, "default"))
+   if (config_path_is_default(settings->paths.directory_runtime_log))
       *settings->paths.directory_runtime_log = '\0';
 #ifdef HAVE_MENU
-   if (string_is_equal(settings->paths.directory_menu_content, "default"))
+   if (config_path_is_default(settings->paths.directory_menu_content))
       *settings->paths.directory_menu_content = '\0';
-   if (string_is_equal(settings->paths.directory_menu_config, "default"))
+   if (config_path_is_default(settings->paths.directory_menu_config))
       *settings->paths.directory_menu_config = '\0';
 #endif
 #ifdef HAVE_OVERLAY
-   if (string_is_equal(settings->paths.directory_overlay, "default"))
+   if (config_path_is_default(settings->paths.directory_overlay))
       *settings->paths.directory_overlay = '\0';
-   if (string_is_equal(settings->paths.directory_osk_overlay, "default"))
+   if (config_path_is_default(settings->paths.directory_osk_overlay))
       *settings->paths.directory_osk_overlay = '\0';
 #endif
-   if (string_is_equal(settings->paths.directory_system, "default"))
+   if (config_path_is_default(settings->paths.directory_system))
       *settings->paths.directory_system = '\0';
 
    /* Log directory is a special case, since it must contain
     * a valid path as soon as possible - if config file
     * value is 'default' must copy g_defaults.dirs[DEFAULT_DIR_LOGS]
     * directly... */
-   if (string_is_equal(settings->paths.log_dir, "default"))
+   if (config_path_is_default(settings->paths.log_dir))
    {
       if (*g_defaults.dirs[DEFAULT_DIR_LOGS])
       {
