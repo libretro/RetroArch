@@ -9548,26 +9548,39 @@ typedef struct
 static unsigned xmb_options_hint_mesh_write(void *data,
       gfx_display_mesh_vertex_t *vertices)
 {
-   static const float quad[6][2] = {
-      {0,0}, {0,1}, {1,0}, {1,0}, {0,1}, {1,1}
-   };
    xmb_options_hint_mesh_t *hint = (xmb_options_hint_mesh_t*)data;
-   unsigned i, out = 0;
-   unsigned backdrop = xmb_text_is_light(hint->glyph.rgba[0],
+   gfx_display_mesh_vertex_t v;
+   /* Preserve the original interpolation rounding at the far edges. */
+   float left = hint->left * 2 / hint->glyph.width - 1;
+   float right = (hint->left + (hint->right - hint->left))
+         * 2 / hint->glyph.width - 1;
+   float top = 1 - hint->top * 2 / hint->glyph.height;
+   float bottom = 1 - (hint->top + (hint->bottom - hint->top))
+         * 2 / hint->glyph.height;
+
+   v.z = 0;
+   v.u = v.v = 0;
+   v.rgba[0] = v.rgba[1] = v.rgba[2] = xmb_text_is_light(hint->glyph.rgba[0],
          hint->glyph.rgba[1], hint->glyph.rgba[2]) ? 0 : 255;
-   for (i = 0; i < 6; i++)
-   {
-      gfx_display_mesh_vertex_t *v = &vertices[out++];
-      v->x = (hint->left + quad[i][0] * (hint->right - hint->left))
-            * 2 / hint->glyph.width - 1;
-      v->y = 1 - (hint->top + quad[i][1] * (hint->bottom - hint->top))
-            * 2 / hint->glyph.height;
-      v->z = 0;
-      v->u = v->v = 0;
-      v->rgba[0] = v->rgba[1] = v->rgba[2] = backdrop;
-      v->rgba[3] = hint->glyph.rgba[3] * 0.45f;
-   }
-   return out + menu_button_glyph_write(&hint->glyph, vertices + out);
+   v.rgba[3] = hint->glyph.rgba[3] * 0.45f;
+   v.x = left;
+   v.y = top;
+   vertices[0] = v;
+   v.y = bottom;
+   vertices[1] = v;
+   v.x = right;
+   v.y = top;
+   vertices[2] = v;
+   vertices[3] = v;
+   v.x = left;
+   v.y = bottom;
+   vertices[4] = v;
+   v.x = right;
+   vertices[5] = v;
+
+   if (!hint->glyph.strokes)
+      return 6;
+   return 6 + menu_button_glyph_write(&hint->glyph, vertices + 6);
 }
 
 XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
@@ -9576,18 +9589,17 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
 {
    float alpha = xmb_options_hint_alpha(xmb, list, selection,
          menu_driver_get_current_time());
-   const char *label = msg_hash_to_str(MSG_OZONE_CONFIRM_OPTIONS);
+   const char *label;
    float scale = 0.75f;
    const char *button;
    float width, right, baseline, padding, span, total;
    float limit = VIDEO_SCALE_W(video->dims) * 0.4f;
    xmb_options_hint_mesh_t hint;
-   gfx_display_mesh_stream_t stream;
-   gfx_display_mesh_draw_t draw = {0};
    if (alpha <= 0 || !xmb->font || !VIDEO_SCALE_W(video->dims)
          || !VIDEO_SCALE_H(video->dims) || video->menu.msgbox
          || *MENU_STATE_TEXT(menu_state_get_ptr()->driver_data))
       return;
+   label = msg_hash_to_str(MSG_OZONE_CONFIRM_OPTIONS);
    button = menu_button_label(MENU_ACTION_SEARCH);
    menu_button_glyph_set(&hint.glyph, menu_button_uses_keyboard(menu_state_get_ptr())
          ? NULL : button);
@@ -9631,10 +9643,6 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    hint.glyph.rgba[1] = video->menu.font_color_green;
    hint.glyph.rgba[2] = video->menu.font_color_blue;
    hint.glyph.rgba[3] = 255 * MIN(xmb->alpha, alpha);
-   stream.write = xmb_options_hint_mesh_write;
-   stream.user = &hint;
-   stream.vertex_count = (1 + hint.glyph.strokes) * 6;
-   draw.program = GFX_MESH_PROGRAM_COLORED;
    if (menu_button_quads_only(display))
    {
       float color[16];
@@ -9654,6 +9662,12 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    }
    else
    {
+      gfx_display_mesh_stream_t stream;
+      gfx_display_mesh_draw_t draw = {0};
+      stream.write = xmb_options_hint_mesh_write;
+      stream.user = &hint;
+      stream.vertex_count = (1 + hint.glyph.strokes) * 6;
+      draw.program = GFX_MESH_PROGRAM_COLORED;
       gfx_display_blend_begin(display->dispctx, userdata);
       gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
    }
