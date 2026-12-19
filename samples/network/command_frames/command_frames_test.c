@@ -22,6 +22,7 @@
 #include "../../../network/netplay/netplay.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../verbosity.h"
+#include "../../../disk_control_interface.h"
 static unsigned failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %u: %s\n", (unsigned)__LINE__, #c); failures++; } } while (0)
 static bool blocked;
@@ -114,6 +115,18 @@ static void udp_line(const char *line, char *out, size_t cap)
    }
    out[n > 0 ? n : 0] = '\0';
 }
+
+/* a disc drive of three discs, for DISK */
+static bool     test_disk_ejected;
+static bool     test_disk_stuck;
+static unsigned test_disk_index;
+static bool test_disk_set_eject(bool ejected)
+{ if (test_disk_stuck) return false; test_disk_ejected=ejected; return true; }
+static bool test_disk_get_eject(void) { return test_disk_ejected; }
+static unsigned test_disk_get_index(void) { return test_disk_index; }
+static bool test_disk_set_index(unsigned index)
+{ if (!test_disk_ejected) return false; test_disk_index=index; return true; }
+static unsigned test_disk_get_num(void) { return 3; }
 
 int main(int argc, char **argv)
 {
@@ -219,9 +232,9 @@ int main(int argc, char **argv)
 
    /* STATE answers as STATE, not as the command it runs */
    reply[0]=0;
-   CHECK(!command_state(&cmd,"lo") && !strcmp(reply,"STATE ERROR one of save|load|checkpoint|rollback|rewind"));
+   CHECK(!command_state(&cmd,"lo") && !strcmp(reply,"STATE ERROR one of save|load|checkpoint|rollback|checkpoints|forget|rewind"));
    reply[0]=0;
-   CHECK(!command_state(&cmd,"loads 1") && !strcmp(reply,"STATE ERROR one of save|load|checkpoint|rollback|rewind"));
+   CHECK(!command_state(&cmd,"loads 1") && !strcmp(reply,"STATE ERROR one of save|load|checkpoint|rollback|checkpoints|forget|rewind"));
    reply[0]=0;
    CHECK(!command_state(&cmd,"load") && !strcmp(reply,"STATE ERROR a slot number, not nothing"));
    strlcpy(loop->name.savestate,"command_frames_test.state",
@@ -305,7 +318,29 @@ int main(int argc, char **argv)
    cmd.error=false;
 #endif
    reply[0]=0;
-   CHECK(!command_state(&cmd,"checkpoint 3") && strstr(reply,"nothing after"));
+   CHECK(!command_state(&cmd,"checkpoint 3") && strstr(reply,"a name of up to"));
+   cmd.error=false;
+   /* a list or a forget asked straight after a checkpoint, before its
+    * task runs, answers after it rather than ahead of it */
+   reply[0]=0;
+   CHECK(command_state(&cmd,"checkpoint mark"));
+   CHECK(command_state(&cmd,"checkpoints"));
+   for (i=0;i<8 && strncmp(reply,"STATE checkpoints",17);i++) task_queue_check();
+   CHECK(!strcmp(reply,"STATE checkpoints mark, unnamed"));
+   reply[0]=0;
+   CHECK(command_state(&cmd,"forget mark"));
+   CHECK(command_state(&cmd,"forget"));
+   for (i=0;i<8 && strcmp(reply,"STATE forget");i++) task_queue_check();
+   CHECK(!strcmp(reply,"STATE forget"));
+   reply[0]=0;
+   CHECK(command_state(&cmd,"checkpoint"));
+   CHECK(command_state(&cmd,"checkpoints"));
+   for (i=0;i<8 && strncmp(reply,"STATE checkpoints",17);i++) task_queue_check();
+   CHECK(!strcmp(reply,"STATE checkpoints unnamed"));
+   reply[0]=0;
+   CHECK(command_state(&cmd,"forget"));
+   for (i=0;i<8 && !reply[0];i++) task_queue_check();
+   CHECK(!strcmp(reply,"STATE forget"));
    cmd.error=false;
    /* a reply longer than any fixed buffer still answers as the tool */
    {
@@ -354,10 +389,60 @@ int main(int argc, char **argv)
    CHECK(!command_core(&cmd,"load /no/such/core.so")
          && !strncmp(reply,"CORE ERROR no core at",21));
    cmd.error=false;
-   /* this core has no disks: the hotkeys would do nothing */
+   /* this core has no disks */
    reply[0]=0;
    CHECK(!command_disk(&cmd,"next")
          && !strcmp(reply,"DISK ERROR this core has no disk control"));
+   cmd.error=false;
+   /* with a disc drive, DISK acts at once and says where it left the
+    * disc - paused too, where the hotkey it used to press was never
+    * read and it answered "pressed" all the same */
+   {
+      struct retro_disk_control_callback dcb;
+      disk_control_interface_t *disk=&runloop_state_get_ptr()->system.disk_control;
+      memset(&dcb,0,sizeof(dcb));
+      dcb.set_eject_state=test_disk_set_eject;
+      dcb.get_eject_state=test_disk_get_eject;
+      dcb.get_image_index=test_disk_get_index;
+      dcb.set_image_index=test_disk_set_index;
+      dcb.get_num_images=test_disk_get_num;
+      disk_control_set_callback(disk,&dcb);
+      bool was_paused=(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_PAUSED) != 0;
+      if (!was_paused)
+         command_event(CMD_EVENT_PAUSE,NULL);
+      CHECK(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_PAUSED);
+      reply[0]=0;
+      CHECK(command_disk(&cmd,"eject") && !strcmp(reply,"DISK eject ejected\n")
+            && test_disk_ejected);
+      reply[0]=0;
+      CHECK(command_disk(&cmd,"next") && !strcmp(reply,"DISK next 2 of 3\n")
+            && test_disk_index == 1);
+      reply[0]=0;
+      CHECK(command_disk(&cmd,"prev") && !strcmp(reply,"DISK prev 1 of 3\n")
+            && test_disk_index == 0);
+      reply[0]=0;
+      CHECK(command_disk(&cmd,"eject") && !strcmp(reply,"DISK eject inserted\n")
+            && !test_disk_ejected);
+      /* a core that refuses is an error, not a press */
+      test_disk_stuck=true;
+      reply[0]=0;
+      CHECK(!command_disk(&cmd,"eject")
+            && !strcmp(reply,"DISK ERROR the core would not eject the disc"));
+      test_disk_stuck=false; cmd.error=false;
+      reply[0]=0;
+      CHECK(!command_disk(&cmd,"spin")
+            && !strcmp(reply,"DISK ERROR one of eject|next|prev"));
+      cmd.error=false;
+      reply[0]=0;
+      CHECK(!command_disk(&cmd,"eject now")
+            && !strcmp(reply,"DISK ERROR nothing after eject"));
+      cmd.error=false;
+      memset(&dcb,0,sizeof(dcb));
+      disk_control_set_callback(disk,&dcb);
+      runloop_state_get_ptr()->pending_disk_control_insert=0;
+      if (!was_paused)
+         command_event(CMD_EVENT_UNPAUSE,NULL);
+   }
    cmd.structured=false;
    cmd.error=false;
    /* and the commands they run, by name, still answer as themselves */
@@ -450,10 +535,40 @@ int main(int argc, char **argv)
    CHECK(command_read_memory(&cmd,"101e 4  1000 1 ")
          && !strcmp(reply,"READ_CORE_MEMORY 101e 1E 1F\nTRUNCATED 2\n"
             "READ_CORE_MEMORY 1000 00\n"));
-   /* one nothing maps is the answer, alone */
+   /* one nothing maps says so on its line, and the rest still answer */
    reply[0]=0;
-   CHECK(!command_read_memory(&cmd,"1000 1 20000 1")
-         && !strncmp(reply,"READ_CORE_MEMORY 20000 -1",25));
+   CHECK(command_read_memory(&cmd,"1000 1 20000 1 1010 1")
+         && !strncmp(reply,"READ_CORE_MEMORY 1000 00\n"
+            "READ_CORE_MEMORY 20000 -1",49)
+         && strstr(reply,"\nREAD_CORE_MEMORY 1010 10\n"));
+   /* none that anything maps is the first one's line alone, an error */
+   reply[0]=0;
+   CHECK(!command_read_memory(&cmd,"20000 1 30000 1")
+         && !strncmp(reply,"READ_CORE_MEMORY 20000 -1",25)
+         && !strstr(reply,"30000"));
+   cmd.error=false;
+   /* |on names the region each range's first byte was read from, and
+    * its address space; |off, and nothing, leave the lines as they
+    * were */
+   reply[0]=0;
+   CHECK(command_read_memory(&cmd,"100e 4 1010 1|on")
+         && !strcmp(reply,"READ_CORE_MEMORY 100e 0E 0F 10 11\n"
+            "REGION 1000\nSPACE ram\n"
+            "READ_CORE_MEMORY 1010 10\n"
+            "REGION 1010\nSPACE ram\n"));
+   reply[0]=0;
+   CHECK(command_read_memory(&cmd,"101e 4|on")
+         && !strcmp(reply,"READ_CORE_MEMORY 101e 1E 1F\nTRUNCATED 2\n"
+            "REGION 1010\nSPACE ram\n"));
+   reply[0]=0;
+   CHECK(command_read_memory(&cmd,"1000 1|off")
+         && !strcmp(reply,"READ_CORE_MEMORY 1000 00\n"));
+   reply[0]=0;
+   CHECK(!command_read_memory(&cmd,"1000 1|yes")
+         && strstr(reply,"READ_CORE_MEMORY ERROR"));
+   cmd.error=false; reply[0]=0;
+   CHECK(!command_read_memory(&cmd,"|on")
+         && strstr(reply,"READ_CORE_MEMORY ERROR"));
    cmd.error=false; reply[0]=0;
    CHECK(!command_read_memory(&cmd,"1000 1 zz")
          && strstr(reply,"READ_CORE_MEMORY ERROR"));
@@ -484,8 +599,9 @@ int main(int argc, char **argv)
          && !strcmp(reply,"READ_CORE_MEMORY 1001 0F 10\n"
             "READ_CORE_MEMORY 1010 10 11 12\n"));
    reply[0]=0; lend_in_place=false;
-   CHECK(!command_read_memory(&cmd,"1000 1 20000 1") && lend_in_place
-         && !strncmp(reply,"READ_CORE_MEMORY 20000 -1",25));
+   CHECK(!command_read_memory(&cmd,"20000 1 30000 1") && lend_in_place
+         && !strncmp(reply,"READ_CORE_MEMORY 20000 -1",25)
+         && !strstr(reply,"30000"));
    cmd.error=false; reply[0]=0; lend_in_place=false;
    CHECK(command_get_memory_map(&cmd,"") && lend_in_place
          && !strncmp(reply,"1000\t10\t1ff0\t0\tsystem\t",22));
@@ -794,6 +910,52 @@ int main(int argc, char **argv)
       CHECK(command_run_frames(&cmd,"1"));
       runloop_iterate();
       CHECK(!strcmp(reply,"RUN_FRAMES 1\none\t1003\t51\ntwo\t1002\t34\n"));
+      /* GET_MEMORY_MAP says which regions are not to be trusted as
+       * listed: a mirror whose select leaves the high bits out answers
+       * for the region above it, and a region longer than its select
+       * allows cannot be read to its end. One the frontend could not
+       * prepare, with start bits outside its select, is not marked
+       * while its addresses still read from it. The masks are cut to
+       * 32 bits. */
+      {
+         static uint8_t low[16], high[16], odd[24], nta[16];
+         struct retro_memory_descriptor bad[4];
+         struct retro_memory_map bmap;
+         static const char want[] =
+            "0\t10\tf0\tffffff00\tsystem\trw\tlittle\t\n"
+            "80000000\t10\tfffffff0\t0\tvideo\trw\tlittle\tVRAM\t"
+            "hidden: 80000000 reads region 0\n"
+            "4010\t18\tfffffff8\t0\tother\trw\tlittle\t\t"
+            "malformed: 4027 does not read from it\n"
+            "80002010\t10\t80000000\t80000000\tother\trw\tlittle\t"
+            "NTARAM\n";
+         memset(bad,0,sizeof(bad));
+         bad[0].ptr=low; bad[0].len=sizeof(low); bad[0].select=0xF0;
+         bad[0].flags=RETRO_MEMDESC_SYSTEM_RAM;
+         bad[1].ptr=high; bad[1].len=sizeof(high);
+         bad[1].start=0x80000000; bad[1].select=~(size_t)0xF;
+         bad[1].flags=RETRO_MEMDESC_VIDEO_RAM; bad[1].addrspace="VRAM";
+         bad[2].ptr=odd; bad[2].len=sizeof(odd); bad[2].start=0x4010;
+         bad[2].select=~(size_t)0x7;
+         bad[3].ptr=nta; bad[3].len=sizeof(nta); bad[3].start=0x80002010;
+         bad[3].select=0x80000000; bad[3].disconnect=0x80000000;
+         bad[3].addrspace="NTARAM";
+         bmap.descriptors=bad; bmap.num_descriptors=4;
+         CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS,&bmap));
+         reply[0]=0;
+         CHECK(command_get_memory_map(&cmd,"") && !strcmp(reply,want));
+         nta[3]=0x5a;
+         reply[0]=0;
+         CHECK(command_read_memory(&cmd,"80002013 1|on")
+               && !strcmp(reply,"READ_CORE_MEMORY 80002013 5A\n"
+                  "REGION 80002010\nSPACE NTARAM\n"));
+         /* and the read says the same of the bytes it gave */
+         high[0]=0x77; low[0]=0x11;
+         reply[0]=0;
+         CHECK(command_read_memory(&cmd,"80000000 1|on")
+               && !strcmp(reply,"READ_CORE_MEMORY 80000000 11\nREGION 0\n"));
+         CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS,&map));
+      }
    }
    reply[0]=0;
    CHECK(command_watch(&cmd,"one off") && !strcmp(reply,"two\t1002\t34\n"));
@@ -1408,6 +1570,46 @@ int main(int argc, char **argv)
       reply[0]=0;
       CHECK(command_steps(&cmd,"|on") && !strcmp(reply,"QUEUED 1\n"));
       runloop_iterate();
+      /* slow motion is set while the content is paused, and a queued
+       * list then runs a frame only as often as slow motion would: at a
+       * ratio of 10 and 60fps one each 167ms, however often the loop
+       * turns. A list a request waits on runs a frame a turn as before. */
+      {
+         settings_t  *st   = config_get_ptr();
+         float        was  = st->floats.slowmotion_ratio;
+         double       fps  = video_state_get_ptr()->av_info.timing.fps;
+         retro_time_t per  = (retro_time_t)(1000000.0 / fps * 10.0);
+         retro_time_t t0;
+         unsigned     ran;
+         st->floats.slowmotion_ratio = 10.0f;
+         reply[0]=0;
+         CHECK(command_option(&cmd,"set slow_motion on")
+               && strstr(reply,"slow_motion\ton"));
+         now=ram7(&cmd); reply[0]=0;
+         CHECK(command_steps(&cmd,"run 3"));
+         for (i=0;i<3;i++) runloop_iterate();
+         CHECK(ram7(&cmd) == ((now + 3) & 0xff));
+         for (i=0;i<8 && !reply[0];i++) { runloop_iterate(); task_queue_check(); }
+         now=ram7(&cmd); reply[0]=0;
+         t0=cpu_features_get_time_usec();
+         CHECK(command_steps(&cmd,"run 3|on") && !strcmp(reply,"QUEUED 1\n"));
+         for (i=0;i<8;i++) runloop_iterate();
+         ran=(ram7(&cmd) - now) & 0xff;
+         CHECK(ran >= 1 && ran <= 1
+               + (unsigned)((cpu_features_get_time_usec() - t0) / per));
+         for (i=0;i<200 && (loop->frame_work & RUNLOOP_WORK_RUN_FRAMES);i++)
+         {
+            retro_sleep(5);
+            runloop_iterate();
+         }
+         CHECK(!(loop->frame_work & RUNLOOP_WORK_RUN_FRAMES)
+               && ram7(&cmd) == ((now + 3) & 0xff)
+               && cpu_features_get_time_usec() - t0 >= 2 * per);
+         reply[0]=0;
+         CHECK(command_option(&cmd,"set slow_motion off")
+               && strstr(reply,"slow_motion\toff"));
+         st->floats.slowmotion_ratio = was;
+      }
       /* a stop is kept for the next queued STEPS, whose steps are not
        * played on from it */
       now=ram7(&cmd); reply[0]=0;

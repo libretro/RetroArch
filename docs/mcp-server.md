@@ -93,8 +93,9 @@ Over stdin and stdout RetroArch also offers logging: after
 play a game - find it with `LIST_PLAYLISTS` and `GET_PLAYLIST`, load it
 paused, `WATCH` what each step needs, step with `STEPS` - queued, so
 the game plays on while the next stretch is planned - `PRESS ... until`
-or `RUN_UNTIL`, and `STATE checkpoint` before a risky move. A client
-shows this to the model once rather than in every tool.
+or `RUN_UNTIL`, `STATE checkpoint` before a risky move - by name to
+keep several - and `DUMP_CORE_MEMORY` for a large block. A
+client shows this to the model once rather than in every tool.
 
 Every tool also has a `title` for people, made from its name: `Run
 frames` for `RUN_FRAMES`.
@@ -111,8 +112,9 @@ having to write the command's own line by hand:
   "arguments": { "core": "/path/to/core.so", "content": "/games/a.rom" } }
 ```
 
-`STATE` takes an `action`, a `slot` number for `save` and `load` and
-the `seconds` for `rewind`, `GET_PLAYLIST` takes
+`STATE` takes an `action`, a `slot` number for `save` and `load`,
+the `seconds` for `rewind` and a `name` for `checkpoint`,
+`rollback` and `forget`, `GET_PLAYLIST` takes
 `playlist` and an optional `first` and `search`, `OPTION` takes an
 `action`, an `option` and a `state` of `on` or `off` - which the schema
 gives as the only two values it accepts - or, for `volume`, a `value`
@@ -151,14 +153,39 @@ bytes in all: a line for each, in the order asked, each with its own
 `TRUNCATED` after it where it was cut short. The record's fields are
 the first range's, and `ranges` gives every one, the first too, as
 `{"address", "bytes"}` with `truncated` and `read` where cut short.
-Where nothing maps one of them, its line alone is the answer, as a
-single range's is.
+Where nothing maps one of them its line says so, as a single range's
+does - `READ_CORE_MEMORY 20000 -1 no descriptor for address`, its
+`bytes` over MCP - and the others still answer. Where nothing maps any
+of them, the first one's line alone is the answer, and an error.
+
+`READ_CORE_MEMORY 80000000 16|on` follows each range that was read with
+the region its first byte came from, `REGION 7e0000`, the start
+`GET_MEMORY_MAP` lists it by, and `SPACE OAM` where the core names its
+address space: `region` and `space` over MCP, which asks for them
+unless `region` is `off`. A region whose select mask leaves bits out
+answers for addresses far from its start, another region's among them,
+and the bytes alone do not show it.
+
+`DUMP_CORE_MEMORY 0 65536 file maze` (`file: "maze"` over MCP)
+writes a range's bytes raw to a file instead of answering with them,
+for a block to be decoded offline: up to 1 MiB, where
+`READ_CORE_MEMORY`'s answer in hexadecimal stops at 16384 bytes. It is
+a tool of its own so that `READ_CORE_MEMORY` stays read-only. The
+answer is the address and the file's path, then `WROTE` and how many
+bytes the file holds, fewer than asked where memory ended:
+`{"address": "0", "file": "/.../maze.bin", "wrote": 65536}`. The file
+goes in the screenshot directory, so the name is only a name - letters,
+digits, `_`, `-` and `.`, not starting with `.`, 128 at most. It
+always ends `.bin`, added where the name leaves it off, and replaces
+any `.bin` file already there of the same name, a dump or not: one
+name can be used again and again, and a screenshot is never written
+over.
 
 ## Results that are rows
 
 The replies that are lines of tab-separated fields - `OPTION`,
 `LIST_CORES`, `LIST_PLAYLISTS`, `GET_PLAYLIST`, `CORE_OPTION`,
-`GET_MEMORY_MAP`, `GET_LOG`, `INPUT`, `WATCH`, `RUN_FRAMES`, `PRESS`,
+`GET_MEMORY_MAP`, `INPUT`, `WATCH`, `RUN_FRAMES`, `PRESS`,
 `RUN_UNTIL`, `STEPS` and `MENU` - come
 with `structuredContent` beside the text, so a client is handed the
 rows rather than splitting them itself. Each of those tools declares an
@@ -208,8 +235,6 @@ ending the line, so `PRESS 1 right+a 4` gives `frames: 4`:
 | --- | --- | --- |
 | `MORE` | `more: true` | a list cut short with nowhere to resume |
 | `MORE 200` | `more: true`, `next: 200` | `GET_PLAYLIST`'s next page |
-| `NEXT 48` | `next: 48` | where `GET_LOG` reached |
-| `SKIPPED 12` | `skipped: 12` | log lines gone before the first kept |
 | `RUN_FRAMES 3` | `frames: 3` | the frames `RUN_FRAMES` ran |
 | `PRESS 1 a 4` | `frames: 4` | the frames `PRESS` ran |
 | `MET 12` | `met: 12` | the frames `RUN_UNTIL` ran until the byte met it |
@@ -224,6 +249,9 @@ ending the line, so `PRESS 1 right+a 4` gives `frames: 4`:
 | `STOP 2` | `stop: 2` | which `stop` held, from 1, when `STEPS` stopped |
 | `STEP 3` | `step: 3` | the step it ended on, from 1 |
 | `TRUNCATED 2` | `truncated: true`, `read: 2` | a `READ_CORE_MEMORY` that met unmapped memory |
+| `REGION 7e0000` | `region: "7e0000"` | the region a `READ_CORE_MEMORY ...\|on` read a range from |
+| `SPACE OAM` | `space: "OAM"` | that region's address space, where the core names one |
+| `WROTE 512` | `wrote: 512` | the bytes `DUMP_CORE_MEMORY` wrote to its file |
 | `CLOSED` | `closed: true` | `MENU` with the menu closed |
 | `SELECTED 3` | `selected: 3` | the menu entry selected |
 | `COUNT 40` | `count: 40` | the entries in the menu's list |
@@ -232,14 +260,13 @@ ending the line, so `PRESS 1 right+a 4` gives `frames: 4`:
 | `PATH Main Menu > Settings` | `path: "Main Menu > Settings"` | the lists above the menu's own, on any line |
 | `MORE 50` | `more: true`, `next: 50` | the menu's next page, as `from` takes it |
 
-`GET_LOG` always says where to go on from, so it carries `next` without
-carrying `more`: a client asks again from `next` and gets whatever has
-been written since.
-
-`GET_LOG` carries no rows: the log is its lines, and a page of them runs
-to 60 kB, so answering with a row apiece would send the whole page
-twice. Its `structuredContent` is the trailers alone - `{"next": 482}`
-- and its `outputSchema` declares only those.
+`GET_LOG` is not among them. The log is its lines, and a page of them
+runs to 60 kB, so a row apiece would send the page twice; and trailers
+alone - `{"next": 482}` - left a client that shows a reply's structured
+part, and not its text, with none of the log at all. So it answers as
+text and declares no `outputSchema`: the lines, then `NEXT` and the
+line to ask from, with `SKIPPED` and a count first where lines were
+gone.
 
 The text is unchanged: a client that reads it and nothing else sees
 exactly what it always did. A game whose name holds a tab is the one
@@ -273,10 +300,13 @@ achievement address, which looks like `READ_CORE_MEMORY`'s system
 address and is not one, and `GET_MEMORY_MAP` answers the addresses
 `READ_CORE_MEMORY` takes.
 
-The disc is the exception: `DISK` steps blind, and a disc swap is part
-of playing a game. It is one tool taking a choice - `DISK next` -
-rather than a tool per hotkey; `MENU`, below, answers with where it
-landed.
+The disc is the exception, as a disc swap is part of playing a game.
+`DISK` is one tool taking a choice - `DISK next` - rather than a tool
+per hotkey, and it does not press them: a hotkey is read only while the
+content runs, and a client that steps frames leaves it paused. It acts
+on the disc at once and answers with where it left it - `DISK eject
+ejected` or `inserted`, `DISK next 2 of 3` - or with `DISK ERROR the
+core would not eject the disc`.
 `REINIT`, `STATE`, `REPLAY`, `CORE`, `INPUT`, `OPTION` and
 `CORE_OPTION` stand for their families likewise: `STATE load 3` is
 `LOAD_STATE_SLOT 3`, `REPLAY seek 600` is `SEEK_REPLAY 600`, `CORE load
@@ -284,10 +314,10 @@ landed.
 and `OPTION show pause` is `GET_OPTION pause`. A reply that is rows -
 `INPUT`'s, `OPTION`'s - is the tool's answer as it is. Each
 answers under its own name - `STATE load 3`,
-`DISK next pressed`, `REPLAY ERROR no replay is playing or recording`,
+`REPLAY halt pressed`, `REPLAY ERROR no replay is playing or recording`,
 and `REINIT audio` for a restart that says nothing itself - while the
 commands sent by name answer as they always have. `DISK` is refused on
-a core with no disk control, where the hotkeys would do nothing. A word
+a core with no disk control. A word
 the tool does not take is invalid params naming the ones it does; on
 the line interfaces it is `STATE ERROR one of
 save|load|checkpoint|rollback|rewind`, and so is
@@ -388,7 +418,12 @@ configured. Which options a build has depends on what it was built with,
 so `OPTION show` with no argument is the list: it covers what is on or off
 (pausing, fast-forward, mute, the shader, recording), what the
 frontend is doing (the frame count, the state and replay slots, whether
-content is loading), and the configured directories. Some only report,
+content is loading), what runs (the `system`, the `core`'s path as
+`LOAD_CONTENT` takes it, and the `content`), and the configured
+directories, under the names the configuration file gives them:
+`screenshot_directory`, where `SCREENSHOT` and `DUMP_CORE_MEMORY`
+write, `playlist_directory`, `libretro_directory` for the cores and
+`cheat_database_path` among them. Some only report,
 and `OPTION set` says so for them.
 
 Options take effect at once and report the resulting state. Speed changes
@@ -526,7 +561,8 @@ hold: one already true when the list starts - `stop becomes 412 == 4`
 while the player is still reeling - waits for it to stop holding and
 hold again, rather than ending the list at its first frame. `checkpoint`
 keeps the state `STATE rollback` returns to, where the list has got to,
-so a stretch can mark its own retry point:
+so a stretch can mark its own retry point; `checkpoint <name>` keeps it
+under that name, as `STATE checkpoint <name>` does:
 
 ```
 STEPS until 6d:86 >= 1500; press 1 a 20; until 1d == 0; stop e == 11
@@ -581,6 +617,14 @@ stretches sent at once get it ahead again. Nine seconds bound each
 step, not the queue: an `until` that has not held by then ends it
 `WAITING`. It holds 64 steps and stops at most.
 
+**Slow motion slows a queue.** `OPTION set slow_motion on` is taken
+while the content sits paused, as it does between requests, and a queued
+list then runs a frame only as often as slow motion would: at the
+configured ratio of 3, twenty a second of a 60fps game. A client that
+answers in seconds can then keep up with a game that does not wait. A
+list a request waits on is not slowed. Fast-forward is still refused
+while paused.
+
 `RUN_FRAMES <count>` pauses the content, if it is running, and runs it
 that many frames, one per frame advance, answering once the last has
 run; it is left paused. Use it to let the game run on its own - a
@@ -632,7 +676,17 @@ region holds (`system`, `save`, `video` or `other`), `rw`, `ro`, or
 `none` when nothing backs it, the byte order, and the address space
 name. A region with a select mask answers every address that agrees
 with its start in the selected bits, not only start to start plus
-length.
+length. The masks are cut to the 32 bits an address can have here.
+
+A ninth field, `problem` over MCP, follows on a region whose own
+addresses do not read from it. `hidden: 80000000 reads region 0` is one
+whose first or last address an earlier region answers for, as a mirror
+whose select leaves out the high bits does to every region above it.
+`malformed: 4027 does not read from it` is one whose address nothing
+answers for, as where the length reaches past the select mask, and
+`malformed: no length` one with nothing to read. A map the frontend
+could not prepare - a start with bits outside its select, as FCEUmm's
+video regions have - is not marked while it still reads.
 
 A core that publishes no memory map - snes9x among them - still hands
 its RAM over through `retro_get_memory_data`, and every memory tool reads
@@ -713,7 +767,23 @@ the reason:
   replaying the level took a dozen. What `INPUT set` holds stays held
   through it; a queued `STEPS` ends, as it does on any load. The
   checkpoint lives as long as the content does; a rollback is refused
-  while a replay records, as a load from a slot is. `STATE rewind
+  while a replay records, as a load from a slot is. With a `name`,
+  `STATE checkpoint entry` keeps a state of its own beside the unnamed
+  one, and `STATE rollback entry` returns to it: a fixed point before a
+  frame-exact stretch and a moving one inside it, each a request away.
+  Up to 8 names are kept; a ninth is refused, naming those kept, rather
+  than one of them dropped for it, and a name taken again replaces its
+  state. A name is a letter, then letters, digits, `_`, `-` or `.`, 16
+  at most, other than `none` and `unnamed`. A rollback to a name not kept is refused with the names that
+  are, and `STATE checkpoints` lists them, oldest first, with
+  `, unnamed` after them where the unnamed one is kept too -
+  `STATE checkpoints entry try, unnamed` - or `unnamed` alone where it
+  is the only one. Each answers in order after the checkpoints asked
+  before it, as `forget` does. `STATE forget entry` frees
+  one before then, and `STATE forget` the unnamed one: each is a whole
+  state in memory, which for a core whose states are large is worth
+  giving back. All of them go when the content closes, and none
+  touches a slot or a file. `STATE rewind
   <seconds>` goes back through the rewind buffer in one request, where
   the rewind hotkey goes back a state for each frame it is held. It
   needs `OPTION set rewind on`, and the buffer fills as the content
@@ -750,8 +820,8 @@ Over stdio a line past 64 KiB is answered with a parse error and skipped
 to its newline, and a `\r` before the newline is taken as part of it.
 Batch requests are refused as invalid.
 
-Hotkey tools (`QUIT`), and the hotkeys behind `DISK` and `REPLAY
-halt`, press for one frame. `SCREENSHOT` is the exception: it
+Hotkey tools (`QUIT`), and the hotkey behind `REPLAY halt`, press for
+one frame. `SCREENSHOT` is the exception: it
 takes the screenshot at once and answers when it has been written - with the
 picture itself as image content (PNG, up to 4 MiB) and the file's path as
 text, so a client can see the screen without reaching the file - or with
@@ -776,8 +846,8 @@ Every tool carries hints for the client:
   `LIST_PLAYLISTS`, `GET_PLAYLIST`, `READ_CORE_MEMORY`,
   `GET_MEMORY_MAP`);
 - **destructive**: can lose unsaved progress or data, or loads code
-  (`QUIT`, `RESET`, `STATE`, `REPLAY`, `WRITE_CORE_MEMORY`, `CORE`,
-  `LOAD_CONTENT`, `CLOSE_CONTENT`, `MENU`).
+  (`QUIT`, `RESET`, `STATE`, `REPLAY`, `WRITE_CORE_MEMORY`,
+  `DUMP_CORE_MEMORY`, `CORE`, `LOAD_CONTENT`, `CLOSE_CONTENT`, `MENU`).
 
 A tool that is not read-only states `destructiveHint`, true or false,
 since its default is true; a read-only one leaves it out, as it means
@@ -785,6 +855,8 @@ nothing there. `openWorldHint` is left at its default.
 
 `OPTION`, `INPUT` and `CORE_OPTION` are neither: they write, but only to
 the options and controls they list, and none of them loses progress.
+`DUMP_CORE_MEMORY` writes only in the screenshot directory and only
+over a `.bin` file there, but that file may be one it did not write.
 
 Most clients ask before running a destructive tool. Keep that on.
 

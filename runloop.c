@@ -6359,6 +6359,38 @@ static void runloop_apply_fastmotion(bool enabled)
       video_st->frame_time_count = 0;
 }
 
+#ifdef HAVE_COMMAND
+/* Whether a step job's next frame runs this iteration. A queued job is
+ * the content playing on, so under slow motion it runs a frame only as
+ * often as slow motion would; one a request waits on runs every
+ * iteration, as it does without. After a stall the schedule restarts
+ * rather than catching up. */
+static bool runloop_run_frames_due(runloop_state_t *runloop_st,
+      settings_t *settings, retro_time_t now)
+{
+   static retro_time_t due = 0;
+   float  ratio            = settings->floats.slowmotion_ratio;
+   double fps              = video_state_get_ptr()->av_info.timing.fps;
+   retro_time_t period;
+
+   if (     !(runloop_st->flags & RUNLOOP_FLAG_SLOWMOTION)
+         || !command_run_frames_queued()
+         || ratio <= 1.0f
+         || fps   <= 0.0)
+   {
+      due = 0;
+      return true;
+   }
+   period = (retro_time_t)(1000000.0 / fps * (double)ratio);
+   if (!due || now - due > 4 * period)
+      due = now;
+   if (now < due)
+      return false;
+   due += period;
+   return true;
+}
+#endif
+
 static bool runloop_can_set_speed(void)
 {
    if (!(runloop_state.flags & RUNLOOP_FLAG_CORE_RUNNING)
@@ -6387,8 +6419,14 @@ bool runloop_set_slowmotion(bool enabled)
 {
    if (((runloop_state.flags & RUNLOOP_FLAG_SLOWMOTION) != 0) == enabled)
       return true;
-   if (!runloop_can_set_speed())
+   /* Unlike fast-forward it is set while paused too: a queued step job
+    * plays on from a pause, at the speed set before it. */
+   if (!(runloop_state.flags & RUNLOOP_FLAG_CORE_RUNNING))
       return false;
+#ifdef HAVE_NETWORKING
+   if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_TIMESKIP, NULL))
+      return false;
+#endif
 #ifdef HAVE_CHEEVOS
    if (rcheevos_hardcore_active())
       return false;
@@ -10457,7 +10495,12 @@ static enum runloop_state_enum runloop_check_state(
          frameadvance_pressed = BIT256_GET(current_bits, RARCH_FRAMEADVANCE);
          /* RUN_FRAMES advances one frame each iteration until through */
          frameadvance_trigger = (frameadvance_pressed && !old_frameadvance)
-            || (runloop_st->frame_work & RUNLOOP_WORK_RUN_FRAMES);
+            || ((runloop_st->frame_work & RUNLOOP_WORK_RUN_FRAMES)
+#ifdef HAVE_COMMAND
+                  && runloop_run_frames_due(runloop_st, settings,
+                     current_time)
+#endif
+               );
 
          /* FRAMEADVANCE will set us into special pause mode. */
          if (frameadvance_trigger)

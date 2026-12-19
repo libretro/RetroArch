@@ -582,8 +582,7 @@ struct cmd_column
 
 /* A line among a reply's rows that is not one of them: a word, and a
  * number ending the line. "MORE 200" says a list was cut short and where to
- * resume, "NEXT 48" where GET_LOG reached, "SKIPPED 12" how many log
- * lines were gone before the first it could give.
+ * resume.
  *
  * @flag is a field the word alone sets true, for a word that can come
  * without a number - a bare "MORE", from a reply with no resume point.
@@ -623,7 +622,9 @@ struct cmd_trailer
  * @columns ends with a row whose @name is NULL, @trailers - when there
  * are any - with one whose @word is. @columns itself is NULL for a
  * reply whose lines are prose and whose trailers are all a client
- * wants: GET_LOG's answer is the log, and the line it reached. */
+ * wants. GET_LOG is not one: its lines are the answer, and a client
+ * that shows a reply's structured part alone would be shown none of
+ * them, so it answers as text and nothing else. */
 struct cmd_rows
 {
    const struct cmd_column  *columns;
@@ -687,6 +688,8 @@ bool command_get_log(command_t *cmd, const char *arg);
 bool command_run_frames(command_t *cmd, const char *arg);
 void command_run_frames_tick(void);
 void command_run_frames_between(void);
+/* the step job running was queued: nothing waits on its answer */
+bool command_run_frames_queued(void);
 
 #ifdef HAVE_MENU
 /* MENU: the runloop hands action the menu's own action for a frame,
@@ -785,6 +788,9 @@ bool command_read_ram(command_t *cmd, const char *arg);
 bool command_write_ram(command_t *cmd, const char *arg);
 #endif
 bool command_read_memory(command_t *cmd, const char *arg);
+/* DUMP_CORE_MEMORY: a range to a file in the screenshot directory, so
+ * the command that reads writes nothing. */
+bool command_dump_memory(command_t *cmd, const char *arg);
 bool command_write_memory(command_t *cmd, const char *arg);
 bool command_get_memory_map(command_t *cmd, const char *arg);
 bool command_load_core(command_t *cmd, const char* arg);
@@ -804,7 +810,8 @@ bool command_drivers_reinit(command_t *cmd, const char* arg);
 #define COMMAND_MENU_PAGE      50
 #define COMMAND_DISK_ACTIONS   "eject|next|prev"
 #define COMMAND_REINIT_DRIVERS "video|audio|all"
-#define COMMAND_STATE_ACTIONS  "save|load|checkpoint|rollback|rewind"
+#define COMMAND_STATE_ACTIONS \
+   "save|load|checkpoint|rollback|checkpoints|forget|rewind"
 #define COMMAND_REPLAY_ACTIONS "play|seek|record|halt|checkpoint"
 #define COMMAND_CORE_ACTIONS   "load|start|unload"
 #define COMMAND_INPUT_ACTIONS  "set|release|show"
@@ -813,9 +820,20 @@ bool command_menu(command_t *cmd, const char *arg);
 bool command_disk(command_t *cmd, const char *arg);
 bool command_reinit(command_t *cmd, const char *arg);
 bool command_state(command_t *cmd, const char *arg);
-/* CHECKPOINT_STATE and ROLLBACK_STATE: one state kept in memory for
- * the content's life, which command_checkpoint_clear() drops. */
+/* CHECKPOINT_STATE [name] and ROLLBACK_STATE [name]: states kept in
+ * memory for the content's life, which command_checkpoint_clear()
+ * drops - one unnamed, and up to COMMAND_CHECKPOINTS_MAX by name, a
+ * name past those refused rather than one of them dropped for it.
+ * LIST_CHECKPOINTS names them, and FORGET_CHECKPOINT [name] frees one
+ * before then. */
+#define COMMAND_CHECKPOINTS_MAX     8
+#define COMMAND_CHECKPOINT_NAME_MAX 16
+/* the two above as text, for the help that quotes them */
+#define COMMAND_STR_(x) #x
+#define COMMAND_STR(x)  COMMAND_STR_(x)
 bool command_checkpoint_save(command_t *cmd, const char *arg);
+bool command_checkpoint_list(command_t *cmd, const char *arg);
+bool command_checkpoint_forget(command_t *cmd, const char *arg);
 /* RESET [on|off]: the hotkey's reset, paused after it with on. */
 bool command_reset(command_t *cmd, const char *arg);
 bool command_checkpoint_rollback(command_t *cmd, const char *arg);
@@ -957,7 +975,8 @@ static const struct cmd_param cmd_params_press[] = {
 };
 static const struct cmd_param cmd_params_steps[] = {
    { "steps", "In order, by \";\": run <frames>, press <player> <controls> "
-      "<frames>, until <condition> as RUN_UNTIL's, checkpoint, and up to "
+      "<frames>, until <condition> as RUN_UNTIL's, checkpoint [name] as "
+      "STATE's, and up to "
       "four stop <condition> that end it: \"until 86 >= 200; "
       "press 1 a 20; until 1d == 0; stop e == 11\". 32 at most. A press "
       "after a press lets go for a frame first. stop becomes <condition> "
@@ -1034,6 +1053,20 @@ static const struct cmd_param cmd_params_read_memory[] = {
    { "more", "Further ranges in the same request, as address and byte "
       "count pairs: \"4a2 18 568 18\". Each answers a line, given as "
       "ranges.", CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { "region", "off: leave out the region each range was read from.",
+      CMD_PARAM_STRING, false, "|", "on|off", "on" },
+   { NULL }
+};
+static const struct cmd_param cmd_params_dump_memory[] = {
+   { "address", "The address to read from, in hexadecimal.",
+      CMD_PARAM_STRING, true, NULL, NULL, NULL },
+   { "bytes", "How many: 1048576 at most.",
+      CMD_PARAM_INT, true, NULL, NULL, NULL },
+   { "file", "The file's name, in the screenshot directory: it ends "
+      ".bin, added where left off, and replaces any .bin file there of "
+      "that name. A name only: letters, digits, _ - and ., not starting "
+      "with one.",
+      CMD_PARAM_STRING, true, " file ", NULL, NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_write[] = {
@@ -1045,6 +1078,11 @@ static const struct cmd_param cmd_params_write[] = {
 };
 static const struct cmd_param cmd_params_slot[] = {
    { "slot", "The slot number.", CMD_PARAM_INT, true, NULL, NULL, NULL },
+   { NULL }
+};
+static const struct cmd_param cmd_params_checkpoint[] = {
+   { "name", "Which of the named ones; the unnamed one when left out.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_seconds[] = {
@@ -1076,15 +1114,24 @@ static const struct cmd_param cmd_params_reinit[] = {
 };
 static const struct cmd_param cmd_params_state[] = {
    { "action", "checkpoint keeps a state in memory until the content "
-      "closes; rollback returns to it, the quick retry after a mistake. "
-      "rewind goes back some seconds through the rewind buffer, which "
-      "OPTION rewind turns on.",
+      "closes; rollback returns to it, the quick retry after a mistake; "
+      "checkpoints lists the names kept and forget frees one. rewind "
+      "goes back some seconds through the rewind buffer, which OPTION "
+      "rewind turns on.",
       CMD_PARAM_STRING, true, NULL,
       COMMAND_STATE_ACTIONS, NULL },
    { "slot", "For save and load.", CMD_PARAM_INT, false,
       NULL, NULL, NULL },
    { "seconds", "For rewind: how far back to go.", CMD_PARAM_INT, false,
       NULL, NULL, NULL },
+   { "name", "For checkpoint, rollback and forget: keeps one of up to "
+      COMMAND_STR(COMMAND_CHECKPOINTS_MAX) " apart from the unnamed one, "
+      "\"entry\" before a stretch and \"try\" inside it. A letter, then "
+      "letters, digits, _ - or ., "
+      COMMAND_STR(COMMAND_CHECKPOINT_NAME_MAX) " at most, other than none "
+      "and unnamed. A name past those is refused; taking a name again "
+      "replaces it, and forget frees it.",
+      CMD_PARAM_STRING, false, NULL, NULL, NULL },
    { NULL }
 };
 static const struct cmd_param cmd_params_reset[] = {
@@ -1179,6 +1226,7 @@ static const struct cmd_column cmd_cols_memory[] = {
    { "access", "rw, ro, or none where the core exposes none." },
    { "order", "big or little." },
    { "space", "What the core calls the address space, or empty." },
+   { "problem", "Malformed, or hidden by an earlier region." },
    { NULL }
 };
 
@@ -1241,21 +1289,13 @@ static const struct cmd_trailer cmd_trailers_steps[] = {
    { "STEP", NULL, "step", NULL },
    { NULL }
 };
-static const struct cmd_trailer cmd_trailers_log[] = {
-   { "NEXT", NULL, "next",
-      "The line to ask for next, as GET_LOG's since takes it." },
-   { "SKIPPED", NULL, "skipped",
-      "Lines that were asked for but had already left the log.", true },
-   { NULL }
-};
-
 static const struct cmd_rows cmd_rows_option    = { cmd_cols_option, NULL, 1, 0 };
 static const struct cmd_rows cmd_rows_cores     = { cmd_cols_core, cmd_trailers_cut, 0, 0 };
 static const struct cmd_rows cmd_rows_playlists = { cmd_cols_playlist, cmd_trailers_cut, 0, 0 };
 /* the values, where given, are last and take whatever is left */
 static const struct cmd_rows cmd_rows_core_option =
    { cmd_cols_core_option, NULL, 3, 3 };
-static const struct cmd_rows cmd_rows_memory    = { cmd_cols_memory, NULL, 7, 0 };
+static const struct cmd_rows cmd_rows_memory    = { cmd_cols_memory, NULL, 7, 8 };
 static const struct cmd_rows cmd_rows_entries   = { cmd_cols_entry, cmd_trailers_page, 1, 0 };
 static const struct cmd_rows cmd_rows_input     = { cmd_cols_input, NULL, 0, 0 };
 static const struct cmd_rows cmd_rows_watch     = { cmd_cols_watch, NULL, 0, 0 };
@@ -1266,7 +1306,6 @@ static const struct cmd_rows cmd_rows_steps     = { cmd_cols_watch, cmd_trailers
 /* No columns: the lines are the text, and splitting a 60k page into a
  * row apiece would answer with it twice over. What a client cannot read
  * off the text is how far the log got, which is what the trailers say. */
-static const struct cmd_rows cmd_rows_log       = { NULL, cmd_trailers_log, 0, 0 };
 /* "GET_STATUS PLAYING nes,Super Mario Bros.": a comma in the game's
  * name stays in it, as the last field takes the rest */
 static const struct cmd_column cmd_cols_status[] = {
@@ -1278,14 +1317,30 @@ static const struct cmd_column cmd_cols_status[] = {
 static const struct cmd_rows cmd_rows_status    = { cmd_cols_status, NULL, 0, 1, " ," };
 static const struct cmd_column cmd_cols_read[] = {
    { "address", "Where the bytes were read, in hexadecimal." },
-   { "bytes", "The bytes, in hexadecimal, separated by spaces." },
+   { "bytes", "The bytes, in hexadecimal, separated by spaces; -1 "
+      "and why where nothing maps it." },
    { NULL }
 };
 static const struct cmd_trailer cmd_trailers_read[] = {
    { "TRUNCATED", "truncated", "read", "Bytes read, short of those asked." },
+   { "REGION", NULL, "region", "The region read from, by its "
+      "GET_MEMORY_MAP start.", false, true },
+   { "SPACE", NULL, "space", "Its address space.", false, true },
    { NULL }
 };
 static const struct cmd_rows cmd_rows_read      = { cmd_cols_read, cmd_trailers_read, 0, 0, " ", "ranges" };
+/* "DUMP_CORE_MEMORY 1000 /shots/ram.bin", then "WROTE 32" */
+static const struct cmd_column cmd_cols_dump[] = {
+   { "address", "Where the bytes were read, in hexadecimal." },
+   { "file", "The file's path." },
+   { NULL }
+};
+static const struct cmd_trailer cmd_trailers_dump[] = {
+   { "WROTE", NULL, "wrote", "How many bytes the file holds: short of "
+      "those asked where memory ended." },
+   { NULL }
+};
+static const struct cmd_rows cmd_rows_dump      = { cmd_cols_dump, cmd_trailers_dump, 0, 0, " " };
 /* "MENU Main Menu", the entries, then which is selected of how many */
 static const struct cmd_column cmd_cols_menu[] = {
    { "index", NULL },
@@ -1326,7 +1381,7 @@ static const struct cmd_action_map action_map[] = {
     * have always asked it. */
    { "GET_CONFIG_PARAM", command_get_config_param, "<param name>", "Report the value of a configuration setting.", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, cmd_params_config },
 #ifdef HAVE_MCP
-   { "GET_LOG",          command_get_log,          "[since]", "The lines RetroArch has logged since a line, where to ask from next (next), and how many asked for were gone (skipped).", CMD_INFO_READ_ONLY, cmd_params_log, &cmd_rows_log },
+   { "GET_LOG",          command_get_log,          "[since]", "The lines RetroArch has logged since a line, then NEXT and the line to ask from next; SKIPPED and a count first where lines asked for were gone.", CMD_INFO_READ_ONLY, cmd_params_log, NULL },
 #endif
    { "RUN_FRAMES",       command_run_frames,       "<count>", "Pause and advance the content some frames; it finishes paused. One request runs nine seconds of frames at most (540 at 60fps), as PRESS, RUN_UNTIL and STEPS do.", 0, cmd_params_run_frames, &cmd_rows_frames },
    { "SET_INPUT",        command_set_input,        "<player> <control>[+<control>...] <value>", "Hold RetroPad buttons or stick axes for the core, over the player's own input, until set again or released. The core is given exactly what is held: opposing directions are not cleaned and the D-Pad is not turned with the picture. Under netplay the player is this machine's, and what is held is sent like a press. Answers with the player, the buttons held and the axes held, none for either where nothing is.", CMD_INFO_NO_TOOL, cmd_params_input, &cmd_rows_input },
@@ -1348,16 +1403,19 @@ static const struct cmd_action_map action_map[] = {
    { "READ_CORE_RAM",    command_read_ram,         "<address> <number of bytes>", "Read bytes from core memory at an achievement address (needs a game with achievements).", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, cmd_params_read },
    { "WRITE_CORE_RAM",   command_write_ram,        "<address> <byte1> <byte2> ...", "Write bytes to core memory at an achievement address (needs a game with achievements).", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_write },
 #endif
-   { "READ_CORE_MEMORY", command_read_memory,      "<address> <number of bytes> [<address> <number of bytes>]...", "Read bytes from core memory at a system address. Answers with the address and the bytes, in hexadecimal; a line for each range asked.", CMD_INFO_READ_ONLY, cmd_params_read_memory, &cmd_rows_read },
+   { "READ_CORE_MEMORY", command_read_memory,      "<address> <number of bytes> [<address> <number of bytes>]...[|on]", "Read bytes from core memory at a system address. Answers with the address and the bytes, in hexadecimal; a line for each range asked.", CMD_INFO_READ_ONLY, cmd_params_read_memory, &cmd_rows_read },
+   { "DUMP_CORE_MEMORY", command_dump_memory,      "<address> <number of bytes> file <name>", "Write bytes from core memory to a .bin file in the screenshot directory, raw, for a block too large to read: a level's map, a whole bank. Answers with the file's path and how many bytes it holds.", CMD_INFO_DESTRUCTIVE, cmd_params_dump_memory, &cmd_rows_dump },
    { "GET_MEMORY_MAP",   command_get_memory_map,   "No argument", "The core's memory map: start, length, select and disconnect in hexadecimal, as READ_CORE_MEMORY takes them. A core with none lists the RAM it hands over, in space core: system RAM from 0, save RAM after.", CMD_INFO_READ_ONLY, NULL, &cmd_rows_memory },
    { "WRITE_CORE_MEMORY",command_write_memory,     "<address> <byte1> <byte2> ...", "Write bytes to core memory at a system address. Answers with the address and how many bytes were written.", CMD_INFO_DESTRUCTIVE, cmd_params_write },
 
    { "LOAD_STATE_SLOT",command_load_state_slot, "<slot number>", "Load the save state in the given slot, replacing the current game state.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
    { "SAVE_STATE_SLOT",command_save_state_slot, "<slot number>", "Save a state to the given slot, overwriting what it held.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
-   { "CHECKPOINT_STATE", command_checkpoint_save, "No argument", "Keep a state in memory, for ROLLBACK_STATE, until the content closes.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
-   { "ROLLBACK_STATE", command_checkpoint_rollback, "No argument", "Restore the state CHECKPOINT_STATE kept.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, NULL },
+   { "CHECKPOINT_STATE", command_checkpoint_save, "[name]", "Keep a state in memory, for ROLLBACK_STATE, until the content closes; a name keeps one of " COMMAND_STR(COMMAND_CHECKPOINTS_MAX) " apart from the unnamed one.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_checkpoint },
+   { "ROLLBACK_STATE", command_checkpoint_rollback, "[name]", "Restore the state CHECKPOINT_STATE kept, under that name if one is given.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_checkpoint },
+   { "FORGET_CHECKPOINT", command_checkpoint_forget, "[name]", "Free the state CHECKPOINT_STATE kept under that name, or the unnamed one.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_checkpoint },
+   { "LIST_CHECKPOINTS", command_checkpoint_list, "No argument", "The names CHECKPOINT_STATE keeps, oldest first, and whether it keeps the unnamed one.", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, NULL },
    { "REWIND_SECONDS", command_rewind_seconds, "<seconds>", "Go back some seconds through the rewind buffer, or as far as it holds.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_seconds },
-   { "STATE",         command_state,         "<save|load|checkpoint|rollback|rewind> [slot|seconds]", "Save a state to a slot, or load the one in it; checkpoint one in memory and roll back to it; or rewind some seconds.", CMD_INFO_DESTRUCTIVE, cmd_params_state },
+   { "STATE",         command_state,         "<save|load|checkpoint|rollback|checkpoints|forget|rewind> [slot|seconds|name]", "Save a state to a slot, or load the one in it; checkpoint one in memory, by name or not, roll back to it and forget it; or rewind some seconds.", CMD_INFO_DESTRUCTIVE, cmd_params_state },
    { "PLAY_REPLAY_SLOT",command_play_replay_slot, "<slot number>", "Play back the replay in the given slot.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
    { "SEEK_REPLAY",command_seek_replay, "<frame number>", "Seek the playing replay to the given frame.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_frame },
    { "REPLAY",        command_replay,        "<play|seek|record|halt|checkpoint> [slot|frame]", "Play, seek, record, halt or checkpoint a replay.", CMD_INFO_DESTRUCTIVE, cmd_params_replay },
@@ -1380,7 +1438,7 @@ static const struct cmd_action_map action_map[] = {
    { "DRIVERS_REINIT", command_drivers_reinit, "No argument", "Restart all drivers.", CMD_INFO_NO_TOOL, NULL },
    { "REINIT",       command_reinit,       "<video|audio|all>", "Restart the video or audio driver, or all drivers.", 0, cmd_params_reinit },
    { "MENU",         command_menu,         "<action> [index] [from <entry>]", "RetroArch's own menu, not a game's. Answers with what it shows after the action: title, a page of entries, the selection. Ozone: left reaches the tabs, up and down pick one, right returns. XMB: left and right switch tabs.", CMD_INFO_DESTRUCTIVE, cmd_params_menu, &cmd_rows_menu },
-   { "DISK",         command_disk,         "<eject|next|prev>", "Eject or insert the virtual disc, or select the next or previous disc image.", 0, cmd_params_disk },
+   { "DISK",         command_disk,         "<eject|next|prev>", "Eject or insert the virtual disc, or select the next or previous disc image; answers ejected or inserted, or the image now selected of how many.", 0, cmd_params_disk },
 };
 
 static const struct cmd_map map[] = {

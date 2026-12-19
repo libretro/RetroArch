@@ -264,7 +264,9 @@ int main(void)
    CHECK(cmd.error && !cmd.state[RARCH_FAST_FORWARD_KEY]);
    runloop_st->flags = RUNLOOP_FLAG_CORE_RUNNING | RUNLOOP_FLAG_PAUSED;
    CHECK(!set(&cmd, "fast_forward on"));
-   CHECK(!set(&cmd, "slow_motion on"));
+   CHECK(set(&cmd, "slow_motion on"));
+   CHECK(runloop_st->flags & RUNLOOP_FLAG_SLOWMOTION);
+   CHECK(set(&cmd, "slow_motion off"));
    runloop_st->flags = RUNLOOP_FLAG_CORE_RUNNING;
    allow_timeskip = false;
    CHECK(!set(&cmd, "fast_forward on"));
