@@ -881,6 +881,38 @@ int main(void)
             "proportional filename fits and reports actual width");
    }
 
+   /* Reuse one input buffer across cache eviction and layout growth.
+    * Alternate odd and even glyph counts, then revisit the last key. */
+   {
+      gfx_animation_ctx_ticker_smooth_t t = {0};
+      unsigned width, offset;
+      char label[96], dst[96];
+      const char *text;
+      t.font = &font;
+      t.font_scale = 1.0f;
+      t.src_str = label;
+      t.dst_str = dst;
+      t.dst_str_len = sizeof(dst);
+      t.dst_str_width = &width;
+      t.x_offset = &offset;
+      t.field_width = 1024;
+      for (i = 0; i < 512; i++)
+      {
+         snprintf(label, sizeof(label), "Game %03u%s.rom", (unsigned)i, i & 1 ? "x" : "");
+         gfx_animation_ticker_smooth_filename(&t, &text);
+         CHECK(text == label && width == (unsigned)x_at(label, strlen(label)) && !offset,
+               "filename width survives cache eviction");
+         snprintf(label, sizeof(label), SHIN LAMED " %03u%s", (unsigned)i, i & 1 ? "x" : "");
+         gfx_animation_ticker_smooth_filename(&t, &text);
+         CHECK(text == label && width == (unsigned)x_at(label, strlen(label)) && !offset,
+               "bidirectional layout after cache eviction");
+      }
+      gfx_animation_ticker_smooth_filename(&t, &text);
+      CHECK(text == label && width == (unsigned)x_at(label, strlen(label)),
+            "cached bidirectional filename remains valid");
+      gfx_animation_deinit();
+   }
+
    check_caret();
 
    printf("stepped ticker:\n");

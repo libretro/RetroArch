@@ -1588,8 +1588,8 @@ bool gfx_animation_ticker_widget(gfx_animation_ctx_ticker_t *ticker)
 
 typedef struct
 {
-   char *str;             /* owned copy of the source string */
-   unsigned *widths;      /* owned per-character advance widths */
+   char *str;             /* source copy after the padded widths */
+   unsigned *widths;      /* allocation base, also owns str and layout */
    font_data_t *font;     /* compared, never dereferenced */
    size_t num_chars;
    size_t len;            /* bytes in str */
@@ -1658,8 +1658,6 @@ static uint32_t ticker_wcache_hash(const char *s, size_t len)
 
 static void ticker_wcache_entry_clear(ticker_wcache_entry_t *e)
 {
-   if (e->str)
-      free(e->str);
    if (e->widths)
       free(e->widths);
    memset(e, 0, sizeof(*e));
@@ -1677,14 +1675,14 @@ static void ticker_wcache_flush(void)
 /* Lays out the line of an entry holding right-to-left text as it is
  * drawn. Every other line, and any failure, leaves the entry as typed. */
 static TICKER_NOINLINE void ticker_wcache_layout(
-      ticker_wcache_entry_t *e)
+      ticker_wcache_entry_t *e, size_t prefix)
 {
    char          buf[FONT_LAYOUT_LINE_SIZE];
    bool          rtl   = false;
-   size_t        i, n, cap, hdr;
+   size_t        i, n, cap, hdr, extra;
    unsigned      total = 0;
    const char   *p;
-   char         *str;
+   unsigned     *block;
    ticker_vis_t *v;
    unsigned     *offs;
    unsigned     *widths;
@@ -1698,14 +1696,18 @@ static TICKER_NOINLINE void ticker_wcache_layout(
       cap += ((buf[i] & 0xC0) != 0x80);
    if (cap > e->num_chars)
       return;
-   hdr = (e->len + sizeof(size_t)) & ~(sizeof(size_t) - 1);
-   if (!(str = (char*)realloc(e->str, hdr + sizeof(ticker_vis_t)
-               + (2 * cap + 1) * sizeof(unsigned) + n)))
+   /* Keep the original widths valid if layout fails after resizing. */
+   extra  = sizeof(ticker_vis_t) + (2 * cap + 1) * sizeof(unsigned) + n;
+   if ((size_t)-1 - prefix - e->len < sizeof(size_t) + extra)
       return;
-   e->str = str;
-   v      = (ticker_vis_t*)(str + hdr);
-   offs   = (unsigned*)(v + 1);
-   widths = offs + cap + 1;
+   hdr = (e->len + sizeof(size_t)) & ~(sizeof(size_t) - 1);
+   if (!(block = (unsigned*)realloc(e->widths, prefix + hdr + extra)))
+      return;
+   e->widths = block;
+   e->str    = (char*)block + prefix;
+   v         = (ticker_vis_t*)(e->str + hdr);
+   offs      = (unsigned*)(v + 1);
+   widths    = offs + cap + 1;
 
    /* A glyph with no advance, a mark, stays with the glyph before it.
     * Without a font every other glyph is one cell wide. */
@@ -1881,7 +1883,7 @@ static const ticker_wcache_entry_t *ticker_wcache_get(
    size_t i;
    const char *str_ptr;
    ticker_wcache_entry_t *victim;
-   size_t num_chars;
+   size_t num_chars, prefix;
    unsigned *widths;
    unsigned total     = 0;
    size_t len         = strlen(str);
@@ -1914,7 +1916,14 @@ static const ticker_wcache_entry_t *ticker_wcache_get(
    if ((num_chars = utf8len(str)) < 1)
       return NULL;
 
-   if (!(widths = (unsigned*)malloc(num_chars * sizeof(unsigned))))
+   /* A cache miss needs both the advances and a stable string key.
+    * Align the string so an optional ticker_vis_t can follow it. */
+   if (num_chars > ((size_t)-1 - (sizeof(size_t) - 1)) / sizeof(unsigned))
+      return NULL;
+   prefix = (num_chars * sizeof(unsigned) + sizeof(size_t) - 1)
+         & ~(sizeof(size_t) - 1);
+   if (len >= (size_t)-1 - prefix
+         || !(widths = (unsigned*)malloc(prefix + len + 1)))
       return NULL;
 
    /* Without a font, as for the stepped ticker, a character is a cell */
@@ -1946,11 +1955,7 @@ static const ticker_wcache_entry_t *ticker_wcache_get(
 
    ticker_wcache_entry_clear(victim);
 
-   if (!(victim->str = (char*)malloc(len + 1)))
-   {
-      free(widths);
-      return NULL;
-   }
+   victim->str = (char*)widths + prefix;
    memcpy(victim->str, str, len + 1);
 
    victim->widths      = widths;
@@ -1964,7 +1969,7 @@ static const ticker_wcache_entry_t *ticker_wcache_get(
    victim->font_scale  = font_scale;
 
 #ifdef HAVE_LANGEXTRA
-   ticker_wcache_layout(victim);
+   ticker_wcache_layout(victim, prefix);
 #endif
 
    return victim;
