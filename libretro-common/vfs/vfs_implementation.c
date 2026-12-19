@@ -6515,6 +6515,36 @@ static void vfs_copy_handle_free(struct retro_vfs_copy_handle *h)
    free(h);
 }
 
+#if defined(VFS_HAVE_COPY_FILE_RANGE)
+/* A declined first copy_file_range used explicit offsets. Both native
+ * descriptors are still at zero. Transfer ownership as a pair so a
+ * failed allocation leaves both descriptors with the copy handle. */
+static int vfs_copy_adopt_files(struct retro_vfs_copy_handle *h)
+{
+   libretro_vfs_implementation_file *in =
+      (libretro_vfs_implementation_file*)calloc(1, sizeof(*in));
+   libretro_vfs_implementation_file *out =
+      (libretro_vfs_implementation_file*)calloc(1, sizeof(*out));
+   if (!in || !out)
+   {
+      free(in);
+      free(out);
+      return -1;
+   }
+
+   in->scheme = out->scheme = VFS_SCHEME_NONE;
+   in->hints = out->hints = RFILE_HINT_UNBUFFERED
+      | RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK;
+   in->fd = h->in_fd;
+   out->fd = h->out_fd;
+   h->in_fd = h->out_fd = -1;
+   h->in = in;
+   h->out = out;
+   h->resumed = true;
+   return 0;
+}
+#endif
+
 /* Opens the portable path's two ends.  With @resume the
  * destination is opened in place (no truncate) and both ends are
  * positioned at h->done, for taking over a copy another path started.
@@ -6530,6 +6560,23 @@ static int vfs_copy_open_portable(struct retro_vfs_copy_handle *h, bool resume)
       if (h->buf_len < VFS_COPY_BUF_MIN)
          h->buf_len = VFS_COPY_BUF_MIN;
    }
+#if defined(VFS_HAVE_COPY_FILE_RANGE)
+   if (h->in_fd >= 0)
+   {
+#if defined(ANDROID) && defined(HAVE_SAF)
+      if (path_is_saf(h->src) || path_is_saf(h->dst))
+      {
+         int out_fd = h->out_fd;
+         close(h->in_fd);
+         h->in_fd = h->out_fd = -1;
+         if (close(out_fd) != 0)
+            return -1;
+      }
+      else
+#endif
+         return vfs_copy_adopt_files(h);
+   }
+#endif
    h->in = retro_vfs_file_open_impl(h->src, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
    if (!h->in)
@@ -6604,8 +6651,8 @@ static int vfs_copy_step_portable(struct retro_vfs_copy_handle *h, int64_t budge
          /* EOF: close dst so a DONE report means "complete and closed". */
          libretro_vfs_implementation_file *out = h->out;
 #if defined(VFS_HAVE_COPY_FILE_RANGE)
-         /* A resumed destination was preallocated at the original
-          * source size and reopened without truncation. */
+         /* A destination inherited from the kernel path may still
+          * be preallocated at the original source size. */
          if (h->resumed && h->done < h->total
                && retro_vfs_file_truncate_impl(out, h->done) != 0)
             return RETRO_VFS_COPY_FAILED;
@@ -6710,7 +6757,12 @@ static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
       /* Every argument widened to long: syscall() reads its varargs
        * as longs, and an int or unsigned in a register may carry
        * whatever was in its upper half. */
-#if defined(VFS_COPY_TEST_FAKE_CFR)
+#if defined(VFS_COPY_TEST_FAKE_CFR) && VFS_COPY_TEST_FAKE_CFR == 0
+      (void)off_in;
+      (void)off_out;
+      errno = EXDEV;
+      n = -1;
+#elif defined(VFS_COPY_TEST_FAKE_CFR)
       /* Test-only stand-in for a kernel that ignores len and copies to
        * EOF (what gVisor was seen doing): the samples build with this
        * to exercise the distrust-and-resume path on a real kernel. */
@@ -6740,11 +6792,6 @@ static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
          if (h->done == 0 && (errno == EXDEV || errno == ENOSYS
                   || errno == EINVAL || errno == EOPNOTSUPP || errno == EPERM))
          {
-            /* Kernel cannot do this pair: hand over to the portable
-             * path from offset 0.  The fds go; the VFS opens its own. */
-            close(h->in_fd);
-            close(h->out_fd);
-            h->in_fd = h->out_fd = -1;
             if (vfs_copy_open_portable(h, false) != 0)
                return RETRO_VFS_COPY_FAILED;
             return vfs_copy_step_portable(h, budget);

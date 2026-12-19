@@ -251,6 +251,28 @@ static void test_copy(const char *dir)
    CHECK(path_get_size(dst) == (int64_t)BIG_SIZE, "copy has the right size");
    CHECK(!path_is_readonly(dst), "copy is writable");
 
+#if defined(__linux__) && defined(VFS_COPY_TEST_FAKE_CFR) && VFS_COPY_TEST_FAKE_CFR == 0
+   /* A declined first request must keep the original open files. */
+   {
+      struct retro_vfs_copy_handle *h = filestream_copy_begin(src, dst,
+            RETRO_VFS_COPY_OVERWRITE);
+      CHECK(h != NULL, "begin before kernel refusal");
+      if (h)
+      {
+         char moved[512];
+         snprintf(moved, sizeof(moved), "%s/moved.bin", dir);
+         CHECK(rename(src, moved) == 0, "rename open source");
+         CHECK(filestream_copy_step(h, 4093, NULL, NULL)
+               == RETRO_VFS_COPY_RUNNING, "fallback keeps open source");
+         CHECK(filestream_copy_step(h, BIG_SIZE, NULL, NULL)
+               == RETRO_VFS_COPY_DONE, "fallback completes on next step");
+         CHECK(filestream_copy_close(h) == 0 && files_equal(moved, dst),
+               "fallback copied original bytes");
+         CHECK(rename(moved, src) == 0, "restore source name");
+      }
+   }
+#endif
+
 #if defined(__linux__) && defined(VFS_COPY_TEST_FAKE_CFR) && VFS_COPY_TEST_FAKE_CFR == 2
    /* Trigger the partial kernel overshoot before it retires the fast
     * path for the rest of the process. Shrink after portable reopen. */
