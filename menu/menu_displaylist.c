@@ -1835,8 +1835,30 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
    if (rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER)
       ((menu_file_list_cbs_t*)rows->list.list[idx].actiondata)
             ->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
-   else if (rows->stems)
-      menu_file_browser_stem_insert(rows->stems, rows->stem_cap, &rows->list, idx);
+   else if (rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
+   {
+      /* The current source entry has already been consumed. Directories
+       * and rejected search results before the first file need no slots. */
+      if (!rows->stem_cap)
+      {
+         size_t remaining = rows->source.size - rows->index;
+         size_t cap = 0;
+         if (!remaining)
+         {
+            ((menu_file_list_cbs_t*)rows->list.list[idx].actiondata)
+                  ->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+            return;
+         }
+         if (idx < UINT32_MAX && remaining < UINT32_MAX - idx)
+            cap = menu_file_browser_stem_cap(remaining + 1);
+         /* Do not retry failed reservations on every subsequent row. */
+         rows->stem_cap = cap ? cap : 1;
+         if (cap)
+            rows->stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*rows->stems));
+      }
+      if (rows->stems)
+         menu_file_browser_stem_insert(rows->stems, rows->stem_cap, &rows->list, idx);
+   }
 }
 
 /* Consume the walk's existing sort key before the source is released.
@@ -2309,16 +2331,6 @@ static int filebrowser_parse(
             && list_size < SIZE_MAX - info_list->size)
          file_list_reserve(info_list, info_list->size + list_size
                + (!path_is_compressed && allow_parent_directory));
-      /* Leave room for the parent in the one-based row index. */
-      if (rows->extensions && info_list->size < UINT32_MAX
-            && list_size < UINT32_MAX - info_list->size
-            && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
-      {
-         size_t cap = menu_file_browser_stem_cap(list_size);
-         if (cap && (rows->stems = (menu_file_browser_stem_t*)
-                  calloc(cap, sizeof(*rows->stems))))
-            rows->stem_cap = cap;
-      }
       if (!path_is_compressed && allow_parent_directory)
          menu_entries_prepend(info_list,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PARENT_DIRECTORY), path,

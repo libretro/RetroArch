@@ -412,10 +412,13 @@ static void smb_cache_suite(void)
 }
 
 static void smb_progressive_browser(enum menu_action completion_action,
-      unsigned extension_mode, bool cancel_build, bool search_rom)
+      unsigned extension_mode, bool cancel_build, const char *search)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    settings_t *settings = config_get_ptr();
+   bool narrow = search && string_is_equal(search, "z_001");
+   size_t preview_size = narrow ? 12 : 258;
+   size_t final_size = narrow ? 11 : PREVIEW_FIXTURE_COUNT + 1 - (search ? 1 : 0);
    file_list_t *buf;
    bool threaded = task_queue_is_threaded();
    bool filter_extensions = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
@@ -451,7 +454,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
       CHECK(false, "progressive SMB browser opened");
       goto finish;
    }
-   if (search_rom)
+   if (search)
    {
       file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)stack->list[stack->size - 1].actiondata;
@@ -459,7 +462,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
       if (!cbs->data.search)
          goto finish;
       cbs->data.search->size = 1;
-      strlcpy(cbs->data.search->terms[0], ".rom", sizeof(cbs->data.search->terms[0]));
+      strlcpy(cbs->data.search->terms[0], search, sizeof(cbs->data.search->terms[0]));
       menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
    }
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
@@ -472,8 +475,8 @@ static void smb_progressive_browser(enum menu_action completion_action,
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
          MENU_ACTION_NOOP, cpu_features_get_time_usec());
    buf = selection_buf();
-   CHECK(buf && buf->size == 258 && menu_dirwalk_preview_active(),
-         "SMB browser displays 256 entries before enumeration finishes");
+   CHECK(buf && buf->size == preview_size && menu_dirwalk_preview_active(),
+         "SMB browser displays matching preview rows before enumeration finishes");
    for (index = 0; buf && index < buf->size; index++)
       if (string_is_equal(buf->list[index].path, "z_0017.rom"))
       {
@@ -486,7 +489,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
          MENU_ACTION_NOOP, cpu_features_get_time_usec());
    buf = selection_buf();
-   CHECK(buf && buf->size == 258 && menu_st->selection_ptr < buf->size
+   CHECK(buf && buf->size == preview_size && menu_st->selection_ptr < buf->size
          && string_is_equal(buf->list[menu_st->selection_ptr].path, "z_0017.rom"),
          "SMB preview stays visible and selected across another refresh");
    preview_fixture_resume();
@@ -509,7 +512,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
          completion_action, cpu_features_get_time_usec());
    max_inserts = rows_test_inserts;
    buf = selection_buf();
-   CHECK(buf && buf->size == 258 && menu_displaylist_filebrowser_busy(),
+   CHECK(buf && buf->size == preview_size && menu_displaylist_filebrowser_busy(),
          "completed SMB traversal starts row construction while retaining the preview");
    if (cancel_build)
    {
@@ -536,20 +539,20 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1 && frames > 1,
          "SMB row construction yields between bounded batches");
    buf = selection_buf();
-   CHECK(buf && buf->size == PREVIEW_FIXTURE_COUNT + 1 - (search_rom ? 1 : 0)
+   CHECK(buf && buf->size == final_size
          && !menu_dirwalk_pending() && !menu_dirwalk_preview_active(),
          "SMB preview is replaced by the full listing without a loading row");
-   if (!search_rom)
+   if (!search)
       CHECK(buf && rows_test_initial_capacity == buf->size
             && buf->capacity == rows_test_initial_capacity,
             "unfiltered SMB rows fit the initial reservation including the parent");
    CHECK(buf && buf->list == rows_test_items,
          "completed SMB menu is published by ownership transfer without copying rows");
    CHECK(selected && buf && menu_st->selection_ptr < buf->size
-         && menu_st->selection_ptr != old_index
+         && (narrow ? menu_st->selection_ptr == old_index : menu_st->selection_ptr != old_index)
          && string_is_equal(buf->list[menu_st->selection_ptr].path,
                completion_action == MENU_ACTION_DOWN ? "z_0018.rom" : "z_0017.rom"),
-         "SMB completion preserves the selected filename after rows move");
+         "SMB completion preserves the selected filename across publication");
    {
       bool correct = true;
       for (index = 0; buf && index < buf->size; index++)
@@ -561,7 +564,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
          if (!cbs || buf->list[index].type == FILE_TYPE_PARENT_DIRECTORY)
             continue;
          if (extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY
-               && !search_rom && name && !strncmp(name, "a_same.", 7))
+               && !search && name && !strncmp(name, "a_same.", 7))
             expected = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
          if (cbs->file_extension_state != expected)
             correct = false;
@@ -1364,11 +1367,12 @@ int main(int argc, char *argv[])
    }
    if (getenv("MENU_NETWORK_PREVIEW_ONLY"))
    {
-      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, false);
-      smb_progressive_browser(MENU_ACTION_DOWN, MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER, false, false);
-      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS, false, false);
-      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, true, false);
-      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, true);
+      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, NULL);
+      smb_progressive_browser(MENU_ACTION_DOWN, MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER, false, NULL);
+      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS, false, NULL);
+      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, true, NULL);
+      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, ".rom");
+      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, "z_001");
       remove(cfg_path);
       rmdir(fixture_dir);
       return failures ? 1 : 0;
@@ -1560,8 +1564,8 @@ int main(int argc, char *argv[])
    smb_parent_navigation("smb://127.0.0.1");
    smb_parent_navigation("smb://127.0.0.1/");
 #if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
-   smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, false);
-   smb_progressive_browser(MENU_ACTION_DOWN, MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER, false, false);
+   smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, NULL);
+   smb_progressive_browser(MENU_ACTION_DOWN, MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER, false, NULL);
    smb_cache_suite();
 #endif
    CHECK(string_is_equal(msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST),
