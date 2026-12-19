@@ -1111,6 +1111,8 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
    if (type == ST_FLOAT)
       return id == MENU_ENUM_LABEL_FASTFORWARD_RATIO
+          || id == MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA
+          || id == MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW
           || id == MENU_ENUM_LABEL_SLOWMOTION_RATIO
 #ifdef HAVE_OVERLAY
           || id == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE

@@ -5472,6 +5472,26 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
+   if (id == MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA
+         || id == MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW)
+   {
+      /* Both tolerances extend either side of the nominal rate.
+       * Keep zero distinct even at the smallest bitmap scale. */
+      int reach;
+      if (!(scalar >= 0.0f && scalar <= s->max && s->max > 0.0f))
+         return;
+
+      rect(ctx, dims, x - 14 * u, y, 29 * u, u, idle);
+      if (scalar > 0.0f)
+      {
+         reach = 2 * u + (int)(12 * u * scalar / s->max + 0.5f);
+         rect(ctx, dims, x - reach, y, 2 * reach + u, u, color);
+         rect(ctx, dims, x - reach, y - 2 * u, u, 5 * u, color);
+         rect(ctx, dims, x + reach, y - 2 * u, u, 5 * u, color);
+      }
+      rect(ctx, dims, x, y - 3 * u, u, 7 * u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_FASTFORWARD_RATIO
          || id == MENU_ENUM_LABEL_SLOWMOTION_RATIO)
    {
