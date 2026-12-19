@@ -2123,6 +2123,37 @@ static TICKER_NOINLINE int ticker_stepped_rtl(
 }
 #endif
 
+/* Fixed-width scrolling only needs byte and character counts.
+ * Check the final word against the end of the string so an ASCII
+ * tail need not be counted one byte at a time. */
+static INLINE size_t ticker_fixed_length(const char *s, size_t *bytes)
+{
+   const size_t mask = (size_t)-1 / 0xff * 0x80;
+   size_t n = strlen(s);
+   size_t i = 0;
+   size_t count = n;
+   *bytes = n;
+   while (n - i >= sizeof(size_t))
+   {
+      size_t w;
+      memcpy(&w, s + i, sizeof(w));
+      if (w & mask)
+         goto scan_bytes;
+      i += sizeof(w);
+   }
+   if (i && i < n)
+   {
+      size_t w;
+      memcpy(&w, s + n - sizeof(w), sizeof(w));
+      if (!(w & mask))
+         return n;
+   }
+scan_bytes:
+   for (; i < n; i++)
+      count -= ((unsigned char)s[i] & 0xc0) == 0x80;
+   return count;
+}
+
 /* 'Fixed width' font version of gfx_animation_ticker_smooth() */
 static bool gfx_animation_ticker_smooth_fw(
       gfx_animation_t *p_anim,
@@ -2130,7 +2161,6 @@ static bool gfx_animation_ticker_smooth_fw(
       const char **text, bool filename)
 {
    size_t src_str_len, bytes;
-   unsigned scan_flags;
    unsigned glyph_width         = ticker->glyph_width;
    unsigned src_str_width       = 0;
    bool success                 = false;
@@ -2141,7 +2171,7 @@ static bool gfx_animation_ticker_smooth_fw(
     * repeat */
 
    /* Get length + width of src string */
-   src_str_len = ticker_scan(ticker->src_str, &bytes, &scan_flags);
+   src_str_len = ticker_fixed_length(ticker->src_str, &bytes);
    if (src_str_len < 1)
       goto end;
 
