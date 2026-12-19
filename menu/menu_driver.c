@@ -16517,7 +16517,9 @@ void menu_dialog_get_buttons(struct menu_state *menu_st,
    b->classic  = true;
    b->highlight = d->button_highlight;
    b->label[0] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
-   b->label[1] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK;
+   b->label[1] = d->confirm_msg == MSG_PIX16_QUIT_CONFIRM
+         ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_QUIT
+         : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK;
    b->icon[0]  = MENU_DIALOG_ICON_CANCEL;
    b->icon[1]  = MENU_DIALOG_ICON_OK;
    if (d->confirm_hover_back)

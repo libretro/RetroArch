@@ -2664,6 +2664,17 @@ int main(int argc, char **argv)
    xmb_test_actions(xmb, &list);
    xmb_test_settings_pointer(xmb, &list, &stack);
    xmb_test_hint_remaps(xmb, &list);
+   {
+      struct menu_state *state = menu_state_get_ptr();
+      menu_dialog_buttons_t buttons;
+      menu_dialog_confirm_set(state, MSG_PIX16_QUIT_CONFIRM, CMD_EVENT_QUIT);
+      menu_dialog_get_buttons(state, &buttons);
+      CHECK(buttons.count == 2 && buttons.highlight == 1
+            && buttons.label[0] == MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
+            && buttons.label[1] == MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_QUIT,
+            "quit confirmation names the action and preserves its selection");
+      menu_dialog_confirm_clear(state);
+   }
    xmb_test_button_labels();
    xmb_free(xmb);
    free(xmb);

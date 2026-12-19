@@ -1579,8 +1579,9 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
    int cursor_h                        = 0;
    int row_y                           = 0;
    int row_need                        = 0;
+   float legend_width                  = 0.0f;
    int stack_h                         = 0;
-   bool text_only                      = false;
+   bool text_only                      = menu_st->legend_pointer;
    bool stacked                        = false;
    bool input_dialog_display_kb        = false;
    unsigned rule_line                  = 0;
@@ -1611,19 +1612,22 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
       float icon_padding = 10 * xmb->last_scale_factor;
       int row_max        = (int)video_width - (int)(xmb->margins_dialog * 4);
       unsigned b;
+      /* Key names such as Enter need more room than a face symbol. */
+      legend_width       = menu_button_uses_keyboard(menu_st)
+            ? MAX(icon_size, xmb->font2_size * 3.0f) : icon_size;
       label_w            = menu_dialog_label_widths(&xmb->label_widths,
             &buttons, xmb->font2,
             xmb->last_scale_factor);
       for (b = 0; b < buttons.count; b++)
       {
-         /* Every button keeps room for an icon */
          button_w[b]     = label_w[b] + (int)(icon_padding * 4)
-            + (int)icon_size;
+            + (text_only ? 0 : (int)legend_width);
       }
       row_need = menu_dialog_buttons_layout(button_w, buttons.count,
             (int)(icon_padding * 4), 0, 0, NULL);
       /* Named buttons too wide with their icons go without */
-      if (row_need > row_max && !buttons.classic)
+      if (row_need > row_max && (!buttons.classic || text_only
+               || legend_width > icon_size))
       {
          text_only       = true;
          for (b = 0; b < buttons.count; b++)
@@ -1634,16 +1638,16 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
           * unless a label would then end past its button */
          if (row_need > row_max)
          {
-            text_only    = false;
+            text_only    = menu_st->legend_pointer;
             stacked      = true;
             row_need     = 0;
             for (b = 0; b < buttons.count; b++)
-               if (label_w[b] + icon_padding * 2 + icon_size > row_max)
+               if (label_w[b] + icon_padding * 2 + legend_width > row_max)
                   text_only = true;
             for (b = 0; b < buttons.count; b++)
             {
                button_w[b] = label_w[b] + (int)(icon_padding * 4)
-                  + (text_only ? 0 : (int)icon_size);
+                  + (text_only ? 0 : (int)legend_width);
                if (row_need < button_w[b])
                   row_need = button_w[b];
             }
@@ -2148,7 +2152,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          {
             float inset  = icon_size * 40.0f / 256.0f;
             icon_x       = button_x[b] + (button_w[b] - label_w[b]
-                  - icon_size - icon_padding - inset) / 2.0f;
+                  - legend_width - icon_padding - inset) / 2.0f;
             label_x      = icon_x + icon_padding;
          }
 
@@ -2176,7 +2180,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          if (buttons.icon[b] && !text_only
                && (icon = menu_button_draw_legend(NULL, p_disp, userdata, xmb->font2,
                      menu_dialog_button_action(buttons.icon[b]),
-                     row_y + dy + icon_padding, icon_x, label_y + dy, icon_size, video_dims,
+                     row_y + dy + icon_padding, icon_x, label_y + dy, legend_width, video_dims,
                      0x444444ff, textures)) != XMB_TEXTURE_LAST)
          {
             /* Dimmed to half */
@@ -2202,8 +2206,10 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
                   mymat);
             gfx_display_set_alpha(col, 0.5f);
          }
-         if (!text_only)
-            label_x += icon_size;
+         if (text_only)
+            label_x = button_x[b] + (button_w[b] - label_w[b]) * 0.5f;
+         else
+            label_x += legend_width;
 
          gfx_display_draw_text(
                xmb->font2,
