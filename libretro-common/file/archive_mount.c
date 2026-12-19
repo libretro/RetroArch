@@ -208,17 +208,30 @@ static unsigned lower_member(layer_t *l, const char *key)
 
 static bool valid_member(const char *s)
 {
+   /* NUL, slash, colon and backslash end the fast component scan. */
+   static const uint8_t stop[256] = {
+      1,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,1,
+      0,0,0,0,0,0,0,0, 0,0,1,0,0,0,0,0,
+      0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0, 0,0,0,0,1
+   };
    const char *start = s;
    while (*s)
    {
       const char *component = s;
       size_t n;
-      while (*s && *s != '/')
+      /* Check each byte before advancing past it, even in the paired loop. */
+      while (!stop[(uint8_t)*s])
       {
-         if (*s == ':' || *s == '\\')
-            return false;
+         s++;
+         if (stop[(uint8_t)*s])
+            break;
          s++;
       }
+      if (*s && *s != '/')
+         return false;
       n = (size_t)(s - component);
       if (!n || (n == 1 && *component == '.')
             || (n == 2 && !memcmp(component, "..", 2)))
