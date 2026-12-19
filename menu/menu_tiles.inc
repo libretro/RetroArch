@@ -551,7 +551,7 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
       int target = menu_tiles_hit(tiles.drag_x, tiles.drag_y);
       const menu_tile_t *item = target >= 0
             ? &tiles.items[menu_tile_slot(&tiles, target)] : NULL;
-      tiles.hover = item && item->folder && !item->parent ? target : -1;
+      tiles.hover = item && item->folder ? target : -1;
    }
    /* Blend from the current level so a quick reversal never jumps.
     * 100 is the theme hover colour, 200 is a held press. */
@@ -962,15 +962,20 @@ static void menu_tiles_toggle_mark(const char *path)
       menu_tiles_open_actions(path);
 }
 
+static bool tiles_drop_parent;
+
 /* The drop panel is bound to both rows. A refreshed listing can
  * replace either row without changing its size or stack path. */
 static bool menu_tiles_panel_valid(file_list_t *list, const char *path)
 {
    if (tiles.sort.item[0] != MSG_TILES_COPY_TO)
       return menu_tiles_item_valid(list, path);
-   return menu_tiles_press_valid(list, path, tiles_drag_index) &&
-         tiles_drop_index < list->size &&
-         list->list[tiles_drop_index].type == FILE_TYPE_DIRECTORY &&
+   if (!menu_tiles_press_valid(list, path, tiles_drag_index) ||
+         tiles_drop_index >= list->size)
+      return false;
+   if (tiles_drop_parent)
+      return list->list[tiles_drop_index].type == FILE_TYPE_PARENT_DIRECTORY;
+   return list->list[tiles_drop_index].type == FILE_TYPE_DIRECTORY &&
          string_is_equal(list->list[tiles_drop_index].path,
             path_basename_nocompression(tiles_drop_dir));
 }
@@ -981,12 +986,22 @@ static void menu_tiles_drop(file_list_t *list, const char *path, int hit)
    const char *folder;
    if (hit < 0 || !menu_tiles_can_transfer(path) ||
          !menu_tiles_press_valid(list, path, tiles_drag_index) ||
-         tiles.start + hit >= list->size ||
-         list->list[tiles.start + hit].type != FILE_TYPE_DIRECTORY)
+         tiles.start + hit >= list->size)
       return;
    tiles_drop_index = tiles.start + hit;
    folder = list->list[tiles_drop_index].path;
-   if (!folder || !*folder ||
+   if (!folder || !*folder)
+      return;
+   tiles_drop_parent = list->list[tiles_drop_index].type == FILE_TYPE_PARENT_DIRECTORY;
+   if (tiles_drop_parent)
+   {
+      /* The parent row contains a translated label, not a path component. */
+      if (strlen(path) >= sizeof(tiles_drop_dir) ||
+            !fill_pathname_parent_dir(tiles_drop_dir, path, sizeof(tiles_drop_dir)) ||
+            !path_is_absolute(tiles_drop_dir) || string_is_equal(tiles_drop_dir, path))
+         return;
+   }
+   else if (list->list[tiles_drop_index].type != FILE_TYPE_DIRECTORY ||
          fill_pathname_join(tiles_drop_dir, path, folder,
             sizeof(tiles_drop_dir)) >= sizeof(tiles_drop_dir))
       return;

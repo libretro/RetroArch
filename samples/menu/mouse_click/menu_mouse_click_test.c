@@ -1551,6 +1551,20 @@ static void lane_tiles(const char *driver, const char *fixture)
             CHECK(path_get_size(dest) == 300001 && path_get_size(path) == 300001 &&
                   stack_depth() == depth + 1, "mouse drop did not copy to the folder");
             unlink(dest);
+            /* The upper left tile is the parent, not a child named after
+             * the localized Parent Directory label. */
+            snprintf(dest, sizeof(dest), "%s/test file.png", root);
+            touch_at(-16000, 2000);
+            frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+            touch_at(-16000, -17000);
+            lift_touch();
+            CHECK(!path_is_valid(dest), "parent drop copied before confirmation");
+            tiles_pad(ok);
+            CHECK(task_queue_wait_timeout(NULL, NULL, 5000000), "parent drop timed out");
+            frames(5);
+            CHECK(path_get_size(dest) == 300001 && path_get_size(path) == 300001 &&
+                  stack_depth() == depth + 1, "touch drop missed the parent folder");
+            unlink(dest);
          }
          /* Tap Copy File, then use the independent text clipboard to
           * navigate without replacing the internal file selection. */
