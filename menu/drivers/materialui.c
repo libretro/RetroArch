@@ -13526,6 +13526,22 @@ static enum menu_action materialui_parse_menu_entry_action(
       }
    }
 
+   /* Pointer scrolling can leave the selected search result offscreen.
+    * Restore visible focus before allowing a value change or reset. */
+   if (mui->settings_results &&
+       (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT ||
+        action == MENU_ACTION_OK || action == MENU_ACTION_SELECT ||
+        action == MENU_ACTION_START) &&
+       !materialui_entry_onscreen(mui, menu_st->selection_ptr))
+   {
+      menu_list_t *list = menu_st->entries.list;
+      file_list_t *rows = list ? MENU_LIST_GET_SELECTION(list, 0) : NULL;
+      if (rows && mui->first_onscreen_entry <= mui->last_onscreen_entry &&
+          mui->last_onscreen_entry < rows->size)
+         materialui_auto_select_onscreen_entry(mui, MUI_ONSCREEN_ENTRY_CENTRE);
+      return MENU_ACTION_NOOP;
+   }
+
    /* Scan user inputs */
    switch (action)
    {

@@ -174,6 +174,31 @@ int main(void)
          }
       }
    }
-   puts("MaterialUI Settings pointer tests passed");
+   /* A pointer scroll left row zero selected above the viewport.
+    * The first controller action should only restore visible focus. */
+   {
+      static const enum menu_action actions[] = {
+         MENU_ACTION_RIGHT, MENU_ACTION_LEFT, MENU_ACTION_START,
+         MENU_ACTION_OK, MENU_ACTION_SELECT
+      };
+      mui.first_onscreen_entry = 1;
+      mui.scroll_y = 100;
+      for (i = 0; i < ARRAY_SIZE(actions); i++)
+      {
+         menu->selection_ptr = 0;
+         edits = 0;
+         materialui_menu_entry_action(&mui, &entry, 0, actions[i]);
+         if (edits || menu->selection_ptr != 1)
+         {
+            fprintf(stderr, "Offscreen action %d: selection %u, edits %u\n",
+                  actions[i], (unsigned)menu->selection_ptr, edits);
+            return 1;
+         }
+      }
+      materialui_menu_entry_action(&mui, &entry, 1, MENU_ACTION_RIGHT);
+      if (edits != 1 || dispatched != MENU_ACTION_RIGHT)
+         return 1;
+   }
+   puts("MaterialUI Settings input tests passed");
    return 0;
 }
