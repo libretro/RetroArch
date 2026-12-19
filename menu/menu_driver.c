@@ -5455,6 +5455,41 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
+#ifdef HAVE_MATERIALUI
+   if (id == MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_PORTRAIT
+         || id == MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_LANDSCAPE)
+   {
+      bool portrait = id == MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_PORTRAIT;
+      int left = x - 6 * u;
+      if (portrait && value == MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON)
+      {
+         rect(ctx, dims, left, y - 3 * u, 6 * u, 5 * u, color);
+         rect(ctx, dims, x + u, y - 3 * u, 6 * u, 5 * u, color);
+         rect(ctx, dims, x - 4 * u, y + 3 * u, 9 * u, u, color);
+      }
+      else if (!portrait && value == MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DESKTOP)
+      {
+         for (i = 0; i < 2; i++)
+            rect(ctx, dims, left, y + (4 * (int)i - 3) * u, 5 * u, 3 * u, color);
+         for (i = 0; i < 4; i++)
+            rect(ctx, dims, x + u, y + (2 * (int)i - 3) * u, 6 * u, u, color);
+      }
+      else if (value == 0)
+      {
+         for (i = 0; i < 3; i++)
+            rect(ctx, dims, left, y + (2 * (int)i - 2) * u, 13 * u, u, color);
+      }
+      else if (value <= MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_LARGE)
+      {
+         /* Both orientations start with the same small and medium lists. */
+         int size = (2 * (int)value + 1) * u;
+         rect(ctx, dims, left, y - (int)value * u, size, size, color);
+         rect(ctx, dims, left + size + 2 * u, y - u, 11 * u - size, u, color);
+         rect(ctx, dims, left + size + 2 * u, y + u, 9 * u - size, u, color);
+      }
+      return;
+   }
+#endif
    if (id == MENU_ENUM_LABEL_THUMBNAILS
          || id == MENU_ENUM_LABEL_LEFT_THUMBNAILS
          || id == MENU_ENUM_LABEL_ICON_THUMBNAILS)
