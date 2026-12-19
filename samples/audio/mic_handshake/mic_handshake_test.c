@@ -243,18 +243,26 @@ static int mdev_read(void *d, void *m, void *buf, size_t size)
 
    have = retro_atomic_load_acquire_size(&dev_avail);
    take = (have < size) ? have : size;
-   take -= take % sizeof(int16_t);
+   take -= take % (mdev_float ? sizeof(float) : sizeof(int16_t));
    if (!take)
       return 0;
    retro_atomic_fetch_sub_size(&dev_avail, take);
 
    /* Never zero: a zero in the core's buffer is then padding and can be
     * counted as one. */
-   for (i = 0; i < take / sizeof(int16_t); i++)
+   if (mdev_float)
    {
-      if (++dev_pattern == 0)
-         dev_pattern = 1;
-      out[i] = dev_pattern;
+      for (i = 0; i < take / sizeof(float); i++)
+         ((float*)buf)[i] = 0.25f;
+   }
+   else
+   {
+      for (i = 0; i < take / sizeof(int16_t); i++)
+      {
+         if (++dev_pattern == 0)
+            dev_pattern = 1;
+         out[i] = dev_pattern;
+      }
    }
    retro_atomic_fetch_add_size(&cnt_reads, 1);
    retro_atomic_fetch_add_size(&cnt_read_bytes, take);
@@ -600,8 +608,7 @@ static void away_case(void)
 
 /* Only the resampler the flush will use is built: none when the device
  * runs at the core's rate, the integer one for an int16 device at
- * another, the float one for a float device. The int16 one still
- * delivers. */
+ * another, the float one for a float device. Both paths must deliver samples. */
 static void resampler_choice_case(void)
 {
    static const struct { unsigned rate; bool fl; bool i16; bool f32; } cases[] = {
@@ -631,7 +638,7 @@ static void resampler_choice_case(void)
                the_mic->resampler_data ? " float" : "");
          failures++;
       }
-      if (cases[c].i16)
+      if (cases[c].i16 || cases[c].f32)
       {
          pthread_t dev;
          size_t    per_frame = (size_t)(CORE_RATE / FPS), heard = 0, i, j;
@@ -658,7 +665,8 @@ static void resampler_choice_case(void)
          pthread_join(dev, NULL);
          if (!heard)
          {
-            printf("FAIL mic resampler: the integer path delivered nothing\n");
+            printf("FAIL mic resampler: %s path delivered nothing\n",
+                  cases[c].fl ? "float" : "integer");
             failures++;
          }
       }

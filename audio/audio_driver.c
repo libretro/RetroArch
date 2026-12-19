@@ -17608,60 +17608,37 @@ static void mic_driver_microphone_handle_free(retro_microphone_t *microphone, bo
  * every session over 800KB that all but a handful ever used.
  * Freed and nulled by deinit, so a later open reallocates.
  *
- * Two blocks, one per element type, carved into regions with the same
- * AUDIO_ARENA_NEXT() spacing as the playback arenas: 64-byte aligned
- * starts, one 64-byte pad between regions so no pair sits a multiple
- * of 4 KiB apart. Allocation is all-or-nothing, so a failure never
- * leaves the pipeline with some buffers present and others NULL. */
+ * A flush uses either the float or the integer resampler. Both need
+ * two disjoint stereo regions, sized for the wider float format.
+ * The device reads into the output region first. Its mono input is
+ * consumed in full when building dual mono, before resampling starts.
+ * At unity rate the input goes directly to the ring instead. */
 static bool mic_driver_allocate_frames(microphone_driver_state_t *mic_st)
 {
-   size_t max_frames    = AUDIO_CHUNK_SIZE_NONBLOCKING * AUDIO_MAX_RATIO;
-   /* Cursors are in elements. */
-   size_t i16_dual_mono = 0;
-   size_t i16_resampled = AUDIO_ARENA_NEXT(i16_dual_mono,
-         max_frames * 2, AUDIO_ARENA_ALIGN_INT16);
-   size_t i16_total     = i16_resampled + max_frames * 2;
-   /* input_frames holds whatever sample format the driver delivers;
-    * its region is sized in floats, the widest format. */
-   size_t f32_input     = 0;
-   size_t f32_dual_mono = AUDIO_ARENA_NEXT(f32_input,
-         max_frames, AUDIO_ARENA_ALIGN_FLOAT);
-   size_t f32_resampled = AUDIO_ARENA_NEXT(f32_dual_mono,
-         max_frames * 2, AUDIO_ARENA_ALIGN_FLOAT);
-   size_t f32_total     = f32_resampled + 2 * max_frames;
-   int16_t *arena_int16;
-   float *arena_float;
+   size_t max_frames = AUDIO_CHUNK_SIZE_NONBLOCKING * AUDIO_MAX_RATIO;
+   size_t dual_mono  = AUDIO_ARENA_NEXT(0, max_frames * 2, AUDIO_ARENA_ALIGN_FLOAT);
+   float *arena;
 
-   if (mic_st->arena_int16)
+   if (mic_st->arena_float)
       return true;
 
-   arena_int16 = (int16_t*)memalign_alloc(64, i16_total * sizeof(int16_t));
-   arena_float = (float*)memalign_alloc(64, f32_total * sizeof(float));
-
-   if (!arena_int16 || !arena_float)
-   {
-      if (arena_int16)
-         memalign_free(arena_int16);
-      if (arena_float)
-         memalign_free(arena_float);
+   arena = (float*)memalign_alloc(64, (dual_mono + max_frames * 2) * sizeof(float));
+   if (!arena)
       return false;
-   }
 
-   mic_st->arena_int16                   = arena_int16;
-   mic_st->arena_float                   = arena_float;
-
-   mic_st->input_frames                  = arena_float + f32_input;
+   mic_st->arena_float                   = arena;
+   mic_st->input_frames                  = arena;
    mic_st->input_frames_length           = max_frames * sizeof(float);
    /* Need room for dual-mono frames */
-   mic_st->dual_mono_frames              = arena_float + f32_dual_mono;
+   mic_st->dual_mono_frames              = arena + dual_mono;
    mic_st->dual_mono_frames_length       = max_frames * sizeof(float) * 2;
-   mic_st->resampled_frames              = arena_float + f32_resampled;
+   mic_st->resampled_frames              = arena;
    mic_st->resampled_frames_length       = max_frames * sizeof(float) * 2;
 
    /* Interleaved stereo, for the integer flush path. */
-   mic_st->dual_mono_frames_int16        = arena_int16 + i16_dual_mono;
+   mic_st->dual_mono_frames_int16        = (int16_t*)(arena + dual_mono);
    mic_st->dual_mono_frames_int16_length = max_frames * sizeof(int16_t) * 2;
-   mic_st->resampled_frames_int16        = arena_int16 + i16_resampled;
+   mic_st->resampled_frames_int16        = (int16_t*)arena;
    mic_st->resampled_frames_int16_length = max_frames * sizeof(int16_t) * 2;
 
    return true;
@@ -18576,10 +18553,7 @@ bool microphone_driver_deinit(bool is_reset)
       mic_st->driver_context = NULL;
    }
 
-   /* All staging buffers are views into the two arenas. */
-   if (mic_st->arena_int16)
-      memalign_free(mic_st->arena_int16);
-   mic_st->arena_int16                   = NULL;
+   /* Only the shared arena owns storage. */
    mic_st->dual_mono_frames_int16        = NULL;
    mic_st->dual_mono_frames_int16_length = 0;
    mic_st->resampled_frames_int16        = NULL;
