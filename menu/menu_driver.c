@@ -6762,6 +6762,9 @@ unsigned menu_event(
    static unsigned ok_old                          = 0;
    static uint8_t switch_old                       = 0;
    static size_t ok_enum_idx                       = 0;
+   bool tiles_grid                                 = menu_tiles_grid_active();
+   bool select_trigger                             = BIT256_GET_PTR(p_trigger_input,
+         RETRO_DEVICE_ID_JOYPAD_SELECT) != 0;
    static bool keydown[RARCH_FIRST_CUSTOM_BIND]    = {false};
    static bool navigation_reset_delay              = true;
    unsigned ret                                    = MENU_ACTION_NOOP;
@@ -7173,6 +7176,11 @@ unsigned menu_event(
          navigation_current        |= (1 << navigation_buttons[i]);
    }
 
+   /* In Tiles, Select is a release action, not a direction. It must
+    * neither lock the D-pad nor build up navigation repeat speed. */
+   if (tiles_grid)
+      BIT32_CLEAR(navigation_current, RETRO_DEVICE_ID_JOYPAD_SELECT);
+
    /* Ignore Start when both Start and OK are pressed
     * by non-unified menu input (Enter) */
    if (     BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_START)
@@ -7579,10 +7587,15 @@ unsigned menu_event(
       if (ret == MENU_ACTION_NOOP && !ok_trigger && !ok_trigger_release)
       {
          MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_START, MENU_ACTION_START);
-         if (!keydown[RETRO_DEVICE_ID_JOYPAD_SELECT] &&
-               BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_SELECT))
-            menu_tiles_hold_select(true);
-         MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_SELECT, MENU_ACTION_INFO);
+         /* Navigation clears keydown. Only a fresh Select edge (not
+          * a generated repeat) can start another hold in Tiles. */
+         if (!tiles_grid || (ret == MENU_ACTION_NOOP &&
+               (keydown[RETRO_DEVICE_ID_JOYPAD_SELECT] || select_trigger)))
+         {
+            if (tiles_grid && select_trigger)
+               menu_tiles_hold_select(true);
+            MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_SELECT, MENU_ACTION_INFO);
+         }
          MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_X, MENU_ACTION_SEARCH);
          MENU_ACTION_RET(RETRO_DEVICE_ID_JOYPAD_Y, MENU_ACTION_SCAN);
       }

@@ -1091,9 +1091,21 @@ static void lane_tiles(const char *driver, const char *fixture)
       tiles_pad(cancel);
       CHECK(stack_depth() == depth, "Cancel on the header left the folder");
 
+      /* Changing tiles cancels a held Select. Keeping it down past
+       * the long-press threshold must not arm the replacement tile. */
+      held.buttons = 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
+      frames(5);
+      held.buttons |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+      frames(2);
+      held.buttons = 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
+      frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+      held.buttons = 0;
+      frames(3);
+      CHECK(stack_depth() == depth && st->selection_ptr == 1,
+            "held Select blocked navigation or opened Information");
+
       /* A short Select keeps Information. Holding Select opens
        * the same actions as a stationary touch, with Open focused. */
-      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_SELECT);
       CHECK(stack_depth() == depth + 1, "short Select missed Information");
       tiles_pad(cancel);
