@@ -7013,6 +7013,18 @@ static void config_migrate_leaderboards(settings_t *settings, const char *value)
 #endif
 
 
+/* Both the loader and the baseline builder consume one table at a time. */
+union config_setting_rows
+{
+   struct config_bool_setting bools[SETTINGS_BOOL_COUNT_MAX];
+   struct config_int_setting ints[SETTINGS_INT_COUNT_MAX];
+   struct config_uint_setting uints[SETTINGS_UINT_COUNT_MAX];
+   struct config_size_setting sizes[SETTINGS_SIZE_COUNT_MAX];
+   struct config_float_setting floats[SETTINGS_FLOAT_COUNT_MAX];
+   struct config_array_setting arrays[SETTINGS_ARRAY_COUNT_MAX];
+   struct config_path_setting paths[SETTINGS_PATH_COUNT_MAX];
+};
+
 #ifdef HAVE_MENU
 /* Menu comparison baseline: the global configuration as the loader
  * would leave it, or the defaults it is loaded over, so the menu can
@@ -7381,20 +7393,10 @@ static void config_baseline_apply_defaults(
    }
 }
 
-/* Each table is consumed before the next one is populated. */
 struct config_baseline_scratch
 {
    settings_t settings;
-   union
-   {
-      struct config_bool_setting bools[SETTINGS_BOOL_COUNT_MAX];
-      struct config_int_setting ints[SETTINGS_INT_COUNT_MAX];
-      struct config_uint_setting uints[SETTINGS_UINT_COUNT_MAX];
-      struct config_size_setting sizes[SETTINGS_SIZE_COUNT_MAX];
-      struct config_float_setting floats[SETTINGS_FLOAT_COUNT_MAX];
-      struct config_array_setting arrays[SETTINGS_ARRAY_COUNT_MAX];
-      struct config_path_setting paths[SETTINGS_PATH_COUNT_MAX];
-   } rows;
+   union config_setting_rows rows;
 };
 
 /* Fills @baseline from @conf over @defaults. With neither, takes the
@@ -8567,13 +8569,14 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    int size_settings_size                          = SETTINGS_SIZE_COUNT_MAX;
    int array_settings_size                         = SETTINGS_ARRAY_COUNT_MAX;
    int path_settings_size                          = SETTINGS_PATH_COUNT_MAX;
-   struct config_bool_setting *bool_settings       = NULL;
-   struct config_float_setting *float_settings     = NULL;
-   struct config_int_setting *int_settings         = NULL;
-   struct config_uint_setting *uint_settings       = NULL;
-   struct config_size_setting *size_settings       = NULL;
-   struct config_array_setting *array_settings     = NULL;
-   struct config_path_setting *path_settings       = NULL;
+   union config_setting_rows *rows;
+   struct config_bool_setting *bool_settings;
+   struct config_float_setting *float_settings;
+   struct config_int_setting *int_settings;
+   struct config_uint_setting *uint_settings;
+   struct config_size_setting *size_settings;
+   struct config_array_setting *array_settings;
+   struct config_path_setting *path_settings;
    uint32_t rarch_flags                            = retroarch_get_flags();
 
    tmp_str[0]                                      = '\0';
@@ -8594,13 +8597,12 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       config_baseline_update(conf);
 #endif
 
-   bool_settings    = populate_settings_bool  (settings, &bool_settings_size);
-   float_settings   = populate_settings_float (settings, &float_settings_size);
-   int_settings     = populate_settings_int   (settings, &int_settings_size);
-   uint_settings    = populate_settings_uint  (settings, &uint_settings_size);
-   size_settings    = populate_settings_size  (settings, &size_settings_size);
-   array_settings   = populate_settings_array (settings, &array_settings_size);
-   path_settings    = populate_settings_path  (settings, &path_settings_size);
+   rows = (union config_setting_rows*)malloc(sizeof(*rows));
+   if (!rows)
+   {
+      config_file_free(conf);
+      return false;
+   }
 
    /* Initialize verbosity settings */
    check_verbosity_settings(conf, settings);
@@ -8763,6 +8765,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
    /* Boolean settings */
 
+   memset(rows->bools, 0, sizeof(rows->bools));
+   bool_settings = populate_settings_bool_into(settings,
+         &bool_settings_size, rows->bools);
    for (i = 0; i < (unsigned)bool_settings_size; i++)
    {
       bool tmp = false;
@@ -8806,6 +8811,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
    /* Integer settings */
 
+   memset(rows->ints, 0, sizeof(rows->ints));
+   int_settings = populate_settings_int_into(settings,
+         &int_settings_size, rows->ints);
    for (i = 0; i < (unsigned)int_settings_size; i++)
    {
       int tmp = 0;
@@ -8813,6 +8821,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
          cfg_int_set(&int_settings[i], tmp);
    }
 
+   memset(rows->uints, 0, sizeof(rows->uints));
+   uint_settings = populate_settings_uint_into(settings,
+         &uint_settings_size, rows->uints);
    for (i = 0; i < (unsigned)uint_settings_size; i++)
    {
       int tmp = 0;
@@ -8826,6 +8837,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       }
    }
 
+   memset(rows->sizes, 0, sizeof(rows->sizes));
+   size_settings = populate_settings_size_into(settings,
+         &size_settings_size, rows->sizes);
    for (i = 0; i < (unsigned)size_settings_size; i++)
    {
       size_t tmp = 0;
@@ -8995,6 +9009,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       config_set_message_color(settings, msg_color);
 
    /* Float settings */
+   memset(rows->floats, 0, sizeof(rows->floats));
+   float_settings = populate_settings_float_into(settings,
+         &float_settings_size, rows->floats);
    for (i = 0; i < (unsigned)float_settings_size; i++)
    {
       float tmp = 0.0f;
@@ -9003,6 +9020,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    }
 
    /* Array settings  */
+   memset(rows->arrays, 0, sizeof(rows->arrays));
+   array_settings = populate_settings_array_into(settings,
+         &array_settings_size, rows->arrays);
    for (i = 0; i < (unsigned)array_settings_size; i++)
    {
       if (array_settings[i].flags & CFG_BOOL_FLG_HANDLE)
@@ -9011,6 +9031,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    }
 
    /* Path settings  */
+   memset(rows->paths, 0, sizeof(rows->paths));
+   path_settings = populate_settings_path_into(settings,
+         &path_settings_size, rows->paths);
    for (i = 0; i < (unsigned)path_settings_size; i++)
    {
       if (!(path_settings[i].flags & CFG_BOOL_FLG_HANDLE))
@@ -9020,6 +9043,8 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       config_get_path(conf, path_settings[i].ident,
             path_settings[i].ptr, path_settings[i].path_len);
    }
+   free(rows);
+
    if (path_is_empty(RARCH_PATH_CONFIG_OVERRIDE) || without_overrides)
       config_load_cheat_user_path(conf, settings);
 
@@ -9516,20 +9541,6 @@ static bool config_load_conf(config_file_t *conf, const char *path,
 
    if (conf)
       config_file_free(conf);
-   if (bool_settings)
-      free(bool_settings);
-   if (int_settings)
-      free(int_settings);
-   if (uint_settings)
-      free(uint_settings);
-   if (float_settings)
-      free(float_settings);
-   if (array_settings)
-      free(array_settings);
-   if (path_settings)
-      free(path_settings);
-   if (size_settings)
-      free(size_settings);
    first_load = false;
    /* each port's deadzones, from the settings now loaded */
    input_driver_deadzones_refresh();
@@ -12188,7 +12199,17 @@ int8_t config_save_overrides(enum override_type type,
    config_path_strip_trailing_slash(base_savestate);
 
    /* Read before the load merges anything into it, and frees it */
-   config_load_conf(base_conf, path_config, settings, true);
+   if (base_conf)
+   {
+      if (!config_load_conf(base_conf, path_config, settings, true))
+      {
+         config_file_free(conf);
+         ret = -1;
+         goto restore_binds;
+      }
+   }
+   else
+      config_load_conf(NULL, path_config, settings, true);
    savefile_cmdline  = retroarch_override_setting_is_set(
          RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL);
    savestate_cmdline = retroarch_override_setting_is_set(
@@ -12680,6 +12701,7 @@ int8_t config_save_overrides(enum override_type type,
       config_file_free(conf);
    }
 
+restore_binds:
    /* Since config_load_file resets binds, restore overrides back to current binds */
    input_config_binds_copy_restore(input_override_binds);
    /* and the Plays As entries it replaced */
