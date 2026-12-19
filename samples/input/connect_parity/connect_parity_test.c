@@ -1499,7 +1499,14 @@ static void test_switch_pro(void)
          && sent[2] == 0x74 && sent[3] == 0xc8 && sent[4] == 0x3d && sent[5] == 0x72
          && sent[6] == 0x74 && sent[7] == 0x02 && sent[8] == 0xbd && sent[9] == 0x40,
          "switch_pro: rumble is not the motors asked for");
-   for (n = 0; n < 12; n++)
+   /* Both requests still encode the same amplitudes. Keep the normal
+    * refresh cadence even when the core varies the raw strengths. */
+   ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 64316);
+   ifc->set_rumble(dev, RETRO_RUMBLE_WEAK, 514);
+   for (n = 0; n < 5; n++)
+      deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
+   CHECK(sent_count == count + 1, "switch_pro: identical amplitudes sent early");
+   for (; n < 12; n++)
       deliver(ifc, dev, p, (uint16_t)sp_report(p, 0x30, &st));
    CHECK(sent_count == count + 3, "switch_pro: held rumble not kept up (%u)", sent_count - count);
    ifc->set_rumble(dev, RETRO_RUMBLE_STRONG, 0);

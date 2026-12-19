@@ -335,7 +335,7 @@ static void hidpad_switch_pro_imu_calibrate(
    device->imu_factory = true;
 }
 
-static void hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
+static bool hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
       bool quiet_rest);
 
 static void *hidpad_switch_pro_open(void *data, uint32_t slot,
@@ -585,7 +585,7 @@ static const uint16_t hidpad_switch_pro_amplitude[99] = {
 
 /* One actuator's four bytes: 320 Hz and 160 Hz, both at the strength
  * asked; at rest, the pad's own neutral. */
-static void hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
+static bool hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
       bool quiet_rest)
 {
    unsigned amp = 0;
@@ -597,7 +597,7 @@ static void hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
       p[1] = quiet_rest ? 0x00 : 0x01;
       p[2] = quiet_rest ? 0x01 : 0x40;
       p[3] = 0x40;
-      return;
+      return true;
    }
    /* Find the first inclusive upper bound. Values above the last
     * threshold use amplitude 100. */
@@ -610,10 +610,15 @@ static void hidpad_switch_pro_encode(uint8_t *p, uint16_t strength,
          end = mid;
    }
    amp++;
+   /* Byte 1 identifies each active amplitude uniquely. Both rest
+    * encodings use values below 2. */
+   if (p[1] == amp * 2)
+      return false;
    p[0] = 0x74;
    p[1] = (uint8_t)(amp * 2);
    p[2] = (uint8_t)(0x3d | ((amp & 1) << 7));
    p[3] = (uint8_t)(0x40 + (amp >> 1));
+   return true;
 }
 
 static void hidpad_switch_pro_send_rumble(
@@ -860,9 +865,9 @@ static void hidpad_switch_pro_set_rumble(void *data,
    {
       device->motors[idx] = strength;
       /* the strong motor is the left hand's, the weak the right's */
-      hidpad_switch_pro_encode(device->rumble + idx * 4, strength,
-            device->quiet_rest);
-      device->motors_due  = true;
+      if (hidpad_switch_pro_encode(device->rumble + idx * 4, strength,
+               device->quiet_rest))
+         device->motors_due = true;
    }
 }
 
