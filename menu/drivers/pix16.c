@@ -2034,8 +2034,14 @@ static void pix16_face_icon(pix16_t *pix, int x, int y,
    uint16_t edge = pix->conv(0xFF0A0A14);
    uint16_t body = pix->conv(0xFF3A3A48);
    uint16_t c;
+   static const uint8_t outer[10] = {2,1,0,0,0,0,0,0,1,2};
+   static const uint8_t inner[10] = {5,3,2,1,1,1,1,2,3,5};
+   int left   = MAX(0, pix->clip_x0 - x);
+   int right  = MIN(10, pix->clip_x1 - x);
+   int top    = MAX(0, pix->clip_y0 - y);
+   int bottom = MIN(10, pix->clip_y1 - y);
    int r, k;
-   if (!g)
+   if (!g || left >= right || top >= bottom)
       return;
    if (family == MENU_BUTTONS_XBOX && face >= MENU_SYMBOL_A)
    {
@@ -2047,16 +2053,17 @@ static void pix16_face_icon(pix16_t *pix, int x, int y,
    else
       c = pix->conv(colors[face]);
 
-   pix16_fill(pix, x + 2, y,     6, 10, edge);
-   pix16_fill(pix, x + 1, y + 1, 8,  8, edge);
-   pix16_fill(pix, x,     y + 2, 10, 6, edge);
-   pix16_fill(pix, x + 3, y + 1, 4,  8, body);
-   pix16_fill(pix, x + 2, y + 2, 6,  6, body);
-   pix16_fill(pix, x + 1, y + 3, 8,  4, body);
-   for (r = 0; r < 6; r++)
-      for (k = 0; k < 6; k++)
-         if (g[r] & (0x20 >> k))
-            pix16_fill(pix, x + 2 + k, y + 2 + r, 1, 1, c);
+   /* Clip once and write each covered pixel once. The six mask bits
+    * occupy columns 2 through 7 inside the rounded button. */
+   for (r = top; r < bottom; r++)
+   {
+      uint16_t *row = pix->fb + (size_t)(y + r - pix->fb_y) * pix->fb_stride;
+      unsigned bits = (r >= 2 && r < 8) ? g[r - 2] : 0;
+      int end = MIN(right, 10 - outer[r]);
+      for (k = MAX(left, outer[r]); k < end; k++)
+         row[x + k - pix->fb_x] = (bits & (0x80u >> k)) ? c
+               : (k < inner[r] || k >= 10 - inner[r]) ? edge : body;
+   }
 }
 
 /* Borrowed for the layout and draw of one guide or header. */
