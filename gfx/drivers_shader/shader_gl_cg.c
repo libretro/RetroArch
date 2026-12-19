@@ -45,6 +45,10 @@
 
 #include "../video_shader_parse.h"
 #include "../common/xmb_plastic.h"
+#if defined(HAVE_MENU) && defined(HAVE_XMB)
+#include "../../configuration.h"
+#include "../../menu/menu_driver.h"
+#endif
 #include "../../core.h"
 #include "../../retroarch.h"
 #include "../../verbosity.h"
@@ -184,6 +188,7 @@ typedef struct cg_shader_data
    GLuint lut_textures[GFX_MAX_TEXTURES];
    unsigned media_source_dims;
    unsigned active_idx;
+   unsigned plastic_tried;
    char alias_define[GFX_MAX_SHADERS][128];
 } cg_shader_data_t;
 
@@ -992,6 +997,41 @@ static void gl_cg_set_program_attributes(void *data, unsigned i)
    }
 }
 
+/* These optional menu programs use only the stock vertex inputs and
+ * transform. Avoid probing core shader passes and feedback textures. */
+static void gl_cg_compile_plastic(cg_shader_data_t *cg, unsigned i)
+{
+   char source[2048];
+   struct shader_program_info info;
+   const char *prefix =
+      "#define vec2 float2\n#define vec3 float3\n#define vec4 float4\n"
+      "#define mix lerp\n#define XMB_SAMPLE(p) tex2D(s0,p)\n"
+      "#define dFdx ddx\n#define dFdy ddy\n"
+      "#define XMB_COVERAGE(p) XMB_SAMPLE(p).a\n"
+      "struct input{float2 tex_coord;float4 color;float4 vertex_coord;"
+      "uniform float4x4 mvp_matrix;};"
+      "struct vertex_data{float2 tex;float4 color;};"
+      "float4 main_fragment(input IN,vertex_data vert,"
+      "uniform sampler2D s0:TEXUNIT0):COLOR{"
+      "float2 uv=vert.tex;float4 tint=vert.color;";
+   const char *suffix =
+      "return plastic;}void main_vertex(out float4 oPosition:POSITION,"
+      "input IN,out vertex_data vert){"
+      "oPosition=mul(IN.mvp_matrix,IN.vertex_coord);"
+      "vert=vertex_data(IN.tex_coord,IN.color);}";
+
+   cg->plastic_tried |= i == VIDEO_SHADER_XMB_PLASTIC ? 1 : 2;
+   if (!xmb_plastic_source(source, sizeof(source), prefix, suffix,
+            i == VIDEO_SHADER_XMB_FONT_PLASTIC))
+      return;
+   info.combined = source;
+   info.is_file = false;
+   if (!gl_cg_compile_program(cg, i, &cg->prg[i], &info))
+      return;
+   gl_cg_set_program_base_attrib(cg, i);
+   cg->prg[i].mvp = cgGetNamedParameter(cg->prg[i].vprg, "IN.mvp_matrix");
+}
+
 static void *gl_cg_init(void *data, const char *path)
 {
    unsigned i;
@@ -1075,36 +1115,16 @@ static void *gl_cg_init(void *data, const char *path)
 
    /* No need to apply Android hack in Cg. */
    cg->prg[VIDEO_SHADER_STOCK_BLEND] = cg->prg[0];
-   for (i = VIDEO_SHADER_XMB_PLASTIC; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
+#if defined(HAVE_MENU) && defined(HAVE_XMB)
+   /* Keep compilation out of the first frame when already enabled.
+    * A later settings change can still request either program. */
+   if (config_get_ptr()->bools.menu_xmb_plastic_effect_enable
+         && string_is_equal(menu_driver_ident(), "xmb"))
    {
-      char source[2048];
-      struct shader_program_info info;
-      const char *prefix =
-         "#define vec2 float2\n#define vec3 float3\n#define vec4 float4\n"
-         "#define mix lerp\n#define XMB_SAMPLE(p) tex2D(s0,p)\n"
-         "#define dFdx ddx\n#define dFdy ddy\n"
-         "#define XMB_COVERAGE(p) XMB_SAMPLE(p).a\n"
-         "struct input{float2 tex_coord;float4 color;float4 vertex_coord;"
-         "uniform float4x4 mvp_matrix;};"
-         "struct vertex_data{float2 tex;float4 color;};"
-         "float4 main_fragment(input IN,vertex_data vert,"
-         "uniform sampler2D s0:TEXUNIT0):COLOR{"
-         "float2 uv=vert.tex;float4 tint=vert.color;";
-      const char *suffix =
-         "return plastic;}void main_vertex(out float4 oPosition:POSITION,"
-         "input IN,out vertex_data vert){"
-         "oPosition=mul(IN.mvp_matrix,IN.vertex_coord);"
-         "vert=vertex_data(IN.tex_coord,IN.color);}";
-      if (xmb_plastic_source(source, sizeof(source), prefix, suffix,
-               i == VIDEO_SHADER_XMB_FONT_PLASTIC))
-      {
-         info.combined = source;
-         info.is_file = false;
-         if (gl_cg_compile_program(cg, i,
-                  &cg->prg[i], &info))
-            gl_cg_set_program_attributes(cg, i);
-      }
+      gl_cg_compile_plastic(cg, VIDEO_SHADER_XMB_PLASTIC);
+      gl_cg_compile_plastic(cg, VIDEO_SHADER_XMB_FONT_PLASTIC);
    }
+#endif
 
    gl_cg_set_shaders(cg->prg[1].fprg, cg->prg[1].vprg);
 
@@ -1123,9 +1143,14 @@ static void gl_cg_use(void *data, void *shader_data, unsigned idx, bool set_acti
 {
    cg_shader_data_t *cg = (cg_shader_data_t*)shader_data;
    if (cg && (idx == VIDEO_SHADER_XMB_PLASTIC
-         || idx == VIDEO_SHADER_XMB_FONT_PLASTIC)
-         && (!cg->prg[idx].vprg || !cg->prg[idx].fprg))
-      idx = VIDEO_SHADER_STOCK_BLEND;
+         || idx == VIDEO_SHADER_XMB_FONT_PLASTIC))
+   {
+      unsigned bit = idx == VIDEO_SHADER_XMB_PLASTIC ? 1 : 2;
+      if (!(cg->plastic_tried & bit))
+         gl_cg_compile_plastic(cg, idx);
+      if (!cg->prg[idx].vprg || !cg->prg[idx].fprg)
+         idx = VIDEO_SHADER_STOCK_BLEND;
+   }
    if (cg && cg->prg[idx].vprg && cg->prg[idx].fprg)
    {
       if (set_active)
