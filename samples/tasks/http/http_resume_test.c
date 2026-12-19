@@ -459,6 +459,19 @@ static int64_t RETRO_CALLCONV short_write(struct retro_vfs_file_handle *stream,
    return retro_vfs_file_write_impl(f, s, len);
 }
 
+/* A positive short write can be completed by the copy loop.
+ * Fail the next write to exercise partial destination cleanup. */
+static int64_t RETRO_CALLCONV fail_copy_write(struct retro_vfs_file_handle *stream,
+      const void *s, uint64_t len)
+{
+   libretro_vfs_implementation_file *f =
+      (libretro_vfs_implementation_file*)stream;
+   const char *path = retro_vfs_file_get_path_impl(f);
+   if (path && !strcmp(path, g_path) && retro_vfs_file_tell_impl(f) > 0)
+      return -1;
+   return short_write(stream, s, len);
+}
+
 /* Bytes written to any file */
 static long g_written;
 static int64_t RETRO_CALLCONV count_write(struct retro_vfs_file_handle *stream,
@@ -734,10 +747,19 @@ int main(void)
          path_is_valid(g_temp) ? "left behind" : "removed");
    remove(g_path);
 
+   /* The rename fallback can drain positive short writes. */
+   set_vfs(&vfs);
+   run("rename refused, copy makes short writes", s_full, 1);
+   set_vfs(NULL);
+   len = file_matches(2, &ok);
+   CHECK(!g_obs.had_error && len == (long)BODY_LEN && ok && !path_is_valid(g_temp),
+         "short writes: err=%d len=%ld ok=%d", g_obs.had_error, len, ok);
+   remove(g_path);
+
    /* The copy fails part way */
    memset(&vfs, 0, sizeof(vfs));
    vfs.rename = refuse_rename;
-   vfs.write  = short_write;
+   vfs.write  = fail_copy_write;
    set_vfs(&vfs);
    run("no existing file, rename refused, copy fails", s_full, 1);
    set_vfs(NULL);
@@ -751,7 +773,7 @@ int main(void)
     * part-written file left looking like a good one */
    memset(&vfs, 0, sizeof(vfs));
    vfs.rename = refuse_rename;
-   vfs.write  = short_write;
+   vfs.write  = fail_copy_write;
    set_vfs(&vfs);
    seed_target();
    run("existing file, rename refused, copy fails", s_full, 1);

@@ -259,6 +259,31 @@ static bool task_http_attempt_begin(http_handle_t *http)
    return false;
 }
 
+/* Keep the vector scratch off the contiguous download path. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static bool task_http_write_spans(http_handle_t *http,
+      const struct net_http_span *spans, size_t count)
+{
+   struct retro_vfs_span v[NET_HTTP_SINK_SPANS_MAX];
+   size_t total = 0;
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      v[i].data = spans[i].data;
+      v[i].len  = spans[i].len;
+      total    += spans[i].len;
+   }
+   if (filestream_writev(http->sink_file, v, count) != (int64_t)total)
+   {
+      http->sink_failed = true;
+      return false;
+   }
+   http->sink_written += total;
+   return true;
+}
+
 /* Sink callback: append the runs of decoded body bytes to the output
  * file, as net_http received them, with one gathered write: a chunked
  * body's chunks go to the kernel from where they were received,
@@ -268,10 +293,8 @@ static bool task_http_attempt_begin(http_handle_t *http)
 static bool task_http_file_sink_spans(void *userdata,
       const struct net_http_span *spans, size_t count)
 {
-   struct retro_vfs_span v[NET_HTTP_SINK_SPANS_MAX];
    http_handle_t *http = (http_handle_t*)userdata;
-   size_t total        = 0;
-   size_t i;
+   int64_t total;
    if (!http->sink_file || count > NET_HTTP_SINK_SPANS_MAX)
       return false;
    if (!http->attempt_started && !task_http_attempt_begin(http))
@@ -284,13 +307,11 @@ static bool task_http_file_sink_spans(void *userdata,
       task_http_error_body_append(http, spans, count);
       return true;
    }
-   for (i = 0; i < count; i++)
-   {
-      v[i].data = spans[i].data;
-      v[i].len  = spans[i].len;
-      total    += spans[i].len;
-   }
-   if (filestream_writev(http->sink_file, v, count) != (int64_t)total)
+   if (count != 1)
+      return task_http_write_spans(http, spans, count);
+
+   total = (int64_t)spans[0].len;
+   if (total && filestream_write(http->sink_file, spans[0].data, total) != total)
    {
       http->sink_failed = true;
       return false;
