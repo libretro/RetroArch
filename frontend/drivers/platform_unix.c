@@ -5297,6 +5297,17 @@ static enum rarch_display_type frontend_unix_get_display_type(void)
    return RARCH_DISPLAY_NONE;
 }
 
+#ifndef HAVE_DYNAMIC
+static const char *frontend_unix_core_name(bool salamander)
+{
+#ifdef __linux__
+   return salamander ? NULL : "elf";
+#else
+   return NULL;
+#endif
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_unix = {
    frontend_unix_get_env,       /* get_env */
    frontend_unix_init,          /* init */
@@ -5365,9 +5376,13 @@ frontend_ctx_driver_t frontend_ctx_unix = {
 #endif
    NULL,                         /* get_video_driver    */
 #ifdef HAVE_MENU
-   frontend_unix_root_in_drive_list /* root_in_drive_list */
+   frontend_unix_root_in_drive_list, /* root_in_drive_list */
 #else
-   NULL                          /* root_in_drive_list  */
+   NULL,                          /* root_in_drive_list  */
+#endif
+   NULL, /* set_power_plan */
+#ifndef HAVE_DYNAMIC
+   frontend_unix_core_name
 #endif
 };
 

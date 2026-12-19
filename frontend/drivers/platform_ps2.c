@@ -521,6 +521,13 @@ static void frontend_ps2_process_args(int *argc, char *argv[])
 #endif
 }
 
+#ifndef HAVE_DYNAMIC
+static const char *frontend_ps2_core_name(bool salamander)
+{
+   return salamander ? "raboot.elf" : "elf";
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_ps2 = {
    frontend_ps2_get_env,         /* get_env */
    frontend_ps2_init,            /* init */
@@ -556,5 +563,10 @@ frontend_ctx_driver_t frontend_ctx_ps2 = {
    NULL,                         /* set_gamemode */
    NULL, /* get_display_type */
    "ps2",                        /* ident */
-   NULL                          /* get_video_driver */
+   NULL,                          /* get_video_driver */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifndef HAVE_DYNAMIC
+   frontend_ps2_core_name
+#endif
 };

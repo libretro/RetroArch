@@ -539,6 +539,17 @@ static void frontend_gekko_shutdown(bool unused)
 #endif
 }
 
+#ifndef HAVE_DYNAMIC
+static const char *frontend_gekko_core_name(bool salamander)
+{
+#ifdef HW_RVL
+   return salamander ? "boot.dol" : "dol";
+#else
+   return salamander ? NULL : "dol";
+#endif
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_gx = {
    frontend_gekko_get_env,          /* get_env */
    frontend_gekko_init,             /* init */
@@ -574,5 +585,10 @@ frontend_ctx_driver_t frontend_ctx_gx = {
    NULL,                            /* set_gamemode */
    NULL,                            /* get_display_type */
    "gx",                            /* ident */
-   NULL                             /* get_video_driver */
+   NULL,                             /* get_video_driver */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifndef HAVE_DYNAMIC
+   frontend_gekko_core_name
+#endif
 };

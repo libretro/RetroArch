@@ -243,6 +243,8 @@ ifeq ($(HAVE_RMP3), 1)
 endif
 
 OBJ += frontend/frontend_driver.o \
+       frontend/clipboard.o \
+       frontend/drivers/clipboard_desktop.o \
        retroarch.o \
        runloop.o \
        core_instance.o \

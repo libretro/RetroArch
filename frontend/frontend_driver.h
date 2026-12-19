@@ -112,6 +112,8 @@ typedef struct frontend_ctx_driver
     * root the drive list does not offer. */
    bool (*root_in_drive_list)(void);
    bool (*set_power_plan)(bool on, bool idle_disable);
+   /* Core extension filter, or the Salamander executable name when requested. */
+   const char *(*get_core_name)(bool salamander);
 } frontend_ctx_driver_t;
 
 typedef struct

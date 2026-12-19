@@ -307,6 +307,13 @@ static int frontend_orbis_parse_drive_list(void *data, bool load_content)
 
 
 
+#ifndef HAVE_DYNAMIC
+static const char *frontend_orbis_core_name(bool salamander)
+{
+   return salamander ? "eboot.bin" : "self|bin";
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_orbis = {
    frontend_orbis_get_env,
    frontend_orbis_init,
@@ -342,5 +349,10 @@ frontend_ctx_driver_t frontend_ctx_orbis = {
    NULL,                         /* set_gamemode */
    NULL, /* get_display_type */
    "orbis",                      /* ident */
-   NULL                          /* get_video_driver */
+   NULL,                          /* get_video_driver */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifndef HAVE_DYNAMIC
+   frontend_orbis_core_name
+#endif
 };

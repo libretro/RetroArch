@@ -578,6 +578,17 @@ enum retro_language frontend_psp_get_user_language(void)
 
 #endif
 
+#ifndef HAVE_DYNAMIC
+static const char *frontend_psp_core_name(bool salamander)
+{
+#ifdef PSP
+   return salamander ? "EBOOT.PBP" : "pbp";
+#else
+   return salamander ? "eboot.bin" : "self|bin";
+#endif
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_psp = {
    frontend_psp_get_env_settings,/* get_env_settings */
    frontend_psp_init,            /* init             */
@@ -622,5 +633,10 @@ frontend_ctx_driver_t frontend_ctx_psp = {
    NULL, /* get_display_type */
    "psp",                        /* ident */
 #endif
-   NULL                          /* get_video_driver */
+   NULL,                          /* get_video_driver */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifndef HAVE_DYNAMIC
+   frontend_psp_core_name
+#endif
 };

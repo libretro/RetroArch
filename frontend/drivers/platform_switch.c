@@ -1033,6 +1033,29 @@ void frontend_switch_process_args(int *argc, char *argv[])
 #endif
 }
 
+static const char *frontend_switch_core_name(bool salamander)
+{
+#ifdef HAVE_DYNAMIC
+#ifdef __SWITCH2__
+   return salamander ? NULL : "nro";
+#else
+   return salamander ? NULL : "so";
+#endif
+#else
+   if (salamander)
+#ifdef __SWITCH2__
+      return "retroarch_switch2.nro";
+#else
+      return "retroarch_switch.nro";
+#endif
+#ifdef HAVE_LIBNX
+   return "nro";
+#else
+   return NULL;
+#endif
+#endif
+}
+
 frontend_ctx_driver_t frontend_ctx_switch =
 {
    frontend_switch_get_env,
@@ -1069,5 +1092,8 @@ frontend_ctx_driver_t frontend_ctx_switch =
    NULL,                               /* set_gamemode */
    NULL, /* get_display_type */
    "switch",                           /* ident */
-   NULL                                /* get_video_driver */
+   NULL,                                /* get_video_driver */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+   frontend_switch_core_name
 };

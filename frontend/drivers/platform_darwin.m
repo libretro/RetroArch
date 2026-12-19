@@ -995,6 +995,17 @@ static enum rarch_display_type frontend_darwin_get_display_type(void)
    return RARCH_DISPLAY_OSX;
 }
 
+#ifdef HAVE_DYNAMIC
+static const char *frontend_darwin_core_name(bool salamander)
+{
+#if (TARGET_OS_IPHONE && defined(HAVE_FRAMEWORKS)) || (TARGET_OS_OSX && defined(HAVE_APPLE_STORE))
+   return salamander ? NULL : "framework";
+#else
+   return salamander ? NULL : "dylib";
+#endif
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_darwin = {
    frontend_darwin_get_env,         /* get_env */
    NULL,                            /* init */
@@ -1026,7 +1037,12 @@ frontend_ctx_driver_t frontend_ctx_darwin = {
    NULL,                            /* set_gamemode        */
    frontend_darwin_get_display_type,
    "darwin",                        /* ident               */
-   NULL                             /* get_video_driver    */
+   NULL,                             /* get_video_driver    */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifdef HAVE_DYNAMIC
+   frontend_darwin_core_name
+#endif
 };
 
 #include "../clipboard.h"

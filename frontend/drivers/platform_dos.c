@@ -178,6 +178,13 @@ static bool frontend_dos_set_fork(enum frontend_fork fork_mode)
    return true;
 }
 
+#ifndef HAVE_DYNAMIC
+static const char *frontend_dos_core_name(bool salamander)
+{
+   return salamander ? "retrodos.exe" : "exe";
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_dos = {
 	frontend_dos_get_env_settings,/* environment_get */
 	frontend_dos_init,            /* init */
@@ -209,5 +216,10 @@ frontend_ctx_driver_t frontend_ctx_dos = {
 	NULL,                         /* set_gamemode        */
 	NULL, /* get_display_type */
 	"dos",                        /* ident               */
-   NULL                          /* get_video_driver    */
+   NULL,                          /* get_video_driver    */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifndef HAVE_DYNAMIC
+   frontend_dos_core_name
+#endif
 };

@@ -780,6 +780,13 @@ static void frontend_ps3_process_args(int *argc, char *argv[])
 #endif
 }
 
+#ifndef HAVE_DYNAMIC
+static const char *frontend_ps3_core_name(bool salamander)
+{
+   return salamander ? "EBOOT.BIN" : "self|bin";
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_ps3 = {
    frontend_ps3_get_env,
    frontend_ps3_init,
@@ -815,5 +822,10 @@ frontend_ctx_driver_t frontend_ctx_ps3 = {
    NULL,                         /* set_gamemode */
    NULL, /* get_display_type */
    "ps3",                        /* ident */
-   NULL                          /* get_video_driver */
+   NULL,                          /* get_video_driver */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifndef HAVE_DYNAMIC
+   frontend_ps3_core_name
+#endif
 };

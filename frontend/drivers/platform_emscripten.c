@@ -1077,6 +1077,13 @@ int main(int argc, char *argv[])
    return ret;
 }
 
+#ifndef HAVE_DYNAMIC
+static const char *frontend_emscripten_core_name(bool salamander)
+{
+   return salamander ? NULL : "core";
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_emscripten = {
    frontend_emscripten_get_env,         /* environment_get */
    NULL,                                /* init */
@@ -1108,5 +1115,10 @@ frontend_ctx_driver_t frontend_ctx_emscripten = {
    NULL,                                /* set_gamemode        */
    NULL, /* get_display_type */
    "emscripten",                        /* ident               */
-   NULL                                 /* get_video_driver    */
+   NULL,                                 /* get_video_driver    */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifndef HAVE_DYNAMIC
+   frontend_emscripten_core_name
+#endif
 };

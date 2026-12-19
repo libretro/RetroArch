@@ -590,6 +590,13 @@ static void frontend_ctr_get_name(char* s, size_t len)
    }
 }
 
+#ifndef HAVE_DYNAMIC
+static const char *frontend_ctr_core_name(bool salamander)
+{
+   return salamander ? "retroarch.core" : (envIsHomebrew() ? "3dsx" : "cia");
+}
+#endif
+
 frontend_ctx_driver_t frontend_ctx_ctr =
 {
    frontend_ctr_get_env,         /* get_env                        */
@@ -626,5 +633,10 @@ frontend_ctx_driver_t frontend_ctx_ctr =
    NULL,                         /* set_gamemode                   */
    NULL, /* get_display_type */
    "ctr",                        /* ident                          */
-   NULL                          /* get_video_driver               */
+   NULL,                          /* get_video_driver               */
+   NULL, /* root_in_drive_list */
+   NULL, /* set_power_plan */
+#ifndef HAVE_DYNAMIC
+   frontend_ctr_core_name
+#endif
 };
