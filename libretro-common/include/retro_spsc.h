@@ -389,6 +389,7 @@ size_t retro_spsc_peek_span(retro_spsc_t *q, const void **ptr);
 
 /* Consumer only. Same lifetime as peek_span. Return all readable bytes
  * and the contiguous prefix (*ptr, *span) from one producer snapshot.
+ * Any remaining bytes start at q->buffer and share the same lifetime.
  * Both outputs are required. A zero return gives no readable bytes. */
 size_t retro_spsc_peek_available(retro_spsc_t *q, const void **ptr, size_t *span);
 
@@ -504,8 +505,8 @@ size_t retro_spsc_read_begin(retro_spsc_t *q, const void **ptr);
  * Passing 0 abandons the read.
  *
  * SAFETY: consumer thread only; @bytes must not exceed the span
- * returned by the matching read_begin or read_begin_pair. The contiguous span
- * from peek_span or peek_available may also be consumed in prefixes,
+ * returned by the matching read_begin or read_begin_pair. The bytes returned
+ * by peek_span or peek_available may also be consumed in prefixes,
  * provided no other operation advances the tail or invalidates the view.
  */
 void retro_spsc_read_end(retro_spsc_t *q, size_t bytes);

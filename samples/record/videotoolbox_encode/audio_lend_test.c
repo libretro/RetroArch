@@ -3,15 +3,15 @@
 #include <stdio.h>
 #include <string.h>
 #include <retro_spsc.h>
-static unsigned copies;
-static size_t counted_read(retro_spsc_t *queue, void *output, size_t bytes)
+static unsigned releases;
+static void counted_end(retro_spsc_t *queue, size_t bytes)
 {
-   copies++;
-   return retro_spsc_read(queue, output, bytes);
+   releases++;
+   retro_spsc_read_end(queue, bytes);
 }
-#define retro_spsc_read counted_read
+#define retro_spsc_read_end counted_end
 #include "../../../record/record_audio_queue.c"
-#undef retro_spsc_read
+#undef retro_spsc_read_end
 #ifdef RECORD_AUDIO_LEND_NEGATIVE
 #define record_audio_queue_peek_lend record_audio_queue_peek
 #endif
@@ -26,10 +26,18 @@ static void contiguous(void)
    unsigned i, pushed = 1;
    int result;
    assert(queue);
+   loan = source;
+   frames = timestamp = 1;
+   assert(record_audio_queue_peek_lend(queue, &loan, &frames, &timestamp) == RECORD_AUDIO_BUSY);
+   assert(!loan && !frames && !timestamp);
+   loan = source;
+   frames = 1;
+   assert(record_audio_queue_peek_lend(queue, &loan, &frames, NULL) == RECORD_AUDIO_ERROR);
+   assert(!loan && !frames);
    assert(record_audio_queue_push(queue, source, 4, 0) == RECORD_AUDIO_OK);
-   copies = 0;
+   releases = 0;
    assert(record_audio_queue_peek_lend(queue, &loan, &frames, &timestamp) == RECORD_AUDIO_OK);
-   assert(!copies && frames == 4 && !timestamp);
+   assert(releases == 1 && frames == 4 && !timestamp);
    assert(loan != queue->staging && loan != source);
    memset(source, 0, sizeof(source));
    while ((result = record_audio_queue_push(queue, source, 4, pushed * 4)) == RECORD_AUDIO_OK)
@@ -39,7 +47,7 @@ static void contiguous(void)
    }
    assert(result == RECORD_AUDIO_BUSY && pushed == 3 && !record_audio_queue_free(queue));
    assert(record_audio_queue_peek(queue, &again, &frames, &timestamp) == RECORD_AUDIO_OK);
-   assert(again == loan && !copies);
+   assert(again == loan && releases == 1);
    for (i = 0; i < 8; i++) assert(loan[i] == (int16_t)(i + 1));
    assert(record_audio_queue_finish(queue) && record_audio_queue_ack(queue));
    for (i = 1; i < pushed; i++)
@@ -51,6 +59,7 @@ static void contiguous(void)
       assert(record_audio_queue_ack(queue));
    }
    assert(record_audio_queue_peek_lend(queue, &loan, &frames, &timestamp) == RECORD_AUDIO_END);
+   assert(!loan && !frames && !timestamp);
    assert(record_audio_queue_free(queue));
 }
 
@@ -69,13 +78,13 @@ static void wrapped(void)
       bool split = start + sizeof(source) > 64;
       for (sample = 0; sample < 6; sample++) source[sample] = (int16_t)(packet * 7 + sample);
       assert(record_audio_queue_push(queue, source, 3, packet * 3) == RECORD_AUDIO_OK);
-      copies = 0;
+      releases = 0;
       assert(record_audio_queue_peek_lend(queue, &loan, &frames, &timestamp) == RECORD_AUDIO_OK);
       assert(frames == 3 && timestamp == packet * 3);
-      assert(copies == (unsigned)split);
+      assert(releases == 1);
       assert((loan == queue->staging) == split);
       assert(record_audio_queue_peek_lend(queue, &again, &frames, &timestamp) == RECORD_AUDIO_OK);
-      assert(again == loan && copies == (unsigned)split);
+      assert(again == loan && releases == 1);
       for (sample = 0; sample < 6; sample++) assert(loan[sample] == source[sample]);
       assert(record_audio_queue_ack(queue) && !record_audio_queue_ack(queue));
       if (split) wrapped++;
@@ -157,7 +166,7 @@ static void float_packets(bool mirror)
    assert(converting && converting->data.capacity == 63);
    assert((converting->staging == NULL) == (converting->data.mirror != 0));
    packets = (converting->data.mask + 1) / 2;
-   converted = copies = 0;
+   converted = releases = 0;
    for (i = 0; i < packets; i++)
    {
       unsigned calls;
@@ -181,9 +190,9 @@ static void float_packets(bool mirror)
       assert(record_audio_queue_ack(converting));
    }
    if (converting->data.mirror)
-      assert(converted == packets && !copies);
+      assert(converted == packets && releases == 2 * packets);
    else
-      assert(converted > packets && copies);
+      assert(converted > packets && releases < 2 * packets);
    assert(record_audio_queue_free(converting));
 }
 

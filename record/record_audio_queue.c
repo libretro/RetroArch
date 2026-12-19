@@ -139,60 +139,63 @@ static int record_audio_queue_view(record_audio_queue_t *q,const int16_t **sampl
    record_audio_packet_t header;
    size_t available,bytes,contiguous;
    const void *span;
-   int closed;
-   if (samples) *samples=NULL;
-   if (frames) *frames=0;
-   if (timestamp) *timestamp=0;
-   if (!q || !samples || !frames || !timestamp) return RECORD_AUDIO_ERROR;
+   const uint8_t *payload;
+   int closed,result=RECORD_AUDIO_ERROR;
+   if (!q || !samples || !frames || !timestamp) goto failed;
    if (!q->borrowed)
    {
       closed=retro_atomic_load_acquire_int(&q->closed);
       available=retro_spsc_peek_available(&q->data,&span,&contiguous);
-      if (!available) return closed?RECORD_AUDIO_END:RECORD_AUDIO_BUSY;
-      if (available<sizeof(header)) return closed?RECORD_AUDIO_ERROR:RECORD_AUDIO_BUSY;
+      if (available<sizeof(header)) goto incomplete;
       if (contiguous>=sizeof(header))
          memcpy(&header,span,sizeof(header));
-      else if (retro_spsc_peek(&q->data,&header,sizeof(header))!=sizeof(header))
-         return RECORD_AUDIO_ERROR;
-      if (!header.frames || header.frames>q->max_frames
-            || header.timestamp>((uint64_t)1<<63)-1-header.frames) return RECORD_AUDIO_ERROR;
-      bytes=(size_t)header.frames*q->frame_bytes;
-      if (available<sizeof(header)+bytes) return closed?RECORD_AUDIO_ERROR:RECORD_AUDIO_BUSY;
-      if (contiguous>=sizeof(header)+bytes)
+      else
       {
-         const uint8_t *payload=(const uint8_t*)span+sizeof(header);
-         /* Release only the header for a loan. The suffix stays pinned
-          * until ack. A staged packet can be released in one step. */
-         if (lend)
-         {
-            q->samples=(const int16_t*)payload;
-            retro_spsc_read_end(&q->data,sizeof(header));
-         }
-         else
-         {
-            memcpy(q->staging,payload,bytes);
-            q->samples=q->staging;
-            retro_spsc_read_end(&q->data,sizeof(header)+bytes);
-         }
+         memcpy(&header,span,contiguous);
+         memcpy((uint8_t*)&header+contiguous,q->data.buffer,sizeof(header)-contiguous);
+      }
+      if (!header.frames || header.frames>q->max_frames
+            || header.timestamp>((uint64_t)1<<63)-1-header.frames) goto failed;
+      bytes=(size_t)header.frames*q->frame_bytes;
+      if (available<sizeof(header)+bytes) goto incomplete;
+      if (contiguous>=sizeof(header)+bytes)
+         payload=(const uint8_t*)span+sizeof(header);
+      else if (contiguous<=sizeof(header))
+      {
+         /* A wrapped header leaves the whole payload in the second span. */
+         payload=q->data.buffer+(sizeof(header)-contiguous);
       }
       else
       {
-         if (retro_spsc_skip(&q->data,sizeof(header))!=sizeof(header)) return RECORD_AUDIO_ERROR;
-         if (lend && contiguous<=sizeof(header)
-               && retro_spsc_peek_span(&q->data,&span)>=bytes)
-         {
-            q->samples=(const int16_t*)span;
-         }
-         else
-         {
-            if (retro_spsc_read(&q->data,q->staging,bytes)!=bytes) return RECORD_AUDIO_ERROR;
-            q->samples=q->staging;
-         }
+         size_t first=contiguous-sizeof(header);
+         memcpy(q->staging,(const uint8_t*)span+sizeof(header),first);
+         memcpy((uint8_t*)q->staging+first,q->data.buffer,bytes-first);
+         goto staged;
+      }
+      if (lend)
+      {
+         q->samples=(const int16_t*)payload;
+         retro_spsc_read_end(&q->data,sizeof(header));
+      }
+      else
+      {
+         memcpy(q->staging,payload,bytes);
+staged:
+         q->samples=q->staging;
+         retro_spsc_read_end(&q->data,sizeof(header)+bytes);
       }
       q->borrowed=(size_t)header.frames; q->timestamp=header.timestamp;
    }
    *samples=q->samples; *frames=q->borrowed; *timestamp=q->timestamp;
    return RECORD_AUDIO_OK;
+incomplete:
+   if (!closed) result=RECORD_AUDIO_BUSY;
+   else if (!available) result=RECORD_AUDIO_END;
+failed:
+   if (samples) *samples=NULL;
+   if (frames) *frames=0;
+   if (timestamp) *timestamp=0;
+   return result;
 }
 int record_audio_queue_peek(record_audio_queue_t *q,const int16_t **samples,
       size_t *frames,uint64_t *timestamp)
