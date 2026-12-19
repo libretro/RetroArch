@@ -50,6 +50,7 @@ struct input_bind_map
    uint8_t meta;
    uint8_t retro_key;
    bool valid;
+   uint8_t base_size; /* Includes the terminating NUL. */
 };
 
 /* Turbo support. */

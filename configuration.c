@@ -366,8 +366,8 @@ enum midi_driver_enum
    MIDI_NULL
 };
 
-#define DECLARE_BIND(base, bind, desc) { #base, desc, 0, bind, true }
-#define DECLARE_META_BIND(level, base, bind, desc) { #base, desc, level, bind, true }
+#define DECLARE_BIND(base, bind, desc) { #base, desc, 0, bind, true, sizeof(#base) }
+#define DECLARE_META_BIND(level, base, bind, desc) { #base, desc, level, bind, true, sizeof(#base) }
 
 const struct input_bind_map input_config_bind_map[RARCH_BIND_LIST_END_NULL] = {
    DECLARE_BIND(b,                             RETRO_DEVICE_ID_JOYPAD_B,     MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_B),

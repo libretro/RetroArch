@@ -15098,12 +15098,14 @@ static bool setting_append_list_input_player_options(
       {
          char label[NAME_MAX_LENGTH];
          const char *description = label;
-         size_t name_len, label_size;
+         size_t name_size, label_size;
+         const struct input_bind_map *map;
          i = (j < RARCH_ANALOG_BIND_LIST_END)
                ? input_config_bind_order[j]
                : j;
 
-         if (input_config_bind_map_get_meta(i))
+         map = INPUT_CONFIG_BIND_MAP_GET(i);
+         if (map->meta)
             continue;
 
          if (input_descriptor_label_show && i < RARCH_LIGHTGUN_BIND_LIST_END)
@@ -15127,14 +15129,14 @@ static bool setting_append_list_input_player_options(
                if (input_descriptor_hide_unbound)
                   continue;
                label_len = snprintf(label, sizeof(label), "%s (%s)",
-                     input_config_bind_map_get_desc(i), value_na);
+                     msg_hash_to_str(map->desc), value_na);
             }
             label_size = label_len < sizeof(label) ? label_len + 1 : sizeof(label);
          }
          else
          {
             /* Match the old buffer limit for long translations. */
-            description = input_config_bind_map_get_desc(i);
+            description = msg_hash_to_str(map->desc);
             label_size  = 0;
             if (strlen(description) >= sizeof(label))
             {
@@ -15145,11 +15147,12 @@ static bool setting_append_list_input_player_options(
             }
          }
 
-         name_len = prefix_len + strlcpy(name + prefix_len,
-               input_config_bind_map_get_base(i), sizeof(name) - prefix_len);
+         name_size = prefix_len + map->base_size;
+         if (name_size > sizeof(name))
+            name_size = sizeof(name);
+         memcpy(name + prefix_len, map->base, name_size - prefix_len);
+         name[name_size - 1] = '\0';
 
-         /* Both functions report the untruncated length. Include the NUL
-          * in the sizes passed to the owning copy. */
          config_bind_alt(
                list, list_info,
                user,
@@ -15159,8 +15162,7 @@ static bool setting_append_list_input_player_options(
                &group_info,
                &subgroup_info,
                parent_group, &player.block,
-               name_len < sizeof(name) ? name_len + 1 : sizeof(name),
-               label_size);
+               name_size, label_size);
          (*list)[list_info->index - 1].bind_type = i + MENU_SETTINGS_BIND_BEGIN;
       }
    }
@@ -19516,7 +19518,8 @@ static void settings_build_input_hotkey(
 
          for (i = 0; i < RARCH_BIND_LIST_END; i ++)
          {
-            if (!input_config_bind_map_get_meta(i))
+            const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(i);
+            if (!map->meta)
                continue;
 #ifndef HAVE_COMPANION_WIMP
             if (i == RARCH_UI_COMPANION_TOGGLE)
@@ -19527,8 +19530,8 @@ static void settings_build_input_hotkey(
             config_bind_alt(
                   list, list_info,
                   0,
-                  input_config_bind_map_get_base(i),
-                  input_config_bind_map_get_desc(i),
+                  map->base,
+                  msg_hash_to_str(map->desc),
                   input_config_bind_def(0, i),
                   &group_info, &subgroup_info, parent_group, NULL, 0, 0);
             (*list)[list_info->index - 1].ui_type        = ST_UI_TYPE_BIND_BUTTON;
