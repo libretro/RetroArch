@@ -361,8 +361,7 @@ struct android_app
    jmethodID downloadCore;
    jmethodID deleteCore;
 
-   jmethodID getVolumeCount;
-   jmethodID getVolumePath;
+   jmethodID getVolumePaths;
    jmethodID inputGrabMouse;
 
    jmethodID isScreenReaderEnabled;

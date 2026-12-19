@@ -3839,10 +3839,8 @@ static void frontend_unix_init(void *data)
          "deleteCore", "(Ljava/lang/String;)V");
    CALL_OBJ_METHOD(env, obj, android_app->activity->clazz,
          android_app->getIntent);
-   GET_METHOD_ID(env, android_app->getVolumeCount, class,
-         "getVolumeCount", "()I");
-   GET_METHOD_ID(env, android_app->getVolumePath, class,
-         "getVolumePath", "(Ljava/lang/String;)Ljava/lang/String;");
+   GET_METHOD_ID(env, android_app->getVolumePaths, class,
+         "getVolumePaths", "()[Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->inputGrabMouse, class,
          "inputGrabMouse", "(Z)V");
    GET_METHOD_ID(env, android_app->isScreenReaderEnabled, class,
@@ -3947,24 +3945,12 @@ static int frontend_unix_parse_drive_list(void *data, bool load_content)
 #ifdef ANDROID
 
    JNIEnv *env = jni_thread_getenv();
-   jint output           = 0;
-   jstring jstr          = NULL;
-
-   int volume_count = 0;
-   int i;
    /* The shared-storage path already appended below, so the volume
     * loop does not list the primary volume a second time. */
    const char *listed_storage_path = "";
 
    if (!env || !g_android)
       return 0;
-
-   if (!g_android->is_play_store_build && g_android->getVolumeCount)
-   {
-      CALL_INT_METHOD(env, output,
-         g_android->activity->clazz, g_android->getVolumeCount);
-      volume_count = output;
-   }
 
    if (!g_android->is_play_store_build)
    {
@@ -4036,36 +4022,35 @@ static int frontend_unix_parse_drive_list(void *data, bool load_content)
             msg_hash_to_str(MSG_APPLICATION_DIR),
             enum_idx,
             FILE_TYPE_DIRECTORY, 0, 0, NULL);
-   for (i = 0; i < volume_count; i++)
+   if (!g_android->is_play_store_build && g_android->getVolumePaths)
    {
-      static char aux_path[PATH_MAX_LENGTH];
-      char index[2];
-      index[0] = '\0';
-
-      snprintf(index, sizeof(index), "%d", i);
-
-      CALL_OBJ_METHOD_PARAM(env, jstr, g_android->activity->clazz, g_android->getVolumePath,
-         (*env)->NewStringUTF(env, index));
-
-      if (jstr)
+      jobjectArray paths = (jobjectArray)(*env)->CallObjectMethod(env,
+            g_android->activity->clazz, g_android->getVolumePaths);
+      if (!android_env_exception(env, "getVolumePaths") && paths)
       {
-         const char *str = (*env)->GetStringUTFChars(env, jstr, 0);
-
-         aux_path[0] = '\0';
-
-         if (str && *str)
-            strlcpy(aux_path, str,
-                  sizeof(aux_path));
-
-         (*env)->ReleaseStringUTFChars(env, jstr, str);
-         /* The primary volume is the shared-storage entry appended
-          * above; listing it again only duplicates the path. */
-         if (*aux_path && !string_is_equal(aux_path, listed_storage_path))
-            menu_entries_append(list,
-                  aux_path,
-                  msg_hash_to_str(MSG_APPLICATION_DIR),
-                  enum_idx,
-                  FILE_TYPE_DIRECTORY, 0, 0, NULL);
+         jsize i;
+         jsize count = (*env)->GetArrayLength(env, paths);
+         for (i = 0; i < count; i++)
+         {
+            jstring path = (jstring)(*env)->GetObjectArrayElement(env, paths, i);
+            const char *str;
+            if (android_env_exception(env, "volume path") || !path)
+               continue;
+            str = (*env)->GetStringUTFChars(env, path, NULL);
+            if (str)
+            {
+               /* The menu copies the path before the borrow ends. */
+               if (*str && !string_is_equal(str, listed_storage_path))
+                  menu_entries_append(list, str,
+                        msg_hash_to_str(MSG_APPLICATION_DIR),
+                        enum_idx, FILE_TYPE_DIRECTORY, 0, 0, NULL);
+               (*env)->ReleaseStringUTFChars(env, path, str);
+            }
+            else
+               android_env_exception(env, "volume path text");
+            (*env)->DeleteLocalRef(env, path);
+         }
+         (*env)->DeleteLocalRef(env, paths);
       }
    }
 

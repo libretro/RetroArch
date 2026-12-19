@@ -1313,43 +1313,36 @@ public class RetroActivityCommon extends NativeActivity
       finish();
   }
 
-  public int getVolumeCount()
+  /** Use one volume list so a mount change cannot shift indices mid-read. */
+  public String[] getVolumePaths()
   {
-    int ret = 0;
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R)
+      return null;
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      StorageManager storageManager = (StorageManager) getApplicationContext().getSystemService(Context.STORAGE_SERVICE);
-      List<StorageVolume> storageVolumeList = storageManager.getStorageVolumes();
+    StorageManager manager = (StorageManager)getApplicationContext()
+        .getSystemService(Context.STORAGE_SERVICE);
+    if (manager == null)
+      return null;
+    List<StorageVolume> volumes = manager.getStorageVolumes();
+    if (volumes == null || volumes.isEmpty())
+      return null;
 
-      for (int i = 0; i < storageVolumeList.size(); i++) {
-        ret++;
+    String[] paths = new String[volumes.size()];
+    for (int i = 0; i < paths.length; i++)
+    {
+      try
+      {
+        StorageVolume volume = volumes.get(i);
+        File dir = volume == null ? null : volume.getDirectory();
+        if (dir != null)
+          paths[i] = dir.getPath();
       }
-      Log.i("RetroActivity", "volume count: " + ret);
-    }
-
-    return (int)ret;
-  }
-
-  public String getVolumePath(String input)
-  {
-    String ret = "";
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      int index = Integer.valueOf(input);
-      int j = 0;
-
-      StorageManager storageManager = (StorageManager) getApplicationContext().getSystemService(Context.STORAGE_SERVICE);
-      List<StorageVolume> storageVolumeList = storageManager.getStorageVolumes();
-
-      for (int i = 0; i < storageVolumeList.size(); i++) {
-        if (i == j) {
-          ret = String.valueOf(storageVolumeList.get(index).getDirectory());
-        }
+      catch (RuntimeException e)
+      {
+        Log.w("RetroActivityCommon", "Storage volume unavailable", e);
       }
-      Log.i("RetroActivity", "volume path: " + ret);
     }
-
-    return ret;
+    return paths;
   }
 
   public String[] getPersistedSafTrees()
