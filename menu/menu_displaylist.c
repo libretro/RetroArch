@@ -2611,40 +2611,33 @@ void menu_displaylist_filebrowser_poll(void)
    menu_filebrowser_rows_step(rows);
 }
 
-static int menu_core_info_md5_parse(core_info_t *core_info, unsigned i, unsigned *j_ret)
+/* Return the checksum text in the original note. Keep the existing
+ * filename limit and leave notes beginning with the marker standalone. */
+static VIDEO_NOINLINE const char *menu_core_info_md5(const struct string_list *notes,
+      const char *desc, uint8_t *hidden, char *name)
 {
-   int spc;
-   unsigned j;
-   unsigned pos = 0;
-   char firmware_basename[64];
-   char tmp[64];
-
-   strlcpy(tmp,
-         core_info->firmware[i].desc, sizeof(tmp));
-
-   spc = string_find_index_substring_string(tmp, " (");
-   if (spc >= 0)
-      tmp[spc] = '\0';
-
-   spc = string_find_index_substring_string(tmp, " |");
-   if (spc >= 0)
-      tmp[spc] = '\0';
-
-   fill_pathname_base(firmware_basename,
-         tmp, sizeof(firmware_basename));
-
-   for (j = 0; j < core_info->note_list->size; j++)
+   size_t i;
+   const char *base;
+   for (i = 0; i < 63 && desc[i]; i++)
    {
-      if (     !strstr(core_info->note_list->elems[j].data, firmware_basename)
-            || !strstr(core_info->note_list->elems[j].data, "(md5)"))
-         continue;
-
-      pos = string_find_index_substring_string(core_info->note_list->elems[j].data, "(md5)");
-      break;
+      if (desc[i] == ' ' && (desc[i + 1] == '(' || desc[i + 1] == '|'))
+         break;
+      name[i] = desc[i];
    }
-
-   *j_ret = j;
-   return pos;
+   name[i] = '\0';
+   base = path_basename(name);
+   for (i = 0; i < notes->size; i++)
+   {
+      const char *note = notes->elems[i].data;
+      const char *marker;
+      if (!strstr(note, base) || !(marker = strstr(note, "(md5)")))
+         continue;
+      if (marker == note)
+         break;
+      BIT_SET(hidden, i);
+      return marker;
+   }
+   return NULL;
 }
 
 static VIDEO_NOINLINE unsigned menu_core_info_row(file_list_t *list,
@@ -2683,7 +2676,8 @@ static int menu_displaylist_parse_core_info(
    const char *core_path         = NULL;
    const char *savestate_support = NULL;
    bool kiosk_mode_enable        = settings->bools.kiosk_mode_enable;
-   bool core_info_list_hide[64]  = {false};
+   char tmp_desc[PATH_MAX_LENGTH];
+   uint8_t *hidden               = NULL;
 #if defined(HAVE_DYNAMIC)
    enum menu_contentless_cores_display_type
          contentless_display_type = (enum menu_contentless_cores_display_type)
@@ -2844,7 +2838,6 @@ static int menu_displaylist_parse_core_info(
    if (core_info->firmware_count > 0)
    {
       char *long_path                 = NULL;
-      char tmp_desc[PATH_MAX_LENGTH];
       size_t tmp_desc_len;
       core_info_ctx_firmware_t firmware_info;
       uint8_t flags                   = content_get_flags();
@@ -2888,9 +2881,8 @@ static int menu_displaylist_parse_core_info(
          const char *missing_required = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MISSING_REQUIRED);
          const char *present_optional = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PRESENT_OPTIONAL);
          const char *present_required = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PRESENT_REQUIRED);
-         const char *rdb_entry_name   =
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RDB_ENTRY_NAME);
-         const char *fw_desc          = NULL;
+         const struct string_list *notes = core_info->notes ? core_info->note_list : NULL;
+         bool sublabels = settings->bools.menu_show_sublabels;
          size_t __len;
 
          /* Show the path that was checked */
@@ -2966,56 +2958,43 @@ static int menu_displaylist_parse_core_info(
                count++;
          }
 
+         /* The path row has copied its description. Reuse that space
+          * for one bit per note and leave oversized lists standalone
+          * if a larger map cannot be allocated. */
+         if (notes)
+         {
+            size_t bytes = (notes->size + 7) / 8;
+            if (bytes <= sizeof(tmp_desc))
+               hidden = (uint8_t*)memset(tmp_desc, 0, bytes);
+            else
+               hidden = (uint8_t*)calloc(bytes, 1);
+         }
+
          for (i = 0; i < core_info->firmware_count; i++)
          {
-            if (!core_info->firmware[i].desc)
+            const char *desc = core_info->firmware[i].desc;
+            const char *checksum;
+            if (!desc)
                continue;
 
+            checksum = hidden ? menu_core_info_md5(notes, desc, hidden, tmp) : NULL;
             snprintf(tmp, sizeof(tmp), "%s %s",
                   core_info->firmware[i].missing
                         ? (core_info->firmware[i].optional ? missing_optional : missing_required)
                         : (core_info->firmware[i].optional ? present_optional : present_required),
-                  core_info->firmware[i].desc ? core_info->firmware[i].desc : rdb_entry_name
-            );
-            fw_desc = "";
+                  desc);
 
-            /* Parse md5 checksum rows as sublabels */
-            if (     core_info->notes
-                  && settings->bools.menu_show_sublabels)
-            {
-               unsigned j;
-               unsigned pos = menu_core_info_md5_parse(core_info, i, &j);
-
-               if (pos)
-               {
-                  core_info_list_hide[j] = true;
-                  fw_desc                = core_info->note_list->elems[j].data + pos;
-               }
-            }
-
-            if (menu_entries_append(list, tmp, fw_desc,
+            if (menu_entries_append(list, tmp, sublabels && checksum ? checksum : "",
                   MENU_ENUM_LABEL_CORE_INFO_ENTRY,
                   MENU_SETTINGS_CORE_INFO_NONE, 0, i, NULL))
                count++;
 
-            /* Show relevant note row and skip showing it later */
-            if (     core_info->notes
-                  && !settings->bools.menu_show_sublabels)
+            if (checksum && !sublabels)
             {
-               unsigned j;
-               unsigned pos = menu_core_info_md5_parse(core_info, i, &j);
-
-               if (pos)
-               {
-                  core_info_list_hide[j] = true;
-                  __len = strlcpy_lit(tmp, "- ", sizeof(tmp));
-                  strlcpy(      tmp + __len,
-                        core_info->note_list->elems[j].data + pos,
-                        sizeof(tmp) - __len);
-
-                  count += menu_entries_append_info(list, tmp,
-                        MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
-               }
+               __len = strlcpy_lit(tmp, "- ", sizeof(tmp));
+               strlcpy(tmp + __len, checksum, sizeof(tmp) - __len);
+               count += menu_entries_append_info(list, tmp,
+                     MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
             }
          }
       }
@@ -3023,11 +3002,11 @@ static int menu_displaylist_parse_core_info(
       free(long_path);
    }
 
-   if (core_info->notes)
+   if (core_info->notes && core_info->note_list)
    {
       for (i = 0; i < core_info->note_list->size; i++)
       {
-         if (core_info_list_hide[i])
+         if (hidden && BIT_GET(hidden, i))
             continue;
 
          strlcpy(tmp,
@@ -3036,6 +3015,8 @@ static int menu_displaylist_parse_core_info(
                MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
       }
    }
+   if (hidden && hidden != (uint8_t*)tmp_desc)
+      free(hidden);
 
 end:
    if (!kiosk_mode_enable)
