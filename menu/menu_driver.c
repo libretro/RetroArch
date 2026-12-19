@@ -4578,6 +4578,41 @@ void menu_input_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
+   if (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCROLL_DELAY)
+   {
+      /* A single press, the adjustable pause and a fixed repeat cadence. */
+      unsigned delay = MIN(settings->uints.menu_scroll_delay, 999u);
+      int left = x - 15 * u;
+      int repeat = left + 4 * u + (int)((delay * 18 * unit + 500) / 1000);
+      rect(ctx, dims, left, y - 3 * u, 2 * u, 7 * u, color);
+      rect(ctx, dims, left + 2 * u, y, repeat - left - 2 * u, u, idle);
+      for (i = 0; i < 3; i++)
+         rect(ctx, dims, repeat + (int)i * 3 * u, y - 2 * u, u, 5 * u, color);
+      return;
+   }
+   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_HOLD
+         || entry->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT)
+   {
+      /* Five one-second blocks for a hold, six five-second blocks
+       * for the timeout. A partial block shows the remaining seconds. */
+      bool hold = entry->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_HOLD;
+      unsigned seconds = hold ? settings->uints.input_bind_hold
+                              : settings->uints.input_bind_timeout;
+      unsigned count = hold ? 5 : 6;
+      unsigned step = 30 * unit / count;
+      unsigned span = hold ? 1 : 5;
+      for (i = 0; i < count; i++)
+      {
+         int left = x - 15 * u + (int)(i * step);
+         unsigned fill = seconds > i * span ? MIN(seconds - i * span, span) : 0;
+         if (fill < span)
+            rect(ctx, dims, left, y + 2 * u, step - unit, unit, idle);
+         if (fill)
+            rect(ctx, dims, left, y - 3 * u, (fill * (step - unit) + span / 2) / span,
+                  6 * unit, color);
+      }
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
    {
       /* Ten centered bars. A half-height bar represents the 5% step

@@ -16,7 +16,7 @@
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_UINT_EX(menu_scroll_delay, MENU_SCROLL_DELAY,
       "menu_scroll_delay",
-      DEFAULT_MENU_SCROLL_DELAY, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 999, 1, 1, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_MENU_SCROLL_DELAY, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 1, 999, 1, 1, setting_action_ok_uint, setting_get_string_representation_input_time, NULL, NULL, NULL, NULL, 0,
       "Scroll Delay",
       "Initial delay in milliseconds when holding a direction to scroll.")
 S_BOOL(menu_scroll_quick, MENU_SCROLL_QUICK,

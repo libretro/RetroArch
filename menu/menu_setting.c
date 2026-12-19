@@ -5735,6 +5735,15 @@ static size_t setting_get_string_representation_state_slot(
    return snprintf(s, len, "#%d", *setting->value.target.integer);
 }
 
+static size_t setting_get_string_representation_input_time(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (!setting)
+      return 0;
+   return snprintf(s, len, setting->enum_idx == MENU_ENUM_LABEL_MENU_SCROLL_DELAY
+         ? "%u ms" : "%u s", setting_uint_get(setting));
+}
+
 static size_t setting_get_string_representation_percentage(rarch_setting_t *setting,
       char *s, size_t len)
 {
