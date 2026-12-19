@@ -71,6 +71,8 @@ static UINT WINAPI fake_GetRawInputDeviceInfoA(HANDLE dev, UINT cmd,
 static USHORT button_caps_count = 1;
 static unsigned button_allocations;
 static unsigned value_allocations;
+static USHORT value_caps_count = 4;
+static size_t value_bytes;
 static unsigned wrong_pages;
 static int fail_button_alloc;
 
@@ -80,7 +82,7 @@ static NTSTATUS NTAPI fake_HidP_GetCaps(PHIDP_PREPARSED_DATA pp,
    (void)pp;
    memset(caps, 0, sizeof(*caps));
    caps->NumberInputButtonCaps = button_caps_count;
-   caps->NumberInputValueCaps  = 4;
+   caps->NumberInputValueCaps  = value_caps_count;
    return HIDP_STATUS_SUCCESS;
 }
 
@@ -105,11 +107,11 @@ static NTSTATUS NTAPI fake_HidP_GetButtonCaps(HIDP_REPORT_TYPE type,
 static NTSTATUS NTAPI fake_HidP_GetValueCaps(HIDP_REPORT_TYPE type,
       PHIDP_VALUE_CAPS caps, PUSHORT len, PHIDP_PREPARSED_DATA pp)
 {
-   static const USAGE usages[4] = { 0x30, 0x31, 0x32, 0x39 };
+   static const USAGE usages[] = { 0x30, 0x31, 0x32, 0x39, 0x33, 0x34, 0x35 };
    unsigned i;
    (void)type; (void)pp;
-   memset(caps, 0, 4 * sizeof(*caps));
-   for (i = 0; i < 4; i++)
+   memset(caps, 0, *len * sizeof(*caps));
+   for (i = 0; i < *len && i < sizeof(usages) / sizeof(usages[0]); i++)
    {
       caps[i].UsagePage      = 0x01;
       caps[i].IsRange        = FALSE;
@@ -118,7 +120,6 @@ static NTSTATUS NTAPI fake_HidP_GetValueCaps(HIDP_REPORT_TYPE type,
       caps[i].LogicalMin     = 0;
       caps[i].LogicalMax     = (usages[i] == 0x39) ? 7 : 255;
    }
-   *len = 4;
    return HIDP_STATUS_SUCCESS;
 }
 
@@ -188,6 +189,8 @@ static void *count_copy(void *dst, const void *src, size_t size)
 
 static void *count_alloc(size_t count, size_t size)
 {
+   if (count == 7)
+      value_bytes += count * size;
    if (count == 4 && size == sizeof(HIDP_VALUE_CAPS))
       value_allocations++;
    if (count == 1 && size == sizeof(HIDP_BUTTON_CAPS))
@@ -436,11 +439,28 @@ int main(void)
             button_allocations, wrong_pages);
       failures++;
    }
+   value_caps_count = 7;
+   if (!winraw_joypad_add_device(HELD)
+         || winraw_joypad_pads[0].num_values != 7
+         || !winraw_joypad_pads[0].heap_values
+         || winraw_joypad_pads[0].heap_values[6].slot != 5
+         || value_bytes != 7 * sizeof(winraw_joypad_value_t))
+   {
+      printf("FAIL: seven value caps allocated %u bytes\n", (unsigned)value_bytes);
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+
+   /* More descriptors than axis and hat slots, including unused caps. */
+   value_caps_count = 13;
    button_caps_count = 2;
    if (!winraw_joypad_add_device(HELD)
-         || winraw_joypad_pads[0].num_buttons != 9)
+         || winraw_joypad_pads[0].num_buttons != 9
+         || winraw_joypad_pads[0].num_values != 7
+         || !winraw_joypad_pads[0].heap_values
+         || winraw_joypad_pads[0].heap_values[6].slot != 5)
    {
-      printf("FAIL: mixed range and single button capabilities\n");
+      printf("FAIL: mixed buttons and oversized value descriptor list\n");
       failures++;
    }
    winraw_joypad_remove_device(HELD);

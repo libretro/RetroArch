@@ -1376,9 +1376,10 @@ static bool winraw_joypad_handle_alive(HANDLE hDevice)
 static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       USHORT count)
 {
-   HIDP_VALUE_CAPS local_caps[WINRAW_INLINE_VALUES];
-   HIDP_VALUE_CAPS *caps = count <= WINRAW_INLINE_VALUES ? local_caps
+   HIDP_VALUE_CAPS local_caps[RAWINPUT_MAX_AXES + RAWINPUT_MAX_HATS];
+   HIDP_VALUE_CAPS *caps = count <= ARRAY_SIZE(local_caps) ? local_caps
          : (HIDP_VALUE_CAPS*)calloc(count, sizeof(*caps));
+   winraw_joypad_value_t *values = pad->inline_values;
    unsigned i, sliders = 0;
 
    if (!caps)
@@ -1389,6 +1390,15 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       if (caps != local_caps)
          free(caps);
       return;
+   }
+
+   /* For layouts that fit the setup buffer, retain only the compact
+    * mappings. Larger descriptor lists reuse their HidP allocation. */
+   if (caps == local_caps && count > WINRAW_INLINE_VALUES)
+   {
+      values = (winraw_joypad_value_t*)calloc(count, sizeof(*values));
+      if (!values)
+         return;
    }
 
    for (i = 0; i < count; i++)
@@ -1424,18 +1434,20 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
        * is smaller than a cap and written only after reading that cap,
        * so the next unread descriptor is never overwritten. */
       if (caps == local_caps)
-         pad->inline_values[pad->num_values] = entry;
+         values[pad->num_values] = entry;
       else
          memcpy((BYTE*)caps + pad->num_values * sizeof(entry),
                &entry, sizeof(entry));
       pad->num_values++;
    }
    if (caps != local_caps)
+      values = (winraw_joypad_value_t*)caps;
+   if (values != pad->inline_values)
    {
       if (pad->num_values)
-         pad->heap_values = (winraw_joypad_value_t*)caps;
+         pad->heap_values = values;
       else
-         free(caps);
+         free(values);
    }
 }
 
