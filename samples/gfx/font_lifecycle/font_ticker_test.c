@@ -849,6 +849,9 @@ int main(void)
       t.s = dst;
       t.s_len = sizeof(dst);
       t.str = "ABCDEF long filename (USA).sfc";
+      t.len = 2;
+      gfx_animation_ticker_filename(&t, &text);
+      CHECK(!strcmp(text, "AB"), "tiny field cannot fit dots");
       t.len = 13;
       gfx_animation_ticker_filename(&t, &text);
       CHECK(text == dst && !strcmp(text, "ABCDE...).sfc"), "filename retains extension");

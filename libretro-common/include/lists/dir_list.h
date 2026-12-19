@@ -100,6 +100,12 @@ dir_list_iter_t *dir_list_iter_new(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       bool recursive, struct string_list *list);
 
+/* Flat owned names with the same full-path length limit and optional
+ * stat keys as dir_list_iter_new(). The directory stays with the caller. */
+dir_list_iter_t *dir_list_iter_new_names(const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed,
+      struct string_list *list);
+
 /* Non-recursive walk with a caller-owned destination. The name is valid
  * only during emit(). Returning false fails the walk. No stat userdata. */
 typedef bool (*dir_list_emit_t)(void *ctx, const char *name, int type);

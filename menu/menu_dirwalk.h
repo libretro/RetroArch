@@ -145,7 +145,8 @@ bool menu_dirwalk_horizontal_playlists(const char *dir, bool include_hidden,
  * the walk completed returns MENU_DIRWALK_DONE exactly once and
  * consumes the result.  A request with any other identity cancels
  * whatever was pending first.
- * FILEBROWSER_PROGRESSIVE permits a PREVIEW while a threaded task
+ * FILEBROWSER_PROGRESSIVE returns basenames for direct row adoption
+ * on both DONE and PREVIEW. It permits a PREVIEW while a threaded task
  * continues; the same batch can be borrowed again on refresh.
  * Its strings belong to that task: consume them before
  * task_queue_check() or cancel, and do not free the borrowed list.

@@ -762,7 +762,8 @@ static bool dir_list_iter_push(dir_list_iter_t *iter,
 
 static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive, struct string_list *list, dir_list_emit_t emit, void *ctx)
+      bool recursive, struct string_list *list, dir_list_emit_t emit, void *ctx,
+      bool names_only)
 {
    dir_list_iter_t *iter;
    struct RDIR *entry;
@@ -775,7 +776,7 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
 
    /* Only deeper recursion needs a second allocation. */
    base = sizeof(*iter) + frames * sizeof(struct dir_list_iter_frame)
-         + (emit ? 0 : PATH_MAX_LENGTH);
+         + (emit || names_only ? 0 : PATH_MAX_LENGTH);
    count = dir_list_filter_size(ext, &ext_bytes);
    if (ext_bytes > (size_t)-1 - base || count > (size_t)-1 - base - ext_bytes)
       return NULL;
@@ -784,7 +785,7 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    memset(iter, 0, sizeof(*iter));
    iter->cap   = frames;
    storage     = (char*)((struct dir_list_iter_frame*)(iter + 1) + frames);
-   if (!emit)
+   if (!emit && !names_only)
       iter->path = storage + ext_bytes + count;
 
    /* The caller can reuse its filter buffer between steps. */
@@ -807,14 +808,17 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    iter->include_compressed = include_compressed;
    iter->recursive          = recursive;
 
-   dir_len = emit ? 0 : strlcpy(iter->path, dir, PATH_MAX_LENGTH);
+   dir_len = emit ? 0 : names_only ? strlen(dir) : strlcpy(iter->path, dir, PATH_MAX_LENGTH);
    if (dir_len >= PATH_MAX_LENGTH)
       goto error;
+   /* Account for the separator without ever constructing the child path. */
+   if (names_only && dir_len && dir[dir_len - 1] != '/' && dir[dir_len - 1] != '\\')
+      dir_len++;
 
    /* A root that cannot be opened is the condition under which
     * dir_list_new() fails outright - unlike a child, which is
     * skipped. */
-   entry   = retro_opendir_include_hidden(emit ? dir : iter->path, include_hidden);
+   entry   = retro_opendir_include_hidden(iter->path ? iter->path : dir, include_hidden);
    if (!entry)
       goto error;
    if (retro_dirent_error(entry))
@@ -839,7 +843,15 @@ dir_list_iter_t *dir_list_iter_new(const char *dir, const char *ext,
       bool recursive, struct string_list *list)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, recursive, list, NULL, NULL);
+         include_compressed, recursive, list, NULL, NULL, false);
+}
+
+dir_list_iter_t *dir_list_iter_new_names(const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed,
+      struct string_list *list)
+{
+   return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
+         include_compressed, false, list, NULL, NULL, true);
 }
 
 dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
@@ -847,7 +859,7 @@ dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, NULL, emit, ctx);
+         include_compressed, false, NULL, emit, ctx, false);
 }
 
 static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t len,
@@ -940,6 +952,12 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          if ((_len = dir_list_child_path(path, dir_len, name)) >= PATH_MAX_LENGTH)
             continue;
          candidate = path;
+      }
+      else if (iter->list)
+      {
+         _len = strlen(name);
+         if (_len >= PATH_MAX_LENGTH - dir_len)
+            continue;
       }
 
       if (retro_dirent_is_dir(entry, NULL))

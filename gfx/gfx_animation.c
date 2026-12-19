@@ -1310,6 +1310,17 @@ static bool ticker_filename(char *dst, size_t cap, const char *src,
    const char *head = src;
    size_t left = 0, right = 0, i = 0;
    size_t a, b;
+   /* For fixed columns and single-byte glyphs both cuts are offsets.
+    * Reuse the scan that established overflow. */
+   if (!widths && count == bytes)
+   {
+      b = room * 2 / 5;
+      if (src[bytes - b] == '.')
+         b++;
+      a = room - b;
+      tail = end - b;
+      goto emit;
+   }
    while (tail > src && (!widths || count) && (right < room * 2 / 5 || *tail == '.'))
    {
       size_t w = widths ? widths[--count] : 1;
@@ -1329,7 +1340,10 @@ static bool ticker_filename(char *dst, size_t cap, const char *src,
    }
    a = head - src;
    b = end - tail;
-   if (i < 3 || !b || a + b + 4 > cap)
+   if (i < 3 || !b)
+      return false;
+emit:
+   if (a + b + 4 > cap)
       return false;
    memcpy(dst, src, a);
    memcpy(dst + a, "...", 3);
@@ -1358,7 +1372,7 @@ static bool gfx_animation_ticker_in(gfx_animation_t *p_anim,
 
    if (!ticker->str)
       ;
-   else if (ticker->selected)
+   else if (ticker->selected || filename)
       str_len = ticker_scan(ticker->str, &bytes, &flags);
    else
    {
@@ -1399,11 +1413,16 @@ static bool gfx_animation_ticker_in(gfx_animation_t *p_anim,
    if (!ticker->selected)
    {
       size_t _len;
-      if (filename && ticker->len >= 13 && ticker_filename(ticker->s,
-               ticker->s_len, ticker->str, ticker->len - 3, NULL, 0, NULL,
-               strlen(ticker->str)))
+      if (filename && ticker->len < 3)
+      {
+         utf8cpy(ticker->s, ticker->s_len, ticker->str, ticker->len);
          return false;
-      if (     ticker->len >= 3
+      }
+      if (filename && ticker->len >= 13 && ticker_filename(ticker->s,
+               ticker->s_len, ticker->str, ticker->len - 3, NULL, str_len, NULL,
+               bytes))
+         return false;
+      if (     !filename && ticker->len >= 3
             && ((unsigned char)*ticker->str & 0xC0) != 0x80)
       {
          /* The count stopped past the lead byte of character len + 1;
@@ -2054,7 +2073,8 @@ static bool gfx_animation_ticker_smooth_fw(
       gfx_animation_ctx_ticker_smooth_t *ticker,
       const char **text, bool filename)
 {
-   size_t src_str_len;
+   size_t src_str_len, bytes;
+   unsigned scan_flags;
    size_t spacer_len            = 0;
    unsigned glyph_width         = ticker->glyph_width;
    unsigned src_str_width       = 0;
@@ -2067,7 +2087,7 @@ static bool gfx_animation_ticker_smooth_fw(
     * repeat */
 
    /* Get length + width of src string */
-   src_str_len                  = utf8len(ticker->src_str);
+   src_str_len = ticker_scan(ticker->src_str, &bytes, &scan_flags);
    if (src_str_len < 1)
       goto end;
 
@@ -2077,7 +2097,7 @@ static bool gfx_animation_ticker_smooth_fw(
     * can just copy the entire string */
    if (src_str_width <= ticker->field_width)
    {
-      if (text && strlen(ticker->src_str) < ticker->dst_str_len)
+      if (text && bytes < ticker->dst_str_len)
          *text = ticker->src_str;
       else
          utf8cpy(ticker->dst_str, ticker->dst_str_len,
@@ -2105,8 +2125,8 @@ static bool gfx_animation_ticker_smooth_fw(
       /* Determine number of characters to copy */
       num_chars = (ticker->field_width - suffix_width) / glyph_width;
       if (filename && num_chars >= 10 && ticker_filename(ticker->dst_str,
-               ticker->dst_str_len, ticker->src_str, num_chars, NULL, 0, NULL,
-               strlen(ticker->src_str)))
+               ticker->dst_str_len, ticker->src_str, num_chars, NULL, src_str_len, NULL,
+               bytes))
          goto fixed_done;
       /* Copy string segment + add suffix */
       _len      = utf8cpy(ticker->dst_str, ticker->dst_str_len, ticker->src_str, num_chars);

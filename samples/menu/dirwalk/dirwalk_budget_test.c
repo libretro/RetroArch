@@ -489,7 +489,7 @@ static bool test_progressive_walk(void)
       if (status != MENU_DIRWALK_PREVIEW || !preview || preview->size != 256
             || !menu_dirwalk_preview_active()) goto finish;
       borrowed = preview->elems[0].data;
-      if (!strstr(borrowed, "/z_0000.rom")) goto finish;
+      if (strcmp(borrowed, "z_0000.rom")) goto finish;
       if (menu_dirwalk_request(PREVIEW_FIXTURE_PATH, NULL, true, false, false,
                MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE,
                &full) != MENU_DIRWALK_PREVIEW || full != preview) goto finish;

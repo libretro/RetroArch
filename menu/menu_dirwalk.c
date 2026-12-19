@@ -380,11 +380,13 @@ static void menu_dirwalk_sort_result(struct string_list *list,
 
 static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
       bool dirs, bool hidden, bool compressed, struct string_list *list,
-      struct menu_dirwalk_names *names)
+      struct menu_dirwalk_names *names, unsigned tag)
 {
    if (names)
       return dir_list_iter_new_sink(dir, ext, dirs, hidden, compressed,
             menu_dirwalk_name_emit, names);
+   if (tag == MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE)
+      return dir_list_iter_new_names(dir, ext, dirs, hidden, compressed, list);
    return dir_list_iter_new(dir, ext, dirs, hidden, compressed, false, list);
 }
 
@@ -512,7 +514,7 @@ static void menu_dirwalk_task_run(retro_task_t *task)
       state->open_pending = false;
       state->iter = menu_dirwalk_open(state->request_dir, state->request_ext,
             state->include_dirs, state->include_hidden, state->include_compressed,
-            state->list, state->names);
+            state->list, state->names, state->tag);
       if (!state->iter)
       {
          task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
@@ -955,7 +957,7 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
     * unreadable directory (or allocation failure).  The caller's
     * existing error entry covers it. */
    if (!(iter = menu_dirwalk_open(dir, ext, include_dirs,
-         include_hidden, include_compressed, list, names)))
+         include_hidden, include_compressed, list, names, tag)))
    {
       menu_dirwalk_names_free(names);
       string_list_free(list);
@@ -1075,7 +1077,7 @@ bool menu_dirwalk_horizontal_playlists(const char *dir, bool include_hidden,
    if (!menu_dirwalk_prefix(out, dir))
       return false;
    if (!(iter = menu_dirwalk_open(dir, NULL, true, include_hidden,
-               true, NULL, out)))
+               true, NULL, out, MENU_DIRWALK_TAG_NONE)))
       return false;
    result = dir_list_iter_step(iter, NULL, NULL);
    dir_list_iter_free(iter);
