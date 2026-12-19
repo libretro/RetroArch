@@ -1548,6 +1548,23 @@ static INLINE bool menu_button_uses_keyboard(const struct menu_state *menu)
          || !menu->legend_profile;
 }
 
+/* Software menus retain only the source of the rendered legends.
+ * Profile strings are borrowed during drawing and can go away later. */
+typedef struct menu_button_state
+{
+   unsigned generation;
+   unsigned edits;
+   uint8_t port;
+   uint8_t pad;
+   uint8_t family;
+   bool keys;
+   bool unified;
+   bool swap;
+} menu_button_state_t;
+
+bool menu_button_state_update(menu_button_state_t *state,
+      const struct menu_state *menu, const settings_t *settings);
+
 /* Labels are borrowed until the next input configuration change. */
 const char *menu_button_label(enum menu_action action);
 /* When a standard family icon matches the label, also return its

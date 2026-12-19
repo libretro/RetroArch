@@ -583,9 +583,7 @@ typedef struct
    uint32_t scr_key;
    unsigned flags;
    unsigned buttons;          /* MENU_BUTTONS_* */
-   unsigned guide_pad;
-   unsigned guide_generation;
-   unsigned guide_edits;
+   menu_button_state_t guide;
    unsigned game_menu_sel;    /* 0 = RUN, 1 = LOAD SAVE */
    unsigned theme;            /* PIX16_THEME_* */
    unsigned launch_state;     /* PIX16_LAUNCH_* */
@@ -683,11 +681,7 @@ typedef struct
    bool boot_active;
    bool boot_counted;
    bool cnt_done;
-   uint8_t guide_port;
-   bool guide_swap;
-   bool guide_unified;
    bool touch_guide;
-   bool keys;                 /* keyboard active or no controller */
 #ifdef HAVE_LANGEXTRA
    bitmapfont_lut_t *sheet[7];  /* PIX16_SHEET_*, loaded on first use */
    uint8_t sheet_tried;
@@ -2082,7 +2076,7 @@ static const char *pix16_button_label(const pix16_t *pix,
 {
    const char *name = menu_button_style_label(action, pix->buttons, face);
    if (string_is_empty(name))
-      return pix->keys ? "-" : "?";
+      return pix->guide.keys ? "-" : "?";
    return name;
 }
 
@@ -2092,7 +2086,7 @@ static const char *pix16_select_name(const pix16_t *pix)
    bool narrow = pix16_fb_w < PIX16_WIDE_W;
    if (pix->touch_guide)
       return "...";
-   if (pix->keys && !pix->guide_unified)
+   if (pix->guide.keys && !pix->guide.unified)
       return narrow ? "RSFT" : "RSHIFT";
    name = pix16_button_label(pix, MENU_ACTION_INFO, NULL);
    if (narrow && string_is_equal_noncase(name, "SELECT"))
@@ -2104,7 +2098,7 @@ static const char *pix16_select_name(const pix16_t *pix)
  * between items, so a full guide still fits */
 static bool pix16_guide_tight(const pix16_t *pix)
 {
-   return pix->keys && pix16_fb_w < PIX16_WIDE_W;
+   return pix->guide.keys && pix16_fb_w < PIX16_WIDE_W;
 }
 
 #define PIX16_PILL_PAD(pix) (pix16_guide_tight(pix) ? 4 : 6)
@@ -2131,7 +2125,7 @@ static const char *pix16_face_text(const pix16_t *pix, bool ok,
    const char *label;
    if (pix->touch_guide)
       return ok ? ">" : "<";
-   if (pix->keys && !pix->guide_unified)
+   if (pix->guide.keys && !pix->guide.unified)
       return pix16_okback_key(ok);
    label = pix16_button_label(pix, action, &pos);
    if (pos != RETRO_DEVICE_ID_JOYPAD_A && pos != RETRO_DEVICE_ID_JOYPAD_B)
@@ -2523,11 +2517,6 @@ static void pix16_load_settings(pix16_t *pix)
 {
    settings_t *settings = config_get_ptr();
    struct menu_state *menu = menu_state_get_ptr();
-   bool keys = menu_button_uses_keyboard(menu);
-   bool unified = keys && settings && settings->bools.menu_unified_controls;
-   bool swap = (!keys || unified) && settings
-         && settings->bools.input_menu_swap_ok_cancel_buttons;
-   unsigned edits = (!keys || unified) ? input_config_bind_edits() : 0;
    unsigned buttons = settings ? settings->uints.menu_pix16_button_style
          : MENU_BUTTONS_PLAYSTATION;
    /* Do not move the targets under the finger on the first tap. */
@@ -2557,22 +2546,11 @@ static void pix16_load_settings(pix16_t *pix)
    }
    /* A controller can disappear or be replaced while the framebuffer
     * is idle. Reuse the source already selected by the input poll. */
-   if (pix->keys != keys || pix->touch_guide != touch
-         || pix->buttons != buttons || pix->guide_swap != swap
-         || pix->guide_unified != unified || pix->guide_edits != edits
-         || pix->guide_port != menu->legend_port
-         || pix->guide_pad != menu->legend_pad
-         || pix->guide_generation != menu->legend_generation)
+   if (menu_button_state_update(&pix->guide, menu, settings)
+         || pix->touch_guide != touch || pix->buttons != buttons)
    {
       pix->buttons = buttons;
-      pix->guide_swap = swap;
-      pix->guide_unified = unified;
-      pix->guide_edits = edits;
       pix->touch_guide = touch;
-      pix->keys = keys;
-      pix->guide_port = menu->legend_port;
-      pix->guide_pad = menu->legend_pad;
-      pix->guide_generation = menu->legend_generation;
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    }
 }
@@ -7666,7 +7644,7 @@ static int pix16_guide_item_width(pix16_t *pix, pix16_guide_item_t *it,
       pix16_measure_face(pix, it->key == 'A', &it->button);
       return w + it->button.width;
    }
-   keys = pix->keys && !pix->guide_unified;
+   keys = pix->guide.keys && !pix->guide.unified;
    if (it->key == 'L')
    {
       it->button.text = keys ? (narrow ? "PGU" : "PGUP")

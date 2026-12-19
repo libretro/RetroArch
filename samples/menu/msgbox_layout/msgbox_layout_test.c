@@ -1698,10 +1698,21 @@ static void rgui_redraw_lane(void)
    {
       struct retro_keybind *bind = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_A);
       unsigned saved = bind->joykey;
+      struct input_bind_label names = {0};
       bind->joykey = 27;
       n = rgui_uploads(10, true);
       CHECK(n == 1, "a remapped button uploaded %u frames", n);
-      bind->joykey = saved;
+      /* These distinct button names have the same DJB2 value. */
+      names.joykey = strdup("Aa");
+      input_config_bind_names_take(0, RETRO_DEVICE_ID_JOYPAD_A, &names);
+      n = rgui_uploads(10, true);
+      CHECK(n == 1, "naming a button uploaded %u frames", n);
+      names.joykey = strdup("B@");
+      input_config_bind_names_take(0, RETRO_DEVICE_ID_JOYPAD_A, &names);
+      n = rgui_uploads(10, true);
+      CHECK(n == 1, "renaming a button uploaded %u frames", n);
+      input_config_bind_names_drop(0, RETRO_DEVICE_ID_JOYPAD_A);
+      input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_A)->joykey = saved;
    }
 
    /* A newer box in its place, with named buttons, the first lit:

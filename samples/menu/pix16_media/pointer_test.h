@@ -64,7 +64,7 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
    menu->legend_pad = MAX_USERS;
    pix16_load_settings(pix);
    CHECK("last pad unplug refreshes the idle keyboard guide",
-         pix->keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
+         pix->guide.keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
    pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
    pix16_load_settings(pix);
    CHECK("unchanged keyboard guide stays idle",
@@ -127,7 +127,7 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
    menu->legend_pad = 0;
    pix16_load_settings(pix);
    CHECK("reconnecting the pad refreshes the idle controller guide",
-         !pix->keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
+         !pix->guide.keys && (pix->flags & PIX16_FLAG_FORCE_REDRAW));
    pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
    settings->bools.input_menu_swap_ok_cancel_buttons ^= true;
    pix16_load_settings(pix);
@@ -177,7 +177,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    {
       const char *msg = "Press again to quit the application";
       bool pointer_mode = menu_st->legend_pointer;
-      bool keys = pix->keys;
+      bool keys = pix->guide.keys;
       bool unified = config_get_ptr()->bools.menu_unified_controls;
       int caption_x;
       pix16_button_t button;
@@ -186,8 +186,8 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       caption_x = pix->glove_to_x;
       menu_st->legend_pointer = false;
       config_get_ptr()->bools.menu_unified_controls = false;
-      pix->keys = true;
-      pix->guide_unified = false;
+      pix->guide.keys = true;
+      pix->guide.unified = false;
       pix16_measure_face(pix, true, &button);
       pix16_draw_messagebox(pix, msg);
       CHECK("keyboard confirm pill fits beside the caption",
@@ -203,7 +203,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
          struct retro_keybind *bind = input_config_bind_edit(0, id);
          struct input_bind_label names = {0};
          unsigned saved = bind->joykey;
-         menu_st->legend_keyboard = pix->keys = false;
+         menu_st->legend_keyboard = pix->guide.keys = false;
          menu_st->legend_pad = menu_st->legend_port = 0;
          menu_st->legend_profile = 1;
          bind->joykey = 23;
@@ -234,7 +234,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       menu_st->legend_pointer = pointer_mode;
       config_get_ptr()->bools.menu_unified_controls = unified;
       pix16_load_settings(pix);
-      pix->keys = keys;
+      pix->guide.keys = keys;
    }
    pix16_draw_messagebox(pix, "Press again to quit...");
    x = pix->glove_to_x;

@@ -15864,6 +15864,32 @@ static const char *menu_button_resolve(enum menu_action action,
    return menu_button_default_label(pos, family);
 }
 
+bool menu_button_state_update(menu_button_state_t *state,
+      const struct menu_state *menu, const settings_t *settings)
+{
+   bool keys = menu_button_uses_keyboard(menu);
+   bool unified = keys && settings && settings->bools.menu_unified_controls;
+   bool swap = (!keys || unified) && settings
+         && settings->bools.input_menu_swap_ok_cancel_buttons;
+   unsigned edits = (!keys || unified) ? input_config_bind_edits() : 0;
+
+   if (state->keys == keys && state->unified == unified
+         && state->swap == swap
+         && state->port == menu->legend_port && state->pad == menu->legend_pad
+         && state->family == menu->legend_family
+         && state->generation == menu->legend_generation && state->edits == edits)
+      return false;
+   state->keys       = keys;
+   state->unified    = unified;
+   state->swap       = swap;
+   state->port       = menu->legend_port;
+   state->pad        = menu->legend_pad;
+   state->family     = menu->legend_family;
+   state->generation = menu->legend_generation;
+   state->edits      = edits;
+   return true;
+}
+
 const char *menu_button_label(enum menu_action action)
 {
    if (menu_button_touch_only(menu_state_get_ptr()))
