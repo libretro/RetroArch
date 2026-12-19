@@ -17431,6 +17431,64 @@ static int ozone_sidebar_image(ozone_handle_t *ozone,
    return -1;
 }
 
+static bool ozone_hits_row_cover(ozone_handle_t *ozone, file_list_t *list,
+      size_t idx, unsigned x, unsigned y, bool drop)
+{
+   struct menu_file_drop point = {0};
+   ozone_node_t *node = (ozone_node_t*)list->list[idx].userdata;
+   int pad = ozone->dimensions.entry_icon_padding;
+   int margin = ozone_get_entries_padding(ozone);
+   int left = ozone->dimensions_sidebar_width + ozone->sidebar_offset + margin;
+   int width = (int)VIDEO_SCALE_W(ozone->last_dims) - left - margin
+         - ozone->animations.thumbnail_bar_position;
+   int box = VIDEO_PX(120 * ozone->last_scale_factor);
+   int height;
+   float top;
+   if (!node || !node->cover || idx < ozone->cover_first || idx >= ozone->cover_end
+         || width <= pad * 3 || !ozone->cover_row_height
+         || (!drop && node->cover->image.status != GFX_THUMBNAIL_STATUS_AVAILABLE))
+      return false;
+   height = OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing - 2 * pad;
+   top = ozone->dimensions.header_height + ozone->dimensions.entry_padding_vertical
+         + ozone->dimensions.spacer_1px + node->position_y + ozone->animations.scroll_y;
+   if (drop)
+      return (int)x >= left + pad && (int)x < left + pad + MIN(box, width / 3)
+            && y >= top + pad && y < top + pad + height;
+   point.x = x;
+   point.y = y;
+   return height > 0 && menu_drop_hits_thumbnail(&point, &node->cover->image,
+         left + pad, top + pad, VIDEO_SCALE_PACK(MIN(box, width / 3), height),
+         GFX_THUMBNAIL_ALIGN_CENTRE);
+}
+
+static int ozone_drop_row_cover(ozone_handle_t *ozone,
+      const struct menu_file_drop *drop)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   file_list_t *list;
+   playlist_t *playlist = playlist_get_cached();
+   size_t i;
+   if (!ozone->cover_list || !ozone->cover_path || !playlist || !menu->entries.list
+         || ozone->more_open || menu_input_dialog_get_display_kb()
+         || ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER
+         || ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
+         || drop->y < (int)ozone->dimensions.header_height
+         || drop->y >= (int)VIDEO_SCALE_H(ozone->last_dims) - (int)ozone->dimensions.footer_height)
+      return -1;
+   list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   for (i = ozone->cover_first; list && i < ozone->cover_end && i < list->size; i++)
+      if (ozone_hits_row_cover(ozone, list, i, drop->x, drop->y, true))
+      {
+         gfx_thumbnail_path_data_t *path = ozone->cover_path;
+         if (gfx_thumbnail_set_content_playlist(path, playlist, list->list[i].entry_idx)
+               && gfx_thumbnail_update_path(path, GFX_THUMBNAIL_RIGHT)
+               && menu_thumbnail_replace(drop, path->right_path, path))
+            ozone_refresh_thumbnail_image(ozone, menu->selection_ptr, MENU_THUMBNAIL_REFRESH_CONTENT);
+         return 0;
+      }
+   return -1;
+}
+
 static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdata)
 {
    ozone_handle_t *ozone = (ozone_handle_t*)userdata;
@@ -17458,7 +17516,11 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
                   && row->y < (int)VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height
                   && row->y > y && row->y < y + OZONE_NODE_HEIGHT(node) ? 0 : -1;
          }
+      case MENU_ENVIRON_DROP_COVER_URL:
+         return ozone_drop_row_cover(ozone, (const struct menu_file_drop*)data);
       case MENU_ENVIRON_DROP_THUMBNAIL:
+         if (!ozone_drop_row_cover(ozone, (const struct menu_file_drop*)data))
+            return 0;
          return ozone_sidebar_image(ozone, (const struct menu_file_drop*)data, false);
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
 #if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
@@ -17609,33 +17671,6 @@ static enum menu_action ozone_footer_action(
       }
    }
    return MENU_ACTION_NOOP;
-}
-
-static bool ozone_hits_row_cover(ozone_handle_t *ozone, file_list_t *list,
-      size_t idx, unsigned x, unsigned y)
-{
-   struct menu_file_drop point = {0};
-   ozone_node_t *node = (ozone_node_t*)list->list[idx].userdata;
-   int pad = ozone->dimensions.entry_icon_padding;
-   int margin = ozone_get_entries_padding(ozone);
-   int left = ozone->dimensions_sidebar_width + ozone->sidebar_offset + margin;
-   int width = (int)VIDEO_SCALE_W(ozone->last_dims) - left - margin
-         - ozone->animations.thumbnail_bar_position;
-   int box = VIDEO_PX(120 * ozone->last_scale_factor);
-   int height;
-   float top;
-   if (!node || !node->cover || idx < ozone->cover_first || idx >= ozone->cover_end
-         || width <= pad * 3 || !ozone->cover_row_height
-         || node->cover->image.status != GFX_THUMBNAIL_STATUS_AVAILABLE)
-      return false;
-   height = OZONE_NODE_HEIGHT(node) - ozone->dimensions.entry_spacing - 2 * pad;
-   top = ozone->dimensions.header_height + ozone->dimensions.entry_padding_vertical
-         + ozone->dimensions.spacer_1px + node->position_y + ozone->animations.scroll_y;
-   point.x = x;
-   point.y = y;
-   return height > 0 && menu_drop_hits_thumbnail(&point, &node->cover->image,
-         left + pad, top + pad, VIDEO_SCALE_PACK(MIN(box, width / 3), height),
-         GFX_THUMBNAIL_ALIGN_CENTRE);
 }
 
 /* The pointer index survives a miss. Recheck the release against the
@@ -17812,7 +17847,7 @@ static int ozone_pointer_up(void *userdata,
                return 0;
             if (ozone_uses_cover_details(ozone)
                   && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
-                  && ozone_hits_row_cover(ozone, selection_buf, ptr, x, y))
+                  && ozone_hits_row_cover(ozone, selection_buf, ptr, x, y, false))
             {
                menu_st->selection_ptr = ptr;
                ozone_selection_changed(ozone, false);

@@ -7413,6 +7413,65 @@ static enum image_type_enum menu_drop_image_type(const char *src, size_t len)
 }
 #endif
 
+#ifdef HAVE_RPNG
+static bool menu_write_dropped_thumbnail(const char *dst, enum image_type_enum type,
+      const void *bytes, size_t len)
+{
+   char temp[PATH_MAX_LENGTH];
+   struct texture_image image = {0};
+   image_texture_request_t request = {0};
+   bool ok = false;
+
+   if (len > 0 && image_texture_load_buffer_request(&image, type, bytes,
+            (size_t)len, &request, NULL, NULL) && image.pixels)
+   {
+      fill_pathname_basedir(temp, dst, sizeof(temp));
+      if (!path_is_directory(temp) && !path_mkdir(temp))
+         goto end;
+      if (type == IMAGE_TYPE_PNG)
+         ok = filestream_write_file_atomic(dst, bytes, len);
+      else if (filestream_atomic_temp_name(temp, sizeof(temp), dst))
+      {
+         ok = rpng_save_image_argb(temp, image.pixels, image.width,
+               image.height, image.width * sizeof(uint32_t));
+         ok = filestream_finish_atomic_temp(dst, temp, ok) == 0;
+      }
+   }
+end:
+   image_texture_free(&image);
+   return ok;
+}
+
+#ifdef HAVE_NETWORKING
+static void menu_thumbnail_url_loaded(retro_task_t *task, void *data,
+      void *userdata, const char *error)
+{
+   http_transfer_data_t *response = (http_transfer_data_t*)data;
+   struct menu_state *menu = menu_state_get_ptr();
+   bool ok = false;
+   if (!error && response && response->status >= 200 && response->status < 300
+         && response->data && response->len && response->len <= 64u * 1024u * 1024u)
+   {
+      enum image_type_enum type = menu_drop_image_type(response->data, response->len);
+      if (type != IMAGE_TYPE_NONE)
+         ok = menu_write_dropped_thumbnail((const char*)userdata, type,
+               response->data, response->len);
+   }
+   free(userdata);
+   if (ok && (menu->flags & MENU_ST_FLAG_ALIVE) && menu->driver_ctx
+         && menu->driver_ctx->refresh_thumbnail_image)
+      menu->driver_ctx->refresh_thumbnail_image(menu->userdata,
+            menu->selection_ptr, MENU_THUMBNAIL_REFRESH_CONTENT);
+   if (!ok)
+   {
+      const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   }
+}
+#endif
+#endif
+
 /* Only a repository artwork path may be replaced. A driver's preview
  * may also display the content itself, a savestate or a camera frame. */
 bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown,
@@ -7426,9 +7485,7 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
    const char *src;
    void *bytes = NULL;
    int64_t len = 0;
-   struct texture_image image = {0};
-   image_texture_request_t request = {0};
-   bool ok = false;
+   bool ok;
 
    if (!shown || !*shown || !*root || drop->files.size != 1 || !entry
          || !entry->content_img[0] || strpbrk(entry->content_img, "/\\")
@@ -7461,6 +7518,17 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
          && !string_is_equal(system_end, "Named_Titles"))
       return false;
    src = drop->files.elems[0].data;
+#ifdef HAVE_NETWORKING
+   if (drop->url)
+   {
+      char *target = strdup(dst);
+      if (!target || !task_push_http_transfer(src, true, NULL,
+               menu_thumbnail_url_loaded, target))
+         free(target);
+      /* The completion callback refreshes the menu after the write. */
+      return false;
+   }
+#endif
    if (drop->image_size)
    {
       len = drop->image_size;
@@ -7476,23 +7544,7 @@ bool menu_thumbnail_replace(const struct menu_file_drop *drop, const char *shown
             || !filestream_read_file(src, &bytes, &len))
          return false;
    }
-   if (len > 0 && image_texture_load_buffer_request(&image, type, bytes,
-            (size_t)len, &request, NULL, NULL) && image.pixels)
-   {
-      fill_pathname_basedir(relative, dst, sizeof(relative));
-      if (!path_is_directory(relative) && !path_mkdir(relative))
-         goto end;
-      if (type == IMAGE_TYPE_PNG)
-         ok = filestream_write_file_atomic(dst, bytes, len);
-      else if (filestream_atomic_temp_name(relative, sizeof(relative), dst))
-      {
-         ok = rpng_save_image_argb(relative, image.pixels, image.width,
-               image.height, image.width * sizeof(uint32_t));
-         ok = filestream_finish_atomic_temp(dst, relative, ok) == 0;
-      }
-   }
-end:
-   image_texture_free(&image);
+   ok = menu_write_dropped_thumbnail(dst, type, bytes, len);
    if (!drop->image_size)
       free(bytes);
    return ok;
@@ -14195,9 +14247,10 @@ bool menu_driver_iterate(
          else if (!menu_input_dialog_get_display_kb() && menu_driver_fullscreen_viewer())
             menu_open_dropped_image(menu_st, drop);
 #endif
-         else if (drop->url || drop->x < 0 || drop->y < 0 || !menu_st->driver_ctx
+         else if (drop->x < 0 || drop->y < 0 || !menu_st->driver_ctx
                || !menu_st->driver_ctx->environ_cb
-               || menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DROP_THUMBNAIL,
+               || menu_st->driver_ctx->environ_cb(drop->url
+                     ? MENU_ENVIRON_DROP_COVER_URL : MENU_ENVIRON_DROP_THUMBNAIL,
                      drop, menu_st->userdata) != 0)
             menu_dispatch_entry_drop(menu_st, drop);
          string_list_free(&drop->files);
