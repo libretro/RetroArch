@@ -489,13 +489,10 @@ static int filestream_rbuf_fill(RFILE *stream)
 
 #undef FILESTREAM_RBUF_MALLOC
 
-RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
+static INLINE bool filestream_init(RFILE *output, const char *path,
+      unsigned mode, unsigned hints)
 {
-   struct retro_vfs_file_handle  *fp = NULL;
-   RFILE* output                     = (RFILE*)malloc(sizeof(RFILE));
-
-   if (!output)
-      return NULL;
+   struct retro_vfs_file_handle *fp;
 
    if (filestream_open_cb)
       fp = (struct retro_vfs_file_handle*)
@@ -505,10 +502,7 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
          retro_vfs_file_open_impl(path, mode, hints);
 
    if (!fp)
-   {
-      free(output);
-      return NULL;
-   }
+      return false;
 
    output->err_flag      = false;
    output->map_hint      = (hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
@@ -524,6 +518,17 @@ RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
    output->pbuf          = NULL;
    output->pbuf_cap      = 0;
    output->last_io       = FILESTREAM_LAST_IO_NONE;
+   return true;
+}
+
+RFILE* filestream_open(const char *path, unsigned mode, unsigned hints)
+{
+   RFILE *output = (RFILE*)malloc(sizeof(*output));
+   if (output && !filestream_init(output, path, mode, hints))
+   {
+      free(output);
+      return NULL;
+   }
    return output;
 }
 
@@ -2633,7 +2638,7 @@ int filestream_error(RFILE *stream)
    return (stream && stream->err_flag);
 }
 
-int filestream_close(RFILE *stream)
+static INLINE int filestream_deinit(RFILE *stream)
 {
    int output;
    struct retro_vfs_file_handle* fp = stream->hfile;
@@ -2649,6 +2654,12 @@ int filestream_close(RFILE *stream)
       free(stream->rbuf);
    if (stream->pbuf)
       free(stream->pbuf);
+   return output;
+}
+
+int filestream_close(RFILE *stream)
+{
+   int output = filestream_deinit(stream);
    free(stream);
 
    return output;
@@ -2919,23 +2930,24 @@ error:
    return 0;
 }
 
+/* A whole-file write never lends the stream to the caller. Keep the
+ * wrapper local, and close even after a short or failed write. */
+static INLINE bool filestream_write_and_close(RFILE *file,
+      const void *data, int64_t size)
+{
+   bool ok = !size || filestream_write_all(file, (const uint8_t*)data, size);
+   return filestream_deinit(file) == 0 && ok;
+}
+
 bool filestream_write_file(const char *path, const void *data, int64_t size)
 {
-   bool ok;
-   RFILE *file;
+   RFILE file;
    if (size < 0 || (uint64_t)size > SIZE_MAX || (!data && size))
       return false;
-   /* Everything this stream will ever write is in 'data' already, so
-    * ask for the descriptor path where one exists: one write for the
-    * whole buffer instead of a copy through a stdio buffer and a
-    * flush at close. */
-   file = filestream_open(path,
-         RETRO_VFS_FILE_ACCESS_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-   if (!file)
+   if (!filestream_init(&file, path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK))
       return false;
-   ok = filestream_write_all(file, (const uint8_t*)data, size);
-   return filestream_close(file) == 0 && ok;
+   return filestream_write_and_close(&file, data, size);
 }
 
 /* Only long sibling paths need a heap allocation. */
@@ -3049,8 +3061,7 @@ bool filestream_write_file_atomic(const char *path,
       const void *data, int64_t size)
 {
    int    ret;
-   bool   ok;
-   RFILE *file;
+   RFILE  file;
    char  local[FILESTREAM_TEMP_CAP];
    char *temp_path;
 
@@ -3060,15 +3071,11 @@ bool filestream_write_file_atomic(const char *path,
    if (!path || !*path
          || !(temp_path = filestream_atomic_temp_path(path, local)))
       return false;
-   file = filestream_open(temp_path, RETRO_VFS_FILE_ACCESS_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
    ret = -1;
-   if (file)
+   if (filestream_init(&file, temp_path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK))
    {
-      ok = filestream_write_all(file, (const uint8_t*)data, size);
-      /* A buffered write can report a full disk at close. */
-      if (filestream_close(file) != 0)
-         ok = false;
+      bool ok = filestream_write_and_close(&file, data, size);
       ret = filestream_finish_atomic_temp(path, temp_path, ok);
       if (ret == 1)
          filestream_delete(temp_path);

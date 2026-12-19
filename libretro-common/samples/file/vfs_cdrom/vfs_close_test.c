@@ -158,6 +158,10 @@ int main(void)
    CHECK(filestream_write_file("close_write.bin", "short", 5));
    CHECK(write_calls == 3 && filestream_matches_buf("close_write.bin", "short", 5));
    write_calls = 0;
+   CHECK(filestream_write_file("close_write.bin", NULL, 0));
+   CHECK(!write_calls && filestream_matches_buf("close_write.bin", "", 0));
+   CHECK(filestream_write_file_atomic("close_result.bin", NULL, 0));
+   CHECK(!write_calls && filestream_matches_buf("close_result.bin", "", 0));
    CHECK(filestream_write_file_atomic("close_result.bin", "short", 5));
    CHECK(write_calls == 3);
    for (write_fault = 1; write_fault <= 3; write_fault++)
