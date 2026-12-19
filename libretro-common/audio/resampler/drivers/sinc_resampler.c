@@ -1386,29 +1386,42 @@ static void sinc_bind_state(rarch_sinc_resampler_t *re)
       + 2 * SINC_DEC_FADE_FRAMES;
 }
 
+/* Fixed-rate mono only needs the previous taps and a prefix of the
+ * current input. No right channel, decimation stages or crossfade. */
+static bool sinc_alloc_stream(rarch_sinc_resampler_t *re, unsigned dec_taps)
+{
+   size_t elems = re->mono_table ? 2 * re->taps
+      : sinc_state_elems(re->taps, dec_taps);
+   re->main_buffer = (float*)memalign_alloc(128, sizeof(float) * elems);
+   re->dec = NULL;
+   if (!re->main_buffer)
+      return false;
+   memset(re->main_buffer, 0, sizeof(float) * elems);
+   if (re->mono_table)
+   {
+      re->buffer_l = re->main_buffer;
+      return true;
+   }
+   re->dec = (rarch_sinc_resampler_t*)calloc(SINC_DEC_STAGES + 1, sizeof(*re->dec));
+   return re->dec != NULL;
+}
+
 /* A fresh stream over another instance's tables. */
 static void *resampler_sinc_sibling(void *data)
 {
    unsigned s;
    rarch_sinc_resampler_t *src = (rarch_sinc_resampler_t*)data;
    rarch_sinc_resampler_t *re;
-   size_t elems;
    if (!src || !(re = (rarch_sinc_resampler_t*)calloc(1, sizeof(*re))))
       return NULL;
-   *re             = *src;
-   elems           = sinc_state_elems(src->taps, src->dec[0].taps);
-   re->main_buffer = (float*)memalign_alloc(128, sizeof(float) * elems);
-   re->dec         = (rarch_sinc_resampler_t*)
-      calloc(SINC_DEC_STAGES + 1, sizeof(*re->dec));
-   if (!re->main_buffer || !re->dec)
+   *re = *src;
+   if (!sinc_alloc_stream(re, src->dec ? src->dec[0].taps : 0))
    {
       memalign_free(re->main_buffer);
-      free(re->dec);
       free(re);
       return NULL;
    }
-   memset(re->main_buffer, 0, sizeof(float) * elems);
-   for (s = 0; s < SINC_DEC_STAGES; s++)
+   for (s = 0; re->dec && s < SINC_DEC_STAGES; s++)
    {
       re->dec[s]      = src->dec[s];
       re->dec[s].ptr  = 0;
@@ -1418,7 +1431,8 @@ static void *resampler_sinc_sibling(void *data)
    re->time       = 0;
    re->dec_stages = 0;
    re->fade_left  = 0;
-   sinc_bind_state(re);
+   if (re->dec)
+      sinc_bind_state(re);
    retro_atomic_inc_int(&re->tables->refs);
    return re;
 }
@@ -1430,7 +1444,8 @@ static void resampler_sinc_reset(void *data)
    if (!resamp)
       return;
    memset(resamp->buffer_l, 0, sizeof(float) * 2 * resamp->taps);
-   memset(resamp->buffer_r, 0, sizeof(float) * 2 * resamp->taps);
+   if (resamp->buffer_r)
+      memset(resamp->buffer_r, 0, sizeof(float) * 2 * resamp->taps);
    resamp->ptr        = 0;
    resamp->time       = 0;
    resamp->dec_stages = 0;
@@ -1451,6 +1466,27 @@ static size_t resampler_sinc_state(void *data, void *buf, size_t len,
    unsigned s;
    if (!re)
       return 0;
+   if (re->mono_table)
+   {
+      /* The second half is scratch rebuilt from each input span. */
+      ring = sizeof(float) * re->taps;
+      size = ring + sizeof(re->time);
+      if (!buf)
+         return size;
+      if (len != size)
+         return 0;
+      if (write)
+      {
+         memcpy(re->buffer_l, buf, ring);
+         memcpy(&re->time, (const unsigned char*)buf + ring, sizeof(re->time));
+      }
+      else
+      {
+         memcpy(buf, re->buffer_l, ring);
+         memcpy((unsigned char*)buf + ring, &re->time, sizeof(re->time));
+      }
+      return size;
+   }
    ring = sizeof(float) * sinc_state_elems(re->taps, re->dec[0].taps);
    size = ring + sizeof(w);
    if (!buf)
@@ -1964,7 +2000,6 @@ static void *sinc_init_internal(double bandwidth_mod,
    unsigned dec_taps              = 0;
    unsigned s;
    size_t phase_elems             = 0;
-   size_t elems                   = 0;
    unsigned enable_avx            = 0;
    unsigned sidelobes             = 0;
    enum sinc_window window_type   = SINC_WINDOW_NONE;
@@ -2077,19 +2112,41 @@ static void *sinc_init_internal(double bandwidth_mod,
    phase_elems = ((1 << re->phase_bits) * re->taps);
    if (window_type == SINC_WINDOW_KAISER)
       phase_elems  = phase_elems * 2;
-   elems       = sinc_state_elems(re->taps, dec_taps);
 
-   re->main_buffer = (float*)memalign_alloc(128, sizeof(float) * elems);
-   re->tables      = (sinc_tables_t*)memalign_alloc(128, sizeof(float)
-         * (SINC_TABLES_OFFSET + phase_elems + dec_taps));
-   re->dec         = (rarch_sinc_resampler_t*)
-      calloc(SINC_DEC_STAGES + 1, sizeof(*re->dec));
-   if (!re->main_buffer || !re->tables || !re->dec)
+   re->process = sinc_select_process(window_type == SINC_WINDOW_KAISER,
+         mask, enable_avx, re->taps);
+   /* Width four reverses the rows without the stereo lane permutation.
+    * Only dedicated capture states may use this layout for wide kernels. */
+   re->mono_table = capture && sinc_can_capture_mono(re);
+   if (!sinc_alloc_stream(re, dec_taps))
       goto error;
-
-   memset(re->main_buffer, 0, sizeof(float) * elems);
+   re->tables = (sinc_tables_t*)memalign_alloc(128, sizeof(float)
+         * (SINC_TABLES_OFFSET + phase_elems + (re->mono_table ? 0 : dec_taps)));
+   if (!re->tables)
+      goto error;
    retro_atomic_int_init(&re->tables->refs, 1);
    re->phase_table = (float*)re->tables + SINC_TABLES_OFFSET;
+
+   switch (window_type)
+   {
+      case SINC_WINDOW_LANCZOS:
+         sinc_init_table_lanczos(re, cutoff, re->phase_table,
+               1 << re->phase_bits, re->taps, 0);
+         break;
+      case SINC_WINDOW_KAISER:
+         sinc_init_table_kaiser(re, cutoff, re->phase_table,
+               1 << re->phase_bits, re->taps, 1);
+         break;
+      case SINC_WINDOW_NONE:
+         goto error;
+   }
+
+   if (!sinc_il_layout(re->phase_table,
+            (window_type == SINC_WINDOW_KAISER ? 2u : 1u) << re->phase_bits,
+            re->taps, re->mono_table ? 4 : sinc_il_width(re->process)))
+      goto error;
+   if (re->mono_table)
+      return re;
 
    /* Each stage is the preset's table for a ratio of SINC_DEC_ENGAGE / 2,
     * at the single phase an exact halving visits. */
@@ -2108,31 +2165,8 @@ static void *sinc_init_internal(double bandwidth_mod,
    sinc_init_table_kaiser(&re->dec[0], 0.5 * SINC_DEC_ENGAGE * dec_cutoff,
          re->dec[0].phase_table, 1, dec_taps, 0);
 
-   switch (window_type)
-   {
-      case SINC_WINDOW_LANCZOS:
-         sinc_init_table_lanczos(re, cutoff, re->phase_table,
-               1 << re->phase_bits, re->taps, 0);
-         break;
-      case SINC_WINDOW_KAISER:
-         sinc_init_table_kaiser(re, cutoff, re->phase_table,
-               1 << re->phase_bits, re->taps, 1);
-         break;
-      case SINC_WINDOW_NONE:
-         goto error;
-   }
-
-   re->process = sinc_select_process(window_type == SINC_WINDOW_KAISER,
-         mask, enable_avx, re->taps);
-   /* Width four reverses the rows without the stereo lane permutation.
-    * Only dedicated capture states may use this layout for wide kernels. */
-   re->mono_table = capture && sinc_can_capture_mono(re);
-   if (     !sinc_il_layout(re->phase_table,
-               (window_type == SINC_WINDOW_KAISER ? 2u : 1u)
-                  << re->phase_bits,
-               re->taps, re->mono_table ? 4 : sinc_il_width(re->process))
-         || !sinc_il_layout(re->dec[0].phase_table, 1, dec_taps,
-               sinc_il_width(re->dec[0].process)))
+   if (!sinc_il_layout(re->dec[0].phase_table, 1, dec_taps,
+            sinc_il_width(re->dec[0].process)))
       goto error;
    sinc_bind_state(re);
 
@@ -2178,7 +2212,7 @@ static void resampler_sinc_process(void *re_, struct resampler_data *data)
     * and slow motion move it - and phases / data->ratio is taken from
     * it, so an unusable one leaves a zero step and a loop that emits
     * past data_out. */
-   if (!sinc_resampler_ratio_valid(data->ratio,
+   if (re->mono_table || !sinc_resampler_ratio_valid(data->ratio,
             re->phase_bits, re->subphase_bits))
    {
       data->output_frames = 0;

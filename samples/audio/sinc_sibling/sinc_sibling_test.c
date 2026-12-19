@@ -62,6 +62,59 @@ static size_t run_i(void *re, const int16_t *in, int16_t *out, double nominal)
    return n;
 }
 
+static size_t capture(void *re, const float *input, int16_t *out)
+{
+   size_t frames = 127;
+   size_t n = sinc_resampler_float_mono_s16(re, &input, &frames, 1.5, out, CAP);
+   CHECK(!input && !frames);
+   return n;
+}
+
+static void check_capture(unsigned mask)
+{
+   void *parent = sinc_resampler_init_capture(1.5, RESAMPLER_QUALITY_NORMAL, mask);
+   void *sib, *state;
+   size_t size, first, n;
+#ifdef SINC_TRACK_ALLOCATIONS
+   size_t before = requested;
+#endif
+   if (!parent)
+      exit(2);
+   if (!sinc_resampler_has_mono(parent))
+   {
+      sinc_resampler.free(parent);
+      return;
+   }
+   first = capture(parent, in_f, a_i);
+   sib = sinc_resampler.sibling(parent);
+   if (!sib)
+      exit(2);
+#ifdef SINC_TRACK_ALLOCATIONS
+   /* A Normal mono stream needs just the handle and 32 floats. */
+   CHECK(requested - before < 1024);
+#endif
+   CHECK(sinc_resampler_has_mono(sib));
+   size = sinc_resampler.state(parent, NULL, 0, 0);
+   CHECK(size == 16 * sizeof(float) + sizeof(uint32_t));
+   if (!size || !(state = malloc(size)))
+      exit(2);
+   CHECK(sinc_resampler.state(parent, state, size, 0) == size);
+   n = capture(parent, in_f + 127, junk_i);
+   sinc_resampler.free(parent);
+   CHECK(sinc_resampler.state(sib, state, size - 1, 1) == 0);
+   CHECK(capture(sib, in_f, b_i) == first);
+   CHECK(!memcmp(a_i, b_i, first * sizeof(*a_i)));
+   sinc_resampler.reset(sib);
+   CHECK(sinc_resampler.state(sib, state, size, 1) == size);
+   CHECK(capture(sib, in_f + 127, b_i) == n);
+   CHECK(!memcmp(junk_i, b_i, n * sizeof(*b_i)));
+   sinc_resampler.reset(sib);
+   CHECK(capture(sib, in_f, b_i) == first);
+   CHECK(!memcmp(a_i, b_i, first * sizeof(*a_i)));
+   free(state);
+   sinc_resampler.free(sib);
+}
+
 int main(void)
 {
    static const double nominals[] = { 0.5, 1.0, 1.5, 4.0 };
@@ -153,6 +206,8 @@ int main(void)
             sinc_resampler.free(fresh);
             sinc_resampler_int16_free(fresh_i);
          }
+   check_capture(0);
+   check_capture(RESAMPLER_SIMD_SSE);
    CHECK(!sinc_resampler.sibling(NULL) && !sinc_resampler_int16_sibling(NULL));
    printf("Sinc siblings: %u failures\n", failures);
    return failures ? 1 : 0;
