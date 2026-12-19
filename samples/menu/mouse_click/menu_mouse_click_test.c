@@ -1034,6 +1034,84 @@ static void tiles_paste_file(unsigned ok)
 }
 #endif
 
+/* Portrait shows six cells. Carry the last file past two rows to a
+ * folder that started offscreen, reusing the same visible column. */
+static void tiles_drag_edges(const char *fixture, unsigned ok)
+{
+   char root[640], path[700], dest[720];
+   unsigned i;
+   FILE *fp;
+   /* The preceding refresh test reverses folder order. */
+   config_get_ptr()->bools.menu_file_browser_descending = false;
+   snprintf(root, sizeof(root), "%s/edges", fixture);
+   for (i = 0; i < 8; i++)
+   {
+      snprintf(path, sizeof(path), "%s/%02u", root, i);
+      CHECK(path_mkdir(path), "cannot create %s", path);
+   }
+   snprintf(path, sizeof(path), "%s/source.png", root);
+   snprintf(dest, sizeof(dest), "%s/00/source.png", root);
+   fp = fopen(path, "wb");
+   CHECK(fp != NULL, "cannot create edge drag source");
+   if (!fp)
+      return;
+   fputc(42, fp);
+   fclose(fp);
+   generic_action_ok_displaylist_push(NULL, root, "favorites",
+         FILE_TYPE_DIRECTORY, 0, 0, ACTION_OK_DL_CONTENT_LIST);
+   frames(6);
+   menu_tiles_action(MENU_ACTION_SCROLL_DOWN);
+   frames(3);
+   CHECK(entries()->size == 10 && string_is_equal(entries()->list[9].path, "source.png") &&
+         string_is_equal(entries()->list[1].path, "00") &&
+         menu_tiles_activation_visible(9, false) && !menu_tiles_activation_visible(0, false),
+         "unexpected edge drag fixture");
+
+   /* Leaving the edge before its delay expires must disarm it. */
+   held.x = 540;
+   held.y = 810;
+   frames(3);
+   held.left = true;
+   frames(2);
+   held.y = 95;
+   frames(3);
+   held.y = 500;
+   frames(25);
+   CHECK(menu_tiles_activation_visible(9, false), "drag kept scrolling away from edge");
+   held.y = 95;
+   for (i = 0; i < 60 && !menu_tiles_activation_visible(0, false); i++)
+      frames(1);
+   CHECK(menu_tiles_activation_visible(0, false), "mouse drag missed top edge");
+   held.y = 940;
+   for (i = 0; i < 60 && !menu_tiles_activation_visible(9, false); i++)
+      frames(1);
+   CHECK(menu_tiles_activation_visible(9, false), "mouse drag missed bottom edge");
+   held.y = 95;
+   frames(3);
+   held.left = false;
+   frames(2);
+   CHECK(menu_tiles_sort_action(MENU_ACTION_CANCEL), "edge drop did not offer Cancel");
+   frames(25);
+   CHECK(menu_tiles_activation_visible(9, false) && !path_is_valid(dest),
+         "cancelled drag kept scrolling or copied a file");
+
+   touch_at(16000, 22000);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   touch_at(16000, -26400);
+   for (i = 0; i < 60 && !menu_tiles_activation_visible(0, false); i++)
+      frames(1);
+   CHECK(menu_tiles_activation_visible(0, false), "held touch missed top edge");
+   frames(15);
+   lift_touch();
+   CHECK(!path_is_valid(dest) && menu_tiles_activation_visible(0, false),
+         "drop snapped back to the source or copied before confirmation");
+   tiles_pad(ok);
+   task_queue_wait_timeout(NULL, NULL, 5000000);
+   frames(4);
+   CHECK(path_get_size(dest) == 1 && path_get_size(path) == 1,
+         "edge drop lost the offscreen source or targeted the wrong row");
+}
+
 /* Run each driver in a fresh process. The null video driver needs a
  * window size, but Pix16 still maps that window to its own framebuffer. */
 static void lane_tiles(const char *driver, const char *fixture)
@@ -1749,6 +1827,8 @@ static void lane_tiles(const char *driver, const char *fixture)
    touch_at(12000, -19000);
    lift_touch();
    CHECK(stack_depth() == depth + 2, "fresh portrait tap did not open child");
+   tiles_drag_edges(fixture, settings->bools.input_menu_swap_ok_cancel_buttons
+         ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A);
 }
 
 int main(int argc, char *argv[])

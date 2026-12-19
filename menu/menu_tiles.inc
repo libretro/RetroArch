@@ -41,13 +41,13 @@ typedef struct menu_tile_page
    size_t start, total, selected;
    int hover, header_focus;
    unsigned pressed_entry;
-   unsigned drag_source; /* Visible cell + 1 while carrying a file. */
    int drag_x, drag_y;
+   char drag_name[256];
    uint8_t feedback[TILE_BUTTONS];
    int mouse_x, mouse_y;
    float switch_alpha;
    float focus_dx, focus_dy;
-   bool available, grid, stacked, folder_previews;
+   bool available, grid, stacked, folder_previews, dragging_file;
 } menu_tile_page_t;
 
 static menu_tile_page_t tiles, tiles_pending, tiles_view;
@@ -81,6 +81,9 @@ static struct
 } tiles_flick;
 static char tiles_press_name[PATH_MAX_LENGTH];
 static unsigned tiles_press_type;
+static size_t tiles_drag_index;
+static int tiles_drag_edge;
+static retro_time_t tiles_drag_next;
 enum menu_tile_open_kind
 {
    TILE_OPEN_FOLDER, TILE_SWITCH_VIEW, TILE_CLOSE_SORT
@@ -289,7 +292,7 @@ static void menu_tiles_copy_input(menu_tile_page_t *dst, const menu_tile_page_t 
    dst->hover = src->hover;
    dst->header_focus = src->header_focus;
    dst->pressed_entry = src->pressed_entry;
-   dst->drag_source = src->drag_source;
+   dst->dragging_file = src->dragging_file;
    dst->drag_x = src->drag_x;
    dst->drag_y = src->drag_y;
    memcpy(dst->feedback, src->feedback, sizeof(dst->feedback));
@@ -361,7 +364,7 @@ static void menu_tiles_release_page(void)
    tiles.sort.actions = 0;
    tiles.header_focus = 0;
    tiles_press = -1;
-   tiles.drag_source = 0;
+   tiles.dragging_file = false;
    if (tiles_last_open.kind != TILE_SWITCH_VIEW)
       tiles_last_open.until = 0;
    tiles_path = 0;
@@ -533,7 +536,7 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
    }
    tiles.hover = mouse && (!tiles.header_focus || tiles_header_mouse)
          ? hit : (tiles.header_focus ? tiles.header_focus : -1);
-   if (tiles.drag_source)
+   if (tiles.dragging_file)
    {
       int target = menu_tiles_hit(tiles.drag_x, tiles.drag_y);
       const menu_tile_t *item = target >= 0
@@ -639,6 +642,34 @@ bool menu_tiles_scroll(int rows)
    if (rows)
       tiles_flick.rows = 0;
    return menu_tiles_scroll_rows(rows);
+}
+
+/* Allow a pause to drop onto an edge row before scrolling. Repeat by
+ * time, never by frame count or by replaying missed steps after a stall. */
+static void menu_tiles_drag_scroll(int x, int y)
+{
+   retro_time_t now = menu_driver_get_current_time();
+   int top = (int)tiles.header;
+   int bottom = VIDEO_SCALE_H(tiles.dims);
+   int margin = MIN(top * 2 / 3, (bottom - top) / 4);
+   int edge = 0;
+   if (y >= top && x < (int)VIDEO_SCALE_W(tiles.dims) - MAX(6, top / 4))
+   {
+      if (y < top + margin && tiles_first_row)
+         edge = -1;
+      else if (y >= bottom - margin && tiles_first_row < menu_tiles_last_start(&tiles))
+         edge = 1;
+   }
+   if (edge != tiles_drag_edge)
+   {
+      tiles_drag_edge = edge;
+      tiles_drag_next = now + 350000;
+   }
+   else if (edge && now >= tiles_drag_next)
+   {
+      menu_tiles_scroll_rows(edge);
+      tiles_drag_next = now + 180000;
+   }
 }
 
 /* Only coast after a full row of fast, uninterrupted touch travel.
@@ -893,21 +924,23 @@ static void menu_tiles_open_actions(const char *path)
 
 /* The drop panel is bound to both rows. A refreshed listing can
  * replace either row without changing its size or stack path. */
-static bool menu_tiles_drop_valid(const file_list_t *list)
+static bool menu_tiles_panel_valid(file_list_t *list, const char *path)
 {
-   return tiles_drop_index < list->size &&
+   if (tiles.sort.item[0] != MSG_TILES_COPY_TO)
+      return menu_tiles_item_valid(list, path);
+   return menu_tiles_press_valid(list, path, tiles_drag_index) &&
+         tiles_drop_index < list->size &&
          list->list[tiles_drop_index].type == FILE_TYPE_DIRECTORY &&
          string_is_equal(list->list[tiles_drop_index].path,
             path_basename_nocompression(tiles_drop_dir));
 }
 
-static void menu_tiles_drop(file_list_t *list, const char *path, int pressed, int hit)
+static void menu_tiles_drop(file_list_t *list, const char *path, int hit)
 {
    menu_tile_sort_t *panel = &tiles.sort;
-   size_t index = tiles.start + pressed;
    const char *folder;
-   if (hit < 0 || hit == pressed || !menu_tiles_can_transfer(path) ||
-         !menu_tiles_press_valid(list, path, index) ||
+   if (hit < 0 || !menu_tiles_can_transfer(path) ||
+         !menu_tiles_press_valid(list, path, tiles_drag_index) ||
          tiles.start + hit >= list->size ||
          list->list[tiles.start + hit].type != FILE_TYPE_DIRECTORY)
       return;
@@ -921,7 +954,9 @@ static void menu_tiles_drop(file_list_t *list, const char *path, int pressed, in
       return;
    strlcpy(tiles.paste_name, folder, sizeof(tiles.paste_name));
    tiles_dirty = true;
-   menu_tiles_select(index);
+   /* Keep the destination in view if the source scrolled away. */
+   menu_tiles_select(tiles_drag_index >= tiles.start && tiles_drag_index - tiles.start < tiles.count
+         ? tiles_drag_index : tiles_drop_index);
    panel->actions = 0;
    panel->item[panel->actions++] = MSG_TILES_COPY_TO;
 #ifdef MENU_TILES_NATIVE_MOVE
@@ -1060,9 +1095,7 @@ static int menu_tiles_item_action(enum menu_action action)
       panel->open = false;
       panel->actions = 0;
       if (action == MENU_ACTION_CANCEL || panel->focus == count-1 ||
-            !menu_tiles_context(&list, &path) || !menu_tiles_item_valid(list, path))
-         return 0;
-      if (panel->item[0] == MSG_TILES_COPY_TO && !menu_tiles_drop_valid(list))
+            !menu_tiles_context(&list, &path) || !menu_tiles_panel_valid(list, path))
          return 0;
       if (menu_tiles_transfer_action(panel->item[panel->focus], path))
          return 0;
@@ -1484,11 +1517,11 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       tiles.header_focus = 0;
    if (down && tiles_sort_name)
       menu_tiles_forget_sort_name();
-   if (!down && pressed >= 0 && tiles.drag_source == (unsigned)pressed + 1)
+   if (!down && pressed >= 0 && tiles.dragging_file)
    {
       tiles_press = -1;
-      tiles.drag_source = 0;
-      menu_tiles_drop(list, path, pressed, hit);
+      tiles.dragging_file = false;
+      menu_tiles_drop(list, path, hit);
       *result = 0;
       return true;
    }
@@ -1501,7 +1534,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    if (down)
    {
       tiles_press_x = x;
-      tiles.drag_source = 0;
+      tiles.dragging_file = false;
       tiles_file_armed = false;
       tiles_scrolled = false;
       tiles_drag_active = st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN;
@@ -1731,8 +1764,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
       search_button = false;
    if (tiles.sort.actions)
    {
-      if (!grid || dims != tiles.dims || !menu_tiles_item_valid(list, path) ||
-            (tiles.sort.item[0] == MSG_TILES_COPY_TO && !menu_tiles_drop_valid(list)))
+      if (!grid || dims != tiles.dims || !menu_tiles_panel_valid(list, path))
       {
          tiles.sort.actions = 0;
          tiles.sort.open = false;
@@ -1906,21 +1938,29 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
                tiles_file_armed = true;
             if (dragged && (tiles_file_armed || st->input_state.pointer.type == MENU_POINTER_MOUSE))
             {
-               tiles.drag_source = tiles_press + 1;
+               if (!tiles.dragging_file)
+               {
+                  tiles_drag_index = tiles.start + tiles_press;
+                  strlcpy(tiles.drag_name, tiles_press_name, sizeof(tiles.drag_name));
+                  tiles_dirty = true;
+                  tiles_drag_edge = 0;
+                  tiles.dragging_file = true;
+               }
                tiles.drag_x = x;
                tiles.drag_y = y;
+               menu_tiles_drag_scroll(x, y);
             }
          }
          /* Choose the touch axis once, before the first row moves.
           * A vertical drag can then drift sideways without losing it. */
-         if (!tiles.drag_source && !tiles_drag_active && dragged)
+         if (!tiles.dragging_file && !tiles_drag_active && dragged)
          {
             if (abs(x - tiles_press_x) > abs(y - tiles_y))
                tiles_press = -1;
             else
                tiles_drag_active = true;
          }
-         if (!tiles.drag_source && tiles_drag_active)
+         if (!tiles.dragging_file && tiles_drag_active)
          {
             if (tiles_press == MENU_TILES_SCROLLBAR)
             {
@@ -1998,7 +2038,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    {
       tiles_folder_ready = menu_driver_get_current_time() + 250000;
       tiles_dirty = true;
-      if (!keep_header_press && (changed || !tiles_scrolled))
+      if (!keep_header_press && (changed || (!tiles_scrolled && !tiles.dragging_file)))
          tiles_press = -1;
       tiles.feedback[TILE_ENTRY] = 0;
       tiles_focus.start = 0;
@@ -2061,8 +2101,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          }
    }
    if (tiles_press < 0)
-      tiles.drag_source = 0;
-   menu_tiles_update_buttons(st, dims, settings);
+      tiles.dragging_file = false;
    /* Keep outstanding decodes bounded, including video tasks whose
     * transfer remains resident until the first frame is ready. */
    for (i = 0; i < tiles.count; i++)
@@ -2168,6 +2207,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          requests++;
       }
    }
+   menu_tiles_update_buttons(st, dims, settings);
    menu_tiles_publish();
    return true;
 }
@@ -2792,7 +2832,8 @@ static void menu_tiles_draw_sort(video_frame_info_t *info)
          if (!i)
          {
             unsigned slot = menu_tile_slot(&tiles_view, tiles_view.selected-tiles_view.start);
-            strlcpy(label,tiles_view.items[slot].name,sizeof(label));
+            strlcpy(label, tiles_view.sort.item[0] == MSG_TILES_COPY_TO
+                  ? tiles_view.drag_name : tiles_view.items[slot].name, sizeof(label));
          }
          else
          {
@@ -3343,13 +3384,12 @@ bool menu_tiles_frame(video_frame_info_t *info, const font_data_t *font,
    }
    menu_tiles_draw_transition(info,theme->background);
    menu_tiles_draw_tip(info,font,header_scale,theme->header_text,&tile_tip);
-   if (tiles_view.drag_source && tiles_view.drag_source <= tiles_view.count)
+   if (tiles_view.dragging_file)
    {
-      unsigned slot = menu_tile_slot(&tiles_view, tiles_view.drag_source - 1);
       int inset = u/6;
       int width, left, top;
       char name[256];
-      strlcpy(name, tiles_view.items[slot].name, sizeof(name));
+      strlcpy(name, tiles_view.drag_name, sizeof(name));
       menu_tile_clip(font, name, sizeof(name), w-4*inset, header_scale);
       width = font_driver_get_message_width((void*)font, name, strlen(name), header_scale) + 2*inset;
       left = MAX(inset, MIN(w-width-inset, tiles_view.drag_x-width/2));
