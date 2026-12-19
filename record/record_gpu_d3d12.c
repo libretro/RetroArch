@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include <retro_atomic.h>
-#include <retro_spsc.h>
+#include "record_gpu_pcm.h"
 #include <formats/rac3.h>
 
 #if !defined(RECORD_GPU_D3D12_ONLY) || defined(RECORD_GPU_D3D12_WITH_CAPTURE)
@@ -120,10 +120,9 @@ struct record_gpu_output_d3d12
    record_mux_mp4_t *mux;
    record_file_win32_t *file;
    rac3_encoder_t *encoder;
-   int16_t *samples;
    float *pcm;
    uint8_t *packet;
-   size_t frame_bytes, fifo_bytes;
+   size_t frame_bytes, fifo_frames;
    unsigned rate, channels, staged;
    retro_atomic_int_t audio_closed, failed;
    bool writing, video_end, audio_end, audio_turn, ended;
@@ -1009,7 +1008,6 @@ static void record_gpu_output_destroy(record_gpu_output_d3d12_t *p)
    rac3_encoder_free(p->encoder);
    retro_spsc_free(&p->audio);
    free(p->packet);
-   free(p->samples);
    free(p->pcm);
    free(p);
 }
@@ -1059,8 +1057,7 @@ record_gpu_output_d3d12_t *record_gpu_output_d3d12_new(
          goto error;
       p->packet = (uint8_t*)malloc(RAC3_MAX_FRAME_BYTES);
       p->pcm = (float*)calloc(1536 * 6, sizeof(*p->pcm));
-      p->samples = (int16_t*)malloc(1536 * 6 * sizeof(*p->samples));
-      if (!p->encoder || !p->packet || !p->pcm || !p->samples)
+      if (!p->encoder || !p->packet || !p->pcm)
          goto error;
       size = rac3_encode_frame(p->encoder, p->pcm, p->packet,
             RAC3_MAX_FRAME_BYTES);
@@ -1068,10 +1065,11 @@ record_gpu_output_d3d12_t *record_gpu_output_d3d12_new(
             || !info.channels || info.channels > 6)
          goto error;
       p->channels = info.channels;
-      p->frame_bytes = sizeof(*p->samples) * p->channels;
-      p->fifo_bytes = config->audio_fifo_frames * p->frame_bytes;
-      if (!retro_spsc_init(&p->audio, p->fifo_bytes))
+      p->frame_bytes = sizeof(int16_t) * p->channels;
+      p->fifo_frames = config->audio_fifo_frames;
+      if (!retro_spsc_init(&p->audio, p->fifo_frames * p->frame_bytes))
          goto error;
+      p->audio.capacity = p->fifo_frames * p->frame_bytes;
       mux.ac3_header = p->packet;
       mux.ac3_header_size = size;
       /* Header generation must not advance the live encoder's history. */
@@ -1102,23 +1100,20 @@ error:
 int record_gpu_output_d3d12_audio(record_gpu_output_d3d12_t *p,
       const int16_t *samples, size_t frames)
 {
-   size_t bytes, space, used;
+   size_t bytes;
 #ifdef RECORD_OUTPUT_STREAM
    if (p && p->stream)
       return record_stream_d3d12_audio(p->stream, samples, frames);
 #endif
    if (!p || !p->rate || !samples || !frames
-         || frames > p->fifo_bytes / p->frame_bytes
+         || frames > p->fifo_frames
          || retro_atomic_load_acquire_int(&p->audio_closed)
          || retro_atomic_load_acquire_int(&p->failed))
       return RECORD_GPU_OUTPUT_ERROR;
    bytes = frames * p->frame_bytes;
-   space = retro_spsc_write_avail(&p->audio);
-   used = p->audio.capacity - space;
-   if (used > p->fifo_bytes || bytes > p->fifo_bytes - used)
-      return RECORD_GPU_OUTPUT_BUSY;
-   return retro_spsc_write(&p->audio, samples, bytes) == bytes
-      ? RECORD_GPU_OUTPUT_PROGRESS : RECORD_GPU_OUTPUT_ERROR;
+   /* Treat the whole batch as one indivisible unit for retry. */
+   return retro_spsc_write_frames(&p->audio, samples, 1, bytes)
+      ? RECORD_GPU_OUTPUT_PROGRESS : RECORD_GPU_OUTPUT_BUSY;
 }
 
 bool record_gpu_output_d3d12_audio_finish(record_gpu_output_d3d12_t *p)
@@ -1135,21 +1130,20 @@ bool record_gpu_output_d3d12_audio_finish(record_gpu_output_d3d12_t *p)
 
 static int record_gpu_output_audio_step(record_gpu_output_d3d12_t *p)
 {
-   size_t bytes, frames, size, i;
+   size_t bytes, frames, size, contiguous;
+   const void *span;
    int closed;
    if (p->audio_end)
       return RECORD_GPU_OUTPUT_BUSY;
    closed = retro_atomic_load_acquire_int(&p->audio_closed);
-   bytes = retro_spsc_read_avail(&p->audio);
+   bytes = retro_spsc_peek_available(&p->audio, &span, &contiguous);
    frames = bytes / p->frame_bytes;
    if (frames > 1536 - p->staged)
       frames = 1536 - p->staged;
    if (frames)
    {
-      bytes = frames * p->frame_bytes;
-      if (retro_spsc_read(&p->audio, p->samples + p->staged * p->channels,
-               bytes) != bytes)
-         return record_gpu_output_fail(p, RECORD_GPU_OUTPUT_ERROR_AUDIO);
+      record_gpu_pcm_consume(&p->audio, p->pcm + p->staged * p->channels,
+            span, contiguous, frames * p->frame_bytes);
       p->staged += (unsigned)frames;
    }
    if (p->staged < 1536 && !closed)
@@ -1164,9 +1158,9 @@ static int record_gpu_output_audio_step(record_gpu_output_d3d12_t *p)
    }
    if (p->audio_pts > (uint64_t)-1 - 1536)
       return record_gpu_output_fail(p, RECORD_GPU_OUTPUT_ERROR_AUDIO);
-   memset(p->pcm, 0, 1536 * p->channels * sizeof(*p->pcm));
-   for (i = 0; i < p->staged * p->channels; i++)
-      p->pcm[i] = p->samples[i] * (1.0f / 32768.0f);
+   if (p->staged < 1536)
+      memset(p->pcm + p->staged * p->channels, 0,
+            (1536 - p->staged) * p->channels * sizeof(*p->pcm));
    size = rac3_encode_frame(p->encoder, p->pcm, p->packet, RAC3_MAX_FRAME_BYTES);
    if (!size)
       return record_gpu_output_fail(p, RECORD_GPU_OUTPUT_ERROR_AUDIO);

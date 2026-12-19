@@ -84,12 +84,16 @@ int main(void)
    CHECK(!record_gpu_output_d3d12_wait_handle(p));
    w.retry = true;
    CHECK(!record_gpu_output_d3d12_retry_needed(p));
+   for (i = 0; i < 1536 * 2; i++) p->pcm[i] = 1.0f;
    CHECK(record_gpu_output_d3d12_audio(p, samples, 1) == RECORD_GPU_OUTPUT_PROGRESS);
    CHECK(record_gpu_output_d3d12_step(p) == RECORD_GPU_OUTPUT_PROGRESS);
    CHECK(record_gpu_output_d3d12_step(p) == RECORD_GPU_OUTPUT_BUSY);
    CHECK(!record_gpu_output_d3d12_retry_needed(p));
    CHECK(record_gpu_output_d3d12_audio_finish(p));
-   CHECK(drain(p) == RECORD_GPU_OUTPUT_END && record_gpu_output_d3d12_free(p));
+   CHECK(drain(p) == RECORD_GPU_OUTPUT_END);
+   CHECK(p->pcm[0] == 32767.0f / 32768.0f && p->pcm[1] == -1.0f);
+   for (i = 2; i < 1536 * 2; i++) CHECK(p->pcm[i] == 0.0f);
+   CHECK(record_gpu_output_d3d12_free(p));
    setup(&c, &w); c.audio_rate = 44100; c.audio_layout = 3; c.audio_kbps = 192; c.audio_fifo_frames = 1536;
    p = record_gpu_output_d3d12_new(&w, &c, "unused"); CHECK(p != NULL);
    block = (int16_t*)calloc(1536 * 2, sizeof(*block)); CHECK(block != NULL);

@@ -69,8 +69,12 @@ static int wrapped_audio(void)
       c.stream_client = NULL;
       p = record_gpu_output_vulkan_new(&w, &c, "unused");
       CHECK(p && p->channels == channels);
-      offset = p->audio.capacity / p->frame_bytes * p->frame_bytes;
-      CHECK(offset < p->audio.capacity && p->audio.capacity - offset < p->frame_bytes);
+      offset = (p->audio.mask + 1) / p->frame_bytes * p->frame_bytes;
+      CHECK(offset <= p->audio.mask && p->audio.mask + 1 - offset < p->frame_bytes);
+      CHECK(p->audio.capacity == 1536 * p->frame_bytes);
+      CHECK(retro_spsc_write(&p->audio, padding, p->audio.capacity) == p->audio.capacity);
+      CHECK(retro_spsc_skip(&p->audio, p->audio.capacity) == p->audio.capacity);
+      offset -= p->audio.capacity;
       CHECK(retro_spsc_write(&p->audio, padding, offset) == offset);
       CHECK(retro_spsc_skip(&p->audio, offset) == offset);
       for (i = 0; i < 3 * channels; i++)

@@ -6,7 +6,7 @@ CFLAGS += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
 LDFLAGS += -fsanitize=$(SANITIZER)
 endif
 COMMON := mock_worker.c $(RA)/record/record_mux_mp4.c $(RA)/libretro-common/formats/ac3/rac3_frame.c $(RA)/libretro-common/formats/ac3/rac3_encode.c $(RA)/libretro-common/queues/retro_spsc.c
-OUTPUT := $(RA)/record/record_gpu_d3d12.c $(RA)/record/record_gpu_output_d3d12.h
+OUTPUT := $(RA)/record/record_gpu_d3d12.c $(RA)/record/record_gpu_output_d3d12.h $(RA)/record/record_gpu_pcm.h
 FILE := file_backend.c $(RA)/record/record_file_win32.c $(RA)/libretro-common/encodings/encoding_utf.c $(RA)/libretro-common/compat/compat_strl.c
 all: output_test$(EXE) pipeline_file$(EXE) thread_test$(EXE) session_test$(EXE) session_threadless$(EXE) vulkan_file_test$(EXE) vulkan_output_test$(EXE) vulkan_thread_test$(EXE) vulkan_native_file_test$(EXE) vulkan_session_test$(EXE) vulkan_session_thread_test$(EXE)
 all: vulkan_dispatch_test$(EXE) vulkan_dispatch_threadless$(EXE) vulkan_dispatch_fallback$(EXE)
@@ -28,7 +28,7 @@ VULKAN_CFLAGS := -std=c89 -pedantic -Werror -Wno-long-long -Wframe-larger-than=2
 ifneq ($(findstring clang,$(shell $(CC) --version 2>/dev/null)),)
 VULKAN_CFLAGS += -Wno-c99-extensions
 endif
-VULKAN_OUTPUT := $(RA)/record/record_gpu_vulkan.c $(RA)/record/record_gpu_output_vulkan.h
+VULKAN_OUTPUT := $(RA)/record/record_gpu_vulkan.c $(RA)/record/record_gpu_output_vulkan.h $(RA)/record/record_gpu_pcm.h
 VULKAN_HEADERS := $(RA)/record/record_gpu_worker_vulkan.h $(RA)/record/record_gpu_queue.h $(RA)/record/record_mux_mp4.h $(RA)/gfx/common/vulkan_encode_h264.h $(RA)/gfx/common/vulkan_encode_pool.h $(RA)/gfx/common/vulkan_encode_h264_submit.h $(RA)/gfx/common/vulkan_encode_h264_picture.h $(RA)/gfx/common/vulkan_encode_h264_session.h $(RA)/gfx/common/vulkan_encode_h264_params.h
 VULKAN_FILE := $(RA)/record/record_file_posix.c $(RA)/record/record_file_posix.h $(RA)/record/record_mediacodec_file.c $(RA)/record/record_mediacodec_file.h
 VULKAN_COMMON := vulkan_mock_file.c vulkan_mock_file.h vulkan_mock_worker.c vulkan_mock_worker.h $(filter-out mock_worker.c,$(COMMON))
