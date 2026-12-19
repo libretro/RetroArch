@@ -671,12 +671,17 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
       strcpy(adapter->name, "Unknown Controller With No Name");
 
    if (pad_connection_has_interface(hid->slots, adapter->slot))
+   {
+      /* The pad handler consumes reports directly. Only the value
+       * callback needs the sorted elements and per-control records. */
       IOHIDDeviceRegisterInputReportCallback(device,
             adapter->data, sizeof(adapter->data),
             iohidmanager_hid_device_report, adapter);
-   else
-      IOHIDDeviceRegisterInputValueCallback(device,
-            iohidmanager_hid_device_input_callback, adapter);
+      goto autodetect;
+   }
+
+   IOHIDDeviceRegisterInputValueCallback(device,
+         iohidmanager_hid_device_input_callback, adapter);
 
    /* scan for buttons, axis, hats */
    elements_raw = IOHIDDeviceCopyMatchingElements(device, NULL, kIOHIDOptionsTypeNone);
@@ -884,6 +889,7 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
       tmp_buttons             = next;
    }
 
+autodetect:
    iohidmanager_hid_device_add_autodetect(adapter->slot,
          adapter->name, iohidmanager_hid.ident, dev_vid, dev_pid);
    return;

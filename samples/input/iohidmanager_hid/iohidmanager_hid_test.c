@@ -1,5 +1,5 @@
-/* The macOS/iOS HID driver (input/drivers_hid/iohidmanager_hid.c) for a
- * pad no handler reads, built on the host against stand-ins for IOKit
+/* The macOS/iOS HID driver (input/drivers_hid/iohidmanager_hid.c),
+ * built on the host against stand-ins for IOKit
  * (iokit_sdk/) with the real pad connections behind it. Its element
  * callback is handed button, axis and hat values as IOKit would hand
  * them, and the pad is held to:
@@ -17,6 +17,8 @@
 #include "../joypad_bridge_checked/bridge_view.h"
 
 /* ---- IOKit's objects, as the stand-in header leaves them opaque ---- */
+static unsigned test_element_scans, test_report_callbacks;
+struct __CFNumber { int32_t value; };
 struct __IOHIDElement
 {
    IOHIDElementType type;
@@ -50,12 +52,12 @@ const CFDictionaryKeyCallBacks kCFTypeDictionaryKeyCallBacks;
 const CFDictionaryValueCallBacks kCFTypeDictionaryValueCallBacks;
 const CFArrayCallBacks kCFTypeArrayCallBacks;
 void CFRelease(CFTypeRef p) { (void)p; }
-CFTypeID CFGetTypeID(CFTypeRef p) { (void)p; return 0; }
+CFTypeID CFGetTypeID(CFTypeRef p) { (void)p; return 1; }
 CFTypeID CFNumberGetTypeID(void) { return 1; }
 CFNumberRef CFNumberCreate(CFAllocatorRef a, CFNumberType t, const void *v)
 { (void)a; (void)t; (void)v; return NULL; }
 Boolean CFNumberGetValue(CFNumberRef n, CFNumberType t, void *v)
-{ (void)n; (void)t; (void)v; return 0; }
+{ (void)t; *(int32_t*)v = n->value; return 1; }
 Boolean CFStringGetCString(CFStringRef s, char *b, CFIndex l, uint32_t e)
 { (void)s; (void)e; if (l) *b = '\0'; return 0; }
 CFRange CFRangeMake(CFIndex a, CFIndex b) { CFRange r; r.location = a; r.length = b; return r; }
@@ -93,14 +95,33 @@ IOReturn IOHIDDeviceOpen(IOHIDDeviceRef d, IOOptionBits o) { (void)d; (void)o; r
 void IOHIDDeviceScheduleWithRunLoop(IOHIDDeviceRef d, CFRunLoopRef r,
       CFStringRef s) { (void)d; (void)r; (void)s; }
 CFTypeRef IOHIDDeviceGetProperty(IOHIDDeviceRef d, CFStringRef k)
-{ (void)d; (void)k; return NULL; }
+{
+   static const struct __CFNumber vendor = { VID_SONY };
+   static const struct __CFNumber product = { PID_SONY_DS4 };
+   (void)d;
+   if (!strcmp((const char*)k, kIOHIDVendorIDKey))
+      return &vendor;
+   if (!strcmp((const char*)k, kIOHIDProductIDKey))
+      return &product;
+   return NULL;
+}
 CFArrayRef IOHIDDeviceCopyMatchingElements(IOHIDDeviceRef d, CFDictionaryRef m,
-      IOOptionBits o) { (void)d; (void)m; (void)o; return NULL; }
+      IOOptionBits o) { (void)d; (void)m; (void)o; test_element_scans++; return NULL; }
 void IOHIDDeviceRegisterInputValueCallback(IOHIDDeviceRef d,
       IOHIDValueCallback c, void *x) { (void)d; (void)c; (void)x; }
 void IOHIDDeviceRegisterInputReportCallback(IOHIDDeviceRef d, uint8_t *b,
       CFIndex l, IOHIDReportCallback c, void *x)
-{ (void)d; (void)b; (void)l; (void)c; (void)x; }
+{
+   if (b && l >= 10 && c && x)
+   {
+      /* A DS4 USB report with the left stick moved right. */
+      test_report_callbacks++;
+      memset(b, 0, 10);
+      b[0] = 1;
+      b[1] = 192;
+      c(x, kIOReturnSuccess, d, kIOHIDReportTypeInput, 1, b, 10);
+   }
+}
 IOReturn IOHIDDeviceSetReport(IOHIDDeviceRef d, IOHIDReportType t, CFIndex i,
       const uint8_t *b, CFIndex l) { (void)d; (void)t; (void)i; (void)b; (void)l; return 0; }
 IOReturn IOHIDDeviceGetReport(IOHIDDeviceRef d, IOHIDReportType t, CFIndex i,
@@ -204,6 +225,22 @@ int main(void)
 
    test_hid        = (iohidmanager_hid_t*)calloc(1, sizeof(*test_hid));
    test_hid->slots = pad_connection_init(MAX_USERS);
+   /* A matched controller needs no element array, even if none is available. */
+   {
+      IOHIDDeviceRef device = (IOHIDDeviceRef)(uintptr_t)1;
+      iohidmanager_hid_device_add(device, test_hid);
+      if (test_report_callbacks != 1 || test_element_scans)
+      {
+         printf("FAIL: %u report callbacks, %u element scans\n",
+               test_report_callbacks, test_element_scans);
+         return 1;
+      }
+      if (t_axis(0, AXIS_POS(0)) != 16384)
+         bad++;
+      iohidmanager_hid_device_remove(device, test_hid);
+      if (test_hid->slots[0].connected || test_hid->slots[0].data)
+         bad++;
+   }
    memset(want_axes, 0, sizeof(want_axes));
    for (s = 0; s < 2; s++)
       ad[s] = plug(slots[s]);
