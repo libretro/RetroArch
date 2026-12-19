@@ -2647,6 +2647,27 @@ static int menu_core_info_md5_parse(core_info_t *core_info, unsigned i, unsigned
    return pos;
 }
 
+static VIDEO_NOINLINE unsigned menu_core_info_row(file_list_t *list,
+      char *tmp, enum msg_hash_enums title, const char *value,
+      const struct string_list *items)
+{
+   size_t len;
+   if (!value && !items)
+      return 0;
+
+   len = strlcpy(tmp, msg_hash_to_str(title), NAME_MAX_LENGTH);
+   if (len < NAME_MAX_LENGTH)
+      len += strlcpy_lit(tmp + len, ": ", NAME_MAX_LENGTH - len);
+   if (len < NAME_MAX_LENGTH)
+   {
+      if (items)
+         string_list_join_concat(tmp + len, NAME_MAX_LENGTH - len, items, ", ");
+      else
+         strlcpy(tmp + len, value, NAME_MAX_LENGTH - len);
+   }
+   return menu_entries_append_info(list, tmp, MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
+}
+
 static int menu_displaylist_parse_core_info(
       file_list_t *list,
       uint32_t info_type,
@@ -2737,119 +2758,35 @@ static int menu_displaylist_parse_core_info(
 
    {
       runloop_state_t *runloop_st = runloop_state_get_ptr();
-      unsigned i;
-      typedef struct menu_features_info
-      {
-         const char *name;
-         enum msg_hash_enums msg;
-      } menu_features_info_t;
+      const char *version = (string_is_equal(runloop_st->current_library_name,
+               core_info->core_name) && *runloop_st->current_library_version)
+            ? runloop_st->current_library_version : core_info->display_version;
 
-      menu_features_info_t info_list[] = {
-         {NULL, MENU_ENUM_LABEL_VALUE_CORE_INFO_CORE_NAME},
-         {NULL, MENU_ENUM_LABEL_VALUE_CORE_INFO_CORE_LABEL},
-         {NULL, MENU_ENUM_LABEL_VALUE_CORE_INFO_CORE_VERSION},
-         {NULL, MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_NAME},
-         {NULL, MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_MANUFACTURER},
-      };
-      info_list[0].name = core_info->core_name;
-      info_list[1].name = core_info->display_name;
-      info_list[2].name =
-               (string_is_equal(runloop_st->current_library_name,
-                core_info->core_name)
-            && *runloop_st->current_library_version)
-                  ? runloop_st->current_library_version
-                  : core_info->display_version;
-      info_list[3].name = core_info->systemname;
-      info_list[4].name = core_info->system_manufacturer;
-
-      for (i = 0; i < ARRAY_SIZE(info_list); i++)
-      {
-         size_t _len;
-         if (!info_list[i].name)
-            continue;
-
-         _len        = strlcpy(tmp,
-               msg_hash_to_str(info_list[i].msg),
-               sizeof(tmp));
-         _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-         strlcpy(tmp + _len, info_list[i].name, sizeof(tmp) - _len);
-         count += menu_entries_append_info(list, tmp,
-               MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
-      }
+      count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_CORE_NAME,
+            core_info->core_name, NULL);
+      count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_CORE_LABEL,
+            core_info->display_name, NULL);
+      count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_CORE_VERSION,
+            version, NULL);
+      count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_NAME,
+            core_info->systemname, NULL);
+      count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_MANUFACTURER,
+            core_info->system_manufacturer, NULL);
    }
 
-   if (core_info->categories_list)
-   {
-      size_t _len = strlcpy(tmp,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES),
-            sizeof(tmp));
-      _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
-            core_info->categories_list, ", ");
-      count += menu_entries_append_info(list, tmp,
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
-   }
-
-   if (core_info->authors_list)
-   {
-      size_t _len = strlcpy(tmp,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_AUTHORS),
-            sizeof(tmp));
-      _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
-            core_info->authors_list, ", ");
-      count += menu_entries_append_info(list, tmp,
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
-   }
-
-   if (core_info->permissions_list)
-   {
-      size_t _len = strlcpy(tmp,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_PERMISSIONS),
-            sizeof(tmp));
-      _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
-            core_info->permissions_list, ", ");
-      count += menu_entries_append_info(list, tmp,
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
-   }
-
-   if (core_info->licenses_list)
-   {
-      size_t _len = strlcpy(tmp,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES),
-            sizeof(tmp));
-      _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
-            core_info->licenses_list, ", ");
-      count += menu_entries_append_info(list, tmp,
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
-   }
-
-   if (core_info->supported_extensions_list)
-   {
-      size_t _len = strlcpy(tmp,
-            msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_CORE_INFO_SUPPORTED_EXTENSIONS),
-            sizeof(tmp));
-      _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
-            core_info->supported_extensions_list, ", ");
-      count += menu_entries_append_info(list, tmp,
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
-   }
-
+   count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES,
+         NULL, core_info->categories_list);
+   count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_AUTHORS,
+         NULL, core_info->authors_list);
+   count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_PERMISSIONS,
+         NULL, core_info->permissions_list);
+   count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES,
+         NULL, core_info->licenses_list);
+   count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_SUPPORTED_EXTENSIONS,
+         NULL, core_info->supported_extensions_list);
    if (core_info->required_hw_api)
-   {
-      size_t _len = strlcpy(tmp,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_REQUIRED_HW_API),
-            sizeof(tmp));
-      _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      string_list_join_concat_special(tmp + _len, sizeof(tmp) - _len,
-            core_info->required_hw_api_list, ", ");
-      count += menu_entries_append_info(list, tmp,
-            MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
-   }
+      count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_REQUIRED_HW_API,
+            NULL, core_info->required_hw_api_list);
 
    switch (core_info->savestate_support_level)
    {
@@ -2875,16 +2812,9 @@ static int menu_displaylist_parse_core_info(
                   MENU_ENUM_LABEL_VALUE_CORE_INFO_SAVESTATE_DISABLED);
          break;
    }
-   {
-      size_t _len = strlcpy(tmp,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_SAVESTATE_SUPPORT_LEVEL),
-            sizeof(tmp));
-      _len       += strlcpy_lit(tmp + _len, ": ", sizeof(tmp) - _len);
-      strlcpy(tmp + _len, savestate_support, sizeof(tmp) - _len);
-   }
-
-   count += menu_entries_append_info(list, tmp,
-         MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
+   count += menu_core_info_row(list, tmp,
+         MENU_ENUM_LABEL_VALUE_CORE_INFO_SAVESTATE_SUPPORT_LEVEL,
+         savestate_support, NULL);
 
    if (core_path)
    {
