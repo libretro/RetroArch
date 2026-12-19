@@ -956,6 +956,7 @@ static void menu_tiles_open_actions(const char *path)
       if (menu_tiles_can_move(&tiles_marks))
          panel->item[panel->actions++] = MSG_TILES_CUT_SELECTED;
 #endif
+      panel->item[panel->actions++] = MSG_TILES_COPY_SELECTED_FILENAMES;
       panel->item[panel->actions++] = MSG_TILES_COPY_SELECTED_PATHS;
       if (menu_tiles_can_transfer(path) && !menu_dirwalk_pending() &&
             !menu_displaylist_filebrowser_pending())
@@ -1109,7 +1110,7 @@ static void menu_tiles_path_message(enum msg_hash_enums id)
    const char *msg = msg_hash_to_str(id);
    runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, id == MSG_TILES_PATH_COPIED ||
-         id == MSG_TILES_PATHS_COPIED ||
+         id == MSG_TILES_PATHS_COPIED || id == MSG_TILES_FILENAMES_COPIED ||
          id == MSG_TILES_READY_COPY || id == MSG_TILES_READY_MOVE ||
          id == MSG_TILES_READY_COPIES || id == MSG_TILES_READY_MOVES ||
          id == MSG_TILES_FILE_COPIED || id == MSG_TILES_FILE_MOVED
@@ -1117,16 +1118,17 @@ static void menu_tiles_path_message(enum msg_hash_enums id)
 }
 
 /* Keep the internal file clipboard and marks independent of the text
- * offered to other applications. Each path occupies exactly one line. */
-static bool menu_tiles_copy_selected_paths(void)
+ * offered to other applications. Each entry occupies exactly one line. */
+static bool menu_tiles_copy_selected_text(bool names_only)
 {
    const struct menu_tile_pick *item;
    size_t size = 0;
    char *text, *out;
    for (item = tiles_marks.first; item; item = item->next)
    {
-      size_t len = strlen(item->path);
-      if (len >= SIZE_MAX - size || strpbrk(item->path, "\r\n"))
+      const char *value = names_only ? item->name : item->path;
+      size_t len = strlen(value);
+      if (len >= SIZE_MAX - size || strpbrk(value, "\r\n"))
          return false;
       size += len + 1;
    }
@@ -1135,8 +1137,9 @@ static bool menu_tiles_copy_selected_paths(void)
    out = text;
    for (item = tiles_marks.first; item; item = item->next)
    {
-      size_t len = strlen(item->path);
-      memcpy(out, item->path, len);
+      const char *value = names_only ? item->name : item->path;
+      size_t len = strlen(value);
+      memcpy(out, value, len);
       out += len;
       *out++ = item->next ? '\n' : '\0';
    }
@@ -1247,10 +1250,13 @@ static int menu_tiles_item_action(enum menu_action action)
       }
       if (menu_tiles_transfer_action(panel->item[panel->focus], path))
          return 0;
-      if (panel->item[panel->focus] == MSG_TILES_COPY_SELECTED_PATHS)
+      if (panel->item[panel->focus] == MSG_TILES_COPY_SELECTED_PATHS ||
+            panel->item[panel->focus] == MSG_TILES_COPY_SELECTED_FILENAMES)
       {
-         menu_tiles_path_message(menu_tiles_copy_selected_paths()
-               ? MSG_TILES_PATHS_COPIED : MSG_TILES_COPY_FAILED);
+         bool names_only = panel->item[panel->focus] == MSG_TILES_COPY_SELECTED_FILENAMES;
+         menu_tiles_path_message(menu_tiles_copy_selected_text(names_only)
+               ? (names_only ? MSG_TILES_FILENAMES_COPIED : MSG_TILES_PATHS_COPIED)
+               : MSG_TILES_COPY_FAILED);
          return 0;
       }
       if (panel->item[panel->focus] == MSG_TILES_COPY_PATH)

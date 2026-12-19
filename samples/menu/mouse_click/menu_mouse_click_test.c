@@ -1116,7 +1116,12 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    frames(2);
    held.left = false;
    frames(3);
-   /* Export both paths in marking order, then reuse the same marks. */
+   /* Export filenames without the directory, then reuse the marks for paths. */
+   tiles_item_panel();
+   for (i = 0; i < 6; i++)
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   tiles_pad(ok);
+   CHECK(string_is_equal(clipboard_path, "0.png\n2.png"), "incorrect selected filenames");
    tiles_item_panel();
    for (i = 0; i < 5; i++)
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);

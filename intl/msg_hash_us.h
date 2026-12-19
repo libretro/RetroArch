@@ -34858,6 +34858,14 @@ MSG_HASH(
    "%u selected"
    )
 MSG_HASH(
+   MSG_TILES_COPY_SELECTED_FILENAMES,
+   "Copy Selected Filenames"
+   )
+MSG_HASH(
+   MSG_TILES_FILENAMES_COPIED,
+   "Selected filenames copied"
+   )
+MSG_HASH(
    MSG_TILES_COPY_SELECTED_PATHS,
    "Copy Selected Paths"
    )
