@@ -43,6 +43,14 @@
 #include "../verbosity.h"
 #include <string/rstrtod.h>
 
+typedef struct
+{
+   struct texture_image img;
+   overlay_anim_src_t anim;
+   bool ok;
+   bool taken;
+} overlay_predecoded_t;
+
 typedef struct overlay_loader overlay_loader_t;
 
 struct overlay_loader
@@ -59,9 +67,10 @@ struct overlay_loader
    struct overlay *active;
    struct string_list *image_list;
    struct string_list *anim_list; /* APNG file bytes, parallel */
-   /* Images decoded ahead, by relative path: overlay_predecoded_t in
-    * attr.p, each taken by the item that names it first */
+   /* One result per relative path, indexed in the same order. */
    struct string_list *predecoded;
+   overlay_predecoded_t *results;
+   unsigned remaining;
 
    unsigned size;
    unsigned pos;
@@ -343,26 +352,18 @@ static bool task_overlay_decode(struct texture_image *img,
          png_probe);
 }
 
-typedef struct
-{
-   struct texture_image img;
-   overlay_anim_src_t anim;
-   int png_probe;
-   bool ok;
-} overlay_predecoded_t;
-
 static void task_overlay_predecode_one(unsigned i, void *ud)
 {
    const overlay_loader_t *loader = (const overlay_loader_t*)ud;
    const struct string_list_elem *elem = &loader->predecoded->elems[i];
-   overlay_predecoded_t *item = (overlay_predecoded_t*)elem->attr.p;
+   overlay_predecoded_t *item = &loader->results[i];
+   int png_probe = -1;
    char full_path[PATH_MAX_LENGTH];
 
    overlay_resolve_path(full_path, loader->overlay_path,
          elem->data, sizeof(full_path));
-   item->png_probe = -1;
    item->ok = task_overlay_decode(&item->img, full_path, &loader->req,
-         &item->png_probe, (loader->flags & OVERLAY_LOADER_NO_ANIM)
+         &png_probe, (loader->flags & OVERLAY_LOADER_NO_ANIM)
                ? NULL : &item->anim);
 }
 
@@ -377,7 +378,7 @@ static void task_overlay_predecode(overlay_loader_t *loader)
    struct string_list *rel;
    char key[64];
    char rel_path[PATH_MAX_LENGTH];
-   unsigned o, d, n, i;
+   unsigned o, d, n;
 
    loader->flags |= OVERLAY_LOADER_PREDECODED;
    if (     !task_queue_is_threaded()
@@ -411,30 +412,39 @@ static void task_overlay_predecode(overlay_loader_t *loader)
    }
 
    n = (unsigned)rel->size;
-   if (n < 2)
+   if (n < 2 || !(loader->results = (overlay_predecoded_t*)calloc(n,
+               sizeof(*loader->results))))
    {
       string_list_free(rel);
       return;
    }
 
-   for (i = 0; i < n; i++)
-   {
-      rel->elems[i].attr.p = calloc(1, sizeof(overlay_predecoded_t));
-      if (!rel->elems[i].attr.p)
-      {
-         /* Fall back to decoding each image as it is needed. */
-         while (i)
-            free(rel->elems[--i].attr.p);
-         string_list_free(rel);
-         return;
-      }
-   }
-
    /* The batch joins before the loader consumes or frees any entries.
     * Each worker writes only its own result. */
    loader->predecoded = rel;
+   loader->remaining  = n;
    image_texture_set_run_ex(n, task_overlay_predecode_one, loader,
          data_transfer_pool_flush);
+}
+
+static void task_overlay_predecoded_free(overlay_loader_t *loader)
+{
+   size_t i;
+   if (!loader->predecoded)
+      return;
+   for (i = 0; loader->remaining && i < loader->predecoded->size; i++)
+   {
+      overlay_predecoded_t *item = &loader->results[i];
+      if (!item->taken)
+      {
+         image_texture_free(&item->img);
+         free(item->anim.data);
+      }
+   }
+   free(loader->results);
+   string_list_free(loader->predecoded);
+   loader->results    = NULL;
+   loader->predecoded = NULL;
 }
 
 /* The image predecoded for @rel_path, taken: false when there is none,
@@ -445,12 +455,13 @@ static bool task_overlay_take_predecoded(overlay_loader_t *loader,
 {
    overlay_predecoded_t *item;
    int idx;
-   if (     !loader->predecoded
-         || !(idx = string_list_find_elem(loader->predecoded, rel_path))
-         || !(item = (overlay_predecoded_t*)
-               loader->predecoded->elems[idx - 1].attr.p))
+   if (!loader->predecoded
+         || !(idx = string_list_find_elem(loader->predecoded, rel_path)))
       return false;
-   loader->predecoded->elems[idx - 1].attr.p = NULL;
+   item = &loader->results[idx - 1];
+   if (item->taken)
+      return false;
+   item->taken = true;
    if (item->ok)
    {
       *image     = item->img;
@@ -458,27 +469,10 @@ static bool task_overlay_take_predecoded(overlay_loader_t *loader,
    }
    else
       free(item->anim.data);
-   free(item);
+   /* Release the batch as soon as the last result changes hands. */
+   if (--loader->remaining == 0)
+      task_overlay_predecoded_free(loader);
    return true;
-}
-
-static void task_overlay_predecoded_free(struct string_list *list)
-{
-   size_t i;
-   if (!list)
-      return;
-   for (i = 0; i < list->size; i++)
-   {
-      overlay_predecoded_t *item =
-            (overlay_predecoded_t*)list->elems[i].attr.p;
-      if (item)
-      {
-         image_texture_free(&item->img);
-         free(item->anim.data);
-      }
-      free(item);
-   }
-   string_list_free(list);
 }
 
 static void task_overlay_image_done(struct overlay *overlay)
@@ -1440,8 +1434,7 @@ static void task_overlay_free(retro_task_t *task)
    overlay_loader_t *loader  = (overlay_loader_t*)task->state;
 
    /* Images no item came to take: a load cut short */
-   task_overlay_predecoded_free(loader->predecoded);
-   loader->predecoded = NULL;
+   task_overlay_predecoded_free(loader);
 
    /* Release what the loader still owns.
     *

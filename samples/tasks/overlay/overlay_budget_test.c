@@ -115,6 +115,7 @@ static slock_t  *decode_lock;
 #define MAX_TRACKED_IMAGES 64
 static uint32_t *tracked_pixels[MAX_TRACKED_IMAGES];
 static unsigned  tracked_count;
+static bool check_partial_batch;
 
 static unsigned still_opens, anim_opens;
 
@@ -209,6 +210,18 @@ bool image_texture_load_request(struct texture_image *img,
 /* Deliberately a no-op on pixels: see above. */
 void image_texture_free(struct texture_image *img)
 {
+   if (check_partial_batch && img && img->pixels)
+   {
+      unsigned i;
+      for (i = 0; i < tracked_count; i++)
+         if (tracked_pixels[i] == img->pixels)
+         {
+            free(tracked_pixels[i]);
+            tracked_pixels[i] = NULL;
+            break;
+         }
+      CHECK(i < tracked_count, "predecoded image released twice");
+   }
    if (img)
       img->pixels = NULL;
 }
@@ -875,6 +888,33 @@ static void lane_predecode(void)
                decode_threads);
    }
    (void)unthreaded_loaded;
+
+   /* The background transfers to the page before the bad rectangle
+    * stops loading. The other image still belongs to the batch. */
+   if (!(f = fopen(cfg, "wb")))
+   {
+      CHECK(false, "partial batch fixture write failed");
+      return;
+   }
+   fputs("overlays = 1\noverlay0_overlay = p0.png\noverlay0_descs = 1\n"
+         "overlay0_desc0_overlay = p1.png\noverlay0_rect = \"0,0\"\n", f);
+   fclose(f);
+   check_partial_batch = true;
+   ticks = loaded_overlays = images_loaded = 0;
+   task_queue_init(true, NULL);
+   if (task_push_overlay_load_default(overlay_cb, cfg, 0, NULL))
+      while (queue_busy() && ticks < 1000000)
+      {
+         task_queue_check();
+         ticks++;
+      }
+   task_queue_deinit();
+   check_partial_batch = false;
+   CHECK(ticks < 1000000 && !loaded_overlays && images_loaded == 2,
+         "partial batch failed to retire after decoding both images");
+   CHECK(tracked_count == 2 && !tracked_pixels[0] && !tracked_pixels[1],
+         "partial batch retained pixels");
+   release_tracked_images();
 
    if (failures == had)
       fprintf(stderr, "[pass] predecode lane (%u threads)\n",
