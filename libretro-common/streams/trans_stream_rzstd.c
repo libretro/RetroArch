@@ -38,6 +38,7 @@ struct rzstd_trans_stream
    uint32_t       in_size;
    uint32_t       out_size;
    uint32_t       level;
+   rzstd_decoder_t *decoder;
 };
 
 static void *rzstd_stream_new(void)
@@ -50,7 +51,10 @@ static void *rzstd_stream_new(void)
 
 static void rzstd_stream_free(void *data)
 {
-   free(data);
+   struct rzstd_trans_stream *s = (struct rzstd_trans_stream*)data;
+   if (s && s->decoder)
+      rzstd_decoder_free(s->decoder);
+   free(s);
 }
 
 static bool rzstd_define(void *data, const char *prop, uint32_t val)
@@ -124,7 +128,16 @@ static bool rzstd_decode_trans(void *data, bool flush,
    if (!flush)
       return true;
 
-   rc = rzstd_decode(s->out, s->out_size, s->in, s->in_size, &wrote);
+   /* Frames are independent. Retain only the decoder workspace,
+    * allocated on the first flush and owned by this stream. */
+   if (!s->decoder && !(s->decoder = rzstd_decoder_new()))
+   {
+      if (error)
+         *error = TRANS_STREAM_ERROR_ALLOCATION_FAILURE;
+      return false;
+   }
+   rc = rzstd_decode_reuse(s->decoder, s->out, s->out_size,
+         s->in, s->in_size, &wrote);
    if (rc != RZSTD_PROCESS_END)
    {
       if (error)

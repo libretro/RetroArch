@@ -18,6 +18,8 @@
 #include <streams/rzip_stream.h>
 #include <streams/file_stream.h>
 #include <streams/interface_stream.h>
+#include <streams/trans_stream.h>
+#include <encodings/rzstd.h>
 #include <encodings/crc32.h>
 #include <vfs/vfs_implementation.h>
 #include <file/file_path.h>
@@ -595,6 +597,50 @@ static void check_writes(const char *path, const uint8_t *data)
    filestream_delete(path);
 }
 
+/* A decoder reused across frames must discard frame state even
+ * after a failed transform. */
+static void check_decoder_reuse(const uint8_t *data)
+{
+   const struct trans_stream_backend *backend =
+         trans_stream_get_rzstd_decode_backend();
+   void *decoder = backend->stream_new();
+   size_t n = RZIP_DEFAULT_CHUNK_SIZE;
+   size_t cap = rzstd_compress_bound(n);
+   uint8_t *frame = (uint8_t*)malloc(cap);
+   uint8_t *out = (uint8_t*)malloc(n);
+   unsigned i;
+   CHECK(decoder && frame && out, "decoder fixture");
+   if (!decoder || !frame || !out)
+      goto done;
+   for (i = 0; i < 3; i++)
+   {
+      uint32_t rd, wn;
+      size_t len = 0;
+      enum trans_stream_error err;
+      if (rzstd_encode(frame, cap, data + i * n, n, 3, &len) != RZSTD_PROCESS_END)
+      {
+         CHECK(false, "encode independent frame");
+         break;
+      }
+      backend->set_in(decoder, frame, (uint32_t)len);
+      backend->set_out(decoder, out, (uint32_t)n);
+      CHECK(backend->trans(decoder, false, &rd, &wn, &err)
+            && !rd && !wn, "unflushed frame");
+      CHECK(backend->trans(decoder, true, &rd, &wn, &err)
+            && rd == len && wn == n && !memcmp(out, data + i * n, n),
+            "independent frame after reuse");
+      backend->set_in(decoder, frame, (uint32_t)len - 1);
+      backend->set_out(decoder, out, (uint32_t)n);
+      CHECK(!backend->trans(decoder, true, &rd, &wn, &err)
+            && !rd && !wn && err == TRANS_STREAM_ERROR_INVALID,
+            "reject incomplete frame");
+   }
+done:
+   backend->stream_free(decoder);
+   free(out);
+   free(frame);
+}
+
 int main(void)
 {
    const char *p1 = "rzip_codec_v1.bin", *p2 = "rzip_codec_v2.bin", *pr = "rzip_codec_raw.bin";
@@ -606,6 +652,7 @@ int main(void)
 
    printf("rzip codec:\n");
    fill_state(data, n);
+   check_decoder_reuse(data);
 
    printf("   both codecs are available in this build\n");
    CHECK(rzipstream_codec_available(RZIP_CODEC_DEFLATE), "deflate reported unavailable");
