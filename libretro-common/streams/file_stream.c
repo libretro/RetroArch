@@ -3211,29 +3211,28 @@ bool filestream_write_file_atomic(const char *path,
    return ret == 0;
 }
 
-char *filestream_getline(RFILE *stream)
+/* The first span was already searched, or lookahead was unavailable.
+ * Keep growth and the one-byte fallback off the complete-line path. */
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+__attribute__((noinline))
+#endif
+static char *filestream_getline_slow(RFILE *stream, int filled)
 {
    char *line = NULL;
    size_t used = 0;
    size_t cap  = 0;
 
-   if (!stream)
-      return NULL;
-
    for (;;)
    {
-      const uint8_t *span, *nl;
+      const uint8_t *span, *nl = NULL;
       size_t take, need;
       uint8_t byte;
-      int filled = 1;
 
-      if (stream->rbuf_pos == stream->rbuf_len)
-         filled = filestream_rbuf_fill(stream);
       if (filled > 0)
       {
          span = stream->rbuf + stream->rbuf_pos;
          take = stream->rbuf_len - stream->rbuf_pos;
-         if ((nl = (const uint8_t*)memchr(span, '\n', take)))
+         if (used && (nl = (const uint8_t*)memchr(span, '\n', take)))
             take = (size_t)(nl - span);
       }
       else
@@ -3253,8 +3252,7 @@ char *filestream_getline(RFILE *stream)
       if (need > cap)
       {
          char *grown;
-         /* A complete buffered line needs just one exact allocation.
-          * Grow geometrically for long lines and short VFS reads. */
+         /* Grow geometrically for long lines and short VFS reads. */
          cap = !nl && cap <= SIZE_MAX / 2 ? cap * 2 : need;
          if (!nl && cap < 256)
             cap = 256;
@@ -3274,6 +3272,7 @@ char *filestream_getline(RFILE *stream)
       }
       if (nl)
          break;
+      filled = filestream_rbuf_fill(stream);
    }
 
    if (line)
@@ -3283,6 +3282,37 @@ char *filestream_getline(RFILE *stream)
 error:
    free(line);
    return NULL;
+}
+
+char *filestream_getline(RFILE *stream)
+{
+   const uint8_t *span, *nl;
+   size_t len;
+   char *line;
+
+   if (!stream)
+      return NULL;
+   if (stream->rbuf_pos == stream->rbuf_len)
+   {
+      int filled = filestream_rbuf_fill(stream);
+      if (filled <= 0)
+         return filled ? filestream_getline_slow(stream, filled) : NULL;
+   }
+
+   span = stream->rbuf + stream->rbuf_pos;
+   nl = (const uint8_t*)memchr(span, '\n', stream->rbuf_len - stream->rbuf_pos);
+   if (!nl)
+      return filestream_getline_slow(stream, 1);
+
+   len = (size_t)(nl - span);
+   if (!(line = (char*)malloc(len + 1)))
+      return NULL;
+   memcpy(line, span, len);
+   line[len] = '\0';
+   stream->rbuf_pos += len + 1;
+   if (stream->rbuf_pos == stream->rbuf_len)
+      stream->rbuf_pos = stream->rbuf_len = 0;
+   return line;
 }
 
 libretro_vfs_implementation_file* filestream_get_vfs_handle(RFILE *stream)
