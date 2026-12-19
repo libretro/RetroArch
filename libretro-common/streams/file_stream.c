@@ -587,6 +587,12 @@ static INLINE size_t filestream_gets_span(RFILE *stream, char *s, size_t want,
       s[0] = (char)*span;
       take = 1;
    }
+   else if (span[1] == '\n')
+   {
+      *newline = true;
+      memcpy(s, span, 2);
+      take = 2;
+   }
    else
    {
       if ((nl = (const uint8_t*)memchr(span, '\n', take)))
