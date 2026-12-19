@@ -10518,11 +10518,14 @@ static bool gl2_resolve_extensions(gl2_t *gl, const char *context_ident, const v
 #if defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
    if (!gl_check_capability(GL_CAPS_BGRA8888))
    {
+#ifndef __EMSCRIPTEN__
       gl2_renderchain_data_t *chain = (gl2_renderchain_data_t*)
          gl->renderchain_data;
+#endif
       video_driver_modify_disp_flags(VIDEO_FLAG_USE_RGBA, 0);
-      /* The frame textures swap R and B as they are sampled; a
-       * hardware core renders into them, so not for one */
+#ifndef __EMSCRIPTEN__
+      /* WebGL lacks texture swizzles. On GLES only software frames
+       * need red and blue exchanged when sampled. */
       if (     chain
             && gl_check_capability(GL_CAPS_GLES3_SUPPORTED)
             && !(gl->flags & GL2_FLAG_HW_RENDER_USE))
@@ -10532,6 +10535,7 @@ static bool gl2_resolve_extensions(gl2_t *gl, const char *context_ident, const v
                " extension; 32-bit frames are swizzled as sampled.\n");
       }
       else
+#endif
          RARCH_WARN("[GL] GLES implementation does not have BGRA8888 extension.\n"
                     "[GL] 32-bit path will require conversion.\n");
    }
