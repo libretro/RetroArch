@@ -1023,6 +1023,19 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
 const float *menu_setting_response_samples(void);
 bool menu_setting_has_scale(const menu_entry_t *entry);
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
+static INLINE bool menu_setting_is_choice(const menu_entry_t *entry)
+{
+   return entry->setting_type == ST_STRING_OPTIONS
+      || (entry->setting_type == ST_UINT
+         && (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
+          || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT
+          || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
+#if defined(HAVE_COMPRESSION) && defined(HAVE_RZSTD)
+          || entry->enum_idx == MENU_ENUM_LABEL_SAVE_COMPRESSION_CODEC
+#endif
+         ));
+}
+
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);
 typedef struct menu_input_travel
 {

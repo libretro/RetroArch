@@ -4442,16 +4442,29 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
    menu_grid_draw(&ctx, dims, style, grid_gpu_rect, grid_gpu_label);
 }
 
-/* Match the displayed value, since some option rows have custom storage.
- * Borrow both strings only for the duration of this call. */
+/* Read contiguous numeric choices directly. String options can have
+ * custom storage, so match their borrowed display value instead. */
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
 {
    const rarch_setting_t *s;
    const char *p;
    unsigned count = 0, match = 0;
-   if (entry->setting_type != ST_STRING_OPTIONS || !*entry->value)
+   if (!menu_setting_is_choice(entry) || !*entry->value)
       return 0;
    s = menu_setting_find_enum(entry->enum_idx);
+   if (entry->setting_type == ST_UINT)
+   {
+      unsigned value;
+      if (!s || s->type != ST_UINT || !s->value.target.unsigned_integer
+            || !(s->flags & SD_FLAG_HAS_RANGE) || s->step != 1
+            || s->min != 0 || !(s->max >= 1 && s->max <= 5))
+         return 0;
+      value = setting_uint_get(s);
+      if (value > (unsigned)s->max)
+         return 0;
+      *index = value;
+      return (unsigned)s->max + 1;
+   }
    if (!s || s->type != ST_STRING_OPTIONS || !(p = s->aux.values))
       return 0;
    for (;;)
@@ -5115,7 +5128,7 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
 
 bool menu_setting_has_scale(const menu_entry_t *entry)
 {
-   return entry->setting_type == ST_STRING_OPTIONS || menu_setting_is_range(entry)
+   return menu_setting_is_choice(entry) || menu_setting_is_range(entry)
          || menu_setting_has_diagram(entry)
          || (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);

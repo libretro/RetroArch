@@ -8075,7 +8075,7 @@ static void rgui_render(void *data, unsigned dims,
                      scale_count = 5;
                   else if (menu_setting_is_response(entry))
                      scale_count = MENU_RESPONSE_SAMPLES;
-                  else if (!input_travel && entry->setting_type != ST_STRING_OPTIONS)
+                  else if (!input_travel && !menu_setting_is_choice(entry))
                   {
                      float fraction = menu_setting_meter_fraction(entry);
                      if (fraction >= 0.0f && fraction <= 1.0f)
@@ -8216,7 +8216,7 @@ static void rgui_render(void *data, unsigned dims,
                   }
                   else if (scale_count)
                      rgui_setting_scale(rgui, p_disp->framebuf_dims, value_x, y,
-                           scale_count, scale_mark, entry->setting_type == ST_STRING_OPTIONS,
+                           scale_count, scale_mark, menu_setting_is_choice(entry),
                            entry_value_color, entry);
                   /* Print entry value */
                   rgui_blit_line(rgui,
