@@ -17425,13 +17425,23 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
       case MENU_ENVIRON_DROP_THUMBNAIL:
          return ozone_sidebar_image(ozone, (const struct menu_file_drop*)data, false);
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
+#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
+      case MENU_ENVIRON_OPEN_HTTP_MOVIE:
+         if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
+         {
+            if (!gfx_thumbnail_request_http_movie((const char*)data, &ozone->thumbnails.left))
+               return -1;
+         }
+         else
+#endif
          if (!gfx_thumbnail_show_image(&ozone->thumbnails.left,
                   (struct texture_image*)data))
             return -1;
          gfx_thumbnail_reset(&ozone->thumbnails.right);
          ozone->flags |= OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
          ozone_show_fullscreen_thumbnails(ozone);
-         strlcpy(ozone->fullscreen_thumbnail_label, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
+         strlcpy(ozone->fullscreen_thumbnail_label, type == MENU_ENVIRON_OPEN_HTTP_MOVIE
+               ? path_basename((const char*)data) : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
                sizeof(ozone->fullscreen_thumbnail_label));
          return 0;
       case MENU_ENVIRON_OPEN_DVD:

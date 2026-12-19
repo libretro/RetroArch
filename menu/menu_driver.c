@@ -6936,10 +6936,9 @@ bool menu_path_clipboard_shortcut(bool paste)
    return true;
 }
 
-static struct item_file *menu_selected_load_content(void)
+static struct item_file *menu_load_content_row(size_t i)
 {
    struct menu_state *menu = &menu_driver_state;
-   size_t i = menu->selection_ptr;
    file_list_t *list;
    menu_file_list_cbs_t *cbs;
    if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list ||
@@ -6951,6 +6950,11 @@ static struct item_file *menu_selected_load_content(void)
    cbs = (menu_file_list_cbs_t*)list->list[i].actiondata;
    return cbs && cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST
          ? &list->list[i] : NULL;
+}
+
+static struct item_file *menu_selected_load_content(void)
+{
+   return menu_load_content_row(menu_driver_state.selection_ptr);
 }
 
 #if defined(HAVE_NETWORKING)
@@ -13523,6 +13527,7 @@ static struct item_file *menu_http_directory_page(void)
 struct menu_http_movie
 {
    char *url;
+   bool direct;
    char file[PATH_MAX_LENGTH];
    char directory[DIR_MAX_LENGTH];
 };
@@ -13551,12 +13556,18 @@ static void menu_http_movie_finish(retro_task_t *task, void *data, void *userdat
    char url[PATH_MAX_LENGTH];
    if (task == menu_content_download)
    {
+      bool target_valid;
       menu_content_download = NULL;
-      if (!error && response && response->status >= 200 && response->status < 300
-            && list && menu_content_download_row < list->size
-            && net_http_url_join(url, sizeof(url), page->path,
-               list->list[menu_content_download_row].label) >= 0
-            && string_is_equal(url, movie->url)
+      if (movie->direct)
+         target_valid = menu_load_content_row(menu_content_download_row)
+               && !menu_paste_viewer_active();
+      else
+         target_valid = list && menu_content_download_row < list->size
+               && net_http_url_join(url, sizeof(url), page->path,
+                     list->list[menu_content_download_row].label) >= 0
+               && string_is_equal(url, movie->url);
+      if (target_valid && !error && response
+            && response->status >= 200 && response->status < 300
             && menu_driver_media_open(movie->file))
       {
          menu_http_movie_free(menu_cached_movie);
@@ -13567,7 +13578,7 @@ static void menu_http_movie_finish(retro_task_t *task, void *data, void *userdat
    menu_http_movie_free(movie);
 }
 
-static int menu_http_movie_open(const char *url, const char *name, size_t row)
+static int menu_http_movie_open(const char *url, const char *name, size_t row, bool direct)
 {
    const char *parent = config_get_ptr()->paths.directory_cache;
    char fallback[DIR_MAX_LENGTH], leaf[96];
@@ -13602,6 +13613,7 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row)
       free(movie);
       return -1;
    }
+   movie->direct = direct;
    n = snprintf(movie->file, sizeof(movie->file), "%s%cMovie.%s",
          movie->directory, PATH_DEFAULT_SLASH_C(), path_get_extension(name));
    if (n < 0 || (size_t)n >= sizeof(movie->file))
@@ -13633,7 +13645,7 @@ static int menu_http_entry_open(const char *path, const char *label,
    if (!page || net_http_url_join(url, sizeof(url), page->path, label) < 0)
       return -1;
    if (type == FILE_TYPE_MOVIE && menu_driver_media_can_open(path))
-      return menu_http_movie_open(url, path, idx);
+      return menu_http_movie_open(url, path, idx, false);
    if (type == FILE_TYPE_DIRECTORY || type == FILE_TYPE_IMAGEVIEWER)
       menu_request_content_url(url, false, idx);
    else
@@ -13822,8 +13834,36 @@ static void menu_content_url_loaded(retro_task_t *task, void *data, void *userda
 
 static void menu_request_content_url(const char *url, bool viewer, size_t row)
 {
-   char *copy = strdup(url);
-   retro_task_t *task = copy ? (retro_task_t*)task_push_http_transfer(url, true, NULL,
+   char name[PATH_MAX_LENGTH];
+   size_t n = strcspn(url, "?#");
+   char *copy;
+   retro_task_t *task;
+   if (!viewer && n < sizeof(name))
+   {
+      memcpy(name, url, n);
+      name[n] = 0;
+      if (image_type_is_movie(image_texture_get_type(name))
+            && menu_driver_media_can_open(path_basename(name)))
+      {
+         struct menu_state *menu = &menu_driver_state;
+         if (menu->driver_ctx && menu->driver_ctx->environ_cb
+               && menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_HTTP_MOVIE,
+                  (void*)url, menu->userdata) == 0)
+         {
+            menu_content_download = NULL;
+            return;
+         }
+         if (menu_http_movie_open(url, path_basename(name), row, true) < 0)
+         {
+            const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+            runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+         }
+         return;
+      }
+   }
+   copy = strdup(url);
+   task = copy ? (retro_task_t*)task_push_http_transfer(url, true, NULL,
          menu_content_url_loaded, copy) : NULL;
    if (task)
    {
