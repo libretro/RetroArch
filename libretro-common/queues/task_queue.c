@@ -2504,12 +2504,11 @@ static void task_place(retro_task_t *task)
 /* Moves what has come in into @list, and from it whatever is due or
  * woken, counting those in @released; returns the earliest 'when'
  * left, or 0. */
-static retro_time_t task_timers_run(retro_atomic_ptr_t *inbox,
+static retro_time_t task_timers_run(retro_task_t *task,
       retro_task_t **list, struct task_timer_wakes *wakes, unsigned *released)
 {
    retro_time_t  now  = 0;
    retro_task_t *prev = NULL;
-   retro_task_t *task = task_stack_take(inbox);
    int sequence       = retro_atomic_load_acquire_int(&wakes->sequence);
 
    while (task)
@@ -2565,6 +2564,37 @@ static retro_time_t task_timers_run(retro_atomic_ptr_t *inbox,
       (*released)++;
    }
    return 0;
+}
+
+/* Only the checking thread consumes this inbox. With no older timers,
+ * an immediate batch can join the ready queue as a whole. A wake has
+ * priority over ordinary arrivals, so leave mixed batches to the
+ * timer pass with their original FIFO order intact. */
+static void task_main_timers_run(void)
+{
+   retro_task_t *task = task_stack_detach(&task_main_inbox);
+   task_queue_t batch;
+   bool immediate = !task_main_timed;
+   unsigned released = 0;
+
+   /* Check eligibility while restoring FIFO order. Both push and
+    * runner handoff clear parked before publishing to this inbox. */
+   batch.front = NULL;
+   batch.back  = task;
+   while (task)
+   {
+      retro_task_t *next = task->next;
+      if (immediate && (task->when
+            || retro_atomic_load_acquire_int(&task->wake)))
+         immediate = false;
+      task->next  = batch.front;
+      batch.front = task;
+      task        = next;
+   }
+   if (immediate)
+      task_queue_merge_sorted(&task_main_ready, &batch);
+   else
+      task_timers_run(batch.front, &task_main_timed, &task_main_wakes, &released);
 }
 
 /* Makes @task due now, whether it is parked, waiting for its start or
@@ -2944,11 +2974,7 @@ static void retro_task_threaded_gather(void)
             task_queue_push_progress(task);
    }
 
-   {
-      unsigned released = 0;
-      task_timers_run(&task_main_inbox, &task_main_timed,
-            &task_main_wakes, &released);
-   }
+   task_main_timers_run();
    retro_task_threaded_run_main();
 
    /* Main-thread handlers can finish during this check. Test after
@@ -3097,8 +3123,8 @@ static void threaded_worker(void *userdata)
       if (keeper)
       {
          unsigned released = 0;
-         next = task_timers_run(&task_timed_inbox, &task_timed,
-               &task_keeper_wakes, &released);
+         next = task_timers_run(task_stack_take(&task_timed_inbox),
+               &task_timed, &task_keeper_wakes, &released);
          /* The one worker may be waiting for a plain task. */
          if (released)
             retro_eventcount_notify(&task_work_ec);
@@ -3718,8 +3744,8 @@ static void task_gcd_keep(void *data)
       retro_time_t    next;
       dispatch_time_t start    = DISPATCH_TIME_FOREVER;
 
-      if ((next = task_timers_run(&task_timed_inbox, &task_timed,
-               &task_keeper_wakes, &released)))
+      if ((next = task_timers_run(task_stack_take(&task_timed_inbox),
+               &task_timed, &task_keeper_wakes, &released)))
       {
          retro_time_t delay = next - 500 - cpu_features_get_time_usec();
          start              = DISPATCH_TIME_NOW;

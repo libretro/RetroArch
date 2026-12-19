@@ -502,7 +502,8 @@ static void test_timer_inbox(void)
       else
          task_stack_push(&inbox, t);
    }
-   assert(task_timers_run(&inbox, &list, &wakes, &released) == base);
+   assert(task_timers_run(task_stack_take(&inbox), &list, &wakes,
+         &released) == base);
    assert(released == 1 && task_main_ready.front == items[4]);
    assert(task_main_ready.back == items[4] && !items[4]->when);
    task_main_ready.front = task_main_ready.back = NULL;
@@ -514,6 +515,38 @@ static void test_timer_inbox(void)
    assert(!list);
    for (i = 0; i < 9; i++)
       free(items[i]);
+}
+
+/* An immediate batch follows ready work. A wake in a later batch
+ * takes priority within that batch, without overtaking ready work. */
+static void test_main_inbox(void)
+{
+   static const unsigned order[] = {0, 1, 2, 4, 3, 5};
+   retro_task_t *items[6];
+   unsigned i;
+   for (i = 0; i < 6; i++)
+   {
+      items[i] = task_init();
+      assert(items[i]);
+      task_set_flags(items[i], RETRO_TASK_FLG_MAIN_THREAD, true);
+      if (i == 4)
+         retro_atomic_store_release_int(&items[i]->wake, 1);
+      if (!i)
+         task_queue_put(&task_main_ready, items[i]);
+      else
+         task_stack_push(&task_main_inbox, items[i]);
+      if (i == 2 || i == 5)
+         task_main_timers_run();
+   }
+   assert(!task_main_timed && task_main_ready.back == items[5]);
+   for (i = 0; i < 6; i++)
+   {
+      retro_task_t *t = task_queue_get(&task_main_ready);
+      assert(t == items[order[i]]);
+      free(t);
+   }
+   assert(!task_main_ready.front);
+   task_main_ready.back = NULL;
 }
 
 static unsigned cleaned;
@@ -796,6 +829,7 @@ int main(void)
    test_retirement_progress();
 #ifdef TASK_QUEUE_LF
    test_timer_inbox();
+   test_main_inbox();
    test_live_unlink();
    test_delayed_cleanup();
 #endif
