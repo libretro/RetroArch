@@ -9396,19 +9396,37 @@ static float xmb_options_hint_alpha(const xmb_handle_t *xmb,
 typedef struct
 {
    float x, y, size, width, height;
+   float left, top, right, bottom;
    uint8_t rgba[4];
-} xmb_options_triangle_t;
+} xmb_options_hint_mesh_t;
 
-static unsigned xmb_options_triangle_write(void *data,
+static unsigned xmb_options_hint_mesh_write(void *data,
       gfx_display_mesh_vertex_t *vertices)
 {
    static const float points[6][2] = {
       {0.5f, 0}, {0, 1}, {1, 1},
       {0.5f, 0.24f}, {0.20f, 0.88f}, {0.80f, 0.88f}
    };
+   static const float quad[6][2] = {
+      {0,0}, {0,1}, {1,0}, {1,0}, {0,1}, {1,1}
+   };
    static const unsigned corners[6] = {0, 1, 3, 3, 1, 4};
-   const xmb_options_triangle_t *triangle = (const xmb_options_triangle_t*)data;
+   const xmb_options_hint_mesh_t *triangle = (const xmb_options_hint_mesh_t*)data;
    unsigned edge, i, out = 0;
+   unsigned backdrop = (triangle->rgba[0] * 299 + triangle->rgba[1] * 587
+         + triangle->rgba[2] * 114) < 128000 ? 255 : 0;
+   for (i = 0; i < 6; i++)
+   {
+      gfx_display_mesh_vertex_t *v = &vertices[out++];
+      v->x = (triangle->left + quad[i][0] * (triangle->right - triangle->left))
+            * 2 / triangle->width - 1;
+      v->y = 1 - (triangle->top + quad[i][1] * (triangle->bottom - triangle->top))
+            * 2 / triangle->height;
+      v->z = 0;
+      v->u = v->v = 0;
+      v->rgba[0] = v->rgba[1] = v->rgba[2] = backdrop;
+      v->rgba[3] = triangle->rgba[3] * 0.45f;
+   }
    /* The display consumes this stream synchronously. Write straight into
     * its lend; there is no intermediate vertex or image buffer. */
    for (edge = 0; edge < 3; edge++)
@@ -9437,8 +9455,8 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
          menu_driver_get_current_time());
    const char *label = msg_hash_to_str(MSG_OZONE_CONFIRM_OPTIONS);
    float scale = 0.75f;
-   float width, right, baseline;
-   xmb_options_triangle_t triangle;
+   float width, right, baseline, padding;
+   xmb_options_hint_mesh_t triangle;
    gfx_display_mesh_stream_t stream;
    gfx_display_mesh_draw_t draw = {0};
    if (alpha <= 0 || !xmb->font || !VIDEO_SCALE_W(video->dims)
@@ -9456,13 +9474,18 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    triangle.size = MAX(8.0f, xmb->font_size * scale);
    triangle.x = right - width - triangle.size * 1.5f;
    triangle.y = baseline - triangle.size;
+   padding = MAX(2.0f, xmb->font_size * 0.18f);
+   triangle.left = MAX(0.0f, triangle.x - padding);
+   triangle.top = MAX(0.0f, triangle.y - padding);
+   triangle.right = MIN(triangle.width, right + padding);
+   triangle.bottom = MIN(triangle.height, baseline + xmb->font_size * 0.2f + padding);
    triangle.rgba[0] = video->menu.font_color_red;
    triangle.rgba[1] = video->menu.font_color_green;
    triangle.rgba[2] = video->menu.font_color_blue;
    triangle.rgba[3] = 255 * MIN(xmb->alpha, alpha);
-   stream.write = xmb_options_triangle_write;
+   stream.write = xmb_options_hint_mesh_write;
    stream.user = &triangle;
-   stream.vertex_count = 18;
+   stream.vertex_count = 24;
    draw.program = GFX_MESH_PROGRAM_COLORED;
    gfx_display_blend_begin(display->dispctx, userdata);
    gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);

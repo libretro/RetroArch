@@ -1380,8 +1380,8 @@ static void xmb_test_context_artwork(xmb_handle_t *xmb)
 
 static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
 {
-   gfx_display_mesh_vertex_t vertices[19];
-   xmb_options_triangle_t triangle;
+   gfx_display_mesh_vertex_t vertices[25];
+   xmb_options_hint_mesh_t triangle;
    unsigned i;
    unsigned saved_type = list->list[0].type;
    settings_t *settings = config_get_ptr();
@@ -1433,15 +1433,26 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
    triangle.width = 1280; triangle.height = 720;
    triangle.rgba[0] = 15; triangle.rgba[1] = 30;
    triangle.rgba[2] = 45; triangle.rgba[3] = 128;
-   vertices[18].rgba[3] = 37;
-   CHECK(xmb_options_triangle_write(&triangle, vertices) == 18
-         && vertices[18].rgba[3] == 37,
+   triangle.left = 98; triangle.top = 98; triangle.right = 200; triangle.bottom = 116;
+   vertices[24].rgba[3] = 37;
+   CHECK(xmb_options_hint_mesh_write(&triangle, vertices) == 24
+         && vertices[24].rgba[3] == 37,
          "triangle stream writes exactly its promised vertex count");
-   for (i = 0; i < 18; i++)
+   for (i = 6; i < 24; i++)
       CHECK(vertices[i].x >= -1 && vertices[i].x <= 1
             && vertices[i].y >= -1 && vertices[i].y <= 1
             && vertices[i].rgba[0] == 15 && vertices[i].rgba[3] == 128,
             "triangle stream preserves the menu tint and bounded geometry");
+   CHECK(vertices[0].rgba[0] == 255 && vertices[0].rgba[3] == 57,
+         "dark text receives a light translucent options backing");
+   triangle.rgba[0] = triangle.rgba[1] = triangle.rgba[2] = 240;
+   xmb_options_hint_mesh_write(&triangle, vertices);
+   CHECK(vertices[0].rgba[0] == 0 && vertices[6].rgba[0] == 240,
+         "light text receives a dark backing without losing its tint");
+   triangle.rgba[3] = 0;
+   xmb_options_hint_mesh_write(&triangle, vertices);
+   CHECK(vertices[0].rgba[3] == 0 && vertices[6].rgba[3] == 0,
+         "options backing and triangle disappear together");
    list->list[0].type = saved_type;
    settings->bools.menu_xmb_controls_auto = saved_auto;
    settings->uints.menu_xmb_controls = saved_mode;
