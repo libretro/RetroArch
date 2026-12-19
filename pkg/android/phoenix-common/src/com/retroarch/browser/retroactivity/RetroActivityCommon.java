@@ -413,6 +413,18 @@ public class RetroActivityCommon extends NativeActivity
     return dir.getAbsolutePath();
   }
 
+  public String getExternalFilesPath()
+  {
+    File dir = getExternalFilesDir(null);
+    return dir == null ? null : dir.getAbsolutePath();
+  }
+
+  public String getInternalFilesPath()
+  {
+    File dir = getFilesDir();
+    return dir == null ? null : dir.getAbsolutePath();
+  }
+
   /** Shared storage for launches without an SDCARD override. */
   @SuppressWarnings("deprecation")
   public String getSharedStoragePath()

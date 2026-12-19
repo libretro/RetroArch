@@ -1482,32 +1482,6 @@ static bool android_env_jstring_copy(JNIEnv *env, jstring jstr,
    return (*buf != '\0');
 }
 
-/* File.getAbsolutePath() into buf; releases the File reference. */
-static bool android_env_file_path(JNIEnv *env, jobject file,
-      char *buf, size_t len)
-{
-   jclass file_class;
-   jmethodID get_absolute_path;
-   jstring jpath;
-
-   if (!file)
-      return false;
-   file_class        = (*env)->GetObjectClass(env, file);
-   get_absolute_path = (*env)->GetMethodID(env, file_class,
-         "getAbsolutePath", "()Ljava/lang/String;");
-   (*env)->DeleteLocalRef(env, file_class);
-   if (android_env_exception(env, "File.getAbsolutePath lookup"))
-   {
-      (*env)->DeleteLocalRef(env, file);
-      return false;
-   }
-   jpath = (jstring)(*env)->CallObjectMethod(env, file, get_absolute_path);
-   (*env)->DeleteLocalRef(env, file);
-   if (android_env_exception(env, "File.getAbsolutePath"))
-      return false;
-   return android_env_jstring_copy(env, jpath, buf, len);
-}
-
 /* sourceDir is <install dir>/[~~X/]<package>-Y/base.apk. */
 static bool android_env_derive_install_dir(JNIEnv *env,
       jobject appinfo, jclass appinfo_class)
@@ -1746,48 +1720,27 @@ static void android_env_audio_defaults(JNIEnv *env,
    g_defaults.settings_out_block_frames = (int32_t)(uint32_t)audio;
 }
 
-/* Android creates the app-external files directory on demand. */
-static bool android_env_app_files_dir(JNIEnv *env, jobject activity,
-      char *path, size_t len)
-{
-   jclass activity_class = (*env)->GetObjectClass(env, activity);
-   jmethodID method;
-   jobject dir;
-
-   if (android_env_exception(env, "app files activity") || !activity_class)
-      return false;
-   method = (*env)->GetMethodID(env, activity_class,
-         "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;");
-   (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, "getExternalFilesDir lookup") || !method)
-      return false;
-   dir = (*env)->CallObjectMethod(env, activity, method, (jobject)NULL);
-   if (android_env_exception(env, "getExternalFilesDir") || !dir)
-      return false;
-   return android_env_file_path(env, dir, path, len);
-}
-
-/* Resolve this only when the launcher did not supply SDCARD. */
-static void android_env_derive_shared_storage(JNIEnv *env, jobject activity)
+/* Resolve only paths needed for this launch. Java keeps the File objects. */
+static bool android_env_storage_path(JNIEnv *env, jobject activity,
+      const char *name, char *buf, size_t len)
 {
    jclass activity_class = (*env)->GetObjectClass(env, activity);
    jmethodID method;
    jstring path;
+   bool copied;
 
-   if (android_env_exception(env, "shared storage activity") || !activity_class)
-      return;
-   method = (*env)->GetMethodID(env, activity_class,
-         "getSharedStoragePath", "()Ljava/lang/String;");
+   if (android_env_exception(env, "storage activity") || !activity_class)
+      return false;
+   method = (*env)->GetMethodID(env, activity_class, name, "()Ljava/lang/String;");
    (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, "getSharedStoragePath lookup") || !method)
-      return;
+   if (android_env_exception(env, name) || !method)
+      return false;
 
    path = (jstring)(*env)->CallObjectMethod(env, activity, method);
-   if (android_env_exception(env, "getSharedStoragePath") || !path)
-      return;
-   android_env_jstring_copy(env, path,
-         internal_storage_path, sizeof(internal_storage_path));
-   android_env_exception(env, "shared storage path");
+   if (android_env_exception(env, name) || !path)
+      return false;
+   copied = android_env_jstring_copy(env, path, buf, len);
+   return !android_env_exception(env, name) && copied;
 }
 
 /* Only lend the framework's files directory to config discovery. Neither
@@ -1795,11 +1748,12 @@ static void android_env_derive_shared_storage(JNIEnv *env, jobject activity)
 static const char *android_env_derive_storage(JNIEnv *env, jobject activity)
 {
    if (!*internal_storage_path)
-      android_env_derive_shared_storage(env, activity);
+      android_env_storage_path(env, activity, "getSharedStoragePath",
+            internal_storage_path, sizeof(internal_storage_path));
    if (*internal_storage_app_path)
       return NULL;
-   if (android_env_app_files_dir(env, activity, internal_storage_app_path,
-            sizeof(internal_storage_app_path)))
+   if (android_env_storage_path(env, activity, "getExternalFilesPath",
+            internal_storage_app_path, sizeof(internal_storage_app_path)))
       return internal_storage_app_path;
    if (*internal_storage_path)
       strlcpy(internal_storage_app_path, internal_storage_path,
@@ -1814,14 +1768,12 @@ static void android_env_derive_config_path(JNIEnv *env, jobject activity,
 {
    static char external_buf[DIR_MAX_LENGTH];
    static char internal[DIR_MAX_LENGTH];
-   jclass activity_class;
-   jmethodID get_files_dir;
-   jobject dir;
 
    if (!external)
    {
       *external_buf = '\0';
-      if (android_env_app_files_dir(env, activity, external_buf, sizeof(external_buf)))
+      if (android_env_storage_path(env, activity, "getExternalFilesPath",
+               external_buf, sizeof(external_buf)))
          external = external_buf;
    }
    else if (strlen(external) >= sizeof(external_buf))
@@ -1839,18 +1791,9 @@ static void android_env_derive_config_path(JNIEnv *env, jobject activity,
          return;
    }
 
-   activity_class = (*env)->GetObjectClass(env, activity);
-   if (android_env_exception(env, "config activity") || !activity_class)
-      return;
-   get_files_dir = (*env)->GetMethodID(env, activity_class,
-         "getFilesDir", "()Ljava/io/File;");
-   (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, "getFilesDir lookup") || !get_files_dir)
-      return;
-   dir = (*env)->CallObjectMethod(env, activity, get_files_dir);
    *internal = '\0';
-   if (android_env_exception(env, "getFilesDir")
-         || !android_env_file_path(env, dir, internal, sizeof(internal)))
+   if (!android_env_storage_path(env, activity, "getInternalFilesPath",
+            internal, sizeof(internal)))
       return;
 
    fill_pathname_join(android_config_path, internal, "retroarch.cfg",
