@@ -550,10 +550,63 @@ size_t menu_entries_restorable_selection(const file_list_t *list,
    return list->size ? list->size - 1 : 0;
 }
 
-void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
-      size_t i, void *userdata, bool use_representation)
+/* The directory walk supplies YYYYMMDD or tenths of a binary unit.
+ * Both formats fit in ten characters plus NUL. Write directly to the
+ * entry buffer and return the exact number of display columns. */
+static unsigned menu_file_browser_write_value(char *dst,
+      const menu_file_list_cbs_t *cbs)
+{
+   unsigned v = cbs->data.file_value;
+   unsigned n = 0;
+   if (cbs->file_unit == 1)
+   {
+      unsigned i = 10;
+      dst[i] = '\0';
+      while (i)
+      {
+         --i;
+         if (i == 4 || i == 7)
+            dst[i] = '-';
+         else
+         {
+            dst[i] = (char)('0' + v % 10);
+            v /= 10;
+         }
+      }
+      return 10;
+   }
+   else
+   {
+      unsigned whole = v / 10;
+      if (whole >= 1000)
+         dst[n++] = (char)('0' + whole / 1000);
+      if (whole >= 100)
+         dst[n++] = (char)('0' + whole / 100 % 10);
+      if (whole >= 10)
+         dst[n++] = (char)('0' + whole / 10 % 10);
+      dst[n++] = (char)('0' + whole % 10);
+      if (v % 10)
+      {
+         dst[n++] = '.';
+         dst[n++] = (char)('0' + v % 10);
+      }
+      dst[n++] = ' ';
+      if (cbs->file_unit > 2)
+      {
+         dst[n++] = "KMGTPE"[cbs->file_unit - 3];
+         dst[n++] = 'i';
+      }
+      dst[n++] = 'B';
+      dst[n] = '\0';
+      return n;
+   }
+}
+
+static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
+      size_t i, void *userdata, bool use_representation, bool draw)
 {
    bool path_enabled;
+   const char *display_path    = entry->path;
    const char *path            = NULL;
    const char *entry_label     = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
@@ -565,7 +618,7 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
    /* i is usually selection_ptr, which can run past a list rebuilt
     * shorter before the selection is re-clamped (cf. #18797). */
    if (!list || i >= list->size)
-      return;
+      return display_path;
 
    path_enabled               = (entry_flags & MENU_ENTRY_FLAG_PATH_ENABLED) ? true : false;
 
@@ -614,6 +667,15 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       if (menu_stack && menu_stack->size)
          label = menu_stack->list[menu_stack->size - 1].label;
 
+      /* Content browser file values echo their input path. Keep the
+       * value callback for type badges, but request no path output. */
+      if (draw && list->browser_sortable && path && !cbs->setting
+            && menu_entry_is_filename(entry->type))
+      {
+         display_path = path;
+         path_enabled = false;
+      }
+
       if (    (entry_flags & MENU_ENTRY_FLAG_RICH_LABEL_ENABLED)
             && cbs->action_label)
       {
@@ -627,7 +689,7 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
                cbs->file_extension_state, entry->rich_label,
                sizeof(entry->rich_label));
 
-         if (!path_enabled && !*entry->rich_label)
+         if (!path_enabled && display_path == entry->path && !*entry->rich_label)
             path_enabled = true;
       }
 
@@ -642,22 +704,8 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
                strlcpy(entry->path, path, sizeof(entry->path));
             if (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
             {
-               unsigned v = cbs->data.file_value;
                entry->file_metadata = true;
-               if (cbs->file_unit == 1)
-                  entry->spacing = snprintf(entry->value, sizeof(entry->value),
-                        "%04u-%02u-%02u", v / 10000, v / 100 % 100, v % 100);
-               else
-               {
-                  static const char *const units[] = {
-                     "B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
-                  const char *unit = units[cbs->file_unit - 2];
-                  entry->spacing = v % 10
-                     ? snprintf(entry->value, sizeof(entry->value),
-                           "%u.%u %s", v / 10, v % 10, unit)
-                     : snprintf(entry->value, sizeof(entry->value),
-                           "%u %s", v / 10, unit);
-               }
+               entry->spacing = menu_file_browser_write_value(entry->value, cbs);
             }
          }
          else
@@ -752,6 +800,18 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
                msg_hash_to_str(cbs->setting->enum_value_idx),
                sizeof(entry->path));
    }
+   return display_path;
+}
+
+void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
+      size_t i, void *userdata, bool use_representation)
+{
+   menu_entry_resolve(entry, stack_idx, i, userdata, use_representation, false);
+}
+
+const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list)
+{
+   return menu_entry_resolve(entry, 0, i, list, true, true);
 }
 
 static menu_search_terms_t *menu_entries_search_get_terms_internal(void)

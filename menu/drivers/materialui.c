@@ -6503,8 +6503,8 @@ static INLINE bool materialui_entry_ticker(gfx_animation_ctx_ticker_t *ticker,
 {
    ticker->s     = entry->label;
    ticker->s_len = MIN(sizeof(entry->label), NAME_MAX_LENGTH);
-   if (menu_entry_is_filename(entry->type) && (ticker->str == entry->path
-            || ticker->str == entry->rich_label))
+   if (menu_entry_is_filename(entry->type) && ticker->str != entry->value
+         && ticker->str != entry->password_value)
       return gfx_animation_ticker_filename(ticker, text);
    return gfx_animation_ticker_view(ticker, text);
 }
@@ -6515,8 +6515,8 @@ static INLINE bool materialui_entry_ticker_smooth(
 {
    ticker->dst_str     = entry->label;
    ticker->dst_str_len = MIN(sizeof(entry->label), NAME_MAX_LENGTH);
-   if (menu_entry_is_filename(entry->type) && (ticker->src_str == entry->path
-            || ticker->src_str == entry->rich_label))
+   if (menu_entry_is_filename(entry->type) && ticker->src_str != entry->value
+         && ticker->src_str != entry->password_value)
       return gfx_animation_ticker_smooth_filename(ticker, text);
    return gfx_animation_ticker_smooth_view(ticker, text);
 }
@@ -6529,6 +6529,7 @@ static void materialui_render_menu_entry_default(
       unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
+      const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
@@ -6536,7 +6537,6 @@ static void materialui_render_menu_entry_default(
 {
    math_matrix_4x4 *mymat;
    const char *entry_value                           = NULL;
-   const char *entry_label                           = NULL;
    unsigned entry_type                               = 0;
    enum materialui_entry_value_type entry_value_type = MUI_ENTRY_VALUE_NONE;
    size_t entry_value_width                          = 0;
@@ -6572,12 +6572,6 @@ static void materialui_render_menu_entry_default(
    }
    else
       mui->ticker.selected = entry_selected;
-
-   /* Read entry parameters */
-   if (*entry->rich_label)
-      entry_label          = entry->rich_label;
-   else
-      entry_label          = entry->path;
 
    if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
       entry_value          = entry->password_value;
@@ -7059,6 +7053,7 @@ static void materialui_render_menu_entry_playlist_list(
       unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
+      const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
@@ -7067,7 +7062,6 @@ static void materialui_render_menu_entry_playlist_list(
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    bool draw_divider;
    math_matrix_4x4 *mymat;
-   const char *entry_label    = NULL;
    int entry_x                = x_offset + node->x;
    int entry_y                = header_height - mui->scroll_y + node->y;
    int divider_y              = entry_y + (int)node->entry_height;
@@ -7091,12 +7085,6 @@ static void materialui_render_menu_entry_playlist_list(
    }
    else
       mui->ticker.selected        = entry_selected;
-
-   /* Read entry parameters */
-   if (*entry->rich_label)
-      entry_label          = entry->rich_label;
-   else
-      entry_label          = entry->path;
 
    /* Skip thumbnails for Explore extra items */
    if (mui->flags & MUI_FLAG_IS_EXPLORE_LIST)
@@ -7257,6 +7245,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
       unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
+      const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
@@ -7264,7 +7253,6 @@ static void materialui_render_menu_entry_playlist_dual_icon(
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    math_matrix_4x4 *mymat;
-   const char *entry_label = NULL;
    float entry_x           = (float)x_offset + node->x;
    float entry_y           = (float)header_height - mui->scroll_y + node->y;
    float entry_center      = (!(mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED))
@@ -7296,12 +7284,6 @@ static void materialui_render_menu_entry_playlist_dual_icon(
    }
    else
       mui->ticker.selected = entry_selected;
-
-   /* Read entry parameters */
-   if (*entry->rich_label)
-      entry_label          = entry->rich_label;
-   else
-      entry_label          = entry->path;
 
    /* Draw thumbnails
     * > These go at the top of the entry, with a
@@ -7407,13 +7389,13 @@ static void materialui_render_menu_entry_playlist_desktop(
       unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
+      const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
       int x_offset)
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
-   const char *entry_label = NULL;
    gfx_display_t *p_disp   = disp_get_ptr();
    int entry_x             = x_offset + node->x;
    int entry_y             = header_height - mui->scroll_y + node->y;
@@ -7429,12 +7411,6 @@ static void materialui_render_menu_entry_playlist_desktop(
          && (!(mui->flags & MUI_FLAG_COL_DIVIDER_IS_LIST_BG))
          && ((divider_y + (mui->entry_divider_width * 2)) <
                (video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height));
-
-   /* Read entry parameters */
-   if (*entry->rich_label)
-      entry_label          = entry->rich_label;
-   else
-      entry_label          = entry->path;
 
    /* Draw entry label */
    if (entry_label && *entry_label)
@@ -7502,6 +7478,7 @@ static void materialui_render_menu_entry_savestate_list(
       unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
+      const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
@@ -7510,7 +7487,6 @@ static void materialui_render_menu_entry_savestate_list(
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    math_matrix_4x4 *mymat;
    const char *entry_value  = NULL;
-   const char *entry_label  = NULL;
    unsigned entry_type      = 0;
    size_t entry_value_width = 0;
    enum msg_file_type entry_file_type
@@ -7540,12 +7516,6 @@ static void materialui_render_menu_entry_savestate_list(
                (video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height));
 
    mymat = materialui_icon_mvp(p_disp, userdata);
-
-   /* Read entry parameters */
-   if (*entry->rich_label)
-      entry_label          = entry->rich_label;
-   else
-      entry_label          = entry->path;
 
    entry_value             = entry->value;
    entry_type              = entry->type;
@@ -7789,6 +7759,7 @@ static void (*materialui_render_menu_entry)(
       unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
+      const char *entry_label,
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
@@ -8325,6 +8296,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
       bool touch_feedback_active = touch_feedback_enabled && (mui->touch_feedback_selection == i);
       materialui_node_t *node    = (materialui_node_t*)list->list[i].userdata;
       menu_entry_t entry;
+      const char *entry_path;
 
       /* Sanity check */
       if (!node)
@@ -8344,7 +8316,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
       if (entry_sublabel_enabled && (!selected_only || entry_selected))
          entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
 
-      menu_entry_get(&entry, 0, i, NULL, true);
+      entry_path = menu_entry_get_draw(&entry, i, list);
 
       /* Render entry: label, value + associated icons */
       materialui_render_menu_entry(
@@ -8353,6 +8325,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
             video_dims,
             node,
             &entry,
+            *entry.rich_label ? entry.rich_label : entry_path,
             entry_selected,
             touch_feedback_active,
             header_height,

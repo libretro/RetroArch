@@ -2788,6 +2788,18 @@ static const char *pix16_display_label(pix16_t *pix, size_t idx)
    return pix16_entry_label(&pix->entry);
 }
 
+static const char *pix16_list_title(pix16_t *pix, file_list_t *list, size_t i)
+{
+   const char *path;
+   MENU_ENTRY_INITIALIZE(pix->entry);
+   pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
+                    | MENU_ENTRY_FLAG_LABEL_ENABLED
+                    | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
+                    | MENU_ENTRY_FLAG_VALUE_ENABLED;
+   path = menu_entry_get_draw(&pix->entry, i, list);
+   return *pix->entry.rich_label ? pix->entry.rich_label : path;
+}
+
 static const char *pix16_entry_value(const menu_entry_t *entry,
       bool split, unsigned type)
 {
@@ -3118,8 +3130,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       uint16_t fg, val_fg;
 
       pix16_hit_add(pix, inner_x, row_y, inner_w, PIX16_ROW_H, PIX16_HIT_ENTRY, i);
-      pix16_get_entry(pix, i, false);
-      label = pix16_entry_label(&pix->entry);
+      label = pix16_list_title(pix, list, i);
       value = pix16_entry_value(&pix->entry, split, list->list[i].type);
 
       if (selected)
@@ -6983,8 +6994,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
       int right        = x + w - 12;
 
       pix16_hit_add(pix, x + 6, row_y, w - 12, PIX16_J_ROW_H, PIX16_HIT_ENTRY, i);
-      pix16_get_entry(pix, i, false);
-      label = pix16_entry_label(&pix->entry);
+      label = pix16_list_title(pix, list, i);
       value = pix16_entry_value(&pix->entry, split, list->list[i].type);
       if (list->list[i].label && string_is_equal(list->list[i].label, PIX16_FAV_LABEL))
          value = NULL;   /* the toggle has no "..." */

@@ -6199,13 +6199,13 @@ XMB_NOINLINE static int xmb_draw_item(
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED;
    if (i == current)
       entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-   menu_entry_get(entry, 0, i, list, true);
+   entry_path = menu_entry_get_draw(entry, i, list);
    entry_type               = entry->type;
    /* The list owns this identifier for the synchronous row draw. */
    entry_label = list->list[i].label ? list->list[i].label : "";
 
-   entry_path = entry_type == FILE_TYPE_CONTENTLIST_ENTRY
-         ? xmb_content_entry_path(entry) : entry->path;
+   if (entry_type == FILE_TYPE_CONTENTLIST_ENTRY)
+      entry_path = xmb_content_entry_path(entry);
 
    /* Only show switch icons with bool type options */
    if (show_switch_icons && entry->setting_type == ST_BOOL)

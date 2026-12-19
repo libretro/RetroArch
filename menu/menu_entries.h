@@ -284,6 +284,11 @@ size_t menu_entries_restorable_selection(const file_list_t *list,
 void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation);
 
+/* Resolve a live row and return its display path. This may borrow the
+ * list's string instead of filling entry->path. Consume before the next
+ * entry or list mutation. Actions and snapshots must use menu_entry_get. */
+const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list);
+
 size_t menu_file_browser_stem_length(const char *path);
 
 int menu_entry_action(

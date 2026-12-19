@@ -7914,6 +7914,7 @@ static void rgui_render(void *data, unsigned dims,
       for (i = new_start; i < end && show_entries; i++, y += rgui->font_height_stride)
       {
          const char *draw_text;
+         const char *title;
          unsigned scale_count = 0, scale_mark = 0, value_chars = 0;
          menu_entry_t *entry = &rgui->render_entry;
          const char *entry_value                     = NULL;
@@ -7934,7 +7935,9 @@ static void rgui_render(void *data, unsigned dims,
          entry->flags        |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                              | MENU_ENTRY_FLAG_VALUE_ENABLED
                              | MENU_ENTRY_FLAG_BASELINE_ENABLED;
-         menu_entry_get(entry, 0, (unsigned)i, NULL, true);
+         title = menu_entry_get_draw(entry, i, NULL);
+         if (*entry->rich_label)
+            title = entry->rich_label;
 
          if (entry->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
             entry_value      = entry->password_value;
@@ -8061,10 +8064,7 @@ static void rgui_render(void *data, unsigned dims,
          {
             ticker_smooth.selected    = entry_selected;
             ticker_smooth.field_width = (unsigned)(entry_title_max_len * rgui->font_width_stride);
-            if (*entry->rich_label)
-               ticker_smooth.src_str  = entry->rich_label;
-            else
-               ticker_smooth.src_str  = entry->path;
+            ticker_smooth.src_str     = title;
 
             if (menu_entry_is_filename(entry->type))
                gfx_animation_ticker_smooth_filename(&ticker_smooth, &draw_text);
@@ -8074,10 +8074,7 @@ static void rgui_render(void *data, unsigned dims,
          else
          {
             ticker.len                = entry_title_max_len;
-            if (*entry->rich_label)
-               ticker.str             = entry->rich_label;
-            else
-               ticker.str             = entry->path;
+            ticker.str                = title;
             ticker.selected           = entry_selected;
 
             if (menu_entry_is_filename(entry->type))

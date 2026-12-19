@@ -1408,6 +1408,45 @@ int main(int argc, char *argv[])
                menu_entry_get(&entry, 0, (unsigned)i, list, true);
                found = true;
                CHECK(string_is_equal(entry.path, "Example (USA).rom"), "path survives sort");
+               {
+                  menu_entry_t draw;
+                  const char *view;
+                  MENU_ENTRY_INITIALIZE(draw);
+                  draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED
+                        | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+                  view = menu_entry_get_draw(&draw, i, list);
+                  CHECK(view == list->list[i].path && !draw.path[0],
+                        "live draw borrows the row without copying its path");
+                  CHECK(string_is_equal(draw.value, entry.value)
+                        && draw.file_metadata == entry.file_metadata,
+                        "borrowed draw preserves the file value");
+                  if (!pass)
+                  {
+                     static const struct {
+                        unsigned unit, value;
+                        const char *text;
+                     } cases[] = {
+                        {1, 20000229, "2000-02-29"},
+                        {2, 0, "0 B"}, {2, 10230, "1023 B"},
+                        {3, 10239, "1023.9 KiB"}, {4, 100, "10 MiB"},
+                        {5, 1250, "125 GiB"}, {8, 80, "8 EiB"}
+                     };
+                     menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[i].actiondata;
+                     unsigned unit = cbs->file_unit, value = cbs->data.file_value;
+                     size_t k;
+                     for (k = 0; k < ARRAY_SIZE(cases); k++)
+                     {
+                        cbs->file_unit = cases[k].unit;
+                        cbs->data.file_value = cases[k].value;
+                        menu_entry_get_draw(&draw, i, list);
+                        CHECK(string_is_equal(draw.value, cases[k].text)
+                              && draw.spacing == strlen(cases[k].text),
+                              "file value text and column width agree");
+                     }
+                     cbs->file_unit = unit;
+                     cbs->data.file_value = value;
+                  }
+               }
                CHECK(pass == 0 ? string_is_equal(entry.value, "1.5 KiB") :
                      pass == 1 ? strlen(entry.value) == 10 && entry.value[4] == '-'
                      : !entry.file_metadata, "size, date and recycled ordinary row");

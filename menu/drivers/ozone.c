@@ -7489,6 +7489,7 @@ border_iterate:
       unsigned file_width = 0;
       unsigned label_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
       const char *draw_label;
+      const char *entry_path;
       const char *entry_rich_label = NULL;
       const char *entry_value      = NULL;
       bool entry_selected          = false;
@@ -7538,7 +7539,10 @@ border_iterate:
        * ozone_snapshot_visible() while its list was still live; the
        * live list resolves here as usual. */
       if (old_list)
+      {
          e = &ozone->entries_old[i].entry;
+         entry_path = e->path;
+      }
       else
       {
          MENU_ENTRY_INITIALIZE((*entry));
@@ -7547,7 +7551,7 @@ border_iterate:
                       | MENU_ENTRY_FLAG_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-         menu_entry_get(entry, 0, (unsigned)i, selection_buf, true);
+         entry_path = menu_entry_get_draw(entry, i, selection_buf);
          e = entry;
       }
 
@@ -7560,7 +7564,7 @@ border_iterate:
       if (*e->rich_label)
          entry_rich_label  = e->rich_label;
       else
-         entry_rich_label  = e->path;
+         entry_rich_label  = entry_path;
 
       if (e->file_metadata)
       {
@@ -7634,7 +7638,7 @@ border_iterate:
 
       /* Icon */
       texture = ozone_entries_icon_get_texture(ozone, icons_tex,
-            e->enum_idx, e->path, e->label, e->type, entry_selected);
+            e->enum_idx, entry_path, e->label, e->type, entry_selected);
 
       if (texture)
       {
