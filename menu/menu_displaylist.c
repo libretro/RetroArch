@@ -9046,9 +9046,11 @@ static int menu_displaylist_parse_input_retropad_bind_list(
    enum msg_hash_enums enum_idx  = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting  = menu_setting_find_enum(enum_idx);
    bool turbo_bind               = enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_BIND;
+   int selected;
 
    if (!sys_info || !setting)
       return 0;
+   selected = turbo_bind ? setting_int_get(setting) : (int)setting_uint_get(setting);
 
    /* Rows' labels are lent from the setting dropdowns' region, not
     * strdup()ed per row; the caller cleared the list first */
@@ -9056,15 +9058,12 @@ static int menu_displaylist_parse_input_retropad_bind_list(
          menu_displaylist_lend.setting_rows,
          sizeof(menu_displaylist_lend.setting_rows));
 
-   if (turbo_bind && menu_entries_append(info_list,
-         RARCH_NO_BIND,
-         "-1",
-         MENU_ENUM_LABEL_NO_ITEMS,
-         MENU_SETTING_DROPDOWN_ITEM_INPUT_RETROPAD_BIND,
-         0, -1, NULL))
-   {
-      count++;
-   }
+   /* Keep the setting ID alongside the existing bind-order index so
+    * drawing a preview never needs to parse the row label. */
+   if (turbo_bind)
+      count += menu_entries_append_dropdown(info_list, RARCH_NO_BIND, "-1",
+            MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_INPUT_RETROPAD_BIND,
+            enum_idx, -1, selected < 0);
 
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
    {
@@ -9084,7 +9083,7 @@ static int menu_displaylist_parse_input_retropad_bind_list(
             row_id,
             MENU_ENUM_LABEL_NO_ITEMS,
             MENU_SETTING_DROPDOWN_ITEM_INPUT_RETROPAD_BIND,
-            0, i, (int)retro_id == *setting->value.target.integer);
+            enum_idx, i, retro_id == selected);
    }
 
    return count;

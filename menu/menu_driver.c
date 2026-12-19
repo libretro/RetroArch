@@ -862,6 +862,13 @@ const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list
       entry->dropdown_count = list->size <= 6 ? (uint8_t)list->size : 0;
       entry->dropdown_value = (unsigned)list->list[i].directory_ptr;
    }
+   else if (list && i < list->size
+         && entry->type == MENU_SETTING_DROPDOWN_ITEM_INPUT_RETROPAD_BIND)
+   {
+      entry->dropdown_id = (enum msg_hash_enums)list->list[i].directory_ptr;
+      entry->dropdown_value = entry->entry_idx < ARRAY_SIZE(input_config_bind_order)
+            ? input_config_bind_order[entry->entry_idx] : (unsigned)-1;
+   }
    return path;
 }
 
@@ -6011,6 +6018,66 @@ static void menu_diagram_draw(const menu_entry_t *entry,
          int radius = gain >= (i + 1) * 10 ? 3 : gain > i * 10 ? 1 : 0;
          rect(ctx, dims, x + ((int)i * 3 - 15) * u, y - radius * u,
                2 * u, (2 * radius + 1) * u, radius ? color : idle);
+      }
+      return;
+   }
+   if (id == MENU_ENUM_LABEL_INPUT_TURBO_BIND
+         || id == MENU_ENUM_LABEL_INPUT_TURBO_BUTTON)
+   {
+      /* RetroPad IDs run B, Y, Select, Start, directions, A, X.
+       * Enlarge the active position for single-colour bitmap menus. */
+      static const int8_t pos[][2] = {
+         {10, 2}, {7, 0}, {-3, 0}, {3, 0}, {-10, -2},
+         {-10, 2}, {-13, 0}, {-7, 0}, {13, 0}, {10, -2}
+      };
+      int button = id == MENU_ENUM_LABEL_INPUT_TURBO_BIND ? (int)scalar : (int)value;
+      if (button < 0)
+         return;
+      if (button < 10)
+      {
+         for (i = 0; i < ARRAY_SIZE(pos); i++)
+         {
+            bool active = (int)i == button;
+            int w = i == RETRO_DEVICE_ID_JOYPAD_SELECT
+                  || i == RETRO_DEVICE_ID_JOYPAD_START ? u : 0;
+            int r = active ? u : w ? 0 : u / 2;
+            rect(ctx, dims, x + pos[i][0] * u - r - w,
+                  y + pos[i][1] * u - r, 2 * (r + w) + u,
+                  2 * r + u, active ? color : idle);
+         }
+      }
+      else if (button <= RETRO_DEVICE_ID_JOYPAD_R2)
+      {
+         for (i = 0; i < 4; i++)
+         {
+            bool active = button == (int)i + RETRO_DEVICE_ID_JOYPAD_L;
+            rect(ctx, dims, x + (i & 1 ? 4 : -14) * u,
+                  y + (i < 2 ? 1 : -3) * u, 10 * u,
+                  (active ? 3 : 1) * u, active ? color : idle);
+         }
+      }
+      else if (button < RARCH_ANALOG_BIND_LIST_END)
+      {
+         bool right = button == RETRO_DEVICE_ID_JOYPAD_R3
+                   || button >= RARCH_ANALOG_RIGHT_X_PLUS;
+         int dx = 0, dy = 0;
+         if (button >= RARCH_ANALOG_LEFT_X_PLUS)
+         {
+            static const int8_t axis[][2] = {{1,0}, {-1,0}, {0,1}, {0,-1}};
+            unsigned dir = (button - RARCH_ANALOG_LEFT_X_PLUS) & 3;
+            dx = axis[dir][0];
+            dy = axis[dir][1];
+         }
+         for (i = 0; i < 2; i++)
+         {
+            int cx = x + (i ? 7 : -7) * u;
+            bool active = right == (i != 0);
+            menu_diagram_frame(ctx, dims, cx - 3 * u, y - 3 * u,
+                  7 * u, 7 * u, u, active ? color : idle, rect);
+            if (active)
+               rect(ctx, dims, cx + (dx - 1) * u, y + (dy - 1) * u,
+                     3 * u, 3 * u, color);
+         }
       }
       return;
    }

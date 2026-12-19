@@ -1099,7 +1099,8 @@ static INLINE bool menu_setting_is_overlay_position(enum msg_hash_enums id)
 static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, unsigned type)
 {
    if (type == ST_INT)
-      return id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
+      return id == MENU_ENUM_LABEL_INPUT_TURBO_BIND
+          || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
 #ifdef HAVE_OVERLAY
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
 #endif
@@ -1201,6 +1202,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_INPUT_BIND_HOLD
           || id == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT
           || id == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
+          || id == MENU_ENUM_LABEL_INPUT_TURBO_BUTTON
           || id == MENU_ENUM_LABEL_INPUT_TURBO_MODE
           || id == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
           || id == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE);
