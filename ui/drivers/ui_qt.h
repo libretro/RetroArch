@@ -664,6 +664,7 @@ public slots:
    /* companion core download results (see ui_companion_qt_core_callbacks) */
    void onCoreThumbnailDownloaded(QString system, QString title, QString path, bool success);
    void onBrowseChanged();
+   void cheatsChanged(unsigned what);
    /* The stored thumbnail matches changed. */
    void onThumbnailsChanged(const QString &playlistPath);
    void onSingleThumbnailDownloadFinishedInternal(QString system, QString title, QString path, bool success);
@@ -711,6 +712,7 @@ private slots:
    void onShaderParamsClicked();
    void onCoreOptionsClicked();
    void onControlsClicked();
+   void onCheatsClicked();
    void onViewMenuAboutToShow();
    void onShowErrorMessage(QString msg);
    void onShowInfoMessage(QString msg);
@@ -845,6 +847,7 @@ private:
    QPointer<ShaderParamsDialog> m_shaderParamsDialog;
    QPointer<CoreOptionsDialog> m_coreOptionsDialog;
    QPointer<ControlsDialog> m_controlsDialog;
+   QPointer<CheatsDialog> m_cheatsDialog;
    bool m_downloadingPlaylistThumbnails;
 
 

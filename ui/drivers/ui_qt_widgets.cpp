@@ -4353,6 +4353,731 @@ static void qt_companion_actions_refresh(QLabel *file, const char *path)
       file->setText(QString::fromUtf8(path));
 }
 
+/* --- Cheats ------------------------------------------------------------ */
+
+#ifdef HAVE_CHEATS
+#define QT_CHEAT_ROW_MIME "application/x-retroarch-cheat-row"
+
+CheatsModel::CheatsModel(bool matches, QObject *parent) :
+   QAbstractTableModel(parent)
+   ,m_matches(matches)
+{
+}
+
+int CheatsModel::rowCount(const QModelIndex &parent) const
+{
+   companion_cheats_status_t st;
+   if (parent.isValid())
+      return 0;
+   companion_cheats_status(&st);
+   return (int)(m_matches ? st.matches : st.rows);
+}
+
+int CheatsModel::columnCount(const QModelIndex &parent) const
+{
+   return parent.isValid() ? 0 : (m_matches ? 3 : 2);
+}
+
+QVariant CheatsModel::data(const QModelIndex &index, int role) const
+{
+   char buf[32];
+   companion_cheats_row_t row;
+   if (!index.isValid())
+      return QVariant();
+   if (m_matches)
+   {
+      if (role != Qt::DisplayRole)
+         return QVariant();
+      companion_cheats_match_text((size_t)index.row(), (unsigned)index.column(),
+            buf, sizeof(buf));
+      return QString::fromLatin1(buf);
+   }
+   if (!companion_cheats_row(companion_cheats_view_cheat((size_t)index.row()), &row))
+      return QVariant();
+   if (role == Qt::CheckStateRole && index.column() == 0)
+      return row.enabled ? Qt::Checked : Qt::Unchecked;
+   if (role == Qt::DisplayRole)
+      return QString::fromUtf8(index.column() == 0 ? row.desc : row.location);
+   if (role == Qt::ToolTipRole && *row.code)
+      return QString::fromUtf8(row.code);
+   return QVariant();
+}
+
+QVariant CheatsModel::headerData(int section, Qt::Orientation o, int role) const
+{
+   static const enum msg_hash_enums list[]  = {
+      MENU_ENUM_LABEL_VALUE_CHEAT_DESC, MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADDRESS };
+   static const enum msg_hash_enums found[] = {
+      MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADDRESS,
+      MENU_ENUM_LABEL_VALUE_QT_CHEATS_CURR_VALUE,
+      MENU_ENUM_LABEL_VALUE_QT_CHEATS_PREV_VALUE };
+   if (o != Qt::Horizontal || role != Qt::DisplayRole
+         || section < 0 || section >= columnCount())
+      return QVariant();
+   return QString::fromUtf8(msg_hash_to_str(m_matches ? found[section] : list[section]));
+}
+
+bool CheatsModel::setData(const QModelIndex &index, const QVariant &value, int role)
+{
+   companion_cheats_row_t row;
+   size_t cheat;
+   if (m_matches || role != Qt::CheckStateRole || index.column() != 0)
+      return false;
+   cheat = companion_cheats_view_cheat((size_t)index.row());
+   if (     !companion_cheats_row(cheat, &row)
+         || row.enabled == (value.toInt() == Qt::Checked)
+         || !companion_cheats_action(COMPANION_CHEATS_TOGGLE, cheat, NULL))
+      return false;
+   emit dataChanged(index, index);
+   return true;
+}
+
+Qt::ItemFlags CheatsModel::flags(const QModelIndex &index) const
+{
+   companion_cheats_status_t st;
+   Qt::ItemFlags f = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+   if (m_matches)
+      return f;
+   if (!index.isValid())
+      return Qt::ItemIsDropEnabled;
+   if (index.column() == 0)
+      f |= Qt::ItemIsUserCheckable;
+   companion_cheats_status(&st);
+   if (st.flags & COMPANION_CHEATS_F_MOVABLE)
+      f |= Qt::ItemIsDragEnabled;
+   return f;
+}
+
+Qt::DropActions CheatsModel::supportedDropActions() const
+{
+   return Qt::MoveAction;
+}
+
+QStringList CheatsModel::mimeTypes() const
+{
+   return QStringList() << QLatin1String(QT_CHEAT_ROW_MIME);
+}
+
+QMimeData *CheatsModel::mimeData(const QModelIndexList &indexes) const
+{
+   QMimeData *m = new QMimeData();
+   if (!indexes.isEmpty())
+      m->setData(QLatin1String(QT_CHEAT_ROW_MIME),
+            QByteArray::number(indexes.first().row()));
+   return m;
+}
+
+/* The move is the shared code's: the view is told nothing was
+ * dropped, or it would take the source row out as well */
+bool CheatsModel::dropMimeData(const QMimeData *data, Qt::DropAction action,
+      int row, int column, const QModelIndex &parent)
+{
+   int from;
+   (void)action;
+   (void)column;
+   if (!data || !data->hasFormat(QLatin1String(QT_CHEAT_ROW_MIME)))
+      return false;
+   from = data->data(QLatin1String(QT_CHEAT_ROW_MIME)).toInt();
+   if (row < 0)
+      row = parent.isValid() ? parent.row() : rowCount() - 1;
+   else if (row > from)
+      row--;
+   if (row >= 0 && row != from && companion_cheats_move((size_t)from, (size_t)row))
+      QMetaObject::invokeMethod(QObject::parent(), "refresh", Qt::QueuedConnection);
+   return false;
+}
+
+void CheatsModel::reload()
+{
+   beginResetModel();
+   endResetModel();
+}
+
+static QTableView *qt_cheat_table(QWidget *parent, CheatsModel *model,
+      bool multi)
+{
+   QTableView *t = new QTableView(parent);
+   t->setModel(model);
+   t->setSelectionBehavior(QAbstractItemView::SelectRows);
+   t->setSelectionMode(multi ? QAbstractItemView::ExtendedSelection
+         : QAbstractItemView::SingleSelection);
+   t->setContextMenuPolicy(Qt::CustomContextMenu);
+   t->verticalHeader()->hide();
+   t->horizontalHeader()->setStretchLastSection(true);
+   t->setShowGrid(false);
+   return t;
+}
+
+static QPushButton *qt_cheat_button(QWidget *parent, const char *label,
+      QObject *target, const char *slot)
+{
+   QPushButton *b = new QPushButton(QString::fromUtf8(label), parent);
+   QObject::connect(b, SIGNAL(clicked()), target, slot);
+   return b;
+}
+
+CheatsDialog::CheatsDialog(QWidget *parent) :
+   QDialog(parent)
+   ,m_list(new CheatsModel(false, this))
+   ,m_matches(new CheatsModel(true, this))
+   ,m_editing(0)
+{
+   static const unsigned flags[4] = {
+      COMPANION_CHEATS_F_APPLY_AFTER_LOAD, COMPANION_CHEATS_F_APPLY_AFTER_TOGGLE,
+      COMPANION_CHEATS_F_BIG_ENDIAN, COMPANION_CHEATS_F_HEX };
+   static const enum msg_hash_enums flag_labels[4] = {
+      MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_LOAD,
+      MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_TOGGLE,
+      MENU_ENUM_LABEL_VALUE_CHEAT_BIG_ENDIAN, MENU_ENUM_LABEL_VALUE_QT_CHEATS_HEX };
+   static const int button_actions[4] = { -1, COMPANION_CHEATS_RESET,
+      COMPANION_CHEATS_MOVE_UP, COMPANION_CHEATS_MOVE_DOWN };
+   int i;
+   QVBoxLayout *layout  = new QVBoxLayout(this);
+   QHBoxLayout *top     = new QHBoxLayout();
+   QWidget *listPage    = new QWidget();
+   QVBoxLayout *list    = new QVBoxLayout(listPage);
+   QHBoxLayout *search  = new QHBoxLayout();
+   QHBoxLayout *bottom  = new QHBoxLayout();
+   QWidget *findPage    = new QWidget();
+   QHBoxLayout *find    = new QHBoxLayout(findPage);
+   QVBoxLayout *left    = new QVBoxLayout();
+   QVBoxLayout *right   = new QVBoxLayout();
+   QGroupBox *sizeBox   = new QGroupBox(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_DATA_SIZE)), findPage);
+   QGroupBox *cmpBox    = new QGroupBox(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_COMPARISON)), findPage);
+   QVBoxLayout *sizes   = new QVBoxLayout(sizeBox);
+   QVBoxLayout *cmps    = new QVBoxLayout(cmpBox);
+   QHBoxLayout *value   = new QHBoxLayout();
+   QPushButton *manage  = new QPushButton(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANAGE)), this);
+   QMenu *menu          = new QMenu(manage);
+
+   setWindowTitle(QString::fromUtf8(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS)));
+   setObjectName("cheatsDialog");
+   resize(760, 560);
+
+   for (i = 0; i <= COMPANION_CHEATS_MANAGE_LAST; i++)
+      menu->addAction(QString::fromUtf8(companion_cheats_action_label(
+                  (enum companion_cheats_action)i))
+            + (i <= COMPANION_CHEATS_SAVE_AS ? QLatin1String("...") : QString()))->setData(i);
+   manage->setMenu(menu);
+   connect(menu, SIGNAL(triggered(QAction*)), this, SLOT(onManage(QAction*)));
+   top->addWidget(manage);
+   top->addWidget(qt_cheat_button(this, companion_cheats_action_label(COMPANION_CHEATS_APPLY),
+            this, SLOT(onButton())));
+   m_file = new QLabel(this);
+   m_file->setTextInteractionFlags(Qt::TextSelectableByMouse);
+   top->addWidget(m_file, 1);
+   m_searchButton = qt_cheat_button(this,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT), this, SLOT(onSearchToggled()));
+   top->addWidget(m_searchButton);
+   layout->addLayout(top);
+
+   for (i = 0; i < 4; i++)
+   {
+      m_flags[i] = new QCheckBox(QString::fromUtf8(msg_hash_to_str(flag_labels[i])), this);
+      m_flags[i]->setProperty("flag", flags[i]);
+      connect(m_flags[i], SIGNAL(clicked(bool)), this, SLOT(onFlag(bool)));
+   }
+   list->addWidget(m_flags[0]);
+   list->addWidget(m_flags[1]);
+   m_filter = new QLineEdit(listPage);
+   connect(m_filter, SIGNAL(textChanged(QString)), this, SLOT(onFilterChanged()));
+   search->addWidget(new QLabel(QString::fromUtf8(
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH)), listPage));
+   search->addWidget(m_filter, 1);
+   search->addWidget(qt_cheat_button(listPage,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_SEARCH_CLEAR), m_filter, SLOT(clear())));
+   list->addLayout(search);
+   m_listView = qt_cheat_table(listPage, m_list, false);
+   m_listView->setDragEnabled(true);
+   m_listView->setAcceptDrops(true);
+   m_listView->setDropIndicatorShown(true);
+   m_listView->setDragDropMode(QAbstractItemView::DragDrop);
+   m_listView->setColumnWidth(0, 460);
+   connect(m_listView, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(onRowMenu(QPoint)));
+   connect(m_listView, SIGNAL(doubleClicked(QModelIndex)), this, SLOT(onButton()));
+   connect(m_listView->selectionModel(),
+         SIGNAL(selectionChanged(QItemSelection,QItemSelection)), this, SLOT(onSelection()));
+   list->addWidget(m_listView, 1);
+   for (i = 0; i < 4; i++)
+   {
+      m_buttons[i] = qt_cheat_button(listPage, i == 0
+            ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_EDIT)
+            : companion_cheats_action_label((enum companion_cheats_action)button_actions[i]),
+            this, SLOT(onButton()));
+      m_buttons[i]->setProperty("action", button_actions[i]);
+      bottom->addWidget(m_buttons[i]);
+   }
+   bottom->addStretch(1);
+   list->addLayout(bottom);
+
+   /* the search page */
+   m_matchView = qt_cheat_table(findPage, m_matches, true);
+   connect(m_matchView, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(onMatchesMenu(QPoint)));
+   connect(m_matchView->selectionModel(),
+         SIGNAL(selectionChanged(QItemSelection,QItemSelection)), this, SLOT(onSearchLabels()));
+   m_count = new QLabel(findPage);
+   left->addWidget(m_matchView, 1);
+   left->addWidget(m_count);
+   m_run = qt_cheat_button(findPage, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH),
+         this, SLOT(onSearchRun()));
+   m_add = qt_cheat_button(findPage, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADD),
+         this, SLOT(onSearchRun()));
+   right->addWidget(m_run);
+   right->addWidget(m_add);
+   right->addWidget(qt_cheat_button(findPage, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET),
+            this, SLOT(onSearchReset())));
+   m_sizes = new QButtonGroup(this);
+   for (i = 0; i <= 5; i++)
+   {
+      QRadioButton *r = new QRadioButton(QString::fromUtf8(companion_cheats_field_choice(
+                  COMPANION_CHEAT_SEARCH_SIZE, (unsigned)i)), sizeBox);
+      m_sizes->addButton(r, i);
+      sizes->addWidget(r);
+   }
+#if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
+   connect(m_sizes, SIGNAL(idClicked(int)), this, SLOT(onSearchSize(int)));
+#else
+   connect(m_sizes, SIGNAL(buttonClicked(int)), this, SLOT(onSearchSize(int)));
+#endif
+   sizes->addWidget(m_flags[2]);
+   sizes->addWidget(m_flags[3]);
+   right->addWidget(sizeBox);
+   m_compare = new QButtonGroup(this);
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+   {
+      QRadioButton *r = new QRadioButton(cmpBox);
+      m_compare->addButton(r, i);
+      cmps->addWidget(r);
+   }
+   m_compare->button(COMPANION_CHEATS_SEARCH_EQ)->setChecked(true);
+#if (QT_VERSION >= QT_VERSION_CHECK(6, 0, 0))
+   connect(m_compare, SIGNAL(idClicked(int)), this, SLOT(onSearchLabels()));
+#else
+   connect(m_compare, SIGNAL(buttonClicked(int)), this, SLOT(onSearchLabels()));
+#endif
+   right->addWidget(cmpBox);
+   m_value = new QLineEdit(findPage);
+   connect(m_value, SIGNAL(textChanged(QString)), this, SLOT(onSearchLabels()));
+   connect(m_value, SIGNAL(returnPressed()), this, SLOT(onSearchRun()));
+   value->addWidget(new QLabel(QString::fromUtf8(
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ENTER_VALUE)), findPage));
+   value->addWidget(m_value, 1);
+   right->addLayout(value);
+   right->addStretch(1);
+   find->addLayout(left, 1);
+   find->addLayout(right, 1);
+
+   m_pages = new QStackedWidget(this);
+   m_pages->addWidget(listPage);
+   m_pages->addWidget(findPage);
+   layout->addWidget(m_pages, 1);
+}
+
+void CheatsDialog::showEvent(QShowEvent *event)
+{
+   qt_dialog_restore_geometry(this, COMPANION_WINDOW_CHEATS);
+   QDialog::showEvent(event);
+}
+
+void CheatsDialog::moveEvent(QMoveEvent *event)
+{
+   QDialog::moveEvent(event);
+   qt_dialog_persist_geometry(this, COMPANION_WINDOW_CHEATS);
+}
+
+void CheatsDialog::resizeEvent(QResizeEvent *event)
+{
+   QDialog::resizeEvent(event);
+   qt_dialog_persist_geometry(this, COMPANION_WINDOW_CHEATS);
+}
+
+void CheatsDialog::closeEvent(QCloseEvent *event)
+{
+   QDialog::closeEvent(event);
+   emit closed();
+}
+
+/* The view again: the rows, the switches, the current cheat */
+void CheatsDialog::refresh()
+{
+   int i;
+   char text[NAME_MAX_LENGTH * 2];
+   companion_cheats_status_t st;
+   companion_cheats_view(m_filter->text().toUtf8().constData());
+   m_list->reload();
+   companion_cheats_text(COMPANION_CHEATS_TEXT_FILE, text, sizeof(text));
+   m_file->setText(QString::fromUtf8(text));
+   companion_cheats_status(&st);
+   for (i = 0; i < 4; i++)
+      m_flags[i]->setChecked((st.flags & m_flags[i]->property("flag").toUInt()) != 0);
+   if (m_pages->currentIndex() == 1)
+      fillMatches();
+   onSelection();
+}
+
+/* Changed elsewhere: what is shown follows */
+void CheatsDialog::cheatsChanged(unsigned what)
+{
+   if (!isVisible())
+      return;
+   if (what & COMPANION_CHEATS_CHANGED_LIST)
+   {
+      if (m_editor)
+         m_editor->hide();
+      refresh();
+   }
+   else if (what & COMPANION_CHEATS_CHANGED_MATCHES)
+      fillMatches();
+}
+
+int CheatsDialog::selectedCheat() const
+{
+   QModelIndexList rows = m_listView->selectionModel()->selectedRows();
+   size_t cheat;
+   if (rows.isEmpty())
+      return -1;
+   cheat = companion_cheats_view_cheat((size_t)rows.first().row());
+   return cheat == (size_t)-1 ? -1 : (int)cheat;
+}
+
+void CheatsDialog::onFilterChanged()
+{
+   refresh();
+}
+
+/* The buttons that act on the selected cheat */
+void CheatsDialog::onSelection()
+{
+   companion_cheats_row_t row;
+   companion_cheats_status_t st;
+   int cheat = selectedCheat();
+   bool any  = cheat >= 0 && companion_cheats_row((size_t)cheat, &row);
+   companion_cheats_status(&st);
+   m_buttons[0]->setEnabled(any);
+   m_buttons[1]->setEnabled(any && row.can_reset);
+   m_buttons[2]->setEnabled(any && (st.flags & COMPANION_CHEATS_F_MOVABLE));
+   m_buttons[3]->setEnabled(any && (st.flags & COMPANION_CHEATS_F_MOVABLE));
+}
+
+void CheatsDialog::act(int what, int cheat)
+{
+   if (cheat < 0 || !companion_cheats_action((enum companion_cheats_action)what,
+            (size_t)cheat, NULL))
+      return;
+   if (what != COMPANION_CHEATS_TOGGLE && what != COMPANION_CHEATS_RESET && m_editor)
+      m_editor->hide();
+   refresh();
+   if (what == COMPANION_CHEATS_MOVE_UP || what == COMPANION_CHEATS_MOVE_DOWN)
+      m_listView->selectRow(what == COMPANION_CHEATS_MOVE_UP ? cheat - 1 : cheat + 1);
+   else if (what == COMPANION_CHEATS_RESET && m_editor && m_editor->isVisible())
+      buildEditor();
+}
+
+/* Apply, Edit (the button or a double click) and the selected cheat's */
+void CheatsDialog::onButton()
+{
+   QVariant action = sender() ? sender()->property("action") : QVariant();
+   if (!action.isValid() && sender() != m_listView)
+   {
+      companion_cheats_action(COMPANION_CHEATS_APPLY, 0, NULL);
+      return;
+   }
+   if (!action.isValid() || action.toInt() < 0)
+      editCheat(selectedCheat());
+   else
+      act(action.toInt(), selectedCheat());
+}
+
+void CheatsDialog::onManage(QAction *action)
+{
+   char dir[DIR_MAX_LENGTH];
+   int what = action->data().toInt();
+   QString path;
+   if (what <= COMPANION_CHEATS_SAVE_AS)
+   {
+      QString title = QString::fromUtf8(companion_cheats_action_label(
+               (enum companion_cheats_action)what));
+      QString filter = QLatin1String("*.cht");
+      companion_cheats_browse_dir(dir, sizeof(dir));
+      path = what == COMPANION_CHEATS_SAVE_AS
+         ? QFileDialog::getSaveFileName(this, title, QString::fromUtf8(dir), filter)
+         : QFileDialog::getOpenFileName(this, title, QString::fromUtf8(dir), filter);
+      if (path.isEmpty())
+         return;
+   }
+   if (m_editor)
+      m_editor->hide();
+   companion_cheats_action((enum companion_cheats_action)what, 0,
+         path.isEmpty() ? NULL : path.toUtf8().constData());
+   refresh();
+}
+
+void CheatsDialog::onRowMenu(const QPoint &pos)
+{
+   int i;
+   QMenu menu(this);
+   QModelIndex index = m_listView->indexAt(pos);
+   if (!index.isValid())
+      return;
+   m_listView->selectRow(index.row());
+   for (i = COMPANION_CHEATS_ROW_FIRST; i <= COMPANION_CHEATS_ROW_LAST; i++)
+      menu.addAction(QString::fromUtf8(companion_cheats_action_label(
+                  (enum companion_cheats_action)i)))->setData(i);
+   connect(&menu, SIGNAL(triggered(QAction*)), this, SLOT(onRowAction(QAction*)));
+   menu.exec(m_listView->viewport()->mapToGlobal(pos));
+}
+
+void CheatsDialog::onRowAction(QAction *action)
+{
+   act(action->data().toInt(), selectedCheat());
+}
+
+void CheatsDialog::onFlag(bool on)
+{
+   companion_cheats_set_flag(sender()->property("flag").toUInt(), on);
+   if (sender() == m_flags[2] || sender() == m_flags[3])
+   {
+      m_matches->reload();
+      onSearchLabels();
+   }
+}
+
+/* --- One cheat's fields: a window of their own, as Win32 and Cocoa --- */
+
+void CheatsDialog::editCheat(int cheat)
+{
+   if (cheat < 0)
+      return;
+   if (!m_editor)
+   {
+      m_editor = new QDialog(this);
+      new QFormLayout(m_editor);
+   }
+   m_editing = (size_t)cheat;
+   buildEditor();
+   m_editor->show();
+   m_editor->raise();
+}
+
+void CheatsDialog::buildEditor()
+{
+   unsigned f, v;
+   char text[64];
+   companion_cheats_row_t row;
+   QFormLayout *form = qobject_cast<QFormLayout*>(m_editor->layout());
+   QPushButton *close;
+   while (form->count())
+   {
+      QLayoutItem *item = form->takeAt(0);
+      if (item->widget())
+         item->widget()->deleteLater();
+      delete item;
+   }
+   for (f = 0; f < COMPANION_CHEAT_FIELD_COUNT; f++)
+   {
+      companion_cheat_field_info_t info;
+      QWidget *control;
+      enum companion_cheat_field field = (enum companion_cheat_field)f;
+      if (!companion_cheats_field(m_editing, field, &info))
+         continue;
+      if (info.kind == COMPANION_CHEAT_KIND_CHOICE)
+      {
+         QComboBox *c = new QComboBox(m_editor);
+         for (v = info.min; v <= info.max; v++)
+            c->addItem(QString::fromUtf8(companion_cheats_field_choice(field, v)));
+         c->setCurrentIndex((int)(companion_cheats_field_value(m_editing, field) - info.min));
+         connect(c, SIGNAL(currentIndexChanged(int)), this, SLOT(onFieldChoice(int)));
+         control = c;
+      }
+      else if (info.kind == COMPANION_CHEAT_KIND_BOOL)
+      {
+         QCheckBox *c = new QCheckBox(m_editor);
+         c->setChecked(companion_cheats_field_value(m_editing, field) != 0);
+         connect(c, SIGNAL(toggled(bool)), this, SLOT(onFieldBool(bool)));
+         control = c;
+      }
+      else
+      {
+         QLineEdit *e = new QLineEdit(QString::fromUtf8(companion_cheats_field_text(
+                     m_editing, field, text, sizeof(text))), m_editor);
+         connect(e, SIGNAL(editingFinished()), this, SLOT(onFieldText()));
+         control = e;
+      }
+      control->setProperty("field", f);
+      control->setMinimumWidth(300);
+      form->addRow(QString::fromUtf8(msg_hash_to_str((enum msg_hash_enums)info.label)), control);
+   }
+   close = new QPushButton(QLatin1String("Close"), m_editor);
+   connect(close, SIGNAL(clicked()), m_editor, SLOT(hide()));
+   form->addRow(QString(), close);
+   if (companion_cheats_row(m_editing, &row))
+      m_editor->setWindowTitle(QString::fromUtf8(row.desc));
+   m_editor->adjustSize();
+}
+
+/* A field was written: what the row shows, and other fields after a
+ * change of the ones that decide which apply */
+void CheatsDialog::fieldDone(QObject *control)
+{
+   companion_cheat_field_info_t info;
+   if (     companion_cheats_field(m_editing, (enum companion_cheat_field)
+               control->property("field").toUInt(), &info)
+         && (info.flags & COMPANION_CHEAT_FIELD_RELAYOUT))
+      QMetaObject::invokeMethod(this, "buildEditor", Qt::QueuedConnection);
+   m_list->reload();
+   onSelection();
+}
+
+void CheatsDialog::onFieldText()
+{
+   char text[64];
+   QLineEdit *e = qobject_cast<QLineEdit*>(sender());
+   enum companion_cheat_field f;
+   if (!e)
+      return;
+   f = (enum companion_cheat_field)e->property("field").toUInt();
+   companion_cheats_field_set_text(m_editing, f, e->text().toUtf8().constData());
+   e->setText(QString::fromUtf8(companion_cheats_field_text(m_editing, f, text, sizeof(text))));
+   fieldDone(e);
+}
+
+void CheatsDialog::onFieldChoice(int index)
+{
+   companion_cheat_field_info_t info;
+   enum companion_cheat_field f = (enum companion_cheat_field)
+      sender()->property("field").toUInt();
+   if (index >= 0 && companion_cheats_field(m_editing, f, &info))
+      companion_cheats_field_set_value(m_editing, f, info.min + (unsigned)index);
+   fieldDone(sender());
+}
+
+void CheatsDialog::onFieldBool(bool on)
+{
+   companion_cheats_field_set_value(m_editing,
+         (enum companion_cheat_field)sender()->property("field").toUInt(), on ? 1 : 0);
+   fieldDone(sender());
+}
+
+/* --- The search page --------------------------------------------------- */
+
+void CheatsDialog::onSearchToggled()
+{
+   bool on = m_pages->currentIndex() == 0;
+   m_pages->setCurrentIndex(on ? 1 : 0);
+   m_searchButton->setText(QString::fromUtf8(msg_hash_to_str(on
+               ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
+               : MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT)));
+   if (on)
+   {
+      companion_cheats_status_t st;
+      companion_cheats_status(&st);
+      if (!(st.flags & COMPANION_CHEATS_F_SEARCHING))
+         companion_cheats_search_start();
+      fillMatches();
+   }
+   else
+      refresh();
+}
+
+/* The search's state: its size, the matches, the count */
+void CheatsDialog::fillMatches()
+{
+   char text[96];
+   companion_cheats_status_t st;
+   companion_cheats_status(&st);
+   if (m_sizes->button((int)st.search_size))
+      m_sizes->button((int)st.search_size)->setChecked(true);
+   m_matches->reload();
+   companion_cheats_text(COMPANION_CHEATS_TEXT_MATCHES, text, sizeof(text));
+   m_count->setText(QString::fromUtf8(text));
+   onSearchLabels();
+}
+
+/* The comparisons' wording with the value in it, and what may run */
+void CheatsDialog::onSearchLabels()
+{
+   int i;
+   char text[160];
+   QByteArray value                  = m_value->text().toUtf8();
+   enum companion_cheats_search kind = (enum companion_cheats_search)m_compare->checkedId();
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+   {
+      companion_cheats_search_label((enum companion_cheats_search)i,
+            value.constData(), text, sizeof(text));
+      m_compare->button(i)->setText(QString::fromUtf8(text));
+   }
+   m_value->setEnabled(companion_cheats_search_uses_value(kind));
+   m_run->setEnabled(companion_cheats_search_ready(kind, value.constData()));
+   m_add->setEnabled(m_matchView->selectionModel()->hasSelection());
+}
+
+/* Search, or Add: the two buttons of the page that act on the matches */
+void CheatsDialog::onSearchRun()
+{
+   if (sender() == m_add)
+   {
+      matchesEach(true);
+      return;
+   }
+   if (companion_cheats_search_run((enum companion_cheats_search)m_compare->checkedId(),
+            m_value->text().toUtf8().constData()))
+      fillMatches();
+}
+
+void CheatsDialog::onSearchReset()
+{
+   companion_cheats_search_start();
+   fillMatches();
+}
+
+/* A new size starts the search over */
+void CheatsDialog::onSearchSize(int size)
+{
+   companion_cheats_search_set_size((unsigned)size);
+   fillMatches();
+}
+
+/* Each selected match, in order: a cheat on it, or out of the matches */
+void CheatsDialog::matchesEach(bool add)
+{
+   int i;
+   size_t removed       = 0;
+   QModelIndexList rows = m_matchView->selectionModel()->selectedRows();
+   std::sort(rows.begin(), rows.end());
+   for (i = 0; i < rows.size(); i++)
+   {
+      if (add)
+         companion_cheats_match_add((size_t)rows[i].row());
+      else if (companion_cheats_match_remove((size_t)rows[i].row() - removed))
+         removed++;
+   }
+   if (!add)
+   {
+      m_matchView->clearSelection();
+      fillMatches();
+   }
+}
+
+void CheatsDialog::onMatchesMenu(const QPoint &pos)
+{
+   char text[96];
+   QMenu menu(this);
+   QAction *add, *remove, *all, *chosen;
+   add    = menu.addAction(QString::fromUtf8(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADD)));
+   remove = menu.addAction(QString::fromUtf8(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_REMOVE_MATCH)));
+   companion_cheats_text(COMPANION_CHEATS_TEXT_ADD_ALL, text, sizeof(text));
+   all    = menu.addAction(QString::fromUtf8(text));
+   chosen = menu.exec(m_matchView->viewport()->mapToGlobal(pos));
+   if (chosen == add || chosen == remove)
+      matchesEach(chosen == add);
+   else if (chosen == all)
+      companion_cheats_match_add_all();
+}
+#endif
+
 /* the window whose capture of a controller button is under way */
 ControlsDialog *ControlsDialog::s_detect = NULL;
 

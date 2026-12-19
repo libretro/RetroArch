@@ -2105,6 +2105,7 @@ static struct config_array_setting *populate_settings_array(
    SETTING_ARRAY("desktop_menu_core_options_window", settings->arrays.desktop_menu_core_options_window, false, NULL, true);
    SETTING_ARRAY("desktop_menu_shader_params_window", settings->arrays.desktop_menu_shader_params_window, false, NULL, true);
    SETTING_ARRAY("desktop_menu_controls_window", settings->arrays.desktop_menu_controls_window, false, NULL, true);
+   SETTING_ARRAY("desktop_menu_cheats_window", settings->arrays.desktop_menu_cheats_window, false, NULL, true);
    SETTING_ARRAY("desktop_menu_options_window",  settings->arrays.desktop_menu_options_window, false, NULL, true);
 #endif
    SETTING_ARRAY("audio_device",                 settings->arrays.audio_device, false, NULL, true);

@@ -16,7 +16,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 LC=libretro-common
 INC="-I. -I$LC/include -Ideps -Igfx/include"
-DEFS="-DRARCH_INTERNAL -DHAVE_MENU -DHAVE_GLSL -DHAVE_CONFIGFILE -DHAVE_THREADS -DHAVE_COCOA -DTARGET_OS_OSX=1 -DHAVE_RPNG -DHAVE_RTGA -DHAVE_COMPANION_WIMP -DCOMPANION_TEST_NO_MAIN -DCOMPANION_CORE_TESTING"
+DEFS="-DRARCH_INTERNAL -DHAVE_MENU -DHAVE_GLSL -DHAVE_CONFIGFILE -DHAVE_THREADS -DHAVE_COCOA -DTARGET_OS_OSX=1 -DHAVE_RPNG -DHAVE_RTGA -DHAVE_CHEATS -DHAVE_COMPANION_WIMP -DCOMPANION_TEST_NO_MAIN -DCOMPANION_CORE_TESTING"
 
 CSRCS="ui/companion/companion_core.c \
        gfx/gfx_thumbnail_results.c \
@@ -24,8 +24,11 @@ CSRCS="ui/companion/companion_core.c \
        ui/companion/companion_thumbs.c \
        ui/companion/companion_dock.c \
        ui/companion/companion_controls.c \
+       ui/companion/companion_cheats.c \
+       cheat_manager.c \
        gfx/gfx_anim_preview.c \
        ui/companion/test/companion_core_stubs.c \
+       ui/companion/test/companion_cheats_stubs.c \
        ui/companion/test/companion_core_test.c \
        playlist.c core_option_manager.c $LC/lists/nested_list.c $LC/file/config_file_io.c \
        $LC/formats/json/rjson.c $LC/formats/image_texture.c $LC/streams/image_texture_file.c $LC/formats/image_transfer.c \

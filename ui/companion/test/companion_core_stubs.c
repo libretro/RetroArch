@@ -183,11 +183,12 @@ struct retro_keybind *input_config_bind_edit(unsigned user, unsigned id)
    return &stub_user_binds[id];
 }
 
-/* retroarch_ctl (core_option_manager asks whether a core is running). */
+/* retroarch_ctl: whether a core runs, as a test sets it */
+bool companion_test_core_loaded = false;
 bool retroarch_ctl(enum rarch_ctl_state state, void *data)
 {
-   (void)state; (void)data;
-   return false;
+   (void)data;
+   return state == RARCH_CTL_IS_CORE_LOADED && companion_test_core_loaded;
 }
 
 /* The menu shader, fabricated: two parameters. */

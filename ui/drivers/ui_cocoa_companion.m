@@ -44,6 +44,7 @@
 
 #include <defines/cocoa_defines.h>
 #include "cocoa/cocoa_common.h"
+#include "../companion/companion_cheats.h"
 #include "cocoa/apple_platform.h"
 #ifndef GNUSTEP
 #include "../../apple_runtime.h"
@@ -85,6 +86,15 @@
 #define COMPANION_SCALE_UP_DOWN     ((NSImageScaling)3)
 #define COMPANION_APPKIT_10_5       949.0
 /* Views one pane can hold: the Shortcuts buttons are the most. */
+/* A switch and a radio button: their older names before the 10.12 SDK */
+#if defined(GNUSTEP) || !defined(MAC_OS_X_VERSION_MAX_ALLOWED) || MAC_OS_X_VERSION_MAX_ALLOWED < 101200
+#define COMPANION_BTN_SWITCH        NSSwitchButton
+#define COMPANION_BTN_RADIO         NSRadioButton
+#else
+#define COMPANION_BTN_SWITCH        NSButtonTypeSwitch
+#define COMPANION_BTN_RADIO         NSButtonTypeRadio
+#endif
+
 #define CC_PANE_MAX (COMPANION_SHORTCUT_COUNT + 4)
 
 /* Window base coordinates to screen coordinates and back: the offset is
@@ -233,6 +243,15 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
  * and calls -setImage:forRow: as they arrive. */
 /* The boxart pane: an image dropped on it becomes the selected entry's
  * thumbnail of the pane's type (Qt's ThumbnailWidget). */
+/* Whether the strip has a button for a shortcut: no Controls window
+ * here, and no Cheats window in a build without cheats */
+static bool cc_scut_offered(const companion_shortcut_t *sc)
+{
+   return sc && !(sc->kind == COMPANION_SHORTCUT_WINDOW
+         && sc->target == COMPANION_WINDOW_CHEATS
+         && !companion_cheats_available());
+}
+
 @interface RACompanionBoxart : NSImageView
 {
 @public
@@ -389,6 +408,22 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
    BOOL shpBuilt, shpSyncing;
    rarch_setting_t *shpTop[5];
    float quickMenuOpacity; /* as last applied to the two above, 0 none yet */
+   /* View > Cheats: the list page, the search page, the window of a
+    * cheat's fields */
+   NSWindow *chtWindow;   NSTableView *chtTable, *chtMatches;
+   NSScrollView *chtListScroll, *chtMatchScroll;
+   NSTextField *chtFile, *chtFilter, *chtFilterLabel, *chtCount, *chtValue;
+   NSTextField *chtValueLabel, *chtCmpTitle, *chtSizeTitle;
+   NSButton *chtManage, *chtApply, *chtSearchButton, *chtAutoLoad, *chtAutoToggle;
+   NSButton *chtClear, *chtEdit, *chtReset, *chtUp, *chtDown, *chtRun, *chtAdd;
+   NSButton *chtSearchReset, *chtBigEndian, *chtHex;
+   NSButton *chtCmp[COMPANION_CHEATS_SEARCH_COUNT];
+   NSButton *chtSize[6];
+   NSMenuItem *chtAddAll;
+   BOOL chtSearchPage;
+   NSInteger chtDragRow;
+   NSWindow *chtEditor;
+   size_t chtEditing;
    NSWindow *setWindow;   NSTableView *setTable;    /* View > Options */
    NSWindow *scWindow;    NSTableView *scTable;     /* View > Controller Shortcuts */
    NSWindow *ctlWindow;   NSTableView *ctlTable;    /* View > Controls */
@@ -558,6 +593,25 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (id)ctlValueAt:(NSInteger)row column:(NSString*)cid;
 - (void)ctlSetValue:(id)obj row:(NSInteger)row;
 - (BOOL)ctlEditable:(NSInteger)row;
+- (void)showCheats:(id)sender;
+- (void)chtLayout;
+- (void)chtFill;
+- (id)chtValueForTable:(NSTableView*)tv column:(NSString*)cid row:(NSInteger)row;
+- (void)chtSearchLabels;
+- (void)cheatsChanged:(unsigned)what;
+- (void)chtSelectionChanged;
+- (NSInteger)chtRowsOf:(NSTableView*)tv;
+- (BOOL)chtSetValue:(id)obj table:(NSTableView*)tv column:(NSTableColumn*)col
+   row:(NSInteger)row;
+- (BOOL)chtDropAt:(NSInteger)row;
+#ifdef HAVE_CHEATS
+- (void)chtPage:(BOOL)search;
+- (void)chtEditorBuild;
+- (void)chtMatchFill;
+- (NSInteger)chtSelectedCheat;
+- (BOOL)chtAct:(enum companion_cheats_action)what cheat:(NSInteger)cheat;
+- (BOOL)chtMoveFrom:(NSInteger)from to:(NSInteger)to;
+#endif
 - (void)shaderApply:(id)sender;
 - (void)shaderResetPass:(id)sender;
 - (void)passChosen:(id)sender;
@@ -682,6 +736,13 @@ static void cc_on_thumbnails_changed(void *ud)
       [CC_CTRL(w) thumbnailsChanged];
 }
 
+static void cc_on_cheats_changed(void *ud, unsigned what)
+{
+   ui_companion_cocoa_wimp_t *w = (ui_companion_cocoa_wimp_t*)ud;
+   if (w && w->controller)
+      [CC_CTRL(w) cheatsChanged:what];
+}
+
 static const companion_callbacks_t cc_callbacks = {
    cc_on_playlists_changed,
    cc_on_playlist_changed,
@@ -691,7 +752,9 @@ static const companion_callbacks_t cc_callbacks = {
    cc_on_scan_finished,
    NULL, /* on_thumbnail_downloaded */
    cc_on_browse_changed,
-   cc_on_thumbnails_changed
+   cc_on_thumbnails_changed,
+   NULL, /* on_delete_finished */
+   cc_on_cheats_changed
 };
 
 /* --- Controller ------------------------------------------------------- */
@@ -1830,6 +1893,12 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS))
       action:@selector(showShaderParams:) keyEquivalent:@""];
    [item setTarget:self];
+   if (companion_cheats_available())
+   {
+      item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS))
+         action:@selector(showCheats:) keyEquivalent:@""];
+      [item setTarget:self];
+   }
    item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS))
       action:@selector(showOptions:) keyEquivalent:@","];
    [item setTarget:self];
@@ -2639,6 +2708,11 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    }
    if (ctlWindow && [note object] == ctlWindow)
       [self windowRowStore:ctlWindow row:COMPANION_WINDOW_CONTROLS];
+   if (chtWindow && [note object] == chtWindow)
+   {
+      [self chtLayout];
+      [self windowRowStore:chtWindow row:COMPANION_WINDOW_CHEATS];
+   }
    if ([note object] != window)
       return;
    [self layoutViews];
@@ -2660,6 +2734,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
       [self windowRowStore:shpWindow row:COMPANION_WINDOW_SHADER_PARAMS];
    if (ctlWindow && [note object] == ctlWindow)
       [self windowRowStore:ctlWindow row:COMPANION_WINDOW_CONTROLS];
+   if (chtWindow && [note object] == chtWindow)
+      [self windowRowStore:chtWindow row:COMPANION_WINDOW_CHEATS];
    if ([note object] == window)
       [self geometryStore];
 }
@@ -2792,6 +2868,9 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    RELEASE(stopButton);
    if (optsWindow) { [optsWindow orderOut:nil]; RELEASE(optsWindow); }
    if (shpWindow)  { [shpWindow orderOut:nil];  RELEASE(shpWindow); }
+   if (chtEditor)  { [chtEditor orderOut:nil];  RELEASE(chtEditor); }
+   if (chtWindow)  { [chtWindow orderOut:nil];  RELEASE(chtWindow); }
+   RELEASE(chtTable); RELEASE(chtMatches);
    if (setWindow)  { [setWindow orderOut:nil];  RELEASE(setWindow); }
    if (scWindow)   { [scWindow orderOut:nil];   RELEASE(scWindow); }
    if (ctlWindow)  { [ctlWindow orderOut:nil];  RELEASE(ctlWindow); }
@@ -2917,8 +2996,11 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView*)tv
 {
+   NSInteger n;
    if (!wimp)
       return 0;
+   if ((n = [self chtRowsOf:tv]) >= 0)
+      return n;
    if (tv == setTable)
       return (NSInteger)companion_core_setting_count(wimp->core);
    if (tv == scTable)
@@ -2946,6 +3028,9 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
 
    if (!wimp || row < 0)
       return @"";
+
+   if (tv == chtTable || tv == chtMatches)
+      return [self chtValueForTable:tv column:[col identifier] row:row];
 
    if (tv == playlists)
    {
@@ -3050,6 +3135,16 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
 - (void)tableViewSelectionDidChange:(NSNotification*)note
 {
    int row;
+   if (chtMatches && [note object] == chtMatches)
+   {
+      [self chtSearchLabels];
+      return;
+   }
+   if (chtTable && [note object] == chtTable)
+   {
+      [self chtSelectionChanged];
+      return;
+   }
    if (!wimp)
       return;
    if ([note object] == entries)
@@ -3157,7 +3252,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
       companion_controls_detect_stop(&ctl);
    if (     (optsWindow && [note object] == optsWindow)
          || (shpWindow && [note object] == shpWindow)
-         || (ctlWindow && [note object] == ctlWindow))
+         || (ctlWindow && [note object] == ctlWindow)
+         || (chtWindow && [note object] == chtWindow))
    {
       [self cycleWindowHidden:(NSWindow*)[note object]];
       return;
@@ -3180,7 +3276,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    if (     [note object] == window
          || (optsWindow && [note object] == optsWindow)
          || (shpWindow && [note object] == shpWindow)
-         || (ctlWindow && [note object] == ctlWindow))
+         || (ctlWindow && [note object] == ctlWindow)
+         || (chtWindow && [note object] == chtWindow))
       [self performSelector:@selector(cycleCheckKey:) withObject:nil afterDelay:0];
    if ([note object] != window || [window isVisible])
       return;
@@ -3913,6 +4010,17 @@ static const char *cc_thumb_subdir(int t)
  * at draw time for the table; the aggregate stays untouched. */
 - (void)controlTextDidChange:(NSNotification*)note
 {
+   /* the Cheats window's boxes: its filter, and the value of a search */
+   if (chtWindow && [note object] == chtFilter)
+   {
+      [self chtFill];
+      return;
+   }
+   if (chtWindow && [note object] == chtValue)
+   {
+      [self chtSearchLabels];
+      return;
+   }
    if ([note object] == searchField)
    {
       const char *raw = [[searchField stringValue] UTF8String];
@@ -4198,7 +4306,13 @@ static const char *cc_thumb_subdir(int t)
 - (NSDragOperation)tableView:(NSTableView*)tv validateDrop:(id)info
       proposedRow:(NSInteger)row proposedDropOperation:(NSTableViewDropOperation)op
 {
-   (void)row; (void)op; (void)info;
+   (void)op; (void)info;
+   if (tv == chtTable)
+   {
+      /* a cheat dragged between two others */
+      [tv setDropRow:row dropOperation:NSTableViewDropAbove];
+      return chtDragRow >= 0 ? NSDragOperationMove : NSDragOperationNone;
+   }
    return (tv == entries && !browseMode) ? NSDragOperationCopy : NSDragOperationNone;
 }
 
@@ -4206,7 +4320,9 @@ static const char *cc_thumb_subdir(int t)
       dropOperation:(NSTableViewDropOperation)op
 {
    NSArray *files;
-   (void)row; (void)op;
+   (void)op;
+   if (tv == chtTable)
+      return [self chtDropAt:row];
    if (tv != entries || browseMode)
       return NO;
    files = [[info draggingPasteboard] propertyListForType:companion_filenames_type()];
@@ -4262,6 +4378,885 @@ static const char *cc_thumb_subdir(int t)
    return win;
 }
 
+/* --- Cheats window ---------------------------------------------------------
+ *
+ * companion_cheats.h drawn as native views: a table of the rows of its
+ * view (the first column the cheat's switch), dragged or moved with
+ * Up and Down; Edit opens the fields of a cheat in a window of its own;
+ * the search button turns the window to the cheat search. */
+
+#ifdef HAVE_CHEATS
+static NSString *const cc_cht_row_type = @"org.libretro.retroarch.cheat-row";
+
+/* The window's views of each page, by the order they are laid out */
+- (void)chtPage:(BOOL)search
+{
+   NSUInteger i;
+   NSView *lists[] = { chtManage, chtApply, chtAutoLoad, chtAutoToggle,
+      chtFilterLabel, chtFilter, chtClear, chtListScroll, chtEdit, chtReset,
+      chtUp, chtDown };
+   NSView *finds[] = { chtMatchScroll, chtRun, chtAdd, chtSearchReset,
+      chtCount, chtCmpTitle, chtSizeTitle, chtBigEndian, chtHex,
+      chtValueLabel, chtValue };
+   chtSearchPage = search;
+   for (i = 0; i < sizeof(lists) / sizeof(lists[0]); i++)
+      [lists[i] setHidden:search];
+   for (i = 0; i < sizeof(finds) / sizeof(finds[0]); i++)
+      [finds[i] setHidden:!search];
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+      [chtCmp[i] setHidden:!search];
+   for (i = 0; i < 6; i++)
+      [chtSize[i] setHidden:!search];
+   [chtSearchButton setTitle:BOXSTRING(msg_hash_to_str(search
+            ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
+            : MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT))];
+}
+
+/* The views in place, from the top (Cocoa counts from the bottom) */
+- (void)chtLayout
+{
+   NSRect b;
+   CGFloat W, H, m = 8.0, bh = CC_CTRL_H, x, y, half, rx, rw, gy;
+   NSUInteger i;
+   if (!chtWindow)
+      return;
+   b = [[chtWindow contentView] bounds];
+   W = b.size.width;
+   H = b.size.height;
+#define CHT_TOP(top, h) (H - (top) - (h))
+   [chtManage setFrame:NSMakeRect(m, CHT_TOP(m, bh), 90.0, bh)];
+   [chtApply setFrame:NSMakeRect(m + 96.0, CHT_TOP(m, bh), 130.0, bh)];
+   [chtSearchButton setFrame:NSMakeRect(W - m - 210.0, CHT_TOP(m, bh), 210.0, bh)];
+   /* the current cheat: after the buttons of the list page, first on the search's */
+   x = chtSearchPage ? m : m + 234.0;
+   [chtFile setFrame:NSMakeRect(x, CHT_TOP(m + 3.0, CC_LABEL_H),
+         W - m - 210.0 - 8.0 - x > 60.0 ? W - m - 210.0 - 8.0 - x : 60.0, CC_LABEL_H)];
+   y = m + bh + m;
+
+   /* the list page */
+   [chtAutoLoad setFrame:NSMakeRect(m, CHT_TOP(y, 20.0), W - 2 * m, 20.0)];
+   y += 22.0;
+   [chtAutoToggle setFrame:NSMakeRect(m, CHT_TOP(y, 20.0), W - 2 * m, 20.0)];
+   y += 26.0;
+   [chtFilterLabel setFrame:NSMakeRect(m, CHT_TOP(y + 3.0, CC_LABEL_H), 50.0, CC_LABEL_H)];
+   [chtFilter setFrame:NSMakeRect(m + 54.0, CHT_TOP(y, 22.0), W - 2 * m - 54.0 - 70.0, 22.0)];
+   [chtClear setFrame:NSMakeRect(W - m - 64.0, CHT_TOP(y, 22.0), 64.0, 22.0)];
+   y += 28.0;
+   [chtListScroll setFrame:NSMakeRect(0, bh + 2 * m, W, H - y - bh - 2 * m)];
+   [chtEdit setFrame:NSMakeRect(m, m, 70.0, bh)];
+   [chtReset setFrame:NSMakeRect(m + 76.0, m, 70.0, bh)];
+   [chtUp setFrame:NSMakeRect(m + 152.0, m, 80.0, bh)];
+   [chtDown setFrame:NSMakeRect(m + 238.0, m, 80.0, bh)];
+
+   /* the search page: the table has the left half, the rest the right */
+   y    = m + bh + m;
+   half = floor(W / 2.0);
+   [chtMatchScroll setFrame:NSMakeRect(m, 2 * m + CC_LABEL_H, half - 2 * m,
+         H - y - 2 * m - CC_LABEL_H)];
+   [chtCount setFrame:NSMakeRect(m, m, half - 2 * m, CC_LABEL_H)];
+   rx = half + m;
+   rw = W - half - 2 * m;
+   [chtRun setFrame:NSMakeRect(rx, CHT_TOP(y, bh), rw, bh)];
+   y += bh + 4.0;
+   [chtAdd setFrame:NSMakeRect(rx, CHT_TOP(y, bh), rw, bh)];
+   y += bh + 4.0;
+   [chtSearchReset setFrame:NSMakeRect(rx, CHT_TOP(y, bh), rw, bh)];
+   y += bh + m;
+   [chtSizeTitle setFrame:NSMakeRect(rx, CHT_TOP(y, CC_LABEL_H), rw, CC_LABEL_H)];
+   y += CC_LABEL_H + 2.0;
+   for (i = 0; i < 6; i++, y += 22.0)
+      [chtSize[i] setFrame:NSMakeRect(rx + 8.0, CHT_TOP(y, 20.0), rw - 8.0, 20.0)];
+   [chtBigEndian setFrame:NSMakeRect(rx + 8.0, CHT_TOP(y, 20.0), rw - 8.0, 20.0)];
+   y += 22.0;
+   [chtHex setFrame:NSMakeRect(rx + 8.0, CHT_TOP(y, 20.0), rw - 8.0, 20.0)];
+   y += 22.0 + m;
+   [chtCmpTitle setFrame:NSMakeRect(rx, CHT_TOP(y, CC_LABEL_H), rw, CC_LABEL_H)];
+   y += CC_LABEL_H + 2.0;
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++, y += 22.0)
+      [chtCmp[i] setFrame:NSMakeRect(rx + 8.0, CHT_TOP(y, 20.0), rw - 8.0, 20.0)];
+   y += m;
+   gy = y;
+   [chtValueLabel setFrame:NSMakeRect(rx, CHT_TOP(gy + 3.0, CC_LABEL_H), 100.0, CC_LABEL_H)];
+   [chtValue setFrame:NSMakeRect(rx + 104.0, CHT_TOP(gy, 22.0),
+         rw > 110.0 ? rw - 104.0 : 20.0, 22.0)];
+#undef CHT_TOP
+}
+
+
+/* The cheat of the selected row, -1 for none */
+- (NSInteger)chtSelectedCheat
+{
+   NSInteger row = [chtTable selectedRow];
+   size_t cheat  = row < 0 ? (size_t)-1 : companion_cheats_view_cheat((size_t)row);
+   return cheat == (size_t)-1 ? -1 : (NSInteger)cheat;
+}
+
+/* The buttons that act on the selected cheat */
+- (void)chtSelectionChanged
+{
+   companion_cheats_row_t r;
+   companion_cheats_status_t st;
+   NSInteger cheat = [self chtSelectedCheat];
+   BOOL any        = cheat >= 0 && companion_cheats_row((size_t)cheat, &r);
+   companion_cheats_status(&st);
+   [chtEdit setEnabled:any];
+   [chtReset setEnabled:any && r.can_reset];
+   [chtUp setEnabled:any && (st.flags & COMPANION_CHEATS_F_MOVABLE)];
+   [chtDown setEnabled:any && (st.flags & COMPANION_CHEATS_F_MOVABLE)];
+}
+
+/* The view again: the rows, the switches, the current cheat */
+- (void)chtFill
+{
+   char text[NAME_MAX_LENGTH * 2];
+   companion_cheats_status_t st;
+   if (!chtWindow)
+      return;
+   companion_cheats_view([[chtFilter stringValue] UTF8String]);
+   [chtTable reloadData];
+   companion_cheats_text(COMPANION_CHEATS_TEXT_FILE, text, sizeof(text));
+   [chtFile setStringValue:BOXSTRING(text)];
+   companion_cheats_status(&st);
+   [chtAutoLoad setState:(st.flags & COMPANION_CHEATS_F_APPLY_AFTER_LOAD)
+      ? NSControlStateValueOn : NSControlStateValueOff];
+   [chtAutoToggle setState:(st.flags & COMPANION_CHEATS_F_APPLY_AFTER_TOGGLE)
+      ? NSControlStateValueOn : NSControlStateValueOff];
+   [self chtSelectionChanged];
+}
+
+/* The rows of a table of this window, -1 for another table */
+- (NSInteger)chtRowsOf:(NSTableView*)tv
+{
+   companion_cheats_status_t st;
+   if (!tv || (tv != chtTable && tv != chtMatches))
+      return -1;
+   companion_cheats_status(&st);
+   return (NSInteger)(tv == chtTable ? st.rows : st.matches);
+}
+
+- (id)chtValueForTable:(NSTableView*)tv column:(NSString*)cid row:(NSInteger)row
+{
+   char buf[32];
+   if (tv == chtTable)
+   {
+      companion_cheats_row_t r;
+      if (!companion_cheats_row(companion_cheats_view_cheat((size_t)row), &r))
+         return @"";
+      if ([cid isEqualToString:@"on"])
+         return [NSNumber numberWithBool:r.enabled ? YES : NO];
+      return BOXSTRING([cid isEqualToString:@"addr"] ? r.location : r.desc);
+   }
+   companion_cheats_match_text((size_t)row, [cid isEqualToString:@"maddr"] ? 0
+         : [cid isEqualToString:@"mcurr"] ? 1 : 2, buf, sizeof(buf));
+   return BOXSTRING(buf);
+}
+
+/* The switch in front of a row; NO for another table */
+- (BOOL)chtSetValue:(id)obj table:(NSTableView*)tv column:(NSTableColumn*)col
+   row:(NSInteger)row
+{
+   companion_cheats_row_t r;
+   size_t cheat;
+   if (tv != chtTable)
+      return NO;
+   cheat = row < 0 ? (size_t)-1 : companion_cheats_view_cheat((size_t)row);
+   if (     [[col identifier] isEqualToString:@"on"]
+         && companion_cheats_row(cheat, &r)
+         && r.enabled != ([obj boolValue] ? true : false))
+      [self chtAct:COMPANION_CHEATS_TOGGLE cheat:(NSInteger)cheat];
+   [chtTable reloadData];
+   return YES;
+}
+
+/* --- Edit: the fields of one cheat ----------------------------------------- */
+
+- (void)chtEditorBuild
+{
+   NSView *content;
+   NSUInteger f, rows = 0;
+   NSArray *old;
+   NSButton *close;
+   companion_cheats_row_t r;
+   char text[64];
+   CGFloat y, label_w = 170.0, edit_x = 186.0, edit_w = 300.0, H;
+   if (!chtEditor)
+      return;
+   content = [chtEditor contentView];
+   old     = [NSArray arrayWithArray:[content subviews]];
+   for (f = 0; f < [old count]; f++)
+      [(NSView*)[old objectAtIndex:f] removeFromSuperview];
+   for (f = 0; f < COMPANION_CHEAT_FIELD_COUNT; f++)
+      if (companion_cheats_field(chtEditing, (enum companion_cheat_field)f, NULL))
+         rows++;
+   H = 8.0 + 28.0 * rows + 44.0;
+   [chtEditor setContentSize:NSMakeSize(edit_x + edit_w + 12.0, H)];
+   rows = 0;
+   for (f = 0; f < COMPANION_CHEAT_FIELD_COUNT; f++)
+   {
+      companion_cheat_field_info_t info;
+      NSTextField *label;
+      NSControl *field = nil;
+      unsigned v;
+      if (!companion_cheats_field(chtEditing, (enum companion_cheat_field)f, &info))
+         continue;
+      y = H - 8.0 - 28.0 * (rows + 1);
+      label = [self makeLabel:msg_hash_to_str((enum msg_hash_enums)info.label)];
+      [label setFrame:NSMakeRect(8.0, y + 4.0, label_w, CC_LABEL_H)];
+      [content addSubview:label];
+      switch (info.kind)
+      {
+         case COMPANION_CHEAT_KIND_TEXT:
+         case COMPANION_CHEAT_KIND_NUMBER:
+            {
+               NSTextField *t = [[[NSTextField alloc] initWithFrame:
+                  NSMakeRect(edit_x, y, edit_w, 22.0)] autorelease_compat];
+               [t setStringValue:BOXSTRING(companion_cheats_field_text(chtEditing,
+                        (enum companion_cheat_field)f, text, sizeof(text)))];
+               field = t;
+            }
+            break;
+         case COMPANION_CHEAT_KIND_CHOICE:
+            {
+               NSPopUpButton *p = [[[NSPopUpButton alloc] initWithFrame:
+                  NSMakeRect(edit_x, y, edit_w, 22.0) pullsDown:NO] autorelease_compat];
+               for (v = info.min; v <= info.max; v++)
+                  [p addItemWithTitle:BOXSTRING(companion_cheats_field_choice(
+                           (enum companion_cheat_field)f, v))];
+               [p selectItemAtIndex:(NSInteger)(companion_cheats_field_value(
+                        chtEditing, (enum companion_cheat_field)f) - info.min)];
+               field = p;
+            }
+            break;
+         default:
+            {
+               NSButton *c = [[[NSButton alloc] initWithFrame:
+                  NSMakeRect(edit_x, y, 24.0, 22.0)] autorelease_compat];
+               [c setButtonType:COMPANION_BTN_SWITCH];
+               [c setTitle:@""];
+               [c setState:companion_cheats_field_value(chtEditing,
+                     (enum companion_cheat_field)f) ? NSControlStateValueOn : NSControlStateValueOff];
+               field = c;
+            }
+            break;
+      }
+      [field setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
+      [field setTag:(NSInteger)f];
+      [field setTarget:self];
+      [field setAction:@selector(chtFieldChanged:)];
+      [content addSubview:field];
+      rows++;
+   }
+   close = [self makeButton:"Close" action:@selector(chtEditorClose:)];
+   [close setFrame:NSMakeRect(edit_x + edit_w - 80.0, 10.0, 80.0, CC_CTRL_H)];
+   [content addSubview:close];
+   if (companion_cheats_row(chtEditing, &r))
+      [chtEditor setTitle:BOXSTRING(r.desc)];
+}
+
+- (void)chtEditorClose:(id)sender
+{
+   [chtEditor orderOut:nil];
+}
+
+/* A field was changed: written to the cheat at once */
+- (void)chtFieldChanged:(id)sender
+{
+   companion_cheat_field_info_t info;
+   enum companion_cheat_field f = (enum companion_cheat_field)[sender tag];
+   char text[64];
+   if (!companion_cheats_field(chtEditing, f, &info))
+      return;
+   switch (info.kind)
+   {
+      case COMPANION_CHEAT_KIND_TEXT:
+      case COMPANION_CHEAT_KIND_NUMBER:
+         companion_cheats_field_set_text(chtEditing, f, [[sender stringValue] UTF8String]);
+         if (info.kind == COMPANION_CHEAT_KIND_NUMBER)
+            [sender setStringValue:BOXSTRING(companion_cheats_field_text(chtEditing, f,
+                     text, sizeof(text)))];
+         break;
+      case COMPANION_CHEAT_KIND_CHOICE:
+         companion_cheats_field_set_value(chtEditing, f,
+               info.min + (unsigned)[sender indexOfSelectedItem]);
+         break;
+      default:
+         companion_cheats_field_set_value(chtEditing, f,
+               [sender state] == NSControlStateValueOn ? 1 : 0);
+         break;
+   }
+   /* other fields apply now; after this action, from a control that goes */
+   if (info.flags & COMPANION_CHEAT_FIELD_RELAYOUT)
+      [self performSelector:@selector(chtEditorBuild) withObject:nil afterDelay:0];
+   [chtTable reloadData];
+   [self chtSelectionChanged];
+}
+
+- (void)chtEditCheat:(id)sender
+{
+   NSInteger cheat = [self chtSelectedCheat];
+   if (cheat < 0)
+      return;
+   if (!chtEditor)
+   {
+      chtEditor = [[RACompanionCycleWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 400)
+         styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+         backing:NSBackingStoreBuffered defer:NO];
+      ((RACompanionCycleWindow*)chtEditor)->owner = self;
+      [chtEditor setReleasedWhenClosed:NO];
+   }
+   chtEditing = (size_t)cheat;
+   [self chtEditorBuild];
+   [chtEditor setAlphaValue:companion_core_quick_menu_opacity()];
+   [chtEditor center];
+   [chtEditor makeKeyAndOrderFront:nil];
+}
+
+/* --- Actions -------------------------------------------------------------- */
+
+/* An action on a cheat, and what is shown after it */
+- (BOOL)chtAct:(enum companion_cheats_action)what cheat:(NSInteger)cheat
+{
+   if (cheat < 0 || !companion_cheats_action(what, (size_t)cheat, NULL))
+      return NO;
+   if (what != COMPANION_CHEATS_TOGGLE && what != COMPANION_CHEATS_RESET && chtEditor)
+      [chtEditor orderOut:nil];
+   [self chtFill];
+   if (what == COMPANION_CHEATS_MOVE_UP || what == COMPANION_CHEATS_MOVE_DOWN)
+   {
+      NSInteger to = what == COMPANION_CHEATS_MOVE_UP ? cheat - 1 : cheat + 1;
+      [chtTable selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)to]
+         byExtendingSelection:NO];
+      [chtTable scrollRowToVisible:to];
+   }
+   else if (what == COMPANION_CHEATS_RESET && chtEditor && [chtEditor isVisible])
+      [self chtEditorBuild];
+   return YES;
+}
+
+- (void)chtResetCheat:(id)sender
+{
+   [self chtAct:COMPANION_CHEATS_RESET cheat:[self chtSelectedCheat]];
+}
+
+- (void)chtMoveUp:(id)sender
+{
+   [self chtAct:COMPANION_CHEATS_MOVE_UP cheat:[self chtSelectedCheat]];
+}
+
+- (void)chtMoveDown:(id)sender
+{
+   [self chtAct:COMPANION_CHEATS_MOVE_DOWN cheat:[self chtSelectedCheat]];
+}
+
+- (NSMenu*)chtMenuFrom:(unsigned)first to:(unsigned)last action:(SEL)sel
+{
+   unsigned i;
+   NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+   [menu setAutoenablesItems:NO];
+   for (i = first; i <= last; i++)
+   {
+      NSMenuItem *item = [menu addItemWithTitle:[NSString stringWithFormat:@"%@%@",
+            BOXSTRING(companion_cheats_action_label((enum companion_cheats_action)i)),
+            i <= COMPANION_CHEATS_SAVE_AS ? @"..." : @""]
+         action:sel keyEquivalent:@""];
+      [item setTarget:self];
+      [item setTag:(NSInteger)i];
+   }
+   return menu;
+}
+
+- (void)chtManagePopup:(id)sender
+{
+   [NSMenu popUpContextMenu:[self chtMenuFrom:0 to:COMPANION_CHEATS_MANAGE_LAST
+         action:@selector(chtManageChosen:)] withEvent:[NSApp currentEvent] forView:sender];
+}
+
+/* The action itself, with the file it needs (the harness calls this
+ * without the panel) */
+- (BOOL)chtManage:(enum companion_cheats_action)what with:(const char*)arg
+{
+   BOOL ok;
+   if (chtEditor)
+      [chtEditor orderOut:nil];
+   ok = companion_cheats_action(what, 0, arg) ? YES : NO;
+   [self chtFill];
+   return ok;
+}
+
+- (void)chtManageChosen:(id)sender
+{
+   enum companion_cheats_action what = (enum companion_cheats_action)[sender tag];
+   char dir[DIR_MAX_LENGTH];
+   NSString *path;
+   if (what > COMPANION_CHEATS_SAVE_AS)
+   {
+      [self chtManage:what with:NULL];
+      return;
+   }
+   companion_cheats_browse_dir(dir, sizeof(dir));
+   path = [self pickFile:companion_cheats_action_label(what) dir:dir
+      save:what == COMPANION_CHEATS_SAVE_AS];
+   if (path)
+      [self chtManage:what with:[path UTF8String]];
+}
+
+/* The menu of a cheat: the actions on the row clicked */
+- (void)chtRowChosen:(id)sender
+{
+   NSInteger row = [chtTable clickedRow];
+   size_t cheat;
+   if (row < 0)
+      row = [chtTable selectedRow];
+   cheat = row < 0 ? (size_t)-1 : companion_cheats_view_cheat((size_t)row);
+   if (cheat != (size_t)-1)
+      [self chtAct:(enum companion_cheats_action)[sender tag] cheat:(NSInteger)cheat];
+}
+
+/* Cheat @from goes to place @to, and stays selected */
+- (BOOL)chtMoveFrom:(NSInteger)from to:(NSInteger)to
+{
+   if (from < 0 || to < 0 || from == to || !companion_cheats_move((size_t)from, (size_t)to))
+      return NO;
+   if (chtEditor)
+      [chtEditor orderOut:nil];
+   [self chtFill];
+   [chtTable selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)to]
+      byExtendingSelection:NO];
+   [chtTable scrollRowToVisible:to];
+   return YES;
+}
+
+/* A dropped row: in an unfiltered view rows are cheats */
+- (BOOL)chtDropAt:(NSInteger)row
+{
+   NSInteger from = chtDragRow;
+   chtDragRow     = -1;
+   return [self chtMoveFrom:from to:row > from ? row - 1 : row];
+}
+
+- (BOOL)tableView:(NSTableView*)tv writeRowsWithIndexes:(NSIndexSet*)rows
+   toPasteboard:(NSPasteboard*)pb
+{
+   companion_cheats_status_t st;
+   companion_cheats_status(&st);
+   if (tv != chtTable || !(st.flags & COMPANION_CHEATS_F_MOVABLE) || ![rows count])
+      return NO;
+   chtDragRow = (NSInteger)[rows firstIndex];
+   [pb declareTypes:[NSArray arrayWithObject:cc_cht_row_type] owner:self];
+   [pb setString:@"row" forType:cc_cht_row_type];
+   return YES;
+}
+
+- (void)chtClearFilter:(id)sender
+{
+   [chtFilter setStringValue:@""];
+   [self chtFill];
+}
+
+- (void)chtApplyClicked:(id)sender
+{
+   companion_cheats_action(COMPANION_CHEATS_APPLY, 0, NULL);
+}
+
+- (void)chtFlagClicked:(id)sender
+{
+   companion_cheats_set_flag((unsigned)[sender tag],
+         [sender state] == NSControlStateValueOn);
+   if (sender == chtHex || sender == chtBigEndian)
+   {
+      [chtMatches reloadData];
+      [self chtSearchLabels];
+   }
+}
+
+/* --- The search page ---------------------------------------------------------- */
+
+- (enum companion_cheats_search)chtSearchKind
+{
+   NSInteger i;
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+      if ([chtCmp[i] state] == NSControlStateValueOn)
+         return (enum companion_cheats_search)i;
+   return COMPANION_CHEATS_SEARCH_EQ;
+}
+
+/* The comparisons' wording with the value in it, and what may run */
+- (void)chtSearchLabels
+{
+   NSInteger i;
+   char text[160];
+   const char *value                 = [[chtValue stringValue] UTF8String];
+   enum companion_cheats_search kind = [self chtSearchKind];
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+   {
+      companion_cheats_search_label((enum companion_cheats_search)i, value,
+            text, sizeof(text));
+      [chtCmp[i] setTitle:BOXSTRING(text)];
+   }
+   [chtValue setEnabled:companion_cheats_search_uses_value(kind) ? YES : NO];
+   [chtRun setEnabled:companion_cheats_search_ready(kind, value) ? YES : NO];
+   [chtAdd setEnabled:[chtMatches numberOfSelectedRows] > 0];
+}
+
+/* The search's state: its size, the matches, the count */
+- (void)chtMatchFill
+{
+   NSInteger i;
+   char text[96];
+   companion_cheats_status_t st;
+   companion_cheats_status(&st);
+   for (i = 0; i < 6; i++)
+      [chtSize[i] setState:(unsigned)i == st.search_size
+         ? NSControlStateValueOn : NSControlStateValueOff];
+   [chtBigEndian setState:(st.flags & COMPANION_CHEATS_F_BIG_ENDIAN)
+      ? NSControlStateValueOn : NSControlStateValueOff];
+   [chtHex setState:(st.flags & COMPANION_CHEATS_F_HEX)
+      ? NSControlStateValueOn : NSControlStateValueOff];
+   [chtMatches reloadData];
+   companion_cheats_text(COMPANION_CHEATS_TEXT_MATCHES, text, sizeof(text));
+   [chtCount setStringValue:BOXSTRING(text)];
+   companion_cheats_text(COMPANION_CHEATS_TEXT_ADD_ALL, text, sizeof(text));
+   [chtAddAll setTitle:BOXSTRING(text)];
+   [self chtSearchLabels];
+}
+
+- (void)chtSearchToggle:(id)sender
+{
+   BOOL on = !chtSearchPage;
+   [self chtPage:on];
+   [self chtLayout];
+   if (on)
+   {
+      companion_cheats_status_t st;
+      companion_cheats_status(&st);
+      if (!(st.flags & COMPANION_CHEATS_F_SEARCHING))
+         companion_cheats_search_start();
+      [self chtMatchFill];
+   }
+   else
+      [self chtFill];
+}
+
+- (void)chtSearchRun:(id)sender
+{
+   if (companion_cheats_search_run([self chtSearchKind], [[chtValue stringValue] UTF8String]))
+      [self chtMatchFill];
+}
+
+- (void)chtSearchResetClicked:(id)sender
+{
+   companion_cheats_search_start();
+   [self chtMatchFill];
+}
+
+/* Each selected match: a cheat on it, or out of the matches */
+- (void)chtMatchesEach:(BOOL)add
+{
+   NSIndexSet *rows = [chtMatches selectedRowIndexes];
+   NSUInteger i     = [rows firstIndex];
+   size_t removed   = 0;
+   while (i != NSNotFound)
+   {
+      if (add)
+         companion_cheats_match_add(i);
+      else if (companion_cheats_match_remove(i - removed))
+         removed++;
+      i = [rows indexGreaterThanIndex:i];
+   }
+   if (!add)
+   {
+      [chtMatches deselectAll:nil];
+      [self chtMatchFill];
+   }
+}
+
+- (void)chtSearchAdd:(id)sender
+{
+   [self chtMatchesEach:YES];
+}
+
+- (void)chtCmpClicked:(id)sender
+{
+   NSInteger i;
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+      [chtCmp[i] setState:chtCmp[i] == sender ? NSControlStateValueOn : NSControlStateValueOff];
+   [self chtSearchLabels];
+}
+
+/* A new size starts the search over */
+- (void)chtSizeClicked:(id)sender
+{
+   companion_cheats_search_set_size((unsigned)[sender tag]);
+   [self chtMatchFill];
+}
+
+/* The menu of the matches: add, remove, add them all */
+- (void)chtMatchesChosen:(id)sender
+{
+   NSInteger what = [sender tag];
+   if (what == 1 || what == 2)
+      [self chtMatchesEach:what == 1];
+   else if (what == 3)
+      companion_cheats_match_add_all();
+}
+
+/* Changed elsewhere: what is shown follows */
+- (void)cheatsChanged:(unsigned)what
+{
+   if (!chtWindow || ![chtWindow isVisible])
+      return;
+   if (what & COMPANION_CHEATS_CHANGED_LIST)
+   {
+      if (chtEditor)
+         [chtEditor orderOut:nil];
+      [self chtFill];
+   }
+   if ((what & COMPANION_CHEATS_CHANGED_MATCHES) && chtSearchPage)
+      [self chtMatchFill];
+}
+
+/* --- The window ----------------------------------------------------------------- */
+
+- (NSTableView*)chtMakeTable:(NSArray*)titles ids:(NSArray*)ids widths:(NSArray*)widths
+   scroll:(NSScrollView**)scrollOut
+{
+   NSScrollView *sv = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)] autorelease_compat];
+   NSTableView *tv  = [[[NSTableView alloc] initWithFrame:[[sv contentView] bounds]] autorelease_compat];
+   NSUInteger i;
+   for (i = 0; i < [titles count]; i++)
+   {
+      NSTableColumn *c = [[[NSTableColumn alloc] initWithIdentifier:[ids objectAtIndex:i]] autorelease_compat];
+      [[c headerCell] setStringValue:[titles objectAtIndex:i]];
+      [c setWidth:[[widths objectAtIndex:i] doubleValue]];
+      [c setEditable:NO];
+      [tv addTableColumn:c];
+   }
+   [tv setDataSource:self];
+   [tv setDelegate:self];
+   [sv setDocumentView:tv];
+   [sv setHasVerticalScroller:YES];
+   *scrollOut = sv;
+   return tv;
+}
+
+- (NSButton*)chtCheck:(const char*)title action:(SEL)sel type:(NSInteger)type
+{
+   NSButton *b = [self makeButton:title action:sel];
+   [b setButtonType:(NSButtonType)type];
+   return b;
+}
+
+- (void)chtCreate
+{
+   NSView *content;
+   NSMenu *menu;
+   NSUInteger i;
+   NSTableColumn *on;
+   NSButtonCell *cell;
+   NSMenuItem *item;
+   chtWindow = [[RACompanionCycleWindow alloc] initWithContentRect:NSMakeRect(0, 0, 760, 560)
+      styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable)
+      backing:NSBackingStoreBuffered defer:NO];
+   ((RACompanionCycleWindow*)chtWindow)->owner = self;
+   [chtWindow setTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS))];
+   [chtWindow setReleasedWhenClosed:NO];
+   [chtWindow setMinSize:NSMakeSize(640, 460)];
+   content    = [chtWindow contentView];
+   chtDragRow = -1;
+
+   chtManage       = [self makeButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANAGE)
+      action:@selector(chtManagePopup:)];
+   chtApply        = [self makeButton:companion_cheats_action_label(COMPANION_CHEATS_APPLY)
+      action:@selector(chtApplyClicked:)];
+   chtSearchButton = [self makeButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT)
+      action:@selector(chtSearchToggle:)];
+   chtFile         = [self makeLabel:""];
+   chtAutoLoad     = [self chtCheck:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_LOAD)
+      action:@selector(chtFlagClicked:) type:COMPANION_BTN_SWITCH];
+   [chtAutoLoad setTag:COMPANION_CHEATS_F_APPLY_AFTER_LOAD];
+   chtAutoToggle   = [self chtCheck:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_TOGGLE)
+      action:@selector(chtFlagClicked:) type:COMPANION_BTN_SWITCH];
+   [chtAutoToggle setTag:COMPANION_CHEATS_F_APPLY_AFTER_TOGGLE];
+   chtFilterLabel  = [self makeLabel:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH)];
+   chtFilter       = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 100, 22)] autorelease_compat];
+   [chtFilter setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
+   [chtFilter setDelegate:(id)self];
+   chtClear        = [self makeButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_SEARCH_CLEAR)
+      action:@selector(chtClearFilter:)];
+   chtEdit         = [self makeButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_EDIT)
+      action:@selector(chtEditCheat:)];
+   chtReset        = [self makeButton:companion_cheats_action_label(COMPANION_CHEATS_RESET)
+      action:@selector(chtResetCheat:)];
+   chtUp           = [self makeButton:companion_cheats_action_label(COMPANION_CHEATS_MOVE_UP)
+      action:@selector(chtMoveUp:)];
+   chtDown         = [self makeButton:companion_cheats_action_label(COMPANION_CHEATS_MOVE_DOWN)
+      action:@selector(chtMoveDown:)];
+
+   chtTable = [self chtMakeTable:[NSArray arrayWithObjects:@"", BOXSTRING(msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_CHEAT_DESC)), BOXSTRING(msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADDRESS)), nil]
+      ids:[NSArray arrayWithObjects:@"on", @"desc", @"addr", nil]
+      widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:28.0],
+         [NSNumber numberWithDouble:440.0], [NSNumber numberWithDouble:200.0], nil]
+      scroll:&chtListScroll];
+   chtTable = RETAIN_COMPAT(chtTable);
+   /* the first column is a switch */
+   on   = [chtTable tableColumnWithIdentifier:@"on"];
+   cell = [[[NSButtonCell alloc] init] autorelease_compat];
+   [cell setButtonType:COMPANION_BTN_SWITCH];
+   [cell setTitle:@""];
+   [on setDataCell:cell];
+   [on setEditable:YES];
+   [chtTable setAllowsMultipleSelection:NO];
+   [chtTable setDoubleAction:@selector(chtEditCheat:)];
+   [chtTable setTarget:self];
+   [chtTable registerForDraggedTypes:[NSArray arrayWithObject:cc_cht_row_type]];
+   [chtTable setMenu:[self chtMenuFrom:COMPANION_CHEATS_ROW_FIRST
+      to:COMPANION_CHEATS_ROW_LAST action:@selector(chtRowChosen:)]];
+
+   /* the search page */
+   chtMatches = [self chtMakeTable:[NSArray arrayWithObjects:
+         BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADDRESS)),
+         BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_CURR_VALUE)),
+         BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_PREV_VALUE)), nil]
+      ids:[NSArray arrayWithObjects:@"maddr", @"mcurr", @"mprev", nil]
+      widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:90.0],
+         [NSNumber numberWithDouble:90.0], [NSNumber numberWithDouble:90.0], nil]
+      scroll:&chtMatchScroll];
+   chtMatches = RETAIN_COMPAT(chtMatches);
+   [chtMatches setAllowsMultipleSelection:YES];
+   menu = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+   item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADD))
+      action:@selector(chtMatchesChosen:) keyEquivalent:@""];
+   [item setTarget:self];
+   [item setTag:1];
+   item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_REMOVE_MATCH))
+      action:@selector(chtMatchesChosen:) keyEquivalent:@""];
+   [item setTarget:self];
+   [item setTag:2];
+   item = [menu addItemWithTitle:@"" action:@selector(chtMatchesChosen:) keyEquivalent:@""];
+   [item setTarget:self];
+   [item setTag:3];
+   chtAddAll = item;
+   [chtMatches setMenu:menu];
+   chtRun         = [self makeButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH)
+      action:@selector(chtSearchRun:)];
+   chtAdd         = [self makeButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADD)
+      action:@selector(chtSearchAdd:)];
+   chtSearchReset = [self makeButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET)
+      action:@selector(chtSearchResetClicked:)];
+   chtCount       = [self makeLabel:""];
+   chtCmpTitle    = [self makeLabel:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_COMPARISON)];
+   chtSizeTitle   = [self makeLabel:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_DATA_SIZE)];
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+   {
+      chtCmp[i] = [self chtCheck:"" action:@selector(chtCmpClicked:) type:COMPANION_BTN_RADIO];
+      [chtCmp[i] setTag:(NSInteger)i];
+   }
+   [chtCmp[COMPANION_CHEATS_SEARCH_EQ] setState:NSControlStateValueOn];
+   for (i = 0; i < 6; i++)
+   {
+      chtSize[i] = [self chtCheck:companion_cheats_field_choice(COMPANION_CHEAT_SEARCH_SIZE, (unsigned)i)
+         action:@selector(chtSizeClicked:) type:COMPANION_BTN_RADIO];
+      [chtSize[i] setTag:(NSInteger)i];
+   }
+   chtBigEndian   = [self chtCheck:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_BIG_ENDIAN)
+      action:@selector(chtFlagClicked:) type:COMPANION_BTN_SWITCH];
+   [chtBigEndian setTag:COMPANION_CHEATS_F_BIG_ENDIAN];
+   chtHex         = [self chtCheck:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_HEX)
+      action:@selector(chtFlagClicked:) type:COMPANION_BTN_SWITCH];
+   [chtHex setTag:COMPANION_CHEATS_F_HEX];
+   chtValueLabel  = [self makeLabel:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ENTER_VALUE)];
+   chtValue       = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 100, 22)] autorelease_compat];
+   [chtValue setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
+   [chtValue setDelegate:(id)self];
+
+   [content addSubview:chtManage];      [content addSubview:chtApply];
+   [content addSubview:chtSearchButton]; [content addSubview:chtFile];
+   [content addSubview:chtAutoLoad];    [content addSubview:chtAutoToggle];
+   [content addSubview:chtFilterLabel]; [content addSubview:chtFilter];
+   [content addSubview:chtClear];       [content addSubview:chtListScroll];
+   [content addSubview:chtEdit];        [content addSubview:chtReset];
+   [content addSubview:chtUp];          [content addSubview:chtDown];
+   [content addSubview:chtMatchScroll]; [content addSubview:chtRun];
+   [content addSubview:chtAdd];         [content addSubview:chtSearchReset];
+   [content addSubview:chtCount];       [content addSubview:chtCmpTitle];
+   [content addSubview:chtSizeTitle];   [content addSubview:chtBigEndian];
+   [content addSubview:chtHex];         [content addSubview:chtValueLabel];
+   [content addSubview:chtValue];
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+      [content addSubview:chtCmp[i]];
+   for (i = 0; i < 6; i++)
+      [content addSubview:chtSize[i]];
+   [chtWindow center];
+   [self windowRowRestore:chtWindow row:COMPANION_WINDOW_CHEATS];
+   [chtWindow setDelegate:(id)self];
+   [self chtPage:NO];
+}
+
+/* Cheats are a running core's */
+- (void)showCheats:(id)sender
+{
+   companion_cheats_status_t st;
+   companion_cheats_status(&st);
+   if (!(st.flags & COMPANION_CHEATS_F_CORE))
+      return;
+   if (!chtWindow)
+      [self chtCreate];
+   [self chtLayout];
+   if (chtSearchPage)
+      [self chtMatchFill];
+   [self chtFill];
+   [chtWindow setAlphaValue:companion_core_quick_menu_opacity()];
+   [chtWindow makeKeyAndOrderFront:nil];
+}
+#else
+- (void)showCheats:(id)sender
+{
+}
+
+- (void)chtLayout
+{
+}
+
+- (void)chtFill
+{
+}
+
+- (void)chtSearchLabels
+{
+}
+
+- (void)chtSelectionChanged
+{
+}
+
+- (void)cheatsChanged:(unsigned)what
+{
+}
+
+- (NSInteger)chtRowsOf:(NSTableView*)tv
+{
+   return -1;
+}
+
+- (id)chtValueForTable:(NSTableView*)tv column:(NSString*)cid row:(NSInteger)row
+{
+   return @"";
+}
+
+- (BOOL)chtSetValue:(id)obj table:(NSTableView*)tv column:(NSTableColumn*)col
+   row:(NSInteger)row
+{
+   return NO;
+}
+
+- (BOOL)chtDropAt:(NSInteger)row
+{
+   return NO;
+}
+#endif
+
 /* --- Shortcuts pane ---------------------------------------------------
  *
  * Qt's Shortcuts dock from the shared table: an icon button per utility
@@ -4289,6 +5284,8 @@ static const char *cc_thumb_subdir(int t)
       ? [floats[COMPANION_DOCK_SHORTCUTS] contentView]
       : dockView ? (NSView*)dockView : [window contentView];
    if (!sc || scutButton[i])
+      return;
+   if (!cc_scut_offered(sc))
       return;
    b = [self makeButton:"" action:@selector(shortcutClicked:)];
    [b setTag:(NSInteger)i];
@@ -4338,7 +5335,7 @@ static const char *cc_thumb_subdir(int t)
       for (k = 0; k < COMPANION_SHORTCUT_COUNT; k++)
       {
          const companion_shortcut_t *sc = companion_shortcut_get(k);
-         if (!companion_shortcut_removed(settings, k))
+         if (!companion_shortcut_removed(settings, k) || !cc_scut_offered(sc))
             continue;
          if (!add)
          {
@@ -4369,6 +5366,8 @@ static const char *cc_thumb_subdir(int t)
       [self showShaderParams:sender];
    else if (sc->target == COMPANION_WINDOW_CONTROLS)
       [self showControls:sender];
+   else if (sc->target == COMPANION_WINDOW_CHEATS)
+      [self showCheats:sender];
 }
 
 /* The strip's order into the shared row, other companions' tokens
@@ -6101,6 +7100,8 @@ static const char *cc_thumb_subdir(int t)
       return COMPANION_CYCLE_SHADERS;
    if (win == ctlWindow)
       return COMPANION_CYCLE_CONTROLS;
+   if (win == chtWindow)
+      return COMPANION_CYCLE_CHEATS;
    return COMPANION_CYCLE_INACTIVE;
 }
 
@@ -6112,6 +7113,7 @@ static const char *cc_thumb_subdir(int t)
       case COMPANION_CYCLE_CORE_OPTIONS: return optsWindow;
       case COMPANION_CYCLE_SHADERS:      return shpWindow;
       case COMPANION_CYCLE_CONTROLS:     return ctlWindow;
+      case COMPANION_CYCLE_CHEATS:       return chtWindow;
       default:                           break;
    }
    return nil;
@@ -6126,7 +7128,9 @@ static const char *cc_thumb_subdir(int t)
             COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CORE_OPTIONS)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CONTROLS)
-          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS), &show, &hide))
+          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS)
+          | (companion_cheats_available()
+             ? COMPANION_CYCLE_MASK(COMPANION_CYCLE_CHEATS) : 0), &show, &hide))
       return NO;
    switch (show)
    {
@@ -6142,6 +7146,11 @@ static const char *cc_thumb_subdir(int t)
          break;
       case COMPANION_CYCLE_SHADERS:
          [self showShaderParams:nil];
+         if ([window isVisible])
+            [window orderBack:nil]; /* orderBack: would show it */
+         break;
+      case COMPANION_CYCLE_CHEATS:
+         [self showCheats:nil];
          if ([window isVisible])
             [window orderBack:nil]; /* orderBack: would show it */
          break;
@@ -6216,6 +7225,10 @@ static const char *cc_thumb_subdir(int t)
       [shpWindow setAlphaValue:opacity];
    if (ctlWindow)
       [ctlWindow setAlphaValue:opacity];
+   if (chtWindow)
+      [chtWindow setAlphaValue:opacity];
+   if (chtEditor)
+      [chtEditor setAlphaValue:opacity];
 }
 
 - (void)shaderApply:(id)sender
@@ -6236,6 +7249,8 @@ static const char *cc_thumb_subdir(int t)
 /* Editing a table's value column */
 - (void)tableView:(NSTableView*)tv setObjectValue:(id)obj forTableColumn:(NSTableColumn*)col row:(NSInteger)row
 {
+   if ([self chtSetValue:obj table:tv column:col row:row])
+      return;
    if (tv == ctlTable && wimp && [[col identifier] isEqualToString:@"cval"])
       [self ctlSetValue:obj row:row];
    if (tv == scTable && wimp && [[col identifier] isEqualToString:@"sctext"])

@@ -83,6 +83,7 @@
 
 #include "../ui_companion_driver.h"
 #include "../companion/companion_core.h"
+#include "../companion/companion_cheats.h"
 #include "../companion/companion_thumbs.h"
 #include "../companion/companion_controls.h"
 #include "ui_win32.h"
@@ -1685,6 +1686,8 @@ static int cw_file_icon(const char *path, DWORD attrs, UINT flags)
 #define CW_SHP_PARAM_MAX           7000
 #define COMPANION_WIN32_SHP_CLASS   "RetroArchCompanionShaderParams"
 #define COMPANION_WIN32_SHP_BODY_CLASS "RetroArchCompanionShaderParamsBody"
+#define COMPANION_WIN32_CHT_CLASS   "RetroArchCompanionCheats"
+#define COMPANION_WIN32_CHTED_CLASS "RetroArchCompanionCheatEdit"
 #define COMPANION_WIN32_SET_CLASS   "RetroArchCompanionOptions"
 #define COMPANION_WIN32_SC_CLASS    "RetroArchCompanionShortcuts"
 #define COMPANION_WIN32_TITLE      "RetroArch"
@@ -1866,6 +1869,11 @@ typedef struct ui_companion_win32_wimp
    uint32_t shp_structure;             /* companion_core_shader_structure() at the last layout */
    rarch_setting_t *shp_top[CW_SHP_TOP_MAX];
    RECT shp_group[CW_SHP_PASS_MAX];    /* each pass's box in the body, empty if not shown */
+   /* Cheats: the list, the matches, and the window of a cheat's fields */
+   HWND cht_hwnd, cht_list, cht_matches, cht_editor;
+   size_t cht_edit;
+   int cht_drag, cht_drag_over;  /* a row being dragged, and where over */
+   bool cht_search_page;
    float quick_menu_opacity;
    unsigned theme_seen; /* desktop_menu_theme last applied */
    HHOOK cycle_hook; /* WH_KEYBOARD, this thread's: the cycle's hotkey */
@@ -4291,6 +4299,15 @@ static void cw_on_thumbnails_changed(void *ud)
    cw_boxart_update(w, cw_focused_entry(w));
 }
 
+static void cw_cht_changed(ui_companion_win32_wimp_t *w, unsigned what);
+
+static void cw_on_cheats_changed(void *ud, unsigned what)
+{
+   ui_companion_win32_wimp_t *w = (ui_companion_win32_wimp_t*)ud;
+   if (w)
+      cw_cht_changed(w, what);
+}
+
 static const companion_callbacks_t cw_callbacks = {
    cw_on_playlists_changed,
    cw_on_playlist_changed,
@@ -4300,7 +4317,9 @@ static const companion_callbacks_t cw_callbacks = {
    cw_on_scan_finished,
    NULL, /* on_thumbnail_downloaded */
    cw_on_browse_changed,
-   cw_on_thumbnails_changed
+   cw_on_thumbnails_changed,
+   NULL, /* on_delete_finished */
+   cw_on_cheats_changed
 };
 
 /* --- Window procedure ------------------------------------------------- */
@@ -4954,6 +4973,7 @@ static void cw_window_persist(ui_companion_win32_wimp_t *w, HWND hwnd,
 static void cw_opts_show(ui_companion_win32_wimp_t *w);
 static void cw_ctl_show(ui_companion_win32_wimp_t *w);
 static void cw_shp_show(ui_companion_win32_wimp_t *w);
+static void cw_cht_show(ui_companion_win32_wimp_t *w);
 
 static enum companion_cycle_window cw_cycle_window_of(
       const ui_companion_win32_wimp_t *w, HWND hwnd)
@@ -4968,6 +4988,8 @@ static enum companion_cycle_window cw_cycle_window_of(
       return COMPANION_CYCLE_CONTROLS;
    if (hwnd == w->shp_hwnd)
       return COMPANION_CYCLE_SHADERS;
+   if (hwnd == w->cht_hwnd)
+      return COMPANION_CYCLE_CHEATS;
    return COMPANION_CYCLE_INACTIVE;
 }
 
@@ -4980,6 +5002,7 @@ static HWND cw_cycle_hwnd(const ui_companion_win32_wimp_t *w,
       case COMPANION_CYCLE_CORE_OPTIONS: return w->opts_hwnd;
       case COMPANION_CYCLE_CONTROLS:     return w->ctl_hwnd;
       case COMPANION_CYCLE_SHADERS:      return w->shp_hwnd;
+      case COMPANION_CYCLE_CHEATS:       return w->cht_hwnd;
       default:                           break;
    }
    return NULL;
@@ -5001,7 +5024,9 @@ static bool cw_cycle_step(ui_companion_win32_wimp_t *w, bool from_retroarch)
             COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CORE_OPTIONS)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CONTROLS)
-          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS), &show, &hide))
+          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS)
+          | (companion_cheats_available()
+             ? COMPANION_CYCLE_MASK(COMPANION_CYCLE_CHEATS) : 0), &show, &hide))
       return false;
    switch (show)
    {
@@ -5015,6 +5040,10 @@ static bool cw_cycle_step(ui_companion_win32_wimp_t *w, bool from_retroarch)
          break;
       case COMPANION_CYCLE_SHADERS:
          cw_shp_show(w);
+         cw_cycle_lower(w->hwnd);
+         break;
+      case COMPANION_CYCLE_CHEATS:
+         cw_cht_show(w);
          cw_cycle_lower(w->hwnd);
          break;
       default:
@@ -7102,6 +7131,1007 @@ static void cw_shp_show(ui_companion_win32_wimp_t *w)
    SetForegroundWindow(w->shp_hwnd);
 }
 
+/* --- Cheats window --------------------------------------------------------
+ *
+ * companion_cheats.h drawn as native controls: a virtual list of the rows
+ * of its view, the state image of a row the cheat's switch; Edit opens
+ * the cheat's fields in a window of their own; the search button turns
+ * the window to the cheat search, whose matches are a virtual list too. */
+
+#ifdef HAVE_CHEATS
+#define CW_CHT_WM_REBUILD  (WM_APP + 41)
+
+static void cw_cht_show_ids(HWND hwnd, const int *ids, size_t n, int cmd)
+{
+   size_t i;
+   for (i = 0; i < n; i++)
+      ShowWindow(GetDlgItem(hwnd, ids[i]), cmd);
+}
+
+/* The window's two pages: the list, and the search */
+static void cw_cht_page(ui_companion_win32_wimp_t *w, bool search)
+{
+   int i;
+   static const int list_page[] = {
+      IDC_CW_CHT_MANAGE, IDC_CW_CHT_APPLY, IDC_CW_CHT_AUTOLOAD,
+      IDC_CW_CHT_AUTOTOGGLE, IDC_CW_CHT_FILTER_LABEL, IDC_CW_CHT_FILTER,
+      IDC_CW_CHT_CLEAR, IDC_CW_CHT_LIST, IDC_CW_CHT_EDIT,
+      IDC_CW_CHT_RESET, IDC_CW_CHT_UP, IDC_CW_CHT_DOWN };
+   static const int search_page[] = {
+      IDC_CW_CHT_MATCHES, IDC_CW_CHT_S_RUN, IDC_CW_CHT_S_ADD,
+      IDC_CW_CHT_S_RESET, IDC_CW_CHT_S_COUNT, IDC_CW_CHT_S_CMPBOX,
+      IDC_CW_CHT_S_SZBOX, IDC_CW_CHT_S_BIGENDIAN, IDC_CW_CHT_S_HEX,
+      IDC_CW_CHT_S_VALUE_LABEL, IDC_CW_CHT_S_VALUE };
+   w->cht_search_page = search;
+   cw_cht_show_ids(w->cht_hwnd, list_page, sizeof(list_page) / sizeof(list_page[0]),
+         search ? SW_HIDE : SW_SHOW);
+   cw_cht_show_ids(w->cht_hwnd, search_page, sizeof(search_page) / sizeof(search_page[0]),
+         search ? SW_SHOW : SW_HIDE);
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+      ShowWindow(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_CMP_FIRST + i),
+            search ? SW_SHOW : SW_HIDE);
+   for (i = 0; i <= 5; i++)
+      ShowWindow(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_SZ_FIRST + i),
+            search ? SW_SHOW : SW_HIDE);
+   cw_set_text(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_SEARCH),
+         msg_hash_to_str(search
+            ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
+            : MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT));
+}
+
+static void cw_cht_layout(ui_companion_win32_wimp_t *w, HWND hwnd)
+{
+   RECT rc;
+   int i, m, bh, x, y, y1, half, rx, rw, gh, search_x, count_h;
+   if (!w || !w->cht_list)
+      return;
+   GetClientRect(hwnd, &rc);
+   m        = CW_S(w, 6);
+   bh       = CW_S(w, 24);
+   count_h  = CW_S(w, 18);
+   search_x = rc.right - m - CW_S(w, 210);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_MANAGE), m, m, CW_S(w, 90), bh, TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_APPLY), m + CW_S(w, 96), m, CW_S(w, 110), bh, TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_SEARCH), search_x, m, CW_S(w, 210), bh, TRUE);
+   /* the current cheat: after the buttons of the list page, first on the search's */
+   x = w->cht_search_page ? m : m + CW_S(w, 214);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_FILE), x, m + CW_S(w, 5),
+         search_x > x + CW_S(w, 60) ? search_x - x - m : CW_S(w, 60), CW_S(w, 16), TRUE);
+   y1 = m + bh + m;
+
+   /* the list page */
+   y = y1;
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_AUTOLOAD), m, y, rc.right - 2 * m, CW_S(w, 20), TRUE);
+   y += CW_S(w, 22);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_AUTOTOGGLE), m, y, rc.right - 2 * m, CW_S(w, 20), TRUE);
+   y += CW_S(w, 26);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_FILTER_LABEL), m, y + CW_S(w, 4), CW_S(w, 50), CW_S(w, 18), TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_FILTER), m + CW_S(w, 54), y,
+         rc.right - 2 * m - CW_S(w, 54) - CW_S(w, 70), CW_S(w, 22), TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_CLEAR), rc.right - m - CW_S(w, 64), y, CW_S(w, 64), CW_S(w, 22), TRUE);
+   y += CW_S(w, 28);
+   MoveWindow(w->cht_list, 0, y, rc.right, rc.bottom - y - bh - 2 * m, TRUE);
+   y = rc.bottom - bh - m;
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_EDIT), m, y, CW_S(w, 70), bh, TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_RESET), m + CW_S(w, 76), y, CW_S(w, 70), bh, TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_UP), m + CW_S(w, 152), y, CW_S(w, 80), bh, TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_DOWN), m + CW_S(w, 238), y, CW_S(w, 80), bh, TRUE);
+
+   /* the search page: the table has the left half, the rest the right */
+   half = rc.right / 2;
+   MoveWindow(w->cht_matches, m, y1, half - 2 * m,
+         rc.bottom - y1 - count_h - 2 * m, TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_COUNT), m, rc.bottom - count_h - m,
+         half - 2 * m, count_h, TRUE);
+   rx = half + m;
+   rw = rc.right - half - 2 * m;
+   y  = y1;
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_RUN), rx, y, rw, bh, TRUE);
+   y += bh + CW_S(w, 4);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_ADD), rx, y, rw, bh, TRUE);
+   y += bh + CW_S(w, 4);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_RESET), rx, y, rw, bh, TRUE);
+   y += bh + m;
+   /* data size: six sizes and the two switches */
+   gh = CW_S(w, 24 + 22 * 8);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_SZBOX), rx, y, rw, gh, TRUE);
+   for (i = 0; i <= 5; i++)
+      MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_SZ_FIRST + i), rx + CW_S(w, 12),
+            y + CW_S(w, 18 + 22 * i), rw - CW_S(w, 24), CW_S(w, 20), TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_BIGENDIAN), rx + CW_S(w, 12),
+         y + CW_S(w, 18 + 22 * 6), rw - CW_S(w, 24), CW_S(w, 20), TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_HEX), rx + CW_S(w, 12),
+         y + CW_S(w, 18 + 22 * 7), rw - CW_S(w, 24), CW_S(w, 20), TRUE);
+   y += gh + m;
+   /* the comparison */
+   gh = CW_S(w, 24 + 22 * COMPANION_CHEATS_SEARCH_COUNT);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_CMPBOX), rx, y, rw, gh, TRUE);
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+      MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_CMP_FIRST + i), rx + CW_S(w, 12),
+            y + CW_S(w, 18 + 22 * i), rw - CW_S(w, 24), CW_S(w, 20), TRUE);
+   y += gh + m;
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_VALUE_LABEL), rx, y + CW_S(w, 4),
+         CW_S(w, 100), CW_S(w, 18), TRUE);
+   MoveWindow(GetDlgItem(hwnd, IDC_CW_CHT_S_VALUE), rx + CW_S(w, 104), y,
+         rw > CW_S(w, 104) ? rw - CW_S(w, 104) : CW_S(w, 20), CW_S(w, 22), TRUE);
+}
+
+/* --- The list page ------------------------------------------------------ */
+
+/* The cheat of the selected row, -1 for none */
+static int cw_cht_selected(ui_companion_win32_wimp_t *w)
+{
+   size_t cheat;
+   int row = (int)SendMessageA(w->cht_list, LVM_GETNEXTITEM, (WPARAM)-1,
+         MAKELPARAM(LVNI_SELECTED, 0));
+   if (row < 0 || (cheat = companion_cheats_view_cheat((size_t)row)) == (size_t)-1)
+      return -1;
+   return (int)cheat;
+}
+
+static void cw_cht_select_row(ui_companion_win32_wimp_t *w, int row)
+{
+   ListView_SetItemState(w->cht_list, row, LVIS_SELECTED | LVIS_FOCUSED,
+         LVIS_SELECTED | LVIS_FOCUSED);
+   SendMessageA(w->cht_list, LVM_ENSUREVISIBLE, (WPARAM)row, FALSE);
+}
+
+static void cw_cht_dispinfo(cw_lvitem_t *it)
+{
+   companion_cheats_row_t row;
+   if (     it->iItem < 0
+         || !companion_cheats_row(companion_cheats_view_cheat((size_t)it->iItem), &row))
+      return;
+   if ((it->mask & LVIF_STATE) && it->iSubItem == 0)
+   {
+      it->state     = INDEXTOSTATEIMAGEMASK(row.enabled ? 2 : 1);
+      it->stateMask = LVIS_STATEIMAGEMASK;
+   }
+   if ((it->mask & LVIF_TEXT) && it->pszText && it->cchTextMax > 0)
+      cw_t_into(it->pszText, it->cchTextMax,
+            it->iSubItem == 0 ? row.desc : row.location);
+}
+
+/* The buttons that act on the selected cheat */
+static void cw_cht_sel_changed(ui_companion_win32_wimp_t *w)
+{
+   companion_cheats_row_t row;
+   companion_cheats_status_t st;
+   int cheat = cw_cht_selected(w);
+   bool any  = cheat >= 0 && companion_cheats_row((size_t)cheat, &row);
+   companion_cheats_status(&st);
+   EnableWindow(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_EDIT), any);
+   EnableWindow(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_RESET), any && row.can_reset);
+   EnableWindow(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_UP),
+         any && (st.flags & COMPANION_CHEATS_F_MOVABLE));
+   EnableWindow(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_DOWN),
+         any && (st.flags & COMPANION_CHEATS_F_MOVABLE));
+}
+
+/* The view again: the rows, the switches, the current cheat */
+static void cw_cht_fill(ui_companion_win32_wimp_t *w)
+{
+   char text[NAME_MAX_LENGTH * 2];
+   companion_cheats_status_t st;
+   HWND hwnd = w->cht_hwnd;
+   if (!w->cht_list)
+      return;
+   cw_get_text(GetDlgItem(hwnd, IDC_CW_CHT_FILTER), text, sizeof(text));
+   SendMessageA(w->cht_list, LVM_SETITEMCOUNT,
+         (WPARAM)companion_cheats_view(text), LVSICF_NOSCROLL);
+   InvalidateRect(w->cht_list, NULL, FALSE);
+   companion_cheats_text(COMPANION_CHEATS_TEXT_FILE, text, sizeof(text));
+   cw_set_text(GetDlgItem(hwnd, IDC_CW_CHT_FILE), text);
+   companion_cheats_status(&st);
+   SendMessageA(GetDlgItem(hwnd, IDC_CW_CHT_AUTOLOAD), BM_SETCHECK,
+         (st.flags & COMPANION_CHEATS_F_APPLY_AFTER_LOAD) ? BST_CHECKED : BST_UNCHECKED, 0);
+   SendMessageA(GetDlgItem(hwnd, IDC_CW_CHT_AUTOTOGGLE), BM_SETCHECK,
+         (st.flags & COMPANION_CHEATS_F_APPLY_AFTER_TOGGLE) ? BST_CHECKED : BST_UNCHECKED, 0);
+   cw_cht_sel_changed(w);
+}
+
+static void cw_cht_act(ui_companion_win32_wimp_t *w,
+      enum companion_cheats_action what, int cheat)
+{
+   if (cheat < 0 || !companion_cheats_action(what, (size_t)cheat, NULL))
+      return;
+   if (what != COMPANION_CHEATS_TOGGLE && what != COMPANION_CHEATS_RESET && w->cht_editor)
+      ShowWindow(w->cht_editor, SW_HIDE);
+   cw_cht_fill(w);
+   if (what == COMPANION_CHEATS_MOVE_UP || what == COMPANION_CHEATS_MOVE_DOWN)
+      cw_cht_select_row(w, what == COMPANION_CHEATS_MOVE_UP ? cheat - 1 : cheat + 1);
+   else if (what == COMPANION_CHEATS_RESET && w->cht_editor
+         && IsWindowVisible(w->cht_editor))
+      PostMessageA(w->cht_editor, CW_CHT_WM_REBUILD, 0, 0);
+}
+
+/* --- The window of one cheat's fields ------------------------------------ */
+
+static void cw_chted_build(ui_companion_win32_wimp_t *w)
+{
+   HINSTANCE inst = GetModuleHandleA(NULL);
+   HWND ed        = w->cht_editor;
+   HWND c, next;
+   unsigned f, v, rows = 0;
+   RECT rc;
+   int y, label_w, edit_x, edit_w;
+   char text[64];
+   companion_cheats_row_t row;
+
+   for (c = GetWindow(ed, GW_CHILD); c; c = next)
+   {
+      next = GetWindow(c, GW_HWNDNEXT);
+      DestroyWindow(c);
+   }
+   label_w = CW_S(w, 170);
+   edit_x  = CW_S(w, 8) + label_w + CW_S(w, 8);
+   edit_w  = CW_S(w, 300);
+   for (f = 0; f < COMPANION_CHEAT_FIELD_COUNT; f++)
+   {
+      companion_cheat_field_info_t info;
+      HWND ctl;
+      int id = IDC_CW_CHT_FIELD_FIRST + (int)f;
+      if (!companion_cheats_field(w->cht_edit, (enum companion_cheat_field)f, &info))
+         continue;
+      y = CW_S(w, 8 + 28 * (int)rows);
+      cw_create(0, "STATIC", msg_hash_to_str((enum msg_hash_enums)info.label),
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+            CW_S(w, 8), y + CW_S(w, 4), label_w, CW_S(w, 18), ed, NULL, inst, NULL);
+      switch (info.kind)
+      {
+         case COMPANION_CHEAT_KIND_TEXT:
+         case COMPANION_CHEAT_KIND_NUMBER:
+            cw_create(WS_EX_CLIENTEDGE, "EDIT",
+                  companion_cheats_field_text(w->cht_edit,
+                     (enum companion_cheat_field)f, text, sizeof(text)),
+                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
+                  edit_x, y, edit_w, CW_S(w, 22), ed,
+                  (HMENU)(UINT_PTR_COMPAT)id, inst, NULL);
+            break;
+         case COMPANION_CHEAT_KIND_CHOICE:
+            ctl = cw_create(0, "COMBOBOX", "",
+                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+                  edit_x, y, edit_w, CW_S(w, 220), ed,
+                  (HMENU)(UINT_PTR_COMPAT)id, inst, NULL);
+            if (ctl)
+            {
+               for (v = info.min; v <= info.max; v++)
+                  cw_send_text(ctl, CB_ADDSTRING, 0, companion_cheats_field_choice(
+                           (enum companion_cheat_field)f, v));
+               SendMessageA(ctl, CB_SETCURSEL, (WPARAM)(companion_cheats_field_value(
+                           w->cht_edit, (enum companion_cheat_field)f) - info.min), 0);
+            }
+            break;
+         default:
+            ctl = cw_create(0, "BUTTON", "",
+                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                  edit_x, y, CW_S(w, 20), CW_S(w, 22), ed,
+                  (HMENU)(UINT_PTR_COMPAT)id, inst, NULL);
+            if (ctl)
+               SendMessageA(ctl, BM_SETCHECK, companion_cheats_field_value(
+                        w->cht_edit, (enum companion_cheat_field)f)
+                     ? BST_CHECKED : BST_UNCHECKED, 0);
+            break;
+      }
+      rows++;
+   }
+   y = CW_S(w, 8 + 28 * (int)rows);
+   cw_table_button(ed, "Close", IDC_CW_CHT_ED_CLOSE, true);
+   MoveWindow(GetDlgItem(ed, IDC_CW_CHT_ED_CLOSE),
+         edit_x + edit_w - CW_S(w, 80), y + CW_S(w, 4), CW_S(w, 80), CW_S(w, 24), TRUE);
+   cw_table_font(ed);
+   rc.left   = 0;
+   rc.top    = 0;
+   rc.right  = edit_x + edit_w + CW_S(w, 12);
+   rc.bottom = y + CW_S(w, 40);
+   AdjustWindowRect(&rc, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE);
+   SetWindowPos(ed, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
+         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+   if (companion_cheats_row(w->cht_edit, &row))
+      cw_set_text(ed, row.desc);
+}
+
+/* A field was changed: written to the cheat at once */
+static void cw_chted_commit(ui_companion_win32_wimp_t *w, int id, int code)
+{
+   companion_cheat_field_info_t info;
+   enum companion_cheat_field f = (enum companion_cheat_field)(id - IDC_CW_CHT_FIELD_FIRST);
+   HWND ctl = GetDlgItem(w->cht_editor, id);
+   char *text;
+   int sel, len;
+
+   if (!ctl || !companion_cheats_field(w->cht_edit, f, &info))
+      return;
+   switch (info.kind)
+   {
+      case COMPANION_CHEAT_KIND_TEXT:
+      case COMPANION_CHEAT_KIND_NUMBER:
+         if (code != EN_KILLFOCUS)
+            return;
+         /* a code can run to kilobytes: as long as the box holds */
+         len = GetWindowTextLengthA(ctl) * 3 + 1;
+         if (!(text = (char*)malloc((size_t)len)))
+            return;
+         cw_get_text(ctl, text, len);
+         companion_cheats_field_set_text(w->cht_edit, f, text);
+         free(text);
+         if (info.kind == COMPANION_CHEAT_KIND_NUMBER)
+         {
+            char shown[64];
+            cw_set_text(ctl, companion_cheats_field_text(w->cht_edit, f,
+                     shown, sizeof(shown)));
+         }
+         break;
+      case COMPANION_CHEAT_KIND_CHOICE:
+         if (code != CBN_SELCHANGE)
+            return;
+         if ((sel = (int)SendMessageA(ctl, CB_GETCURSEL, 0, 0)) < 0)
+            return;
+         companion_cheats_field_set_value(w->cht_edit, f, info.min + (unsigned)sel);
+         break;
+      default:
+         if (code != BN_CLICKED)
+            return;
+         companion_cheats_field_set_value(w->cht_edit, f,
+               SendMessageA(ctl, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0);
+         break;
+   }
+   /* other fields apply now; after this notification, from a control
+    * that goes with them */
+   if (info.flags & COMPANION_CHEAT_FIELD_RELAYOUT)
+      PostMessageA(w->cht_editor, CW_CHT_WM_REBUILD, 0, 0);
+   InvalidateRect(w->cht_list, NULL, FALSE);
+   cw_cht_sel_changed(w);
+}
+
+static LRESULT CALLBACK cw_chted_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   switch (msg)
+   {
+      case WM_CLOSE:
+         ShowWindow(hwnd, SW_HIDE);
+         return 0;
+      case CW_CHT_WM_REBUILD:
+         if (w)
+            cw_chted_build(w);
+         return 0;
+      case WM_COMMAND:
+         if (!w)
+            break;
+         if (LOWORD(wparam) == IDC_CW_CHT_ED_CLOSE || LOWORD(wparam) == IDCANCEL)
+         {
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+         }
+         if (     LOWORD(wparam) >= IDC_CW_CHT_FIELD_FIRST
+               && LOWORD(wparam) <= IDC_CW_CHT_FIELD_LAST)
+         {
+            cw_chted_commit(w, LOWORD(wparam), HIWORD(wparam));
+            return 0;
+         }
+         break;
+   }
+   return CwDefWindowProc(hwnd, msg, wparam, lparam);
+}
+
+static void cw_chted_show(ui_companion_win32_wimp_t *w, size_t cheat)
+{
+   if (!w->cht_editor)
+   {
+      HINSTANCE inst = GetModuleHandleA(NULL);
+      WNDCLASSA wc;
+      memset(&wc, 0, sizeof(wc));
+      wc.lpfnWndProc   = cw_chted_wndproc;
+      wc.hInstance     = inst;
+      wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+      wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+      wc.lpszClassName = COMPANION_WIN32_CHTED_CLASS;
+      cw_register_class(&wc);
+      w->cht_editor = cw_create(WS_EX_TOOLWINDOW, COMPANION_WIN32_CHTED_CLASS, "",
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            CW_USEDEFAULT, CW_USEDEFAULT, CW_S(w, 520), CW_S(w, 400),
+            w->cht_hwnd, NULL, inst, NULL);
+      if (!w->cht_editor)
+         return;
+   }
+   w->cht_edit = cheat;
+   cw_chted_build(w);
+   cw_quick_menu_opacity(w->cht_editor, companion_core_quick_menu_opacity());
+   ShowWindow(w->cht_editor, SW_SHOW);
+}
+
+/* --- Manage, a row's menu, order --------------------------------------- */
+
+static void cw_cht_manage_run(ui_companion_win32_wimp_t *w, HWND hwnd,
+      enum companion_cheats_action what)
+{
+   char path[PATH_MAX_LENGTH];
+   char dir[DIR_MAX_LENGTH];
+   char filter[32];
+   const char *arg = NULL;
+
+   if (what <= COMPANION_CHEATS_SAVE_AS)
+   {
+      cw_filter(filter, sizeof(filter), "*.cht");
+      companion_cheats_browse_dir(dir, sizeof(dir));
+      if (!cw_open_file(hwnd, filter, companion_cheats_action_label(what), dir,
+               what == COMPANION_CHEATS_SAVE_AS,
+               what == COMPANION_CHEATS_SAVE_AS
+               ? (OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY)
+               : (OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY),
+               path, sizeof(path)))
+         return;
+      arg = path;
+   }
+   if (w->cht_editor)
+      ShowWindow(w->cht_editor, SW_HIDE);
+   companion_cheats_action(what, 0, arg);
+   cw_cht_fill(w);
+}
+
+/* @first..@last as a menu at @pt; the action picked, -1 for none */
+static int cw_cht_popup(HWND hwnd, unsigned first, unsigned last, POINT pt)
+{
+   unsigned i;
+   int cmd;
+   char text[NAME_MAX_LENGTH];
+   HMENU menu = CreatePopupMenu();
+   if (!menu)
+      return -1;
+   for (i = first; i <= last; i++)
+   {
+      snprintf(text, sizeof(text), "%s%s",
+            companion_cheats_action_label((enum companion_cheats_action)i),
+            i <= COMPANION_CHEATS_SAVE_AS ? "..." : "");
+      cw_append_menu(menu, MF_STRING, IDM_CW_CHT_MANAGE_FIRST + (int)i, text);
+   }
+   cmd = (int)TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN
+         | TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+   DestroyMenu(menu);
+   if (cmd < IDM_CW_CHT_MANAGE_FIRST || cmd > IDM_CW_CHT_MANAGE_LAST)
+      return -1;
+   return cmd - IDM_CW_CHT_MANAGE_FIRST;
+}
+
+static void cw_cht_manage(ui_companion_win32_wimp_t *w, HWND hwnd, HWND anchor)
+{
+   RECT rc;
+   POINT pt;
+   int what;
+   GetWindowRect(anchor, &rc);
+   pt.x = rc.left;
+   pt.y = rc.bottom;
+   if ((what = cw_cht_popup(hwnd, 0, COMPANION_CHEATS_MANAGE_LAST, pt)) >= 0)
+      cw_cht_manage_run(w, hwnd, (enum companion_cheats_action)what);
+}
+
+/* The right click on a cheat: the actions on it */
+static void cw_cht_row_menu(ui_companion_win32_wimp_t *w, HWND hwnd, int row)
+{
+   POINT pt;
+   int what;
+   size_t cheat = row < 0 ? (size_t)-1 : companion_cheats_view_cheat((size_t)row);
+   if (cheat == (size_t)-1)
+      return;
+   GetCursorPos(&pt);
+   if ((what = cw_cht_popup(hwnd, COMPANION_CHEATS_ROW_FIRST,
+               COMPANION_CHEATS_ROW_LAST, pt)) >= 0)
+      cw_cht_act(w, (enum companion_cheats_action)what, (int)cheat);
+}
+
+/* --- The search page ------------------------------------------------------ */
+
+static bool cw_cht_checked(HWND hwnd, int id)
+{
+   return SendMessageA(GetDlgItem(hwnd, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+static enum companion_cheats_search cw_cht_search_kind(ui_companion_win32_wimp_t *w)
+{
+   int i;
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+      if (cw_cht_checked(w->cht_hwnd, IDC_CW_CHT_CMP_FIRST + i))
+         return (enum companion_cheats_search)i;
+   return COMPANION_CHEATS_SEARCH_EQ;
+}
+
+/* The comparisons' wording with the value in it, and what may run */
+static void cw_cht_search_labels(ui_companion_win32_wimp_t *w)
+{
+   int i;
+   char value[64], text[160];
+   enum companion_cheats_search kind = cw_cht_search_kind(w);
+   cw_get_text(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_S_VALUE), value, sizeof(value));
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+   {
+      companion_cheats_search_label((enum companion_cheats_search)i, value,
+            text, sizeof(text));
+      cw_set_text(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_CMP_FIRST + i), text);
+   }
+   EnableWindow(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_S_VALUE),
+         companion_cheats_search_uses_value(kind));
+   EnableWindow(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_S_RUN),
+         companion_cheats_search_ready(kind, value));
+   EnableWindow(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_S_ADD),
+         SendMessageA(w->cht_matches, LVM_GETSELECTEDCOUNT, 0, 0) > 0);
+}
+
+/* The search's state: its size, the matches, the count */
+static void cw_cht_match_fill(ui_companion_win32_wimp_t *w)
+{
+   int i;
+   char text[96];
+   companion_cheats_status_t st;
+   companion_cheats_status(&st);
+   for (i = 0; i <= 5; i++)
+      SendMessageA(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_SZ_FIRST + i), BM_SETCHECK,
+            (unsigned)i == st.search_size ? BST_CHECKED : BST_UNCHECKED, 0);
+   SendMessageA(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_S_BIGENDIAN), BM_SETCHECK,
+         (st.flags & COMPANION_CHEATS_F_BIG_ENDIAN) ? BST_CHECKED : BST_UNCHECKED, 0);
+   SendMessageA(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_S_HEX), BM_SETCHECK,
+         (st.flags & COMPANION_CHEATS_F_HEX) ? BST_CHECKED : BST_UNCHECKED, 0);
+   SendMessageA(w->cht_matches, LVM_SETITEMCOUNT, (WPARAM)st.matches, LVSICF_NOSCROLL);
+   InvalidateRect(w->cht_matches, NULL, FALSE);
+   companion_cheats_text(COMPANION_CHEATS_TEXT_MATCHES, text, sizeof(text));
+   cw_set_text(GetDlgItem(w->cht_hwnd, IDC_CW_CHT_S_COUNT), text);
+   cw_cht_search_labels(w);
+}
+
+static void cw_cht_match_dispinfo(cw_lvitem_t *it)
+{
+   char buf[32];
+   if (     (it->mask & LVIF_TEXT) && it->pszText && it->cchTextMax > 0
+         && it->iItem >= 0)
+   {
+      companion_cheats_match_text((size_t)it->iItem, (unsigned)it->iSubItem,
+            buf, sizeof(buf));
+      cw_t_into(it->pszText, it->cchTextMax, buf);
+   }
+}
+
+static void cw_cht_search_toggle(ui_companion_win32_wimp_t *w)
+{
+   bool on = !w->cht_search_page;
+   cw_cht_page(w, on);
+   cw_cht_layout(w, w->cht_hwnd);
+   if (on)
+   {
+      companion_cheats_status_t st;
+      companion_cheats_status(&st);
+      if (!(st.flags & COMPANION_CHEATS_F_SEARCHING))
+         companion_cheats_search_start();
+      cw_cht_match_fill(w);
+   }
+   else
+      cw_cht_fill(w);
+}
+
+/* Each selected match: a cheat on it, or out of the matches */
+static void cw_cht_matches_each(ui_companion_win32_wimp_t *w, bool add)
+{
+   int sel        = -1;
+   size_t removed = 0;
+   while ((sel = (int)SendMessageA(w->cht_matches, LVM_GETNEXTITEM, (WPARAM)sel,
+               MAKELPARAM(LVNI_SELECTED, 0))) >= 0)
+   {
+      if (add)
+         companion_cheats_match_add((size_t)sel);
+      else if (companion_cheats_match_remove((size_t)sel - removed))
+         removed++;
+   }
+   if (!add)
+   {
+      ListView_SetItemState(w->cht_matches, -1, 0, LVIS_SELECTED);
+      cw_cht_match_fill(w);
+   }
+}
+
+static void cw_cht_matches_menu(ui_companion_win32_wimp_t *w, HWND hwnd)
+{
+   char text[96];
+   POINT pt;
+   int cmd;
+   HMENU menu = CreatePopupMenu();
+   if (!menu)
+      return;
+   cw_append_menu(menu, MF_STRING, 1, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADD));
+   cw_append_menu(menu, MF_STRING, 2, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_REMOVE_MATCH));
+   companion_cheats_text(COMPANION_CHEATS_TEXT_ADD_ALL, text, sizeof(text));
+   cw_append_menu(menu, MF_STRING, 3, text);
+   GetCursorPos(&pt);
+   cmd = (int)TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN
+         | TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+   DestroyMenu(menu);
+   if (cmd == 1 || cmd == 2)
+      cw_cht_matches_each(w, cmd == 1);
+   else if (cmd == 3)
+      companion_cheats_match_add_all();
+}
+
+/* --- The window ----------------------------------------------------------- */
+
+static void cw_cht_drag_end(ui_companion_win32_wimp_t *w)
+{
+   if (w->cht_drag_over >= 0)
+      ListView_SetItemState(w->cht_list, w->cht_drag_over, 0, LVIS_DROPHILITED);
+   w->cht_drag      = -1;
+   w->cht_drag_over = -1;
+}
+
+static LRESULT cw_cht_command(ui_companion_win32_wimp_t *w, HWND hwnd,
+      WPARAM wparam, LPARAM lparam)
+{
+   int id   = LOWORD(wparam);
+   int code = HIWORD(wparam);
+   char value[64];
+   if (id >= IDC_CW_CHT_SZ_FIRST && id <= IDC_CW_CHT_SZ_FIRST + 5 && code == BN_CLICKED)
+   {
+      /* a new size starts the search over */
+      companion_cheats_search_set_size((unsigned)(id - IDC_CW_CHT_SZ_FIRST));
+      cw_cht_match_fill(w);
+      return 0;
+   }
+   if (     id >= IDC_CW_CHT_CMP_FIRST && code == BN_CLICKED
+         && id < IDC_CW_CHT_CMP_FIRST + COMPANION_CHEATS_SEARCH_COUNT)
+   {
+      cw_cht_search_labels(w);
+      return 0;
+   }
+   switch (id)
+   {
+      case IDC_CW_CHT_MANAGE:
+         cw_cht_manage(w, hwnd, (HWND)lparam);
+         break;
+      case IDC_CW_CHT_APPLY:
+         companion_cheats_action(COMPANION_CHEATS_APPLY, 0, NULL);
+         break;
+      case IDC_CW_CHT_SEARCH:
+         cw_cht_search_toggle(w);
+         break;
+      case IDC_CW_CHT_AUTOLOAD:
+         companion_cheats_set_flag(COMPANION_CHEATS_F_APPLY_AFTER_LOAD,
+               cw_cht_checked(hwnd, IDC_CW_CHT_AUTOLOAD));
+         break;
+      case IDC_CW_CHT_AUTOTOGGLE:
+         companion_cheats_set_flag(COMPANION_CHEATS_F_APPLY_AFTER_TOGGLE,
+               cw_cht_checked(hwnd, IDC_CW_CHT_AUTOTOGGLE));
+         break;
+      case IDC_CW_CHT_FILTER:
+         if (code == EN_CHANGE)
+            cw_cht_fill(w);
+         break;
+      case IDC_CW_CHT_CLEAR:
+         cw_set_text(GetDlgItem(hwnd, IDC_CW_CHT_FILTER), "");
+         break;
+      case IDC_CW_CHT_EDIT:
+         if (cw_cht_selected(w) >= 0)
+            cw_chted_show(w, (size_t)cw_cht_selected(w));
+         break;
+      case IDC_CW_CHT_RESET:
+         cw_cht_act(w, COMPANION_CHEATS_RESET, cw_cht_selected(w));
+         break;
+      case IDC_CW_CHT_UP:
+         cw_cht_act(w, COMPANION_CHEATS_MOVE_UP, cw_cht_selected(w));
+         break;
+      case IDC_CW_CHT_DOWN:
+         cw_cht_act(w, COMPANION_CHEATS_MOVE_DOWN, cw_cht_selected(w));
+         break;
+      case IDC_CW_CHT_S_RUN:
+         cw_get_text(GetDlgItem(hwnd, IDC_CW_CHT_S_VALUE), value, sizeof(value));
+         if (companion_cheats_search_run(cw_cht_search_kind(w), value))
+            cw_cht_match_fill(w);
+         break;
+      case IDC_CW_CHT_S_ADD:
+         cw_cht_matches_each(w, true);
+         break;
+      case IDC_CW_CHT_S_RESET:
+         companion_cheats_search_start();
+         cw_cht_match_fill(w);
+         break;
+      case IDC_CW_CHT_S_BIGENDIAN:
+      case IDC_CW_CHT_S_HEX:
+         companion_cheats_set_flag(id == IDC_CW_CHT_S_HEX
+               ? COMPANION_CHEATS_F_HEX : COMPANION_CHEATS_F_BIG_ENDIAN,
+               cw_cht_checked(hwnd, id));
+         InvalidateRect(w->cht_matches, NULL, FALSE);
+         cw_cht_search_labels(w);
+         break;
+      case IDC_CW_CHT_S_VALUE:
+         if (code == EN_CHANGE)
+            cw_cht_search_labels(w);
+         break;
+      default:
+         return 1;
+   }
+   return 0;
+}
+
+static LRESULT cw_cht_notify(ui_companion_win32_wimp_t *w, HWND hwnd,
+      NMHDR *hdr)
+{
+   if (hdr->idFrom == IDC_CW_CHT_MATCHES)
+   {
+      if (hdr->code == CW_LVN_GETDISPINFO)
+         cw_cht_match_dispinfo(&((cw_nmlvdispinfo_t*)hdr)->item);
+      else if (hdr->code == NM_RCLICK)
+         cw_cht_matches_menu(w, hwnd);
+      else if (hdr->code == LVN_ITEMCHANGED)
+         cw_cht_search_labels(w);
+      return 0;
+   }
+   if (hdr->idFrom != IDC_CW_CHT_LIST)
+      return 1;
+   switch (hdr->code)
+   {
+      case CW_LVN_GETDISPINFO:
+         cw_cht_dispinfo(&((cw_nmlvdispinfo_t*)hdr)->item);
+         break;
+      case NM_CLICK:
+         {
+            /* the box in front of a row switches the cheat */
+            LVHITTESTINFO ht;
+            ht.pt = ((NMITEMACTIVATE*)hdr)->ptAction;
+            ListView_HitTest(w->cht_list, &ht);
+            if (ht.iItem >= 0 && (ht.flags & LVHT_ONITEMSTATEICON))
+               cw_cht_act(w, COMPANION_CHEATS_TOGGLE,
+                     (int)companion_cheats_view_cheat((size_t)ht.iItem));
+         }
+         break;
+      case NM_DBLCLK:
+         if (cw_cht_selected(w) >= 0)
+            cw_chted_show(w, (size_t)cw_cht_selected(w));
+         break;
+      case LVN_KEYDOWN:
+         if (((NMLVKEYDOWN*)hdr)->wVKey == VK_SPACE)
+            cw_cht_act(w, COMPANION_CHEATS_TOGGLE, cw_cht_selected(w));
+         break;
+      case LVN_ITEMCHANGED:
+         cw_cht_sel_changed(w);
+         break;
+      case NM_RCLICK:
+         cw_cht_row_menu(w, hwnd, ((NMITEMACTIVATE*)hdr)->iItem);
+         break;
+      case LVN_BEGINDRAG:
+         {
+            companion_cheats_status_t st;
+            companion_cheats_status(&st);
+            if (st.flags & COMPANION_CHEATS_F_MOVABLE)
+            {
+               w->cht_drag      = ((NMLISTVIEW*)hdr)->iItem;
+               w->cht_drag_over = -1;
+               SetCapture(hwnd);
+            }
+         }
+         break;
+   }
+   return 0;
+}
+
+static LRESULT CALLBACK cw_cht_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   switch (msg)
+   {
+      case WM_SHOWWINDOW:
+         if (!wparam)
+            cw_cycle_hidden(w, hwnd);
+         break;
+      case WM_ACTIVATE:
+         cw_cycle_activate(w, wparam, lparam);
+         break;
+      case WM_EXITSIZEMOVE:
+         cw_window_persist(w, hwnd, COMPANION_WINDOW_CHEATS);
+         break;
+      case WM_GETMINMAXINFO:
+         if (w)
+         {
+            MINMAXINFO *mm = (MINMAXINFO*)lparam;
+            mm->ptMinTrackSize.x = CW_S(w, 640);
+            mm->ptMinTrackSize.y = CW_S(w, 460);
+         }
+         return 0;
+      case WM_SIZE:
+         cw_cht_layout(w, hwnd);
+         return 0;
+      case WM_CLOSE:
+         ShowWindow(hwnd, SW_HIDE);
+         return 0;
+      case WM_MOUSEMOVE:
+         /* a row dragged: where it would land is marked */
+         if (w && w->cht_drag >= 0)
+         {
+            LVHITTESTINFO ht;
+            ht.pt.x = (short)LOWORD(lparam);
+            ht.pt.y = (short)HIWORD(lparam);
+            MapWindowPoints(hwnd, w->cht_list, &ht.pt, 1);
+            ListView_HitTest(w->cht_list, &ht);
+            if (ht.iItem != w->cht_drag_over)
+            {
+               if (w->cht_drag_over >= 0)
+                  ListView_SetItemState(w->cht_list, w->cht_drag_over, 0, LVIS_DROPHILITED);
+               if (ht.iItem >= 0)
+                  ListView_SetItemState(w->cht_list, ht.iItem, LVIS_DROPHILITED, LVIS_DROPHILITED);
+               w->cht_drag_over = ht.iItem;
+            }
+            SetCursor(LoadCursor(NULL, IDC_SIZENS));
+            return 0;
+         }
+         break;
+      case WM_LBUTTONUP:
+         if (w && w->cht_drag >= 0)
+         {
+            int from = w->cht_drag;
+            int to   = w->cht_drag_over;
+            cw_cht_drag_end(w);
+            ReleaseCapture();
+            /* an unfiltered view: rows are cheats */
+            if (to >= 0 && from != to && companion_cheats_move((size_t)from, (size_t)to))
+            {
+               if (w->cht_editor)
+                  ShowWindow(w->cht_editor, SW_HIDE);
+               cw_cht_fill(w);
+               cw_cht_select_row(w, to);
+            }
+            return 0;
+         }
+         break;
+      case WM_CAPTURECHANGED:
+         if (w && (HWND)lparam != hwnd && w->cht_drag >= 0)
+            cw_cht_drag_end(w);
+         break;
+      case WM_COMMAND:
+         if (w && !cw_cht_command(w, hwnd, wparam, lparam))
+            return 0;
+         break;
+      case WM_NOTIFY:
+         if (w && !cw_cht_notify(w, hwnd, (NMHDR*)lparam))
+            return 0;
+         break;
+   }
+   return CwDefWindowProc(hwnd, msg, wparam, lparam);
+}
+
+/* Changed elsewhere: what is shown follows */
+static void cw_cht_changed(ui_companion_win32_wimp_t *w, unsigned what)
+{
+   if (!w->cht_hwnd || !IsWindowVisible(w->cht_hwnd))
+      return;
+   if (what & COMPANION_CHEATS_CHANGED_LIST)
+   {
+      if (w->cht_editor)
+         ShowWindow(w->cht_editor, SW_HIDE);
+      cw_cht_fill(w);
+   }
+   if ((what & COMPANION_CHEATS_CHANGED_MATCHES) && w->cht_search_page)
+      cw_cht_match_fill(w);
+}
+
+static void cw_cht_create(ui_companion_win32_wimp_t *w)
+{
+   HINSTANCE inst = GetModuleHandleA(NULL);
+   HWND hwnd;
+   int i;
+   w->cht_drag      = -1;
+   w->cht_drag_over = -1;
+   hwnd = w->cht_hwnd = cw_table_window(w, COMPANION_WIN32_CHT_CLASS,
+         cw_cht_wndproc, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS),
+         760, &w->cht_list, IDC_CW_CHT_LIST, LVS_OWNERDATA);
+   if (!hwnd)
+      return;
+   /* the state image of a row is its switch */
+   SendMessageA(w->cht_list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
+         LVS_EX_FULLROWSELECT | LVS_EX_CHECKBOXES);
+   cw_table_column(w, w->cht_list, 0,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_DESC), 460);
+   cw_table_column(w, w->cht_list, 1,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADDRESS), 200);
+
+   cw_table_button(hwnd, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANAGE), IDC_CW_CHT_MANAGE, false);
+   cw_table_button(hwnd, companion_cheats_action_label(COMPANION_CHEATS_APPLY), IDC_CW_CHT_APPLY, false);
+   cw_table_button(hwnd, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT), IDC_CW_CHT_SEARCH, false);
+   cw_create(0, "STATIC", "", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+         0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_FILE, inst, NULL);
+   cw_create(0, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_LOAD),
+         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+         0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_AUTOLOAD, inst, NULL);
+   cw_create(0, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_TOGGLE),
+         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+         0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_AUTOTOGGLE, inst, NULL);
+   cw_create(0, "STATIC", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH),
+         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+         0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_FILTER_LABEL, inst, NULL);
+   cw_create(WS_EX_CLIENTEDGE, "EDIT", "",
+         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
+         0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_FILTER, inst, NULL);
+   cw_table_button(hwnd, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_SEARCH_CLEAR), IDC_CW_CHT_CLEAR, false);
+   cw_table_button(hwnd, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_EDIT), IDC_CW_CHT_EDIT, false);
+   cw_table_button(hwnd, companion_cheats_action_label(COMPANION_CHEATS_RESET), IDC_CW_CHT_RESET, false);
+   cw_table_button(hwnd, companion_cheats_action_label(COMPANION_CHEATS_MOVE_UP), IDC_CW_CHT_UP, false);
+   cw_table_button(hwnd, companion_cheats_action_label(COMPANION_CHEATS_MOVE_DOWN), IDC_CW_CHT_DOWN, false);
+
+   /* the search page */
+   w->cht_matches = cw_create(WS_EX_CLIENTEDGE, "SysListView32", "",
+         WS_CHILD | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_OWNERDATA,
+         0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_MATCHES, inst, NULL);
+   SendMessageA(w->cht_matches, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT);
+   cw_table_column(w, w->cht_matches, 0,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADDRESS), 90);
+   cw_table_column(w, w->cht_matches, 1,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_CURR_VALUE), 90);
+   cw_table_column(w, w->cht_matches, 2,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_PREV_VALUE), 90);
+   cw_table_button(hwnd, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH), IDC_CW_CHT_S_RUN, false);
+   cw_table_button(hwnd, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADD), IDC_CW_CHT_S_ADD, false);
+   cw_table_button(hwnd, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET), IDC_CW_CHT_S_RESET, false);
+   cw_create(0, "STATIC", "", WS_CHILD | SS_LEFT | SS_NOPREFIX,
+         0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_S_COUNT, inst, NULL);
+   cw_create(0, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_COMPARISON),
+         WS_CHILD | BS_GROUPBOX, 0, 0, 0, 0, hwnd,
+         (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_S_CMPBOX, inst, NULL);
+   cw_create(0, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_DATA_SIZE),
+         WS_CHILD | BS_GROUPBOX, 0, 0, 0, 0, hwnd,
+         (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_S_SZBOX, inst, NULL);
+   /* each set of radios is one group: the first of it starts it */
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+      cw_create(0, "BUTTON", "",
+            WS_CHILD | WS_TABSTOP | BS_AUTORADIOBUTTON | (i == 0 ? WS_GROUP : 0),
+            0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)(IDC_CW_CHT_CMP_FIRST + i), inst, NULL);
+   SendMessageA(GetDlgItem(hwnd, IDC_CW_CHT_CMP_FIRST + COMPANION_CHEATS_SEARCH_EQ),
+         BM_SETCHECK, BST_CHECKED, 0);
+   for (i = 0; i <= 5; i++)
+      cw_create(0, "BUTTON", companion_cheats_field_choice(COMPANION_CHEAT_SEARCH_SIZE, (unsigned)i),
+            WS_CHILD | WS_TABSTOP | BS_AUTORADIOBUTTON | (i == 0 ? WS_GROUP : 0),
+            0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)(IDC_CW_CHT_SZ_FIRST + i), inst, NULL);
+   cw_create(0, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_BIG_ENDIAN),
+         WS_CHILD | WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX, 0, 0, 0, 0, hwnd,
+         (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_S_BIGENDIAN, inst, NULL);
+   cw_create(0, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_HEX),
+         WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX, 0, 0, 0, 0, hwnd,
+         (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_S_HEX, inst, NULL);
+   cw_create(0, "STATIC", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ENTER_VALUE),
+         WS_CHILD | SS_LEFT | SS_NOPREFIX, 0, 0, 0, 0, hwnd,
+         (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_S_VALUE_LABEL, inst, NULL);
+   cw_create(WS_EX_CLIENTEDGE, "EDIT", "",
+         WS_CHILD | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL, 0, 0, 0, 0, hwnd,
+         (HMENU)(UINT_PTR_COMPAT)IDC_CW_CHT_S_VALUE, inst, NULL);
+   cw_table_font(hwnd);
+   cw_window_restore(w, hwnd, COMPANION_WINDOW_CHEATS);
+   cw_cht_page(w, false);
+}
+
+/* Cheats are a running core's */
+static void cw_cht_show(ui_companion_win32_wimp_t *w)
+{
+   companion_cheats_status_t st;
+   companion_cheats_status(&st);
+   if (!(st.flags & COMPANION_CHEATS_F_CORE))
+      return;
+   if (!w->cht_hwnd)
+      cw_cht_create(w);
+   if (!w->cht_hwnd)
+      return;
+   cw_cht_layout(w, w->cht_hwnd);
+   if (w->cht_search_page)
+      cw_cht_match_fill(w);
+   cw_cht_fill(w);
+   cw_quick_menu_opacity(w->cht_hwnd, companion_core_quick_menu_opacity());
+   ShowWindow(w->cht_hwnd, SW_SHOW);
+   SetForegroundWindow(w->cht_hwnd);
+}
+#else
+static void cw_cht_show(ui_companion_win32_wimp_t *w)
+{
+   (void)w;
+}
+
+static void cw_cht_changed(ui_companion_win32_wimp_t *w, unsigned what)
+{
+   (void)w;
+   (void)what;
+}
+#endif
+
 /* --- Options window (Qt's View > Options) ------------------------------
  * setting | value. Double-click (or Enter) on a bool toggles it, on a
  * choice cycles it; on a number or text it opens the value for editing
@@ -8531,6 +9561,9 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
             case IDM_CW_SHADER_PARAMS:
                cw_shp_show(w);
                return 0;
+            case IDM_CW_CHEATS:
+               cw_cht_show(w);
+               return 0;
             case IDM_CW_OPTIONS:
                cw_set_show(w);
                return 0;
@@ -8948,6 +9981,9 @@ static HMENU cw_build_menu(ui_companion_win32_wimp_t *w)
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS));
    cw_append_menu(view, MF_STRING, IDM_CW_SHADER_PARAMS,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS));
+   if (companion_cheats_available())
+      cw_append_menu(view, MF_STRING, IDM_CW_CHEATS,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS));
    cw_append_menu(view, MF_STRING, IDM_CW_OPTIONS,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS));
    cw_append_menu(view, MF_STRING, IDM_CW_SHORTCUTS,
@@ -9007,7 +10043,10 @@ static BOOL CALLBACK cw_setfont_cb(HWND h, LPARAM lp)
 
 static bool cw_scut_offered(size_t i)
 {
-   return companion_shortcut_get(i) != NULL;
+   const companion_shortcut_t *sc = companion_shortcut_get(i);
+   return sc && !(sc->kind == COMPANION_SHORTCUT_WINDOW
+         && sc->target == COMPANION_WINDOW_CHEATS
+         && !companion_cheats_available());
 }
 
 /* The asset tinted to the button text colour over the button face (the
@@ -9183,6 +10222,8 @@ static bool cw_scut_command(ui_companion_win32_wimp_t *w, int id)
          cw_ctl_show(w);
       else if (sc->target == COMPANION_WINDOW_SHADER_PARAMS)
          cw_shp_show(w);
+      else if (sc->target == COMPANION_WINDOW_CHEATS)
+         cw_cht_show(w);
       return true;
    }
    if (id == IDM_CW_SCUT_REMOVE)
@@ -9657,6 +10698,10 @@ static void ui_companion_win32_wimp_deinit(void *data)
       DestroyWindow(w->shp_hwnd);
    if (w->shp_bold)
       DeleteObject(w->shp_bold);
+   if (w->cht_editor)
+      DestroyWindow(w->cht_editor);
+   if (w->cht_hwnd)
+      DestroyWindow(w->cht_hwnd);
    if (w->set_hwnd)
       DestroyWindow(w->set_hwnd);
    if (w->sc_hwnd)
@@ -9742,6 +10787,8 @@ static void ui_companion_win32_wimp_iterate(void *data)
       cw_quick_menu_opacity(w->opts_hwnd, opacity);
       cw_quick_menu_opacity(w->ctl_hwnd, opacity);
       cw_quick_menu_opacity(w->shp_hwnd, opacity);
+      cw_quick_menu_opacity(w->cht_hwnd, opacity);
+      cw_quick_menu_opacity(w->cht_editor, opacity);
    }
    if (w->ctl_hwnd && w->ctl.detecting
          && companion_controls_detect_iterate(&w->ctl))
