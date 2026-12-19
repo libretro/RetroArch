@@ -11437,6 +11437,43 @@ static size_t menu_preview_find_row(const file_list_t *list, size_t previous,
    if (previous < list->size && list->list[previous].type == type
          && string_is_equal(list->list[previous].path, path))
       return previous;
+
+   /* Probe large name-sorted lists without building a separate index.
+    * Archive groups and case ties can break the assumed order, so only
+    * accept an exact hit and keep the scan for all other cases. */
+   if (list->browser_sortable && list->size >= 64
+         && (type == FILE_TYPE_DIRECTORY || menu_entry_is_filename(type)))
+   {
+      const settings_t *settings = config_get_ptr();
+      if (settings->uints.menu_file_browser_sort == MENU_BROWSER_SORT_NAME)
+      {
+         bool desc = settings->bools.menu_file_browser_descending;
+         size_t lo = 0, hi = list->size;
+         while (lo < hi)
+         {
+            size_t mid = lo + (hi - lo) / 2;
+            const struct item_file *item = &list->list[mid];
+            int order;
+            if (!item->path)
+               break;
+            if ((item->type == FILE_TYPE_DIRECTORY) != (type == FILE_TYPE_DIRECTORY))
+               order = item->type == FILE_TYPE_DIRECTORY ? -1 : 1;
+            else
+               order = desc ? strcasecmp(path, item->path)
+                            : strcasecmp(item->path, path);
+            if (!order)
+            {
+               if (item->type == type && string_is_equal(item->path, path))
+                  return mid;
+               break;
+            }
+            if (order < 0)
+               lo = mid + 1;
+            else
+               hi = mid;
+         }
+      }
+   }
    for (i = 0; i < list->size; i++)
       if (list->list[i].type == type && string_is_equal(list->list[i].path, path))
          break;
