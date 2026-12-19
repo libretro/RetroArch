@@ -104,9 +104,9 @@ void image_texture_set_run(unsigned n,
    image_texture_set_run_ex(n, fn, ud, NULL);
 }
 
-void image_texture_set_run_ex(unsigned n,
+static void image_texture_set_run_internal(unsigned n,
       void (*fn)(unsigned i, void *ud), void *ud,
-      void (*thread_done)(void))
+      void (*thread_done)(void), void (*on_caller)(void*), void *arg)
 {
    unsigned i;
    /* A dispatch pool's threads live on, and their pools with them:
@@ -117,6 +117,8 @@ void image_texture_set_run_ex(unsigned n,
 #ifdef HAVE_GCD
    if (n > 1)
    {
+      if (on_caller)
+         on_caller(arg);
       dispatch_apply(n,
             dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
             ^(size_t at) { fn((unsigned)at, ud); });
@@ -152,6 +154,8 @@ void image_texture_set_run_ex(unsigned n,
             {
                for (t = 0; t < spawned; t++)
                   SubmitThreadpoolWork(work);
+               if (on_caller)
+                  on_caller(arg);
                image_texture_set_worker(&set);
                WaitForThreadpoolWorkCallbacks(work, TRUE);
                CloseThreadpoolWork(work);
@@ -161,6 +165,8 @@ void image_texture_set_run_ex(unsigned n,
 #endif
          for (t = 0; t < spawned; t++)
             thread[t] = sthread_create(image_texture_set_thread, &set);
+         if (on_caller)
+            on_caller(arg);
          image_texture_set_worker(&set);
          for (t = 0; t < spawned; t++)
             if (thread[t])
@@ -169,8 +175,17 @@ void image_texture_set_run_ex(unsigned n,
       }
    }
 #endif
+   if (on_caller)
+      on_caller(arg);
    for (i = 0; i < n; i++)
       fn(i, ud);
+}
+
+void image_texture_set_run_ex(unsigned n,
+      void (*fn)(unsigned i, void *ud), void *ud,
+      void (*thread_done)(void))
+{
+   image_texture_set_run_internal(n, fn, ud, thread_done, NULL, NULL);
 }
 
 typedef struct
@@ -250,10 +265,21 @@ unsigned image_texture_load_set(const char *const *paths,
       struct texture_image *imgs, unsigned n,
       const image_texture_request_t *req)
 {
+   return image_texture_load_set_with_work(paths, imgs, n, req, NULL, NULL);
+}
+
+unsigned image_texture_load_set_with_work(const char *const *paths,
+      struct texture_image *imgs, unsigned n,
+      const image_texture_request_t *req, void (*work)(void*), void *ud)
+{
    image_texture_load_set_t set;
    unsigned i, done = 0;
    if (!paths || !imgs || !n)
+   {
+      if (work)
+         work(ud);
       return 0;
+   }
    memset(imgs, 0, (size_t)n * sizeof(*imgs));
    set.paths = paths;
    set.imgs  = imgs;
@@ -261,8 +287,8 @@ unsigned image_texture_load_set(const char *const *paths,
 #ifdef HAVE_ASSET_MOUNTS
    set.archive_only = image_set_archive_only(paths, n);
 #endif
-   image_texture_set_run_ex(n, image_texture_load_one, &set,
-         data_transfer_pool_flush);
+   image_texture_set_run_internal(n, image_texture_load_one, &set,
+         data_transfer_pool_flush, work, ud);
    for (i = 0; i < n; i++)
       if (imgs[i].pixels || imgs[i].compressed)
          done++;

@@ -1564,6 +1564,7 @@ typedef struct
    gfx_surface_t *const *slots;
    struct texture_image *imgs;
    unsigned count;
+   unsigned done;
 } gfx_surface_upload_batch_t;
 
 static uintptr_t gfx_surface_upload_batch(void *data)
@@ -1574,6 +1575,13 @@ static uintptr_t gfx_surface_upload_batch(void *data)
       if (gfx_surface_submit_image_now_borrowed(batch->slots[i], &batch->imgs[i]))
          done++;
    return done;
+}
+
+static void gfx_surface_upload_on_caller(void *data)
+{
+   gfx_surface_upload_batch_t *batch = (gfx_surface_upload_batch_t*)data;
+   batch->done = (unsigned)video_thread_run_blocking(
+         gfx_surface_upload_batch, batch);
 }
 #endif
 
@@ -1595,11 +1603,10 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
       unsigned count = n - first;
       if (count > GFX_SURFACE_DECODE_BATCH)
          count = GFX_SURFACE_DECODE_BATCH;
-      image_texture_load_set(paths + first, imgs, count, &req);
 
 #ifdef HAVE_THREADS
       /* A fresh theme needs all handles before the first draw. Borrow
-       * this decode batch for one blocking video command, then release
+       * this decode batch for blocking video commands, then release
        * its images here. Replacements retain the caller's retirement
        * path for handles that earlier frames may still reference. */
       if (immediate && count > 1 && video_driver_thread_wrapper_active())
@@ -1616,14 +1623,35 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
             batch.slots = slots + first;
             batch.imgs  = imgs;
             batch.count = count;
-            done += (unsigned)video_thread_run_blocking(
-                  gfx_surface_upload_batch, &batch);
+#if defined(_WIN32) && !defined(_XBOX)
+            /* Start the video thread on eight ready icons while the
+             * decode workers fill the rest of the same bounded batch.
+             * Both uploads are synchronous and preserve slot order. */
+            if (count >= 16)
+            {
+               const unsigned head = 8;
+               image_texture_load_set(paths + first, imgs, head, &req);
+               batch.count = head;
+               image_texture_load_set_with_work(paths + first + head,
+                     imgs + head, count - head, &req,
+                     gfx_surface_upload_on_caller, &batch);
+               done += batch.done;
+               batch.slots += head;
+               batch.imgs  += head;
+               batch.count  = count - head;
+            }
+            else
+#endif
+               image_texture_load_set(paths + first, imgs, count, &req);
+            gfx_surface_upload_on_caller(&batch);
+            done += batch.done;
             for (i = 0; i < count; i++)
                image_texture_free(&imgs[i]);
             continue;
          }
       }
 #endif
+      image_texture_load_set(paths + first, imgs, count, &req);
       /* Up, in order, on this thread */
       for (i = 0; i < count; i++)
       {

@@ -36,6 +36,9 @@
 #include "../image_cms/jpeg_fixtures.h"
 #include "../image_cms/webp_fixtures.h"
 #include <streams/image_texture_file.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#endif
 
 #define W 24
 #define H 16
@@ -202,6 +205,15 @@ static int64_t fake_now(void)
 {
    fake_now_v += 250;
    return fake_now_v;
+}
+
+static void caller_work(void *ud)
+{
+   uintptr_t *state = (uintptr_t*)ud;
+   state[0]++;
+#ifdef HAVE_THREADS
+   state[1] = sthread_get_current_thread_id();
+#endif
 }
 
 static void set_hit(unsigned i, void *ud)
@@ -1542,7 +1554,18 @@ int main(void)
       /* Exercise successive joins with the same output storage. */
       for (batch = 0; batch < 16; batch++)
       {
-         if (image_texture_load_set(paths, imgs, 6, &req) != 3)
+         if (batch & 1)
+         {
+            uintptr_t state[2] = {0, 0};
+            if (image_texture_load_set_with_work(paths, imgs, 6, &req,
+                     caller_work, state) != 3 || state[0] != 1)
+               ok = 0;
+#ifdef HAVE_THREADS
+            if (state[1] != sthread_get_current_thread_id())
+               ok = 0;
+#endif
+         }
+         else if (image_texture_load_set(paths, imgs, 6, &req) != 3)
             ok = 0;
          for (i = 0; i < 6; i++)
          {

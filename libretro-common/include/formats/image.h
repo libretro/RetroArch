@@ -525,6 +525,12 @@ unsigned image_texture_load_set(const char *const *paths,
       struct texture_image *imgs, unsigned n,
       const image_texture_request_t *req);
 
+/* As above, also run @work once on the calling thread, potentially
+ * alongside the decoders. It must not access the set being decoded. */
+unsigned image_texture_load_set_with_work(const char *const *paths,
+      struct texture_image *imgs, unsigned n,
+      const image_texture_request_t *req, void (*work)(void*), void *ud);
+
 
 void image_texture_free(struct texture_image *img);
 
