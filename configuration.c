@@ -7143,48 +7143,51 @@ static void config_baseline_read_float(config_file_t *conf,
 static bool config_baseline_string_normalize(const char *key,
       char *s, size_t capacity, size_t *length)
 {
-   if (     string_starts_with(key, "content_favorites_")
+   if (!key)
+      return true;
+   if (*key == 'c' && (
+            string_starts_with(key, "content_favorites_")
          || string_starts_with(key, "content_history_")
          || string_starts_with(key, "content_image_history_")
          || string_starts_with(key, "content_music_history_")
-         || string_starts_with(key, "content_video_"))
+         || string_starts_with(key, "content_video_")))
       return false;
-   if (string_is_equal(key, "screenshot_directory"))
+   if (!strcmp(key, "screenshot_directory"))
    {
-      if (*s && (string_is_equal(s, "default") || !path_is_directory(s)))
+      if (*s && (!strcmp(s, "default") || !path_is_directory(s)))
          *s = '\0';
    }
-   else if (string_is_equal(s, "Off"))
+   else if (!strcmp(s, "Off"))
    {
-      if (string_is_equal(key, "midi_input"))
+      if (!strcmp(key, "midi_input"))
          *length = strlcpy(s, DEFAULT_MIDI_INPUT, capacity);
-      else if (string_is_equal(key, "midi_output"))
+      else if (!strcmp(key, "midi_output"))
          *length = strlcpy(s, DEFAULT_MIDI_OUTPUT, capacity);
    }
-   else if (!string_is_equal(s, "default"))
+   else if (strcmp(s, "default"))
       return true;
-   else if (string_is_equal(key, "log_dir"))
+   else if (!strcmp(key, "log_dir"))
       *length = strlcpy(s, g_defaults.dirs[DEFAULT_DIR_LOGS], capacity);
 #ifdef _3DS
-   else if (string_is_equal(key, "bottom_assets_directory"))
+   else if (!strcmp(key, "bottom_assets_directory"))
       *length = strlcpy(s, g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS], capacity);
 #endif
-   else if (   string_is_equal(key, "menu_wallpaper")
-            || string_is_equal(key, "rgui_menu_theme_preset")
-            || string_is_equal(key, "video_shader_dir")
-            || string_is_equal(key, "video_filter_dir")
-            || string_is_equal(key, "audio_filter_dir")
-            || string_is_equal(key, "core_assets_directory")
-            || string_is_equal(key, "assets_directory")
-            || string_is_equal(key, "dynamic_wallpapers_directory")
-            || string_is_equal(key, "thumbnails_directory")
-            || string_is_equal(key, "playlist_directory")
-            || string_is_equal(key, "runtime_log_directory")
-            || string_is_equal(key, "rgui_browser_directory")
-            || string_is_equal(key, "rgui_config_directory")
-            || string_is_equal(key, "overlay_directory")
-            || string_is_equal(key, "osk_overlay_directory")
-            || string_is_equal(key, "system_directory"))
+   else if (   !strcmp(key, "menu_wallpaper")
+            || !strcmp(key, "rgui_menu_theme_preset")
+            || !strcmp(key, "video_shader_dir")
+            || !strcmp(key, "video_filter_dir")
+            || !strcmp(key, "audio_filter_dir")
+            || !strcmp(key, "core_assets_directory")
+            || !strcmp(key, "assets_directory")
+            || !strcmp(key, "dynamic_wallpapers_directory")
+            || !strcmp(key, "thumbnails_directory")
+            || !strcmp(key, "playlist_directory")
+            || !strcmp(key, "runtime_log_directory")
+            || !strcmp(key, "rgui_browser_directory")
+            || !strcmp(key, "rgui_config_directory")
+            || !strcmp(key, "overlay_directory")
+            || !strcmp(key, "osk_overlay_directory")
+            || !strcmp(key, "system_directory"))
       *s = '\0';
    return true;
 }
