@@ -974,27 +974,20 @@ bool path_is_absolute(const char *path)
 #if !defined(RARCH_CONSOLE) && !defined(_WIN32)
 /* Resolves ".", ".." and repeated slashes in @s by its text alone,
  * rebasing a relative path on the current working directory; no
- * component needs to exist.  Returns @s, or NULL when the result would
- * not fit or a ".." would climb above the root. */
-char *path_resolve_lexical(char *s, size_t len)
+ * component needs to exist. The caller supplies a separate
+ * PATH_MAX_LENGTH buffer whose contents are valid only on success. */
+static bool path_resolve_lexical_into(const char *s, char *tmp)
 {
-   /* on the heap: a path is more than a thread's stack on the small
-    * targets can spare */
-   char *tmp;
-   char *ret = NULL;
-   size_t t;
-   char *p;
+   size_t t = 0;
+   const char *p;
    const char *next;
    const char *buf_end;
-   if (!(tmp = (char*)malloc(PATH_MAX_LENGTH)))
-      return NULL;
-   t       = 0;
    if (!path_is_absolute(s))
    {
       size_t _len;
       size_t s_len;
       if (!getcwd(tmp, PATH_MAX_LENGTH - 1))
-         goto end;
+         return false;
       _len  = strlen(tmp);
       t    += _len;
       if (tmp[_len - 1] != '/')
@@ -1002,13 +995,11 @@ char *path_resolve_lexical(char *s, size_t len)
       if (!s || *s == '\0')
       {
          tmp[t] = '\0';
-         strlcpy(s, tmp, len);
-         ret = s;
-         goto end;
+         return true;
       }
       s_len = strlen(s);
       if (t + s_len >= PATH_MAX_LENGTH)
-         goto end;
+         return false;
       buf_end = s + s_len;
       p = s;
    }
@@ -1018,7 +1009,7 @@ char *path_resolve_lexical(char *s, size_t len)
       for (p = s; *p == '/' && t < PATH_MAX_LENGTH - 1; p++)
          tmp[t++] = '/';
       if (*p == '/')           /* still more slashes -> input too long */
-         goto end;
+         return false;
       buf_end = p + strlen(p);
    }
    do
@@ -1027,32 +1018,45 @@ char *path_resolve_lexical(char *s, size_t len)
          next = buf_end;
       if (next - p == 2 && p[0] == '.' && p[1] == '.')
       {
-         p = (char *)next + 1;
+         p = next + 1;
          if (t == 1 || tmp[t - 2] == '/')
-            goto end;
+            return false;
          t -= 2;
          while (tmp[t] != '/')
             t--;
          t++;
       }
       else if (next - p == 1 && p[0] == '.')
-         p = (char *)next + 1;
+         p = next + 1;
       else if (next - p == 0)
          p += 1;
       else
       {
-         if (t + (next - p) + 1 > PATH_MAX_LENGTH - 1)
-            goto end;
-         while (p <= next)
-            tmp[t++] = *p++;
+         /* Include the separator or the final terminator. */
+         size_t bytes = (size_t)(next - p) + 1;
+         if (bytes > PATH_MAX_LENGTH - 1 - t)
+            return false;
+         memcpy(tmp + t, p, bytes);
+         t += bytes;
+         p  = next + 1;
       }
    } while (next < buf_end);
    tmp[t] = '\0';
-   strlcpy(s, tmp, len);
-   ret = s;
-end:
+   return true;
+}
+
+char *path_resolve_lexical(char *s, size_t len)
+{
+   /* Keep the input intact on failure without a path-sized stack buffer. */
+   char *tmp = (char*)malloc(PATH_MAX_LENGTH);
+   bool resolved;
+   if (!tmp)
+      return NULL;
+   resolved = path_resolve_lexical_into(s, tmp);
+   if (resolved)
+      strlcpy(s, tmp, len);
    free(tmp);
-   return ret;
+   return resolved ? s : NULL;
 }
 #endif
 
@@ -1545,11 +1549,12 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
             && (size_t)(trimmed_path - in_path) + name_len < PATH_MAX_LENGTH)
       {
          /* The destination can overlap either input. */
-         if (len)
+         if (name_len < len)
+            memmove(s, trimmed_path, name_len + 1);
+         else if (len)
          {
-            size_t n = name_len < len ? name_len : len - 1;
-            memmove(s, trimmed_path, n);
-            s[n] = '\0';
+            memmove(s, trimmed_path, len - 1);
+            s[len - 1] = '\0';
          }
          return name_len;
       }
@@ -1582,11 +1587,17 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    {
       _len = fill_pathname_basedir(ref_path, ref_path, PATH_MAX_LENGTH);
       strlcpy(ref_path + _len, abs_path, PATH_MAX_LENGTH - _len);
+#if !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL) && !defined(_WIN32)
+      /* The join consumed abs_path. Resolve directly into its space,
+       * keeping the original join if resolution fails. */
+      if (!path_resolve_lexical_into(ref_path, abs_path))
+#else
       path_resolve_realpath(ref_path, PATH_MAX_LENGTH, false);
-      /* Keep the resolved join in place. The original input buffer
-       * is now free to hold the reference path. */
-      abs_path = ref_path;
-      ref_path = paths;
+#endif
+      {
+         abs_path = ref_path;
+         ref_path = paths;
+      }
       pathname_conform_slashes_to_os(abs_path);
       strlcpy(ref_path, in_refpath, PATH_MAX_LENGTH);
       pathname_conform_slashes_to_os(ref_path);

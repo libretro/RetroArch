@@ -336,6 +336,19 @@ static void test_abbreviated_or_relative_long_join(void)
       failures++;
    }
 
+#if !defined(_WIN32) && !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
+   /* Going above root fails lexical resolution. Keep the original
+    * join instead of publishing a partially resolved path. */
+   _len = fill_pathname_abbreviated_or_relative(out,
+         "/r/a/base.slangp", "../../../other.slangp", sizeof(out));
+   if (_len != strlen("../../../other.slangp")
+         || strcmp(out, "../../../other.slangp"))
+   {
+      printf("[FAILED] unresolved reference gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+#endif
+
    /* Same reference from a shallow preset: the absolute form is
     * shallower than the relative one, so it is chosen. */
    _len = fill_pathname_abbreviated_or_relative(out,
