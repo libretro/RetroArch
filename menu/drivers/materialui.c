@@ -14676,6 +14676,21 @@ static int materialui_pointer_up(void *userdata,
          {
             bool left = gesture == MENU_INPUT_GESTURE_SWIPE_LEFT;
 
+            /* Search results use left/right to edit values even at
+             * tab depth. Require a swipe within the selected row. */
+            if (mui->settings_results)
+            {
+               if (!had_press || ptr != selection ||
+                   materialui_outside_list(mui, x, y) ||
+                   !materialui_press_on_row(mui, rows, ptr, x, y,
+                        header_height, had_press))
+                  return 0;
+
+               return materialui_pointer_up_swipe_horz_default(
+                     mui, entry, ptr, selection, entries_end,
+                     left ? MENU_ACTION_LEFT : MENU_ACTION_RIGHT);
+            }
+
             /* Tab and list navigation do not target individual rows. */
             if (mui->nav_bar.location != MUI_NAV_BAR_LOCATION_HIDDEN &&
                 materialui_list_get_size(mui, MENU_LIST_PLAIN) == 1)
