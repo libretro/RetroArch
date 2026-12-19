@@ -1324,6 +1324,11 @@ typedef struct settings
       bool playlist_compression;
       bool content_runtime_log;
       bool content_runtime_log_aggregate;
+      bool content_runtime_log_subfolder;
+      bool content_runtime_log_aggregate_subfolder;
+      bool content_runtime_log_aggregate_sort_by_content;
+      bool content_runtime_log_aggregate_sort_by_content_subfolders;
+      bool content_runtime_log_aggregate_sort_by_content_parent_lookup;
 
       bool playlist_sort_alphabetical;
       bool playlist_show_sublabels;

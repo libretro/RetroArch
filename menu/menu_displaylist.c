@@ -8690,7 +8690,7 @@ static unsigned menu_displaylist_parse_content_information(
    if ( ((settings->uints.playlist_sublabel_runtime_type == PLAYLIST_RUNTIME_PER_CORE)
        && settings->bools.content_runtime_log)
        || ((settings->uints.playlist_sublabel_runtime_type == PLAYLIST_RUNTIME_AGGREGATE)
-       &&  !settings->bools.content_runtime_log_aggregate))
+       &&  settings->bools.content_runtime_log_aggregate))
    {
       runtime_log_t *runtime_log = runtime_log_init(
             content_path,
@@ -15599,6 +15599,11 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_VIDEO_GPU_SCREENSHOT,               PARSE_ONLY_BOOL, false},
                {MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG,                PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE,      PARSE_ONLY_BOOL, true},
+               {MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_SUBFOLDER,      PARSE_ONLY_BOOL, false},
+               {MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE_SUBFOLDER, PARSE_ONLY_BOOL, false},
+               {MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT, PARSE_ONLY_BOOL, false},
+               {MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_SUBFOLDERS, PARSE_ONLY_BOOL, false},
+               {MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_PARENT_LOOKUP, PARSE_ONLY_BOOL, false},
 #if defined(HAVE_COMPRESSION) && defined(HAVE_RZSTD)
                {MENU_ENUM_LABEL_SAVE_COMPRESSION_CODEC,             PARSE_ONLY_UINT, true},
 #endif
@@ -15613,6 +15618,27 @@ unsigned menu_displaylist_build_list(
                      break;
                   case MENU_ENUM_LABEL_REPLAY_MAX_KEEP:
                      build_list[i].checked = replay_auto_index;
+                     break;
+                  case MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_SUBFOLDER:
+                     build_list[i].checked = settings->bools.content_runtime_log;
+                     break;
+                  case MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE_SUBFOLDER:
+                     build_list[i].checked = settings->bools.content_runtime_log_aggregate;
+                     break;
+                  case MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT:
+                     build_list[i].checked = settings->bools.content_runtime_log_aggregate
+                           && settings->bools.content_runtime_log_aggregate_subfolder;
+                     break;
+                  case MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_SUBFOLDERS:
+                     build_list[i].checked = settings->bools.content_runtime_log_aggregate
+                           && settings->bools.content_runtime_log_aggregate_subfolder
+                           && settings->bools.content_runtime_log_aggregate_sort_by_content;
+                     break;
+                  case MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE_SORT_BY_CONTENT_PARENT_LOOKUP:
+                     build_list[i].checked = settings->bools.content_runtime_log_aggregate
+                           && settings->bools.content_runtime_log_aggregate_subfolder
+                           && settings->bools.content_runtime_log_aggregate_sort_by_content
+                           && settings->bools.content_runtime_log_aggregate_sort_by_content_subfolders;
                      break;
                   case MENU_ENUM_LABEL_VIDEO_GPU_SCREENSHOT:
                   {
