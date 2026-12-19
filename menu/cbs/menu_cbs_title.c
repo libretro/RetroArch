@@ -135,9 +135,8 @@ static void menu_title_path_search(char *s, size_t len, const char *path,
 #if TARGET_OS_IPHONE
    if (abbreviate)
    {
-      /* The abbreviated path's return value excludes its prefix. */
-      fill_pathname_abbreviate_special(s, path, len);
-      menu_entries_search_append_terms_string(s, len);
+      used = fill_pathname_abbreviate_special(s, path, len);
+      menu_entries_search_append_terms_len(s, len, used);
       return;
    }
 #else

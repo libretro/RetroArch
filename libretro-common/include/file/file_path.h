@@ -565,6 +565,8 @@ size_t fill_pathname_join_delim(char *s, const char *dir,
 size_t fill_pathname_expand_special(char *s,
       const char *in_path, size_t len);
 
+/* Includes the abbreviation prefix in the returned length.
+ * A result >= len indicates truncation. */
 size_t fill_pathname_abbreviate_special(char *s,
       const char *in_path, size_t len);
 

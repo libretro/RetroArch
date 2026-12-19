@@ -1353,46 +1353,43 @@ size_t fill_pathname_abbreviate_special(char *s,
       const char *in_path, size_t len)
 {
 #if !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
-   unsigned i;
-   const char *candidates[3];
-   const char *notations[3];
-   size_t cand_len[3];
-   char application_dir[DIR_MAX_LENGTH];
-   char home_dir[DIR_MAX_LENGTH];
-   application_dir[0] = '\0';
-   candidates[0] = application_dir;
-   candidates[1] = home_dir;
-   candidates[2] = NULL;
-   notations [0] = ":";
-   notations [1] = "~";
-   notations [2] = NULL;
-   cand_len[0] = fill_pathname_application_dir(application_dir, sizeof(application_dir));
-   cand_len[1] = fill_pathname_home_dir(home_dir, sizeof(home_dir));
-   cand_len[2] = 0;
-   for (i = 0; candidates[i]; i++)
+   char dir[DIR_MAX_LENGTH];
+   size_t dir_len;
+   char notation = ':';
+
+   dir[0]  = '\0';
+   dir_len = fill_pathname_application_dir(dir, sizeof(dir));
+   if (!dir_len || dir_len >= sizeof(dir) || strncmp(in_path, dir, dir_len))
    {
-      if (  cand_len[i] > 0
-          && !strncmp(in_path, candidates[i], cand_len[i]))
-      {
-         size_t _len     = strlcpy(s, notations[i], len);
-         if (_len >= len)
-            return _len;
-         s              += _len;
-         len            -= _len;
-         in_path        += cand_len[i];
-         if (!PATH_CHAR_IS_SLASH(*in_path))
-         {
-            size_t sl    = strlcpy(s, PATH_DEFAULT_SLASH(), len);
-            if (sl >= len)
-               return _len + sl;
-            s           += sl;
-            len         -= sl;
-         }
-         break;
-      }
+      notation = '~';
+      dir_len  = fill_pathname_home_dir(dir, sizeof(dir));
+      if (!dir_len || dir_len >= sizeof(dir) || strncmp(in_path, dir, dir_len))
+         return strlcpy(s, in_path, len);
    }
-#endif
+
+   in_path += dir_len;
+   if (len < 2)
+   {
+      if (len)
+         *s = '\0';
+      return 1;
+   }
+
+   s[0] = notation;
+   if (PATH_CHAR_IS_SLASH(*in_path))
+      return 1 + strlcpy(s + 1, in_path, len - 1);
+
+   /* The matched directory may already include the separator. */
+   if (len == 2)
+   {
+      s[1] = '\0';
+      return 2;
+   }
+   s[1] = PATH_DEFAULT_SLASH_C();
+   return 2 + strlcpy(s + 2, in_path, len - 2);
+#else
    return strlcpy(s, in_path, len);
+#endif
 }
 
 /**

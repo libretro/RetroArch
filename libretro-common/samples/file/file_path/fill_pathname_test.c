@@ -334,6 +334,33 @@ static int path_same(const char *a, const char *b)
    return *a == *b;
 }
 
+static void test_abbreviated_length(void)
+{
+   char out[32];
+   size_t len;
+   unsigned i;
+   for (i = 0; i < 2; i++)
+   {
+      set_home(i ? "/h/" : "/h");
+      for (len = 0; len <= sizeof(out); len++)
+      {
+         size_t got;
+         memset(out, SENTINEL, sizeof(out));
+         got = fill_pathname_abbreviate_special(out, "/h/file", len);
+         if (   (len <= 6 ? got < len : got != 6 || !path_same(out, "~/file"))
+             || (len && len <= 6 && out[len - 1] != '\0')
+             || (len < sizeof(out) && (unsigned char)out[len] != SENTINEL))
+         {
+            printf("[FAILED] abbreviated length %u at capacity %u\n",
+                  (unsigned)got, (unsigned)len);
+            failures++;
+            return;
+         }
+      }
+   }
+   printf("[SUCCESS] abbreviated lengths include the prefix\n");
+}
+
 /* fill_pathname_expand_special() replaces '~' and the slash after it.
  * The input is a heap copy, so ASan sees a read past its NUL. */
 static void test_expand_special_home(void)
@@ -470,6 +497,7 @@ int main(void)
    test_overlong_input_no_dot();
    test_join_truncation();
    test_abbreviated_or_relative_long_join();
+   test_abbreviated_length();
    test_expand_special_home();
    test_expand_special_truncation();
    test_parent_dir_name_saf();
