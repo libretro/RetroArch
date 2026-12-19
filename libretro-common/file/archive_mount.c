@@ -32,7 +32,6 @@ typedef struct
    uint8_t *patch;
    delta_span_t *spans;
    size_t count;
-   uint32_t crc;
 } delta_t;
 
 static int64_t delta_read(void *ud, uint64_t off, void *dst, size_t len);
@@ -62,6 +61,10 @@ typedef struct
    unsigned idle_inflaters;
    size_t length;
    bool from_delta;
+   /* Logical ZIP checksum, if computed before publication. A fresh
+    * base mapping must still be checked against the sidecar. */
+   bool crc_known;
+   uint32_t crc;
    /* Physical base storage. With a delta, length and zip describe
     * the logical archive assembled from these bytes and the patch. */
    uint8_t *bytes;
@@ -723,7 +726,7 @@ static void mount_delta(layer_t *base, uint8_t *patch, size_t left)
    layer_t *l;
    delta_t *d = NULL;
    size_t pos = 0, capacity = 0, checked = 0;
-   uint32_t base_crc = 0;
+   uint32_t base_crc = 0, crc = 0;
    if (left < sizeof(header))
       goto fail;
    memcpy(&header, p, sizeof(header));
@@ -756,7 +759,7 @@ static void mount_delta(layer_t *base, uint8_t *patch, size_t left)
       }
       if (r.literal)
       {
-         d->crc = encoding_crc32(d->crc, p, r.literal);
+         crc = encoding_crc32(crc, p, r.literal);
          d->spans[d->count].data = p;
          pos += r.literal;
          d->spans[d->count++].end = pos;
@@ -772,8 +775,8 @@ static void mount_delta(layer_t *base, uint8_t *patch, size_t left)
           * covers skipped bytes and never rewinds on reordered copies. */
          if (!pos && !at)
          {
-            d->crc = encoding_crc32(0, src, r.length);
-            base_crc = d->crc;
+            crc = encoding_crc32(0, src, r.length);
+            base_crc = crc;
             checked = end;
          }
          else
@@ -781,7 +784,7 @@ static void mount_delta(layer_t *base, uint8_t *patch, size_t left)
             while (at < end)
             {
                size_t n = end - at < 65536 ? end - at : 65536;
-               d->crc = encoding_crc32(d->crc, base->bytes + at, n);
+               crc = encoding_crc32(crc, base->bytes + at, n);
                at += n;
                if (at > checked)
                {
@@ -796,7 +799,7 @@ static void mount_delta(layer_t *base, uint8_t *patch, size_t left)
          d->spans[d->count++].end = pos;
       }
    }
-   if (left || !pos || pos != header.length || d->crc != header.crc
+   if (left || !pos || pos != header.length || crc != header.crc
          || header.base_crc != encoding_crc32(base_crc,
                base->bytes + checked, base->length - checked)
          || !(l = index_zip(base->root, NULL, pos, NULL, d)))
@@ -810,6 +813,8 @@ static void mount_delta(layer_t *base, uint8_t *patch, size_t left)
    base->length = pos;
    base->delta = d;
    base->from_delta = true;
+   base->crc = crc;
+   base->crc_known = true;
    free(l);
    return;
 fail:
@@ -857,7 +862,7 @@ static int offset_cmp(const void *a, const void *b)
 }
 
 static size_t make_delta(layer_t *base, size_t size, layer_t *next,
-      size_t len, uint8_t **out, uint32_t *crc)
+      size_t len, uint8_t **out)
 {
    size_t capacity = 0;
    delta_header_t h;
@@ -983,7 +988,8 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
       h.base_crc = encoding_crc32(0, base->bytes, size);
       h.crc = encoding_crc32(0, next->bytes, len);
       h.length = (uint32_t)len;
-      *crc = h.crc;
+      next->crc = h.crc;
+      next->crc_known = true;
       memcpy(*out, &h, sizeof(h));
    }
    return used;
@@ -1269,7 +1275,7 @@ bool file_archive_validator(unsigned slot, const char *root, const char *name,
          && filestream_read(f, &v, sizeof(v)) == sizeof(v)
          && v.source == source && !v.tag[sizeof(v.tag) - 1]
          && file_archive_valid_tag(v.tag)
-         && v.crc == (l->delta ? l->delta->crc : encoding_crc32(0, l->bytes, l->length))
+         && v.crc == (l->crc_known ? l->crc : encoding_crc32(0, l->bytes, l->length))
          && strlcpy(tag, v.tag, capacity) < capacity;
       filestream_close(f);
    }
@@ -1396,7 +1402,6 @@ bool file_archive_install_take(unsigned slot, const char *root, const char *name
    layer_t *base;
    uint8_t *buf = NULL;
    layer_t *next;
-   uint32_t delta_crc = 0;
    bool ok = false;
    if (slot >= 2 || !data || len < 32 || len > ZIP_LIMIT
          || !bundle_paths(root, name, path, delta))
@@ -1418,7 +1423,7 @@ bool file_archive_install_take(unsigned slot, const char *root, const char *name
          ok = !path_is_valid(delta) || filestream_delete(delta) == 0;
          goto done;
       }
-      n = make_delta(base, base->length, next, len, &buf, &delta_crc);
+      n = make_delta(base, base->length, next, len, &buf);
       drop_layer(base);
       if (n)
       {
@@ -1441,7 +1446,12 @@ done:
          if (strlcpy(v.tag, etag, sizeof(v.tag)) < sizeof(v.tag))
          {
             v.source = source;
-            v.crc = next->from_delta ? delta_crc : encoding_crc32(0, data, len);
+            if (!next->crc_known)
+            {
+               next->crc = encoding_crc32(0, data, len);
+               next->crc_known = true;
+            }
+            v.crc = next->crc;
             if (!filestream_matches_buf(path, &v, sizeof(v)))
                filestream_write_file_atomic(path, &v, sizeof(v));
          }

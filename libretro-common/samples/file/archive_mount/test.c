@@ -61,6 +61,8 @@ static void check_directory_delta(void)
    char tag[32];
    assert(filestream_read_file("updated.zip", &data, &len));
    assert(file_archive_install_take(0, "assets", "icons.zip", data, len, 1, "\"icons\""));
+   assert(file_archive_validator(0, "assets", "icons.zip", 1, tag, sizeof(tag)));
+   assert(!strcmp(tag, "\"icons\""));
    len = path_get_size("assets/icons.zip.delta");
    assert(len > 0 && len < 256);
    file_archive_mount(0, NULL, NULL);
@@ -95,6 +97,7 @@ static void check_directory_delta(void)
    free(data);
    file_archive_mount(0, "assets", "icons.zip");
    read_changed_icon((void*)"a");
+   assert(!file_archive_validator(0, "assets", "icons.zip", 1, tag, sizeof(tag)));
    file_archive_mount(0, NULL, NULL);
 }
 
@@ -370,6 +373,9 @@ int main(void)
    check_reordered();
    check_split_delta();
    assert(install("old.zip"));
+   assert(file_archive_validator(0, "assets", "bundle.zip", 1, tag, sizeof(tag)));
+   assert(!strcmp(tag, "\"tag\""));
+   assert(!file_archive_validator(0, "assets", "bundle.zip", 2, tag, sizeof(tag)));
    file_archive_mount(0, "assets", "bundle.zip");
    {
       char padded[PATH_MAX_LENGTH];
