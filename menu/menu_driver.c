@@ -4475,6 +4475,8 @@ static bool menu_setting_is_range(const menu_entry_t *entry)
       return false;
    switch (entry->enum_idx)
    {
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
       case MENU_ENUM_LABEL_AUDIO_LATENCY:
       case MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR:
 #ifdef HAVE_MICROPHONE
@@ -4695,19 +4697,41 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
-   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX)
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SCALE)
    {
-      unsigned idx = settings->uints.video_aspect_ratio_idx;
+      /* One block per whole multiple, including the first at 1x. */
+      for (i = 0; i < 10; i++)
+      {
+         bool lit = i < settings->uints.video_scale;
+         rect(ctx, dims, x + (3 * (int)i - 14) * u, lit ? y - 2 * u : y + 2 * u,
+               2 * u, lit ? 5 * u : u, lit ? color : idle);
+      }
+      return;
+   }
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX
+         || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX)
+   {
+      bool window = entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX;
+      unsigned idx = window ? settings->uints.video_window_fit_aspect_ratio_idx
+                            : settings->uints.video_aspect_ratio_idx;
       float ratio;
       if (idx >= ASPECT_RATIO_END)
          return;
-      ratio = idx < ASPECT_RATIO_CONFIG ? aspectratio_lut[idx].value
-                                        : video_driver_get_aspect_ratio();
+      /* Full fills the available area regardless of the content aspect. */
+      if (window && idx == ASPECT_RATIO_FULL)
+      {
+         rect(ctx, dims, x - 6 * u, y - 3 * u, 13 * u, 7 * u, color);
+         return;
+      }
+      ratio = (window || idx < ASPECT_RATIO_CONFIG)
+            ? aspectratio_lut[idx].value : video_driver_get_aspect_ratio();
       if (idx == ASPECT_RATIO_CUSTOM)
       {
          unsigned vp = settings->video_vp_custom.dims;
          if (VIDEO_SCALE_W(vp) && VIDEO_SCALE_H(vp))
             ratio = (float)VIDEO_SCALE_W(vp) / VIDEO_SCALE_H(vp);
+         else if (window)
+            ratio = aspectratio_lut[ASPECT_RATIO_CORE].value;
       }
       menu_aspect_frame(ctx, dims, x, y, u, ratio, 30, color, rect);
       return;
