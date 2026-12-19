@@ -2962,7 +2962,7 @@ static size_t audio_transfer_vorbis_stream_pull(
       return 0;
    while (done < frames)
    {
-      size_t wr = 0;
+      size_t rd = 0, wr = 0;
       int    r;
       if (s16)
          rvorbis_stream_set_out_s16(v->stream, out16 + done * (size_t)v->channels,
