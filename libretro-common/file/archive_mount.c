@@ -1220,20 +1220,25 @@ bool file_archive_plan(unsigned slot, const uint8_t *tail, size_t len,
       const rzip_entry_t *e = entries + i;
       uint64_t end = i + 1 == n ? cd : e[1].local_off;
       file_archive_range_t *r;
-      if (!valid_member(e->name) || (!i && e->local_off)
+      if ((!i && e->local_off)
             || end > cd || e->local_off >= end || (e->flags & ~0x806u)
             || end - e->local_off < 30 || e->csize > end - e->local_off - 30)
          goto done;
-      /* Whole records inside the suffix have already arrived. */
-      if (e->local_off >= total - len)
-         continue;
-      if (reuse_record(l, &dirs, &next, e, (size_t)(end - e->local_off),
+      if (e->local_off < total - len
+            && reuse_record(l, &dirs, &next, e, (size_t)(end - e->local_off),
                plan->bytes + (size_t)e->local_off))
       {
          if (!e->is_dir)
             files++;
          continue;
       }
+      /* Reused records matched an exact name already validated at
+       * mount. Check any other name before requesting its bytes. */
+      if (!valid_member(e->name))
+         goto done;
+      /* Whole records inside the suffix have already arrived. */
+      if (e->local_off >= total - len)
+         continue;
       /* Fetch whole records, coalescing short intervening gaps. */
       if (plan->count && e->local_off - plan->ranges[plan->count - 1].end < 32768)
          r = &plan->ranges[plan->count - 1];

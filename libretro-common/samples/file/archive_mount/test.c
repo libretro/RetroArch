@@ -134,6 +134,15 @@ static void install_ranges(void)
    assert(filestream_read_file("new.zip", &data, &len));
    bytes = (uint8_t*)data;
    assert(tail && tail < (size_t)len);
+   /* The new entry must pass path validation both when requested
+    * separately and when its complete record is in the suffix. */
+   for (i = (unsigned)len - 8; i && memcmp(bytes + i, "menu/new", 8); i--)
+      ;
+   assert(i && i >= len - tail);
+   bytes[i] = '/';
+   assert(!file_archive_plan(0, bytes + len - tail, tail, len, &plan));
+   assert(!file_archive_plan(0, bytes + len / 2, len - len / 2, len, &plan));
+   bytes[i] = 'm';
    assert(!file_archive_plan(0, bytes + len - 22, 22, len, &plan));
    assert(file_archive_plan(0, bytes + len - tail, tail, len, &plan));
    assert(plan.count == 1 && plan.length == (size_t)len);
