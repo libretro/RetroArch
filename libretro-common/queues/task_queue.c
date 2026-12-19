@@ -2613,14 +2613,13 @@ static void task_main_timers_run(void)
       task_timers_run(batch.front, &task_main_timed, &task_main_wakes, &released);
 }
 
-/* Makes @task due now, whether it is parked, waiting for its start or
- * in its handler, from any thread. */
-static void task_wake_task(retro_task_t *task)
+/* Publish the wake flags before telling each affected timer consumer
+ * to scan its list. One notification also covers all completion waiters. */
+static void task_notify_wakes(bool main_thread, bool worker)
 {
-   retro_atomic_store_release_int(&task->wake, 1);
-   if (task_is_main_thread_task(task))
+   if (main_thread)
       retro_atomic_fetch_add_seq_cst_int(&task_main_wakes.sequence, 1);
-   else
+   if (worker)
    {
       retro_atomic_fetch_add_seq_cst_int(&task_keeper_wakes.sequence, 1);
 #ifdef HAVE_GCD
@@ -2630,6 +2629,15 @@ static void task_wake_task(retro_task_t *task)
 #endif
    }
    retro_eventcount_notify(&task_done_ec);
+}
+
+/* Makes @task due now, whether it is parked, waiting for its start or
+ * in its handler, from any thread. */
+static void task_wake_task(retro_task_t *task)
+{
+   bool main_thread = task_is_main_thread_task(task);
+   retro_atomic_store_release_int(&task->wake, 1);
+   task_notify_wakes(main_thread, !main_thread);
 }
 
 /* --- push, wake, cancel, reset, find, retrieve --- */
@@ -2715,18 +2723,32 @@ static bool retro_task_threaded_cancel_ident(uint32_t ident)
    return task_live_each(false, task_match_cancel_ident, &ident);
 }
 
+struct task_reset_wakes
+{
+   bool main_thread;
+   bool worker;
+};
+
 static bool task_match_reset(retro_task_t *task, void *data)
 {
-   (void)data;
+   struct task_reset_wakes *wakes = (struct task_reset_wakes*)data;
    task_flags_set(task, RETRO_TASK_FLG_CANCELLED);
-   task_wake_task(task);
+   retro_atomic_store_release_int(&task->wake, 1);
+   if (task_is_main_thread_task(task))
+      wakes->main_thread = true;
+   else
+      wakes->worker = true;
    return false;
 }
 
-/* Every task is cancelled and due now. */
+/* Every task is cancelled and due now. Keep only the destinations
+ * across the epoch boundary, never a pointer to a visited task. */
 static void retro_task_threaded_reset(void)
 {
-   task_live_each(false, task_match_reset, NULL);
+   struct task_reset_wakes wakes = {false, false};
+   task_live_each(false, task_match_reset, &wakes);
+   if (wakes.main_thread || wakes.worker)
+      task_notify_wakes(wakes.main_thread, wakes.worker);
 }
 
 struct task_find_args

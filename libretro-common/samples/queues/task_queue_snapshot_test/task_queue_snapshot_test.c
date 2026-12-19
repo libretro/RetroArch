@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <rthreads/rthreads.h>
+#include <retro_timers.h>
 #include <queues/task_queue.h>
 #ifdef HAVE_GCD
 /* before malloc is renamed below */
@@ -607,6 +608,61 @@ static void test_nested_reschedule(void)
    task_queue_deinit();
 }
 
+static unsigned reset_retired;
+
+static void reset_handler(retro_task_t *task)
+{
+   assert(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED);
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void reset_callback(retro_task_t *task, void *data, void *user,
+      const char *error)
+{
+   (void)task;
+   (void)data;
+   (void)user;
+   (void)error;
+   reset_retired++;
+}
+
+static void test_reset_wakes(void)
+{
+   unsigned i;
+   int main_seq, worker_seq;
+   retro_time_t until;
+   task_queue_init(true, NULL);
+   main_seq = retro_atomic_load_acquire_int(&task_main_wakes.sequence);
+   worker_seq = retro_atomic_load_acquire_int(&task_keeper_wakes.sequence);
+   task_queue_reset();
+   assert(retro_atomic_load_acquire_int(&task_main_wakes.sequence) == main_seq);
+   assert(retro_atomic_load_acquire_int(&task_keeper_wakes.sequence) == worker_seq);
+
+   for (i = 0; i < 32; i++)
+   {
+      retro_task_t *t = task_init();
+      assert(t);
+      t->handler = reset_handler;
+      t->callback = reset_callback;
+      t->when = cpu_features_get_time_usec() + 60000000;
+      if (i & 1)
+         task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+      task_queue_push(t);
+   }
+   task_queue_check();
+   task_queue_reset();
+   assert(retro_atomic_load_acquire_int(&task_main_wakes.sequence) == main_seq + 1);
+   assert(retro_atomic_load_acquire_int(&task_keeper_wakes.sequence) == worker_seq + 1);
+   until = cpu_features_get_time_usec() + 5000000;
+   while (reset_retired < 32 && cpu_features_get_time_usec() < until)
+   {
+      task_queue_check();
+      retro_sleep(1);
+   }
+   assert(reset_retired == 32);
+   task_queue_deinit();
+}
+
 static unsigned cleaned;
 
 static void delayed_cleanup(retro_task_t *t)
@@ -889,6 +945,7 @@ int main(void)
    test_timer_inbox();
    test_main_inbox();
    test_nested_reschedule();
+   test_reset_wakes();
    test_live_unlink();
    test_delayed_cleanup();
 #endif
