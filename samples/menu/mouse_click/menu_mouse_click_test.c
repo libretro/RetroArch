@@ -1273,6 +1273,34 @@ static void tiles_drag_edges(const char *fixture, unsigned ok)
          "edge drop lost the offscreen source or targeted the wrong row");
 }
 
+#ifdef RARCH_MOBILE
+static void check_short_list_wheel(struct menu_state *st, settings_t *settings)
+{
+   bool wrap = settings->bools.menu_navigation_wraparound_enable;
+   settings->bools.menu_navigation_wraparound_enable = true;
+   frames(10);
+   CHECK(entries()->size == 2, "expected parent and child");
+   st->selection_ptr = 0;
+   held.wheel_up = true;
+   frames(3);
+   CHECK(st->selection_ptr == 0, "wheel wrapped past parent");
+   held.wheel_down = true;
+   frames(3);
+   CHECK(st->selection_ptr == 1, "wheel missed child");
+   held.wheel_down = true;
+   frames(3);
+   CHECK(st->selection_ptr == 1, "wheel wrapped past child");
+   held.wheel_up = true;
+   frames(3);
+   CHECK(st->selection_ptr == 0, "wheel missed parent");
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   CHECK(st->selection_ptr == 1, "D-pad did not wrap to child");
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+   CHECK(st->selection_ptr == 0, "D-pad did not wrap to parent");
+   settings->bools.menu_navigation_wraparound_enable = wrap;
+}
+#endif
+
 /* Run each driver in a fresh process. The null video driver needs a
  * window size, but Pix16 still maps that window to its own framebuffer. */
 static void lane_tiles(const char *driver, const char *fixture)
@@ -1335,6 +1363,8 @@ static void lane_tiles(const char *driver, const char *fixture)
       touch_at(5000, 0);
       lift_touch();
       CHECK(stack_depth() == depth + 1, "fresh portrait list tap missed");
+      if (stack_depth() == depth + 1)
+         check_short_list_wheel(st, settings);
       if (stack_depth() > depth)
          tiles_pad(cancel);
       tiles_resize(VIDEO_SCALE_PACK(2400, 1080));
@@ -1346,6 +1376,8 @@ static void lane_tiles(const char *driver, const char *fixture)
       held.left = false;
       frames(3);
       CHECK(stack_depth() == depth + 1, "fresh landscape list click missed");
+      if (stack_depth() == depth + 1)
+         check_short_list_wheel(st, settings);
       if (stack_depth() > depth)
          tiles_pad(cancel);
       /* A swipe must scroll instead of opening the folder under the

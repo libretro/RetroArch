@@ -552,7 +552,7 @@ typedef struct
    int scroll_origin_y;
    enum pix16_hit_kind track_kind, scroll_target;
    int scroll_top, scroll_track, scroll_thumb_y, scroll_thumb_h, scroll_grab;
-   bool scroll_drag, scroll_swallow, scroll_pan;
+   bool scroll_drag, scroll_swallow, scroll_pan, wheel_list;
    bool press_active;
 #ifdef RARCH_MOBILE
    unsigned press_dims;
@@ -2348,6 +2348,7 @@ static void pix16_clear_hits(pix16_t *pix)
 {
    pix->hit_count = 0;
    pix->track_kind = PIX16_HIT_NONE;
+   pix->wheel_list = false;
 }
 
 static void pix16_hit_add(pix16_t *pix, int x, int y, int w, int h,
@@ -3290,15 +3291,20 @@ static void pix16_scrollbar(pix16_t *pix, int right, int top, int track,
       size_t begin, size_t rows, size_t count, enum pix16_hit_kind target, bool jrpg)
 {
    int th, ty;
-   if (!rows || count <= rows || track <= 4)
+   if (!rows || !count || track <= 4)
+      return;
+   /* Wheel navigation also belongs to lists that fit on screen.
+    * Only a visible track should capture a touch pan. */
+   pix->wheel_list = target == PIX16_HIT_ENTRY;
+   pix->scroll_count = count;
+   pix->scroll_rows = rows;
+   if (count <= rows)
       return;
    th = (int)((uint64_t)track * rows / count);
    if (th < 4)
       th = 4;
    ty = top + (int)pix16_scroll_scale(begin, count - rows, track - th,
          count - rows > (size_t)(track - th));
-   pix->scroll_count = count;
-   pix->scroll_rows = rows;
    pix->scroll_top = top;
    pix->scroll_track = track;
    pix->scroll_thumb_y = ty;
@@ -12394,7 +12400,7 @@ static bool pix16_media_wheel(void *data, int notches)
       return true;
    }
    if (!pix->media_active && !pix->opt_back && !MENU_ENTRIES_NEEDS_REFRESH(menu_st)
-         && pix->track_kind == PIX16_HIT_ENTRY)
+         && pix->wheel_list)
    {
       file_list_t *list = pix16_selection_buf();
       if (list && list->size == pix->scroll_count)
