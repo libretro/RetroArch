@@ -60,6 +60,7 @@ void input_overlay_alpha_forget(input_overlay_t *ol)
    size_t i;
    if (!ol || !ol->alpha_sent)
       return;
+   ol->flags &= ~INPUT_OVERLAY_ALPHA_UNIFORM;
    /* No alpha is negative: every image is set at the next pass. */
    for (i = 0; i < ol->alpha_cap; i++)
       ol->alpha_sent[i] = -1.0f;
@@ -135,7 +136,10 @@ void input_overlay_hide_leds(input_overlay_t *ol,
       uint32_t lit, const unsigned *led_map)
 {
    if (led_map && ol && ol->active && ol->iface->set_alpha)
+   {
+      ol->flags &= ~INPUT_OVERLAY_ALPHA_UNIFORM;
       input_overlay_apply_leds(ol, lit, led_map, NULL);
+   }
 }
 
 void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
@@ -159,15 +163,22 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
    {
       if (!show_input && !led_map)
       {
+         if (     (ol->flags & INPUT_OVERLAY_ALPHA_UNIFORM)
+               && ol->alpha_sent[0] == mod)
+            return;
          for (i = 0; i < n; i++)
             input_overlay_set_image_alpha(ol, (unsigned)i, mod);
+         if (n && ol->alpha_sent)
+            ol->flags |= INPUT_OVERLAY_ALPHA_UNIFORM;
          return;
       }
+      ol->flags &= ~INPUT_OVERLAY_ALPHA_UNIFORM;
       for (i = 0; i < n; i++)
          want[i] = mod;
    }
    else
    {
+      ol->flags &= ~INPUT_OVERLAY_ALPHA_UNIFORM;
       /* Without scratch, send each image directly. */
       for (i = 0; i < n; i++)
       {

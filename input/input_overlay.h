@@ -133,7 +133,9 @@ enum INPUT_OVERLAY_FLAGS
    INPUT_OVERLAY_NO_ANIM = (1 << 8),
    /* Set after composition, since a failed pair falls back to looping. */
    INPUT_OVERLAY_HAS_LOOPS = (1 << 9),
-   INPUT_OVERLAY_HAS_PAIRS = (1 << 10)
+   INPUT_OVERLAY_HAS_PAIRS = (1 << 10),
+   /* Every cached image on the active page has alpha_sent[0]. */
+   INPUT_OVERLAY_ALPHA_UNIFORM = (1 << 11)
 };
 
 enum OVERLAY_FLAGS

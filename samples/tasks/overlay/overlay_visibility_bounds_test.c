@@ -269,6 +269,26 @@ static void test_alpha_cache(void)
    check(pass(0.5f, false, 0, NULL) == IMAGES,
          "an opacity change sets every image");
 
+   check(pass(0.5f, false, 0, NULL) == 0, "unchanged uniform opacity");
+   pack.flags |= INPUT_OVERLAY_STYLUS_HIDDEN;
+   check(pass(0.5f, false, 0, NULL) == IMAGES && alpha[0] == 0.0f,
+         "soft hiding overrides uniform opacity");
+   pack.flags &= ~INPUT_OVERLAY_STYLUS_HIDDEN;
+   check(pass(0.5f, false, 0, NULL) == IMAGES && alpha[0] == 0.5f,
+         "showing the page restores uniform opacity");
+   descs[2].touch_mask = 1;
+   pass(0.5f, true, 0, NULL);
+   descs[2].touch_mask = 0;
+   check(pass(0.5f, false, 0, NULL) == 1 && alpha[2] == 0.5f,
+         "idle restores a highlight when the first image did not change");
+   led_map[0] = 3;
+   input_overlay_hide_leds(&pack, 0, led_map);
+   check(pass(0.5f, false, 0, NULL) == 1 && alpha[3] == 0.5f,
+         "idle restores an immediately hidden LED after the driver stops");
+   pass(0.5f, false, 0, led_map);
+   check(pass(0.5f, false, 0, NULL) == 1 && alpha[3] == 0.5f,
+         "idle restores an LED masked by the last pass");
+
    input_overlay_alpha_forget(&pack);
    check(pass(0.5f, false, 0, NULL) == IMAGES,
          "after a page load every image is set again");
