@@ -617,7 +617,7 @@ struct menu_state
    unsigned legend_profile;
    unsigned legend_family;
    unsigned legend_generation;
-   uint16_t legend_held[MAX_USERS];
+   uint32_t legend_held[MAX_USERS]; /* pad below, mapped keys above */
    uint16_t legend_keys;
    uint16_t legend_sticks[MAX_USERS];
    bool legend_keyboard;

@@ -1570,14 +1570,6 @@ INPUT_NOINLINE static bool input_port_pad_not_behind(unsigned port,
    return pads && !(pads->has_pad[id >> 5] & (1u << (id & 31)));
 }
 
-/* ... and the same for the RetroPad's sixteen together. */
-INPUT_NOINLINE static bool input_port_pad_behind_none(unsigned port,
-      const rarch_joypad_info_t *joypad_info)
-{
-   const input_port_pads_t *pads = input_port_pads_for(port, joypad_info);
-   return pads && !(pads->has_pad[0] & 0xffff);
-}
-
 /* The port's set that @joykeys is the buttons of; NULL where the two
  * lists are not a port's own - a read by another controller, resolved
  * for the call. */
@@ -2648,6 +2640,20 @@ static bool input_gun_mouse_button_down(unsigned port, unsigned mbutton)
       && (input_pointers.frame[i].buttons & bit) != 0;
 }
 
+static INLINE int16_t input_pad_mouse_mask(const input_port_keys_t *k,
+      unsigned port)
+{
+   unsigned ret = 0;
+   unsigned mouse = k->pad_mbuttons;
+   for (; mouse; mouse &= mouse - 1)
+   {
+      unsigned i = (unsigned)compat_ctz(mouse);
+      if (input_bind_mouse_button_down(k, port, k->mbutton[i]))
+         ret |= (1u << i);
+   }
+   return (int16_t)ret;
+}
+
 /* The RetroPad buttons, or one bind, of @port from the keys and mouse
  * buttons bound to them: what an input driver's own code for
  * RETRO_DEVICE_JOYPAD worked out. Keys do not count while the keyboard
@@ -2660,19 +2666,8 @@ static int16_t input_joypad_from_keys(input_driver_t *input, void *data,
    const input_port_keys_t *k = input_port_keys_get(input, data, port);
 
    if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
-   {
-      unsigned i;
-      unsigned ret   = keyboard_mapping_blocked ? 0 : k->pad_keys;
-      /* the few, if any, bound to a mouse button */
-      unsigned mouse = k->pad_mbuttons;
-      for (; mouse; mouse &= mouse - 1)
-      {
-         i = (unsigned)compat_ctz(mouse);
-         if (input_bind_mouse_button_down(k, port, k->mbutton[i]))
-            ret |= (1u << i);
-      }
-      return (int16_t)ret;
-   }
+      return (int16_t)((keyboard_mapping_blocked ? 0 : k->pad_keys)
+            | input_pad_mouse_mask(k, port));
 
    if (id < RARCH_BIND_LIST_END)
    {
@@ -3031,6 +3026,32 @@ INPUT_NOINLINE static int32_t input_state_wrap_slow(
    return ret;
 }
 
+/* The same RetroPad bit can be held by two devices. Keep their edges
+ * distinct for the menu, but deliver and cache the usual combined mask.
+ * The port's resolved pad already skips a driver with no binds. */
+static INLINE int32_t input_port_button_mask(input_driver_t *input,
+      void *data, const input_device_driver_t *joypad,
+      rarch_joypad_info_t *joypad_info, bool blocked, unsigned port,
+      uint32_t *sources)
+{
+   const input_port_keys_t *k = input_port_keys_get(input, data, port);
+   input_driver_state_t *st = &input_driver_st;
+   uint16_t keys = blocked ? 0 : k->pad_keys;
+   int16_t pad = (joypad && k->pad_any16)
+         ? input_joypad_port_state(joypad, joypad_info, port) : 0;
+   int32_t ret = pad | keys;
+   if (sources)
+      *sources = (uint16_t)pad | ((uint32_t)keys << 16);
+   if (k->pad_mbuttons)
+      ret |= input_pad_mouse_mask(k, port);
+   if (!(st->frame_valid.joypad_cache & (1u << port)))
+   {
+      st->joypad_state_cache[port] = ret;
+      st->frame_valid.joypad_cache |= 1u << port;
+   }
+   return ret;
+}
+
 /* A read of a device through the binds. Ahead of the work above, and
  * inline where it is asked:
  *
@@ -3074,32 +3095,11 @@ static INLINE int32_t input_state_wrap(
          return 0;
       }
    }
-   /* The RetroPad's mask for a port none of whose sixteen a pad may be
-    * behind - with one controller, every port but one, and each of them
-    * is asked every frame: the pad drivers have nothing to say, so it
-    * is what the keys and the mouse hold, kept for the frame as the
-    * work above keeps it. */
    else if (binds && device == RETRO_DEVICE_JOYPAD
          && id == RETRO_DEVICE_ID_JOYPAD_MASK
          && input && input->keys_down && _port < MAX_USERS)
-   {
-      const input_port_keys_t *k = input_port_keys_get(input, data, _port);
-      if (     !k->pad_any16
-            || input_port_pad_behind_none(_port, joypad_info))
-      {
-         input_driver_state_t *input_st = &input_driver_st;
-         int32_t ret                    = keyboard_mapping_blocked ? 0 : k->pad_keys;
-         if (k->pad_mbuttons)
-            ret |= input_joypad_from_keys(input, data,
-                  keyboard_mapping_blocked, _port, RETRO_DEVICE_ID_JOYPAD_MASK);
-         if (!(input_st->frame_valid.joypad_cache & (1 << _port)))
-         {
-            input_st->joypad_state_cache[_port]  = ret;
-            input_st->frame_valid.joypad_cache  |= (1 << _port);
-         }
-         return ret;
-      }
-   }
+      return input_port_button_mask(input, data, joypad, joypad_info,
+            keyboard_mapping_blocked, _port, NULL);
    return input_state_wrap_slow(input, data, joypad,          joypad_info, binds, keyboard_mapping_blocked,
          _port, device, idx, id);
 }
@@ -16940,6 +16940,7 @@ static INPUT_FORCEINLINE void input_keys_pressed(
       bool input_hotkey_device_merge)
 {
    uint32_t maybe_held[(RARCH_BIND_LIST_END + 31) / 32];
+   uint32_t sources = 0;
    unsigned hot_word;
    unsigned i;
    int32_t ret                    = 0;
@@ -17049,32 +17050,30 @@ static INPUT_FORCEINLINE void input_keys_pressed(
     * asking for them again here was a call a port, every frame. */
    if (     !(input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT)
          && !(!is_menu && !libretro_device))
-      ret = input_state_wrap(
-            input_st->current_driver,
-            input_st->current_data,
-            joypad,
-            joypad_info,
-            binds,
-            kb_blocked,
-            port, RETRO_DEVICE_JOYPAD, 0,
-            RETRO_DEVICE_ID_JOYPAD_MASK);
+   {
+      input_driver_t *input = input_st->current_driver;
+      if (input && input->keys_down)
+         ret = input_port_button_mask(input, input_st->current_data,
+               joypad, joypad_info, kb_blocked, port, is_menu ? &sources : NULL);
+      else
+      {
+         ret = input_state_wrap_slow(input, input_st->current_data,
+               joypad, joypad_info, binds, kb_blocked, port,
+               RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+         sources = (uint16_t)ret;
+      }
+   }
 
 #ifdef HAVE_MENU
-   /* Track new presses before ports are merged. A held direction on
-    * one pad must not reclaim the guide from the next pad or key. */
-   if (is_menu && port < MAX_USERS)
+   if (is_menu)
    {
       struct menu_state *menu = menu_state_get_ptr();
-      uint16_t down = (uint16_t)ret;
-      uint16_t pressed = down & ~menu->legend_held[port];
-      menu->legend_held[port] = down;
+      uint32_t pressed = sources & ~menu->legend_held[port];
+      menu->legend_held[port] = sources;
       if (pressed)
       {
          menu->legend_port = port;
-         menu->legend_keyboard = !kb_blocked && input_st->current_driver
-               && input_st->current_driver->keys_down
-               && (input_port_keys_get(input_st->current_driver,
-                     input_st->current_data, port)->pad_keys & pressed);
+         menu->legend_keyboard = (pressed >> 16) != 0;
          menu->legend_pointer = false;
       }
    }

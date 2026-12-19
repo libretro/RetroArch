@@ -5189,10 +5189,17 @@ static void test_hotkey_axis_shared(void)
    t_axis_held[1] = AXIS_NONE;
 }
 
-/* a driver that hands the frontend its keys: none down */
+/* A driver that hands the frontend its keys. */
 static void t_keys_down(void *data, unsigned port, const uint16_t *keys,
       const uint8_t *bind, unsigned count, uint32_t *down)
-{ (void)data; (void)port; (void)keys; (void)bind; (void)count; (void)down; }
+{
+   unsigned i;
+   (void)data;
+   (void)bind;
+   for (i = 0; !port && i < count; i++)
+      if (t_key_held(keys[i]))
+         down[i >> 5] |= 1u << (i & 31);
+}
 static int16_t t_kd_state(void *data, const input_device_driver_t *joypad,
       rarch_joypad_info_t *joypad_info, const retro_keybind_set *binds,
       unsigned port, unsigned device, unsigned idx, unsigned id)
@@ -5202,6 +5209,65 @@ static int16_t t_kd_state(void *data, const input_device_driver_t *joypad,
    return 0;
 }
 static input_driver_t t_kd;
+
+/* A held button keeps the merged input down throughout. Each fresh
+ * press still tells the menu whose labels to show. */
+static void test_menu_legend_sources(void)
+{
+   input_driver_state_t *st = input_state_get_ptr();
+   input_bits_t bits;
+   t_reset();
+   t_kd.input_state = t_kd_state;
+   t_kd.keys_down = t_keys_down;
+   st->current_driver = &t_kd;
+   t_pad(0, t_auto, "Xbox");
+   t_pad(1, t_auto, "DualSense");
+   settings.bools.menu_unified_controls = true;
+   settings.bools.input_all_users_control_menu = true;
+   t_menu_st.flags |= MENU_ST_FLAG_ALIVE;
+   input_config_binds[0][RETRO_DEVICE_ID_JOYPAD_B].attr =
+         RETRO_KEYBIND_ATTR(RETROK_g, NO_BTN, true);
+   input_config_binds_changed();
+   input_driver_poll();
+   t_collect(&bits);
+
+   t_buttons[0] = T_B;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(!t_menu_st.legend_keyboard && t_menu_st.legend_pad == 0,
+         "the first pad did not take the guide");
+   t_key = RETROK_g;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_keyboard && BIT256_GET(bits, RETRO_DEVICE_ID_JOYPAD_B),
+         "a pad holding B hid the keyboard's press of B");
+   t_buttons[0] = 0;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_keyboard, "releasing the pad took the guide");
+   t_buttons[0] = T_B;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(!t_menu_st.legend_keyboard && BIT256_GET(bits, RETRO_DEVICE_ID_JOYPAD_B),
+         "a key holding B hid the pad's press of B");
+
+   t_key = 0;
+   t_buttons[1] = T_B;
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == 1, "the second pad did not take the guide");
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == 1, "the first pad reclaimed the guide while held");
+   t_buttons[1] = 0;
+   t_disconnect(1);
+   input_driver_poll();
+   t_collect(&bits);
+   CHECK(t_menu_st.legend_pad == 0, "the guide kept a disconnected pad");
+   settings.bools.menu_unified_controls = false;
+   st->current_driver = NULL;
+   t_reset();
+}
 
 /* With the keys the frontend's, only the hotkeys something may hold
  * are gone through: one that only user 2's profile binds is among
@@ -6761,6 +6827,7 @@ int main(void)
    test_hotkeys_sharer_not_set();
    test_hotkey_game_focus_shared();
    test_hotkey_axis_shared();
+   test_menu_legend_sources();
    test_hotkey_sharer_profile();
    test_bind_value_strings();
    test_hotkey_own_lookup();
