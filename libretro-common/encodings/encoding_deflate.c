@@ -543,6 +543,7 @@ struct rinflate
    uint64_t       bitbuf;   /* 64-bit: one refill covers a whole
                              * length/distance symbol group           */
    int            bitcnt;
+   uint32_t       output_ring; /* borrowed output capacity, or zero      */
 
    /* 32KB sliding window for back-references: the last bytes produced,
     * ending with out[0..wcur) of the current output buffer */
@@ -981,6 +982,8 @@ static uint8_t rinf_back(struct rinflate *s, uint32_t dist)
    {
       uint32_t back = dist - (uint32_t)s->out_pos + s->wcur;
       uint32_t idx  = (s->wnext + 32768 - back) & 32767;
+      if (s->output_ring)
+         return s->out[s->output_ring - back];
       return s->window[idx];
    }
    return s->out[s->out_pos - dist];
@@ -1103,6 +1106,7 @@ void rinflate_reset(void *data, int window_bits)
 
    s->whave            = 0;
    s->wnext            = 0;
+   s->output_ring      = 0;
    s->wprior           = 0;
    s->wcur             = 0;
 
@@ -1146,9 +1150,32 @@ void rinflate_set_in(void *data, const uint8_t *in, size_t size)
    struct rinflate *s = (struct rinflate*)data;
    s->in = in; s->in_size = size; s->in_pos = 0;
 }
+
+int rinflate_use_output_ring(void *data, uint32_t size)
+{
+   struct rinflate *s = (struct rinflate*)data;
+   /* Keep the old 32 KiB tail out of reach of speculative stores
+    * until even a maximum-distance match uses only new output. */
+   if (!s || !s->out || s->out_pos || s->whave || size < 65536
+         || size != s->out_size)
+      return 0;
+   s->output_ring = size;
+   return 1;
+}
+
 void rinflate_set_out(void *data, uint8_t *out, size_t size)
 {
    struct rinflate *s = (struct rinflate*)data;
+   if (s->output_ring)
+   {
+      if (out != s->out || s->out_pos != s->output_ring
+            || size > s->output_ring)
+      {
+         s->error = 1;
+         return;
+      }
+      s->whave = 32768;
+   }
    s->out = out; s->out_size = size; s->out_pos = 0;
    /* Everything produced so far is in the ring and precedes out[0] */
    s->wcur   = 0;
@@ -1158,7 +1185,9 @@ void rinflate_set_out(void *data, uint8_t *out, size_t size)
 void rinflate_extend_out(void *data, size_t size)
 {
    struct rinflate *s = (struct rinflate*)data;
-   if (size >= s->out_pos)
+   if (s->output_ring && size > s->output_ring)
+      s->error = 1;
+   else if (size >= s->out_pos)
       s->out_size = size;
 }
 
@@ -1173,6 +1202,11 @@ void rinflate_set_dictionary(void *data, const uint8_t *dict, size_t len)
    struct rinflate *s = (struct rinflate *)data;
    if (!s || !dict)
       return;
+   if (s->output_ring)
+   {
+      s->error = 1;
+      return;
+   }
    if (len > 32768)
    {
       dict += len - 32768;
@@ -2121,7 +2155,8 @@ done:
     * longer copies its last 32 KB into a window nothing will read.
     * The commit cannot move to rinflate_set_out instead: callers such
     * as rpng unfilter the output in place before they rebind. */
-   if (status != RDEFLATE_PROCESS_END && !rinf_window_commit(s))
+   if (status != RDEFLATE_PROCESS_END && !s->output_ring
+         && !rinf_window_commit(s))
    {
       s->error = 1;
       goto error;

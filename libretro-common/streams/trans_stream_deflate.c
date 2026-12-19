@@ -105,6 +105,8 @@ static bool inflate_define(void *data, const char *prop, uint32_t val)
       st->window_bits = (int)val;
       return true;
    }
+   if (strcmp(prop, "output_ring") == 0)
+      return rinflate_use_output_ring(st->stream, val) != 0;
    return false;
 }
 

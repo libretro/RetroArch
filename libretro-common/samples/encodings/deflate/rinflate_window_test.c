@@ -156,7 +156,7 @@ static bool compress_raw(const uint8_t *in, size_t in_len,
  * (size_t)-1 on a decoder error or a stream that does not end. */
 static size_t decode(const uint8_t *comp, size_t comp_len,
       uint8_t *dst, size_t dst_len, size_t win, size_t in_slice,
-      bool rebind_each_call, const uint8_t *dict, size_t dict_len)
+      bool rebind_each_call, bool borrow, const uint8_t *dict, size_t dict_len)
 {
    size_t total  = 0;
    size_t filled = 0;
@@ -175,6 +175,8 @@ static size_t decode(const uint8_t *comp, size_t comp_len,
    if (dict)
       rinflate_set_dictionary(z, dict, dict_len);
    rinflate_set_out(z, wbuf, win);
+   if (borrow && !rinflate_use_output_ring(z, (uint32_t)win))
+      goto fail;
 
    while (!ended && in_pos < comp_len)
    {
@@ -198,7 +200,8 @@ static size_t decode(const uint8_t *comp, size_t comp_len,
             filled = 0;
             /* Overwritten before the next call, so a decoder reading
              * history back out of the old window sees garbage */
-            memset(wbuf, 0xA5, win);
+            if (!borrow)
+               memset(wbuf, 0xA5, win);
             rinflate_set_out(z, wbuf, win);
          }
 
@@ -240,7 +243,7 @@ static void lane(const char *name, const uint8_t *comp, size_t comp_len,
 
    memset(dst, 0, orig_len);
    got  = decode(comp, comp_len, dst, orig_len, win, in_slice,
-         rebind_each_call, NULL, 0);
+         rebind_each_call, false, NULL, 0);
    same = (got == orig_len) && !memcmp(dst, orig, orig_len);
    printf("[%-6s] window %7lu, input slices %6lu: %s\n", name,
          (unsigned long)win, (unsigned long)in_slice,
@@ -387,6 +390,29 @@ static void reserved_codes(void)
    rinflate_free(z);
 }
 
+static void check_ring_limits(uint8_t *dst)
+{
+   size_t rd = 0, wr = 0;
+   void *z = rinflate_new(-15);
+   CHECK(z != NULL, "ring allocation");
+   if (!z)
+      return;
+   rinflate_set_out(z, dst, 65535);
+   CHECK(!rinflate_use_output_ring(z, 65535), "short ring accepted");
+   rinflate_set_out(z, dst, 65536);
+   CHECK(rinflate_use_output_ring(z, 65536), "valid ring rejected");
+   rinflate_set_out(z, dst, 65536);
+   CHECK(rinflate_process(z, &rd, &wr) == RDEFLATE_PROCESS_ERROR,
+         "early wrap accepted");
+   rinflate_reset(z, -15);
+   rinflate_set_out(z, dst, 65536);
+   CHECK(rinflate_use_output_ring(z, 65536), "ring reset failed");
+   rinflate_extend_out(z, 65537);
+   CHECK(rinflate_process(z, &rd, &wr) == RDEFLATE_PROCESS_ERROR,
+         "oversized ring extension accepted");
+   rinflate_free(z);
+}
+
 int main(void)
 {
    static const size_t windows[] = { 32768, 65536, 100003, 262144 };
@@ -403,6 +429,7 @@ int main(void)
       return 1;
    }
 
+   check_ring_limits(dst);
    build_data(orig, DATA_SIZE);
    if (!compress_raw(orig, DATA_SIZE, &comp, &comp_len))
    {
@@ -422,6 +449,14 @@ int main(void)
          lane("window", comp, comp_len, orig, DATA_SIZE, dst,
                windows[i], slices[j], false);
 
+   for (i = 1; i < sizeof(windows) / sizeof(windows[0]); i++)
+   {
+      size_t got = decode(comp, comp_len, dst, DATA_SIZE, windows[i],
+            4096, false, true, NULL, 0);
+      CHECK(got == DATA_SIZE && !memcmp(dst, orig, DATA_SIZE),
+            "borrowed output ring differs");
+   }
+
    /* Suspend within dynamic headers while the two alphabets share storage. */
    lane("byte", comp, comp_len, orig, DATA_SIZE, dst, DATA_SIZE, 1, false);
    lane("slice", comp, comp_len, orig, DATA_SIZE, dst, 1000, 4096, true);
@@ -431,7 +466,7 @@ int main(void)
    {
       size_t got;
       memset(dst, 0, DATA_SIZE);
-      got = decode(comp, comp_len, dst, DATA_SIZE, 65536, 4096, false,
+      got = decode(comp, comp_len, dst, DATA_SIZE, 65536, 4096, false, false,
             orig, 4096);
       printf("[dict  ] window   65536, input slices   4096: %s\n",
             (got == DATA_SIZE && !memcmp(dst, orig, DATA_SIZE))

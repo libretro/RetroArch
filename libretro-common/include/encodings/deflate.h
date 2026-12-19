@@ -87,6 +87,12 @@ void  rinflate_free(void *stream);
  **/
 void  rinflate_reset(void *stream, int window_bits);
 void  rinflate_set_in(void *stream, const uint8_t *in, size_t in_size);
+/* After binding the first output, opt into borrowing its history until
+ * reset. Requires an unchanged buffer of at least 65536 bytes, no
+ * dictionary and rebinding only after a full wrap at the same address.
+ * The final binding may be shorter. Returns zero if unavailable. */
+int   rinflate_use_output_ring(void *stream, uint32_t size);
+
 void  rinflate_set_out(void *stream, uint8_t *out, size_t out_size);
 
 /**

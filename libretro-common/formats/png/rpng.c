@@ -3649,8 +3649,8 @@ static int rpng_load_image_argb_process_inflate_init(
       size_t bound   = process->avail_out;
       /* A single IDAT fitting the ring can finish without copying
        * inflate history. Direct RGBA unfiltering retains the previous
-       * row in the output, so a second ring can follow with just one
-       * history copy. Keep each step bounded to two slices plus tags. */
+       * row in the output, leaving the raw ring intact for history.
+       * Keep each step bounded to two slices plus tags. */
       if (bound > RPNG_INFLATE_SLICE + 1024
             && (rpng->rows || rpng->ihdr.interlace || rpng->idat_buf.n != 1
                || process->ring_size > 2 * RPNG_INFLATE_SLICE + 1024
@@ -3667,6 +3667,12 @@ static int rpng_load_image_argb_process_inflate_init(
          return 0;
       process->stream_backend->set_out(process->stream,
             process->inflate_base + wpos, slice);
+      if (!process->inflated_total && slice == process->ring_size
+            && process->inflate_buf_size > slice && rpng->idat_buf.n == 1
+            && !rpng->rows && !rpng->ihdr.interlace
+            && rpng_unfilter_direct(&rpng->ihdr, process)
+            && process->stream_backend->define)
+         process->stream_backend->define(process->stream, "output_ring", slice);
    }
 
    zstatus = process->stream_backend->trans(
