@@ -6434,7 +6434,7 @@ static bool input_overlay_poll(
 static void input_overlay_update_desc_geom(input_overlay_t *ol,
       struct overlay_desc *desc)
 {
-   if (!OVERLAY_HAS_IMAGE(&desc->image) || !(desc->flags & OVERLAY_DESC_MOVABLE))
+   if (!(desc->flags & OVERLAY_DESC_HAS_IMAGE) || !(desc->flags & OVERLAY_DESC_MOVABLE))
       return;
 
    /* unchanged: a D3D driver would map and rewrite its vertex buffer,
@@ -6625,7 +6625,7 @@ static void input_overlay_post_poll(
        * by pack_image_index rather than image_index. */
       if (     desc->touch_mask != 0
             && ol->anim_2frame
-            && OVERLAY_HAS_IMAGE(&desc->image)
+            && (desc->flags & OVERLAY_DESC_HAS_IMAGE)
             && desc->pack_image_index < ol->num_images
             && ol->anim_2frame[desc->pack_image_index])
          ol->anim_2frame_pressed[desc->pack_image_index] = 1;
@@ -6857,7 +6857,7 @@ static void input_overlay_set_vertex_geom(input_overlay_t *ol)
    for (i = 0; i < ol->active->size; i++)
    {
       struct overlay_desc *desc = &ol->active->descs[i];
-      if (OVERLAY_HAS_IMAGE(&desc->image))
+      if (desc->flags & OVERLAY_DESC_HAS_IMAGE)
          ol->iface->vertex_geom(ol->iface_data, desc->image_index,
                desc->mod_x, desc->mod_y, desc->mod_w, desc->mod_h);
       desc->sent_dx = 0.0f;

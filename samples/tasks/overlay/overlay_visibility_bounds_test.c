@@ -123,8 +123,7 @@ static void build(const uint8_t *leds)
    for (i = 0; i < IMAGES; i++)
    {
       descs[i].image_index  = i;
-      descs[i].image.width  = 16;
-      descs[i].image.height = 16;
+      descs[i].flags |= OVERLAY_DESC_HAS_IMAGE;
       if (leds && leds[i])
       {
          descs[i].led = leds[i];

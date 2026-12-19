@@ -80,7 +80,7 @@ bool input_overlay_image_hidden(const input_overlay_t *ol,
          const struct overlay_desc *desc = &ol->active->descs[i];
          if (     desc->led
                && desc->image_index == image
-               && OVERLAY_HAS_IMAGE(&desc->image)
+               && (desc->flags & OVERLAY_DESC_HAS_IMAGE)
                && !(lit & (1u << (desc->led - 1))))
             return true;
       }
@@ -107,7 +107,7 @@ void input_overlay_hide_leds(input_overlay_t *ol,
       {
          const struct overlay_desc *desc = &ol->active->descs[i];
          if (     desc->led
-               && OVERLAY_HAS_IMAGE(&desc->image)
+               && (desc->flags & OVERLAY_DESC_HAS_IMAGE)
                && !(lit & (1u << (desc->led - 1))))
             input_overlay_set_image_alpha(ol, desc->image_index, 0.0f);
       }
@@ -159,7 +159,7 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
       {
          const struct overlay_desc *desc = &ol->active->descs[i];
          if (     !desc->touch_mask
-               || !OVERLAY_HAS_IMAGE(&desc->image)
+               || !(desc->flags & OVERLAY_DESC_HAS_IMAGE)
                || desc->image_index >= n
                || (led_map && input_overlay_image_hidden(ol,
                      desc->image_index, lit, led_map)))

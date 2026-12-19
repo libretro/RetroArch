@@ -66,9 +66,6 @@ static void input_overlay_share_pixels(input_overlay_t *ol, size_t u)
             o->load_images[j].pixels = pixels;
       if (o->image.compressed == tc)
          o->image.pixels = pixels;
-      for (j = 0; j < o->size; j++)
-         if (o->descs[j].image.compressed == tc)
-            o->descs[j].image.pixels = pixels;
    }
 }
 
@@ -107,9 +104,6 @@ static void input_overlay_forget_pixels(input_overlay_t *ol,
             o->load_images[j].pixels = NULL;
       if (o->image.pixels == pixels)
          o->image.pixels = NULL;
-      for (j = 0; j < o->size; j++)
-         if (o->descs[j].image.pixels == pixels)
-            o->descs[j].image.pixels = NULL;
    }
 }
 
@@ -125,9 +119,6 @@ static void input_overlay_forget_compressed(input_overlay_t *ol,
             o->load_images[j].compressed = NULL;
       if (o->image.compressed == tc)
          o->image.compressed = NULL;
-      for (j = 0; j < o->size; j++)
-         if (o->descs[j].image.compressed == tc)
-            o->descs[j].image.compressed = NULL;
    }
 }
 
@@ -571,14 +562,9 @@ bool input_overlay_has_source(const input_overlay_t *ol)
  * driver that declines the textures is shown the pages through
  * load(), which reads them.
  *
- * The sizes stay (image_texture_free() clears them): they are how
- * anyone asks whether a page or a desc has an image
- * (OVERLAY_HAS_IMAGE), because images[i] is not a private struct but
- * the first overlay::image or overlay_desc::image that named the file,
- * and clearing its pixels here clears them there. Every other copy of
- * the pointer - the pages' load_images, and the image structs of the
- * descs and pages that share the file - is cleared with it, so nothing
- * is left that points at freed memory. */
+ * Preserve dimensions for geometry and page image checks. Each unique
+ * image lives in a page's base image or load_images array. Clear all
+ * aliases on other pages after freeing the unique allocation. */
 static void input_overlay_drop_pixels(input_overlay_t *ol)
 {
    size_t i, j;
@@ -613,11 +599,6 @@ static void input_overlay_drop_pixels(input_overlay_t *ol)
       }
       o->image.pixels     = NULL;
       o->image.compressed = NULL;
-      for (j = 0; j < o->size; j++)
-      {
-         o->descs[j].image.pixels     = NULL;
-         o->descs[j].image.compressed = NULL;
-      }
    }
 }
 

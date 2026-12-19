@@ -199,13 +199,8 @@ unsigned input_config_translate_str_to_rk(const char *str, size_t len)
    return len == 5 && !strcmp(str, "space") ? RETROK_SPACE : 0;
 }
 
-/* Mirrors input/input_driver.c's implementation exactly.  Note what
- * it does NOT do: a descriptor's image and the entry in
- * load_images are copies of the same texture_image, sharing one
- * pixels allocation, so freeing pixels here would double free.  The
- * image lifetime belongs to the video driver in production; the
- * test's image stub allocates the pixels, so the test frees them
- * once, through load_images. */
+/* Page entries may share pixels. The image stub tracks the unique
+ * allocations and releases each one once after the task completes. */
 void input_overlay_free_overlay(struct overlay *overlay)
 {
    size_t i;
@@ -279,7 +274,10 @@ static bool write_fixture(const char *path, unsigned overlays,
          fprintf(f, "overlay%u_rect = \"0.125,0.25,0.5,0.75\"\n", o);
       else
          fprintf(f, "overlay%u_rect = \"0.0,0.0,1.0,1.0\"\n", o);
-      fprintf(f, "overlay%u_overlay = img.png\n", o);
+      if (check_bindings)
+         fprintf(f, "overlay%u_normalized = true\n", o);
+      else
+         fprintf(f, "overlay%u_overlay = img.png\n", o);
       fprintf(f, "overlay%u_descs = %u\n", o, descs);
       for (d = 0; d < descs; d++)
       {
@@ -374,6 +372,13 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (check_bindings && data->size && data->overlays[0].size == 2)
    {
       const struct overlay *ol = &data->overlays[0];
+      CHECK(ol->load_images_size == 2 && data->image_list->size == 1
+            && data->image_list->elems[0].attr.p == &ol->load_images[0]
+            && ol->load_images[0].pixels == ol->load_images[1].pixels
+            && (ol->descs[0].flags & OVERLAY_DESC_HAS_IMAGE)
+            && (ol->descs[1].flags & OVERLAY_DESC_HAS_IMAGE)
+            && ol->descs[0].image_index == 0 && ol->descs[1].image_index == 1,
+            "shared button image did not use the first page slot");
       CHECK(!strcmp(ol->name, "ol0")
             && ol->x == 0.125f && ol->y == 0.25f
             && ol->w == 0.5f && ol->h == 0.75f,

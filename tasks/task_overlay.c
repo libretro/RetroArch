@@ -574,7 +574,10 @@ static bool task_overlay_load_image_texture(
          *pack_idx = (unsigned)img_idx;
    }
 
-   overlay->load_images[overlay->load_images_size++] = *image;
+   /* Button images already occupy their final page slot. */
+   if (image != &overlay->load_images[overlay->load_images_size])
+      overlay->load_images[overlay->load_images_size] = *image;
+   overlay->load_images_size++;
 
    return true;
 }
@@ -599,12 +602,21 @@ static void task_overlay_load_desc_image(
             image_path, sizeof(image_path)))
    {
       char path[PATH_MAX_LENGTH];
+      /* The page array is allocated once, so the unique image list can
+       * safely reference this slot for the lifetime of the pack. */
+      struct texture_image *image = &overlay->load_images[overlay->load_images_size];
       overlay_resolve_path(path, loader->overlay_path,
             image_path, sizeof(path));
 
-      if (task_overlay_load_image_texture(loader, overlay, &desc->image,
+      if (task_overlay_load_image_texture(loader, overlay, image,
                path, image_path, &desc->pack_image_index))
+      {
          desc->image_index = overlay->load_images_size - 1;
+         if (OVERLAY_HAS_IMAGE(image))
+            desc->flags |= OVERLAY_DESC_HAS_IMAGE;
+      }
+      else
+         memset(image, 0, sizeof(*image));
    }
 
    overlay->pos ++;

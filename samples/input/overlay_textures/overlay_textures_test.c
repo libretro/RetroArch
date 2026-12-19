@@ -24,7 +24,7 @@
  *   has image       and every desc still says it has an image, which
  *                   is what gets its geometry set. The pack is laid
  *                   out as the loader lays it out - images[] pointing
- *                   INTO the descs - because a pack with private
+ *                   INTO the page arrays - because a pack with private
  *                   image structs cannot see this go wrong;
  *   declined        a driver that answers load_textures with false
  *                   (the wrapper over a driver with no such path)
@@ -223,16 +223,13 @@ static input_overlay_t *pack_new(const video_overlay_interface_t *iface,
       ol->images  = (struct texture_image**)
          calloc(num_images, sizeof(*ol->images));
 
-   /* As the loader leaves it (task_overlay_load_image_texture): every
-    * desc with an image has a texture_image of its own, and the pack's
-    * unique image is not a struct apart but the ADDRESS of the first
-    * desc's that named the file - so images[] points into the pages,
-    * and whatever is done to images[u] is done to that desc. A pack
-    * built any other way hides exactly the bug the "has image" lane
-    * below is for. */
+   /* The first page slot naming a file owns its unique image. */
    for (i = 0; i < NUM_PAGES && num_images; i++)
    {
       struct overlay *o = &ol->overlays[i];
+      o->load_images_size = 2;
+      o->load_images      = (struct texture_image*)
+         calloc(2, sizeof(*o->load_images));
       o->size           = 2;
       o->descs          = (struct overlay_desc*)calloc(2, sizeof(*o->descs));
    }
@@ -243,7 +240,7 @@ static input_overlay_t *pack_new(const video_overlay_interface_t *iface,
       /* the first page entry that uses image i owns it */
       for (j = 0; j < NUM_PAGES * 2 && !img; j++)
          if (page_map[j / 2][j % 2] == i)
-            img = &ol->overlays[j / 2].descs[j % 2].image;
+            img = &ol->overlays[j / 2].load_images[j % 2];
       if (i == pack_bcn_image)
       {
          struct texture_image ref;
@@ -268,18 +265,13 @@ static input_overlay_t *pack_new(const video_overlay_interface_t *iface,
       ol->images[i] = img;
       img_sum[i]    = stub_checksum(img);
    }
-   /* A page's entry, and the image of every later desc that shares a
-    * file, is a copy of the unique image's struct: the same pixels by
-    * another name. */
+   /* Later entries share the unique image's pixels. */
    for (i = 0; i < NUM_PAGES && num_images; i++)
    {
       struct overlay *o   = &ol->overlays[i];
-      o->load_images_size = 2;
-      o->load_images      = (struct texture_image*)
-         calloc(2, sizeof(*o->load_images));
       for (j = 0; j < 2; j++)
       {
-         o->descs[j].image       = *ol->images[page_map[i][j]];
+         o->descs[j].flags |= OVERLAY_DESC_HAS_IMAGE;
          o->descs[j].image_index = j;
          o->load_images[j]       = *ol->images[page_map[i][j]];
       }
@@ -294,7 +286,7 @@ static void pack_free(input_overlay_t *ol)
    size_t i;
    input_overlay_release_textures(ol);
    for (i = 0; i < ol->num_images; i++)
-      image_texture_free(ol->images[i]);   /* a desc's: not freed itself */
+      image_texture_free(ol->images[i]);   /* page slot */
    free(ol->images);
    for (i = 0; i < ol->size; i++)
    {
@@ -357,7 +349,7 @@ static void lane_textures(void)
    CHECK(input_overlay_has_source(ol), "pixels go: an uploaded pack is not reusable");
 
    /* has image: the pixels went, and the struct they went from is the
-    * desc's own. Every desc must still say it has an image - that is
+    * page's own. Every desc must still say it has an image - that is
     * what decides whether its geometry is ever set; when it said no,
     * every image of the page was drawn over the whole screen - and
     * none may be left pointing at what was freed. */
@@ -367,9 +359,10 @@ static void lane_textures(void)
          for (d = 0; d < 2; d++)
          {
             struct overlay_desc *desc = &ol->overlays[pg].descs[d];
-            CHECK(OVERLAY_HAS_IMAGE(&desc->image),
+            CHECK((desc->flags & OVERLAY_DESC_HAS_IMAGE)
+                  && OVERLAY_HAS_IMAGE(&ol->overlays[pg].load_images[d]),
                   "has image: page %u desc %u no longer has one", pg, d);
-            CHECK(!desc->image.pixels,
+            CHECK(!ol->overlays[pg].load_images[d].pixels,
                   "has image: page %u desc %u points at freed pixels", pg, d);
          }
    }
