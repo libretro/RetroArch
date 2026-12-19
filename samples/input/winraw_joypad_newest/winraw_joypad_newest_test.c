@@ -68,12 +68,17 @@ static UINT WINAPI fake_GetRawInputDeviceInfoA(HANDLE dev, UINT cmd,
    return (UINT)-1;
 }
 
+static USHORT button_caps_count = 1;
+static unsigned button_allocations;
+static unsigned wrong_pages;
+static int fail_button_alloc;
+
 static NTSTATUS NTAPI fake_HidP_GetCaps(PHIDP_PREPARSED_DATA pp,
       PHIDP_CAPS caps)
 {
    (void)pp;
    memset(caps, 0, sizeof(*caps));
-   caps->NumberInputButtonCaps = 1;
+   caps->NumberInputButtonCaps = button_caps_count;
    caps->NumberInputValueCaps  = 4;
    return HIDP_STATUS_SUCCESS;
 }
@@ -87,7 +92,12 @@ static NTSTATUS NTAPI fake_HidP_GetButtonCaps(HIDP_REPORT_TYPE type,
    caps->IsRange        = TRUE;
    caps->Range.UsageMin = 1;
    caps->Range.UsageMax = 8;
-   *len                 = 1;
+   if (*len == 2)
+   {
+      memset(&caps[1], 0, sizeof(caps[1]));
+      caps[1].UsagePage      = 0x09;
+      caps[1].NotRange.Usage = 9;
+   }
    return HIDP_STATUS_SUCCESS;
 }
 
@@ -118,7 +128,9 @@ static NTSTATUS NTAPI fake_HidP_GetUsages(HIDP_REPORT_TYPE type,
    const BYTE *r = (const BYTE*)report;
    ULONG n       = 0;
    unsigned i;
-   (void)type; (void)page; (void)link; (void)pp; (void)report_len;
+   (void)type; (void)link; (void)pp; (void)report_len;
+   if (page != 0x09)
+      wrong_pages++;
    parses++;
    if (r[0] != 1)
    {
@@ -173,9 +185,20 @@ static void *count_copy(void *dst, const void *src, size_t size)
    return memcpy(dst, src, size);
 }
 
+static void *count_alloc(size_t count, size_t size)
+{
+   if (count == 1 && size == sizeof(HIDP_BUTTON_CAPS))
+      button_allocations++;
+   if (fail_button_alloc && count == 2 && size == sizeof(HIDP_BUTTON_CAPS))
+      return NULL;
+   return calloc(count, size);
+}
+
+#define calloc count_alloc
 #define memcpy count_copy
 #include "input/drivers_joypad/winraw_joypad.c"
 #undef memcpy
+#undef calloc
 
 /* the frontend's; the user's list is the settings', here none */
 bool input_device_ignored(uint16_t vid, uint16_t pid)
@@ -398,6 +421,40 @@ int main(void)
    /* and reports for a controller that is not there go nowhere */
    winraw_joypad_take_hid(HELD, rec, 4, 1);
    winraw_joypad_parse_held();
+
+   if (button_allocations || wrong_pages)
+   {
+      printf("FAIL: %u single button cap allocations, %u wrong pages\n",
+            button_allocations, wrong_pages);
+      failures++;
+   }
+   button_caps_count = 2;
+   if (!winraw_joypad_add_device(HELD)
+         || winraw_joypad_pads[0].num_buttons != 9)
+   {
+      printf("FAIL: mixed range and single button capabilities\n");
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+
+   /* A feature report can supply buttons even when the HID button
+    * capabilities could not be read. Do not query an unknown page. */
+   fail_button_alloc = 1;
+   if (!winraw_joypad_add_device(HELD))
+      failures++;
+   else
+   {
+      unsigned long before = parses;
+      winraw_joypad_pads[0].num_buttons = 19;
+      winraw_joypad_take_hid(HELD, rec, 4, 1);
+      winraw_joypad_parse_held();
+      if (parses != before)
+      {
+         printf("FAIL: queried buttons without capabilities\n");
+         failures++;
+      }
+      winraw_joypad_remove_device(HELD);
+   }
 
    if (failures)
    {

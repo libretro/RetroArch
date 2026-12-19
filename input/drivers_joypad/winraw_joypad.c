@@ -152,6 +152,7 @@ typedef struct winraw_joypad_joypad_data
    uint16_t            num_axes;
    uint16_t            num_hats;
    USAGE               btn_usage_min;
+   USAGE               btn_usage_page;
 
    /* the buttons, the hats' four directions and the axes as the reads
     * answer them: lent to the frontend's readers between two polls
@@ -161,9 +162,7 @@ typedef struct winraw_joypad_joypad_data
    /* --- Cold fields (accessed only at device add/remove) ---------- */
    PHIDP_PREPARSED_DATA preparsed;   /* HID preparsed data (opaque blob) */
    HIDP_CAPS           caps;         /* HID device capabilities          */
-   HIDP_BUTTON_CAPS   *btn_caps;
    HIDP_VALUE_CAPS    *val_caps;
-   USAGE               btn_usage_max;
 
    uint16_t            vid;
    uint16_t            pid;
@@ -1479,8 +1478,6 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
 
             /* Free resources but DON'T fire autoconfigure disconnect
              * because we'll reuse the same slot and keep the bindings. */
-            if (p->btn_caps)
-               free(p->btn_caps);
             if (p->val_caps)
                free(p->val_caps);
             if (p->preparsed)
@@ -1573,41 +1570,33 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
    if (pad->caps.NumberInputButtonCaps > 0)
    {
       USHORT num_btn_caps = pad->caps.NumberInputButtonCaps;
-      pad->btn_caps = (HIDP_BUTTON_CAPS*)calloc(num_btn_caps,
-         sizeof(HIDP_BUTTON_CAPS));
-      if (pad->btn_caps)
+      HIDP_BUTTON_CAPS one_cap;
+      HIDP_BUTTON_CAPS *btn_caps = num_btn_caps == 1 ? &one_cap
+            : (HIDP_BUTTON_CAPS*)calloc(num_btn_caps, sizeof(*btn_caps));
+
+      /* Polling only needs the first usage page and base, plus the
+       * total button count. No capability pointers escape setup. */
+      pad->caps.NumberInputButtonCaps = 0;
+      if (btn_caps)
       {
-         if (HidP_GetButtonCaps(HidP_Input, pad->btn_caps, &num_btn_caps,
-                  pad->preparsed) == HIDP_STATUS_SUCCESS)
+         if (HidP_GetButtonCaps(HidP_Input, btn_caps, &num_btn_caps,
+                  pad->preparsed) == HIDP_STATUS_SUCCESS && num_btn_caps)
          {
             unsigned i;
             unsigned total_buttons = 0;
+            pad->caps.NumberInputButtonCaps = num_btn_caps;
+            pad->btn_usage_page = btn_caps[0].UsagePage;
+            pad->btn_usage_min  = btn_caps[0].IsRange
+                  ? btn_caps[0].Range.UsageMin : btn_caps[0].NotRange.Usage;
             for (i = 0; i < num_btn_caps; i++)
-            {
-               if (pad->btn_caps[i].IsRange)
-               {
-                  unsigned cnt = pad->btn_caps[i].Range.UsageMax
-                               - pad->btn_caps[i].Range.UsageMin + 1;
-                  if (i == 0)
-                  {
-                     pad->btn_usage_min = pad->btn_caps[i].Range.UsageMin;
-                     pad->btn_usage_max = pad->btn_caps[i].Range.UsageMax;
-                  }
-                  total_buttons += cnt;
-               }
-               else
-               {
-                  if (i == 0)
-                  {
-                     pad->btn_usage_min = pad->btn_caps[i].NotRange.Usage;
-                     pad->btn_usage_max = pad->btn_caps[i].NotRange.Usage;
-                  }
-                  total_buttons++;
-               }
-            }
+               total_buttons += btn_caps[i].IsRange
+                     ? btn_caps[i].Range.UsageMax - btn_caps[i].Range.UsageMin + 1
+                     : 1;
             pad->num_buttons = (uint16_t)MIN(total_buttons,
-               RAWINPUT_MAX_BUTTONS);
+                  RAWINPUT_MAX_BUTTONS);
          }
+         if (btn_caps != &one_cap)
+            free(btn_caps);
       }
    }
 
@@ -1712,8 +1701,6 @@ static void winraw_joypad_remove_device(HANDLE hDevice)
          input_autoconfigure_disconnect((unsigned)slot, pad->name);
       winraw_joypad_out_close((unsigned)slot);
 
-      if (pad->btn_caps)
-         free(pad->btn_caps);
       if (pad->val_caps)
          free(pad->val_caps);
       if (pad->preparsed)
@@ -1856,7 +1843,7 @@ static void winraw_joypad_parse_hid_report(winraw_joypad_joypad_data_t *pad,
 
    if (   pad->caps.NumberInputButtonCaps > 0
        && HidP_GetUsages(HidP_Input,
-             pad->btn_caps[0].UsagePage,
+             pad->btn_usage_page,
              0, /* Link collection */
              usages, &usage_count,
              pad->preparsed,
@@ -2296,8 +2283,6 @@ static void winraw_joypad_joypad_destroy(void)
       if (!pad->connected)
          continue;
 
-      if (pad->btn_caps)
-         free(pad->btn_caps);
       if (pad->val_caps)
          free(pad->val_caps);
       if (pad->preparsed)
