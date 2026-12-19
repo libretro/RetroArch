@@ -470,10 +470,10 @@ int gk_usb_intr(uint32_t id, uint8_t ep, void *data, uint32_t len)
    return data_transfer(USB_INTR, 14, id, ep, data, len);
 }
 
-/* The boot reader owns both vectors until this synchronous call returns.
- * HID interrupt IN needs only the device ID in an otherwise zero message. */
-int gk_usb_boot_read(uint32_t id, uint8_t ep, struct gk_usb_boot_io *io,
-      unsigned slot)
+/* Both vectors are in reader-owned MEM2 until the synchronous call
+ * returns. HID interrupt IN only needs the ID in a zeroed message. */
+static int hid_read_into(uint32_t id, uint8_t ep, uint8_t *msg,
+      uint8_t *report, uint32_t len)
 {
    struct bus *bus = bus_of(id);
    gk_ios_vec_t vec[2];
@@ -481,16 +481,52 @@ int gk_usb_boot_read(uint32_t id, uint8_t ep, struct gk_usb_boot_io *io,
    if (!bus)
       return -ENODEV;
    if (!bus->hid)
-      return gk_usb_intr(id, ep, io->reports[slot], 8);
+      return gk_usb_intr(id, ep, report, len);
 
-   message_id(io->msg, id);
-   memset(io->reports[slot], 0, 8);
-   vec[0].data = io->msg;
-   vec[0].len  = sizeof(io->msg);
-   vec[1].data = io->reports[slot];
-   vec[1].len  = 8;
+   message_id(msg, id);
+   memset(report, 0, len);
+   vec[0].data = msg;
+   vec[0].len  = MSG_SIZE;
+   vec[1].data = report;
+   vec[1].len  = len;
    ret = gk_ios_ioctlv(bus->fd, USB_INTR, 1, 1, vec);
    return ret < 0 ? -EPIPE : (int)ret;
+}
+
+int gk_usb_boot_read(uint32_t id, uint8_t ep, struct gk_usb_boot_io *io,
+      unsigned slot)
+{
+   return hid_read_into(id, ep, io->msg, io->reports[slot], 8);
+}
+
+struct gk_usb_hid_reader
+{
+   uint8_t msg[MSG_SIZE];
+   uint8_t report[GK_USB_HID_REPORT_MAX];
+};
+
+struct gk_usb_hid_reader *gk_usb_hid_reader_get(void)
+{
+   return (struct gk_usb_hid_reader*)gk_iobuf_get(sizeof(struct gk_usb_hid_reader));
+}
+
+void gk_usb_hid_reader_put(struct gk_usb_hid_reader *io)
+{
+   gk_iobuf_put(io, sizeof(*io));
+}
+
+int gk_usb_hid_read(struct gk_usb_hid_reader *io, uint32_t id,
+      uint8_t ep, uint32_t len, uint8_t **report)
+{
+   int n;
+   if (!io || !report || !(ep & 0x80) || !len || len > sizeof(io->report))
+      return -EINVAL;
+   n = hid_read_into(id, ep, io->msg, io->report, len);
+   if (n > (int)len)
+      return -EPIPE;
+   if (n > 0)
+      *report = io->report;
+   return n;
 }
 
 /* Leaving: transfers waiting on open devices return, IOS answers the

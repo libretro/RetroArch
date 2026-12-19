@@ -68,6 +68,16 @@ int  gk_usb_ctrl(uint32_t id, uint8_t type, uint8_t request, uint16_t value,
       uint16_t index, void *data, uint16_t len);
 int  gk_usb_bulk(uint32_t id, uint8_t ep, void *data, uint32_t len);
 int  gk_usb_intr(uint32_t id, uint8_t ep, void *data, uint32_t len);
+/* Synchronous HID interrupt IN. One reader per polling thread.
+ * A positive result lends *report until the next read or reader_put.
+ * Only the reader thread may release it, after any pending read. */
+#define GK_USB_HID_REPORT_MAX 64
+struct gk_usb_hid_reader;
+struct gk_usb_hid_reader *gk_usb_hid_reader_get(void);
+void gk_usb_hid_reader_put(struct gk_usb_hid_reader *io);
+int gk_usb_hid_read(struct gk_usb_hid_reader *io, uint32_t id,
+      uint8_t ep, uint32_t len, uint8_t **report);
+
 /* Make transfers waiting on an endpoint return. */
 int  gk_usb_cancel(uint32_t id, uint8_t ep);
 

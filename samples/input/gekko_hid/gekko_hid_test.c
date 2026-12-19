@@ -225,6 +225,35 @@ int gk_usb_intr(uint32_t id, uint8_t ep, void *data, uint32_t len)
    return ret;
 }
 
+/* One pad. Its reader keeps the same report until it exits, even
+ * when the frontend lets go while a USB read is still pending. */
+struct gk_usb_hid_reader
+{
+   uint8_t report[GK_USB_HID_REPORT_MAX];
+};
+static struct gk_usb_hid_reader test_hid_reader;
+static retro_atomic_int_t hid_reader_loans, hid_reader_returns;
+
+struct gk_usb_hid_reader *gk_usb_hid_reader_get(void)
+{
+   retro_atomic_fetch_add_int(&hid_reader_loans, 1);
+   return &test_hid_reader;
+}
+
+void gk_usb_hid_reader_put(struct gk_usb_hid_reader *io)
+{
+   if (io != &test_hid_reader)
+      abort();
+   retro_atomic_fetch_add_int(&hid_reader_returns, 1);
+}
+
+int gk_usb_hid_read(struct gk_usb_hid_reader *io, uint32_t id,
+      uint8_t ep, uint32_t len, uint8_t **report)
+{
+   *report = io->report;
+   return gk_usb_intr(id, ep, io->report, len);
+}
+
 int gk_usb_cancel(uint32_t id, uint8_t ep)
 {
    (void)id; (void)ep;
@@ -278,7 +307,11 @@ void pad_connection_pad_deinit(joypad_connection_t *joyconn, uint32_t idx)
 void pad_connection_packet(joypad_connection_t *joyconn, uint32_t idx,
    uint8_t *data, uint32_t length)
 {
-   (void)joyconn; (void)idx; (void)data; (void)length;
+   (void)joyconn; (void)idx;
+   if (data != test_hid_reader.report || length != 8
+         || retro_atomic_load_acquire_int(&hid_reader_loans) !=
+            retro_atomic_load_acquire_int(&hid_reader_returns) + 1)
+      abort();
    retro_atomic_fetch_add_int(&packets, 1);
 }
 
@@ -527,6 +560,8 @@ int main(void)
    CHECK(retro_atomic_load_acquire_int(&destroyed) == 3);
    printf("freed with the reader waiting: it freed the driver itself\n");
 
+   CHECK(retro_atomic_load_acquire_int(&hid_reader_loans) == 3);
+   CHECK(retro_atomic_load_acquire_int(&hid_reader_returns) == 3);
    CHECK(!retro_atomic_load_acquire_int(&sleeps));
 
    /* the reads, a pad plugged: the handler's state as the stand-ins

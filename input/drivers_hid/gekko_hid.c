@@ -45,7 +45,6 @@
 #define SC_CTRLMSG2 3
 
 #define CTL_MAX     128
-#define REPORT_MAX  64
 #define SCAN_US     250000
 
 typedef struct gekko_hid gekko_hid_t;
@@ -67,7 +66,6 @@ typedef struct gekko_hid_pad
    volatile uint32_t  ctl_type;  /* a queued control message, or SC_NONE */
    uint32_t           ctl_len;
    uint8_t            ctl[CTL_MAX];
-   uint8_t            report[REPORT_MAX];
 } gekko_hid_pad_t;
 
 /* A pad's reader either finishes first and leaves the pad to the
@@ -114,15 +112,19 @@ static void *reader(void *arg)
 {
    gekko_hid_pad_t *pad = (gekko_hid_pad_t*)arg;
    gekko_hid_t     *hid = pad->hid;
-   while (!retro_atomic_load_acquire_int(&pad->stop))
+   struct gk_usb_hid_reader *io = gk_usb_hid_reader_get();
+   while (io && !retro_atomic_load_acquire_int(&pad->stop))
    {
-      int n = gk_usb_intr(pad->id, pad->ep_in, pad->report, pad->in_size);
+      uint8_t *report;
+      int n = gk_usb_hid_read(io, pad->id, pad->ep_in, pad->in_size, &report);
       if (n < 0)
          break;
       if (n > 0)
          pad_connection_packet(&hid->connections[pad->slot], pad->slot,
-               pad->report, (uint32_t)n);
+               report, (uint32_t)n);
    }
+   if (io)
+      gk_usb_hid_reader_put(io);
    if (retro_atomic_cas_int(&pad->state, PAD_RUNNING, PAD_DONE))
       hid_wake(hid);
    else
@@ -291,8 +293,8 @@ static void pad_add(gekko_hid_t *hid, const gk_usb_dev_t *dev)
       if ((ep->address & 0x80) && !pad->ep_in)
       {
          pad->ep_in   = ep->address;
-         pad->in_size = ep->max_packet > REPORT_MAX ? REPORT_MAX
-            : ep->max_packet;
+         pad->in_size = ep->max_packet > GK_USB_HID_REPORT_MAX
+            ? GK_USB_HID_REPORT_MAX : ep->max_packet;
       }
       else if (!(ep->address & 0x80) && !pad->ep_out)
          pad->ep_out = ep->address;
