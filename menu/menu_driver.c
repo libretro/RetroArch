@@ -4071,6 +4071,43 @@ bool menu_entry_is_settings_link(const menu_entry_t *entry)
          strlen(label), STRLEN_CONST("_settings"));
 }
 
+/* Record only visible tracks. A drag retains its starting geometry even
+ * if moving focus causes the list to animate underneath the pointer. */
+struct picker_track
+{
+   int x, y, width, radius;
+};
+
+static struct
+{
+   struct picker_track rows[3];
+   struct picker_track drag;
+   unsigned row;
+   unsigned visible;
+   enum menu_pointer_type device;
+} picker_tracks;
+
+void menu_picker_tracks_clear(void)
+{
+   picker_tracks.visible = 0;
+}
+
+void menu_picker_track(const menu_entry_t *entry, int x, int y,
+      int width, int radius)
+{
+   unsigned i = entry->enum_idx - MENU_ENUM_LABEL_VALUE_PICKER_RED;
+   struct picker_track *track;
+   if (i >= 3 || width < 2)
+      return;
+   track = &picker_tracks.rows[i];
+   track->x = x;
+   track->y = y;
+   track->width = width;
+   track->radius = radius;
+   picker_tracks.visible |= 1u << i;
+}
+
+
 /* A single menu owns the draft. The grid borrows it only until OK/Back. */
 #define GRID_COLS 12
 #define GRID_ROWS 7
@@ -4466,6 +4503,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       bool centered = style == MENU_METER_PALETTE || style == MENU_METER_SEGMENTS;
       unsigned radius = centered ? 3 * h : h;
       int marker = x + (int)(fraction * (width - 2 * h) + 0.5f);
+      menu_picker_track(entry, x, y, width, centered ? 6 * h : 3 * h);
       /* The strip alternates left/right vertices. Interpolate the
        * endpoints in one quad, without a gradient texture. */
       for (i = 0; i < 16; i += 4)
@@ -6212,6 +6250,8 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
       }
 #endif
       p_disp->media_shader_active = video_info->media_shader_active;
+      if (!menu_st->driver_ctx->set_texture)
+         menu_picker_tracks_clear();
       menu_st->driver_ctx->frame(menu_st->userdata, video_info);
       menu_tiles_button(video_info);
       /* Nothing the menu gathered may still be waiting when the frame
@@ -6256,6 +6296,8 @@ void menu_driver_destroy(
       struct menu_state *menu_st)
 {
    color_grid.draft = NULL;
+   picker_tracks.row = 0;
+   menu_picker_tracks_clear();
    menu_pointer_outside_press = false;
    if (!task_content_load_pending() || (menu_driver_media_startup_token() & 1))
       menu_driver_media_open(NULL);
@@ -9912,6 +9954,64 @@ static void menu_dialog_buttons_action(struct menu_state *menu_st,
    }
 }
 
+static bool picker_track_input(struct menu_state *menu_st)
+{
+   menu_input_t *input = &menu_st->input_state;
+   const menu_input_pointer_hw_state_t *hw = &menu_st->input_pointer_hw_state;
+   enum menu_pointer_type device = input->pointer.type;
+   bool pressed = (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT) != 0;
+   int x = VIDEO_POS_X(hw->pos);
+   int y = VIDEO_POS_Y(hw->pos);
+   int dx, span;
+
+   if (!picker_tracks.row)
+   {
+      unsigned i;
+      if (!pressed || device == MENU_POINTER_DISABLED || input->select_inhibit
+            || input->cancel_inhibit || menu_press_device != MENU_POINTER_DISABLED)
+         return false;
+      for (i = 0; i < 3; i++)
+      {
+         const struct picker_track *track = &picker_tracks.rows[i];
+         if (!(picker_tracks.visible & (1u << i))
+               || x < track->x || x >= track->x + track->width
+               || abs(y - track->y) > track->radius)
+            continue;
+         picker_tracks.drag = *track;
+         picker_tracks.row = i + 1;
+         picker_tracks.device = device;
+         if (menu_st->selection_ptr != picker_tracks.row)
+         {
+            menu_st->selection_ptr = picker_tracks.row;
+            if (menu_st->driver_ctx->navigation_set)
+               menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+         }
+         break;
+      }
+      if (!picker_tracks.row)
+         return false;
+   }
+
+   /* Consume the release as well. Touch coordinates may be invalid
+    * once the finger lifts, so retain the last pressed sample. */
+   input->pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
+   input->pointer.y_accel = 0.0f;
+   input->pointer.delta = 0;
+   if (device != picker_tracks.device || (!pressed && device != MENU_POINTER_MOUSE))
+   {
+      picker_tracks.row = 0;
+      return true;
+   }
+   span = picker_tracks.drag.width - 1;
+   dx = MAX(0, MIN(span, x - picker_tracks.drag.x));
+   if (menu_picker_set_channel(picker_tracks.row, (dx * 255 + span / 2) / span))
+      color_grid.dirty = true;
+   if (!pressed)
+      picker_tracks.row = 0;
+   return true;
+}
+
+
 /**
  * menu_iterate:
  * @input                    : input sample for this frame
@@ -9962,19 +10062,26 @@ static int generic_menu_iterate(
          label                     = list->list[list->size - 1].label;
    }
 
-   if (color_grid.draft)
+   if (color_grid.draft || picker_tracks.visible || picker_tracks.row)
    {
-      if (label && string_is_equal(label, "color_picker"))
+      bool picker = label && string_is_equal(label, "color_picker");
+      if (picker && (color_grid.draft || picker_track_input(menu_st)))
       {
-         grid_input(menu_st, action, menu_st->driver_ctx->set_texture
-               ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
+         if (color_grid.draft)
+            grid_input(menu_st, action, menu_st->driver_ctx->set_texture
+                  ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
          menu_input_set_pointer_visibility(&menu_st->input_pointer_hw_state,
                &menu_st->input_state, current_time);
          BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
          BIT64_SET(menu->state, MENU_STATE_BLIT);
          return 0;
       }
-      color_grid.draft = NULL;
+      if (!picker)
+      {
+         color_grid.draft = NULL;
+         picker_tracks.row = 0;
+         menu_picker_tracks_clear();
+      }
    }
 
    iterate_type                    = action_iterate_type(label, menu_st);

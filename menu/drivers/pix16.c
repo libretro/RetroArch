@@ -2868,6 +2868,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
                pix16_fill(pix, x - 23, y + 1, 5, 5, pix->conv(preview));
                return entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE ? 6 : 4;
             }
+            menu_picker_track(entry, x - 36 - pix->view_x, y + 3 - pix->view_y, 32, 5);
             for (i = 0; i < 16; i++)
                pix16_fill(pix, x - 36 + (int)i * 2, y + 1, 2, 5,
                      pix->conv(menu_picker_sample(entry, preview, i * 17)));
@@ -12331,6 +12332,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    }
    pix->flags &= ~PIX16_FLAG_FORCE_REDRAW;
    pix16_clear_hits(pix);
+   menu_picker_tracks_clear();
 
    depth   = pix16_stack_depth();
    tab     = pix16_root_tab();

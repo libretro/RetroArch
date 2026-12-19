@@ -10998,6 +10998,19 @@ uint32_t menu_picker_neighbor(int delta)
    return 0xff000000u | palette[(i + n + delta) % n];
 }
 
+bool menu_picker_set_channel(unsigned row, unsigned value)
+{
+   unsigned shift, rgb;
+   if (!row || row > 3 || value > 255)
+      return false;
+   shift = (3 - row) * 8;
+   rgb = (picker_rgb & ~(255u << shift)) | (value << shift);
+   if (rgb == picker_rgb)
+      return false;
+   picker_rgb = rgb;
+   return true;
+}
+
 static int picker_adjust(int delta, bool wrap)
 {
    size_t row = menu_state_get_ptr()->selection_ptr;
@@ -11008,8 +11021,7 @@ static int picker_adjust(int delta, bool wrap)
       unsigned shift = (3 - row) * 8;
       int value = (int)((picker_rgb >> shift) & 255) + delta;
       if (wrap || (value >= 0 && value <= 255))
-         picker_rgb = (picker_rgb & ~(255u << shift))
-                    | (((unsigned)value & 255) << shift);
+         menu_picker_set_channel((unsigned)row, (unsigned)value & 255);
    }
    return 0;
 }
@@ -11107,6 +11119,7 @@ static int picker_open(const char *path, const char *label, unsigned type,
    menu_displaylist_info_t info;
    picker_target = cbs->enum_idx;
    picker_rgb    = picker_read(picker_target);
+   menu_picker_tracks_clear();
    menu_displaylist_info_init(&info);
    info.list          = stack;
    info.type          = type;

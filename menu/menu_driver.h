@@ -906,6 +906,9 @@ typedef void (*menu_grid_rect_t)(void *, unsigned, int, int, unsigned, unsigned,
 typedef void (*menu_grid_label_t)(void *, unsigned, int, int, int, const char *, uint32_t);
 bool menu_grid_open(unsigned *draft);
 bool menu_grid_dirty(void);
+void menu_picker_tracks_clear(void);
+void menu_picker_track(const menu_entry_t *entry, int x, int y, int width, int radius);
+bool menu_picker_set_channel(unsigned row, unsigned value);
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label);
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font);
 

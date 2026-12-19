@@ -6659,6 +6659,8 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       unsigned width = 5 * cell;
       unsigned pos = (mark * (width - 2) + 127) / 255;
       left = value_x - 6 * cell;
+      menu_picker_track(entry, left, y + rgui->font_height_stride / 2,
+            width, rgui->font_height_stride / 2);
       for (i = 0; i < width; i++)
          rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
                left + i, y + (rgui->font_height_stride - height) / 2,
@@ -7511,6 +7513,7 @@ static void rgui_render(void *data, unsigned dims,
    GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
 
    rgui->flags              &= ~RGUI_FLAG_FORCE_REDRAW;
+   menu_picker_tracks_clear();
 
    entries_end               = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0)->size : 0;
 
