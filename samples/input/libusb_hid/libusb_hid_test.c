@@ -246,6 +246,7 @@ int main(void)
 {
    struct libusb_device *pad = fake_new_device(64, 0);
    void *hid;
+   void *pad_handle;
    unsigned char rep[65] = { 0x42 };
    uint8_t cmd[3][65]    = { { 0xA1, 1 }, { 0xB2, 2 }, { 0xC3, 3 } };
    double t0, took;
@@ -467,20 +468,26 @@ int main(void)
             "only the IN transfer is allocated");
       libusb_hid.send_control(last_device, cmd[0], 2);
       check(!fake_in_flight(reader, 0), "output is ignored without an OUT endpoint");
+      /* Reattach the other pad, then repeat the older pad's arrival.
+       * The report queued behind the duplicate confirms its delivery. */
+      fake_plug(pad);
+      EVENTUALLY(fake_in_flight(pad, 1) == 1);
+      pad_handle = last_device;
+      fake_plug(reader);
       check(fake_report(reader, rep, 64), "the input-only pad sends a full report");
       EVENTUALLY(retro_atomic_load_acquire_int(&packets) > before_packets);
       check(retro_atomic_load_acquire_int(&packets) == before_packets + 1,
             "the input-only report reaches the handler");
+      check(fake_snapshot().opens == 4 && fake_snapshot().allocs == before_allocs + 3,
+            "a repeated arrival opens no handle and allocates no transfers");
       fake_unplug(reader);
       EVENTUALLY(fake_snapshot().closes == 3);
       check(fake_snapshot().closes == 3, "the input-only pad is released");
    }
 
    printf("free with a pad attached and a send pending\n");
-   fake_plug(pad);
-   EVENTUALLY(fake_snapshot().opens == 4 && fake_in_flight(pad, 1) == 1);
-   check(fake_snapshot().opens == 4 && fake_in_flight(pad, 1) == 1, "the pad comes back");
-   libusb_hid.send_control(last_device, cmd[0], 2);
+   check(fake_in_flight(pad, 1) == 1, "removing the older pad leaves the newer pad active");
+   libusb_hid.send_control(pad_handle, cmd[0], 2);
    check(fake_in_flight(pad, 0) == 1, "a send is left pending");
    t0 = now_ms();
    libusb_hid.free(hid);

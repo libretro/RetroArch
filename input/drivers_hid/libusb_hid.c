@@ -61,6 +61,7 @@
 typedef struct libusb_hid
 {
    libusb_context *ctx;
+   struct libusb_adapter *active;
    joypad_connection_t *slots;
    sthread_t *poll_thread;
    int can_hotplug;
@@ -135,7 +136,6 @@ struct libusb_adapter
    struct libusb_adapter *next;
 };
 
-static struct libusb_adapter adapters;
 /* Removed adapters whose transfers have not all come back yet. Only
  * the event-handling thread touches it. */
 static struct libusb_adapter *retiring = NULL;
@@ -499,7 +499,6 @@ static int add_adapter(void *data, struct libusb_device *dev)
    int rc;
    struct libusb_device_descriptor desc;
    const char *device_name         = NULL;
-   struct libusb_adapter *old_head = NULL;
    struct libusb_hid          *hid = (struct libusb_hid*)data;
    struct libusb_adapter *adapter;
    struct libusb_hid_endpoints ep = {0};
@@ -507,6 +506,12 @@ static int add_adapter(void *data, struct libusb_device *dev)
 
    if (!hid)
       return -1;
+
+   /* Enumeration and the hotplug queue can announce the same device.
+    * Only an active handle owns its slot. A later replug is valid. */
+   for (adapter = hid->active; adapter; adapter = adapter->next)
+      if (adapter->device == dev)
+         return 0;
 
    if (libusb_get_device_descriptor(dev, &desc) != LIBUSB_SUCCESS)
    {
@@ -630,9 +635,8 @@ static int add_adapter(void *data, struct libusb_device *dev)
    }
    adapter->in_busy = true;
 
-   old_head      = adapters.next;
-   adapters.next = adapter;
-   adapter->next = old_head;
+   adapter->next = hid->active;
+   hid->active   = adapter;
 
    return 0;
 
@@ -648,26 +652,19 @@ error:
  * only stopping, as every joypad driver does at a restart. */
 static int remove_adapter(void *data, struct libusb_device *dev, bool gone)
 {
-   struct libusb_adapter     *prev = &adapters;
-   struct libusb_hid          *hid = (struct libusb_hid*)data;
+   libusb_hid_t *hid = (libusb_hid_t*)data;
+   struct libusb_adapter **link;
 
-   /* Walk the whole list: the device that left is whichever one it
-    * is, not necessarily the last one plugged in.  This used to look
-    * at the head only, so unplugging any pad but the most recent was
-    * ignored - its thread went on issuing transfers to a device that
-    * was gone, its slot stayed connected, its handle leaked. */
-   for (; prev->next; prev = prev->next)
+   if (!hid)
+      return -1;
+
+   for (link = &hid->active; *link; link = &(*link)->next)
    {
-      struct libusb_adapter *adapter = prev->next;
+      struct libusb_adapter *adapter = *link;
 
       if (adapter->device != dev)
          continue;
 
-      /* Everything below is the removed adapter's own.  It used to
-       * read slot, the send lock and the send queue from
-       * the list's sentinel head instead - slot 0, NULL, NULL - so
-       * it disconnected and deinitialised slot 0 whatever pad had
-       * left, freed nothing, and left the real slot connected. */
       if (gone)
          input_autoconfigure_disconnect(adapter->slot,
                (const char*)adapter->name);
@@ -687,10 +684,10 @@ static int remove_adapter(void *data, struct libusb_device *dev, bool gone)
       if (retro_atomic_load_seq_cst_int(&adapter->out_busy))
          libusb_cancel_transfer(adapter->out_transfer);
 
-      if (hid && hid->slots && adapter->slot >= 0)
+      if (hid->slots && adapter->slot >= 0)
          pad_connection_pad_deinit(&hid->slots[adapter->slot], adapter->slot);
 
-      prev->next    = adapter->next;
+      *link         = adapter->next;
       adapter->next = retiring;
       retiring      = adapter;
       return 0;
@@ -851,14 +848,14 @@ static void libusb_hid_free(const void *data)
       hid->can_hotplug = 0;
    }
 
-   while (adapters.next)
+   while (hid->active)
    {
-      if (remove_adapter(hid, adapters.next->device, false) == -1)
+      if (remove_adapter(hid, hid->active->device, false) == -1)
       {
          /* Cannot happen - the head is on the list - but the old
           * loop would have spun here forever if it did. */
          RARCH_ERR("[libusb] Could not remove device %p.\n",
-               adapters.next->device);
+               hid->active->device);
          break;
       }
    }
