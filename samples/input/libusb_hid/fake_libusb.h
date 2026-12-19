@@ -1,14 +1,14 @@
 #ifndef FAKE_LIBUSB_H
 #define FAKE_LIBUSB_H
 
-struct fake_dev { int present; unsigned short input_size; int input_only; };
+struct fake_dev { int present; unsigned short input_size; int input_only; int no_product; };
 
 struct fake_stats
 {
    int opens, closes, allocs, frees, freed_in_flight, double_submits, exits;
    int nsent, max_outs_in_flight;
    int manufacturer_reads;
-   int descriptor_reads, lists_freed;
+   int descriptor_reads, config_reads, lists_freed;
    unsigned char sent[16][2]; /* first and last byte of each OUT */
    /* The first two bytes of every OUT submit, in order. */
    int nlog, nout;
@@ -20,6 +20,7 @@ struct fake_stats
 struct fake_stats fake_snapshot(void);
 
 struct libusb_device *fake_new_device(unsigned short input_size, int input_only);
+void fake_omit_product(struct libusb_device *dev);
 void fake_plug(struct libusb_device *dev);
 void fake_unplug(struct libusb_device *dev);
 int  fake_report(struct libusb_device *dev, const unsigned char *d, int len);

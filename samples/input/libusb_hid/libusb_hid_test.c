@@ -509,13 +509,21 @@ int main(void)
    if (hid)
       libusb_hid.free(hid);
    {
+      struct libusb_device *unnamed = fake_new_device(64, 0);
+      int configs = fake_snapshot().config_reads;
+      int opens = fake_snapshot().opens;
       int reads = fake_snapshot().descriptor_reads;
+      fake_omit_product(unnamed);
+      fake_plug(unnamed);
       pad = fake_new_device(64, 0);
       fake_plug(pad);
       hid = libusb_hid.init();
       check(hid && fake_in_flight(pad, 1) == 1
-            && fake_snapshot().descriptor_reads == reads + 1,
-            "the startup scan reads the pad descriptor once");
+            && fake_snapshot().descriptor_reads == reads + 2,
+            "the startup scan reads each device descriptor once");
+      check(fake_snapshot().config_reads == configs + 1
+            && fake_snapshot().opens == opens + 1,
+            "a missing product string skips configuration and open");
       if (hid)
          libusb_hid.free(hid);
       check(fake_snapshot().lists_freed == 2, "the populated list is released");

@@ -93,6 +93,11 @@ struct libusb_device *fake_new_device(unsigned short input_size, int input_only)
    return NULL;
 }
 
+void fake_omit_product(struct libusb_device *dev)
+{
+   dev->fd->no_product = 1;
+}
+
 void fake_plug(struct libusb_device *dev)
 {
    struct fake_event e;
@@ -262,7 +267,8 @@ int LIBUSB_CALL libusb_get_device_descriptor(libusb_device *dev,
    fake_stats.descriptor_reads++;
    pthread_mutex_unlock(&mtx);
    memset(desc, 0, sizeof(*desc));
-   desc->idVendor = 0x1234; desc->idProduct = 0x5678; desc->iProduct = 1;
+   desc->idVendor = 0x1234; desc->idProduct = 0x5678;
+   desc->iProduct = dev->fd->no_product ? 0 : 1;
    desc->iManufacturer = 2;
    return 0;
 }
@@ -275,6 +281,9 @@ static struct libusb_config_descriptor cfg;
 int LIBUSB_CALL libusb_get_config_descriptor(libusb_device *dev, uint8_t idx,
       struct libusb_config_descriptor **config)
 {
+   pthread_mutex_lock(&mtx);
+   fake_stats.config_reads++;
+   pthread_mutex_unlock(&mtx);
    eps[0].bEndpointAddress = 0x81; eps[0].bmAttributes = LIBUSB_TRANSFER_TYPE_INTERRUPT; eps[0].wMaxPacketSize = dev->fd->input_size;
    eps[1].bEndpointAddress = 0x02; eps[1].bmAttributes = LIBUSB_TRANSFER_TYPE_INTERRUPT; eps[1].wMaxPacketSize = 64;
    alt.bInterfaceNumber = 0; alt.bNumEndpoints = dev->fd->input_only ? 1 : 2; alt.endpoint = eps;

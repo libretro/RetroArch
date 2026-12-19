@@ -497,6 +497,7 @@ ret:
 static int add_adapter(void *data, struct libusb_device *dev)
 {
    int rc;
+   libusb_device_handle *device_handle = NULL;
    struct libusb_device_descriptor desc;
    const char *device_name         = NULL;
    struct libusb_hid          *hid = (struct libusb_hid*)data;
@@ -524,10 +525,21 @@ static int add_adapter(void *data, struct libusb_device *dev)
    if (!hid->can_hotplug && (!desc.idVendor || !desc.idProduct))
       return -1;
 
+   /* Pad matching requires a nonempty product name. */
+   if (!desc.iProduct)
+      return -1;
+
    libusb_get_description(dev, &ep);
    if (!ep.endpoint_in || !ep.endpoint_in_max_size)
    {
       RARCH_ERR("[libusb] Could not find HID config for device.\n");
+      return -1;
+   }
+
+   if (libusb_open(dev, &device_handle) != LIBUSB_SUCCESS)
+   {
+      RARCH_ERR("[libusb] Error opening device 0x%p (VID/PID: %04x:%04x).\n",
+            (void*)dev, desc.idVendor, desc.idProduct);
       return -1;
    }
 
@@ -540,7 +552,11 @@ static int add_adapter(void *data, struct libusb_device *dev)
    adapter = (struct libusb_adapter*)calloc(1, sizeof(*adapter)
          + command_bytes + ep.endpoint_in_max_size);
    if (!adapter)
+   {
+      libusb_close(device_handle);
       return -1;
+   }
+   adapter->handle           = device_handle;
    adapter->device           = dev;
    adapter->interface_number = ep.interface_number;
    adapter->endpoint_out     = ep.endpoint_out;
@@ -557,29 +573,11 @@ static int add_adapter(void *data, struct libusb_device *dev)
    retro_atomic_int_init(&adapter->queued_bytes, 0);
    retro_atomic_int_init(&adapter->sender_gate, 0);
 
-   rc = libusb_open (adapter->device, &adapter->handle);
-
-   if (rc != LIBUSB_SUCCESS)
-   {
-      RARCH_ERR("[libusb] Error opening device 0x%p (VID/PID: %04x:%04x).\n",
-            (void*)adapter->device, desc.idVendor, desc.idProduct);
+   if (libusb_get_string_descriptor_ascii(adapter->handle,
+            desc.iProduct, adapter->name, sizeof(adapter->name)) <= 0
+         || !adapter->name[0])
       goto error;
-   }
-
-   if (desc.iProduct)
-   {
-      libusb_get_string_descriptor_ascii(adapter->handle,
-            desc.iProduct, adapter->name,
-            sizeof(adapter->name));
-#if 0
-      RARCH_ERR("[libusb] Adapter name: %s\n", adapter->name);
-#endif
-   }
-
-   device_name   = (const char*)adapter->name;
-
-   if (!*(const char*)adapter->name)
-      goto error;
+   device_name = (const char*)adapter->name;
 
    adapter->in_transfer = libusb_alloc_transfer(0);
    if (ep.endpoint_out)
