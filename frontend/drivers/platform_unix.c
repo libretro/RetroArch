@@ -1304,68 +1304,55 @@ static void android_audio_append_output(struct string_list *list,
 
 static void android_audio_outputs_list(struct string_list *list)
 {
-   jmethodID get_id = NULL, get_type = NULL, get_name = NULL, to_string = NULL;
    jobjectArray devices;
+   jobject activity;
    jsize i, count;
    JNIEnv *env = jni_thread_getenv();
 
-   if (!env || !g_android || !g_android->activity || !g_android->getAudioOutputs)
+   if (!env || !g_android || !g_android->activity || !g_android->getAudioOutputs
+         || !g_android->getAudioOutputInfo || !g_android->getAudioOutputName)
       return;
 
-   CALL_OBJ_METHOD(env, devices, g_android->activity->clazz,
-         g_android->getAudioOutputs);
+   activity = g_android->activity->clazz;
+   CALL_OBJ_METHOD(env, devices, activity, g_android->getAudioOutputs);
    if (!devices)
       return;
 
    count = (*env)->GetArrayLength(env, devices);
    for (i = 0; i < count; i++)
    {
-      jobject dev;
-      jint     id   = 0;
-      jint     type = 0;
-
-      if ((*env)->PushLocalFrame(env, 8) != 0)
+      jlong info;
+      jint id, type;
+      jobject dev = (*env)->GetObjectArrayElement(env, devices, i);
+      if (!dev)
       {
          JNI_EXCEPTION(env);
-         break;
-      }
-      dev = (*env)->GetObjectArrayElement(env, devices, i);
-      JNI_EXCEPTION(env);
-      if (dev && !get_id)
-      {
-         jclass dev_class, obj_class;
-         /* Popped with the frame below; the IDs outlive it. */
-         GET_OBJECT_CLASS(env, dev_class, dev);
-         FIND_CLASS(env, obj_class, "java/lang/Object");
-         if (dev_class)
-         {
-            GET_METHOD_ID(env, get_id,        dev_class, "getId", "()I");
-            GET_METHOD_ID(env, get_type,      dev_class, "getType", "()I");
-            GET_METHOD_ID(env, get_name,      dev_class, "getProductName",
-                  "()Ljava/lang/CharSequence;");
-         }
-         if (obj_class)
-            GET_METHOD_ID(env, to_string, obj_class, "toString",
-                  "()Ljava/lang/String;");
-      }
-      if (!dev || !get_id || !get_type)
-      {
-         (*env)->PopLocalFrame(env, NULL);
          continue;
       }
-      CALL_INT_METHOD(env, id, dev, get_id);
-      if (id > 0)
-         CALL_INT_METHOD(env, type, dev, get_type);
+
+      info = (*env)->CallLongMethod(env, activity, g_android->getAudioOutputInfo, dev);
+      if ((*env)->ExceptionCheck(env))
+      {
+         (*env)->ExceptionDescribe(env);
+         (*env)->ExceptionClear(env);
+         (*env)->DeleteLocalRef(env, dev);
+         continue;
+      }
+      id   = (jint)(info >> 32);
+      type = (jint)info;
 
       /* Telephony and remote submix are not places to play to. */
-      if (get_name && to_string && id > 0 && type != 18 && type != 25)
+      if (id > 0 && type != 18 && type != 25)
       {
          const char *name = NULL;
-         jobject cs  = NULL;
-         jstring str = NULL;
-         CALL_OBJ_METHOD(env, cs, dev, get_name);
-         if (cs)
-            CALL_OBJ_METHOD(env, str, cs, to_string);
+         jstring str = (jstring)(*env)->CallObjectMethod(env, activity,
+               g_android->getAudioOutputName, dev);
+         if ((*env)->ExceptionCheck(env))
+         {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+            str = NULL;
+         }
          if (str)
          {
             name = (*env)->GetStringUTFChars(env, str, NULL);
@@ -1375,8 +1362,10 @@ static void android_audio_outputs_list(struct string_list *list)
          android_audio_append_output(list, id, type, name);
          if (name)
             (*env)->ReleaseStringUTFChars(env, str, name);
+         if (str)
+            (*env)->DeleteLocalRef(env, str);
       }
-      (*env)->PopLocalFrame(env, NULL);
+      (*env)->DeleteLocalRef(env, dev);
    }
 
    (*env)->DeleteLocalRef(env, devices);
@@ -3974,6 +3963,10 @@ static void frontend_unix_init(void *data)
          "getAudioDefaults", "(Landroid/content/Intent;II)J");
    GET_METHOD_ID(env, android_app->getAudioOutputs, class,
          "getAudioOutputs", "()[Ljava/lang/Object;");
+   GET_METHOD_ID(env, android_app->getAudioOutputInfo, class,
+         "getAudioOutputInfo", "(Ljava/lang/Object;)J");
+   GET_METHOD_ID(env, android_app->getAudioOutputName, class,
+         "getAudioOutputName", "(Ljava/lang/Object;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getAudioDeviceCaps, class,
          "getAudioDeviceCaps", "(I)J");
    GET_METHOD_ID(env, android_app->getBatteryStatus, class,

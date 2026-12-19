@@ -330,6 +330,8 @@ struct android_app
    jmethodID getControllerIme;
    jmethodID getAudioDefaults;
    jmethodID getAudioOutputs;
+   jmethodID getAudioOutputInfo;
+   jmethodID getAudioOutputName;
    jmethodID getAudioDeviceCaps;
    jmethodID getBatteryStatus;
    jmethodID setSustainedPerformanceMode;

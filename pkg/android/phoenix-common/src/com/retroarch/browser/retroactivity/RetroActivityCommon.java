@@ -1937,6 +1937,19 @@ public class RetroActivityCommon extends NativeActivity
       return manager == null ? null : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
     }
 
+    static long info(Object device)
+    {
+      AudioDeviceInfo output = (AudioDeviceInfo)device;
+      int id = output.getId();
+      return id > 0 ? ((long)id << 32) | (output.getType() & 0xffffffffL) : 0;
+    }
+
+    static String name(Object device)
+    {
+      CharSequence name = ((AudioDeviceInfo)device).getProductName();
+      return name == null ? null : name.toString();
+    }
+
     static long caps(Context context, int id)
     {
       AudioDeviceInfo[] outputs = devices(context);
@@ -1969,6 +1982,17 @@ public class RetroActivityCommon extends NativeActivity
   public Object[] getAudioOutputs()
   {
     return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? AudioOutputs.devices(this) : null;
+  }
+
+  /** Device ID in the high word and type in the low word. */
+  public long getAudioOutputInfo(Object device)
+  {
+    return AudioOutputs.info(device);
+  }
+
+  public String getAudioOutputName(Object device)
+  {
+    return AudioOutputs.name(device);
   }
 
   /** Maximum channel count shifted left one, AC-3 in bit zero, or -1 if absent. */
