@@ -1049,7 +1049,9 @@ static INLINE bool menu_setting_is_overlay_separation(enum msg_hash_enums id)
 static INLINE bool menu_setting_is_overlay_position(enum msg_hash_enums id)
 {
 #ifdef HAVE_OVERLAY
-   return menu_setting_is_overlay_separation(id)
+   return id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
+       || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT
+       || menu_setting_is_overlay_separation(id)
        || id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
        || id == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
        || id == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
@@ -1074,8 +1076,6 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
 #ifdef HAVE_OVERLAY
           || id == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE
           || id == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
-          || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
-          || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT
           || menu_setting_is_overlay_position(id)
 #endif
           || id == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO

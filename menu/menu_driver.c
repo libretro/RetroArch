@@ -4184,7 +4184,7 @@ static struct
    bool released;
    struct picker_track drag;
    int grab_x;
-   float separation_start;
+   float overlay_start;
    bool on_thumb;
    unsigned row;
    unsigned visible;
@@ -4842,6 +4842,19 @@ static void menu_slot_grid(void *ctx, unsigned dims, int x, int y, int u,
 }
 #endif
 
+static INLINE bool menu_overlay_frame(enum msg_hash_enums id)
+{
+#ifdef HAVE_OVERLAY
+   return id == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE
+         || id == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
+         || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
+         || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT;
+#else
+   (void)id;
+   return false;
+#endif
+}
+
 /* Only a live settings row supplies an entry for pointer tracking.
  * Both paths pass the value to draw without writing to the target. */
 static void menu_diagram_draw(const menu_entry_t *entry,
@@ -4925,10 +4938,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 
-   if (id == MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE
-         || id == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
-         || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE
-         || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT)
+   if (menu_overlay_frame(id))
    {
       bool portrait = id == MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT
                    || id == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT;
@@ -4940,6 +4950,16 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       if (!(factor >= (aspect ? -2.0f : 0.0f) && factor <= 2.0f))
          return;
 
+      /* Grab either frame. Keep the hit area stable even at zero scale. */
+      if (entry)
+      {
+         bool vertical = portrait && aspect;
+         int axis = vertical ? y - view_y : x - view_x;
+         int cross = vertical ? x - view_x : y - view_y;
+         int reach = (vertical ? 4 : 14) * u;
+         menu_input_meter_track(entry, axis - reach, cross,
+               2 * reach, (vertical ? 14 : 6) * u, 0, 2 * reach);
+      }
       menu_diagram_frame(ctx, dims, x - 7 * u - w / 2, y - h / 2,
             w, h, u, idle, rect);
       x += 6 * u;
@@ -12570,6 +12590,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       /* Project both the initial hit and the captured drag onto the
        * drawn axis. Keep the perpendicular coordinate for hit testing. */
       vertical = setting && (setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
+            || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT
             || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT
             || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
             || setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT);
@@ -12603,8 +12624,9 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
          {
             picker_tracks.sliding = true;
             picker_tracks.drag_id = picker_tracks.slider_id;
-            if (menu_setting_is_overlay_separation(picker_tracks.drag_id))
-               picker_tracks.separation_start = *setting->value.target.fraction;
+            if (menu_setting_is_overlay_separation(picker_tracks.drag_id)
+                  || menu_overlay_frame(picker_tracks.drag_id))
+               picker_tracks.overlay_start = *setting->value.target.fraction;
             picker_tracks.percent = picker_tracks.drag_id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY
                   && config_get_ptr()->uints.video_frame_delay >= 20;
             break;
@@ -12652,7 +12674,8 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
    if (!picker)
    {
       int inset = picker_tracks.drag.thumb / 2;
-      if (menu_setting_is_overlay_separation(picker_tracks.drag_id))
+      if (menu_setting_is_overlay_separation(picker_tracks.drag_id)
+            || menu_overlay_frame(picker_tracks.drag_id))
       {
          /* Keep the grabbed half even when crossing the midpoint.
           * Allow equal drag travel on both axes outside the tiny glyph. */
@@ -12660,8 +12683,10 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
          int travel = picker_tracks.drag.width * (vertical ? 8 : 2);
          int motion = x - picker_tracks.grab_x;
          float range = setting->max - setting->min;
-         float start = (picker_tracks.separation_start - setting->min) / range;
-         if (picker_tracks.grab_x < center)
+         float start = (picker_tracks.overlay_start - setting->min) / range;
+         /* Drag right to enlarge, or up for portrait height. */
+         if (menu_overlay_frame(picker_tracks.drag_id) ? vertical
+               : picker_tracks.grab_x < center)
             motion = -motion;
          menu_slider_apply(setting, start + (float)motion / travel);
          return true;
