@@ -881,15 +881,33 @@ int main(void)
    }
    value_caps_count = 13;
    button_caps_count = 2;
+   report_copies = 0;
    if (!winraw_joypad_add_device(HELD)
          || winraw_joypad_pads[0].num_buttons != 9
          || winraw_joypad_pads[0].num_values != 7
+         || report_copies > 1
          || trim_bytes != 7 * sizeof(winraw_joypad_value_t)
          || !large_caps || winraw_joypad_pads[0].heap_values != large_caps
          || winraw_joypad_pads[0].heap_values[6].slot != 5)
    {
-      printf("FAIL: oversized value list trim requested %u bytes\n",
-            (unsigned)trim_bytes);
+      printf("FAIL: oversized list used %u copies, trim requested %u bytes\n",
+            report_copies, (unsigned)trim_bytes);
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+
+   /* Skip the first descriptor. Every destination now lies entirely
+    * before its source, including the first mapped axis. */
+   vendor_values = 1;
+   report_copies = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || report_copies || winraw_joypad_pads[0].num_values != 6
+         || !winraw_joypad_pads[0].heap_values
+         || winraw_joypad_pads[0].heap_values[0].usage != 0x31
+         || winraw_joypad_pads[0].heap_values[2].usage != 0x39
+         || winraw_joypad_pads[0].heap_values[5].slot != 5)
+   {
+      printf("FAIL: sparse value list used %u copies\n", report_copies);
       failures++;
    }
    winraw_joypad_remove_device(HELD);

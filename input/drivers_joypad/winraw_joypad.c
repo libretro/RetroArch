@@ -159,8 +159,8 @@ typedef struct winraw_joypad_value
    uint8_t slot;
 } winraw_joypad_value_t;
 
-typedef char winraw_value_fits_cap[
-      sizeof(winraw_joypad_value_t) <= sizeof(HIDP_VALUE_CAPS) ? 1 : -1];
+typedef char winraw_two_values_fit_cap[
+      2 * sizeof(winraw_joypad_value_t) <= sizeof(HIDP_VALUE_CAPS) ? 1 : -1];
 
 typedef struct winraw_joypad_joypad_data
 {
@@ -1447,32 +1447,31 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
    for (i = 0; i < count; i++)
    {
       const HIDP_VALUE_CAPS *cap = &caps[i];
-      winraw_joypad_value_t entry;
+      winraw_joypad_value_t first;
+      winraw_joypad_value_t *entry;
       int slot = winraw_joypad_value_slot(cap, &sliders, &hats);
       if (slot < 0)
          continue;
-      entry.usage   = (uint8_t)(cap->IsRange
+      /* When compacting in place, only descriptor zero can overlap
+       * its destination. Later entries fit before the current cap. */
+      entry = i == 0 && caps != local_caps && values != pad->inline_values
+            ? &first : &values[pad->num_values];
+      entry->usage   = (uint8_t)(cap->IsRange
             ? cap->Range.UsageMin : cap->NotRange.Usage);
-      entry.slot    = (uint8_t)slot;
-      entry.minimum = cap->LogicalMin;
-      entry.maximum = cap->LogicalMax;
-      if (entry.usage == HID_USAGE_GENERIC_HATSWITCH)
-         entry.detail.hat_page = cap->UsagePage;
+      entry->slot    = (uint8_t)slot;
+      entry->minimum = cap->LogicalMin;
+      entry->maximum = cap->LogicalMax;
+      if (entry->usage == HID_USAGE_GENERIC_HATSWITCH)
+         entry->detail.hat_page = cap->UsagePage;
       else
       {
-         entry.detail.axis_bits = cap->BitSize;
+         entry->detail.axis_bits = cap->BitSize;
          if (slot >= pad->num_axes)
             pad->num_axes = (uint16_t)(slot + 1);
       }
 
-      /* On larger layouts reuse the allocation from HidP. Each entry
-       * is smaller than a cap and written only after reading that cap,
-       * so the next unread descriptor is never overwritten. */
-      if (caps == local_caps || values == pad->inline_values)
-         values[pad->num_values] = entry;
-      else
-         memcpy((BYTE*)caps + pad->num_values * sizeof(entry),
-               &entry, sizeof(entry));
+      if (entry == &first)
+         memcpy(values, &first, sizeof(first));
       pad->num_values++;
    }
    pad->num_hats = (uint16_t)hats;
