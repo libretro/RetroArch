@@ -207,6 +207,22 @@ static int64_t fake_now(void)
    return fake_now_v;
 }
 
+typedef struct
+{
+   struct texture_image *imgs;
+   unsigned calls;
+   bool ready;
+} prefix_test_t;
+
+static void check_prefix(void *ud)
+{
+   prefix_test_t *test = (prefix_test_t*)ud;
+   test->calls++;
+   test->ready = test->imgs[0].pixels && test->imgs[1].pixels
+         && pixels_match(&test->imgs[0], false)
+         && pixels_match(&test->imgs[1], false);
+}
+
 static void caller_work(void *ud)
 {
    uintptr_t *state = (uintptr_t*)ud;
@@ -1554,7 +1570,15 @@ int main(void)
       /* Exercise successive joins with the same output storage. */
       for (batch = 0; batch < 16; batch++)
       {
-         if (batch & 1)
+         if (batch & 2)
+         {
+            prefix_test_t test = {imgs, 0, false};
+            image_texture_load_set_split(paths, imgs, 6, &req,
+                  batch / 2 + 1, check_prefix, &test);
+            if (test.calls != 1 || !test.ready)
+               ok = 0;
+         }
+         else if (batch & 1)
          {
             uintptr_t state[2] = {0, 0};
             if (image_texture_load_set_with_work(paths, imgs, 6, &req,

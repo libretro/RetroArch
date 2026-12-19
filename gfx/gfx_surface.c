@@ -1630,10 +1630,8 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
             if (count >= 16)
             {
                const unsigned head = 8;
-               image_texture_load_set(paths + first, imgs, head, &req);
                batch.count = head;
-               image_texture_load_set_with_work(paths + first + head,
-                     imgs + head, count - head, &req,
+               image_texture_load_set_split(paths + first, imgs, count, &req, head,
                      gfx_surface_upload_on_caller, &batch);
                done += batch.done;
                batch.slots += head;

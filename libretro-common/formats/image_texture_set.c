@@ -272,13 +272,27 @@ unsigned image_texture_load_set_with_work(const char *const *paths,
       struct texture_image *imgs, unsigned n,
       const image_texture_request_t *req, void (*work)(void*), void *ud)
 {
-   image_texture_load_set_t set;
    unsigned i, done = 0;
+   image_texture_load_set_split(paths, imgs, n, req, 0, work, ud);
+   if (!paths || !imgs)
+      return 0;
+   for (i = 0; i < n; i++)
+      if (imgs[i].pixels || imgs[i].compressed)
+         done++;
+   return done;
+}
+
+void image_texture_load_set_split(const char *const *paths,
+      struct texture_image *imgs, unsigned n,
+      const image_texture_request_t *req, unsigned head,
+      void (*work)(void*), void *ud)
+{
+   image_texture_load_set_t set;
    if (!paths || !imgs || !n)
    {
       if (work)
          work(ud);
-      return 0;
+      return;
    }
    memset(imgs, 0, (size_t)n * sizeof(*imgs));
    set.paths = paths;
@@ -287,10 +301,21 @@ unsigned image_texture_load_set_with_work(const char *const *paths,
 #ifdef HAVE_ASSET_MOUNTS
    set.archive_only = image_set_archive_only(paths, n);
 #endif
-   image_texture_set_run_internal(n, image_texture_load_one, &set,
+   if (head)
+   {
+      if (head > n)
+         head = n;
+      image_texture_set_run_ex(head, image_texture_load_one, &set,
+            data_transfer_pool_flush);
+      if (head == n)
+      {
+         if (work)
+            work(ud);
+         return;
+      }
+      set.paths += head;
+      set.imgs  += head;
+   }
+   image_texture_set_run_internal(n - head, image_texture_load_one, &set,
          data_transfer_pool_flush, work, ud);
-   for (i = 0; i < n; i++)
-      if (imgs[i].pixels || imgs[i].compressed)
-         done++;
-   return done;
 }

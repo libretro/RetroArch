@@ -531,6 +531,13 @@ unsigned image_texture_load_set_with_work(const char *const *paths,
       struct texture_image *imgs, unsigned n,
       const image_texture_request_t *req, void (*work)(void*), void *ud);
 
+/* Decode the first min(head, n) images before invoking work once on
+ * the caller. Only this prefix may be used by work while the remaining
+ * images decode. Both parts share one directory snapshot. */
+void image_texture_load_set_split(const char *const *paths,
+      struct texture_image *imgs, unsigned n,
+      const image_texture_request_t *req, unsigned head,
+      void (*work)(void*), void *ud);
 
 void image_texture_free(struct texture_image *img);
 
