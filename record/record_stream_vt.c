@@ -27,7 +27,7 @@ struct record_stream_vt
    rflv_mux_t *mux;
    record_vt_packet_t *view;
    int16_t *input;
-   size_t input_frames, staged, frame_bytes, fifo_bytes;
+   size_t input_frames, staged, frame_bytes, fifo_frames;
    size_t source_frames, source_at;
    retro_atomic_int_t audio_closed, failed;
    enum vt_stream_producer producer;
@@ -111,9 +111,14 @@ static record_stream_vt_t *vt_stream_new(record_gpu_worker_vt_t *worker,
          goto failed;
       mux.audio_timescale = config->audio_rate;
       p->frame_bytes = config->channels * sizeof(int16_t);
-      p->fifo_bytes = config->audio_fifo_frames * p->frame_bytes;
-      if (!source && !retro_spsc_init(&p->audio, p->fifo_bytes))
-         goto failed;
+      if (!source)
+      {
+         size_t bytes = config->audio_fifo_frames * p->frame_bytes;
+         if (!retro_spsc_init(&p->audio, bytes))
+            goto failed;
+         p->audio.capacity = bytes;
+         p->fifo_frames = config->audio_fifo_frames;
+      }
    }
    else
    {
@@ -155,18 +160,16 @@ record_stream_vt_t *record_stream_vt_new_resampled(record_gpu_worker_vt_t *worke
 
 int record_stream_vt_audio(record_stream_vt_t *p, const int16_t *samples, size_t frames)
 {
-   size_t bytes, used;
+   size_t bytes;
    if (!p || !p->aac || p->source || !samples || !frames
-         || frames > p->fifo_bytes / p->frame_bytes
+         || frames > p->fifo_frames
          || retro_atomic_load_acquire_int(&p->audio_closed)
          || retro_atomic_load_acquire_int(&p->failed))
       return RECORD_STREAM_VT_ERROR;
    bytes = frames * p->frame_bytes;
-   used = p->audio.capacity - retro_spsc_write_avail(&p->audio);
-   if (used > p->fifo_bytes || bytes > p->fifo_bytes - used)
-      return RECORD_STREAM_VT_BUSY;
-   return retro_spsc_write(&p->audio, samples, bytes) == bytes
-      ? RECORD_STREAM_VT_PROGRESS : RECORD_STREAM_VT_ERROR;
+   /* Treat the whole batch as one indivisible unit for retry. */
+   return retro_spsc_write_frames(&p->audio, samples, 1, bytes)
+      ? RECORD_STREAM_VT_PROGRESS : RECORD_STREAM_VT_BUSY;
 }
 
 bool record_stream_vt_audio_finish(record_stream_vt_t *p)

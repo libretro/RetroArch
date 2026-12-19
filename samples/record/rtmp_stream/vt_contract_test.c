@@ -404,8 +404,15 @@ int VT_STREAM_TEST_MAIN(int argc,char **argv)
       FILE *dump=fopen(argv[1],"wb");
       assert(dump && fwrite(wire,1,wire_size,dump)==wire_size && !fclose(dump));
    }
-   setup(&client,&worker,&aac,&cfg); stream=record_stream_vt_new(&worker,&aac,&client,&cfg); assert(stream);
-   assert(record_stream_vt_audio(stream,pcm,1025)==RECORD_STREAM_VT_PROGRESS && record_stream_vt_audio_finish(stream));
+   setup(&client,&worker,&aac,&cfg);
+   cfg.audio_fifo_frames=1025;
+   stream=record_stream_vt_new(&worker,&aac,&client,&cfg); assert(stream);
+   assert(record_stream_vt_audio(stream,pcm,1026)==RECORD_STREAM_VT_ERROR);
+   assert(record_stream_vt_audio(stream,pcm,1024)==RECORD_STREAM_VT_PROGRESS);
+   assert(record_stream_vt_audio(stream,pcm,2)==RECORD_STREAM_VT_BUSY);
+   assert(record_stream_vt_audio(stream,pcm,1)==RECORD_STREAM_VT_PROGRESS);
+   assert(record_stream_vt_audio(stream,pcm,1)==RECORD_STREAM_VT_BUSY);
+   assert(record_stream_vt_audio_finish(stream));
    result=RECORD_STREAM_VT_BUSY;
    for(i=0;i<10000 && result!=RECORD_STREAM_VT_END;i++)
    { result=record_stream_vt_step(stream,0,&wait); assert(result!=RECORD_STREAM_VT_ERROR); }
