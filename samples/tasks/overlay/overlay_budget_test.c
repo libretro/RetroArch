@@ -165,6 +165,10 @@ bool image_texture_load_request_ex(struct texture_image *img,
    (void)req; (void)should_abort; (void)ud;
    if (png_probe)
       *png_probe = strstr(path, "anim") ? 1 : 0;
+   /* The predecode fixture creates files next to its config.
+    * A failed read must not pass by falling back to the path stub. */
+   if (decode_lock)
+      return false;
    if (strstr(path, "still.png"))
       still_opens++;
    if (strstr(path, "anim.png"))

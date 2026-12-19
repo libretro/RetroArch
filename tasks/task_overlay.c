@@ -351,21 +351,19 @@ typedef struct
    bool ok;
 } overlay_predecoded_t;
 
-typedef struct
-{
-   overlay_predecoded_t **items;
-   char **paths;
-   image_texture_request_t req;
-   bool keep_anim;
-} overlay_predecode_set_t;
-
 static void task_overlay_predecode_one(unsigned i, void *ud)
 {
-   overlay_predecode_set_t *set = (overlay_predecode_set_t*)ud;
-   overlay_predecoded_t *item   = set->items[i];
-   item->png_probe              = -1;
-   item->ok = task_overlay_decode(&item->img, set->paths[i], &set->req,
-         &item->png_probe, set->keep_anim ? &item->anim : NULL);
+   const overlay_loader_t *loader = (const overlay_loader_t*)ud;
+   const struct string_list_elem *elem = &loader->predecoded->elems[i];
+   overlay_predecoded_t *item = (overlay_predecoded_t*)elem->attr.p;
+   char full_path[PATH_MAX_LENGTH];
+
+   overlay_resolve_path(full_path, loader->overlay_path,
+         elem->data, sizeof(full_path));
+   item->png_probe = -1;
+   item->ok = task_overlay_decode(&item->img, full_path, &loader->req,
+         &item->png_probe, (loader->flags & OVERLAY_LOADER_NO_ANIM)
+               ? NULL : &item->anim);
 }
 
 /* Every image file the pack names, decoded at once across the cores
@@ -376,11 +374,9 @@ static void task_overlay_predecode_one(unsigned i, void *ud)
  * come out of it one at a time. */
 static void task_overlay_predecode(overlay_loader_t *loader)
 {
-   overlay_predecode_set_t set;
    struct string_list *rel;
    char key[64];
    char rel_path[PATH_MAX_LENGTH];
-   char full_path[PATH_MAX_LENGTH];
    unsigned o, d, n, i;
 
    loader->flags |= OVERLAY_LOADER_PREDECODED;
@@ -414,51 +410,31 @@ static void task_overlay_predecode(overlay_loader_t *loader)
       }
    }
 
-   set.items = NULL;
-   set.paths = NULL;
-   if (     (n = (unsigned)rel->size) < 2
-         || !(set.items = (overlay_predecoded_t**)calloc(n,
-               sizeof(*set.items)))
-         || !(set.paths = (char**)calloc(n, sizeof(*set.paths))))
+   n = (unsigned)rel->size;
+   if (n < 2)
    {
-      free(set.items);
       string_list_free(rel);
       return;
    }
+
    for (i = 0; i < n; i++)
    {
-      overlay_resolve_path(full_path, loader->overlay_path,
-            rel->elems[i].data, sizeof(full_path));
-      if (     !(set.items[i] = (overlay_predecoded_t*)calloc(1,
-                  sizeof(**set.items)))
-            || !(set.paths[i] = strdup(full_path)))
-         break;
-      rel->elems[i].attr.p = set.items[i];
-   }
-   set.req                 = loader->req;
-   set.keep_anim           = !(loader->flags & OVERLAY_LOADER_NO_ANIM);
-
-   /* Out of memory part way: no predecode, every item decodes its own */
-   if (i < n)
-   {
-      for (i = 0; i < n; i++)
+      rel->elems[i].attr.p = calloc(1, sizeof(overlay_predecoded_t));
+      if (!rel->elems[i].attr.p)
       {
-         free(set.items[i]);
-         free(set.paths[i]);
+         /* Fall back to decoding each image as it is needed. */
+         while (i)
+            free(rel->elems[--i].attr.p);
+         string_list_free(rel);
+         return;
       }
-      free(set.items);
-      free(set.paths);
-      string_list_free(rel);
-      return;
    }
 
-   image_texture_set_run_ex(n, task_overlay_predecode_one, &set,
-         data_transfer_pool_flush);
-   for (i = 0; i < n; i++)
-      free(set.paths[i]);
-   free(set.items);
-   free(set.paths);
+   /* The batch joins before the loader consumes or frees any entries.
+    * Each worker writes only its own result. */
    loader->predecoded = rel;
+   image_texture_set_run_ex(n, task_overlay_predecode_one, loader,
+         data_transfer_pool_flush);
 }
 
 /* The image predecoded for @rel_path, taken: false when there is none,
