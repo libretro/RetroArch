@@ -4694,7 +4694,11 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
    unsigned keyboards      = 0;
    bool skip_mouse[MAX_INPUT_DEVICES] = {false};
    unsigned mice           = 0;
-   const char *menu_driver = menu_driver_ident();
+#ifdef HAVE_RGUI
+   const bool is_rgui      = !strcmp(menu_driver_ident(), "rgui");
+#else
+   const bool is_rgui      = false;
+#endif
    bool host_known         = input_bluetooth_host_address(host,
          host_name, sizeof(host_name));
 
@@ -4705,23 +4709,31 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
    {
       char name_buf[NAME_MAX_LENGTH];
       const char *name = input_config_get_device_name(port);
+      const char *display_name = NULL;
+      bool tagged;
       size_t _len;
       if (!name)
          continue;
-      _len = strlcpy(name_buf, name, sizeof(name_buf));
-      /* the tag goes with the name it tells apart: the display name,
-       * where the controller has one of its own */
-      if (     _len < sizeof(name_buf)
-            && (   !input_config_get_device_display_name(port)
-                || string_is_equal(name,
-                      input_config_get_device_display_name(port))))
-         input_config_get_device_tag(port, true, name_buf + _len,
-               sizeof(name_buf) - _len);
+
+      tagged = (input_devices_tagged & (1u << port)) != 0;
+      if (tagged || is_rgui)
+         display_name = input_config_get_device_display_name(port);
+
+      /* Borrow the driver name unless it needs a disambiguating tag.
+       * A distinct display name gets the tag on its own row. */
+      if (tagged && (!display_name || string_is_equal(name, display_name)))
+      {
+         _len = strlcpy(name_buf, name, sizeof(name_buf));
+         if (_len < sizeof(name_buf))
+            input_config_get_device_tag(port, true, name_buf + _len,
+                  sizeof(name_buf) - _len);
+         name = name_buf;
+      }
 
       /* Port and Device Name */
       _len = snprintf(entry, sizeof(entry), /* Note: format string below */
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT_DEVICE_NAME),
-            port + 1, name_buf);
+            port + 1, name);
       if (!input_config_get_device_autoconfigured(port) && _len < sizeof(entry))
          snprintf(entry + _len, sizeof(entry) - _len, " (%s)",
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT_DEVICE_NO_PROFILE));
@@ -4729,19 +4741,18 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
             MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY, port);
 
 #ifdef HAVE_RGUI
-      if (!strcmp(menu_driver, "rgui"))
+      if (is_rgui)
       {
-         const char *display_name =
-               input_config_get_device_display_name(port);
+         const char *config_name = input_config_get_device_config_name(port);
 
          /* Device Display Name */
-         _len = strlcpy(entry, /* TODO/FIXME: localize */
+         _len = strlcpy_lit(entry, /* TODO/FIXME: localize */
                "- Device Display Name: ", sizeof(entry));
          if (display_name)
          {
             _len += strlcpy(entry + _len, display_name,
                   sizeof(entry) - _len);
-            if (_len < sizeof(entry))
+            if (tagged && _len < sizeof(entry))
                input_config_get_device_tag(port, true, entry + _len,
                      sizeof(entry) - _len);
          }
@@ -4753,11 +4764,10 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
                MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY, port);
 
          /* Device Config Name */
-         snprintf(entry, sizeof(entry), /* TODO: localize */
-               "- Device Config Name: %s",
-               input_config_get_device_config_name(port)
-               ? input_config_get_device_config_name(port)
-               : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE));
+         _len = strlcpy_lit(entry, "- Device Config Name: ", sizeof(entry));
+         strlcpy(entry + _len, config_name ? config_name
+               : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
+               sizeof(entry) - _len);
          count += menu_entries_append_info(list, entry,
                MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY, port);
 
