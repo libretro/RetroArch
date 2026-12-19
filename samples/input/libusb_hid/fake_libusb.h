@@ -1,7 +1,7 @@
 #ifndef FAKE_LIBUSB_H
 #define FAKE_LIBUSB_H
 
-struct fake_dev { int present; unsigned short input_size; };
+struct fake_dev { int present; unsigned short input_size; int input_only; };
 
 struct fake_stats
 {
@@ -18,7 +18,7 @@ struct fake_stats
 /* Counters, copied out under the fake's lock. */
 struct fake_stats fake_snapshot(void);
 
-struct libusb_device *fake_new_device(unsigned short input_size);
+struct libusb_device *fake_new_device(unsigned short input_size, int input_only);
 void fake_plug(struct libusb_device *dev);
 void fake_unplug(struct libusb_device *dev);
 int  fake_report(struct libusb_device *dev, const unsigned char *d, int len);

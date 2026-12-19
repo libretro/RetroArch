@@ -96,6 +96,7 @@ typedef struct libusb_command
 
 /* Bytes of commands an adapter holds before it drops new ones. */
 #define LIBUSB_SEND_QUEUE_MAX 4096
+#define LIBUSB_HID_SHORT_BYTES 64
 #define LIBUSB_REMOVING 1
 #define LIBUSB_SENDER   2
 
@@ -126,7 +127,6 @@ struct libusb_adapter
     * claimed through the transfer callback, including cancellation. */
    retro_atomic_int_t short_busy[2];
    libusb_command_t short_cmd[2];
-   uint8_t short_data[2][64];
    retro_atomic_int_t out_busy;
    retro_atomic_int_t queued_bytes;
    /* Removal (bit 0) and send_control() calls (increments of 2). */
@@ -307,14 +307,13 @@ static void libusb_hid_device_send_control(void *data,
       RARCH_WARN("[libusb] Adapter write buffer is full, cannot write send control.\n");
       goto done;
    }
-   if (len <= sizeof(adapter->short_data[0]))
+   if (len <= LIBUSB_HID_SHORT_BYTES)
    {
       unsigned i;
       for (i = 0; i < ARRAY_SIZE(adapter->short_cmd); i++)
          if (!retro_atomic_exchange_int(&adapter->short_busy[i], 1))
          {
-            cmd       = &adapter->short_cmd[i];
-            cmd->data = adapter->short_data[i];
+            cmd = &adapter->short_cmd[i];
             break;
          }
    }
@@ -512,12 +511,15 @@ static int add_adapter(void *data, struct libusb_device *dev)
       return -1;
    }
 
-   /* The IN transfer borrows the trailing storage until completion
-    * or cancellation. Both are retired with the adapter. */
+   /* The IN buffer comes first after the adapter. Only devices with
+    * an OUT endpoint need the two short command buffers after it.
+    * All stay live through transfer completion or cancellation. */
    if (ep.endpoint_in_max_size > LIBUSB_HID_INPUT_MAX)
       ep.endpoint_in_max_size = LIBUSB_HID_INPUT_MAX;
    adapter = (struct libusb_adapter*)calloc(1, sizeof(*adapter)
-         + ep.endpoint_in_max_size);
+         + ep.endpoint_in_max_size
+         + (ep.endpoint_out ? ARRAY_SIZE(adapter->short_cmd)
+            * LIBUSB_HID_SHORT_BYTES : 0));
    if (!adapter)
       return -1;
    adapter->device           = dev;
@@ -526,8 +528,16 @@ static int add_adapter(void *data, struct libusb_device *dev)
    adapter->slot             = -1;
 
    mpsc_stack_init(&adapter->pending);
-   retro_atomic_int_init(&adapter->short_busy[0], 0);
-   retro_atomic_int_init(&adapter->short_busy[1], 0);
+   if (ep.endpoint_out)
+   {
+      unsigned i;
+      uint8_t *payload = (uint8_t*)(adapter + 1) + ep.endpoint_in_max_size;
+      for (i = 0; i < ARRAY_SIZE(adapter->short_cmd); i++)
+      {
+         retro_atomic_int_init(&adapter->short_busy[i], 0);
+         adapter->short_cmd[i].data = payload + i * LIBUSB_HID_SHORT_BYTES;
+      }
+   }
    retro_atomic_int_init(&adapter->out_busy, 0);
    retro_atomic_int_init(&adapter->queued_bytes, 0);
    retro_atomic_int_init(&adapter->sender_gate, 0);
@@ -556,10 +566,11 @@ static int add_adapter(void *data, struct libusb_device *dev)
    if (!*(const char*)adapter->name)
       goto error;
 
-   adapter->in_transfer         = libusb_alloc_transfer(0);
-   adapter->out_transfer        = libusb_alloc_transfer(0);
+   adapter->in_transfer = libusb_alloc_transfer(0);
+   if (ep.endpoint_out)
+      adapter->out_transfer = libusb_alloc_transfer(0);
 
-   if (!adapter->in_transfer || !adapter->out_transfer)
+   if (!adapter->in_transfer || (ep.endpoint_out && !adapter->out_transfer))
    {
       RARCH_ERR("[libusb] Error allocating transfers.\n");
       goto error;

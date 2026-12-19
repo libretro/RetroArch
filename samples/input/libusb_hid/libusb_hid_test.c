@@ -244,14 +244,14 @@ static unsigned bridge_check(void *hid)
 
 int main(void)
 {
-   struct libusb_device *pad = fake_new_device(64);
+   struct libusb_device *pad = fake_new_device(64, 0);
    void *hid;
    unsigned char rep[65] = { 0x42 };
    uint8_t cmd[3][2]    = { { 0xA1, 1 }, { 0xB2, 2 }, { 0xC3, 3 } };
    double t0, took;
 
    printf("attach\n");
-   fake_plug(fake_new_device(0));
+   fake_plug(fake_new_device(0, 0));
    fake_plug(pad);
    hid = libusb_hid.init();
    check(hid != NULL, "driver initialises");
@@ -448,22 +448,42 @@ int main(void)
       check(fake_snapshot().closes == 2, "it is freed once the sender leaves");
    }
 
+   printf("input-only pad\n");
+   {
+      struct libusb_device *reader = fake_new_device(64, 1);
+      int before_allocs = fake_snapshot().allocs;
+      int before_packets = retro_atomic_load_acquire_int(&packets);
+      fake_plug(reader);
+      EVENTUALLY(fake_in_flight(reader, 1) == 1);
+      check(fake_snapshot().allocs == before_allocs + 1,
+            "only the IN transfer is allocated");
+      libusb_hid.send_control(last_device, cmd[0], 2);
+      check(!fake_in_flight(reader, 0), "output is ignored without an OUT endpoint");
+      check(fake_report(reader, rep, 64), "the input-only pad sends a full report");
+      EVENTUALLY(retro_atomic_load_acquire_int(&packets) > before_packets);
+      check(retro_atomic_load_acquire_int(&packets) == before_packets + 1,
+            "the input-only report reaches the handler");
+      fake_unplug(reader);
+      EVENTUALLY(fake_snapshot().closes == 3);
+      check(fake_snapshot().closes == 3, "the input-only pad is released");
+   }
+
    printf("free with a pad attached and a send pending\n");
    fake_plug(pad);
-   EVENTUALLY(fake_snapshot().opens == 3 && fake_in_flight(pad, 1) == 1);
-   check(fake_snapshot().opens == 3 && fake_in_flight(pad, 1) == 1, "the pad comes back");
+   EVENTUALLY(fake_snapshot().opens == 4 && fake_in_flight(pad, 1) == 1);
+   check(fake_snapshot().opens == 4 && fake_in_flight(pad, 1) == 1, "the pad comes back");
    libusb_hid.send_control(last_device, cmd[0], 2);
    check(fake_in_flight(pad, 0) == 1, "a send is left pending");
    t0 = now_ms();
    libusb_hid.free(hid);
    took = now_ms() - t0;
    check(took < 100, "free returns at once");
-   check(fake_snapshot().closes == 3, "the handle is closed");
+   check(fake_snapshot().closes == 4, "the handle is closed");
    check(fake_snapshot().frees == fake_snapshot().allocs, "every transfer is freed");
    check(fake_snapshot().freed_in_flight == 0, "none while in flight");
    check(fake_snapshot().double_submits == 0, "no transfer submitted twice");
    check(fake_snapshot().exits == 1, "libusb is shut down");
-   check(retro_atomic_load_acquire_int(&deinits) == 3, "the slot is released");
+   check(retro_atomic_load_acquire_int(&deinits) == 4, "the slot is released");
 
    if (failures)
    {
