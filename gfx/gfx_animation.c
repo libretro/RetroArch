@@ -1646,6 +1646,8 @@ typedef struct
 static ticker_wcache_entry_t ticker_wcache
       [TICKER_WCACHE_SETS][TICKER_WCACHE_WAYS];
 static uint32_t ticker_wcache_seq = 0;
+static const char ticker_default_spacer[] = TICKER_SPACER_DEFAULT;
+static ticker_wcache_entry_t *ticker_spacer_entry;
 
 /* FNV-1a for the spacers and ellipses, XXH64 for the labels */
 static uint32_t ticker_wcache_hash(const char *s, size_t len)
@@ -1661,6 +1663,8 @@ static uint32_t ticker_wcache_hash(const char *s, size_t len)
 
 static void ticker_wcache_entry_clear(ticker_wcache_entry_t *e)
 {
+   if (e == ticker_spacer_entry)
+      ticker_spacer_entry = NULL;
    if (e->widths)
       free(e->widths);
    memset(e, 0, sizeof(*e));
@@ -1885,7 +1889,7 @@ static TICKER_NOINLINE void ticker_vis_write(
  * Failures are never cached. The returned entry remains valid
  * until the second-next lookup at the earliest; callers may
  * safely hold the results of two consecutive lookups. */
-static const ticker_wcache_entry_t *ticker_wcache_get(
+static ticker_wcache_entry_t *ticker_wcache_get(
       font_data_t *font, float font_scale, const char *str)
 {
    size_t i;
@@ -2000,6 +2004,23 @@ static const ticker_wcache_entry_t *ticker_wcache_get(
 #endif
 
    return victim;
+}
+
+/* Borrow the default separator's slot until eviction. The source lookup
+ * already sampled the font generation for this frame. */
+static INLINE const ticker_wcache_entry_t *ticker_loop_spacer(
+      const ticker_wcache_entry_t *src, const char *spacer)
+{
+   ticker_wcache_entry_t *e = ticker_spacer_entry;
+   if (spacer != ticker_default_spacer)
+      return ticker_wcache_get(src->font, src->font_scale, spacer);
+
+   if (e && e->font == src->font && e->generation == src->generation
+         && e->font_scale == src->font_scale)
+      e->last_use = ++ticker_wcache_seq;
+   else
+      ticker_spacer_entry = ticker_wcache_get(src->font, src->font_scale, spacer);
+   return ticker_spacer_entry;
 }
 
 #ifdef HAVE_LANGEXTRA
@@ -2412,7 +2433,7 @@ variable_done:
 
    /* Use default spacer, if none is provided */
    if (!ticker->spacer)
-      ticker->spacer = TICKER_SPACER_DEFAULT;
+      ticker->spacer = ticker_default_spacer;
 
    /* Determine animation type */
    switch (ticker->type_enum)
@@ -2426,8 +2447,8 @@ variable_done:
          unsigned char_offset3 = 0;
          unsigned num_chars3   = 0;
 
-         const ticker_wcache_entry_t *spacer_entry = ticker_wcache_get(
-               ticker->font, ticker->font_scale, ticker->spacer);
+         const ticker_wcache_entry_t *spacer_entry = ticker_loop_spacer(
+               src_entry, ticker->spacer);
          if (!spacer_entry)
             goto end;
 

@@ -931,6 +931,21 @@ int main(void)
       t.field_width = 1024;
       for (i = 0; i < 512; i++)
       {
+         /* Revisit the loop after other filenames have displaced the
+          * separator. Keep the same ticker context across lookups. */
+         if (i % 128 == 0)
+         {
+            strcpy(label, "Adventure Island.rom");
+            t.selected = true;
+            t.type_enum = TICKER_TYPE_LOOP;
+            t.idx = x_at(label, strlen(label));
+            t.field_width = x_at(TICKER_SPACER_DEFAULT, strlen(TICKER_SPACER_DEFAULT));
+            gfx_animation_ticker_smooth_filename(&t, &text);
+            CHECK(!strcmp(text, TICKER_SPACER_DEFAULT) && width == t.field_width && !offset,
+                  "loop separator survives width cache eviction");
+            t.selected = false;
+            t.field_width = 1024;
+         }
          snprintf(label, sizeof(label), "Game %03u%s.rom", (unsigned)i, i & 1 ? "x" : "");
          gfx_animation_ticker_smooth_filename(&t, &text);
          CHECK(text == label && width == (unsigned)x_at(label, strlen(label)) && !offset,
