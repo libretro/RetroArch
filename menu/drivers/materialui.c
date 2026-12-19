@@ -6921,7 +6921,7 @@ static void materialui_render_menu_entry_default(
                      & 0xffffff00) | (entry_value_color & 0xff);
             }
 
-            if (entry_selected && menu_setting_is_response(entry) && usable_width > 0)
+            if (entry_selected && menu_setting_has_diagram(entry) && usable_width > 0)
             {
                unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 6);
                if (w >= 40 && entry_value_width + mui->margin + w < (unsigned)usable_width / 2)

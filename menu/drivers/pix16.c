@@ -2813,6 +2813,13 @@ static const char *pix16_entry_value(const menu_entry_t *entry,
    return entry->value;
 }
 
+static void pix16_rotation_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   (void)dims;
+   pix16_fill((pix16_t*)ctx, x, y, w, h, (uint16_t)color);
+}
+
 /* Reserve whole bitmap columns before the value. Keep short rows and
  * checked entries on the text path so the label and star retain space. */
 static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
@@ -2837,6 +2844,11 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    }
    if (!selected && !menu_picker_channel(entry))
       return 0;
+   if (menu_setting_is_rotation(entry))
+   {
+      menu_rotation_draw(pix, 0, x - 20, y + 3, 1, color, color, pix16_rotation_rect);
+      return 5;
+   }
    if (menu_setting_is_response(entry))
    {
       const float *samples = menu_setting_response_samples();

@@ -7487,7 +7487,7 @@ border_iterate:
       const char *sublabel_str     = NULL;
       ozone_node_t *node           = NULL;
       unsigned measured_value_width = 0;
-      unsigned response_width = 0;
+      unsigned diagram_width = 0;
       unsigned label_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
       const char *draw_label;
       const char *entry_path;
@@ -7567,7 +7567,7 @@ border_iterate:
       else
          entry_rich_label  = entry_path;
 
-      if (entry_selected && !old_list && !cursor_in_sidebar && menu_setting_is_response(e))
+      if (entry_selected && !old_list && !cursor_in_sidebar && menu_setting_has_diagram(e))
       {
          unsigned gap = ozone->dimensions.entry_icon_padding;
          unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * 6);
@@ -7575,7 +7575,7 @@ border_iterate:
                entry_value, strlen(entry_value), 1.0f);
          if (w >= 40 && w + digits + 2 * gap < label_width / 2)
          {
-            response_width = w;
+            diagram_width = w;
             measured_value_width = digits;
             label_width -= w + digits + 2 * gap;
          }
@@ -7921,16 +7921,16 @@ border_iterate:
          gfx_animation_ticker(&ticker);
       }
 
-      if (response_width)
+      if (diagram_width)
          menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
                (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width)
                   + (int)x_offset - (int)(2 * ozone->dimensions.entry_icon_padding
-                     + measured_value_width + response_width),
+                     + measured_value_width + diagram_width),
                (int)((float)y + scroll_y + button_height * 0.5f),
-               response_width, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
+               diagram_width, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
                MENU_METER_LINE);
       else if ((entry_selected || menu_picker_channel(entry))
-            && !old_list && !menu_setting_is_response(entry) && menu_setting_has_scale(entry)
+            && !old_list && !menu_setting_has_diagram(entry) && menu_setting_has_scale(entry)
             && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
       {
          bool channel = menu_picker_channel(entry);

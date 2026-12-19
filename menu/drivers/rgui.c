@@ -6625,6 +6625,14 @@ static void rgui_render_toggle_switch(
          color, shadow_color);
 }
 
+static void rgui_rotation_rect(void *ctx, unsigned dims, int x, int y,
+      unsigned w, unsigned h, uint32_t color)
+{
+   rgui_t *rgui = (rgui_t*)ctx;
+   rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+         x, y, w, h, (uint16_t)color);
+}
+
 /* Fit a discrete scale into five terminal columns immediately before
  * the value. Leave another column blank between the two. */
 static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
@@ -6641,6 +6649,13 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
 
    if (step < 2 || !height)
       return;
+   if (menu_setting_is_rotation(entry))
+   {
+      menu_rotation_draw(rgui, dims, left + step * count / 2, y + height,
+            MAX(1u, MIN(5 * cell / 24, rgui->font_height_stride / 8)),
+            color, color, rgui_rotation_rect);
+      return;
+   }
    if (menu_setting_is_response(entry))
    {
       const float *samples = menu_setting_response_samples();
@@ -8052,7 +8067,9 @@ static void rgui_render(void *data, unsigned dims,
                {
                   input_travel = menu_setting_input_travel(entry,
                         5 * rgui->font_width_stride, 1, &travel);
-                  if (menu_setting_is_response(entry))
+                  if (menu_setting_is_rotation(entry))
+                     scale_count = 5;
+                  else if (menu_setting_is_response(entry))
                      scale_count = MENU_RESPONSE_SAMPLES;
                   else if (!input_travel && entry->setting_type != ST_STRING_OPTIONS)
                   {

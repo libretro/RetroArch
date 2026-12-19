@@ -4532,10 +4532,45 @@ const float *menu_setting_response_samples(void)
    return samples;
 }
 
+/* Two 7x7 D-pads and an arrow, centered on (x,y). Show what the
+ * core receives for Left, matching input_rotation_dpad(). */
+void menu_rotation_draw(void *ctx, unsigned dims, int x, int y,
+      unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
+{
+   const settings_t *settings = config_get_ptr();
+   unsigned turns = settings->uints.input_rotation;
+   unsigned pad, i;
+   int u = (int)unit;
+   if (turns == INPUT_ROTATION_AUTO)
+      turns = settings->uints.video_rotation;
+   for (pad = 0; pad < 2; pad++)
+   {
+      unsigned active = pad ? (3 + turns) & 3 : 3;
+      int cx = pad ? x + 8 * u : x - 8 * u;
+      for (i = 0; i < 4; i++)
+      {
+         /* Use shorter idle arms on single-color bitmap displays. */
+         int size = i != active && idle == color ? 1 : 2;
+         int dx = i == 1 ? 4 - size : i == 3 ? -3 : -1;
+         int dy = i == 2 ? 4 - size : i == 0 ? -3 : -1;
+         rect(ctx, dims, cx + dx * u, y + dy * u,
+               (i & 1 ? size : 3) * u, (i & 1 ? 3 : size) * u,
+               i == active ? color : idle);
+      }
+   }
+   rect(ctx, dims, x - 2 * u, y, 5 * u, u, color);
+   for (i = 0; i < 2; i++)
+   {
+      int dy = (2 - (int)i) * u;
+      rect(ctx, dims, x + (int)i * u, y - dy, u, u, color);
+      rect(ctx, dims, x + (int)i * u, y + dy, u, u, color);
+   }
+}
+
 bool menu_setting_has_scale(const menu_entry_t *entry)
 {
    return entry->setting_type == ST_STRING_OPTIONS || menu_setting_is_range(entry)
-         || menu_setting_is_response(entry)
+         || menu_setting_has_diagram(entry)
          || (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
 }
@@ -4648,6 +4683,17 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    bool input_travel;
    if (width < 40 || alpha <= 0)
       return;
+   if (menu_setting_is_rotation(entry))
+   {
+      struct grid_gpu_ctx ctx;
+      ctx.disp = disp;
+      ctx.userdata = userdata;
+      ctx.font = NULL;
+      menu_rotation_draw(&ctx, dims, x + (int)width / 2, y,
+            MAX(1u, width / 24), (color >> 8) | (color << 24),
+            (color >> 8) | ((uint32_t)(alpha * 85) << 24), grid_gpu_rect);
+      return;
+   }
    if (menu_setting_is_response(entry))
    {
       const float *samples = menu_setting_response_samples();
