@@ -34,6 +34,9 @@
 #include <string.h>
 
 #include <formats/rmp4.h>
+#ifdef HAVE_RMPEG1
+#include <formats/rmpeg1_ps.h>
+#endif
 
 /* A track's parse and its sample description's, once per track: kept
  * out of their callers so no one frame carries the whole movie parse */
@@ -186,6 +189,11 @@ struct rmp4
    uint64_t       media_max_end;   /* highest sample end delivered   */
    uint32_t       movie_timescale;
    uint64_t       movie_duration;   /* in movie timescale ticks       */
+#ifdef HAVE_RMPEG1
+   size_t ps_off, ps_len;
+   uint8_t *ps_video;
+   uint32_t *ps_pos;
+#endif
    struct rmp4_language language[RMP4_MAX_TRACKS];
 };
 
@@ -985,6 +993,193 @@ static int rmp4_keep_codec_private(rmp4_itrack *t)
    return 1;
 }
 
+#ifdef HAVE_RMPEG1
+/* VCD tracks may retain the sector EDC and the following sector's
+ * sync/address bytes. An address can mimic a PES start code. Borrow
+ * only the 2324 data bytes of each such sector. */
+static int rmp4_ps_next(rmpeg1_ps_t *ps, const uint8_t *base, size_t len,
+      size_t *pos, rmpeg1_ps_packet_t *pkt)
+{
+   while (!rmpeg1_ps_next(ps, pkt))
+   {
+      size_t n;
+      if (*pos >= len)
+         return 0;
+      n = len - *pos;
+      if (len >= 2356 && !memcmp(base + 2328,
+               "\0\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\0", 12)
+            && !memcmp(base + 2352, "\0\0\1\xba", 4) && n > 2324)
+         n = 2324;
+      rmpeg1_ps_reset(ps);
+      if (!rmpeg1_ps_borrow(ps, base + *pos, n))
+         return 0;
+      *pos += n < len - *pos ? 2352 : n;
+   }
+   return 1;
+}
+
+/* Apple's MPEG handler stores a whole program stream in one m1s sample.
+ * PES boundaries are unrelated to picture boundaries. Keep audio spans
+ * in the source file for rmp3, and join video payloads before looking
+ * for picture headers (a start code can straddle two packets). */
+static int rmp4_index_ps(rmp4_t *m)
+{
+   static const unsigned rates[] = {0,24000,24,25,30000,30,50,60000,60};
+   static const unsigned hz[] = {44100,48000,32000};
+   rmp4_itrack *v = &m->trk[0], *a = &m->trk[1];
+   rmpeg1_ps_t *ps;
+   rmpeg1_ps_packet_t pkt;
+   uint8_t *es;
+   size_t pos = 0, i, used = 0, start = 0, prefix = SIZE_MAX;
+   unsigned ticks = 1, vid = 0, aid = 0, key = 0;
+   uint64_t audio_start = RMPEG1_PS_NO_PTS;
+   int ok = 0, picture = 0;
+
+   if (m->num_tracks || m->fragmented || !(ps = rmpeg1_ps_init(0)))
+      return 0;
+   es = m->ps_video = (uint8_t*)malloc(m->ps_len);
+   if (!es)
+      goto done;
+   /* The wrapper's edit list and mdhd describe the original full
+    * stream. Use the actual indexed sample clocks for both tracks. */
+   v->timescale = 0;
+   v->play_edit_known = 0;
+   v->pub.media_skip = 0;
+   v->pub.presentation_delay_ns = 0;
+   v->pub.type = RMP4_TRACK_VIDEO;
+   v->pub.codec = RMP4_CODEC_MPEG_VIDEO;
+   v->pub.number = 1;
+   v->pub.presentation_duration_ns = -1;
+   memcpy(v->pub.codec_id, "m1s ", 5);
+   a->pub.type = RMP4_TRACK_AUDIO;
+   a->pub.codec = RMP4_CODEC_MPEG_AUDIO;
+   a->pub.number = 2;
+   a->pub.presentation_duration_ns = -1;
+   memcpy(a->pub.codec_id, "m12a", 5);
+   a->timescale = 90000;
+   a->pub.index_end = m->ps_off + m->ps_len;
+   while (rmp4_ps_next(ps, m->buf + m->ps_off, m->ps_len, &pos, &pkt))
+   {
+      if (!pkt.size)
+         continue;
+      if (pkt.type == RMPEG1_PS_VIDEO && (!vid || pkt.stream_id == vid))
+      {
+         vid = pkt.stream_id;
+         if (pkt.size > m->ps_len - used)
+            goto done;
+         memcpy(es + used, pkt.data, pkt.size);
+         used += pkt.size;
+      }
+      else if (pkt.type == RMPEG1_PS_AUDIO && (!aid || pkt.stream_id == aid))
+      {
+         if (!aid)
+         {
+            unsigned rate;
+            if (pkt.size < 4 || pkt.data[0] != 255 ||
+                  (pkt.data[1] & 0xfe) != 0xfc)
+               continue;
+            rate = (pkt.data[2] >> 2) & 3;
+            if (rate == 3)
+               continue;
+            a->pub.sample_rate = hz[rate];
+            a->pub.channels = pkt.data[3] >> 6 == 3 ? 1 : 2;
+            aid = pkt.stream_id;
+         }
+         if (pkt.pts != RMPEG1_PS_NO_PTS)
+         {
+            if (audio_start == RMPEG1_PS_NO_PTS)
+               audio_start = pkt.pts;
+            a->sample_ticks = (pkt.pts - audio_start) & (((uint64_t)1 << 33) - 1);
+         }
+         if (!rmp4_track_append(a, pkt.data - m->buf, (uint32_t)pkt.size,
+                  rmp4_ticks_to_ns(a->sample_ticks, 90000), 0, 1))
+            goto done;
+      }
+   }
+
+   for (i = 0; i + 6 <= used; i++)
+   {
+      uint8_t code;
+      if (es[i] || es[i+1] || es[i+2] != 1)
+         continue;
+      code = es[i+3];
+      if (code == 0xb3 || code == 0xb8)
+      {
+         if (prefix == SIZE_MAX)
+            prefix = i;
+         if (code == 0xb3 && !v->timescale && i + 8 <= used)
+         {
+            unsigned rate = es[i+7] & 15;
+            if (!rate || rate > 8)
+               goto done;
+            v->timescale = rates[rate];
+            ticks = v->timescale > 1000 ? 1001 : 1;
+            v->pub.width = es[i+4] * 16 + (es[i+5] >> 4);
+            v->pub.height = (es[i+5] & 15) * 256 + es[i+6];
+         }
+      }
+      else if (!code && v->timescale)
+      {
+         size_t end = prefix == SIZE_MAX ? i : prefix;
+         if (picture)
+         {
+            if (!rmp4_track_append(v, start, (uint32_t)(end-start),
+                     rmp4_ticks_to_ns(v->sample_ticks, v->timescale), 0, key))
+               goto done;
+            v->sample_ticks += ticks;
+         }
+         start = end;
+         prefix = SIZE_MAX;
+         key = ((es[i+5] >> 3) & 7) == 1;
+         picture = 1;
+      }
+   }
+   /* In a cut stream only a subsequent picture proves the previous
+    * one complete. Never send the dangling prefix to the decoder. */
+   if (picture && !v->truncated)
+   {
+      if (!rmp4_track_append(v, start, (uint32_t)(used-start),
+               rmp4_ticks_to_ns(v->sample_ticks, v->timescale), 0, key))
+         goto done;
+      v->sample_ticks += ticks;
+   }
+   if (!v->count || !v->pub.width || !v->pub.height)
+      goto done;
+   /* Translate picture starts back to file positions. The ordinary
+    * sample-span and window APIs must continue to use file offsets. */
+   m->ps_pos = (uint32_t*)malloc((v->count + 1) * sizeof(uint32_t));
+   if (!m->ps_pos)
+      goto done;
+   rmpeg1_ps_reset(ps);
+   pos = 0;
+   i = 0;
+   used = 0;
+   while (i < v->count && rmp4_ps_next(ps, m->buf + m->ps_off, m->ps_len, &pos, &pkt))
+   {
+      if (pkt.stream_id != vid)
+         continue;
+      while (i < v->count && v->off[i] < used + pkt.size)
+      {
+         m->ps_pos[i] = (uint32_t)v->off[i];
+         v->off[i] = (pkt.data - m->buf) + (v->off[i] - used);
+         if (i)
+            v->size[i-1] = (uint32_t)(v->off[i] - v->off[i-1]);
+         i++;
+      }
+      used += pkt.size;
+   }
+   if (i != v->count)
+      goto done;
+   m->ps_pos[i] = m->ps_pos[i-1] + v->size[i-1];
+   v->size[i-1] = (uint32_t)(m->ps_off + m->ps_len - v->off[i-1]);
+   m->num_tracks = a->count ? 2 : 1;
+   ok = 1;
+done:
+   rmpeg1_ps_free(ps);
+   return ok;
+}
+#endif
+
 static RMP4_NOINLINE void rmp4_parse_trak(rmp4_t *m, const uint8_t *body, uint64_t size)
 {
    rmp4_box mdia, mdhd, hdlr, minf, stbl, b;
@@ -1112,6 +1307,31 @@ static RMP4_NOINLINE void rmp4_parse_trak(rmp4_t *m, const uint8_t *body, uint64
    if (rmp4_find_child(stbl.body, stbl.size,
          RMP4_FOURCC('s','t','s','d'), &b))
       rmp4_parse_stsd(t, b.body, b.size);
+
+#ifdef HAVE_RMPEG1
+   if (hdlr.size >= 12 && !memcmp(hdlr.body + 8, "MPEG", 4)
+         && !memcmp(t->pub.codec_id, "m1s ", 4))
+   {
+      uint32_t declared;
+      size_t off;
+      if (!rmp4_find_child(stbl.body, stbl.size,
+               RMP4_FOURCC('s','t','c','o'), &b) || b.size < 12
+            || rmp4_be32(b.body + 4) != 1)
+         return;
+      off = rmp4_be32(b.body + 8);
+      if (off >= m->len || !rmp4_find_child(stbl.body, stbl.size,
+               RMP4_FOURCC('s','t','s','z'), &b) || b.size < 12
+            || rmp4_be32(b.body + 8) != 1)
+         return;
+      declared = rmp4_be32(b.body + 4);
+      if (!declared && b.size >= 16)
+         declared = rmp4_be32(b.body + 12);
+      m->ps_off = off;
+      m->ps_len = declared > m->len - off ? m->len - off : declared;
+      t->truncated = declared > m->ps_len;
+      return;
+   }
+#endif
 
    /* Collect the sample tables. */
    memset(&tabs, 0, sizeof(tabs));
@@ -1559,6 +1779,28 @@ rmp4_t *rmp4_open_memory_avail(const uint8_t *data, size_t size,
       return NULL;
    }
 
+#ifdef HAVE_RMPEG1
+   /* A trailing moov may be a sparse island above unread media.
+    * Only index a PS following the movie header. */
+   if (m->ps_len && !m->num_tracks)
+   {
+      size_t end = m->ps_off + m->ps_len;
+      /* A program stream has no MOV picture index. Bound the work
+       * and require its complete byte range before scanning packets. */
+      if (m->ps_off < next || m->ps_len > 128u * 1024u * 1024u
+            || end > avail || !rmp4_index_ps(m))
+      {
+         if (m->ps_off >= next && end > avail && m->ps_len <= 128u * 1024u * 1024u)
+         {
+            if (need_more) *need_more = 1;
+            if (need_lo) *need_lo = m->ps_off;
+            if (need_hi) *need_hi = end;
+         }
+         rmp4_close(m);
+         return NULL;
+      }
+   }
+#endif
    /* Fragmented movies keep their samples in moof boxes following the
     * (usually empty) moov; walk them now that the tracks and their
     * trex defaults exist. */
@@ -1709,6 +1951,10 @@ void rmp4_close(rmp4_t *m)
       free(m->trk[i].key);
       free(m->trk[i].codec_private_owned);
    }
+#ifdef HAVE_RMPEG1
+   free(m->ps_video);
+   free(m->ps_pos);
+#endif
    free(m);
 }
 
@@ -1936,6 +2182,13 @@ int rmp4_read_packet(rmp4_t *m, rmp4_packet *pkt)
          m->media_max_end  = t->off[c] + t->size[c];
       pkt->data            = m->buf + t->off[c];
       pkt->size            = t->size[c];
+#ifdef HAVE_RMPEG1
+      if (m->ps_video && best == 0)
+      {
+         pkt->data = m->ps_video + m->ps_pos[c];
+         pkt->size = m->ps_pos[c+1] - m->ps_pos[c];
+      }
+#endif
       pkt->track           = best;
       pkt->timestamp       = t->pts[c];
       pkt->keyframe        = t->key[c];

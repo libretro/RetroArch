@@ -120,11 +120,13 @@ typedef struct
     * entries, or without an esds. An mp4v's DecoderSpecificInfo (the
     * MPEG-4 VOS/VOL headers) is its codec_private. */
    unsigned               object_type;
+   /* End of media required at open for an embedded program stream. */
+   size_t index_end;
 } rmp4_track;
 
 typedef struct
 {
-   const uint8_t *data;      /* aliases into the input buffer            */
+   const uint8_t *data;      /* input or demuxer-owned payload            */
    size_t         size;
    int            track;     /* index into the track array (0-based)     */
    int64_t        timestamp; /* presentation time in nanoseconds         */

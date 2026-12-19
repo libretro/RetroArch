@@ -1327,6 +1327,7 @@ bool rmp4_video_stream_audio_track(const rmp4_video_stream_t *s,
          continue;
       }
       out->index = i;
+      out->index_end = track->index_end;
       out->sample_rate = track->sample_rate;
       out->channels = track->channels;
       out->codec_id = track->codec_id;

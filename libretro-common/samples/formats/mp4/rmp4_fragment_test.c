@@ -217,6 +217,90 @@ static void test_2vuy(void)
    rmp4_close(m);
 }
 
+#ifdef HAVE_RMPEG1
+/* A cut m1s sample with a picture start code split between two PES
+ * packets, with an audio payload in between. */
+static void test_mpeg_ps(void)
+{
+   static const uint8_t bytes[] = {
+      0,0,1,0xba,0x21,0,3,0x19,0x41,0x80,0x1b,0x91,
+      0,0,1,0xe0,0,17,15, 0,0,1,0xb3,0x16,1,0x20,0x83,
+      0,0,1,0,0,8,0,0,
+      0,0,1,0xc0,0,5,15, 0xff,0xfd,0xb0,0,
+      0,0,1,0xe0,0,11,15, 1,0,0,16, 0,0,1,0,0,16
+   };
+   buf_t w = {{0},0};
+   size_t moov, trak, mdia, minf, stbl, b, off, lo, hi;
+   int more;
+   rmp4_t *m;
+   rmp4_packet packet;
+   const rmp4_track *audio;
+   moov = box(&w,"moov");
+   b = box(&w,"mvhd");
+   putz(&w,12); put32(&w,90000); put32(&w,900000); putz(&w,4); box_end(&w,b);
+   trak = box(&w,"trak");
+   mdia = box(&w,"mdia");
+   b = box(&w,"mdhd");
+   putz(&w,12); put32(&w,90000); putz(&w,8); box_end(&w,b);
+   b = box(&w,"hdlr");
+   putz(&w,8); put4cc(&w,"MPEG"); box_end(&w,b);
+   minf = box(&w,"minf");
+   stbl = box(&w,"stbl");
+   b = box(&w,"stsd");
+   put32(&w,0); put32(&w,1); put32(&w,16);
+   put4cc(&w,"m1s "); putz(&w,8); box_end(&w,b);
+   b = box(&w,"stsz");
+   put32(&w,0); put32(&w,100000); put32(&w,1); box_end(&w,b);
+   b = box(&w,"stco");
+   put32(&w,0); put32(&w,1);
+   off = w.n + 12;
+   put32(&w,(uint32_t)off); box_end(&w,b);
+   box_end(&w,stbl); box_end(&w,minf); box_end(&w,mdia);
+   box_end(&w,trak); box_end(&w,moov);
+   put32(&w,100008); put4cc(&w,"mdat");
+   memcpy(w.b+w.n, bytes, sizeof(bytes));
+   w.n += sizeof(bytes);
+   m = rmp4_open_memory_avail(w.b,w.n,off,&more,&lo,&hi);
+   CHECK(!m && more && lo == off && hi == w.n, "PS window request");
+   rmp4_close(m);
+   m = rmp4_open_memory(w.b,w.n);
+   CHECK(m && rmp4_num_tracks(m) == 2, "PS track count");
+   if (!m) return;
+   audio = rmp4_get_track(m,1);
+   CHECK(audio && audio->codec == RMP4_CODEC_MPEG_AUDIO &&
+         audio->sample_rate == 44100 && audio->channels == 2 &&
+         audio->index_end == w.n, "PS layer II metadata");
+   CHECK(rmp4_duration_ns(m) == 80000000, "PS truncated duration");
+   CHECK(rmp4_read_packet(m,&packet) == 1 && packet.track == 0 &&
+         packet.keyframe && packet.size == 14, "PS sequence and I picture");
+   CHECK(rmp4_read_packet(m,&packet) == 1 && packet.track == 0 &&
+         packet.size == 6 && !memcmp(packet.data,"\0\0\1\0\0\20",6),
+         "PS split picture");
+   CHECK(rmp4_read_packet(m,&packet) == 1 && packet.track == 1 &&
+         packet.size == 4 && packet.data == w.b+off+42, "PS audio span");
+   CHECK(!rmp4_read_packet(m,&packet), "PS drops cut tail");
+   rmp4_close(m);
+
+   /* The sector address 00:01:00 looks like a picture prefix.
+    * Keep it outside the PES parser even when a picture spans sectors. */
+   w.n = off + 35;
+   putz(&w, off + 2328 - w.n);
+   put8(&w, 0);
+   memset(w.b+w.n, 255, 10); w.n += 10;
+   put8(&w, 0); put32(&w, 0x00010002);
+   putz(&w, 8);
+   memcpy(w.b+w.n, bytes, 12); w.n += 12;
+   memcpy(w.b+w.n, bytes+35, sizeof(bytes)-35); w.n += sizeof(bytes)-35;
+   m = rmp4_open_memory(w.b,w.n);
+   CHECK(m && rmp4_num_tracks(m) == 2 && rmp4_duration_ns(m) == 80000000 &&
+         rmp4_read_packet(m,&packet) == 1 && packet.size == 14 &&
+         rmp4_read_packet(m,&packet) == 1 && packet.size == 6 &&
+         !memcmp(packet.data,"\0\0\1\0\0\20",6), "PS VCD sector gap");
+   rmp4_close(m);
+}
+#endif
+
+
 static void test_asf_sample(void)
 {
    /* Two video objects share a packet. The second continues in
@@ -875,6 +959,9 @@ int main(void)
    test_2vuy();
    test_raw_depth();
    test_asf_sample();
+#ifdef HAVE_RMPEG1
+   test_mpeg_ps();
+#endif
    test_private("avc1", "avcC", RMP4_CODEC_H264);
    test_private("hvc1", "hvcC", RMP4_CODEC_H265);
    test_private("av01", "av1C", RMP4_CODEC_AV1);

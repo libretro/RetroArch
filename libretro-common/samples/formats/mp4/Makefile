@@ -31,8 +31,10 @@ $(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
 	@mkdir -p $(@D)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
-$(TARGET): $(OBJS)
-	$(CC) -o $@ $^ $(LDFLAGS) -lm
+$(OBJS): CFLAGS += -DHAVE_RMPEG1
+
+$(TARGET): $(OBJS) $(LIBRETRO_COMM_DIR)/formats/mpeg1/rmpeg1_ps.c
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS) -lm
 
 $(TARGET_TEST): rmp4_language_test.c $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4.c \
                    $(LIBRETRO_COMM_DIR)/include/formats/rmp4.h

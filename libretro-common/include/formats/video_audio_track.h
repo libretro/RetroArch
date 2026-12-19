@@ -36,6 +36,7 @@ typedef struct video_audio_track
    int index; /* demux index, including non-audio tracks */
    enum video_audio_codec codec;
    enum video_audio_language language_kind;
+   size_t index_end; /* media bytes needed to index a multiplexed track */
 } video_audio_track_t;
 
 #endif
