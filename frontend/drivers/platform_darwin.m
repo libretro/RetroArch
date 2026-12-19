@@ -1124,6 +1124,56 @@ char *frontend_clipboard_get_file(void)
 }
 
 #if TARGET_OS_OSX
+/* Finder can offer a filename array or one file URL per pasteboard item.
+ * Keep the list separate from single-file consumers such as Paste Path. */
+char *frontend_clipboard_get_files(void)
+{
+   NSPasteboard *board = [NSPasteboard generalPasteboard];
+   NSArray *files = [board propertyListForType:NSFilenamesPboardType];
+#if __has_feature(objc_arc)
+   __attribute__((objc_precise_lifetime))
+#endif
+   NSString *joined;
+   const char *utf8;
+   if (!board)
+      return NULL;
+   if (![files isKindOfClass:[NSArray class]] || ![files count])
+   {
+      NSArray *items = nil;
+      NSMutableArray *paths = [NSMutableArray array];
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060
+      if ([board respondsToSelector:@selector(pasteboardItems)])
+         items = [board pasteboardItems];
+#endif
+      if (![items count])
+         items = [NSArray arrayWithObject:board];
+      for (id item in items)
+      {
+         NSString *value = [item stringForType:@"public.file-url"];
+         NSURL *url = value ? [NSURL URLWithString:value] : nil;
+         NSString *host = [url host];
+         if (![url isFileURL] || ![url path] ||
+               ([host length] && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame))
+            return NULL;
+         [paths addObject:[url path]];
+      }
+      files = paths;
+   }
+   for (id path in files)
+      if (![path isKindOfClass:[NSString class]] || ![path hasPrefix:@"/"] ||
+            [path rangeOfString:@"\n"].location != NSNotFound ||
+            [path rangeOfString:@"\r"].location != NSNotFound)
+         return NULL;
+
+   joined = [files componentsJoinedByString:@"\n"];
+   utf8 = [joined UTF8String];
+   if (!utf8 || strlen(utf8) != [joined lengthOfBytesUsingEncoding:NSUTF8StringEncoding])
+      return NULL;
+   return strdup(utf8);
+}
+#endif
+
+#if TARGET_OS_OSX
 #import <AppKit/NSBitmapImageRep.h>
 #endif
 #ifdef HAVE_CLIPBOARD_PNG_WRITE

@@ -45,7 +45,7 @@ bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader,
 char *frontend_clipboard_get_file(void);
 
 #if !defined(_XBOX) && !defined(__WINRT__) && !defined(ANDROID) && \
-      !(defined(__APPLE__) && defined(__MACH__))
+      (!(defined(__APPLE__) && defined(__MACH__)) || TARGET_OS_OSX)
 #define HAVE_CLIPBOARD_FILE_LIST
 /* Native file selection as malloc-owned UTF-8 paths, separated by LF. */
 char *frontend_clipboard_get_files(void);
