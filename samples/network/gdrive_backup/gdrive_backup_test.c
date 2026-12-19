@@ -384,7 +384,7 @@ static void test_concurrent_folder_stress(void)
    int create_index;
    int folders_before = gdrive_st.folder_count;
 
-   printf("[concurrent folder stress: %u waiters]\\n",
+   printf("[concurrent folder stress: %u waiters]\n",
          (unsigned)STRESS_WAITER_COUNT);
    memset(results, 0, sizeof(results));
    memset(states, 0, sizeof(states));
@@ -795,6 +795,92 @@ static void test_folder_name_json_escaping(void)
    stub_multi_mode = false;
 }
 
+static void test_folder_search_url_encoding(void)
+{
+   static const char expected[] =
+      GDRIVE_API_BASE "/files?"
+      "q=name='it%5C%27s%20a%5C%5Cb%C3%A9_1.x'+and+'F_SAVES'+in+parents"
+      "+and+mimeType='application/vnd.google-apps.folder'"
+      "+and+trashed=false"
+      "&fields=files(id)&pageSize=1";
+   resolve_result_t result;
+   gdrive_cb_state_t *state;
+
+   printf("[folder search URL encoding]\n");
+   memset(&result, 0, sizeof(result));
+   stub_multi_reset();
+   stub_multi_mode = true;
+   strlcpy(gdrive_st.access_token, "test-token",
+         sizeof(gdrive_st.access_token));
+   state = new_resolve_state(&result, "saves/it's a\\b\xC3\xA9_1.x/a.srm");
+   CHECK(state != NULL, "allocate URL-encoding context");
+   if (!state)
+   {
+      stub_multi_mode = false;
+      return;
+   }
+   gdrive_resolve_parent(state->path, parent_resolved, state);
+   CHECK(stub_multi_count == 1,
+         "an uncached folder should queue one search");
+   if (stub_multi_count > 0)
+   {
+      CHECK(!strcmp(stub_multi_requests[0].url, expected),
+            "folder search URL must escape and encode the name, got %s",
+            stub_multi_requests[0].url);
+      CHECK(!strcmp(stub_multi_requests[0].headers,
+               "Authorization: Bearer test-token\r\n"),
+            "folder search must carry the bearer token alone");
+      stub_multi_complete(0, 200, "{\"files\":[{\"id\":\"F_QUOTED\"}]}");
+   }
+   CHECK(result.calls == 1 && result.success
+         && !strcmp(result.parent_id, "F_QUOTED"),
+         "quoted folder name should resolve to the found folder");
+   stub_multi_mode = false;
+}
+
+static void test_cached_prefix_resolution(void)
+{
+   resolve_result_t whole, deeper;
+   gdrive_cb_state_t *whole_st, *deeper_st;
+
+   printf("[cached prefix resolution]\n");
+   memset(&whole, 0, sizeof(whole));
+   memset(&deeper, 0, sizeof(deeper));
+   stub_multi_reset();
+   stub_multi_mode = true;
+   whole_st  = new_resolve_state(&whole, "saves/core11/roms/c.srm");
+   deeper_st = new_resolve_state(&deeper, "saves/core11/roms/sub/d.srm");
+   CHECK(whole_st && deeper_st, "allocate cached-prefix contexts");
+   if (!whole_st || !deeper_st)
+   {
+      free(whole_st);
+      free(deeper_st);
+      stub_multi_mode = false;
+      return;
+   }
+
+   gdrive_resolve_parent(whole_st->path, parent_resolved, whole_st);
+   CHECK(whole.calls == 1 && whole.success
+         && !strcmp(whole.parent_id, "F_ROMS11") && stub_multi_count == 0,
+         "a cached directory should resolve without a request");
+
+   gdrive_resolve_parent(deeper_st->path, parent_resolved, deeper_st);
+   CHECK(stub_multi_count == 1,
+         "a cached prefix should leave one search for the last level");
+   if (stub_multi_count > 0)
+   {
+      CHECK(strstr(stub_multi_requests[0].url,
+               "q=name='sub'+and+'F_ROMS11'+in+parents") != NULL,
+            "the search should start below the longest cached prefix, got %s",
+            stub_multi_requests[0].url);
+      stub_multi_complete(0, 200, "{\"files\":[{\"id\":\"F_SUB11\"}]}");
+   }
+   CHECK(deeper.calls == 1 && deeper.success
+         && !strcmp(deeper.parent_id, "F_SUB11"),
+         "the remaining level should resolve from its search");
+   stub_multi_mode = false;
+}
+
 /* ---- OAuth device flow ---- */
 
 static unsigned oauth_calls;
@@ -904,7 +990,7 @@ int main(void)
    }
 
    strlcpy(gdrive_st.folder_id, "ROOT", sizeof(gdrive_st.folder_id));
-   gdrive_folder_cache_add("saves", "F_SAVES");
+   gdrive_folder_cache_add("saves", 5, "F_SAVES");
 
    test_copy_then_patch(tmp);
    test_copy_fails(tmp);
@@ -919,7 +1005,10 @@ int main(void)
    test_existing_folder_resolution();
    test_distinct_pending_keys();
    test_nested_folder_waiters();
+   test_overlong_folder_segment();
    test_folder_name_json_escaping();
+   test_folder_search_url_encoding();
+   test_cached_prefix_resolution();
    test_oauth_poll();
 
    free(gdrive_st.folders);
