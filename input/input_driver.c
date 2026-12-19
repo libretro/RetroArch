@@ -14468,9 +14468,10 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
             if (!src)
                continue;
             ol->anim_data[i]   = src->data;
+            src->data          = NULL;
             ol->anim_len[i]    = src->len;
             ol->anim_stream[i] = rpng_apng_stream_open(
-                  (const uint8_t*)src->data, src->len);
+                  (const uint8_t*)ol->anim_data[i], src->len);
             if (ol->anim_stream[i])
             {
                rpng_apng_stream_t *st = (rpng_apng_stream_t*)ol->anim_stream[i];
@@ -14523,7 +14524,13 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
    }
    if (anim_list)
       for (i = 0; i < anim_list->size; i++)
-         free(anim_list->elems[i].attr.p);
+      {
+         overlay_anim_src_t *src =
+            (overlay_anim_src_t*)anim_list->elems[i].attr.p;
+         if (src)
+            free(src->data);
+         free(src);
+      }
 #endif
 }
 
@@ -14597,6 +14604,8 @@ static void input_overlay_loaded(retro_task_t *task,
       ol->flags   |= INPUT_OVERLAY_IS_OSK;
    if (data->flags & OVERLAY_LOADER_HAS_LEDS)
       ol->flags   |= INPUT_OVERLAY_HAS_LEDS;
+   if (data->flags & OVERLAY_LOADER_NO_ANIM)
+      ol->flags   |= INPUT_OVERLAY_NO_ANIM;
 
    /* One block for the sent alphas and the pass's scratch, sized for
     * the page with the most images. Without it every alpha is set
@@ -14780,8 +14789,13 @@ void input_overlay_init(void)
          && *settings->paths.path_osk_overlay;
    const char *path_overlay       = input_overlay_path(want_osk);
    bool want_hidden               = input_overlay_want_hidden();
+   /* A pack loaded under the other animation setting is reloaded */
+   uint16_t no_anim               =
+         settings->bools.input_overlay_allow_animated_images
+         ? 0 : INPUT_OVERLAY_NO_ANIM;
    bool overlay_shown             = ol
          && (ol->flags & INPUT_OVERLAY_ENABLE)
+         && (ol->flags & INPUT_OVERLAY_NO_ANIM) == no_anim
          && string_is_equal(path_overlay, ol->path);
    /* A cached pack is reusable only while it still has something to
     * upload from: the pixels are released once they are on the GPU,
@@ -14789,6 +14803,7 @@ void input_overlay_init(void)
     * from its path instead. */
    bool overlay_cached            = ol_cache
          && (ol_cache->flags & INPUT_OVERLAY_ALIVE)
+         && (ol_cache->flags & INPUT_OVERLAY_NO_ANIM) == no_anim
          && string_is_equal(path_overlay, ol_cache->path)
          && input_overlay_has_source(ol_cache);
    bool overlay_hidden            = !ol && overlay_cached;
@@ -14819,8 +14834,9 @@ void input_overlay_init(void)
       input_overlay_deinit();
 
    /* Start task */
-   task_push_overlay_load_default(
-         input_overlay_loaded, path_overlay, want_osk, NULL);
+   task_push_overlay_load_default(input_overlay_loaded, path_overlay,
+           (want_osk ? OVERLAY_LOADER_IS_OSK : 0)
+         | (no_anim  ? OVERLAY_LOADER_NO_ANIM : 0), NULL);
 }
 #endif
 

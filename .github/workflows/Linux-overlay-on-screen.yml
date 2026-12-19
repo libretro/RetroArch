@@ -157,7 +157,7 @@ jobs:
           # modes.
           timeout 180 python3 samples/input/overlay_on_screen/overlay_on_screen_test.py ./retroarch
 
-      - name: Run overlay_apng_on_screen_test (an animated image plays and loops, threaded off and on)
+      - name: Run overlay_apng_on_screen_test (an animated image plays and loops, threaded off and on, and holds its first frame with animations off)
         shell: bash
         run: |
           set -eu

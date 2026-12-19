@@ -16034,6 +16034,14 @@ MSG_HASH(
    "Show the mouse cursor when using an on-screen overlay."
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES,
+   "Animated Overlay Images"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES,
+   "Play animated overlay images. When off, each shows its first frame."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_AUTO_ROTATE,
    "Auto-Rotate Overlay"
    )

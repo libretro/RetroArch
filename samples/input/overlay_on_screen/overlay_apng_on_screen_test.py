@@ -5,7 +5,8 @@ The real retroarch under Xvfb, as overlay_on_screen_test.py runs it,
 with one square whose image is an APNG of three solid frames - red,
 green, blue, 300 ms each - and no loop count. The square's centre is
 sampled for several passes: every frame must show, in order, and the
-animation must come round again after the last.
+animation must come round again after the last. With animated overlay
+images off, the square must hold the first frame throughout.
 
 Usage: overlay_apng_on_screen_test.py /path/to/retroarch
 """
@@ -80,8 +81,9 @@ def which(px):
     return None
 
 
-def run(retroarch, threaded):
-    label = "threaded %s" % ("on" if threaded else "off")
+def run(retroarch, threaded, animate=True):
+    label = "threaded %s%s" % ("on" if threaded else "off",
+                               "" if animate else ", animations off")
     d     = tempfile.mkdtemp(prefix="overlay_apng_")
     disp  = ":%d" % (94 + int(threaded))
     xvfb  = subprocess.Popen(["Xvfb", disp, "-screen", "0", "%dx%dx24" % (base.W, base.H)],
@@ -91,6 +93,9 @@ def run(retroarch, threaded):
     try:
         time.sleep(1.5)
         cfg = base.write_config(d, write_overlay(d), threaded)
+        if not animate:
+            with open(cfg, "a") as f:
+                f.write('input_overlay_allow_animated_images = "false"\n')
         env = dict(os.environ, DISPLAY=disp, LIBGL_ALWAYS_SOFTWARE="1",
                    HOME=d, XDG_CONFIG_HOME=d)
         log = open(os.path.join(d, "log.txt"), "w")
@@ -116,14 +121,18 @@ def run(retroarch, threaded):
             prev = now
             time.sleep(0.05)
 
-        if len(set(seen)) < len(COLOURS):
+        if not animate:
+            if seen != [0]:
+                fails.append("%s: the square showed frames %s, not only "
+                             "the first" % (label, seen))
+        elif len(set(seen)) < len(COLOURS):
             fails.append("%s: the square showed frames %s, not all of %d"
                          % (label, seen, len(COLOURS)))
-        for a, b, near in zip(seen, seen[1:], close[1:]):
+        for a, b, near in zip(seen, seen[1:], close[1:]) if animate else ():
             if near and b != (a + 1) % len(COLOURS):
                 fails.append("%s: frame %d followed frame %d" % (label, b, a))
                 break
-        if seen.count(0) < 2:
+        if animate and seen.count(0) < 2:
             fails.append("%s: the animation never came round again (%s)"
                          % (label, seen))
         print("[%s] %s: frames %s" % ("fail" if fails else "pass", label, seen))
@@ -145,6 +154,7 @@ def main():
     fails = []
     for threaded in (False, True):
         fails += run(os.path.abspath(sys.argv[1]), threaded)
+    fails += run(os.path.abspath(sys.argv[1]), False, animate=False)
     for f in fails:
         print("[FAIL] " + f)
     print("%s overlay_apng_on_screen_test" % ("FAIL" if fails else "PASS"))

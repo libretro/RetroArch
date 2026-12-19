@@ -551,6 +551,7 @@ static bool task_overlay_load_image_texture(
 
          aattr.i = 0;
          if (     png_probe == 1
+               && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
                && filestream_read_file(full_path, &buf, &len)
                && buf && len > 0
                && (src = (overlay_anim_src_t*)calloc(1, sizeof(*src))))
@@ -1670,7 +1671,7 @@ static bool task_overlay_finder(retro_task_t *task, void *user_data)
 bool task_push_overlay_load_default(
       retro_task_callback_t cb,
       const char *overlay_path,
-      bool is_osk,
+      unsigned flags,
       void *user_data)
 {
    char resolved_path[PATH_MAX_LENGTH];
@@ -1812,8 +1813,8 @@ bool task_push_overlay_load_default(
    loader->image_list       = image_list;
    loader->state            = OVERLAY_STATUS_DEFERRED_LOAD;
 
-   if (is_osk)
-      loader->flags        |= OVERLAY_LOADER_IS_OSK;
+   loader->flags           |= (uint8_t)(flags
+         & (OVERLAY_LOADER_IS_OSK | OVERLAY_LOADER_NO_ANIM));
 #ifdef RARCH_INTERNAL
    gfx_surface_image_request(&loader->req, gfx_surface_wants_rgba(),
          GFX_SURFACE_REQ_COMPRESSED);
