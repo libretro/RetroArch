@@ -4480,21 +4480,33 @@ static bool task_queue_cancel_ident_now(uint32_t ident)
 
 #ifdef TASK_PUSH_DEFER
 #ifdef TASK_QUEUE_LF
-/* Consecutive task identifiers use distinct slots. Try only one:
- * a collision falls back to malloc without waiting or searching.
+/* Consecutive identifiers use distinct primary slots. If occupied,
+ * fold in higher bits to spread regularly spaced identifiers. Only
+ * attempt one reservation; contention falls back to malloc.
  * A producer owns its slot until publication, then the consumer owns
  * it through its last read. A switch must not reset these flags. */
 #define TASK_CANCEL_SLOTS 16
 static struct task_cancel_node task_cancel_inline[TASK_CANCEL_SLOTS];
 static retro_atomic_int_t task_cancel_busy[TASK_CANCEL_SLOTS];
 
+static unsigned task_cancel_alternate(uint32_t ident)
+{
+   return (ident ^ (ident >> 4) ^ (ident >> 8)) % TASK_CANCEL_SLOTS;
+}
+
 static void task_cancel_free(struct task_cancel_node *node)
 {
    unsigned i = node->ident % TASK_CANCEL_SLOTS;
-   if (node == &task_cancel_inline[i])
-      retro_atomic_store_release_int(&task_cancel_busy[i], 0);
-   else
-      free(node);
+   if (node != &task_cancel_inline[i])
+   {
+      i = task_cancel_alternate(node->ident);
+      if (node != &task_cancel_inline[i])
+      {
+         free(node);
+         return;
+      }
+   }
+   retro_atomic_store_release_int(&task_cancel_busy[i], 0);
 }
 #else
 #define task_cancel_free(node) free(node)
@@ -4506,8 +4518,13 @@ static bool task_queue_defer_cancel(uint32_t ident)
    struct task_cancel_node *node;
 #ifdef TASK_QUEUE_LF
    unsigned i = ident % TASK_CANCEL_SLOTS;
-   if (!retro_atomic_load_relaxed_int(&task_cancel_busy[i])
-         && retro_atomic_cas_int(&task_cancel_busy[i], 0, 1))
+   bool available = !retro_atomic_load_relaxed_int(&task_cancel_busy[i]);
+   if (!available)
+   {
+      i = task_cancel_alternate(ident);
+      available = !retro_atomic_load_relaxed_int(&task_cancel_busy[i]);
+   }
+   if (available && retro_atomic_cas_int(&task_cancel_busy[i], 0, 1))
       node = &task_cancel_inline[i];
    else
 #endif

@@ -719,10 +719,22 @@ static void test_cancel_slot(void)
    check_cancel_slots_free();
 
    task_queue_init(false, NULL);
-   /* Two requests mapped to one slot, plus a duplicate. */
+   /* Every request has the same primary slot. The next four bits
+    * distinguish the other fifteen without any heap allocation. */
+   fail_allocation = 1;
+   for (i = 0; i < TASK_CANCEL_SLOTS; i++)
+      assert(task_queue_defer_cancel(3 + i * TASK_CANCEL_SLOTS));
+   assert(fail_allocation == 1);
+   assert(!task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
+   assert(!fail_allocation);
+   task_queue_cancel_deferred();
+   check_cancel_slots_free();
+
+   /* A duplicate with both choices occupied must use the heap and
+    * must not release either inline node when consumed. */
    assert(task_queue_defer_cancel(3));
    assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
-   assert(task_queue_defer_cancel(3));
+   assert(task_queue_defer_cancel(3 + TASK_CANCEL_SLOTS));
    task_queue_cancel_deferred();
    check_cancel_slots_free();
    assert(task_queue_defer_cancel(3));
