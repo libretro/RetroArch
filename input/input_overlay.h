@@ -130,7 +130,10 @@ enum INPUT_OVERLAY_FLAGS
     * the run loop. */
    INPUT_OVERLAY_STYLUS_HIDDEN = (1 << 7),
    /* Loaded with animated images off: every image is a still. */
-   INPUT_OVERLAY_NO_ANIM = (1 << 8)
+   INPUT_OVERLAY_NO_ANIM = (1 << 8),
+   /* Set after composition, since a failed pair falls back to looping. */
+   INPUT_OVERLAY_HAS_LOOPS = (1 << 9),
+   INPUT_OVERLAY_HAS_PAIRS = (1 << 10)
 };
 
 enum OVERLAY_FLAGS

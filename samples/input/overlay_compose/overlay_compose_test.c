@@ -80,18 +80,15 @@ static void pack_free(input_overlay_t *ol)
    free(ol);
 }
 
-/* One pack of the file at @path, as the loader hands it over */
-static input_overlay_t *load(const char *path)
+static void add_animation(struct string_list *images, const char *path)
 {
    union string_list_elem_attr attr;
-   struct string_list *images = string_list_new();
    struct texture_image *img  = (struct texture_image*)calloc(1, sizeof(*img));
    overlay_anim_src_t *src    = (overlay_anim_src_t*)calloc(1, sizeof(*src));
-   input_overlay_t *ol        = (input_overlay_t*)calloc(1, sizeof(*ol));
    int64_t len                = 0;
    void *buf                  = NULL;
 
-   if (!images || !img || !src || !ol
+   if (!images || !img || !src
          || !filestream_read_file(path, &buf, &len))
    {
       printf("[FAIL] %s: fixture\n", path);
@@ -105,13 +102,26 @@ static input_overlay_t *load(const char *path)
    src->data          = buf;
    src->len           = (size_t)len;
    attr.p = img;
-   string_list_append(images, path, attr);
-   images->elems[0].userdata = src;
+   if (!string_list_append(images, path, attr))
+      exit(1);
+   images->elems[images->size - 1].userdata = src;
+}
+
+static input_overlay_t *load(const char *path, const char *extra)
+{
+   union string_list_elem_attr attr;
+   struct string_list *images = string_list_new();
+   input_overlay_t *ol = (input_overlay_t*)calloc(1, sizeof(*ol));
+   if (!ol)
+      exit(1);
+   add_animation(images, path);
 
    /* Include a still so a one-element stride cannot pass unnoticed. */
-   attr.p = calloc(1, sizeof(*img));
+   attr.p = calloc(1, sizeof(struct texture_image));
    if (!attr.p || !string_list_append(images, "still.png", attr))
       exit(1);
+   if (extra)
+      add_animation(images, extra);
    ol->num_images = images->size;
    frame_copies   = 0;
    input_overlay_loaded_move_images(ol, images);
@@ -127,11 +137,14 @@ static input_overlay_t *load(const char *path)
 static void lane_pair(const char *path, unsigned copies, const char *lane)
 {
    unsigned before = failures, i;
-   input_overlay_t *ol = load(path);
+   input_overlay_t *ol = load(path, NULL);
    const uint32_t *pix = ol->anim_2frame_pix ? ol->anim_2frame_pix[0] : NULL;
    uint32_t red = rgba(255, 0, 0), green = rgba(0, 255, 0);
    bool frames_ok = pix != NULL;
 
+   CHECK((ol->flags & INPUT_OVERLAY_HAS_PAIRS)
+         && !(ol->flags & INPUT_OVERLAY_HAS_LOOPS),
+         "%s: wrong playback flags", lane);
    CHECK(ol->anim_2frame && ol->anim_2frame[0] == INPUT_OVERLAY_2FRAME_PAIR
          && pix, "%s: not composed as a pair", lane);
    for (i = 0; pix && i < W * H; i++)
@@ -153,7 +166,10 @@ static void lane_pair(const char *path, unsigned copies, const char *lane)
 static void lane_loop(const char *path)
 {
    unsigned before = failures;
-   input_overlay_t *ol = load(path);
+   input_overlay_t *ol = load(path, NULL);
+   CHECK((ol->flags & INPUT_OVERLAY_HAS_LOOPS)
+         && !(ol->flags & INPUT_OVERLAY_HAS_PAIRS),
+         "three frames: wrong playback flags");
    CHECK(ol->anim_stream && ol->anim_stream[0] && ol->anim_data[0],
          "three frames: the stream and the bytes it loops from are gone");
    CHECK(!ol->anim_2frame[0] && !ol->anim_2frame_pix[0],
@@ -173,6 +189,14 @@ int main(int argc, char **argv)
    lane_pair(argv[1], 0, "two frames, each replacing the canvas");
    lane_pair(argv[2], 2, "two frames, the second blended");
    lane_loop(argv[3]);
+   {
+      input_overlay_t *ol = load(argv[1], argv[3]);
+      CHECK((ol->flags & INPUT_OVERLAY_HAS_PAIRS)
+            && (ol->flags & INPUT_OVERLAY_HAS_LOOPS)
+            && ol->anim_2frame[0] && ol->anim_stream[2],
+            "mixed pack lost a playback mode");
+      pack_free(ol);
+   }
    printf("%s overlay_compose_test\n", failures ? "FAIL" : "PASS");
    return failures ? 1 : 0;
 }

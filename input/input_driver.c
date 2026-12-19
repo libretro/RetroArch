@@ -6495,7 +6495,7 @@ static void input_overlay_update_2frame(input_overlay_t *ol)
 {
    size_t i;
 
-   if (!ol->anim_2frame || !ol->surfaces)
+   if (!(ol->flags & INPUT_OVERLAY_HAS_PAIRS) || !ol->surfaces)
       return;
 
    for (i = 0; i < ol->num_images; i++)
@@ -6629,7 +6629,7 @@ static void input_overlay_post_poll(
        * image of the pack, not per page entry, so they are indexed
        * by pack_image_index rather than image_index. */
       if (     desc->touch_mask != 0
-            && ol->anim_2frame
+            && (ol->flags & INPUT_OVERLAY_HAS_PAIRS)
             && (desc->flags & OVERLAY_DESC_HAS_IMAGE)
             && desc->pack_image_index < ol->num_images
             && ol->anim_2frame[desc->pack_image_index])
@@ -14519,6 +14519,8 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
                      rpng_apng_stream_rewind(st);
                   }
                }
+               ol->flags |= ol->anim_2frame[i]
+                     ? INPUT_OVERLAY_HAS_PAIRS : INPUT_OVERLAY_HAS_LOOPS;
             }
          }
          return;
@@ -19408,7 +19410,8 @@ void input_driver_poll(void)
          input_overlay_load_active_geom(
                input_st->overlay_ptr, input_overlay_opacity);
 #ifdef HAVE_RPNG
-      input_overlay_animate(input_st->overlay_ptr, cpu_features_get_time_usec());
+      if (input_st->overlay_ptr->flags & INPUT_OVERLAY_HAS_LOOPS)
+         input_overlay_animate(input_st->overlay_ptr, cpu_features_get_time_usec());
 #endif
       input_poll_overlay(
             !!(input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED),
