@@ -148,15 +148,20 @@ static const char *wiiu_hid_joypad_name(void *data, unsigned slot)
    return name;
 }
 
+/* The caller holds the pad for the duration of these reads. */
+static void wiiu_hid_pad_buttons(joypad_connection_t *pad, input_bits_t *state)
+{
+   BIT256_CLEAR_ALL_PTR(state);
+   if (pad && pad->iface->get_buttons)
+      pad->iface->get_buttons(pad->connection, state);
+}
+
 static void wiiu_hid_joypad_get_buttons(void *data, unsigned slot, input_bits_t *state)
 {
    joypad_connection_t *pad = wiiu_hid_get_pad((wiiu_hid_t *)data, slot);
-   BIT256_CLEAR_ALL_PTR(state);
-   if (!pad)
-      return;
-   if (pad->iface->get_buttons)
-      pad->iface->get_buttons(pad->connection, state);
-   wiiu_hid_put_pad(pad);
+   wiiu_hid_pad_buttons(pad, state);
+   if (pad)
+      wiiu_hid_put_pad(pad);
 }
 
 static int16_t wiiu_hid_joypad_button(void *data,
@@ -171,11 +176,10 @@ static int16_t wiiu_hid_joypad_button(void *data,
    return BIT256_GET(buttons, joykey) != 0;
 }
 
-static int16_t wiiu_hid_joypad_axis(void *data, unsigned slot, uint32_t joyaxis)
+static int16_t wiiu_hid_pad_axis(joypad_connection_t *pad, uint32_t joyaxis)
 {
-   int16_t ret              = 0;
-   joypad_connection_t *pad = wiiu_hid_get_pad((wiiu_hid_t *)data, slot);
-   if (!pad)
+   int16_t ret = 0;
+   if (!pad->iface->get_axis)
       return 0;
    /* the sticks, then what a handler has past them */
    if (AXIS_NEG_GET(joyaxis) < 16)
@@ -190,6 +194,16 @@ static int16_t wiiu_hid_joypad_axis(void *data, unsigned slot, uint32_t joyaxis)
       if (val > 0)
          ret = val;
    }
+   return ret;
+}
+
+static int16_t wiiu_hid_joypad_axis(void *data, unsigned slot, uint32_t joyaxis)
+{
+   int16_t ret              = 0;
+   joypad_connection_t *pad = wiiu_hid_get_pad((wiiu_hid_t *)data, slot);
+   if (!pad)
+      return 0;
+   ret = wiiu_hid_pad_axis(pad, joyaxis);
    wiiu_hid_put_pad(pad);
    return ret;
 }
@@ -203,23 +217,36 @@ static int16_t wiiu_hid_joypad_state(void *data,
    unsigned i;
    input_bits_t buttons;
    int16_t ret       = 0;
-   uint16_t port_idx = joypad_info->joy_idx;
+   bool have_buttons = false;
+   joypad_connection_t *pad = wiiu_hid_get_pad((wiiu_hid_t *)data, joypad_info->joy_idx);
 
-   /* the common loop, the buttons read once */
-   wiiu_hid_joypad_get_buttons(data, port_idx, &buttons);
+   /* Keep one slot alive across the button and axis bindings. */
+   if (!pad)
+      return 0;
    for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
    {
       const uint16_t joykey  = joykeys[i];
       const uint32_t joyaxis = joyaxes[i];
-      if (     joykey != NO_BTN && !GET_HAT_DIR(joykey) && joykey < 256
-            && BIT256_GET(buttons, joykey))
-         ret |= (1 << i);
-      else if (joyaxis != AXIS_NONE &&
-            ((float)abs(wiiu_hid_joypad_axis(data, port_idx, joyaxis))
+      if (joykey < 256 && !GET_HAT_DIR(joykey))
+      {
+         if (!have_buttons)
+         {
+            wiiu_hid_pad_buttons(pad, &buttons);
+            have_buttons = true;
+         }
+         if (BIT256_GET(buttons, joykey))
+         {
+            ret |= (1 << i);
+            continue;
+         }
+      }
+      if (joyaxis != AXIS_NONE &&
+            ((float)abs(wiiu_hid_pad_axis(pad, joyaxis))
              / 0x8000) > joypad_info->axis_threshold)
          ret |= (1 << i);
    }
 
+   wiiu_hid_put_pad(pad);
    return ret;
 }
 

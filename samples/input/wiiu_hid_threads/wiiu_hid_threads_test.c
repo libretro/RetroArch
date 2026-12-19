@@ -478,15 +478,70 @@ void pad_connection_pad_refresh(joypad_connection_t *joyconn,
    (void)input_driver;
 }
 
+static unsigned test_pad_holds, test_pad_releases, test_button_reads;
+
 bool pad_connection_acquire(joypad_connection_t *joyconn)
 {
-   (void)joyconn;
-   return false;
+   if (!joyconn->connected)
+      return false;
+   test_pad_holds++;
+   return true;
 }
 
 void pad_connection_release(joypad_connection_t *joyconn)
 {
-   (void)joyconn;
+   test_pad_releases++;
+}
+
+static void test_state_buttons(void *data, input_bits_t *buttons)
+{
+   CHECK(test_pad_holds == test_pad_releases + 1);
+   test_button_reads++;
+   BIT256_SET_PTR(buttons, 255);
+}
+
+static int16_t test_state_axis(void *data, unsigned axis)
+{
+   CHECK(test_pad_holds == test_pad_releases + 1);
+   return axis == 1 ? -16384 : 16384;
+}
+
+static void test_bound_state(void)
+{
+   wiiu_hid_t hid = {0};
+   pad_connection_interface_t iface = {0};
+   joypad_connection_t *slot = &joypad_state.pads[0];
+   rarch_joypad_info_t info = {0};
+   uint16_t keys[RARCH_FIRST_CUSTOM_BIND];
+   uint32_t axes[RARCH_FIRST_CUSTOM_BIND];
+   unsigned i;
+   int16_t state;
+
+   iface.get_buttons = test_state_buttons;
+   iface.get_axis = test_state_axis;
+   slot->connected = true;
+   slot->iface = &iface;
+   slot->connection = &hid;
+   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+   {
+      keys[i] = NO_BTN;
+      axes[i] = AXIS_NONE;
+   }
+   axes[0] = AXIS_POS(0);
+   axes[1] = AXIS_NEG(1);
+   state = wiiu_hid_joypad_state(&hid, &info, keys, axes, 0);
+   CHECK(state == 3 && !test_button_reads);
+   CHECK(test_pad_holds == 1 && test_pad_releases == 1);
+   keys[0] = 0;
+   keys[2] = 255;
+   state = wiiu_hid_joypad_state(&hid, &info, keys, axes, 0);
+   CHECK(state == 7 && test_button_reads == 1);
+   CHECK(test_pad_holds == 2 && test_pad_releases == 2);
+   slot->connected = false;
+   slot->iface = NULL;
+   slot->connection = NULL;
+   CHECK(!wiiu_hid_joypad_state(&hid, &info, keys, axes, 0));
+   CHECK(test_pad_holds == test_pad_releases);
 }
 
 /* ---- the attaching threads ---- */
@@ -561,6 +616,7 @@ int main(void)
    test_pad_iface.deinit         = test_pad_deinit;
    test_pad_iface.packet_handler = test_pad_packet;
    joypad_state.max_slot         = 1;
+   test_bound_state();
 
    frontend_thread = pthread_self();
    CHECK(pthread_create(&ios_thread, NULL, ios_main, NULL) == 0);
