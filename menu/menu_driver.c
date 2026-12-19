@@ -511,15 +511,20 @@ static bool menu_should_pop_stack(const char *label)
  **/
 size_t menu_file_browser_stem_length(const char *path, menu_file_list_cbs_t *cbs)
 {
-   const char *name, *dot;
+   const char *dot;
    size_t len;
    if (cbs->file_stem_len)
       return cbs->file_stem_len;
 
-   name = path_basename(path);
-   dot  = strrchr(name, '.');
-   len  = (dot && dot[1] && dot > name)
-         ? (size_t)(dot - path) : strlen(path);
+   /* Only a dot immediately after a possible separator needs a
+    * basename check to distinguish hidden files from extensions. */
+   dot = path_get_extension_mutable(path);
+   if (dot && dot > path && dot[1]
+         && ((!PATH_CHAR_IS_SLASH(dot[-1]) && dot[-1] != '#')
+            || dot > path_basename(path)))
+      len = (size_t)(dot - path);
+   else
+      len = strlen(path);
    if (len <= UINT16_MAX)
       cbs->file_stem_len = (unsigned)len;
    return len;
