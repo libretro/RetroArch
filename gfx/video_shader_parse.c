@@ -672,6 +672,17 @@ static bool video_shader_parse_hdr_mode(config_file_t *conf,
    return true;
 }
 
+static bool video_shader_parse_backdrop_blend(config_file_t *conf,
+      struct video_shader *shader)
+{
+   bool value;
+   if (!shader->passes
+         || !config_get_bool(conf, "backdrop_blend", &value))
+      return false;
+   shader->backdrop_blend = value;
+   return true;
+}
+
 /**
  * video_shader_parse_pass:
  * @param conf
@@ -1672,6 +1683,8 @@ static bool video_shader_write_root_preset(const struct video_shader *shader,
    config_set_int(conf, "shaders", shader->passes);
    if (shader->hdr_mode)
       config_set_int(conf, "hdr_mode", shader->hdr_mode - 1);
+   if (shader->backdrop_blend)
+      config_set_string(conf, "backdrop_blend", "true");
    if (shader->feedback_pass >= 0)
       config_set_int(conf, "feedback_pass", shader->feedback_pass);
 
@@ -2160,6 +2173,9 @@ static bool video_shader_write_referenced_preset(
       else
          config_set_string(conf, "hdr_mode", "auto");
    }
+   if (shader->backdrop_blend != ref_shader->backdrop_blend)
+      config_set_string(conf, "backdrop_blend",
+            shader->backdrop_blend ? "true" : "false");
 
 
    conf->flags |= CONF_FILE_FLG_MODIFIED;
@@ -2494,7 +2510,10 @@ static bool video_shader_load_root_config_into_shader(
    /* Load the parameter values */
    video_shader_load_current_parameter_values(conf, shader);
    if (num_passes == shader->passes)
+   {
       video_shader_parse_hdr_mode(conf, shader);
+      video_shader_parse_backdrop_blend(conf, shader);
+   }
 
 
 #ifdef DEBUG
@@ -2531,6 +2550,8 @@ static bool video_shader_override_values(config_file_t *override_conf,
       return false;
 
    if (video_shader_parse_hdr_mode(override_conf, shader))
+      return_val = true;
+   if (video_shader_parse_backdrop_blend(override_conf, shader))
       return_val = true;
 
    /* If the shader has parameters */
@@ -2635,6 +2656,8 @@ static void video_shader_append_shader(struct video_shader *first,
    {
       first->pass[base].use_simulated_res = false;
       first->hdr_mode = (kept == second->passes) ? second->hdr_mode : 0;
+      first->backdrop_blend = (kept == second->passes)
+         && second->backdrop_blend;
    }
 
    for (i = 0; i < second->luts; i++)

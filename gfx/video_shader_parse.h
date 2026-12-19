@@ -259,6 +259,8 @@ struct video_shader
    unsigned sim_source_dims;
    /* HDR inferred from the final Slang pass's format declaration. */
    bool slang_final_hdr;
+   /* The last pass is drawn alpha-blended over the backdrop. */
+   bool backdrop_blend;
 };
 
 static INLINE int video_shader_get_hdr_mode(const struct video_shader *shader)
