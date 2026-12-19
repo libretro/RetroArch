@@ -1393,7 +1393,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
 {
    winraw_joypad_value_t *values = pad->inline_values;
    HIDP_VALUE_CAPS *caps = local_caps;
-   unsigned i, sliders = 0, hats = 0;
+   unsigned i, start = 0, sliders = 0, hats = 0;
 
    /* Own the optional button buffer. Small queries leave it available
     * for the final table, large queries use it for the descriptors. */
@@ -1417,14 +1417,22 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
    if (count > WINRAW_INLINE_VALUES)
    {
       unsigned usable = 0;
+      unsigned end = 0;
       for (i = 0; i < count; i++)
       {
          if (winraw_joypad_value_slot(&caps[i], &sliders, &hats) < 0)
             continue;
+         if (!usable)
+            start = i;
+         end = i + 1;
          usable++;
          if (caps != local_caps && usable > WINRAW_INLINE_VALUES)
             break;
       }
+      /* Skip unmapped ends on the second pass. An early exit leaves
+       * the remaining descriptors unchecked, so keep the full tail. */
+      if (i == count)
+         count = (USHORT)end;
       if (usable > WINRAW_INLINE_VALUES)
       {
          values = (winraw_joypad_value_t*)buffer;
@@ -1444,7 +1452,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       hats    = 0;
    }
 
-   for (i = 0; i < count; i++)
+   for (i = start; i < count; i++)
    {
       const HIDP_VALUE_CAPS *cap = &caps[i];
       winraw_joypad_value_t first;
