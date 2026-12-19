@@ -608,8 +608,21 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
       return -1;
    }
 
+   /* All children share this prefix. The caller restores the terminator
+    * when returning from a recursive walk. */
+   if (dir_len && path[dir_len - 1] != '/' && path[dir_len - 1] != '\\')
+   {
+      if (dir_len == PATH_MAX_LENGTH - 1)
+      {
+         retro_closedir(entry);
+         return 0;
+      }
+      path[dir_len++] = '/';
+   }
+
    while (retro_readdir(entry))
    {
+      bool is_dir;
       size_t _len;
       union string_list_elem_attr attr;
       const char *name = retro_dirent_get_name(entry);
@@ -628,12 +641,40 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
             continue;
       }
 
-      /* Append @name to the prefix instead of rebuilding the whole
-       * path: the prefix is already in place from the parent level. */
-      if ((_len = dir_list_child_path(path, dir_len, name)) >= PATH_MAX_LENGTH)
-         continue;
+      is_dir = retro_dirent_is_dir(entry, NULL);
+      /* A plain extension filter only needs the borrowed name. Build
+       * matching paths directly in the list before readdir advances. */
+      if (!is_dir && ctx->ext)
+      {
+         if (dir_list_filter_matches(ctx->ext, ctx->lengths,
+                  path_get_extension(name)))
+         {
+            size_t len = strlen(name);
+            char *stored;
+            if (len >= PATH_MAX_LENGTH - dir_len)
+               continue;
+            attr.i = RARCH_PLAIN_FILE;
+            stored = string_list_append_alloc(ctx->list, dir_len + len, attr);
+            if (!stored)
+            {
+               retro_closedir(entry);
+               return -1;
+            }
+            memcpy(stored, path, dir_len);
+            memcpy(stored + dir_len, name, len);
+            continue;
+         }
+         if (!ctx->include_compressed)
+            continue;
+      }
 
-      if (retro_dirent_is_dir(entry, NULL))
+      /* Archive classification still needs the complete path. */
+      _len = strlcpy(path + dir_len, name, PATH_MAX_LENGTH - dir_len);
+      if (_len >= PATH_MAX_LENGTH - dir_len)
+         continue;
+      _len += dir_len;
+
+      if (is_dir)
       {
          /* Exclude this frequent hidden dir on platforms which can not handle hidden attribute */
          if (!ctx->include_hidden && strcmp(name, "System Volume Information") == 0)
@@ -665,9 +706,12 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
             continue;
          attr.i = RARCH_DIRECTORY;
       }
-      else if (!dir_list_classify_file(name, path, ctx->ext,
-               ctx->lengths, ctx->include_compressed, &attr.i))
+      else if (path_extension_is_compressed(path_get_extension(path)))
+         attr.i = RARCH_COMPRESSED_ARCHIVE;
+      else if (ctx->ext)
          continue;
+      else
+         attr.i = RARCH_FILETYPE_UNSET;
 
       if (!string_list_append_n(ctx->list, path, _len, attr))
       {
