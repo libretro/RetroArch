@@ -169,6 +169,11 @@ int rzip_archive_extract_reuse(rzip_archive_t *a, uint32_t index,
 int rzip_archive_extract_into(rzip_archive_t *a, uint32_t index,
       uint8_t *dst, size_t dst_size, size_t *out_len);
 
+/* Caller-provided output with the same exclusive inflater slot and
+ * cleanup rules as rzip_archive_extract_reuse(). */
+int rzip_archive_extract_into_reuse(rzip_archive_t *a, uint32_t index,
+      uint8_t *dst, size_t dst_size, size_t *out_len, void **inflater);
+
 /* ---- a deflated member read at any offset, without decoding it whole ----
  *
  * A deflate stream can only be decoded from its start, so reading the

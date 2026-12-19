@@ -49,6 +49,8 @@ with tempfile.TemporaryDirectory() as work:
         for i in range(32):
             archive.writestr(f"batch/{i}", os.urandom(16384))
         archive.writestr("batch/large", bytes(512 * 1024))
+        archive.writestr("batch/empty", b"")
+        archive.writestr("batch/short", b"short")
     with zipfile.ZipFile("batch.zip") as archive:
         for i in (0, 31, "large"):
             info = archive.getinfo(f"batch/{i}")

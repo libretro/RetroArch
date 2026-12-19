@@ -1292,15 +1292,17 @@ static void check_members(void *data)
 {
    archive_check_t *check = (archive_check_t*)data;
    layer_t *l = check->layer;
+   void *inflater = NULL;
+   uint8_t *decoded = NULL;
+   size_t capacity = 0;
    while (!retro_atomic_load_acquire_int(&check->failed))
    {
       unsigned i = (unsigned)retro_atomic_fetch_add_int(&check->next, 1);
       const uint8_t *stored;
-      uint8_t *decoded;
       member_t *m;
       size_t n;
       if (i >= l->count)
-         return;
+         goto done;
       m = l->members + (check->order ? check->order[i] : i);
       stored = rzip_archive_entry_view(l->zip, m->index, &n);
       if (stored)
@@ -1311,12 +1313,25 @@ static void check_members(void *data)
       }
       else
       {
-         if (rzip_archive_extract(l->zip, m->index, &decoded, &n))
+         /* Verification never publishes these bytes. Reuse the largest
+          * buffer seen by this worker, within verify_members' budget. */
+         if (!decoded || capacity < m->entry->size)
+         {
+            free(decoded);
+            /* Most controller profiles fit in one page. */
+            capacity = m->entry->size < 4096 ? 4096 : (size_t)m->entry->size;
+            if (!(decoded = (uint8_t*)malloc(capacity)))
+               break;
+         }
+         if (rzip_archive_extract_into_reuse(l->zip, m->index,
+                  decoded, capacity, &n, &inflater))
             break;
-         free(decoded);
       }
    }
    retro_atomic_store_release_int(&check->failed, 1);
+done:
+   rinflate_free(inflater);
+   free(decoded);
 }
 
 static bool verify_members(layer_t *l)

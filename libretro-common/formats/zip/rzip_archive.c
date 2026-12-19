@@ -624,7 +624,7 @@ static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
    return res;
 }
 
-static int rzip_archive_extract_buffer(rzip_archive_t *a, uint32_t index,
+int rzip_archive_extract_into_reuse(rzip_archive_t *a, uint32_t index,
       uint8_t *dst, size_t dst_size, size_t *out_len, void **inflater)
 {
    const rzip_entry_t *e;
@@ -670,7 +670,7 @@ static int rzip_archive_extract_buffer(rzip_archive_t *a, uint32_t index,
 int rzip_archive_extract_into(rzip_archive_t *a, uint32_t index,
       uint8_t *dst, size_t dst_size, size_t *out_len)
 {
-   return rzip_archive_extract_buffer(a, index, dst, dst_size, out_len, NULL);
+   return rzip_archive_extract_into_reuse(a, index, dst, dst_size, out_len, NULL);
 }
 
 int rzip_archive_extract(rzip_archive_t *a, uint32_t index,
@@ -700,7 +700,7 @@ int rzip_archive_extract_reuse(rzip_archive_t *a, uint32_t index,
    size = e->size ? (size_t)e->size : 1;
    if (!(buf = (uint8_t*)malloc(size)))
       return RZIP_ERROR_MEM;
-   if ((res = rzip_archive_extract_buffer(a, index, buf, size, out_len,
+   if ((res = rzip_archive_extract_into_reuse(a, index, buf, size, out_len,
                inflater)) != RZIP_OK)
    {
       free(buf);

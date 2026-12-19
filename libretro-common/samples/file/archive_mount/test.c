@@ -33,6 +33,8 @@ static void check_batch(void)
    assert(filestream_read_file("batch.zip", &data, &len));
    assert(file_archive_install_take(0, "assets", "batch.zip", data, len, 1, NULL));
    assert(path_get_size("assets/batch/large") == 512 * 1024);
+   assert(path_get_size("assets/batch/empty") == 0);
+   assert(path_get_size("assets/batch/short") == 5);
    for (i = 0; i < sizeof(bad) / sizeof(*bad); i++)
    {
       assert(filestream_read_file(bad[i], &data, &len));
