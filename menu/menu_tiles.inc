@@ -897,31 +897,49 @@ static bool menu_tiles_file_type(unsigned type)
 
 /* Replace the marks only after the complete filtered listing has been
  * captured. A directory walk preview may still be missing rows. */
-static void menu_tiles_select_all(const file_list_t *list, const char *path)
+static void menu_tiles_bulk_select(const file_list_t *list, const char *path,
+      bool invert)
 {
    struct menu_tile_set picked = {0};
    struct menu_tile_pick **tail = &picked.first;
+   const char **names = NULL;
    size_t i;
    if (!list->browser_sortable || !menu_tiles_can_transfer(path))
       goto fail;
+   if (invert && tiles_marks.count)
+   {
+      /* Avoid scanning every mark for each file in large listings. */
+      const struct menu_tile_pick *item;
+      names = (const char**)calloc(tiles_marks.count, sizeof(*names));
+      if (!names)
+         goto fail;
+      for (item = tiles_marks.first, i = 0; item; item = item->next)
+         names[i++] = item->name;
+      qsort(names, tiles_marks.count, sizeof(*names), menu_media_name_compare);
+   }
    for (i = 0; i < list->size; i++)
    {
       const char *name = list->list[i].path;
       if (!name || !*name || !menu_tiles_file_type(list->list[i].type))
+         continue;
+      if (names && bsearch(&name, names, tiles_marks.count, sizeof(*names),
+               menu_media_name_compare))
          continue;
       if (!(*tail = menu_tiles_pick(path, name)))
          goto fail;
       tail = &(*tail)->next;
       picked.count++;
    }
-   if (!picked.count)
+   if (!picked.count && !invert)
       goto fail;
+   free(names);
    menu_tiles_clear_marks();
    tiles_marks = picked;
    tiles_dirty = true;
    return;
 
 fail:
+   free(names);
    menu_tiles_clear_set(&picked);
    menu_tiles_path_message(MSG_TILES_TRANSFER_FAILED);
 }
@@ -940,7 +958,10 @@ static void menu_tiles_open_actions(const char *path)
 #endif
       if (menu_tiles_can_transfer(path) && !menu_dirwalk_pending() &&
             !menu_displaylist_filebrowser_pending())
+      {
+         panel->item[panel->actions++] = MSG_TILES_INVERT_SELECTION;
          panel->item[panel->actions++] = MSG_TILES_SELECT_ALL_FILES;
+      }
       panel->item[panel->actions++] = MSG_TILES_CLEAR_SELECTION;
       panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
       panel->focus = 0;
@@ -1185,9 +1206,11 @@ static int menu_tiles_item_action(enum menu_action action)
       if (action == MENU_ACTION_CANCEL || panel->focus == count-1 ||
             !menu_tiles_context(&list, &path) || !menu_tiles_panel_valid(list, path))
          return 0;
-      if (panel->item[panel->focus] == MSG_TILES_SELECT_ALL_FILES)
+      if (panel->item[panel->focus] == MSG_TILES_SELECT_ALL_FILES ||
+            panel->item[panel->focus] == MSG_TILES_INVERT_SELECTION)
       {
-         menu_tiles_select_all(list, path);
+         menu_tiles_bulk_select(list, path,
+               panel->item[panel->focus] == MSG_TILES_INVERT_SELECTION);
          return 0;
       }
       if (menu_tiles_transfer_action(panel->item[panel->focus], path))

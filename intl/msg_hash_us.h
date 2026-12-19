@@ -34870,6 +34870,10 @@ MSG_HASH(
    "Clear File Clipboard"
    )
 MSG_HASH(
+   MSG_TILES_INVERT_SELECTION,
+   "Invert Selection"
+   )
+MSG_HASH(
    MSG_TILES_SELECT_ALL_FILES,
    "Select All Files"
    )
