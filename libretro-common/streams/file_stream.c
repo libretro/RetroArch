@@ -189,7 +189,6 @@ static int64_t filestream_raw_seek(RFILE *stream,
       int64_t offset, int seek_position);
 static int64_t filestream_raw_tell(RFILE *stream);
 static INLINE bool filestream_rbuf_discard(RFILE *stream, bool writing);
-static int filestream_rbuf_fill(RFILE *stream);
 
 static retro_vfs_get_path_t filestream_get_path_cb = NULL;
 static retro_vfs_open_t filestream_open_cb         = NULL;
@@ -426,14 +425,13 @@ static INLINE bool filestream_rbuf_discard(RFILE *stream, bool writing)
  *
  * The two -1 arms are not interchangeable; see rbuf_no_tell in struct
  * RFILE for why one of them is remembered and the other is not. */
-static int filestream_rbuf_fill(RFILE *stream)
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+__attribute__((noinline))
+#endif
+static int filestream_rbuf_refill(RFILE *stream)
 {
    int64_t off;
    int64_t got;
-
-   /* Asked once, answered for the life of the handle. */
-   if (stream->rbuf_no_tell)
-      return -1;
 
    if (!stream->rbuf)
    {
@@ -488,6 +486,12 @@ static int filestream_rbuf_fill(RFILE *stream)
 }
 
 #undef FILESTREAM_RBUF_MALLOC
+
+static INLINE int filestream_rbuf_fill(RFILE *stream)
+{
+   /* A failed tell disables lookahead until a successful seek. */
+   return stream->rbuf_no_tell ? -1 : filestream_rbuf_refill(stream);
+}
 
 static INLINE void filestream_attach(RFILE *output,
       struct retro_vfs_file_handle *fp, unsigned mode, unsigned hints)
@@ -674,42 +678,37 @@ char* filestream_gets(RFILE *stream, char *s, size_t len)
    return filestream_gets_refill(stream, s, want, done);
 }
 
+static INLINE int filestream_getc_buffered(RFILE *stream)
+{
+   int out = stream->rbuf[stream->rbuf_pos++];
+   if (stream->rbuf_pos == stream->rbuf_len)
+      stream->rbuf_pos = stream->rbuf_len = 0;
+   return out;
+}
+
+/* Keep the address-taken byte off both buffered paths. */
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+__attribute__((noinline))
+#endif
+static int filestream_getc_unbuffered(RFILE *stream)
+{
+   uint8_t c = 0;
+   return filestream_raw_read(stream, &c, 1) == 1 ? c : EOF;
+}
+
 int filestream_getc(RFILE *stream)
 {
-   char c = 0;
    int filled;
-
    if (!stream)
       return EOF;
-
    if (stream->rbuf_pos < stream->rbuf_len)
-   {
-      int out = (int)stream->rbuf[stream->rbuf_pos++];
-      if (stream->rbuf_pos == stream->rbuf_len)
-      {
-         stream->rbuf_pos = 0;
-         stream->rbuf_len = 0;
-      }
-      return out;
-   }
-
-   if ((filled = filestream_rbuf_fill(stream)) > 0)
-   {
-      int out = (int)stream->rbuf[stream->rbuf_pos++];
-      if (stream->rbuf_pos == stream->rbuf_len)
-      {
-         stream->rbuf_pos = 0;
-         stream->rbuf_len = 0;
-      }
-      return out;
-   }
-   if (filled == 0)
+      return filestream_getc_buffered(stream);
+   filled = filestream_rbuf_fill(stream);
+   if (filled > 0)
+      return filestream_getc_buffered(stream);
+   if (!filled)
       return EOF;
-
-   /* No lookahead on this handle; historical one-byte read. */
-   if (filestream_raw_read(stream, &c, 1) == 1)
-      return (int)(unsigned char)c;
-   return EOF;
+   return filestream_getc_unbuffered(stream);
 }
 
 /* ---- internal scanf engine ----------------------------------------
