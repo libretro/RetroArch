@@ -38,18 +38,13 @@
 /* Glyph rows straight from a sheet as stored on disk: glyphs one after
  * another, w * h bits each, least significant bit first. Bit i of a
  * row is column i, as bitmapfont_lut_t's rows want (w up to 16).
- * Returns NULL if memory runs out. */
-static uint16_t *bitmapfont_sheet_rows(const unsigned char *sheet,
-      size_t num_glyphs, unsigned w, unsigned h)
+ */
+static void bitmapfont_sheet_rows(const unsigned char *sheet,
+      size_t num_glyphs, unsigned w, unsigned h, uint16_t *out)
 {
    size_t stride  = (w * h + 7) >> 3;
    unsigned wmask = (1u << w) - 1;
-   uint16_t *rows = (uint16_t*)malloc(num_glyphs * h * sizeof(uint16_t));
-   uint16_t *out  = rows;
    size_t g;
-
-   if (!rows)
-      return NULL;
 
    for (g = 0; g < num_glyphs; g++, sheet += stride)
    {
@@ -66,8 +61,6 @@ static uint16_t *bitmapfont_sheet_rows(const unsigned char *sheet,
          *out++ = (uint16_t)((v >> (bit & 7)) & wmask);
       }
    }
-
-   return rows;
 }
 
 /* The built-in sheet uses the same packing as the external fonts.
@@ -80,37 +73,94 @@ bitmapfont_lut_t *bitmapfont_load_builtin_rows(void)
       return NULL;
 
    font->glyph_max = (uint16_t)(count - 1);
-   font->rows = bitmapfont_sheet_rows(bitmap_bin, count, FONT_WIDTH, FONT_HEIGHT);
+   font->rows = (uint16_t*)malloc(count * FONT_HEIGHT * sizeof(uint16_t));
    if (!font->rows)
    {
       free(font);
       return NULL;
    }
+   bitmapfont_sheet_rows(bitmap_bin, count, FONT_WIDTH, FONT_HEIGHT, font->rows);
    return font;
+}
+
+/* Glyph ranges and dimensions come from the fixed sheet definitions. */
+static bitmapfont_lut_t *bitmapfont_read_sheet(const char *path,
+      unsigned w, unsigned h, size_t glyph_min, size_t glyph_max)
+{
+   size_t count = glyph_max - glyph_min + 1;
+   size_t bytes = count * ((w * h + 7) >> 3);
+   size_t capacity = count * h * sizeof(uint16_t);
+   const uint8_t *sheet = NULL;
+   bitmapfont_lut_t *font = NULL;
+   rzipstream_t *stream = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+   int64_t got = 0;
+
+   if (!stream)
+      return NULL;
+   if (rzipstream_get_size(stream) != (int64_t)bytes || bytes > capacity)
+      goto error;
+   if (!(font = (bitmapfont_lut_t*)calloc(1, sizeof(*font))))
+      goto error;
+   font->glyph_min = glyph_min;
+   font->glyph_max = glyph_max;
+   if (!(font->rows = (uint16_t*)malloc(capacity)))
+      goto error;
+
+   /* Borrow a contiguous raw sheet until close. For RZIP let the
+    * decoder write directly into the tail of the row allocation.
+    * Unpacking walks forwards: each 16-bit store ends no later
+    * than the next unread row, including the final padded glyph. */
+   if (!rzipstream_is_compressed(stream))
+      got = rzipstream_view(stream, bytes, &sheet);
+   if (got != (int64_t)bytes)
+   {
+      uint8_t *packed = (uint8_t*)font->rows + capacity - bytes;
+      size_t used = got > 0 ? (size_t)got : 0;
+      if (used > bytes || (used && !sheet))
+         goto error;
+      if (used)
+         memcpy(packed, sheet, used);
+      while (used < bytes)
+      {
+         got = rzipstream_read(stream, packed + used, bytes - used);
+         if (got <= 0 || got > (int64_t)(bytes - used))
+            goto error;
+         used += (size_t)got;
+      }
+      sheet = packed;
+   }
+   if (!sheet)
+      goto error;
+   bitmapfont_sheet_rows(sheet, count, w, h, font->rows);
+   if (rzipstream_close(stream) == 0)
+      return font;
+   bitmapfont_free_lut(font);
+   return NULL;
+
+error:
+   rzipstream_close(stream);
+   bitmapfont_free_lut(font);
+   return NULL;
 }
 
 /* MACROS */
 /* extended ASCII: Basic Latin + Latin-1 Supplement */
 #define FONT_6X10_FILE_ENG      "bitmap6x10_eng.bin"
-#define FONT_6X10_SIZE_ENG      2048
 #define FONT_6X10_GLYPH_MIN_ENG 0x0
 #define FONT_6X10_GLYPH_MAX_ENG 0xFF
 
 /* Latin Supplement Extended: Latin Extended A + B */
 #define FONT_6X10_FILE_LSE      "bitmap6x10_lse.bin"
-#define FONT_6X10_SIZE_LSE      2688
 #define FONT_6X10_GLYPH_MIN_LSE 0x100
 #define FONT_6X10_GLYPH_MAX_LSE 0x24F
 
 /* Greek and Coptic */
 #define FONT_6X10_FILE_GRK      "bitmap6x10_grk.bin"
-#define FONT_6X10_SIZE_GRK      1152
 #define FONT_6X10_GLYPH_MIN_GRK 0x370
 #define FONT_6X10_GLYPH_MAX_GRK 0x3FF
 
 /* Cyrillic + Cyrillic Supplement */
 #define FONT_6X10_FILE_CYR      "bitmap6x10_cyr.bin"
-#define FONT_6X10_SIZE_CYR      2432
 #define FONT_6X10_GLYPH_MIN_CYR 0x400
 #define FONT_6X10_GLYPH_MAX_CYR 0x52F
 
@@ -122,14 +172,8 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
    char font_dir[DIR_MAX_LENGTH];
    char font_path[PATH_MAX_LENGTH];
    const char *font_file      = NULL;
-   void *bitmap_raw           = NULL;
-   unsigned char *bitmap_char = NULL;
-   bitmapfont_lut_t *font     = NULL;
-   int64_t font_size          = 0;
-   int64_t len                = 0;
    size_t glyph_min           = 0;
    size_t glyph_max           = 0;
-   size_t num_glyphs          = 0;
 
    /* Get font file associated with
     * specified language */
@@ -138,7 +182,6 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 	   /* Needed individually for any non-Latin languages */
 	   case RETRO_LANGUAGE_ENGLISH:
 	      font_file = FONT_6X10_FILE_ENG;
-	      font_size = FONT_6X10_SIZE_ENG;
 	      glyph_min = FONT_6X10_GLYPH_MIN_ENG;
 	      glyph_max = FONT_6X10_GLYPH_MAX_ENG;
 	      break;
@@ -170,13 +213,11 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 	   case RETRO_LANGUAGE_WELSH:
 #endif
 	      font_file = FONT_6X10_FILE_LSE;
-	      font_size = FONT_6X10_SIZE_LSE;
 	      glyph_min = FONT_6X10_GLYPH_MIN_LSE;
 	      glyph_max = FONT_6X10_GLYPH_MAX_LSE;
 	      break;
 	   case RETRO_LANGUAGE_GREEK:
 	      font_file = FONT_6X10_FILE_GRK;
-	      font_size = FONT_6X10_SIZE_GRK;
 	      glyph_min = FONT_6X10_GLYPH_MIN_GRK;
 	      glyph_max = FONT_6X10_GLYPH_MAX_GRK;
 	      break;
@@ -184,7 +225,6 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 	   case RETRO_LANGUAGE_UKRAINIAN:
 	   case RETRO_LANGUAGE_BELARUSIAN:
 	      font_file = FONT_6X10_FILE_CYR;
-	      font_size = FONT_6X10_SIZE_CYR;
 	      glyph_min = FONT_6X10_GLYPH_MIN_CYR;
 	      glyph_max = FONT_6X10_GLYPH_MAX_CYR;
 	      break;
@@ -192,9 +232,8 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 	      break;
    }
 
-   /* Sanity check: should only trigger on bug */
-   if (!font_file || !*font_file)
-      goto error;
+   if (!font_file)
+      return NULL;
 
    /* Get font path */
    fill_pathname_application_special(font_dir, sizeof(font_dir),
@@ -202,84 +241,27 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
    fill_pathname_join_special(font_path, font_dir, font_file,
          sizeof(font_path));
 
-   /* Attempt to read bitmap file */
-   if (!rzipstream_read_file(font_path, &bitmap_raw, &len))
-      goto error;
-
-   /* Ensure that we have the correct number
-    * of bytes */
-   if (len != font_size)
-      goto error;
-
-   bitmap_char = (unsigned char *)bitmap_raw;
-   num_glyphs  = (glyph_max - glyph_min) + 1;
-
-   /* Initialise font struct */
-   if (!(font = (bitmapfont_lut_t*)calloc(1, sizeof(bitmapfont_lut_t))))
-      goto error;
-
-   font->glyph_min = glyph_min;
-   font->glyph_max = glyph_max;
-
-   if (!(font->rows = bitmapfont_sheet_rows(bitmap_char, num_glyphs,
-         FONT_6X10_WIDTH, FONT_6X10_HEIGHT)))
-      goto error;
-
-   /* Clean up */
-   free(bitmap_raw);
-
-   return font;
-
-error:
-   if (bitmap_raw)
-      free(bitmap_raw);
-
-   if (font)
-      bitmapfont_free_lut(font);
-
-   return NULL;
+   return bitmapfont_read_sheet(font_path, FONT_6X10_WIDTH, FONT_6X10_HEIGHT,
+         glyph_min, glyph_max);
 }
 
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-#include <ctype.h>
-#include <boolean.h>
-
-#include <string/stdstring.h>
-#include <file/file_path.h>
-#include <streams/rzip_stream.h>
-#include <retro_miscellaneous.h>
-#if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA)
-#include <rthreads/rthreads.h>
-#endif
-
-#include "../../file_path_special.h"
-
-
-
 #define FONT_10X10_FILE_ENG      "bitmap10x10_eng.bin"
-#define FONT_10X10_SIZE_ENG      3328
 #define FONT_10X10_GLYPH_MIN_ENG 0x0
 #define FONT_10X10_GLYPH_MAX_ENG 0xFF
 
 #define FONT_10X10_FILE_CHN      "bitmap10x10_chn.bin"
-#define FONT_10X10_SIZE_CHN      272896
 #define FONT_10X10_GLYPH_MIN_CHN 0x4E00
 #define FONT_10X10_GLYPH_MAX_CHN 0x9FFF
 
 #define FONT_10X10_FILE_JPN      "bitmap10x10_jpn.bin"
-#define FONT_10X10_SIZE_JPN      3328
 #define FONT_10X10_GLYPH_MIN_JPN 0x3000
 #define FONT_10X10_GLYPH_MAX_JPN 0x30FF
 
 #define FONT_10X10_FILE_KOR      "bitmap10x10_kor.bin"
-#define FONT_10X10_SIZE_KOR      145236
 #define FONT_10X10_GLYPH_MIN_KOR 0xAC00
 #define FONT_10X10_GLYPH_MAX_KOR 0xD7A3
 
 #define FONT_10X10_FILE_RUS      "bitmap10x10_rus.bin"
-#define FONT_10X10_SIZE_RUS      1248
 #define FONT_10X10_GLYPH_MIN_RUS 0x400
 #define FONT_10X10_GLYPH_MAX_RUS 0x45F
 
@@ -292,58 +274,10 @@ static void bitmapfont_10x10_path(char *path, size_t size, const char *file)
    fill_pathname_join_special(path, dir, file, size);
 }
 
-static bitmapfont_lut_t *bitmapfont_10x10_read(const char *font_path,
-      int64_t font_size, size_t glyph_min, size_t glyph_max)
-{
-   void *bitmap_raw           = NULL;
-   unsigned char *bitmap_char = NULL;
-   bitmapfont_lut_t *font     = NULL;
-   int64_t len                = 0;
-   size_t num_glyphs          = 0;
-
-   /* Attempt to read bitmap file */
-   if (!rzipstream_read_file(font_path, &bitmap_raw, &len))
-      goto error;
-
-   /* Ensure that we have the correct number
-    * of bytes */
-   if (len != font_size)
-      goto error;
-
-   bitmap_char = (unsigned char *)bitmap_raw;
-   num_glyphs  = (glyph_max - glyph_min) + 1;
-
-   /* Initialise font struct */
-   if (!(font = (bitmapfont_lut_t*)calloc(1, sizeof(bitmapfont_lut_t))))
-      goto error;
-
-   font->glyph_min = glyph_min;
-   font->glyph_max = glyph_max;
-
-   if (!(font->rows = bitmapfont_sheet_rows(bitmap_char, num_glyphs,
-         FONT_10X10_WIDTH, FONT_10X10_HEIGHT)))
-      goto error;
-
-   /* Clean up */
-   free(bitmap_raw);
-
-   return font;
-
-error:
-   if (bitmap_raw)
-      free(bitmap_raw);
-
-   if (font)
-      bitmapfont_free_lut(font);
-
-   return NULL;
-}
-
 bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
 {
    char font_path[PATH_MAX_LENGTH];
    const char *font_file;
-   int64_t font_size;
    size_t glyph_min, glyph_max;
 
    /* Get font file associated with
@@ -352,32 +286,27 @@ bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
    {
       case RETRO_LANGUAGE_ENGLISH:
          font_file = FONT_10X10_FILE_ENG;
-         font_size = FONT_10X10_SIZE_ENG;
          glyph_min = FONT_10X10_GLYPH_MIN_ENG;
          glyph_max = FONT_10X10_GLYPH_MAX_ENG;
          break;
       case RETRO_LANGUAGE_CHINESE_SIMPLIFIED:
       case RETRO_LANGUAGE_CHINESE_TRADITIONAL:
          font_file = FONT_10X10_FILE_CHN;
-         font_size = FONT_10X10_SIZE_CHN;
          glyph_min = FONT_10X10_GLYPH_MIN_CHN;
          glyph_max = FONT_10X10_GLYPH_MAX_CHN;
          break;
       case RETRO_LANGUAGE_JAPANESE:
          font_file = FONT_10X10_FILE_JPN;
-         font_size = FONT_10X10_SIZE_JPN;
          glyph_min = FONT_10X10_GLYPH_MIN_JPN;
          glyph_max = FONT_10X10_GLYPH_MAX_JPN;
          break;
       case RETRO_LANGUAGE_KOREAN:
          font_file = FONT_10X10_FILE_KOR;
-         font_size = FONT_10X10_SIZE_KOR;
          glyph_min = FONT_10X10_GLYPH_MIN_KOR;
          glyph_max = FONT_10X10_GLYPH_MAX_KOR;
          break;
       case RETRO_LANGUAGE_RUSSIAN:
          font_file = FONT_10X10_FILE_RUS;
-         font_size = FONT_10X10_SIZE_RUS;
          glyph_min = FONT_10X10_GLYPH_MIN_RUS;
          glyph_max = FONT_10X10_GLYPH_MAX_RUS;
          break;
@@ -386,7 +315,8 @@ bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
    }
 
    bitmapfont_10x10_path(font_path, sizeof(font_path), font_file);
-   return bitmapfont_10x10_read(font_path, font_size, glyph_min, glyph_max);
+   return bitmapfont_read_sheet(font_path, FONT_10X10_WIDTH, FONT_10X10_HEIGHT,
+         glyph_min, glyph_max);
 }
 
 #if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA)
@@ -400,7 +330,7 @@ struct bitmapfont_preload
 static void bitmapfont_han_worker(void *data)
 {
    struct bitmapfont_preload *job = (struct bitmapfont_preload*)data;
-   job->font = bitmapfont_10x10_read(job->path, FONT_10X10_SIZE_CHN,
+   job->font = bitmapfont_read_sheet(job->path, FONT_10X10_WIDTH, FONT_10X10_HEIGHT,
          FONT_10X10_GLYPH_MIN_CHN, FONT_10X10_GLYPH_MAX_CHN);
 }
 
