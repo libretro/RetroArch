@@ -122,5 +122,5 @@ S_BOOL(menu_backdrop_blur, MENU_BACKDROP_BLUR,
       "menu_backdrop_blur",
       DEFAULT_MENU_BACKDROP_BLUR, SD_FLAG_NONE, 0, 0,
       "Background Blur",
-      "Blur the menu behind message boxes and the on-screen keyboard, where the video driver can.")
+      "Blur the menu behind message boxes, the on-screen keyboard and plastic XMB options panels, where the video driver can.")
 #endif

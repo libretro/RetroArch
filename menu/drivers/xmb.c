@@ -7673,6 +7673,23 @@ static void xmb_draw_context_surface(const xmb_handle_t *xmb,
    }
 }
 
+static void xmb_draw_context_blur(const xmb_handle_t *xmb,
+      const video_frame_info_t *video, void *userdata, gfx_display_t *display,
+      const xmb_context_layout_t *layout)
+{
+   /* A moving clipped rect would resize the backend's blur targets.
+    * Keep the slide cheap and use the reusable targets once it settles. */
+   if (!video->menu.backdrop_blur
+         || !(video->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE)
+         || xmb->context_progress < 1 || xmb->context_closing
+         || video->menu.msgbox || menu_input_dialog_get_display_kb()
+         || *MENU_STATE_TEXT(menu_state_get_ptr()->driver_data))
+      return;
+   gfx_display_draw_blur(display, userdata, video->dims, layout->x, 0,
+         VIDEO_SCALE_PACK(layout->width, VIDEO_SCALE_H(video->dims)),
+         xmb->alpha, 0);
+}
+
 static void xmb_draw_context_panel(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, bool shadows, void *userdata,
       gfx_display_t *p_disp, file_list_t *list, size_t selection,
@@ -7694,6 +7711,8 @@ static void xmb_draw_context_panel(xmb_handle_t *xmb,
          config_get_ptr()->uints.menu_xmb_animation_move_up_down <= 1);
    xmb_context_layout(xmb, video_info->dims, selection, &layout);
    cues = xmb_context_scroll_cues(&layout, list->size);
+   /* Blur before beginning the panel's blend group. */
+   xmb_draw_context_blur(xmb, video_info, userdata, p_disp, &layout);
    for (j = 0; j < 16; j += 4)
       color[j] = color[j + 1] = color[j + 2] = backdrop;
    gfx_display_blend_begin(p_disp->dispctx, userdata);

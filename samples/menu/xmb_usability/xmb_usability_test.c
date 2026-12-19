@@ -51,6 +51,10 @@ static unsigned reset_calls;
 static float measured_alpha;
 static unsigned quad_calls;
 static unsigned invalid_quads;
+static unsigned blur_calls, blur_dims;
+static int blur_x, blur_y;
+static float blur_alpha, blur_dim;
+static bool blur_available;
 static bool surface_audit, surface_borrowed;
 static float *surface_colors;
 static unsigned surface_calls;
@@ -1674,6 +1678,70 @@ static void xmb_test_context_surface(xmb_handle_t *xmb)
    surface_colors = NULL;
 }
 
+static bool xmb_test_blur_rect(void *data, unsigned video_dims,
+      int x, int y, unsigned dims, float alpha, float dim)
+{
+   (void)data;
+   (void)video_dims;
+   blur_calls++;
+   blur_x = x; blur_y = y; blur_dims = dims;
+   blur_alpha = alpha; blur_dim = dim;
+   return blur_available;
+}
+
+static void xmb_test_context_blur(xmb_handle_t *xmb)
+{
+   video_frame_info_t video = {0};
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = display->dispctx;
+   xmb_context_layout_t layout;
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE;
+   video.menu.backdrop_blur = true;
+   backend.blur_rect = xmb_test_blur_rect;
+   display->dispctx = &backend;
+   xmb_context_clear(xmb);
+   xmb->alpha = 0.5f;
+   xmb->context_progress = 1;
+   xmb_context_layout(xmb, video.dims, 0, &layout);
+   blur_calls = 0;
+   blur_available = true;
+   xmb_draw_context_blur(xmb, &video, NULL, display, &layout);
+   CHECK(blur_calls == 1 && blur_x == layout.x && blur_y == 0
+         && VIDEO_SCALE_W(blur_dims) == (unsigned)layout.width
+         && VIDEO_SCALE_H(blur_dims) == 720 && blur_alpha == 0.5f && blur_dim == 0,
+         "settled plastic options blur only their backdrop without extra dimming");
+   blur_calls = 0;
+   xmb->context_progress = 0.5f;
+   xmb_draw_context_blur(xmb, &video, NULL, display, &layout);
+   xmb->context_progress = 1;
+   xmb->context_closing = true;
+   xmb_draw_context_blur(xmb, &video, NULL, display, &layout);
+   CHECK(blur_calls == 0, "sliding options do not resize blur targets");
+   xmb->context_closing = false;
+   video.menu.msgbox = "modal";
+   xmb_draw_context_blur(xmb, &video, NULL, display, &layout);
+   CHECK(blur_calls == 0, "a modal backdrop does not compete with context blur targets");
+   video.menu.msgbox = NULL;
+   video.menu.backdrop_blur = false;
+   xmb_draw_context_blur(xmb, &video, NULL, display, &layout);
+   video.menu.backdrop_blur = true;
+   video.menu.flags = 0;
+   xmb_draw_context_blur(xmb, &video, NULL, display, &layout);
+   CHECK(blur_calls == 0, "context blur requires both appearance preferences");
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE;
+   blur_available = false;
+   xmb_draw_context_blur(xmb, &video, NULL, display, &layout);
+   CHECK(blur_calls == 1, "unavailable backend blur leaves surface rendering free to continue");
+   backend.blur_rect = NULL;
+   xmb_draw_context_blur(xmb, &video, NULL, display, &layout);
+   CHECK(blur_calls == 1, "drivers without blur keep their ordinary surface path");
+   display->dispctx = saved;
+   xmb->alpha = 1;
+   xmb_context_clear(xmb);
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1976,6 +2044,7 @@ int main(int argc, char **argv)
    xmb_test_context_footer(xmb);
    xmb_test_context_ticker(xmb);
    xmb_test_context_surface(xmb);
+   xmb_test_context_blur(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();
