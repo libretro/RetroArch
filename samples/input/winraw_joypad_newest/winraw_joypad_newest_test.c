@@ -406,6 +406,8 @@ int main(void)
    {
       union { RAWHID hid; BYTE bytes[16]; } successor;
       BYTE mixed[] = { 2, 7, 8, 9,  1, 0, 0, 0,  1, 4, 5, 6 };
+      BYTE prior[] = { 1, 0, 0, 0, 0,  2, 1, 0, 0, 0,  3, 9, 0, 0, 0 };
+      BYTE updates[] = { 2, 8, 0, 0,  1, 4, 0, 0 };
       BYTE interleaved[] = { 1, 0, 0, 0,  2, 7, 8, 9,  3, 4, 5, 6,
                              2, 8, 9, 0,  1, 1, 2, 3 };
       winraw_joypad_held_t *held = &winraw_joypad_held[0];
@@ -440,6 +442,23 @@ int main(void)
             || held->data[held->order[2]][0] != 1)
       {
          printf("FAIL: interleaved records needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_parse_held();
+
+      /* ID 3 already owns the last slot. Dropping ID 1 must leave
+       * those five bytes in place while the four-byte updates arrive. */
+      winraw_joypad_take_hid(HELD, prior, 5, 3, NULL);
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, updates, 4, 2, &successor.hid);
+      memset(updates, 0, sizeof(updates));
+      winraw_joypad_take_hid(HELD, successor.hid.bRawData, 4, 1, NULL);
+      if (report_copies != 2 || held->count != 3
+            || held->order[0] != 2 || held->size[2] != 5
+            || held->data[2][1] != 9 || held->data[held->order[1]][1] != 8
+            || held->data[held->order[2]][0] != 1)
+      {
+         printf("FAIL: owned last slot needed %u copies\n", report_copies);
          failures++;
       }
       winraw_joypad_parse_held();

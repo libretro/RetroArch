@@ -248,7 +248,7 @@ static unsigned winraw_joypad_polls_since_look   = 0;
 typedef struct
 {
    uint8_t  count;                              /* report IDs held */
-   uint8_t  order[WINRAW_JOYPAD_HELD_IDS];      /* their slots, the newest last */
+   uint8_t  order[WINRAW_JOYPAD_HELD_IDS];      /* oldest to newest, then free slots */
    uint16_t size[WINRAW_JOYPAD_HELD_IDS];
    BYTE     data[WINRAW_JOYPAD_HELD_IDS][WINRAW_JOYPAD_HELD_BYTES];
 } winraw_joypad_held_t;
@@ -2053,9 +2053,12 @@ static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
    {
       if (held->count == WINRAW_JOYPAD_HELD_IDS)
          winraw_joypad_parse_held_slot(slot, pending);
-      /* order[] holds 0..count-1 in some order, so count is free */
-      k                            = held->count;
-      held->order[held->count++]   = (uint8_t)k;
+      /* Keep every slot in order[] so a discarded report frees its
+       * slot just by reducing count, without moving any report bytes. */
+      if (!held->count)
+         for (i = 0; i < WINRAW_JOYPAD_HELD_IDS; i++)
+            held->order[i] = (uint8_t)i;
+      k = held->order[held->count++];
    }
 
    if (pending)
@@ -2105,7 +2108,10 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
     * flush both previously held and borrowed reports in order. */
    held = &winraw_joypad_held[slot];
    for (i = 0; i < held->count; i++)
-      pending[i] = held->data[i];
+   {
+      unsigned k = held->order[i];
+      pending[k] = held->data[k];
+   }
    winraw_joypad_hold_report(slot, data, report_size, pending);
    while (--count)
    {
@@ -2114,31 +2120,16 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
          continue;
       winraw_joypad_hold_report(slot, data, report_size, pending);
    }
-   /* Wait until after any fifth-ID flush to discard the newest ID.
-    * Keep storage dense by redirecting a borrowed tail into the gap.
-    * An owned tail would require another copy, so leave it in place. */
+   /* A fifth ID must still flush its predecessors before we discard
+    * the report replaced by the next record. */
    if (following && following->bRawData[0] == data[0])
-   {
-      unsigned tail = held->count - 1;
-      unsigned drop = held->order[tail];
-      if (drop == tail)
-         held->count--;
-      else if (pending[tail] != held->data[tail])
-      {
-         /* Both slots borrow reports of the same size from this record. */
-         pending[drop] = pending[tail];
-         for (i = 0; i < tail; i++)
-            if (held->order[i] == tail)
-            {
-               held->order[i] = (uint8_t)drop;
-               break;
-            }
-         held->count--;
-      }
-   }
+      held->count--;
    for (i = 0; i < held->count; i++)
-      if (pending[i] != held->data[i])
-         memcpy(held->data[i], pending[i], held->size[i]);
+   {
+      unsigned k = held->order[i];
+      if (pending[k] != held->data[k])
+         memcpy(held->data[k], pending[k], held->size[k]);
+   }
 }
 
 /* ------------------------------------------------------------------ */
