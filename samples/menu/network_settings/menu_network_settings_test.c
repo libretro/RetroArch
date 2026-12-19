@@ -1512,10 +1512,22 @@ static void check_browser_badges(void)
       if (item.type == FILE_TYPE_PLAIN)
       {
          menu_cbs_init_bind_label(&cbs, item.path, "", item.type, 0);
-         CHECK(menu_cbs_get_file_caption(&item) == item.path,
-               "plain caption borrows the browser path");
+         CHECK(!cbs.action_label && menu_cbs_get_file_caption(&item) == item.path,
+               "plain caption borrows the browser path without a label callback");
+         MENU_ENTRY_INITIALIZE(entry);
+         entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+         menu_entry_get(&entry, 0, 0, &list, true);
+         CHECK(string_is_equal(entry.path, item.path),
+               "plain title falls back to the represented path");
          cbs.file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
          CHECK(!menu_cbs_get_file_caption(&item), "formatted captions require resolution");
+         item.path = "Example.rom";
+         MENU_ENTRY_INITIALIZE(entry);
+         entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+         menu_entry_get_draw(&entry, 0, &list);
+         CHECK(string_is_equal(entry.rich_label, "Example"),
+               "hidden extension works without a label callback");
+         item.path = "Example";
          cbs.file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
       }
       badge = menu_cbs_get_file_badge(&item, &width);

@@ -2866,17 +2866,13 @@ static const char *pix16_entry_label(const menu_entry_t *entry)
    return *entry->rich_label ? entry->rich_label : entry->path;
 }
 
-/* The view lasts until the next use of pix->entry. menu_entry_get
- * requests the represented path itself when a label callback returns
- * an empty string. Request it explicitly if there is no callback. */
+/* The resolver falls back to the represented path for empty titles.
+ * The view lasts until the next use of pix->entry. */
 static const char *pix16_display_label(pix16_t *pix, size_t idx)
 {
    file_list_t *list = pix16_selection_buf();
-   const menu_file_list_cbs_t *cbs = list && idx < list->size
-         ? (const menu_file_list_cbs_t*)list->list[idx].actiondata : NULL;
    MENU_ENTRY_INITIALIZE(pix->entry);
-   pix->entry.flags = cbs && cbs->action_label
-         ? MENU_ENTRY_FLAG_RICH_LABEL_ENABLED : MENU_ENTRY_FLAG_PATH_ENABLED;
+   pix->entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
    menu_entry_get(&pix->entry, 0, idx, list, true);
    return pix16_entry_label(&pix->entry);
 }

@@ -35,21 +35,12 @@ static int (func)(file_list_t *list, unsigned type, unsigned i, const char *labe
    return 0; \
 }
 
-static int action_bind_label_generic(
-      file_list_t *list,
-      unsigned type, unsigned i,
-      const char *label, const char *path,
-      char *s, size_t len)
-{
-   return 0;
-}
-
 const char *menu_cbs_get_file_caption(const struct item_file *item)
 {
    const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
    if (!cbs || cbs->setting || cbs->action_sublabel
          || cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL
-         || (cbs->action_label && cbs->action_label != action_bind_label_generic)
+         || cbs->action_label
          || !menu_entry_is_filename(item->type))
       return NULL;
    return item->path;
@@ -226,7 +217,7 @@ int menu_cbs_init_bind_label(menu_file_list_cbs_t *cbs,
    if (!cbs)
       return -1;
 
-   BIND_ACTION_LABEL(cbs, action_bind_label_generic);
+   cbs->action_label = NULL;
 
    if (cbs->enum_idx == MSG_UNKNOWN)
       return 0;

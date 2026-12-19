@@ -708,14 +708,15 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
          path_enabled = false;
       }
 
-      if (    (entry_flags & MENU_ENTRY_FLAG_RICH_LABEL_ENABLED)
-            && cbs->action_label)
+      /* Extension formatting and the represented path fallback also
+       * apply to rows without a custom label callback. */
+      if (entry_flags & MENU_ENTRY_FLAG_RICH_LABEL_ENABLED)
       {
          if (cbs->file_extension_state != MENU_FILE_BROWSER_EXTENSION_STATE_FULL
                && path && *path)
             menu_file_browser_format_display_name(path, cbs,
                   entry->rich_label, sizeof(entry->rich_label), display_path == path);
-         else
+         else if (cbs->action_label)
             cbs->action_label(list, entry->type, (unsigned)i,
                   label, path, entry->rich_label, sizeof(entry->rich_label));
 
