@@ -6002,14 +6002,14 @@ static void config_set_builtin_playlist(char playlist_path[PATH_MAX_LENGTH],
       char legacy_path[PATH_MAX_LENGTH])
 {
    const size_t size = PATH_MAX_LENGTH;
-   if (reset_directory)
-      strlcpy_lit(directory, "default", DIR_MAX_LENGTH);
-   else if (*directory && !string_is_equal(directory, "default"))
+   if (!reset_directory && *directory && !string_is_equal(directory, "default"))
    {
       fill_pathname_join_special(playlist_path, directory, playlist_tag, size);
       return;
    }
 
+   /* Store the normalized default directly instead of clearing it later. */
+   *directory = '\0';
    fill_pathname_resolve_relative(legacy_path, path_config, playlist_tag, size);
    fill_pathname_join_special(playlist_path, new_path, playlist_tag, size);
 
@@ -9172,16 +9172,6 @@ static bool config_load_conf(config_file_t *conf, const char *path,
       *settings->paths.directory_thumbnails = '\0';
    if (string_is_equal(settings->paths.directory_playlist, "default"))
       *settings->paths.directory_playlist = '\0';
-   if (string_is_equal(settings->paths.directory_content_favorites, "default"))
-      *settings->paths.directory_content_favorites = '\0';
-   if (string_is_equal(settings->paths.directory_content_history, "default"))
-      *settings->paths.directory_content_history = '\0';
-   if (string_is_equal(settings->paths.directory_content_image_history, "default"))
-      *settings->paths.directory_content_image_history = '\0';
-   if (string_is_equal(settings->paths.directory_content_music_history, "default"))
-      *settings->paths.directory_content_music_history = '\0';
-   if (string_is_equal(settings->paths.directory_content_video_history, "default"))
-      *settings->paths.directory_content_video_history = '\0';
    if (string_is_equal(settings->paths.directory_runtime_log, "default"))
       *settings->paths.directory_runtime_log = '\0';
 #ifdef HAVE_MENU
