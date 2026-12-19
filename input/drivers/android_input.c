@@ -570,8 +570,6 @@ static bool android_input_lookup_name(char *s,
    JNIEnv *env             = jni_thread_getenv();
    struct android_app *app = g_android;
    jobject device;
-   jstring name;
-   const char *str;
 
    if (!env || !app || !app->activity || !app->lookupInputDevice)
       return false;
@@ -583,29 +581,29 @@ static bool android_input_lookup_name(char *s,
    if (!device)
       return false;
 
-   /* A stale port probe only needs to know whether the id resolves. */
-   if (!s)
+   /* Both outputs are optional. Reconnect probes only need the device. */
+   if (s)
    {
-      (*env)->DeleteLocalRef(env, device);
-      return true;
-   }
+      jstring name;
+      const char *str;
 
-   if (!app->getInputDeviceName)
-      goto fail_device;
-   name = (jstring)(*env)->CallObjectMethod(env, app->activity->clazz,
-         app->getInputDeviceName, device);
-   if ((*env)->ExceptionCheck(env) || !name)
-      goto fail_device;
+      if (!app->getInputDeviceName)
+         goto fail_device;
+      name = (jstring)(*env)->CallObjectMethod(env, app->activity->clazz,
+            app->getInputDeviceName, device);
+      if ((*env)->ExceptionCheck(env) || !name)
+         goto fail_device;
 
-   str = (*env)->GetStringUTFChars(env, name, NULL);
-   if (!str)
-   {
+      str = (*env)->GetStringUTFChars(env, name, NULL);
+      if (!str)
+      {
+         (*env)->DeleteLocalRef(env, name);
+         goto fail_device;
+      }
+      strlcpy(s, str, len);
+      (*env)->ReleaseStringUTFChars(env, name, str);
       (*env)->DeleteLocalRef(env, name);
-      goto fail_device;
    }
-   strlcpy(s, str, len);
-   (*env)->ReleaseStringUTFChars(env, name, str);
-   (*env)->DeleteLocalRef(env, name);
 
    if (vendorId && productId)
    {
@@ -2113,19 +2111,25 @@ static bool is_configured_as_physical_keyboard(int vendor_id, int product_id, co
          */
         for (i = 0; i < kbd_num; i++)
         {
-            char kbd_device_name[256] = { 0 };
-            int kbd_vendor_id         = 0;
-            int kbd_product_id        = 0;
+            if (compare_by_id)
+            {
+                int kbd_vendor_id  = 0;
+                int kbd_product_id = 0;
 
-            if (!engine_lookup_name(kbd_device_name, &kbd_vendor_id,
-                     &kbd_product_id, sizeof(kbd_device_name), kbd_id[i]))
-                return false;
+                if (!engine_lookup_name(NULL, &kbd_vendor_id, &kbd_product_id,
+                         0, kbd_id[i])
+                      || (vendor_id == kbd_vendor_id && product_id == kbd_product_id))
+                    return false;
+            }
+            else
+            {
+                char kbd_device_name[256];
 
-            if (compare_by_id && vendor_id == kbd_vendor_id && product_id == kbd_product_id)
-                return false;
-
-            if (!compare_by_id && string_is_equal(device_name, kbd_device_name))
-                return false;
+                if (!engine_lookup_name(kbd_device_name, NULL, NULL,
+                         sizeof(kbd_device_name), kbd_id[i])
+                      || string_is_equal(device_name, kbd_device_name))
+                    return false;
+            }
         }
         return true;
     }
@@ -3186,16 +3190,12 @@ static void android_input_pad_removed(android_input_t *android,
       struct android_app *android_app, int id)
 {
    int port;
-   char name[256];
-   int vendor_id  = 0;
-   int product_id = 0;
 
    /* The poll does not run while the app is in the background, so a
     * removal can be read long after it happened. If the id resolves
     * again, the device came back under it in the meantime and there is
     * nothing to report. */
-   name[0] = '\0';
-   if (engine_lookup_name(name, &vendor_id, &product_id, sizeof(name), id))
+   if (android_input_lookup_name(NULL, NULL, NULL, 0, id))
       return;
 
    /* A member of a group: the pad stays while others remain. The slot
