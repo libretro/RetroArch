@@ -516,6 +516,7 @@ static int rinf_start_phase(int wrap)
  * nothing per decode; the splat loop in rinf_build touches each
  * table entry once per dynamic block, which is noise. */
 #define RINF_FAST_BITS 11
+#define RINF_CL_BITS    7
 #define RINF_MAX_BITS  15
 
 struct rinf_huff
@@ -750,7 +751,7 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
       sizes[i] = 0;
    for (i = 0; i < num; i++)
    {
-      if (lengths[i] > RINF_MAX_BITS)
+      if (lengths[i] > (table == RINF_TABLE_CL ? RINF_CL_BITS : RINF_MAX_BITS))
          return 0;
       sizes[lengths[i]]++;
    }
@@ -767,7 +768,9 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
    }
    /* left > 0 means incomplete; permitted only in degenerate cases,
     * zlib accepts them for the distance table, so we allow it. */
-   if (left > 0)
+   if (left > 0 && table == RINF_TABLE_CL)
+      memset(h->fast, 0, (1 << RINF_CL_BITS) * sizeof(h->fast[0]));
+   else if (left > 0)
    {
       memset(h->fast, 0, sizeof(h->fast));
       memset(h->pfast, 0, sizeof(h->pfast));
@@ -800,6 +803,21 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
       sym           = h->firstsym[len] + (c - h->firstcode[len]);
       h->size[sym]  = (uint8_t)len;
       h->value[sym] = (uint16_t)i;
+   }
+
+   /* Code-length codes use at most seven bits and never need packed
+    * entries. Fill their 128 slots directly in canonical order. */
+   if (table == RINF_TABLE_CL)
+   {
+      for (i = 0; i < k; i++)
+      {
+         int len = h->size[i];
+         int c   = h->firstcode[len] + (i - h->firstsym[len]);
+         int rev = rinf_rev8[c] >> (8 - len);
+         for (; rev < (1 << RINF_CL_BITS); rev += 1 << len)
+            h->fast[rev] = (uint16_t)((h->value[i] << 4) | len);
+      }
+      return 1;
    }
 
    /* Populate the fast tables by doubling, as libdeflate does.  A code
@@ -861,7 +879,8 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
 
 /* Decode one symbol; returns -1 if not enough bits are buffered yet
  * (caller should suspend), otherwise the symbol. */
-static int rinf_decode(struct rinflate *s, struct rinf_huff *h)
+static int rinf_decode_mask(struct rinflate *s, struct rinf_huff *h,
+      unsigned mask)
 {
    int len, sym;
    uint32_t rev, cur;
@@ -875,7 +894,7 @@ static int rinf_decode(struct rinflate *s, struct rinf_huff *h)
       s->bitcnt += 8;
    }
 
-   f = h->fast[s->bitbuf & ((1 << RINF_FAST_BITS) - 1)];
+   f = h->fast[s->bitbuf & mask];
    if (f)
    {
       len = f & 15;
@@ -911,6 +930,11 @@ static int rinf_decode(struct rinflate *s, struct rinf_huff *h)
    return -2;
 }
 
+
+static INLINE int rinf_decode(struct rinflate *s, struct rinf_huff *h)
+{
+   return rinf_decode_mask(s, h, (1u << RINF_FAST_BITS) - 1);
+}
 
 /* order of code-length code lengths (RFC 1951 3.2.7) */
 static const uint8_t rinf_clc_order[19] = {
@@ -1040,7 +1064,8 @@ void rinflate_reset(void *data, int window_bits)
     * to be zeroed. The tables are safe because have_tables and
     * fixed_loaded are cleared, so any stream must rebuild them before
     * a symbol is decoded, and rinf_build writes every entry a code of
-    * its own can reach.
+    * its own can reach. Dynamic headers initialize cl_lengths and
+    * fill the used prefix of lengths before building either table.
     *
     * Everything else is set to the same value calloc would have
     * produced. Fields are listed rather than memset in bulk so that
@@ -1084,8 +1109,6 @@ void rinflate_reset(void *data, int window_bits)
    s->hlit             = 0;
    s->hdist            = 0;
    s->hclen            = 0;
-   memset(s->cl_lengths, 0, sizeof(s->cl_lengths));
-   memset(s->lengths,    0, sizeof(s->lengths));
    s->lengths_have     = 0;
    s->clcodes_read     = 0;
    s->clcode_built     = 0;
@@ -1442,7 +1465,8 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
                s->clcodes_read = 0;
                s->clcode_built = 0;
                s->cl_pending_sym = -1;
-               memset(s->lengths, 0, sizeof(s->lengths));
+               /* Only the code-length alphabet has implicit zeros.
+                * The other two alphabets encode even zero runs. */
                memset(s->cl_lengths, 0, sizeof(s->cl_lengths));
             }
             /* read hclen code-length-code lengths */
@@ -1470,7 +1494,8 @@ int rinflate_process(void *data, size_t *read, size_t *wrote)
                int sym = s->cl_pending_sym;
                if (sym < 0)
                {
-                  sym = rinf_decode(s, &s->lencode);
+                  sym = rinf_decode_mask(s, &s->lencode,
+                        (1u << RINF_CL_BITS) - 1);
                   if (sym == -1) goto suspend;
                   if (sym < 0) { goto error; }
                }
