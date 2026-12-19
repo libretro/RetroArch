@@ -4532,32 +4532,76 @@ const float *menu_setting_response_samples(void)
    return samples;
 }
 
-/* Two 7x7 D-pads and an arrow, centered on (x,y). Show what the
- * core receives for Left, matching input_rotation_dpad(). */
-void menu_rotation_draw(void *ctx, unsigned dims, int x, int y,
+/* Each mask uses clockwise bits starting at Up. Priority modes show
+ * one direction held before the other arrives. A simultaneous press
+ * would instead give neutral for both (see input_socd_axis). */
+void menu_dpad_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
    const settings_t *settings = config_get_ptr();
-   unsigned turns = settings->uints.input_rotation;
+   unsigned first = 0, held, result;
    unsigned pad, i;
    int u = (int)unit;
-   if (turns == INPUT_ROTATION_AUTO)
-      turns = settings->uints.video_rotation;
-   for (pad = 0; pad < 2; pad++)
+   if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION)
    {
-      unsigned active = pad ? (3 + turns) & 3 : 3;
-      int cx = pad ? x + 8 * u : x - 8 * u;
+      unsigned turns = settings->uints.input_rotation;
+      if (turns == INPUT_ROTATION_AUTO)
+         turns = settings->uints.video_rotation;
+      held   = 1u << 3;
+      result = 1u << ((3 + turns) & 3);
+   }
+   else
+   {
+      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL;
+      unsigned mode = vertical ? settings->uints.input_socd_vertical
+                               : settings->uints.input_socd_horizontal;
+      unsigned earlier = vertical ? 1u << 2 : 1u << 3;
+      unsigned later   = vertical ? 1u : 1u << 1;
+      held = earlier | later;
+      switch (mode)
+      {
+         case INPUT_SOCD_NEUTRAL:
+            result = 0;
+            break;
+         case INPUT_SOCD_FIRST:
+         case INPUT_SOCD_LAST:
+            first = earlier;
+            result = mode == INPUT_SOCD_FIRST ? earlier : later;
+            break;
+         case INPUT_SOCD_UP:
+            result = 1u;
+            break;
+         default:
+            result = held;
+            break;
+      }
+   }
+
+   for (pad = first ? 0 : 1; pad < 3; pad++)
+   {
+      unsigned mask = pad == 0 ? first : pad == 1 ? held : result;
+      int cx = first ? x + ((int)pad - 1) * 11 * u
+                     : x + (pad == 1 ? -8 : 8) * u;
       for (i = 0; i < 4; i++)
       {
+         bool active = (mask & (1u << i)) != 0;
          /* Use shorter idle arms on single-color bitmap displays. */
-         int size = i != active && idle == color ? 1 : 2;
+         int size = !active && idle == color ? 1 : 2;
          int dx = i == 1 ? 4 - size : i == 3 ? -3 : -1;
          int dy = i == 2 ? 4 - size : i == 0 ? -3 : -1;
          rect(ctx, dims, cx + dx * u, y + dy * u,
                (i & 1 ? size : 3) * u, (i & 1 ? 3 : size) * u,
-               i == active ? color : idle);
+               active ? color : idle);
+      }
+      if (first && pad < 2)
+      {
+         rect(ctx, dims, cx + 5 * u, y - u, u, u, color);
+         rect(ctx, dims, cx + 6 * u, y, u, u, color);
+         rect(ctx, dims, cx + 5 * u, y + u, u, u, color);
       }
    }
+   if (first)
+      return;
    rect(ctx, dims, x - 2 * u, y, 5 * u, u, color);
    for (i = 0; i < 2; i++)
    {
@@ -4683,14 +4727,15 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    bool input_travel;
    if (width < 40 || alpha <= 0)
       return;
-   if (menu_setting_is_rotation(entry))
+   if (menu_setting_has_dpad(entry))
    {
       struct grid_gpu_ctx ctx;
       ctx.disp = disp;
       ctx.userdata = userdata;
       ctx.font = NULL;
-      menu_rotation_draw(&ctx, dims, x + (int)width / 2, y,
-            MAX(1u, width / 24), (color >> 8) | (color << 24),
+      menu_dpad_draw(entry, &ctx, dims, x + (int)width / 2, y,
+            MAX(1u, width / (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION ? 24 : 30)),
+            (color >> 8) | (color << 24),
             (color >> 8) | ((uint32_t)(alpha * 85) << 24), grid_gpu_rect);
       return;
    }

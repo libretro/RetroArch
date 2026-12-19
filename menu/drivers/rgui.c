@@ -6625,7 +6625,7 @@ static void rgui_render_toggle_switch(
          color, shadow_color);
 }
 
-static void rgui_rotation_rect(void *ctx, unsigned dims, int x, int y,
+static void rgui_dpad_rect(void *ctx, unsigned dims, int x, int y,
       unsigned w, unsigned h, uint32_t color)
 {
    rgui_t *rgui = (rgui_t*)ctx;
@@ -6649,11 +6649,11 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
 
    if (step < 2 || !height)
       return;
-   if (menu_setting_is_rotation(entry))
+   if (menu_setting_has_dpad(entry))
    {
-      menu_rotation_draw(rgui, dims, left + step * count / 2, y + height,
-            MAX(1u, MIN(5 * cell / 24, rgui->font_height_stride / 8)),
-            color, color, rgui_rotation_rect);
+      menu_dpad_draw(entry, rgui, dims, left + step * count / 2, y + height,
+            MAX(1u, MIN(5 * cell / 30, rgui->font_height_stride / 8)),
+            color, color, rgui_dpad_rect);
       return;
    }
    if (menu_setting_is_response(entry))
@@ -8058,16 +8058,18 @@ static void rgui_render(void *data, unsigned dims,
                   entry_title_max_len -= 2;
                }
                /* Reserve a scale only when the label keeps at least
-                * fourteen columns and the value fits without scrolling. */
+                * fourteen columns. D-pad diagrams have a fixed footprint
+                * and can sit beside a scrolling priority name. */
                if ((entry_selected || menu_picker_channel(entry))
                      && entry_title_max_len >= entry_value_len + 22
                      && menu_setting_has_scale(entry)
-                     && entry_value_len && (rgui_full_width_layout
-                        ? value_chars : utf8len(entry_value)) <= entry_value_len)
+                     && entry_value_len && (menu_setting_has_dpad(entry)
+                        || (rgui_full_width_layout ? value_chars : utf8len(entry_value))
+                           <= entry_value_len))
                {
                   input_travel = menu_setting_input_travel(entry,
                         5 * rgui->font_width_stride, 1, &travel);
-                  if (menu_setting_is_rotation(entry))
+                  if (menu_setting_has_dpad(entry))
                      scale_count = 5;
                   else if (menu_setting_is_response(entry))
                      scale_count = MENU_RESPONSE_SAMPLES;

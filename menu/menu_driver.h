@@ -960,18 +960,20 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
 }
 
-static INLINE bool menu_setting_is_rotation(const menu_entry_t *entry)
+static INLINE bool menu_setting_has_dpad(const menu_entry_t *entry)
 {
    return entry->setting_type == ST_UINT
-         && entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION;
+         && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ROTATION
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL);
 }
 
 static INLINE bool menu_setting_has_diagram(const menu_entry_t *entry)
 {
-   return menu_setting_is_response(entry) || menu_setting_is_rotation(entry);
+   return menu_setting_is_response(entry) || menu_setting_has_dpad(entry);
 }
 
-void menu_rotation_draw(void *ctx, unsigned dims, int x, int y,
+void menu_dpad_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect);
 
 #define MENU_RESPONSE_SAMPLES 10
