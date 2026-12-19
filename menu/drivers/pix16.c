@@ -31,6 +31,7 @@
 
 #include <string/stdstring.h>
 #include <lists/file_list.h>
+#include <compat/intrinsics.h>
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <retro_inline.h>
@@ -3001,7 +3002,8 @@ static void pix16_effect_icon(pix16_t *pix, enum msg_hash_enums id,
       {0x07e0,0x0810,0x0030,0x01c0,0x0180,0x0000,0x0180}  /* Random */
    };
    const uint16_t *pattern;
-   unsigned row;
+   int left, right, row, end;
+   unsigned mask;
    if (id == MENU_ENUM_LABEL_MENU_PIX16_TRANSITION)
    {
       if (index >= ARRAY_SIZE(transitions))
@@ -3014,17 +3016,24 @@ static void pix16_effect_icon(pix16_t *pix, enum msg_hash_enums id,
          return;
       pattern = backgrounds[index];
    }
-   for (row = 0; row < 7; row++)
+   /* Bit 15 is the left edge. Clip before forming a pointer into
+    * the borrowed framebuffer, even when only a sliver is visible. */
+   left  = MAX(x, pix->clip_x0);
+   right = MIN(x + 16, pix->clip_x1);
+   row   = MAX(y, pix->clip_y0);
+   end   = MIN(y + 7, pix->clip_y1);
+   if (left >= right || row >= end)
+      return;
+   mask = (0xffffu >> (left - x)) & (0xffffu << (x + 16 - right));
+   for (; row < end; row++)
    {
-      unsigned bits = pattern[row];
-      int col;
-      for (col = 0; col < 16; col++)
+      unsigned bits = pattern[row - y] & mask;
+      uint16_t *dst = pix->fb + (size_t)(row - pix->fb_y) * pix->fb_stride
+            + (left - pix->fb_x);
+      while (bits)
       {
-         int start = col;
-         while (col < 16 && (bits & (0x8000u >> col)))
-            col++;
-         if (col > start)
-            pix16_fill(pix, x + start, y + (int)row, col - start, 1, color);
+         dst[(x + 15 - left) - compat_ctz(bits)] = color;
+         bits &= bits - 1;
       }
    }
 }
