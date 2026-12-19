@@ -884,7 +884,22 @@ static bool core_option_manager_parse_variable(
    if (!core_option_manager_copy_key_desc(option, var->key, var->value, desc_len))
       return false;
 
-   option->vals       = string_split_packed(val_start, "|");
+   /* Packed splitting skips empty tokens. A legacy option with
+    * no tokens (e.g. link_test_dupe_frames) still needs a readable
+    * default at index zero. */
+   while (*val_start == '|')
+      val_start++;
+   if (*val_start)
+      option->vals = string_split_packed(val_start, "|");
+   else
+   {
+      char *empty;
+      if (!(option->vals = string_list_new_packed(1, 1, &empty)))
+         return false;
+      *empty = '\0';
+      option->vals->elems[0].data     = empty;
+      option->vals->elems[0].userdata = NULL;
+   }
 
    if (!option->vals)
       return false;

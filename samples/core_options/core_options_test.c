@@ -304,6 +304,25 @@ static void t_config_paths(void)
    core_option_manager_free(opt);
 }
 
+static void t_legacy_empty(void)
+{
+   static const struct retro_variable vars[] = {
+      { "t_empty", "Empty; " },
+      { "t_separators", "Separators; ||" },
+      { NULL, NULL },
+   };
+   size_t i;
+   core_option_manager_t *opt = core_option_manager_new_vars(NULL, NULL, vars);
+   CHECK(opt != NULL, "legacy empty defaults");
+   if (!opt)
+      return;
+   CHECK(core_option_manager_get_idx(opt, "t_empty", &i)
+         && !strcmp(core_option_manager_get_val(opt, i), ""), "empty default");
+   CHECK(core_option_manager_get_idx(opt, "t_separators", &i)
+         && !strcmp(core_option_manager_get_val(opt, i), ""), "separator-only default");
+   core_option_manager_free(opt);
+}
+
 static void t_legacy(void)
 {
    core_option_manager_t *opt;
@@ -427,6 +446,7 @@ int main(void)
    t_v2_allocation_failures();
    t_config_paths();
    t_legacy();
+   t_legacy_empty();
    t_lookup(30);
    t_lookup(64);
    t_lookup(65);
