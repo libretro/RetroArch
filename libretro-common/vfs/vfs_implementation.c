@@ -6205,6 +6205,12 @@ int retro_vfs_rmdir_impl(const char *dir)
 #define VFS_WIN32_NAME_UTF8_MAX (MAX_PATH * 3 + 1)
 #endif
 
+#if defined(HAVE_NFSCLIENT) || (defined(ANDROID) && defined(HAVE_SAF)) \
+      || !(defined(_WIN32) || defined(VITA) \
+            || defined(VFS_HAVE_FSTATAT))
+#define VFS_NEED_DIRENT_PATH
+#endif
+
 #ifdef VFS_FRONTEND
 struct retro_vfs_dir_handle
 #else
@@ -6212,6 +6218,10 @@ struct libretro_vfs_implementation_dir
 #endif
 {
    char *orig_path; /* Owned tail storage following the handle. */
+#ifdef VFS_NEED_DIRENT_PATH
+   char *entry_path;
+   size_t entry_prefix_len;
+#endif
 #ifdef HAVE_ASSET_MOUNTS
    struct string_list *children;
    size_t child;
@@ -7566,6 +7576,30 @@ const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *rdir
    }
 }
 
+#ifdef VFS_NEED_DIRENT_PATH
+/* Borrowed until the next path lookup on this directory or closedir.
+ * Rebuild the name each time, since readdir may reuse its entry. */
+static char *vfs_dirent_path(libretro_vfs_implementation_dir *rdir,
+      const char *name)
+{
+   if (!name || !rdir->orig_path)
+      return NULL;
+   if (!rdir->entry_path)
+   {
+      rdir->entry_path = (char*)malloc(PATH_MAX_LENGTH);
+      if (!rdir->entry_path)
+         return NULL;
+      rdir->entry_prefix_len = fill_pathname_join_special(
+            rdir->entry_path, rdir->orig_path, "", PATH_MAX_LENGTH);
+   }
+   if (strlcpy(rdir->entry_path + rdir->entry_prefix_len, name,
+            PATH_MAX_LENGTH - rdir->entry_prefix_len)
+         >= PATH_MAX_LENGTH - rdir->entry_prefix_len)
+      return NULL;
+   return rdir->entry_path;
+}
+#endif
+
 #if !defined(_WIN32) && !defined(VITA) && !defined(__PSL1GHT__) && !defined(__PS3__)
 /* Split out of retro_vfs_dirent_is_dir_impl() so that the d_type test
  * there does not carry this one's frame. Filesystems that populate
@@ -7581,16 +7615,8 @@ static VFS_NOINLINE bool retro_vfs_dirent_is_dir_stat(
    return entry && fstatat(dirfd(rdir->directory), entry->d_name, &buf, 0) == 0
          && S_ISDIR(buf.st_mode);
 #else
-   bool        is_dir;
-   char       *path = (char*)malloc(PATH_MAX_LENGTH);
-
-   if (!path)
-      return false;
-   fill_pathname_join_special(path, rdir->orig_path,
-         retro_vfs_dirent_get_name_impl(rdir), PATH_MAX_LENGTH);
-   is_dir = stat(path, &buf) == 0 && S_ISDIR(buf.st_mode);
-   free(path);
-   return is_dir;
+   const char *path = vfs_dirent_path(rdir, retro_vfs_dirent_get_name_impl(rdir));
+   return path && stat(path, &buf) == 0 && S_ISDIR(buf.st_mode);
 #endif
 }
 #endif
@@ -7664,17 +7690,9 @@ static VFS_NOINLINE bool retro_vfs_dirent_is_link_slow(
       libretro_vfs_implementation_dir *rdir)
 {
    struct stat st;
-   char *path;
-   bool link                  = true;
    const struct dirent *entry = (const struct dirent*)rdir->entry;
-   if (!rdir->orig_path || !(path = (char*)malloc(PATH_MAX_LENGTH)))
-      return true;
-   fill_pathname_join_special(path, rdir->orig_path, entry->d_name,
-         PATH_MAX_LENGTH);
-   if (lstat(path, &st) == 0)
-      link = S_ISLNK(st.st_mode) != 0;
-   free(path);
-   return link;
+   const char *path = vfs_dirent_path(rdir, entry->d_name);
+   return !path || lstat(path, &st) != 0 || S_ISLNK(st.st_mode);
 }
 #endif
 
@@ -7815,21 +7833,12 @@ bool retro_vfs_path_is_link_impl(const char *path)
  * so the fast paths do not carry its frame, and the joined path is on
  * the heap to keep this one within the 2 KiB thread-stack budget.  Only
  * compiled where some branch of dirent_stat reaches it. */
-#if defined(HAVE_NFSCLIENT) || (defined(ANDROID) && defined(HAVE_SAF)) \
-      || !(defined(_WIN32) || defined(VITA) \
-            || defined(VFS_HAVE_FSTATAT))
+#ifdef VFS_NEED_DIRENT_PATH
 static VFS_NOINLINE int retro_vfs_dirent_stat_slow(
       libretro_vfs_implementation_dir *rdir, int64_t *size, int64_t *mtime)
 {
-   char       *path;
-   int         flags;
-   const char *name = retro_vfs_dirent_get_name_impl(rdir);
-   if (!name || !rdir->orig_path || !(path = (char*)malloc(PATH_MAX_LENGTH)))
-      return 0;
-   fill_pathname_join_special(path, rdir->orig_path, name, PATH_MAX_LENGTH);
-   flags = retro_vfs_stat_full(path, size, mtime);
-   free(path);
-   return flags;
+   const char *path = vfs_dirent_path(rdir, retro_vfs_dirent_get_name_impl(rdir));
+   return path ? retro_vfs_stat_full(path, size, mtime) : 0;
 }
 #endif
 
@@ -7963,6 +7972,9 @@ int retro_vfs_closedir_impl(libretro_vfs_implementation_dir *rdir)
 #endif
    }
 
+#ifdef VFS_NEED_DIRENT_PATH
+   free(rdir->entry_path);
+#endif
    free(rdir);
    return ret;
 }
