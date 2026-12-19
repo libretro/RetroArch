@@ -944,6 +944,16 @@ static void menu_tiles_bulk_select(const file_list_t *list, const char *path,
          }
          if (!*line || strchr(line, '\r'))
             continue;
+         /* Windows Copy as path quotes each absolute path separately.
+          * Keep literal quotes on bare filenames where they are legal. */
+         if (*line == '"' && path_is_absolute(line + 1))
+         {
+            char *end = line + strlen(line) - 1;
+            if (*end != '"')
+               continue;
+            *end = 0;
+            line++;
+         }
          name = path_basename_nocompression(line);
          if (name != line && (!path_is_absolute(line) ||
                !menu_tiles_in_directory(line, path)))

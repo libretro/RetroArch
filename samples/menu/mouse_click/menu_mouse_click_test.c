@@ -1089,7 +1089,7 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    size_t depth;
    unsigned i;
    FILE *fp;
-   snprintf(root, sizeof(root), "%s/batch", fixture);
+   snprintf(root, sizeof(root), "%s/batch files", fixture);
    snprintf(dest, sizeof(dest), "%s/folder", root);
    CHECK(path_mkdir(dest), "cannot create batch destination");
    for (i = 0; i < 9; i++)
@@ -1137,13 +1137,16 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    }
    /* Replace marks from mixed lines, then preserve them on a failed match. */
    snprintf(clipboard_path, sizeof(clipboard_path),
-         "1.png\r\n%s/3.png\n1.png\n%s/folder/0.png\nfolder\n", root, root);
+         "1.png\r\n\"%s/3.png\"\r\n1.png\n\"%s/folder/0.png\"\r\nfolder\n"
+         "\"%s/4.png\r\n", root, root, root);
    tiles_group_action(ok, 7);
    strlcpy(clipboard_path, "../0.png", sizeof(clipboard_path));
    tiles_group_action(ok, 7);
    tiles_group_action(ok, 6);
    CHECK(string_is_equal(clipboard_path, "1.png\n3.png"), "clipboard selection mismatch");
-   snprintf(clipboard_path, sizeof(clipboard_path), "%s/0.png\n%s/2.png", root, root);
+   /* A quoted path per line, with no newline after the last quote. */
+   snprintf(clipboard_path, sizeof(clipboard_path),
+         "\"%s/0.png\"\r\n\"%s/2.png\"", root, root);
    tiles_group_action(ok, 7);
    tiles_item_panel();
    tiles_pad(ok);
