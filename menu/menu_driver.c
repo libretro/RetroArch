@@ -15457,17 +15457,22 @@ const char *menu_button_style_label(enum menu_action action,
    pos = menu_button_position(pad, id, bind);
    if (pos >= RARCH_FIRST_CUSTOM_BIND)
    {
-      static const char *const numbers[] = {
+      /* The HID driver's extra buttons, including rear paddles, can
+       * occupy the upper half of its 32-bit button mask. */
+      static const char numbers[][4] = {
          "#0", "#1", "#2", "#3", "#4", "#5", "#6", "#7",
-         "#8", "#9", "#10", "#11", "#12", "#13", "#14", "#15"
+         "#8", "#9", "#10", "#11", "#12", "#13", "#14", "#15",
+         "#16", "#17", "#18", "#19", "#20", "#21", "#22", "#23",
+         "#24", "#25", "#26", "#27", "#28", "#29", "#30", "#31"
       };
       const struct input_bind_label *names;
       unsigned key = bind->joykey;
       names = input_config_bind_names(menu->legend_port, id);
-      if (key == NO_BTN)
-         return names->joyaxis;
-      if (!string_is_empty(names->joykey))
-         return names->joykey;
+      label = key == NO_BTN ? names->joyaxis : names->joykey;
+      if (!string_is_empty(label))
+         return label;
+      if ((label = input_autoconf_physical_label(pad, bind)))
+         return label;
       return key < ARRAY_SIZE(numbers) ? numbers[key] : NULL;
    }
    label = menu_button_default_label(pos, family);

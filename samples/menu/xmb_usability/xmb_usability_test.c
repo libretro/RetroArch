@@ -1877,6 +1877,32 @@ static void xmb_test_button_labels(void)
    input_config_bind_edit(0, search)->joykey = 13;
    CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "#13"),
          "an unprofiled physical bind uses its button number");
+   {
+      struct retro_keybind *bind = input_config_bind_edit(0, search);
+      struct input_bind_label names;
+      const struct input_bind_label *profile;
+      bind->joykey = 22;
+      CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "#22"),
+            "an extra paddle outside the RetroPad mask keeps its number");
+      input_autoconf_bind_edit(0, RARCH_MENU_TOGGLE)->joykey = 16;
+      names.joykey = strdup("PS");
+      names.joyaxis = NULL;
+      input_autoconf_bind_names_take(0, RARCH_MENU_TOGGLE, &names);
+      profile = input_autoconf_bind_names(0, RARCH_MENU_TOGGLE);
+      bind->joykey = 16;
+      CHECK(profile->joykey && menu_button_label(MENU_ACTION_SEARCH) == profile->joykey,
+            "a remap to the guide button borrows its profile name");
+      input_autoconf_bind_edit(0, RARCH_ANALOG_LEFT_X_PLUS)->joyaxis = AXIS_POS(0);
+      names.joyaxis = strdup("Left Analog X+");
+      input_autoconf_bind_names_take(0, RARCH_ANALOG_LEFT_X_PLUS, &names);
+      profile = input_autoconf_bind_names(0, RARCH_ANALOG_LEFT_X_PLUS);
+      bind->joykey = NO_BTN;
+      bind->joyaxis = AXIS_POS(0);
+      CHECK(profile->joyaxis && menu_button_label(MENU_ACTION_SEARCH) == profile->joyaxis,
+            "a remap to a stick borrows its signed axis name");
+      bind->joyaxis = AXIS_NONE;
+      input_autoconf_bind_names_free(0);
+   }
    input_config_bind_edit(0, search)->joykey = NO_BTN;
    input_config_set_device_name(0, "Generic Controller");
    menu_event(settings, &held, &pressed, false);

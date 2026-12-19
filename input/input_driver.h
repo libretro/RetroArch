@@ -2950,6 +2950,10 @@ const struct input_bind_label *input_config_bind_names(
       unsigned user, unsigned id);
 const struct input_bind_label *input_autoconf_bind_names(
       unsigned port, unsigned id);
+/* The profile's borrowed name for the physical button or signed axis,
+ * including controls outside the RetroPad's sixteen. */
+const char *input_autoconf_physical_label(unsigned port,
+      const struct retro_keybind *bind);
 /* A bind is given names. Each name @got has - a string from malloc() -
  * replaces the bind's and belongs to the input from here; a name it
  * has not leaves the bind's as it was. @got is left empty. */

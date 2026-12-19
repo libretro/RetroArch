@@ -582,6 +582,32 @@ const struct input_bind_label *input_autoconf_bind_names(
    return input_bind_label_find(&input_autoconf_label_lists[port], id);
 }
 
+const char *input_autoconf_physical_label(unsigned port,
+      const struct retro_keybind *bind)
+{
+   const input_bind_label_list_t *labels;
+   unsigned i;
+   if (port >= MAX_USERS || (bind->joykey == NO_BTN && bind->joyaxis == AXIS_NONE))
+      return NULL;
+
+   /* Only named binds can answer. A profile may use the same physical
+    * control for several actions and give it a name on just one. */
+   labels = &input_autoconf_label_lists[port];
+   for (i = 0; i < labels->count; i++)
+   {
+      const struct input_bind_label_entry *entry = &labels->list[i];
+      const struct retro_keybind *profile = input_autoconf_bind(port, entry->id);
+      if (bind->joykey != NO_BTN)
+      {
+         if (bind->joykey == profile->joykey && !string_is_empty(entry->label.joykey))
+            return entry->label.joykey;
+      }
+      else if (bind->joyaxis == profile->joyaxis && !string_is_empty(entry->label.joyaxis))
+         return entry->label.joyaxis;
+   }
+   return NULL;
+}
+
 void input_config_bind_names_take(unsigned user, unsigned id,
       struct input_bind_label *got)
 {
