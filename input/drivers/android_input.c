@@ -564,64 +564,85 @@ static void android_keyboard_free(void)
     kbd_num = 0;
 }
 
+static bool android_input_device_present(int id)
+{
+   JNIEnv *env             = jni_thread_getenv();
+   struct android_app *app = g_android;
+   jboolean present;
+
+   if (!env || !app || !app->activity || !app->isInputDevicePresent)
+      return false;
+
+   present = (*env)->CallBooleanMethod(env, app->activity->clazz,
+         app->isInputDevicePresent, (jint)id);
+   if ((*env)->ExceptionCheck(env))
+   {
+      JNI_EXCEPTION(env);
+      return false;
+   }
+   return present == JNI_TRUE;
+}
+
 static bool android_input_lookup_name(char *s,
       int *vendorId, int *productId, size_t len, int id)
 {
    JNIEnv *env             = jni_thread_getenv();
    struct android_app *app = g_android;
-   jobject device;
+   jobject device          = NULL;
+   jstring name;
+   const char *str;
 
-   if (!env || !app || !app->activity || !app->lookupInputDevice)
+   if (!env || !app || !app->activity)
       return false;
-
-   device = (*env)->CallObjectMethod(env, app->activity->clazz,
-         app->lookupInputDevice, (jint)id);
-   if ((*env)->ExceptionCheck(env))
-      goto fail;
-   if (!device)
-      return false;
-
-   /* Both outputs are optional. Reconnect probes only need the device. */
-   if (s)
-   {
-      jstring name;
-      const char *str;
-
-      if (!app->getInputDeviceName)
-         goto fail_device;
-      name = (jstring)(*env)->CallObjectMethod(env, app->activity->clazz,
-            app->getInputDeviceName, device);
-      if ((*env)->ExceptionCheck(env) || !name)
-         goto fail_device;
-
-      str = (*env)->GetStringUTFChars(env, name, NULL);
-      if (!str)
-      {
-         (*env)->DeleteLocalRef(env, name);
-         goto fail_device;
-      }
-      strlcpy(s, str, len);
-      (*env)->ReleaseStringUTFChars(env, name, str);
-      (*env)->DeleteLocalRef(env, name);
-   }
 
    if (vendorId && productId)
    {
-      jlong ids;
-      if (!app->getInputDeviceHardwareIds)
-         goto fail_device;
-      ids = (*env)->CallLongMethod(env, app->activity->clazz,
+      /* Keep the same device for the name and hardware IDs. */
+      if (!app->lookupInputDevice || !app->getInputDeviceName
+            || !app->getInputDeviceHardwareIds)
+         return false;
+      device = (*env)->CallObjectMethod(env, app->activity->clazz,
+            app->lookupInputDevice, (jint)id);
+      if ((*env)->ExceptionCheck(env) || !device)
+         goto fail;
+      name = (jstring)(*env)->CallObjectMethod(env, app->activity->clazz,
+            app->getInputDeviceName, device);
+   }
+   else
+   {
+      if (!app->lookupInputDeviceName)
+         return false;
+      name = (jstring)(*env)->CallObjectMethod(env, app->activity->clazz,
+            app->lookupInputDeviceName, (jint)id);
+   }
+   if ((*env)->ExceptionCheck(env) || !name)
+      goto fail_device;
+
+   str = (*env)->GetStringUTFChars(env, name, NULL);
+   if (!str)
+   {
+      (*env)->DeleteLocalRef(env, name);
+      goto fail_device;
+   }
+   strlcpy(s, str, len);
+   (*env)->ReleaseStringUTFChars(env, name, str);
+   (*env)->DeleteLocalRef(env, name);
+
+   if (device)
+   {
+      jlong ids = (*env)->CallLongMethod(env, app->activity->clazz,
             app->getInputDeviceHardwareIds, device);
+      (*env)->DeleteLocalRef(env, device);
       if ((*env)->ExceptionCheck(env))
-         goto fail_device;
+         goto fail;
       *vendorId  = (jint)(ids >> 32);
       *productId = (jint)ids;
    }
-   (*env)->DeleteLocalRef(env, device);
    return true;
 
 fail_device:
-   (*env)->DeleteLocalRef(env, device);
+   if (device)
+      (*env)->DeleteLocalRef(env, device);
 fail:
    JNI_EXCEPTION(env);
    return false;
@@ -2049,8 +2070,7 @@ static int android_input_recover_port(android_input_t *android, int id,
        * ids across suspend/resume, which would otherwise burn one pad
        * slot per wake-up. If the old id still resolves, this is a
        * second identical controller and must get its own port. */
-      if (android_input_lookup_name(NULL, NULL, NULL, 0,
-               android->pad_states[ret].id))
+      if (android_input_device_present(android->pad_states[ret].id))
           return -1;
    }
 
@@ -3212,7 +3232,7 @@ static void android_input_pad_removed(android_input_t *android,
     * removal can be read long after it happened. If the id resolves
     * again, the device came back under it in the meantime and there is
     * nothing to report. */
-   if (android_input_lookup_name(NULL, NULL, NULL, 0, id))
+   if (android_input_device_present(id))
       return;
 
    /* A member of a group: the pad stays while others remain. The slot

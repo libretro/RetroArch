@@ -1834,6 +1834,11 @@ public class RetroActivityCommon extends NativeActivity
     }
   }
 
+  public boolean isInputDevicePresent(int id)
+  {
+    return InputDevice.getDevice(id) != null;
+  }
+
   public InputDevice lookupInputDevice(int id)
   {
     return InputDevice.getDevice(id);

@@ -327,6 +327,7 @@ struct android_app
    jmethodID setDisplayModeId;
    jmethodID getVersionCodeExtra;
    jmethodID getInstalledVersionCode;
+   jmethodID isInputDevicePresent;
    jmethodID lookupInputDevice;
    jmethodID getInputDeviceName;
    jmethodID lookupInputDeviceName;

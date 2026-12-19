@@ -3957,6 +3957,8 @@ static void frontend_unix_init(void *data)
          "getVersionCodeExtra", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getInstalledVersionCode, class,
          "getInstalledVersionCode", "()I");
+   GET_METHOD_ID(env, android_app->isInputDevicePresent, class,
+         "isInputDevicePresent", "(I)Z");
    GET_METHOD_ID(env, android_app->lookupInputDevice, class,
          "lookupInputDevice", "(I)Landroid/view/InputDevice;");
    GET_METHOD_ID(env, android_app->keyboardIdsDiffer, class,
