@@ -1350,6 +1350,19 @@ static void check_short_list_wheel(struct menu_state *st, settings_t *settings)
    tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
    CHECK(st->selection_ptr == 0, "D-pad did not wrap to parent");
    settings->bools.menu_navigation_wraparound_enable = wrap;
+   if (no_metrics)
+   {
+      /* Move 24 display pixels along the child row in both orientations.
+       * A missing DPI report must not turn this drag into a folder tap. */
+      size_t depth = stack_depth();
+      int y = VIDEO_SCALE_H(tiles_dims) > VIDEO_SCALE_W(tiles_dims) ? -24100 : -13300;
+      touch_at(5000, y);
+      touch_at(5000 + 24 * 65535 / VIDEO_SCALE_W(tiles_dims), y);
+      CHECK(st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED,
+            "short list movement was not recognized as a drag");
+      lift_touch();
+      CHECK(stack_depth() == depth, "short list drag opened a folder");
+   }
 }
 #endif
 

@@ -1306,15 +1306,23 @@ static float menu_input_get_dpi(
    /* Without display metrics the gesture detector otherwise treats a
     * drag as a tap at its starting point. Use 96 DPI at 720p, scaled
     * to the pointer coordinate space. Keep the hardware cache intact. */
-   if (dpi <= 0.0f && (menu_tiles_grid_active()
-#ifdef HAVE_PIX16
-         || menu->driver_ctx == &menu_ctx_pix16
-#endif
-         ))
+   if (dpi <= 0.0f)
    {
-      unsigned dims = menu->driver_ctx && menu->driver_ctx->set_texture
-            ? p_disp->framebuf_dims : video_dims;
-      return VIDEO_SCALE_H(dims) * (96.0f / 720.0f);
+#ifdef HAVE_PIX16
+      /* Pix16 grows the framebuffer vertically in portrait. Use the
+       * short edge so the same motion still counts as a drag on rotation. */
+      if (menu->driver_ctx == &menu_ctx_pix16)
+      {
+         unsigned dims = p_disp->framebuf_dims;
+         return MIN(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims)) * (96.0f / 720.0f);
+      }
+#endif
+      if (menu_tiles_grid_active())
+      {
+         unsigned dims = menu->driver_ctx && menu->driver_ctx->set_texture
+               ? p_disp->framebuf_dims : video_dims;
+         return VIDEO_SCALE_H(dims) * (96.0f / 720.0f);
+      }
    }
 
    /* RGUI uses a framebuffer texture, which means we
