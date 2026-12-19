@@ -2091,6 +2091,38 @@ static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
    }
 }
 
+/* Each matching ID at the start of the next record replaces a
+ * borrowed report before it can be parsed. Stop at the first miss:
+ * a new ID could flush everything still held. */
+static void winraw_joypad_drop_replaced(winraw_joypad_held_t *held,
+      const winraw_joypad_pending_t *pending, const RAWHID *following)
+{
+   const BYTE *data = following->bRawData;
+   DWORD count      = following->dwCount;
+
+   while (count && held->count > pending->owned)
+   {
+      unsigned i = held->count;
+      unsigned k;
+      for (;;)
+      {
+         k = held->order[--i];
+         if (pending->data[k][0] == data[0])
+            break;
+         if (i == pending->owned)
+            return;
+      }
+
+      /* Return the slot to the free end without moving report bytes. */
+      held->count--;
+      for (; i < held->count; i++)
+         held->order[i] = held->order[i + 1];
+      held->order[held->count] = (uint8_t)k;
+      data += following->dwSizeHid;
+      count--;
+   }
+}
+
 void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
       DWORD report_size, DWORD count, const RAWHID *following)
 {
@@ -2133,7 +2165,8 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
    /* The first run ended at an ID change. With room for both IDs,
     * neither can flush or replace the other, so store them directly. */
    held = &winraw_joypad_held[slot];
-   if (count == 2 && held->count + 2 <= WINRAW_JOYPAD_HELD_IDS)
+   if (count == 2 && held->count + 2 <= WINRAW_JOYPAD_HELD_IDS
+         && (!following || following->bRawData[0] != data[0]))
    {
       winraw_joypad_hold_report(slot, data, report_size, NULL, false);
       data += report_size;
@@ -2154,8 +2187,8 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
    }
    /* A fifth ID must still flush its predecessors before we discard
     * the report replaced by the next record. */
-   if (following && following->bRawData[0] == data[0])
-      held->count--;
+   if (following)
+      winraw_joypad_drop_replaced(held, &pending, following);
    for (i = pending.owned; i < held->count; i++)
    {
       unsigned k = held->order[i];

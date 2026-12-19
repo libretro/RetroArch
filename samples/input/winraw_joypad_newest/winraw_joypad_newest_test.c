@@ -460,6 +460,33 @@ int main(void)
       }
    }
 
+   /* The next record replaces IDs 2 and 1 before any new ID can
+    * flush the held set. ID 3 must survive reuse of the first packet. */
+   {
+      union { RAWHID hid; BYTE bytes[24]; } next_record;
+      BYTE packet[] = { 1, 0, 0, 0,  2, 0, 0, 0,  3, 7, 0, 0 };
+      BYTE updates[] = { 2, 8, 0, 0,  1, 9, 0, 0 };
+      winraw_joypad_held_t *held = &winraw_joypad_held[0];
+      next_record.hid.dwSizeHid = 4;
+      next_record.hid.dwCount   = 2;
+      memcpy(next_record.bytes + offsetof(RAWHID, bRawData),
+            updates, sizeof(updates));
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, packet, 4, 3, &next_record.hid);
+      memset(packet, 0, sizeof(packet));
+      winraw_joypad_take_hid(HELD, next_record.hid.bRawData, 4, 2, NULL);
+      memset(&next_record, 0, sizeof(next_record));
+      if (report_copies != 3 || held->count != 3
+            || held->data[held->order[0]][1] != 7
+            || held->data[held->order[1]][1] != 8
+            || held->data[held->order[2]][1] != 9)
+      {
+         printf("FAIL: reordered replacements needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_parse_held();
+   }
+
    /* A run can cross a record boundary. Keep the earlier ID, and
     * flush four distinct IDs before skipping a superseded fifth. */
    {
