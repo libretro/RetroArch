@@ -2249,6 +2249,25 @@ static void rpng_reverse_filter_copy_line_gray_alpha(uint32_t *data,
    }
 }
 
+#if defined(RPNG_SSSE3)
+static RPNG_SSSE3_TARGET void rpng_copy_line_gray_alpha_ssse3(
+      uint32_t *data, const uint8_t *src, unsigned width)
+{
+   const __m128i lo = _mm_setr_epi8(0,0,0,1, 2,2,2,3, 4,4,4,5, 6,6,6,7);
+   const __m128i hi = _mm_setr_epi8(8,8,8,9, 10,10,10,11,
+         12,12,12,13, 14,14,14,15);
+   /* Load all eight samples before either store: on the last row
+    * the source can overlap the output. */
+   for (; width >= 8; width -= 8, src += 16, data += 8)
+   {
+      __m128i v = _mm_loadu_si128((const __m128i*)src);
+      _mm_storeu_si128((__m128i*)data, _mm_shuffle_epi8(v, lo));
+      _mm_storeu_si128((__m128i*)(data + 4), _mm_shuffle_epi8(v, hi));
+   }
+   rpng_reverse_filter_copy_line_gray_alpha(data, src, width, 8);
+}
+#endif
+
 /* Broadcast uniform runs directly into the output. Mixed blocks
  * retain scalar palette lookups to avoid the cost of gathers. */
 #if defined(RPNG_AVX2)
@@ -2992,6 +3011,13 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
                data, decoded, ihdr->width, ihdr->depth, pngp->palette);
          break;
       case PNG_IHDR_COLOR_GRAY_ALPHA:
+#if defined(RPNG_SSSE3)
+         if (pngp->ssse3 && ihdr->depth == 8 && ihdr->width >= 8)
+         {
+            rpng_copy_line_gray_alpha_ssse3(data, decoded, ihdr->width);
+            break;
+         }
+#endif
          rpng_reverse_filter_copy_line_gray_alpha(
                data, decoded, ihdr->width, ihdr->depth);
          break;
@@ -3808,6 +3834,8 @@ static int rpng_load_image_argb_process_output_init(
 {
    struct rpng_process *process = (struct rpng_process*)rpng->process;
    size_t rows_w                = rpng->ihdr.width;
+   size_t pad = !process->inflate_base
+         && rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA;
 
    /* rpng_set_rows: an 8-bit-output image whose size the caller takes
     * goes out a row at a time, made in four rows of rpng's (an Adam7
@@ -3875,22 +3903,23 @@ static int rpng_load_image_argb_process_output_init(
    /* We often use these in textures, make sure 
     * they're 32-byte aligned */
    *data = (uint32_t*)memalign(32, (size_t)rpng->ihdr.width *
-         (size_t)rpng->ihdr.height * sizeof(uint32_t));
+         (size_t)rpng->ihdr.height * sizeof(uint32_t) + pad);
 #else
    *data = (uint32_t*)malloc((size_t)rpng->ihdr.width *
-         (size_t)rpng->ihdr.height * sizeof(uint32_t));
+         (size_t)rpng->ihdr.height * sizeof(uint32_t) + pad);
 #endif
    if (!*data && !rpng->rows)
       return -1;
 
    if (!process->inflate_base)
    {
-      /* Each raw row needs at most half an output row (width + 1
-       * bytes). The preceding row remains intact until it is used.
-       * On the last row the indices and pixels end together. Both
-       * palette expanders read each index before writing its pixel
-       * and advance forwards, so stores never reach unread indices. */
-      uint8_t *end = (uint8_t*)(*data + rows_w * rpng->ihdr.height);
+      /* With two rows left the previous samples and final filtered
+       * row must survive the penultimate pixel store. For gray-alpha
+       * that takes 2*w + 1 + 2*w bytes, hence one extra byte. Indexed
+       * rows fit without padding. Both expand forwards, reading each
+       * sample before its pixel can cover it on the final row. */
+      uint8_t *end = (uint8_t*)*data + rows_w * rpng->ihdr.height
+            * sizeof(uint32_t) + pad;
       process->inflate_base = end - process->ring_size;
       process->inflate_buf  = process->inflate_base;
    }
@@ -4085,9 +4114,11 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
       goto error;
 
    process->pool = rpng->pool;
-   /* A complete index stream can live in the pixel allocation.
+   /* A complete indexed or gray-alpha stream can live in the pixel allocation.
     * Keep recycling rings and caller-owned surfaces independent. */
-   if (rpng->ihdr.color_type != PNG_IHDR_COLOR_PLT
+   if ((rpng->ihdr.color_type != PNG_IHDR_COLOR_PLT
+            && !(rpng->ihdr.color_type == PNG_IHDR_COLOR_GRAY_ALPHA
+               && rpng->ihdr.depth == 8))
          || rpng->ihdr.interlace || rpng->rows || rpng->out_dst || rpng->pool
          || process->ring_size != process->inflate_buf_size)
    {

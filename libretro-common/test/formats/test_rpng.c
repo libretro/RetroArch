@@ -718,6 +718,44 @@ START_TEST (test_rpng_palette_ring)
 }
 END_TEST
 
+START_TEST (test_rpng_gray_alpha_overlap)
+{
+   /* Up reads the first gray byte of the penultimate row after that
+    * row has been expanded. Its last alpha differs from that byte. */
+   unsigned width;
+   for (width = 1; width <= 33; width++)
+   {
+      uint8_t png[512], zbuf[256], raw[3 * 67] = {0};
+      uint8_t ihdr[13] = { 0,0,0,0, 0,0,0,3, 8,4,0,0,0 };
+      size_t line = 1 + 2 * width;
+      size_t len = 8;
+      uLongf zlen = sizeof(zbuf);
+      unsigned x, w, h;
+      uint32_t *pixels;
+      ihdr[3] = (uint8_t)width;
+      raw[line] = raw[2 * line] = 2;
+      for (x = 0; x < width; x++)
+      {
+         raw[1 + 2 * x] = (uint8_t)(x + 1);
+         raw[2 + 2 * x] = (uint8_t)(255 - x);
+      }
+      ck_assert(compress2(zbuf, &zlen, raw, (uLong)(3 * line), 6) == Z_OK);
+      memcpy(png, png_magic, 8);
+      len += rpng_sweep_emit_chunk(png + len, "IHDR", ihdr, sizeof(ihdr));
+      len += rpng_sweep_emit_chunk(png + len, "IDAT", zbuf, (size_t)zlen);
+      len += rpng_sweep_emit_chunk(png + len, "IEND", NULL, 0);
+      pixels = rpng_out_decode(png, len, false, NULL, 0, &w, &h);
+      ck_assert(pixels && w == width && h == 3);
+      for (x = 0; x < 3 * width; x++)
+      {
+         unsigned i = x % width;
+         ck_assert_uint_eq(pixels[x], ((255u - i) << 24) | ((i + 1) * 0x010101u));
+      }
+      free(pixels);
+   }
+}
+END_TEST
+
 START_TEST (test_rpng_palette_overlap)
 {
    /* The last packed byte shares storage with the final pixel. Cover
@@ -855,6 +893,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_rpng_set_output_stride);
    tcase_add_test(tc_core, test_rpng_set_output_refused);
    tcase_add_test(tc_core, test_rpng_get_info);
+   tcase_add_test(tc_core, test_rpng_gray_alpha_overlap);
    tcase_add_test(tc_core, test_rpng_palette_overlap);
    tcase_add_test(tc_core, test_rpng_palette_blocks);
    tcase_add_test(tc_core, test_rpng_palette_ring);
