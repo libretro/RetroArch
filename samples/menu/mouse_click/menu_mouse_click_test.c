@@ -58,6 +58,7 @@
 #include "../../../frontend/clipboard.h"
 
 static char clipboard_path[PATH_MAX_LENGTH];
+static const char *clipboard_file;
 
 bool __wrap_frontend_clipboard_take_text(char *text)
 {
@@ -68,7 +69,7 @@ bool __wrap_frontend_clipboard_take_text(char *text)
 
 char *__wrap_frontend_clipboard_get_file(void)
 {
-   return NULL;
+   return clipboard_file ? strdup(clipboard_file) : NULL;
 }
 
 bool __wrap_frontend_clipboard_read_text(frontend_clipboard_reader_t read_path,
@@ -1144,6 +1145,17 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    tiles_group_action(ok, 7);
    tiles_group_action(ok, 6);
    CHECK(string_is_equal(clipboard_path, "1.png\n3.png"), "clipboard selection mismatch");
+   /* A native file takes precedence over text. A foreign file must
+    * neither fall back to the text nor match by basename alone. */
+   snprintf(path, sizeof(path), "%s/8.png", root);
+   clipboard_file = path;
+   tiles_group_action(ok, 7);
+   snprintf(path, sizeof(path), "%s/folder/0.png", root);
+   tiles_group_action(ok, 7);
+   clipboard_file = NULL;
+   tiles_group_action(ok, 6);
+   CHECK(string_is_equal(clipboard_path, "8.png") && stack_depth() == depth,
+         "native clipboard selection changed folders or selected the wrong file");
    /* A quoted path per line, with no newline after the last quote. */
    snprintf(clipboard_path, sizeof(clipboard_path),
          "\"%s/0.png\"\r\n\"%s/2.png\"", root, root);

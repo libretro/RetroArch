@@ -906,7 +906,7 @@ static bool menu_tiles_read_selection(const char *text, size_t length, void *use
 
 /* Replace the marks only after the complete filtered listing has been
  * captured. A directory walk preview may still be missing rows. */
-static void menu_tiles_bulk_select(const file_list_t *list, const char *path,
+static void menu_tiles_bulk_select(file_list_t *list, const char *path,
       enum msg_hash_enums action)
 {
    bool invert = action == MSG_TILES_INVERT_SELECTION;
@@ -923,7 +923,20 @@ static void menu_tiles_bulk_select(const file_list_t *list, const char *path,
    {
       char *line, *next;
       size_t capacity = 1;
-      if (!frontend_clipboard_read_text(menu_tiles_read_selection, &lines))
+      uintptr_t origin = (uintptr_t)path;
+      lines = frontend_clipboard_get_file();
+      if (lines)
+      {
+         /* A native reference is one absolute path, never a list of names. */
+         if (!path_is_absolute(lines) || strpbrk(lines, "\r\n"))
+            goto fail;
+      }
+      else if (!frontend_clipboard_read_text(menu_tiles_read_selection, &lines))
+         goto fail;
+      /* Clipboard backends can pump events and replace the listing. */
+      if (!menu_tiles_context(&list, &path) || origin != (uintptr_t)path ||
+            !menu_tiles_item_valid(list, path) || !list->browser_sortable ||
+            !menu_tiles_can_transfer(path))
          goto fail;
       for (line = lines; *line; line++)
          if (*line == '\n')
