@@ -1862,10 +1862,24 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows, size_t
    }
 }
 
+/* Equal timestamps are adjacent in a date sort. Keep only the last
+ * successful conversion, scoped to this batch and its local time zone. */
+typedef struct menu_filebrowser_date
+{
+   int64_t stamp;
+   uint32_t value;
+} menu_filebrowser_date_t;
+
+static bool menu_filebrowser_has_metadata(enum menu_dirwalk_sort mode)
+{
+   return mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC
+         || mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC;
+}
+
 /* Consume the walk's existing sort key before the source is released.
  * Keep dates in local calendar order and sizes in tenths of a binary unit. */
 static void menu_filebrowser_sort_value(file_list_t *list,
-      int64_t key, enum menu_dirwalk_sort mode)
+      int64_t key, enum menu_dirwalk_sort mode, menu_filebrowser_date_t *last)
 {
    struct item_file *item = &list->list[list->size - 1];
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
@@ -1873,15 +1887,21 @@ static void menu_filebrowser_sort_value(file_list_t *list,
       return;
    if (mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC)
    {
-      int64_t stamp = key;
-      time_t t = (time_t)stamp;
-      struct tm date;
-      if ((int64_t)t != stamp || !rtime_localtime(&t, &date)
-            || date.tm_year < -1900 || date.tm_year > 8099)
-         return;
+      if (!last->value || last->stamp != key)
+      {
+         time_t t = (time_t)key;
+         struct tm date;
+         /* rtime_localtime returns its output pointer even on failure. */
+         date.tm_mday = 0;
+         if ((int64_t)t != key || !rtime_localtime(&t, &date)
+               || !date.tm_mday || date.tm_year < -1900 || date.tm_year > 8099)
+            return;
+         last->stamp = key;
+         last->value = (date.tm_year + 1900) * 10000
+               + (date.tm_mon + 1) * 100 + date.tm_mday;
+      }
       cbs->file_unit = 1;
-      cbs->data.file_value = (date.tm_year + 1900) * 10000
-            + (date.tm_mon + 1) * 100 + date.tm_mday;
+      cbs->data.file_value = last->value;
    }
    else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
    {
@@ -1903,6 +1923,8 @@ static void menu_filebrowser_sort_value(file_list_t *list,
 static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
 {
    unsigned n = 0;
+   menu_filebrowser_date_t last_date = {0};
+   bool metadata = rows->extensions && menu_filebrowser_has_metadata(rows->sort_mode);
    bool defer_hints = rows->extensions && rows->search_count
          && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY;
    /* Keep smaller listings responsive across several polls. Amortise
@@ -1921,18 +1943,25 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
       /* Adoption clears elem->data. Read the key while its name is live. */
-      have_key = rows->extensions && dir_list_name_stat(elem, &key);
+      have_key = metadata && dir_list_name_stat(elem, &key);
       appended = filebrowser_append_row(&rows->list, elem->data, &elem->data,
             dir_list_name_type(elem->attr.i),
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
             (const menu_row_term_t*)(rows + 1), rows->search_count);
       if (appended > 0 && have_key)
-         menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode);
-      free(elem->data);
-      free(elem->userdata);
-      elem->userdata = NULL;
-      elem->data = NULL;
+         menu_filebrowser_sort_value(&rows->list, key, rows->sort_mode, &last_date);
+      /* Adopted names and inline keys leave nothing to release. */
+      if (elem->data)
+      {
+         free(elem->data);
+         elem->data = NULL;
+      }
+      if (elem->userdata)
+      {
+         free(elem->userdata);
+         elem->userdata = NULL;
+      }
       rows->index++;
       n++;
       if (appended > 0)
@@ -2008,9 +2037,11 @@ static int filebrowser_parse(
          && filebrowser_type != FILEBROWSER_SELECT_COLLECTION;
    enum menu_dirwalk_sort sort_mode = content_browser
          ? menu_filebrowser_sort_mode(settings) : MENU_DIRWALK_SORT_DIR_FIRST;
+   menu_filebrowser_date_t last_date = {0};
    bool allow_parent_directory                  = true;
    bool path_is_compressed                      = path && *path
          && path_is_compressed_file(path);
+   bool metadata = !path_is_compressed && menu_filebrowser_has_metadata(sort_mode);
    const menu_search_terms_t *search_terms      = menu_entries_search_get_terms();
 #if TARGET_OS_IPHONE
    char full_path[PATH_MAX_LENGTH];
@@ -2377,8 +2408,7 @@ static int filebrowser_parse(
       {
          name = str_list.elems[i].data;
          attr = dir_list_name_type(str_list.elems[i].attr.i);
-         have_key = content_browser && !path_is_compressed
-               && dir_list_name_stat(&str_list.elems[i], &key);
+         have_key = metadata && dir_list_name_stat(&str_list.elems[i], &key);
          if (!walk_preview)
             adopt = &str_list.elems[i].data;
       }
@@ -2393,7 +2423,7 @@ static int filebrowser_parse(
             ((menu_file_list_cbs_t*)info_list->list[info_list->size - 1].actiondata)
                ->file_extension_state = menu_filebrowser_cached_files(cached)[i].extension;
          else if (have_key)
-            menu_filebrowser_sort_value(info_list, key, sort_mode);
+            menu_filebrowser_sort_value(info_list, key, sort_mode, &last_date);
       }
    }
 

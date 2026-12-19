@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <utime.h>
 #include <retro_timers.h>
 #include <retro_atomic.h>
 #include <file/file_path.h>
@@ -1387,6 +1388,9 @@ int main(int argc, char *argv[])
    {
       unsigned pass;
       char sample[640], image[2][640];
+      /* Mid-January 2000 in every local time zone. */
+      struct utimbuf times = {947937600, 947937600};
+      struct utimbuf other = {1011096000, 1011096000};
       FILE *file;
       settings_t *settings = config_get_ptr();
       snprintf(sample, sizeof(sample), "%s/Example (USA).rom", fixture_dir);
@@ -1396,6 +1400,7 @@ int main(int argc, char *argv[])
       fseek(file, 1535, SEEK_SET);
       fputc(0, file);
       fclose(file);
+      CHECK(!utime(sample, &other), "set distinct ROM timestamp");
       for (pass = 0; pass < 2; pass++)
       {
          snprintf(image[pass], sizeof(image[pass]), "%s/%s", fixture_dir,
@@ -1403,20 +1408,23 @@ int main(int argc, char *argv[])
          if (!(file = fopen(image[pass], "wb")))
             return 1;
          fclose(file);
+         CHECK(!utime(image[pass], &times), "set matching image timestamps");
       }
       settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
-      for (pass = 0; pass < 3; pass++)
+      for (pass = 0; pass < 4; pass++)
       {
          file_list_t *list;
          size_t i;
          bool found = false;
-         unsigned images = 0;
+         unsigned images = 0, image_date = 0;
+         bool by_date = pass == 1 || pass == 3;
          unsigned expected = pass == 0 ? FILE_TYPE_PLAIN
                : pass == 1 ? FILE_TYPE_IMAGE : FILE_TYPE_IMAGEVIEWER;
          settings->bools.multimedia_builtin_mediaplayer_enable = pass == 1;
-         settings->bools.multimedia_builtin_imageviewer_enable = pass == 2;
+         settings->bools.multimedia_builtin_imageviewer_enable = pass >= 2;
+         settings->bools.menu_file_browser_descending = pass == 3;
          settings->uints.menu_file_browser_sort = pass == 0 ? MENU_BROWSER_SORT_SIZE
-               : pass == 1 ? MENU_BROWSER_SORT_DATE : MENU_BROWSER_SORT_NAME;
+               : by_date ? MENU_BROWSER_SORT_DATE : MENU_BROWSER_SORT_NAME;
          CHECK(!generic_action_ok_displaylist_push(NULL, fixture_dir,
                MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
                ACTION_OK_DL_CONTENT_LIST), "open local file browser");
@@ -1478,13 +1486,22 @@ int main(int argc, char *argv[])
                   }
                }
                CHECK(pass == 0 ? string_is_equal(entry.value, "1.5 KiB") :
-                     pass == 1 ? strlen(entry.value) == 10 && entry.value[4] == '-'
+                     by_date ? strlen(entry.value) == 10 && !strncmp(entry.value, "2002", 4) && entry.value[4] == '-'
                      : !entry.file_metadata, "size, date and recycled ordinary row");
                fprintf(TEST_OUTPUT, "%s %s\n", entry.path, entry.value);
             }
             else if (string_is_equal(list->list[i].path, "Lower.png")
                   || string_is_equal(list->list[i].path, "Mixed.PnG"))
             {
+               menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[i].actiondata;
+               if (by_date)
+               {
+                  if (!images && cbs && cbs->file_unit == 1)
+                     image_date = cbs->data.file_value;
+                  CHECK(cbs && cbs->file_unit == 1 && image_date / 100 == 200001
+                        && cbs->data.file_value == image_date,
+                        "equal timestamps retain their local date in both sort directions");
+               }
                CHECK(list->list[i].type == expected,
                      "image row action follows the enabled viewers in either case");
                images++;
