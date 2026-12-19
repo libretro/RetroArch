@@ -28,6 +28,7 @@
 
 #include <features/features_cpu.h>
 #include <retro_atomic.h>
+#include <retro_inline.h>
 
 #if defined(HAVE_GCD) && !defined(HAVE_THREADS)
 #error "gcd uses threads, what are you doing"
@@ -4580,7 +4581,7 @@ struct task_cancel_batch
    size_t pending;
 };
 
-static bool task_cancel_take(struct task_cancel_batch *batch, uint32_t ident)
+static INLINE bool task_cancel_take(struct task_cancel_batch *batch, uint32_t ident)
 {
    struct task_cancel_node **link = &batch->bucket[ident % TASK_CANCEL_BUCKETS];
    struct task_cancel_node *node = *link;
@@ -4598,6 +4599,9 @@ static bool task_cancel_take(struct task_cancel_batch *batch, uint32_t ident)
             return true;
          found = true;
       }
+      /* In a strictly increasing chain, the remaining IDs are larger. */
+      else if (node->ident > ident && !batch->unordered)
+         return false;
       else
          link = &node->next;
       node = next;
