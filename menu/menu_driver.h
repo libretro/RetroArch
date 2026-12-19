@@ -1072,6 +1072,9 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
           || entry->enum_idx == MENU_ENUM_LABEL_PREEMPT_FRAMES
 #endif
+#ifdef HAVE_VIDEO_FILTER
+          || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FILTER_THREADS
+#endif
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION

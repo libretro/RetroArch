@@ -4731,6 +4731,27 @@ static void menu_offset_axis(void *ctx, unsigned dims, int x, int y, int u,
    }
 }
 
+#if defined(HAVE_OVERLAY) || defined(HAVE_VIDEO_FILTER)
+static void menu_slot_grid(void *ctx, unsigned dims, int x, int y, int u,
+      unsigned count, unsigned start, unsigned end,
+      uint32_t color, uint32_t idle, menu_grid_rect_t rect)
+{
+   unsigned i;
+   /* Two rows of eight, grouped in fours. Size also distinguishes
+    * active positions on single-colour bitmap menus. */
+   for (i = 0; i < count; i++)
+   {
+      int col = (int)(i % 8);
+      int px = x + (3 * col - 12 + (col >= 4 ? 2 : 0)) * u;
+      int py = y + (i < 8 ? -3 : 1) * u;
+      if (i >= start && i < end)
+         rect(ctx, dims, px, py, 2 * u, 3 * u, color);
+      else
+         rect(ctx, dims, px, py + u, u, u, idle);
+   }
+}
+#endif
+
 void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims, int x, int y,
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect)
 {
@@ -4772,18 +4793,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       if (!any && port >= MAX_USERS)
          return;
 
-      /* Two rows of eight, grouped in fours. Size also distinguishes
-       * the selected port on single-colour bitmap menus. */
-      for (i = 0; i < MAX_USERS; i++)
-      {
-         int col = (int)(i % 8);
-         int px = x + (3 * col - 12 + (col >= 4 ? 2 : 0)) * u;
-         int py = y + (i < 8 ? -3 : 1) * u;
-         if (any || i == port)
-            rect(ctx, dims, px, py, 2 * u, 3 * u, color);
-         else
-            rect(ctx, dims, px, py + u, u, u, idle);
-      }
+      menu_slot_grid(ctx, dims, x, y, u, MAX_USERS, any ? 0 : port,
+            any ? MAX_USERS : port + 1, color, idle, rect);
       return;
    }
 
@@ -5087,6 +5098,22 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       }
       return;
    }
+#ifdef HAVE_VIDEO_FILTER
+   if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_FILTER_THREADS)
+   {
+      unsigned threads = settings->uints.video_filter_threads;
+      /* Automatic selects workers per filter, not a fixed count. */
+      if (!threads)
+      {
+         menu_diagram_frame(ctx, dims, x - 7 * u, y - 3 * u, 15 * u, 7 * u, u, idle, rect);
+         for (i = 0; i < 3; i++)
+            rect(ctx, dims, x + ((int)i - 1) * 4 * u, y, u, u, color);
+      }
+      else
+         menu_slot_grid(ctx, dims, x, y, u, 16, 0, threads, color, idle, rect);
+      return;
+   }
+#endif
    if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES)
    {
       unsigned lead = MIN(settings->uints.video_hard_sync_frames, 3u);
