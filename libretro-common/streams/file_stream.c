@@ -309,24 +309,6 @@ void filestream_vfs_init(const struct retro_vfs_interface_info* vfs_info)
    }
 }
 
-/* Callback wrappers */
-bool filestream_exists(const char *path)
-{
-   RFILE *dummy           = NULL;
-
-   if (!path || !*path)
-      return false;
-   if (!(dummy = filestream_open(path,
-         RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
-      return false;
-
-   filestream_close(dummy);
-
-   dummy = NULL;
-   return true;
-}
-
 static INLINE int64_t filestream_backend_size(struct retro_vfs_file_handle *handle)
 {
    if (filestream_size_cb)
@@ -541,6 +523,20 @@ static INLINE int filestream_backend_close(struct retro_vfs_file_handle *handle)
    if (filestream_close_cb)
       return filestream_close_cb(handle);
    return retro_vfs_file_close_impl((libretro_vfs_implementation_file*)handle);
+}
+
+bool filestream_exists(const char *path)
+{
+   struct retro_vfs_file_handle *handle;
+   if (!path || !*path)
+      return false;
+   handle = filestream_backend_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (!handle)
+      return false;
+   /* The successful open established existence even if close fails. */
+   filestream_backend_close(handle);
+   return true;
 }
 
 static INLINE bool filestream_init(RFILE *output, const char *path,

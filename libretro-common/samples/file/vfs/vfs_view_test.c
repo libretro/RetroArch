@@ -521,6 +521,15 @@ static void test_compare_cleanup(void)
    info.iface = &shim_iface;
    filestream_vfs_init(&info);
 
+   cmp_opens = cmp_closes = 0;
+   cmp_fail_close = 1;
+   CHECK(!filestream_exists(NULL) && !filestream_exists("") && !cmp_opens,
+         "empty existence probes skip the backend");
+   CHECK(!filestream_exists("missing") && cmp_opens == 1 && !cmp_closes,
+         "failed existence probe has no handle to close");
+   CHECK(filestream_exists(FIXTURE) && cmp_opens == 2 && cmp_closes == 1,
+         "successful open establishes existence even if close fails");
+
    cmp_opens = cmp_closes = cmp_fail_close = 0;
    CHECK(filestream_cmp("missing", FIXTURE) == -1
          && cmp_opens == 1 && !cmp_closes, "missing source skips destination");
