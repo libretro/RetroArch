@@ -2022,7 +2022,8 @@ static bool pix16_list_label(pix16_t *pix, int x, int y, const char *s,
 enum pix16_face { PIX16_FACE_RIGHT = 0, PIX16_FACE_BOTTOM };
 
 /* Dark round button with the symbol or letter of the chosen style */
-static void pix16_face_icon(pix16_t *pix, int x, int y, enum pix16_face f)
+static void pix16_face_icon(pix16_t *pix, int x, int y,
+      enum pix16_face f, unsigned style)
 {
    static const uint8_t sym[4][6] = {
       { 0x1E, 0x21, 0x21, 0x21, 0x21, 0x1E },   /* circle */
@@ -2040,7 +2041,7 @@ static void pix16_face_icon(pix16_t *pix, int x, int y, enum pix16_face f)
       { 0xFFF07070, 0xFF6CD86C }    /* red B, green A */
    };
    unsigned family = menu_state_get_ptr()->legend_family;
-   unsigned st = pix->buttons < MENU_BUTTONS_AUTO ? pix->buttons
+   unsigned st = style < MENU_BUTTONS_AUTO ? style
          : family < MENU_BUTTONS_AUTO ? family : MENU_BUTTONS_NINTENDO;
    const uint8_t *g = sym[face_sym[st][f]];
    uint16_t edge = pix->conv(0xFF0A0A14);
@@ -2162,7 +2163,7 @@ static int pix16_okback(pix16_t *pix, int x, int y, bool ok, bool jrpg)
             jrpg ? pix->colors[PIX16_C_J_BORDER] : pix->colors[PIX16_C_LAVENDER],
             jrpg ? pix->colors[PIX16_C_J_EDGE]   : pix->colors[PIX16_C_DARK_TEXT])
             + PIX16_PILL_GAP(pix);
-   pix16_face_icon(pix, x, y, face);
+   pix16_face_icon(pix, x, y, face, pix->buttons);
    return 13;
 }
 
@@ -3131,10 +3132,25 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    return 0;
 }
 
+/* Show physical positions in a fixed order, independent of OK/Back swaps. */
+static void pix16_button_preview(pix16_t *pix, int x, int y,
+      unsigned style, uint16_t color)
+{
+   if (style == MENU_BUTTONS_AUTO && menu_state_get_ptr()->legend_family == MENU_BUTTONS_AUTO)
+   {
+      pix16_glyph(pix, x + 7, y, '?', color, 1);
+      return;
+   }
+   pix16_face_icon(pix, x, y - 1, PIX16_FACE_BOTTOM, style);
+   pix16_face_icon(pix, x + 12, y - 1, PIX16_FACE_RIGHT, style);
+}
+
 static void pix16_dropdown(pix16_t *pix, int right, int y, uint16_t color)
 {
    bool current = pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_PALETTE;
-   if (pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND
+   if (pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_BUTTON_STYLE)
+      pix16_button_preview(pix, right - 51, y, pix->entry.dropdown_value, color);
+   else if (pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND
          || pix->entry.dropdown_id == MENU_ENUM_LABEL_MENU_PIX16_TRANSITION)
       pix16_effect_icon(pix, pix->entry.dropdown_id,
             pix->entry.dropdown_value, right - 48, y, color);
@@ -3173,6 +3189,12 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return 1;
    }
    pix16_text_fit(pix, right - width, y, value, color, cols);
+   if (pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_BUTTON_STYLE
+         && right - width - left >= 15 * PIX16_GLYPH_W)
+   {
+      pix16_button_preview(pix, right - width - 30, y, pix->buttons, color);
+      return cols + 4;
+   }
    if ((pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND
             || pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_TRANSITION)
          && right - width - left >= 14 * PIX16_GLYPH_W)
