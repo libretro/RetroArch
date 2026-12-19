@@ -6501,13 +6501,13 @@ int retro_vfs_set_mtime_impl(const char *path, int64_t mtime)
  * drive root ("C:"), a UNC share prefix or a doubled separator is just
  * a rung that fails harmlessly instead of a component we try to
  * create.  @dir is modified in place and restored before returning.
- * Returns 0 when @dir exists afterwards. */
+ * Preserve the final mkdir result: 0 created, -2 exists, -1 failed. */
 static int vfs_copy_mkdir_parents(char *dir)
 {
    char *sep;
    int   ret = retro_vfs_mkdir_impl(dir);
    if (ret != -1)
-      return 0;               /* 0 created, -2 already there */
+      return ret;
    /* Strip the last component (ignoring a trailing separator) and
     * recurse; stop at the top of the string. */
    sep = dir + strlen(dir);
@@ -6525,7 +6525,7 @@ static int vfs_copy_mkdir_parents(char *dir)
       vfs_copy_mkdir_parents(dir);
       *sep   = c;
    }
-   return retro_vfs_mkdir_impl(dir) != -1 ? 0 : -1;
+   return retro_vfs_mkdir_impl(dir);
 }
 
 /* ---- copy: begin / step / close --------------------------------------
@@ -7065,15 +7065,22 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
          n--;
       if (n > 1)
       {
-         int parent_ok;
+         int mkdir_ret;
+         bool parent_ok;
          n--;
          if (n >= PATH_MAX_LENGTH)
             goto fail_before_open;
          dst_dir[n] = '\0';
-         /* mkdir reports "exists" for a file of that name too, so
-          * confirm the parent really is a directory. */
-         parent_ok =   vfs_copy_mkdir_parents(dst_dir) == 0
-                    && (retro_vfs_stat_full(dst_dir, NULL, NULL) & RETRO_VFS_STAT_IS_DIRECTORY);
+         mkdir_ret = vfs_copy_mkdir_parents(dst_dir);
+#if defined(ANDROID) && defined(HAVE_SAF)
+         /* SAF returns -2 only after confirming the directory MIME type. */
+         if (mkdir_ret == -2 && path_is_saf(dst_dir))
+            parent_ok = true;
+         else
+#endif
+            /* Other backends can report "exists" for a regular file. */
+            parent_ok = mkdir_ret != -1
+                  && (retro_vfs_stat_full(dst_dir, NULL, NULL) & RETRO_VFS_STAT_IS_DIRECTORY);
          dst_dir[n] = dst[n];
          if (!parent_ok)
             goto fail_before_open;
