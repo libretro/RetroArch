@@ -2760,7 +2760,10 @@ static VIDEO_NOINLINE void config_string_alt(
       bool copy_labels,
       struct player_setting_labels *player)
 {
-   struct setting_labels labels = { label, shortname, 0 };
+   struct setting_labels labels;
+   labels.name        = label;
+   labels.description = shortname;
+   labels.flags       = 0;
    /* Capacity check lives here now instead of inlined at every
     * call site - the wrappers below are plain calls. */
    if (!SETTINGS_LIST_APPEND(list, list_info))
@@ -2829,7 +2832,10 @@ static VIDEO_NOINLINE void config_bind_alt(
       setting_get_string_representation_st_bind
    };
    rarch_setting_t *row;
-   struct setting_labels labels = { name, SHORT, 0 };
+   struct setting_labels labels;
+   labels.name        = name;
+   labels.description = SHORT;
+   labels.flags       = 0;
    if (!SETTINGS_LIST_APPEND(list, list_info))
       return;
 
