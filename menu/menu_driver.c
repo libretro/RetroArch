@@ -4699,6 +4699,49 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
    unsigned pad, i;
    int u = (int)unit;
 #ifdef HAVE_OVERLAY
+   if (entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE
+         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
+         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
+         || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT)
+   {
+      bool vertical = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
+                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT;
+      bool portrait = entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
+                   || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT;
+      int span = vertical ? u : 6 * u;
+      int gap;
+      float separation;
+
+      if (vertical)
+         separation = portrait ? settings->floats.input_overlay_y_separation_portrait
+                               : settings->floats.input_overlay_y_separation_landscape;
+      else
+         separation = portrait ? settings->floats.input_overlay_x_separation_portrait
+                               : settings->floats.input_overlay_x_separation_landscape;
+      if (!(separation >= -2.0f && separation <= 2.0f))
+         return;
+
+      /* Move both halves symmetrically. Keep a pixel of travel on
+       * either side of neutral even in a seven-pixel bitmap row. */
+      gap = (int)(separation * 0.5f * span + (separation < 0 ? -0.5f : 0.5f));
+      if (!gap && separation != 0.0f)
+         gap = separation < 0 ? -1 : 1;
+      gap += span + u;
+      if (vertical)
+      {
+         rect(ctx, dims, x - u, y, 3 * u, u, idle);
+         rect(ctx, dims, x - 5 * u, y - gap, 11 * u, u, color);
+         rect(ctx, dims, x - 5 * u, y + gap, 11 * u, u, color);
+      }
+      else
+      {
+         rect(ctx, dims, x, y - u, u, 3 * u, idle);
+         rect(ctx, dims, x - gap - u, y - 3 * u, 2 * u, 7 * u, color);
+         rect(ctx, dims, x + gap, y - 3 * u, 2 * u, 7 * u, color);
+      }
+      return;
+   }
+
    if (entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT

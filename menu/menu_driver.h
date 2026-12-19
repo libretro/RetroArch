@@ -1007,6 +1007,10 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
       return entry->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO
           || entry->enum_idx == MENU_ENUM_LABEL_SLOWMOTION_RATIO
 #ifdef HAVE_OVERLAY
+          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE
+          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE
+          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT
+          || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT
           || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE
           || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE
           || entry->enum_idx == MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT
