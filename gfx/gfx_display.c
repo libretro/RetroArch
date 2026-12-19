@@ -1835,6 +1835,34 @@ void gfx_display_draw_texture_slice(
       ty[2] = ty[1] + tex_mid_height;
       ty[3] = 1.0f;
 
+      /* With a uniform tint each column can share its horizontal
+       * edges. Walk bottom to top to keep the original triangle
+       * diagonals and winding. Repeat endpoints only between columns. */
+      if (strip && (!color || (!memcmp(color, color + 8, 8 * sizeof(float))
+            && !memcmp(color, color + 4, 4 * sizeof(float)))))
+      {
+         /* Row-major indices into the 4x4 grid. */
+         static const uint8_t grid[] = {
+            12, 13, 8, 9,  4, 5, 0, 1, 1,
+            13, 13, 14, 9, 10, 5, 6, 1, 2, 2,
+            14, 14, 15, 10, 11, 6, 7, 2, 3
+         };
+         for (v = 0; v < ARRAY_SIZE(grid); v++)
+         {
+            col = grid[v] & 3;
+            row = grid[v] >> 2;
+            vert_coord[2 * v]     = vx[col];
+            vert_coord[2 * v + 1] = vy[row];
+            tex_coord[2 * v]      = tx[col];
+            tex_coord[2 * v + 1]  = ty[row];
+            memcpy(vert_color + 4 * v, coords.color, 4 * sizeof(float));
+         }
+         coords.vertices = v;
+         coords.color    = vert_color;
+         dispctx->draw(&draw, userdata, video_dims);
+         return;
+      }
+
       for (row = 0; row < 3; row++)
       {
          for (col = 0; col < 3; col++)

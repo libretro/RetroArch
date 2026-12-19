@@ -729,7 +729,8 @@ static void record_slice(gfx_display_ctx_draw_t *draw, void *data, unsigned dims
    const float *colors = (const float*)data;
    unsigned i;
    (void)dims;
-   CHECK(coords->vertices == (rec_ctx.handles_vertex_strip ? 52u : 4u),
+   bool compact = rec_ctx.handles_vertex_strip && (!colors || colors[0] == colors[12]);
+   CHECK(coords->vertices == (rec_ctx.handles_vertex_strip ? (compact ? 28u : 52u) : 4u),
          "slice vertex count matches driver");
    if (!rec_ctx.handles_vertex_strip && colors)
       CHECK(coords->color == colors, "single piece borrows corner colours");
@@ -745,6 +746,14 @@ static void record_slice(gfx_display_ctx_draw_t *draw, void *data, unsigned dims
       if (corner == 5) corner = 0;
       x = piece % 3 + (corner & 1);
       y = piece / 3 + 1 - (corner >> 1);
+      if (compact)
+      {
+         unsigned slot = (i + 1) % 10;
+         /* Each column repeats its first and last vertex at seams. */
+         unsigned index = slot == 0 ? 0 : (slot == 9 ? 7 : slot - 1);
+         x = (i + 1) / 10 + (index & 1);
+         y = 3 - index / 2;
+      }
       CHECK(coords->tex_coord[2 * i] == uv[x]
             && coords->tex_coord[2 * i + 1] == uv[y],
             "slice UV grid includes repeated seam vertices");
@@ -768,9 +777,22 @@ static void test_slices(gfx_display_t *display)
    for (i = 0; i < 16; i++)
       colors[i] = i / 16.0f;
    rec_ctx.draw = record_slice;
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < 7; i++)
    {
       float *tint = (i & 1) ? colors : NULL;
+      if (i == 4)
+      {
+         unsigned j;
+         for (j = 4; j < 8; j++)
+            colors[j] = colors[j & 3];
+         tint = colors;
+      }
+      if (i == 5)
+      {
+         unsigned j;
+         for (j = 4; j < 16; j++)
+            colors[j] = colors[j & 3];
+      }
       reset();
       rec_ctx.handles_vertex_strip = i >= 2;
       gfx_display_draw_texture_slice(display, tint, dims, 8, 32,
