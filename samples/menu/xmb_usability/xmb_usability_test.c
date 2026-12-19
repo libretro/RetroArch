@@ -970,6 +970,66 @@ static void xmb_test_context_navigation(xmb_handle_t *xmb)
          "retiring options cancels the focus animation writer");
 }
 
+static void xmb_test_context_hover(xmb_handle_t *xmb)
+{
+   menu_input_t input = {0};
+   xmb_context_layout_t layout;
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   size_t selection = 12;
+   int x, y;
+   xmb_context_clear(xmb);
+   xmb->context_active = true;
+   xmb->context_progress = 1;
+   xmb->font_size = 20;
+   xmb_context_focus_update(xmb, dims, selection, false);
+   xmb_context_layout(xmb, dims, selection, &layout);
+   x = layout.x + 20;
+   y = layout.y + layout.row_height / 2;
+   xmb->pointer.type = MENU_POINTER_MOUSE;
+   xmb->pointer.flags = MENU_INP_PTR_FLG_ACTIVE;
+   xmb->pointer.pos = VIDEO_POS_PACK(x, y);
+   xmb->pointer.type = MENU_POINTER_TOUCHSCREEN;
+   xmb->pointer.pos = VIDEO_POS_PACK(x - 1, y);
+   xmb_context_hover(xmb, dims, 20, 480, &input, &selection);
+   CHECK(selection == 12, "touch-to-mouse handoff first samples position without selecting");
+   xmb->pointer.type = MENU_POINTER_MOUSE;
+   xmb->pointer.pos = VIDEO_POS_PACK(x, y);
+   xmb_context_hover(xmb, dims, 20, 480, &input, &selection);
+   CHECK(selection == layout.first && input.ptr == layout.first,
+         "context hover selects the same visible row as click hit testing");
+   xmb_context_focus_update(xmb, dims, selection, true);
+   xmb_context_layout(xmb, dims, selection, &layout);
+   CHECK(layout.y == y - layout.row_height / 2 && layout.first == selection,
+         "hovering an upper visible option preserves the scrolled window");
+   selection++;
+   xmb->pointer.flags |= MENU_INP_PTR_FLG_ACTIVE;
+   xmb_context_hover(xmb, dims, 20, 480, &input, &selection);
+   CHECK(selection == layout.first + 1, "a parked mouse cannot reclaim gamepad focus");
+   xmb->context_pointer_pos = VIDEO_POS_PACK(x - 1, y);
+   xmb->pointer.type = MENU_POINTER_TOUCHSCREEN;
+   xmb_context_hover(xmb, dims, 20, 480, &input, &selection);
+   CHECK(selection == layout.first + 1, "touch contact does not trigger mouse hover");
+   xmb->pointer.type = MENU_POINTER_MOUSE;
+   xmb->pointer.flags |= MENU_INP_PTR_FLG_PRESSED;
+   xmb->context_pointer_pos = VIDEO_POS_PACK(x - 1, y);
+   xmb_context_hover(xmb, dims, 20, 480, &input, &selection);
+   CHECK(selection == layout.first + 1, "pressed pointer motion does not retarget an option");
+   xmb->pointer.flags &= ~MENU_INP_PTR_FLG_PRESSED;
+   xmb->context_pointer_pos = VIDEO_POS_PACK(x - 1, y);
+   xmb_context_hover(xmb, dims, 20, y, &input, &selection);
+   CHECK(selection == layout.first + 1, "the adaptive control bar owns its pointer region");
+   xmb->pointer.pos = VIDEO_POS_PACK(layout.x - 1, y);
+   xmb_context_hover(xmb, dims, 20, 480, &input, &selection);
+   CHECK(selection == layout.first + 1, "hovering the parent cannot select a contextual action");
+   xmb->pointer.pos = VIDEO_POS_PACK(x, y);
+   xmb->context_progress = 0.5f;
+   xmb->context_pointer_pos = VIDEO_POS_PACK(x - 1, y);
+   xmb_context_hover(xmb, dims, 20, 480, &input, &selection);
+   CHECK(selection == layout.first + 1, "an opening panel cannot move options under a hover");
+   xmb_context_clear(xmb);
+   memset(&xmb->pointer, 0, sizeof(xmb->pointer));
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1143,6 +1203,7 @@ int main(int argc, char **argv)
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_context_navigation(xmb);
+   xmb_test_context_hover(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();

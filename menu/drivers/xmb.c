@@ -691,6 +691,7 @@ typedef struct xmb_handle
     * Prevents use-after-free on textures/fonts during driver
     * reinit under threaded video. */
    uint32_t context_generation;
+   uint32_t context_pointer_pos;
 
    /* Surface size last seen by xmb_frame.  Updated every frame
     * from video_info->{width,height} so non-render code paths
@@ -3765,6 +3766,7 @@ static void xmb_context_clear(xmb_handle_t *xmb)
    xmb->context_focus = 0;
    xmb->context_option = SIZE_MAX;
    xmb->context_first = 0;
+   xmb->context_pointer_pos = UINT32_MAX;
    for (i = 0; i < xmb->context_count; i++)
       free(xmb->context_rows[i].label);
    free(xmb->context_rows);
@@ -7275,8 +7277,9 @@ static void xmb_context_layout(const xmb_handle_t *xmb, unsigned dims,
    layout->y = height / 4;
    layout->row_height = MAX(1, (int)(MAX(12.0f, xmb->font_size) * 1.65f));
    layout->rows = MAX(1, (height - layout->y - height / 8) / layout->row_height);
-   layout->first = selection >= (size_t)layout->rows
-         ? selection - layout->rows + 1 : 0;
+   layout->first = MIN(xmb->context_first, selection);
+   if (selection - layout->first >= (size_t)layout->rows)
+      layout->first = selection - layout->rows + 1;
 }
 
 static void xmb_context_focus_update(xmb_handle_t *xmb, unsigned dims,
@@ -7330,6 +7333,27 @@ static size_t xmb_context_hit(const xmb_handle_t *xmb, unsigned dims,
       return SIZE_MAX;
    row = layout.first + (y - layout.y) / layout.row_height;
    return row < count ? row : SIZE_MAX;
+}
+
+static void xmb_context_hover(xmb_handle_t *xmb, unsigned dims,
+      size_t count, int footer_y, menu_input_t *input, size_t *selection)
+{
+   size_t hit;
+   uint32_t previous = xmb->context_pointer_pos;
+   xmb->context_pointer_pos = xmb->pointer.pos;
+   if (!xmb->context_active || xmb->context_progress < 1
+         || xmb->pointer.type != MENU_POINTER_MOUSE || previous == UINT32_MAX
+         || previous == xmb->pointer.pos
+         || (xmb->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+         || VIDEO_POS_Y(xmb->pointer.pos) >= footer_y)
+      return;
+   hit = xmb_context_hit(xmb, dims, *selection, count,
+         VIDEO_POS_X(xmb->pointer.pos), VIDEO_POS_Y(xmb->pointer.pos));
+   if (hit != SIZE_MAX)
+   {
+      input->ptr = (unsigned)hit;
+      *selection = hit;
+   }
 }
 
 static float xmb_context_offset(const xmb_handle_t *xmb, unsigned dims)
@@ -9481,6 +9505,20 @@ static void xmb_render(void *data,
             settings->paths.directory_assets);
       GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
       return;
+   }
+
+   if (xmb->context_active)
+   {
+      if (!menu_grid_captures_pointer() && !xmb->media.controls.target.user
+            && !menu_input_dialog_get_display_kb()
+            && !*menu_st->driver_data->menu_state_msg)
+      {
+         xmb_action_bar_t bar;
+         xmb_action_bar_layout(xmb, dims, &bar);
+         xmb_context_hover(xmb, dims, end, bar.y, menu_input, &menu_st->selection_ptr);
+      }
+      else
+         xmb->context_pointer_pos = UINT32_MAX;
    }
 
    if (xmb->pointer.type != MENU_POINTER_DISABLED && !xmb->context_active
