@@ -641,8 +641,8 @@ static int RETRO_CALLCONV copy_stat(const char *path, int32_t *size)
 
 static void test_copy_parent(void)
 {
-   static const size_t lengths[] = { 0, 1, 511, 512, 513 };
-   char path[516];
+   static const size_t lengths[] = { 0, 1, 511, 512, 513, 1023, 1024, 1025 };
+   char path[1027];
    unsigned i;
    struct retro_vfs_interface_info info;
    install_shim_vfs(true);
@@ -701,17 +701,19 @@ static void test_copy_size_hints(void)
       int hint;
       unsigned request;
    } tails[] = {
-      {    0, FILE_LEN,  512 },
-      {  511, FILE_LEN,  512 },
-      {  512, FILE_LEN - 511, 512 },
-      {  513, FILE_LEN - 512, 512 },
-      { 1006,       -1,  512 },
-      { 1024,       -1,  512 },
+      {    0, FILE_LEN, 1024 },
+      {  511, FILE_LEN, 1024 },
+      {  512, FILE_LEN - 511, 1024 },
+      {  513, FILE_LEN - 512, 1024 },
+      { 1006,       -1, 1024 },
+      { 1024,       -1, 1024 },
+      { 1024, FILE_LEN, 1024 },
+      { 1025, FILE_LEN, 1025 },
       { 4096, FILE_LEN, 4096 },
-      { 4096,        1,  512 },
-      { 4096,       -1,  512 }
+      { 4096,        1, 1024 },
+      { 4096,       -1, 1024 }
    };
-   static const int hints[] = { -2, -1, 0, 1, 512, 513, 4096 };
+   static const int hints[] = { -2, -1, 0, 1, 512, 513, 1023, 1024, 1025, 4096 };
    struct retro_vfs_interface_info info;
    unsigned i;
    install_shim_vfs(true);
@@ -728,8 +730,8 @@ static void test_copy_size_hints(void)
       filestream_vfs_init(&info);
       CHECK(!filestream_copy(FIXTURE, copy), "copy reads beyond the size hint");
       if (copy_size_hint >= 0)
-         CHECK(first_request == (copy_size_hint <= 512
-                  ? 512 : (uint64_t)copy_size_hint),
+         CHECK(first_request == (copy_size_hint <= 1024
+                  ? 1024 : (uint64_t)copy_size_hint),
                "initial read uses the stack window or reported size");
       CHECK(largest_request > 4096, "underreported size returns to bulk reads");
       shim_iface.size = retro_vfs_file_size_impl;
@@ -750,7 +752,7 @@ static void test_copy_size_hints(void)
       CHECK(!filestream_copy(FIXTURE, copy), "copy resumes after mapped prefix");
       filestream_set_mapped_ptr_cb(NULL);
       if (tails[i].tail <= 1024)
-         CHECK(largest_request <= 512,
+         CHECK(largest_request <= 1024,
                "a short tail stays in the stack window through EOF");
       CHECK(first_request == tails[i].request,
             "only the remaining bytes determine the scratch window");

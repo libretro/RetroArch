@@ -1948,7 +1948,7 @@ static INLINE int64_t filestream_forward_view(
  * the destination until a regular read is needed. */
 static int filestream_copy_loop(const char *src, const char *dst)
 {
-   char    stack_buf[512];
+   char    stack_buf[1024];
    char   *buf     = NULL;
    char   *scratch = stack_buf;
    size_t  buf_len = 256 * 1024;
@@ -2016,10 +2016,10 @@ static int filestream_copy_loop(const char *src, const char *dst)
          scratch = stack_buf;
          if (capacity <= sizeof(stack_buf))
          {
-            /* Allow a second stack window before growing. A short
-             * read past the size hint may already have reached EOF. */
+            /* A short read can exceed a stale hint even when the
+             * entire remainder fits in this window. */
             capacity = sizeof(stack_buf);
-            size     = 2 * sizeof(stack_buf);
+            size     = sizeof(stack_buf);
          }
          else
          {
