@@ -3942,9 +3942,7 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix, const char *base)
    return pix16_art_load(pix, string_is_empty(icon) ? base : icon);
 }
 
-/* Draws art centred in a box, nearest-neighbour. The art is stored at
- * the native 64x40 size, so a box of that size shows it 1:1; a bigger
- * tile box zooms it up, a smaller one scales it down. */
+/* Centre the cropped sprite in its box using nearest-neighbour sampling. */
 static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
       int bx, int by, int bw, int bh)
 {
@@ -3977,6 +3975,29 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
    bottom = oy + (int)dh > pix->clip_y1 ? pix->clip_y1 - oy : (int)dh;
    if (left >= right || top >= bottom)
       return;
+
+   /* Round the 16.16 step up so exact source boundaries stay exact.
+    * For x < dw <= 256 the excess is less than dw / 65536 <= 1 / dw,
+    * the smallest possible gap to the next integer. */
+   if (dw <= 256 && art->w <= 65535)
+   {
+      uint32_t dx = (((uint32_t)art->w << 16) + dw - 1) / dw;
+      for (y = top; y < bottom; y++)
+      {
+         unsigned sy = (unsigned)y * art->h / dh;
+         size_t base = (size_t)sy * art->w;
+         uint32_t u = left * dx;
+         uint16_t *dst = pix->fb + (size_t)(oy + y - pix->fb_y) * pix->fb_stride
+               + (ox + left - pix->fb_x);
+         for (x = left; x < right; x++, dst++, u += dx)
+         {
+            size_t si = base + (u >> 16);
+            if (art->mask[si])
+               *dst = art->px[si];
+         }
+      }
+      return;
+   }
 
    /* Advance floor(x * width / dw) by its integer and fractional
     * parts. Start at the clipped column so the sampling grid stays put. */
