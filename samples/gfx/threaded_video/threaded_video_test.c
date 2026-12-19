@@ -4560,6 +4560,21 @@ static void lane_max_geometry_capacity(void)
 #endif
          video_st->av_info = orig;
       }
+      /* A Vulkan core's frames are its own images: any maximum fits. */
+      info = orig;
+      info.geometry.max_width  = video_st->max_geometry_capacity * 4;
+      info.geometry.max_height = video_st->max_geometry_capacity * 4;
+      retro_atomic_store_release_int(&video_st->hw_context_type,
+            RETRO_HW_CONTEXT_VULKAN);
+      video_st->frame_delay_pause  = false;
+      video_st->frame_delay_target = 5;
+      CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &info),
+            "max geometry: Vulkan core's larger maximum rejected");
+      CHECK(    video_st->frame_delay_target == 5 && !video_st->frame_delay_pause
+            && video_st->av_info.geometry.max_width == info.geometry.max_width,
+            "max geometry: Vulkan core's larger maximum restarted video");
+      retro_atomic_store_release_int(&video_st->hw_context_type, context_type);
+      video_st->av_info = orig;
       runloop_st->content_switching = switching;
 #ifdef HAVE_VIDEO_FILTER
       free(filter_token);
@@ -4570,7 +4585,7 @@ static void lane_max_geometry_capacity(void)
    command_event(CMD_EVENT_REINIT, NULL);
    run_frames(2);
    if (failures == had)
-      fprintf(stderr, "[pass] maximum geometry capacity: reuse, regrow, overflow and exclusions\n");
+      fprintf(stderr, "[pass] maximum geometry capacity: reuse, regrow, overflow, exclusions and Vulkan cores\n");
 }
 
 static void lane_max_geometry_live(void)
@@ -18612,6 +18627,97 @@ static void lane_hw_ring_sync(void)
 /*   are not counted.                                                 */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Lane: a Vulkan core's maximum size restarts and sizes nothing      */
+/*   The core draws into images of its own, so a larger maximum is    */
+/*   taken with the driver and the core's context as they are, and a  */
+/*   driver made under it makes a preset's passes for the frames      */
+/*   drawn: one at twice a 16384 maximum is more than a device makes. */
+/* ------------------------------------------------------------------ */
+static void lane_hw_max_geometry(void)
+{
+#if defined(HAVE_VULKAN) && defined(HAVE_SLANG)
+   static char pass[PATH_MAX_LENGTH];
+   static char preset[PATH_MAX_LENGTH];
+   video_driver_state_t *video_st   = video_state_get_ptr();
+   struct retro_system_av_info orig = video_st->av_info;
+   struct retro_system_av_info info = orig;
+   unsigned had                     = failures;
+   unsigned resets;
+   void *instance;
+   FILE *f;
+
+   if (menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   hwlane_pump(5);
+   if (!hwlane_core_call("harness_core_hw_active"))
+   {
+      CHECK(0, "hw max geometry: the core has no image to hand over");
+      return;
+   }
+   resets   = hwlane_core_call("harness_core_hw_resets");
+   instance = video_st->data;
+
+   info.geometry.max_width  = 16384;
+   info.geometry.max_height = 16384;
+   CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &info),
+         "hw max geometry: larger maximum rejected");
+   hwlane_pump(3);
+   CHECK(    hwlane_core_call("harness_core_hw_resets") == resets
+         && video_st->data == instance
+         && hwlane_core_call("harness_core_hw_active"),
+         "hw max geometry: a larger maximum restarted video");
+
+   /* A driver made under that maximum, as on a fullscreen toggle. */
+   {
+      int flags = DRIVER_VIDEO_MASK | DRIVER_INPUT_MASK;
+      command_event(CMD_EVENT_REINIT, &flags);
+   }
+   hwlane_pump(5);
+   CHECK(hwlane_core_call("harness_core_hw_active"),
+         "hw max geometry: no image after a reinit under the maximum");
+   resets   = hwlane_core_call("harness_core_hw_resets");
+   instance = video_st->data;
+
+   fill_pathname_join(pass, harness_dir, "hw_max_pass.slang", sizeof(pass));
+   fill_pathname_join(preset, harness_dir, "hw_max.slangp", sizeof(preset));
+   if ((f = fopen(pass, "wb")))
+   {
+      fputs(scrsh_pass, f);
+      fclose(f);
+   }
+   if ((f = fopen(preset, "wb")))
+   {
+      fputs("shaders = 2\n"
+            "shader0 = hw_max_pass.slang\n"
+            "scale_type0 = source\n"
+            "scale0 = 2.0\n"
+            "shader1 = hw_max_pass.slang\n", f);
+      fclose(f);
+   }
+   CHECK(    video_st->current_video->set_shader
+         && video_st->current_video->set_shader(video_st->data,
+               RARCH_SHADER_SLANG, preset),
+         "hw max geometry: preset refused under a 16384 maximum");
+   hwlane_pump(5);
+   CHECK(hwlane_core_call("harness_core_hw_active"),
+         "hw max geometry: the core's image lost under the preset");
+   if (video_st->current_video->set_shader)
+      video_st->current_video->set_shader(video_st->data,
+            RARCH_SHADER_NONE, NULL);
+   hwlane_pump(3);
+   runloop_environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &orig);
+   hwlane_pump(3);
+   CHECK(    hwlane_core_call("harness_core_hw_resets") == resets
+         && video_st->data == instance,
+         "hw max geometry: a smaller maximum restarted video");
+   remove(pass);
+   remove(preset);
+   if (failures == had)
+      fprintf(stderr, "[pass] hw max geometry lane (in place, passes sized for the frames)\n");
+#endif
+}
+
 static void lane_hw_frame_path_heap(void)
 {
 #ifdef HARNESS_COUNT_HEAP
@@ -20738,6 +20844,7 @@ int main(int argc, char *argv[])
 #ifdef HAVE_TEMPORAL_UPSCALER
          lane_hw_ring_upscaler();
 #endif
+         lane_hw_max_geometry();
          lane_hw_image_lifetime(core_path);
       }
       goto shutdown;

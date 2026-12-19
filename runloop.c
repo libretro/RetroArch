@@ -2519,6 +2519,13 @@ bool runloop_set_system_av_info(const struct retro_system_av_info *info)
 #endif
             && video_st->pix_fmt == video_st->max_geometry_format)
          max_size_fits = true;
+      /* A Vulkan core draws into images of its own; the driver sizes
+       * nothing after its maximum. */
+      else if (max_size_changed
+            && info->geometry.max_width && info->geometry.max_height
+            && retro_atomic_load_acquire_int(&video_st->hw_context_type)
+               == RETRO_HW_CONTEXT_VULKAN)
+         max_size_fits = true;
 
       /* Refresh rate switch for regular displays */
       if (fps_changed && video_display_server_has_resolution_list())

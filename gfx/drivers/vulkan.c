@@ -7884,7 +7884,11 @@ static void vulkan_filter_chain_info_init(vk_t *vk,
    info->command_pool          = vk->swapchain[vk->context->current_frame_index].cmd_pool;
    info->num_passes            = 0;
    info->original_format       = VK_REMAP_TO_TEXFMT(vk->tex_fmt);
-   info->max_input_dims        = vk->tex_dims;
+   /* A hardware core's frames are its own images, of the size it draws:
+    * passes and history resize to each, so none is made for its maximum. */
+   info->max_input_dims        = (vk->flags & VK_FLAG_HW_ENABLE)
+      ? VIDEO_SCALE_PACK(RARCH_SCALE_BASE, RARCH_SCALE_BASE)
+      : vk->tex_dims;
    info->swapchain.vp          = vk->video_vp;
    info->swapchain.format      = vk->context->swapchain_format;
    info->swapchain.render_pass = vk->render_pass;
