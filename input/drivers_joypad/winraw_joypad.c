@@ -123,18 +123,17 @@ static INLINE int winraw_joypad_axis_slot(USAGE usage, unsigned *sliders)
    return -1;
 }
 
-static INLINE bool winraw_joypad_is_axis_usage(const HIDP_VALUE_CAPS *vcap)
+static INLINE int winraw_joypad_value_slot(const HIDP_VALUE_CAPS *cap,
+      unsigned *sliders, unsigned *hats)
 {
-   USAGE usage = vcap->IsRange
-               ? vcap->Range.UsageMin
-               : vcap->NotRange.Usage;
+   USAGE usage = cap->IsRange ? cap->Range.UsageMin : cap->NotRange.Usage;
 
-   /* Must be on the Generic Desktop usage page */
-   if (vcap->UsagePage != HID_USAGE_PAGE_GENERIC)
-      return false;
-
-   /* Accept X, Y, Z, Rx, Ry, Rz, Slider, Dial (0x30..0x37) */
-   return (usage >= HID_USAGE_GENERIC_X && usage <= HID_USAGE_GENERIC_DIAL);
+   if (usage == HID_USAGE_GENERIC_HATSWITCH)
+      return *hats < RAWINPUT_MAX_HATS ? (int)(*hats)++ : -1;
+   if (cap->UsagePage != HID_USAGE_PAGE_GENERIC
+         || usage < HID_USAGE_GENERIC_X || usage > HID_USAGE_GENERIC_DIAL)
+      return -1;
+   return winraw_joypad_axis_slot(usage, sliders);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1380,7 +1379,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
    HIDP_VALUE_CAPS *caps = count <= ARRAY_SIZE(local_caps) ? local_caps
          : (HIDP_VALUE_CAPS*)calloc(count, sizeof(*caps));
    winraw_joypad_value_t *values = pad->inline_values;
-   unsigned i, sliders = 0;
+   unsigned i, sliders = 0, hats = 0;
 
    if (!caps)
       return;
@@ -1392,39 +1391,36 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       return;
    }
 
-   /* For layouts that fit the setup buffer, retain only the compact
-    * mappings. Larger descriptor lists reuse their HidP allocation. */
+   /* Count only usable slots before choosing storage. This extra walk
+    * is bounded by the local buffer and never runs while polling. */
    if (caps == local_caps && count > WINRAW_INLINE_VALUES)
    {
-      values = (winraw_joypad_value_t*)calloc(count, sizeof(*values));
-      if (!values)
-         return;
+      unsigned usable = 0;
+      for (i = 0; i < count; i++)
+         if (winraw_joypad_value_slot(&caps[i], &sliders, &hats) >= 0)
+            usable++;
+      if (usable > WINRAW_INLINE_VALUES)
+      {
+         values = (winraw_joypad_value_t*)calloc(usable, sizeof(*values));
+         if (!values)
+            return;
+      }
+      sliders = 0;
+      hats    = 0;
    }
 
    for (i = 0; i < count; i++)
    {
       const HIDP_VALUE_CAPS *cap = &caps[i];
       winraw_joypad_value_t entry;
-      entry.usage = cap->IsRange ? cap->Range.UsageMin : cap->NotRange.Usage;
-      entry.hat   = entry.usage == HID_USAGE_GENERIC_HATSWITCH;
-      if (entry.hat)
-      {
-         if (pad->num_hats >= RAWINPUT_MAX_HATS)
-            continue;
-         entry.slot = (uint8_t)pad->num_hats++;
-      }
-      else
-      {
-         int axis;
-         if (!winraw_joypad_is_axis_usage(cap))
-            continue;
-         axis = winraw_joypad_axis_slot(entry.usage, &sliders);
-         if (axis < 0)
-            continue;
-         entry.slot = (uint8_t)axis;
-         if (axis >= pad->num_axes)
-            pad->num_axes = (uint16_t)(axis + 1);
-      }
+      int slot = winraw_joypad_value_slot(cap, &sliders, &hats);
+      if (slot < 0)
+         continue;
+      entry.usage   = cap->IsRange ? cap->Range.UsageMin : cap->NotRange.Usage;
+      entry.hat     = entry.usage == HID_USAGE_GENERIC_HATSWITCH;
+      entry.slot    = (uint8_t)slot;
+      if (!entry.hat && slot >= pad->num_axes)
+         pad->num_axes = (uint16_t)(slot + 1);
       entry.page    = cap->UsagePage;
       entry.minimum = cap->LogicalMin;
       entry.maximum = cap->LogicalMax;
@@ -1440,6 +1436,7 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
                &entry, sizeof(entry));
       pad->num_values++;
    }
+   pad->num_hats = (uint16_t)hats;
    if (caps != local_caps)
       values = (winraw_joypad_value_t*)caps;
    if (values != pad->inline_values)

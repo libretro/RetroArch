@@ -72,6 +72,7 @@ static USHORT button_caps_count = 1;
 static unsigned button_allocations;
 static unsigned value_allocations;
 static USHORT value_caps_count = 4;
+static unsigned vendor_values;
 static size_t value_bytes;
 static unsigned wrong_pages;
 static int fail_button_alloc;
@@ -113,7 +114,7 @@ static NTSTATUS NTAPI fake_HidP_GetValueCaps(HIDP_REPORT_TYPE type,
    memset(caps, 0, *len * sizeof(*caps));
    for (i = 0; i < *len && i < sizeof(usages) / sizeof(usages[0]); i++)
    {
-      caps[i].UsagePage      = 0x01;
+      caps[i].UsagePage      = i < vendor_values ? 0xff00 : 0x01;
       caps[i].IsRange        = FALSE;
       caps[i].NotRange.Usage = usages[i];
       caps[i].BitSize        = 8;
@@ -189,7 +190,7 @@ static void *count_copy(void *dst, const void *src, size_t size)
 
 static void *count_alloc(size_t count, size_t size)
 {
-   if (count == 7)
+   if (count >= 5 && count <= 12)
       value_bytes += count * size;
    if (count == 4 && size == sizeof(HIDP_VALUE_CAPS))
       value_allocations++;
@@ -450,6 +451,34 @@ int main(void)
       failures++;
    }
    winraw_joypad_remove_device(HELD);
+
+   /* The first three axes are vendor usages. The remaining hat and
+    * three axes fit inline, including the last descriptor. */
+   vendor_values = 3;
+   value_bytes   = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || winraw_joypad_pads[0].num_values != 4
+         || winraw_joypad_pads[0].heap_values
+         || !winraw_joypad_pads[0].inline_values[0].hat
+         || winraw_joypad_pads[0].inline_values[3].slot != 5
+         || value_bytes)
+   {
+      printf("FAIL: four usable values allocated %u bytes\n", (unsigned)value_bytes);
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+
+   vendor_values = 2;
+   value_bytes   = 0;
+   if (!winraw_joypad_add_device(HELD)
+         || winraw_joypad_pads[0].num_values != 5
+         || value_bytes != 5 * sizeof(winraw_joypad_value_t))
+   {
+      printf("FAIL: five usable values allocated %u bytes\n", (unsigned)value_bytes);
+      failures++;
+   }
+   winraw_joypad_remove_device(HELD);
+   vendor_values = 0;
 
    /* More descriptors than axis and hat slots, including unused caps. */
    value_caps_count = 13;
