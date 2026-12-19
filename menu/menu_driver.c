@@ -5333,6 +5333,22 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
+   if (id == MENU_ENUM_LABEL_VIDEO_FONT_SIZE)
+   {
+      /* Draw type samples without loading fonts at each candidate size.
+       * Changing the actual setting can reinitialise the video driver. */
+      int height, stroke, top;
+      if (!(scalar >= s->min && scalar <= s->max && s->max > s->min))
+         return;
+      height = 5 * u + (int)(6 * u * (scalar - s->min) / (s->max - s->min) + 0.5f);
+      stroke = (height + 2) / 5;
+      top    = y + 5 * u - height;
+      rect(ctx, dims, x - 9 * u - height / 2, top, height, stroke, color);
+      rect(ctx, dims, x - 9 * u - stroke / 2, top + stroke, stroke, height - stroke, color);
+      rect(ctx, dims, x, top, 15 * u, stroke, idle);
+      rect(ctx, dims, x, top + height - stroke, 10 * u, stroke, idle);
+      return;
+   }
    if (menu_setting_is_interval(id))
    {
       /* Separate the first few frames or seconds, then widen the gap
