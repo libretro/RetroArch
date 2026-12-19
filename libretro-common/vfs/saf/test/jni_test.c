@@ -96,13 +96,21 @@ static void test_readdir(void)
    check(odd, "readdir hands names over in modified UTF-8");
    check(sub, "readdir flags directories");
    check(!retro_vfs_readdir_saf(d) && retro_vfs_dirent_get_name_saf(d) == NULL, "readdir stays exhausted");
-   check(env_lookups == 2, "only the two batch fills request a JNI environment");
    check(retro_vfs_closedir_saf(d) == 0, "closedir");
 
+   check(env_lookups == 2, "only the two batch fills request a JNI environment");
+
+   d = retro_vfs_opendir_saf(TREE, "/roms", false);
+   check(d && retro_vfs_readdir_saf(d), "read one entry from a full batch");
+   env_lookups = 0;
+   check(d && retro_vfs_closedir_saf(d) == 0 && env_lookups == 1,
+         "early close still reaches Java");
+
    d = retro_vfs_opendir_saf(TREE, "/empty", false);
+   env_lookups = 0;
    check(d && !retro_vfs_readdir_saf(d), "readdir of an empty directory");
-   if (d)
-      retro_vfs_closedir_saf(d);
+   check(d && retro_vfs_closedir_saf(d) == 0 && env_lookups == 1,
+         "empty directory needs no JNI lookup at close");
 }
 
 static void test_mutations(void)
