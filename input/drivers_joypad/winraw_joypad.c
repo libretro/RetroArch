@@ -112,7 +112,7 @@
  * profile binds the same physical axes under this driver. X..Rz take
  * their fixed slot; Slider and Dial share the two slider slots in
  * value-cap order. *sliders counts the slider slots handed out so far
- * and must start at zero for each walk of val_caps[]. Returns -1 for
+ * and must start at zero for each walk of the value caps. Returns -1 for
  * an axis left without a slot. Only called on axis usages. */
 static INLINE int winraw_joypad_axis_slot(USAGE usage, unsigned *sliders)
 {
@@ -141,29 +141,47 @@ static INLINE bool winraw_joypad_is_axis_usage(const HIDP_VALUE_CAPS *vcap)
 /* Per-pad state                                                       */
 /* ------------------------------------------------------------------ */
 
+#define WINRAW_INLINE_VALUES 4
+
+typedef struct winraw_joypad_value
+{
+   LONG minimum;
+   LONG maximum;
+   USAGE page;
+   USAGE usage;
+   USHORT bits;
+   uint8_t slot;
+   bool hat;
+} winraw_joypad_value_t;
+
+typedef char winraw_value_fits_cap[
+      sizeof(winraw_joypad_value_t) <= sizeof(HIDP_VALUE_CAPS) ? 1 : -1];
+
 typedef struct winraw_joypad_joypad_data
 {
    /* --- Hot fields (accessed every WM_INPUT + every frame poll) --- */
    /* Keeping these together maximises L1 cache line utilisation.     */
    HANDLE              hDevice;      /* RawInput device handle           */
    bool                connected;
+   bool                has_button_caps;
 
    uint16_t            num_buttons;
    uint16_t            num_axes;
    uint16_t            num_hats;
    USAGE               btn_usage_min;
    USAGE               btn_usage_page;
+   USHORT              num_values;
 
    /* the buttons, the hats' four directions and the axes as the reads
     * answer them: lent to the frontend's readers between two polls
     * where the reports are parsed in the poll, nothing copied */
    input_pad_view_t    view;
 
-   /* --- Cold fields (accessed only at device add/remove) ---------- */
-   PHIDP_PREPARSED_DATA preparsed;   /* HID preparsed data (opaque blob) */
-   HIDP_CAPS           caps;         /* HID device capabilities          */
-   HIDP_VALUE_CAPS    *val_caps;
+   PHIDP_PREPARSED_DATA preparsed;
+   winraw_joypad_value_t *heap_values;
+   winraw_joypad_value_t inline_values[WINRAW_INLINE_VALUES];
 
+   /* --- Cold fields (accessed only at device add/remove) ---------- */
    uint16_t            vid;
    uint16_t            pid;
    char                name[256];
@@ -1353,12 +1371,81 @@ static bool winraw_joypad_handle_alive(HANDLE hDevice)
          &info, &size) != (UINT)-1;
 }
 
+/* Resolve slots once in descriptor order. A report that omits an
+ * earlier usage must never shift the remaining sliders or hats. */
+static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
+      USHORT count)
+{
+   HIDP_VALUE_CAPS local_caps[WINRAW_INLINE_VALUES];
+   HIDP_VALUE_CAPS *caps = count <= WINRAW_INLINE_VALUES ? local_caps
+         : (HIDP_VALUE_CAPS*)calloc(count, sizeof(*caps));
+   unsigned i, sliders = 0;
+
+   if (!caps)
+      return;
+   if (HidP_GetValueCaps(HidP_Input, caps, &count, pad->preparsed)
+         != HIDP_STATUS_SUCCESS)
+   {
+      if (caps != local_caps)
+         free(caps);
+      return;
+   }
+
+   for (i = 0; i < count; i++)
+   {
+      const HIDP_VALUE_CAPS *cap = &caps[i];
+      winraw_joypad_value_t entry;
+      entry.usage = cap->IsRange ? cap->Range.UsageMin : cap->NotRange.Usage;
+      entry.hat   = entry.usage == HID_USAGE_GENERIC_HATSWITCH;
+      if (entry.hat)
+      {
+         if (pad->num_hats >= RAWINPUT_MAX_HATS)
+            continue;
+         entry.slot = (uint8_t)pad->num_hats++;
+      }
+      else
+      {
+         int axis;
+         if (!winraw_joypad_is_axis_usage(cap))
+            continue;
+         axis = winraw_joypad_axis_slot(entry.usage, &sliders);
+         if (axis < 0)
+            continue;
+         entry.slot = (uint8_t)axis;
+         if (axis >= pad->num_axes)
+            pad->num_axes = (uint16_t)(axis + 1);
+      }
+      entry.page    = cap->UsagePage;
+      entry.minimum = cap->LogicalMin;
+      entry.maximum = cap->LogicalMax;
+      entry.bits    = cap->BitSize;
+
+      /* On larger layouts reuse the allocation from HidP. Each entry
+       * is smaller than a cap and written only after reading that cap,
+       * so the next unread descriptor is never overwritten. */
+      if (caps == local_caps)
+         pad->inline_values[pad->num_values] = entry;
+      else
+         memcpy((BYTE*)caps + pad->num_values * sizeof(entry),
+               &entry, sizeof(entry));
+      pad->num_values++;
+   }
+   if (caps != local_caps)
+   {
+      if (pad->num_values)
+         pad->heap_values = (winraw_joypad_value_t*)caps;
+      else
+         free(caps);
+   }
+}
+
 static bool winraw_joypad_add_device(HANDLE hDevice)
 {
    int slot;
    unsigned t;
    uint64_t link_addr;
    char device_path[512];
+   HIDP_CAPS caps;
    RID_DEVICE_INFO dev_info;
    UINT name_size                   = 0;
    UINT preparsed_size              = 0;
@@ -1478,8 +1565,8 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
 
             /* Free resources but DON'T fire autoconfigure disconnect
              * because we'll reuse the same slot and keep the bindings. */
-            if (p->val_caps)
-               free(p->val_caps);
+            if (p->heap_values)
+               free(p->heap_values);
             if (p->preparsed)
                free(p->preparsed);
 
@@ -1559,7 +1646,7 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
    }
 
    /* Parse capabilities */
-   if (HidP_GetCaps(pad->preparsed, &pad->caps) != HIDP_STATUS_SUCCESS)
+   if (HidP_GetCaps(pad->preparsed, &caps) != HIDP_STATUS_SUCCESS)
    {
       free(pad->preparsed);
       pad->preparsed = NULL;
@@ -1567,16 +1654,15 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
    }
 
    /* --- Button capabilities --- */
-   if (pad->caps.NumberInputButtonCaps > 0)
+   if (caps.NumberInputButtonCaps > 0)
    {
-      USHORT num_btn_caps = pad->caps.NumberInputButtonCaps;
+      USHORT num_btn_caps = caps.NumberInputButtonCaps;
       HIDP_BUTTON_CAPS one_cap;
       HIDP_BUTTON_CAPS *btn_caps = num_btn_caps == 1 ? &one_cap
             : (HIDP_BUTTON_CAPS*)calloc(num_btn_caps, sizeof(*btn_caps));
 
       /* Polling only needs the first usage page and base, plus the
        * total button count. No capability pointers escape setup. */
-      pad->caps.NumberInputButtonCaps = 0;
       if (btn_caps)
       {
          if (HidP_GetButtonCaps(HidP_Input, btn_caps, &num_btn_caps,
@@ -1584,9 +1670,9 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
          {
             unsigned i;
             unsigned total_buttons = 0;
-            pad->caps.NumberInputButtonCaps = num_btn_caps;
-            pad->btn_usage_page = btn_caps[0].UsagePage;
-            pad->btn_usage_min  = btn_caps[0].IsRange
+            pad->has_button_caps = true;
+            pad->btn_usage_page  = btn_caps[0].UsagePage;
+            pad->btn_usage_min   = btn_caps[0].IsRange
                   ? btn_caps[0].Range.UsageMin : btn_caps[0].NotRange.Usage;
             for (i = 0; i < num_btn_caps; i++)
                total_buttons += btn_caps[i].IsRange
@@ -1601,44 +1687,8 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
    }
 
    /* --- Value (axis/hat) capabilities --- */
-   if (pad->caps.NumberInputValueCaps > 0)
-   {
-      USHORT num_val_caps = pad->caps.NumberInputValueCaps;
-      pad->val_caps = (HIDP_VALUE_CAPS*)calloc(num_val_caps,
-         sizeof(HIDP_VALUE_CAPS));
-      if (pad->val_caps)
-      {
-         if (HidP_GetValueCaps(HidP_Input, pad->val_caps, &num_val_caps,
-                  pad->preparsed) == HIDP_STATUS_SUCCESS)
-         {
-            unsigned i;
-            unsigned num_axes = 0;
-            unsigned sliders  = 0;
-            unsigned hat_idx  = 0;
-            for (i = 0; i < num_val_caps; i++)
-            {
-               USAGE usage = pad->val_caps[i].IsRange
-                           ? pad->val_caps[i].Range.UsageMin
-                           : pad->val_caps[i].NotRange.Usage;
-
-               if (usage == HID_USAGE_GENERIC_HATSWITCH)
-               {
-                  if (hat_idx < RAWINPUT_MAX_HATS)
-                     hat_idx++;
-               }
-               else if (winraw_joypad_is_axis_usage(&pad->val_caps[i]))
-               {
-                  int slot_idx = winraw_joypad_axis_slot(usage, &sliders);
-                  if (slot_idx >= 0 && (unsigned)slot_idx >= num_axes)
-                     num_axes = (unsigned)slot_idx + 1;
-               }
-               /* else: unknown/vendor value cap — skip */
-            }
-            pad->num_axes = (uint16_t)num_axes;
-            pad->num_hats = (uint16_t)hat_idx;
-         }
-      }
-   }
+   if (caps.NumberInputValueCaps > 0)
+      winraw_joypad_init_values(pad, caps.NumberInputValueCaps);
 
    pad->connected = true;
    if ((unsigned)(slot + 1) > winraw_joypad_pad_count)
@@ -1664,8 +1714,8 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
    /* a pad there is a rumble report for is opened for writing */
    winraw_joypad_out_close((unsigned)slot);
    winraw_joypad_out_open((unsigned)slot, pad->vid, pad->pid, pad->path,
-         pad->caps.OutputReportByteLength,
-         pad->caps.FeatureReportByteLength);
+         caps.OutputReportByteLength,
+         caps.FeatureReportByteLength);
 
    return true;
 }
@@ -1701,8 +1751,8 @@ static void winraw_joypad_remove_device(HANDLE hDevice)
          input_autoconfigure_disconnect((unsigned)slot, pad->name);
       winraw_joypad_out_close((unsigned)slot);
 
-      if (pad->val_caps)
-         free(pad->val_caps);
+      if (pad->heap_values)
+         free(pad->heap_values);
       if (pad->preparsed)
          free(pad->preparsed);
 
@@ -1841,7 +1891,7 @@ static void winraw_joypad_parse_hid_report(winraw_joypad_joypad_data_t *pad,
    if (usage_count > RAWINPUT_MAX_BUTTONS)
       usage_count = RAWINPUT_MAX_BUTTONS;
 
-   if (   pad->caps.NumberInputButtonCaps > 0
+   if (   pad->has_button_caps
        && HidP_GetUsages(HidP_Input,
              pad->btn_usage_page,
              0, /* Link collection */
@@ -1859,73 +1909,34 @@ static void winraw_joypad_parse_hid_report(winraw_joypad_joypad_data_t *pad,
    }
 
    /* --- Values (axes & hats) --- */
-   if (pad->val_caps)
+   if (pad->num_values)
    {
-      USHORT num_val_caps = pad->caps.NumberInputValueCaps;
-      unsigned sliders    = 0;
-      unsigned hat_idx    = 0;
-      unsigned max_axes   = pad->num_axes;
-      unsigned max_hats   = pad->num_hats;
-
-      for (i = 0; i < num_val_caps; i++)
+      const winraw_joypad_value_t *values = pad->heap_values
+            ? pad->heap_values : pad->inline_values;
+      for (i = 0; i < pad->num_values; i++)
       {
+         const winraw_joypad_value_t *entry = &values[i];
          ULONG value = 0;
-         USAGE usage = pad->val_caps[i].IsRange
-                     ? pad->val_caps[i].Range.UsageMin
-                     : pad->val_caps[i].NotRange.Usage;
-         bool  is_hat  = (usage == HID_USAGE_GENERIC_HATSWITCH);
-         bool  is_axis = !is_hat && winraw_joypad_is_axis_usage(&pad->val_caps[i]);
-         int   slot_idx;
-
-         /* Hats take their index from the position of this cap in
-          * val_caps[], axes their DirectInput slot, both matching
-          * how num_hats/num_axes were counted at enumeration time.
-          * Deriving either from a running counter that only advances
-          * on a successful read would shift every subsequent value
-          * by one whenever a usage is missing from the current
-          * report. */
-         if (is_hat)
-            slot_idx = (int)hat_idx++;
-         else if (is_axis)
-            slot_idx = winraw_joypad_axis_slot(usage, &sliders);
-         else
-            continue; /* unknown/vendor value cap */
-
-         if (slot_idx < 0)
+         /* Split reports routinely omit usages belonging to other IDs. */
+         if (HidP_GetUsageValue(HidP_Input, entry->page, 0, entry->usage,
+                  &value, pad->preparsed, (PCHAR)raw_data, raw_data_size)
+               != HIDP_STATUS_SUCCESS)
             continue;
 
-         /* HidP_GetUsageValue() returns HIDP_STATUS_INCOMPATIBLE_REPORT_ID
-          * when the arriving report does not carry this usage, which is
-          * routine for devices that split their state across several
-          * report IDs. Leave the (already cleared) entry alone. */
-         if (HidP_GetUsageValue(HidP_Input,
-                  pad->val_caps[i].UsagePage,
-                  0, usage,
-                  &value, pad->preparsed,
-                  (PCHAR)raw_data, raw_data_size) != HIDP_STATUS_SUCCESS)
-            continue;
-
-         if (is_hat)
+         if (entry->hat)
          {
-            if ((unsigned)slot_idx < max_hats)
-               WINRAW_SET_HAT(pad, slot_idx,
-                     winraw_joypad_hat_value_to_bitmask(
-                     (LONG)value,
-                     pad->val_caps[i].LogicalMin,
-                     pad->val_caps[i].LogicalMax));
+            if (entry->slot < pad->num_hats)
+               WINRAW_SET_HAT(pad, entry->slot,
+                     winraw_joypad_hat_value_to_bitmask((LONG)value,
+                        entry->minimum, entry->maximum));
          }
-         else
+         else if (entry->slot < pad->num_axes)
          {
-            if ((unsigned)slot_idx < max_axes)
-            {
-               LONG signed_value = (pad->val_caps[i].LogicalMin < 0)
-                  ? winraw_joypad_sign_extend(value, pad->val_caps[i].BitSize)
+            LONG signed_value = entry->minimum < 0
+                  ? winraw_joypad_sign_extend(value, entry->bits)
                   : (LONG)value;
-               pad->view.axes[slot_idx] = winraw_joypad_scale_axis(
-                     signed_value,
-                     pad->val_caps[i].LogicalMin,
-                     pad->val_caps[i].LogicalMax);
-            }
+            pad->view.axes[entry->slot] = winraw_joypad_scale_axis(
+                  signed_value, entry->minimum, entry->maximum);
          }
       }
    }
@@ -2283,8 +2294,8 @@ static void winraw_joypad_joypad_destroy(void)
       if (!pad->connected)
          continue;
 
-      if (pad->val_caps)
-         free(pad->val_caps);
+      if (pad->heap_values)
+         free(pad->heap_values);
       if (pad->preparsed)
          free(pad->preparsed);
    }

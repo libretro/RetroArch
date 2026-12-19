@@ -70,6 +70,7 @@ static UINT WINAPI fake_GetRawInputDeviceInfoA(HANDLE dev, UINT cmd,
 
 static USHORT button_caps_count = 1;
 static unsigned button_allocations;
+static unsigned value_allocations;
 static unsigned wrong_pages;
 static int fail_button_alloc;
 
@@ -187,6 +188,8 @@ static void *count_copy(void *dst, const void *src, size_t size)
 
 static void *count_alloc(size_t count, size_t size)
 {
+   if (count == 4 && size == sizeof(HIDP_VALUE_CAPS))
+      value_allocations++;
    if (count == 1 && size == sizeof(HIDP_BUTTON_CAPS))
       button_allocations++;
    if (fail_button_alloc && count == 2 && size == sizeof(HIDP_BUTTON_CAPS))
@@ -422,6 +425,11 @@ int main(void)
    winraw_joypad_take_hid(HELD, rec, 4, 1);
    winraw_joypad_parse_held();
 
+   if (value_allocations)
+   {
+      printf("FAIL: %u allocations for four value caps\n", value_allocations);
+      failures++;
+   }
    if (button_allocations || wrong_pages)
    {
       printf("FAIL: %u single button cap allocations, %u wrong pages\n",
