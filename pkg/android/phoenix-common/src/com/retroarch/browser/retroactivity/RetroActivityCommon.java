@@ -1839,6 +1839,12 @@ public class RetroActivityCommon extends NativeActivity
     return InputDevice.getDevice(id);
   }
 
+  public String lookupInputDeviceName(int id)
+  {
+    InputDevice device = InputDevice.getDevice(id);
+    return device == null ? null : device.getName();
+  }
+
   public String getInputDeviceName(InputDevice device)
   {
     return device.getName();

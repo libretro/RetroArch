@@ -329,6 +329,7 @@ struct android_app
    jmethodID getInstalledVersionCode;
    jmethodID lookupInputDevice;
    jmethodID getInputDeviceName;
+   jmethodID lookupInputDeviceName;
    jmethodID getInputDeviceHardwareIds;
    jmethodID getControllerIme;
    jmethodID getAudioDefaults;

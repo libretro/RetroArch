@@ -2062,85 +2062,88 @@ static int android_input_recover_port(android_input_t *android, int id,
 }
 
 
-static bool is_configured_as_physical_keyboard(int vendor_id, int product_id, const char *device_name)
+enum { ANDROID_INPUT_DEVICE_NAME_SIZE = 256 };
+
+/* Compare only the bytes handle_hotplug can keep. A missing keyboard
+ * still prevents registering another one until removal is processed. */
+static bool android_keyboard_name_differs(int id, const char *device_name)
 {
-    bool is_keyboard;
-    bool compare_by_id;
-    int keyboard_vendor_id;
-    int keyboard_product_id;
-    char keyboard_name[256];
+   JNIEnv *env             = jni_thread_getenv();
+   struct android_app *app = g_android;
+   jstring name;
+   const char *str;
+   bool differs = false;
 
-    {
-        const char *str = input_config_get_android_physical_keyboard();
-        char *end       = NULL;
-        long vid, pid;
+   if (!env || !app || !app->activity || !app->lookupInputDeviceName)
+      return false;
 
-        vid = strtol(str, &end, 16);
-        if (end && end != str && *end == ':')
-        {
-            const char *pid_start = end + 1;
-            pid = strtol(pid_start, &end, 16);
-            if (end && end != pid_start && (*end == ' ' || *end == '\0'))
-            {
-                keyboard_vendor_id  = (int)vid;
-                keyboard_product_id = (int)pid;
-                is_keyboard         = (vendor_id == keyboard_vendor_id && product_id == keyboard_product_id);
-                compare_by_id       = true;
-            }
-            else
-            {
-                strlcpy(keyboard_name, str, sizeof(keyboard_name));
-                is_keyboard   = string_is_equal(device_name, keyboard_name);
-                compare_by_id = false;
-            }
-        }
-        else
-        {
-            strlcpy(keyboard_name, str, sizeof(keyboard_name));
-            is_keyboard   = string_is_equal(device_name, keyboard_name);
-            compare_by_id = false;
-        }
-    }
+   name = (jstring)(*env)->CallObjectMethod(env, app->activity->clazz,
+         app->lookupInputDeviceName, (jint)id);
+   if ((*env)->ExceptionCheck(env) || !name)
+   {
+      JNI_EXCEPTION(env);
+      return false;
+   }
 
-    if (is_keyboard)
-    {
-       int i;
-        /*
-         * Check that there is not already a similar physical keyboard attached
-         * attached to the system
-         */
-        for (i = 0; i < kbd_num; i++)
-        {
-            if (compare_by_id)
-            {
-                int kbd_vendor_id  = 0;
-                int kbd_product_id = 0;
+   str = (*env)->GetStringUTFChars(env, name, NULL);
+   if (str)
+   {
+      differs = strncmp(device_name, str, ANDROID_INPUT_DEVICE_NAME_SIZE - 1) != 0;
+      (*env)->ReleaseStringUTFChars(env, name, str);
+   }
+   else
+      JNI_EXCEPTION(env);
+   (*env)->DeleteLocalRef(env, name);
+   return differs;
+}
 
-                if (!engine_lookup_name(NULL, &kbd_vendor_id, &kbd_product_id,
-                         0, kbd_id[i])
-                      || (vendor_id == kbd_vendor_id && product_id == kbd_product_id))
-                    return false;
-            }
-            else
-            {
-                char kbd_device_name[256];
+static bool is_configured_as_physical_keyboard(int vendor_id, int product_id,
+      const char *device_name)
+{
+   const char *str = input_config_get_android_physical_keyboard();
+   char *end       = NULL;
+   long vid        = strtol(str, &end, 16);
+   bool compare_by_id = false;
+   int i;
 
-                if (!engine_lookup_name(kbd_device_name, NULL, NULL,
-                         sizeof(kbd_device_name), kbd_id[i])
-                      || string_is_equal(device_name, kbd_device_name))
-                    return false;
-            }
-        }
-        return true;
-    }
-    return false;
+   if (end != str && *end == ':')
+   {
+      const char *pid_start = end + 1;
+      long pid = strtol(pid_start, &end, 16);
+      if (end != pid_start && (*end == ' ' || *end == '\0'))
+      {
+         if (vendor_id != (int)vid || product_id != (int)pid)
+            return false;
+         compare_by_id = true;
+      }
+   }
+   if (!compare_by_id && strncmp(device_name, str, ANDROID_INPUT_DEVICE_NAME_SIZE - 1))
+      return false;
+
+   /* Reject a second keyboard matching the configured IDs or name. */
+   for (i = 0; i < kbd_num; i++)
+   {
+      if (compare_by_id)
+      {
+         int kbd_vendor_id  = 0;
+         int kbd_product_id = 0;
+
+         if (!engine_lookup_name(NULL, &kbd_vendor_id, &kbd_product_id,
+                  0, kbd_id[i])
+               || (vendor_id == kbd_vendor_id && product_id == kbd_product_id))
+            return false;
+      }
+      else if (!android_keyboard_name_differs(kbd_id[i], device_name))
+         return false;
+   }
+   return true;
 }
 
 static void handle_hotplug(android_input_t *android,
       struct android_app *android_app, int *port, int id,
       int source)
 {
-   char device_name[256];
+   char device_name[ANDROID_INPUT_DEVICE_NAME_SIZE];
    const char *pad_name         = "";
    int group;
    unsigned role                = INPUT_GROUP_MEMBER;

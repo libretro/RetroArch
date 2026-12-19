@@ -3959,6 +3959,8 @@ static void frontend_unix_init(void *data)
          "getInstalledVersionCode", "()I");
    GET_METHOD_ID(env, android_app->lookupInputDevice, class,
          "lookupInputDevice", "(I)Landroid/view/InputDevice;");
+   GET_METHOD_ID(env, android_app->lookupInputDeviceName, class,
+         "lookupInputDeviceName", "(I)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getInputDeviceName, class,
          "getInputDeviceName", "(Landroid/view/InputDevice;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getInputDeviceHardwareIds, class,
