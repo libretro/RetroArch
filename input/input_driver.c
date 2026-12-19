@@ -22330,11 +22330,11 @@ static void input_keyboard_event_now_act(bool down, unsigned code,
       if (down && (code == RETROK_c || code == RETROK_v)
             && input_keyboard_command_modifier(mod))
       {
+         if (code == RETROK_v && menu_driver_paste_load_content())
+            return;
          if (!(mod & RETROKMOD_SHIFT)
                && (menu_picker_clipboard_shortcut(code == RETROK_v)
                   || menu_path_clipboard_shortcut(code == RETROK_v)))
-            return;
-         if (code == RETROK_v && menu_driver_paste_load_content())
             return;
       }
 #endif

@@ -6381,6 +6381,22 @@ static void menu_open_image_texture(struct menu_state *menu, struct texture_imag
    else
       menu->external_image_row = menu->selection_ptr + 1;
 }
+
+static bool menu_paste_viewer_active(void)
+{
+   return (menu_driver_state.flags & MENU_ST_FLAG_ALIVE)
+         && !menu_input_dialog_get_display_kb() && menu_driver_fullscreen_viewer();
+}
+
+static void menu_open_image_file(struct menu_state *menu, const char *path)
+{
+   struct texture_image image = {0};
+   if (path_is_media_type(path) != RARCH_CONTENT_IMAGE)
+      return;
+   image_texture_load(&image, path);
+   menu_open_image_texture(menu, &image);
+   image_texture_free(&image);
+}
 #endif
 
 bool menu_driver_paste_load_content(void)
@@ -6389,6 +6405,10 @@ bool menu_driver_paste_load_content(void)
    struct item_file *item;
    size_t idx;
    bool file_reference = false;
+#ifdef HAVE_IMAGEVIEWER
+   bool viewer = menu_paste_viewer_active();
+   if (!viewer)
+#endif
    if (!menu_selected_load_content())
       return false;
    {
@@ -6411,7 +6431,7 @@ bool menu_driver_paste_load_content(void)
             texture.width  = image.width;
             texture.height = image.height;
             texture.pixels = image.pixels;
-            if (menu_selected_load_content())
+            if (viewer ? menu_paste_viewer_active() : menu_selected_load_content() != NULL)
             {
                size_t i;
                struct menu_state *menu = &menu_driver_state;
@@ -6428,6 +6448,14 @@ bool menu_driver_paste_load_content(void)
       }
    }
    /* Some native clipboard readers pump events while awaiting a reply. */
+#ifdef HAVE_IMAGEVIEWER
+   if (viewer)
+   {
+      if (menu_paste_viewer_active())
+         menu_open_image_file(&menu_driver_state, path);
+      return true;
+   }
+#endif
    if (!(item = menu_selected_load_content()))
       return true;
    idx = menu_driver_state.selection_ptr;
@@ -12625,9 +12653,8 @@ static void menu_open_dropped_image(struct menu_state *menu, const struct menu_f
    }
    else
    {
-      if (path_is_media_type(src) != RARCH_CONTENT_IMAGE)
-         return;
-      image_texture_load(&image, src);
+      menu_open_image_file(menu, src);
+      return;
    }
    menu_open_image_texture(menu, &image);
    image_texture_free(&image);
