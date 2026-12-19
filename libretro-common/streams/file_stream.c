@@ -3105,7 +3105,8 @@ static INLINE bool filestream_write_and_close(RFILE *file,
    return filestream_deinit(file) == 0 && ok;
 }
 
-bool filestream_write_file(const char *path, const void *data, int64_t size)
+static INLINE bool filestream_write_file_impl(const char *path,
+      const void *data, int64_t size, bool discard_partial)
 {
    RFILE file;
    if (size < 0 || (uint64_t)size > SIZE_MAX || (!data && size))
@@ -3113,7 +3114,24 @@ bool filestream_write_file(const char *path, const void *data, int64_t size)
    if (!filestream_init(&file, path, RETRO_VFS_FILE_ACCESS_WRITE,
             RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK))
       return false;
-   return filestream_write_and_close(&file, data, size);
+   if (!filestream_write_and_close(&file, data, size))
+   {
+      if (discard_partial)
+         filestream_delete(path);
+      return false;
+   }
+   return true;
+}
+
+bool filestream_write_file(const char *path, const void *data, int64_t size)
+{
+   return filestream_write_file_impl(path, data, size, false);
+}
+
+bool filestream_write_file_staged(const char *path, const void *data,
+      int64_t size)
+{
+   return filestream_write_file_impl(path, data, size, true);
 }
 
 /* Only long sibling paths need a heap allocation. */

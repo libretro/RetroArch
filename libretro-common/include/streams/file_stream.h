@@ -343,6 +343,15 @@ int filestream_eof(RFILE *stream);
 bool filestream_write_file(const char *path, const void *data, int64_t size);
 
 /**
+ * Write a disposable staging file in place. Like filestream_write_file(),
+ * but attempt to remove the partial file if writing or closing fails.
+ * An open failure leaves the path alone. Use filestream_write_file_atomic()
+ * when existing contents must survive a failed write.
+ */
+bool filestream_write_file_staged(const char *path, const void *data,
+      int64_t size);
+
+/**
  * Writes the entirety of a given buffer to a file at a given path,
  * by way of a sibling temporary file that is renamed over the target
  * once it is complete. A process that dies partway through leaves

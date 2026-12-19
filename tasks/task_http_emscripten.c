@@ -267,12 +267,9 @@ task_finished:
                {
                   if (!http->sink_in_place && path_is_valid(http->sink_path))
                      failed = true;
-                  else if (!filestream_write_file(http->sink_path, body,
-                           (int64_t)resp->len))
-                  {
-                     filestream_delete(http->sink_path);
+                  else if (!filestream_write_file_staged(http->sink_path,
+                           body, (int64_t)resp->len))
                      failed = true;
-                  }
                }
                free(resp->data);
                resp->data = NULL;
