@@ -10083,7 +10083,8 @@ static int generic_menu_iterate(
    if (color_grid.draft || picker_tracks.visible || picker_tracks.row)
    {
       bool picker = label && string_is_equal(label, "color_picker");
-      if (picker && (color_grid.draft || picker_track_input(menu_st)))
+      if (picker && !menu_input_dialog_get_display_kb()
+            && (color_grid.draft || picker_track_input(menu_st)))
       {
          if (color_grid.draft)
             grid_input(menu_st, action, menu_st->driver_ctx->set_texture

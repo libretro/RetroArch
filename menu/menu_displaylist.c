@@ -109,6 +109,7 @@
 #endif
 #include "menu_cbs.h"
 #include "menu_driver.h"
+#include "../frontend/clipboard.h"
 #include "menu_dirwalk.h"
 #include "menu_entries.h"
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -11040,6 +11041,98 @@ static int picker_next(const char *path, const char *label, unsigned type,
    return picker_adjust(1, true);
 }
 
+/* The clipboard view expires with the callback. Decode directly into
+ * a packed value and publish it only after validating the entire span. */
+static bool picker_parse_hex(const char *text, size_t len, void *userdata)
+{
+   unsigned rgb = 0;
+   size_t i;
+   if (!text)
+      return false;
+   while (len && (*text == ' ' || (*text >= '\t' && *text <= '\r')))
+   {
+      text++;
+      len--;
+   }
+   while (len && (text[len-1] == ' ' || (text[len-1] >= '\t' && text[len-1] <= '\r')))
+      len--;
+   if (len && *text == '#')
+   {
+      text++;
+      len--;
+   }
+   if (len != 3 && len != 6)
+      return false;
+   for (i = 0; i < len; i++)
+   {
+      unsigned digit;
+      char c = text[i];
+      if (c >= '0' && c <= '9')
+         digit = c - '0';
+      else if (c >= 'a' && c <= 'f')
+         digit = c - 'a' + 10;
+      else if (c >= 'A' && c <= 'F')
+         digit = c - 'A' + 10;
+      else
+         return false;
+      rgb = len == 3 ? (rgb << 8) | (digit * 17) : (rgb << 4) | digit;
+   }
+   *(unsigned*)userdata = rgb;
+   return true;
+}
+
+static void picker_notice(enum msg_hash_enums id)
+{
+   const char *msg = msg_hash_to_str(id);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+}
+
+static void picker_hex_done(void *userdata, const char *text)
+{
+   if (text && *text && !picker_parse_hex(text, strlen(text), &picker_rgb))
+      picker_notice(MENU_ENUM_LABEL_VALUE_PICKER_INVALID);
+   menu_input_dialog_end();
+}
+
+static int picker_hex(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   menu_input_ctx_line_t line = {0};
+   line.label = "#RRGGBB";
+   line.label_setting = label;
+   line.type = type;
+   line.idx = (unsigned)idx;
+   line.cb = picker_hex_done;
+   menu_input_dialog_start(&line);
+   return 0;
+}
+
+#if defined(_WIN32) || defined(__WINRT__) || defined(ANDROID) || defined(__APPLE__) \
+      || defined(HAVE_X11) || defined(HAVE_WAYLAND) || defined(HAVE_SDL2) || defined(HAVE_SDL3)
+#define MENU_PICKER_CLIPBOARD
+static int picker_copy(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   char hex[8];
+   snprintf(hex, sizeof(hex), "#%06X", picker_rgb);
+   picker_notice(frontend_clipboard_set_text(hex)
+         ? MENU_ENUM_LABEL_VALUE_PICKER_COPIED : MENU_ENUM_LABEL_VALUE_PICKER_COPY_FAILED);
+   return 0;
+}
+
+static int picker_paste(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   unsigned rgb;
+   if (frontend_clipboard_read_text(picker_parse_hex, &rgb))
+      picker_rgb = rgb;
+   else
+      picker_notice(MENU_ENUM_LABEL_VALUE_PICKER_INVALID);
+   return 0;
+}
+#endif
+
 static size_t picker_value(file_list_t *list, unsigned *w, unsigned type,
       unsigned i, const char *label, char *s, size_t len,
       const char *path, char *s2, size_t len2)
@@ -11047,12 +11140,13 @@ static size_t picker_value(file_list_t *list, unsigned *w, unsigned type,
    const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
          list->list[i].actiondata;
    enum msg_hash_enums id = cbs->enum_idx;
+   bool channel = id >= MENU_ENUM_LABEL_VALUE_PICKER_RED && id <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE;
    if (len2)
       strlcpy(s2, path, len2);
-   *w = id >= MENU_ENUM_LABEL_VALUE_PICKER_RED ? 3 : 7;
+   *w = channel ? 3 : 7;
    if (!len)
       return 0;
-   if (id >= MENU_ENUM_LABEL_VALUE_PICKER_RED)
+   if (channel)
       return snprintf(s, len, "%u", (picker_rgb >> (8 * (MENU_ENUM_LABEL_VALUE_PICKER_BLUE - id))) & 255);
    return snprintf(s, len, "#%06X", picker_read(id));
 }
@@ -11067,10 +11161,27 @@ static bool picker_row(file_list_t *list, enum msg_hash_enums id)
    cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
    if (!cbs)
       return false;
-   cbs->action_ok = id < MENU_ENUM_LABEL_VALUE_PICKER_PALETTE ? picker_open :
-         id == MENU_ENUM_LABEL_VALUE_PICKER_APPLY ? picker_apply : picker_next;
-   if (id != MENU_ENUM_LABEL_VALUE_PICKER_APPLY)
-      cbs->action_get_value = picker_value;
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_VALUE_PICKER_APPLY:
+         cbs->action_ok = picker_apply;
+         return true;
+#ifdef MENU_PICKER_CLIPBOARD
+      case MENU_ENUM_LABEL_VALUE_PICKER_COPY:
+         cbs->action_ok = picker_copy;
+         return true;
+      case MENU_ENUM_LABEL_VALUE_PICKER_PASTE:
+         cbs->action_ok = picker_paste;
+         return true;
+#endif
+      case MENU_ENUM_LABEL_VALUE_PICKER_HEX:
+         cbs->action_ok = picker_hex;
+         break;
+      default:
+         cbs->action_ok = id < MENU_ENUM_LABEL_VALUE_PICKER_PALETTE ? picker_open : picker_next;
+         break;
+   }
+   cbs->action_get_value = picker_value;
    if (id >= MENU_ENUM_LABEL_VALUE_PICKER_PALETTE && id <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE)
    {
       cbs->action_start = picker_restore;
@@ -11085,8 +11196,14 @@ static int picker_list(menu_displaylist_info_t *info)
    unsigned id;
    menu_entries_clear(info->list);
    for (id = MENU_ENUM_LABEL_VALUE_PICKER_PALETTE; id <= MENU_ENUM_LABEL_VALUE_PICKER_APPLY; id++)
+   {
+#ifndef MENU_PICKER_CLIPBOARD
+      if (id == MENU_ENUM_LABEL_VALUE_PICKER_COPY || id == MENU_ENUM_LABEL_VALUE_PICKER_PASTE)
+         continue;
+#endif
       if (!picker_row(info->list, (enum msg_hash_enums)id))
          return -1;
+   }
    info->flags |= MD_FLAG_NEED_REFRESH | MD_FLAG_NEED_PUSH;
    return menu_displaylist_process(info) ? 0 : -1;
 }

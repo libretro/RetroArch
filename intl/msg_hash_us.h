@@ -29747,6 +29747,30 @@ MSG_HASH(
    "Blue"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PICKER_HEX,
+   "Hex Color"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PICKER_COPY,
+   "Copy Color"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PICKER_PASTE,
+   "Paste Color"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PICKER_COPIED,
+   "Color copied"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PICKER_COPY_FAILED,
+   "Could not copy color"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_PICKER_INVALID,
+   "Enter a hex color such as #30B0EF"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_PICKER_APPLY,
    "Apply Color"
    )
