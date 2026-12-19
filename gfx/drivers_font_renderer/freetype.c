@@ -269,8 +269,11 @@ static bool font_rasterizer_ft_render_glyph(void *data, uint32_t code,
    {
       copy_w = slot->bitmap.width;
       copy_h = slot->bitmap.rows;
-      for (y = 0; y < cell_h; y++)
-         memset(dst + (size_t)y * pitch * esz, 0, (size_t)cell_w * esz);
+      /* New atlas cells are already zeroed. On reuse, clear the
+       * previous glyph before rendering coverage into the cell. */
+      if (glyph->dims)
+         for (y = 0; y < cell_h; y++)
+            memset(dst + (size_t)y * pitch * esz, 0, (size_t)cell_w * esz);
       if (     copy_w && copy_h
             && !ft_render_in_cell(self, dst, pitch, copy_w, copy_h, fmt16))
          return false;

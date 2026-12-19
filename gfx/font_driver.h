@@ -115,6 +115,7 @@ typedef struct font_rasterizer
     * VIDEO_SCALE_PACK's layout, whose rows are @pitch samples apart,
     * covering the whole cell, and fills dims, draw_offset_x/y
     * and advance_x/y of @glyph, leaving its atlas offset alone.
+    * On entry, zero glyph dimensions indicate an already clear cell.
     * Returns false when nothing can be drawn for @gi; nothing is then
     * drawn from the cell until another glyph is put in it. */
    bool (*render_glyph)(void *face, uint32_t code, unsigned gi,

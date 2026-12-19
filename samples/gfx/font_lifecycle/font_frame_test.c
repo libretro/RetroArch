@@ -372,6 +372,16 @@ int main(void)
    }
    drv->free(h);
 
+   /* An initially empty atlas can use every cell in its first frame.
+    * The first glyph must stay put when the last free cell is taken. */
+   if (!font_renderer_create_with_preload(&drv, &h, dejavu, 16,
+            FONT_ATLAS_FORMAT_A8, false))
+      return 1;
+   font_driver_frame_begin();
+   undrawn = frame(drv, h, 0x0100, &moved);
+   CHECK(!moved && undrawn == 300 - 256, "fresh atlas holds one full frame");
+   drv->free(h);
+
    if (fails)
       printf("%d failure(s)\n", fails);
    else

@@ -534,6 +534,7 @@ typedef struct font_cache
    /* A frame wanted more cells than there were: grow when the next one
     * asks for the atlas */
    unsigned grow_frame;
+   unsigned next_unused;
    unsigned cand_count;
    unsigned cand_next;
    unsigned cand_frame;
@@ -792,6 +793,15 @@ static font_cache_slot_t *font_cache_take_slot(font_cache_t *c)
    font_cache_slot_t *victim = NULL;
    font_cache_slot_t **link;
 
+   /* The initial cells start empty, in atlas order. None can be
+    * busy or hashed before it has been handed out once. */
+   if (c->next_unused < FONT_CACHE_SLOTS)
+   {
+      victim             = &c->slots[c->next_unused++];
+      victim->last_frame = frame;
+      return victim;
+   }
+
    if (c->full_set && c->full_frame == frame)
       return NULL;
 
@@ -1007,9 +1017,9 @@ VIDEO_NOINLINE static const struct font_glyph *font_cache_miss(
    if (!rast->render_glyph(face, code, gi, dst, c->atlas.width,
             c->cell_dims, c->atlas.format, &slot->glyph))
    {
-      /* Nothing to draw: the cell goes back as the oldest there is,
-       * free again at once - no frame has drawn from it since it was
-       * taken */
+      /* No frame drew from this cell, so it can be reused at once.
+       * Mark it nonempty in case the rasterizer wrote a partial glyph. */
+      slot->glyph.dims = c->cell_dims;
       slot->last_used  = c->usage_counter - 0x80000000u;
       slot->last_frame = 0;
       c->cand_count    = 0;
