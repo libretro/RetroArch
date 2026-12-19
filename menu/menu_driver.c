@@ -5396,6 +5396,38 @@ static void menu_diagram_draw(const menu_entry_t *entry,
             value & 3, color, rect);
       return;
    }
+   if (id == MENU_ENUM_LABEL_MENU_THUMBNAIL_PREVIEW_THREADS)
+   {
+      int left = x - 15 * u;
+      if (value < 1 || value > 8)
+         return;
+      /* Each bar represents one configured worker. The eight centres
+       * coincide with the eight steps of the pointer track. */
+      if (entry)
+         menu_input_meter_track(entry, left - view_x, y - view_y,
+               31 * u, 7 * u, (value - 1) * 4 * u, 3 * u);
+      for (i = 0; i < 8; i++)
+         rect(ctx, dims, left + (int)i * 4 * u, y - (i < value ? 3 : 1) * u,
+               3 * u, (i < value ? 7 : 3) * u, i < value ? color : idle);
+      return;
+   }
+   if (id == MENU_ENUM_LABEL_MENU_TICKER_TYPE)
+   {
+      /* Text always travels left. Bounce also travels back to the right. */
+      rect(ctx, dims, x - 9 * u, y, 19 * u, u, color);
+      for (i = 1; i <= 3; i++)
+      {
+         int d = (int)i * u;
+         rect(ctx, dims, x - 9 * u + d, y - d, u, u, color);
+         rect(ctx, dims, x - 9 * u + d, y + d, u, u, color);
+         if (value == TICKER_TYPE_BOUNCE)
+         {
+            rect(ctx, dims, x + 9 * u - d, y - d, u, u, color);
+            rect(ctx, dims, x + 9 * u - d, y + d, u, u, color);
+         }
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_MENU_SCROLL_DELAY)
    {
       /* A single press, the adjustable pause and a fixed repeat cadence. */

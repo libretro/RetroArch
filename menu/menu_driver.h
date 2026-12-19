@@ -1098,6 +1098,8 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_INPUT_ROTATION
           || id == MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL
           || id == MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL
+          || id == MENU_ENUM_LABEL_MENU_TICKER_TYPE
+          || id == MENU_ENUM_LABEL_MENU_THUMBNAIL_PREVIEW_THREADS
           || id == MENU_ENUM_LABEL_MENU_SCROLL_DELAY
           || id == MENU_ENUM_LABEL_INPUT_BIND_HOLD
           || id == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT
@@ -1142,6 +1144,7 @@ static INLINE bool menu_setting_is_choice_for(enum msg_hash_enums id, unsigned t
          && (id == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
           || id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
           || id == MENU_ENUM_LABEL_VIDEO_DRIVER_PACING
+          || id == MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DOWNSCALER
           || id == MENU_ENUM_LABEL_INPUT_TOUCH_SCALE
           || id == MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR
 #ifdef HAVE_OVERLAY
