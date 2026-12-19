@@ -726,6 +726,36 @@ static void direct_read_case(void)
       if (got[k] != (int16_t)(first + 1 + k))
          bad++;
 
+   /* Without a worker the backend can borrow the core buffer. */
+   mic.flags = MICROPHONE_FLAG_ACTIVE | MICROPHONE_FLAG_ENABLED;
+   mic_st->flags = MICROPHONE_DRIVER_FLAG_ACTIVE;
+   first = dev_pattern;
+   if (microphone_driver_read(&mic, got, 16) != 16 || last_read_buf != got
+         || retro_spsc_read_avail(&mic.outgoing_samples))
+      bad++;
+   for (k = 0; k < 16; k++)
+      if (got[k] != (int16_t)(first + 1 + k))
+         bad++;
+
+   /* Silence on stall must preserve the prefix ahead of the next read. */
+   first = dev_pattern;
+   retro_atomic_store_release_size(&dev_avail, 10);
+   if (microphone_driver_read(&mic, got, 16) != 16
+         || retro_spsc_read_avail(&mic.outgoing_samples) != 10)
+      bad++;
+   for (k = 0; k < 16; k++)
+      if (got[k])
+         bad++;
+   retro_atomic_store_release_size(&dev_avail, 22);
+   if (microphone_driver_read(&mic, got, 16) != 16)
+      bad++;
+   for (k = 0; k < 16; k++)
+      if (got[k] != (int16_t)(first + 1 + k))
+         bad++;
+   if (microphone_driver_read(&mic, got, SIZE_MAX / sizeof(*got) + 1) != -1)
+      bad++;
+   mic_st->flags = 0;
+
    /* The ring full: read into the frontend's buffer, the device drained */
    retro_spsc_write(&mic.outgoing_samples, got, 32);
    retro_spsc_write(&mic.outgoing_samples, got, 32);
@@ -734,6 +764,26 @@ static void direct_read_case(void)
    if (last_read_buf != scratch
          || retro_atomic_load_acquire_size(&dev_avail) != 0)
       bad++;
+
+   /* The second slice must start immediately after the first. */
+   {
+      int16_t batch[AUDIO_CHUNK_SIZE_NONBLOCKING + 1];
+      retro_spsc_free(&mic.outgoing_samples);
+      mic.outgoing_size = sizeof(batch);
+      if (!retro_spsc_init(&mic.outgoing_samples, sizeof(batch)))
+         abort();
+      mic_st->flags = MICROPHONE_DRIVER_FLAG_ACTIVE;
+      retro_atomic_store_release_size(&dev_avail, sizeof(batch));
+      first = dev_pattern;
+      if (microphone_driver_read(&mic, batch, AUDIO_CHUNK_SIZE_NONBLOCKING + 1)
+               != AUDIO_CHUNK_SIZE_NONBLOCKING + 1
+            || last_read_buf != batch + AUDIO_CHUNK_SIZE_NONBLOCKING)
+         bad++;
+      for (k = 0; k <= AUDIO_CHUNK_SIZE_NONBLOCKING; k++)
+         if (batch[k] != (int16_t)(first + 1 + k))
+            bad++;
+      mic_st->flags = 0;
+   }
 
    mic_st->driver         = NULL;
    mic_st->driver_context = NULL;

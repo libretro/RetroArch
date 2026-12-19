@@ -18345,7 +18345,7 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
    }
 
    /* If the core asked for more frames than the ring can hold... */
-   if (num_frames * sizeof(int16_t) > microphone->outgoing_size)
+   if (num_frames > microphone->outgoing_size / sizeof(*frames))
       return -1;
 
    retro_assert(mic_st->input_frames != NULL);
@@ -18385,15 +18385,35 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
 
    {
       unsigned stall_count = 0;
-      while (retro_spsc_read_avail(&microphone->outgoing_samples) < num_frames * sizeof(int16_t))
-      { /* Until we can give the core the frames it asked for... */
+      /* No worker can publish here. With no queued prefix, matching
+       * s16 capture can fill the core buffer directly. */
+      bool direct = mic_driver_get_sample_size(microphone) == sizeof(int16_t)
+            && microphone->effective_params.rate == microphone->actual_params.rate
+            && !retro_spsc_read_avail(&microphone->outgoing_samples);
+      while (direct ? frames_remaining != 0 :
+            retro_spsc_read_avail(&microphone->outgoing_samples) < num_frames * sizeof(int16_t))
+      {
          size_t frames_to_read = MIN(AUDIO_CHUNK_SIZE_NONBLOCKING, frames_remaining);
-         size_t frames_read    = microphone_driver_flush(
-               mic_st, microphone, frames_to_read);
+         size_t frames_read;
+         if (direct)
+         {
+            int bytes = driver->read(mic_st->driver_context,
+                  microphone->microphone_context, frames + (num_frames - frames_remaining),
+                  frames_to_read * sizeof(*frames));
+            frames_read = bytes > 0 ? (size_t)bytes / sizeof(*frames) : 0;
+            if (frames_read > frames_to_read)
+               frames_read = frames_to_read;
+         }
+         else
+            frames_read = microphone_driver_flush(mic_st, microphone, frames_to_read);
          if (frames_read == 0)
          {
             if (++stall_count > 512)
             { /* Driver isn't providing data; return silence */
+               /* Preserve a partial direct read just as the queued path does. */
+               if (direct && frames_remaining < num_frames)
+                  retro_spsc_write(&microphone->outgoing_samples, frames,
+                        (num_frames - frames_remaining) * sizeof(*frames));
                memset(frames, 0, num_frames * sizeof(int16_t));
                return (int)num_frames;
             }
@@ -18401,7 +18421,9 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
          else
             stall_count = 0;
          frames_remaining -= frames_read;
-      } /* If the queue already has enough samples to give, the loop will be skipped */
+      }
+      if (direct)
+         return (int)num_frames;
    }
 
    retro_spsc_read(&microphone->outgoing_samples, frames, num_frames * sizeof(int16_t));
