@@ -15213,7 +15213,7 @@ static bool audio_driver_mixer_add_stream_internal(
    #endif
             break;
          case AUDIO_MIXER_TYPE_M4A:
-   #if defined(HAVE_RAAC) || defined(HAVE_RAC3)
+   #if defined(HAVE_RAAC) || defined(HAVE_RAC3) || defined(HAVE_RMP3)
             handle = audio_mixer_load_m4a_track_avail(buf, params->bufsize,
                   params->avail ? params->avail : params->bufsize, -1);
    #endif

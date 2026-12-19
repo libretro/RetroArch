@@ -54,7 +54,7 @@
  * it through the audio mixer while the animation is shown. */
 #if (defined(HAVE_RWEBM) || defined(HAVE_RMP4)) && \
       defined(HAVE_AUDIOMIXER) && \
-      (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) \
+      (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) || defined(HAVE_RMP3) \
        || defined(HAVE_RFLAC) || defined(HAVE_RAC3))
 #define GFX_ANIM_PREVIEW_AUDIO 1
 #include <audio/audio_mixer.h>
@@ -279,6 +279,9 @@ static void gfx_anim_preview_audio_catalog(gfx_anim_preview_t *p)
 #endif
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_RAC3)
       if (info.codec == VIDEO_AUDIO_AC3) track->supported = true;
+#endif
+#if defined(HAVE_AUDIOMIXER) && defined(HAVE_RMP3)
+      if (info.codec == VIDEO_AUDIO_MPEG) track->supported = true;
 #endif
       if (p->type == IMAGE_TYPE_WEBM)
       {
@@ -1059,7 +1062,9 @@ static gfx_anim_preview_audio_prepared_t *gfx_anim_preview_audio_prepare_track(
          ? AUDIO_MIXER_TYPE_WEBA : AUDIO_MIXER_TYPE_M4A;
       if (a->type != AUDIO_TYPE_AAC && a->type != AUDIO_TYPE_OPUS
             && a->type != AUDIO_TYPE_VORBIS && a->type != AUDIO_TYPE_FLAC
-            && a->type != AUDIO_TYPE_AC3) goto failed;
+            && a->type != AUDIO_TYPE_AC3 && a->type != AUDIO_TYPE_MP3) goto failed;
+      if (a->type == AUDIO_TYPE_MP3)
+         a->mixer_type = AUDIO_MIXER_TYPE_MP3;
       a->sound = a->mixer_type == AUDIO_MIXER_TYPE_WEBA
          ? audio_mixer_load_weba_track((void*)base, len, initial_hi, track)
          : audio_mixer_load_m4a_track_avail((void*)base, len, initial_hi, track);

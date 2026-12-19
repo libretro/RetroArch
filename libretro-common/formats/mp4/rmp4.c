@@ -479,7 +479,7 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
          case RMP4_FOURCC('m','p','4','v'):
          {
             /* MPEG-4 Visual or another MPEG video, or JPEG: the esds
-             * says which; the codec stays unknown to the decoders here */
+             * says which; only route MPEG-1/2 to the MPEG decoder */
             rmp4_box esds;
             if (e.size > 78
                 && rmp4_find_child(e.body + 78, e.size - 78,
@@ -490,6 +490,9 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
                uint64_t       dsi_size;
                t->pub.object_type = rmp4_parse_esds(esds.body + 4,
                      esds.size - 4, &dsi, &dsi_size);
+               if (t->pub.object_type == 0x6a
+                     || (t->pub.object_type >= 0x60 && t->pub.object_type <= 0x65))
+                  t->pub.codec = RMP4_CODEC_MPEG_VIDEO;
                if (dsi)
                {
                   t->pub.codec_private      = dsi;
@@ -575,10 +578,12 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
             unsigned oti = rmp4_parse_esds(esds.body + 4, esds.size - 4,
                   &dsi, &dsi_size);
             t->pub.object_type = oti;
+            if (oti == 0x69 || oti == 0x6b)
+               t->pub.codec = RMP4_CODEC_MPEG_AUDIO;
             /* 0xDD is the (de-facto) Xiph Vorbis object type; its
              * DecoderSpecificInfo is the xiph-laced 3 headers, the
              * same layout WebM's CodecPrivate uses. */
-            if (oti == 0xDD && dsi && dsi_size > 3 && dsi[0] == 2)
+            else if (oti == 0xDD && dsi && dsi_size > 3 && dsi[0] == 2)
             {
                t->pub.codec              = RMP4_CODEC_VORBIS;
                t->pub.codec_private      = dsi;

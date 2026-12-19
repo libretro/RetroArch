@@ -250,6 +250,8 @@ enum audio_type_enum audio_transfer_webm_audio_type(const void *buf,
       size_t len);
 /* MP4 AAC/AC-3 metadata probe, bounded by the resident prefix.
  * Track is a demuxer index, or -1 for the first supported audio track. */
+enum audio_type_enum audio_transfer_mp4_resolve_track(const void *buf,
+      size_t len, size_t avail, int track, int *resolved);
 enum audio_type_enum audio_transfer_mp4_audio_track_type(const void *buf,
       size_t len, size_t avail, int track);
 

@@ -72,6 +72,41 @@ static void box_end(buf_t *w, size_t at)
    w->b[at + 2] = sz >> 8; w->b[at + 3] = sz;
 }
 
+#ifdef RMP4_TEST_ALLOCATOR
+/* mp4creator writes MPEG audio and video without DecoderSpecificInfo.
+ * The sample entry alone cannot distinguish these from AAC or Part 2. */
+static void test_mpeg_entries(void)
+{
+   static const unsigned types[] = { 0x6a, 0x61, 0x20, 0x6b, 0x69, 0x40 };
+   unsigned i;
+   for (i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+   {
+      int video = i < 3;
+      rmp4_itrack t;
+      buf_t w;
+      size_t entry, esds;
+      memset(&t, 0, sizeof(t));
+      t.pub.type = video ? RMP4_TRACK_VIDEO : RMP4_TRACK_AUDIO;
+      w.n = 0;
+      put32(&w, 0); put32(&w, 1);
+      entry = box(&w, video ? "mp4v" : "mp4a");
+      putz(&w, video ? 78 : 28);
+      esds = box(&w, "esds");
+      put32(&w, 0);
+      put8(&w, 3); put8(&w, 18); putz(&w, 3);
+      put8(&w, 4); put8(&w, 13); put8(&w, types[i]);
+      put8(&w, video ? 0x11 : 0x15); putz(&w, 11);
+      box_end(&w, esds);
+      box_end(&w, entry);
+      rmp4_parse_stsd(&t, w.b, w.n);
+      CHECK(t.pub.object_type == types[i] && t.pub.codec ==
+            (i % 3 == 2 ? RMP4_CODEC_UNKNOWN :
+             video ? RMP4_CODEC_MPEG_VIDEO : RMP4_CODEC_MPEG_AUDIO),
+            "MPEG object type %x", types[i]);
+   }
+}
+#endif
+
 /* ftyp + moov for one audio track (ID 1, timescale 1000) with an empty
  * sample table and trex defaults of @dflt_size bytes, @dflt_dur ticks */
 static void head_private(buf_t *w, uint32_t dflt_size, uint32_t dflt_dur,
@@ -735,6 +770,7 @@ int main(void)
    test_text_fragment();
    test_long_fragment();
 #ifdef RMP4_TEST_ALLOCATOR
+   test_mpeg_entries();
    test_long_track();
    test_track_selection();
    test_text_timing();

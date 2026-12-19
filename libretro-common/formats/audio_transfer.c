@@ -824,6 +824,14 @@ struct audio_transfer_mp3
    const void *data;
    size_t      size, avail;
    int         wall;
+#ifdef HAVE_RMP4
+   rmp4_t     *demux;
+   unsigned    requested_track;
+   uint32_t    sample;
+   size_t      sample_end;
+   uint64_t    seek_left;
+   bool        seek_s16;
+#endif
    rmp3_stream_t *stream; /* opened decoder, NULL until start() succeeds    */
    size_t      off;      /* consumption cursor: the compressed frontier      */
    size_t      head;     /* the first frame's byte, past tags in front        */
@@ -2954,7 +2962,7 @@ static size_t audio_transfer_vorbis_stream_pull(
       return 0;
    while (done < frames)
    {
-      size_t rd = 0, wr = 0;
+      size_t wr = 0;
       int    r;
       if (s16)
          rvorbis_stream_set_out_s16(v->stream, out16 + done * (size_t)v->channels,
@@ -3678,6 +3686,15 @@ bool audio_transfer_set_container_track(void *data, enum audio_type_enum type,
       return false;
    switch (type)
    {
+#if defined(HAVE_RMP3) && defined(HAVE_RMP4)
+      case AUDIO_TYPE_MP3:
+      {
+         struct audio_transfer_mp3 *m = (struct audio_transfer_mp3*)data;
+         if (m->stream || m->demux) return false;
+         m->requested_track = (unsigned)track + 1;
+         return true;
+      }
+#endif
 #if defined(HAVE_RDTS_DECODER) && defined(HAVE_RWEBM)
       case AUDIO_TYPE_DTS:
       {
@@ -3756,6 +3773,13 @@ bool audio_transfer_set_container_track(void *data, enum audio_type_enum type,
 
 int audio_transfer_container_track(const void *data, enum audio_type_enum type)
 {
+#if defined(HAVE_RMP3) && defined(HAVE_RMP4)
+   if (data && type == AUDIO_TYPE_MP3)
+   {
+      const struct audio_transfer_mp3 *m = (const struct audio_transfer_mp3*)data;
+      return m->demux ? (int)(m->requested_track - 1) : -1;
+   }
+#endif
    if (!data)
       return -1;
    switch (type)
@@ -4222,6 +4246,49 @@ static int audio_transfer_mp3_gapless(const uint8_t *b, size_t len,
 #endif
 
 #ifdef HAVE_RMP3
+static void audio_transfer_mp3_rewind_input(struct audio_transfer_mp3 *m)
+{
+   m->off = m->head;
+   m->eof_sent = 0;
+#ifdef HAVE_RMP4
+   m->sample = 0;
+   m->sample_end = 0;
+#endif
+}
+
+/* Only lend bytes belonging to the selected track. A window boundary
+ * can split a sample, and an MPEG frame can span several samples. */
+static int audio_transfer_mp3_feed(struct audio_transfer_mp3 *m,
+      size_t avail, size_t *wr)
+{
+   size_t rd = 0;
+   size_t end = avail;
+   int r;
+#ifdef HAVE_RMP4
+   if (m->demux)
+   {
+      while (m->off == m->sample_end && !m->eof_sent)
+      {
+         if (!rmp4_track_sample_span(m->demux, (int)(m->requested_track - 1),
+                  m->sample, &m->off, &m->sample_end))
+         {
+            rmp3_stream_set_eof(m->stream);
+            m->eof_sent = 1;
+            break;
+         }
+         m->sample++;
+      }
+      if (end > m->sample_end)
+         end = m->sample_end;
+   }
+#endif
+   rmp3_stream_set_in(m->stream, (const uint8_t*)m->data + m->off,
+         end > m->off ? end - m->off : 0);
+   r = rmp3_stream_process(m->stream, &rd, wr);
+   m->off += rd;
+   return r;
+}
+
 /* Drain 'frames' frames out of the stream in one of the two pipelines,
  * feeding it the unconsumed tail of the buffer as it asks.  The
  * compressed cursor is kept here rather than in the decoder because a
@@ -4245,14 +4312,11 @@ static size_t audio_transfer_mp3_pull(struct audio_transfer_mp3 *m,
       else
          rmp3_stream_set_out_f32(m->stream,
                of + done * (size_t)m->channels, frames - done);
-      rmp3_stream_set_in(m->stream,
-            (const uint8_t*)m->data + m->off, avail - m->off);
-      r = rmp3_stream_process(m->stream, &rd, &wr);
-      m->off += rd;
+      r = audio_transfer_mp3_feed(m, avail, &wr);
       done   += wr;
       if (r == RMP3_STREAM_ERROR || r == RMP3_STREAM_END)
          break;
-      if (r == RMP3_STREAM_NEED_IN && avail < m->size)
+      if (r == RMP3_STREAM_NEED_IN && m->off >= avail && avail < m->size)
       {
          m->wall = 1;
          break;
@@ -4328,8 +4392,7 @@ static int64_t audio_transfer_mp3_seek_to(struct audio_transfer_mp3 *m,
    unsigned ch   = m->channels ? m->channels : 1;
 
    rmp3_stream_reset(m->stream);
-   m->off      = m->head;
-   m->eof_sent = 0;
+   audio_transfer_mp3_rewind_input(m);
    while (left)
    {
       size_t cap  = (sizeof(skip.s16) / sizeof(skip.s16[0])) / ch;
@@ -5416,6 +5479,20 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
           * hold bytes that pass for frames (cover art, an embedded
           * file). A window's tail is not here to look at. */
          m->head = 0;
+#ifdef HAVE_RMP4
+         if (m->requested_track)
+         {
+            const rmp4_track *t;
+            if (!m->demux)
+               m->demux = rmp4_open_memory_avail((const uint8_t*)m->data,
+                     m->size, avail, NULL, NULL, NULL);
+            if (!m->demux || !(t = rmp4_get_track(m->demux,
+                        (int)(m->requested_track - 1)))
+                  || t->codec != RMP4_CODEC_MPEG_AUDIO)
+               return false;
+         }
+         else
+#endif
          if (avail == m->size)
          {
             size_t a, b;
@@ -5434,20 +5511,16 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
           * decodes nothing, so the walk costs a scan; a buffer with no
           * frame in it fails here, as the resident open did.  Then back
           * to the head, so the first read decodes from frame one. */
-         m->off      = m->head;
-         m->eof_sent = 0;
+         audio_transfer_mp3_rewind_input(m);
          for (;;)
          {
-            size_t rd = 0, wr = 0;
+            size_t wr = 0;
             int    r;
             rmp3_stream_set_out_s16(m->stream, NULL, 0);
-            rmp3_stream_set_in(m->stream,
-                  (const uint8_t*)m->data + m->off, avail - m->off);
-            r = rmp3_stream_process(m->stream, &rd, &wr);
-            m->off += rd;
+            r = audio_transfer_mp3_feed(m, avail, &wr);
             if (rmp3_stream_info(m->stream, &m->channels, &m->rate))
                break;
-            if (r == RMP3_STREAM_NEED_IN && avail < m->size)
+            if (r == RMP3_STREAM_NEED_IN && m->off >= avail && avail < m->size)
             {
                rmp3_stream_free(m->stream);
                m->stream = NULL;
@@ -5474,10 +5547,12 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
             }
          }
          rmp3_stream_reset(m->stream);
-         m->off      = m->head;
-         m->eof_sent = 0;
+         audio_transfer_mp3_rewind_input(m);
          m->seek_to  = -1;
          m->limit    = -1;
+#ifdef HAVE_RMP4
+         if (!m->demux)
+#endif
          {
             uint64_t fr = 0, delay = 0;
             if (!audio_transfer_mp3_gapless((const uint8_t*)m->data
@@ -7652,6 +7727,17 @@ static void audio_transfer_aac_seek_cluster(struct audio_transfer_aac *ac)
 bool audio_transfer_seek_begin_format(void *data, enum audio_type_enum type,
       uint64_t frame, bool s16)
 {
+#if defined(HAVE_RMP3) && defined(HAVE_RMP4)
+   if (type == AUDIO_TYPE_MP3)
+   {
+      struct audio_transfer_mp3 *m = (struct audio_transfer_mp3*)data;
+      if (!m || !m->demux || !audio_transfer_seek(data, type, 0))
+         return false;
+      m->seek_left = frame;
+      m->seek_s16 = s16;
+      return true;
+   }
+#endif
 #ifdef HAVE_RDTS_DECODER
    if (type == AUDIO_TYPE_DTS) return audio_transfer_dts_seek_begin((struct audio_transfer_dts*)data, frame);
 #endif
@@ -7827,6 +7913,24 @@ bool audio_transfer_seek_begin(void *data, enum audio_type_enum type,
 
 int audio_transfer_seek_step(void *data, enum audio_type_enum type)
 {
+#if defined(HAVE_RMP3) && defined(HAVE_RMP4)
+   if (type == AUDIO_TYPE_MP3)
+   {
+      struct audio_transfer_mp3 *m = (struct audio_transfer_mp3*)data;
+      union { int16_t i[512]; float f[512]; } skip;
+      unsigned step;
+      if (!m || !m->demux || !m->stream) return -1;
+      for (step = 0; step < 64 && m->seek_left; step++)
+      {
+         size_t n = m->seek_left < 256 ? (size_t)m->seek_left : 256;
+         size_t got = audio_transfer_mp3_read(m, m->seek_s16,
+               skip.i, skip.f, n);
+         m->seek_left -= got;
+         if (got < n) return m->wall ? 0 : -1;
+      }
+      return m->seek_left ? 0 : 1;
+   }
+#endif
 #ifdef HAVE_RDTS_DECODER
    if (type == AUDIO_TYPE_DTS) return audio_transfer_dts_seek_step((struct audio_transfer_dts*)data);
 #endif
@@ -9302,8 +9406,7 @@ bool audio_transfer_seek(void *data, enum audio_type_enum type,
          {
             /* Priming can resume after a window refill. */
             rmp3_stream_reset(m->stream);
-            m->off       = m->head;
-            m->eof_sent  = 0;
+            audio_transfer_mp3_rewind_input(m);
             m->wall      = 0;
             m->seek_to   = -1;
             m->trim_left = m->start_trim;
@@ -9519,6 +9622,10 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
       case AUDIO_TYPE_MP3:
       {
          struct audio_transfer_mp3 *m = (struct audio_transfer_mp3*)data;
+#ifdef HAVE_RMP4
+         if (m->demux)
+            rmp4_close(m->demux);
+#endif
          if (m->stream)
             rmp3_stream_free(m->stream);
          break;
@@ -9621,10 +9728,19 @@ void audio_transfer_free(void *data, enum audio_type_enum type)
 enum audio_type_enum audio_transfer_mp4_audio_track_type(const void *buf,
       size_t len, size_t avail, int track)
 {
+   return audio_transfer_mp4_resolve_track(buf, len, avail, track, NULL);
+}
+
+enum audio_type_enum audio_transfer_mp4_resolve_track(const void *buf,
+      size_t len, size_t avail, int track, int *resolved)
+{
    enum audio_type_enum type = AUDIO_TYPE_NONE;
 #ifdef HAVE_RMP4
    rmp4_t *m;
    int i;
+#endif
+   if (resolved) *resolved = -1;
+#ifdef HAVE_RMP4
    if (!buf || track < -1) return type;
    m = rmp4_open_memory_avail((const uint8_t*)buf, len, avail ? avail : len,
          NULL, NULL, NULL);
@@ -9639,7 +9755,14 @@ enum audio_type_enum audio_transfer_mp4_audio_track_type(const void *buf,
 #ifdef HAVE_RAC3
       if (t->codec == RMP4_CODEC_AC3) type = AUDIO_TYPE_AC3;
 #endif
-      if (type != AUDIO_TYPE_NONE) break;
+#ifdef HAVE_RMP3
+      if (t->codec == RMP4_CODEC_MPEG_AUDIO) type = AUDIO_TYPE_MP3;
+#endif
+      if (type != AUDIO_TYPE_NONE)
+      {
+         if (resolved) *resolved = i;
+         break;
+      }
    }
    rmp4_close(m);
 #else

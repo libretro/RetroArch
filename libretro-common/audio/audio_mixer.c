@@ -1388,13 +1388,26 @@ audio_mixer_sound_t* audio_mixer_load_m4a_track_avail(void *buffer, size_t size,
 #ifdef HAVE_RAAC
    audio_mixer_sound_t* sound;
 #endif
-#if defined(HAVE_RAC3) && defined(HAVE_RMP4)
-   if (audio_transfer_mp4_audio_track_type(buffer, size, avail, track) == AUDIO_TYPE_AC3)
+#if defined(HAVE_RMP4) && (defined(HAVE_RAC3) || defined(HAVE_RMP3))
+   int resolved;
+   enum audio_type_enum type = audio_transfer_mp4_resolve_track(buffer,
+         size, avail, track, &resolved);
+#ifdef HAVE_RMP3
+   if (type == AUDIO_TYPE_MP3)
+   {
+      audio_mixer_sound_t *mpeg = audio_mixer_load_mp3(buffer, size);
+      if (mpeg) mpeg->container_track = (unsigned)resolved + 1;
+      return mpeg;
+   }
+#endif
+#ifdef HAVE_RAC3
+   if (type == AUDIO_TYPE_AC3)
    {
       audio_mixer_sound_t *ac3 = audio_mixer_load_ac3(buffer, size);
       if (ac3) ac3->container_track = (unsigned)track + 1;
       return ac3;
    }
+#endif
 #endif
    (void)avail;
 #ifdef HAVE_RAAC
@@ -1775,9 +1788,14 @@ static void audio_mixer_voice_avail_owned(audio_mixer_voice_t *voice,
 {
 #if defined(AUDIO_MIXER_HAS_STREAM) \
  && ((defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS))) \
- || defined(HAVE_RAAC) || defined(HAVE_RFLAC) || defined(HAVE_RWAV) || (defined(HAVE_RAC3) || defined(HAVE_RWMA) || defined(HAVE_RDTS_DECODER)))
+ || defined(HAVE_RAAC) || defined(HAVE_RMP3) || defined(HAVE_RFLAC) || defined(HAVE_RWAV) || (defined(HAVE_RAC3) || defined(HAVE_RWMA) || defined(HAVE_RDTS_DECODER)))
    switch (retro_atomic_load_relaxed_int(&voice->type))
    {
+#ifdef HAVE_RMP3
+      case AUDIO_MIXER_TYPE_MP3:
+         audio_transfer_set_avail(voice->types.stream.stream, AUDIO_TYPE_MP3, avail);
+         break;
+#endif
 #ifdef HAVE_RWAV
       case AUDIO_MIXER_TYPE_WAV_STREAM:
          audio_transfer_set_avail(voice->types.stream.stream, AUDIO_TYPE_WAV, avail);
@@ -2317,7 +2335,7 @@ static bool audio_mixer_play_stream(
 
 #if (defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) \
       || defined(HAVE_RAAC) || defined(HAVE_RDTS_DECODER))) \
-    || (defined(HAVE_RAAC) && defined(HAVE_RMP4)) || defined(HAVE_RWMA) || defined(HAVE_RWAV) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER)
+    || ((defined(HAVE_RAAC) || defined(HAVE_RMP3)) && defined(HAVE_RMP4)) || defined(HAVE_RWMA) || defined(HAVE_RWAV) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER)
       /* Windowed container: bound the header parse to the resident head,
        * so opening does not walk to the end of a file whose middle is
        * reserved rather than populated.  MP4/AAC takes this too now that
@@ -2502,7 +2520,7 @@ static bool audio_mixer_play_stream_s16(
             (void*)sound->types.stream.data, sound->types.stream.size);
 #if (defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) \
       || defined(HAVE_RAAC) || defined(HAVE_RDTS_DECODER))) \
-    || (defined(HAVE_RAAC) && defined(HAVE_RMP4)) || defined(HAVE_RWMA) || defined(HAVE_RWAV) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER)
+    || ((defined(HAVE_RAAC) || defined(HAVE_RMP3)) && defined(HAVE_RMP4)) || defined(HAVE_RWMA) || defined(HAVE_RWAV) || defined(HAVE_RFLAC) || defined(HAVE_RDTS_DECODER)
       /* Windowed container: bound the header parse to the head (see the
        * f32 path). */
       if (sound->avail)

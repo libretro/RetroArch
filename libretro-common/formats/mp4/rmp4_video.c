@@ -48,6 +48,9 @@
 
 #include <formats/image.h>
 #include <formats/rmp4.h>
+#ifdef HAVE_RMPEG1
+#include <formats/rmpeg1_video.h>
+#endif
 #include <formats/rvp8.h>
 #ifdef HAVE_RVP9
 #include <formats/rvp9.h>
@@ -93,6 +96,11 @@ struct rmp4_video_stream
    const uint8_t *input;
    size_t input_len, input_avail;
    int pending, waiting;
+#ifdef HAVE_RMPEG1
+   rmpeg1_video_t *mpeg;
+   rmpeg1_video_frame_t mpeg_frame;
+   bool mpeg_flushed;
+#endif
    rvp8_video  *vp8;
 #ifdef HAVE_RVP9
    rvp9_dec    *vp9;
@@ -151,7 +159,7 @@ struct rmp4_video_stream
     * rmp4_video_stream_render and never happens at all for frames a
     * caller passes over with rmp4_video_stream_skip (this replaces
     * the old seek-only 'catchup' blit suppression). */
-   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265 */
+   int          rndr_kind;     /* 0 none, 1 vp8, 2 vp9, 3 h264, 4 h265, 5 GPU, 6 MPEG-1/2 */
    int          rndr_vp9_show; /* fbs index of the vp9 picture       */
    int completed;
    int          wait_key;   /* a reference failed; hold out for a key */
@@ -835,6 +843,24 @@ static bool rmp4_video_stream_open_decoder(rmp4_video_stream_t *s)
       case RMP4_CODEC_AV1:
          return !s->want_hw || rmp4_video_av1_open(s);
 #endif
+#ifdef HAVE_RMPEG1
+      case RMP4_CODEC_MPEG_VIDEO:
+      {
+         const rmp4_track *t = rmp4_get_track(s->demux, s->track);
+         s->mpeg_flushed = false;
+         if (!(s->mpeg = rmpeg1_video_init()))
+            return false;
+         /* Sequence headers may live in DecoderSpecificInfo. */
+         if (t->codec_private_size && rmpeg1_video_write(s->mpeg,
+                  t->codec_private, t->codec_private_size) != t->codec_private_size)
+         {
+            rmpeg1_video_free(s->mpeg);
+            s->mpeg = NULL;
+            return false;
+         }
+         return true;
+      }
+#endif
       case RMP4_CODEC_VP8:
          if (!(s->vp8 = rvp8_video_open()))
             return false;
@@ -955,6 +981,13 @@ static void rmp4_video_stream_close_decoder(rmp4_video_stream_t *s)
       s->av1 = NULL;
    }
 #endif
+#ifdef HAVE_RMPEG1
+   if (s->mpeg)
+   {
+      rmpeg1_video_free(s->mpeg);
+      s->mpeg = NULL;
+   }
+#endif
    if (s->vp8)
    {
       rvp8_video_close(s->vp8);
@@ -1048,6 +1081,9 @@ static rmp4_video_stream_t *rmp4_video_stream_open_begin(
       if (t->codec != RMP4_CODEC_VP8
 #ifdef HAVE_RVP9
           && t->codec != RMP4_CODEC_VP9
+#endif
+#ifdef HAVE_RMPEG1
+          && t->codec != RMP4_CODEC_MPEG_VIDEO
 #endif
           && t->codec != RMP4_CODEC_H264
           && t->codec != RMP4_CODEC_H265
@@ -1231,6 +1267,7 @@ bool rmp4_video_stream_audio_track(const rmp4_video_stream_t *s,
          out->language_kind = VIDEO_AUDIO_LANGUAGE_TEXT;
       switch (track->codec)
       {
+         case RMP4_CODEC_MPEG_AUDIO: out->codec = VIDEO_AUDIO_MPEG; break;
          case RMP4_CODEC_AAC: out->codec = VIDEO_AUDIO_AAC; break;
          case RMP4_CODEC_AC3: out->codec = VIDEO_AUDIO_AC3; break;
          case RMP4_CODEC_OPUS: out->codec = VIDEO_AUDIO_OPUS; break;
@@ -1655,6 +1692,17 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
    if (s->vp9_hw)
       return rmp4_video_vp9_hw_packet(s, pkt, discard);
 #endif
+#ifdef HAVE_RMPEG1
+   if (s->mpeg)
+   {
+      if (rmpeg1_video_write(s->mpeg, pkt->data, pkt->size) != pkt->size)
+         return -1;
+      if (!rmpeg1_video_decode(s->mpeg, &s->mpeg_frame))
+         return 0;
+      s->rndr_kind = 6;
+      return 1;
+   }
+#endif
    /* A decoder can be absent if the re-open in rewind hit OOM. */
    if (!s->vp8
 #ifdef HAVE_RVP9
@@ -1949,8 +1997,26 @@ static int rmp4_video_stream_step(rmp4_video_stream_t *s,
    }
 #endif
    /* Out of packets. Display reordering can leave the last few pictures
-    * queued inside the H.264 decoder; hand them out before ending the
+    * queued inside the decoder; hand them out before ending the
     * pass, one per call, on the same presentation clock. */
+#ifdef HAVE_RMPEG1
+   if (s->mpeg)
+   {
+      if (!s->mpeg_flushed)
+      {
+         rmpeg1_video_flush(s->mpeg);
+         s->mpeg_flushed = true;
+      }
+      if (rmpeg1_video_decode(s->mpeg, &s->mpeg_frame))
+      {
+         s->rndr_kind = 6;
+         if (duration_ms)
+            *duration_ms = rmp4_video_duration_ms(s, s->disp_idx);
+         s->disp_idx++;
+         return 1;
+      }
+   }
+#endif
    if (s->h264 && (drained = rh264_video_drain(s->h264)) == 2)
    {
       s->waiting = RMP4_VIDEO_WAIT_DECODER;
@@ -2665,7 +2731,7 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
    if (s->want_planar && s->out && s->rndr_kind != 5)
       return rmp4_video_render_planar(s);
    dst        = s->out ? s->out : s->frame;
-   if (!dst && s->rndr_kind >= 1 && s->rndr_kind <= 4)
+   if (!dst && s->rndr_kind && s->rndr_kind != 5)
    {
       s->frame = (uint32_t*)malloc((size_t)s->width * s->height
             * sizeof(uint32_t));
@@ -2677,6 +2743,19 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
       case 5:  /* on the GPU: nothing to convert here, the frame is
                 * taken with rmp4_video_stream_hw_frame */
          return dst ? dst : &s->hw_marker;
+#ifdef HAVE_RMPEG1
+      case 6:
+      {
+         const rmpeg1_video_frame_t *f = &s->mpeg_frame;
+         rmp4_blit_ctx_t c;
+         if (f->width < s->width || f->height < s->height)
+            return NULL;
+         RMP4_BLIT_CTX(c, s, dst, s->width, f->y, f->cb, f->cr,
+               f->y_stride, f->c_stride, 0, s->emit_argb);
+         rmp4_video_blit_frame(s, &c, s->height);
+         return dst;
+      }
+#endif
       case 1:  /* VP8: planes valid until the next decode call */
       {
          const uint8_t *y, *u, *v;
@@ -3162,7 +3241,9 @@ int rmp4_video_stream_seek_begin_ns(rmp4_video_stream_t *s, int64_t ns)
          hi = mid;
    }
    s->seek_target = lo ? lo - 1 : 0;
-   s->seek_scan = s->seek_target;
+   /* MPEG sync samples can lack the sequence header and quantisation
+    * matrices established by earlier samples. Replay from the start. */
+   s->seek_scan = s->codec == RMP4_CODEC_MPEG_VIDEO ? 0 : s->seek_target;
    s->seek_state = 1;
 #ifdef HAVE_RAV1
    s->av1_hdr_probe_started = 0;
@@ -3358,7 +3439,8 @@ int64_t rmp4_video_stream_seek_frame(rmp4_video_stream_t *s, int frame)
    rmp4_video_stream_rewind(s);
    kf = 0;
    n  = 0;
-   while (n <= tidx && rmp4_read_packet(s->demux, &pkt) == 1)
+   while (s->codec != RMP4_CODEC_MPEG_VIDEO && n <= tidx
+         && rmp4_read_packet(s->demux, &pkt) == 1)
    {
       if (pkt.track != s->track)
          continue;
