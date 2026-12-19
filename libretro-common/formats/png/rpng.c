@@ -87,7 +87,13 @@
 #define RPNG_SSSE3_RUNTIME 1
 #define RPNG_SSSE3_TARGET __attribute__((target("ssse3")))
 #endif
-#if defined(RPNG_SSSE3_RUNTIME)
+#if defined(__has_attribute) && defined(__has_include)
+#if __has_attribute(target) && __has_include(<immintrin.h>)
+#include <immintrin.h>
+#define RPNG_AVX2 1
+#endif
+#endif
+#if defined(RPNG_SSSE3_RUNTIME) || defined(RPNG_AVX2)
 #include <features/features_cpu.h>
 #endif
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -254,6 +260,9 @@ struct rpng_process
 #if defined(RPNG_SSSE3)
    /* the row conversions may use SSSE3; settled in rpng_process_init */
    bool ssse3;
+#endif
+#if defined(RPNG_AVX2)
+   bool avx2;
 #endif
    void *stream;
    const struct trans_stream_backend *stream_backend;
@@ -2240,6 +2249,54 @@ static void rpng_reverse_filter_copy_line_gray_alpha(uint32_t *data,
    }
 }
 
+/* Broadcast uniform runs directly into the output. Mixed blocks
+ * retain scalar palette lookups to avoid the cost of gathers. */
+#if defined(RPNG_AVX2)
+__attribute__((target("avx2")))
+static void rpng_palette_avx2(uint32_t *dst, const uint8_t *src,
+      unsigned width, const uint32_t *palette)
+{
+   while (width >= 32)
+   {
+      __m256i indices = _mm256_loadu_si256((const __m256i*)src);
+      __m256i first = _mm256_set1_epi8((char)src[0]);
+      __m256i diff = _mm256_xor_si256(indices, first);
+      if (_mm256_testz_si256(diff, diff))
+      {
+         __m256i color = _mm256_set1_epi32((int)palette[src[0]]);
+         unsigned i;
+         for (i = 0; i < 32; i += 8)
+            _mm256_storeu_si256((__m256i*)(dst + i), color);
+      }
+      else
+      {
+         unsigned i;
+         for (i = 0; i < 32; i += 8)
+         {
+            uint64_t block;
+            memcpy(&block, src + i, sizeof(block));
+            if (((block << 8) | (block >> 56)) == block)
+            {
+               __m256i color = _mm256_set1_epi32((int)palette[src[i]]);
+               _mm256_storeu_si256((__m256i*)(dst + i), color);
+            }
+            else
+            {
+               unsigned j;
+               for (j = 0; j < 8; j++)
+                  dst[i + j] = palette[src[i + j]];
+            }
+         }
+      }
+      src += 32;
+      dst += 32;
+      width -= 32;
+   }
+   for (; width; width--)
+      *dst++ = palette[*src++];
+}
+#endif
+
 static void rpng_reverse_filter_copy_line_plt(uint32_t *data,
       const uint8_t *decoded, unsigned width,
       unsigned depth, const uint32_t *palette)
@@ -3940,12 +3997,18 @@ static struct rpng_process *rpng_process_init(rpng_t *rpng)
    size_t   largest_pass           = 0;
    struct rpng_process *process    = &rpng->state;
 
+#if defined(RPNG_SSSE3_RUNTIME) || defined(RPNG_AVX2)
+   uint64_t features = cpu_features_get();
+#endif
 #if defined(RPNG_SSSE3_RUNTIME)
-   process->ssse3 = (cpu_features_get() & RETRO_SIMD_SSSE3) != 0;
+   process->ssse3 = (features & RETRO_SIMD_SSSE3) != 0;
 #elif defined(RPNG_SSSE3)
    process->ssse3 = true;
 #endif
 
+#if defined(RPNG_AVX2)
+   process->avx2 = (features & RETRO_SIMD_AVX2) != 0;
+#endif
    process->stream_backend         = trans_stream_get_zlib_inflate_backend();
 
    /* A build without an inflate backend (no HAVE_ZLIB) gets a stub
@@ -4744,8 +4807,13 @@ int rpng_process_image(rpng_t *rpng,
       while (count < 16 && count < rpng->ihdr.height - p->h
             && available >= line && *src == PNG_FILTER_NONE)
       {
-         rpng_reverse_filter_copy_line_plt(dst, src + 1,
-               rpng->ihdr.width, 8, p->palette);
+#if defined(RPNG_AVX2)
+         if (p->avx2 && rpng->ihdr.width >= 32)
+            rpng_palette_avx2(dst, src + 1, rpng->ihdr.width, p->palette);
+         else
+#endif
+            rpng_reverse_filter_copy_line_plt(dst, src + 1,
+                  rpng->ihdr.width, 8, p->palette);
          dst += p->out_stride;
          src += line;
          available -= line;

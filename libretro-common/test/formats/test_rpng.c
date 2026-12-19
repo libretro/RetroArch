@@ -677,20 +677,22 @@ END_TEST
 
 START_TEST (test_rpng_palette_blocks)
 {
-   /* A solid block, a block differing only at the last pixel, and a tail. */
+   /* Two 32-pixel blocks (solid and mixed), then a three-pixel tail. */
    uint8_t png[256], zbuf[64];
-   uint8_t ihdr[13] = { 0,0,0,19, 0,0,0,3, 8,3,0,0,0 };
+   uint8_t ihdr[13] = { 0,0,0,67, 0,0,0,3, 8,3,0,0,0 };
    uint8_t plte[] = { 255,0,0, 0,0,255 };
    uint8_t trns[] = { 0,128 };
    /* Two Paeth rows with zero residuals repeat the unfiltered first
     * row. Allocating scratch for the pair must preserve that row. */
-   uint8_t raw[3 * 20] = { 0, 1,1,1,1,1,1,1,1, 0,0,0,0,0,0,0,1, 0,1,0 };
+   uint8_t raw[3 * 68] = {0};
    uLongf zlen = sizeof(zbuf);
    size_t len = 8;
    unsigned i, w, h;
    uint32_t *pixels;
 
-   raw[20] = raw[40] = 4;
+   memset(raw + 1, 1, 32);
+   raw[64] = raw[66] = 1;
+   raw[68] = raw[136] = 4;
    ck_assert(compress2(zbuf, &zlen, raw, sizeof(raw), 6) == Z_OK);
    memcpy(png, png_magic, 8);
    len += rpng_sweep_emit_chunk(png + len, "IHDR", ihdr, sizeof(ihdr));
@@ -699,7 +701,7 @@ START_TEST (test_rpng_palette_blocks)
    len += rpng_sweep_emit_chunk(png + len, "IDAT", zbuf, (size_t)zlen);
    len += rpng_sweep_emit_chunk(png + len, "IEND", NULL, 0);
    pixels = rpng_out_decode(png, len, false, NULL, 0, &w, &h);
-   ck_assert(pixels && w == 19 && h == 3);
+   ck_assert(pixels && w == 67 && h == 3);
    for (i = 0; i < w * h; i++)
       ck_assert_uint_eq(pixels[i], raw[i % w + 1] ? 0x800000ffu : 0x00ff0000u);
    free(pixels);
