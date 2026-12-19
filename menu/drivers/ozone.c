@@ -10652,9 +10652,26 @@ static bool ozone_entry_is_settings(const menu_entry_t *last_entry)
    return false;
 }
 
+/* File badges, dates and sizes describe the row. Formatting them
+ * for the setting heuristic can make metadata look editable. */
+static bool ozone_browser_value_is_readonly(const file_list_t *list, size_t i)
+{
+   const menu_file_list_cbs_t *cbs;
+   if (!list || i >= list->size)
+      return false;
+   cbs = (const menu_file_list_cbs_t*)list->list[i].actiondata;
+   return cbs && !cbs->setting
+         && (cbs->file_unit || menu_entry_has_browser_badge(list, i));
+}
+
 static OZONE_NOINLINE bool ozone_is_current_entry_settings(size_t current_selection)
 {
+   const struct menu_state *menu_st = menu_state_get_ptr();
+   const file_list_t *list = menu_st->entries.list
+         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
    menu_entry_t entry;
+   if (ozone_browser_value_is_readonly(list, current_selection))
+      return false;
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    menu_entry_get(&entry, 0, current_selection, NULL, true);
@@ -15015,7 +15032,7 @@ static void ozone_draw_footer(
    check_reset = !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          && !ozone->footer_labels.fullscreen_thumbnails.show;
    MENU_ENTRY_INITIALIZE((*selected_entry));
-   if (check_reset)
+   if (check_reset && !ozone_browser_value_is_readonly(list, selection))
       selected_entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
    if (!ozone->footer_labels.metadata_override.show
          && !(video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS))
@@ -15023,7 +15040,8 @@ static void ozone_draw_footer(
    if (!ozone->footer_labels.cycle_thumbnails.show || check_reset
          || !ozone->footer_labels.metadata_override.show)
       menu_entry_get(selected_entry, 0, selection, list, true);
-   is_setting = check_reset && ozone_entry_is_settings(selected_entry);
+   is_setting = (selected_entry->flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
+         && ozone_entry_is_settings(selected_entry);
 
    ozone->footer_labels.clear_setting.show         =
             !ozone->footer_labels.cycle_thumbnails.show

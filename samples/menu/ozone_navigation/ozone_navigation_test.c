@@ -1759,6 +1759,8 @@ static void check_browser_values(void)
       ozone_resolve_draw_entry(&entry, 0, &list, false);
       CHECK(!entry.value[0] && !(entry.flags & MENU_ENTRY_FLAG_VALUE_ENABLED),
             "browser requested a hidden badge");
+      CHECK(!ozone_is_current_entry_settings(0),
+            "browser badge offered Reset to Defaults");
    }
    item.label = "browser-id";
    cbs.action_sublabel = browser_sublabel;
@@ -1776,11 +1778,15 @@ static void check_browser_values(void)
    ozone_resolve_draw_entry(&entry, 0, &list, false);
    CHECK(entry.file_metadata && string_is_equal(entry.value, "2000-02-29"),
          "browser lost date metadata");
+   CHECK(!ozone_is_current_entry_settings(0),
+         "browser date offered Reset to Defaults");
    cbs.file_unit = 3;
    cbs.data.file_value = 15;
    ozone_resolve_draw_entry(&entry, 0, &list, false);
    CHECK(entry.file_metadata && string_is_equal(entry.value, "1.5 KiB"),
          "browser lost size metadata");
+   CHECK(!ozone_is_current_entry_settings(0),
+         "browser size offered Reset to Defaults");
    menu->entries.list = saved;
    if (init)
       retroarch_config_deinit();
