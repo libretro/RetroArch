@@ -225,6 +225,11 @@ unsigned stub_video_thread_run(void)
 
 bool task_is_on_main_thread(void) { return true; }
 
+uintptr_t video_thread_run_blocking(uintptr_t (*func)(void*), void *data)
+{
+   return func(data);
+}
+
 bool video_thread_async_post(video_thread_async_load_t *n)
 {
    if (!stub_thread_active || !n)

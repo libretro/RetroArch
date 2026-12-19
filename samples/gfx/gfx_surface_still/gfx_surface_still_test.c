@@ -145,6 +145,14 @@ enum video_texture_update video_driver_texture_update(uintptr_t id,
 }
 
 bool video_driver_texture_can_update(void) { return true; }
+static unsigned st_batches;
+
+uintptr_t video_thread_run_blocking(custom_command_method_t func, void *data)
+{
+   st_batches++;
+   return func(data);
+}
+
 bool video_driver_thread_wrapper_active(void) { return st_async != 0; }
 bool task_is_on_main_thread(void) { return true; }
 unsigned video_driver_get_disp_flags(void) { return 0; }
@@ -1206,9 +1214,15 @@ int main(void)
       for (i = 0; i < SET_N; i++)
          gfx_surface_free(slots[i]);
       memset(slots, 0, sizeof(slots));
+      st_batches = 0;
       up = gfx_surface_submit_named_now(slots, SET_N, TEXTURE_FILTER_NEAREST,
             st_set_path, NULL, true);
       CHECK(up == SET_N - 2, "unexpected immediate upload count %u", up);
+      CHECK(st_batches == 3, "expected three upload batches, got %u", st_batches);
+      up = gfx_surface_submit_named_now(slots, SET_N, TEXTURE_FILTER_NEAREST,
+            st_set_path, NULL, true);
+      CHECK(up == SET_N - 2 && st_batches == 3,
+            "replacements must retain normal retirement");
       for (i = 0; i < SET_N; i++)
       {
          CHECK((GFX_SURFACE_HANDLE(slots[i]) != 0) == (i != 3 && i != 64),

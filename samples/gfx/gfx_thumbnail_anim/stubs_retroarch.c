@@ -156,6 +156,11 @@ static gt_post_node_t *gt_post_head, *gt_post_tail;
 /* The stub video thread lends nothing: no records to ask about */
 bool video_thread_lend_ready(int idx) { (void)idx; return true; }
 
+uintptr_t video_thread_run_blocking(uintptr_t (*func)(void*), void *data)
+{
+   return func(data);
+}
+
 bool video_thread_async_post(void *node)
 {
    gt_post_node_t *n = (gt_post_node_t*)node;

@@ -273,6 +273,11 @@ void sthread_join(sthread_t *t) { (void)t; }
  * wrapper is up before handing a load to it; the harness has no
  * video thread, so the surface takes its direct path. */
 bool video_driver_thread_wrapper_active(void) { return false; }
+uintptr_t video_thread_run_blocking(uintptr_t (*func)(void*), void *data)
+{
+   return func(data);
+}
+
 bool video_thread_async_post(void *n) { (void)n; return false; }
 bool video_thread_lend_ready(int idx) { (void)idx; return true; }
 #endif

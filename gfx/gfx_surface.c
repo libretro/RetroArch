@@ -1558,6 +1558,25 @@ bool gfx_surface_submit_file(gfx_surface_t *s, const char *path,
  * the set's size: a theme's icons are small, but there are many */
 #define GFX_SURFACE_DECODE_BATCH 32
 
+#ifdef HAVE_THREADS
+typedef struct
+{
+   gfx_surface_t *const *slots;
+   struct texture_image *imgs;
+   unsigned count;
+} gfx_surface_upload_batch_t;
+
+static uintptr_t gfx_surface_upload_batch(void *data)
+{
+   gfx_surface_upload_batch_t *batch = (gfx_surface_upload_batch_t*)data;
+   unsigned i, done = 0;
+   for (i = 0; i < batch->count; i++)
+      if (gfx_surface_submit_image_now_borrowed(batch->slots[i], &batch->imgs[i]))
+         done++;
+   return done;
+}
+#endif
+
 static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
       const char *const *paths, unsigned n, bool supports_rgba, bool immediate)
 {
@@ -1578,6 +1597,33 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
          count = GFX_SURFACE_DECODE_BATCH;
       image_texture_load_set(paths + first, imgs, count, &req);
 
+#ifdef HAVE_THREADS
+      /* A fresh theme needs all handles before the first draw. Borrow
+       * this decode batch for one blocking video command, then release
+       * its images here. Replacements retain the caller's retirement
+       * path for handles that earlier frames may still reference. */
+      if (immediate && count > 1 && video_driver_thread_wrapper_active())
+      {
+         for (i = 0; i < count; i++)
+         {
+            gfx_surface_t *slot = slots[first + i];
+            if (slot && (slot->handle || slot->inflight))
+               break;
+         }
+         if (i == count)
+         {
+            gfx_surface_upload_batch_t batch;
+            batch.slots = slots + first;
+            batch.imgs  = imgs;
+            batch.count = count;
+            done += (unsigned)video_thread_run_blocking(
+                  gfx_surface_upload_batch, &batch);
+            for (i = 0; i < count; i++)
+               image_texture_free(&imgs[i]);
+            continue;
+         }
+      }
+#endif
       /* Up, in order, on this thread */
       for (i = 0; i < count; i++)
       {
