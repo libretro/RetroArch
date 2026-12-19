@@ -241,12 +241,12 @@ enum
    /* Keep all IDs used by the frame snapshot together, including
     * the dynamically selected navigation tabs. */
    MUI_TEXTURE_POINTER = 0,
-   MUI_TEXTURE_BACK,
    MUI_TEXTURE_TAB_MAIN,
    MUI_TEXTURE_TAB_PLAYLISTS,
    MUI_TEXTURE_TAB_SETTINGS,
    MUI_TEXTURE_TAB_BACK,
    MUI_TEXTURE_TAB_RESUME,
+   MUI_TEXTURE_BACK,
    MUI_TEXTURE_SEARCH,
    MUI_TEXTURE_SWITCH_VIEW,
    /* Battery icons form the optional tail of the snapshot. */
@@ -9014,11 +9014,12 @@ MUI_NOINLINE static void materialui_render_header(
       video_frame_info_t *video_info,
       gfx_display_t *p_disp,
       void *userdata,
-      unsigned video_dims,
+      unsigned nav_dims,
       math_matrix_4x4 *mymat)
 {
+   unsigned video_dims   = video_info->dims;
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
-   unsigned rail_width   = VIDEO_SCALE_W(materialui_visible_nav_dims(mui));
+   unsigned rail_width   = VIDEO_SCALE_W(nav_dims);
    /* Both draws consume their text immediately. Only clipped or
     * scrolling titles need the shared ticker output buffer. */
    char ticker_buf[NAME_MAX_LENGTH];
@@ -10808,20 +10809,6 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    {
       uint32_t ctx_gen = mui->context_generation;
 
-   /* Snapshot texture handles — the main thread may write new
-    * handles via async icon load callbacks or context reset at
-    * any time. Snapshot only the header, navigation bar, pointer
-    * and background handles used below. */
-   {
-      uintptr_t tex_list[MUI_FRAME_TEXTURE_COUNT];
-      uintptr_t tex_bg = GFX_SURFACE_HANDLE(mui->textures.bg);
-      /* Match the header's battery guard using the same frame settings. */
-      unsigned tex_count = video_info->battery_level_enable
-            ? ARRAY_SIZE(tex_list) : MUI_TEXTURE_BATTERY_CRITICAL;
-      unsigned tex_i;
-      for (tex_i = 0; tex_i < tex_count; tex_i++)
-         tex_list[tex_i] = GFX_SURFACE_HANDLE(mui->textures.list[tex_i]);
-
    if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
    {
       float cosine     = 1.0f; /* cos(rad)  = cos(0)  = 1.0f */
@@ -10837,7 +10824,29 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 
    /* Guard: bail if context was destroyed after we started */
    if (ctx_gen != mui->context_generation)
-      goto ctx_destroyed;
+      return;
+
+   /* Use one layout snapshot for both texture selection and drawing.
+    * Media controls can change bar visibility at the start of a frame. */
+   {
+      uintptr_t tex_list[MUI_FRAME_TEXTURE_COUNT];
+      uintptr_t tex_bg = GFX_SURFACE_HANDLE(mui->textures.bg);
+      bool show_bars = !mui->media.view.statusbars_hidden;
+      unsigned nav_dims = show_bars ? materialui_visible_nav_dims(mui) : 0;
+
+      tex_list[MUI_TEXTURE_POINTER] =
+            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_POINTER]);
+      if (show_bars)
+      {
+         unsigned tex_end = video_info->battery_level_enable
+               ? ARRAY_SIZE(tex_list) : MUI_TEXTURE_BATTERY_CRITICAL;
+         unsigned tex_i = nav_dims ? MUI_TEXTURE_TAB_MAIN : MUI_TEXTURE_BACK;
+         for (; tex_i < tex_end; tex_i++)
+            tex_list[tex_i] = GFX_SURFACE_HANDLE(mui->textures.list[tex_i]);
+      }
+
+      if (ctx_gen != mui->context_generation)
+         goto ctx_destroyed;
 
    /* Clear text */
    font_driver_bind_block(mui->font_data.title.font,
@@ -11038,14 +11047,14 @@ draw_viewer:
          }
       }
    }
-   if (!mui->media.view.statusbars_hidden)
+   if (show_bars)
    {
       materialui_render_header(mui, tex_list, menu_st, menu_list,
             video_info, p_disp, userdata,
-            video_info->dims, &mymat);
+            nav_dims, &mymat);
 
       /* Draw navigation bar */
-      if (materialui_visible_nav_dims(mui))
+      if (nav_dims)
          materialui_render_nav_bar(mui, tex_list, p_disp, userdata,
                video_info->dims, &mymat);
    }
