@@ -38,9 +38,8 @@ struct hidpad_xid_data
 {
    struct pad_connection *connection;
    hid_driver_t *driver;
-   uint32_t slot;
    uint8_t want[2];        /* the motors as the core asks */
-   uint8_t motors[2];      /* as last sent */
+   uint8_t rumble_report[6]; /* as last sent */
    bool motors_due;
    input_pad_view_t view;  /* what the getters answer */
 };
@@ -49,6 +48,7 @@ static void *hidpad_xid_init(void *data, uint32_t slot, hid_driver_t *driver)
 {
    struct pad_connection *connection = (struct pad_connection*)data;
    struct hidpad_xid_data *device;
+   (void)slot;
 
    if (!connection)
       return NULL;
@@ -56,7 +56,7 @@ static void *hidpad_xid_init(void *data, uint32_t slot, hid_driver_t *driver)
       return NULL;
    device->connection = connection;
    device->driver     = driver;
-   device->slot       = slot;
+   device->rumble_report[1] = sizeof(device->rumble_report);
    return device;
 }
 
@@ -96,21 +96,15 @@ static INLINE int16_t hidpad_xid_stick(const uint8_t *p, bool flip)
  * one changes. */
 static void hidpad_xid_send_rumble(struct hidpad_xid_data *device)
 {
-   uint8_t r[6];
+   uint8_t *report = device->rumble_report;
    device->motors_due = false;
-   if (     device->want[0] == device->motors[0]
-         && device->want[1] == device->motors[1])
+   if (device->want[0] == report[3] && device->want[1] == report[5])
       return;
-   device->motors[0] = device->want[0];
-   device->motors[1] = device->want[1];
-   r[0] = 0x00;
-   r[1] = sizeof(r);
-   r[2] = 0x00;
-   r[3] = device->motors[0];
-   r[4] = 0x00;
-   r[5] = device->motors[1];
+   report[3] = device->want[0];
+   report[5] = device->want[1];
    if (device->driver && device->driver->send_control)
-      device->driver->send_control(device->connection, r, sizeof(r));
+      device->driver->send_control(device->connection, report,
+            sizeof(device->rumble_report));
 }
 
 static void hidpad_xid_packet_handler(void *data, uint8_t *packet,
