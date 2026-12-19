@@ -155,6 +155,7 @@ else
    DEF_FLAGS += -Ofast -DNDEBUG
 endif
 
+HAVE_RPDF ?= 0
 include Makefile.common
 
 DEF_FLAGS += $(INCLUDE_DIRS)
