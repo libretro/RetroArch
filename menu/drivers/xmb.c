@@ -766,6 +766,17 @@ static INLINE float xmb_item_y(const xmb_handle_t *xmb,
    return icon_spacing_vertical       * (i - (int)current + xmb->under_item_offset);
 }
 
+static INLINE bool xmb_row_contains_y(const xmb_handle_t *xmb,
+      size_t i, size_t selection, int y)
+{
+   float height = xmb->icon_spacing_vertical;
+   float centre = xmb_item_y(xmb, (int)i, selection) + xmb->margins_screen_top;
+   if (i == selection)
+      height *= xmb->active_item_factor;
+   return y > (int)(centre - height * 0.5f + 0.5f)
+       && y < (int)(centre + height * 0.5f + 0.5f);
+}
+
 static void xmb_calculate_visible_range(const xmb_handle_t *xmb,
       unsigned height, size_t list_size, unsigned current,
       unsigned *first, unsigned *last)
@@ -7921,7 +7932,27 @@ static int xmb_pointer_entry_action(xmb_handle_t *xmb, menu_entry_t *entry,
    int ret;
    xmb->pointer_action = true;
    xmb->controls_input = 2;
-   ret = xmb_menu_entry_action(xmb, entry, selection, action);
+   /* At root, pointer Left/Right comes from category navigation.
+    * Search rows bind those actions to edits, unlike ordinary tabs. */
+   if (xmb->depth == 1 && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+         && menu_settings_search_active())
+   {
+      struct menu_state *menu = menu_state_get_ptr();
+      size_t last = xmb->system_tab_end + (xmb->show_playlist_tabs
+            ? xmb_list_get_size(xmb, MENU_LIST_HORIZONTAL) : 0);
+      bool edge = action == MENU_ACTION_LEFT
+            ? !xmb->categories_selection_ptr : xmb->categories_selection_ptr >= last;
+      ret = 0;
+      if (xmb->show_horizontal_list && menu->driver_ctx->list_cache &&
+            (!edge || config_get_ptr()->bools.menu_navigation_wraparound_enable))
+      {
+         menu->driver_ctx->list_cache(xmb, MENU_LIST_HORIZONTAL, action);
+         ret = menu_driver_deferred_push_content_list(
+               MENU_LIST_GET_SELECTION(menu->entries.list, 0));
+      }
+   }
+   else
+      ret = xmb_menu_entry_action(xmb, entry, selection, action);
    xmb->pointer_action = was_pointer;
    return ret;
 }
@@ -9279,15 +9310,7 @@ static void xmb_render(void *data,
 
          for (i = (size_t)first; i <= (size_t)last; i++)
          {
-            float entry_size      = (i == (unsigned)selection) ?
-                  xmb->icon_spacing_vertical * xmb->active_item_factor : xmb->icon_spacing_vertical;
-            float half_entry_size = entry_size * 0.5f;
-            float y_curr          = xmb_item_y(xmb, (int)i, selection) + xmb->margins_screen_top;
-            int y1                = (int)((y_curr - half_entry_size) + 0.5f);
-            int y2                = (int)((y_curr + half_entry_size) + 0.5f);
-
-            if (     (pointer_y > y1)
-                  && (pointer_y < y2))
+            if (xmb_row_contains_y(xmb, i, selection, pointer_y))
             {
                menu_input->ptr = (unsigned)i;
                break;
@@ -12308,6 +12331,15 @@ static int xmb_pointer_up(void *userdata,
       return 0;
    }
 
+   /* A horizontal swipe in a submenu edits the focused setting.
+    * Do not apply a swipe over another row to that setting. */
+   if (xmb->depth > 1 && (gesture == MENU_INPUT_GESTURE_SWIPE_LEFT ||
+            gesture == MENU_INPUT_GESTURE_SWIPE_RIGHT)
+         && menu_settings_search_active()
+         && (ptr >= end || ptr != selection || (int)x <= margin_left ||
+            (int)x >= margin_right || !xmb_row_contains_y(xmb, ptr, selection, (int)y)))
+      return 0;
+
    switch (gesture)
    {
       case MENU_INPUT_GESTURE_TAP:
@@ -12357,6 +12389,15 @@ static int xmb_pointer_up(void *userdata,
 
          if ((int)x >= margin_left && (int)x <= margin_right && ptr < end)
          {
+            /* The last hovered index survives a miss between rows. */
+            if (menu_settings_search_active())
+            {
+               if (!xmb_row_contains_y(xmb, ptr, selection, (int)y))
+                  break;
+               entry = &xmb->render_entry;
+               MENU_ENTRY_INITIALIZE((*entry));
+               menu_entry_get(entry, 0, ptr, NULL, true);
+            }
             menu_st->selection_ptr = ptr;
             xmb_navigation_set(xmb, false);
             return xmb_pointer_entry_action(xmb, entry, ptr, MENU_ACTION_SELECT);

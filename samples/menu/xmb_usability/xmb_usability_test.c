@@ -885,6 +885,77 @@ static void xmb_test_status(xmb_handle_t *xmb)
    xmb->font_size = saved_font;
 }
 
+static unsigned search_edits;
+
+static int xmb_test_edit(unsigned type, const char *label, bool wrap)
+{
+   (void)type;
+   (void)label;
+   (void)wrap;
+   search_edits++;
+   return 0;
+}
+
+static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
+      file_list_t *stack)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   const menu_ctx_driver_t *saved = menu->driver_ctx;
+   menu_search_terms_t search = {0};
+   menu_file_list_cbs_t frame = {0}, row = {0};
+   menu_entry_t entry = {0};
+
+   menu->driver_ctx = &menu_ctx_xmb;
+   menu->selection_ptr = 0;
+   file_list_append(stack, "Settings", MENU_ENUM_LABEL_SETTINGS_TAB_STR, 0, 0, 0);
+   stack->list[0].actiondata = &frame;
+   frame.search = &search;
+   search.settings_scope = true;
+   search.size = 1;
+   strcpy(search.terms[0], "Sync");
+   row.action_right = row.action_left = xmb_test_edit;
+   row.action_select = xmb_test_reset;
+   list->list[0].actiondata = &row;
+   xmb->depth = 1;
+   xmb->last_dims = VIDEO_SCALE_PACK(640, 480);
+   xmb->margins_screen_top = 80;
+   xmb->margins_screen_left = 40;
+   xmb->icon_spacing_horizontal = 100;
+   xmb->icon_spacing_vertical = 50;
+   xmb->icon_size = 40;
+   xmb->active_item_factor = 2;
+   xmb->under_item_offset = 2;
+   xmb->alpha_list = 1;
+   xmb->categories_selection_ptr = xmb->system_tab_end;
+   xmb->show_horizontal_list = true;
+   xmb->show_playlist_tabs = false;
+   xmb->drag_mode = XMB_DRAG_NONE;
+   config_get_ptr()->bools.menu_navigation_wraparound_enable = false;
+   CHECK(menu_settings_search_active(), "active Settings query");
+   xmb_pointer_up(xmb, 240, 80, 0, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
+   CHECK(!search_edits, "tapping the tab strip must not change a search result");
+   CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_RIGHT) == MENU_ACTION_RIGHT,
+         "gamepad Right still adjusts the filtered setting");
+   xmb->depth = 2;
+   search_edits = 0;
+   xmb_pointer_up(xmb, 240, 230, 1, MENU_INPUT_GESTURE_SWIPE_RIGHT, &row, &entry, 0);
+   CHECK(!search_edits, "swiping another row must not edit the selected setting");
+   xmb_pointer_up(xmb, 240, 180, 0, MENU_INPUT_GESTURE_SWIPE_RIGHT, &row, &entry, 0);
+   CHECK(search_edits == 1, "a swipe on the focused row reaches its callback");
+   reset_calls = 0;
+   xmb_pointer_up(xmb, 240, 380, 0, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
+   CHECK(!reset_calls, "blank space must not activate a stale row");
+   list->list[1].actiondata = &row;
+   xmb_pointer_up(xmb, 240, 230, 1, MENU_INPUT_GESTURE_TAP, &row, &entry, 0);
+   CHECK(reset_calls == 1 && menu->selection_ptr == 1,
+         "a direct tap activates the other visible result once");
+   list->list[1].actiondata = NULL;
+   list->list[0].actiondata = NULL;
+   stack->list[0].actiondata = NULL;
+   file_list_deinitialize(stack);
+   menu->driver_ctx = saved;
+}
+
 int main(int argc, char **argv)
 {
    static menu_handle_t driver;
@@ -924,6 +995,7 @@ int main(int argc, char **argv)
    xmb_test_snapshot_storage(xmb);
    xmb_test_render(xmb, &list);
    xmb_test_actions(xmb, &list);
+   xmb_test_settings_pointer(xmb, &list, &stack);
    xmb_free(xmb);
    free(xmb);
    file_list_deinitialize(&list);
