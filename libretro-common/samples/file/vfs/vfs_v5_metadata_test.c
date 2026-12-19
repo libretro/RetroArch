@@ -251,6 +251,30 @@ static void test_copy(const char *dir)
    CHECK(path_get_size(dst) == (int64_t)BIG_SIZE, "copy has the right size");
    CHECK(!path_is_readonly(dst), "copy is writable");
 
+#if defined(__linux__) && defined(VFS_COPY_TEST_FAKE_CFR) && VFS_COPY_TEST_FAKE_CFR == 2
+   /* Trigger the partial kernel overshoot before it retires the fast
+    * path for the rest of the process. Shrink after portable reopen. */
+   {
+      struct retro_vfs_copy_handle *h = filestream_copy_begin(src, dst,
+            RETRO_VFS_COPY_OVERWRITE);
+      CHECK(h != NULL, "begin for partial overshoot");
+      if (h)
+      {
+         int64_t done = 0;
+         CHECK(filestream_copy_step(h, 65536, &done, NULL)
+               == RETRO_VFS_COPY_RUNNING && done == 3 * 65536,
+               "partial overshoot resumes at the kernel offset");
+         CHECK(truncate(src, 4 * 65536 + 1) == 0, "shrink after handover");
+         CHECK(filestream_copy_step(h, BIG_SIZE, &done, NULL)
+               == RETRO_VFS_COPY_DONE && done == 4 * 65536 + 1,
+               "portable resume reaches the shortened EOF");
+         CHECK(filestream_copy_close(h) == 0 && files_equal(src, dst),
+               "resumed copy has no preallocated tail");
+      }
+      CHECK(write_pattern(src, BIG_SIZE, 3), "restore full copy fixture");
+   }
+#endif
+
    /* Small budget: many resumed steps, none overshooting. */
    {
       unsigned steps = 0;

@@ -6489,6 +6489,7 @@ struct retro_vfs_copy_handle
 #if defined(VFS_HAVE_COPY_FILE_RANGE)
    int      in_fd;     /* -1 when the kernel path is not in use */
    int      out_fd;
+   bool     resumed;   /* destination may still have a reserved tail */
 #endif
    /* Portable path: both ends through the VFS so either may be any
     * backend (SAF, SMB, CDROM, native). */
@@ -6602,6 +6603,13 @@ static int vfs_copy_step_portable(struct retro_vfs_copy_handle *h, int64_t budge
       {
          /* EOF: close dst so a DONE report means "complete and closed". */
          libretro_vfs_implementation_file *out = h->out;
+#if defined(VFS_HAVE_COPY_FILE_RANGE)
+         /* A resumed destination was preallocated at the original
+          * source size and reopened without truncation. */
+         if (h->resumed && h->done < h->total
+               && retro_vfs_file_truncate_impl(out, h->done) != 0)
+            return RETRO_VFS_COPY_FAILED;
+#endif
          h->out = NULL;
          if (retro_vfs_file_close_impl(out) != 0)
             return RETRO_VFS_COPY_FAILED;
@@ -6763,11 +6771,12 @@ static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
    {
       /* Continue this copy on the portable path from where the
        * kernel left it. */
+      int out_fd = h->out_fd;
       close(h->in_fd);
-      close(h->out_fd);
       h->in_fd = h->out_fd = -1;
-      if (vfs_copy_open_portable(h, true) != 0)
+      if (close(out_fd) != 0 || vfs_copy_open_portable(h, true) != 0)
          return RETRO_VFS_COPY_FAILED;
+      h->resumed = true;
       return RETRO_VFS_COPY_RUNNING;
    }
    if (h->done >= h->total || budget > 0)
