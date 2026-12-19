@@ -80,6 +80,7 @@ typedef struct
    uint32_t crc;
    bool is_experimental;
    bool local_metadata;
+   uint16_t supported_extensions_len; /* Zero if unknown */
 } core_updater_list_entry_t;
 
 /* Prevent direct access to core_updater_list_t

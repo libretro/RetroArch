@@ -2918,8 +2918,8 @@ bool core_info_get_core_updater_info(const char *info_path,
    info->licenses = config_take_string(conf, "license");
 
    /* > supported_extensions */
-   info->supported_extensions = config_take_string(conf,
-         "supported_extensions");
+   info->supported_extensions = config_take_string_cached(conf,
+         "supported_extensions", &info->supported_extensions_len);
 
    /* > system_name: the manufacturer goes in front unless it says
     *   nothing ("N/A", "Various", in any case), lists several makers,
@@ -2981,6 +2981,7 @@ void core_info_clear_core_updater_info(core_updater_info_t *info)
    info->description          = NULL;
    info->licenses             = NULL;
    info->supported_extensions = NULL;
+   info->supported_extensions_len = 0;
    info->system_name          = NULL;
 }
 

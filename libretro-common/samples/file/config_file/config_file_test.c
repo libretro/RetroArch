@@ -766,6 +766,7 @@ static void test_config_take_string(void)
    config_file_t *cfg;
    char *taken_borrowed = NULL;
    char *taken_owned    = NULL;
+   uint16_t len;
    struct config_entry_list *entry;
 
    f = fopen(tmp_path, "w");
@@ -777,24 +778,43 @@ static void test_config_take_string(void)
    config_set_string(cfg, "owned_key", "from set");
 
    /* Borrowed: must be copied out */
-   if (     !(taken_borrowed = config_take_string(cfg, "borrowed_key"))
+   if (     !(taken_borrowed = config_take_string_cached(cfg, "borrowed_key", &len))
+         || len != sizeof("from file") - 1
          || strcmp(taken_borrowed, "from file"))
       abort();
    /* Owned: stolen; either way the entry is emptied */
-   if (     !(taken_owned = config_take_string(cfg, "owned_key"))
+   if (     !(taken_owned = config_take_string_cached(cfg, "owned_key", &len))
+         || len != sizeof("from set") - 1
          || strcmp(taken_owned, "from set"))
       abort();
    if (     !(entry = config_get_entry(cfg, "borrowed_key"))
          || entry->value)
       abort();
    /* Missing and empty: NULL, entry untouched */
-   if (config_take_string(cfg, "no_such_key"))
+   if (config_take_string_cached(cfg, "no_such_key", &len) || len)
       abort();
-   if (config_take_string(cfg, "empty_key"))
+   len = 1;
+   if (config_take_string_cached(cfg, "empty_key", &len) || len)
       abort();
    if (     !(entry = config_get_entry(cfg, "empty_key"))
          || !entry->value)
       abort();
+
+   /* Lengths beyond the cache limit must not truncate the value. */
+   {
+      char *large = (char*)malloc(65537);
+      char *taken;
+      if (!large)
+         abort();
+      memset(large, 'x', 65536);
+      large[65536] = '\0';
+      config_set_string(cfg, "large", large);
+      taken = config_take_string_cached(cfg, "large", &len);
+      if (!taken || len || strcmp(taken, large))
+         abort();
+      free(taken);
+      free(large);
+   }
 
    /* The taken strings must outlive the conf and be free()-able:
     * under this suite's sanitizers, a borrowed pointer leaking

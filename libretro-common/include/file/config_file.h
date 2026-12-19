@@ -514,6 +514,11 @@ bool config_get_string(config_file_t *conf, const char *entry, char **in);
  **/
 char *config_take_string(config_file_t *conf, const char *key);
 
+/* As above, also returning the cached byte length. Zero means no
+ * value or unknown length (including values longer than UINT16_MAX). */
+char *config_take_string_cached(config_file_t *conf, const char *key,
+      uint16_t *cached_len);
+
 /* Extracts a string to a preallocated buffer. Avoid memory allocation. */
 bool config_get_array(config_file_t *conf, const char *entry, char *s, size_t len);
 

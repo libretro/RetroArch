@@ -18711,7 +18711,9 @@ static bool menu_displaylist_ctl_internal(
                               && entry->supported_extensions
                               && !string_ext_list_find(
                                  entry->supported_extensions,
-                                 strlen(entry->supported_extensions),
+                                 entry->supported_extensions_len
+                                    ? entry->supported_extensions_len
+                                    : strlen(entry->supported_extensions),
                                  content_ext, content_ext_len))
                            continue;
 

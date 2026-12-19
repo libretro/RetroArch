@@ -1974,11 +1974,14 @@ bool config_get_char(config_file_t *conf, const char *key, char *in)
  *
  * @return true if found, otherwise false.
  **/
-char *config_take_string(config_file_t *conf, const char *key)
+char *config_take_string_cached(config_file_t *conf, const char *key,
+      uint16_t *cached_len)
 {
    char *value                     = NULL;
    struct config_entry_list *entry = config_get_entry(conf, key);
 
+   if (cached_len)
+      *cached_len = 0;
    if (!entry || !entry->value || !*entry->value)
       return NULL;
 
@@ -1986,16 +1989,25 @@ char *config_take_string(config_file_t *conf, const char *key)
    {
       /* The string lives in the conf's adopted buffer: hand the
        * caller a copy it can own. */
-      if (!(value = strdup(entry->value)))
+      size_t len = entry->value_len ? entry->value_len : strlen(entry->value);
+      if (!(value = (char*)malloc(len + 1)))
          return NULL;
+      memcpy(value, entry->value, len + 1);
    }
    else
       value = entry->value;
 
+   if (cached_len)
+      *cached_len = entry->value_len;
    entry->value     = NULL;
    entry->value_len = 0;
    entry->flags    &= (uint8_t)~CONF_ENTRY_FLG_VAL_BORROWED;
    return value;
+}
+
+char *config_take_string(config_file_t *conf, const char *key)
+{
+   return config_take_string_cached(conf, key, NULL);
 }
 
 bool config_get_string(config_file_t *conf, const char *key, char **str)

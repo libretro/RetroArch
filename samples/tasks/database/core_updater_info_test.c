@@ -89,6 +89,7 @@ static void check(const char *dir, const char *what, const char *keys,
       return;
    }
    fputs("display_name = \"Test\"\n", f);
+   fputs("supported_extensions = \"bin|cue|iso\"\n", f);
    fputs(keys, f);
    fclose(f);
 
@@ -97,6 +98,14 @@ static void check(const char *dir, const char *what, const char *keys,
       printf("FAIL %s: info file not read\n", what);
       failures++;
       return;
+   }
+
+   if (     !info.supported_extensions
+         || strcmp(info.supported_extensions, "bin|cue|iso")
+         || info.supported_extensions_len != sizeof("bin|cue|iso") - 1)
+   {
+      printf("FAIL %s: extension string or cached length\n", what);
+      failures++;
    }
 
    got = info.system_name;

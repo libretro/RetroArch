@@ -125,6 +125,7 @@ static void core_updater_list_free_entry(core_updater_list_entry_t *entry)
    {
       free(entry->supported_extensions);
       entry->supported_extensions = NULL;
+      entry->supported_extensions_len = 0;
    }
 }
 
@@ -737,6 +738,7 @@ static bool core_updater_list_set_core_info(
             && *core_info.supported_extensions)
       {
          entry->supported_extensions     = core_info.supported_extensions;
+         entry->supported_extensions_len = core_info.supported_extensions_len;
          core_info.supported_extensions  = NULL;
       }
 
