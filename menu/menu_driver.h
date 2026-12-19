@@ -1118,6 +1118,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect);
 
 #define MENU_RESPONSE_SAMPLES 10
+int menu_response_track(const menu_entry_t *entry, int x, int y,
+      int width, int radius, int thumb);
 const float *menu_setting_response_samples(void);
 bool menu_setting_has_scale(const menu_entry_t *entry);
 bool menu_entry_is_settings_link(const menu_entry_t *entry);

@@ -6660,6 +6660,14 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
    {
       const float *samples = menu_setting_response_samples();
       unsigned span = rgui->font_height_stride - 2;
+      int marker = menu_response_track(entry, left, y + height,
+            step * count, height, step);
+      if (marker >= 0 && span > 3)
+      {
+         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+               left + marker, y + span, step, 1, color);
+         span -= 2;
+      }
       for (i = 0; i < MENU_RESPONSE_SAMPLES; i++)
       {
          unsigned level = (unsigned)(samples[i] * (span - 1) + 0.5f);

@@ -2905,10 +2905,14 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    if (menu_setting_is_response(entry))
    {
       const float *samples = menu_setting_response_samples();
+      int marker = menu_response_track(entry, x - 35 - pix->view_x,
+            y + 3 - pix->view_y, 30, 5, 3);
+      if (marker >= 0)
+         pix16_fill(pix, x - 35 + marker, y + 7, 3, 1, color);
       for (i = 0; i < MENU_RESPONSE_SAMPLES; i++)
       {
-         int level = (int)(samples[i] * 6 + 0.5f);
-         pix16_fill(pix, x - 35 + (int)i * 3, y + 6 - level, 2, level + 1, color);
+         int level = (int)(samples[i] * 5 + 0.5f);
+         pix16_fill(pix, x - 35 + (int)i * 3, y + 5 - level, 2, level + 1, color);
       }
       return 5;
    }

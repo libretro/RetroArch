@@ -4534,6 +4534,8 @@ static bool menu_setting_is_range(const menu_entry_t *entry)
       case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
       case MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA:
       case MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE:
+      case MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD:
       case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:
       case MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE:
@@ -5682,6 +5684,13 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       unsigned height = width / 4;
       unsigned gap = MAX(1u, width / 48);
       int bottom = y + (int)height / 2;
+      int marker = menu_response_track(entry, x, y, width, height / 2 + gap,
+            4 * gap);
+      if (marker >= 0)
+      {
+         bottom -= 3 * gap;
+         height -= 3 * gap;
+      }
       for (i = 0; i < 16; i += 4)
       {
          rgba[i]     = FONT_COLOR_GET_RED(color)   / 255.0f;
@@ -5706,6 +5715,10 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
                bottom - (int)(level + gap),
                VIDEO_SCALE_PACK(right - left - gap, bar), dims, rgba, NULL);
       }
+      if (marker >= 0)
+         gfx_display_draw_quad(disp, userdata, dims, x + marker,
+               bottom + (int)(2 * gap), VIDEO_SCALE_PACK(4 * gap, 2 * gap),
+               dims, rgba, NULL);
       return;
    }
    choices = menu_setting_choice_count(entry, &index);
@@ -11529,6 +11542,20 @@ void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
    track->radius = radius;
    track->thumb = thumb;
    track->marker = marker;
+}
+
+/* The bars show stick response. A separate handle below them tracks
+ * the parameter being edited, using the same bounds as pointer input. */
+int menu_response_track(const menu_entry_t *entry, int x, int y,
+      int width, int radius, int thumb)
+{
+   float fraction = menu_setting_meter_fraction(entry);
+   int pos;
+   if (!(fraction >= 0.0f && fraction <= 1.0f) || width <= thumb)
+      return -1;
+   pos = (int)(fraction * (width - thumb) + 0.5f);
+   menu_input_meter_track(entry, x, y, width, radius, pos, thumb);
+   return pos;
 }
 
 /* Only live, continuously adjustable settings belong here. In particular
