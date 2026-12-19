@@ -11036,9 +11036,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    unsigned video_height               = VIDEO_SCALE_H(video_info->dims);
    bool shadows_enable                 = video_info->xmb_shadows_enable;
    float alpha_factor                  = video_info->xmb_alpha_factor;
-   bool video_fullscreen               = video_info->fullscreen;
-   bool mouse_grabbed                  = video_info->input_driver_grab_mouse_state;
-   bool menu_mouse_enable              = video_info->menu_mouse_enable;
+   bool cursor_visible                 = video_info->menu_mouse_enable &&
+         (video_info->fullscreen || video_info->input_driver_grab_mouse_state);
    unsigned color_theme                = video_info->xmb_color_theme;
    bool libretro_running               = video_info->libretro_running;
    unsigned menu_shader_pipeline       = video_info->menu_shader_pipeline;
@@ -11100,17 +11099,28 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    {
       gfx_surface_t *const *slots = xmb->textures.list;
       uintptr_t tex_bg = GFX_SURFACE_HANDLE(xmb->textures.bg);
-      uintptr_t tex_arrow = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_ARROW]);
+      uintptr_t tex_arrow = current_menu_icon == XMB_CURRENT_MENU_ICON_NORMAL
+            ? GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_ARROW]) : 0;
       uintptr_t tex_cursor = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_CURSOR]);
-      uintptr_t tex_pointer = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_POINTER]);
+      uintptr_t tex_pointer = cursor_visible
+            ? GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_POINTER]) : 0;
       xmb_status_icons_t status;
-      status.clock_icon = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_CLOCK]);
-      status.charging   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_CHARGING]);
-      status.full       = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_FULL]);
-      status.level_80   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_80]);
-      status.level_60   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_60]);
-      status.level_40   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_40]);
-      status.level_20   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_20]);
+
+      /* Match the frame settings used by xmb_draw_status(). */
+      if (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_TITLE_ICONS)
+      {
+         if (video_info->timedate_enable)
+            status.clock_icon = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_CLOCK]);
+         if (video_info->battery_level_enable)
+         {
+            status.charging   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_CHARGING]);
+            status.full       = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_FULL]);
+            status.level_80   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_80]);
+            status.level_60   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_60]);
+            status.level_40   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_40]);
+            status.level_20   = GFX_SURFACE_HANDLE(slots[XMB_TEXTURE_BATTERY_20]);
+         }
+      }
 
    msg[0]                              = '\0';
    title_msg[0]                        = '\0';
@@ -12084,23 +12094,19 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    menu_grid_gpu(p_disp, userdata, video_info->dims, MENU_GRID_XMB, xmb->font);
 
    /* Cursor image */
-   if (xmb->show_mouse)
+   if (cursor_visible && xmb->show_mouse)
    {
-      bool cursor_visible = menu_mouse_enable
-                         && (video_fullscreen || mouse_grabbed);
-
       gfx_display_set_alpha(coord_white, MIN(xmb->alpha, 1.00f));
-      if (cursor_visible)
-         gfx_display_draw_cursor(
-               p_disp,
-               userdata,
-               video_info->dims,
-               cursor_visible,
-               &coord_white[0],
-               xmb->cursor_size,
-               tex_pointer,
-               VIDEO_POS_X(xmb->pointer.pos),
-               VIDEO_POS_Y(xmb->pointer.pos));
+      gfx_display_draw_cursor(
+            p_disp,
+            userdata,
+            video_info->dims,
+            cursor_visible,
+            &coord_white[0],
+            xmb->cursor_size,
+            tex_pointer,
+            VIDEO_POS_X(xmb->pointer.pos),
+            VIDEO_POS_Y(xmb->pointer.pos));
    }
 
    if (video_st->current_video && video_st->current_video->set_viewport)
