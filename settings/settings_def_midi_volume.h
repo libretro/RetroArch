@@ -9,7 +9,7 @@
 #if !defined(RARCH_CONSOLE) || defined(SETTINGS_DEF_STRINGS_PASS)
 S_UINT_EX(midi_volume, MIDI_VOLUME,
       "midi_volume",
-      DEFAULT_MIDI_VOLUME, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0f, 100.0f, 1.0f, 0, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
+      DEFAULT_MIDI_VOLUME, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0f, 100.0f, 1.0f, 0, setting_action_ok_uint, setting_get_string_representation_percentage, NULL, NULL, NULL, NULL, 0,
       "Volume",
       "Set output volume (%).")
 #endif

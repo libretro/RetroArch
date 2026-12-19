@@ -958,9 +958,11 @@ static INLINE unsigned menu_setting_meter_steps(const menu_entry_t *entry,
       float fraction, unsigned count)
 {
    unsigned steps = (unsigned)(fraction * count + 0.5f);
-   /* Keep the first and last audio tolerance steps distinct from
+   /* Keep the first and last percentage steps distinct from
     * the endpoints on coarse meters. Allow for float step rounding. */
-   if (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA
+   if (entry->enum_idx == MENU_ENUM_LABEL_MIDI_VOLUME
+         || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY
+         || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA
          || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW)
    {
       if (!steps && fraction >= 0.01f)

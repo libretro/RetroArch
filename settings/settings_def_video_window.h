@@ -57,7 +57,7 @@ S_UINT(video_window_fit_margin, VIDEO_WINDOW_FIT_MARGIN,
       "Set the space left between the window and each edge of the display when fitting the window to the display.")
 S_UINT(video_window_opacity, VIDEO_WINDOW_OPACITY,
       "video_window_opacity",
-      DEFAULT_WINDOW_OPACITY, SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 1, 100, 1, 1, setting_action_ok_uint, NULL,
+      DEFAULT_WINDOW_OPACITY, SD_FLAG_LAKKA_ADVANCED, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 1, 100, 1, 1, setting_action_ok_uint, setting_get_string_representation_percentage,
       "Window Opacity",
       "Set the window transparency.")
 S_BOOL(video_windowed_vrr_workaround, VIDEO_WINDOWED_VRR_WORKAROUND,

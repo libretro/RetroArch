@@ -4506,6 +4506,7 @@ static bool menu_setting_is_range(const menu_entry_t *entry)
       case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE_STEP:
 #endif
       case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN:
+      case MENU_ENUM_LABEL_MIDI_VOLUME:
       case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
       case MENU_ENUM_LABEL_AUDIO_LATENCY:
       case MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR:
@@ -5255,6 +5256,9 @@ float menu_setting_meter_fraction(const menu_entry_t *entry)
       if (!s->value.target.unsigned_integer)
          return -1.0f;
       value = (float)setting_uint_get(s);
+      /* The minimum opacity is 1%, not transparent. */
+      if (entry->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY)
+         return value / 100.0f;
    }
 #ifdef HAVE_REWIND
    else if (s->type == ST_SIZE)

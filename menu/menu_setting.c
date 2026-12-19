@@ -5777,7 +5777,7 @@ static size_t setting_get_string_representation_percentage(rarch_setting_t *sett
       char *s, size_t len)
 {
    if (setting)
-      return snprintf(s, len, "%d%%", *setting->value.target.integer);
+      return snprintf(s, len, "%u%%", setting_uint_get(setting));
    return 0;
 }
 
