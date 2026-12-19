@@ -6912,10 +6912,11 @@ end:
    return 0;
 }
 
-/* Return the source path length even when loading is deferred. */
+/* Return the source path length even when loading is deferred.
+ * With a directory, the source is the bounded joined path. */
 static size_t menu_displaylist_set_new_playlist(
       menu_handle_t *menu, settings_t *settings,
-      const char *path, bool sort_enabled)
+      const char *dir, const char *path, bool sort_enabled)
 {
    playlist_config_t playlist_config;
    size_t path_len;
@@ -6924,7 +6925,17 @@ static size_t menu_displaylist_set_new_playlist(
    unsigned content_history_size       = settings->uints.content_history_size;
    bool playlist_sort_alphabetical     = settings->bools.playlist_sort_alphabetical;
 
-   path_len = playlist_config_set_path(&playlist_config, path);
+   if (dir)
+   {
+      path_len = fill_pathname_join_special(playlist_config.path, dir, path,
+            sizeof(playlist_config.path));
+      /* The join reports the full filename length even on truncation. */
+      if (path_len >= sizeof(playlist_config.path))
+         path_len = sizeof(playlist_config.path) - 1;
+      path = playlist_config.path;
+   }
+   else
+      path_len = playlist_config_set_path(&playlist_config, path);
    playlist_config.capacity            = COLLECTION_SIZE;
    playlist_config.old_format          = settings->bools.playlist_use_old_format;
    playlist_config.compress            = settings->bools.playlist_compression;
@@ -7030,23 +7041,17 @@ static int menu_displaylist_parse_horizontal_list(
       playlist_t *playlist         = NULL;
       if (item->path && *item->path)
       {
-         char path_playlist[PATH_MAX_LENGTH];
-         const char *dir_playlist  = settings->paths.directory_playlist;
+         char system_name[PATH_MAX_LENGTH];
 
-         fill_pathname_join_special(path_playlist, dir_playlist, item->path,
-               sizeof(path_playlist));
+         /* Horizontal lists are always sortable collections. */
+         menu_displaylist_set_new_playlist(menu, settings,
+               settings->paths.directory_playlist, item->path, true);
 
-         /* Horizontal lists are always 'collections'
-          * > Enable sorting (if allowed by user config) */
-         menu_displaylist_set_new_playlist(menu, settings, path_playlist, true);
-
-         /* Thumbnail system must be set *after* playlist
-          * is loaded/cached; the playlist keeps its own copy of the
-          * path, so the buffer takes the system name */
-         fill_pathname(path_playlist, path_basename(item->path), "",
-               sizeof(path_playlist));
+         /* Set the thumbnail system after loading the playlist. */
+         fill_pathname(system_name, path_basename(item->path), "",
+               sizeof(system_name));
          gfx_thumbnail_set_system(menu_st->thumbnail_path_data,
-               path_playlist, playlist_get_cached());
+               system_name, playlist_get_cached());
       }
 
       if ((playlist = playlist_get_cached()))
@@ -8437,7 +8442,8 @@ static bool menu_displaylist_parse_playlist_manager_settings(
     * tasks. We *don't* care about entry order
     * at this stage, so we can save a few clock
     * cycles by disabling sorting */
-   path_len = menu_displaylist_set_new_playlist(menu, settings, playlist_path, false);
+   path_len = menu_displaylist_set_new_playlist(menu, settings, NULL,
+         playlist_path, false);
 
    if (!(playlist = playlist_get_cached()))
       return false;
@@ -9516,7 +9522,7 @@ static int menu_displaylist_parse_playlist_generic(
 {
    unsigned count       = 0;
    playlist_t *playlist = NULL;
-   size_t path_len      = menu_displaylist_set_new_playlist(menu, settings,
+   size_t path_len      = menu_displaylist_set_new_playlist(menu, settings, NULL,
          playlist_path, sort_enabled);
 
    if ((playlist = playlist_get_cached()))
@@ -18834,15 +18840,9 @@ static bool menu_displaylist_ctl_internal(
             }
 
             {
-               char path_playlist[PATH_MAX_LENGTH];
-               playlist_t *playlist            = NULL;
-               const char *dir_playlist        = settings->paths.directory_playlist;
-               fill_pathname_join_special(path_playlist, dir_playlist, info->path,
-                     sizeof(path_playlist));
-
-               menu_displaylist_set_new_playlist(menu, settings, path_playlist,
-                     true);
-
+               playlist_t *playlist;
+               menu_displaylist_set_new_playlist(menu, settings,
+                     settings->paths.directory_playlist, info->path, true);
                playlist = playlist_get_cached();
 
                if (playlist)
