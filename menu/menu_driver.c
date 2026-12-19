@@ -4730,6 +4730,27 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    }
 #endif
+   if (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT)
+   {
+      /* Top view of the requested layout. Keep the non-directional
+       * LFE channel separate from the positioned speaker pairs. */
+      uint32_t layout = audio_driver_requested_layout();
+      int cx = (layout & AUDIO_SPEAKER_LOW_FREQUENCY) ? x - 4 * u : x;
+      for (i = 0; i < 2; i++)
+      {
+         int col = cx + (i ? 5 : -7) * u;
+         rect(ctx, dims, col, y - 3 * u, 3 * u, 2 * u, color);
+         if (layout & AUDIO_SPEAKER_BACK_LEFT)
+            rect(ctx, dims, col, y + 2 * u, 3 * u, 2 * u, color);
+         if (layout & AUDIO_SPEAKER_SIDE_LEFT)
+            rect(ctx, dims, cx + (i ? 9 : -11) * u, y - u, 2 * u, 3 * u, color);
+      }
+      if (layout & AUDIO_SPEAKER_FRONT_CENTER)
+         rect(ctx, dims, cx - u, y - 3 * u, 3 * u, 2 * u, color);
+      if (layout & AUDIO_SPEAKER_LOW_FREQUENCY)
+         menu_diagram_frame(ctx, dims, x + 9 * u, y - 2 * u, 5 * u, 5 * u, u, color, rect);
+      return;
+   }
    if (entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
          || entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP
          || entry->enum_idx == MENU_ENUM_LABEL_REPLAY_MAX_KEEP)

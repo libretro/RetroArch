@@ -972,7 +972,8 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
 #endif
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y;
    return entry->setting_type == ST_UINT
-         && (entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
+         && (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT
+          || entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE
           || entry->enum_idx == MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP
           || entry->enum_idx == MENU_ENUM_LABEL_REPLAY_MAX_KEEP
           || entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAME_RATE
@@ -1028,7 +1029,6 @@ static INLINE bool menu_setting_is_choice(const menu_entry_t *entry)
    return entry->setting_type == ST_STRING_OPTIONS
       || (entry->setting_type == ST_UINT
          && (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
-          || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT
           || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
 #if defined(HAVE_COMPRESSION) && defined(HAVE_RZSTD)
           || entry->enum_idx == MENU_ENUM_LABEL_SAVE_COMPRESSION_CODEC
