@@ -1361,6 +1361,18 @@ static unsigned gfx_thumbnail_music_dims(void)
 }
 #endif
 
+/* Retired players share frontend-wide queues across all covers. */
+static void gfx_thumbnail_reap_players(void)
+{
+   gfx_thumbnail_anim_reap();
+#ifdef HAVE_MENU_DVD
+   gfx_dvd_player_reap();
+#endif
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   gfx_music_player_reap();
+#endif
+}
+
 /* Advances an animated thumbnail: at most one frame shown a call, once
  * its duration has elapsed. The decode runs on video_player's worker
  * where there is one, a frame ahead of the clock, and this only shows
@@ -1369,15 +1381,13 @@ static unsigned gfx_thumbnail_music_dims(void)
  *
  * MUST be called on the main thread, once per frame, for every visible
  * thumbnail (menu drivers do this from their main-thread iterate step).
- * For a still image the ANIM_ACTIVE flag is clear, so this returns
- * after a single flag test. */
-void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
+ * Retired players are collected by the caller. */
+static void gfx_thumbnail_advance(gfx_thumbnail_t *thumbnail,
       retro_time_t current_time)
 {
    int64_t now = (int64_t)current_time;
    enum image_type_enum type;
 
-   gfx_thumbnail_anim_reap();
 #ifdef HAVE_MENU
    if (thumbnail && thumbnail->reader)
    {
@@ -1387,7 +1397,6 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
    }
 #endif
 #ifdef HAVE_MENU_DVD
-   gfx_dvd_player_reap();
    if (thumbnail && thumbnail->dvd_player)
    {
       gfx_dvd_player_poll(thumbnail, now);
@@ -1395,7 +1404,6 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
    }
 #endif
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
-   gfx_music_player_reap();
    if (thumbnail && thumbnail->music_player)
    {
       gfx_music_player_poll((gfx_music_player_t*)thumbnail->music_player,
@@ -1487,6 +1495,13 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
       else
          gfx_thumbnail_anim_close(thumbnail);
    }
+}
+
+void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
+      retro_time_t current_time)
+{
+   gfx_thumbnail_reap_players();
+   gfx_thumbnail_advance(thumbnail, current_time);
 }
 
 /* A still's decode has come back, the image (NULL: nothing) the
@@ -2068,6 +2083,8 @@ void gfx_thumbnail_cover_batch_init(gfx_thumbnail_cover_batch_t *batch,
       retro_time_t frame_time, bool initial)
 {
    const settings_t *settings = config_get_ptr();
+   /* One cleanup pass for the entire visible and prefetched range. */
+   gfx_thumbnail_reap_players();
    batch->paths = paths;
    batch->playlist = playlist;
    batch->anim = anim_get_ptr();
@@ -2105,7 +2122,7 @@ void gfx_thumbnail_process_cover(gfx_thumbnail_cover_batch_t *batch,
    gfx_thumbnail_process_stream(batch->paths, batch->anim, GFX_THUMBNAIL_RIGHT,
          batch->playlist, idx, thumbnail, true, batch->upscale_threshold,
          batch->network_on_demand);
-   gfx_thumbnail_animate(thumbnail, batch->frame_time);
+   gfx_thumbnail_advance(thumbnail, batch->frame_time);
 }
 #endif
 
