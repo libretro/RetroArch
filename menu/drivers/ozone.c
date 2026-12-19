@@ -17724,6 +17724,11 @@ static int ozone_pointer_up(void *userdata,
        * thumbnails...) */
       menu_input->pointer.y_accel    = 0.0f;
 
+      /* An uncaptured drag on playlist artwork is not a close tap. */
+      if (ozone->media.artwork && gesture != MENU_INPUT_GESTURE_TAP
+            && gesture != MENU_INPUT_GESTURE_SHORT_PRESS)
+         return 0;
+
       ozone_hide_fullscreen_thumbnails(ozone, true);
       ozone->flags2 &= ~OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS;
       return 0;

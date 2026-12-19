@@ -1511,6 +1511,11 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
       CHECK(ozone->media.controls.target.image
             && ozone->media.controls.target.user == thumb
             && !ozone->media.controls.target.source_path, "image controls without game path");
+      ozone_pointer_up(ozone, 400, 100, 0,
+            i ? MENU_INPUT_GESTURE_SWIPE_UP : MENU_INPUT_GESTURE_NONE, NULL, NULL, 0);
+      CHECK(ozone->media.artwork == thumb
+            && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS),
+            "releasing a drag keeps the same playlist artwork open");
       if (i)
          ozone_pointer_up(ozone, 400, 100, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
       else
