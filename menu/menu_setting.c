@@ -2340,7 +2340,7 @@ static VIDEO_NOINLINE char *setting_reserve_labels(
       struct setting_labels *labels, const char *description,
       size_t name_size, size_t desc_size, struct bind_label_block *pool)
 {
-   enum { BIND_BLOCK_SIZE = 256 };
+   enum { BIND_BLOCK_SIZE = 512 };
    char *block = NULL;
    labels->flags = SD_FREE_FLAG_NAME;
    if (name_size <= SIZE_MAX - desc_size)
