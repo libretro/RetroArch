@@ -61,7 +61,7 @@ struct http_handle
     * accumulated and then written in one go.  NULL for every other
     * entry point.  sink_temp is the file written, renamed over
     * sink_path at the end; NULL when sink_path is written itself.
-    * Both names share sink_path's allocation. */
+    * Both names live in the handle's tail storage. */
    RFILE *sink_file;
    char  *sink_path;
    char  *sink_temp;
@@ -86,21 +86,8 @@ struct http_handle
    bool writing_file;          /* response accepted for this attempt */
    bool error_response;        /* this response is an error, not the file */
    bool resumable;             /* the first response allows a Range resume */
-   /* Full request URL, owned.  This was a char[NAME_MAX_LENGTH]
-    * filled by strlcpy, but task_http_finder() compares the stored
-    * copy against the raw candidate URL -- so truncation on the
-    * stored side alone meant that past NAME_MAX_LENGTH (256, or 128
-    * on the small-path platforms) the two could never compare equal
-    * and the "concurrent download of the same file is not allowed"
-    * guard silently stopped guarding.  Playlist thumbnail URLs
-    * exceed it routinely, and the result was two tasks reaching
-    * cb_http_task_download_pl_thumbnail() and racing to
-    * filestream_write_file() the same path.
-    *
-    * NULL means "no key", which matches nothing: an allocation
-    * failure therefore degrades to admitting a redundant download
-    * rather than dropping one, which is the safe direction -- a
-    * dropped push strands the caller's completion callback forever. */
+   /* Full URL in the handle's tail storage. The duplicate finder needs
+    * the untruncated key until the task retires, even after sink close. */
    char *connection_url;
 };
 
@@ -355,12 +342,13 @@ static bool task_http_resume(http_handle_t *http, uint8_t flg)
  * the next run.  Returns true when the download is in place. */
 static bool task_http_sink_close(http_handle_t *http, bool keep)
 {
-   if (http->sink_file)
-   {
-      if (filestream_close(http->sink_file) != 0)
-         keep = false;
-      http->sink_file = NULL;
-   }
+   /* A failed open gives us no file to remove. In particular the
+    * caller's staging path may already name a file we could not open. */
+   if (!http->sink_file)
+      return keep;
+   if (filestream_close(http->sink_file) != 0)
+      keep = false;
+   http->sink_file = NULL;
    if (http->sink_temp)
    {
       int ret = filestream_finish_atomic_temp(http->sink_path,
@@ -377,11 +365,7 @@ static bool task_http_sink_close(http_handle_t *http, bool keep)
    }
    else if (http->sink_path && !keep)
       filestream_delete(http->sink_path);
-   if (http->sink_path)
-   {
-      free(http->sink_path);
-      http->sink_path = NULL;
-   }
+   http->sink_path = NULL;
    return keep;
 }
 
@@ -684,7 +668,6 @@ static void task_http_transfer_cleanup(retro_task_t *task)
        * including a resume's fresh connection. */
       if (http->connection.handle)
          net_http_connection_free(http->connection.handle);
-      free(http->connection_url);
       free(http->validator);
       free(http->error_body);
       free(http);
@@ -704,6 +687,46 @@ static bool task_http_finder(retro_task_t *task, void *user_data)
          return http->connection_url
              && string_is_equal(http->connection_url, (const char*)user_data);
    return false;
+}
+
+/* Keep the request and its strings alive as one task-owned allocation.
+ * The queue owns the title separately. */
+static http_handle_t *task_http_alloc(const char *url,
+      const char *path, bool in_place)
+{
+   http_handle_t *http;
+   size_t url_size = strlen(url) + 1;
+   size_t path_size = path ? strlen(path) + 1 : 0;
+   size_t size = sizeof(*http);
+   size_t temp_size = 0;
+
+   if (url_size > SIZE_MAX - size)
+      return NULL;
+   size += url_size;
+   if (path_size > SIZE_MAX - size)
+      return NULL;
+   size += path_size;
+   if (path && !in_place)
+   {
+      if (size > SIZE_MAX - (sizeof(".tmp") - 1)
+            || path_size > SIZE_MAX - size - (sizeof(".tmp") - 1))
+         return NULL;
+      temp_size = path_size + sizeof(".tmp") - 1;
+   }
+   if (!(http = (http_handle_t*)malloc(size + temp_size)))
+      return NULL;
+   memset(http, 0, sizeof(*http));
+   http->connection_url = (char*)(http + 1);
+   memcpy(http->connection_url, url, url_size);
+   if (path)
+   {
+      http->sink_path = http->connection_url + url_size;
+      memcpy(http->sink_path, path, path_size);
+      if (temp_size && filestream_atomic_temp_name(
+               http->sink_path + path_size, temp_size, path))
+         http->sink_temp = http->sink_path + path_size;
+   }
+   return http;
 }
 
 static void *task_push_http_transfer_generic_titled(
@@ -748,71 +771,27 @@ static void *task_push_http_transfer_generic_titled(
       }
    }
 
-   if (!(http = (http_handle_t*)malloc(sizeof(*http))))
+   if (!(http = task_http_alloc(url, sink_path, sink_in_place)))
       goto error;
 
-   http->handle              = NULL;
-   http->connection.handle   = conn;
-   http->connection.cb       = &cb_http_conn_default;
-   http->status              = HTTP_STATUS_CONNECTION_TRANSFER;
-   http->error               = false;
+   http->connection.handle  = conn;
+   http->connection.cb      = &cb_http_conn_default;
+   http->status             = HTTP_STATUS_CONNECTION_TRANSFER;
    http->headers_accept_err = headers_accept_err;
    http->allow_not_modified = allow_not_modified;
-   http->sink_file           = NULL;
-   http->sink_path           = NULL;
-   http->sink_temp           = NULL;
-   http->error_body          = NULL;
-   http->error_body_len      = 0;
-   http->error_response      = false;
-   http->sink_failed         = false;
-   http->validator           = NULL;
-   http->sink_written        = 0;
-   http->attempt_base        = 0;
-   http->expected_total      = 0;
-   http->resumes             = 0;
-   http->writing_file        = false;
-   http->resumable           = false;
-   http->connection_url      = strdup(url);
 
-   /* Streaming to disk: open the output now, so a bad path fails the
-    * push rather than surfacing megabytes later, and arm the sink
-    * before net_http_new() consumes the connection in
-    * cb_http_conn_default(). */
-   if (sink_path && sink_in_place)
+   /* Arm the sink before net_http_new() consumes the connection. */
+   if (sink_path)
    {
-      /* The caller's own staging file: written straight to */
-      size_t _len = strlen(sink_path) + 1;
-      if (!(http->sink_path = (char*)malloc(_len)))
-         goto error;
-      memcpy(http->sink_path, sink_path, _len);
-      if (!(http->sink_file = filestream_open(sink_path,
-                  RETRO_VFS_FILE_ACCESS_WRITE,
-                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
-         goto error;
-      net_http_connection_set_sink_spans_sized(conn,
-            task_http_file_sink_spans, http);
-   }
-   else if (sink_path)
-   {
-      /* One allocation: the path, then its temporary name */
-      size_t _len = strlen(sink_path) + 1;
-      if (!(http->sink_path = (char*)malloc(_len * 2 + sizeof(".tmp") - 1)))
-         goto error;
-      memcpy(http->sink_path, sink_path, _len);
-      if (filestream_atomic_temp_name(http->sink_path + _len,
-               _len + sizeof(".tmp") - 1, sink_path))
-      {
-         http->sink_temp = http->sink_path + _len;
+      if (http->sink_temp)
          http->sink_file = filestream_open(http->sink_temp,
                RETRO_VFS_FILE_ACCESS_WRITE,
                RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
-      }
       if (!http->sink_file)
       {
          http->sink_temp = NULL;
-         /* No file to lose: write it in place.  Otherwise the task
-          * fails as soon as it runs, leaving that file alone. */
-         if (!path_is_valid(sink_path))
+         /* Only overwrite the caller's own staging file directly. */
+         if (sink_in_place || !path_is_valid(sink_path))
          {
             if (!(http->sink_file = filestream_open(sink_path,
                         RETRO_VFS_FILE_ACCESS_WRITE,
@@ -821,7 +800,6 @@ static void *task_push_http_transfer_generic_titled(
          }
          else
          {
-            free(http->sink_path);
             http->sink_path = NULL;
             http->error     = true;
          }
@@ -872,7 +850,6 @@ error:
    if (http)
    {
       task_http_sink_close(http, false);
-      free(http->connection_url);
       free(http->validator);
       free(http);
    }
