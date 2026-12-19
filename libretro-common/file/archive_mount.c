@@ -254,15 +254,20 @@ fail:
    return NULL;
 }
 
-static layer_t *lookup_root(const char *path, char *key)
+static layer_t *lookup_root(const char *path, char **relative)
 {
    unsigned i;
    layer_t *l = NULL;
-   size_t n;
+   char *key = *relative;
+   size_t j, n;
    if (!retro_atomic_load_acquire_int(&active) || !path ||
-         (n = strlcpy(key, path, PATH_MAX_LENGTH)) >= PATH_MAX_LENGTH - 2)
+         (n = strlen(path)) >= PATH_MAX_LENGTH - 2)
       return NULL;
-   normalize_path(key);
+   /* Normalize while copying. Keep the relative key in this buffer
+    * so a matching mount never needs to move it to the front. */
+   for (j = 0; j < n; j++)
+      key[j] = path[j] == '\\' ? '/' : path[j];
+   key[n] = '\0';
    while (n && key[n - 1] == '/')
       key[--n] = 0;
    enter_layers();
@@ -277,10 +282,7 @@ static layer_t *lookup_root(const char *path, char *key)
       retro_atomic_fetch_add_int(&l->refs, 1);
    leave_layers();
    if (l)
-   {
-      size_t skip = l->prefix + (n > l->prefix);
-      memmove(key, key + skip, n - skip + 1);
-   }
+      *relative = key + l->prefix + (n > l->prefix);
    return l;
 }
 
@@ -290,8 +292,9 @@ static layer_t *lookup_root(const char *path, char *key)
  * absence: an override added between batches must take precedence. */
 bool file_archive_only_dir(const char *path)
 {
-   char key[PATH_MAX_LENGTH];
-   layer_t *l = lookup_root(path, key);
+   char buf[PATH_MAX_LENGTH];
+   char *key = buf;
+   layer_t *l = lookup_root(path, &key);
    bool only = false;
    if (l)
    {
@@ -317,8 +320,9 @@ bool file_archive_only_dir(const char *path)
 
 int file_archive_stat(const char *path, int64_t *size)
 {
-   char key[PATH_MAX_LENGTH];
-   layer_t *l = lookup_root(path, key);
+   char buf[PATH_MAX_LENGTH];
+   char *key = buf;
+   layer_t *l = lookup_root(path, &key);
    int flags = 0;
    if (l)
    {
@@ -348,8 +352,9 @@ int file_archive_stat(const char *path, int64_t *size)
 
 struct string_list *file_archive_children(const char *path, bool hidden)
 {
-   char key[PATH_MAX_LENGTH];
-   layer_t *l = lookup_root(path, key);
+   char buf[PATH_MAX_LENGTH];
+   char *key = buf;
+   layer_t *l = lookup_root(path, &key);
    struct string_list *list = NULL;
    if (l)
    {
@@ -495,8 +500,9 @@ static uint8_t *pin_decoded(lease_t *h, member_t *m)
 
 void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size)
 {
-   char key[PATH_MAX_LENGTH];
-   layer_t *l = lookup_root(path, key);
+   char buf[PATH_MAX_LENGTH];
+   char *key = buf;
+   layer_t *l = lookup_root(path, &key);
    lease_t *h;
    unsigned i;
    member_t *m;

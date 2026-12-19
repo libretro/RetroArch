@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <file/archive_mount.h>
+#include <retro_miscellaneous.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
 #include <streams/data_transfer_file.h>
@@ -248,6 +249,20 @@ int main(void)
    check_split_delta();
    assert(install("old.zip"));
    file_archive_mount(0, "assets", "bundle.zip");
+   {
+      char padded[PATH_MAX_LENGTH];
+      assert(file_archive_stat("assets", NULL) & RETRO_VFS_STAT_IS_DIRECTORY);
+      assert(file_archive_stat("assets\\menu///", NULL) & RETRO_VFS_STAT_IS_DIRECTORY);
+      assert(file_archive_stat("assets/menu\\profile", &size) && size == 3);
+      assert(!file_archive_stat("assets2/menu/profile", NULL));
+      /* Exercise the input limit before trailing separators are stripped. */
+      memset(padded, '/', sizeof(padded));
+      memcpy(padded, "assets/menu", sizeof("assets/menu") - 1);
+      padded[sizeof(padded) - 2] = '\0';
+      assert(!file_archive_stat(padded, NULL));
+      padded[sizeof(padded) - 3] = '\0';
+      assert(file_archive_stat(padded, NULL) & RETRO_VFS_STAT_IS_DIRECTORY);
+   }
    assert(path_is_directory("assets/menu"));
    old = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
    assert(old);
