@@ -10139,13 +10139,23 @@ static void rgui_action_switch_thumbnail(rgui_t *rgui)
    rgui_refresh_thumbnail_image(rgui, 0, MENU_THUMBNAIL_REFRESH_TYPE);
 }
 
-static void rgui_update_menu_sublabel(rgui_t *rgui, size_t selection)
+static void rgui_update_menu_sublabel(rgui_t *rgui, file_list_t *list,
+      size_t selection)
 {
+   const menu_file_list_cbs_t *cbs;
    menu_entry_t entry;
+
+   rgui->menu_sublabel[0] = '\0';
+   if (!list || selection >= list->size)
+      return;
+   cbs = (const menu_file_list_cbs_t*)list->list[selection].actiondata;
+   /* Settings search can supply a section without a callback. */
+   if (!cbs || (!cbs->action_sublabel && !cbs->setting))
+      return;
+
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-   menu_entry_get(&entry, 0, (unsigned)selection, NULL, true);
-   rgui->menu_sublabel[0] = '\0';
+   menu_entry_get(&entry, 0, selection, list, true);
    if (*entry.sublabel)
    {
       const char *src          = entry.sublabel;
@@ -10235,9 +10245,10 @@ static void rgui_navigation_set(void *data, bool scroll)
 
    rgui_scan_selected_entry_thumbnail(rgui, false);
 
-   rgui->menu_sublabel[0]         = '\0';
-   if (config_get_ptr()->bools.menu_show_sublabels && selection < end)
-      rgui_update_menu_sublabel(rgui, selection);
+   if (config_get_ptr()->bools.menu_show_sublabels && menu_list)
+      rgui_update_menu_sublabel(rgui, MENU_LIST_GET_SELECTION(menu_list, 0), selection);
+   else
+      rgui->menu_sublabel[0] = '\0';
 
    /* Update entry index text */
    rgui->entry_index_str[0]       = '\0';
