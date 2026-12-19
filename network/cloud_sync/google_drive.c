@@ -83,6 +83,18 @@ static const char *gdrive_client_secret(void)
 
 #define GDRIVE_MAX_FOLDERS 128
 
+/* Longest folder name a walk resolves, terminator included */
+#define GDRIVE_MAX_SEGMENT 256
+
+/* Keeps a request builder's buffer out of its callers' frames. */
+#if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 3))
+#define GDRIVE_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER) && _MSC_VER >= 1300
+#define GDRIVE_NOINLINE __declspec(noinline)
+#else
+#define GDRIVE_NOINLINE
+#endif
+
 typedef struct
 {
    char path[PATH_MAX_LENGTH]; /* dir path, e.g. "config/Beetle Lynx" */
@@ -137,10 +149,13 @@ typedef struct gdrive_folder_walk
    struct gdrive_folder_walk *next_waiter;
 } gdrive_folder_walk_t;
 
+/* parent_id and segment are lent by the walk that issued the create:
+ * it stays on the waiter list for as long as the entry exists. */
 struct gdrive_pending_folder_entry
 {
-   char parent_id[256];
-   char segment[256];
+   const char *parent_id;
+   const char *segment;
+   size_t segment_len;
    gdrive_folder_walk_t *waiters;
    gdrive_pending_folder_entry_t *next;
 };
@@ -205,13 +220,24 @@ static void gdrive_walk_fail(gdrive_folder_walk_t *walk)
 
 static char *gdrive_get_headers(const char *extra)
 {
-   char header[4096];
-   size_t _len;
-   _len  = snprintf(header, sizeof(header),
-         "Authorization: Bearer %s\r\n", gdrive_st.access_token);
-   if (extra)
-      strlcpy(header + _len, extra, sizeof(header) - _len);
-   return strdup(header);
+   static const char auth[] = "Authorization: Bearer ";
+   size_t token_len = strlen(gdrive_st.access_token);
+   size_t extra_len = extra ? strlen(extra) : 0;
+   size_t pos       = sizeof(auth) - 1;
+   char *header     = (char*)malloc(pos + token_len + 2 + extra_len + 1);
+
+   if (!header)
+      return NULL;
+
+   memcpy(header, auth, pos);
+   memcpy(header + pos, gdrive_st.access_token, token_len);
+   pos          += token_len;
+   header[pos++] = '\r';
+   header[pos++] = '\n';
+   if (extra_len)
+      memcpy(header + pos, extra, extra_len);
+   header[pos + extra_len] = '\0';
+   return header;
 }
 
 static void gdrive_log_http_failure(const char *context,
@@ -233,76 +259,109 @@ static void gdrive_log_http_failure(const char *context,
 /* ========== Encoding Helpers ========== */
 
 /*
- * Escape a filename for use in a Google Drive API query URL.
- * 1) Escape \ -> \\ and ' -> \' (Drive query string syntax)
- * 2) Percent-encode the result for URL safety
+ * Write name[0..len) into a Google Drive API query URL, straight into
+ * the URL being built: \ and ' take the query syntax's backslash, and
+ * every byte outside A-Z a-z 0-9 * - . / _ is percent-encoded.
+ * Returns the bytes written, excluding the terminator. A character
+ * whose encoding does not fit whole ends the output.
  */
-static void gdrive_url_encode_name(char *dest, size_t dest_size,
-      const char *name)
+static size_t gdrive_url_put_name(char *dest, size_t dest_size,
+      const char *name, size_t len)
 {
-   char escaped[PATH_MAX_LENGTH];
-   char *encoded = NULL;
-   const char *s;
-   size_t i = 0;
+   static const char hex[] = "0123456789ABCDEF";
+   size_t i;
+   size_t pos = 0;
 
-   /* Step 1: escape for Drive query syntax */
-   for (s = name; *s && i < sizeof(escaped) - 2; s++)
-   {
-      if (*s == '\\' || *s == '\'')
-         escaped[i++] = '\\';
-      escaped[i++] = *s;
-   }
-   escaped[i] = '\0';
+   if (!dest_size)
+      return 0;
 
-   /* Step 2: percent-encode for URL */
-   net_http_urlencode(&encoded, escaped);
-   if (encoded)
+   for (i = 0; i < len; i++)
    {
-      strlcpy(dest, encoded, dest_size);
-      free(encoded);
+      unsigned char c = (unsigned char)name[i];
+
+      if (     (c >= '0' && c <= '9')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= 'a' && c <= 'z')
+            || c == '*' || c == '-' || c == '.' || c == '/' || c == '_')
+      {
+         if (pos + 1 >= dest_size)
+            break;
+         dest[pos++] = (char)c;
+         continue;
+      }
+
+      if (c == '\\' || c == '\'')
+      {
+         if (pos + 6 >= dest_size)
+            break;
+         dest[pos++] = '%';
+         dest[pos++] = '5';
+         dest[pos++] = 'C';
+      }
+      else if (pos + 3 >= dest_size)
+         break;
+
+      dest[pos++] = '%';
+      dest[pos++] = hex[c >> 4];
+      dest[pos++] = hex[c & 0x0F];
    }
-   else
-      strlcpy(dest, escaped, dest_size);
+
+   dest[pos] = '\0';
+   return pos;
 }
 
 /*
- * Escape a string for embedding in a JSON string value.
- * Escapes \ -> \\ and " -> \"
+ * Escape str[0..len) for embedding in a JSON string value: \ and "
+ * take a backslash, control characters become \u00XX. Returns the
+ * bytes written, excluding the terminator. A character whose escape
+ * does not fit whole ends the output.
  */
-static void gdrive_json_escape(char *dest, size_t dest_size,
-      const char *str)
+static size_t gdrive_json_escape_n(char *dest, size_t dest_size,
+      const char *str, size_t len)
 {
-   const unsigned char *s;
-   size_t i = 0;
+   static const char hex[] = "0123456789abcdef";
+   size_t i;
+   size_t pos = 0;
 
    if (!dest_size)
-      return;
+      return 0;
 
-   for (s = (const unsigned char*)str; *s; s++)
+   for (i = 0; i < len; i++)
    {
-      if (*s == '\\' || *s == '"')
+      unsigned char c = (unsigned char)str[i];
+
+      if (c == '\\' || c == '"')
       {
-         if (i + 2 >= dest_size)
+         if (pos + 2 >= dest_size)
             break;
-         dest[i++] = '\\';
-         dest[i++] = (char)*s;
+         dest[pos++] = '\\';
+         dest[pos++] = (char)c;
       }
-      else if (*s < 0x20)
+      else if (c < 0x20)
       {
-         if (i + 6 >= dest_size)
+         if (pos + 6 >= dest_size)
             break;
-         snprintf(dest + i, dest_size - i, "\\u%04x", (unsigned)*s);
-         i += 6;
+         dest[pos++] = '\\';
+         dest[pos++] = 'u';
+         dest[pos++] = '0';
+         dest[pos++] = '0';
+         dest[pos++] = hex[c >> 4];
+         dest[pos++] = hex[c & 0x0F];
       }
       else
       {
-         if (i + 1 >= dest_size)
+         if (pos + 1 >= dest_size)
             break;
-         dest[i++] = (char)*s;
+         dest[pos++] = (char)c;
       }
    }
-   dest[i] = '\0';
+
+   dest[pos] = '\0';
+   return pos;
 }
+
+#define gdrive_json_escape(dest, dest_size, str) \
+   gdrive_json_escape_n(dest, dest_size, str, strlen(str))
 
 /* ========== JSON Parsing ========== */
 
@@ -680,30 +739,35 @@ static void gdrive_find_folder(gdrive_begin_ctx_t *ctx)
 
 /* ========== Folder Cache ========== */
 
-static const char *gdrive_folder_cache_lookup(const char *path)
+/* path need not be terminated: the key is path[0..len). */
+static gdrive_folder_entry_t *gdrive_folder_cache_find(const char *path,
+      size_t len)
 {
    int i;
    if (!gdrive_st.folders)
       return NULL;
    for (i = 0; i < gdrive_st.folder_count; i++)
-      if (string_is_equal(gdrive_st.folders[i].path, path))
-         return gdrive_st.folders[i].id;
+      if (     !strncmp(gdrive_st.folders[i].path, path, len)
+            && !gdrive_st.folders[i].path[len])
+         return &gdrive_st.folders[i];
    return NULL;
 }
 
-static void gdrive_folder_cache_add(const char *path, const char *id)
+/* One entry per path, however many walks resolve it. id must not be
+ * the cached copy of this path's own ID. */
+static void gdrive_folder_cache_add(const char *path, size_t len,
+      const char *id)
 {
-   int i;
+   gdrive_folder_entry_t *entry;
 
-   /* Several waiters can resolve the same pending create. Keep one cache
-    * entry per path rather than spending a slot for every waiting file. */
-   for (i = 0; gdrive_st.folders && i < gdrive_st.folder_count; i++)
-      if (string_is_equal(gdrive_st.folders[i].path, path))
-      {
-         strlcpy(gdrive_st.folders[i].id, id,
-               sizeof(gdrive_st.folders[i].id));
-         return;
-      }
+   if (len >= sizeof(gdrive_st.folders[0].path))
+      return;
+
+   if ((entry = gdrive_folder_cache_find(path, len)))
+   {
+      strlcpy(entry->id, id, sizeof(entry->id));
+      return;
+   }
 
    if (!gdrive_st.folders)
       gdrive_st.folders = (gdrive_folder_entry_t*)
@@ -712,11 +776,10 @@ static void gdrive_folder_cache_add(const char *path, const char *id)
       return;
    if (gdrive_st.folder_count >= GDRIVE_MAX_FOLDERS)
       return;
-   strlcpy(gdrive_st.folders[gdrive_st.folder_count].path,
-         path, sizeof(gdrive_st.folders[0].path));
-   strlcpy(gdrive_st.folders[gdrive_st.folder_count].id,
-         id, sizeof(gdrive_st.folders[0].id));
-   gdrive_st.folder_count++;
+   entry = &gdrive_st.folders[gdrive_st.folder_count++];
+   memcpy(entry->path, path, len);
+   entry->path[len] = '\0';
+   strlcpy(entry->id, id, sizeof(entry->id));
 }
 
 /* ========== Folder Resolution ========== */
@@ -724,23 +787,19 @@ static void gdrive_folder_cache_add(const char *path, const char *id)
 /*
  * remaining always points to the START of the current segment.
  * walk_next fires a search for it; callbacks advance remaining.
+ * The segment and the cache key are read in place from dir_path.
  */
 
-static void gdrive_folder_walk_next(gdrive_folder_walk_t *walk);
-static void gdrive_folder_walk_resolved(gdrive_folder_walk_t *walk,
-      const char *folder_id);
+static GDRIVE_NOINLINE void gdrive_folder_walk_next(
+      gdrive_folder_walk_t *walk);
 
-/* Extract the segment name that remaining points to */
-static size_t gdrive_walk_segment(const gdrive_folder_walk_t *walk,
-      char *seg, size_t seg_size)
+/* Length of the segment that remaining points to */
+static size_t gdrive_walk_segment_len(const gdrive_folder_walk_t *walk)
 {
    const char *end = strchr(walk->remaining, '/');
-   size_t _len     = end
+   return end
       ? (size_t)(end - walk->remaining)
       : strlen(walk->remaining);
-   strlcpy(seg, walk->remaining,
-         (_len + 1 < seg_size) ? _len + 1 : seg_size);
-   return _len;
 }
 
 /* Advance remaining past the current segment */
@@ -759,36 +818,24 @@ static void gdrive_walk_advance(gdrive_folder_walk_t *walk)
       walk->remaining = NULL;
 }
 
-/* Compute the cache path: dir_path up through the current segment */
-static void gdrive_walk_cache_path(const gdrive_folder_walk_t *walk,
-      char *out, size_t out_size)
+/* Length of the cache key: dir_path up through the current segment */
+static size_t gdrive_walk_cache_len(const gdrive_folder_walk_t *walk)
 {
    size_t _len;
-   const char *end;
    if (!walk->remaining)
-   {
-      strlcpy(out, walk->dir_path, out_size);
-      return;
-   }
-   end  = strchr(walk->remaining, '/');
-   _len = end
-      ? (size_t)(end - walk->dir_path)
-      : (size_t)(walk->remaining - walk->dir_path)
-        + strlen(walk->remaining);
+      return strlen(walk->dir_path);
+   _len = (size_t)(walk->remaining - walk->dir_path)
+      + gdrive_walk_segment_len(walk);
    if (_len > 0 && walk->dir_path[_len - 1] == '/')
       _len--;
-   strlcpy(out, walk->dir_path,
-         (_len + 1 < out_size) ? _len + 1 : out_size);
+   return _len;
 }
 
-/* Called after a folder is found or created: cache, advance, continue */
-static void gdrive_folder_walk_resolved(gdrive_folder_walk_t *walk,
+/* The current segment is folder_id: advance and continue. folder_id
+ * may be a cached ID; it is copied before anything else runs. */
+static void gdrive_folder_walk_enter(gdrive_folder_walk_t *walk,
       const char *folder_id)
 {
-   char cache_path[PATH_MAX_LENGTH];
-
-   gdrive_walk_cache_path(walk, cache_path, sizeof(cache_path));
-   gdrive_folder_cache_add(cache_path, folder_id);
    strlcpy(walk->current_parent, folder_id,
          sizeof(walk->current_parent));
 
@@ -807,16 +854,26 @@ static void gdrive_folder_walk_resolved(gdrive_folder_walk_t *walk,
    gdrive_folder_walk_next(walk);
 }
 
+/* Called after a folder is found or created: cache, advance, continue */
+static void gdrive_folder_walk_resolved(gdrive_folder_walk_t *walk,
+      const char *folder_id)
+{
+   gdrive_folder_cache_add(walk->dir_path,
+         gdrive_walk_cache_len(walk), folder_id);
+   gdrive_folder_walk_enter(walk, folder_id);
+}
+
 /* Pending creates are keyed by the Drive parent ID and the raw child name.
  * They are separate from the completed-folder cache: an entry owns every
  * walk waiting for the one in-flight POST for that key. */
 static gdrive_pending_folder_entry_t *gdrive_pending_folder_find(
-      const char *parent_id, const char *segment)
+      const char *parent_id, const char *segment, size_t segment_len)
 {
    gdrive_pending_folder_entry_t *entry;
    for (entry = gdrive_st.pending_folders; entry; entry = entry->next)
-      if (string_is_equal(entry->parent_id, parent_id)
-            && string_is_equal(entry->segment, segment))
+      if (     entry->segment_len == segment_len
+            && !memcmp(entry->segment, segment, segment_len)
+            && string_is_equal(entry->parent_id, parent_id))
          return entry;
    return NULL;
 }
@@ -871,7 +928,7 @@ static void gdrive_folder_create_cb(retro_task_t *task, void *task_data,
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
    char folder_id[256];
 
-   if (!data || data->status < 200 || data->status >= 300)
+   if (!data || data->status != 200)
    {
       if (data)
          gdrive_log_http_failure("create folder", data);
@@ -890,11 +947,61 @@ static void gdrive_folder_create_cb(retro_task_t *task, void *task_data,
    RARCH_DBG(GDPFX "Created folder (id: %s)\n", folder_id);
    gdrive_pending_folder_finish(entry, folder_id, true);
 }
+
+/* Issue the one create for the walk's current segment. The request body
+ * is written once, into the buffer it is sent from. */
+static GDRIVE_NOINLINE void gdrive_folder_create(gdrive_folder_walk_t *walk,
+      size_t segment_len)
+{
+   char json[2048];
+   size_t pos;
+   char *headers;
+   gdrive_pending_folder_entry_t *pending =
+      (gdrive_pending_folder_entry_t*)calloc(1, sizeof(*pending));
+
+   if (!pending)
+   {
+      RARCH_WARN(GDPFX "Out of memory tracking folder creation\n");
+      gdrive_walk_fail(walk);
+      return;
+   }
+
+   pending->parent_id        = walk->current_parent;
+   pending->segment          = walk->remaining;
+   pending->segment_len      = segment_len;
+   pending->waiters          = walk;
+   pending->next             = gdrive_st.pending_folders;
+   gdrive_st.pending_folders = pending;
+
+   pos  = strlcpy(json, "{\"name\":\"", sizeof(json));
+   pos += gdrive_json_escape_n(json + pos, sizeof(json) - pos,
+         walk->remaining, segment_len);
+   snprintf(json + pos, sizeof(json) - pos,
+         "\","
+         "\"mimeType\":\"application/vnd.google-apps.folder\","
+         "\"parents\":[\"%s\"]}",
+         walk->current_parent);
+
+   headers = gdrive_get_headers("Content-Type: application/json\r\n");
+   if (!task_push_http_post_transfer_with_headers(
+         GDRIVE_API_BASE "/files", json, true, NULL,
+         headers, gdrive_folder_create_cb, pending))
+   {
+      RARCH_WARN(GDPFX "Could not request creation of folder \"%.*s\"\n",
+            (int)segment_len, walk->remaining);
+      gdrive_pending_folder_finish(pending, NULL, false);
+   }
+   free(headers);
+}
+
 static void gdrive_folder_search_cb(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
    gdrive_folder_walk_t *walk = (gdrive_folder_walk_t *)user_data;
    http_transfer_data_t *data = (http_transfer_data_t *)task_data;
+   const gdrive_folder_entry_t *cached;
+   gdrive_pending_folder_entry_t *pending;
+   size_t segment_len;
    char folder_id[256];
 
    if (!data || data->status < 200 || data->status >= 300)
@@ -905,109 +1012,65 @@ static void gdrive_folder_search_cb(retro_task_t *task, void *task_data,
       return;
    }
 
+   /* A create for this folder may have completed, or still be in
+    * flight, since the search was sent: either one is the answer. */
+   if ((cached = gdrive_folder_cache_find(walk->dir_path,
+         gdrive_walk_cache_len(walk))))
+   {
+      gdrive_folder_walk_enter(walk, cached->id);
+      return;
+   }
+
+   segment_len = gdrive_walk_segment_len(walk);
+   if ((pending = gdrive_pending_folder_find(walk->current_parent,
+         walk->remaining, segment_len)))
+   {
+      walk->next_waiter = pending->waiters;
+      pending->waiters  = walk;
+      return;
+   }
+
    folder_id[0] = '\0';
    gdrive_extract_first_id(data->data, data->len,
          folder_id, sizeof(folder_id));
 
-   {
-      char segment[256];
-      char cache_path[PATH_MAX_LENGTH];
-      const char *cached_id;
-      gdrive_pending_folder_entry_t *pending;
-
-      gdrive_walk_segment(walk, segment, sizeof(segment));
-      gdrive_walk_cache_path(walk, cache_path, sizeof(cache_path));
-
-      cached_id = gdrive_folder_cache_lookup(cache_path);
-      if (cached_id)
-      {
-         gdrive_folder_walk_resolved(walk, cached_id);
-         return;
-      }
-
-      pending = gdrive_pending_folder_find(walk->current_parent, segment);
-      if (pending)
-      {
-         walk->next_waiter = pending->waiters;
-         pending->waiters = walk;
-         return;
-      }
-
-      if (folder_id[0])
-      {
-         gdrive_folder_walk_resolved(walk, folder_id);
-         return;
-      }
-
-      pending = (gdrive_pending_folder_entry_t*)calloc(1, sizeof(*pending));
-      if (!pending)
-      {
-         RARCH_WARN(GDPFX "Out of memory tracking folder creation\n");
-         gdrive_walk_fail(walk);
-         return;
-      }
-
-      strlcpy(pending->parent_id, walk->current_parent,
-            sizeof(pending->parent_id));
-      strlcpy(pending->segment, segment, sizeof(pending->segment));
-      pending->waiters = walk;
-      pending->next = gdrive_st.pending_folders;
-      gdrive_st.pending_folders = pending;
-
-      {
-         char json[2048];
-         char escaped_segment[256 * 6 + 1];
-         char *headers;
-
-         gdrive_json_escape(escaped_segment, sizeof(escaped_segment), segment);
-         snprintf(json, sizeof(json),
-               "{\"name\":\"%s\","
-               "\"mimeType\":\"application/vnd.google-apps.folder\","
-               "\"parents\":[\"%s\"]}",
-               escaped_segment, walk->current_parent);
-
-         headers = gdrive_get_headers("Content-Type: application/json\r\n");
-         if (!task_push_http_post_transfer_with_headers(
-               GDRIVE_API_BASE "/files", json, true, NULL,
-               headers, gdrive_folder_create_cb, pending))
-         {
-            RARCH_WARN(GDPFX "Could not request creation of folder \"%s\"\n",
-                  segment);
-            gdrive_pending_folder_finish(pending, NULL, false);
-         }
-         free(headers);
-      }
-   }
+   if (folder_id[0])
+      gdrive_folder_walk_resolved(walk, folder_id);
+   else
+      gdrive_folder_create(walk, segment_len);
 }
 
-static void gdrive_folder_walk_next(gdrive_folder_walk_t *walk)
+static GDRIVE_NOINLINE void gdrive_folder_walk_next(
+      gdrive_folder_walk_t *walk)
 {
-   char url[PATH_MAX_LENGTH + 512];
-   char segment[256];
-   char encoded_segment[PATH_MAX_LENGTH];
+   char url[2048];
+   size_t pos;
    char *headers;
+   size_t segment_len = gdrive_walk_segment_len(walk);
 
-   if (gdrive_walk_segment(walk, segment, sizeof(segment))
-         >= sizeof(segment))
+   if (segment_len >= GDRIVE_MAX_SEGMENT)
    {
       RARCH_WARN(GDPFX "Folder name exceeds the supported segment length\n");
       gdrive_walk_fail(walk);
       return;
    }
-   gdrive_url_encode_name(encoded_segment, sizeof(encoded_segment), segment);
-   snprintf(url, sizeof(url),
-         GDRIVE_API_BASE "/files?"
-         "q=name='%s'+and+'%s'+in+parents"
+
+   pos  = strlcpy(url, GDRIVE_API_BASE "/files?q=name='", sizeof(url));
+   pos += gdrive_url_put_name(url + pos, sizeof(url) - pos,
+         walk->remaining, segment_len);
+   snprintf(url + pos, sizeof(url) - pos,
+         "'+and+'%s'+in+parents"
          "+and+mimeType='application/vnd.google-apps.folder'"
          "+and+trashed=false"
          "&fields=files(id)&pageSize=1",
-         encoded_segment, walk->current_parent);
+         walk->current_parent);
 
    headers = gdrive_get_headers(NULL);
    if (!task_push_http_transfer_with_headers(url, true, NULL,
          headers, gdrive_folder_search_cb, walk))
    {
-      RARCH_WARN(GDPFX "Could not search for folder \"%s\"\n", segment);
+      RARCH_WARN(GDPFX "Could not search for folder \"%.*s\"\n",
+            (int)segment_len, walk->remaining);
       gdrive_walk_fail(walk);
    }
    free(headers);
@@ -1021,9 +1084,9 @@ static void gdrive_resolve_parent(const char *path,
       gdrive_op_fn_t op_fn, gdrive_cb_state_t *cb_st)
 {
    const char *last_slash = strrchr(path, '/');
-   char dir_path[PATH_MAX_LENGTH];
-   const char *cached_id;
+   const gdrive_folder_entry_t *cached;
    gdrive_folder_walk_t *walk;
+   size_t dir_len;
 
    if (!last_slash)
    {
@@ -1034,16 +1097,15 @@ static void gdrive_resolve_parent(const char *path,
       return;
    }
 
-   /* Extract directory portion */
-   strlcpy(dir_path, path,
-         ((size_t)(last_slash - path) + 1 < sizeof(dir_path))
-         ? (size_t)(last_slash - path) + 1 : sizeof(dir_path));
+   /* The directory portion, read in place from path */
+   dir_len = (size_t)(last_slash - path);
+   if (dir_len >= sizeof(walk->dir_path))
+      dir_len = sizeof(walk->dir_path) - 1;
 
    /* Check cache */
-   cached_id = gdrive_folder_cache_lookup(dir_path);
-   if (cached_id)
+   if ((cached = gdrive_folder_cache_find(path, dir_len)))
    {
-      strlcpy(cb_st->parent_id, cached_id, sizeof(cb_st->parent_id));
+      strlcpy(cb_st->parent_id, cached->id, sizeof(cb_st->parent_id));
       op_fn(cb_st);
       return;
    }
@@ -1051,33 +1113,34 @@ static void gdrive_resolve_parent(const char *path,
    /* Need to walk and create folders */
    if (!(walk = (gdrive_folder_walk_t *)calloc(1, sizeof(*walk))))
    {
-      RARCH_WARN(GDPFX "Out of memory resolving \"%s\"\n", dir_path);
+      RARCH_WARN(GDPFX "Out of memory resolving \"%.*s\"\n",
+            (int)dir_len, path);
       gdrive_cb_state_finish(cb_st, false);
       return;
    }
-   strlcpy(walk->dir_path, dir_path, sizeof(walk->dir_path));
+   memcpy(walk->dir_path, path, dir_len);
    walk->remaining = walk->dir_path;
    strlcpy(walk->current_parent, gdrive_st.folder_id,
          sizeof(walk->current_parent));
    walk->cb_st = cb_st;
    walk->op_fn = op_fn;
 
-   /* Check if any prefix is cached to skip some levels */
+   /* The longest cached prefix skips the levels it covers */
    {
-      char prefix[PATH_MAX_LENGTH];
-      const char *slash;
-      strlcpy(prefix, dir_path, sizeof(prefix));
+      size_t len = dir_len;
 
-      /* Try progressively shorter prefixes */
-      for (slash = strrchr(prefix, '/'); slash; slash = strrchr(prefix, '/'))
+      while (len > 0)
       {
-         prefix[slash - prefix] = '\0';
-         cached_id = gdrive_folder_cache_lookup(prefix);
-         if (cached_id)
+         while (len > 0 && walk->dir_path[len - 1] != '/')
+            len--;
+         if (!len)
+            break;
+         len--;
+         if ((cached = gdrive_folder_cache_find(walk->dir_path, len)))
          {
-            strlcpy(walk->current_parent, cached_id,
+            strlcpy(walk->current_parent, cached->id,
                   sizeof(walk->current_parent));
-            walk->remaining = walk->dir_path + strlen(prefix) + 1;
+            walk->remaining = walk->dir_path + len + 1;
             break;
          }
       }
@@ -1094,15 +1157,16 @@ static bool gdrive_search_file(const char *name,
 {
    bool pushed;
    char url[PATH_MAX_LENGTH + 512];
-   char encoded_name[PATH_MAX_LENGTH];
+   size_t pos;
    char *headers;
 
-   gdrive_url_encode_name(encoded_name, sizeof(encoded_name), name);
-   snprintf(url, sizeof(url),
-         GDRIVE_API_BASE "/files?"
-         "q=name='%s'+and+'%s'+in+parents+and+trashed=false"
+   pos  = strlcpy(url, GDRIVE_API_BASE "/files?q=name='", sizeof(url));
+   pos += gdrive_url_put_name(url + pos, PATH_MAX_LENGTH,
+         name, strlen(name));
+   snprintf(url + pos, sizeof(url) - pos,
+         "'+and+'%s'+in+parents+and+trashed=false"
          "&fields=files(id)&pageSize=1",
-         encoded_name, parent_id);
+         parent_id);
 
    headers = gdrive_get_headers(NULL);
    pushed  = (task_push_http_transfer_with_headers(url, true, NULL,
