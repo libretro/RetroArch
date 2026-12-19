@@ -34,13 +34,12 @@
 struct deflate_trans_stream
 {
    void    *stream;       /* rdeflate/rinflate handle                     */
+   void    *idle;         /* finalized inflater, only while stream is NULL */
    int      window_bits;
    int      level;
    int      is_inflate;
-   int      finished;     /* END has been reached                         */
    uint32_t in_size;      /* size of the buffer last given to set_in       */
    uint32_t in_done;      /* input consumed so far from the current set_in  */
-   uint32_t out_size;     /* size of the buffer last given to set_out      */
 };
 
 static void *deflate_trans_stream_new(void)
@@ -78,6 +77,8 @@ static void deflate_trans_stream_free(void *data)
       else
          rdeflate_free(st->stream);
    }
+   if (st->idle)
+      rinflate_free(st->idle);
    free(st);
 }
 
@@ -125,13 +126,27 @@ static void deflate_set_in(void *data, const uint8_t *in, uint32_t in_size)
       rdeflate_set_in(st->stream, in, (size_t)in_size);
 }
 
+/* Start the next independent stream on whichever buffer arrives
+ * first. A caller may change window_bits between frames. */
+static void inflate_prepare(struct deflate_trans_stream *st)
+{
+   if (st->idle)
+   {
+      st->stream = st->idle;
+      st->idle = NULL;
+      rinflate_reset(st->stream, st->window_bits);
+   }
+   else
+      st->stream = rinflate_new(st->window_bits);
+}
+
 static void inflate_set_in(void *data, const uint8_t *in, uint32_t in_size)
 {
    struct deflate_trans_stream *st = (struct deflate_trans_stream*)data;
    if (!st)
       return;
    if (!st->stream)
-      st->stream = rinflate_new(st->window_bits);
+      inflate_prepare(st);
    st->in_size = in_size;
    st->in_done = 0;
    if (st->stream)
@@ -149,13 +164,12 @@ static void deflate_set_out(void *data, uint8_t *out, uint32_t out_size)
    if (!st->stream)
    {
       if (st->is_inflate)
-         st->stream = rinflate_new(st->window_bits);
+         inflate_prepare(st);
       else
          st->stream = rdeflate_new(st->level, st->window_bits);
    }
    if (!st->stream)
       return;
-   st->out_size = out_size;
    if (st->is_inflate)
       rinflate_set_out(st->stream, out, (size_t)out_size);
    else
@@ -212,21 +226,14 @@ static bool deflate_trans(
 
    if (status == RDEFLATE_PROCESS_END)
    {
-      /* On a finalized stream, dispose of the codec so the next set_in on
-       * this backend object starts a fresh stream (matches how the zlib
-       * backend calls deflateEnd/inflateEnd here).  This lets callers like
-       * rzip reuse one backend object across many independent chunks. */
       if (flush)
       {
          if (st->is_inflate)
-            rinflate_free(st->stream);
+            st->idle = st->stream;
          else
             rdeflate_free(st->stream);
-         st->stream   = NULL;
-         st->finished = 0;
+         st->stream = NULL;
       }
-      else
-         st->finished = 1;
       if (err)
          *err = TRANS_STREAM_ERROR_NONE;
       return true;
@@ -254,7 +261,7 @@ static bool deflate_trans(
 }
 
 /* The built-in inflater rewinds in place (rinflate_reset), keeping its
- * 32 KB window and tables allocated rather than calloc'ing 70 KB anew. */
+ * 32 KB window and tables. An idle inflater resets on its next buffer. */
 static void inflate_reset(void *data)
 {
    struct deflate_trans_stream *st = (struct deflate_trans_stream*)data;
@@ -262,10 +269,8 @@ static void inflate_reset(void *data)
       return;
    if (st->stream)
       rinflate_reset(st->stream, st->window_bits);
-   st->finished = 0;
    st->in_size  = 0;
    st->in_done  = 0;
-   st->out_size = 0;
 }
 
 const struct trans_stream_backend deflate_deflate_backend;

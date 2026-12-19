@@ -597,6 +597,54 @@ static void check_writes(const char *path, const uint8_t *data)
    filestream_delete(path);
 }
 
+/* A flushed inflater can change wrappers before either buffer is set.
+ * A second transform without new buffers must still fail. */
+static void check_inflater_reuse(const uint8_t *data)
+{
+   const struct trans_stream_backend *enc = trans_stream_get_deflate_deflate_backend();
+   const struct trans_stream_backend *dec = trans_stream_get_deflate_inflate_backend();
+   static const int bits[] = {15, -15, 31, 15};
+   uint8_t frame[512], out[256];
+   void *writer = enc->stream_new();
+   void *reader = dec->stream_new();
+   unsigned i;
+   CHECK(writer && reader, "create deflate transforms");
+   if (!writer || !reader)
+      goto done;
+   for (i = 0; i < sizeof(bits) / sizeof(bits[0]); i++)
+   {
+      uint32_t rd, wn, len;
+      enum trans_stream_error err;
+      const uint8_t *src = data + i * 4096;
+      CHECK(enc->define(writer, "window_bits", (uint32_t)bits[i])
+            && dec->define(reader, "window_bits", (uint32_t)bits[i]),
+            "change deflate wrapper");
+      enc->set_in(writer, src, sizeof(out));
+      enc->set_out(writer, frame, sizeof(frame));
+      if (!enc->trans(writer, true, &rd, &len, &err)
+            || err != TRANS_STREAM_ERROR_NONE || rd != sizeof(out))
+      {
+         CHECK(false, "encode deflate fixture");
+         break;
+      }
+      if (i == 2)
+         dec->reset(reader);
+      if (i & 1)
+         dec->set_out(reader, out, sizeof(out));
+      dec->set_in(reader, frame, len);
+      if (!(i & 1))
+         dec->set_out(reader, out, sizeof(out));
+      CHECK(dec->trans(reader, true, &rd, &wn, &err)
+            && err == TRANS_STREAM_ERROR_NONE && rd == len && wn == sizeof(out)
+            && !memcmp(out, src, sizeof(out)), "reuse inflater across wrappers");
+      CHECK(!dec->trans(reader, true, &rd, &wn, &err)
+            && err == TRANS_STREAM_ERROR_INVALID, "flushed buffers are no longer active");
+   }
+done:
+   enc->stream_free(writer);
+   dec->stream_free(reader);
+}
+
 /* A decoder reused across frames must discard frame state even
  * after a failed transform. */
 static void check_decoder_reuse(const uint8_t *data)
@@ -652,6 +700,7 @@ int main(void)
 
    printf("rzip codec:\n");
    fill_state(data, n);
+   check_inflater_reuse(data);
    check_decoder_reuse(data);
 
    printf("   both codecs are available in this build\n");
