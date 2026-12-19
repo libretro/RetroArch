@@ -462,7 +462,7 @@ bool menu_displaylist_is_network_root(const char *path)
 #ifdef HAVE_NFSCLIENT
 /* The VFS reads the server's paths against the export, which the path
  * itself does not show. */
-bool menu_displaylist_nfs_title_path(char *s, size_t len, const char *path)
+size_t menu_displaylist_nfs_title_path(char *s, size_t len, const char *path)
 {
    size_t _len, export_len;
    const char *rest;
@@ -471,11 +471,11 @@ bool menu_displaylist_nfs_title_path(char *s, size_t len, const char *path)
 
    if (     !*settings->arrays.nfs_server
          || !string_starts_with_size(path, "nfs://", STRLEN_CONST("nfs://")))
-      return false;
+      return 0;
    rest = menu_displaylist_skip_root_part(path + STRLEN_CONST("nfs://"),
          settings->arrays.nfs_server);
    if (!rest || (*rest && *rest != '/'))
-      return false;
+      return 0;
 
    while (*export_p == '/')
       export_p++;
@@ -484,7 +484,7 @@ bool menu_displaylist_nfs_title_path(char *s, size_t len, const char *path)
       export_len--;
    _len = (size_t)(rest - path);
    if (!export_len || _len + 1 + export_len >= len)
-      return false;
+      return 0;
 
    memcpy(s, path, _len);
    s[_len++] = '/';
@@ -496,9 +496,11 @@ bool menu_displaylist_nfs_title_path(char *s, size_t len, const char *path)
    if (*rest && _len + 1 < len)
    {
       s[_len++] = '/';
-      strlcpy(s + _len, rest, len - _len);
+      _len += strlcpy(s + _len, rest, len - _len);
+      if (_len >= len)
+         return len - 1;
    }
-   return true;
+   return _len;
 }
 #endif
 #endif

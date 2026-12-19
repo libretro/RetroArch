@@ -669,7 +669,7 @@ static void nfs_root_set(const char *server, const char *export_p,
 static bool nfs_title_is(const char *path, const char *want)
 {
    char s[PATH_MAX_LENGTH];
-   return menu_displaylist_nfs_title_path(s, sizeof(s), path)
+   return menu_displaylist_nfs_title_path(s, sizeof(s), path) == strlen(want)
        && string_is_equal(s, want);
 }
 
@@ -723,6 +723,10 @@ static void nfs_root_lanes(void)
    CHECK(!menu_displaylist_nfs_title_path(root, sizeof(root),
             "smb://127.0.0.1/x"),
          "an SMB title gains the NFS export");
+   CHECK(   menu_displaylist_nfs_title_path(root, 28,
+               "nfs://127.0.0.1/games") == 27
+         && string_is_equal(root, "nfs://127.0.0.1/srv/roms/ga"),
+         "a truncated NFS title reports the wrong displayed length");
    CHECK(!menu_displaylist_nfs_title_path(small, sizeof(small),
             "nfs://127.0.0.1/games"),
          "a title too long for its buffer is written cut");
