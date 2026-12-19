@@ -269,6 +269,8 @@ struct http_t
     * (net_http_sink_due uses the receive window growth threshold). */
    struct net_http_span spans[NET_HTTP_SINK_SPANS_MAX];
    unsigned span_count;
+   /* Payload before the last run, bounded by NET_HTTP_MAX_BUFFER. */
+   uint32_t span_prefix;
    /* The transport stage that failed (a literal such as
     * "ssl_connect_failed") and the library code that went with it,
     * for net_http_failure().  NULL/0 until something fails. */
@@ -2652,6 +2654,10 @@ static bool net_http_span_add(struct http_t *state, const char *data, size_t len
       state->err = true;
       return false;
    }
+   if (n)
+      state->span_prefix += (uint32_t)state->spans[n - 1].len;
+   else
+      state->span_prefix = 0;
    state->spans[n].data = data;
    state->spans[n].len  = len;
    state->span_count    = n + 1;
@@ -2667,6 +2673,12 @@ static bool net_http_span_room(const struct http_t *state, const char *data)
        || (const char*)state->spans[n - 1].data + state->spans[n - 1].len == data;
 }
 
+static size_t net_http_span_bytes(const struct http_t *state)
+{
+   return state->span_count
+      ? state->span_prefix + state->spans[state->span_count - 1].len : 0;
+}
+
 static bool net_http_sink_flush(struct http_t *state, size_t n)
 {
    struct response *response = (struct response*)&state->response;
@@ -2678,9 +2690,8 @@ static bool net_http_sink_flush(struct http_t *state, size_t n)
       unsigned count = 0;
       if (net_http_spans_kept(state))
       {
-         /* @n includes gaps left by chunk framing. */
-         for (; count < state->span_count; count++)
-            total += spans[count].len;
+         count = state->span_count;
+         total = net_http_span_bytes(state);
          state->span_count = 0;
       }
       else if (n)
@@ -3806,7 +3817,8 @@ bool net_http_update_budget(struct http_t *state,
    }
 
    if (progress)
-      *progress = response->flushed + response->pos;
+      *progress = response->flushed + (net_http_spans_kept(state)
+            ? net_http_span_bytes(state) : response->pos);
 
    if (total)
    {
