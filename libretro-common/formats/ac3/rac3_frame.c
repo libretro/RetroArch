@@ -272,14 +272,22 @@ uint16_t rac3_crc16(const uint8_t *src, size_t len)
 {
    /* CRC-16, polynomial 0x8005 (x^16 + x^15 + x^2 + 1), no
     * reflection, initial 0, as A/52 section 7.10 defines it. */
+   /* Combine the two independent nibble contributions to one byte
+    * of forward CRC feedback (four and eight polynomial steps). */
+   static const uint16_t step4[16] = {
+      0x0000, 0x8005, 0x800f, 0x000a, 0x801b, 0x001e, 0x0014, 0x8011,
+      0x8033, 0x0036, 0x003c, 0x8039, 0x0028, 0x802d, 0x8027, 0x0022
+   };
+   static const uint16_t step8[16] = {
+      0x0000, 0x8063, 0x80c3, 0x00a0, 0x8183, 0x01e0, 0x0140, 0x8123,
+      0x8303, 0x0360, 0x03c0, 0x83a3, 0x0280, 0x82e3, 0x8243, 0x0220
+   };
    uint16_t crc = 0;
    size_t i;
    for (i = 0; i < len; i++)
    {
-      unsigned k;
       crc ^= (uint16_t)src[i] << 8;
-      for (k = 0; k < 8; k++)
-         crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x8005u) : (uint16_t)(crc << 1);
+      crc = (uint16_t)((crc << 8) ^ step4[(crc >> 8) & 15] ^ step8[crc >> 12]);
    }
    return crc;
 }

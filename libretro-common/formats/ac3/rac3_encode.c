@@ -811,13 +811,21 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst,
  * bytes undo the shifts for the CRC1 field itself. */
 static uint16_t solve_crc1(const uint8_t *rest, size_t n)
 {
+   /* Combine the two independent nibble contributions to one byte
+    * of reverse CRC feedback (four and eight polynomial steps). */
+   static const uint16_t step4[16] = {
+      0x0000, 0x7801, 0xf002, 0x8803, 0x6001, 0x1800, 0x9003, 0xe802,
+      0xc002, 0xb803, 0x3000, 0x4801, 0xa003, 0xd802, 0x5001, 0x2800
+   };
+   static const uint16_t step8[16] = {
+      0x0000, 0x7f81, 0xff02, 0x8083, 0x7e01, 0x0180, 0x8103, 0xfe82,
+      0xfc02, 0x8383, 0x0300, 0x7c81, 0x8203, 0xfd82, 0x7d01, 0x0280
+   };
    uint16_t crc = 0;
    size_t i;
    for (i = n + 2; i > 0; i--)
    {
-      unsigned bit;
-      for (bit = 0; bit < 8; bit++)
-         crc = (uint16_t)((crc >> 1) ^ ((0u - (crc & 1u)) & 0xc002u));
+      crc = (uint16_t)((crc >> 8) ^ step4[(crc >> 4) & 15] ^ step8[crc & 15]);
       if (i > 2)
          crc ^= (uint16_t)(rest[i - 3] << 8);
    }
