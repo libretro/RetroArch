@@ -2511,6 +2511,12 @@ static int filebrowser_parse(
                search_terms ? search_terms->size : 0, false) > 0)
       {
          count++;
+         /* Filtered previews grow on demand. Once enough rows survive
+          * filtering, pool subsequent names without a second match pass.
+          * Start with room for roughly another 16 short filenames. */
+         if (walk_preview && count == 16 && content_browser
+               && !info_list->strings && i + 1 < list_size)
+            file_list_set_strings(info_list, 16 * 16);
          if (have_key)
             menu_filebrowser_sort_value(info_list, key, sort_mode, &last_date);
       }

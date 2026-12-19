@@ -555,16 +555,27 @@ static void smb_progressive_browser(enum menu_action completion_action,
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
          MENU_ACTION_NOOP, cpu_features_get_time_usec());
    buf = selection_buf();
-   if (!search)
+   if (search && string_is_equal(search, "zzz"))
    {
-      size_t pooled = 0;
+      CHECK(buf && buf->size == 2 && !buf->strings, "empty preview search skips the string pool");
+      goto finish;
+   }
+   if (!search)
       CHECK(buf && buf->capacity == MAX(prior_capacity, preview_size),
             "unfiltered preview reserves the parent and status without geometric growth");
+   {
+      size_t pooled = 0;
       for (index = 0; buf && index < buf->size; index++)
          if (buf->list[index].type == FILE_TYPE_PLAIN
                && file_list_strings_has(buf->strings, buf->list[index].path))
             pooled++;
-      CHECK(pooled == preview_size - 2, "all live preview filenames share list storage");
+      if (!search || string_is_equal(search, ".rom"))
+         CHECK(pooled == preview_size - 2, "full preview windows pool all filenames");
+      else if (narrow || sparse)
+         CHECK(buf && !buf->strings, "small searches skip the preview string pool");
+      else
+         CHECK(pooled == preview_size - 2 - 16,
+               "broad searches pool preview names after the first 16 matches");
    }
    CHECK(rows_test_parent_first && buf && buf->size
          && buf->list[0].type == FILE_TYPE_PARENT_DIRECTORY,
@@ -1529,6 +1540,7 @@ int main(int argc, char *argv[])
       smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, "z_001");
       smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, "_001");
       smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, "_00");
+      smb_progressive_browser(MENU_ACTION_NOOP, MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY, false, "zzz");
       remove(cfg_path);
       rmdir(fixture_dir);
       return failures ? 1 : 0;
