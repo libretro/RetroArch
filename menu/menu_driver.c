@@ -12943,7 +12943,21 @@ static void menu_image_url_loaded(retro_task_t *task, void *task_data,
       if (!cbs || cbs->enum_idx != MENU_ENUM_LABEL_LOAD_CONTENT_LIST || menu_paste_viewer_active())
          return;
    }
-   if (!error && response && response->data && response->status >= 200 && response->status < 300)
+   if (error || !response || response->status < 200 || response->status >= 300)
+   {
+      char status[96];
+      const char *msg = error ? error : msg_hash_to_str(MSG_DOWNLOAD_FAILED);
+      if (response && response->status >= 300)
+      {
+         snprintf(status, sizeof(status), "%s (HTTP %d)",
+               msg_hash_to_str(MSG_DOWNLOAD_FAILED), response->status);
+         msg = status;
+      }
+      runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      return;
+   }
+   if (response->data)
    {
       enum image_type_enum type = menu_drop_image_type(response->data, response->len);
       if (type != IMAGE_TYPE_NONE)
