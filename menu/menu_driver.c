@@ -1120,6 +1120,35 @@ MENU_NOINLINE static size_t menu_title_from_path(char *s, size_t len,
    return strlcpy(s, path_basename(filename), len);
 }
 
+/* Return the displayed byte count, including any partial final term. */
+static size_t menu_search_append_terms(char *s, size_t len, size_t used,
+      const menu_search_terms_t *search)
+{
+   size_t i;
+   for (i = 0; i < search->size; i++)
+   {
+      /* Stop after a term that cannot fit: carrying its full length
+       * into the next append would wrap len - used. Eight terms of
+       * MENU_SEARCH_FILTER_MAX_LENGTH do not fit a title. */
+      size_t tlen = search->term_bytes[i];
+
+      if (used + 3 >= len)
+         break;
+
+      used += strlcpy_lit(s + used, " > ", len - used);
+
+      if (used + tlen >= len)
+      {
+         used += utf8cpy(s + used, len - used, search->terms[i], len - used);
+         break;
+      }
+
+      memcpy(s + used, search->terms[i], tlen + 1);
+      used += tlen;
+   }
+   return used;
+}
+
 /* Sets title to what the name of the current menu should be. */
 size_t menu_entries_get_title(char *s, size_t len)
 {
@@ -1135,11 +1164,13 @@ size_t menu_entries_get_title(char *s, size_t len)
       : NULL;
    if (cbs && cbs->data.search && menu_settings_search_active())
    {
+      size_t used;
       if (!s || !len)
          return 0;
-      strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB), len);
-      menu_entries_search_append_terms_string(s, len);
-      return strlen(s);
+      used = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB), len);
+      if (used >= len)
+         return len - 1;
+      return menu_search_append_terms(s, len, used, cbs->data.search);
    }
    if (cbs && cbs->action_get_title)
    {
@@ -7001,40 +7032,11 @@ menu_search_terms_t *menu_entries_search_get_terms(void)
 void menu_entries_search_append_terms_string(char *s, size_t len)
 {
    menu_search_terms_t *search = menu_entries_search_get_terms_internal();
-
-   if (    search
-       && (search->size > 0)
-       && s)
+   if (search && search->size && s)
    {
-      size_t i;
-      size_t _len = strlen(s);
-
-      /* If buffer is already 'full', nothing
-       * further can be added */
-      if (_len >= len)
-         return;
-
-      for (i = 0; i < search->size; i++)
-      {
-         /* Stop after a term that cannot fit: carrying its full length
-          * into the next append would wrap len - _len. Eight terms of
-          * MENU_SEARCH_FILTER_MAX_LENGTH do not fit a title. */
-         size_t tlen = search->term_bytes[i];
-
-         if (_len + 3 >= len)
-            break;
-
-         _len += strlcpy_lit(s + _len, " > ", len - _len);
-
-         if (_len + tlen >= len)
-         {
-            utf8cpy(s + _len, len - _len, search->terms[i], len - _len);
-            break;
-         }
-
-         memcpy(s + _len, search->terms[i], tlen + 1);
-         _len += tlen;
-      }
+      size_t used = strlen(s);
+      if (used < len)
+         menu_search_append_terms(s, len, used, search);
    }
 }
 
