@@ -4116,6 +4116,14 @@ static unsigned menu_displaylist_parse_supported_cores(
 const char *vulkan_get_moltenvk_version(void);
 #endif
 
+static VIDEO_NOINLINE unsigned menu_display_info_row(file_list_t *list,
+      char *entry, enum msg_hash_enums title, const char *value)
+{
+   size_t len = menu_info_prefix(entry, msg_hash_to_str(title));
+   strlcpy(entry + len, value, NAME_MAX_LENGTH - len);
+   return menu_entries_append_info(list, entry, MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
+}
+
 /* System Information > Display Information: the display in use as
  * the display server sees it. Rebuilt on every entry, so back out and
  * in to refresh. */
@@ -4126,44 +4134,40 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
    size_t _len;
    unsigned dims = 0;
    float hz;
-   video_output_info_t outputs[8];
+   /* Output rows are complete before the status strings are built.
+    * A full upscaler runtime description can exceed 64 bytes. */
+   union
+   {
+      video_output_info_t outputs[8];
+      char status[256];
+   } scratch;
    int n_out, i;
 
-   /* Display Server */
-   _len  = strlcpy(entry,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_SERVER),
-         sizeof(entry));
-   _len += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-   strlcpy(entry + _len, video_display_server_get_ident(), sizeof(entry) - _len);
-   count += menu_entries_append_info(list, entry,
-         MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
+   count += menu_display_info_row(list, entry,
+         MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_SERVER, video_display_server_get_ident());
 
    /* Outputs: name, size, placement */
-   n_out = video_display_server_list_outputs(outputs,
-         (int)(sizeof(outputs) / sizeof(outputs[0])));
+   n_out = video_display_server_list_outputs(scratch.outputs,
+         (int)ARRAY_SIZE(scratch.outputs));
    for (i = 0; i < n_out; i++)
    {
-      _len  = strlcpy(entry,
+      const video_output_info_t *out = &scratch.outputs[i];
+      snprintf(entry, sizeof(entry), "%s %d: %s %ux%u @ %d,%d%s",
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_OUTPUT),
-            sizeof(entry));
-      _len += snprintf(entry + _len, sizeof(entry) - _len, " %d: %s %ux%u @ %d,%d%s",
-            i + 1, outputs[i].name, VIDEO_SCALE_W(outputs[i].dims), VIDEO_SCALE_H(outputs[i].dims),
-            outputs[i].x, outputs[i].y, outputs[i].primary ? " *" : "");
+            i + 1, out->name, VIDEO_SCALE_W(out->dims), VIDEO_SCALE_H(out->dims),
+            out->x, out->y, out->primary ? " *" : "");
       count += menu_entries_append_info(list, entry,
             MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
    }
 
    /* Resolution: the desktop mode of the display in use */
    {
-      char mode[64];
-      mode[0] = '\0';
-      if (video_display_server_get_video_output_size(&dims, mode, sizeof(mode))
+      scratch.status[0] = '\0';
+      if (video_display_server_get_video_output_size(&dims, scratch.status, sizeof(scratch.status))
             && VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims))
       {
-         _len  = strlcpy(entry,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_RESOLUTION),
-               sizeof(entry));
-         _len += snprintf(entry + _len, sizeof(entry) - _len, ": %ux%u",
+         _len = menu_info_prefix(entry, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_RESOLUTION));
+         snprintf(entry + _len, sizeof(entry) - _len, "%ux%u",
                VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
          count += menu_entries_append_info(list, entry,
                MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
@@ -4174,10 +4178,8 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
    hz = video_display_server_get_refresh_rate();
    if (hz > 0.0f)
    {
-      _len  = strlcpy(entry,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_REFRESH_RATE),
-            sizeof(entry));
-      snprintf(entry + _len, sizeof(entry) - _len, ": %.3f Hz", hz);
+      _len = menu_info_prefix(entry, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_REFRESH_RATE));
+      snprintf(entry + _len, sizeof(entry) - _len, "%.3f Hz", hz);
       count += menu_entries_append_info(list, entry,
             MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
    }
@@ -4201,98 +4203,59 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
             name = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_NORMAL;
             break;
       }
-      _len  = strlcpy(entry,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_ORIENTATION),
-            sizeof(entry));
-      _len += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-      strlcpy(entry + _len, msg_hash_to_str(name), sizeof(entry) - _len);
-      count += menu_entries_append_info(list, entry,
-            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
+      count += menu_display_info_row(list, entry,
+            MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_ORIENTATION, msg_hash_to_str(name));
    }
 
    /* Pacing: the same line as the statistics overlay, here because
     * the overlay does not draw over the menu, and what paces the
     * menu is exactly the question this answers. Read at build; the
     * list rebuilds on entry, so back out and in again to refresh. */
+   runloop_pace_string(scratch.status, sizeof(scratch.status));
+   count += menu_display_info_row(list, entry,
+         MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_PACING, scratch.status);
+   /* Whether the low-latency release the setting asks for is in
+    * effect, and why not when it is not: asked for and working
+    * are two different things. */
+   if (config_get_ptr()->uints.video_driver_pacing)
    {
-      char pbuf[64];
-      runloop_pace_string(pbuf, sizeof(pbuf));
-      _len  = strlcpy(entry,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_PACING),
-            sizeof(entry));
-      _len +=  strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-      strlcpy(entry + _len, pbuf, sizeof(entry) - _len);
-      count += menu_entries_append_info(list, entry,
-            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
-      /* Whether the low-latency release the setting asks for is in
-       * effect, and why not when it is not: asked for and working
-       * are two different things. */
-      if (config_get_ptr()->uints.video_driver_pacing)
-      {
-         runloop_driver_pacing_string(pbuf, sizeof(pbuf));
-         _len  = strlcpy(entry,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DRIVER_PACING),
-               sizeof(entry));
-         _len +=  strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-         strlcpy(entry + _len, pbuf, sizeof(entry) - _len);
-         count += menu_entries_append_info(list, entry,
-               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
-      }
-#ifdef HAVE_TEMPORAL_UPSCALER
-      /* Whether the upscaler can be offered, and where its runtime is
-       * looked for: the setting is hidden until both are found. */
-      video_upscaler_status_string(pbuf, sizeof(pbuf));
-      _len  = strlcpy(entry,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_TEMPORAL_UPSCALER),
-            sizeof(entry));
-      _len +=  strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-      strlcpy(entry + _len, pbuf, sizeof(entry) - _len);
-      count += menu_entries_append_info(list, entry,
-            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
-#endif
+      runloop_driver_pacing_string(scratch.status, sizeof(scratch.status));
+      count += menu_display_info_row(list, entry,
+            MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DRIVER_PACING, scratch.status);
    }
+#ifdef HAVE_TEMPORAL_UPSCALER
+   /* Whether the upscaler can be offered, and where its runtime is
+    * looked for: the setting is hidden until both are found. */
+   video_upscaler_status_string(scratch.status, sizeof(scratch.status));
+   count += menu_display_info_row(list, entry,
+         MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_TEMPORAL_UPSCALER, scratch.status);
+#endif
 
    /* Display Width / Height (mm), DPI: the context's metrics */
    {
+      static const struct
+      {
+         enum display_metric_types type;
+         enum msg_hash_enums title;
+      } fields[] = {
+         { DISPLAY_METRIC_MM_WIDTH,  MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_MM_WIDTH },
+         { DISPLAY_METRIC_MM_HEIGHT, MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_MM_HEIGHT },
+         { DISPLAY_METRIC_DPI,       MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_DPI }
+      };
       gfx_ctx_metrics_t metrics;
       float val = 0.0f;
-
       metrics.value = &val;
-
-      metrics.type  = DISPLAY_METRIC_MM_WIDTH;
-      if (video_context_driver_get_metrics(&metrics))
+      for (i = 0; i < (int)ARRAY_SIZE(fields); i++)
       {
-         _len = strlcpy(entry,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_MM_WIDTH),
-               sizeof(entry));
-         snprintf(entry + _len, sizeof(entry) - _len, ": %.2f", val);
-         count += menu_entries_append_info(list, entry,
-               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
-      }
-
-      metrics.type  = DISPLAY_METRIC_MM_HEIGHT;
-      if (video_context_driver_get_metrics(&metrics))
-      {
-         _len = strlcpy(entry,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_MM_HEIGHT),
-               sizeof(entry));
-         snprintf(entry + _len, sizeof(entry) - _len, ": %.2f", val);
-         count += menu_entries_append_info(list, entry,
-               MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
-      }
-
-      metrics.type  = DISPLAY_METRIC_DPI;
-      if (video_context_driver_get_metrics(&metrics))
-      {
-         _len = strlcpy(entry,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFO_DISPLAY_METRIC_DPI),
-               sizeof(entry));
-         snprintf(entry + _len, sizeof(entry) - _len, ": %.2f", val);
+         metrics.type = fields[i].type;
+         if (!video_context_driver_get_metrics(&metrics))
+            continue;
+         _len = menu_info_prefix(entry, msg_hash_to_str(fields[i].title));
+         snprintf(entry + _len, sizeof(entry) - _len, "%.2f", val);
          count += menu_entries_append_info(list, entry,
                MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, 0);
       }
    }
-
 
 #ifdef HAVE_MODELINE
    /* EDID submenu */
