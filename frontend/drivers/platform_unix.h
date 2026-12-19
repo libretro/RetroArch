@@ -325,6 +325,8 @@ struct android_app
    jmethodID getDisplayModeSnapshot;
    jmethodID getCurrentDisplayInfo;
    jmethodID setDisplayModeId;
+   jmethodID getVersionCodeExtra;
+   jmethodID getInstalledVersionCode;
    jmethodID getControllerIme;
    jmethodID getAudioDefaults;
    jmethodID getAudioOutputs;

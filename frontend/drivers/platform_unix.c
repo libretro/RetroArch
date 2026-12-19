@@ -1705,67 +1705,36 @@ const char *android_app_cores_dir(void)
    return *android_cores_dir ? android_cores_dir : NULL;
 }
 
-/* getPackageManager().getPackageInfo(getPackageName(), 0).versionCode. */
-static unsigned android_env_derive_version_code(JNIEnv *env, jobject activity)
+/* Keep strtoul semantics for launcher overrides, including decimal prefixes. */
+static unsigned android_env_version_code(JNIEnv *env,
+      struct android_app *app, jobject intent)
 {
-   jclass activity_class;
-   jclass pm_class;
-   jclass pi_class;
-   jmethodID get_package_manager;
-   jmethodID get_package_name;
-   jmethodID get_package_info;
-   jfieldID version_code_field;
-   jobject pm;
-   jstring pkg;
-   jobject pi;
-   jint version                = 0;
+   unsigned version = 0;
 
-   activity_class      = (*env)->GetObjectClass(env, activity);
-   get_package_manager = (*env)->GetMethodID(env, activity_class,
-         "getPackageManager", "()Landroid/content/pm/PackageManager;");
-   if (android_env_exception(env, "getPackageManager lookup"))
+   if (intent && app->getVersionCodeExtra)
    {
-      (*env)->DeleteLocalRef(env, activity_class);
-      return 0;
-   }
-   get_package_name    = (*env)->GetMethodID(env, activity_class,
-         "getPackageName", "()Ljava/lang/String;");
-   (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, "getPackageName lookup"))
-      return 0;
-
-   pm  = (*env)->CallObjectMethod(env, activity, get_package_manager);
-   if (android_env_exception(env, "getPackageManager") || !pm)
-      return 0;
-   pkg = (jstring)(*env)->CallObjectMethod(env, activity, get_package_name);
-   if (android_env_exception(env, "getPackageName") || !pkg)
-   {
-      (*env)->DeleteLocalRef(env, pm);
-      return 0;
-   }
-
-   pm_class         = (*env)->GetObjectClass(env, pm);
-   get_package_info = (*env)->GetMethodID(env, pm_class,
-         "getPackageInfo",
-         "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;");
-   (*env)->DeleteLocalRef(env, pm_class);
-   if (!android_env_exception(env, "getPackageInfo lookup"))
-   {
-      pi = (*env)->CallObjectMethod(env, pm, get_package_info, pkg, (jint)0);
-      if (!android_env_exception(env, "getPackageInfo") && pi)
+      jstring extra = (jstring)(*env)->CallObjectMethod(env,
+            app->activity->clazz, app->getVersionCodeExtra, intent);
+      if (!android_env_exception(env, "getVersionCodeExtra") && extra)
       {
-         pi_class           = (*env)->GetObjectClass(env, pi);
-         version_code_field = (*env)->GetFieldID(env, pi_class,
-               "versionCode", "I");
-         if (!android_env_exception(env, "PackageInfo.versionCode"))
-            version = (*env)->GetIntField(env, pi, version_code_field);
-         (*env)->DeleteLocalRef(env, pi_class);
-         (*env)->DeleteLocalRef(env, pi);
+         const char *text = (*env)->GetStringUTFChars(env, extra, NULL);
+         if (text)
+         {
+            version = (unsigned)strtoul(text, NULL, 10);
+            (*env)->ReleaseStringUTFChars(env, extra, text);
+         }
+         (*env)->DeleteLocalRef(env, extra);
+         android_env_exception(env, "VERSIONCODE value");
       }
    }
-   (*env)->DeleteLocalRef(env, pm);
-   (*env)->DeleteLocalRef(env, pkg);
-   return (unsigned)version;
+   if (!version && app->getInstalledVersionCode)
+   {
+      jint code = (*env)->CallIntMethod(env, app->activity->clazz,
+            app->getInstalledVersionCode);
+      if (!android_env_exception(env, "getInstalledVersionCode"))
+         version = (unsigned)code;
+   }
+   return version;
 }
 
 /* Launch extras override existing defaults, then device properties fill gaps. */
@@ -3456,26 +3425,14 @@ static void frontend_unix_get_env(int *argc,
     * code gates extraction to app upgrades (see menu_driver.c).
     * These settings are intentionally not bound to the config
     * file on Android (see configuration.c). */
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "VERSIONCODE"));
-
    {
       settings_t *settings = config_get_ptr();
-      unsigned version     = 0;
+      unsigned version     = (settings && *apk_dir && *app_dir)
+            ? android_env_version_code(env, android_app, obj) : 0;
 
-      if (android_app->getStringExtra && jstr)
-      {
-         const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-         if (argv && *argv)
-            version = (unsigned)strtoul(argv, NULL, 10);
-         (*env)->ReleaseStringUTFChars(env, jstr, argv);
-      }
-      if (!version)
-         version = android_env_derive_version_code(env,
-               android_app->activity->clazz);
-
-      if (version && settings && *apk_dir && *app_dir)
+      if (obj)
+         (*env)->DeleteLocalRef(env, obj);
+      if (version)
       {
          configuration_set_string(settings,
                settings->paths.bundle_assets_src, apk_dir);
@@ -4007,6 +3964,10 @@ static void frontend_unix_init(void *data)
          "getCurrentDisplayInfo", "()J");
    GET_METHOD_ID(env, android_app->setDisplayModeId, class,
          "setDisplayModeId", "(I)Z");
+   GET_METHOD_ID(env, android_app->getVersionCodeExtra, class,
+         "getVersionCodeExtra", "(Landroid/content/Intent;)Ljava/lang/String;");
+   GET_METHOD_ID(env, android_app->getInstalledVersionCode, class,
+         "getInstalledVersionCode", "()I");
    GET_METHOD_ID(env, android_app->getControllerIme, class,
          "getControllerIme", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getAudioDefaults, class,

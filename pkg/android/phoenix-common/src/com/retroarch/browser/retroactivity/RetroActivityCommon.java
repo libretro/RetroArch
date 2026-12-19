@@ -1816,6 +1816,24 @@ public class RetroActivityCommon extends NativeActivity
     }
   }
 
+  public String getVersionCodeExtra(Intent intent)
+  {
+    return intent.getStringExtra("VERSIONCODE");
+  }
+
+  @SuppressWarnings("deprecation")
+  public int getInstalledVersionCode()
+  {
+    try
+    {
+      return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+    }
+    catch (android.content.pm.PackageManager.NameNotFoundException e)
+    {
+      return 0;
+    }
+  }
+
   /** Only controller IMEs override the pad name during hotplug. */
   public String getControllerIme(Intent intent)
   {
