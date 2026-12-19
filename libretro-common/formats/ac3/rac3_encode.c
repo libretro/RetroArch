@@ -578,31 +578,19 @@ static unsigned sym_code(float m, unsigned levels)
    return (unsigned)(int)rounded;
 }
 
-static unsigned mantissa_code(unsigned bap, float m)
+static unsigned rac3_signed_code(unsigned bits, float m)
 {
-   switch (bap)
+   int lim = 1 << (bits - 1);
+   double scaled = (double)m * (double)lim + 0.5;
+   int q;
+   if (scaled >= lim) q = lim - 1;
+   else if (!(scaled > -lim)) q = -lim;
+   else
    {
-      case 1: return sym_code(m, 3);
-      case 2: return sym_code(m, 5);
-      case 3: return sym_code(m, 7);
-      case 4: return sym_code(m, 11);
-      case 5: return sym_code(m, 15);
-      default:
-      {
-         unsigned bits = rac3_bap_bits[bap];
-         int lim = 1 << (bits - 1);
-         double scaled = (double)m * (double)lim + 0.5;
-         int q;
-         if (scaled >= lim) q = lim - 1;
-         else if (!(scaled > -lim)) q = -lim;
-         else
-         {
-            q = (int)scaled;
-            if (q > scaled) q--;
-         }
-         return (unsigned)q & ((1u << bits) - 1);
-      }
+      q = (int)scaled;
+      if (q > scaled) q--;
    }
+   return (unsigned)q & ((1u << bits) - 1);
 }
 
 /* Grouped codes occupy the position of their first mantissa. Reserve
@@ -614,6 +602,24 @@ typedef struct rac3_group
    unsigned code, left;
 } rac3_group_t;
 
+static void rac3_write_group(rac3_bw_t *w, rac3_group_t *g,
+      unsigned code, unsigned radix, unsigned count, unsigned bits)
+{
+   if (!g->left)
+   {
+      g->bit = w->bit;
+      g->code = code;
+      g->left = count - 1;
+      w->bit += bits;
+   }
+   else
+   {
+      g->code = g->code * radix + code;
+      if (!--g->left)
+         rac3_store_bits(w, g->bit, g->code, bits);
+   }
+}
+
 static void rac3_write_channel(const rac3_encoder_t *e, rac3_bw_t *w,
       rac3_group_t *groups, unsigned blk, unsigned ch, unsigned end)
 {
@@ -621,32 +627,36 @@ static void rac3_write_channel(const rac3_encoder_t *e, rac3_bw_t *w,
    for (i = 0; i < end; i++)
    {
       unsigned bap = e->scratch.alloc.work.bap[ch][i];
-      unsigned code;
+      unsigned bits, code;
       float m;
       if (!bap) continue;
       /* frame_exponents bounds the shift to 0..24. */
       m = e->coef[blk][ch][i] * (float)(1u << e->scratch.alloc.exps[ch][i]);
-      code = mantissa_code(bap, m);
-      if (bap == 1 || bap == 2 || bap == 4)
+      switch (bap)
       {
-         rac3_group_t *g = &groups[bap == 4 ? 2 : bap - 1];
-         unsigned bits = bap == 1 ? 5 : 7;
-         if (!g->left)
-         {
-            g->bit = w->bit;
-            g->code = code;
-            g->left = bap == 4 ? 1 : 2;
-            w->bit += bits;
-         }
-         else
-         {
-            g->code = g->code * (bap == 1 ? 3 : bap == 2 ? 5 : 11) + code;
-            if (!--g->left)
-               rac3_store_bits(w, g->bit, g->code, bits);
-         }
+         case 1:
+            rac3_write_group(w, &groups[0], sym_code(m, 3), 3, 3, 5);
+            continue;
+         case 2:
+            rac3_write_group(w, &groups[1], sym_code(m, 5), 5, 3, 7);
+            continue;
+         case 3:
+            code = sym_code(m, 7);
+            bits = 3;
+            break;
+         case 4:
+            rac3_write_group(w, &groups[2], sym_code(m, 11), 11, 2, 7);
+            continue;
+         case 5:
+            code = sym_code(m, 15);
+            bits = 4;
+            break;
+         default:
+            bits = rac3_bap_bits[bap];
+            code = rac3_signed_code(bits, m);
+            break;
       }
-      else
-         bw_put(w, code, bap == 3 ? 3 : bap == 5 ? 4 : rac3_bap_bits[bap]);
+      bw_put(w, code, bits);
    }
 }
 
@@ -704,6 +714,20 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst,
       unsigned fsnroffst, unsigned frmsizecod, bool silent)
 {
    unsigned blk, ch, i;
+   unsigned ends[ENC_NCH_MAX + 1];
+   /* The allocation applies to all six blocks. Skip the trailing
+    * bins with no mantissa once per channel. */
+   if (w->p)
+   {
+      unsigned channels = silent ? 1 : e->nfchans;
+      for (ch = 0; ch < channels; ch++)
+      {
+         unsigned end = ENC_FULL_BINS;
+         while (end && !e->scratch.alloc.work.bap[ch][end - 1])
+            end--;
+         ends[ch] = end;
+      }
+   }
    w->bit = 0;
    /* syncinfo: crc1 filled in later */
    bw_put(w, 0x0B77, 16);
@@ -784,7 +808,10 @@ static size_t pack_frame(rac3_encoder_t *e, rac3_bw_t *w, unsigned csnroffst,
          unsigned source = silent ? 0 : blk;
          rac3_group_t groups[3] = {{0}};
          for (ch = 0; ch < e->nfchans; ch++)
-            rac3_write_channel(e, w, groups, source, silent ? 0 : ch, ENC_FULL_BINS);
+         {
+            unsigned channel = silent ? 0 : ch;
+            rac3_write_channel(e, w, groups, source, channel, ends[channel]);
+         }
          if (e->lfeon)
             rac3_write_channel(e, w, groups, source, ENC_NCH_MAX, ENC_LFE_BINS);
          for (i = 0; i < 3; i++)
