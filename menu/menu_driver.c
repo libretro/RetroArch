@@ -81,6 +81,10 @@
 #include "../tasks/task_content.h"
 #include "../tasks/task_powerstate.h"
 #include "../tasks/tasks_internal.h"
+#ifdef HAVE_NETWORKING
+#include "../tasks/task_file_transfer.h"
+#include <vfs/vfs_implementation.h>
+#endif
 #include "../verbosity.h"
 
 #include "../frontend/frontend_driver.h"
@@ -6950,6 +6954,7 @@ static struct item_file *menu_selected_load_content(void)
 }
 
 #if defined(HAVE_NETWORKING)
+static void menu_http_movie_deinit(void);
 static retro_task_t *menu_content_download;
 static size_t menu_content_download_row;
 static bool menu_content_download_viewer;
@@ -11050,6 +11055,9 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
             /* Every list is gone, so every cbs has come back to the
              * pool; the chunks behind them go back to libc here. */
             menu_cbs_pool_deinit();
+#ifdef HAVE_NETWORKING
+            menu_http_movie_deinit();
+#endif
             menu_driver_drop_accept(false);
             /* Same point in teardown: every node has been released, so
              * nothing is still sharing a fullpath. */
@@ -13512,6 +13520,111 @@ static struct item_file *menu_http_directory_page(void)
    return page && page->type == FILE_TYPE_HTTP_DIRECTORY_PAGE ? page : NULL;
 }
 
+struct menu_http_movie
+{
+   char *url;
+   char file[PATH_MAX_LENGTH];
+   char directory[DIR_MAX_LENGTH];
+};
+
+static struct menu_http_movie *menu_cached_movie;
+
+static void menu_http_movie_free(struct menu_http_movie *movie)
+{
+   if (!movie)
+      return;
+   if (*movie->file)
+      filestream_delete(movie->file);
+   if (*movie->directory)
+      filestream_delete(movie->directory);
+   free(movie->url);
+   free(movie);
+}
+
+static void menu_http_movie_finish(retro_task_t *task, void *data, void *userdata,
+      const char *error)
+{
+   struct menu_http_movie *movie = (struct menu_http_movie*)userdata;
+   struct item_file *page = menu_http_directory_page();
+   http_transfer_data_t *response = (http_transfer_data_t*)data;
+   file_list_t *list = page ? MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0) : NULL;
+   char url[PATH_MAX_LENGTH];
+   if (task == menu_content_download)
+   {
+      menu_content_download = NULL;
+      if (!error && response && response->status >= 200 && response->status < 300
+            && list && menu_content_download_row < list->size
+            && net_http_url_join(url, sizeof(url), page->path,
+               list->list[menu_content_download_row].label) >= 0
+            && string_is_equal(url, movie->url)
+            && menu_driver_media_open(movie->file))
+      {
+         menu_http_movie_free(menu_cached_movie);
+         menu_cached_movie = movie;
+         return;
+      }
+   }
+   menu_http_movie_free(movie);
+}
+
+static int menu_http_movie_open(const char *url, const char *name, size_t row)
+{
+   const char *parent = config_get_ptr()->paths.directory_cache;
+   char fallback[DIR_MAX_LENGTH], leaf[96];
+   struct menu_http_movie *movie;
+   retro_task_t *task;
+   int n;
+   /* The menu decoder seeks a local file. Stream the transfer to a private
+    * directory so a large MP4 never needs a movie-sized memory buffer. */
+   if (menu_cached_movie && string_is_equal(url, menu_cached_movie->url)
+         && menu_driver_media_open(menu_cached_movie->file))
+   {
+      menu_content_download = NULL;
+      return 0;
+   }
+   if (!*parent)
+   {
+      if (path_is_empty(RARCH_PATH_CONFIG))
+         return -1;
+      fill_pathname_basedir(fallback, path_get(RARCH_PATH_CONFIG), sizeof(fallback));
+      parent = fallback;
+   }
+   if (!path_is_directory(parent) && !path_mkdir(parent))
+      return -1;
+   movie = (struct menu_http_movie*)calloc(1, sizeof(*movie));
+   if (!movie)
+      return -1;
+   snprintf(leaf, sizeof(leaf), "retroarch-movie-%llu",
+         (unsigned long long)cpu_features_get_time_usec());
+   if (fill_pathname_join(movie->directory, parent, leaf, sizeof(movie->directory))
+            >= sizeof(movie->directory) || retro_vfs_mkdir_impl(movie->directory) != 0)
+   {
+      free(movie);
+      return -1;
+   }
+   n = snprintf(movie->file, sizeof(movie->file), "%s%cMovie.%s",
+         movie->directory, PATH_DEFAULT_SLASH_C(), path_get_extension(name));
+   if (n < 0 || (size_t)n >= sizeof(movie->file))
+      *movie->file = 0;
+   if (*movie->file && (movie->url = strdup(url)) &&
+         (task = (retro_task_t*)task_push_http_download_file(url, movie->file,
+            false, name, menu_http_movie_finish, movie)))
+   {
+      menu_content_download = task;
+      menu_content_download_row = row;
+      return 0;
+   }
+   menu_http_movie_free(movie);
+   return -1;
+}
+
+static void menu_http_movie_deinit(void)
+{
+   menu_content_download = NULL;
+   menu_http_movie_free(menu_cached_movie);
+   menu_cached_movie = NULL;
+}
+
 static int menu_http_entry_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
@@ -13519,6 +13632,8 @@ static int menu_http_entry_open(const char *path, const char *label,
    char url[PATH_MAX_LENGTH];
    if (!page || net_http_url_join(url, sizeof(url), page->path, label) < 0)
       return -1;
+   if (type == FILE_TYPE_MOVIE && menu_driver_media_can_open(path))
+      return menu_http_movie_open(url, path, idx);
    if (type == FILE_TYPE_DIRECTORY || type == FILE_TYPE_IMAGEVIEWER)
       menu_request_content_url(url, false, idx);
    else
@@ -13579,6 +13694,8 @@ unsigned menu_http_directory_rows(file_list_t *list)
       }
       if (net_http_urldecode(name, sizeof(name), href) <= 0)
          continue;
+      if (type == FILE_TYPE_PLAIN && image_type_is_movie(image_texture_get_type(name)))
+         type = FILE_TYPE_MOVIE;
       if (!menu_entries_append(list, name, href, MSG_UNKNOWN, type, 0, 0, NULL))
          break;
       cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;

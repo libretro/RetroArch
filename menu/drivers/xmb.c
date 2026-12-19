@@ -7633,6 +7633,7 @@ static enum menu_action xmb_parse_menu_entry_action(
    }
 
    if ((xmb->is_file_list
+            || (action == MENU_ACTION_OK && menu_media_selected_http_movie(menu_st))
             || (xmb->is_playlist && action == MENU_ACTION_OK
                && menu_media_selected_in_history(menu_st)))
          && !xmb->show_fullscreen_thumbnails

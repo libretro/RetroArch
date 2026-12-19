@@ -11006,6 +11006,7 @@ static enum menu_action ozone_parse_menu_entry_action(
    unsigned horizontal_list_size  = 0;
 
    if (((ozone->flags & OZONE_FLAG_IS_FILE_LIST)
+            || (action == MENU_ACTION_OK && menu_media_selected_http_movie(menu_st))
             || ((ozone->flags & OZONE_FLAG_IS_PLAYLIST)
                && action == MENU_ACTION_OK
                && menu_media_selected_in_history(menu_st)))

@@ -3163,6 +3163,16 @@ static void gfx_thumbnail_open_document(gfx_thumbnail_t *thumbnail,const char *p
 }
 #endif
 
+#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
+bool gfx_thumbnail_request_http_movie(const char *url, gfx_thumbnail_t *thumbnail)
+{
+   size_t len;
+   gfx_thumbnail_reset(thumbnail);
+   thumbnail->file_hash = gfx_thumbnail_file_hash(url, &len);
+   return gfx_thumbnail_try_video_open(thumbnail, url, image_texture_get_type_len(url, len));
+}
+#endif
+
 void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,
       unsigned gfx_thumbnail_upscale_threshold)

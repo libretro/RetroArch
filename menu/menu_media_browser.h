@@ -76,6 +76,11 @@ const char *menu_media_selected_history_image(struct menu_state *menu_st);
 
 /* Whether the selected row is a viewer history entry, its file present,
  * that OK opens in the viewer rather than through its Run action. */
+#if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
+bool menu_media_selected_http_movie(struct menu_state *menu_st);
+#else
+#define menu_media_selected_http_movie(menu_st) false
+#endif
 bool menu_media_selected_in_history(struct menu_state *menu_st);
 
 /* Main-thread image/movie activation, independent of playlist thumbnail settings.
