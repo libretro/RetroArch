@@ -1527,7 +1527,8 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    const char *trimmed_path, *trimmed_base;
    /* Both working paths on the heap, to keep the frame within the
     * 2 KiB thread-stack budget. */
-   char *abs_path = (char*)malloc(2 * PATH_MAX_LENGTH);
+   char *paths    = (char*)malloc(2 * PATH_MAX_LENGTH);
+   char *abs_path = paths;
    char *ref_path;
 
    if (!abs_path)
@@ -1554,7 +1555,10 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
       _len = fill_pathname_basedir(ref_path, ref_path, PATH_MAX_LENGTH);
       strlcpy(ref_path + _len, abs_path, PATH_MAX_LENGTH - _len);
       path_resolve_realpath(ref_path, PATH_MAX_LENGTH, false);
-      strlcpy(abs_path, ref_path, PATH_MAX_LENGTH);
+      /* Keep the resolved join in place. The original input buffer
+       * is now free to hold the reference path. */
+      abs_path = ref_path;
+      ref_path = paths;
       pathname_conform_slashes_to_os(abs_path);
       strlcpy(ref_path, in_refpath, PATH_MAX_LENGTH);
       pathname_conform_slashes_to_os(ref_path);
@@ -1563,8 +1567,17 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    /* Depth of the relative form: one '..' per directory left in the
     * base past the common prefix, plus what remains of the path */
    if (path_relative_split(abs_path, ref_path, &trimmed_path, &trimmed_base))
+   {
       rel_slashes = get_pathname_num_slashes(trimmed_base)
                   + get_pathname_num_slashes(trimmed_path);
+      /* A filename alone always wins, including ties. */
+      if (!rel_slashes)
+      {
+         _len = strlcpy(s, trimmed_path, len);
+         free(paths);
+         return _len;
+      }
+   }
    else
       rel_slashes = get_pathname_num_slashes(abs_path);
 
@@ -1573,7 +1586,7 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    /* Use the shortest path, preferring the relative path */
    if (rel_slashes <= get_pathname_num_slashes(s))
       _len = path_relative_to(s, abs_path, ref_path, len);
-   free(abs_path);
+   free(paths);
    return _len;
 }
 

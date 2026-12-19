@@ -299,6 +299,24 @@ static void test_abbreviated_or_relative_long_join(void)
    else
       printf("[SUCCESS] long-join reference kept intact\n");
 
+   /* A same-directory reference wins even when the destination
+    * cannot hold the full filename. */
+   _len = fill_pathname_abbreviated_or_relative(out,
+         "/r/a/preset_a.slangp", "/r/a/preset_b.slangp", 8);
+   if (_len != strlen("preset_b.slangp") || strcmp(out, "preset_"))
+   {
+      printf("[FAILED] clipped sibling reference gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+
+   _len = fill_pathname_abbreviated_or_relative(out,
+         "/r/a/preset_a.slangp", "preset_b.slangp", sizeof(out));
+   if (_len != strlen("preset_b.slangp") || strcmp(out, "preset_b.slangp"))
+   {
+      printf("[FAILED] sibling reference gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+
    /* Same reference from a shallow preset: the absolute form is
     * shallower than the relative one, so it is chosen. */
    _len = fill_pathname_abbreviated_or_relative(out,
