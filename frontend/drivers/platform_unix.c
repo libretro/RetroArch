@@ -1768,46 +1768,6 @@ static unsigned android_env_derive_version_code(JNIEnv *env, jobject activity)
    return (unsigned)version;
 }
 
-/* Settings.Secure.getString(getContentResolver(), "default_input_method")
- * for an absent IME extra. */
-static void android_env_derive_ime(JNIEnv *env, jobject activity,
-      char *buf, size_t len)
-{
-   jclass activity_class;
-   jclass secure_class;
-   jmethodID get_content_resolver;
-   jmethodID get_string;
-   jobject resolver;
-   jstring jval;
-
-   activity_class       = (*env)->GetObjectClass(env, activity);
-   get_content_resolver = (*env)->GetMethodID(env, activity_class,
-         "getContentResolver", "()Landroid/content/ContentResolver;");
-   (*env)->DeleteLocalRef(env, activity_class);
-   if (android_env_exception(env, "getContentResolver lookup"))
-      return;
-   resolver = (*env)->CallObjectMethod(env, activity, get_content_resolver);
-   if (android_env_exception(env, "getContentResolver") || !resolver)
-      return;
-
-   secure_class = (*env)->FindClass(env, "android/provider/Settings$Secure");
-   if (!android_env_exception(env, "Settings.Secure") && secure_class)
-   {
-      get_string = (*env)->GetStaticMethodID(env, secure_class, "getString",
-            "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;");
-      if (!android_env_exception(env, "Secure.getString lookup"))
-      {
-         jval = (jstring)(*env)->CallStaticObjectMethod(env, secure_class,
-               get_string, resolver,
-               (*env)->NewStringUTF(env, "default_input_method"));
-         if (!android_env_exception(env, "Secure.getString"))
-            android_env_jstring_copy(env, jval, buf, len);
-      }
-      (*env)->DeleteLocalRef(env, secure_class);
-   }
-   (*env)->DeleteLocalRef(env, resolver);
-}
-
 /* Launch extras override existing defaults, then device properties fill gaps. */
 static void android_env_audio_defaults(JNIEnv *env,
       struct android_app *app, jobject intent)
@@ -3180,34 +3140,17 @@ static void frontend_unix_get_env(int *argc,
    }
 #endif
 
-   /* Current IME. */
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "IME"));
-
-   if (android_app->getStringExtra && jstr)
+   android_app->controller_ime[0] = '\0';
+   if (android_app->getControllerIme)
    {
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-      strlcpy(android_app->current_ime, argv,
-            sizeof(android_app->current_ime));
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      __android_log_print(ANDROID_LOG_INFO,
-         "RetroArch", "[ENV] Current IME: \"%s\".\n", android_app->current_ime);
-   }
-
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "USED"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-      bool used        = string_is_equal(argv, "false") ? false : true;
-
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      __android_log_print(ANDROID_LOG_INFO,
-         "RetroArch", "[ENV] Used: \"%s\".\n", used ? "true" : "false");
+      jstring ime = (jstring)(*env)->CallObjectMethod(env,
+            android_app->activity->clazz, android_app->getControllerIme, obj);
+      if (!android_env_exception(env, "getControllerIme") && ime)
+      {
+         android_env_jstring_copy(env, ime, android_app->controller_ime,
+               sizeof(android_app->controller_ime));
+         android_env_exception(env, "controller IME name");
+      }
    }
 
    /* LIBRETRO. */
@@ -3348,9 +3291,6 @@ static void frontend_unix_get_env(int *argc,
    android_env_derive_application_info(env, android_app->activity->clazz);
    if (!*internal_storage_path || !*internal_storage_app_path)
       android_env_derive_storage(env, android_app->activity->clazz);
-   if (!*android_app->current_ime)
-      android_env_derive_ime(env, android_app->activity->clazz,
-            android_app->current_ime, sizeof(android_app->current_ime));
    if (args && !args->config_path)
    {
       android_env_derive_config_path(env, android_app->activity->clazz);
@@ -4067,6 +4007,8 @@ static void frontend_unix_init(void *data)
          "getCurrentDisplayInfo", "()J");
    GET_METHOD_ID(env, android_app->setDisplayModeId, class,
          "setDisplayModeId", "(I)Z");
+   GET_METHOD_ID(env, android_app->getControllerIme, class,
+         "getControllerIme", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getAudioDefaults, class,
          "getAudioDefaults", "(Landroid/content/Intent;II)J");
    GET_METHOD_ID(env, android_app->getAudioOutputs, class,

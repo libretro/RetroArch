@@ -304,7 +304,7 @@ struct android_app
    float    gravity_accum_y;
    unsigned gravity_sample_count;
    bool     gravity_calibrated;
-   char current_ime[NAME_MAX_LENGTH];
+   char controller_ime[NAME_MAX_LENGTH];
    bool input_alive;
    int8_t hat_state[DEFAULT_MAX_PADS][2];
    jmethodID getIntent;
@@ -325,6 +325,7 @@ struct android_app
    jmethodID getDisplayModeSnapshot;
    jmethodID getCurrentDisplayInfo;
    jmethodID setDisplayModeId;
+   jmethodID getControllerIme;
    jmethodID getAudioDefaults;
    jmethodID getAudioOutputs;
    jmethodID getAudioDeviceCaps;

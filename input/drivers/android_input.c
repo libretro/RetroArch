@@ -2146,14 +2146,14 @@ static void handle_hotplug(android_input_t *android,
       int source)
 {
    char device_name[256];
-   char name_buf[256];
+   const char *pad_name         = "";
    int group;
    unsigned role                = INPUT_GROUP_MEMBER;
    int vendorId                 = 0;
    int productId                = 0;
    const char *device_model     = android->device_model;
 
-   device_name[0] = name_buf[0] = '\0';
+   device_name[0] = '\0';
 
    if (!engine_lookup_name(device_name, &vendorId,
             &productId, sizeof(device_name), id))
@@ -2190,12 +2190,12 @@ static void handle_hotplug(android_input_t *android,
       }
       lead = input_groups_join(&android_groups, group, role, id);
       if (lead < 0 && group == ANDROID_GROUP_SHIELD_TV)
-         strlcpy_lit(name_buf, "SHIELD Virtual Controller", sizeof(name_buf));
+         pad_name = "SHIELD Virtual Controller";
       else if (lead != id)
          return;
       else
       {
-         strlcpy(name_buf, rule->name, sizeof(name_buf));
+         pad_name = rule->name;
          if (rule->first_port)
             *port = 0;
       }
@@ -2207,7 +2207,7 @@ static void handle_hotplug(android_input_t *android,
     */
     /* to-do: add DS4 on Bravia ATV */
    else if (strstr(device_name, "NVIDIA"))
-      strlcpy_lit(name_buf, "Android Gamepad", sizeof(name_buf));
+      pad_name = "Android Gamepad";
 
    /* Amazon Fire TV & Fire stick */
    else if (
@@ -2228,17 +2228,14 @@ static void handle_hotplug(android_input_t *android,
          {
             android->pads_connected = 0;
             *port = 0;
-            strlcpy(name_buf, device_name, sizeof(name_buf));
          }
          /* remove the remote when a gamepad enters */
          else if (strstr(android->pad_states[0].name,"Amazon Fire TV Remote"))
          {
             android->pads_connected = 0;
             *port = 0;
-            strlcpy(name_buf, device_name, sizeof(name_buf));
          }
-         else
-            strlcpy(name_buf, device_name, sizeof(name_buf));
+         pad_name = device_name;
       }
    }
 
@@ -2252,21 +2249,21 @@ static void handle_hotplug(android_input_t *android,
    {
       android->pads_connected = 0;
       *port = 0;
-      strlcpy(name_buf, device_name, sizeof(name_buf));
+      pad_name = device_name;
    }
 
    else if (strstr(device_name, "iControlPad-"))
-      strlcpy_lit(name_buf, "iControlPad HID Joystick profile", sizeof(name_buf));
+      pad_name = "iControlPad HID Joystick profile";
 
    else if (strstr(device_name, "TTT THT Arcade console 2P USB Play"))
    {
       if (*port == 0)
-         strlcpy_lit(name_buf, "TTT THT Arcade (User 1)", sizeof(name_buf));
+         pad_name = "TTT THT Arcade (User 1)";
       else if (*port == 1)
-         strlcpy_lit(name_buf, "TTT THT Arcade (User 2)", sizeof(name_buf));
+         pad_name = "TTT THT Arcade (User 2)";
    }
    else if (strstr(device_name, "MOGA"))
-      strlcpy_lit(name_buf, "Moga IME", sizeof(name_buf));
+      pad_name = "Moga IME";
 
    /* If device is keyboard only and didn't match any of the devices above
     * then assume it is a keyboard, register the id, and return unless the
@@ -2295,14 +2292,7 @@ static void handle_hotplug(android_input_t *android,
    /* if device was not keyboard only, yet did not match any of the devices
     * then try to autoconfigure as gamepad based on device_name. */
    else if (*device_name)
-      strlcpy(name_buf, device_name, sizeof(name_buf));
-
-   if (strstr(android_app->current_ime, "net.obsidianx.android.mogaime"))
-      strlcpy(name_buf, android_app->current_ime, sizeof(name_buf));
-   else if (strstr(android_app->current_ime, "com.ccpcreations.android.WiiUseAndroid"))
-      strlcpy(name_buf, android_app->current_ime, sizeof(name_buf));
-   else if (strstr(android_app->current_ime, "com.hexad.bluezime"))
-      strlcpy(name_buf, android_app->current_ime, sizeof(name_buf));
+      pad_name = device_name;
 
    /* All pad slots exhausted: refuse to register the device instead
     * of writing out of bounds. Although pad_states[] holds MAX_USERS
@@ -2323,8 +2313,10 @@ static void handle_hotplug(android_input_t *android,
    if (*port < 0)
       *port = android->pads_connected;
 
+   if (*android_app->controller_ime)
+      pad_name = android_app->controller_ime;
    input_autoconfigure_connect(
-         name_buf,
+         pad_name,
          NULL, NULL,
          android_joypad.ident,
          *port,
@@ -2335,7 +2327,7 @@ static void handle_hotplug(android_input_t *android,
       g_android->id[android->pads_connected]         = id;
    android->pad_states[android->pads_connected].port = *port;
 
-   strlcpy(android->pad_states[*port].name, name_buf,
+   strlcpy(android->pad_states[*port].name, pad_name,
          sizeof(android->pad_states[*port].name));
 
    android->pads_connected++;

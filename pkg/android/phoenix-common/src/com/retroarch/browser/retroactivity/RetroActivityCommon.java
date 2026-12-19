@@ -1816,6 +1816,20 @@ public class RetroActivityCommon extends NativeActivity
     }
   }
 
+  /** Only controller IMEs override the pad name during hotplug. */
+  public String getControllerIme(Intent intent)
+  {
+    String ime = intent != null ? intent.getStringExtra("IME") : null;
+    if (ime == null || ime.isEmpty())
+      ime = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+
+    if (ime != null && (ime.contains("net.obsidianx.android.mogaime")
+          || ime.contains("com.ccpcreations.android.WiiUseAndroid")
+          || ime.contains("com.hexad.bluezime")))
+      return ime;
+    return null;
+  }
+
   /* Accept the positive decimal prefix that native atoi used for launch extras. */
   private static int audioDefault(String text, int fallback)
   {
