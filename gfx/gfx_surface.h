@@ -416,6 +416,9 @@ unsigned gfx_surface_submit_named_now(gfx_surface_t **slots, unsigned n,
 /* Run work(arg) once on the caller before uploads, even on an empty
  * set or allocation failure. Workers can decode the first batch
  * concurrently. The callback must leave these slots alone. */
+unsigned gfx_surface_submit_named_with_work(gfx_surface_t **slots,
+      unsigned n, enum texture_filter_type filter, gfx_surface_path_t path,
+      void *ud, bool supports_rgba, void (*work)(void*), void *arg);
 unsigned gfx_surface_submit_named_now_with_work(gfx_surface_t **slots,
       unsigned n, enum texture_filter_type filter, gfx_surface_path_t path,
       void *ud, bool supports_rgba, void (*work)(void*), void *arg);

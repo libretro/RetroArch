@@ -1253,6 +1253,17 @@ int main(void)
       CHECK(up == SET_N - 2 && calls == 2, "unexpected caller work or upload count");
       for (i = 0; i < SET_N; i++)
          gfx_surface_free(slots[i]);
+      memset(slots, 0, sizeof(slots));
+      st_batches = 0;
+      loads = st_loads;
+      up = gfx_surface_submit_named_with_work(slots, SET_N,
+            TEXTURE_FILTER_NEAREST, st_set_path, NULL, true, st_set_work, &calls);
+      CHECK(up == SET_N - 2 && calls == 3, "unexpected deferred work or upload count");
+      CHECK(!st_batches && st_loads == loads, "caller work forced immediate uploads");
+      st_flush();
+      CHECK(st_loads - loads == SET_N - 2, "missing deferred uploads after work");
+      for (i = 0; i < SET_N; i++)
+         gfx_surface_free(slots[i]);
       CHECK(st_live == 0, "%d live after the set went", st_live);
    }
 

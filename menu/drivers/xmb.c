@@ -8555,16 +8555,8 @@ static void xmb_texture_file_path(unsigned i, void *ud, char *buf,
    fill_pathname_join_special(buf, (const char*)ud, xmb_texture_path(i), len);
 }
 
-static void xmb_context_reset_textures(
-      xmb_handle_t *xmb,
-      const char *iconpath,
-      unsigned menu_xmb_theme)
+static void xmb_bind_tab_textures(xmb_handle_t *xmb, unsigned menu_xmb_theme)
 {
-   /* The set decoded across the cores, then up in order */
-   gfx_surface_submit_named(xmb->textures.list, XMB_TEXTURE_LAST,
-         gfx_display_texture_filter(), xmb_texture_file_path,
-         (void*)iconpath, gfx_surface_wants_rgba());
-
    /* The tabs draw the list's stills */
    xmb->main_menu_node.icon              = xmb->textures.list[XMB_TEXTURE_MAIN_MENU];
    xmb->settings_tab_node.icon           = xmb->textures.list[XMB_TEXTURE_SETTINGS];
@@ -8750,32 +8742,44 @@ static void xmb_set_layout(xmb_handle_t *xmb, bool is_threaded)
       xmb_set_title(xmb);
 }
 
+struct xmb_reset_work
+{
+   xmb_handle_t *xmb;
+   bool is_threaded;
+};
+
+static void xmb_reset_fonts(void *data)
+{
+   struct xmb_reset_work *work = (struct xmb_reset_work*)data;
+   xmb_handle_t *xmb           = work->xmb;
+
+   xmb_rebuild_fonts(xmb, work->is_threaded, false);
+   xmb->wideglyph_str = msg_hash_get_wideglyph_str();
+   xmb_compute_wideglyph(xmb);
+}
+
 static void xmb_context_reset_internal(xmb_handle_t *xmb,
-      bool is_threaded, bool reinit_textures, unsigned menu_xmb_theme)
+      bool is_threaded, unsigned menu_xmb_theme)
 {
    char iconpath[PATH_MAX_LENGTH];
-   struct menu_state *menu_st          = menu_state_get_ptr();
-   const char *wideglyph_str           = msg_hash_get_wideglyph_str();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   struct xmb_reset_work work = { xmb, is_threaded };
 
-   iconpath[0]                         = '\0';
-
+   iconpath[0] = '\0';
    fill_pathname_application_special(iconpath, sizeof(iconpath),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_ICONS);
 
    xmb_layout(xmb);
-   xmb_rebuild_fonts(xmb, is_threaded, false);
+   xmb->assets_missing = false;
+   /* Build both fonts on the caller while workers decode the first
+    * icon batch. Uploads still go through the normal deferred path. */
+   gfx_surface_submit_named_with_work(xmb->textures.list, XMB_TEXTURE_LAST,
+         gfx_display_texture_filter(), xmb_texture_file_path, iconpath,
+         gfx_surface_wants_rgba(), xmb_reset_fonts, &work);
+   xmb_bind_tab_textures(xmb, menu_xmb_theme);
 
-   xmb->wideglyph_str        = wideglyph_str;
-   xmb_compute_wideglyph(xmb);
-
-   if (reinit_textures)
-   {
-      xmb->assets_missing     = false;
-      xmb_context_reset_textures(xmb, iconpath, menu_xmb_theme);
-
-      if (!path_is_valid(iconpath))
-         xmb->assets_missing = true;
-   }
+   if (!path_is_valid(iconpath))
+      xmb->assets_missing = true;
 
    xmb->allow_horizontal_animation = true;
    xmb->allow_dynamic_wallpaper    = true;
@@ -11739,7 +11743,7 @@ static void xmb_context_reset(void *data, bool is_threaded)
 
    if (xmb)
    {
-      xmb_context_reset_internal(xmb, is_threaded, true,
+      xmb_context_reset_internal(xmb, is_threaded,
             config_get_ptr()->uints.menu_xmb_theme);
       menu_media_icons_init(&xmb->media);
    }

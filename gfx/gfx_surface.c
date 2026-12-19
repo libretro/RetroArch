@@ -1754,6 +1754,14 @@ unsigned gfx_surface_submit_named_now(gfx_surface_t **slots, unsigned n,
          supports_rgba, true, NULL, NULL);
 }
 
+unsigned gfx_surface_submit_named_with_work(gfx_surface_t **slots,
+      unsigned n, enum texture_filter_type filter, gfx_surface_path_t path,
+      void *ud, bool supports_rgba, void (*work)(void*), void *arg)
+{
+   return gfx_surface_submit_named_internal(slots, n, filter, path, ud,
+         supports_rgba, false, work, arg);
+}
+
 unsigned gfx_surface_submit_named_now_with_work(gfx_surface_t **slots,
       unsigned n, enum texture_filter_type filter, gfx_surface_path_t path,
       void *ud, bool supports_rgba, void (*work)(void*), void *arg)
