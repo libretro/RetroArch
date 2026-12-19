@@ -16166,8 +16166,19 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       if (draw_sidebar)
          ozone_icons_snapshot(ozone->tab_textures, tab_tex, OZONE_TAB_TEXTURE_LAST);
       fallback_logo = GFX_SURFACE_HANDLE(ozone->textures[OZONE_TEXTURE_RETROARCH]);
-      ozone_icons_snapshot(ozone->icons_textures, icons_tex,
-            OZONE_ENTRIES_ICONS_TEXTURE_LAST);
+      if (battery_level_enable)
+         ozone_icons_snapshot(ozone->icons_textures, icons_tex,
+               OZONE_ENTRIES_ICONS_TEXTURE_LAST);
+      else
+      {
+         /* Only the battery indicator uses the six slots between
+          * the clock and pointer. Keep both contiguous ranges. */
+         unsigned start = OZONE_ENTRIES_ICONS_TEXTURE_POINTER;
+         ozone_icons_snapshot(ozone->icons_textures, icons_tex,
+               OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_FULL);
+         ozone_icons_snapshot(ozone->icons_textures + start, icons_tex + start,
+               OZONE_ENTRIES_ICONS_TEXTURE_LAST - start);
+      }
 
    if (video_st->current_video && video_st->current_video->set_viewport)
       video_st->current_video->set_viewport(
