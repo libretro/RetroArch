@@ -4723,6 +4723,50 @@ int rpng_process_image(rpng_t *rpng,
          return IMAGE_PROCESS_NEXT;
    }
 
+   /* Indexed images already have their output palette. Expand a
+    * bounded run of unfiltered rows directly from the inflate ring.
+    * Row callbacks and interlaced passes keep their own pacing. */
+   if (!rpng->rows && rpng->ihdr.color_type == PNG_IHDR_COLOR_PLT
+         && rpng->ihdr.depth == 8 && !rpng->process->cms)
+   {
+      struct rpng_process *p = rpng->process;
+      size_t line = (size_t)p->pitch + 1;
+      size_t available = p->total_out - p->restore_buf_size - p->held;
+      uint8_t *src = p->inflate_buf;
+      uint32_t *dst = p->out_cursor;
+      size_t contiguous = p->ring_size - (size_t)(src - p->inflate_base);
+      unsigned count = 0;
+      if (available > contiguous)
+         available = contiguous;
+      /* Bound the output per step even on wide images. */
+      if (available > RPNG_INFLATE_SLICE / sizeof(*dst))
+         available = RPNG_INFLATE_SLICE / sizeof(*dst);
+      while (count < 16 && count < rpng->ihdr.height - p->h
+            && available >= line && *src == PNG_FILTER_NONE)
+      {
+         rpng_reverse_filter_copy_line_plt(dst, src + 1,
+               rpng->ihdr.width, 8, p->palette);
+         dst += p->out_stride;
+         src += line;
+         available -= line;
+         count++;
+      }
+      if (count)
+      {
+         /* Retain only the last row for a possible filtered successor. */
+         p->prev_line = src - p->pitch;
+         p->restore_buf_size += p->held + (count - 1) * line;
+         p->held = line;
+         p->h += count;
+         p->out_cursor = dst;
+         p->inflate_buf = src;
+         if (p->ring_size < p->inflate_buf_size
+               && src == p->inflate_base + p->ring_size)
+            p->inflate_buf = p->inflate_base;
+         return IMAGE_PROCESS_NEXT;
+      }
+   }
+
    {
       int ret = rpng_reverse_filter_regular_iterate(&rpng->ihdr,
             rpng->process);
