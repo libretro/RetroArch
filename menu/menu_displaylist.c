@@ -8994,79 +8994,28 @@ static int menu_displaylist_parse_input_retropad_bind_list(
 static int menu_displaylist_parse_input_device_type_list(
       file_list_t *info_list, const char *info_path)
 {
-   char device_id[10];
-   const struct retro_controller_description *desc = NULL;
-   const char *name              = NULL;
-   const char *val_none          = NULL;
-   const char *val_retropad      = NULL;
-   const char *val_retropad_an   = NULL;
-   const char *val_unknown       = NULL;
-   unsigned count                = 0;
+   unsigned devices[128];
+   unsigned i, port, types, current_device;
+   unsigned count = 0;
+   rarch_setting_t *setting = menu_setting_find_enum((enum msg_hash_enums)atoi(info_path));
 
-   unsigned i                    = 0;
-   unsigned types                = 0;
-   unsigned port                 = 0;
-   unsigned current_device       = 0;
-   unsigned devices[128]         = {0};
-   rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
-   enum msg_hash_enums enum_idx  = (enum msg_hash_enums)atoi(info_path);
-   rarch_setting_t     *setting  = menu_setting_find_enum(enum_idx);
-
-   device_id[0]                  = '\0';
-
-   if (!sys_info || !setting)
+   if (!setting || setting->index_offset >= MAX_USERS)
       return 0;
 
-   port = setting->index_offset;
-
-   if (port >= MAX_USERS)
-      return 0;
-
+   port           = setting->index_offset;
    types          = libretro_device_get_size(devices, ARRAY_SIZE(devices), port);
    current_device = input_config_get_device(port);
-   val_none       = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE);
-   val_retropad   = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RETROPAD);
-   val_retropad_an= msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RETROPAD_WITH_ANALOG);
-   val_unknown    = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UNKNOWN);
+   menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+         menu_displaylist_lend.setting_rows,
+         sizeof(menu_displaylist_lend.setting_rows));
 
    for (i = 0; i < types; i++)
    {
-      snprintf(device_id, sizeof(device_id), "%d", devices[i]);
-
-      desc = NULL;
-      name = NULL;
-
-      if (sys_info && port < sys_info->ports.size)
-         desc = libretro_find_controller_description(
-               &sys_info->ports.data[port],
-               devices[i]);
-      if (desc)
-         name = desc->desc;
-
-      if (!name)
-      {
-         /* Find generic name. */
-         switch (devices[i])
-         {
-            case RETRO_DEVICE_NONE:
-               name = val_none;
-               break;
-            case RETRO_DEVICE_JOYPAD:
-               name = val_retropad;
-               break;
-            case RETRO_DEVICE_ANALOG:
-               name = val_retropad_an;
-               break;
-            default:
-               name = val_unknown;
-               break;
-         }
-      }
-
-      /* Add menu entry */
+      char id[16];
+      const char *label = menu_displaylist_lend_int(id + sizeof(id),
+            (int32_t)devices[i]);
       count += menu_entries_append_dropdown(info_list,
-            name,
-            device_id,
+            menu_setting_libretro_device_name(port, devices[i]), label,
             MENU_ENUM_LABEL_INPUT_BIND_DEVICE_TYPE,
             MENU_SETTING_DROPDOWN_ITEM_INPUT_DEVICE_TYPE,
             0, i, current_device == devices[i]);
