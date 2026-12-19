@@ -678,11 +678,16 @@ static void retro_task_regular_gather(void)
    task_queue_push_deferred();
    task_queue_cancel_deferred();
 
+   if (!tasks_running.front && !tasks_finished.front)
+      return;
+
    /* Detach the entire pass. Handler pushes go to the next check. */
    pass = tasks_running;
    tasks_running.front = tasks_running.back = NULL;
 
-   if (task_handler_budget_usec)
+   /* The first due handler always runs. Only a second task can
+    * require an elapsed-time check on this detached pass. */
+   if (task_handler_budget_usec && pass.front != pass.back)
       started = cpu_features_get_time_usec();
 
    while (pass.front)
@@ -734,7 +739,8 @@ static void retro_task_regular_gather(void)
     * survivors after new pushes and unvisited tasks on ties. */
    task_queue_merge_sorted(&tasks_running, &ran);
 
-   retro_task_internal_gather();
+   if (tasks_finished.front)
+      retro_task_internal_gather();
 }
 
 static void retro_task_regular_wait(retro_task_condition_fn_t cond, void* data)
@@ -1187,7 +1193,13 @@ static void retro_task_threaded_gather(void)
       slock_lock(finished_lock);
       task_queue_merge_sorted(&tasks_retiring, &tasks_finished);
       retro_atomic_store_release_int(&tasks_finished_count, 0);
+      task = tasks_retiring.front;
       slock_unlock(finished_lock);
+      if (!task)
+      {
+         in_gather = false;
+         return;
+      }
 
       /* Retire outside the lock (callbacks may push tasks, taking
        * running_lock; see the deadlock note above), pruning each
@@ -1198,8 +1210,9 @@ static void retro_task_threaded_gather(void)
       unsigned     done    = 0;
       retro_time_t started = (task_retire_budget_usec)
          ? cpu_features_get_time_usec() : 0;
-      for (;;)
+      while (task)
       {
+         retro_task_t *retired = task;
          if (!task_retire_budget_allows(done, started))
          {
             /* Leftovers: keep the early-out at the top of this
@@ -1208,27 +1221,23 @@ static void retro_task_threaded_gather(void)
             break;
          }
 
-         slock_lock(finished_lock);
-         task = tasks_retiring.front;
-         slock_unlock(finished_lock);
-
-         if (!task)
-            break;
-
          /* Callback first, while the task is still findable: it may
           * push follow-up tasks (taking running_lock), so it cannot
           * run under finished_lock. */
          retro_task_internal_retire_callback(task);
 
          slock_lock(finished_lock);
-         task_queue_remove(&tasks_retiring, task);
+         task_queue_remove(&tasks_retiring, retired);
+         /* Only this gather removes tasks. Take the next head under
+          * the same lock instead of reacquiring it each iteration. */
+         task = tasks_retiring.front;
          slock_unlock(finished_lock);
 
          /* Only now is the task unreachable from find(), so this is
           * the first point at which releasing task->state is safe. */
-         retro_task_internal_retire_cleanup(task);
+         retro_task_internal_retire_cleanup(retired);
 
-         free(task);
+         free(retired);
          done++;
       }
       }
@@ -1485,7 +1494,7 @@ static void retro_task_threaded_run_main(unsigned due)
       return;
    in_run_main = true;
 
-   if (task_handler_budget_usec)
+   if (task_handler_budget_usec && due > 1)
       started = cpu_features_get_time_usec();
 
    while (due--)
@@ -2788,7 +2797,7 @@ static void retro_task_threaded_run_main(void)
    task_main_ready.front = NULL;
    task_main_ready.back  = NULL;
 
-   if (task_handler_budget_usec)
+   if (task_handler_budget_usec && pass != tail)
       started = cpu_features_get_time_usec();
 
    while (pass)
@@ -2922,6 +2931,11 @@ static void retro_task_threaded_gather(void)
             &task_main_wakes_seen, &released);
    }
    retro_task_threaded_run_main();
+
+   /* Main-thread handlers can finish during this check. Test after
+    * their pass, before starting the retirement clock. */
+   if (!task_retire.front && !retro_atomic_load_acquire_ptr(&task_finished_stack))
+      return;
 
    {
       /* Task callbacks can re-enter this function; the nested call
