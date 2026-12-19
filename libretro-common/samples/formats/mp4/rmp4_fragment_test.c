@@ -366,6 +366,18 @@ static void test_long_track(void)
       m->buf = bytes; m->len = m->avail = count; m->num_tracks = 1;
       CHECK(rmp4_build_samples(&m->trk[0], &tables, count),
             "long track: build %u samples", count);
+      m->trk[0].pub.type = RMP4_TRACK_VIDEO;
+      m->movie_timescale = 1000;
+      m->movie_duration = 1;
+      CHECK(rmp4_duration_ns(m) == (int64_t)count * 1000000000 / 30,
+            "one-tick movie duration: use stts");
+      m->movie_duration = 0;
+      m->trk[0].play_edit_known = 1;
+      m->trk[0].pub.presentation_duration_ns = 2000000000;
+      m->trk[0].pub.presentation_delay_ns = 500000000;
+      CHECK(rmp4_duration_ns(m) == 2500000000LL, "respect track edits");
+      m->movie_duration = 3000;
+      CHECK(rmp4_duration_ns(m) == 3000000000LL, "retain movie duration");
       pts = rmp4_track_pts(m, 0, &stored);
       CHECK(pts && stored == count, "long track: retain all %u samples, got %u", count, stored);
       bytes[count - 2] = 17; bytes[count - 1] = 29;

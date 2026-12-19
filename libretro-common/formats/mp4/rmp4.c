@@ -154,6 +154,7 @@ typedef struct
    uint32_t    cursor;
    /* Movie-fragment state: trex defaults and the running decode time. */
    uint32_t    trex_dur, trex_size, trex_flags;
+   uint64_t    sample_ticks;   /* total decode time from stts */
    uint64_t    frag_dts;       /* ticks; tfdt resets it              */
    uint8_t    *codec_private_owned;
    uint8_t     opus_head[RMP4_OPUS_HEAD_MAX];
@@ -721,6 +722,7 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
             dts             += sd;
          }
       }
+      t->sample_ticks = dts;
       while (filled < count)
          t->pts[filled++] = (int64_t)dts;
    }
@@ -1613,14 +1615,31 @@ int64_t rmp4_duration_ns(const rmp4_t *m)
    if (!m) return 0;
    if (m->movie_timescale && m->movie_duration
          && m->movie_duration <= (uint64_t)INT64_MAX)
-      return rmp4_ticks_to_ns((int64_t)m->movie_duration, m->movie_timescale);
-   if (!m->fragmented) return 0;
+   {
+      duration = rmp4_ticks_to_ns((int64_t)m->movie_duration, m->movie_timescale);
+      if (m->movie_duration > 1 || m->fragmented)
+         return duration;
+   }
+   /* mp4creator can leave mvhd at one tick even for a full movie.
+    * Recover the timeline from the longest audio/video sample table,
+    * respecting edits and ignoring scene descriptor tracks. */
    for (i = 0; i < m->num_tracks; i++)
    {
       const rmp4_itrack *t = &m->trk[i];
       int64_t end;
-      if (!t->timescale || t->frag_dts > (uint64_t)INT64_MAX) continue;
-      end = rmp4_ticks_to_ns((int64_t)t->frag_dts, t->timescale);
+      uint64_t ticks = m->fragmented ? t->frag_dts : t->sample_ticks;
+      if (!t->timescale || ticks > (uint64_t)INT64_MAX) continue;
+      end = rmp4_ticks_to_ns((int64_t)ticks, t->timescale);
+      if (!m->fragmented)
+      {
+         if (t->pub.type != RMP4_TRACK_VIDEO && t->pub.type != RMP4_TRACK_AUDIO)
+            continue;
+         if (t->play_edit_known)
+            end = t->pub.presentation_duration_ns;
+         if (end < 0 || end > INT64_MAX - t->pub.presentation_delay_ns)
+            continue;
+         end += t->pub.presentation_delay_ns;
+      }
       if (end > duration) duration = end;
    }
    return duration;

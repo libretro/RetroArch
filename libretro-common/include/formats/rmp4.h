@@ -155,8 +155,8 @@ const rmp4_track *rmp4_get_track(const rmp4_t *mp4, int index);
 const uint8_t *rmp4_get_track_language(const rmp4_t *mp4, int index,
       size_t *length, enum rmp4_language_kind *kind);
 
-/* Total duration in nanoseconds (from mvhd), or 0 if the file does not
- * declare one. */
+/* Movie duration in nanoseconds. Fall back to track timing for missing
+ * or placeholder mvhd durations. Zero if unknown. */
 int64_t rmp4_duration_ns(const rmp4_t *mp4);
 
 /* Read the next elementary-stream packet in file order into *pkt.
