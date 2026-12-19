@@ -169,6 +169,8 @@ static uint8_t g_platform_android_flags  = 0;
 #ifdef HAVE_SAF
 static struct retro_vfs_authorized_location *android_vfs_authorized_locations = NULL;
 static size_t android_vfs_authorized_locations_count = 0;
+/* A successful empty permission query has no array to mark it cached. */
+static bool android_vfs_authorized_locations_valid = false;
 #endif
 #else
 #define PROC_APM_PATH                    "/proc/apm"
@@ -1927,6 +1929,7 @@ static void android_vfs_authorized_locations_free(void)
 {
    size_t i;
 
+   android_vfs_authorized_locations_valid = false;
    if (!android_vfs_authorized_locations)
       return;
 
@@ -2021,6 +2024,7 @@ static bool android_vfs_authorized_locations_refresh(void)
       }
    }
    (*env)->DeleteLocalRef(env, trees);
+   android_vfs_authorized_locations_valid = true;
    return true;
 }
 
@@ -2030,11 +2034,11 @@ bool android_get_vfs_authorized_locations(
    if (!g_android || !g_android->have_saf)
       return false;
 
-   if (!android_vfs_authorized_locations && !android_vfs_authorized_locations_refresh())
-      return false;
-
    if (!locations)
       return true;
+
+   if (!android_vfs_authorized_locations_valid && !android_vfs_authorized_locations_refresh())
+      return false;
 
    locations->locations = android_vfs_authorized_locations;
    locations->count     = android_vfs_authorized_locations_count;
