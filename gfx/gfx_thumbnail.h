@@ -630,6 +630,11 @@ unsigned gfx_thumbnail_anim_threads_wanted(void);
 /* Main-thread identity check for an installed preview session. */
 bool gfx_thumbnail_has_file(const gfx_thumbnail_t *thumbnail, const char *path);
 
+/* Continue a main-thread batch after animate or animate_group has
+ * collected retired players for the first visible entry. */
+void gfx_thumbnail_advance(gfx_thumbnail_t *thumbnail,
+      retro_time_t current_time);
+
 /* Advance related slots in order with one retirement pass. The second
  * and third slots are optional. */
 void gfx_thumbnail_animate_group(gfx_thumbnail_t *first,

@@ -2,6 +2,12 @@
  * explicit native mode presents and captures the fullscreen movie. */
 #if defined(TEST_MATERIALUI)
 #include "../../../gfx/gfx_thumbnail.h"
+static unsigned test_groups;
+static unsigned test_followers;
+#define gfx_thumbnail_animate_group(a, b, c, now) \
+   do { test_groups++; gfx_thumbnail_animate_group(a, b, c, now); } while (0)
+#define gfx_thumbnail_advance(slot, now) \
+   do { test_followers++; gfx_thumbnail_advance(slot, now); } while (0)
 static gfx_thumbnail_t *test_row_thumbnail;
 static unsigned test_preview_width;
 static unsigned test_shader_taps;
@@ -16,6 +22,8 @@ static bool test_shader_tap(void *user)
       gfx_thumbnail_draw(user, video, thumb, x, y, dims, align, alpha, scale, shadow); } while (0)
 #include "../../../menu/drivers/materialui.c"
 #undef gfx_thumbnail_draw
+#undef gfx_thumbnail_animate_group
+#undef gfx_thumbnail_advance
 typedef materialui_handle_t test_viewer_t;
 #define TEST_IDENT "glui"
 static bool test_showing(test_viewer_t *v) { return (v->flags&MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)!=0; }
@@ -689,7 +697,11 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       materialui_render(mui, mui->last_dims, false);
       nodes[0].thumbnails.primary.delay_timer = 1;
       nodes[63].thumbnails.secondary.delay_timer = 1;
+      test_groups = test_followers = 0;
       materialui_render(mui, mui->last_dims, false);
+      CHECK("one retirement pass advances all visible dual-icon pairs",
+            test_groups == 1 && mui->last_onscreen_entry > mui->first_onscreen_entry
+            && test_followers == 2 * (mui->last_onscreen_entry - mui->first_onscreen_entry));
       CHECK("idle playlist skips both offscreen ranges",
             mui->first_onscreen_entry == 16 && mui->last_onscreen_entry < 32
             && nodes[0].thumbnails.primary.delay_timer == 1

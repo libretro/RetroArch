@@ -1382,7 +1382,7 @@ static void gfx_thumbnail_reap_players(void)
  * MUST be called on the main thread, once per frame, for every visible
  * thumbnail (menu drivers do this from their main-thread iterate step).
  * Retired players are collected by the caller. */
-static void gfx_thumbnail_advance(gfx_thumbnail_t *thumbnail,
+void gfx_thumbnail_advance(gfx_thumbnail_t *thumbnail,
       retro_time_t current_time)
 {
    int64_t now = (int64_t)current_time;

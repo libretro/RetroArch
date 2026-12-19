@@ -4831,6 +4831,21 @@ static bool materialui_render_process_entry_default(
    return !last_entry_found;
 }
 
+/* Only the first visible row needs to collect retired media players.
+ * The scan may start earlier to release rows that scrolled off screen. */
+static void materialui_animate_row(gfx_thumbnail_t *primary,
+      gfx_thumbnail_t *secondary, bool first, retro_time_t now)
+{
+   if (first)
+      gfx_thumbnail_animate_group(primary, secondary, NULL, now);
+   else
+   {
+      gfx_thumbnail_advance(primary, now);
+      if (secondary)
+         gfx_thumbnail_advance(secondary, now);
+   }
+}
+
 /* Used for 'list view' playlists *with*
  * thumbnails
  * > MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_SMALL
@@ -4853,10 +4868,10 @@ static bool materialui_render_process_entry_playlist_thumb_list(
     * still images) */
    if (on_screen)
    {
-      gfx_thumbnail_animate_group(&node->thumbnails.primary,
+      materialui_animate_row(&node->thumbnails.primary,
             (mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED)
                ? &node->thumbnails.secondary : NULL,
-            NULL, menu_driver_get_current_time());
+            entry_idx == mui->first_onscreen_entry, menu_st->current_time_us);
    }
 
    /* Load thumbnails for all on-screen entries
@@ -4905,8 +4920,9 @@ static bool materialui_render_process_entry_playlist_dual_icon(
     * still images) */
    if (on_screen)
    {
-      gfx_thumbnail_animate_group(&node->thumbnails.primary,
-            &node->thumbnails.secondary, NULL, menu_driver_get_current_time());
+      materialui_animate_row(&node->thumbnails.primary,
+            &node->thumbnails.secondary,
+            entry_idx == mui->first_onscreen_entry, menu_st->current_time_us);
    }
 
    /* Load thumbnails for all on-screen entries
