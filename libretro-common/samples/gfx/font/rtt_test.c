@@ -173,6 +173,20 @@ static void test_font(const char *name, const uint8_t *data, size_t size,
          near((float)area(bitmap, 80, 80), 3600.0f, 1.0f)
          && near(bitmap[11 * 80 + 10], 128, 1) && near(bitmap[11 * 80 + 70], 128, 1));
 
+   /* Both vertical edges lie outside the bitmap. Clamping them to
+    * opposite borders must preserve the partial first and last rows. */
+   rtt_render_glyph_at(&f, &sc, bitmap, 16, 80, 16, s, s, 20.0f, -70.5f, 1, 0);
+   check("horizontally clipped square: half rows at both ends",
+         near(bitmap[10 * 16], 128, 1) && near(bitmap[70 * 16 + 15], 128, 1)
+         && bitmap[11 * 16 + 15] == 255 && bitmap[71 * 16] == 0);
+
+   /* Both endpoints of each vertical edge fall in the same row. */
+   rtt_render_glyph_at(&f, &sc, bitmap16, 16, 2, 16, s, 1.0f / 1200.0f,
+         20.0f, -0.75f, 1, 1);
+   check("subpixel height: only the first row is half covered",
+         near(bitmap16[0], 32768, 1) && near(bitmap16[15], 32768, 1)
+         && bitmap16[16] == 0);
+
    /* The circle is radius 40 pixels: pi * 1600 */
    rtt_set_flatness(&f, 0.05f);
    rtt_render_glyph_at(&f, &sc, bitmap, 100, 100, 100, s, s, 0.0f, -90.0f, 2, 0);

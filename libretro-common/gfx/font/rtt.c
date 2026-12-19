@@ -810,7 +810,7 @@ static void rtt__acc_line(rtt__raster_t *r, float x0, float y0,
 
    if (y1 <= 0.0f || y0 >= (float)r->h)
       return;
-   dxdy = (x1 - x0) / (y1 - y0);
+   dxdy = x0 == x1 ? 0.0f : (x1 - x0) / (y1 - y0);
    if (y0 < 0.0f)
    {
       x0 -= dxdy * y0;
@@ -823,9 +823,41 @@ static void rtt__acc_line(rtt__raster_t *r, float x0, float y0,
    }
 
    y     = (int)y0;
-   ylast = (int)ceil((double)y1) - 1;
+   /* After clipping, truncation gives the last covered row unless
+    * the lower endpoint lies exactly on a row boundary. */
+   ylast = (int)y1;
+   if ((float)ylast == y1)
+      ylast--;
    if (ylast >= r->h)
       ylast = r->h - 1;
+
+   /* A vertical edge contributes to the same two columns on every
+    * scanline. Only the first and last row can have partial height. */
+   if (dxdy == 0.0f)
+   {
+      int ix;
+      float frac;
+      if (x0 < 0.0f) x0 = 0.0f;
+      if (x0 > fw)   x0 = fw;
+      ix = (int)x0;
+      if (ix >= W) ix = W - 1;
+      frac = x0 - (float)ix;
+      for (; y <= ylast; y++)
+      {
+         float *row = r->acc + (size_t)y * (size_t)(W + 2);
+         float top = (float)y;
+         float bot = top + 1.0f;
+         float d;
+         if (top < y0) top = y0;
+         if (bot > y1) bot = y1;
+         d = dir * (bot - top);
+         if (ix + 2 > r->rowmax[y])
+            r->rowmax[y] = ix + 2;
+         row[ix]     += d * (1.0f - frac);
+         row[ix + 1] += d * frac;
+      }
+      return;
+   }
 
    for (; y <= ylast; y++)
    {
