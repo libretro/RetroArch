@@ -522,7 +522,7 @@ static bool input_autoconfigure_index_begin(
    snprintf(index_key, sizeof(index_key), "f%u", file_idx);
    config_set_string(autoconfig_handle->index_build, index_key,
          entry_name);
-   snprintf(index_key, sizeof(index_key), "s%u", file_idx);
+   index_key[0] = 's';
    /* Written as int to stay symmetric with the config_get_int the
     * verify step reads it back with; a profile anywhere near that
     * bound is not a profile.  Oversized files record 0, which the
@@ -745,6 +745,15 @@ static config_file_t *input_autoconfigure_index_try(
    {
       int i;
       char index_key[32];
+      int key_len = snprintf(index_key, sizeof(index_key), "i%u_0", fi);
+
+      if (key_len <= 0 || (size_t)key_len >= sizeof(index_key))
+      {
+         config_file_free(index_conf);
+         return NULL;
+      }
+
+      /* Only the last digit changes across a profile's ten slots. */
       for (i = 0; i < 10; i++)
       {
          struct config_entry_list *entry;
@@ -755,7 +764,7 @@ static config_file_t *input_autoconfigure_index_try(
          const char *config_phys;
          size_t device_len;
 
-         snprintf(index_key, sizeof(index_key), "i%u_%d", fi, i);
+         index_key[key_len - 1] = (char)('0' + i);
          if (     !(entry = config_get_entry(index_conf, index_key))
                || !entry->value)
             continue;
@@ -822,7 +831,7 @@ static config_file_t *input_autoconfigure_index_try(
       fill_pathname_join_special(path, dir, entry->value,
             path_size);
 
-      snprintf(index_key, sizeof(index_key), "s%d", best_file);
+      index_key[0] = 's';
       {
          int tmp_int = 0;
          if (config_get_int(index_conf, index_key, &tmp_int))
