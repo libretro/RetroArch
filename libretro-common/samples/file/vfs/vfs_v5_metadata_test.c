@@ -251,8 +251,10 @@ static void test_copy(const char *dir)
    CHECK(path_get_size(dst) == (int64_t)BIG_SIZE, "copy has the right size");
    CHECK(!path_is_readonly(dst), "copy is writable");
 
-#if defined(__linux__) && defined(VFS_COPY_TEST_FAKE_CFR) && VFS_COPY_TEST_FAKE_CFR == 0
-   /* A declined first request must keep the original open files. */
+#if defined(__linux__) && defined(VFS_COPY_TEST_FAKE_CFR) \
+      && (VFS_COPY_TEST_FAKE_CFR == 0 || VFS_COPY_TEST_FAKE_CFR == 3)
+   /* A kernel refusal must keep the original open files and budget,
+    * even if part of the step has already been copied. */
    {
       struct retro_vfs_copy_handle *h = filestream_copy_begin(src, dst,
             RETRO_VFS_COPY_OVERWRITE);
@@ -260,10 +262,12 @@ static void test_copy(const char *dir)
       if (h)
       {
          char moved[512];
+         int64_t done = 0;
          snprintf(moved, sizeof(moved), "%s/moved.bin", dir);
          CHECK(rename(src, moved) == 0, "rename open source");
-         CHECK(filestream_copy_step(h, 4093, NULL, NULL)
-               == RETRO_VFS_COPY_RUNNING, "fallback keeps open source");
+         CHECK(filestream_copy_step(h, 4093, &done, NULL)
+               == RETRO_VFS_COPY_RUNNING && done == 4093,
+               "fallback keeps open source and remaining step budget");
          CHECK(filestream_copy_step(h, BIG_SIZE, NULL, NULL)
                == RETRO_VFS_COPY_DONE, "fallback completes on next step");
          CHECK(filestream_copy_close(h) == 0 && files_equal(moved, dst),

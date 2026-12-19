@@ -158,6 +158,7 @@ ifeq ($(VFS_NATIVE),0)
 endif
 
 # FAKE_CFR=0 declines the first request with EXDEV.
+# FAKE_CFR=3 declines after a short successful request.
 # FAKE_CFR=1 stands in a copy_file_range that copies to EOF whatever
 # len it was given (what gVisor was observed doing); FAKE_CFR=2 one
 # that copies three times len.  Both exercise vfs_v5_metadata_test's

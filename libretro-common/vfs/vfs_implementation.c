@@ -6545,12 +6545,12 @@ static int vfs_copy_adopt_files(struct retro_vfs_copy_handle *h)
 }
 #endif
 
-/* Opens the portable path's two ends.  With @resume the
- * destination is opened in place (no truncate) and both ends are
- * positioned at h->done, for taking over a copy another path started.
- * Returns 0 or -1. */
-static int vfs_copy_open_portable(struct retro_vfs_copy_handle *h, bool resume)
+/* A partial kernel copy must resume at the completed byte count
+ * without truncating the destination, regardless of why it stopped. */
+static int vfs_copy_open_portable(struct retro_vfs_copy_handle *h)
 {
+   bool resume = h->done > 0;
+
    /* No point in a buffer larger than what is left to copy. */
    {
       int64_t left = h->total - h->done;
@@ -6591,8 +6591,11 @@ static int vfs_copy_open_portable(struct retro_vfs_copy_handle *h, bool resume)
       if (!h->out)
          return -1;
    }
-   if (resume && h->done > 0)
+   if (resume)
    {
+#if defined(VFS_HAVE_COPY_FILE_RANGE)
+      h->resumed = true;
+#endif
       if (     retro_vfs_file_seek_impl(h->in,  h->done, RETRO_VFS_SEEK_POSITION_START) < 0
             || retro_vfs_file_seek_impl(h->out, h->done, RETRO_VFS_SEEK_POSITION_START) < 0)
          return -1;
@@ -6747,6 +6750,19 @@ static int vfs_copy_open_linux(struct retro_vfs_copy_handle *h)
    return 1;
 }
 
+/* A refusal can arrive after earlier requests in the same step.
+ * Only the unused budget is available to the portable loop. */
+static int vfs_copy_fallback_linux(struct retro_vfs_copy_handle *h,
+      int64_t budget, int err)
+{
+   if (err != EXDEV && err != ENOSYS && err != EINVAL
+         && err != EOPNOTSUPP && err != EPERM)
+      return RETRO_VFS_COPY_FAILED;
+   if (vfs_copy_open_portable(h) != 0)
+      return RETRO_VFS_COPY_FAILED;
+   return vfs_copy_step_portable(h, budget);
+}
+
 static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
 {
    while (budget > 0 && h->done < h->total)
@@ -6756,6 +6772,7 @@ static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
       long long off_in  = (long long)h->done;
       long long off_out = (long long)h->done;
       ssize_t n;
+      int err;
       if ((int64_t)want > budget)
          want = (size_t)budget;
       /* Every argument widened to long: syscall() reads its varargs
@@ -6766,6 +6783,22 @@ static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
       (void)off_out;
       errno = EXDEV;
       n = -1;
+#elif defined(VFS_COPY_TEST_FAKE_CFR) && VFS_COPY_TEST_FAKE_CFR == 3
+      /* A successful short request followed by a refusal within
+       * the same step. Keep the explicit-offset descriptor semantics. */
+      if (!h->done)
+      {
+         char tmp[1024];
+         n = pread(h->in_fd, tmp, want < sizeof(tmp) ? want : sizeof(tmp),
+               (off_t)off_in);
+         if (n > 0)
+            n = pwrite(h->out_fd, tmp, (size_t)n, (off_t)off_out);
+      }
+      else
+      {
+         errno = EOPNOTSUPP;
+         n = -1;
+      }
 #elif defined(VFS_COPY_TEST_FAKE_CFR)
       /* Test-only stand-in for a kernel that ignores len and copies to
        * EOF (what gVisor was seen doing): the samples build with this
@@ -6788,19 +6821,15 @@ static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
       n = (ssize_t)syscall(SYS_copy_file_range, (long)h->in_fd, (long)&off_in,
             (long)h->out_fd, (long)&off_out, (long)want, 0L);
 #endif
+      err = n < 0 ? errno : 0;
       VFS_COPY_DBG("copy_file_range: want %lu at %lld -> %ld errno %d (budget %lld total %lld)\n",
-            (unsigned long)want, (long long)h->done, (long)n, n < 0 ? errno : 0,
+            (unsigned long)want, (long long)h->done, (long)n, err,
             (long long)budget, (long long)h->total);
       if (n < 0)
       {
-         if (h->done == 0 && (errno == EXDEV || errno == ENOSYS
-                  || errno == EINVAL || errno == EOPNOTSUPP || errno == EPERM))
-         {
-            if (vfs_copy_open_portable(h, false) != 0)
-               return RETRO_VFS_COPY_FAILED;
-            return vfs_copy_step_portable(h, budget);
-         }
-         return RETRO_VFS_COPY_FAILED;
+         if (err == EINTR)
+            continue;
+         return vfs_copy_fallback_linux(h, budget, err);
       }
       if (n == 0)
          break; /* src shrank under us; what we have is the file */
@@ -6822,9 +6851,8 @@ static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
    {
       /* Continue this copy on the portable path from where the
        * kernel left it. */
-      if (vfs_copy_open_portable(h, true) != 0)
+      if (vfs_copy_open_portable(h) != 0)
          return RETRO_VFS_COPY_FAILED;
-      h->resumed = true;
       return RETRO_VFS_COPY_RUNNING;
    }
    if (h->done >= h->total || budget > 0)
@@ -6972,7 +7000,7 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
 #endif
    (void)native;
    (void)kernel;
-   if (vfs_copy_open_portable(h, false) != 0)
+   if (vfs_copy_open_portable(h) != 0)
       goto fail;
    return h;
 
