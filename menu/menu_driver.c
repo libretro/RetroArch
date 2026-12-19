@@ -12097,6 +12097,7 @@ int generic_menu_entry_action(
                ? selection_buf->list[old_selection].entry_idx : 0;
          const char *preview_path = NULL;
          char *preview_copy = NULL;
+         struct file_list_strings *preview_strings = NULL;
 
          if (old_selection < old_size && selection_buf->list[old_selection].path)
          {
@@ -12104,11 +12105,17 @@ int generic_menu_entry_action(
             old_type = selected->type;
             if (menu_dirwalk_preview_active() || menu_displaylist_filebrowser_pending())
             {
-               /* The menu loop's action snapshot survives this list rebuild.
-                * A move or a truncated snapshot needs its own full name. */
+               /* Prefer the action snapshot. After a move or truncation,
+                * keep the immutable name pool alive across the rebuild. */
                if (entry == &menu_st->iterate_entry && i == old_selection
                      && string_is_equal(entry->path, selected->path))
                   preview_path = entry->path;
+               else if (file_list_strings_has(selection_buf->strings, selected->path))
+               {
+                  preview_strings = selection_buf->strings;
+                  file_list_strings_retain(preview_strings);
+                  preview_path = selected->path;
+               }
                else
                {
                   preview_copy = strdup(selected->path);
@@ -12145,7 +12152,9 @@ int generic_menu_entry_action(
                      menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
                }
             }
-            if (preview_copy)
+            if (preview_strings)
+               file_list_strings_release(preview_strings);
+            else if (preview_copy)
                free(preview_copy);
          }
          else if (keep_sorted_game)
