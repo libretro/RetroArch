@@ -77,6 +77,8 @@ bool image_transfer_anim_stream_set_argb(void *s, enum image_type_enum t, int a)
 
 /* Video drawing is outside this audio test; accidental calls fail loudly. */
 uint64_t mem_stats_free(void) { abort(); return 0; }
+enum image_type_enum image_texture_get_type_len(const char *p, size_t len)
+{ (void)p; (void)len; abort(); return IMAGE_TYPE_NONE; }
 enum image_type_enum image_texture_get_type(const char *p)
 { (void)p; abort(); return IMAGE_TYPE_NONE; }
 void *image_transfer_anim_stream_new_hw_avail(void *b, size_t n, size_t a,
@@ -469,6 +471,7 @@ static int prepared_session(const char *path, bool s16, bool webm,
    void *demux = NULL;
    enum audio_type_enum type = AUDIO_TYPE_AAC;
    enum image_type_enum container = webm ? IMAGE_TYPE_WEBM : IMAGE_TYPE_MP4;
+   int reference_track = track;
    size_t size, got, frames = 123, resident = 0;
    bool reserved = false;
    unsigned rate, channels, i, steps;
@@ -482,11 +485,15 @@ static int prepared_session(const char *path, bool s16, bool webm,
    data = (uint8_t*)malloc(size);
    if (!data || fread(data, 1, size, file) != size) goto done;
    if (webm) type = audio_transfer_webm_audio_track_type(data, size, track);
-   else type = audio_transfer_mp4_audio_track_type(data, size, size, track);
+   else type = audio_transfer_mp4_resolve_track(data, size, size, track, &reference_track);
    reference = audio_transfer_new(type);
    if (!reference) goto done;
    audio_transfer_set_buffer_ptr(reference, type, data, size);
-   if (!audio_transfer_set_container_track(reference, type, track)) goto done;
+   if (type == AUDIO_TYPE_MP3)
+      audio_transfer_set_avail(reference, type, size);
+   else
+      reference_track = track;
+   if (!audio_transfer_set_container_track(reference, type, reference_track)) goto done;
    if (!audio_transfer_start(reference, type)
          || !audio_transfer_info(reference, type, &channels, &rate, NULL)
          || !channels || channels > 2) goto done;
@@ -1220,6 +1227,9 @@ int main(int argc, char **argv)
       return prepared_session(argv[3], false, selected_webm, 50000, 2)
          | prepared_session(argv[3], true, selected_webm, 50000, 2);
    }
+   if (argc == 3 && !strcmp(argv[1], "--mpeg-seek"))
+      return prepared_session(argv[2], false, false, 15000000, -1)
+         | prepared_session(argv[2], true, false, 5000000, -1);
    if (argc == 3 && !strcmp(argv[1], "--ac3-seek"))
       return prepared_session(argv[2], false, false, 3000000, -1)
          | prepared_session(argv[2], true, false, 1000000, -1);

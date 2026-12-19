@@ -1157,16 +1157,22 @@ static gfx_anim_preview_audio_prepared_t *gfx_anim_preview_audio_prepare_track(
    else
 #endif
    {
+      int resolved = track;
       a->type = p->type == IMAGE_TYPE_WEBM
          ? audio_transfer_webm_audio_track_type(base, initial_hi, track)
-         : audio_transfer_mp4_audio_track_type(base, len, initial_hi, track);
+         : audio_transfer_mp4_resolve_track(base, len, initial_hi, track, &resolved);
       a->mixer_type = p->type == IMAGE_TYPE_WEBM
          ? AUDIO_MIXER_TYPE_WEBA : AUDIO_MIXER_TYPE_M4A;
       if (a->type != AUDIO_TYPE_AAC && a->type != AUDIO_TYPE_OPUS
             && a->type != AUDIO_TYPE_VORBIS && a->type != AUDIO_TYPE_FLAC
             && a->type != AUDIO_TYPE_AC3 && a->type != AUDIO_TYPE_MP3) goto failed;
       if (a->type == AUDIO_TYPE_MP3)
+      {
+         /* Automatic selection (-1) means raw input to the MPEG decoder.
+          * Prepare the same MP4 track the mixer will use. */
+         track = resolved;
          a->mixer_type = AUDIO_MIXER_TYPE_MP3;
+      }
       a->sound = a->mixer_type == AUDIO_MIXER_TYPE_WEBA
          ? audio_mixer_load_weba_track((void*)base, len, initial_hi, track)
          : audio_mixer_load_m4a_track_avail((void*)base, len, initial_hi, track);
