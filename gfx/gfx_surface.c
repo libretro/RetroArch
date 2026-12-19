@@ -1447,19 +1447,17 @@ bool gfx_surface_submit_buffer(gfx_surface_t *s,
       bool supports_rgba)
 {
    image_texture_request_t req;
-   struct texture_image *img;
+   struct texture_image img = {0};
    if (!s || !buf || !len)
       return false;
-   if (!(img = (struct texture_image*)calloc(1, sizeof(*img))))
-      return false;
    gfx_surface_image_request(&req, supports_rgba, GFX_SURFACE_REQ_COMPRESSED);
-   if (!image_texture_load_buffer_request(img, type, buf, len, &req,
+   if (!image_texture_load_buffer_request(&img, type, buf, len, &req,
             NULL, NULL))
-   {
-      free(img);
       return false;
-   }
-   return gfx_surface_submit_image(s, img);
+   if (gfx_surface_take_image(s, &img))
+      return true;
+   image_texture_free(&img);
+   return false;
 }
 
 bool gfx_surface_take_image(gfx_surface_t *s, struct texture_image *img)
@@ -1551,18 +1549,16 @@ bool gfx_surface_submit_file(gfx_surface_t *s, const char *path,
       bool supports_rgba)
 {
    image_texture_request_t req;
-   struct texture_image *img;
+   struct texture_image img = {0};
    if (!s || !path || !*path)
       return false;
-   if (!(img = (struct texture_image*)calloc(1, sizeof(*img))))
-      return false;
    gfx_surface_image_request(&req, supports_rgba, GFX_SURFACE_REQ_COMPRESSED);
-   if (!image_texture_load_request(img, path, &req, NULL, NULL))
-   {
-      free(img);
+   if (!image_texture_load_request(&img, path, &req, NULL, NULL))
       return false;
-   }
-   return gfx_surface_submit_image(s, img);
+   if (gfx_surface_take_image(s, &img))
+      return true;
+   image_texture_free(&img);
+   return false;
 }
 
 /* At most this many decodes in hand before they go up, whatever

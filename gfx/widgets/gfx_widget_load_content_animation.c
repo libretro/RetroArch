@@ -235,30 +235,20 @@ static void gfx_widget_load_content_animation_load_icon(void)
       if (state->icon_size)
       {
          image_texture_request_t req;
-         /* On the heap: gfx_surface_submit_image takes the image,
-          * struct and pixels both, and frees it once uploaded */
-         struct texture_image *img = (struct texture_image*)
-            calloc(1, sizeof(*img));
+         struct texture_image img = {0};
          req.rgba            = gfx_surface_wants_rgba();
          req.want_10bit      = false;
          req.want_fp16       = false;
          req.want_compressed = false;
          req.jpeg_thumbnail  = true;
-         if (img)
+         img.supports_rgba = req.rgba;
+         if (image_texture_load_request_sink(&img, state->current->icon_path, &req,
+                  state->icon_size, &image_texture_downscale_sink))
          {
-            img->supports_rgba = req.rgba;
-            if (image_texture_load_request_sink(img, state->current->icon_path, &req,
-                     state->icon_size, &image_texture_downscale_sink))
-            {
-               image_texture_scale(img, 0, state->icon_size);
-               gfx_surface_submit_image(state->icon_texture, img);
-            }
-            else
-            {
-               image_texture_free(img);
-               free(img);
-            }
+            image_texture_scale(&img, 0, state->icon_size);
+            gfx_surface_take_image(state->icon_texture, &img);
          }
+         image_texture_free(&img);
       }
       else
          gfx_surface_submit_file(state->icon_texture, state->current->icon_path,

@@ -2912,27 +2912,30 @@ static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
    unsigned x, y;
    unsigned size = MUI_MASK_SIZE * scale;
    unsigned corner = MUI_CORNER * scale;
-   struct texture_image *img = (struct texture_image*)calloc(1, sizeof(*img));
-   if (!img)
+   struct texture_image img = {0};
+   img.width = img.height = size;
+   img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
+   if (!img.pixels)
       return;
-   img->width = img->height = size;
-   img->pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
-   if (!img->pixels)
+   /* The mask is even-sized and symmetric about both axes. */
+   for (y = 0; y < size / 2; y++)
    {
-      free(img);
-      return;
-   }
-   for (y = 0; y < size; y++)
-      for (x = 0; x < size; x++)
+      uint32_t *top = img.pixels + y * size;
+      uint32_t *bottom = img.pixels + (size - 1 - y) * size;
+      float dy = MAX(0.0f, (float)corner - y - 0.5f);
+      for (x = 0; x < size / 2; x++)
       {
-         float dx = MAX(0.0f, (float)corner - MIN(x, size - 1 - x) - 0.5f);
-         float dy = MAX(0.0f, (float)corner - MIN(y, size - 1 - y) - 0.5f);
+         float dx = MAX(0.0f, (float)corner - x - 0.5f);
          float coverage = corner + 0.5f - sqrtf(dx * dx + dy * dy);
          unsigned alpha = (unsigned)(255.0f * MAX(0.0f, MIN(coverage, 1.0f)));
-         img->pixels[y * size + x] = (alpha << 24) | 0xffffff;
+         uint32_t pixel = (alpha << 24) | 0xffffff;
+         top[x] = top[size - 1 - x] = pixel;
+         bottom[x] = bottom[size - 1 - x] = pixel;
       }
-   gfx_surface_submit_image(gfx_surface_still(slot,
-            gfx_display_texture_filter()), img);
+   }
+   if (!gfx_surface_take_image(gfx_surface_still(slot,
+            gfx_display_texture_filter()), &img))
+      image_texture_free(&img);
 }
 
 /* Draw the browser symbols once on a 24-unit grid. Their white masks
@@ -2944,16 +2947,11 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
    for (icon = 0; icon < MUI_BROWSER_ICON_COUNT; icon++)
    {
       unsigned x, y;
-      struct texture_image *img = (struct texture_image*)calloc(1, sizeof(*img));
-      if (!img)
+      struct texture_image img = {0};
+      img.width = img.height = size;
+      img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
+      if (!img.pixels)
          return;
-      img->width = img->height = size;
-      img->pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
-      if (!img->pixels)
-      {
-         free(img);
-         return;
-      }
       for (y = 0; y < size; y++)
          for (x = 0; x < size; x++)
          {
@@ -3025,10 +3023,11 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
                dy = py - (6 + 6*row);
             }
             coverage = 0.5f + scale * (1.0f - sqrtf(dx*dx + dy*dy));
-            img->pixels[y*size+x] = ((uint32_t)(255 * MAX(0.0f, MIN(1.0f, coverage))) << 24) | 0xffffff;
+            img.pixels[y*size+x] = ((uint32_t)(255 * MAX(0.0f, MIN(1.0f, coverage))) << 24) | 0xffffff;
          }
-      gfx_surface_submit_image(gfx_surface_still(&mui->textures.browser_icons[icon],
-               gfx_display_texture_filter()), img);
+      if (!gfx_surface_take_image(gfx_surface_still(&mui->textures.browser_icons[icon],
+               gfx_display_texture_filter()), &img))
+         image_texture_free(&img);
    }
 }
 

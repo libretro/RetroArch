@@ -7419,25 +7419,23 @@ bool menu_display_submit_wallpaper_file(struct gfx_surface *s,
       const char *path, bool supports_rgba)
 {
    image_texture_request_t req;
-   struct texture_image *img;
+   struct texture_image img = {0};
    unsigned cap = menu_display_wallpaper_cap();
    if (!cap)
       return gfx_surface_submit_file(s, path, supports_rgba);
    if (!s || !path || !*path)
       return false;
-   if (!(img = (struct texture_image*)calloc(1, sizeof(*img))))
-      return false;
    gfx_surface_image_request(&req, supports_rgba, GFX_SURFACE_REQ_COMPRESSED);
-   if (!image_texture_load_request_sink(img, path, &req, cap,
+   if (!image_texture_load_request_sink(&img, path, &req, cap,
             &image_texture_downscale_sink))
-   {
-      free(img);
       return false;
-   }
    /* The formats no decoder streams, reduced the ordinary way; one
     * already at its size is left as it is */
-   image_texture_scale(img, 0, cap);
-   return gfx_surface_submit_image(s, img);
+   image_texture_scale(&img, 0, cap);
+   if (gfx_surface_take_image(s, &img))
+      return true;
+   image_texture_free(&img);
+   return false;
 }
 
 void menu_display_handle_wallpaper_upload(

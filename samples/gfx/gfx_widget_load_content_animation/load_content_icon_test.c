@@ -7,10 +7,8 @@
  * the animation from a thread other than the owner's and checks
  * that the owner loads the icon the directory holds.
  *
- * The widget's source is included, for its state.  gfx_surface_submit_image
- * is stubbed to free the image it is given, as the real one does, so
- * an icon handed over from the stack fails here (ASan in CI) instead of
- * corrupting the heap in RetroArch. */
+ * The widget's source is included for its state. The surface takes
+ * the pixels while the widget retains its local descriptor. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,7 +102,10 @@ bool image_texture_load_request_sink(struct texture_image *img,
       const char *path, const image_texture_request_t *req,
       unsigned cap, const struct image_row_sink *sink)
 {
-   (void)img; (void)req;
+   (void)req;
+   img->pixels = (uint32_t*)calloc(1, sizeof(uint32_t));
+   if (!img->pixels)
+      return false;
    strlcpy(submitted, path, sizeof(submitted));
    capped_at = (sink == &image_texture_downscale_sink) ? cap : 0;
    return true;
@@ -112,12 +113,17 @@ bool image_texture_load_request_sink(struct texture_image *img,
 bool image_texture_scale(struct texture_image *img,
       unsigned upscale_threshold, unsigned downscale_cap)
 { (void)img; (void)upscale_threshold; (void)downscale_cap; return true; }
-/* Takes the image, as the real one does: a struct not from the heap
- * would crash in free() here, as it did in RetroArch */
 void image_texture_free(struct texture_image *img)
 { free(img->pixels); img->pixels = NULL; }
-bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
-{ (void)s; image_texture_free(img); free(img); capped_submits++; return true; }
+bool gfx_surface_take_image(gfx_surface_t *s, struct texture_image *img)
+{
+   (void)s;
+   if (!img->pixels)
+      return false;
+   image_texture_free(img);
+   capped_submits++;
+   return true;
+}
 bool gfx_surface_wants_rgba(void) { return true; }
 enum texture_filter_type gfx_display_texture_filter(void)
 { return (enum texture_filter_type)0; }

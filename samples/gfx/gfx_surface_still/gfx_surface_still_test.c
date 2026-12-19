@@ -341,9 +341,8 @@ bool image_texture_load_buffer_request(struct texture_image *img,
       const image_texture_request_t *req,
       bool (*should_abort)(void *ud), void *ud)
 {
-   (void)img; (void)type; (void)s; (void)len; (void)req;
-   (void)should_abort; (void)ud;
-   return false;
+   return type == IMAGE_TYPE_PNG && s && len == 1
+      && image_texture_load_request(img, "16", req, should_abort, ud);
 }
 
 void image_texture_narrow_10bit(struct texture_image *img)
@@ -1290,6 +1289,25 @@ int main(void)
             "queued replacement did not complete");
       gfx_surface_free(s);
       CHECK(!st_live, "taken images leaked a texture");
+   }
+
+   /* Single decodes keep only the pixels past the submit call. */
+   {
+      gfx_surface_t *s = gfx_surface_new_still(TEXTURE_FILTER_NEAREST);
+      CHECK(!gfx_surface_submit_file(s, "0", true) && !s->payload,
+            "failed decode retained a payload");
+      CHECK(gfx_surface_submit_file(s, "8", true) && s->inflight
+            && s->payload == s->img.pixels && s->payload_free == free,
+            "file submission did not transfer pixels");
+      st_flush();
+      CHECK(gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, "x", 1, true)
+            && s->inflight && s->payload == s->img.pixels
+            && s->payload_free == free, "buffer did not transfer pixels");
+      st_flush();
+      CHECK(!s->payload && VIDEO_SCALE_W(s->dims) == 16,
+            "buffer upload did not complete");
+      gfx_surface_free(s);
+      CHECK(!st_live, "single uploads leaked a texture");
    }
 
    /* 8. direct: the image goes up at once */
