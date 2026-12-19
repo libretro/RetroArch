@@ -446,8 +446,6 @@ static bool rzipstream_init_stream(
          if (!stream->deflate_backend->define(
                stream->deflate_stream, "level", RZIP_ZSTD_LEVEL))
             return false;
-         stream->in_buf_size  = stream->chunk_size;
-         stream->out_buf_size = (uint32_t)rzstd_compress_bound(stream->chunk_size);
       }
       else
 #endif
@@ -462,24 +460,8 @@ static bool rzipstream_init_stream(
          if (!stream->deflate_backend->define(
                stream->deflate_stream, "level", RZIP_COMPRESSION_LEVEL))
             return false;
-
-         /* Buffers
-          * > Input: uncompressed
-          * > Output: compressed */
-         stream->in_buf_size  = stream->chunk_size;
-         stream->out_buf_size = stream->chunk_size * 2;
-         /* > Account for minimum zlib overhead
-          *   of 11 bytes... */
-         stream->out_buf_size =
-               (stream->out_buf_size < (stream->in_buf_size + 11)) ?
-                     stream->out_buf_size + 11 :
-                     stream->out_buf_size;
       }
-
-      /* Redundant safety check */
-      if (   (stream->in_buf_size  == 0)
-          || (stream->out_buf_size == 0))
-         return false;
+      stream->in_buf_size = stream->chunk_size;
    }
    /* When reading, don't need an inflate transform
     * stream (or buffers) if source file is uncompressed */
@@ -1076,6 +1058,21 @@ error:
 
 /* File Write */
 
+/* Writers submit at most one default chunk per compression call. */
+static uint32_t rzipstream_output_bound(const rzipstream_t *stream,
+      uint32_t len)
+{
+#ifdef HAVE_RZSTD
+   if (stream->version == RZIP_VERSION_ZSTD)
+      return (uint32_t)rzstd_compress_bound(len);
+#else
+   (void)stream;
+#endif
+   /* Keep the twofold deflate allowance, with room for the zlib
+    * wrapper and block overhead even on very short inputs. */
+   return len < 32 ? 64 : len * 2;
+}
+
 static bool rzipstream_emit_chunk(RFILE *file, uint8_t *buf, uint32_t size)
 {
    /* Compress directly after the little-endian length field. */
@@ -1087,48 +1084,46 @@ static bool rzipstream_emit_chunk(RFILE *file, uint8_t *buf, uint32_t size)
    return rzipstream_write_all(file, buf, RZIP_CHUNK_HEADER_SIZE + size);
 }
 
+/* Each chunk must finish an independent stream. Consuming all input
+ * alone does not guarantee that the codec wrote the final bytes. */
+static uint32_t rzipstream_compress_chunk(
+      const struct trans_stream_backend *backend, void *codec,
+      const uint8_t *data, uint32_t len, uint8_t *out, uint32_t capacity)
+{
+   uint32_t consumed, written;
+   enum trans_stream_error err = TRANS_STREAM_ERROR_NONE;
+   backend->set_in(codec, data, len);
+   backend->set_out(codec, out + RZIP_OUTPUT_PREFIX, capacity);
+   if (!backend->trans(codec, true, &consumed, &written, &err)
+         || err != TRANS_STREAM_ERROR_NONE || consumed != len
+         || written > capacity)
+      return 0;
+   return written;
+}
+
 /* Compresses 'len' bytes of 'data' and writes the
  * result as the next RZIP file chunk */
 static bool rzipstream_write_chunk_data(rzipstream_t *stream,
       const uint8_t *data, uint32_t len)
 {
-   uint32_t deflate_read;
-   uint32_t deflate_written;
+   uint32_t written;
 
    if (!stream || !stream->deflate_backend || !stream->deflate_stream)
       return false;
 
-   if (!stream->out_buf && !(stream->out_buf = (uint8_t*)malloc(
-               RZIP_OUTPUT_PREFIX + stream->out_buf_size)))
-      return false;
+   /* Only the final chunk can be short. A previous full chunk
+    * already reserved enough space for every subsequent write. */
+   if (!stream->out_buf)
+   {
+      stream->out_buf_size = rzipstream_output_bound(stream, len);
+      if (!(stream->out_buf = (uint8_t*)malloc(
+                  RZIP_OUTPUT_PREFIX + stream->out_buf_size)))
+         return false;
+   }
 
-   /* Compress input data */
-   stream->deflate_backend->set_in(
-         stream->deflate_stream,
-         data, len);
-
-   stream->deflate_backend->set_out(
-         stream->deflate_stream,
-         stream->out_buf + RZIP_OUTPUT_PREFIX, stream->out_buf_size);
-
-   /* Note: We have to set 'flush == true' here, otherwise we
-    * can't guarantee that the entire chunk will be written
-    * to the output buffer - this is inefficient, but not
-    * much we can do... */
-   if (!stream->deflate_backend->trans(
-         stream->deflate_stream, true,
-         &deflate_read, &deflate_written, NULL))
-      return false;
-
-   /* Error checking */
-   if (deflate_read != len)
-      return false;
-
-   if (   (deflate_written == 0)
-       || (deflate_written > stream->out_buf_size))
-      return false;
-
-   return rzipstream_emit_chunk(stream->file, stream->out_buf, deflate_written);
+   written = rzipstream_compress_chunk(stream->deflate_backend,
+         stream->deflate_stream, data, len, stream->out_buf, stream->out_buf_size);
+   return written && rzipstream_emit_chunk(stream->file, stream->out_buf, written);
 }
 
 #ifdef HAVE_THREADS
@@ -1142,10 +1137,6 @@ static void rzipstream_par_worker(void *data)
 
    for (;;)
    {
-      uint32_t deflate_read    = 0;
-      uint32_t deflate_written = 0;
-      bool ok                  = false;
-
       /* Park until the writer publishes READY or
        * shutdown. The re-check between prepare and
        * commit is what makes the sleep safe against
@@ -1171,30 +1162,10 @@ static void rzipstream_par_worker(void *data)
          retro_eventcount_commit_wait(&slot->wake, key);
       }
 
-      /* Compress assigned chunk with this worker's
-       * private deflate state. Each chunk is an
-       * independent zlib stream (flush == true), so
-       * output is identical to serial compression */
-      worker->backend->set_in(
-            worker->stream, slot->in, slot->in_size);
-      worker->backend->set_out(
-            worker->stream, slot->out + RZIP_OUTPUT_PREFIX, par->out_buf_size);
-
-      ok = worker->backend->trans(
-            worker->stream, true,
-            &deflate_read, &deflate_written, NULL);
-
-      if (ok)
-      {
-         if (   (deflate_read != slot->in_size)
-             || (deflate_written == 0)
-             || (deflate_written > par->out_buf_size))
-            ok = false;
-      }
-
-      slot->out_size = deflate_written;
+      slot->out_size = rzipstream_compress_chunk(worker->backend,
+            worker->stream, slot->in, slot->in_size, slot->out, par->out_buf_size);
       retro_atomic_store_release_int(&slot->status,
-            ok ? RZIP_SLOT_DONE : RZIP_SLOT_ERROR);
+            slot->out_size ? RZIP_SLOT_DONE : RZIP_SLOT_ERROR);
       retro_eventcount_notify(&par->drain);
    }
 }
@@ -1260,7 +1231,7 @@ static bool rzipstream_par_init(rzipstream_t *stream)
    if (!(par = (rzip_par_t*)calloc(1, sizeof(*par))))
       return false;
 
-   par->out_buf_size = stream->out_buf_size;
+   par->out_buf_size = rzipstream_output_bound(stream, stream->chunk_size);
    retro_atomic_int_init(&par->shutdown, 0);
 
    if (!retro_eventcount_init(&par->drain))
