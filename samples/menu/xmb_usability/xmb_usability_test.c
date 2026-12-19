@@ -1279,6 +1279,79 @@ static void xmb_test_context_theme(xmb_handle_t *xmb)
    xmb->alpha = 1;
 }
 
+static void xmb_test_context_artwork(xmb_handle_t *xmb)
+{
+   static const unsigned sizes[][2] = {{640,480},{1280,720},{1920,1080},{3840,2160},{1080,1920}};
+   video_frame_info_t video = {0};
+   unsigned i, step;
+   xmb_context_clear(xmb);
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
+   xmb->x = 0;
+   xmb->context_active = true;
+   xmb->use_ps3_layout = true;
+   xmb->show_fullscreen_thumbnails = false;
+   for (i = 0; i < ARRAY_SIZE(sizes); i++)
+   {
+      float factor = sizes[i][0] / 1920.0f;
+      float original_x = 32 * factor, original_y = 357 * factor;
+      float original_w = 422 * factor;
+      float original_h = MIN(632 * factor, sizes[i][1] * 0.5f);
+      xmb->icon_size = 128 * factor;
+      xmb->font_size = 32 * factor;
+      xmb->margins_screen_left = 192 * factor;
+      xmb->icon_spacing_horizontal = 336 * factor;
+      xmb->margins_label_left = 85 * factor;
+      xmb->margins_title_top = 32 * factor;
+      xmb->margins_title_bottom = 48 * factor;
+      video.dims = VIDEO_SCALE_PACK(sizes[i][0], sizes[i][1]);
+      for (step = 0; step <= 4; step++)
+      {
+         float x = original_x, y = original_y, w = original_w, h = original_h;
+         float icon_left, alpha;
+         xmb->context_progress = step * 0.25f;
+         xmb_context_artwork_fit(xmb, &video, &x, &y, &w, &h);
+         icon_left = xmb->margins_screen_left + xmb->icon_spacing_horizontal
+               - xmb->icon_size * 0.5f - xmb_context_offset(xmb, video.dims);
+         CHECK(w > 0 && h > 0 && x + w <= icon_left + 0.1f,
+               "left artwork stays clear of the moving selected icon");
+         CHECK(fabsf(w / h - original_w / original_h) < 0.00001f,
+               "artwork fitting preserves its aspect ratio throughout the transition");
+         alpha = xmb_context_artwork_alpha(xmb, false);
+         CHECK(alpha >= 0 && alpha <= 1,
+               "right artwork opacity remains bounded during context motion");
+         if (step == 0)
+            CHECK(x == original_x && y == original_y && w == original_w && h == original_h,
+                  "normal browsing artwork keeps its configured geometry");
+         if (step == 4)
+            CHECK(alpha == 0 && xmb_context_artwork_alpha(xmb, true) > 0,
+                  "open options hide the right artwork while retaining the left preview");
+      }
+   }
+   {
+      float x = -100, y = -100, w = 1600, h = 1200;
+      xmb->context_progress = 1;
+      video.dims = VIDEO_SCALE_PACK(1080,1920);
+      xmb_context_artwork_fit(xmb, &video, &x, &y, &w, &h);
+      CHECK(x >= 8 && y >= 8 && w > 0 && h > 0
+            && x + w < 1080 && y + h < 1920,
+            "oversized previews fit the available context lane without clipping");
+      xmb->use_ps3_layout = false;
+      x = y = 10; w = 300; h = 200;
+      xmb_context_artwork_fit(xmb, &video, &x, &y, &w, &h);
+      CHECK(x == 10 && y == 10 && w == 300 && h == 200
+            && xmb_context_artwork_alpha(xmb, false) == 1,
+            "PSP layout retains its existing artwork geometry and opacity");
+      xmb->use_ps3_layout = true;
+      xmb->show_fullscreen_thumbnails = true;
+      xmb_context_artwork_fit(xmb, &video, &x, &y, &w, &h);
+      CHECK(x == 10 && y == 10 && w == 300 && h == 200
+            && xmb_context_artwork_alpha(xmb, false) == 1,
+            "fullscreen artwork is independent of contextual fitting");
+   }
+   xmb->show_fullscreen_thumbnails = false;
+   xmb_context_clear(xmb);
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -1456,6 +1529,7 @@ int main(int argc, char **argv)
    xmb_test_context_touch(xmb);
    xmb_test_context_dismissal(xmb);
    xmb_test_context_theme(xmb);
+   xmb_test_context_artwork(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();

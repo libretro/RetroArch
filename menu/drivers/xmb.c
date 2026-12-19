@@ -7429,6 +7429,47 @@ static float xmb_context_offset(const xmb_handle_t *xmb, unsigned dims)
    return MIN(available, VIDEO_SCALE_W(dims) * 0.05f) * xmb->context_progress;
 }
 
+static float xmb_context_artwork_alpha(const xmb_handle_t *xmb, bool left)
+{
+   float progress;
+   if (!xmb->context_active || !xmb->use_ps3_layout || xmb->show_fullscreen_thumbnails)
+      return 1;
+   progress = MAX(0.0f, MIN(1.0f, xmb->context_progress));
+   return 1 - progress * (left ? 0.30f : 1.0f);
+}
+
+static void xmb_context_artwork_fit(const xmb_handle_t *xmb,
+      const video_frame_info_t *video, float *x, float *y, float *width, float *height)
+{
+   float progress, inset, top, bottom, right, center, offset, scale, w, h, tx, ty;
+   if (!xmb->context_active || !xmb->use_ps3_layout || xmb->show_fullscreen_thumbnails
+         || *width <= 0 || *height <= 0)
+      return;
+   progress = MAX(0.0f, MIN(1.0f, xmb->context_progress));
+   if (progress <= 0)
+      return;
+   inset = MAX(8.0f, xmb->icon_size * 0.25f);
+   top = MAX(8.0f, xmb->margins_title_top + xmb->font_size);
+   bottom = MAX(top, VIDEO_SCALE_H(video->dims) - MAX(xmb->margins_title_bottom,
+            MIN(VIDEO_SCALE_H(video->dims) * 0.25f, MAX(28.0f, xmb->font_size * 1.6f))));
+   center = xmb->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal;
+   offset = xmb_context_offset(xmb, video->dims) / xmb->context_progress;
+   right = (video->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS)
+         ? center - xmb->icon_size * 0.5f
+         : center + xmb->margins_label_left - xmb->icon_size;
+   right = MAX(inset, right - offset - MAX(8.0f, xmb->font_size * 0.75f));
+   scale = MIN(1.0f, MIN(MAX(0.0f, right - inset) / *width,
+            MAX(0.0f, bottom - top) / *height));
+   w = *width * scale;
+   h = *height * scale;
+   tx = MAX(inset, MIN(*x, right - w));
+   ty = MAX(top, MIN(*y, bottom - h));
+   *x += (tx - *x) * progress;
+   *y += (ty - *y) * progress;
+   *width += (w - *width) * progress;
+   *height += (h - *height) * progress;
+}
+
 static uintptr_t xmb_context_row_icon(xmb_handle_t *xmb,
       const video_frame_info_t *video_info, const xmb_context_row_t *row,
       bool active)
@@ -11131,6 +11172,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             0.0f, 0.0f, 0.0f, 1.0f,
             0.0f, 0.0f, 0.0f, 1.0f,
       };
+      float artwork_alpha       = xmb_context_artwork_alpha(xmb, false);
       float thumb_width         = right_thumbnail_margin_width;
       float thumb_height        = thumb_width - (thumb_width / 4);
       float scaled_thumb_width  = thumb_width * thumbnail_scale_factor;
@@ -11154,8 +11196,10 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
          thumb_y             = video_height - thumbnail_margin_height_under - height_offset;
       }
 
-      if (     (xmb->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
-            || (xmb->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_PENDING))
+      gfx_display_set_alpha(background_color, artwork_alpha);
+      if (artwork_alpha > 0 &&
+            ((xmb->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+            || (xmb->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_PENDING)))
       {
          if (((video_info->menu.flags & VIDEO_MENU_FLAG_THUMBNAIL_BACKGROUND_ENABLE) ? true : false))
             gfx_display_draw_quad(
@@ -11177,9 +11221,9 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                thumb_y,
                VIDEO_SCALE_PACK(scaled_thumb_width  > 0.0f ? (unsigned)scaled_thumb_width  : 0, scaled_thumb_height > 0.0f ? (unsigned)scaled_thumb_height : 0),
                GFX_THUMBNAIL_ALIGN_CENTRE,
-               1.0f, 1.0f, &thumbnail_shadow);
+               artwork_alpha, 1.0f, &thumbnail_shadow);
       }
-      else
+      else if (artwork_alpha > 0)
       {
          /* Darken background */
          gfx_display_draw_quad(
@@ -11194,6 +11238,9 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                NULL);
 
          if (!(xmb->thumbnails.savestate.flags & GFX_THUMB_FLAG_BG_ONLY))
+         {
+            float saved_alpha = xmb_item_color[3];
+            gfx_display_set_alpha(xmb_item_color, saved_alpha * artwork_alpha);
             xmb_draw_no_thumbnail_available(
                   xmb,
                   video_info,
@@ -11208,6 +11255,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                   false,
                   xmb_item_color,
                   NULL);
+            gfx_display_set_alpha(xmb_item_color, saved_alpha);
+         }
       }
    }
    else if (xmb->fullscreen_thumbnails_available && !xmb->show_fullscreen_thumbnails
@@ -11219,6 +11268,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             0.0f, 0.0f, 0.0f, 1.0f,
             0.0f, 0.0f, 0.0f, 1.0f,
       };
+      float right_artwork_alpha = xmb_context_artwork_alpha(xmb, false);
       bool thumbnail_background = ((video_info->menu.flags & VIDEO_MENU_FLAG_THUMBNAIL_BACKGROUND_ENABLE) ? true : false);
       bool show_right_thumbnail =
                (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT))
@@ -11234,6 +11284,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                   && xmb->thumbnails_left_status_prev <= GFX_THUMBNAIL_STATUS_AVAILABLE
                   && xmb->thumbnails_left_status_prev != GFX_THUMBNAIL_STATUS_UNKNOWN));
 
+      gfx_display_set_alpha(background_color, right_artwork_alpha);
+
       /* Check if we are using the proper PS3 layout,
        * or the aborted PSP layout */
       if (xmb->use_ps3_layout)
@@ -11242,7 +11294,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
           * stacked thumbnails */
          if (vertical_thumbnails)
          {
-            if (!xmb->show_thumbnails)
+            if (!xmb->show_thumbnails || right_artwork_alpha <= 0)
                show_right_thumbnail = show_left_thumbnail = false;
 
             /* Right + left thumbnails, right side */
@@ -11297,7 +11349,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                      right_thumb_y,
                      VIDEO_SCALE_PACK((scaled_thumb_width  > 0.0f) ? (unsigned)scaled_thumb_width  : 0, (scaled_thumb_height > 0.0f) ? (unsigned)scaled_thumb_height : 0),
                      GFX_THUMBNAIL_ALIGN_CENTRE,
-                     1.0f, 1.0f, &thumbnail_shadow);
+                     right_artwork_alpha, 1.0f, &thumbnail_shadow);
 
                gfx_thumbnail_draw(
                      userdata,
@@ -11307,7 +11359,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                      left_thumb_y,
                      VIDEO_SCALE_PACK((scaled_thumb_width  > 0.0f) ? (unsigned)scaled_thumb_width  : 0, (scaled_thumb_height > 0.0f) ? (unsigned)scaled_thumb_height : 0),
                      GFX_THUMBNAIL_ALIGN_CENTRE,
-                     1.0f, 1.0f, &thumbnail_shadow);
+                     right_artwork_alpha, 1.0f, &thumbnail_shadow);
             }
             /* Right *or* left, right side */
             else if (show_right_thumbnail || show_left_thumbnail)
@@ -11341,13 +11393,13 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                      thumb_y,
                      VIDEO_SCALE_PACK((scaled_thumb_width  > 0.0f) ? (unsigned)scaled_thumb_width  : 0, (scaled_thumb_height > 0.0f) ? (unsigned)scaled_thumb_height : 0),
                      (thumbnail_background) ? GFX_THUMBNAIL_ALIGN_CENTRE : GFX_THUMBNAIL_ALIGN_TOP,
-                     1.0f, 1.0f, &thumbnail_shadow);
+                     right_artwork_alpha, 1.0f, &thumbnail_shadow);
             }
          }
          else
          {
             /* Right thumbnail, right side */
-            if (show_right_thumbnail)
+            if (show_right_thumbnail && right_artwork_alpha > 0)
             {
                float thumb_width         = right_thumbnail_margin_width;
                float thumb_height        = thumbnail_margin_height_under;
@@ -11378,7 +11430,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                      thumb_y,
                      VIDEO_SCALE_PACK((scaled_thumb_width  > 0.0f) ? (unsigned)scaled_thumb_width  : 0, (scaled_thumb_height > 0.0f) ? (unsigned)scaled_thumb_height : 0),
                      (thumbnail_background) ? GFX_THUMBNAIL_ALIGN_CENTRE : GFX_THUMBNAIL_ALIGN_TOP,
-                     1.0f, 1.0f, &thumbnail_shadow);
+                     right_artwork_alpha, 1.0f, &thumbnail_shadow);
             }
 
             /* Left thumbnail, left side */
@@ -11398,8 +11450,12 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                float thumb_x             = left_thumbnail_margin_x
                                          + ((thumb_width - scaled_thumb_width) / 2.0f);
                float thumb_y             = xmb->margins_screen_top + height_offset + (xmb->icon_size / 1.5f);
+               float artwork_alpha       = xmb_context_artwork_alpha(xmb, true);
 
-               if (thumb_height > xmb->icon_size)
+               xmb_context_artwork_fit(xmb, video_info, &thumb_x, &thumb_y,
+                     &scaled_thumb_width, &scaled_thumb_height);
+               gfx_display_set_alpha(background_color, artwork_alpha);
+               if (thumb_height > xmb->icon_size && scaled_thumb_width > 0 && scaled_thumb_height > 0)
                {
                   if (thumbnail_background)
                      gfx_display_draw_quad(
@@ -11422,7 +11478,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                         thumb_y,
                         VIDEO_SCALE_PACK((scaled_thumb_width  > 0.0f) ? (unsigned)scaled_thumb_width  : 0, (scaled_thumb_height > 0.0f) ? (unsigned)scaled_thumb_height : 0),
                         (thumbnail_background) ? GFX_THUMBNAIL_ALIGN_CENTRE : GFX_THUMBNAIL_ALIGN_TOP,
-                        1.0f, 1.0f, &thumbnail_shadow);
+                        artwork_alpha, 1.0f, &thumbnail_shadow);
                }
             }
          }
