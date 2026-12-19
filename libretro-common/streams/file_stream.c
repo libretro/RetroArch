@@ -3295,6 +3295,18 @@ static char *filestream_getline_slow(RFILE *stream, int filled)
       }
       else
       {
+         if (stream->rbuf_no_tell && line)
+         {
+            /* Leave room for the terminator. At capacity, probe one byte
+             * before growing so a newline or EOF needs no allocation. */
+            while (used < cap - 1)
+            {
+               if (filestream_raw_read(stream, line + used, 1) != 1
+                     || line[used] == '\n')
+                  goto finish;
+               used++;
+            }
+         }
          /* Without lookahead retry the buffer on the next byte in
           * case allocation failed transiently. */
          if (!filled || filestream_raw_read(stream, &byte, 1) != 1)
@@ -3333,6 +3345,7 @@ static char *filestream_getline_slow(RFILE *stream, int filled)
       filled = filestream_rbuf_fill(stream);
    }
 
+finish:
    if (line)
       line[used] = '\0';
    return line;
