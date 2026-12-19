@@ -204,11 +204,10 @@ static unsigned member_index(const member_t *members, unsigned count,
 /* Repeated stat/open pairs and icon reloads can reuse a sorted slot.
  * Hints carry no pointers or ownership. Always check against the live
  * index, including after a collision, archive replacement or remount. */
-static unsigned find_member(const layer_t *l, const char *key)
+static unsigned find_member(const layer_t *l, const char *key, size_t n)
 {
 #ifdef RETRO_ATOMIC_HAS_8_16
    static retro_atomic_16_t hints[4096];
-   size_t n = strlen(key);
    uint32_t hash = (uint32_t)n;
    unsigned slot, i;
    /* Sample before the common extension and in the middle of the path. */
@@ -236,6 +235,7 @@ static unsigned find_member(const layer_t *l, const char *key)
       retro_atomic_store_relaxed_16(&hints[slot], i + 1);
    return i;
 #else
+   (void)n;
    return member_index(l->members, l->count, key, true);
 #endif
 }
@@ -368,22 +368,26 @@ fail:
    return NULL;
 }
 
-static layer_t *lookup_root(const char *path, char **relative)
+static layer_t *lookup_root(const char *path, char *buf,
+      const char **relative, size_t *length)
 {
    unsigned i;
    layer_t *l = NULL;
-   char *key = *relative;
+   const char *key = path;
    size_t j, n;
    if (!retro_atomic_load_acquire_int(&active) || !path ||
          (n = strlen(path)) >= PATH_MAX_LENGTH - 2)
       return NULL;
-   /* Normalize while copying. Keep the relative key in this buffer
-    * so a matching mount never needs to move it to the front. */
-   for (j = 0; j < n; j++)
-      key[j] = path[j] == '\\' ? '/' : path[j];
-   key[n] = '\0';
-   while (n && key[n - 1] == '/')
-      key[--n] = 0;
+   /* Borrow normalized paths for the duration of this lookup. */
+   if ((n && path[n - 1] == '/') || memchr(path, '\\', n))
+   {
+      for (j = 0; j < n; j++)
+         buf[j] = path[j] == '\\' ? '/' : path[j];
+      while (n && buf[n - 1] == '/')
+         n--;
+      buf[n] = '\0';
+      key = buf;
+   }
    enter_layers();
    for (i = 0; i < 2; i++)
    {
@@ -397,12 +401,31 @@ static layer_t *lookup_root(const char *path, char **relative)
    leave_layers();
    if (l)
    {
+      size_t off = l->prefix + (n > l->prefix);
 #ifdef HAVE_THREADS
       finish_mount(l);
 #endif
-      *relative = key + l->prefix + (n > l->prefix);
+      *relative = key + off;
+      *length   = n - off;
    }
    return l;
+}
+
+/* Append the separator in place for normalized copies. Borrowed keys
+ * need writable storage only when looking up a directory prefix. */
+static const char *directory_key(const layer_t *l, char *buf,
+      const char *key, size_t *len)
+{
+   if (*len)
+   {
+      buf += l->prefix + 1;
+      if (buf != key)
+         memcpy(buf, key, *len);
+      buf[(*len)++] = '/';
+      buf[*len] = '\0';
+      return buf;
+   }
+   return key;
 }
 
 /* A directory's first member is a hint to skip the native probe next
@@ -412,21 +435,17 @@ static layer_t *lookup_root(const char *path, char **relative)
 bool file_archive_only_dir(const char *path)
 {
    char buf[PATH_MAX_LENGTH];
-   char *key = buf;
-   layer_t *l = lookup_root(path, &key);
+   const char *key;
+   size_t key_len;
+   layer_t *l = lookup_root(path, buf, &key, &key_len);
    bool only = false;
    if (l)
    {
       unsigned i;
-      size_t len = strlen(key);
-      if (len)
-      {
-         key[len++] = '/';
-         key[len]   = '\0';
-      }
+      key = directory_key(l, buf, key, &key_len);
       i = lower_member(l, key);
       if (i < l->count && (int)i != retro_atomic_load_acquire_int(&l->loose_dir)
-            && !strncmp(l->members[i].entry->name, key, len))
+            && !strncmp(l->members[i].entry->name, key, key_len))
       {
          only = retro_vfs_native_path_missing(path);
          if (!only)
@@ -440,12 +459,13 @@ bool file_archive_only_dir(const char *path)
 int file_archive_stat(const char *path, int64_t *size)
 {
    char buf[PATH_MAX_LENGTH];
-   char *key = buf;
-   layer_t *l = lookup_root(path, &key);
+   const char *key;
+   size_t key_len;
+   layer_t *l = lookup_root(path, buf, &key, &key_len);
    int flags = 0;
    if (l)
    {
-      unsigned i = find_member(l, key);
+      unsigned i = find_member(l, key, key_len);
       if (i < l->count)
       {
          flags = RETRO_VFS_STAT_IS_VALID;
@@ -454,10 +474,9 @@ int file_archive_stat(const char *path, int64_t *size)
       }
       else
       {
-         if (*key)
-            strcat(key, "/");
+         key = directory_key(l, buf, key, &key_len);
          i = lower_member(l, key);
-         if (i < l->count && !strncmp(l->members[i].entry->name, key, strlen(key)))
+         if (i < l->count && !strncmp(l->members[i].entry->name, key, key_len))
          {
             flags = RETRO_VFS_STAT_IS_VALID | RETRO_VFS_STAT_IS_DIRECTORY;
             if (size)
@@ -472,16 +491,14 @@ int file_archive_stat(const char *path, int64_t *size)
 struct string_list *file_archive_children(const char *path, bool hidden)
 {
    char buf[PATH_MAX_LENGTH];
-   char *key = buf;
-   layer_t *l = lookup_root(path, &key);
+   const char *key;
+   size_t n;
+   layer_t *l = lookup_root(path, buf, &key, &n);
    struct string_list *list = NULL;
    if (l)
    {
-      size_t n;
       unsigned i;
-      if (*key)
-         strcat(key, "/");
-      n = strlen(key);
+      key = directory_key(l, buf, key, &n);
       for (i = lower_member(l, key); i < l->count; i++)
       {
          union string_list_elem_attr attr;
@@ -638,15 +655,16 @@ static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
       lease_t *local)
 {
    char buf[PATH_MAX_LENGTH];
-   char *key = buf;
-   layer_t *l = lookup_root(path, &key);
+   const char *key;
+   size_t key_len;
+   layer_t *l = lookup_root(path, buf, &key, &key_len);
    lease_t *h = local;
    unsigned i;
    member_t *m;
    size_t len;
    if (!l)
       return NULL;
-   i = find_member(l, key);
+   i = find_member(l, key, key_len);
    if (i == l->count || (!h && !(h = (lease_t*)malloc(sizeof(*h)))))
    {
       drop_layer(l);
