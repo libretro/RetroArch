@@ -475,7 +475,7 @@ static struct retro_video_view   scr_views[2];
 static struct retro_video_screen scr_screens[RETRO_VIDEO_SCREENS_MAX];
 static struct retro_video_screen_image scr_image;
 static uint32_t scr_pixels[48 * 32];
-static uint32_t scr_large[513 * 32];
+static uint32_t scr_large[4096 + 1]; /* One row wider than VIDEO_VIEWS_IMAGE_MAX. */
 
 static const char *const stack_names[] = {
    "stack_styles", "stack_order", "stack_alpha", "stack_blank",
@@ -2722,8 +2722,9 @@ static void scr_image_large(struct retro_video_views *in)
 {
    scr_image_screen(in);
    scr_image.data   = scr_large;
-   scr_image.width  = 513;
-   scr_image.pitch  = 513 * sizeof(uint32_t);
+   scr_image.width  = sizeof(scr_large) / sizeof(scr_large[0]);
+   scr_image.height = 1;
+   scr_image.pitch  = sizeof(scr_large);
    scr_image.serial = 2;
 }
 
