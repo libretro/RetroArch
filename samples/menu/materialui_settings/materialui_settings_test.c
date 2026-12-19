@@ -1,0 +1,111 @@
+/* Exercise Settings search at tab depth, where an ordinary swipe would
+ * switch tabs and therefore dispatch the opposite direction. */
+#include "../../../menu/drivers/materialui.c"
+
+static unsigned edits;
+static enum menu_action direction;
+
+static int swipe_left(unsigned type, const char *label, bool wrap)
+{
+   edits++;
+   direction = MENU_ACTION_LEFT;
+   return 0;
+}
+
+static int swipe_right(unsigned type, const char *label, bool wrap)
+{
+   edits++;
+   direction = MENU_ACTION_RIGHT;
+   return 0;
+}
+
+int main(void)
+{
+   static materialui_handle_t mui;
+   static menu_handle_t handle;
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t lists = {0};
+   file_list_t stack = {0}, results = {0};
+   file_list_t *top = &stack, *rows = &results;
+   struct item_file tab = {0}, row[2] = {0};
+   menu_file_list_cbs_t frame = {0}, cbs = {0};
+   menu_search_terms_t search = {0};
+   menu_entry_t entry = {0};
+   materialui_node_t nodes[2] = {0};
+   unsigned i;
+   static const struct
+   {
+      unsigned start_y, end_y, hover;
+      enum menu_input_pointer_gesture gesture;
+      enum menu_action expected;
+   } cases[] = {
+      /* A release without a press, then stale and updated hover indices. */
+      {  0, 120, 0, MENU_INPUT_GESTURE_SWIPE_RIGHT, MENU_ACTION_NOOP},
+      {220, 120, 0, MENU_INPUT_GESTURE_SWIPE_RIGHT, MENU_ACTION_NOOP},
+      {120, 220, 0, MENU_INPUT_GESTURE_SWIPE_LEFT,  MENU_ACTION_NOOP},
+      {120, 220, 1, MENU_INPUT_GESTURE_SWIPE_RIGHT, MENU_ACTION_NOOP},
+      {220, 220, 1, MENU_INPUT_GESTURE_SWIPE_LEFT,  MENU_ACTION_NOOP},
+      {120, 120, 0, MENU_INPUT_GESTURE_SWIPE_RIGHT, MENU_ACTION_RIGHT},
+      {120, 120, 0, MENU_INPUT_GESTURE_SWIPE_LEFT,  MENU_ACTION_LEFT}
+   };
+
+   retroarch_config_init();
+   menu->driver_ctx  = &menu_ctx_mui;
+   menu->userdata    = &mui;
+   menu->driver_data = &handle;
+   menu->entries.list = &lists;
+   lists.menu_stack = &top;
+   lists.selection_buf = &rows;
+   lists.menu_stack_size = lists.selection_buf_size = 1;
+   stack.list = &tab;
+   stack.size = 1;
+   results.list = row;
+   results.size = 2;
+   tab.label = (char*)MENU_ENUM_LABEL_SETTINGS_TAB_STR;
+   tab.actiondata = &frame;
+   frame.search = &search;
+   search.settings_scope = true;
+   search.size = 1;
+   strlcpy(search.terms[0], "Sync", sizeof(search.terms[0]));
+   cbs.action_left  = swipe_left;
+   cbs.action_right = swipe_right;
+   for (i = 0; i < 2; i++)
+   {
+      row[i].actiondata = &cbs;
+      row[i].userdata = &nodes[i];
+      row[i].label = row[i].path = "test";
+      nodes[i].entry_width  = 1280;
+      nodes[i].entry_height = 100;
+      nodes[i].y = i * 100;
+   }
+
+   disp_get_ptr()->header_height = 80;
+   mui.last_dims = VIDEO_SCALE_PACK(1280, 720);
+   mui.nav_bar.location = MUI_NAV_BAR_LOCATION_BOTTOM;
+   mui.last_onscreen_entry = 1;
+   mui.pointer.type = menu->input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   mui.settings_page = mui.settings_results = menu_settings_search_active();
+   if (!mui.settings_results)
+      return 1;
+
+   for (i = 0; i < ARRAY_SIZE(cases); i++)
+   {
+      unsigned x = cases[i].gesture == MENU_INPUT_GESTURE_SWIPE_RIGHT ? 900 : 300;
+      edits = 0;
+      direction = MENU_ACTION_NOOP;
+      if (cases[i].start_y)
+         materialui_pointer_down(&mui, 600, cases[i].start_y,
+               cases[i].start_y >= 180, &cbs, &entry, 0);
+      materialui_pointer_up(&mui, x, cases[i].end_y, cases[i].hover,
+            cases[i].gesture, &cbs, &entry, 0);
+      if (menu->selection_ptr != 0 || direction != cases[i].expected ||
+          edits != (unsigned)(cases[i].expected != MENU_ACTION_NOOP))
+      {
+         fprintf(stderr, "Swipe %u failed: selection %u, edits %u, action %d (expected %d)\n",
+               i, (unsigned)menu->selection_ptr, edits, direction, cases[i].expected);
+         return 1;
+      }
+   }
+   puts("MaterialUI Settings swipes passed");
+   return 0;
+}

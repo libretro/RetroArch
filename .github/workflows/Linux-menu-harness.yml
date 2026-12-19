@@ -32,6 +32,7 @@ on:
       - 'samples/menu/mouse_click/**'
       - 'samples/menu/menu_icon_ownership/**'
       - 'samples/menu/ozone_sublabel_scroll/**'
+      - 'samples/menu/materialui_settings/**'
       - 'samples/menu/ozone_navigation/**'
       - 'samples/menu/xmb_usability/**'
       - 'samples/menu/rgui_media/build.py'
@@ -91,6 +92,7 @@ on:
       - 'samples/menu/mouse_click/**'
       - 'samples/menu/menu_icon_ownership/**'
       - 'samples/menu/ozone_sublabel_scroll/**'
+      - 'samples/menu/materialui_settings/**'
       - 'samples/menu/ozone_navigation/**'
       - 'samples/menu/xmb_usability/**'
       - 'samples/menu/rgui_media/build.py'
@@ -404,6 +406,9 @@ jobs:
           samples/menu/ozone_sublabel_scroll/build.sh
           ./samples/menu/ozone_sublabel_scroll/ozone_sublabel_scroll_test
           make -C samples/menu/ozone_sublabel_scroll clean
+
+      - name: Test MaterialUI Settings swipes
+        run: sh samples/menu/materialui_settings/run.sh
 
       - name: Build and run ozone_navigation_test
         shell: bash
