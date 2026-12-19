@@ -7141,7 +7141,7 @@ static void config_baseline_read_float(config_file_t *conf,
 /* Rewrites @s as the loader would leave it; false for a value whose
  * loaded form depends on context this cannot see */
 static bool config_baseline_string_normalize(const char *key,
-      char *s, size_t len)
+      char *s, size_t capacity, size_t *length)
 {
    if (     string_starts_with(key, "content_favorites_")
          || string_starts_with(key, "content_history_")
@@ -7149,39 +7149,42 @@ static bool config_baseline_string_normalize(const char *key,
          || string_starts_with(key, "content_music_history_")
          || string_starts_with(key, "content_video_"))
       return false;
-   if (string_is_equal(key, "midi_input") && string_is_equal(s, "Off"))
-      strlcpy(s, DEFAULT_MIDI_INPUT, len);
-   else if (string_is_equal(key, "midi_output") && string_is_equal(s, "Off"))
-      strlcpy(s, DEFAULT_MIDI_OUTPUT, len);
-   else if (string_is_equal(key, "screenshot_directory"))
+   if (string_is_equal(key, "screenshot_directory"))
    {
       if (*s && (string_is_equal(s, "default") || !path_is_directory(s)))
          *s = '\0';
    }
-   else if (string_is_equal(key, "log_dir") && string_is_equal(s, "default"))
-      strlcpy(s, g_defaults.dirs[DEFAULT_DIR_LOGS], len);
+   else if (string_is_equal(s, "Off"))
+   {
+      if (string_is_equal(key, "midi_input"))
+         *length = strlcpy(s, DEFAULT_MIDI_INPUT, capacity);
+      else if (string_is_equal(key, "midi_output"))
+         *length = strlcpy(s, DEFAULT_MIDI_OUTPUT, capacity);
+   }
+   else if (!string_is_equal(s, "default"))
+      return true;
+   else if (string_is_equal(key, "log_dir"))
+      *length = strlcpy(s, g_defaults.dirs[DEFAULT_DIR_LOGS], capacity);
 #ifdef _3DS
-   else if (string_is_equal(key, "bottom_assets_directory")
-         && string_is_equal(s, "default"))
-      strlcpy(s, g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS], len);
+   else if (string_is_equal(key, "bottom_assets_directory"))
+      *length = strlcpy(s, g_defaults.dirs[DEFAULT_DIR_BOTTOM_ASSETS], capacity);
 #endif
-   else if (string_is_equal(s, "default")
-         && (   string_is_equal(key, "menu_wallpaper")
-             || string_is_equal(key, "rgui_menu_theme_preset")
-             || string_is_equal(key, "video_shader_dir")
-             || string_is_equal(key, "video_filter_dir")
-             || string_is_equal(key, "audio_filter_dir")
-             || string_is_equal(key, "core_assets_directory")
-             || string_is_equal(key, "assets_directory")
-             || string_is_equal(key, "dynamic_wallpapers_directory")
-             || string_is_equal(key, "thumbnails_directory")
-             || string_is_equal(key, "playlist_directory")
-             || string_is_equal(key, "runtime_log_directory")
-             || string_is_equal(key, "rgui_browser_directory")
-             || string_is_equal(key, "rgui_config_directory")
-             || string_is_equal(key, "overlay_directory")
-             || string_is_equal(key, "osk_overlay_directory")
-             || string_is_equal(key, "system_directory")))
+   else if (   string_is_equal(key, "menu_wallpaper")
+            || string_is_equal(key, "rgui_menu_theme_preset")
+            || string_is_equal(key, "video_shader_dir")
+            || string_is_equal(key, "video_filter_dir")
+            || string_is_equal(key, "audio_filter_dir")
+            || string_is_equal(key, "core_assets_directory")
+            || string_is_equal(key, "assets_directory")
+            || string_is_equal(key, "dynamic_wallpapers_directory")
+            || string_is_equal(key, "thumbnails_directory")
+            || string_is_equal(key, "playlist_directory")
+            || string_is_equal(key, "runtime_log_directory")
+            || string_is_equal(key, "rgui_browser_directory")
+            || string_is_equal(key, "rgui_config_directory")
+            || string_is_equal(key, "overlay_directory")
+            || string_is_equal(key, "osk_overlay_directory")
+            || string_is_equal(key, "system_directory"))
       *s = '\0';
    return true;
 }
@@ -7197,7 +7200,7 @@ static void config_baseline_add_string(config_baseline_t *baseline,
       config_file_t *conf, bool is_path)
 {
    size_t len;
-   const char *fallback = field;
+   const struct config_entry_list *entry;
    struct config_baseline_string *str;
    /* Read, normalised and kept in place at the end of the pool, which
     * only counts it once it is known to fit */
@@ -7212,29 +7215,42 @@ static void config_baseline_add_string(config_baseline_t *baseline,
       room = PATH_MAX_LENGTH;
    if (!room || baseline->str_count >= CONFIG_BASELINE_STRING_MAX)
       return;
-   if (conf && config_get_entry(conf, key))
+   entry = conf ? config_get_entry(conf, key) : NULL;
+   if (entry)
+      len = is_path
+            ? fill_pathname_expand_special(value, entry->value, room)
+            : strlcpy(value, entry->value, room);
+   else if (defaults)
    {
-      if (is_path)
-         config_get_path(conf, key, value, room);
+      int idx = config_baseline_search(
+            &defaults->strs[0].str_field_offset,
+            sizeof(defaults->strs[0]), defaults->str_count,
+            (uint32_t)((uintptr_t)field - (uintptr_t)scratch));
+      if (idx < 0)
+      {
+         *value = '\0';
+         len    = 0;
+      }
       else
-         config_get_array(conf, key, value, room);
+      {
+         const struct config_baseline_string *saved = &defaults->strs[idx];
+         len = saved->str_length;
+         if (len >= room)
+            len = room - 1;
+         memcpy(value, defaults->pool + saved->str_pool_offset, len);
+         value[len] = '\0';
+      }
    }
    else
-   {
-      if (defaults)
-      {
-         int idx  = config_baseline_search(
-               &defaults->strs[0].str_field_offset,
-               sizeof(defaults->strs[0]), defaults->str_count,
-               (uint32_t)((uintptr_t)field - (uintptr_t)scratch));
-         fallback = (idx < 0) ? "" : defaults->pool
-               + defaults->strs[idx].str_pool_offset;
-      }
-      strlcpy(value, fallback, room);
-   }
-   if (!config_baseline_string_normalize(key, value, room))
+      len = strlcpy(value, field, room);
+
+   if (!config_baseline_string_normalize(key, value, room, &len))
       return;
-   len = strlen(value) + 1;
+   /* Normalization can clear the field. Copy functions may report the
+    * untruncated length, but the pool counts only stored bytes. */
+   if (!*value)
+      len = 0;
+   len = len < room ? len + 1 : room;
    /* Filling what is left of the pool may have cut it short: a value
     * then goes untinted rather than compared against that */
    if (len == room && room < PATH_MAX_LENGTH)
