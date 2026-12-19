@@ -4478,9 +4478,14 @@ enum retro_language frontend_unix_get_user_language(void)
       if (jstr)
       {
          const char *lang_str = (*env)->GetStringUTFChars(env, jstr, 0);
-         lang                 = retroarch_get_language_from_iso(lang_str);
-
-         (*env)->ReleaseStringUTFChars(env, jstr, lang_str);
+         if (lang_str)
+         {
+            lang = retroarch_get_language_from_iso(lang_str);
+            (*env)->ReleaseStringUTFChars(env, jstr, lang_str);
+         }
+         else
+            JNI_EXCEPTION(env);
+         (*env)->DeleteLocalRef(env, jstr);
       }
    }
 #else

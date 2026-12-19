@@ -1552,12 +1552,13 @@ public class RetroActivityCommon extends NativeActivity
 
   public String getUserLanguageString()
   {
-    String lang = Locale.getDefault().getLanguage();
-    String country = Locale.getDefault().getCountry();
+    final Locale locale = Locale.getDefault();
+    final String lang = locale.getLanguage();
 
     if (lang.length() == 0)
       return "en";
 
+    final String country = locale.getCountry();
     if (country.length() == 0)
       return lang;
 
