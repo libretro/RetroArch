@@ -1864,14 +1864,15 @@ public class RetroActivityCommon extends NativeActivity
    * Asks the system to download a core.
    *
    * @param coreName Name of the core to install
+   * @param generation Native download identifier to return with the result.
    */
-  public void downloadCore(final String coreName) {
+  public void downloadCore(final String coreName, final int generation) {
     Log.i("RetroActivity", "downloadCore: " + coreName);
 
     SharedPreferences prefs = UserPreferences.getPreferences(this);
     prefs.edit().remove("core_deleted_" + coreName).apply();
 
-    PlayCoreManager.getInstance().downloadCore(coreName);
+    PlayCoreManager.getInstance().downloadCore(coreName, generation);
   }
 
   /**
@@ -2097,10 +2098,10 @@ public class RetroActivityCommon extends NativeActivity
   /**
    * Called when a core install is initiated.
    *
-   * @param coreName Name of the core that the install is initiated for.
+   * @param generation Native download identifier.
    * @param successful true if success, false if failure
    */
-  public native void coreInstallInitiated(String coreName, boolean successful);
+  public native void coreInstallInitiated(int generation, boolean successful);
 
   /**
    * Called when the status of a core install has changed.

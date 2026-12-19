@@ -76,7 +76,7 @@ public class PlayCoreManager {
         return manager.getInstalledModules().contains(moduleName);
     }
 
-    public void downloadCore(final String coreName) {
+    public void downloadCore(final String coreName, final int generation) {
         SplitInstallManager manager = SplitInstallManagerFactory.create(activity);
         SplitInstallRequest request = SplitInstallRequest.newBuilder()
                 .addModule(activity.sanitizeCoreName(coreName))
@@ -86,14 +86,14 @@ public class PlayCoreManager {
                 .addOnSuccessListener(new OnSuccessListener<Integer>() {
                     @Override
                     public void onSuccess(Integer result) {
-                        activity.coreInstallInitiated(coreName, true);
+                        activity.coreInstallInitiated(generation, true);
                     }
                 })
 
                 .addOnFailureListener(new OnFailureListener() {
                     @Override
                     public void onFailure(Exception e) {
-                        activity.coreInstallInitiated(coreName, false);
+                        activity.coreInstallInitiated(generation, false);
                     }
                 });
     }

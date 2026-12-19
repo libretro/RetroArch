@@ -53,7 +53,6 @@ typedef struct
    retro_atomic_int_t word;
    /* Of the active transaction; written while CLAIMING, read once
     * ACTIVE is seen, and only trusted if the word is unchanged. */
-   retro_atomic_int_t name_hash;
    retro_atomic_int_t waiter;
    /* Cached result of play_feature_delivery_enabled_internal():
     * -1 = not yet known, 0 = disabled, 1 = enabled.  Queried
@@ -66,7 +65,6 @@ typedef struct
 static play_feature_delivery_state_t play_feature_delivery_state = {
    RETRO_ATOMIC_INT_INITIALIZER(PLAY_FEATURE_DELIVERY_IDLE
          << PFD_STATUS_SHIFT),       /* word */
-   RETRO_ATOMIC_INT_INITIALIZER(0),  /* name_hash */
    RETRO_ATOMIC_INT_INITIALIZER(0),  /* waiter */
    RETRO_ATOMIC_INT_INITIALIZER(-1), /* enabled_cached */
 };
@@ -76,18 +74,6 @@ static play_feature_delivery_state_t* play_feature_delivery_get_state(void)
    return &play_feature_delivery_state;
 }
 
-/* FNV-1a */
-static int play_feature_delivery_name_hash(const char *s)
-{
-   uint32_t h = 2166136261u;
-   while (*s)
-   {
-      h ^= (unsigned char)*s++;
-      h *= 16777619u;
-   }
-   return (int)(h & 0x7FFFFFFF);
-}
-
 /**********************/
 /* JNI Native Methods */
 /**********************/
@@ -95,23 +81,12 @@ static int play_feature_delivery_name_hash(const char *s)
 /*
  * Class:     com_retroarch_browser_retroactivity_RetroActivityCommon
  * Method:    coreInstallInitiated
- * Signature: (Ljava/lang/String;Z)V
+ * Signature: (IZ)V
  */
 JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallInitiated
-      (JNIEnv *env, jobject this_obj, jstring core_name, jboolean successful)
+      (JNIEnv *env, jobject this_obj, jint generation, jboolean successful)
 {
    play_feature_delivery_state_t* state = play_feature_delivery_get_state();
-   const char *core_name_c;
-   int hash;
-
-   /* Only update status if an install is active */
-   if (!(retro_atomic_load_acquire_int(&state->word) & PFD_ACTIVE))
-      return;
-
-   if (!(core_name_c = (*env)->GetStringUTFChars(env, core_name, NULL)))
-      return;
-   hash = play_feature_delivery_name_hash(core_name_c);
-   (*env)->ReleaseStringUTFChars(env, core_name, core_name_c);
 
    for (;;)
    {
@@ -119,9 +94,8 @@ JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCom
       int nw;
       int w = retro_atomic_load_acquire_int(&state->word);
 
-      /* Ensure that status update is for the correct core */
-      if (     !(w & PFD_ACTIVE)
-            || retro_atomic_load_relaxed_int(&state->name_hash) != hash)
+      /* A later request may be for the same core. */
+      if (!(w & PFD_ACTIVE) || (w & PFD_GEN_MASK) != generation)
          return;
       waiter = (uint32_t)retro_atomic_load_relaxed_int(&state->waiter);
       nw     = w & ~PFD_STATUS_MASK;
@@ -424,7 +398,7 @@ bool play_feature_delivery_download(const char *core_file, uint32_t waiter)
    play_feature_delivery_state_t* state = play_feature_delivery_get_state();
    JNIEnv *env                          = jni_thread_getenv();
    struct android_app *app              = (struct android_app*)g_android;
-   bool ret                             = false;
+   int generation;
    char core_name[256];
    jstring core_name_jni;
 
@@ -448,35 +422,33 @@ bool play_feature_delivery_download(const char *core_file, uint32_t waiter)
    {
       int w = retro_atomic_load_acquire_int(&state->word);
       if (w & (PFD_ACTIVE | PFD_CLAIMING))
-         break;
+         return false;
       if (retro_atomic_cas_int(&state->word, w, w | PFD_CLAIMING))
       {
-         retro_atomic_store_relaxed_int(&state->name_hash,
-               play_feature_delivery_name_hash(core_name));
+         generation = (int)(((unsigned)w + PFD_GEN_ONE) & PFD_GEN_MASK);
          retro_atomic_store_relaxed_int(&state->waiter, (int)waiter);
          retro_atomic_store_release_int(&state->word,
-               (int)(((unsigned)w + PFD_GEN_ONE) & PFD_GEN_MASK)
-               | PFD_ACTIVE
+               generation | PFD_ACTIVE
                | (PLAY_FEATURE_DELIVERY_PENDING << PFD_STATUS_SHIFT));
-         ret = true;
          break;
       }
    }
 
-   if (ret)
+   core_name_jni = (*env)->NewStringUTF(env, core_name);
+   if (core_name_jni)
    {
-      /* Convert core name to a Java-style string */
-      core_name_jni = (*env)->NewStringUTF(env, core_name);
-
-      /* Request download */
-      CALL_VOID_METHOD_PARAM(env, app->activity->clazz,
-            app->downloadCore, core_name_jni);
-
-      /* Free core_name_jni reference */
+      (*env)->CallVoidMethod(env, app->activity->clazz,
+            app->downloadCore, core_name_jni, generation);
       (*env)->DeleteLocalRef(env, core_name_jni);
+      if (!(*env)->ExceptionCheck(env))
+         return true;
    }
 
-   return ret;
+   /* No initiation callback is guaranteed if dispatch failed. */
+   JNI_EXCEPTION(env);
+   Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallInitiated(
+         env, NULL, generation, JNI_FALSE);
+   return false;
 }
 
 /* Deletes specified core.

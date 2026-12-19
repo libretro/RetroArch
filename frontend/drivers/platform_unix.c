@@ -4213,7 +4213,7 @@ static void frontend_unix_init(void *data)
    GET_METHOD_ID(env, android_app->isCoreInstalled, class,
          "isCoreInstalled", "(Ljava/lang/String;)Z");
    GET_METHOD_ID(env, android_app->downloadCore, class,
-         "downloadCore", "(Ljava/lang/String;)V");
+         "downloadCore", "(Ljava/lang/String;I)V");
    GET_METHOD_ID(env, android_app->deleteCore, class,
          "deleteCore", "(Ljava/lang/String;)V");
    CALL_OBJ_METHOD(env, obj, android_app->activity->clazz,

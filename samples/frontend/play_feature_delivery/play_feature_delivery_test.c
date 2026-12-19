@@ -6,7 +6,7 @@
  * failure rather than a hang. Play Store builds deliver cores through
  * Play, every other build (the Meta Quest one included) through the
  * core downloader, and the answer is not settled before the frontend
- * has read the build flags. Status updates for another core, or
+ * has read the build flags. Status updates for another request, or
  * for a transaction that has ended, are dropped; and the status a
  * poller reads is always one whole update, with Java's thread, the
  * downloads and the poller all running at once. */
@@ -28,15 +28,13 @@ static unsigned failures;
 static JNIEnv  test_env;
 static struct  JNINativeInterface test_fns;
 static unsigned java_calls;
+static jint last_generation;
+static bool fail_string;
 
 static jstring stub_new_string(JNIEnv *env, const char *s)
-{ (void)env; return (jstring)strdup(s); }
+{ (void)env; return fail_string ? NULL : (jstring)strdup(s); }
 static void stub_delete_ref(JNIEnv *env, jobject o)
 { (void)env; free(o); }
-static const char *stub_get_chars(JNIEnv *env, jstring s, jboolean *c)
-{ (void)env; (void)c; return (const char*)s; }
-static void stub_release_chars(JNIEnv *env, jstring s, const char *c)
-{ (void)env; (void)s; (void)c; }
 static jboolean stub_exception_check(JNIEnv *env)
 { (void)env; return 0; }
 static void stub_exception_clear(JNIEnv *env)
@@ -53,11 +51,13 @@ static void stub_call_void(JNIEnv *env, jobject obj, jmethodID m, ...)
    (void)obj; (void)m;
    va_start(ap, m);
    name = va_arg(ap, jstring);
+   last_generation = va_arg(ap, jint);
    va_end(ap);
+   CHECK(!strcmp((const char*)name, "mgba"), "wrong download name");
    java_calls++;
    /* Play Core accepts the request and reports it straight back. */
    Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallInitiated(
-         env, NULL, name, 1);
+         env, NULL, last_generation, 1);
 }
 
 JNIEnv *jni_thread_getenv(void) { return &test_env; }
@@ -172,12 +172,11 @@ int main(void)
    sthread_t *t;
    enum play_feature_delivery_install_status status;
    unsigned progress = 0;
+   jint previous_generation;
    int i;
 
    test_fns.NewStringUTF          = stub_new_string;
    test_fns.DeleteLocalRef        = stub_delete_ref;
-   test_fns.GetStringUTFChars     = stub_get_chars;
-   test_fns.ReleaseStringUTFChars = stub_release_chars;
    test_fns.CallVoidMethod        = stub_call_void;
    test_fns.ExceptionCheck        = stub_exception_check;
    test_fns.ExceptionClear        = stub_exception_clear;
@@ -226,17 +225,16 @@ int main(void)
          "a second download started alongside the first");
    CHECK(java_calls == 1, "Java was asked again for a refused download");
 
-   /* A status for another core is not this transaction's. */
+   /* A status for another request is not this transaction's. */
    {
-      jstring other = (jstring)"snes9x";
-      unsigned w    = wakes;
+      unsigned w = wakes;
       Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallInitiated(
-            &test_env, NULL, other, 0);
+            &test_env, NULL, last_generation ^ PFD_GEN_ONE, 0);
       CHECK(play_feature_delivery_download_status(&status, &progress)
             && status == PLAY_FEATURE_DELIVERY_DOWNLOADING,
-            "another core's status ended the transaction (status %d)",
+            "another request's status ended the transaction (status %d)",
             (int)status);
-      CHECK(wakes == w, "another core's status woke the task");
+      CHECK(wakes == w, "another request's status woke the task");
    }
 
    /* Installed: the transaction ends, and a late update does not
@@ -252,14 +250,25 @@ int main(void)
          "a late update revived a finished transaction (status %d, %u%%)",
          (int)status, progress);
 
-   /* The next download starts fresh. */
+   /* A late failure must not end a retry of the same core. */
+   previous_generation = last_generation;
    CHECK(play_feature_delivery_download("mgba_libretro_android.so", 79),
          "a download after the last one ended was refused");
+   Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallInitiated(
+         &test_env, NULL, previous_generation, 0);
    CHECK(play_feature_delivery_download_status(&status, &progress)
          && status == PLAY_FEATURE_DELIVERY_STARTING && progress == 0,
          "the new download did not start fresh (status %d, %u%%)",
          (int)status, progress);
    status_changed(3, 0, 0);
+
+   fail_string = true;
+   CHECK(!play_feature_delivery_download("mgba_libretro_android.so", 80),
+         "a failed name allocation started a download");
+   CHECK(!play_feature_delivery_download_status(&status, &progress)
+         && status == PLAY_FEATURE_DELIVERY_FAILED,
+         "failed dispatch left a download active");
+   fail_string = false;
 
    /* Downloads, Java's thread and a poller at once. */
    {

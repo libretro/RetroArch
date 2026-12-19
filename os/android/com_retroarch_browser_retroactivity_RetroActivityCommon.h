@@ -70,10 +70,10 @@ extern "C" {
 /*
  * Class:     com_retroarch_browser_retroactivity_RetroActivityCommon
  * Method:    coreInstallInitiated
- * Signature: (Ljava/lang/String;Z)V
+ * Signature: (IZ)V
  */
 JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_coreInstallInitiated
-  (JNIEnv *, jobject, jstring, jboolean);
+  (JNIEnv *, jobject, jint, jboolean);
 
 /*
  * Class:     com_retroarch_browser_retroactivity_RetroActivityCommon

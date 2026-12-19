@@ -23,6 +23,6 @@ public class PlayCoreManager {
         return false;
     }
 
-    public void downloadCore(final String coreName) {}
+    public void downloadCore(final String coreName, final int generation) {}
     public void deleteCore(String coreName) {}
 }
