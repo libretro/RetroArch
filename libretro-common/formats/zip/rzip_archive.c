@@ -542,7 +542,7 @@ const uint8_t *rzip_archive_entry_view(const rzip_archive_t *a,
 /* Inflates @e into @out, which holds @e->size bytes, from memory or in
  * chunks through the callback. */
 static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
-      uint8_t *out)
+      uint8_t *out, void **inflater)
 {
    uint8_t  chunk_stack[READ_CHUNK_STACK];
    void    *inf;
@@ -558,7 +558,12 @@ static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
    const uint8_t *input = a->data ? a->data + (size_t)in_off : NULL;
    if (!input && a->view_cb && in_left <= SIZE_MAX)
       input = a->view_cb(a->ud, in_off, (size_t)in_left);
-   if (!(inf = rinflate_new(-15)))
+   if (inflater && *inflater)
+   {
+      inf = *inflater;
+      rinflate_reset(inf, -15);
+   }
+   else if (!(inf = rinflate_new(-15)))
       return RZIP_ERROR_MEM;
    if (!input)
    {
@@ -566,6 +571,7 @@ static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
          chunk = chunk_stack;
       else if (!(chunk = (uint8_t*)malloc(chunk_len)))
       {
+         if (inflater) *inflater = NULL;
          rinflate_free(inf);
          return RZIP_ERROR_MEM;
       }
@@ -611,12 +617,15 @@ static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
 
    if (chunk != chunk_stack)
       free(chunk);
-   rinflate_free(inf);
+   if (inflater)
+      *inflater = inf;
+   else
+      rinflate_free(inf);
    return res;
 }
 
-int rzip_archive_extract_into(rzip_archive_t *a, uint32_t index,
-      uint8_t *dst, size_t dst_size, size_t *out_len)
+static int rzip_archive_extract_buffer(rzip_archive_t *a, uint32_t index,
+      uint8_t *dst, size_t dst_size, size_t *out_len, void **inflater)
 {
    const rzip_entry_t *e;
    int                 res;
@@ -647,7 +656,7 @@ int rzip_archive_extract_into(rzip_archive_t *a, uint32_t index,
       res = RZIP_OK;
    }
    else
-      res = rzip_inflate(a, e, dst);
+      res = rzip_inflate(a, e, dst, inflater);
 
    if (res == RZIP_OK
          && encoding_crc32(0, dst, (size_t)e->size) != e->crc)
@@ -658,8 +667,20 @@ int rzip_archive_extract_into(rzip_archive_t *a, uint32_t index,
    return RZIP_OK;
 }
 
+int rzip_archive_extract_into(rzip_archive_t *a, uint32_t index,
+      uint8_t *dst, size_t dst_size, size_t *out_len)
+{
+   return rzip_archive_extract_buffer(a, index, dst, dst_size, out_len, NULL);
+}
+
 int rzip_archive_extract(rzip_archive_t *a, uint32_t index,
       uint8_t **out, size_t *out_len)
+{
+   return rzip_archive_extract_reuse(a, index, out, out_len, NULL);
+}
+
+int rzip_archive_extract_reuse(rzip_archive_t *a, uint32_t index,
+      uint8_t **out, size_t *out_len, void **inflater)
 {
    const rzip_entry_t *e;
    uint8_t            *buf;
@@ -679,7 +700,8 @@ int rzip_archive_extract(rzip_archive_t *a, uint32_t index,
    size = e->size ? (size_t)e->size : 1;
    if (!(buf = (uint8_t*)malloc(size)))
       return RZIP_ERROR_MEM;
-   if ((res = rzip_archive_extract_into(a, index, buf, size, out_len)) != RZIP_OK)
+   if ((res = rzip_archive_extract_buffer(a, index, buf, size, out_len,
+               inflater)) != RZIP_OK)
    {
       free(buf);
       return res;

@@ -13,6 +13,7 @@
 #include <vfs/vfs_implementation.h>
 #include <zip/rzip_archive.h>
 #include <encodings/crc32.h>
+#include <encodings/deflate.h>
 #include <retro_atomic.h>
 #ifdef HAVE_THREADS
 #include <features/features_cpu.h>
@@ -57,6 +58,8 @@ typedef struct
    size_t cached;
    size_t idle;
    member_t *oldest, *newest;
+   void *inflaters[8];
+   unsigned idle_inflaters;
    size_t length;
    bool from_delta;
    /* Physical base storage. With a delta, length and zip describe
@@ -140,6 +143,8 @@ static void drop_layer(layer_t *l)
 #endif
       for (i = 0; i < l->count; i++)
          free(l->members[i].decoded);
+      while (l->idle_inflaters)
+         rinflate_free(l->inflaters[--l->idle_inflaters]);
       free(l->members);
       rzip_archive_close(l->zip);
       if (l->delta)
@@ -511,12 +516,22 @@ void file_archive_release(void *handle)
 /* On a miss, inflate outside the lock. A concurrent reader may have
  * filled the same entry in the meantime, so try to pin it again before
  * publishing the new bytes. Never discard a buffer held by a reader. */
-static uint8_t *pin_decoded(lease_t *h, member_t *m)
+static uint8_t *pin_decoded(lease_t *h, member_t *m, void **inflater)
 {
    layer_t *l = h->layer;
    size_t len = (size_t)m->entry->size;
    unsigned budget = l->count;
    enter_layers();
+   /* Exchange idle decoders during the existing cache lock visits.
+    * Only the caller touches the checked-out stream until publication. */
+   if (!h->owned && !m->decoded && l->idle_inflaters
+         && m->entry->method == RZIP_METHOD_DEFLATE)
+      *inflater = l->inflaters[--l->idle_inflaters];
+   else if (*inflater && l->idle_inflaters < ARRAY_SIZE(l->inflaters))
+   {
+      l->inflaters[l->idle_inflaters++] = *inflater;
+      *inflater = NULL;
+   }
    while (!m->decoded && h->owned && l->cached + len > ARCHIVE_CACHE_LIMIT
          && l->cached - l->idle + len <= ARCHIVE_CACHE_LIMIT
          && l->oldest && budget--)
@@ -601,13 +616,18 @@ static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
    }
    else
    {
-      if ((*data = pin_decoded(h, m)))
+      void *inflater = NULL;
+      if ((*data = pin_decoded(h, m, &inflater)))
          return h;
-      if (!rzip_archive_extract(l->zip, m->index, &h->owned, &len))
+      if (!rzip_archive_extract_reuse(l->zip, m->index, &h->owned, &len,
+               &inflater))
       {
-         *data = pin_decoded(h, m);
+         *data = pin_decoded(h, m, &inflater);
+         if (inflater)
+            rinflate_free(inflater);
          return h;
       }
+      rinflate_free(inflater);
    }
    release_lease(h);
    if (!local)

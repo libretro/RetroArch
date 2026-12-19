@@ -148,6 +148,12 @@ const uint8_t *rzip_archive_entry_view(const rzip_archive_t *a,
 int rzip_archive_extract(rzip_archive_t *a, uint32_t index,
       uint8_t **out, size_t *out_len);
 
+/* Like extract, with an optional exclusive inflater slot. Initialize
+ * the slot to NULL and call rinflate_free on its final value, even
+ * after a failed extraction. No output storage is shared. */
+int rzip_archive_extract_reuse(rzip_archive_t *a, uint32_t index,
+      uint8_t **out, size_t *out_len, void **inflater);
+
 /**
  * rzip_archive_extract_into:
  * @dst        : where the member goes

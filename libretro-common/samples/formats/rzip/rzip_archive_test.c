@@ -29,6 +29,7 @@
 #include <stdint.h>
 
 #include <encodings/crc32.h>
+#include <encodings/deflate.h>
 #include <zip/rzip_archive.h>
 
 #define A_LEN 3000
@@ -1394,6 +1395,48 @@ static void check_long_comment(void)
    rzip_archive_close(a);
 }
 
+static void check_inflater_reuse(const uint8_t *want)
+{
+   uint8_t damaged[sizeof(deflated_zip)];
+   rzip_archive_t *a = NULL;
+   uint8_t *out = NULL;
+   void *inf = NULL;
+   void *saved;
+   size_t len = 0;
+   int i, j;
+   memcpy(damaged, deflated_zip, sizeof(damaged));
+   check(rzip_archive_open(&a, deflated_zip, sizeof(deflated_zip),
+            NULL, NULL) == RZIP_OK, "open reuse fixture");
+   if (!a)
+      return;
+   i = rzip_archive_find(a, "a.bin");
+   j = rzip_archive_find(a, "b.bin");
+   check(i >= 0 && j >= 0, "reuse members");
+   if (i < 0 || j < 0)
+   {
+      rzip_archive_close(a);
+      return;
+   }
+   /* Reserved DEFLATE block type, leaving the directory intact. */
+   damaged[rzip_archive_entry(a, i)->data_off] |= 6;
+   rzip_archive_close(a);
+   a = NULL;
+   check(rzip_archive_open(&a, damaged, sizeof(damaged), NULL, NULL)
+         == RZIP_OK, "open with damaged first member");
+   if (!a)
+      return;
+   check(rzip_archive_extract_reuse(a, i, &out, &len, &inf)
+         == RZIP_ERROR_DATA && inf && !out && !len, "reject bad stream");
+   free(out);
+   saved = inf;
+   check(rzip_archive_extract_reuse(a, j, &out, &len, &inf) == RZIP_OK
+         && inf == saved && len == B_LEN && !memcmp(out, want, len),
+         "reuse failed inflater for a different member");
+   free(out);
+   rinflate_free(inf);
+   rzip_archive_close(a);
+}
+
 int main(void)
 {
    static uint8_t a_want[A_LEN];
@@ -1415,6 +1458,7 @@ int main(void)
    check_archive(commented_zip, sizeof(commented_zip), "archive comment",
          NULL, a_want, b_want);
 
+   check_inflater_reuse(b_want);
    check_lazy_locate();
    check_long_comment();
 
