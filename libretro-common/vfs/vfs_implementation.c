@@ -5941,6 +5941,26 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
 }
 
 #ifdef HAVE_ZIP_ASSETS
+/* Do not infer absence from access errors or failed path conversions. */
+bool retro_vfs_native_path_missing(const char *path)
+{
+#if defined(VFS_NATIVE) && !defined(LEGACY_WIN32_RUNTIME) && !defined(LEGACY_WIN32)
+   wchar_t buf[MAX_PATH];
+   DWORD err;
+   if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1,
+            buf, MAX_PATH) || GetFileAttributesW(buf) != INVALID_FILE_ATTRIBUTES)
+      return false;
+   err = GetLastError();
+   return err == ERROR_PATH_NOT_FOUND || err == ERROR_FILE_NOT_FOUND;
+#elif defined(HAVE_MMAP) && !defined(_WIN32) && !defined(ANDROID)
+   struct stat st;
+   return stat(path, &st) < 0 && errno == ENOENT;
+#else
+   (void)path;
+   return false;
+#endif
+}
+
 bool retro_vfs_is_native_directory(const char *path)
 {
    return (retro_vfs_stat_full(path, NULL, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0;

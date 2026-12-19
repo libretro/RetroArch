@@ -64,6 +64,7 @@ typedef struct
    member_t *members;
    unsigned count;
    retro_atomic_int_t refs;
+   retro_atomic_int_t loose_dir;
 } layer_t;
 
 typedef struct
@@ -193,6 +194,7 @@ static layer_t *index_zip(const char *root, uint8_t *bytes, size_t len,
       return NULL;
    }
    retro_atomic_int_init(&l->refs, 1);
+   retro_atomic_int_init(&l->loose_dir, -1);
    l->bytes = bytes;
    l->mapping = mapping;
    l->length = len;
@@ -280,6 +282,37 @@ static layer_t *lookup_root(const char *path, char *key)
       memmove(key, key + skip, n - skip + 1);
    }
    return l;
+}
+
+/* A directory's first member is a hint to skip the native probe next
+ * time when loose overrides are possible. Even if two directory prefixes
+ * share an index, a hit only selects normal per-file lookup. Never cache
+ * absence: an override added between batches must take precedence. */
+bool file_archive_only_dir(const char *path)
+{
+   char key[PATH_MAX_LENGTH];
+   layer_t *l = lookup_root(path, key);
+   bool only = false;
+   if (l)
+   {
+      unsigned i;
+      size_t len = strlen(key);
+      if (len)
+      {
+         key[len++] = '/';
+         key[len]   = '\0';
+      }
+      i = lower_member(l, key);
+      if (i < l->count && (int)i != retro_atomic_load_acquire_int(&l->loose_dir)
+            && !strncmp(l->members[i].entry->name, key, len))
+      {
+         only = retro_vfs_native_path_missing(path);
+         if (!only)
+            retro_atomic_store_release_int(&l->loose_dir, (int)i);
+      }
+      drop_layer(l);
+   }
+   return only;
 }
 
 int file_archive_stat(const char *path, int64_t *size)

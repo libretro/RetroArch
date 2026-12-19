@@ -75,6 +75,12 @@ typedef struct RFILE RFILE;
  */
 void filestream_vfs_init(const struct retro_vfs_interface_info* vfs_info);
 
+#ifdef HAVE_ZIP_ASSETS
+/* A native directory known to be absent but present in a mounted ZIP.
+ * Valid only for the current batch of reads. */
+bool filestream_archive_only_dir(const char *dir);
+#endif
+
 /**
  * Returns the size of the given file, in bytes.
  *

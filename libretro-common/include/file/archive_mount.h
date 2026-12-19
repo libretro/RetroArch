@@ -31,6 +31,7 @@ bool file_archive_install_take(unsigned slot, const char *root, const char *name
 bool file_archive_validator(unsigned slot, const char *root, const char *name,
       uint32_t source, char *tag, size_t capacity);
 int file_archive_stat(const char *path, int64_t *size);
+bool file_archive_only_dir(const char *path);
 struct string_list *file_archive_children(const char *path, bool hidden);
 /* On success the handle pins read-only data, possibly shared between
  * concurrent readers, until file_archive_release(). */

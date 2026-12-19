@@ -272,7 +272,10 @@ int main(void)
    assert(size == 3 && !memcmp(data, "new", 3));
    free(data);
 
+   assert(filestream_archive_only_dir("assets/menu/"));
+   assert(!filestream_archive_only_dir("assets/absent/"));
    assert(path_mkdir("assets/menu"));
+   assert(!filestream_archive_only_dir("assets/menu/"));
    assert(filestream_write_file(path, "loose", 5));
    /* A missing parent, a loose override and a missing leaf must all
     * resolve on the next open without remounting the archive. */

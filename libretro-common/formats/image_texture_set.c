@@ -34,6 +34,12 @@
 #include <formats/image.h>
 #include <formats/data_transfer.h>
 #include <streams/image_texture_file.h>
+#ifdef HAVE_ZIP_ASSETS
+#include <file/archive_mount.h>
+#include <file/file_path.h>
+#include <streams/file_stream.h>
+#include <retro_miscellaneous.h>
+#endif
 #ifdef HAVE_GCD
 #include <dispatch/dispatch.h>
 #elif defined(HAVE_THREADS)
@@ -172,12 +178,68 @@ typedef struct
    const char *const *paths;
    struct texture_image *imgs;
    const image_texture_request_t *req;
+#ifdef HAVE_ASSET_MOUNTS
+   bool archive_only;
+#endif
 } image_texture_load_set_t;
+
+#ifdef HAVE_ASSET_MOUNTS
+/* One directory snapshot per batch. A loose directory, even an empty
+ * one, keeps the normal per-file lookup and override precedence. */
+static bool image_set_archive_only(const char *const *paths, unsigned n)
+{
+   char dir[PATH_MAX_LENGTH];
+   size_t prefix = 0;
+   unsigned i;
+   if (n < 4 || !file_archive_mounted(0))
+      return false;
+   for (i = 0; i < n; i++)
+   {
+      const char *path = paths[i];
+      const char *slash;
+      if (!path || !*path)
+         continue;
+      if (!(slash = find_last_slash(path)))
+         return false;
+      if (!prefix)
+      {
+         prefix = slash - path + 1;
+         if (prefix < 2 || prefix >= sizeof(dir))
+            return false;
+         memcpy(dir, path, prefix);
+         dir[prefix] = '\0';
+         if (!filestream_archive_only_dir(dir))
+            return false;
+      }
+      else if ((size_t)(slash - path + 1) != prefix || memcmp(path, dir, prefix))
+         return false;
+      if (image_texture_get_type(slash + 1) != IMAGE_TYPE_PNG)
+         return false;
+   }
+   return prefix != 0;
+}
+#endif
 
 static void image_texture_load_one(unsigned i, void *ud)
 {
    image_texture_load_set_t *set = (image_texture_load_set_t*)ud;
    struct texture_image *img     = &set->imgs[i];
+#ifdef HAVE_ASSET_MOUNTS
+   if (set->archive_only && set->paths[i] && *set->paths[i])
+   {
+      uint8_t *data;
+      uint64_t len;
+      void *lease = file_archive_acquire(set->paths[i], &data, &len);
+      if (lease)
+      {
+         if (!image_texture_load_buffer_request(img, IMAGE_TYPE_PNG,
+                  data, (size_t)len, set->req, NULL, NULL))
+            img->pixels = NULL;
+         file_archive_release(lease);
+         return;
+      }
+   }
+#endif
    if (     !set->paths[i] || !*set->paths[i]
          || !image_texture_load_request(img, set->paths[i], set->req,
             NULL, NULL))
@@ -196,6 +258,9 @@ unsigned image_texture_load_set(const char *const *paths,
    set.paths = paths;
    set.imgs  = imgs;
    set.req   = req;
+#ifdef HAVE_ASSET_MOUNTS
+   set.archive_only = image_set_archive_only(paths, n);
+#endif
    image_texture_set_run_ex(n, image_texture_load_one, &set,
          data_transfer_pool_flush);
    for (i = 0; i < n; i++)

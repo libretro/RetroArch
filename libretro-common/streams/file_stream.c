@@ -49,6 +49,9 @@
 #define VFS_FRONTEND
 #include <vfs/vfs_implementation.h>
 #include <string/rstrtod.h>
+#ifdef HAVE_ZIP_ASSETS
+#include <file/archive_mount.h>
+#endif
 
 #if defined(VFS_DESCRIPTOR_READ_ALIGN)
 #include <malloc.h>
@@ -340,6 +343,19 @@ int64_t filestream_get_size(RFILE *stream)
 
    return output;
 }
+
+#ifdef HAVE_ZIP_ASSETS
+bool filestream_archive_only_dir(const char *dir)
+{
+#ifdef HAVE_ASSET_MOUNTS
+   return !filestream_open_cb && dir && *dir && !strstr(dir, "://")
+         && file_archive_only_dir(dir);
+#else
+   (void)dir;
+   return false;
+#endif
+}
+#endif
 
 int64_t filestream_get_sparse_granularity(RFILE *stream)
 {
