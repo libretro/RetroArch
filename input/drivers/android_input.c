@@ -343,7 +343,7 @@ static void *libandroid_handle;
  * custom on-screen keyboard cannot).
  *
  * The Android soft keyboard runs on the UI thread, so committed/pasted
- * text arrives via the onSystemKeyboardInput JNI callback on that
+ * text arrives via the postSystemKeyboardInput JNI callback on that
  * thread. Each callback publishes an immutable snapshot - the whole
  * text plus the finished/cancel flags - into a one-slot atomic
  * mailbox: publish is exchange-in, releasing whatever snapshot was
@@ -375,22 +375,35 @@ static void    *android_kbd_userdata    = NULL;
 /* Called by Java (UI thread) on every text change, and once more with
  * finished = true on Done/Enter. A null text means the keyboard was
  * dismissed without confirming, i.e. cancel. */
-JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_onSystemKeyboardInput(
-      JNIEnv *env, jobject this_obj, jstring text_obj, jboolean finished)
+JNIEXPORT void JNICALL Java_com_retroarch_browser_retroactivity_RetroActivityCommon_postSystemKeyboardInput(
+      JNIEnv *env, jobject this_obj, jstring text_obj, jint units, jboolean finished)
 {
    struct android_kbd_msg *node;
-   const char *text = NULL;
 
    if (!retro_atomic_load_acquire_int(&android_kbd_open))
       return;
 
    if (!(node = android_kbd_claim()))
       return;
-   if (text_obj)
-      text = (*env)->GetStringUTFChars(env, text_obj, NULL);
-   android_kbd_fill(node, text, finished != JNI_FALSE, !text_obj);
-   if (text)
-      (*env)->ReleaseStringUTFChars(env, text_obj, text);
+
+   /* Modified UTF-8 needs at most three bytes per UTF-16 code unit.
+    * JNI need not append a terminator. Claimed slots start zeroed and
+    * release clears all bytes written by the previous producer. */
+   if (text_obj && units > 0 && (size_t)units <= (sizeof(node->text) - 1) / 3)
+   {
+      (*env)->GetStringUTFRegion(env, text_obj, 0, units, node->text);
+      node->len      = strlen(node->text);
+      node->finished = finished != JNI_FALSE;
+      node->cancel   = false;
+   }
+   else
+   {
+      const char *text = text_obj && units
+            ? (*env)->GetStringUTFChars(env, text_obj, NULL) : NULL;
+      android_kbd_fill(node, text, finished != JNI_FALSE, !text_obj);
+      if (text)
+         (*env)->ReleaseStringUTFChars(env, text_obj, text);
+   }
    android_kbd_publish(node);
 }
 

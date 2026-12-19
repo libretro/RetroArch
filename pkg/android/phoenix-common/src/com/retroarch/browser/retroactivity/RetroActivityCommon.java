@@ -2147,7 +2147,12 @@ public class RetroActivityCommon extends NativeActivity
    * @param text     Current text, or null to cancel (keyboard dismissed).
    * @param finished true when the user confirmed (Done/Enter) or cancelled.
    */
-  public native void onSystemKeyboardInput(String text, boolean finished);
+  public void onSystemKeyboardInput(String text, boolean finished) {
+    // Pass the immutable string's UTF-16 length with the edit to avoid a JNI lookup.
+    postSystemKeyboardInput(text, text != null ? text.length() : 0, finished);
+  }
+
+  private native void postSystemKeyboardInput(String text, int units, boolean finished);
 
   /**
    * Tells the native input driver that Android removed an input device.

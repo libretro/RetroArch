@@ -261,10 +261,15 @@ int main(void)
       android_kbd_release(last);
       retro_atomic_store_release_int(&g_open, 0);
    }
+   /* GetStringUTFRegion may omit the terminator. A shorter edit
+    * must find a zero at any offset in a reclaimed slot. */
    for (i = 0; i < 3; i++)
+   {
+      static const char cleared[KBD_BUFFER_SIZE] = {0};
       if (retro_atomic_load_relaxed_int(&android_kbd_slots[i].busy)
-            || android_kbd_slots[i].text[0])
+            || memcmp(android_kbd_slots[i].text, cleared, sizeof(cleared)))
          fails++;
+   }
 
    printf("android_kbd_mailbox: %d events x 2 sessions + hygiene\n",
          N_EVENTS);
