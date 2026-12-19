@@ -2688,11 +2688,8 @@ ifeq ($(HAVE_RFLV), 1)
 endif
 
 ifeq ($(HAVE_RMP4), 1)
-   ifneq ($(findstring Win32,$(OS)),)
-      DEFINES += -DHAVE_WMV_DMO
-      OBJ += $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4_wmv.o
-   endif
-   DEFINES += -DHAVE_RMP4 -DHAVE_RMPEG4
+   OBJ += $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4_wmv.o
+   DEFINES += -DHAVE_RMP4 -DHAVE_RMPEG4 -DHAVE_RWMV3
    OBJ += $(LIBRETRO_COMM_DIR)/formats/mpeg4/rmpeg4_video.o
    OBJ += $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4.o \
           $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4_video.o \
