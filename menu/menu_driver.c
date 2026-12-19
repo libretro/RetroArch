@@ -4469,13 +4469,14 @@ unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
       unsigned value;
       if (!s || s->type != ST_UINT || !s->value.target.unsigned_integer
             || !(s->flags & SD_FLAG_HAS_RANGE) || s->step != 1
-            || s->min != 0 || !(s->max >= 1 && s->max <= 5))
+            || !(s->min >= 0 && s->max > s->min && s->max <= 6)
+            || s->max - s->min > 5)
          return 0;
       value = setting_uint_get(s);
-      if (value > (unsigned)s->max)
+      if (value < (unsigned)s->min || value > (unsigned)s->max)
          return 0;
-      *index = value;
-      return (unsigned)s->max + 1;
+      *index = value - (unsigned)s->min;
+      return (unsigned)(s->max - s->min) + 1;
    }
    if (!s || s->type != ST_STRING_OPTIONS || !(p = s->aux.values))
       return 0;
@@ -5424,6 +5425,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       unsigned count = hold ? 5 : 6;
       unsigned step = 30 * unit / count;
       unsigned span = hold ? 1 : 5;
+      menu_slider_track(entry, x - 15 * u - view_x, y - view_y,
+            30 * u, 6 * u, (float)seconds / (count * span));
       for (i = 0; i < count; i++)
       {
          int left = x - 15 * u + (int)(i * step);
@@ -5441,6 +5444,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       /* Ten centered bars. A half-height bar represents the 5% step
        * between whole bars. Keep empty positions visible in one color. */
       unsigned gain = settings->uints.input_rumble_gain;
+      menu_slider_track(entry, x - 15 * u - view_x, y - view_y,
+            30 * u, 6 * u, gain / 100.0f);
       for (i = 0; i < 10; i++)
       {
          int radius = gain >= (i + 1) * 10 ? 3 : gain > i * 10 ? 1 : 0;
@@ -11567,6 +11572,9 @@ void menu_slider_track(const menu_entry_t *entry, int x, int y,
    switch (entry->enum_idx)
    {
       case MENU_ENUM_LABEL_VIDEO_FRAME_DELAY:
+      case MENU_ENUM_LABEL_INPUT_BIND_HOLD:
+      case MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT:
+      case MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN:
       case MENU_ENUM_LABEL_AUDIO_VOLUME:
       case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
       case MENU_ENUM_LABEL_MIDI_VOLUME:
@@ -11634,6 +11642,9 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
       value = fraction;
+   /* The timer starts at zero even though timeout starts at one. */
+   else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT)
+      value = fraction * s->max;
    else if (s->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY)
       value = fraction * 100.0f;
    else if (s->enum_idx == MENU_ENUM_LABEL_AUDIO_VOLUME

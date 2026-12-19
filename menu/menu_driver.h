@@ -1130,6 +1130,8 @@ static INLINE bool menu_setting_is_choice(const menu_entry_t *entry)
          && (entry->enum_idx == MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION
           || entry->enum_idx == MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY
           || entry->enum_idx == MENU_ENUM_LABEL_VIDEO_DRIVER_PACING
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_TOUCH_SCALE
+          || entry->enum_idx == MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR
 #ifdef HAVE_OVERLAY
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT
