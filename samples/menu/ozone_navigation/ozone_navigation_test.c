@@ -286,6 +286,65 @@ static void check_playlist_category_icons(ozone_handle_t *ozone)
          "guarded category lookup loses the Music tab icon");
 }
 
+static void check_button_icons(ozone_handle_t *ozone)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   font_renderer_t renderer = {0};
+   font_data_t font = {0};
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   unsigned search = RETRO_DEVICE_ID_JOYPAD_X;
+   unsigned left = RETRO_DEVICE_ID_JOYPAD_Y;
+   struct input_bind_label names = {0};
+   bool init = !config_get_ptr();
+   if (init)
+      retroarch_config_init();
+   memset(ozone, 0, sizeof(*ozone));
+   ozone->theme = &ozone_theme_dark;
+   renderer.get_message_width = check_footer_message_width;
+   font.renderer = &renderer;
+   ozone->fonts.footer.font = &font;
+   footer_width_unit = 10;
+   menu->legend_profile = 1;
+   menu->legend_pad = menu->legend_port = 0;
+   menu->legend_keyboard = menu->legend_pointer = false;
+   menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+   input_autoconf_bind_edit(0, left)->joykey = 42;
+   input_config_bind_edit(0, search)->joykey = 42;
+   names.joykey = strdup("Action Button Left (42)");
+   input_autoconf_bind_names_take(0, left, &names);
+   footer_width_calls = 0;
+   CHECK(ozone_button_icon(ozone, MENU_ACTION_SEARCH, dims, 20, 0, 40)
+         == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L,
+         "a long profile label falls back to the remapped face");
+   CHECK(footer_width_calls == 1, "measure a profile label once");
+   menu->legend_pointer = true;
+   CHECK(ozone_button_icon(ozone, MENU_ACTION_SEARCH, dims, 20, 0, 40)
+         == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_U && footer_width_calls == 1,
+         "pointer mode keeps the native search icon without measuring text");
+   menu->legend_pointer = false;
+   input_config_bind_edit(0, search)->joykey = HAT_MAP(0, HAT_DOWN_MASK);
+   CHECK(ozone_button_icon(ozone, MENU_ACTION_SEARCH, dims, 8, 0, 40)
+         == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_D,
+         "a primary hat uses its own direction");
+   names.joykey = strdup("Custom direction");
+   input_config_bind_names_take(0, search, &names);
+   CHECK(ozone_button_icon(ozone, MENU_ACTION_SEARCH, dims, 8, 0, 40)
+         == OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_D,
+         "a custom hat name keeps the same positional fallback");
+   input_config_bind_names_drop(0, search);
+   menu->legend_keyboard = true;
+   CHECK(ozone_button_icon(ozone, MENU_ACTION_START, dims, 8, 0, 40)
+         == OZONE_ENTRIES_ICONS_TEXTURE_LAST,
+         "a keyboard shortcut must not turn into a controller icon");
+   input_config_bind_edit(0, search)->joykey = NO_BTN;
+   input_autoconf_bind_edit(0, left)->joykey = NO_BTN;
+   input_autoconf_bind_names_free(0);
+   menu->legend_keyboard = false;
+   menu->legend_profile = 0;
+   if (init)
+      retroarch_config_deinit();
+}
+
 static void check_footer_font_refresh(ozone_handle_t *ozone)
 {
    font_renderer_t renderer;
@@ -1902,6 +1961,7 @@ int main(void)
    check_cover_ticker();
    check_primary_fit(ozone);
    check_sidebar_index(ozone);
+   check_button_icons(ozone);
    free(ozone);
    if (failures)
       return 1;

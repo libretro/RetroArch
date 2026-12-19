@@ -1494,6 +1494,18 @@ const char *menu_button_label(enum menu_action action);
  * RetroPad position. Otherwise leave the caller a text-only hint. */
 const char *menu_button_style_label(enum menu_action action,
       unsigned style, unsigned *icon);
+/* Positional artwork in RETRO_DEVICE_ID_JOYPAD order, followed by
+ * the driver's no-icon value. Only texture indices are shared. */
+#define MENU_BUTTON_TEXTURES(prefix, none) { \
+   prefix##BTN_D, prefix##BTN_L, prefix##SELECT, prefix##START, \
+   prefix##DPAD_U, prefix##DPAD_D, prefix##DPAD_L, prefix##DPAD_R, \
+   prefix##BTN_R, prefix##BTN_U, prefix##LB, prefix##RB, \
+   prefix##LT, prefix##RT, prefix##STCK_P, prefix##STCK_P, none }
+/* Draw the borrowed text if it fits and return the fallback texture
+ * index otherwise. Pointer mode keeps the native action icon. */
+unsigned menu_button_draw_legend(font_data_t *font, enum menu_action action,
+      float x, float y, float size, unsigned dims, uint32_t color,
+      const uint16_t *textures);
 const char *menu_dialog_legend(unsigned icon);
 bool menu_button_draw(font_data_t *font, const char *key,
       float x, float y, float size, unsigned dims, uint32_t color);
@@ -1505,6 +1517,11 @@ enum menu_dialog_icon
    MENU_DIALOG_ICON_OK,
    MENU_DIALOG_ICON_OK_DIM
 };
+
+static INLINE enum menu_action menu_dialog_button_action(unsigned icon)
+{
+   return icon == MENU_DIALOG_ICON_CANCEL ? MENU_ACTION_CANCEL : MENU_ACTION_OK;
+}
 
 typedef struct menu_dialog_buttons
 {

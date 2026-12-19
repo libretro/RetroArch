@@ -15539,13 +15539,8 @@ static const char *menu_button_default_label(unsigned pos, unsigned family)
    }
 }
 
-const char *menu_button_label(enum menu_action action)
-{
-   return menu_button_style_label(action, MENU_BUTTONS_AUTO, NULL);
-}
-
-const char *menu_button_style_label(enum menu_action action,
-      unsigned style, unsigned *icon)
+static const char *menu_button_resolve(enum menu_action action,
+      unsigned style, unsigned *icon, unsigned *position)
 {
    struct menu_state *menu = menu_state_get_ptr();
    const settings_t *settings = config_get_ptr();
@@ -15556,6 +15551,15 @@ const char *menu_button_style_label(enum menu_action action,
    const struct retro_keybind *bind;
    const char *label;
 
+   if (position)
+   {
+      if (menu->legend_pointer)
+      {
+         *position = id;
+         return NULL;
+      }
+      *position = RARCH_FIRST_CUSTOM_BIND;
+   }
    if (icon)
       *icon = RARCH_FIRST_CUSTOM_BIND;
    if (id >= RARCH_FIRST_CUSTOM_BIND)
@@ -15609,22 +15613,29 @@ const char *menu_button_style_label(enum menu_action action,
       };
       const struct input_bind_label *names;
       unsigned key = bind->joykey;
+      /* Resolve the primary hat even if a custom name takes precedence.
+       * Other hats would need a number to identify them. */
+      switch (key)
+      {
+         case HAT_UP_MASK:    pos = RETRO_DEVICE_ID_JOYPAD_UP; break;
+         case HAT_DOWN_MASK:  pos = RETRO_DEVICE_ID_JOYPAD_DOWN; break;
+         case HAT_LEFT_MASK:  pos = RETRO_DEVICE_ID_JOYPAD_LEFT; break;
+         case HAT_RIGHT_MASK: pos = RETRO_DEVICE_ID_JOYPAD_RIGHT; break;
+      }
+      if (position)
+         *position = pos;
       names = input_config_bind_names(menu->legend_port, id);
       label = key == NO_BTN ? names->joyaxis : names->joykey;
       if (!string_is_empty(label))
          return label;
       if ((label = input_autoconf_physical_label(pad, bind)))
          return label;
-      /* Only the primary hat can be identified without a hat number. */
-      switch (key)
-      {
-         case HAT_UP_MASK:    return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_UP);
-         case HAT_DOWN_MASK:  return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_DOWN);
-         case HAT_LEFT_MASK:  return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_LEFT);
-         case HAT_RIGHT_MASK: return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_RIGHT);
-         default: return key < ARRAY_SIZE(numbers) ? numbers[key] : NULL;
-      }
+      if (pos < RARCH_FIRST_CUSTOM_BIND)
+         return menu_button_default_label(pos, family);
+      return key < ARRAY_SIZE(numbers) ? numbers[key] : NULL;
    }
+   if (position)
+      *position = pos;
    if (style >= MENU_BUTTONS_AUTO)
    {
       const struct input_bind_label *names = input_autoconf_bind_names(pad, pos);
@@ -15647,6 +15658,17 @@ const char *menu_button_style_label(enum menu_action action,
    return menu_button_default_label(pos, family);
 }
 
+const char *menu_button_label(enum menu_action action)
+{
+   return menu_button_resolve(action, MENU_BUTTONS_AUTO, NULL, NULL);
+}
+
+const char *menu_button_style_label(enum menu_action action,
+      unsigned style, unsigned *icon)
+{
+   return menu_button_resolve(action, style, icon, NULL);
+}
+
 bool menu_button_draw(font_data_t *font, const char *key,
       float x, float y, float size, unsigned dims, uint32_t color)
 {
@@ -15661,12 +15683,23 @@ bool menu_button_draw(font_data_t *font, const char *key,
    return true;
 }
 
+unsigned menu_button_draw_legend(font_data_t *font, enum menu_action action,
+      float x, float y, float size, unsigned dims, uint32_t color,
+      const uint16_t *textures)
+{
+   unsigned position;
+   const char *key = menu_button_resolve(action, MENU_BUTTONS_AUTO,
+         NULL, &position);
+   if (menu_button_draw(font, key, x, y, size, dims, color))
+      position = RARCH_FIRST_CUSTOM_BIND;
+   return textures[position];
+}
+
 const char *menu_dialog_legend(unsigned icon)
 {
    if (!icon || menu_state_get_ptr()->legend_pointer)
       return NULL;
-   return menu_button_label(icon == MENU_DIALOG_ICON_CANCEL
-         ? MENU_ACTION_CANCEL : MENU_ACTION_OK);
+   return menu_button_label(menu_dialog_button_action(icon));
 }
 
 void menu_dialog_get_buttons(struct menu_state *menu_st,

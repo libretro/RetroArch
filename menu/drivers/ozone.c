@@ -9192,6 +9192,18 @@ static void ozone_draw_messagebox_rules(ozone_handle_t *ozone,
    }
 }
 
+/* The profile text and its positional fallback come from one bind
+ * resolution. A shortcut without a pad position keeps just the action
+ * caption when its name cannot be drawn. */
+static unsigned ozone_button_icon(ozone_handle_t *ozone,
+      enum menu_action action, unsigned dims, float size, float x, float y)
+{
+   static const uint16_t textures[] = MENU_BUTTON_TEXTURES(
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_, OZONE_ENTRIES_ICONS_TEXTURE_LAST);
+   return menu_button_draw_legend(ozone->fonts.footer.font, action,
+         x, y, size, dims, ozone->theme->text_rgba, textures);
+}
+
 OZONE_NOINLINE static void ozone_draw_messagebox(
       ozone_handle_t *ozone,
       const video_frame_info_t *video_info,
@@ -9572,7 +9584,6 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
 
    if (buttons.count)
    {
-      bool swap          = video_info->input_menu_swap_ok_cancel_buttons;
       float *col         = ozone->theme_dynamic.entries_icon;
       float scale_factor = ozone->last_scale_factor;
       float icon_size    = 50 * scale_factor;
@@ -9603,6 +9614,7 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
          float label_x   = button_x[b] + icon_padding * 2;
          float icon_x    = button_x[b] + icon_padding;
          int dy          = stacked ? cursor_h * (int)b : 0;
+         unsigned icon;
 
          /* Icon and label centred on what shows: the icon's ink is
           * 7/46 of its width in from each edge, and the cursor reaches
@@ -9641,12 +9653,11 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
          gfx_display_blend_begin(dispctx, userdata);
 
          if (buttons.icon[b] && !text_only
-               && !menu_button_draw(ozone->fonts.footer.font,
-                     menu_dialog_legend(buttons.icon[b]), icon_x,
-                     label_y + dy, icon_size, video_dims,
-                     ozone->theme->text_rgba))
+               && (icon = ozone_button_icon(ozone,
+                     menu_dialog_button_action(buttons.icon[b]),
+                     video_dims, icon_size, icon_x, label_y + dy))
+                     != OZONE_ENTRIES_ICONS_TEXTURE_LAST)
          {
-            bool ok = (buttons.icon[b] != MENU_DIALOG_ICON_CANCEL);
             /* Dimmed as the cursor of a button not highlighted */
             if (buttons.icon[b] == MENU_DIALOG_ICON_OK_DIM)
                gfx_display_set_alpha(col, 0.125f);
@@ -9656,9 +9667,7 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
                   video_dims,
                   icon_size,
                   icon_size,
-                  (ok != swap)
-                        ? GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_R])
-                        : GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_D]),
+                  GFX_SURFACE_HANDLE(ozone->icons_textures[icon]),
                   icon_x,
                   row_y + dy + icon_padding,
                   0.0f,
@@ -15003,17 +15012,6 @@ static void ozone_draw_footer_primary(ozone_handle_t *ozone,
          ozone->theme->text_rgba, TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 }
 
-/* Use the same action as the overflow list. Leave the position icon
- * in place for pointer navigation or when a profile name won't fit. */
-static bool ozone_footer_needs_icon(ozone_handle_t *ozone,
-      const ozone_footer_label_t *label, unsigned dims, float size, float y)
-{
-   return label->show && (menu_state_get_ptr()->legend_pointer
-         || !menu_button_draw(ozone->fonts.footer.font,
-               menu_button_label((enum menu_action)label->action),
-               label->x, y, size, dims, ozone->theme->text_rgba));
-}
-
 static void ozone_draw_footer(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -15223,130 +15221,25 @@ static void ozone_draw_footer(
                col,
                mymat);
 
-         /* > Ok */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.ok,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  input_menu_swap_ok_cancel_buttons
-                        ? icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_D]
-                        : icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_R],
-                  ozone->footer_labels.ok.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Back */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.back,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  input_menu_swap_ok_cancel_buttons
-                        ? icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_R]
-                        : icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_D],
-                  ozone->footer_labels.back.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Search */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.search,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_U],
-                  ozone->footer_labels.search.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Thumbnail cycle */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.cycle_thumbnails,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_U],
-                  ozone->footer_labels.cycle_thumbnails.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Random select */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.random_select,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L],
-                  ozone->footer_labels.random_select.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Fullscreen thumbnais */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.fullscreen_thumbnails,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  (*ozone->savestate_thumbnail_file_path)
-                        ? icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_U]
-                        : icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_START],
-                  ozone->footer_labels.fullscreen_thumbnails.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Metadata toggle */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.metadata_override,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SELECT],
-                  ozone->footer_labels.metadata_override.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
+         /* Use the same actions as the overflow list. */
+#define OZONE_FOOTER_BUTTON(field) do { \
+   const ozone_footer_label_t *item = &ozone->footer_labels.field; \
+   if (item->show) \
+   { \
+      unsigned icon = ozone_button_icon(ozone, (enum menu_action)item->action, \
+            video_dims, icon_size, item->x, footer_text_y); \
+      if (icon != OZONE_ENTRIES_ICONS_TEXTURE_LAST) \
+         ozone_draw_icon(p_disp, userdata, video_dims, icon_size, icon_size, \
+               icons_tex[icon], item->x, icon_y, 0.0f, 1.0f, col, mymat); \
+   } \
+} while (0)
+         OZONE_FOOTER_BUTTON(ok);
+         OZONE_FOOTER_BUTTON(back);
+         OZONE_FOOTER_BUTTON(search);
+         OZONE_FOOTER_BUTTON(cycle_thumbnails);
+         OZONE_FOOTER_BUTTON(random_select);
+         OZONE_FOOTER_BUTTON(fullscreen_thumbnails);
+         OZONE_FOOTER_BUTTON(metadata_override);
 
          /* > A combination's row: Right and Left */
          if (ozone->footer_labels.combo_right.show)
@@ -15379,107 +15272,13 @@ static void ozone_draw_footer(
                   mymat);
          }
 
-         /* > Reset to default */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.reset_to_default,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_START],
-                  ozone->footer_labels.reset_to_default.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Help */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.help,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SELECT],
-                  ozone->footer_labels.help.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Clear setting */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.clear_setting,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L],
-                  ozone->footer_labels.clear_setting.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Delete */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.delete_state,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L],
-                  ozone->footer_labels.delete_state.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Scan entry */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.scan,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L],
-                  ozone->footer_labels.scan.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
-
-         /* > Manage */
-         if (ozone_footer_needs_icon(ozone, &ozone->footer_labels.manage,
-               video_dims, icon_size, footer_text_y))
-            ozone_draw_icon(
-                  p_disp,
-                  userdata,
-                  video_dims,
-                  icon_size,
-                  icon_size,
-                  icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_START],
-                  ozone->footer_labels.manage.x,
-                  icon_y,
-                  0.0f,
-                  1.0f,
-                  col,
-                  mymat);
+         OZONE_FOOTER_BUTTON(reset_to_default);
+         OZONE_FOOTER_BUTTON(help);
+         OZONE_FOOTER_BUTTON(clear_setting);
+         OZONE_FOOTER_BUTTON(delete_state);
+         OZONE_FOOTER_BUTTON(scan);
+         OZONE_FOOTER_BUTTON(manage);
+#undef OZONE_FOOTER_BUTTON
       }
 
       gfx_display_blend_end(dispctx, userdata);

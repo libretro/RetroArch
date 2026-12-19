@@ -2098,7 +2098,8 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
             0.75f, 0.75f, 0.75f, 0.5f,
             0.75f, 0.75f, 0.75f, 0.5f,
       };
-      bool swap          = video_info->input_menu_swap_ok_cancel_buttons;
+      static const uint16_t textures[] = MENU_BUTTON_TEXTURES(
+            XMB_TEXTURE_INPUT_, XMB_TEXTURE_LAST);
       float *col         = xmb->item_color_base;
       float scale_factor = xmb->last_scale_factor;
       float icon_size    = 50 * scale_factor;
@@ -2128,6 +2129,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          float label_x   = button_x[b] + icon_padding * 2;
          float icon_x    = button_x[b] + icon_padding;
          int dy          = stacked ? cursor_h * (int)b : 0;
+         unsigned icon;
          bool lit        = ((int)b == buttons.highlight);
 
          /* Icon and label centred on what shows: the default theme's
@@ -2163,12 +2165,11 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          gfx_display_blend_begin(dispctx, userdata);
 
          if (buttons.icon[b] && !text_only
-               && !menu_button_draw(xmb->font2,
-                     menu_dialog_legend(buttons.icon[b]), icon_x,
-                     label_y + dy, icon_size, video_dims,
-                     0x444444ff))
+               && (icon = menu_button_draw_legend(xmb->font2,
+                     menu_dialog_button_action(buttons.icon[b]),
+                     icon_x, label_y + dy, icon_size, video_dims,
+                     0x444444ff, textures)) != XMB_TEXTURE_LAST)
          {
-            bool ok = (buttons.icon[b] != MENU_DIALOG_ICON_CANCEL);
             /* Dimmed to half */
             if (buttons.icon[b] == MENU_DIALOG_ICON_OK_DIM)
                gfx_display_set_alpha(col, 0.25f);
@@ -2181,9 +2182,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
                   (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0,
                   icon_size,
                   icon_size,
-                  (ok != swap)
-                        ? GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_INPUT_BTN_R])
-                        : GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_INPUT_BTN_D]),
+                  GFX_SURFACE_HANDLE(xmb->textures.list[icon]),
                   icon_x,
                   row_y + dy + icon_padding + icon_size,
                   xmb->alpha,

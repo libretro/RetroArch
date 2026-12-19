@@ -2206,6 +2206,15 @@ static void xmb_test_button_labels(void)
    }
    menu->legend_keyboard = false;
    menu->legend_pointer = true;
+   {
+      static const uint16_t textures[] = MENU_BUTTON_TEXTURES(
+            XMB_TEXTURE_INPUT_, XMB_TEXTURE_LAST);
+      CHECK(menu_button_draw_legend(NULL, MENU_ACTION_OK, 0, 0, 20, 0, 0,
+            textures) == XMB_TEXTURE_INPUT_BTN_D
+            && menu_button_draw_legend(NULL, MENU_ACTION_CANCEL, 0, 0, 20, 0, 0,
+                  textures) == XMB_TEXTURE_INPUT_BTN_R,
+            "pointer icons follow the swapped confirm and cancel actions");
+   }
    CHECK(!menu_dialog_legend(MENU_DIALOG_ICON_OK),
          "pointer dialogs retain their native controls");
    menu->legend_pointer = false;
