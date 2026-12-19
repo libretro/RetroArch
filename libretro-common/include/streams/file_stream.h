@@ -252,6 +252,16 @@ int filestream_close(RFILE *stream);
 int64_t filestream_read_file(const char *path, void **buf, int64_t *len);
 
 /**
+ * Like filestream_read_file(), with caller-supplied open hints and an
+ * optional read-only mapping. If mapped is supplied and *mapped is
+ * non-NULL on success, *buf is borrowed, has no extra terminator and
+ * stays valid until filestream_close(*mapped). Otherwise the caller
+ * owns the buffer and must free it. Passing NULL disables borrowing.
+ */
+int64_t filestream_read_file_or_map(const char *path, void **buf, int64_t *len,
+      unsigned hints, RFILE **mapped);
+
+/**
  * Reads a line of text from the given file,
  * up to a given length.
  *

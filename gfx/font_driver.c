@@ -126,49 +126,28 @@ static bool font_file_ref_read(font_file_ref_t *ref, const char *path)
    RFILE   *mapped = NULL;
    void    *data   = NULL;
    int64_t  len    = 0;
+   int64_t  ok;
 
-#if defined(VFS_HAVE_FILE_MAPPING) && (defined(HAVE_MMAP) || defined(HAVE_ASSET_MOUNTS))
-   /* Mapped where there is mmap(): the pages of a face are only read in
-    * as its glyphs are drawn, and stay the file's, so a fallback font
-    * of megabytes costs what is used of it rather than all of it. Every
-    * rasterizer only reads the bytes; one that keeps them is handed a
-    * copy. The file has to be replaced rather than rewritten while it
-    * is mapped - archive extraction renames each file into place - as
-    * a mapping does not survive the file being truncated under it.
-    * Win32 is left reading: a mapped file there cannot be replaced at
-    * all, which would stop the assets updating. */
-#ifdef HAVE_MMAP
-   {
-      unsigned hint = RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS;
+#if defined(VFS_HAVE_FILE_MAPPING) && defined(HAVE_MMAP)
+   /* Only touch the pages used by this face. */
+   ok = filestream_read_file_or_map(path, &data, &len,
+         RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS, &mapped);
+   /* Some frontends refuse the mapping hint. */
+   if (!ok)
+      ok = filestream_read_file(path, &data, &len);
 #else
-   /* A plain read pins the archive's existing buffer without mapping
-    * a loose override. Keep the stream until the last face is gone. */
+#if defined(VFS_HAVE_FILE_MAPPING) && defined(HAVE_ASSET_MOUNTS)
+   /* Borrow archive bytes but keep loose Windows fonts replaceable. */
    if (file_archive_mounted(0))
-   {
-      unsigned hint = RETRO_VFS_FILE_ACCESS_HINT_NONE;
+      ok = filestream_read_file_or_map(path, &data, &len,
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK, &mapped);
+   else
 #endif
-      RFILE *f = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, hint);
-      if (f)
-      {
-         int64_t        map_len = 0;
-         int64_t        size    = filestream_get_size(f);
-         const uint8_t *map     = filestream_get_mapped_ptr(f, &map_len);
-         if (map && size > 0 && map_len == size)
-         {
-            mapped = f;
-            data   = (void*)map;
-            len    = size;
-         }
-         else
-            filestream_close(f);
-      }
-   }
-   if (!mapped)
+      ok = filestream_read_file(path, &data, &len);
 #endif
-   if (!filestream_read_file(path, &data, &len) || len <= 0)
+   if (!ok || len <= 0)
    {
-      if (data)
-         free(data);
+      font_file_data_free(mapped, data);
       return false;
    }
 

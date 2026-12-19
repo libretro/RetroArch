@@ -2722,6 +2722,14 @@ static int64_t filestream_read_file_to_eof(RFILE *file, void **buf)
 
 int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
 {
+   /* The bytes go straight into storage the caller keeps. */
+   return filestream_read_file_or_map(path, buf, len,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK, NULL);
+}
+
+int64_t filestream_read_file_or_map(const char *path, void **buf, int64_t *len,
+      unsigned hints, RFILE **mapped)
+{
    int close_result;
    int64_t ret              = 0;
    int64_t content_buf_size = 0;
@@ -2729,14 +2737,10 @@ int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
 #if defined(VFS_DESCRIPTOR_READ_ALIGN)
    size_t content_buf_cap   = 0;
 #endif
-   /* This function is the definition of a bulk sequential read: open,
-    * take the whole file in one go, close.  Saying so lets the VFS
-    * skip a read buffer that cannot be reused - the bytes are already
-    * going straight into storage the caller keeps. */
-   RFILE *file              = filestream_open(path,
-         RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   RFILE *file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, hints);
 
+   if (mapped)
+      *mapped = NULL;
    if (!file)
    {
       *buf = NULL;
@@ -2745,6 +2749,22 @@ int64_t filestream_read_file(const char *path, void **buf, int64_t *len)
 
    if ((content_buf_size = filestream_get_size(file)) < 0)
       goto error;
+
+   /* Only lend a complete, nonempty view. Otherwise read the same
+    * stream, including when a loose file overrides an archive entry. */
+   if (mapped && content_buf_size > 0 && (uint64_t)content_buf_size <= SIZE_MAX)
+   {
+      int64_t size = 0;
+      const uint8_t *view = filestream_get_mapped_ptr(file, &size);
+      if (view && size == content_buf_size)
+      {
+         *mapped = file;
+         *buf    = (void*)view;
+         if (len)
+            *len = size;
+         return 1;
+      }
+   }
 
    /* No usable size hint: read to EOF instead of trusting the zero.
     * See filestream_read_file_to_eof() above.

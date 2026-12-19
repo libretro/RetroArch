@@ -223,13 +223,22 @@ static const uint8_t *shim_mapped_ptr(void *hfile, int64_t *len)
    return shim_map;
 }
 
+static unsigned shim_opens;
+
+static libretro_vfs_implementation_file *shim_open(const char *path,
+      unsigned mode, unsigned hints)
+{
+   shim_opens++;
+   return retro_vfs_file_open_impl(path, mode, hints);
+}
+
 static void install_shim_vfs(bool on)
 {
    struct retro_vfs_interface_info info;
 
    memset(&shim_iface, 0, sizeof(shim_iface));
    shim_iface.get_path = retro_vfs_file_get_path_impl;
-   shim_iface.open     = retro_vfs_file_open_impl;
+   shim_iface.open     = shim_open;
    shim_iface.close    = retro_vfs_file_close_impl;
    shim_iface.size     = retro_vfs_file_size_impl;
    shim_iface.tell     = retro_vfs_file_tell_impl;
@@ -245,6 +254,37 @@ static void install_shim_vfs(bool on)
    info.iface                      = on ? &shim_iface : NULL;
    filestream_vfs_init(&info);
    filestream_set_mapped_ptr_cb(on ? shim_mapped_ptr : NULL);
+}
+
+static void test_whole_file_mapping(void)
+{
+   unsigned i;
+   int64_t lengths[] = { FILE_LEN, FILE_LEN - 1, 0 };
+   install_shim_vfs(true);
+   for (i = 0; i < 3; i++)
+   {
+      void *buf = NULL;
+      RFILE *mapped = NULL;
+      int64_t len = 0;
+      shim_map     = lengths[i] ? body : NULL;
+      shim_map_len = lengths[i];
+      shim_opens   = 0;
+      CHECK(filestream_read_file_or_map(FIXTURE, &buf, &len,
+               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK, &mapped)
+            && len == FILE_LEN && buf && !memcmp(buf, body, FILE_LEN),
+            "whole file: complete contents with or without a full view");
+      CHECK(shim_opens == 1, "whole file: only one open");
+      if (!i)
+         CHECK(mapped && buf == body, "whole file: complete mapping borrowed");
+      else
+         CHECK(!mapped && buf && buf != body && !((char*)buf)[FILE_LEN],
+               "whole file: fallback owns a terminated copy");
+      if (mapped)
+         filestream_close(mapped);
+      else if (buf != body)
+         free(buf);
+   }
+   install_shim_vfs(false);
 }
 
 static void test_frontend_mapping(void)
@@ -605,6 +645,7 @@ int main(void)
    test_unmapped();
    test_lookahead();
    test_update_stream();
+   test_whole_file_mapping();
    test_frontend_mapping();
    test_frontend_v7_mapping();
    test_compare_cleanup();
