@@ -11,7 +11,7 @@
 
 #include "bridge_view.h"
 
-/* the SDK's, as the driver's init and poll reach for them; never run.
+/* the SDK's, as the driver's init and poll reach for them.
  * The Vita's are the vitasdk headers' (VITA_HEADERS). */
 #if defined(VITA)
 int sceCtrlSetSamplingMode(SceCtrlPadInputMode mode) { (void)mode; return 0; }
@@ -21,8 +21,10 @@ int sceCtrlPeekBufferPositiveExt2(int port, SceCtrlData *pad_data, int count)
 { (void)port; memset(pad_data, 0, sizeof(*pad_data) * (count > 0 ? count : 0)); return 0; }
 int sceCtrlSetActuator(int port, const SceCtrlActuator *state)
 { (void)port; (void)state; return 0; }
+static SceCtrlPortInfo test_ports;
+static int port_result;
 int sceCtrlGetControllerPortInfo(SceCtrlPortInfo *info)
-{ memset(info, 0, sizeof(*info)); return 0; }
+{ *info = test_ports; return port_result; }
 int sceCtrlIsMultiControllerSupported(void) { return 0; }
 int sceKernelGetModelForCDialog(void) { return 0; }
 int sceTouchPeek(SceUInt32 port, SceTouchData *data, SceUInt32 n)
@@ -54,6 +56,26 @@ int sceCtrlPeekBufferPositive(SceCtrlData *pad_data, int count)
 int main(void)
 {
    unsigned n, bad = 0;
+
+#ifdef VITA
+   psp2_model = SCE_KERNEL_MODEL_VITATV;
+   memset(test_ports.port, SCE_CTRL_TYPE_UNPAIRED, sizeof(test_ports.port));
+   test_ports.port[1] = SCE_CTRL_TYPE_DS3;
+   psp_joypad_poll();
+   bad += !psp_joypad_query_pad(0);
+   test_ports.port[1] = SCE_CTRL_TYPE_DS4;
+   psp_joypad_poll();
+   bad += strcmp(psp_joypad_name(0), "DS4 Controller") != 0;
+
+   /* Failed reads may have written to the SDK output buffer. */
+   test_ports.port[1] = SCE_CTRL_TYPE_UNPAIRED;
+   port_result = -1;
+   psp_joypad_poll();
+   bad += !psp_joypad_query_pad(0);
+   port_result = 0;
+   psp_joypad_poll();
+   bad += psp_joypad_query_pad(0);
+#endif
 
    for (n = 0; n < 4000; n++)
    {

@@ -47,7 +47,7 @@
 
 /* TODO/FIXME - static globals */
 static int psp2_model;
-static SceCtrlPortInfo old_ctrl_info, curr_ctrl_info;
+static SceCtrlPortInfo curr_ctrl_info;
 static SceCtrlActuator actuators[DEFAULT_MAX_PADS] = {0};
 
 #define LERP(p, f, t) ((((p * 10) * (t * 10)) / (f * 10)) / 10)
@@ -109,7 +109,6 @@ static void *psp_joypad_init(void *data)
             SCE_TOUCH_SAMPLING_STATE_START);
    }
    sceCtrlGetControllerPortInfo(&curr_ctrl_info);
-   memcpy(&old_ctrl_info, &curr_ctrl_info, sizeof(SceCtrlPortInfo));
 #endif
 
    for (i = 0; i < players_count; i++)
@@ -184,31 +183,30 @@ static void psp_joypad_poll(void)
       players_count = 1;
    else
    {
-      sceCtrlGetControllerPortInfo(&curr_ctrl_info);
-      for (player = 0; player < players_count; player++)
+      SceCtrlPortInfo ports;
+      /* The SDK may write its output even on error. Keep the last
+       * successful port types and publish only changes. */
+      if (sceCtrlGetControllerPortInfo(&ports) >= 0)
       {
-         if (old_ctrl_info.port[player + 1] == curr_ctrl_info.port[player + 1])
-            continue;
-
-         if (old_ctrl_info.port[player + 1] != SCE_CTRL_TYPE_UNPAIRED &&
-               curr_ctrl_info.port[player + 1] == SCE_CTRL_TYPE_UNPAIRED)
+         for (player = 0; player < players_count; player++)
          {
-            memset(&actuators[player], 0, sizeof(SceCtrlActuator));
-            input_autoconfigure_disconnect(player, psp_joypad.ident);
-         }
+            unsigned port = player + 1;
+            uint8_t prev  = curr_ctrl_info.port[port];
+            uint8_t type  = ports.port[port];
+            if (prev == type)
+               continue;
 
-         if (old_ctrl_info.port[player + 1] == SCE_CTRL_TYPE_UNPAIRED &&
-               curr_ctrl_info.port[player + 1] != SCE_CTRL_TYPE_UNPAIRED)
-            input_autoconfigure_connect(
-                  psp_joypad_name(player),
-                  NULL, NULL,
-                  psp_joypad.ident,
-                  player,
-                  0,
-                  0
-                  );
+            curr_ctrl_info.port[port] = type;
+            if (type == SCE_CTRL_TYPE_UNPAIRED)
+            {
+               memset(&actuators[player], 0, sizeof(SceCtrlActuator));
+               input_autoconfigure_disconnect(player, psp_joypad.ident);
+            }
+            else if (prev == SCE_CTRL_TYPE_UNPAIRED)
+               input_autoconfigure_connect(psp_joypad_name(player),
+                     NULL, NULL, psp_joypad.ident, player, 0, 0);
+         }
       }
-      memcpy(&old_ctrl_info, &curr_ctrl_info, sizeof(SceCtrlPortInfo));
    }
 #endif
 
