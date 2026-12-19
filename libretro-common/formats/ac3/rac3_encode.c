@@ -534,6 +534,7 @@ static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
    const int *mask = e->scratch.alloc.mask[ch];
    const uint8_t *exps = e->scratch.alloc.exps[ch];
    uint8_t *bap = e->scratch.alloc.work.bap[ch];
+   const int max_base = rac3_band_base(0, 0);
    int offset = (int)snr * 4;
    unsigned i = 0, j = 0;
 
@@ -551,7 +552,7 @@ static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
       {
          int address = rac3_band_base(mask[i], offset) - 4 * (int)exps[i];
          if (address < 0) address = 0;
-         cost += e->scratch.alloc.work.cost[96 - address];
+         cost += e->scratch.alloc.work.cost[max_base - address];
       }
       if (i == end) return cost;
       j = i;
@@ -573,7 +574,7 @@ static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
             i = lastbin;
          else
          {
-            const uint64_t *base = e->scratch.alloc.work.cost + (96 - m);
+            const uint64_t *base = e->scratch.alloc.work.cost + (max_base - m);
             /* After the single-bin bands, Table 7.12 uses widths
              * 3, 6, 12 and 24. The 253-bin bandwidth ends on a
              * band boundary, so no partial triplet remains. */
@@ -922,6 +923,7 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    size_t frame_bits = frame_bytes * 8;
    size_t used;
    int block_budget = e->block_budget[frmsizecod & 1];
+   const unsigned max_base = (unsigned)rac3_band_base(0, 0);
    unsigned ch, lo, hi, best_snr = 0;
    /* Pack every silent full-band channel from channel zero. */
    unsigned channels = silent ? 1 : e->nfchans;
@@ -939,10 +941,12 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
       rac3_prepare_mask(e, ch, ENC_FULL_BINS);
    if (e->lfeon) rac3_prepare_mask(e, ENC_NCH_MAX, ENC_LFE_BINS);
    /* Reverse the address table so exponent steps are positive.
-    * Extend both clamped ends. The final allocation replaces it. */
-   for (lo = 0; lo < 96; lo++)
-      e->scratch.alloc.work.cost[lo] = rac3_mantissa_cost[rac3_baptab[lo < 33 ? 63 : 96 - lo]];
-   memset(e->scratch.alloc.work.cost + 96, 0, 96 * sizeof(uint64_t));
+    * A zero mask gives the largest base (80 at the selected floor).
+    * Pad the other end for the maximum exponent offset of 4 * 24. */
+   for (lo = 0; lo < max_base; lo++)
+      e->scratch.alloc.work.cost[lo] = rac3_mantissa_cost[
+            rac3_baptab[lo < max_base - 63 ? 63 : max_base - lo]];
+   memset(e->scratch.alloc.work.cost + max_base, 0, 96 * sizeof(uint64_t));
    lo = 0; hi = 1023;
    while (lo <= hi)
    {
