@@ -158,6 +158,8 @@ with tempfile.TemporaryDirectory() as work:
     with zipfile.ZipFile("assets/cache.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for name in "abcd":
             archive.writestr(name, name.encode() * (6 * 1024 * 1024))
+        for name in "gef":
+            archive.writestr(name, name.encode())
     with zipfile.ZipFile("assets/corrupt.zip", "w") as archive:
         archive.writestr("stored", b"original")
     corrupt = Path("assets/corrupt.zip")

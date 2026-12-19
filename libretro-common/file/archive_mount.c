@@ -40,7 +40,7 @@ static const uint8_t *delta_view(void *ud, uint64_t off, size_t len);
 typedef struct archive_member
 {
    const rzip_entry_t *entry;
-   struct archive_member *prev, *next;
+   unsigned prev, next; /* One-based slots in members, zero ends the idle list. */
    union
    {
       unsigned pins; /* decoded or assembled member */
@@ -56,7 +56,7 @@ typedef struct
    size_t prefix;
    size_t cached;
    size_t idle;
-   member_t *oldest, *newest;
+   unsigned oldest, newest;
    void *inflaters[8];
    unsigned idle_inflaters;
    size_t length;
@@ -83,7 +83,7 @@ typedef struct
 typedef struct
 {
    layer_t *layer;
-   member_t *pinned;
+   unsigned pinned;
    uint8_t *owned;
 } lease_t;
 
@@ -493,11 +493,11 @@ struct string_list *file_archive_children(const char *path, bool hidden)
 static void unlink_idle(layer_t *l, member_t *m)
 {
    if (m->prev)
-      m->prev->next = m->next;
+      l->members[m->prev - 1].next = m->next;
    else
       l->oldest = m->next;
    if (m->next)
-      m->next->prev = m->prev;
+      l->members[m->next - 1].prev = m->prev;
    else
       l->newest = m->prev;
    l->idle -= (size_t)m->entry->size;
@@ -506,24 +506,26 @@ static void unlink_idle(layer_t *l, member_t *m)
 static void release_lease(lease_t *h)
 {
    layer_t *l = h->layer;
-   member_t *m = h->pinned;
-   if (m)
+   unsigned slot = h->pinned;
+   if (slot)
    {
+      member_t *m = &l->members[slot - 1];
       enter_layers();
       if (!--m->state.pins)
       {
          m->prev = l->newest;
-         m->next = NULL;
+         m->next = 0;
          if (l->newest)
-            l->newest->next = m;
+            l->members[l->newest - 1].next = slot;
          else
-            l->oldest = m;
-         l->newest = m;
+            l->oldest = slot;
+         l->newest = slot;
          l->idle += (size_t)m->entry->size;
       }
       leave_layers();
    }
-   free(h->owned);
+   if (h->owned)
+      free(h->owned);
    drop_layer(l);
 }
 
@@ -536,9 +538,10 @@ void file_archive_release(void *handle)
 /* On a miss, inflate outside the lock. A concurrent reader may have
  * filled the same entry in the meantime, so try to pin it again before
  * publishing the new bytes. Never discard a buffer held by a reader. */
-static uint8_t *pin_decoded(lease_t *h, member_t *m, void **inflater)
+static uint8_t *pin_decoded(lease_t *h, unsigned i, void **inflater)
 {
    layer_t *l = h->layer;
+   member_t *m = &l->members[i];
    size_t len = (size_t)m->entry->size;
    unsigned budget = l->count;
    enter_layers();
@@ -556,7 +559,7 @@ static uint8_t *pin_decoded(lease_t *h, member_t *m, void **inflater)
          && l->cached - l->idle + len <= ARCHIVE_CACHE_LIMIT
          && l->oldest && budget--)
    {
-      member_t *victim = l->oldest;
+      member_t *victim = &l->members[l->oldest - 1];
       uint8_t *bytes = victim->decoded;
       unlink_idle(l, victim);
       l->cached -= (size_t)victim->entry->size;
@@ -570,14 +573,14 @@ static uint8_t *pin_decoded(lease_t *h, member_t *m, void **inflater)
       if (!m->state.pins)
          unlink_idle(l, m);
       m->state.pins++;
-      h->pinned = m;
+      h->pinned = i + 1;
    }
    else if (h->owned && l->cached + len <= ARCHIVE_CACHE_LIMIT)
    {
       m->decoded = h->owned;
       m->state.pins = 1;
       l->cached += len;
-      h->pinned = m;
+      h->pinned = i + 1;
       h->owned = NULL;
    }
    leave_layers();
@@ -611,11 +614,12 @@ static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
       return NULL;
    }
    h->layer  = l;
-   h->pinned = NULL;
+   h->pinned = 0;
    h->owned  = NULL;
    m = l->members + i;
    *size = m->entry->size;
-   *data = (uint8_t*)rzip_archive_entry_view(l->zip, m->index, &len);
+   *data = m->entry->method == RZIP_METHOD_STORED
+         ? (uint8_t*)rzip_archive_entry_view(l->zip, m->index, &len) : NULL;
    if (*data)
    {
       /* The generation owns immutable bytes. Check stored entries on
@@ -637,12 +641,12 @@ static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
    else
    {
       void *inflater = NULL;
-      if ((*data = pin_decoded(h, m, &inflater)))
+      if ((*data = pin_decoded(h, i, &inflater)))
          return h;
       if (!rzip_archive_extract_reuse(l->zip, m->index, &h->owned, &len,
                &inflater))
       {
-         *data = pin_decoded(h, m, &inflater);
+         *data = pin_decoded(h, i, &inflater);
          if (inflater)
             rinflate_free(inflater);
          return h;

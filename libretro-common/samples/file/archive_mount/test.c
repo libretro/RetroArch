@@ -236,6 +236,20 @@ static void check_cache(void)
    file_archive_mount(0, "assets", "cache.zip");
    check_view("assets/d");
    file_archive_mount(0, "assets", "cache.zip");
+   /* These members have different sorted slots and ZIP indexes.
+    * Reopen the middle, tail and head before the large reads evict them. */
+   {
+      const char *order = "efgffe";
+      char path[] = "assets/e";
+      while (*order)
+      {
+         path[sizeof(path) - 2] = *order;
+         temp = file_archive_acquire(path, &other, &size);
+         assert(temp && size == 1 && *other == *order);
+         file_archive_release(temp);
+         order++;
+      }
+   }
    first = file_archive_acquire("assets/a", &a, &size);
    assert(first && size == 6 * 1024 * 1024);
    second = file_archive_acquire("assets/a", &other, &size);
