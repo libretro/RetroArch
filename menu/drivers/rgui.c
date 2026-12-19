@@ -68,10 +68,7 @@
 #include "../../input/input_osk.h"
 #include "../../tasks/tasks_internal.h"
 
-#include "../../gfx/bitmapfont.h"
-#ifdef HAVE_LANGEXTRA
 #include "rgui_bitmapfont.h"
-#endif
 
 #ifdef HAVE_AUDIOMIXER
 #include "../../audio/audio_driver.h"
@@ -2023,7 +2020,7 @@ static bool rgui_fonts_init(rgui_t *rgui)
 
 english:
 #endif
-   rgui->fonts.regular      = bitmapfont_get_lut();
+   rgui->fonts.regular      = bitmapfont_load_builtin_rows();
 
    if (!rgui->fonts.regular)
       return false;

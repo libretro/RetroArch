@@ -22,11 +22,13 @@
 
 #include "../../gfx/bitmapfont.h"
 
+/* Built-in RGUI font with rows only. Free with bitmapfont_free_lut(). */
+bitmapfont_lut_t *bitmapfont_load_builtin_rows(void);
+
 /* Fixed-size glyph tables loaded from the RGUI font assets. These
  * are not font renderers: they read the prebuilt .bin tables that
- * ship alongside RetroArch and hand back a bitmapfont_lut_t. RGUI
- * is the only caller, which is why they live here rather than in
- * gfx/drivers_font_renderer/. */
+ * ship alongside RetroArch and hand back a bitmapfont_lut_t to
+ * RGUI and Pix16. */
 #define FONT_6X10_WIDTH  6
 #define FONT_6X10_HEIGHT 10
 /* FONT_HEIGHT_BASELINE_OFFSET:

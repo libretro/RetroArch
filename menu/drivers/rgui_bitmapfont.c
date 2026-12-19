@@ -67,7 +67,24 @@ static uint16_t *bitmapfont_sheet_rows(const unsigned char *sheet,
    return rows;
 }
 
+/* The built-in sheet uses the same packing as the external fonts.
+ * RGUI only blits row masks, so it needs no per-pixel lookup tables. */
+bitmapfont_lut_t *bitmapfont_load_builtin_rows(void)
+{
+   size_t count = sizeof(bitmap_bin) / FONT_OFFSET(1);
+   bitmapfont_lut_t *font = (bitmapfont_lut_t*)calloc(1, sizeof(*font));
+   if (!font)
+      return NULL;
 
+   font->glyph_max = (uint16_t)(count - 1);
+   font->rows = bitmapfont_sheet_rows(bitmap_bin, count, FONT_WIDTH, FONT_HEIGHT);
+   if (!font->rows)
+   {
+      free(font);
+      return NULL;
+   }
+   return font;
+}
 
 /* MACROS */
 /* extended ASCII: Basic Latin + Latin-1 Supplement */
