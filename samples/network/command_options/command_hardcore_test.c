@@ -16,6 +16,7 @@
 #include "../../../input/input_driver.h"
 #include "../../../network/netplay/netplay.h"
 #include "../../../cheevos/cheevos.h"
+#include "../../../frontend/clipboard.h"
 
 static settings_t      settings;
 static runloop_state_t runloop_st;
@@ -27,6 +28,10 @@ settings_t *config_get_ptr(void) { return &settings; }
 runloop_state_t *runloop_state_get_ptr(void) { return &runloop_st; }
 uint32_t runloop_get_flags(void) { return runloop_st.flags; }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
+/* The keyboard line's copy and paste: no clipboard here */
+bool frontend_clipboard_set_text(const char *text) { (void)text; return false; }
+bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader,
+      void *userdata) { (void)reader; (void)userdata; return false; }
 bool command_event(enum event_command cmd, void *data)
 { (void)cmd; (void)data; return false; }
 bool command_interfaces_held(void) { return false; }

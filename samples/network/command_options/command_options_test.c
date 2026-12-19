@@ -57,6 +57,13 @@ void msg_queue_push(msg_queue_t *queue, const char *msg, unsigned prio,
    (void)queue; (void)msg; (void)prio; (void)duration; (void)title;
    (void)icon; (void)category;
 }
+void msg_queue_replace(msg_queue_t *queue, const char *msg,
+      unsigned prio, unsigned duration, const char *title,
+      enum message_queue_icon icon, enum message_queue_category category)
+{
+   (void)queue; (void)msg; (void)prio; (void)duration; (void)title;
+   (void)icon; (void)category;
+}
 size_t msg_queue_size(msg_queue_t *queue) { (void)queue; return 0; }
 void msg_queue_clear(msg_queue_t *queue) { (void)queue; }
 void ui_companion_driver_msg_queue_push(const char *msg, unsigned priority,

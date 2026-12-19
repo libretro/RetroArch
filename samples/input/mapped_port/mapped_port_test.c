@@ -32,6 +32,7 @@
 #include "../../../menu/menu_input.h"
 #include "../../../network/netplay/netplay.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../frontend/clipboard.h"
 
 static settings_t        settings;
 static runloop_state_t   runloop_st;
@@ -133,6 +134,14 @@ bool video_driver_translate_coord_viewport(struct video_viewport *vp,
 struct menu_state *menu_state_get_ptr(void) { return &t_menu_st; }
 /* names coming to be shared or parting: the menu is not linked */
 void menu_driver_pads_alike_changed(void) { }
+/* The keyboard's copy and paste shortcuts: no clipboard here */
+bool frontend_clipboard_set_text(const char *text) { (void)text; return false; }
+bool frontend_clipboard_read_text(frontend_clipboard_reader_t reader,
+      void *userdata) { (void)reader; (void)userdata; return false; }
+bool menu_picker_clipboard_shortcut(bool paste) { (void)paste; return false; }
+bool menu_path_clipboard_shortcut(bool paste) { (void)paste; return false; }
+bool menu_driver_paste_load_content(void) { return false; }
+bool menu_driver_copy_viewer_image(void) { return false; }
 /* input_keymaps.c is not linked: the keys the entries here name */
 const struct input_key_map input_config_key_map[] = {
    { "f", RETROK_f },
