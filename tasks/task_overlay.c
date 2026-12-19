@@ -307,9 +307,46 @@ static bool task_overlay_within_budget(void *ud)
    return task_nbio_slice_within_budget(ud, 0, 0);
 }
 
+/* One image file decoded. With @anim, a PNG is read whole and decoded
+ * from those bytes, and an animated one hands them to @anim (the pack
+ * frees them) instead of freeing them: its frames are composed from
+ * the same bytes later, so the file is read once. */
+static bool task_overlay_decode(struct texture_image *img,
+      const char *path, const image_texture_request_t *req,
+      int *png_probe, overlay_anim_src_t *anim)
+{
+#ifdef HAVE_RPNG
+   if (anim && image_texture_get_type(path) == IMAGE_TYPE_PNG)
+   {
+      void *buf   = NULL;
+      int64_t len = 0;
+      if (filestream_read_file(path, &buf, &len) && buf && len > 0)
+      {
+         bool ok = image_texture_load_buffer_probe(NULL, NULL, img,
+               IMAGE_TYPE_PNG, buf, (size_t)len, req, NULL, NULL,
+               png_probe);
+         if (ok && *png_probe == 1)
+         {
+            anim->data = buf;
+            anim->len  = (size_t)len;
+            buf        = NULL;
+         }
+         free(buf);
+         return ok;
+      }
+      free(buf);
+   }
+#else
+   (void)anim;
+#endif
+   return image_texture_load_request_ex(img, path, req, NULL, NULL,
+         png_probe);
+}
+
 typedef struct
 {
    struct texture_image img;
+   overlay_anim_src_t anim;
    int png_probe;
    bool ok;
 } overlay_predecoded_t;
@@ -319,6 +356,7 @@ typedef struct
    overlay_predecoded_t **items;
    char **paths;
    image_texture_request_t req;
+   bool keep_anim;
 } overlay_predecode_set_t;
 
 static void task_overlay_predecode_one(unsigned i, void *ud)
@@ -326,8 +364,8 @@ static void task_overlay_predecode_one(unsigned i, void *ud)
    overlay_predecode_set_t *set = (overlay_predecode_set_t*)ud;
    overlay_predecoded_t *item   = set->items[i];
    item->png_probe              = -1;
-   item->ok = image_texture_load_request_ex(&item->img, set->paths[i],
-         &set->req, NULL, NULL, &item->png_probe);
+   item->ok = task_overlay_decode(&item->img, set->paths[i], &set->req,
+         &item->png_probe, set->keep_anim ? &item->anim : NULL);
 }
 
 /* Every image file the pack names, decoded at once across the cores
@@ -398,6 +436,7 @@ static void task_overlay_predecode(overlay_loader_t *loader)
       rel->elems[i].attr.p = set.items[i];
    }
    set.req                 = loader->req;
+   set.keep_anim           = !(loader->flags & OVERLAY_LOADER_NO_ANIM);
 
    /* Out of memory part way: no predecode, every item decodes its own */
    if (i < n)
@@ -425,7 +464,8 @@ static void task_overlay_predecode(overlay_loader_t *loader)
 /* The image predecoded for @rel_path, taken: false when there is none,
  * which leaves the item to decode it itself */
 static bool task_overlay_take_predecoded(overlay_loader_t *loader,
-      const char *rel_path, struct texture_image *image, int *png_probe)
+      const char *rel_path, struct texture_image *image,
+      overlay_anim_src_t *anim)
 {
    overlay_predecoded_t *item;
    int idx;
@@ -438,8 +478,10 @@ static bool task_overlay_take_predecoded(overlay_loader_t *loader,
    if (item->ok)
    {
       *image     = item->img;
-      *png_probe = item->png_probe;
+      *anim      = item->anim;
    }
+   else
+      free(item->anim.data);
    free(item);
    return true;
 }
@@ -454,7 +496,10 @@ static void task_overlay_predecoded_free(struct string_list *list)
       overlay_predecoded_t *item =
             (overlay_predecoded_t*)list->elems[i].attr.p;
       if (item)
+      {
          image_texture_free(&item->img);
+         free(item->anim.data);
+      }
       free(item);
    }
    string_list_free(list);
@@ -479,7 +524,11 @@ static bool task_overlay_load_image_texture(
    if (img_idx == -1)
    {
       union string_list_elem_attr attr;
+      overlay_anim_src_t anim;
       int png_probe = -1;
+
+      anim.data = NULL;
+      anim.len  = 0;
 
       image->supports_rgba = loader->req.rgba;
       /* An ask, answered by the decode: a 16-bit PNG comes back at
@@ -521,14 +570,13 @@ static bool task_overlay_load_image_texture(
          image_texture_request_t req = loader->req;
          /* A predecoded image that failed is as failed as a decode
           * here: an empty image */
-         if (task_overlay_take_predecoded(loader, rel_path, image,
-                  &png_probe))
+         if (task_overlay_take_predecoded(loader, rel_path, image, &anim))
          {
             if (!image->pixels && !image->compressed)
                return false;
          }
-         else if (!image_texture_load_request_ex(image, full_path, &req,
-                  NULL, NULL, &png_probe))
+         else if (!task_overlay_decode(image, full_path, &req, &png_probe,
+                  (loader->flags & OVERLAY_LOADER_NO_ANIM) ? NULL : &anim))
             return false;
       }
 
@@ -538,28 +586,22 @@ static bool task_overlay_load_image_texture(
          *pack_idx = (unsigned)(loader->image_list->size - 1);
 
 #ifdef HAVE_RPNG
-      /* An animated PNG keeps its file bytes: the pack composes the
-       * frames from them one at a time. The decode above said which
-       * files those are and is the animation's first frame, so a
-       * still is read once and nothing decodes twice. */
+      /* An animated PNG keeps the file bytes its decode read: the pack
+       * composes the frames from them one at a time. The decode is the
+       * animation's first frame, so every file is read once and
+       * nothing decodes twice. */
       {
          union string_list_elem_attr aattr;
          overlay_anim_src_t *src = NULL;
-         int64_t len             = 0;
-         void *buf               = NULL;
 
          aattr.i = 0;
-         if (     png_probe == 1
-               && !(loader->flags & OVERLAY_LOADER_NO_ANIM)
-               && filestream_read_file(full_path, &buf, &len)
-               && buf && len > 0
-               && (src = (overlay_anim_src_t*)calloc(1, sizeof(*src))))
+         if (     anim.data
+               && (src = (overlay_anim_src_t*)malloc(sizeof(*src))))
          {
-            src->data = buf;
-            src->len  = (size_t)len;
-            buf       = NULL;
+            *src      = anim;
+            anim.data = NULL;
          }
-         free(buf);
+         free(anim.data);
          aattr.p = (void*)src;
          string_list_append(loader->anim_list, rel_path, aattr);
       }

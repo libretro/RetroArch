@@ -416,9 +416,10 @@ struct input_overlay
     * driver with load_textures, unloaded and freed by the disable. */
    uintptr_t *page_textures;
    /* An animated image's file bytes and its APNG stream, one entry per
-    * unique image, NULL for the still ones. The bytes are kept because
-    * the stream decodes from them frame by frame; a still image's
-    * bytes and pixels both go once its texture exists. */
+    * unique image, NULL for the still ones and for a two-frame pair
+    * once it is composed. The bytes are kept because the stream decodes
+    * from them frame by frame; a still image's bytes and pixels both go
+    * once its texture exists. */
    void **anim_data;
    size_t *anim_len;
    void **anim_stream;
@@ -435,11 +436,11 @@ struct input_overlay
    void **surfaces;
 
    /* Two-frame APNGs are treated as a pressed/unpressed pair rather
-    * than a looping animation. One entry per unique image; only valid
-    * when the corresponding anim_stream entry is non-NULL.
-    * INPUT_OVERLAY_2FRAME_ATLAS once both frames are one texture,
-    * stacked: a press is then the texture rectangle moved, nothing
-    * uploaded. */
+    * than a looping animation. One entry per unique image, allocated
+    * with anim_stream. INPUT_OVERLAY_2FRAME_PAIR: a press uploads the
+    * frame from anim_2frame_pix where it lies. _ATLAS once both frames
+    * are one texture, stacked: a press is then the texture rectangle
+    * moved, nothing uploaded. */
    uint8_t *anim_2frame;
    uint8_t *anim_2frame_pressed;
    uint8_t *anim_2frame_cur;
@@ -448,7 +449,8 @@ struct input_overlay
     * the first frame, its last row again, the second frame's first
     * row, then the second frame - the repeated rows keep one frame's
     * edge from filtering into the other's. NULL for every other image,
-    * and for an atlas once its texture is in. */
+    * for an atlas once its texture is in, and for a pair whose upload
+    * its surface adopted at a release. */
    uint32_t **anim_2frame_pix;
 
    /* The alpha last handed to the driver for each image of the active

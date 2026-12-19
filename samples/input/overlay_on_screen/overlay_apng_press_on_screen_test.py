@@ -7,7 +7,8 @@ with one square bound to "a" whose image is an APNG of two solid frames
 a press moves the texture's rectangle; so the square is sampled near
 its top, middle and bottom: all red at rest, all green while the mouse
 button is held on it, all red again once let go. A square showing both
-colours would be the whole stack drawn. Threaded and not.
+colours would be the whole stack drawn. Threaded and not. Again with an
+image too tall to stack, whose press uploads the frame instead.
 
 Usage: overlay_apng_press_on_screen_test.py /path/to/retroarch
 VIDEO_DRIVER in the environment picks another driver than gl.
@@ -34,9 +35,9 @@ GREEN  = (0, 255, 0)
 WAIT_S = 1.0
 
 
-def write_overlay(d):
+def write_overlay(d, size):
     anim.COLOURS = [RED, GREEN]
-    anim.apng(os.path.join(d, "pair.png"))
+    anim.apng(os.path.join(d, "pair.png"), size)
     x, y, w, h = SQUARE
     path = os.path.join(d, "pack.cfg")
     with open(path, "w") as f:
@@ -80,8 +81,9 @@ def colours(rows, w, h):
     return out
 
 
-def run(retroarch, threaded, disp_no):
-    label = "threaded %s" % ("on" if threaded else "off")
+def run(retroarch, threaded, disp_no, size=16):
+    label = "threaded %s%s" % ("on" if threaded else "off",
+                               ", %dpx frames" % size if size != 16 else "")
     d     = tempfile.mkdtemp(prefix="overlay_apng_press_")
     disp  = ":%d" % disp_no
     xvfb  = subprocess.Popen(["Xvfb", disp, "-screen", "0", "%dx%dx24" % (base.W, base.H)],
@@ -91,7 +93,7 @@ def run(retroarch, threaded, disp_no):
     fails = []
     try:
         time.sleep(1.5)
-        cfg = mouse.write_config(d, write_overlay(d), threaded)
+        cfg = mouse.write_config(d, write_overlay(d, size), threaded)
         # another driver than gl, to look at it by hand
         if os.environ.get("VIDEO_DRIVER"):
             with open(cfg) as f:
@@ -152,6 +154,9 @@ def main():
     fails     = []
     for i, threaded in enumerate((False, True)):
         fails += run(retroarch, threaded, 90 + i)
+    # 600 rows a frame: a stack of both would pass 1024 rows
+    for i, threaded in enumerate((False, True)):
+        fails += run(retroarch, threaded, 90 + i, 600)
     for f in fails:
         print("[FAIL] " + f)
     print("%s overlay_apng_press_on_screen_test" % ("FAIL" if fails else "PASS"))

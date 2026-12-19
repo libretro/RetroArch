@@ -24,10 +24,10 @@
  *                  count must not double what one invocation does.
  *   one-item     - a window that is already exhausted still makes
  *                  progress, so the loader cannot stall.
- *   one read     - a still is read once, by its decode; only a file
- *                  the decode found animated is read for its bytes.
- *   anim off     - with animated images off that file is not read
- *                  again either, and loads as a still.
+ *   one read     - every image file is read once: an animated one
+ *                  keeps the bytes its decode read.
+ *   anim off     - with animated images off that file keeps nothing
+ *                  and loads as a still.
  *   error        - a load that fails retires, once, with no overlay.
  *   predecode    - with a threaded task queue a pack's distinct
  *                  images are decoded together across the cores before
@@ -116,15 +116,11 @@ static slock_t  *decode_lock;
 static uint32_t *tracked_pixels[MAX_TRACKED_IMAGES];
 static unsigned  tracked_count;
 
-/* The decode, which also says whether the file is an animated PNG:
- * here, any file named for one */
-bool image_texture_load_request_ex(struct texture_image *img,
-      const char *path, const image_texture_request_t *req,
-      bool (*should_abort)(void *ud), void *ud, int *png_probe)
+static unsigned still_opens, anim_opens;
+
+/* What both decodes make: a 4x4 image, counted and tracked */
+static bool stub_decode(struct texture_image *img)
 {
-   (void)req; (void)should_abort; (void)ud;
-   if (png_probe)
-      *png_probe = strstr(path, "anim") ? 1 : 0;
    if (decode_lock)
    {
       uintptr_t id = sthread_get_current_thread_id();
@@ -157,6 +153,44 @@ bool image_texture_load_request_ex(struct texture_image *img,
          slock_unlock(decode_lock);
    }
    return true;
+}
+
+/* The decode by path, which reads the file and says whether it is an
+ * animated PNG: here, any file named for one. Its read is counted
+ * with the VFS opens. */
+bool image_texture_load_request_ex(struct texture_image *img,
+      const char *path, const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *png_probe)
+{
+   (void)req; (void)should_abort; (void)ud;
+   if (png_probe)
+      *png_probe = strstr(path, "anim") ? 1 : 0;
+   if (strstr(path, "still.png"))
+      still_opens++;
+   if (strstr(path, "anim.png"))
+      anim_opens++;
+   return stub_decode(img);
+}
+
+enum image_type_enum image_texture_get_type(const char *path)
+{
+   return strstr(path, ".png") ? IMAGE_TYPE_PNG : IMAGE_TYPE_NONE;
+}
+
+/* The decode of bytes already read: an animated PNG is one whose
+ * bytes after the signature say so */
+bool image_texture_load_buffer_probe(struct data_transfer *keep,
+      bool *kept, struct texture_image *img,
+      enum image_type_enum type, const void *buf, size_t len,
+      const image_texture_request_t *req,
+      bool (*should_abort)(void *ud), void *ud, int *png_probe)
+{
+   (void)keep; (void)type; (void)req; (void)should_abort; (void)ud;
+   if (kept)
+      *kept = false;
+   if (png_probe)
+      *png_probe = len >= 8 && !memcmp((const char*)buf + 4, "anim", 4);
+   return stub_decode(img);
 }
 
 /* image_texture_set.c's own file set, which the loader does not use */
@@ -487,9 +521,8 @@ static unsigned run_load(unsigned overlays, unsigned descs,
    return ticks;
 }
 
-/* Opens of the pack's image files, counted through the VFS: the decode
- * is faked, so any open of one is a read beyond it */
-static unsigned still_opens, anim_opens;
+/* Reads of the pack's image files: opens through the VFS, and the
+ * decode by path's own */
 static struct retro_vfs_file_handle *counting_open(const char *path,
       unsigned mode, unsigned hints)
 {
@@ -513,7 +546,7 @@ static void anim_cb(retro_task_t *task, void *task_data,
          overlay_anim_src_t *src =
             (overlay_anim_src_t*)data->anim_list->elems[i].attr.p;
          bool anim = strstr(data->image_list->elems[i].data, "anim") != NULL;
-         if (anim && src && src->len == 4)
+         if (anim && src && src->len == 8)
             anim_kept++;
          if (!src)
             anim_null++;
@@ -525,8 +558,8 @@ static void anim_cb(retro_task_t *task, void *task_data,
 /* Lanes                                                               */
 /* ------------------------------------------------------------------ */
 
-/* flags 0: the animated file is read once for its bytes and kept.
- * OVERLAY_LOADER_NO_ANIM: it is never read again and loads a still. */
+/* flags 0: the animated file is read once and its bytes kept.
+ * OVERLAY_LOADER_NO_ANIM: it is read once and loads a still. */
 static void lane_anim_files(unsigned flags)
 {
    bool no_anim = (flags & OVERLAY_LOADER_NO_ANIM) != 0;
@@ -536,6 +569,7 @@ static void lane_anim_files(unsigned flags)
    unsigned had = failures, ticks = 0;
    FILE *f;
    const char *names[2] = { "still.png", "anim.png" };
+   const char *bytes[2] = { "\x89PNG", "\x89PNGanim" };
    unsigned i;
 
    for (i = 0; i < 2; i++)
@@ -543,7 +577,7 @@ static void lane_anim_files(unsigned flags)
       snprintf(path, sizeof(path), "%s/%s", fixture_dir, names[i]);
       if ((f = fopen(path, "wb")))
       {
-         fwrite("\x89PNG", 1, 4, f);
+         fwrite(bytes[i], 1, strlen(bytes[i]), f);
          fclose(f);
       }
    }
@@ -586,10 +620,10 @@ static void lane_anim_files(unsigned flags)
    info.iface = NULL;
    filestream_vfs_init(&info);
 
-   CHECK(still_opens == 0, "a still was read %u times beyond its decode",
+   CHECK(still_opens == 1, "a still was read %u times, wanted 1",
          still_opens);
-   CHECK(anim_opens == (no_anim ? 0u : 1u), "an animated file was read "
-         "%u times for its bytes, wanted %u", anim_opens, no_anim ? 0 : 1);
+   CHECK(anim_opens == 1, "an animated file was read %u times, wanted 1",
+         anim_opens);
    CHECK(anim_kept == (no_anim ? 0u : 1u)
          && anim_null == (no_anim ? 2u : 1u),
          "the pack kept %u animations and %u stills, wanted %u and %u",

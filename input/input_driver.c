@@ -6456,24 +6456,29 @@ static void input_overlay_update_desc_geom(input_overlay_t *ol,
 
 #ifdef HAVE_RPNG
 /* Show one frame of a two-frame APNG, from the pair composed at load.
- * False when the surface is still the video thread's, the submit
- * failed or was dropped: the caller keeps its current state, so the
- * next poll tries again instead of the press or release being lost. */
+ * The pair is the pack's and never written again, so the surface
+ * uploads the frame from where it lies, the video thread included.
+ * False when the surface is still the video thread's or the submit
+ * failed: the caller keeps its current state, so the next poll tries
+ * again instead of the press or release being lost. */
 static bool input_overlay_update_apng_frame(input_overlay_t *ol,
       size_t i, int target_frame)
 {
    gfx_surface_t *s    = (gfx_surface_t*)ol->surfaces[i];
    const uint32_t *pix = ol->anim_2frame_pix[i];
-   size_t frame_len;
+   gfx_surface_src_t src;
 
-   if (!pix || !s || !s->num_slots || s->inflight)
+   if (!pix || !s || s->inflight)
       return false;
 
    /* the second frame is past the first and the two shared rows */
-   frame_len = VIDEO_SCALE_AREA(s->dims) + 2 * VIDEO_SCALE_W(s->dims);
-   switch (gfx_surface_submit_pixels(s,
-            pix + (target_frame ? frame_len : 0),
-            ol->images[i]->supports_rgba))
+   src.pixels       = pix + (target_frame
+         ? VIDEO_SCALE_AREA(s->dims) + 2 * VIDEO_SCALE_W(s->dims) : 0);
+   src.payload      = NULL;
+   src.payload_free = NULL;
+   src.pixfmt       = IMAGE_PIXFMT_8888;
+   src.rgba         = ol->images[i]->supports_rgba;
+   switch (gfx_surface_submit_external(s, &src, NULL, NULL))
    {
       case GFX_SURFACE_SUBMIT_DONE:
       case GFX_SURFACE_SUBMIT_QUEUED:
@@ -14461,7 +14466,10 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
                /* A two-frame APNG is an unpressed/pressed pair. Both
                 * frames are composed here, once: the second depends
                 * on the first, so composing on demand would decode
-                * both on every press. Anything that goes wrong leaves
+                * both on every press. Where every frame replaces the
+                * canvas the stream decodes each straight into its
+                * place in the stack. A pair needs neither the stream
+                * nor the file again; anything that goes wrong leaves
                 * it an ordinary looping animation. */
                if (     num_frames == 2
                      && w == ol->images[i]->width
@@ -14470,30 +14478,48 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
                   size_t frame_len = (size_t)w * h;
                   uint32_t *pix    = (uint32_t*)malloc((size_t)w
                         * INPUT_OVERLAY_2FRAME_ROWS(h) * sizeof(uint32_t));
+                  /* stacked: the frame, its last row, the next
+                   * frame's first row, the next frame */
+                  uint32_t *next   = pix ? pix + frame_len + 2 * w : NULL;
                   const uint32_t *frame;
                   int duration_ms  = 0;
 
+                  if (pix)
+                     rpng_apng_stream_set_output_stride(st, pix, w);
                   if (     pix
                         && (frame = rpng_apng_stream_next(st, &duration_ms)))
                   {
-                     /* stacked: the frame, its last row, the next
-                      * frame's first row, the next frame */
-                     memcpy(pix, frame, frame_len * sizeof(uint32_t));
-                     memcpy(pix + frame_len, frame + frame_len - w,
-                           w * sizeof(uint32_t));
+                     if (frame != pix)
+                        memcpy(pix, frame, frame_len * sizeof(uint32_t));
+                     rpng_apng_stream_set_output_stride(st, next, w);
                      if ((frame = rpng_apng_stream_next(st, &duration_ms)))
                      {
-                        memcpy(pix + frame_len + w, frame,
+                        if (frame != next)
+                           memcpy(next, frame, frame_len * sizeof(uint32_t));
+                        /* the shared rows, from within the stack */
+                        memmove(pix + frame_len, pix + frame_len - w,
                               w * sizeof(uint32_t));
-                        memcpy(pix + frame_len + 2 * w, frame,
-                              frame_len * sizeof(uint32_t));
+                        memmove(pix + frame_len + w, next,
+                              w * sizeof(uint32_t));
                         ol->anim_2frame_pix[i] = pix;
                         ol->anim_2frame[i]     = INPUT_OVERLAY_2FRAME_PAIR;
                         pix                    = NULL;
                      }
                   }
                   free(pix);
-                  rpng_apng_stream_rewind(st);
+                  if (ol->anim_2frame[i])
+                  {
+                     rpng_apng_stream_close(st);
+                     free(ol->anim_data[i]);
+                     ol->anim_stream[i] = NULL;
+                     ol->anim_data[i]   = NULL;
+                     ol->anim_len[i]    = 0;
+                  }
+                  else
+                  {
+                     rpng_apng_stream_set_output_stride(st, NULL, 0);
+                     rpng_apng_stream_rewind(st);
+                  }
                }
             }
          }

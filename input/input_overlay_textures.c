@@ -161,7 +161,10 @@ void input_overlay_release_textures(input_overlay_t *ol)
       {
          bool atlas       = ol->anim_2frame
             && ol->anim_2frame[i] == INPUT_OVERLAY_2FRAME_ATLAS;
-         uint32_t *pixels = atlas ? ol->anim_2frame_pix[i]
+         /* a pair's press uploads borrow its frames, not the image */
+         bool pair        = ol->anim_2frame && ol->anim_2frame[i]
+            && ol->anim_2frame_pix[i];
+         uint32_t *pixels = pair ? ol->anim_2frame_pix[i]
             : ol->images[i] ? ol->images[i]->pixels : NULL;
          /* what a compressed upload still out reads */
          struct texture_compressed *tc = ol->surfaces[i]
@@ -177,7 +180,7 @@ void input_overlay_release_textures(input_overlay_t *ol)
          else if (gfx_surface_free_adopt((gfx_surface_t*)ol->surfaces[i],
                   pixels))
          {
-            if (atlas)
+            if (pair)
                ol->anim_2frame_pix[i] = NULL;
             else
             {
@@ -201,29 +204,20 @@ void input_overlay_release_textures(input_overlay_t *ol)
    ol->page_textures = NULL;
 }
 
-/* A frame dropped on the video thread. A two-frame image is marked as
- * showing neither, so the next poll submits the one its press state
- * wants; a looping one sends the frame still in its slot again. */
+/* A frame dropped on the video thread: a looping animation sends the
+ * frame still in its slot again. A two-frame image's surface has no
+ * slots, and such a surface is never left on a dropped frame. */
 static void input_overlay_surface_release(void *user, gfx_surface_t *s,
       unsigned slot)
 {
    input_overlay_t *ol = (input_overlay_t*)user;
    size_t i;
    (void)slot;
-   if (!s->dropped || !ol || !ol->surfaces)
+   if (!s->dropped || !ol || !ol->surfaces || !ol->anim_resend)
       return;
    for (i = 0; i < ol->num_images; i++)
-   {
-      if (ol->surfaces[i] != (void*)s)
-         continue;
-      if (ol->anim_2frame && ol->anim_2frame[i])
-      {
-         if (ol->anim_2frame_cur)
-            ol->anim_2frame_cur[i] = 0xff;
-      }
-      else if (ol->anim_resend)
+      if (ol->surfaces[i] == (void*)s)
          ol->anim_resend[i] = 1;
-   }
 }
 
 bool input_overlay_anim_submit(input_overlay_t *ol, size_t i)
@@ -263,13 +257,14 @@ static bool input_overlay_submit_textures(input_overlay_t *ol)
       gfx_surface_src_t src;
       gfx_surface_t *s;
       bool animated    = ol->anim_stream && ol->anim_stream[i];
+      /* a two-frame image's composed pair: the stream is gone */
+      bool pair        = ol->anim_2frame && ol->anim_2frame[i]
+         && ol->anim_2frame_pix[i];
       /* A two-frame image as one texture with both frames stacked, a
        * press then moving its rectangle: where the driver can move it,
        * and the stack is no taller than a console's textures go. */
       unsigned rows    = INPUT_OVERLAY_2FRAME_ROWS(ol->images[i]->height);
-      bool atlas       = animated
-         && ol->anim_2frame && ol->anim_2frame[i]
-         && ol->anim_2frame_pix[i]
+      bool atlas       = pair
          && ol->iface && ol->iface->tex_geom
          && rows <= 1024
          && VIDEO_SCALE_FITS(ol->images[i]->width, rows);
@@ -283,6 +278,36 @@ static bool input_overlay_submit_textures(input_overlay_t *ol)
          if (!s)
             return false;
          ol->anim_2frame[i]     = INPUT_OVERLAY_2FRAME_ATLAS;
+         ol->anim_2frame_cur[i] = 0;
+         src.pixels       = ol->anim_2frame_pix[i];
+         src.payload      = NULL;
+         src.payload_free = NULL;
+         src.pixfmt       = IMAGE_PIXFMT_8888;
+         src.rgba         = ol->images[i]->supports_rgba;
+         if (gfx_surface_submit_external(s, &src, NULL, NULL)
+               == GFX_SURFACE_SUBMIT_FAILED)
+            return false;
+         continue;
+      }
+      /* Otherwise a texture of one frame, uploaded from the pair where
+       * it lies at load and at every press: the pair outlives each
+       * upload, so nothing is copied into a slot. */
+      if (pair)
+      {
+         s = VIDEO_SCALE_FITS(ol->images[i]->width, ol->images[i]->height)
+            ? gfx_surface_new_static(VIDEO_SCALE_PACK(ol->images[i]->width,
+                  ol->images[i]->height), TEXTURE_FILTER_LINEAR)
+            : NULL;
+         GFX_INSTR_INC(GFX_INSTR_OVERLAY_UPLOAD);
+         GFX_INSTR_ADD(GFX_INSTR_OVERLAY_PIXEL_KIB,
+               (int)(((size_t)ol->images[i]->width * ol->images[i]->height
+                     * sizeof(uint32_t)) >> 10));
+         ol->surfaces[i]        = s;
+         if (!s)
+            return false;
+         /* The new texture shows the first (unpressed) frame, so one
+          * held down across a reupload gets its pressed frame back on
+          * the next poll. */
          ol->anim_2frame_cur[i] = 0;
          src.pixels       = ol->anim_2frame_pix[i];
          src.payload      = NULL;
@@ -360,11 +385,6 @@ static bool input_overlay_submit_textures(input_overlay_t *ol)
          }
          if (ol->anim_resend)
             ol->anim_resend[i] = 0;
-         /* The new texture shows the first (unpressed) frame, so a
-          * two-frame APNG held down across a reupload gets its
-          * pressed frame back on the next poll. */
-         if (ol->anim_2frame_cur)
-            ol->anim_2frame_cur[i] = 0;
          continue;
       }
       src.pixels       = ol->images[i]->pixels;

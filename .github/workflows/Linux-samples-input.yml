@@ -941,6 +941,23 @@ jobs:
           make clean
           echo "[pass] linux_not_joystick_test (ASan)"
 
+      - name: Build and run overlay_compose_test (plain, ASan + UBSan, mingw + Wine)
+        shell: bash
+        working-directory: samples/input/overlay_compose
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          # input_overlay_loaded_move_images() as it ships, over the
+          # real APNG decoder: a two-frame image is decoded straight
+          # into its stacked pair where every frame replaces the
+          # canvas, copied in where one blends, and keeps neither its
+          # stream nor its file bytes; three frames keep both.
+          python3 overlay_compose.py
+          CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             python3 overlay_compose.py
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine python3 overlay_compose.py
+
       - name: Build and run overlay_textures_test (plain, ASan + UBSan, threaded)
         shell: bash
         working-directory: samples/input/overlay_textures

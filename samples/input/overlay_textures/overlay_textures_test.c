@@ -721,7 +721,6 @@ static const video_overlay_interface_t iface_atlas = {
 
 static void lane_two_frame_atlas(bool threaded)
 {
-   static int dummy_stream;
    unsigned before = failures;
    const char *lane = threaded ? "threaded, two-frame atlas"
                                : "two-frame atlas";
@@ -747,7 +746,7 @@ static void lane_two_frame_atlas(bool threaded)
    ol->anim_2frame_cur     = (uint8_t*)calloc(NUM_IMAGES, sizeof(uint8_t));
    ol->anim_2frame_pressed = (uint8_t*)calloc(NUM_IMAGES, sizeof(uint8_t));
    ol->anim_2frame_pix     = (uint32_t**)calloc(NUM_IMAGES, sizeof(uint32_t*));
-   ol->anim_stream[0]      = &dummy_stream; /* image 0 is a pair */
+   /* image 0 is a pair: composed at load, its stream closed */
    ol->anim_2frame[0]      = INPUT_OVERLAY_2FRAME_PAIR;
    stack = (uint32_t*)malloc((size_t)w * rows * sizeof(uint32_t));
    for (p = 0; p < (size_t)w * rows; p++)
@@ -805,6 +804,81 @@ static void lane_two_frame_atlas(bool threaded)
 #ifdef HAVE_THREADS
    stub_thread_active = stub_thread_wins_race = false;
 #endif
+   printf("[%s] %s lane\n", failures == before ? "pass" : "fail", lane);
+}
+
+/* A two-frame pair on a driver that cannot move a texture rectangle:
+ * one texture of one frame, on a surface with no slots, uploaded from
+ * the pair where it lies - the pair stays the pack's for the presses.
+ * Released with that upload still out (threaded), the surface adopts
+ * the pair and frees it after the video thread has read it. */
+static void lane_two_frame_pair(bool threaded)
+{
+   const char *lane = threaded ? "two-frame pair, threaded"
+                               : "two-frame pair";
+   unsigned before = failures;
+   unsigned w = img_w[0], h = img_h[0], rows = 2 * h + 2;
+   uint32_t *stack, sum;
+   struct texture_image want;
+   input_overlay_t *ol;
+   gfx_surface_t *s;
+   size_t p;
+
+   drv_reset();
+#ifdef HAVE_THREADS
+   stub_thread_active    = threaded;
+   stub_thread_wins_race = false;
+#endif
+   ol = pack_new(&iface_textures, NUM_IMAGES);
+   ol->anim_stream         = (void**)calloc(NUM_IMAGES, sizeof(void*));
+   ol->anim_player         = (void**)calloc(NUM_IMAGES, sizeof(void*));
+   ol->anim_resend         = (uint8_t*)calloc(NUM_IMAGES, sizeof(uint8_t));
+   ol->anim_2frame         = (uint8_t*)calloc(NUM_IMAGES, sizeof(uint8_t));
+   ol->anim_2frame_cur     = (uint8_t*)calloc(NUM_IMAGES, sizeof(uint8_t));
+   ol->anim_2frame_pressed = (uint8_t*)calloc(NUM_IMAGES, sizeof(uint8_t));
+   ol->anim_2frame_pix     = (uint32_t**)calloc(NUM_IMAGES, sizeof(uint32_t*));
+   ol->anim_2frame[0]      = INPUT_OVERLAY_2FRAME_PAIR;
+   stack = (uint32_t*)malloc((size_t)w * rows * sizeof(uint32_t));
+   for (p = 0; p < (size_t)w * rows; p++)
+      stack[p] = 0xff000000u | (uint32_t)(p * 2654435761u);
+   ol->anim_2frame_pix[0] = stack;
+   memset(&want, 0, sizeof(want));
+   want.width  = w;
+   want.height = h;
+   want.pixels = stack;
+   sum         = stub_checksum(&want);
+
+   pack_show(ol, 0);
+   input_overlay_load_page(ol);
+   s = ol->surfaces ? (gfx_surface_t*)ol->surfaces[0] : NULL;
+   CHECK(s && !s->num_slots
+         && VIDEO_SCALE_W(s->dims) == w && VIDEO_SCALE_H(s->dims) == h,
+         "%s: not a slotless surface of one frame", lane);
+   CHECK(ol->anim_2frame[0] == INPUT_OVERLAY_2FRAME_PAIR,
+         "%s: marked as stacked", lane);
+#ifdef HAVE_THREADS
+   if (threaded)
+   {
+      /* the pack goes with the pair's upload still out */
+      input_overlay_release_textures(ol);
+      CHECK(!ol->anim_2frame_pix[0],
+            "%s: the pair was not handed to its surface", lane);
+      stub_video_thread_run();
+      video_thread_async_poll();
+      pack_free(ol);
+      CHECK(stub_tex_live == 0, "%s: %u textures left", lane,
+            stub_tex_live);
+      stub_thread_active = false;
+      printf("[%s] %s lane\n", failures == before ? "pass" : "fail", lane);
+      return;
+   }
+#endif
+   if (s && s->handle)
+      CHECK(stub_texture_get(s->handle)->checksum == sum,
+            "%s: the texture is not the first frame", lane);
+   CHECK(ol->anim_2frame_pix[0] == stack,
+         "%s: the pair was not kept for the presses", lane);
+   pack_free(ol);
    printf("[%s] %s lane\n", failures == before ? "pass" : "fail", lane);
 }
 
@@ -948,9 +1022,11 @@ int main(void)
    lane_no_images();
    lane_anim_dropped(false);
    lane_two_frame_atlas(false);
+   lane_two_frame_pair(false);
 #ifdef HAVE_THREADS
    lane_anim_dropped(true);
    lane_two_frame_atlas(true);
+   lane_two_frame_pair(true);
    lane_threaded_prompt();
    lane_threaded_late();
    lane_threaded_late_refused("threaded, late and declined", true,  false);

@@ -163,7 +163,7 @@ jobs:
           set -eu
           timeout 180 python3 samples/input/overlay_on_screen/overlay_apng_on_screen_test.py ./retroarch
 
-      - name: Run overlay_apng_press_on_screen_test (a two-frame image shows its pressed frame, threaded off and on)
+      - name: Run overlay_apng_press_on_screen_test (a two-frame image shows its pressed frame, threaded off and on, stacked and uploaded per press)
         shell: bash
         run: |
           set -eu

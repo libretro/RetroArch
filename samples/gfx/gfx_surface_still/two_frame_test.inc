@@ -5,15 +5,29 @@ typedef struct
    struct texture_image **images;
 } input_overlay_t;
 SHIPPING_FUNCTION
+static gfx_surface_t *pair_surface(uint32_t *pixels)
+{
+   gfx_surface_src_t src;
+   gfx_surface_t *s=gfx_surface_new_static(VIDEO_SCALE_PACK(4,2),TEXTURE_FILTER_NEAREST);
+   if (!s) return NULL;
+   src.pixels=pixels; src.payload=NULL; src.payload_free=NULL;
+   src.pixfmt=IMAGE_PIXFMT_8888; src.rgba=false;
+   if (gfx_surface_submit_external(s,&src,NULL,NULL)!=GFX_SURFACE_SUBMIT_DONE)
+   {
+      gfx_surface_free(s);
+      return NULL;
+   }
+   return s;
+}
 int main(void)
 {
    input_overlay_t ol;
    struct texture_image image, *images[1];
    void *surfaces[1];
-   uint32_t frames[24],saved[24],own[8],*canvases[1];
+   uint32_t frames[24],saved[24],*canvases[1],*heap;
    gfx_surface_t *s;
    unsigned i;
-   int current=1,before;
+   int current=1,before,loads;
    if (baseline_main()) return 1;
    memset(&image,0,sizeof(image));
    /* stacked: frame 0's 8, its last row, frame 1's first row, frame 1's 8 */
@@ -21,17 +35,17 @@ int main(void)
    memcpy(saved,frames,sizeof(saved));
    canvases[0]=frames; images[0]=&image;
    ol.surfaces=surfaces; ol.anim_2frame_pix=canvases; ol.images=images;
-   s=gfx_surface_new(VIDEO_SCALE_PACK(4,2),1,IMAGE_PIXFMT_8888,TEXTURE_FILTER_NEAREST,NULL,NULL);
-   CHECK(s,"two-frame surface"); if (!s) return 1;
+   /* a pair's surface has no slots: every frame goes up from the pair */
+   s=pair_surface(frames);
+   CHECK(s && !s->num_slots,"two-frame surface"); if (!s) return 1;
    surfaces[0]=s;
-   for (i=0;i<8;i++) s->slots[0][i]=own[i]=0xdeadbeef;
-   CHECK(gfx_surface_submit(s,0,false)==GFX_SURFACE_SUBMIT_DONE,"seed");
+   loads=st_loads;
    for (i=0;i<2;i++)
    {
       CHECK(input_overlay_update_apng_frame(&ol,0,(int)i),"direct frame");
       CHECK(st_last_pixels==frames+i*16 && st_px_first==frames[i*16] && st_px_last==frames[i*16+7],"canvas not uploaded directly");
-      CHECK(!memcmp(s->slots[0],own,sizeof(own)),"redundant own-slot copy");
    }
+   CHECK(st_loads==loads,"a press made a new texture: the page's handle would go stale");
    image.supports_rgba=true;
    CHECK(input_overlay_update_apng_frame(&ol,0,1) && st_seen_rgba,"RGBA order lost");
    image.supports_rgba=false;
@@ -41,9 +55,7 @@ int main(void)
    canvases[0]=frames;
    st_drop=1;
    if (input_overlay_update_apng_frame(&ol,0,0)) current=0;
-   CHECK(current==1,"dropped state accepted");
-   if (input_overlay_update_apng_frame(&ol,0,0)) current=0;
-   CHECK(current==0 && st_last_pixels==frames,"drop not retried");
+   CHECK(current==0 && st_last_pixels==frames,"dropped frame not sent again");
    st_refuse=1;
    CHECK(input_overlay_update_apng_frame(&ol,0,1) && st_last_pixels==frames+16,"replacement lost canvas");
    s->inflight=1; before=st_updates;
@@ -51,37 +63,36 @@ int main(void)
    s->inflight=0;
    CHECK(!memcmp(frames,saved,sizeof(saved)),"canvas modified");
    gfx_surface_free(s);
-   s=gfx_surface_new(VIDEO_SCALE_PACK(4,2),1,IMAGE_PIXFMT_8888,TEXTURE_FILTER_NEAREST,NULL,NULL);
-   CHECK(s,"loan surface"); if (!s) return 1;
-   surfaces[0]=s;
-   st_lend=true; s->padded=1;
-   st_lend_pitch[0]=32; st_lend_pitch[1]=48;
-   CHECK(gfx_surface_submit(s,0,false)==GFX_SURFACE_SUBMIT_DONE && s->lent,"loan seed");
-   memset(st_lent_pixels,0xa5,sizeof(st_lent_pixels));
-   CHECK(input_overlay_update_apng_frame(&ol,0,1),"loan submit");
-   CHECK(st_lent_pixels[0][0]==frames[16] && st_lent_pixels[0][3]==frames[19]
-         && st_lent_pixels[0][8]==frames[20] && st_lent_pixels[0][11]==frames[23]
-         && st_lent_pixels[0][4]==0xa5a5a5a5,"padded rows");
-   st_lend_busy=1;
-   CHECK(input_overlay_update_apng_frame(&ol,0,0),"spare loan submit");
-   CHECK(st_lent_pixels[1][0]==frames[0] && st_lent_pixels[1][12]==frames[4]
-         && st_lent_pixels[1][4]==0xa5a5a5a5,"spare loan pitch");
-   st_lend_busy=3; before=st_updates;
-   CHECK(!input_overlay_update_apng_frame(&ol,0,0) && st_updates==before,"held loan overwritten");
-   st_lend_busy=0; gfx_surface_free(s);
-   st_lend=false; st_lend_pitch[0]=st_lend_pitch[1]=0;
-   s=gfx_surface_new(VIDEO_SCALE_PACK(4,2),1,IMAGE_PIXFMT_8888,TEXTURE_FILTER_NEAREST,NULL,NULL);
+   /* Threaded: the video thread reads the pair where it lies, nothing
+    * is copied for it, and a second press waits for the first */
+   s=pair_surface(frames);
    CHECK(s,"queued surface"); if (!s) return 1;
    surfaces[0]=s;
-   CHECK(gfx_surface_submit(s,0,false)==GFX_SURFACE_SUBMIT_DONE,"queued seed");
    st_async=1;
    CHECK(input_overlay_update_apng_frame(&ol,0,1) && s->inflight,"not queued");
-   CHECK(!input_overlay_update_apng_frame(&ol,0,0),"queued slot overwritten");
-   frames[16]=0x55667788;
+   CHECK(!input_overlay_update_apng_frame(&ol,0,0),"queued upload overwritten");
    st_flush();
-   CHECK(st_px_first==saved[16] && st_px_last==saved[23] && st_last_pixels==s->slots[0],"queued canvas not owned");
-   st_async=0; gfx_surface_free(s);
+   CHECK(st_last_pixels==frames+16 && st_px_first==frames[16] && st_px_last==frames[23],"queued frame not read from the pair");
+   CHECK(input_overlay_update_apng_frame(&ol,0,0) && s->inflight,"released upload not taken again");
+   st_flush();
+   gfx_surface_free(s);
+   /* A release with a press still out: the surface adopts the pair and
+    * frees it at the completion, after the video thread has read it */
+   heap=(uint32_t*)malloc(sizeof(frames));
+   CHECK(heap!=NULL,"pair alloc"); if (!heap) return 1;
+   memcpy(heap,frames,sizeof(frames));
+   canvases[0]=heap;
+   st_async=0;
+   s=pair_surface(heap);
+   CHECK(s,"adopt surface"); if (!s) return 1;
+   surfaces[0]=s;
+   st_async=1;
+   CHECK(input_overlay_update_apng_frame(&ol,0,1) && s->inflight,"adopt not queued");
+   CHECK(gfx_surface_free_adopt(s,heap),"in-flight pair not adopted");
+   st_flush();
+   CHECK(st_last_pixels==heap+16,"adopted pair not read");
+   st_async=0;
    CHECK(st_live==0,"texture leak");
-   printf("%s: two-frame canvas, padded loans, retry and queue ownership\n",failures ? "FAILED" : "PASS");
+   printf("%s: two-frame pair uploaded where it lies, queued and adopted\n",failures ? "FAILED" : "PASS");
    return failures ? 1 : 0;
 }
