@@ -148,6 +148,23 @@ static void buffered_window(intfstream_t *s)
          && same(buf, 1016 + 3 * WINDOW, 64));
    CHECK(intfstream_seek(s, 40000, SEEK_SET) >= 0);
    CHECK(intfstream_read(s, buf, 64) == 64 && same(buf, 40000, 64));
+   /* Read unaligned fields ending at the last resident byte.
+    * Guard both sides of the destination across copy-size cutoffs. */
+   {
+      uint8_t field[132];
+      unsigned n;
+      CHECK(intfstream_seek(s, FILE_BYTES - 256, SEEK_SET) == FILE_BYTES - 256);
+      CHECK(intfstream_getc(s) == data[FILE_BYTES - 256]);
+      for (n = 1; n <= 129; n++)
+      {
+         memset(field, 0xa5, sizeof(field));
+         CHECK(intfstream_seek(s, FILE_BYTES - n, SEEK_SET) == FILE_BYTES - n);
+         CHECK(intfstream_read(s, field + 1, n) == n);
+         CHECK(field[0] == 0xa5 && field[n + 1] == 0xa5);
+         CHECK(same(field + 1, FILE_BYTES - n, n));
+         CHECK(intfstream_tell(s) == FILE_BYTES);
+      }
+   }
    free(big);
 }
 
