@@ -86,7 +86,7 @@ struct rac3_encoder
 {
    unsigned fscod, fixed_bits, kbps, frmsizecod_even;
    unsigned acmod, lfeon, nfchans, nchans;
-   uint32_t layout;
+   bool coef_dirty;
    unsigned slot[ENC_NCH_MAX];     /* stream channel -> input slot */
    unsigned lfe_slot;
    unsigned words_even, words_odd; /* 44.1 kHz: the two sizes */
@@ -126,7 +126,6 @@ typedef struct
 {
    unsigned acmod, lfeon, nfchans, nchans, lfe_slot;
    unsigned slot[ENC_NCH_MAX];
-   uint32_t layout;
 } enc_layout_t;
 
 static bool enc_layout(enc_layout_t *e, uint32_t layout)
@@ -154,7 +153,6 @@ static bool enc_layout(enc_layout_t *e, uint32_t layout)
    e->lfe_slot = lfe ? slot_of_bit[3] : 0;
    e->nfchans  = enc_nfchans[e->acmod];
    e->nchans   = n;
-   e->layout   = layout;
    return true;
 }
 
@@ -183,7 +181,7 @@ rac3_encoder_t *rac3_encoder_new(unsigned rate, uint32_t layout, unsigned kbps)
       enc_layout_t l;
       if (!enc_layout(&l, layout)) { free(e); return NULL; }
       e->acmod = l.acmod; e->lfeon = l.lfeon; e->nfchans = l.nfchans;
-      e->nchans = l.nchans; e->lfe_slot = l.lfe_slot; e->layout = l.layout;
+      e->nchans = l.nchans; e->lfe_slot = l.lfe_slot;
       memcpy(e->slot, l.slot, sizeof(e->slot));
    }
    e->kbps  = kbps;
@@ -488,6 +486,14 @@ static const uint64_t rac3_mantissa_cost[16] = {
    5, 6, 7, 8, 9, 10, 11, 12, 14, 16
 };
 
+static int rac3_band_base(int mask, int offset)
+{
+   int floor_ = rac3_floortab[ENC_FLOORCOD];
+   int m = mask - offset - floor_;
+   if (m < 0) m = 0;
+   return (3072 - floor_ - (m & 0x1fe0)) >> 5;
+}
+
 static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
       unsigned snr, bool trial)
 {
@@ -495,7 +501,6 @@ static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
    const int *mask = e->scratch.alloc.mask[ch];
    const uint8_t *exps = e->scratch.alloc.exps[ch];
    uint8_t *bap = e->scratch.alloc.work.bap[ch];
-   int floor_ = rac3_floortab[ENC_FLOORCOD];
    int offset = ((int)snr - 15 * 16) * 4;
    unsigned i = 0, j = 0;
 
@@ -504,15 +509,27 @@ static uint64_t rac3_apply_snr(rac3_encoder_t *e, unsigned ch, unsigned end,
       if (!trial) memset(bap, 0, end);
       return 0;
    }
+   /* The first 28 allocation bands contain one bin each. During
+    * the SNR search each needs just one cost lookup. */
+   if (trial)
+   {
+      unsigned stop = end < 28 ? end : 28;
+      for (; i < stop; i++)
+      {
+         int address = rac3_band_base(mask[i], offset) - 4 * (int)exps[i];
+         if (address < 0) address = 0;
+         cost += e->scratch.alloc.work.cost[96 - address];
+      }
+      if (i == end) return cost;
+      j = i;
+   }
    do
    {
       unsigned lastbin = rac3_bndtab[j] + rac3_bndsz[j];
-      int m = mask[j] - offset - floor_;
+      int m = rac3_band_base(mask[j], offset);
       if (lastbin > end) lastbin = end;
-      if (m < 0) m = 0;
       /* Each exponent step subtracts 128 from the PSD, exactly four
        * allocation table entries after the five-bit shift. */
-      m = (3072 - floor_ - (m & 0x1fe0)) >> 5;
       if (trial)
       {
          /* The base cannot exceed 3072 / 32. Nonpositive bases
@@ -655,12 +672,17 @@ static void put_exponents(rac3_bw_t *w, const uint8_t *exps, unsigned nmant, boo
 
 /* All six blocks reuse the same bit allocation. Grouped mantissas
  * span channels (including LFE) but restart at each block boundary. */
-static unsigned rac3_block_mantissa_bits(rac3_encoder_t *e, unsigned snr)
+static unsigned rac3_block_mantissa_bits(rac3_encoder_t *e, unsigned snr, bool silent)
 {
-   uint64_t cost = 0;
+   uint64_t cost = rac3_apply_snr(e, 0, ENC_FULL_BINS, snr, true);
    unsigned ch;
-   for (ch = 0; ch < e->nfchans; ch++)
-      cost += rac3_apply_snr(e, ch, ENC_FULL_BINS, snr, true);
+   /* Silent full-band channels have identical exponents and masks.
+    * Scale the packed counts before rounding groups across channels. */
+   if (silent)
+      cost *= e->nfchans;
+   else
+      for (ch = 1; ch < e->nfchans; ch++)
+         cost += rac3_apply_snr(e, ch, ENC_FULL_BINS, snr, true);
    if (e->lfeon)
       cost += rac3_apply_snr(e, ENC_NCH_MAX, ENC_LFE_BINS, snr, true);
 
@@ -822,7 +844,7 @@ static size_t rac3_pack_coefficients(rac3_encoder_t *e, uint8_t *out,
    while (lo <= hi)
    {
       unsigned mid = (lo + hi) / 2;
-      used = fixed_bits + 6 * rac3_block_mantissa_bits(e, mid);
+      used = fixed_bits + 6 * rac3_block_mantissa_bits(e, mid, silent);
       if (used <= frame_bits) { best_snr = mid; lo = mid + 1; }
       else { if (mid == 0) break; hi = mid - 1; }
    }
@@ -857,7 +879,13 @@ size_t rac3_encoder_probe(rac3_encoder_t *e, uint8_t *out, size_t cap)
    /* Silence with zero history has zero coefficients. Warm the table
     * before live input, leaving overlap and frame-size phase untouched. */
    rac3_mdct_init();
-   memset(e->coef, 0, sizeof(e->coef));
+   /* calloc and earlier probes already provide zero coefficients.
+    * Reset clears history only, so keep this flag across resets. */
+   if (e->coef_dirty)
+   {
+      memset(e->coef, 0, sizeof(e->coef));
+      e->coef_dirty = false;
+   }
    return rac3_pack_coefficients(e, out, e->words_even, e->frmsizecod_even, true);
 }
 
@@ -905,5 +933,6 @@ size_t rac3_encode_frame(rac3_encoder_t *e, const float *in, uint8_t *out, size_
       for (i = 0; i < 256; i++)
          e->prev[sch][i] = in[(5 * 256 + i) * e->nchans + slot];
    }
+   e->coef_dirty = true;
    return rac3_pack_coefficients(e, out, words, frmsizecod, false);
 }

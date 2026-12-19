@@ -178,22 +178,27 @@ static void probe_case(void)
    static uint8_t expected[RAC3_MAX_FRAME_BYTES], actual[RAC3_MAX_FRAME_BYTES];
    rac3_encoder_t *enc = rac3_encoder_new(44100, 0x60f, 384);
    rac3_encoder_t *ref = rac3_encoder_new(44100, 0x60f, 384);
-   size_t n, m;
+   static uint8_t silence[RAC3_MAX_FRAME_BYTES];
+   size_t n, m, silent_bytes;
    unsigned i;
    if (!enc || !ref) { CHECK(0, "probe: encoder creation failed"); goto done; }
-   n = rac3_encode_frame(ref, pcm, expected, sizeof(expected));
+   silent_bytes = n = rac3_encode_frame(ref, pcm, silence, sizeof(silence));
    CHECK(n && !rac3_encoder_probe(enc, actual, n - 1), "probe: short output accepted");
    m = rac3_encoder_probe(enc, actual, sizeof(actual));
-   CHECK(n && n == m && !memcmp(expected, actual, n), "probe: silence mismatch");
+   CHECK(n && n == m && !memcmp(silence, actual, n), "probe: silence mismatch");
    rac3_encoder_reset(ref);
    make_signal(pcm, 1536, 6, 44100, SIG_TONES, 3);
    for (i = 0; i < 3; i++)
    {
-      CHECK(rac3_encoder_probe(enc, actual, sizeof(actual)), "probe: repeated probe failed");
+      m = rac3_encoder_probe(enc, actual, sizeof(actual));
+      CHECK(m == silent_bytes && !memcmp(silence, actual, m), "probe: repeated silence mismatch %u", i);
       n = rac3_encode_frame(ref, pcm, expected, sizeof(expected));
       m = rac3_encode_frame(enc, pcm, actual, sizeof(actual));
       CHECK(n && n == m && !memcmp(expected, actual, n), "probe: changed live frame %u", i);
    }
+   rac3_encoder_reset(enc);
+   m = rac3_encoder_probe(enc, actual, sizeof(actual));
+   CHECK(m == silent_bytes && !memcmp(silence, actual, m), "probe: silence mismatch after reset");
    rac3_encoder_free(enc);
    enc = rac3_encoder_new(48000, 0x60f, 32);
    CHECK(enc && !rac3_encoder_probe(enc, actual, sizeof(actual)), "probe: impossible bit budget accepted");
