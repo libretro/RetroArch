@@ -12840,6 +12840,42 @@ static void ozone_thumbnails_reload(ozone_handle_t *ozone)
    gfx_thumbnail_park_requests(false);
 }
 
+struct ozone_reset_work
+{
+   ozone_handle_t *ozone;
+   bool is_threaded;
+   bool supports_rgba;
+};
+
+static void ozone_reset_layout_and_textures(void *data)
+{
+   struct ozone_reset_work *work = (struct ozone_reset_work*)data;
+   ozone_handle_t *ozone         = work->ozone;
+   settings_t *settings          = config_get_ptr();
+   bool supports_rgba            = work->supports_rgba;
+
+   ozone_set_layout(ozone, settings->paths.directory_assets,
+         settings->bools.ozone_collapse_sidebar, work->is_threaded);
+
+   /* Textures init */
+   menu_media_icons_init(&ozone->media);
+   gfx_surface_submit_named_now(ozone->textures, OZONE_TEXTURE_LAST,
+         gfx_display_texture_filter(), ozone_texture_path, ozone,
+         supports_rgba);
+
+   /* Sidebar textures */
+   gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
+         gfx_display_texture_filter(), ozone_tab_texture_path, ozone,
+         supports_rgba);
+
+   /* Theme textures */
+   ozone_unload_theme_textures(ozone);
+   ozone_make_theme_surfaces();
+   (void)retro_atomic_exchange_ptr(&ozone->pending_theme, NULL);
+   ozone_load_theme_textures(ozone, ozone->theme);
+   ozone->omarchy_active = (ozone->theme == &ozone_theme_omarchy);
+}
+
 static void ozone_context_reset(void *data, bool is_threaded)
 {
    ozone_handle_t *ozone      = (ozone_handle_t*) data;
@@ -12849,36 +12885,18 @@ static void ozone_context_reset(void *data, bool is_threaded)
       settings_t *settings = config_get_ptr();
       bool supports_rgba   = gfx_surface_wants_rgba();
 
+      struct ozone_reset_work work = { ozone, is_threaded, supports_rgba };
+
       ozone->flags |= OZONE_FLAG_HAS_ALL_ASSETS;
 
       if (settings->bools.menu_ignore_missing_assets)
          ozone->flags2 |= OZONE_FLAG2_IGNORE_MISSING_ASSETS;
 
-      ozone_set_layout(ozone, settings->paths.directory_assets,
-            settings->bools.ozone_collapse_sidebar, is_threaded);
-
-      /* Textures init */
-      menu_media_icons_init(&ozone->media);
-      gfx_surface_submit_named_now(ozone->textures, OZONE_TEXTURE_LAST,
-            gfx_display_texture_filter(), ozone_texture_path, ozone,
-            supports_rgba);
-
-      /* Sidebar textures */
-      gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
-            gfx_display_texture_filter(), ozone_tab_texture_path, ozone,
-            supports_rgba);
-
-      /* Theme textures */
-      ozone_unload_theme_textures(ozone);
-      ozone_make_theme_surfaces();
-      (void)retro_atomic_exchange_ptr(&ozone->pending_theme, NULL);
-      ozone_load_theme_textures(ozone, ozone->theme);
-      ozone->omarchy_active = (ozone->theme == &ozone_theme_omarchy);
-
       /* Icons textures init */
-      gfx_surface_submit_named_now(ozone->icons_textures,
+      gfx_surface_submit_named_now_with_work(ozone->icons_textures,
             OZONE_ENTRIES_ICONS_TEXTURE_LAST, gfx_display_texture_filter(),
-            ozone_entries_icon_path, ozone, supports_rgba);
+            ozone_entries_icon_path, ozone, supports_rgba,
+            ozone_reset_layout_and_textures, &work);
 
       /* Horizontal list */
       ozone_context_reset_horizontal_list(ozone);

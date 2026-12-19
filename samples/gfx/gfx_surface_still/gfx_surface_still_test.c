@@ -485,6 +485,13 @@ static void st_compressed_stills(void)
 
 /* The path of slot @i in the set lane: "<8 + i>.png", but slot 3's
  * file does not exist and slot 5 has no still */
+static void st_set_work(void *data)
+{
+   unsigned *calls = (unsigned*)data;
+   CHECK(st_batches == 0, "work ran after uploads started");
+   (*calls)++;
+}
+
 static void st_set_path(unsigned i, void *ud, char *buf, size_t len)
 {
    (void)ud;
@@ -1160,9 +1167,15 @@ int main(void)
     *    up in slot order; a file that is not there and a slot that is
     *    not there are skipped */
    {
-      enum { SET_N = 70 };
+      /* Windows splits each full 32-icon group into two uploads.
+       * Caller work replaces the first split. */
+#if defined(_WIN32) && !defined(_XBOX)
+      enum { SET_N = 70, BATCHES = 5, WORK_BATCHES = 4 };
+#else
+      enum { SET_N = 70, BATCHES = 3, WORK_BATCHES = 3 };
+#endif
       gfx_surface_t *slots[SET_N];
-      unsigned i, up, loads = st_loads;
+      unsigned i, up, calls = 0, loads = st_loads;
       memset(slots, 0, sizeof(slots));
       slots[5] = (gfx_surface_t*)NULL;
       st_decode_threads = 0;
@@ -1218,10 +1231,10 @@ int main(void)
       up = gfx_surface_submit_named_now(slots, SET_N, TEXTURE_FILTER_NEAREST,
             st_set_path, NULL, true);
       CHECK(up == SET_N - 2, "unexpected immediate upload count %u", up);
-      CHECK(st_batches == 3, "expected three upload batches, got %u", st_batches);
+      CHECK(st_batches == BATCHES, "unexpected upload batch count %u", st_batches);
       up = gfx_surface_submit_named_now(slots, SET_N, TEXTURE_FILTER_NEAREST,
             st_set_path, NULL, true);
-      CHECK(up == SET_N - 2 && st_batches == 3,
+      CHECK(up == SET_N - 2 && st_batches == BATCHES,
             "replacements must retain normal retirement");
       for (i = 0; i < SET_N; i++)
       {
@@ -1229,6 +1242,17 @@ int main(void)
                "unexpected first-frame handle for slot %u", i);
          gfx_surface_free(slots[i]);
       }
+      memset(slots, 0, sizeof(slots));
+      st_batches = 0;
+      up = gfx_surface_submit_named_now_with_work(slots, 0,
+            TEXTURE_FILTER_NEAREST, st_set_path, NULL, true, st_set_work, &calls);
+      CHECK(!up && calls == 1, "empty set skipped caller work");
+      up = gfx_surface_submit_named_now_with_work(slots, SET_N,
+            TEXTURE_FILTER_NEAREST, st_set_path, NULL, true, st_set_work, &calls);
+      CHECK(st_batches == WORK_BATCHES, "unexpected batch count with caller work");
+      CHECK(up == SET_N - 2 && calls == 2, "unexpected caller work or upload count");
+      for (i = 0; i < SET_N; i++)
+         gfx_surface_free(slots[i]);
       CHECK(st_live == 0, "%d live after the set went", st_live);
    }
 

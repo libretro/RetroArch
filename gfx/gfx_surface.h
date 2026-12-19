@@ -413,6 +413,13 @@ unsigned gfx_surface_submit_named_now(gfx_surface_t **slots, unsigned n,
       enum texture_filter_type filter, gfx_surface_path_t path, void *ud,
       bool supports_rgba);
 
+/* Run work(arg) once on the caller before uploads, even on an empty
+ * set or allocation failure. Workers can decode the first batch
+ * concurrently. The callback must leave these slots alone. */
+unsigned gfx_surface_submit_named_now_with_work(gfx_surface_t **slots,
+      unsigned n, enum texture_filter_type filter, gfx_surface_path_t path,
+      void *ud, bool supports_rgba, void (*work)(void*), void *arg);
+
 /* Decode the image file at @path on the task queue, then upload it
  * as gfx_surface_submit_image does. A newer path given before the
  * decode is done wins. The surface may be freed meanwhile; the decode

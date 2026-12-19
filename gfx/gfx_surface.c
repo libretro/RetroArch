@@ -1586,7 +1586,8 @@ static void gfx_surface_upload_on_caller(void *data)
 #endif
 
 static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
-      const char *const *paths, unsigned n, bool supports_rgba, bool immediate)
+      const char *const *paths, unsigned n, bool supports_rgba, bool immediate,
+      void (*work)(void*), void *arg)
 {
    struct texture_image imgs[GFX_SURFACE_DECODE_BATCH];
    image_texture_request_t req;
@@ -1627,7 +1628,7 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
             /* Start the video thread on eight ready icons while the
              * decode workers fill the rest of the same bounded batch.
              * Both uploads are synchronous and preserve slot order. */
-            if (count >= 16)
+            if (!work && count >= 16)
             {
                const unsigned head = 8;
                batch.count = head;
@@ -1640,7 +1641,9 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
             }
             else
 #endif
-               image_texture_load_set(paths + first, imgs, count, &req);
+               image_texture_load_set_split(paths + first, imgs, count,
+                     &req, 0, work, arg);
+            work = NULL;
             gfx_surface_upload_on_caller(&batch);
             done += batch.done;
             for (i = 0; i < count; i++)
@@ -1649,7 +1652,8 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
          }
       }
 #endif
-      image_texture_load_set(paths + first, imgs, count, &req);
+      image_texture_load_set_split(paths + first, imgs, count, &req, 0, work, arg);
+      work = NULL;
       /* Up, in order, on this thread */
       for (i = 0; i < count; i++)
       {
@@ -1680,19 +1684,22 @@ static unsigned gfx_surface_submit_files_internal(gfx_surface_t *const *slots,
 unsigned gfx_surface_submit_files(gfx_surface_t *const *slots,
       const char *const *paths, unsigned n, bool supports_rgba)
 {
-   return gfx_surface_submit_files_internal(slots, paths, n, supports_rgba, false);
+   return gfx_surface_submit_files_internal(slots, paths, n, supports_rgba,
+         false, NULL, NULL);
 }
 
 bool gfx_surface_submit_file_now(gfx_surface_t *slot, const char *path,
       bool supports_rgba)
 {
    return slot && path && *path
-         && gfx_surface_submit_files_internal(&slot, &path, 1, supports_rgba, true);
+         && gfx_surface_submit_files_internal(&slot, &path, 1, supports_rgba,
+               true, NULL, NULL);
 }
 
 static unsigned gfx_surface_submit_named_internal(gfx_surface_t **slots, unsigned n,
       enum texture_filter_type filter, gfx_surface_path_t path, void *ud,
-      bool supports_rgba, bool immediate)
+      bool supports_rgba, bool immediate,
+      void (*work)(void*), void *arg)
 {
    const char *paths[GFX_SURFACE_DECODE_BATCH];
    unsigned capacity = n < GFX_SURFACE_DECODE_BATCH
@@ -1700,10 +1707,12 @@ static unsigned gfx_surface_submit_named_internal(gfx_surface_t **slots, unsigne
    unsigned first = 0, done = 0;
    char *buf;
 
-   if (!slots || !n)
+   if (!slots || !n || !(buf = (char*)malloc((size_t)capacity * PATH_MAX_LENGTH)))
+   {
+      if (work)
+         work(arg);
       return 0;
-   if (!(buf = (char*)malloc((size_t)capacity * PATH_MAX_LENGTH)))
-      return 0;
+   }
 
    /* The decode workers have joined by the time submit_files returns.
     * Only the current batch needs path storage, even for large themes. */
@@ -1720,7 +1729,9 @@ static unsigned gfx_surface_submit_named_internal(gfx_surface_t **slots, unsigne
          path(first + i, ud, at, PATH_MAX_LENGTH);
          paths[i] = at;
       }
-      done += gfx_surface_submit_files_internal(slots + first, paths, count, supports_rgba, immediate);
+      done += gfx_surface_submit_files_internal(slots + first, paths, count,
+            supports_rgba, immediate, work, arg);
+      work = NULL;
       first += count;
    }
    free(buf);
@@ -1731,14 +1742,24 @@ unsigned gfx_surface_submit_named(gfx_surface_t **slots, unsigned n,
       enum texture_filter_type filter, gfx_surface_path_t path, void *ud,
       bool supports_rgba)
 {
-   return gfx_surface_submit_named_internal(slots, n, filter, path, ud, supports_rgba, false);
+   return gfx_surface_submit_named_internal(slots, n, filter, path, ud,
+         supports_rgba, false, NULL, NULL);
 }
 
 unsigned gfx_surface_submit_named_now(gfx_surface_t **slots, unsigned n,
       enum texture_filter_type filter, gfx_surface_path_t path, void *ud,
       bool supports_rgba)
 {
-   return gfx_surface_submit_named_internal(slots, n, filter, path, ud, supports_rgba, true);
+   return gfx_surface_submit_named_internal(slots, n, filter, path, ud,
+         supports_rgba, true, NULL, NULL);
+}
+
+unsigned gfx_surface_submit_named_now_with_work(gfx_surface_t **slots,
+      unsigned n, enum texture_filter_type filter, gfx_surface_path_t path,
+      void *ud, bool supports_rgba, void (*work)(void*), void *arg)
+{
+   return gfx_surface_submit_named_internal(slots, n, filter, path, ud,
+         supports_rgba, true, work, arg);
 }
 
 /* Main thread, the decode done */
