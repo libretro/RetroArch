@@ -591,9 +591,7 @@ typedef struct gl2_views_own
 typedef struct
 {
    gl2_t *gl;
-   /* The texels each upload is converted into, grown to the largest
-    * one asked for and kept: the whole texture for a respecify, made
-    * before the texture takes a grown atlas's size */
+   /* Reusable conversion buffer for the two-channel path. */
    uint8_t *scratch;
    size_t scratch_size;
    GLuint tex;
@@ -1480,10 +1478,20 @@ static bool gl2_raster_font_scratch(gl2_raster_t *font, size_t size)
 #define GL2_FONT_COVERAGE_TEXTURE
 #endif
 
-/* Desktop GL 3.3+ samples the A8 atlas as white with coverage in alpha.
- * The compatibility path converts to LUMINANCE_ALPHA and widens dirty
+/* The desktop GL 3.3+ coverage path supports non-power-of-two
+ * textures, so it can upload the A8 atlas directly, even on growth. */
+static unsigned gl2_raster_font_tex_dims(const gl2_raster_t *font)
+{
+   unsigned w = font->atlas->width;
+   unsigned h = font->atlas->height;
+   return font->coverage_only
+         ? VIDEO_SCALE_PACK(w, h)
+         : VIDEO_SCALE_PACK(next_pow2(w), next_pow2(h));
+}
+
+/* The compatibility path converts to LUMINANCE_ALPHA and widens dirty
  * regions to four texels so tightly packed rows satisfy every unpack
- * alignment. A full upload also clears the power-of-two padding. */
+ * alignment. Its full upload also clears the power-of-two padding. */
 static bool gl2_raster_font_upload_atlas(gl2_raster_t *font,
       unsigned xy0, unsigned xy1, bool respecify)
 {
@@ -1529,34 +1537,20 @@ static bool gl2_raster_font_upload_atlas(gl2_raster_t *font,
 #ifdef GL2_FONT_COVERAGE_TEXTURE
    if (font->coverage_only)
    {
-      /* Keep the same power-of-two coordinates and clear padding as
-       * the two-channel path. Later uploads read the atlas directly. */
       if (respecify)
       {
-         if (aw > tex_w || ah > tex_h
-               || !gl2_raster_font_scratch(font, (size_t)tex_w * tex_h))
-            return false;
-         for (y = 0; y < ah; y++)
-         {
-            dst = font->scratch + (size_t)y * tex_w;
-            memcpy(dst, font->atlas->buffer + (size_t)y * aw, aw);
-            memset(dst + aw, 0, tex_w - aw);
-         }
-         memset(font->scratch + (size_t)ah * tex_w, 0, (size_t)(tex_h - ah) * tex_w);
          glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, tex_w, tex_h, 0,
-               GL_RED, GL_UNSIGNED_BYTE, font->scratch);
+         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, aw, ah, 0,
+               GL_RED, GL_UNSIGNED_BYTE, font->atlas->buffer);
+         return true;
       }
-      else
-      {
-         /* The atlas is a multiple of 16 cells wide, so its byte
-          * pitch satisfies every unpack alignment. */
-         glPixelStorei(GL_UNPACK_ROW_LENGTH, aw);
-         glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, x1 - x0, y1 - y0,
-               GL_RED, GL_UNSIGNED_BYTE,
-               font->atlas->buffer + (size_t)y0 * aw + x0);
-         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-      }
+      /* The atlas is a multiple of 16 cells wide, so its byte
+       * pitch satisfies every unpack alignment. */
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, aw);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, x1 - x0, y1 - y0,
+            GL_RED, GL_UNSIGNED_BYTE,
+            font->atlas->buffer + (size_t)y0 * aw + x0);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
       return true;
    }
 #endif
@@ -1647,8 +1641,7 @@ static void *gl2_raster_font_init(void *data,
       font->coverage_only = true;
    }
 #endif
-   font->tex_dims   = VIDEO_SCALE_PACK(next_pow2(font->atlas->width),
-         next_pow2(font->atlas->height));
+   font->tex_dims   = gl2_raster_font_tex_dims(font);
    /* The atlas may grow, up to the largest texture there is */
    {
       GLint max_tex = 0;
@@ -1842,18 +1835,16 @@ static void gl2_raster_font_setup_viewport(
 }
 
 /* Asked for before anything is laid out: the atlas may have grown,
- * and the texture coordinates are taken from the texture's size. The
- * texture takes the new size only with the scratch to fill it in hand,
- * sent by the next draw's respecify. */
+ * and the texture coordinates are taken from the texture's size.
+ * Reserve any conversion buffer before adopting the new size. */
 static void gl2_raster_font_follow_atlas(gl2_raster_t *font)
 {
    unsigned tex_dims;
    font->atlas = font->font_driver->get_atlas(font->font_data);
-   tex_dims    = VIDEO_SCALE_PACK(next_pow2(font->atlas->width),
-         next_pow2(font->atlas->height));
+   tex_dims    = gl2_raster_font_tex_dims(font);
    if (     tex_dims != font->tex_dims
-         && gl2_raster_font_scratch(font, (size_t)VIDEO_SCALE_W(tex_dims)
-            * VIDEO_SCALE_H(tex_dims) * (font->coverage_only ? 1 : 2)))
+         && (font->coverage_only || gl2_raster_font_scratch(font,
+               (size_t)VIDEO_SCALE_W(tex_dims) * VIDEO_SCALE_H(tex_dims) * 2)))
    {
       font->tex_dims  = tex_dims;
       font->respecify = true;
