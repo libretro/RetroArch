@@ -527,9 +527,7 @@ struct rinf_huff
    uint16_t firstcode[RINF_MAX_BITS + 1];  /* first canonical code of len  */
    int      firstsym[RINF_MAX_BITS + 1];   /* symbol index of that code    */
    uint16_t maxcode[RINF_MAX_BITS + 2];    /* first code >= this is too big */
-   uint8_t  size[288];                     /* code length per symbol       */
    uint16_t value[288];                    /* symbols in canonical order   */
-   int      num_symbols;
 };
 
 struct rinflate
@@ -729,7 +727,7 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
       int table)
 {
    int i, k, left;
-   int code, next_code[RINF_MAX_BITS + 1];
+   int code, next_sym[RINF_MAX_BITS + 1];
    int sizes[RINF_MAX_BITS + 1];
 
    for (i = 0; i <= RINF_MAX_BITS; i++)
@@ -762,7 +760,7 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
    k    = 0;
    for (i = 1; i <= RINF_MAX_BITS; i++)
    {
-      next_code[i]     = code;
+      next_sym[i]      = k;
       h->firstcode[i]  = (uint16_t)code;
       h->firstsym[i]   = k;
       code            += sizes[i];
@@ -772,19 +770,13 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
       k               += sizes[i];
    }
    h->maxcode[RINF_MAX_BITS + 1] = 0xffff;
-   h->num_symbols = num;
 
-   /* Assign symbols in canonical order. */
+   /* Each length owns a contiguous range in canonical order. */
    for (i = 0; i < num; i++)
    {
       int len = lengths[i];
-      int c, sym;
-      if (!len)
-         continue;
-      c             = next_code[len]++;
-      sym           = h->firstsym[len] + (c - h->firstcode[len]);
-      h->size[sym]  = (uint8_t)len;
-      h->value[sym] = (uint16_t)i;
+      if (len)
+         h->value[next_sym[len]++] = (uint16_t)i;
    }
 
    /* Code-length codes fit in seven bits. Pack the total bit count
@@ -796,7 +788,7 @@ static int rinf_build(struct rinf_huff *h, const uint8_t *lengths, int num,
       };
       for (i = 0; i < k; i++)
       {
-         int len = h->size[i];
+         int len = lengths[h->value[i]];
          int c   = h->firstcode[len] + (i - h->firstsym[len]);
          int rev = rinf_rev8[c] >> (8 - len);
          uint32_t sym = h->value[i];
