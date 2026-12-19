@@ -6324,7 +6324,7 @@ static float *materialui_switch_tint(materialui_handle_t *mui, float *color,
 {
    unsigned i;
    uint32_t tint;
-   if (!changed)
+   if (!changed || mui->changed_setting_color == MENU_CHANGED_SETTING_COLOR_OFF)
       return color;
    tint = menu_value_changed_tint(&mui->changed_tint[0],
          mui->colors.list_text, mui->changed_setting_color);
@@ -6344,8 +6344,10 @@ static float materialui_switch_luma(const float *color)
    return color[0] * 0.299f + color[1] * 0.587f + color[2] * 0.114f;
 }
 
-static float materialui_switch_ink(const float *color)
+static float materialui_switch_ink(const materialui_handle_t *mui, const float *color)
 {
+   if (mui->color_theme == MATERIALUI_THEME_VIRTUAL_BOY)
+      return 0.0f;
    return materialui_switch_luma(color) > 0.5f ? 0.0f : 1.0f;
 }
 
@@ -6370,7 +6372,7 @@ static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_di
    float *inner = mui->color_theme == MATERIALUI_THEME_MATERIALUI ? bg_color : contrast;
    float *handle = on ? contrast : switch_color;
    unsigned i;
-   float ink = materialui_switch_ink(switch_color);
+   float ink = materialui_switch_ink(mui, switch_color);
 
    if (position != (on ? 1.0f : 0.0f))
    {
@@ -6379,8 +6381,8 @@ static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_di
             : mui->colors.list_switch_on, other_changed, other_tinted);
       const float *off = on ? other : switch_color;
       const float *active = on ? switch_color : other;
-      float off_ink = materialui_switch_ink(off);
-      float on_ink = materialui_switch_ink(active);
+      float off_ink = materialui_switch_ink(mui, off);
+      float on_ink = materialui_switch_ink(mui, active);
       for (i = 0; i < 16; i++)
       {
          bool alpha = (i & 3) == 3;
@@ -6398,7 +6400,7 @@ static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_di
        * Give the moving thumb an edge only around that crossing. */
       rim_strength = 1.0f - 4.0f * fabsf(materialui_switch_luma(inner)
             - materialui_switch_luma(handle));
-      rim_ink = materialui_switch_ink(inner);
+      rim_ink = materialui_switch_ink(mui, inner);
    }
    else
       for (i = 0; i < 16; i += 4)
@@ -10737,6 +10739,11 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
             &mui->tile_theme))
       return;
    mui->changed_setting_color = video_info->menu.changed_setting_color;
+   /* Keep automatic highlights within the Virtual Boy palette.
+    * An explicitly chosen RGB tint still takes precedence. */
+   if (mui->color_theme == MATERIALUI_THEME_VIRTUAL_BOY
+         && mui->changed_setting_color == MENU_CHANGED_SETTING_COLOR_AUTO)
+      mui->changed_setting_color = MENU_CHANGED_SETTING_COLOR_OFF;
 
    /* Snapshot context generation — if materialui_context_destroy()
     * runs on the main thread while we are mid-render on the
