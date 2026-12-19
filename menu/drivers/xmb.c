@@ -2533,6 +2533,33 @@ static void xmb_unload_icon_thumbnail_textures(void *xmb_handle_ptr)
    }
 }
 
+/* Resolve the filename once. The thumbnail setter consumes the
+ * borrowed browser path before this selection can change. */
+XMB_NOINLINE static bool xmb_set_file_preview(file_list_t *list,
+      size_t selection, gfx_thumbnail_path_data_t *paths)
+{
+   const xmb_node_t *node;
+   menu_entry_t entry;
+   const char *path;
+
+   if (!list || selection >= list->size)
+      return false;
+   node = (const xmb_node_t*)list->list[selection].userdata;
+   if (!node || !node->fullpath || !*node->fullpath)
+      return false;
+
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
+   path = menu_entry_get_draw(&entry, selection, list);
+   if (!*path || (entry.type != FILE_TYPE_IMAGEVIEWER
+         && entry.type != FILE_TYPE_IMAGE
+         && !image_type_is_movie(image_texture_get_type(path))
+         && !menu_media_music_supported(path)))
+      return false;
+
+   return gfx_thumbnail_set_content_image(paths, node->fullpath, path);
+}
+
 static void xmb_set_thumbnail_content(void *data, const char *s)
 {
    xmb_handle_t *xmb          = (xmb_handle_t*)data;
@@ -2610,37 +2637,10 @@ static void xmb_set_thumbnail_content(void *data, const char *s)
       }
    }
 #endif
-   else if (memcmp(s, "imageviewer", sizeof("imageviewer")) == 0)
-   {
-      /* Filebrowser image updates */
-      menu_entry_t entry;
-      menu_list_t *menu_list     = menu_st->entries.list;
-      file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
-      /* selection_ptr can exceed the list size when the list is
-       * rebuilt before the navigation pointer is re-clamped
-       * (cf. #18797). */
-      xmb_node_t *node           = (selection < selection_buf->size)
-         ? (xmb_node_t*)selection_buf->list[selection].userdata
-         : NULL;
-
-      if (node)
-      {
-         MENU_ENTRY_INITIALIZE(entry);
-         entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
-         menu_entry_get(&entry, 0, selection, NULL, true);
-
-         if (     *entry.path
-               && (node->fullpath && *node->fullpath)
-               && (   (entry.type == FILE_TYPE_IMAGEVIEWER)
-                   || image_type_is_movie(image_texture_get_type(entry.path))
-                   || menu_media_music_supported(entry.path)))
-         {
-            gfx_thumbnail_set_content_image(menu_st->thumbnail_path_data,
-                  node->fullpath, entry.path);
-            xmb->fullscreen_thumbnails_available = true;
-         }
-      }
-   }
+   else if (s && string_is_equal(s, "imageviewer"))
+      xmb->fullscreen_thumbnails_available = xmb_set_file_preview(
+            MENU_LIST_GET_SELECTION(menu_st->entries.list, 0),
+            selection, menu_st->thumbnail_path_data);
    else if (s && *s)
    {
       /* Annoying leftovers...
@@ -2976,30 +2976,17 @@ static void xmb_selection_pointer_changed(
          /* Filebrowser image updates */
          else if (xmb->is_file_list && !menu_media_controls_settings_active(&xmb->media))
          {
-            menu_entry_t entry;
-            MENU_ENTRY_INITIALIZE(entry);
-            entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED;
-            menu_entry_get(&entry, 0, selection, NULL, true);
-
-            if (     (entry.type == FILE_TYPE_IMAGEVIEWER)
-                  || (entry.type == FILE_TYPE_IMAGE)
-                  /* WebM and MP4 files preview like images: the thumbnail
-                   * pipeline decodes their video track */
-                  || image_type_is_movie(image_texture_get_type(entry.path))
-                  || menu_media_music_supported(entry.path))
-            {
-               xmb_set_thumbnail_content(xmb, "imageviewer");
-               update_thumbnails = true;
-            }
-            else
+            update_thumbnails = xmb_set_file_preview(selection_buf,
+                  selection, menu_st->thumbnail_path_data);
+            xmb->fullscreen_thumbnails_available = update_thumbnails;
+            if (!update_thumbnails)
             {
                /* If this is a file list and current
                 * entry is not an image, have to 'reset'
                 * content + right/left thumbnails
                 * (otherwise last loaded thumbnail will
                 * persist, and be shown on the wrong entry) */
-               xmb->fullscreen_thumbnails_available = false;
-               xmb->thumbnails.pending              = XMB_PENDING_THUMBNAIL_NONE;
+               xmb->thumbnails.pending = XMB_PENDING_THUMBNAIL_NONE;
                gfx_thumbnail_set_content(menu_st->thumbnail_path_data, NULL);
                gfx_thumbnail_cancel_pending_requests();
                gfx_thumbnail_reset(&xmb->thumbnails.right);

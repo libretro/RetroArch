@@ -8,6 +8,7 @@
 #define gfx_display_draw_text_hp xmb_test_draw_text
 #define gfx_display_draw_quad xmb_test_draw_quad
 #include "../../../menu/drivers/xmb.c"
+#include "../../../menu/menu_cbs.h"
 #undef gfx_animation_ticker_smooth_view
 #undef gfx_animation_ticker_view
 #undef gfx_animation_ticker_smooth
@@ -275,6 +276,49 @@ static void xmb_test_memory(xmb_handle_t *xmb, file_list_t *list)
    xmb_tab_set_selection(xmb);
    CHECK(menu_st->selection_ptr == 0, "removed content must use a valid fallback");
    list->size = 2;
+}
+
+static void xmb_test_browser_preview(xmb_handle_t *xmb, menu_list_t *lists)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   gfx_thumbnail_path_data_t *saved = menu->thumbnail_path_data;
+   file_list_t *old = lists->selection_buf[0];
+   size_t selection = menu->selection_ptr;
+   file_list_t list = {0};
+   struct item_file row = {0};
+   xmb_node_t node = {0};
+   menu_file_list_cbs_t cbs = {0};
+   menu->thumbnail_path_data = gfx_thumbnail_path_init();
+   lists->selection_buf[0] = &list;
+   menu->selection_ptr = 0;
+   list.browser_sortable = true;
+   list.list = &row;
+   list.size = 1;
+   row.type = FILE_TYPE_IMAGE;
+   row.path = "cover.png";
+   row.userdata = &node;
+   row.actiondata = &cbs;
+   node.fullpath = "images";
+   cbs.enum_idx = MSG_UNKNOWN;
+   menu_cbs_init_bind_get_string_representation(&cbs, row.path, "", row.type, 0);
+   cbs.file_unit = 1;
+   xmb_set_thumbnail_content(xmb, "imageviewer");
+   CHECK(xmb->fullscreen_thumbnails_available, "preview an image row with metadata");
+   row.type = FILE_TYPE_IMAGEVIEWER;
+   menu_cbs_init_bind_get_string_representation(&cbs, row.path, "", row.type, 0);
+   cbs.file_unit = 0;
+   xmb_set_thumbnail_content(xmb, "imageviewer");
+   CHECK(xmb->fullscreen_thumbnails_available, "preview the original image filename");
+   row.path = "unsupported.txt";
+   xmb_set_thumbnail_content(xmb, "imageviewer");
+   CHECK(!xmb->fullscreen_thumbnails_available, "reject unsupported preview content");
+   list.size = 0;
+   xmb_set_thumbnail_content(xmb, "imageviewer");
+   CHECK(!xmb->fullscreen_thumbnails_available, "ignore a stale preview selection");
+   free(menu->thumbnail_path_data);
+   menu->thumbnail_path_data = saved;
+   menu->selection_ptr = selection;
+   lists->selection_buf[0] = old;
 }
 
 static void xmb_test_borrowed_paths(void)
@@ -1892,6 +1936,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb_test_browser_preview(xmb, &lists);
    xmb_test_status(xmb);
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
