@@ -1975,7 +1975,7 @@ static void winraw_joypad_parse_hid_report(winraw_joypad_joypad_data_t *pad,
  * is not guessed about: what is held is parsed first, then it.
  *
  * @data is @count reports of @report_size bytes each. */
-static void winraw_joypad_parse_held_slot(int slot)
+static void winraw_joypad_parse_held_slot(int slot, const BYTE *const *pending)
 {
    unsigned i;
    winraw_joypad_held_t *held = &winraw_joypad_held[slot];
@@ -1984,7 +1984,7 @@ static void winraw_joypad_parse_held_slot(int slot)
    {
       unsigned k = held->order[i];
       winraw_joypad_parse_hid_report(&winraw_joypad_pads[slot],
-            held->data[k], held->size[k]);
+            pending ? pending[k] : held->data[k], held->size[k]);
    }
    held->count = 0;
 }
@@ -1994,27 +1994,21 @@ static void winraw_joypad_parse_held(void)
    unsigned slot;
    for (slot = 0; slot < MAX_USERS; slot++)
       if (winraw_joypad_held[slot].count)
-         winraw_joypad_parse_held_slot((int)slot);
+         winraw_joypad_parse_held_slot((int)slot, NULL);
 }
 
-static void winraw_joypad_hold_report(int slot, const BYTE *report, DWORD size)
+static INLINE void winraw_joypad_hold_report(int slot, const BYTE *report,
+      DWORD size, const BYTE **pending)
 {
    unsigned i, k;
    winraw_joypad_held_t *held = &winraw_joypad_held[slot];
 
-   if (size == 0)
-      return;
-
-   if (size > WINRAW_JOYPAD_HELD_BYTES)
-   {
-      winraw_joypad_parse_held_slot(slot);
-      winraw_joypad_parse_hid_report(&winraw_joypad_pads[slot], report, size);
-      return;
-   }
-
    for (i = 0; i < held->count; i++)
-      if (held->data[held->order[i]][0] == report[0])
+   {
+      k = held->order[i];
+      if ((pending ? pending[k] : held->data[k])[0] == report[0])
          break;
+   }
 
    if (i < held->count)
    {
@@ -2028,13 +2022,16 @@ static void winraw_joypad_hold_report(int slot, const BYTE *report, DWORD size)
    else
    {
       if (held->count == WINRAW_JOYPAD_HELD_IDS)
-         winraw_joypad_parse_held_slot(slot);
+         winraw_joypad_parse_held_slot(slot, pending);
       /* order[] holds 0..count-1 in some order, so count is free */
       k                            = held->count;
       held->order[held->count++]   = (uint8_t)k;
    }
 
-   memcpy(held->data[k], report, size);
+   if (pending)
+      pending[k] = report;
+   else
+      memcpy(held->data[k], report, size);
    held->size[k] = (uint16_t)size;
 }
 
@@ -2042,19 +2039,41 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
       DWORD report_size, DWORD count)
 {
    int slot = winraw_joypad_find_pad(device);
-   if (slot < 0 || !report_size)
+   unsigned i;
+   const BYTE *pending[WINRAW_JOYPAD_HELD_IDS];
+   winraw_joypad_held_t *held;
+
+   if (slot < 0 || !report_size || !count)
       return;
    winraw_joypad_reports_taken += count;
+   if (report_size > WINRAW_JOYPAD_HELD_BYTES)
+   {
+      winraw_joypad_parse_held_slot(slot, NULL);
+      for (; count; count--, data += report_size)
+         winraw_joypad_parse_hid_report(&winraw_joypad_pads[slot],
+               data, report_size);
+      return;
+   }
+   if (count == 1)
+   {
+      winraw_joypad_hold_report(slot, data, report_size, NULL);
+      return;
+   }
+
+   /* Borrow packet bytes until this call returns. A fifth ID can
+    * flush both previously held and borrowed reports in order. */
+   held = &winraw_joypad_held[slot];
+   for (i = 0; i < held->count; i++)
+      pending[i] = held->data[i];
    for (; count; count--, data += report_size)
    {
-      /* A following report with the same ID replaces this one before
-       * anything can parse it. Keep ID changes in order, since a fifth
-       * ID flushes the held reports. Oversized reports parse directly. */
-      if (     count > 1 && report_size <= WINRAW_JOYPAD_HELD_BYTES
-            && data[0] == data[report_size])
+      if (count > 1 && data[0] == data[report_size])
          continue;
-      winraw_joypad_hold_report(slot, data, report_size);
+      winraw_joypad_hold_report(slot, data, report_size, pending);
    }
+   for (i = 0; i < held->count; i++)
+      if (pending[i] != held->data[i])
+         memcpy(held->data[i], pending[i], held->size[i]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2104,7 +2123,7 @@ static LRESULT CALLBACK winraw_joypad_joypad_wndproc(
 
          /* older reports still held from a bulk read come first */
          if (winraw_joypad_held[slot].count)
-            winraw_joypad_parse_held_slot(slot);
+            winraw_joypad_parse_held_slot(slot, NULL);
 
          winraw_joypad_parse_hid_report(&winraw_joypad_pads[slot],
                raw->data.hid.bRawData,

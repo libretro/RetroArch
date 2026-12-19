@@ -344,6 +344,43 @@ int main(void)
       winraw_joypad_parse_held();
    }
 
+   /* Interleaved IDs replace earlier reports in the same record.
+    * The last ID 1 follows ID 2, even though ID 1 arrived first. */
+   {
+      BYTE packet[] = { 1, 0, 0, 0,  2, 7, 8, 9,  1, 4, 5, 6 };
+      winraw_joypad_held_t *held = &winraw_joypad_held[0];
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, packet, 4, 3);
+      memset(packet, 0, sizeof(packet));
+      if (report_copies != 2 || held->count != 2
+            || held->data[held->order[0]][1] != 7
+            || held->data[held->order[1]][1] != 4)
+      {
+         printf("FAIL: interleaved reports needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_parse_held();
+   }
+
+   /* A fifth ID flushes the first four while their bytes are still
+    * available. Only the fifth report needs to outlive the call. */
+   {
+      BYTE packet[] = { 1, 1, 2, 3,  2, 4, 5, 6,  3, 7, 8, 9,
+                        4, 10, 11, 12,  5, 13, 14, 15 };
+      unsigned long before = parses;
+      report_copies = 0;
+      winraw_joypad_take_hid(HELD, packet, 4, 5);
+      memset(packet, 0, sizeof(packet));
+      if (report_copies != 1 || parses != before + 4
+            || winraw_joypad_held[0].count != 1
+            || winraw_joypad_held[0].data[0][1] != 13)
+      {
+         printf("FAIL: fifth ID needed %u copies\n", report_copies);
+         failures++;
+      }
+      winraw_joypad_parse_held();
+   }
+
    /* a controller that goes takes what was held for it with it */
    rec[0] = 1;
    winraw_joypad_take_hid(HELD, rec, 4, 1);
