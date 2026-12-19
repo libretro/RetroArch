@@ -18385,10 +18385,10 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
 
    {
       unsigned stall_count = 0;
-      /* No worker can publish here. With no queued prefix, matching
-       * s16 capture can fill the core buffer directly. */
-      bool direct = mic_driver_get_sample_size(microphone) == sizeof(int16_t)
-            && microphone->effective_params.rate == microphone->actual_params.rate
+      /* With no worker or queued prefix, read s16 or narrow float
+       * directly into the core buffer when the rates match. */
+      bool use_float = mic_driver_get_sample_size(microphone) == sizeof(float);
+      bool direct = microphone->effective_params.rate == microphone->actual_params.rate
             && !retro_spsc_read_avail(&microphone->outgoing_samples);
       while (direct ? frames_remaining != 0 :
             retro_spsc_read_avail(&microphone->outgoing_samples) < num_frames * sizeof(int16_t))
@@ -18397,12 +18397,25 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
          size_t frames_read;
          if (direct)
          {
-            int bytes = driver->read(mic_st->driver_context,
-                  microphone->microphone_context, frames + (num_frames - frames_remaining),
-                  frames_to_read * sizeof(*frames));
-            frames_read = bytes > 0 ? (size_t)bytes / sizeof(*frames) : 0;
-            if (frames_read > frames_to_read)
-               frames_read = frames_to_read;
+            int16_t *dst = frames + (num_frames - frames_remaining);
+            int bytes;
+            if (use_float)
+            {
+               size_t want = MIN(frames_to_read * sizeof(float), mic_st->input_frames_length);
+               bytes = driver->read(mic_st->driver_context,
+                     microphone->microphone_context, mic_st->input_frames, want);
+               frames_read = bytes > 0 ? MIN((size_t)bytes, want) / sizeof(float) : 0;
+               if (frames_read)
+                  convert_float_to_s16(dst, (const float*)mic_st->input_frames, frames_read);
+            }
+            else
+            {
+               bytes = driver->read(mic_st->driver_context,
+                     microphone->microphone_context, dst, frames_to_read * sizeof(*dst));
+               frames_read = bytes > 0 ? (size_t)bytes / sizeof(*dst) : 0;
+               if (frames_read > frames_to_read)
+                  frames_read = frames_to_read;
+            }
          }
          else
             frames_read = microphone_driver_flush(mic_st, microphone, frames_to_read);

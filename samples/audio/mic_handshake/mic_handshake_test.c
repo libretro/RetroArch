@@ -737,6 +737,32 @@ static void direct_read_case(void)
       if (got[k] != (int16_t)(first + 1 + k))
          bad++;
 
+   /* Float capture needs staging, but conversion must bypass the ring.
+    * Limit staging to five frames to exercise successive short slices. */
+   {
+      float input[5];
+      size_t head = retro_atomic_load_relaxed_size(&mic.outgoing_samples.head);
+      mdev_float = true;
+      mic.flags |= MICROPHONE_FLAG_USE_FLOAT;
+      mic.worker_sample_size = sizeof(float);
+      mic_st->input_frames = input;
+      mic_st->input_frames_length = sizeof(input);
+      retro_atomic_store_release_size(&dev_avail, 17 * sizeof(float));
+      got[0] = got[18] = -1;
+      if (microphone_driver_read(&mic, got + 1, 17) != 17
+            || last_read_buf != input || got[0] != -1 || got[18] != -1
+            || retro_atomic_load_relaxed_size(&mic.outgoing_samples.head) != head)
+         bad++;
+      for (k = 1; k <= 17; k++)
+         if (got[k] != 8192)
+            bad++;
+      mdev_float = false;
+      mic.flags &= ~MICROPHONE_FLAG_USE_FLOAT;
+      mic.worker_sample_size = sizeof(int16_t);
+      mic_st->input_frames = scratch;
+      mic_st->input_frames_length = sizeof(scratch);
+   }
+
    /* Silence on stall must preserve the prefix ahead of the next read. */
    first = dev_pattern;
    retro_atomic_store_release_size(&dev_avail, 10);
