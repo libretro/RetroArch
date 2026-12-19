@@ -327,6 +327,26 @@ static void test_copy(const char *dir)
       filestream_delete(cdst);
    }
 
+#if defined(__linux__)
+   /* The kernel path may already have reserved BIG_SIZE bytes.
+    * A shorter source must not leave a zero-filled destination tail. */
+   {
+      struct retro_vfs_copy_handle *h = filestream_copy_begin(src, dst,
+            RETRO_VFS_COPY_OVERWRITE);
+      CHECK(h != NULL, "begin before source shrinks");
+      if (h)
+      {
+         int64_t done = 0;
+         CHECK(truncate(src, 1501) == 0, "shrink source after begin");
+         CHECK(filestream_copy_step(h, BIG_SIZE, &done, NULL)
+               == RETRO_VFS_COPY_DONE && done == 1501,
+               "early EOF reports only copied bytes");
+         CHECK(filestream_copy_close(h) == 0 && files_equal(src, dst),
+               "early EOF trims any preallocated tail");
+      }
+   }
+#endif
+
    CHECK(write_pattern(src, 4096, 4), "fixture replaced with a different one");
    CHECK(copy_sync(src, dst, RETRO_VFS_COPY_OVERWRITE) == 0, "OVERWRITE replaces dst");
    CHECK(files_equal(src, dst) && path_get_size(dst) == 4096, "dst now matches the new source");

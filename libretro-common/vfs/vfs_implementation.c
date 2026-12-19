@@ -6773,9 +6773,18 @@ static int vfs_copy_step_linux(struct retro_vfs_copy_handle *h, int64_t budget)
    if (h->done >= h->total || budget > 0)
    {
       int out_fd = h->out_fd;
-      h->out_fd  = -1;
-      /* fallocate may have reserved more than src turned out to hold */
-      if (ftruncate(out_fd, (off_t)h->done) != 0 || close(out_fd) != 0)
+      /* Native destinations start empty and preallocation extends
+       * only to total. Trim early EOF or a kernel overshoot. SAF
+       * providers need not truncate on open. Keep ownership on a
+       * trim error so the failed-step cleanup closes the descriptor. */
+      if ((h->done != h->total || vfs_cfr_untrusted
+#if defined(ANDROID) && defined(HAVE_SAF)
+               || path_is_saf(h->dst)
+#endif
+          ) && ftruncate(out_fd, (off_t)h->done) != 0)
+         return RETRO_VFS_COPY_FAILED;
+      h->out_fd = -1;
+      if (close(out_fd) != 0)
          return RETRO_VFS_COPY_FAILED;
       return RETRO_VFS_COPY_DONE;
    }
