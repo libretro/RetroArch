@@ -7522,23 +7522,31 @@ static void pix16_bg_diamonds(pix16_t *pix, int x0, int y0, int w, int h,
    uint16_t dark  = pix->bg_dark;
    uint16_t light = pix->bg_light;
    int off = (t / 70) & 1023;
+   int period = w < 32 ? w : 32;
    int x, y;
    for (y = y0; y < y0 + h; y++)
    {
-      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride;
+      uint16_t pattern[32];
+      uint16_t *row = pix->fb + (size_t)y * pix->fb_stride + x0;
       int v  = ((y + off / 2) & 31) - 16;
       int av = v < 0 ? -v : v;
       int sx = off;
       if (wavy)
          sx = pix16_sin64[((y >> 1) + t / 45) & 63] * 6 / 127;
-      for (x = x0; x < x0 + w; x++)
+      /* The diamond and Bayer phases repeat together every 32 pixels.
+       * Keep the row pattern local so a borrowed surface is write-only. */
+      for (x = x0; x < x0 + period; x++)
       {
          int u   = ((x + sx) & 31) - 16;
          int d   = (u < 0 ? -u : u) + av;      /* 0 (centre) .. 32 */
          int lvl = (24 - d) * 16 / 14;         /* soft edge        */
          if (lvl > 9) lvl = 9;                 /* never full bright */
-         row[x] = (lvl > (int)pix16_bayer4[y & 3][x & 3]) ? light : dark;
+         pattern[x - x0] = (lvl > (int)pix16_bayer4[y & 3][x & 3]) ? light : dark;
       }
+      for (x = 0; x + 32 <= w; x += 32)
+         memcpy(row + x, pattern, sizeof(pattern));
+      if (x < w)
+         memcpy(row + x, pattern, (w - x) * sizeof(*row));
    }
 }
 
