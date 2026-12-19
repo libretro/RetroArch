@@ -1518,6 +1518,15 @@ void menu_dialog_confirm_set(struct menu_state *menu_st,
       unsigned msg, unsigned cmd);
 void menu_dialog_confirm_clear(struct menu_state *menu_st);
 
+/* Pointer type persists between taps. A keyboard or pad event clears
+ * legend_pointer even when the last pointer was a touchscreen. */
+static INLINE bool menu_button_touch_only(const struct menu_state *menu)
+{
+   return menu->legend_pointer
+         && menu->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+         && (menu->legend_pad >= MAX_USERS || !menu->legend_profile);
+}
+
 static INLINE bool menu_button_uses_keyboard(const struct menu_state *menu)
 {
    return menu->legend_keyboard || menu->legend_pad >= MAX_USERS
@@ -1538,7 +1547,7 @@ const char *menu_button_style_label(enum menu_action action,
    prefix##BTN_R, prefix##BTN_U, prefix##LB, prefix##RB, \
    prefix##LT, prefix##RT, prefix##STCK_P, prefix##STCK_P, none }
 /* Draw the borrowed text if it fits and return the fallback texture
- * index otherwise. Pointer mode keeps the native action icon. */
+ * index otherwise. Touch without a pad keeps only directional icons. */
 unsigned menu_button_draw_legend(font_data_t *font, enum menu_action action,
       float x, float y, float size, unsigned dims, uint32_t color,
       const uint16_t *textures);

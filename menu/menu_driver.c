@@ -15671,12 +15671,15 @@ static const char *menu_button_resolve(enum menu_action action,
 
    if (position)
    {
+      *position = RARCH_FIRST_CUSTOM_BIND;
       if (menu->legend_pointer)
       {
-         *position = id;
+         /* Keep Ozone's icon-only arrows for touch paging. */
+         if (!menu_button_touch_only(menu)
+               || (id >= RETRO_DEVICE_ID_JOYPAD_UP && id <= RETRO_DEVICE_ID_JOYPAD_RIGHT))
+            *position = id;
          return NULL;
       }
-      *position = RARCH_FIRST_CUSTOM_BIND;
    }
    if (icon)
       *icon = RARCH_FIRST_CUSTOM_BIND;
@@ -15787,6 +15790,8 @@ static const char *menu_button_resolve(enum menu_action action,
 
 const char *menu_button_label(enum menu_action action)
 {
+   if (menu_button_touch_only(menu_state_get_ptr()))
+      return NULL;
    return menu_button_resolve(action, MENU_BUTTONS_AUTO, NULL, NULL);
 }
 

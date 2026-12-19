@@ -682,6 +682,7 @@ typedef struct
    bool boot_active;
    bool boot_counted;
    bool cnt_done;
+   bool touch_guide;
    bool keys;                 /* keyboard active or no controller */
 #ifdef HAVE_LANGEXTRA
    bitmapfont_lut_t *sheet[7];  /* PIX16_SHEET_*, loaded on first use */
@@ -2085,6 +2086,8 @@ static const char *pix16_select_name(const pix16_t *pix)
 {
    const char *name;
    bool narrow = pix16_fb_w < PIX16_WIDE_W;
+   if (pix->touch_guide)
+      return "...";
    if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
       return narrow ? "RSFT" : "RSHIFT";
    name = pix16_button_label(pix, MENU_ACTION_INFO, NULL);
@@ -2122,6 +2125,8 @@ static const char *pix16_face_text(const pix16_t *pix, bool ok,
    enum menu_action action = ok ? MENU_ACTION_OK : MENU_ACTION_CANCEL;
    unsigned pos;
    const char *label;
+   if (pix->touch_guide)
+      return ok ? ">" : "<";
    if (pix->keys && !config_get_ptr()->bools.menu_unified_controls)
       return pix16_okback_key(ok);
    label = pix16_button_label(pix, action, &pos);
@@ -2515,6 +2520,9 @@ static void pix16_load_settings(pix16_t *pix)
    settings_t *settings = config_get_ptr();
    struct menu_state *menu = menu_state_get_ptr();
    bool keys = menu_button_uses_keyboard(menu);
+   /* Do not move the targets under the finger on the first tap. */
+   bool touch = (menu->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+         ? pix->touch_guide : menu_button_touch_only(menu);
    pix->wide_cfg = settings && settings->bools.menu_pix16_widescreen;
    pix->reduced_motion = settings && settings->bools.menu_pix16_reduced_motion;
    pix->start_enabled = settings && settings->bools.menu_pix16_start_screen;
@@ -2541,10 +2549,11 @@ static void pix16_load_settings(pix16_t *pix)
    }
    /* A controller can disappear or be replaced while the framebuffer
     * is idle. Reuse the source already selected by the input poll. */
-   if (pix->keys != keys
+   if (pix->keys != keys || pix->touch_guide != touch
          || pix->guide_pad != menu->legend_pad
          || pix->guide_generation != menu->legend_generation)
    {
+      pix->touch_guide = touch;
       pix->keys = keys;
       pix->guide_pad = menu->legend_pad;
       pix->guide_generation = menu->legend_generation;
@@ -7621,6 +7630,15 @@ static int pix16_guide_item_width(pix16_t *pix, pix16_guide_item_t *it,
    int w;
    it->label_w = pix16_text_w(it->label);
    w = it->label_w + PIX16_GUIDE_GAP(pix);
+   if (pix->touch_guide)
+   {
+      if (it->key != 'L')
+         return w + pad;
+      it->button.text = "<";
+      right->text = ">";
+      it->button.width = right->width = pix16_text_w("<") + pad + 8;
+      return w + 2 * right->width + PIX16_PAIR_GAP(pix) + PIX16_PILL_GAP(pix);
+   }
    if (it->key == 'A' || it->key == 'B')
    {
       pix16_measure_face(pix, it->key == 'A', &it->button);
@@ -7699,31 +7717,37 @@ static int pix16_draw_guide_items(pix16_t *pix, int x, int y, bool jrpg,
    for (k = 0; k < n; k++)
    {
       int left = x;
-      switch (g[k].key)
+      if (pix->touch_guide && g[k].key != 'L')
+         x += pix16_pill(pix, x, y, g[k].label,
+               g[k].label_w + PIX16_PILL_PAD(pix), lr_bg, lr_fg);
+      else
       {
-         case 'A':
-         case 'B':
-            x += pix16_okback(pix, x, y, g[k].key == 'A', jrpg, &g[k].button);
-            break;
-         case 'L':
-            w = pix16_pill(pix, x, y, g[k].button.text, g[k].button.width,
-                  lr_bg, lr_fg);
-            pix16_hit_add(pix, x, y - 1, w, 13, PIX16_HIT_ACTION, MENU_ACTION_SCROLL_UP);
-            x += w + PIX16_PAIR_GAP(pix);
-            w = pix16_pill(pix, x, y, guide->shoulder_r.text,
-                  guide->shoulder_r.width, lr_bg, lr_fg);
-            pix16_hit_add(pix, x, y - 1, w, 13, PIX16_HIT_ACTION, MENU_ACTION_SCROLL_DOWN);
-            x += w + PIX16_PILL_GAP(pix);
-            break;
-         case 'S':
-            x += pix16_pill(pix, x, y, g[k].button.text, g[k].button.width,
-                  lr_bg, lr_fg) + PIX16_PILL_GAP(pix);
-            break;
+         switch (g[k].key)
+         {
+            case 'A':
+            case 'B':
+               x += pix16_okback(pix, x, y, g[k].key == 'A', jrpg, &g[k].button);
+               break;
+            case 'L':
+               w = pix16_pill(pix, x, y, g[k].button.text, g[k].button.width,
+                     lr_bg, lr_fg);
+               pix16_hit_add(pix, x, y - 1, w, 13, PIX16_HIT_ACTION, MENU_ACTION_SCROLL_UP);
+               x += w + PIX16_PAIR_GAP(pix);
+               w = pix16_pill(pix, x, y, guide->shoulder_r.text,
+                     guide->shoulder_r.width, lr_bg, lr_fg);
+               pix16_hit_add(pix, x, y - 1, w, 13, PIX16_HIT_ACTION, MENU_ACTION_SCROLL_DOWN);
+               x += w + PIX16_PILL_GAP(pix);
+               break;
+            case 'S':
+               x += pix16_pill(pix, x, y, g[k].button.text, g[k].button.width,
+                     lr_bg, lr_fg) + PIX16_PILL_GAP(pix);
+               break;
+         }
+         pix->text_shadow = jrpg;
+         pix16_text(pix, x, y + 1, g[k].label, text, 1, 0);
+         pix->text_shadow = false;
+         x += g[k].label_w;
       }
-      pix->text_shadow = jrpg;
-      pix16_text(pix, x, y + 1, g[k].label, text, 1, 0);
-      pix->text_shadow = false;
-      x += g[k].label_w;
       if (g[k].key != 'L')
          pix16_hit_add(pix, left, y - 1, x - left, 13, PIX16_HIT_ACTION,
                g[k].key == 'A' ? MENU_ACTION_OK :

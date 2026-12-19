@@ -2286,6 +2286,13 @@ static void xmb_test_button_labels(void)
             && menu_button_draw_legend(NULL, MENU_ACTION_CANCEL, 0, 0, 20, 0, 0,
                   textures) == XMB_TEXTURE_INPUT_BTN_R,
             "pointer icons follow the swapped confirm and cancel actions");
+      menu->legend_pad = MAX_USERS;
+      menu->input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+      CHECK(menu_button_draw_legend(NULL, MENU_ACTION_OK, 0, 0, 20, 0, 0,
+            textures) == XMB_TEXTURE_LAST
+            && menu_button_draw_legend(NULL, MENU_ACTION_RIGHT, 0, 0, 20, 0, 0,
+                  textures) != XMB_TEXTURE_LAST,
+            "touch keeps paging arrows without advertising a face button");
    }
    CHECK(!menu_dialog_legend(MENU_DIALOG_ICON_OK),
          "pointer dialogs retain their native controls");
@@ -2293,6 +2300,15 @@ static void xmb_test_button_labels(void)
    menu->legend_pad = MAX_USERS;
    CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "/"),
          "unplugging the last pad restores keyboard hints");
+   menu->legend_pointer = true;
+   menu->input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   CHECK(!menu_button_label(MENU_ACTION_SEARCH),
+         "touch without a pad keeps just the Options caption");
+   menu->input_state.pointer.type = MENU_POINTER_MOUSE;
+   CHECK(string_is_equal(menu_button_label(MENU_ACTION_SEARCH), "/"),
+         "mouse movement restores desktop shortcuts");
+   menu->legend_pointer = false;
+   menu->input_state.pointer.type = MENU_POINTER_DISABLED;
 }
 
 int main(int argc, char **argv)

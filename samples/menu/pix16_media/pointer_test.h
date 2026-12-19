@@ -68,6 +68,23 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
    CHECK("unchanged keyboard guide stays idle",
          !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
 
+   menu->legend_pointer = true;
+   menu->input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+   menu->input_state.pointer.flags |= MENU_INP_PTR_FLG_PRESSED;
+   pix16_load_settings(pix);
+   CHECK("first tap keeps the guide under the finger",
+         !(pix->flags & PIX16_FLAG_FORCE_REDRAW));
+   menu->input_state.pointer.flags &= ~MENU_INP_PTR_FLG_PRESSED;
+   pix16_load_settings(pix);
+   item.label = "Page";
+   item.key = 'L';
+   pix16_guide_item_width(pix, &item, &right);
+   CHECK("touch replaces keyboard page keys with two tap targets",
+         (pix->flags & PIX16_FLAG_FORCE_REDRAW)
+         && string_is_equal(item.button.text, "<") && string_is_equal(right.text, ">"));
+   menu->legend_pointer = false;
+   menu->input_state.pointer.type = MENU_POINTER_DISABLED;
+   pix16_load_settings(pix);
    config_get_ptr()->bools.menu_unified_controls = true;
    for (i = 0; i < ARRAY_SIZE(ids); i++)
    {
