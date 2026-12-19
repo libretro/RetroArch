@@ -10211,6 +10211,8 @@ static unsigned menu_displaylist_parse_session_setup(file_list_t *list)
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
    {
+      char buf[NAME_MAX_LENGTH];
+      size_t len;
       unsigned k, staged;
 
       if (menu_entries_append(list,
@@ -10220,11 +10222,27 @@ static unsigned menu_displaylist_parse_session_setup(file_list_t *list)
                MENU_SETTINGS_SESSION_CORE, 0, 0, NULL))
          count++;
 
+      /* The list copies each label. Reuse the translated prefix and
+       * preserve truncation even if only the space fits. */
+      len = strlcpy(buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_ADD_ROM),
+            sizeof(buf));
+      if (len < sizeof(buf) - 1)
+      {
+         buf[len++] = ' ';
+         buf[len]   = '\0';
+      }
       for (k = 0; k < CORE_SESSION_MAX; k++)
       {
-         char buf[NAME_MAX_LENGTH];
-         snprintf(buf, sizeof(buf), "%s %u",
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_ADD_ROM), k + 1);
+         if (len < sizeof(buf) - 1)
+         {
+            if (k < 9)
+            {
+               buf[len]     = '1' + k;
+               buf[len + 1] = '\0';
+            }
+            else
+               snprintf(buf + len, sizeof(buf) - len, "%u", k + 1);
+         }
          if (menu_entries_append(list,
                   buf,
                   MENU_ENUM_LABEL_SESSION_ADD_ROM_STR,
