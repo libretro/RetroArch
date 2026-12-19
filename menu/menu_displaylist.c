@@ -3376,7 +3376,7 @@ static menu_displaylist_lend_cursor_t menu_displaylist_slot_lend;
 static menu_displaylist_lend_cursor_t menu_displaylist_setting_lend;
 
 /* Starts a list's rows at the start of its region */
-static void menu_displaylist_lend_begin(
+static VIDEO_NOINLINE void menu_displaylist_lend_begin(
       menu_displaylist_lend_cursor_t *cursor, char *base, size_t size)
 {
    if (!menu_displaylist_lend_registered)
@@ -4211,7 +4211,7 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
 
 #ifdef HAVE_MODELINE
 /* One "Label: value" line */
-static bool menu_displaylist_edid_line(file_list_t *list,
+static VIDEO_NOINLINE bool menu_displaylist_edid_line(file_list_t *list,
       enum msg_hash_enums label, const char *value)
 {
    char entry[NAME_MAX_LENGTH];
@@ -4224,7 +4224,7 @@ static bool menu_displaylist_edid_line(file_list_t *list,
 }
 
 /* One "Label n: value" line */
-static bool menu_displaylist_edid_line_n(file_list_t *list,
+static VIDEO_NOINLINE bool menu_displaylist_edid_line_n(file_list_t *list,
       enum msg_hash_enums label, unsigned n, const char *value)
 {
    char entry[NAME_MAX_LENGTH];
@@ -4237,7 +4237,7 @@ static bool menu_displaylist_edid_line_n(file_list_t *list,
 }
 
 /* Append ", item" or "item" to a comma list */
-static size_t menu_displaylist_edid_cat(char *s, size_t _len, size_t len,
+static VIDEO_NOINLINE size_t menu_displaylist_edid_cat(char *s, size_t _len, size_t len,
       const char *item)
 {
    if (_len > 0)
@@ -10764,7 +10764,7 @@ void menu_displaylist_validation_dump(rarch_setting_t *list_settings)
 /* The empty-list fallback nearly every screen spelled out inline:
  * if nothing was appended, show the no-entries row. Returns the
  * possibly incremented count so call sites stay one line. */
-static unsigned menu_displaylist_no_entries_fallback(
+static VIDEO_NOINLINE unsigned menu_displaylist_no_entries_fallback(
       file_list_t *list, unsigned count, unsigned entry_type)
 {
    if (count == 0)
