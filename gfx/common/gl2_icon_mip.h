@@ -32,9 +32,9 @@ static GL2_MIP_AVX2 __m256i gl2_icon_mip_sum(const uint8_t *p, unsigned stride)
    __m256i sum = _mm256_add_epi16(
          _mm256_maddubs_epi16(_mm256_shuffle_epi8(a, order), ones),
          _mm256_maddubs_epi16(_mm256_shuffle_epi8(b, order), ones));
-   __m256i bias = _mm256_add_epi16(one,
-         _mm256_and_si256(one, _mm256_srli_epi16(sum, 2)));
-   return _mm256_srli_epi16(_mm256_add_epi16(sum, bias), 2);
+   /* The unsigned average supplies the +1 and first right shift. */
+   __m256i odd = _mm256_and_si256(one, _mm256_srli_epi16(sum, 2));
+   return _mm256_srli_epi16(_mm256_avg_epu16(sum, odd), 1);
 }
 
 /* Width is a multiple of 16. Read both halves before storing so later
