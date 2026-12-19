@@ -125,10 +125,14 @@ static int64_t RETRO_CALLCONV lend_piece(struct retro_vfs_file_handle *f,
    return (int64_t)len;
 }
 
+static unsigned fixture_seeks;
+static bool reject_seek;
+
 static int64_t RETRO_CALLCONV seek_fixture(struct retro_vfs_file_handle *f,
       int64_t offset, int origin)
 {
-   if (offset < 0 || (uint64_t)offset > packed_len
+   fixture_seeks++;
+   if (reject_seek || offset < 0 || (uint64_t)offset > packed_len
          || origin != RETRO_VFS_SEEK_POSITION_START)
       return -1;
    cursor = (size_t)offset;
@@ -177,6 +181,44 @@ static void check_views(const char *path, const uint8_t *data, size_t len)
    }
 }
 
+static void check_rewind(const char *path, const uint8_t *data)
+{
+   const uint8_t *span = NULL;
+   size_t chunk = RZIP_DEFAULT_CHUNK_SIZE;
+   size_t consumed;
+   rzipstream_t *st;
+   cursor = loan_bytes = read_bytes = fixture_seeks = 0;
+   limit = sizeof(loan);
+   stall = false;
+   st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
+   CHECK(st, "open rewind fixture");
+   if (!st)
+      return;
+   CHECK(rzipstream_view(st, chunk, &span) == (int64_t)chunk
+         && !memcmp(span, data, chunk), "consume first chunk");
+   consumed = read_bytes + loan_bytes;
+   rzipstream_rewind(st);
+   CHECK(!fixture_seeks && !rzipstream_tell(st)
+         && rzipstream_view(st, chunk, &span) == (int64_t)chunk
+         && !memcmp(span, data, chunk) && read_bytes + loan_bytes == consumed,
+         "reuse fully consumed first chunk");
+   CHECK(rzipstream_getc(st) == data[chunk], "advance past first chunk");
+   consumed = read_bytes + loan_bytes;
+   rzipstream_rewind(st);
+   CHECK(fixture_seeks == 1 && read_bytes + loan_bytes == consumed
+         && !rzipstream_tell(st), "rewind waits for the next read");
+   CHECK(rzipstream_view(st, chunk, &span) == (int64_t)chunk
+         && !memcmp(span, data, chunk), "first chunk after lazy rewind");
+   CHECK(rzipstream_getc(st) == data[chunk], "second chunk after rewind");
+   reject_seek = true;
+   rzipstream_rewind(st);
+   CHECK(rzipstream_getc(st) == EOF, "failed rewind stops reads");
+   reject_seek = false;
+   rzipstream_rewind(st);
+   CHECK(rzipstream_getc(st) == data[0], "retry failed rewind");
+   rzipstream_close(st);
+}
+
 static void check_loans(const char *path, const uint8_t *data, size_t len)
 {
    struct retro_vfs_interface v = {0};
@@ -195,6 +237,7 @@ static void check_loans(const char *path, const uint8_t *data, size_t len)
    v.view = lend_piece;
    v.seek = seek_fixture;
    filestream_vfs_init(&info);
+   check_rewind(path, data);
    for (i = 0; i < 4; i++)
    {
       double ms;
@@ -535,6 +578,18 @@ static void check_writes(const char *path, const uint8_t *data)
    filestream_vfs_init(&info);
    CHECK(!rzipstream_write_file(path, data, 17) && seek_calls == 2,
          "failed final header seek");
+   seek_calls = 0;
+   {
+      rzipstream_t *st = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_WRITE);
+      CHECK(st && rzipstream_write(st, data, 17) == 17, "prepare writer rewind");
+      if (st)
+      {
+         rzipstream_rewind(st);
+         CHECK(rzipstream_write(st, data, 1) == -1 && seek_calls == 2,
+               "failed writer rewind stops writes");
+         CHECK(rzipstream_close(st) == -1, "failed writer rewind stops close");
+      }
+   }
    info.iface = NULL;
    filestream_vfs_init(&info);
    filestream_delete(path);

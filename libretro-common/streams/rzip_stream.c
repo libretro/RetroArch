@@ -738,7 +738,12 @@ static bool rzipstream_read_chunk(rzipstream_t *stream)
       return false;
    if (!rzipstream_inflate_chunk(stream,
             stream->out_buf, stream->out_buf_size, &written))
+   {
+      /* A failed refill may have overwritten the previous chunk and
+       * consumed input. Only a successful rewind can restore it. */
+      stream->read_failed = true;
       return false;
+   }
    /* Record current output buffer occupancy
     * and reset pointer */
    stream->out_buf_occupancy = written;
@@ -760,12 +765,7 @@ int64_t rzipstream_view(rzipstream_t *stream, uint64_t len, const uint8_t **ptr)
       return 0;
    if (stream->out_buf_ptr >= stream->out_buf_occupancy
          && !rzipstream_read_chunk(stream))
-   {
-      /* A failed refill may have consumed input. A caller falling
-       * back to read must not silently skip that chunk. */
-      stream->read_failed = true;
       return -1;
-   }
 
    avail = stream->out_buf_occupancy - stream->out_buf_ptr;
    if (avail > stream->size - stream->virtual_ptr)
@@ -820,7 +820,10 @@ int64_t rzipstream_read(rzipstream_t *stream, void *data, int64_t len)
             uint32_t want = left < stream->chunk_size
                   ? (uint32_t)left : stream->chunk_size;
             if (!rzipstream_inflate_chunk(stream, data_ptr, want, &written))
+            {
+               stream->read_failed = true;
                return -1;
+            }
             data_ptr            += written;
             left                -= written;
             stream->virtual_ptr += written;
@@ -1626,83 +1629,57 @@ bool rzipstream_write_file(const char *path, const void *data, int64_t len)
 
 /* File Control */
 
-/* Sets file position to the beginning of the
- * specified RZIP file.
- * Note: It is not recommended to rewind a file
- * that is open for writing, since the caller
- * may end up with a file containing junk data
- * at the end (harmless, but a waste of space). */
+/* Keep file I/O off the cached first-chunk path. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void rzipstream_reposition(rzipstream_t *stream)
+{
+   if (filestream_seek(stream->file, RZIP_HEADER_SIZE, SEEK_SET) < 0)
+   {
+      if (stream->is_writing)
+         stream->write_failed = true;
+      else
+         stream->read_failed = true;
+      return;
+   }
+
+   stream->virtual_ptr = 0;
+   if (stream->is_writing)
+   {
+      stream->in_buf_ptr = 0;
+      stream->size       = 0;
+   }
+   else
+   {
+      /* The next caller chooses a loan, buffered read or direct decode. */
+      stream->read_failed       = false;
+      stream->out_buf_ptr       = 0;
+      stream->out_buf_occupancy = 0;
+   }
+}
+
+/* Rewinding a writer does not truncate any previous trailing chunks. */
 void rzipstream_rewind(rzipstream_t *stream)
 {
    if (!stream)
       return;
-
-   /* Note: rzipstream_rewind() has no way of
-    * reporting errors (higher level interface
-    * requires a void return type) - so if anything
-    * goes wrong, all we can do is print to stderr
-    * and bail out... */
-
-   /* If we are handling uncompressed data, simply
-    * 'pass on' the direct file access request */
    if (!stream->is_compressed)
-   {
       filestream_rewind(stream->file);
-      return;
-   }
-
-   /* If no file access has yet occurred, file is
-    * already at the beginning -> do nothing */
-   if (stream->virtual_ptr == 0 && !stream->read_failed)
-      return;
-
-   /* Check whether we are reading or writing */
-   if (stream->is_writing)
+   else if (stream->is_writing)
    {
-      /* Reset file position to first chunk location */
-      filestream_seek(stream->file, RZIP_HEADER_SIZE, SEEK_SET);
-      if (filestream_error(stream->file))
-         return;
-
-      /* Reset pointers */
+      if (stream->virtual_ptr)
+         rzipstream_reposition(stream);
+   }
+   else if (!stream->read_failed && stream->virtual_ptr == stream->out_buf_ptr)
+   {
+      /* Equal logical and buffer offsets identify the first chunk,
+       * even when its last byte has just been consumed. */
       stream->virtual_ptr = 0;
-      stream->in_buf_ptr  = 0;
-
-      /* Reset file size */
-      stream->size        = 0;
+      stream->out_buf_ptr = 0;
    }
    else
-   {
-      /* Check whether first file chunk is currently
-       * buffered in memory */
-      if (!stream->read_failed && (stream->virtual_ptr < stream->chunk_size) &&
-          (stream->out_buf_ptr < stream->out_buf_occupancy))
-      {
-         /* It is: No file access is therefore required
-          * > Just reset pointers */
-         stream->virtual_ptr = 0;
-         stream->out_buf_ptr = 0;
-      }
-      else
-      {
-         /* It isn't: Have to re-read the first chunk
-          * from disk... */
-
-         /* Reset file position to first chunk location */
-         filestream_seek(stream->file, RZIP_HEADER_SIZE, SEEK_SET);
-         if (filestream_error(stream->file))
-            return;
-
-         /* Read chunk */
-         if (!rzipstream_read_chunk(stream))
-            return;
-
-         /* Reset pointers */
-         stream->read_failed = false;
-         stream->virtual_ptr = 0;
-         stream->out_buf_ptr = 0;
-      }
-   }
+      rzipstream_reposition(stream);
 }
 
 /* File Status */
