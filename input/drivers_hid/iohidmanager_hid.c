@@ -53,6 +53,14 @@ typedef struct apple_hid
    input_pad_view_t views[MAX_USERS];
 } iohidmanager_hid_t;
 
+struct iohidmanager_controls
+{
+   IOHIDElementCookie buttons[32];
+   unsigned button_count;
+   apple_input_rec_t axes[11];
+   apple_input_rec_t hat;
+};
+
 struct iohidmanager_hid_adapter
 {
    /* pad_connection_pad_init() returns int32_t and can return -1 on
@@ -66,13 +74,11 @@ struct iohidmanager_hid_adapter
    char name[NAME_MAX_LENGTH];
    apple_input_rec_t *axes;
    apple_input_rec_t *hats;
-   apple_input_rec_t *buttons;
-   apple_input_rec_t *extra_records;
    /* The device registers either a report callback or a value callback. */
    union
    {
       uint8_t report[2048];
-      apple_input_rec_t records[2048 / sizeof(apple_input_rec_t)];
+      struct iohidmanager_controls controls;
    } input;
 };
 
@@ -111,17 +117,6 @@ static CFComparisonResult iohidmanager_sort_elements(const void *val1, const voi
    return (CFComparisonResult)(cookie1 > cookie2);
 }
 
-static bool iohidmanager_check_for_id(apple_input_rec_t *rec, uint32_t id)
-{
-   while (rec)
-   {
-      if (rec->id == id)
-         return true;
-      rec = rec->next;
-   }
-   return false;
-}
-
 static void iohidmanager_append_record(apple_input_rec_t *rec, apple_input_rec_t *b)
 {
    apple_input_rec_t *tmp = rec;
@@ -130,28 +125,47 @@ static void iohidmanager_append_record(apple_input_rec_t *rec, apple_input_rec_t
    tmp->next = b;
 }
 
-/* Insert a new detected button into a button ordered list.
+/* Map button usages to the bit positions expected by autoconfig.
  * Button list example with Nimbus Controller:
  *                  +-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+
- * "id" list member |  1  |  2  |  3  |  4  |  5  |  6  |  7  |  8  | 144 | 145 | 146 | 147 | 547 |
+ * HID button usage |  1  |  2  |  3  |  4  |  5  |  6  |  7  |  8  | 144 | 145 | 146 | 147 | 547 |
  *  Final Button ID |  0  |  1  |  2  |  3  |  4  |  5  |  6  |  7  |  8  |  9  | 10  | 11  | 12  |
  *                  +-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+-----+
  *           Ranges |<         X/Y/A/B/L1/L2/R1/R2 buttons         >|<        D-PAD        >|MENU |
- * In that way, HID button IDs allocation:
- *   - becomes robust and determinist
- *   - remains compatible with previous algorithm (i.e. btn->id = (uint32_t)(use - 1)) and so
- *             compatible with previous autoconfig files.
- */
-static void iohidmanager_append_record_ordered(apple_input_rec_t **p_rec, apple_input_rec_t *b)
+ *
+ * Unique usages precede duplicates. Keep each group in usage order,
+ * preserving arrival order for ties. Once full, only a new unique
+ * usage or an earlier duplicate can displace a visible button. */
+static void iohidmanager_add_button(struct iohidmanager_controls *controls,
+      uint32_t *usages, unsigned *unique, uint32_t use, IOHIDElementCookie cookie)
 {
-    apple_input_rec_t *tmp = *p_rec;
-    while (tmp && (tmp->id <= b->id))
-    {
-       p_rec = &tmp->next;
-       tmp   = tmp->next;
-    }
-    b->next  = tmp;
-    *p_rec   = b;
+   unsigned pos = 0;
+   unsigned end = controls->button_count;
+   while (pos < *unique && usages[pos] < use)
+      pos++;
+   if (pos < *unique && usages[pos] == use)
+   {
+      pos = *unique;
+      while (pos < end && usages[pos] <= use)
+         pos++;
+   }
+   else if (*unique < ARRAY_SIZE(controls->buttons))
+      (*unique)++;
+
+   if (pos == ARRAY_SIZE(controls->buttons))
+      return;
+   if (end == ARRAY_SIZE(controls->buttons))
+      end--;
+   else
+      controls->button_count++;
+   if (end > pos)
+   {
+      memmove(usages + pos + 1, usages + pos, (end - pos) * sizeof(*usages));
+      memmove(controls->buttons + pos + 1, controls->buttons + pos,
+            (end - pos) * sizeof(controls->buttons[0]));
+   }
+   usages[pos] = use;
+   controls->buttons[pos] = cookie;
 }
 
 static bool iohidmanager_hid_joypad_query(void *data, unsigned pad)
@@ -434,18 +448,12 @@ static void iohidmanager_hid_device_input_callback(void *data, IOReturn result,
 
    if (pushed_button)
    {
-      unsigned bit = 0;
-
-      tmp         = adapter->buttons;
-
-      while (tmp && tmp->cookie != (IOHIDElementCookie)cookie)
-      {
-         bit++;
-         tmp = tmp->next;
-      }
-
-      /* the first 32 */
-      if (tmp && tmp->cookie == (IOHIDElementCookie)cookie && bit < 32)
+      const struct iohidmanager_controls *controls = &adapter->input.controls;
+      unsigned bit;
+      for (bit = 0; bit < controls->button_count; bit++)
+         if (controls->buttons[bit] == (IOHIDElementCookie)cookie)
+            break;
+      if (bit < controls->button_count)
       {
          CFIndex state = IOHIDValueGetIntegerValue(value);
          if (state)
@@ -493,7 +501,6 @@ static void iohidmanager_hid_device_remove(IOHIDDeviceRef device, iohidmanager_h
       pad_connection_pad_deinit(&hid->slots[adapter->slot], adapter->slot);
    }
 
-   free(adapter->extra_records);
    free(adapter);
    RARCH_LOG("[IOHID] Device removed from port %d.\n", slot);
 }
@@ -566,13 +573,14 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
    CFArrayRef elements_raw;
    uint16_t dev_vid, dev_pid;
    CFIndex count, element_idx;
-   bool found_axis[11]                      =
-   { false, false, false, false, false, false, false, false, false, false, false };
-   apple_input_rec_t *tmp                   = NULL;
-   apple_input_rec_t *tmp_buttons           = NULL;
-   apple_input_rec_t *tmp_axes              = NULL;
    struct iohidmanager_hid_adapter *adapter = NULL;
-   const size_t inline_count = ARRAY_SIZE(adapter->input.records);
+   struct iohidmanager_controls *controls;
+   uint32_t button_usages[32];
+   unsigned unique_buttons = 0;
+   IOHIDElementCookie duplicate_axes[11];
+   unsigned duplicate_count = 0;
+   unsigned next_duplicate = 0;
+   bool found_axis[11] = {false};
 
    static const uint32_t axis_use_ids[11]   =
    {
@@ -679,19 +687,7 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
    if (!elements)
       goto error;
 
-   /* At most one record per element. Keep every address stable until
-    * removal, including duplicates temporarily linked during setup. */
-   if ((size_t)count > inline_count)
-   {
-      adapter->extra_records = (apple_input_rec_t*)calloc(
-            (size_t)count - inline_count, sizeof(apple_input_rec_t));
-      if (!adapter->extra_records)
-      {
-         CFRelease(elements);
-         goto error;
-      }
-   }
-
+   controls = &adapter->input.controls;
    CFArraySortValues(elements,
          range, iohidmanager_sort_elements, NULL);
 
@@ -699,193 +695,71 @@ static void iohidmanager_hid_device_add(IOHIDDeviceRef device, iohidmanager_hid_
    {
       IOHIDElementType type;
       uint32_t page, use, cookie;
-      int detected_button     = 0;
-      IOHIDElementRef element = (IOHIDElementRef)CFArrayGetValueAtIndex(elements, element_idx);
-      apple_input_rec_t *record = (size_t)element_idx < inline_count
-            ? &adapter->input.records[element_idx]
-            : &adapter->extra_records[(size_t)element_idx - inline_count];
-
+      IOHIDElementRef element = (IOHIDElementRef)CFArrayGetValueAtIndex(
+            elements, element_idx);
       if (!element)
          continue;
+      type   = IOHIDElementGetType(element);
+      page   = (uint32_t)IOHIDElementGetUsagePage(element);
+      use    = (uint32_t)IOHIDElementGetUsage(element);
+      cookie = (uint32_t)IOHIDElementGetCookie(element);
 
-      type                    = IOHIDElementGetType(element);
-      page                    = (uint32_t)IOHIDElementGetUsagePage(element);
-      use                     = (uint32_t)IOHIDElementGetUsage(element);
-      cookie                  = (uint32_t)IOHIDElementGetCookie(element);
-
-      switch (page)
+      if (page == kHIDPage_GenericDesktop || page == kHIDPage_Simulation)
       {
-         case kHIDPage_GenericDesktop:
-            switch (type)
-            {
-               case kIOHIDElementTypeInput_Misc:
-                  switch (use)
-                  {
-                     case kHIDUsage_GD_Hatswitch:
-                        {
-                           /* as far as I can tell, OSX only reports one Hat */
-                           apple_input_rec_t *hat = record;
-                           hat->id                = 0;
-                           hat->cookie            = (IOHIDElementCookie)cookie;
-                           hat->next              = NULL;
-                           adapter->hats          = hat;
-                        }
-                        break;
-                     default:
-                        {
-                           uint32_t i = 0;
-
-                           while (i < 11 && axis_use_ids[i] != use)
-                              i++;
-
-                           if (i < 11)
-                           {
-                              apple_input_rec_t *axis = record;
-                              axis->id                = i;
-                              axis->cookie            = (IOHIDElementCookie)cookie;
-                              axis->next              = NULL;
-
-                              if (iohidmanager_check_for_id(adapter->axes,i))
-                              {
-                                 /* axis ID already exists, save to tmp for appending later */
-                                 if (tmp_axes)
-                                    iohidmanager_append_record(tmp_axes, axis);
-                                 else
-                                    tmp_axes          = axis;
-                              }
-                              else
-                              {
-                                 found_axis[axis->id] = true;
-                                 if (adapter->axes)
-                                    iohidmanager_append_record(adapter->axes, axis);
-                                 else
-                                    adapter->axes     = axis;
-                              }
-                           }
-                           else
-                              detected_button = 1;
-                        }
-                        break;
-                  }
-                  break;
-               default:
-                  /* TODO/FIXME */
-                  break;
-            }
-            break;
-         case kHIDPage_Consumer:
-         case kHIDPage_Button:
-            switch (type)
-            {
-               case kIOHIDElementTypeInput_Misc:
-               case kIOHIDElementTypeInput_Button:
-                  detected_button = 1;
-                  break;
-               default:
-                  /* TODO/FIXME */
-                  break;
-            }
-            break;
-
-         case kHIDPage_Simulation:
-            switch (use)
-            {
-               default:
-                  {
-                     uint32_t i = 0;
-
-                     while (i < 11 && axis_use_ids[i] != use)
-                        i++;
-
-                     if (i < 11)
-                     {
-                        apple_input_rec_t *axis = record;
-                        axis->id                = i;
-                        axis->cookie            = (IOHIDElementCookie)cookie;
-                        axis->next              = NULL;
-
-                        if (iohidmanager_check_for_id(adapter->axes,i))
-                        {
-                           /* axis ID already exists, save to tmp for appending later */
-                           if (tmp_axes)
-                              iohidmanager_append_record(tmp_axes, axis);
-                           else
-                              tmp_axes          = axis;
-                        }
-                        else
-                        {
-                           found_axis[axis->id] = true;
-                           if (adapter->axes)
-                              iohidmanager_append_record(adapter->axes, axis);
-                           else
-                              adapter->axes     = axis;
-                        }
-                     }
-                     else
-                        detected_button = 1;
-                  }
-                  break;
-            }
-            break;
-      }
-
-      if (detected_button)
-      {
-         apple_input_rec_t *btn = record;
-         btn->id                = (uint32_t)use;
-         btn->cookie            = (IOHIDElementCookie)cookie;
-         btn->next              = NULL;
-
-         if (iohidmanager_check_for_id(adapter->buttons,btn->id))
+         if (page == kHIDPage_GenericDesktop)
          {
-            if (tmp_buttons)
-               iohidmanager_append_record_ordered(&tmp_buttons, btn);
-            else
-               tmp_buttons = btn;
+            if (type != kIOHIDElementTypeInput_Misc)
+               continue;
+            if (use == kHIDUsage_GD_Hatswitch)
+            {
+               adapter->hats = &controls->hat;
+               controls->hat.cookie = (IOHIDElementCookie)cookie;
+               continue;
+            }
          }
-         else
+         for (i = 0; i < 11 && axis_use_ids[i] != use; i++)
+            ;
+         if (i < 11)
          {
-            if (adapter->buttons)
-               iohidmanager_append_record_ordered(&adapter->buttons, btn);
+            if (found_axis[i])
+            {
+               if (duplicate_count < ARRAY_SIZE(duplicate_axes))
+                  duplicate_axes[duplicate_count++] = (IOHIDElementCookie)cookie;
+            }
             else
-               adapter->buttons = btn;
+            {
+               apple_input_rec_t *axis = &controls->axes[i];
+               found_axis[i] = true;
+               axis->id = i;
+               axis->cookie = (IOHIDElementCookie)cookie;
+               if (adapter->axes)
+                  iohidmanager_append_record(adapter->axes, axis);
+               else
+                  adapter->axes = axis;
+            }
+            continue;
          }
       }
+      else if ((page != kHIDPage_Consumer && page != kHIDPage_Button)
+            || (type != kIOHIDElementTypeInput_Misc
+               && type != kIOHIDElementTypeInput_Button))
+         continue;
+
+      iohidmanager_add_button(controls, button_usages, &unique_buttons,
+            use, (IOHIDElementCookie)cookie);
    }
-
    CFRelease(elements);
 
-   /* take care of buttons/axes with duplicate 'use' values */
-   for (i = 0; i < 11; i++)
+   /* Duplicate axes fill unassigned IDs in their original order. */
+   for (i = 0; i < 11 && next_duplicate < duplicate_count; i++)
    {
-      if (!found_axis[i] && tmp_axes)
+      if (!found_axis[i])
       {
-         apple_input_rec_t *next = tmp_axes->next;
-         tmp_axes->id            = i;
-         tmp_axes->next          = NULL;
-         iohidmanager_append_record(adapter->axes, tmp_axes);
-         tmp_axes                = next;
+         apple_input_rec_t *axis = &controls->axes[i];
+         axis->id = i;
+         axis->cookie = duplicate_axes[next_duplicate++];
+         iohidmanager_append_record(adapter->axes, axis);
       }
-   }
-
-   tmp = adapter->buttons;
-
-   if (tmp)
-   {
-      while (tmp->next)
-         tmp = tmp->next;
-   }
-
-   while (tmp_buttons)
-   {
-      apple_input_rec_t *next = tmp_buttons->next;
-
-      tmp_buttons->id         = tmp->id;
-      tmp_buttons->next       = NULL;
-      tmp->next               = tmp_buttons;
-
-      tmp                     = tmp->next;
-      tmp_buttons             = next;
    }
 
    IOHIDDeviceRegisterInputValueCallback(device,
@@ -902,7 +776,6 @@ error:
       hid->slots[adapter->slot].data = NULL;
       pad_connection_pad_deinit(&hid->slots[adapter->slot], adapter->slot);
    }
-   free(adapter->extra_records);
    free(adapter);
 }
 

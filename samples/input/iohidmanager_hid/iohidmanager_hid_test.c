@@ -19,6 +19,7 @@
 /* ---- IOKit's objects, as the stand-in header leaves them opaque ---- */
 static unsigned test_element_scans, test_report_callbacks, test_value_callbacks;
 static CFIndex test_element_count;
+static bool test_duplicate_usages;
 static struct __CFArray { int unused; } test_elements;
 struct __CFNumber { int32_t value; };
 struct __IOHIDElement
@@ -71,6 +72,18 @@ const void *CFArrayGetValueAtIndex(CFArrayRef a, CFIndex i) {
    button.page = kHIDPage_Button;
    button.usage = (uint32_t)i + 1;
    button.cookie = (IOHIDElementCookie)(100 + i);
+   if (test_duplicate_usages)
+   {
+      static const uint32_t usages[] = { 7, 7, 3, 3, 7, 5 };
+      if (i < (CFIndex)ARRAY_SIZE(usages))
+         button.usage = usages[i];
+      else
+      {
+         button.type = kIOHIDElementTypeInput_Misc;
+         button.page = kHIDPage_GenericDesktop;
+         button.usage = i == 8 ? kHIDUsage_GD_Y : kHIDUsage_GD_X;
+      }
+   }
    return &button;
 }
 CFMutableArrayRef CFArrayCreateMutable(CFAllocatorRef a, CFIndex n,
@@ -194,14 +207,15 @@ static struct iohidmanager_hid_adapter *plug(unsigned slot)
    int i;
    struct iohidmanager_hid_adapter *a =
       (struct iohidmanager_hid_adapter*)calloc(1, sizeof(*a));
-   apple_input_rec_t *record = a->input.records;
+   struct iohidmanager_controls *controls = &a->input.controls;
    a->slot   = (int32_t)slot;
    a->handle = (IOHIDDeviceRef)(uintptr_t)(slot + 1);
-   for (i = BUTTONS - 1; i >= 0; i--)
-      a->buttons = rec(record++, (uint32_t)i, (uint32_t)(100 + i), a->buttons);
+   controls->button_count = ARRAY_SIZE(controls->buttons);
+   for (i = 0; i < 32; i++)
+      controls->buttons[i] = (IOHIDElementCookie)(100 + i);
    for (i = AXES - 1; i >= 0; i--)
-      a->axes = rec(record++, (uint32_t)i, (uint32_t)(200 + i), a->axes);
-   a->hats = rec(record, 0, 300, NULL);
+      a->axes = rec(&controls->axes[i], (uint32_t)i, (uint32_t)(200 + i), a->axes);
+   a->hats = rec(&controls->hat, 0, 300, NULL);
    test_hid->slots[slot].data      = a;
    test_hid->slots[slot].connected = true;
    return a;
@@ -264,27 +278,41 @@ int main(void)
       printf("FAIL: incomplete element setup retained a callback or slot\n");
       return 1;
    }
-   /* Exercise both sides of the inline storage limit. */
-   for (n = 0; n < 2; n++)
+   /* Check button mapping with more elements than the pad exposes. */
    {
       IOHIDDeviceRef device = (IOHIDDeviceRef)(uintptr_t)2;
       struct iohidmanager_hid_adapter *a;
-      apple_input_rec_t *button;
-      size_t capacity = ARRAY_SIZE(a->input.records);
-      test_element_count = (CFIndex)(capacity + n);
+      test_element_count = 300;
       iohidmanager_hid_device_add(device, test_hid);
       a = (struct iohidmanager_hid_adapter*)test_hid->slots[0].data;
-      if (!a || test_value_callbacks != n + 1 || !!a->extra_records != !!n)
+      if (!a || test_value_callbacks != 1 || a->input.controls.button_count != 32)
          return 1;
-      button = a->buttons;
-      for (i = 0; i < capacity + n; i++)
+      for (i = 0; i < 32; i++)
+         if (a->input.controls.buttons[i] != 100 + i)
+            bad++;
+      iohidmanager_hid_device_remove(device, test_hid);
+   }
+   /* Distinct button usages first, then stable duplicates. Repeated
+    * X axes fill the unclaimed IDs after the real Y axis. */
+   {
+      static const unsigned expected[] = { 102, 105, 100, 103, 101, 104 };
+      IOHIDDeviceRef device = (IOHIDDeviceRef)(uintptr_t)2;
+      struct iohidmanager_hid_adapter *a;
+      test_duplicate_usages = true;
+      test_element_count = 64;
+      iohidmanager_hid_device_add(device, test_hid);
+      a = (struct iohidmanager_hid_adapter*)test_hid->slots[0].data;
+      if (!a || a->input.controls.button_count != ARRAY_SIZE(expected))
+         return 1;
+      for (i = 0; i < ARRAY_SIZE(expected); i++)
+         if (a->input.controls.buttons[i] != expected[i])
+            bad++;
+      for (i = 0; i < AXES; i++)
       {
-         if (!button || button->cookie != 100 + i)
-            return 1;
-         button = button->next;
+         unsigned cookie = i == 1 ? 108 : i == 2 ? 107 : 106 + i;
+         if (a->input.controls.axes[i].cookie != cookie)
+            bad++;
       }
-      if (button)
-         bad++;
       iohidmanager_hid_device_remove(device, test_hid);
    }
    memset(want_axes, 0, sizeof(want_axes));
