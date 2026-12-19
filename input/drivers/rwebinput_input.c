@@ -63,9 +63,9 @@ typedef struct rwebinput_keyboard_event
 typedef struct rwebinput_keyboard_event_queue
 {
    rwebinput_keyboard_event_t local[8];
-   rwebinput_keyboard_event_t *events;
+   rwebinput_keyboard_event_t *overflow;
    size_t count;
-   size_t max_size;
+   size_t overflow_capacity;
 } rwebinput_keyboard_event_queue_t;
 
 typedef struct rwebinput_pointer_states
@@ -263,24 +263,27 @@ static EM_BOOL rwebinput_keyboard_cb(int event_type,
    if (event_type == EMSCRIPTEN_EVENT_KEYPRESS)
       return EM_TRUE;
 
-   if (queue->count >= queue->max_size)
+   /* Keep the first events in place even when a burst needs more room. */
+   if (queue->count < ARRAY_SIZE(queue->local))
+      event = &queue->local[queue->count];
+   else
    {
-      size_t capacity;
-      rwebinput_keyboard_event_t *tmp;
-      bool local = queue->events == queue->local;
-
-      if (queue->max_size > SIZE_MAX / sizeof(*tmp) / 2)
-         return EM_TRUE;
-      capacity = queue->max_size * 2;
-      tmp = (rwebinput_keyboard_event_t*)realloc(
-            local ? NULL : queue->events, capacity * sizeof(*tmp));
-      /* Keep pending events intact if growth fails. */
-      if (!tmp)
-         return EM_TRUE;
-      if (local)
-         memcpy(tmp, queue->local, sizeof(queue->local));
-      queue->events   = tmp;
-      queue->max_size = capacity;
+      size_t index = queue->count - ARRAY_SIZE(queue->local);
+      if (index >= queue->overflow_capacity)
+      {
+         size_t capacity = queue->overflow_capacity;
+         rwebinput_keyboard_event_t *tmp;
+         if (capacity > SIZE_MAX / sizeof(*tmp) / 2)
+            return EM_TRUE;
+         capacity = capacity ? capacity * 2 : 2 * ARRAY_SIZE(queue->local);
+         tmp = (rwebinput_keyboard_event_t*)realloc(queue->overflow,
+               capacity * sizeof(*tmp));
+         if (!tmp)
+            return EM_TRUE;
+         queue->overflow          = tmp;
+         queue->overflow_capacity = capacity;
+      }
+      event = &queue->overflow[index];
    }
 
    /* Emscripten owns the strings. Decode them during the callback,
@@ -300,7 +303,6 @@ static EM_BOOL rwebinput_keyboard_cb(int event_type,
    if (key_event->metaKey)
       mod |= RETROKMOD_META;
 
-   event = &queue->events[queue->count];
    event->keydown   = event_type == EMSCRIPTEN_EVENT_KEYDOWN;
    event->character = character;
    event->mod       = mod;
@@ -469,9 +471,6 @@ static void *rwebinput_input_init(const char *joypad_driver)
 
    if (!rwebinput)
       return NULL;
-
-   rwebinput->keyboard.events   = rwebinput->keyboard.local;
-   rwebinput->keyboard.max_size = ARRAY_SIZE(rwebinput->keyboard.local);
 
    rwebinput_generate_lut();
 
@@ -766,8 +765,7 @@ static void rwebinput_input_free(void *data)
    rwebinput_input_t *rwebinput = (rwebinput_input_t*)data;
 
    platform_emscripten_run_on_browser_thread_sync(rwebinput_remove_event_listeners, NULL);
-   if (rwebinput->keyboard.events != rwebinput->keyboard.local)
-      free(rwebinput->keyboard.events);
+   free(rwebinput->keyboard.overflow);
    free(data);
 }
 
@@ -880,11 +878,15 @@ static void rwebinput_input_poll(void *data)
    size_t i;
    rwebinput_input_t *rwebinput      = (rwebinput_input_t*)data;
 
-   for (i = 0; i < rwebinput->keyboard.count; i++)
-      rwebinput_process_keyboard_events(rwebinput,
-         &rwebinput->keyboard.events[i]);
+   rwebinput_keyboard_event_queue_t *queue = &rwebinput->keyboard;
 
-   rwebinput->keyboard.count         = 0;
+   for (i = 0; i < queue->count && i < ARRAY_SIZE(queue->local); i++)
+      rwebinput_process_keyboard_events(rwebinput, &queue->local[i]);
+   for (; i < queue->count; i++)
+      rwebinput_process_keyboard_events(rwebinput,
+            &queue->overflow[i - ARRAY_SIZE(queue->local)]);
+
+   queue->count = 0;
 
    rwebinput->mouse.delta = rwebinput->mouse.pending_delta;
    rwebinput->mouse.pending_delta = 0;
