@@ -23,6 +23,7 @@ struct JNINativeInterface {
    jfieldID  (*GetFieldID)(JNIEnv*, jclass, const char*, const char*);
    jobject   (*CallObjectMethod)(JNIEnv*, jobject, jmethodID, ...);
    jboolean  (*CallBooleanMethod)(JNIEnv*, jobject, jmethodID, ...);
+   jlong     (*CallLongMethod)(JNIEnv*, jobject, jmethodID, ...);
    jint      (*CallIntMethod)(JNIEnv*, jobject, jmethodID, ...);
    jfloat    (*CallFloatMethod)(JNIEnv*, jobject, jmethodID, ...);
    jdouble   (*CallDoubleMethod)(JNIEnv*, jobject, jmethodID, ...);

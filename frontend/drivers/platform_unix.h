@@ -323,6 +323,7 @@ struct android_app
    jmethodID getRefreshRate;
    jmethodID getHdrMaxLuminance;
    jmethodID getDisplayModes;
+   jmethodID getCurrentDisplayInfo;
    jmethodID getCurrentDisplayModeId;
    jmethodID setDisplayModeId;
    jmethodID getPowerstate;

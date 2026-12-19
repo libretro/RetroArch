@@ -369,12 +369,35 @@ static bool android_display_server_set_resolution(void *data,
 static void android_display_server_get_video_output_size(void *data,
       unsigned *dims, char *s, size_t len)
 {
-   struct video_display_config *conf = NULL;
-   unsigned count                    = 0;
+   struct video_display_config *conf;
+   JNIEnv *env = jni_thread_getenv();
+   unsigned count;
    unsigned i;
 
-   if (!(conf = (struct video_display_config*)
-         android_display_server_get_resolution_list(data, &count)))
+   if (!env || !g_android)
+      return;
+
+   if (g_android->getCurrentDisplayInfo)
+   {
+      jlong info = (*env)->CallLongMethod(env, g_android->activity->clazz,
+            g_android->getCurrentDisplayInfo);
+      if ((*env)->ExceptionCheck(env))
+      {
+         (*env)->ExceptionDescribe(env);
+         (*env)->ExceptionClear(env);
+      }
+      else if (info)
+      {
+         /* Upper word matches VIDEO_SCALE_PACK, lower word is millihertz. */
+         if (dims)
+            *dims = (unsigned)((uint64_t)info >> 32);
+         if (s && len)
+            snprintf(s, len, "%.2f Hz", (float)(uint32_t)info / 1000.0f);
+         return;
+      }
+   }
+
+   if (!(conf = android_display_server_read_modes(env, &count)))
       return;
 
    for (i = 0; i < count; i++)

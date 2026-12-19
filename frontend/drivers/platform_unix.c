@@ -4180,6 +4180,8 @@ static void frontend_unix_init(void *data)
          "getHdrMaxLuminance", "()F");
    GET_METHOD_ID(env, android_app->getDisplayModes, class,
          "getDisplayModes", "()[I");
+   GET_METHOD_ID(env, android_app->getCurrentDisplayInfo, class,
+         "getCurrentDisplayInfo", "()J");
    GET_METHOD_ID(env, android_app->getCurrentDisplayModeId, class,
          "getCurrentDisplayModeId", "()I");
    GET_METHOD_ID(env, android_app->setDisplayModeId, class,

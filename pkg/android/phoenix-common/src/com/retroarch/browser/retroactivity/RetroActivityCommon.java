@@ -1557,6 +1557,34 @@ public class RetroActivityCommon extends NativeActivity
     }
   }
 
+  /** Width and height in the upper 16 bits each, millihertz in the low 32.
+   * Zero asks native code to use the mode list fallback. */
+  public long getCurrentDisplayInfo()
+  {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M)
+      return 0;
+
+    try
+    {
+      Display display = getActiveDisplay();
+      Display.Mode mode = display != null ? display.getMode() : null;
+      if (mode == null)
+        return 0;
+
+      int width = mode.getPhysicalWidth();
+      int height = mode.getPhysicalHeight();
+      if (width <= 0 || height <= 0 || width > 0xffff || height > 0xffff)
+        return 0;
+
+      return ((long)width << 48) | ((long)height << 32)
+          | (Math.round(mode.getRefreshRate() * 1000.0f) & 0xffffffffL);
+    }
+    catch (Exception e)
+    {
+      return 0;
+    }
+  }
+
   /**
    * The mode id currently in effect, or 0 when it cannot be
    * determined - which is also the id reported for the synthesised
