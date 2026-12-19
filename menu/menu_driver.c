@@ -5414,6 +5414,53 @@ static void menu_diagram_draw(const menu_entry_t *entry,
                3 * u, (i < value ? 7 : 3) * u, i < value ? color : idle);
       return;
    }
+#ifdef HAVE_XMB
+   if (id == MENU_ENUM_LABEL_XMB_RIBBON_ENABLE)
+   {
+      switch (value)
+      {
+         case XMB_SHADER_PIPELINE_SIMPLE_RIBBON:
+         case XMB_SHADER_PIPELINE_RIBBON:
+         {
+            static const int8_t wave[] = {0, -1, -2, -2, -1, 0, 1, 2, 2, 1, 0};
+            for (i = 0; i < ARRAY_SIZE(wave); i++)
+            {
+               int left = x + (2 * (int)i - 10) * u;
+               if (value == XMB_SHADER_PIPELINE_RIBBON)
+                  rect(ctx, dims, left, y - wave[i] * u, 2 * u, u, idle);
+               rect(ctx, dims, left, y + wave[i] * u, 2 * u, u, color);
+            }
+            return;
+         }
+         case XMB_SHADER_PIPELINE_BOKEH:
+            for (i = 0; i < 3; i++)
+            {
+               int cx = x + ((int)i - 1) * 7 * u;
+               int cy = y + (i == 1 ? -1 : 1) * u;
+               uint32_t tint = i == 1 ? color : idle;
+               rect(ctx, dims, cx - u, cy - 2 * u, 3 * u, 5 * u, tint);
+               rect(ctx, dims, cx - 2 * u, cy - u, u, 3 * u, tint);
+               rect(ctx, dims, cx + 2 * u, cy - u, u, 3 * u, tint);
+            }
+            return;
+         case XMB_SHADER_PIPELINE_SIMPLE_SNOW:
+         case XMB_SHADER_PIPELINE_SNOW:
+            /* Reuse the two particle densities without running a shader. */
+            id = MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT;
+            value = value == XMB_SHADER_PIPELINE_SIMPLE_SNOW
+                  ? RGUI_PARTICLE_EFFECT_SNOW : RGUI_PARTICLE_EFFECT_SNOW_ALT;
+            break;
+         case XMB_SHADER_PIPELINE_SNOWFLAKE:
+         case XMB_SHADER_PIPELINE_WALLPAPER:
+            id = MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION;
+            value = value == XMB_SHADER_PIPELINE_SNOWFLAKE
+                  ? MENU_SCREENSAVER_SNOW : MENU_SCREENSAVER_BLANK;
+            break;
+         default:
+            return;
+      }
+   }
+#endif
    if (id == MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT)
    {
       if (value == RGUI_PARTICLE_EFFECT_RAIN)

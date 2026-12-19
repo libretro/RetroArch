@@ -1118,6 +1118,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_LANDSCAPE
 #endif
 #ifdef HAVE_XMB
+          || id == MENU_ENUM_LABEL_XMB_RIBBON_ENABLE
           || id == MENU_ENUM_LABEL_MENU_XMB_ANIMATION_HORIZONTAL_HIGHLIGHT
           || id == MENU_ENUM_LABEL_MENU_XMB_ANIMATION_OPENING_MAIN_MENU
           || id == MENU_ENUM_LABEL_MENU_XMB_ANIMATION_MOVE_UP_DOWN
