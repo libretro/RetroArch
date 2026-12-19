@@ -49,6 +49,7 @@ static unsigned failures = 0;
 /* Interrupt the first sequential call and split positional transfers
  * before interrupting them, exercising both zero and partial progress. */
 static unsigned reads, writes, preads, pwrites;
+static unsigned interrupt_write = 1, short_write, fail_write;
 ssize_t __real_read(int, void*, size_t);
 ssize_t __real_write(int, const void*, size_t);
 ssize_t __real_pread(int, void*, size_t, off_t);
@@ -67,7 +68,14 @@ ssize_t __wrap_read(int fd, void *p, size_t n)
 
 ssize_t __wrap_write(int fd, const void *p, size_t n)
 {
-   return ++writes == 1 ? interrupt_io() : __real_write(fd, p, n);
+   if (++writes == interrupt_write)
+      return interrupt_io();
+   if (writes == fail_write)
+   {
+      errno = EIO;
+      return -1;
+   }
+   return __real_write(fd, p, writes == short_write && n ? 1 : n);
 }
 
 ssize_t __wrap_pread(int fd, void *p, size_t n, off_t off)
@@ -89,7 +97,7 @@ ssize_t __wrap_writev(int fd, const struct iovec *iov, int count)
 {
    if (++gathers == 1)
       return interrupt_io();
-   if (gathers == 4)
+   if (gathers == 3)
       return __real_write(fd, iov[0].iov_base, 1);
    return __real_writev(fd, iov, count);
 }
@@ -109,15 +117,25 @@ static void test_gather(libretro_vfs_implementation_file *s)
       spans[4 * i + 1].data = text + 2 * i;
       spans[4 * i + 1].len = 2;
    }
-   CHECK(retro_vfs_file_writev_impl(s, spans, 68) == 34 && gathers == 3,
-         "17 nonempty spans need two batches plus one interrupted call");
+   interrupt_write = writes + 1;
+   CHECK(retro_vfs_file_writev_impl(s, spans, 68) == 34 && gathers == 2
+         && writes == interrupt_write + 1,
+         "both the full vector and its scalar tail retry interruptions");
    CHECK(retro_vfs_file_read_at_impl(s, buf, 34, start) == 34
          && !memcmp(buf, text, 34), "sparse batches retain byte order");
-   CHECK(retro_vfs_file_writev_impl(s, spans, 68) == 1 && gathers == 4
+   CHECK(retro_vfs_file_writev_impl(s, spans, 68) == 1 && gathers == 3
          && retro_vfs_file_tell_impl(s) == start + 35,
          "short gathered write stops inside the first piece");
-   CHECK(retro_vfs_file_writev_impl(s, spans + 1, 1) == 2 && gathers == 4,
+   CHECK(retro_vfs_file_writev_impl(s, spans + 1, 1) == 2 && gathers == 3,
          "single span uses a scalar write");
+   short_write = writes + 1;
+   CHECK(retro_vfs_file_writev_impl(s, spans, 4) == 1 && gathers == 3
+         && retro_vfs_file_tell_impl(s) == start + 38,
+         "one nonempty span stops at a short scalar write");
+   fail_write = writes + 1;
+   CHECK(retro_vfs_file_writev_impl(s, spans, 68) == 32 && gathers == 4
+         && retro_vfs_file_size_impl(s) == start + 70,
+         "failed scalar tail preserves the completed vector and size");
 }
 #endif
 

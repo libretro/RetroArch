@@ -3731,6 +3731,80 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file *stream, cons
  * the least), and the stack array stays small */
 #define VFS_WRITEV_MAX 16
 
+#ifdef VFS_HAVE_WRITEV
+static VFS_NOINLINE int64_t vfs_writev_descriptor(
+      libretro_vfs_implementation_file *stream,
+      const struct retro_vfs_span *spans, size_t count)
+{
+   int64_t total = 0;
+   size_t i = 0;
+#ifndef VFS_SIZE_LAZY
+   int64_t pos = retro_vfs_file_tell_impl(stream);
+#endif
+   while (i < count)
+   {
+      struct iovec iov[VFS_WRITEV_MAX];
+      int used = 0;
+      size_t want = 0;
+      ssize_t put;
+
+      /* Empty pieces consume neither vector slots nor syscalls.
+       * Leave a piece beyond the byte limit for the next batch. */
+      while (i < count && used < VFS_WRITEV_MAX)
+      {
+         const struct retro_vfs_span *piece = &spans[i];
+         size_t len = piece->len;
+         if (len > VFS_STDIO_IO_CHUNK_MAX - want)
+            break;
+         i++;
+         if (!len)
+            continue;
+         iov[used].iov_base = (void*)piece->data;
+         iov[used].iov_len  = len;
+         used++;
+         want += len;
+      }
+      if (!want)
+      {
+         int64_t one;
+         if (i == count)
+            break;
+         one = retro_vfs_file_write_impl(stream,
+               spans[i].data, spans[i].len);
+         if (one < 0)
+            return total ? total : -1;
+         total += one;
+         if ((uint64_t)one < spans[i].len)
+            return total;
+         i++;
+         continue;
+      }
+      do
+      {
+         /* A sparse batch or the tail of a full batch can reduce
+          * to one piece. Avoid importing a vector for that write. */
+         if (used == 1)
+            put = write(stream->fd, iov[0].iov_base, want);
+         else
+            put = writev(stream->fd, iov, used);
+      } while (put < 0 && errno == EINTR);
+      if (put < 0)
+         return total ? total : -1;
+      total += put;
+#ifdef VFS_SIZE_LAZY
+      if (put > 0)
+         stream->hints |= RFILE_HINT_SIZE_STALE;
+#else
+      if (pos >= 0 && pos + total > stream->size)
+         stream->size = pos + total;
+#endif
+      if ((size_t)put < want)
+         return total;
+   }
+   return total;
+}
+#endif
+
 int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
       const struct retro_vfs_span *spans, size_t count)
 {
@@ -3747,67 +3821,7 @@ int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
 #ifdef VFS_HAVE_WRITEV
    if (     (stream->hints & RFILE_HINT_UNBUFFERED)
          && stream->scheme == VFS_SCHEME_NONE)
-   {
-#ifndef VFS_SIZE_LAZY
-      int64_t pos = retro_vfs_file_tell_impl(stream);
-#endif
-      while (i < count)
-      {
-         struct iovec iov[VFS_WRITEV_MAX];
-         struct iovec *next = iov;
-         size_t want = 0;
-         ssize_t put;
-
-         /* Empty pieces consume neither vector slots nor syscalls.
-          * Leave a piece beyond the byte limit for the next batch. */
-         while (i < count && next < iov + VFS_WRITEV_MAX)
-         {
-            const struct retro_vfs_span *piece = &spans[i];
-            size_t len = piece->len;
-            if (len > VFS_STDIO_IO_CHUNK_MAX - want)
-               break;
-            i++;
-            if (!len)
-               continue;
-            next->iov_base = (void*)piece->data;
-            next->iov_len  = len;
-            next++;
-            want += len;
-         }
-         if (!want)
-         {
-            int64_t one;
-            if (i == count)
-               break;
-            one = retro_vfs_file_write_impl(stream,
-                  spans[i].data, spans[i].len);
-            if (one < 0)
-               return total ? total : -1;
-            total += one;
-            if ((uint64_t)one < spans[i].len)
-               return total;
-            i++;
-            continue;
-         }
-         do
-         {
-            put = writev(stream->fd, iov, (int)(next - iov));
-         } while (put < 0 && errno == EINTR);
-         if (put < 0)
-            return total ? total : -1;
-         total += put;
-#ifdef VFS_SIZE_LAZY
-         if (put > 0)
-            stream->hints |= RFILE_HINT_SIZE_STALE;
-#else
-         if (pos >= 0 && pos + total > stream->size)
-            stream->size = pos + total;
-#endif
-         if ((size_t)put < want)
-            return total;
-      }
-      return total;
-   }
+      return vfs_writev_descriptor(stream, spans, count);
 #endif
 
    /* One write per piece, through whatever this stream writes with */
