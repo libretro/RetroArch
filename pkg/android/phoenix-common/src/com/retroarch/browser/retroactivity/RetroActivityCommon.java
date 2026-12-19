@@ -1894,6 +1894,22 @@ public class RetroActivityCommon extends NativeActivity
     }
   }
 
+  /** Keep the order in sync with android_env_launch_paths. */
+  public String[] getLaunchPaths(Intent intent)
+  {
+    String config = intent.getStringExtra("CONFIGFILE");
+    String core = intent.getStringExtra("LIBRETRO");
+    String content = intent.getStringExtra("ROM");
+    String shared = intent.getStringExtra("SDCARD");
+    String apk = intent.getStringExtra("APK");
+    String external = intent.getStringExtra("EXTERNAL");
+    String data = intent.getStringExtra("DATADIR");
+    if (config == null && core == null && content == null && shared == null
+          && apk == null && external == null && data == null)
+      return null;
+    return new String[] {config, core, content, shared, apk, external, data};
+  }
+
   public String getVersionCodeExtra(Intent intent)
   {
     return intent.getStringExtra("VERSIONCODE");

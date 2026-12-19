@@ -310,6 +310,7 @@ struct android_app
    jmethodID getIntent;
    jmethodID onRetroArchExit;
    jmethodID getStringExtra;
+   jmethodID getLaunchPaths;
    jmethodID clearPendingIntent;
    jmethodID hasPendingIntent;
    jmethodID getPendingIntentConfigPath;

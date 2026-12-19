@@ -1668,6 +1668,97 @@ const char *android_app_cores_dir(void)
    return *android_cores_dir ? android_cores_dir : NULL;
 }
 
+/* Individual lookup for older activities and the optional safe-start key. */
+static jstring android_env_string_extra(JNIEnv *env, struct android_app *app,
+      jobject intent, const char *name)
+{
+   jstring key, value;
+   if (!intent || !app->getStringExtra)
+      return NULL;
+   key = (*env)->NewStringUTF(env, name);
+   if (android_env_exception(env, name) || !key)
+      return NULL;
+   value = (jstring)(*env)->CallObjectMethod(env, intent, app->getStringExtra, key);
+   (*env)->DeleteLocalRef(env, key);
+   return android_env_exception(env, name) ? NULL : value;
+}
+
+static void android_env_launch_paths(JNIEnv *env, struct android_app *app,
+      jobject intent, struct rarch_main_wrap *args)
+{
+   static char core_path[PATH_MAX_LENGTH];
+   static char content_path[PATH_MAX_LENGTH];
+   /* Order matches RetroActivityCommon.getLaunchPaths(). */
+   static const struct
+   {
+      const char *key;
+      char *buf;
+      size_t size;
+   } paths[] = {
+      { "CONFIGFILE", android_config_path, sizeof(android_config_path) },
+      { "LIBRETRO",   core_path, sizeof(core_path) },
+      { "ROM",        content_path, sizeof(content_path) },
+      { "SDCARD",     internal_storage_path, sizeof(internal_storage_path) },
+      { "APK",        apk_dir, sizeof(apk_dir) },
+      { "EXTERNAL",   internal_storage_app_path, sizeof(internal_storage_app_path) },
+      { "DATADIR",    app_dir, sizeof(app_dir) }
+   };
+   jobjectArray values = NULL;
+   unsigned i;
+
+   if (!intent)
+      return;
+   if (app->getLaunchPaths)
+   {
+      values = (jobjectArray)(*env)->CallObjectMethod(env,
+            app->activity->clazz, app->getLaunchPaths, intent);
+      if (android_env_exception(env, "getLaunchPaths"))
+         values = NULL;
+      else if (!values)
+         return;
+      else if ((*env)->GetArrayLength(env, values) != (jsize)ARRAY_SIZE(paths))
+      {
+         (*env)->DeleteLocalRef(env, values);
+         values = NULL;
+      }
+   }
+
+   for (i = 0; i < ARRAY_SIZE(paths); i++)
+   {
+      char *buf = paths[i].buf;
+      jstring value;
+      if (values)
+      {
+         value = (jstring)(*env)->GetObjectArrayElement(env, values, (jsize)i);
+         if (android_env_exception(env, paths[i].key))
+            continue;
+      }
+      else
+         value = android_env_string_extra(env, app, intent, paths[i].key);
+      if (!value)
+         continue;
+
+      /* An empty config extra leaves the current config path intact. */
+      if (buf != android_config_path)
+         *buf = '\0';
+      android_env_jstring_copy(env, value, buf, paths[i].size);
+      if (android_env_exception(env, paths[i].key) || !*buf)
+         continue;
+      __android_log_print(ANDROID_LOG_INFO,
+            "RetroArch", "[ENV] %s: \"%s\".\n", paths[i].key, buf);
+      if (!args)
+         continue;
+      if (buf == android_config_path)
+         args->config_path = buf;
+      else if (buf == core_path)
+         args->libretro_path = buf;
+      else if (buf == content_path)
+         args->content_path = buf;
+   }
+   if (values)
+      (*env)->DeleteLocalRef(env, values);
+}
+
 /* Keep strtoul semantics for launcher overrides, including decimal prefixes. */
 static unsigned android_env_version_code(JNIEnv *env,
       struct android_app *app, jobject intent)
@@ -2900,7 +2991,6 @@ static void frontend_unix_get_env(int *argc,
    struct rarch_main_wrap      *args  = NULL;
    JNIEnv                       *env  = NULL;
    jobject                       obj  = NULL;
-   jstring                      jstr  = NULL;
    struct android_app   *android_app  = (struct android_app*)data;
    const char *app_files_dir;
    char parent_path[PATH_MAX_LENGTH];
@@ -2931,39 +3021,23 @@ static void frontend_unix_get_env(int *argc,
    __android_log_print(ANDROID_LOG_INFO,
       "RetroArch", "[ENV] Checking arguments passed from intent ...\n");
 
-   /* Config file. */
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "CONFIGFILE"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-      if (argv && *argv)
-         strlcpy(android_config_path, argv, sizeof(android_config_path));
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      __android_log_print(ANDROID_LOG_INFO,
-         "RetroArch", "[ENV] Config file: \"%s\".\n", android_config_path);
-      if (args && *android_config_path)
-         args->config_path = android_config_path;
-   }
+   android_env_launch_paths(env, android_app, obj, args);
 
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    /* Safe mode, from the "Safe start" launcher shortcut. */
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "VULKAN_DRIVER"));
-
    {
       bool safe_mode = false;
-      if (android_app->getStringExtra && jstr)
+      jstring driver = android_env_string_extra(env, android_app, obj, "VULKAN_DRIVER");
+      if (driver)
       {
-         const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-         safe_mode = string_is_equal(argv, "system");
-         __android_log_print(ANDROID_LOG_INFO,
-            "RetroArch", "[ENV] Vulkan driver: \"%s\".\n", argv);
-         (*env)->ReleaseStringUTFChars(env, jstr, argv);
+         const char *value = (*env)->GetStringUTFChars(env, driver, NULL);
+         if (value)
+         {
+            safe_mode = string_is_equal(value, "system");
+            (*env)->ReleaseStringUTFChars(env, driver, value);
+         }
+         (*env)->DeleteLocalRef(env, driver);
+         android_env_exception(env, "VULKAN_DRIVER");
       }
       vulkan_custom_driver_set_safe_mode(safe_mode);
    }
@@ -2982,136 +3056,7 @@ static void frontend_unix_get_env(int *argc,
       }
    }
 
-   /* LIBRETRO. */
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "LIBRETRO"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      static char core_path[PATH_MAX_LENGTH];
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-      *core_path = '\0';
-      if (argv && *argv)
-         strlcpy(core_path, argv, sizeof(core_path));
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      __android_log_print(ANDROID_LOG_INFO,
-         "RetroArch", "[ENV] Libretro path: \"%s\".\n", core_path);
-      if (args && *core_path)
-         args->libretro_path = core_path;
-   }
-
-   /* Content. */
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "ROM"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      static char path[PATH_MAX_LENGTH];
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-      *path = '\0';
-
-      if (argv && *argv)
-         strlcpy(path, argv, sizeof(path));
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      if (*path)
-      {
-         __android_log_print(ANDROID_LOG_INFO,
-            "RetroArch", "[ENV] Auto-start game \"%s\".\n", path);
-         if (args && *path)
-            args->content_path = path;
-      }
-   }
-
-   /* Internal Storage */
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "SDCARD"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-      internal_storage_path[0] = '\0';
-
-      if (argv && *argv)
-         strlcpy(internal_storage_path, argv,
-               sizeof(internal_storage_path));
-
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      if (*internal_storage_path)
-      {
-         __android_log_print(ANDROID_LOG_INFO,
-            "RetroArch", "[ENV] Android internal storage location: \"%s\".\n",
-            internal_storage_path);
-      }
-   }
-
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "APK"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-      *apk_dir = '\0';
-
-      if (argv && *argv)
-         strlcpy(apk_dir, argv, sizeof(apk_dir));
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      if (*apk_dir)
-      {
-         __android_log_print(ANDROID_LOG_INFO,
-            "RetroArch", "[ENV] APK location \"%s\".\n", apk_dir);
-      }
-   }
-
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "EXTERNAL"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-      *internal_storage_app_path = '\0';
-
-      if (argv && *argv)
-         strlcpy(internal_storage_app_path, argv,
-               sizeof(internal_storage_app_path));
-
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      if (*internal_storage_app_path)
-      {
-         __android_log_print(ANDROID_LOG_INFO,
-            "RetroArch", "[ENV] Android external files location \"%s\".\n",
-            internal_storage_app_path);
-      }
-   }
-
    android_env_audio_defaults(env, android_app, obj);
-
-   /* Content. */
-   CALL_OBJ_METHOD_PARAM(env, jstr, obj, android_app->getStringExtra,
-         (*env)->NewStringUTF(env, "DATADIR"));
-
-   if (android_app->getStringExtra && jstr)
-   {
-      const char *argv = (*env)->GetStringUTFChars(env, jstr, 0);
-
-      *app_dir = '\0';
-
-      if (argv && *argv)
-         strlcpy(app_dir, argv, sizeof(app_dir));
-      (*env)->ReleaseStringUTFChars(env, jstr, argv);
-
-      __android_log_print(ANDROID_LOG_INFO,
-         "RetroArch", "[ENV] App dir: \"%s\".\n", app_dir);
-   }
 
    /* Anything the intent did not supply is derived from the
     * application context, so a direct launch of the native activity
@@ -3848,6 +3793,8 @@ static void frontend_unix_init(void *data)
          "writeClipboardText", "([B)V");
    GET_METHOD_ID(env, android_app->readClipboardImage, class,
          "readClipboardImage", "()[I");
+   GET_METHOD_ID(env, android_app->getLaunchPaths, class,
+         "getLaunchPaths", "(Landroid/content/Intent;)[Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getControllerIme, class,
          "getControllerIme", "(Landroid/content/Intent;)Ljava/lang/String;");
    GET_METHOD_ID(env, android_app->getAudioDefaults, class,
