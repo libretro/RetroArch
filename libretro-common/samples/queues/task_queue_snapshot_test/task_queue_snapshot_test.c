@@ -602,7 +602,7 @@ static void test_finished_batches(void)
             value /= 3;
             task_queue_put(i < split ? &dst : &src, &items[i]);
          }
-         task_queue_merge_finished(&dst, &src);
+         task_queue_merge_sorted(&dst, &src);
          assert(!src.front && !src.back);
          for (j = 0; j < 3; j++)
             for (i = 0; i < 5; i++)

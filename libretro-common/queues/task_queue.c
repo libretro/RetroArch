@@ -488,11 +488,10 @@ static retro_task_t *task_queue_get(task_queue_t *queue)
    return task;
 }
 
-#ifdef HAVE_THREADS
 /* Both lists are sorted by when. Preserve the earlier batch first on
  * ties, just as repeated task_queue_put() would. Usually all times are
  * zero and the whole batch can be linked without a walk. */
-static void task_queue_merge_finished(task_queue_t *dst, task_queue_t *src)
+static void task_queue_merge_sorted(task_queue_t *dst, task_queue_t *src)
 {
    if (!src->front)
       return;
@@ -524,7 +523,6 @@ static void task_queue_merge_finished(task_queue_t *dst, task_queue_t *src)
    }
    src->front = src->back = NULL;
 }
-#endif
 
 /* Split in two so the threaded gather can run the callback while the
  * task is still findable (callers rely on find() staying truthful
@@ -671,50 +669,36 @@ static void task_queue_cancel_deferred(void);
 
 static void retro_task_regular_gather(void)
 {
-   retro_task_t *task     = NULL;
-   retro_task_t *queue    = NULL;
-   retro_task_t *tail     = NULL;
-   retro_task_t *next     = NULL;
+   task_queue_t pass;
+   retro_task_t *task;
+   retro_task_t *next;
    retro_task_t *ran      = NULL;
    retro_task_t *ran_tail = NULL;
    retro_time_t  started  = 0;
    unsigned      n_ran    = 0;
-   bool          over     = false;
 
    task_queue_push_deferred();
    task_queue_cancel_deferred();
 
-   /* Detach the running list, in order. */
-   while ((task = task_queue_get(&tasks_running)))
-   {
-      if (tail)
-         tail->next = task;
-      else
-         queue      = task;
-      tail = task;
-   }
+   /* Detach the entire pass. Handler pushes go to the next check. */
+   pass = tasks_running;
+   tasks_running.front = tasks_running.back = NULL;
 
    if (task_handler_budget_usec)
       started = cpu_features_get_time_usec();
 
-   for (task = queue; task; task = next)
+   while (pass.front)
    {
-      next = task->next;
-
-      /* Past the budget, the rest of the list waits for the next
-       * check. At least one due handler always runs, so a budget too
-       * small for any single handler still makes progress. */
-      if (   !over && n_ran && task_handler_budget_usec
+      /* Always run at least one due handler. Merge the untouched
+       * suffix after any new pushes on ties, before yielding tasks.
+       * With no pushes this just transfers the two queue pointers. */
+      if (   n_ran && task_handler_budget_usec
           && cpu_features_get_time_usec() - started >= task_handler_budget_usec)
-         over = true;
-
-      if (over)
       {
-         /* Unrun tasks stay at the front, so a busy queue rotates
-          * through them rather than starving the tail. */
-         task_queue_put(&tasks_running, task);
-         continue;
+         task_queue_merge_sorted(&tasks_running, &pass);
+         break;
       }
+      task = task_queue_get(&pass);
 
       if (!task->when || task->when < cpu_features_get_time_usec())
       {
@@ -1211,7 +1195,7 @@ static void retro_task_threaded_gather(void)
        * thread for the whole span between 'finished' and 'fully
        * retired' */
       slock_lock(finished_lock);
-      task_queue_merge_finished(&tasks_retiring, &tasks_finished);
+      task_queue_merge_sorted(&tasks_retiring, &tasks_finished);
       retro_atomic_store_release_int(&tasks_finished_count, 0);
       slock_unlock(finished_lock);
 
@@ -2907,7 +2891,7 @@ static void task_collect_finished(void)
          count++;
       } while (task);
       if (sorted)
-         task_queue_merge_finished(&task_retire, &batch);
+         task_queue_merge_sorted(&task_retire, &batch);
       else
          while ((task = task_queue_get(&batch)))
             task_queue_put(&task_retire, task);

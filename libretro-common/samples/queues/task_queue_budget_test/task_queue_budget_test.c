@@ -186,6 +186,56 @@ static void lane_handlers(void)
    task_queue_deinit();
 }
 
+/* A handler pushes new work before exhausting the budget. Equal
+ * deadlines keep pushes before the unvisited suffix, then yielders. */
+static unsigned visit_order[6];
+static unsigned visits;
+
+static void push_during_pass(retro_task_t *task)
+{
+   unsigned id = (unsigned)(size_t)task->user_data;
+   if (visits < 6)
+      visit_order[visits] = id;
+   if (++visits == 1)
+   {
+      unsigned i;
+      for (i = 3; i <= 4; i++)
+      {
+         retro_task_t *child = task_init();
+         child->handler = push_during_pass;
+         child->user_data = (void*)(size_t)i;
+         child->when = i == 4 ? 1 : 0;
+         task_queue_push(child);
+      }
+      busy_usec(1000);
+   }
+   else
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void lane_push_during_pass(void)
+{
+   static const unsigned expected[] = {0, 3, 1, 0, 4, 2};
+   unsigned i;
+   task_queue_init(false, NULL);
+   for (i = 0; i < 3; i++)
+   {
+      retro_task_t *t = task_init();
+      t->handler = push_during_pass;
+      t->user_data = (void*)(size_t)i;
+      t->when = i == 2 ? 2 : 0;
+      task_queue_push(t);
+   }
+   task_queue_set_budget(0, 0, 1);
+   task_queue_check();
+   CHECK(visits == 1, "only the first handler ran (%u)", visits);
+   task_queue_set_budget(0, 0, 0);
+   task_queue_check();
+   CHECK(visits == 6 && !memcmp(visit_order, expected, sizeof(expected)),
+         "merged pushes, unvisited tasks and yielders in order (%u)", visits);
+   task_queue_deinit();
+}
+
 /* --- find --- */
 
 static unsigned called_back;
@@ -241,6 +291,7 @@ int main(void)
 {
    lane_retire();
    lane_handlers();
+   lane_push_during_pass();
    lane_find();
    printf("%s\n", fails ? "FAILED" : "PASSED");
    return fails ? 1 : 0;
