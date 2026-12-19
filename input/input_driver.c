@@ -7792,21 +7792,22 @@ INPUT_NOINLINE static void input_poll_overlay(
    /* CAPSLOCK SCROLLOCK NUMLOCK */
    for (i = (int)ARRAY_SIZE(ol_state->keys); i-- > 0;)
    {
-      if (ol_state->keys[i] != old_ol_state->keys[i])
-      {
-         uint32_t orig_bits = old_ol_state->keys[i];
-         uint32_t new_bits  = ol_state->keys[i];
-         osk_state_changed  = true;
+      uint32_t new_bits = ol_state->keys[i];
+      uint32_t changed  = new_bits ^ old_ol_state->keys[i];
+      if (!changed)
+         continue;
 
-         for (j = 0; j < 32; j++)
-            if ((orig_bits & (1 << j)) != (new_bits & (1 << j)))
-            {
-               unsigned rk = i * 32 + j;
-               uint32_t c  = input_keymaps_translate_rk_to_ascii((enum retro_key)rk, (enum retro_mod)key_mod);
-               input_keyboard_event(new_bits & (1 << j),
-                     rk, c, key_mod, RETRO_DEVICE_POINTER);
-            }
-      }
+      osk_state_changed = true;
+      do
+      {
+         unsigned bit = (unsigned)compat_ctz(changed);
+         unsigned rk  = i * 32 + bit;
+         uint32_t c   = input_keymaps_translate_rk_to_ascii(
+               (enum retro_key)rk, (enum retro_mod)key_mod);
+         input_keyboard_event((new_bits & (1u << bit)) != 0,
+               rk, c, key_mod, RETRO_DEVICE_POINTER);
+         changed &= changed - 1;
+      } while (changed);
    }
 
    /* Map "analog" buttons to analog axes like regular input drivers do. */
