@@ -910,6 +910,23 @@ int main(void)
       gfx_animation_ticker_smooth_filename(&t, &text);
       CHECK(text == label && width == (unsigned)x_at(label, strlen(label)),
             "cached bidirectional filename remains valid");
+      /* Cycle equal-sized names through every set. The test font
+       * returns a negative advance at negative scale. A failed refill
+       * must leave neither a stale key nor a dangling allocation. */
+      for (i = 0; i < 1024; i++)
+      {
+         snprintf(label, sizeof(label), "Track %04u.rom", (unsigned)i);
+         if (i % 8 == 7)
+         {
+            t.font_scale = -1.0f;
+            gfx_animation_ticker_smooth_filename(&t, &text);
+            CHECK(text == dst && !*text && !offset, "failed width measurement clears output");
+            t.font_scale = 1.0f;
+         }
+         gfx_animation_ticker_smooth_filename(&t, &text);
+         CHECK(text == label && width == (unsigned)x_at(label, strlen(label)) && !offset,
+               "filename width after cache refill");
+      }
       gfx_animation_deinit();
    }
 

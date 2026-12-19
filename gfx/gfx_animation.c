@@ -1598,6 +1598,7 @@ typedef struct
    uint32_t last_use;     /* lookup sequence stamp for eviction */
    unsigned total_width;
    float font_scale;
+   uint16_t capacity;     /* bytes reusable on eviction, zero for oversized blocks */
    bool has_vis;          /* laid out as drawn: see ticker_vis_t */
 } ticker_wcache_entry_t;
 
@@ -1701,10 +1702,15 @@ static TICKER_NOINLINE void ticker_wcache_layout(
    if ((size_t)-1 - prefix - e->len < sizeof(size_t) + extra)
       return;
    hdr = (e->len + sizeof(size_t)) & ~(sizeof(size_t) - 1);
-   if (!(block = (unsigned*)realloc(e->widths, prefix + hdr + extra)))
-      return;
-   e->widths = block;
-   e->str    = (char*)block + prefix;
+   if (prefix + hdr + extra > e->capacity)
+   {
+      size_t size = prefix + hdr + extra;
+      if (!(block = (unsigned*)realloc(e->widths, size)))
+         return;
+      e->widths   = block;
+      e->str      = (char*)block + prefix;
+      e->capacity = size <= UINT16_MAX ? (uint16_t)size : 0;
+   }
    v         = (ticker_vis_t*)(e->str + hdr);
    offs      = (unsigned*)(v + 1);
    widths    = offs + cap + 1;
@@ -1883,7 +1889,7 @@ static const ticker_wcache_entry_t *ticker_wcache_get(
    size_t i;
    const char *str_ptr;
    ticker_wcache_entry_t *victim;
-   size_t num_chars, prefix;
+   size_t num_chars, prefix, size;
    unsigned *widths;
    unsigned total     = 0;
    size_t len         = strlen(str);
@@ -1922,9 +1928,29 @@ static const ticker_wcache_entry_t *ticker_wcache_get(
       return NULL;
    prefix = (num_chars * sizeof(unsigned) + sizeof(size_t) - 1)
          & ~(sizeof(size_t) - 1);
-   if (len >= (size_t)-1 - prefix
-         || !(widths = (unsigned*)malloc(prefix + len + 1)))
+   if (len >= (size_t)-1 - prefix)
       return NULL;
+   size = prefix + len + 1;
+
+   /* Choose the least recently stamped way. The way
+    * touched by the immediately preceding lookup carries the
+    * previous sequence value and is therefore never selected */
+   victim = &set[0];
+   for (i = 1; i < TICKER_WCACHE_WAYS; i++)
+      if (set[i].last_use < victim->last_use)
+         victim = &set[i];
+
+   /* Reuse similarly sized blocks while scrolling. Limit slack to
+    * 64 bytes per way so one long title cannot pin a large allocation. */
+   if (size <= victim->capacity && victim->capacity - size <= 64)
+   {
+      widths = victim->widths;
+      size   = victim->capacity;
+      victim->widths = NULL;
+   }
+   else if (!(widths = (unsigned*)malloc(size)))
+      return NULL;
+   ticker_wcache_entry_clear(victim);
 
    /* Without a font, as for the stepped ticker, a character is a cell */
    str_ptr = str;
@@ -1945,20 +1971,11 @@ static const ticker_wcache_entry_t *ticker_wcache_get(
       str_ptr    = utf8skip(str_ptr, 1);
    }
 
-   /* Insert - evict the least recently stamped way. The way
-    * touched by the immediately preceding lookup carries the
-    * previous sequence value and is therefore never selected */
-   victim = &set[0];
-   for (i = 1; i < TICKER_WCACHE_WAYS; i++)
-      if (set[i].last_use < victim->last_use)
-         victim = &set[i];
-
-   ticker_wcache_entry_clear(victim);
-
    victim->str = (char*)widths + prefix;
    memcpy(victim->str, str, len + 1);
 
    victim->widths      = widths;
+   victim->capacity    = size <= UINT16_MAX ? (uint16_t)size : 0;
    victim->font        = font;
    victim->num_chars   = num_chars;
    victim->len         = len;
