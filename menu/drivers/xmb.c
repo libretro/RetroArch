@@ -9480,57 +9480,120 @@ static float xmb_options_hint_alpha(const xmb_handle_t *xmb,
 
 typedef struct
 {
+   const uint8_t (*symbol)[8];
    float x, y, size, width, height;
    float left, top, right, bottom;
    uint8_t rgba[4];
-   bool symbol;
+   unsigned strokes;
 } xmb_options_hint_mesh_t;
+
+/* Each stroke is a quad, in hundredths of the button size. Split the
+ * short arms of the cross at the diagonal so the fade never overlaps. */
+static void xmb_options_hint_symbol(xmb_options_hint_mesh_t *hint,
+      const char *button)
+{
+   static const uint8_t triangle[][8] = {
+      { 50, 0, 0, 100, 50, 24, 20, 88 },
+      { 0, 100, 100, 100, 20, 88, 80, 88 },
+      { 100, 100, 50, 0, 80, 88, 50, 24 }
+   };
+   static const uint8_t square[][8] = {
+      { 0, 0, 0, 100, 12, 12, 12, 88 },
+      { 0, 100, 100, 100, 12, 88, 88, 88 },
+      { 100, 100, 100, 0, 88, 88, 88, 12 },
+      { 100, 0, 0, 0, 88, 12, 12, 12 }
+   };
+   static const uint8_t cross[][8] = {
+      { 10, 0, 0, 10, 100, 90, 90, 100 },
+      { 100, 10, 90, 0, 60, 50, 50, 40 },
+      { 50, 60, 40, 50, 10, 100, 0, 90 }
+   };
+   static const uint8_t circle[][8] = {
+      { 50, 0, 31, 4, 50, 12, 35, 15 },
+      { 31, 4, 15, 15, 35, 15, 23, 23 },
+      { 15, 15, 4, 31, 23, 23, 15, 35 },
+      { 4, 31, 0, 50, 15, 35, 12, 50 },
+      { 0, 50, 4, 69, 12, 50, 15, 65 },
+      { 4, 69, 15, 85, 15, 65, 23, 77 },
+      { 15, 85, 31, 96, 23, 77, 35, 85 },
+      { 31, 96, 50, 100, 35, 85, 50, 88 },
+      { 50, 100, 69, 96, 50, 88, 65, 85 },
+      { 69, 96, 85, 85, 65, 85, 77, 77 },
+      { 85, 85, 96, 69, 77, 77, 85, 65 },
+      { 96, 69, 100, 50, 85, 65, 88, 50 },
+      { 100, 50, 96, 31, 88, 50, 85, 35 },
+      { 96, 31, 85, 15, 85, 35, 77, 23 },
+      { 85, 15, 69, 4, 77, 23, 65, 15 },
+      { 69, 4, 50, 0, 65, 15, 50, 12 }
+   };
+
+   hint->symbol  = NULL;
+   hint->strokes = 0;
+   if (!button || !button[0] || !button[1])
+      return;
+   if (string_is_equal_noncase(button, "Triangle"))
+   {
+      hint->symbol  = triangle;
+      hint->strokes = ARRAY_SIZE(triangle);
+   }
+   else if (string_is_equal_noncase(button, "Square"))
+   {
+      hint->symbol  = square;
+      hint->strokes = ARRAY_SIZE(square);
+   }
+   else if (string_is_equal_noncase(button, "Cross"))
+   {
+      hint->symbol  = cross;
+      hint->strokes = ARRAY_SIZE(cross);
+   }
+   else if (string_is_equal_noncase(button, "Circle"))
+   {
+      hint->symbol  = circle;
+      hint->strokes = ARRAY_SIZE(circle);
+   }
+}
 
 static unsigned xmb_options_hint_mesh_write(void *data,
       gfx_display_mesh_vertex_t *vertices)
 {
-   static const float points[6][2] = {
-      {0.5f, 0}, {0, 1}, {1, 1},
-      {0.5f, 0.24f}, {0.20f, 0.88f}, {0.80f, 0.88f}
-   };
    static const float quad[6][2] = {
       {0,0}, {0,1}, {1,0}, {1,0}, {0,1}, {1,1}
    };
-   static const unsigned corners[6] = {0, 1, 3, 3, 1, 4};
-   const xmb_options_hint_mesh_t *triangle = (const xmb_options_hint_mesh_t*)data;
+   static const unsigned corners[6] = {0, 2, 4, 4, 2, 6};
+   const xmb_options_hint_mesh_t *hint = (const xmb_options_hint_mesh_t*)data;
+   float unit = hint->size * 0.01f;
    unsigned edge, i, out = 0;
-   unsigned backdrop = (triangle->rgba[0] * 299 + triangle->rgba[1] * 587
-         + triangle->rgba[2] * 114) < 128000 ? 255 : 0;
+   unsigned backdrop = (hint->rgba[0] * 299 + hint->rgba[1] * 587
+         + hint->rgba[2] * 114) < 128000 ? 255 : 0;
    for (i = 0; i < 6; i++)
    {
       gfx_display_mesh_vertex_t *v = &vertices[out++];
-      v->x = (triangle->left + quad[i][0] * (triangle->right - triangle->left))
-            * 2 / triangle->width - 1;
-      v->y = 1 - (triangle->top + quad[i][1] * (triangle->bottom - triangle->top))
-            * 2 / triangle->height;
+      v->x = (hint->left + quad[i][0] * (hint->right - hint->left))
+            * 2 / hint->width - 1;
+      v->y = 1 - (hint->top + quad[i][1] * (hint->bottom - hint->top))
+            * 2 / hint->height;
       v->z = 0;
       v->u = v->v = 0;
       v->rgba[0] = v->rgba[1] = v->rgba[2] = backdrop;
-      v->rgba[3] = triangle->rgba[3] * 0.45f;
+      v->rgba[3] = hint->rgba[3] * 0.45f;
    }
-   if (!triangle->symbol)
+   if (!hint->symbol)
       return out;
    /* The display consumes this stream synchronously. Write straight into
     * its lend; there is no intermediate vertex or image buffer. */
-   for (edge = 0; edge < 3; edge++)
+   for (edge = 0; edge < hint->strokes; edge++)
       for (i = 0; i < 6; i++)
       {
-         unsigned corner = corners[i];
-         unsigned index = (corner % 3 + edge) % 3 + (corner >= 3 ? 3 : 0);
+         const uint8_t *point = hint->symbol[edge] + corners[i];
          gfx_display_mesh_vertex_t *v = &vertices[out++];
-         v->x = (triangle->x + points[index][0] * triangle->size) * 2 / triangle->width - 1;
-         v->y = 1 - (triangle->y + points[index][1] * triangle->size) * 2 / triangle->height;
+         v->x = (hint->x + point[0] * unit) * 2 / hint->width - 1;
+         v->y = 1 - (hint->y + point[1] * unit) * 2 / hint->height;
          v->z = 0;
          v->u = v->v = 0;
-         v->rgba[0] = triangle->rgba[0];
-         v->rgba[1] = triangle->rgba[1];
-         v->rgba[2] = triangle->rgba[2];
-         v->rgba[3] = triangle->rgba[3];
+         v->rgba[0] = hint->rgba[0];
+         v->rgba[1] = hint->rgba[1];
+         v->rgba[2] = hint->rgba[2];
+         v->rgba[3] = hint->rgba[3];
       }
    return out;
 }
@@ -9544,8 +9607,9 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    const char *label = msg_hash_to_str(MSG_OZONE_CONFIRM_OPTIONS);
    float scale = 0.75f;
    const char *button;
-   float width, right, baseline, padding, span;
-   xmb_options_hint_mesh_t triangle;
+   float width, right, baseline, padding, span, total;
+   float limit = VIDEO_SCALE_W(video->dims) * 0.4f;
+   xmb_options_hint_mesh_t hint;
    gfx_display_mesh_stream_t stream;
    gfx_display_mesh_draw_t draw = {0};
    if (alpha <= 0 || !xmb->font || !VIDEO_SCALE_W(video->dims)
@@ -9553,45 +9617,57 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
          || *MENU_STATE_TEXT(menu_state_get_ptr()->driver_data))
       return;
    button = menu_button_label(MENU_ACTION_SEARCH);
-   triangle.symbol = button && string_is_equal_noncase(button, "Triangle");
-   triangle.size = MAX(8.0f, xmb->font_size * scale);
-   span = triangle.symbol ? triangle.size : string_is_empty(button) ? 0
+   xmb_options_hint_symbol(&hint, button);
+   hint.size = MAX(8.0f, xmb->font_size * scale);
+   span = hint.symbol ? hint.size : string_is_empty(button) ? 0
          : font_driver_get_message_width(xmb->font, button, strlen(button), scale);
    width = font_driver_get_message_width(xmb->font, label, strlen(label), scale);
    right = VIDEO_SCALE_W(video->dims) - MAX(12.0f, xmb->margins_title_left);
-   if (span <= 0 || width + span + triangle.size * 0.5f > VIDEO_SCALE_W(video->dims) * 0.4f)
+   total = width + span + hint.size * 0.5f;
+   /* Keep a longer profile name with its translated action when both
+    * fit one size smaller. The strings stay in their owners' storage. */
+   if (span > 0 && total > limit && total * 0.75f <= limit
+         && hint.size * limit >= 8.0f * total)
+   {
+      float fit = limit / total;
+      scale *= fit;
+      width *= fit;
+      span *= fit;
+      hint.size *= fit;
+   }
+   else if (span <= 0 || total > limit)
    {
       span = 0;
       button = NULL;
-      triangle.symbol = false;
+      xmb_options_hint_symbol(&hint, NULL);
    }
-   if (width <= 0 || width > VIDEO_SCALE_W(video->dims) * 0.4f)
+   if (width <= 0 || width > limit)
       return;
    baseline = VIDEO_SCALE_H(video->dims)
          - MAX(xmb->font_size * 2.2f, xmb->margins_title_bottom + xmb->font_size);
-   triangle.width = VIDEO_SCALE_W(video->dims);
-   triangle.height = VIDEO_SCALE_H(video->dims);
-   triangle.x = right - width - (span ? span + triangle.size * 0.5f : 0);
-   triangle.y = baseline - triangle.size;
+   hint.width = VIDEO_SCALE_W(video->dims);
+   hint.height = VIDEO_SCALE_H(video->dims);
+   hint.x = right - width - (span ? span + hint.size * 0.5f : 0);
+   hint.y = baseline - hint.size;
    padding = MAX(2.0f, xmb->font_size * 0.18f);
-   triangle.left = MAX(0.0f, triangle.x - padding);
-   triangle.top = MAX(0.0f, triangle.y - padding);
-   triangle.right = MIN(triangle.width, right + padding);
-   triangle.bottom = MIN(triangle.height, baseline + xmb->font_size * 0.2f + padding);
-   triangle.rgba[0] = video->menu.font_color_red;
-   triangle.rgba[1] = video->menu.font_color_green;
-   triangle.rgba[2] = video->menu.font_color_blue;
-   triangle.rgba[3] = 255 * MIN(xmb->alpha, alpha);
+   hint.left = MAX(0.0f, hint.x - padding);
+   hint.top = MAX(0.0f, hint.y - padding);
+   hint.right = MIN(hint.width, right + padding);
+   hint.bottom = MIN(hint.height, baseline + xmb->font_size * 0.2f + padding);
+   hint.rgba[0] = video->menu.font_color_red;
+   hint.rgba[1] = video->menu.font_color_green;
+   hint.rgba[2] = video->menu.font_color_blue;
+   hint.rgba[3] = 255 * MIN(xmb->alpha, alpha);
    stream.write = xmb_options_hint_mesh_write;
-   stream.user = &triangle;
-   stream.vertex_count = triangle.symbol ? 24 : 6;
+   stream.user = &hint;
+   stream.vertex_count = (1 + hint.strokes) * 6;
    draw.program = GFX_MESH_PROGRAM_COLORED;
    gfx_display_blend_begin(display->dispctx, userdata);
    gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
    gfx_display_blend_end(display->dispctx, userdata);
-   if (button && !triangle.symbol)
+   if (button && !hint.symbol)
       xmb_draw_text(video->xmb_shadows_enable, xmb, video, button,
-            triangle.x, baseline, scale, alpha, TEXT_ALIGN_LEFT, video->dims, xmb->font);
+            hint.x, baseline, scale, alpha, TEXT_ALIGN_LEFT, video->dims, xmb->font);
    xmb_draw_text(video->xmb_shadows_enable, xmb, video, label,
          right, baseline, scale, alpha, TEXT_ALIGN_RIGHT, video->dims, xmb->font);
 }

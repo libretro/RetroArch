@@ -7,6 +7,7 @@
 #define font_driver_get_message_width xmb_test_text_width
 #define gfx_display_draw_text_hp xmb_test_draw_text
 #define gfx_display_draw_quad xmb_test_draw_quad
+#define gfx_display_mesh_stream_draw xmb_test_hint_stream
 #include "../../../menu/drivers/xmb.c"
 #include "../../../menu/menu_cbs.h"
 #undef gfx_animation_ticker_smooth_view
@@ -16,6 +17,7 @@
 #undef font_driver_get_message_width
 #undef gfx_display_draw_text_hp
 #undef gfx_display_draw_quad
+#undef gfx_display_mesh_stream_draw
 
 #include <stdio.h>
 #include "../../../retroarch.h"
@@ -29,6 +31,9 @@ typedef struct
 } xmb_test_icon_audit_t;
 
 static unsigned failures;
+static unsigned hint_vertices;
+static const char *hint_name;
+static float hint_scale;
 static unsigned context_action_calls;
 static unsigned sublabel_draws;
 static float sublabel_y;
@@ -67,6 +72,29 @@ static bool value_borrowed;
 #define CHECK(condition, message) do { \
    if (!(condition)) { fprintf(stderr, "FAIL: %s\n", message); failures++; } \
 } while (0)
+
+void xmb_test_hint_stream(gfx_display_t *display, void *data, unsigned dims,
+      const gfx_display_mesh_stream_t *stream, const gfx_display_mesh_draw_t *draw)
+{
+   static gfx_display_mesh_vertex_t vertices[103];
+   unsigned i;
+   (void)display;
+   (void)data;
+   (void)dims;
+   (void)draw;
+   hint_vertices = stream->vertex_count;
+   CHECK(hint_vertices < ARRAY_SIZE(vertices), "hint exceeds the largest face symbol");
+   if (hint_vertices >= ARRAY_SIZE(vertices))
+      return;
+   vertices[hint_vertices].rgba[3] = 37;
+   CHECK(stream->write(stream->user, vertices) == hint_vertices
+         && vertices[hint_vertices].rgba[3] == 37,
+         "hint stream writes exactly its promised vertex count");
+   for (i = 6; i < hint_vertices; i++)
+      CHECK(vertices[i].x >= vertices[0].x && vertices[i].x <= vertices[5].x
+            && vertices[i].y <= vertices[0].y && vertices[i].y >= vertices[5].y,
+            "face symbol stays inside the backing");
+}
 
 int xmb_test_text_width(void *font, const char *text,
       size_t length, float scale)
@@ -171,6 +199,8 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
+   if (text == hint_name)
+      hint_scale = scale;
    if (strstr(text, "Core: fixture"))
    {
       sublabel_draws++;
@@ -1504,7 +1534,7 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
    xmb->use_ps3_layout = false;
    CHECK(xmb_options_hint_alpha(xmb, list, 0, 1000000) == 0,
          "PSP layout is independent of the PS3 hint");
-   triangle.symbol = true;
+   xmb_options_hint_symbol(&triangle, "Triangle");
    triangle.x = 100; triangle.y = 100; triangle.size = 12;
    triangle.width = 1280; triangle.height = 720;
    triangle.rgba[0] = 15; triangle.rgba[1] = 30;
@@ -1525,12 +1555,12 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
    xmb_options_hint_mesh_write(&triangle, vertices);
    CHECK(vertices[0].rgba[0] == 0 && vertices[6].rgba[0] == 240,
          "light text receives a dark backing without losing its tint");
-   triangle.symbol = false;
+   xmb_options_hint_symbol(&triangle, "Y");
    vertices[6].rgba[3] = 37;
    CHECK(xmb_options_hint_mesh_write(&triangle, vertices) == 6
          && vertices[6].rgba[3] == 37,
          "text legends write only the backing into the vertex lend");
-   triangle.symbol = true;
+   xmb_options_hint_symbol(&triangle, "Triangle");
    triangle.rgba[3] = 0;
    xmb_options_hint_mesh_write(&triangle, vertices);
    CHECK(vertices[0].rgba[3] == 0 && vertices[6].rgba[3] == 0,
@@ -1882,6 +1912,56 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
    menu->driver_ctx = saved;
 }
 
+static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
+{
+   static const unsigned faces[] = {
+      RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y,
+      RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B
+   };
+   static const unsigned counts[] = {24, 30, 102, 24};
+   static video_frame_info_t video;
+   static gfx_display_t display;
+   struct menu_state *menu = menu_state_get_ptr();
+   struct input_bind_label names;
+   struct retro_keybind *bind = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_X);
+   font_data_t *saved = xmb->font;
+   unsigned i;
+   menu->legend_profile = 1;
+   menu->legend_family = MENU_BUTTONS_PLAYSTATION;
+   menu->current_time_us = 1000000;
+   config_get_ptr()->bools.menu_xmb_controls_auto = false;
+   config_get_ptr()->uints.menu_xmb_controls = 0;
+   xmb->action_bar_last_activity = menu->current_time_us;
+   xmb->use_ps3_layout = true;
+   xmb->is_playlist = true;
+   xmb->context_active = false;
+   xmb->show_fullscreen_thumbnails = false;
+   xmb->font = (font_data_t*)xmb;
+   xmb->font_size = 32;
+   xmb->alpha = 1;
+   video.dims = VIDEO_SCALE_PACK(540, 480);
+   list->list[0].type = FILE_TYPE_RPL_ENTRY;
+   for (i = 0; i < ARRAY_SIZE(faces); i++)
+   {
+      input_autoconf_bind_edit(0, faces[i])->joykey = faces[i];
+      bind->joykey = faces[i];
+      hint_vertices = 0;
+      xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
+      CHECK(hint_vertices == counts[i], "remapped face button uses its own symbol");
+   }
+   names.joykey = strdup("Action Button Up (4)");
+   names.joyaxis = NULL;
+   input_autoconf_bind_names_take(0, faces[3], &names);
+   hint_name = input_autoconf_bind_names(0, faces[3])->joykey;
+   xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
+   CHECK(hint_vertices == 6 && hint_scale >= 0.5625f && hint_scale < 0.75f,
+         "a long profile name is borrowed and scaled alongside the action");
+   hint_name = NULL;
+   input_autoconf_bind_names_free(0);
+   bind->joykey = NO_BTN;
+   xmb->font = saved;
+}
+
 static void xmb_test_button_labels(void)
 {
    struct menu_state *menu = menu_state_get_ptr();
@@ -2053,6 +2133,7 @@ int main(int argc, char **argv)
    xmb_test_render(xmb, &list);
    xmb_test_actions(xmb, &list);
    xmb_test_settings_pointer(xmb, &list, &stack);
+   xmb_test_hint_remaps(xmb, &list);
    xmb_test_button_labels();
    xmb_free(xmb);
    free(xmb);
