@@ -109,9 +109,10 @@ void pad_connection_packet(joypad_connection_t *c, uint32_t idx,
 }
 bool pad_connection_has_interface(joypad_connection_t *c, unsigned idx) { return true; }
 static input_bits_t fake_pad_buttons;
+static unsigned test_button_reads;
 static int16_t      fake_pad_axes[16];
 void pad_connection_get_buttons(joypad_connection_t *c, unsigned idx, input_bits_t *s)
-{ *s = fake_pad_buttons; }
+{ test_button_reads++; *s = fake_pad_buttons; }
 int16_t pad_connection_get_axis(joypad_connection_t *c, unsigned idx, unsigned i)
 { return (i < 16) ? fake_pad_axes[i] : 0; }
 bool pad_connection_rumble(joypad_connection_t *c, unsigned pad,
@@ -263,6 +264,34 @@ int main(void)
    check(bridge_check(hid) == 0,
          "the bridge reads the pad as the driver does");
    check(fake_in_flight(pad, 1) == 1, "one read is in flight");
+
+   {
+      rarch_joypad_info_t info;
+      uint16_t keys[RARCH_FIRST_CUSTOM_BIND];
+      uint32_t axes[RARCH_FIRST_CUSTOM_BIND];
+      unsigned i;
+      int16_t state;
+      memset(&info, 0, sizeof(info));
+      BIT256_CLEAR_ALL(fake_pad_buttons);
+      BIT256_SET(fake_pad_buttons, 255);
+      for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+      {
+         keys[i] = i ? i : 255;
+         axes[i] = AXIS_NONE;
+      }
+      test_button_reads = 0;
+      state = libusb_hid.state(hid, &info, keys, axes, 0);
+      check(state == 1 && test_button_reads == 1,
+            "all digital binds share one button read including bit 255");
+      for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+         keys[i] = NO_BTN;
+      axes[0] = AXIS_POS(0);
+      fake_pad_axes[0] = 16384;
+      test_button_reads = 0;
+      state = libusb_hid.state(hid, &info, keys, axes, 0);
+      check(state == 1 && !test_button_reads,
+            "axis-only binds skip the button read");
+   }
 
    printf("reports\n");
    check(!fake_report(pad, rep, 65), "the read respects the endpoint limit");
