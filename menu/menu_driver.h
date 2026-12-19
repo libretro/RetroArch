@@ -1033,6 +1033,17 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
 }
 
+static INLINE bool menu_setting_is_runahead_count(enum msg_hash_enums id)
+{
+#ifdef HAVE_RUNAHEAD
+   return id == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
+       || id == MENU_ENUM_LABEL_PREEMPT_FRAMES;
+#else
+   (void)id;
+   return false;
+#endif
+}
+
 static INLINE bool menu_setting_is_overlay_separation(enum msg_hash_enums id)
 {
 #ifdef HAVE_OVERLAY
@@ -1106,8 +1117,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_REWIND_GRANULARITY
 #endif
 #ifdef HAVE_RUNAHEAD
-          || id == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
-          || id == MENU_ENUM_LABEL_PREEMPT_FRAMES
+          || menu_setting_is_runahead_count(id)
 #endif
 #ifdef HAVE_VIDEO_FILTER
           || id == MENU_ENUM_LABEL_VIDEO_FILTER_THREADS

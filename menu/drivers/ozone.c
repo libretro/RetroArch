@@ -7686,7 +7686,8 @@ border_iterate:
          unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * 6);
          const char *measure = e->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
                ? "100%" : menu_setting_is_overlay_position(e->enum_idx)
-               ? "-0.000" : entry_value;
+               ? "-0.000" : menu_setting_is_runahead_count(e->enum_idx)
+               ? "12" : entry_value;
          unsigned digits = font_driver_get_message_width(ozone->fonts.entries_label.font,
                measure, strlen(measure), 1.0f);
          if (w >= 40 && w + digits + 2 * gap < label_width - label_width / 3)

@@ -5104,8 +5104,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
    }
 #endif
 #ifdef HAVE_RUNAHEAD
-   if (id == MENU_ENUM_LABEL_RUN_AHEAD_FRAMES
-         || id == MENU_ENUM_LABEL_PREEMPT_FRAMES)
+   if (menu_setting_is_runahead_count(id))
    {
       /* Outline the current frame. Run-ahead advances past it, while
        * preemptive frames replay the preceding input history. */
@@ -5122,6 +5121,19 @@ static void menu_diagram_draw(const menu_entry_t *entry,
          left += 6 * u;
       for (i = 0; i < count; i++, left += step)
          rect(ctx, dims, left, y - 2 * u, step - u, 5 * u, color);
+
+      /* The history changes spacing after six frames. Keep a fixed
+       * linear scale below it for both directions of emulation. */
+      if (entry && s->max > s->min)
+      {
+         int span = 28 * u;
+         int handle = (int)(span * (count - s->min) / (s->max - s->min) + 0.5f);
+         left = x - 15 * u;
+         menu_input_meter_track(entry, left - view_x, y - view_y,
+               span + 2 * u, 7 * u, handle, 2 * u);
+         rect(ctx, dims, left, y + 5 * u, span + 2 * u, u, idle);
+         rect(ctx, dims, left + handle, y + 5 * u, 2 * u, 2 * u, color);
+      }
       return;
    }
 #endif
