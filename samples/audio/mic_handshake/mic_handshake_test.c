@@ -1062,9 +1062,18 @@ static unsigned float_mono_compare(const retro_resampler_t *driver,
    if (!ref || !mic.resampler_data)
       abort();
 #if defined(HAVE_CC_RESAMPLER) && !defined(_MIPS_ARCH_ALLEGREX)
-   if (driver == &CC_resampler
-         && cc_resampler_has_mono(mic.resampler_data) != (ratio < 0.75))
-      bad++;
+   if (driver == &CC_resampler)
+   {
+      bool expected = ratio < 0.75;
+#if defined(__SSE__) && defined(__SSE2__) && !(defined(__FAST_MATH__) && defined(__FMA__))
+#if !defined(CC_RESAMPLER_PRECISION) || CC_RESAMPLER_PRECISION <= 4
+      if ((mask & RESAMPLER_SIMD_SSE) && (mask & RESAMPLER_SIMD_SSE2))
+         expected = true;
+#endif
+#endif
+      if (cc_resampler_has_mono(mic.resampler_data) != expected)
+         bad++;
+   }
 #endif
    if (!microphone_uses_mono_resampler(&mic, sizeof(float)))
    {
@@ -1138,6 +1147,8 @@ static void cc_mono_case(void)
       bad += float_mono_compare(&CC_resampler, rates[i], RESAMPLER_QUALITY_NORMAL,
             (unsigned)cpu_features_get());
    }
+   bad += float_mono_compare(&CC_resampler, 1.5, RESAMPLER_QUALITY_NORMAL,
+         (unsigned)cpu_features_get() & ~RESAMPLER_SIMD_SSE2);
    mdev_float = true;
    mdev_rate = 96000;
    if (!mic_up(32))

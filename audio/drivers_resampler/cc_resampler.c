@@ -72,6 +72,13 @@
 #define CC_VECTOR_ARMS 1
 #endif
 
+/* With fast math and FMA the compiler may contract the opposite
+ * product from the stereo kernel, changing the rounded sample. */
+#if defined(__SSE2__) && defined(__SSE__) && CC_VECTOR_ARMS && !(defined(__FAST_MATH__) && defined(__FMA__))
+#include <emmintrin.h>
+#define CC_MONO_SSE2
+#endif
+
 typedef struct rarch_CC_resampler
 {
    /* The stream's state leads the struct so the SIMD arms can load and
@@ -84,6 +91,10 @@ typedef struct rarch_CC_resampler
    void (*process)(void *re, struct resampler_data *data);
    void (*upsample)(void *re, struct resampler_data *data);
    void (*downsample)(void *re, struct resampler_data *data);
+#ifdef CC_MONO_SSE2
+   size_t mono_remaining;
+   bool mono_sse2;
+#endif
 } rarch_CC_resampler_t;
 
 /* struct resampler_data carries no output capacity, so the arms that
@@ -726,9 +737,105 @@ static AUDIO_NEON_TARGET size_t cc_mono_span_neon(rarch_CC_resampler_t *re,
 }
 #endif
 
+#ifdef CC_MONO_SSE2
+static INLINE __m128 cc_up_sse(__m128 x, float d, float b)
+{
+   __m128 taps = _mm_add_ps(_mm_set1_ps(d), _mm_set_ps(-2, -1, 0, 1));
+   __m128 w = cc_sse_window(taps, _mm_set1_ps(b));
+#ifdef __FMA__
+   /* Keep the same product available for contraction as in stereo. */
+   __m128 pair = _mm_add_ps(_mm_mul_ps(_mm_movehl_ps(x, x), _mm_movehl_ps(w, w)),
+         _mm_mul_ps(x, w));
+#else
+   __m128 products = _mm_mul_ps(x, w);
+   __m128 pair = _mm_add_ps(products, _mm_movehl_ps(products, products));
+#endif
+   return _mm_add_ss(pair, _mm_shuffle_ps(pair, pair, 1));
+}
+
+/* Narrow four outputs together. Use integer NaN detection even with
+ * fast math and saturate before converting values outside int32 range. */
+static INLINE void cc_store_s16x4(int16_t *dst, __m128 pack)
+{
+   __m128i mag = _mm_and_si128(_mm_castps_si128(pack), _mm_set1_epi32(0x7fffffff));
+   __m128i nanmask = _mm_cmpgt_epi32(mag, _mm_set1_epi32(0x7f800000));
+   __m128 sum = _mm_andnot_ps(_mm_castsi128_ps(nanmask), pack);
+   __m128 bias = _mm_or_ps(_mm_set1_ps(0.5f),
+         _mm_and_ps(sum, _mm_set1_ps(-0.0f)));
+   __m128i ints;
+   sum = _mm_add_ps(_mm_mul_ps(sum, _mm_set1_ps(32768.0f)), bias);
+   sum = _mm_min_ps(sum, _mm_set1_ps(32767.0f));
+   sum = _mm_max_ps(sum, _mm_set1_ps(-32768.0f));
+   ints = _mm_cvttps_epi32(sum);
+   _mm_storel_epi64((__m128i*)dst, _mm_packs_epi32(ints, ints));
+}
+
+static size_t cc_up_span_sse2(rarch_CC_resampler_t *re,
+      const float **input, size_t *frames, double rate, int16_t *dst,
+      size_t capacity)
+{
+   const float *in = *input;
+   const float *end = in + *frames;
+   float d = re->distance;
+   float step = 1.0 / rate;
+   float b = float_min(rate, 1.0);
+   size_t n = 0;
+   size_t left = re->mono_remaining;
+   __m128 h = _mm_load_ps((const float*)re->buffer);
+   __m128 pack = _mm_setzero_ps();
+
+   /* The stereo output limit applies to the whole batch across spans. */
+   if (!left)
+      left = (size_t)((double)*frames * rate) + 2;
+   while (in != end)
+   {
+      __m128 v = _mm_move_ss(h, _mm_load_ss(in));
+      __m128 taps = _mm_shuffle_ps(v, v, _MM_SHUFFLE(0, 3, 2, 1));
+      while (d < 1.0 && left)
+      {
+         if (dst)
+         {
+            /* Resume with the same input and pre-shift history. */
+            if (n == capacity)
+               goto paused;
+            pack = _mm_move_ss(pack, cc_up_sse(taps, d, b));
+            pack = _mm_shuffle_ps(pack, pack, _MM_SHUFFLE(0, 3, 2, 1));
+            if (!(++n & 3))
+               cc_store_s16x4(dst + n - 4, pack);
+         }
+         d += step;
+         left--;
+      }
+      h = taps;
+      d -= 1.0;
+      in++;
+   }
+   left = 0;
+paused:
+   if (n & 3)
+   {
+      size_t i;
+      float tail[4];
+      _mm_storeu_ps(tail, pack);
+      for (i = n & ~(size_t)3; i < n; i++)
+         dst[i] = (int16_t)audio_float_to_s16_sat(tail[4 + i - n]);
+   }
+   re->mono_remaining = left;
+   _mm_store_ps((float*)re->buffer, h);
+   re->distance = d;
+   *frames = end - in;
+   *input = in == end ? NULL : in;
+   return n;
+}
+#endif
+
 bool cc_resampler_has_mono(const void *state)
 {
    const rarch_CC_resampler_t *re = (const rarch_CC_resampler_t*)state;
+#ifdef CC_MONO_SSE2
+   if (re && re->mono_sse2 && re->process == resampler_CC_upsample_sse)
+      return true;
+#endif
    return re && re->process == re->downsample;
 }
 
@@ -743,6 +850,10 @@ size_t cc_resampler_float_mono_s16(void *state, const float **input,
       return 0;
    }
 #if defined(__SSE__) && CC_VECTOR_ARMS
+#ifdef CC_MONO_SSE2
+   if (re->mono_sse2 && re->process == resampler_CC_upsample_sse)
+      return cc_up_span_sse2(re, input, frames, rate, dst, capacity);
+#endif
    if (re->upsample == resampler_CC_upsample_sse)
       return cc_mono_span(re, input, frames, rate, dst, capacity,
             cc_shift_sse, cc_mono_down_sse);
@@ -791,6 +902,10 @@ static void *resampler_CC_init(const struct resampler_config *config,
             memalign_alloc(32, sizeof(rarch_CC_resampler_t))))
       return NULL;
 
+#ifdef CC_MONO_SSE2
+   re->mono_remaining = 0;
+   re->mono_sse2 = (mask & RESAMPLER_SIMD_SSE2) != 0;
+#endif
    re->upsample   = resampler_CC_upsample_c;
    re->downsample = resampler_CC_downsample_c;
 #if defined(__SSE__) && CC_VECTOR_ARMS
@@ -859,6 +974,9 @@ static void resampler_CC_reset(void *re_)
       re->buffer[i].l = 0.0;
       re->buffer[i].r = 0.0;
    }
+#ifdef CC_MONO_SSE2
+   re->mono_remaining = 0;
+#endif
    /* The starting distance init chose for the direction. */
    re->distance = (re->process == re->upsample) ? 2.0 : 0.0;
 }
