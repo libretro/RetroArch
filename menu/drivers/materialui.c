@@ -8235,6 +8235,26 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
    }
 }
 
+/* These browser badges produce neither text nor a fallback icon.
+ * Images and archives still need their value for icon selection. */
+static bool materialui_browser_hides_badge(const struct item_file *item)
+{
+   const menu_file_list_cbs_t *cbs =
+         (const menu_file_list_cbs_t*)item->actiondata;
+   if (!cbs || cbs->setting || cbs->file_unit)
+      return false;
+   switch (item->type)
+   {
+      case FILE_TYPE_PLAIN:
+      case FILE_TYPE_DIRECTORY:
+      case FILE_TYPE_IN_CARCHIVE:
+      case FILE_TYPE_MUSIC:
+      case FILE_TYPE_MOVIE:
+         return true;
+   }
+   return false;
+}
+
 MUI_NOINLINE static void materialui_render_menu_list(
       materialui_handle_t *mui, gfx_display_t *p_disp,
       void *userdata, size_t selection,
@@ -8256,6 +8276,8 @@ MUI_NOINLINE static void materialui_render_menu_list(
    bool entry_value_enabled    =
             (mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
          || (mui->list_view_type == MUI_LIST_VIEW_SAVESTATE);
+   bool browser_list = mui->list_view_type == MUI_LIST_VIEW_DEFAULT
+         && list && (list->browser_sortable || list->browser_preview);
    /* Use the frame snapshot before running any sublabel callbacks. */
    bool selected_only = (menu_flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY) != 0;
    bool entry_sublabel_enabled =
@@ -8312,7 +8334,8 @@ MUI_NOINLINE static void materialui_render_menu_list(
       entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
       if (node->icon_type == MUI_ICON_TYPE_MENU_CONTENTLESS_CORE)
          entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-      if (entry_value_enabled)
+      if (entry_value_enabled && !(browser_list
+            && materialui_browser_hides_badge(&list->list[i])))
          entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_BASELINE_ENABLED;
       if (entry_sublabel_enabled && (!selected_only || entry_selected))

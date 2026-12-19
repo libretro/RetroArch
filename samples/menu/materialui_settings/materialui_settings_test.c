@@ -1,6 +1,7 @@
 /* Exercise Settings search at tab depth, where an ordinary swipe would
  * switch tabs and therefore dispatch the opposite direction. */
 #include "../../../menu/drivers/materialui.c"
+#include "../../../menu/menu_cbs.h"
 
 static unsigned edits;
 static enum menu_action dispatched;
@@ -115,6 +116,44 @@ int main(void)
       nodes[i].entry_width  = 1280;
       nodes[i].entry_height = 100;
       nodes[i].y = i * 100;
+   }
+
+   /* Check the actual badge callbacks against the default renderer.
+    * Image and archive tags also drive fallback icons. */
+   {
+      static const unsigned types[] = {
+         FILE_TYPE_PLAIN, FILE_TYPE_DIRECTORY, FILE_TYPE_IN_CARCHIVE,
+         FILE_TYPE_MUSIC, FILE_TYPE_MOVIE, FILE_TYPE_IMAGE,
+         FILE_TYPE_IMAGEVIEWER, FILE_TYPE_CARCHIVE
+      };
+      menu_file_list_cbs_t file = {0};
+      results.browser_sortable = true;
+      row[0].actiondata = &file;
+      file.enum_idx = MSG_UNKNOWN;
+      for (i = 0; i < ARRAY_SIZE(types); i++)
+      {
+         enum msg_file_type tag;
+         bool icon;
+         row[0].type = types[i];
+         menu_cbs_init_bind_get_string_representation(&file, "test", "", types[i], 0);
+         MENU_ENTRY_INITIALIZE(entry);
+         entry.flags = MENU_ENTRY_FLAG_VALUE_ENABLED;
+         menu_entry_get_draw(&entry, 0, &results);
+         tag = msg_hash_to_file_type(entry.value);
+         icon = tag == FILE_TYPE_IMAGE || tag == FILE_TYPE_COMPRESSED;
+         if (!entry.value[0] || materialui_browser_hides_badge(&row[0]) == icon
+               || materialui_get_entry_value_type(&mui, entry.value, false,
+                     types[i], tag, 0) != MUI_ENTRY_VALUE_NONE)
+            return 1;
+         file.file_unit = 1;
+         if (materialui_browser_hides_badge(&row[0]))
+            return 1;
+         file.file_unit = 0;
+      }
+      results.browser_sortable = false;
+      row[0].type = 0;
+      row[0].actiondata = &cbs;
+      MENU_ENTRY_INITIALIZE(entry);
    }
 
    disp_get_ptr()->header_height = 80;
