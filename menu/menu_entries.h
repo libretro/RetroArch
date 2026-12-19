@@ -23,6 +23,8 @@
 #include <retro_common_api.h>
 #include <retro_miscellaneous.h>
 
+#include <encodings/utf.h>
+#include <retro_inline.h>
 #include <lists/file_list.h>
 #include <lists/string_list.h>
 
@@ -106,13 +108,22 @@ typedef struct menu_ctx_list
 
 typedef struct menu_search_terms
 {
-   size_t size;
    /* The selection each term was entered at, restored when
     * that term is removed */
    size_t selection[MENU_SEARCH_FILTER_MAX_TERMS];
+   uint8_t size;
+   uint8_t term_bytes[MENU_SEARCH_FILTER_MAX_TERMS];
    bool settings_scope;
    char terms[MENU_SEARCH_FILTER_MAX_TERMS][MENU_SEARCH_FILTER_MAX_LENGTH];
 } menu_search_terms_t;
+
+/* Record the byte count after clipping at a UTF-8 boundary. */
+static INLINE void menu_search_set_term(menu_search_terms_t *search,
+      size_t index, const char *term)
+{
+   search->term_bytes[index] = (uint8_t)utf8cpy(search->terms[index],
+         MENU_SEARCH_FILTER_MAX_LENGTH, term, MENU_SEARCH_FILTER_MAX_LENGTH);
+}
 
 typedef struct menu_entry
 {

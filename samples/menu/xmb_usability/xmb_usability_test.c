@@ -912,7 +912,7 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
    frame.data.search = &search;
    search.settings_scope = true;
    search.size = 1;
-   strcpy(search.terms[0], "Sync");
+   menu_search_set_term(&search, 0, "Sync");
    row.action_right = row.action_left = xmb_test_edit;
    row.action_select = xmb_test_reset;
    list->list[0].actiondata = &row;

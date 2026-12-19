@@ -532,7 +532,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
       if (!cbs->data.search)
          goto finish;
       cbs->data.search->size = 1;
-      strlcpy(cbs->data.search->terms[0], search, sizeof(cbs->data.search->terms[0]));
+      menu_search_set_term(cbs->data.search, 0, search);
       menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
    }
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,

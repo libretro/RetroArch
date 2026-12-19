@@ -983,7 +983,7 @@ static void *menu_rows_alloc(size_t size, const char *strings[3],
    {
       size_t last = search->size - 1;
       search_bytes = last * sizeof(search->terms[0])
-                   + strlen(search->terms[last]) + 1;
+                   + search->term_bytes[last] + 1;
       total += search_bytes;
    }
    for (i = 0; i < ARRAY_SIZE(lengths); i++)

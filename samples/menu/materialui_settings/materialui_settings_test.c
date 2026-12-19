@@ -104,7 +104,7 @@ int main(void)
    frame.data.search = &search;
    search.settings_scope = true;
    search.size = 1;
-   strlcpy(search.terms[0], "Sync", sizeof(search.terms[0]));
+   menu_search_set_term(&search, 0, "Sync");
    cbs.action_left  = swipe_left;
    cbs.action_right = swipe_right;
    for (i = 0; i < 2; i++)

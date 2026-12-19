@@ -2351,7 +2351,7 @@ static void lane_settings_search(void)
    terms.size = 1;
    settings->bools.settings_show_video = true;
    settings->bools.settings_show_audio = true;
-   strcpy(terms.terms[0], "audio latency");
+   menu_search_set_term(&terms, 0, "audio latency");
    menu_settings_search_build(&list, settings, &terms);
    {
       size_t hits = 0;
@@ -2366,7 +2366,7 @@ static void lane_settings_search(void)
             "audio latency appears once across Output and Latency");
    }
    file_list_deinitialize(&list);
-   strcpy(terms.terms[0], "scaling pixel edges");
+   menu_search_set_term(&terms, 0, "scaling pixel edges");
    menu_settings_search_build(&list, settings, &terms);
    i = hdr_list_find(&list, MENU_ENUM_LABEL_VIDEO_SMOOTH);
    CHECK(i < list.size && list.list[i].alt &&
@@ -2374,7 +2374,7 @@ static void lane_settings_search(void)
          "match category and static help, keep the full breadcrumb");
    file_list_deinitialize(&list);
    settings->uints.input_max_users = 2;
-   strcpy(terms.terms[0], "hotkeys");
+   menu_search_set_term(&terms, 0, "hotkeys");
    menu_settings_search_build(&list, settings, &terms);
    CHECK(hdr_list_find(&list, MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY) < list.size,
          "hotkey controls are searchable");
@@ -2387,7 +2387,7 @@ static void lane_settings_search(void)
    }
    CHECK(i < list.size, "hotkey bindings retain the select callback");
    file_list_deinitialize(&list);
-   strcpy(terms.terms[0], "port 1 controls");
+   menu_search_set_term(&terms, 0, "port 1 controls");
    menu_settings_search_build(&list, settings, &terms);
    for (i = 0; i < list.size; i++)
    {
@@ -2399,7 +2399,7 @@ static void lane_settings_search(void)
    }
    CHECK(i < list.size, "player one bindings resolve to the correct port");
    file_list_deinitialize(&list);
-   strcpy(terms.terms[0], "port 2 controls");
+   menu_search_set_term(&terms, 0, "port 2 controls");
    menu_settings_search_build(&list, settings, &terms);
    {
       size_t binds = 0;
@@ -2417,7 +2417,7 @@ static void lane_settings_search(void)
    }
    settings->uints.input_max_users = users;
    file_list_deinitialize(&list);
-   strcpy(terms.terms[0], "video_smooth");
+   menu_search_set_term(&terms, 0, "video_smooth");
    menu_settings_search_build(&list, settings, &terms);
    i = hdr_list_find(&list, MENU_ENUM_LABEL_VIDEO_SMOOTH);
    CHECK(i < list.size, "find nested setting by config key");

@@ -118,8 +118,7 @@ static void check_unicode_headers(ozone_handle_t *ozone)
    CHECK(strlen(ozone->title_context) == sizeof(ozone->title_context) - 2,
          "bounded context header splits a UTF-8 character");
    search->size = 1;
-   utf8cpy(search->terms[0], sizeof(search->terms[0]), source,
-         sizeof(search->terms[0]));
+   menu_search_set_term(search, 0, source);
    strlcpy(title, "Title", sizeof(title));
    menu_entries_search_append_terms_string(title, sizeof(title));
    CHECK(strlen(title) == sizeof(title) - 2
@@ -1625,7 +1624,7 @@ static void check_settings_search_right(ozone_handle_t *ozone)
    ozone->tab_selection[0] = 1;
    search.size = 1;
    search.settings_scope = true;
-   strcpy(search.terms[0], "Sync");
+   menu_search_set_term(&search, 0, "Sync");
    frame.data.search = &search;
    tab.label = (char*)MENU_ENUM_LABEL_SETTINGS_TAB_STR;
    tab.actiondata = &frame;
