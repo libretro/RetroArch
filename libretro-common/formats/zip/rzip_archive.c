@@ -356,13 +356,15 @@ static int rzip_open_internal(rzip_archive_t **out, const uint8_t *data,
    }
 
    res = RZIP_ERROR_MEM;
-   if (!(a->entries = (rzip_entry_t*)calloc(n ? n : 1, sizeof(*a->entries))))
+   /* The parse loop initializes every entry and lazy location flag. */
+   if ((n && (size_t)-1 / n < sizeof(*a->entries))
+         || !(a->entries = (rzip_entry_t*)malloc((n ? n : 1) * sizeof(*a->entries))))
       goto fail;
    if (!(a->names = (char*)malloc(name_bytes ? name_bytes : 1)))
       goto fail;
    a->num_entries = n;
-   if (lazy && n && !(a->located = (retro_atomic_int_t*)calloc(n,
-               sizeof(*a->located))))
+   if (lazy && n && ((size_t)-1 / n < sizeof(*a->located)
+         || !(a->located = (retro_atomic_int_t*)malloc(n * sizeof(*a->located)))))
       goto fail;
 
    name_out = a->names;
