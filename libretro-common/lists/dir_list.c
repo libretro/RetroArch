@@ -516,36 +516,6 @@ static bool dir_list_filter_matches(const char *ext,
    return false;
 }
 
-/* Flat sinks pass the name itself. A joined path may be truncated
- * or contain an archive delimiter, so classify it separately. */
-static bool dir_list_classify_file(const char *name, const char *path,
-      const char *filter, const unsigned char *lengths,
-      bool include_compressed, int *type)
-{
-   const char *ext = NULL;
-   if (filter)
-   {
-      ext = path_get_extension(name);
-      if (dir_list_filter_matches(filter, lengths, ext))
-      {
-         *type = RARCH_PLAIN_FILE;
-         return true;
-      }
-      if (!include_compressed)
-         return false;
-   }
-
-   if (!ext || path != name)
-      ext = path_get_extension(path);
-   if (path_extension_is_compressed(ext))
-      *type = RARCH_COMPRESSED_ARCHIVE;
-   else if (filter)
-      return false;
-   else
-      *type = RARCH_FILETYPE_UNSET;
-   return true;
-}
-
 /**
  * dir_list_read:
  * @dir                : directory path.
@@ -587,6 +557,25 @@ static size_t dir_list_child_path(char *path, size_t len, const char *name)
    room   = PATH_MAX_LENGTH - len;
    copied = strlcpy(path + len, name, room);
    return copied < room ? len + copied : PATH_MAX_LENGTH;
+}
+
+/* The prefix includes its separator. Skip overlong paths just as
+ * dir_list_child_path does, without publishing a truncated name. */
+static bool dir_list_append_match(struct string_list *list,
+      const char *path, size_t prefix, const char *name)
+{
+   union string_list_elem_attr attr;
+   size_t len = strlen(name);
+   char *stored;
+   if (len >= PATH_MAX_LENGTH - prefix)
+      return true;
+   attr.i = RARCH_PLAIN_FILE;
+   stored = string_list_append_alloc(list, prefix + len, attr);
+   if (!stored)
+      return false;
+   memcpy(stored, path, prefix);
+   memcpy(stored + prefix, name, len);
+   return true;
 }
 
 /* @dir_len : length of the current directory prefix already sitting
@@ -649,19 +638,11 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
          if (dir_list_filter_matches(ctx->ext, ctx->lengths,
                   path_get_extension(name)))
          {
-            size_t len = strlen(name);
-            char *stored;
-            if (len >= PATH_MAX_LENGTH - dir_len)
-               continue;
-            attr.i = RARCH_PLAIN_FILE;
-            stored = string_list_append_alloc(ctx->list, dir_len + len, attr);
-            if (!stored)
+            if (!dir_list_append_match(ctx->list, path, dir_len, name))
             {
                retro_closedir(entry);
                return -1;
             }
-            memcpy(stored, path, dir_len);
-            memcpy(stored + dir_len, name, len);
             continue;
          }
          if (!ctx->include_compressed)
@@ -951,6 +932,9 @@ int dir_list_iter_step(dir_list_iter_t *iter,
       struct RDIR *entry                = frame->entry;
       size_t dir_len                    = frame->dir_len;
       const char *name;
+      const char *ext = NULL;
+      bool is_dir;
+      bool matched = false;
       const char *candidate;
       size_t _len;
       union string_list_elem_attr attr;
@@ -997,6 +981,25 @@ int dir_list_iter_step(dir_list_iter_t *iter,
             continue;
       }
 
+      /* Reject unmatched files before copying a path or measuring a
+       * list name. Directories still participate in recursive walks. */
+      is_dir = retro_dirent_is_dir(entry, NULL);
+      if (!is_dir && iter->ext)
+      {
+         ext = path_get_extension(name);
+         matched = dir_list_filter_matches(iter->ext, iter->lengths, ext);
+         if (matched && path && !iter->collect_stat)
+         {
+            if (dir_len && path[dir_len - 1] != '/' && path[dir_len - 1] != '\\')
+               path[dir_len++] = '/';
+            if (!dir_list_append_match(iter->list, path, dir_len, name))
+               goto fail;
+            continue;
+         }
+         if (!matched && !iter->include_compressed)
+            continue;
+      }
+
       /* A flat sink consumes the dirent name before the next read.
        * Only full-path lists need the mutable prefix buffer. */
       candidate = name;
@@ -1014,7 +1017,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
             continue;
       }
 
-      if (retro_dirent_is_dir(entry, NULL))
+      if (is_dir)
       {
          /* Exclude this frequent hidden dir on platforms which can not handle hidden attribute */
          if (!iter->include_hidden && strcmp(name, "System Volume Information") == 0)
@@ -1065,9 +1068,21 @@ int dir_list_iter_step(dir_list_iter_t *iter,
             continue;
          attr.i = RARCH_DIRECTORY;
       }
-      else if (!dir_list_classify_file(name, candidate, iter->ext,
-               iter->lengths, iter->include_compressed, &attr.i))
-         continue;
+      else if (matched)
+         attr.i = RARCH_PLAIN_FILE;
+      else
+      {
+         /* A joined path may contain an archive delimiter. Only flat
+          * listings can reuse the extension of the borrowed name. */
+         if (!ext || path)
+            ext = path_get_extension(candidate);
+         if (path_extension_is_compressed(ext))
+            attr.i = RARCH_COMPRESSED_ARCHIVE;
+         else if (iter->ext)
+            continue;
+         else
+            attr.i = RARCH_FILETYPE_UNSET;
+      }
 
       if (iter->collect_stat && (iter->collect_mtime || attr.i != RARCH_DIRECTORY))
       {
