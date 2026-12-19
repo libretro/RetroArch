@@ -37,6 +37,13 @@ with tempfile.TemporaryDirectory() as work:
             for entry in entries:
                 archive.writestr(zipfile.ZipInfo("menu/" + entry),
                                  entry.encode() * (3 if entry == "2" else 40000))
+    # Change one byte without moving any local records. The remaining
+    # directory entries should be copied from the original archive.
+    for name, value in (("assets/icons.zip", b"a"), ("updated.zip", b"b")):
+        with zipfile.ZipFile(name, "w") as archive:
+            for i in range(512):
+                payload = value if i == 7 else b"a"
+                archive.writestr(zipfile.ZipInfo(f"icons/{i:03}"), payload + bytes(63))
     # Cut a real ZIP across its local headers, names, stored and deflated
     # payloads and central directory. The base has no "menu/new" entry.
     base = Path("old.zip").read_bytes()

@@ -740,34 +740,40 @@ static int offset_cmp(const void *a, const void *b)
 }
 
 static size_t make_delta(layer_t *base, size_t size, layer_t *next,
-      size_t len, uint8_t **out)
+      size_t len, uint8_t **out, uint32_t *crc)
 {
    size_t capacity = 0;
    delta_header_t h;
-   member_t **order;
+   member_t **order = NULL;
    size_t pos = 0, used = sizeof(h);
    unsigned i;
-   if (!(order = (member_t**)calloc(next->count, sizeof(*order))))
-      return 0;
-   for (i = 0; i < next->count; i++)
-      order[i] = next->members + i;
-   qsort(order, next->count, sizeof(*order), offset_cmp);
-   h.magic = ZIP_DELTA_MAGIC;
-   h.base_crc = encoding_crc32(0, base->bytes, size);
-   h.crc = encoding_crc32(0, next->bytes, len);
-   h.length = (uint32_t)len;
+   /* Name order usually matches physical order in buildbot archives. */
+   for (i = 1; i < next->count; i++)
+      if (next->members[i - 1].entry->data_off > next->members[i].entry->data_off)
+      {
+         if (!(order = (member_t**)calloc(next->count, sizeof(*order))))
+            return 0;
+         for (i = 0; i < next->count; i++)
+            order[i] = next->members + i;
+         qsort(order, next->count, sizeof(*order), offset_cmp);
+         break;
+      }
 
-   for (i = 0; i <= next->count; i++)
+   for (i = 0; pos < len; )
    {
       delta_record_t r = {0};
       size_t end = len;
       if (i < next->count)
       {
-         const rzip_entry_t *e = order[i]->entry;
-         unsigned j = member_index(base->members, base->count, e->name, true);
+         const rzip_entry_t *e = order ? order[i]->entry : next->members[i].entry;
+         unsigned j;
          const rzip_entry_t *b;
-         if (j == base->count || e->data_off < pos || e->data_off > len
+         i++;
+         if (e->data_off < pos || e->data_off > len
                || e->csize > len - e->data_off || e->csize <= sizeof(r))
+            continue;
+         j = member_index(base->members, base->count, e->name, true);
+         if (j == base->count)
             continue;
          b = rzip_archive_entry(base->zip, base->members[j].index);
          if (b->csize != e->csize
@@ -777,8 +783,42 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
          end = (size_t)e->data_off;
          r.offset = (uint32_t)b->data_off;
          r.length = (uint32_t)e->csize;
+      }
+      else
+      {
+         /* A few changed CRCs can leave almost the entire central
+          * directory identical. Find another matching block at the
+          * same distance from EOF, then extend it in both directions. */
+         uint64_t cd = rzip_archive_directory_offset(next->zip);
+         if (cd < len)
+         {
+            size_t at = pos > cd ? pos : (size_t)cd;
+            if (len - at > size)
+               at = len - size;
+            for (; len - at >= 256; at += 256)
+            {
+               size_t off = size - (len - at);
+               if (!memcmp(base->bytes + off, next->bytes + at, 256))
+               {
+                  end = at;
+                  r.offset = (uint32_t)off;
+                  r.length = 256;
+                  break;
+               }
+            }
+         }
+      }
+      if (r.length)
+      {
          /* Keep contiguous runs together, including identical local
           * headers, descriptors and central directory records. */
+         while (end - pos >= 1024 && r.offset >= 1024 &&
+               !memcmp(base->bytes + r.offset - 1024, next->bytes + end - 1024, 1024))
+         {
+            end -= 1024;
+            r.offset -= 1024;
+            r.length += 1024;
+         }
          while (end > pos && r.offset &&
                base->bytes[r.offset - 1] == next->bytes[end - 1])
          {
@@ -786,6 +826,9 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
             r.offset--;
             r.length++;
          }
+         while (size - r.offset - r.length >= 1024 && len - end - r.length >= 1024 &&
+               !memcmp(base->bytes + r.offset + r.length, next->bytes + end + r.length, 1024))
+            r.length += 1024;
          while (r.offset + r.length < size && end + r.length < len &&
                base->bytes[r.offset + r.length] == next->bytes[end + r.length])
             r.length++;
@@ -818,7 +861,14 @@ static size_t make_delta(layer_t *base, size_t size, layer_t *next,
    }
    free(order);
    if (used)
+   {
+      h.magic = ZIP_DELTA_MAGIC;
+      h.base_crc = encoding_crc32(0, base->bytes, size);
+      h.crc = encoding_crc32(0, next->bytes, len);
+      h.length = (uint32_t)len;
+      *crc = h.crc;
       memcpy(*out, &h, sizeof(h));
+   }
    return used;
 }
 
@@ -1116,6 +1166,7 @@ bool file_archive_install_take(unsigned slot, const char *root, const char *name
    layer_t *base;
    uint8_t *buf = NULL;
    layer_t *next;
+   uint32_t delta_crc = 0;
    bool ok = false;
    unsigned i;
    if (slot >= 2 || !data || len < 32 || len > ZIP_LIMIT
@@ -1155,7 +1206,7 @@ bool file_archive_install_take(unsigned slot, const char *root, const char *name
          ok = !path_is_valid(delta) || filestream_delete(delta) == 0;
          goto done;
       }
-      n = make_delta(base, base->length, next, len, &buf);
+      n = make_delta(base, base->length, next, len, &buf, &delta_crc);
       drop_layer(base);
       if (n)
       {
@@ -1178,7 +1229,7 @@ done:
          if (strlcpy(v.tag, etag, sizeof(v.tag)) < sizeof(v.tag))
          {
             v.source = source;
-            v.crc = encoding_crc32(0, data, len);
+            v.crc = next->from_delta ? delta_crc : encoding_crc32(0, data, len);
             if (!filestream_matches_buf(path, &v, sizeof(v)))
                filestream_write_file_atomic(path, &v, sizeof(v));
          }
