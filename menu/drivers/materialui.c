@@ -6956,7 +6956,14 @@ static void materialui_render_menu_entry_default(
             if (entry_selected && menu_setting_has_diagram(entry) && usable_width > 0)
             {
                unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 6);
-               if (menu_setting_needs_five_chars(entry->enum_idx))
+               const char *turbo = menu_turbo_measure(entry->enum_idx);
+               if (turbo)
+               {
+                  unsigned reserve = font_driver_get_message_width(mui->font_data.list.font,
+                        turbo, strlen(turbo), 1.0f) + mui->font_data.list.glyph_width;
+                  entry_value_width = MAX(entry_value_width, reserve);
+               }
+               else if (menu_setting_needs_five_chars(entry->enum_idx))
                   entry_value_width = MAX(entry_value_width, 6 * mui->font_data.list.glyph_width);
                else if (menu_setting_is_runahead_count(entry->enum_idx))
                   entry_value_width = MAX(entry_value_width, 3 * mui->font_data.list.glyph_width);

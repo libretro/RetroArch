@@ -6546,7 +6546,14 @@ XMB_NOINLINE static int xmb_draw_item(
          unsigned w;
          uint32_t meter_color;
          /* Keep the meter fixed across changes in sign or digit count. */
-         if (menu_setting_needs_five_chars(entry->enum_idx))
+         const char *turbo = menu_turbo_measure(entry->enum_idx);
+         if (turbo)
+         {
+            float reserve = font_driver_get_message_width(xmb->font, turbo,
+                  strlen(turbo), 1.0f) + xmb->font_size * 0.75f;
+            offset = MAX(offset, reserve);
+         }
+         else if (menu_setting_needs_five_chars(entry->enum_idx))
             offset = MAX(offset, xmb->font_size * 4.0f);
          else if (menu_setting_is_runahead_count(entry->enum_idx))
             offset = MAX(offset, xmb->font_size * 1.75f);

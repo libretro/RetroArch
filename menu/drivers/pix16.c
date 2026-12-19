@@ -3200,6 +3200,7 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
    size_t units;
    size_t cols;
    int width;
+   const char *turbo;
 
    /* File badges and formatted metadata already have an ASCII
     * column count. Hidden badges never reach this function. */
@@ -3257,6 +3258,11 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return cols;
    if (menu_picker_channel(&pix->entry))
       cols = MAX(cols, 3);
+   else if (selected && (turbo = menu_turbo_measure(pix->entry.enum_idx)))
+   {
+      size_t reserve = pix16_measure_units(turbo, 24);
+      cols = MAX(cols, (MIN(reserve, 24u) + 1) / 2);
+   }
    else if (selected && menu_setting_needs_five_chars(pix->entry.enum_idx))
       cols = MAX(cols, 5);
    else if (selected && menu_setting_is_runahead_count(pix->entry.enum_idx))

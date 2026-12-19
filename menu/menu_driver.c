@@ -5969,6 +5969,15 @@ static void menu_diagram_draw(const menu_entry_t *entry,
    if (id == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
          || id == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE)
    {
+      /* Give short cycles half the travel. Zero duty follows half
+       * the current period and remains a separate stop. */
+      if (entry && value >= s->min && value <= s->max)
+      {
+         float fraction = value <= 10 ? (value - s->min) / (10.0f - s->min)
+               : 1.0f + (value - 10.0f) / (s->max - 10.0f);
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
+               fraction * 0.5f);
+      }
       menu_turbo_draw(id == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
             ? value : settings->uints.input_turbo_period,
             id == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE
@@ -12601,6 +12610,10 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
    else if (s->enum_idx == MENU_ENUM_LABEL_REWIND_GRANULARITY)
       value = menu_rewind_steps[(unsigned)(fraction * (ARRAY_SIZE(menu_rewind_steps) - 1) + 0.5f)];
 #endif
+   else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
+         || s->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE)
+      value = fraction <= 0.5f ? s->min + 2.0f * fraction * (10.0f - s->min)
+            : 10.0f + (2.0f * fraction - 1.0f) * (s->max - 10.0f);
    else if (s->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO)
    {
       float pos = fraction * 28.0f;

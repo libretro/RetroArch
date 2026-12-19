@@ -1033,6 +1033,13 @@ static INLINE bool menu_setting_is_response(const menu_entry_t *entry)
           || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE);
 }
 
+static INLINE const char *menu_turbo_measure(enum msg_hash_enums id)
+{
+   if (id == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE)
+      return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TURBO_DUTY_CYCLE_HALF);
+   return id == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD ? "100" : NULL;
+}
+
 /* Reserve five characters for 32768 frames or a rate up to 50.0x. */
 static INLINE bool menu_setting_needs_five_chars(enum msg_hash_enums id)
 {
