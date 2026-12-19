@@ -15,6 +15,7 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <malloc.h>
 
@@ -73,6 +74,11 @@ typedef struct wiiusb_hid
 
 struct wiiusb_adapter
 {
+   /* The adapter starts on a 32-byte boundary. Keep each USB buffer
+    * on whole cache lines, separate from the other and from state. */
+   uint8_t data[128];
+   uint8_t send_control_buffer[128];
+
    wiiusb_hid_t *hid;
    struct wiiusb_adapter *next;
 
@@ -85,10 +91,8 @@ struct wiiusb_adapter
    int32_t endpoint_out_max_size;
 
    int32_t slot;
-   uint8_t *data;
 
    uint8_t  send_control_type;
-   uint8_t *send_control_buffer;
    uint32_t send_control_size;
 };
 
@@ -183,7 +187,7 @@ static void wiiusb_hid_device_send_control(void *data,
 {
    uint8_t control_type;
    struct wiiusb_adapter *adapter = (struct wiiusb_adapter*)data;
-   if (!adapter || !s || !adapter->send_control_buffer)
+   if (!adapter || !s)
       return;
 
    /* One message at a time.  The buffer is a single mailbox the poll
@@ -199,7 +203,7 @@ static void wiiusb_hid_device_send_control(void *data,
    /* first byte contains the type of control to use
     * which can be NONE, INT_MSG, CTRL_MSG, CTRL_MSG2; the payload is
     * what follows, and the mailbox is 128 bytes. */
-   if (len < 1 || len - 1 > 128)
+   if (len < 1 || len - 1 > sizeof(adapter->send_control_buffer))
       return;
    control_type               = s[0];
    adapter->send_control_size = len - 1;
@@ -285,8 +289,6 @@ static int32_t wiiusb_hid_release_adapter(struct wiiusb_adapter *adapter)
 
    pad_connection_pad_deinit(&hid->connections[adapter->slot], adapter->slot);
 
-   free(adapter->send_control_buffer);
-   free(adapter->data);
    free(adapter);
 
    return 0;
@@ -341,18 +343,19 @@ static int wiiusb_hid_add_adapter(void *data, usb_device_entry *dev)
    usb_devdesc desc;
    const char        *device_name = NULL;
    wiiusb_hid_t              *hid = (wiiusb_hid_t*)data;
-   struct wiiusb_adapter *adapter = (struct wiiusb_adapter*)
-      calloc(1, sizeof(struct wiiusb_adapter));
-
-   if (!adapter)
-      return -1;
+   struct wiiusb_adapter *adapter;
 
    if (!hid)
+      return -1;
+
+   adapter = (struct wiiusb_adapter*)memalign(32, sizeof(*adapter));
+   if (!adapter)
    {
-      free(adapter);
       RARCH_ERR("[wiiusb] Allocation of adapter failed.\n");
       return -1;
    }
+   memset(adapter, 0, sizeof(*adapter));
+   adapter->slot = -1;
 
    if (USB_OpenDevice(dev->device_id, dev->vid, dev->pid, &adapter->handle) < 0)
    {
@@ -364,23 +367,15 @@ static int wiiusb_hid_add_adapter(void *data, usb_device_entry *dev)
 
    adapter->device_id = dev->device_id;
 
-   USB_GetDescriptors(adapter->handle, &desc);
+   if (USB_GetDescriptors(adapter->handle, &desc) < 0)
+      goto close_device;
 
    wiiusb_get_description(dev, adapter, &desc);
 
-   if (adapter->endpoint_in == 0)
+   if (!adapter->endpoint_in || adapter->endpoint_in_max_size <= 0
+         || (size_t)adapter->endpoint_in_max_size > sizeof(adapter->data))
    {
       RARCH_ERR("[wiiusb] Could not find HID config for device.\n");
-      goto error;
-   }
-
-   /* Allocate mem for the send control buffer, 32bit aligned */
-   adapter->send_control_type   = WIIUSB_SC_NONE;
-   adapter->send_control_buffer = (uint8_t*)memalign(32, 128);
-
-   if (!adapter->send_control_buffer)
-   {
-      RARCH_ERR("[wiiusb] Error creating send control buffer.\n");
       goto error;
    }
 
@@ -399,7 +394,6 @@ static int wiiusb_hid_add_adapter(void *data, usb_device_entry *dev)
       goto error;
    }
 
-   adapter->data      = (uint8_t*)memalign(32, 128);
    adapter->hid       = hid;
    adapter->next      = hid->adapters_head;
    hid->adapters_head = adapter;
@@ -421,12 +415,12 @@ static int wiiusb_hid_add_adapter(void *data, usb_device_entry *dev)
    return 0;
 
 error:
-   if (adapter->send_control_buffer)
-      free(adapter->send_control_buffer);
-   if (adapter)
-      free(adapter);
+   if (adapter->slot >= 0)
+      pad_connection_pad_deinit(&hid->connections[adapter->slot], adapter->slot);
    USB_FreeDescriptors(&desc);
+close_device:
    USB_CloseDevice(&adapter->handle);
+   free(adapter);
    return -1;
 }
 
@@ -453,14 +447,10 @@ static void wiiusb_hid_scan_for_devices(wiiusb_hid_t *hid)
 {
    unsigned i;
    u8 count;
-   usb_device_entry *dev_entries = (usb_device_entry *)
-      calloc(MAX_USERS, sizeof(*dev_entries));
-
-   if (!dev_entries)
-      goto error;
+   usb_device_entry dev_entries[MAX_USERS];
 
    if (USB_GetDeviceList(dev_entries, MAX_USERS, USB_CLASS_HID, &count) < 0)
-      goto error;
+      return;
 
    for (i = 0; i < count; i++)
    {
@@ -471,10 +461,6 @@ static void wiiusb_hid_scan_for_devices(wiiusb_hid_t *hid)
       if (dev_entries[i].vid > 0 && dev_entries[i].pid > 0)
          wiiusb_hid_add_adapter(hid, &dev_entries[i]);
    }
-
-error:
-   if (dev_entries)
-      free(dev_entries);
 }
 
 static void wiiusb_hid_poll_thread(void *data)
