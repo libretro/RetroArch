@@ -1553,6 +1553,12 @@ public class RetroActivityCommon extends NativeActivity
         | ((height & ~0xffff) != 0 ? 0xffff : height);
   }
 
+  /** Android's app density includes the user's display size setting. */
+  public int getDisplayDensityDpi()
+  {
+    return getResources().getDisplayMetrics().densityDpi;
+  }
+
   /** Width and height in the upper 16 bits each, millihertz in the low 32.
    * Zero asks native code to use the mode list fallback. */
   public long getCurrentDisplayInfo()

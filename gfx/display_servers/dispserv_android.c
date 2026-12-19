@@ -485,52 +485,31 @@ static void android_display_server_get_video_output_prev(void *data)
    android_display_server_step_video_output(data, -1);
 }
 
-/* getResources().getDisplayMetrics().densityDpi; 0 when it cannot be
- * read.  What Android itself scales by, including the user's display
- * size setting. */
+/* The caller caches the result. Resolve the method only when the
+ * system property did not supply a density. */
 static int android_display_density_dpi(void)
 {
    JNIEnv *env = jni_thread_getenv();
+   jobject activity;
    jclass cls;
    jmethodID mid;
-   jfieldID fid;
-   jobject res;
-   jobject dm;
-   jint dpi    = 0;
+   jint dpi;
 
    if (!env || !g_android || !g_android->activity)
       return 0;
 
-   cls = (*env)->GetObjectClass(env, g_android->activity->clazz);
-   mid = (*env)->GetMethodID(env, cls, "getResources",
-         "()Landroid/content/res/Resources;");
-   (*env)->DeleteLocalRef(env, cls);
-   if ((*env)->ExceptionCheck(env) || !mid)
+   activity = g_android->activity->clazz;
+   if (!activity)
+      return 0;
+   cls = (*env)->GetObjectClass(env, activity);
+   if (!cls)
       goto fail;
-   res = (*env)->CallObjectMethod(env, g_android->activity->clazz, mid);
-   if ((*env)->ExceptionCheck(env) || !res)
+   mid = (*env)->GetMethodID(env, cls, "getDisplayDensityDpi", "()I");
+   (*env)->DeleteLocalRef(env, cls);
+   if (!mid)
       goto fail;
 
-   cls = (*env)->GetObjectClass(env, res);
-   mid = (*env)->GetMethodID(env, cls, "getDisplayMetrics",
-         "()Landroid/util/DisplayMetrics;");
-   (*env)->DeleteLocalRef(env, cls);
-   if ((*env)->ExceptionCheck(env) || !mid)
-   {
-      (*env)->DeleteLocalRef(env, res);
-      goto fail;
-   }
-   dm = (*env)->CallObjectMethod(env, res, mid);
-   (*env)->DeleteLocalRef(env, res);
-   if ((*env)->ExceptionCheck(env) || !dm)
-      goto fail;
-
-   cls = (*env)->GetObjectClass(env, dm);
-   fid = (*env)->GetFieldID(env, cls, "densityDpi", "I");
-   (*env)->DeleteLocalRef(env, cls);
-   if (!(*env)->ExceptionCheck(env) && fid)
-      dpi = (*env)->GetIntField(env, dm, fid);
-   (*env)->DeleteLocalRef(env, dm);
+   dpi = (*env)->CallIntMethod(env, activity, mid);
    if ((*env)->ExceptionCheck(env))
       goto fail;
    return dpi > 0 ? (int)dpi : 0;
