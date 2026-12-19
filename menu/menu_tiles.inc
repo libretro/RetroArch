@@ -15,7 +15,7 @@ typedef struct menu_tile
 typedef struct menu_tile_sort
 {
    unsigned key, focus, density, actions;
-   enum msg_hash_enums item[10];
+   enum msg_hash_enums item[11];
    float opening, density_position;
    bool available, open, descending;
 } menu_tile_sort_t;
@@ -1003,12 +1003,13 @@ fail:
 static void menu_tiles_open_actions(const char *path)
 {
    menu_tile_sort_t *panel = &tiles.sort;
+   bool can_transfer = menu_tiles_can_transfer(path);
+   bool can_select = can_transfer && !menu_dirwalk_pending() &&
+         !menu_displaylist_filebrowser_pending();
    panel->open = true;
    panel->actions = 0;
    if (tiles_marks.count)
    {
-      bool can_select = menu_tiles_can_transfer(path) && !menu_dirwalk_pending() &&
-            !menu_displaylist_filebrowser_pending();
       panel->item[panel->actions++] = MSG_TILES_COPY_SELECTED;
 #ifdef MENU_TILES_NATIVE_MOVE
       if (menu_tiles_can_move(&tiles_marks))
@@ -1034,7 +1035,7 @@ static void menu_tiles_open_actions(const char *path)
       panel->item[panel->actions++] = MENU_ENUM_LABEL_VALUE_INFORMATION;
    if (panel->available && !tiles_in_archive)
    {
-      if (menu_tiles_can_transfer(path))
+      if (can_transfer)
       {
          if (menu_tiles_file_type(tiles_press_type))
          {
@@ -1044,6 +1045,8 @@ static void menu_tiles_open_actions(const char *path)
 #endif
             panel->item[panel->actions++] = MSG_TILES_SELECT_FILES;
          }
+         if (can_select)
+            panel->item[panel->actions++] = MSG_TILES_SELECT_CLIPBOARD;
          if (tiles_clipboard.count)
          {
             panel->item[panel->actions++] = MSG_TILES_CLEAR_CLIPBOARD;

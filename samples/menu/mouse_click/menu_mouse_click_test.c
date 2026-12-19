@@ -1175,6 +1175,20 @@ static void tiles_batch(const char *fixture, unsigned ok, unsigned cancel)
    tiles_select_files(ok);
    tiles_pad(cancel);
    CHECK(stack_depth() == depth, "Back left the folder instead of clearing marks");
+   /* Start from an unmarked file with a pending file clipboard. */
+   strlcpy(clipboard_path, "2.png\n8.png", sizeof(clipboard_path));
+   touch_at(-16000, 2000);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   lift_touch();
+   for (i = 0; i < 6; i++)
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
+   tiles_pad(ok);
+   clipboard_path[0] = 0;
+   tiles_group_action(ok, 6);
+   CHECK(string_is_equal(clipboard_path, "2.png\n8.png"),
+         "direct selection included the pressed file or missed an offscreen file");
+   tiles_pad(cancel);
+   CHECK(stack_depth() == depth, "direct clipboard selection changed folders");
    /* Start with 0 and 1 marked. Inverting must copy only 2 through 8. */
    {
       unsigned pass;
@@ -1666,7 +1680,7 @@ static void lane_tiles(const char *driver, const char *fixture)
          /* Tap Copy File, then use the independent text clipboard to
           * navigate without replacing the internal file selection. */
          tiles_item_panel();
-         touch_at(0, -1300);
+         touch_at(0, -3800);
          lift_touch();
          {
             char parent_file[720];
@@ -1710,20 +1724,20 @@ static void lane_tiles(const char *driver, const char *fixture)
             /* The file panel now includes a paste action. Click Cut File. */
             tiles_item_panel();
             held.x = 360;
-            held.y = 444;
+            held.y = 411;
             frames(2);
             held.left = true;
             frames(2);
             held.left = false;
             frames(3);
-            /* Clear File Clipboard is five rows up from Open. Once the
-             * transfer actions disappear, that position is Cut File. */
+            /* Clear File Clipboard is five rows up from Open. With an
+             * empty clipboard, Cut File is six rows up. */
             {
                unsigned pass, step;
                for (pass = 0; pass < 2; pass++)
                {
                   tiles_item_panel();
-                  for (step = 0; step < 5; step++)
+                  for (step = 0; step < 5 + pass; step++)
                      tiles_pad(RETRO_DEVICE_ID_JOYPAD_UP);
                   tiles_pad(ok);
                   CHECK(path_get_size(path) == 300001 && path_get_size(dest) == 300001,
