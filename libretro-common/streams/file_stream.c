@@ -3371,14 +3371,22 @@ char *filestream_getline(RFILE *stream)
    }
 
    span = stream->rbuf + stream->rbuf_pos;
-   nl = (const uint8_t*)memchr(span, '\n', stream->rbuf_len - stream->rbuf_pos);
-   if (!nl)
-      return filestream_getline_slow(stream, 1);
-
-   len = (size_t)(nl - span);
-   if (!(line = (char*)malloc(len + 1)))
-      return NULL;
-   memcpy(line, span, len);
+   if (*span == '\n')
+   {
+      len = 0;
+      if (!(line = (char*)malloc(1)))
+         return NULL;
+   }
+   else
+   {
+      nl = (const uint8_t*)memchr(span, '\n', stream->rbuf_len - stream->rbuf_pos);
+      if (!nl)
+         return filestream_getline_slow(stream, 1);
+      len = (size_t)(nl - span);
+      if (!(line = (char*)malloc(len + 1)))
+         return NULL;
+      memcpy(line, span, len);
+   }
    line[len] = '\0';
    stream->rbuf_pos += len + 1;
    if (stream->rbuf_pos == stream->rbuf_len)
