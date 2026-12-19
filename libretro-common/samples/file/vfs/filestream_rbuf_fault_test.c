@@ -157,6 +157,7 @@ static unsigned long vfs_tell_calls;
 static unsigned long vfs_read_calls;
 static bool          vfs_tell_fails;
 static bool          vfs_seek_fails;
+static unsigned      vfs_read_limit;
 
 static int64_t shim_seek(libretro_vfs_implementation_file *stream,
       int64_t offset, int whence)
@@ -178,6 +179,8 @@ static int64_t shim_read(libretro_vfs_implementation_file *stream,
       void *s, uint64_t len)
 {
    vfs_read_calls++;
+   if (vfs_read_limit && len > vfs_read_limit)
+      len = vfs_read_limit;
    return retro_vfs_file_read_impl(stream, s, len);
 }
 
@@ -801,6 +804,32 @@ static void case_getline(void)
    free(bytes);
 }
 
+static void case_getc_short_reads(void)
+{
+   RFILE *fp;
+   char byte;
+   reset_counters();
+   fp = filestream_open(FIXTURE_PATH, RETRO_VFS_FILE_ACCESS_READ, 0);
+   CHECK(fp != NULL, "getc: open short-read fixture");
+   if (!fp)
+      return;
+   vfs_read_limit = 1;
+   CHECK(filestream_getc(fp) == fixture[0] && filestream_tell(fp) == 1,
+         "getc: one byte leaves no unread lookahead");
+   vfs_read_limit = 3;
+   CHECK(filestream_getc(fp) == fixture[1] && filestream_tell(fp) == 2,
+         "getc: retain the rest of a short read");
+   CHECK(filestream_read(fp, &byte, 1) == 1 && byte == fixture[2],
+         "getc: bulk read resumes at the second buffered byte");
+   CHECK(filestream_seek(fp, -1, RETRO_VFS_SEEK_POSITION_CURRENT) == 0
+         && filestream_getc(fp) == fixture[2], "getc: relative seek with lookahead");
+   CHECK(filestream_seek(fp, -1, RETRO_VFS_SEEK_POSITION_END) == 0
+         && filestream_getc(fp) == fixture[fixture_len - 1]
+         && filestream_getc(fp) == EOF, "getc: single final byte before EOF");
+   vfs_read_limit = 0;
+   filestream_close(fp);
+}
+
 int main(void)
 {
    if (!make_fixture())
@@ -815,6 +844,7 @@ int main(void)
          (unsigned long)fixture_len, RBUF_LEN);
 
    case_baseline();
+   case_getc_short_reads();
    case_tell_failure_is_latched();
    case_tell_latch_clears_on_seek();
    case_failed_seek_keeps_the_latch();

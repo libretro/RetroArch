@@ -415,7 +415,7 @@ static INLINE bool filestream_rbuf_discard(RFILE *stream, bool writing)
 }
 
 /* Refill the lookahead from the current underlying position.
- * Returns 1 with at least one byte buffered, 0 at end of file or on a
+ * Returns 1 with at least one byte read, 0 at end of file or on a
  * read error (the raw read has set err_flag for the latter, matching
  * what the old one-byte filestream_read() did), or -1 when no buffer
  * could be allocated or the handle cannot report a position - in both
@@ -428,7 +428,7 @@ static INLINE bool filestream_rbuf_discard(RFILE *stream, bool writing)
 #if defined(__GNUC__) && (__GNUC__ >= 4)
 __attribute__((noinline))
 #endif
-static int filestream_rbuf_refill(RFILE *stream)
+static int filestream_rbuf_refill(RFILE *stream, bool consume_first)
 {
    int64_t off;
    int64_t got;
@@ -478,10 +478,15 @@ static int filestream_rbuf_refill(RFILE *stream)
          || (uint64_t)got > stream->rbuf_cap)
       return 0;
 
-   stream->rbuf_at_end   = false;
-   stream->rbuf_file_off = off;
-   stream->rbuf_pos      = 0;
-   stream->rbuf_len      = (size_t)got;
+   stream->rbuf_at_end = false;
+   /* getc takes byte zero directly. A one-byte read leaves the
+    * already empty lookahead empty, with no cursor to publish. */
+   if (got > (int64_t)consume_first)
+   {
+      stream->rbuf_file_off = off;
+      stream->rbuf_pos      = consume_first;
+      stream->rbuf_len      = (size_t)got;
+   }
    return 1;
 }
 
@@ -490,7 +495,7 @@ static int filestream_rbuf_refill(RFILE *stream)
 static INLINE int filestream_rbuf_fill(RFILE *stream)
 {
    /* A failed tell disables lookahead until a successful seek. */
-   return stream->rbuf_no_tell ? -1 : filestream_rbuf_refill(stream);
+   return stream->rbuf_no_tell ? -1 : filestream_rbuf_refill(stream, false);
 }
 
 static INLINE void filestream_attach(RFILE *output,
@@ -678,14 +683,6 @@ char* filestream_gets(RFILE *stream, char *s, size_t len)
    return filestream_gets_refill(stream, s, want, done);
 }
 
-static INLINE int filestream_getc_buffered(RFILE *stream)
-{
-   int out = stream->rbuf[stream->rbuf_pos++];
-   if (stream->rbuf_pos == stream->rbuf_len)
-      stream->rbuf_pos = stream->rbuf_len = 0;
-   return out;
-}
-
 /* Keep the address-taken byte off both buffered paths. */
 #if defined(__GNUC__) && (__GNUC__ >= 4)
 __attribute__((noinline))
@@ -702,10 +699,15 @@ int filestream_getc(RFILE *stream)
    if (!stream)
       return EOF;
    if (stream->rbuf_pos < stream->rbuf_len)
-      return filestream_getc_buffered(stream);
-   filled = filestream_rbuf_fill(stream);
+   {
+      int out = stream->rbuf[stream->rbuf_pos++];
+      if (stream->rbuf_pos == stream->rbuf_len)
+         stream->rbuf_pos = stream->rbuf_len = 0;
+      return out;
+   }
+   filled = stream->rbuf_no_tell ? -1 : filestream_rbuf_refill(stream, true);
    if (filled > 0)
-      return filestream_getc_buffered(stream);
+      return stream->rbuf[0];
    if (!filled)
       return EOF;
    return filestream_getc_unbuffered(stream);
