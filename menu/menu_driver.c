@@ -5258,6 +5258,25 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
+   if (id == MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE
+#ifdef HAVE_MICROPHONE
+         || id == MENU_ENUM_LABEL_MICROPHONE_INPUT_RATE
+#endif
+      )
+   {
+      /* Sample instants in 1/12000 second. At 192 kHz each tick
+       * still has one unit of clear space before the next. */
+      int left = x - 15 * u;
+      rect(ctx, dims, left, y, 31 * u, u, idle);
+      for (i = 0; i < 16 && i * 12000 < value; i++)
+      {
+         int offset = (int)((i * 384000 + value / 2) / value);
+         if (offset > 30)
+            break;
+         rect(ctx, dims, left + offset * u, y - 2 * u, u, 5 * u, color);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR)
    {
       /* One tick per millisecond, with a taller stop at the floor. */
