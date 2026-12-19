@@ -2943,20 +2943,31 @@ static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
 static void materialui_init_browser_icons(materialui_handle_t *mui)
 {
    enum { scale = 3, size = 24 * scale };
-   unsigned icon;
+   unsigned icon, i;
+   float coord[size];
+   for (i = 0; i < size; i++)
+      coord[i] = (i + 0.5f) / scale;
    for (icon = 0; icon < MUI_BROWSER_ICON_COUNT; icon++)
    {
+      /* Reciprocal multiplication under fast math can round the two
+       * halves differently. The grid does so even with exact division. */
+#if defined(__FAST_MATH__) || defined(_M_FP_FAST)
+      const bool mirror = false;
+#else
+      const bool mirror = icon == MUI_BROWSER_LIST || icon == MUI_BROWSER_CHEVRON
+            || icon >= MUI_MEDIA_CAPTIONS;
+#endif
       unsigned x, y;
       struct texture_image img = {0};
       img.width = img.height = size;
       img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
       if (!img.pixels)
          return;
-      for (y = 0; y < size; y++)
+      for (y = 0; y < (mirror ? size / 2 : size); y++)
          for (x = 0; x < size; x++)
          {
-            float px = (x + 0.5f) / scale;
-            float py = (y + 0.5f) / scale;
+            float px = coord[x];
+            float py = coord[y];
             float dx, dy, coverage;
             if (icon == MUI_MEDIA_CAPTIONS)
             {
@@ -3024,6 +3035,8 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
             }
             coverage = 0.5f + scale * (1.0f - sqrtf(dx*dx + dy*dy));
             img.pixels[y*size+x] = ((uint32_t)(255 * MAX(0.0f, MIN(1.0f, coverage))) << 24) | 0xffffff;
+            if (mirror)
+               img.pixels[(size - 1 - y) * size + x] = img.pixels[y * size + x];
          }
       if (!gfx_surface_take_image(gfx_surface_still(&mui->textures.browser_icons[icon],
                gfx_display_texture_filter()), &img))
