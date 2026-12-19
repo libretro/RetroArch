@@ -47,7 +47,7 @@
 #define ENC_NCH_MAX 5
 #define ENC_FULL_BINS 253u /* chbwcod 60 */
 #define ENC_LFE_BINS 7u
-#define ENC_MDCT_ROWS ((ENC_FULL_BINS + 1u) & ~1u)
+#define ENC_MDCT_ROWS ((ENC_FULL_BINS + 3u) & ~3u)
 
 /* ---- bit writer ---------------------------------------------------- */
 
@@ -219,7 +219,7 @@ size_t rac3_encoder_frame_bytes(const rac3_encoder_t *e)
 /* XD[k] = -2/N sum x[n] cos(2 pi/(4N) (2n+1)(2k+1) + pi/4 (2k+1)), the
  * long transform (alpha = 0), on a 512-sample windowed block. A
  * direct sum against the cosine rows needed by the coded bandwidth,
- * rounded up to a complete pair for the two-row inner loop. */
+ * rounded up to a multiple of four for the inner loop. */
 static float mdct_cos[ENC_MDCT_ROWS][512];
 static bool  mdct_cos_have = false;
 
@@ -239,28 +239,35 @@ static void rac3_mdct_init(void)
 static void mdct512(const float *x, float *X, unsigned bins)
 {
    unsigned n, k;
-   /* Share each input load across two rows without changing the order
-    * of the four partial sums for either coefficient. */
-   for (k = 0; k < bins; k += 2)
+   /* Share each input load across four rows without changing the order
+    * of the four partial sums for each coefficient. */
+   for (k = 0; k < bins; k += 4)
    {
-      const float *c = mdct_cos[k];
-      const float *d = mdct_cos[k + 1];
+      const float *row0 = mdct_cos[k];
+      const float *row1 = mdct_cos[k + 1];
+      const float *row2 = mdct_cos[k + 2];
+      const float *row3 = mdct_cos[k + 3];
 #if defined(__clang__)
       /* Keep adjacent samples together. Clang otherwise packs pairs
        * across rows with scalar loads and shuffles for every sample. */
       typedef float float4_t __attribute__((vector_size(16)));
-      float4_t a = {0}, b = {0};
+      float4_t sum0 = {0}, sum1 = {0}, sum2 = {0}, sum3 = {0};
+#pragma clang loop unroll_count(2)
       for (n = 0; n < 512; n += 4)
       {
-         float4_t samples, first, second;
+         float4_t samples, first, second, third, fourth;
          memcpy(&samples, x + n, sizeof(samples));
-         memcpy(&first, c + n, sizeof(first));
-         memcpy(&second, d + n, sizeof(second));
-         a += samples * first;
-         b += samples * second;
+         memcpy(&first, row0 + n, sizeof(first));
+         memcpy(&second, row1 + n, sizeof(second));
+         memcpy(&third, row2 + n, sizeof(third));
+         memcpy(&fourth, row3 + n, sizeof(fourth));
+         sum0 += samples * first;
+         sum1 += samples * second;
+         sum2 += samples * third;
+         sum3 += samples * fourth;
       }
 #else
-      float a[4] = {0}, b[4] = {0};
+      float sum0[4] = {0}, sum1[4] = {0}, sum2[4] = {0}, sum3[4] = {0};
       unsigned lane;
       /* Keep the four lanes together. Early unrolling makes GCC 13
        * shuffle samples across iterations at -O3. */
@@ -270,12 +277,16 @@ static void mdct512(const float *x, float *X, unsigned bins)
 #endif
          for (lane = 0; lane < 4; lane++)
          {
-            a[lane] += x[n + lane] * c[n + lane];
-            b[lane] += x[n + lane] * d[n + lane];
+            sum0[lane] += x[n + lane] * row0[n + lane];
+            sum1[lane] += x[n + lane] * row1[n + lane];
+            sum2[lane] += x[n + lane] * row2[n + lane];
+            sum3[lane] += x[n + lane] * row3[n + lane];
          }
 #endif
-      X[k]     = (a[0] + a[1]) + (a[2] + a[3]);
-      X[k + 1] = (b[0] + b[1]) + (b[2] + b[3]);
+      X[k]     = (sum0[0] + sum0[1]) + (sum0[2] + sum0[3]);
+      X[k + 1] = (sum1[0] + sum1[1]) + (sum1[2] + sum1[3]);
+      X[k + 2] = (sum2[0] + sum2[1]) + (sum2[2] + sum2[3]);
+      X[k + 3] = (sum3[0] + sum3[1]) + (sum3[2] + sum3[3]);
    }
 }
 
