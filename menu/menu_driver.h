@@ -1643,6 +1643,7 @@ typedef struct menu_button_glyph
    float x, y, size, width, height;
    uint8_t rgba[4];
    uint8_t strokes, ring, id;
+   uint8_t connected; /* Leading strokes that form one continuous outline */
 } menu_button_glyph_t;
 
 static INLINE bool menu_button_quads_only(const gfx_display_t *display)

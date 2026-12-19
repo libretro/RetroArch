@@ -16621,23 +16621,26 @@ void menu_button_glyph_set(menu_button_glyph_t *hint,
    static const struct
    {
       const uint8_t (*quads)[8];
-      uint8_t count;
+      /* The first stroke seeds the outline. Cross has no shared
+       * endpoints after that, and letters share only their ring. */
+      uint8_t count, connected;
    } shapes[] = {
-      { NULL, 0 },
-      { menu_button_ring, ARRAY_SIZE(menu_button_ring) },
-      { cross, ARRAY_SIZE(cross) },
-      { square, ARRAY_SIZE(square) },
-      { triangle, ARRAY_SIZE(triangle) },
-      { a, ARRAY_SIZE(a) },
-      { b, ARRAY_SIZE(b) },
-      { x, ARRAY_SIZE(x) },
-      { y, ARRAY_SIZE(y) }
+      { NULL, 0, 0 },
+      { menu_button_ring, ARRAY_SIZE(menu_button_ring), ARRAY_SIZE(menu_button_ring) },
+      { cross, ARRAY_SIZE(cross), 1 },
+      { square, ARRAY_SIZE(square), ARRAY_SIZE(square) },
+      { triangle, ARRAY_SIZE(triangle), ARRAY_SIZE(triangle) },
+      { a, ARRAY_SIZE(a), ARRAY_SIZE(menu_button_ring) },
+      { b, ARRAY_SIZE(b), ARRAY_SIZE(menu_button_ring) },
+      { x, ARRAY_SIZE(x), ARRAY_SIZE(menu_button_ring) },
+      { y, ARRAY_SIZE(y), ARRAY_SIZE(menu_button_ring) }
    };
    enum menu_button_symbol id = menu_button_symbol_id(button);
    hint->id = (uint8_t)id;
    hint->symbol = shapes[id].quads;
    hint->ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
    hint->strokes = shapes[id].count + hint->ring;
+   hint->connected = shapes[id].connected;
 }
 
 /* Fixed-quad blitters (CTR, GDI, Switch 2D) cannot consume a triangle
@@ -16709,17 +16712,9 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    gfx_display_mesh_vertex_t v;
    float outer_x, outer_y, inner_x, inner_y;
    unsigned edge, out = 0;
-   unsigned connected = hint->ring;
-   const uint8_t (*outline)[8] = menu_button_ring;
+   unsigned connected = hint->connected;
+   const uint8_t (*outline)[8] = hint->ring ? menu_button_ring : hint->symbol;
 
-   /* Circle, Square and Triangle share endpoints around the entire
-    * outline. Letters share them only around the enclosing ring. */
-   if (hint->id == MENU_SYMBOL_CIRCLE || hint->id == MENU_SYMBOL_SQUARE
-         || hint->id == MENU_SYMBOL_TRIANGLE)
-   {
-      connected = hint->strokes;
-      outline = hint->symbol;
-   }
    if (!hint->strokes)
       return 0;
    v.z = 0;
@@ -16737,7 +16732,7 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
          stroke = outline[edge];
       else
       {
-         stroke = hint->symbol[edge - connected];
+         stroke = hint->symbol[edge - hint->ring];
          outer_x = x + stroke[0] * dx;
          outer_y = y - stroke[1] * dy;
          inner_x = x + stroke[4] * dx;
