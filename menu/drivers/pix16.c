@@ -2865,7 +2865,7 @@ static void pix16_system_title(const char *playlist, char *out, size_t len)
    strlcpy(out, after ? after + 3 : base, len);
 }
 
-static void pix16_get_entry(pix16_t *pix, size_t i, bool want_sublabel)
+static void pix16_get_entry(pix16_t *pix, size_t i)
 {
    MENU_ENTRY_INITIALIZE(pix->entry);
    /* LABEL too: RetroArch's OK actions take it (a game's label is its
@@ -2874,8 +2874,6 @@ static void pix16_get_entry(pix16_t *pix, size_t i, bool want_sublabel)
                     |  MENU_ENTRY_FLAG_LABEL_ENABLED
                     |  MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                     |  MENU_ENTRY_FLAG_VALUE_ENABLED;
-   if (want_sublabel)
-      pix->entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
    menu_entry_get(&pix->entry, 0, (unsigned)i, NULL, true);
 }
 
@@ -2900,12 +2898,16 @@ static const char *pix16_display_label(pix16_t *pix, size_t idx)
 static const char *pix16_help_label(pix16_t *pix, file_list_t *list, size_t i)
 {
    const char *path;
+   MENU_ENTRY_INITIALIZE(pix->entry);
    if (!list->browser_sortable && !list->browser_preview)
    {
-      pix16_get_entry(pix, i, true);
+      /* As in pix16_display_label(), let an empty rich title request
+       * its represented path. Help needs neither the OK label nor value. */
+      pix->entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
+                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+      menu_entry_get(&pix->entry, 0, i, list, true);
       return pix16_entry_label(&pix->entry);
    }
-   MENU_ENTRY_INITIALIZE(pix->entry);
    if (i < list->size && (path = menu_cbs_get_file_caption(&list->list[i])))
       return path;
 
@@ -14201,7 +14203,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
             pix->flags         |= PIX16_FLAG_AUTO_RUN;
             pix->auto_run_depth = pix16_stack_depth() + 1;
             menu_state_get_ptr()->selection_ptr = idx;
-            pix16_get_entry(pix, idx, false);
+            pix16_get_entry(pix, idx);
             return generic_menu_entry_action(userdata, &pix->entry, idx,
                   MENU_ACTION_OK);
          }
@@ -14339,7 +14341,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
                   {
                      pix->arcade_open = false;
                      menu_st->selection_ptr = idx;
-                     pix16_get_entry(pix, idx, false);
+                     pix16_get_entry(pix, idx);
                      return generic_menu_entry_action(userdata, &pix->entry, idx,
                            MENU_ACTION_OK);
                   }
@@ -15202,7 +15204,7 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
       /* OK callbacks consume the path and label, as D-pad activation
        * does. A display-only entry leaves both disabled and can pass
        * a null playlist path to the display-list builder. */
-      pix16_get_entry(pix, menu_state_get_ptr()->selection_ptr, false);
+      pix16_get_entry(pix, menu_state_get_ptr()->selection_ptr);
       pix16_menu_entry_action(pix, &pix->entry, menu_state_get_ptr()->selection_ptr, command);
       pix->mouse_cursor = mouse;
       return 0;

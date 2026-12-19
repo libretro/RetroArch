@@ -6293,7 +6293,7 @@ XMB_NOINLINE static int xmb_draw_item(
                 | MENU_ENTRY_FLAG_BASELINE_ENABLED;
    if (!menu_entry_has_browser_badge(list, i))
       entry->flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
-   if (i == current)
+   if (show_sublabels && i == current && width > 320 && height > 240)
       entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
    entry_path = menu_entry_get_draw(entry, i, list);
    entry_type               = entry->type;
@@ -6496,17 +6496,12 @@ XMB_NOINLINE static int xmb_draw_item(
 
    label_offset = xmb->margins_label_top;
 
-   if (show_sublabels)
+   if (*entry->sublabel)
    {
-      if (     i == current
-            && width > 320 && height > 240
-            && *entry->sublabel)
-      {
-         label_offset = -xmb->margins_label_top;
-         xmb_draw_item_sublabel(ctx, node, entry->sublabel,
-               menu_ticker_type, line_ticker_width,
-               use_smooth_ticker, show_entry_icons, label_alpha, sublabel_width);
-      }
+      label_offset = -xmb->margins_label_top;
+      xmb_draw_item_sublabel(ctx, node, entry->sublabel,
+            menu_ticker_type, line_ticker_width,
+            use_smooth_ticker, show_entry_icons, label_alpha, sublabel_width);
    }
 
    /* Draw entry index of current selection */

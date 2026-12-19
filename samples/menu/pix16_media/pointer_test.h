@@ -319,6 +319,12 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       memset(name, 'A', sizeof(name));
       strlcpy(name + sizeof(name) - 5, ".rom", 5);
       menu_entries_append(list, name, "", MSG_UNKNOWN, FILE_TYPE_PLAIN, 0, 0, NULL);
+      list->browser_sortable = false;
+      list->browser_preview = false;
+      pix16_help_label(pix, list, 0);
+      CHECK("help requests the description without action or value text",
+            (pix->entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED)
+            && !(pix->entry.flags & (MENU_ENTRY_FLAG_LABEL_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED)));
       list->browser_sortable = true;
       CHECK("help borrows the entire filename beyond the old scratch limit",
             pix16_help_label(pix, list, 0) == list->list[0].path
@@ -1070,7 +1076,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    menu_st->selection_ptr = 0;
    menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    pointer->type = MENU_POINTER_DISABLED;
-   pix16_get_entry(pix, 0, false);
+   pix16_get_entry(pix, 0);
    pix16_menu_entry_action(pix, &pix->entry, 0, MENU_ACTION_OK);
    for (i = 0; i < 300; i++)
    {

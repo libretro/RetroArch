@@ -579,7 +579,19 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    CHECK(label_pixels == 212, "label must stop before setting value with a gap");
    CHECK(value_pixels == 112, "value must fit remaining screen width");
    narrow = value_pixels;
+   ctx.video_dims = VIDEO_SCALE_PACK(640, 480);
+   xmb_draw_item(&ctx, 1, 1);
+   CHECK(!(xmb->draw_entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED),
+         "hidden sublabels must skip the selected row callback");
+   video.menu.flags |= VIDEO_MENU_FLAG_SHOW_SUBLABELS;
+   xmb_draw_item(&ctx, 1, 1);
+   CHECK(xmb->draw_entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED,
+         "visible selected row must request its sublabel");
    ctx.video_dims = VIDEO_SCALE_PACK(640, 240);
+   xmb_draw_item(&ctx, 1, 1);
+   CHECK(!(xmb->draw_entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED),
+         "short viewport must skip the selected row sublabel");
+   video.menu.flags &= ~VIDEO_MENU_FLAG_SHOW_SUBLABELS;
    label_borrowed = value_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
    CHECK(value_borrowed, "fitting smooth values must draw borrowed row storage");

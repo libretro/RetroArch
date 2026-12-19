@@ -4043,8 +4043,28 @@ static const char *materialui_sublabel_view(const materialui_handle_t *mui,
    /* Standard wrapping only replaces ASCII spaces. Paths and IDs
     * without any can be drawn and measured directly, even when long.
     * Wide-glyph wrapping can insert breaks between characters. */
-   if (mui->word_wrap == word_wrap && !memchr(entry->sublabel, ' ', len))
-      return entry->sublabel;
+   if (mui->word_wrap == word_wrap)
+   {
+      const char *line = entry->sublabel;
+      const char *end  = line + len;
+      if (!memchr(line, ' ', len))
+         return line;
+
+      /* A newline resets the standard wrapper's column count. Byte
+       * lengths bound the character counts even for UTF-8. */
+      if (columns > 0)
+      {
+         while (end - line >= columns)
+         {
+            const char *br = (const char*)memchr(line, '\n', columns);
+            if (!br)
+               break;
+            line = br + 1;
+         }
+         if (end - line < columns)
+            return entry->sublabel;
+      }
+   }
 
    entry->label[0] = '\0';
    mui->word_wrap(entry->label, sizeof(entry->label), entry->sublabel, len,

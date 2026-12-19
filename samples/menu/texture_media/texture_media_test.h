@@ -152,6 +152,12 @@ static void test_sublabel_view(materialui_handle_t *mui)
    view = materialui_sublabel_view(mui, &entry, 3);
    CHECK("unbroken sublabel preserves blank and trailing lines",
          view == entry.sublabel && materialui_count_lines(view) == 4);
+   strlcpy(entry.sublabel, "one two\nthree\nfour five", sizeof(entry.sublabel));
+   view = materialui_sublabel_view(mui, &entry, 10);
+   CHECK("short explicit lines borrow the original text",
+         view == entry.sublabel && !strcmp(entry.label, "untouched"));
+   view = materialui_sublabel_view(mui, &entry, 9);
+   CHECK("exact-width final line still uses the wrapper", view == entry.label);
    strlcpy(entry.sublabel, "one two", sizeof(entry.sublabel));
    view = materialui_sublabel_view(mui, &entry, 7);
    CHECK("exact width sublabel still wraps",
