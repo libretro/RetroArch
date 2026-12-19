@@ -2696,14 +2696,37 @@ static void picture_shaders(void)
       menu_media_controls_thumbnail(media, primary, secondary, true,
             640, 480, NULL, 2000000);
       CHECK(media->controls.visible);
+      /* A stationary mouse must outlast the three-second auto-hide. */
+      {
+         menu_input_pointer_t mouse;
+         memset(&mouse, 0, sizeof(mouse));
+         mouse.type = MENU_POINTER_MOUSE;
+         button = media->controls.layout.buttons[2];
+         mouse.pos = VIDEO_POS_PACK(button.x + button.w / 2, button.y + button.h / 2);
+         menu_media_controls_thumbnail(media, primary, secondary, true,
+               640, 480, &mouse, 2100000);
+         CHECK(!media->controls.mouse_tip);
+         menu_media_controls_thumbnail(media, primary, secondary, true,
+               640, 480, &mouse, 2500000);
+         CHECK(media->controls.mouse_tip);
+         menu_media_controls_thumbnail(media, primary, secondary, true,
+               640, 480, &mouse, 5500000);
+         menu_media_controls_frame(media);
+         CHECK(media->view.visible && media->view.mouse_tip && media->view.hover == 2);
+         CHECK(menu_media_tip_label(&media->view, 2) == MENU_ENUM_LABEL_VALUE_MEDIA_MULTI_VIEW);
+         mouse.pos = VIDEO_POS_PACK(0, 0);
+         menu_media_controls_thumbnail(media, primary, secondary, true,
+               640, 480, &mouse, 5500001);
+         CHECK(!media->controls.mouse_tip);
+      }
       menu_media_controls_thumbnail(media, primary, secondary, true,
-            640, 480, NULL, 6000000);
+            640, 480, NULL, 9000000);
       CHECK(!media->controls.visible);
       picture->texture = 2;
       picture->file_hash = 2;
-      menu_media_controls_action(media, MENU_ACTION_DOWN, 6000001);
+      menu_media_controls_action(media, MENU_ACTION_DOWN, 9000001);
       menu_media_controls_thumbnail(media, primary, secondary, true,
-            640, 480, NULL, 6000002);
+            640, 480, NULL, 9000002);
       CHECK(media->controls.target.identity == (const void*)2);
       CHECK(!media->controls.visible);
       /* The menu toggle's way in, toolbar on screen or not, and its

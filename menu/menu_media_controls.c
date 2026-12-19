@@ -525,6 +525,12 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       gfx_thumbnail_leave_spread(primary);
       gfx_thumbnail_leave_spread(secondary);
    }
+   /* Keep the image toolbar open while the mouse rests on a button.
+    * The panel gaps and the picture itself still time out normally. */
+   if (shown && media->controls.target.image && media->controls.mouse_tip
+         && (unsigned)media->controls.hover < media->controls.layout.button_count
+         && pointer && pointer->type == MENU_POINTER_MOUSE)
+      media->statusbars_activity = now;
    media->fullscreen = shown;
    if (shown && media->artwork)
    {
@@ -1461,9 +1467,9 @@ void menu_media_controls_draw_custom(menu_media_controls_t *media,
          box.h = view->layout.unit+2*pad;
          box.x = MAX(pad,MIN(center-box.w/2,width-box.w-pad));
          box.y = MAX(0,view->layout.panel.y-box.h-pad);
-         menu_media_quad(display,userdata,dims,&box,0.08f,0.08f,0.08f,0.96f);
+         menu_media_quad(display,userdata,dims,&box,0.96f,0.96f,0.96f,1.0f);
          gfx_display_draw_text(font,tip,box.x+box.w/2,box.y+pad+view->layout.unit*0.75f,
-               dims,0xffffffffU,TEXT_ALIGN_CENTER,fit,false,0.0f,false);
+               dims,0x202020ffU,TEXT_ALIGN_CENTER,fit,false,0.0f,false);
       }
    }
 }
