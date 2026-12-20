@@ -1561,7 +1561,7 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    const char *trimmed_path, *trimmed_base;
    char *paths, *abs_path, *ref_path;
 
-   /* Absolute siblings need no expansion or working buffers. Check
+   /* Nearby absolute paths need no working buffers. Check
     * both separators since the slow path normalizes them below. */
 #ifdef _WIN32
    bool absolute = ((in_path[0] >= 'A' && in_path[0] <= 'Z')
@@ -1579,6 +1579,23 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
             && (size_t)(trimmed_path - in_path) + name_len < PATH_MAX_LENGTH)
       {
          return path_copy_reference_name(s, len, trimmed_path, name_len);
+      }
+      /* A child path also wins ties if the output can hold the
+       * first slash of an absolute or abbreviated path, including
+       * the drive prefix on Windows. */
+      if (PATH_CHAR_IS_SLASH(trimmed_path[name_len]) && len >= 4)
+      {
+         const char *leaf = trimmed_path + name_len + 1;
+         size_t leaf_len = strcspn(leaf, "/\\");
+         if (!leaf[leaf_len]
+               && (size_t)(leaf - in_path) + leaf_len < PATH_MAX_LENGTH)
+         {
+            size_t path_len = name_len + 1 + leaf_len;
+            path_copy_reference_name(s, len, trimmed_path, path_len);
+            if (name_len + 1 < len)
+               s[name_len] = PATH_DEFAULT_SLASH_C();
+            return path_len;
+         }
       }
    }
 

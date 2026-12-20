@@ -325,6 +325,28 @@ static void test_abbreviated_or_relative_long_join(void)
       failures++;
    }
 
+   /* Shorten in place, keeping the native separator even when
+    * the leaf is clipped. */
+   strlcpy(out, TEST_DRIVE "/r/a/dir/preset.slangp", sizeof(out));
+   _len = fill_pathname_abbreviated_or_relative(out,
+         TEST_DRIVE "/r/a/base.slangp", out, 6);
+   if (_len != strlen("dir/preset.slangp")
+         || strcmp(out, "dir" PATH_DEFAULT_SLASH() "p"))
+   {
+      printf("[FAILED] clipped absolute child gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+
+   /* A shared backslash becomes a directory boundary on normalization. */
+   _len = fill_pathname_abbreviated_or_relative(out,
+         TEST_DRIVE "/r/a\\base.slangp", TEST_DRIVE "/r/a\\other.slangp",
+         sizeof(out));
+   if (_len != strlen("other.slangp") || strcmp(out, "other.slangp"))
+   {
+      printf("[FAILED] shared separator gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+
    /* The filename can overlap the output when shortening in place. */
    strlcpy(out, TEST_DRIVE "/r/long-sibling-name.slangp", sizeof(out));
    _len = fill_pathname_abbreviated_or_relative(out,
