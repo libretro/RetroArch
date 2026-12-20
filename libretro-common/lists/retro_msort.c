@@ -110,7 +110,7 @@ static void retro_msort_copy(const retro_msort_t *s, unsigned char *dst,
             s->msort_size);
 }
 
-int retro_msort_step(retro_msort_t *s,
+static int retro_msort_step_internal(retro_msort_t *s, void **result,
       bool (*budget_cb)(void *userdata), void *userdata)
 {
    size_t n;
@@ -246,7 +246,16 @@ int retro_msort_step(retro_msort_t *s,
       if (s->msort_width >= n)
       {
          if (s->msort_from_scratch)
+         {
+            if (result)
+            {
+               /* Scratch starts at the allocation base. The state at
+                * its end is dead once the caller takes the array. */
+               *result = s->msort_scratch;
+               return 1;
+            }
             memcpy(s->msort_base, s->msort_scratch, n * size);
+         }
          s->msort_from_scratch = false;
          s->msort_done         = true;
          return 1;
@@ -255,6 +264,24 @@ int retro_msort_step(retro_msort_t *s,
       if (budget_cb && !budget_cb(userdata))
          return 0;
    }
+}
+
+int retro_msort_step(retro_msort_t *s,
+      bool (*budget_cb)(void *userdata), void *userdata)
+{
+   return retro_msort_step_internal(s, NULL, budget_cb, userdata);
+}
+
+int retro_msort_step_take(retro_msort_t **sort, void **result,
+      bool (*budget_cb)(void *userdata), void *userdata)
+{
+   *result = NULL;
+   if (!retro_msort_step_internal(*sort, result, budget_cb, userdata))
+      return 0;
+   if (!*result)
+      retro_msort_free(*sort);
+   *sort = NULL;
+   return 1;
 }
 
 void retro_msort_free(retro_msort_t *s)

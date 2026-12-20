@@ -521,7 +521,20 @@ static bool menu_dirwalk_sort_step(menu_dirwalk_task_state_t *state,
          return false;
       state->sort_keyed = true;
    }
-   if (!retro_msort_step(state->sort, b ? menu_dirwalk_within_budget : NULL, b))
+   if (state->iter && state->list && state->list->cap)
+   {
+      void *rows;
+      if (!retro_msort_step_take(&state->sort, &rows,
+               b ? menu_dirwalk_within_budget : NULL, b))
+         return false;
+      if (rows)
+      {
+         free(state->list->elems);
+         state->list->elems = (struct string_list_elem*)rows;
+         state->list->cap   = state->list->size;
+      }
+   }
+   else if (!retro_msort_step(state->sort, b ? menu_dirwalk_within_budget : NULL, b))
       return false;
    /* A completed merge stays complete while cleanup yields. */
    while (state->ext_count)
@@ -680,7 +693,8 @@ static void menu_dirwalk_task_run(retro_task_t *task)
       nbio_budget_t b;
       task_nbio_slice_open(&b);
 
-      if (!state->sort)
+      /* A completed sort may still be clearing borrowed extensions. */
+      if (!state->sort && !state->sort_keyed)
       {
          r = state->iter
                ? dir_list_iter_step(state->iter, menu_dirwalk_within_budget, &b)

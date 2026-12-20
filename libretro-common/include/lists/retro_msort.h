@@ -57,6 +57,15 @@ retro_msort_t *retro_msort_new(void *base, size_t count, size_t size,
 int retro_msort_step(retro_msort_t *s,
       bool (*budget_cb)(void *userdata), void *userdata);
 
+/* Like retro_msort_step(), but consume *sort and set it to NULL on
+ * completion. If the sorted rows end up in scratch, transfer that
+ * malloc allocation to *result instead of copying back. The caller
+ * then owns both arrays and must discard the original storage without
+ * freeing individual rows. Otherwise *result is NULL. On a yield the
+ * sort remains cancellable with retro_msort_free(). */
+int retro_msort_step_take(retro_msort_t **sort, void **result,
+      bool (*budget_cb)(void *userdata), void *userdata);
+
 void retro_msort_free(retro_msort_t *s);
 
 RETRO_END_DECLS

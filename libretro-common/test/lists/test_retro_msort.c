@@ -249,6 +249,42 @@ START_TEST(test_msort_wide_runs)
 }
 END_TEST
 
+/* A single merge ends in scratch, two end in the original array.
+ * Both arrays must remain independently releasable after a handoff. */
+START_TEST(test_msort_take)
+{
+   unsigned pass;
+   for (pass = 0; pass < 3; pass++)
+   {
+      unsigned i, n = pass == 1 ? 8 : 4;
+      elem8_t *base = (elem8_t*)malloc(n * sizeof(*base));
+      elem8_t *rows;
+      void *result;
+      retro_msort_t *s;
+      ck_assert_ptr_nonnull(base);
+      for (i = 0; i < n; i++)
+      {
+         base[i].key = pass == 2 ? i : n - 1 - i;
+         base[i].pos = i;
+      }
+      s = retro_msort_new(base, n, sizeof(*base), cmp8, 2, 1);
+      ck_assert_ptr_nonnull(s);
+      while (!retro_msort_step_take(&s, &result, budget_never, NULL))
+      {
+         ck_assert_ptr_nonnull(s);
+         ck_assert_ptr_null(result);
+      }
+      ck_assert_ptr_null(s);
+      ck_assert((result != NULL) == (pass == 0));
+      rows = result ? (elem8_t*)result : base;
+      for (i = 0; i < n; i++)
+         ck_assert_uint_eq(rows[i].key, i);
+      free(base);
+      free(result);
+   }
+}
+END_TEST
+
 START_TEST(test_msort_refuses)
 {
    int x = 0;
@@ -271,6 +307,7 @@ static Suite *create_suite(void)
    tcase_add_test(tc_core, test_msort_abandoned);
    tcase_add_test(tc_core, test_msort_run_boundaries);
    tcase_add_test(tc_core, test_msort_wide_runs);
+   tcase_add_test(tc_core, test_msort_take);
    tcase_add_test(tc_core, test_msort_refuses);
    suite_add_tcase(s, tc_core);
    return s;
