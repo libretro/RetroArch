@@ -1583,7 +1583,7 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    }
 
 #if !defined(_WIN32) && !defined(RARCH_CONSOLE) && defined(RARCH_INTERNAL)
-   /* A plain filename under a normalized absolute directory resolves
+   /* A plain name under a normalized absolute directory resolves
     * to itself. Leave special prefixes and ambiguous joins to the resolver. */
    if (!absolute && *in_path != '~' && !strpbrk(in_path, ":\\"))
       relative = in_path;
@@ -1594,6 +1594,15 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
       if (name[0] == '.' && name[1] == '/')
          name += 2;
       name_len = strcspn(name, "/");
+      /* A single subdirectory also wins ties. Both the absolute
+       * path and the :/ or ~/ abbreviation contain at least one
+       * slash when the output holds two characters. */
+      if (name_len && name[name_len] && len >= 3)
+      {
+         const char *leaf = name + name_len + 1;
+         if (*leaf && *leaf != '.')
+            name_len += 1 + strcspn(leaf, "/");
+      }
       if (name_len && !name[name_len] && name[0] != '.'
             && name_len < PATH_MAX_LENGTH)
       {

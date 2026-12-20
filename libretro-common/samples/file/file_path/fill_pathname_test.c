@@ -347,6 +347,25 @@ static void test_abbreviated_or_relative_long_join(void)
       failures++;
    }
 
+   /* A relative path one directory down wins the tie even when
+    * clipped to two characters. The input may alias the output. */
+   strlcpy(out, "./shaders/test.slangp", sizeof(out));
+   _len = fill_pathname_abbreviated_or_relative(out,
+         "/r/a/base.slangp", out, 3);
+   if (_len != strlen("shaders/test.slangp") || strcmp(out, "sh"))
+   {
+      printf("[FAILED] clipped child reference gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+
+   _len = fill_pathname_abbreviated_or_relative(out,
+         "/r/a/base.slangp", "shaders/..", sizeof(out));
+   if (!strcmp(out, "shaders/.."))
+   {
+      printf("[FAILED] child reference skipped parent resolution\n");
+      failures++;
+   }
+
    /* Going above root fails lexical resolution. Keep the original
     * join instead of publishing a partially resolved path. */
    _len = fill_pathname_abbreviated_or_relative(out,
