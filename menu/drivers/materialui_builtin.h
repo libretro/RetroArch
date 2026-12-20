@@ -1070,13 +1070,27 @@ static MUI_ICON_ATTR unsigned mui_icon_cap_mix(unsigned a, unsigned b, double t)
    return result;
 }
 
-static MUI_ICON_ATTR void mui_icon_keyboard_cap(uint32_t *out, int hover)
+static MUI_ICON_ATTR unsigned mui_icon_swap_rb(unsigned c)
+{
+   return (c & 0xff00ff00u) | ((c & 255) << 16) | ((c >> 16) & 255);
+}
+
+static MUI_ICON_ATTR void mui_icon_keyboard_cap(uint32_t *out, int hover, bool rgba)
 {
    int x, y;
    unsigned base = hover ? 0xff524f45u : 0xff36342eu;
    unsigned rim = hover ? MUI_ICON_SOLID : 0xff1f1f1cu;
    unsigned shine = hover ? 0xff686458u : 0xff4f4d43u;
    unsigned lower = hover ? 0xff656156u : 0xff4d4b41u;
+   /* Blending treats each channel independently. Convert the palette
+    * once instead of swapping every pixel after drawing. */
+   if (!rgba)
+   {
+      base  = mui_icon_swap_rb(base);
+      rim   = mui_icon_swap_rb(rim);
+      shine = mui_icon_swap_rb(shine);
+      lower = mui_icon_swap_rb(lower);
+   }
    for (y = 0; y < 256; y++)
    {
       int row = y < 128 ? y : 255 - y;
@@ -1086,6 +1100,12 @@ static MUI_ICON_ATTR void mui_icon_keyboard_cap(uint32_t *out, int hover)
                    : y == 17  ? shine
                    : y == 18  ? lower
                               : base;
+      /* Copy the straight sides before rounding the corners below. */
+      if (y > 19 && y < 239)
+      {
+         memcpy(p, out + 19 * 256, 256 * sizeof(*p));
+         continue;
+      }
       for (x = 0; x < 15; x++)
          p[x] = p[255 - x] = MUI_ICON_CLEAR;
       for (x = 15; x < 17; x++)
@@ -3171,10 +3191,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          mui_icon_detail(pixels, i);
          break;
       case MUI_TEXTURE_KEY:
-         mui_icon_keyboard_cap(pixels, 0);
-         break;
       case MUI_TEXTURE_KEY_HOVER:
-         mui_icon_keyboard_cap(pixels, 1);
+         mui_icon_keyboard_cap(pixels, i == MUI_TEXTURE_KEY_HOVER, rgba);
          break;
       case MUI_TEXTURE_LOAD_STATE:
       case MUI_TEXTURE_PLAY_REPLAY:
@@ -3334,16 +3352,6 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
 
       default:
          return mui_icon_draw(pixels, i);
-   }
-   /* Only the keyboard caps contain non-grey colours. */
-   if (!rgba && (i == MUI_TEXTURE_KEY || i == MUI_TEXTURE_KEY_HOVER))
-   {
-      unsigned j;
-      for (j = 0; j < 256 * 256; j++)
-      {
-         unsigned c = pixels[j];
-         pixels[j] = (c & 0xff00ff00u) | ((c & 255) << 16) | ((c >> 16) & 255);
-      }
    }
    return true;
 }
