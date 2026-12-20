@@ -1851,7 +1851,6 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
    const unsigned side = MENU_ART_SIZE;
    const unsigned count = side*side;
    const unsigned step = style == MENU_ART_SPRITE ? side/48 : side/96;
-   unsigned *queue;
    uint32_t accent = menu_art_accent(id);
    uint32_t shell = 0xd5dce5;
    unsigned i;
@@ -1882,9 +1881,6 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
                (p[i-offset] < 0x80000000u ? 0xffffffu : 0xa8a8a8u);
       return;
    }
-   queue = (unsigned*)malloc(count * sizeof(*queue));
-   if (!queue)
-      return;
    switch (id)
    {
       case MENU_PLATFORM_PS2:
@@ -1921,50 +1917,80 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
          shell = 0xd6ae81;
          break;
    }
-   for (i = 0; i < count; i++)
+   /* Keep the original alpha. Solid pixels need one bit to remember
+    * whether the row above was solid before shading changes its alpha. */
+   for (i = 0; i < (style == MENU_ART_FLAT ? count : step*side); i++)
       p[i] &= 0xff000000u;
+   for (; i < count; i++)
+      p[i] = (p[i] & 0xff000000u) | ((p[i] & p[i-step*side]) >> 31);
    for (i = 0; i < count; i++)
    {
-      unsigned head = 0, tail = 1;
-      unsigned left = side, right = 0, top = side, bottom = 0;
+      unsigned pending = i, region = count;
+      unsigned left = i%side, right = left, top = i/side, bottom = top;
       uint32_t ink = 0x192139;
       if (p[i] & 0x80ffffffu)
          continue;
-      queue[0] = i;
-      p[i] |= 1;
-      while (head < tail)
+      /* Link pending seeds and enclosed pixels through their unused
+       * RGB bits. Zero means unvisited, so this relies on the forward
+       * scan consuming pixel zero first. It is always on the border
+       * and never becomes a link target. Both lists end at count. */
+      p[i] |= count;
+      while (pending != count)
       {
-         unsigned pos = queue[head++];
-         unsigned x = pos%side, y = pos/side;
-         left = MIN(left,x);
-         right = MAX(right,x);
-         top = MIN(top,y);
-         bottom = MAX(bottom,y);
-         /* A clear high bit and zero RGB identify unvisited gaps. */
-         if (x && !(p[pos-1] & 0x80ffffffu))
+         unsigned pos = pending;
+         unsigned y = pos / side;
+         unsigned start = pos, end = pos+1, dir;
+         pending = p[pos] & 0xffffffu;
+         /* Mark the run as we expand it. Only a component that might
+          * still be enclosed needs a list of pixels to recolour. */
+         if (!left || !top || right+1 == side || bottom+1 == side)
          {
-            p[pos-1] |= 1;
-            queue[tail++] = pos-1;
+            p[pos] = (p[pos] & 0xff000000u) | 1;
+            while (start > y*side && !(p[start-1] & 0x80ffffffu))
+               p[--start] |= 1;
+            while (end < (y+1)*side && !(p[end] & 0x80ffffffu))
+               p[end++] |= 1;
          }
-         if (x+1 < side && !(p[pos+1] & 0x80ffffffu))
+         else
          {
-            p[pos+1] |= 1;
-            queue[tail++] = pos+1;
+            p[pos] = (p[pos] & 0xff000000u) | region;
+            region = pos;
+            while (start > y*side && !(p[start-1] & 0x80ffffffu))
+            {
+               p[--start] |= region;
+               region = start;
+            }
+            while (end < (y+1)*side && !(p[end] & 0x80ffffffu))
+            {
+               p[end] |= region;
+               region = end++;
+            }
+            left = MIN(left,start-y*side);
+            right = MAX(right,end-1-y*side);
+            top = MIN(top,y);
+            bottom = MAX(bottom,y);
          }
-         if (y && !(p[pos-side] & 0x80ffffffu))
+         /* Queue one seed per unvisited run in each adjacent row. */
+         for (dir = 0; dir < 2; dir++)
          {
-            p[pos-side] |= 1;
-            queue[tail++] = pos-side;
-         }
-         if (y+1 < side && !(p[pos+side] & 0x80ffffffu))
-         {
-            p[pos+side] |= 1;
-            queue[tail++] = pos+side;
+            unsigned stop;
+            if ((dir && y+1 == side) || (!dir && !y))
+               continue;
+            stop = dir ? end + side : end - side;
+            for (pos = dir ? start + side : start - side; pos < stop; pos++)
+            {
+               if (p[pos] & 0x80ffffffu)
+                  continue;
+               p[pos] |= pending;
+               pending = pos;
+               while (pos+1 < stop && !(p[pos+1] & 0x80ffffffu))
+                  pos++;
+            }
          }
       }
       if (!left || !top || right+1 == side || bottom+1 == side)
-         continue;
-      if (right-left > side/4 && bottom-top > side/5)
+         ink = 1;
+      else if (right-left > side/4 && bottom-top > side/5)
          ink = id == MENU_PLATFORM_GB ? 0x788e47 : 0x244456;
       else if (left > side*55/100 && bottom-top >= side/18
             && id != MENU_PLATFORM_AMIGA && id != MENU_PLATFORM_CPC
@@ -1977,17 +2003,13 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
          ink = cy < 24 ? 0x17a482 : cx >= 52 ? 0xe34954 :
                cy >= 35 ? 0x3876d8 : 0xf2b033;
       }
-      while (tail)
+      while (region != count)
       {
-         unsigned pos = queue[--tail];
+         unsigned pos = region;
+         region = p[pos] & 0xffffffu;
          p[pos] = (p[pos] & 0xff000000u) | ink;
       }
    }
-   /* Only the bevel reads adjacent coverage. Keep the queue available
-    * as a snapshot until all rows have been shaded. */
-   if (style != MENU_ART_FLAT)
-      for (i = 0; i < count; i++)
-         queue[i] = p[i] >> 24;
    for (i = 0; i < count; i += side)
    {
       unsigned x = 0, y = i/side;
@@ -2028,25 +2050,24 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
             uint32_t ink = p[pos] & 0xffffffu;
             unsigned coverage = p[pos] >> 24;
             uint32_t color = body;
-            if (style != MENU_ART_FLAT)
-            {
-               if (coverage >= 128)
-               {
-                  if (y < step || queue[pos-step*side] < 128)
-                     color = light;
-                  else if (y+step >= side || queue[pos+step*side] < 128)
-                     color = dark;
-               }
-               if (ink == 0x244456 && (x+y)%side < side/2)
-                  ink = 0x457489;
-            }
             if (ink > 1)
-               color = menu_art_mix(ink,color,coverage);
-            p[pos] = ((ink > 1 ? 255u : coverage)<<24) | color;
+            {
+               if (style != MENU_ART_FLAT && ink == 0x244456 && (x+y)%side < side/2)
+                  ink = 0x457489;
+               color = coverage ? menu_art_mix(ink,body,coverage) : ink;
+               coverage = 255;
+            }
+            else if (coverage >= 128 && style != MENU_ART_FLAT)
+            {
+               if (!ink)
+                  color = light;
+               else if (y+step >= side || p[pos+step*side] < 0x80000000u)
+                  color = dark;
+            }
+            p[pos] = (coverage << 24) | color;
          }
       }
    }
-   free(queue);
 }
 
 #if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
