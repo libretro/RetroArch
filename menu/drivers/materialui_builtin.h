@@ -1988,25 +1988,50 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       /* Sample one octant at 8x8 coverage when creating the mask.
        * Coordinates use sixteenths of a pixel. Each ray is a capsule
        * with a 2.5 px radius and endpoints at 21.5 and 26.5 px. */
+      mui_icon_category_clear(pixels);
       for (y = 0; y < 32; y++)
          for (x = 0; x <= y; x++)
          {
             int dx, dy;
+            int x0 = 16 * x + 1, x1 = x0 + 14;
+            int y0 = 16 * y + 1, y1 = y0 + 14;
             unsigned coverage = 0;
             uint32_t color;
-            for (dy = 16 * y + 1; dy < 16 * (y + 1); dy += 2)
-               for (dx = 16 * x + 1; dx < 16 * (x + 1); dx += 2)
+
+            /* The disc and the two rays have disjoint bounds in this
+             * octant. Only sample the shape that can reach the pixel. */
+            if (x1 * x1 + y1 * y1 < 224 * 224)
+               coverage = 64;
+            else if (x0 * x0 + y0 * y0 < 224 * 224)
+            {
+               for (dy = y0; dy <= y1; dy += 2)
+                  for (dx = x0; dx <= x1; dx += 2)
+                     coverage += dx * dx + dy * dy < 224 * 224;
+            }
+            else if (x0 < 40 && y1 > 344 - 40 && y0 < 424 + 40)
+            {
+               for (dy = y0; dy <= y1; dy += 2)
                {
                   int along = dy < 344 ? 344 - dy : (dy > 424 ? dy - 424 : 0);
-                  int u = dx + dy;
-                  int v = dy - dx;
-                  /* Diagonal coordinates scale distances by sqrt(2). */
-                  int diag = u < 486 ? 486 - u : (u > 600 ? u - 600 : 0);
-                  if (dx * dx + dy * dy < 224 * 224
-                        || dx * dx + along * along < 40 * 40
-                        || v * v + diag * diag < 2 * 40 * 40)
-                     coverage++;
+                  for (dx = x0; dx <= x1; dx += 2)
+                     coverage += dx * dx + along * along < 40 * 40;
                }
+            }
+            /* Diagonal coordinates scale distances by sqrt(2).
+             * Round the radius up to 57 for the bounds test only. */
+            else if (y0 - x1 < 57 && x1 + y1 > 486 - 57 && x0 + y0 < 600 + 57)
+            {
+               for (dy = y0; dy <= y1; dy += 2)
+                  for (dx = x0; dx <= x1; dx += 2)
+                  {
+                     int u = dx + dy;
+                     int v = dy - dx;
+                     int diag = u < 486 ? 486 - u : (u > 600 ? u - 600 : 0);
+                     coverage += v * v + diag * diag < 2 * 40 * 40;
+                  }
+            }
+            if (!coverage)
+               continue;
             color = 0x00ffffffu | (((coverage * 255 + 32) / 64) << 24);
             pixels[(31 - y) * 64 + 31 - x] =
                   pixels[(31 - y) * 64 + 32 + x] = color;
