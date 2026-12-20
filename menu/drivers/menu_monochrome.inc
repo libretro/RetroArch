@@ -113,19 +113,23 @@ const uint32_t *menu_system_contour(unsigned id, unsigned *count)
  * contour, so replace the D-pad only on the Genesis artwork. */
 static void menu_mono_genesis_pad(uint32_t *p, unsigned side)
 {
-   unsigned x, y;
-   unsigned step = 256 / side;
-   /* Four samples per axis in eighths of a design pixel. Fold the
-    * rounded cross into one octant, leaving a dimple at the centre. */
-   for (y = 96 / step; y < 168 / step; y++)
-      for (x = 24 / step; x < 96 / step; x++)
+   int x, y;
+   int step = 256 / side;
+   int cx = 60 / step, cy = 132 / step;
+   /* The rocker, bezel and arrows share all eight symmetries.
+    * Sample one octant in eighths of a design pixel. */
+   for (y = 0; y < 36 / step; y++)
+      for (x = 0; x <= y; x++)
       {
+         uint32_t *top = p + (cy - 1 - y) * side + cx;
+         uint32_t *bottom = p + (cy + y) * side + cx;
+         uint32_t color;
          unsigned i, j, coverage = 0;
          for (j = 0; j < 4; j++)
             for (i = 0; i < 4; i++)
             {
-               int dx = abs((int)((8*x + 2*i + 1) * step) - 60*8);
-               int dy = abs((int)((8*y + 2*j + 1) * step) - 132*8);
+               int dx = (8*x + 2*i + 1) * step;
+               int dy = (8*y + 2*j + 1) * step;
                int r2 = dx*dx + dy*dy;
                int along = MAX(dx, dy);
                int across = MIN(dx, dy);
@@ -147,7 +151,14 @@ static void menu_mono_genesis_pad(uint32_t *p, unsigned side)
                      coverage += 160;
                }
             }
-         p[y * side + x] = (((coverage + 8) / 16) << 24) | 0xffffffu;
+         color = (((coverage + 8) / 16) << 24) | 0xffffffu;
+         top[-1 - x] = top[x] = bottom[-1 - x] = bottom[x] = color;
+         if (x != y)
+         {
+            top = p + (cy - 1 - x) * side + cx;
+            bottom = p + (cy + x) * side + cx;
+            top[-1 - y] = top[y] = bottom[-1 - y] = bottom[y] = color;
+         }
       }
 }
 
