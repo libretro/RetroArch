@@ -9708,19 +9708,21 @@ bool config_load_video_screen_prefs(const char *library_name,
    /* Each entry checked as the global load checks its key, if it has one */
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
+      video_screen_values_t values;
+      unsigned bits = 0;
+      memset(&values, 0, sizeof(values));
+      video_views_xr_reset(&values.xr, 1);
       for (p = 0; p < VIDEO_SCREEN_PREF_COUNT; p++)
       {
-         video_screen_values_t values;
          char key[64];
          const struct config_entry_list *entry;
          float *xr;
+         /* Each key contributes one half of a zeroed packed word. */
          int x           = 0;
          int y           = 0;
          unsigned width  = 0;
          unsigned height = 0;
          bool valid      = false;
-         memset(&values, 0, sizeof(values));
-         video_views_xr_reset(&values.xr, 1);
          video_screen_prefs_key(i, p, key, sizeof(key));
          switch (p)
          {
@@ -9737,7 +9739,8 @@ bool config_load_video_screen_prefs(const char *library_name,
                         p == VIDEO_SCREEN_PREF_WINDOW_X ? &x : &y)
                      && x >= VIDEO_POS_MIN && x <= VIDEO_POS_MAX
                      && y >= VIDEO_POS_MIN && y <= VIDEO_POS_MAX;
-               values.window_pos = VIDEO_POS_PACK(x, y);
+               if (valid)
+                  values.window_pos |= VIDEO_POS_PACK(x, y);
                break;
             case VIDEO_SCREEN_PREF_WINDOW_WIDTH:
             case VIDEO_SCREEN_PREF_WINDOW_HEIGHT:
@@ -9745,7 +9748,8 @@ bool config_load_video_screen_prefs(const char *library_name,
                         p == VIDEO_SCREEN_PREF_WINDOW_WIDTH ? &width : &height)
                      && (width || height)
                      && VIDEO_SCALE_FITS(width, height);
-               values.window_dims = VIDEO_SCALE_PACK(width, height);
+               if (valid)
+                  values.window_dims |= VIDEO_SCALE_PACK(width, height);
                break;
             case VIDEO_SCREEN_PREF_WINDOW_POS_SET:
                valid = config_get_bool(conf, key, &values.window_pos_set);
@@ -9778,11 +9782,13 @@ bool config_load_video_screen_prefs(const char *library_name,
                   valid         = true;
                }
                /* A preset path, kept as written */
-               else if (   shaders
-                        && strlen(entry->value) < sizeof(shaders->path[i]))
+               else if (shaders)
                {
-                  strlcpy(shaders->path[i], entry->value,
-                        sizeof(shaders->path[i]));
+                  size_t len = entry->value_len
+                        ? entry->value_len : strlen(entry->value);
+                  if (len >= sizeof(shaders->path[i]))
+                     break;
+                  memcpy(shaders->path[i], entry->value, len + 1);
                   values.shader = VIDEO_SCREEN_SHADER_FILE;
                   valid         = true;
                }
@@ -9808,12 +9814,15 @@ bool config_load_video_screen_prefs(const char *library_name,
                valid =  xr
                      && config_get_float(conf, key, xr)
                      && *xr >= -FLT_MAX && *xr <= FLT_MAX;
-               video_views_xr_normalize(&values.xr);
                break;
          }
          if (valid)
-            video_screen_prefs_set(prefs, i, VIDEO_SCREEN_PREF_BIT(p),
-                  &values);
+            bits |= VIDEO_SCREEN_PREF_BIT(p);
+      }
+      if (bits)
+      {
+         video_views_xr_normalize(&values.xr);
+         video_screen_prefs_set(prefs, i, bits, &values);
       }
    }
    config_file_free(conf);
