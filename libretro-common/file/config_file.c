@@ -2432,12 +2432,27 @@ static void config_file_dump_value(struct config_file_dump_buf *b,
       tail++;
    while ((q = (const char*)memchr(v, '\"', (size_t)(end - tail - v))))
    {
+      size_t span = (size_t)(q - v);
       size_t n = 0;
       while (q - n > v && *(q - n - 1) == '\\')
          n++;
-      config_file_dump_put(b, v, (size_t)(q - v));
-      config_file_dump_put(b, q - n, n);
-      config_file_dump_put(b, "\\\"", STRLEN_CONST("\\\""));
+      /* Reserve the text and escaped quote together when there
+       * are no backslashes to double and both fit in this block. */
+      if (!n && span + 2 <= sizeof(b->data) - b->fill)
+      {
+         char *dst = b->data + b->fill;
+         if (span)
+            memcpy(dst, v, span);
+         memcpy(dst + span, "\\\"", 2);
+         b->fill += span + 2;
+      }
+      else
+      {
+         config_file_dump_put(b, v, span);
+         if (n)
+            config_file_dump_put(b, q - n, n);
+         config_file_dump_put(b, "\\\"", 2);
+      }
       v = q + 1;
    }
    config_file_dump_put(b, v, (size_t)(end - v));

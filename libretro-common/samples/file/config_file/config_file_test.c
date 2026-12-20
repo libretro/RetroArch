@@ -1813,7 +1813,11 @@ static void test_config_save_strings(void)
  * move with ordinary backslashes, escaped quotes and a final run. */
 static void test_config_escaped_suffix(void)
 {
-   static const unsigned gaps[] = { 0, 1, 7, 8, 9, 16, 4096 };
+   /* The 10-byte line prefix and two escaped quotes leave 4082
+    * bytes between the quotes for an exact 4096-byte block. */
+   static const unsigned gaps[] = {
+      0, 1, 7, 8, 9, 16, 4081, 4082, 4083, 4084, 4096
+   };
    static const char tail[] = "\\folder\\file\"#end\\\\";
    unsigned i;
    for (i = 0; i < sizeof(gaps) / sizeof(gaps[0]); i++)
