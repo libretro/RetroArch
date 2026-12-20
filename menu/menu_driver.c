@@ -7330,6 +7330,14 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       default:
          break;
    }
+   if (id == MENU_ENUM_LABEL_SCREEN_ORIENTATION)
+   {
+      /* Mark the display's original top edge. Screen orientation takes
+       * clockwise quarter turns; menu_rotation_frame counts the other way. */
+      if (value < ORIENTATION_END)
+         menu_rotation_frame(ctx, dims, x, y, u, (4 - value) & 3, color, rect);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_ROTATION || id == MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE)
    {
       unsigned base = 0;
