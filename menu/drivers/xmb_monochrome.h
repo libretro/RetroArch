@@ -41,9 +41,11 @@ static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name)
    i = xmb_mono_find(name);
    if (i == ARRAY_SIZE(xmb_mono_icons))
       return 0;
-   return gfx_mono_outline(work,
-         xmb_mono_points + xmb_mono_icons[i].start,
-         xmb_mono_icons[i].count) ? GFX_MONO_SIDE : 0;
+   if (!gfx_mono_outline(work, xmb_mono_points + xmb_mono_icons[i].start,
+            xmb_mono_icons[i].count))
+      return 0;
+   menu_mono_keyboard(work->pixels, GFX_MONO_SIDE, name);
+   return GFX_MONO_SIDE;
 }
 
 #ifdef HAVE_GFX_WIDGETS
@@ -67,6 +69,7 @@ bool xmb_monochrome_image(const char *filename, struct texture_image *img)
       free(work);
       return false;
    }
+   menu_mono_keyboard(work->pixels, GFX_MONO_SIDE, filename);
    /* Scaling and queued uploads take ownership of the pixel buffer. */
    img->pixels = (uint32_t*)malloc(sizeof(work->pixels));
    if (img->pixels)

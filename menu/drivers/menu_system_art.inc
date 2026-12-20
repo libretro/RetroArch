@@ -2041,6 +2041,10 @@ void menu_system_icon_render(uint32_t *pixels, unsigned id,
          ozone_system_mask(pixels, platform);
    }
    ozone_icon_resolve(pixels);
+#if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
+   if (style != MENU_ART_SPRITE)
+      menu_system_finish_mask(pixels, id);
+#endif
    if (style == MENU_ART_MATERIAL)
       menu_art_material(pixels, platform);
    else if (style != MENU_ART_MONO)

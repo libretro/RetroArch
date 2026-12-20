@@ -157,6 +157,16 @@ static void check_icon_masks(void)
                "driver artwork has a visible silhouette and transparent margin");
       }
    }
+   {
+      unsigned step = 256 / OZONE_ICON_SIZE;
+      unsigned edge;
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_C128);
+      CHECK((buffer[1 + (150 / step) * OZONE_ICON_SIZE + 10 / step] >> 24) == 128,
+            "Commodore 128 case has a half-opacity rim");
+      ozone_sidebar_mask(buffer + 1, ozone_system_shape("Atari - ST (Tapes)"));
+      edge = buffer[1 + (132 / step) * OZONE_ICON_SIZE + 24 / step] >> 24;
+      CHECK(edge > 0 && edge < 64, "Atari ST tape keyboard softens the key edges");
+   }
    ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_BORDER);
    CHECK(buffer[1 + OZONE_ICON_SIZE / 2] == 0xffffffu
          && buffer[1 + OZONE_ICON_SIZE * (OZONE_ICON_SIZE / 8) + OZONE_ICON_SIZE / 2] == 0xffffffffu

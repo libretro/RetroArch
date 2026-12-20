@@ -88,3 +88,80 @@ const uint32_t *menu_system_contour(unsigned id, unsigned *count)
    *count = xmb_mono_icons[index].count;
    return xmb_mono_points + xmb_mono_icons[index].start;
 }
+
+/* A single outline cannot encode the C128's translucent shell. Keep
+ * the traced keybed and vents inside the eight-unit rim. */
+static void menu_mono_keyboard(uint32_t *p, unsigned side, const char *name)
+{
+   unsigned x, y;
+   unsigned step = 256 / side;
+   if (string_is_equal(name, "Commodore - 128.png"))
+   {
+      for (y = 44 / step; y < 216 / step; y++)
+      {
+         double v = (y + 0.5) * step;
+         double edge = v < 108 ? 20 - (v - 52) / 7 :
+               v < 116 ? 12 - (v - 108) / 2 : 8;
+         if (v < 52)
+            edge = 28 - sqrt(64 - (52 - v) * (52 - v));
+         else if (v > 208)
+            edge = 16 - sqrt(64 - (v - 208) * (v - 208));
+         for (x = 0; x < side / 2; x++)
+         {
+            double u = (x + 0.5) * step;
+            double distance = MIN(u - edge, MIN(v - 44, 216 - v));
+            unsigned alpha;
+            double width = step * 0.65;
+            if (distance >= 8 + width)
+               break;
+            if (distance < width)
+               alpha = distance <= -width ? 0 : (unsigned)(64 + distance * 64 / width);
+            else if (distance > 8 - width && v >= 52 && v < 208)
+               alpha = 128 + (unsigned)((p[y * side + x] >> 24) > 128
+                     ? (distance - 8 + width) * 63.5 / width : 0);
+            else
+               alpha = 128;
+            p[y * side + x] = p[(y + 1) * side - 1 - x] =
+                  (alpha << 24) | 0xffffffu;
+         }
+      }
+   }
+   else if (string_is_equal(name, "Atari - ST (Tapes).png"))
+   {
+      /* Square key corners before applying the source's soft edge
+       * once along each axis. Retain the unfiltered previous sample. */
+      unsigned axis, weight = 30 / step;
+      for (y = 124 / step; y < 176 / step; y++)
+         for (x = 20 / step; x < 236 / step; x++)
+            p[y * side + x] = p[y * side + x] >> 31 ? 0xffffffffu : 0xffffffu;
+      for (axis = 0; axis < 2; axis++)
+      {
+         unsigned stride = axis ? side : 1;
+         unsigned lines = (axis ? 224 : 108) / step;
+         unsigned length = (axis ? 108 : 224) / step;
+         for (y = 0; y < lines; y++)
+         {
+            uint32_t *q = p + (72 * side + 16) / step + y * (axis ? 1 : side);
+            unsigned prev = 0;
+            for (x = 0; x < length; x++, q += stride)
+            {
+               unsigned a = *q >> 24;
+               unsigned sum = (prev + (q[stride] >> 24)) * weight
+                     + a * (256 - 2 * weight);
+               *q = (((sum + 128) >> 8) << 24) | 0xffffffu;
+               prev = a;
+            }
+         }
+      }
+   }
+}
+
+void menu_system_finish_mask(uint32_t *pixels, unsigned id)
+{
+   if (id == MENU_PLATFORM_C128 || id >= MENU_PLATFORM_COUNT)
+   {
+      size_t index = menu_mono_index(id);
+      if (index < ARRAY_SIZE(xmb_mono_icons))
+         menu_mono_keyboard(pixels, MENU_ART_SIZE, xmb_mono_icons[index].name);
+   }
+}
