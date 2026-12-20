@@ -3801,8 +3801,7 @@ static void materialui_render_messagebox(
 
       for (b = 0; b < buttons.count; b++)
       {
-         const char *str = msg_hash_to_str(
-               (enum msg_hash_enums)buttons.label[b]);
+         const char *str = mui->label_widths.str[b];
          float label_x   = button_x[b] + icon_padding * 2;
          float icon_x    = button_x[b] + icon_padding;
          int dy          = stacked ? row_h * (int)b : 0;
