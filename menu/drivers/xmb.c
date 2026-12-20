@@ -9530,11 +9530,11 @@ static float xmb_options_hint_alpha(const xmb_handle_t *xmb,
       const file_list_t *list, size_t selection, retro_time_t now)
 {
    retro_time_t elapsed;
-   if (!xmb->use_ps3_layout || xmb_controls_bar(xmb)
-         || !xmb->is_playlist || !list || selection >= list->size
-         || list->list[selection].type != FILE_TYPE_RPL_ENTRY
+   if (!xmb->use_ps3_layout || !xmb->is_playlist
          || xmb->context_active || xmb->show_fullscreen_thumbnails
          || xmb->show_screensaver || xmb->media.view.statusbars_hidden
+         || !list || selection >= list->size || xmb_controls_bar(xmb)
+         || list->list[selection].type != FILE_TYPE_RPL_ENTRY
          || menu_input_dialog_get_display_kb()
          || now < xmb->action_bar_last_activity)
       return 0;
@@ -9663,11 +9663,13 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
       gfx_display_draw_quad(display, userdata, video->dims, (int)hint.left,
             (int)hint.top, VIDEO_SCALE_PACK((int)hint.right - (int)hint.left,
             (int)hint.bottom - (int)hint.top), video->dims, color, NULL);
-      gfx_display_blend_begin(display->dispctx, userdata);
+      /* The backdrop quad handles its own blending. */
       if (symbol != MENU_SYMBOL_NONE)
       {
          hint.glyph.id = (uint8_t)symbol;
+         gfx_display_blend_begin(display->dispctx, userdata);
          menu_button_glyph_quads(&hint.glyph, display, userdata, video->dims);
+         gfx_display_blend_end(display->dispctx, userdata);
       }
    }
    else
@@ -9686,8 +9688,8 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
       draw.program = GFX_MESH_PROGRAM_COLORED;
       gfx_display_blend_begin(display->dispctx, userdata);
       gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
+      gfx_display_blend_end(display->dispctx, userdata);
    }
-   gfx_display_blend_end(display->dispctx, userdata);
    if (button && symbol == MENU_SYMBOL_NONE)
       xmb_draw_text(video->xmb_shadows_enable, xmb, video, button,
             hint.glyph.x, baseline, scale, alpha, TEXT_ALIGN_LEFT, video->dims, xmb->font);
