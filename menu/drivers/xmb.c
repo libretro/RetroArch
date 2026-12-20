@@ -6053,6 +6053,7 @@ typedef struct
    unsigned                  video_dims;
    unsigned                  content_height;
    bool                      shadows_enable;
+   bool                      settings_page;
 } xmb_draw_ctx_t;
 
 /* Sublabel rendering for the selected entry.
@@ -6272,6 +6273,10 @@ XMB_NOINLINE static int xmb_draw_item(
 
    draw_alpha  = node->alpha;
    label_alpha = node->label_alpha;
+   /* Lift passive Settings text from 0.75 to 0.90 over the waves.
+    * Keep both animation endpoints and apply the edge fade below. */
+   if (ctx->settings_page)
+      label_alpha += 0.8f * label_alpha * (1.0f - label_alpha);
 
    tmp[0] = '\0';
 
@@ -7084,6 +7089,8 @@ static void xmb_draw_items(
    ctx.video_dims        = video_dims;
    ctx.content_height    = bar_visible ? (unsigned)bar_y : 0;
    ctx.shadows_enable    = shadows_enable;
+   ctx.settings_page     = menu_st->entries.list && menu_has_settings_groups(
+         MENU_LIST_GET(menu_st->entries.list, 0), MENU_SETTINGS_TAB);
 
    if (cat_selection_ptr > xmb->system_tab_end)
       ctx.core_node      = xmb_get_userdata_from_horizontal_list(
