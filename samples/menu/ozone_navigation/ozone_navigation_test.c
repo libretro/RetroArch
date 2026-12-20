@@ -41,20 +41,24 @@ static void check_metadata_draw(void *data, const char *text, size_t text_len,
       } \
    } while (0)
 
-static void check_sidebar_masks(void)
+static void check_icon_masks(void)
 {
-   uint32_t *buffer = (uint32_t*)calloc(128 * 128 + 2, sizeof(*buffer));
+   uint32_t *buffer = (uint32_t*)calloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE + 2, sizeof(*buffer));
    unsigned i;
-   CHECK(buffer, "sidebar mask allocation");
+   CHECK(ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_MUSIC) == OZONE_TAB_TEXTURE_MUSIC,
+         "music header uses the sidebar note");
+   CHECK(ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_POINTER) == OZONE_SHAPE_LAST,
+         "pointer keeps its own texture");
+   CHECK(buffer, "icon mask allocation");
    if (!buffer)
       return;
-   for (i = 0; i < OZONE_TAB_TEXTURE_LAST; i++)
+   for (i = 0; i < OZONE_SHAPE_LAST; i++)
    {
       unsigned j;
       bool solid = false, partial = false, clear = false, white = true;
-      memset(buffer + 1, 0, 128 * 128 * sizeof(*buffer));
+      memset(buffer + 1, 0, OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*buffer));
       ozone_sidebar_mask(buffer + 1, i);
-      for (j = 1; j <= 128 * 128; j++)
+      for (j = 1; j <= OZONE_ICON_SIZE * OZONE_ICON_SIZE; j++)
       {
          unsigned alpha = buffer[j] >> 24;
          if ((buffer[j] & 0xffffffu) != 0xffffffu)
@@ -66,8 +70,8 @@ static void check_sidebar_masks(void)
          else
             partial = true;
       }
-      CHECK(white && clear && solid && partial, "complete antialiased sidebar mask");
-      CHECK(!buffer[0] && !buffer[128 * 128 + 1], "sidebar mask bounds");
+      CHECK(white && clear && solid && partial, "complete antialiased icon mask");
+      CHECK(!buffer[0] && !buffer[OZONE_ICON_SIZE * OZONE_ICON_SIZE + 1], "icon mask bounds");
    }
    free(buffer);
 }
@@ -2248,7 +2252,7 @@ int main(void)
    check_sidebar_ticker(ozone);
    check_sidebar_label_collision();
    check_header_ticker(ozone);
-   check_sidebar_masks();
+   check_icon_masks();
    check_unicode_headers(ozone);
    check_playlist_header_icon(ozone);
    check_sidebar_name_borrow(ozone);

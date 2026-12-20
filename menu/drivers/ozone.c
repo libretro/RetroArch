@@ -3602,32 +3602,29 @@ static void ozone_tab_texture_path(unsigned i, void *ud, char *buf,
 
 #include "ozone_sidebar_icons.h"
 
-static void ozone_load_sidebar_icons(ozone_handle_t *ozone,
-      bool custom, bool supports_rgba)
+static void ozone_generate_icons(gfx_surface_t **slots,
+      unsigned count, bool sidebar, bool supports_rgba)
 {
    enum texture_filter_type filter = gfx_display_texture_filter();
    uint32_t *scratch = NULL;
    unsigned i;
 
-   if (custom)
-      gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
-            filter, ozone_tab_texture_path, ozone, supports_rgba);
-
-   /* Synchronous uploads let all tabs borrow one context-reset buffer. */
-   for (i = 0; i < OZONE_TAB_TEXTURE_LAST; i++)
+   /* Synchronous uploads let all shapes borrow one context-reset buffer. */
+   for (i = 0; i < count; i++)
    {
-      gfx_surface_t **slot = &ozone->tab_textures[i];
+      unsigned shape = sidebar ? i : ozone_entry_shape(i);
+      gfx_surface_t **slot = &slots[i];
       struct texture_image img = {0};
-      if (custom && *slot && ((*slot)->handle || (*slot)->inflight))
+      if (shape == OZONE_SHAPE_LAST || (*slot && ((*slot)->handle || (*slot)->inflight)))
          continue;
       if (!scratch)
       {
-         scratch = (uint32_t*)malloc(128 * 128 * sizeof(*scratch));
+         scratch = (uint32_t*)malloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*scratch));
          if (!scratch)
             break;
       }
-      ozone_sidebar_mask(scratch, i);
-      img.width = img.height = 128;
+      ozone_sidebar_mask(scratch, shape);
+      img.width = img.height = OZONE_ICON_SIZE;
       img.pixels = scratch;
       img.supports_rgba = supports_rgba;
       gfx_surface_submit_image_now_borrowed(gfx_surface_still(slot, filter), &img);
@@ -3639,6 +3636,12 @@ static void ozone_entries_icon_path(unsigned i, void *ud, char *buf,
       size_t len)
 {
    ozone_handle_t *ozone = (ozone_handle_t*)ud;
+   if (!config_get_ptr()->bools.ozone_custom_icons
+         && ozone_entry_shape(i) != OZONE_SHAPE_LAST)
+   {
+      *buf = '\0';
+      return;
+   }
    fill_pathname_join_special(buf, ozone->icons_path,
          ozone_entries_icon_texture_path(i), len);
 }
@@ -12997,8 +13000,10 @@ static void ozone_reset_layout_and_textures(void *data)
          supports_rgba);
 
    /* Sidebar textures */
-   ozone_load_sidebar_icons(ozone, settings->bools.ozone_custom_icons,
-         supports_rgba);
+   if (settings->bools.ozone_custom_icons)
+      gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
+            gfx_display_texture_filter(), ozone_tab_texture_path, ozone, supports_rgba);
+   ozone_generate_icons(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST, true, supports_rgba);
 
    /* Theme textures */
    ozone_unload_theme_textures(ozone);
@@ -13031,6 +13036,8 @@ static void ozone_context_reset(void *data, bool is_threaded)
             OZONE_ENTRIES_ICONS_TEXTURE_LAST, gfx_display_texture_filter(),
             ozone_entries_icon_path, ozone, work.supports_rgba,
             ozone_reset_layout_and_textures, &work);
+      ozone_generate_icons(ozone->icons_textures,
+            OZONE_ENTRIES_ICONS_TEXTURE_LAST, false, work.supports_rgba);
 
       /* Horizontal list */
       ozone_context_reset_horizontal_list(ozone);

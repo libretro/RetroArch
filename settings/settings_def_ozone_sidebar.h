@@ -25,8 +25,8 @@ S_STRING(menu_ozone_color_theme, OZONE_MENU_COLOR_THEME,
 S_BOOL(ozone_custom_icons, OZONE_CUSTOM_ICONS,
       "ozone_custom_icons",
       DEFAULT_OZONE_CUSTOM_ICONS, SD_FLAG_NONE, 0, 0,
-      "Use Custom Sidebar Icons",
-      "Load sidebar PNGs from the Ozone assets folder. Missing icons use the built-in designs. Restart RetroArch to apply.")
+      "Use Custom Ozone Icons",
+      "Load sidebar and menu entry PNGs from the Ozone assets folder. Missing icons use the built-in designs. Restart RetroArch to apply.")
 S_BOOL(ozone_show_sidebar, OZONE_SHOW_SIDEBAR,
       "ozone_show_sidebar",
       DEFAULT_OZONE_SHOW_SIDEBAR, SD_FLAG_NONE, 0, 0,
