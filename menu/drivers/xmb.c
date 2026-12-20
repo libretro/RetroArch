@@ -503,8 +503,11 @@ typedef struct xmb_handle
 
    font_data_t *font;
    font_data_t *font2;
+   font_data_t *font_bloom;
+   bool font_bloom_layout;
    video_font_raster_block_t raster_block;
    video_font_raster_block_t raster_block2;
+   video_font_raster_block_t raster_block_bloom;
 
    size_t (*word_wrap)(
          char *s, size_t len,
@@ -760,11 +763,6 @@ static const float xmb_selection_halo[12][3] = {
    {-1.8f, 1.8f, 0.03f}, {1.8f, 1.8f, 0.03f}
 };
 
-/* A broad, low-opacity bloom leaves the title's original strokes crisp.
- * Static separable weights keep this path available to every font backend. */
-static const float xmb_title_halo[7] = {
-   0.0290f, 0.1038f, 0.2232f, 0.2880f, 0.2232f, 0.1038f, 0.0290f
-};
 
 /* Constant color templates — safe to share across threads.
  * Mutable scratch copies are created on the stack where needed. */
@@ -1543,27 +1541,19 @@ static void xmb_draw_text_internal(
 
    if (selected && xmb->use_ps3_layout)
    {
-      int row, column;
-      float radius = MAX(1.0f, xmb->font_size * scale_factor / 12.0f);
       float foreground_alpha = color_hp[3];
-      /* Reduce the frame timestamp before converting to float: the bloom
-       * keeps breathing at idle, including after days of uptime. */
+      /* Reduce before converting to float so long sessions retain the pulse. */
       float phase = (video_info->frame_time % 1200000) * (1.0f / 1200000.0f);
-      float bloom = 1.1f + 0.9f * cosf(phase * 6.28318530718f);
-      for (row = -3; row <= 3; row++)
-         for (column = -3; column <= 3; column++)
-         {
-            uint32_t halo;
-            if (!row && !column)
-               continue;
-            color_hp[3] = foreground_alpha * xmb_title_halo[row + 3]
-                  * xmb_title_halo[column + 3] * bloom;
-            halo = (color & 0xffffff00) | (unsigned)(color_hp[3] * 255);
-            gfx_display_draw_text_hp(font, str,
-                  x + column * radius, y + row * radius,
-                  video_dims, halo, color_hp, text_align, scale_factor,
-                  false, 0, false);
-         }
+      float bloom = 0.55f + 0.45f * cosf(phase * 6.28318530718f);
+      if (xmb->font_bloom)
+      {
+         uint32_t halo;
+         color_hp[3] = foreground_alpha * bloom;
+         halo = (color & 0xffffff00) | (unsigned)(color_hp[3] * 255);
+         gfx_display_draw_text_hp(xmb->font_bloom, str, x, y,
+               video_dims, halo, color_hp, text_align, scale_factor,
+               false, 0, false);
+      }
       color_hp[3] = foreground_alpha;
       shadows_enable = false;
    }
@@ -9255,6 +9245,7 @@ static bool xmb_rebuild_fonts(xmb_handle_t *xmb, bool is_threaded,
    const char *menu_font  = settings->paths.path_menu_xmb_font;
    font_data_t *old_font  = xmb->font;
    font_data_t *old_font2 = xmb->font2;
+   font_data_t *old_bloom = xmb->font_bloom;
 
    fontpath[0]            = '\0';
 
@@ -9289,7 +9280,8 @@ static bool xmb_rebuild_fonts(xmb_handle_t *xmb, bool is_threaded,
     * and font_size is an integer, and a title-margin change never
     * moves either size. */
    if (     font_driver_matches(xmb->font,  fontpath, xmb->font_size)
-         && font_driver_matches(xmb->font2, fontpath, xmb->font2_size))
+         && font_driver_matches(xmb->font2, fontpath, xmb->font2_size)
+         && xmb->font_bloom_layout == xmb->use_ps3_layout)
       return false;
 
    /* Build before releasing, so the old atlas stays valid for any
@@ -9299,17 +9291,23 @@ static bool xmb_rebuild_fonts(xmb_handle_t *xmb, bool is_threaded,
          fontpath, xmb->font_size, is_threaded);
    xmb->font2 = gfx_display_font_file(p_disp,
          fontpath, xmb->font2_size, is_threaded);
+   xmb->font_bloom_layout = xmb->use_ps3_layout;
+   xmb->font_bloom = xmb->use_ps3_layout && p_disp->dispctx
+      ? font_driver_init_first_bloom(video_driver_get_ptr(), fontpath,
+            xmb->font_size, true, is_threaded, p_disp->dispctx->font_backend) : NULL;
 
    if (!(menu_font && *menu_font))
    {
       font_driver_set_language_font(xmb->font, pkg_dir, default_fontpath);
       font_driver_set_language_font(xmb->font2, pkg_dir, default_fontpath);
+      font_driver_set_language_font(xmb->font_bloom, pkg_dir, default_fontpath);
    }
 
    if (defer_free)
    {
       font_driver_free_deferred(old_font);
       font_driver_free_deferred(old_font2);
+      font_driver_free_deferred(old_bloom);
    }
    else
    {
@@ -9317,6 +9315,8 @@ static bool xmb_rebuild_fonts(xmb_handle_t *xmb, bool is_threaded,
          font_driver_free(old_font);
       if (old_font2)
          font_driver_free(old_font2);
+      if (old_bloom)
+         font_driver_free(old_bloom);
    }
 
    return true;
@@ -11431,9 +11431,11 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    xmb->raster_block2.xmb_plastic = xmb->raster_block.xmb_plastic;
    font_driver_bind_block(xmb->font,  &xmb->raster_block);
    font_driver_bind_block(xmb->font2, &xmb->raster_block2);
+   font_driver_bind_block(xmb->font_bloom, &xmb->raster_block_bloom);
 
    xmb->raster_block.carr.coords.vertices  = 0;
    xmb->raster_block2.carr.coords.vertices = 0;
+   xmb->raster_block_bloom.carr.coords.vertices = 0;
 
    /* Single-click playlist button hold delay */
    if (     xmb->alpha_list == 0.0f
@@ -12282,6 +12284,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
     * lays out with a stale width. */
    xmb_sync_wideglyph(xmb);
 
+   if (xmb->font_bloom && xmb->font_bloom->renderer && xmb->font_bloom->renderer->flush)
+      xmb->font_bloom->renderer->flush(video_info->dims, xmb->font_bloom->renderer_data);
    if (xmb->font && xmb->font->renderer && xmb->font->renderer->flush)
       xmb->font->renderer->flush(video_info->dims,
             xmb->font->renderer_data);
@@ -12290,6 +12294,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             xmb->font2->renderer_data);
    font_driver_bind_block(xmb->font, NULL);
    font_driver_bind_block(xmb->font2, NULL);
+   font_driver_bind_block(xmb->font_bloom, NULL);
 
    /* Draw fullscreen thumbnails, if required */
    xmb_draw_fullscreen_thumbnails(
@@ -12668,6 +12673,7 @@ static void xmb_free(void *data)
 
       video_coord_array_free(&xmb->raster_block.carr);
       video_coord_array_free(&xmb->raster_block2.carr);
+      video_coord_array_free(&xmb->raster_block_bloom.carr);
 
       gfx_display_mesh_free(xmb->ribbon_mesh);
       xmb->ribbon_mesh = NULL;
@@ -13071,6 +13077,8 @@ static void xmb_context_destroy(void *data)
    xmb->font  = NULL;
    font_driver_free(xmb->font2);
    xmb->font2 = NULL;
+   font_driver_free(xmb->font_bloom);
+   xmb->font_bloom = NULL;
 
    menu_screensaver_context_destroy(xmb->screensaver);
 }

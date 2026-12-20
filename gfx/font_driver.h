@@ -226,6 +226,7 @@ typedef struct font_data
    bool is_threaded;
    /* A raster block is bound: text is gathered and drawn at flush */
    bool block_bound;
+   bool bloom;
    /* The threading_hint font_driver_init_first() was called with, so
     * a rebuild reaches the backend on the same thread as creation. */
    bool threading_hint;
@@ -464,6 +465,12 @@ font_data_t *font_driver_init_first(
       bool threading_hint,
       bool is_threaded,
       const font_renderer_t *backend);
+
+/* A padded, soft coverage mask with the original metrics. NULL on backends
+ * without the shared glyph cache; callers keep their crisp font as fallback. */
+font_data_t *font_driver_init_first_bloom(void *video_data,
+      const char *font_path, float font_size, bool threading_hint,
+      bool is_threaded, const font_renderer_t *backend);
 
 void font_driver_init_osd(
       void *video_data,

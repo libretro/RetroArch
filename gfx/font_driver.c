@@ -480,6 +480,18 @@ static retro_atomic_int_t font_fallback_state[FONT_FALLBACK_COUNT];
 static font_file_ref_t   *font_fallback_ref[FONT_FALLBACK_COUNT];
 #endif
 
+enum
+{
+   FONT_OWNER_MAIN = 0,
+   FONT_OWNER_VIDEO,
+   FONT_OWNER_COUNT
+};
+
+static unsigned font_driver_owner_here(void);
+/* Scoped to font creation on each context-owning thread. */
+static bool font_create_bloom[FONT_OWNER_COUNT];
+static bool font_create_bloom_ready[FONT_OWNER_COUNT];
+
 typedef struct font_cache_slot
 {
    struct font_cache_slot *next;
@@ -495,6 +507,7 @@ typedef struct font_cache
    /* The hash of the cells in use: map_small until a growth makes a
     * larger one */
    font_cache_slot_t **map;
+   uint32_t *blur_scratch;
    unsigned map_mask;
    font_cache_slot_t *map_small[FONT_CACHE_HASH_SIZE];
    font_cache_slot_t slots[FONT_CACHE_SLOTS];
@@ -534,6 +547,8 @@ typedef struct font_cache
    struct font_line_metrics metrics;
    float font_size;
    unsigned cell_dims;
+   unsigned raster_dims;
+   unsigned blur_radius;
    unsigned usage_counter;
    /* Per fallback: opened, or found to be of no use to this font */
    uint8_t fallback_done[FONT_FALLBACK_COUNT];
@@ -940,6 +955,55 @@ static void font_cache_dirty_cell(struct font_atlas *atlas,
       font_dirty_rects_add(atlas->dirty_rect, &atlas->dirty_rects, pos, end);
 }
 
+/* Three box filters approximate a Gaussian without per-frame text copies. */
+static void font_cache_blur(font_cache_t *c, uint8_t *dst)
+{
+   unsigned w = VIDEO_SCALE_W(c->cell_dims), h = VIDEO_SCALE_H(c->cell_dims);
+   unsigned radius = c->blur_radius, pass, x, y, k;
+   unsigned diameter = 2 * radius + 1, area = diameter * diameter;
+   bool wide = c->atlas.format == FONT_ATLAS_FORMAT_A16;
+   unsigned pitch = c->atlas.width;
+   uint32_t *tmp = c->blur_scratch;
+   uint16_t *dst16 = wide ? (uint16_t*)(void*)dst : NULL;
+   for (pass = 0; pass < 3; pass++)
+   {
+      for (y = 0; y < h; y++)
+      {
+         unsigned sum = 0;
+         for (k = 0; k <= radius && k < w; k++)
+            sum += wide ? dst16[y * pitch + k] : dst[y * pitch + k];
+         for (x = 0; x < w; x++)
+         {
+            tmp[y * w + x] = sum;
+            if (x >= radius)
+               sum -= wide ? dst16[y * pitch + x - radius] : dst[y * pitch + x - radius];
+            if (x + radius + 1 < w)
+               sum += wide ? dst16[y * pitch + x + radius + 1] : dst[y * pitch + x + radius + 1];
+         }
+      }
+      for (x = 0; x < w; x++)
+      {
+         unsigned sum = 0;
+         for (k = 0; k <= radius && k < h; k++)
+            sum += tmp[k * w + x];
+         for (y = 0; y < h; y++)
+         {
+            unsigned value = (sum + area / 2) / area;
+            if (pass == 2)
+               value = MIN(value * 2, wide ? 65535u : 255u);
+            if (wide)
+               dst16[y * pitch + x] = (uint16_t)value;
+            else
+               dst[y * pitch + x] = (uint8_t)value;
+            if (y >= radius)
+               sum -= tmp[(y - radius) * w + x];
+            if (y + radius + 1 < h)
+               sum += tmp[(y + radius + 1) * w + x];
+         }
+      }
+   }
+}
+
 /* Out of line, so a hit needs none of the registers a miss saves */
 VIDEO_NOINLINE static const struct font_glyph *font_cache_miss(
       font_cache_t *c, uint32_t code)
@@ -993,8 +1057,17 @@ VIDEO_NOINLINE static const struct font_glyph *font_cache_miss(
       rast->atlas_bind(face, c->atlas.buffer,
             VIDEO_SCALE_PACK(c->atlas.width, c->atlas.height),
             c->atlas.format);
+   if (c->blur_radius)
+   {
+      unsigned y;
+      for (y = 0; y < VIDEO_SCALE_H(c->cell_dims); y++)
+         memset(dst + (size_t)y * c->atlas.width * esz, 0,
+               (size_t)VIDEO_SCALE_W(c->cell_dims) * esz);
+      slot->glyph.dims = 0;
+      dst += (3 * c->blur_radius + 1) * (c->atlas.width + 1) * esz;
+   }
    if (!rast->render_glyph(face, code, gi, dst, c->atlas.width,
-            c->cell_dims, c->atlas.format, &slot->glyph))
+            c->raster_dims, c->atlas.format, &slot->glyph))
    {
       /* No frame drew from this cell, so it can be reused at once.
        * Mark it nonempty in case the rasterizer wrote a partial glyph. */
@@ -1003,6 +1076,17 @@ VIDEO_NOINLINE static const struct font_glyph *font_cache_miss(
       slot->last_frame = 0;
       c->cand_count    = 0;
       return NULL;
+   }
+
+   if (c->blur_radius)
+   {
+      unsigned pad = 3 * c->blur_radius + 1;
+      dst -= pad * (c->atlas.width + 1) * esz;
+      font_cache_blur(c, dst);
+      slot->glyph.dims = VIDEO_SCALE_PACK(VIDEO_SCALE_W(slot->glyph.dims) + 2 * pad,
+            VIDEO_SCALE_H(slot->glyph.dims) + 2 * pad);
+      slot->glyph.draw_offset_x -= pad;
+      slot->glyph.draw_offset_y -= pad;
    }
 
    slot->charcode               = code;
@@ -1185,6 +1269,7 @@ static void font_cache_free(void *data)
    if (c->map != c->map_small)
       free(c->map);
    font_atlas_release(&c->atlas, c->atlas.buffer);
+   free(c->blur_scratch);
    free(c);
 }
 
@@ -1202,7 +1287,7 @@ static const font_renderer_driver_t font_cache_driver = {
 /* Builds the cache around an opened face; takes @face and @ref */
 static font_cache_t *font_cache_new(const font_rasterizer_t *rast,
       void *face, font_file_ref_t *ref, float font_size,
-      enum font_atlas_format fmt, bool preload_ascii)
+      enum font_atlas_format fmt, bool preload_ascii, bool bloom)
 {
    unsigned x, y, i;
    unsigned cell_w, cell_h;
@@ -1225,6 +1310,23 @@ static font_cache_t *font_cache_new(const font_rasterizer_t *rast,
     * texture limits and its size cannot overflow */
    if (!cell_w || !cell_h || cell_w > 255 || cell_h > 255)
       goto error;
+
+   c->raster_dims = c->cell_dims;
+   if (bloom)
+   {
+      if (MAX(cell_w, cell_h) >= 253)
+         goto error;
+      c->blur_radius = MIN(MAX(1, (unsigned)(font_size / 8.5f)),
+            (253 - MAX(cell_w, cell_h)) / 6);
+      if (!c->blur_radius)
+         goto error;
+      cell_w += 6 * c->blur_radius + 2;
+      cell_h += 6 * c->blur_radius + 2;
+      c->cell_dims = VIDEO_SCALE_PACK(cell_w, cell_h);
+      c->blur_scratch = (uint32_t*)malloc((size_t)cell_w * cell_h * sizeof(uint32_t));
+      if (!c->blur_scratch)
+         goto error;
+   }
 
    c->cols         = FONT_CACHE_COLS;
    c->rows         = FONT_CACHE_ROWS;
@@ -1266,6 +1368,7 @@ error:
    if (c)
    {
       free(c->atlas.buffer);
+      free(c->blur_scratch);
       free(c);
    }
    rast->free(face);
@@ -1294,12 +1397,6 @@ static retro_atomic_int_t font_driver_generation
  * they were last made for - so no list is shared and none is locked.
  * A font is freed on its own thread: one retired elsewhere is handed
  * to it (font_driver_free_deferred()). */
-enum
-{
-   FONT_OWNER_MAIN = 0,
-   FONT_OWNER_VIDEO,
-   FONT_OWNER_COUNT
-};
 
 static unsigned font_driver_owner_here(void)
 {
@@ -1360,6 +1457,11 @@ static void font_driver_release_renderer_state(
       bool is_threaded);
 
 static bool font_init_first(
+      const void **font_driver, void **font_handle,
+      void *video_data, const char *font_path, float font_size,
+      const font_renderer_t *backend, bool is_threaded);
+
+static bool font_init_first_bloom(
       const void **font_driver, void **font_handle,
       void *video_data, const char *font_path, float font_size,
       const font_renderer_t *backend, bool is_threaded);
@@ -1480,11 +1582,11 @@ static bool font_driver_rebuild(font_data_t *font,
 #ifdef HAVE_THREADS
    if (video_driver_thread_wrapper_active())
       ok = video_thread_font_init(&drv, &handle, font->video_data,
-            path, size, font->renderer, font_init_first,
+            path, size, font->renderer, font->bloom ? font_init_first_bloom : font_init_first,
             font->is_threaded);
    else
 #endif
-   ok = font_init_first(&drv, &handle, font->video_data, path, size,
+   ok = (font->bloom ? font_init_first_bloom : font_init_first)(&drv, &handle, font->video_data, path, size,
          font->renderer, font->is_threaded);
 
    if (!ok)
@@ -1656,9 +1758,12 @@ int font_renderer_create_with_preload(
                   (float)font_size)))
       {
          font_cache_t *c = font_cache_new(font_backends[i], f, entry,
-               (float)font_size, fmt, preload_ascii);
+               (float)font_size, fmt, preload_ascii,
+               font_create_bloom[font_driver_owner_here()]);
          if (!c)
             break;
+         if (font_create_bloom[font_driver_owner_here()])
+            font_create_bloom_ready[font_driver_owner_here()] = true;
          *handle = c;
          *drv    = &font_cache_driver;
          return 1;
@@ -1696,6 +1801,32 @@ static bool font_init_first(
    *font_driver = backend;
    *font_handle = data;
    return true;
+}
+
+static bool font_init_first_bloom(
+      const void **font_driver, void **font_handle,
+      void *video_data, const char *font_path, float font_size,
+      const font_renderer_t *backend, bool is_threaded)
+{
+   unsigned owner = font_driver_owner_here();
+   bool saved = font_create_bloom[owner];
+   bool saved_ready = font_create_bloom_ready[owner];
+   bool ok, ready;
+   font_create_bloom[owner] = true;
+   font_create_bloom_ready[owner] = false;
+   ok = font_init_first(font_driver, font_handle, video_data,
+         font_path, font_size, backend, is_threaded);
+   ready = font_create_bloom_ready[owner];
+   font_create_bloom[owner] = saved;
+   font_create_bloom_ready[owner] = saved_ready;
+   if (ok && !ready)
+   {
+      if (backend->free)
+         backend->free(*font_handle, is_threaded);
+      *font_handle = NULL;
+      ok = false;
+   }
+   return ok;
 }
 
 #ifdef HAVE_LANGEXTRA
@@ -3253,10 +3384,10 @@ void font_driver_free_pending(bool flush)
    }
 }
 
-font_data_t *font_driver_init_first(
+static font_data_t *font_driver_init_effect(
       void *video_data, const char *font_path, float font_size,
       bool threading_hint, bool is_threaded,
-      const font_renderer_t *backend)
+      const font_renderer_t *backend, bool bloom)
 {
    const void *font_driver = NULL;
    void *font_handle       = NULL;
@@ -3273,11 +3404,11 @@ font_data_t *font_driver_init_first(
       /* Runs on the video thread, where the context is current;
        * is_threaded would make a GL renderer rebind it from there. */
       ok = video_thread_font_init(&font_driver, &font_handle,
-            video_data, font_path, font_size, backend, font_init_first,
+            video_data, font_path, font_size, backend, bloom ? font_init_first_bloom : font_init_first,
             false);
    else
 #endif
-   ok = font_init_first(&font_driver, &font_handle,
+   ok = (bloom ? font_init_first_bloom : font_init_first)(&font_driver, &font_handle,
          video_data, font_path, font_size, backend, is_threaded);
 
    if (ok)
@@ -3299,6 +3430,7 @@ font_data_t *font_driver_init_first(
          font->threading_hint= threading_hint;
          /* No block is bound until the first one is */
          font->block_bound   = false;
+         font->bloom         = bloom;
 
          font_driver_cache_metrics(font);
 
@@ -3324,6 +3456,22 @@ font_data_t *font_driver_init_first(
    }
 
    return NULL;
+}
+
+font_data_t *font_driver_init_first(
+      void *video_data, const char *font_path, float font_size,
+      bool threading_hint, bool is_threaded, const font_renderer_t *backend)
+{
+   return font_driver_init_effect(video_data, font_path, font_size,
+         threading_hint, is_threaded, backend, false);
+}
+
+font_data_t *font_driver_init_first_bloom(
+      void *video_data, const char *font_path, float font_size,
+      bool threading_hint, bool is_threaded, const font_renderer_t *backend)
+{
+   return font_driver_init_effect(video_data, font_path, font_size,
+         threading_hint, is_threaded, backend, true);
 }
 
 /* Unconditional release. Callers outside this file must go through

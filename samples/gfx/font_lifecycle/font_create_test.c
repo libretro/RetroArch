@@ -13,11 +13,129 @@ int read_should_fail  = 0;
 static int fails = 0;
 #define CHECK(c,m) do { if(!(c)) { printf("  FAIL: %s\n", m); fails++; } } while (0)
 
+static const font_renderer_driver_t *bloom_driver;
+static enum font_atlas_format bloom_format;
+
+static void *bloom_init(void *data, const char *path, float size, bool threaded)
+{
+   void *handle = NULL;
+   (void)data;
+   (void)threaded;
+   if (!font_renderer_create_default(&bloom_driver, &handle, path,
+            (unsigned)size, bloom_format))
+      return NULL;
+   return handle;
+}
+
+static void bloom_free(void *data, bool threaded)
+{
+   (void)threaded;
+   bloom_driver->free(data);
+}
+
+static const font_renderer_t bloom_backend = {
+   bloom_init, bloom_free, NULL, "bloom-test", NULL, NULL, NULL, NULL, NULL
+};
+
+static unsigned unsupported_frees;
+static void *unsupported_init(void *data, const char *path, float size, bool threaded)
+{
+   (void)data; (void)path; (void)size; (void)threaded;
+   return malloc(1);
+}
+static void unsupported_free(void *data, bool threaded)
+{
+   (void)threaded;
+   unsupported_frees++;
+   free(data);
+}
+static const font_renderer_t unsupported_backend = {
+   unsupported_init, unsupported_free, NULL, "no-cache", NULL, NULL, NULL, NULL, NULL
+};
+
+static unsigned coverage(const struct font_atlas *at, unsigned x, unsigned y)
+{
+   size_t offset = (size_t)y * at->width + x;
+   return at->format == FONT_ATLAS_FORMAT_A16
+      ? ((const uint16_t*)(const void*)at->buffer)[offset] : at->buffer[offset];
+}
+
+static void test_bloom(void)
+{
+   unsigned format;
+   int saved_read_failure = read_should_fail;
+   read_should_fail = 1;
+   CHECK(!font_driver_init_first_bloom(NULL, NULL, 48, false, false, &unsupported_backend)
+         && unsupported_frees == 1, "unsupported bloom releases its renderer state");
+   for (format = 0; format < 2; format++)
+   {
+      font_data_t *core, *bloom, *later;
+      struct font_glyph cg, bg, lg;
+      struct font_atlas *at;
+      unsigned x, y, distinct = 0, maximum = 0, jump = 0;
+      unsigned seen[256] = {0};
+      bloom_format = format ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8;
+      core = font_driver_init_first(NULL, NULL, 48, false, false, &bloom_backend);
+      bloom = font_driver_init_first_bloom(NULL, "/mock/original.ttf", 48, false, false, &bloom_backend);
+      later = font_driver_init_first(NULL, NULL, 48, false, false, &bloom_backend);
+      CHECK(core && bloom && later, "create independent crisp and soft font instances");
+      if (!core || !bloom || !later)
+      {
+         font_driver_free(core); font_driver_free(bloom); font_driver_free(later);
+         continue;
+      }
+      cg = *bloom_driver->get_glyph(core->renderer_data, 'A');
+      bg = *bloom_driver->get_glyph(bloom->renderer_data, 'A');
+      lg = *bloom_driver->get_glyph(later->renderer_data, 'A');
+      CHECK(cg.dims == lg.dims && !later->bloom && bloom->bloom,
+            "bloom creation does not change subsequent ordinary fonts");
+      CHECK(cg.advance_x == bg.advance_x && cg.advance_y == bg.advance_y,
+            "soft and crisp glyphs retain identical text layout");
+      CHECK((int)VIDEO_SCALE_W(bg.dims) - (int)VIDEO_SCALE_W(cg.dims)
+                  == 2 * (cg.draw_offset_x - bg.draw_offset_x)
+            && (int)VIDEO_SCALE_H(bg.dims) - (int)VIDEO_SCALE_H(cg.dims)
+                  == 2 * (cg.draw_offset_y - bg.draw_offset_y),
+            "blur padding preserves the glyph origin on both axes");
+      font_driver_set_language_font(bloom, "/mock/pkg", "/mock/bloom.ttf");
+      CHECK(font_driver_reload_fonts() == 1 && bloom->bloom,
+            "font reload retains the bloom creation mode");
+      CHECK(bloom_driver->get_glyph(bloom->renderer_data, 'A')->dims == bg.dims,
+            "reloaded bloom keeps its expanded soft coverage");
+      bg = *bloom_driver->get_glyph(bloom->renderer_data, 'A');
+      at = bloom_driver->get_atlas(bloom->renderer_data);
+      for (y = 0; y < VIDEO_SCALE_H(bg.dims); y++)
+         for (x = 0; x < VIDEO_SCALE_W(bg.dims); x++)
+         {
+            unsigned px = VIDEO_SCALE_W(bg.atlas_pos) + x;
+            unsigned py = VIDEO_SCALE_H(bg.atlas_pos) + y;
+            unsigned value = coverage(at, px, py);
+            unsigned next = x + 1 < VIDEO_SCALE_W(bg.dims) ? coverage(at, px + 1, py) : value;
+            unsigned delta = value > next ? value - next : next - value;
+            maximum = value > maximum ? value : maximum;
+            jump = delta > jump ? delta : jump;
+            seen[format ? value >> 8 : value] = 1;
+            if (!x || !y || x + 1 == VIDEO_SCALE_W(bg.dims) || y + 1 == VIDEO_SCALE_H(bg.dims))
+               CHECK(value == 0, "soft coverage has a clear border without clipped edges");
+         }
+      for (x = 1; x < 255; x++)
+         distinct += seen[x];
+      CHECK(distinct > 20 && maximum && jump < maximum / 4,
+            "cached halo has smooth coverage rather than repeated hard glyph edges");
+      at->dirty = false;
+      bloom_driver->get_glyph(bloom->renderer_data, 'A');
+      CHECK(!at->dirty, "pulsing a cached glyph needs no new rasterization or upload");
+      font_driver_free(core); font_driver_free(bloom); font_driver_free(later);
+   }
+   read_should_fail = saved_read_failure;
+}
+
 int main(void)
 {
    const font_renderer_driver_t *drv = NULL;
    void *handle = NULL;
    int ok;
+
+   test_bloom();
 
    /* 1. a path whose bytes are junk: stb must reject them, and
     *    create_default must free the buffer it read. */
