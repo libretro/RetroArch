@@ -2989,8 +2989,13 @@ static void test_config_file_pool_growth(void)
          abort();
       for (i = 0; i < 1025; i++)
          len += snprintf(text + len, 32, "k%04u = 1\n", i);
+      /* The only comment marker is beyond the length hint.
+       * Keep the other pass entirely free of comment markers. */
+      if (pass)
+         strcpy(text + len - 1, "#ignored");
       cfg = config_file_new_take_string(text, pass ? 1 : len, NULL);
-      if (!cfg || !config_get_entry(cfg, "k1024"))
+      if (!cfg || !config_get_entry(cfg, "k1024")
+            || strcmp(config_get_entry(cfg, "k1024")->value, "1"))
          abort();
       for (blk = cfg->entry_pool; blk; blk = blk->next)
       {

@@ -166,6 +166,8 @@ static uint32_t config_hash_span(const char *s, size_t _len)
 #define CONFIG_FILE_PARSE_MORE   (1 << 1)
 /* The stream owns one final line and will never reuse it. */
 #define CONFIG_FILE_PARSE_FINAL  (1 << 2)
+/* Short pushes rarely contain enough lines to repay a separate scan. */
+#define CONFIG_FILE_PARSE_SHORT  (1 << 3)
 
 /* Shared storage for borrowed empty values: flagged VAL_BORROWED so
  * it is never freed, and never written through (see the read-only
@@ -1044,6 +1046,7 @@ static int config_file_parse_buffer(config_file_t *conf,
       char *buf, size_t len, config_file_cb_t *cb, unsigned p_opts)
 {
    char *line = buf;
+   bool may_have_comments;
    size_t hint;
    /* Mark included entries once, even through nested includes. */
    bool readonly = conf->include_depth != 0;
@@ -1094,16 +1097,21 @@ static int config_file_parse_buffer(config_file_t *conf,
    if (len && len < 1024)
       hint = (len + 23) / 24;
 
+   /* A writer-generated buffer usually has no comments. Check
+    * once before splitting lines so each setting can skip memchr.
+    * The length hint is not a bound for caller-owned input. */
+   may_have_comments = (p_opts & CONFIG_FILE_PARSE_SHORT)
+         || strchr(line, '#') != NULL;
    while (line && *line)
    {
       struct config_entry_list *list = NULL;
       uint32_t hash                  = 0;
       uint8_t base_flags             = CONF_ENTRY_FLG_POOLED;
       char *next                     = strchr(line, '\n');
-      /* Search before writing the terminator so the scan does not
-       * immediately reload the byte we just changed. */
-      char *comment = next ? (char*)memchr(line, '#', (size_t)(next - line))
-                           : strchr(line, '#');
+      char *comment = NULL;
+      if (may_have_comments)
+         comment = next ? (char*)memchr(line, '#', (size_t)(next - line))
+                        : strchr(line, '#');
       if (next)
          *next = '\0';               /* terminate this line in place */
 
@@ -1894,7 +1902,8 @@ bool config_file_stream_push(config_file_stream_t *stream,
          if (!config_file_stream_copy(stream, src, cut, true))
             return false;
          if (config_file_parse_buffer(stream->conf, stream->win,
-               0, NULL, CONFIG_FILE_PARSE_MORE) != 0)
+               0, NULL, CONFIG_FILE_PARSE_MORE
+               | (cut < 128 ? CONFIG_FILE_PARSE_SHORT : 0)) != 0)
          {
             stream->oom = true;
             return false;
