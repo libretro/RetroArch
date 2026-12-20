@@ -338,6 +338,7 @@ enum
    MUI_TEXTURE_SWAP,
    MUI_TEXTURE_LEFT_STICK,
    MUI_TEXTURE_RIGHT_STICK,
+   MUI_TEXTURE_BRIGHTNESS,
    MUI_TEXTURE_OPACITY,
    MUI_TEXTURE_AXIS_X,
    MUI_TEXTURE_AXIS_Y,
@@ -2540,6 +2541,8 @@ static const char *materialui_texture_path(unsigned id)
          return "left_stick.png";
       case MUI_TEXTURE_RIGHT_STICK:
          return "right_stick.png";
+      case MUI_TEXTURE_BRIGHTNESS:
+         return "brightness.png";
       case MUI_TEXTURE_OPACITY:
          return "opacity.png";
       case MUI_TEXTURE_AXIS_X:
@@ -4550,9 +4553,49 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_USER_INTERFACE;
       case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
       case MENU_ENUM_LABEL_VIDEO_GAMMA:
-      case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
-      case MENU_ENUM_LABEL_BRIGHTNESS_CONTROL:
          return MUI_TEXTURE_OPACITY;
+      case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_ENABLE:
+      case MENU_ENUM_LABEL_MENU_HDR_BRIGHTNESS_NITS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_MAX_NITS:
+#ifdef HAVE_WAYLAND
+      case MENU_ENUM_LABEL_VIDEO_HDR_SEND_LUMINANCE:
+#endif
+#ifdef HAVE_VIDEO_WINDOWS
+      case MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MENU_NITS:
+#endif
+      case MENU_ENUM_LABEL_BRIGHTNESS_CONTROL:
+         return MUI_TEXTURE_BRIGHTNESS;
+#ifdef HAVE_VIDEO_WINDOWS
+      case MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MODE:
+#endif
+      case MENU_ENUM_LABEL_VIDEO_HDR_USE_DISPLAY_PEAK:
+         return MUI_TEXTURE_MONITOR;
+      case MENU_ENUM_LABEL_VIDEO_HDR_EXPAND_GAMUT:
+         return MUI_TEXTURE_APPEARANCE;
+      case MENU_ENUM_LABEL_VIDEO_HDR_SCANLINES:
+         return MUI_TEXTURE_SHADERS;
+      case MENU_ENUM_LABEL_VIDEO_HDR_SUBPIXEL_LAYOUT:
+         return MUI_TEXTURE_SCALING;
+      case MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION:
+         return MUI_TEXTURE_ONSCREEN_DISPLAY;
+      case MENU_ENUM_LABEL_CRT_SWITCH_HIRES_MENU:
+         return MUI_TEXTURE_USER_INTERFACE;
+      case MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION_USE_CUSTOM_REFRESH_RATE:
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION_SUPER:
+         return MUI_TEXTURE_SCALING;
+      case MENU_ENUM_LABEL_CRT_SWITCH_PORCH_ADJUST:
+      case MENU_ENUM_LABEL_CRT_SWITCH_X_AXIS_CENTERING:
+         return MUI_TEXTURE_AXIS_X;
+      case MENU_ENUM_LABEL_CRT_SWITCH_VERTICAL_ADJUST:
+         return MUI_TEXTURE_AXIS_Y;
+#ifdef HAVE_MODELINE
+      case MENU_ENUM_LABEL_CRT_SWITCH_WRITE_EDID:
+         return MUI_TEXTURE_SAVE_STATE;
+#endif
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
       case MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT:
       case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
@@ -4690,7 +4733,6 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_SCALE;
       case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:
       case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
-      case MENU_ENUM_LABEL_MENU_HDR_BRIGHTNESS_NITS:
          return MUI_TEXTURE_OPACITY;
       case MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME:
       case MENU_ENUM_LABEL_MATERIALUI_CUTIE_HIGHLIGHT:
@@ -5030,6 +5072,11 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          if (id < MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS
                || id >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT_LAST)
             return MUI_TEXTURE_LAST;
+#ifdef HAVE_VIDEO_WINDOWS
+         if (id >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
+               && id < MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
+            return MUI_TEXTURE_MONITOR;
+#endif
          if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
                && id < MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
             return MUI_TEXTURE_MONITOR;
@@ -5127,6 +5174,14 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_STEREO_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_CRT_SWITCHRES_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST_STR)
+#ifdef HAVE_VIDEO_WINDOWS
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_DISPLAY_SETTINGS_LIST_STR)
+#endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SYNCHRONIZATION_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,

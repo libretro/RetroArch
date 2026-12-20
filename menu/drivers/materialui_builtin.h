@@ -1392,6 +1392,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
+      case MUI_TEXTURE_BRIGHTNESS:
       case MUI_TEXTURE_OPACITY:
       case MUI_TEXTURE_AXIS_X:
       case MUI_TEXTURE_AXIS_Y:
@@ -1931,6 +1932,26 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_BRIGHTNESS)
+   {
+      /* Mirror one quadrant of the sun and its eight rays. */
+      for (y = 0; y < 32; y++)
+         for (x = 0; x < 32; x++)
+         {
+            int dx = 2 * x + 1, dy = 2 * y + 1;
+            int r2 = dx * dx + dy * dy;
+            bool ray = r2 >= 40 * 40 && r2 < 56 * 56
+                  && (x < 3 || y < 3 || abs(x - y) < 4);
+            uint32_t color = ray || r2 < 29 * 29 ? 0xffffffffu :
+                  (r2 < 31 * 31 ? 0x7fffffffu : 0x00ffffffu);
+            pixels[(31 - y) * 64 + 31 - x] =
+                  pixels[(31 - y) * 64 + 32 + x] = color;
+            pixels[(32 + y) * 64 + 31 - x] =
+                  pixels[(32 + y) * 64 + 32 + x] = color;
+         }
+      return;
+   }
+
    if (id == MUI_TEXTURE_LOCK)
    {
       mui_icon_category_clear(pixels);
@@ -2344,6 +2365,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
+      case MUI_TEXTURE_BRIGHTNESS:
       case MUI_TEXTURE_OPACITY:
       case MUI_TEXTURE_AXIS_X:
       case MUI_TEXTURE_AXIS_Y:
