@@ -1374,6 +1374,10 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
       case MUI_TEXTURE_CAMERA:
+      case MUI_TEXTURE_POWER_MANAGEMENT:
+#ifdef HAVE_CHEEVOS
+      case MUI_TEXTURE_ACHIEVEMENTS:
+#endif
       case MUI_TEXTURE_ACCESSIBILITY:
       case MUI_TEXTURE_USER:
       case MUI_TEXTURE_FAST_FORWARD:
@@ -1425,6 +1429,30 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (abs(ax - ay) < 16 && ax + ay <= (dx < 0 ? 132 : 108))
                         || (dx >= 0 && dx <= ay && abs(dx + ay - 96) < 16);
                }
+               else if (id == MUI_TEXTURE_POWER_MANAGEMENT)
+               {
+                  int cy = dy - 8;
+                  int r2 = dx * dx + cy * cy;
+                  coverage += (abs(dx) < 14 && dy >= -104 && dy < 4)
+                        || (r2 >= 64 * 64 && r2 <= 92 * 92 && 3 * abs(dx) >= -2 * cy);
+               }
+#ifdef HAVE_CHEEVOS
+               else if (id == MUI_TEXTURE_ACHIEVEMENTS)
+               {
+                  /* Cup with hollow handles, a stem and a stepped base. */
+                  int ax = abs(dx);
+                  int cy = dy + 28;
+                  int hx = ax - 48;
+                  int hy = MAX(0, dy + 48);
+                  int handle = hx * hx + hy * hy;
+                  coverage += (ax < 60 && dy >= -96 && (cy < 0 || dx * dx + cy * cy < 60 * 60))
+                        || (hx >= 0 && dy >= -80 && handle < 60 * 60
+                              && (dy < -60 || handle >= 40 * 40))
+                        || (ax < 14 && dy >= 24 && dy < 72)
+                        || (ax < 40 && dy >= 64 && dy < 80)
+                        || (ax < 60 && dy >= 80 && dy < 100);
+               }
+#endif
                else if (id == MUI_TEXTURE_RECORDING)
                {
                   int r2 = dx * dx + dy * dy;
@@ -1515,6 +1543,10 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
       case MUI_TEXTURE_CAMERA:
+      case MUI_TEXTURE_POWER_MANAGEMENT:
+#ifdef HAVE_CHEEVOS
+      case MUI_TEXTURE_ACHIEVEMENTS:
+#endif
       case MUI_TEXTURE_ACCESSIBILITY:
       case MUI_TEXTURE_USER:
          mui_icon_category(pixels, i);

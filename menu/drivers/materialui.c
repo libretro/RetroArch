@@ -320,6 +320,10 @@ enum
    MUI_TEXTURE_ACCESSIBILITY,
    MUI_TEXTURE_RECORDING,
    MUI_TEXTURE_CAMERA,
+   MUI_TEXTURE_POWER_MANAGEMENT,
+#ifdef HAVE_CHEEVOS
+   MUI_TEXTURE_ACHIEVEMENTS,
+#endif
    MUI_TEXTURE_LAST
 };
 
@@ -2467,6 +2471,12 @@ static const char *materialui_texture_path(unsigned id)
          return "recording.png";
       case MUI_TEXTURE_CAMERA:
          return "camera.png";
+      case MUI_TEXTURE_POWER_MANAGEMENT:
+         return "power_management.png";
+#ifdef HAVE_CHEEVOS
+      case MUI_TEXTURE_ACHIEVEMENTS:
+         return "achievements.png";
+#endif
       case MUI_TEXTURE_TAKE_SCREENSHOT:
          return "take_screenshot.png";
       case MUI_TEXTURE_CONFIGURATIONS:
@@ -4219,7 +4229,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #endif
       case MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_POWER_MANAGEMENT:
-         return MUI_TEXTURE_BATTERY_100;
+         return MUI_TEXTURE_POWER_MANAGEMENT;
       case MENU_ENUM_LABEL_BLUETOOTH_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_BLUETOOTH:
          return MUI_TEXTURE_BLUETOOTH;
@@ -4231,7 +4241,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #ifdef HAVE_CHEEVOS
       case MENU_ENUM_LABEL_RETRO_ACHIEVEMENTS_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ACHIEVEMENTS:
-         return MUI_TEXTURE_ADD_TO_FAVORITES;
+         return MUI_TEXTURE_ACHIEVEMENTS;
 #endif
       case MENU_ENUM_LABEL_USER_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_USER:
