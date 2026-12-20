@@ -494,45 +494,48 @@ static char *config_file_literal_end(char *s, char *first, char **escape_start)
 #define CONFIG_FILE_NOINLINE
 #endif
 
-/* Undoes config_file_dump_value()'s escaping in place over the first
- * @len bytes of @s: a run of backslashes before a quote, or at the end,
- * is halved, and the quote kept. Returns the new length. */
-static size_t config_file_unescape(char *s, size_t len)
-{
-   size_t r = 0;
-   size_t w = 0;
-
-   while (r < len)
-   {
-      size_t n = 0;
-      size_t keep;
-      while (r + n < len && s[r + n] == '\\')
-         n++;
-      if (!n)
-      {
-         s[w++] = s[r++];
-         continue;
-      }
-      keep = (r + n == len || s[r + n] == '\"') ? n / 2 : n;
-      r   += n;
-      while (keep--)
-         s[w++] = '\\';
-   }
-   return w;
-}
-
-/* The first quote has already been found. Only the run of
- * backslashes immediately before it and the suffix can change.
- * Keep the prefix intact, including ordinary path separators. */
+/* The first run of backslashes is already in place. Keep half,
+ * then move each span from one quote up to the next, including
+ * half the backslashes that precede that next quote. The closing
+ * quote has already been found, so every search has a match. */
 static CONFIG_FILE_NOINLINE size_t config_file_literal_escaped(
       char *line, char *quote)
 {
    char *start = NULL;
    char *end = config_file_literal_end(line, quote, &start);
+   char *out;
    if (!start)
       return (size_t)(quote - line);
-   return (size_t)(start - line)
-         + config_file_unescape(start, (size_t)(end - start));
+   out = start + (quote - start) / 2;
+   while (quote != end)
+   {
+      char *next;
+      char *run;
+      size_t keep;
+      unsigned i;
+      /* Adjacent escapes and short spans are cheaper to copy
+       * directly. Stop before a backslash so a run stays intact. */
+      *out++ = *quote++;
+      for (i = 0; i < 8 && *quote != '"' && *quote != '\\'; i++)
+         *out++ = *quote++;
+      if (*quote == '"')
+         continue;
+      if (*quote == '\\' && quote[1] == '"')
+      {
+         quote++;
+         continue;
+      }
+      /* The quote just copied bounds the backwards scan. */
+      next = strchr(quote, '"');
+      run = next;
+      while (run[-1] == '\\')
+         run--;
+      keep = (size_t)(run - quote) + (size_t)(next - run) / 2;
+      memmove(out, quote, keep);
+      out += keep;
+      quote = next;
+   }
+   return (size_t)(out - line);
 }
 
 static char *config_file_strip_comment(char *str)
@@ -2416,8 +2419,8 @@ static void config_file_dump_put(struct config_file_dump_buf *b,
 /* A value goes out as it is, but for its quotes: each is escaped with a
  * backslash, and a run of backslashes before one, or at the end of the
  * value, is doubled, so the run cannot be read as escaping the quote
- * after it (config_file_unescape). Other backslashes - a Windows path -
- * stay single. A value without either costs one memchr. */
+ * after it. Other backslashes (e.g. in Windows paths) stay single.
+ * A value without either costs one memchr. */
 static void config_file_dump_value(struct config_file_dump_buf *b,
       const char *v, size_t len)
 {

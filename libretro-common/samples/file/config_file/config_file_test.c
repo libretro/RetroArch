@@ -1809,6 +1809,40 @@ static void test_config_save_strings(void)
    printf("[SUCCESS] pooled save strings survive replace, unset, append and take\n");
 }
 
+/* Exercise both sides of the short-span cutoff and an overlapping
+ * move with ordinary backslashes, escaped quotes and a final run. */
+static void test_config_escaped_suffix(void)
+{
+   static const unsigned gaps[] = { 0, 1, 7, 8, 9, 16, 4096 };
+   static const char tail[] = "\\folder\\file\"#end\\\\";
+   unsigned i;
+   for (i = 0; i < sizeof(gaps) / sizeof(gaps[0]); i++)
+   {
+      size_t gap = gaps[i];
+      char *value = (char*)malloc(gap + sizeof(tail) + 2);
+      config_file_t *out = config_file_new_alloc();
+      config_file_t *in;
+      char *text;
+      struct config_entry_list *entry;
+      if (!value || !out)
+         abort();
+      value[0] = '"';
+      memset(value + 1, 'a', gap);
+      value[gap + 1] = '"';
+      memcpy(value + gap + 2, tail, sizeof(tail));
+      config_set_string(out, "suffix", value);
+      text = cfg_dump_to_string(out, false);
+      config_file_free(out);
+      in = config_file_new_take_string(text, strlen(text), NULL);
+      if (!in || !(entry = config_get_entry(in, "suffix"))
+            || strcmp(entry->value, value)
+            || entry->value_len != strlen(value))
+         abort();
+      config_file_free(in);
+      free(value);
+   }
+}
+
 static void test_config_long_escaped_prefix(void)
 {
    static const char prefix[] = "path = \"C:\\games\\";
@@ -2126,6 +2160,7 @@ int main(void)
          "k = \"C:\\Games\\\" # c\n", "k", "C:\\Games\\");
    test_config_file_parse_contains(
          "k = \"\\\\server\\share\"\n", "k", "\\\\server\\share");
+   test_config_escaped_suffix();
    test_config_long_escaped_prefix();
    test_config_quoted_values_round_trip();
 }
