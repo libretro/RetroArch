@@ -5436,6 +5436,12 @@ static void test_prefs_key(void)
    CHECK(!strcmp(key, "video_screen1_corner"));
    video_screen_prefs_key(7, VIDEO_SCREEN_PREF_OPACITY, key, sizeof(key));
    CHECK(!strcmp(key, "video_screen8_opacity"));
+   CHECK(video_screen_prefs_key(9, VIDEO_SCREEN_PREF_DISPLAY, key,
+         sizeof(key)) == sizeof("video_screen10_display") - 1);
+   CHECK(!strcmp(key, "video_screen10_display"));
+   CHECK(video_screen_prefs_key(7, VIDEO_SCREEN_PREF_DISPLAY, key,
+         sizeof("video_screen8_displa")) == sizeof("video_screen8_display") - 1);
+   CHECK(!strcmp(key, "video_screen8_displa"));
    /* Every key as configuration.c names it. */
    for (p = 0; p < VIDEO_SCREEN_PREF_COUNT; p++)
    {

@@ -21,29 +21,35 @@
 #include "video_screen_prefs.h"
 #include "video_defines.h"
 
-static const char *const video_screen_prefs_names[VIDEO_SCREEN_PREF_COUNT] = {
-   "display",
-   "window_fullscreen",
-   "window_x",
-   "window_y",
-   "window_width",
-   "window_height",
-   "window_pos_set",
-   "xr_x",
-   "xr_y",
-   "xr_z",
-   "xr_yaw",
-   "xr_pitch",
-   "xr_roll",
-   "xr_scale",
-   "xr_visible",
-   "corner",
-   "size",
-   "opacity",
-   "shader",
-   "filter",
-   "integer"
+#define PREF_NAME(name) { sizeof(name) - 1, name }
+static const struct
+{
+   unsigned char len;
+   char name[sizeof("window_fullscreen")];
+} video_screen_prefs_names[VIDEO_SCREEN_PREF_COUNT] = {
+   PREF_NAME("display"),
+   PREF_NAME("window_fullscreen"),
+   PREF_NAME("window_x"),
+   PREF_NAME("window_y"),
+   PREF_NAME("window_width"),
+   PREF_NAME("window_height"),
+   PREF_NAME("window_pos_set"),
+   PREF_NAME("xr_x"),
+   PREF_NAME("xr_y"),
+   PREF_NAME("xr_z"),
+   PREF_NAME("xr_yaw"),
+   PREF_NAME("xr_pitch"),
+   PREF_NAME("xr_roll"),
+   PREF_NAME("xr_scale"),
+   PREF_NAME("xr_visible"),
+   PREF_NAME("corner"),
+   PREF_NAME("size"),
+   PREF_NAME("opacity"),
+   PREF_NAME("shader"),
+   PREF_NAME("filter"),
+   PREF_NAME("integer")
 };
+#undef PREF_NAME
 
 /* A non-zero share as a percent, at least 1, at most 100 */
 static unsigned video_screen_prefs_percent(float f)
@@ -533,6 +539,18 @@ size_t video_screen_prefs_key(unsigned screen, unsigned pref,
          *s = '\0';
       return 0;
    }
+   /* A single digit covers all current screens. Keep snprintf's
+    * truncation and length semantics for short buffers and wider IDs. */
+   if (screen < 9 && len > sizeof("video_screen1_") - 1
+         + video_screen_prefs_names[pref].len)
+   {
+      size_t prefix = sizeof("video_screen1_") - 1;
+      size_t suffix = video_screen_prefs_names[pref].len;
+      memcpy(s, "video_screen1_", prefix);
+      s[sizeof("video_screen") - 1] = (char)('1' + screen);
+      memcpy(s + prefix, video_screen_prefs_names[pref].name, suffix + 1);
+      return prefix + suffix;
+   }
    return (size_t)snprintf(s, len, "video_screen%u_%s", screen + 1,
-         video_screen_prefs_names[pref]);
+         video_screen_prefs_names[pref].name);
 }
