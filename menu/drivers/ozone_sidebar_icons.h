@@ -67,7 +67,7 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
    unsigned i, j;
    double lo = 64, hi = 0;
    int y, end;
-   if (count > 32)
+   if (count > 96)
       return;
    for (i = 0; i < count; i++)
    {
@@ -78,7 +78,7 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
    for (y = MAX(0, (int)(lo * OZONE_ICON_Y_SCALE)); y < end; y++)
    {
       double h = (y + 0.5) / OZONE_ICON_Y_SCALE;
-      double edges[32];
+      double edges[96];
       unsigned n = 0;
       for (i = 0, j = count - 1; i < count; j = i++)
       {
@@ -145,13 +145,19 @@ static void ozone_icon_stroke(uint32_t *p, double x, double y,
    OZ_DISC(u,v,radius,false);
 }
 
-static void ozone_icon_face(uint32_t *p, const ozone_point_t *v,
+static void ozone_icon_outline(uint32_t *p, const ozone_point_t *v,
       unsigned count, double radius)
 {
    unsigned i, j;
-   ozone_icon_polygon(p,v,count,false);
    for (i = 0, j = count - 1; i < count; j = i++)
       ozone_icon_stroke(p,v[j].x,v[j].y,v[i].x,v[i].y,radius);
+}
+
+static void ozone_icon_face(uint32_t *p, const ozone_point_t *v,
+      unsigned count, double radius)
+{
+   ozone_icon_polygon(p,v,count,false);
+   ozone_icon_outline(p,v,count,radius);
 }
 
 enum ozone_entry_shape
@@ -187,6 +193,31 @@ enum ozone_entry_shape
    OZONE_SHAPE_PLAYLIST,
    OZONE_SHAPE_NOTIFICATIONS,
    OZONE_SHAPE_DISC,
+   OZONE_SHAPE_PAD_DPAD_U,
+   OZONE_SHAPE_PAD_DPAD_D,
+   OZONE_SHAPE_PAD_DPAD_L,
+   OZONE_SHAPE_PAD_DPAD_R,
+   OZONE_SHAPE_PAD_STCK_U,
+   OZONE_SHAPE_PAD_STCK_D,
+   OZONE_SHAPE_PAD_STCK_L,
+   OZONE_SHAPE_PAD_STCK_R,
+   OZONE_SHAPE_PAD_BTN_U,
+   OZONE_SHAPE_PAD_BTN_D,
+   OZONE_SHAPE_PAD_BTN_L,
+   OZONE_SHAPE_PAD_BTN_R,
+   OZONE_SHAPE_PAD_LB,
+   OZONE_SHAPE_PAD_RB,
+   OZONE_SHAPE_PAD_LT,
+   OZONE_SHAPE_PAD_RT,
+   OZONE_SHAPE_PAD_SELECT,
+   OZONE_SHAPE_PAD_START,
+   OZONE_SHAPE_PAD_STCK_P,
+   OZONE_SHAPE_PAD_ADC,
+   OZONE_SHAPE_PAD_BIND_ALL,
+   OZONE_SHAPE_PAD_MOUSE,
+   OZONE_SHAPE_PAD_LGUN,
+   OZONE_SHAPE_PAD_TURBO,
+   OZONE_SHAPE_PAD_SETTINGS,
    OZONE_SHAPE_LAST
 };
 
@@ -283,10 +314,296 @@ static unsigned ozone_entry_shape(unsigned id)
          return OZONE_TAB_TEXTURE_MUSIC;
       case OZONE_ENTRIES_ICONS_TEXTURE_VIDEO:
          return OZONE_TAB_TEXTURE_VIDEO;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_U:
+         return OZONE_SHAPE_PAD_DPAD_U;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_D:
+         return OZONE_SHAPE_PAD_DPAD_D;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_L:
+         return OZONE_SHAPE_PAD_DPAD_L;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_R:
+         return OZONE_SHAPE_PAD_DPAD_R;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_STCK_U:
+         return OZONE_SHAPE_PAD_STCK_U;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_STCK_D:
+         return OZONE_SHAPE_PAD_STCK_D;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_STCK_L:
+         return OZONE_SHAPE_PAD_STCK_L;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_STCK_R:
+         return OZONE_SHAPE_PAD_STCK_R;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_U:
+         return OZONE_SHAPE_PAD_BTN_U;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_D:
+         return OZONE_SHAPE_PAD_BTN_D;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L:
+         return OZONE_SHAPE_PAD_BTN_L;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_R:
+         return OZONE_SHAPE_PAD_BTN_R;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_LB:
+         return OZONE_SHAPE_PAD_LB;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_RB:
+         return OZONE_SHAPE_PAD_RB;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_LT:
+         return OZONE_SHAPE_PAD_LT;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_RT:
+         return OZONE_SHAPE_PAD_RT;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SELECT:
+         return OZONE_SHAPE_PAD_SELECT;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_START:
+         return OZONE_SHAPE_PAD_START;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_STCK_P:
+         return OZONE_SHAPE_PAD_STCK_P;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_ADC:
+         return OZONE_SHAPE_PAD_ADC;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BIND_ALL:
+         return OZONE_SHAPE_PAD_BIND_ALL;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_MOUSE:
+         return OZONE_SHAPE_PAD_MOUSE;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_LGUN:
+         return OZONE_SHAPE_PAD_LGUN;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_TURBO:
+         return OZONE_SHAPE_PAD_TURBO;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS:
+         return OZONE_SHAPE_PAD_SETTINGS;
       default:
          return OZONE_SHAPE_LAST;
    }
 }
+
+/* Each direction uses the same local coordinates. Positive y points
+ * away from the centre, positive x across the face of the control. */
+static ozone_point_t ozone_pad_point(unsigned dir, double x, double y)
+{
+   static const ozone_point_t axis[] = {{0,-1},{0,1},{-1,0},{1,0}};
+   ozone_point_t v;
+   v.x = 32 + axis[dir].x * y - axis[dir].y * x;
+   v.y = 32 + axis[dir].y * y + axis[dir].x * x;
+   return v;
+}
+
+static void ozone_pad_line(uint32_t *p, unsigned dir,
+      double x, double y, double u, double v, double radius)
+{
+   ozone_point_t a = ozone_pad_point(dir,x,y);
+   ozone_point_t b = ozone_pad_point(dir,u,v);
+   ozone_icon_stroke(p,a.x,a.y,b.x,b.y,radius);
+}
+
+/* Sample a cubic contour directly in design space. Adjacent segments
+ * share their endpoints, including the closing edge. */
+static void ozone_pad_contour(uint32_t *p, const ozone_point_t *path,
+      unsigned segments, bool mirror, bool erase)
+{
+   ozone_point_t v[96];
+   unsigned i, j;
+   if (segments > ARRAY_SIZE(v) / 12)
+      return;
+   for (i = 0; i < segments; i++, path += 3)
+      for (j = 0; j < 12; j++)
+      {
+         double t = j / 12.0, u = 1 - t;
+         double a = u*u*u, b = 3*u*u*t, c = 3*u*t*t, d = t*t*t;
+         double x = a*path[0].x + b*path[1].x + c*path[2].x + d*path[3].x;
+         v[i*12+j].x = mirror ? 64 - x : x;
+         v[i*12+j].y = a*path[0].y + b*path[1].y + c*path[2].y + d*path[3].y;
+      }
+   ozone_icon_polygon(p,v,segments * 12,erase);
+}
+
+#define OZ_CONTOUR(v,m,e) ozone_pad_contour(p,v,(ARRAY_SIZE(v)-1)/3,m,e)
+
+static void ozone_input_mask(uint32_t *p, unsigned icon)
+{
+   unsigned i;
+   switch (icon)
+   {
+      case OZONE_SHAPE_PAD_DPAD_U:
+      case OZONE_SHAPE_PAD_DPAD_D:
+      case OZONE_SHAPE_PAD_DPAD_L:
+      case OZONE_SHAPE_PAD_DPAD_R:
+         for (i = 0; i < 4; i++)
+         {
+            ozone_point_t key[5];
+            key[0] = ozone_pad_point(i,0,6);
+            key[1] = ozone_pad_point(i,-6,12);
+            key[2] = ozone_pad_point(i,-6,21);
+            key[3] = ozone_pad_point(i,6,21);
+            key[4] = ozone_pad_point(i,6,12);
+            if (i == icon - OZONE_SHAPE_PAD_DPAD_U)
+               ozone_icon_face(p,key,5,2.1);
+            else
+               ozone_icon_outline(p,key,5,1.35);
+         }
+         break;
+      case OZONE_SHAPE_PAD_BTN_U:
+      case OZONE_SHAPE_PAD_BTN_D:
+      case OZONE_SHAPE_PAD_BTN_L:
+      case OZONE_SHAPE_PAD_BTN_R:
+         for (i = 0; i < 4; i++)
+         {
+            ozone_point_t pos = ozone_pad_point(i,0,15);
+            bool active = i == icon - OZONE_SHAPE_PAD_BTN_U;
+            OZ_DISC(pos.x,pos.y,active ? 9.5 : 6.8,false);
+            if (!active)
+               OZ_DISC(pos.x,pos.y,4.1,true);
+         }
+         break;
+      case OZONE_SHAPE_PAD_STCK_U:
+      case OZONE_SHAPE_PAD_STCK_D:
+      case OZONE_SHAPE_PAD_STCK_L:
+      case OZONE_SHAPE_PAD_STCK_R:
+         {
+            unsigned dir = icon - OZONE_SHAPE_PAD_STCK_U;
+            ozone_point_t base = ozone_pad_point(dir,0,-9);
+            ozone_point_t cap = ozone_pad_point(dir,0,-4);
+            OZ_DISC(base.x,base.y,14,false);
+            OZ_DISC(base.x,base.y,11,true);
+            OZ_DISC(cap.x,cap.y,11.5,true);
+            OZ_DISC(cap.x,cap.y,8,false);
+            ozone_pad_line(p,dir,-9,12,0,21,2.5);
+            ozone_pad_line(p,dir,9,12,0,21,2.5);
+            ozone_pad_line(p,dir,0,10,0,20,2.5);
+         }
+         break;
+      case OZONE_SHAPE_PAD_LB:
+      case OZONE_SHAPE_PAD_RB:
+      case OZONE_SHAPE_PAD_LT:
+      case OZONE_SHAPE_PAD_RT:
+         {
+            static const ozone_point_t trigger[] = {
+               {22,29},{22,16},{28,9},{39,9},{43,9},{45,11},{45,15},
+               {45,20},{45,25},{45,30},{45,33},{43,34},{40,34},
+               {34,34},{29,33},{25,32},{23,31.5},{22,31},{22,29}
+            };
+            static const ozone_point_t inset[] = {
+               {25,29},{25,18},{30,12},{39,12},{41,12},{42,13},{42,15},
+               {42,20},{42,25},{42,30},{42,31},{41,31},{40,31},
+               {34,31},{29,30},{25,29}
+            };
+            static const ozone_point_t bumper[] = {
+               {12,44},{12,39},{15,34},{21,35},{30,37},{38,38},{48,38},
+               {51,38},{52,40},{52,43},{52,46},{52,48},{52,50},
+               {52,53},{50,54},{47,54},{36,54},{24,52},{16,49},
+               {13,48},{12,47},{12,44}
+            };
+            static const ozone_point_t gap[] = {
+               {15,44},{15,41},{17,37},{21,38},{30,40},{38,41},{48,41},
+               {49,41},{49,42},{49,43},{49,46},{49,48},{49,50},
+               {49,51},{48,51},{47,51},{36,51},{24,49},{17,46.2},
+               {15,45.5},{15,45},{15,44}
+            };
+            bool mirror = icon == OZONE_SHAPE_PAD_RB || icon == OZONE_SHAPE_PAD_RT;
+            OZ_CONTOUR(trigger,mirror,false);
+            OZ_CONTOUR(bumper,mirror,false);
+            if (icon == OZONE_SHAPE_PAD_LB || icon == OZONE_SHAPE_PAD_RB)
+               OZ_CONTOUR(inset,mirror,true);
+            else
+               OZ_CONTOUR(gap,mirror,true);
+         }
+         break;
+      case OZONE_SHAPE_PAD_SELECT:
+      case OZONE_SHAPE_PAD_START:
+         for (i = 0; i < 2; i++)
+         {
+            double x = 20 + i * 24;
+            OZ_BOX(x,32,10,7,5,false);
+            if (i != icon - OZONE_SHAPE_PAD_SELECT)
+               OZ_BOX(x,32,7,4,2.5,true);
+            else if (!i)
+               OZ_BOX(x,32,5,1.5,1.5,true);
+            else
+            {
+               static const ozone_point_t play[] = {{41,28},{48,32},{41,36}};
+               OZ_POLY(play,true);
+            }
+         }
+         break;
+      case OZONE_SHAPE_PAD_STCK_P:
+         ozone_pad_line(p,1,-7,-17,0,-10,2.2);
+         ozone_pad_line(p,1,7,-17,0,-10,2.2);
+         ozone_pad_line(p,1,0,-22,0,-11,2.2);
+         OZ_BOX(32,31,14,4.5,4.5,false);
+         OZ_BOX(32,40,4,7,1,false);
+         ozone_icon_box(p,32,47,19,6,19,6,false);
+         break;
+      case OZONE_SHAPE_PAD_ADC:
+         {
+            static const ozone_point_t wave[] = {
+               {9,32},{15,32},{13,46},{20,46},{27,46},{25,32},{32,32},
+               {32,32},{32,35},{32,35},{29,35},{29,49},{20,49},
+               {11,49},{12,35},{9,35},{9,35},{9,32},{9,32}
+            };
+            OZ_CONTOUR(wave,false,false);
+            OZ_BOX(35,26,1.7,9,1.5,false);
+            OZ_BOX(40,18,6.7,1.7,1.5,false);
+            OZ_BOX(45,26,1.7,9,1.5,false);
+            OZ_BOX(50,33.3,6.7,1.7,1.5,false);
+            OZ_BOX(32,33.3,3,1.7,1,false);
+         }
+         break;
+      case OZONE_SHAPE_PAD_BIND_ALL:
+         OZ_BOX(32,14,12,1.6,1.6,false);
+         OZ_BOX(32,20,16,1.6,1.6,false);
+         OZ_BOX(32,39,20,14,4.5,false);
+         OZ_DISC(32,39,11,true);
+         ozone_icon_stroke(p,26,39,30.5,43.5,1.8);
+         ozone_icon_stroke(p,30.5,43.5,38,35,1.8);
+         break;
+      case OZONE_SHAPE_PAD_MOUSE:
+         OZ_BOX(32,32,15.5,22,14,false);
+         OZ_BOX(32,32,12.5,19,11,true);
+         OZ_BOX(32,28,14,1.5,1,false);
+         OZ_BOX(32,20,1.5,8,1,false);
+         OZ_BOX(32,23,5,8,4.5,true);
+         OZ_BOX(32,22,2.4,5,2.4,false);
+         break;
+      case OZONE_SHAPE_PAD_LGUN:
+         {
+            static const ozone_point_t frame[] = {
+               {8,19},{44,19},{48,22},{55,22},{55,28},{47,28},
+               {44,33},{51,48},{40,48},{32,31},{20,31},{18,28},{8,28}
+            };
+            ozone_icon_face(p,frame,ARRAY_SIZE(frame),1.5);
+            OZ_BOX(13,18,2,2.5,1,false);
+            OZ_BOX(24,24,12,1.5,1.5,true);
+            ozone_icon_stroke(p,23,31,27,38,1.5);
+            ozone_icon_stroke(p,27,38,36,38,1.5);
+            OZ_DISC(43,42,2,true);
+         }
+         break;
+      case OZONE_SHAPE_PAD_TURBO:
+         for (i = 0; i < 2; i++)
+         {
+            double y = 12 + i * 11;
+            ozone_icon_stroke(p,20,y,32,y + 8,2.7);
+            ozone_icon_stroke(p,44,y,32,y + 8,2.7);
+         }
+         OZ_BOX(32,42,13,4.5,4.5,false);
+         OZ_BOX(32,52,19,1.8,1.8,false);
+         break;
+      case OZONE_SHAPE_PAD_SETTINGS:
+         {
+            static const ozone_point_t shell[] = {
+               {32,18},{40,18},{50,11},{55,24},
+               {59,35},{62,52},{53,52},{47,52},{44,43},{39,43},
+               {35,43},{29,43},{25,43},{20,43},{17,52},{11,52},
+               {2,52},{5,35},{9,24},{14,11},{24,18},{32,18}
+            };
+            OZ_CONTOUR(shell,false,false);
+            OZ_BOX(19,28,6.5,2,1,true);
+            OZ_BOX(19,28,2,6.5,1,true);
+            for (i = 0; i < 4; i++)
+            {
+               ozone_point_t pos = ozone_pad_point(i,0,5.1);
+               OZ_DISC(pos.x + 13,pos.y - 4,2.1,true);
+            }
+            OZ_BOX(32,26,4,1.5,1.5,true);
+            OZ_DISC(26,37,3.8,true);
+            OZ_DISC(38,37,3.8,true);
+         }
+         break;
+   }
+}
+#undef OZ_CONTOUR
 
 static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
 {
@@ -674,6 +991,9 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
             if (i < 2)
                ozone_icon_box(p,32,y - 8,17,6.5,17,5,true);
          }
+         break;
+      default:
+         ozone_input_mask(p, icon);
          break;
    }
 

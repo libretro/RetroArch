@@ -84,6 +84,34 @@ static void check_icon_masks(void)
       CHECK(fill > previous_fill, "battery fill increases with charge");
       previous_fill = fill;
    }
+   /* Probe the four directions independently of the shape transform. */
+   for (i = 0; i < 12; i++)
+   {
+      static const unsigned controls[] = {
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_U,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_D,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_L,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_DPAD_R,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_STCK_U,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_STCK_D,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_STCK_L,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_STCK_R,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_U,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_D,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_L,
+         OZONE_ENTRIES_ICONS_TEXTURE_INPUT_BTN_R
+      };
+      static const unsigned centres[][2] = {{32,17},{32,47},{17,32},{47,32}};
+      unsigned j;
+      ozone_sidebar_mask(buffer + 1, ozone_entry_shape(controls[i]));
+      for (j = 0; j < 4; j++)
+      {
+         unsigned x = centres[j][0] * OZONE_ICON_SIZE / 64;
+         unsigned y = centres[j][1] * OZONE_ICON_SIZE / 64;
+         CHECK((buffer[1 + y * OZONE_ICON_SIZE + x] >> 24) == (i % 4 == j ? 255u : 0u),
+               "direction highlight follows binding");
+      }
+   }
    free(buffer);
 }
 
