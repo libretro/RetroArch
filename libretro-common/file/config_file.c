@@ -1031,6 +1031,53 @@ static char *config_file_skip_comments(char *line)
    return line;
 }
 
+/* A heavily annotated prefix can hide a dense run of settings.
+ * Establish the real end before inspecting the final quarter: the
+ * supplied length may be inaccurate in either direction. */
+static size_t config_file_tail_hint(const char *scan,
+      size_t average, size_t projected)
+{
+   size_t remaining = strlen(scan);
+   const char *end = scan + remaining;
+   const char *quarter = end - remaining / 4;
+   const char *first;
+   const char *last;
+   const char *p;
+   size_t i;
+   size_t width;
+   size_t hint;
+
+   if (remaining < 1024 || memchr(quarter, '#', remaining / 4))
+      return projected;
+
+   /* Skip the partial line and require 32 complete settings near
+    * the end. A single long literal should not inflate the hint. */
+   if (!(first = strchr(quarter, '\n')))
+      return projected;
+   first++;
+   p = first;
+   for (i = 0; i < 32; i++)
+   {
+      const char *next = strchr(p, '\n');
+      if (!next || !memchr(p, '=', (size_t)(next - p)))
+         return projected;
+      p = next + 1;
+   }
+   width = (size_t)(p - first) / 32;
+   if (width < 4 || width >= average)
+      return projected;
+
+   /* Use the dense suffix as a lower bound. Adding a separate
+    * prefix estimate can push the map into the next size class. */
+   last = strrchr(scan, '#');
+   if (!last)
+      last = scan;
+   hint = (size_t)(end - last) / width;
+   if (hint > 4096)
+      hint = 4096;
+   return hint > projected ? hint : projected;
+}
+
 /* Length is a hint, never a read bound. Require one sampled line
  * per 16 speculative entries before relying on the byte estimate.
  * Otherwise count lines up to the reservation limit. */
@@ -1066,7 +1113,10 @@ static CONFIG_FILE_NOINLINE size_t config_file_sample_entries(
       {
          size_t projected = len / average;
          if (projected < 4096)
-            return projected > entries ? projected : entries;
+         {
+            size_t hint = config_file_tail_hint(scan, average, projected);
+            return hint > entries ? hint : entries;
+         }
       }
    }
    if (estimate <= 4096 && bytes <= sample * 128)

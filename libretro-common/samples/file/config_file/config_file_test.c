@@ -3066,6 +3066,41 @@ static void test_config_file_annotated_hint(void)
    }
 }
 
+static void test_config_file_dense_suffix(void)
+{
+   static const char comments[] =
+      "# comment text\n# comment text\n# comment text\n# comment text\n";
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned i;
+      size_t len = 0;
+      char *text = (char*)malloc(1024 * 11 + 64 * sizeof(comments));
+      config_file_t *cfg;
+      if (!text)
+         abort();
+      for (i = 0; i < 1024; i++)
+      {
+         len += snprintf(text + len, 11, "k%04u = 1\n", i);
+         if (i < 64)
+         {
+            memcpy(text + len, comments, sizeof(comments));
+            len += sizeof(comments) - 1;
+         }
+      }
+      /* The second hint points beyond the allocation. Only the
+       * actual string can establish where the suffix begins. */
+      cfg = config_file_new_take_string(text, pass ? len * 2 : len, NULL);
+      if (!cfg || !cfg->entry_pool
+            || (cfg->entry_pool->next && cfg->entry_pool->next->next)
+            || RHMAP_CAP(cfg->entries_map) > 2048
+            || RHMAP_LEN(cfg->entries_map) != 1024
+            || !config_get_entry(cfg, "k1023"))
+         abort();
+      config_file_free(cfg);
+   }
+}
+
 static void test_config_file_sparse_hint(void)
 {
    static const char header[] =
@@ -3279,6 +3314,7 @@ int main(void)
    test_config_file_comment_blocks();
    test_config_file_pool_growth();
    test_config_file_annotated_hint();
+   test_config_file_dense_suffix();
    test_config_file_sparse_hint();
    test_config_string_block_tail();
    test_config_string_block_capacity();
