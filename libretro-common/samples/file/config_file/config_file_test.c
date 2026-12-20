@@ -2322,7 +2322,8 @@ static void test_pooled_parse(void)
    unsigned mode;
    for (mode = 0; mode < 2; mode++)
    {
-      char text[] = "key = first\nkey = second\nempty = \"\"\n";
+      char text[] = "key = first\nkey = second\nempty = \"\"\n"
+            "one = x\ntwo = yz\nthree = \"a#b\"\nfour = 1234";
       config_file_t *parent = cfg_from("other = 1\n");
       config_file_t *child;
       char *taken;
@@ -2340,6 +2341,18 @@ static void test_pooled_parse(void)
       if (!child || !child->owned_bufs || child->owned_bufs->data
             || !config_file_append_conf(parent, child))
          abort();
+      {
+         static const char *names[] = { "one", "two", "three", "four" };
+         static const char *values[] = { "x", "yz", "a#b", "1234" };
+         unsigned i;
+         for (i = 0; i < 4; i++)
+         {
+            struct config_entry_list *entry = config_get_entry(parent, names[i]);
+            if (!entry || !entry->value || entry->value_len != i + 1
+                  || strcmp(entry->value, values[i]))
+               abort();
+         }
+      }
       taken = config_take_string(parent, "key");
       if (!config_get_entry(parent, "empty")
             || *config_get_entry(parent, "empty")->value)

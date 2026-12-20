@@ -1302,10 +1302,22 @@ static bool config_file_parse_line(config_file_t *conf,
                return false;
             }
          }
-         memcpy(list->value, value, value_len + 1);
+         memcpy(key, key_start, idx);
+         key[idx] = '\0';
+         /* Avoid a second variable-size copy for short settings.
+          * Copy a pair if present, then the odd byte. Write the
+          * terminator without reloading it from the input. */
+         if (value_len <= 3)
+         {
+            if (value_len >= 2)
+               memcpy(list->value, value, 2);
+            if (value_len & 1)
+               list->value[value_len - 1] = value[value_len - 1];
+         }
+         else
+            memcpy(list->value, value, value_len);
+         list->value[value_len] = '\0';
       }
-      memcpy(key, key_start, idx);
-      key[idx] = '\0';
       list->key = key;
    }
    return true;
