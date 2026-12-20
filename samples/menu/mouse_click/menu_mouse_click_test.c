@@ -2308,6 +2308,11 @@ static void lane_ozone_stop_scroll(void)
    lift_touch();
    frames(15);
    CHECK(stack_depth() == depth, "stopping the list opened a setting");
+   /* The pointer index still names a row when the finger misses it. */
+   touch_at(32600, 0);
+   lift_touch();
+   frames(15);
+   CHECK(stack_depth() == depth, "a tap in the right margin opened a setting");
    touch_at(12000, 10000);
    lift_touch();
    frames(15);

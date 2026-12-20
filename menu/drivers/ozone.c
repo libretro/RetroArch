@@ -17803,8 +17803,8 @@ static enum menu_action ozone_footer_action(
 }
 
 /* The pointer index survives a miss. Recheck the release against the
- * scrolled row before allowing a Settings search result to change. */
-static bool ozone_search_result_hit(const ozone_handle_t *ozone,
+ * scrolled row before acting on the cached index. */
+static bool ozone_entry_hit(const ozone_handle_t *ozone,
       const file_list_t *list, unsigned ptr, unsigned x, unsigned y)
 {
    const ozone_node_t *node = (const ozone_node_t*)list->list[ptr].userdata;
@@ -17854,7 +17854,7 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    rows = MENU_LIST_GET_SELECTION(list, 0);
    for (i = ozone->first_onscreen_entry; rows && i < rows->size &&
         i <= ozone->last_onscreen_entry; i++)
-      if (ozone_search_result_hit(ozone, rows, (unsigned)i, x, y))
+      if (ozone_entry_hit(ozone, rows, (unsigned)i, x, y))
       {
          ozone->search_press_node = (uintptr_t)rows->list[i].userdata;
          break;
@@ -18005,8 +18005,8 @@ static int ozone_pointer_up(void *userdata,
                && ((int)x < (int)((float)width - ozone->animations.thumbnail_bar_position)))
          {
             bool search = menu_settings_search_active();
-            if (search && (press_node != (uintptr_t)selection_buf->list[ptr].userdata ||
-                  !ozone_search_result_hit(ozone, selection_buf, ptr, x, y)))
+            if (!ozone_entry_hit(ozone, selection_buf, ptr, x, y)
+                  || (search && press_node != (uintptr_t)selection_buf->list[ptr].userdata))
                return 0;
             if (ozone_uses_cover_details(ozone)
                   && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
@@ -18116,11 +18116,9 @@ static int ozone_pointer_up(void *userdata,
                && ((int)y < (int)(height - ozone->dimensions.footer_height))
                && (ptr < entries_end)
                && (ptr == selection)
+               && ozone_entry_hit(ozone, selection_buf, ptr, x, y)
                && (!menu_settings_search_active() ||
-                     (press_node == (uintptr_t)selection_buf->list[ptr].userdata &&
-                      ozone_search_result_hit(ozone, selection_buf, ptr, x, y)))
-               && ((int)x > ozone->dimensions_sidebar_width + ozone->sidebar_offset)
-               && ((int)x < width - ozone->animations.thumbnail_bar_position))
+                     press_node == (uintptr_t)selection_buf->list[ptr].userdata))
             return ozone_menu_entry_action(ozone,
                   entry, selection, MENU_ACTION_START);
          break;
