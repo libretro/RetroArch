@@ -16411,6 +16411,37 @@ static size_t input_entry_append_target(char *s, size_t at, size_t limit,
    return at;
 }
 
+/* Append a byte-sized number, counting even the digits that do not
+ * fit. The caller reserves and writes the terminator. */
+static size_t input_entry_append_byte(char *s, size_t at, size_t limit,
+      unsigned value)
+{
+   unsigned digits = 1 + (value >= 10) + (value >= 100);
+   size_t end = at + digits;
+   do
+   {
+      if (--end < limit)
+         s[end] = (char)('0' + value % 10);
+      value /= 10;
+   } while (end > at);
+   return at + digits;
+}
+
+/* Return the full length like snprintf, even for a short menu buffer. */
+static size_t input_entry_format_macro(char *s, size_t len, unsigned target)
+{
+   size_t at = strlcpy(s, "macro_", len);
+   at = input_entry_append_byte(s, at, len - 1, target & 0xff);
+   if (target >> 8)
+   {
+      if (at < len - 1)
+         s[at] = '@';
+      at = input_entry_append_byte(s, at + 1, len - 1, (target >> 8) + 1);
+   }
+   s[at < len ? at : len - 1] = '\0';
+   return at;
+}
+
 /* What an entry can be, as the configuration names them, with | between
  * them: the hotkeys but the enabler, the commands, and the macros
  * there are. Its length. */
@@ -16428,15 +16459,15 @@ size_t input_entry_targets(char *s, size_t len)
    }
    for (i = 0; i < ARRAY_SIZE(input_entry_commands) && at < len - 1; i++)
       at = input_entry_append_target(s, at, len - 1, input_entry_commands[i].name);
-   s[at] = '\0';
    for (i = 0; i < input_macros.count && at < len - 1; i++)
    {
-      int n = snprintf(s + at, len - at, "%smacro_%u",
-            at ? "|" : "", (unsigned)input_macros.macro[i].number);
-      if (n < 0 || (size_t)n >= len - at)
+      if (at)
+         s[at++] = '|';
+      at += input_entry_format_macro(s + at, len - at, input_macros.macro[i].number);
+      if (at >= len)
          return len - 1;
-      at += (size_t)n;
    }
+   s[at] = '\0';
    return at;
 }
 
@@ -16545,12 +16576,7 @@ static size_t input_entry_format_target(const input_entry_t *e,
    if (e->kind == INPUT_ENTRY_HOTKEY)
       return strlcpy(s, input_config_bind_map_get_base(e->target), len);
    if (e->kind == INPUT_ENTRY_MACRO)
-   {
-      if (e->target >> 8)
-         return (size_t)snprintf(s, len, "macro_%u@%u",
-               (unsigned)(e->target & 0xff), (unsigned)(e->target >> 8) + 1);
-      return (size_t)snprintf(s, len, "macro_%u", (unsigned)e->target);
-   }
+      return input_entry_format_macro(s, len, e->target);
    for (i = 0; i < ARRAY_SIZE(input_entry_commands); i++)
       if (input_entry_commands[i].cmd == e->target)
          return strlcpy(s, input_entry_commands[i].name, len);
@@ -16583,12 +16609,27 @@ size_t input_entry_spec(unsigned number, char *s, size_t len)
             at ? "+" : "", key);
    }
    if (e->hold && at < len)
-      at += (size_t)snprintf(s + at, len - at,
-            (e->hold % 10) ? " held %u.%us" : " held %us",
-            (unsigned)(e->hold / 10), (unsigned)(e->hold % 10));
+   {
+      at += strlcpy(s + at, " held ", len - at);
+      at = input_entry_append_byte(s, at, len - 1, e->hold / 10);
+      if (e->hold % 10)
+      {
+         if (at < len - 1)
+            s[at] = '.';
+         at = input_entry_append_byte(s, at + 1, len - 1, e->hold % 10);
+      }
+      if (at < len - 1)
+         s[at++] = 's';
+      s[at < len ? at : len - 1] = '\0';
+   }
    if (e->depth && at < len)
-      at += (size_t)snprintf(s + at, len - at,
-            " pressed %u%%", (unsigned)e->depth);
+   {
+      at += strlcpy(s + at, " pressed ", len - at);
+      at = input_entry_append_byte(s, at, len - 1, e->depth);
+      if (at < len - 1)
+         s[at++] = '%';
+      s[at < len ? at : len - 1] = '\0';
+   }
 
    if (at < len)
       at += strlcpy(s + at, " : ", len - at);
