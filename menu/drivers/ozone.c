@@ -15791,7 +15791,10 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
    int close_size;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
    gfx_animation_ctx_ticker_smooth_t ticker;
-   char text[NAME_MAX_LENGTH];
+   gfx_animation_ctx_ticker_t plain;
+   const char *text;
+   bool smooth = (video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH)
+         || !ozone->fonts.footer.glyph_width;
    char range[32];
    int range_width = 0;
    bool clip_rows = dispctx && dispctx->scissor_begin && dispctx->scissor_end;
@@ -15835,6 +15838,7 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
    /* The range makes actions beyond the visible rows discoverable. */
    if (ozone->more_rows < ozone->more_count)
    {
+      size_t range_len;
       if (ozone->more_rows == 1)
          snprintf(range, sizeof(range), "%u / %u",
                (unsigned)ozone->more_first + 1, (unsigned)ozone->more_count);
@@ -15843,14 +15847,15 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
                (unsigned)ozone->more_first + 1,
                (unsigned)(ozone->more_first + ozone->more_rows),
                (unsigned)ozone->more_count);
+      range_len = strlen(range);
       range_width = font_driver_get_message_width(
-            ozone->fonts.entries_label.font, range, strlen(range), 1.0f);
+            ozone->fonts.entries_label.font, range, range_len, 1.0f);
       if (range_width <= 0)
-         range_width = strlen(range) * ozone->fonts.entries_label.glyph_width;
+         range_width = range_len * ozone->fonts.entries_label.glyph_width;
       if (range_width + padding * 3 + ozone->more_header_height >= ozone->more_width)
          range_width = 0;
       else
-         gfx_display_draw_text(ozone->fonts.entries_label.font, range,
+         gfx_display_draw_text_len(ozone->fonts.entries_label.font, range, range_len,
                x + ozone->more_width - ozone->more_header_height - padding,
                y + ozone->more_header_height / 2
                      + ozone->fonts.entries_label.line_centre_offset,
@@ -15869,9 +15874,9 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
    ticker.field_width = ozone->more_width - padding * 2 - ozone->more_header_height
          - (range_width ? range_width + padding : 0);
    ticker.src_str = ozone->footer_labels.more.str;
-   ticker.dst_str = text;
-   ticker.dst_str_len = sizeof(text);
-   gfx_animation_ticker_smooth(&ticker);
+   ticker.dst_str = ozone->draw_entry.rich_label;
+   ticker.dst_str_len = sizeof(ozone->draw_entry.rich_label);
+   gfx_animation_ticker_smooth_view(&ticker, &text);
    gfx_display_draw_text(ozone->fonts.entries_label.font, text,
          x + padding, y + ozone->more_header_height / 2
                + ozone->fonts.entries_label.line_centre_offset,
@@ -15893,34 +15898,39 @@ static void ozone_draw_more(ozone_handle_t *ozone, const uintptr_t *icons_tex,
             x + padding, y + ozone->more_header_height,
             VIDEO_SCALE_PACK(ozone->more_width - padding * 2,
                   ozone->more_height - ozone->more_header_height));
+   /* All visible actions share the selected row's scroll clock. */
+   ticker.field_width = ozone->more_width - padding * 2;
+   if (smooth)
+   {
+      ticker.font = ozone->fonts.footer.font;
+      ticker.glyph_width = ozone->fonts.footer.glyph_width;
+      ticker.idx = ozone_more_ticker_index(ozone, p_anim, true);
+   }
+   else
+   {
+      plain.idx = ozone_more_ticker_index(ozone, p_anim, false);
+      plain.type_enum = ticker.type_enum;
+      plain.spacer = NULL;
+      plain.len = ticker.field_width / ozone->fonts.footer.glyph_width;
+      plain.s = ticker.dst_str;
+      plain.s_len = ticker.dst_str_len;
+   }
    for (i = 0; i < ozone->more_rows && i + ozone->more_first < ozone->more_count; i++)
    {
       size_t idx = i + ozone->more_first;
       int row_y = y + ozone->more_header_height + i * ozone->more_row_height;
       offset = 0;
-      ticker.font = ozone->fonts.footer.font;
-      ticker.glyph_width = ozone->fonts.footer.glyph_width;
-      ticker.field_width = ozone->more_width - padding * 2;
-      ticker.selected = idx == ozone->more_selection;
-      ticker.src_str = ozone->more_items[idx].label;
-      if ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH)
-            || !ozone->fonts.footer.glyph_width)
+      if (smooth)
       {
-         ticker.idx = ozone_more_ticker_index(ozone, p_anim, true);
-         gfx_animation_ticker_smooth(&ticker);
+         ticker.selected = idx == ozone->more_selection;
+         ticker.src_str = ozone->more_items[idx].label;
+         gfx_animation_ticker_smooth_view(&ticker, &text);
       }
       else
       {
-         gfx_animation_ctx_ticker_t plain;
-         plain.idx = ozone_more_ticker_index(ozone, p_anim, false);
-         plain.type_enum = ticker.type_enum;
-         plain.spacer = NULL;
-         plain.selected = ticker.selected;
-         plain.len = ticker.field_width / ozone->fonts.footer.glyph_width;
-         plain.str = ticker.src_str;
-         plain.s = text;
-         plain.s_len = sizeof(text);
-         gfx_animation_ticker(&plain);
+         plain.selected = idx == ozone->more_selection;
+         plain.str = ozone->more_items[idx].label;
+         gfx_animation_ticker_view(&plain, &text);
       }
       gfx_display_draw_text(ozone->fonts.footer.font, text,
             x + padding + offset, row_y + ozone->more_row_height / 2
