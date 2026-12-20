@@ -100,20 +100,31 @@ static void menu_mono_genesis_pad(uint32_t *p, unsigned side)
    for (y = 96 / step; y < 168 / step; y++)
       for (x = 24 / step; x < 96 / step; x++)
       {
-         unsigned i, j, samples = 0;
+         unsigned i, j, coverage = 0;
          for (j = 0; j < 4; j++)
             for (i = 0; i < 4; i++)
             {
                int dx = abs((int)((8*x + 2*i + 1) * step) - 60*8);
                int dy = abs((int)((8*y + 2*j + 1) * step) - 132*8);
                int r2 = dx*dx + dy*dy;
-               int u = MAX(MAX(dx, dy) - 18*8, 0);
-               int v = MAX(MIN(dx, dy) - 3*8, 0);
-               if (r2 < 4*4*64 || r2 >= 34*34*64
-                     || (r2 < 29*29*64 && u*u + v*v >= 3*3*64))
-                  samples++;
+               int along = MAX(dx, dy);
+               int across = MIN(dx, dy);
+               int u = MAX(along - 19*8, 0);
+               int v = MAX(across - 3*8, 0);
+               /* Recessed rocker, bezel and four outward pointers. */
+               if (r2 >= 36*36*64 || r2 < 4*4*64)
+                  coverage += 255;
+               else if (r2 >= 26*26*64 && r2 < 33*33*64)
+                  coverage += along >= 28*8 && along + 2*across <= 33*8 + 4 ? 0 : 220;
+               else if (r2 < 22*22*64 && u*u + v*v >= 3*3*64)
+               {
+                  int a = MAX(9*8 - across, 0);
+                  int b = MAX(9*8 - along, 0);
+                  if (a*a + b*b <= 3*3*64)
+                     coverage += 160;
+               }
             }
-         p[y * side + x] = (((samples * 255 + 8) / 16) << 24) | 0xffffffu;
+         p[y * side + x] = (((coverage + 8) / 16) << 24) | 0xffffffu;
       }
 }
 

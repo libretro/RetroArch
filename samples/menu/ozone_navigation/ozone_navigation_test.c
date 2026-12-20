@@ -164,9 +164,13 @@ static void check_icon_masks(void)
       ozone_sidebar_mask(buffer + 1, OZ_SYS_GENESIS);
       CHECK((buffer[pad + 60 / step] >> 24) == 255
             && !(buffer[pad + 72 / step] >> 24)
-            && (buffer[pad + 86 / step] >> 24) == 255
-            && !(buffer[pad + 90 / step] >> 24),
-            "Genesis pad has a centre dimple, cross and circular rim");
+            && !(buffer[pad + 84 / step] >> 24)
+            && (buffer[pad + 86 / step] >> 24) > 180
+            && !(buffer[pad + 88 / step] >> 24)
+            && !(buffer[pad + 94 / step] >> 24),
+            "Genesis pad has a dimple, cross, direction markers and rim");
+      edge = buffer[1 + (144 / step) * OZONE_ICON_SIZE + 72 / step] >> 24;
+      CHECK(edge > 100 && edge < 200, "Genesis rocker has a shaded face");
       ozone_sidebar_mask(buffer + 1, OZ_SYS_S32X);
       CHECK(!(buffer[pad + 60 / step] >> 24)
             && (buffer[pad + 90 / step] >> 24) == 255,
