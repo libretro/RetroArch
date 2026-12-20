@@ -1354,6 +1354,43 @@ int menu_setting_bind_clear(rarch_setting_t *setting)
    return 0;
 }
 
+/* Match snprintf's full length return even when the display buffer
+ * truncates the number. Unsigned subtraction also handles INT_MIN. */
+static VIDEO_NOINLINE size_t setting_format_uint(char *s, size_t len,
+      unsigned magnitude)
+{
+   char digits[sizeof(unsigned) * 3 + 1];
+   char *end = digits + sizeof(digits);
+   char *p = end;
+   size_t size;
+   do
+   {
+      *--p = (char)('0' + magnitude % 10);
+      magnitude /= 10;
+   } while (magnitude);
+   size = (size_t)(end - p);
+   if (len)
+   {
+      size_t n = size < len ? size : len - 1;
+      while (n--)
+         *s++ = *p++;
+      *s = '\0';
+   }
+   return size;
+}
+
+static VIDEO_NOINLINE size_t setting_format_int(char *s, size_t len, int value)
+{
+   if (value >= 0)
+      return setting_format_uint(s, len, (unsigned)value);
+   if (len)
+   {
+      *s++ = len > 1 ? '-' : '\0';
+      len--;
+   }
+   return 1 + setting_format_uint(s, len, 0u - (unsigned)value);
+}
+
 static size_t setting_get_string_representation_hex_and_uint(
       rarch_setting_t *setting, char *s, size_t len)
 {
@@ -1388,14 +1425,14 @@ static size_t setting_get_string_representation_audio_latency(
    request = menu_setting_latency_request(setting->enum_idx, value);
    if (request > value)
       return snprintf(s, len, "%u -> %u", value, request);
-   return snprintf(s, len, "%u", value);
+   return setting_format_uint(s, len, value);
 }
 
 static size_t setting_get_string_representation_uint(rarch_setting_t *setting,
       char *s, size_t len)
 {
    if (setting)
-      return snprintf(s, len, "%u", setting_uint_get(setting));
+      return setting_format_uint(s, len, setting_uint_get(setting));
    return 0;
 }
 
@@ -1425,7 +1462,7 @@ static size_t setting_get_string_representation_menu_changed_setting_source(
          return setting_copy_message(
                MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT, s, len);
       default:
-         return snprintf(s, len, "%d", *setting->value.target.integer);
+         return setting_format_int(s, len, *setting->value.target.integer);
    }
 }
 
@@ -1840,7 +1877,7 @@ static size_t setting_get_string_representation_int(
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-      return snprintf(s, len, "%d", setting_int_get(setting));
+      return setting_format_int(s, len, setting_int_get(setting));
    return 0;
 }
 
@@ -5230,7 +5267,7 @@ static size_t setting_get_string_representation_video_screen_window_size(
       : VIDEO_SCALE_W(shown.values.window_dims);
    if (!size)
       return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
-   return snprintf(s, len, "%u", size);
+   return setting_format_uint(s, len, size);
 }
 
 /* Start: this core's choice goes, or the global value is reset. A
@@ -5275,7 +5312,7 @@ static size_t setting_get_string_representation_video_screen_window_pos(
    video_driver_screen_shown_read(setting->index_offset, &shown);
    if (!shown.values.window_pos_set)
       return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
-   return snprintf(s, len, "%d",
+   return setting_format_int(s, len,
          setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y
          ? VIDEO_POS_Y(shown.values.window_pos)
          : VIDEO_POS_X(shown.values.window_pos));
@@ -5468,7 +5505,7 @@ static size_t setting_get_string_representation_video_hdr_display_nits(
    setting_video_hdr_display_read(setting);
    if (*setting->value.target.unsigned_integer == 0)
       return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT, s, len);
-   return snprintf(s, len, "%u", *setting->value.target.unsigned_integer);
+   return setting_format_uint(s, len, *setting->value.target.unsigned_integer);
 }
 
 static int setting_action_video_screen_windows_restore(
@@ -5894,7 +5931,7 @@ static size_t setting_get_string_representation_float_video_msg_color(rarch_sett
       char *s, size_t len)
 {
    if (setting)
-      return snprintf(s, len, "%d", (int)(*setting->value.target.fraction * 255.0f));
+      return setting_format_int(s, len, (int)(*setting->value.target.fraction * 255.0f));
    return 0;
 }
 
@@ -5902,7 +5939,7 @@ static size_t setting_get_string_representation_max_users(
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-      return snprintf(s, len, "%d", *setting->value.target.unsigned_integer);
+      return setting_format_int(s, len, (int)*setting->value.target.unsigned_integer);
    return 0;
 }
 
@@ -6183,7 +6220,7 @@ static size_t setting_get_string_representation_uint_ai_service_lang(
    }
    if (enum_idx != 0)
       return setting_copy_message( enum_idx, s, len);
-   return snprintf(s, len, "%d", *setting->value.target.unsigned_integer);
+   return setting_format_int(s, len, (int)*setting->value.target.unsigned_integer);
 }
 #endif
 
@@ -7784,7 +7821,7 @@ static size_t setting_get_string_representation_uint_video_monitor_index(
       if (n > 0 && idx >= 1 && (int)idx <= n && outputs[idx - 1].name[0])
          return snprintf(s, len, "%u (%s %ux%u)", idx, outputs[idx - 1].name,
                VIDEO_SCALE_W(outputs[idx - 1].dims), VIDEO_SCALE_H(outputs[idx - 1].dims));
-      return snprintf(s, len, "%u", idx);
+      return setting_format_uint(s, len, idx);
    }
    return strlcpy_lit(s, "0 (Auto)", len);
 }
@@ -7940,7 +7977,7 @@ static size_t setting_get_string_representation_crt_switch_resolution_super(
       return strlcpy_lit(s, "NATIVE", len);
    else if (*setting->value.target.unsigned_integer == 1)
       return strlcpy_lit(s, "DYNAMIC", len);
-   return snprintf(s, len, "%d", *setting->value.target.unsigned_integer);
+   return setting_format_int(s, len, (int)*setting->value.target.unsigned_integer);
 }
 
 static size_t setting_get_string_representation_uint_playlist_sublabel_runtime_type(
@@ -8402,7 +8439,7 @@ static size_t setting_get_string_representation_uint_input_overlay_show_inputs_p
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-      return snprintf(s, len, "%u",
+      return setting_format_uint(s, len,
             *setting->value.target.unsigned_integer + 1);
    return 0;
 }
@@ -8415,7 +8452,7 @@ static size_t setting_get_string_representation_overlay_lightgun_port(
       if (*setting->value.target.integer < 0)
          return setting_copy_message(
                MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_LIGHTGUN_PORT_ANY, s, len);
-      return snprintf(s, len, "%d", *setting->value.target.integer + 1);
+      return setting_format_int(s, len, *setting->value.target.integer + 1);
    }
    return 0;
 }
@@ -9616,7 +9653,7 @@ static size_t setting_get_string_representation_video_swap_interval(rarch_settin
       return 0;
    if (*setting->value.target.unsigned_integer == 0)
       return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_SWAP_INTERVAL_AUTO, s, len);
-   return snprintf(s, len, "%u", *setting->value.target.unsigned_integer);
+   return setting_format_uint(s, len, *setting->value.target.unsigned_integer);
 }
 
 #ifdef HAVE_VIDEO_FILTER
@@ -9627,7 +9664,7 @@ static size_t setting_get_string_representation_uint_video_filter_threads(
       return 0;
    if (*setting->value.target.unsigned_integer == 0)
       return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
-   return snprintf(s, len, "%u", *setting->value.target.unsigned_integer);
+   return setting_format_uint(s, len, *setting->value.target.unsigned_integer);
 }
 #endif
 
@@ -10276,7 +10313,7 @@ static size_t setting_get_string_representation_uint_input_remap_port(
       return 0;
    if (*setting->value.target.unsigned_integer >= MAX_USERS)
       return setting_copy_message( MENU_ENUM_LABEL_VALUE_NONE, s, len);
-   return snprintf(s, len, "%u",
+   return setting_format_uint(s, len,
          *setting->value.target.unsigned_integer + 1);
 }
 
@@ -10478,7 +10515,7 @@ static size_t setting_get_string_representation_turbo_duty_cycle(
          case 0:
             return setting_copy_message( MENU_ENUM_LABEL_VALUE_TURBO_DUTY_CYCLE_HALF, s, len);
          default:
-            return snprintf(s, len, "%d", *setting->value.target.unsigned_integer);
+            return setting_format_int(s, len, (int)*setting->value.target.unsigned_integer);
       }
    }
    return 0;
