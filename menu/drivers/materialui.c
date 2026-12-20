@@ -326,6 +326,7 @@ enum
 #ifdef HAVE_NETWORKING
    MUI_TEXTURE_NETWORK,
 #endif
+   MUI_TEXTURE_DRIVERS,
    MUI_TEXTURE_LATENCY,
    MUI_TEXTURE_LOGGING,
    MUI_TEXTURE_POWER_MANAGEMENT,
@@ -2487,6 +2488,8 @@ static const char *materialui_texture_path(unsigned id)
       case MUI_TEXTURE_NETWORK:
          return "network.png";
 #endif
+      case MUI_TEXTURE_DRIVERS:
+         return "drivers.png";
       case MUI_TEXTURE_LATENCY:
          return "latency.png";
       case MUI_TEXTURE_LOGGING:
@@ -4220,7 +4223,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_FAST_FORWARD;
       case MENU_ENUM_LABEL_DRIVER_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
-         return MUI_TEXTURE_CORE_OPTIONS;
+         return MUI_TEXTURE_DRIVERS;
       case MENU_ENUM_LABEL_PLAYLIST_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_PLAYLISTS:
          return MUI_TEXTURE_PLAYLIST;
@@ -16001,9 +16004,12 @@ static void materialui_list_insert(void *userdata,
             }
             /* TODO/FIXME - all this should go away and be refactored so that we don't have to do
              * all this manually inside this menu driver */
-            else if (
-                     string_is_equal(label, MENU_ENUM_LABEL_DRIVER_SETTINGS_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS_STR)
+            else if (string_is_equal(label, MENU_ENUM_LABEL_DRIVER_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_DRIVERS;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
+            else if (string_is_equal(label, MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_THREADING_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS_STR)

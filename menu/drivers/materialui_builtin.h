@@ -1380,6 +1380,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
+      case MUI_TEXTURE_DRIVERS:
       case MUI_TEXTURE_LATENCY:
       case MUI_TEXTURE_LOGGING:
       case MUI_TEXTURE_POWER_MANAGEMENT:
@@ -1460,6 +1461,17 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (meridian >= 64 * 64 && meridian < 100 * 100));
                }
 #endif
+               else if (id == MUI_TEXTURE_DRIVERS)
+               {
+                  /* Chip package, inset die and three pins per side. */
+                  int ax = abs(dx), ay = abs(dy);
+                  int outer = ax > ay ? ax : ay;
+                  int inner = ax > ay ? ay : ax;
+                  coverage += outer < 32
+                        || (outer >= 52 && outer < 76)
+                        || (outer >= 76 && outer < 104
+                           && (inner < 10 || abs(inner - 44) < 10));
+               }
                else if (id == MUI_TEXTURE_LATENCY)
                {
                   /* Stopwatch face, crown, side button and angled hand. */
@@ -1599,6 +1611,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
+      case MUI_TEXTURE_DRIVERS:
       case MUI_TEXTURE_LATENCY:
       case MUI_TEXTURE_LOGGING:
       case MUI_TEXTURE_POWER_MANAGEMENT:
