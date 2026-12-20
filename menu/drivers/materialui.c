@@ -8735,6 +8735,20 @@ static void materialui_tile_highlight(void *data, video_frame_info_t *info,
          info->userdata, info->dims, x, y, width, height, radius, color, false, NULL);
 }
 
+static bool materialui_has_settings_groups(const file_list_t *stack)
+{
+   const char *page;
+   if (!stack || !stack->size || stack->list[0].type != MENU_SETTINGS)
+      return false;
+   if (stack->size == 1)
+      return true;
+   if (stack->size != 2 || !(page = stack->list[1].label))
+      return false;
+   return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
+}
+
 /* Group adjacent Settings categories by identity so hiding a category
  * never moves an unrelated row into its group. */
 static unsigned materialui_settings_group(const file_list_t *list, size_t i)
@@ -8767,6 +8781,81 @@ static unsigned materialui_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_WIFI_SETTINGS:
       case MENU_ENUM_LABEL_NETWORK_SETTINGS:
          return 6;
+
+      /* Audio */
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS:
+      case MENU_ENUM_LABEL_AUDIO_THREADING_SETTINGS:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_SETTINGS:
+#endif
+      case MENU_ENUM_LABEL_AUDIO_SYNCHRONIZATION_SETTINGS:
+         return 8;
+      case MENU_ENUM_LABEL_MIDI_SETTINGS:
+      case MENU_ENUM_LABEL_AUDIO_MIXER_SETTINGS:
+      case MENU_ENUM_LABEL_MENU_SOUNDS:
+         return 9;
+      case MENU_ENUM_LABEL_AUDIO_VOLUME:
+      case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
+      case MENU_ENUM_LABEL_AUDIO_MUTE:
+      case MENU_ENUM_LABEL_AUDIO_MIXER_MUTE:
+      case MENU_ENUM_LABEL_AUDIO_RESPECT_SILENT_MODE:
+      case MENU_ENUM_LABEL_SYSTEM_BGM_ENABLE:
+         return 10;
+      case MENU_ENUM_LABEL_AUDIO_REWIND_MUTE:
+      case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_MUTE:
+      case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_SPEEDUP:
+      case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_CALLBACK:
+         return 11;
+
+      /* Video */
+      case MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_THREADING_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS:
+         return 12;
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS:
+      case MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS:
+         return 13;
+
+      /* User Interface */
+      case MENU_ENUM_LABEL_MENU_SETTINGS:
+      case MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS:
+      case MENU_ENUM_LABEL_INPUT_MENU_SETTINGS:
+         return 14;
+      case MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_SETTINGS:
+#ifdef HAVE_OVERLAY
+      case MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS:
+#endif
+      case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
+         return 15;
+      case MENU_ENUM_LABEL_PAUSE_LIBRETRO:
+      case MENU_ENUM_LABEL_PAUSE_NONACTIVE:
+      case MENU_ENUM_LABEL_PAUSE_ON_DISCONNECT:
+      case MENU_ENUM_LABEL_MENU_SAVESTATE_RESUME:
+      case MENU_ENUM_LABEL_MENU_AUTO_INSERT_DISK:
+      case MENU_ENUM_LABEL_MENU_INSERT_DISK_RESUME:
+      case MENU_ENUM_LABEL_QUIT_ON_CLOSE_CONTENT:
+         return 16;
+      case MENU_ENUM_LABEL_MENU_REMEMBER_SELECTION:
+      case MENU_ENUM_LABEL_MENU_STARTUP_PAGE:
+      case MENU_ENUM_LABEL_CONFIRM_QUIT:
+      case MENU_ENUM_LABEL_CONFIRM_CLOSE:
+      case MENU_ENUM_LABEL_CONFIRM_RESET:
+      case MENU_ENUM_LABEL_NAVIGATION_WRAPAROUND:
+         return 17;
+      case MENU_ENUM_LABEL_SHOW_ADVANCED_SETTINGS:
+      case MENU_ENUM_LABEL_MENU_ENABLE_KIOSK_MODE:
+      case MENU_ENUM_LABEL_MENU_KIOSK_MODE_PASSWORD:
+         return 18;
+      case MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT:
+      case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION:
+      case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
+         return 19;
       default:
          return 7;
    }
@@ -11010,7 +11099,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    if (list)
    {
       const file_list_t *stack = MENU_LIST_GET(menu_list, 0);
-      if (stack && stack->size == 1 && stack->list[0].type == MENU_SETTINGS)
+      if (materialui_has_settings_groups(stack))
          materialui_settings_surfaces(mui, p_disp, userdata, video_info->dims,
                list, list_x_offset);
    }
