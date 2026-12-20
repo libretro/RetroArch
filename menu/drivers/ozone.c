@@ -4470,6 +4470,21 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
             1 - ozone->animations.cursor_alpha,
             mymat);
 
+   /* Keep the owning category visible while the list has focus. */
+   if (selection_y && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
+   {
+      int height = ozone->dimensions.sidebar_entry_icon_size;
+      int top    = (int)((float)selection_y + ozone->animations.scroll_y_sidebar)
+            + (ozone->dimensions.sidebar_entry_height - height) / 2;
+      float color[16];
+      memcpy(color, ozone->theme->text_selected, sizeof(color));
+      gfx_display_set_alpha(color, 0.6f * ozone->animations.alpha);
+      gfx_display_draw_quad(p_disp, userdata, video_dims,
+            ozone->sidebar_offset + ozone->dimensions.sidebar_padding_horizontal,
+            top, VIDEO_SCALE_PACK(ozone->dimensions.spacer_2px, height),
+            video_dims, color, NULL);
+   }
+
    /* Menu tabs */
    y = ozone->dimensions.header_height + ozone->dimensions.spacer_1px + ozone->dimensions.sidebar_padding_vertical;
    gfx_display_blend_begin(dispctx, userdata);
