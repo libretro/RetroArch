@@ -1219,8 +1219,10 @@ static double menu_media_icon_distance(unsigned icon, double x, double y)
 void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *rows)
 {
    unsigned x, y;
+   /* The slider positions differ above and below the centre. */
+   unsigned limit = icon == MEDIA_ICON_SETTINGS ? size : (size + 1) / 2;
    double step = 96.0 / size;
-   for (y = 0; y < size; y++)
+   for (y = 0; y < limit; y++)
    {
       uint32_t bits = 0;
       for (x = 0; x < size; x++)
@@ -1272,12 +1274,14 @@ void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *ro
       }
       rows[y] = bits;
    }
+   for (; y < size; y++)
+      rows[y] = rows[size - y - 1];
 }
 #endif
 
 void menu_media_icons_init(menu_media_controls_t *media)
 {
-   enum { side = 192 };
+   enum { side = 192, pad = 10 };
    enum texture_filter_type filter = gfx_display_texture_filter();
    uint32_t *pixels = (uint32_t*)malloc(side * side * sizeof(*pixels));
    unsigned i, x, y;
@@ -1287,11 +1291,21 @@ void menu_media_icons_init(menu_media_controls_t *media)
    {
       struct texture_image img = {0};
       /* Only the sliders have different upper and lower halves. */
-      unsigned rows = i == MEDIA_ICON_SETTINGS ? side : side / 2;
+      unsigned rows = i == MEDIA_ICON_SETTINGS ? side - pad : side / 2;
+      bool mirror = i == MEDIA_ICON_PAUSE || i == MEDIA_ICON_STOP
+            || i == MEDIA_ICON_SHADER || i == MEDIA_ICON_SPREAD;
+      unsigned cols = mirror ? side / 2 : side - pad;
       img.width = img.height = side;
       img.pixels = pixels;
-      for (y = 0; y < rows; y++)
-         for (x = 0; x < side; x++)
+      /* The widest shapes reach 42 units from centre. Leave one
+       * extra unit for antialiasing and clear the outer margin. */
+      for (y = 0; y < pad * side; y++)
+         pixels[y] = 0xffffffu;
+      for (y = pad; y < rows; y++)
+      {
+         for (x = 0; x < pad; x++)
+            pixels[y * side + x] = pixels[y * side + side - 1 - x] = 0xffffffu;
+         for (; x < cols; x++)
          {
             double d = menu_media_icon_distance(i,
                   (x + 0.5 - side / 2) * (96.0 / side),
@@ -1300,6 +1314,9 @@ void menu_media_icons_init(menu_media_controls_t *media)
                   : (unsigned)(255.0 * (0.5 - d) + 0.5);
             pixels[y * side + x] = (alpha << 24) | 0xffffffu;
          }
+         for (; x < side - pad; x++)
+            pixels[y * side + x] = pixels[y * side + side - 1 - x];
+      }
       for (; y < side; y++)
          memmove(pixels + y * side, pixels + (side - y - 1) * side,
                side * sizeof(*pixels));

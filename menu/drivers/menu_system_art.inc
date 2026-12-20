@@ -1805,14 +1805,19 @@ static void menu_art_material(uint32_t *p, unsigned id)
       uint32_t base = menu_art_mix(accent,0x101627,48*y/side);
       uint32_t *row = p + y*side;
       const uint32_t *src = p + (y-pad)*4/3*side;
-      for (x = pad; x < MENU_ART_SIZE - pad; x++)
+      for (x = pad; x < MENU_ART_SIZE - pad; x += 3, src += 4)
       {
-         const uint32_t *q = src + (x-pad)*4/3;
-         unsigned ink = ((q[0] >> 24) + (q[1] >> 24)
-               + (q[side] >> 24) + (q[side+1] >> 24) + 2)/4;
-         uint32_t color = !ink ? base : ink == 255 ? 0xffffffu :
-               menu_art_mix(base,0xffffff,ink);
-         row[x] = (row[x] & 0xff000000u) | color;
+         unsigned j;
+         unsigned left = (src[0] >> 24) + (src[side] >> 24);
+         for (j = 0; j < 3; j++)
+         {
+            unsigned right = (src[j+1] >> 24) + (src[side+j+1] >> 24);
+            unsigned ink = (left + right + 2)/4;
+            uint32_t color = !ink ? base : ink == 255 ? 0xffffffu :
+                  menu_art_mix(base,0xffffff,ink);
+            row[x+j] = (row[x+j] & 0xff000000u) | color;
+            left = right;
+         }
       }
    }
    /* The entire inset lies inside the opaque portion of the tile.
@@ -2088,7 +2093,7 @@ static bool menu_system_outline(uint32_t *p, unsigned id)
    for (i = 0; i < count; i++)
    {
       uint32_t a = points[i], b;
-      int x0, x1, y0, y1;
+      int x0, x1, y0, y1, dx, span, numerator;
       if (a & (1u << 26))
          first = i;
       b = i + 1 == count || (points[i + 1] & (1u << 26))
@@ -2103,11 +2108,15 @@ static bool menu_system_outline(uint32_t *p, unsigned id)
       x1 = b & 8191;
       y0 = (a >> 13) & 8191;
       y1 = (b >> 13) & 8191;
-      for (y = (y0 + unit/2 - 1)/unit; y < (unsigned)((y1 + unit/2 - 1)/unit); y++)
+      y = (y0 + unit/2 - 1)/unit;
+      dx = x1 - x0;
+      span = y1 - y0;
+      /* Step the rounded intersection numerator by one subrow.
+       * Vertical edges have a constant sample column. */
+      numerator = (x0 + unit) * span + ((int)y * unit + unit/2 - y0) * dx;
+      for (; y < (unsigned)((y1 + unit/2 - 1)/unit); y++, numerator += unit * dx)
       {
-         int dy = (int)y * unit + unit/2 - y0;
-         int span = y1 - y0;
-         unsigned x = (x0 * span + dy * (x1 - x0) + unit * span) / (2 * unit * span);
+         unsigned x = dx ? numerator / (2 * unit * span) : (x0 + unit) / (2 * unit);
          if (x < MENU_ART_SIZE * 4)
             p[(y >> 3) * MENU_ART_SIZE + (x >> 2)] ^=
                   (15u << (x & 3) & 15u) << (4 * (y & 7));
@@ -2135,9 +2144,12 @@ static bool menu_system_outline(uint32_t *p, unsigned id)
             for (j = 0; j < 8; j++)
             {
                uint32_t mask = p[j];
-               p[j] = ozone_icon_color(mask ^ (((parity >> 3) & 0x11111111u) * 15u));
+               p[j] = mask ^ (((parity >> 3) & 0x11111111u) * 15u);
                parity ^= mask;
             }
+            /* Once parity is known the eight colours are independent. */
+            for (j = 0; j < 8; j++)
+               p[j] = ozone_icon_color(p[j]);
          }
       }
    }

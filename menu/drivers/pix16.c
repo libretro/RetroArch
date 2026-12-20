@@ -6130,14 +6130,42 @@ typedef struct
 static void pix16_icon_rects(pix16_t *pix, int x, int y, uint16_t color,
       const pix16_icon_rect_t *rects, unsigned count, bool shadow)
 {
-   unsigned i;
-   if (shadow)
-      for (i = 0; i < count; i++)
-         pix16_fill(pix, x + rects[i].x + 1, y + rects[i].y + 1,
-               rects[i].w, rects[i].h, pix->colors[PIX16_C_J_SHADOW]);
-   for (i = 0; i < count; i++)
-      pix16_fill(pix, x + rects[i].x, y + rects[i].y,
-            rects[i].w, rects[i].h, color);
+   int pass;
+   /* The gear, power button and heart all fit in a 14-pixel square.
+    * Clip individual rectangles only at the edge of the viewport. */
+   bool inside = x >= pix->clip_x0 && y >= pix->clip_y0
+         && x + PIX16_GEAR_N + shadow <= pix->clip_x1
+         && y + PIX16_GEAR_N + shadow <= pix->clip_y1;
+   for (pass = shadow ? 1 : 0; pass >= 0; pass--)
+   {
+      unsigned i;
+      uint16_t ink = pass ? pix->colors[PIX16_C_J_SHADOW] : color;
+      if (inside)
+      {
+         uint16_t pair[2];
+         uint16_t *base = pix->fb + (size_t)(y + pass - pix->fb_y) * pix->fb_stride
+               + (x + pass - pix->fb_x);
+         pair[0] = pair[1] = ink;
+         for (i = 0; i < count; i++)
+         {
+            int r, k;
+            const pix16_icon_rect_t *rect = &rects[i];
+            int width = rect->w;
+            for (r = 0; r < rect->h; r++)
+            {
+               uint16_t *dst = base + (rect->y + r) * pix->fb_stride + rect->x;
+               for (k = 0; k + 1 < width; k += 2)
+                  memcpy(dst + k, pair, sizeof(pair));
+               if (k < width)
+                  dst[k] = ink;
+            }
+         }
+      }
+      else
+         for (i = 0; i < count; i++)
+            pix16_fill(pix, x + rects[i].x + pass, y + rects[i].y + pass,
+                  rects[i].w, rects[i].h, ink);
+   }
 }
 
 static void pix16_gear_icon(pix16_t *pix, int x, int y, uint16_t color)
