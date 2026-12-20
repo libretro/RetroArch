@@ -1849,17 +1849,16 @@ bool config_file_stream_push(config_file_stream_t *stream,
    {
       size_t slice = len > 4096 ? 4096 : len;
       size_t cut   = slice;
-      /* The retained prefix cannot contain a newline. Scan only
-       * new bytes, before copying, so the tail never needs moving. */
-      if (slice >= 256 && !memchr(src, '\n', slice))
-      {
-         /* A long line can span many slices. Copy the rest of it
-          * in one go, growing the window only once. */
-         const char *end = (const char*)memchr(src + slice, '\n', len - slice);
-         if (!end)
-            return config_file_stream_copy(stream, src, len);
+      /* The retained prefix contains no newline. Finish lines over
+       * 1 KiB separately to avoid growing the window for a long
+       * prefix plus a full slice. Keep batching shorter lines. */
+      const char *end = slice >= 256
+            ? (const char*)memchr(src, '\n', len) : NULL;
+      if (slice >= 256 && !end)
+         return config_file_stream_copy(stream, src, len);
+      if (end && (stream->len >= 1024
+               || (size_t)(end - src) >= 1024 - stream->len))
          slice = cut = (size_t)(end - src) + 1;
-      }
       else
       {
          /* Skip long suffixes a block at a time before locating
