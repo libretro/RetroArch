@@ -2638,20 +2638,41 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
-#if defined(HAVE_OVERLAY) || defined(HAVE_NETWORKING)
-   /* Reflection swaps the two sample positions on each symmetric axis. */
-   switch (id)
-   {
-#ifdef HAVE_OVERLAY
-      case MUI_TEXTURE_LIGHTGUN:
-#endif
 #ifdef HAVE_NETWORKING
-      case MUI_TEXTURE_NETWORK:
-#endif
-         rows = 32;
-         cols = 32;
-         break;
+   if (id == MUI_TEXTURE_NETWORK)
+   {
+      mui_icon_category_clear(pixels);
+      /* The globe and meridian share both axes. Sample one quadrant
+       * within the globe's 25-pixel radius. */
+      for (y = 0; y < 25; y++)
+      {
+         uint32_t *row = pixels + (32 + y) * 64;
+         int dy = 4 * y + 1;
+         for (x = 0; x < 25; x++)
+         {
+            int dx = 4 * x + 1;
+            int sx, sy;
+            unsigned coverage = 0;
+            for (sy = dy; sy <= dy + 2; sy += 2)
+               for (sx = dx; sx <= dx + 2; sx += 2)
+               {
+                  int r2 = sx * sx + sy * sy;
+                  int meridian = 4 * sx * sx + sy * sy;
+                  coverage += r2 < 100 * 100 && (r2 >= 80 * 80
+                        || sy < 10
+                        || (meridian >= 64 * 64 && meridian < 100 * 100));
+               }
+            row[31 - x] = row[32 + x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+         }
+         memcpy(pixels + (31 - y) * 64, row, 64 * sizeof(*row));
+      }
+      return;
    }
+#endif
+
+#ifdef HAVE_OVERLAY
+   if (id == MUI_TEXTURE_LIGHTGUN)
+      rows = cols = 32;
 #endif
 
    /* Transparent mask texels still carry white RGB. */
@@ -2680,17 +2701,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (abs(ax - ay) < 16 && ax + ay <= (dx < 0 ? 132 : 108))
                         || (dx >= 0 && dx <= ay && abs(dx + ay - 96) < 16);
                }
-#ifdef HAVE_NETWORKING
-               else if (id == MUI_TEXTURE_NETWORK)
-               {
-                  /* Globe with an elliptical meridian and equator. */
-                  int r2 = dx * dx + dy * dy;
-                  int meridian = 4 * dx * dx + dy * dy;
-                  coverage += r2 < 100 * 100 && (r2 >= 80 * 80
-                        || abs(dy) < 10
-                        || (meridian >= 64 * 64 && meridian < 100 * 100));
-               }
-#endif
 #ifdef HAVE_OVERLAY
                else if (id == MUI_TEXTURE_LIGHTGUN)
                {
