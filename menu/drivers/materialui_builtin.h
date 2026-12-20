@@ -1432,6 +1432,9 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_GAME_SCREENS:
       case MUI_TEXTURE_STEREO:
       case MUI_TEXTURE_PAUSE:
+#if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
+      case MUI_TEXTURE_PASSPHRASE:
+#endif
       case MUI_TEXTURE_LOCK:
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:
@@ -2785,6 +2788,38 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+#if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
+   if (id == MUI_TEXTURE_PASSPHRASE)
+   {
+      mui_icon_category_clear(pixels);
+      /* Mirror the ring, then join the shaft and two teeth. */
+      for (y = 17; y < 32; y++)
+         for (x = 4; x < 34; x++)
+         {
+            unsigned coverage = 0;
+            int sx, sy;
+            for (sy = 1; sy < 4; sy += 2)
+               for (sx = 1; sx < 4; sx += 2)
+               {
+                  int dx = 4 * x + sx - 76;
+                  int dy = 4 * y + sy - 128;
+                  int r2 = dx * dx + dy * dy;
+                  coverage += r2 >= 26 * 26 && r2 < 60 * 60;
+               }
+            pixels[y * 64 + x] = pixels[(63 - y) * 64 + x] =
+                  0x00ffffffu | ((coverage * 255 / 4) << 24);
+         }
+      for (y = 28; y < 36; y++)
+         memset(pixels + y * 64 + 30, 0xff, 30 * sizeof(*pixels));
+      for (; y < 44; y++)
+      {
+         memset(pixels + y * 64 + 40, 0xff, 7 * sizeof(*pixels));
+         memset(pixels + y * 64 + 53, 0xff, 7 * sizeof(*pixels));
+      }
+      return;
+   }
+#endif
+
    if (id == MUI_TEXTURE_LOCK)
    {
       mui_icon_category_clear(pixels);
@@ -3209,6 +3244,9 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_GAME_SCREENS:
       case MUI_TEXTURE_STEREO:
       case MUI_TEXTURE_PAUSE:
+#if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
+      case MUI_TEXTURE_PASSPHRASE:
+#endif
       case MUI_TEXTURE_LOCK:
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:

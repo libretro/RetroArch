@@ -376,6 +376,9 @@ enum
    MUI_TEXTURE_GAME_SCREENS,
    MUI_TEXTURE_STEREO,
    MUI_TEXTURE_PAUSE,
+#if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
+   MUI_TEXTURE_PASSPHRASE,
+#endif
    MUI_TEXTURE_LOCK,
    MUI_TEXTURE_FONT,
    MUI_TEXTURE_SCALE,
@@ -2639,6 +2642,10 @@ static const char *materialui_texture_path(unsigned id)
          return "stereo.png";
       case MUI_TEXTURE_PAUSE:
          return "pause.png";
+#if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
+      case MUI_TEXTURE_PASSPHRASE:
+         return "passphrase.png";
+#endif
       case MUI_TEXTURE_LOCK:
          return "lock.png";
       case MUI_TEXTURE_FONT:
@@ -5471,7 +5478,24 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_LOCATION;
       case MENU_ENUM_LABEL_UDP_STREAM_PORT:
          return MUI_TEXTURE_SWAP;
-      case MENU_ENUM_LABEL_CAMERA_ALLOW:
+      case MENU_ENUM_LABEL_LOCATION_ALLOW:
+         return MUI_TEXTURE_LOCATION;
+      case MENU_ENUM_LABEL_DISCORD_ALLOW:
+         return MUI_TEXTURE_VISIBILITY;
+      case MENU_ENUM_LABEL_ACCOUNTS_LIST:
+         return MUI_TEXTURE_USER;
+      case MENU_ENUM_LABEL_NETPLAY_NICKNAME:
+         return MUI_TEXTURE_FONT;
+      case MENU_ENUM_LABEL_ACCOUNTS_YOUTUBE:
+      case MENU_ENUM_LABEL_ACCOUNTS_TWITCH:
+      case MENU_ENUM_LABEL_ACCOUNTS_FACEBOOK:
+      case MENU_ENUM_LABEL_ACCOUNTS_KICK:
+         return MUI_TEXTURE_MIDI_OUTPUT;
+#if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
+      case MENU_ENUM_LABEL_KEYCHAIN_PASSPHRASE:
+         return MUI_TEXTURE_PASSPHRASE;
+#endif
+      case MENU_ENUM_LABEL_PRIVACY_SETTINGS:
          return MUI_TEXTURE_LOCK;
       case MENU_ENUM_LABEL_CAMERA_PREVIEW:
          return MUI_TEXTURE_VISIBILITY;
@@ -5498,6 +5522,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_RECORDING_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_RECORDING:
          return MUI_TEXTURE_RECORDING;
+      case MENU_ENUM_LABEL_CAMERA_ALLOW:
       case MENU_ENUM_LABEL_CAMERA_DEVICE:
       case MENU_ENUM_LABEL_CAMERA_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CAMERA:
@@ -5700,6 +5725,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_CHEEVOS_AUTO_SCREENSHOT:
          return MUI_TEXTURE_TAKE_SCREENSHOT;
 #endif
+      case MENU_ENUM_LABEL_ACCOUNTS_RETRO_ACHIEVEMENTS:
       case MENU_ENUM_LABEL_CHEEVOS_ENABLE:
       case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_MASTERY:
       case MENU_ENUM_LABEL_RETRO_ACHIEVEMENTS_SETTINGS:
@@ -6008,6 +6034,12 @@ static void materialui_compute_entries_box_default(
 #endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_USER_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_PRIVACY_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_ACCOUNTS_LIST_STR)
 #ifdef HAVE_CHEEVOS
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_RETRO_ACHIEVEMENTS_SETTINGS_LIST_STR)
