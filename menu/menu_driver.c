@@ -4267,6 +4267,9 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
             && string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CLOUD_SYNC_SETTINGS_LIST_STR))
          return menu_share_settings_groups(view);
 #endif
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_SETTINGS_LIST_STR))
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_LIST_STR)
+             && string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_SETTINGS_STR);
       if (!string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
          return false;
       if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST_STR))
@@ -5661,6 +5664,17 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
 #endif
          return 254;
 #endif
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE:
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_RIGHT_THUMBNAIL_MODE:
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE:
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE:
+         return 255;
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_DEFAULT_CORE:
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_RESET_CORES:
+         return 256;
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST:
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_CLEAN_PLAYLIST:
+         return 257;
       default:
          return 7;
    }
