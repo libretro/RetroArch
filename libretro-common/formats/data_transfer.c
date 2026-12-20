@@ -773,6 +773,9 @@ bool data_transfer_window_ensure(data_transfer_t *dt, size_t lo,
       return false;
    if (hi > dt->len)
       hi = dt->len;
+   /* The permanent head stays readable up to its first punched page. */
+   if (lo < dt->readable_head)
+      lo = dt->readable_head;
    if (lo >= hi)
       return true;
    if (!dt->map_len)

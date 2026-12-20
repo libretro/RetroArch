@@ -1032,6 +1032,16 @@ static int callback_window_check(void)
       if (!data_transfer_window_peek(dt, KEEP - 4, bytes, 4)
             || memcmp(bytes, base + KEEP - 4, 4) || source.calls != calls)
          fail("resident head peek avoids the reader");
+      if (data_transfer_window_is_reserved(dt))
+      {
+         size_t before = source.bytes_read;
+         if (!data_transfer_window_ensure(dt, 0, KEEP)
+               || source.calls != calls
+               || !data_transfer_window_ensure(dt, KEEP / 2, KEEP + 4)
+               || source.bytes_read - before != 4
+               || base[KEEP + 3] != (uint8_t)((KEEP + 3) * 17 + 3))
+            fail("ensure reads only beyond the resident head");
+      }
       data_transfer_window_punch(dt, 0, KEEP);
       if (!data_transfer_window_peek(dt, 0, bytes, 4) || bytes[0] != 3)
          fail("peek after punching the head");
