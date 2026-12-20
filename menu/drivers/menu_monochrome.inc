@@ -334,12 +334,114 @@ void menu_mono_saturn(uint32_t *p, unsigned side)
 }
 
 
+/* Controller S. Keep the playlist shell and ABXY diamond, then shade
+ * the handgrips and sample the recessed controls in design space. */
+static void menu_mono_xbox_s(uint32_t *p, unsigned side)
+{
+   enum { OG_STICK, OG_PAD, OG_JEWEL, OG_BACK, OG_START, OG_WHITE, OG_BLACK };
+   static const struct
+   {
+      unsigned x, y, radius, kind;
+   } controls[] = {
+      {70,92,20,OG_STICK}, {164,132,20,OG_STICK},
+      {96,130,24,OG_PAD}, {128,92,22,OG_JEWEL},
+      {46,118,8,OG_BACK}, {62,134,8,OG_START},
+      {194,138,10,OG_WHITE}, {210,122,10,OG_BLACK}
+   };
+   unsigned step = 256 / side;
+   unsigned x, y, k;
+   for (y = 114 / step; y < 208 / step; y++)
+      for (x = 20 / step; x < side / 2; x++)
+      {
+         double u = (x + 0.5) * step - 32;
+         double v = (y + 0.5) * step - 114;
+         double seam = u - v*v / 64;
+         if (seam < 1)
+         {
+            unsigned pos = y * side + x;
+            unsigned mirror = y * side + side - 1 - x;
+            unsigned tone = seam < -2 ? 185 : 108;
+            p[pos] = (((p[pos] >> 24) * tone / 255) << 24) | 0xffffffu;
+            p[mirror] = (((p[mirror] >> 24) * tone / 255) << 24) | 0xffffffu;
+         }
+      }
+
+   for (k = 0; k < ARRAY_SIZE(controls); k++)
+   {
+      unsigned cx = controls[k].x, cy = controls[k].y;
+      unsigned radius = controls[k].radius;
+      for (y = (cy - radius) / step; y < (cy + radius) / step; y++)
+         for (x = (cx - radius) / step; x < (cx + radius) / step; x++)
+         {
+            unsigned i, j, coverage = 0;
+            for (j = 0; j < 4; j++)
+               for (i = 0; i < 4; i++)
+               {
+                  int dx = (int)((8*x + 2*i + 1) * step) - (int)cx*8;
+                  int dy = (int)((8*y + 2*j + 1) * step) - (int)cy*8;
+                  int r2 = dx*dx + dy*dy;
+                  int u = MAX(abs(dx), abs(dy));
+                  int v = MIN(abs(dx), abs(dy));
+                  unsigned alpha = p[y * side + x] >> 24;
+                  switch (controls[k].kind)
+                  {
+                     case OG_STICK:
+                     {
+                        int d = u - 9*8;
+                        alpha = 255;
+                        if (r2 < 19*19*64)
+                           alpha = r2 >= 15*15*64 ? 0 :
+                                 r2 >= 12*12*64 ? 145 :
+                                 d*d + v*v < 2*2*64 ? 175 : 52;
+                        break;
+                     }
+                     case OG_PAD:
+                        if (r2 < 23*23*64)
+                        {
+                           int a = MAX(9*8 - u, 0);
+                           int b = MAX(9*8 - v, 0);
+                           alpha = r2 >= 20*20*64 ? 0 :
+                                 a*a + b*b > 3*3*64 ? 30 : 156;
+                        }
+                        break;
+                     case OG_JEWEL:
+                        if (r2 < 21*21*64)
+                        {
+                           int arm = abs(abs(dx) - abs(dy)*5/4);
+                           alpha = r2 >= 18*18*64 ? 0 :
+                                 r2 >= 16*16*64 ? 148 :
+                                 arm + u/3 < 5*8 ? 245 : 28;
+                        }
+                        break;
+                     case OG_BACK:
+                     case OG_START:
+                     {
+                        int dir = controls[k].kind == OG_BACK ? -dx : dx;
+                        if (r2 < 8*8*64)
+                           alpha = dir >= -2*8 && dir + 2*abs(dy) < 5*8 ? 215 : 0;
+                        break;
+                     }
+                     default:
+                        if (r2 < 9*9*64)
+                           alpha = r2 >= 6*6*64 ? 0 :
+                                 controls[k].kind == OG_WHITE ? 235 : 55;
+                        break;
+                  }
+                  coverage += alpha;
+               }
+            p[y * side + x] = (((coverage + 8) / 16) << 24) | 0xffffffu;
+         }
+   }
+}
+
 static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
 {
    unsigned x, y;
    unsigned step = 256 / side;
    if (string_is_equal(name, "Sega - Mega Drive - Genesis.png"))
       menu_mono_genesis_pad(p, side);
+   else if (string_is_equal(name, "Microsoft - Xbox.png"))
+      menu_mono_xbox_s(p, side);
    else if (string_is_equal(name, "Microsoft - Xbox 360.png"))
       menu_mono_x360(p, side);
    else if (string_is_equal(name, "Commodore - 128.png"))
@@ -407,7 +509,8 @@ static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
 void menu_system_finish_mask(uint32_t *pixels, unsigned id)
 {
    if (id == MENU_PLATFORM_C128 || id == MENU_PLATFORM_GENESIS
-         || id == MENU_PLATFORM_X360 || id >= MENU_PLATFORM_COUNT)
+         || id == MENU_PLATFORM_XBOX || id == MENU_PLATFORM_X360
+         || id >= MENU_PLATFORM_COUNT)
    {
       size_t index = menu_mono_index(id);
       if (index < ARRAY_SIZE(xmb_mono_icons))

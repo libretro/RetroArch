@@ -213,6 +213,13 @@ static void check_icon_masks(void)
             && !(buffer[1 + (118 / step) * OZONE_ICON_SIZE + 184 / step] >> 24)
             && !(buffer[1 + (142 / step) * OZONE_ICON_SIZE + 195 / step] >> 24),
             "Saturn Start and staggered button rows follow the Japanese pad");
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_XBOX);
+      CHECK((buffer[1 + (108 / step) * OZONE_ICON_SIZE + 74 / step] >> 24) < 64
+            && (buffer[1 + (110 / step) * OZONE_ICON_SIZE + 106 / step] >> 24) < 64,
+            "Controller S stick and D-pad retain their circular rims");
+      CHECK((buffer[1 + (138 / step) * OZONE_ICON_SIZE + 194 / step] >> 24) > 200
+            && (buffer[1 + (122 / step) * OZONE_ICON_SIZE + 210 / step] >> 24) < 80,
+            "Controller S distinguishes the white and black buttons");
       ozone_sidebar_mask(buffer + 1, OZ_SYS_C128);
       CHECK((buffer[1 + (150 / step) * OZONE_ICON_SIZE + 10 / step] >> 24) == 128,
             "Commodore 128 case has a half-opacity rim");
