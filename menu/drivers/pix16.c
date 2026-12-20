@@ -6968,7 +6968,7 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
       bool ok[MENU_DIALOG_BUTTONS_MAX];
       bool show = !menu_st->legend_pointer;
       unsigned k;
-      int need;
+      int remaining = w - 16 + 6; /* No gap before the first button. */
       int bx[MENU_DIALOG_BUTTONS_MAX], bw[MENU_DIALOG_BUTTONS_MAX];
       int by = y + h - 14;
       int hover = -1;
@@ -6986,17 +6986,17 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
             if (!legends[ok[k]].width)
                pix16_measure_face(pix, ok[k], &legends[ok[k]]);
             bw[k] += legends[ok[k]].width;
+            remaining -= bw[k] + 6;
          }
       }
-      need = menu_dialog_buttons_layout(bw, buttons.count, 6, x + 8, w - 16, bx);
-      if (show && need > w - 16)
+      if (show && remaining < 0)
       {
          /* Keep the captions intact when a remap is too wide. */
          show = false;
          for (k = 0; k < buttons.count; k++)
             bw[k] -= legends[ok[k]].width;
-         menu_dialog_buttons_layout(bw, buttons.count, 6, x + 8, w - 16, bx);
       }
+      menu_dialog_buttons_layout(bw, buttons.count, 6, x + 8, w - 16, bx);
       for (k = 0; k < buttons.count; k++)
       {
          int label_x = bx[k] + 4;
