@@ -14424,7 +14424,7 @@ static void ozone_render(void *data,
              * current category, cache category index
              * (for use in next 'pointer up' event) */
             if (     (VIDEO_POS_Y(ozone->pointer.pos) > category_y)
-                  && (VIDEO_POS_Y(ozone->pointer.pos) < category_y + category_height))
+                  && (VIDEO_POS_Y(ozone->pointer.pos) < category_y + ozone->dimensions.sidebar_entry_height))
             {
                ozone->pointer_categories_selection = i;
                ozone->flags2 |= OZONE_FLAG2_POINTER_ON_CATEGORY;
