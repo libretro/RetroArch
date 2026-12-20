@@ -40,15 +40,6 @@
 #define MENU_SS_PKG_DIR "pkg"
 #define MENU_SS_FONT_FILE "osd-font.ttf"
 
-/* Determines whether current platform has
- * Unicode character support */
-/* stb_truetype is always built, so a font renderer is always present */
-#if 1
-#define MENU_SS_UNICODE_ENABLED true
-#else
-#define MENU_SS_UNICODE_ENABLED false
-#endif
-
 /* 256 on-screen particles provides a good
  * balance between effect density and draw
  * performance */
@@ -226,11 +217,8 @@ menu_screensaver_t *menu_screensaver_init(void)
    /* > Fonts must be enabled for the screensaver to
     *   function. 'font_enabled' flag exists purely
     *   to prevent re-initialisation spam in the event
-    *   that font creation fails
-    * > Initialise 'Unicode enabled' state based on
-    *   compiler flags */
-   screensaver->font_enabled    = true;
-   screensaver->unicode_enabled = MENU_SS_UNICODE_ENABLED;
+    *   that font creation fails */
+   screensaver->font_enabled = true;
 
    /* Set background colour */
    memcpy(screensaver->bg_color, bg_color, sizeof(screensaver->bg_color));
@@ -493,8 +481,6 @@ static bool menu_screensaver_update_state(
        &&  screensaver->font_enabled)
    {
       char font_file[PATH_MAX_LENGTH];
-/* stb_truetype is always built, so a font renderer is always present */
-#if 1
       char pkg_path[PATH_MAX_LENGTH];
       /* Get font file path */
       if (dir_assets && *dir_assets)
@@ -505,17 +491,15 @@ static bool menu_screensaver_update_state(
       fill_pathname_join_special(font_file, pkg_path, MENU_SS_FONT_FILE,
             sizeof(font_file));
 
-      /* Warn if font file is missing */
-      if (!path_is_valid(font_file))
+      screensaver->unicode_enabled = path_is_valid(font_file);
+#if (defined(HAVE_LANGEXTRA) && !defined(WIIU)) || \
+      (defined(__APPLE__) && defined(HAVE_CORETEXT))
+      /* An empty path selects the built-in particle strokes. */
+      if (!screensaver->unicode_enabled)
       {
-         RARCH_WARN("[Screensaver] Font asset missing: %s.\n", font_file);
-         screensaver->unicode_enabled = false;
+         font_file[0] = '\0';
+         screensaver->unicode_enabled = true;
       }
-#else
-      /* On platforms without TTF support, there is
-       * no need to generate a font path (a bitmap
-       * font will be created automatically) */
-      font_file[0] = '\0';
 #endif
 
       /* Create font */

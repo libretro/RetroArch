@@ -145,6 +145,35 @@ static int run(unsigned width, unsigned height, uint32_t seed)
       }
    }
 
+   /* The asset probe always fails. Check all three particle sets. */
+   {
+      static const enum menu_screensaver_effect effects[] = {
+         MENU_SCREENSAVER_SNOW, MENU_SCREENSAVER_STARFIELD,
+         MENU_SCREENSAVER_VORTEX
+      };
+      unsigned j;
+      for (j = 0; j < sizeof(effects) / sizeof(effects[0]); j++)
+      {
+         menu_screensaver_iterate(ss, &disp, &anim,
+               effects[j], 1.0f, 0xFFFFFF, dims, NULL);
+         for (i = 0; i < MENU_SS_NUM_PARTICLES; i++)
+         {
+            const char *symbol = ss->particles[i].symbol;
+#if (defined(HAVE_LANGEXTRA) && !defined(WIIU)) || \
+      (defined(__APPLE__) && defined(HAVE_CORETEXT))
+            if (!symbol || (unsigned char)*symbol < 128)
+#else
+            if (symbol != menu_ss_fallback_symbol)
+#endif
+            {
+               printf("[FAIL] unexpected symbol for effect %u\n", j);
+               menu_screensaver_free(ss);
+               return 1;
+            }
+         }
+      }
+   }
+
    drift /= (double)FRAMES * MENU_SS_NUM_PARTICLES;
    menu_screensaver_free(ss);
 
