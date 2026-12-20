@@ -17362,20 +17362,24 @@ const int *menu_dialog_label_widths(menu_dialog_label_widths_t *c,
       const menu_dialog_buttons_t *b, font_data_t *font, float size)
 {
    unsigned i;
+   unsigned language = msg_hash_get_generation();
    uint32_t gen = font_driver_get_generation();
    bool same    = c->font == font && c->size == size
-         && c->font_generation == gen;
+         && c->font_generation == gen && c->language_generation == language;
    for (i = 0; i < b->count; i++)
    {
-      /* A language's strings are its own: a new one is a new pointer */
-      const char *str = msg_hash_to_str((enum msg_hash_enums)b->label[i]);
-      if (!same || i >= c->count || c->str[i] != str)
-      {
-         c->str[i] = str;
-         c->w[i]   = font_driver_get_message_width(font, str,
-               strlen(str), 1.0f);
-      }
+      const char *str;
+      if (same && i < c->count && c->label[i] == b->label[i])
+         continue;
+      str = msg_hash_to_str((enum msg_hash_enums)b->label[i]);
+      c->label[i] = b->label[i];
+      if (same && i < c->count && c->str[i] == str)
+         continue;
+      c->str[i]   = str;
+      c->w[i]     = font_driver_get_message_width(font, str,
+            strlen(str), 1.0f);
    }
+   c->language_generation = language;
    c->font            = font;
    c->size            = size;
    c->font_generation = gen;

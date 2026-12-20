@@ -1750,6 +1750,8 @@ typedef struct menu_dialog_label_widths
    font_data_t *font;
    float size;
    uint32_t font_generation;
+   unsigned language_generation;
+   unsigned label[MENU_DIALOG_BUTTONS_MAX];
    unsigned count;
 } menu_dialog_label_widths_t;
 
