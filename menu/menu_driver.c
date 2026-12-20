@@ -623,8 +623,12 @@ static unsigned menu_file_browser_write_value(char *dst,
       if (whole >= 100)
          dst[n++] = (char)('0' + whole / 100 % 10);
       if (whole >= 10)
-         dst[n++] = (char)('0' + whole / 10 % 10);
-      dst[n++] = (char)('0' + whole % 10);
+      {
+         menu_file_browser_write_pair(dst + n, whole % 100);
+         n += 2;
+      }
+      else
+         dst[n++] = (char)('0' + whole);
       if (v % 10)
       {
          dst[n++] = '.';
