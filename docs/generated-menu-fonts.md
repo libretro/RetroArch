@@ -13,13 +13,21 @@ loads. For example, on a local Windows installation that uses Consolas,
 
     python tools/generate_menu_fonts.py ../retroarch-assets ../recipes --osd C:/Windows/Fonts/consola.ttf
 
-Use --packaged-osd instead if the reference uses pkg/osd-font.ttf. That
+For CoreText-only Apple builds, use --builtin-osd to preserve the original
+stroke OSD when no custom font is configured. This option also works with
+STB stroke builds (HAVE_LANGEXTRA, except Wii U). It skips system font
+discovery. A configured custom OSD font still wins.
+
+Use --packaged-osd if the reference uses pkg/osd-font.ttf. That
 face is always included for screensaver symbols. The OSD size still comes
 from video_font_size. Supply a single TrueType face with glyf outlines.
 Font collections and platform-specific font discovery are outside this mode.
 
 Start from a clean build and append MENU_FONT_RECIPES=/absolute/path/to/recipes
-to the usual make command. Regenerate and clean rebuild after changes to
+to the usual make command. In an Apple Griffin target with 7-Zip enabled,
+add the recipes directory to Header Search Paths and define
+HAVE_GENERATED_MENU_FONTS=1 in Preprocessor Macros, preserving inherited
+settings. Regenerate and clean rebuild after changes to
 the assets, translations or options. Keep the generated header outside the
 source tree. It contains font data. Check redistribution and modification
 rights for every source and retain required notices. Do not distribute a

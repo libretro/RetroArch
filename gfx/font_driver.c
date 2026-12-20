@@ -1728,7 +1728,18 @@ int font_renderer_create_with_preload(
 
 #ifdef HAVE_GENERATED_MENU_FONTS
    if (!font_path)
+   {
+#ifdef MENU_BUILTIN_OSD
+#if !(defined(__APPLE__) && defined(HAVE_CORETEXT)) && \
+      (!defined(HAVE_LANGEXTRA) || defined(WIIU))
+#error Built-in OSD recipes require CoreText or STB stroke support
+#endif
+      /* An empty request selects strokes without platform font discovery. */
+      font_path = "";
+#else
       font_path = FONT_DRIVER_GENERATED MENU_DEFAULT_OSD;
+#endif
+   }
 #endif
    for (i = 0; font_backends[i]; i++)
    {

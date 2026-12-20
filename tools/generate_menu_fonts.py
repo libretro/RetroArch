@@ -223,8 +223,11 @@ def generate(args):
     print("static const struct menu_font_face menu_font_faces[] = {", file=out)
     print(*faces, sep="\n", file=out)
     print("};", file=out)
-    default = "osd" if args.osd else "pkg/osd-font.ttf"
-    print(f'#define MENU_DEFAULT_OSD "{default}"', file=out)
+    if args.builtin_osd:
+        print("#define MENU_BUILTIN_OSD 1", file=out)
+    else:
+        default = "osd" if args.osd else "pkg/osd-font.ttf"
+        print(f'#define MENU_DEFAULT_OSD "{default}"', file=out)
     sheets = []
     for i, name in enumerate(SHEETS):
         raw = unpack_sheet(args.assets / "rgui/font" / name)
@@ -246,5 +249,7 @@ if __name__ == "__main__":
     osd.add_argument("--osd", type=Path, help="Local default OSD face")
     osd.add_argument("--packaged-osd", action="store_true",
                      help="Use pkg/osd-font.ttf for the default OSD")
+    osd.add_argument("--builtin-osd", action="store_true",
+                     help="Keep the file-free CoreText or STB stroke OSD")
     parser.add_argument("--extra", type=Path, help="Additional UTF-8 text to cover")
     generate(parser.parse_args())
