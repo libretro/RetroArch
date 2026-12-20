@@ -804,6 +804,7 @@ void data_transfer_window_rebase(data_transfer_t *dt, size_t pos)
    p = (pos / dt->page) * dt->page;
    if (p <= dt->whi)
       return;                    /* frontier already covers it */
+   dt->window_punched = 0;
    dt->wlo    = p;
    dt->whi    = p;
    dt->wfreed = p;
@@ -817,6 +818,7 @@ void data_transfer_window_skip(data_transfer_t *dt, size_t pos)
    if (pos > dt->len) pos = dt->len;
    if (pos <= dt->whi) return;
    data_transfer_wdecommit_to(dt, pos);
+   dt->window_punched = 0;
    dt->wlo = dt->whi = pos;
 }
 
@@ -829,6 +831,8 @@ void data_transfer_window_advance(data_transfer_t *dt, size_t lo)
    if (lo <= dt->wlo)
       return;
    data_transfer_wdecommit_to(dt, lo);
+   if (lo == dt->whi)
+      dt->window_punched = 0;
    dt->wlo = lo;
 }
 
