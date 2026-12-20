@@ -6550,6 +6550,16 @@ static void menu_diagram_draw(const menu_entry_t *entry,
                u, color, idle, rect, fraction);
       return;
    }
+   if (id == MENU_ENUM_LABEL_VIDEO_CROP_OVERSCAN)
+   {
+      /* The core chooses the actual crop. Outline the overscan area
+       * around the same central picture when the full image is requested. */
+      if (!value)
+         menu_diagram_frame(ctx, dims, x - 10 * u, y - 4 * u,
+               21 * u, 9 * u, u, idle, rect);
+      rect(ctx, dims, x - 8 * u, y - 2 * u, 17 * u, 5 * u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_SHOW_DECORATIONS)
    {
       /* Keep the same content rectangle inside the optional window chrome. */
