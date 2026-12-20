@@ -6217,13 +6217,14 @@ union config_setting_rows
 };
 
 /**
- * config_set_defaults:
+ * config_set_defaults_with_rows:
  *
  * Set 'default' configuration values. Frontend state (the save,
  * recording and config paths, the audio gains, the threaded flag and
  * the like) is reset only when @target is the live settings.
  **/
-void config_set_defaults(settings_t *target)
+static void config_set_defaults_with_rows(settings_t *target,
+      union config_setting_rows *scratch)
 {
    size_t i;
 #ifdef HAVE_MENU
@@ -6263,7 +6264,7 @@ void config_set_defaults(settings_t *target)
    const char *def_mitm             = DEFAULT_NETPLAY_MITM_SERVER;
    video_viewport_settings_t *custom_vp = &settings->video_vp_custom;
    /* If the shared allocation fails, still try each smaller table. */
-   union config_setting_rows *rows =
+   union config_setting_rows *rows = scratch ? scratch :
          (union config_setting_rows*)malloc(sizeof(*rows));
 
    memset(settings->uints.input_hotkey_direct, 0,
@@ -6384,7 +6385,8 @@ void config_set_defaults(settings_t *target)
          free(float_settings);
    }
 
-   free(rows);
+   if (!scratch)
+      free(rows);
 
    if (def_camera)
       configuration_set_string(settings,
@@ -6980,6 +6982,11 @@ void config_set_defaults(settings_t *target)
 #ifdef HAVE_MENU
    first_initialized = false;
 #endif
+}
+
+void config_set_defaults(settings_t *target)
+{
+   config_set_defaults_with_rows(target, NULL);
 }
 
 /**
@@ -11105,6 +11112,13 @@ bool config_save_file(const char *path)
    /* Check if we should save minimal config (only changed values) */
    minimal         = settings->bools.config_save_minimal;
 
+   rows = (union config_save_rows*)malloc(sizeof(*rows));
+   if (!rows)
+   {
+      config_file_free(conf);
+      return false;
+   }
+
    /* If minimal mode, create a defaults struct and populate it */
    if (minimal)
    {
@@ -11126,17 +11140,12 @@ bool config_save_file(const char *path)
           * default is read in place, at the row's offset in defaults;
           * a row whose storage is frontend state is compared with its
           * own default. */
-         config_set_defaults(defaults);
+         config_set_defaults_with_rows(defaults, &rows->numbers);
       }
    }
 
-   rows = (union config_save_rows*)calloc(1, sizeof(*rows));
-   if (!rows)
-   {
-      free(defaults);
-      config_file_free(conf);
-      return false;
-   }
+   /* The string tables overwrite the numeric defaults workspace. */
+   memset(&rows->strings, 0, sizeof(rows->strings));
    array_settings = populate_settings_array_into(settings,
          &array_settings_size, rows->strings.arrays);
    path_settings = populate_settings_path_into(settings,
