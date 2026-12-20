@@ -180,6 +180,15 @@ int retro_msort_step(retro_msort_t *s,
             s->msort_a_pos = s->msort_pair;
             s->msort_b_pos = a_end;
             s->msort_o_pos = s->msort_pair;
+            /* An ordered pair is one contiguous tail. Mark the left
+             * run consumed and let the right cursor span both runs,
+             * including across budget yields. */
+            if (a_end < b_end && s->msort_cmp(src + (a_end - 1) * size,
+                     src + a_end * size) <= 0)
+            {
+               s->msort_a_pos = a_end;
+               s->msort_b_pos = s->msort_pair;
+            }
          }
 
          while (s->msort_o_pos < b_end)
