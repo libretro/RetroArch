@@ -2104,6 +2104,41 @@ static RPNG_SSSE3_TARGET void rpng_copy_line_rgb16_ssse3(uint32_t *dst,
    if (width)
       rpng_reverse_filter_copy_line_rgb(dst, src, width, 16, rgba, false);
 }
+
+/* Each load covers two complete RGB16 pixels. Shuffle the big-endian
+ * samples into native words, then pack the ten high bits of each.
+ * The multiply-add combines adjacent blue and green words as B + 1024*G. */
+static RPNG_SSSE3_TARGET void rpng_copy_line_rgb10_ssse3(uint32_t *dst,
+      const uint8_t *src, unsigned width)
+{
+   const __m128i opaque = _mm_set1_epi32((int)0xc0000000u);
+   const __m128i bg0 = _mm_setr_epi8(5, 4, 3, 2, 11, 10, 9, 8,
+         -1, -1, -1, -1, -1, -1, -1, -1);
+   const __m128i bg1 = _mm_setr_epi8(9, 8, 7, 6, 15, 14, 13, 12,
+         -1, -1, -1, -1, -1, -1, -1, -1);
+   const __m128i red0 = _mm_setr_epi8(1, 0, -1, -1, 7, 6, -1, -1,
+         -1, -1, -1, -1, -1, -1, -1, -1);
+   const __m128i red1 = _mm_setr_epi8(5, 4, -1, -1, 11, 10, -1, -1,
+         -1, -1, -1, -1, -1, -1, -1, -1);
+   const __m128i weights = _mm_set1_epi32((1024 << 16) | 1);
+   while (width >= 4)
+   {
+      __m128i lo = _mm_loadu_si128((const __m128i*)src);
+      __m128i hi = _mm_loadu_si128((const __m128i*)(src + 8));
+      __m128i bg = _mm_unpacklo_epi64(_mm_shuffle_epi8(lo, bg0),
+            _mm_shuffle_epi8(hi, bg1));
+      __m128i red = _mm_unpacklo_epi64(_mm_shuffle_epi8(lo, red0),
+            _mm_shuffle_epi8(hi, red1));
+      bg = _mm_madd_epi16(_mm_srli_epi16(bg, 6), weights);
+      red = _mm_slli_epi32(_mm_srli_epi32(red, 6), 20);
+      _mm_storeu_si128((__m128i*)dst, _mm_or_si128(opaque, _mm_or_si128(red, bg)));
+      src += 24;
+      dst += 4;
+      width -= 4;
+   }
+   if (width)
+      rpng_reverse_filter_copy_line_rgb(dst, src, width, 16, false, true);
+}
 #endif
 
 static void rpng_reverse_filter_copy_line_rgba(uint32_t *data,
@@ -3152,11 +3187,13 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
          break;
       case PNG_IHDR_COLOR_RGB:
 #if defined(RPNG_SSSE3)
-         if (pngp->ssse3 && ihdr->depth == 16
-               && !pngp->want_10bit && ihdr->width >= 4)
+         if (pngp->ssse3 && ihdr->depth == 16 && ihdr->width >= 4)
          {
-            rpng_copy_line_rgb16_ssse3(data, decoded, ihdr->width,
-                  pngp->supports_rgba);
+            if (pngp->want_10bit)
+               rpng_copy_line_rgb10_ssse3(data, decoded, ihdr->width);
+            else
+               rpng_copy_line_rgb16_ssse3(data, decoded, ihdr->width,
+                     pngp->supports_rgba);
             break;
          }
          if (pngp->ssse3 && ihdr->depth == 8)
