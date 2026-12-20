@@ -6194,7 +6194,6 @@ static int menu_offset_axis(void *ctx, unsigned dims, int x, int y, int u,
    return delta;
 }
 
-#if defined(HAVE_OVERLAY) || defined(HAVE_VIDEO_FILTER)
 static void menu_slot_grid(void *ctx, unsigned dims, int x, int y, int u,
       unsigned count, unsigned start, unsigned end,
       uint32_t color, uint32_t idle, menu_grid_rect_t rect)
@@ -6213,7 +6212,6 @@ static void menu_slot_grid(void *ctx, unsigned dims, int x, int y, int u,
          rect(ctx, dims, px, py + u, u, u, idle);
    }
 }
-#endif
 
 static INLINE bool menu_overlay_frame(enum msg_hash_enums id)
 {
@@ -7281,6 +7279,14 @@ static void menu_diagram_draw(const menu_entry_t *entry,
          menu_diagram_frame(ctx, dims, x - 10 * u, y - 4 * u,
                21 * u, 9 * u, u, idle, rect);
       rect(ctx, dims, x - 8 * u, y - 2 * u, 17 * u, 5 * u, color);
+      return;
+   }
+   if (id == MENU_ENUM_LABEL_VIDEO_MONITOR_INDEX)
+   {
+      /* Slots represent selectable indices, independent of connected
+       * outputs. Auto leaves every slot unselected. */
+      menu_slot_grid(ctx, dims, x, y, u, 15, value ? value - 1 : 0,
+            value, color, idle, rect);
       return;
    }
    if (id == MENU_ENUM_LABEL_VIDEO_FSE_NEGOTIATION)
