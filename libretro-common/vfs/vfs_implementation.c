@@ -1188,9 +1188,17 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
          stream->npos += (uint64_t)got;
          /* A successful read beyond the opening size proves the file
           * grew. Buffer subsequent small reads through the new data. */
-         if (!stream->buf && got > 0 && len < VFS_NATIVE_BUF
-               && stream->npos > (uint64_t)stream->size)
-            stream->buf = (char*)malloc(stream->nbuf_capacity);
+         if (got > 0 && len < VFS_NATIVE_BUF
+               && stream->npos > (uint64_t)stream->size
+               && (!stream->buf || at == stream->nbuf_at + stream->nbuf_len))
+         {
+            char *grown = (char*)realloc(stream->buf, VFS_NATIVE_BUF);
+            if (grown)
+            {
+               stream->buf = grown;
+               stream->nbuf_capacity = VFS_NATIVE_BUF;
+            }
+         }
          total        += (uint64_t)got;
          return (int64_t)total;
       }
