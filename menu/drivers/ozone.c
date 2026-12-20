@@ -10533,10 +10533,10 @@ static void ozone_auto_select_onscreen_entry(
 
 static bool ozone_focused_game_cover(const ozone_handle_t *ozone)
 {
-   return ozone_uses_cover_details(ozone)
-         && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
+   return !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR)
          && !(ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
-               | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS));
+               | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
+         && ozone_uses_cover_details(ozone);
 }
 
 static bool ozone_cover_details_available(const ozone_handle_t *ozone)
@@ -15161,7 +15161,7 @@ static void ozone_draw_footer(
    unsigned separator                     = video_info->menu.ozone_header_separator;
    const ozone_footer_label_t *random_label = &ozone->footer_labels.random_generic;
    menu_entry_t *selected_entry = &ozone->draw_entry.entry;
-   bool check_reset, is_setting, combo, more_right;
+   bool check_reset, is_setting, combo, more_right, focused_cover;
 
    /* Borrow the cached text; the widest variant reserves a stable slot. */
    ozone->footer_labels.ok.str =
@@ -15181,8 +15181,9 @@ static void ozone_draw_footer(
 
    ozone->footer_labels.fullscreen_thumbnails.show =
          ozone_fullscreen_thumbnails_available(ozone, menu_st);
+   focused_cover = ozone_focused_game_cover(ozone);
    {
-      bool details = ozone_cover_details_available(ozone);
+      bool details = focused_cover && !ozone->hide_thumbnail_bar;
       const ozone_footer_label_t *label = &ozone->footer_labels.toggle_metadata;
       if (details)
          label = ozone->cover_details_open ? &ozone->footer_labels.hide_details
@@ -15214,7 +15215,7 @@ static void ozone_draw_footer(
          && (  (ozone->flags  & OZONE_FLAG_IS_PLAYLIST)
             || (ozone->flags  & OZONE_FLAG_IS_EXPLORE_LIST)
             || (ozone->flags2 & OZONE_FLAG2_IS_PLAYLISTS_TAB));
-      if (ozone_focused_game_cover(ozone))
+      if (focused_cover)
          random_label = &ozone->footer_labels.random_game;
    }
    ozone->footer_labels.random_select.str = random_label->str;
