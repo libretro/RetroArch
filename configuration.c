@@ -8414,6 +8414,24 @@ static void config_load_cheat_user_path(config_file_t *conf,
       *settings->paths.path_cheat_user = '\0';
 }
 
+/* All callers use a 64-byte buffer and a bounded screen index. */
+#if RETRO_VIDEO_VIEWS_MAX <= 9
+static size_t config_screen_key(char *buf, unsigned index,
+      const char *key, size_t len)
+{
+   memcpy(buf, key, len + 1);
+   buf[sizeof("video_screen") - 1] = (char)('1' + index);
+   return len;
+}
+
+#define CONFIG_SCREEN_KEY(buf, index, suffix) \
+   config_screen_key(buf, index, "video_screen1_" suffix, \
+         sizeof("video_screen1_" suffix) - 1)
+#else
+#define CONFIG_SCREEN_KEY(buf, index, suffix) \
+   snprintf(buf, sizeof(buf), "video_screen%u_" suffix, (index) + 1)
+#endif
+
 #ifdef HAVE_VIDEO_WINDOWS
 /* Keep indexed-load scratch out of config_load_file's frame. */
 #if defined(__OPTIMIZE_SIZE__)
@@ -8436,7 +8454,7 @@ CONFIG_NOINLINE static void config_load_video_windows(settings_t *settings, conf
       unsigned width = 0, height = 0;
       unsigned old_mode = VIDEO_WINDOW_ATTACHED;
       bool had_mode;
-      size_t len = snprintf(cfg, sizeof(cfg), "video_screen%u_window_", i + 1);
+      size_t len = CONFIG_SCREEN_KEY(cfg, i, "window_");
 
       settings->bools.video_screen_window_fullscreen[i] = false;
       settings->bools.video_screen_window_pos_set[i] = false;
@@ -8923,7 +8941,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       char cfg[64];
-      snprintf(cfg, sizeof(cfg), "video_screen%u_display", i + 1);
+      CONFIG_SCREEN_KEY(cfg, i, "display");
       settings->arrays.video_screen_display[i][0] = '\0';
       config_get_array(conf, cfg, settings->arrays.video_screen_display[i],
             sizeof(settings->arrays.video_screen_display[i]));
@@ -8947,7 +8965,7 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    {
       video_screen_xr_t screen;
       char prefix[64];
-      size_t len = snprintf(prefix, sizeof(prefix), "video_screen%u_xr_", i + 1);
+      size_t len = CONFIG_SCREEN_KEY(prefix, i, "xr_");
 
       video_views_xr_reset(&screen, 1);
       strlcpy_lit(prefix + len, "x", sizeof(prefix) - len);
@@ -11448,7 +11466,7 @@ bool config_save_file(const char *path)
    {
       char cfg[64];
 #ifdef HAVE_VIDEO_WINDOWS
-      size_t len = snprintf(cfg, sizeof(cfg), "video_screen%u_window_", i + 1);
+      size_t len = CONFIG_SCREEN_KEY(cfg, i, "window_");
 
       /* Migrated or retired on load; a mode left in the file would
        * hide the screen again */
@@ -11500,7 +11518,7 @@ bool config_save_file(const char *path)
          config_unset(conf, cfg);
 #endif
 
-      snprintf(cfg, sizeof(cfg), "video_screen%u_display", i + 1);
+      CONFIG_SCREEN_KEY(cfg, i, "display");
       if (   !minimal
           || !string_is_equal(settings->arrays.video_screen_display[i],
                 defaults->arrays.video_screen_display[i]))
@@ -11574,7 +11592,7 @@ bool config_save_file(const char *path)
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       char cfg[64];
-      size_t len = snprintf(cfg, sizeof(cfg), "video_screen%u_xr_", i + 1);
+      size_t len = CONFIG_SCREEN_KEY(cfg, i, "xr_");
 
       strlcpy_lit(cfg + len, "x", sizeof(cfg) - len);
       if (   !minimal
@@ -11891,6 +11909,9 @@ bool config_save_file(const char *path)
       }
    }
 
+   /* Release the snapshot before building keybinds and writing the file. */
+   free(defaults);
+
 #ifdef HAVE_LAKKA
    if (settings->bools.ssh_enable)
       filestream_close(filestream_open(LAKKA_SSH_PATH,
@@ -11979,9 +12000,6 @@ bool config_save_file(const char *path)
    if (ret && string_is_equal(path, path_get(RARCH_PATH_CONFIG)))
        write_userdefaults_config_file();
 #endif
-
-   /* Clean up the defaults struct if allocated */
-   free(defaults);
 
    return ret;
 }
@@ -12488,7 +12506,7 @@ int8_t config_save_overrides(enum override_type type,
       {
          char cfg[64];
 #ifdef HAVE_VIDEO_WINDOWS
-         size_t len = snprintf(cfg, sizeof(cfg), "video_screen%u_window_", i + 1);
+         size_t len = CONFIG_SCREEN_KEY(cfg, i, "window_");
 
          strlcpy_lit(cfg + len, "x", sizeof(cfg) - len);
          if (VIDEO_POS_X(settings->uints.video_screen_window_pos[i]) != VIDEO_POS_X(overrides->uints.video_screen_window_pos[i]))
@@ -12515,7 +12533,7 @@ int8_t config_save_overrides(enum override_type type,
             config_set_string(conf, cfg, overrides->bools.video_screen_window_fullscreen[i] ? "true" : "false");
 #endif
 
-         snprintf(cfg, sizeof(cfg), "video_screen%u_display", i + 1);
+         CONFIG_SCREEN_KEY(cfg, i, "display");
          if (!string_is_equal(settings->arrays.video_screen_display[i],
                   overrides->arrays.video_screen_display[i]))
             config_set_string(conf, cfg, overrides->arrays.video_screen_display[i]);
@@ -12541,7 +12559,7 @@ int8_t config_save_overrides(enum override_type type,
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       {
          char cfg[64];
-         size_t len = snprintf(cfg, sizeof(cfg), "video_screen%u_xr_", i + 1);
+         size_t len = CONFIG_SCREEN_KEY(cfg, i, "xr_");
 
          if (settings->floats.video_screen_xr_x[i] != overrides->floats.video_screen_xr_x[i])
          {
