@@ -9802,7 +9802,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
          hint.glyph.strokes = 0;
       stream.write = xmb_options_hint_mesh_write;
       stream.user = &hint;
-      stream.vertex_count = (1 + hint.glyph.strokes) * 6;
+      stream.vertex_count = 6 + hint.glyph.strokes * MENU_BUTTON_STROKE_VERTICES;
       draw.program = GFX_MESH_PROGRAM_COLORED;
       gfx_display_blend_begin(display->dispctx, userdata);
       gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);

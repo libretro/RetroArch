@@ -18336,14 +18336,12 @@ static const uint8_t menu_button_ring[][8] = {
    { 69, 4, 50, 0, 65, 15, 50, 12 }
 };
 
-/* Each stroke is a quad, in hundredths of the button size. Split the
- * short arms of the cross at the diagonal so the fade never overlaps. */
+/* Each stroke is a quad, in hundredths of the button size. The short
+ * arms overlap the diagonal slightly to cover its antialiased edge. */
 typedef struct menu_button_shape
 {
    const uint8_t (*quads)[8];
-   /* The first stroke seeds the outline. Cross has no shared
-    * endpoints after that, and letters share only their ring. */
-   uint8_t count, connected;
+   uint8_t count;
 } menu_button_shape_t;
 
 static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
@@ -18360,18 +18358,18 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
       { 100, 0, 0, 0, 88, 12, 12, 12 }
    };
    static const uint8_t cross[][8] = {
-      { 10, 0, 0, 10, 100, 90, 90, 100 },
-      { 100, 10, 90, 0, 60, 50, 50, 40 },
-      { 50, 60, 40, 50, 10, 100, 0, 90 }
+      { 0, 10, 90, 100, 10, 0, 100, 90 },
+      { 90, 0, 48, 42, 100, 10, 58, 52 },
+      { 42, 48, 0, 90, 52, 58, 10, 100 }
    };
    /* The letters sit inside the same outline used by Circle. */
    static const uint8_t a[][8] = {
-      { 45, 24, 55, 24, 24, 76, 35, 76 },
-      { 55, 24, 50, 37, 76, 76, 65, 76 },
+      { 55, 24, 35, 76, 45, 24, 24, 76 },
+      { 50, 37, 65, 76, 55, 24, 76, 76 },
       { 40, 55, 60, 55, 37, 64, 63, 64 }
    };
    static const uint8_t b[][8] = {
-      { 32, 24, 42, 24, 32, 76, 42, 76 },
+      { 42, 24, 42, 76, 32, 24, 32, 76 },
       { 42, 24, 58, 24, 42, 33, 55, 33 },
       { 58, 24, 68, 34, 55, 33, 59, 37 },
       { 68, 34, 68, 44, 59, 37, 59, 41 },
@@ -18384,27 +18382,27 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
       { 59, 76, 42, 76, 56, 67, 42, 67 }
    };
    static const uint8_t x[][8] = {
-      { 25, 26, 38, 26, 62, 74, 75, 74 },
-      { 62, 26, 75, 26, 50, 42, 56, 50 },
-      { 44, 50, 50, 58, 25, 74, 38, 74 }
+      { 38, 26, 75, 74, 25, 26, 62, 74 },
+      { 75, 26, 54, 53, 62, 26, 48, 45 },
+      { 52, 55, 38, 74, 46, 47, 25, 74 }
    };
    static const uint8_t y[][8] = {
-      { 24, 26, 36, 26, 45, 56, 50, 46 },
-      { 64, 26, 76, 26, 50, 46, 55, 56 },
+      { 36, 26, 50, 46, 24, 26, 45, 56 },
+      { 76, 26, 55, 56, 64, 26, 50, 46 },
       { 45, 56, 50, 46, 55, 56, 55, 56 },
-      { 45, 56, 55, 56, 45, 76, 55, 76 }
+      { 55, 56, 55, 76, 45, 56, 45, 76 }
    };
 
    static const menu_button_shape_t shapes[] = {
-      { NULL, 0, 0 },
-      { menu_button_ring, ARRAY_SIZE(menu_button_ring), ARRAY_SIZE(menu_button_ring) },
-      { cross, ARRAY_SIZE(cross), 1 },
-      { square, ARRAY_SIZE(square), ARRAY_SIZE(square) },
-      { triangle, ARRAY_SIZE(triangle), ARRAY_SIZE(triangle) },
-      { a, ARRAY_SIZE(a), ARRAY_SIZE(menu_button_ring) },
-      { b, ARRAY_SIZE(b), ARRAY_SIZE(menu_button_ring) },
-      { x, ARRAY_SIZE(x), ARRAY_SIZE(menu_button_ring) },
-      { y, ARRAY_SIZE(y), ARRAY_SIZE(menu_button_ring) }
+      { NULL, 0 },
+      { menu_button_ring, ARRAY_SIZE(menu_button_ring) },
+      { cross, ARRAY_SIZE(cross) },
+      { square, ARRAY_SIZE(square) },
+      { triangle, ARRAY_SIZE(triangle) },
+      { a, ARRAY_SIZE(a) },
+      { b, ARRAY_SIZE(b) },
+      { x, ARRAY_SIZE(x) },
+      { y, ARRAY_SIZE(y) }
    };
    return &shapes[id];
 }
@@ -18416,7 +18414,6 @@ void menu_button_glyph_set_id(menu_button_glyph_t *hint,
    hint->id = (uint8_t)id;
    hint->ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
    hint->strokes = shape->count + hint->ring;
-   hint->connected = shape->connected;
 }
 
 void menu_button_glyph_set(menu_button_glyph_t *hint,
@@ -18492,55 +18489,56 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    float y = 1 - hint->y * 2 / hint->height;
    float dx = unit * 2 / hint->width;
    float dy = unit * 2 / hint->height;
-   gfx_display_mesh_vertex_t v;
-   float outer_x, outer_y, inner_x, inner_y;
+   const uint8_t (*symbol)[8];
+   gfx_display_mesh_vertex_t a, b, c, d;
    unsigned edge, out = 0;
-   unsigned connected = hint->connected;
-   const uint8_t (*symbol)[8] = menu_button_shape(hint->id)->quads;
-   const uint8_t (*outline)[8] = hint->ring ? menu_button_ring : symbol;
+   /* Half a pixel on each side of the nominal edge. Limit the
+    * inset so thin strokes retain an opaque centre. */
+   float fade = 5.0f / MAX(hint->size, 12.0f);
 
    if (!hint->strokes)
       return 0;
-   v.z = 0;
-   v.u = v.v = 0;
-   memcpy(v.rgba, hint->rgba, sizeof(v.rgba));
-   outer_x = x + outline[0][0] * dx;
-   outer_y = y - outline[0][1] * dy;
-   inner_x = x + outline[0][4] * dx;
-   inner_y = y - outline[0][5] * dy;
-
+   symbol = menu_button_shape(hint->id)->quads;
+   a.z = a.u = a.v = 0;
+   memcpy(a.rgba, hint->rgba, sizeof(a.rgba));
+   a.rgba[3] = 0;
+   a.x = a.y = 0;
+   b = c = d = a;
    for (edge = 0; edge < hint->strokes; edge++)
    {
-      const uint8_t *stroke;
-      if (edge < connected)
-         stroke = outline[edge];
-      else
-      {
-         stroke = symbol[edge - hint->ring];
-         outer_x = x + stroke[0] * dx;
-         outer_y = y - stroke[1] * dy;
-         inner_x = x + stroke[4] * dx;
-         inner_y = y - stroke[5] * dy;
-      }
+      const uint8_t *stroke = edge < hint->ring
+            ? menu_button_ring[edge] : symbol[edge - hint->ring];
+      float ax = x + stroke[0] * dx;
+      float ay = y - stroke[1] * dy;
+      float bx = x + stroke[2] * dx;
+      float by = y - stroke[3] * dy;
+      float ux = (stroke[4] - stroke[0]) * dx;
+      float uy = (stroke[1] - stroke[5]) * dy;
+      float vx = (stroke[6] - stroke[2]) * dx;
+      float vy = (stroke[3] - stroke[7]) * dy;
+      unsigned band;
 
-      /* Write both triangles in order without reading back from
-       * the potentially write-only driver mapping. */
-      v.x = outer_x;
-      v.y = outer_y;
-      vertices[out++] = v;
-      v.x = outer_x = x + stroke[2] * dx;
-      v.y = outer_y = y - stroke[3] * dy;
-      vertices[out++] = v;
-      v.x = inner_x;
-      v.y = inner_y;
-      vertices[out++] = v;
-      vertices[out++] = v;
-      v.x = outer_x;
-      v.y = outer_y;
-      vertices[out++] = v;
-      v.x = inner_x = x + stroke[6] * dx;
-      v.y = inner_y = y - stroke[7] * dy;
-      vertices[out++] = v;
+      a.x = ax - fade * ux;
+      a.y = ay - fade * uy;
+      b.x = bx - fade * vx;
+      b.y = by - fade * vy;
+      for (band = 0; band < 3; band++)
+      {
+         float t = band == 0 ? fade : (band == 1 ? 1 - fade : 1 + fade);
+         c.x = ax + t * ux;
+         c.y = ay + t * uy;
+         d.x = bx + t * vx;
+         d.y = by + t * vy;
+         c.rgba[3] = d.rgba[3] = band == 2 ? 0 : hint->rgba[3];
+         vertices[out++] = a;
+         vertices[out++] = b;
+         vertices[out++] = c;
+         vertices[out++] = c;
+         vertices[out++] = b;
+         vertices[out++] = d;
+         a = c;
+         b = d;
+      }
    }
    return out;
 }
@@ -18614,7 +18612,7 @@ bool menu_button_draw(menu_button_batch_t *batch,
          glyph->height = VIDEO_SCALE_H(dims);
          if (batch)
          {
-            batch->vertices += glyph->strokes * 6;
+            batch->vertices += glyph->strokes * MENU_BUTTON_STROKE_VERTICES;
             if (++batch->count == ARRAY_SIZE(batch->glyphs))
                menu_button_batch_flush(batch, display, userdata, dims);
          }
@@ -18624,7 +18622,7 @@ bool menu_button_draw(menu_button_batch_t *batch,
             gfx_display_mesh_draw_t draw = {0};
             stream.write = menu_button_glyph_write;
             stream.user = glyph;
-            stream.vertex_count = glyph->strokes * 6;
+            stream.vertex_count = glyph->strokes * MENU_BUTTON_STROKE_VERTICES;
             draw.program = GFX_MESH_PROGRAM_COLORED;
             gfx_display_mesh_stream_draw(display, userdata, dims, &stream, &draw);
          }

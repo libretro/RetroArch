@@ -1680,12 +1680,13 @@ enum menu_button_symbol menu_button_symbol_id(const char *label);
 const uint8_t *menu_button_pixels(enum menu_button_symbol id);
 
 /* Shared face glyphs write directly into the display's vertex lend. */
+#define MENU_BUTTON_STROKE_VERTICES 18 /* Core and two antialiased edges */
+
 typedef struct menu_button_glyph
 {
    float x, y, size, width, height;
    uint8_t rgba[4];
    uint8_t strokes, ring, id;
-   uint8_t connected; /* Leading strokes that form one continuous outline */
 } menu_button_glyph_t;
 
 static INLINE bool menu_button_quads_only(const gfx_display_t *display)
