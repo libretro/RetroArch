@@ -3479,14 +3479,14 @@ static void materialui_render_messagebox(
       label_w            = menu_dialog_label_widths(&mui->label_widths,
             &buttons, mui->font_data.list.font,
             (float)mui->font_data.list.line_height);
+      row_need = (int)(buttons.count - 1) * (int)(icon_padding * 4);
       for (b = 0; b < buttons.count; b++)
       {
          /* Every button keeps room for an icon */
          button_w[b]     = label_w[b] + (int)(icon_padding * 4)
             + (int)icon_size;
+         row_need += button_w[b];
       }
-      row_need = menu_dialog_buttons_layout(button_w, buttons.count,
-            (int)(icon_padding * 4), 0, 0, NULL);
       /* Named buttons too wide with their icons go without */
       if (row_need > row_max && !buttons.classic)
       {

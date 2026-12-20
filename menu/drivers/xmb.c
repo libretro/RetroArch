@@ -1625,13 +1625,13 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
       label_w            = menu_dialog_label_widths(&xmb->label_widths,
             &buttons, xmb->font2,
             xmb->last_scale_factor);
+      row_need = (int)(buttons.count - 1) * (int)(icon_padding * 4);
       for (b = 0; b < buttons.count; b++)
       {
          button_w[b]     = label_w[b] + (int)(icon_padding * 4)
             + (text_only ? 0 : (int)legend_width);
+         row_need += button_w[b];
       }
-      row_need = menu_dialog_buttons_layout(button_w, buttons.count,
-            (int)(icon_padding * 4), 0, 0, NULL);
       /* Named buttons too wide with their icons go without */
       if (row_need > row_max && (!buttons.classic || text_only
                || legend_width > icon_size))
