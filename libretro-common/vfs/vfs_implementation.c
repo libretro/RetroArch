@@ -1133,6 +1133,14 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
    /* what was written goes to the file before anything is read back */
    if (stream->ndirty && vfs_native_flush(stream) != 0)
       return -1;
+   /* Positional writers leave the shared cursor and its buffer alone.
+    * Only the sequential reader drops cached bytes after a write. */
+   if ((stream->hints & RFILE_HINT_NATIVE_WRITE)
+         && retro_atomic_load_acquire_int(&stream->at_read_cache_stale))
+   {
+      retro_atomic_fetch_and_int(&stream->at_read_cache_stale, 0);
+      stream->nbuf_len = 0;
+   }
    while (len != 0)
    {
       uint64_t at = stream->npos;
@@ -2136,6 +2144,7 @@ static libretro_vfs_implementation_file *vfs_file_open(
    retro_atomic_ptr_init(&stream->at_ovl, NULL);
    retro_atomic_int_init(&stream->at_ev_busy, 0);
    retro_atomic_int_init(&stream->at_sync_busy, 0);
+   retro_atomic_int_init(&stream->at_read_cache_stale, 0);
 #endif
    return stream;
 
@@ -4286,7 +4295,13 @@ int64_t retro_vfs_file_write_at_impl(libretro_vfs_implementation_file *stream,
       int64_t put = vfs_positional_io(stream, (void*)s, len,
             (uint64_t)offset, true);
       if (put > 0)
+      {
+#ifdef VFS_NATIVE
+         if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+            retro_atomic_store_release_int(&stream->at_read_cache_stale, 1);
+#endif
          vfs_size_grown(stream);
+      }
       return put;
    }
 #else

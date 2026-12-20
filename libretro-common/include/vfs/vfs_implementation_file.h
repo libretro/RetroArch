@@ -136,6 +136,7 @@ struct libretro_vfs_implementation_file
    HANDLE              at_ev[8];
    retro_atomic_int_t  at_ev_busy;
    retro_atomic_int_t  at_sync_busy;
+   retro_atomic_int_t  at_read_cache_stale;
 #endif
 #if defined(_WIN32) && defined(HAVE_CDROM)
    /* Native Windows DVD sessions owned by this control handle only.
