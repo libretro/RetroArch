@@ -21152,7 +21152,6 @@ static bool menu_displaylist_ctl_internal(
                            {
                               char val_d[16];
                               char val_s[NAME_MAX_LENGTH > 256 ? NAME_MAX_LENGTH : 256];
-                              char orig_val[NAME_MAX_LENGTH];
                               const char *val_d_row;
                               const char *p       = setting->aux.values;
                               size_t capacity     = special ? 256 : NAME_MAX_LENGTH;
@@ -21161,24 +21160,24 @@ static bool menu_displaylist_ctl_internal(
                                     : MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM;
                               bool has_repr       = !special && setting->actions->repr;
                               unsigned i          = 0;
-                              const char *cur;
-                              size_t cur_len;
+                              const char *cur     = setting->value.target.string;
+                              size_t cur_len      = cur ? strlen(cur) : 0;
+
+                              /* A formatter reads the live target. Save its full value
+                               * before lending any rows. The target size is uint16_t,
+                               * so even the largest target fits in setting_rows. */
+                              if (has_repr)
+                              {
+                                 if (!cur || cur_len >= setting->size)
+                                    break;
+                                 memcpy(menu_displaylist_lend.setting_rows, cur, cur_len + 1);
+                                 cur = menu_displaylist_lend.setting_rows;
+                                 if (menu_displaylist_setting_lend.size)
+                                    menu_displaylist_setting_lend.used = cur_len + 1;
+                              }
 
                               val_d_row = menu_displaylist_lend_int(
                                     val_d + sizeof(val_d), setting->enum_idx);
-
-                              if (has_repr)
-                              {
-                                 cur_len = strlcpy(orig_val, setting->value.target.string, sizeof(orig_val));
-                                 if (cur_len >= sizeof(orig_val))
-                                    cur_len = sizeof(orig_val) - 1;
-                                 cur = orig_val;
-                              }
-                              else
-                              {
-                                 cur     = setting->value.target.string;
-                                 cur_len = cur ? strlen(cur) : 0;
-                              }
 
                               /* Split a private snapshot in place. The setting owns the
                                * original text, including bytes beyond display truncation. */
@@ -21261,8 +21260,7 @@ static bool menu_displaylist_ctl_internal(
                               }
 
                               if (has_repr)
-                                 menu_displaylist_copy_option(setting->value.target.string,
-                                       setting->size, orig_val, cur_len);
+                                 memcpy(setting->value.target.string, cur, cur_len + 1);
                            }
                            break;
                         case ST_INT:
