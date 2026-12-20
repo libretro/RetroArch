@@ -716,7 +716,7 @@ int64_t intfstream_get_ptr(intfstream_internal_t* intf)
 char *intfstream_gets(intfstream_internal_t *intf,
       char *s, uint64_t len)
 {
-   if (!intf)
+   if (!intf || len > SIZE_MAX)
       return NULL;
 
    switch (intf->type)
