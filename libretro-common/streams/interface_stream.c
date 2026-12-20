@@ -150,7 +150,7 @@ int64_t intfstream_get_size(intfstream_internal_t *intf)
       case INTFSTREAM_FILE:
          return filestream_get_size(intf->u.file);
       case INTFSTREAM_MEMORY:
-         return memstream_get_size(&intf->u.memory);
+         return (int64_t)intf->u.memory.size;
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
         return chdstream_get_size(intf->u.chd.fp);
@@ -854,7 +854,7 @@ int64_t intfstream_tell(intfstream_internal_t *intf)
       case INTFSTREAM_FILE:
          return (int64_t)filestream_tell(intf->u.file);
       case INTFSTREAM_MEMORY:
-         return (int64_t)memstream_pos(&intf->u.memory);
+         return (int64_t)intf->u.memory.ptr;
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
          return (int64_t)chdstream_tell(intf->u.chd.fp);
