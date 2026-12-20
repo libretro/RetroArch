@@ -7559,24 +7559,6 @@ border_iterate:
       int text_offset              = -ozone->dimensions.entry_icon_padding - ozone->dimensions.entry_icon_size;
       float *icon_color            = NULL;
 
-      /* Initial ticker configuration */
-      if (use_smooth_ticker)
-      {
-         ticker_smooth.idx           = p_anim->ticker_pixel_idx;
-         ticker_smooth.font          = ozone->fonts.entries_label.font;
-         ticker_smooth.font_scale    = 1.0f;
-         ticker_smooth.type_enum     = menu_ticker_type;
-         ticker_smooth.spacer        = (ozone->font_unicode) ? OZONE_TICKER_SPACER : NULL;
-         ticker_smooth.x_offset      = &ticker_x_offset;
-         ticker_smooth.dst_str_width = &ticker_str_width;
-      }
-      else
-      {
-         ticker.idx                  = p_anim->ticker_idx;
-         ticker.type_enum            = menu_ticker_type;
-         ticker.spacer               = (ozone->font_unicode) ? OZONE_TICKER_SPACER : NULL;
-      }
-
       node                           = old_list
             ? (ozone->entries_old[i].has_node
                   ? &ozone->entries_old[i].node : NULL)
@@ -7594,6 +7576,24 @@ border_iterate:
       {
          /* All remaining entries are also below the boundary - stop iterating */
          break;
+      }
+
+      /* Initial ticker configuration */
+      if (use_smooth_ticker)
+      {
+         ticker_smooth.idx           = p_anim->ticker_pixel_idx;
+         ticker_smooth.font          = ozone->fonts.entries_label.font;
+         ticker_smooth.font_scale    = 1.0f;
+         ticker_smooth.type_enum     = menu_ticker_type;
+         ticker_smooth.spacer        = (ozone->font_unicode) ? OZONE_TICKER_SPACER : NULL;
+         ticker_smooth.x_offset      = &ticker_x_offset;
+         ticker_smooth.dst_str_width = &ticker_str_width;
+      }
+      else
+      {
+         ticker.idx                  = p_anim->ticker_idx;
+         ticker.type_enum            = menu_ticker_type;
+         ticker.spacer               = (ozone->font_unicode) ? OZONE_TICKER_SPACER : NULL;
       }
 
       entry_selected = selection == i;
@@ -8013,39 +8013,39 @@ border_iterate:
                   false);
       }
 
-      /* Empty values and checkmarks need no label measurement or ticker.
-       * Clear the shared buffer so a previous row cannot show through. */
-      if (!*entry_value || (e->flags & MENU_ENTRY_FLAG_CHECKED))
-         entry_value_ticker[0] = 0;
-      /* A measured value fits and remains live through the draw. */
-      else if (!measured_value_width && use_smooth_ticker)
+      /* Measured values already fit. Borrow other fitting values and
+       * use the ticker buffer only for clipped or scrolling text. */
+      if (!measured_value_width && (e->flags & MENU_ENTRY_FLAG_CHECKED))
+         entry_value = "";
+      else if (!measured_value_width && *entry_value)
       {
-         ticker_smooth.selected    = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
-         ticker_smooth.field_width = (entry_width
-               - ozone->dimensions.entry_icon_size
+         unsigned field_width = entry_width - ozone->dimensions.entry_icon_size
                - ozone->dimensions.entry_icon_padding * 2
-               - ((unsigned)utf8len(entry_rich_label) * ozone->fonts.entries_label.glyph_width));
-         ticker_smooth.src_str     = entry_value;
-         ticker_smooth.dst_str     = entry_value_ticker;
-         ticker_smooth.dst_str_len = NAME_MAX_LENGTH;
+               - (unsigned)utf8len(entry_rich_label) * ozone->fonts.entries_label.glyph_width;
+         bool selected = entry_selected && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR);
 
-         /* Value text is right aligned, so have to offset x
-          * by the 'padding' width at the end of the ticker string... */
-         if (gfx_animation_ticker_smooth(&ticker_smooth))
-            value_x_offset = (ticker_x_offset + ticker_str_width) - ticker_smooth.field_width;
-      }
-      else if (!measured_value_width)
-      {
-         ticker.s        = entry_value_ticker;
-         ticker.s_len    = NAME_MAX_LENGTH;
-         ticker.str      = entry_value;
-         ticker.selected = entry_selected && (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR));
-         ticker.len      = (entry_width
-               - ozone->dimensions.entry_icon_size
-               - ozone->dimensions.entry_icon_padding * 2
-               - ((unsigned)utf8len(entry_rich_label) * ozone->fonts.entries_label.glyph_width)) / ozone->fonts.entries_label.glyph_width;
+         if (use_smooth_ticker)
+         {
+            ticker_smooth.selected    = selected;
+            ticker_smooth.field_width = field_width;
+            ticker_smooth.src_str     = entry_value;
+            ticker_smooth.dst_str     = entry_value_ticker;
+            ticker_smooth.dst_str_len = NAME_MAX_LENGTH;
 
-         gfx_animation_ticker(&ticker);
+            /* Account for trailing padding when aligning a scrolling value. */
+            if (gfx_animation_ticker_smooth_view(&ticker_smooth, &entry_value))
+               value_x_offset = (ticker_x_offset + ticker_str_width) - field_width;
+         }
+         else
+         {
+            ticker.s        = entry_value_ticker;
+            ticker.s_len    = NAME_MAX_LENGTH;
+            ticker.str      = entry_value;
+            ticker.selected = selected;
+            ticker.len      = field_width / ozone->fonts.entries_label.glyph_width;
+
+            gfx_animation_ticker_view(&ticker, &entry_value);
+         }
       }
 
       if (diagram_width)
@@ -8078,7 +8078,7 @@ border_iterate:
             p_disp,
             userdata,
             video_dims,
-            measured_value_width ? entry_value : entry_value_ticker,
+            entry_value,
             value_x_offset
                   + (unsigned)ozone->dimensions_sidebar_width
                   + entry_padding
