@@ -11246,6 +11246,8 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
     * Keep the back-arrow fade tied to the visible slide in either direction. */
    if (xmb->depth <= 2 && xmb->submenu_from_depth <= 2 && distance > 0)
       alpha = xmb->alpha * MAX(0.0f, MIN(1.0f, -xmb->x / distance));
+   else if (xmb->depth > 1 && xmb->submenu_from_depth > 1)
+      alpha = xmb->alpha; /* Nested Settings retains the same back cue. */
    else
       alpha = xmb->alpha * (xmb->depth > 1 ? progress : 1 - progress);
    for (i = 0; i < 4; i++)

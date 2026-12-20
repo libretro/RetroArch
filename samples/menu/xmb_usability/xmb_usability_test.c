@@ -2762,6 +2762,23 @@ static void xmb_test_settings_parent(void)
          && fabsf(xmb_category_x(&handle, video.dims, 1) - 528) < 0.0001f,
          "selected category moves left while passive categories stay near their root positions");
    handle.parent_icons[1] = handle.parent_icons[0];
+   /* The back cue already exists at both ends of a nested transition. */
+   handle.alpha = 0.6f;
+   for (cycle = 0; cycle < 2; cycle++)
+      for (step = 0; step <= 4; step++)
+      {
+         handle.depth = cycle ? 2 : 3;
+         handle.submenu_from_depth = cycle ? 3 : 2;
+         handle.submenu_progress = step * 0.25f;
+         back_arrow_draws = 0;
+         back_arrow_halo = 0;
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+         CHECK(back_arrow_draws == 13 && fabsf(back_arrow_alpha - 0.6f) < 0.0001f,
+               "nested Settings keeps its existing back arrow visible through entry and return");
+         CHECK(fabsf(back_arrow_halo - 0.6f * 0.64f * xmb_focus_pulse(video.frame_time)) < 0.0001f,
+               "nested navigation preserves the shared pulse and menu fade alpha");
+      }
+   handle.alpha = 1;
    handle.parent_icons[0].icons[0].enum_idx = MSG_UNKNOWN;
    handle.depth = 3;
    handle.submenu_from_depth = 2;
