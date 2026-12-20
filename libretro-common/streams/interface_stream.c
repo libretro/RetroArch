@@ -292,6 +292,10 @@ void *intfstream_init(intfstream_info_t *info)
    if (!info)
       return NULL;
 
+   if (info->type == INTFSTREAM_MEMORY
+         && !memstream_buffer_valid(info->memory.buf.data, info->memory.buf.size))
+      return NULL;
+
    if (!(intf = (intfstream_internal_t*)malloc(sizeof(*intf))))
       return NULL;
 
@@ -305,11 +309,8 @@ void *intfstream_init(intfstream_info_t *info)
          intf->u.file = NULL;
          break;
       case INTFSTREAM_MEMORY:
-         if (!intfstream_resize(intf, info))
-         {
-            free(intf);
-            return NULL;
-         }
+         memstream_bind(&intf->u.memory, info->memory.buf.data,
+               info->memory.buf.size, info->memory.writable);
          break;
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
