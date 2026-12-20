@@ -7933,7 +7933,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
       materialui_handle_t *mui, void *userdata,
       unsigned video_dims,
       unsigned header_height, int x_offset,
-      file_list_t *list, size_t selection)
+      file_list_t *list, size_t selection, char *metadata_buf)
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
@@ -8111,7 +8111,6 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
          bool draw_text_outside = (x_offset != 0);
          uint32_t text_color    = mui->colors.status_bar_text;
          float text_x           = 0.0f;
-         char metadata_buf[MENU_LABEL_MAX_LENGTH];
          const char *draw_text = metadata_buf;
 
          metadata_buf[0] = '\0';
@@ -8128,7 +8127,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
             mui->ticker_smooth.field_width = (unsigned)text_width;
             mui->ticker_smooth.src_str     = mui->status_bar.str;
             mui->ticker_smooth.dst_str     = metadata_buf;
-            mui->ticker_smooth.dst_str_len = sizeof(metadata_buf);
+            mui->ticker_smooth.dst_str_len = MENU_LABEL_MAX_LENGTH;
 
             /* If ticker is inactive, centre the text */
             if (!gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &draw_text))
@@ -8138,7 +8137,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
          {
             mui->ticker.selected = true;
             mui->ticker.s        = metadata_buf;
-            mui->ticker.s_len    = sizeof(metadata_buf);
+            mui->ticker.s_len    = MENU_LABEL_MAX_LENGTH;
             mui->ticker.len      = (size_t)(text_width / mui->font_data.hint.glyph_width);
             mui->ticker.str      = mui->status_bar.str;
 
@@ -8194,7 +8193,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
       materialui_handle_t *mui, void *userdata,
       unsigned video_dims,
       unsigned header_height, int x_offset,
-      file_list_t *list, size_t selection)
+      file_list_t *list, size_t selection, char *metadata_buf)
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
@@ -8215,6 +8214,8 @@ static void materialui_render_selected_entry_aux_savestate_list(
    float thumbnail_y       = background_y + (background_height - mui->thumbnail_height_max) / 2;
    gfx_display_t *p_disp   = disp_get_ptr();
    settings_t *settings    = config_get_ptr();
+
+   (void)metadata_buf;
 
    /* Portrait moves thumbnail to bottom and full width */
    if (mui->flags & MUI_FLAG_IS_PORTRAIT)
@@ -8303,7 +8304,7 @@ static void (*materialui_render_selected_entry_aux)(
       materialui_handle_t *mui, void *userdata,
       unsigned video_dims,
       unsigned header_height, int x_offset,
-      file_list_t *list, size_t selection) = NULL;
+      file_list_t *list, size_t selection, char *metadata_buf) = NULL;
 
 /* ==============================
  * materialui_render_selected_entry_aux() END
@@ -8312,7 +8313,7 @@ static void (*materialui_render_selected_entry_aux)(
 /* Draws current menu list */
 static void materialui_render_browser_pane(materialui_handle_t *mui,
       void *userdata, unsigned dims, unsigned header, int offset,
-      const struct item_file *item)
+      const struct item_file *item, char *label)
 {
    unsigned width = mui->browser_pane_width;
    unsigned bottom = VIDEO_SCALE_H(dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims);
@@ -8321,7 +8322,6 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
    unsigned height;
    int x = offset + (int)VIDEO_SCALE_W(dims)
       - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims) - (int)width;
-   char label[MENU_LABEL_MAX_LENGTH];
    gfx_display_t *disp = disp_get_ptr();
    if (bottom <= header + 3 * pad + line || width <= 2 * pad)
       return;
@@ -8344,7 +8344,7 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
       const char *caption;
       mui->ticker.selected = false;
       mui->ticker.s = label;
-      mui->ticker.s_len = sizeof(label);
+      mui->ticker.s_len = MENU_LABEL_MAX_LENGTH;
       mui->ticker.len = (width - 2 * pad) / mui->font_data.hint.glyph_width;
       mui->ticker.str = msg_hash_to_str(MSG_UNABLE_TO_DISPLAY_IMAGE);
       gfx_animation_ticker_view(&mui->ticker, &caption);
@@ -8371,7 +8371,7 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
       const char *draw_text;
       mui->ticker.selected = false;
       mui->ticker.s = label;
-      mui->ticker.s_len = sizeof(label);
+      mui->ticker.s_len = MENU_LABEL_MAX_LENGTH;
       mui->ticker.len = (width - 2 * pad) / mui->font_data.list.glyph_width;
       mui->ticker.str = item->path;
       gfx_animation_ticker_view(&mui->ticker, &draw_text);
@@ -8388,6 +8388,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
       unsigned video_dims, uint32_t menu_flags,
       int x_offset)
 {
+   menu_entry_t entry;
    size_t i;
    struct menu_state *menu_st  = menu_state_get_ptr();
    menu_list_t *menu_list      = menu_st->entries.list;
@@ -8446,7 +8447,6 @@ MUI_NOINLINE static void materialui_render_menu_list(
       bool entry_selected        = (selection == i);
       bool touch_feedback_active = touch_feedback_enabled && (mui->touch_feedback_selection == i);
       materialui_node_t *node    = (materialui_node_t*)list->list[i].userdata;
-      menu_entry_t entry;
       const char *entry_path;
 
       /* Sanity check */
@@ -8484,18 +8484,17 @@ MUI_NOINLINE static void materialui_render_menu_list(
             x_offset);
    }
 
-   /* Draw any auxiliary items required for the
-    * currently selected entry */
+   /* Both panes can reuse the label once all rows have been drawn. */
    if (mui->browser_pane_width && selection < list->size
          && !(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
       materialui_render_browser_pane(mui, userdata, video_dims,
-            header_height, x_offset, &list->list[selection]);
+            header_height, x_offset, &list->list[selection], entry.label);
    else if (materialui_render_selected_entry_aux && selection < list->size)
       materialui_render_selected_entry_aux(
             mui, userdata,
             video_dims,
             header_height, x_offset,
-            list, selection);
+            list, selection, entry.label);
 
    /* Draw scrollbar */
    if (mui->flags & MUI_FLAG_SCROLLBAR_ACTIVE)
