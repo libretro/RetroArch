@@ -2595,7 +2595,7 @@ const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, NULL
+   NULL, NULL, NULL, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, 0, NULL
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -3568,6 +3568,11 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
             uintptr_t zipper = theme->zipper_icon;
             menu_tile_quad(info,x+size/4,top,size-2*(size/4),size,
                   icons->zipper,1.0f,&zipper);
+         }
+         else if (tile->image && theme->landscape_icon)
+         {
+            uintptr_t landscape = theme->landscape_icon;
+            menu_tile_quad(info,x,top,size,size,icons->image_ink,1.0f,&landscape);
          }
       }
       else if (tile->parent)

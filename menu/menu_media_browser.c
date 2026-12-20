@@ -582,6 +582,20 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
             double stem = MAX(u - 32.0f, MAX(120.0f - py, py - 224.0f));
             d = MIN(head, stem);
          }
+         else if (icon == MENU_TILE_IMAGE)
+            d = menu_tile_box_distance(px - 64, py - 64, 62, 49, 8);
+         else if (icon == MENU_TILE_LANDSCAPE)
+         {
+            /* Round sun above two overlapping 45-degree peaks. Clip
+             * both slopes to a common baseline inside the frame. */
+            double dx = px - 60;
+            double dy = py - 84;
+            double sun = sqrt(dx * dx + dy * dy) - 18;
+            double left = fabs(px - 86) + 134 - py;
+            double right = fabs(px - 152) + 106 - py;
+            double hills = MAX(MIN(left, right) * 0.707107, py - 180);
+            d = MIN(sun, hills);
+         }
          else if (icon == MENU_TILE_CHECK)
          {
             /* Project onto the two strokes meeting at (54, 82).
@@ -650,6 +664,8 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
 static uintptr_t menu_tile_texture(void *data, unsigned type)
 {
    menu_tile_icon_set_t *icons = (menu_tile_icon_set_t*)data;
+   if (type == FILE_TYPE_IMAGE && icons->theme.landscape_icon)
+      return GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_IMAGE]);
    if (type == FILE_TYPE_CARCHIVE && icons->theme.zipper_icon)
       return GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_ARCHIVE]);
    return type == FILE_TYPE_PARENT_DIRECTORY
@@ -668,7 +684,8 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons)
    for (i = 0; i < MENU_TILE_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
-      img.width = img.height = i == MENU_TILE_PARENT ? 256 : 128;
+      img.width = img.height = (i == MENU_TILE_PARENT ||
+            i == MENU_TILE_LANDSCAPE) ? 256 : 128;
       img.pixels = pixels;
       if (i == MENU_TILE_ARCHIVE || i == MENU_TILE_ZIPPER)
       {
@@ -684,6 +701,7 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons)
    free(pixels);
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
+   theme->landscape_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_LANDSCAPE]);
    theme->zipper_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_ZIPPER]);
    theme->check_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_CHECK]);
    theme->play_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PLAY]);
