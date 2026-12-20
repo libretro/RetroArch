@@ -3702,6 +3702,38 @@ static VIDEO_NOINLINE void menu_displaylist_lend_repr(const char *row)
       menu_displaylist_lend_commit(cursor, row, strlen(row));
 }
 
+/* Repeated float addition can produce a different row count from division.
+ * Mirror the dropdown's endpoint test, stopping if the step rounds away.
+ * Bound the sizing pass independently of the range the caller displays. */
+static VIDEO_NOINLINE void menu_displaylist_reserve_float_range(
+      file_list_t *list, float value, float limit, float step, bool shader)
+{
+   size_t rows = 0;
+   /* Allow for a decimal value and, on shader rows, an index label. */
+   size_t bytes = shader ? 12 : 8;
+   size_t shared_rows = sizeof(menu_displaylist_lend.setting_rows) / bytes;
+   if (!list || !(step > 0.0f))
+      return;
+   /* A reopened list usually has room already. This estimate only
+    * skips a reservation, never a displayed value. */
+   if (list->capacity && limit - value < step * list->capacity
+         && (list->strings || limit - value < step * shared_rows))
+      return;
+   while (shader ? value < limit : value <= limit)
+   {
+      float next = value + step;
+      if (++rows > 1024 * 1024)
+         return;
+      if (next <= value)
+         break;
+      value = next;
+   }
+   if (rows > list->capacity)
+      file_list_reserve(list, rows);
+   if (rows > shared_rows)
+      file_list_set_strings(list, rows * bytes);
+}
+
 static VIDEO_NOINLINE char *menu_displaylist_lend_float(char fallback[16],
       float value)
 {
@@ -17370,6 +17402,9 @@ static unsigned menu_displaylist_build_shader_parameter(
    half_step                   = param->step * 0.5f;
    single_value                = half_step <= 0.0f;
    original_value              = video_shader_param_get(param);
+   if (!single_value)
+      menu_displaylist_reserve_float_range(list, current_value,
+            max + 0.0001f, param->step, true);
 
    /* A non-advancing step offers only the minimum, at index zero. */
    for (i = 0; single_value || current_value < max + 0.0001f; i++)
@@ -21366,6 +21401,8 @@ static bool menu_displaylist_ctl_internal(
                               val_d_row = menu_displaylist_lend_int(
                                     val_d + sizeof(val_d), setting->enum_idx);
 
+                              menu_displaylist_reserve_float_range(info->list,
+                                    min, max + half_step, step, false);
                               for (i = min; i <= max + half_step; )
                               {
                                  char val_s[NAME_MAX_LENGTH];
