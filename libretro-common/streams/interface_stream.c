@@ -1101,6 +1101,15 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
    if (!step_len)
       return 0;
 
+   if (intf->type == INTFSTREAM_MEMORY)
+   {
+      const uint8_t *ptr;
+      data_read = memstream_view_internal(&intf->u.memory, step_len, &ptr);
+      if (data_read > 0)
+         *accumulator = encoding_crc32(*accumulator, ptr, (size_t)data_read);
+      return data_read;
+   }
+
    /* A buffered read wider than the window already goes straight
     * into scratch. Splitting it into window-sized lends can turn
     * one bulk read into dozens of positional reads. */
