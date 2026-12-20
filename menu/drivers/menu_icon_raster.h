@@ -12,14 +12,20 @@ typedef struct ozone_point
    double x, y;
 } ozone_point_t;
 
-static void ozone_icon_span(uint32_t *pixels, int y, double a, double b,
+/* Quantise before sorting. Equal sample positions have zero width. */
+static int ozone_icon_sample(double x)
+{
+   return (int)(x * OZONE_ICON_X_SCALE + 0.5);
+}
+
+static void ozone_icon_span(uint32_t *pixels, int y, int x, int end,
       bool erase, uint32_t mask)
 {
-   int x = MAX(0, (int)(a * OZONE_ICON_X_SCALE + 0.5));
-   int end = MIN(OZONE_ICON_SIZE * 4, (int)(b * OZONE_ICON_X_SCALE + 0.5));
    uint32_t *row = pixels + (y >> 3) * OZONE_ICON_SIZE;
    int first, last;
    uint32_t left, right;
+   x = MAX(0,x);
+   end = MIN(OZONE_ICON_SIZE * 4,end);
    if (x >= end)
       return;
    first = x >> 2;
@@ -61,33 +67,66 @@ static void ozone_icon_box(uint32_t *pixels, double cx, double cy,
    int end = MIN(OZONE_ICON_SIZE * 8, (int)((cy + h) * OZONE_ICON_Y_SCALE + 0.5));
    /* Reflect only when the clipped sample interval is exactly centred.
     * Both halves then have identical distances on the binary grid. */
+   int start = ozone_icon_sample(cx - w);
+   int stop = ozone_icon_sample(cx + w);
    bool mirror = y + end == cy * (2 * OZONE_ICON_Y_SCALE);
    for (; y < end; y++)
    {
       double dy = fabs((y + 0.5) / OZONE_ICON_Y_SCALE - cy) - (h - ry);
       if (dy > 0 && ry > 0)
       {
-         double d = dy / ry;
-         double extent = w - rx * (1 - sqrt(MAX(0.0, 1 - d * d)));
-         if (mirror && y + 1 < end)
+         int left = 0, right = 0;
+         uint32_t mask = 0, reflected = 0;
+         /* Combine matching spans until either half reaches the next
+          * pixel row. Each mask holds eight four-bit subrows. */
+         for (;;)
          {
-            end--;
-            ozone_icon_span(pixels, end, cx - extent, cx + extent, erase,
-                  15u << (4 * (end & 7)));
+            double d = dy / ry;
+            double extent = w - rx * (1 - sqrt(MAX(0.0, 1 - d * d)));
+            int l = ozone_icon_sample(cx - extent);
+            int r = ozone_icon_sample(cx + extent);
+            if (mask && (l != left || r != right))
+            {
+               ozone_icon_span(pixels, y, left, right, erase, mask);
+               if (reflected)
+                  ozone_icon_span(pixels, end, left, right, erase, reflected);
+               mask = reflected = 0;
+            }
+            left = l;
+            right = r;
+            mask |= 15u << (4 * (y & 7));
+            if (mirror && y + 1 < end)
+            {
+               end--;
+               reflected |= 15u << (4 * (end & 7));
+            }
+            if ((y & 7) == 7 || y + 1 >= end || (mirror && !(end & 7)))
+               break;
+            dy = fabs((y + 1.5) / OZONE_ICON_Y_SCALE - cy) - (h - ry);
+            if (dy <= 0)
+               break;
+            y++;
          }
-         ozone_icon_span(pixels, y, cx - extent, cx + extent, erase,
-               15u << (4 * (y & 7)));
+         if (reflected)
+            ozone_icon_span(pixels, end, left, right, erase, reflected);
+         ozone_icon_span(pixels, y, left, right, erase, mask);
       }
       else if (!(y & 7) && y + 8 <= end &&
             (ry <= 0 || (y + 7.5) / OZONE_ICON_Y_SCALE - cy <= h - ry))
       {
-         ozone_icon_span(pixels, y, cx - w, cx + w, erase, 0xffffffffu);
+         ozone_icon_span(pixels, y, start, stop, erase, 0xffffffffu);
          y += 7;
       }
       else
-         ozone_icon_span(pixels, y, cx - w, cx + w, erase,
+         ozone_icon_span(pixels, y, start, stop, erase,
                15u << (4 * (y & 7)));
    }
+}
+
+static int ozone_icon_crossing(const ozone_point_t *a,
+      const ozone_point_t *b, double h)
+{
+   return ozone_icon_sample(a->x + (h - a->y) * (b->x - a->x) / (b->y - a->y));
 }
 
 static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
@@ -95,7 +134,7 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
 {
    unsigned i, j, n = 0;
    uint8_t active[96];
-   double edges[96];
+   int edges[96];
    double lo = 64, hi = 0, next = 0;
    int y, end;
    if (count > ARRAY_SIZE(active))
@@ -122,19 +161,50 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
                active[n++] = (uint8_t)i;
          }
       }
+      /* A single span can reuse the same edge pair up to the next
+       * vertex. Merge adjacent subrows with matching endpoints. */
+      if (n == 2)
+      {
+         const ozone_point_t *a = v + active[0];
+         const ozone_point_t *b = v + (active[0] ? active[0] - 1 : count - 1);
+         const ozone_point_t *c = v + active[1];
+         /* Active indices are increasing, so only the first can wrap. */
+         const ozone_point_t *d = c - 1;
+         int left = 0, right = 0;
+         uint32_t mask = 0;
+         for (;;)
+         {
+            int u = ozone_icon_crossing(a, b, h);
+            int w = ozone_icon_crossing(c, d, h);
+            int l = MIN(u,w), r = MAX(u,w);
+            if (mask && (l != left || r != right || !(y & 7)))
+            {
+               ozone_icon_span(pixels, y - 1, left, right, erase, mask);
+               mask = 0;
+            }
+            left = l;
+            right = r;
+            mask |= 15u << (4 * (y & 7));
+            h = (y + 1.5) / OZONE_ICON_Y_SCALE;
+            if (y + 1 == end || h >= next)
+               break;
+            y++;
+         }
+         ozone_icon_span(pixels, y, left, right, erase, mask);
+         continue;
+      }
       for (i = 0; i < n; i++)
       {
          unsigned k = i;
          unsigned a = active[i];
          unsigned b = a ? a - 1 : count - 1;
-         double x = v[a].x + (h - v[a].y) * (v[b].x - v[a].x) /
-               (v[b].y - v[a].y);
-         while (k && edges[k - 1] > x)
+         int sample = ozone_icon_crossing(v + a, v + b, h);
+         while (k && edges[k - 1] > sample)
          {
             edges[k] = edges[k - 1];
             k--;
          }
-         edges[k] = x;
+         edges[k] = sample;
       }
       for (i = 0; i < n; i += 2)
          ozone_icon_span(pixels, y, edges[i], edges[i + 1], erase,
