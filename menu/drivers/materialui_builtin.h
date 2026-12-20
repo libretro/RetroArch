@@ -1380,6 +1380,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
+      case MUI_TEXTURE_APPEARANCE:
+      case MUI_TEXTURE_VISIBILITY:
       case MUI_TEXTURE_USER_INTERFACE:
       case MUI_TEXTURE_ONSCREEN_DISPLAY:
       case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
@@ -1494,6 +1496,23 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (meridian >= 64 * 64 && meridian < 100 * 100));
                }
 #endif
+               else if (id == MUI_TEXTURE_APPEARANCE)
+               {
+                  /* Paint palette with four wells and a thumb cutout. */
+                  int ax = abs(dx);
+                  coverage += dx * dx + dy * dy < 100 * 100
+                        && (dx - 56) * (dx - 56) + (dy - 76) * (dy - 76) >= 44 * 44
+                        && (ax - 28) * (ax - 28) + (dy + 56) * (dy + 56) >= 16 * 16
+                        && (ax - 64) * (ax - 64) + dy * dy >= 16 * 16;
+               }
+               else if (id == MUI_TEXTURE_VISIBILITY)
+               {
+                  /* Eye formed by two intersecting arcs and a pupil. */
+                  int y_arc = abs(dy) + 60;
+                  int r2 = dx * dx + dy * dy;
+                  coverage += dx * dx + y_arc * y_arc < 132 * 132
+                        && (r2 >= 46 * 46 || r2 < 24 * 24);
+               }
                else if (id == MUI_TEXTURE_USER_INTERFACE)
                {
                   /* Window with a header and navigation rail. */
@@ -1691,6 +1710,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
+      case MUI_TEXTURE_APPEARANCE:
+      case MUI_TEXTURE_VISIBILITY:
       case MUI_TEXTURE_USER_INTERFACE:
       case MUI_TEXTURE_ONSCREEN_DISPLAY:
       case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:

@@ -326,6 +326,8 @@ enum
 #ifdef HAVE_NETWORKING
    MUI_TEXTURE_NETWORK,
 #endif
+   MUI_TEXTURE_APPEARANCE,
+   MUI_TEXTURE_VISIBILITY,
    MUI_TEXTURE_USER_INTERFACE,
    MUI_TEXTURE_ONSCREEN_DISPLAY,
    MUI_TEXTURE_ONSCREEN_NOTIFICATIONS,
@@ -2493,6 +2495,10 @@ static const char *materialui_texture_path(unsigned id)
       case MUI_TEXTURE_NETWORK:
          return "network.png";
 #endif
+      case MUI_TEXTURE_APPEARANCE:
+         return "appearance.png";
+      case MUI_TEXTURE_VISIBILITY:
+         return "visibility.png";
       case MUI_TEXTURE_USER_INTERFACE:
          return "user_interface.png";
       case MUI_TEXTURE_ONSCREEN_DISPLAY:
@@ -15643,9 +15649,13 @@ static void materialui_list_insert(void *userdata,
                node->icon_texture_index = MUI_TEXTURE_DATABASE;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
+            else if (string_is_equal(label, MENU_ENUM_LABEL_MENU_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_APPEARANCE;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_GOTO_IMAGES_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_MENU_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_DISPLAY_INFORMATION_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST_STR)
@@ -15752,9 +15762,13 @@ static void materialui_list_insert(void *userdata,
                node->icon_texture_index = MUI_TEXTURE_ADD_TO_FAVORITES;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
+            else if (string_is_equal(label, MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_VISIBILITY;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_ADD_TO_PLAYLIST_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_SETTINGS_VIEWS_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_PLAYLIST_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU_STR)
