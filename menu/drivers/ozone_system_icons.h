@@ -1,6 +1,8 @@
 #ifndef OZONE_SYSTEM_ICONS_H
 #define OZONE_SYSTEM_ICONS_H
 
+#include <string.h>
+
 static const struct
 {
    const char *name;
@@ -78,6 +80,18 @@ static const struct
    { "Nintendo - Game & Watch", OZ_SYS_WATCH },
    { "Sega - VMU", OZ_SYS_VMU },
    { "GamePark - GP2X", OZ_SYS_GP2X },
+   { "Nintendo - Family Computer", OZ_SYS_FAMICOM },
+   { "Nintendo - Family Computer Disk System", OZ_SYS_FDS },
+   { "Nintendo - Satellaview", OZ_SYS_SATELLAVIEW },
+   { "Nintendo - Sufami Turbo", OZ_SYS_SUFAMI },
+   { "Sega - Mega-CD - Sega CD", OZ_SYS_MEGACD },
+   { "SEGA - NAOMI", OZ_SYS_NAOMI },
+   { "SNK - Neo Geo", OZ_SYS_NEOGEO },
+   { "NEC - PC Engine CD - TurboGrafx-CD", OZ_SYS_PCECD },
+   { "NEC - PC-FX", OZ_SYS_PCFX },
+   { "Atari - Jaguar CD", OZ_SYS_JAGCD },
+   { "Commodore - CD32", OZ_SYS_CD32 },
+   { "Commodore - CDTV", OZ_SYS_CDTV },
    { "Atari - ST (Tapes)", OZ_SYS_ST },
    { "Commodore - 64 (PP)", OZ_SYS_C64 },
    { "Commodore - 64 (Tapes)", OZ_SYS_C64 },
@@ -162,6 +176,80 @@ static unsigned ozone_system_shape(const char *name)
       if (string_is_equal_noncase(name, ozone_system_icons[i].name))
          return ozone_system_icons[i].shape;
    return OZONE_SHAPE_LAST;
+}
+
+/* Both installed and downloadable cores keep the info display name
+ * in the row's alt string. Match the complete platform before the core
+ * suffix, including known multi-system groups, never a partial prefix. */
+static unsigned ozone_core_shape(const char *display)
+{
+   static const struct
+   {
+      const char *name;
+      unsigned shape;
+   } groups[] = {
+      { "Amstrad - CPC/GX4000", OZ_SYS_CPC },
+      { "Atari - 400/800/600XL/800XL/130XE/5200", OZ_SYS_A800 },
+      { "Atari - ST / STE / TT / Falcon", OZ_SYS_ST },
+      { "Bandai - WonderSwan/Color", OZ_SYS_WSC },
+      { "Coleco - ColecoVision / ADAM", OZ_SYS_COLECO },
+      { "Commodore - C64 SuperCPU", OZ_SYS_C64 },
+      { "Commodore - C64DTV", OZ_SYS_C64 },
+      { "Magnavox - Odyssey2 / Philips Videopac+", OZ_SYS_ODYSSEY },
+      { "Microsoft - MSX/MSX2/MSX2+/turbo R", OZ_SYS_MSX },
+      { "Microsoft - Xbox / Sega Chihiro", OZ_SYS_XBOX },
+      { "NEC - PC Engine / CD", OZ_SYS_PCE },
+      { "NEC - PC Engine / SuperGrafx / CD", OZ_SYS_PCE },
+      { "NEC - PC Engine / SuperGrafx / CD / LaserActive", OZ_SYS_PCE },
+      { "Nintendo - 3DS", OZ_SYS_N3DS },
+      { "Nintendo - DS", OZ_SYS_DS },
+      { "Nintendo - Game Boy / Color", OZ_SYS_GB },
+      { "Nintendo - Game Boy / Color / Advance", OZ_SYS_GBA },
+      { "Nintendo - Game Boy / Color / Super Game Boy", OZ_SYS_GB },
+      { "Nintendo - Game Boy/GBA/NDS", OZ_SYS_DS },
+      { "Nintendo - GameCube / Wii", OZ_SYS_GC },
+      { "Nintendo - GameCube / Wii / Game Boy Advance", OZ_SYS_GC },
+      { "Nintendo - NES / Famicom", OZ_SYS_NES },
+      { "Nintendo - SNES / Famicom", OZ_SYS_SNES },
+      { "Nintendo - SNES / SFC", OZ_SYS_SNES },
+      { "Nintendo - SNES / SFC / Game Boy / Color", OZ_SYS_SNES },
+      { "Nintendo - SNES / SFC / SGB / GB / GBC", OZ_SYS_SNES },
+      { "SNK - Neo Geo AES/MVS/CD/CDZ", OZ_SYS_NEOGEO },
+      { "SNK - Neo Geo Pocket / Color", OZ_SYS_NGPC },
+      { "Sega - Dreamcast/Naomi", OZ_SYS_DC },
+      { "Sega - MD/CD", OZ_SYS_GENESIS },
+      { "Sega - MS/GG", OZ_SYS_SMS },
+      { "Sega - MS/GG/MD/CD", OZ_SYS_GENESIS },
+      { "Sega - MS/GG/MD/CD/32X", OZ_SYS_GENESIS },
+      { "Sega - MS/GG/SG-1000", OZ_SYS_SMS },
+      { "Sega - Master System", OZ_SYS_SMS },
+      { "Sega - Saturn/ST-V", OZ_SYS_SATURN },
+      { "Arcade", OZ_SYS_ARCADE },
+      { "Mattel Intellivision", OZ_SYS_INTELLIVISION },
+      { "mGBA Splitscreen", OZ_SYS_GBA },
+      { "MSX/SVI/ColecoVision/SG-1000", OZ_SYS_MSX },
+      { "ColecoVision/CreatiVision/My Vision", OZ_SYS_COLECO },
+      { "Quake III: Arena", OZ_SYS_Q3 },
+      { "Quake II - Ground Zero", OZ_SYS_Q2 },
+      { "Quake II - The Reckoning", OZ_SYS_Q2 },
+      { "Quake II - Zaero", OZ_SYS_Q2 },
+   };
+   char platform[128];
+   const char *suffix;
+   size_t len;
+   unsigned i;
+   if (!display || !*display)
+      return OZONE_SHAPE_LAST;
+   suffix = strstr(display, " (");
+   len = suffix ? (size_t)(suffix - display) : strlen(display);
+   if (!len || len >= sizeof(platform))
+      return OZONE_SHAPE_LAST;
+   memcpy(platform, display, len);
+   platform[len] = '\0';
+   for (i = 0; i < ARRAY_SIZE(groups); i++)
+      if (string_is_equal_noncase(platform, groups[i].name))
+         return groups[i].shape;
+   return ozone_system_shape(platform);
 }
 
 /* Monochrome playlist artwork in the sidebar's 64-unit design space.
@@ -350,6 +438,166 @@ static void ozone_system_mask(uint32_t *p, unsigned icon)
          OZ_BOX(32,psp ? 44 : 46,3,.75,.75,true);
          break;
       }
+      case OZ_SYS_FAMICOM:
+      case OZ_SYS_FDS:
+      {
+         static const ozone_point_t panel[] = {
+            {6,22},{25,22},{25,30},{58,30},{58,42},{6,42}};
+         OZ_BOX(32,32,29,13,2.5,false);
+         OZ_POLY(panel,true);
+         OZ_BOX(14,34,5.5,1.8,.5,false);
+         OZ_BOX(14,34,1.8,5.5,.5,false);
+         OZ_BOX(31,36,7.5,3,3,false);
+         OZ_BOX(28,36,1.9,.9,.8,true);
+         OZ_BOX(34,36,1.9,.9,.8,true);
+         for (i = 0; i < 2; i++)
+         {
+            OZ_DISC(44+i*9,36,3.8,false);
+            OZ_DISC(44+i*9,36,2.5,true);
+         }
+         if (icon == OZ_SYS_FDS)
+         {
+            OZ_BOX(41,24.5,12,1,.8,true);
+            OZ_DISC(56,24.5,1.1,true);
+         }
+         break;
+      }
+      case OZ_SYS_SATELLAVIEW:
+      case OZ_SYS_SUFAMI:
+      {
+         static const ozone_point_t shell[] = {
+            {18,17},{24,17},{40,17},{46,17},{55,17},{62,24},{62,33},
+            {62,45},{50,53},{39,46},{35,43},{29,43},{25,46},
+            {14,53},{2,45},{2,33},{2,24},{9,17},{18,17}};
+         static const ozone_point_t select[] = {
+            {24,35},{28,32},{29.2,33.6},{25.2,36.6}};
+         OZ_CONTOUR(shell,false,false);
+         ozone_system_dpad(p,14,33,5.5);
+         ozone_system_buttons(p,49,33,6);
+         OZ_POLY(select,true);
+         ozone_system_offset(p,select,ARRAY_SIZE(select),6,true);
+         if (icon == OZ_SYS_SUFAMI)
+         {
+            for (i = 0; i < 2; i++)
+               OZ_BOX(26+i*12,21,5,1.4,.6,true);
+         }
+         else
+         {
+            OZ_DISC(32,20,7,true);
+            OZ_DISC(32,20,5.5,false);
+            OZ_DISC(32,20,3.8,true);
+            OZ_DISC(32,20,2.3,false);
+         }
+         break;
+      }
+      case OZ_SYS_MEGACD:
+      {
+         static const ozone_point_t shell[] = {
+            {32,12},{51,12},{62,21},{62,33},{62,44},{55,52},{49,52},
+            {41,52},{47,41},{32,41},{17,41},{23,52},{15,52},
+            {9,52},{2,44},{2,33},{2,21},{13,12},{32,12}};
+         static const ozone_point_t start[] = {
+            {40,24},{45,21.5},{46,23.5},{41,26}};
+         OZ_CONTOUR(shell,false,false);
+         ozone_system_dpad(p,16,33,5.4);
+         OZ_POLY(start,true);
+         for (i = 0; i < 3; i++)
+            OZ_DISC(41+6.6*i,35-i*2.9,3,true);
+         ozone_system_stick(p,31,24,5.5);
+         OZ_DISC(31,24,1.25,true);
+         break;
+      }
+      case OZ_SYS_NAOMI:
+         OZ_BOX(32,32,27,22,2,false);
+         OZ_BOX(28,23,21,11,2,true);
+         OZ_BOX(28,23,19.5,9.5,1,false);
+         OZ_BOX(28,23,14,3,.6,true);
+         for (i = 0; i < 2; i++)
+            for (j = 0; j < 7; j++)
+               OZ_DISC(12+5.25*j,16.5+13*i,1,true);
+         OZ_BOX(53,26,1,16,0,true);
+         OZ_BOX(13,40,6,1.5,.5,true);
+         for (i = 0; i < 3; i++)
+            OZ_BOX(17,45+3*i,10,.75,.5,true);
+         break;
+      case OZ_SYS_NEOGEO:
+         OZ_BOX(32,32,29,17,1.6,false);
+         OZ_DISC(19,30,7.5,true);
+         OZ_DISC(19,30,3.5,false);
+         for (i = 0; i < 4; i++)
+            OZ_DISC(36+i*4.3,36-i*4,2.25,true);
+         OZ_BOX(30,18,2,.75,.75,true);
+         OZ_BOX(37,18,2,.75,.75,true);
+         break;
+      case OZ_SYS_PCECD:
+         OZ_BOX(32,34,29,12,3,false);
+         OZ_BOX(32,22,12,3,2,false);
+         OZ_BOX(32,34,26.5,9.5,1.5,true);
+         OZ_DISC(32,25,10,false);
+         OZ_DISC(32,25,2,true);
+         OZ_DISC(13,36,7,false);
+         ozone_system_dpad(p,13,36,4.6);
+         for (i = 0; i < 2; i++)
+         {
+            OZ_BOX(28+7*i,39,2.2,.9,.9,false);
+            OZ_DISC(45+i*8,38,3.6,false);
+            OZ_DISC(45+i*8,38,2.2,true);
+         }
+         break;
+      case OZ_SYS_PCFX:
+      {
+         static const ozone_point_t shell[] = {
+            {32,16},{57,16},{62,22},{62,38},{62,48},{52,49},{42,45},
+            {37,43},{27,43},{22,45},{12,49},{2,48},{2,38},
+            {2,22},{7,16},{32,16}};
+         OZ_CONTOUR(shell,false,false);
+         ozone_system_dpad(p,14,33,5.8);
+         for (i = 0; i < 3; i++)
+            for (j = 0; j < 2; j++)
+               OZ_DISC(43+i*6+j*1.6,31+j*6-i*2,2.25,true);
+         OZ_BOX(32,32,2.6,.8,.7,true);
+         OZ_BOX(32,35,2.6,.8,.7,true);
+         for (i = 0; i < 2; i++)
+            OZ_BOX(28+8*i,40,2,.9,.8,true);
+         break;
+      }
+      case OZ_SYS_JAGCD:
+         OZ_BOX(32,32,26,21,12,false);
+         OZ_BOX(32,51,21,3,2,false);
+         ozone_system_dpad(p,17,23,4);
+         for (i = 0; i < 3; i++)
+         {
+            OZ_DISC(40+i*5.5,23-i*2.5,2,true);
+            OZ_DISC(41+i*5.5,29-i*2.5,2,true);
+            for (j = 0; j < 4; j++)
+               OZ_BOX(25+i*7,34+j*4.5,2.3,1,.65,true);
+         }
+         OZ_BOX(31,25,3,1,1,true);
+         break;
+      case OZ_SYS_CD32:
+      {
+         static const ozone_point_t pad[] = {
+            {21,19},{24,19},{21,24},{20,27},{25,29},{39,29},{44,27},
+            {43,24},{40,19},{43,19},{55,17},{60,19},{62,37},
+            {64,47},{0,47},{2,37},{4,19},{9,17},{21,19}};
+         OZ_CONTOUR(pad,false,false);
+         OZ_DISC(12,30,5,true);
+         for (i = 0; i < 2; i++)
+            for (j = 0; j < 2; j++)
+               OZ_DISC(49+5.5*i+j,28+6*j-i*2,2.3,true);
+         OZ_BOX(37,37,4,1,1,true);
+         break;
+      }
+      case OZ_SYS_CDTV:
+         OZ_BOX(32,32,29,10,2,false);
+         OZ_BOX(32,23,7,1.3,.5,true);
+         ozone_system_dpad(p,10,33,3.6);
+         for (i = 0; i < 9; i++)
+            for (j = 0; j < 3; j++)
+               OZ_BOX(17+3.4*i,30+j*3.6,1.05,.95,.25,true);
+         OZ_DISC(51,36,2.2,true);
+         OZ_DISC(57,36,2.2,true);
+         break;
       case OZ_SYS_ONE:
       case OZ_SYS_SERIES:
       case OZ_SYS_PS3:

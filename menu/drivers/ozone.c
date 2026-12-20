@@ -375,6 +375,8 @@ enum ozone_pending_thumbnail_type
    OZONE_PENDING_THUMBNAIL_BOTH
 };
 
+#include "ozone_sidebar_icons.h"
+
 static const enum msg_hash_enums ozone_system_tabs_value[OZONE_SYSTEM_TAB_LAST] = {
    MENU_ENUM_LABEL_VALUE_MAIN_MENU,
    MENU_ENUM_LABEL_VALUE_SETTINGS_TAB,
@@ -682,6 +684,8 @@ struct ozone_handle
    gfx_surface_t *icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
    gfx_surface_t *tab_textures[OZONE_TAB_TEXTURE_LAST];
    /* Context-owned fallbacks, borrowed by nodes with SHARED attr bits. */
+   gfx_surface_t *system_icons[OZONE_SHAPE_LAST - OZ_SYS_CPC];
+   bool core_icons_pending;
    gfx_surface_t *playlist_default_icon;
    gfx_surface_t *playlist_default_content_icon;
    uintptr_t header_icon;
@@ -3480,6 +3484,11 @@ static void ozone_free_context_textures(ozone_handle_t *ozone)
    unsigned i;
    menu_tile_icons_free(&ozone->browser_icons);
    ozone->header_icon = 0;
+   for (i = 0; i < ARRAY_SIZE(ozone->system_icons); i++)
+   {
+      gfx_surface_free(ozone->system_icons[i]);
+      ozone->system_icons[i] = NULL;
+   }
    gfx_surface_free(ozone->playlist_default_icon);
    gfx_surface_free(ozone->playlist_default_content_icon);
    ozone->playlist_default_icon = NULL;
@@ -3595,7 +3604,6 @@ static void ozone_tab_texture_path(unsigned i, void *ud, char *buf,
 }
 
 #include "menu_pointer.h"
-#include "ozone_sidebar_icons.h"
 
 static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
       bool supports_rgba, uint32_t **scratch)
@@ -3633,6 +3641,60 @@ static void ozone_generate_icons(gfx_surface_t **slots,
          continue;
       if (shape != OZONE_SHAPE_LAST || i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER)
          ozone_upload_mask(&slots[i], shape, supports_rgba, &scratch);
+   }
+   free(scratch);
+}
+
+/* Playlist and core nodes borrow the same context-owned surface. */
+static bool ozone_bind_system_icon(ozone_handle_t *ozone, ozone_node_t *node,
+      unsigned shape, bool rgba, uint32_t **scratch)
+{
+   gfx_surface_t **slot;
+   if (shape < OZ_SYS_CPC || shape >= OZONE_SHAPE_LAST)
+      return false;
+   slot = &ozone->system_icons[shape - OZ_SYS_CPC];
+   if ((!*slot || !(*slot)->handle)
+         && !ozone_upload_mask(slot, shape, rgba, scratch))
+      return false;
+   if (!(node->attr & OZONE_NODE_SHARED_ICON_BIT))
+      gfx_surface_free(node->icon);
+   node->icon = *slot;
+   node->attr |= OZONE_NODE_SHARED_ICON_BIT;
+   return true;
+}
+
+static bool ozone_is_core_row(unsigned type)
+{
+   return type == FILE_TYPE_CORE || type == FILE_TYPE_DOWNLOAD_CORE
+      || type == MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS;
+}
+
+/* Bind after sorting and setting alt names. The updater cache may be
+ * replaced while this list is visible, so only use the row's own text.
+ * One surface per platform lives until context teardown, including
+ * while a snapshot of the previous list fades out. */
+static void ozone_bind_core_icons(ozone_handle_t *ozone, file_list_t *list)
+{
+   size_t i;
+   uint32_t *scratch = NULL;
+   bool rgba = gfx_surface_wants_rgba();
+   if (!list)
+      return;
+   for (i = 0; i < list->size; i++)
+   {
+      ozone_node_t *node;
+      if (!ozone_is_core_row(list->list[i].type))
+         continue;
+      node = (ozone_node_t*)list->list[i].userdata;
+      if (!node)
+         continue;
+      if (node->attr & OZONE_NODE_SHARED_ICON_BIT)
+      {
+         node->icon = NULL;
+         node->attr &= ~OZONE_NODE_SHARED_ICON_BIT;
+      }
+      ozone_bind_system_icon(ozone, node, ozone_core_shape(list->list[i].alt),
+            rgba, &scratch);
    }
    free(scratch);
 }
@@ -6235,8 +6297,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
          strlcpy_lit(texturepath + __len, ".png", sizeof(texturepath) - __len);
 
          shape = custom ? OZONE_SHAPE_LAST : ozone_system_shape(sysname);
-         if (shape == OZONE_SHAPE_LAST
-               || !ozone_upload_mask(&node->icon, shape, supports_rgba, &scratch))
+         if (!ozone_bind_system_icon(ozone, node, shape, supports_rgba, &scratch))
          {
             if (!path_is_valid(texturepath))
             {
@@ -7827,6 +7888,12 @@ border_iterate:
             : ozone_entries_icon_get_texture(ozone, icons_tex,
                   e->enum_idx, entry_path, entry_label ? entry_label : "",
                   e->type, entry_selected);
+
+      if (ozone_is_core_row(e->type))
+      {
+         uintptr_t system_icon = GFX_SURFACE_HANDLE(node->icon);
+         texture = system_icon ? system_icon : icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_CORE];
+      }
 
       if (texture)
       {
@@ -13068,6 +13135,7 @@ static void ozone_context_reset(void *data, bool is_threaded)
 
       /* Horizontal list */
       ozone_context_reset_horizontal_list(ozone);
+      ozone_bind_core_icons(ozone, MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0));
 
       /* State reset */
       ozone->flags                       &= ~(OZONE_FLAG_DRAW_OLD_LIST
@@ -16932,6 +17000,12 @@ static void ozone_populate_entries(
    if (!ozone)
       return;
 
+   if (ozone->core_icons_pending)
+   {
+      ozone_bind_core_icons(ozone, MENU_LIST_GET_SELECTION(menu_list, 0));
+      ozone->core_icons_pending = false;
+   }
+
    /* A replacement list may have exactly the previous visible range. */
    ozone->cover_load_visible = true;
    ozone->more_open = false;
@@ -17365,6 +17439,8 @@ static void ozone_list_insert(void *userdata,
    if (!ozone || !list)
       return;
 
+   if (ozone_is_core_row(type))
+      ozone->core_icons_pending = true;
    ozone->more_open = false;
    ozone->more_count = 0;
 

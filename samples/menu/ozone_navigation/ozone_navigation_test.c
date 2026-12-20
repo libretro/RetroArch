@@ -83,6 +83,13 @@ static void check_icon_masks(void)
       CHECK(!buffer[0] && !buffer[OZONE_ICON_SIZE * OZONE_ICON_SIZE + 1], "icon mask bounds");
    }
    /* The header uses padded status textures alongside the time. */
+   CHECK(ozone_core_shape("Nintendo - SNES / SFC (Snes9x)") == OZ_SYS_SNES
+         && ozone_core_shape("Sony - PlayStation 2 (LRPS2)") == OZ_SYS_PS2
+         && ozone_core_shape("Sega - MS/GG/MD/CD (Genesis Plus GX)") == OZ_SYS_GENESIS,
+         "core platform names select system artwork");
+   CHECK(ozone_core_shape(NULL) == OZONE_SHAPE_LAST
+         && ozone_core_shape("Sony - PlayStation Plus (Unknown)") == OZONE_SHAPE_LAST,
+         "missing and partial core platform names keep the fallback");
    CHECK(ozone_system_shape("SEGA - NAOMI 2") == OZ_SYS_NAOMI2,
          "system names are case insensitive");
    CHECK(ozone_system_shape("Sony - PlayStation Vita (PSN)") == OZ_SYS_VITA
@@ -93,6 +100,10 @@ static void check_icon_masks(void)
             "system alias resolves to its intended icon");
    CHECK(ozone_system_shape("Sega - Dreamcast (Visual Memory Unit)") == OZ_SYS_VMU,
          "VMU playlist uses the handheld instead of the Dreamcast pad");
+   CHECK(ozone_system_shape("Sega - Naomi") == OZ_SYS_NAOMI
+         && ozone_system_shape("Nintendo - Family Computer") == OZ_SYS_FAMICOM
+         && ozone_system_shape("Nintendo - Family Computer Disk System") == OZ_SYS_FDS,
+         "related playlist names select their own hardware");
    CHECK(ozone_system_shape("Custom - PlayStation") == OZONE_SHAPE_LAST,
          "unknown playlists retain their own artwork");
    for (i = OZ_SYS_CPC; i < OZONE_SHAPE_LAST; i++)
@@ -395,6 +406,49 @@ static void check_sidebar_name_borrow(ozone_handle_t *ozone)
    ozone_free_context_textures(ozone);
    task_queue_deinit();
    memset(ozone, 0, sizeof(*ozone));
+}
+
+static void check_core_icons(ozone_handle_t *ozone)
+{
+   file_list_t list;
+   struct item_file rows[5];
+   ozone_node_t nodes[5];
+   gfx_surface_t snes, psx;
+   unsigned i;
+   memset(&list, 0, sizeof(list));
+   memset(rows, 0, sizeof(rows));
+   memset(nodes, 0, sizeof(nodes));
+   memset(&snes, 0, sizeof(snes));
+   memset(&psx, 0, sizeof(psx));
+   snes.handle = 1;
+   psx.handle = 2;
+   ozone->system_icons[OZ_SYS_SNES - OZ_SYS_CPC] = &snes;
+   ozone->system_icons[OZ_SYS_PSX - OZ_SYS_CPC] = &psx;
+   list.list = rows;
+   list.size = ARRAY_SIZE(rows);
+   for (i = 0; i < list.size; i++)
+      rows[i].userdata = &nodes[i];
+   rows[0].type = FILE_TYPE_CORE;
+   rows[0].alt = "Nintendo - SNES / SFC (Snes9x)";
+   rows[1].type = FILE_TYPE_DOWNLOAD_CORE;
+   rows[1].alt = "Nintendo - SNES / SFC (bsnes (Accuracy))";
+   rows[2].type = MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS;
+   rows[2].alt = "Sony - PlayStation (PCSX ReARMed)";
+   rows[3].type = FILE_TYPE_DOWNLOAD_CORE;
+   rows[3].alt = "unknown_libretro.dll.zip";
+   rows[4].type = FILE_TYPE_DIRECTORY;
+   rows[4].alt = rows[0].alt;
+   ozone_bind_core_icons(ozone, &list);
+   CHECK(nodes[0].icon == &snes && nodes[1].icon == &snes
+         && (nodes[1].attr & OZONE_NODE_SHARED_ICON_BIT),
+         "load core and updater share one platform surface");
+   CHECK(nodes[2].icon == &psx && !nodes[3].icon && !nodes[4].icon,
+         "manager binds known cores and leaves unknown cores and folders alone");
+   rows[1].alt = NULL;
+   ozone_bind_core_icons(ozone, &list);
+   CHECK(!nodes[1].icon, "rebinding a row drops obsolete platform artwork");
+   ozone->system_icons[OZ_SYS_SNES - OZ_SYS_CPC] = NULL;
+   ozone->system_icons[OZ_SYS_PSX - OZ_SYS_CPC] = NULL;
 }
 
 static void check_playlist_category_icons(ozone_handle_t *ozone)
@@ -2360,6 +2414,7 @@ int main(void)
    check_unicode_headers(ozone);
    check_playlist_header_icon(ozone);
    check_sidebar_name_borrow(ozone);
+   check_core_icons(ozone);
    check_playlist_category_icons(ozone);
    check_cover_details(ozone);
    check_cover_footer(ozone);
