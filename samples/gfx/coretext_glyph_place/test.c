@@ -377,6 +377,68 @@ static void run_one(void *face, double size, int fmt, unsigned code,
    free(atlas);
 }
 
+/* No font bytes or Apple objects. Exercise the real stroke renderer with
+ * a non-tight pitch and guard samples on all four sides of the cell. */
+static void check_strokes(void)
+{
+   static const unsigned samples[] = {
+      'A', 'g', 0x3a9, 0x416, 0x5d0, 0x627, 0xe01, 0xe48,
+      0x30a2, 0x4e00, 0xac00, 0xd7a3, 0x1d60b
+   };
+   static const double size = 24;
+   uint16_t storage[30 * 30];
+   struct font_glyph glyph;
+   unsigned fmt, i, face_index = 0;
+   const char * const *paths = font_renderer_ct_get_default_fonts(
+         NULL, &face_index);
+   ct_face_t *face = (ct_face_t*)font_rasterizer_ct_init(
+         NULL, 0, NULL, 0, (float)size);
+
+   fmt = 0;
+   CHECK(paths && paths[0] && !*paths[0], "no file-free default");
+   CHECK(!font_renderer_ct_get_default_fonts("custom.ttf", &face_index),
+         "custom path replaced");
+   CHECK(face && !face->font_face && face->strokes, "no built-in face");
+   if (!face)
+      return;
+   CHECK(!font_rasterizer_ct_glyph_index(face, 0xd800), "surrogate");
+   CHECK(!font_rasterizer_ct_glyph_index(face, 0x110000), "invalid scalar");
+   for (fmt = 0; fmt < 2; fmt++)
+   {
+      enum font_atlas_format format = fmt
+         ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8;
+      unsigned step = fmt ? 2 : 1;
+      uint8_t *base = (uint8_t*)storage;
+      font_rasterizer_ct_atlas_bind(face, base, VIDEO_SCALE_PACK(30, 30),
+            format);
+      CHECK(!face->atlas_ctx, "built-in face created a graphics context");
+      for (i = 0; i <= sizeof(samples) / sizeof(samples[0]); i++)
+      {
+         unsigned cp = i ? samples[i - 1] : ' ';
+         unsigned gi = font_rasterizer_ct_glyph_index(face, cp);
+         unsigned j, ink = 0;
+         memset(storage, 0xa5, sizeof(storage));
+         CHECK(gi, "missing built-in glyph");
+         CHECK(font_rasterizer_ct_render_glyph(face, cp, gi, base + 31 * step,
+               30, face->cell_dims, format, &glyph), "stroke failed");
+         for (j = 0; j < 900; j++)
+         {
+            unsigned pixel = fmt ? storage[j] : base[j];
+            if (j % 30 == 0 || j % 30 == 29 || j < 30 || j >= 870)
+            {
+               CHECK(pixel == (fmt ? 0xa5a5u : 0xa5u), "outside cell");
+            }
+            else
+               ink |= pixel;
+         }
+         CHECK(i ? ink != 0 : ink == 0, "wrong ink coverage");
+         CHECK(cp == 0xe48 ? !glyph.advance_x : glyph.advance_x > 0,
+               "wrong advance");
+      }
+   }
+   font_rasterizer_ct_free(face);
+}
+
 int main(void)
 {
    static const double sizes[]   = { 9, 16, 24, 48, 127, 200 };
@@ -385,6 +447,7 @@ int main(void)
    static const double extents[] = { 0.3, 0.55, 0.8, 1.0 };
    unsigned si, ai, ox, oy, ex, fmt;
 
+   check_strokes();
    for (si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++)
       for (ai = 0; ai < sizeof(ascents) / sizeof(ascents[0]); ai++)
          for (fmt = 0; fmt < 2; fmt++)

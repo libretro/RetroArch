@@ -1717,6 +1717,12 @@ int font_renderer_create_with_preload(
       font_file_ref_t *entry = NULL;
       void            *f;
 
+#if defined(__APPLE__) && defined(HAVE_CORETEXT) && defined(HAVE_FREETYPE)
+      /* With no requested font, use CoreText's built-in strokes before
+       * probing FreeType's system paths. Keep the existing file order. */
+      if (font_backends[i] == &freetype_font_rasterizer && (!path || !*path))
+         continue;
+#endif
       /* Ask the rasterizer where to look. It gets the requested path so
        * it can resolve against it - freetype hands it to fontconfig,
        * which answers with a system font when a fallback was asked

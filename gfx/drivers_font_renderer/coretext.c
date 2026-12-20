@@ -39,6 +39,8 @@
 #endif
 
 #include "../font_driver.h"
+#include <retro_miscellaneous.h>
+#include "stroke_font.h"
 
 /* Empty pixels kept around each glyph. CoreText's glyph bounds are
  * the exact outline, but antialiasing also covers pixels just outside
@@ -58,6 +60,7 @@
 typedef struct coretext_face
 {
    CTFontRef font_face;
+   stroke_canvas *strokes; /* Only for the built-in face */
 #ifndef CT_DRAW_GLYPHS
    CFDictionaryRef attr_dict;  /* Reused for every glyph */
 #endif
@@ -92,6 +95,7 @@ static void font_rasterizer_ct_free(void *data)
       CGContextRelease(self->atlas_ctx);
    if (self->gray)
       CGColorSpaceRelease(self->gray);
+   free(self->strokes);
    free(self);
 }
 
@@ -119,6 +123,8 @@ static unsigned font_rasterizer_ct_glyph_index(void *data, uint32_t code)
    ct_face_t *self = (ct_face_t*)data;
    CFIndex len     = ct_utf16(code, utf16);
 
+   if (self->strokes)
+      return stroke_lookup(code);
    if (!len || !CTFontGetGlyphsForCharacters(self->font_face, utf16,
             glyphs, len))
       return 0;
@@ -230,6 +236,8 @@ static void font_rasterizer_ct_atlas_bind(void *data, uint8_t *buffer,
 {
    ct_face_t *self = (ct_face_t*)data;
 
+   if (self->strokes)
+      return;
    if (     self->atlas_ctx
          && self->atlas_base == buffer
          && self->atlas_dims == dims
@@ -281,6 +289,13 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
    {
       ct_render_missing(self, dst, pitch, cell_dims, fmt, glyph);
       return true;
+   }
+   if (self->strokes)
+   {
+      ct_clear_cell(dst, pitch, cell_dims, esz);
+      return stroke_render(self->strokes, gi,
+            VIDEO_SCALE_W(self->cell_dims) - 2 * CT_GLYPH_PADDING,
+            dst, pitch, cell_dims, fmt16, glyph);
    }
    glyphs[0] = (CGGlyph)(gi - 1);
 
@@ -457,7 +472,24 @@ static void *font_rasterizer_ct_init(uint8_t *font_data,
    /* CoreText has no collection index in this path. */
    (void)face_index;
 
-   if (!self || !font_data || !font_data_len || font_size < 1.0f)
+   if (!self || !(font_size >= 1.0f))
+      goto error;
+
+   /* With no font file, draw the built-in strokes directly into the
+    * glyph cache. No font registration or graphics context is needed. */
+   if (!font_data && !font_data_len && !owner)
+   {
+      unsigned px = font_size > 127.0f ? 127 : (unsigned)font_size;
+      unsigned cell = px + 2 * CT_GLYPH_PADDING;
+      if (!(self->strokes = (stroke_canvas*)malloc(sizeof(stroke_canvas))))
+         goto error;
+      self->cell_dims               = VIDEO_SCALE_PACK(cell, cell);
+      self->line_metrics.ascender   = px * 0.95f;
+      self->line_metrics.descender  = px * 0.25f;
+      self->line_metrics.height     = px * 1.2f;
+      return self;
+   }
+   if (!font_data || !font_data_len)
       goto error;
 
    /* CoreGraphics reads the lent bytes in place (mapped, where the
@@ -554,11 +586,8 @@ error:
 static const char * const *font_renderer_ct_get_default_fonts(
       const char *requested, unsigned *face_index)
 {
-   /* A name rather than a path: CoreText looks fonts up by name, and
-    * there is no way to know one is present without initialising it.
-    * font_renderer_create_default() will not find this on disk, which
-    * matches the previous behaviour - init() rejected it too. */
-   static const char * const names[] = { "Verdana", NULL };
+   /* An empty candidate requests the file-free built-in face. */
+   static const char * const names[] = { "", NULL };
 
    (void)face_index;
 
