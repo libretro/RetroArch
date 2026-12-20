@@ -3032,6 +3032,40 @@ static void test_config_file_pool_growth(void)
    }
 }
 
+static void test_config_file_annotated_hint(void)
+{
+   static const char comments[] =
+      "# comment text\n# comment text\n# comment text\n# comment text\n";
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned i;
+      size_t len = 0;
+      char *text = (char*)malloc(128 * 80);
+      config_file_t *cfg;
+      if (!text)
+         abort();
+      for (i = 0; i < 128; i++)
+      {
+         len += snprintf(text + len, 20, "k%u = 1\n", i);
+         if (!pass || i < 64)
+         {
+            memcpy(text + len, comments, sizeof(comments));
+            len += sizeof(comments) - 1;
+         }
+      }
+      cfg = config_file_new_take_string(text, len, NULL);
+      /* A regular sample should fit in one modest block. When
+       * comments stop early the pool and map must grow normally. */
+      if (!cfg || !cfg->entry_pool || RHMAP_LEN(cfg->entries_map) != 128
+            || !config_get_entry(cfg, "k127")
+            || (!pass && (cfg->entry_pool->next || cfg->entry_pool->cap > 192
+                  || RHMAP_CAP(cfg->entries_map) > 512)))
+         abort();
+      config_file_free(cfg);
+   }
+}
+
 static void test_config_file_sparse_hint(void)
 {
    static const char header[] =
@@ -3244,6 +3278,7 @@ int main(void)
    test_stream_large_packet();
    test_config_file_comment_blocks();
    test_config_file_pool_growth();
+   test_config_file_annotated_hint();
    test_config_file_sparse_hint();
    test_config_string_block_tail();
    test_config_string_block_capacity();

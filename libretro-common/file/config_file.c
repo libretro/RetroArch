@@ -1000,6 +1000,12 @@ size_t config_file_add_reference(config_file_t *conf, char *path)
    return len;
 }
 
+static bool config_file_is_directive(const char *line)
+{
+   return !strncmp(line, "#include ", sizeof("#include ") - 1)
+         || !strncmp(line, "#reference ", sizeof("#reference ") - 1);
+}
+
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
@@ -1012,8 +1018,7 @@ static char *config_file_skip_comments(char *line)
          || (*line == '\r' && line[1] == '\n')))
    {
       char *next;
-      if (*line == '#' && (!strncmp(line, "#include ", sizeof("#include ") - 1)
-            || !strncmp(line, "#reference ", sizeof("#reference ") - 1)))
+      if (*line == '#' && config_file_is_directive(line))
          break;
       next = strchr(line, '\n');
       if (*line == '#')
@@ -1024,6 +1029,56 @@ static char *config_file_skip_comments(char *line)
       line = next + 1;
    }
    return line;
+}
+
+/* Length is a hint, never a read bound. Require one sampled line
+ * per 16 speculative entries before relying on the byte estimate.
+ * Otherwise count lines up to the reservation limit. */
+static CONFIG_FILE_NOINLINE size_t config_file_sample_entries(
+      const char *buf, size_t len)
+{
+   const char *scan = buf;
+   size_t estimate  = len / 32;
+   size_t sample    = estimate > 4096 ? 256 : estimate / 16;
+   size_t lines     = 1;
+   size_t comments  = 0;
+   size_t bytes;
+
+   while (lines <= sample)
+   {
+      if (!(scan = strchr(scan, '\n')))
+         return lines;
+      scan++;
+      lines++;
+      if (*scan == '#' && !config_file_is_directive(scan))
+         comments++;
+   }
+
+   bytes = (size_t)(scan - buf);
+   if (comments * 2 >= sample)
+   {
+      /* Include surrounding comments in the cost of each setting.
+       * The first line survived config_file_skip_comments, so there
+       * is always at least one potential entry in the sample. */
+      size_t entries = lines - comments;
+      size_t average = bytes / entries;
+      if (average > 32)
+      {
+         size_t projected = len / average;
+         if (projected < 4096)
+            return projected > entries ? projected : entries;
+      }
+   }
+   if (estimate <= 4096 && bytes <= sample * 128)
+      return estimate;
+
+   while (lines < estimate && lines < 4096
+         && (scan = strchr(scan, '\n')) != NULL)
+   {
+      scan++;
+      lines++;
+   }
+   return lines;
 }
 
 /**
@@ -1067,28 +1122,7 @@ static int config_file_parse_buffer(config_file_t *conf,
 
    hint = len / 32;
    if (hint > 128)
-   {
-      const char *scan = buf;
-      size_t estimate = hint;
-      /* Require one sampled line per 16 speculative entries.
-       * Eight short lines followed by one large literal used to
-       * reserve thousands of entries. The length is only a hint,
-       * never a bound for reading the caller's buffer. */
-      size_t sample = estimate / 16;
-      hint = 1;
-      while (hint < estimate && hint < 4096
-            && (scan = strchr(scan, '\n')) != NULL)
-      {
-         scan++;
-         hint++;
-         if (estimate <= 4096 && hint == sample + 1
-               && (size_t)(scan - buf) <= sample * 128)
-         {
-            hint = estimate;
-            break;
-         }
-      }
-   }
+      hint = config_file_sample_entries(buf, len);
    if (hint >= 2)
       RHMAP_FIT(conf->entries_map, hint);
 
