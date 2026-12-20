@@ -2076,35 +2076,49 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
-   /* The palette rim and side wells are symmetric on both axes.
-    * Only the top wells and lower right thumb notch differ. */
    if (id == MUI_TEXTURE_APPEARANCE)
    {
       mui_icon_category_clear(pixels);
-      for (y = 0; y < 25; y++)
-         for (x = 0; x < 25; x++)
+      mui_icon_category_arc(pixels, 32, -1, 100, 1);
+      mui_icon_category_arc(pixels, 32, 1, 100, 1);
+
+      /* The four identical wells lie entirely inside the disc. */
+      for (y = -4; y < 4; y++)
+         for (x = -4; x < 4; x++)
          {
-            unsigned base = 0, top = 0, thumb = 0;
+            int offset = y * 64 + x;
+            unsigned coverage = 0;
             int sx, sy;
-            if ((4 * x + 1) * (4 * x + 1) + (4 * y + 1) * (4 * y + 1) >= 100 * 100)
+            for (sy = 1; sy < 4; sy += 2)
+               for (sx = 1; sx < 4; sx += 2)
+               {
+                  int dx = 4 * x + sx;
+                  int dy = 4 * y + sy;
+                  coverage += dx * dx + dy * dy >= 16 * 16;
+               }
+            pixels[18 * 64 + 25 + offset] = pixels[18 * 64 + 39 + offset] =
+                  pixels[32 * 64 + 16 + offset] = pixels[32 * 64 + 48 + offset] =
+                  0x00ffffffu | ((coverage * 255 / 4) << 24);
+         }
+
+      /* Only the thumb notch overlaps the rim. Sample both boundaries
+       * together inside the notch's bounding box. */
+      for (y = 8; y < 25; y++)
+         for (x = 3; x < 25; x++)
+         {
+            unsigned coverage = 0;
+            int sx, sy;
+            if (pixels[(32 + y) * 64 + 32 + x] == 0x00ffffffu)
                break;
             for (sy = 1; sy < 4; sy += 2)
                for (sx = 1; sx < 4; sx += 2)
                {
                   int dx = 4 * x + sx;
                   int dy = 4 * y + sy;
-                  if (dx * dx + dy * dy >= 100 * 100
-                        || (dx - 64) * (dx - 64) + dy * dy < 16 * 16)
-                     continue;
-                  base++;
-                  top += (dx - 28) * (dx - 28) + (dy - 56) * (dy - 56) >= 16 * 16;
-                  thumb += (dx - 56) * (dx - 56) + (dy - 76) * (dy - 76) >= 44 * 44;
+                  coverage += dx * dx + dy * dy < 100 * 100
+                        && (dx - 56) * (dx - 56) + (dy - 76) * (dy - 76) >= 44 * 44;
                }
-            pixels[(31 - y) * 64 + 31 - x] =
-                  pixels[(31 - y) * 64 + 32 + x] =
-                  0x00ffffffu | ((top * 255 / 4) << 24);
-            pixels[(32 + y) * 64 + 31 - x] = 0x00ffffffu | ((base * 255 / 4) << 24);
-            pixels[(32 + y) * 64 + 32 + x] = 0x00ffffffu | ((thumb * 255 / 4) << 24);
+            pixels[(32 + y) * 64 + 32 + x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
          }
       return;
    }
