@@ -1373,11 +1373,14 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
    {
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
-#ifdef HAVE_ONLINE_UPDATER
+#if defined(HAVE_ONLINE_UPDATER) || defined(HAVE_CHEEVOS)
       case MUI_TEXTURE_EXPERIMENTAL:
 #endif
 #if HAVE_CLOUDSYNC
       case MUI_TEXTURE_CLOUD:
+#endif
+#ifdef HAVE_CHEEVOS
+      case MUI_TEXTURE_PODIUM:
 #endif
       case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:
@@ -1895,7 +1898,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
    }
 #endif
 
-#ifdef HAVE_ONLINE_UPDATER
+#if defined(HAVE_ONLINE_UPDATER) || defined(HAVE_CHEEVOS)
    if (id == MUI_TEXTURE_EXPERIMENTAL)
    {
       /* Flask with a hollow neck and a solid fill below the meniscus.
@@ -1993,6 +1996,24 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             memset(row + 18, 0xff, 16 * sizeof(*row));
             memset(row + 52, 0xff, 7 * sizeof(*row));
          }
+      }
+      return;
+   }
+#endif
+
+#ifdef HAVE_CHEEVOS
+   if (id == MUI_TEXTURE_PODIUM)
+   {
+      /* Second, first and third place share a baseline. */
+      mui_icon_category_clear(pixels);
+      for (y = 10; y < 54; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         memset(row + 24, 0xff, 16 * sizeof(*row));
+         if (y >= 24)
+            memset(row + 4, 0xff, 16 * sizeof(*row));
+         if (y >= 34)
+            memset(row + 44, 0xff, 16 * sizeof(*row));
       }
       return;
    }
@@ -3129,11 +3150,14 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          break;
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
-#ifdef HAVE_ONLINE_UPDATER
+#if defined(HAVE_ONLINE_UPDATER) || defined(HAVE_CHEEVOS)
       case MUI_TEXTURE_EXPERIMENTAL:
 #endif
 #if HAVE_CLOUDSYNC
       case MUI_TEXTURE_CLOUD:
+#endif
+#ifdef HAVE_CHEEVOS
+      case MUI_TEXTURE_PODIUM:
 #endif
       case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:

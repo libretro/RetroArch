@@ -322,7 +322,7 @@ enum
    MUI_TEXTURE_QUALITY,
    MUI_TEXTURE_RECORDING,
    MUI_TEXTURE_CAMERA,
-#ifdef HAVE_ONLINE_UPDATER
+#if defined(HAVE_ONLINE_UPDATER) || defined(HAVE_CHEEVOS)
    MUI_TEXTURE_EXPERIMENTAL,
 #endif
 #if HAVE_CLOUDSYNC
@@ -391,6 +391,7 @@ enum
    MUI_TEXTURE_LOGGING,
    MUI_TEXTURE_POWER_MANAGEMENT,
 #ifdef HAVE_CHEEVOS
+   MUI_TEXTURE_PODIUM,
    MUI_TEXTURE_ACHIEVEMENTS,
 #endif
    MUI_TEXTURE_LAST
@@ -2540,7 +2541,7 @@ static const char *materialui_texture_path(unsigned id)
          return "quality.png";
       case MUI_TEXTURE_RECORDING:
          return "recording.png";
-#ifdef HAVE_ONLINE_UPDATER
+#if defined(HAVE_ONLINE_UPDATER) || defined(HAVE_CHEEVOS)
       case MUI_TEXTURE_EXPERIMENTAL:
          return "experimental.png";
 #endif
@@ -2667,6 +2668,8 @@ static const char *materialui_texture_path(unsigned id)
       case MUI_TEXTURE_POWER_MANAGEMENT:
          return "power_management.png";
 #ifdef HAVE_CHEEVOS
+      case MUI_TEXTURE_PODIUM:
+         return "podium.png";
       case MUI_TEXTURE_ACHIEVEMENTS:
          return "achievements.png";
 #endif
@@ -5644,6 +5647,61 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_NETWORK;
 #endif
 #ifdef HAVE_CHEEVOS
+      case MENU_ENUM_LABEL_CHEEVOS_USERNAME:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_ACCOUNT:
+         return MUI_TEXTURE_USER;
+      case MENU_ENUM_LABEL_CHEEVOS_PASSWORD:
+         return MUI_TEXTURE_LOCK;
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_SETTINGS:
+         return MUI_TEXTURE_APPEARANCE;
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_SETTINGS:
+         return MUI_TEXTURE_VISIBILITY;
+      case MENU_ENUM_LABEL_CHEEVOS_HARDCORE_MODE_ENABLE:
+         return MUI_TEXTURE_PRIORITY;
+      case MENU_ENUM_LABEL_CHEEVOS_LEADERBOARDS_ENABLE:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_LBOARD_TRACKERS:
+         return MUI_TEXTURE_PODIUM;
+      case MENU_ENUM_LABEL_CHEEVOS_RICHPRESENCE_ENABLE:
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_ANCHOR:
+         return MUI_TEXTURE_ONSCREEN_DISPLAY;
+      case MENU_ENUM_LABEL_CHEEVOS_BADGES_ENABLE:
+         return MUI_TEXTURE_IMAGE;
+      case MENU_ENUM_LABEL_CHEEVOS_START_ACTIVE:
+         return MUI_TEXTURE_RESTART;
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_PADDING_AUTO:
+         return MUI_TEXTURE_SCALE;
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_PADDING_H:
+         return MUI_TEXTURE_AXIS_X;
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_PADDING_V:
+         return MUI_TEXTURE_AXIS_Y;
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_SUMMARY:
+         return MUI_TEXTURE_INFO;
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_UNLOCK:
+         return MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
+      case MENU_ENUM_LABEL_CHEEVOS_CHALLENGE_INDICATORS:
+         return MUI_TEXTURE_CONTROLS;
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_PROGRESS_TRACKER:
+         return MUI_TEXTURE_QUALITY;
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_LBOARD_START:
+         return MUI_TEXTURE_RESUME;
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_LBOARD_SUBMIT:
+         return MUI_TEXTURE_CHECKMARK;
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_LBOARD_CANCEL:
+         return MUI_TEXTURE_CLOSE;
+      case MENU_ENUM_LABEL_CHEEVOS_VERBOSE_ENABLE:
+         return MUI_TEXTURE_LOGGING;
+      case MENU_ENUM_LABEL_CHEEVOS_TEST_UNOFFICIAL:
+         return MUI_TEXTURE_EXPERIMENTAL;
+#ifdef HAVE_AUDIOMIXER
+      case MENU_ENUM_LABEL_CHEEVOS_UNLOCK_SOUND_ENABLE:
+         return MUI_TEXTURE_SPEAKER;
+#endif
+#ifdef HAVE_SCREENSHOTS
+      case MENU_ENUM_LABEL_CHEEVOS_AUTO_SCREENSHOT:
+         return MUI_TEXTURE_TAKE_SCREENSHOT;
+#endif
+      case MENU_ENUM_LABEL_CHEEVOS_ENABLE:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_MASTERY:
       case MENU_ENUM_LABEL_RETRO_ACHIEVEMENTS_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ACHIEVEMENTS:
          return MUI_TEXTURE_ACHIEVEMENTS;
@@ -5950,6 +6008,14 @@ static void materialui_compute_entries_box_default(
 #endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
+#ifdef HAVE_CHEEVOS
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_RETRO_ACHIEVEMENTS_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_CHEEVOS_APPEARANCE_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_CHEEVOS_VISIBILITY_SETTINGS_LIST_STR)
+#endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_CONFIGURATION_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
