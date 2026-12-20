@@ -775,6 +775,11 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
                entry->spacing = menu_file_browser_write_value(entry->value, cbs);
             }
          }
+         else if (mode == MENU_ENTRY_RESOLVE_DRAW
+               && entry->type == FILE_TYPE_RPL_ENTRY && path && *path
+               && menu_cbs_plain_playlist_value(cbs, &entry->spacing, entry->value,
+                  (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED) ? sizeof(entry->value) : 0))
+            display_path = path;
          else
             cbs->action_get_value(list,
                &entry->spacing, entry->type,

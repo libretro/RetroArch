@@ -392,6 +392,9 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
       const char *path, const char *label,
       unsigned type, size_t idx);
 
+bool menu_cbs_plain_playlist_value(const menu_file_list_cbs_t *cbs,
+      unsigned *width, char *value, size_t len);
+
 /* Borrow an unformatted browser filename with no separate description.
  * NULL means the caller must resolve the title and sublabel normally. */
 const char *menu_cbs_get_file_caption(const struct item_file *item);

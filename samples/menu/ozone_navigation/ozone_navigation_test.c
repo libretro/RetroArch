@@ -2100,6 +2100,36 @@ static void check_browser_values(void)
    item.actiondata = &cbs;
    cbs.enum_idx = MSG_UNKNOWN;
    item.type = FILE_TYPE_RPL_ENTRY;
+   {
+      menu_entry_t snapshot;
+      const char *title;
+      cbs.enum_idx = MENU_ENUM_LABEL_PLAYLIST_ENTRY;
+      menu_cbs_init_bind_get_string_representation(&cbs, item.path, "", item.type, 0);
+      MENU_ENTRY_INITIALIZE(snapshot);
+      snapshot.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED
+                     | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      menu_entry_get(&snapshot, 0, 0, &list, true);
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.flags = snapshot.flags;
+      title = menu_entry_get_draw(&entry, 0, &list);
+      CHECK(title == item.path && !*entry.path && string_is_equal(title, snapshot.path)
+            && entry.spacing == snapshot.spacing && entry.spacing == 10
+            && *entry.value && string_is_equal(entry.value, snapshot.value),
+            "playlist redraw should borrow the title and preserve spacing");
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
+      CHECK(menu_entry_get_draw(&entry, 0, &list) == item.path && !*entry.path,
+            "title-only playlist redraw copied its path");
+      cbs.enum_idx = MSG_UNKNOWN;
+      menu_cbs_init_bind_get_string_representation(&cbs, item.path, "",
+            FILE_TYPE_USE_DIRECTORY, 0);
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.flags = snapshot.flags;
+      title = menu_entry_get_draw(&entry, 0, &list);
+      CHECK(title == entry.path && string_is_equal(title, item.path)
+            && !*entry.value && !entry.spacing,
+            "playlist redraw ignored a replacement value callback");
+   }
    cbs.action_get_value = preview_copy_path;
    CHECK(ozone_cover_title(&entry, &list, 0) == item.path && !*entry.path,
          "live playlist title was copied");

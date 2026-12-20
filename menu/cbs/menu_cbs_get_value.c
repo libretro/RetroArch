@@ -1169,6 +1169,12 @@ static size_t menu_action_setting_disp_set_label_network_remote_users(
 }
 #endif
 
+static size_t menu_playlist_value(unsigned *width, char *value, size_t len)
+{
+   *width = 10;
+   return value ? strlcpy(value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE), len) : 0;
+}
+
 static size_t menu_action_setting_disp_set_label_db_entry(
       file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
@@ -1177,10 +1183,20 @@ static size_t menu_action_setting_disp_set_label_db_entry(
       const char *path,
       char *s2, size_t len2)
 {
-   size_t _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE), len);
-   *w = 10;
+   size_t size = menu_playlist_value(w, s, len);
    menu_value_copy_path(s2, len2, path);
-   return _len;
+   return size;
+}
+
+/* Only the standard playlist callback displays the path verbatim
+ * alongside the More marker. Leave overrides to the normal resolver. */
+bool menu_cbs_plain_playlist_value(const menu_file_list_cbs_t *cbs,
+      unsigned *width, char *value, size_t len)
+{
+   if (cbs->setting || cbs->action_get_value != menu_action_setting_disp_set_label_db_entry)
+      return false;
+   menu_playlist_value(width, len ? value : NULL, len);
+   return true;
 }
 
 static size_t menu_action_setting_disp_set_label_entry_url(
