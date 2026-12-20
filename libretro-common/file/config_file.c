@@ -259,7 +259,8 @@ static void config_file_free_owned(config_file_t *conf)
 /* Forward declaration */
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
-      uint32_t *khash, unsigned p_opts, const char *end);
+      uint32_t *khash, unsigned p_opts, const char *end,
+      char *comment);
 
 /* Sorting for a dump collects the serialisable entries into a
  * pointer array and merges that, rather than threading a merge sort
@@ -470,25 +471,6 @@ static CONFIG_FILE_NOINLINE void config_file_sort_entries(
 }
 
 
-/**
- * config_file_strip_comment:
- *
- * Searches input string for a comment ('#') entry
- * > If first character is '#', then entire line is
- *   a comment and may correspond to a directive
- *   (command action - e.g. include sub-config file).
- *   In this case, 'str' is set to NUL and the comment
- *   itself (everything after the '#' character) is
- *   returned
- * > If a '#' character is found inside a string literal
- *   value, then it does not correspond to a comment and
- *   is ignored. In this case, 'str' is left untouched
- *   and NULL is returned
- * > If a '#' character is found anywhere else, then the
- *   comment text is a suffix of the input string and
- *   has no programmatic value. In this case, the comment
- *   is removed from the end of 'str' and NULL is returned
- **/
 /* The closing quote of a string literal whose text starts at @s. A
  * quote after an odd run of backslashes is escaped (see
  * config_file_dump_value). A line with every quote escaped was written
@@ -562,11 +544,27 @@ static CONFIG_FILE_NOINLINE size_t config_file_literal_escaped(
    return (size_t)(out - line);
 }
 
-static char *config_file_strip_comment(char *str)
+/**
+ * config_file_strip_comment:
+ *
+ * The caller supplies the first '#' on this line, or NULL.
+ * > If first character is '#', then entire line is
+ *   a comment and may correspond to a directive
+ *   (command action - e.g. include sub-config file).
+ *   In this case, 'str' is set to NUL and the comment
+ *   itself (everything after the '#' character) is
+ *   returned
+ * > If a '#' character is found inside a string literal
+ *   value, then it does not correspond to a comment and
+ *   is ignored. In this case, 'str' is left untouched
+ *   and NULL is returned
+ * > If a '#' character is found anywhere else, then the
+ *   comment text is a suffix of the input string and
+ *   has no programmatic value. In this case, the comment
+ *   is removed from the end of 'str' and NULL is returned
+ **/
+static char *config_file_strip_comment(char *str, char *comment)
 {
-   /* Search for a comment (#) character */
-   char *comment = strchr(str, '#');
-
    if (comment)
    {
       char *literal_start = NULL;
@@ -1001,6 +999,10 @@ static int config_file_parse_buffer(config_file_t *conf,
       uint32_t hash                  = 0;
       uint8_t base_flags             = CONF_ENTRY_FLG_POOLED;
       char *next                     = strchr(line, '\n');
+      /* Search before writing the terminator so the scan does not
+       * immediately reload the byte we just changed. */
+      char *comment = next ? (char*)memchr(line, '#', (size_t)(next - line))
+                           : strchr(line, '#');
       if (next)
          *next = '\0';               /* terminate this line in place */
 
@@ -1023,13 +1025,10 @@ static int config_file_parse_buffer(config_file_t *conf,
 
       list->readonly  = false;
       list->flags     = base_flags;
-      list->key       = NULL;
-      list->value     = NULL;
-      list->key_len   = 0;
-      list->value_len = 0;
       list->next      = NULL;
 
-      if (config_file_parse_line(conf, list, line, cb, &hash, p_opts, next))
+      if (config_file_parse_line(conf, list, line, cb, &hash, p_opts, next,
+            comment))
       {
          if (conf->entries)
             conf->tail->next = list;
@@ -1159,12 +1158,13 @@ static char *config_pool_strings(config_file_t *conf, size_t key_len,
 
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
-      uint32_t *khash, unsigned p_opts, const char *end)
+      uint32_t *khash, unsigned p_opts, const char *end,
+      char *comment)
 {
    size_t idx            = 0;
    char *key             = NULL;
    /* Remove any comment text */
-   char *comment         = config_file_strip_comment(line);
+   comment = config_file_strip_comment(line, comment);
    /* Check whether entire line is a comment */
    if (comment)
    {
@@ -1231,6 +1231,12 @@ static bool config_file_parse_line(config_file_t *conf,
       }
       else
          return false;
+      /* Only directives need an empty entry. Ordinary settings
+       * fill both spans and their lengths directly. */
+      list->key       = NULL;
+      list->value     = NULL;
+      list->key_len   = 0;
+      list->value_len = 0;
       return true;
    }
    /* Skip to first non-space character */

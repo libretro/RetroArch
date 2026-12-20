@@ -602,7 +602,9 @@ static void test_config_file_pathless_reference_no_crash(void)
 static void test_config_file_stream_reference(void)
 {
    static const char text[] = "#reference \"dir/one two.cfg\"\n";
-   static const char more[] = "plain = first\ntabs\t=\tsecond\nempty = \nlast =";
+   static const char more[] =
+      "plain = first\ntabs\t=\tsecond#comment\r\n"
+      "quoted = \"a#b\"\nempty = \nlast =#tail";
    config_file_stream_t *stream = config_file_stream_new(NULL);
    config_file_t *cfg;
    if (!stream || !config_file_stream_push(stream, text, sizeof(text) - 1)
@@ -611,6 +613,10 @@ static void test_config_file_stream_reference(void)
    cfg = config_file_stream_finish(stream);
    if (!cfg || !cfg->references || !cfg->references->path
          || strcmp(cfg->references->path, "dir/one two.cfg")
+         || !cfg->entries || cfg->entries->key || cfg->entries->value
+         || cfg->entries->key_len || cfg->entries->value_len
+         || !config_get_entry(cfg, "quoted")
+         || strcmp(config_get_entry(cfg, "quoted")->value, "a#b")
          || !config_get_entry(cfg, "plain")
          || strcmp(config_get_entry(cfg, "plain")->value, "first")
          || !config_get_entry(cfg, "tabs")
