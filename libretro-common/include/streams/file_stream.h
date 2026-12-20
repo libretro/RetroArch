@@ -194,6 +194,10 @@ int64_t filestream_read_at(RFILE *stream, void *data, int64_t len,
  * \c RETRO_VFS_WRITE_AT_APPEND for \c offset each call appends, whole
  * and after the one before it, whichever thread it came from.
  *
+ * Sequential readers may already have prefetched bytes overlapping
+ * the write. Use \c filestream_read_at to reread the updated range
+ * directly without consuming that lookahead or changing the cursor.
+ *
  * @return The number of bytes written, or -1 as \c filestream_read_at.
  * @see retro_vfs_write_at_t
  */
