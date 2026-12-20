@@ -17,6 +17,7 @@ typedef struct menu_tiles_theme
    uintptr_t clear_icon;
    uintptr_t icon_backplate;
    uintptr_t play_icon;
+   uintptr_t play_backplate;
    uintptr_t back_icon;
    uintptr_t sort_icon[2]; /* Ascending, descending */
    uintptr_t view_icon[2]; /* Tiles, list */

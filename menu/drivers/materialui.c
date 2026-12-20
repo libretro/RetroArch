@@ -764,6 +764,7 @@ typedef struct materialui_handle
       gfx_surface_t *selection;
       gfx_surface_t *selection_medium;
       gfx_surface_t *selection_large;
+      gfx_surface_t *tile_disc;
       gfx_surface_t *browser_icons[MUI_BROWSER_ICON_COUNT];
       gfx_surface_t *list[MUI_TEXTURE_LAST];
    } textures;
@@ -2928,11 +2929,10 @@ static void materialui_texture_file_path(unsigned i, void *ud, char *buf,
 #define MUI_MASK_SIZE (2 * MUI_CORNER + 2)
 #define MUI_MEDIUM_MASK_SCALE 2
 #define MUI_LARGE_MASK_SCALE 4
-static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
+static void materialui_init_round_mask(gfx_surface_t **slot,
+      unsigned size, unsigned corner)
 {
    unsigned x, y;
-   unsigned size = MUI_MASK_SIZE * scale;
-   unsigned corner = MUI_CORNER * scale;
    struct texture_image img = {0};
    img.width = img.height = size;
    img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
@@ -2957,6 +2957,11 @@ static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
    if (!gfx_surface_take_image(gfx_surface_still(slot,
             gfx_display_texture_filter()), &img))
       image_texture_free(&img);
+}
+
+static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
+{
+   materialui_init_round_mask(slot, MUI_MASK_SIZE * scale, MUI_CORNER * scale);
 }
 
 /* Draw the browser symbols once on a 24-unit grid. Their white masks
@@ -10818,6 +10823,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    {
       mui->tile_theme.search_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SEARCH]);
       mui->tile_theme.clear_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CLOSE]);
+      mui->tile_theme.play_backplate = GFX_SURFACE_HANDLE(mui->textures.tile_disc);
       mui->tile_theme.icon_backplate = GFX_SURFACE_HANDLE(mui->textures.selection_large);
       if (!mui->tile_theme.icon_backplate)
          mui->tile_theme.icon_backplate = GFX_SURFACE_HANDLE(mui->textures.selection_medium);
@@ -12367,6 +12373,8 @@ static void materialui_free_textures(materialui_handle_t *mui)
    mui->textures.selection = NULL;
    gfx_surface_free(mui->textures.selection_medium);
    mui->textures.selection_medium = NULL;
+   gfx_surface_free(mui->textures.tile_disc);
+   mui->textures.tile_disc = NULL;
    gfx_surface_free(mui->textures.selection_large);
    mui->textures.selection_large = NULL;
    for (i = 0; i < MUI_BROWSER_ICON_COUNT; i++)
@@ -13220,6 +13228,7 @@ static void materialui_reset_layout_and_masks(void *data)
          config_get_ptr(), work->is_threaded);
    mui->restore_reset_scroll = mui->reset_setting != MSG_UNKNOWN;
    materialui_context_bg_destroy(mui);
+   materialui_init_round_mask(&mui->textures.tile_disc, 128, 64);
    materialui_init_selection_mask(&mui->textures.selection, 1);
    materialui_init_selection_mask(&mui->textures.selection_medium, MUI_MEDIUM_MASK_SCALE);
    materialui_init_selection_mask(&mui->textures.selection_large, MUI_LARGE_MASK_SCALE);

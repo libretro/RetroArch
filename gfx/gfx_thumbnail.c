@@ -3968,26 +3968,45 @@ static void gfx_thumbnail_round_strip(gfx_display_ctx_driver_t *ctx,
       gfx_display_ctx_draw_t *draw, void *userdata, unsigned video_dims,
       unsigned radius, unsigned turns, float alpha)
 {
-   static const float arc[5] = {0.0f, 0.38268343f, 0.70710678f, 0.92387953f, 1.0f};
-   float vertex[40], uv[40], color[80];
+   /* Eight segments per quarter. The solid strip ends at the top
+    * right. Repeat that vertex to join a one-pixel alpha fringe
+    * around the perimeter without another draw or a shared buffer. */
+   enum { steps = 8, side = 2 * (steps + 1), body = 2 * side,
+          count = body + 2 * (body + 1) };
+   static const float arc[steps + 1] = {
+      0.0f, 0.19509032f, 0.38268343f, 0.55557023f, 0.70710678f,
+      0.83146961f, 0.92387953f, 0.98078528f, 1.0f
+   };
+   float vertex[2 * count], uv[2 * count], color[4 * count];
    float w = VIDEO_SCALE_W(draw->dims), h = VIDEO_SCALE_H(draw->dims);
    float r = MIN((float)radius, MIN(w,h)*0.25f);
    float sx = 1.0f / VIDEO_SCALE_W(video_dims);
    float sy = 1.0f / VIDEO_SCALE_H(video_dims);
    float iw = 1.0f/w, ih = 1.0f/h;
    unsigned i;
-   for (i = 0; i < 20; i++)
+   for (i = 0; i < count; i++)
    {
-      unsigned k = i < 10 ? i/2 : 9-i/2;
-      float x = r*(1.0f-arc[k]);
-      float y = r*(1.0f-arc[4-k]);
-      float u, v;
-      if (i & 1) x = w-x;
-      if (i >= 10) y = h-y;
+      unsigned index = i;
+      unsigned k;
+      bool outer = i >= body && (i & 1);
+      float extent = outer ? r + 0.5f : r - 0.5f;
+      float x, y, u, v;
+      if (i >= body)
+      {
+         /* Walk down the left edge, then back up the right edge. */
+         unsigned pair = (i - body) / 2;
+         index = !pair ? body - 1 : pair <= side
+               ? 2 * (side - pair) : 2 * (pair - side) - 1;
+      }
+      k = index < side ? index / 2 : (body - 1 - index) / 2;
+      x = r - extent * arc[k];
+      y = r - extent * arc[steps - k];
+      if (index & 1) x = w - x;
+      if (index >= side) y = h - y;
       vertex[2*i]   = (VIDEO_POS_X(draw->pos)+x)*sx;
       vertex[2*i+1] = (VIDEO_POS_Y(draw->pos)+y)*sy;
-      u = x*iw;
-      v = y*ih;
+      u = MAX(0.0f, MIN(1.0f, x*iw));
+      v = MAX(0.0f, MIN(1.0f, y*ih));
       switch (turns)
       {
          case 1: uv[2*i] = 1-v; uv[2*i+1] = 1-u; break;
@@ -3996,9 +4015,9 @@ static void gfx_thumbnail_round_strip(gfx_display_ctx_driver_t *ctx,
          default:uv[2*i] = u;   uv[2*i+1] = 1-v; break;
       }
       color[4*i] = color[4*i+1] = color[4*i+2] = 1.0f;
-      color[4*i+3] = alpha;
+      color[4*i+3] = outer ? 0.0f : alpha;
    }
-   draw->coords->vertices = 20;
+   draw->coords->vertices = count;
    draw->coords->vertex = vertex;
    draw->coords->tex_coord = uv;
    draw->coords->color = color;

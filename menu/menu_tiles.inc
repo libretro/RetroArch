@@ -2595,7 +2595,7 @@ const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, 0, NULL
+   NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, 0, NULL
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -3641,11 +3641,13 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
          gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],
                x+size/5,top+size/3,VIDEO_SCALE_PACK(size*3/5,size*5/12),
                GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
-      if (!live && tile->movie && preview && theme->play_icon && theme->icon_backplate)
+      if (!live && tile->movie && preview && theme->play_icon &&
+            (theme->play_backplate || theme->icon_backplate))
       {
          /* Anchor to the fitted poster, including portrait and letterboxed
           * videos. The play icon has a transparent triangle at its centre. */
-         uintptr_t mask = theme->icon_backplate, play = theme->play_icon;
+         uintptr_t mask = theme->play_backplate ? theme->play_backplate : theme->icon_backplate;
+         uintptr_t play = theme->play_icon;
          int width = stacked ? tw : size;
          int left = stacked ? tx : x;
          int diameter, margin;

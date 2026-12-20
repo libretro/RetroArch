@@ -253,12 +253,34 @@ static bool mui_icon_draw(uint32_t *out, int id)
                mui_icon_band(out, i, 88, 104, MUI_ICON_CLEAR);
          break;
       case MUI_TEXTURE_RESUME:
-         mui_icon_frame(out, 96, 96, 80, 26046L);
-         for (i = 0; i < 35; i++)
+         /* Mirror one quadrant. Only the rim needs a square root. */
+         for (i = 0; i < 80; i++)
          {
-            int end = 81 + (4 * i + 1) / 3;
-            mui_icon_band(out, 61 + i, 80, end, MUI_ICON_CLEAR);
-            mui_icon_band(out, 130 - i, 80, end, MUI_ICON_CLEAR);
+            int x, dy = 2 * i + 1;
+            uint32_t *top = out + (95 - i) * MUI_ICON_SIDE;
+            uint32_t *bottom = out + (96 + i) * MUI_ICON_SIDE;
+            for (x = 0; x < 80; x++)
+            {
+               int dx = 2 * x + 1;
+               long d = (long)dx * dx + (long)dy * dy;
+               uint32_t color = MUI_ICON_SOLID;
+               if (d >= 161L * 161)
+                  break;
+               if (d > 159L * 159)
+                  color = MUI_ICON_CLEAR |
+                        ((uint32_t)((161 - sqrt((double)d)) * 127.5 + 0.5) << 24);
+               top[95 - x] = bottom[95 - x] =
+                     top[96 + x] = bottom[96 + x] = color;
+            }
+            if (i < 35)
+            {
+               /* The triangle narrows by four pixels every three rows. */
+               int end = 126 - (4 * i + 2) / 3;
+               uint32_t ink = ((4 * i + 2) % 3) * 85;
+               mui_icon_band(out, 95 - i, 80, end, MUI_ICON_CLEAR);
+               mui_icon_band(out, 96 + i, 80, end, MUI_ICON_CLEAR);
+               top[end] = bottom[end] = MUI_ICON_CLEAR | (ink << 24);
+            }
          }
          break;
       case MUI_TEXTURE_CLOSE:
