@@ -1373,6 +1373,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
    {
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
+      case MUI_TEXTURE_LOCATION:
       case MUI_TEXTURE_CAMERA:
 #ifdef HAVE_TRANSLATE
       case MUI_TEXTURE_AI_SERVICE:
@@ -1884,6 +1885,46 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 #endif
+
+   if (id == MUI_TEXTURE_LOCATION)
+   {
+      /* Mirror a pin about its vertical axis. The straight sides meet
+       * the circular head at the tangent (16, 12) on a 20px radius. */
+      mui_icon_category_clear(pixels);
+      for (y = 5; y < 59; y++)
+         for (x = 0; x < 20; x++)
+         {
+            int dx, dy;
+            int y0 = y < 25 ? 24 - y : y - 25;
+            int near2 = x * x + y0 * y0;
+            int far2 = near2 + 2 * (x + y0 + 1);
+            int line = 4 * x + 3 * (y - 25);
+            unsigned hits = 16;
+            uint32_t color;
+            /* Reject empty pixels and sample only the outline and hole. */
+            if (y < 37 ? near2 >= 400 : line >= 100)
+               break;
+            if (far2 <= 64)
+               continue;
+            if (y < 37 ? (near2 < 64 || far2 > 400) : line + 7 > 100)
+            {
+               hits = 0;
+               for (dy = 8 * y0 + 1; dy < 8 * y0 + 8; dy += 2)
+                  for (dx = 8 * x + 1; dx < 8 * x + 8; dx += 2)
+                  {
+                     int r2 = dx * dx + dy * dy;
+                     if (y < 37 ? (r2 < 160 * 160 && r2 >= 64 * 64)
+                           : 4 * dx + 3 * dy <= 800)
+                        hits++;
+                  }
+            }
+            if (!hits)
+               continue;
+            color = 0x00ffffffu | (((hits * 255 + 8) / 16) << 24);
+            pixels[y * 64 + 31 - x] = pixels[y * 64 + 32 + x] = color;
+         }
+      return;
+   }
 
    if (id == MUI_TEXTURE_CAMERA)
    {
@@ -2944,6 +2985,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          break;
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
+      case MUI_TEXTURE_LOCATION:
       case MUI_TEXTURE_CAMERA:
 #ifdef HAVE_TRANSLATE
       case MUI_TEXTURE_AI_SERVICE:

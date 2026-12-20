@@ -320,6 +320,7 @@ enum
    MUI_TEXTURE_ACCESSIBILITY,
    MUI_TEXTURE_RECORDING,
    MUI_TEXTURE_CAMERA,
+   MUI_TEXTURE_LOCATION,
 #ifdef HAVE_TRANSLATE
    MUI_TEXTURE_AI_SERVICE,
 #endif
@@ -2527,6 +2528,8 @@ static const char *materialui_texture_path(unsigned id)
          return "accessibility.png";
       case MUI_TEXTURE_RECORDING:
          return "recording.png";
+      case MUI_TEXTURE_LOCATION:
+         return "location.png";
       case MUI_TEXTURE_CAMERA:
          return "camera.png";
 #ifdef HAVE_TRANSLATE
@@ -5335,6 +5338,51 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
    }
 }
 
+/* The Drivers list identifies the subsystem, while its dedicated
+ * settings page uses the chip to identify the driver selector. */
+static unsigned materialui_driver_icon(enum msg_hash_enums id)
+{
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_MENU_DRIVER:
+         return MUI_TEXTURE_USER_INTERFACE;
+      case MENU_ENUM_LABEL_VIDEO_DRIVER:
+         return MUI_TEXTURE_MONITOR;
+      case MENU_ENUM_LABEL_AUDIO_DRIVER:
+         return MUI_TEXTURE_SPEAKER;
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_DRIVER:
+         return MUI_TEXTURE_MICROPHONE;
+#endif
+      case MENU_ENUM_LABEL_INPUT_DRIVER:
+         return MUI_TEXTURE_MOUSE;
+      case MENU_ENUM_LABEL_JOYPAD_DRIVER:
+         return MUI_TEXTURE_CONTROLS;
+      case MENU_ENUM_LABEL_RECORD_DRIVER:
+         return MUI_TEXTURE_RECORDING;
+      case MENU_ENUM_LABEL_MIDI_DRIVER:
+         return MUI_TEXTURE_MUSIC;
+#ifdef HAVE_BLUETOOTH
+      case MENU_ENUM_LABEL_BLUETOOTH_DRIVER:
+         return MUI_TEXTURE_BLUETOOTH;
+#endif
+#if defined(HAVE_NETWORKING) && (defined(HAVE_LAKKA) || defined(HAVE_WIFI))
+      case MENU_ENUM_LABEL_WIFI_DRIVER:
+         return MUI_TEXTURE_NETWORK;
+#endif
+      case MENU_ENUM_LABEL_CAMERA_DRIVER:
+         return MUI_TEXTURE_CAMERA;
+      case MENU_ENUM_LABEL_LOCATION_DRIVER:
+         return MUI_TEXTURE_LOCATION;
+#if defined(HAVE_RSLC) && defined(HAVE_GLSLANG)
+      case MENU_ENUM_LABEL_VIDEO_SHADER_COMPILER:
+         return MUI_TEXTURE_SHADERS;
+#endif
+      default:
+         return MUI_TEXTURE_LAST;
+   }
+}
+
 /* Latency combines settings from several pages. Identify the device
  * instead of repeating the same timer for every audio row. */
 static unsigned materialui_latency_icon(enum msg_hash_enums id)
@@ -5381,7 +5429,7 @@ static void materialui_compute_entries_box_default(
 {
    size_t i;
    const file_list_t *stack;
-   bool categories, latency;
+   bool categories, latency, drivers;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
    file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
@@ -5404,7 +5452,10 @@ static void materialui_compute_entries_box_default(
    latency = categories && stack->size > 1
          && string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_LATENCY_SETTINGS_LIST_STR);
-   categories = categories && (stack->size == 1 || latency
+   drivers = categories && stack->size > 1
+         && string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_DRIVER_SETTINGS_LIST_STR);
+   categories = categories && (stack->size == 1 || latency || drivers
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
@@ -5505,6 +5556,7 @@ static void materialui_compute_entries_box_default(
       {
          const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)list->list[i].actiondata;
          unsigned icon = !item ? MUI_TEXTURE_LAST
+               : drivers ? materialui_driver_icon(item->enum_idx)
                : latency ? materialui_latency_icon(item->enum_idx)
                : materialui_category_icon(item->enum_idx);
          if (icon != MUI_TEXTURE_LAST && GFX_SURFACE_HANDLE(mui->textures.list[icon]))
