@@ -1393,6 +1393,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_OPACITY:
+      case MUI_TEXTURE_AXIS_X:
+      case MUI_TEXTURE_AXIS_Y:
       case MUI_TEXTURE_MONITOR:
       case MUI_TEXTURE_SCALING:
       case MUI_TEXTURE_GAME_SCREENS:
@@ -1786,6 +1788,27 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         : (r2 >= 20 * 20 && !(dx > -10 && dy >= 0));
                }
             row[x] = row[63 - x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+         }
+      }
+      return;
+   }
+
+   /* Transpose the same double-ended arrow for vertical adjustments. */
+   if (id == MUI_TEXTURE_AXIS_X || id == MUI_TEXTURE_AXIS_Y)
+   {
+      int step = id == MUI_TEXTURE_AXIS_X ? 1 : 64;
+      int stride = id == MUI_TEXTURE_AXIS_X ? 64 : 1;
+      mui_icon_category_clear(pixels);
+      for (y = 0; y < 14; y++)
+      {
+         int offset = (32 + y) * stride;
+         int mirror = (31 - y) * stride;
+         for (x = 4 + y; x < (y < 3 ? 32 : 18); x++)
+         {
+            int left = x * step;
+            int right = (63 - x) * step;
+            pixels[offset + left] = pixels[offset + right] =
+                  pixels[mirror + left] = pixels[mirror + right] = 0xffffffffu;
          }
       }
       return;
@@ -2188,6 +2211,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_OPACITY:
+      case MUI_TEXTURE_AXIS_X:
+      case MUI_TEXTURE_AXIS_Y:
       case MUI_TEXTURE_MONITOR:
       case MUI_TEXTURE_SCALING:
       case MUI_TEXTURE_GAME_SCREENS:
