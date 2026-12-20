@@ -35,8 +35,9 @@ ticker: font_ticker_test.c stubs_retroarch.c $(SRC) $(RA)/gfx/gfx_animation.c \
 	$(CC) $(CFLAGS) -DHAVE_LANGEXTRA -o $@ $^ -lm
 create: font_create_test.c stubs_retroarch.c $(SRC) \
         $(RA)/gfx/drivers_font_renderer/stb.c $(RA)/gfx/bitmapfont.c \
-        $(RA)/libretro-common/gfx/font/rtt.c
-	$(CC) $(CFLAGS) -DFONT_TEST_REAL_STB -o $@ $^ -lm
+        $(RA)/libretro-common/gfx/font/rtt.c \
+        $(RA)/gfx/drivers_font_renderer/stroke_particles.h
+	$(CC) $(CFLAGS) -DFONT_TEST_REAL_STB -DHAVE_MENU -o $@ $(filter %.c,$^) -lm
 # The fallback font read on its own thread, against two fonts asking
 # at once: real stb, real rthreads.
 fallback: font_fallback_test.c stubs_retroarch.c $(SRC) \
@@ -119,8 +120,9 @@ strokes: font_create_test.c stubs_retroarch.c $(SRC) \
         $(RA)/gfx/drivers_font_renderer/stb.c $(RA)/gfx/bitmapfont.c \
         $(RA)/libretro-common/gfx/font/rtt.c \
         $(RA)/gfx/drivers_font_renderer/stroke_font.h \
-        $(RA)/gfx/drivers_font_renderer/stroke_data.h
-	$(CC) $(CFLAGS) -DFONT_TEST_REAL_STB -DHAVE_LANGEXTRA $(STROKE_FT) \
+        $(RA)/gfx/drivers_font_renderer/stroke_data.h \
+        $(RA)/gfx/drivers_font_renderer/stroke_particles.h
+	$(CC) $(CFLAGS) -DFONT_TEST_REAL_STB -DHAVE_MENU -DHAVE_LANGEXTRA $(STROKE_FT) \
 	   -o $@ $(filter %.c,$^) $(FT_LIBS) -lm
 check: all
 	ASAN_OPTIONS=detect_leaks=1 ./lifecycle

@@ -1717,6 +1717,21 @@ int font_renderer_create_with_preload(
       font_file_ref_t *entry = NULL;
       void            *f;
 
+#ifdef HAVE_MENU
+      /* Skip system font discovery and ASCII preload for particles. */
+      if (font_path && !strcmp(font_path, FONT_DRIVER_PARTICLES))
+      {
+#if defined(__APPLE__) && defined(HAVE_CORETEXT)
+         if (font_backends[i] != &coretext_font_rasterizer)
+#else
+         if (font_backends[i] != &stb_font_rasterizer)
+#endif
+            continue;
+         preload_ascii = false;
+         face = FONT_DRIVER_PARTICLE_FACE;
+      }
+      else
+#endif
 #if defined(HAVE_FREETYPE) && !defined(WIIU) && \
       (defined(HAVE_LANGEXTRA) || (defined(__APPLE__) && defined(HAVE_CORETEXT)))
       /* CoreText or STB supplies the built-in strokes. FreeType still

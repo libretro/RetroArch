@@ -120,11 +120,9 @@ struct menu_ss_handle
    menu_ss_particle_t *particles;
    enum menu_screensaver_effect effect;
    bool font_enabled;
-   bool unicode_enabled;
 };
 
 /* UTF-8 Symbols */
-static const char * const menu_ss_fallback_symbol = "*";
 
 #define MENU_SS_NUM_SNOW_SYMBOLS 3
 static const char * const menu_ss_snow_symbols[] = {
@@ -355,11 +353,7 @@ static bool menu_screensaver_init_effect(menu_screensaver_t *screensaver)
                size_factor    = size_factor * size_factor;
                particle->size = 1.0f + (size_factor * 2.0f);
 
-               /* If Unicode is supported, select a random
-                * snowflake symbol */
-               particle->symbol    = menu_ss_fallback_symbol;
-               if (screensaver->unicode_enabled)
-                  particle->symbol = menu_ss_snow_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_SNOW_SYMBOLS)];
+               particle->symbol = menu_ss_snow_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_SNOW_SYMBOLS)];
             }
          }
          break;
@@ -381,11 +375,7 @@ static bool menu_screensaver_init_effect(menu_screensaver_t *screensaver)
                /* speed */
                particle->d = 1.0f + ((float)(menu_ss_rand() % 20) * initial_speed_factor);
 
-               /* If Unicode is supported, select a random
-                * star symbol */
-               particle->symbol    = menu_ss_fallback_symbol;
-               if (screensaver->unicode_enabled)
-                  particle->symbol = menu_ss_starfield_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_STARFIELD_SYMBOLS)];
+               particle->symbol = menu_ss_starfield_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_STARFIELD_SYMBOLS)];
             }
          }
          break;
@@ -408,11 +398,7 @@ static bool menu_screensaver_init_effect(menu_screensaver_t *screensaver)
                /* rotational speed */
                particle->d = (((float)((menu_ss_rand() % 50) + 1) * 0.005f) + 0.1f) * (PI / 360.0f);
 
-               /* If Unicode is supported, select a random
-                * star symbol */
-               particle->symbol    = menu_ss_fallback_symbol;
-               if (screensaver->unicode_enabled)
-                  particle->symbol = menu_ss_vortex_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_VORTEX_SYMBOLS)];
+               particle->symbol = menu_ss_vortex_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_VORTEX_SYMBOLS)];
             }
          }
          break;
@@ -491,16 +477,8 @@ static bool menu_screensaver_update_state(
       fill_pathname_join_special(font_file, pkg_path, MENU_SS_FONT_FILE,
             sizeof(font_file));
 
-      screensaver->unicode_enabled = path_is_valid(font_file);
-#if (defined(HAVE_LANGEXTRA) && !defined(WIIU)) || \
-      (defined(__APPLE__) && defined(HAVE_CORETEXT))
-      /* An empty path selects the built-in particle strokes. */
-      if (!screensaver->unicode_enabled)
-      {
-         font_file[0] = '\0';
-         screensaver->unicode_enabled = true;
-      }
-#endif
+      if (!path_is_valid(font_file))
+         strlcpy(font_file, FONT_DRIVER_PARTICLES, sizeof(font_file));
 
       /* Create font */
       screensaver->font_data.font = gfx_display_font_file(p_disp,
@@ -616,7 +594,7 @@ void menu_screensaver_iterate(
                update_symbol = true;
             }
 
-            if (update_symbol && screensaver->unicode_enabled)
+            if (update_symbol)
                particle->symbol = menu_ss_snow_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_SNOW_SYMBOLS)];
          }
          break;
@@ -664,10 +642,7 @@ void menu_screensaver_iterate(
                   /* Reset size */
                   particle->size = 1.0f;
 
-                  /* If Unicode is supported, select a random
-                   * star symbol */
-                  if (screensaver->unicode_enabled)
-                     particle->symbol = menu_ss_starfield_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_STARFIELD_SYMBOLS)];
+                  particle->symbol = menu_ss_starfield_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_STARFIELD_SYMBOLS)];
                }
 
                /* Get particle location */
@@ -733,10 +708,7 @@ void menu_screensaver_iterate(
                   /* rotational speed */
                   particle->d = (((float)((menu_ss_rand() % 50) + 1) * 0.005f) + 0.1f) * (PI / 360.0f);
 
-                  /* If Unicode is supported, select a random
-                   * star symbol */
-                  if (screensaver->unicode_enabled)
-                     particle->symbol = menu_ss_vortex_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_VORTEX_SYMBOLS)];
+                  particle->symbol = menu_ss_vortex_symbols[(unsigned)(menu_ss_rand() % MENU_SS_NUM_VORTEX_SYMBOLS)];
                }
 
                /* Get particle location */

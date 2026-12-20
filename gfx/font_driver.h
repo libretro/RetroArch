@@ -29,6 +29,11 @@
 
 RETRO_BEGIN_DECLS
 
+/* Internal font request, never opened as a file. */
+#define FONT_DRIVER_PARTICLES ":builtin:particles"
+#define FONT_DRIVER_PARTICLE_FACE 1u
+
+
 /* Moves @atlas's samples into storage the consumer makes with @storage
  * - memory it can sample them from in place - and keeps them there as
  * the atlas grows, each buffer it moves out of handed to

@@ -4,48 +4,8 @@
 #define RARCH_STROKE_FONT_H
 #include "stroke_data.h"
 
-typedef struct
-{
-   short a, b, c, d;
-} stroke_line;
-typedef struct
-{
-   unsigned px;
-   int n;
-   stroke_line lines[128];
-} stroke_canvas;
+#include "stroke_particles.h"
 
-/* Match CoreText's two-pixel margin on each side so an external
- * fallback face can use the same cell. */
-static stroke_canvas *stroke_init(float size, unsigned *dims,
-      struct font_line_metrics *metrics)
-{
-   stroke_canvas *s = (stroke_canvas*)malloc(sizeof(*s));
-   unsigned cell;
-   if (!s)
-      return NULL;
-   s->px              = size > 127.0f ? 127 : (unsigned)size;
-   cell               = s->px + 4;
-   *dims              = VIDEO_SCALE_PACK(cell, cell);
-   metrics->ascender  = s->px * 0.95f;
-   metrics->descender = s->px * 0.25f;
-   metrics->height    = s->px * 1.2f;
-   return s;
-}
-
-/* Stroke coordinates are in thousandths of an em, y up from the baseline. */
-static void stroke_segment(stroke_canvas *s, int a, int b, int c, int d)
-{
-   if (s->n < 128)
-   {
-      stroke_line *l = &s->lines[s->n];
-      l->a = a;
-      l->b = 850 - b;
-      l->c = c;
-      l->d = 850 - d;
-   }
-   s->n++;
-}
 static void stroke_shape(stroke_canvas *s, int id, int x, int y, int w, int h)
 {
    /* 0..13: g n d r m b s ng j ch k t p h. 14..23: vowels. */
@@ -379,6 +339,12 @@ static unsigned stroke_lookup(unsigned cp)
 {
    unsigned lo = 0, hi = sizeof(stroke_glyphs) / sizeof(stroke_glyphs[0]);
    unsigned i;
+   if (cp >= 0x25c6 && cp <= 0x274b)
+   {
+      unsigned particle = stroke_particle_lookup(cp);
+      if (particle)
+         return particle;
+   }
    if (cp == 32 || (cp >= 0xac00 && cp <= 0xd7a3))
       return cp;
    if (cp > 65535)
@@ -471,76 +437,6 @@ static void stroke_ink(uint8_t *dst, unsigned pitch, int w, int h, bool high,
       }
 }
 
-/* Filled symbols use byte pairs on a 250-unit grid. Each contour
- * starts with its vertex count. A zero count ends the glyph. */
-static void stroke_outline(stroke_canvas *s, const unsigned char *p)
-{
-   while (*p)
-   {
-      unsigned n = *p++;
-      const unsigned char *last = p + (n - 1) * 2;
-      while (n--)
-      {
-         stroke_segment(s, last[0] * 4, last[1] * 4, p[0] * 4, p[1] * 4);
-         last = p;
-         p += 2;
-      }
-   }
-}
-
-/* Even-odd fill with eight subrows and fractional horizontal coverage.
- * The face is capped at 127 pixels plus four pixels of padding. */
-static void stroke_fill(const stroke_canvas *s, uint8_t *dst, unsigned pitch,
-      int w, int h, bool high, float scale, int left, int top)
-{
-   float crossings[128];
-   float coverage[131];
-   int x, y, sub;
-   if (w > 131)
-      return;
-   for (y = 0; y < h; y++)
-   {
-      memset(coverage, 0, sizeof(coverage));
-      for (sub = 0; sub < 8; sub++)
-      {
-         float scan = (top - y - (sub + 0.5f) * 0.125f) / scale;
-         int i, n = 0;
-         for (i = 0; i < s->n; i++)
-         {
-            const stroke_line *l = &s->lines[i];
-            if ((scan < l->b) != (scan < l->d))
-            {
-               float t = (scan - l->b) / (l->d - l->b);
-               float edge = (l->a + t * (l->c - l->a)) * scale - left;
-               int j = n++;
-               while (j && crossings[j - 1] > edge)
-               {
-                  crossings[j] = crossings[j - 1];
-                  j--;
-               }
-               crossings[j] = edge;
-            }
-         }
-         for (i = 1; i < n; i += 2)
-         {
-            float a = MAX(0.0f, crossings[i - 1]);
-            float b = MIN((float)w, crossings[i]);
-            for (x = (int)a; x < b; x++)
-               coverage[x] += MIN(b, x + 1.0f) - MAX(a, (float)x);
-         }
-      }
-      for (x = 0; x < w; x++)
-      {
-         float alpha = MIN(1.0f, coverage[x] * 0.125f);
-         size_t pos = (size_t)y * pitch + x;
-         if (high)
-            ((uint16_t *)(void *)dst)[pos] = (uint16_t)(alpha * 65535.0f + 0.5f);
-         else
-            dst[pos] = (uint8_t)(alpha * 255.0f + 0.5f);
-      }
-   }
-}
-
 static bool stroke_render(stroke_canvas *s, unsigned gi,
                           uint8_t *dst, unsigned pitch, unsigned dims,
                           bool high, struct font_glyph *g)
@@ -551,6 +447,8 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
    int advance = 0, i, left = 2000, right = -2000, top = -2000, bottom = 2000;
    int radius, w, h;
    int cw = VIDEO_SCALE_W(dims), ch = VIDEO_SCALE_H(dims);
+   if (gi >= STROKE_PARTICLE_BASE)
+      return stroke_particle_render(s, gi, dst, pitch, dims, high, g);
    if (!gi)
       return false;
    /* The atlas can recycle a cell from a larger glyph. Clear the
@@ -597,8 +495,6 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
    }
    if (cp >= 0xac00 && cp <= 0xd7a3)
       stroke_hangul(cp, s);
-   else if (mode == STROKE_FILLED)
-      stroke_outline(s, stroke_points + off);
    else if (mode == 15)
       stroke_keyboard_glyph(s, off);
    else
@@ -606,9 +502,7 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
    if (!s->n || s->n > 128)
       return false;
    radius = 36;
-   if (mode == STROKE_FILLED)
-      radius = 0;
-   else if (mode == 15)
+   if (mode == 15)
       radius = 48;
    else if (mode >= 16)
       radius = 32;
@@ -626,9 +520,7 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
       top = MAX(top, MAX(l->b, l->d));
       bottom = MIN(bottom, MIN(l->b, l->d));
    }
-   if (mode == STROKE_FILLED)
-      advance = 1000;
-   else if (mode >= 80)
+   if (mode >= 80)
       advance = (mode - 80) * 60;
    else if (mode >= 40)
       advance = (mode - 40) * 60;
@@ -651,12 +543,6 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
    g->draw_offset_x = left;
    g->draw_offset_y = -top;
    g->dims = VIDEO_SCALE_PACK(w, h);
-   if (mode == STROKE_FILLED)
-   {
-      if (px)
-         stroke_fill(s, dst, pitch, w, h, high, scale, left, top);
-      return true;
-   }
    for (i = 0; i < s->n; i++)
    {
       const stroke_line *l = s->lines + i;

@@ -64,7 +64,9 @@ bool path_is_valid(const char *path) { (void)path; return false; }
 font_data_t *gfx_display_font_file(gfx_display_t *p_disp,
       const char *fontpath, float font_size, bool is_threaded)
 {
-   (void)p_disp; (void)fontpath; (void)font_size; (void)is_threaded;
+   (void)p_disp; (void)font_size; (void)is_threaded;
+   if (!fontpath || strcmp(fontpath, FONT_DRIVER_PARTICLES))
+      return NULL;
    return &stub_font;
 }
 void font_driver_free(font_data_t *font) { (void)font; }
@@ -159,12 +161,7 @@ static int run(unsigned width, unsigned height, uint32_t seed)
          for (i = 0; i < MENU_SS_NUM_PARTICLES; i++)
          {
             const char *symbol = ss->particles[i].symbol;
-#if (defined(HAVE_LANGEXTRA) && !defined(WIIU)) || \
-      (defined(__APPLE__) && defined(HAVE_CORETEXT))
             if (!symbol || (unsigned char)*symbol < 128)
-#else
-            if (symbol != menu_ss_fallback_symbol)
-#endif
             {
                printf("[FAIL] unexpected symbol for effect %u\n", j);
                menu_screensaver_free(ss);

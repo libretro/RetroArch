@@ -34,17 +34,20 @@
 #include "../bitmapfont.h"
 
 /* CoreText already provides the stroke face on Apple targets. Keep
- * the compact built-in alone on minimal builds and the Wii U. */
+ * the screensaver outlines separate from the alphabet on small builds. */
 #if defined(HAVE_LANGEXTRA) && !defined(WIIU) && \
       !(defined(__APPLE__) && defined(HAVE_CORETEXT))
 #define STB_FONT_STROKES
 #include "stroke_font.h"
+#elif defined(HAVE_MENU) && !(defined(__APPLE__) && defined(HAVE_CORETEXT))
+#define STB_FONT_PARTICLES
+#include "stroke_particles.h"
 #endif
 
 typedef struct
 {
    uint8_t *font_data;
-#ifdef STB_FONT_STROKES
+#if defined(STB_FONT_STROKES) || defined(STB_FONT_PARTICLES)
    stroke_canvas *strokes;
 #endif
    size_t font_data_size;
@@ -65,7 +68,7 @@ static void font_rasterizer_stb_free(void *data)
       return;
    /* The bytes are borrowed - from font_driver.c, or on WiiU from the
     * OS shared font - and never freed here. */
-#ifdef STB_FONT_STROKES
+#if defined(STB_FONT_STROKES) || defined(STB_FONT_PARTICLES)
    free(self->strokes);
 #endif
    rtt_scratch_free(&self->scratch);
@@ -101,15 +104,25 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
    int ascent, descent, line_gap, max_glyph_size;
    stb_face_t *self = (stb_face_t*)calloc(1, sizeof(*self));
 
-   /* stb_truetype has no collection support, so the face index is
-    * not applicable here. */
+#ifndef STB_FONT_PARTICLES
    (void)face_index;
+#endif
    /* stb reads the bytes in place and keeps none past free() */
    (void)owner;
 
    if (!self || !(font_size >= 1.0f))
       goto error;
 
+#ifdef STB_FONT_PARTICLES
+   if (!font_data && face_index == FONT_DRIVER_PARTICLE_FACE)
+   {
+      self->strokes = stroke_init(font_size, &self->cell_dims,
+            &self->line_metrics);
+      if (!self->strokes)
+         goto error;
+      return self;
+   }
+#endif
 #ifdef WIIU
    if (!font_data)
    {
@@ -184,6 +197,9 @@ static unsigned font_rasterizer_stb_glyph_index(void *data, uint32_t code)
 #ifdef STB_FONT_STROKES
    if (self->strokes)
       return stroke_lookup(code);
+#elif defined(STB_FONT_PARTICLES)
+   if (self->strokes)
+      return stroke_particle_lookup(code);
 #endif
    if (self->builtin_scale)
       return (code < 256) ? code + 1 : 0;
@@ -259,6 +275,10 @@ static bool font_rasterizer_stb_render_glyph(void *data, uint32_t code,
 #ifdef STB_FONT_STROKES
    if (self->strokes)
       return stroke_render(self->strokes, gi, dst, pitch, cell_dims,
+            fmt == FONT_ATLAS_FORMAT_A16, glyph);
+#elif defined(STB_FONT_PARTICLES)
+   if (self->strokes)
+      return stroke_particle_render(self->strokes, gi, dst, pitch, cell_dims,
             fmt == FONT_ATLAS_FORMAT_A16, glyph);
 #endif
    if (self->builtin_scale)

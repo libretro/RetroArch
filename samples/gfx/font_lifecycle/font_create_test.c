@@ -188,6 +188,28 @@ int main(void)
       drv->free(handle);
    }
 
+#ifdef HAVE_MENU
+   last_read_path = NULL;
+   ok = font_renderer_create_default(&drv, &handle,
+         FONT_DRIVER_PARTICLES, 108, FONT_ATLAS_FORMAT_A8);
+   CHECK(ok && !last_read_path, "screensaver avoids all font file reads");
+   if (ok)
+   {
+      static const unsigned symbols[] = {
+         0x2744, 0x2745, 0x2746, 0x2605, 0x2726, 0x2734, 0x2736,
+         0x2737, 0x2738, 0x2739, 0x25cf, 0x274b, 0x273d, 0x273b,
+         0x25c9, 0x25c6 };
+      unsigned i;
+      for (i = 0; i < sizeof(symbols) / sizeof(symbols[0]); i++)
+      {
+         const struct font_glyph *g = drv->get_glyph(handle, symbols[i]);
+         CHECK(g && g->dims && g->advance_x == 108,
+               "full-width screensaver particle");
+      }
+      drv->free(handle);
+   }
+#endif
+
    ok = font_renderer_create_with_preload(&drv, &handle,
          NULL, 16, FONT_ATLAS_FORMAT_A8, false);
    CHECK(ok, "on-demand font created");
