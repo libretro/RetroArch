@@ -18966,6 +18966,27 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
    }
 }
 
+/* Write flat glyphs directly to avoid copying partially updated vertices. */
+static INLINE void menu_button_vertex(gfx_display_mesh_vertex_t *v,
+      float x, float y, const uint8_t *rgba)
+{
+   v->x = x;
+   v->y = y;
+   v->z = 0;
+   v->u = v->v = 0;
+   /* Clang combines the fixed-size copy into one store. A short
+    * loop avoids bounds-check calls in fortified GCC builds. */
+#ifdef __clang__
+   memcpy(v->rgba, rgba, sizeof(v->rgba));
+#else
+   {
+      unsigned i;
+      for (i = 0; i < 4; i++)
+         v->rgba[i] = rgba[i];
+   }
+#endif
+}
+
 unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices)
 {
    const menu_button_glyph_t *hint = (const menu_button_glyph_t*)data;
@@ -18975,7 +18996,7 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    float dx = unit * 2 / hint->width;
    float dy = unit * 2 / hint->height;
    const float (*symbol)[8];
-   gfx_display_mesh_vertex_t a, b, c, d;
+   uint8_t clear[4], ink[4];
    unsigned edge, out = 0;
    /* Half a pixel on each side of the nominal edge. Limit the
     * inset so thin strokes retain an opaque centre. */
@@ -18984,11 +19005,9 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    if (!hint->strokes)
       return 0;
    symbol = menu_button_shape(hint->id)->quads;
-   a.z = a.u = a.v = 0;
-   memcpy(a.rgba, hint->rgba, sizeof(a.rgba));
-   a.rgba[3] = 0;
-   a.x = a.y = 0;
-   b = c = d = a;
+   memcpy(ink, hint->rgba, sizeof(ink));
+   memcpy(clear, ink, sizeof(clear));
+   clear[3] = 0;
    for (edge = 0; edge < hint->strokes; edge++)
    {
       const float *stroke = edge < hint->ring
@@ -19001,28 +19020,32 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
       float uy = (stroke[1] - stroke[5]) * dy;
       float vx = (stroke[6] - stroke[2]) * dx;
       float vy = (stroke[3] - stroke[7]) * dy;
+      float x0 = ax - fade * ux;
+      float y0 = ay - fade * uy;
+      float x1 = bx - fade * vx;
+      float y1 = by - fade * vy;
+      const uint8_t *outer = clear;
       unsigned band;
 
-      a.x = ax - fade * ux;
-      a.y = ay - fade * uy;
-      b.x = bx - fade * vx;
-      b.y = by - fade * vy;
       for (band = 0; band < 3; band++)
       {
          float t = band == 0 ? fade : (band == 1 ? 1 - fade : 1 + fade);
-         c.x = ax + t * ux;
-         c.y = ay + t * uy;
-         d.x = bx + t * vx;
-         d.y = by + t * vy;
-         c.rgba[3] = d.rgba[3] = band == 2 ? 0 : hint->rgba[3];
-         vertices[out++] = a;
-         vertices[out++] = b;
-         vertices[out++] = c;
-         vertices[out++] = c;
-         vertices[out++] = b;
-         vertices[out++] = d;
-         a = c;
-         b = d;
+         float x2 = ax + t * ux;
+         float y2 = ay + t * uy;
+         float x3 = bx + t * vx;
+         float y3 = by + t * vy;
+         const uint8_t *inner = band == 2 ? clear : ink;
+         menu_button_vertex(&vertices[out++], x0, y0, outer);
+         menu_button_vertex(&vertices[out++], x1, y1, outer);
+         menu_button_vertex(&vertices[out++], x2, y2, inner);
+         menu_button_vertex(&vertices[out++], x2, y2, inner);
+         menu_button_vertex(&vertices[out++], x1, y1, outer);
+         menu_button_vertex(&vertices[out++], x3, y3, inner);
+         x0 = x2;
+         y0 = y2;
+         x1 = x3;
+         y1 = y3;
+         outer = inner;
       }
    }
    return out;
