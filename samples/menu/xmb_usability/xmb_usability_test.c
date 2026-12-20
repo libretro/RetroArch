@@ -44,6 +44,7 @@ static const font_data_t *glow_font;
 static unsigned glow_red, glow_green, glow_blue;
 static unsigned parent_icon_draws, passive_icon_draws, back_arrow_draws;
 static float parent_icon_x, passive_icon_x, back_arrow_alpha, back_arrow_halo;
+static float parent_icon_alpha, passive_icon_alpha;
 static unsigned failures;
 static unsigned wallpaper_submits, wallpaper_legacy_calls, wallpaper_cap;
 static gfx_surface_t *wallpaper_surface;
@@ -2699,11 +2700,13 @@ static void xmb_test_parent_draw(gfx_display_ctx_draw_t *draw,
    if (draw->texture == 111)
    {
       parent_icon_draws++;
+      parent_icon_alpha = draw->coords->color[3];
       parent_icon_x = VIDEO_POS_X(draw->pos) + VIDEO_SCALE_W(draw->dims) * 0.5f;
    }
    else if (draw->texture == 222)
    {
       passive_icon_draws++;
+      passive_icon_alpha = draw->coords->color[3];
       passive_icon_x = VIDEO_POS_X(draw->pos) + VIDEO_SCALE_W(draw->dims) * 0.5f;
    }
    else if (draw->texture == 333)
@@ -2854,6 +2857,26 @@ static void xmb_test_settings_parent(void)
                "nested navigation preserves the shared pulse and menu fade alpha");
       }
    handle.alpha = 1;
+   handle.parent_icons[1].selected = 1;
+   handle.items_passive_alpha = 0.5f;
+   handle.depth = 2;
+   handle.submenu_from_depth = 3;
+   for (step = 0; step <= 4; step++)
+   {
+      float progress = step * 0.25f;
+      handle.submenu_progress = progress;
+      parent_icon_alpha = passive_icon_alpha = 0;
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+      CHECK(fabsf(parent_icon_alpha - 0.75f * progress) < 0.0001f,
+            "returning parent fades back in from its absent nested state");
+      CHECK(fabsf(passive_icon_alpha - 0.75f * (1 - progress)) < 0.0001f,
+            "outgoing nested parent fades out as it returns to the list");
+      passive_icon_alpha = 0;
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+      CHECK(fabsf(passive_icon_alpha - 0.22f * progress) < 0.0001f,
+            "returning passive parent rows fade in with their selected parent");
+   }
+   handle.parent_icons[1].selected = 0;
    handle.parent_icons[0].icons[0].enum_idx = MSG_UNKNOWN;
    handle.depth = 3;
    handle.submenu_from_depth = 2;

@@ -11490,6 +11490,7 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
    float y = xmb->margins_screen_top
          + xmb->icon_spacing_vertical * xmb->active_item_factor;
    float shift, passive_shift, alpha, bloom;
+   float selected_alpha, passive_alpha;
    unsigned slot, i;
    bool opening = xmb->depth > xmb->submenu_from_depth;
    uintptr_t icon;
@@ -11518,6 +11519,21 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
       alpha = xmb->alpha; /* Nested Settings retains the same back cue. */
    else
       alpha = xmb->alpha * (xmb->depth > 1 ? progress : 1 - progress);
+   if (xmb->depth <= 1)
+   {
+      selected_alpha = 1 - progress;
+      passive_alpha = 0.22f * (1 - progress);
+   }
+   else if (!opening)
+   {
+      selected_alpha = 0.75f * progress;
+      passive_alpha = 0.22f * progress;
+   }
+   else
+   {
+      selected_alpha = 1 - 0.25f * progress;
+      passive_alpha = xmb->items_passive_alpha * (1 - progress) + 0.22f * progress;
+   }
    for (i = 0; i < 4; i++)
    {
       color[i * 4] = xmb->item_color_base[i * 4];
@@ -11535,11 +11551,8 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
       icon = xmb_icon_get_id(xmb, NULL, NULL, row->enum_idx, "", "",
             row->type, selected, false, video->menu.input_turbo_bind,
             video->menu.input_turbo_button);
-      gfx_display_set_alpha(color, selected
-            ? xmb->alpha * (xmb->depth > 1 ? 1 - 0.25f * progress : 1 - progress)
-            : xmb->alpha * (xmb->depth > 1
-               ? xmb->items_passive_alpha * (1 - progress) + 0.22f * progress
-               : 0.22f * (1 - progress)));
+      gfx_display_set_alpha(color, xmb->alpha *
+            (selected ? selected_alpha : passive_alpha));
       xmb_draw_icon(userdata, display, display->dispctx, video->dims,
             false, false, xmb->icon_size, xmb->icon_size, icon,
             x - xmb->icon_size * 0.5f, row_y + xmb->icon_size * 0.5f,
