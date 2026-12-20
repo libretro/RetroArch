@@ -8786,11 +8786,12 @@ static void materialui_tile_highlight(void *data, video_frame_info_t *info,
 
 static void materialui_settings_surfaces(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims,
-      const file_list_t *list, int x_offset)
+      const file_list_t *list, int x_offset, size_t selection)
 {
    size_t i = mui->first_onscreen_entry;
    int inset = mui->margin / 4;
    float tint[16];
+   bool accented = false;
    /* Keep the top corners attached to the group while it scrolls
     * behind the header. Only visit the groups touching the viewport. */
    if (i >= list->size)
@@ -8801,7 +8802,9 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
          0.06f * mui->transition_alpha);
    while (i < list->size && i <= mui->last_onscreen_entry)
    {
+      size_t begin = i;
       unsigned group = menu_settings_group(list, i);
+      bool active;
       const materialui_node_t *first = (const materialui_node_t*)list->list[i].userdata;
       const materialui_node_t *last;
       int width, height;
@@ -8810,6 +8813,14 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
       last = (const materialui_node_t*)list->list[i - 1].userdata;
       if (!first || !last)
          continue;
+      /* Only tint the contiguous card containing the selected row. */
+      active = selection >= begin && selection < i;
+      if (active != accented)
+      {
+         hex32_to_rgba_normalized(active ? mui->tile_theme.accent : mui->colors.list_text >> 8,
+               tint, (active ? 0.13f : 0.06f) * mui->transition_alpha);
+         accented = active;
+      }
       width  = (int)first->entry_width - 2 * inset;
       height = (int)(last->y + last->entry_height - first->y) - 2 * inset;
       if (width > 0 && height > 0)
@@ -11027,7 +11038,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       const file_list_t *stack = MENU_LIST_GET(menu_list, 0);
       if (menu_has_settings_groups(stack, MENU_SETTINGS))
          materialui_settings_surfaces(mui, p_disp, userdata, video_info->dims,
-               list, list_x_offset);
+               list, list_x_offset, selection);
    }
 
    if (mui->mouse_hover_row && mui->mouse_hover_row - 1 != selection
