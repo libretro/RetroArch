@@ -3564,6 +3564,16 @@ static const struct
 };
 #endif
 
+enum
+{
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   MENU_INDEX_LABEL_COUNT = MAX_USERS > GFX_MAX_SHADERS
+         ? MAX_USERS : GFX_MAX_SHADERS + 1
+#else
+   MENU_INDEX_LABEL_COUNT = MAX_USERS
+#endif
+};
+
 /* Static text the menu's long generated lists lend to their rows: a
  * row written here is borrowed by its file_list entry instead of
  * strdup()ed, and nothing is freed when the list is cleared. One
@@ -3585,7 +3595,7 @@ static struct menu_displaylist_lend
          [STRLEN_CONST("mixer_stream_4294967295_action_") + sizeof(menu_mixer_actions[0].suffix)];
 #endif
    /* Shared across lists and never overwritten once formatted. */
-   char index_labels[MAX_USERS][MAX_USERS <= 100 ? 3 : 11];
+   char index_labels[MENU_INDEX_LABEL_COUNT][MENU_INDEX_LABEL_COUNT <= 100 ? 3 : 11];
 } menu_displaylist_lend;
 static bool menu_displaylist_lend_registered;
 
@@ -3710,7 +3720,7 @@ static char *menu_displaylist_prepend_uint(char *p, uint32_t value)
    return p;
 }
 
-/* Ports and netplay clients can share stable decimal labels.
+/* Ports, netplay clients and shader pass counts share stable decimal labels.
  * Keep the digits right-aligned in each zero-initialized slot. */
 static VIDEO_NOINLINE const char *menu_displaylist_index_label(unsigned index)
 {
@@ -21365,14 +21375,11 @@ static bool menu_displaylist_ctl_internal(
                struct video_shader *shader = menu_shader_get();
                unsigned pass_count         = shader ? shader->passes : 0;
 
-               menu_entries_clear(info->list);
-
-               for (i = 0; i < GFX_MAX_SHADERS+1; i++)
+               for (i = 0; i <= GFX_MAX_SHADERS; i++)
                {
-                  char val_d[16];
-                  snprintf(val_d, sizeof(val_d), "%d", i);
+                  const char *label = menu_displaylist_index_label(i);
                   count += menu_entries_append_dropdown(info->list,
-                        val_d, val_d,
+                        label, label,
                         MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_NUM_PASS,
                         i, 0,
                         i == pass_count);
