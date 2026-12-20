@@ -1839,9 +1839,7 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
       /* MaterialUI shares one face across the title, list and hint. */
       if (!lang)
       {
-         /* Match the live menu's separators for the path-keyed cache. */
-         fill_pathname_join_special(first, assets, "glui", sizeof(first));
-         fill_pathname_join_special(first, first, FILE_PATH_TTF_FONT, sizeof(first));
+         fill_pathname_menu_font(first, sizeof(first), assets, NULL);
          return font_driver_preload_begin(first, NULL);
       }
    }

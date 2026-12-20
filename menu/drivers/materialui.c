@@ -14164,10 +14164,8 @@ static const char *materialui_resolve_font_paths(materialui_font_paths_t *paths,
       const char *assets, const char *language)
 {
    fill_pathname_join_special(paths->pkg_dir, assets, "pkg", sizeof(paths->pkg_dir));
-   fill_pathname_join_special(paths->fallback, assets, "glui",
-         MIN(DIR_MAX_LENGTH, sizeof(paths->fallback)));
-   fill_pathname_join_special(paths->fallback, paths->fallback,
-         FILE_PATH_TTF_FONT, sizeof(paths->fallback));
+   fill_pathname_menu_font(paths->fallback, sizeof(paths->fallback),
+         assets, NULL);
    if (!language)
       return paths->fallback;
 

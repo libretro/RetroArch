@@ -191,6 +191,69 @@ bool fill_pathname_application_data(char *s, size_t len)
 const char* xmb_theme_ident(void);
 #endif
 
+#if defined(HAVE_XMB) || defined(HAVE_MATERIALUI)
+static size_t menu_font_path(char *s, size_t len,
+      const char *assets, const char *theme)
+{
+   if (theme)
+   {
+      fill_pathname_join_special(s, assets, "xmb", len);
+      fill_pathname_join_special(s, s, theme, len);
+   }
+   else
+      fill_pathname_join_special(s, assets, "glui", len);
+   return fill_pathname_join_special(s, s, FILE_PATH_TTF_FONT, len);
+}
+
+/* Only these stock faces have identical font tables apart from the
+ * timestamp and checksum. Keep installed replacements and the original
+ * missing path if no sibling is available. */
+size_t fill_pathname_menu_font(char *s, size_t len,
+      const char *assets, const char *theme)
+{
+   const char *other = NULL;
+   const char *last  = NULL;
+   size_t n = menu_font_path(s, len, assets, theme);
+
+   if (!len || n >= len || !*assets)
+      return n;
+
+   if (!theme)
+   {
+      other = "monochrome";
+      last  = "daite";
+   }
+   else if (string_is_equal(theme, "monochrome"))
+      last = "daite";
+   else if (string_is_equal(theme, "daite"))
+      last = "monochrome";
+   else if (string_is_equal(theme, "flatui"))
+      other = "flatux";
+   else if (string_is_equal(theme, "flatux"))
+      other = "flatui";
+   else if (string_is_equal(theme, "automatic"))
+      other = "systematic";
+   else if (string_is_equal(theme, "systematic"))
+      other = "automatic";
+   else
+      return n;
+
+   if (path_is_valid(s))
+      return n;
+   /* For the two M+ XMB themes, try MaterialUI first. */
+   n = menu_font_path(s, len, assets, other);
+   if (n < len && path_is_valid(s))
+      return n;
+   if (last)
+   {
+      n = menu_font_path(s, len, assets, last);
+      if (n < len && path_is_valid(s))
+         return n;
+   }
+   return menu_font_path(s, len, assets, theme);
+}
+#endif
+
 size_t fill_pathname_application_special(char *s,
       size_t len, enum application_special_type type)
 {
@@ -387,13 +450,8 @@ size_t fill_pathname_application_special(char *s,
                 * applied here: xmb asks for it separately so it can
                 * tell the font driver both paths, which is what lets
                 * a language change rebuild the font in place. */
-               char tmp_dir[DIR_MAX_LENGTH];
-               char tmp_dir2[DIR_MAX_LENGTH];
-               const char *dir_assets = settings->paths.directory_assets;
-
-               fill_pathname_join_special(tmp_dir2, dir_assets, "xmb", sizeof(tmp_dir2));
-               fill_pathname_join_special(tmp_dir, tmp_dir2, xmb_theme_ident(), sizeof(tmp_dir));
-               _len = fill_pathname_join_special(s, tmp_dir, FILE_PATH_TTF_FONT, len);
+               _len = fill_pathname_menu_font(s, len,
+                     settings->paths.directory_assets, xmb_theme_ident());
             }
          }
 #endif

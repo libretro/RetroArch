@@ -141,6 +141,10 @@ enum application_special_type
 
 bool fill_pathname_application_data(char *s, size_t len);
 
+/* NULL theme selects MaterialUI. Explicit user paths bypass this resolver. */
+size_t fill_pathname_menu_font(char *s, size_t len,
+      const char *assets, const char *theme);
+
 size_t fill_pathname_application_special(char *s, size_t len, enum application_special_type type);
 
 RETRO_END_DECLS
