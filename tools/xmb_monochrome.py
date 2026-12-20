@@ -83,14 +83,58 @@ def box(x, y, w, h, r=0):
             points.append((cx+r*cos(a), cy+r*sin(a)))
     return points
 
+def arc(x, y, r, start, end, steps=12):
+    """Circular arc in clockwise quarter turns on the design canvas."""
+    from math import cos, sin, pi
+    return [(x+r*cos(t*pi/2), y+r*sin(t*pi/2))
+            for t in (start+(end-start)*i/steps for i in range(steps+1))]
+
+
+def playback_paths(name):
+    from math import atan2, pi
+
+    def arrow(left, right, half_height, r):
+        # The arc centres form a triangle. Its outward normals give
+        # the tangent points where the straight edges meet each arc.
+        angle = atan2(right-left-2*r, half_height-r)*2/pi
+        return (arc(left+r, 128-half_height+r, r, 2, 4-angle)
+                + arc(right-r, 128, r, -angle, angle)
+                + arc(left+r, 128+half_height-r, r, angle, 2))
+
+    if name == "menu_pause.png":
+        for x in (92, 148):
+            yield box(x, 80, 16, 96, 8)
+    elif name == "resume.png":
+        yield box(64, 64, 16, 128, 8)
+        yield arrow(104, 192, 64, 8)
+    elif name == "menu_record.png":
+        # One outer contour keeps the reels, lens and tripod joined
+        # under even-odd fill. Cut the hubs and the gap above the case separately.
+        yield (arc(96, 80, 32, 1.5, 4, 60) + arc(160, 80, 32, 2, 4.5, 60)
+               + arc(168, 112, 16, -0.375, 0)
+               + arc(184, 120, 8, 3, 4)
+               + [(216, 112), (216, 144)]
+               + arc(184, 136, 8, 0, 1) + arc(168, 144, 16, 0, 1)
+               + arc(128, 160, 16, 0, 0.45)
+               + arc(160, 208, 4, -0.375, 1.625)
+               + [(132, 175)] + arc(128, 208, 4, 0, 2) + [(124, 175)]
+               + arc(96, 208, 4, 0.375, 2.375)
+               + arc(128, 160, 16, 1.55, 2) + arc(88, 144, 16, 1, 2)
+               + arc(88, 112, 16, 2, 2.375))
+        # Reel inner edges meet the top of the case at y = 96.
+        yield arc(96, 80, 32, 0, 1/3) + arc(160, 80, 32, 5/3, 2)
+        for x in (96, 160):
+            yield arc(x, 80, 8, 0, 4, 48)[:-1]
+    else:
+        for x in (64, 131):
+            path = arrow(x, x+61, 45, 6)
+            if name == "menu_rewind.png":
+                path = [(256-u, v) for u, v in path]
+            yield path
+
+
 def status_paths(name):
     """Keep the original status margins on the 256-unit canvas."""
-    from math import cos, sin, pi
-
-    def arc(x, y, r, start, end, steps=12):
-        return [(x+r*cos(t*pi/2), y+r*sin(t*pi/2))
-                for t in (start+(end-start)*i/steps for i in range(steps+1))]
-
     if name == "clock.png":
         for radius in (28, 23):
             yield arc(126, 118, radius, 0, 4, 96)[:-1]
@@ -263,8 +307,15 @@ def wifi_settings(disconnect):
 
 
 def asset_paths(name):
-    if name == "clock.png" or name.startswith("battery-"):
-        for path in status_paths(name):
+    if name in ("menu_pause.png", "resume.png", "menu_frameskip.png",
+                "menu_rewind.png", "menu_record.png"):
+        paths = playback_paths(name)
+    elif name == "clock.png" or name.startswith("battery-"):
+        paths = status_paths(name)
+    else:
+        paths = None
+    if paths is not None:
+        for path in paths:
             yield [(round(x*16), round(y*16)) for x, y in path]
         return
 
