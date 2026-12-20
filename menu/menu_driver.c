@@ -26,6 +26,7 @@
 #include <retro_math.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
+#include <ctype.h>
 #include <string/stdstring.h>
 #include <compat/strcasestr.h>
 #include <encodings/utf.h>
@@ -16776,11 +16777,15 @@ enum menu_button_symbol menu_button_symbol_id(const char *label)
             return MENU_SYMBOL_SQUARE;
          break;
       case 'C': case 'c':
-         if (string_is_equal_case_insensitive(label + 1, "ross"))
-            return MENU_SYMBOL_CROSS;
-         if (string_is_equal_case_insensitive(label + 1, "ircle"))
+      {
+         int second = tolower((unsigned char)label[1]);
+         if (second == 'r')
+            return string_is_equal_case_insensitive(label + 2, "oss")
+                  ? MENU_SYMBOL_CROSS : MENU_SYMBOL_NONE;
+         if (second == 'i' && string_is_equal_case_insensitive(label + 2, "rcle"))
             return MENU_SYMBOL_CIRCLE;
          break;
+      }
    }
    return MENU_SYMBOL_NONE;
 }
