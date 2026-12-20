@@ -12079,7 +12079,6 @@ static void config_override_path_drop(const char *path)
 int8_t config_save_overrides(enum override_type type,
       void *data, bool remove, const char *path)
 {
-   int tmp_i                                   = 0;
    unsigned i                                  = 0;
    int8_t ret                                  = 0;
    input_config_binds_copy_t *input_override_binds = NULL;
@@ -12088,20 +12087,6 @@ int8_t config_save_overrides(enum override_type type,
    config_file_t *base_conf                    = NULL;
    const char *path_config                     = NULL;
    settings_t *settings                        = NULL;
-   struct config_bool_setting *bool_settings   = NULL;
-   struct config_bool_setting *bool_overrides  = NULL;
-   struct config_int_setting *int_settings     = NULL;
-   struct config_uint_setting *uint_settings   = NULL;
-   struct config_size_setting *size_settings   = NULL;
-   struct config_int_setting *int_overrides    = NULL;
-   struct config_uint_setting *uint_overrides  = NULL;
-   struct config_size_setting *size_overrides  = NULL;
-   struct config_float_setting *float_settings = NULL;
-   struct config_float_setting *float_overrides= NULL;
-   struct config_array_setting *array_settings = NULL;
-   struct config_array_setting *array_overrides= NULL;
-   struct config_path_setting *path_settings   = NULL;
-   struct config_path_setting *path_overrides  = NULL;
    char config_directory[DIR_MAX_LENGTH];
    char override_directory[DIR_MAX_LENGTH];
    char override_path[PATH_MAX_LENGTH];
@@ -12232,110 +12217,137 @@ int8_t config_save_overrides(enum override_type type,
    savestate_cmdline = retroarch_override_setting_is_set(
          RARCH_OVERRIDE_SETTING_STATE_PATH, NULL);
 
-   bool_settings       = populate_settings_bool(settings,   &bool_settings_size);
-   tmp_i               = SETTINGS_BOOL_COUNT_MAX;
-   bool_overrides      = populate_settings_bool(overrides,  &tmp_i);
-
-   int_settings        = populate_settings_int(settings,    &int_settings_size);
-   tmp_i               = SETTINGS_INT_COUNT_MAX;
-   int_overrides       = populate_settings_int(overrides,   &tmp_i);
-
-   uint_settings       = populate_settings_uint(settings,   &uint_settings_size);
-   tmp_i               = SETTINGS_UINT_COUNT_MAX;
-   uint_overrides      = populate_settings_uint(overrides,  &tmp_i);
-
-   size_settings       = populate_settings_size(settings,   &size_settings_size);
-   tmp_i               = SETTINGS_SIZE_COUNT_MAX;
-   size_overrides      = populate_settings_size(overrides,  &tmp_i);
-
-   float_settings      = populate_settings_float(settings,  &float_settings_size);
-   tmp_i               = SETTINGS_FLOAT_COUNT_MAX;
-   float_overrides     = populate_settings_float(overrides, &tmp_i);
-
-   array_settings      = populate_settings_array(settings,  &array_settings_size);
-   tmp_i               = SETTINGS_ARRAY_COUNT_MAX;
-   array_overrides     = populate_settings_array(overrides, &tmp_i);
-
-   path_settings       = populate_settings_path(settings,   &path_settings_size);
-   tmp_i               = SETTINGS_PATH_COUNT_MAX;
-   path_overrides      = populate_settings_path(overrides,  &tmp_i);
-
    if (conf->flags & CONF_FILE_FLG_MODIFIED)
       RARCH_LOG("[Override] Looking for changed settings...\n");
 
    if (conf)
    {
+      /* Build each table once. The corresponding base field has the
+       * same offset, while frontend-owned values are shared. */
+      union config_setting_rows *rows =
+            (union config_setting_rows*)malloc(sizeof(*rows));
+      if (!rows)
+      {
+         config_file_free(conf);
+         ret = -1;
+         goto restore_binds;
+      }
+
       /* Turbo fire settings are saved to remaps and therefore skipped from overrides
        * Also savestate slot is saved to runtime logs, so skip it here */
+      memset(rows->bools, 0, sizeof(rows->bools));
+      populate_settings_bool_into(overrides, &bool_settings_size, rows->bools);
       for (i = 0; i < (unsigned)bool_settings_size; i++)
       {
-         if (string_starts_with(bool_settings[i].ident, "input_turbo"))
+         const struct config_bool_setting *row = &rows->bools[i];
+         const bool *base = (const bool*)config_row_twin(
+               overrides, settings, row->ptr);
+         if (!base)
+            continue;
+         if (string_starts_with(row->ident, "input_turbo"))
             continue;
 
-         if ((*bool_settings[i].ptr) != (*bool_overrides[i].ptr))
+         if (*base != *row->ptr)
          {
-            config_set_string(conf, bool_overrides[i].ident,
-                  (*bool_overrides[i].ptr) ? "true" : "false");
+            config_set_string(conf, row->ident,
+                  *row->ptr ? "true" : "false");
             RARCH_DBG("[Override] %s = \"%s\"\n",
-                  bool_overrides[i].ident,
-                  (*bool_overrides[i].ptr) ? "true" : "false");
+                  row->ident,
+                  *row->ptr ? "true" : "false");
          }
       }
+
+      memset(rows->ints, 0, sizeof(rows->ints));
+      populate_settings_int_into(overrides, &int_settings_size, rows->ints);
       for (i = 0; i < (unsigned)int_settings_size; i++)
       {
-         if (string_starts_with(int_settings[i].ident, "input_turbo"))
+         const struct config_int_setting *row = &rows->ints[i];
+         const int *base = (const int*)config_row_twin(
+               overrides, settings, row->ptr);
+         if (!base)
             continue;
-         if (string_starts_with(int_settings[i].ident, "state_slot"))
+         if (string_starts_with(row->ident, "input_turbo"))
+            continue;
+         if (string_starts_with(row->ident, "state_slot"))
             continue;
 
-         if (cfg_int_get(&int_settings[i])
-               != cfg_int_get(&int_overrides[i]))
+         if (cfg_int_at(row, base) != cfg_int_get(row))
          {
-            config_set_int(conf, int_overrides[i].ident,
-                  cfg_int_get(&int_overrides[i]));
+            config_set_int(conf, row->ident,
+                  cfg_int_get(row));
             RARCH_DBG("[Override] %s = \"%d\"\n",
-                  int_overrides[i].ident, cfg_int_get(&int_overrides[i]));
+                  row->ident, cfg_int_get(row));
          }
       }
+
+      memset(rows->uints, 0, sizeof(rows->uints));
+      populate_settings_uint_into(overrides, &uint_settings_size, rows->uints);
       for (i = 0; i < (unsigned)uint_settings_size; i++)
       {
-         if (string_starts_with(uint_settings[i].ident, "input_turbo"))
+         const struct config_uint_setting *row = &rows->uints[i];
+         const unsigned *base = (const unsigned*)config_row_twin(
+               overrides, settings, row->ptr);
+         if (!base)
+            continue;
+         if (string_starts_with(row->ident, "input_turbo"))
             continue;
 
-         if (cfg_uint_get(&uint_settings[i])
-               != cfg_uint_get(&uint_overrides[i]))
+         if (cfg_uint_at(row, base) != cfg_uint_get(row))
          {
-            config_set_int(conf, uint_overrides[i].ident,
-                  cfg_uint_get(&uint_overrides[i]));
+            config_set_int(conf, row->ident,
+                  cfg_uint_get(row));
             RARCH_DBG("[Override] %s = \"%d\"\n",
-                  uint_overrides[i].ident,
-                  cfg_uint_get(&uint_overrides[i]));
-         }
-      }
-      for (i = 0; i < (unsigned)size_settings_size; i++)
-      {
-         if ((*size_settings[i].ptr) != (*size_overrides[i].ptr))
-         {
-            config_set_int(conf, size_overrides[i].ident,
-                  (int)(*size_overrides[i].ptr));
-            RARCH_DBG("[Override] %s = \"%d\"\n",
-                  size_overrides[i].ident, *size_overrides[i].ptr);
-         }
-      }
-      for (i = 0; i < (unsigned)float_settings_size; i++)
-      {
-         if ((*float_settings[i].ptr) != (*float_overrides[i].ptr))
-         {
-            config_set_float(conf, float_overrides[i].ident,
-                  *float_overrides[i].ptr);
-            RARCH_DBG("[Override] %s = \"%f\"\n",
-                  float_overrides[i].ident, *float_overrides[i].ptr);
+                  row->ident,
+                  cfg_uint_get(row));
          }
       }
 
+      memset(rows->sizes, 0, sizeof(rows->sizes));
+      populate_settings_size_into(overrides, &size_settings_size, rows->sizes);
+      for (i = 0; i < (unsigned)size_settings_size; i++)
+      {
+         const struct config_size_setting *row = &rows->sizes[i];
+         const size_t *base = (const size_t*)config_row_twin(
+               overrides, settings, row->ptr);
+         if (!base)
+            continue;
+         if (*base != *row->ptr)
+         {
+            config_set_int(conf, row->ident,
+                  (int)(*row->ptr));
+            RARCH_DBG("[Override] %s = \"%d\"\n",
+                  row->ident, *row->ptr);
+         }
+      }
+
+      memset(rows->floats, 0, sizeof(rows->floats));
+      populate_settings_float_into(overrides, &float_settings_size, rows->floats);
+      for (i = 0; i < (unsigned)float_settings_size; i++)
+      {
+         const struct config_float_setting *row = &rows->floats[i];
+         const float *base = (const float*)config_row_twin(
+               overrides, settings, row->ptr);
+         if (!base)
+            continue;
+         if (*base != *row->ptr)
+         {
+            config_set_float(conf, row->ident,
+                  *row->ptr);
+            RARCH_DBG("[Override] %s = \"%f\"\n",
+                  row->ident, *row->ptr);
+         }
+      }
+
+      memset(rows->arrays, 0, sizeof(rows->arrays));
+      populate_settings_array_into(overrides, &array_settings_size, rows->arrays);
       for (i = 0; i < (unsigned)array_settings_size; i++)
       {
-         if (!string_is_equal(array_settings[i].ptr, array_overrides[i].ptr))
+         const struct config_array_setting *row = &rows->arrays[i];
+         const char *base = (const char*)config_row_twin(
+               overrides, settings, row->ptr);
+         if (!base)
+            continue;
+         if (!string_is_equal(base, row->ptr))
          {
             /* Authentication tokens stored in overrides become stale
              * when they expire and get regenerated in the master
@@ -12343,27 +12355,34 @@ int8_t config_save_overrides(enum override_type type,
              * Originally applied to cheevos credentials, now
              * generalized to all sensitive settings via
              * retroarch-keychain.cfg. */
-            if (array_settings[i].flags & CFG_BOOL_FLG_SENSITIVE)
+            if (row->flags & CFG_BOOL_FLG_SENSITIVE)
                continue;
-            config_set_string(conf, array_overrides[i].ident,
-                  array_overrides[i].ptr);
+            config_set_string(conf, row->ident,
+                  row->ptr);
             RARCH_DBG("[Override] %s = \"%s\"\n",
-                  array_overrides[i].ident, array_overrides[i].ptr);
+                  row->ident, row->ptr);
          }
       }
 
+      memset(rows->paths, 0, sizeof(rows->paths));
+      populate_settings_path_into(overrides, &path_settings_size, rows->paths);
       for (i = 0; i < (unsigned)path_settings_size; i++)
       {
-         const char *cur  = path_overrides[i].ptr;
-         const char *base = path_settings[i].ptr;
+         const struct config_path_setting *row = &rows->paths[i];
+         const char *base = (const char*)config_row_twin(
+               overrides, settings, row->ptr);
+         const char *cur  = row->ptr;
          char        cur_buf[PATH_MAX_LENGTH];
 
+         if (!base)
+            base = cur;
+
          /* Sensitive settings are managed via retroarch-keychain.cfg */
-         if (path_settings[i].flags & CFG_BOOL_FLG_SENSITIVE)
+         if (row->flags & CFG_BOOL_FLG_SENSITIVE)
             continue;
 
          /* savefile_directory / savestate_directory alias a global
-          * buffer, so path_settings[] and path_overrides[] point at the
+          * buffer, so the base and override paths point at the
           * same string and the generic comparison never fires. Diff the
           * live dir against the on-disk baseline read above instead,
           * normalising a trailing separator on both sides. When the
@@ -12371,7 +12390,7 @@ int8_t config_save_overrides(enum override_type type,
           * applied from an override on load, so fall through to the
           * (equal -> no-op) generic comparison. */
          if (     !savefile_cmdline
-               && string_is_equal(path_overrides[i].ident, "savefile_directory"))
+               && string_is_equal(row->ident, "savefile_directory"))
          {
             strlcpy(cur_buf, cur ? cur : "", sizeof(cur_buf));
             config_path_strip_trailing_slash(cur_buf);
@@ -12379,7 +12398,7 @@ int8_t config_save_overrides(enum override_type type,
             base = base_savefile;
          }
          else if (!savestate_cmdline
-               && string_is_equal(path_overrides[i].ident, "savestate_directory"))
+               && string_is_equal(row->ident, "savestate_directory"))
          {
             strlcpy(cur_buf, cur ? cur : "", sizeof(cur_buf));
             config_path_strip_trailing_slash(cur_buf);
@@ -12390,14 +12409,16 @@ int8_t config_save_overrides(enum override_type type,
          if (!string_is_equal(base, cur))
          {
 #if TARGET_OS_IPHONE
-            if (string_is_equal(path_settings[i].ident, "libretro_directory"))
+            if (string_is_equal(row->ident, "libretro_directory"))
                continue;
 #endif
-            config_set_path(conf, path_overrides[i].ident, cur);
+            config_set_path(conf, row->ident, cur);
             RARCH_DBG("[Override] %s = \"%s\"\n",
-                  path_overrides[i].ident, cur);
+                  row->ident, cur);
          }
       }
+
+      free(rows);
 
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
       {
@@ -12724,34 +12745,6 @@ restore_binds:
    /* and the Plays As entries it replaced */
    input_plays_as_copy_restore(input_override_plays_as);
 
-   if (bool_settings)
-      free(bool_settings);
-   if (bool_overrides)
-      free(bool_overrides);
-   if (int_settings)
-      free(int_settings);
-   if (uint_settings)
-      free(uint_settings);
-   if (size_settings)
-      free(size_settings);
-   if (int_overrides)
-      free(int_overrides);
-   if (uint_overrides)
-      free(uint_overrides);
-   if (float_settings)
-      free(float_settings);
-   if (float_overrides)
-      free(float_overrides);
-   if (array_settings)
-      free(array_settings);
-   if (array_overrides)
-      free(array_overrides);
-   if (path_settings)
-      free(path_settings);
-   if (path_overrides)
-      free(path_overrides);
-   if (size_overrides)
-      free(size_overrides);
    free(settings);
    input_config_binds_copy_free(input_override_binds);
    input_plays_as_copy_free(input_override_plays_as);
