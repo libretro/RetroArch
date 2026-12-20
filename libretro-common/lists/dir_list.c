@@ -936,6 +936,7 @@ struct dir_list_iter
    bool                collect_mtime;
    bool                name_stat;
    bool                failed;
+   bool                prefix_only;
 };
 
 /* Flat walks only access frame zero. Recursive walks keep their first
@@ -977,25 +978,37 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    dir_list_iter_t *iter;
    struct RDIR *entry;
    size_t dir_len, ext_bytes, count, base;
+   bool prefix_only = !emit && !names_only && ext
+         && !recursive && !include_compressed;
    size_t frames = recursive ? DIR_LIST_INLINE_FRAMES : 1;
    char *storage;
 
    if (!dir || (!list && !emit))
       return NULL;
 
+   /* Filtered flat walks never inspect a joined path. Keep just the
+    * root and room for a separator across yields. */
+   dir_len = emit ? 0 : strlen(dir);
+   if (dir_len >= PATH_MAX_LENGTH)
+      return NULL;
+
    /* Only deeper recursion needs a second allocation. */
    base = sizeof(*iter) + frames * sizeof(struct dir_list_iter_frame)
-         + (emit || names_only ? 0 : PATH_MAX_LENGTH);
+         + (emit || names_only ? 0 : prefix_only ? dir_len + 2 : PATH_MAX_LENGTH);
    count = dir_list_filter_size(ext, &ext_bytes);
    if (ext_bytes > (size_t)-1 - base || count > (size_t)-1 - base - ext_bytes)
       return NULL;
    if (!(iter = (dir_list_iter_t*)malloc(base + ext_bytes + count)))
       return NULL;
    memset(iter, 0, sizeof(*iter));
-   iter->cap   = frames;
+   iter->cap         = frames;
+   iter->prefix_only = prefix_only;
    storage     = (char*)((struct dir_list_iter_frame*)(iter + 1) + frames);
    if (!emit && !names_only)
+   {
       iter->path = storage + ext_bytes + count;
+      memcpy(iter->path, dir, dir_len + 1);
+   }
 
    /* The caller can reuse its filter buffer between steps. */
    if (ext)
@@ -1017,13 +1030,6 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    iter->include_compressed = include_compressed;
    iter->recursive          = recursive;
 
-   dir_len = emit ? 0 : names_only ? strlen(dir) : strlcpy(iter->path, dir, PATH_MAX_LENGTH);
-   if (dir_len >= PATH_MAX_LENGTH)
-      goto error;
-   /* Account for the separator without ever constructing the child path. */
-   if (names_only && dir_len && dir[dir_len - 1] != '/' && dir[dir_len - 1] != '\\')
-      dir_len++;
-
    /* A root that cannot be opened is the condition under which
     * dir_list_new() fails outright - unlike a child, which is
     * skipped. */
@@ -1034,6 +1040,18 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
    {
       retro_closedir(entry);
       goto error;
+   }
+   /* Open the original root before adding the separator. The frame
+    * length includes it for both names-only and prefixed results. */
+   if ((names_only || prefix_only) && dir_len
+         && dir[dir_len - 1] != '/' && dir[dir_len - 1] != '\\')
+   {
+      if (prefix_only)
+      {
+         iter->path[dir_len] = '/';
+         iter->path[dir_len + 1] = '\0';
+      }
+      dir_len++;
    }
    if (!dir_list_iter_push(iter, entry, dir_len))
    {
@@ -1076,6 +1094,16 @@ static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t l
 {
    if (iter->emit)
       return iter->emit(iter->emit_ctx, path, attr.i);
+   if (iter->prefix_only)
+   {
+      size_t prefix = dir_list_iter_frame_at(iter, 0)->dir_len;
+      char *stored = string_list_append_alloc(iter->list, prefix + len, attr);
+      if (!stored)
+         return false;
+      memcpy(stored, iter->path, prefix);
+      memcpy(stored + prefix, path, len);
+      return true;
+   }
    return string_list_append_n(iter->list, path, len, attr);
 }
 
@@ -1107,7 +1135,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
    if (iter->done)
       return 1;
 
-   path = iter->path;
+   path = iter->prefix_only ? NULL : iter->path;
    filter_first = iter->ext && dir_list_filter_first(iter->include_dirs,
          iter->recursive, iter->include_compressed);
 
