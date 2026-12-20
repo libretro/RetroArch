@@ -676,21 +676,23 @@ static size_t dir_list_child_path(char *path, size_t len, const char *name)
    return copied < room ? len + copied : PATH_MAX_LENGTH;
 }
 
-/* The prefix includes its separator. Skip overlong paths just as
+/* A borrowed prefix may need a separator. Skip overlong paths just as
  * dir_list_child_path does, without publishing a truncated name. */
 static bool dir_list_append_match(struct string_list *list,
-      const char *path, size_t prefix, const char *name)
+      const char *path, size_t prefix, const char *name, bool add_slash)
 {
    union string_list_elem_attr attr;
    size_t len = strlen(name);
    char *stored;
-   if (len >= PATH_MAX_LENGTH - prefix)
+   if (len + add_slash >= PATH_MAX_LENGTH - prefix)
       return true;
    attr.i = RARCH_PLAIN_FILE;
-   stored = string_list_append_alloc(list, prefix + len, attr);
+   stored = string_list_append_alloc(list, prefix + add_slash + len, attr);
    if (!stored)
       return false;
    memcpy(stored, path, prefix);
+   if (add_slash)
+      stored[prefix++] = '/';
    memcpy(stored + prefix, name, len);
    return true;
 }
@@ -728,17 +730,31 @@ bool dir_list_has_visible_entry(const char *dir)
    return found;
 }
 
-/* @dir_len : length of the current directory prefix already sitting
- * in ctx->path. The buffer is shared across recursion levels: each
- * level only ever writes at [dir_len, ...) and restores the NUL on
- * the way back out, so no level can clobber its parent's prefix. */
-static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
+/* Flat file-only filters can reject a name without asking the VFS
+ * for its type (which can require stat). Apple framework directories
+ * are always candidates, even when their names fail the filter. */
+static INLINE bool dir_list_filter_first(bool include_dirs,
+      bool recursive, bool include_compressed)
+{
+#if TARGET_OS_IPHONE || TARGET_OS_OSX
+   return false;
+#else
+   return !include_dirs && !recursive && !include_compressed;
+#endif
+}
+
+/* Flat filtered walks borrow dir and leave ctx->path NULL. Otherwise
+ * dir points to the shared path buffer. Each recursive level writes
+ * after its prefix and restores the terminator on the way back out. */
+static int dir_list_read_ctx(const char *dir, size_t dir_len,
+      struct dir_list_ctx *ctx)
 {
    char *path         = ctx->path;
    struct RDIR *entry;
+   bool add_slash = false;
    if (dir_len >= PATH_MAX_LENGTH)
       return -1;
-   entry = retro_opendir_include_hidden(path, ctx->include_hidden);
+   entry = retro_opendir_include_hidden(dir, ctx->include_hidden);
    if (!entry)
       return -1;
    if (retro_dirent_error(entry))
@@ -749,14 +765,17 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
 
    /* All children share this prefix. The caller restores the terminator
     * when returning from a recursive walk. */
-   if (dir_len && path[dir_len - 1] != '/' && path[dir_len - 1] != '\\')
+   if (dir_len && dir[dir_len - 1] != '/' && dir[dir_len - 1] != '\\')
    {
       if (dir_len == PATH_MAX_LENGTH - 1)
       {
          retro_closedir(entry);
          return 0;
       }
-      path[dir_len++] = '/';
+      if (path)
+         path[dir_len++] = '/';
+      else
+         add_slash = true;
    }
 
    while (retro_readdir(entry))
@@ -780,6 +799,19 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
             continue;
       }
 
+      if (!path)
+      {
+         if (dir_list_filter_matches(ctx->ext, ctx->lengths,
+                  path_get_extension(name))
+               && !retro_dirent_is_dir(entry, NULL)
+               && !dir_list_append_match(ctx->list, dir, dir_len, name, add_slash))
+         {
+            retro_closedir(entry);
+            return -1;
+         }
+         continue;
+      }
+
       is_dir = retro_dirent_is_dir(entry, NULL);
       /* A plain extension filter only needs the borrowed name. Build
        * matching paths directly in the list before readdir advances. */
@@ -788,7 +820,7 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
          if (dir_list_filter_matches(ctx->ext, ctx->lengths,
                   path_get_extension(name)))
          {
-            if (!dir_list_append_match(ctx->list, path, dir_len, name))
+            if (!dir_list_append_match(ctx->list, path, dir_len, name, false))
             {
                retro_closedir(entry);
                return -1;
@@ -829,7 +861,7 @@ static int dir_list_read_ctx(size_t dir_len, struct dir_list_ctx *ctx)
 #endif
          if (ctx->recursive)
          {
-            dir_list_read_ctx(_len, ctx);
+            dir_list_read_ctx(path, _len, ctx);
             path[_len] = '\0';
          }
 
@@ -1068,6 +1100,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
 {
    char *path;
    bool first = true;
+   bool filter_first;
 
    if (!iter || iter->failed)
       return -1;
@@ -1075,6 +1108,8 @@ int dir_list_iter_step(dir_list_iter_t *iter,
       return 1;
 
    path = iter->path;
+   filter_first = iter->ext && dir_list_filter_first(iter->include_dirs,
+         iter->recursive, iter->include_compressed);
 
    while (iter->depth)
    {
@@ -1133,21 +1168,32 @@ int dir_list_iter_step(dir_list_iter_t *iter,
 
       /* Reject unmatched files before copying a path or measuring a
        * list name. Directories still participate in recursive walks. */
-      is_dir = retro_dirent_is_dir(entry, NULL);
-      if (!is_dir && iter->ext)
+      if (filter_first)
       {
-         ext = path_get_extension(name);
-         matched = dir_list_filter_matches(iter->ext, iter->lengths, ext);
-         if (matched && path && !iter->collect_stat)
+         if (!dir_list_filter_matches(iter->ext, iter->lengths,
+                  path_get_extension(name)) || retro_dirent_is_dir(entry, NULL))
+            continue;
+         matched = true;
+         is_dir  = false;
+      }
+      else
+      {
+         is_dir = retro_dirent_is_dir(entry, NULL);
+         if (!is_dir && iter->ext)
          {
-            if (dir_len && path[dir_len - 1] != '/' && path[dir_len - 1] != '\\')
-               path[dir_len++] = '/';
-            if (!dir_list_append_match(iter->list, path, dir_len, name))
-               goto fail;
-            continue;
+            ext = path_get_extension(name);
+            matched = dir_list_filter_matches(iter->ext, iter->lengths, ext);
+            if (!matched && !iter->include_compressed)
+               continue;
          }
-         if (!matched && !iter->include_compressed)
-            continue;
+      }
+      if (matched && path && !iter->collect_stat)
+      {
+         bool add_slash = dir_len && path[dir_len - 1] != '/'
+               && path[dir_len - 1] != '\\';
+         if (!dir_list_append_match(iter->list, path, dir_len, name, add_slash))
+            goto fail;
+         continue;
       }
 
       /* A flat sink consumes the dirent name before the next read.
@@ -1313,16 +1359,20 @@ bool dir_list_append(struct string_list *list,
       bool recursive)
 {
    struct dir_list_ctx ctx;
-   char *storage;
+   char *storage = NULL;
    size_t ext_bytes;
    size_t count = dir_list_filter_size(ext, &ext_bytes);
    bool ret;
 
-   if (count > (size_t)-1 - PATH_MAX_LENGTH)
+   /* Flat filtered walks write matches directly into list storage.
+    * Only the other walks need a mutable path for child entries. */
+   size_t path_size = ext && dir_list_filter_first(include_dirs,
+         recursive, include_compressed) ? 0 : PATH_MAX_LENGTH;
+   if (count > (size_t)-1 - path_size)
       return false;
-   if (!(storage = (char*)malloc(PATH_MAX_LENGTH + count)))
+   if (path_size + count && !(storage = (char*)malloc(path_size + count)))
       return false;
-   ctx.path               = storage + count;
+   ctx.path               = path_size ? storage + count : NULL;
    ctx.ext                = ext;
    ctx.lengths            = NULL;
    if (count)
@@ -1335,7 +1385,13 @@ bool dir_list_append(struct string_list *list,
    ctx.include_hidden     = include_hidden;
    ctx.include_compressed = include_compressed;
    ctx.recursive          = recursive;
-   ret = dir_list_read_ctx(strlcpy(ctx.path, dir, PATH_MAX_LENGTH), &ctx) != -1;
+   if (ctx.path)
+   {
+      size_t len = strlcpy(ctx.path, dir, PATH_MAX_LENGTH);
+      ret = dir_list_read_ctx(ctx.path, len, &ctx) != -1;
+   }
+   else
+      ret = dir_list_read_ctx(dir, strlen(dir), &ctx) != -1;
    free(storage);
    return ret;
 }
