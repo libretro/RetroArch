@@ -197,6 +197,10 @@ bool dir_list_initialize(struct string_list *list,
  * signature over struct string_list_elem). */
 typedef int (*dir_list_sort_cmp_t)(const void *a, const void *b);
 
+/* Compare two string_list_elem names case-insensitively, including
+ * extensions and ignoring file types. */
+int dir_list_compare_name(const void *a, const void *b);
+
 /**
  * dir_list_sort_cmp:
  * @dir_first  : sort directories before files?

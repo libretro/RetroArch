@@ -74,7 +74,7 @@ static int dir_list_casecmp(const char *s1, const char *s2, size_t n)
    return 0;
 }
 
-static int qstrcmp_plain(const void *a_, const void *b_)
+int dir_list_compare_name(const void *a_, const void *b_)
 {
    const struct string_list_elem *a = (const struct string_list_elem*)a_;
    const struct string_list_elem *b = (const struct string_list_elem*)b_;
@@ -130,7 +130,7 @@ static int qstrcmp_dir(const void *a_, const void *b_)
    /* Sort directories before files. */
    if (a_type != b_type)
       return b_type - a_type;
-   return qstrcmp_plain(a, b);
+   return dir_list_compare_name(a, b);
 }
 
 static int qstrcmp_dir_noext(const void *a_, const void *b_)
@@ -161,7 +161,7 @@ dir_list_sort_cmp_t dir_list_sort_cmp(bool dir_first, bool ignore_ext)
 {
    if (ignore_ext)
       return dir_first ? qstrcmp_dir_noext : qstrcmp_plain_noext;
-   return dir_first ? qstrcmp_dir : qstrcmp_plain;
+   return dir_first ? qstrcmp_dir : dir_list_compare_name;
 }
 
 size_t dir_list_sort_shift(struct string_list *list)

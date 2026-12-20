@@ -210,8 +210,8 @@ static int menu_dirwalk_compare(const struct string_list_elem *a,
    if (!order)
    {
       if (!metadata && !extension && desc)
-         return dir_list_sort_cmp(false, false)(b, a);
-      return dir_list_sort_cmp(false, false)(a, b);
+         return dir_list_compare_name(b, a);
+      return dir_list_compare_name(a, b);
    }
    return desc ? (order > 0 ? -1 : 1) : order;
 }
