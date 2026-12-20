@@ -3615,10 +3615,18 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
          int d = MAX(1, MIN(size/3, unit/2)/10);
          int bx = (stacked ? tx+tw : x+size) - 10*d;
          int by = top + size*5/6 - 9*d;
-         int j;
          menu_tile_rect(info,bx,by,10*d,9*d,0x79E1DB);
-         for (j = 0; j < 4; j++)
-            menu_tile_rect(info,bx+(3+j)*d,by+(1+j)*d,d,(7-2*j)*d,0x181A1E);
+         if (theme->play_icon && !theme->icon_backplate)
+         {
+            uintptr_t play = theme->play_icon;
+            menu_tile_quad(info,bx,by,10*d,9*d,0x181A1E,1.0f,&play);
+         }
+         else
+         {
+            int j;
+            for (j = 0; j < 4; j++)
+               menu_tile_rect(info,bx+(3+j)*d,by+(1+j)*d,d,(7-2*j)*d,0x181A1E);
+         }
       }
       {
          int baseline = stacked ? top+size+3*pad

@@ -603,7 +603,7 @@ enum ozone_tile_icon
 {
    OZONE_TILE_PARENT, OZONE_TILE_SEARCH,
    OZONE_TILE_ASCENDING, OZONE_TILE_DESCENDING,
-   OZONE_TILE_GRID, OZONE_TILE_LIST, OZONE_TILE_ICON_COUNT
+   OZONE_TILE_GRID, OZONE_TILE_LIST, OZONE_TILE_PLAY, OZONE_TILE_ICON_COUNT
 };
 
 struct ozone_handle
@@ -12974,6 +12974,13 @@ static void ozone_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
             double stem = MAX(u - 32.0f, MAX(120.0f - py, py - 224.0f));
             d = MIN(head, stem);
          }
+         else if (icon == OZONE_TILE_PLAY)
+         {
+            /* Distance to the vertical base and the two sloping edges
+             * of a triangle pointing at (100, 64). */
+            double slope = (3.0 * (px - 100.0) + 4.0 * fabs(py - 64.0)) / 5.0;
+            d = MAX(36.0 - px, slope);
+         }
          else if (icon == OZONE_TILE_SEARCH)
          {
             double dx = px - 51.0f;
@@ -13045,6 +13052,7 @@ static void ozone_init_tile_icons(ozone_handle_t *ozone)
    free(pixels);
    theme->userdata = ozone;
    theme->icon_texture = ozone_tile_texture;
+   theme->play_icon = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_PLAY]);
    theme->search_icon = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_SEARCH]);
    theme->sort_icon[0] = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_ASCENDING]);
    theme->sort_icon[1] = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_DESCENDING]);
