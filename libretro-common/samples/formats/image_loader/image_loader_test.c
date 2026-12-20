@@ -1251,6 +1251,15 @@ static void check_jpeg_window(enum jpeg_test_mode mode, bool profile)
             "split P3 profile changes the reference pixels");
       image_texture_free(&out);
    }
+   CHECK(!image_loader_ready(IMAGE_TYPE_PNG, buf, 2)
+         && image_loader_ready(IMAGE_TYPE_PNG, buf, n),
+         "JPEG with PNG extension waits for its header");
+   CHECK(image_texture_load_buffer(&out, IMAGE_TYPE_PNG, buf, n)
+         && ref.pixels && out.pixels && out.width == ref.width
+         && out.height == ref.height
+         && !memcmp(ref.pixels, out.pixels, JPEG_W * JPEG_H * 4),
+         "JPEG with PNG extension matches JPEG reference");
+   image_texture_free(&out);
    req.jpeg_thumbnail = true;
    req.want_fp16 = req.want_10bit = true;
    for (i = 32; mode == TEST_PROGRESSIVE && i <= 128; i *= 2)

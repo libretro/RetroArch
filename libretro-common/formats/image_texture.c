@@ -251,12 +251,27 @@ static void image_loader_rows_end(image_loader_t *l)
    l->sink_state = NULL;
 }
 
+/* Some downloads retain a PNG extension after JPEG conversion.
+ * Use the same decoder for header polling and transfer creation. */
+static enum image_type_enum image_loader_source_type(enum image_type_enum type,
+      const void *buf, size_t avail)
+{
+#ifdef HAVE_RJPEG
+   if (type == IMAGE_TYPE_PNG && avail >= 3 && !memcmp(buf, "\xff\xd8\xff", 3))
+      return IMAGE_TYPE_JPEG;
+#else
+   (void)buf;
+   (void)avail;
+#endif
+   return type;
+}
+
 bool image_loader_ready(enum image_type_enum type,
       const void *buf, size_t avail)
 {
    if (!buf || !avail)
       return false;
-   switch (type)
+   switch (image_loader_source_type(type, buf, avail))
    {
       /* The video stills decode against a growing buffer from the
        * first byte; the picture decoders paint from a prefix once
@@ -374,6 +389,7 @@ bool image_loader_start(image_loader_t *l, const void *buf, size_t len,
    l->buf   = (const uint8_t*)buf;
    l->len   = len;
    l->avail = avail < len ? avail : len;
+   l->type  = image_loader_source_type(l->type, buf, l->avail);
    if (!image_loader_open(l, true))
    {
       l->state = IMAGE_LOADER_ERROR;
