@@ -110,3 +110,23 @@ error:
    }
    return NULL;
 }
+
+/* Only called by --features. Check that the faces can actually be
+ * reconstructed before a packager leaves out their external copies. */
+const char *font_driver_generated_package(void)
+{
+#ifdef MENU_FONT_PACKAGE_HASHES
+   size_t i;
+   for (i = 0; i < sizeof(menu_font_faces) / sizeof(menu_font_faces[0]); i++)
+   {
+      size_t len;
+      uint8_t *data = menu_font_build(menu_font_faces[i].name, &len);
+      if (!data)
+         return "invalid";
+      free(data);
+   }
+   return MENU_FONT_PACKAGE_HASHES;
+#else
+   return "unknown";
+#endif
+}

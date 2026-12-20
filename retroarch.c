@@ -233,6 +233,9 @@
 #include "verbosity.h"
 
 #include "gfx/video_driver.h"
+#ifdef HAVE_GENERATED_MENU_FONTS
+#include "gfx/font_driver.h"
+#endif
 #include "gfx/video_screen_images.h"
 #ifdef HAVE_TEMPORAL_UPSCALER
 #include "gfx/video_upscaler.h"
@@ -8293,6 +8296,9 @@ static void retroarch_print_features(void)
 #endif
 
    fputs(buf, stdout);
+#ifdef HAVE_GENERATED_MENU_FONTS
+   fprintf(stdout, "  Generated menu fonts: %s\n", font_driver_generated_package());
+#endif
 }
 
 static void retroarch_print_version(void)

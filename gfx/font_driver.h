@@ -33,6 +33,7 @@ RETRO_BEGIN_DECLS
 #define FONT_DRIVER_GENERATED ":menu:"
 #define FONT_ASSET_ROOT(dir) FONT_DRIVER_GENERATED
 #define FONT_OZONE_DIR(dir) FONT_DRIVER_GENERATED "ozone"
+const char *font_driver_generated_package(void);
 bool font_driver_generated_sheet(const char *name, uint8_t *dst, size_t bytes);
 #else
 #define FONT_ASSET_ROOT(dir) (dir)

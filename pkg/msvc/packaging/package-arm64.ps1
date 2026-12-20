@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceRevision,
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')][string]$Repository,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$AssetsRevision,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$InfoRevision
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$InfoRevision,
+    [string]$GeneratedFontNotices
 )
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Executable).Path
@@ -26,8 +27,25 @@ try {
     }
 } finally { $reader.Dispose() }
 
-foreach ($path in @("$source/COPYING", "$assets/COPYING", "$assets/ozone/regular.ttf", "$assets/ozone/bold.ttf", "$assets/pkg/fallback-font.ttf", "$assets/pkg/chinese-fallback-font.ttf", "$info/COPYING", "$info/dist/info/fbneo_libretro.info")) {
+$fontFiles = @('ozone/regular.ttf', 'ozone/bold.ttf', 'pkg/fallback-font.ttf', 'pkg/chinese-fallback-font.ttf')
+$inputs = @("$source/COPYING", "$assets/COPYING", "$info/COPYING", "$info/dist/info/fbneo_libretro.info")
+foreach ($name in $fontFiles) { $inputs += Join-Path $assets $name }
+foreach ($path in $inputs) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing packaging input: $path" }
+}
+$fontMode = 'external'
+if ($GeneratedFontNotices) {
+    $notices = Get-Item -LiteralPath $GeneratedFontNotices
+    if ($notices.PSIsContainer -or !$notices.Length) { throw 'Generated font notices must be a non-empty file.' }
+    $hashes = foreach ($name in $fontFiles) {
+        (Get-FileHash -LiteralPath (Join-Path $assets $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    # The executable checks reconstruction before reporting its source hashes.
+    $features = & $exe --features
+    if ($LASTEXITCODE -ne 0 -or $features -cnotcontains ("  Generated menu fonts: " + ($hashes -join ','))) {
+        throw 'Generated font verification failed. Check the executable and asset revision.'
+    }
+    $fontMode = 'generated'
 }
 $null = New-Item -ItemType Directory -Path $OutputDirectory -Force
 $out = (Resolve-Path -LiteralPath $OutputDirectory).Path
@@ -41,9 +59,18 @@ foreach ($dir in @('assets/pkg', 'assets/fonts', 'info', 'cores', 'system', 'sav
 }
 Copy-Item -LiteralPath $exe -Destination "$stage/retroarch.exe"
 Copy-Item -LiteralPath "$source/COPYING" -Destination "$stage/COPYING"
-Copy-Item -LiteralPath "$assets/ozone" -Destination "$stage/assets/ozone" -Recurse
+if ($fontMode -eq 'generated') {
+    $null = New-Item -ItemType Directory -Path "$stage/assets/ozone"
+    Get-ChildItem -LiteralPath "$assets/ozone" -Force |
+        Where-Object { $_.Name -notin @('regular.ttf', 'bold.ttf') } |
+        Copy-Item -Destination "$stage/assets/ozone" -Recurse
+    Copy-Item -LiteralPath $notices.FullName -Destination "$stage/licenses/generated-fonts.txt"
+} else {
+    Copy-Item -LiteralPath "$assets/ozone" -Destination "$stage/assets/ozone" -Recurse
+}
 Copy-Item -LiteralPath "$assets/COPYING" -Destination "$stage/licenses/retroarch-assets.txt"
 foreach ($name in @('fallback-font.ttf', 'fallback-font.txt', 'chinese-fallback-font.ttf', 'chinese-fallback-font.txt')) {
+    if ($fontMode -eq 'generated' -and "pkg/$name" -in $fontFiles) { continue }
     Copy-Item -LiteralPath "$assets/pkg/$name" -Destination "$stage/assets/pkg/$name"
 }
 foreach ($name in @('DejaVuSans.LICENSE.txt', 'mplus-1pLICENSE_E.txt', 'mplus-1p_LICENSE_J.txt')) {
@@ -84,7 +111,7 @@ available from the online updater; install a compatible core manually when neede
 
 RetroArch is distributed under GPL-3.0-or-later. See COPYING. Bundled assets and
 fonts retain their own licenses and attribution in licenses/ and assets/fonts/.
-Ozone assets are copied without modification from libretro/retroarch-assets.
+Ozone assets come from libretro/retroarch-assets. Menu fonts: $fontMode.
 Core metadata is copied from libretro/libretro-super (MIT).
 
 Corresponding complete source, including the MSVC projects:
@@ -98,6 +125,7 @@ package correspond to the pinned asset revision used by that workflow.
 
 @{
     architecture = 'ARM64'
+    menu_fonts = $fontMode
     source_repository = $Repository
     source_revision = $SourceRevision
     assets_repository = 'libretro/retroarch-assets'

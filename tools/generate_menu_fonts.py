@@ -7,6 +7,7 @@ font notices. Do not distribute system fonts without the requisite rights.
 """
 import argparse
 import ast
+import hashlib
 import io
 import lzma
 import re
@@ -203,6 +204,12 @@ def generate(args):
         groups.append(["osd"])
     out = io.StringIO()
     print("/* Generated locally by tools/generate_menu_fonts.py. */", file=out)
+    # Match the ARM64 package's four source files in a stable order.
+    packaged = ("ozone/regular.ttf", "ozone/bold.ttf", "pkg/fallback-font.ttf",
+                "pkg/chinese-fallback-font.ttf")
+    hashes = [hashlib.sha256((args.assets / name).read_bytes()).hexdigest()
+              for name in packaged]
+    print(f'#define MENU_FONT_PACKAGE_HASHES "{",".join(hashes)}"', file=out)
     for i, names in enumerate(groups):
         offsets, pool = {}, bytearray()
         records = []

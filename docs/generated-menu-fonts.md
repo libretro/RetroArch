@@ -33,6 +33,16 @@ source tree. It contains font data. Check redistribution and modification
 rights for every source and retain required notices. Do not distribute a
 build containing system font data without permission.
 
+## Visual Studio 2022
+
+Pass /t:Rebuild and /p:MenuFontRecipes=C:\path\to\recipes to MSBuild
+for the desktop solution. Use a clean rebuild when changing the recipe
+directory or returning to ordinary builds. No generation runs inside
+MSBuild. Run retroarch.exe --features to check the compiled result.
+The Generated menu fonts line reports the four package source hashes
+after reconstructing all faces. An older recipe reports unknown and a
+failed reconstruction reports invalid.
+
 ## Scope and validation
 
 The generator covers Ozone regular and bold, widgets, MaterialUI, eight
@@ -40,7 +50,8 @@ XMB theme fonts, five language fallbacks, the packaged OSD, and optionally
 a separate default OSD. Pixel has no bundled XMB font. RGUI and Pix16 use
 the nine original bitmap sheets. Custom paths, custom XMB themes and media
 font attachments remain external choices. Native OS controls use their own
-fonts. This option does not change installer file lists.
+fonts. Regular installers still include font assets. See the Windows ARM64
+packaging instructions for verified omission of redundant files.
 
 Each face includes the intersection of its original character map with
 the requested repertoire, plus dependencies. The repertoire includes

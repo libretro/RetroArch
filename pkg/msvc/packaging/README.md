@@ -12,6 +12,24 @@ No cores or copyrighted game content are bundled. Other menu themes, shaders,
 databases and controller profiles remain optional downloads. The font notices
 must be reviewed when updating the asset revision pinned in the workflow.
 
+## Generated fonts
+
+The stock workflow continues to package four TTF files. For an executable
+built with MenuFontRecipes as described in docs/generated-menu-fonts.md,
+pass -GeneratedFontNotices with the path to a text file containing the
+reviewed notices for all embedded fonts. Verify redistribution rights
+before packaging. Keep the generation inputs and options with the source
+records for that build. The standard sparse checkout alone lacks some of
+the generator inputs.
+
+The script reads --features from the ARM64 executable and compares the
+source hashes for the Ozone regular and bold faces and both packaged
+fallback fonts with the supplied assets. A mismatch aborts packaging.
+A match leaves the four external files out of the archive and retains
+the original notices alongside licenses/generated-fonts.txt. This check
+covers only the four files being omitted. It does not validate rights,
+OSD selection or other embedded sources.
+
 ## Publishing
 
 Publishing a GitHub Release triggers a build of its exact tag and attaches only
