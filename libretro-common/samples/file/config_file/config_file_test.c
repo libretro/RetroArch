@@ -2156,6 +2156,25 @@ static void test_config_value_scan(void)
    static const unsigned char stops[] = { 1, 9, 13, 32, '#', 127, 128, 255 };
    char text[96];
    size_t i, j;
+   /* End on and around a word boundary with and without a final
+    * newline. cfg_from duplicates exactly the supplied string. */
+   for (i = 0; i <= 3 * sizeof(size_t); i++)
+   {
+      memcpy(text, "k = ", 4);
+      memset(text + 4, 'x', i);
+      for (j = 0; j < 2; j++)
+      {
+         config_file_t *cfg;
+         struct config_entry_list *entry;
+         strcpy(text + 4 + i, j ? "\n" : "");
+         cfg = cfg_from(text);
+         entry = config_get_entry(cfg, "k");
+         if (!entry || !entry->value || strlen(entry->value) != i
+               || memcmp(entry->value, text + 4, i))
+            abort();
+         config_file_free(cfg);
+      }
+   }
    /* Exercise each delimiter position in a mixed word, including
     * a comment stripped to NUL before the newline boundary. */
    for (i = 1; i < 3 * sizeof(size_t); i++)

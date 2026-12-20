@@ -616,9 +616,17 @@ static char *config_file_strip_comment(char *str)
  * hosts the lowest set bit therefore identifies the first delimiter.
  * Elsewhere finish the mixed word with the scalar scan, also used
  * when there is no known newline boundary. */
-static INLINE char *config_file_graph_end(char *line, const char *end)
+static INLINE char *config_file_graph_end(char *line, const char *end,
+      bool value)
 {
-   while (end && (size_t)(end - line) >= sizeof(size_t))
+   /* Values can span many words. Compute their loop bound once,
+    * including the readable NUL that replaced the newline. Short
+    * keys keep the direct distance check. Both callers pass a
+    * constant so the compiler can specialize the loop. */
+   size_t remaining = end ? (size_t)(end - line) + 1 : 0;
+   const char *stop = line + (remaining - remaining % sizeof(size_t));
+   while (value ? line != stop
+                : end && (size_t)(end - line) >= sizeof(size_t))
    {
       const size_t ones = (size_t)-1 / 255;
       size_t word;
@@ -663,13 +671,10 @@ static INLINE char *config_file_extract_value(char *line, size_t *len,
       else
          n = end ? (size_t)(end - line) : strlen(line);
    }
-   else if (CONFIG_FILE_ISGRAPH(*line))
-   {
-      /* Keep single-digit settings on the scalar path. */
-      n = 1;
-      if (CONFIG_FILE_ISGRAPH(line[1]))
-         n = (size_t)(config_file_graph_end(line + 2, limit) - line);
-   }
+   else if (limit && limit - line <= 1)
+      n = CONFIG_FILE_ISGRAPH(*line);
+   else
+      n = (size_t)(config_file_graph_end(line, limit, true) - line);
 
    line[n] = '\0';
    *len = n;
@@ -1241,7 +1246,7 @@ static bool config_file_parse_line(config_file_t *conf,
     * allocated. */
    {
       const char *key_start = line;
-      line = config_file_graph_end(line, end);
+      line = config_file_graph_end(line, end, false);
       idx = (size_t)(line - key_start);
       if (idx == 0)
          return false;
