@@ -2032,19 +2032,26 @@ void menu_system_icon_render(uint32_t *pixels, unsigned id,
       enum menu_art_style style)
 {
    unsigned platform = id % MENU_PLATFORM_COUNT;
-   memset(pixels, 0, MENU_ART_SIZE*MENU_ART_SIZE*sizeof(*pixels));
-   if (style != MENU_ART_SPRITE || !menu_art_console(pixels, platform))
+#if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
+   if (id == MENU_PLATFORM_SATURN && style != MENU_ART_SPRITE)
+      menu_mono_saturn(pixels, MENU_ART_SIZE);
+   else
+#endif
    {
+      memset(pixels, 0, MENU_ART_SIZE*MENU_ART_SIZE*sizeof(*pixels));
+      if (style != MENU_ART_SPRITE || !menu_art_console(pixels, platform))
+      {
 #if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
-      if (!menu_system_outline(pixels, id))
+         if (!menu_system_outline(pixels, id))
 #endif
-         ozone_system_mask(pixels, platform);
+            ozone_system_mask(pixels, platform);
+      }
+      ozone_icon_resolve(pixels);
+#if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
+      if (style != MENU_ART_SPRITE)
+         menu_system_finish_mask(pixels, id);
+#endif
    }
-   ozone_icon_resolve(pixels);
-#if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
-   if (style != MENU_ART_SPRITE)
-      menu_system_finish_mask(pixels, id);
-#endif
    if (style == MENU_ART_MATERIAL)
       menu_art_material(pixels, platform);
    else if (style != MENU_ART_MONO)

@@ -25,6 +25,21 @@ static void xmb_mono_key(uint32_t *pixels, bool hover)
       }
 }
 
+static bool xmb_mono_draw_icon(struct gfx_mono_work *work, size_t i)
+{
+   const char *name = xmb_mono_icons[i].name;
+   if (string_is_equal(name, "Sega - Saturn.png"))
+      menu_mono_saturn(work->pixels, GFX_MONO_SIDE);
+   else
+   {
+      if (!gfx_mono_outline(work, xmb_mono_points + xmb_mono_icons[i].start,
+               xmb_mono_icons[i].count))
+         return false;
+      menu_mono_finish(work->pixels, GFX_MONO_SIDE, name);
+   }
+   return true;
+}
+
 static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name)
 {
    size_t i;
@@ -41,11 +56,7 @@ static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name)
    i = xmb_mono_find(name);
    if (i == ARRAY_SIZE(xmb_mono_icons))
       return 0;
-   if (!gfx_mono_outline(work, xmb_mono_points + xmb_mono_icons[i].start,
-            xmb_mono_icons[i].count))
-      return 0;
-   menu_mono_finish(work->pixels, GFX_MONO_SIDE, name);
-   return GFX_MONO_SIDE;
+   return xmb_mono_draw_icon(work, i) ? GFX_MONO_SIDE : 0;
 }
 
 #ifdef HAVE_GFX_WIDGETS
@@ -63,13 +74,11 @@ bool xmb_monochrome_image(const char *filename, struct texture_image *img)
    work = (struct gfx_mono_work*)malloc(sizeof(*work));
    if (!work)
       return false;
-   if (!gfx_mono_outline(work, xmb_mono_points + xmb_mono_icons[i].start,
-            xmb_mono_icons[i].count))
+   if (!xmb_mono_draw_icon(work, i))
    {
       free(work);
       return false;
    }
-   menu_mono_finish(work->pixels, GFX_MONO_SIDE, filename);
    /* Scaling and queued uploads take ownership of the pixel buffer. */
    img->pixels = (uint32_t*)malloc(sizeof(work->pixels));
    if (img->pixels)

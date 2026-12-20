@@ -203,6 +203,16 @@ static void check_icon_masks(void)
             && (buffer[1 + (92 / step) * OZONE_ICON_SIZE + 114 / step] >> 24) > 160
             && (buffer[1 + (80 / step) * OZONE_ICON_SIZE + 136 / step] >> 24) < 64,
             "Xbox 360 Guide ring separates the four player indicators");
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_SATURN);
+      pad = 1 + (136 / step) * OZONE_ICON_SIZE;
+      CHECK((buffer[pad + 62 / step] >> 24) > 160
+            && (buffer[pad + 74 / step] >> 24) < 64
+            && !(buffer[pad + 88 / step] >> 24),
+            "Saturn rocker has a recessed centre, cross and rim");
+      CHECK(!(buffer[1 + (158 / step) * OZONE_ICON_SIZE + 128 / step] >> 24)
+            && !(buffer[1 + (118 / step) * OZONE_ICON_SIZE + 184 / step] >> 24)
+            && !(buffer[1 + (142 / step) * OZONE_ICON_SIZE + 195 / step] >> 24),
+            "Saturn Start and staggered button rows follow the Japanese pad");
       ozone_sidebar_mask(buffer + 1, OZ_SYS_C128);
       CHECK((buffer[1 + (150 / step) * OZONE_ICON_SIZE + 10 / step] >> 24) == 128,
             "Commodore 128 case has a half-opacity rim");

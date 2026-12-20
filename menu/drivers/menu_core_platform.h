@@ -462,6 +462,7 @@ enum menu_art_style
 unsigned menu_playlist_icon_id(const char *name);
 const uint32_t *menu_system_contour(unsigned id, unsigned *count);
 
+void menu_mono_saturn(uint32_t *pixels, unsigned side);
 void menu_system_finish_mask(uint32_t *pixels, unsigned id);
 void menu_system_icon_render(uint32_t *pixels, unsigned id,
       enum menu_art_style style);

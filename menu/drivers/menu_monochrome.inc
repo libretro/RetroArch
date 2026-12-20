@@ -237,6 +237,103 @@ static void menu_mono_x360(uint32_t *p, unsigned side)
    }
 }
 
+/* Japanese Saturn pad, mirrored about the centre of the 256-unit canvas. */
+void menu_mono_saturn(uint32_t *p, unsigned side)
+{
+   static const unsigned buttons[][3] = {
+      {171,158,12}, {195,142,12}, {222,131,12},
+      {163,134,9}, {184,118,9}, {208,108,9}
+   };
+   unsigned step = 256 / side;
+   unsigned x, y, i, j;
+   for (i = 0; i < side * side; i++)
+      p[i] = 0xffffffu;
+   /* Sample the shell vertically. The shoulders sit above the lip
+    * of the faceplate and the lower grips turn up into a shallow arch. */
+   for (x = 10 / step; x < side / 2; x++)
+   {
+      unsigned column[136] = {0};
+      for (i = 0; i < 4; i++)
+      {
+         double d = 128 - (x + (i + 0.5) / 4) * step;
+         double t = (d - 54) / 64;
+         double g = (d - 84) / 34;
+         double c = (d - 68) / 25;
+         double top = d < 54 ? 66 + 8 * (1 - d*d/2916) * (1 - d*d/2916)
+               : 151 - 85 * sqrt(1 - t*t);
+         double bottom = d < 66 ? 168 + 20 * d*d/4356
+               : 151 + 44 * sqrt(1 - g*g);
+         double cap = fabs(c) < 1 ? top - 6 * sqrt(1 - c*c) : top;
+         double lip = 84 + 10 * d*d/10000;
+         double base = 193 - 10 * d*d/10000;
+         if (d > 76)
+         {
+            double q = (d - 76) / 35;
+            double extent = q < 1 ? sqrt(1 - q*q) : 0;
+            lip += 43 * (1 - extent);
+            base -= 43 * (1 - extent);
+         }
+         for (j = 60 / step; j < 196 / step; j++)
+         {
+            double v = (j + 0.5) * step;
+            double opacity = MIN(1.0, MAX(0.0, (v - cap) / step + 0.5))
+                  * MIN(1.0, MAX(0.0, (bottom - v) / step + 0.5));
+            double shoulder = MIN(1.0, MAX(0.0, (v - top) / step + 0.5));
+            double face = MIN(1.0, MAX(0.0, (MIN(v - lip, base - v) / step + 0.5)));
+            double tone = 150 + 59 * shoulder + 46 * face;
+            if (cap < top - 1)
+               tone -= 140 * MAX(0.0, MIN(1.0, (1.25 - fabs(v - top)) / step + 0.5));
+            column[j - 60 / step] += (unsigned)(opacity * tone + 0.5);
+         }
+      }
+      for (y = 60 / step; y < 196 / step; y++)
+         p[y * side + x] = p[y * side + side - 1 - x] =
+               (((column[y - 60 / step] + 2) / 4) << 24) | 0xffffffu;
+   }
+
+   /* Two staggered arcs of buttons and a horizontal Start oval. */
+   for (i = 0; i <= ARRAY_SIZE(buttons); i++)
+   {
+      bool start = i == ARRAY_SIZE(buttons);
+      unsigned cx = start ? 128 : buttons[i][0];
+      unsigned cy = start ? 158 : buttons[i][1];
+      unsigned r = start ? 11 : buttons[i][2];
+      for (y = (cy - r - 1) / step; y <= (cy + r) / step; y++)
+         for (x = (cx - r - 1) / step; x <= (cx + r) / step; x++)
+         {
+            double dx = (x + 0.5) * step - cx;
+            double dy = ((y + 0.5) * step - cy) * (start ? 2 : 1);
+            double a = (sqrt(dx*dx + dy*dy) - r) / step + 0.5;
+            if (a < 1)
+               p[y * side + x] = ((unsigned)(MAX(0.0, a) * 255 + 0.5) << 24) | 0xffffffu;
+         }
+   }
+
+   /* A continuous disc with a raised cross and a thumb recess. */
+   for (y = 106 / step; y < 166 / step; y++)
+      for (x = 32 / step; x < 92 / step; x++)
+      {
+         unsigned coverage = 0;
+         for (j = 0; j < 4; j++)
+            for (i = 0; i < 4; i++)
+            {
+               int dx = abs((int)((8*x + 2*i + 1) * step) - 62*8);
+               int dy = abs((int)((8*y + 2*j + 1) * step) - 136*8);
+               int r2 = dx*dx + dy*dy;
+               int u = MAX(14*8 - dx, 0);
+               int v = MAX(14*8 - dy, 0);
+               if (r2 >= 29*29*64)
+                  coverage += 255;
+               else if (r2 < 4*4*64)
+                  coverage += 190;
+               else if (r2 < 26*26*64)
+                  coverage += u*u + v*v > 7*7*64 ? 36 : 144;
+            }
+         p[y * side + x] = (((coverage + 8) / 16) << 24) | 0xffffffu;
+      }
+}
+
+
 static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
 {
    unsigned x, y;
