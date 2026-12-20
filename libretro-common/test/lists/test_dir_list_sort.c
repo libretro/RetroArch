@@ -217,6 +217,10 @@ START_TEST(test_sort_matches_plain)
    dir_list_sort(&empty, false);
    dir_list_sort_ignore_ext(&empty, true);
    ck_assert_uint_eq(empty.size, 0);
+   /* Exercise both sides of the direct comparison thresholds with
+    * a shared folder and title. check_same also checks restoration. */
+   for (round = 2; round <= 7; round++)
+      run(5, round);
    for (kind = 0; kind < 7; kind++)
       for (round = 0; round < 40; round++)
       {

@@ -455,9 +455,25 @@ static void dir_list_sort_by(struct string_list *list, bool dir_first,
       }
    if (skip < 4)
       skip = 0;
+   /* Small lists can use the original names without building keys.
+    * Omit the same shared prefix so comparisons stay short. When
+    * ignoring extensions, repeated stem lookups cost more, so
+    * switch to keys sooner. */
+   if (list->size <= (ignore_ext ? 4u : 6u))
+   {
+      if (skip)
+      {
+         for (i = 0; i < list->size; i++)
+            list->elems[i].data += skip;
+         shift += skip;
+      }
+      keys = NULL;
+      goto sort;
+   }
    keys = dir_list_sort_keys_alloc(list, sizeof(char*), skip);
    dir_list_sort_keys_fill_internal(list, keys, NULL, NULL,
          ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip);
+sort:
    qsort(list->elems, list->size, sizeof(struct string_list_elem),
          keys ? (dir_first ? qstrcmp_key_dir_short : qstrcmp_key_short)
               : cmp);
