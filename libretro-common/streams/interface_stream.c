@@ -343,7 +343,7 @@ int64_t intfstream_seek(
    {
       case INTFSTREAM_FILE:
          {
-            int seek_position = 0;
+            int seek_position;
             switch (whence)
             {
                case SEEK_SET:
@@ -355,6 +355,8 @@ int64_t intfstream_seek(
                case SEEK_END:
                   seek_position = RETRO_VFS_SEEK_POSITION_END;
                   break;
+               default:
+                  return -1;
             }
             return (int64_t)filestream_seek(intf->u.file, (int64_t)offset,
                   seek_position);
@@ -384,8 +386,7 @@ int64_t intfstream_seek(
                default:
                   return -1;
             }
-            if (      origin + offset < 0
-                  || (uint64_t)(origin + offset) > intf->u.buffered.size)
+            if (offset < -origin || offset > (int64_t)intf->u.buffered.size - origin)
                return -1;
             /* Purely logical: a seek back into the window costs
              * nothing, and one outside it is paid for by the refill
