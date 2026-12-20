@@ -514,6 +514,56 @@ opened:
 #include "menu_tiles.inc"
 
 #if defined(HAVE_OZONE) || defined(HAVE_XMB)
+/* Signed distance to a rounded rectangle, given half extents. */
+static double menu_tile_box_distance(double x, double y,
+      double w, double h, double radius)
+{
+   double dx = fabs(x) - w + radius;
+   double dy = fabs(y) - h + radius;
+   if (dx <= 0.0 || dy <= 0.0)
+      return MAX(dx, dy) - radius;
+   return sqrt(dx * dx + dy * dy) - radius;
+}
+
+/* Separate masks let selection and hover change the two ink colours
+ * without rerasterising the archive. The zipper needs only half the width. */
+static void menu_tile_archive_mask(uint32_t *pixels, unsigned width)
+{
+   unsigned x, y;
+   for (y = 0; y < 256; y++)
+      for (x = 0; x < width; x++)
+      {
+         double u = x + 0.5 - width * 0.5;
+         double v = y + 0.5;
+         double d;
+         if (width == 256)
+            d = menu_tile_box_distance(u, v - 128, 90, 106, 16);
+         else if (y < 118)
+         {
+            /* Alternating teeth meet along a continuous spine. */
+            int row = y < 22 ? 0 : (int)(y - 22) / 12;
+            double tooth = menu_tile_box_distance(u + (row & 1 ? -7 : 7),
+                  v - (28 + 12 * row), 18, 5, 3);
+            double spine = MAX(fabs(u) - 6, 22 - v);
+            d = MIN(tooth, spine);
+         }
+         else if (y < 143)
+         {
+            double slider = menu_tile_box_distance(u, v - 128, 29, 10, 9);
+            double neck = MAX(fabs(u) - 12, 128 - v);
+            d = MIN(slider, neck);
+         }
+         else
+         {
+            double pull = menu_tile_box_distance(u, v - 172, 25, 29, 9);
+            double hole = menu_tile_box_distance(u, v - 177, 14, 12, 5);
+            d = MAX(pull, -hole);
+         }
+         pixels[y * width + x] = 0x00ffffffu |
+               ((uint32_t)(255.0 * MAX(0.0, MIN(1.0, 0.5 - d)) + 0.5) << 24);
+      }
+}
+
 /* White coverage masks for the browser. The toolbar uses a 128-unit
  * grid. The parent arrow occupies three quarters of its 256px tile. */
 static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
@@ -600,6 +650,8 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
 static uintptr_t menu_tile_texture(void *data, unsigned type)
 {
    menu_tile_icon_set_t *icons = (menu_tile_icon_set_t*)data;
+   if (type == FILE_TYPE_CARCHIVE && icons->theme.zipper_icon)
+      return GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_ARCHIVE]);
    return type == FILE_TYPE_PARENT_DIRECTORY
          ? GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PARENT]) : 0;
 }
@@ -618,13 +670,21 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons)
       struct texture_image img = {0};
       img.width = img.height = i == MENU_TILE_PARENT ? 256 : 128;
       img.pixels = pixels;
-      menu_tile_mask(pixels, i, img.width);
+      if (i == MENU_TILE_ARCHIVE || i == MENU_TILE_ZIPPER)
+      {
+         img.width  = i == MENU_TILE_ARCHIVE ? 256 : 128;
+         img.height = 256;
+         menu_tile_archive_mask(pixels, img.width);
+      }
+      else
+         menu_tile_mask(pixels, i, img.width);
       gfx_surface_submit_image_now_borrowed(
             gfx_surface_still(&icons->surfaces[i], filter), &img);
    }
    free(pixels);
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
+   theme->zipper_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_ZIPPER]);
    theme->check_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_CHECK]);
    theme->play_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PLAY]);
    theme->search_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_SEARCH]);

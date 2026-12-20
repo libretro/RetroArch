@@ -22,6 +22,7 @@ typedef struct menu_tiles_theme
    uintptr_t view_icon[2]; /* Tiles, list */
    uintptr_t check_icon;
    uintptr_t chevron_icon;
+   uintptr_t zipper_icon;
    void (*draw_switch)(void *userdata, video_frame_info_t *info,
          int x, int y, unsigned size, bool on, float *progress);
 } menu_tiles_theme_t;
@@ -34,6 +35,7 @@ enum menu_tile_icon
    MENU_TILE_PARENT, MENU_TILE_SEARCH,
    MENU_TILE_ASCENDING, MENU_TILE_DESCENDING,
    MENU_TILE_GRID, MENU_TILE_LIST, MENU_TILE_PLAY, MENU_TILE_CHECK,
+   MENU_TILE_ARCHIVE, MENU_TILE_ZIPPER,
    MENU_TILE_ICON_COUNT
 };
 
