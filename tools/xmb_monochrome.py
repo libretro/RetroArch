@@ -1606,9 +1606,130 @@ def electronic_book_paths(content):
     yield arc(218, 156, 7, 1, 3, 24)
 
 
+def sega_pad(saturn):
+    if saturn:
+        side = (curve((128, 68), (112, 68), (87, 56), (68, 56))
+                + curve((68, 56), (40, 56), (12, 132), (12, 164), 36)
+                + curve((12, 164), (12, 188), (29, 200), (48, 200))
+                + curve((48, 200), (62, 200), (102, 160), (128, 160)))
+        yield side + mirrored(side)
+        yield [(x, 146+(y-146)/4) for x, y in arc(128, 146, 8, 0, 4, 40)[:-1]]
+        buttons = ((156, 116, 8), (176, 104, 8), (196, 92, 8),
+                   (164, 144, 12), (188, 124, 12), (216, 112, 12))
+    else:
+        # The right grip has a steeper inner slope than the left.
+        yield (curve((128, 48), (73, 48), (4, 76), (4, 132), 40)
+               + curve((4, 132), (4, 185), (33, 208), (52, 208), 32)
+               + curve((52, 208), (74, 208), (72, 179), (92, 171))
+               + curve((92, 171), (112, 162), (144, 161), (166, 172))
+               + curve((166, 172), (182, 180), (176, 208), (196, 208))
+               + curve((196, 208), (214, 208), (252, 186), (252, 132), 32)
+               + curve((252, 132), (252, 76), (183, 48), (128, 48), 40))
+        yield arc(172, 101, 4, 0.705, 2.705) + arc(188, 93, 4, 2.705, 4.705)
+        buttons = ((168, 140, 12), (196, 128, 12), (224, 116, 12))
+    for x, y, r in buttons:
+        yield arc(x, y, r, 0, 4, 48)[:-1]
+
+    # Rotate a flat-ended arm with rounded corners around the D-pad hub.
+    cy, w = (128, 6) if saturn else (132, 8)
+    arm = (arc(4-w, -16, 4, 2, 3) + arc(w-4, -16, 4, 3, 4) + [(w, -w)])
+    pad = []
+    for _ in range(4):
+        pad.extend((60+x, cy+y) for x, y in arm)
+        arm = [(-y, x) for x, y in arm]
+    yield pad
+
+
+def sega_early_pad(master):
+    if master:
+        # Split the housing along its inset panel lines.
+        yield arc(16, 84, 4, 2, 3) + [(24, 80), (24, 176)] + arc(16, 172, 4, 1, 2)
+        yield ([(28, 80), (116, 80)] + arc(120, 108, 4, 2, 1)
+               + [(244, 112), (244, 164)] + arc(120, 168, 4, 3, 2)
+               + [(116, 176), (28, 176)])
+        yield [(120, 80)] + arc(240, 84, 4, 3, 4) + [(244, 108), (120, 108)]
+        yield [(120, 168), (244, 168)] + arc(240, 172, 4, 0, 1) + [(120, 176)]
+        yield box(196, 116, 32, 4)
+        for x in (176, 212):
+            yield box(x-16, 124, 32, 32)
+            yield arc(x, 140, 12, 0, 4, 48)[:-1]
+        cx, cy = 74, 130
+        for r in (34, 10):
+            yield arc(cx, cy, r, 0, 4, 80)[:-1]
+    else:
+        yield box(12, 80, 232, 96, 16)
+        yield box(152, 92, 68, 12, 4)
+        for x in (152, 196):
+            yield box(x, 120, 24, 36, 12)
+        cx, cy = 68, 128
+        for r in (32, 8):
+            yield arc(cx, cy, r, 0, 4, 80)[:-1]
+    key = box(-2, -26, 4, 12) if master else box(-4, -28, 8, 16, 4)
+    for _ in range(4):
+        yield [(cx+x, cy+y) for x, y in key]
+        key = [(-y, x) for x, y in key]
+    if master:
+        for x in (-1, 1):
+            for y in (-1, 1):
+                yield [(cx+x*u, cy+y*v) for u, v in ((18, 18), (14, 10), (10, 14))]
+
+
+def sega_cartridge(system):
+    if system == "Mega Drive - Genesis":
+        side = (arc(28, 64, 4, 2, 3) + [(56, 60)] + arc(64, 172, 8, 2, 1))
+        yield [(24, 200)] + side + mirrored(side) + [(232, 200)]
+        yield [(64, 60), (192, 60)] + arc(188, 168, 4, 0, 1) + arc(68, 168, 4, 1, 2)
+    elif system == "32X":
+        side = (arc(32, 68, 8, 2, 3) + [(46, 60)]
+                + arc(52, 67, 8, 2.54, 1.94)
+                + curve((52, 152), (54, 171), (82, 172), (128, 172)))
+        edge = (arc(28, 192, 4, 1, 2) + [(24, 188)]
+                + arc(43, 175, 9, 0.88, -0.1) + arc(28, 76, 8, -0.1, -1))
+        yield edge + side + mirrored(edge + side)
+        rail = [(24, 76), (28, 76), (44, 176), (24, 180)]
+        yield rail
+        yield mirrored(rail)
+        label = ([(58, 60), (52, 66)]
+                 + curve((60, 150), (61, 164), (88, 164), (128, 164)))
+        yield label + mirrored(label)
+        for x in range(76, 177, 20):
+            yield box(x, 180, 4, 12, 2)
+    elif system == "SG-1000":
+        side = [(60, 28)] + arc(56, 32, 4, 3, 2)
+        for y in range(40, 104, 8):
+            side += [(52, y), (48, y), (48, y+4), (52, y+4)]
+        side += arc(56, 224, 4, 2, 1)
+        yield side + mirrored(side) + [(196, 32), (60, 32)]
+        yield box(60, 36, 136, 108, 4)
+        yield box(68, 44, 120, 92, 4)
+    else:
+        side = arc(26, 62, 2, 3, 2)
+        for y in (100, 108):
+            side += [(24, y), (28, y), (28, y+4), (24, y+4)]
+        side += arc(26, 194, 2, 2, 1)
+        yield side + mirrored(side)
+        yield box(28, 64, 200, 28, 4)
+        yield box(36, 72, 184, 12, 4)
+
+
+def sega_console_paths(system, content):
+    if content:
+        if system in ("Saturn", "Sega Saturn", "Mega-CD - Sega CD", "Sega Mega CD + Sega CD"):
+            return browser_paths("disc.png")
+        return sega_cartridge(system)
+    if system in ("Master System - Mark III", "SG-1000"):
+        return sega_early_pad(system == "Master System - Mark III")
+    return sega_pad(system in ("Saturn", "Sega Saturn"))
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
-    if console:
+    sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
+                        r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
+                        r"(-content)?[.]png", name)
+    if sega:
+        paths = sega_console_paths(sega.group(1), bool(sega.group(2)))
+    elif console:
         paths = (browser_paths("disc.png") if console.group(2)
                  else playstation_pad(int(console.group(1) or 1)))
     elif name.startswith(("Sony - PlayStation (PS one Classics)", "Sony - PlayStation 3 (",
