@@ -1709,6 +1709,59 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_LATENCY)
+   {
+      mui_icon_category_clear(pixels);
+      /* The crown has half-pixel edges and quarter-covered corners. */
+      for (y = 5; y <= 10; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         row[23] = row[40] = y == 10 ? 0x3fffffffu : 0x7fffffffu;
+         for (x = 24; x < 40; x++)
+            row[x] = y == 10 ? 0x7fffffffu : 0xffffffffu;
+      }
+
+      /* Mirror the dial about (32, 36). Only the upper right quadrant
+       * adds the button and the part of the hand outside the pivot. */
+      for (y = 0; y < 22; y++)
+         for (x = 0; x <= y; x++)
+         {
+            unsigned dial = 0, detail = 0;
+            int sx, sy;
+            uint32_t face, hand;
+            for (sy = 1; sy < 4; sy += 2)
+               for (sx = 1; sx < 4; sx += 2)
+               {
+                  int dx = 4 * x + sx;
+                  int dy = 4 * y + sy;
+                  int r2 = dx * dx + dy * dy;
+                  if ((r2 >= 64 * 64 && r2 < 88 * 88) || r2 < 15 * 15)
+                     dial++;
+                  else if ((abs(dx - dy) < 22 && dx + dy >= 112 && dx + dy < 150)
+                        || (abs(dx - dy) < 15 && dx + dy < 70))
+                     detail++;
+               }
+            if (!dial && !detail)
+               continue;
+            face = 0x00ffffffu | ((dial * 255 / 4) << 24);
+            hand = 0x00ffffffu | (((dial + detail) * 255 / 4) << 24);
+            pixels[(35 - y) * 64 + 31 - x] =
+                  pixels[(36 + y) * 64 + 31 - x] =
+                  pixels[(36 + y) * 64 + 32 + x] = face;
+            pixels[(35 - y) * 64 + 32 + x] = hand;
+
+            /* The hand and button also reflect across the diagonal. */
+            if (x != y)
+            {
+               pixels[(35 - x) * 64 + 31 - y] =
+                     pixels[(36 + x) * 64 + 31 - y] =
+                     pixels[(36 + x) * 64 + 32 + y] = face;
+               pixels[(35 - x) * 64 + 32 + y] = hand;
+            }
+         }
+      return;
+   }
+
    /* The palette rim and side wells are symmetric on both axes.
     * Only the top wells and lower right thumb notch differ. */
    if (id == MUI_TEXTURE_APPEARANCE)
@@ -2080,17 +2133,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (ax < 68 && dy < 32 && (cy >= 0 || dx * dx + cy * cy < 68 * 68))
                         || (dy >= 32 && dy < 64 && ax < 68 + (dy - 32) && ax < 92)
                         || (dy >= 80 && dx * dx + (dy - 80) * (dy - 80) < 26 * 26);
-               }
-               else if (id == MUI_TEXTURE_LATENCY)
-               {
-                  /* Stopwatch face, crown, side button and angled hand. */
-                  int cy = dy - 16;
-                  int r2 = dx * dx + cy * cy;
-                  coverage += (r2 >= 64 * 64 && r2 < 88 * 88)
-                        || (abs(dx) < 34 && dy >= -108 && dy < -86)
-                        || (dx > 0 && abs(dx + cy) < 22 && dx - cy >= 112 && dx - cy < 150)
-                        || (r2 < 15 * 15)
-                        || (abs(dx + cy) < 15 && dx >= 0 && dx - cy < 70);
                }
                else if (id == MUI_TEXTURE_POWER_MANAGEMENT)
                {
