@@ -1379,6 +1379,31 @@ static VIDEO_NOINLINE size_t setting_format_uint(char *s, size_t len,
    return size;
 }
 
+/* Keep the full formatted length even if the number alone fills s. */
+static VIDEO_NOINLINE size_t setting_format_unit(char *s, size_t len,
+      unsigned value, const char *unit, bool space)
+{
+   size_t n = setting_format_uint(s, len, value);
+   if (space)
+   {
+      if (n + 1 < len)
+         s[n] = ' ';
+      n++;
+   }
+   while (*unit)
+   {
+      if (n + 1 < len)
+         s[n] = *unit;
+      n++;
+      unit++;
+   }
+   if (n < len)
+      s[n] = '\0';
+   else if (len)
+      s[len - 1] = '\0';
+   return n;
+}
+
 static VIDEO_NOINLINE size_t setting_format_int(char *s, size_t len, int value)
 {
    if (value >= 0)
@@ -4868,9 +4893,9 @@ static size_t setting_video_screen_inset_text(const rarch_setting_t *setting,
             sizeof(text));
    }
    else
-      snprintf(text, sizeof(text), "%u%%", given ? given
+      setting_format_unit(text, sizeof(text), given ? given
             : pref == VIDEO_SCREEN_PREF_SIZE ? VIDEO_SCREEN_SIZE_DEFAULT
-            : VIDEO_SCREEN_OPACITY_DEFAULT);
+            : VIDEO_SCREEN_OPACITY_DEFAULT, "%", false);
    if (!value)
       return snprintf(s, len, msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_INSET_DEFAULT), text);
@@ -5819,7 +5844,7 @@ VIDEO_NOINLINE size_t menu_setting_format_headset_rate(unsigned rate, char *s, s
       case VIDEO_OPENXR_REFRESH_HEADSET:
          return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_REFRESH_HEADSET, s, len);
    }
-   return snprintf(s, len, "%u Hz", rate);
+   return setting_format_unit(s, len, rate, "Hz", true);
 }
 
 static size_t setting_get_string_representation_video_openxr_refresh_rate(
@@ -5923,7 +5948,7 @@ static size_t setting_get_string_representation_percentage(rarch_setting_t *sett
       char *s, size_t len)
 {
    if (setting)
-      return snprintf(s, len, "%u%%", setting_uint_get(setting));
+      return setting_format_unit(s, len, setting_uint_get(setting), "%", false);
    return 0;
 }
 
@@ -9734,7 +9759,7 @@ static size_t setting_get_string_representation_video_frame_delay(
                value,
                (unsigned)(1 / settings->floats.video_refresh_rate * 1000 * (value / 100.0f)));
       else
-         _len = snprintf(s, len, "%ums", value);
+         _len = setting_format_unit(s, len, value, "ms", false);
       return _len;
    }
 
@@ -10088,7 +10113,7 @@ static size_t setting_get_string_representation_int_video_dlss_nr_skin_structure
       if (v < 0)
          return setting_copy_message(
                MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_SKIN_STRUCTURE_FOLLOW, s, len);
-      return snprintf(s, len, "%d%%", v);
+      return setting_format_unit(s, len, (unsigned)v, "%", false);
    }
    return 0;
 }
@@ -10329,9 +10354,9 @@ static size_t setting_get_string_representation_uint_autosave_interval(
    if (!seconds)
       return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
    if (seconds < 60)
-      return snprintf(s, len, "%u %s", seconds, msg_hash_to_str(seconds == 1
+      return setting_format_unit(s, len, seconds, msg_hash_to_str(seconds == 1
             ? MENU_ENUM_LABEL_VALUE_TIME_UNIT_SECONDS_SINGLE
-            : MENU_ENUM_LABEL_VALUE_SECONDS));
+            : MENU_ENUM_LABEL_VALUE_SECONDS), true);
 
    /* Durations can exceed a day. Keep the hours unbounded. */
    return snprintf(s, len, "%u:%02u:%02u",
@@ -10978,14 +11003,12 @@ static size_t setting_get_string_representation_uint_playlist_show_history_icons
 static size_t setting_get_string_representation_uint_menu_screensaver_timeout(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   size_t _len;
    if (!setting)
       return 0;
    if (*setting->value.target.unsigned_integer == 0)
       return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
-   _len  = snprintf(s, len, "%u ", *setting->value.target.unsigned_integer);
-   _len += strlcpy(s + _len, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SECONDS), len - _len);
-   return _len;
+   return setting_format_unit(s, len, *setting->value.target.unsigned_integer,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SECONDS), true);
 }
 
 #if defined(HAVE_MATERIALUI) || defined(HAVE_XMB) || defined(HAVE_OZONE)
