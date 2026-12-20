@@ -4308,6 +4308,7 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
       }
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR)
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_INPUT_MENU_SETTINGS_LIST_STR)
 #ifdef HAVE_OVERLAY
              || (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_OVERLAY_SETTINGS_LIST_STR)
                  && config_get_ptr()->bools.input_overlay_enable)
@@ -4327,6 +4328,9 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_SAVING_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CLOUD_SYNC_SETTINGS_LIST_STR);
 #endif
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_INPUT_SETTINGS_LIST_STR))
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_INPUT_TURBO_FIRE_SETTINGS_LIST_STR)
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_INPUT_MENU_SETTINGS_LIST_STR);
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
 #ifdef HAVE_MICROPHONE
@@ -4662,6 +4666,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_PLAYLIST_THUMBNAIL_OTHER_REGIONS:
          return 47;
       case MENU_ENUM_LABEL_MENU_SINGLECLICK_PLAYLISTS:
+      case MENU_ENUM_LABEL_MENU_ALLOW_TABS_BACK:
          return 48;
       case MENU_ENUM_LABEL_HISTORY_LIST_ENABLE:
       case MENU_ENUM_LABEL_CONTENT_HISTORY_SIZE:
@@ -5676,6 +5681,37 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST:
       case MENU_ENUM_LABEL_PLAYLIST_MANAGER_CLEAN_PLAYLIST:
          return 257;
+
+      /* Turbo Fire and Menu Controls */
+      case MENU_ENUM_LABEL_INPUT_TURBO_ENABLE:
+      case MENU_ENUM_LABEL_INPUT_TURBO_MODE:
+         return 258;
+      case MENU_ENUM_LABEL_INPUT_TURBO_BIND:
+      case MENU_ENUM_LABEL_INPUT_TURBO_BUTTON:
+      case MENU_ENUM_LABEL_INPUT_TURBO_ALLOW_DPAD:
+         return 259;
+      case MENU_ENUM_LABEL_INPUT_TURBO_PERIOD:
+      case MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE:
+         return 260;
+      case MENU_ENUM_LABEL_MOUSE_ENABLE:
+      case MENU_ENUM_LABEL_POINTER_ENABLE:
+         return 261;
+      case MENU_ENUM_LABEL_MENU_INPUT_SWAP_OK_CANCEL:
+      case MENU_ENUM_LABEL_MENU_INPUT_SWAP_SCROLL:
+         return 262;
+      case MENU_ENUM_LABEL_INPUT_UNIFIED_MENU_CONTROLS:
+      case MENU_ENUM_LABEL_INPUT_ALL_USERS_CONTROL_MENU:
+         return 263;
+      case MENU_ENUM_LABEL_MENU_SCROLL_QUICK:
+      case MENU_ENUM_LABEL_MENU_SCROLL_FAST:
+      case MENU_ENUM_LABEL_MENU_SCROLL_DELAY:
+         return 264;
+      case MENU_ENUM_LABEL_INPUT_DISABLE_INFO_BUTTON:
+      case MENU_ENUM_LABEL_INPUT_DISABLE_SEARCH_BUTTON:
+         return 265;
+      case MENU_ENUM_LABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU:
+      case MENU_ENUM_LABEL_INPUT_DISABLE_RIGHT_ANALOG_IN_MENU:
+         return 266;
       default:
          return 7;
    }
