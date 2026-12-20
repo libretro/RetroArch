@@ -11291,6 +11291,7 @@ static uint32_t *settings_lazy_names;
 static uint16_t *settings_lazy_offsets;
 static rarch_setting_t *settings_lazy_token;
 static rarch_setting_t *settings_lazy_last;
+static rarch_setting_t *settings_lazy_recent[64];
 
 static uint32_t settings_lazy_hash(const char *s)
 {
@@ -11304,6 +11305,7 @@ static void settings_lazy_free(void)
 {
    unsigned k;
    settings_lazy_last = NULL;
+   memset(settings_lazy_recent, 0, sizeof(settings_lazy_recent));
    for (k = 0; k < 64; k++)
    {
       if (settings_lazy_lists[k])
@@ -11456,27 +11458,40 @@ rarch_setting_t *menu_setting_find(const char *label)
    return NULL;
 }
 
-rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
+static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_enum(
+      enum msg_hash_enums enum_idx)
+{
+   unsigned bucket = (unsigned)enum_idx % ARRAY_SIZE(settings_lazy_recent);
+   rarch_setting_t *setting = settings_lazy_recent[bucket];
+   unsigned slot = (unsigned)enum_idx - settings_lazy_enum_base;
+   uint8_t b;
+
+   if (setting && setting->enum_idx == enum_idx)
+      return setting;
+   if (slot >= settings_lazy_enum_count || !(b = settings_lazy_enum2b[slot]))
+      return NULL;
+   if (!(setting = settings_lazy_get((unsigned)b - 1)))
+      return NULL;
+
+   for (; setting->type != ST_NONE; setting++)
+      if (setting->type <= ST_GROUP && setting->enum_idx == enum_idx)
+      {
+         settings_lazy_recent[bucket] = setting;
+         return setting;
+      }
+   return NULL;
+}
+
+VIDEO_NOINLINE rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
 {
    rarch_setting_t *setting = settings_lazy_last;
 
-   /* Display list construction and callback binding often request the
-    * same row. Its address is stable until settings_lazy_free(). */
+   /* Display list construction and callback binding revisit the same
+    * rows. Their addresses are stable until settings_lazy_free().
+    * Keep consecutive hits cheap and run read callbacks on every hit. */
    if (!setting || setting->enum_idx != enum_idx)
    {
-      unsigned slot = (unsigned)enum_idx - settings_lazy_enum_base;
-      uint8_t b;
-
-      if (slot >= settings_lazy_enum_count || !(b = settings_lazy_enum2b[slot]))
-         return NULL;
-      if (!(setting = settings_lazy_get((unsigned)b - 1)))
-         return NULL;
-
-      for (; setting->type != ST_NONE; setting++)
-         if (setting->type <= ST_GROUP && setting->enum_idx == enum_idx)
-            break;
-
-      if (setting->type == ST_NONE)
+      if (!(setting = settings_lazy_find_enum(enum_idx)))
          return NULL;
       settings_lazy_last = setting;
    }
