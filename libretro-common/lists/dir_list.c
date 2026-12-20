@@ -42,6 +42,7 @@
 #include <retro_dirent.h>
 
 #include <retro_miscellaneous.h>
+#include <retro_endianness.h>
 #ifdef __MACH__
 #include <TargetConditionals.h>
 #endif
@@ -205,14 +206,15 @@ void dir_list_sort_unshift(struct string_list *list, size_t shift)
          list->elems[i].data -= shift;
 }
 
-/* What a sort key carries in front of it: the string it stands for
- * and where that string's extension starts. A record is this, then
- * the key, padded to the next record. */
-typedef struct dir_list_sort_key_head
+/* Store the original pointer immediately before each folded string.
+ * Only incremental callers need a stem length before the pointer.
+ * Round each record to pointer width for aligned key comparisons. */
+static size_t dir_list_sort_key_stem(const char *key)
 {
-   char *data;
-   size_t ext;
-} dir_list_sort_key_head_t;
+   size_t len;
+   memcpy(&len, key - sizeof(char*) - sizeof(len), sizeof(len));
+   return len;
+}
 
 struct dir_list_sort_keys
 {
@@ -221,28 +223,25 @@ struct dir_list_sort_keys
    unsigned char fold[256];
 };
 
-#define DIR_LIST_SORT_KEY_HEAD(key) \
-   ((dir_list_sort_key_head_t*)((key) - sizeof(dir_list_sort_key_head_t)))
-#define DIR_LIST_SORT_KEY_RECORD(len) \
-   ((sizeof(dir_list_sort_key_head_t) + (len) + 1 \
-     + sizeof(dir_list_sort_key_head_t) - 1) \
-     / sizeof(dir_list_sort_key_head_t) * sizeof(dir_list_sort_key_head_t))
+#define DIR_LIST_KEY_BYTES(len) (((len) / sizeof(char*) + 1) * sizeof(char*))
 /* Entries keyed between budget checks */
 #define DIR_LIST_SORT_KEY_BATCH 64
 
-dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list)
+static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct string_list *list,
+      size_t header, size_t skip)
 {
-   size_t i, total = 0;
+   size_t i, total;
    dir_list_sort_keys_t *keys;
 
-   if (!list || list->size < 2)
+   if (!list || list->size < 2 || list->size > (size_t)-1 / header)
       return NULL;
+   total = list->size * header;
    for (i = 0; i < list->size; i++)
    {
       size_t rlen;
       if (!list->elems[i].data)
          return NULL;
-      rlen = DIR_LIST_SORT_KEY_RECORD(strlen(list->elems[i].data));
+      rlen = DIR_LIST_KEY_BYTES(strlen(list->elems[i].data + skip));
       if (total > (size_t)-1 - rlen)
          return NULL;
       total += rlen;
@@ -259,6 +258,11 @@ dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list)
    return keys;
 }
 
+dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list)
+{
+   return dir_list_sort_keys_alloc(list, sizeof(size_t) + sizeof(char*), 0);
+}
+
 /* Incremental callers can select either comparator after filling.
  * Synchronous sorts know up front which bytes will be compared. */
 enum dir_list_key_mode
@@ -270,16 +274,16 @@ enum dir_list_key_mode
 
 static bool dir_list_sort_keys_fill_internal(struct string_list *list,
       dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud,
-      enum dir_list_key_mode mode)
+      enum dir_list_key_mode mode, size_t skip)
 {
    size_t i;
    if (!list || !keys)
       return true;
    for (i = keys->filled; i < list->size; i++)
    {
-      char *data                     = list->elems[i].data;
-      dir_list_sort_key_head_t *head = (dir_list_sort_key_head_t*)keys->rec;
-      char *key                      = keys->rec + sizeof(*head);
+      char *data = list->elems[i].data + skip;
+      char *key  = keys->rec + sizeof(data)
+            + (mode == DIR_LIST_KEY_BOTH ? sizeof(size_t) : 0);
       size_t j;
       if (     budget_cb
             && i > keys->filled
@@ -289,16 +293,26 @@ static bool dir_list_sort_keys_fill_internal(struct string_list *list,
          keys->filled = i;
          return false;
       }
+      memset(key, 0, sizeof(uint32_t));
       for (j = 0; data[j]; j++)
          key[j] = (char)keys->fold[(unsigned char)data[j]];
       key[j]     = '\0';
-      head->data = data;
+      memcpy(key - sizeof(data), &list->elems[i].data, sizeof(data));
       if (mode == DIR_LIST_KEY_BOTH)
-         head->ext = dir_list_stem_len(data, j);
+      {
+         size_t stem = dir_list_stem_len(data, j);
+         memcpy(keys->rec, &stem, sizeof(stem));
+      }
       else if (mode == DIR_LIST_KEY_STEM)
-         key[dir_list_stem_len(data, j)] = '\0';
+      {
+         size_t stem = dir_list_stem_len(data, j);
+         if (stem < sizeof(uint32_t))
+            memset(key + stem, 0, sizeof(uint32_t) - stem);
+         else
+            key[stem] = 0;
+      }
       list->elems[i].data = key;
-      keys->rec += DIR_LIST_SORT_KEY_RECORD(j);
+      keys->rec = key + DIR_LIST_KEY_BYTES(j);
    }
    keys->filled = list->size;
    return true;
@@ -308,7 +322,7 @@ bool dir_list_sort_keys_fill(struct string_list *list,
       dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud)
 {
    return dir_list_sort_keys_fill_internal(list, keys, budget_cb, ud,
-         DIR_LIST_KEY_BOTH);
+         DIR_LIST_KEY_BOTH, 0);
 }
 
 void dir_list_sort_keys_free(struct string_list *list,
@@ -321,24 +335,38 @@ void dir_list_sort_keys_free(struct string_list *list,
     * whole: all, in whatever order the sort has left them. */
    if (list)
       for (i = 0; i < keys->filled && i < list->size; i++)
-         list->elems[i].data = DIR_LIST_SORT_KEY_HEAD(
-               list->elems[i].data)->data;
+         memcpy(&list->elems[i].data, list->elems[i].data - sizeof(char*),
+               sizeof(char*));
    free(keys);
 }
 
-static int qstrcmp_key(const void *a_, const void *b_)
+/* Keys shorter than four bytes are zero-padded during folding.
+ * Big-endian order compares the leading bytes just like strcmp. */
+static INLINE int dir_list_key_compare(const char *a, const char *b)
+{
+   uint32_t x, y;
+   memcpy(&x, a, sizeof(x));
+   memcpy(&y, b, sizeof(y));
+   x = swap_if_little32(x);
+   y = swap_if_little32(y);
+   if (x != y)
+      return x < y ? -1 : 1;
+   return a[3] ? strcmp(a + 4, b + 4) : 0;
+}
+
+static int qstrcmp_key_short(const void *a_, const void *b_)
 {
    const struct string_list_elem *a = (const struct string_list_elem*)a_;
    const struct string_list_elem *b = (const struct string_list_elem*)b_;
-   return strcmp(a->data, b->data);
+   return dir_list_key_compare(a->data, b->data);
 }
 
 static int qstrcmp_key_noext(const void *a_, const void *b_)
 {
    const struct string_list_elem *a = (const struct string_list_elem*)a_;
    const struct string_list_elem *b = (const struct string_list_elem*)b_;
-   size_t la = DIR_LIST_SORT_KEY_HEAD(a->data)->ext;
-   size_t lb = DIR_LIST_SORT_KEY_HEAD(b->data)->ext;
+   size_t la = dir_list_sort_key_stem(a->data);
+   size_t lb = dir_list_sort_key_stem(b->data);
    int rv    = memcmp(a->data, b->data, la < lb ? la : lb);
    if (rv != 0)
       return rv;
@@ -347,13 +375,13 @@ static int qstrcmp_key_noext(const void *a_, const void *b_)
    return 0;
 }
 
-static int qstrcmp_key_dir(const void *a_, const void *b_)
+static int qstrcmp_key_dir_short(const void *a_, const void *b_)
 {
    const struct string_list_elem *a = (const struct string_list_elem*)a_;
    const struct string_list_elem *b = (const struct string_list_elem*)b_;
    if (a->attr.i != b->attr.i)
       return b->attr.i - a->attr.i;
-   return strcmp(a->data, b->data);
+   return dir_list_key_compare(a->data, b->data);
 }
 
 static int qstrcmp_key_dir_noext(const void *a_, const void *b_)
@@ -363,6 +391,24 @@ static int qstrcmp_key_dir_noext(const void *a_, const void *b_)
    if (a->attr.i != b->attr.i)
       return b->attr.i - a->attr.i;
    return qstrcmp_key_noext(a, b);
+}
+
+/* Incremental keys retain the complete name, including any shared
+ * title prefix, so let strcmp handle long equal runs directly. */
+static int qstrcmp_key(const void *a_, const void *b_)
+{
+   const struct string_list_elem *a = (const struct string_list_elem*)a_;
+   const struct string_list_elem *b = (const struct string_list_elem*)b_;
+   return strcmp(a->data, b->data);
+}
+
+static int qstrcmp_key_dir(const void *a_, const void *b_)
+{
+   const struct string_list_elem *a = (const struct string_list_elem*)a_;
+   const struct string_list_elem *b = (const struct string_list_elem*)b_;
+   if (a->attr.i != b->attr.i)
+      return b->attr.i - a->attr.i;
+   return strcmp(a->data, b->data);
 }
 
 dir_list_sort_cmp_t dir_list_sort_keys_cmp(bool dir_first, bool ignore_ext)
@@ -377,6 +423,8 @@ static void dir_list_sort_by(struct string_list *list, bool dir_first,
       bool ignore_ext)
 {
    size_t shift = dir_list_sort_shift(list);
+   size_t skip = 0;
+   const char *first;
    dir_list_sort_cmp_t cmp = dir_list_sort_cmp(dir_first, ignore_ext);
    dir_list_sort_keys_t *keys;
    size_t i;
@@ -386,17 +434,32 @@ static void dir_list_sort_by(struct string_list *list, bool dir_first,
    for (i = 1; i < list->size; i++)
       if (cmp(&list->elems[i - 1], &list->elems[i]) >= 0)
          break;
-   if (i == list->size)
+   if (i >= list->size)
    {
       dir_list_sort_unshift(list, shift);
       return;
    }
 
-   keys = dir_list_sort_keys_new(list);
+   /* Never skip a dot: removing it could change the stem boundary. */
+   first = list->elems[0].data;
+   while (first[skip] && first[skip] != '.'
+         && first[skip] == list->elems[1].data[skip])
+      skip++;
+   for (i = 2; i < list->size && skip >= 4; i++)
+      if (strncmp(first, list->elems[i].data, skip))
+      {
+         size_t j = 0;
+         while (j < skip && first[j] == list->elems[i].data[j])
+            j++;
+         skip = j;
+      }
+   if (skip < 4)
+      skip = 0;
+   keys = dir_list_sort_keys_alloc(list, sizeof(char*), skip);
    dir_list_sort_keys_fill_internal(list, keys, NULL, NULL,
-         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL);
+         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip);
    qsort(list->elems, list->size, sizeof(struct string_list_elem),
-         keys ? dir_list_sort_keys_cmp(dir_first, false)
+         keys ? (dir_first ? qstrcmp_key_dir_short : qstrcmp_key_short)
               : cmp);
    dir_list_sort_keys_free(list, keys);
    dir_list_sort_unshift(list, shift);

@@ -143,6 +143,9 @@ static void fill(struct string_list *list, unsigned kind, unsigned n)
          case 1:  dir = dirs[rnd(2)]; break;
          case 2:  dir = dirs[rnd(4)]; break;
          case 3:  dir = "/mnt/roms/Game.v"; break;
+         case 5:  dir = "/mnt/roms/Shared title - "; break;
+         case 6:  dir = i < 2 ? "/mnt/roms/Shared title - "
+                              : "/mnt/roms/Shared track - "; break;
          default: dir = ""; break;
       }
       snprintf(path, sizeof(path), "%s%s%s%u%s", dir,
@@ -210,7 +213,11 @@ static void run(unsigned kind, unsigned n)
 START_TEST(test_sort_matches_plain)
 {
    unsigned kind, round;
-   for (kind = 0; kind < 5; kind++)
+   struct string_list empty = { 0 };
+   dir_list_sort(&empty, false);
+   dir_list_sort_ignore_ext(&empty, true);
+   ck_assert_uint_eq(empty.size, 0);
+   for (kind = 0; kind < 7; kind++)
       for (round = 0; round < 40; round++)
       {
          rng = kind * 1000u + round + 1;
@@ -227,7 +234,7 @@ static bool no_budget(void *ud) { (void)ud; return false; }
 START_TEST(test_keys_match_plain)
 {
    unsigned kind, round;
-   for (kind = 0; kind < 5; kind++)
+   for (kind = 0; kind < 7; kind++)
       for (round = 0; round < 10; round++)
       {
          struct string_list list;
