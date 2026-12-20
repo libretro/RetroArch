@@ -1071,6 +1071,21 @@ static int callback_window_check(void)
    if (data_transfer_window_is_reserved(dt) &&
        data_transfer_window_resident(dt) > KEEP + LOOKAHD + MARGIN + 65536)
       fail("callback window bounded residency");
+   if (data_transfer_window_is_reserved(dt))
+   {
+      if (!data_transfer_window_extend(dt, 3 * KEEP))
+         fail("fill window before punching");
+      data_transfer_window_punch(dt, KEEP, 2 * KEEP);
+      if (!data_transfer_window_grow_keep(dt, 3 * KEEP)
+            || base[KEEP] != (uint8_t)(KEEP * 17 + 3))
+         fail("head growth restores the punched window");
+      if (!data_transfer_window_extend(dt, 4 * KEEP))
+         fail("refill after absorbing the window");
+      calls = source.calls;
+      if (!data_transfer_window_grow_keep(dt, 4 * KEEP)
+            || source.calls != calls)
+         fail("head growth reuses the refilled window");
+   }
    calls = source.calls; data_transfer_free(dt);
    if (source.calls != calls) fail("closing borrowed source performs no read");
    source.short_read = 1;
