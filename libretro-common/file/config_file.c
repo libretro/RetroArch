@@ -1961,6 +1961,9 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
    return true;
 }
 
+static void config_file_reserve_suffix(config_file_t *conf,
+      const char *tail, size_t left, size_t count);
+
 bool config_file_stream_push(config_file_stream_t *stream,
       const void *data, size_t len)
 {
@@ -2020,6 +2023,12 @@ bool config_file_stream_push(config_file_stream_t *stream,
       {
          if (!config_file_stream_copy(stream, src, cut, true))
             return false;
+         /* Sample only the first substantial batch of complete
+          * lines. A large window can be a single long value. */
+         if (stream->len >= 1024 && stream->len <= 4096
+               && !stream->conf->entries && *stream->win != '#')
+            config_file_reserve_suffix(stream->conf, stream->win,
+                  stream->len, 0);
          if (config_file_parse_buffer(stream->conf, stream->win,
                0, NULL, CONFIG_FILE_PARSE_MORE
                | (cut < 128 ? CONFIG_FILE_PARSE_SHORT : 0)) != 0)
@@ -2702,6 +2711,17 @@ static size_t config_file_suffix_entries(const char *tail, size_t left)
    return left / (width + width / 4);
 }
 
+static void config_file_reserve_suffix(config_file_t *conf,
+      const char *tail, size_t left, size_t count)
+{
+   size_t hint = config_file_suffix_entries(tail, left);
+   /* Leave room for the prefix below the 4096-key boundary. */
+   if (hint > 3072)
+      hint = 3072;
+   if (hint > count && hint > 8)
+      RHMAP_FIT(conf->entries_map, count + hint);
+}
+
 static CONFIG_FILE_NOINLINE size_t config_string_capacity(
       config_file_t *conf, size_t need, const char *tail,
       size_t cap)
@@ -2721,14 +2741,7 @@ static CONFIG_FILE_NOINLINE size_t config_string_capacity(
          size_t count = RHMAP_LEN(conf->entries_map);
          /* Only speculate after seeing enough distinct keys. */
          if (count >= 16 && left >= 1024)
-         {
-            size_t hint = config_file_suffix_entries(tail, left);
-            /* Leave room for the prefix below the 4096-key boundary. */
-            if (hint > 3072)
-               hint = 3072;
-            if (hint > count)
-               RHMAP_FIT(conf->entries_map, count + hint);
-         }
+            config_file_reserve_suffix(conf, tail, left, count);
          if (left < cap - need)
             return need + left + 1;
       }

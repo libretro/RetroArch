@@ -3209,8 +3209,9 @@ static void test_config_string_block_tail(void)
 static void test_config_copied_suffix(void)
 {
    unsigned pass;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 4; pass++)
    {
+      bool repeated = (pass & 1) != 0;
       char text[256 * 32];
       size_t len = 0;
       unsigned i;
@@ -3220,16 +3221,25 @@ static void test_config_copied_suffix(void)
        * either keeps growing the map or repeats the first key. */
       for (i = 0; i < 256; i++)
          len += snprintf(text + len, 32, "setting_%03u = value_%03u\n",
-               pass && i >= 32 ? 0u : i, i);
-      cfg = config_file_new_from_string(text, NULL);
+               repeated && i >= 32 ? 0u : i, i);
+      if (pass >= 2)
+      {
+         config_file_stream_t *stream = config_file_stream_new(NULL);
+         if (!stream || !config_file_stream_push(stream, text, 7)
+               || !config_file_stream_push(stream, text + 7, len - 7))
+            abort();
+         cfg = config_file_stream_finish(stream);
+      }
+      else
+         cfg = config_file_new_from_string(text, NULL);
       memset(text, 0, sizeof(text));
-      if (!cfg || RHMAP_LEN(cfg->entries_map) != (pass ? 32 : 256)
-            || RHMAP_CAP(cfg->entries_map) > (pass ? 64 : 512)
+      if (!cfg || RHMAP_LEN(cfg->entries_map) != (repeated ? 32 : 256)
+            || RHMAP_CAP(cfg->entries_map) > (repeated ? 64 : 512)
             || !cfg->tail || strcmp(cfg->tail->value, "value_255"))
          abort();
-      taken = config_take_string(cfg, pass ? "setting_000" : "setting_255");
+      taken = config_take_string(cfg, repeated ? "setting_000" : "setting_255");
       config_file_free(cfg);
-      if (!taken || strcmp(taken, pass ? "value_000" : "value_255"))
+      if (!taken || strcmp(taken, repeated ? "value_000" : "value_255"))
          abort();
       free(taken);
    }
