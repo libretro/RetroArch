@@ -5067,6 +5067,7 @@ static struct
    uint16_t users;     /* bit u: one is playing for user u */
    uint16_t pool_used;
    uint8_t  count;
+   uint8_t  slots[INPUT_MACROS_MAX]; /* one-based index per menu number */
 } input_macros;
 
 /* What is kept of the users' remaps of the pad.
@@ -5159,6 +5160,21 @@ static void input_macro_stop(unsigned user)
       | input_remap_kept.halves | input_macros.users;
 }
 
+/* Configuration files may use numbers above the menu range. */
+INPUT_NOINLINE static unsigned input_macro_index(unsigned number)
+{
+   unsigned i;
+   if (number - 1 < INPUT_MACROS_MAX)
+   {
+      unsigned slot = input_macros.slots[number - 1];
+      return slot ? slot - 1 : input_macros.count;
+   }
+   for (i = 0; i < input_macros.count; i++)
+      if (input_macros.macro[i].number == number)
+         break;
+   return i;
+}
+
 /* Macro @number starts for @user, from its first step; one already
  * playing for them is left for it. False if there is no such macro. */
 bool input_macro_start(unsigned number, unsigned user)
@@ -5171,9 +5187,7 @@ bool input_macro_start(unsigned number, unsigned user)
     * played. Not started. */
    if (!config_get_ptr()->bools.input_remap_binds_enable)
       return false;
-   for (m = 0; m < input_macros.count; m++)
-      if (input_macros.macro[m].number == number)
-         break;
+   m = input_macro_index(number);
    if (m == input_macros.count || !input_macros.macro[m].count)
       return false;
    input_macros.run[user].macro = (uint8_t)m;
@@ -16588,6 +16602,7 @@ void input_macros_clear(void)
    for (user = 0; user < MAX_USERS; user++)
       if (input_macros.users & (1u << user))
          input_macro_stop(user);
+   memset(input_macros.slots, 0, sizeof(input_macros.slots));
    input_macros.count     = 0;
    input_macros.pool_used = 0;
 }
@@ -16602,28 +16617,26 @@ unsigned input_macros_count(void)
  * none, and the frames it lasts: "down 2, down+right 2, - 1, a 4".
  * False, and nothing added, if it does not read as one, is longer than
  * a macro may be, or there is no room left for its steps. */
-static bool input_macro_parse(const char *spec,
-      input_macro_step_t *step, unsigned *count)
+INPUT_NOINLINE static bool input_macro_parse(const char *spec,
+      input_macro_step_t *step, unsigned capacity, unsigned *count)
 {
-   char word[64];
    unsigned i;
-   unsigned steps      = 0;
-   const char *s       = spec;
-   const char *end_all = spec ? spec + strlen(spec) : NULL;
+   unsigned steps = 0;
+   const char *s = spec;
 
-   if (!spec)
+   if (!s || !*s)
       return false;
 
-   while (s < end_all)
+   for (;;)
    {
-      const char *comma = (const char*)memchr(s, ',', (size_t)(end_all - s));
-      const char *end   = comma ? comma : end_all;
+      const char *comma = s + strcspn(s, ",");
+      const char *end   = comma;
       const char *sp;
       const char *b;
       unsigned frames   = 0;
       unsigned buttons  = 0;
 
-      if (steps == INPUT_MACRO_STEPS_MAX)
+      if (steps == capacity)
          return false;
       /* the frames: the last word of the step */
       while (end > s && (end[-1] == ' ' || end[-1] == '\t'))
@@ -16644,14 +16657,22 @@ static bool input_macro_parse(const char *spec,
       {
          const char *plus = (const char*)memchr(b, '+', (size_t)(sp - b));
          const char *bend = plus ? plus : sp;
-         if (!input_entry_word(b, bend, word, sizeof(word)))
+         const char *name = b;
+         const char *last = bend;
+         size_t n;
+         while (name < last && (*name == ' ' || *name == '\t'))
+            name++;
+         while (last > name && (last[-1] == ' ' || last[-1] == '\t'))
+            last--;
+         n = (size_t)(last - name);
+         if (!n || n >= 64)
             return false;
-         if (strcmp(word, "-"))
+         if (n != 1 || *name != '-')
          {
             for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
             {
                const char *base = input_config_bind_map_get_base(i);
-               if (base && !strcmp(base, word))
+               if (base && *base == *name && !strncmp(base, name, n) && !base[n])
                   break;
             }
             if (i == RARCH_FIRST_CUSTOM_BIND)
@@ -16666,12 +16687,12 @@ static bool input_macro_parse(const char *spec,
       step[steps].frames  = (uint16_t)frames;
       steps++;
       /* a comma is between two steps: not after the last */
-      if (comma && comma + 1 == end_all)
+      if (!*comma)
+         break;
+      s = comma + 1;
+      if (!*s)
          return false;
-      s = comma ? comma + 1 : end_all;
    }
-   if (!steps)
-      return false;
    *count = steps;
    return true;
 }
@@ -16687,9 +16708,7 @@ bool input_macro_remove(unsigned number)
 
    if (number < 32)
       input_macros_unread &= ~((uint32_t)1 << number);
-   for (m = 0; m < input_macros.count; m++)
-      if (input_macros.macro[m].number == number)
-         break;
+   m = input_macro_index(number);
    if (m == input_macros.count)
       return unread;
    for (user = 0; user < MAX_USERS; user++)
@@ -16700,8 +16719,13 @@ bool input_macro_remove(unsigned number)
    memmove(&input_macros.pool[first], &input_macros.pool[first + count],
          (input_macros.pool_used - first - count) * sizeof(input_macros.pool[0]));
    input_macros.pool_used = (uint16_t)(input_macros.pool_used - count);
+   if (number - 1 < INPUT_MACROS_MAX)
+      input_macros.slots[number - 1] = 0;
    for (i = m; i + 1 < input_macros.count; i++)
    {
+      unsigned moved = input_macros.macro[i + 1].number;
+      if (moved - 1 < INPUT_MACROS_MAX)
+         input_macros.slots[moved - 1] = (uint8_t)(i + 1);
       input_macros.macro[i]       = input_macros.macro[i + 1];
       input_macros.macro[i].first = (uint16_t)(input_macros.macro[i].first - count);
    }
@@ -16709,38 +16733,37 @@ bool input_macro_remove(unsigned number)
    return true;
 }
 
-static bool input_macro_keep(unsigned number,
-      const input_macro_step_t *step, unsigned steps)
+/* Publish only complete, validated steps at the end of the pool. */
+INPUT_NOINLINE static void input_macro_keep(unsigned number, unsigned steps)
 {
-   if (     input_macros.count >= INPUT_MACROS_MAX
-         || input_macros.pool_used + steps > INPUT_MACRO_POOL)
-      return false;
-   memcpy(&input_macros.pool[input_macros.pool_used], step,
-         steps * sizeof(step[0]));
    input_macros.macro[input_macros.count].first  = input_macros.pool_used;
    input_macros.macro[input_macros.count].count  = (uint8_t)steps;
    input_macros.macro[input_macros.count].number = (uint8_t)number;
    input_macros.pool_used                        = (uint16_t)(input_macros.pool_used + steps);
    input_macros.count++;
+   if (number - 1 < INPUT_MACROS_MAX)
+      input_macros.slots[number - 1] = input_macros.count;
    if (number < 32)
       input_macros_unread &= ~((uint32_t)1 << number);
-   return true;
 }
 
 /* A new macro, @number: false if there is one of that number already,
  * @spec does not read as a macro, or there is no room. */
-bool input_macro_add(unsigned number, const char *spec)
+INPUT_NOINLINE bool input_macro_add(unsigned number, const char *spec)
 {
-   unsigned i, steps;
-   input_macro_step_t step[INPUT_MACRO_STEPS_MAX];
-
-   if (!number || number > 255)
+   unsigned steps;
+   unsigned room = INPUT_MACRO_POOL - input_macros.pool_used;
+   if (!number || number > 255 || !room
+         || input_macros.count >= INPUT_MACROS_MAX
+         || input_macro_index(number) != input_macros.count)
       return false;
-   for (i = 0; i < input_macros.count; i++)
-      if (input_macros.macro[i].number == number)
-         return false;
-   return input_macro_parse(spec, step, &steps)
-       && input_macro_keep(number, step, steps);
+   if (room > INPUT_MACRO_STEPS_MAX)
+      room = INPUT_MACRO_STEPS_MAX;
+   if (!input_macro_parse(spec, input_macros.pool + input_macros.pool_used,
+            room, &steps))
+      return false;
+   input_macro_keep(number, steps);
+   return true;
 }
 
 /* Macro @number is what @spec says, whether or not there was one of
@@ -16749,54 +16772,83 @@ bool input_macro_add(unsigned number, const char *spec)
 bool input_macro_set(unsigned number, const char *spec)
 {
    unsigned i, steps;
-   unsigned old_steps = 0;
+   unsigned old_steps;
    input_macro_step_t step[INPUT_MACRO_STEPS_MAX];
 
-   if (!number || number > 255 || !input_macro_parse(spec, step, &steps))
+   if (!number || number > 255)
       return false;
-   for (i = 0; i < input_macros.count; i++)
-      if (input_macros.macro[i].number == number)
-         old_steps = input_macros.macro[i].count;
-   if (     input_macros.pool_used - old_steps + steps > INPUT_MACRO_POOL
-         || (!old_steps && input_macros.count >= INPUT_MACROS_MAX))
+   i = input_macro_index(number);
+   if (i == input_macros.count)
+      return input_macro_add(number, spec);
+
+   /* A replacement may need the old steps' space. Validate it before
+    * moving any live steps or stopping playback. */
+   old_steps = input_macros.macro[i].count;
+   if (!input_macro_parse(spec, step, INPUT_MACRO_STEPS_MAX, &steps)
+         || input_macros.pool_used - old_steps + steps > INPUT_MACRO_POOL)
       return false;
-   if (old_steps)
-      input_macro_remove(number);
-   return input_macro_keep(number, step, steps);
+   input_macro_remove(number);
+   memcpy(input_macros.pool + input_macros.pool_used, step,
+         steps * sizeof(step[0]));
+   input_macro_keep(number, steps);
+   return true;
 }
 
 /* Macro @number as the configuration writes it, in @s; its length, 0
  * if there is no such macro. What input_macro_add() reads back as the
  * same macro. */
-size_t input_macro_spec(unsigned number, char *s, size_t len)
+INPUT_NOINLINE size_t input_macro_spec(unsigned number, char *s, size_t len)
 {
    unsigned m, i;
    size_t at = 0;
 
-   for (m = 0; m < input_macros.count; m++)
-      if (input_macros.macro[m].number == number)
-         break;
+   m = input_macro_index(number);
    if (m == input_macros.count || !len)
       return 0;
-   s[0] = '\0';
+   /* Reserve the terminator. A truncated row keeps the leading digits
+    * of its final frame count, just as the configuration text does. */
+   len--;
    for (i = 0; i < input_macros.macro[m].count && at < len; i++)
    {
       const input_macro_step_t *st =
          &input_macros.pool[input_macros.macro[m].first + i];
+      unsigned frames = st->frames;
+      unsigned digits, j;
       if (i)
-         at += (size_t)snprintf(s + at, len - at, ", ");
-      if (at >= len)
-         break;
+      {
+         s[at++] = ',';
+         if (at == len)
+            break;
+         s[at++] = ' ';
+         if (at == len)
+            break;
+      }
       if (st->buttons)
-         at += input_entry_pad_names(st->buttons, s + at, len - at);
+         at += input_entry_pad_names(st->buttons, s + at, len - at + 1);
       else
-         at += (size_t)snprintf(s + at, len - at, "-");
-      if (at >= len)
+         s[at++] = '-';
+      if (at == len)
          break;
-      at += (size_t)snprintf(s + at, len - at, " %u",
-            (unsigned)st->frames);
+      s[at++] = ' ';
+      digits = 1 + (frames >= 10) + (frames >= 100)
+            + (frames >= 1000) + (frames >= 10000);
+      if (digits > len - at)
+      {
+         do
+         {
+            frames /= 10;
+            digits--;
+         } while (digits > len - at);
+      }
+      for (j = digits; j; j--)
+      {
+         s[at + j - 1] = (char)('0' + frames % 10);
+         frames /= 10;
+      }
+      at += digits;
    }
-   return at < len ? at : len - 1;
+   s[at] = '\0';
+   return at;
 }
 
 /* Keep the keys inline so the menu can borrow them without a table

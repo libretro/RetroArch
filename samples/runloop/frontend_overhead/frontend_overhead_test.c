@@ -7808,6 +7808,23 @@ static void lane_macros(void)
    CHECK(i == 9, "macros: six more of thirty-two steps did not all fit");
    CHECK(!input_macro_add(9, spec), "macros: a macro was taken with no room for its steps");
    CHECK(input_macro_add(9, "b 1"), "macros: a short one did not fit in what room was left");
+   /* Replacing a short macro needs more space than is available.
+    * A failed attempt must leave its steps and number intact. */
+   CHECK(   !input_macro_set(9, spec)
+         && input_macro_spec(9, spec, sizeof(spec)) == 3
+         && !strcmp(spec, "b 1"),
+         "macros: a failed replacement damaged the old steps");
+   CHECK(   input_macro_remove(2)
+         && input_macro_add(255, "- 65535")
+         && input_macro_set(16, "a 10000")
+         && input_macro_remove(1)
+         && input_macro_spec(9, spec, sizeof(spec)) == 3
+         && !strcmp(spec, "b 1")
+         && input_macro_spec(255, spec, 6) == 5
+         && !strcmp(spec, "- 655")
+         && input_macro_spec(16, spec, sizeof(spec)) == 7
+         && !strcmp(spec, "a 10000"),
+         "macros: shifted rows or truncated frame counts changed");
    input_macros_clear();
    CHECK(input_macros_count() == 0 && input_macro_add(1, "a 2, a+b 1, - 2, b 3"),
          "macros: cleared, the first is not read again");
