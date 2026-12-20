@@ -7427,7 +7427,7 @@ static void ozone_draw_entries(
    float invert                      = (ozone->flags & OZONE_FLAG_FADE_DIRECTION) ? -1 : 1;
    float alpha_anim                  = old_list ? alpha : 1.0f - alpha;
    menu_list_t *groups_list = menu_state_get_ptr()->entries.list;
-   bool grouped = !old_list && groups_list && ozone->depth <= 2
+   bool grouped = !old_list && groups_list
          && menu_has_settings_groups(MENU_LIST_GET(groups_list, 0), MENU_SETTINGS_TAB);
 
    bottom_boundary                   = video_info_height
