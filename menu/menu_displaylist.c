@@ -123,6 +123,7 @@
 #endif
 
 #include "../configuration.h"
+#include "../tasks/task_romm.h"
 #include "../file_path_special.h"
 #include "../defaults.h"
 #include "../verbosity.h"
@@ -5783,6 +5784,16 @@ static int menu_displaylist_playlist_row(file_list_t *info_list,
          lbl = menu_entry_lbl;
       }
 
+#ifdef HAVE_ROMM
+      if (romm_path(entry->path))
+      {
+         if (lbl != menu_entry_lbl)
+            strlcpy(menu_entry_lbl, lbl, sizeof(menu_entry_lbl));
+         strlcat(menu_entry_lbl, romm_source_label(entry->path),
+               sizeof(menu_entry_lbl));
+         lbl = menu_entry_lbl;
+      }
+#endif
       entry_path = entry->path;
    }
    else
@@ -16084,6 +16095,12 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_CLOUD_SYNC_URL,                PARSE_ONLY_STRING,         false},
                {MENU_ENUM_LABEL_CLOUD_SYNC_USERNAME,           PARSE_ONLY_STRING,         false},
                {MENU_ENUM_LABEL_CLOUD_SYNC_PASSWORD,           PARSE_ONLY_STRING,         false},
+#ifdef HAVE_ROMM
+               {MENU_ENUM_LABEL_ROMM_ENABLE,                   PARSE_ONLY_BOOL,           false},
+               {MENU_ENUM_LABEL_ROMM_CACHE_SIZE,               PARSE_ONLY_UINT,           false},
+               {MENU_ENUM_LABEL_ROMM_REFRESH,                  PARSE_ACTION,              false},
+               {MENU_ENUM_LABEL_ROMM_CLEAR_CACHE,              PARSE_ACTION,              false},
+#endif
 #ifdef HAVE_S3
                {MENU_ENUM_LABEL_CLOUD_SYNC_S3_URL,             PARSE_ONLY_STRING,         false},
                {MENU_ENUM_LABEL_CLOUD_SYNC_ACCESS_KEY_ID,      PARSE_ONLY_STRING,         false},
@@ -16103,6 +16120,12 @@ unsigned menu_displaylist_build_list(
             for (i = 0; i < ARRAY_SIZE(build_list); i++)
                switch(build_list[i].enum_idx)
                   {
+#ifdef HAVE_ROMM
+                  case MENU_ENUM_LABEL_ROMM_ENABLE:
+                  case MENU_ENUM_LABEL_ROMM_CACHE_SIZE:
+                  case MENU_ENUM_LABEL_ROMM_REFRESH:
+                  case MENU_ENUM_LABEL_ROMM_CLEAR_CACHE:
+#endif
                   case MENU_ENUM_LABEL_CLOUD_SYNC_USERNAME:
                   case MENU_ENUM_LABEL_CLOUD_SYNC_URL:
                   case MENU_ENUM_LABEL_CLOUD_SYNC_PASSWORD:

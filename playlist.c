@@ -36,6 +36,7 @@
 #include <queues/mpsc_stack.h>
 
 #include "playlist.h"
+#include "tasks/task_romm.h"
 #include "verbosity.h"
 #include "file_path_special.h"
 #include "core_info.h"
@@ -1706,6 +1707,10 @@ void playlist_resolve_path(enum playlist_file_mode mode,
       bool is_core, char *s, size_t len)
 {
    bool resolve_symlinks = true;
+#ifdef HAVE_ROMM
+   if (!is_core && romm_path(s))
+      return;
+#endif
 
 #if TARGET_OS_IPHONE
    char tmp[PATH_MAX_LENGTH];
@@ -1769,6 +1774,10 @@ bool playlist_content_path_is_valid(const char *path)
    path = expanded_path;
 #endif
 
+#ifdef HAVE_ROMM
+   if (romm_path(path))
+      return true;
+#endif
    /* If content is inside an archive, special
     * handling is required... */
    if (path_contains_compressed_file(path))

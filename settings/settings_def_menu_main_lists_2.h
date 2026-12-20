@@ -28,6 +28,16 @@ S_ACTION_EX(CLOUD_SYNC_RESOLVE_KEEP_SERVER,
       "Resolve Conflicts: Keep Server",
       "Resolve all conflicts by downloading server files, replacing local copies.")
 #endif
+#if (defined(HAVE_CLOUDSYNC) && defined(HAVE_SSL) && defined(HAVE_THREADS) && defined(HAVE_MENU) && !defined(EMSCRIPTEN)) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_ACTION_EX(ROMM_REFRESH,
+      "romm_refresh", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_ROMM_REFRESH,
+      "Refresh RomM Library",
+      "List games from the configured RomM server without downloading them.")
+S_ACTION_EX(ROMM_CLEAR_CACHE,
+      "romm_clear_cache", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_ROMM_CLEAR_CACHE,
+      "Clear RomM Cache",
+      "Remove downloaded RomM games except the one currently running. Save files are kept.")
+#endif
 S_ACTION_EX(CONFIGURATIONS_LIST,
       "configurations_list", SD_FLAG_LAKKA_ADVANCED, NULL, NULL, 0,
       "Configuration File",

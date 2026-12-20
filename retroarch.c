@@ -208,6 +208,7 @@
 #endif
 #ifdef HAVE_CLOUDSYNC
 #include "network/cloud_sync_driver.h"
+#include "tasks/task_romm.h"
 #endif
 #endif
 #ifdef HAVE_MCP
@@ -6023,6 +6024,12 @@ bool command_event(enum event_command cmd, void *data)
 #endif
          break;
 #ifdef HAVE_CLOUDSYNC
+#ifdef HAVE_ROMM
+      case CMD_EVENT_ROMM_REFRESH:
+         return task_push_romm_refresh(false);
+      case CMD_EVENT_ROMM_CLEAR_CACHE:
+         return task_push_romm_clear();
+#endif
       case CMD_EVENT_CLOUD_SYNC:
          task_push_cloud_sync(NULL, NULL);
          break;
@@ -7506,6 +7513,9 @@ void main_exit(void *args)
    settings_t     *settings     = config_get_ptr();
 
    retroarch_drain_tasks_for_exit();
+#ifdef HAVE_ROMM
+   romm_shutdown();
+#endif
 #ifdef HAVE_CLOUDSYNC
    /* A blocking cloud sync driver's worker: one bounded wait on the
     * way out, so no driver call runs into the teardown below. */
@@ -7831,6 +7841,10 @@ int rarch_main(int argc, char *argv[], void *data)
       rarch_st.flags &= ~RARCH_FLAGS_CLOUD_SYNC_AT_INIT;
    else if (settings->uints.cloud_sync_sync_mode == CLOUD_SYNC_MODE_AUTOMATIC)
       task_push_cloud_sync(NULL, NULL);
+#endif
+#ifdef HAVE_ROMM
+   if (settings->bools.romm_enable)
+      task_push_romm_refresh(true);
 #endif
 #ifdef HAVE_LAKKA
    sd_notify(0, "READY=1");
