@@ -320,6 +320,7 @@ enum
    MUI_TEXTURE_ACCESSIBILITY,
    MUI_TEXTURE_RECORDING,
    MUI_TEXTURE_CAMERA,
+   MUI_TEXTURE_SORT,
    MUI_TEXTURE_LOCATION,
 #ifdef HAVE_TRANSLATE
    MUI_TEXTURE_AI_SERVICE,
@@ -2528,6 +2529,8 @@ static const char *materialui_texture_path(unsigned id)
          return "accessibility.png";
       case MUI_TEXTURE_RECORDING:
          return "recording.png";
+      case MUI_TEXTURE_SORT:
+         return "sort.png";
       case MUI_TEXTURE_LOCATION:
          return "location.png";
       case MUI_TEXTURE_CAMERA:
@@ -5224,6 +5227,57 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
       case MENU_ENUM_LABEL_MEMORY_SHOW:
          return MUI_TEXTURE_DRIVERS;
+#ifdef HAVE_NETWORKING
+      case MENU_ENUM_LABEL_NETWORK_ON_DEMAND_THUMBNAILS:
+         return MUI_TEXTURE_MIDI_INPUT;
+#endif
+      case MENU_ENUM_LABEL_PLAYLIST_USE_FILENAME:
+         return MUI_TEXTURE_FILE;
+      case MENU_ENUM_LABEL_PLAYLIST_ALLOW_NON_PNG:
+         return MUI_TEXTURE_IMAGE;
+      case MENU_ENUM_LABEL_PLAYLIST_THUMBNAIL_OTHER_REGIONS:
+         return MUI_TEXTURE_LOCATION;
+      case MENU_ENUM_LABEL_HISTORY_LIST_ENABLE:
+      case MENU_ENUM_LABEL_PLAYLIST_SUBLABEL_LAST_PLAYED_STYLE:
+         return MUI_TEXTURE_HISTORY;
+      case MENU_ENUM_LABEL_CONTENT_HISTORY_SIZE:
+         return MUI_TEXTURE_DATABASE;
+      case MENU_ENUM_LABEL_CONTENT_FAVORITES_SIZE:
+         return MUI_TEXTURE_ADD_TO_FAVORITES;
+      case MENU_ENUM_LABEL_OZONE_TRUNCATE_PLAYLIST_NAME:
+      case MENU_ENUM_LABEL_PLAYLIST_ENTRY_RENAME:
+         return MUI_TEXTURE_FONT;
+      case MENU_ENUM_LABEL_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME:
+      case MENU_ENUM_LABEL_PLAYLIST_SORT_ALPHABETICAL:
+         return MUI_TEXTURE_SORT;
+      case MENU_ENUM_LABEL_PLAYLIST_PORTABLE_PATHS:
+         return MUI_TEXTURE_FOLDER;
+      case MENU_ENUM_LABEL_PLAYLIST_ENTRY_REMOVE:
+         return MUI_TEXTURE_REMOVE;
+      case MENU_ENUM_LABEL_PLAYLIST_SHOW_INLINE_CORE_NAME:
+         return MUI_TEXTURE_CORES;
+      case MENU_ENUM_LABEL_PLAYLIST_SHOW_HISTORY_ICONS:
+         return MUI_TEXTURE_VISIBILITY;
+      case MENU_ENUM_LABEL_PLAYLIST_SHOW_SUBLABELS:
+         return MUI_TEXTURE_INFO;
+      case MENU_ENUM_LABEL_PLAYLIST_SUBLABEL_RUNTIME_TYPE:
+         return MUI_TEXTURE_LATENCY;
+      case MENU_ENUM_LABEL_PLAYLIST_FUZZY_ARCHIVE_MATCH:
+         return MUI_TEXTURE_SEARCH;
+      case MENU_ENUM_LABEL_SCAN_WITHOUT_CORE_MATCH:
+         return MUI_TEXTURE_SCAN;
+      case MENU_ENUM_LABEL_SCAN_SERIAL_AND_CRC:
+         return MUI_TEXTURE_CHECKMARK;
+      case MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG:
+         return MUI_TEXTURE_LOGGING;
+      case MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE:
+         return MUI_TEXTURE_DATABASE;
+      case MENU_ENUM_LABEL_PLAYLIST_USE_OLD_FORMAT:
+         return MUI_TEXTURE_SAVE_STATE;
+      case MENU_ENUM_LABEL_PLAYLIST_COMPRESSION:
+         return MUI_TEXTURE_ARCHIVE;
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST:
+      case MENU_ENUM_LABEL_PLAYLIST_SHOW_ENTRY_IDX:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_PLAYLIST:
       case MENU_ENUM_LABEL_PLAYLIST_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_PLAYLISTS:
@@ -5484,6 +5538,8 @@ static void materialui_compute_entries_box_default(
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_MICROPHONE_SETTINGS_LIST_STR)
 #endif
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_PLAYLIST_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_FRAME_THROTTLE_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,

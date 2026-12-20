@@ -1373,6 +1373,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
    {
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
+      case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:
       case MUI_TEXTURE_CAMERA:
 #ifdef HAVE_TRANSLATE
@@ -1885,6 +1886,28 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 #endif
+
+   if (id == MUI_TEXTURE_SORT)
+   {
+      /* Shortening rows beside a downward arrow. */
+      mui_icon_category_clear(pixels);
+      for (y = 10; y < 54; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         int offset = y - 10;
+         if (offset % 18 < 8)
+            memset(row + 5, 0xff, (31 - 8 * (offset / 18)) * sizeof(*row));
+         if (y < 41)
+            memset(row + 44, 0xff, 6 * sizeof(*row));
+         else
+         {
+            int half = 53 - y;
+            memset(row + 47 - half, 0xff, 2 * half * sizeof(*row));
+            row[46 - half] = row[47 + half] = 0x7fffffffu;
+         }
+      }
+      return;
+   }
 
    if (id == MUI_TEXTURE_LOCATION)
    {
@@ -2985,6 +3008,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          break;
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
+      case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:
       case MUI_TEXTURE_CAMERA:
 #ifdef HAVE_TRANSLATE
