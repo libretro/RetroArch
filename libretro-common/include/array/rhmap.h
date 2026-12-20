@@ -288,6 +288,7 @@ RHMAP__UNUSED static void rhmap__remove_at(struct rhmap__hdr *hdr,
          continue;
       hdr->keys[hole]     = hdr->keys[i];
       hdr->key_strs[hole] = hdr->key_strs[i];
+      /* The strict probe-distance comparison selects distinct slots. */
       memcpy(values + hole * size, values + i * size, size);
       hole = i;
    }
