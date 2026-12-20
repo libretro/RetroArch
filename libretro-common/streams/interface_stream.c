@@ -174,7 +174,9 @@ bool intfstream_resize(intfstream_internal_t *intf,
       intfstream_info_t *info)
 {
    if (     !intf || !info
-         || intf->type != INTFSTREAM_MEMORY)
+         || intf->type != INTFSTREAM_MEMORY
+         || info->memory.buf.size > SIZE_MAX
+         || (info->memory.buf.size && !info->memory.buf.data))
       return false;
    memstream_set_buffer(&intf->u.memory, info->memory.buf.data,
          info->memory.buf.size, info->memory.writable);
@@ -307,8 +309,11 @@ void *intfstream_init(intfstream_info_t *info)
          intf->u.file = NULL;
          break;
       case INTFSTREAM_MEMORY:
-         memstream_set_buffer(&intf->u.memory, info->memory.buf.data,
-               info->memory.buf.size, info->memory.writable);
+         if (!intfstream_resize(intf, info))
+         {
+            free(intf);
+            return NULL;
+         }
          break;
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
