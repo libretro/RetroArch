@@ -1226,6 +1226,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX
           || id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN
 #ifdef GEKKO
+          || id == MENU_ENUM_LABEL_VIDEO_VI_WIDTH
           || id == MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_TOP
           || id == MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_BOTTOM
 #endif

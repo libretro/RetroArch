@@ -6704,6 +6704,18 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #ifdef GEKKO
+   if (id == MENU_ENUM_LABEL_VIDEO_VI_WIDTH)
+   {
+      unsigned width = MAX(640u, MIN(value, 720u));
+      int half = (int)((width * 15 * u + 360) / 720);
+      /* Show horizontal coverage independently of the system X offset. */
+      rect(ctx, dims, x - 15 * u, y - 3 * u, 30 * u, u, idle);
+      rect(ctx, dims, x - half, y - u, 2 * half, 4 * u, color);
+      if (entry)
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u,
+               color, idle, rect, (width - 640) / 80.0f);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_TOP
          || id == MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_BOTTOM)
    {
