@@ -11135,6 +11135,8 @@ bool config_save_file(const char *path)
       return false;
    }
 
+   conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
+
    /* Check if we should save minimal config (only changed values) */
    minimal         = settings->bools.config_save_minimal;
 
@@ -12045,6 +12047,7 @@ bool config_save_video_screen_prefs(const char *library_name,
       free(path);
       return false;
    }
+   conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
    {
       video_screen_values_t *values = &prefs->values[i];
@@ -12239,6 +12242,8 @@ int8_t config_save_overrides(enum override_type type,
          input_plays_as_copy_free(input_override_plays_as);
       return -1;
    }
+
+   conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
 
    /* Get base config directory */
    fill_pathname_application_special(config_directory,
@@ -13109,6 +13114,7 @@ bool input_remapping_save_file(const char *path)
    if (!(conf = config_file_new_alloc()))
       return false;
 
+   conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
    for (i = 0; i < MAX_USERS; i++)
    {
       size_t _len;

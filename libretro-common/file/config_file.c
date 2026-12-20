@@ -2116,10 +2116,47 @@ bool config_get_bool(config_file_t *conf, const char *key, bool *in)
    return true;
 }
 
-void config_set_string(config_file_t *conf, const char *key, const char *val)
+/* The first member links these blocks into the same ownership chain as
+ * parsed buffers, including when a config is appended to another one.
+ * Start small for sparse overrides. Large strings and allocation failures
+ * take the ordinary per-string path. */
+struct config_string_block
+{
+   struct config_file_owned_buf owner;
+   size_t remaining;
+};
+
+static char *config_pool_strings(config_file_t *conf, size_t key_len,
+      size_t val_len)
+{
+   struct config_file_owned_buf *head = conf->owned_bufs;
+   struct config_string_block *block = head && !head->data
+         ? (struct config_string_block*)head : NULL;
+   size_t need;
+   if (key_len > 1024 || val_len > 1024)
+      return NULL;
+   need = key_len + val_len + 2;
+   if (!block || block->remaining < need)
+   {
+      size_t cap = block || need > 512 ? 4096 : 512;
+      block = (struct config_string_block*)malloc(sizeof(*block) + cap);
+      if (!block)
+         return NULL;
+      block->owner.next = head;
+      block->owner.data = NULL;
+      block->owner.io   = NULL;
+      block->remaining  = cap;
+      conf->owned_bufs  = &block->owner;
+   }
+   block->remaining -= need;
+   return (char*)(block + 1) + block->remaining;
+}
+
+static void config_set_string_len(config_file_t *conf, const char *key,
+      const char *val, size_t val_len)
 {
    size_t key_len;
-   size_t val_len;
+   uint32_t hash;
    struct config_entry_list *last  = NULL;
    struct config_entry_list *entry = NULL;
    if (!conf || !key || !val)
@@ -2132,68 +2169,66 @@ void config_set_string(config_file_t *conf, const char *key, const char *val)
     * 203701 fresh inserts took 126s through the walk against 0.17s
     * past it.  That difference is gone, and with it the only reason
     * to skip the lookup. */
-   last                            = conf->tail;
+   last    = conf->tail;
+   key_len = strlen(key);
+   hash    = config_hash_span(key, key_len);
    if (!(conf->flags & CONF_FILE_FLG_GUARANTEED_NO_DUPLICATES))
    {
-      if ((entry = config_get_entry(conf, key)))
+      if ((entry = RHMAP_GET_FULL(conf->entries_map, hash, key)))
       {
          /* The replacement is built before the old value is
           * released, the way the insert path below already treats
-          * its two strdups: an allocation failure here used to free
+          * its strings: an allocation failure here used to free
           * the existing value, leave entry->value NULL, and still
           * mark the config modified - so the entry was lost and the
           * next dump walked into strlen(NULL). */
-         size_t _len;
          char *new_val;
          /* Unchanged value: still the common case when a whole
           * settings block is written back, and it must stay
           * allocation-free. */
          if (entry->value && strcmp(entry->value, val) == 0)
             return;
-         _len = strlen(val);
-         if (!(new_val = (char*)malloc(_len + 1)))
+         if (!val_len)
+            val_len = strlen(val);
+         if (!(new_val = (char*)malloc(val_len + 1)))
             return;
-         memcpy(new_val, val, _len + 1);
+         memcpy(new_val, val, val_len + 1);
          if (     entry->value
                && !(entry->flags & CONF_ENTRY_FLG_VAL_BORROWED))
             free(entry->value);
          entry->flags    &= (uint8_t)~CONF_ENTRY_FLG_VAL_BORROWED;
          entry->value     = new_val;
-         entry->value_len = config_file_cache_len(_len);
+         entry->value_len = config_file_cache_len(val_len);
          entry->readonly  = false;
          conf->flags     |= CONF_FILE_FLG_MODIFIED;
          return;
       }
    }
-   /* Both strings are measured once and copied, rather than strdup'd
-    * and then measured again for the length cache and a third time
-    * for the hash below. */
-   key_len          = strlen(key);
-   val_len          = strlen(val);
-   /* Setter-created entries come from the same slab the parser
-    * uses, so a generated config gets the parser's node density and
-    * one allocation per entry instead of two. */
+   if (!val_len)
+      val_len = strlen(val);
    if (!(entry = config_file_entry_pool_alloc(conf, 0)))
       return;
    entry->readonly  = false;
    entry->flags     = CONF_ENTRY_FLG_POOLED;
    entry->next      = NULL;
-   entry->key_len   = 0;
-   entry->value_len = 0;
-   entry->key       = (char*)malloc(key_len + 1);
-   entry->value     = (char*)malloc(val_len + 1);
-   /* If either allocation failed, don't insert a half-initialised
-    * entry into the list or hash map -- RHMAP_SET_STR with a NULL
-    * key is undefined, and subsequent config_get_string/config_set_*
-    * calls on this key would chase a NULL key. */
-   if (!entry->key || !entry->value)
+   entry->key       = (conf->flags & CONF_FILE_FLG_POOL_STRINGS)
+         ? config_pool_strings(conf, key_len, val_len) : NULL;
+   if (entry->key)
    {
-      free(entry->key);
-      free(entry->value);
-      /* This is the pool's most recent handout, which is the only
-       * one unwind can take back. */
-      config_file_entry_pool_unwind(conf);
-      return;
+      entry->value = entry->key + key_len + 1;
+      entry->flags |= CONF_ENTRY_FLG_KEY_BORROWED | CONF_ENTRY_FLG_VAL_BORROWED;
+   }
+   else
+   {
+      entry->key   = (char*)malloc(key_len + 1);
+      entry->value = (char*)malloc(val_len + 1);
+      if (!entry->key || !entry->value)
+      {
+         free(entry->key);
+         free(entry->value);
+         config_file_entry_pool_unwind(conf);
+         return;
+      }
    }
    memcpy(entry->key,   key, key_len + 1);
    memcpy(entry->value, val, val_len + 1);
@@ -2205,9 +2240,13 @@ void config_set_string(config_file_t *conf, const char *key, const char *val)
    else
       conf->entries = entry;
    conf->tail       = entry;
-   /* key_len, not entry->key_len: the cache saturates to 0 above
-    * 64 KiB and the hash must span the whole key. */
-   RHMAP_SET_FULL(conf->entries_map, config_hash_span(entry->key, key_len), entry->key, entry);
+   /* Reuse the full key hash from the lookup, even for long keys. */
+   RHMAP_SET_FULL(conf->entries_map, hash, entry->key, entry);
+}
+
+void config_set_string(config_file_t *conf, const char *key, const char *val)
+{
+   config_set_string_len(conf, key, val, 0);
 }
 
 void config_unset(config_file_t *conf, const char *key)
@@ -2268,7 +2307,7 @@ size_t config_set_double(config_file_t *conf, const char *key, double val)
 #else
    size_t _len = snprintf(buf, sizeof(buf), "%f", (float)val);
 #endif
-   config_set_string(conf, key, buf);
+   config_set_string_len(conf, key, buf, _len < sizeof(buf) ? _len : 0);
    return _len;
 }
 
@@ -2276,31 +2315,47 @@ size_t config_set_float(config_file_t *conf, const char *key, float val)
 {
    char buf[64];
    size_t _len = snprintf(buf, sizeof(buf), "%f", val);
-   config_set_string(conf, key, buf);
+   config_set_string_len(conf, key, buf, _len < sizeof(buf) ? _len : 0);
    return _len;
+}
+
+/* Three bits per decimal digit leaves room for the sign and NUL
+ * with the two extra bytes. Write backwards to avoid a second pass. */
+static size_t config_set_decimal(config_file_t *conf, const char *key,
+      unsigned magnitude, bool negative)
+{
+   char buf[sizeof(unsigned) * CHAR_BIT / 3 + 3];
+   char *end = buf + sizeof(buf) - 1;
+   char *p   = end;
+   *p = '\0';
+   do
+   {
+      *--p = (char)('0' + magnitude % 10);
+      magnitude /= 10;
+   } while (magnitude);
+   if (negative)
+      *--p = '-';
+   config_set_string_len(conf, key, p, (size_t)(end - p));
+   return (size_t)(end - p);
 }
 
 size_t config_set_int(config_file_t *conf, const char *key, int val)
 {
-   char buf[16];
-   size_t _len = snprintf(buf, sizeof(buf), "%d", val);
-   config_set_string(conf, key, buf);
-   return _len;
+   /* Negate in unsigned arithmetic so INT_MIN is representable. */
+   return config_set_decimal(conf, key,
+         val < 0 ? 0u - (unsigned)val : (unsigned)val, val < 0);
 }
 
 size_t config_set_uint(config_file_t *conf, const char *key, unsigned int val)
 {
-   char buf[16];
-   size_t _len = snprintf(buf, sizeof(buf), "%u", val);
-   config_set_string(conf, key, buf);
-   return _len;
+   return config_set_decimal(conf, key, val, false);
 }
 
 size_t config_set_hex(config_file_t *conf, const char *key, unsigned val)
 {
    char buf[16];
    size_t _len = snprintf(buf, sizeof(buf), "%x", val);
-   config_set_string(conf, key, buf);
+   config_set_string_len(conf, key, buf, _len < sizeof(buf) ? _len : 0);
    return _len;
 }
 
@@ -2308,7 +2363,7 @@ size_t config_set_uint64(config_file_t *conf, const char *key, uint64_t val)
 {
    char buf[32];
    size_t _len = snprintf(buf, sizeof(buf), "%" PRIu64, val);
-   config_set_string(conf, key, buf);
+   config_set_string_len(conf, key, buf, _len < sizeof(buf) ? _len : 0);
    return _len;
 }
 

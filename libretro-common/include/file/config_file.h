@@ -68,15 +68,18 @@ enum config_file_flags
     * also skipped an O(n) walk to the end of the list; that walk is
     * gone, and what remains is one hash probe per set - about 11ms
     * across 203701 inserts. */
-   CONF_FILE_FLG_GUARANTEED_NO_DUPLICATES = (1 << 1)
+   CONF_FILE_FLG_GUARANTEED_NO_DUPLICATES = (1 << 1),
+   /* For short-lived save jobs. New entries can borrow strings from
+    * shared blocks, retained until teardown even after an unset. */
+   CONF_FILE_FLG_POOL_STRINGS = (1 << 2)
 };
 
 /* Per-entry ownership bits (struct config_entry_list::flags).
  * Entries parsed from a buffer the conf owns borrow their key and
  * value strings from it - the strings live exactly as long as the
  * conf, no per-entry allocation or copy is made, and the free paths
- * skip them.  Entries created or overwritten through config_set_*
- * own heap strings as before.  Treat key/value of entries with a
+ * skip them.  Setters own heap strings unless the config opts into
+ * CONF_FILE_FLG_POOL_STRINGS.  Treat key/value of entries with a
  * BORROWED bit as read-only storage. */
 #define CONF_ENTRY_FLG_KEY_BORROWED (1 << 0)
 #define CONF_ENTRY_FLG_VAL_BORROWED (1 << 1)
@@ -85,7 +88,8 @@ enum config_file_flags
 #define CONF_ENTRY_FLG_POOLED       (1 << 2)
 
 /* A text buffer owned by a config_file that entries borrow from.
- * 'io' is the interface the buffer came from (NULL: plain free). */
+ * 'io' is the interface the buffer came from (NULL: plain free).
+ * A NULL data pointer denotes an inline setter string block. */
 struct config_file_owned_buf
 {
    struct config_file_owned_buf *next;

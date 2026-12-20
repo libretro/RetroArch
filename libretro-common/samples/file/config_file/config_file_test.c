@@ -24,6 +24,7 @@
 #include <string.h>
 #include <time.h>
 #include <stdio.h>
+#include <limits.h>
 #include <ctype.h>
 #include <errno.h>
 
@@ -1698,6 +1699,57 @@ static void test_config_setter_entries_are_pooled(void)
          "survive replace, unset and append\n");
 }
 
+/* A save can mix borrowed strings, ordinary replacements and long
+ * values. Appending must transfer every block with its entries. */
+static void test_config_save_strings(void)
+{
+   config_file_t *cfg = cfg_from("base = 1\n");
+   config_file_t *donor = config_file_new_alloc();
+   struct config_entry_list *entry;
+   static char large[4097];
+   char key[32];
+   char *taken;
+   unsigned i;
+   unsigned borrowed = CONF_ENTRY_FLG_KEY_BORROWED | CONF_ENTRY_FLG_VAL_BORROWED;
+   static const int numbers[] = { INT_MIN, -100, -1, 0, 9, 10, INT_MAX };
+   for (i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++)
+   {
+      size_t len = snprintf(key, sizeof(key), "%d", numbers[i]);
+      if (config_set_int(cfg, "number", numbers[i]) != len
+            || strcmp(config_get_entry(cfg, "number")->value, key))
+         abort();
+   }
+   if (config_set_uint(cfg, "number", UINT_MAX)
+         != (size_t)snprintf(key, sizeof(key), "%u", UINT_MAX)
+         || strcmp(config_get_entry(cfg, "number")->value, key))
+      abort();
+   donor->flags |= CONF_FILE_FLG_POOL_STRINGS;
+   for (i = 0; i < 1000; i++)
+   {
+      snprintf(key, sizeof(key), "item_%u", i);
+      config_set_uint(donor, key, i);
+   }
+   entry = config_get_entry(donor, "item_123");
+   if (!entry || (entry->flags & borrowed) != borrowed || entry->value_len != 3)
+      abort();
+   config_set_string(donor, "item_123", "new");
+   config_unset(donor, "item_124");
+   memset(large, 'x', sizeof(large) - 1);
+   config_set_string(donor, "large", large);
+   if (!config_file_append_conf(cfg, donor))
+      abort();
+   taken = config_take_string(cfg, "item_999");
+   if (!taken || config_get_entry(cfg, "item_124")
+         || strcmp(config_get_entry(cfg, "item_123")->value, "new")
+         || strcmp(config_get_entry(cfg, "large")->value, large))
+      abort();
+   config_file_free(cfg);
+   if (strcmp(taken, "999"))
+      abort();
+   free(taken);
+   printf("[SUCCESS] pooled save strings survive replace, unset, append and take\n");
+}
+
 /* A value with double quotes, backslashes and '#' in it is written so
  * that reading the file back gives the same value: every string over a
  * small alphabet up to five characters, written by config_file_dump
@@ -1836,6 +1888,7 @@ int main(void)
    test_config_set_over_parsed_keys_round_trips();
    test_config_set_insert_is_not_quadratic();
    test_config_setter_entries_are_pooled();
+   test_config_save_strings();
 
    /* Escaped quotes inside a value; other backslashes are kept */
    test_config_file_parse_contains(
