@@ -863,6 +863,9 @@ check "console menu+gfx: psl1ght" "$HOSTOFF $MG_BASE -Itools/platform_stubs/psl1
 check "console menu+gfx: 3ds"     "$HOSTOFF $MG_BASE -Itools/platform_stubs/ctr -D_3DS -D__3DS__" \
    $(echo "$MENUGFX" | tr ' ' '\n' | grep -v video_thread_wrapper)
 check "console menu+gfx: gekko"   "$HOSTOFF $MG_BASE -Itools/platform_stubs/gekko -DGEKKO -DHW_RVL" $MENUGFX
+# Legacy single-threaded toolchains have no atomic pointer operations.
+check "ozone: no atomic pointers" "-DHAVE_OZONE -UHAVE_THREADS -DRETRO_ATOMIC_FORCE_VOLATILE" \
+   menu/drivers/ozone.c
 # The menu drivers under the tree's own -Wsign-compare (Makefile's
 # DEF_FLAGS): an int width checked against an unsigned glyph width
 # compares as unsigned, so a negative width passes.

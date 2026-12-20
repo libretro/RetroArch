@@ -80,6 +80,26 @@
 #include <compat/strl.h>
 #endif
 
+/* Without threads the theme producer and consumer run serially. */
+#if !defined(RETRO_ATOMIC_HAS_PTR) && !defined(HAVE_THREADS)
+typedef void *ozone_ptr_t;
+#define ozone_ptr_init(p, v) (*(p) = (v))
+#define ozone_store_release_ptr(p, v) (*(p) = (v))
+#define ozone_load_acquire_ptr(p) (*(p))
+static void *ozone_exchange_ptr(ozone_ptr_t *p, void *value)
+{
+   void *old = *p;
+   *p = value;
+   return old;
+}
+#else
+typedef retro_atomic_ptr_t ozone_ptr_t;
+#define ozone_ptr_init retro_atomic_ptr_init
+#define ozone_store_release_ptr retro_atomic_store_release_ptr
+#define ozone_load_acquire_ptr retro_atomic_load_acquire_ptr
+#define ozone_exchange_ptr retro_atomic_exchange_ptr
+#endif
+
 /* Force a render phase out of line even though it has a single call
  * site.  Follows the RXML_NOINLINE precedent in
  * libretro-common/formats/xml/rxml.c.
@@ -813,7 +833,7 @@ struct ozone_handle
    uint32_t cursor_pos_old;   /* VIDEO_POS_PACK */
 
    uint16_t flags2;
-   retro_atomic_ptr_t pending_theme;
+   ozone_ptr_t pending_theme;
 
    uint8_t selection_lastplayed_lines;
    uint8_t system_tab_end;
@@ -1944,7 +1964,7 @@ typedef struct
 } ozone_omarchy_palette_t;
 
 /* A parsed palette waiting for the frame path, which owns the theme */
-static retro_atomic_ptr_t ozone_omarchy_pending;
+static ozone_ptr_t ozone_omarchy_pending;
 /* Main thread */
 static bool ozone_omarchy_loading;
 static bool ozone_omarchy_alive;
@@ -2048,7 +2068,7 @@ static void ozone_omarchy_parse(ozone_omarchy_palette_t *p)
 static void ozone_omarchy_publish(ozone_omarchy_palette_t *p)
 {
    ozone_omarchy_palette_t *old = (ozone_omarchy_palette_t*)
-      retro_atomic_exchange_ptr(&ozone_omarchy_pending, p);
+      ozone_exchange_ptr(&ozone_omarchy_pending, p);
    if (old)
       free(old);
 }
@@ -3710,7 +3730,7 @@ static void ozone_load_theme_textures(ozone_handle_t *ozone,
    char theme_path[NAME_MAX_LENGTH];
    bool supports_rgba;
 #ifdef HAVE_THREADS
-   ozone_theme_t *pending_theme = (ozone_theme_t*)retro_atomic_exchange_ptr(
+   ozone_theme_t *pending_theme = (ozone_theme_t*)ozone_exchange_ptr(
          &ozone->pending_theme, NULL);
    if (pending_theme)
       theme = pending_theme;
@@ -12220,7 +12240,7 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
    gfx_thumbnail_init_blank(&ozone->thumbnails.previous_picture);
    ozone->reduce_motion = settings->bools.ozone_reduce_motion;
    ozone->more_ticker_selection = OZONE_ENTRY_NONE;
-   retro_atomic_ptr_init(&ozone->pending_theme, NULL);
+   ozone_ptr_init(&ozone->pending_theme, NULL);
    *userdata = ozone;
 
    for (i = 0; i < 16; i++)
@@ -13092,7 +13112,7 @@ static void ozone_reset_layout_and_textures(void *data)
    /* Theme textures */
    ozone_unload_theme_textures(ozone);
    ozone_make_theme_surfaces();
-   (void)retro_atomic_exchange_ptr(&ozone->pending_theme, NULL);
+   (void)ozone_exchange_ptr(&ozone->pending_theme, NULL);
    ozone_load_theme_textures(ozone, ozone->theme);
    ozone->omarchy_active = (ozone->theme == &ozone_theme_omarchy);
 }
@@ -13260,7 +13280,7 @@ static void ozone_context_destroy(void *data)
    ozone->context_generation++;
    menu_button_textures_free();
    ozone_release_old_covers(ozone);
-   (void)retro_atomic_exchange_ptr(&ozone->pending_theme, NULL);
+   (void)ozone_exchange_ptr(&ozone->pending_theme, NULL);
 
    ozone_unload_theme_textures(ozone);
    ozone_free_context_textures(ozone);
@@ -13793,9 +13813,9 @@ static void ozone_render(void *data,
       ozone->flags2 &= ~OZONE_FLAG2_COLOR_THEME_WRITE_PENDING;
    }
 
-   if (retro_atomic_load_acquire_ptr(&ozone->pending_theme))
+   if (ozone_load_acquire_ptr(&ozone->pending_theme))
    {
-      ozone_theme_t *pending_theme = (ozone_theme_t*)retro_atomic_exchange_ptr(
+      ozone_theme_t *pending_theme = (ozone_theme_t*)ozone_exchange_ptr(
             &ozone->pending_theme, NULL);
       if (pending_theme)
       {
@@ -16183,10 +16203,10 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       }
    }
 
-   if (retro_atomic_load_acquire_ptr(&ozone_omarchy_pending))
+   if (ozone_load_acquire_ptr(&ozone_omarchy_pending))
    {
       ozone_omarchy_palette_t *p = (ozone_omarchy_palette_t*)
-         retro_atomic_exchange_ptr(&ozone_omarchy_pending, NULL);
+         ozone_exchange_ptr(&ozone_omarchy_pending, NULL);
       if (p)
       {
          ozone_omarchy_apply(p);
@@ -16218,7 +16238,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       }
 
       ozone_set_color_theme(ozone, color_theme);
-      retro_atomic_store_release_ptr(&ozone->pending_theme, ozone->theme);
+      ozone_store_release_ptr(&ozone->pending_theme, ozone->theme);
       if (ozone->theme->background_libretro_running)
          ozone_set_background_running_opacity(ozone, menu_framebuffer_opacity);
 

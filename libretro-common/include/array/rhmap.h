@@ -136,7 +136,7 @@
 #define RHMAP_PTR(b, key)      RHMAP_PTR_FULL(b, key, NULL)
 #define RHMAP_IDX(b, key)      RHMAP_IDX_FULL(b, key, NULL)
 
-#ifdef __GNUC__
+#if defined(__GNUC__) && (__GNUC__ >= 3 || (__GNUC__ == 2 && __GNUC_MINOR__ >= 95))
 #define RHMAP__UNUSED __attribute__((__unused__))
 #else
 #define RHMAP__UNUSED
