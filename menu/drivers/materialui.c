@@ -57,6 +57,7 @@
 #include "../../configuration.h"
 #include "../../runtime_file.h"
 #include "../../file_path_special.h"
+#include "menu_core_art.h"
 #include "../../input/input_osk.h"
 #include "../../list_special.h"
 #include "../../tasks/tasks_internal.h"
@@ -505,6 +506,7 @@ typedef struct
       gfx_thumbnail_t secondary; /* uintptr_t alignment */
    } thumbnails;
    unsigned icon_texture_index;
+   unsigned core_platform;
    float entry_width;
    float entry_height;
    float text_height;
@@ -515,6 +517,11 @@ typedef struct
    bool reserve_file_icon;
    bool switch_changed[2]; /* Last observed baseline tint for off and on. */
 } materialui_node_t;
+
+static void materialui_set_core_platform(void *data, unsigned platform)
+{
+   ((materialui_node_t*)data)->core_platform = platform;
+}
 
 /* This structure holds all runtime parameters
  * associated with landscape optimisation
@@ -614,6 +621,7 @@ typedef struct
 typedef struct
 {
    const char *playlist_file;
+   bool generated;
    gfx_surface_t *image;
 } materialui_playlist_icon_t;
 
@@ -688,6 +696,7 @@ typedef struct materialui_handle
    /* Pointer info */
    menu_input_pointer_t pointer;                      /* int64_t alignment */
    menu_media_controls_t media;
+   menu_core_art_t core_art;
    float scrub_progress;
    struct
    {
@@ -2500,6 +2509,7 @@ static void materialui_context_destroy_playlist_icons(materialui_handle_t *mui)
    {
       gfx_surface_free(mui->textures.playlist.icons[i].image);
       mui->textures.playlist.icons[i].image = NULL;
+      mui->textures.playlist.icons[i].generated = false;
    }
 }
 
@@ -2521,23 +2531,22 @@ static void materialui_submit_playlist_icons(
       materialui_handle_t *mui, char *texpath, size_t capacity)
 {
    size_t i, prefix;
+   uint32_t *scratch = NULL;
    bool supports_rgba;
    enum texture_filter_type filter;
 
    /* Keep the directory and its platform separator across the batch.
     * Only the filename changes between submissions. */
    prefix = *texpath ? fill_pathname_slash(texpath, capacity) : 0;
-   if (!prefix || prefix >= capacity - 1)
-   {
-      materialui_context_destroy_playlist_icons(mui);
-      return;
-   }
    supports_rgba = gfx_surface_wants_rgba();
    filter = gfx_display_texture_filter();
 
    for (i = 0; i < mui->textures.playlist.size; i++)
    {
       materialui_playlist_icon_t *icon = &mui->textures.playlist.icons[i];
+      char name[128];
+      const char *dot = strrchr(icon->playlist_file, '.');
+      size_t len = dot ? (size_t)(dot - icon->playlist_file) : strlen(icon->playlist_file);
       /* A failed decode leaves a surface's current texture intact.
        * Retire old uploads before requesting the replacement. Pending
        * decodes alone are superseded by the surface generation. */
@@ -2546,7 +2555,18 @@ static void materialui_submit_playlist_icons(
          gfx_surface_free(icon->image);
          icon->image = NULL;
       }
-      if (materialui_playlist_artwork_name(texpath + prefix,
+      icon->generated = false;
+      if (len < sizeof(name))
+      {
+         memcpy(name, icon->playlist_file, len);
+         name[len] = '\0';
+         icon->generated = menu_core_art_upload(&icon->image,
+               menu_system_platform(name), MENU_ART_MATERIAL, &scratch);
+         if (icon->generated)
+            continue;
+      }
+      if (prefix && prefix < capacity - 1
+            && materialui_playlist_artwork_name(texpath + prefix,
                capacity - prefix, icon->playlist_file)
             && gfx_surface_submit_path(gfx_surface_still(&icon->image, filter),
                texpath, supports_rgba))
@@ -2557,6 +2577,7 @@ static void materialui_submit_playlist_icons(
       gfx_surface_free(icon->image);
       icon->image = NULL;
    }
+   free(scratch);
 }
 
 static void materialui_context_reset_playlist_icons(materialui_handle_t *mui)
@@ -2565,8 +2586,7 @@ static void materialui_context_reset_playlist_icons(materialui_handle_t *mui)
    if (!mui->textures.playlist.size)
       return;
 
-   /* MaterialUI shares the Ozone system icons. Resolve the current
-    * directory directly into the batch's filename workspace. */
+   /* Unrecognized playlists still use the configured artwork directory. */
    texpath[0] = 0;
    fill_pathname_application_special(texpath, sizeof(texpath),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_OZONE_ICONS);
@@ -2670,6 +2690,7 @@ static void materialui_refresh_playlist_icon_list(
       memcpy(names, name, len);
       cache->icons[i].playlist_file = names;
       cache->icons[i].image         = NULL;
+      cache->icons[i].generated     = false;
       names += len;
    }
    cache->size = count;
@@ -6643,6 +6664,7 @@ static void materialui_render_menu_entry_default(
          (int)(mui->margin * 2) - (int)(mui->landscape_optimization.entry_margin * 2);
    int label_y                                       = 0;
    int value_icon_y                                  = 0;
+   bool system_art = false;
    uintptr_t icon_texture                            = 0;
    bool draw_text_outside                            = (x_offset != 0);
    gfx_display_t *p_disp                             = disp_get_ptr();
@@ -6704,6 +6726,8 @@ static void materialui_render_menu_entry_default(
          icon_texture = menu_contentless_cores_get_entry_icon(entry->label);
          break;
       case MUI_ICON_TYPE_PLAYLIST:
+         system_art = node->icon_texture_index < mui->textures.playlist.size
+               && mui->textures.playlist.icons[node->icon_texture_index].generated;
          icon_texture = materialui_get_playlist_icon(
                mui, node->icon_texture_index);
          break;
@@ -6793,6 +6817,17 @@ static void materialui_render_menu_entry_default(
          break;
    }
 
+   if (node->core_platform && node->icon_type != MUI_ICON_TYPE_NONE
+         && !(entry->flags & MENU_ENTRY_FLAG_CHECKED))
+   {
+      uintptr_t system = GFX_SURFACE_HANDLE(mui->core_art.icons[node->core_platform]);
+      if (system)
+      {
+         system_art = true;
+         icon_texture = system;
+      }
+   }
+
    /* Fit the selected media into the leading icon column. Keep the
     * ordinary file icon until the first frame is ready. */
    if (entry_selected && !mui->browser_pane_width && mui->browser_preview
@@ -6813,6 +6848,12 @@ static void materialui_render_menu_entry_default(
    {
       /* Centre the icon between the row edge and the label. */
       unsigned side = mui->icon_size * 5 / 6;
+      float system_color[16];
+      if (system_art)
+      {
+         memcpy(system_color, color_white, sizeof(system_color));
+         gfx_display_set_alpha(system_color, mui->transition_alpha);
+      }
       materialui_draw_icon(
             userdata, p_disp,
             video_dims,
@@ -6823,7 +6864,7 @@ static void materialui_render_menu_entry_default(
             entry_y + (node->entry_height - side) / 2.0f,
             0,
             1,
-            mui->colors.list_icon,
+            system_art ? system_color : mui->colors.list_icon,
             mymat);
 
       entry_margin += mui->icon_size;
@@ -12369,6 +12410,7 @@ static void materialui_context_bg_destroy(materialui_handle_t *mui)
 static void materialui_free_textures(materialui_handle_t *mui)
 {
    size_t i;
+   menu_core_art_free(&mui->core_art);
    gfx_surface_free(mui->textures.selection);
    mui->textures.selection = NULL;
    gfx_surface_free(mui->textures.selection_medium);
@@ -12951,6 +12993,11 @@ static void materialui_populate_entries(void *data, const char *path,
    if (!mui || !settings)
       return;
 
+   if (mui->core_art.pending && settings->bools.menu_materialui_icons_enable)
+      menu_core_art_bind(&mui->core_art,
+            MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0),
+            materialui_set_core_platform, MENU_ART_MATERIAL);
+
    /* A replacement list can put a different action under the same
     * coordinates before release, even when its preview is identical. */
    if (mui->pointer_press_active && !(menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE))
@@ -13274,6 +13321,10 @@ static void materialui_context_reset(void *data, bool is_threaded)
             menu_display_wallpaper_cap(),
             menu_display_handle_wallpaper_upload, NULL);
 
+   if (settings && settings->bools.menu_materialui_icons_enable)
+      menu_core_art_bind(&mui->core_art,
+            MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0),
+            materialui_set_core_platform, MENU_ART_MATERIAL);
    materialui_context_reset_playlist_icons(mui);
    menu_screensaver_context_destroy(mui->screensaver);
 
@@ -15120,6 +15171,9 @@ static void materialui_list_insert(void *userdata,
       gfx_thumbnail_reset(&node->thumbnails.secondary);
    }
 
+   node->core_platform      = 0;
+   if (menu_core_art_row(type))
+      mui->core_art.pending = true;
    node->icon_type          = MUI_ICON_TYPE_NONE;
    node->icon_texture_index = 0;
    node->switch_progress    = -1.0f;

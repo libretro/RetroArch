@@ -63,6 +63,7 @@
 #include "../../content.h"
 #include "../../core_info.h"
 #include "../../file_path_special.h"
+#include "menu_core_art.h"
 #include "../../input/input_osk.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../msg_hash_lbl_str.h"
@@ -338,6 +339,7 @@ typedef struct
    /* --- hot: xmb_draw_item(), every visible entry, every frame --- */
    float alpha;
    float label_alpha;
+   unsigned core_platform;
    float zoom;
    float x;
    float y;
@@ -348,6 +350,11 @@ typedef struct
    char *console_name;
    xmb_icons_t *thumbnail_icon; /* lazily allocated, may be NULL */
 } xmb_node_t;
+
+static void xmb_set_core_platform(void *data, unsigned platform)
+{
+   ((xmb_node_t*)data)->core_platform = platform;
+}
 
 enum xmb_drag_mode
 {
@@ -492,6 +499,7 @@ typedef struct xmb_handle
    enum menu_action pointer_bar_action;
    unsigned controls_input; /* 0: initial mode, 1: gamepad/keyboard, 2: pointer */
    menu_media_controls_t media;
+   menu_core_art_t core_art;
    menu_tile_icon_set_t browser_icons;
 
    /* Touch drag state for direction locking */
@@ -952,6 +960,7 @@ static xmb_node_t *xmb_alloc_node(void)
       return NULL;
 
    node->alpha          = node->label_alpha  = 0;
+   node->core_platform  = 0;
    node->zoom           = node->x = node->y  = 0;
    node->icon           = node->content_icon = NULL;
    node->fullpath       = NULL;
@@ -4517,9 +4526,31 @@ static void xmb_toggle_horizontal_list(xmb_handle_t *xmb)
    }
 }
 
+static enum menu_art_style xmb_system_style(void)
+{
+   switch (config_get_ptr()->uints.menu_xmb_theme)
+   {
+      case XMB_ICON_THEME_FLATUI:
+      case XMB_ICON_THEME_FLATUX:
+         return MENU_ART_FLAT;
+      case XMB_ICON_THEME_RETROSYSTEM:
+      case XMB_ICON_THEME_SYSTEMATIC:
+      case XMB_ICON_THEME_DAITE:
+         return MENU_ART_HARDWARE;
+      case XMB_ICON_THEME_PIXEL:
+      case XMB_ICON_THEME_DOTART:
+         return MENU_ART_SPRITE;
+      default:
+         return MENU_ART_SILVER;
+   }
+}
+
 static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 {
    unsigned i;
+   uint32_t *scratch = NULL;
+   enum menu_art_style style = xmb_system_style();
+   bool custom = config_get_ptr()->uints.menu_xmb_theme == XMB_ICON_THEME_CUSTOM;
    char iconpath[PATH_MAX_LENGTH];
    char icons_path_default[PATH_MAX_LENGTH];
    bool supports_rgba               = gfx_surface_wants_rgba();
@@ -4571,20 +4602,24 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 
          syslen  = fill_pathname(sysname, path_basename(path), "",
                sizeof(sysname));
-         __len   = fill_pathname_join_special(texturepath, iconpath, sysname,
-               sizeof(texturepath));
-         strlcpy_lit(texturepath + __len, ".png", sizeof(texturepath) - __len);
-
-         if (!path_is_valid(texturepath))
+         if (custom || !menu_core_art_upload(&node->icon,
+                  menu_system_platform(sysname), style, &scratch))
          {
-            __len  = fill_pathname_join_special(texturepath, iconpath, "default",
+            __len   = fill_pathname_join_special(texturepath, iconpath, sysname,
                   sizeof(texturepath));
             strlcpy_lit(texturepath + __len, ".png", sizeof(texturepath) - __len);
-         }
 
-         gfx_surface_submit_path(gfx_surface_still(&node->icon,
-               gfx_display_texture_filter()),
-               texturepath, supports_rgba);
+            if (!path_is_valid(texturepath))
+            {
+               __len  = fill_pathname_join_special(texturepath, iconpath, "default",
+                     sizeof(texturepath));
+               strlcpy_lit(texturepath + __len, ".png", sizeof(texturepath) - __len);
+            }
+
+            gfx_surface_submit_path(gfx_surface_still(&node->icon,
+                  gfx_display_texture_filter()),
+                  texturepath, supports_rgba);
+         }
 
          strlcpy_lit(sysname + syslen, "-content.png", sizeof(sysname) - syslen);
          fill_pathname_join_special(texturepath, iconpath, sysname,
@@ -4624,6 +4659,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
       }
    }
 
+   free(scratch);
    xmb_toggle_horizontal_list(xmb);
 }
 
@@ -4975,6 +5011,11 @@ static void xmb_populate_entries(void *data,
 
    if (!xmb)
       return;
+
+   if (xmb->core_art.pending)
+      menu_core_art_bind(&xmb->core_art,
+            MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0),
+            xmb_set_core_platform, xmb_system_style());
 
    returning_from_context = xmb->context_active && depth <= (int)xmb->context_depth;
    xmb_context_sync(xmb, label, (unsigned)depth);
@@ -6741,6 +6782,12 @@ XMB_NOINLINE static int xmb_draw_item(
             video_info->menu.input_turbo_bind,
             video_info->menu.input_turbo_button);
       float scale_factor       = node->zoom;
+      if (node->core_platform && !(entry->flags & MENU_ENTRY_FLAG_CHECKED))
+      {
+         uintptr_t system = GFX_SURFACE_HANDLE(xmb->core_art.icons[node->core_platform]);
+         if (system)
+            texture = system;
+      }
 
       if (i != current)
       {
@@ -9423,6 +9470,9 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
    xmb->allow_dynamic_wallpaper    = true;
 
    xmb_context_reset_horizontal_list(xmb);
+   menu_core_art_bind(&xmb->core_art,
+            MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0),
+            xmb_set_core_platform, xmb_system_style());
    xmb_set_title(xmb);
    /* Must run after xmb_set_title(): xmb_path_dynamic_wallpaper()
     * reads xmb->title_name to build the wallpaper filename.  The
@@ -12654,6 +12704,7 @@ error:
 static void xmb_free_textures(xmb_handle_t *xmb)
 {
    unsigned i;
+   menu_core_art_free(&xmb->core_art);
    for (i = 0; i < XMB_TEXTURE_LAST; i++)
    {
       gfx_surface_free(xmb->textures.list[i]);
@@ -12849,6 +12900,9 @@ static void xmb_list_insert(void *userdata,
          return;
    }
 
+   node->core_platform = 0;
+   if (menu_core_art_row(entry_type))
+      xmb->core_art.pending = true;
    current           = (int)selection;
 
    if (fullpath && *fullpath)

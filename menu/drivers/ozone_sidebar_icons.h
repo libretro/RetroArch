@@ -4,106 +4,8 @@
 #ifndef OZONE_SIDEBAR_ICONS_H
 #define OZONE_SIDEBAR_ICONS_H
 
-/* Match the desktop monochrome assets and keep the smaller footprint
- * on platforms that already use the low-DPI Ozone set. */
-#if defined(WIIU) || defined(VITA)
-#define OZONE_ICON_SIZE 128
-#else
-#define OZONE_ICON_SIZE 256
-#endif
-#define OZONE_ICON_X_SCALE (OZONE_ICON_SIZE * 4 / 64)
-#define OZONE_ICON_Y_SCALE (OZONE_ICON_SIZE * 8 / 64)
-
-typedef struct ozone_point
-{
-   double x, y;
-} ozone_point_t;
-
-static void ozone_icon_span(uint32_t *pixels, int y, double a, double b,
-      bool erase)
-{
-   int x = (int)(a * OZONE_ICON_X_SCALE + 0.5);
-   int end = (int)(b * OZONE_ICON_X_SCALE + 0.5);
-   uint32_t *row = pixels + (y >> 3) * OZONE_ICON_SIZE;
-   unsigned shift = (y & 7) * 4;
-   if (x < 0)
-      x = 0;
-   if (end > (OZONE_ICON_SIZE * 4))
-      end = (OZONE_ICON_SIZE * 4);
-   while (x < end)
-   {
-      int next = MIN((x | 3) + 1, end);
-      unsigned bits = ((1u << (next - x)) - 1) << (shift + (x & 3));
-      if (erase)
-         row[x >> 2] &= ~bits;
-      else
-         row[x >> 2] |= bits;
-      x = next;
-   }
-}
-
-/* Rounded boxes, capsules and ellipses share a horizontal span. */
-static void ozone_icon_box(uint32_t *pixels, double cx, double cy,
-      double w, double h, double rx, double ry, bool erase)
-{
-   int y = MAX(0, (int)((cy - h) * OZONE_ICON_Y_SCALE + 0.5));
-   int end = MIN(OZONE_ICON_SIZE * 8, (int)((cy + h) * OZONE_ICON_Y_SCALE + 0.5));
-   for (; y < end; y++)
-   {
-      double dy = fabs((y + 0.5) / OZONE_ICON_Y_SCALE - cy) - (h - ry);
-      double extent = w;
-      if (dy > 0 && ry > 0)
-      {
-         double d = dy / ry;
-         extent -= rx * (1 - sqrt(MAX(0.0, 1 - d * d)));
-      }
-      ozone_icon_span(pixels, y, cx - extent, cx + extent, erase);
-   }
-}
-
-static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
-      unsigned count, bool erase)
-{
-   unsigned i, j;
-   double lo = 64, hi = 0;
-   int y, end;
-   if (count > 96)
-      return;
-   for (i = 0; i < count; i++)
-   {
-      lo = MIN(lo, v[i].y);
-      hi = MAX(hi, v[i].y);
-   }
-   end = MIN(OZONE_ICON_SIZE * 8, (int)(hi * OZONE_ICON_Y_SCALE + 0.5));
-   for (y = MAX(0, (int)(lo * OZONE_ICON_Y_SCALE)); y < end; y++)
-   {
-      double h = (y + 0.5) / OZONE_ICON_Y_SCALE;
-      double edges[96];
-      unsigned n = 0;
-      for (i = 0, j = count - 1; i < count; j = i++)
-      {
-         double x;
-         unsigned k;
-         if ((v[i].y > h) == (v[j].y > h))
-            continue;
-         x = v[i].x + (h - v[i].y) * (v[j].x - v[i].x) /
-               (v[j].y - v[i].y);
-         k = n++;
-         while (k && edges[k - 1] > x)
-         {
-            edges[k] = edges[k - 1];
-            k--;
-         }
-         edges[k] = x;
-      }
-      for (i = 0; i < n; i += 2)
-         ozone_icon_span(pixels, y, edges[i], edges[i + 1], erase);
-   }
-}
-
-#define OZ_BOX(x,y,w,h,r,e) ozone_icon_box(p,x,y,w,h,r,r,e)
-#define OZ_DISC(x,y,r,e) OZ_BOX(x,y,r,r,r,e)
-#define OZ_POLY(v,e) ozone_icon_polygon(p,v,sizeof(v)/sizeof((v)[0]),e)
+#include "menu_core_platform.h"
+#include "menu_icon_raster.h"
 
 /* Rotate a local shape around the centre of the icon. */
 static void ozone_icon_radial(uint32_t *p, const ozone_point_t *v,
@@ -128,31 +30,6 @@ static void ozone_icon_radial(uint32_t *p, const ozone_point_t *v,
 }
 
 /* Round the joins in the same coverage mask as the outline. */
-static void ozone_icon_stroke(uint32_t *p, double x, double y,
-      double u, double v, double radius)
-{
-   double dx = u - x, dy = v - y;
-   double scale = radius / sqrt(dx * dx + dy * dy);
-   ozone_point_t side[4];
-   dx *= scale;
-   dy *= scale;
-   side[0].x = x - dy; side[0].y = y + dx;
-   side[1].x = x + dy; side[1].y = y - dx;
-   side[2].x = u + dy; side[2].y = v - dx;
-   side[3].x = u - dy; side[3].y = v + dx;
-   OZ_POLY(side,false);
-   OZ_DISC(x,y,radius,false);
-   OZ_DISC(u,v,radius,false);
-}
-
-static void ozone_icon_outline(uint32_t *p, const ozone_point_t *v,
-      unsigned count, double radius)
-{
-   unsigned i, j;
-   for (i = 0, j = count - 1; i < count; j = i++)
-      ozone_icon_stroke(p,v[j].x,v[j].y,v[i].x,v[i].y,radius);
-}
-
 static void ozone_icon_face(uint32_t *p, const ozone_point_t *v,
       unsigned count, double radius)
 {
@@ -247,108 +124,9 @@ enum ozone_entry_shape
    OZONE_SHAPE_MENU_APPLY_COG,
    OZONE_SHAPE_DIALOG,
    OZONE_SHAPE_BORDER,
-   OZ_SYS_CPC,
-   OZ_SYS_A2600,
-   OZ_SYS_A5200,
-   OZ_SYS_A7800,
-   OZ_SYS_A800,
-   OZ_SYS_JAGUAR,
-   OZ_SYS_LYNX,
-   OZ_SYS_ST,
-   OZ_SYS_WSC,
-   OZ_SYS_WS,
-   OZ_SYS_CANNONBALL,
-   OZ_SYS_COLECO,
-   OZ_SYS_C64,
-   OZ_SYS_VIC20,
-   OZ_SYS_DOOM,
-   OZ_SYS_ARCADE,
-   OZ_SYS_VECTREX,
-   OZ_SYS_ODYSSEY,
-   OZ_SYS_INTELLIVISION,
-   OZ_SYS_MSX,
-   OZ_SYS_MSX2,
-   OZ_SYS_X360,
-   OZ_SYS_XBOX,
-   OZ_SYS_PCE,
-   OZ_SYS_SGX,
-   OZ_SYS_GBA,
-   OZ_SYS_GBC,
-   OZ_SYS_GB,
-   OZ_SYS_GC,
-   OZ_SYS_N64,
-   OZ_SYS_DD,
-   OZ_SYS_DS,
-   OZ_SYS_DSI,
-   OZ_SYS_NES,
-   OZ_SYS_MINI,
-   OZ_SYS_SNES,
-   OZ_SYS_VB,
-   OZ_SYS_WIIU,
-   OZ_SYS_WII,
-   OZ_SYS_Q2,
-   OZ_SYS_Q3,
-   OZ_SYS_S32X,
-   OZ_SYS_DC,
-   OZ_SYS_GG,
-   OZ_SYS_SMS,
-   OZ_SYS_GENESIS,
-   OZ_SYS_NAOMI2,
-   OZ_SYS_SATURN,
-   OZ_SYS_SG1000,
-   OZ_SYS_ZX,
-   OZ_SYS_NEOCD,
-   OZ_SYS_NGPC,
-   OZ_SYS_NGP,
-   OZ_SYS_PS2,
-   OZ_SYS_PSP_PSN,
-   OZ_SYS_PSP,
-   OZ_SYS_PSX,
-   OZ_SYS_THREE_DO,
-   OZ_SYS_SUPERVISION,
-   OZ_SYS_WOLF,
-   OZ_SYS_ONE,
-   OZ_SYS_SERIES,
-   OZ_SYS_PS3,
-   OZ_SYS_PS4,
-   OZ_SYS_PS5,
-   OZ_SYS_VITA,
-   OZ_SYS_SWITCH,
-   OZ_SYS_N3DS,
-   OZ_SYS_NEW3DS,
-   OZ_SYS_WATCH,
-   OZ_SYS_VMU,
-   OZ_SYS_GP2X,
-   OZ_SYS_FAMICOM,
-   OZ_SYS_FDS,
-   OZ_SYS_SATELLAVIEW,
-   OZ_SYS_SUFAMI,
-   OZ_SYS_MEGACD,
-   OZ_SYS_NAOMI,
-   OZ_SYS_NEOGEO,
-   OZ_SYS_PCECD,
-   OZ_SYS_PCFX,
-   OZ_SYS_JAGCD,
-   OZ_SYS_CD32,
-   OZ_SYS_CDTV,
-   OZ_SYS_DOS,
-   OZ_SYS_IBMPC,
-   OZ_SYS_AMIGA,
-   OZ_SYS_APPLE2,
-   OZ_SYS_PC98,
-   OZ_SYS_PC88,
-   OZ_SYS_C128,
-   OZ_SYS_CBM,
-   OZ_SYS_PET,
-   OZ_SYS_PLUS4,
-   OZ_SYS_CV,
-   OZ_SYS_SCV,
-   OZ_SYS_POCKETSTATION,
-   OZ_SYS_ARDUBOY,
-   OZ_SYS_J2ME,
-   OZ_SYS_PICO8,
-   OZ_SYS_CDI,
-   OZ_SYS_ACAN,
+#define OZ_PLATFORM_ID(key, name) OZ_SYS_##key,
+   MENU_CORE_PLATFORMS(OZ_PLATFORM_ID)
+#undef OZ_PLATFORM_ID
    OZONE_SHAPE_LAST
 };
 
@@ -610,29 +388,6 @@ static void ozone_pad_line(uint32_t *p, unsigned dir,
    ozone_point_t b = ozone_pad_point(dir,u,v);
    ozone_icon_stroke(p,a.x,a.y,b.x,b.y,radius);
 }
-
-/* Sample a cubic contour directly in design space. Adjacent segments
- * share their endpoints, including the closing edge. */
-static void ozone_icon_contour(uint32_t *p, const ozone_point_t *path,
-      unsigned segments, bool mirror, bool erase)
-{
-   ozone_point_t v[96];
-   unsigned i, j;
-   if (segments > ARRAY_SIZE(v) / 12)
-      return;
-   for (i = 0; i < segments; i++, path += 3)
-      for (j = 0; j < 12; j++)
-      {
-         double t = j / 12.0, u = 1 - t;
-         double a = u*u*u, b = 3*u*u*t, c = 3*u*t*t, d = t*t*t;
-         double x = a*path[0].x + b*path[1].x + c*path[2].x + d*path[3].x;
-         v[i*12+j].x = mirror ? 64 - x : x;
-         v[i*12+j].y = a*path[0].y + b*path[1].y + c*path[2].y + d*path[3].y;
-      }
-   ozone_icon_polygon(p,v,segments * 12,erase);
-}
-
-#define OZ_CONTOUR(v,m,e) ozone_icon_contour(p,v,(ARRAY_SIZE(v)-1)/3,m,e)
 
 static void ozone_input_mask(uint32_t *p, unsigned icon)
 {
@@ -1120,13 +875,28 @@ static void ozone_settings_mask(uint32_t *p, unsigned icon)
    }
 }
 
-#include "ozone_system_icons.h"
+static unsigned ozone_system_shape(const char *name)
+{
+   unsigned platform = menu_system_platform(name);
+   return platform ? OZ_SYS_CPC + platform - 1 : OZONE_SHAPE_LAST;
+}
+
+static unsigned ozone_core_shape(const char *display)
+{
+   unsigned platform = menu_core_platform(display);
+   return platform ? OZ_SYS_CPC + platform - 1 : OZONE_SHAPE_LAST;
+}
 
 #undef OZ_CONTOUR
 
 static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
 {
    unsigned i;
+   if (icon >= OZ_SYS_CPC && icon < OZONE_SHAPE_LAST)
+   {
+      menu_system_icon_render(p, icon - OZ_SYS_CPC + 1, MENU_ART_MONO);
+      return;
+   }
    for (i = 0; i < OZONE_ICON_SIZE * OZONE_ICON_SIZE; i++)
       p[i] = 0;
    switch (icon)
@@ -1534,9 +1304,7 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
          }
          break;
       default:
-         if (icon >= OZ_SYS_CPC)
-            ozone_system_mask(p, icon);
-         else if (icon >= OZONE_SHAPE_SETTING)
+         if (icon >= OZONE_SHAPE_SETTING)
             ozone_settings_mask(p, icon);
          else if (icon >= OZONE_SHAPE_SAVESTATE)
             ozone_quick_mask(p, icon);
@@ -1545,20 +1313,7 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
          break;
    }
 
-   /* Resolve only partial pixels. RGB stays white even at zero alpha
-    * so linear sampling cannot introduce a dark fringe. */
-   for (i = 0; i < OZONE_ICON_SIZE * OZONE_ICON_SIZE; i++)
-   {
-      uint32_t bits = p[i];
-      if (bits && bits != 0xffffffffu)
-      {
-         bits -= (bits >> 1) & 0x55555555u;
-         bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
-         bits = ((bits + (bits >> 4)) & 0x0f0f0f0fu) * 0x01010101u;
-         bits = ((((bits >> 24) * 255 + 16) >> 5) << 24);
-      }
-      p[i] = bits | 0x00ffffffu;
-   }
+   ozone_icon_resolve(p);
 }
 
 #undef OZ_BOX

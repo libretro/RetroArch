@@ -49,6 +49,7 @@
 #endif
 
 #include "../menu_driver.h"
+#include "menu_core_platform.h"
 #include "../menu_input.h"
 #include "../menu_media_controls.h"
 #include "../menu_media_browser.h"
@@ -384,6 +385,7 @@ enum pix16_flags
 #define PIX16_ART_BUCKETS 32
 struct pix16_art
 {
+   bool custom;
    struct pix16_art *next;    /* the cache key follows this struct */
    uint16_t *px;              /* converted pixels followed by the mask */
    uint8_t *mask;             /* 0 transparent, 1 opaque, 2 opaque with glint */
@@ -3530,6 +3532,25 @@ static void pix16_group_mark(pix16_t *pix, const file_list_t *list,
    pix16_fill(pix, x, y + top, 1, h - top - bottom, group == active ? accent : dim);
 }
 
+static const struct pix16_art *pix16_art_get(pix16_t *pix, const char *base);
+static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
+      int bx, int by, int bw, int bh);
+
+/* Use the tile cache, including user overrides and cached misses. */
+static int pix16_core_icon(pix16_t *pix, const struct item_file *row,
+      int x, int y, int width, int height)
+{
+   unsigned platform;
+   const struct pix16_art *art;
+   if (!menu_core_art_row(row->type) || width < height + 10 * PIX16_GLYPH_W)
+      return 0;
+   platform = menu_core_platform(row->alt);
+   if (!platform || !(art = pix16_art_get(pix, pix16_canonical_key(menu_platform_names[platform]))))
+      return 0;
+   pix16_art_draw(pix, art, x, y, height, height - 1);
+   return height + 3;
+}
+
 static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       uint16_t hl_bg, uint16_t hl_fg, bool split)
 {
@@ -3582,6 +3603,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
       size_t max_label;
       uint16_t fg, val_fg;
 
+      int inset = 12;
       int text_y = row_y + (PIX16_ROW_H - 7) / 2;
       pix16_hit_add(pix, inner_x, row_y, inner_w, PIX16_ROW_H, PIX16_HIT_ENTRY, i);
       label = pix16_list_row(pix, list, i, split, &value);
@@ -3603,8 +3625,10 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
          pix16_group_mark(pix, list, i, active_group, inner_x + 9, row_y,
                PIX16_ROW_H, selected ? hl_fg : hl_bg, pix->colors[PIX16_C_TEXT_DIM]);
 
+      inset += pix16_core_icon(pix, &list->list[i], inner_x + 12,
+            row_y, inner_w - 16, PIX16_ROW_H);
       if (!string_is_empty(value))
-         value_len = pix16_draw_row_value(pix, value, inner_x + 12,
+         value_len = pix16_draw_row_value(pix, value, inner_x + inset,
                inner_x + inner_w - 4, text_y, val_fg, selected);
 
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)
@@ -3618,10 +3642,10 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
          value_len = 7;
       }
 
-      max_label = (size_t)((inner_w - 12 - 4
+      max_label = (size_t)((inner_w - inset - 4
                - (value_len ? (int)(value_len + 1) * PIX16_GLYPH_W : 0))
                / PIX16_GLYPH_W);
-      pix16_list_label(pix, inner_x + 12, text_y, label, fg,
+      pix16_list_label(pix, inner_x + inset, text_y, label, fg,
             max_label, selected);
    }
 
@@ -3842,19 +3866,19 @@ static INLINE bool pix16_solid_cell(const uint32_t *src, unsigned stride)
 /* A blank or undersized image is a cacheable miss. Only allocation
  * failure needs a retry. */
 static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
-      struct texture_image *ti)
+      struct texture_image *ti, unsigned side)
 {
-   /* the 32x32 picture is averaged down inside the decoded image: block
-    * (x, y) is stored at y * 32 + x, never past the first of its own
+   /* the sprite is averaged down inside the decoded image: block
+    * (x, y) is stored at y * side + x, never past the first of its own
     * source pixels, so nothing still to be read is overwritten */
-   uint32_t *icon32 = ti->pixels;
-   unsigned bw = ti->width / PIX16_DOT, bh = ti->height / PIX16_DOT;
-   unsigned x, y, x0 = PIX16_DOT, y0 = PIX16_DOT, x1 = 0, y1 = 0, w, h;
+   uint32_t *sprite = ti->pixels;
+   unsigned bw = ti->width / side, bh = ti->height / side;
+   unsigned x, y, x0 = side, y0 = side, x1 = 0, y1 = 0, w, h;
 
    if (!bw || !bh)
       return true;
-   for (y = 0; y < PIX16_DOT; y++)
-      for (x = 0; x < PIX16_DOT; x++)
+   for (y = 0; y < side; y++)
+      for (x = 0; x < side; x++)
       {
          const uint32_t *src = ti->pixels + (size_t)y * bh * ti->width + x * bw;
          uint32_t pixel;
@@ -3877,7 +3901,7 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
             pixel = a / (bw * bh) < 110 ? 0 : 0xff000000u
                   | ((r / a) << 16) | ((g / a) << 8) | (b / a);
          }
-         icon32[y * PIX16_DOT + x] = pixel;
+         sprite[y * side + x] = pixel;
          if (!pixel)
             continue;
          if (x < x0)
@@ -3905,7 +3929,7 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
    for (y = 0; y < art->h; y++)
       for (x = 0; x < art->w; x++)
       {
-         uint32_t c = icon32[(y0 + y) * PIX16_DOT + x0 + x];
+         uint32_t c = sprite[(y0 + y) * side + x0 + x];
          art->mask[y * art->w + x] = c ? 2 : 0;
          art->px[y * art->w + x]   = pix->conv(c | 0xFF000000u);
       }
@@ -3918,7 +3942,7 @@ static const char *pix16_icon_of(const char *playlist);
 /* Tiles borrow entries until video reset. Inserting another icon must
  * never move them. A cached entry without pixels records a miss. */
 static const struct pix16_art *pix16_art_load(pix16_t *pix,
-      const char *playlist_base)
+      const char *playlist_base, bool custom)
 {
    settings_t *settings;
    char local_path[256];
@@ -3935,7 +3959,7 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
          + (unsigned char)playlist_base[n / 2] * 5
          + (unsigned char)playlist_base[n - 1]) % PIX16_ART_BUCKETS : 0;
    for (art = pix->arts[bucket]; art; art = art->next)
-      if (string_is_equal((const char*)(art + 1), playlist_base))
+      if (art->custom == custom && string_is_equal((const char*)(art + 1), playlist_base))
          return art->px ? art : NULL;
 
    /* The caller may reuse its label buffer immediately after lookup. */
@@ -3944,7 +3968,29 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
    if (!(art = (struct pix16_art*)malloc(sizeof(*art) + n + 1)))
       return NULL;
    memset(art, 0, sizeof(*art));
+   art->custom = custom;
    memcpy(art + 1, playlist_base, n + 1);
+
+   /* Render recognized platforms at high resolution, then retain a
+    * compact 64-pixel sprite in the same cache as custom Dot-Art. */
+   if (!custom && playlist_base[0] != '@')
+   {
+      unsigned platform = menu_system_platform(playlist_base);
+      if (platform)
+      {
+         memset(&ti, 0, sizeof(ti));
+         ti.width = ti.height = MENU_ART_SIZE;
+         ti.pixels = (uint32_t*)malloc(MENU_ART_SIZE * MENU_ART_SIZE * sizeof(uint32_t));
+         if (ti.pixels)
+         {
+            menu_system_icon_render(ti.pixels, platform, MENU_ART_SPRITE);
+            ok = pix16_art_from_dot_art(pix, art, &ti, 64);
+            free(ti.pixels);
+            if (ok)
+               goto cache;
+         }
+      }
+   }
 
    /* "@boot_logo": assets/pix16/boot_logo.png; a system: its icon in
     * the XMB Dot-Art theme, assets/xmb/dot-art/png/<system>.png */
@@ -3985,7 +4031,7 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
    }
 
    if (playlist_base[0] != '@')
-      ok = pix16_art_from_dot_art(pix, art, &ti);
+      ok = pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT);
    else
    {
       n          = (size_t)ti.width * ti.height;
@@ -4026,7 +4072,7 @@ cache:
 static const struct pix16_art *pix16_art_get(pix16_t *pix, const char *base)
 {
    const char *icon = pix16_icon_of(base);
-   return pix16_art_load(pix, string_is_empty(icon) ? base : icon);
+   return pix16_art_load(pix, string_is_empty(icon) ? base : icon, !string_is_empty(icon));
 }
 
 /* Centre the cropped sprite in its box using nearest-neighbour sampling. */
@@ -5451,7 +5497,7 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
       }
       t->name = pix16_tile_name(pix, base, name, t->name_buf, sizeof(t->name_buf),
             &t->sys_bg, &t->sys_fg);
-      t->art = pix16_art_load(pix, string_is_empty(icon) ? base : icon);
+      t->art = pix16_art_load(pix, string_is_empty(icon) ? base : icon, !string_is_empty(icon));
    }
    else
    {
@@ -7516,6 +7562,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
       const char *label, *value;
       size_t value_len = 0, max_label;
       int ty           = row_y + (PIX16_J_ROW_H - PIX16_GLYPH_H) / 2;
+      int lx = x + 24 + (hearts ? 10 : 0);
       int right        = x + w - 12;
 
       pix16_hit_add(pix, x + 6, row_y, w - 12, PIX16_J_ROW_H, PIX16_HIT_ENTRY, i);
@@ -7527,15 +7574,16 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
          pix16_group_mark(pix, list, i, active_group, x + 21, row_y,
                PIX16_J_ROW_H, pix->colors[PIX16_C_J_GOLD], pix->colors[PIX16_C_J_DIM]);
 
+      lx += pix16_core_icon(pix, &list->list[i], lx, row_y,
+            right - lx, PIX16_J_ROW_H);
       if (!string_is_empty(value))
-         value_len = pix16_draw_row_value(pix, value, x + 24 + (hearts ? 10 : 0),
+         value_len = pix16_draw_row_value(pix, value, lx,
                right, ty, pix->colors[PIX16_C_J_VALUE], selected);
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)
          pix16_glyph(pix, right - (int)(value_len + 2) * PIX16_GLYPH_W, ty,
                '*', pix->colors[PIX16_C_J_GOLD], 1);
 
       {
-         int lx = x + 24 + (hearts ? 10 : 0);
          if (     hearts && list->list[i].type == FILE_TYPE_RPL_ENTRY
                && pix16_is_favorite(list->list[i].label))
             pix16_heart(pix, x + 23, ty + 1);

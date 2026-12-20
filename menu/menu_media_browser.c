@@ -513,6 +513,9 @@ opened:
 #endif
 #include "../tasks/task_image_art_path.h"
 #include "menu_tiles.inc"
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_MATERIALUI) || defined(HAVE_PIX16)
+#include "drivers/menu_system_art.inc"
+#endif
 
 #if defined(HAVE_OZONE) || defined(HAVE_XMB)
 /* Signed distance to a rounded rectangle, given half extents. */

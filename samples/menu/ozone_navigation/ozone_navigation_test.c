@@ -102,8 +102,8 @@ static void check_icon_masks(void)
    CHECK(ozone_system_shape("Sony - PlayStation Vita (PSN)") == OZ_SYS_VITA
          && ozone_system_shape("Nintendo - Nintendo 3DS (Digital)") == OZ_SYS_N3DS,
          "digital playlists use the matching hardware");
-   for (i = 0; i < ARRAY_SIZE(ozone_system_icons); i++)
-      CHECK(ozone_system_shape(ozone_system_icons[i].name) == ozone_system_icons[i].shape,
+   for (i = 0; i < ARRAY_SIZE(menu_system_icons); i++)
+      CHECK(menu_system_platform(menu_system_icons[i].name) == menu_system_icons[i].shape,
             "system alias resolves to its intended icon");
    CHECK(ozone_system_shape("Sega - Dreamcast (Visual Memory Unit)") == OZ_SYS_VMU,
          "VMU playlist uses the handheld instead of the Dreamcast pad");
@@ -116,10 +116,31 @@ static void check_icon_masks(void)
    for (i = OZ_SYS_CPC; i < OZONE_SHAPE_LAST; i++)
    {
       unsigned j;
-      for (j = 0; j < ARRAY_SIZE(ozone_system_icons); j++)
-         if (ozone_system_shape(ozone_system_icons[j].name) == i)
+      for (j = 0; j < ARRAY_SIZE(menu_system_icons); j++)
+         if (menu_system_platform(menu_system_icons[j].name) == i - OZ_SYS_CPC + 1)
             break;
-      CHECK(j < ARRAY_SIZE(ozone_system_icons), "system artwork is reachable");
+      CHECK(j < ARRAY_SIZE(menu_system_icons), "system artwork is reachable");
+   }
+   for (i = 1; i < MENU_PLATFORM_COUNT; i++)
+   {
+      unsigned style;
+      CHECK(menu_system_platform(menu_platform_names[i]) == i,
+            "canonical platform names resolve to their own artwork");
+      for (style = MENU_ART_SILVER; style <= MENU_ART_SPRITE; style++)
+      {
+         unsigned j;
+         bool clear = false, solid = false, color = false;
+         menu_system_icon_render(buffer + 1, i, (enum menu_art_style)style);
+         for (j = 1; j <= MENU_ART_SIZE * MENU_ART_SIZE; j++)
+         {
+            uint32_t c = buffer[j];
+            clear |= !(c >> 24);
+            solid |= (c >> 24) == 255;
+            color |= (c >> 24) && (c & 255) != ((c >> 16) & 255);
+         }
+         CHECK(clear && solid && (style == MENU_ART_SILVER || color),
+               "driver artwork has a visible silhouette and transparent margin");
+      }
    }
    ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_BORDER);
    CHECK(buffer[1 + OZONE_ICON_SIZE / 2] == 0xffffffu

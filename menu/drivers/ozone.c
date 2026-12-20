@@ -3663,12 +3663,6 @@ static bool ozone_bind_system_icon(ozone_handle_t *ozone, ozone_node_t *node,
    return true;
 }
 
-static bool ozone_is_core_row(unsigned type)
-{
-   return type == FILE_TYPE_CORE || type == FILE_TYPE_DOWNLOAD_CORE
-      || type == MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS;
-}
-
 /* Bind after sorting and setting alt names. The updater cache may be
  * replaced while this list is visible, so only use the row's own text.
  * One surface per platform lives until context teardown, including
@@ -3683,7 +3677,7 @@ static void ozone_bind_core_icons(ozone_handle_t *ozone, file_list_t *list)
    for (i = 0; i < list->size; i++)
    {
       ozone_node_t *node;
-      if (!ozone_is_core_row(list->list[i].type))
+      if (!menu_core_art_row(list->list[i].type))
          continue;
       node = (ozone_node_t*)list->list[i].userdata;
       if (!node)
@@ -7889,7 +7883,7 @@ border_iterate:
                   e->enum_idx, entry_path, entry_label ? entry_label : "",
                   e->type, entry_selected);
 
-      if (ozone_is_core_row(e->type))
+      if (menu_core_art_row(e->type))
       {
          uintptr_t system_icon = GFX_SURFACE_HANDLE(node->icon);
          texture = system_icon ? system_icon : icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_CORE];
@@ -17439,7 +17433,7 @@ static void ozone_list_insert(void *userdata,
    if (!ozone || !list)
       return;
 
-   if (ozone_is_core_row(type))
+   if (menu_core_art_row(type))
       ozone->core_icons_pending = true;
    ozone->more_open = false;
    ozone->more_count = 0;
