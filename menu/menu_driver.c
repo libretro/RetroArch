@@ -4238,6 +4238,7 @@ bool menu_is_grouped_settings_page(const char *page)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LATENCY_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_FRAME_THROTTLE_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_DRIVER_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
 }
 
@@ -4413,6 +4414,17 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_CAMERA_DRIVER:
       case MENU_ENUM_LABEL_LOCATION_DRIVER:
          return 33;
+
+      /* Logging */
+      case MENU_ENUM_LABEL_LOG_VERBOSITY:
+      case MENU_ENUM_LABEL_FRONTEND_LOG_LEVEL:
+      case MENU_ENUM_LABEL_LIBRETRO_LOG_LEVEL:
+         return 34;
+      case MENU_ENUM_LABEL_LOG_TO_FILE:
+      case MENU_ENUM_LABEL_LOG_TO_FILE_TIMESTAMP:
+         return 35;
+      case MENU_ENUM_LABEL_PERFCNT_ENABLE:
+         return 36;
       default:
          return 7;
    }
