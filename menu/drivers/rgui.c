@@ -7515,11 +7515,10 @@ static void rgui_render(void *data, unsigned dims,
        * this is better than switching back to the text playlist
        * view, which causes ugly flickering when scrolling quickly
        * through a list...) */
-      char thumbnail_title_buf[NAME_MAX_LENGTH];
+      char slot_title[NAME_MAX_LENGTH];
       unsigned title_x, title_width;
       const char *thumbnail_title = NULL;
       bool is_state_slot          = *rgui->savestate_thumbnail_file_path;
-      thumbnail_title_buf[0]      = '\0';
 
       /* Draw thumbnail */
       rgui_render_fs_thumbnail(rgui, p_disp->framebuf_dims);
@@ -7535,16 +7534,21 @@ static void rgui_render(void *data, unsigned dims,
                || gfx_thumbnail_get_label(menu_st->thumbnail_path_data, &thumbnail_title)
                || is_state_slot))
       {
+         /* Keep the slot title intact while the ticker builds a scrolling window. */
+         char *scratch = rgui->render_sublabel_buf;
+         size_t capacity = MIN(sizeof(rgui->render_sublabel_buf), NAME_MAX_LENGTH);
+         const char *text;
          if (rgui->media.view.external_image)
             thumbnail_title = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE);
          else if (is_state_slot)
          {
+            slot_title[0] = '\0';
             menu_update_fullscreen_thumbnail_label(
-                  thumbnail_title_buf,
-                  sizeof(thumbnail_title_buf),
+                  slot_title,
+                  sizeof(slot_title),
                   (rgui->flags & RGUI_FLAG_IS_QUICK_MENU) ? true : false,
                   NULL);
-            thumbnail_title = thumbnail_title_buf;
+            thumbnail_title = slot_title;
          }
 
          /* Format thumbnail title */
@@ -7553,27 +7557,27 @@ static void rgui_render(void *data, unsigned dims,
             ticker_smooth.selected    = true;
             ticker_smooth.field_width = (rgui->term_layout.width) * rgui->font_width_stride;
             ticker_smooth.src_str     = thumbnail_title;
-            ticker_smooth.dst_str     = thumbnail_title_buf;
-            ticker_smooth.dst_str_len = sizeof(thumbnail_title_buf);
+            ticker_smooth.dst_str     = scratch;
+            ticker_smooth.dst_str_len = capacity;
             ticker_smooth.x_offset    = &ticker_x_offset;
 
             /* If title is scrolling, then width == field_width */
-            if (gfx_animation_ticker_smooth(&ticker_smooth))
+            if (gfx_animation_ticker_smooth_view(&ticker_smooth, &text))
                title_width            = ticker_smooth.field_width;
             else
-               title_width            = (unsigned)(utf8len(thumbnail_title_buf) * rgui->font_width_stride);
+               title_width            = (unsigned)(utf8len(text) * rgui->font_width_stride);
          }
          else
          {
-            ticker.s        = thumbnail_title_buf;
-            ticker.s_len    = sizeof(thumbnail_title_buf);
+            ticker.s        = scratch;
+            ticker.s_len    = capacity;
             ticker.len      = rgui->term_layout.width;
             ticker.str      = thumbnail_title;
             ticker.selected = true;
 
-            gfx_animation_ticker(&ticker);
+            gfx_animation_ticker_view(&ticker, &text);
 
-            title_width     = (unsigned)(utf8len(thumbnail_title_buf) * rgui->font_width_stride);
+            title_width     = (unsigned)(utf8len(text) * rgui->font_width_stride);
          }
 
          title_x            = (unsigned)(rgui->term_layout.start_x
@@ -7588,7 +7592,7 @@ static void rgui_render(void *data, unsigned dims,
 
          /* Draw thumbnail title */
          rgui_blit_line(rgui, ticker_x_offset + title_x,
-               0, thumbnail_title_buf,
+               0, text,
                rgui->colors.hover_color, rgui->colors.shadow_color);
       }
    }
