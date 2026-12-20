@@ -1116,16 +1116,18 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
       return data_read;
    }
 
-   if (intf->type == INTFSTREAM_BUFFERED
-         && intf->u.buffered.pos >= intf->u.buffered.size)
-      return 0;
+   if (intf->type == INTFSTREAM_BUFFERED)
+   {
+      uint64_t remaining = intf->u.buffered.size - intf->u.buffered.pos;
+      if (!remaining)
+         return 0;
+      if (step_len > remaining)
+         step_len = (size_t)remaining;
+   }
 
-   /* A buffered read wider than the window already goes straight
-    * into scratch. Splitting it into window-sized lends can turn
-    * one bulk read into dozens of positional reads. */
-   if (intf->type != INTFSTREAM_BUFFERED
-         || step_len <= intf->u.buffered.cap
-         || intf->u.buffered.size - intf->u.buffered.pos <= intf->u.buffered.cap)
+   /* A buffered read wider than the window goes straight into scratch.
+    * Smaller reads can borrow the remaining bytes from the window. */
+   if (intf->type != INTFSTREAM_BUFFERED || step_len <= intf->u.buffered.cap)
    {
       const uint8_t *ptr = NULL;
       /* RZIP is sequential. Only borrow here, where the entire loan
