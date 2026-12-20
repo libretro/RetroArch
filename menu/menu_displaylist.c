@@ -13730,90 +13730,41 @@ unsigned menu_displaylist_build_list(
          }
          break;
       case DISPLAYLIST_DROPDOWN_LIST_SCAN_DB_SELECT:
-         menu_entries_clear(list);
-         {
-            bool show_hidden_files            = settings->bools.show_hidden_files;
-#ifdef HAVE_LIBRETRODB
-            const char *path_content_database = settings->paths.path_content_database;
-            struct string_list *scan_db_select_list =
-               manual_content_scan_get_menu_scan_db_select_list(
-                     path_content_database,
-                     show_hidden_files);
-#else
-            struct string_list *scan_db_select_list =
-               manual_content_scan_get_menu_scan_db_select_list(NULL,
-                     show_hidden_files);
-#endif
-
-            if (scan_db_select_list)
-            {
-               const char *current_system_name = NULL;
-               unsigned i;
-
-               /* Get currently selected system name */
-               manual_content_scan_get_menu_scan_db_select(&current_system_name);
-
-               /* Loop through names */
-               for (i = 0; i < scan_db_select_list->size; i++)
-               {
-                  /* Note: manual_content_scan_get_system_name_list()
-                   * ensures that system_name cannot be empty here */
-                  const char *system_name = scan_db_select_list->elems[i].data;
-
-                  count += menu_entries_append_dropdown(list,
-                        system_name, "",
-                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_SCAN_DB_SELECT,
-                        i, 0,
-                        string_is_equal(current_system_name, system_name));
-               }
-
-               /* Clean up */
-               string_list_free(scan_db_select_list);
-            }
-         }
-         break;
       case DISPLAYLIST_DROPDOWN_LIST_MANUAL_CONTENT_SCAN_SYSTEM_NAME:
          menu_entries_clear(list);
-         /* Get system name list */
          {
-            bool show_hidden_files            = settings->bools.show_hidden_files;
-#ifdef HAVE_LIBRETRODB
-            const char *path_content_database = settings->paths.path_content_database;
-            struct string_list *system_name_list =
-               manual_content_scan_get_menu_system_name_list(
-                     path_content_database,
-                     show_hidden_files);
-#else
-            struct string_list *system_name_list =
-               manual_content_scan_get_menu_system_name_list(NULL,
-                     show_hidden_files);
-#endif
-
-            if (system_name_list)
+            manual_scan_names_t names = { NULL, 0, 0, false };
+            const char *current = NULL;
+            const char *name;
+            unsigned index = 0;
+            unsigned item;
+            names.database = type == DISPLAYLIST_DROPDOWN_LIST_SCAN_DB_SELECT;
+            if (names.database)
             {
-               const char *current_system_name = NULL;
-               unsigned i;
-
-               /* Get currently selected system name */
-               manual_content_scan_get_menu_system_name(&current_system_name);
-
-               /* Loop through names */
-               for (i = 0; i < system_name_list->size; i++)
-               {
-                  /* Note: manual_content_scan_get_system_name_list()
-                   * ensures that system_name cannot be empty here */
-                  const char *system_name = system_name_list->elems[i].data;
-
-                  count += menu_entries_append_dropdown(list,
-                        system_name, "",
-                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_MANUAL_CONTENT_SCAN_SYSTEM_NAME,
-                        i, 0,
-                        string_is_equal(current_system_name, system_name));
-               }
-
-               /* Clean up */
-               string_list_free(system_name_list);
+               item = MENU_SETTING_DROPDOWN_ITEM_SCAN_DB_SELECT;
+               manual_content_scan_get_menu_scan_db_select(&current);
             }
+            else
+            {
+               item = MENU_SETTING_DROPDOWN_ITEM_MANUAL_CONTENT_SCAN_SYSTEM_NAME;
+               manual_content_scan_get_menu_system_name(&current);
+            }
+            menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+                  menu_displaylist_lend.setting_rows,
+                  sizeof(menu_displaylist_lend.setting_rows));
+            while ((name = manual_content_scan_next_name(&names)))
+            {
+               if (names.files && index == (names.database ? 2u : 3u) && list &&
+                     list->capacity < names.files->size + index)
+                  file_list_reserve(list, names.files->size + index);
+               count += menu_entries_append_dropdown(list,
+                     menu_displaylist_lend_copy_len(&menu_displaylist_setting_lend,
+                        name, names.files ? names.length : strlen(name)), "",
+                     MENU_ENUM_LABEL_NO_ITEMS, item, index, 0,
+                     string_is_equal(current, name));
+               index++;
+            }
+            string_list_free(names.files);
          }
          break;
       case DISPLAYLIST_DROPDOWN_LIST_MANUAL_CONTENT_SCAN_CORE_NAME:

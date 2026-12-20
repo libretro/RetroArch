@@ -616,72 +616,8 @@ static int scan_use_db_left(unsigned type, const char *label,
 static int manual_content_scan_db_select_left(unsigned type, const char *label,
       bool wraparound)
 {
-   settings_t            *settings   = config_get_ptr();
-   bool            show_hidden_files = settings->bools.show_hidden_files;
-#ifdef HAVE_LIBRETRODB
-   const char *path_content_database = settings->paths.path_content_database;
-   struct string_list *system_name_list                            =
-      manual_content_scan_get_menu_scan_db_select_list(
-            path_content_database,
-            show_hidden_files);
-#else
-   struct string_list *system_name_list                            =
-      manual_content_scan_get_menu_scan_db_select_list(NULL,
-            show_hidden_files);
-#endif
-   const char *current_system_name                                 = NULL;
-   enum manual_content_scan_db_selection next_db_select =
-         MANUAL_CONTENT_SCAN_SELECT_DB_AUTO;
-   const char *next_system_name                                    = NULL;
-   unsigned current_index                                          = 0;
-   unsigned next_index                                             = 0;
-   unsigned i;
-   struct menu_state *menu_st = menu_state_get_ptr();
-
-   if (!system_name_list)
-      return -1;
-
-   /* Get currently selected system name */
-   if (manual_content_scan_get_menu_scan_db_select(&current_system_name))
-   {
-      /* Get index of currently selected system name */
-      for (i = 0; i < system_name_list->size; i++)
-      {
-         const char *system_name = system_name_list->elems[i].data;
-
-         if (string_is_equal(current_system_name, system_name))
-         {
-            current_index = i;
-            break;
-         }
-      }
-
-      /* Decrement index */
-      if (current_index > 0)
-         next_index = current_index - 1;
-      else if (wraparound && (system_name_list->size > 1))
-         next_index = (unsigned)(system_name_list->size - 1);
-
-   }
-
-   /* Get new system name parameters */
-   if (next_index == (unsigned)MANUAL_CONTENT_SCAN_SELECT_DB_AUTO)
-      next_db_select = MANUAL_CONTENT_SCAN_SELECT_DB_AUTO;
-   else if (next_index == (unsigned)MANUAL_CONTENT_SCAN_SELECT_DB_AUTO_FIRST_MATCH)
-      next_db_select = MANUAL_CONTENT_SCAN_SELECT_DB_AUTO_FIRST_MATCH;
-   else
-      next_db_select = MANUAL_CONTENT_SCAN_SELECT_DB_SPECIFIC;
-
-   next_system_name = system_name_list->elems[next_index].data;
-
-   /* Set system name */
-   manual_content_scan_set_menu_scan_db_select(
-         next_db_select, next_system_name);
-   menu_st->flags             |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-
-   /* Clean up */
-   string_list_free(system_name_list);
-
+   manual_content_scan_step_name(true, false, wraparound);
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    return 0;
 }
 
@@ -689,68 +625,8 @@ static int manual_content_scan_system_name_left(
       unsigned type, const char *label,
       bool wraparound)
 {
-   settings_t *settings              = config_get_ptr();
-   bool show_hidden_files            = settings->bools.show_hidden_files;
-#ifdef HAVE_LIBRETRODB
-   const char *path_content_database = settings->paths.path_content_database;
-   struct string_list *system_name_list                            =
-      manual_content_scan_get_menu_system_name_list(path_content_database, show_hidden_files);
-#else
-   struct string_list *system_name_list                            =
-      manual_content_scan_get_menu_system_name_list(NULL, show_hidden_files);
-#endif
-   const char *current_system_name                                 = NULL;
-   enum manual_content_scan_system_name_type next_system_name_type =
-         MANUAL_CONTENT_SCAN_SYSTEM_NAME_DATABASE;
-   const char *next_system_name                                    = NULL;
-   unsigned current_index                                          = 0;
-   unsigned next_index                                             = 0;
-   unsigned i;
-   struct menu_state *menu_st = menu_state_get_ptr();
-
-   if (!system_name_list)
-      return -1;
-
-   /* Get currently selected system name */
-   if (manual_content_scan_get_menu_system_name(&current_system_name))
-   {
-      /* Get index of currently selected system name */
-      for (i = 0; i < system_name_list->size; i++)
-      {
-         const char *system_name = system_name_list->elems[i].data;
-
-         if (string_is_equal(current_system_name, system_name))
-         {
-            current_index = i;
-            break;
-         }
-      }
-
-      /* Decrement index */
-      if (current_index > 0)
-         next_index = current_index - 1;
-      else if (wraparound && (system_name_list->size > 1))
-         next_index = (unsigned)(system_name_list->size - 1);
-   }
-
-   /* Get new system name parameters */
-   if (next_index == (unsigned)MANUAL_CONTENT_SCAN_SYSTEM_NAME_CONTENT_DIR)
-      next_system_name_type = MANUAL_CONTENT_SCAN_SYSTEM_NAME_CONTENT_DIR;
-   else if (next_index == (unsigned)MANUAL_CONTENT_SCAN_SYSTEM_NAME_CUSTOM)
-      next_system_name_type = MANUAL_CONTENT_SCAN_SYSTEM_NAME_CUSTOM;
-   else if (next_index == (unsigned)MANUAL_CONTENT_SCAN_SYSTEM_NAME_AUTO)
-      next_system_name_type = MANUAL_CONTENT_SCAN_SYSTEM_NAME_AUTO;
-
-   next_system_name = system_name_list->elems[next_index].data;
-
-   /* Set system name */
-   manual_content_scan_set_menu_system_name(
-         next_system_name_type, next_system_name);
-   menu_st->flags             |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-
-   /* Clean up */
-   string_list_free(system_name_list);
-
+   manual_content_scan_step_name(false, false, wraparound);
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    return 0;
 }
 

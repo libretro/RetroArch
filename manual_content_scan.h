@@ -422,16 +422,18 @@ bool manual_content_scan_get_menu_core_name(const char **core_name);
 const char *manual_content_scan_choice_label(bool database, unsigned index);
 void manual_content_scan_step_choice(bool database, bool forward, bool wraparound);
 
-struct string_list *manual_content_scan_get_menu_scan_db_select_list(
-               const char *path_content_database, bool show_hidden_files);
+/* Fixed choices precede the sorted database names. Each returned name
+ * is borrowed until the caller frees files with string_list_free(). */
+typedef struct manual_scan_names
+{
+   struct string_list *files;
+   size_t pos;
+   size_t length;
+   bool database;
+} manual_scan_names_t;
 
-/* Creates a list of all possible 'system name' menu
- * strings, for use in 'menu_displaylist' drop-down
- * lists and 'menu_cbs_left/right'
- * > Returns NULL in the event of failure
- * > Returned string list must be free()'d */
-struct string_list *manual_content_scan_get_menu_system_name_list(
-      const char *path_content_database, bool show_hidden_files);
+const char *manual_content_scan_next_name(manual_scan_names_t *names);
+void manual_content_scan_step_name(bool database, bool forward, bool wraparound);
 
 void manual_content_scan_step_core(bool forward, bool wraparound);
 

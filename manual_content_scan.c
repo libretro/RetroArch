@@ -1670,161 +1670,135 @@ bool manual_content_scan_get_menu_core_name(const char **core_name)
 
 /* Menu utility functions */
 
-struct string_list *manual_content_scan_get_menu_scan_db_select_list(
-               const char *path_content_database, bool show_hidden_files)
+const char *manual_content_scan_next_name(manual_scan_names_t *names)
 {
-   union string_list_elem_attr attr;
-   struct string_list *name_list = string_list_new();
+   static const enum msg_hash_enums db[] = {
+      MENU_ENUM_LABEL_VALUE_SCAN_DB_SELECT_AUTO_ANY,
+      MENU_ENUM_LABEL_VALUE_SCAN_DB_SELECT_AUTO_FIRST
+   };
+   static const enum msg_hash_enums system[] = {
+      MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME_USE_CONTENT_DIR,
+      MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME_USE_CUSTOM,
+      MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME_USE_AUTO
+   };
+   size_t fixed = names->database ? ARRAY_SIZE(db) : ARRAY_SIZE(system);
 
-   /* Sanity check */
-   if (!name_list)
-      return NULL;
-
-   attr.i = 0;
-
-   /* Add 'use content directory' entry */
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_SCAN_DB_SELECT_AUTO_ANY), attr))
-      goto error;
-
-   /* Add 'use custom' entry */
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_SCAN_DB_SELECT_AUTO_FIRST), attr))
-      goto error;
-
-#ifdef HAVE_LIBRETRODB
-   /* If platform has database support, get names
-    * of all installed database files */
+   if (names->pos < fixed)
    {
-      /* Note: dir_list_new_special() is well behaved - the
-       * returned string list will only include database
-       * files (i.e. don't have to check for directories,
-       * or verify file extensions) */
-      struct string_list *rdb_list = dir_list_new_special(
-            path_content_database,
-            DIR_LIST_DATABASES, NULL, show_hidden_files);
-
-      if (rdb_list && rdb_list->size)
-      {
-         unsigned i;
-
-         /* Ensure database list is in alphabetical order */
-         dir_list_sort(rdb_list, true);
-
-         /* Loop over database files */
-         for (i = 0; i < rdb_list->size; i++)
-         {
-            char rdb_name[NAME_MAX_LENGTH];
-            const char *rdb_path = rdb_list->elems[i].data;
-            /* Sanity check */
-            if (!rdb_path || !*rdb_path)
-               continue;
-            fill_pathname(rdb_name, path_basename(rdb_path), "",
-                  sizeof(rdb_name));
-            if (!*rdb_name)
-               continue;
-            /* Add database name to list */
-            if (!string_list_append(name_list, rdb_name, attr))
-               goto error;
-         }
-      }
-
-      /* Clean up */
-      string_list_free(rdb_list);
+      size_t i = names->pos++;
+      return msg_hash_to_str(names->database ? db[i] : system[i]);
    }
 
+#ifdef HAVE_LIBRETRODB
+   /* Only enumerate files when navigation reaches the database rows. */
+   if (names->pos == fixed)
+   {
+      settings_t *settings = config_get_ptr();
+      names->files = dir_list_new_special(settings->paths.path_content_database,
+            DIR_LIST_DATABASES, NULL, settings->bools.show_hidden_files);
+      if (names->files && names->files->size)
+         dir_list_sort(names->files, true);
+   }
+
+   while (names->files && names->pos - fixed < names->files->size)
+   {
+      char *path = names->files->elems[names->pos++ - fixed].data;
+      char *name;
+      char *dot;
+      if (!path || !*path)
+         continue;
+      /* The list owns writable paths. Match fill_pathname's truncation
+       * before removing the extension, retaining the allocation base. */
+      name = (char*)path_basename(path);
+      dot = path_get_extension_mutable(name);
+      names->length = dot ? (size_t)(dot - name) : strlen(name);
+      if (names->length >= NAME_MAX_LENGTH - 1)
+      {
+         name[NAME_MAX_LENGTH - 1] = '\0';
+         dot = path_get_extension_mutable(name);
+         names->length = dot ? (size_t)(dot - name) : NAME_MAX_LENGTH - 1;
+      }
+      if (dot)
+         *dot = '\0';
+      if (*name)
+         return name;
+   }
 #endif
-
-   return name_list;
-
-error:
-   if (name_list)
-      string_list_free(name_list);
    return NULL;
 }
 
-
-/* Creates a list of all possible 'system name' menu
- * strings, for use in 'menu_displaylist' drop-down
- * lists and 'menu_cbs_left/right'
- * > Returns NULL in the event of failure
- * > Returned string list must be free()'d */
-struct string_list *manual_content_scan_get_menu_system_name_list(
-      const char *path_content_database, bool show_hidden_files)
+void manual_content_scan_step_name(bool database, bool forward, bool wraparound)
 {
-   union string_list_elem_attr attr;
-   struct string_list *name_list = string_list_new();
+   manual_scan_names_t names = { NULL, 0, 0, false };
+   const char *current = NULL;
+   const char *previous = NULL;
+   const char *name;
+   unsigned index = 0;
+   unsigned next = 0;
+   bool seek_last = false;
+   unsigned fixed = database ? (unsigned)MANUAL_CONTENT_SCAN_SELECT_DB_SPECIFIC
+                             : (unsigned)MANUAL_CONTENT_SCAN_SYSTEM_NAME_DATABASE;
 
-   /* Sanity check */
-   if (!name_list)
-      return NULL;
+   names.database = database;
+   if (database)
+      manual_content_scan_get_menu_scan_db_select(&current);
+   else
+      manual_content_scan_get_menu_system_name(&current);
 
-   attr.i = 0;
-
-   /* Add 'use content directory' entry */
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME_USE_CONTENT_DIR), attr))
-      goto error;
-
-   /* Add 'use custom' entry */
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME_USE_CUSTOM), attr))
-      goto error;
-
-   /* Add 'use custom' entry */
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME_USE_AUTO), attr))
-      goto error;
-
-#ifdef HAVE_LIBRETRODB
-   /* If platform has database support, get names
-    * of all installed database files */
+   while ((name = manual_content_scan_next_name(&names)))
    {
-      /* Note: dir_list_new_special() is well behaved - the
-       * returned string list will only include database
-       * files (i.e. don't have to check for directories,
-       * or verify file extensions) */
-      struct string_list *rdb_list = dir_list_new_special(
-            path_content_database,
-            DIR_LIST_DATABASES, NULL, show_hidden_files);
-
-      if (rdb_list && rdb_list->size)
+      if (!current)
+         break;
+      if (!seek_last && string_is_equal(current, name))
       {
-         unsigned i;
-
-         /* Ensure database list is in alphabetical order */
-         dir_list_sort(rdb_list, true);
-
-         /* Loop over database files */
-         for (i = 0; i < rdb_list->size; i++)
+         if (forward)
          {
-            char rdb_name[NAME_MAX_LENGTH];
-            const char *rdb_path = rdb_list->elems[i].data;
-            /* Sanity check */
-            if (!rdb_path || !*rdb_path)
-               continue;
-            fill_pathname(rdb_name, path_basename(rdb_path), "",
-                  sizeof(rdb_name));
-            if (!*rdb_name)
-               continue;
-            /* Add database name to list */
-            if (!string_list_append(name_list, rdb_name, attr))
-               goto error;
+            const char *following = manual_content_scan_next_name(&names);
+            if (following)
+            {
+               name = following;
+               next = index + 1;
+            }
+            else if (!wraparound)
+               next = index;
+            break;
          }
+         if (index || !wraparound)
+         {
+            next = index ? index - 1 : 0;
+            name = previous;
+            break;
+         }
+         seek_last = true;
       }
-
-      /* Clean up */
-      string_list_free(rdb_list);
+      previous = name;
+      index++;
    }
 
-#endif
-
-   return name_list;
-
-error:
-   if (name_list)
-      string_list_free(name_list);
-   return NULL;
+   /* A stale selection behaves as row zero. Moving left from there
+    * with wraparound also needs the final valid name. */
+   if (!name)
+   {
+      if (forward)
+      {
+         next = 1;
+         name = NULL;
+      }
+      else if (wraparound)
+      {
+         next = index - 1;
+         name = previous;
+      }
+   }
+   if (next > fixed)
+      next = fixed;
+   if (database)
+      manual_content_scan_set_menu_scan_db_select(
+            (enum manual_content_scan_db_selection)next, name);
+   else
+      manual_content_scan_set_menu_system_name(
+            (enum manual_content_scan_system_name_type)next, name);
+   string_list_free(names.files);
 }
 
 void manual_content_scan_step_core(bool forward, bool wraparound)
