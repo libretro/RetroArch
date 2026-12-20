@@ -85,6 +85,7 @@
 #include "../../audio/audio_driver.h"
 #endif
 
+#include "../../gfx/bitmapfont.h"
 #include "pix16_font.h"
 #ifdef HAVE_LANGEXTRA
 #include "rgui_bitmapfont.h"
@@ -692,6 +693,7 @@ typedef struct
    uint8_t sheet_tried;
    uint8_t sheet_6x10;        /* sheets loaded from the 6x10 set, one bit each */
 #endif
+   uint8_t font8x8[95][PIX16_GLYPH_H];
 } pix16_t;
 
 /* Characters past ASCII: accented Latin that decomposes is drawn as
@@ -1241,7 +1243,7 @@ static void pix16_glyph(pix16_t *pix, int x, int y, unsigned char c,
 
    if (c < 0x20 || c > 0x7E)
       c = '?';
-   bits = pix16_font8x8[c - 0x20];
+   bits = pix->font8x8[c - 0x20];
 
    /* Clip a native-size cell once instead of clipping each lit pixel. */
    if (scale == 1 && x >= pix->clip_x0 && y >= pix->clip_y0
@@ -1460,7 +1462,7 @@ static bool pix16_latin_composed(pix16_t *pix, int x, int y, uint32_t cp,
          above[na++] = mk[k];
    /* the font's own rows; on i and j the mark replaces the dot, so
     * their top two rows are left off */
-   base = pix16_font8x8[c - 0x20];
+   base = pix->font8x8[c - 0x20];
    if ((c == 'i' || c == 'j') && na)
       first = 2;
    ascender = c >= 'a' && !first && (base[0] | base[1]);
@@ -1716,7 +1718,7 @@ static int pix16_text(pix16_t *pix, int x, int y, const char *s,
                && x >= pix->clip_x0 && y >= pix->clip_y0
                && x + PIX16_GLYPH_W < pix->clip_x1
                && y + PIX16_GLYPH_H < pix->clip_y1)
-            pix16_glyph_native(pix, x, y, pix16_font8x8[cp - 0x20], color, true);
+            pix16_glyph_native(pix, x, y, pix->font8x8[cp - 0x20], color, true);
          else
          {
             if (pix->text_shadow)
@@ -13635,6 +13637,7 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
          sizeof(uint16_t));
    if (!pix->fb)
       goto error;
+   bitmapfont_generate((uint8_t*)pix->font8x8, pix16_program, sizeof(pix16_program));
    pix->fb_stride = PIX16_FB_WIDTH;
    pix->rec    = pix->rects[0];
    pix->last   = pix->rects[1];

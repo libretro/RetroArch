@@ -122,6 +122,7 @@ typedef struct gekko_video
    /* The page's textures are the pack's (load_textures) */
    bool                  overlay_borrowed;
 #endif
+   uint8_t font_rows[BITMAPFONT_ROWS];
 } gekko_video_t;
 
 /* The XFBs and the GPU's ring outlive driver instances: the VI keeps
@@ -637,9 +638,8 @@ static void blit_line(gekko_video_t *gx, unsigned x, unsigned y,
       for (j = 0; j < FONT_HEIGHT; j++)
          for (i = 0; i < FONT_WIDTH_STRIDE; i++)
          {
-            unsigned bit = i + j * FONT_WIDTH;
-            int on = i < FONT_WIDTH && (bitmap_bin[FONT_OFFSET(code)
-                  + (bit >> 3)] & (1u << (bit & 7)));
+            int on = i < FONT_WIDTH && (gx->font_rows[code * FONT_HEIGHT + j]
+                  & (1u << i));
             uint32_t c = on ? 0xffffffffu : 0x000000ffu;
             for (a = 0; a < sx; a++)
                for (b = 0; b < sy; b++)
@@ -658,6 +658,8 @@ static void *gekko_init(const video_info_t *video)
 
    if (!gx)
       return NULL;
+
+   bitmapfont_generate_builtin(gx->font_rows);
 
    /* no input driver of this driver's own: the frontend starts the
     * platform's */

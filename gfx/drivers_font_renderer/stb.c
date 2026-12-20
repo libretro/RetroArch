@@ -69,11 +69,13 @@ static void font_rasterizer_stb_free(void *data)
 #if defined(STB_FONT_STROKES) || defined(STB_FONT_PARTICLES)
    free(self->strokes);
 #endif
+   if (self->builtin_scale)
+      free(self->font_data);
    rtt_scratch_free(&self->scratch);
    free(self);
 }
 
-/* Built-in fallback: the 5x10 bitmap in bitmap.h, scaled to the
+/* Built-in fallback: the 5x10 bitmap, scaled to the
  * requested size. Used when no TrueType font can be found, so that
  * on-screen text still appears on a system with no fonts installed and
  * no assets downloaded. */
@@ -85,6 +87,10 @@ static bool font_rasterizer_stb_init_builtin(stb_face_t *self,
    if (!(scale = (unsigned)roundf(font_size / FONT_HEIGHT)))
       scale = 1;
 
+   self->font_data = (uint8_t*)malloc(BITMAPFONT_ROWS);
+   if (!self->font_data)
+      return false;
+   bitmapfont_generate_builtin(self->font_data);
    self->builtin_scale          = scale;
    self->cell_dims              = VIDEO_SCALE_PACK(FONT_WIDTH * scale,
          FONT_HEIGHT * scale);
@@ -140,7 +146,6 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
                   &self->line_metrics)))
          return self;
 #endif
-      /* The small face needs no additional allocation. */
       if (!font_rasterizer_stb_init_builtin(self, font_size))
          goto error;
       return self;
@@ -212,14 +217,14 @@ static bool font_rasterizer_stb_render_builtin(stb_face_t *self,
    unsigned scale  = self->builtin_scale;
    unsigned cell_w = VIDEO_SCALE_W(cell_dims);
    unsigned cell_h = VIDEO_SCALE_H(cell_dims);
-   unsigned i;
+   const uint8_t *rows;
    bool     fmt16  = (fmt == FONT_ATLAS_FORMAT_A16);
    size_t   esz    = fmt16 ? sizeof(uint16_t) : sizeof(uint8_t);
 
    /* No glyph: the caller has nothing to draw, as before */
    if (!gi || gi > 256)
       return false;
-   i = gi - 1;
+   rows = self->font_data + (gi - 1) * FONT_HEIGHT;
 
    for (y = 0; y < cell_h; y++)
       memset(dst + (size_t)y * pitch * esz, 0, (size_t)cell_w * esz);
@@ -228,11 +233,7 @@ static bool font_rasterizer_stb_render_builtin(stb_face_t *self,
    {
       for (x = 0; x < FONT_WIDTH; x++)
       {
-         unsigned px = x + y * FONT_WIDTH;
-         bool     on = (bitmap_bin[FONT_OFFSET(i) + (px >> 3)]
-               & (1 << (px & 7))) != 0;
-
-         if (!on)
+         if (!(rows[y] & (1u << x)))
             continue;
 
          for (yo = 0; yo < scale; yo++)

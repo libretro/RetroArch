@@ -2,7 +2,7 @@
 """Convert RetroArch's built-in bitmap font between its three forms.
 
 The font that gfx/bitmapfont.c compiles in is 256 glyphs of 5x10
-pixels, one bit per pixel, seven bytes per glyph. Two other
+pixels, encoded as shared row strips. Two other
 representations of the same data live beside this script:
 
   bitmapfont.bin   the raw 1792 bytes, in glyph order
@@ -14,6 +14,8 @@ representations of the same data live beside this script:
 Usage:
   bitmapfont_convert.py export <bitmapfont.c> [--bin F] [--bmp F]
   bitmapfont_convert.py import <bitmapfont.bmp> [--bin F] [--carray F]
+  bitmapfont_convert.py pix16-export <pix16_font.h> --bin rows.bin
+  bitmapfont_convert.py pix16-import rows.bin --carray array.txt
   bitmapfont_convert.py check  <bitmapfont.c> <bitmapfont.bin> <bitmapfont.bmp>
 
 'check' is the one worth wiring into anything automated: it verifies
@@ -27,26 +29,83 @@ GBYTES         = (GW * GH + 7) // 8      # 7
 CELL, COLS     = 16, 16
 DIM            = CELL * COLS             # 256
 
+def encode(rows):
+    # Choose the cheapest suffix at each row, allowing overlapping strips.
+    size = len(rows)
+    cost = [0] * (size + 1)
+    steps = [None] * size
+    for i in reversed(range(size)):
+        literal = rows[i:i+1]
+        if rows[i] >= 128:
+            literal = b'\x80' + literal
+        best = (len(literal) + cost[i+1], literal, 1)
+        for n in range(2, min(18, size-i) + 1):
+            j = rows.rfind(rows[i:i+n], max(0, i-1024), i+n-1)
+            if j < 0:
+                break
+            gap = i - j - 1
+            if gap < 8 and n <= 9 and (gap or n > 2):
+                op = bytes([128 + gap*8 + n-2])
+            elif n >= 3:
+                op = bytes([192 + (gap >> 8)*16 + n-3, gap & 255])
+            else:
+                continue
+            best = min(best, (len(op) + cost[i+n], op, n))
+        cost[i], op, n = best
+        steps[i] = op, n
+    result = bytearray()
+    i = 0
+    while i < size:
+        op, n = steps[i]
+        result.extend(op)
+        i += n
+    return result
+
+
+def decode(program):
+    rows = bytearray()
+    stream = iter(program)
+    for op in stream:
+        if op <= 128:
+            rows.append(op if op < 128 else next(stream))
+            continue
+        if op < 192:
+            distance, length = (op-128)//8 + 1, (op & 7) + 2
+        else:
+            distance, length = (op-192)//16*256 + next(stream) + 1, (op & 15) + 3
+        for _ in range(length):
+            rows.append(rows[-distance])
+    return rows
+
+
+def read_rows(path, name):
+    s = open(path, encoding='utf-8').read()
+    body = s.split(name + '[] = {', 1)[1].split('};', 1)[0]
+    return decode(bytes(int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{2})', body)))
+
+
 def carray_read(path):
-    s = open(path, encoding='utf-8', errors='surrogateescape').read()
-    i = s.find('bitmap_bin[%d] = {' % (GLYPHS * GBYTES))
-    if i < 0:
-        raise SystemExit('%s: no bitmap_bin[] found' % path)
-    body = re.sub(r'/\*.*?\*/', '', s[i:s.find('};', i)], flags=re.S)
-    v = bytes(int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{2})', body))
-    if len(v) != GLYPHS * GBYTES:
-        raise SystemExit('%s: got %d bytes, expected %d'
-                         % (path, len(v), GLYPHS * GBYTES))
-    return v
+    rows = read_rows(path, 'bitmapfont_program')
+    if len(rows) != GLYPHS * GH or max(rows) >= 1 << GW:
+        raise SystemExit('invalid bitmap font rows')
+    return b''.join(sum(rows[i+y] << (GW*y) for y in range(GH)).to_bytes(GBYTES, 'little')
+                    for i in range(0, len(rows), GH))
+
+
+def row_array(rows, name):
+    program = encode(rows)
+    assert decode(program) == rows
+    out = ['static const uint8_t %s[] = {' % name]
+    for i in range(0, len(program), 12):
+        out.append('   ' + ', '.join('0x%02x' % b for b in program[i:i+12]) + ',')
+    return '\n'.join(out + ['};', ''])
+
 
 def carray_write(data):
-    out = ['const unsigned char bitmap_bin[%d] = {' % len(data)]
-    for g in range(GLYPHS):
-        row = data[g * GBYTES:(g + 1) * GBYTES]
-        out.append('   ' + ','.join('0x%02x' % b for b in row)
-                   + ', /* code=0x%02X */' % g)
-    out.append('};')
-    return '\n'.join(out) + '\n'
+    rows = bytes((int.from_bytes(data[i:i+GBYTES], 'little') >> (GW*y)) & 31
+                 for i in range(0, len(data), GBYTES) for y in range(GH))
+    return row_array(rows, 'bitmapfont_program')
+
 
 def get_px(data, g, x, y):
     p = x + y * GW
@@ -108,12 +167,29 @@ def bmp_read(path):
 
 def main():
     ap  = argparse.ArgumentParser(add_help=False)
-    ap.add_argument('mode', choices=('export', 'import', 'check'))
+    ap.add_argument('mode', choices=('export', 'import', 'check', 'pix16-export', 'pix16-import'))
     ap.add_argument('files', nargs='*')
     ap.add_argument('--bin'); ap.add_argument('--bmp'); ap.add_argument('--carray')
     a = ap.parse_args()
 
-    if a.mode == 'export':
+    if a.mode.startswith('pix16-'):
+        importing = a.mode == 'pix16-import'
+        if len(a.files) != 1 or not (a.carray if importing else a.bin):
+            ap.error('expected one input and --carray for import or --bin for export')
+        if importing:
+            with open(a.files[0], 'rb') as src:
+                rows = src.read()
+        else:
+            rows = read_rows(a.files[0], 'pix16_program')
+        if len(rows) != 95 * 8:
+            ap.error('expected 95 Pix16 glyphs of eight rows each')
+        if importing:
+            with open(a.carray, 'w') as dst:
+                dst.write(row_array(rows, 'pix16_program'))
+        else:
+            with open(a.bin, 'wb') as dst:
+                dst.write(rows)
+    elif a.mode == 'export':
         data = carray_read(a.files[0])
         if a.bin: open(a.bin, 'wb').write(data);      print('wrote', a.bin)
         if a.bmp: open(a.bmp, 'wb').write(bmp_write(data)); print('wrote', a.bmp)

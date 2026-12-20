@@ -15,6 +15,7 @@
 #define FG GK_YUYV_WHITE
 #define BG 0x10801080u
 
+static uint8_t glyph_rows[BITMAPFONT_ROWS];
 static uint32_t *fb;
 static unsigned  fb_words;     /* 32-bit words per line */
 static unsigned  fb_lines;
@@ -22,6 +23,7 @@ static unsigned  cols, rows, cx, cy;
 
 void gk_console_attach(void *xfb, const gk_vi_mode_t *m)
 {
+   bitmapfont_generate_builtin(glyph_rows);
    fb       = (uint32_t*)xfb;
    fb_words = m->fb_width / 2;
    fb_lines = m->fb_lines;
@@ -51,9 +53,8 @@ static void glyph(unsigned col, unsigned row, unsigned char c)
       unsigned fy = y / SCALE;
       for (x = 0; x < CELL_W / 2; x++)
       {
-         unsigned bit = x + fy * FONT_WIDTH;
          int on = fy < FONT_HEIGHT && x < FONT_WIDTH
-            && (bitmap_bin[FONT_OFFSET(c) + (bit >> 3)] & (1 << (bit & 7)));
+            && (glyph_rows[c * FONT_HEIGHT + fy] & (1u << x));
          dst[x] = on ? FG : BG;
       }
       dst += fb_words;

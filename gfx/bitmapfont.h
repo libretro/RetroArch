@@ -17,6 +17,7 @@
 #ifndef __RARCH_FONT_BITMAPFONT_H
 #define __RARCH_FONT_BITMAPFONT_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <boolean.h>
 
@@ -29,9 +30,14 @@
 #define FONT_WIDTH_STRIDE (FONT_WIDTH + 1)
 #define FONT_HEIGHT_STRIDE (FONT_HEIGHT + 1)
 
-#define FONT_OFFSET(x) ((x) * ((FONT_HEIGHT * FONT_WIDTH + 7) / 8))
+#define BITMAPFONT_GLYPHS 256
+#define BITMAPFONT_ROWS (BITMAPFONT_GLYPHS * FONT_HEIGHT)
 
-extern const unsigned char bitmap_bin[1792];
+/* Only for trusted built-in programs from tools/bitmapfont_convert.py.
+ * The caller supplies one byte per decoded row. */
+void bitmapfont_generate(uint8_t *dst, const uint8_t *program, size_t size);
+void bitmapfont_generate_builtin(uint8_t *rows);
+void bitmapfont_generate_builtin16(uint16_t *rows);
 
 typedef struct
 {
@@ -53,12 +59,6 @@ typedef struct
  * bitmapfont_free_lut().
  * Returns NULL in the event of an error. */
 bitmapfont_lut_t *bitmapfont_get_lut(void);
-
-/* Fills font->rows from font->lut, for glyphs up to
- * 16 pixels wide. For use by font loaders.
- * Returns false if memory runs out. */
-bool bitmapfont_build_rows(bitmapfont_lut_t *font,
-      unsigned glyph_width, unsigned glyph_height);
 
 void bitmapfont_free_lut(bitmapfont_lut_t *font);
 

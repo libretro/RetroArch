@@ -152,6 +152,7 @@ typedef struct gx_video
    bool overlay_borrowed;
    bool overlay_full_screen;
 #endif
+   uint8_t font_rows[BITMAPFONT_ROWS];
 } gx_video_t;
 
 static struct
@@ -684,6 +685,8 @@ static void *gx_init(const video_info_t *video)
    if (!gx)
       return NULL;
 
+   bitmapfont_generate_builtin(gx->font_rows);
+
    /* no input driver of this driver's own: the frontend starts the
     * platform's */
    input_driver_video_window(INPUT_WINDOW_PLATFORM, NULL);
@@ -1024,11 +1027,8 @@ static void gx_blit_line(gx_video_t *gx,
       {
          for (i = 0; i < FONT_WIDTH; i++)
          {
-            uint8_t     rem = 1 << ((i + j * FONT_WIDTH) & 7);
-            unsigned offset = (i + j * FONT_WIDTH) >> 3;
-            bool        col =
-               (bitmap_bin[FONT_OFFSET(code) + offset]
-                & rem);
+            bool col = (gx->font_rows[code * FONT_HEIGHT + j]
+                  & (1u << i)) != 0;
             GXColor       c = b;
 
             if (col)
