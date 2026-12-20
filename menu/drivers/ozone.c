@@ -12932,8 +12932,8 @@ static void ozone_set_layout(
    {
       const char *lang_font = font_driver_language_font_file();
 
-      fill_pathname_join_special(tmp_dir, path_directory_assets, "pkg", sizeof(tmp_dir));
-      fill_pathname_join_special(default_font_path, ozone->assets_path, "bold.ttf",
+      fill_pathname_join_special(tmp_dir, FONT_ASSET_ROOT(path_directory_assets), "pkg", sizeof(tmp_dir));
+      fill_pathname_join_special(default_font_path, FONT_OZONE_DIR(ozone->assets_path), "bold.ttf",
             sizeof(default_font_path));
 
       if (lang_font)
@@ -12958,8 +12958,8 @@ static void ozone_set_layout(
    {
       const char *lang_font = font_driver_language_font_file();
 
-      fill_pathname_join_special(tmp_dir, path_directory_assets, "pkg", sizeof(tmp_dir));
-      fill_pathname_join_special(default_font_path, ozone->assets_path, "regular.ttf",
+      fill_pathname_join_special(tmp_dir, FONT_ASSET_ROOT(path_directory_assets), "pkg", sizeof(tmp_dir));
+      fill_pathname_join_special(default_font_path, FONT_OZONE_DIR(ozone->assets_path), "regular.ttf",
             sizeof(default_font_path));
 
       if (lang_font)
@@ -13012,7 +13012,7 @@ static void ozone_set_layout(
    {
       char bold_path[PATH_MAX_LENGTH];
 
-      fill_pathname_join_special(bold_path, ozone->assets_path,
+      fill_pathname_join_special(bold_path, FONT_OZONE_DIR(ozone->assets_path),
             "bold.ttf", sizeof(bold_path));
 
       font_driver_set_language_font(ozone->fonts.title.font,

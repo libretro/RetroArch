@@ -1814,7 +1814,7 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
 {
    const char *driver = menu_driver_ident();
    const char *lang = font_driver_language_font_file();
-   const char *assets = settings->paths.directory_assets;
+   const char *assets = FONT_ASSET_ROOT(settings->paths.directory_assets);
    char first[PATH_MAX_LENGTH];
    char second[PATH_MAX_LENGTH];
    if (!driver || !*assets)

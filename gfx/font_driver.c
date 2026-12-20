@@ -120,13 +120,27 @@ static void font_file_data_free(RFILE *mapped, void *data)
    free(data);
 }
 
-/* The bytes of @path, mapped or read into @ref */
+#ifdef HAVE_GENERATED_MENU_FONTS
+#include "drivers_font_renderer/menu_font_recipe.h"
+#endif
+
+/* The bytes of @path, mapped, generated or read into @ref */
 static bool font_file_ref_read(font_file_ref_t *ref, const char *path)
 {
    RFILE   *mapped = NULL;
    void    *data   = NULL;
    int64_t  len    = 0;
    int64_t  ok;
+
+#ifdef HAVE_GENERATED_MENU_FONTS
+   if (!strncmp(path, FONT_DRIVER_GENERATED, sizeof(FONT_DRIVER_GENERATED) - 1))
+   {
+      ref->mapped = NULL;
+      ref->data   = menu_font_build(path + sizeof(FONT_DRIVER_GENERATED) - 1,
+            &ref->len);
+      return ref->data != NULL;
+   }
+#endif
 
 #if defined(VFS_HAVE_FILE_MAPPING) && defined(HAVE_MMAP)
    /* Only touch the pages used by this face. */
@@ -444,7 +458,11 @@ static const char *font_fallback_pkg_dir(void)
 {
    font_pkg_dir_t *head = (font_pkg_dir_t*)
       FONT_HEAD_LOAD(&font_fallback_pkg_dirs);
+#ifdef HAVE_GENERATED_MENU_FONTS
+   return head ? head->path : FONT_DRIVER_GENERATED "pkg";
+#else
    return head ? head->path : "";
+#endif
 }
 #endif
 
@@ -1708,6 +1726,10 @@ int font_renderer_create_with_preload(
    };
    unsigned i;
 
+#ifdef HAVE_GENERATED_MENU_FONTS
+   if (!font_path)
+      font_path = FONT_DRIVER_GENERATED MENU_DEFAULT_OSD;
+#endif
    for (i = 0; font_backends[i]; i++)
    {
       const char      *path  = font_path;
@@ -1717,6 +1739,18 @@ int font_renderer_create_with_preload(
       font_file_ref_t *entry = NULL;
       void            *f;
 
+#ifdef HAVE_GENERATED_MENU_FONTS
+      if (!strncmp(path, FONT_DRIVER_GENERATED, sizeof(FONT_DRIVER_GENERATED) - 1))
+      {
+         entry = font_file_ref_acquire(path);
+#ifdef HAVE_FREETYPE
+         /* A theme without a face (Pixel) uses the built-in glyphs. */
+         if (!entry && font_backends[i] == &freetype_font_rasterizer)
+            continue;
+#endif
+      }
+      else
+#endif
 #ifdef HAVE_MENU
       /* Skip system font discovery and ASCII preload for particles. */
       if (font_path && !strcmp(font_path, FONT_DRIVER_PARTICLES))
