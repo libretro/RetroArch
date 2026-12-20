@@ -3427,29 +3427,46 @@ bool gfx_animation_line_ticker_smooth(gfx_animation_t *p_anim, gfx_animation_ctx
       size_t dst_offset = 0;
       bool is_loop      = (line_ticker->type_enum == TICKER_TYPE_LOOP);
 
-      for (i = 0; i < num_display_lines; i++)
+      /* Adjacent lines already have newlines between them. Keep the
+       * per-line path for wrapping and short destination buffers. */
+      if (num_display_lines > 1 && line_offset + num_display_lines <= num_lines)
       {
-         size_t line_idx = line_offset + i;
-         size_t copy_len;
+         const ticker_line_t *last = &lines[line_offset + num_display_lines - 1];
+         const char *start = lines[line_offset].start;
+         size_t len = (size_t)(last->start + last->len - start);
+         if (len < line_ticker->dst_str_len)
+         {
+            memcpy(line_ticker->dst_str, start, len);
+            dst_offset = len;
+         }
+      }
 
-         /* Only wrap around for loop ticker mode;
-          * for bounce/generic mode, clamp to valid range */
-         if (is_loop)
-            line_idx %= num_lines;
-         else if (line_idx >= num_lines)
-            break;
+      if (!dst_offset)
+      {
+         for (i = 0; i < num_display_lines; i++)
+         {
+            size_t line_idx = line_offset + i;
+            size_t copy_len;
 
-         copy_len = lines[line_idx].len;
+            /* Only wrap around for loop ticker mode;
+             * for bounce/generic mode, clamp to valid range */
+            if (is_loop)
+               line_idx %= num_lines;
+            else if (line_idx >= num_lines)
+               break;
 
-         if (dst_offset + copy_len + 2 > line_ticker->dst_str_len)
-            break;
+            copy_len = lines[line_idx].len;
 
-         if (i > 0)
-            line_ticker->dst_str[dst_offset++] = '\n';
+            if (dst_offset + copy_len + 2 > line_ticker->dst_str_len)
+               break;
 
-         memcpy(line_ticker->dst_str + dst_offset,
-               lines[line_idx].start, copy_len);
-         dst_offset += copy_len;
+            if (i > 0)
+               line_ticker->dst_str[dst_offset++] = '\n';
+
+            memcpy(line_ticker->dst_str + dst_offset,
+                  lines[line_idx].start, copy_len);
+            dst_offset += copy_len;
+         }
       }
 
       if (dst_offset < line_ticker->dst_str_len)
