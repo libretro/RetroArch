@@ -3527,6 +3527,7 @@ static void pix16_draw_browser_status(pix16_t *pix, enum msg_hash_enums message,
 typedef struct
 {
    size_t end;
+   unsigned next_group;
    bool active;
    bool continues;
 } pix16_group_t;
@@ -3540,12 +3541,21 @@ static void pix16_group_mark(pix16_t *pix, const file_list_t *list,
 
    if (i >= run->end)
    {
-      unsigned group = menu_settings_group(list, i);
+      /* The previous run stopped on this row and already read its ID. */
+      unsigned group = run->end ? run->next_group : menu_settings_group(list, i);
       if (run->end || !i || menu_settings_group(list, i - 1) != group)
          top = 2;
       run->end = i + 1;
-      while (run->end < limit && menu_settings_group(list, run->end) == group)
+      while (run->end < limit)
+      {
+         unsigned next = menu_settings_group(list, run->end);
+         if (next != group)
+         {
+            run->next_group = next;
+            break;
+         }
          run->end++;
+      }
       run->continues = run->end == limit && limit < list->size
             && menu_settings_group(list, limit) == group;
       run->active = selection >= i && selection < run->end;
