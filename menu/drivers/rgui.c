@@ -7515,7 +7515,6 @@ static void rgui_render(void *data, unsigned dims,
        * this is better than switching back to the text playlist
        * view, which causes ugly flickering when scrolling quickly
        * through a list...) */
-      char slot_title[NAME_MAX_LENGTH];
       unsigned title_x, title_width;
       const char *thumbnail_title = NULL;
       bool is_state_slot          = *rgui->savestate_thumbnail_file_path;
@@ -7542,10 +7541,12 @@ static void rgui_render(void *data, unsigned dims,
             thumbnail_title = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE);
          else if (is_state_slot)
          {
+            /* Fullscreen thumbnails replace the entry list. */
+            char *slot_title = rgui->render_entry.path;
             slot_title[0] = '\0';
             menu_update_fullscreen_thumbnail_label(
                   slot_title,
-                  sizeof(slot_title),
+                  sizeof(rgui->render_entry.path),
                   (rgui->flags & RGUI_FLAG_IS_QUICK_MENU) ? true : false,
                   NULL);
             thumbnail_title = slot_title;
@@ -7601,7 +7602,8 @@ static void rgui_render(void *data, unsigned dims,
       /* Render usual text */
       unsigned title_x;
       size_t title_max_len;
-      char title_buf[NAME_MAX_LENGTH];
+      char *title_buf = rgui->render_sublabel_buf;
+      size_t title_capacity = MIN(sizeof(rgui->render_sublabel_buf), NAME_MAX_LENGTH);
       size_t selection               = menu_st->selection_ptr;
       unsigned title_y               = rgui->term_layout.start_y - rgui->font_height_stride - 1;
       unsigned sublabel_y            = (rgui->term_layout.height * rgui->font_height_stride) + rgui->term_layout.start_y + 4;
@@ -7767,7 +7769,7 @@ static void rgui_render(void *data, unsigned dims,
          ticker_smooth.field_width = (unsigned)(title_max_len * rgui->font_width_stride);
          ticker_smooth.src_str     = rgui->menu_title;
          ticker_smooth.dst_str     = title_buf;
-         ticker_smooth.dst_str_len = sizeof(title_buf);
+         ticker_smooth.dst_str_len = title_capacity;
          ticker_smooth.x_offset    = &ticker_x_offset;
 
          /* If title is scrolling, then title_len == title_max_len */
@@ -7776,7 +7778,7 @@ static void rgui_render(void *data, unsigned dims,
       else
       {
          ticker.s        = title_buf;
-         ticker.s_len    = sizeof(title_buf);
+         ticker.s_len    = title_capacity;
          ticker.len      = title_max_len;
          ticker.str      = rgui->menu_title;
          ticker.selected = true;
@@ -7803,7 +7805,7 @@ static void rgui_render(void *data, unsigned dims,
          size_t glyphs = utf8len(msg);
          if (glyphs > rgui->term_layout.width)
          {
-            utf8cpy(title_buf, sizeof(title_buf), msg, rgui->term_layout.width);
+            utf8cpy(title_buf, title_capacity, msg, rgui->term_layout.width);
             msg = title_buf;
             glyphs = utf8len(msg);
          }
