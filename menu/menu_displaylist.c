@@ -13621,7 +13621,6 @@ unsigned menu_displaylist_build_list(
             {
                size_t i;
                const char *current_core_name = playlist_get_default_core_name(playlist);
-               core_info_t *core_info        = NULL;
 
                /* Sort cores alphabetically */
                core_info_qsort(core_info_list, CORE_INFO_LIST_SORT_DISPLAY_NAME);
@@ -13631,6 +13630,9 @@ unsigned menu_displaylist_build_list(
                menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
                   menu_displaylist_lend.setting_rows,
                   sizeof(menu_displaylist_lend.setting_rows));
+
+               if (list && core_info_list->count >= list->capacity)
+                  file_list_reserve(list, core_info_list->count + 1);
 
                /* Add N/A entry */
                count += menu_entries_append_dropdown(list,
@@ -13643,7 +13645,8 @@ unsigned menu_displaylist_build_list(
                /* Loop through cores */
                for (i = 0; i < core_info_list->count; i++)
                {
-                  if ((core_info = core_info_get(core_info_list, i)))
+                  const core_info_t *core_info = &core_info_list->list[i];
+                  if (core_info->path)
                   {
                      count += menu_entries_append_dropdown(list,
                            core_info->display_name

@@ -2994,12 +2994,11 @@ static int core_info_qsort_func_path(const core_info_t *a,
    return strcasecmp(a->path, b->path);
 }
 
-static int core_info_qsort_func_display_name(const core_info_t *a,
-      const core_info_t *b)
+static int core_info_qsort_func_display_name(const void *lhs, const void *rhs)
 {
-   if (     !a
-         || !b
-         || (!a->display_name || !*a->display_name)
+   const core_info_t *a = (const core_info_t*)lhs;
+   const core_info_t *b = (const core_info_t*)rhs;
+   if (     (!a->display_name || !*a->display_name)
          || (!b->display_name || !*b->display_name))
       return 0;
    return strcasecmp(a->display_name, b->display_name);
@@ -3047,12 +3046,22 @@ void core_info_qsort(core_info_list_t *core_info_list,
                core_info_qsort_func_path);
          break;
       case CORE_INFO_LIST_SORT_DISPLAY_NAME:
+      {
+         size_t i;
+         /* Reopening a core picker often finds the same order. Leave
+          * ties and missing names to qsort as before. */
+         for (i = 1; i < core_info_list->count; i++)
+            if (core_info_qsort_func_display_name(&core_info_list->list[i - 1],
+                     &core_info_list->list[i]) >= 0)
+               break;
+         if (i == core_info_list->count)
+            return;
          qsort(core_info_list->list,
                core_info_list->count,
                sizeof(core_info_t),
-               (int (*)(const void *, const void *))
                core_info_qsort_func_display_name);
          break;
+      }
       case CORE_INFO_LIST_SORT_CORE_NAME:
          qsort(core_info_list->list,
                core_info_list->count,
