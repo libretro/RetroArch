@@ -165,6 +165,28 @@ enum ozone_entry_shape
    OZONE_SHAPE_PAUSE,
    OZONE_SHAPE_CLOSE,
    OZONE_SHAPE_ADD,
+   OZONE_SHAPE_BATTERY_20,
+   OZONE_SHAPE_BATTERY_40,
+   OZONE_SHAPE_BATTERY_60,
+   OZONE_SHAPE_BATTERY_80,
+   OZONE_SHAPE_BATTERY_FULL,
+   OZONE_SHAPE_BATTERY_CHARGING,
+   OZONE_SHAPE_SWITCH_ON,
+   OZONE_SHAPE_SWITCH_OFF,
+   OZONE_SHAPE_WIFI,
+   OZONE_SHAPE_BLUETOOTH,
+   OZONE_SHAPE_POWER,
+   OZONE_SHAPE_MIXER,
+   OZONE_SHAPE_BRIGHTNESS,
+   OZONE_SHAPE_INFO,
+   OZONE_SHAPE_USER,
+   OZONE_SHAPE_PRIVACY,
+   OZONE_SHAPE_RECORD,
+   OZONE_SHAPE_SHUTDOWN,
+   OZONE_SHAPE_NETWORK,
+   OZONE_SHAPE_PLAYLIST,
+   OZONE_SHAPE_NOTIFICATIONS,
+   OZONE_SHAPE_DISC,
    OZONE_SHAPE_LAST
 };
 
@@ -213,6 +235,54 @@ static unsigned ozone_entry_shape(unsigned id)
       case OZONE_ENTRIES_ICONS_TEXTURE_ADD:
       case OZONE_ENTRIES_ICONS_TEXTURE_MENU_ADD:
          return OZONE_SHAPE_ADD;
+      case OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_20:
+         return OZONE_SHAPE_BATTERY_20;
+      case OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_40:
+         return OZONE_SHAPE_BATTERY_40;
+      case OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_60:
+         return OZONE_SHAPE_BATTERY_60;
+      case OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_80:
+         return OZONE_SHAPE_BATTERY_80;
+      case OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_FULL:
+         return OZONE_SHAPE_BATTERY_FULL;
+      case OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_CHARGING:
+         return OZONE_SHAPE_BATTERY_CHARGING;
+      case OZONE_ENTRIES_ICONS_TEXTURE_SWITCH_ON:
+         return OZONE_SHAPE_SWITCH_ON;
+      case OZONE_ENTRIES_ICONS_TEXTURE_SWITCH_OFF:
+         return OZONE_SHAPE_SWITCH_OFF;
+      case OZONE_ENTRIES_ICONS_TEXTURE_WIFI:
+         return OZONE_SHAPE_WIFI;
+      case OZONE_ENTRIES_ICONS_TEXTURE_BLUETOOTH:
+         return OZONE_SHAPE_BLUETOOTH;
+      case OZONE_ENTRIES_ICONS_TEXTURE_POWER:
+         return OZONE_SHAPE_POWER;
+      case OZONE_ENTRIES_ICONS_TEXTURE_MIXER:
+         return OZONE_SHAPE_MIXER;
+      case OZONE_ENTRIES_ICONS_TEXTURE_BRIGHTNESS:
+         return OZONE_SHAPE_BRIGHTNESS;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INFO:
+         return OZONE_SHAPE_INFO;
+      case OZONE_ENTRIES_ICONS_TEXTURE_USER:
+         return OZONE_SHAPE_USER;
+      case OZONE_ENTRIES_ICONS_TEXTURE_PRIVACY:
+         return OZONE_SHAPE_PRIVACY;
+      case OZONE_ENTRIES_ICONS_TEXTURE_RECORD:
+         return OZONE_SHAPE_RECORD;
+      case OZONE_ENTRIES_ICONS_TEXTURE_SHUTDOWN:
+         return OZONE_SHAPE_SHUTDOWN;
+      case OZONE_ENTRIES_ICONS_TEXTURE_NETWORK:
+         return OZONE_SHAPE_NETWORK;
+      case OZONE_ENTRIES_ICONS_TEXTURE_PLAYLIST:
+         return OZONE_SHAPE_PLAYLIST;
+      case OZONE_ENTRIES_ICONS_TEXTURE_NOTIFICATIONS:
+         return OZONE_SHAPE_NOTIFICATIONS;
+      case OZONE_ENTRIES_ICONS_TEXTURE_DISC:
+         return OZONE_SHAPE_DISC;
+      case OZONE_ENTRIES_ICONS_TEXTURE_AUDIO:
+         return OZONE_TAB_TEXTURE_MUSIC;
+      case OZONE_ENTRIES_ICONS_TEXTURE_VIDEO:
+         return OZONE_TAB_TEXTURE_VIDEO;
       default:
          return OZONE_SHAPE_LAST;
    }
@@ -280,6 +350,182 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
       case OZONE_SHAPE_ADD:
          OZ_BOX(32,32,19,2.5,2.5,false);
          OZ_BOX(32,32,2.5,19,2.5,false);
+         break;
+      case OZONE_SHAPE_BATTERY_20:
+      case OZONE_SHAPE_BATTERY_40:
+      case OZONE_SHAPE_BATTERY_60:
+      case OZONE_SHAPE_BATTERY_80:
+      case OZONE_SHAPE_BATTERY_FULL:
+      case OZONE_SHAPE_BATTERY_CHARGING:
+         /* The status row draws a larger quad than the menu entries.
+          * Match its clock baseline and keep the terminal distinct. */
+         OZ_BOX(31,21.5,2.4,1.1,0.65,false);
+         OZ_BOX(31,29.5,5,7.5,2,false);
+         OZ_BOX(31,29.5,3.8,6.3,1,true);
+         if (icon == OZONE_SHAPE_BATTERY_CHARGING)
+         {
+            static const ozone_point_t bolt[] = {
+               {31.8,24.3},{28.4,30.2},{30.8,30.2},
+               {30.2,34.7},{33.6,28.8},{31.2,28.8}
+            };
+            OZ_POLY(bolt,false);
+         }
+         else
+         {
+            double h = 1.08 * (1 + icon - OZONE_SHAPE_BATTERY_20);
+            OZ_BOX(31,34.9 - h,2.9,h,0.55,false);
+         }
+         break;
+      case OZONE_SHAPE_SWITCH_ON:
+      case OZONE_SHAPE_SWITCH_OFF:
+         OZ_BOX(32,32,21,10,10,false);
+         OZ_BOX(32,32,18.6,7.6,7.6,true);
+         if (icon == OZONE_SHAPE_SWITCH_ON)
+            OZ_DISC(43,32,5.6,false);
+         else
+         {
+            OZ_DISC(21,32,5.6,false);
+            OZ_DISC(21,32,3.5,true);
+         }
+         break;
+      case OZONE_SHAPE_WIFI:
+         {
+            static const ozone_point_t left[] = {{0,16},{32,48},{0,48}};
+            static const ozone_point_t right[] = {{64,16},{32,48},{64,48}};
+            for (i = 0; i < 3; i++)
+            {
+               double r = 30 - i * 8.5;
+               OZ_DISC(32,48,r,false);
+               OZ_DISC(32,48,r - 4.2,true);
+            }
+            OZ_POLY(left,true);
+            OZ_POLY(right,true);
+            OZ_BOX(32,56,32,8,0,true);
+            OZ_DISC(32,45,2.8,false);
+         }
+         break;
+      case OZONE_SHAPE_BLUETOOTH:
+         ozone_icon_stroke(p,30,12,30,52,2.1);
+         ozone_icon_stroke(p,30,12,45,22,2.1);
+         ozone_icon_stroke(p,45,22,19,40.5,2.1);
+         ozone_icon_stroke(p,30,52,45,42,2.1);
+         ozone_icon_stroke(p,45,42,19,23.5,2.1);
+         break;
+      case OZONE_SHAPE_POWER:
+         {
+            static const ozone_point_t bolt[] = {
+               {34,10},{21,36},{31,32},{29,54},{43,27},{33,31}
+            };
+            ozone_icon_face(p,bolt,6,0.7);
+         }
+         break;
+      case OZONE_SHAPE_MIXER:
+         for (i = 0; i < 3; i++)
+         {
+            double x = 18 + i * 14;
+            double y = i == 0 ? 40 : i == 1 ? 24 : 34;
+            OZ_BOX(x,32,1.9,16,1.9,false);
+            OZ_BOX(x,y,6,2.2,2.2,false);
+         }
+         break;
+      case OZONE_SHAPE_BRIGHTNESS:
+         OZ_DISC(32,32,9,false);
+         for (i = 0; i < 8; i++)
+         {
+            double a = i * 0.7853981633974483;
+            double x = cos(a), y = sin(a);
+            ozone_icon_stroke(p,32 + 13*x,32 + 13*y,32 + 19*x,32 + 19*y,1.6);
+         }
+         break;
+      case OZONE_SHAPE_INFO:
+         OZ_DISC(32,32,18,false);
+         OZ_DISC(32,32,14.7,true);
+         OZ_DISC(32,24,2.4,false);
+         OZ_BOX(32,35.5,2.1,6.5,1,false);
+         break;
+      case OZONE_SHAPE_USER:
+         OZ_BOX(32,44,16,8,7,false);
+         OZ_DISC(32,24,15,true);
+         OZ_DISC(32,24,12,false);
+         break;
+      case OZONE_SHAPE_PRIVACY:
+         {
+            static const ozone_point_t mask[] = {
+               {8,23},{10,25},{13,26},{16,26},{21,25},{25,25.3},
+               {29,26.8},{32,29},{35,26.8},{39,25.3},{43,25},{48,26},
+               {51,26},{54,25},{56,23},{55.5,29},{54,33},{52,36},
+               {49,38.5},{45,40.5},{41,41},{37,40.5},{32,38},
+               {27,40.5},{23,41},{19,40.5},{15,38.5},{12,36},{10,33},{8.5,29}
+            };
+            static const ozone_point_t eye[] = {
+               {15,30},{19,29.5},{23,30},{26,31},{28.5,33},
+               {25,35},{21,35},{18,33.5}
+            };
+            ozone_point_t mirrored[ARRAY_SIZE(eye)];
+            ozone_icon_face(p,mask,ARRAY_SIZE(mask),0.7);
+            OZ_POLY(eye,true);
+            for (i = 0; i < ARRAY_SIZE(eye); i++)
+            {
+               mirrored[i].x = 64 - eye[i].x;
+               mirrored[i].y = eye[i].y;
+            }
+            OZ_POLY(mirrored,true);
+         }
+         break;
+      case OZONE_SHAPE_RECORD:
+         {
+            static const ozone_point_t lens[] = {{43,30},{52,26},{52,40},{43,36}};
+            OZ_BOX(28,33,15,8,2.5,false);
+            ozone_icon_face(p,lens,4,1);
+            for (i = 0; i < 2; i++)
+            {
+               double x = 20 + i * 16;
+               OZ_DISC(x,19,7.5,false);
+               OZ_DISC(x,19,2.5,true);
+            }
+            ozone_icon_stroke(p,28,40,19,52,1.5);
+            ozone_icon_stroke(p,28,40,37,52,1.5);
+            OZ_BOX(28,46,1.5,7,1.5,false);
+         }
+         break;
+      case OZONE_SHAPE_SHUTDOWN:
+         OZ_DISC(32,34,18,false);
+         OZ_DISC(32,34,14,true);
+         OZ_BOX(32,17,6,6,0,true);
+         OZ_BOX(32,21,2.2,10,2.2,false);
+         break;
+      case OZONE_SHAPE_NETWORK:
+         OZ_DISC(32,32,20,false);
+         OZ_DISC(32,32,17,true);
+         ozone_icon_box(p,32,32,10,19,10,19,false);
+         ozone_icon_box(p,32,32,7,17,7,17,true);
+         OZ_BOX(32,32,19,1.5,1,false);
+         break;
+      case OZONE_SHAPE_PLAYLIST:
+         for (i = 0; i < 3; i++)
+         {
+            double y = 20 + i * 12;
+            OZ_DISC(16,y,2.8,false);
+            OZ_BOX(38,y,13.5,2,2,false);
+         }
+         break;
+      case OZONE_SHAPE_NOTIFICATIONS:
+         {
+            static const ozone_point_t bell[] = {
+               {20,27},{44,27},{45,37},{49,42},{15,42},{19,37}
+            };
+            OZ_DISC(32,47,5,false);
+            OZ_BOX(32,44,8,2,0,true);
+            OZ_DISC(32,15,3.4,false);
+            OZ_DISC(32,27,13,false);
+            ozone_icon_face(p,bell,5,1);
+         }
+         break;
+      case OZONE_SHAPE_DISC:
+         OZ_DISC(32,32,20,false);
+         OZ_DISC(32,32,8,true);
+         OZ_DISC(32,32,6,false);
+         OZ_DISC(32,32,3,true);
          break;
       case OZONE_TAB_TEXTURE_MAIN_MENU:
          {

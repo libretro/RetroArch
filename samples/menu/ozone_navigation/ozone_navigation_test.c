@@ -44,7 +44,7 @@ static void check_metadata_draw(void *data, const char *text, size_t text_len,
 static void check_icon_masks(void)
 {
    uint32_t *buffer = (uint32_t*)calloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE + 2, sizeof(*buffer));
-   unsigned i;
+   unsigned i, previous_fill = 0;
    CHECK(ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_MUSIC) == OZONE_TAB_TEXTURE_MUSIC,
          "music header uses the sidebar note");
    CHECK(ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_POINTER) == OZONE_SHAPE_LAST,
@@ -72,6 +72,17 @@ static void check_icon_masks(void)
       }
       CHECK(white && clear && solid && partial, "complete antialiased icon mask");
       CHECK(!buffer[0] && !buffer[OZONE_ICON_SIZE * OZONE_ICON_SIZE + 1], "icon mask bounds");
+   }
+   for (i = 0; i < 5; i++)
+   {
+      unsigned j, fill = 0;
+      unsigned id = i == 4 ? OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_FULL
+         : OZONE_ENTRIES_ICONS_TEXTURE_BATTERY_20 - i;
+      ozone_sidebar_mask(buffer + 1, ozone_entry_shape(id));
+      for (j = 1; j <= OZONE_ICON_SIZE * OZONE_ICON_SIZE; j++)
+         fill += buffer[j] >> 24;
+      CHECK(fill > previous_fill, "battery fill increases with charge");
+      previous_fill = fill;
    }
    free(buffer);
 }
