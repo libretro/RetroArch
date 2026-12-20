@@ -83,6 +83,24 @@ static void check_icon_masks(void)
       CHECK(!buffer[0] && !buffer[OZONE_ICON_SIZE * OZONE_ICON_SIZE + 1], "icon mask bounds");
    }
    /* The header uses padded status textures alongside the time. */
+   CHECK(ozone_system_shape("SEGA - NAOMI 2") == OZ_SYS_NAOMI2,
+         "system names are case insensitive");
+   CHECK(ozone_system_shape("Custom - PlayStation") == OZONE_SHAPE_LAST,
+         "unknown playlists retain their own artwork");
+   for (i = OZ_SYS_CPC; i < OZONE_SHAPE_LAST; i++)
+   {
+      unsigned j;
+      for (j = 0; j < ARRAY_SIZE(ozone_system_icons); j++)
+         if (ozone_system_shape(ozone_system_icons[j].name) == i)
+            break;
+      CHECK(j < ARRAY_SIZE(ozone_system_icons), "system artwork is reachable");
+   }
+   ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_BORDER);
+   CHECK(buffer[1 + OZONE_ICON_SIZE / 2] == 0xffffffu
+         && buffer[1 + OZONE_ICON_SIZE * (OZONE_ICON_SIZE / 8) + OZONE_ICON_SIZE / 2] == 0xffffffffu
+         && buffer[1 + OZONE_ICON_SIZE * (OZONE_ICON_SIZE / 2)] == 0xffffffu,
+         "selection outline preserves padding and a transparent centre");
+
    ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_DIALOG);
    CHECK(buffer[1] == 0xffffffu && buffer[1 + OZONE_ICON_SIZE / 16] == 0xffffffffu
          && buffer[1 + OZONE_ICON_SIZE * (OZONE_ICON_SIZE / 2)] == 0xffffffffu,

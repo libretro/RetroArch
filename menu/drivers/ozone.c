@@ -3597,38 +3597,42 @@ static void ozone_tab_texture_path(unsigned i, void *ud, char *buf,
 #include "menu_pointer.h"
 #include "ozone_sidebar_icons.h"
 
+static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
+      bool supports_rgba, uint32_t **scratch)
+{
+   struct texture_image img = {0};
+   bool pointer = shape == OZONE_SHAPE_LAST; /* Pointer has its own rasterizer. */
+   if (!*scratch)
+   {
+      unsigned size = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
+      *scratch = (uint32_t*)malloc(size * size * sizeof(**scratch));
+      if (!*scratch)
+         return false;
+   }
+   if (pointer)
+      menu_pointer_render(*scratch);
+   else
+      ozone_sidebar_mask(*scratch, shape);
+   img.width = img.height = pointer ? MENU_POINTER_SIZE : OZONE_ICON_SIZE;
+   img.pixels = *scratch;
+   img.supports_rgba = supports_rgba;
+   return gfx_surface_submit_image_now_borrowed(
+         gfx_surface_still(slot, gfx_display_texture_filter()), &img);
+}
+
+/* Synchronous uploads let all shapes borrow one context-reset buffer. */
 static void ozone_generate_icons(gfx_surface_t **slots,
       unsigned count, bool sidebar, bool supports_rgba)
 {
-   enum texture_filter_type filter = gfx_display_texture_filter();
    uint32_t *scratch = NULL;
    unsigned i;
-
-   /* Synchronous uploads let all shapes borrow one context-reset buffer. */
    for (i = 0; i < count; i++)
    {
       unsigned shape = sidebar ? i : ozone_entry_shape(i);
-      bool pointer = !sidebar && i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER;
-      gfx_surface_t **slot = &slots[i];
-      struct texture_image img = {0};
-      if ((!pointer && shape == OZONE_SHAPE_LAST)
-            || (*slot && ((*slot)->handle || (*slot)->inflight)))
+      if (slots[i] && (slots[i]->handle || slots[i]->inflight))
          continue;
-      if (!scratch)
-      {
-         unsigned size = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
-         scratch = (uint32_t*)malloc(size * size * sizeof(*scratch));
-         if (!scratch)
-            break;
-      }
-      if (pointer)
-         menu_pointer_render(scratch);
-      else
-         ozone_sidebar_mask(scratch, shape);
-      img.width = img.height = pointer ? MENU_POINTER_SIZE : OZONE_ICON_SIZE;
-      img.pixels = scratch;
-      img.supports_rgba = supports_rgba;
-      gfx_surface_submit_image_now_borrowed(gfx_surface_still(slot, filter), &img);
+      if (shape != OZONE_SHAPE_LAST || i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER)
+         ozone_upload_mask(&slots[i], shape, supports_rgba, &scratch);
    }
    free(scratch);
 }
@@ -6178,6 +6182,8 @@ static ozone_node_t *ozone_alloc_node(void)
 static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
 {
    unsigned i;
+   uint32_t *scratch = NULL;
+   bool custom = config_get_ptr()->bools.ozone_custom_icons;
    bool supports_rgba = gfx_surface_wants_rgba();
    bool default_icon_submitted = false;
    bool default_content_submitted = false;
@@ -6207,6 +6213,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
       if (string_is_equal_noncase(path_get_extension(path), "lpl"))
       {
          size_t __len, syslen;
+         unsigned shape;
          char sysname[NAME_MAX_LENGTH];
          char texturepath[PATH_MAX_LENGTH];
 
@@ -6227,26 +6234,30 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
                sizeof(texturepath));
          strlcpy_lit(texturepath + __len, ".png", sizeof(texturepath) - __len);
 
-         /* If the playlist icon doesn't exist, return default */
-         if (!path_is_valid(texturepath))
+         shape = custom ? OZONE_SHAPE_LAST : ozone_system_shape(sysname);
+         if (shape == OZONE_SHAPE_LAST
+               || !ozone_upload_mask(&node->icon, shape, supports_rgba, &scratch))
          {
-            gfx_surface_free(node->icon);
-            node->icon = NULL;
-            fill_pathname_join_special(
-                  texturepath, ozone->icons_path, "default.png",
-                  sizeof(texturepath));
-            if (!default_icon_submitted)
+            if (!path_is_valid(texturepath))
             {
-               gfx_surface_submit_file_now(gfx_surface_still(&ozone->playlist_default_icon,
-                     gfx_display_texture_filter()), texturepath, supports_rgba);
-               default_icon_submitted = true;
+               gfx_surface_free(node->icon);
+               node->icon = NULL;
+               fill_pathname_join_special(
+                     texturepath, ozone->icons_path, "default.png",
+                     sizeof(texturepath));
+               if (!default_icon_submitted)
+               {
+                  gfx_surface_submit_file_now(gfx_surface_still(&ozone->playlist_default_icon,
+                        gfx_display_texture_filter()), texturepath, supports_rgba);
+                  default_icon_submitted = true;
+               }
+               node->icon = ozone->playlist_default_icon;
+               node->attr |= OZONE_NODE_SHARED_ICON_BIT;
             }
-            node->icon = ozone->playlist_default_icon;
-            node->attr |= OZONE_NODE_SHARED_ICON_BIT;
+            else
+               gfx_surface_submit_file_now(gfx_surface_still(&node->icon,
+                     gfx_display_texture_filter()), texturepath, supports_rgba);
          }
-         else
-            gfx_surface_submit_file_now(gfx_surface_still(&node->icon,
-                  gfx_display_texture_filter()), texturepath, supports_rgba);
 
          strlcpy_lit(sysname + syslen, "-content.png", sizeof(sysname) - syslen);
          fill_pathname_join_special(
@@ -6298,6 +6309,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
          node->console_name = strldup(view_file, view_len + 1);
       }
    }
+   free(scratch);
 }
 
 static void ozone_refresh_horizontal_list(ozone_handle_t *ozone,
@@ -12990,9 +13002,18 @@ static void ozone_reset_layout_and_textures(void *data)
    /* Textures init */
    menu_media_icons_init(&ozone->media);
    menu_tile_icons_init(&ozone->browser_icons);
-   gfx_surface_submit_named_now(ozone->textures, OZONE_TEXTURE_LAST,
-         gfx_display_texture_filter(), ozone_texture_path, ozone,
-         supports_rgba);
+   if (settings->bools.ozone_custom_icons)
+      gfx_surface_submit_named_now(ozone->textures, OZONE_TEXTURE_LAST,
+            gfx_display_texture_filter(), ozone_texture_path, ozone, supports_rgba);
+   else
+   {
+      uint32_t *scratch = NULL;
+      ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_RETROARCH],
+            OZONE_TAB_TEXTURE_MAIN_MENU, supports_rgba, &scratch);
+      ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_CURSOR_BORDER],
+            OZONE_SHAPE_BORDER, supports_rgba, &scratch);
+      free(scratch);
+   }
 
    /* Sidebar textures */
    if (settings->bools.ozone_custom_icons)

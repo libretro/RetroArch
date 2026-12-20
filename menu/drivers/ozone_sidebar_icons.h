@@ -246,6 +246,67 @@ enum ozone_entry_shape
    OZONE_SHAPE_MENU_APPLY_TOGGLE,
    OZONE_SHAPE_MENU_APPLY_COG,
    OZONE_SHAPE_DIALOG,
+   OZONE_SHAPE_BORDER,
+   OZ_SYS_CPC,
+   OZ_SYS_A2600,
+   OZ_SYS_A5200,
+   OZ_SYS_A7800,
+   OZ_SYS_A800,
+   OZ_SYS_JAGUAR,
+   OZ_SYS_LYNX,
+   OZ_SYS_ST,
+   OZ_SYS_WSC,
+   OZ_SYS_WS,
+   OZ_SYS_CANNONBALL,
+   OZ_SYS_COLECO,
+   OZ_SYS_C64,
+   OZ_SYS_VIC20,
+   OZ_SYS_DOOM,
+   OZ_SYS_ARCADE,
+   OZ_SYS_VECTREX,
+   OZ_SYS_ODYSSEY,
+   OZ_SYS_INTELLIVISION,
+   OZ_SYS_MSX,
+   OZ_SYS_MSX2,
+   OZ_SYS_X360,
+   OZ_SYS_XBOX,
+   OZ_SYS_PCE,
+   OZ_SYS_SGX,
+   OZ_SYS_GBA,
+   OZ_SYS_GBC,
+   OZ_SYS_GB,
+   OZ_SYS_GC,
+   OZ_SYS_N64,
+   OZ_SYS_DD,
+   OZ_SYS_DS,
+   OZ_SYS_DSI,
+   OZ_SYS_NES,
+   OZ_SYS_MINI,
+   OZ_SYS_SNES,
+   OZ_SYS_VB,
+   OZ_SYS_WIIU,
+   OZ_SYS_WII,
+   OZ_SYS_Q2,
+   OZ_SYS_Q3,
+   OZ_SYS_S32X,
+   OZ_SYS_DC,
+   OZ_SYS_GG,
+   OZ_SYS_SMS,
+   OZ_SYS_GENESIS,
+   OZ_SYS_NAOMI2,
+   OZ_SYS_SATURN,
+   OZ_SYS_SG1000,
+   OZ_SYS_ZX,
+   OZ_SYS_NEOCD,
+   OZ_SYS_NGPC,
+   OZ_SYS_NGP,
+   OZ_SYS_PS2,
+   OZ_SYS_PSP_PSN,
+   OZ_SYS_PSP,
+   OZ_SYS_PSX,
+   OZ_SYS_THREE_DO,
+   OZ_SYS_SUPERVISION,
+   OZ_SYS_WOLF,
    OZONE_SHAPE_LAST
 };
 
@@ -1017,6 +1078,8 @@ static void ozone_settings_mask(uint32_t *p, unsigned icon)
    }
 }
 
+#include "ozone_system_icons.h"
+
 #undef OZ_CONTOUR
 
 static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
@@ -1026,6 +1089,11 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
       p[i] = 0;
    switch (icon)
    {
+      case OZONE_SHAPE_BORDER:
+         /* 80-unit selection slice with eight units of outside padding. */
+         OZ_BOX(32,32,25.6,25.6,3.2,false);
+         OZ_BOX(32,32,23.2,23.2,.8,true);
+         break;
       case OZONE_SHAPE_DIALOG:
          /* Keep the straight edges opaque up to the 16/256 slice cuts. */
          OZ_BOX(32,32,32,32,4,false);
@@ -1424,7 +1492,9 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
          }
          break;
       default:
-         if (icon >= OZONE_SHAPE_SETTING)
+         if (icon >= OZ_SYS_CPC)
+            ozone_system_mask(p, icon);
+         else if (icon >= OZONE_SHAPE_SETTING)
             ozone_settings_mask(p, icon);
          else if (icon >= OZONE_SHAPE_SAVESTATE)
             ozone_quick_mask(p, icon);
