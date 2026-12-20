@@ -2421,7 +2421,6 @@ static void config_set_string_len(config_file_t *conf, const char *key,
 {
    size_t key_len;
    uint32_t hash;
-   struct config_entry_list *last  = NULL;
    struct config_entry_list *entry = NULL;
    if (!conf || !key || !val)
       return;
@@ -2433,7 +2432,6 @@ static void config_set_string_len(config_file_t *conf, const char *key,
     * 203701 fresh inserts took 126s through the walk against 0.17s
     * past it.  That difference is gone, and with it the only reason
     * to skip the lookup. */
-   last    = conf->tail;
    key_len = strlen(key);
    hash    = config_hash_span(key, key_len);
    if (!(conf->flags & CONF_FILE_FLG_GUARANTEED_NO_DUPLICATES))
@@ -2522,10 +2520,10 @@ static void config_set_string_len(config_file_t *conf, const char *key,
    entry->key_len   = config_file_cache_len(key_len);
    entry->value_len = config_file_cache_len(val_len);
    conf->flags     |= CONF_FILE_FLG_MODIFIED;
-   if (last)
-      last->next    = entry;
+   if (conf->tail)
+      conf->tail->next = entry;
    else
-      conf->entries = entry;
+      conf->entries    = entry;
    conf->tail       = entry;
    /* Reuse the full key hash from the lookup, even for long keys. */
    RHMAP_SET_FULL(conf->entries_map, hash, entry->key, entry);
@@ -2541,7 +2539,7 @@ void config_unset(config_file_t *conf, const char *key)
    uint32_t hash;
    struct config_entry_list *entry;
 
-   if (!conf || !key)
+   if (!conf || !key || !RHMAP_LEN(conf->entries_map))
       return;
 
    hash = config_hash_span(key, strlen(key));

@@ -399,6 +399,9 @@ static void test_config_lookup_collision(void)
    if (!cfg || config_get_entry(cfg, first)
          || config_get_entry_len(cfg, second, sizeof(second) - 1))
       abort();
+   config_unset(cfg, first);
+   if (cfg->flags & CONF_FILE_FLG_MODIFIED)
+      abort();
    config_set_string(cfg, first, "first");
    if (config_get_entry(cfg, second))
       abort();
@@ -415,6 +418,16 @@ static void test_config_lookup_collision(void)
       abort();
    config_unset(cfg, second);
    if (config_get_entry(cfg, second))
+      abort();
+   /* The map is empty but the list still has its old tail. */
+   cfg->flags &= ~CONF_FILE_FLG_MODIFIED;
+   config_unset(cfg, second);
+   if ((cfg->flags & CONF_FILE_FLG_MODIFIED) || cfg->tail != entry)
+      abort();
+   config_set_string(cfg, first, "again");
+   if (!entry->next || entry->next != cfg->tail
+         || config_get_entry(cfg, first) != cfg->tail
+         || strcmp(cfg->tail->value, "again"))
       abort();
    config_file_free(cfg);
 }
