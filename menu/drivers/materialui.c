@@ -5500,14 +5500,46 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_CAMERA_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CAMERA:
          return MUI_TEXTURE_CAMERA;
+      case MENU_ENUM_LABEL_CONFIG_SAVE_ON_EXIT:
+         return MUI_TEXTURE_SAVE_STATE;
+      case MENU_ENUM_LABEL_REMAP_SAVE_ON_EXIT:
+         return MUI_TEXTURE_CONTROLS;
+      case MENU_ENUM_LABEL_GAME_SPECIFIC_OPTIONS:
+         return MUI_TEXTURE_CORE_OPTIONS;
+      case MENU_ENUM_LABEL_AUTO_OVERRIDES_ENABLE:
+         return MUI_TEXTURE_CONFIGURATIONS;
+      case MENU_ENUM_LABEL_AUTO_REMAPS_ENABLE:
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_INITIAL_DISK_CHANGE_ENABLE:
+         return MUI_TEXTURE_DISK;
+      case MENU_ENUM_LABEL_CONFIG_SAVE_MINIMAL:
+         return MUI_TEXTURE_FILE;
+      case MENU_ENUM_LABEL_GLOBAL_CORE_OPTIONS:
+         return MUI_TEXTURE_CORES;
       case MENU_ENUM_LABEL_CONFIGURATION_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CONFIGURATION:
       case MENU_ENUM_LABEL_MENU_SHOW_CONFIGURATIONS:
          return MUI_TEXTURE_CONFIGURATIONS;
+      case MENU_ENUM_LABEL_ACCESSIBILITY_NARRATOR_SPEECH_SPEED:
+         return MUI_TEXTURE_WAVEFORM;
+      case MENU_ENUM_LABEL_ACCESSIBILITY_ENABLED:
       case MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY:
          return MUI_TEXTURE_ACCESSIBILITY;
 #ifdef HAVE_TRANSLATE
+      case MENU_ENUM_LABEL_AI_SERVICE_MODE:
+         return MUI_TEXTURE_ONSCREEN_DISPLAY;
+      case MENU_ENUM_LABEL_AI_SERVICE_URL:
+         return MUI_TEXTURE_LOCATION;
+      case MENU_ENUM_LABEL_AI_SERVICE_BACKEND:
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_AI_SERVICE_PAUSE:
+         return MUI_TEXTURE_PAUSE;
+      case MENU_ENUM_LABEL_AI_SERVICE_SOURCE_LANG:
+         return MUI_TEXTURE_MIDI_INPUT;
+      case MENU_ENUM_LABEL_AI_SERVICE_TARGET_LANG:
+         return MUI_TEXTURE_MIDI_OUTPUT;
+      case MENU_ENUM_LABEL_AI_SERVICE_ENABLE:
       case MENU_ENUM_LABEL_AI_SERVICE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_AI_SERVICE:
          return MUI_TEXTURE_AI_SERVICE;
@@ -5811,9 +5843,13 @@ static void materialui_compute_entries_box_default(
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_OVERLAY_MOUSE_SETTINGS_LIST_STR)
 #endif
-#ifdef HAVE_TRANSLATE
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_CONFIGURATION_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST_STR)
+#ifdef HAVE_TRANSLATE
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_AI_SERVICE_SETTINGS_LIST_STR)
 #endif
             )
          && config_get_ptr()->bools.menu_materialui_icons_enable;
