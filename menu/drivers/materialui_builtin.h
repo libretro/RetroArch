@@ -66,7 +66,7 @@ static MUI_ICON_ATTR void mui_icon_clear(uint32_t *out, unsigned count)
    for (i = 0; i < 64; i++)
       out[i] = MUI_ICON_CLEAR;
    for (i = 64; i < count; i *= 2)
-      memcpy(out + i, out, MIN(i, count - i) * sizeof(*out));
+      memmove(out + i, out, MIN(i, count - i) * sizeof(*out));
 }
 
 static MUI_ICON_ATTR void mui_icon_band(uint32_t *out, int y, int x, int end, unsigned color)
@@ -1417,8 +1417,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_TOUCH_THREE:
       case MUI_TEXTURE_TOUCH_FOUR:
       case MUI_TEXTURE_LIGHTGUN:
-      case MUI_TEXTURE_KEYBOARD:
 #endif
+      case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
       case MUI_TEXTURE_TAP:
@@ -2956,26 +2956,20 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
    /* Draw one row per horizontal band of these pixel-aligned symbols. */
    if (id == MUI_TEXTURE_FONT || id == MUI_TEXTURE_SCALE
-#ifdef HAVE_OVERLAY
-         || id == MUI_TEXTURE_KEYBOARD
-#endif
-      )
+         || id == MUI_TEXTURE_KEYBOARD)
    {
       static const uint8_t font_ends[]  = {8, 16, 56, 64};
       static const uint8_t scale_ends[] = {8, 15, 26, 38, 49, 56, 64};
       const uint8_t *ends = id == MUI_TEXTURE_FONT ? font_ends : scale_ends;
-#ifdef HAVE_OVERLAY
       static const uint8_t key_ends[] = {12, 18, 24, 28, 34, 39, 45, 52, 64};
       if (id == MUI_TEXTURE_KEYBOARD)
          ends = key_ends;
-#endif
       for (y = 0; y < 64; ends++)
       {
          uint32_t *row = pixels + y * 64;
          int edge = MIN(y, 63 - y);
          for (x = 0; x < 64; x++)
             row[x] = 0x00ffffffu;
-#ifdef HAVE_OVERLAY
          if (id == MUI_TEXTURE_KEYBOARD && edge >= 12)
          {
             memset(row + 4, 0xff, 56 * sizeof(*row));
@@ -2986,7 +2980,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             else if (y == 39)
                memcpy(row + 16, pixels, 32 * sizeof(*row));
          }
-#endif
          if (id == MUI_TEXTURE_FONT && edge >= 8)
          {
             int start = y < 16 ? 10 : 28;
@@ -3240,8 +3233,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_TOUCH_THREE:
       case MUI_TEXTURE_TOUCH_FOUR:
       case MUI_TEXTURE_LIGHTGUN:
-      case MUI_TEXTURE_KEYBOARD:
 #endif
+      case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
       case MUI_TEXTURE_TAP:
