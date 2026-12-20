@@ -883,7 +883,7 @@ static unsigned ozone_system_shape(const char *name)
 
 static unsigned ozone_core_shape(const char *display)
 {
-   unsigned platform = menu_core_platform(display);
+   unsigned platform = menu_core_art_platform(display);
    return platform ? OZ_SYS_CPC + platform - 1 : OZONE_SHAPE_LAST;
 }
 

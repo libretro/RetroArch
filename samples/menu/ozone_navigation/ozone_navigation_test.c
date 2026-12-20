@@ -83,6 +83,15 @@ static void check_icon_masks(void)
       CHECK(!buffer[0] && !buffer[OZONE_ICON_SIZE * OZONE_ICON_SIZE + 1], "icon mask bounds");
    }
    /* The header uses padded status textures alongside the time. */
+   CHECK(ozone_core_shape("Arcade (FB Alpha 2012 CPS-2)") == OZ_SYS_CPS2
+         && ozone_core_shape("Arcade (FinalBurn Neo) (Neo-Geo)") == OZ_SYS_NEOGEO,
+         "arcade variants resolve before the generic arcade platform");
+   CHECK(ozone_core_shape("Mega Duck / Cougar Boy (SameDuck)") == OZ_SYS_DUCK
+         && ozone_core_shape("TestAudio Callback") == OZ_SYS_F_AUDIO
+         && ozone_core_shape("Multi (jgenesis)") == OZ_SYS_F_MULTI,
+         "handheld aliases and core family drawings resolve");
+   CHECK(ozone_core_shape("Multi (Unrecognized)") == OZONE_SHAPE_LAST,
+         "unknown implementations retain their default icon");
    CHECK(ozone_core_shape("Nintendo - SNES / SFC (Snes9x)") == OZ_SYS_SNES
          && ozone_core_shape("Sony - PlayStation 2 (LRPS2)") == OZ_SYS_PS2
          && ozone_core_shape("Sega - MS/GG/MD/CD (Genesis Plus GX)") == OZ_SYS_GENESIS,

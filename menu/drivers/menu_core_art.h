@@ -57,7 +57,7 @@ static void menu_core_art_bind(menu_core_art_t *art, const file_list_t *list,
       unsigned id;
       if (!row->userdata || !menu_core_art_row(row->type))
          continue;
-      id = menu_core_platform(row->alt);
+      id = menu_core_art_platform(row->alt);
       set_platform(row->userdata, id);
       if (id && !GFX_SURFACE_HANDLE(art->icons[id]))
          menu_core_art_upload(&art->icons[id], id, style, &scratch);

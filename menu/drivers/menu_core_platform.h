@@ -2,6 +2,7 @@
 #define MENU_CORE_PLATFORM_H
 
 #include <string.h>
+#include "menu_core_aliases.h"
 
 static INLINE bool menu_core_art_row(unsigned type)
 {
@@ -133,7 +134,36 @@ static INLINE bool menu_core_art_row(unsigned type)
    X(Q1, "Quake") \
    X(BBC, "Acorn - BBC Micro") \
    X(ZX81, "Sinclair - ZX 81") \
-   X(X16, "Commander X16")
+   X(X16, "Commander X16") \
+   X(F_BARS, "~core-BARS") \
+   X(F_ENGINE, "~core-ENGINE") \
+   X(F_PONG, "~core-PONG") \
+   X(F_CPU, "~core-CPU") \
+   X(F_GPU, "~core-GPU") \
+   X(F_AUDIO, "~core-AUDIO") \
+   X(F_MULTI, "~core-MULTI") \
+   X(F_BOOK, "~core-BOOK") \
+   X(F_NET, "~core-NET") \
+   X(F_TARGET, "~core-TARGET") \
+   X(F_SHIP, "~core-SHIP") \
+   X(F_PUZZLE, "~core-PUZZLE") \
+   X(F_ROM, "~core-ROM") \
+   X(F_CART, "~core-CART") \
+   X(F_DICT, "~core-DICT") \
+   X(F_PAD, "~core-PAD") \
+   X(F_POCKET, "~core-POCKET") \
+   X(F_KEYS, "~core-KEYS") \
+   X(F_SAM, "~core-SAM") \
+   X(F_ENTERPRISE, "~core-ENTERPRISE") \
+   X(GAMECOM, "Tiger - Game.com") \
+   X(DUCK, "Welback - Mega-Duck") \
+   X(NGAGE, "Nokia - N-Gage") \
+   X(ARCADIA, "Emerson - Arcadia 2001") \
+   X(CHANNELF, "Fairchild - Channel F") \
+   X(PLAYDIA, "Bandai - Playdia") \
+   X(NUON, "VM-Labs - NUON") \
+   X(X1, "Sharp - X1") \
+   X(MOTO, "Thomson - MOTO")
 
 enum menu_platform_id
 {
@@ -354,6 +384,62 @@ static INLINE unsigned menu_core_platform(const char *display)
       if (string_is_equal_noncase(platform, groups[i].name))
          return groups[i].shape;
    return menu_system_platform(platform);
+}
+
+/* Resolve implementation-specific hardware first, then the platform
+ * label. A family symbol is only used for a recognized core. */
+static INLINE unsigned menu_core_art_platform(const char *display)
+{
+   static const struct
+   {
+      const char *name;
+      unsigned id;
+   } fallback[] = {
+      { "Mobile - J2ME", MENU_PLATFORM_JAVA },
+      { "ScummVM", MENU_PLATFORM_F_ENGINE },
+      { "ChaiLove", MENU_PLATFORM_F_ENGINE },
+      { "Lutro", MENU_PLATFORM_F_ENGINE },
+      { "RPG Maker", MENU_PLATFORM_F_ENGINE },
+      { "TIC-80", MENU_PLATFORM_F_CART },
+      { "Uzebox", MENU_PLATFORM_F_CART },
+      { "Dungeon Crawl Stone Soup", MENU_PLATFORM_F_BOOK },
+      { "2048", MENU_PLATFORM_F_PUZZLE },
+      { "Minecraft", MENU_PLATFORM_F_PUZZLE },
+      { "MrBoom", MENU_PLATFORM_F_PUZZLE },
+      { "Dinothawr", MENU_PLATFORM_F_PUZZLE },
+      { "Cave Story", MENU_PLATFORM_F_PAD },
+      { "Flashback", MENU_PLATFORM_F_PAD },
+      { "Tomb Raider", MENU_PLATFORM_F_PAD },
+      { "Jump 'n Bump", MENU_PLATFORM_F_PAD },
+      { "Rick Dangerous", MENU_PLATFORM_F_PAD },
+      { "Libretro - Pad", MENU_PLATFORM_F_PAD },
+   };
+   const char *suffix;
+   size_t i, len;
+   const char *name;
+   unsigned id;
+   if (!display || !*display)
+      return MENU_PLATFORM_NONE;
+   name = menu_core_playlist_alias(display);
+   if (name && (id = menu_system_platform(name)) != MENU_PLATFORM_NONE)
+      return id;
+   id = menu_core_platform(display);
+   if (id)
+      return id;
+   suffix = strstr(display, " (");
+   len = suffix ? (size_t)(suffix - display) : strlen(display);
+   for (i = 0; i < ARRAY_SIZE(fallback); i++)
+      if ((name && string_is_equal_noncase(name, fallback[i].name))
+            || !menu_art_name_compare(display, len, fallback[i].name))
+         return fallback[i].id;
+   name = menu_core_family(display);
+   if (!name)
+      return MENU_PLATFORM_NONE;
+   if (string_is_equal_noncase(name, "~core-PHONE"))
+      return MENU_PLATFORM_JAVA;
+   if (string_is_equal_noncase(name, "~core-DISC"))
+      return MENU_PLATFORM_AUDIO;
+   return menu_system_platform(name);
 }
 
 enum menu_art_style
