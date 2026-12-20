@@ -339,6 +339,8 @@ enum
    MUI_TEXTURE_LEFT_STICK,
    MUI_TEXTURE_RIGHT_STICK,
    MUI_TEXTURE_HEADPHONES,
+   MUI_TEXTURE_MIDI_INPUT,
+   MUI_TEXTURE_MIDI_OUTPUT,
    MUI_TEXTURE_PRIORITY,
    MUI_TEXTURE_WAVEFORM,
    MUI_TEXTURE_SPEAKER,
@@ -2549,6 +2551,10 @@ static const char *materialui_texture_path(unsigned id)
          return "right_stick.png";
       case MUI_TEXTURE_HEADPHONES:
          return "headphones.png";
+      case MUI_TEXTURE_MIDI_INPUT:
+         return "midi_input.png";
+      case MUI_TEXTURE_MIDI_OUTPUT:
+         return "midi_output.png";
       case MUI_TEXTURE_PRIORITY:
          return "priority.png";
       case MUI_TEXTURE_WAVEFORM:
@@ -5096,6 +5102,24 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_AUDIO_MIXER_SETTINGS:
          return MUI_TEXTURE_MIXER;
 #endif
+      case MENU_ENUM_LABEL_MIDI_INPUT:
+         return MUI_TEXTURE_MIDI_INPUT;
+      case MENU_ENUM_LABEL_MIDI_OUTPUT:
+         return MUI_TEXTURE_MIDI_OUTPUT;
+      case MENU_ENUM_LABEL_MIDI_VOLUME:
+         return MUI_TEXTURE_SPEAKER;
+      case MENU_ENUM_LABEL_AUDIO_ENABLE_MENU:
+         return MUI_TEXTURE_MIXER;
+      case MENU_ENUM_LABEL_MENU_SOUND_OK:
+         return MUI_TEXTURE_CHECKMARK;
+      case MENU_ENUM_LABEL_MENU_SOUND_CANCEL:
+         return MUI_TEXTURE_CLOSE;
+      case MENU_ENUM_LABEL_MENU_SOUND_NOTICE:
+         return MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
+      case MENU_ENUM_LABEL_MENU_SOUND_BGM:
+         return MUI_TEXTURE_MUSIC;
+      case MENU_ENUM_LABEL_MENU_SOUND_SCROLL:
+         return MUI_TEXTURE_AXIS_Y;
       case MENU_ENUM_LABEL_MENU_SOUNDS:
          return MUI_TEXTURE_TAP;
       case MENU_ENUM_LABEL_AUDIO_SETTINGS:
@@ -5277,6 +5301,10 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_MIDI_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_MENU_SOUNDS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,

@@ -1393,6 +1393,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_HEADPHONES:
+      case MUI_TEXTURE_MIDI_INPUT:
+      case MUI_TEXTURE_MIDI_OUTPUT:
       case MUI_TEXTURE_PRIORITY:
       case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_SPEAKER:
@@ -2176,6 +2178,33 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_MIDI_INPUT || id == MUI_TEXTURE_MIDI_OUTPUT)
+   {
+      /* Keep the port fixed and reverse only the direction of the arrow. */
+      mui_icon_category_clear(pixels);
+      for (y = 0; y < 36; y++)
+      {
+         int line = id == MUI_TEXTURE_MIDI_INPUT ? 41 - y : 6 + y;
+         uint32_t *row = pixels + line * 64;
+         int half = y < 16 ? y : 4;
+         memset(row + 32 - half, 0xff, 2 * half * sizeof(*row));
+         if (y < 16)
+            row[31 - half] = row[32 + half] = 0x7fffffffu;
+      }
+      for (y = 38; y < 57; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         if (y >= 50)
+            memset(row + 8, 0xff, 48 * sizeof(*row));
+         else
+         {
+            memset(row + 8, 0xff, 7 * sizeof(*row));
+            memset(row + 49, 0xff, 7 * sizeof(*row));
+         }
+      }
+      return;
+   }
+
    if (id == MUI_TEXTURE_PRIORITY)
    {
       /* Two upward chevrons. The slope repeats every two columns. */
@@ -2251,9 +2280,11 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          for (y = 0; y < 24; y++)
          {
             uint32_t *row = pixels + (32 + y) * 64;
+            uint32_t *mirror = pixels + (31 - y) * 64;
             int start = y < 9 ? 4 : y + 6;
             if (y >= 9)
-               row[start - 1] = 0x60ffffffu;
+               mirror[start - 1] = row[start - 1] = 0x60ffffffu;
+            memset(mirror + start, 0xff, (29 - start) * sizeof(*mirror));
             memset(row + start, 0xff, (29 - start) * sizeof(*row));
          }
       }
@@ -2314,7 +2345,8 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                continue;
             color = 0x00ffffffu | (((hits * 255 + 8) / 16) << 24);
             if (speaker)
-               pixels[(32 + y) * 64 + 27 + x] = color;
+               pixels[(31 - y) * 64 + 27 + x] =
+                     pixels[(32 + y) * 64 + 27 + x] = color;
             else
             {
                if (y < 10 && x < 10)
@@ -2325,10 +2357,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             }
          }
       }
-      if (speaker)
-         for (y = 0; y < 31; y++)
-            memcpy(pixels + (31 - y) * 64, pixels + (32 + y) * 64, 64 * sizeof(*pixels));
-      else
+      if (!speaker)
          for (y = 49; y < 60; y++)
          {
             int width = y < 55 ? 3 : 12;
@@ -2753,6 +2782,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_HEADPHONES:
+      case MUI_TEXTURE_MIDI_INPUT:
+      case MUI_TEXTURE_MIDI_OUTPUT:
       case MUI_TEXTURE_PRIORITY:
       case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_SPEAKER:
