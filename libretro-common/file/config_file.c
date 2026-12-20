@@ -380,9 +380,17 @@ static struct config_entry_list *config_file_sort_list_in_place(
    }
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define CONFIG_FILE_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define CONFIG_FILE_NOINLINE __declspec(noinline)
+#else
+#define CONFIG_FILE_NOINLINE
+#endif
+
 #define CONFIG_FILE_SORT_RUN 16
 
-static void config_file_sort_entries(
+static CONFIG_FILE_NOINLINE void config_file_sort_entries(
       const struct config_entry_list **a, size_t n,
       const struct config_entry_list **b)
 {
@@ -424,6 +432,15 @@ static void config_file_sort_entries(
          /* Merge backwards so the unread left run stays in place.
           * Take the right entry on ties to keep the left one first. */
          memcpy(b, a + mid, r * sizeof(*b));
+         /* Only spend an extra comparison on large runs. Strict
+          * separation lets us move the whole right run before the
+          * left without reversing the order of equal keys. */
+         if (r >= 64 && strcasecmp(a[i]->key, b[r - 1]->key) > 0)
+         {
+            memmove(a + i + r, a + i, width * sizeof(*a));
+            memcpy(a + i, b, r * sizeof(*a));
+            continue;
+         }
          while (l > i && r)
          {
             if (strcasecmp(a[l - 1]->key, b[r - 1]->key) > 0)
@@ -485,14 +502,6 @@ static char *config_file_literal_end(char *s, char *first, char **escape_start)
    }
    return first;
 }
-
-#if defined(__GNUC__) || defined(__clang__)
-#define CONFIG_FILE_NOINLINE __attribute__((noinline))
-#elif defined(_MSC_VER)
-#define CONFIG_FILE_NOINLINE __declspec(noinline)
-#else
-#define CONFIG_FILE_NOINLINE
-#endif
 
 /* The first run of backslashes is already in place. Keep half,
  * then move each span from one quote up to the next, including
@@ -2548,6 +2557,31 @@ static void config_file_dump_line(struct config_file_dump_buf *b,
    config_file_dump_put(b, suffix, suffix_len);
 }
 
+/* Return zero when no sorting is needed. Keep this walk separate
+ * from the writer so the counter can stay in a register across
+ * comparisons. After the first inversion only the count matters. */
+static CONFIG_FILE_NOINLINE size_t config_file_sort_count(
+      const struct config_entry_list *list)
+{
+   const char *prev = NULL;
+   size_t n = 0;
+   for (; list; list = list->next)
+   {
+      if (!CONFIG_FILE_ENTRY_SERIALISABLE(list))
+         continue;
+      n++;
+      if (prev && strcasecmp(prev, list->key) > 0)
+         break;
+      prev = list->key;
+   }
+   if (!list)
+      return 0;
+   for (list = list->next; list; list = list->next)
+      if (CONFIG_FILE_ENTRY_SERIALISABLE(list))
+         n++;
+   return n;
+}
+
 bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
 {
    /* The dump buffer carries 4 KiB of data inline; heap-held because
@@ -2558,24 +2592,13 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
    struct config_entry_list       *list = NULL;
    const struct config_entry_list **ents = NULL;
    size_t n = 0;
-   bool ordered = true;
    struct config_include_list *includes = conf->includes;
    struct path_linked_list *ref_tmp = conf->references;
 
    if (sort)
    {
-      const struct config_entry_list *prev = NULL;
-      for (list = conf->entries; list; list = list->next)
-      {
-         if (!CONFIG_FILE_ENTRY_SERIALISABLE(list))
-            continue;
-         if (ordered && prev && strcasecmp(prev->key, list->key) > 0)
-            ordered = false;
-         prev = list;
-         n++;
-      }
-
-      if (!ordered)
+      n = config_file_sort_count(conf->entries);
+      if (n)
       {
          /* The largest right run is either the final remainder
           * or half the last full left run. Reuse its scratch space
@@ -2620,7 +2643,7 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
       buf = (struct config_file_dump_buf*)malloc(sizeof(*buf));
       if (!buf)
          return false;
-      if (!ordered)
+      if (n)
          conf->entries = config_file_sort_list_in_place(
                conf->entries, &conf->tail);
    }

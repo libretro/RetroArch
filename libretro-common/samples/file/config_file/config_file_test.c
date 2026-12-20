@@ -1430,6 +1430,39 @@ static void test_config_file_dump_runs(void)
    printf("[SUCCESS] stable config dumps across merge boundaries\n");
 }
 
+/* The second run sorts before the first. With a tied boundary
+ * the earlier spelling must still come first. Include a short right
+ * run so shifting the left run involves overlapping ranges. */
+static void test_config_file_separated_runs(void)
+{
+   static const unsigned lengths[] = { 1, 63, 64, 65, 127, 128 };
+   unsigned j, tied;
+   for (j = 0; j < sizeof(lengths) / sizeof(lengths[0]); j++)
+      for (tied = 0; tied <= 1; tied++)
+      {
+         static char text[32 * 256];
+         unsigned right = lengths[j];
+         size_t used = 0;
+         unsigned i;
+         config_file_t *cfg;
+         char *array, *linked;
+         for (i = 0; i < 128; i++)
+            used += snprintf(text + used, 32, "K%03u = left\n", right + i);
+         for (i = 0; i < right; i++)
+            used += snprintf(text + used, 32, "k%03u = right\n", i + tied);
+         cfg = cfg_from(text);
+         array = cfg_dump_to_string(cfg, true);
+         config_file_force_linked_sort = true;
+         linked = cfg_dump_to_string(cfg, true);
+         config_file_force_linked_sort = false;
+         if (strcmp(array, linked))
+            abort();
+         free(array);
+         free(linked);
+         config_file_free(cfg);
+      }
+}
+
 static void test_config_file_dump_sort_fallback(void)
 {
    static const char *text = "zeta = \"1\"\nAlpha = \"2\"\n"
@@ -2202,6 +2235,7 @@ int main(void)
    test_config_file_dump_sort_is_side_effect_free();
    test_config_set_string_on_readonly_entry();
    test_config_file_dump_runs();
+   test_config_file_separated_runs();
    test_config_file_dump_sort_fallback();
    test_config_tail_is_single_authority();
    test_config_include_order_preserved();
