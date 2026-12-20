@@ -181,15 +181,15 @@ size_t dir_list_sort_shift(struct string_list *list)
       size_t j      = 0;
       if (!s)
          return 0;
+      /* Most entries share the entire folder prefix. */
+      if (!strncmp(s, first, len))
+         continue;
       while (j < len && s[j] == first[j])
          j++;
-      if (j < len)
-      {
-         /* Back to the last separator both share */
-         while (j && !dir_list_is_separator(first[j - 1]))
-            j--;
-         len = j;
-      }
+      /* Back to the last separator both share. */
+      while (j && !dir_list_is_separator(first[j - 1]))
+         j--;
+      len = j;
    }
    if (len)
       for (i = 0; i < list->size; i++)
@@ -259,8 +259,18 @@ dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list)
    return keys;
 }
 
-bool dir_list_sort_keys_fill(struct string_list *list,
-      dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud)
+/* Incremental callers can select either comparator after filling.
+ * Synchronous sorts know up front which bytes will be compared. */
+enum dir_list_key_mode
+{
+   DIR_LIST_KEY_BOTH,
+   DIR_LIST_KEY_FULL,
+   DIR_LIST_KEY_STEM
+};
+
+static bool dir_list_sort_keys_fill_internal(struct string_list *list,
+      dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud,
+      enum dir_list_key_mode mode)
 {
    size_t i;
    if (!list || !keys)
@@ -283,12 +293,22 @@ bool dir_list_sort_keys_fill(struct string_list *list,
          key[j] = (char)keys->fold[(unsigned char)data[j]];
       key[j]     = '\0';
       head->data = data;
-      head->ext  = dir_list_stem_len(data, j);
+      if (mode == DIR_LIST_KEY_BOTH)
+         head->ext = dir_list_stem_len(data, j);
+      else if (mode == DIR_LIST_KEY_STEM)
+         key[dir_list_stem_len(data, j)] = '\0';
       list->elems[i].data = key;
       keys->rec += DIR_LIST_SORT_KEY_RECORD(j);
    }
    keys->filled = list->size;
    return true;
+}
+
+bool dir_list_sort_keys_fill(struct string_list *list,
+      dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud)
+{
+   return dir_list_sort_keys_fill_internal(list, keys, budget_cb, ud,
+         DIR_LIST_KEY_BOTH);
 }
 
 void dir_list_sort_keys_free(struct string_list *list,
@@ -357,11 +377,27 @@ static void dir_list_sort_by(struct string_list *list, bool dir_first,
       bool ignore_ext)
 {
    size_t shift = dir_list_sort_shift(list);
-   dir_list_sort_keys_t *keys = dir_list_sort_keys_new(list);
-   dir_list_sort_keys_fill(list, keys, NULL, NULL);
+   dir_list_sort_cmp_t cmp = dir_list_sort_cmp(dir_first, ignore_ext);
+   dir_list_sort_keys_t *keys;
+   size_t i;
+
+   /* Avoid allocating folded keys for strictly ordered listings.
+    * Keep qsort's handling of ties, including equal stems. */
+   for (i = 1; i < list->size; i++)
+      if (cmp(&list->elems[i - 1], &list->elems[i]) >= 0)
+         break;
+   if (i == list->size)
+   {
+      dir_list_sort_unshift(list, shift);
+      return;
+   }
+
+   keys = dir_list_sort_keys_new(list);
+   dir_list_sort_keys_fill_internal(list, keys, NULL, NULL,
+         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL);
    qsort(list->elems, list->size, sizeof(struct string_list_elem),
-         keys ? dir_list_sort_keys_cmp(dir_first, ignore_ext)
-              : dir_list_sort_cmp(dir_first, ignore_ext));
+         keys ? dir_list_sort_keys_cmp(dir_first, false)
+              : cmp);
    dir_list_sort_keys_free(list, keys);
    dir_list_sort_unshift(list, shift);
 }
