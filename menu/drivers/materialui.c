@@ -3490,11 +3490,10 @@ static void materialui_render_messagebox(
       /* Named buttons too wide with their icons go without */
       if (row_need > row_max && !buttons.classic)
       {
-         text_only       = true;
+         text_only = true;
          for (b = 0; b < buttons.count; b++)
-            button_w[b]  = label_w[b] + (int)(icon_padding * 4);
-         row_need = menu_dialog_buttons_layout(button_w, buttons.count,
-               (int)(icon_padding * 4), 0, 0, NULL);
+            button_w[b] -= (int)icon_size;
+         row_need -= (int)buttons.count * (int)icon_size;
          /* Too wide even so: one under another, as wide as the text
           * column can be, with their icons unless a label would then
           * end past its button */

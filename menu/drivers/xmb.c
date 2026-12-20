@@ -1636,11 +1636,13 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
       if (row_need > row_max && (!buttons.classic || text_only
                || legend_width > icon_size))
       {
-         text_only       = true;
-         for (b = 0; b < buttons.count; b++)
-            button_w[b]  = label_w[b] + (int)(icon_padding * 4);
-         row_need = menu_dialog_buttons_layout(button_w, buttons.count,
-               (int)(icon_padding * 4), 0, 0, NULL);
+         if (!text_only)
+         {
+            text_only = true;
+            for (b = 0; b < buttons.count; b++)
+               button_w[b] -= (int)legend_width;
+            row_need -= (int)buttons.count * (int)legend_width;
+         }
          /* Too wide even so: one under another, with their icons
           * unless a label would then end past its button */
          if (row_need > row_max)
