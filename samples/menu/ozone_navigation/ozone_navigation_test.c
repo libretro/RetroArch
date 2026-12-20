@@ -498,6 +498,9 @@ static void check_sidebar_name_borrow(ozone_handle_t *ozone)
 {
    struct item_file item;
    ozone_node_t node;
+   bool init = !config_get_ptr();
+   if (init)
+      retroarch_config_init();
    task_queue_init(false, NULL);
    memset(ozone, 0, sizeof(*ozone));
    memset(&item, 0, sizeof(item));
@@ -523,6 +526,8 @@ static void check_sidebar_name_borrow(ozone_handle_t *ozone)
    RHMAP_FREE(ozone->playlist_db_node_map);
    ozone_free_context_textures(ozone);
    task_queue_deinit();
+   if (init)
+      retroarch_config_deinit();
    memset(ozone, 0, sizeof(*ozone));
 }
 
@@ -598,7 +603,7 @@ static void check_playlist_category_icons(ozone_handle_t *ozone)
 }
 
 static unsigned glyph_draws, glyph_count;
-static gfx_display_mesh_vertex_t glyph_vertices[1025];
+static gfx_display_mesh_vertex_t glyph_vertices[256 * MENU_BUTTON_STROKE_VERTICES + 1];
 
 static bool check_glyph_mesh(void *data, unsigned dims,
       const struct gfx_display_mesh *mesh, const float *mvp,
@@ -664,20 +669,30 @@ static void check_face_glyphs(ozone_handle_t *ozone)
    for (i = 0; i < ARRAY_SIZE(actions); i++)
       ozone_button_icon(ozone, &batch, &display, NULL, 10, actions[i],
             dims, 40, 40 * i, 40);
-   CHECK(batch.count == 4 && batch.vertices == 156 && !glyph_draws,
+   /* Square, triangle, cross and circle have 4, 3, 3 and 48 strokes. */
+   CHECK(batch.count == 4 && batch.vertices == 58 * MENU_BUTTON_STROKE_VERTICES
+         && !glyph_draws,
          "four PlayStation shapes queue together");
    menu_button_batch_flush(&batch, &display, NULL, dims);
-   CHECK(glyph_draws == 1 && glyph_count == 156 && !batch.count && !batch.vertices,
+   CHECK(glyph_draws == 1 && glyph_count == 58 * MENU_BUTTON_STROKE_VERTICES
+         && !batch.count && !batch.vertices,
          "one submission for the four face buttons");
    for (i = 0; i < glyph_count; i++)
    {
-      unsigned slot = i < 24 ? 0 : i < 42 ? 1 : i < 60 ? 2 : 3;
+      /* Two triangles per band, with transparent outer edges. */
+      static const unsigned char opaque[] = {
+         0,0,1,1,0,1, 1,1,1,1,1,1, 1,1,0,0,1,0
+      };
+      unsigned stroke = i / MENU_BUTTON_STROKE_VERTICES;
+      unsigned slot = stroke < 4 ? 0 : stroke < 7 ? 1 : stroke < 10 ? 2 : 3;
       float x = (glyph_vertices[i].x + 1) * 320 - slot * 40;
       float y = (1 - glyph_vertices[i].y) * 240 - 10;
-      CHECK(x > 5 && x < 35 && y > 5 && y < 35,
+      float inset = opaque[i % ARRAY_SIZE(opaque)] ? 5.0f : 4.0f;
+      CHECK(x > inset && x < 40 - inset && y > inset && y < 40 - inset,
             "each glyph stays inset in its own icon slot");
       CHECK(glyph_vertices[i].rgba[0] == FONT_COLOR_GET_RED(ozone->theme->text_rgba)
-            && glyph_vertices[i].rgba[3] == FONT_COLOR_GET_ALPHA(ozone->theme->text_rgba),
+            && glyph_vertices[i].rgba[3] == (opaque[i % ARRAY_SIZE(opaque)]
+               ? FONT_COLOR_GET_ALPHA(ozone->theme->text_rgba) : 0),
             "glyph keeps the footer tint");
    }
    for (j = MENU_BUTTONS_NINTENDO; j <= MENU_BUTTONS_XBOX; j++)

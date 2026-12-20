@@ -12683,10 +12683,14 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
       ozone->more_count = 0;
    }
    ozone_cache_footer_label(ozone, &ozone->footer_labels.more, MSG_OZONE_FOOTER_MORE);
+   /* Reserve a stable slot as the confirmation verb changes. */
+   ozone->footer_labels.ok.width = 0;
    for (i = 0; i < ARRAY_SIZE(confirm_labels); i++)
    {
       ozone_footer_label_t *label = &ozone->footer_labels.confirm[i];
       ozone_cache_footer_label(ozone, label, confirm_labels[i]);
+      if (label->width > ozone->footer_labels.ok.width)
+         ozone->footer_labels.ok.width = label->width;
    }
 
    ozone_cache_footer_label(ozone,
@@ -15133,6 +15137,8 @@ static void ozone_draw_footer_primary(ozone_handle_t *ozone,
    if (!label->show || ozone->footer_labels.primary_width <= 0)
       return;
    /* Borrow cached text directly unless truncation is required. */
+   if (label == &ozone->footer_labels.ok)
+      text_width = ozone->footer_labels.confirm[ozone->confirm_action].width;
    if (text_width > ozone->footer_labels.primary_width)
    {
       ticker.font = ozone->fonts.footer.font;
@@ -15196,8 +15202,6 @@ static void ozone_draw_footer(
    menu_entry_t *selected_entry = &ozone->draw_entry.entry;
    bool check_reset, is_setting, combo, more_right, focused_cover;
 
-   ozone->footer_labels.ok.width =
-         ozone->footer_labels.confirm[ozone->confirm_action].width;
    ozone->footer_labels.ok.str =
          ozone->footer_labels.confirm[ozone->confirm_action].str;
 
@@ -17752,6 +17756,8 @@ static enum menu_action ozone_footer_action(
    {
       ozone_footer_label_t *label = labels[i];
       int text_width = label->width;
+      if (label == &ozone->footer_labels.ok)
+         text_width = ozone->footer_labels.confirm[ozone->confirm_action].width;
       if (label == &ozone->footer_labels.ok || label == &ozone->footer_labels.back)
          text_width = MIN(text_width, ozone->footer_labels.primary_width);
       if (label->show && x >= label->x
