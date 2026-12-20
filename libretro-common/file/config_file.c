@@ -271,11 +271,28 @@ static void config_file_free_owned(config_file_t *conf)
    conf->owned_bufs = NULL;
 }
 
+/* A parse owns its scratch storage. Nested includes get their own
+ * storage so they cannot overwrite a live parent path or map. */
+struct config_include_scratch
+{
+   char *path;
+   struct config_entry_list **map;
+};
+
+static void config_file_initialize_with_map(config_file_t *conf,
+      struct config_entry_list **map);
+
+static void config_include_scratch_free(struct config_include_scratch *scratch)
+{
+   free(scratch->path);
+   RHMAP_FREE(scratch->map);
+}
+
 /* Forward declaration */
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
       uint32_t *khash, unsigned p_opts, const char *end,
-      char *comment, char **include_path);
+      char *comment, struct config_include_scratch *scratch);
 
 /* Sorting for a dump collects the serialisable entries into a
  * pointer array and merges that, rather than threading a merge sort
@@ -814,7 +831,6 @@ static void config_file_add_child_list(config_file_t *parent,
 
    /* Existing parent keys take priority over included keys. */
    config_file_merge_map(parent, child, false);
-   RHMAP_FREE(child->entries_map);
    child->entries = NULL;
 }
 
@@ -984,9 +1000,7 @@ static int config_file_parse_buffer(config_file_t *conf,
    size_t hint;
    /* Mark included entries once, even through nested includes. */
    bool readonly = conf->include_depth != 0;
-   /* Sibling includes can share resolution storage. A nested parse
-    * has its own buffer, so its parent's base path stays valid. */
-   char *include_path = NULL;
+   struct config_include_scratch scratch = {NULL, NULL};
 
    if (line && (*line == '#' || *line == '\n' || *line == '\r'))
       line = config_file_skip_header(line);
@@ -1059,7 +1073,7 @@ static int config_file_parse_buffer(config_file_t *conf,
          base_flags = 0;
          if (!(list = (struct config_entry_list*)malloc(sizeof(*list))))
          {
-            free(include_path);
+            config_include_scratch_free(&scratch);
             return -1;
          }
       }
@@ -1069,7 +1083,7 @@ static int config_file_parse_buffer(config_file_t *conf,
       list->next      = NULL;
 
       if (config_file_parse_line(conf, list, line, cb, &hash, p_opts, next,
-            comment, &include_path))
+            comment, &scratch))
       {
          if (conf->entries)
             conf->tail->next = list;
@@ -1118,8 +1132,8 @@ next_line:
       line = next + 1;
    }
 
-   if (include_path)
-      free(include_path);
+   if (scratch.path || scratch.map)
+      config_include_scratch_free(&scratch);
    return 0;
 }
 
@@ -1180,7 +1194,8 @@ int config_file_load_file(config_file_t *conf, const char *path,
 }
 
 static void config_file_load_include(config_file_t *conf,
-      char *path, size_t len, config_file_cb_t *cb, char **scratch)
+      char *path, size_t len, config_file_cb_t *cb,
+      struct config_include_scratch *scratch)
 {
    const config_file_io_t *io = conf->io ? conf->io : config_file_io_default;
    config_file_t child;
@@ -1196,10 +1211,10 @@ static void config_file_load_include(config_file_t *conf,
    if (len >= PATH_MAX_LENGTH || *path == '~'
          || (conf->path && *conf->path && *path != '/'))
    {
-      if (!*scratch && !(*scratch = (char*)malloc(PATH_MAX_LENGTH)))
+      if (!scratch->path && !(scratch->path = (char*)malloc(PATH_MAX_LENGTH)))
          return;
-      config_file_get_realpath(*scratch, PATH_MAX_LENGTH, path, conf->path);
-      path = *scratch;
+      config_file_get_realpath(scratch->path, PATH_MAX_LENGTH, path, conf->path);
+      path = scratch->path;
    }
    if (!(buf = io->read_file(path, &length, io->ud)))
       return;
@@ -1209,7 +1224,8 @@ static void config_file_load_include(config_file_t *conf,
       return;
    }
 
-   config_file_initialize(&child);
+   config_file_initialize_with_map(&child, scratch->map);
+   scratch->map = NULL;
    if (!child.entries_map)
    {
       io->free_file(buf, io->ud);
@@ -1238,6 +1254,16 @@ static void config_file_load_include(config_file_t *conf,
    }
    if (!ret)
       config_file_add_child_list(conf, &child);
+
+   /* After a merge the child may hold the old parent map. Both
+    * borrow keys, so clearing the hashes suffices. Bound retention
+    * and the cost of clearing after a large include. */
+   if (!ret && RHMAP_CAP(child.entries_map) <= 64)
+   {
+      RHMAP_CLEAR(child.entries_map);
+      scratch->map = child.entries_map;
+      child.entries_map = NULL;
+   }
    child.path = NULL;
    config_file_deinitialize(&child);
 }
@@ -1248,7 +1274,7 @@ static char *config_pool_strings(config_file_t *conf, size_t key_len,
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
       uint32_t *khash, unsigned p_opts, const char *end,
-      char *comment, char **include_path)
+      char *comment, struct config_include_scratch *scratch)
 {
    size_t idx            = 0;
    char *key             = NULL;
@@ -1269,7 +1295,7 @@ static bool config_file_parse_line(config_file_t *conf,
             return false;
          config_file_add_sub_conf(conf, value, len,
                (p_opts & CONFIG_FILE_PARSE_BORROW) != 0);
-         config_file_load_include(conf, value, len, cb, include_path);
+         config_file_load_include(conf, value, len, cb, scratch);
       }
       else if (!strncmp(comment, "reference ", sizeof("reference ") - 1))
       {
@@ -1847,21 +1873,14 @@ void config_file_stream_free(config_file_stream_t *stream)
    free(stream);
 }
 
-/**
- * config_file_initialize:
- *
- * Leaf function.
- **/
-void config_file_initialize(struct config_file *conf)
+static void config_file_initialize_with_map(config_file_t *conf,
+      struct config_entry_list **map)
 {
-   if (!conf)
-      return;
-
    conf->path                     = NULL;
    conf->owned_bufs               = NULL;
    conf->io                       = NULL;
    conf->entry_pool               = NULL;
-   conf->entries_map              = NULL;
+   conf->entries_map              = map;
    conf->entries                  = NULL;
    conf->tail                     = NULL;
    conf->references               = NULL;
@@ -1869,6 +1888,9 @@ void config_file_initialize(struct config_file *conf)
    conf->includes_tail            = NULL;
    conf->include_depth            = 0;
    conf->flags                    = 0;
+
+   if (map)
+      return;
 
    /* Every key handed to the map is the 'key' field of a
     * struct config_entry_list that the config file itself owns and
@@ -1882,6 +1904,12 @@ void config_file_initialize(struct config_file *conf)
    /* Check allocation before RHMAP_BORROW_KEYS writes the header. */
    if (RHMAP_TRYFIT(conf->entries_map, 1))
       RHMAP_BORROW_KEYS(conf->entries_map);
+}
+
+void config_file_initialize(struct config_file *conf)
+{
+   if (conf)
+      config_file_initialize_with_map(conf, NULL);
 }
 
 config_file_t *config_file_new_alloc(void)

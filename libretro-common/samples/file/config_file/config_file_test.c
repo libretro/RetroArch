@@ -1255,6 +1255,11 @@ static struct { const char *name; const char *data; } test_io_members[] =
    { "sub.cfg", "b = \"2\"\n#include \"empty.cfg\"\n#include \"nested.cfg\"\n" },
    { "empty.cfg", "# no settings\n" },
    { "tiny.cfg", "a = 1\n#include \"last.cfg\"\nb = 2\n" },
+   { "repeated.cfg",
+     "#include \"first.cfg\"\n#include \"second.cfg\"\n"
+     "#include \"missing.cfg\"\n#include \"second.cfg\"\n" },
+   { "first.cfg", "shared = first\n" },
+   { "second.cfg", "shared = second\nshared = ignored\n" },
    { "siblings.cfg",
      "#include \"sub.cfg\"\n#include \"missing.cfg\"\n"
      "#include \"blank.cfg\"\n#include \"last.cfg\"\n" },
@@ -1291,6 +1296,16 @@ static void test_io_free_file(char *buf, void *ud)
 {
    test_io_frees++;
    free(buf);
+}
+
+static unsigned test_include_callbacks;
+
+static void test_include_entry(char *key, char *value)
+{
+   if (strcmp(key, "shared")
+         || strcmp(value, test_include_callbacks ? "second" : "first"))
+      abort();
+   test_include_callbacks++;
 }
 
 static void test_config_file_per_config_io(void)
@@ -1382,6 +1397,21 @@ static void test_config_file_per_config_io(void)
    config_file_free(conf);
    if (test_io_frees != test_io_reads)
       abort();
+
+   /* Each file reports its own first occurrence to the callback.
+    * The merged map must still prefer the first included file. */
+   {
+      config_file_cb_t cb = {test_include_entry};
+      struct config_entry_list *entry;
+      test_include_callbacks = 0;
+      if (!(conf = config_file_new_with_io(NULL, &io))
+            || config_file_load_file(conf, "repeated.cfg", &cb)
+            || test_include_callbacks != 3
+            || !(entry = config_get_entry(conf, "shared"))
+            || !entry->readonly || strcmp(entry->value, "first"))
+         abort();
+      config_file_free(conf);
+   }
 
    /* A NULL io is refused rather than silently falling back. */
    if (config_file_new_with_io("root.cfg", NULL))
