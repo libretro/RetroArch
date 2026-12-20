@@ -907,6 +907,14 @@ bool data_transfer_window_peek(data_transfer_t *dt, size_t off,
       memcpy(dst, (dt->borrowed ? dt->borrowed : dt->map) + off, n);
       return true;
    }
+   if (off < dt->readable_head)
+   {
+      size_t prefix = dt->readable_head - off;
+      memcpy(dst, dt->map + off, prefix);
+      dst = (uint8_t*)dst + prefix;
+      off += prefix;
+      n -= prefix;
+   }
    return data_transfer_read_at(dt, off, (uint8_t*)dst, n) != 0;
 }
 

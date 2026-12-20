@@ -1035,6 +1035,13 @@ static int callback_window_check(void)
       if (data_transfer_window_is_reserved(dt))
       {
          size_t before = source.bytes_read;
+         if (!data_transfer_window_peek(dt, KEEP - 3, bytes, 4)
+               || memcmp(bytes, base + KEEP - 3, 3)
+               || bytes[3] != (uint8_t)(KEEP * 17 + 3)
+               || source.bytes_read - before != 1)
+            fail("peek reads only the suffix beyond the resident head");
+         before = source.bytes_read;
+         calls = source.calls;
          if (!data_transfer_window_ensure(dt, 0, KEEP)
                || source.calls != calls
                || !data_transfer_window_ensure(dt, KEEP / 2, KEEP + 4)
