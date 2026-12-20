@@ -8269,75 +8269,51 @@ static void rgui_render(void *data, unsigned dims,
                rgui->colors.shadow_color);
       }
 
-      /* Print menu sublabel/core name (if required) */
-      if (menu_show_sublabels && *rgui->menu_sublabel)
-      {
-         char *sublabel_buf = rgui->render_sublabel_buf;
-         sublabel_buf[0] = '\0';
-
-         if (use_smooth_ticker)
-         {
-            ticker_smooth.selected    = true;
-            ticker_smooth.field_width = (unsigned)((rgui->term_layout.width - sublabel_len) * rgui->font_width_stride);
-            ticker_smooth.src_str     = rgui->menu_sublabel;
-            ticker_smooth.dst_str     = sublabel_buf;
-            ticker_smooth.dst_str_len = MENU_LABEL_MAX_LENGTH;
-            ticker_smooth.x_offset    = &ticker_x_offset;
-
-            gfx_animation_ticker_smooth(&ticker_smooth);
-         }
-         else
-         {
-            ticker.s                  = sublabel_buf;
-            ticker.s_len              = MENU_LABEL_MAX_LENGTH;
-            ticker.len                = rgui->term_layout.width - sublabel_len;
-            ticker.str                = rgui->menu_sublabel;
-            ticker.selected           = true;
-
-            gfx_animation_ticker(&ticker);
-         }
-
-         rgui_blit_line(rgui,
-               ticker_x_offset + rgui->term_layout.start_x,
-               sublabel_y,
-               sublabel_buf,
-               rgui->colors.hover_color,
-               rgui->colors.shadow_color);
-      }
-      else if (menu_core_enable)
+      /* The sublabel and core title share a ticker. Keep the title's
+       * original byte limit when the ticker needs to scroll it. */
+      if ((menu_show_sublabels && *rgui->menu_sublabel) || menu_core_enable)
       {
          char core_title[64];
-         char core_title_buf[64];
-         core_title[0] = core_title_buf[0] = '\0';
+         char *scratch = rgui->render_sublabel_buf;
+         const char *source = rgui->menu_sublabel;
+         const char *text;
+         size_t capacity = sizeof(rgui->render_sublabel_buf);
 
-         menu_entries_get_core_title(core_title, sizeof(core_title));
+         if (!menu_show_sublabels || !*source)
+         {
+            core_title[0] = '\0';
+            menu_entries_get_core_title(core_title, sizeof(core_title));
+            source = core_title;
+            capacity = sizeof(core_title);
+         }
+         scratch[0] = '\0';
 
          if (use_smooth_ticker)
          {
             ticker_smooth.selected    = true;
             ticker_smooth.field_width = (unsigned)((rgui->term_layout.width - sublabel_len) * rgui->font_width_stride);
-            ticker_smooth.src_str     = core_title;
-            ticker_smooth.dst_str     = core_title_buf;
-            ticker_smooth.dst_str_len = sizeof(core_title_buf);
+            ticker_smooth.src_str     = source;
+            ticker_smooth.dst_str     = scratch;
+            ticker_smooth.dst_str_len = capacity;
             ticker_smooth.x_offset    = &ticker_x_offset;
 
-            gfx_animation_ticker_smooth(&ticker_smooth);
+            gfx_animation_ticker_smooth_view(&ticker_smooth, &text);
          }
          else
          {
-            ticker.s                  = core_title_buf;
-            ticker.s_len              = sizeof(core_title_buf);
+            ticker.s                  = scratch;
+            ticker.s_len              = capacity;
             ticker.len                = rgui->term_layout.width - sublabel_len;
-            ticker.str                = core_title;
+            ticker.str                = source;
             ticker.selected           = true;
 
-            gfx_animation_ticker(&ticker);
+            gfx_animation_ticker_view(&ticker, &text);
          }
 
          rgui_blit_line(rgui,
                ticker_x_offset + rgui->term_layout.start_x,
                sublabel_y,
-               core_title_buf,
+               text,
                rgui->colors.hover_color,
                rgui->colors.shadow_color);
       }
