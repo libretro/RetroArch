@@ -28,6 +28,11 @@ S_BOOL(menu_materialui_switch_icons, MATERIALUI_SWITCH_ICONS,
       DEFAULT_MATERIALUI_SWITCH_ICONS, SD_FLAG_NONE, 0, 0,
       "Switch Icons",
       "Use icons instead of ON/OFF text to represent 'toggle switch' menu settings entries.")
+S_BOOL(menu_materialui_custom_icons, MATERIALUI_CUSTOM_ICONS,
+      "materialui_custom_icons",
+      DEFAULT_MATERIALUI_CUSTOM_ICONS, SD_FLAG_NONE, 0, 0,
+      "Use Custom PNG Icons",
+      "Load icons from the glui folder in the assets directory. Missing icons use the built-in designs. Restart RetroArch to apply.")
 #endif
 #endif
 /* Descriptor and configuration rows are #ifdef HAVE_MATERIALUI; the string

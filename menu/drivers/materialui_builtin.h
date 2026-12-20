@@ -1,0 +1,1570 @@
+#ifndef MATERIALUI_BUILTIN_H
+#define MATERIALUI_BUILTIN_H
+
+#include <math.h>
+
+/* Fixed MaterialUI textures. Most are 192px white alpha masks tinted
+ * by the menu. Keep the rasterizers out of the hot rendering path
+ * and avoid duplicating them at each call site in optimized builds. */
+#if defined(__clang__) && __clang_major__ >= 10
+#pragma clang attribute push(__attribute__((minsize, noinline)), apply_to = function)
+#endif
+
+#define MUI_ICON_SIDE 192
+
+static void mui_icon_trapezoid(uint32_t *out, int x, int y, int width, int h,
+                               int left, int right)
+{
+   int i, j, end = x + width;
+   for (j = 0; j < h; j++, x += left, end += right)
+      for (i = x; i < end; i++)
+         out[(y + j) * MUI_ICON_SIDE + i] = 0xffffffffu;
+}
+#define MUI_ICON_BOX(x, y, w, h) mui_icon_trapezoid(out, x, y, w, h, 0, 0)
+
+static void mui_icon_tick(uint32_t *out, int x, int y)
+{
+   mui_icon_trapezoid(out, x + 79, y, 2, 12, -1, 1);
+   mui_icon_trapezoid(out, x + 67, y + 12, 25, 31, -1, -1);
+   mui_icon_trapezoid(out, x + 11, y + 20, 2, 12, -1, 1);
+   mui_icon_trapezoid(out, x, y + 32, 25, 11, 1, 1);
+   mui_icon_trapezoid(out, x + 11, y + 43, 50, 25, 1, -1);
+}
+
+static void mui_icon_list(uint32_t *out, int x, int y, int size, int length)
+{
+   int i;
+   for (i = 0; i < 3; i++, y += size + 8)
+   {
+      MUI_ICON_BOX(x, y, size, size);
+      MUI_ICON_BOX(x + size + 8, y, length, size);
+   }
+}
+#define MUI_ICON_CLEAR 0x00ffffffu
+#define MUI_ICON_SOLID 0xffffffffu
+
+static void mui_icon_band(uint32_t *out, int y, int x, int end, unsigned color)
+{
+   for (; x < end; x++)
+      out[y * MUI_ICON_SIDE + x] = color;
+}
+
+static void mui_icon_rounded(uint32_t *out, int x, int y, int w, int h, int radius,
+                             unsigned color)
+{
+   int i, dx = 0, d = radius * 2 + 1;
+   for (i = 0; i < radius; i++)
+   {
+      int dy = 2 * (radius - i) - 1;
+      int left;
+      while (dx < radius && (2 * dx + 1) * (2 * dx + 1) + dy * dy <= d * d + 1)
+         dx++;
+      left = radius - dx;
+      mui_icon_band(out, y + i, x + left, x + w - left, color);
+      mui_icon_band(out, y + h - i - 1, x + left, x + w - left, color);
+   }
+   for (i = radius; i < h - radius; i++)
+      mui_icon_band(out, y + i, x, x + w, color);
+}
+
+static void mui_icon_frame(uint32_t *out, int cx, int cy, int radius, long limit)
+{
+   int i, half = 0;
+   for (i = 0; i < radius; i++)
+   {
+      int y = 2 * (radius - i) - 1;
+      while (half < radius)
+      {
+         int x = 2 * half + 1;
+         if ((long)x * x + (long)y * y + (x > y ? x - y : y - x) > limit)
+            break;
+         half++;
+      }
+      mui_icon_band(out, cy - radius + i, cx - half, cx + half, MUI_ICON_SOLID);
+      mui_icon_band(out, cy - 1 + radius - i, cx - half, cx + half, MUI_ICON_SOLID);
+   }
+}
+
+static void mui_icon_hole(uint32_t *out, int x, int y, int radius, int limit)
+{
+   int i, half = 0;
+   for (i = radius - 1; i >= 0; i--)
+   {
+      int dy = 2 * i + 1;
+      while ((2 * half + 1) * (2 * half + 1) + dy * dy <= limit)
+         half++;
+      mui_icon_band(out, y + i, x - half, x + half, MUI_ICON_CLEAR);
+      mui_icon_band(out, y - i - 1, x - half, x + half, MUI_ICON_CLEAR);
+   }
+}
+
+static bool mui_icon_draw(uint32_t *out, int id)
+{
+   int i;
+   for (i = 0; i < MUI_ICON_SIDE * MUI_ICON_SIDE; i++)
+      out[i] = 0x00ffffffu;
+   switch (id)
+   {
+      case MUI_TEXTURE_ADD:
+         MUI_ICON_BOX(88, 40, 16, 112);
+         MUI_ICON_BOX(40, 88, 112, 16);
+         break;
+      case MUI_TEXTURE_CHECKMARK:
+         mui_icon_tick(out, 52, 68);
+         break;
+      case MUI_TEXTURE_PARENT_DIRECTORY:
+         mui_icon_trapezoid(out, 95, 33, 2, 56, -1, 1);
+         MUI_ICON_BOX(80, 89, 32, 71);
+         mui_icon_trapezoid(out, 39, 89, 40, 8, -1, -1);
+         mui_icon_trapezoid(out, 113, 89, 40, 8, 1, 1);
+         mui_icon_trapezoid(out, 33, 97, 38, 19, 1, -1);
+         mui_icon_trapezoid(out, 121, 97, 38, 19, 1, -1);
+         break;
+      case MUI_TEXTURE_PLAYLIST:
+         mui_icon_list(out, 32, 40, 32, 96);
+         break;
+      case MUI_TEXTURE_TAB_PLAYLISTS:
+         mui_icon_list(out, 60, 76, 8, 56);
+         break;
+      case MUI_TEXTURE_RENAME:
+         for (i = 0; i < 3; i++)
+            MUI_ICON_BOX(16, 48 + 32 * i, i == 2 ? 64 : 96, 16);
+         mui_icon_tick(out, 92, 92);
+         break;
+      case MUI_TEXTURE_SETTINGS:
+         for (i = 0; i < 3; i++)
+            MUI_ICON_BOX(24, 48 + 40 * i, 144, 16);
+         break;
+      case MUI_TEXTURE_SWITCH_VIEW:
+         MUI_ICON_BOX(76, 64, 40, 60);
+         MUI_ICON_BOX(56, 72, 16, 44);
+         MUI_ICON_BOX(120, 72, 16, 44);
+         break;
+      case MUI_TEXTURE_TAKE_SCREENSHOT:
+         for (i = 0; i < 4; i++)
+         {
+            MUI_ICON_BOX(i & 1 ? 112 : 40, i & 2 ? 136 : 40, 40, 16);
+            MUI_ICON_BOX(i & 1 ? 136 : 40, i & 2 ? 112 : 56, 16, 24);
+         }
+         break;
+      case MUI_TEXTURE_EJECT:
+         MUI_ICON_BOX(40, 136, 112, 16);
+         for (i = 0; i < 80; i++)
+         {
+            int half = (2 * i + 4) / 3;
+            mui_icon_band(out, 40 + i, 96 - half, 96 + half, MUI_ICON_SOLID);
+         }
+         break;
+      case MUI_TEXTURE_FOLDER:
+         mui_icon_rounded(out, 16, 48, 160, 112, 16, MUI_ICON_SOLID);
+         mui_icon_rounded(out, 16, 32, 64, 48, 16, MUI_ICON_SOLID);
+         mui_icon_trapezoid(out, 64, 32, 17, 16, 0, 1);
+         break;
+      case MUI_TEXTURE_FILE:
+      case MUI_TEXTURE_CONFIGURATIONS:
+         mui_icon_rounded(out, 32, 16, 128, 160, 16, MUI_ICON_SOLID);
+         for (i = 0; i < 47; i++)
+            mui_icon_band(out, 16 + i, 113 + i, 160, MUI_ICON_CLEAR);
+         for (i = 0; i < 43; i++)
+            mui_icon_band(out, 29 + i, 104, 105 + i, MUI_ICON_CLEAR);
+         if (id == MUI_TEXTURE_CONFIGURATIONS)
+            for (i = 32; i < 160; i++)
+               mui_icon_band(out, i, 48, i < 88 ? 88 : 144, MUI_ICON_CLEAR);
+         break;
+      case MUI_TEXTURE_ARCHIVE:
+         MUI_ICON_BOX(24, 24, 144, 32);
+         MUI_ICON_BOX(32, 64, 128, 104);
+         mui_icon_rounded(out, 72, 88, 48, 16, 8, MUI_ICON_CLEAR);
+         for (i = 96; i < 104; i++)
+            mui_icon_band(out, i, 72, 120, MUI_ICON_CLEAR);
+         break;
+      case MUI_TEXTURE_VIDEO:
+         mui_icon_rounded(out, 24, 48, 112, 96, 8, MUI_ICON_SOLID);
+         mui_icon_trapezoid(out, 167, 52, 1, 32, -1, 0);
+         MUI_ICON_BOX(136, 84, 32, 24);
+         mui_icon_trapezoid(out, 136, 108, 32, 32, 1, 0);
+         break;
+      case MUI_TEXTURE_SCAN:
+         mui_icon_rounded(out, 32, 32, 128, 128, 16, MUI_ICON_SOLID);
+         for (i = 48; i < 144; i++)
+            mui_icon_band(out, i, i >= 72 && i < 120 ? 32 : 48, 144, MUI_ICON_CLEAR);
+         MUI_ICON_BOX(16, 88, 64, 16);
+         mui_icon_trapezoid(out, 80, 64, 1, 32, 0, 1);
+         mui_icon_trapezoid(out, 80, 96, 32, 32, 0, -1);
+         break;
+      case MUI_TEXTURE_LOAD_CONTENT:
+         mui_icon_rounded(out, 24, 24, 144, 144, 16, MUI_ICON_SOLID);
+         for (i = 0; i < 3; i++)
+         {
+            int row;
+            for (row = 0; row < 16; row++)
+               mui_icon_band(out, 56 + 32 * i + row, 56, i == 2 ? 112 : 136,
+                             MUI_ICON_CLEAR);
+         }
+         break;
+      case MUI_TEXTURE_REMOVE:
+      case MUI_TEXTURE_HALT_REPLAY:
+         for (i = 0; i < 3; i++)
+            MUI_ICON_BOX(16, 48 + 32 * i, i ? 64 : 96, 16);
+         for (i = 0; i < 34; i++)
+         {
+            int left = i < 10 ? 112 - i : (i > 12 ? 90 + i : 102);
+            int right = 115 + i;
+            mui_icon_band(out, 86 + i, left, right, MUI_ICON_SOLID);
+            mui_icon_band(out, 86 + i, 272 - right, 272 - left, MUI_ICON_SOLID);
+            mui_icon_band(out, 153 - i, left, right, MUI_ICON_SOLID);
+            mui_icon_band(out, 153 - i, 272 - right, 272 - left, MUI_ICON_SOLID);
+         }
+         break;
+      case MUI_TEXTURE_INFO:
+         mui_icon_frame(out, 96, 96, 80, 26046L);
+         for (i = 56; i < 136; i++)
+            if (i < 72 || i >= 88)
+               mui_icon_band(out, i, 88, 104, MUI_ICON_CLEAR);
+         break;
+      case MUI_TEXTURE_RESUME:
+         mui_icon_frame(out, 96, 96, 80, 26046L);
+         for (i = 0; i < 35; i++)
+         {
+            int end = 81 + (4 * i + 1) / 3;
+            mui_icon_band(out, 61 + i, 80, end, MUI_ICON_CLEAR);
+            mui_icon_band(out, 130 - i, 80, end, MUI_ICON_CLEAR);
+         }
+         break;
+      case MUI_TEXTURE_CLOSE:
+         mui_icon_frame(out, 96, 96, 80, 26046L);
+         for (i = 0; i < 39; i++)
+         {
+            int left = 57 + (i < 10 ? 10 - i : i - 10);
+            int right = 68 + i;
+            mui_icon_band(out, 57 + i, left, right, MUI_ICON_CLEAR);
+            mui_icon_band(out, 57 + i, 192 - right, 192 - left, MUI_ICON_CLEAR);
+            mui_icon_band(out, 134 - i, left, right, MUI_ICON_CLEAR);
+            mui_icon_band(out, 134 - i, 192 - right, 192 - left, MUI_ICON_CLEAR);
+         }
+         break;
+      case MUI_TEXTURE_DISK:
+         mui_icon_frame(out, 96, 96, 64, 16762L);
+         mui_icon_hole(out, 96, 96, 15, 922);
+         break;
+      case MUI_TEXTURE_MUSIC:
+         mui_icon_rounded(out, 24, 24, 144, 144, 16, MUI_ICON_SOLID);
+         for (i = 56; i < 116; i++)
+            mui_icon_band(out, i, 96, i < 72 ? 128 : 104, MUI_ICON_CLEAR);
+         mui_icon_hole(out, 84, 116, 19, 1490);
+         break;
+      case MUI_TEXTURE_START_CORE:
+         mui_icon_rounded(out, 24, 24, 144, 144, 16, MUI_ICON_SOLID);
+         MUI_ICON_BOX(112, 24, 56, 16);
+         MUI_ICON_BOX(152, 40, 16, 16);
+         for (i = 24; i < 40; i++)
+            mui_icon_band(out, i, 96, 112, MUI_ICON_CLEAR);
+         for (i = 40; i < 152; i++)
+            mui_icon_band(out, i, 40, i >= 80 && i < 96 ? 168 : 152, MUI_ICON_CLEAR);
+         mui_icon_trapezoid(out, 139, 40, 13, 13, -1, 0);
+         mui_icon_trapezoid(out, 126, 53, 25, 65, -1, -1);
+         for (i = 0; i < 12; i++)
+            mui_icon_band(out, 118 + i, i ? 61 + i : 62, 86 - i, MUI_ICON_SOLID);
+         break;
+      case MUI_TEXTURE_SAVE_STATE:
+      case MUI_TEXTURE_RECORD_REPLAY:
+         mui_icon_rounded(out, 24, 16, 144, 144, 16, MUI_ICON_SOLID);
+         for (i = 16; i < 47; i++)
+            mui_icon_band(out, i, 121 + i, 168, MUI_ICON_CLEAR);
+         for (i = 32; i < 64; i++)
+            mui_icon_band(out, i, 40, 120, MUI_ICON_CLEAR);
+         mui_icon_hole(out, 96, 120, 23, 2178);
+         for (i = 0; i < 3; i++)
+            MUI_ICON_BOX(56 + 32 * i, 176, 16, 16);
+         break;
+
+      case MUI_TEXTURE_STATE_SLOT:
+      case MUI_TEXTURE_REPLAY_SLOT:
+         mui_icon_rounded(out, 24, 24, 144, 144, 16, MUI_ICON_SOLID);
+         for (i = 48; i < 144; i++)
+         {
+            int width = i < 64 || i >= 128 ? 32 : 16;
+            mui_icon_band(out, i, 48, 48 + width, MUI_ICON_CLEAR);
+            mui_icon_band(out, i, 144 - width, 144, MUI_ICON_CLEAR);
+         }
+         break;
+      case MUI_TEXTURE_IMAGE:
+         mui_icon_rounded(out, 24, 24, 144, 144, 16, MUI_ICON_SOLID);
+         for (i = 0; i < 46; i++)
+         {
+            mui_icon_band(out, 98 + i, 116 - 7 * (i + 2) / 9, 116 + 3 * (i + 2) / 4,
+                          MUI_ICON_CLEAR);
+            if (i >= 12)
+               mui_icon_band(out, 98 + i, 68 - 7 * (i - 10) / 9,
+                             68 + 5 * (i - 10) / 6, MUI_ICON_CLEAR);
+         }
+         break;
+      case MUI_TEXTURE_CORE_CHEAT_OPTIONS:
+         mui_icon_rounded(out, 16, 16, 160, 128, 16, MUI_ICON_SOLID);
+         mui_icon_trapezoid(out, 64, 144, 64, 32, 1, -1);
+         for (i = 37; i < 96; i++)
+         {
+            int right = i < 52 ? 71 + i : (i < 56 ? 123 : 178 - i);
+            mui_icon_band(out, i, i < 93 ? 141 - i : 48, right, MUI_ICON_CLEAR);
+         }
+         for (i = 0; i < 16; i++)
+         {
+            mui_icon_band(out, 96 + i, 48, 83 - i, MUI_ICON_CLEAR);
+            mui_icon_band(out, 96 + i, 100 - i, 144, MUI_ICON_CLEAR);
+         }
+         break;
+      case MUI_TEXTURE_CONTROLS:
+         mui_icon_frame(out, 56, 96, 48, 9492L);
+         mui_icon_frame(out, 136, 96, 48, 9492L);
+         MUI_ICON_BOX(56, 48, 80, 80);
+         for (i = 72; i < 120; i++)
+         {
+            int half = i >= 88 && i < 104 ? 24 : 8;
+            mui_icon_band(out, i, 56 - half, 56 + half, MUI_ICON_CLEAR);
+         }
+         mui_icon_hole(out, 148, 84, 11, 490);
+         mui_icon_hole(out, 124, 108, 11, 490);
+         break;
+      case MUI_TEXTURE_RUN:
+         for (i = 0; i < 3; i++)
+            MUI_ICON_BOX(16, 40 + 32 * i, i == 2 ? 104 : 136, 16);
+         for (i = 0; i < 24; i++)
+         {
+            int end = 136 + (5 * i + 7) / 3;
+            mui_icon_band(out, 104 + i, 136, end, MUI_ICON_SOLID);
+            mui_icon_band(out, 151 - i, 136, end, MUI_ICON_SOLID);
+            if (i % 3 == 0)
+            {
+               out[(104 + i) * MUI_ICON_SIDE + end - 1] = 0xb3ffffffu;
+               out[(151 - i) * MUI_ICON_SIDE + end - 1] = 0xb3ffffffu;
+            }
+         }
+         break;
+      case MUI_TEXTURE_ADD_TO_MIXER:
+         mui_icon_frame(out, 44, 140, 28, 3290L);
+         mui_icon_frame(out, 140, 124, 28, 3290L);
+         MUI_ICON_BOX(56, 48, 16, 92);
+         MUI_ICON_BOX(152, 48, 16, 76);
+         for (i = 0; i < 24; i++)
+            mui_icon_band(out, 24 + i, 168 - (14 * i + 16) / 3, 168, MUI_ICON_SOLID);
+         MUI_ICON_BOX(72, 48, 80, 4);
+         for (i = 0; i < 17; i++)
+            mui_icon_band(out, 52 + i, 72, 152 - (47 * i + 11) / 10, MUI_ICON_SOLID);
+         break;
+      case MUI_TEXTURE_QUIT:
+         mui_icon_rounded(out, 24, 24, 144, 144, 16, MUI_ICON_SOLID);
+         for (i = 40; i < 152; i++)
+            mui_icon_band(out, i, i >= 72 && i < 120 ? 24 : 40, 152, MUI_ICON_CLEAR);
+         MUI_ICON_BOX(24, 88, 88, 16);
+         for (i = 0; i < 40; i++)
+         {
+            int left = i < 12 ? 91 - i : 69 + i;
+            mui_icon_band(out, 56 + i, left, 93 + i, MUI_ICON_SOLID);
+            mui_icon_band(out, 135 - i, left, 93 + i, MUI_ICON_SOLID);
+         }
+         break;
+      default:
+         return false;
+   }
+   return true;
+}
+#define MUI_WHITE(a) (0x00ffffffu | ((unsigned)(a) << 24))
+
+static int mui_icon_positive_square(int x)
+{
+   return x > 0 ? x * x : 0;
+}
+
+static void mui_icon_battery(uint32_t *out, int fill, int symbol)
+{
+   int x, y;
+   unsigned top = fill == 8 ? MUI_ICON_SOLID : MUI_WHITE(75);
+   for (y = 0; y < 96; y++)
+   {
+      unsigned color = y >= fill ? MUI_ICON_SOLID : top;
+      int left = y >= 16 && y < 88 ? 28 : (y >= 8 && y < 16 ? 40 : 48);
+      uint32_t *line = out + 96 * y;
+      for (x = 0; x < left; x++)
+         line[x] = MUI_ICON_CLEAR;
+      for (; x < 96 - left; x++)
+         line[x] = color;
+      for (; x < 96; x++)
+         line[x] = MUI_ICON_CLEAR;
+   }
+   /* Signed distance approximation at pixel centers, radius 5.4. */
+   for (y = 0; y < 5; y++)
+      for (x = y; x < 5; x++)
+      {
+         int dx = 49 - 10 * x, dy = 49 - 10 * y;
+         long alpha = 128 + (2916L - dx * dx - dy * dy) * 255 / 1080;
+         unsigned light, dark;
+         int j;
+         if (alpha >= 255)
+            break;
+         if (alpha < 0)
+            alpha = 0;
+         light = MUI_WHITE(alpha);
+         dark = fill == 8 ? light : MUI_WHITE((alpha * 75 + 127) / 255);
+         for (j = 0; j < 2; j++)
+         {
+            int u = 28 + (j ? y : x), v = j ? x : y;
+            uint32_t *a = out + (16 + v) * 96, *b = out + (87 - v) * 96;
+            a[u] = a[95 - u] = dark;
+            b[u] = b[95 - u] = light;
+         }
+      }
+   if (symbol == 1)
+   {
+      for (y = 36; y < 72; y++)
+         if (y < 56 || y >= 64)
+            for (x = 44; x < 52; x++)
+               out[96 * y + x] = MUI_ICON_CLEAR;
+   }
+   else if (symbol == 2)
+   {
+      /* Integrate the two sloped edges of a 16 by 30 triangle. */
+      for (y = 0; y < 30; y++)
+         for (x = 0; x < 16; x++)
+         {
+            int d = 8 * y - 15 * x;
+            int area;
+            unsigned color;
+            if (d <= -8)
+               break;
+            area = d >= 15 ? 240
+                           : mui_icon_positive_square(d + 8) -
+                                   mui_icon_positive_square(d) -
+                                   mui_icon_positive_square(d - 7) +
+                                   mui_icon_positive_square(d - 15);
+            color = MUI_WHITE(255 - (area * 255L + 120) / 240);
+            out[(28 + y) * 96 + 51 - x] = color;
+            out[(79 - y) * 96 + 44 + x] = color;
+         }
+   }
+}
+
+/* Coverage of a pixel intersected by a sloping edge. */
+
+static int mui_icon_coverage(int d, int rise, int unit)
+{
+   int area;
+   if (d >= unit)
+      return 255;
+   if (d <= -rise)
+      return 0;
+   area = mui_icon_positive_square(d + rise) - mui_icon_positive_square(d) -
+          mui_icon_positive_square(d + rise - unit) +
+          mui_icon_positive_square(d - unit);
+   return (int)((255L * area + rise * unit) / (2 * rise * unit));
+}
+
+static void mui_icon_nav(uint32_t *out, int id)
+{
+   int i, j;
+   for (i = 0; i < MUI_ICON_SIDE * MUI_ICON_SIDE; i++)
+      out[i] = MUI_ICON_CLEAR;
+   if (id == MUI_TEXTURE_BACK)
+   {
+      for (i = 0; i < 32; i++)
+      {
+         int left = 95 - i, end = i < 6 ? 96 + i : 106 - i;
+         int alpha = i < 5 ? 128 : (i == 5 ? 97 : 196);
+         uint32_t *a = out + (64 + i) * MUI_ICON_SIDE,
+                  *b = out + (127 - i) * MUI_ICON_SIDE;
+         a[left] = b[left] = MUI_WHITE(128);
+         for (j = left + 1; j < (i >= 28 ? 128 : end); j++)
+            a[j] = b[j] = MUI_ICON_SOLID;
+         if (i < 28)
+            a[end] = b[end] = MUI_WHITE(alpha);
+      }
+   }
+   if (id == MUI_TEXTURE_TAB_BACK)
+   {
+      for (i = 0; i < 40; i++)
+         for (j = 0; j < 64; j++)
+         {
+            int v = mui_icon_coverage(8 * i - 5 * j, 8, 5);
+            if (j >= 8)
+               v -= mui_icon_coverage(40 * i - 25 * j - 378, 40, 25);
+            out[(56 + i) * MUI_ICON_SIDE + 127 - j] =
+                  out[(135 - i) * MUI_ICON_SIDE + 127 - j] = MUI_WHITE(v);
+         }
+   }
+   if (id == MUI_TEXTURE_TAB_MAIN)
+   {
+      for (i = 0; i < 36; i++)
+         for (j = 0; j < 40; j++)
+         {
+            unsigned c = MUI_WHITE(mui_icon_coverage(10 * i - 9 * j, 10, 9));
+            out[(60 + i) * MUI_ICON_SIDE + 95 - j] =
+                  out[(60 + i) * MUI_ICON_SIDE + 96 + j] = c;
+         }
+      MUI_ICON_BOX(68, 96, 56, 8);
+      MUI_ICON_BOX(68, 104, 20, 24);
+      MUI_ICON_BOX(104, 104, 20, 24);
+   }
+   if (id == MUI_TEXTURE_TAB_RESUME)
+   {
+      int half = 0;
+      for (i = 0; i < 40; i++)
+      {
+         int first = 0, k;
+         for (k = 0; k < 2; k++)
+         {
+            int y = 159 - 4 * i - 2 * k;
+            while (half < 80)
+            {
+               int x = 2 * half + 1;
+               if ((long)x * x + (long)y * y + (x > y ? x - y : y - x) > 26046L)
+                  break;
+               half++;
+            }
+            if (!k)
+               first = half;
+         }
+         mui_icon_band(out, 56 + i, 96 - first / 2, 96 + first / 2, MUI_ICON_SOLID);
+         mui_icon_band(out, 135 - i, 96 - first / 2, 96 + first / 2, MUI_ICON_SOLID);
+         for (j = first / 2; j < (half + 1) / 2; j++)
+         {
+            int a = first - 2 * j, b = half - 2 * j;
+            int count = (a > 0 ? a : 0) + (b > 2 ? 2 : b);
+            out[(56 + i) * MUI_ICON_SIDE + 95 - j] =
+                  out[(56 + i) * MUI_ICON_SIDE + 96 + j] =
+                        out[(135 - i) * MUI_ICON_SIDE + 95 - j] =
+                              out[(135 - i) * MUI_ICON_SIDE + 96 + j] =
+                                    MUI_WHITE((255 * count + 2) / 4);
+         }
+      }
+      for (i = 0; i < 18; i++)
+      {
+         int width = 4 * i / 3, alpha = (3 - i % 3) * 255 / 4;
+         mui_icon_band(out, 78 + i, 88, 88 + width, MUI_ICON_CLEAR);
+         mui_icon_band(out, 113 - i, 88, 88 + width, MUI_ICON_CLEAR);
+         out[(78 + i) * MUI_ICON_SIDE + 88 + width] =
+               out[(113 - i) * MUI_ICON_SIDE + 88 + width] = MUI_WHITE(alpha);
+      }
+   }
+}
+
+static unsigned mui_icon_edge(double v)
+{
+   return v <= 0 ? 0 : (v >= 255 ? 255 : (unsigned)(v + 0.5));
+}
+
+static void mui_icon_switch_icon(uint32_t *out, int state)
+{
+   int x, y;
+   for (y = 0; y < 96 * 96; y++)
+      out[y] = MUI_ICON_CLEAR;
+   if (!state)
+   {
+      for (y = 33; y < 62; y++)
+         for (x = 11; x < 85; x++)
+         {
+            double dx = fabs(x - 47.293) - 22.104, dy = y - 47.28;
+            double d;
+            if (dx < 0)
+               dx = 0;
+            d = dx * dx + dy * dy;
+            if (dx == 0)
+               out[y * 96 + x] =
+                     MUI_WHITE(mui_icon_edge(127.5 + 255 * (14 - fabs(y - 47.3))));
+            else if (d < 169)
+               out[y * 96 + x] = MUI_ICON_SOLID;
+            else if (d < 225)
+            {
+               double radius = sqrt(d), delta = 13.994 - radius;
+               double hi = (dx > fabs(dy) ? dx : fabs(dy)) / radius;
+               double lo = (dx > fabs(dy) ? fabs(dy) : dx) / radius;
+               double gap = (hi + lo) / 2 - fabs(delta);
+               double v;
+               if (gap <= 0)
+                  v = 0;
+               else if (gap < lo)
+                  v = gap * gap / (2 * lo * hi);
+               else
+                  v = 0.5 - fabs(delta) / hi;
+               out[y * 96 + x] =
+                     MUI_WHITE(mui_icon_edge(255 * (delta > 0 ? 1 - v : v)));
+            }
+         }
+      return;
+   }
+   for (y = 19; y < 79; y++)
+      for (x = 3; x < 63; x++)
+      {
+         int pos = 96 * y + (state == 1 ? x : 95 - x);
+         double dx = x - 31.54, dy = y - 47.666;
+         double d = dx * dx + dy * dy;
+         if (d < 392.04)
+            out[pos] = MUI_ICON_SOLID;
+         else if (d < 900)
+         {
+            double radius = sqrt(d);
+            double t = (radius - 20.52) * 0.206;
+            double q = fabs(t);
+            double f =
+                  1 + q * (0.278393 + q * (0.230389 + q * (0.000972 + q * 0.078108)));
+            double shadow, cover = 127.5 + 264 * (20.285 - radius);
+            unsigned alpha, gray;
+            f *= f;
+            shadow = 110 / (f * f);
+            if (t < 0)
+               shadow = 220 - shadow;
+            if (cover < 0)
+               cover = 0;
+            if (cover > 255)
+               cover = 255;
+            alpha = mui_icon_edge(cover + shadow * (1 - cover / 255));
+            gray = alpha ? mui_icon_edge(255 * cover / alpha) : 255;
+            out[pos] = (alpha << 24) | gray * 0x010101u;
+         }
+      }
+}
+/* Integer conics fitted to the original 192-pixel database outline. */
+
+static int mui_icon_oval(int row, int inside)
+{
+   long y = 2 * row + 1;
+   long limit =
+         inside ? 561900L - y * (141 * y + 33) : 1164552L - y * (279 * y - 251);
+   int lo = 0, hi = 64;
+   while (lo < hi)
+   {
+      int mid = (lo + hi) / 2;
+      long x = 2 * mid + 1;
+      long value = inside ? x * (35 * x - 4 + y) : x * (70 * x - 1);
+      if (value <= limit)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   return lo;
+}
+
+static void mui_icon_symbols(uint32_t *out, int id)
+{
+   int i, j;
+   for (i = 0; i < 192 * 192; i++)
+      out[i] = MUI_ICON_CLEAR;
+   if (id == MUI_TEXTURE_NETPLAY)
+   {
+      mui_icon_rounded(out, 40, 24, 112, 112, 16, MUI_ICON_SOLID);
+      MUI_ICON_BOX(88, 136, 16, 16);
+      mui_icon_rounded(out, 72, 152, 48, 32, 8, MUI_ICON_SOLID);
+      MUI_ICON_BOX(16, 160, 160, 16);
+   }
+   if (id == MUI_TEXTURE_ADD_TO_FAVORITES)
+   {
+      mui_icon_frame(out, 96, 96, 80, 26046L);
+      for (i = 43; i < 142; i++)
+      {
+         int w, gap = i < 123 ? 0 : (4 + 5 * (i - 123)) / 3;
+         if (i < 77)
+            w = (8 + 3 * (i - 43)) / 7;
+         else if (i < 80)
+            w = 12 * (i - 75);
+         else if (i == 80)
+            w = 53;
+         else if (i < 106)
+            w = (676 - 15 * (i - 81)) / 13;
+         else
+            w = (750 + 7 * (i - 106)) / 30;
+         mui_icon_band(out, i, 96 - w, 96 - gap, MUI_ICON_CLEAR);
+         mui_icon_band(out, i, 96 + gap, 96 + w, MUI_ICON_CLEAR);
+      }
+   }
+   if (id == MUI_TEXTURE_DATABASE)
+   {
+      for (i = 0; i < 32; i++)
+      {
+         int w = mui_icon_oval(i, 0);
+         mui_icon_band(out, 55 - i, 96 - w, 96 + w, MUI_ICON_SOLID);
+         mui_icon_band(out, 136 + i, 96 - w, 96 + w, MUI_ICON_SOLID);
+      }
+      MUI_ICON_BOX(32, 72, 128, 32);
+      MUI_ICON_BOX(32, 112, 128, 24);
+      for (i = 0; i < 16; i++)
+      {
+         int w = mui_icon_oval(i, 0);
+         mui_icon_band(out, 56 + i, 96 - w, 96 + w, MUI_ICON_SOLID);
+         mui_icon_band(out, 96 + i, 96 - w, 96 + w, MUI_ICON_SOLID);
+      }
+      for (i = 0; i < 32; i++)
+      {
+         int w = mui_icon_oval(i, 1);
+         int top = i < 16 ? mui_icon_oval(i + 16, 0) : 0;
+         int outer = i >= 24 ? mui_icon_oval(i - 24, 0) : 64;
+         for (j = 72 + i; j <= 112 + i; j += 40)
+         {
+            mui_icon_band(out, j, 32, 96 - outer, MUI_ICON_CLEAR);
+            mui_icon_band(out, j, 96 + outer, 160, MUI_ICON_CLEAR);
+            mui_icon_band(out, j, 96 - w, 96 - top, MUI_ICON_CLEAR);
+            mui_icon_band(out, j, 96 + top, 96 + w, MUI_ICON_CLEAR);
+         }
+      }
+   }
+}
+
+/* Advance the edge of a circle at pixel centres.
+ * Doubled coordinates let us sample half pixels with integer arithmetic.
+ * The implicit circle is scale*(x*x+y*y) + ax*x + ay*y + c <= 0. */
+
+static int mui_icon_arc_extent(int previous, int row, long scale, long ax, long ay,
+                               long c)
+{
+   long y = 2 * row + 1;
+   long limit = -c - y * (scale * y + ay);
+   long x = 2 * previous + 1;
+   while (x * (scale * x + ax) <= limit)
+      x += 2;
+   return (int)(x / 2);
+}
+
+static void mui_icon_undo_symbol(uint32_t *out, int save)
+{
+   int y, outer = 0, inner = 0;
+   for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
+      out[y] = MUI_ICON_CLEAR;
+   if (save)
+   {
+      for (y = 20; y < 56; y++)
+      {
+         int end = y < 32 ? 57 + y : 119 - y;
+         mui_icon_band(out, y, 95 - y, end, MUI_ICON_SOLID);
+         mui_icon_band(out, 127 - y, 95 - y, end, MUI_ICON_SOLID);
+      }
+      mui_icon_trapezoid(out, 39, 56, 69, 8, -1, 0);
+      mui_icon_trapezoid(out, 32, 64, 76, 8, 1, 0);
+      MUI_ICON_BOX(48, 144, 16, 16);
+      MUI_ICON_BOX(80, 144, 28, 16);
+      for (y = 56; y < 108; y++)
+      {
+         outer = mui_icon_arc_extent(outer, y - 56, 7, -38, -1418, -395);
+         if (y >= 72)
+            inner = mui_icon_arc_extent(inner, y - 72, 16, 21, -2323, 2274);
+         mui_icon_band(out, y, 108 + inner, 108 + outer, MUI_ICON_SOLID);
+         mui_icon_band(out, 215 - y, 108 + inner, 108 + outer, MUI_ICON_SOLID);
+      }
+   }
+   else
+   {
+      for (y = 64; y < 128; y++)
+      {
+         int right;
+         if (y < 122)
+            outer = mui_icon_arc_extent(outer, y - 64, 11, -26, -3666, -2572);
+         if (y >= 85)
+            inner = mui_icon_arc_extent(inner, y - 85, 32, 27, -8085, -6633);
+         right = y < 122 ? 100 + outer : 179 - 3 * (y - 122);
+         if (y < 100)
+            mui_icon_band(out, y, 100 - outer, 100 - inner, MUI_ICON_SOLID);
+         mui_icon_band(out, y, 100 + inner, right, MUI_ICON_SOLID);
+      }
+      mui_icon_trapezoid(out, 16, 56, 1, 72, 0, 1);
+   }
+}
+
+static void mui_icon_history_symbol(uint32_t *out)
+{
+   int y, outer = 0, inner = 0;
+   for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
+      out[y] = MUI_ICON_CLEAR;
+   for (y = 16; y < 92; y++)
+   {
+      outer = mui_icon_arc_extent(outer, y - 16, 25, -45, -7558, -6605);
+      if (y >= 32)
+      {
+         long dy = 2 * (y - 32) + 1, dx = 2 * inner + 1;
+         long limit = dy * (415281L - 1736L * dy) - 407223L;
+         while (dx * (1735L * dx + 2877L - 34L * dy) <= limit)
+            dx += 2;
+         inner = (int)(dx / 2);
+      }
+      mui_icon_band(out, y, 100 + inner, 100 + outer, MUI_ICON_SOLID);
+      mui_icon_band(out, 183 - y, 100 + inner, 100 + outer, MUI_ICON_SOLID);
+      if (y < 88)
+         mui_icon_band(out, y, 100 - outer, 100 - inner, MUI_ICON_SOLID);
+      if (y < 72)
+         mui_icon_band(out, 183 - y, 100 - outer, 100 - inner, MUI_ICON_SOLID);
+   }
+   mui_icon_trapezoid(out, 16, 36, 1, 52, 0, 1);
+   MUI_ICON_BOX(88, 56, 12, 34);
+   for (y = 90; y < 120; y++)
+   {
+      int x = y < 98 ? 88 : (1439 + 27 * (y - 98)) / 16;
+      int end = y < 109 ? (308 + 5 * (y - 90)) / 3 : (1063 - 5 * (y - 109)) / 8;
+      mui_icon_band(out, y, x, end, MUI_ICON_SOLID);
+   }
+}
+
+static void mui_icon_restart_symbol(uint32_t *out)
+{
+   int y, outer = 0, inner = 0;
+   for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
+      out[y] = MUI_ICON_CLEAR;
+   for (y = 32; y < 96; y++)
+   {
+      outer = mui_icon_arc_extent(outer, y - 32, 66, -320, -16585, -5877);
+      if (y >= 49)
+         inner = mui_icon_arc_extent(inner, y - 49, 2, 0, -377, -204);
+      mui_icon_band(out, y, 88 + inner, 88 + outer, MUI_ICON_SOLID);
+      mui_icon_band(out, 191 - y, 88 + inner, 88 + outer, MUI_ICON_SOLID);
+      mui_icon_band(out, 191 - y, 88 - outer, 88 - inner, MUI_ICON_SOLID);
+      if (y >= 63)
+      {
+         int end = 88 - inner;
+         if (end > y - 29)
+            end = y - 29;
+         mui_icon_band(out, y, 88 - outer, end, MUI_ICON_SOLID);
+      }
+   }
+   for (y = 139; y < 160; y++)
+   {
+      int x = (896 - 3 * (y - 139)) / 13;
+      int end = (918 - 3 * (y - 143)) / 11;
+      mui_icon_band(out, y, x, end, MUI_ICON_CLEAR);
+   }
+   mui_icon_trapezoid(out, 87, 5, 1, 40, -1, 0);
+   mui_icon_trapezoid(out, 48, 45, 40, 40, 1, 0);
+}
+
+static void mui_icon_paired_band(uint32_t *out, int y, int left, int right,
+                                 unsigned color)
+{
+   mui_icon_band(out, y, left, right, color);
+   mui_icon_band(out, 191 - y, left, right, color);
+}
+
+static void mui_icon_cog(uint32_t *out, int compact)
+{
+   int y, center = 0, gap = 0;
+   int top = compact ? 40 : 16, shoulder = compact ? 57 : 40;
+   int neck = compact ? 63 : 48;
+   unsigned color = compact ? MUI_ICON_CLEAR : MUI_ICON_SOLID;
+
+   if (compact)
+      mui_icon_rounded(out, 24, 24, 144, 144, 16, MUI_ICON_SOLID);
+   for (y = top; y < 96; y++)
+   {
+      int width;
+      int dy = y - top, t = y - shoulder;
+      if (t < 0)
+      {
+         width = (compact ? 14 : 21) + (dy - 3) / 7;
+         if (dy < 3)
+            width -= dy ? 1 : (compact ? 3 : 2);
+      }
+      else if (compact)
+      {
+         width = t ? (299 + 4 * (t - 1)) / 7 : 41;
+         if (y >= 80)
+            width = (377 - 9 * (y - 80)) / 7;
+         if (y >= 91)
+            width = 41;
+      }
+      else
+      {
+         width = (1169 + 11 * t) / 19;
+         if (width > 78)
+            width = 78;
+         if (y >= 75)
+            width = (540 - 9 * (y - 75)) / 7;
+         if (y >= 89)
+            width = 60;
+      }
+      if (t >= 0 && y < neck)
+      {
+         int inner = ((compact ? 81 : 110) - 5 * t) / 2;
+         int h = 191 - 2 * y;
+         while ((2 * center + 1) * (2 * center + 1) + h * h <=
+                (compact ? 6786 : 14690))
+            center++;
+
+         mui_icon_paired_band(out, y, 96 - width, 96 - inner, color);
+         mui_icon_paired_band(out, y, 96 + inner, 96 + width, color);
+         width = center;
+      }
+      if (compact && y >= 80)
+         gap = mui_icon_arc_extent(gap, y - 80, 23, 0, -1471, -1532);
+      if (!compact && y >= 69)
+         gap = mui_icon_arc_extent(gap, y - 69, 9, 0, -980, -560);
+      mui_icon_paired_band(out, y, 96 - width, 96 - gap, color);
+      mui_icon_paired_band(out, y, 96 + gap, 96 + width, color);
+   }
+}
+
+static void mui_icon_detail(uint32_t *out, int id)
+{
+   int i, y, outer = 0, iris = 0, pupil = 0;
+   for (i = 0; i < 192 * 192; i++)
+      out[i] = MUI_ICON_CLEAR;
+   if (id != MUI_TEXTURE_SHADERS)
+   {
+      mui_icon_cog(out, id == MUI_TEXTURE_QUICKMENU);
+      return;
+   }
+   for (y = 36; y < 96; y++)
+   {
+      outer = mui_icon_arc_extent(outer, y - 36, 89, -221, -33377, -25640);
+      if (y >= 57)
+         iris = mui_icon_arc_extent(iris, y - 57, 7, 0, -1094, -594);
+      if (y >= 72)
+         pupil = mui_icon_arc_extent(pupil, y - 72, 6, 0, -574, -679);
+      mui_icon_paired_band(out, y, 96 - outer, 96 - iris, MUI_ICON_SOLID);
+      mui_icon_paired_band(out, y, 96 + iris, 96 + outer, MUI_ICON_SOLID);
+      mui_icon_paired_band(out, y, 96 - pupil, 96 + pupil, MUI_ICON_SOLID);
+   }
+}
+
+/* Smooth edge using the same falloff as the switch shadow. */
+
+static double mui_icon_lens_edge(double t)
+{
+   double q, f;
+   if (t >= 3)
+      return 1;
+   if (t <= -3)
+      return 0;
+   q = fabs(t);
+   f = 1 + q * (0.278393 + q * (0.230389 + q * (0.000972 + q * 0.078108)));
+   f *= f;
+   return t < 0 ? 0.5 / (f * f) : 1 - 0.5 / (f * f);
+}
+
+static void mui_icon_magnifier(uint32_t *out)
+{
+   int x, y;
+   for (y = 0; y < 192 * 192; y++)
+      out[y] = MUI_ICON_CLEAR;
+   for (y = 52; y < 137; y++)
+      for (x = 52; x <= y; x++)
+      {
+         double dx = x - 84.04, dy = y - 84.04;
+         double d = dx * dx + dy * dy;
+         double v = 0;
+         if (d > 18 * 18 && d < 32 * 32)
+         {
+            if (d > 23 * 23 && d < 28 * 28)
+               v = 1;
+            else if (d <= 23 * 23)
+               v = mui_icon_lens_edge((sqrt(d) - 20.609) * 1.888);
+            else
+               v = mui_icon_lens_edge((29.769 - sqrt(d - 0.02 * (dx + dy) + 0.0002)) *
+                                      1.783);
+         }
+         if (x >= 100 && y - x <= 9)
+         {
+            double h = mui_icon_lens_edge((6.82 - (y - x)) * 1.26) *
+                       mui_icon_lens_edge((262 - x - y) * 1.26);
+            double clip = mui_icon_lens_edge((x - 104.675) * 2.1);
+            double neck = mui_icon_lens_edge((3.33 - (y - x)) * 1.26) *
+                          mui_icon_lens_edge((x + y - 205) * 1.26);
+            if (clip < neck)
+               clip = neck;
+            if (h > clip)
+               h = clip;
+            v += (1 - v) * h;
+         }
+         out[y * 192 + x] = out[x * 192 + y] = MUI_WHITE(mui_icon_edge(255 * v));
+      }
+}
+
+static double mui_icon_cap_coverage(double x, double y, double radius)
+{
+   double d = x * x + y * y, delta, hi, lo, gap, v;
+   if (d <= (radius - 0.71) * (radius - 0.71))
+      return 1;
+   if (d >= (radius + 0.71) * (radius + 0.71))
+      return 0;
+   d = sqrt(d);
+   delta = radius - d;
+   hi = (x > y ? x : y) / d;
+   lo = (x > y ? y : x) / d;
+   gap = (hi + lo) / 2 - fabs(delta);
+   if (gap <= 0)
+      v = 0;
+   else if (gap < lo)
+      v = gap * gap / (2 * lo * hi);
+   else
+      v = 0.5 - fabs(delta) / hi;
+   return delta > 0 ? 1 - v : v;
+}
+
+static unsigned mui_icon_cap_mix(unsigned a, unsigned b, double t)
+{
+   unsigned i, result = 0xff000000u;
+   if (t <= 0)
+      return a;
+   if (t >= 1)
+      return b;
+   for (i = 0; i < 24; i += 8)
+      result |= mui_icon_edge(((a >> i) & 255) * (1 - t) + ((b >> i) & 255) * t) << i;
+   return result;
+}
+
+static void mui_icon_keyboard_cap(uint32_t *out, int hover)
+{
+   int x, y;
+   unsigned base = hover ? 0xff524f45u : 0xff36342eu;
+   unsigned rim = hover ? MUI_ICON_SOLID : 0xff1f1f1cu;
+   unsigned shine = hover ? 0xff686458u : 0xff4f4d43u;
+   unsigned lower = hover ? 0xff656156u : 0xff4d4b41u;
+   for (y = 0; y < 256; y++)
+   {
+      int row = y < 128 ? y : 255 - y;
+      uint32_t *p = out + y * 256;
+      unsigned c = row < 15   ? MUI_ICON_CLEAR
+                   : row < 17 ? rim
+                   : y == 17  ? shine
+                   : y == 18  ? lower
+                              : base;
+      for (x = 0; x < 15; x++)
+         p[x] = p[255 - x] = MUI_ICON_CLEAR;
+      for (x = 15; x < 17; x++)
+         p[x] = p[255 - x] = row < 15 ? MUI_ICON_CLEAR : rim;
+      for (x = 17; x < 239; x++)
+         p[x] = c;
+   }
+   for (y = 15; y < 32; y++)
+   {
+      double f = (32 - y) / 15.0;
+      unsigned lit = y < 19 ? out[y * 256 + 128]
+                            : mui_icon_cap_mix(base, shine, hover ? f : 1);
+      for (x = 15; x < 32; x++)
+      {
+         double dx = 31.5 - x, dy = 31.5 - y;
+         unsigned alpha = mui_icon_edge(
+               255 * mui_icon_cap_coverage(dx + 0.036, dy + 0.036, 17.029));
+         unsigned top, bottom;
+         if (alpha < 255)
+            top = bottom = alpha ? (alpha << 24) | (rim & 0xffffffu) : MUI_ICON_CLEAR;
+         else
+         {
+            double face = mui_icon_cap_coverage(dx + 0.013, dy + 0.013, 14.999);
+            bottom = mui_icon_cap_mix(rim, base, face);
+            top = mui_icon_cap_mix(
+                  bottom, lit,
+                  (face - mui_icon_cap_coverage(dx + 0.013, dy + 2.013, 14.999)) * f);
+         }
+         out[y * 256 + x] = out[y * 256 + 255 - x] = top;
+         out[(255 - y) * 256 + x] = out[(255 - y) * 256 + 255 - x] = bottom;
+      }
+   }
+}
+
+static void mui_icon_last_arrows(uint32_t *out, int update)
+{
+   int y, outer = 0, inner = 0;
+   for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
+      out[y] = MUI_ICON_CLEAR;
+   if (!update)
+   {
+      for (y = 32; y < 96; y++)
+      {
+         outer = mui_icon_arc_extent(outer, y - 32, 17, -72, -4284, -1724);
+         if (y >= 48)
+            inner = mui_icon_arc_extent(inner, y - 48, 13, 14, -2497, 2327);
+         mui_icon_band(out, y, 88 - outer, 88 - inner, MUI_ICON_SOLID);
+         mui_icon_band(out, y, 88 + inner, 88 + outer, MUI_ICON_SOLID);
+         mui_icon_band(out, 191 - y, 88 - outer, 88 - inner, MUI_ICON_SOLID);
+         if (y <= 52)
+         {
+            int end = 162 - y;
+            if (end > 88 + outer)
+               end = 88 + outer;
+            mui_icon_band(out, 191 - y, 88 + inner, end, MUI_ICON_SOLID);
+         }
+      }
+      mui_icon_trapezoid(out, 99, 96, 80, 40, 1, -1);
+      return;
+   }
+   for (y = 25; y < 96; y++)
+   {
+      long dy = 2 * (y - 25) + 1, dx = 2 * outer + 1;
+      long limit = dy * (33349L - 118L * dy);
+      while (dx * (112L * dx + 52) <= limit)
+         dx += 2;
+      outer = (int)(dx / 2);
+      if (y >= 42)
+         inner = mui_icon_arc_extent(inner, y - 42, 7, 0, -1553, 701);
+      mui_icon_band(out, y, 96 - outer, 96 - inner, MUI_ICON_SOLID);
+      if (y <= 58)
+         mui_icon_band(out, y, 96 + inner, 96 + outer, MUI_ICON_SOLID);
+   }
+   mui_icon_trapezoid(out, 167, 24, 1, 34, -1, 0);
+   mui_icon_trapezoid(out, 135, 58, 33, 23, -1, 0);
+   inner = outer = 0;
+   for (y = 167; y >= 96; y--)
+   {
+      outer = mui_icon_arc_extent(outer, 167 - y, 17, -92, -4804, -2095);
+      if (y <= 151)
+         inner = mui_icon_arc_extent(inner, 151 - y, 13, 0, -2879, 1722);
+      mui_icon_band(out, y, 96 - outer, 96 - inner, MUI_ICON_SOLID);
+      mui_icon_band(out, y, 96 + inner, 96 + outer, MUI_ICON_SOLID);
+   }
+   MUI_ICON_BOX(88, 64, 12, 34);
+   for (y = 98; y < 125; y++)
+   {
+      int x = y < 105 ? 88 : (1165 + 22 * (y - 105)) / 13;
+      int end = y < 115 ? (1333 + 22 * (y - 98)) / 13 : (643 - 3 * (y - 115)) / 5;
+      if (end > 128)
+         end = 128;
+      mui_icon_band(out, y, x, end, MUI_ICON_SOLID);
+   }
+}
+
+static int mui_icon_gear_tooth(double x, double y)
+{
+   double u;
+   if (y < 26 || y > 39.985)
+      return 0;
+   if (y < 38.3)
+      return x < 15.34 - 0.1395 * y;
+   u = x - 7.94;
+   return u <= 0 || u * u + (y - 38) * (y - 38) < 4;
+}
+/* Only supersample pixels intersecting the boundary. */
+
+static int mui_icon_tooth_region(double x, double y)
+{
+   double d = x + 0.1395 * y - 15.34;
+   if (y < 25.25 || y > 40.7 || d > 0.75)
+      return -1;
+   if (y < 37.5 && y > 26.75 && d < -0.75)
+      return 1;
+   if (y >= 37.5 && y < 39.25 && x < 7)
+      return 1;
+   return 0;
+}
+
+static void mui_icon_tabgear(uint32_t *out)
+{
+   int i, j;
+   for (i = 0; i < 192 * 192; i++)
+      out[i] = MUI_ICON_CLEAR;
+   for (i = 0; i < 40; i++)
+      for (j = 0; j < 40; j++)
+      {
+         int sx, sy, hits = 0;
+         double d = (i + 0.5) * (i + 0.5) + (j + 0.5) * (j + 0.5);
+         double x0 = j + 0.5, y0 = i + 0.5;
+         int first, second;
+         unsigned c;
+         if (d < 169 || d > 1681)
+            continue;
+         first = mui_icon_tooth_region(x0, y0);
+         second = mui_icon_tooth_region(fabs(x0 * 0.5 - y0 * 0.866025403784),
+                                        x0 * 0.866025403784 + y0 * 0.5);
+         if (d > 961 && first < 0 && second < 0)
+            continue;
+         if (d > 225 && (d < 841 || first == 1 || second == 1))
+            hits = 64;
+         else
+            for (sy = 0; sy < 8; sy++)
+               for (sx = 0; sx < 8; sx++)
+               {
+                  double x = j + (sx + 0.5) / 8, y = i + (sy + 0.5) / 8;
+                  double r = x * x + y * y;
+                  if (r >= 196 &&
+                      (r <= 900 || mui_icon_gear_tooth(x, y) ||
+                       mui_icon_gear_tooth(fabs(x * 0.5 - y * 0.866025403784),
+                                           x * 0.866025403784 + y * 0.5)))
+                     hits++;
+               }
+         c = MUI_WHITE((hits * 255L + 32) / 64);
+         out[(95 - i) * 192 + 95 - j] = out[(95 - i) * 192 + 96 + j] =
+               out[(96 + i) * 192 + 95 - j] = out[(96 + i) * 192 + 96 + j] = c;
+      }
+}
+
+/* Left half of the silhouette, with the eye as a second contour.
+ * Each vertex trims the adjacent segments for a quadratic fillet. */
+struct mui_icon_logo_pt
+{
+   double x, y;
+};
+
+static void mui_icon_logo_cross(double *edges, int *count, double h,
+                                struct mui_icon_logo_pt a, struct mui_icon_logo_pt b)
+{
+   if ((a.y > h) != (b.y > h))
+   {
+      double x = a.x + (h - a.y) * (b.x - a.x) / (b.y - a.y);
+      int i = (*count)++;
+      while (i && edges[i - 1] > x)
+      {
+         edges[i] = edges[i - 1];
+         i--;
+      }
+      edges[i] = x;
+   }
+}
+
+static void mui_icon_logo_shape(uint32_t *out)
+{
+   static const int path[][3] = {
+         {96, 68, 0},  {85, 68, 2},  {75, 56, 2},  {66, 56, 3},  {76, 68, 2},
+         {53, 68, 3},  {48, 87, 2},  {32, 87, 2},  {37, 68, 3},  {28, 68, 3},
+         {23, 87, 0},  {20, 103, 3}, {44, 103, 2}, {41, 115, 3}, {65, 115, 2},
+         {49, 134, 3}, {62, 134, 2}, {78, 115, 2}, {96, 115, 0}, {62, 77, 2},
+         {78, 77, 2},  {78, 94, 2},  {62, 94, 2}};
+   struct mui_icon_logo_pt start[23], end[23];
+   int i, j, x, y, k;
+   for (i = 0; i < 23; i++)
+      for (j = 0; j < 2; j++)
+      {
+         int n = j ? (i == 18   ? 0
+                      : i == 22 ? 19
+                                : i + 1)
+                   : (i == 0    ? 18
+                      : i == 19 ? 22
+                                : i - 1);
+         double dx = path[n][0] - path[i][0], dy = path[n][1] - path[i][1];
+         double s = path[i][2] / sqrt(dx * dx + dy * dy);
+         struct mui_icon_logo_pt *p = j ? end + i : start + i;
+         p->x = path[i][0] + s * dx;
+         p->y = path[i][1] + s * dy;
+      }
+   for (y = 56; y < 134; y++)
+   {
+      double area[96] = {0};
+      for (k = 0; k < 8; k++)
+      {
+         double h = y + (k + .5) / 8, edges[46];
+         int count = 0;
+         for (i = 0; i < 23; i++)
+         {
+            struct mui_icon_logo_pt a = start[i];
+            int next = i == 18 ? 0 : i == 22 ? 19 : i + 1;
+            mui_icon_logo_cross(edges, &count, h, end[i], start[next]);
+            if (h < path[i][1] - path[i][2] || h > path[i][1] + path[i][2])
+               continue;
+            for (j = 1; j <= 6; j++)
+            {
+               double t = j / 6.0, u = 1 - t;
+               struct mui_icon_logo_pt b;
+               b.x = u * u * start[i].x + 2 * u * t * path[i][0] + t * t * end[i].x;
+               b.y = u * u * start[i].y + 2 * u * t * path[i][1] + t * t * end[i].y;
+               mui_icon_logo_cross(edges, &count, h, a, b);
+               a = b;
+            }
+         }
+         for (i = 0; i < count; i += 2)
+            for (x = (int)edges[i]; x < 96 && x < edges[i + 1]; x++)
+               area[x] += (edges[i + 1] < x + 1 ? edges[i + 1] : x + 1) -
+                          (edges[i] > x ? edges[i] : x);
+      }
+      for (x = 20; x < 96; x++)
+         out[y * 192 + x] = out[y * 192 + 191 - x] =
+               MUI_ICON_CLEAR | ((255u - (unsigned)(area[x] * 255 / 8 + .5)) << 24);
+   }
+}
+
+static void mui_icon_cores_icon(uint32_t *out)
+{
+   int y, x;
+   for (y = 0; y < 192 * 192; y++)
+      out[y] = MUI_ICON_CLEAR;
+   for (y = 12; y < 96; y++)
+   {
+      int mui_icon_edge = 12;
+      if (y < 36)
+      {
+         int dy = 71 - 2 * y;
+         for (x = 12; x < 36; x++)
+         {
+            int dx = 71 - 2 * x;
+            int d = dx * dx + dy * dy;
+            unsigned c;
+            if (d <= 47 * 47)
+               break;
+            if (d >= 49 * 49)
+               continue;
+            c = MUI_ICON_CLEAR |
+                ((unsigned)((49 - sqrt((double)d)) * 127.5 + .5) << 24);
+            out[y * 192 + x] = out[y * 192 + 191 - x] = c;
+            out[(191 - y) * 192 + x] = out[(191 - y) * 192 + 191 - x] = c;
+         }
+         mui_icon_edge = x;
+      }
+      mui_icon_band(out, y, mui_icon_edge, 192 - mui_icon_edge, MUI_ICON_SOLID);
+      mui_icon_band(out, 191 - y, mui_icon_edge, 192 - mui_icon_edge, MUI_ICON_SOLID);
+   }
+   mui_icon_logo_shape(out);
+}
+
+static void mui_icon_cursor_layer(uint32_t *out, const double (*v)[2], int n,
+                                  int white)
+{
+   int y, x, k, i, j, m;
+   for (y = 30; y < 59; y++)
+   {
+      double area[20] = {0};
+      for (k = 0; k < 32; k++)
+      {
+         double h = y + (k + .5) / 32, edges[4];
+         m = 0;
+         for (i = 0, j = n - 1; i < n; j = i++)
+            if ((v[i][1] > h) != (v[j][1] > h))
+            {
+               double p = v[i][0] +
+                          (h - v[i][1]) * (v[j][0] - v[i][0]) / (v[j][1] - v[i][1]);
+               int t = m++;
+               while (t && edges[t - 1] > p)
+               {
+                  edges[t] = edges[t - 1];
+                  t--;
+               }
+               edges[t] = p;
+            }
+         for (i = 0; i < m; i += 2)
+            for (x = (int)edges[i]; x < edges[i + 1]; x++)
+               area[x - 30] += (edges[i + 1] < x + 1 ? edges[i + 1] : x + 1) -
+                               (edges[i] > x ? edges[i] : x);
+      }
+      for (x = 30; x < 50; x++)
+      {
+         unsigned a = (unsigned)(area[x - 30] * 255 / 32 + .5);
+         if (white)
+            out[y * 64 + x] |= a * 0x010101u;
+         else
+            out[y * 64 + x] = a << 24;
+      }
+   }
+}
+
+static void mui_icon_pointer_icon(uint32_t *out)
+{
+   static const double border[][2] = {{31, 31.35},    {31.7, 30.96},  {32.96, 31.35},
+                                      {48.58, 45.95}, {48, 46.96},    {43.84, 48.7},
+                                      {46.25, 54.95}, {45.67, 55.46}, {39.14, 58.19},
+                                      {36.52, 51.58}, {31.73, 54.22}, {31, 53.42}};
+   static const double fill[][2] = {{33, 33.85}, {45.97, 45.98}, {41.25, 48.1},
+                                    {43.97, 54}, {40.06, 55.81}, {37.58, 49.94},
+                                    {33, 52.21}};
+   int x, y, i, j;
+   for (i = 0; i < 4096; i++)
+      out[i] = 0;
+   mui_icon_cursor_layer(out, border, 12, 0);
+   mui_icon_cursor_layer(out, fill, 7, 1);
+   /* Reverse order keeps all shadow samples on the original silhouette.
+    * Composite black behind partial mui_icon_coverage too, avoiding a light gap. */
+   for (y = 63; y >= 31; y--)
+      for (x = 54; x >= 31; x--)
+      {
+         static const unsigned weight[7] = {1, 6, 15, 20, 15, 6, 1};
+         uint32_t *p = out + y * 64 + x;
+         unsigned a = *p >> 24;
+         unsigned sum = 0;
+         if (a == 255)
+            continue;
+         for (i = 0; i < 7; i++)
+         {
+            unsigned row = 0;
+            for (j = 0; j < 7; j++)
+               row += weight[j] * (p[-64 * i - j] >> 24);
+            sum += weight[i] * row;
+         }
+         a += ((255 - a) * sum + 2088960u) / 4177920u;
+         *p = a << 24;
+      }
+}
+
+#undef MUI_ICON_CLEAR
+#undef MUI_ICON_BOX
+#undef MUI_ICON_SIDE
+#undef MUI_ICON_SOLID
+#undef MUI_WHITE
+
+static unsigned mui_icon_size(unsigned i)
+{
+   switch (i)
+   {
+      case MUI_TEXTURE_POINTER:
+         return 64;
+      case MUI_TEXTURE_SWITCH_ON:
+      case MUI_TEXTURE_SWITCH_OFF:
+      case MUI_TEXTURE_SWITCH_BG:
+      case MUI_TEXTURE_BATTERY_CRITICAL:
+      case MUI_TEXTURE_BATTERY_20:
+      case MUI_TEXTURE_BATTERY_30:
+      case MUI_TEXTURE_BATTERY_50:
+      case MUI_TEXTURE_BATTERY_60:
+      case MUI_TEXTURE_BATTERY_80:
+      case MUI_TEXTURE_BATTERY_90:
+      case MUI_TEXTURE_BATTERY_100:
+      case MUI_TEXTURE_BATTERY_CHARGING:
+         return 96;
+      case MUI_TEXTURE_KEY:
+      case MUI_TEXTURE_KEY_HOVER:
+         return 256;
+
+      default:
+         return 192;
+   }
+}
+
+static bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgba)
+{
+   switch (i)
+   {
+      case MUI_TEXTURE_BACK:
+      case MUI_TEXTURE_TAB_BACK:
+      case MUI_TEXTURE_TAB_MAIN:
+      case MUI_TEXTURE_TAB_RESUME:
+         mui_icon_nav(pixels, i);
+         break;
+      case MUI_TEXTURE_SWITCH_BG:
+         mui_icon_switch_icon(pixels, 0);
+         break;
+      case MUI_TEXTURE_SWITCH_OFF:
+         mui_icon_switch_icon(pixels, 1);
+         break;
+      case MUI_TEXTURE_SWITCH_ON:
+         mui_icon_switch_icon(pixels, 2);
+         break;
+      case MUI_TEXTURE_NETPLAY:
+      case MUI_TEXTURE_ADD_TO_FAVORITES:
+      case MUI_TEXTURE_DATABASE:
+         mui_icon_symbols(pixels, i);
+         break;
+      case MUI_TEXTURE_UNDO_LOAD_STATE:
+         mui_icon_undo_symbol(pixels, 0);
+         break;
+      case MUI_TEXTURE_UNDO_SAVE_STATE:
+         mui_icon_undo_symbol(pixels, 1);
+         break;
+      case MUI_TEXTURE_SHADERS:
+      case MUI_TEXTURE_CORE_OPTIONS:
+      case MUI_TEXTURE_QUICKMENU:
+         mui_icon_detail(pixels, i);
+         break;
+      case MUI_TEXTURE_KEY:
+         mui_icon_keyboard_cap(pixels, 0);
+         break;
+      case MUI_TEXTURE_KEY_HOVER:
+         mui_icon_keyboard_cap(pixels, 1);
+         break;
+      case MUI_TEXTURE_LOAD_STATE:
+      case MUI_TEXTURE_PLAY_REPLAY:
+         mui_icon_last_arrows(pixels, 0);
+         break;
+      case MUI_TEXTURE_UPDATER:
+         mui_icon_last_arrows(pixels, 1);
+         break;
+      case MUI_TEXTURE_HISTORY:
+         mui_icon_history_symbol(pixels);
+         break;
+      case MUI_TEXTURE_RESTART:
+         mui_icon_restart_symbol(pixels);
+         break;
+      case MUI_TEXTURE_SEARCH:
+         mui_icon_magnifier(pixels);
+         break;
+      case MUI_TEXTURE_TAB_SETTINGS:
+         mui_icon_tabgear(pixels);
+         break;
+      case MUI_TEXTURE_CORES:
+         mui_icon_cores_icon(pixels);
+         break;
+      case MUI_TEXTURE_POINTER:
+         mui_icon_pointer_icon(pixels);
+         break;
+      case MUI_TEXTURE_BATTERY_20:
+         mui_icon_battery(pixels, 68, 0);
+         break;
+      case MUI_TEXTURE_BATTERY_30:
+         mui_icon_battery(pixels, 60, 0);
+         break;
+      case MUI_TEXTURE_BATTERY_50:
+         mui_icon_battery(pixels, 52, 0);
+         break;
+      case MUI_TEXTURE_BATTERY_60:
+         mui_icon_battery(pixels, 44, 0);
+         break;
+      case MUI_TEXTURE_BATTERY_80:
+         mui_icon_battery(pixels, 36, 0);
+         break;
+      case MUI_TEXTURE_BATTERY_90:
+         mui_icon_battery(pixels, 32, 0);
+         break;
+      case MUI_TEXTURE_BATTERY_100:
+         mui_icon_battery(pixels, 8, 0);
+         break;
+      case MUI_TEXTURE_BATTERY_CRITICAL:
+         mui_icon_battery(pixels, 8, 1);
+         break;
+      case MUI_TEXTURE_BATTERY_CHARGING:
+         mui_icon_battery(pixels, 8, 2);
+         break;
+
+      default:
+         return mui_icon_draw(pixels, i);
+   }
+   /* Only the keyboard caps contain non-grey colours. */
+   if (!rgba && (i == MUI_TEXTURE_KEY || i == MUI_TEXTURE_KEY_HOVER))
+   {
+      unsigned j;
+      for (j = 0; j < 256 * 256; j++)
+      {
+         unsigned c = pixels[j];
+         pixels[j] = (c & 0xff00ff00u) | ((c & 255) << 16) | ((c >> 16) & 255);
+      }
+   }
+   return true;
+}
+
+static void materialui_builtin_icons(materialui_handle_t *mui,
+                                     enum texture_filter_type filter, bool rgba,
+                                     bool threaded)
+{
+   uint32_t *scratch = NULL;
+   unsigned i;
+   for (i = 0; i < MUI_TEXTURE_LAST; i++)
+   {
+      struct texture_image img = {0};
+      gfx_surface_t **slot = &mui->textures.list[i];
+      uint32_t *pixels;
+      unsigned size;
+
+      /* A custom image may still be on its way to the video thread. */
+      if (*slot && ((*slot)->handle || (*slot)->inflight))
+         continue;
+      size = mui_icon_size(i);
+      /* Synchronous uploads borrow a single buffer large enough for
+       * the keyboard caps. The video thread retains its own pixels. */
+      if (threaded)
+         pixels = (uint32_t *)malloc(size * size * sizeof(*pixels));
+      else
+      {
+         if (!scratch)
+            scratch = (uint32_t *)malloc(256 * 256 * sizeof(*scratch));
+         pixels = scratch;
+      }
+      if (!pixels)
+         break;
+      if (!mui_icon_render(pixels, i, rgba))
+      {
+         if (threaded)
+            free(pixels);
+         continue;
+      }
+      img.width = img.height = size;
+      img.pixels = pixels;
+      img.supports_rgba = rgba;
+      if (threaded)
+      {
+         if (!gfx_surface_take_image(gfx_surface_still(slot, filter), &img))
+            image_texture_free(&img);
+      }
+      else
+         gfx_surface_submit_image_now_borrowed(gfx_surface_still(slot, filter), &img);
+   }
+   free(scratch);
+}
+
+#if defined(__clang__) && __clang_major__ >= 10
+#pragma clang attribute pop
+#endif
+#endif

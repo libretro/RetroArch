@@ -13223,6 +13223,8 @@ static void materialui_reset_layout_and_masks(void *data)
    materialui_init_browser_icons(mui);
 }
 
+#include "materialui_builtin.h"
+
 /* Context reset is called on launch or when a core is launched */
 static void materialui_context_reset(void *data, bool is_threaded)
 {
@@ -13230,19 +13232,28 @@ static void materialui_context_reset(void *data, bool is_threaded)
    settings_t *settings            = config_get_ptr();
    const char *path_menu_wallpaper = settings ? settings->paths.path_menu_wallpaper : NULL;
    struct materialui_reset_work work;
-   materialui_icon_prefix_t prefix;
+   enum texture_filter_type filter;
+   bool rgba;
 
    if (!mui)
       return;
    work.mui         = mui;
    work.is_threaded = is_threaded;
 
-   /* Build fonts and generated textures on the caller while the
-    * first batch of file-backed icons decodes. */
-   materialui_icon_prefix(&prefix, settings->paths.directory_assets);
-   gfx_surface_submit_named_with_work(mui->textures.list, MUI_TEXTURE_LAST,
-         gfx_display_texture_filter(), materialui_texture_file_path,
-         &prefix, gfx_surface_wants_rgba(), materialui_reset_layout_and_masks, &work);
+   filter = gfx_display_texture_filter();
+   rgba   = gfx_surface_wants_rgba();
+   if (settings && settings->bools.menu_materialui_custom_icons)
+   {
+      materialui_icon_prefix_t prefix;
+      materialui_icon_prefix(&prefix, settings->paths.directory_assets);
+      gfx_surface_submit_named_with_work(mui->textures.list, MUI_TEXTURE_LAST,
+            filter, materialui_texture_file_path, &prefix, rgba,
+            materialui_reset_layout_and_masks, &work);
+   }
+   else
+      materialui_reset_layout_and_masks(&work);
+
+   materialui_builtin_icons(mui, filter, rgba, is_threaded);
 
    if (path_is_valid(path_menu_wallpaper))
       task_push_image_load(path_menu_wallpaper,

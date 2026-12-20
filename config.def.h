@@ -112,6 +112,7 @@
 #define DEFAULT_MATERIALUI_ICONS_ENABLE true
 /* Show boolean option ON/OFF icons */
 #define DEFAULT_MATERIALUI_SWITCH_ICONS true
+#define DEFAULT_MATERIALUI_CUSTOM_ICONS false
 /* Show system-specific icons in the playlists tab */
 #define DEFAULT_MATERIALUI_PLAYLIST_ICONS_ENABLE true
 #endif

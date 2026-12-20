@@ -47,6 +47,49 @@ static int browser_details(file_list_t *list, unsigned type, unsigned i,
    return 0;
 }
 
+/* Different initial contents expose pixels left behind when the upload
+ * buffer is reused. Check both channel orders and the replay aliases. */
+static bool test_builtin_icons(void)
+{
+   unsigned i;
+   for (i = 0; i < MUI_TEXTURE_LAST; i++)
+   {
+      unsigned side = mui_icon_size(i);
+      unsigned j, count = side * side;
+      size_t bytes = count * sizeof(uint32_t);
+      uint32_t *rgba = (uint32_t*)malloc(bytes);
+      uint32_t *argb = (uint32_t*)malloc(bytes);
+      bool visible = false;
+      bool ok = rgba && argb && side && side <= 256;
+      if (ok)
+      {
+         memset(rgba, 0x55, bytes);
+         memset(argb, 0xaa, bytes);
+         ok = mui_icon_render(rgba, i, true) && mui_icon_render(argb, i, false);
+      }
+      for (j = 0; ok && j < count; j++)
+      {
+         uint32_t c = rgba[j];
+         if (c >> 24)
+            visible = true;
+         ok = argb[j] == ((c & 0xff00ff00u)
+               | ((c & 255) << 16) | ((c >> 16) & 255));
+      }
+      for (j = 0; ok && j < i; j++)
+         if (string_is_equal(materialui_texture_path(j), materialui_texture_path(i)))
+            ok = mui_icon_size(j) == side && mui_icon_render(argb, j, true)
+                  && !memcmp(rgba, argb, bytes);
+      free(rgba);
+      free(argb);
+      if (!ok || !visible)
+      {
+         fprintf(stderr, "Invalid built-in MaterialUI texture %u\n", i);
+         return false;
+      }
+   }
+   return true;
+}
+
 int main(void)
 {
    static materialui_handle_t mui;
@@ -283,6 +326,8 @@ int main(void)
       if (edits != 1 || dispatched != MENU_ACTION_RIGHT)
          return 1;
    }
-   puts("MaterialUI Settings input tests passed");
+   if (!test_builtin_icons())
+      return 1;
+   puts("MaterialUI Settings input and icon tests passed");
    return 0;
 }
