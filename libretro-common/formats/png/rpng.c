@@ -2261,6 +2261,43 @@ static RPNG_SSSE3_TARGET void rpng_copy_line_rgba16_ssse3(uint32_t *dst,
 }
 #endif
 
+#if defined(RPNG_AVX2) && defined(RPNG_SSSE3)
+__attribute__((target("avx2")))
+static void rpng_filter_up_rgba16_avx2(uint32_t *dst, uint8_t *raw,
+      const uint8_t *prev, unsigned width, bool rgba)
+{
+   const __m256i mask = _mm256_set1_epi16(255);
+   const __m256i swap = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+         2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15));
+   while (width >= 8)
+   {
+      __m256i a = _mm256_add_epi8(_mm256_loadu_si256((const __m256i*)raw),
+            _mm256_loadu_si256((const __m256i*)prev));
+      __m256i b = _mm256_add_epi8(_mm256_loadu_si256((const __m256i*)(raw + 32)),
+            _mm256_loadu_si256((const __m256i*)(prev + 32)));
+      /* Keep each big-endian sample's first byte for display, but
+       * retain both reconstructed bytes for the next row. */
+      __m256i pixels = _mm256_packus_epi16(_mm256_and_si256(a, mask),
+            _mm256_and_si256(b, mask));
+      _mm256_storeu_si256((__m256i*)raw, a);
+      _mm256_storeu_si256((__m256i*)(raw + 32), b);
+      pixels = _mm256_permute4x64_epi64(pixels, 0xd8);
+      if (!rgba)
+         pixels = _mm256_shuffle_epi8(pixels, swap);
+      _mm256_storeu_si256((__m256i*)dst, pixels);
+      dst += 8;
+      raw += 64;
+      prev += 64;
+      width -= 8;
+   }
+   if (width)
+   {
+      rpng_filter_up(raw, raw, prev, width * 8);
+      rpng_copy_line_rgba16_ssse3(dst, raw, width, rgba);
+   }
+}
+#endif
+
 /* Greyscale expansion, vector fast paths for the byte-aligned depths.
  * A grey sample g becomes the word (0xFF<<24)|(g<<16)|(g<<8)|g; ORing
  * the splatted word with 0xFF000000 forces the alpha lane regardless
@@ -3423,6 +3460,15 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
 #endif
       case PNG_FILTER_UP:
 #if defined(RPNG_AVX2) && defined(RPNG_SSSE3)
+         if (pngp->avx2 && !pngp->cms && !ihdr->interlace
+               && ihdr->color_type == PNG_IHDR_COLOR_RGBA
+               && ihdr->depth == 16 && ihdr->width >= 8)
+         {
+            rpng_filter_up_rgba16_avx2(data, dec, pngp->prev_line,
+                  ihdr->width, pngp->supports_rgba);
+            pngp->prev_line = dec;
+            return IMAGE_PROCESS_NEXT;
+         }
          if (pngp->avx2 && !pngp->supports_rgba && !pngp->cms
                && !ihdr->interlace && ihdr->color_type == PNG_IHDR_COLOR_RGBA
                && ihdr->depth == 8 && ihdr->width >= 16)

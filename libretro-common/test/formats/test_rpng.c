@@ -818,16 +818,20 @@ END_TEST
  * Widths span the scalar tail and consecutive four-pixel groups. */
 static void rpng_check_16bit_channel_order(unsigned width, unsigned channels)
 {
-   uint8_t ihdr[13] = {0,0,0,0, 0,0,0,1, 16,2,0,0,0};
-   uint8_t raw[97] = {0}, compressed[128], png[256];
+   uint8_t ihdr[13] = {0,0,0,0, 0,0,0,2, 16,2,0,0,0};
+   uint8_t raw[194] = {0}, compressed[256], png[384];
    size_t len = 8;
    uLongf zlen = sizeof(compressed);
    unsigned i, rgba;
+   unsigned pitch = 2 * channels * width;
    ihdr[9] = channels == 4 ? 6 : 2;
    ihdr[3] = (uint8_t)width;
-   for (i = 1; i <= 2 * channels * width; i++)
+   for (i = 1; i <= pitch; i++)
       raw[i] = (uint8_t)(i * 37);
-   ck_assert(compress2(compressed, &zlen, raw, 1 + width * 2 * channels, 6) == Z_OK);
+   raw[1 + pitch] = 2; /* Up with different residuals in every channel. */
+   for (i = 1; i <= pitch; i++)
+      raw[1 + pitch + i] = (uint8_t)(i * 13 + 19);
+   ck_assert(compress2(compressed, &zlen, raw, 2 * (1 + pitch), 6) == Z_OK);
    memcpy(png, png_magic, 8);
    len += rpng_sweep_emit_chunk(png + len, "IHDR", ihdr, sizeof(ihdr));
    len += rpng_sweep_emit_chunk(png + len, "IDAT", compressed, zlen);
@@ -836,12 +840,17 @@ static void rpng_check_16bit_channel_order(unsigned width, unsigned channels)
    {
       unsigned w, h;
       uint32_t *pixels = rpng_out_decode(png, len, rgba, NULL, 0, &w, &h);
-      ck_assert(pixels && w == width && h == 1);
-      for (i = 0; i < width; i++)
+      ck_assert(pixels && w == width && h == 2);
+      for (i = 0; i < 2 * width; i++)
       {
-         const uint8_t *rgb = raw + 1 + 2 * channels * i;
-         uint32_t alpha = channels == 4 ? rgb[6] : 255;
-         uint32_t expected = (alpha << 24) | ((uint32_t)rgb[2] << 8)
+         const uint8_t *first = raw + 1 + 2 * channels * (i % width);
+         uint8_t rgb[8];
+         unsigned j;
+         uint32_t alpha, expected;
+         for (j = 0; j < 2 * channels; j++)
+            rgb[j] = first[j] + (i >= width ? first[pitch + 1 + j] : 0);
+         alpha = channels == 4 ? rgb[6] : 255;
+         expected = (alpha << 24) | ((uint32_t)rgb[2] << 8)
                | ((uint32_t)rgb[rgba ? 4 : 0] << 16) | rgb[rgba ? 0 : 4];
          ck_assert_uint_eq(pixels[i], expected);
       }
