@@ -2440,6 +2440,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
       if (tile->index != start+i || strncmp(tile->name, name, sizeof(tile->name)-1))
       {
          enum image_type_enum format;
+         bool cover = (type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
+               && task_image_art_path(name);
          tiles_dirty = true;
          if (tile->index != SIZE_MAX)
             gfx_thumbnail_reset(&tiles_art[slot]);
@@ -2449,7 +2451,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          tile->duration_us = 0;
          tile->bytes = 0;
          tile->parent = type == FILE_TYPE_PARENT_DIRECTORY;
-         tile->music = type == FILE_TYPE_MUSIC;
+         tile->music = type == FILE_TYPE_MUSIC || cover;
          tile->archive = type == FILE_TYPE_CARCHIVE ||
                (type == FILE_TYPE_PLAIN && path_extension_is_compressed(path_get_extension(name)));
          tile->folder = type == FILE_TYPE_DIRECTORY || tile->parent;
@@ -2460,7 +2462,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          /* Only image members use the archive-aware still loader. */
          tile->poster = tiles_in_archive
                ? (type == FILE_TYPE_IMAGEVIEWER || type == FILE_TYPE_IMAGE)
-               : (tile->image || tile->movie
+               : (cover || tile->image || tile->movie
                   || (tile->folder && !tile->parent && *name && name[0] != '.'));
       }
       if (tiles_dirty)
@@ -2504,7 +2506,10 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          tile->poster = false;
          if (len < sizeof(full) - 1)
          {
-            gfx_thumbnail_request_poster(full, &tiles_art[slot], 192, &tile->duration_us, &tile->bytes);
+            /* The same bounded image task can extract embedded art.
+             * Keep the audio file size out of the video metadata row. */
+            gfx_thumbnail_request_poster(full, &tiles_art[slot], 192,
+                  &tile->duration_us, tile->music ? NULL : &tile->bytes);
             requests++;
          }
       }
@@ -3525,7 +3530,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       bool live = selected && tiles_view.live &&
             retro_atomic_load_acquire_int(&tiles_view.live->status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
       gfx_thumbnail_t *art = live ? tiles_view.live : &tiles_art[slot];
-      bool preview = (tile->image || tile->movie) &&
+      bool preview = (tile->image || tile->movie || tile->music) &&
             retro_atomic_load_acquire_int(&art->status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
       bool folder_preview = tiles_view.folder_previews && tile->folder && !tile->parent &&
             retro_atomic_load_acquire_int(&tiles_art[slot].status) == GFX_THUMBNAIL_STATUS_AVAILABLE;

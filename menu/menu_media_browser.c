@@ -511,6 +511,7 @@ opened:
 #include <fcntl.h>
 #define MENU_TILES_NATIVE_MOVE
 #endif
+#include "../tasks/task_image_art_path.h"
 #include "menu_tiles.inc"
 
 #if defined(HAVE_OZONE) || defined(HAVE_XMB)
@@ -581,6 +582,21 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
             double head = MAX((32.0f + u - py) * 0.707107f, py - 128.0f);
             double stem = MAX(u - 32.0f, MAX(120.0f - py, py - 224.0f));
             d = MIN(head, stem);
+         }
+         else if (icon == MENU_TILE_MUSIC)
+         {
+            /* Offset the second stem and note head along the beam. */
+            double x = px - 12;
+            double offset = x < 128 ? 0 : 104;
+            double u = x - 64 - offset;
+            double v = py - 196 + offset * 0.1875;
+            double a = (u - 0.25 * v) * 0.765;
+            double b = (v + 0.25 * u) * 0.97;
+            double head = sqrt(a * a + b * b) - 27;
+            double stem = MAX(fabs(u - 23) - 11, MAX(-127 - v, v + 5));
+            double beam = menu_tile_box_distance(x - 139,
+                  py - 62 + (x - 139) * 0.1875, 63, 18, 8);
+            d = MIN(head, MIN(stem, beam));
          }
          else if (icon == MENU_TILE_IMAGE)
             d = menu_tile_box_distance(px - 64, py - 64, 62, 49, 8);
@@ -664,6 +680,8 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
 static uintptr_t menu_tile_texture(void *data, unsigned type)
 {
    menu_tile_icon_set_t *icons = (menu_tile_icon_set_t*)data;
+   if (type == FILE_TYPE_MUSIC)
+      return GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_MUSIC]);
    if (type == FILE_TYPE_IMAGE && icons->theme.landscape_icon)
       return GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_IMAGE]);
    if (type == FILE_TYPE_CARCHIVE && icons->theme.zipper_icon)
@@ -685,7 +703,7 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons)
    {
       struct texture_image img = {0};
       img.width = img.height = (i == MENU_TILE_PARENT ||
-            i == MENU_TILE_LANDSCAPE) ? 256 : 128;
+            i == MENU_TILE_LANDSCAPE || i == MENU_TILE_MUSIC) ? 256 : 128;
       img.pixels = pixels;
       if (i == MENU_TILE_ARCHIVE || i == MENU_TILE_ZIPPER)
       {
