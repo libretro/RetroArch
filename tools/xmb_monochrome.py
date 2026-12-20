@@ -1180,6 +1180,119 @@ def vita_package():
     yield [(66, 198), (98, 198), (82, 217)]
 
 
+def face_symbols():
+    return [[(116, 102), (128, 126), (104, 126)],
+                   arc(140, 114, 12, 0, 4, 56)[:-1],
+                   [(140, 129), (152, 141), (140, 153), (128, 141)],
+                   rounded_cross(116, 141, 12, 3, True)]
+
+
+def psp_handheld():
+    side = (curve((40, 72), (24, 72), (23, 75), (17, 82))
+            + curve((17, 82), (0, 103), (0, 153), (17, 174))
+            + curve((17, 174), (23, 181), (24, 184), (40, 184)))
+    yield side + mirrored(side)
+    yield box(56, 80, 144, 88, 4)
+    key = arc(27, 107, 3, 2, 3) + arc(33, 107, 3, 3, 4) + [(36, 111), (31, 116), (29, 116), (24, 111)]
+    for _ in range(4):
+        yield key
+        key = [(30-(y-120), 120+(x-30)) for x, y in key]
+    for x, y in ((226, 110), (214, 122), (238, 122), (226, 134)):
+        yield arc(x, y, 6, 0, 4, 36)[:-1]
+    for r in (10, 6):
+        yield arc(34, 158, r, 0, 4, 48)[:-1]
+    for x in (72, 88):
+        yield box(x, 176, 8, 4, 2)
+    for x in (182, 198):
+        yield arc(x, 174, 6, 0.216, 1.784, 24)
+
+
+def psp_umd(name):
+    yield (arc(128, 122, 96, 2, 4, 96)
+           + arc(212, 190, 12, 0, 0.59)
+           + curve((219.2, 199.6), (166, 240), (90, 240), (36.8, 199.6), 48)
+           + arc(44, 190, 12, 1.41, 2))
+    for r in (88, 80, 32, 24):
+        yield arc(128, 122, r, 0, 4, max(80, 2*r))[:-1]
+    if "(UMD Music)" in name:
+        yield [(128+(x-118)*0.23, 122+(y-128)*0.19) for x, y in music_note()]
+    elif "(UMD Video)" in name:
+        yield box(116, 104, 24, 36)
+        for y, h in ((104, 4), (112, 8), (124, 8), (136, 4)):
+            yield box(120, y, 16, h)
+
+
+def psp_memory_stick():
+    # Keep the bevel stripe separate from the body at the clipped corner.
+    side = [(52, 24), (56, 24), (56, 32), (52, 32),
+            (52, 40), (56, 40), (56, 48), (52, 48)]
+    yield (arc(56, 16, 4, 2, 3)
+           + curve((152, 12), (160, 17), (176, 17), (184, 12))
+           + arc(200, 16, 4, 3, 4) + list(reversed(mirrored(side)))
+           + [(204, 208), (196, 208), (196, 213), (175, 236), (52, 236)]
+           + list(reversed(side)))
+    yield [(52, 240), (177, 240), (200, 214), (200, 212), (204, 212),
+           (204, 218), (180, 244), (55, 244)]
+
+
+def psp_lock(opened):
+    if opened:
+        yield (arc(128, 168, 19, 2, 4, 40) + arc(128, 168, 13, 4, 2, 40)
+               + [(115, 182), (152, 182), (152, 212), (104, 212), (104, 182), (109, 182)])
+    else:
+        yield arc(128, 172, 24, 2, 4, 48) + [(152, 174), (158, 174), (158, 212),
+                                            (98, 212), (98, 174), (104, 174)]
+        yield arc(128, 172, 14, 2, 4, 36) + [(142, 174), (114, 174)]
+
+
+def psp_paths(name):
+    content = name.endswith("-content.png")
+    if content:
+        if "(UMD " in name or "Portable-content" in name:
+            yield from psp_umd(name)
+            return
+        yield from psp_memory_stick()
+    else:
+        yield from psp_handheld()
+        if "(UMD " in name:
+            yield box(96, 88, 64, 68)
+            for y, h in ((88, 8), (100, 20), (124, 20), (148, 8)):
+                yield box(108, y, 40, h, 3)
+            for x in (100, 152):
+                for y in range(92, 156, 8):
+                    yield box(x, y, 4, 4)
+            return
+        if "Portable.png" in name:
+            return
+
+    if "(DLC)" in name:
+        arrow = (arc(120, 72, 8, 2, 3) + arc(136, 72, 8, 3, 4)
+                 + [(144, 120), (168, 120), (128, 168), (88, 120), (112, 120)])
+        for path in (arrow, box(88, 176, 80, 8, 4), rounded_cross(160, 152, 8, 4, False)):
+            yield path if content else [(x/2+64, y/2+64) for x, y in path]
+    elif "(PSX2PSP)" in name:
+        # Split the panel seams where they meet the round disc lid.
+        lid = arc(128, 128, 48, 0, 4, 112)[:-1]
+        for x in (100, 152):
+            for y in (76, 170):
+                seam = box(x, y, 4, 10)
+                yield seam if content else [(u/2+64, v/2+58) for u, v in seam]
+        for path in (box(60, 76, 136, 104), lid,
+                     arc(78, 156, 10, 0, 4, 40)[:-1], arc(178, 156, 10, 0, 4, 40)[:-1],
+                     arc(72, 136, 6, 0, 4, 32)[:-1]):
+            yield path if content else [(x/2+64, y/2+58) for x, y in path]
+    else:
+        locked = "(Encrypted)" in name or "(Decrypted)" in name
+        scale = (1.66 if locked else 2) if content else 1
+        cx = 104 if locked and not content else 128
+        cy = 84 if locked and content else 126
+        for path in face_symbols():
+            yield [(cx+(x-128)*scale, cy+(y-127.5)*scale) for x, y in path]
+        if locked:
+            for path in psp_lock("(Decrypted)" in name):
+                yield path if content else [(166+(x-128)*0.58, 126+(y-180)*0.58) for x, y in path]
+
+
 def vita_paths(name):
     content = name.endswith("-content.png")
     plain = name in ("Sony - PlayStation Vita.png", "Sony - PlayStation Vita-content.png")
@@ -1205,18 +1318,16 @@ def vita_paths(name):
             yield [(128+(x-128)*scale, 127+(y-127)*scale) for x, y in path]
     else:
         # Keep the four face symbols aligned at both display sizes.
-        symbols = [[(116, 102), (128, 126), (104, 126)],
-                   arc(140, 114, 12, 0, 4, 56)[:-1],
-                   [(140, 129), (152, 141), (140, 153), (128, 141)],
-                   rounded_cross(116, 141, 12, 3, True)]
-        for path in symbols:
+        for path in face_symbols():
             if content:
                 path = [(128+(x-128)*2, 121+(y-127.5)*2) for x, y in path]
             yield path
 
 
 def asset_paths(name):
-    if name.startswith("Sony - PlayStation Vita"):
+    if "Sony - PlayStation Portable" in name:
+        paths = psp_paths(name)
+    elif name.startswith("Sony - PlayStation Vita"):
         paths = vita_paths(name)
     elif name == "cursor.png":
         paths = reticle_paths()
