@@ -23,6 +23,7 @@
 #ifndef LIBRETRO_MEMORY_STREAM_INTERNAL_H
 #define LIBRETRO_MEMORY_STREAM_INTERNAL_H
 
+#include <stdio.h>
 #include <string.h>
 #include <retro_inline.h>
 #include <streams/memory_stream.h>
@@ -53,6 +54,34 @@ static INLINE int memstream_bind(memstream_t *stream, uint8_t *buf,
    stream->buf     = buf;
    stream->size    = size;
    return 1;
+}
+
+static INLINE int64_t memstream_seek_internal(memstream_t *stream, int64_t offset, int whence)
+{
+   uint64_t ptr;
+
+   switch (whence)
+   {
+      case SEEK_SET:
+         ptr = offset;
+         break;
+      case SEEK_CUR:
+         ptr = stream->ptr + offset;
+         break;
+      case SEEK_END:
+         ptr = (stream->writing ? stream->max_ptr : stream->size) + offset;
+         break;
+      default:
+         return -1;
+   }
+
+   if (ptr <= stream->size)
+   {
+      stream->ptr = ptr;
+      return 0;
+   }
+
+   return -1;
 }
 
 /* The caller must supply at least one byte. For short fields, fixed-size

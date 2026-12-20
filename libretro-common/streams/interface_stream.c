@@ -363,7 +363,7 @@ int64_t intfstream_seek(
                   seek_position);
          }
       case INTFSTREAM_MEMORY:
-         return (int64_t)memstream_seek(&intf->u.memory, offset, whence);
+         return memstream_seek_internal(&intf->u.memory, offset, whence);
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
          return (int64_t)chdstream_seek(intf->u.chd.fp, offset, whence);

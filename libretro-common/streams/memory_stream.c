@@ -143,30 +143,7 @@ uint64_t memstream_write(memstream_t *stream,
 
 int64_t memstream_seek(memstream_t *stream, int64_t offset, int whence)
 {
-   uint64_t ptr;
-
-   switch (whence)
-   {
-      case SEEK_SET:
-         ptr = offset;
-         break;
-      case SEEK_CUR:
-         ptr = stream->ptr + offset;
-         break;
-      case SEEK_END:
-         ptr = (stream->writing ? stream->max_ptr : stream->size) + offset;
-         break;
-      default:
-         return -1;
-   }
-
-   if (ptr <= stream->size)
-   {
-      stream->ptr = ptr;
-      return 0;
-   }
-
-   return -1;
+   return memstream_seek_internal(stream, offset, whence);
 }
 
 void memstream_rewind(memstream_t *stream)
