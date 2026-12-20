@@ -4256,6 +4256,7 @@ bool menu_is_grouped_settings_page(const char *page)
        || (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST_STR)
            && config_get_ptr()->bools.accessibility_enable)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_DIRECTORY_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
 }
@@ -4695,6 +4696,57 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_KEYCHAIN_PASSPHRASE:
 #endif
          return 91;
+
+      /* Directory */
+      case MENU_ENUM_LABEL_RGUI_BROWSER_DIRECTORY:
+      case MENU_ENUM_LABEL_CACHE_DIRECTORY:
+      case MENU_ENUM_LABEL_SYSTEM_DIRECTORY:
+         return 92;
+      case MENU_ENUM_LABEL_SAVEFILE_DIRECTORY:
+      case MENU_ENUM_LABEL_SAVESTATE_DIRECTORY:
+         return 93;
+      case MENU_ENUM_LABEL_LIBRETRO_DIR_PATH:
+      case MENU_ENUM_LABEL_LIBRETRO_INFO_PATH:
+      case MENU_ENUM_LABEL_RGUI_CONFIG_DIRECTORY:
+         return 94;
+      case MENU_ENUM_LABEL_CORE_ASSETS_DIRECTORY:
+      case MENU_ENUM_LABEL_ASSETS_DIRECTORY:
+      case MENU_ENUM_LABEL_THUMBNAILS_DIRECTORY:
+      case MENU_ENUM_LABEL_DYNAMIC_WALLPAPERS_DIRECTORY:
+         return 95;
+#ifdef HAVE_CHEATS
+      case MENU_ENUM_LABEL_CHEAT_DATABASE_PATH:
+      case MENU_ENUM_LABEL_CHEAT_USER_PATH:
+#endif
+      case MENU_ENUM_LABEL_CONTENT_DATABASE_DIRECTORY:
+         return 96;
+#ifdef HAVE_VIDEO_FILTER
+      case MENU_ENUM_LABEL_VIDEO_FILTER_DIR:
+#endif
+#ifdef HAVE_DSP_FILTER
+      case MENU_ENUM_LABEL_AUDIO_FILTER_DIR:
+#endif
+      case MENU_ENUM_LABEL_VIDEO_SHADER_DIR:
+         return 97;
+      case MENU_ENUM_LABEL_RECORDING_OUTPUT_DIRECTORY:
+      case MENU_ENUM_LABEL_RECORDING_CONFIG_DIRECTORY:
+         return 98;
+      case MENU_ENUM_LABEL_OVERLAY_DIRECTORY:
+      case MENU_ENUM_LABEL_OSK_OVERLAY_DIRECTORY:
+         return 99;
+      case MENU_ENUM_LABEL_JOYPAD_AUTOCONFIG_DIR:
+      case MENU_ENUM_LABEL_INPUT_REMAPPING_DIRECTORY:
+         return 100;
+      case MENU_ENUM_LABEL_PLAYLIST_DIRECTORY:
+      case MENU_ENUM_LABEL_CONTENT_FAVORITES_DIRECTORY:
+      case MENU_ENUM_LABEL_CONTENT_HISTORY_DIRECTORY:
+      case MENU_ENUM_LABEL_CONTENT_IMAGE_HISTORY_DIRECTORY:
+      case MENU_ENUM_LABEL_CONTENT_MUSIC_HISTORY_DIRECTORY:
+      case MENU_ENUM_LABEL_CONTENT_VIDEO_HISTORY_DIRECTORY:
+         return 101;
+      case MENU_ENUM_LABEL_RUNTIME_LOG_DIRECTORY:
+      case MENU_ENUM_LABEL_LOG_DIR:
+         return 102;
       default:
          return 7;
    }
