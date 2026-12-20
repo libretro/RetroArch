@@ -599,11 +599,20 @@ enum ozone_handle_flags2
    OZONE_FLAG2_COLOR_THEME_WRITE_PENDING             = (1 << 15)
 };
 
+enum ozone_tile_icon
+{
+   OZONE_TILE_PARENT, OZONE_TILE_SEARCH,
+   OZONE_TILE_ASCENDING, OZONE_TILE_DESCENDING,
+   OZONE_TILE_GRID, OZONE_TILE_LIST, OZONE_TILE_ICON_COUNT
+};
+
 struct ozone_handle
 {
    menu_input_pointer_t pointer; /* retro_time_t alignment */
    uintptr_t search_press_node;
    menu_media_controls_t media;
+   menu_tiles_theme_t tile_theme;
+   gfx_surface_t *tile_icons[OZONE_TILE_ICON_COUNT];
    retro_time_t cursor_old_time;
    retro_time_t draw_entry_hold_until;
 
@@ -3482,6 +3491,12 @@ static void ozone_icons_snapshot(gfx_surface_t *const *slots,
 static void ozone_free_context_textures(ozone_handle_t *ozone)
 {
    unsigned i;
+   for (i = 0; i < OZONE_TILE_ICON_COUNT; i++)
+   {
+      gfx_surface_free(ozone->tile_icons[i]);
+      ozone->tile_icons[i] = NULL;
+   }
+   ozone->tile_theme = menu_tiles_default_theme;
    ozone->header_icon = 0;
    gfx_surface_free(ozone->playlist_default_icon);
    gfx_surface_free(ozone->playlist_default_content_icon);
@@ -12941,6 +12956,102 @@ struct ozone_reset_work
    bool supports_rgba;
 };
 
+/* White coverage masks for the browser. The toolbar uses a 128-unit
+ * grid. The parent arrow occupies three quarters of its 256px tile. */
+static void ozone_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
+{
+   unsigned x, y;
+   for (y = 0; y < size; y++)
+      for (x = 0; x < size; x++)
+      {
+         double px = x + 0.5f;
+         double py = y + 0.5f;
+         double d;
+         if (icon == OZONE_TILE_PARENT)
+         {
+            double u = fabs(px - 128.0f);
+            double head = MAX((32.0f + u - py) * 0.707107f, py - 128.0f);
+            double stem = MAX(u - 32.0f, MAX(120.0f - py, py - 224.0f));
+            d = MIN(head, stem);
+         }
+         else if (icon == OZONE_TILE_SEARCH)
+         {
+            double dx = px - 51.0f;
+            double dy = py - 51.0f;
+            double ring = fabs(sqrt(dx * dx + dy * dy) - 28.0f) - 4.5f;
+            double t = (px + py) * 0.5f;
+            t = MAX(71.0f, MIN(98.0f, t));
+            dx = px - t;
+            dy = py - t;
+            d = MIN(ring, sqrt(dx * dx + dy * dy) - 5.0f);
+         }
+         else if (icon == OZONE_TILE_GRID)
+         {
+            double dx = fabs(fabs(px - 64.0f) - 32.0f) - 18.0f;
+            double dy = fabs(fabs(py - 64.0f) - 32.0f) - 18.0f;
+            dx = MAX(0.0f, dx);
+            dy = MAX(0.0f, dy);
+            d = sqrt(dx * dx + dy * dy) - 8.0f;
+         }
+         else
+         {
+            int row = y < 44 ? 0 : y < 84 ? 1 : 2;
+            double dy = py - (24 + row * 40);
+            double left = 12.0f;
+            double right = 116.0f;
+            double dx;
+            if (icon == OZONE_TILE_LIST)
+            {
+               if (px < 28.0f)
+                  right = left;
+               else
+                  left = 44.0f;
+            }
+            else
+               right -= 38 * (icon == OZONE_TILE_DESCENDING ? 2 - row : row);
+            dx = MAX(0.0f, MAX(left - px, px - right));
+            d = sqrt(dx * dx + dy * dy) - 8.0f;
+         }
+         pixels[y * size + x] = 0x00ffffffu |
+               ((uint32_t)(255.0f * MAX(0.0f, MIN(1.0f, 0.5f - d)) + 0.5f) << 24);
+      }
+}
+
+static uintptr_t ozone_tile_texture(void *data, unsigned type)
+{
+   ozone_handle_t *ozone = (ozone_handle_t*)data;
+   return type == FILE_TYPE_PARENT_DIRECTORY
+         ? GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_PARENT]) : 0;
+}
+
+static void ozone_init_tile_icons(ozone_handle_t *ozone)
+{
+   menu_tiles_theme_t *theme = &ozone->tile_theme;
+   enum texture_filter_type filter = gfx_display_texture_filter();
+   uint32_t *pixels = (uint32_t*)malloc(256 * 256 * sizeof(*pixels));
+   unsigned i;
+   *theme = menu_tiles_default_theme;
+   if (!pixels)
+      return;
+   for (i = 0; i < OZONE_TILE_ICON_COUNT; i++)
+   {
+      struct texture_image img = {0};
+      img.width = img.height = i == OZONE_TILE_PARENT ? 256 : 128;
+      img.pixels = pixels;
+      ozone_tile_mask(pixels, i, img.width);
+      gfx_surface_submit_image_now_borrowed(
+            gfx_surface_still(&ozone->tile_icons[i], filter), &img);
+   }
+   free(pixels);
+   theme->userdata = ozone;
+   theme->icon_texture = ozone_tile_texture;
+   theme->search_icon = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_SEARCH]);
+   theme->sort_icon[0] = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_ASCENDING]);
+   theme->sort_icon[1] = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_DESCENDING]);
+   theme->view_icon[0] = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_GRID]);
+   theme->view_icon[1] = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_LIST]);
+}
+
 static void ozone_reset_layout_and_textures(void *data)
 {
    struct ozone_reset_work *work = (struct ozone_reset_work*)data;
@@ -12953,6 +13064,7 @@ static void ozone_reset_layout_and_textures(void *data)
 
    /* Textures init */
    menu_media_icons_init(&ozone->media);
+   ozone_init_tile_icons(ozone);
    gfx_surface_submit_named_now(ozone->textures, OZONE_TEXTURE_LAST,
          gfx_display_texture_filter(), ozone_texture_path, ozone,
          supports_rgba);
@@ -15976,7 +16088,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
 
    if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info, ozone->fonts.footer.font,
             GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_POINTER]),
-            ozone->dimensions.cursor_size, NULL))
+            ozone->dimensions.cursor_size, &ozone->tile_theme))
       return;
    ozone->changed_setting_color = video_info->menu.changed_setting_color;
 

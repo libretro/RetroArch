@@ -26,6 +26,8 @@ typedef struct menu_tiles_theme
          int x, int y, unsigned size, bool on, float *progress);
 } menu_tiles_theme_t;
 
+extern const menu_tiles_theme_t menu_tiles_default_theme;
+
 bool menu_browser_archive_label(const char *label);
 void menu_tiles_list_header(int x, int y, int width, int height);
 bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
