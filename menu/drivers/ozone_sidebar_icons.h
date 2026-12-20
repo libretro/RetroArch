@@ -218,6 +218,22 @@ enum ozone_entry_shape
    OZONE_SHAPE_PAD_LGUN,
    OZONE_SHAPE_PAD_TURBO,
    OZONE_SHAPE_PAD_SETTINGS,
+   OZONE_SHAPE_SAVESTATE,
+   OZONE_SHAPE_LOADSTATE,
+   OZONE_SHAPE_UNDO,
+   OZONE_SHAPE_RELOAD,
+   OZONE_SHAPE_SCREENSHOT,
+   OZONE_SHAPE_RENAME,
+   OZONE_SHAPE_CORE_OPTIONS,
+   OZONE_SHAPE_CHEAT_OPTIONS,
+   OZONE_SHAPE_SHADER_OPTIONS,
+   OZONE_SHAPE_ACHIEVEMENT_LIST,
+   OZONE_SHAPE_REWIND,
+   OZONE_SHAPE_FRAMESKIP,
+   OZONE_SHAPE_LATENCY,
+   OZONE_SHAPE_OVERLAY,
+   OZONE_SHAPE_OVERRIDE,
+   OZONE_SHAPE_STREAM,
    OZONE_SHAPE_LAST
 };
 
@@ -364,6 +380,62 @@ static unsigned ozone_entry_shape(unsigned id)
          return OZONE_SHAPE_PAD_TURBO;
       case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS:
          return OZONE_SHAPE_PAD_SETTINGS;
+      case OZONE_ENTRIES_ICONS_TEXTURE_SAVESTATE:
+         return OZONE_SHAPE_SAVESTATE;
+      case OZONE_ENTRIES_ICONS_TEXTURE_LOADSTATE:
+         return OZONE_SHAPE_LOADSTATE;
+      case OZONE_ENTRIES_ICONS_TEXTURE_UNDO:
+         return OZONE_SHAPE_UNDO;
+      case OZONE_ENTRIES_ICONS_TEXTURE_RELOAD:
+         return OZONE_SHAPE_RELOAD;
+      case OZONE_ENTRIES_ICONS_TEXTURE_SCREENSHOT:
+         return OZONE_SHAPE_SCREENSHOT;
+      case OZONE_ENTRIES_ICONS_TEXTURE_RENAME:
+         return OZONE_SHAPE_RENAME;
+      case OZONE_ENTRIES_ICONS_TEXTURE_CORE_OPTIONS:
+         return OZONE_SHAPE_CORE_OPTIONS;
+      case OZONE_ENTRIES_ICONS_TEXTURE_CHEAT_OPTIONS:
+         return OZONE_SHAPE_CHEAT_OPTIONS;
+      case OZONE_ENTRIES_ICONS_TEXTURE_SHADER_OPTIONS:
+         return OZONE_SHAPE_SHADER_OPTIONS;
+      case OZONE_ENTRIES_ICONS_TEXTURE_ACHIEVEMENT_LIST:
+         return OZONE_SHAPE_ACHIEVEMENT_LIST;
+      case OZONE_ENTRIES_ICONS_TEXTURE_REWIND:
+         return OZONE_SHAPE_REWIND;
+      case OZONE_ENTRIES_ICONS_TEXTURE_FRAMESKIP:
+         return OZONE_SHAPE_FRAMESKIP;
+      case OZONE_ENTRIES_ICONS_TEXTURE_LATENCY:
+         return OZONE_SHAPE_LATENCY;
+      case OZONE_ENTRIES_ICONS_TEXTURE_OVERLAY:
+         return OZONE_SHAPE_OVERLAY;
+      case OZONE_ENTRIES_ICONS_TEXTURE_OVERRIDE:
+         return OZONE_SHAPE_OVERRIDE;
+      case OZONE_ENTRIES_ICONS_TEXTURE_STREAM:
+         return OZONE_SHAPE_STREAM;
+      case OZONE_ENTRIES_ICONS_TEXTURE_CORE:
+         return OZONE_TAB_TEXTURE_CONTENTLESS_CORES;
+      case OZONE_ENTRIES_ICONS_TEXTURE_CORE_INFO:
+         return OZONE_SHAPE_INFO;
+      case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_REMAPPING_OPTIONS:
+         return OZONE_SHAPE_PAD_SETTINGS;
+      case OZONE_ENTRIES_ICONS_TEXTURE_DISK_OPTIONS:
+         return OZONE_SHAPE_DISC;
+      case OZONE_ENTRIES_ICONS_TEXTURE_ADD_FAVORITE:
+         return OZONE_TAB_TEXTURE_FAVORITES;
+      case OZONE_ENTRIES_ICONS_TEXTURE_QUICKMENU:
+         return OZONE_TAB_TEXTURE_MAIN_MENU;
+      case OZONE_ENTRIES_ICONS_TEXTURE_SAVING:
+         return OZONE_SHAPE_SAVESTATE;
+      case OZONE_ENTRIES_ICONS_TEXTURE_UPDATER:
+         return OZONE_SHAPE_NETWORK;
+      case OZONE_ENTRIES_ICONS_TEXTURE_EXIT:
+         return OZONE_SHAPE_CLOSE;
+      case OZONE_ENTRIES_ICONS_TEXTURE_RECORDREPLAY:
+         return OZONE_SHAPE_SAVESTATE;
+      case OZONE_ENTRIES_ICONS_TEXTURE_PLAYREPLAY:
+         return OZONE_SHAPE_LOADSTATE;
+      case OZONE_ENTRIES_ICONS_TEXTURE_ACHIEVEMENTS:
+         return OZONE_SHAPE_ACHIEVEMENT_LIST;
       default:
          return OZONE_SHAPE_LAST;
    }
@@ -390,7 +462,7 @@ static void ozone_pad_line(uint32_t *p, unsigned dir,
 
 /* Sample a cubic contour directly in design space. Adjacent segments
  * share their endpoints, including the closing edge. */
-static void ozone_pad_contour(uint32_t *p, const ozone_point_t *path,
+static void ozone_icon_contour(uint32_t *p, const ozone_point_t *path,
       unsigned segments, bool mirror, bool erase)
 {
    ozone_point_t v[96];
@@ -409,7 +481,7 @@ static void ozone_pad_contour(uint32_t *p, const ozone_point_t *path,
    ozone_icon_polygon(p,v,segments * 12,erase);
 }
 
-#define OZ_CONTOUR(v,m,e) ozone_pad_contour(p,v,(ARRAY_SIZE(v)-1)/3,m,e)
+#define OZ_CONTOUR(v,m,e) ozone_icon_contour(p,v,(ARRAY_SIZE(v)-1)/3,m,e)
 
 static void ozone_input_mask(uint32_t *p, unsigned icon)
 {
@@ -603,6 +675,164 @@ static void ozone_input_mask(uint32_t *p, unsigned icon)
          break;
    }
 }
+/* A round-ended arc with shared inner and outer sample angles. */
+static void ozone_icon_arc(uint32_t *p, double radius, double half_width,
+      double start, double sweep)
+{
+   ozone_point_t edge[82];
+   unsigned i;
+   for (i = 0; i <= 40; i++)
+   {
+      double angle = (start + sweep * i / 40) * 0.017453292519943295;
+      double x = cos(angle), y = sin(angle);
+      edge[i].x = 32 + (radius + half_width) * x;
+      edge[i].y = 32 + (radius + half_width) * y;
+      edge[81-i].x = 32 + (radius - half_width) * x;
+      edge[81-i].y = 32 + (radius - half_width) * y;
+      if (!i || i == 40)
+         OZ_DISC(32 + radius*x,32 + radius*y,half_width,false);
+   }
+   OZ_POLY(edge,false);
+}
+
+static void ozone_quick_mask(uint32_t *p, unsigned icon)
+{
+   unsigned i;
+   switch (icon)
+   {
+      case OZONE_SHAPE_SAVESTATE:
+      case OZONE_SHAPE_LOADSTATE:
+         {
+            double sign = icon == OZONE_SHAPE_SAVESTATE ? 1 : -1;
+            double end = 26 + sign * 14;
+            OZ_BOX(32,26,2.7,15,2.7,false);
+            ozone_icon_stroke(p,20,end - sign*12,32,end,2.7);
+            ozone_icon_stroke(p,44,end - sign*12,32,end,2.7);
+            OZ_BOX(32,51,20,2.4,2.4,false);
+         }
+         break;
+      case OZONE_SHAPE_UNDO:
+         ozone_icon_arc(p,17,2.4,-90,256);
+         ozone_icon_stroke(p,33,15,23,15,2.4);
+         ozone_icon_stroke(p,23,15,30,8,2.4);
+         ozone_icon_stroke(p,23,15,30,22,2.4);
+         break;
+      case OZONE_SHAPE_RELOAD:
+         for (i = 0; i < 2; i++)
+         {
+            double side = i ? -1 : 1;
+            double x = 32 + side * 16;
+            double y = 32 - side * 6;
+            ozone_icon_arc(p,17,2.1,195 + i*180,144);
+            ozone_icon_stroke(p,x,y,x - 9*side,y - 2*side,2.1);
+            ozone_icon_stroke(p,x,y,x + 2*side,y - 9*side,2.1);
+         }
+         break;
+      case OZONE_SHAPE_SCREENSHOT:
+         {
+            static const ozone_point_t hump[] = {{23,21},{28,14},{39,14},{44,21}};
+            ozone_icon_face(p,hump,4,1.8);
+            OZ_BOX(32,34,22,15,4,false);
+            OZ_DISC(34,34,11,true);
+            OZ_DISC(34,34,7.2,false);
+            OZ_DISC(17,26,2.2,true);
+         }
+         break;
+      case OZONE_SHAPE_RENAME:
+         {
+            static const ozone_point_t barrel[] = {{14,37},{36,15},{48,27},{26,49}};
+            static const ozone_point_t cap[] = {{40,11},{43,8},{55,20},{52,23}};
+            static const ozone_point_t lead[] = {{12,42},{21,51},{10,53}};
+            ozone_icon_face(p,barrel,4,0.9);
+            ozone_icon_face(p,cap,4,1.1);
+            ozone_icon_face(p,lead,3,1);
+         }
+         break;
+      case OZONE_SHAPE_CHEAT_OPTIONS:
+         {
+            static const ozone_point_t spade[] = {
+               {32,9},{27,16},{13,23},{13,34},{13,45},{25,47},{30,40},
+               {30,45},{28,49},{25,54},{29,54},{35,54},{39,54},
+               {36,49},{34,45},{34,40},{39,47},{51,45},{51,34},
+               {51,23},{37,16},{32,9}
+            };
+            OZ_CONTOUR(spade,false,false);
+         }
+         break;
+      case OZONE_SHAPE_SHADER_OPTIONS:
+         {
+            static const ozone_point_t eye[] = {
+               {8,32},{20,11},{44,11},{56,32},{44,53},{20,53},{8,32}
+            };
+            static const ozone_point_t opening[] = {
+               {13,32},{23,16},{41,16},{51,32},{41,48},{23,48},{13,32}
+            };
+            OZ_CONTOUR(eye,false,false);
+            OZ_CONTOUR(opening,false,true);
+            OZ_DISC(32,32,9,false);
+            OZ_DISC(35,29,3,true);
+         }
+         break;
+      case OZONE_SHAPE_ACHIEVEMENT_LIST:
+         OZ_BOX(32,22,21,10,5,false);
+         OZ_BOX(32,22,17.5,6.5,2,true);
+         ozone_icon_box(p,32,24,13,14,13,13,false);
+         OZ_BOX(32,16,13,6,1,false);
+         OZ_BOX(32,41,2.6,7,1,false);
+         OZ_BOX(32,49,11,2.5,2.5,false);
+         break;
+      case OZONE_SHAPE_REWIND:
+      case OZONE_SHAPE_FRAMESKIP:
+         for (i = 0; i < 2; i++)
+         {
+            double sign = icon == OZONE_SHAPE_REWIND ? -1 : 1;
+            double x = 32 + sign * (i ? 4 : -19);
+            ozone_point_t tri[3];
+            tri[0].x = x; tri[0].y = 18;
+            tri[1].x = x + sign * 17; tri[1].y = 32;
+            tri[2].x = x; tri[2].y = 46;
+            ozone_icon_face(p,tri,3,1.8);
+         }
+         break;
+      case OZONE_SHAPE_LATENCY:
+         OZ_DISC(32,35,18.5,false);
+         OZ_DISC(32,35,15,true);
+         OZ_BOX(32,11,6,2,2,false);
+         ozone_icon_stroke(p,46,16,50,20,1.8);
+         ozone_icon_stroke(p,32,35,40,26,1.9);
+         OZ_DISC(32,35,3.3,false);
+         break;
+      case OZONE_SHAPE_OVERLAY:
+         OZ_BOX(32,28,22,16,3,false);
+         OZ_BOX(32,28,18.5,12.5,1.5,true);
+         OZ_BOX(32,47,3,4,0,false);
+         OZ_BOX(32,51,11,1.8,1.8,false);
+         OZ_BOX(22,31,5.5,1.6,0.8,false);
+         OZ_BOX(22,31,1.6,5.5,0.8,false);
+         OZ_DISC(38,33,2.5,false);
+         OZ_DISC(44,28,2.5,false);
+         break;
+      case OZONE_SHAPE_OVERRIDE:
+         OZ_BOX(32,44,21,1.7,1.7,false);
+         OZ_BOX(13,33,1.7,11,1,false);
+         OZ_BOX(51,33,1.7,11,1,false);
+         OZ_BOX(18,22,6.7,1.7,1.7,false);
+         OZ_BOX(46,22,6.7,1.7,1.7,false);
+         ozone_icon_stroke(p,23,22,37,12,1.8);
+         for (i = 0; i < 3; i++)
+            OZ_DISC(13 + i * 19,44,4.6,false);
+         break;
+      case OZONE_SHAPE_STREAM:
+         OZ_DISC(32,32,5,false);
+         for (i = 0; i < 2; i++)
+         {
+            ozone_icon_arc(p,13,2,180*i - 48.0,96);
+            ozone_icon_arc(p,21,2,180*i - 48.0,96);
+         }
+         break;
+   }
+}
+
 #undef OZ_CONTOUR
 
 static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
@@ -968,6 +1198,7 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
             OZ_BOX(32,32,1,12,1,false);
          }
          break;
+      case OZONE_SHAPE_CORE_OPTIONS:
       case OZONE_TAB_TEXTURE_CONTENTLESS_CORES:
          {
             static const ozone_point_t hull[] = {
@@ -983,6 +1214,16 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
             OZ_POLY(fin,false);
             OZ_POLY(tail,false);
             OZ_POLY(flame,false);
+            if (icon == OZONE_SHAPE_CORE_OPTIONS)
+            {
+               OZ_DISC(29.5,34.5,5,true);
+               for (i = 0; i < 8; i++)
+               {
+                  double a = i * 0.7853981633974483;
+                  OZ_DISC(29.5 + 5*cos(a),34.5 + 5*sin(a),1.25,true);
+               }
+               OZ_DISC(29.5,34.5,2.5,false);
+            }
          }
          break;
       case OZONE_TAB_TEXTURE_EXPLORE:
@@ -995,7 +1236,10 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
          }
          break;
       default:
-         ozone_input_mask(p, icon);
+         if (icon >= OZONE_SHAPE_SAVESTATE)
+            ozone_quick_mask(p, icon);
+         else
+            ozone_input_mask(p, icon);
          break;
    }
 
