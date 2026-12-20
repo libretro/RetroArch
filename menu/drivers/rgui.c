@@ -7176,11 +7176,10 @@ static void rgui_settings_brackets(rgui_t *rgui, const file_list_t *stack,
    unsigned stride = rgui->font_height_stride;
    unsigned x = rgui->term_layout.start_x + rgui->font_width_stride + 1;
    unsigned y = rgui->term_layout.start_y;
-   if (!stack || (stack->size != 2 && stack->size != 3)
+   if (!stack || stack->size < 2
          || !stack->list[1].label
          || !string_is_equal(stack->list[1].label, MENU_ENUM_LABEL_SETTINGS_STR)
-         || (stack->size == 3 && (!stack->list[2].label
-             || !menu_is_grouped_settings_page(stack->list[2].label)))
+         || !menu_settings_groups_at_root(stack, 1)
          || rgui->font_width_stride < 5 || stride < 5)
       return;
    end = MIN(end, rows->size);

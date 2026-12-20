@@ -4226,18 +4226,27 @@ bool menu_driver_disk_index_selectable(void)
 
 bool menu_has_settings_groups(const file_list_t *stack, unsigned root_type)
 {
-   const char *page;
-   if (!stack || !stack->size || stack->list[0].type != root_type)
-      return false;
-   if (stack->size == 1)
-      return true;
-   if (stack->size != 2 || !(page = stack->list[1].label))
-      return false;
-   return menu_is_grouped_settings_page(page);
+   return stack && stack->size && stack->list[0].type == root_type
+       && menu_settings_groups_at_root(stack, 0);
 }
 
-bool menu_is_grouped_settings_page(const char *page)
+/* RGUI keeps Main Menu below Settings on its stack. */
+bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
 {
+   const char *page;
+   if (!stack || root >= stack->size)
+      return false;
+   if (stack->size == root + 1)
+      return true;
+   if (stack->size > root + 3 || !(page = stack->list[root + 1].label))
+      return false;
+   if (stack->size == root + 3)
+   {
+      const char *child = stack->list[root + 2].label;
+      return child && string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
+          && string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR);
+   }
+
    return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LATENCY_SETTINGS_LIST_STR)
@@ -4769,6 +4778,53 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_WIN32_POWER_PLAN_IDLE_DISABLE:
          return 105;
 #endif
+
+      /* Video > Scaling */
+      case MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER:
+      case MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS:
+      case MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING:
+         return 106;
+      case MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX:
+      case MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO:
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X:
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y:
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH:
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT:
+         return 107;
+#ifdef HAVE_COCOATOUCH
+      case MENU_ENUM_LABEL_VIDEO_IOS_MARGIN_LEFT:
+      case MENU_ENUM_LABEL_VIDEO_IOS_MARGIN_RIGHT:
+      case MENU_ENUM_LABEL_VIDEO_IOS_MARGIN_TOP:
+      case MENU_ENUM_LABEL_VIDEO_IOS_MARGIN_BOTTOM:
+         return 108;
+#endif
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X:
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y:
+#ifdef RARCH_MOBILE
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X:
+      case MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y:
+#endif
+         return 109;
+#ifdef HAVE_TEMPORAL_UPSCALER
+      case MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER:
+      case MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY:
+      case MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_PRESET:
+      case MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS:
+      case MENU_ENUM_LABEL_VIDEO_DLSS_NR_SETTINGS:
+         return 110;
+      case MENU_ENUM_LABEL_VIDEO_DLSS_DIRECTORY:
+      case MENU_ENUM_LABEL_VIDEO_FSR_DIRECTORY:
+      case MENU_ENUM_LABEL_VIDEO_XESS_DIRECTORY:
+         return 111;
+#endif
+      case MENU_ENUM_LABEL_VIDEO_VI_WIDTH:
+      case MENU_ENUM_LABEL_VIDEO_VFILTER:
+      case MENU_ENUM_LABEL_VIDEO_SMOOTH:
+         return 112;
+      case MENU_ENUM_LABEL_VIDEO_CROP_OVERSCAN:
+      case MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_TOP:
+      case MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_BOTTOM:
+         return 113;
       default:
          return 7;
    }
