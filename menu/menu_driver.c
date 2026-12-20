@@ -4256,6 +4256,10 @@ bool menu_is_grouped_settings_page(const char *page)
        || (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST_STR)
            && config_get_ptr()->bools.accessibility_enable)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_CAMERA_SETTINGS_LIST_STR)
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_POWER_MANAGEMENT_SETTINGS_LIST_STR)
+#endif
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_DIRECTORY_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
@@ -4430,6 +4434,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_BLUETOOTH_DRIVER:
       case MENU_ENUM_LABEL_WIFI_DRIVER:
          return 32;
+      case MENU_ENUM_LABEL_CAMERA_DEVICE:
       case MENU_ENUM_LABEL_CAMERA_DRIVER:
       case MENU_ENUM_LABEL_LOCATION_DRIVER:
          return 33;
@@ -4747,6 +4752,23 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_RUNTIME_LOG_DIRECTORY:
       case MENU_ENUM_LABEL_LOG_DIR:
          return 102;
+
+      /* Camera */
+      case MENU_ENUM_LABEL_CAMERA_ALLOW:
+      case MENU_ENUM_LABEL_CAMERA_PREVIEW:
+         return 103;
+#ifdef HAVE_GFX_WIDGETS
+      case MENU_ENUM_LABEL_CAMERA_PIP:
+      case MENU_ENUM_LABEL_CAMERA_PIP_CORNER:
+      case MENU_ENUM_LABEL_CAMERA_PIP_SIZE:
+         return 104;
+#endif
+
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+      case MENU_ENUM_LABEL_WIN32_POWER_PLAN:
+      case MENU_ENUM_LABEL_WIN32_POWER_PLAN_IDLE_DISABLE:
+         return 105;
+#endif
       default:
          return 7;
    }
