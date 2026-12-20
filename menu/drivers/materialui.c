@@ -24,6 +24,7 @@
 #include <compat/posix_string.h>
 #include <compat/strcasestr.h>
 #include <compat/strl.h>
+#include <file/archive_mount.h>
 #include <file/file_path.h>
 #include <formats/image.h>
 #include <gfx/math/matrix_4x4.h>
@@ -320,6 +321,9 @@ enum
    MUI_TEXTURE_ACCESSIBILITY,
    MUI_TEXTURE_RECORDING,
    MUI_TEXTURE_CAMERA,
+#ifdef HAVE_ONLINE_UPDATER
+   MUI_TEXTURE_EXPERIMENTAL,
+#endif
    MUI_TEXTURE_SORT,
    MUI_TEXTURE_LOCATION,
 #ifdef HAVE_TRANSLATE
@@ -2529,6 +2533,10 @@ static const char *materialui_texture_path(unsigned id)
          return "accessibility.png";
       case MUI_TEXTURE_RECORDING:
          return "recording.png";
+#ifdef HAVE_ONLINE_UPDATER
+      case MUI_TEXTURE_EXPERIMENTAL:
+         return "experimental.png";
+#endif
       case MUI_TEXTURE_SORT:
          return "sort.png";
       case MUI_TEXTURE_LOCATION:
@@ -4522,6 +4530,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_VIDEO_VULKAN_DRIVER_PATH:
          return MUI_TEXTURE_FILE;
 #endif
+      case MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE:
       case MENU_ENUM_LABEL_VIDEO_ROTATION:
       case MENU_ENUM_LABEL_SCREEN_ORIENTATION:
          return MUI_TEXTURE_RESTART;
@@ -5227,6 +5236,51 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
       case MENU_ENUM_LABEL_MEMORY_SHOW:
          return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_CORE_FIRMWARE_NOTIFICATION_ENABLE:
+         return MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
+      case MENU_ENUM_LABEL_CORE_INFO_CACHE_ENABLE:
+         return MUI_TEXTURE_DATABASE;
+      case MENU_ENUM_LABEL_CORE_INFO_SAVESTATE_BYPASS:
+         return MUI_TEXTURE_SAVE_STATE;
+      case MENU_ENUM_LABEL_SYSTEMFILES_IN_CONTENT_DIR_ENABLE:
+         return MUI_TEXTURE_FOLDER;
+      case MENU_ENUM_LABEL_CORE_OPTION_CATEGORY_ENABLE:
+         return MUI_TEXTURE_CORE_OPTIONS;
+      case MENU_ENUM_LABEL_DRIVER_SWITCH_ENABLE:
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_VIDEO_SHARED_CONTEXT:
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_DUMMY_ON_CORE_SHUTDOWN:
+         return MUI_TEXTURE_POWER_MANAGEMENT;
+#ifndef HAVE_DYNAMIC
+      case MENU_ENUM_LABEL_ALWAYS_RELOAD_CORE_ON_RUN_CONTENT:
+         return MUI_TEXTURE_RESTART;
+#endif
+#ifdef HAVE_CORE_SIGNATURES
+      case MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK:
+         return MUI_TEXTURE_CHECKMARK;
+#endif
+#ifdef HAVE_ONLINE_UPDATER
+      case MENU_ENUM_LABEL_UPDATER_SETTINGS:
+         return MUI_TEXTURE_UPDATER;
+      case MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL:
+         return MUI_TEXTURE_CORES;
+      case MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL:
+         return MUI_TEXTURE_IMAGE;
+      case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE:
+         return MUI_TEXTURE_FOLDER;
+#ifdef HAVE_ASSET_MOUNTS
+      case MENU_ENUM_LABEL_KEEP_ASSETS_IN_ZIP:
+#endif
+      case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_COMPRESS:
+         return MUI_TEXTURE_ARCHIVE;
+      case MENU_ENUM_LABEL_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES:
+         return MUI_TEXTURE_EXPERIMENTAL;
+      case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP:
+         return MUI_TEXTURE_SAVE_STATE;
+      case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE:
+         return MUI_TEXTURE_HISTORY;
+#endif
 #ifdef HAVE_NETWORKING
       case MENU_ENUM_LABEL_NETWORK_ON_DEMAND_THUMBNAILS:
          return MUI_TEXTURE_MIDI_INPUT;
@@ -5284,6 +5338,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLISTS:
       case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLIST_TABS:
          return MUI_TEXTURE_PLAYLIST;
+      case MENU_ENUM_LABEL_CORE_MANAGER_LIST:
       case MENU_ENUM_LABEL_CORE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CORE:
          return MUI_TEXTURE_CORES;
@@ -5537,6 +5592,12 @@ static void materialui_compute_entries_box_default(
 #ifdef HAVE_MICROPHONE
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_MICROPHONE_SETTINGS_LIST_STR)
+#endif
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_CORE_SETTINGS_LIST_STR)
+#ifdef HAVE_ONLINE_UPDATER
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_UPDATER_SETTINGS_LIST_STR)
 #endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_PLAYLIST_SETTINGS_LIST_STR)

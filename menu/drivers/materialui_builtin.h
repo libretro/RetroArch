@@ -1373,6 +1373,9 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
    {
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
+#ifdef HAVE_ONLINE_UPDATER
+      case MUI_TEXTURE_EXPERIMENTAL:
+#endif
       case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:
       case MUI_TEXTURE_CAMERA:
@@ -1882,6 +1885,34 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          memset(row + 32 - width, 0xff, 2 * width * sizeof(*row));
          if (y < 48)
             row[28] = row[35] = y == 39 ? 0xbfffffffu : 0x7fffffffu;
+      }
+      return;
+   }
+#endif
+
+#ifdef HAVE_ONLINE_UPDATER
+   if (id == MUI_TEXTURE_EXPERIMENTAL)
+   {
+      /* Flask with a hollow neck and a solid fill below the meniscus.
+       * The sloped walls widen by half a pixel per row. */
+      mui_icon_category_clear(pixels);
+      for (y = 5; y < 58; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         int slope = MAX(0, y - 23);
+         int outer = y < 11 ? 14 : 10 + slope / 2;
+         int inner = y < 11 || y >= 41 ? 0 : 4 + slope / 2;
+         if (y >= 53)
+            outer = 25 - (y - 53) * (y - 53) / 4;
+         memset(row + 32 - outer, 0xff, (outer - inner) * sizeof(*row));
+         memset(row + 32 + inner, 0xff, (outer - inner) * sizeof(*row));
+         if (y >= 23 && y < 53)
+         {
+            uint32_t edge = (slope & 1) ? 0xbfffffffu : 0x3fffffffu;
+            row[31 - outer] = row[32 + outer] = edge;
+            if (inner)
+               row[31 - inner] = row[32 + inner] = edge ^ 0xff000000u;
+         }
       }
       return;
    }
@@ -3008,6 +3039,9 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          break;
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
+#ifdef HAVE_ONLINE_UPDATER
+      case MUI_TEXTURE_EXPERIMENTAL:
+#endif
       case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:
       case MUI_TEXTURE_CAMERA:
