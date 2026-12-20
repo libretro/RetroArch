@@ -1638,6 +1638,56 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
 #endif
 
+   /* The tap and recording masks are concentric discs and rings.
+    * Swapping axes and reflecting preserve all four sample positions. */
+   if (id == MUI_TEXTURE_TAP || id == MUI_TEXTURE_RECORDING)
+   {
+      bool tap = id == MUI_TEXTURE_TAP;
+      int disc = tap ? 38 * 38 : 48 * 48;
+      int inner = tap ? 68 * 68 : 76 * 76;
+      int outer = tap ? 88 * 88 : 100 * 100;
+      int radius = tap ? 22 : 25;
+      mui_icon_category_clear(pixels);
+      for (y = 0; y < radius; y++)
+         for (x = 0; x <= y; x++)
+         {
+            int dx = 4 * x + 1;
+            int dy = 4 * y + 1;
+            int near2 = dx * dx + dy * dy;
+            int far2 = near2 + 4 * (dx + dy + 2);
+            int edge;
+            unsigned coverage = 4;
+            uint32_t color;
+            if (near2 >= outer)
+               break;
+
+            /* A pixel can cross at most one boundary. If the nearest
+             * and farthest samples straddle it, test the other two. */
+            edge = near2 < disc ? disc : (near2 < inner ? inner : outer);
+            if (far2 >= edge)
+               coverage = 1 + (near2 + 4 * (dx + 1) < edge)
+                     + (near2 + 4 * (dy + 1) < edge);
+            if (edge == inner)
+            {
+               if (coverage == 4)
+                  continue;
+               coverage = 4 - coverage;
+            }
+            color = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+            pixels[(31 - y) * 64 + 31 - x] =
+                  pixels[(31 - y) * 64 + 32 + x] = color;
+            pixels[(32 + y) * 64 + 31 - x] =
+                  pixels[(32 + y) * 64 + 32 + x] = color;
+            if (x == y)
+               continue;
+            pixels[(31 - x) * 64 + 31 - y] =
+                  pixels[(31 - x) * 64 + 32 + y] = color;
+            pixels[(32 + x) * 64 + 31 - y] =
+                  pixels[(32 + x) * 64 + 32 + y] = color;
+         }
+      return;
+   }
+
    if (id == MUI_TEXTURE_LOCK)
    {
       mui_icon_category_clear(pixels);
@@ -1787,9 +1837,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       case MUI_TEXTURE_LIGHTGUN:
 #endif
       case MUI_TEXTURE_MOUSE:
-      case MUI_TEXTURE_TAP:
       case MUI_TEXTURE_VISIBILITY:
-      case MUI_TEXTURE_RECORDING:
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
@@ -1866,11 +1914,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   int r2 = dx * dx + dy * dy;
                   coverage += r2 < 96 * 96 && (dx < 0 || r2 >= 74 * 74);
                }
-               else if (id == MUI_TEXTURE_TAP)
-               {
-                  int r2 = dx * dx + dy * dy;
-                  coverage += r2 < 38 * 38 || (r2 >= 68 * 68 && r2 < 88 * 88);
-               }
                else if (id == MUI_TEXTURE_LEFT_STICK || id == MUI_TEXTURE_RIGHT_STICK)
                {
                   /* Highlight the active side of a pair of sticks. */
@@ -1940,11 +1983,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (ax < 60 && dy >= 80 && dy < 100);
                }
 #endif
-               else if (id == MUI_TEXTURE_RECORDING)
-               {
-                  int r2 = dx * dx + dy * dy;
-                  coverage += r2 <= 48 * 48 || (r2 >= 76 * 76 && r2 <= 100 * 100);
-               }
                else if (id == MUI_TEXTURE_CAMERA)
                {
                   /* Rounded body, raised viewfinder and a cutout around the lens. */
