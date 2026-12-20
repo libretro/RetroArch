@@ -168,14 +168,14 @@ static void menu_mono_x360(uint32_t *p, unsigned side)
 {
    enum
    {
-      X360_STICK, X360_ROCKER, X360_GUIDE, X360_BACK_KEY, X360_START_KEY
+      X360_STICK, X360_ROCKER, X360_GUIDE, X360_BACK_KEY
    };
    static const struct
    {
       unsigned x, y, radius, kind;
    } controls[] = {
-      {60,90,18,X360_STICK}, {160,130,18,X360_STICK}, {92,130,24,X360_ROCKER},
-      {128,92,16,X360_GUIDE}, {102,90,8,X360_BACK_KEY}, {154,90,8,X360_START_KEY}
+      {60,90,18,X360_STICK}, {92,130,24,X360_ROCKER},
+      {128,92,16,X360_GUIDE}, {102,90,8,X360_BACK_KEY}
    };
    unsigned step = 256 / side;
    unsigned k, x, y;
@@ -205,10 +205,18 @@ static void menu_mono_x360(uint32_t *p, unsigned side)
    {
       unsigned cx = controls[k].x, cy = controls[k].y;
       unsigned radius = controls[k].radius;
-      for (y = (cy - radius) / step; y < (cy + radius) / step; y++)
-         for (x = (cx - radius) / step; x < (cx + radius) / step; x++)
+      unsigned kind = controls[k].kind;
+      /* Only the Guide differs above and below its centre. Back and
+       * Start mirror each other across the centre of the controller. */
+      unsigned left = kind == X360_BACK_KEY ? cx - radius : cx;
+      unsigned top = kind == X360_GUIDE ? cy - radius : cy;
+      for (y = top / step; y < (cy + radius) / step; y++)
+         for (x = left / step; x < (cx + radius) / step; x++)
          {
             unsigned i, j, coverage = 0;
+            unsigned mx = (kind == X360_BACK_KEY ? side : 2 * cx / step) - 1 - x;
+            unsigned my = 2 * cy / step - 1 - y;
+            uint32_t color;
             for (j = 0; j < 4; j++)
                for (i = 0; i < 4; i++)
                {
@@ -218,7 +226,7 @@ static void menu_mono_x360(uint32_t *p, unsigned side)
                   int u = MAX(abs(dx), abs(dy));
                   int v = MIN(abs(dx), abs(dy));
                   unsigned alpha = 255;
-                  switch (controls[k].kind)
+                  switch (kind)
                   {
                      case X360_STICK:
                         if (r2 < 17*17*64)
@@ -256,14 +264,24 @@ static void menu_mono_x360(uint32_t *p, unsigned side)
                      default:
                         if (9*dx*dx + 16*dy*dy < 9*8*8*64)
                         {
-                           int dir = controls[k].kind == X360_BACK_KEY ? -dx : dx;
+                           int dir = -dx;
                            alpha = dir >= -2*8 && dir + 2*abs(dy) < 5*8 ? 225 : 0;
                         }
                         break;
                   }
                   coverage += alpha;
                }
-            p[y * side + x] = (((coverage + 8) / 16) << 24) | 0xffffffu;
+            color = (((coverage + 8) / 16) << 24) | 0xffffffu;
+            p[y * side + x] = p[y * side + mx] = color;
+            if (kind != X360_GUIDE)
+               p[my * side + x] = p[my * side + mx] = color;
+            if (kind == X360_STICK)
+            {
+               /* The right stick is 100 units right and 40 down. */
+               uint32_t *right = p + (40 * side + 100) / step;
+               right[y * side + x] = right[y * side + mx] =
+                     right[my * side + x] = right[my * side + mx] = color;
+            }
          }
    }
 }
