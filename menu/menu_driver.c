@@ -16901,7 +16901,8 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
    for (i = 0; i < 4; i++)
       color[i] = color[4 + i] = color[8 + i] = color[12 + i]
             = glyph->rgba[i] * (1.0f / 255.0f);
-   for (i = 0; i <= 6; i++)
+   edge[0] = 0;
+   for (i = 1; i <= 6; i++)
       edge[i] = (int)(glyph->size * i / 6.0f + 0.5f);
    coords.vertices = 4;
    coords.color = color;
