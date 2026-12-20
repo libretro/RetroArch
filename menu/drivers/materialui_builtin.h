@@ -1670,25 +1670,42 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          for (y = 37; y < 42; y++)
             memset(pixels + y * 64 + 33, 0xff, 15 * sizeof(*pixels));
       }
-      /* Only the overlay controls need sampling inside the frame. */
       if (id == MUI_TEXTURE_ONSCREEN_OVERLAY)
-         for (y = 26; y < 42; y++)
-            for (x = 13; x < 51; x++)
+      {
+         /* Each arm is five pixels wide, with half-covered edges
+          * and three-quarter coverage where the arms meet. */
+         for (y = 0; y < 8; y++)
+            for (x = 0; x < 8; x++)
+            {
+               uint32_t *top = pixels + (33 - y) * 64 + 21;
+               uint32_t *bottom = pixels + (34 + y) * 64 + 21;
+               uint32_t color = 0xffffffffu;
+               if (x >= 2 && y >= 2)
+               {
+                  if (x > 2 && y > 2)
+                     break;
+                  color = x == y ? 0xbfffffffu : 0x7fffffffu;
+               }
+               top[-1 - x] = top[x] = bottom[-1 - x] = bottom[x] = color;
+            }
+
+         /* Both round buttons use the same coverage. */
+         for (y = -4; y < 4; y++)
+            for (x = -4; x < 4; x++)
             {
                unsigned coverage = 0;
                int sx, sy;
                for (sy = 1; sy < 4; sy += 2)
                   for (sx = 1; sx < 4; sx += 2)
                   {
-                     int dx = 4 * x + sx - 128;
-                     int dy = 4 * y + sy - 128;
-                     int xpad = abs(dx + 44), ypad = abs(dy - 8);
-                     coverage += (xpad < 32 && ypad < 32 && (xpad < 10 || ypad < 10))
-                           || ((dx - 28) * (dx - 28) + (dy - 24) * (dy - 24) < 16 * 16)
-                           || ((dx - 60) * (dx - 60) + (dy + 8) * (dy + 8) < 16 * 16);
+                     int dx = 4 * x + sx;
+                     int dy = 4 * y + sy;
+                     coverage += dx * dx + dy * dy < 16 * 16;
                   }
-               pixels[y * 64 + x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+               pixels[(38 + y) * 64 + 39 + x] = pixels[(30 + y) * 64 + 47 + x] =
+                     0x00ffffffu | ((coverage * 255 / 4) << 24);
             }
+      }
       return;
    }
 
