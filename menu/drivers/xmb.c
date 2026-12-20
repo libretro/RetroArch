@@ -9597,6 +9597,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    const char *label;
    float scale = 0.75f;
    const char *button;
+   enum menu_button_symbol symbol;
    float width, right, baseline, padding, span, total;
    float limit = VIDEO_SCALE_W(video->dims) * 0.4f;
    xmb_options_hint_mesh_t hint;
@@ -9606,10 +9607,10 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
       return;
    label = msg_hash_to_str(MSG_OZONE_CONFIRM_OPTIONS);
    button = menu_button_label(MENU_ACTION_SEARCH);
-   menu_button_glyph_set(&hint.glyph, menu_button_uses_keyboard(menu_state_get_ptr())
-         ? NULL : button);
+   symbol = button && !menu_button_uses_keyboard(menu_state_get_ptr())
+         ? menu_button_symbol_id(button) : MENU_SYMBOL_NONE;
    hint.glyph.size = MAX(8.0f, xmb->font_size * scale);
-   span = hint.glyph.strokes ? hint.glyph.size : string_is_empty(button) ? 0
+   span = symbol != MENU_SYMBOL_NONE ? hint.glyph.size : string_is_empty(button) ? 0
          : font_driver_get_message_width(xmb->font, button, strlen(button), scale);
    width = font_driver_get_message_width(xmb->font, label, strlen(label), scale);
    right = VIDEO_SCALE_W(video->dims) - MAX(12.0f, xmb->margins_title_left);
@@ -9629,7 +9630,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    {
       span = 0;
       button = NULL;
-      menu_button_glyph_set(&hint.glyph, NULL);
+      symbol = MENU_SYMBOL_NONE;
    }
    if (width <= 0 || width > limit)
       return;
@@ -9663,12 +9664,22 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
             (int)hint.top, VIDEO_SCALE_PACK((int)hint.right - (int)hint.left,
             (int)hint.bottom - (int)hint.top), video->dims, color, NULL);
       gfx_display_blend_begin(display->dispctx, userdata);
-      menu_button_glyph_quads(&hint.glyph, display, userdata, video->dims);
+      if (symbol != MENU_SYMBOL_NONE)
+      {
+         hint.glyph.id = (uint8_t)symbol;
+         menu_button_glyph_quads(&hint.glyph, display, userdata, video->dims);
+      }
    }
    else
    {
       gfx_display_mesh_stream_t stream;
       gfx_display_mesh_draw_t draw = {0};
+      /* Only a visible mesh symbol needs stroke geometry. Text
+       * legends still submit the six backdrop vertices. */
+      if (symbol != MENU_SYMBOL_NONE)
+         menu_button_glyph_set_id(&hint.glyph, symbol);
+      else
+         hint.glyph.strokes = 0;
       stream.write = xmb_options_hint_mesh_write;
       stream.user = &hint;
       stream.vertex_count = (1 + hint.glyph.strokes) * 6;
@@ -9677,7 +9688,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
       gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
    }
    gfx_display_blend_end(display->dispctx, userdata);
-   if (button && !hint.glyph.strokes)
+   if (button && symbol == MENU_SYMBOL_NONE)
       xmb_draw_text(video->xmb_shadows_enable, xmb, video, button,
             hint.glyph.x, baseline, scale, alpha, TEXT_ALIGN_LEFT, video->dims, xmb->font);
    xmb_draw_text(video->xmb_shadows_enable, xmb, video, label,

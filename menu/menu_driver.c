@@ -16644,7 +16644,7 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
    return &shapes[id];
 }
 
-static INLINE void menu_button_glyph_set_id(menu_button_glyph_t *hint,
+void menu_button_glyph_set_id(menu_button_glyph_t *hint,
       enum menu_button_symbol id)
 {
    const menu_button_shape_t *shape = menu_button_shape(id);

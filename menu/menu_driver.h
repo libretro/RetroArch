@@ -1653,10 +1653,11 @@ static INLINE bool menu_button_quads_only(const gfx_display_t *display)
 
 void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
       gfx_display_t *display, void *userdata, unsigned dims);
+void menu_button_glyph_set_id(menu_button_glyph_t *hint, enum menu_button_symbol id);
 void menu_button_glyph_set(menu_button_glyph_t *glyph, const char *button);
 unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices);
 
-/* The footer queues just placement and static shape references.
+/* The footer queues placement, tint and shape metadata.
  * Initialize count and vertices to zero. A NULL batch draws immediately. */
 typedef struct menu_button_batch
 {
