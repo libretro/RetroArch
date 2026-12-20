@@ -53,6 +53,11 @@ int font_renderer_create_default(const font_renderer_driver_t **drv,
       void **handle, const char *font_path, unsigned font_size,
       enum font_atlas_format fmt)
 { (void)drv; (void)handle; (void)font_path; (void)font_size; (void)fmt; return 0; }
+int font_renderer_create_with_preload(const font_renderer_driver_t **drv,
+      void **handle, const char *font_path, unsigned font_size,
+      enum font_atlas_format fmt, bool preload_ascii)
+{ (void)drv; (void)handle; (void)font_path; (void)font_size; (void)fmt;
+  (void)preload_ascii; return 0; }
 int font_renderer_get_message_width(const font_renderer_driver_t *renderer,
       void *renderer_data, const char *msg, size_t msg_len, float scale)
 { (void)renderer; (void)renderer_data; (void)msg; (void)msg_len; (void)scale; return 0; }

@@ -123,6 +123,15 @@ static GLboolean fake_unmap_buffer(GLenum target)
 #include "gl11_fakes.h"
 
 #ifdef GL2_FONT_COVERAGE_TEXTURE
+static GLint    font_alloc_fmt;
+static unsigned font_alloc_dims;
+static void font_capture_alloc(GLuint texture, GLint fmt, GLsizei w, GLsizei h)
+{
+   (void)texture;
+   font_alloc_fmt  = fmt;
+   font_alloc_dims = VIDEO_SCALE_PACK(w, h);
+}
+
 static const void *font_upload_src;
 static void font_capture_upload(GLuint texture, const void *src)
 {
@@ -355,24 +364,22 @@ int main(void)
       free(font.scratch);
 
 #ifdef GL2_FONT_COVERAGE_TEXTURE
-      /* One byte per texel, including zero padding out to the texture.
-       * A partial update starts at the exact atlas texel, even off an
-       * alignment boundary, and needs no staging allocation. */
+      /* One byte per texel, specified from the atlas itself. A partial
+       * update starts at the exact atlas texel, even off an alignment
+       * boundary. Neither needs a staging allocation. */
       font.scratch       = NULL;
       font.scratch_size  = 0;
       font.coverage_only = true;
       atlas.width        = 48;
       atlas.height       = 48;
       memset(atlas_buf, 127, sizeof(atlas_buf));
+      gl11_allocate_texture = font_capture_alloc;
       CHECK(gl2_raster_font_upload_atlas(&font, 0, 0, true)
-            && font.scratch_size == 64 * 64, "single-channel storage");
-      if (font.scratch)
-      {
-         for (i = 0; i < 64 * 64; i++)
-            if (font.scratch[i] != ((i % 64 < 48 && i / 64 < 48) ? 127 : 0))
-               break;
-         CHECK(i == 64 * 64, "coverage and zero padding");
-      }
+            && font_alloc_fmt == GL_R8
+            && font_alloc_dims == VIDEO_SCALE_PACK(48, 48)
+            && !font.scratch && !font.scratch_size,
+            "single-channel storage straight from the atlas");
+      gl11_allocate_texture = NULL;
       gl11_upload_texture = font_capture_upload;
       fail_mallocs = 1;
       CHECK(gl2_raster_font_upload_atlas(&font, VIDEO_SCALE_PACK(3, 5),
