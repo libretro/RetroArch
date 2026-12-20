@@ -676,6 +676,8 @@ struct ozone_handle
       ozone_footer_label_t cycle_thumbnails;
       ozone_footer_label_t fullscreen_thumbnails;
       ozone_footer_label_t reset_to_default;
+      ozone_footer_label_t reset_short;
+      bool compact_reset;
       ozone_footer_label_t combo_left;   /* a combination row: Left chooses what it does */
       ozone_footer_label_t combo_right;  /* ... Right sets its buttons */
       ozone_footer_label_t pad_find;     /* two controllers of one name: a press finds one */
@@ -12704,6 +12706,7 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
       ozone->more_count = 0;
    }
    ozone_cache_footer_label(ozone, &ozone->footer_labels.more, MSG_OZONE_FOOTER_MORE);
+   ozone_cache_footer_label(ozone, &ozone->footer_labels.reset_short, MSG_RESET);
    /* Reserve a stable slot as the confirmation verb changes. */
    ozone->footer_labels.ok.width = 0;
    for (i = 0; i < ARRAY_SIZE(confirm_labels); i++)
@@ -15005,6 +15008,7 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    size_t i;
    size_t slot;
 
+   ozone->footer_labels.compact_reset = false;
    ozone->footer_labels.ok.action   = MENU_ACTION_OK;
    ozone->footer_labels.back.action = MENU_ACTION_CANCEL;
    labels[0]  = &ozone->footer_labels.resume;
@@ -15078,6 +15082,20 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       if (wanted[i])
          total += labels[i]->width + icon_spacer;
    }
+   /* Keep Start discoverable when a shorter Reset label lets every
+    * requested action fit in the footer. */
+   if (ozone->footer_labels.reset_to_default.show && !ozone->more_open
+         && total > x - footer_margin && ozone->footer_labels.reset_short.width > 0)
+   {
+      int saved = ozone->footer_labels.reset_to_default.width
+            - ozone->footer_labels.reset_short.width;
+      if (total - saved <= x - footer_margin)
+      {
+         total -= saved;
+         ozone->footer_labels.compact_reset = true;
+      }
+   }
+
    ozone->footer_labels.more.show = (total > x - footer_margin
          || ozone->footer_labels.sort_by_title.show
          || ozone->footer_labels.restore_playlist_order.show
@@ -15097,7 +15115,9 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
       if (prioritize_manage && slot <= 12)
          i = slot ? slot - 1 : 12;
       label = labels[i];
-      next = x - label->width - icon_spacer;
+      next = x - icon_spacer - ((label == &ozone->footer_labels.reset_to_default
+            && ozone->footer_labels.compact_reset)
+            ? ozone->footer_labels.reset_short.width : label->width);
       if (label == &ozone->footer_labels.combo_right)
          combo_hidden = wanted[i]
                && next - ozone->footer_labels.combo_left.width - icon_spacer
@@ -15602,7 +15622,8 @@ draw_footer:
    if (ozone->footer_labels.reset_to_default.show)
       gfx_display_draw_text(
             ozone->fonts.footer.font,
-            ozone->footer_labels.reset_to_default.str,
+            ozone->footer_labels.compact_reset ? ozone->footer_labels.reset_short.str
+                  : ozone->footer_labels.reset_to_default.str,
             ozone->footer_labels.reset_to_default.x + icon_size + icon_padding_small,
             footer_text_y,
             video_dims,
@@ -17791,6 +17812,8 @@ static enum menu_action ozone_footer_action(
    {
       ozone_footer_label_t *label = labels[i];
       int text_width = label->width;
+      if (label == &ozone->footer_labels.reset_to_default && ozone->footer_labels.compact_reset)
+         text_width = ozone->footer_labels.reset_short.width;
       if (label == &ozone->footer_labels.ok)
          text_width = ozone->footer_labels.confirm[ozone->confirm_action].width;
       if (label == &ozone->footer_labels.ok || label == &ozone->footer_labels.back)

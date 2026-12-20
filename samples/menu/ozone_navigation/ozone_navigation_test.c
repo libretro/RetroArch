@@ -900,6 +900,26 @@ static void check_footer_font_refresh(ozone_handle_t *ozone)
    ozone->fonts.footer.font = NULL;
 }
 
+static void check_compact_reset(ozone_handle_t *ozone)
+{
+   ozone_footer_label_t *reset = &ozone->footer_labels.reset_to_default;
+   ozone->last_scale_factor = 1.0f;
+   ozone->footer_labels.ok.width = ozone->footer_labels.back.width = 30;
+   ozone->footer_labels.reset_short.width = 45;
+   reset->width = 210;
+   reset->show = true;
+   ozone_layout_footer(ozone, 320, 10, 35, 1.6f, 51, false, false);
+   CHECK(ozone->footer_labels.compact_reset && reset->show && !ozone->footer_labels.more.show,
+         "short Reset should keep Start visible");
+   CHECK(ozone_footer_action(ozone, (unsigned)(reset->x + 80)) == MENU_ACTION_START &&
+         ozone_footer_action(ozone, (unsigned)(reset->x + 83)) != MENU_ACTION_START,
+         "short Reset hit area must end with its label");
+   ozone_layout_footer(ozone, 640, 10, 35, 1.6f, 51, false, false);
+   CHECK(!ozone->footer_labels.compact_reset && reset->show && reset->width == 210,
+         "wider layout should restore the full Reset label");
+   memset(&ozone->footer_labels, 0, sizeof(ozone->footer_labels));
+}
+
 static void check_footer(ozone_handle_t *ozone, unsigned width,
       float scale, bool swap)
 {
@@ -2537,6 +2557,7 @@ int main(void)
    size_t i;
    if (!ozone)
       return 1;
+   check_compact_reset(ozone);
    for (i = 0; i < ARRAY_SIZE(widths); i++)
    {
       check_footer(ozone, widths[i], 1.0f, false);
