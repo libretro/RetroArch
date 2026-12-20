@@ -1252,7 +1252,9 @@ static struct { const char *name; const char *data; } test_io_members[] =
 {
    { "root.cfg",
      "a = \"1\"\n#include \"sub.cfg\"\nc = \"3\"\n" },
-   { "sub.cfg", "b = \"2\"\n" },
+   { "sub.cfg", "b = \"2\"\n#include \"empty.cfg\"\n#include \"nested.cfg\"\n" },
+   { "empty.cfg", "# no settings\n" },
+   { "nested.cfg", "nested = \"yes\"\n" },
    { NULL, NULL }
 };
 static int test_io_reads = 0;
@@ -1277,7 +1279,13 @@ static char *test_io_read_file(const char *path, int64_t *len, void *ud)
    return NULL;
 }
 
-static void test_io_free_file(char *buf, void *ud) { free(buf); }
+static int test_io_frees;
+
+static void test_io_free_file(char *buf, void *ud)
+{
+   test_io_frees++;
+   free(buf);
+}
 
 static void test_config_file_per_config_io(void)
 {
@@ -1306,6 +1314,7 @@ static void test_config_file_per_config_io(void)
 
    /* Caller-supplied io: the include resolves. */
    test_io_reads = 0;
+   test_io_frees = 0;
    buf  = strdup(test_io_members[0].data);
    if (!(conf = config_file_new_take_string_with_io(buf, 0,
          "/nowhere/pack.zip#root.cfg", &io)))
@@ -1314,9 +1323,17 @@ static void test_config_file_per_config_io(void)
          || !config_get_entry(conf, "b")
          || !config_get_entry(conf, "c"))
       abort();
-   if (test_io_reads != 1)
+   /* Only the comment-only child can release its input immediately. */
+   if (test_io_reads != 3 || test_io_frees != 1
+         || !config_get_entry(conf, "nested")
+         || !config_get_entry(conf, "nested")->readonly
+         || !config_get_entry(conf, "b")->readonly
+         || config_get_entry(conf, "c")->readonly)
       abort();
    config_file_free(conf);
+
+   if (test_io_frees != test_io_reads)
+      abort();
 
    /* And a path load served entirely by the io, includes and all. */
    if (!(conf = config_file_new_with_io("root.cfg", &io)))
@@ -2028,6 +2045,38 @@ static void test_config_tail_is_single_authority(void)
    remove(main_path);
    printf("[SUCCESS] conf->tail stays authoritative across parse, "
          "include, append and both set paths\n");
+}
+
+static void test_config_include_storage(void)
+{
+   static const char directive[] = "#include \"cfg_missing_path.cfg\"\n";
+   static const char next[] = "later = \"overwrite the stream window\"\n";
+   char input[sizeof(directive)];
+   config_file_stream_t *stream;
+   config_file_t *cfg;
+   char *dumped;
+
+   memcpy(input, directive, sizeof(input));
+   cfg = config_file_new_from_string(input, NULL);
+   memset(input, 'x', sizeof(input));
+   if (!cfg)
+      abort();
+   dumped = cfg_dump_to_string(cfg, false);
+   if (!strstr(dumped, directive))
+      abort();
+   free(dumped);
+   config_file_free(cfg);
+
+   stream = config_file_stream_new(NULL);
+   if (!stream || !config_file_stream_push(stream, directive, sizeof(directive) - 1)
+         || !config_file_stream_push(stream, next, sizeof(next) - 1)
+         || !(cfg = config_file_stream_finish(stream)))
+      abort();
+   dumped = cfg_dump_to_string(cfg, false);
+   if (!strstr(dumped, directive) || !strstr(dumped, next))
+      abort();
+   free(dumped);
+   config_file_free(cfg);
 }
 
 /* Includes are appended through conf->includes_tail rather than by
@@ -2889,6 +2938,7 @@ int main(void)
    test_config_file_separated_runs();
    test_config_file_dump_sort_fallback();
    test_config_tail_is_single_authority();
+   test_config_include_storage();
    test_config_include_order_preserved();
    test_config_set_over_parsed_keys_round_trips();
    test_config_set_insert_is_not_quadratic();

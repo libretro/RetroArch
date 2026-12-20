@@ -63,7 +63,8 @@ const config_file_io_t *config_file_get_io_default(void)
 
 struct config_include_list
 {
-   char *path;
+   const char *path;
+   size_t path_len;
    struct config_include_list *next;
 };
 
@@ -751,7 +752,10 @@ static void config_file_merge_map(config_file_t *dst, config_file_t *src,
 static void config_file_add_child_list(config_file_t *parent,
       config_file_t *child)
 {
-   struct config_entry_list *list = child->entries;
+   /* No entries borrow from an empty child. Let its teardown release
+    * the input and pool without walking or changing the parent. */
+   if (!child->entries)
+      return;
 
    /* The child's entries borrow from buffers the child owns; the
     * entries are pilfered below, so the buffers must move with
@@ -773,13 +777,6 @@ static void config_file_add_child_list(config_file_t *parent,
       ptail->next        = parent->entry_pool;
       parent->entry_pool = child->entry_pool;
       child->entry_pool  = NULL;
-   }
-
-   /* set list readonly */
-   while (list)
-   {
-      list->readonly = true;
-      list           = list->next;
    }
 
    if (parent->entries)
@@ -857,16 +854,27 @@ static void config_file_get_realpath(char *s, size_t len,
    }
 }
 
-static bool config_file_add_sub_conf(config_file_t *conf, char *path,
-      char *s, size_t len, config_file_cb_t *cb)
+static void config_file_add_sub_conf(config_file_t *conf, const char *path,
+      size_t len, bool borrow)
 {
-   struct config_include_list *node = (struct config_include_list*)
-      malloc(sizeof(*node));
-
+   struct config_include_list *node;
+   size_t extra;
+   if (!borrow && len >= (size_t)-1 - sizeof(*node))
+      return;
+   extra = borrow ? 0 : len + 1;
+   node = (struct config_include_list*)malloc(sizeof(*node) + extra);
    if (node)
    {
-      node->next        = NULL;
-      node->path        = path;
+      /* Adopted input survives until teardown. Otherwise keep a copy
+       * after the node, independent of the caller or stream window. */
+      if (!borrow)
+      {
+         memcpy(node + 1, path, extra);
+         path = (const char*)(node + 1);
+      }
+      node->next     = NULL;
+      node->path     = path;
+      node->path_len = len;
 
       /* Order is user-visible - config_file_dump() writes the
        * '#include' lines back in list order - so this appends rather
@@ -878,10 +886,6 @@ static bool config_file_add_sub_conf(config_file_t *conf, char *path,
          conf->includes            = node;
       conf->includes_tail          = node;
    }
-
-   config_file_get_realpath(s, len, path,
-         conf->path);
-   return node != NULL;
 }
 
 size_t config_file_add_reference(config_file_t *conf, char *path)
@@ -977,6 +981,8 @@ static int config_file_parse_buffer(config_file_t *conf,
 {
    char *line = buf;
    size_t hint;
+   /* Mark included entries once, even through nested includes. */
+   bool readonly = conf->include_depth != 0;
 
    if (line && (*line == '#' || *line == '\n' || *line == '\r'))
       line = config_file_skip_header(line);
@@ -1051,7 +1057,7 @@ static int config_file_parse_buffer(config_file_t *conf,
             return -1;
       }
 
-      list->readonly  = false;
+      list->readonly  = readonly;
       list->flags     = base_flags;
       list->next      = NULL;
 
@@ -1199,7 +1205,6 @@ static bool config_file_parse_line(config_file_t *conf,
       size_t len;
       if (!strncmp(comment, "include ", sizeof("include ") - 1))
       {
-         char *path;
          config_file_t sub_conf;
          char *real_path;
          char *include_line = comment + (sizeof("include ")-1);
@@ -1207,17 +1212,11 @@ static bool config_file_parse_line(config_file_t *conf,
          if (conf->include_depth >= MAX_INCLUDE_DEPTH)
             return false;
          value = config_file_extract_value(include_line, &len, NULL);
-         if (!len || !(path = (char*)malloc(len + 1)))
+         if (!len || !(real_path = (char*)malloc(PATH_MAX_LENGTH)))
             return false;
-         memcpy(path, value, len + 1);
-         if (!(real_path = (char*)malloc(PATH_MAX_LENGTH)))
-         {
-            free(path);
-            return false;
-         }
-         if (config_file_add_sub_conf(conf, path,
-                  real_path, PATH_MAX_LENGTH, cb))
-            path = NULL; /* The include list owns the parsed path. */
+         config_file_add_sub_conf(conf, value, len,
+               (p_opts & CONFIG_FILE_PARSE_BORROW) != 0);
+         config_file_get_realpath(real_path, PATH_MAX_LENGTH, value, conf->path);
          config_file_initialize(&sub_conf);
          /* Includes are fetched the same way their parent was. */
          sub_conf.io = conf->io;
@@ -1246,7 +1245,6 @@ static bool config_file_parse_line(config_file_t *conf,
           * there. */
          config_file_deinitialize(&sub_conf);
          free(real_path);
-         free(path);
       }
       else if (!strncmp(comment, "reference ", sizeof("reference ") - 1))
       {
@@ -1401,13 +1399,9 @@ bool config_file_deinitialize(config_file_t *conf)
    inc_tmp = (struct config_include_list*)conf->includes;
    while (inc_tmp)
    {
-      struct config_include_list *hold = NULL;
-      if (inc_tmp->path)
-         free(inc_tmp->path);
-      hold    = (struct config_include_list*)inc_tmp;
-      inc_tmp = inc_tmp->next;
-      if (hold)
-         free(hold);
+      struct config_include_list *next = inc_tmp->next;
+      free(inc_tmp);
+      inc_tmp = next;
    }
 
    path_linked_list_free(conf->references);
@@ -1468,6 +1462,12 @@ bool config_file_append_conf(config_file_t *conf, config_file_t *new_conf)
 {
    if (!new_conf)
       return false;
+
+   if (!new_conf->entries)
+   {
+      config_file_free(new_conf);
+      return true;
+   }
 
    config_file_merge_map(conf, new_conf, true);
 
@@ -2995,7 +2995,7 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
    {
       config_file_dump_line(buf,
             "#include \"", STRLEN_CONST("#include \""),
-            includes->path, strlen(includes->path),
+            includes->path, includes->path_len,
             "\"\n", STRLEN_CONST("\"\n"));
       includes = includes->next;
    }
