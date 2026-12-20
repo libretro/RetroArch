@@ -5544,6 +5544,23 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_SETTINGS_SHOW_AI_SERVICE:
          return MUI_TEXTURE_AI_SERVICE;
 #endif
+      case MENU_ENUM_LABEL_CPU_PERFPOWER:
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_SUSTAINED_PERFORMANCE_MODE:
+         return MUI_TEXTURE_PRIORITY;
+#ifdef HAVE_LAKKA
+      case MENU_ENUM_LABEL_GAMEMODE_ENABLE:
+         return MUI_TEXTURE_CONTROLS;
+#endif
+#ifdef _3DS
+      case MENU_ENUM_LABEL_NEW3DS_SPEEDUP_ENABLE:
+         return MUI_TEXTURE_FAST_FORWARD;
+#endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+      case MENU_ENUM_LABEL_WIN32_POWER_PLAN_IDLE_DISABLE:
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_WIN32_POWER_PLAN:
+#endif
       case MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_POWER_MANAGEMENT:
          return MUI_TEXTURE_POWER_MANAGEMENT;
@@ -5571,6 +5588,17 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_SETTINGS_SHOW_STEAM:
          return MUI_TEXTURE_CORES;
 #endif
+      case MENU_ENUM_LABEL_FRONTEND_LOG_LEVEL:
+         return MUI_TEXTURE_USER_INTERFACE;
+      case MENU_ENUM_LABEL_LIBRETRO_LOG_LEVEL:
+         return MUI_TEXTURE_CORES;
+      case MENU_ENUM_LABEL_LOG_TO_FILE:
+         return MUI_TEXTURE_FILE;
+      case MENU_ENUM_LABEL_LOG_TO_FILE_TIMESTAMP:
+         return MUI_TEXTURE_HISTORY;
+      case MENU_ENUM_LABEL_PERFCNT_ENABLE:
+         return MUI_TEXTURE_QUALITY;
+      case MENU_ENUM_LABEL_LOG_VERBOSITY:
       case MENU_ENUM_LABEL_LOGGING_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_LOGGING:
          return MUI_TEXTURE_LOGGING;
@@ -5843,6 +5871,10 @@ static void materialui_compute_entries_box_default(
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_OVERLAY_MOUSE_SETTINGS_LIST_STR)
 #endif
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_POWER_MANAGEMENT_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_CONFIGURATION_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
