@@ -1861,20 +1861,41 @@ void config_file_reserve(config_file_t *conf, size_t entries)
 static CONFIG_FILE_NOINLINE struct config_entry_list *config_find_entry(
       const config_file_t *conf, const char *key, uint32_t hash)
 {
-   ptrdiff_t idx = RHMAP_IDX_FULL(conf->entries_map, hash, key);
-   return idx < 0 ? NULL : conf->entries_map[idx];
+   struct config_entry_list **map = conf->entries_map;
+   uint32_t mask;
+   uint32_t i;
+   if (!map)
+      return NULL;
+   /* Follow rhmap's linear probe without the insert/delete paths.
+    * A zero hash ends the chain. Equal hashes still require a key
+    * comparison, and a mismatch must continue to the next slot. */
+   mask = (uint32_t)RHMAP_MAX(map);
+   for (i = hash & mask; RHMAP_KEY(map, i); i = (i + 1) & mask)
+   {
+      if (RHMAP_KEY(map, i) == hash)
+      {
+         const char *stored = RHMAP_KEY_STR(map, i);
+         if (!stored || !strcmp(stored, key))
+            return map[i];
+      }
+   }
+   return NULL;
 }
 
 struct config_entry_list *config_get_entry_len(
       const config_file_t *conf, const char *key, size_t key_len)
 {
+   if (!RHMAP_LEN(conf->entries_map))
+      return NULL;
    return config_find_entry(conf, key, config_hash_span(key, key_len));
 }
 
 CONFIG_FILE_NOINLINE struct config_entry_list *config_get_entry(
       const config_file_t *conf, const char *key)
 {
-   return config_get_entry_len(conf, key, strlen(key));
+   if (!RHMAP_LEN(conf->entries_map))
+      return NULL;
+   return config_find_entry(conf, key, config_hash_span(key, strlen(key)));
 }
 
 /**

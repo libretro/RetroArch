@@ -387,6 +387,38 @@ static void test_config_file_high_bit_bytes_smoke(void)
    printf("[SUCCESS] high-bit byte in config parsed without crash\n");
 }
 
+/* These keys have the same internal hash on little-endian hosts.
+ * Exercise the read probe across growth and deletion of the first
+ * key, which can move the second key into its slot. */
+static void test_config_lookup_collision(void)
+{
+   static const char first[] = "option_77876";
+   static const char second[] = "option_152064";
+   config_file_t *cfg = config_file_new_alloc();
+   struct config_entry_list *entry;
+   if (!cfg || config_get_entry(cfg, first)
+         || config_get_entry_len(cfg, second, sizeof(second) - 1))
+      abort();
+   config_set_string(cfg, first, "first");
+   if (config_get_entry(cfg, second))
+      abort();
+   config_set_string(cfg, second, "second");
+   config_file_reserve(cfg, 1024);
+   config_set_string(cfg, second, "changed");
+   entry = config_get_entry_len(cfg, second, sizeof(second) - 1);
+   if (!entry || strcmp(entry->value, "changed")
+         || !config_get_entry(cfg, first)
+         || strcmp(config_get_entry(cfg, first)->value, "first"))
+      abort();
+   config_unset(cfg, first);
+   if (config_get_entry(cfg, first) || config_get_entry(cfg, second) != entry)
+      abort();
+   config_unset(cfg, second);
+   if (config_get_entry(cfg, second))
+      abort();
+   config_file_free(cfg);
+}
+
 static void test_config_file_hash_map_agreement(void)
 {
    /* Every parsed key must resolve through the same internal hash
@@ -2659,6 +2691,7 @@ int main(void)
    test_config_file_high_bit_bytes_smoke();
    test_config_key_scan();
    test_config_value_scan();
+   test_config_lookup_collision();
    test_config_file_hash_map_agreement();
    test_config_file_stream_matches_from_string();
    test_config_file_stream_nul_ends_stream();
