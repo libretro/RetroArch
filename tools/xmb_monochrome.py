@@ -2217,13 +2217,203 @@ def game_boy_paths(system, content):
                     yield box(x, y, 4, 4)
 
 
+def ds_paths(system, content):
+    """Reuse the hardware contours, retaining variant-specific framing."""
+    ds = system.endswith(" DS") or "Download Play" in system
+    dsi = "DSi" in system
+    new = "New Nintendo" in system
+    beta = "(BETA)" in system
+    download = "Download Play" in system and not beta
+    large = system in ("Nintendo - Nintendo 3DS (DLC)", "Nintendo - Nintendo 3DS (Digital)")
+    card = "(AR Cards)" in system
+    gift = "(Pre Install)" in system
+    plain = system.endswith("3DS")
+    scale = 1
+    cx = 128
+    if beta:
+        scale, cx = (0.815, 79) if content else (0.875, 84.5)
+        for radius in (8, 29, 50, 71):
+            wave = arc(249, 128, radius, 1.5, 2.5, 32)
+            if radius > 8:
+                wave += arc(249, 128, radius-10, 2.5, 1.5, 32)
+            else:
+                wave.append((249, 128))
+            yield wave
+    elif download:
+        scale = 256/176
+    elif large:
+        scale = 256/(184 if content else 200)
+    elif content and plain:
+        scale = 216/184
+
+    def place(path):
+        return [(cx+(x-128)*scale, 128+(y-128)*scale) for x, y in path]
+
+    def dot(x, y, r):
+        return place(arc(x, y, r, 0, 4, 48)[:-1])
+
+    if content and card:
+        yield box(54, 10, 148, 236, 14)
+        yield box(66, 29, 124, 199)
+        yield [(88, 91), (110, 58), (169, 71), (169, 123), (147, 156), (88, 144)]
+        yield box(92, 179, 73, 32, 16)
+        yield box(96, 183, 65, 24, 12)
+    elif content and gift:
+        yield (arc(80, 64, 8, 2, 3) + [(144, 56), (184, 96)]
+               + arc(176, 192, 8, 0, 1) + arc(80, 192, 8, 1, 2))
+        yield [(136, 64), (176, 104)] + arc(144, 96, 8, 1, 2)
+    elif content and download:
+        yield (arc(11, 11, 11, 2, 3) + arc(245, 11, 11, 3, 4)
+               + arc(245, 245, 11, 0, 1) + [(42, 256), (0, 225)])
+        yield box(21, 53, 214, 182, 12)
+        yield box(28, 58, 200, 172, 12)
+    elif content:
+        # 3DS cartridges have a projecting tab. The DS label has a bevel.
+        left = 40 if ds or dsi else 36
+        shell = arc(left+4, 40, 4, 2, 3)
+        if ds or dsi:
+            shell += arc(212, 40, 4, 3, 4)
+        else:
+            shell += arc(216, 40, 4, 3, 4) + arc(216, 68, 4, 0, 1) + [(212, 72)]
+        shell += arc(208 if not (ds or dsi) else 212, 216, 4, 0, 1)
+        yield place(shell + arc(left+24, 196, 24, 1, 2))
+        for inset in (0, 8):
+            x = left+16+inset
+            right = left+160-inset
+            bottom = 204-inset
+            bevel = 20 if not inset else 16
+            yield place(arc(x+4, 56+inset, 4, 2, 3)
+                        + arc(right-4, 56+inset, 4, 3, 4)
+                        + arc(right-4, bottom-4, 4, 0, 1)
+                        + [(x+bevel, bottom), (x, bottom-bevel)])
+    else:
+        if ds:
+            for y in (40, 136):
+                yield place(box(40, y, 176, 82 if y == 40 else 80, 2))
+                yield place(box(88, y+12, 80, 60))
+            yield place(box(40, 122, 176, 14, 7))
+            for y in (198, 206):
+                yield dot(182, y, 2)
+        else:
+            left = 28 if new or dsi else 32
+            top = 20 if not large else 28
+            yield place(arc(left+12, top+12, 12, 2, 3)
+                        + arc(244-left, top+12, 12, 3, 4)
+                        + [(256-left, 84), (252-left, 84), (252-left, 92),
+                           (256-left, 92), (256-left, 120), (left, 120),
+                           (left, 92), (left+4, 92), (left+4, 84), (left, 84)])
+            yield place(box(left, 120, 256-2*left, 108 if large else 116, 12))
+            width = 104 if dsi else (136 if new or large else 128)
+            yield place(box(128-width/2, top+14, width, 78))
+            width = 112 if new or large else 104
+            yield place(box(128-width/2, 144 if dsi else (138 if large else 140), width, 74 if large else 80))
+            camera = 128 if dsi else top+7
+            yield dot(128, camera, 4)
+            if dsi or new or large:
+                yield dot(138, camera, 2)
+            if dsi:
+                yield dot(60, 216, 4)
+                yield dot(196, 208, 4)
+                yield dot(196, 220, 4)
+            else:
+                yield dot(48 if new or large else 56, 156, 12)
+                if new or large:
+                    yield dot(196, 144, 4)
+                    yield dot(196, 200, 4)
+                    yield dot(196, 212, 4)
+                    yield place(box(120, 216 if large else 224, 16, 8, 4))
+                else:
+                    for x in (76, 112, 148):
+                        yield place(box(x, 224, 32, 8))
+                    yield dot(196, 224, 4)
+        x, y = (60, 168) if ds or dsi else ((48, 188) if new or large else (56, 192))
+        arm = (arc(10, -2, 2, 3, 4) + arc(10, 2, 2, 0, 1)) if ds else [(12, -4), (12, 4)]
+        cross = []
+        for _ in range(4):
+            cross = [(b, -a) for a, b in cross] + [(4, -4)] + arm
+        yield place([(x+a, y+b) for a, b in cross])
+        x, y = (194, 168) if ds else ((206, 166) if new or large or dsi else (202, 162))
+        for dx, dy in ((12, 0), (-12, 0), (0, 12), (0, -12)):
+            yield dot(x+dx, y+dy, 6)
+
+    # Badges use the same local coordinates on screens and labels.
+    cy = 128 if content else (82 if ds else 76)
+    size = 1 if not content else 1.6
+    if download:
+        size = 0.7 if not content else 0.9
+        cy = 144 if content else 78
+    elif large:
+        size = 1.25 if content else 0.7
+    elif "(DLC)" in system:
+        size = 1.9 if content else 1.05
+
+    if "Deprecated" not in system and ("Digital" in system or "(DLC)" in system):
+        cy -= 5*size
+
+    def badge(path):
+        return place([(128+x*size, cy+y*size) for x, y in path])
+
+    if card and not content:
+        yield box(108, 44, 40, 64, 4)
+        yield [(115, 64), (122, 53), (141, 57), (141, 74), (134, 84), (115, 80)]
+        yield box(116, 92, 24, 10, 5)
+        yield box(118, 94, 20, 6, 3)
+    elif gift:
+        cy, size = (150, 1.18) if content else (74, 1)
+        for x in (-24, 8):
+            yield badge(box(x, -9, 16, 34, 3))
+        yield badge(box(-4, -9, 8, 34))
+        loop = (curve((0, -18), (-7, -24), (-12, -27), (-17, -23))
+                + curve((-17, -23), (-23, -17), (-15, -12), (-10, -13))[1:])
+        yield badge(loop + [(-x, y) for x, y in reversed(loop)][:-1])
+        for sign in (-1, 1):
+            yield badge([(sign*x, y) for x, y in curve((2, -16), (13, -25), (18, -19), (11, -16))])
+    elif "Decrypted" in system:
+        size = 2 if content else 1
+        yield badge(box(-18, -1, 36, 22, 2))
+        yield badge(arc(0, -10, 14, 2, 4, 32) + arc(0, -10, 8, 4, 2, 32)
+                    + [(-8, -1), (-14, -1)])
+    elif system.startswith("Source Code") or "Dev ROMs" in system:
+        dev = "Dev ROMs" in system
+        size = (1.25 if content else 1) if dev else (1.14 if content else 0.78)
+        bracket = [(-40, -2), (-20, -11), (-20, -5), (-34, 0), (-20, 5), (-20, 11), (-40, 2)]
+        for sign in (-1, 1):
+            yield badge([(sign*x, y) for x, y in bracket])
+        if dev:
+            yield badge(arc(2, -7, 12, 3.5, 5.15) + [(-7, 19), (-15, 15), (-9, -1)]
+                        + arc(2, -7, 12, 1.7, 3) + [(-2, -11), (0, -6), (6, -7)])
+        else:
+            yield badge([(-10, 20), (4, -20), (10, -20), (-4, 20)])
+    elif download or "Digital" in system or "(DLC)" in system:
+        deprecated = "Deprecated" in system
+        if deprecated:
+            size = 1.75 if content else 1
+            yield badge([(-6, -30), (6, -30), (6, -10), (14, -10), (0, 6),
+                         (-14, -10), (-6, -10)])
+            yield badge([(x, y+14) for x, y in rounded_cross(0, 0, 12, 1.8, True)])
+        elif download:
+            yield badge([(-10, -22), (10, -22), (10, -2), (20, -2),
+                         (0, 16), (-20, -2), (-10, -2)])
+            yield badge(box(-20, 16, 40, 9, 4.5))
+        else:
+            yield badge(arc(-4, -21, 4, 2, 3) + arc(4, -21, 4, 3, 4)
+                        + [(8, 3), (20, 3), (0, 27), (-20, 3), (-8, 3)])
+            yield badge(box(-20, 31, 40, 4, 2))
+            yield badge([(22, 15), (22, 11), (26, 11), (26, 15),
+                         (30, 15), (30, 19), (26, 19), (26, 23), (22, 23),
+                         (22, 19), (18, 19), (18, 15)])
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
                         r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
-    if re.fullmatch(r"(?:Source Code - )?Nintendo - Game Boy(?: Color| Advance"
+    if re.fullmatch(r"(?:(?:Source Code|Unofficial) - )?Nintendo - (?:New )?Nintendo "
+                    r"(?:3DS|DSi?)(?: .*)?", system):
+        paths = ds_paths(system, name.endswith("-content.png"))
+    elif re.fullmatch(r"(?:Source Code - )?Nintendo - Game Boy(?: Color| Advance"
                     r"(?: [(](?:Multiboot|Play-Yan|Video|e-Reader)[)])?)?", system):
         paths = game_boy_paths(system, name.endswith("-content.png"))
     elif system in ("SNK - Neo Geo", "SNK - Neo Geo CD",
