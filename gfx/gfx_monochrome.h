@@ -13,6 +13,7 @@
 #define GFX_MONO_STRIDE 56
 struct gfx_mono_work
 {
+   /* Keep first. xmb_monochrome_image transfers ownership via pixels. */
    uint32_t pixels[GFX_MONO_SIDE * GFX_MONO_SIDE];
    uint8_t counts[GFX_MONO_SIDE * 8];
 };

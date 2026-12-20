@@ -93,14 +93,10 @@ bool xmb_monochrome_image(const char *filename, struct texture_image *img)
       free(work);
       return false;
    }
-   /* Scaling and queued uploads take ownership of the pixel buffer. */
-   img->pixels = (uint32_t*)malloc(sizeof(work->pixels));
-   if (img->pixels)
-   {
-      memcpy(img->pixels, work->pixels, sizeof(work->pixels));
-      img->width = img->height = GFX_MONO_SIDE;
-   }
-   free(work);
-   return img->pixels != NULL;
+   /* Pixels are the first member, so scaling or a queued upload
+    * can free the original allocation through img->pixels. */
+   img->pixels = work->pixels;
+   img->width = img->height = GFX_MONO_SIDE;
+   return true;
 }
 #endif
