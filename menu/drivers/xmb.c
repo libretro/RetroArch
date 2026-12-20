@@ -6152,8 +6152,21 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
    float ticker_bottom_fade_alpha    = 0.0f;
    float sublabel_x                  = node->x + xmb->margins_screen_left +
          xmb->icon_spacing_horizontal + xmb->margins_label_left;
-   float sublabel_y                  = xmb->margins_screen_top +
-         node->y + (xmb->margins_label_top * 3.5f);
+   float sublabel_offset             = xmb->margins_label_top * 3.5f;
+   float sublabel_y;
+
+   if (xmb->use_ps3_layout)
+   {
+      float descender = xmb->font && xmb->font->metrics.descender > 0
+         ? xmb->font->metrics.descender : xmb->font_size * 0.25f;
+      float ascender = xmb->font2 && xmb->font2->metrics.ascender > 0
+         ? xmb->font2->metrics.ascender : xmb->font2_size * 0.8f;
+      /* The selected title's baseline is one label margin above the node. */
+      sublabel_offset = MAX(xmb->font_size * 0.9f,
+            descender + ascender + MAX(1.0f, xmb->font_size * 0.1f))
+         - xmb->margins_label_top;
+   }
+   sublabel_y = xmb->margins_screen_top + node->y + sublabel_offset;
 
    entry_sublabel[0]                 = '\0';
    entry_sublabel_top_fade[0]        = '\0';
@@ -6173,8 +6186,9 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
 
       line_ticker_smooth.field_dims           = VIDEO_SCALE_PACK(
             (unsigned)sublabel_width,
-            (xmb->icon_spacing_vertical * ((1 + xmb->under_item_offset) - xmb->active_item_factor)) -
-               (xmb->margins_label_top * 3.5f) - xmb->under_item_offset);
+            (unsigned)MAX(1.0f,
+               (xmb->icon_spacing_vertical * ((1 + xmb->under_item_offset) - xmb->active_item_factor))
+                  - sublabel_offset - xmb->under_item_offset));
 
       line_ticker_smooth.src_str              = sublabel;
       line_ticker_smooth.dst_str              = entry_sublabel;
@@ -6339,9 +6353,8 @@ XMB_NOINLINE static int xmb_draw_item(
 
    draw_alpha  = node->alpha;
    label_alpha = node->label_alpha;
-   /* Lift passive Settings text from 0.75 to 0.90 over the waves.
-    * Keep both animation endpoints and apply the edge fade below. */
-   if (ctx->settings_page)
+   /* PSP keeps its Settings contrast lift; PS3 retains the passive focus level. */
+   if (ctx->settings_page && !xmb->use_ps3_layout)
       label_alpha += 0.8f * label_alpha * (1.0f - label_alpha);
 
    tmp[0] = '\0';

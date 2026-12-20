@@ -54,6 +54,7 @@ static const char *hint_name;
 static float hint_scale;
 static unsigned context_action_calls;
 static unsigned sublabel_draws;
+static bool sublabel_unicode;
 static float sublabel_y;
 static float sublabel_x, parent_x, parent_y, parent_alpha;
 static unsigned caption_draws;
@@ -253,6 +254,7 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
    if (strstr(text, "Core: fixture"))
    {
       sublabel_draws++;
+      sublabel_unicode = strstr(text, "\xe6\x97\xa5\xe6\x9c\xac") != NULL;
       sublabel_y = y;
       sublabel_x = x;
    }
@@ -571,6 +573,7 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    menu_file_list_cbs_t cbs;
    float color[16] = {0};
    unsigned narrow;
+   bool saved_ps3 = xmb->use_ps3_layout;
 
    memset(&node, 0, sizeof(node));
    memset(&ctx, 0, sizeof(ctx));
@@ -616,6 +619,27 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
          "drawing must not write animation subjects");
    CHECK(measured_alpha > 0 && measured_alpha < node.label_alpha,
          "edge fading must still affect rendered text");
+   ctx.settings_page = true;
+   ctx.video_dims = VIDEO_SCALE_PACK(1280,720);
+   video.menu.xmb_vertical_fade_factor = 0;
+   xmb->use_ps3_layout = true;
+   node.label_alpha = 0.75f;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(fabsf(measured_alpha - 0.75f) < 0.0001f && node.label_alpha == 0.75f,
+         "passive PS3 Settings labels keep their focus opacity without changing tween subjects");
+   node.label_alpha = 1;
+   xmb_draw_item(&ctx, 1, 1);
+   CHECK(measured_alpha == 1, "selected PS3 Settings text retains full opacity");
+   node.label_alpha = 0.75f;
+   xmb->use_ps3_layout = false;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(fabsf(measured_alpha - 0.9f) < 0.0001f, "PSP retains its Settings contrast lift");
+   ctx.settings_page = false;
+   ctx.video_dims = VIDEO_SCALE_PACK(400,240);
+   video.menu.xmb_vertical_fade_factor = 100;
+   xmb->use_ps3_layout = saved_ps3;
+   node.label_alpha = 0.8f;
+   xmb_draw_item(&ctx, 1, 0);
    CHECK(label_pixels == 212, "label must stop before setting value with a gap");
    CHECK(value_pixels == 112, "value must fit remaining screen width");
    narrow = value_pixels;
@@ -693,6 +717,69 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    CHECK(value_requests == 1, "ordinary rows must request their values again");
    list->list[1].userdata = NULL;
    list->list[1].actiondata = NULL;
+}
+
+static void xmb_test_description_spacing(void)
+{
+   static xmb_handle_t handle;
+   static font_data_t primary, secondary;
+   static const font_renderer_t renderer = {
+      NULL, NULL, NULL, "spacing", NULL, NULL, NULL, xmb_test_text_width, NULL
+   };
+   xmb_node_t node = {0};
+   xmb_draw_ctx_t ctx = {0};
+   video_frame_info_t video = {0};
+   unsigned layout, smooth, icons;
+   memset(&handle, 0, sizeof(handle));
+   primary.metrics.descender = 6;
+   secondary.renderer = &renderer;
+   secondary.metrics.ascender = 14;
+   secondary.metrics.height = 24;
+   handle.font = &primary; handle.font2 = &secondary;
+   handle.font_size = 32; handle.font2_size = 22;
+   handle.alpha = handle.alpha_list = 1;
+   handle.margins_screen_top = 100; handle.margins_screen_left = 40;
+   handle.margins_label_top = 32.0f / 3;
+   handle.margins_label_left = 60;
+   handle.icon_size = 100;
+   handle.icon_spacing_vertical = 64;
+   handle.icon_spacing_horizontal = 128;
+   handle.under_item_offset = 5; handle.active_item_factor = 3;
+   node.y = 192;
+   ctx.xmb = &handle; ctx.video_info = &video; ctx.p_anim = anim_get_ptr();
+   ctx.video_dims = video.dims = VIDEO_SCALE_PACK(1280,720);
+   for (layout = 0; layout < 2; layout++)
+      for (smooth = 0; smooth < 2; smooth++)
+         for (icons = 0; icons < 2; icons++)
+         {
+            float title_y = 100 + node.y - handle.margins_label_top;
+            handle.use_ps3_layout = layout != 0;
+            sublabel_draws = 0;
+            xmb_draw_item_sublabel(&ctx, &node, "Core: fixture\nLocalized description \xe6\x97\xa5\xe6\x9c\xac",
+                  TICKER_TYPE_BOUNCE, 80, smooth != 0, icons != 0, 1, 900);
+            CHECK(sublabel_draws == 1 && sublabel_unicode,
+                  "basic and smooth descriptions retain their multiline localized text");
+            CHECK(sublabel_x == 40 + 128 + 60 - (icons ? 0 : 100),
+                  "description keeps the title column with or without entry icons");
+            if (layout)
+               CHECK(sublabel_y - title_y > 28 && sublabel_y - title_y < 30,
+                     "PS3 description sits directly below the title with room for descenders");
+            else
+               CHECK(fabsf(sublabel_y - (100 + node.y + handle.margins_label_top * 3.5f)) < 0.001f,
+                     "PSP description retains its existing vertical position");
+         }
+   handle.use_ps3_layout = true;
+   primary.metrics.descender = 12;
+   secondary.metrics.ascender = 34;
+   xmb_draw_item_sublabel(&ctx, &node, "Core: fixture", TICKER_TYPE_BOUNCE, 80, false, true, 1, 900);
+   CHECK(sublabel_y - (100 + node.y - handle.margins_label_top) >= 48,
+         "tall custom font metrics prevent title and description overlap");
+   handle.font = handle.font2 = NULL;
+   xmb_draw_item_sublabel(&ctx, &node, "Core: fixture", TICKER_TYPE_BOUNCE, 80, false, true, 1, 900);
+   CHECK(sublabel_y - (100 + node.y - handle.margins_label_top) > 28
+         && sublabel_y - (100 + node.y - handle.margins_label_top) < 30,
+         "missing font metrics retain a bounded fallback description gap");
+   free(handle.wrap_scratch); handle.wrap_scratch = NULL; handle.wrap_scratch_cap = 0;
 }
 
 static void xmb_test_controls_setting(const char *path)
@@ -3277,6 +3364,7 @@ int main(int argc, char **argv)
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
    file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   xmb_test_description_spacing();
    xmb_test_browser_preview(xmb, &lists);
    xmb_test_settings_parent();
    xmb_test_selection_glow();
