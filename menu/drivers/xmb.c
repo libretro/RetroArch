@@ -4632,37 +4632,30 @@ static bool xmb_mono_upload(struct gfx_mono_work *work,
 static size_t xmb_core_mono_index(const char *display, unsigned platform)
 {
    const char *alias, *suffix;
-   char filename[NAME_MAX_LENGTH];
-   size_t i, len;
+   size_t i;
    if (string_is_empty(display))
       return ARRAY_SIZE(xmb_mono_icons);
 
    alias = menu_core_playlist_alias(display);
    if (alias)
    {
-      fill_pathname_join_delim(filename, alias, "png", '.', sizeof(filename));
-      i = xmb_mono_find(filename);
+      i = xmb_mono_find_png(alias, strlen(alias), false);
       if (i < ARRAY_SIZE(xmb_mono_icons))
          return i;
    }
 
-   len = strlen(display);
-   suffix = strstr(display, " (");
-   for (;;)
+   if (isupper((unsigned char)display[0]) || isdigit((unsigned char)display[0]))
    {
-      if (len && len + sizeof(".png") <= sizeof(filename)
-            && (isupper((unsigned char)display[0]) || isdigit((unsigned char)display[0])))
+      i = xmb_mono_find_png(display, strlen(display), false);
+      if (i < ARRAY_SIZE(xmb_mono_icons))
+         return i;
+      suffix = strstr(display, " (");
+      if (suffix)
       {
-         memcpy(filename, display, len);
-         memcpy(filename + len, ".png", sizeof(".png"));
-         i = xmb_mono_find(filename);
+         i = xmb_mono_find_png(display, (size_t)(suffix - display), false);
          if (i < ARRAY_SIZE(xmb_mono_icons))
             return i;
       }
-      if (!suffix)
-         break;
-      len = suffix - display;
-      suffix = NULL;
    }
    if (!platform)
    {

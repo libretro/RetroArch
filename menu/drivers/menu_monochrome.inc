@@ -23,12 +23,30 @@ static size_t xmb_mono_find(const char *name)
    return ARRAY_SIZE(xmb_mono_icons);
 }
 
+/* Entries in a bucket have exactly len bytes before ".png". */
+static size_t xmb_mono_find_png(const char *name, size_t len, bool paired)
+{
+   size_t i, end;
+   if (!len || len >= ARRAY_SIZE(xmb_mono_png_offsets) - 1)
+      return ARRAY_SIZE(xmb_mono_icons);
+   end = xmb_mono_png_offsets[len + 1];
+   for (i = xmb_mono_png_offsets[len]; i < end; i++)
+   {
+      unsigned entry = xmb_mono_png_ids[i];
+      unsigned index = entry & 0x7fff;
+      const char *key = xmb_mono_name(index);
+      if (*key == *name && (!paired || (entry & 0x8000))
+            && !memcmp(name, key, len))
+         return index;
+   }
+   return ARRAY_SIZE(xmb_mono_icons);
+}
+
 /* Only paired system artwork can override a platform alias. An arbitrary
  * playlist name must not select a settings or navigation glyph. */
 unsigned menu_playlist_icon_id(const char *name)
 {
    unsigned platform;
-   char filename[128];
    size_t len, index;
    if (string_is_empty(name))
       return MENU_PLATFORM_NONE;
@@ -36,14 +54,7 @@ unsigned menu_playlist_icon_id(const char *name)
    if (platform && string_is_equal_noncase(name, menu_platform_names[platform]))
       return platform;
    len = strlen(name);
-   if (len + sizeof("-content.png") > sizeof(filename))
-      return platform;
-   memcpy(filename, name, len);
-   memcpy(filename + len, "-content.png", sizeof("-content.png"));
-   if (xmb_mono_find(filename) == ARRAY_SIZE(xmb_mono_icons))
-      return platform;
-   memcpy(filename + len, ".png", sizeof(".png"));
-   index = xmb_mono_find(filename);
+   index = xmb_mono_find_png(name, len, true);
    /* Keep the platform for theme colours and console views. */
    return index < ARRAY_SIZE(xmb_mono_icons)
          ? ((unsigned)index + 1) * MENU_PLATFORM_COUNT + platform : platform;
@@ -52,7 +63,6 @@ unsigned menu_playlist_icon_id(const char *name)
 static size_t menu_mono_index(unsigned id)
 {
    const char *name;
-   char filename[128];
    if (!id)
       return ARRAY_SIZE(xmb_mono_icons);
    if (id >= MENU_PLATFORM_COUNT)
@@ -72,14 +82,7 @@ static size_t menu_mono_index(unsigned id)
       default:
          name = menu_platform_names[id];
          if (*name != '~')
-         {
-            size_t len = strlen(name);
-            if (len + sizeof(".png") > sizeof(filename))
-               return ARRAY_SIZE(xmb_mono_icons);
-            memcpy(filename, name, len);
-            memcpy(filename + len, ".png", sizeof(".png"));
-            name = filename;
-         }
+            return xmb_mono_find_png(name, strlen(name), false);
          break;
    }
    return xmb_mono_find(name);

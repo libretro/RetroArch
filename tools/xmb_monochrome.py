@@ -346,6 +346,26 @@ static INLINE const char *PREFIX_name(size_t i)
             print("   " + ", ".join(map(str, bounds[i:i+12])) + ",", file=out)
         print("};", file=out)
 
+        # Group PNG indices by basename length. Bit 15 marks a matching
+        # content icon so playlists never select an unpaired menu glyph.
+        names = {name for name, _, _ in index}
+        png = [(name[:-4], i) for i, (name, _, _) in enumerate(index)
+               if name.endswith(".png")]
+        if len(index) >= 32768:
+            raise ValueError("Too many Monochrome icons")
+        offsets, ids = [], []
+        for length in range(max(len(base) for base, _ in png) + 1):
+            offsets.append(len(ids))
+            for base, i in png:
+                if len(base) == length:
+                    ids.append(i | (0x8000 if base + "-content.png" in names else 0))
+        offsets.append(len(ids))
+        for label, values in (("png_offsets", offsets), ("png_ids", ids)):
+            print("\nstatic const uint16_t xmb_mono_%s[] = {" % label, file=out)
+            for i in range(0, len(values), 12):
+                print("   " + ", ".join(map(str, values[i:i+12])) + ",", file=out)
+            print("};", file=out)
+
 
 def write_table(filename, prefix, drawings):
     with filename.open("w", encoding="utf-8", newline="\n") as out:
