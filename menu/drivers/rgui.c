@@ -7200,21 +7200,23 @@ static void rgui_settings_brackets(rgui_t *rgui, const file_list_t *stack,
    {
       unsigned group = menu_settings_group(rows, i);
       size_t first = i;
-      bool top = !i || menu_settings_group(rows, i - 1) != group;
-      bool bottom;
+      bool top = i != begin || !i || menu_settings_group(rows, i - 1) != group;
+      bool bottom, active;
       unsigned height;
-      uint16_t color;
       while (++i < end && menu_settings_group(rows, i) == group)
          ;
-      bottom = i == rows->size || menu_settings_group(rows, i) != group;
+      bottom = i < end || i == rows->size || menu_settings_group(rows, i) != group;
       height = (unsigned)(i - first) * stride;
-      color = selection >= first && selection < i
-            ? rgui->colors.hover_color : rgui->colors.disabled_color;
-      rgui_diagram_rect(rgui, dims, x, y + top, 1, height - top - bottom, color);
-      if (top)
-         rgui_diagram_rect(rgui, dims, x + 1, y + 1, 2, 1, color);
-      if (bottom)
-         rgui_diagram_rect(rgui, dims, x + 1, y + height - 2, 2, 1, color);
+      active = selection >= first && selection < i;
+
+      /* Reserve the bracket shape for focus, even on monochrome themes. */
+      rgui_diagram_rect(rgui, dims, x, y + top, active ? 2 : 1,
+            height - top - bottom,
+            active ? rgui->colors.hover_color : rgui->colors.disabled_color);
+      if (active && top)
+         rgui_diagram_rect(rgui, dims, x + 2, y + 1, 1, 1, rgui->colors.hover_color);
+      if (active && bottom)
+         rgui_diagram_rect(rgui, dims, x + 2, y + height - 2, 1, 1, rgui->colors.hover_color);
       y += height;
    }
 }
