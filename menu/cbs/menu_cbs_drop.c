@@ -133,12 +133,30 @@ static int action_drop_load_content(const char *path,
          label, type, idx, entry_idx, true);
 }
 
+#ifdef HAVE_AUDIOMIXER
+static int action_drop_mixer_slot(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx,
+      const struct string_list *payload)
+{
+   return payload->size == 1 && menu_mixer_load_slot(
+         type - MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN, payload->elems[0].data)
+         ? 0 : -1;
+}
+#endif
+
 int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,
       const char *path, const char *label, unsigned type, size_t idx)
 {
    if (!cbs)
       return -1;
 
+#ifdef HAVE_AUDIOMIXER
+   if (type - MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN < AUDIO_MIXER_MAX_STREAMS)
+   {
+      BIND_ACTION_DROP(cbs, action_drop_mixer_slot);
+      return 0;
+   }
+#endif
    if (cbs->enum_idx == MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST)
    {
       BIND_ACTION_DROP(cbs, action_drop_content_scan);

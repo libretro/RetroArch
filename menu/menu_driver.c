@@ -83,6 +83,9 @@
 #include "../tasks/task_content.h"
 #include "../tasks/task_powerstate.h"
 #include "../tasks/tasks_internal.h"
+#ifdef HAVE_AUDIOMIXER
+#include "../tasks/task_audio_mixer.h"
+#endif
 #ifdef HAVE_NETWORKING
 #include "../tasks/task_file_transfer.h"
 #include <vfs/vfs_implementation.h>
@@ -10230,6 +10233,112 @@ bool menu_driver_copy_viewer_image(void)
    return false;
 }
 
+#ifdef HAVE_AUDIOMIXER
+static void menu_mixer_load_failed(void)
+{
+   const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+}
+
+#ifdef HAVE_NETWORKING
+static retro_task_t *menu_mixer_downloads[AUDIO_MIXER_MAX_STREAMS];
+
+static void menu_mixer_downloaded(retro_task_t *task, void *data,
+      void *userdata, const char *error)
+{
+   audio_mixer_stream_params_t *params = (audio_mixer_stream_params_t*)userdata;
+   http_transfer_data_t *response = (http_transfer_data_t*)data;
+   unsigned slot = params->slot_selection_idx;
+   if (menu_mixer_downloads[slot] == task)
+   {
+      bool ok = false;
+      menu_mixer_downloads[slot] = NULL;
+      if (!error && response && response->status >= 200 && response->status < 300
+            && response->data && response->len)
+      {
+         params->buf = response->data;
+         params->bufsize = response->len;
+         ok = audio_driver_mixer_add_stream(params);
+      }
+      if (!ok)
+         menu_mixer_load_failed();
+   }
+   free(params->basename);
+   free(params);
+}
+#endif
+
+bool menu_mixer_load_slot(unsigned slot, const char *source)
+{
+   if (slot >= AUDIO_MIXER_MAX_STREAMS || string_is_empty(source))
+      return false;
+#ifdef HAVE_NETWORKING
+   if (menu_content_url(source, strlen(source)))
+   {
+      char path[PATH_MAX_LENGTH];
+      size_t len = strcspn(source, "?#");
+      audio_mixer_stream_params_t *params;
+      enum audio_mixer_type type;
+      retro_task_t *task;
+      if (len >= sizeof(path))
+         goto failed;
+      memcpy(path, source, len);
+      path[len] = 0;
+      type = audio_driver_mixer_type_for_extension(path_get_extension(path));
+      if (type == AUDIO_MIXER_TYPE_NONE)
+         goto failed;
+      params = (audio_mixer_stream_params_t*)calloc(1, sizeof(*params));
+      if (!params)
+         goto failed;
+      params->basename = strdup(path_basename_nocompression(path));
+      params->volume = 1.0f;
+      params->slot_selection_type = AUDIO_MIXER_SLOT_SELECTION_MANUAL;
+      params->slot_selection_idx = slot;
+      params->stream_type = AUDIO_STREAM_TYPE_USER;
+      params->state = AUDIO_STREAM_STATE_STOPPED;
+      params->type = type;
+      task = params->basename ? (retro_task_t*)task_push_http_transfer(
+            source, true, NULL, menu_mixer_downloaded, params) : NULL;
+      if (!task)
+      {
+         free(params->basename);
+         free(params);
+         goto failed;
+      }
+      menu_mixer_downloads[slot] = task;
+      return true;
+   }
+#endif
+   if (audio_driver_mixer_extension_supported(path_get_extension(source))
+         && path_is_valid(source) && !path_is_directory(source)
+         && task_push_audio_mixer_load(source, NULL, NULL, false,
+               AUDIO_MIXER_SLOT_SELECTION_MANUAL, slot))
+   {
+#ifdef HAVE_NETWORKING
+      menu_mixer_downloads[slot] = NULL;
+#endif
+      return true;
+   }
+failed:
+   menu_mixer_load_failed();
+   return false;
+}
+
+static unsigned menu_selected_mixer_slot(void)
+{
+   struct menu_state *menu = &menu_driver_state;
+   file_list_t *list;
+   if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list
+         || menu_input_dialog_get_display_kb())
+      return AUDIO_MIXER_MAX_STREAMS;
+   list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   if (!list || menu->selection_ptr >= list->size)
+      return AUDIO_MIXER_MAX_STREAMS;
+   return list->list[menu->selection_ptr].type - MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN;
+}
+#endif
+
 bool menu_driver_paste_load_content(void)
 {
    char path[PATH_MAX_LENGTH];
@@ -10238,6 +10347,18 @@ bool menu_driver_paste_load_content(void)
    bool file_reference = false;
    bool viewer = menu_paste_viewer_active();
 
+#ifdef HAVE_AUDIOMIXER
+   unsigned slot = menu_selected_mixer_slot();
+   if (!viewer && slot < AUDIO_MIXER_MAX_STREAMS)
+   {
+      char *file = frontend_clipboard_get_file();
+      if ((file || menu_driver_read_clipboard_path(path))
+            && slot == menu_selected_mixer_slot())
+         menu_mixer_load_slot(slot, file ? file : path);
+      free(file);
+      return true;
+   }
+#endif
    if (!viewer && !menu_selected_load_content())
       return false;
    {
@@ -17472,6 +17593,11 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
 #ifdef HAVE_NETWORKING
       if (drop->url)
       {
+#ifdef HAVE_AUDIOMIXER
+         if (menu_selected_mixer_slot() < AUDIO_MIXER_MAX_STREAMS)
+            menu_entry_drop(menu->selection_ptr, &drop->files);
+         else
+#endif
          if (menu_selected_load_content())
             menu_request_content_url(drop->files.elems[0].data, false, menu->selection_ptr);
          return;
@@ -17511,6 +17637,12 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
 #ifdef HAVE_NETWORKING
          if (drop->url)
          {
+#ifdef HAVE_AUDIOMIXER
+            if (list->list[row.index].type - MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN
+                  < AUDIO_MIXER_MAX_STREAMS)
+               menu_entry_drop(row.index, &drop->files);
+            else
+#endif
             if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
                menu_request_content_url(drop->files.elems[0].data, false, row.index);
             return;

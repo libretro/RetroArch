@@ -1441,6 +1441,9 @@ bool menu_path_clipboard_shortcut(bool paste);
 bool menu_path_setting_supported(const rarch_setting_t *setting);
 int menu_path_setting_apply(rarch_setting_t *setting);
 bool menu_path_setting_store(rarch_setting_t *setting, const char *path);
+#ifdef HAVE_AUDIOMIXER
+bool menu_mixer_load_slot(unsigned slot, const char *source);
+#endif
 bool menu_driver_paste_load_content(void);
 unsigned menu_http_directory_rows(file_list_t *list);
 bool menu_driver_copy_viewer_image(void);

@@ -1345,6 +1345,9 @@ bool audio_driver_enable_callback(void);
 
 bool audio_driver_disable_callback(void);
 
+#ifdef HAVE_AUDIOMIXER
+enum audio_mixer_type audio_driver_mixer_type_for_extension(const char *ext);
+#endif
 bool audio_driver_mixer_extension_supported(const char *ext);
 
 void audio_driver_dsp_filter_free(void);

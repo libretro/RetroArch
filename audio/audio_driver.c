@@ -14786,49 +14786,54 @@ bool audio_driver_get_devices_list(void **data)
 }
 
 #ifdef HAVE_AUDIOMIXER
-bool audio_driver_mixer_extension_supported(const char *ext)
+enum audio_mixer_type audio_driver_mixer_type_for_extension(const char *ext)
 {
 #ifdef HAVE_RVORBIS
    if (string_is_equal_noncase("ogg", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_OGG;
 #endif
 #ifdef HAVE_RMODTRACKER
    if (string_is_equal_noncase("mod", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_MOD;
    if (string_is_equal_noncase("s3m", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_MOD;
    if (string_is_equal_noncase("xm", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_MOD;
 #endif
 #ifdef HAVE_RFLAC
    if (string_is_equal_noncase("flac", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_FLAC;
 #endif
 #ifdef HAVE_RMP3
    if (string_is_equal_noncase("mp3", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_MP3;
 #endif
 #ifdef HAVE_RAAC
 #ifdef HAVE_RMP4
    if (string_is_equal_noncase("m4a", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_M4A;
 #endif
    if (string_is_equal_noncase("aac", ext)
          || string_is_equal_noncase("loas", ext)
          || string_is_equal_noncase("latm", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_M4A;
 #endif
 #ifdef HAVE_ROPUS
    if (string_is_equal_noncase("opus", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_OPUS;
 #endif
 #if defined(HAVE_RWEBM) && (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS))
    if (string_is_equal_noncase("weba", ext))
-      return true;
+      return AUDIO_MIXER_TYPE_WEBA;
 #endif
    if (string_is_equal_noncase("wav", ext))
-      return true;
-   return false;
+      return AUDIO_MIXER_TYPE_WAV;
+   return AUDIO_MIXER_TYPE_NONE;
+}
+
+bool audio_driver_mixer_extension_supported(const char *ext)
+{
+   return audio_driver_mixer_type_for_extension(ext) != AUDIO_MIXER_TYPE_NONE;
 }
 
 /* The stream table is held by whoever changes it - the main thread and
