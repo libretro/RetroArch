@@ -1371,6 +1371,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 {
    switch (i)
    {
+      case MUI_TEXTURE_FAST_FORWARD:
+         return 64;
       case MUI_TEXTURE_POINTER:
          return MENU_POINTER_SIZE;
       case MUI_TEXTURE_SWITCH_ON:
@@ -1442,6 +1444,24 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          break;
       case MUI_TEXTURE_UPDATER:
          mui_icon_last_arrows(pixels, 1);
+         break;
+      case MUI_TEXTURE_FAST_FORWARD:
+         {
+            /* Two play triangles with a one-pixel alpha ramp on the slopes. */
+            unsigned x, y;
+            for (y = 0; y < 64; y++)
+            {
+               int dy = y < 32 ? 31 - y : y - 32;
+               for (x = 0; x < 64; x++)
+               {
+                  int dx = (int)x - (x < 32 ? 6 : 32);
+                  int edge = 120 - 6 * dy - 5 * dx;
+                  unsigned a = dx < 0 || edge <= 0 ? 0
+                        : edge >= 6 ? 255 : (unsigned)edge * 255 / 6;
+                  pixels[y * 64 + x] = 0x00ffffffu | (a << 24);
+               }
+            }
+         }
          break;
       case MUI_TEXTURE_HISTORY:
          mui_icon_history_symbol(pixels);

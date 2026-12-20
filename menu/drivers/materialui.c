@@ -314,6 +314,7 @@ enum
    MUI_TEXTURE_DISK,
    MUI_TEXTURE_EJECT,
    MUI_TEXTURE_CHECKMARK,
+   MUI_TEXTURE_FAST_FORWARD,
    MUI_TEXTURE_LAST
 };
 
@@ -2449,6 +2450,8 @@ static const char *materialui_texture_path(unsigned id)
          return "eject.png";
       case MUI_TEXTURE_CHECKMARK:
          return "menu_check.png";
+      case MUI_TEXTURE_FAST_FORWARD:
+         return "fast_forward.png";
       case MUI_TEXTURE_TAKE_SCREENSHOT:
          return "take_screenshot.png";
       case MUI_TEXTURE_CONFIGURATIONS:
@@ -4169,7 +4172,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_HISTORY;
       case MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FRAME_THROTTLE:
-         return MUI_TEXTURE_HISTORY;
+         return MUI_TEXTURE_FAST_FORWARD;
       case MENU_ENUM_LABEL_DRIVER_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
          return MUI_TEXTURE_CORE_OPTIONS;
