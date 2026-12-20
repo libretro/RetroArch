@@ -34,7 +34,7 @@ static void xmb_mono_key(uint32_t *pixels, bool hover)
       }
    }
    for (y = 32; y < GFX_MONO_SIDE - 32; y++)
-      memcpy(pixels + y * GFX_MONO_SIDE, pixels + (GFX_MONO_SIDE - 32) * GFX_MONO_SIDE,
+      memmove(pixels + y * GFX_MONO_SIDE, pixels + (GFX_MONO_SIDE - 32) * GFX_MONO_SIDE,
             GFX_MONO_SIDE * sizeof(*pixels));
 }
 
