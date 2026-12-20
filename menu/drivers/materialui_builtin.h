@@ -2413,7 +2413,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
        * Coordinates use sixteenths of a pixel. Each ray is a capsule
        * with a 2.5 px radius and endpoints at 21.5 and 26.5 px. */
       mui_icon_category_clear(pixels);
-      for (y = 0; y < 32; y++)
+      for (y = 0; y < 29; y++)
          for (x = 0; x <= y; x++)
          {
             int dx, dy;
@@ -2432,6 +2432,10 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   for (dx = x0; dx <= x1; dx += 2)
                      coverage += dx * dx + dy * dy < 224 * 224;
             }
+            /* Between the caps the axial ray covers two full pixels
+             * and half of the third on each side. */
+            else if (x0 < 40 && y0 >= 344 && y1 <= 424)
+               coverage = x < 2 ? 64 : 32;
             else if (x0 < 40 && y1 > 344 - 40 && y0 < 424 + 40)
             {
                for (dy = y0; dy <= y1; dy += 2)
@@ -2440,6 +2444,14 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   for (dx = x0; dx <= x1; dx += 2)
                      coverage += dx * dx + along * along < 40 * 40;
                }
+            }
+            /* Between the diagonal caps, dy - dx can be at most 56.
+             * At pixel offsets 3 and 4 the 8x8 grid excludes a corner
+             * of 1+2+3 samples or includes only 1+2+3+4, respectively. */
+            else if (y0 - x1 < 57 && x0 + y0 >= 486 && x1 + y1 <= 600)
+            {
+               int d = y - x;
+               coverage = d < 3 ? 64 : (d == 3 ? 58 : 10);
             }
             /* Diagonal coordinates scale distances by sqrt(2).
              * Round the radius up to 57 for the bounds test only. */
