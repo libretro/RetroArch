@@ -9453,7 +9453,7 @@ static void xmb_action_bar_update(xmb_handle_t *xmb, unsigned dims)
             && VIDEO_POS_Y(xmb->pointer.pos) < (int)VIDEO_SCALE_H(dims);
       if (!xmb->action_bar_active || mouse_hover
             || (xmb->pointer.flags & (MENU_INP_PTR_FLG_ACTIVE | MENU_INP_PTR_FLG_PRESSED)))
-         xmb_action_bar_activity(xmb);
+         xmb->action_bar_last_activity = menu_driver_get_current_time();
       xmb->action_bar_active = true;
    }
    else
