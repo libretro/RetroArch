@@ -1488,6 +1488,124 @@ def ps_playlist_paths(name):
         yield from place(face_symbols(), 128, 35 if ps4 else 41, 1 if ps4 else 1.2, 127.5)
 
 
+def pocketstation_paths(content, mascot):
+    # The sideways content view has a larger bezel and no keypad.
+    if content:
+        side = (curve((93, 48), (52, 62), (26, 99), (26, 142), 36)
+                + [(26, 186), (41, 186)] + arc(46, 201, 5, 2, 1.14)
+                + curve((45, 206), (71, 212), (98, 214), (128, 214)))
+        tab = curve((128, 42), (116, 42), (108, 44), (99.5, 46))
+        rim = (curve((128, 67), (116, 67), (103, 66), (100, 64))
+               + curve((100, 64), (97, 62), (95, 55), (93, 48)))
+        bezel = (curve((128, 80), (108, 80), (78, 82), (69, 86))
+                 + curve((69, 86), (55, 92), (54.5, 104), (54.5, 143))
+                 + curve((54.5, 143), (54.5, 199), (55, 202), (128, 202)))
+        yield rim + side + mirrored(rim + side)
+        tab += curve((99.5, 46), (101, 52), (102, 57), (104, 59)) + [(128, 62)]
+        yield tab + mirrored(tab)
+        yield bezel + mirrored(bezel)
+        yield box(76, 93, 104, 99, 4)
+        if mascot:
+            # Preserve the original LCD pixel grid on the alternate playlist.
+            for x, y, w, h in ((0,7,1,6), (17,7,1,6), (1,13,16,1),
+                               (2,8,2,2), (14,8,2,2), (6,3,5,1),
+                               (5,10,1,1), (6,11,2,1), (8,10,1,1),
+                               (9,11,2,1), (11,10,1,1)):
+                yield box(92+4*x, 115+4*y, 4*w, 4*h)
+            for x, y, w, h in ((1,6,5,1), (2,3,1,2), (3,2,1,1),
+                               (4,1,1,1), (5,0,1,1), (6,1,1,2)):
+                block = box(92+4*x, 115+4*y, 4*w, 4*h)
+                yield block
+                yield mirrored(block)
+        return
+
+    tab = curve((128, 16), (119, 16), (112, 17), (108, 19)) + [(111, 28), (128, 30)]
+    yield tab + mirrored(tab)
+    top = (curve((128, 34), (107, 34), (107, 33), (104, 20))
+           + curve((104, 20), (75, 30), (56, 55), (56, 89), 32)
+           + [(56, 117), (67, 117), (67, 128)]
+           + curve((67, 128), (67, 134), (111, 137), (128, 137)))
+    yield top + mirrored(top)
+    bezel = (curve((128, 43), (80, 43), (76, 46), (76, 86))
+             + curve((76, 86), (76, 129), (76, 129), (128, 129)))
+    yield bezel + mirrored(bezel)
+    yield box(92, 52, 72, 69, 3)
+    lower = (curve((128, 141), (101, 141), (86, 138), (68, 135))
+             + arc(68, 129, 6, 1, 2) + [(62, 121), (56, 121)]
+             + arc(128, 161, 72, 2, 1, 48))
+    yield lower + mirrored(lower)
+    for x, y, r in ((81, 169, 7), (107, 155, 7), (104, 188, 7),
+                    (130, 174, 7), (176, 168, 10)):
+        yield arc(x, y, r, 0, 4, 48)[:-1]
+    foot = (curve((56, 185), (63, 206), (79, 222), (101, 231))
+            + [(65, 224)] + arc(68, 212, 12, 1.16, 2))
+    yield foot
+    yield mirrored(foot)
+    base = (curve((128, 237), (101, 237), (77, 232), (62, 226))
+            + curve((62, 230), (77, 236), (101, 241), (128, 241)))
+    yield base + mirrored(base)
+
+
+def mobile_paths(content):
+    if content:
+        yield (arc(80, 57, 16, 2, 3) + arc(160, 57, 16, 3, 4)
+               + [(176, 102), (192, 119), (192, 134), (183, 134),
+                  (183, 149), (192, 157)]
+               + curve((192, 192), (152, 184), (104, 184), (64, 192)))
+        yield (curve((64, 200), (104, 192), (152, 192), (192, 200))
+               + arc(183, 206, 9, 0, 1) + arc(73, 206, 9, 1, 2))
+    else:
+        side = (arc(30, 41, 11, 3, 2.2)
+                + curve((19.54, 37.6), (9, 69), (9, 105), (19.54, 136.4))
+                + arc(30, 133, 11, 1.8, 1))
+        yield side + mirrored(side)
+        yield box(47, 41, 172, 92)
+        yield curve((22, 75), (29, 76), (29, 98), (22, 99))
+        for y in (48, 72, 90, 109):
+            skew = (87-y)*0.12
+            yield [(x-abs(skew)+(v-y)*skew/40, v) for x, v in box(231, y, 4, 15, 1)]
+        grip = (arc(30, 132, 18, 1, 1.7)
+                + curve((14, 140), (10, 168), (11, 193), (20, 219))
+                + arc(30, 215, 11, 1.76, 1))
+        yield grip + mirrored(grip)
+        key = arc(36, 173, 3, 2, 3) + [(42, 170), (48, 176.5), (42, 183)] + arc(36, 180, 3, 1, 2)
+        for _ in range(4):
+            yield key
+            key = [(53.5-(y-176.5), 176.5+(x-53.5)) for x, y in key]
+        for x, y in ((202, 163), (189, 177), (216, 177), (202, 191)):
+            yield arc(x, y, 7, 0, 4, 40)[:-1]
+        for x in (57, 181, 211):
+            yield box(x, 210, 13, 7, 3.5)
+        yield box(81, 177, 94, 34, 17)
+        mark = (curve((108, 181), (117, 189), (117, 199), (108, 207))
+                + curve((111, 208), (121, 199), (121, 189), (111, 180)))
+        yield mark
+        yield mirrored(mark)
+    for path in face_symbols():
+        cx, cy, scale = (120, 115, 1.5) if content else (133, 87, 1.2)
+        yield [(cx+(x-128)*scale, cy+(y-127.5)*scale) for x, y in path]
+
+
+def electronic_book_paths(content):
+    if content:
+        yield box(50, 28, 20, 200)
+        yield ([(75, 28), (144, 28), (144, 112), (162, 95), (180, 112), (180, 28)]
+               + arc(196, 38, 10, 3, 4) + arc(196, 218, 10, 0, 1) + [(75, 228)])
+        return
+    yield box(32, 12, 168, 232)
+    yield box(51, 25, 133, 166)
+    yield box(54, 177, 127, 5)
+    for x in (61, 170):
+        for r in (15, 7):
+            yield arc(x, 222, r, 0, 4, 56)[:-1]
+    for x, y in ((43, 210), (81, 233), (189, 210)):
+        yield arc(x, y, 4, 0, 4, 32)[:-1]
+    yield (curve((205, 12), (208, 15), (216, 16), (224, 16))
+           + curve((224, 240), (216, 240), (208, 241), (205, 244)))
+    yield arc(211, 135, 7, -1, 1, 24)
+    yield arc(218, 156, 7, 1, 3, 24)
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     if console:
@@ -1496,6 +1614,12 @@ def asset_paths(name):
     elif name.startswith(("Sony - PlayStation (PS one Classics)", "Sony - PlayStation 3 (",
                           "Unofficial - Sony - PlayStation 3 (", "Unofficial - Sony - PlayStation 4 (")):
         paths = ps_playlist_paths(name)
+    elif name.startswith(("Sony - PocketStation", "Sony - PlayStation (PocketStation)")):
+        paths = pocketstation_paths(name.endswith("-content.png"), "(PocketStation)" in name)
+    elif name.startswith("Sony - PlayStation Mobile (PSN)"):
+        paths = mobile_paths(name.endswith("-content.png"))
+    elif name.startswith("Non Redump - Sony Electronic Book"):
+        paths = electronic_book_paths(name.endswith("-content.png"))
     elif "Sony - PlayStation Portable" in name:
         paths = psp_paths(name)
     elif name.startswith("Sony - PlayStation Vita"):
