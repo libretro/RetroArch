@@ -18097,9 +18097,8 @@ static int ozone_pointer_up(void *userdata,
             if (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
                ozone_go_to_sidebar(ozone, ozone_collapse_sidebar, sidebar_tag);
             /* Otherwise, select current category */
-            else if (
-                     ozone->pointer_categories_selection
-                  != ozone->categories_selection_ptr)
+            else if ((ozone->flags2 & OZONE_FLAG2_POINTER_ON_CATEGORY)
+                  && ozone->pointer_categories_selection != ozone->categories_selection_ptr)
             {
                unsigned horizontal_list_size = (unsigned)ozone->horizontal_list.size;
 
