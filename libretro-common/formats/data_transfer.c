@@ -939,9 +939,9 @@ void data_transfer_window_punch(data_transfer_t *dt, size_t from,
    t = (to / dt->page) * dt->page;
    if (t <= f)
       return;
-   /* A hole confined to the permanent head cannot affect a later
-    * extension, which always starts at or above the current keep. */
-   if (t > dt->keep)
+   /* Only a hole in the filled window can invalidate bytes used
+    * for head growth. Future extensions fill from whi onwards. */
+   if (t > dt->wlo && f < dt->whi)
       dt->window_punched = 1;
    if (f < dt->readable_head)
       dt->readable_head = f;
