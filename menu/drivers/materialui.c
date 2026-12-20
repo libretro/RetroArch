@@ -4142,6 +4142,98 @@ static uint8_t materialui_count_sublabel_lines(
          sublabel_width_max / (int)mui->font_data.hint.glyph_width));
 }
 
+/* Category actions and their visibility switches share the same artwork.
+ * The entry callback ID is available at layout time, after list insertion. */
+static unsigned materialui_category_icon(enum msg_hash_enums id)
+{
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE:
+         return MUI_TEXTURE_SETTINGS;
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY:
+         return MUI_TEXTURE_IMAGE;
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
+         return MUI_TEXTURE_FOLDER;
+      case MENU_ENUM_LABEL_VIDEO_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
+         return MUI_TEXTURE_VIDEO;
+      case MENU_ENUM_LABEL_AUDIO_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_AUDIO:
+         return MUI_TEXTURE_MUSIC;
+      case MENU_ENUM_LABEL_INPUT_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_INPUT:
+         return MUI_TEXTURE_CONTROLS;
+      case MENU_ENUM_LABEL_LATENCY_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_LATENCY:
+         return MUI_TEXTURE_HISTORY;
+      case MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_FRAME_THROTTLE:
+         return MUI_TEXTURE_HISTORY;
+      case MENU_ENUM_LABEL_DRIVER_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
+         return MUI_TEXTURE_CORE_OPTIONS;
+      case MENU_ENUM_LABEL_PLAYLIST_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_PLAYLISTS:
+         return MUI_TEXTURE_PLAYLIST;
+      case MENU_ENUM_LABEL_CORE_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_CORE:
+         return MUI_TEXTURE_CORES;
+      case MENU_ENUM_LABEL_SAVING_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_SAVING:
+         return MUI_TEXTURE_SAVE_STATE;
+      case MENU_ENUM_LABEL_RECORDING_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_RECORDING:
+         return MUI_TEXTURE_VIDEO;
+      case MENU_ENUM_LABEL_CAMERA_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_CAMERA:
+         return MUI_TEXTURE_TAKE_SCREENSHOT;
+      case MENU_ENUM_LABEL_CONFIGURATION_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_CONFIGURATION:
+         return MUI_TEXTURE_CONFIGURATIONS;
+      case MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY:
+         return MUI_TEXTURE_SETTINGS;
+#ifdef HAVE_TRANSLATE
+      case MENU_ENUM_LABEL_AI_SERVICE_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_AI_SERVICE:
+         return MUI_TEXTURE_INFO;
+#endif
+      case MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_POWER_MANAGEMENT:
+         return MUI_TEXTURE_BATTERY_100;
+      case MENU_ENUM_LABEL_BLUETOOTH_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_BLUETOOTH:
+         return MUI_TEXTURE_NETPLAY;
+#ifdef HAVE_NETWORKING
+      case MENU_ENUM_LABEL_NETWORK_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_NETWORK:
+         return MUI_TEXTURE_NETPLAY;
+#endif
+#ifdef HAVE_CHEEVOS
+      case MENU_ENUM_LABEL_RETRO_ACHIEVEMENTS_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_ACHIEVEMENTS:
+         return MUI_TEXTURE_ADD_TO_FAVORITES;
+#endif
+      case MENU_ENUM_LABEL_USER_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_USER:
+         return MUI_TEXTURE_SETTINGS;
+      case MENU_ENUM_LABEL_DIRECTORY_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_DIRECTORY:
+         return MUI_TEXTURE_FOLDER;
+#ifdef HAVE_MIST
+      case MENU_ENUM_LABEL_STEAM_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_STEAM:
+         return MUI_TEXTURE_CORES;
+#endif
+      case MENU_ENUM_LABEL_LOGGING_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_LOGGING:
+         return MUI_TEXTURE_FILE;
+      default:
+         return MUI_TEXTURE_LAST;
+   }
+}
+
 /* Used for standard, non-playlist entries
  * > MUI_LIST_VIEW_DEFAULT */
 static void materialui_compute_entries_box_default(
@@ -4149,6 +4241,8 @@ static void materialui_compute_entries_box_default(
       unsigned dims, unsigned header_height)
 {
    size_t i;
+   const file_list_t *stack;
+   bool categories;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
    file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
@@ -4166,6 +4260,12 @@ static void materialui_compute_entries_box_default(
    if (!list)
       return;
 
+   stack = MENU_LIST_GET(menu_list, 0);
+   categories = stack && stack->size && stack->list[0].type == MENU_SETTINGS
+         && (stack->size == 1 || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR))
+         && config_get_ptr()->bools.menu_materialui_icons_enable;
+
    for (i = 0; i < entries_end; i++)
    {
       uint8_t num_sublabel_lines  = 0;
@@ -4174,6 +4274,17 @@ static void materialui_compute_entries_box_default(
 
       if (!node)
          continue;
+
+      if (categories)
+      {
+         const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)list->list[i].actiondata;
+         unsigned icon = item ? materialui_category_icon(item->enum_idx) : MUI_TEXTURE_LAST;
+         if (icon != MUI_TEXTURE_LAST && GFX_SURFACE_HANDLE(mui->textures.list[icon]))
+         {
+            node->icon_type = MUI_ICON_TYPE_INTERNAL;
+            node->icon_texture_index = icon;
+         }
+      }
 
       switch (node->icon_type)
       {
