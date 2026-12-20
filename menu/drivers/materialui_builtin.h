@@ -1461,22 +1461,23 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
-   /* The window and display have pixel-aligned strokes except for
+   /* The terminal has square corners. The other frames have
     * three diagonal pixels per corner with one covered sample each. */
    if (id == MUI_TEXTURE_USER_INTERFACE || id == MUI_TEXTURE_ONSCREEN_DISPLAY
-         || id == MUI_TEXTURE_ONSCREEN_OVERLAY)
+         || id == MUI_TEXTURE_ONSCREEN_OVERLAY || id == MUI_TEXTURE_LOGGING)
    {
       bool window = id == MUI_TEXTURE_USER_INTERFACE;
-      int side = window ? 5 : 4;
+      bool terminal = id == MUI_TEXTURE_LOGGING;
+      int side = (window || terminal) ? 5 : 4;
       int top = window ? 9 : 11;
-      int header = window ? 21 : 16;
+      int header = window ? 21 : (terminal ? 18 : 16);
       for (x = 0; x < 64 * 64; x++)
          pixels[x] = 0x00ffffffu;
       for (y = top; y < 64 - top; y++)
       {
          uint32_t *row = pixels + y * 64;
          int cut = top + 3 - MIN(y, 63 - y);
-         if (cut > 0)
+         if (!terminal && cut > 0)
          {
             int start = side + cut;
             row[start - 1] = row[64 - start] = 0x3fffffffu;
@@ -1493,6 +1494,19 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             else if (id == MUI_TEXTURE_ONSCREEN_DISPLAY && y >= 34 && y < 43)
                memset(row + 14, 0xff, 36 * sizeof(*row));
          }
+      }
+      if (terminal)
+      {
+         /* Each prompt row has six opaque pixels and one quarter-
+          * covered pixel at each end. Mirror it across the centre. */
+         for (y = 23; y < 41; y++)
+         {
+            uint32_t *prompt = pixels + y * 64 + MIN(y, 63 - y) - 8;
+            prompt[0] = prompt[7] = 0x3fffffffu;
+            memset(prompt + 1, 0xff, 6 * sizeof(*prompt));
+         }
+         for (y = 37; y < 42; y++)
+            memset(pixels + y * 64 + 33, 0xff, 15 * sizeof(*pixels));
       }
       /* Only the overlay controls need sampling inside the frame. */
       if (id == MUI_TEXTURE_ONSCREEN_OVERLAY)
@@ -1647,14 +1661,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (dx > 0 && abs(dx + cy) < 22 && dx - cy >= 112 && dx - cy < 150)
                         || (r2 < 15 * 15)
                         || (abs(dx + cy) < 15 && dx >= 0 && dx - cy < 70);
-               }
-               else if (id == MUI_TEXTURE_LOGGING)
-               {
-                  /* Console prompt and baseline inside a terminal window. */
-                  int ax = abs(dx), ay = abs(dy);
-                  coverage += (ax < 108 && ay < 84 && (ax >= 88 || dy < -56 || dy >= 64))
-                        || (ay <= 36 && abs(dx + ay + 18) < 14)
-                        || (dx >= 4 && dx < 64 && dy >= 20 && dy < 40);
                }
                else if (id == MUI_TEXTURE_POWER_MANAGEMENT)
                {
