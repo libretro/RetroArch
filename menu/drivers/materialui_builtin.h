@@ -2594,13 +2594,28 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_MOUSE)
+   {
+      mui_icon_category_clear(pixels);
+      mui_icon_category_arc(pixels, 24, -1, 72, 1);
+      mui_icon_category_arc(pixels, 40, 1, 72, 1);
+      /* Leave rows 26 to 29 clear below the buttons. */
+      for (y = 24; y < 40; y++)
+         if (y < 26 || y >= 30)
+            memset(pixels + y * 64 + 14, 0xff, 36 * sizeof(*pixels));
+      for (y = 6; y < 32; y++)
+         for (x = 30; x < 34; x++)
+            pixels[y * 64 + x] = 0x00ffffffu;
+      return;
+   }
+
+#if defined(HAVE_OVERLAY) || defined(HAVE_NETWORKING)
    /* Reflection swaps the two sample positions on each symmetric axis. */
    switch (id)
    {
 #ifdef HAVE_OVERLAY
       case MUI_TEXTURE_LIGHTGUN:
 #endif
-      case MUI_TEXTURE_MOUSE:
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
@@ -2608,6 +2623,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          cols = 32;
          break;
    }
+#endif
 
    /* Transparent mask texels still carry white RGB. */
    for (x = 0; x < inset * 64; x++)
@@ -2657,11 +2673,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || r2 < 16 * 16;
                }
 #endif
-               else if (id == MUI_TEXTURE_MOUSE)
-               {
-                  int cy = MAX(abs(dy) - 32, 0);
-                  coverage += dx * dx + cy * cy < 72 * 72;
-               }
             }
          row[x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
       }
@@ -2669,16 +2680,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          row[x] = row[63 - x];
       if (rows == 32)
          memcpy(pixels + (63 - y) * 64, row, 64 * sizeof(*row));
-   }
-   /* Only the button gaps break the mouse body's vertical symmetry.
-    * Both gaps are pixel aligned. */
-   if (id == MUI_TEXTURE_MOUSE)
-   {
-      for (y = 6; y < 32; y++)
-         for (x = 30; x < 34; x++)
-            pixels[y * 64 + x] = 0x00ffffffu;
-      for (x = 26 * 64; x < 30 * 64; x++)
-         pixels[x] = 0x00ffffffu;
    }
 }
 
