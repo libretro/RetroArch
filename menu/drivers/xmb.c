@@ -4640,6 +4640,24 @@ static size_t xmb_core_mono_index(const char *display, unsigned platform)
       const char *family = menu_core_family(display);
       return family ? xmb_mono_find(family) : ARRAY_SIZE(xmb_mono_icons);
    }
+   /* Some core platform labels have no identically named playlist. */
+   switch (platform)
+   {
+      case MENU_PLATFORM_TI83:
+         return xmb_mono_find("Texas Instruments - TI-83.png");
+      case MENU_PLATFORM_IMAGE:
+         return xmb_mono_find("image.png");
+      case MENU_PLATFORM_CAMERA:
+         return xmb_mono_find("~core-CAPTURE");
+      case MENU_PLATFORM_AUDIO:
+         return xmb_mono_find(string_starts_with_size(display,
+               "Internet Radio", STRLEN_CONST("Internet Radio"))
+               ? "~core-RADIO" : "~core-DISC");
+      case MENU_PLATFORM_PCW:
+         return xmb_mono_find("~core-PCW");
+      case MENU_PLATFORM_X16:
+         return xmb_mono_find("~core-X16");
+   }
    fill_pathname_join_delim(filename, menu_platform_names[platform],
          "png", '.', sizeof(filename));
    return xmb_mono_find(filename);
