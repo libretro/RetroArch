@@ -4367,6 +4367,9 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #ifdef RARCH_MOBILE
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_X:
 #endif
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX:
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X:
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH:
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X:
@@ -4378,6 +4381,9 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #ifdef RARCH_MOBILE
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_PORTRAIT_Y:
 #endif
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX:
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y:
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT:
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y:
@@ -4394,6 +4400,8 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_SHADERS;
       case MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER:
 #endif
+      case MENU_ENUM_LABEL_VIDEO_SCALE:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN:
       case MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER:
       case MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS:
       case MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING:
@@ -4401,6 +4409,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #ifdef DINGUX
       case MENU_ENUM_LABEL_VIDEO_DINGUX_IPU_KEEP_ASPECT:
 #endif
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX:
       case MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX:
       case MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO:
          return MUI_TEXTURE_MONITOR;
@@ -4504,8 +4513,30 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_PAL60_ENABLE:
       case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE:
       case MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_REFRESH_RATE:
+      case MENU_ENUM_LABEL_VIDEO_FSE_NEGOTIATION:
       case MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS:
          return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_UI_MENUBAR_ENABLE:
+         return MUI_TEXTURE_SETTINGS;
+#if (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)) || \
+    (defined(HAVE_COCOA) && !defined(HAVE_COCOATOUCH)) || \
+    (defined(HAVE_SDL3) && !defined(WEBOS))
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_SAVE_POSITION:
+         return MUI_TEXTURE_SAVE_STATE;
+#else
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE:
+         return MUI_TEXTURE_SCALING;
+#endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__) \
+      && (!defined(_WIN32_WINNT) || _WIN32_WINNT >= 0x0500)
+      case MENU_ENUM_LABEL_VIDEO_WINDOWED_VRR_WORKAROUND:
+         return MUI_TEXTURE_SWAP;
+#endif
+#ifdef __WINRT__
+      case MENU_ENUM_LABEL_VIDEO_FORCE_RESOLUTION:
+#endif
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_DISPLAY:
       case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_NOTCH_WRITE_OVER:
          return MUI_TEXTURE_SCALE;
@@ -4513,8 +4544,11 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_X:
       case MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_Y:
 #endif
+      case MENU_ENUM_LABEL_VIDEO_WINDOWED_FULLSCREEN:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_SHOW_DECORATIONS:
       case MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS:
          return MUI_TEXTURE_USER_INTERFACE;
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
       case MENU_ENUM_LABEL_VIDEO_GAMMA:
       case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
       case MENU_ENUM_LABEL_BRIGHTNESS_CONTROL:
@@ -5013,6 +5047,10 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_VIDEO_OUTPUT_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_FULLSCREEN_MODE_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_WINDOWED_MODE_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SYNCHRONIZATION_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
@@ -8009,10 +8047,15 @@ static void materialui_render_menu_entry_default(
                if (w >= 40 && entry_value_width + mui->margin + w
                      < (unsigned)(usable_width - usable_width / 3))
                {
+                  /* The leading icon changes entry_margin. Anchor the
+                   * diagram to the trailing switch and the title line,
+                   * leaving the wrapped description clear. */
+                  int right = entry_x + (int)node->entry_width
+                        - (int)mui->landscape_optimization.entry_margin - (int)mui->margin;
                   entry_value_width += mui->margin + w;
                   menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
-                        entry_x + (int)node->entry_width - entry_margin - (int)entry_value_width,
-                        value_icon_y + (int)mui->icon_size / 2, w,
+                        right - (int)entry_value_width,
+                        label_y - (int)mui->font_data.list.line_ascender / 2, w,
                         mui->colors.list_text_highlighted, MENU_METER_THUMB);
                }
             }
