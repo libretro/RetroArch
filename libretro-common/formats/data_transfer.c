@@ -1278,20 +1278,13 @@ static size_t data_transfer_prefix_iterate(data_transfer_t *dt,
           * remaining is legitimate (chunk-granular decoders) */
          int64_t r = dt->src_cb(dt->read_ud, dt->map + dt->avail,
                chunk);
-         if (r < 0)
+         if (r < 0 || (uint64_t)r > dt->len - dt->avail)
          {
             dt->done   = 1;
             dt->failed = 1;
             break;
          }
          got = (size_t)r;
-         if (got > dt->len - dt->avail)
-         {
-            /* produced past the declared end: broken producer */
-            dt->done   = 1;
-            dt->failed = 1;
-            break;
-         }
          dt->avail += got;
          spent += got;
          if (got == 0)
