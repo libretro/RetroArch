@@ -1463,6 +1463,52 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+#ifdef HAVE_TRANSLATE
+   if (id == MUI_TEXTURE_AI_SERVICE)
+   {
+      /* Mirror the bubble and waveform around y = 28. Each diagonal
+       * edge covers one sample and each half-pixel bar edge covers two. */
+      for (x = 0; x < 9 * 64; x++)
+         pixels[x] = 0x00ffffffu;
+      for (x = 47 * 64; x < 64 * 64; x++)
+         pixels[x] = 0x00ffffffu;
+      for (y = 9; y < 28; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         int start = 6 + MAX(0, 12 - y);
+         for (x = 0; x < start; x++)
+            row[x] = row[63 - x] = 0x00ffffffu;
+         memset(row + start, 0xff, (64 - 2 * start) * sizeof(*row));
+         if (start > 6)
+            row[start - 1] = row[64 - start] = 0x3fffffffu;
+         if (y >= 16)
+         {
+            row[29] = row[34] = 0x7fffffffu;
+            for (x = 30; x < 34; x++)
+               row[x] = 0x00ffffffu;
+         }
+         if (y >= 20)
+            for (x = 21; x < 26; x++)
+               row[x] = row[63 - x] = 0x00ffffffu;
+         if (y >= 24)
+         {
+            row[12] = row[17] = row[46] = row[51] = 0x7fffffffu;
+            for (x = 13; x < 17; x++)
+               row[x] = row[63 - x] = 0x00ffffffu;
+         }
+         memcpy(pixels + (55 - y) * 64, row, 64 * sizeof(*row));
+      }
+      /* The tail narrows by one pixel per row. */
+      for (y = 47; y <= 58; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         memset(row + 12, 0xff, (58 - y) * sizeof(*row));
+         row[70 - y] = 0x3fffffffu;
+      }
+      return;
+   }
+#endif
+
    /* The terminal has square corners. The other frames have
     * three diagonal pixels per corner with one covered sample each. */
    if (id == MUI_TEXTURE_USER_INTERFACE || id == MUI_TEXTURE_ONSCREEN_DISPLAY
@@ -1634,18 +1680,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (abs(ax - ay) < 16 && ax + ay <= (dx < 0 ? 132 : 108))
                         || (dx >= 0 && dx <= ay && abs(dx + ay - 96) < 16);
                }
-#ifdef HAVE_TRANSLATE
-               else if (id == MUI_TEXTURE_AI_SERVICE)
-               {
-                  /* Speech bubble with a cut-out waveform. */
-                  int ax = abs(dx), ay = abs(dy + 16);
-                  bool wave = (ax < 10 && ay < 48)
-                           || (ax >= 24 && ax < 44 && ay < 32)
-                           || (ax >= 58 && ax < 78 && ay < 16);
-                  coverage += (ax < 104 && ay < 76 && ax + ay < 168 && !wave)
-                        || (dx >= -80 && dy >= 60 && dx + dy < 28);
-               }
-#endif
 #ifdef HAVE_NETWORKING
                else if (id == MUI_TEXTURE_NETWORK)
                {
