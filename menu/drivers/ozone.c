@@ -6823,7 +6823,6 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
    {
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
             selection_buf->list[i].actiondata;
-      menu_entry_t entry;
       ozone_node_t *node       = NULL;
       bool entry_selected      = (menu_st->selection_ptr == i);
 
@@ -6853,19 +6852,21 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
             && (!menu_current_sel_only || (!cursor_in_sidebar && entry_selected))
             && cbs && (cbs->action_sublabel || cbs->setting))
       {
-         MENU_ENTRY_INITIALIZE(entry);
-         entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-         menu_entry_get(&entry, 0, i, selection_buf, true);
-         if (*entry.sublabel)
+         /* Layout finishes before entry drawing starts. */
+         menu_entry_t *entry = &ozone->draw_entry.entry;
+         MENU_ENTRY_INITIALIZE((*entry));
+         entry->flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+         menu_entry_get(entry, 0, i, selection_buf, true);
+         if (*entry->sublabel)
          {
-            char wrapped_sublabel_str[MENU_LABEL_MAX_LENGTH];
+            char *wrapped_sublabel_str = ozone->draw_entry.wrapped_sublabel_str;
 
             wrapped_sublabel_str[0] = '\0';
 
             (ozone->word_wrap)(wrapped_sublabel_str,
-                  sizeof(wrapped_sublabel_str),
-                  entry.sublabel,
-                  strlen(entry.sublabel),
+                  sizeof(ozone->draw_entry.wrapped_sublabel_str),
+                  entry->sublabel,
+                  strlen(entry->sublabel),
                   sublabel_max_width / ozone->fonts.entries_sublabel.glyph_width,
                   ozone->fonts.entries_sublabel.wideglyph_width,
                   0);
