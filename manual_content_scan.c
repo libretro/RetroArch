@@ -1827,59 +1827,63 @@ error:
    return NULL;
 }
 
-/* Creates a list of all possible 'core name' menu
- * strings, for use in 'menu_displaylist' drop-down
- * lists and 'menu_cbs_left/right'
- * > Returns NULL in the event of failure
- * > Returned string list must be free()'d */
-struct string_list *manual_content_scan_get_menu_core_name_list(void)
+void manual_content_scan_step_core(bool forward, bool wraparound)
 {
-   union string_list_elem_attr attr;
-   struct string_list *name_list    = string_list_new();
-   core_info_list_t *core_info_list = NULL;
+   core_info_list_t *cores = NULL;
+   const char *current = NULL;
+   const char *first = NULL;
+   const char *previous = NULL;
+   const char *next = NULL;
+   size_t i;
 
-   /* Sanity check */
-   if (!name_list)
-      return NULL;
-
-   attr.i = 0;
-
-   /* Add 'DETECT' entry */
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_CORE_NAME_DETECT), attr))
-      goto error;
-
-   /* Get core list */
-   core_info_get_list(&core_info_list);
-
-   if (core_info_list)
+   core_info_get_list(&cores);
+   if (cores)
+      core_info_qsort(cores, CORE_INFO_LIST_SORT_DISPLAY_NAME);
+   if (cores && manual_content_scan_get_menu_core_name(&current))
    {
-      size_t i;
-      core_info_t *core_info = NULL;
+      const char *detect = msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_CORE_NAME_DETECT);
+      bool matched = string_is_equal(current, detect);
 
-      /* Sort cores alphabetically */
-      core_info_qsort(core_info_list, CORE_INFO_LIST_SORT_DISPLAY_NAME);
-
-      /* Loop through cores */
-      for (i = 0; i < core_info_list->count; i++)
+      /* NULL represents Detect. Skip the same unnamed or pathless
+       * entries as the dropdown, preserving the first matching name. */
+      for (i = 0; i < cores->count; i++)
       {
-         if ((core_info = core_info_get(core_info_list, i)))
+         const core_info_t *core = &cores->list[i];
+         const char *name = core->display_name;
+         if (!core->path || !name || !*name)
+            continue;
+         if (!first)
+            first = name;
+         if (matched && forward)
          {
-            if (!core_info->display_name || !*core_info->display_name)
-               continue;
-            /* Add core name to list */
-            if (!string_list_append(name_list, core_info->display_name, attr))
-               goto error;
+            next = name;
+            break;
          }
+         if (!matched && string_is_equal(name, current))
+         {
+            if (!forward)
+            {
+               next = previous;
+               break;
+            }
+            matched = true;
+         }
+         previous = name;
+      }
+
+      if (i == cores->count)
+      {
+         /* A missing selection starts at Detect. Clamp or wrap at
+          * the last core (right) or at Detect (left). */
+         if (forward && !matched)
+            next = first;
+         else if (forward ? !wraparound : wraparound)
+            next = previous;
       }
    }
-
-   return name_list;
-
-error:
-   if (name_list)
-      string_list_free(name_list);
-   return NULL;
+   manual_content_scan_set_menu_core_name(next
+         ? MANUAL_CONTENT_SCAN_CORE_SET : MANUAL_CONTENT_SCAN_CORE_DETECT, next);
 }
 
 /****************/

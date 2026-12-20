@@ -13819,34 +13819,39 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_DROPDOWN_LIST_MANUAL_CONTENT_SCAN_CORE_NAME:
          menu_entries_clear(list);
          {
-            /* Get core name list */
-            struct string_list *core_name_list =
-               manual_content_scan_get_menu_core_name_list();
-
-            if (core_name_list)
+            core_info_list_t *cores = NULL;
+            const char *current = NULL;
+            const char *name = msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_CORE_NAME_DETECT);
+            size_t i;
+            unsigned index = 0;
+            core_info_get_list(&cores);
+            if (cores)
             {
-               const char *current_core_name = NULL;
-               unsigned i;
+               core_info_qsort(cores, CORE_INFO_LIST_SORT_DISPLAY_NAME);
+               if (list && cores->count >= list->capacity)
+                  file_list_reserve(list, cores->count + 1);
+            }
+            manual_content_scan_get_menu_core_name(&current);
+            menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+                  menu_displaylist_lend.setting_rows,
+                  sizeof(menu_displaylist_lend.setting_rows));
 
-               /* Get currently selected core name */
-               manual_content_scan_get_menu_core_name(&current_core_name);
-
-               /* Loop through names */
-               for (i = 0; i < core_name_list->size; i++)
+            /* Detect is row zero. Keep indices dense across missing names. */
+            for (i = 0; i <= (cores ? cores->count : 0); i++)
+            {
+               if (i)
                {
-                  /* Note: manual_content_scan_get_core_name_list()
-                   * ensures that core_name cannot be empty here */
-                  const char *core_name = core_name_list->elems[i].data;
-
-                  count += menu_entries_append_dropdown(list,
-                        core_name, "",
-                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_MANUAL_CONTENT_SCAN_CORE_NAME,
-                        i, 0,
-                        string_is_equal(current_core_name, core_name));
+                  const core_info_t *core = &cores->list[i - 1];
+                  name = core->display_name;
+                  if (!core->path || !name || !*name)
+                     continue;
                }
-
-               /* Clean up */
-               string_list_free(core_name_list);
+               count += menu_entries_append_dropdown(list,
+                     menu_displaylist_lend_copy(&menu_displaylist_setting_lend, name), "",
+                     MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_MANUAL_CONTENT_SCAN_CORE_NAME,
+                     index, 0, string_is_equal(current, name));
+               index++;
             }
          }
          break;

@@ -433,12 +433,7 @@ struct string_list *manual_content_scan_get_menu_scan_db_select_list(
 struct string_list *manual_content_scan_get_menu_system_name_list(
       const char *path_content_database, bool show_hidden_files);
 
-/* Creates a list of all possible 'core name' menu
- * strings, for use in 'menu_displaylist' drop-down
- * lists and 'menu_cbs_left/right'
- * > Returns NULL in the event of failure
- * > Returned string list must be free()'d */
-struct string_list *manual_content_scan_get_menu_core_name_list(void);
+void manual_content_scan_step_core(bool forward, bool wraparound);
 
 /****************/
 /* Task Helpers */

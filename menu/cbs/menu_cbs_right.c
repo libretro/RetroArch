@@ -931,57 +931,7 @@ static int manual_content_scan_system_name_right(unsigned type, const char *labe
 static int manual_content_scan_core_name_right(unsigned type, const char *label,
       bool wraparound)
 {
-   struct string_list *core_name_list                =
-         manual_content_scan_get_menu_core_name_list();
-   const char *current_core_name                     = NULL;
-   enum manual_content_scan_core_type next_core_type =
-         MANUAL_CONTENT_SCAN_CORE_SET;
-   const char *next_core_name                        = NULL;
-   unsigned current_index                            = 0;
-   unsigned next_index                               = 0;
-   unsigned i;
-
-   if (!core_name_list)
-      return -1;
-
-   /* Get currently selected core name */
-   if (manual_content_scan_get_menu_core_name(&current_core_name))
-   {
-      /* Get index of currently selected core name */
-      for (i = 0; i < core_name_list->size; i++)
-      {
-         const char *core_name = core_name_list->elems[i].data;
-
-         if (string_is_equal(current_core_name, core_name))
-         {
-            current_index = i;
-            break;
-         }
-      }
-
-      /* Increment index */
-      next_index = current_index + 1;
-      if (next_index >= core_name_list->size)
-      {
-         next_index = 0;
-         if (!wraparound && core_name_list->size > 0)
-            next_index = (unsigned)(core_name_list->size - 1);
-      }
-   }
-
-   /* Get new core name parameters */
-   if (next_index == (unsigned)MANUAL_CONTENT_SCAN_CORE_DETECT)
-      next_core_type = MANUAL_CONTENT_SCAN_CORE_DETECT;
-
-   next_core_name = core_name_list->elems[next_index].data;
-
-   /* Set core name */
-   manual_content_scan_set_menu_core_name(
-         next_core_type, next_core_name);
-
-   /* Clean up */
-   string_list_free(core_name_list);
-
+   manual_content_scan_step_core(true, wraparound);
    return 0;
 }
 
