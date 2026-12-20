@@ -1139,6 +1139,39 @@ static CONFIG_FILE_NOINLINE size_t config_file_sample_entries(
    return lines;
 }
 
+/* Initialized configs borrow entry keys and config_hash_span never
+ * returns zero. Probe once and report only new keys to the callback.
+ * A duplicate stays in the list but the first entry wins the lookup. */
+static INLINE bool config_file_index_entry(config_file_t *conf,
+      struct config_entry_list *entry, uint32_t hash)
+{
+   struct rhmap__hdr *hdr;
+   uint32_t i;
+   RHMAP__FIT1(conf->entries_map);
+   hdr = RHMAP__HDR(conf->entries_map);
+   /* A caller-supplied map may own its keys. */
+   if (!hdr->borrow_keys)
+   {
+      size_t before = hdr->len;
+      ptrdiff_t slot = rhmap__idx(hdr, hash, entry->key, 1, 0);
+      if (before == hdr->len)
+         return false;
+      conf->entries_map[slot] = entry;
+      return true;
+   }
+   /* Failed growth must leave one empty slot to end probes. */
+   if (hdr->len >= hdr->maxlen)
+      return false;
+   for (i = hash & hdr->maxlen; hdr->keys[i]; i = (i + 1) & hdr->maxlen)
+      if (hdr->keys[i] == hash && !strcmp(hdr->key_strs[i], entry->key))
+         return false;
+   hdr->keys[i]     = hash;
+   hdr->key_strs[i] = entry->key;
+   hdr->len++;
+   conf->entries_map[i] = entry;
+   return true;
+}
+
 /**
  * config_file_parse_buffer:
  *
@@ -1256,31 +1289,9 @@ static int config_file_parse_buffer(config_file_t *conf,
 
          conf->tail = list;
 
-         if (list->key)
-         {
-            /* Only add entry to the map if an entry with the
-             * specified key does not already exist.  'hash' was
-             * computed by config_file_parse_line during its key
-             * scan - the key bytes are not walked a second time.
-             * The previous HAS_FULL-then-SET_FULL pair probed
-             * the table twice per insert; PTR_FULL with add=1
-             * probes once, returning the existing slot (len
-             * unchanged) or claiming a fresh one (len grew), so
-             * comparing len before and after distinguishes the
-             * two without a second walk.  The slot is written
-             * immediately, before any further map call can
-             * invalidate the pointer. */
-            struct config_entry_list **slot;
-            size_t prev_len = RHMAP_LEN(conf->entries_map);
-            slot = RHMAP_PTR_FULL(conf->entries_map, hash, list->key);
-            if (RHMAP_LEN(conf->entries_map) != prev_len)
-            {
-               *slot = list;
-
-               if (cb && list->value)
-                  cb->config_file_new_entry_cb(list->key, list->value);
-            }
-         }
+         if (list->key && config_file_index_entry(conf, list, hash)
+               && cb && list->value)
+            cb->config_file_new_entry_cb(list->key, list->value);
       }
       else
       {

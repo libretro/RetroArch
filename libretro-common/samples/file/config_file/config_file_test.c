@@ -428,8 +428,20 @@ static void test_config_lookup_collision(void)
 {
    static const char first[] = "option_77876";
    static const char second[] = "option_152064";
-   config_file_t *cfg = config_file_new_alloc();
+   char text[] = "option_77876 = first\noption_152064 = second\n"
+      "option_77876 = duplicate\n";
+   config_file_t *cfg = config_file_new_from_string(text, NULL);
    struct config_entry_list *entry;
+   if (!cfg || RHMAP_LEN(cfg->entries_map) != 2
+         || !(entry = config_get_entry(cfg, first))
+         || strcmp(entry->value, "first")
+         || !(entry = config_get_entry(cfg, second))
+         || strcmp(entry->value, "second")
+         || !entry->next || strcmp(entry->next->value, "duplicate"))
+      abort();
+   config_file_free(cfg);
+
+   cfg = config_file_new_alloc();
    if (!cfg || config_get_entry(cfg, first)
          || config_get_entry_len(cfg, second, sizeof(second) - 1))
       abort();
