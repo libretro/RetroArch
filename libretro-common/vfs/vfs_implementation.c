@@ -1170,6 +1170,14 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
          if (     at != stream->nbuf_at + stream->nbuf_len
                && (at != 0 || stream->nbuf_len))
             fill = (len + 4095) & ~(uint64_t)4095;
+         /* Limit speculative read-ahead near the known end. Always
+          * request at least len so a growing file stays visible. */
+         if (at < (uint64_t)stream->size)
+         {
+            uint64_t remaining = (uint64_t)stream->size - at;
+            if (fill > remaining)
+               fill = remaining < len ? len : remaining;
+         }
          got = vfs_win32_io(stream->fh, NULL, stream->buf, fill, at, false);
       }
       if (got <= 0)
