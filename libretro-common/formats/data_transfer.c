@@ -887,8 +887,11 @@ bool data_transfer_window_grow_keep(data_transfer_t *dt, size_t keep)
    }
    if (dt->wlo < keep)
       dt->wlo = keep;
-   if (dt->whi < keep)
+   if (dt->whi <= keep)
+   {
       dt->whi = keep;
+      dt->window_punched = 0;
+   }
    if (dt->wfreed < ((keep + dt->page - 1) & ~(dt->page - 1)))
       dt->wfreed = (keep + dt->page - 1) & ~(dt->page - 1);
    return true;
