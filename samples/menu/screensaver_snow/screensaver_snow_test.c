@@ -39,28 +39,6 @@ static font_data_t stub_font;
 static video_driver_state_t stub_video_st;
 
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
-size_t fill_pathname_join(char *s, const char *dir,
-      const char *path, size_t len)
-{
-   (void)dir; (void)path;
-   if (len)
-      *s = '\0';
-   return 0;
-}
-size_t strlcpy_retro__(char *s, const char *src, size_t len)
-{
-   size_t n = 0;
-   while (src[n])
-      n++;
-   if (len)
-   {
-      size_t c = n < len - 1 ? n : len - 1;
-      memcpy(s, src, c);
-      s[c] = '\0';
-   }
-   return n;
-}
-bool path_is_valid(const char *path) { (void)path; return false; }
 font_data_t *gfx_display_font_file(gfx_display_t *p_disp,
       const char *fontpath, float font_size, bool is_threaded)
 {
@@ -119,7 +97,14 @@ static int run(unsigned width, unsigned height, uint32_t seed)
    for (frame = 0; frame < FRAMES; frame++)
    {
       menu_screensaver_iterate(ss, &disp, &anim,
-            MENU_SCREENSAVER_SNOW, 1.0f, 0xFFFFFF, dims, NULL);
+            MENU_SCREENSAVER_SNOW, 1.0f, 0xFFFFFF, dims);
+
+      if (ss->font_data.font != &stub_font)
+      {
+         printf("[FAIL] expected the built-in particle font\n");
+         menu_screensaver_free(ss);
+         return 1;
+      }
 
       if (!ss->particles)
       {
@@ -147,7 +132,7 @@ static int run(unsigned width, unsigned height, uint32_t seed)
       }
    }
 
-   /* The asset probe always fails. Check all three particle sets. */
+   /* Check all three particle sets without any file system stubs. */
    {
       static const enum menu_screensaver_effect effects[] = {
          MENU_SCREENSAVER_SNOW, MENU_SCREENSAVER_STARFIELD,
@@ -157,7 +142,7 @@ static int run(unsigned width, unsigned height, uint32_t seed)
       for (j = 0; j < sizeof(effects) / sizeof(effects[0]); j++)
       {
          menu_screensaver_iterate(ss, &disp, &anim,
-               effects[j], 1.0f, 0xFFFFFF, dims, NULL);
+               effects[j], 1.0f, 0xFFFFFF, dims);
          for (i = 0; i < MENU_SS_NUM_PARTICLES; i++)
          {
             const char *symbol = ss->particles[i].symbol;

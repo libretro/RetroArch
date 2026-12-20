@@ -10648,8 +10648,7 @@ static void xmb_render(void *data,
             (enum menu_screensaver_effect)settings->uints.menu_screensaver_animation,
             settings->floats.menu_screensaver_animation_speed,
             XMB_SCREENSAVER_TINT,
-            dims,
-            settings->paths.directory_assets);
+            dims);
       GFX_ANIMATION_CLEAR_ACTIVE(p_anim);
       return;
    }

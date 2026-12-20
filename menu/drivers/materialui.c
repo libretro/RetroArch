@@ -8033,8 +8033,7 @@ static void materialui_render(void *data,
             (enum menu_screensaver_effect)settings->uints.menu_screensaver_animation,
             settings->floats.menu_screensaver_animation_speed,
             mui->colors.screensaver_tint,
-            dims,
-            settings->paths.directory_assets);
+            dims);
       return;
    }
 

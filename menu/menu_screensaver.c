@@ -18,11 +18,8 @@
 #include <time.h>
 #include <boolean.h>
 
-#include <string/stdstring.h>
-#include <file/file_path.h>
+#include <string.h>
 #include <retro_inline.h>
-
-#include <compat/strl.h>
 
 #include "../verbosity.h"
 
@@ -35,10 +32,6 @@
 #ifndef PI
 #define PI 3.14159265359f
 #endif
-
-/* Font path defines */
-#define MENU_SS_PKG_DIR "pkg"
-#define MENU_SS_FONT_FILE "osd-font.ttf"
 
 /* 256 on-screen particles provides a good
  * balance between effect density and draw
@@ -415,7 +408,7 @@ static bool menu_screensaver_init_effect(menu_screensaver_t *screensaver)
 static bool menu_screensaver_update_state(
       menu_screensaver_t *screensaver, gfx_display_t *p_disp,
       enum menu_screensaver_effect effect, uint32_t particle_tint,
-      unsigned dims, const char *dir_assets)
+      unsigned dims)
 {
    bool init_effect = false;
 
@@ -466,23 +459,8 @@ static bool menu_screensaver_update_state(
        && !screensaver->font_data.font
        &&  screensaver->font_enabled)
    {
-      char font_file[PATH_MAX_LENGTH];
-      char pkg_path[PATH_MAX_LENGTH];
-      /* Get font file path */
-      if (dir_assets && *dir_assets)
-         fill_pathname_join_special(pkg_path, dir_assets, MENU_SS_PKG_DIR, sizeof(pkg_path));
-      else
-         strlcpy(pkg_path, MENU_SS_PKG_DIR, sizeof(pkg_path));
-
-      fill_pathname_join_special(font_file, pkg_path, MENU_SS_FONT_FILE,
-            sizeof(font_file));
-
-      if (!path_is_valid(font_file))
-         strlcpy(font_file, FONT_DRIVER_PARTICLES, sizeof(font_file));
-
-      /* Create font */
       screensaver->font_data.font = gfx_display_font_file(p_disp,
-            font_file, screensaver->font_size,
+            FONT_DRIVER_PARTICLES, screensaver->font_size,
             video_driver_is_threaded());
 
       /* If font was created successfully, fetch metadata */
@@ -514,8 +492,7 @@ void menu_screensaver_iterate(
       menu_screensaver_t *screensaver,
       gfx_display_t *p_disp, gfx_animation_t *p_anim,
       enum menu_screensaver_effect effect, float effect_speed,
-      uint32_t particle_tint, unsigned dims,
-      const char *dir_assets)
+      uint32_t particle_tint, unsigned dims)
 {
    unsigned width = VIDEO_SCALE_W(dims);
    unsigned height = VIDEO_SCALE_H(dims);
@@ -533,7 +510,7 @@ void menu_screensaver_iterate(
    if (!menu_screensaver_update_state(
          screensaver, p_disp,
          effect, particle_tint,
-         dims, dir_assets)
+         dims)
        || (screensaver->effect == MENU_SCREENSAVER_BLANK)
        || !screensaver->particles)
       return;
