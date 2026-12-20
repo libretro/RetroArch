@@ -3133,6 +3133,21 @@ static void test_config_file_sparse_hint(void)
       abort();
    config_file_free(cfg);
 
+   /* Even a 1 KiB buffer can be almost entirely one value. */
+   text = (char*)malloc(1025);
+   if (!text)
+      abort();
+   memcpy(text, "key = ", 6);
+   memset(text + 6, 'x', 1018);
+   text[1024] = '\0';
+   cfg = config_file_new_take_string(text, 1024, NULL);
+   if (!cfg || !cfg->entry_pool || cfg->entry_pool->cap > 16
+         || RHMAP_CAP(cfg->entries_map) > 32
+         || !(entry = config_get_entry(cfg, "key"))
+         || entry->value != text + 6 || strlen(entry->value) != 1018)
+      abort();
+   config_file_free(cfg);
+
    cfg = config_file_new_take_string(strdup(header), len, NULL);
    if (!cfg || !config_get_entry(cfg, "h") || cfg->entry_pool->cap > 32)
       abort();

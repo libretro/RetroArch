@@ -1179,7 +1179,9 @@ static int config_file_parse_buffer(config_file_t *conf,
    }
 
    hint = len / 32;
-   if (hint > 128)
+   /* From 1 KiB on, sample before reserving both the map and
+    * entry block. A single long value can fill the buffer. */
+   if (hint >= 32)
       hint = config_file_sample_entries(buf, len);
    if (hint >= 2)
       RHMAP_FIT(conf->entries_map, hint);
