@@ -4584,7 +4584,7 @@ static enum menu_art_style xmb_system_style(void)
    }
 }
 
-static bool xmb_mono_upload(struct xmb_mono_work *work,
+static bool xmb_mono_upload(struct gfx_mono_work *work,
       gfx_surface_t **slot, const char *name, bool rgba)
 {
    struct texture_image img = {0};
@@ -4666,7 +4666,7 @@ static size_t xmb_core_mono_index(const char *display, unsigned platform)
 static void xmb_bind_core_art(xmb_handle_t *xmb, const file_list_t *list)
 {
    unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
-   struct xmb_mono_work *work = NULL;
+   struct gfx_mono_work *work = NULL;
    uint32_t *scratch = NULL;
    bool rgba = gfx_surface_wants_rgba();
    size_t i;
@@ -4698,7 +4698,7 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const file_list_t *list)
       {
          gfx_surface_t **slot = &xmb->mono_core_icons[id];
          if (!GFX_SURFACE_HANDLE(*slot) && !work)
-            work = (struct xmb_mono_work*)malloc(sizeof(*work));
+            work = (struct gfx_mono_work*)malloc(sizeof(*work));
          if (GFX_SURFACE_HANDLE(*slot) ||
                xmb_mono_upload(work, slot, xmb_mono_icons[id].name, rgba))
          {
@@ -4717,7 +4717,7 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const file_list_t *list)
 
 /* Unknown playlists can still supply their own files. If neither a
  * drawing nor a file exists, use the theme's generic artwork. */
-static void xmb_playlist_file(struct xmb_mono_work *mono, gfx_surface_t **slot,
+static void xmb_playlist_file(struct gfx_mono_work *mono, gfx_surface_t **slot,
       const char *dir, const char *name, const char *fallback, bool rgba)
 {
    char path[PATH_MAX_LENGTH];
@@ -4739,7 +4739,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
    enum menu_art_style style = xmb_system_style();
    unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
    bool custom = theme == XMB_ICON_THEME_CUSTOM;
-   struct xmb_mono_work *mono = NULL;
+   struct gfx_mono_work *mono = NULL;
    char iconpath[PATH_MAX_LENGTH];
    bool supports_rgba               = gfx_surface_wants_rgba();
    int depth                        = 1;
@@ -4767,7 +4767,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 
    if (list_size && (theme == XMB_ICON_THEME_MONOCHROME
          || theme == XMB_ICON_THEME_MONOCHROME_INVERTED))
-      mono = (struct xmb_mono_work*)malloc(sizeof(*mono));
+      mono = (struct gfx_mono_work*)malloc(sizeof(*mono));
 
    for (i = 0; i < list_size; i++)
    {
@@ -9396,7 +9396,7 @@ static void xmb_sync_wideglyph(xmb_handle_t *xmb)
 
 static void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
 {
-   struct xmb_mono_work *work = (struct xmb_mono_work*)malloc(sizeof(*work));
+   struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
    enum texture_filter_type filter = gfx_display_texture_filter();
    bool rgba = gfx_surface_wants_rgba();
    unsigned i;

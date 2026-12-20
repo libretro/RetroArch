@@ -2609,8 +2609,46 @@ static void gfx_widgets_free(dispgfx_widget_t *p_dispwidget)
          &p_dispwidget->gfx_widget_fonts.msg_queue.raster_block.carr);
 }
 
-/* Loads the message queue icons from the assets directory. Invalidates
- * any load still in flight; the slots must be empty. */
+#include "gfx_monochrome.h"
+#include "widget_monochrome.inc"
+
+/* Reuse the scanline workspace across a batch. As with the menu
+ * textures, fall back to disk if rendering or uploading fails. */
+void gfx_widgets_load_monochrome(gfx_surface_t **slots,
+      const char *const *names, size_t count, const char *dir)
+{
+   struct gfx_mono_work *work = (struct gfx_mono_work*)malloc(sizeof(*work));
+   bool rgba = gfx_surface_wants_rgba();
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      char path[PATH_MAX_LENGTH];
+      gfx_surface_t *surface = gfx_surface_still(&slots[i],
+            gfx_display_texture_filter());
+      size_t j;
+      if (!surface)
+         continue;
+      for (j = 0; work && j < ARRAY_SIZE(widget_mono_icons); j++)
+         if (string_is_equal(names[i], widget_mono_icons[j].name))
+            break;
+      if (work && j < ARRAY_SIZE(widget_mono_icons)
+            && gfx_mono_outline(work,
+               widget_mono_points + widget_mono_icons[j].start,
+               widget_mono_icons[j].count))
+      {
+         struct texture_image img = {0};
+         img.width = img.height = GFX_MONO_SIDE;
+         img.pixels = work->pixels;
+         img.supports_rgba = rgba;
+         if (gfx_surface_submit_image_now_borrowed(surface, &img))
+            continue;
+      }
+      fill_pathname_join_special(path, dir, names[i], sizeof(path));
+      gfx_surface_submit_path(surface, path, rgba);
+   }
+   free(work);
+}
+
 static void gfx_widgets_load_icons(dispgfx_widget_t *p_dispwidget)
 {
    /* Icons */
@@ -2630,27 +2668,11 @@ static void gfx_widgets_load_icons(dispgfx_widget_t *p_dispwidget)
 
          "menu_achievements.png"
       };
-   size_t i;
-   bool supports_rgba = gfx_surface_wants_rgba();
 
-   /* Start with no-icons layout — text positions are correct for
-    * text-only rendering.  When loads complete (immediately on sync
-    * platforms, via callback on async), the frame-loop detects
-    * non-zero textures and recomputes icon-dependent layout. */
    p_dispwidget->flags &= ~DISPGFX_WIDGET_FLAG_MSG_QUEUE_HAS_ICONS;
-
-   for (i = 0; i < MENU_WIDGETS_ICON_LAST; i++)
-   {
-      char texpath[PATH_MAX_LENGTH];
-      fill_pathname_join_special(texpath,
-            p_dispwidget->monochrome_png_path,
-            gfx_widgets_icons_names[i],
-            sizeof(texpath));
-      gfx_surface_submit_path(
-            gfx_surface_still(&p_dispwidget->gfx_widgets_icons_textures[i],
-               gfx_display_texture_filter()),
-            texpath, supports_rgba);
-   }
+   gfx_widgets_load_monochrome(p_dispwidget->gfx_widgets_icons_textures,
+         gfx_widgets_icons_names, MENU_WIDGETS_ICON_LAST,
+         p_dispwidget->monochrome_png_path);
 }
 
 /* @layout: lay out here; otherwise the threaded video worker does, and

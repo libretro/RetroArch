@@ -392,20 +392,8 @@ static void gfx_widget_volume_context_reset(bool is_threaded,
       char* menu_png_path,
       char* widgets_png_path)
 {
-   size_t i;
-   bool supports_rgba                    = gfx_surface_wants_rgba();
-   gfx_widget_volume_state_t *state      = &p_w_volume_st;
-
-   for (i = 0; i < ICON_LAST; i++)
-   {
-      char texpath[PATH_MAX_LENGTH];
-      fill_pathname_join_special(texpath,
-            menu_png_path, ICONS_NAMES[i], sizeof(texpath));
-      gfx_surface_submit_path(
-            gfx_surface_still(&state->textures[i],
-               gfx_display_texture_filter()),
-            texpath, supports_rgba);
-   }
+   gfx_widgets_load_monochrome(p_w_volume_st.textures, ICONS_NAMES,
+         ICON_LAST, menu_png_path);
 }
 
 static void gfx_widget_volume_context_destroy(void)

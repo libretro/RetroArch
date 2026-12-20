@@ -412,6 +412,9 @@ struct gfx_widget
 float gfx_widgets_get_thumbnail_scale_factor(
       unsigned dst_dims, unsigned image_dims);
 
+void gfx_widgets_load_monochrome(gfx_surface_t **slots,
+      const char *const *names, size_t count, const char *dir);
+
 void gfx_widgets_draw_icon(
       void *userdata,
       void *data_disp,
