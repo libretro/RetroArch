@@ -53,6 +53,8 @@ static unsigned hint_vertices;
 static const char *hint_name;
 static float hint_scale;
 static unsigned context_action_calls;
+static unsigned description_lines;
+static bool description_audit, description_tail;
 static unsigned sublabel_draws;
 static bool sublabel_unicode;
 static float sublabel_y;
@@ -251,6 +253,16 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
    }
    if (text == hint_name)
       hint_scale = scale;
+   if (description_audit && *text)
+   {
+      const char *cursor = text;
+      unsigned lines = 1;
+      while (*cursor)
+         if (*cursor++ == '\n')
+            lines++;
+      description_lines = MAX(description_lines, lines);
+      description_tail |= strstr(text, "Sixth") != NULL;
+   }
    if (strstr(text, "Core: fixture"))
    {
       sublabel_draws++;
@@ -774,6 +786,44 @@ static void xmb_test_description_spacing(void)
    xmb_draw_item_sublabel(&ctx, &node, "Core: fixture", TICKER_TYPE_BOUNCE, 80, false, true, 1, 900);
    CHECK(sublabel_y - (100 + node.y - handle.margins_label_top) >= 48,
          "tall custom font metrics prevent title and description overlap");
+   primary.metrics.descender = 6;
+   secondary.metrics.ascender = 14;
+   secondary.metrics.height = 64;
+   for (layout = 0; layout < 2; layout++)
+   {
+      size_t saved_idx = ctx.p_anim->ticker_idx;
+      unsigned tick;
+      handle.use_ps3_layout = layout != 0;
+      description_lines = 0;
+      description_tail = false;
+      description_audit = true;
+      for (tick = 0; tick < 16; tick++)
+      {
+         ctx.p_anim->ticker_idx = tick * TICKER_LINE_DISPLAY_TICKS(80);
+         xmb_draw_item_sublabel(&ctx, &node,
+               "Core: fixture\nSecond\nThird\nFourth\nFifth\nSixth",
+               TICKER_TYPE_BOUNCE, 80, false, true, 1, 900);
+      }
+      description_audit = false;
+      ctx.p_anim->ticker_idx = saved_idx;
+      CHECK(description_lines == 2,
+            "basic descriptions fit the available height with tall font metrics");
+      CHECK(description_tail,
+            "overflowing descriptions scroll through the final line");
+   }
+   handle.icon_spacing_vertical = 16;
+   for (smooth = 0; smooth < 2; smooth++)
+   {
+      description_lines = 0;
+      description_audit = true;
+      xmb_draw_item_sublabel(&ctx, &node, "Core: fixture",
+            TICKER_TYPE_BOUNCE, 80, smooth != 0, true, 1, 900);
+      description_audit = false;
+      CHECK(description_lines == 0,
+            "both ticker modes hide descriptions when no complete line fits");
+   }
+   handle.icon_spacing_vertical = 64;
+   handle.use_ps3_layout = true;
    handle.font = handle.font2 = NULL;
    xmb_draw_item_sublabel(&ctx, &node, "Core: fixture", TICKER_TYPE_BOUNCE, 80, false, true, 1, 900);
    CHECK(sublabel_y - (100 + node.y - handle.margins_label_top) > 28

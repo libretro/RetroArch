@@ -6154,6 +6154,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
          xmb->icon_spacing_horizontal + xmb->margins_label_left;
    float sublabel_offset             = xmb->margins_label_top * 3.5f;
    float sublabel_y;
+   float sublabel_height;
 
    if (xmb->use_ps3_layout)
    {
@@ -6167,6 +6168,9 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
          - xmb->margins_label_top;
    }
    sublabel_y = xmb->margins_screen_top + node->y + sublabel_offset;
+   sublabel_height = MAX(1.0f,
+         (xmb->icon_spacing_vertical * ((1 + xmb->under_item_offset) - xmb->active_item_factor))
+            - sublabel_offset - xmb->under_item_offset);
 
    entry_sublabel[0]                 = '\0';
    entry_sublabel_top_fade[0]        = '\0';
@@ -6186,9 +6190,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
 
       line_ticker_smooth.field_dims           = VIDEO_SCALE_PACK(
             (unsigned)sublabel_width,
-            (unsigned)MAX(1.0f,
-               (xmb->icon_spacing_vertical * ((1 + xmb->under_item_offset) - xmb->active_item_factor))
-                  - sublabel_offset - xmb->under_item_offset));
+            (unsigned)sublabel_height);
 
       line_ticker_smooth.src_str              = sublabel;
       line_ticker_smooth.dst_str              = entry_sublabel;
@@ -6209,15 +6211,15 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
    }
    else
    {
+      float line_height = roundf(xmb->font2 && xmb->font2->metrics.height > 0
+            ? xmb->font2->metrics.height : xmb->font2_size * 1.7f);
       line_ticker.type_enum = menu_ticker_type;
       line_ticker.idx       = ctx->p_anim->ticker_idx;
 
       line_ticker.line_len  = (size_t)(line_ticker_width);
-      /* Note: max_lines should be calculated at runtime,
-       * but this is a nuisance. There is room for 4 lines
-       * to be displayed when using all existing XMB themes,
-       * so leave this value hard coded for now. */
-      line_ticker.max_lines = 4;
+      /* Match the smooth ticker's budget using the cached font metrics. */
+      line_ticker.max_lines = line_height > 0
+         ? (size_t)(sublabel_height / line_height) : 4;
 
       line_ticker.s         = entry_sublabel;
       line_ticker.len       = sizeof(xmb->draw_entry.label);
