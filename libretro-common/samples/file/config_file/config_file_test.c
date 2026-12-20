@@ -1892,6 +1892,33 @@ static void test_stream_large_packet(void)
    config_file_free(conf);
 }
 
+static void test_config_file_sparse_hint(void)
+{
+   static const char header[] =
+      "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\ng = 7\nh = 8\nlarge = ";
+   size_t prefix = sizeof(header) - 1;
+   size_t len = prefix + 65536;
+   char *text = (char*)malloc(len + 1);
+   config_file_t *cfg;
+   struct config_entry_list *entry;
+   if (!text)
+      abort();
+   memcpy(text, header, prefix);
+   memset(text + prefix, 'x', len - prefix);
+   text[len] = '\0';
+   cfg = config_file_new_take_string(text, len, NULL);
+   if (!cfg || !cfg->entry_pool || cfg->entry_pool->cap > 32
+         || !(entry = config_get_entry(cfg, "large"))
+         || entry->value != text + prefix || strlen(entry->value) != 65536)
+      abort();
+   config_file_free(cfg);
+
+   cfg = config_file_new_take_string(strdup(header), len, NULL);
+   if (!cfg || !config_get_entry(cfg, "h") || cfg->entry_pool->cap > 32)
+      abort();
+   config_file_free(cfg);
+}
+
 static void test_pooled_parse(void)
 {
    unsigned mode;
@@ -1983,6 +2010,7 @@ int main(void)
    test_config_file_append_conf_tail_matrix();
    test_config_get_config_path_pathless();
    test_stream_large_packet();
+   test_config_file_sparse_hint();
    test_pooled_parse();
    test_config_file_dump_after_take_string();
    test_config_set_string_overwrite();

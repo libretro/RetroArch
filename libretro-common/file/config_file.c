@@ -928,15 +928,19 @@ static int config_file_parse_buffer(config_file_t *conf,
    {
       const char *scan = buf;
       size_t estimate = hint;
+      /* Require one sampled line per 16 speculative entries.
+       * Eight short lines followed by one large literal used to
+       * reserve thousands of entries. The length is only a hint,
+       * never a bound for reading the caller's buffer. */
+      size_t sample = estimate / 16;
       hint = 1;
       while (hint < estimate && hint < 4096
             && (scan = strchr(scan, '\n')) != NULL)
       {
          scan++;
          hint++;
-         /* Eight ordinary lines are enough to keep the byte hint
-          * for a typical settings file. */
-         if (hint == 9 && estimate <= 4096 && scan - buf <= 1024)
+         if (estimate <= 4096 && hint == sample + 1
+               && (size_t)(scan - buf) <= sample * 128)
          {
             hint = estimate;
             break;
