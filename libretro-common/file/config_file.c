@@ -1140,34 +1140,35 @@ static CONFIG_FILE_NOINLINE size_t config_file_sample_entries(
 }
 
 /* Initialized configs borrow entry keys and config_hash_span never
- * returns zero. Probe once and report only new keys to the callback.
+ * returns zero. Report only new keys to the callback.
  * A duplicate stays in the list but the first entry wins the lookup. */
 static INLINE bool config_file_index_entry(config_file_t *conf,
       struct config_entry_list *entry, uint32_t hash)
 {
-   struct rhmap__hdr *hdr;
+   struct rhmap__hdr *hdr = RHMAP__HDR(conf->entries_map);
    uint32_t i;
-   RHMAP__FIT1(conf->entries_map);
-   hdr = RHMAP__HDR(conf->entries_map);
-   /* A caller-supplied map may own its keys. */
-   if (!hdr->borrow_keys)
-   {
-      size_t before = hdr->len;
-      ptrdiff_t slot = rhmap__idx(hdr, hash, entry->key, 1, 0);
-      if (before == hdr->len)
-         return false;
-      conf->entries_map[slot] = entry;
-      return true;
-   }
-   /* Failed growth must leave one empty slot to end probes. */
-   if (hdr->len >= hdr->maxlen)
-      return false;
+   /* Probe before growing. A duplicate at half capacity needs no
+    * new slot, even when the remaining input repeats that key. */
    for (i = hash & hdr->maxlen; hdr->keys[i]; i = (i + 1) & hdr->maxlen)
-      if (hdr->keys[i] == hash && !strcmp(hdr->key_strs[i], entry->key))
+      if (hdr->keys[i] == hash && (!hdr->key_strs[i]
+               || !strcmp(hdr->key_strs[i], entry->key)))
          return false;
-   hdr->keys[i]     = hash;
-   hdr->key_strs[i] = entry->key;
-   hdr->len++;
+   /* Growth may change the slot. Keep using rhmap for owned keys. */
+   if (hdr->len * 2 > hdr->maxlen || !hdr->borrow_keys)
+   {
+      RHMAP__FIT1(conf->entries_map);
+      hdr = RHMAP__HDR(conf->entries_map);
+      /* Keep a terminating empty slot if growth failed. */
+      if (hdr->len >= hdr->maxlen)
+         return false;
+      i = (uint32_t)rhmap__idx(hdr, hash, entry->key, 1, 0);
+   }
+   else
+   {
+      hdr->keys[i]     = hash;
+      hdr->key_strs[i] = entry->key;
+      hdr->len++;
+   }
    conf->entries_map[i] = entry;
    return true;
 }

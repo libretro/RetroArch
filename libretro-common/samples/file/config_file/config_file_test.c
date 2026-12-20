@@ -421,6 +421,22 @@ static void test_config_map_removal(void)
    }
 }
 
+static void test_config_duplicate_at_capacity(void)
+{
+   char text[] = "a = first\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\ng = 7\nh = 8\n"
+      "a = duplicate\n";
+   config_file_t *cfg = config_file_new_from_string(text, NULL);
+   struct config_entry_list *entry;
+   /* The initial 16 slots hold eight keys without growing. */
+   if (!cfg || RHMAP_CAP(cfg->entries_map) != 16
+         || RHMAP_LEN(cfg->entries_map) != 8
+         || !(entry = config_get_entry(cfg, "a"))
+         || strcmp(entry->value, "first")
+         || !cfg->tail || strcmp(cfg->tail->value, "duplicate"))
+      abort();
+   config_file_free(cfg);
+}
+
 /* These keys have the same internal hash on little-endian hosts.
  * Exercise the read probe across growth and deletion of the first
  * key, which can move the second key into its slot. */
@@ -3323,6 +3339,7 @@ int main(void)
    test_config_key_scan();
    test_config_value_scan();
    test_config_map_removal();
+   test_config_duplicate_at_capacity();
    test_config_lookup_collision();
    test_config_file_hash_map_agreement();
    test_config_file_stream_matches_from_string();
