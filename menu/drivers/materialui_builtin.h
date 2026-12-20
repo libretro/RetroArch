@@ -1395,6 +1395,10 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_HEADPHONES:
       case MUI_TEXTURE_MIDI_INPUT:
       case MUI_TEXTURE_MIDI_OUTPUT:
+#ifdef HAVE_AUDIOMIXER
+      case MUI_TEXTURE_STOP:
+      case MUI_TEXTURE_PLAY_NEXT:
+#endif
       case MUI_TEXTURE_PRIORITY:
       case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_MUTE:
@@ -2220,6 +2224,35 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+#ifdef HAVE_AUDIOMIXER
+   if (id == MUI_TEXTURE_STOP)
+   {
+      mui_icon_category_clear(pixels);
+      for (y = 12; y < 52; y++)
+         memset(pixels + y * 64 + 12, 0xff, 40 * sizeof(*pixels));
+      return;
+   }
+
+   if (id == MUI_TEXTURE_PLAY_NEXT)
+   {
+      mui_icon_category_clear(pixels);
+      for (y = 0; y < 20; y++)
+      {
+         uint32_t *top = pixels + (31 - y) * 64;
+         uint32_t *bottom = pixels + (32 + y) * 64;
+         /* The 3:2 slope alternates between two edge coverage pairs. */
+         int width = (3 * (19 - y)) / 2;
+         memset(top + 10, 0xff, width * sizeof(*top));
+         memset(bottom + 10, 0xff, width * sizeof(*bottom));
+         top[10 + width] = bottom[10 + width] = (y & 1) ? 0xaaffffffu : 0xeaffffffu;
+         top[11 + width] = bottom[11 + width] = (y & 1) ? 0x15ffffffu : 0x55ffffffu;
+         memset(top + 45, 0xff, 8 * sizeof(*top));
+         memset(bottom + 45, 0xff, 8 * sizeof(*bottom));
+      }
+      return;
+   }
+#endif
+
    if (id == MUI_TEXTURE_PRIORITY)
    {
       /* Two upward chevrons. The slope repeats every two columns. */
@@ -2866,6 +2899,10 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_HEADPHONES:
       case MUI_TEXTURE_MIDI_INPUT:
       case MUI_TEXTURE_MIDI_OUTPUT:
+#ifdef HAVE_AUDIOMIXER
+      case MUI_TEXTURE_STOP:
+      case MUI_TEXTURE_PLAY_NEXT:
+#endif
       case MUI_TEXTURE_PRIORITY:
       case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_MUTE:

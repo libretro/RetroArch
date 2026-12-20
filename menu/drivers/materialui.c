@@ -341,6 +341,10 @@ enum
    MUI_TEXTURE_HEADPHONES,
    MUI_TEXTURE_MIDI_INPUT,
    MUI_TEXTURE_MIDI_OUTPUT,
+#ifdef HAVE_AUDIOMIXER
+   MUI_TEXTURE_STOP,
+   MUI_TEXTURE_PLAY_NEXT,
+#endif
    MUI_TEXTURE_PRIORITY,
    MUI_TEXTURE_WAVEFORM,
    MUI_TEXTURE_MUTE,
@@ -2559,6 +2563,12 @@ static const char *materialui_texture_path(unsigned id)
          return "midi_input.png";
       case MUI_TEXTURE_MIDI_OUTPUT:
          return "midi_output.png";
+#ifdef HAVE_AUDIOMIXER
+      case MUI_TEXTURE_STOP:
+         return "stop.png";
+      case MUI_TEXTURE_PLAY_NEXT:
+         return "play_next.png";
+#endif
       case MUI_TEXTURE_PRIORITY:
          return "priority.png";
       case MUI_TEXTURE_WAVEFORM:
@@ -7966,7 +7976,19 @@ static void materialui_render_menu_entry_default(
       case MUI_ICON_TYPE_INTERNAL:
          /* Note: Checked entries never have icons */
          if (!(entry->flags & MENU_ENTRY_FLAG_CHECKED))
-            icon_texture = GFX_SURFACE_HANDLE(mui->textures.list[node->icon_texture_index]);
+         {
+            unsigned icon = node->icon_texture_index;
+#ifdef HAVE_AUDIOMIXER
+            /* The displayed name can change without rebuilding the list. */
+            if (entry_type >= MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN
+                  && entry_type <= MENU_SETTINGS_AUDIO_MIXER_STREAM_END
+                  && !string_is_empty(entry_value)
+                  && !string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE))
+                  && GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_MUSIC]))
+               icon = MUI_TEXTURE_MUSIC;
+#endif
+            icon_texture = GFX_SURFACE_HANDLE(mui->textures.list[icon]);
+         }
          break;
 #if defined(HAVE_LIBRETRODB)
       case MUI_ICON_TYPE_MENU_EXPLORE:
@@ -16469,6 +16491,29 @@ static void materialui_list_insert(void *userdata,
       node->icon_texture_index = MUI_TEXTURE_FOLDER;
       node->icon_type          = MUI_ICON_TYPE_INTERNAL;
    }
+#ifdef HAVE_AUDIOMIXER
+   else if (menu_materialui_icons_enable &&
+         type >= MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN &&
+         type <= MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_END)
+   {
+      /* Each action occupies a contiguous range, one type per slot. */
+      node->icon_type = MUI_ICON_TYPE_INTERNAL;
+      if (type <= MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_END)
+         node->icon_texture_index = MUI_TEXTURE_MIXER;
+      else if (type <= MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_STOP_END)
+         node->icon_texture_index = MUI_TEXTURE_STOP;
+      else if (type <= MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_REMOVE_END)
+         node->icon_texture_index = MUI_TEXTURE_REMOVE;
+      else if (type <= MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_PLAY_END)
+         node->icon_texture_index = MUI_TEXTURE_RESUME;
+      else if (type <= MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_PLAY_LOOPED_END)
+         node->icon_texture_index = MUI_TEXTURE_RESTART;
+      else if (type <= MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_PLAY_SEQUENTIAL_END)
+         node->icon_texture_index = MUI_TEXTURE_PLAY_NEXT;
+      else
+         node->icon_texture_index = MUI_TEXTURE_SPEAKER;
+   }
+#endif
    else if (menu_materialui_icons_enable)
    {
       switch (type)
