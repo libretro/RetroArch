@@ -6339,6 +6339,18 @@ static void menu_diagram_draw(const menu_entry_t *entry,
                7 * u, 3 * u, color);
       return;
    }
+   if (id == MENU_ENUM_LABEL_VIDEO_SMOOTH)
+   {
+      /* Sample across a dark and a bright texel. Height represents
+       * brightness so the transition also reads in one colour. */
+      for (i = 0; i < 7; i++)
+      {
+         int height = value ? (int)i + 1 : (i < 3 ? 1 : 7);
+         rect(ctx, dims, x + ((int)i * 4 - 13) * u, y + (4 - height) * u,
+               3 * u, height * u, color);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS)
    {
       unsigned axis = value;
