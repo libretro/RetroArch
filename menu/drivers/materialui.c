@@ -4220,22 +4220,57 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 {
    switch (id)
    {
+      case MENU_ENUM_LABEL_TIME_SHOW:
+         return MUI_TEXTURE_HISTORY;
+      case MENU_ENUM_LABEL_STATISTICS_HIDE_IN_MENU:
+         return MUI_TEXTURE_VISIBILITY;
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_WHEN_MENU_IS_ALIVE:
+         return MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
+#ifdef HAVE_CHEATS
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_CHEATS_APPLIED:
+         return MUI_TEXTURE_CORE_CHEAT_OPTIONS;
+#endif
+#ifdef HAVE_PATCH
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_PATCH_APPLIED:
+         return MUI_TEXTURE_FILE;
+#endif
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_CORE_SIGNING_TEST_KEY:
+         return MUI_TEXTURE_CORES;
+#endif
+#ifdef HAVE_NETWORKING
+#ifdef HAVE_GFX_WIDGETS
+      case MENU_ENUM_LABEL_NETPLAY_PING_SHOW:
+         return MUI_TEXTURE_NETWORK;
+#endif
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_NETPLAY_EXTRA:
+         return MUI_TEXTURE_NETPLAY;
+#endif
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESUME_CONTENT:
          return MUI_TEXTURE_RESUME;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESTART_CONTENT:
          return MUI_TEXTURE_RESTART;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CLOSE_CONTENT:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_AUTOCONFIG_FAILS:
          return MUI_TEXTURE_CLOSE;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH:
          return MUI_TEXTURE_FILE;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SAVE_STATE:
          return MUI_TEXTURE_SAVE_STATE;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_UNDO_SAVE_LOAD_STATE:
          return MUI_TEXTURE_UNDO_SAVE_STATE;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY:
          return MUI_TEXTURE_PLAY_REPLAY;
 #ifdef HAVE_SCREENSHOTS
+#ifdef HAVE_GFX_WIDGETS
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_DURATION:
+         return MUI_TEXTURE_LATENCY;
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_FLASH:
+         return MUI_TEXTURE_CAMERA;
+#endif
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT:
          return MUI_TEXTURE_TAKE_SCREENSHOT;
 #endif
@@ -4248,6 +4283,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CORE_OVERRIDES:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CONTENT_DIR_OVERRIDES:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_GAME_OVERRIDES:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_CONFIG_OVERRIDE_LOAD:
          return MUI_TEXTURE_CONFIGURATIONS;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CHEATS:
          return MUI_TEXTURE_CORE_CHEAT_OPTIONS;
@@ -4276,12 +4312,15 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #endif
          return MUI_TEXTURE_CORES;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT:
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT_ANIMATION:
          return MUI_TEXTURE_LOAD_CONTENT;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC:
       case MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC:
 #if defined(HAVE_CDROM) && defined(HAVE_LAKKA)
       case MENU_ENUM_LABEL_MENU_SHOW_EJECT_DISC:
 #endif
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SET_INITIAL_DISK:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_DISK_CONTROL:
          return MUI_TEXTURE_DISK;
       case MENU_ENUM_LABEL_CONTENT_SHOW_HISTORY:
          return MUI_TEXTURE_HISTORY;
@@ -4304,6 +4343,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #endif
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_INFORMATION:
       case MENU_ENUM_LABEL_MENU_SHOW_INFORMATION:
+      case MENU_ENUM_LABEL_STATISTICS_SHOW:
          return MUI_TEXTURE_INFO;
 #if !TARGET_OS_IPHONE
       case MENU_ENUM_LABEL_MENU_SHOW_QUIT_RETROARCH:
@@ -4326,6 +4366,8 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
       case MENU_ENUM_LABEL_CONTENT_SHOW_VIDEO:
+      case MENU_ENUM_LABEL_FRAMECOUNT_SHOW:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_REFRESH_RATE:
          return MUI_TEXTURE_VIDEO;
       case MENU_ENUM_LABEL_AUDIO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_AUDIO:
@@ -4334,16 +4376,23 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS:
       case MENU_ENUM_LABEL_INPUT_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_INPUT:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_AUTOCONFIG:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_REMAP_LOAD:
          return MUI_TEXTURE_CONTROLS;
       case MENU_ENUM_LABEL_CONTENT_SHOW_LATENCY:
       case MENU_ENUM_LABEL_LATENCY_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_LATENCY:
+      case MENU_ENUM_LABEL_FPS_SHOW:
+      case MENU_ENUM_LABEL_FPS_UPDATE_INTERVAL:
+      case MENU_ENUM_LABEL_MEMORY_UPDATE_INTERVAL:
          return MUI_TEXTURE_LATENCY;
       case MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FRAME_THROTTLE:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_FAST_FORWARD:
          return MUI_TEXTURE_FAST_FORWARD;
       case MENU_ENUM_LABEL_DRIVER_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
+      case MENU_ENUM_LABEL_MEMORY_SHOW:
          return MUI_TEXTURE_DRIVERS;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_PLAYLIST:
       case MENU_ENUM_LABEL_PLAYLIST_SETTINGS:
@@ -4445,6 +4494,8 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_LIST_STR)
 #ifdef HAVE_TRANSLATE
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST_STR)
@@ -15742,7 +15793,6 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_NO_CORE_OPTIONS_AVAILABLE_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_INFORMATION_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_NO_SETTINGS_FOUND_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_NO_PRESETS_FOUND_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_NO_NETPLAY_CLIENTS_FOUND_STR)
                )
@@ -15871,7 +15921,8 @@ static void materialui_list_insert(void *userdata,
                node->icon_texture_index = MUI_TEXTURE_ADD_TO_FAVORITES;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
-            else if (string_is_equal(label, MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS_STR))
+            else if (string_is_equal(label, MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_STR))
             {
                node->icon_texture_index = MUI_TEXTURE_VISIBILITY;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
