@@ -2443,8 +2443,10 @@ static void config_set_string_len(config_file_t *conf, const char *key,
          char *owned;
          /* Unchanged value: still the common case when a whole
           * settings block is written back, and it must stay
-          * allocation-free. */
-         if (entry->value && strcmp(entry->value, val) == 0)
+          * allocation-free. Boolean toggles and single-digit
+          * changes can skip strcmp on the first byte. */
+         if (entry->value && *entry->value == *val
+               && !strcmp(entry->value, val))
             return;
          if (!val_len)
             val_len = strlen(val);

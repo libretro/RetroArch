@@ -1508,6 +1508,13 @@ static void test_config_set_string_overwrite(void)
    config_set_string(cfg, "k", "modified");
    if (!entry->readonly || (cfg->flags & CONF_FILE_FLG_MODIFIED))
       abort();
+   /* A matching first byte still requires a full comparison. */
+   config_set_string(cfg, "k", "modifies");
+   if (entry->value != owned || strcmp(entry->value, "modifies")
+         || entry->readonly || !(cfg->flags & CONF_FILE_FLG_MODIFIED))
+      abort();
+   entry->readonly = true;
+   cfg->flags &= ~CONF_FILE_FLG_MODIFIED;
    config_set_string(cfg, "k", "updated!");
    if (entry->value != owned || strcmp(entry->value, "updated!")
          || entry->value_len != 8 || entry->readonly
