@@ -3325,13 +3325,16 @@ static unsigned menu_displaylist_parse_core_backup_list(
                   enum_idx,
                   settings_type, 0, 0, NULL))
             {
-               char crc[16];
-               snprintf(crc, sizeof(crc), "%08lx", (unsigned long)entry->crc);
-               /* We need to set backup path, timestamp and crc
-                * > Only have 2 useable fields as standard
-                *   ('path' and 'label'), so have to set the
-                *   crc as 'alt' text */
-               file_list_set_alt_at_offset(list, menu_index, crc);
+               /* The backup action reads an eight-digit lowercase CRC
+                * from the alternate text. Keep leading zeroes. */
+               char *crc = file_list_alloc_alt(list, menu_index, 8);
+               if (crc)
+               {
+                  unsigned j;
+                  uint32_t value = entry->crc;
+                  for (j = 8; j; j--, value >>= 4)
+                     crc[j - 1] = "0123456789abcdef"[value & 15];
+               }
                menu_index++;
                count++;
             }
@@ -8203,14 +8206,12 @@ void menu_displaylist_horizontal_playlists(file_list_t *list,
    }
 }
 
-/* Keep the temporary buffer off the normal list-store path. */
 static VIDEO_NOINLINE void menu_playlist_name_fallback(file_list_t *list,
       size_t index, const char *name, size_t len)
 {
-   char text[NAME_MAX_LENGTH];
-   memcpy(text, name, len);
-   text[len] = '\0';
-   file_list_set_alt_at_offset(list, index, text);
+   char *out = file_list_alloc_alt(list, index, len);
+   if (out && len)
+      memcpy(out, name, len);
 }
 
 void menu_displaylist_set_playlist_name(file_list_t *list,

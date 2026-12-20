@@ -157,6 +157,11 @@ void file_list_free_userdata(const file_list_t *list, size_t index);
 
 void file_list_free_actiondata(const file_list_t *list, size_t idx);
 
+/* Replace the alternate text with list-owned storage for len bytes.
+ * Fill the returned bytes before using the row. The trailing NUL is
+ * already set. Failure leaves the previous text intact. */
+char *file_list_alloc_alt(file_list_t *list, size_t index, size_t len);
+
 void file_list_set_alt_at_offset(file_list_t *list, size_t index,
       const char *alt);
 

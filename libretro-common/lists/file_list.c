@@ -626,6 +626,26 @@ void file_list_set_label_at_offset(file_list_t *list, size_t idx,
    list->list[idx].label = file_list_strdup(list, label);
 }
 
+char *file_list_alloc_alt(file_list_t *list, size_t idx, size_t len)
+{
+   char *out;
+   if (!list || idx >= list->size || len == (size_t)-1)
+      return NULL;
+   if (!len)
+      out = file_list_empty_str;
+   else
+   {
+      out = list->strings ? file_list_strings_alloc(list->strings, len + 1) : NULL;
+      if (!out && !(out = (char*)malloc(len + 1)))
+         return NULL;
+      out[len] = '\0';
+   }
+   if (list->list[idx].alt)
+      file_list_strfree(list, list->list[idx].alt);
+   list->list[idx].alt = out;
+   return out;
+}
+
 void file_list_set_alt_at_offset(file_list_t *list, size_t idx,
       const char *alt)
 {

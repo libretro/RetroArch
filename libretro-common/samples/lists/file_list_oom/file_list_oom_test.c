@@ -147,6 +147,35 @@ int main(void)
       file_list_deinitialize(&list);
       assert(!live);
    }
+   {
+      file_list_t list;
+      char *text;
+      memset(&list, 0, sizeof(list));
+      assert(file_list_append(&list, "", "", 0, 0, 0));
+      text = file_list_alloc_alt(&list, 0, 3);
+      assert(text && !text[3]);
+      memcpy(text, "old", 3);
+      calls = 0;
+      fail_at = 1;
+      assert(!file_list_alloc_alt(&list, 0, 5));
+      assert(!file_list_alloc_alt(&list, 0, (size_t)-1));
+      assert(!file_list_alloc_alt(&list, 1, 3));
+      assert(!strcmp(list.list[0].alt, "old"));
+      fail_at = 0;
+      assert(file_list_set_strings(&list, 4096));
+      calls = 0;
+      fail_at = 1;
+      text = file_list_alloc_alt(&list, 0, 8);
+      assert(text && !text[8] && !file_list_strings_has(list.strings, text));
+      fail_at = 0;
+      text = file_list_alloc_alt(&list, 0, 8);
+      assert(text && !text[8] && file_list_strings_has(list.strings, text));
+      calls = 0;
+      text = file_list_alloc_alt(&list, 0, 0);
+      assert(text && !*text && !calls);
+      file_list_deinitialize(&list);
+      assert(!live);
+   }
    puts("PASS: append/insert rollback, retry, empty strings, reserve reuse, string store fallback");
    return 0;
 }
