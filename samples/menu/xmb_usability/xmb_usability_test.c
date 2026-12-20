@@ -3137,6 +3137,51 @@ static void xmb_test_parent_reflow(void)
    display->dispctx = saved;
 }
 
+static void xmb_test_parent_invalidation(void)
+{
+   static xmb_handle_t handle;
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t *saved_list = menu->entries.list;
+   size_t saved_selection = menu->selection_ptr;
+   file_list_t stack = {0}, list = {0};
+   file_list_t *stacks[] = {&stack}, *selections[] = {&list};
+   menu_list_t lists = {0};
+   gfx_animation_ctx_entry_t animation = {0};
+   retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+   uintptr_t tag;
+   unsigned i;
+   memset(&handle, 0, sizeof(handle));
+   lists.menu_stack = stacks; lists.menu_stack_size = 1;
+   lists.selection_buf = selections; lists.selection_buf_size = 1;
+   menu->entries.list = &lists; menu->selection_ptr = 0;
+   handle.tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
+   handle.tabs[1] = XMB_SYSTEM_TAB_MAIN;
+   handle.system_tab_end = 1;
+   handle.submenu_progress = 0.25f;
+   handle.submenu_from_depth = 2;
+   handle.submenu_reversing = true;
+   for (i = 0; i < ARRAY_SIZE(handle.parent_icons); i++)
+      handle.parent_icons[i].count = 1;
+   gfx_animation_update(now += 1000000, false, 1, VIDEO_SCALE_PACK(1280,720));
+   animation.subject = &handle.submenu_progress;
+   animation.tag = (uintptr_t)&handle.submenu_progress;
+   animation.target_value = 1;
+   animation.duration = XMB_DELAY;
+   animation.easing_enum = EASING_OUT_QUAD;
+   gfx_animation_push(&animation);
+   xmb_list_cache(&handle, MENU_LIST_HORIZONTAL, MENU_ACTION_RIGHT);
+   for (i = 0; i < ARRAY_SIZE(handle.parent_icons); i++)
+      CHECK(!handle.parent_icons[i].count, "category change invalidates every retained parent list");
+   CHECK(handle.submenu_progress == 1 && !handle.submenu_reversing
+         && !handle.submenu_from_depth,
+         "category invalidation also retires parent transition origins");
+   gfx_animation_update(now += 30000, false, 1, VIDEO_SCALE_PACK(1280,720));
+   CHECK(handle.submenu_progress == 1,
+         "a cleared parent transition cannot be revived by its old writer");
+   tag = (uintptr_t)&handle.submenu_progress; gfx_animation_kill_by_tag(&tag);
+   menu->entries.list = saved_list; menu->selection_ptr = saved_selection;
+}
+
 static void xmb_test_selection_glow(void)
 {
    static xmb_handle_t handle;
@@ -3854,6 +3899,7 @@ int main(int argc, char **argv)
    xmb_test_submenu_motion();
    xmb_test_submenu_reversal();
    xmb_test_parent_reflow();
+   xmb_test_parent_invalidation();
    xmb_free(xmb);
    free(xmb);
    file_list_deinitialize(&list);

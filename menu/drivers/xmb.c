@@ -13402,7 +13402,12 @@ static void xmb_list_cache(void *data, enum menu_list_type type,
          break;
       case MENU_LIST_HORIZONTAL:
          {
+            uintptr_t tag = (uintptr_t)&xmb->submenu_progress;
             unsigned i;
+            gfx_animation_kill_by_tag(&tag);
+            xmb->submenu_progress = 1;
+            xmb->submenu_from_depth = 0;
+            xmb->submenu_reversing = false;
             for (i = 0; i < ARRAY_SIZE(xmb->parent_icons); i++)
                xmb->parent_icons[i].count = 0;
          }
