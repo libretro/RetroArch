@@ -4554,8 +4554,35 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_BRIGHTNESS_CONTROL:
          return MUI_TEXTURE_OPACITY;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT:
       case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
          return MUI_TEXTURE_GAME_SCREENS;
+      case MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS:
+         return MUI_TEXTURE_SCALING;
+      case MENU_ENUM_LABEL_VIDEO_SPLIT_GAP:
+         return MUI_TEXTURE_SCALE;
+#ifdef HAVE_VIDEO_WINDOWS
+      case MENU_ENUM_LABEL_VIDEO_WINDOWS_ENABLE:
+         return MUI_TEXTURE_USER_INTERFACE;
+#ifdef VIDEO_WINDOWS_PLACED
+      case MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS:
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY:
+         return MUI_TEXTURE_MONITOR;
+      case MENU_ENUM_LABEL_VIDEO_NOTIFICATIONS_WINDOW:
+         return MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
+#else
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOWS_RESTORE:
+         return MUI_TEXTURE_RESTART;
+#endif
+#ifdef ANDROID
+      case MENU_ENUM_LABEL_VIDEO_BLANK_UNUSED_SCREENS:
+         return MUI_TEXTURE_VISIBILITY;
+#endif
+#endif
+      case MENU_ENUM_LABEL_VIDEO_STEREO_SWAP_EYES:
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_VIDEO_STEREO_MODE:
       case MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS:
          return MUI_TEXTURE_STEREO;
       case MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS:
@@ -4999,6 +5026,49 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_SETTINGS_SHOW_LOGGING:
          return MUI_TEXTURE_LOGGING;
       default:
+         /* Screen-specific rows reserve a contiguous ID range per property. */
+         if (id < MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS
+               || id >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT_LAST)
+            return MUI_TEXTURE_LAST;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
+            return MUI_TEXTURE_MONITOR;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_LAST)
+            return MUI_TEXTURE_MONITOR;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER_LAST)
+            return MUI_TEXTURE_SCALING;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER_LAST)
+            return MUI_TEXTURE_SCALING;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE_LAST)
+            return MUI_TEXTURE_SCALE;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN_LAST)
+            return MUI_TEXTURE_SCALE;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST)
+            return MUI_TEXTURE_OPACITY;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER_LAST)
+            return MUI_TEXTURE_SHADERS;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER_LAST)
+            return MUI_TEXTURE_IMAGE;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X_LAST)
+            return MUI_TEXTURE_AXIS_X;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH_LAST)
+            return MUI_TEXTURE_AXIS_X;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y_LAST)
+            return MUI_TEXTURE_AXIS_Y;
+         if (id >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT
+               && id < MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT_LAST)
+            return MUI_TEXTURE_AXIS_Y;
          return MUI_TEXTURE_LAST;
    }
 }
@@ -5051,6 +5121,12 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_VIDEO_FULLSCREEN_MODE_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_WINDOWED_MODE_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_STEREO_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SYNCHRONIZATION_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
