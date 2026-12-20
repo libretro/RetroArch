@@ -17428,27 +17428,32 @@ const int *menu_dialog_label_widths(menu_dialog_label_widths_t *c,
    unsigned i;
    unsigned language = msg_hash_get_generation();
    uint32_t gen = font_driver_get_generation();
-   bool same    = c->font == font && c->size == size
-         && c->font_generation == gen && c->language_generation == language;
+   bool same_font = c->font == font && c->size == size
+         && c->font_generation == gen;
+   bool same_language = c->language_generation == language;
    for (i = 0; i < b->count; i++)
    {
-      const char *str;
-      if (same && i < c->count && c->label[i] == b->label[i])
+      if (!same_language || i >= c->count || c->label[i] != b->label[i])
+      {
+         const char *str = msg_hash_to_str((enum msg_hash_enums)b->label[i]);
+         c->label[i] = b->label[i];
+         if (same_font && i < c->count && c->str[i] == str)
+            continue;
+         c->str[i] = str;
+      }
+      else if (same_font)
          continue;
-      str = msg_hash_to_str((enum msg_hash_enums)b->label[i]);
-      c->label[i] = b->label[i];
-      if (same && i < c->count && c->str[i] == str)
-         continue;
-      c->str[i]   = str;
-      c->w[i]     = font_driver_get_message_width(font, str,
-            strlen(str), 1.0f);
+      c->w[i] = font_driver_get_message_width(font, c->str[i],
+            strlen(c->str[i]), 1.0f);
    }
+   if (same_font && same_language && c->count >= b->count)
+      return c->w;
+   /* Slots outside this row may still hold the previous language or font. */
+   c->count           = b->count;
    c->language_generation = language;
    c->font            = font;
    c->size            = size;
    c->font_generation = gen;
-   if (!same || c->count < b->count)
-      c->count        = b->count;
    return c->w;
 }
 
