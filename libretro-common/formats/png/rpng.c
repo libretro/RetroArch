@@ -2173,6 +2173,27 @@ static void rpng_reverse_filter_copy_line_rgba(uint32_t *data,
    }
 }
 
+#if defined(RPNG_SSSE3)
+/* Each 16-byte load holds two RGBA16 pixels in PNG byte order. */
+static RPNG_SSSE3_TARGET void rpng_copy_line_rgba16_ssse3(uint32_t *dst,
+      const uint8_t *src, unsigned width, bool rgba)
+{
+   const __m128i mask = rgba
+         ? _mm_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, -1, -1, -1, -1, -1, -1, -1, -1)
+         : _mm_setr_epi8(4, 2, 0, 6, 12, 10, 8, 14, -1, -1, -1, -1, -1, -1, -1, -1);
+   while (width >= 2)
+   {
+      __m128i samples = _mm_loadu_si128((const __m128i*)src);
+      _mm_storel_epi64((__m128i*)dst, _mm_shuffle_epi8(samples, mask));
+      src += 16;
+      dst += 2;
+      width -= 2;
+   }
+   if (width)
+      rpng_reverse_filter_copy_line_rgba(dst, src, width, 16, rgba);
+}
+#endif
+
 /* Greyscale expansion, vector fast paths for the byte-aligned depths.
  * A grey sample g becomes the word (0xFF<<24)|(g<<16)|(g<<8)|g; ORing
  * the splatted word with 0xFF000000 forces the alpha lane regardless
@@ -3174,6 +3195,12 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
          }
 #endif
 #if defined(RPNG_SSSE3)
+         if (pngp->ssse3 && ihdr->depth == 16 && ihdr->width >= 2)
+         {
+            rpng_copy_line_rgba16_ssse3(data, decoded, ihdr->width,
+                  pngp->supports_rgba);
+            break;
+         }
          if (pngp->ssse3 && ihdr->depth == 8 && !pngp->supports_rgba)
          {
             rpng_copy_line_rgba_argb_ssse3(data, decoded, ihdr->width);
