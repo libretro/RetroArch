@@ -5877,10 +5877,10 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       rect(ctx, dims, x - 13 * u, y + u, 5 * u, 3 * u, color);
       return;
    }
-   if (id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY)
+   if (id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY || id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO)
    {
-      unsigned delay = value;
-      bool automatic = settings->bools.video_frame_delay_auto;
+      unsigned delay = id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY ? value : settings->uints.video_frame_delay;
+      bool automatic = id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO ? value != 0 : settings->bools.video_frame_delay_auto;
       float rate = settings->floats.video_refresh_rate;
       int left = x - 15 * u;
       int width = 28 * u;
@@ -5891,7 +5891,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
        * refresh when no explicit target is set. */
       target = menu_delay_offset(delay >= 20 ? delay / 100.0f
             : (!delay && automatic ? 0.75f : delay * rate / 1000.0f), width);
-      if (entry)
+      if (entry && id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY)
          menu_slider_track(entry, left - view_x, y - view_y, width + 2 * u,
                7 * u, (float)target / width);
       rect(ctx, dims, left, y - u, width + 2 * u, u, idle);
@@ -6851,6 +6851,8 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       return;
    if (s->type == ST_STRING_OPTIONS)
       value = menu_resampler_shape_for(s->value.target.string);
+   else if (s->type == ST_BOOL && s->value.target.boolean)
+      value = *s->value.target.boolean;
    else if (s->type == ST_UINT && s->value.target.unsigned_integer)
       value = setting_uint_get(s);
    else if (s->type == ST_INT && s->value.target.integer)

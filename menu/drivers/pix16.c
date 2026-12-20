@@ -3095,6 +3095,13 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
          return 0;
       pix16_fill(pix, x - 15, y + 3, 11, 1, color);
       pix16_fill(pix, x - (on ? 9 : 15), y + 1, 5, 5, color);
+      if (selected && menu_setting_has_fixed_diagram(entry)
+            && x - left >= 18 * PIX16_GLYPH_W)
+      {
+         menu_fixed_diagram_draw(entry, pix, 0, x - 36, y + 3,
+               pix->view_x, pix->view_y, 1, color, color, pix16_diagram_rect);
+         return 7;
+      }
       return 2;
    }
    if (!selected && !menu_picker_channel(entry))

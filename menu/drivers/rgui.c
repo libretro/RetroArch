@@ -7990,6 +7990,17 @@ static void rgui_render(void *data, unsigned dims,
                            ? rgui->term_layout.value_maxlen
                            : RGUI_ENTRY_VALUE_MAXLEN;
 
+               if (entry_selected && menu_setting_has_fixed_diagram(entry)
+                     && entry_title_max_len >= entry_value_len + 22)
+               {
+                  int switch_x = rgui_full_width_layout
+                        ? term_end_x - (RGUI_SYMBOL_WIDTH_STRIDE * 3 + rgui->font_width_stride)
+                        : term_end_x - (entry_value_len + 1) * rgui->font_width_stride;
+                  menu_fixed_diagram_draw(entry, rgui, p_disp->framebuf_dims,
+                        switch_x - 18, y + rgui->font_height_stride / 2,
+                        0, 0, 1, entry_color, entry_color, rgui_diagram_rect);
+                  entry_title_max_len -= 6;
+               }
                /* Update width of entry title field */
                entry_title_max_len -= entry_value_len + 2;
                break;

@@ -7058,23 +7058,27 @@ static void materialui_render_menu_entry_default(
          }
          break;
       case MUI_ENTRY_VALUE_SWITCH_ON:
-         {
-            materialui_render_switch_icon(mui, node, p_disp, userdata,
-                  video_dims, value_icon_y, x_offset,
-                  true,
-                  (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0,
-                  mymat);
-            entry_value_width = mui->icon_size;
-         }
-         break;
       case MUI_ENTRY_VALUE_SWITCH_OFF:
          {
             materialui_render_switch_icon(mui, node, p_disp, userdata,
                   video_dims, value_icon_y, x_offset,
-                  false,
+                  entry_value_type == MUI_ENTRY_VALUE_SWITCH_ON,
                   (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0,
                   mymat);
             entry_value_width = mui->icon_size;
+            if (entry_selected && menu_setting_has_fixed_diagram(entry) && usable_width > 0)
+            {
+               unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 6);
+               if (w >= 40 && entry_value_width + mui->margin + w
+                     < (unsigned)(usable_width - usable_width / 3))
+               {
+                  entry_value_width += mui->margin + w;
+                  menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
+                        entry_x + (int)node->entry_width - entry_margin - (int)entry_value_width,
+                        value_icon_y + (int)mui->icon_size / 2, w,
+                        mui->colors.list_text_highlighted, MENU_METER_THUMB);
+               }
+            }
          }
          break;
       case MUI_ENTRY_VALUE_CHECKMARK:

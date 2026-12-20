@@ -6901,6 +6901,17 @@ XMB_NOINLINE static int xmb_draw_item(
    {
       float tinted_switch_color[16];
       float *switch_color = &color[0];
+      if (i == current && menu_setting_has_fixed_diagram(entry))
+      {
+         float left = node->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal
+               + xmb->margins_setting_left + xmb->icon_size + xmb->font_size * 0.75f;
+         unsigned w = (unsigned)MAX(0.0f, MIN(width - left, xmb->font_size * 4.0f));
+         menu_setting_meter_draw(ctx->p_disp, ctx->userdata, video_dims, entry,
+               (int)left, (int)(xmb->margins_screen_top + node->y), w,
+               FONT_COLOR_RGBA(video_info->menu.font_color_red, video_info->menu.font_color_green,
+                  video_info->menu.font_color_blue, (uint8_t)(255 * MIN(draw_alpha, xmb->alpha))),
+               MENU_METER_SEGMENTS);
+      }
       if (texture_switch == GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SWITCH_OFF]))
          gfx_display_set_alpha(color, MIN(draw_alpha / 2, xmb->alpha));
       else
