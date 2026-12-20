@@ -1403,6 +1403,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_MUTE:
       case MUI_TEXTURE_MIXER_MUTE:
+      case MUI_TEXTURE_REWIND:
+      case MUI_TEXTURE_SLOW_MOTION:
       case MUI_TEXTURE_REWIND_MUTE:
       case MUI_TEXTURE_FAST_FORWARD_MUTE:
       case MUI_TEXTURE_SPEAKER:
@@ -2328,6 +2330,36 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_REWIND || id == MUI_TEXTURE_SLOW_MOTION)
+   {
+      /* Mirror the transport symbols vertically. Slow motion pairs
+       * the play triangle with two narrow pause bars. */
+      mui_icon_category_clear(pixels);
+      for (y = 0; y < 22; y++)
+      {
+         uint32_t *top = pixels + (31 - y) * 64;
+         uint32_t *bottom = pixels + (32 + y) * 64;
+         if (id == MUI_TEXTURE_REWIND)
+         {
+            for (x = 0; x < 22 - y; x++)
+            {
+               uint32_t color = x + y == 21 ? 0x7fffffffu : 0xffffffffu;
+               top[28 - x] = bottom[28 - x] = top[56 - x] = bottom[56 - x] = color;
+            }
+         }
+         else
+         {
+            memset(top + 7, 0xff, 6 * sizeof(*top));
+            memset(bottom + 7, 0xff, 6 * sizeof(*bottom));
+            memset(top + 19, 0xff, 6 * sizeof(*top));
+            memset(bottom + 19, 0xff, 6 * sizeof(*bottom));
+            for (x = 0; x < 22 - y; x++)
+               top[33 + x] = bottom[33 + x] = x + y == 21 ? 0x7fffffffu : 0xffffffffu;
+         }
+      }
+      return;
+   }
+
    if (id == MUI_TEXTURE_REWIND_MUTE || id == MUI_TEXTURE_FAST_FORWARD_MUTE)
    {
       mui_icon_category_clear(pixels);
@@ -2942,6 +2974,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_MUTE:
       case MUI_TEXTURE_MIXER_MUTE:
+      case MUI_TEXTURE_REWIND:
+      case MUI_TEXTURE_SLOW_MOTION:
       case MUI_TEXTURE_REWIND_MUTE:
       case MUI_TEXTURE_FAST_FORWARD_MUTE:
       case MUI_TEXTURE_SPEAKER:

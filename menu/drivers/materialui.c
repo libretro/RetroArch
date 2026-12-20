@@ -349,6 +349,8 @@ enum
    MUI_TEXTURE_WAVEFORM,
    MUI_TEXTURE_MUTE,
    MUI_TEXTURE_MIXER_MUTE,
+   MUI_TEXTURE_REWIND,
+   MUI_TEXTURE_SLOW_MOTION,
    MUI_TEXTURE_REWIND_MUTE,
    MUI_TEXTURE_FAST_FORWARD_MUTE,
    MUI_TEXTURE_SPEAKER,
@@ -2577,6 +2579,10 @@ static const char *materialui_texture_path(unsigned id)
          return "mute.png";
       case MUI_TEXTURE_MIXER_MUTE:
          return "mixer_mute.png";
+      case MUI_TEXTURE_REWIND:
+         return "rewind.png";
+      case MUI_TEXTURE_SLOW_MOTION:
+         return "slow_motion.png";
       case MUI_TEXTURE_REWIND_MUTE:
          return "rewind_mute.png";
       case MUI_TEXTURE_FAST_FORWARD_MUTE:
@@ -5184,6 +5190,29 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_FPS_UPDATE_INTERVAL:
       case MENU_ENUM_LABEL_MEMORY_UPDATE_INTERVAL:
          return MUI_TEXTURE_LATENCY;
+#ifdef HAVE_REWIND
+      case MENU_ENUM_LABEL_REWIND_SETTINGS:
+      case MENU_ENUM_LABEL_REWIND_ENABLE:
+         return MUI_TEXTURE_REWIND;
+      case MENU_ENUM_LABEL_REWIND_GRANULARITY:
+         return MUI_TEXTURE_GAME_SCREENS;
+      case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE:
+         return MUI_TEXTURE_DATABASE;
+      case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE_STEP:
+         return MUI_TEXTURE_SCALE;
+#endif
+      case MENU_ENUM_LABEL_MENU_FRAME_RATE:
+      case MENU_ENUM_LABEL_FRAME_TIME_COUNTER_SETTINGS:
+         return MUI_TEXTURE_LATENCY;
+      case MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_GATED:
+         return MUI_TEXTURE_WAVEFORM;
+      case MENU_ENUM_LABEL_FRAME_TIME_COUNTER_AUTO_RESET:
+         return MUI_TEXTURE_RESTART;
+      case MENU_ENUM_LABEL_SLOWMOTION_RATIO:
+         return MUI_TEXTURE_SLOW_MOTION;
+      case MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP:
+         return MUI_TEXTURE_GAME_SCREENS;
+      case MENU_ENUM_LABEL_FASTFORWARD_RATIO:
       case MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FRAME_THROTTLE:
       case MENU_ENUM_LABEL_NOTIFICATION_SHOW_FAST_FORWARD:
@@ -5403,6 +5432,14 @@ static void materialui_compute_entries_box_default(
 #ifdef HAVE_MICROPHONE
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_MICROPHONE_SETTINGS_LIST_STR)
+#endif
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_FRAME_THROTTLE_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_FRAME_TIME_COUNTER_SETTINGS_LIST_STR)
+#ifdef HAVE_REWIND
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_REWIND_SETTINGS_LIST_STR)
 #endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
