@@ -641,10 +641,12 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
          }
          break;
       case OZONE_SHAPE_CLOCK:
-         OZ_DISC(32,32,21,false);
-         OZ_DISC(32,32,17.5,true);
-         OZ_BOX(32,26,1.7,7.7,1.7,false);
-         OZ_BOX(27,32,6.7,1.7,1.7,false);
+         /* The status row reserves a 14-unit dial inside its 64-unit
+          * quad. Align with the battery and the time's text centre. */
+         OZ_DISC(31.5,29.5,7,false);
+         OZ_DISC(31.5,29.5,5.75,true);
+         OZ_BOX(31.5,27.7,0.65,2.45,0.65,false);
+         OZ_BOX(30,29.5,2.15,0.65,0.65,false);
          break;
       case OZONE_SHAPE_CHECK:
          ozone_icon_stroke(p,13,32,26,45,2.8);

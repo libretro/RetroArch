@@ -73,6 +73,25 @@ static void check_icon_masks(void)
       CHECK(white && clear && solid && partial, "complete antialiased icon mask");
       CHECK(!buffer[0] && !buffer[OZONE_ICON_SIZE * OZONE_ICON_SIZE + 1], "icon mask bounds");
    }
+   /* The header uses padded status textures alongside the time. */
+   ozone_sidebar_mask(buffer + 1, ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_CLOCK));
+   {
+      unsigned unit = OZONE_ICON_SIZE / 64;
+      unsigned left = OZONE_ICON_SIZE, top = OZONE_ICON_SIZE, right = 0, bottom = 0;
+      for (i = 0; i < OZONE_ICON_SIZE * OZONE_ICON_SIZE; i++)
+         if (buffer[1 + i] >> 24)
+         {
+            unsigned x = i % OZONE_ICON_SIZE;
+            unsigned y = i / OZONE_ICON_SIZE;
+            left = MIN(left, x);
+            right = MAX(right, x);
+            top = MIN(top, y);
+            bottom = MAX(bottom, y);
+         }
+      CHECK(left == 49 * unit / 2 && right + 1 == 77 * unit / 2
+            && top == 45 * unit / 2 && bottom + 1 == 73 * unit / 2,
+            "clock fits the status row beside the time");
+   }
    for (i = 0; i < 5; i++)
    {
       unsigned j, fill = 0;
