@@ -1433,6 +1433,29 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
    int right = 64 - left;
    int cols = right;
 
+   /* The directory tree has pixel-aligned edges. Fill its trunk,
+    * branches and two tabbed folders without supersampling. */
+   if (id == MUI_TEXTURE_DIRECTORY)
+   {
+      for (x = 0; x < 64 * 64; x++)
+         pixels[x] = 0x00ffffffu;
+      for (y = 8; y < 49; y++)
+         memset(pixels + y * 64 + 7, 0xff, 6 * sizeof(*pixels));
+      for (y = 8; y <= 34; y += 26)
+      {
+         uint32_t *folder = pixels + y * 64;
+         int line;
+         for (line = 0; line < 22; line++)
+         {
+            int width = line < 4 ? 11 : 29;
+            memset(folder + line * 64 + 29, 0xff, width * sizeof(*pixels));
+         }
+         for (line = 9; line < 15; line++)
+            memset(folder + line * 64 + 13, 0xff, 16 * sizeof(*pixels));
+      }
+      return;
+   }
+
    /* Reflection swaps the two sample positions on each symmetric axis. */
    switch (id)
    {
@@ -1556,15 +1579,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                            || ((dx - 28) * (dx - 28) + (dy - 24) * (dy - 24) < 16 * 16)
                            || ((dx - 60) * (dx - 60) + (dy + 8) * (dy + 8) < 16 * 16);
                   }
-               }
-               else if (id == MUI_TEXTURE_DIRECTORY)
-               {
-                  /* Two tabbed folders on a shared directory tree. */
-                  int row = dy < 0 ? dy + 52 : dy - 52;
-                  coverage += (dx >= -100 && dx < -76 && dy >= -96 && dy < 68)
-                        || (dx >= -76 && dx < -12 && abs(row - 4) < 12)
-                        || (dx >= -12 && dx < 104 && row < 44
-                           && row >= (dx < 32 ? -44 : -28));
                }
                else if (id == MUI_TEXTURE_DRIVERS)
                {
