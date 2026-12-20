@@ -1839,8 +1839,9 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
       /* MaterialUI shares one face across the title, list and hint. */
       if (!lang)
       {
-         fill_pathname_join_special(first, assets,
-               "glui" PATH_DEFAULT_SLASH() FILE_PATH_TTF_FONT, sizeof(first));
+         /* Match the live menu's separators for the path-keyed cache. */
+         fill_pathname_join_special(first, assets, "glui", sizeof(first));
+         fill_pathname_join_special(first, first, FILE_PATH_TTF_FONT, sizeof(first));
          return font_driver_preload_begin(first, NULL);
       }
    }
@@ -1853,8 +1854,10 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
          return font_driver_preload_begin(settings->paths.path_menu_ozone_font, NULL);
       if (!lang)
       {
-         fill_pathname_join_special(second, assets, "ozone" PATH_DEFAULT_SLASH() "bold.ttf", sizeof(second));
-         fill_pathname_join_special(first, assets, "ozone" PATH_DEFAULT_SLASH() "regular.ttf", sizeof(first));
+         /* Join each component as Ozone and the widgets do. */
+         fill_pathname_join_special(first, assets, "ozone", sizeof(first));
+         fill_pathname_join_special(second, first, "bold.ttf", sizeof(second));
+         fill_pathname_join_special(first, first, "regular.ttf", sizeof(first));
          return font_driver_preload_begin(second, first);
       }
    }
