@@ -586,101 +586,32 @@ static char *config_file_strip_comment(char *str)
    return NULL;
 }
 
-static char *config_file_extract_value(char *line, unsigned p_opts,
-      uint8_t *vflags, size_t *v_len)
+/* Extract in place. The caller decides whether the result must
+ * outlive the input line. Empty values are valid settings. */
+static char *config_file_extract_value(char *line, size_t *len)
 {
+   size_t n = 0;
    while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n')
       line++;
-
-   /* Note: From this point on, an empty value
-    * string is valid - and in this case, strldup("", sizeof(""))
-    * will be returned (see Note 2)
-    * > If we instead return NULL, the the entry
-    *   is ignored completely - which means we cannot
-    *   track *changes* in entry value */
-
-   /* If first character is ("), we have a full string
-    * literal */
    if (*line == '"')
    {
-      /* Skip to next character */
+      char *end;
       line++;
-
-      /* If this a ("), then value string is empty */
-      if (*line != '"')
-      {
-         /* Find the next (") character.  strchr is the libc's
-          * vectorized scan; the previous byte loop walked the
-          * value one compare at a time.  An unterminated literal
-          * keeps the old semantics: everything to end of line is
-          * the value. */
-         size_t idx;
-         char *end = strchr(line, '\"');
-         /* A backslash before it: escaping to undo, or an older
-          * file's directory (config_file_literal_end) */
-         if (end && end[-1] == '\\')
-            idx    = config_file_literal_escaped(line);
-         else
-            idx    = end ? (size_t)(end - line) : strlen(line);
-
-         line[idx] = '\0';
-         if (idx)
-         {
-            char *value;
-            if (v_len)
-               *v_len = idx;
-            if (p_opts & CONFIG_FILE_PARSE_BORROW)
-            {
-               /* The literal is already NUL-terminated in place -
-                * the conf owns this buffer, so the entry can point
-                * straight at it. */
-               *vflags |= CONF_ENTRY_FLG_VAL_BORROWED;
-               return line;
-            }
-            /* Length is known - copy directly instead of strdup
-             * re-walking the value to find it again. */
-            if ((value = (char*)malloc(idx + 1)))
-               memcpy(value, line, idx + 1);
-            return value;
-         }
-      }
+      end = strchr(line, '"');
+      /* A backslash before a closing quote may also be the last
+       * separator of a directory saved by an older version. */
+      if (end && end > line && end[-1] == '\\')
+         n = config_file_literal_escaped(line);
+      else
+         n = end ? (size_t)(end - line) : strlen(line);
    }
-   /* This is not a string literal - just read
-    * until the next space is found
-    * > Note: Skip this if line is empty */
-   else if (*line != '\0')
-   {
-      size_t idx  = 0;
-      /* Find next space character */
-      while (line[idx] && CONFIG_FILE_ISGRAPH(line[idx]))
-         idx++;
+   else
+      while (CONFIG_FILE_ISGRAPH(line[n]))
+         n++;
 
-      line[idx] = '\0';
-      if (idx)
-      {
-         char *value;
-         if (v_len)
-            *v_len = idx;
-         if (p_opts & CONFIG_FILE_PARSE_BORROW)
-         {
-            *vflags |= CONF_ENTRY_FLG_VAL_BORROWED;
-            return line;
-         }
-         if ((value = (char*)malloc(idx + 1)))
-            memcpy(value, line, idx + 1);
-         return value;
-      }
-   }
-
-   /* Note 2: Return an empty string.
-    * calloc gives us a NUL-terminated empty string in one call;
-    * borrowed entries share one static instead. */
-   if (p_opts & CONFIG_FILE_PARSE_BORROW)
-   {
-      *vflags |= CONF_ENTRY_FLG_VAL_BORROWED;
-      return config_file_empty_value;
-   }
-   return (char*)calloc(1, 1);
+   line[n] = '\0';
+   *len = n;
+   return n ? line : config_file_empty_value;
 }
 
 /* Move semantics? */
@@ -1128,31 +1059,20 @@ static bool config_file_parse_line(config_file_t *conf,
    /* Check whether entire line is a comment */
    if (comment)
    {
-      char *path           = NULL;
-      size_t clen          = strlen(comment);
-      bool include_found   = clen >= 8  && !memcmp(comment, "include ",   8);
-      bool reference_found = clen >= 10 && !memcmp(comment, "reference ", 10);
-      /* All comments except those starting with the include or
-       * reference directive are ignored */
-      if (!include_found && !reference_found)
-         return false;
-      /* Starting a line with an 'include' directive
-       * appends a sub-config file */
-      if (include_found)
+      size_t len;
+      if (!strncmp(comment, "include ", sizeof("include ") - 1))
       {
+         char *path;
          config_file_t sub_conf;
          char *real_path;
          char *include_line = comment + (sizeof("include ")-1);
-         if (*include_line == '\0')
+         char *value;
+         if (conf->include_depth >= MAX_INCLUDE_DEPTH)
             return false;
-         if (!(path = config_file_extract_value(include_line, 0, NULL, NULL)))
+         value = config_file_extract_value(include_line, &len);
+         if (!len || !(path = (char*)malloc(len + 1)))
             return false;
-         if (     *path == '\0'
-               || conf->include_depth >= MAX_INCLUDE_DEPTH)
-         {
-            free(path);
-            return false;
-         }
+         memcpy(path, value, len + 1);
          if (!(real_path = (char*)malloc(PATH_MAX_LENGTH)))
          {
             free(path);
@@ -1189,21 +1109,19 @@ static bool config_file_parse_line(config_file_t *conf,
           * there. */
          config_file_deinitialize(&sub_conf);
          free(real_path);
+         free(path);
       }
-      /* Starting a line with an 'reference' directive
-       * sets the reference path */
-      if (reference_found)
+      else if (!strncmp(comment, "reference ", sizeof("reference ") - 1))
       {
          char *reference_line = comment + (sizeof("reference ")-1);
-         if (*reference_line == '\0')
+         if (!*reference_line)
             return false;
-         if (!(path = config_file_extract_value(reference_line, 0, NULL, NULL)))
-            return false;
-         config_file_add_reference(conf, path);
-         if (!path)
-            return false;
+         /* The reference list makes its own copy. */
+         config_file_add_reference(conf,
+               config_file_extract_value(reference_line, &len));
       }
-      free(path);
+      else
+         return false;
       return true;
    }
    /* Skip to first non-space character */
@@ -1243,40 +1161,43 @@ static bool config_file_parse_line(config_file_t *conf,
       if (idx == 0)
          return false;
       *khash = config_hash_span(key_start, idx);
-      /* An entry without a value is invalid */
-      while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n')
-         line++;
-      /* If we don't have an equal sign here,
-       * we've got an invalid string. */
-      if (*line != '=')
-         return false;
-      line++;
+      /* The writer always separates a key and value with " = ". */
+      if (line[0] == ' ' && line[1] == '=' && line[2] == ' ')
+         line += 3;
+      else
       {
-         size_t value_len = 0;
+         while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n')
+            line++;
+         /* If we don't have an equal sign here,
+          * we've got an invalid string. */
+         if (*line != '=')
+            return false;
+         line++;
+      }
+      {
+         size_t value_len;
          /* Extract in place even for transient input. Copy both spans
           * before the caller can reuse the line or slide the window. */
-         char *value = config_file_extract_value(line, CONFIG_FILE_PARSE_BORROW,
-               &list->flags, &value_len);
-         if (!value)
-            return false;
+         char *value = config_file_extract_value(line, &value_len);
          list->value_len = config_file_cache_len(value_len);
          list->key_len   = config_file_cache_len(idx);
          if (p_opts & CONFIG_FILE_PARSE_BORROW)
          {
             ((char*)key_start)[idx] = '\0';
-            list->flags |= CONF_ENTRY_FLG_KEY_BORROWED;
+            list->flags |= CONF_ENTRY_FLG_KEY_BORROWED
+                  | CONF_ENTRY_FLG_VAL_BORROWED;
             list->key    = (char*)key_start;
             list->value  = value;
             return true;
          }
          if ((key = config_pool_strings(conf, idx, value_len)))
          {
-            list->flags |= CONF_ENTRY_FLG_KEY_BORROWED;
+            list->flags |= CONF_ENTRY_FLG_KEY_BORROWED
+                  | CONF_ENTRY_FLG_VAL_BORROWED;
             list->value  = key + idx + 1;
          }
          else
          {
-            list->flags &= ~CONF_ENTRY_FLG_VAL_BORROWED;
             if (!(key = (char*)malloc(idx + 1)))
                return false;
             if (!(list->value = (char*)malloc(value_len + 1)))

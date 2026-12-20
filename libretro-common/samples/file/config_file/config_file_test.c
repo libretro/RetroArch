@@ -599,6 +599,30 @@ static void test_config_file_pathless_reference_no_crash(void)
    config_file_free(cfg);
 }
 
+static void test_config_file_stream_reference(void)
+{
+   static const char text[] = "#reference \"dir/one two.cfg\"\n";
+   static const char more[] = "plain = first\ntabs\t=\tsecond\nempty = \nlast =";
+   config_file_stream_t *stream = config_file_stream_new(NULL);
+   config_file_t *cfg;
+   if (!stream || !config_file_stream_push(stream, text, sizeof(text) - 1)
+         || !config_file_stream_push(stream, more, sizeof(more) - 1))
+      abort();
+   cfg = config_file_stream_finish(stream);
+   if (!cfg || !cfg->references || !cfg->references->path
+         || strcmp(cfg->references->path, "dir/one two.cfg")
+         || !config_get_entry(cfg, "plain")
+         || strcmp(config_get_entry(cfg, "plain")->value, "first")
+         || !config_get_entry(cfg, "tabs")
+         || strcmp(config_get_entry(cfg, "tabs")->value, "second")
+         || !config_get_entry(cfg, "empty")
+         || *config_get_entry(cfg, "empty")->value
+         || !config_get_entry(cfg, "last")
+         || *config_get_entry(cfg, "last")->value)
+      abort();
+   config_file_free(cfg);
+}
+
 static void test_config_file_long_reference_kept(void)
 {
    /* A '#reference' is recorded relative to (or abbreviated against)
@@ -2032,6 +2056,7 @@ int main(void)
    test_config_file_stream_matches_from_string();
    test_config_file_stream_nul_ends_stream();
    test_config_file_pathless_reference_no_crash();
+   test_config_file_stream_reference();
    test_config_file_long_reference_kept();
    test_config_file_borrowed_entry_lifecycle();
    test_config_file_take_string();
