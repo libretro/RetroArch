@@ -1048,14 +1048,14 @@ bool intfstream_is_compressed(intfstream_internal_t *intf)
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static size_t intfstream_crc_grow(intfstream_internal_t *intf, size_t want)
+static size_t intfstream_crc_grow(intfstream_internal_t *intf, size_t want, size_t limit)
 {
    size_t cap = intf->crc_capacity * 2;
    uint8_t *scratch;
    if (cap < want)
       cap = want;
-   if (cap > INTFSTREAM_CRC_MAX)
-      cap = INTFSTREAM_CRC_MAX;
+   if (cap > limit)
+      cap = limit;
    if (!(scratch = (uint8_t*)malloc(cap)))
       return intf->crc_capacity;
    free(intf->crc_scratch);
@@ -1097,15 +1097,25 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
     * multi-gigabyte disc image at 4 KB a call is a quarter of a
     * million reads per gigabyte, and the call overhead dominates
     * the checksum. */
-   size_t step_len = INTFSTREAM_CRC_MAX;
+   size_t limit = INTFSTREAM_CRC_MAX;
+   size_t step_len;
 
    if (!intf || !accumulator)
       return -1;
 
-   if (max_bytes < step_len)
-      step_len = max_bytes;
-   if (!step_len)
+   if (!max_bytes)
       return 0;
+
+   if (intf->type == INTFSTREAM_BUFFERED)
+   {
+      uint64_t remaining = intf->u.buffered.size - intf->u.buffered.pos;
+      if (!remaining)
+         return 0;
+      if (limit > remaining)
+         limit = (size_t)remaining;
+   }
+
+   step_len = max_bytes < limit ? max_bytes : limit;
 
    if (intf->type == INTFSTREAM_MEMORY)
    {
@@ -1114,15 +1124,6 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
       if (data_read > 0)
          *accumulator = encoding_crc32(*accumulator, ptr, (size_t)data_read);
       return data_read;
-   }
-
-   if (intf->type == INTFSTREAM_BUFFERED)
-   {
-      uint64_t remaining = intf->u.buffered.size - intf->u.buffered.pos;
-      if (!remaining)
-         return 0;
-      if (step_len > remaining)
-         step_len = (size_t)remaining;
    }
 
    /* A buffered read wider than the window goes straight into scratch.
@@ -1160,7 +1161,7 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
          intf->crc_capacity = (uint32_t)step_len;
       }
       else
-         step_len = intfstream_crc_grow(intf, step_len);
+         step_len = intfstream_crc_grow(intf, step_len, limit);
    }
 
    data_read = intfstream_read(intf, intf->crc_scratch, step_len);
