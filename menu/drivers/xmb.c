@@ -9257,6 +9257,41 @@ static void xmb_sync_wideglyph(xmb_handle_t *xmb)
    xmb_compute_wideglyph(xmb);
 }
 
+#include "xmb_monochrome.h"
+
+static void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
+{
+   struct xmb_mono_work *work = (struct xmb_mono_work*)malloc(sizeof(*work));
+   enum texture_filter_type filter = gfx_display_texture_filter();
+   bool rgba = gfx_surface_wants_rgba();
+   unsigned i;
+   for (i = 0; i < XMB_TEXTURE_LAST; i++)
+   {
+      const char *name = xmb_texture_path(i);
+      gfx_surface_t *slot;
+      unsigned side;
+      if (!name)
+         continue;
+      slot = gfx_surface_still(&xmb->textures.list[i], filter);
+      side = work ? xmb_mono_render(work, name) : 0;
+      if (side)
+      {
+         struct texture_image img = {0};
+         img.width = img.height = side;
+         img.pixels = work->pixels;
+         img.supports_rgba = rgba;
+         if (gfx_surface_submit_image_now_borrowed(slot, &img))
+            continue;
+      }
+      {
+         char path[PATH_MAX_LENGTH];
+         fill_pathname_join_special(path, iconpath, name, sizeof(path));
+         gfx_surface_submit_path(slot, path, rgba);
+      }
+   }
+   free(work);
+}
+
 static void xmb_texture_file_path(unsigned i, void *ud, char *buf,
       size_t len)
 {
@@ -9491,15 +9526,23 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
 
    xmb_layout(xmb);
    xmb->assets_missing = false;
-   /* Build both fonts on the caller while workers decode the first
-    * icon batch. Uploads still go through the normal deferred path. */
-   gfx_surface_submit_named_with_work(xmb->textures.list, XMB_TEXTURE_LAST,
-         gfx_display_texture_filter(), xmb_texture_file_path, iconpath,
-         gfx_surface_wants_rgba(), xmb_reset_fonts, &work);
+   if (menu_xmb_theme == XMB_ICON_THEME_MONOCHROME
+         || menu_xmb_theme == XMB_ICON_THEME_MONOCHROME_INVERTED)
+   {
+      xmb_reset_fonts(&work);
+      xmb_load_monochrome(xmb, iconpath);
+   }
+   else
+   {
+      /* Build both fonts on the caller while workers decode the first
+       * icon batch. Uploads still go through the normal deferred path. */
+      gfx_surface_submit_named_with_work(xmb->textures.list, XMB_TEXTURE_LAST,
+            gfx_display_texture_filter(), xmb_texture_file_path, iconpath,
+            gfx_surface_wants_rgba(), xmb_reset_fonts, &work);
+      if (!path_is_valid(iconpath))
+         xmb->assets_missing = true;
+   }
    xmb_bind_tab_textures(xmb, menu_xmb_theme);
-
-   if (!path_is_valid(iconpath))
-      xmb->assets_missing = true;
 
    xmb->allow_horizontal_animation = true;
    xmb->allow_dynamic_wallpaper    = true;
