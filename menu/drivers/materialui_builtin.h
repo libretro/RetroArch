@@ -1709,6 +1709,39 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   /* The palette rim and side wells are symmetric on both axes.
+    * Only the top wells and lower right thumb notch differ. */
+   if (id == MUI_TEXTURE_APPEARANCE)
+   {
+      mui_icon_category_clear(pixels);
+      for (y = 0; y < 25; y++)
+         for (x = 0; x < 25; x++)
+         {
+            unsigned base = 0, top = 0, thumb = 0;
+            int sx, sy;
+            if ((4 * x + 1) * (4 * x + 1) + (4 * y + 1) * (4 * y + 1) >= 100 * 100)
+               break;
+            for (sy = 1; sy < 4; sy += 2)
+               for (sx = 1; sx < 4; sx += 2)
+               {
+                  int dx = 4 * x + sx;
+                  int dy = 4 * y + sy;
+                  if (dx * dx + dy * dy >= 100 * 100
+                        || (dx - 64) * (dx - 64) + dy * dy < 16 * 16)
+                     continue;
+                  base++;
+                  top += (dx - 28) * (dx - 28) + (dy - 56) * (dy - 56) >= 16 * 16;
+                  thumb += (dx - 56) * (dx - 56) + (dy - 76) * (dy - 76) >= 44 * 44;
+               }
+            pixels[(31 - y) * 64 + 31 - x] =
+                  pixels[(31 - y) * 64 + 32 + x] =
+                  0x00ffffffu | ((top * 255 / 4) << 24);
+            pixels[(32 + y) * 64 + 31 - x] = 0x00ffffffu | ((base * 255 / 4) << 24);
+            pixels[(32 + y) * 64 + 32 + x] = 0x00ffffffu | ((thumb * 255 / 4) << 24);
+         }
+      return;
+   }
+
    /* The tap and recording masks are concentric discs and rings.
     * Swapping axes and reflecting preserve all four sample positions. */
    if (id == MUI_TEXTURE_TAP || id == MUI_TEXTURE_RECORDING)
@@ -2030,15 +2063,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                {
                   int cy = MAX(abs(dy) - 32, 0);
                   coverage += dx * dx + cy * cy < 72 * 72;
-               }
-               else if (id == MUI_TEXTURE_APPEARANCE)
-               {
-                  /* Paint palette with four wells and a thumb cutout. */
-                  int ax = abs(dx);
-                  coverage += dx * dx + dy * dy < 100 * 100
-                        && (dx - 56) * (dx - 56) + (dy - 76) * (dy - 76) >= 44 * 44
-                        && (ax - 28) * (ax - 28) + (dy + 56) * (dy + 56) >= 16 * 16
-                        && (ax - 64) * (ax - 64) + dy * dy >= 16 * 16;
                }
                else if (id == MUI_TEXTURE_VISIBILITY)
                {
