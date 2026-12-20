@@ -4238,8 +4238,18 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
       return false;
    if (stack->size == root + 1)
       return true;
-   if (stack->size > root + 3 || !(page = stack->list[root + 1].label))
+   if (stack->size > root + 4 || !(page = stack->list[root + 1].label))
       return false;
+   if (stack->size == root + 4)
+   {
+      const char *child = stack->list[root + 2].label;
+      const char *view  = stack->list[root + 3].label;
+      return child && view
+          && string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR)
+          && string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR)
+          && (string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR)
+              || string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR));
+   }
    if (stack->size == root + 3)
    {
       const char *child = stack->list[root + 2].label;
@@ -4303,26 +4313,50 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
       case MENU_ENUM_LABEL_AUDIO_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_AUDIO:
          return 1;
       case MENU_ENUM_LABEL_INPUT_SETTINGS:
       case MENU_ENUM_LABEL_LATENCY_SETTINGS:
       case MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS:
       case MENU_ENUM_LABEL_DRIVER_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_INPUT:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_LATENCY:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_FRAME_THROTTLE:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
          return 2;
       case MENU_ENUM_LABEL_PLAYLIST_SETTINGS:
       case MENU_ENUM_LABEL_CORE_SETTINGS:
       case MENU_ENUM_LABEL_SAVING_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_PLAYLISTS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_CORE:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_SAVING:
          return 3;
       case MENU_ENUM_LABEL_RECORDING_SETTINGS:
       case MENU_ENUM_LABEL_CAMERA_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_RECORDING:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_CAMERA:
          return 4;
       case MENU_ENUM_LABEL_CONFIGURATION_SETTINGS:
       case MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS:
       case MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_CONFIGURATION:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY:
+#ifdef HAVE_TRANSLATE
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_AI_SERVICE:
+#endif
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_POWER_MANAGEMENT:
          return 5;
       case MENU_ENUM_LABEL_BLUETOOTH_SETTINGS:
       case MENU_ENUM_LABEL_WIFI_SETTINGS:
       case MENU_ENUM_LABEL_NETWORK_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_BLUETOOTH:
+#ifdef HAVE_NETWORKING
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_NETWORK:
+#endif
          return 6;
 
       /* Audio */
@@ -5208,6 +5242,55 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_MENU_SHOW_CONFIRM:
       case MENU_ENUM_LABEL_RGUI_SHOW_START_SCREEN:
          return 182;
+
+      /* Menu Item Visibility > Quick Menu */
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESUME_CONTENT:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESTART_CONTENT:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CLOSE_CONTENT:
+         return 183;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_UNDO_SAVE_LOAD_STATE:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY:
+         return 184;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_OPTIONS:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
+         return 185;
+#ifdef HAVE_SCREENSHOTS
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT:
+#endif
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_RECORDING:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_STREAMING:
+         return 186;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_FAVORITES:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_PLAYLIST:
+         return 187;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_OVERLAYS:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_LATENCY:
+#ifdef HAVE_REWIND
+      case MENU_ENUM_LABEL_CONTENT_SHOW_REWIND:
+#endif
+         return 188;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CORE_OVERRIDES:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CONTENT_DIR_OVERRIDES:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_GAME_OVERRIDES:
+         return 189;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CHEATS:
+#ifdef HAVE_GAME_AI
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_AI:
+#endif
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SHADERS:
+         return 190;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SET_CORE_ASSOCIATION:
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESET_CORE_ASSOCIATION:
+         return 191;
+#ifdef HAVE_NETWORKING
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_DOWNLOAD_THUMBNAILS:
+#endif
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_INFORMATION:
+         return 192;
       default:
          return 7;
    }
