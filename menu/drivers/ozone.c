@@ -603,7 +603,8 @@ enum ozone_tile_icon
 {
    OZONE_TILE_PARENT, OZONE_TILE_SEARCH,
    OZONE_TILE_ASCENDING, OZONE_TILE_DESCENDING,
-   OZONE_TILE_GRID, OZONE_TILE_LIST, OZONE_TILE_PLAY, OZONE_TILE_ICON_COUNT
+   OZONE_TILE_GRID, OZONE_TILE_LIST, OZONE_TILE_PLAY, OZONE_TILE_CHECK,
+   OZONE_TILE_ICON_COUNT
 };
 
 struct ozone_handle
@@ -12974,6 +12975,21 @@ static void ozone_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
             double stem = MAX(u - 32.0f, MAX(120.0f - py, py - 224.0f));
             d = MIN(head, stem);
          }
+         else if (icon == OZONE_TILE_CHECK)
+         {
+            /* Project onto the two strokes meeting at (54, 82).
+             * Clamping the projections rounds the tips and join. */
+            double dx = px - 54.0;
+            double dy = py - 82.0;
+            double a  = -(dx + dy) * 0.5;
+            double b  = (dx - dy) * 0.5;
+            double left, right;
+            a = MAX(0.0, MIN(18.0, a));
+            b = MAX(0.0, MIN(38.0, b));
+            left  = (dx + a) * (dx + a) + (dy + a) * (dy + a);
+            right = (dx - b) * (dx - b) + (dy + b) * (dy + b);
+            d = sqrt(MIN(left, right)) - 4.5;
+         }
          else if (icon == OZONE_TILE_PLAY)
          {
             /* Distance to the vertical base and the two sloping edges
@@ -13052,6 +13068,7 @@ static void ozone_init_tile_icons(ozone_handle_t *ozone)
    free(pixels);
    theme->userdata = ozone;
    theme->icon_texture = ozone_tile_texture;
+   theme->check_icon = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_CHECK]);
    theme->play_icon = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_PLAY]);
    theme->search_icon = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_SEARCH]);
    theme->sort_icon[0] = GFX_SURFACE_HANDLE(ozone->tile_icons[OZONE_TILE_ASCENDING]);
