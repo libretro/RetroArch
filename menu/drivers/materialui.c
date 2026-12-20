@@ -339,6 +339,10 @@ enum
    MUI_TEXTURE_LEFT_STICK,
    MUI_TEXTURE_RIGHT_STICK,
    MUI_TEXTURE_OPACITY,
+   MUI_TEXTURE_MONITOR,
+   MUI_TEXTURE_SCALING,
+   MUI_TEXTURE_GAME_SCREENS,
+   MUI_TEXTURE_STEREO,
    MUI_TEXTURE_PAUSE,
    MUI_TEXTURE_LOCK,
    MUI_TEXTURE_FONT,
@@ -2536,6 +2540,14 @@ static const char *materialui_texture_path(unsigned id)
          return "right_stick.png";
       case MUI_TEXTURE_OPACITY:
          return "opacity.png";
+      case MUI_TEXTURE_MONITOR:
+         return "monitor.png";
+      case MUI_TEXTURE_SCALING:
+         return "scaling.png";
+      case MUI_TEXTURE_GAME_SCREENS:
+         return "game_screens.png";
+      case MUI_TEXTURE_STEREO:
+         return "stereo.png";
       case MUI_TEXTURE_PAUSE:
          return "pause.png";
       case MUI_TEXTURE_LOCK:
@@ -4342,6 +4354,48 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_OSK_OVERLAY_SETTINGS:
          return MUI_TEXTURE_KEYBOARD;
 #endif
+      case MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_SDL_DISPLAY_SERVER:
+         return MUI_TEXTURE_MONITOR;
+      case MENU_ENUM_LABEL_VIDEO_THREADING_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_USE_METAL_ARG_BUFFERS:
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_CTX_SCALING:
+         return MUI_TEXTURE_SCALING;
+      case MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS:
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_NOTCH_WRITE_OVER:
+         return MUI_TEXTURE_SCALE;
+      case MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS:
+         return MUI_TEXTURE_USER_INTERFACE;
+      case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
+      case MENU_ENUM_LABEL_BRIGHTNESS_CONTROL:
+         return MUI_TEXTURE_OPACITY;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
+      case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
+         return MUI_TEXTURE_GAME_SCREENS;
+      case MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS:
+         return MUI_TEXTURE_STEREO;
+      case MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS:
+         return MUI_TEXTURE_ONSCREEN_DISPLAY;
+      case MENU_ENUM_LABEL_SUSPEND_SCREENSAVER_ENABLE:
+         return MUI_TEXTURE_PAUSE;
+      case MENU_ENUM_LABEL_VIDEO_SHADER_DELAY:
+         return MUI_TEXTURE_LATENCY;
+#ifdef HAVE_OPENXR
+      case MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS:
+         return MUI_TEXTURE_STEREO;
+#endif
+#ifdef HAVE_VIDEO_FILTER
+      case MENU_ENUM_LABEL_VIDEO_FILTER_ENABLE:
+         return MUI_TEXTURE_SHADERS;
+      case MENU_ENUM_LABEL_VIDEO_FILTER:
+         return MUI_TEXTURE_FILE;
+      case MENU_ENUM_LABEL_VIDEO_FILTER_REMOVE:
+         return MUI_TEXTURE_REMOVE;
+#endif
       case MENU_ENUM_LABEL_PAUSE_LIBRETRO:
          return MUI_TEXTURE_PAUSE;
       case MENU_ENUM_LABEL_PAUSE_NONACTIVE:
@@ -4667,7 +4721,6 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE:
          return MUI_TEXTURE_USER_INTERFACE;
-      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY:
          return MUI_TEXTURE_ONSCREEN_DISPLAY;
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
@@ -4808,6 +4861,8 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,

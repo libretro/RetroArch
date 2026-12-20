@@ -1393,6 +1393,10 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_OPACITY:
+      case MUI_TEXTURE_MONITOR:
+      case MUI_TEXTURE_SCALING:
+      case MUI_TEXTURE_GAME_SCREENS:
+      case MUI_TEXTURE_STEREO:
       case MUI_TEXTURE_PAUSE:
       case MUI_TEXTURE_LOCK:
       case MUI_TEXTURE_FONT:
@@ -1447,7 +1451,7 @@ static MUI_ICON_ATTR void mui_icon_category_clear(uint32_t *pixels)
    for (x = 0; x < 64; x++)
       pixels[x] = 0x00ffffffu;
    for (x = 64; x < 64 * 64; x *= 2)
-      memcpy(pixels + x, pixels, x * sizeof(*pixels));
+      memmove(pixels + x, pixels, x * sizeof(*pixels));
 }
 
 /* Four coverage samples per pixel, written directly to the upload mask.
@@ -1623,7 +1627,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             row[8 - x] = row[9 + x] = r2 < 16 * 16 ? 0xffffffffu :
                   (r2 < 18 * 18 ? 0x7fffffffu : 0x00ffffffu);
          }
-         memcpy(row + 26, row, 18 * sizeof(*row));
+         memmove(row + 26, row, 18 * sizeof(*row));
          memcpy(pixels + (top - 1 - y) * 64 + 10, row, 44 * sizeof(*row));
          if (id == MUI_TEXTURE_TOUCH_THREE)
          {
@@ -1632,7 +1636,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          }
       }
       if (id == MUI_TEXTURE_TOUCH_FOUR)
-         memcpy(pixels + 36 * 64, pixels + 10 * 64, 18 * 64 * sizeof(*pixels));
+         memmove(pixels + 36 * 64, pixels + 10 * 64, 18 * 64 * sizeof(*pixels));
       return;
    }
 
@@ -1719,6 +1723,37 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             row[x] = row[63 - x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
          }
       }
+      return;
+   }
+
+   /* Pixel-aligned display symbols, drawn directly in the upload mask. */
+   if (id == MUI_TEXTURE_MONITOR || id == MUI_TEXTURE_SCALING
+         || id == MUI_TEXTURE_GAME_SCREENS || id == MUI_TEXTURE_STEREO)
+   {
+      for (y = 0; y < 64; y++)
+         for (x = 0; x < 64; x++)
+         {
+            int edge = MIN(x, 63 - x);
+            bool ink;
+            if (id == MUI_TEXTURE_MONITOR)
+               ink = (edge >= 4 && y >= 8 && y < 48
+                     && (edge < 10 || y < 14 || y >= 42))
+                  || (edge >= 28 && y >= 48 && y < 52)
+                  || (edge >= 18 && y >= 52 && y < 58);
+            else if (id == MUI_TEXTURE_SCALING)
+               ink = (x >= 4 && x < 60 && y >= 8 && y < 56
+                     && (edge < 10 || y < 14 || y >= 50))
+                  || (x >= 15 && x < 37 && y >= 29 && y < 45);
+            else if (id == MUI_TEXTURE_GAME_SCREENS)
+               ink = x >= 12 && x < 52 && (y >= 5 && y < 59)
+                  && (y < 29 || y >= 35)
+                  && (edge < 18 || y < 11 || y >= 53 || (y >= 23 && y < 41));
+            else
+               ink = (edge >= 3 && edge < 29 && y >= 19 && y < 45
+                     && (edge < 9 || edge >= 23 || y < 25 || y >= 39))
+                  || (edge >= 29 && y >= 23 && y < 29);
+            pixels[y * 64 + x] = ink ? 0xffffffffu : 0x00ffffffu;
+         }
       return;
    }
 
@@ -2102,6 +2137,10 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_OPACITY:
+      case MUI_TEXTURE_MONITOR:
+      case MUI_TEXTURE_SCALING:
+      case MUI_TEXTURE_GAME_SCREENS:
+      case MUI_TEXTURE_STEREO:
       case MUI_TEXTURE_PAUSE:
       case MUI_TEXTURE_LOCK:
       case MUI_TEXTURE_FONT:
