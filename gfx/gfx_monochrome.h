@@ -48,7 +48,7 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
    for (i = 0; i < count; i++)
    {
       uint32_t a = points[i], b;
-      int x0, y0, x1, y1, row;
+      int x0, y0, x1, y1, row, numerator, dx, dy;
       if (a & (1u << 26))
          first = i;
       b = i+1 == count || (points[i+1] & (1u << 26))
@@ -65,11 +65,17 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
          continue;
       x0 = a & 8191;
       x1 = b & 8191;
-      for (row = MAX(0,y0/2); row < MIN(rows * 8,y1/2); row++)
+      dx = x1 - x0;
+      dy = y1 - y0;
+      row = MAX(0,y0/2);
+      /* Each subrow advances two units. Carry the rounded numerator
+       * forward and skip division altogether for vertical edges. */
+      numerator = x0 * dy + (2 * row + 1 - y0) * dx + dy / 2;
+      for (; row < MIN(rows * 8,y1/2); row++, numerator += 2 * dx)
       {
          unsigned j = work->counts[row];
          unsigned char *hits = data + row*stride*2;
-         int x = (x0*(y1-y0) + (2*row+1-y0)*(x1-x0) + (y1-y0)/2) / (y1-y0);
+         int x = dx ? numerator / dy : x0;
          if (j == stride)
             return false;
          work->counts[row]++;
