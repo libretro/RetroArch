@@ -1461,6 +1461,61 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   /* The window and display have pixel-aligned strokes except for
+    * three diagonal pixels per corner with one covered sample each. */
+   if (id == MUI_TEXTURE_USER_INTERFACE || id == MUI_TEXTURE_ONSCREEN_DISPLAY
+         || id == MUI_TEXTURE_ONSCREEN_OVERLAY)
+   {
+      bool window = id == MUI_TEXTURE_USER_INTERFACE;
+      int side = window ? 5 : 4;
+      int top = window ? 9 : 11;
+      int header = window ? 21 : 16;
+      for (x = 0; x < 64 * 64; x++)
+         pixels[x] = 0x00ffffffu;
+      for (y = top; y < 64 - top; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         int cut = top + 3 - MIN(y, 63 - y);
+         if (cut > 0)
+         {
+            int start = side + cut;
+            row[start - 1] = row[64 - start] = 0x3fffffffu;
+            memset(row + start, 0xff, (64 - 2 * start) * sizeof(*row));
+         }
+         else if (y < header || y >= 64 - top - 5)
+            memset(row + side, 0xff, (64 - 2 * side) * sizeof(*row));
+         else
+         {
+            memset(row + side, 0xff, 5 * sizeof(*row));
+            memset(row + 64 - side - 5, 0xff, 5 * sizeof(*row));
+            if (window)
+               memset(row + 20, 0xff, 5 * sizeof(*row));
+            else if (id == MUI_TEXTURE_ONSCREEN_DISPLAY && y >= 34 && y < 43)
+               memset(row + 14, 0xff, 36 * sizeof(*row));
+         }
+      }
+      /* Only the overlay controls need sampling inside the frame. */
+      if (id == MUI_TEXTURE_ONSCREEN_OVERLAY)
+         for (y = 26; y < 42; y++)
+            for (x = 13; x < 51; x++)
+            {
+               unsigned coverage = 0;
+               int sx, sy;
+               for (sy = 1; sy < 4; sy += 2)
+                  for (sx = 1; sx < 4; sx += 2)
+                  {
+                     int dx = 4 * x + sx - 128;
+                     int dy = 4 * y + sy - 128;
+                     int xpad = abs(dx + 44), ypad = abs(dy - 8);
+                     coverage += (xpad < 32 && ypad < 32 && (xpad < 10 || ypad < 10))
+                           || ((dx - 28) * (dx - 28) + (dy - 24) * (dy - 24) < 16 * 16)
+                           || ((dx - 60) * (dx - 60) + (dy + 8) * (dy + 8) < 16 * 16);
+                  }
+               pixels[y * 64 + x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+            }
+      return;
+   }
+
    /* The directory tree has pixel-aligned edges. Fill its trunk,
     * branches and two tabbed folders without supersampling. */
    if (id == MUI_TEXTURE_DIRECTORY)
@@ -1494,7 +1549,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 #endif
          rows = 32;
          /* fall through */
-      case MUI_TEXTURE_ONSCREEN_DISPLAY:
       case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
       case MUI_TEXTURE_CAMERA:
       case MUI_TEXTURE_POWER_MANAGEMENT:
@@ -1574,14 +1628,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   coverage += dx * dx + y_arc * y_arc < 132 * 132
                         && (r2 >= 46 * 46 || r2 < 24 * 24);
                }
-               else if (id == MUI_TEXTURE_USER_INTERFACE)
-               {
-                  /* Window with a header and navigation rail. */
-                  int ax = abs(dx), ay = abs(dy);
-                  coverage += ax < 108 && ay < 92 && ax + ay < 188
-                        && (ax >= 88 || ay >= 72 || dy < -44
-                           || (dx >= -48 && dx < -28));
-               }
                else if (id == MUI_TEXTURE_ONSCREEN_NOTIFICATIONS)
                {
                   /* Bell with a flared lip and separate clapper. */
@@ -1590,22 +1636,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (ax < 68 && dy < 32 && (cy >= 0 || dx * dx + cy * cy < 68 * 68))
                         || (dy >= 32 && dy < 64 && ax < 68 + (dy - 32) && ax < 92)
                         || (dy >= 80 && dx * dx + (dy - 80) * (dy - 80) < 26 * 26);
-               }
-               else if (id == MUI_TEXTURE_ONSCREEN_DISPLAY || id == MUI_TEXTURE_ONSCREEN_OVERLAY)
-               {
-                  /* Common display bezel with a banner or touch controls. */
-                  int ax = abs(dx), ay = abs(dy);
-                  bool bezel = ax < 112 && ay < 84 && ax + ay < 184
-                        && (ax >= 92 || ay >= 64);
-                  if (id == MUI_TEXTURE_ONSCREEN_DISPLAY)
-                     coverage += bezel || (dy >= 8 && dy < 44 && ax < 72);
-                  else
-                  {
-                     int xpad = abs(dx + 44), ypad = abs(dy - 8);
-                     coverage += bezel || (xpad < 32 && ypad < 32 && (xpad < 10 || ypad < 10))
-                           || ((dx - 28) * (dx - 28) + (dy - 24) * (dy - 24) < 16 * 16)
-                           || ((dx - 60) * (dx - 60) + (dy + 8) * (dy + 8) < 16 * 16);
-                  }
                }
                else if (id == MUI_TEXTURE_LATENCY)
                {
