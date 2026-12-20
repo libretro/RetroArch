@@ -1112,7 +1112,8 @@ static INLINE bool menu_setting_is_interval(enum msg_hash_enums id)
 static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, unsigned type)
 {
    if (type == ST_BOOL)
-      return id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO;
+      return id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO
+          || id == MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP;
    if (type == ST_STRING_OPTIONS)
       return id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_DRIVER
 #ifdef HAVE_MICROPHONE

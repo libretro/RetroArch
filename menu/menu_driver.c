@@ -5889,6 +5889,20 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       rect(ctx, dims, x - 13 * u, y + u, 5 * u, 3 * u, color);
       return;
    }
+   if (id == MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP)
+   {
+      /* One example of an omitted presentation, independent of cadence. */
+      for (i = 0; i < 4; i++)
+      {
+         int left = x + ((int)i * 8 - 15) * u;
+         if (value && i == 2)
+            rect(ctx, dims, left + u, y, 4 * u, u, idle);
+         else
+            menu_diagram_frame(ctx, dims, left, y - 2 * u,
+                  6 * u, 5 * u, u, color, rect);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY || id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO)
    {
       unsigned delay = id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY ? value : settings->uints.video_frame_delay;
