@@ -37,6 +37,7 @@
 #include <array/rhmap.h>
 #include <queues/task_queue.h>
 #include <retro_math.h>
+#include <math.h>
 
 #include "../../gfx/gfx_surface.h"
 #include "../../gfx/video_thread_wrapper.h"
@@ -3597,6 +3598,41 @@ static void ozone_tab_texture_path(unsigned i, void *ud, char *buf,
                OZONE_TAB_TEXTURES_FILES[i], len);
          break;
    }
+}
+
+#include "ozone_sidebar_icons.h"
+
+static void ozone_load_sidebar_icons(ozone_handle_t *ozone,
+      bool custom, bool supports_rgba)
+{
+   enum texture_filter_type filter = gfx_display_texture_filter();
+   uint32_t *scratch = NULL;
+   unsigned i;
+
+   if (custom)
+      gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
+            filter, ozone_tab_texture_path, ozone, supports_rgba);
+
+   /* Synchronous uploads let all tabs borrow one context-reset buffer. */
+   for (i = 0; i < OZONE_TAB_TEXTURE_LAST; i++)
+   {
+      gfx_surface_t **slot = &ozone->tab_textures[i];
+      struct texture_image img = {0};
+      if (custom && *slot && ((*slot)->handle || (*slot)->inflight))
+         continue;
+      if (!scratch)
+      {
+         scratch = (uint32_t*)malloc(128 * 128 * sizeof(*scratch));
+         if (!scratch)
+            break;
+      }
+      ozone_sidebar_mask(scratch, i);
+      img.width = img.height = 128;
+      img.pixels = scratch;
+      img.supports_rgba = supports_rgba;
+      gfx_surface_submit_image_now_borrowed(gfx_surface_still(slot, filter), &img);
+   }
+   free(scratch);
 }
 
 static void ozone_entries_icon_path(unsigned i, void *ud, char *buf,
@@ -12961,8 +12997,7 @@ static void ozone_reset_layout_and_textures(void *data)
          supports_rgba);
 
    /* Sidebar textures */
-   gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
-         gfx_display_texture_filter(), ozone_tab_texture_path, ozone,
+   ozone_load_sidebar_icons(ozone, settings->bools.ozone_custom_icons,
          supports_rgba);
 
    /* Theme textures */

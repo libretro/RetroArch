@@ -5181,6 +5181,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_XMB_CURRENT_MENU_ICON:
       case MENU_ENUM_LABEL_MENU_RGUI_SWITCH_ICONS:
       case MENU_ENUM_LABEL_MATERIALUI_SWITCH_ICONS:
+      case MENU_ENUM_LABEL_OZONE_CUSTOM_ICONS:
       case MENU_ENUM_LABEL_MATERIALUI_CUSTOM_ICONS:
          return 157;
       case MENU_ENUM_LABEL_OZONE_HEADER_ICON:

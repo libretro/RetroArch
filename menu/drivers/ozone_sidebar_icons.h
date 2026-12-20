@@ -1,0 +1,296 @@
+/* Ozone sidebar artwork in a 64-unit design grid. Each output pixel
+ * temporarily holds a 4 x 8 sample mask. Combining shapes before resolving
+ * coverage keeps shared edges solid and needs no second image buffer. */
+#ifndef OZONE_SIDEBAR_ICONS_H
+#define OZONE_SIDEBAR_ICONS_H
+
+typedef struct ozone_point
+{
+   double x, y;
+} ozone_point_t;
+
+static void ozone_icon_span(uint32_t *pixels, int y, double a, double b,
+      bool erase)
+{
+   int x = (int)(a * 8 + 0.5);
+   int end = (int)(b * 8 + 0.5);
+   uint32_t *row = pixels + (y >> 3) * 128;
+   unsigned shift = (y & 7) * 4;
+   if (x < 0)
+      x = 0;
+   if (end > 512)
+      end = 512;
+   while (x < end)
+   {
+      int next = MIN((x | 3) + 1, end);
+      unsigned bits = ((1u << (next - x)) - 1) << (shift + (x & 3));
+      if (erase)
+         row[x >> 2] &= ~bits;
+      else
+         row[x >> 2] |= bits;
+      x = next;
+   }
+}
+
+/* Rounded boxes, capsules and ellipses share a horizontal span. */
+static void ozone_icon_box(uint32_t *pixels, double cx, double cy,
+      double w, double h, double rx, double ry, bool erase)
+{
+   int y = MAX(0, (int)((cy - h) * 16 + 0.5));
+   int end = MIN(1024, (int)((cy + h) * 16 + 0.5));
+   for (; y < end; y++)
+   {
+      double dy = fabs((y + 0.5) / 16 - cy) - (h - ry);
+      double extent = w;
+      if (dy > 0 && ry > 0)
+      {
+         double d = dy / ry;
+         extent -= rx * (1 - sqrt(MAX(0.0, 1 - d * d)));
+      }
+      ozone_icon_span(pixels, y, cx - extent, cx + extent, erase);
+   }
+}
+
+static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
+      unsigned count, bool erase)
+{
+   unsigned i, j;
+   double lo = 64, hi = 0;
+   int y, end;
+   if (count > 32)
+      return;
+   for (i = 0; i < count; i++)
+   {
+      lo = MIN(lo, v[i].y);
+      hi = MAX(hi, v[i].y);
+   }
+   end = MIN(1024, (int)(hi * 16 + 0.5));
+   for (y = MAX(0, (int)(lo * 16)); y < end; y++)
+   {
+      double h = (y + 0.5) / 16;
+      double edges[32];
+      unsigned n = 0;
+      for (i = 0, j = count - 1; i < count; j = i++)
+      {
+         double x;
+         unsigned k;
+         if ((v[i].y > h) == (v[j].y > h))
+            continue;
+         x = v[i].x + (h - v[i].y) * (v[j].x - v[i].x) /
+               (v[j].y - v[i].y);
+         k = n++;
+         while (k && edges[k - 1] > x)
+         {
+            edges[k] = edges[k - 1];
+            k--;
+         }
+         edges[k] = x;
+      }
+      for (i = 0; i < n; i += 2)
+         ozone_icon_span(pixels, y, edges[i], edges[i + 1], erase);
+   }
+}
+
+#define OZ_BOX(x,y,w,h,r,e) ozone_icon_box(p,x,y,w,h,r,r,e)
+#define OZ_DISC(x,y,r,e) OZ_BOX(x,y,r,r,r,e)
+#define OZ_POLY(v,e) ozone_icon_polygon(p,v,sizeof(v)/sizeof((v)[0]),e)
+
+/* Rotate a local shape around the centre of the icon. */
+static void ozone_icon_radial(uint32_t *p, const ozone_point_t *v,
+      unsigned count, unsigned copies, bool erase)
+{
+   unsigned i, j;
+   if (count > 8)
+      return;
+   for (i = 0; i < copies; i++)
+   {
+      ozone_point_t rotated[8];
+      double angle = (i + (erase ? 0.5 : 0)) * (6.283185307179586 / copies);
+      double c = cos(angle);
+      double s = sin(angle);
+      for (j = 0; j < count; j++)
+      {
+         rotated[j].x = 32 + v[j].x * c - v[j].y * s;
+         rotated[j].y = 32 + v[j].x * s + v[j].y * c;
+      }
+      ozone_icon_polygon(p, rotated, count, erase);
+   }
+}
+
+static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
+{
+   unsigned i;
+   for (i = 0; i < 128 * 128; i++)
+      p[i] = 0;
+   switch (icon)
+   {
+      case OZONE_TAB_TEXTURE_MAIN_MENU:
+         {
+            static const ozone_point_t body[] = {
+               {6,34},{8.5,23},{12,23},{10.5,29},{16,29},{17.5,22.5},
+               {25,22.5},{22,18},{25.5,18},{29,22.5},{35,22.5},{38.5,18},
+               {42,18},{39,22.5},{46.5,22.5},{48,29},{53.5,29},{52,23},
+               {55.5,23},{58,34},{49.5,34},{50.5,38.5},{42.5,38.5},
+               {48,45.5},{43,45.5},{37.5,38.5},{26.5,38.5},{21,45.5},
+               {16,45.5},{21.5,38.5},{13.5,38.5},{14.5,34}
+            };
+            OZ_POLY(body,false);
+            OZ_BOX(23,28.5,3,2.9,0.5,true);
+            OZ_BOX(41,28.5,3,2.9,0.5,true);
+         }
+         break;
+      case OZONE_TAB_TEXTURE_SETTINGS:
+         {
+            static const ozone_point_t tooth[] = {
+               {-2.8,-14},{-1.6,-19.8},{-1,-20.4},{1,-20.4},{1.6,-19.8},{2.8,-14}
+            };
+            OZ_DISC(32,32,15.6,false);
+            ozone_icon_radial(p,tooth,6,12,false);
+            for (i = 0; i < 8; i++)
+            {
+               double a = (i + 0.33) * 0.7853981633974483;
+               OZ_DISC(32 + 9.6 * cos(a),32 + 9.6 * sin(a),2.55,true);
+            }
+            OZ_DISC(32,32,5,true);
+         }
+         break;
+      case OZONE_TAB_TEXTURE_HISTORY:
+         {
+            static const ozone_point_t gap[] = {{9,32.5},{33,32.5},{15,52},{9,52}};
+            static const ozone_point_t arrow[] = {{10,32.5},{22,32.5},{16,39.5}};
+            static const ozone_point_t hand[] = {{31,32},{38,24},{40.3,26},{33.5,34}};
+            OZ_DISC(33,32.5,18.8,false);
+            OZ_DISC(33,32.5,15.3,true);
+            OZ_POLY(gap,true);
+            OZ_POLY(arrow,false);
+            OZ_POLY(hand,false);
+            OZ_BOX(32.5,38.5,1.5,6.8,1.5,false);
+            OZ_DISC(32.5,32.6,1.9,false);
+         }
+         break;
+      case OZONE_TAB_TEXTURE_FAVORITES:
+         {
+            ozone_point_t star[10];
+            for (i = 0; i < 10; i++)
+            {
+               double a = i * 0.6283185307179586;
+               double r = (i & 1) ? 10 : 22;
+               star[i].x = 32 + r * sin(a);
+               star[i].y = 32 - r * cos(a);
+            }
+            OZ_POLY(star,false);
+         }
+         break;
+      case OZONE_TAB_TEXTURE_IMAGE:
+         {
+            static const ozone_point_t peaks[] = {
+               {20,42},{20,37},{26.5,32},{30,35},{36,29},{44,35},{44,42}
+            };
+            OZ_BOX(32,32,16,18,2,false);
+            OZ_BOX(32,30,14,14,1,true);
+            OZ_DISC(25,23,3,false);
+            OZ_POLY(peaks,false);
+         }
+         break;
+      case OZONE_TAB_TEXTURE_MUSIC:
+         {
+            static const ozone_point_t beam[] = {
+               {19,26},{19,17},{19.5,15.7},{20.5,15.2},{44.8,11.3},
+               {45.8,11.6},{46.2,12.5},{46.2,22},
+               {43,20.5},{22,23.5},{21,25}
+            };
+            OZ_POLY(beam,false);
+            for (i = 0; i < 2; i++)
+            {
+               double x = 17 + 25 * i;
+               double y = 49 - 4 * i;
+               OZ_DISC(x,y,4.2,false);
+               OZ_BOX(x + 3.1,y - 15,1.1,15,1,false);
+            }
+         }
+         break;
+      case OZONE_TAB_TEXTURE_VIDEO:
+         {
+            static const ozone_point_t play[] = {{29,28},{37,32},{29,36}};
+            OZ_BOX(32,32,19,13,1.6,false);
+            OZ_BOX(32,32,11,11,1,true);
+            for (i = 0; i < 4; i++)
+            {
+               OZ_BOX(17,23 + 6 * i,2,2,0.65,true);
+               OZ_BOX(47,23 + 6 * i,2,2,0.65,true);
+            }
+            OZ_POLY(play,false);
+         }
+         break;
+      case OZONE_TAB_TEXTURE_NETWORK:
+         {
+            static const ozone_point_t mic[] = {{47,36},{49,38},{37,48},{35,46}};
+            OZ_DISC(32,28,16,false);
+            OZ_DISC(32,28,12,true);
+            OZ_BOX(32,43,18,15,0,true);
+            OZ_BOX(16,32,4,6,3,false);
+            OZ_BOX(48,32,4,6,3,false);
+            OZ_BOX(18,33,2,5,0.5,false);
+            OZ_BOX(46,33,2,5,0.5,false);
+            OZ_POLY(mic,false);
+            OZ_BOX(35.5,46,3.5,2,2,false);
+         }
+         break;
+      case OZONE_TAB_TEXTURE_SCAN_CONTENT:
+         {
+            static const ozone_point_t cut[] = {{-1,-32},{1,-32},{1,-20},{-1,-20}};
+            OZ_BOX(32,32,25.5,25.5,15,false);
+            OZ_BOX(32,32,23.5,23.5,13,true);
+            ozone_icon_radial(p,cut,4,20,true);
+            OZ_BOX(32,32,12,1,1,false);
+            OZ_BOX(32,32,1,12,1,false);
+         }
+         break;
+      case OZONE_TAB_TEXTURE_CONTENTLESS_CORES:
+         {
+            static const ozone_point_t hull[] = {
+               {21,39},{21.6,34},{23,30},{25,26},{28,23},{32,20},
+               {36,18.3},{41,17},{48,16},{47,23},{45.7,28},{44,32},
+               {41,36},{38,39},{34,41},{30,42.4},{25,43}
+            };
+            static const ozone_point_t fin[] = {{16,32},{19,28},{24,25},{20,32}};
+            static const ozone_point_t tail[] = {{32,48},{36,45},{39,40},{32,44}};
+            static const ozone_point_t flame[] = {{17,47},{20,41},{23,44}};
+            OZ_POLY(hull,false);
+            OZ_DISC(38,26,2.7,true);
+            OZ_POLY(fin,false);
+            OZ_POLY(tail,false);
+            OZ_POLY(flame,false);
+         }
+         break;
+      case OZONE_TAB_TEXTURE_EXPLORE:
+         for (i = 0; i < 3; i++)
+         {
+            double y = 42 - i * 10;
+            ozone_icon_box(p,32,y,16,6,16,4,false);
+            if (i < 2)
+               ozone_icon_box(p,32,y - 8,17,6.5,17,5,true);
+         }
+         break;
+   }
+
+   /* Resolve only partial pixels. RGB stays white even at zero alpha
+    * so linear sampling cannot introduce a dark fringe. */
+   for (i = 0; i < 128 * 128; i++)
+   {
+      uint32_t bits = p[i];
+      if (bits && bits != 0xffffffffu)
+      {
+         bits -= (bits >> 1) & 0x55555555u;
+         bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
+         bits = ((bits + (bits >> 4)) & 0x0f0f0f0fu) * 0x01010101u;
+         bits = ((((bits >> 24) * 255 + 16) >> 5) << 24);
+      }
+      p[i] = bits | 0x00ffffffu;
+   }
+}
+
+#undef OZ_BOX
+#undef OZ_DISC
+#undef OZ_POLY
+#endif

@@ -41,6 +41,37 @@ static void check_metadata_draw(void *data, const char *text, size_t text_len,
       } \
    } while (0)
 
+static void check_sidebar_masks(void)
+{
+   uint32_t *buffer = (uint32_t*)calloc(128 * 128 + 2, sizeof(*buffer));
+   unsigned i;
+   CHECK(buffer, "sidebar mask allocation");
+   if (!buffer)
+      return;
+   for (i = 0; i < OZONE_TAB_TEXTURE_LAST; i++)
+   {
+      unsigned j;
+      bool solid = false, partial = false, clear = false, white = true;
+      memset(buffer + 1, 0, 128 * 128 * sizeof(*buffer));
+      ozone_sidebar_mask(buffer + 1, i);
+      for (j = 1; j <= 128 * 128; j++)
+      {
+         unsigned alpha = buffer[j] >> 24;
+         if ((buffer[j] & 0xffffffu) != 0xffffffu)
+            white = false;
+         if (alpha == 0)
+            clear = true;
+         else if (alpha == 255)
+            solid = true;
+         else
+            partial = true;
+      }
+      CHECK(white && clear && solid && partial, "complete antialiased sidebar mask");
+      CHECK(!buffer[0] && !buffer[128 * 128 + 1], "sidebar mask bounds");
+   }
+   free(buffer);
+}
+
 static int check_short_header(const char *path, const char *label,
       unsigned type, char *text, size_t size)
 {
@@ -2217,6 +2248,7 @@ int main(void)
    check_sidebar_ticker(ozone);
    check_sidebar_label_collision();
    check_header_ticker(ozone);
+   check_sidebar_masks();
    check_unicode_headers(ozone);
    check_playlist_header_icon(ozone);
    check_sidebar_name_borrow(ozone);

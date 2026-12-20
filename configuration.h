@@ -1348,6 +1348,7 @@ typedef struct settings
       bool ozone_playlist_cover_list;
       bool ozone_reduce_motion;
       bool ozone_collapse_sidebar;
+      bool ozone_custom_icons;
       bool ozone_show_sidebar;
       bool ozone_truncate_playlist_name;
       bool ozone_sort_after_truncate_playlist_name;
