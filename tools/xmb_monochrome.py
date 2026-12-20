@@ -200,6 +200,8 @@ def playback_paths(name):
     if name == "menu_pause.png":
         for x in (92, 148):
             yield box(x, 80, 16, 96, 8)
+    elif name == "run.png":
+        yield arrow(71.5, 184.5, 64, 9)
     elif name == "resume.png":
         yield box(64, 64, 16, 128, 8)
         yield arrow(104, 192, 64, 8)
@@ -885,8 +887,64 @@ def input_paths(key):
         yield arc(51, 89, 1.6, 0, 4, 24)[:-1]
 
 
+def action_paths(name):
+    if name in ("savestate.png", "loadstate.png"):
+        arrow = (arc(118, 58, 10, 2, 3) + arc(138, 58, 10, 3, 4)
+                 + [(148, 112), (184, 112), (128, 176), (72, 112), (108, 112)])
+        yield arrow if name == "savestate.png" else [(x, 224-y) for x, y in arrow]
+        yield box(52, 192, 152, 16, 8)
+    elif name == "close.png":
+        yield rounded_cross(128, 128, 56*2**0.5, 8, True)
+    elif name == "reload.png":
+        half = (arc(128, 128, 64, 1.5, 3, 32)
+                + [(128, 47), (176, 71.5), (128, 96)]
+                + arc(128, 128, 48, 3, 1.5, 32))
+        yield half
+        yield [(256-x, 256-y) for x, y in half]
+    elif name == "undo.png":
+        yield (arc(128, 137, 64, -1, 2, 64)
+               + [(64, 128), (81, 128)] + arc(128, 137, 47, 2, -1, 64)
+               + [(128, 105), (81, 81), (128, 57)])
+    elif name == "screenshot.png":
+        yield (arc(68, 100, 12, 2, 3) + arc(128, 88, 16, 2, 3)
+               + arc(172, 88, 16, 3, 4) + arc(188, 100, 12, 3, 4)
+               + arc(186, 170, 14, 0, 1) + arc(70, 170, 14, 1, 2))
+        yield arc(76, 108, 9.5, 0, 4, 48)
+        for radius in (36, 21):
+            yield arc(148, 136, radius, 0, 4, 80)
+    elif name == "rename.png":
+        yield [(60, 146), (144, 64), (164, 64), (196, 96),
+               (196, 116), (110, 196), (60, 196)]
+        yield ([(75, 151), (148, 80), (160, 80), (180, 100),
+                (180, 112), (105, 181)]
+               + curve((91, 181), (88, 173), (83, 169), (75, 166)))
+    elif name in ("on.png", "off.png"):
+        for r in (36, 28):
+            yield arc(84, 128, r, 1, 3, 40) + arc(172, 128, r, 3, 5, 40)
+        if name == "on.png":
+            yield arc(172, 128, 20, 0, 4, 64)
+        else:
+            for r in (20, 13):
+                yield arc(84, 128, r, 0, 4, 64)
+    elif name == "arrow.png":
+        yield (arc(140, 100, 4, 2.5, 4.5) + [(117.66, 128)]
+               + arc(140, 156, 4, -0.5, 1.5) + arc(112, 128, 4, 1.5, 2.5))
+    elif name == "bluetooth.png":
+        # Reflect the upper ribbon around the central crossing.
+        top = (arc(76.5, 99, 8, 1.38, 3.38) + [(112.5, 114)]
+               + arc(120.5, 50, 8, 2, 3.38) + arc(179, 89, 8, -0.62, 0.62))
+        yield top + [(135, 129)] + [(x, 258-y) for x, y in reversed(top)] + [(106, 129)]
+        triangle = [(128.5, 65), (165, 89), (128.5, 114)]
+        yield triangle
+        yield [(x, 258-y) for x, y in triangle]
+
+
 def asset_paths(name):
-    if name.startswith("input_"):
+    if name in ("savestate.png", "loadstate.png", "close.png", "reload.png",
+                "undo.png", "screenshot.png", "rename.png", "on.png", "off.png",
+                "arrow.png", "bluetooth.png"):
+        paths = action_paths(name)
+    elif name.startswith("input_"):
         paths = input_paths(name[6:-4])
     elif name in ("menu_drivers.png", "menu_latency.png", "menu_network.png",
                 "menu_saving.png", "menu_updater.png", "menu_log.png",
@@ -913,7 +971,7 @@ def asset_paths(name):
         paths = volume_paths(name)
     elif name in ("menu_add.png", "menu_exit.png", "menu_info.png", "menu_check.png"):
         paths = notification_paths(name)
-    elif name in ("menu_pause.png", "resume.png", "menu_frameskip.png",
+    elif name in ("menu_pause.png", "run.png", "resume.png", "menu_frameskip.png",
                 "menu_rewind.png", "menu_record.png"):
         paths = playback_paths(name)
     elif name == "clock.png" or name.startswith("battery-"):
