@@ -1142,10 +1142,13 @@ int config_file_load_file(config_file_t *conf, const char *path,
    /* The config's own interface wins over the process default, so a
     * caller can serve one config (and its includes) from somewhere
     * else without touching global state other threads share. */
-   const config_file_io_t *io = conf->io ? conf->io : config_file_io_default;
+   const config_file_io_t *io;
    int64_t   length    = 0;
    char     *buf       = NULL;
    char     *new_path;
+   if (!conf || !conf->entries_map)
+      return -1;
+   io = conf->io ? conf->io : config_file_io_default;
    /* No io interface registered: the core cannot reach files by
     * itself, so a path load reports file-not-found.  See the
     * registration contract in config_file.h. */
@@ -1181,6 +1184,8 @@ static void config_file_load_include(config_file_t *conf,
 {
    const config_file_io_t *io = conf->io ? conf->io : config_file_io_default;
    config_file_t child;
+   struct config_file_entry_pool *shared;
+   int ret;
    char *buf;
    int64_t length = 0;
    if (!io)
@@ -1205,11 +1210,33 @@ static void config_file_load_include(config_file_t *conf,
    }
 
    config_file_initialize(&child);
+   if (!child.entries_map)
+   {
+      io->free_file(buf, io->ud);
+      return;
+   }
    child.io            = conf->io;
    child.include_depth = conf->include_depth + 1;
    /* The path is borrowed only for this synchronous parse. */
    child.path = path;
-   if (!config_file_parse_file(&child, buf, length, io, cb))
+   /* Use available parent slots for small includes. Large files
+    * benefit from sizing their own first block from the input. */
+   shared = conf->entry_pool;
+   if (length > 0 && length < 1024 && shared && shared->used < shared->cap)
+      child.entry_pool = shared;
+   else
+      shared = NULL;
+   ret = config_file_parse_file(&child, buf, length, io, cb);
+   if (shared)
+   {
+      /* Detach the borrowed chain before either merging or freeing
+       * the child. New blocks precede the original head. */
+      struct config_file_entry_pool **link = &child.entry_pool;
+      while (*link != shared)
+         link = &(*link)->next;
+      *link = NULL;
+   }
+   if (!ret)
       config_file_add_child_list(conf, &child);
    child.path = NULL;
    config_file_deinitialize(&child);
@@ -1852,7 +1879,9 @@ void config_file_initialize(struct config_file *conf)
     * before freeing the donor). Storing a second private copy of
     * every key therefore buys nothing but an allocation per entry
     * on load and a free() per entry on teardown. */
-   RHMAP_BORROW_KEYS(conf->entries_map);
+   /* Check allocation before RHMAP_BORROW_KEYS writes the header. */
+   if (RHMAP_TRYFIT(conf->entries_map, 1))
+      RHMAP_BORROW_KEYS(conf->entries_map);
 }
 
 config_file_t *config_file_new_alloc(void)
@@ -1861,6 +1890,11 @@ config_file_t *config_file_new_alloc(void)
    if (!conf)
       return NULL;
    config_file_initialize(conf);
+   if (!conf->entries_map)
+   {
+      free(conf);
+      return NULL;
+   }
    return conf;
 }
 

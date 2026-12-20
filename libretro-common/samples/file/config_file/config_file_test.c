@@ -1254,6 +1254,7 @@ static struct { const char *name; const char *data; } test_io_members[] =
      "a = \"1\"\n#include \"sub.cfg\"\nc = \"3\"\n" },
    { "sub.cfg", "b = \"2\"\n#include \"empty.cfg\"\n#include \"nested.cfg\"\n" },
    { "empty.cfg", "# no settings\n" },
+   { "tiny.cfg", "a = 1\n#include \"last.cfg\"\nb = 2\n" },
    { "siblings.cfg",
      "#include \"sub.cfg\"\n#include \"missing.cfg\"\n"
      "#include \"blank.cfg\"\n#include \"last.cfg\"\n" },
@@ -1344,6 +1345,20 @@ static void test_config_file_per_config_io(void)
    if (!(conf = config_file_new_with_io("root.cfg", &io)))
       abort();
    if (!config_get_entry(conf, "b"))
+      abort();
+   config_file_free(conf);
+
+   /* Three parent lines and a one-entry include fit in one block.
+    * Growing the pool afterwards must preserve the borrowed entry. */
+   if (!(conf = config_file_new_with_io("tiny.cfg", &io))
+         || !conf->entry_pool || conf->entry_pool->next
+         || conf->entry_pool->used != 4)
+      abort();
+   config_set_string(conf, "added", "after");
+   if (!config_get_entry(conf, "added") || !config_get_entry(conf, "b")
+         || !config_get_entry(conf, "last")
+         || !config_get_entry(conf, "last")->readonly
+         || strcmp(config_get_entry(conf, "last")->value, "yes"))
       abort();
    config_file_free(conf);
 
