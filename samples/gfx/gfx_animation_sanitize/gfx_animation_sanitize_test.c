@@ -549,6 +549,19 @@ static void test_line_ticker(void)
    gfx_animation_line_ticker(&anim, &ticker);
    CHECK(strcmp(out, "two\nthree") == 0,
          "line ticker: loop advances one line");
+   /* Narrow lines take less than one tick at the default reading speed. */
+   ticker.line_len = 4;
+   ticker.str      = "a\nb\nc\nd";
+   ticker.idx      = 1;
+   gfx_animation_line_ticker(&anim, &ticker);
+   CHECK(strcmp(out, "b\nc") == 0,
+         "line ticker: narrow loop advances after one tick");
+   ticker.type_enum = TICKER_TYPE_BOUNCE;
+   ticker.idx       = 2;
+   gfx_animation_line_ticker(&anim, &ticker);
+   CHECK(strcmp(out, "b\nc") == 0,
+         "line ticker: narrow bounce advances after its pause");
+   ticker.line_len = 16;
    ticker.str = "short";
    anim.flags = 0;
    CHECK(!gfx_animation_line_ticker(&anim, &ticker)

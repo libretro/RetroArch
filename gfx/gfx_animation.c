@@ -2793,7 +2793,7 @@ static const ticker_lcache_entry_t *ticker_lcache_get(
 static size_t gfx_animation_line_ticker_loop(uint64_t idx,
       size_t line_len, size_t num_lines)
 {
-   size_t line_ticks    =  TICKER_LINE_DISPLAY_TICKS(line_len);
+   size_t line_ticks    = MAX((size_t)1, TICKER_LINE_DISPLAY_TICKS(line_len));
    size_t ticker_period = num_lines + 1;
    size_t phase         = (idx / line_ticks) % ticker_period;
    /* In this case, line_offset is simply equal to the phase */
@@ -2803,7 +2803,7 @@ static size_t gfx_animation_line_ticker_loop(uint64_t idx,
 static size_t gfx_animation_line_ticker_generic(uint64_t idx,
       size_t line_len, size_t max_lines, size_t num_lines)
 {
-   size_t line_ticks    =  TICKER_LINE_DISPLAY_TICKS(line_len);
+   size_t line_ticks    = MAX((size_t)1, TICKER_LINE_DISPLAY_TICKS(line_len));
    /* Note: This function is only called if num_lines > max_lines */
    size_t excess_lines  = num_lines - max_lines;
    /* Ticker will pause for one line duration when the first
