@@ -994,8 +994,39 @@ def core_option_paths(name):
         yield arc(128, 128, 16, 0.16, 3.23, 64) + arc(128, 128, 6, 3, 0.46, 32)
 
 
+def network_paths(name):
+    if name == "menu_room.png":
+        yield from globe_paths()
+    elif name == "wifi.png":
+        yield from system_settings_paths("menu_network.png")
+    elif name == "menu_room_lan.png":
+        # Separate the roof from the walls with a uniform inset.
+        yield (arc(56, 128, 8, 0.54, 2.54, 24)
+               + [(128, 53.5), (152, 74.83), (152, 64), (180, 64), (180, 99.72)]
+               + arc(200, 128, 8, -0.54, 1.46, 24) + [(128, 74.9)])
+        wall = [(128, 80), (64, 136.89), (64, 204), (112, 204), (112, 164)]
+        yield wall + mirrored(wall)
+    elif name == "menu_room_relay.png":
+        yield box(56, 40, 144, 176, 14)
+        yield box(72, 56, 112, 144)
+        for y in (80, 120, 160):
+            yield box(80, y-16, 96, 32, 6)
+            yield box(88, y-4, 52, 8)
+            yield arc(160, y, 4, 0, 4, 32)[:-1]
+    elif name == "signal-transfer.png":
+        # Retain the status bar's optical scale and rotate the download
+        # arrow about the canvas centre to form the upload arrow.
+        arrow = [(111, 160), (93, 140), (107, 140), (107, 116),
+                 (115, 116), (115, 140), (129, 140)]
+        for scale in (1.95, -1.95):
+            yield [(128+(x-128)*scale, 128+(y-128)*scale) for x, y in arrow]
+
+
 def asset_paths(name):
-    if name in ("core-options.png", "core-disk-options.png", "core-infos.png",
+    if name in ("menu_room.png", "menu_room_lan.png", "menu_room_relay.png",
+                "wifi.png", "signal-transfer.png"):
+        paths = network_paths(name)
+    elif name in ("core-options.png", "core-disk-options.png", "core-infos.png",
                 "core-input-remapping-options.png", "core-cheat-options.png",
                 "core-shader-options.png"):
         paths = core_option_paths(name)
@@ -1048,8 +1079,7 @@ def asset_paths(name):
                    for x, y in band]
         return
 
-    # Status bar symbols and the AI tile use different optical margins.
-    scale = {"signal-transfer.png": 1.95, "ai.png": 0.68}.get(name, 1)
+    scale = 0.68 if name == "ai.png" else 1
     for path in trace(Image.open(files[name])):
         if scale != 1:
             path = [(round(2048+(x-2048)*scale), round(2048+(y-2048)*scale))
