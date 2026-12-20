@@ -9567,15 +9567,18 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
 }
 
 static float xmb_options_hint_alpha(const xmb_handle_t *xmb,
-      const file_list_t *list, size_t selection, retro_time_t now)
+      const file_list_t *list, size_t selection)
 {
-   retro_time_t elapsed;
+   retro_time_t now, elapsed;
    if (!xmb->use_ps3_layout || !xmb->is_playlist
          || xmb->context_active || xmb->show_fullscreen_thumbnails
          || xmb->show_screensaver || xmb->media.view.statusbars_hidden
-         || !list || selection >= list->size || xmb_controls_bar(xmb)
+         || !list || selection >= list->size
          || list->list[selection].type != FILE_TYPE_RPL_ENTRY
-         || menu_input_dialog_get_display_kb()
+         || xmb_controls_bar(xmb))
+      return 0;
+   now = menu_driver_get_current_time();
+   if (menu_input_dialog_get_display_kb()
          || now < xmb->action_bar_last_activity)
       return 0;
    elapsed = now - xmb->action_bar_last_activity;
@@ -9632,8 +9635,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
       const video_frame_info_t *video, void *userdata, gfx_display_t *display,
       const file_list_t *list, size_t selection)
 {
-   float alpha = xmb_options_hint_alpha(xmb, list, selection,
-         menu_driver_get_current_time());
+   float alpha = xmb_options_hint_alpha(xmb, list, selection);
    const char *label;
    float scale = 0.75f;
    const char *button;
