@@ -1433,6 +1433,34 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
    int right = 64 - left;
    int cols = right;
 
+   if (id == MUI_TEXTURE_DRIVERS)
+   {
+      /* The chip is symmetric on both axes. Its package and die are
+       * pixel aligned. Only the edges of the three pins per side have half
+       * coverage, giving alpha 127 with four samples per pixel. */
+      for (y = 0; y < 32; y++)
+         for (x = 0; x < 32; x++)
+         {
+            int outer = MAX(x, y);
+            int inner = x + y - outer;
+            uint32_t color = 0x00ffffffu;
+            if (outer < 8 || (outer >= 13 && outer < 19))
+               color = 0xffffffffu;
+            else if (outer >= 19 && outer < 26)
+            {
+               if (inner < 2 || (inner >= 9 && inner < 13))
+                  color = 0xffffffffu;
+               else if (inner == 2 || inner == 8 || inner == 13)
+                  color = 0x7fffffffu;
+            }
+            pixels[(31 - y) * 64 + 31 - x] =
+                  pixels[(31 - y) * 64 + 32 + x] = color;
+            pixels[(32 + y) * 64 + 31 - x] =
+                  pixels[(32 + y) * 64 + 32 + x] = color;
+         }
+      return;
+   }
+
    /* The directory tree has pixel-aligned edges. Fill its trunk,
     * branches and two tabbed folders without supersampling. */
    if (id == MUI_TEXTURE_DIRECTORY)
@@ -1460,7 +1488,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
    switch (id)
    {
       case MUI_TEXTURE_VISIBILITY:
-      case MUI_TEXTURE_DRIVERS:
       case MUI_TEXTURE_RECORDING:
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
@@ -1579,17 +1606,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                            || ((dx - 28) * (dx - 28) + (dy - 24) * (dy - 24) < 16 * 16)
                            || ((dx - 60) * (dx - 60) + (dy + 8) * (dy + 8) < 16 * 16);
                   }
-               }
-               else if (id == MUI_TEXTURE_DRIVERS)
-               {
-                  /* Chip package, inset die and three pins per side. */
-                  int ax = abs(dx), ay = abs(dy);
-                  int outer = ax > ay ? ax : ay;
-                  int inner = ax > ay ? ay : ax;
-                  coverage += outer < 32
-                        || (outer >= 52 && outer < 76)
-                        || (outer >= 76 && outer < 104
-                           && (inner < 10 || abs(inner - 44) < 10));
                }
                else if (id == MUI_TEXTURE_LATENCY)
                {
