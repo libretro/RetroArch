@@ -483,7 +483,7 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
        cp == 0x200e || cp == 0x200f || cp == 0x202f || cp == 0xfe0f)
    {
       if (cp == 32 || cp == 160)
-         advance = s->face == FONT_DRIVER_MONO_FACE ? 560 : 330;
+         advance = 330;
       else if (cp == 0x2003)
          advance = 1000;
       else if (cp == 0x202f)
@@ -533,25 +533,6 @@ static bool stroke_render(stroke_canvas *s, unsigned gi,
       advance = 1000;
    else
       advance = right + radius + 56;
-   /* Centre printable ASCII in one OSD cell. Narrow stems keep
-    * their proportions, wide letters fit between the side bearings. */
-   if (s->face == FONT_DRIVER_MONO_FACE && cp >= 33 && cp <= 126)
-   {
-      int mid = (left + right) / 2;
-      int span = MAX(365, right - left);
-      advance = 560;
-      for (i = 0; i < s->n; i++)
-      {
-         stroke_line *l = &s->lines[i];
-         l->a = 280 + (l->a - mid) * 365 / span;
-         l->c = 280 + (l->c - mid) * 365 / span;
-      }
-      left  = 280 + (left - mid) * 365 / span;
-      right = 280 + (right - mid) * 365 / span;
-   }
-   /* Keep the same advances in both weights. Expand ink bounds only. */
-   if (s->face == FONT_DRIVER_BOLD_FACE)
-      radius += radius / 3;
    g->advance_x = (advance * px + 500) / 1000;
    left = (int)floor((left - radius) * scale) - 1;
    top = (int)ceil((top + radius) * scale) + 1;

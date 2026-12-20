@@ -466,6 +466,7 @@ static void *font_rasterizer_ct_init(uint8_t *font_data,
    ct_face_t *self                = (ct_face_t*)calloc(1, sizeof(*self));
 
    /* CoreText has no collection index in this path. */
+   (void)face_index;
 
    if (!self || !(font_size >= 1.0f))
       goto error;
@@ -477,7 +478,6 @@ static void *font_rasterizer_ct_init(uint8_t *font_data,
       if (!(self->strokes = stroke_init(font_size, &self->cell_dims,
                   &self->line_metrics)))
          goto error;
-      self->strokes->face = face_index;
       return self;
    }
    if (!font_data || !font_data_len)

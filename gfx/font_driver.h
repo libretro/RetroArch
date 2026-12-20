@@ -32,15 +32,6 @@ RETRO_BEGIN_DECLS
 /* Internal font request, never opened as a file. */
 #define FONT_DRIVER_PARTICLES ":builtin:particles"
 #define FONT_DRIVER_PARTICLE_FACE 1u
-#define FONT_DRIVER_BOLD ":builtin:bold"
-#define FONT_DRIVER_BOLD_FACE 2u
-#define FONT_DRIVER_MONO ":builtin:mono"
-#define FONT_DRIVER_MONO_FACE 3u
-
-#if (defined(HAVE_LANGEXTRA) && !defined(WIIU)) || \
-      (defined(__APPLE__) && defined(HAVE_CORETEXT))
-#define FONT_DRIVER_HAS_STROKES
-#endif
 
 
 /* Moves @atlas's samples into storage the consumer makes with @storage

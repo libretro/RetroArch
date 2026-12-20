@@ -10,7 +10,6 @@ typedef struct
 typedef struct
 {
    unsigned px;
-   unsigned face;
    int n;
    stroke_line lines[128];
 } stroke_canvas;
@@ -24,7 +23,6 @@ static stroke_canvas *stroke_init(float size, unsigned *dims,
    unsigned cell;
    if (!s)
       return NULL;
-   s->face            = 0;
    s->px              = size > 127.0f ? 127 : (unsigned)size;
    cell               = s->px + 4;
    *dims              = VIDEO_SCALE_PACK(cell, cell);

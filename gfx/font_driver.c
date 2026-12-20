@@ -1708,19 +1708,6 @@ int font_renderer_create_with_preload(
    };
    unsigned i;
 
-   unsigned builtin = 0;
-
-#ifdef HAVE_MENU
-   if (font_path && !strcmp(font_path, FONT_DRIVER_PARTICLES))
-      builtin = FONT_DRIVER_PARTICLE_FACE;
-#endif
-#ifdef FONT_DRIVER_HAS_STROKES
-   if (font_path && !strcmp(font_path, FONT_DRIVER_BOLD))
-      builtin = FONT_DRIVER_BOLD_FACE;
-   if (font_path && !strcmp(font_path, FONT_DRIVER_MONO))
-      builtin = FONT_DRIVER_MONO_FACE;
-#endif
-
    for (i = 0; font_backends[i]; i++)
    {
       const char      *path  = font_path;
@@ -1730,8 +1717,9 @@ int font_renderer_create_with_preload(
       font_file_ref_t *entry = NULL;
       void            *f;
 
-      /* Internal faces bypass file and system font discovery. */
-      if (builtin)
+#ifdef HAVE_MENU
+      /* Skip system font discovery and ASCII preload for particles. */
+      if (font_path && !strcmp(font_path, FONT_DRIVER_PARTICLES))
       {
 #if defined(__APPLE__) && defined(HAVE_CORETEXT)
          if (font_backends[i] != &coretext_font_rasterizer)
@@ -1739,25 +1727,27 @@ int font_renderer_create_with_preload(
          if (font_backends[i] != &stb_font_rasterizer)
 #endif
             continue;
-         face = builtin;
-         if (face == FONT_DRIVER_PARTICLE_FACE)
-            preload_ascii = false;
+         preload_ascii = false;
+         face = FONT_DRIVER_PARTICLE_FACE;
       }
       else
+#endif
 #if defined(HAVE_FREETYPE) && !defined(WIIU) && \
       (defined(HAVE_LANGEXTRA) || (defined(__APPLE__) && defined(HAVE_CORETEXT)))
       /* CoreText or STB supplies the built-in strokes. FreeType still
        * gets first choice of a requested file, including paths whose
        * names contain "fallback". Do not substitute a system font. */
-      if (font_backends[i] == &freetype_font_rasterizer)
+      /* NULL requests the platform default (including the OSD).
+       * An explicit empty string selects the file-free face. */
+      if (font_backends[i] == &freetype_font_rasterizer && path)
       {
-         if (!path || !*path)
+         if (!*path)
             continue;
          if (!(entry = font_file_ref_acquire(path)))
          {
             /* The next backend can draw without a file. Avoid opening
              * the same missing asset again or initialising FreeType. */
-            font_path = NULL;
+            font_path = "";
             continue;
          }
       }
@@ -3532,18 +3522,6 @@ static void font_driver_free_osd(void)
    video_st->osd_font_owner = NULL;
 }
 
-/* Statistics use space-padded columns. Keep explicit OSD fonts intact. */
-static const char *font_driver_osd_path(const char *path)
-{
-   if (path && *path)
-      return path;
-#ifdef FONT_DRIVER_HAS_STROKES
-   return FONT_DRIVER_MONO;
-#else
-   return NULL;
-#endif
-}
-
 void font_driver_init_osd(
       void *video_data,
       const video_info_t *video_info,
@@ -3576,7 +3554,7 @@ void font_driver_init_osd(
     * exists for callers that do not, such as gfx_display. */
    if (!video_st->osd_font && video_info)
       video_st->osd_font = font_driver_init_first(video_data,
-            font_driver_osd_path(video_info->path_font),
+            *video_info->path_font ? video_info->path_font : NULL,
             video_info->font_size, false, is_threaded, backend);
 
    if (video_st->osd_font)
@@ -3596,7 +3574,8 @@ bool font_driver_reinit_osd(const char *font_path, float font_size)
 
    /* Normalised the way font_driver_init_osd() passes it, so both the
     * comparison below and the rebuild see the same thing it would. */
-   font_path = font_driver_osd_path(font_path);
+   if (font_path && !*font_path)
+      font_path = NULL;
 
    /* Nothing to do. Shares the predicate with the menu and widget
     * layout paths rather than repeating it: the empty-path and exact

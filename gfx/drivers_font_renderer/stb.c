@@ -140,10 +140,7 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
 #ifdef STB_FONT_STROKES
       if ((self->strokes = stroke_init(font_size, &self->cell_dims,
                   &self->line_metrics)))
-      {
-         self->strokes->face = face_index;
          return self;
-      }
 #endif
       /* The small face needs no additional allocation. */
       if (!font_rasterizer_stb_init_builtin(self, font_size))
@@ -352,10 +349,6 @@ static const char * const *font_renderer_stb_get_default_fonts(
    (void)requested;
    (void)face_index;
    return wiiu_paths;
-#elif defined(STB_FONT_STROKES)
-   static const char * const builtin[] = { "", NULL };
-   (void)face_index;
-   return requested && *requested ? NULL : builtin;
 #else
    static const char * const paths[] = {
 #if defined(_WIN32) && !defined(__WINRT__)
@@ -401,6 +394,15 @@ static const char * const *font_renderer_stb_get_default_fonts(
    };
 
    (void)face_index;
+
+#ifdef STB_FONT_STROKES
+   /* Only a NULL request asks for the platform default. */
+   if (requested && !*requested)
+   {
+      static const char * const builtin[] = { "", NULL };
+      return builtin;
+   }
+#endif
 
    /* An explicit request is the caller's choice and this renderer has
     * no reason to second-guess it. Answering with candidates here
