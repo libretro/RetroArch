@@ -21180,6 +21180,44 @@ static bool menu_displaylist_ctl_internal(
                                  cur_len = cur ? strlen(cur) : 0;
                               }
 
+                              /* Split a private snapshot in place. The setting owns the
+                               * original text, including bytes beyond display truncation. */
+                              if (!has_repr && p && *p)
+                              {
+                                 size_t size = strlen(p) + 1;
+                                 char *copy = menu_displaylist_lend_room(
+                                       &menu_displaylist_setting_lend, NULL, size);
+                                 if (copy)
+                                 {
+                                    const char *limit = copy + size - 1;
+                                    memcpy(copy, p, size);
+                                    menu_displaylist_setting_lend.used += size;
+                                    while (*copy)
+                                    {
+                                       char *end = strchr(copy, '|');
+                                       size_t len = (end ? end : limit) - copy;
+                                       size_t shown = len < capacity ? len : capacity - 1;
+                                       copy[shown] = '\0';
+                                       if (menu_entries_append(info->list, copy, val_d_row,
+                                             MENU_ENUM_LABEL_NO_ITEMS, item_type, i, 0, NULL))
+                                       {
+                                          if (checked == UINT_MAX && cur && cur_len == (special ? shown : len)
+                                                && memcmp(p, cur, cur_len) == 0)
+                                             checked = count;
+                                          count++;
+                                       }
+                                       if (!end)
+                                          break;
+                                       copy = end + 1;
+                                       p += len + 1;
+                                       i++;
+                                    }
+                                    p = NULL;
+                                 }
+                                 else
+                                    file_list_set_strings(info->list, size);
+                              }
+
                               while (p && *p)
                               {
                                  const char *end = p;
