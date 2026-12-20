@@ -6124,14 +6124,7 @@ typedef struct
    bool                      settings_page;
 } xmb_draw_ctx_t;
 
-/* Sublabel rendering for the selected entry.
- *
- * Split out of xmb_draw_item() rather than left inline: the block owns
- * a 1024-byte sublabel buffer, two 256-byte fade buffers and two
- * ticker structs, but only ever runs for one entry per frame (it is
- * guarded on i == current).  Inline, every visible entry paid for
- * those slots in xmb_draw_item()'s frame, which is entered once per
- * visible entry per frame on top of xmb_frame()'s own ~9.5 KB. */
+/* Keep the fade buffers and line tickers off the stack for unselected rows. */
 XMB_NOINLINE static void xmb_draw_item_sublabel(
       const xmb_draw_ctx_t *ctx,
       const xmb_node_t *node,
@@ -6144,7 +6137,8 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
    xmb_handle_t *xmb      = ctx->xmb;
    const video_frame_info_t *video_info = ctx->video_info;
    bool shadows_enable    = ctx->shadows_enable;
-   char entry_sublabel[MENU_LABEL_MAX_LENGTH];
+   /* XMB reads the label directly from the list. */
+   char *entry_sublabel = xmb->draw_entry.label;
    char entry_sublabel_top_fade[MENU_LABEL_MAX_LENGTH >> 2];
    char entry_sublabel_bottom_fade[MENU_LABEL_MAX_LENGTH >> 2];
    gfx_animation_ctx_line_ticker_t line_ticker;
@@ -6182,7 +6176,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
 
       line_ticker_smooth.src_str              = sublabel;
       line_ticker_smooth.dst_str              = entry_sublabel;
-      line_ticker_smooth.dst_str_len          = sizeof(entry_sublabel);
+      line_ticker_smooth.dst_str_len          = sizeof(xmb->draw_entry.label);
       line_ticker_smooth.y_offset             = &ticker_y_offset;
 
       line_ticker_smooth.top_fade_str         = entry_sublabel_top_fade;
@@ -6210,7 +6204,7 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
       line_ticker.max_lines = 4;
 
       line_ticker.s         = entry_sublabel;
-      line_ticker.len       = sizeof(entry_sublabel);
+      line_ticker.len       = sizeof(xmb->draw_entry.label);
       line_ticker.str       = sublabel;
       line_ticker.wrap_scratch     = &xmb->wrap_scratch;
       line_ticker.wrap_scratch_cap = &xmb->wrap_scratch_cap;
@@ -6245,6 +6239,8 @@ XMB_NOINLINE static void xmb_draw_item_sublabel(
                1, ticker_bottom_fade_alpha * label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
                ctx->video_dims, xmb->font2);
    }
+
+   entry_sublabel[0] = '\0';
 }
 
 /* The caller owns entry's scratch path until this row finishes drawing. */
