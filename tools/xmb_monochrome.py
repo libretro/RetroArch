@@ -2096,14 +2096,7 @@ def game_boy_paths(system, content):
     reader = system.endswith("(e-Reader)")
     if system.endswith("(Play-Yan)"):
         if content:
-            yield (arc(57, 31, 8, 2, 3) + [(179, 23), (207, 51), (207, 88),
-                   (198, 88), (198, 100), (205, 100)] + arc(197, 224, 8, 0, 1)
-                   + [(149, 232), (147, 228), (108, 228), (106, 232)]
-                   + arc(57, 224, 8, 1, 2) + [(49, 120), (57, 120), (57, 99),
-                   (49, 99), (49, 80), (57, 80), (57, 74), (49, 74)])
-            yield box(67, 57, 122, 147, 9)
-            yield box(75, 65, 106, 131, 4)
-            yield box(78, 214, 100, 6, 3)
+            yield from sd_card_paths()
         else:
             # Hinged Advance SP with a foreshortened lower deck.
             side = (arc(75, 37, 10, 3, 2) + arc(75, 127, 10, 2, 1)
@@ -2404,13 +2397,148 @@ def ds_paths(system, content):
                          (22, 19), (18, 19), (18, 15)])
 
 
+def sd_card_paths():
+    yield (arc(57, 31, 8, 2, 3) + [(179, 23), (207, 51), (207, 88),
+           (198, 88), (198, 100), (205, 100)] + arc(197, 224, 8, 0, 1)
+           + [(149, 232), (147, 228), (108, 228), (106, 232)]
+           + arc(57, 224, 8, 1, 2) + [(49, 120), (57, 120), (57, 99),
+           (49, 99), (49, 80), (57, 80), (57, 74), (49, 74)])
+    yield box(67, 57, 122, 147, 9)
+    yield box(75, 65, 106, 131, 4)
+    yield box(78, 214, 100, 6, 3)
+
+
+def wii_remote_paths(solo, solid):
+    # Draw controls in the Remote's local frame before tilting the shell.
+    def tilt(path):
+        cx, cy = (164, 128) if solo else (183, 122)
+        return [(cx+0.933*x-0.36*y, cy+0.36*x+0.933*y) for x, y in path]
+
+    yield tilt(box(-28, -117, 56, 234, 8))
+    for x, y, radius in ((-15, -106, 5.7), (0, -44, 10), (-16, -5, 5.7),
+                         (0, -5, 5.7), (16, -5, 5.7), (0, 55, 7.4), (0, 75, 7.4)):
+        yield tilt(arc(x, y, radius, 0, 4, 36)[:-1])
+        if not solid and y != -44:
+            yield tilt(arc(x, y, radius-2.2, 0, 4, 32)[:-1])
+    for inset in ((0,) if solid else (0, 2)):
+        cross = []
+        w = 6-inset
+        for _ in range(4):
+            cross = [(b, -a) for a, b in cross] + [(w, -w)]
+            cross += arc(13-inset, 2-w, 2, 3, 4) + arc(13-inset, w-2, 2, 0, 1)
+        yield tilt([(x, y-80) for x, y in cross])
+    if not solid:
+        for x in (-5, 0, 5):
+            for y in range(13, 39, 5):
+                yield tilt(arc(x, y, 1.15, 0, 4, 12)[:-1])
+        for x in range(-17, 14, 10):
+            yield tilt(box(x, 91, 4, 4))
+    if solo:
+        return
+
+    yield tilt(box(-10, 117, 20, 17, 4))
+    # Nunchuk, with a seam between the two halves of the grip.
+    yield (curve((22, 160), (33, 108), (51, 72), (80, 55))
+           + [(76, 46), (89, 41), (93, 48)]
+           + curve((93, 48), (114, 43), (124, 36), (126, 45))[1:]
+           + curve((126, 45), (43, 76), (36, 124), (22, 160))[1:-1])
+    yield arc(83, 46, 11, 2, 3.8, 24)
+    yield (curve((22, 171), (34, 101), (83, 65), (127, 48))
+           + curve((127, 48), (132, 59), (130, 77), (126, 90))[1:]
+           + curve((126, 90), (99, 90), (95, 94), (88, 112))[1:]
+           + curve((88, 112), (69, 158), (56, 169), (36, 167))[1:]
+           + [(32, 175)])
+    yield box(132, 55, 5, 9, 2)
+    yield box(132, 71, 6, 14, 2)
+    # Outline the cable loops as holes so crossings stay filled.
+    yield (curve((24, 171.8), (21, 184), (21, 193), (21, 202))
+           + curve((21, 202), (-9, 236), (13, 265), (40, 234))[1:]
+           + curve((40, 234), (55, 247), (76, 248), (97, 235))[1:]
+           + curve((97, 235), (110, 251), (120, 254), (134, 247))[1:]
+           + curve((126, 242), (122, 248), (112, 246), (101, 232))
+           + curve((101, 232), (140, 191), (64, 164), (26, 197))[1:]
+           + curve((26, 197), (26, 186), (28, 180), (29, 173.8))[1:])
+    yield (curve((22, 209), (1, 237), (15, 255), (36, 230))
+           + curve((36, 230), (30, 225), (25, 217), (22, 209))[1:-1])
+    yield (curve((44, 230), (69, 205), (76, 205), (94, 231))
+           + curve((94, 231), (76, 241), (57, 242), (44, 230))[1:-1])
+    yield (curve((26, 204), (58, 173), (132, 190), (98, 228))
+           + curve((98, 228), (76, 196), (66, 202), (40, 227))[1:]
+           + curve((40, 227), (33, 221), (28, 214), (26, 204))[1:-1])
+
+
+def wii_paths(system, content):
+    gamepad = "Wii U" in system
+    digital = "(Digital)" in system
+    dev = "(Dev)" in system
+    seal = "(Lotcheck)" in system
+    plus = "(CDN)" in system or "(Deprecated)" in system
+    if content:
+        if not digital:
+            yield from browser_paths("disc.png")
+            return
+        yield from sd_card_paths()
+    elif gamepad:
+        yield box(20, 72, 216, 112, 16)
+        yield box(68, 92, 120, 72)
+        for x, y, r in ((38, 98, 10), (218, 98, 10), (128, 80, 4), (128, 174, 6),
+                        (174, 174, 2), (186, 174, 2), (198, 146, 2), (198, 154, 2),
+                        (200, 124, 4), (208, 116, 4), (216, 124, 4), (208, 132, 4)):
+            yield arc(x, y, r, 0, 4, 40)[:-1]
+        yield [(44, 112), (52, 112), (52, 120), (60, 120), (60, 128), (52, 128),
+               (52, 136), (44, 136), (44, 128), (36, 128), (36, 120), (44, 120)]
+    else:
+        yield from wii_remote_paths(plus, digital and not plus)
+        if not plus:
+            return
+    if not digital:
+        return
+
+    if content:
+        cx, cy, scale = (128, 102, 0.83) if dev or seal else (128, 130, 1.25 if plus else 1)
+    elif gamepad:
+        cx, cy, scale = (91, 126, 0.75) if dev or seal else (128, 127, 0.77)
+    else:
+        cx, cy, scale = 54, 100, 1.5
+
+    def arrow(path):
+        return [(cx+x*scale, cy+y*scale) for x, y in path]
+
+    if plus:
+        yield arrow(arc(-4, -26, 4, 2, 3) + arc(4, -26, 4, 3, 4)
+                    + [(8, -2), (20, -2), (0, 22), (-20, -2), (-8, -2)])
+        yield arrow(box(-20, 26, 40, 4, 2))
+        yield arrow([(14, 10), (18, 10), (18, 14), (22, 14), (22, 18), (18, 18),
+                     (18, 22), (14, 22), (14, 18), (10, 18), (10, 14), (14, 14)])
+    else:
+        yield arrow([(-14, -34), (14, -34), (14, -6), (28, -6), (0, 22),
+                     (-28, -6), (-14, -6)])
+        yield arrow(box(-28, 22, 56, 13, 6.5))
+    if seal:
+        from math import cos, sin, pi
+        cx, cy = (128, 162) if content else (154, 128)
+        yield [(cx+r*sin(i*pi/15), cy-0.8*r*cos(i*pi/15))
+               for i in range(30) for r in [28 if i%2 == 0 else 22]]
+        for r in (18, 15, 13):
+            yield [(x, cy+0.68*(y-cy)) for x, y in arc(cx, cy, r, 0, 4, 64)[:-1]]
+    elif dev:
+        cx, cy, scale = (128, 162, 1) if content else (150, 128, 0.8)
+        bracket = [(-40, -2), (-20, -11), (-20, -5), (-34, 0), (-20, 5), (-20, 11), (-40, 2)]
+        for sign in (-1, 1):
+            yield arrow([(sign*x, y) for x, y in bracket])
+        yield arrow(arc(2, -7, 12, 3.5, 5.15) + [(-7, 19), (-15, 15), (-9, -1)]
+                    + arc(2, -7, 12, 1.7, 3) + [(-2, -11), (0, -6), (6, -7)])
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
                         r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
-    if re.fullmatch(r"(?:(?:Source Code|Unofficial) - )?Nintendo - (?:New )?Nintendo "
+    if re.fullmatch(r"(?:(?:Non-Redump|Unofficial) - )?Nintendo - Wii(?: U)?(?: [(]Digital[)].*)?", system):
+        paths = wii_paths(system, name.endswith("-content.png"))
+    elif re.fullmatch(r"(?:(?:Source Code|Unofficial) - )?Nintendo - (?:New )?Nintendo "
                     r"(?:3DS|DSi?)(?: .*)?", system):
         paths = ds_paths(system, name.endswith("-content.png"))
     elif re.fullmatch(r"(?:Source Code - )?Nintendo - Game Boy(?: Color| Advance"
