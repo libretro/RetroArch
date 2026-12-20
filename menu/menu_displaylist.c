@@ -11324,56 +11324,42 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
    return count;
 }
 
-/* Game Screen @screen's Corner, Size and Opacity, while it is drawn over
- * another */
-static unsigned menu_displaylist_video_screen_inset_rows(
+/* The screen page and inline lists share these rows in display order. */
+static VIDEO_NOINLINE unsigned menu_displaylist_screen_rows(
       file_list_t *list, settings_t *settings, unsigned screen)
 {
-   static const enum msg_hash_enums rows[] = {
+   video_driver_state_t *video_st = video_state_get_ptr();
+   static const msg_hash_id_t rows[] = {
       MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER,
       MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE,
-      MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY
-   };
-   unsigned i;
-   unsigned count = 0;
-   if (!(video_state_get_ptr()->screens_insets & (1u << screen)))
-      return 0;
-   for (i = 0; i < ARRAY_SIZE(rows); i++)
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-               (enum msg_hash_enums)(rows[i] + screen),
-               PARSE_ONLY_UINT, false) == 0)
-         count++;
-   return count;
-}
-
-/* Game Screen @screen's Shader, Filter and Integer Scale, kept per
- * core: while a views core runs. A LAYER has no size of its own to
- * scale. */
-static unsigned menu_displaylist_video_screen_draw_rows(
-      file_list_t *list, settings_t *settings, unsigned screen)
-{
-   static const enum msg_hash_enums rows[] = {
+      MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY,
       MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
       MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
       MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER
    };
-   video_driver_state_t *video_st       = video_state_get_ptr();
    const video_views_screens_t *screens = &video_st->views_screens;
-   bool layer                           = screen < screens->count
-      && screens->screens[screen].show == RETRO_VIDEO_SCREEN_SHOW_LAYER;
-   unsigned i;
+   unsigned i, end;
    unsigned count = 0;
-   if (!video_st->screen_prefs.core_loaded || !video_st->screen_prefs.in_use)
-      return 0;
-   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen,
+            PARSE_ONLY_STRING_OPTIONS, false) == 0)
+      count++;
+
+   /* Only insets have a corner, size and opacity. Drawing preferences
+    * belong to the running views core. Layers have no size to scale. */
+   i = (video_st->screens_insets & (1u << screen)) ? 0 : 3;
+   end = 3;
+   if (video_st->screen_prefs.core_loaded && video_st->screen_prefs.in_use)
    {
-      if (layer && rows[i] == MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER)
-         continue;
-      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-               (enum msg_hash_enums)(rows[i] + screen),
-               PARSE_ONLY_UINT, false) == 0)
-         count++;
+      end = ARRAY_SIZE(rows);
+      if (screen < screens->count
+            && screens->screens[screen].show == RETRO_VIDEO_SCREEN_SHOW_LAYER)
+         end--;
    }
+   for (; i < end; i++)
+      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+               rows[i] + screen, PARSE_ONLY_UINT, false) == 0)
+         count++;
    return count;
 }
 
@@ -14982,14 +14968,7 @@ unsigned menu_displaylist_build_list(
                for (screen = 0; screen < screens; screen++)
                {
 #ifdef VIDEO_WINDOWS_PLACED
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           (enum msg_hash_enums)
-                           (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen),
-                           PARSE_ONLY_STRING_OPTIONS, false) == 0)
-                     count++;
-                  count += menu_displaylist_video_screen_inset_rows(
-                        list, settings, screen);
-                  count += menu_displaylist_video_screen_draw_rows(
+                  count += menu_displaylist_screen_rows(
                         list, settings, screen);
 #else
                   /* The companion has no submenus: each screen's rows
@@ -14998,14 +14977,7 @@ unsigned menu_displaylist_build_list(
                   {
                      if (screen == 0)
                         menu_setting_video_screen_display_values();
-                     if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                              (enum msg_hash_enums)
-                              (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen),
-                              PARSE_ONLY_STRING_OPTIONS, false) == 0)
-                        count++;
-                     count += menu_displaylist_video_screen_inset_rows(
-                           list, settings, screen);
-                     count += menu_displaylist_video_screen_draw_rows(
+                     count += menu_displaylist_screen_rows(
                            list, settings, screen);
                      count += menu_displaylist_video_screen_window_rows(
                            list, settings, screen);
@@ -15050,14 +15022,7 @@ unsigned menu_displaylist_build_list(
                menu_setting_video_screen_display_values();
                for (screen = 0; screen < screens; screen++)
                {
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
-                           (enum msg_hash_enums)
-                           (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen),
-                           PARSE_ONLY_STRING_OPTIONS, false) == 0)
-                     count++;
-                  count += menu_displaylist_video_screen_inset_rows(
-                        list, settings, screen);
-                  count += menu_displaylist_video_screen_draw_rows(
+                  count += menu_displaylist_screen_rows(
                         list, settings, screen);
                }
             }
@@ -20591,14 +20556,7 @@ static bool menu_displaylist_ctl_internal(
                if (screen < menu_setting_video_screens())
                {
                   menu_setting_video_screen_display_values();
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
-                           (enum msg_hash_enums)
-                           (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen),
-                           PARSE_ONLY_STRING_OPTIONS, false) == 0)
-                     count++;
-                  count += menu_displaylist_video_screen_inset_rows(
-                        info->list, settings, screen);
-                  count += menu_displaylist_video_screen_draw_rows(
+                  count += menu_displaylist_screen_rows(
                         info->list, settings, screen);
                   count += menu_displaylist_video_screen_window_rows(
                         info->list, settings, screen);
