@@ -1524,6 +1524,11 @@ void data_transfer_free(data_transfer_t *dt)
       {
 #if !defined(DT_NO_POOL)
          if (!dt->pooled
+#ifdef _WIN32
+               /* VirtualProtect cannot rearm a range containing pages
+                * released with MEM_DECOMMIT. Release this slot directly. */
+               || dt->low
+#endif
                || !data_transfer_pool_give(dt->map, dt->map_len, dt->committed))
 #endif
             memrelease(dt->map, dt->map_len);
