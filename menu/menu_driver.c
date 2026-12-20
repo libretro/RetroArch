@@ -4247,6 +4247,12 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
          return false;
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
+#ifdef HAVE_MICROPHONE
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MICROPHONE_SETTINGS_LIST_STR)
+#endif
+#ifdef HAVE_AUDIOMIXER
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_SOUNDS_LIST_STR)
+#endif
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_SYNCHRONIZATION_SETTINGS_LIST_STR);
       return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
           && (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_OUTPUT_SETTINGS_LIST_STR)
@@ -4428,6 +4434,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_AUDIO_LATENCY:
       case MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR:
 #ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_INPUT_RATE:
       case MENU_ENUM_LABEL_MICROPHONE_LATENCY:
 #endif
          return 23;
@@ -4459,7 +4466,9 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_AUDIO_DEVICE:
       case MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE:
 #ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_ENABLE:
       case MENU_ENUM_LABEL_MICROPHONE_DRIVER:
+      case MENU_ENUM_LABEL_MICROPHONE_DEVICE:
 #endif
          return 28;
       case MENU_ENUM_LABEL_INPUT_DRIVER:
@@ -4955,6 +4964,33 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_AUDIO_TIME_STRETCH:
       case MENU_ENUM_LABEL_AUDIO_TIME_STRETCH_LOWPASS:
          return 136;
+#endif
+
+#ifdef HAVE_MICROPHONE
+      /* Audio > Microphone */
+      case MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_DRIVER:
+      case MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY:
+         return 137;
+#ifdef HAVE_WASAPI
+      case MENU_ENUM_LABEL_MICROPHONE_WASAPI_EXCLUSIVE_MODE:
+      case MENU_ENUM_LABEL_MICROPHONE_WASAPI_FLOAT_FORMAT:
+      case MENU_ENUM_LABEL_MICROPHONE_WASAPI_SH_BUFFER_LENGTH:
+         return 138;
+#endif
+#endif
+
+#ifdef HAVE_AUDIOMIXER
+      /* Audio > Menu Sounds */
+      case MENU_ENUM_LABEL_AUDIO_ENABLE_MENU:
+         return 139;
+      case MENU_ENUM_LABEL_MENU_SOUND_OK:
+      case MENU_ENUM_LABEL_MENU_SOUND_CANCEL:
+      case MENU_ENUM_LABEL_MENU_SOUND_NOTICE:
+         return 140;
+      case MENU_ENUM_LABEL_MENU_SOUND_BGM:
+         return 141;
+      case MENU_ENUM_LABEL_MENU_SOUND_SCROLL:
+         return 142;
 #endif
       default:
          return 7;
