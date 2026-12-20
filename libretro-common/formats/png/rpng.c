@@ -2338,6 +2338,20 @@ static void rpng_palette_avx2(uint32_t *dst, const uint8_t *src,
       {
          __m256i color = _mm256_set1_epi32((int)palette[src[0]]);
          unsigned i;
+         /* Keep the same broadcast while the next block matches.
+          * Leave the last full block for the stores below. */
+         while (width >= 64)
+         {
+            __m256i next = _mm256_loadu_si256((const __m256i*)(src + 32));
+            __m256i delta = _mm256_xor_si256(indices, next);
+            if (!_mm256_testz_si256(delta, delta))
+               break;
+            for (i = 0; i < 32; i += 8)
+               _mm256_storeu_si256((__m256i*)(dst + i), color);
+            src += 32;
+            dst += 32;
+            width -= 32;
+         }
          for (i = 0; i < 32; i += 8)
             _mm256_storeu_si256((__m256i*)(dst + i), color);
       }
