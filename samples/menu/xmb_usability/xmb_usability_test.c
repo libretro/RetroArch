@@ -2736,6 +2736,28 @@ static void xmb_test_settings_parent(void)
       CHECK(fabsf(halo[3] - halo[1]) < 0.0001f && fabsf(halo[4] - halo[0]) < 0.0001f,
             "back arrow glow repeats beyond its first pulse");
    }
+   /* A quick Back/Confirm reversal restarts the tween clock while the
+    * existing slide continues from its current position. */
+   for (step = 1; step < 4; step++)
+   {
+      float openness = step * 0.25f;
+      handle.x = -220 * openness;
+      handle.submenu_progress = 0;
+      handle.depth = 1;
+      handle.submenu_from_depth = 2;
+      back_arrow_draws = 0;
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+      CHECK(back_arrow_draws == 13 && fabsf(back_arrow_alpha - openness) < 0.0001f,
+            "returning mid-slide keeps the back arrow at its current opacity");
+      handle.depth = 2;
+      handle.submenu_from_depth = 1;
+      back_arrow_draws = 0;
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+      CHECK(back_arrow_draws == 13 && fabsf(back_arrow_alpha - openness) < 0.0001f,
+            "reopening mid-slide keeps the back arrow at its current opacity");
+   }
+   handle.x = -220;
+   handle.submenu_progress = 1;
    CHECK(fabsf(xmb_category_x(&handle, video.dims, 0) - 130) < 0.0001f
          && fabsf(xmb_category_x(&handle, video.dims, 1) - 528) < 0.0001f,
          "selected category moves left while passive categories stay near their root positions");

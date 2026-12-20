@@ -11192,7 +11192,12 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
    else
       shift = -distance * (opening ? progress : 1.0f);
    passive_shift = shift * 0.4f;
-   alpha = xmb->alpha * (xmb->depth > 1 ? progress : 1 - progress);
+   /* The root slide survives a rapid reversal, but its tween clock restarts.
+    * Keep the back-arrow fade tied to the visible slide in either direction. */
+   if (xmb->depth <= 2 && xmb->submenu_from_depth <= 2 && distance > 0)
+      alpha = xmb->alpha * MAX(0.0f, MIN(1.0f, -xmb->x / distance));
+   else
+      alpha = xmb->alpha * (xmb->depth > 1 ? progress : 1 - progress);
    for (i = 0; i < 4; i++)
    {
       color[i * 4] = xmb->item_color_base[i * 4];
