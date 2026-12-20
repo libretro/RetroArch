@@ -3765,6 +3765,17 @@ static char *menu_displaylist_prepend_uint(char *p, uint32_t value)
    return p;
 }
 
+/* Append up to ten digits without a terminator. */
+static char *menu_displaylist_write_uint(char *dst, uint32_t value)
+{
+   char digits[10];
+   char *end = digits + sizeof(digits);
+   char *p   = menu_displaylist_prepend_uint(end, value);
+   size_t n  = end - p;
+   memcpy(dst, p, n);
+   return dst + n;
+}
+
 /* Input rows, netplay clients and shader pass counts share decimal labels.
  * Keep the digits right-aligned in each zero-initialized slot. */
 static VIDEO_NOINLINE const char *menu_displaylist_index_label(unsigned index)
@@ -13542,34 +13553,55 @@ unsigned menu_displaylist_build_list(
                menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
                   menu_displaylist_lend.setting_rows,
                   sizeof(menu_displaylist_lend.setting_rows));
+               if (list && size > list->capacity)
+                  file_list_reserve(list, size);
                for (i = 0; i < size; i++)
                {
-                  size_t _len;
+                  const video_display_config_t *mode = &video_list[i];
                   char val_d[16], str[NAME_MAX_LENGTH];
                   char *row_s = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
                         str, sizeof(str));
                   const char *row_d;
-                  /* If there is exact refresh rate available, use it */
-                  if (video_list[i].refreshrate_float > 0.0f)
-                     _len = snprintf(row_s, sizeof(str), "%dx%d (%.3f Hz)%s%s",
-                        VIDEO_SCALE_W(video_list[i].dims),
-                        VIDEO_SCALE_H(video_list[i].dims),
-                        video_list[i].refreshrate_float,
-                        video_list[i].interlaced ? "[i]":"",
-                        video_list[i].dblscan    ? "[d]":"");
+                  char *p;
+                  /* Pool overflow only once the shared rows run out. */
+                  if (row_s == str && list && !list->strings)
+                     file_list_set_strings(list, 4096);
+                  /* Two 16-bit axes, a signed rate and all punctuation
+                   * fit in 32 bytes. Bound the floating suffix separately. */
+                  p = menu_displaylist_write_uint(row_s, VIDEO_SCALE_W(mode->dims));
+                  *p++ = 'x';
+                  p = menu_displaylist_write_uint(p, VIDEO_SCALE_H(mode->dims));
+                  *p++ = ' ';
+                  *p++ = '(';
+                  if (mode->refreshrate_float > 0.0f)
+                  {
+                     /* Keep libc rounding and locale for exact rates. */
+                     size_t room = sizeof(str) - (p - row_s);
+                     int n = snprintf(p, room, "%.3f Hz)%s%s",
+                           mode->refreshrate_float, mode->interlaced ? "[i]" : "",
+                           mode->dblscan ? "[d]" : "");
+                     if (n < 0)
+                        *p = '\0';
+                     else
+                        p += (size_t)n < room ? (size_t)n : room - 1;
+                  }
                   else
-                     _len = snprintf(row_s, sizeof(str), "%dx%d (%d Hz)%s",
-                        VIDEO_SCALE_W(video_list[i].dims),
-                        VIDEO_SCALE_H(video_list[i].dims),
-                        video_list[i].refreshrate,
-                        video_list[i].interlaced ? "[i]":"");
-                  menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s, _len);
+                  {
+                     int32_t rate = (int32_t)mode->refreshrate;
+                     if (rate < 0)
+                        *p++ = '-';
+                     p = menu_displaylist_write_uint(p, rate < 0
+                           ? 0u - (uint32_t)rate : (uint32_t)rate);
+                     memcpy(p, " Hz)[i]", mode->interlaced ? 7 : 4);
+                     p += mode->interlaced ? 7 : 4;
+                     *p = '\0';
+                  }
+                  menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s, p - row_s);
                   row_d = menu_displaylist_lend_int(val_d + sizeof(val_d), i);
                   count += menu_entries_append_dropdown(list,
                         row_s, row_d,
                         MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_RESOLUTION,
-                        video_list[i].idx, 0,
-                        video_list[i].current);
+                        mode->idx, 0, mode->current);
                }
 
                free(video_list);
