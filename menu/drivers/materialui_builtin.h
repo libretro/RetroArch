@@ -1397,6 +1397,10 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_MIDI_OUTPUT:
       case MUI_TEXTURE_PRIORITY:
       case MUI_TEXTURE_WAVEFORM:
+      case MUI_TEXTURE_MUTE:
+      case MUI_TEXTURE_MIXER_MUTE:
+      case MUI_TEXTURE_REWIND_MUTE:
+      case MUI_TEXTURE_FAST_FORWARD_MUTE:
       case MUI_TEXTURE_SPEAKER:
       case MUI_TEXTURE_MICROPHONE:
       case MUI_TEXTURE_MIXER:
@@ -1520,6 +1524,19 @@ static MUI_ICON_ATTR void mui_icon_category_arc(uint32_t *pixels,
          row[31 - x] = row[32 + x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
       }
    }
+}
+
+/* Right-hand mute mark shared by speaker, mixer and transport icons. */
+static MUI_ICON_ATTR void mui_icon_mute_mark(uint32_t *pixels)
+{
+   int x, y;
+   for (y = 0; y < 12; y++)
+      for (x = MAX(0, y - 4); x <= MIN(11, y + 4); x++)
+      {
+         uint32_t color = abs(x - y) == 4 ? 0x7fffffffu : 0xffffffffu;
+         pixels[(31 - y) * 64 + 48 - x] = pixels[(31 - y) * 64 + 49 + x] =
+               pixels[(32 + y) * 64 + 48 - x] = pixels[(32 + y) * 64 + 49 + x] = color;
+      }
 }
 
 /* Four coverage samples per pixel, written directly to the upload mask.
@@ -2249,23 +2266,44 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
-   if (id == MUI_TEXTURE_MIXER)
+   if (id == MUI_TEXTURE_REWIND_MUTE || id == MUI_TEXTURE_FAST_FORWARD_MUTE)
    {
-      /* Three faders, with the stems aligned to whole pixels. */
       mui_icon_category_clear(pixels);
-      for (x = 12; x <= 52; x += 20)
-         for (y = 7; y < 57; y++)
+      /* Two 45-degree triangles to the left of the mute mark. */
+      for (y = 0; y < 14; y++)
+         for (x = 0; x < 14 - y; x++)
          {
-            int centre = x == 12 ? 22 : (x == 32 ? 41 : 29);
-            int width = y >= centre - 5 && y < centre + 5 ? 8 : 2;
-            memset(pixels + y * 64 + x - width, 0xff, 2 * width * sizeof(*pixels));
+            int col = id == MUI_TEXTURE_REWIND_MUTE ? 16 - x : 3 + x;
+            uint32_t color = x + y == 13 ? 0x7fffffffu : 0xffffffffu;
+            pixels[(31 - y) * 64 + col] = pixels[(31 - y) * 64 + col + 16] =
+                  pixels[(32 + y) * 64 + col] = pixels[(32 + y) * 64 + col + 16] = color;
          }
+      mui_icon_mute_mark(pixels);
       return;
    }
 
-   if (id == MUI_TEXTURE_SPEAKER || id == MUI_TEXTURE_MICROPHONE)
+   if (id == MUI_TEXTURE_MIXER || id == MUI_TEXTURE_MIXER_MUTE)
    {
-      bool speaker = id == MUI_TEXTURE_SPEAKER;
+      /* Leave room for the mute mark by using two narrower faders. */
+      bool muted = id == MUI_TEXTURE_MIXER_MUTE;
+      int knob = muted ? 6 : 8;
+      mui_icon_category_clear(pixels);
+      for (x = 0; x < (muted ? 2 : 3); x++)
+         for (y = 7; y < 57; y++)
+         {
+            int pos = muted ? 10 + x * 16 : 12 + x * 20;
+            int centre = x == 0 ? 22 : (x == 1 ? 41 : 29);
+            int width = y >= centre - 5 && y < centre + 5 ? knob : 2;
+            memset(pixels + y * 64 + pos - width, 0xff, 2 * width * sizeof(*pixels));
+         }
+      if (muted)
+         mui_icon_mute_mark(pixels);
+      return;
+   }
+
+   if (id == MUI_TEXTURE_SPEAKER || id == MUI_TEXTURE_MUTE || id == MUI_TEXTURE_MICROPHONE)
+   {
+      bool speaker = id != MUI_TEXTURE_MICROPHONE;
       /* Squared radii in eighth-pixel units, from the centre out. */
       static const int waves[] = {112 * 112, 152 * 152, 208 * 208, 248 * 248};
       static const int mic[] = {80 * 80, 128 * 128, 168 * 168};
@@ -2286,6 +2324,11 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                mirror[start - 1] = row[start - 1] = 0x60ffffffu;
             memset(mirror + start, 0xff, (29 - start) * sizeof(*mirror));
             memset(row + start, 0xff, (29 - start) * sizeof(*row));
+         }
+         if (id == MUI_TEXTURE_MUTE)
+         {
+            mui_icon_mute_mark(pixels);
+            return;
          }
       }
       else
@@ -2796,6 +2839,10 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_MIDI_OUTPUT:
       case MUI_TEXTURE_PRIORITY:
       case MUI_TEXTURE_WAVEFORM:
+      case MUI_TEXTURE_MUTE:
+      case MUI_TEXTURE_MIXER_MUTE:
+      case MUI_TEXTURE_REWIND_MUTE:
+      case MUI_TEXTURE_FAST_FORWARD_MUTE:
       case MUI_TEXTURE_SPEAKER:
       case MUI_TEXTURE_MICROPHONE:
       case MUI_TEXTURE_MIXER:

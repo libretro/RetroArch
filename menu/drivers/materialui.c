@@ -343,6 +343,10 @@ enum
    MUI_TEXTURE_MIDI_OUTPUT,
    MUI_TEXTURE_PRIORITY,
    MUI_TEXTURE_WAVEFORM,
+   MUI_TEXTURE_MUTE,
+   MUI_TEXTURE_MIXER_MUTE,
+   MUI_TEXTURE_REWIND_MUTE,
+   MUI_TEXTURE_FAST_FORWARD_MUTE,
    MUI_TEXTURE_SPEAKER,
    MUI_TEXTURE_MICROPHONE,
    MUI_TEXTURE_MIXER,
@@ -2559,6 +2563,14 @@ static const char *materialui_texture_path(unsigned id)
          return "priority.png";
       case MUI_TEXTURE_WAVEFORM:
          return "waveform.png";
+      case MUI_TEXTURE_MUTE:
+         return "mute.png";
+      case MUI_TEXTURE_MIXER_MUTE:
+         return "mixer_mute.png";
+      case MUI_TEXTURE_REWIND_MUTE:
+         return "rewind_mute.png";
+      case MUI_TEXTURE_FAST_FORWARD_MUTE:
+         return "fast_forward_mute.png";
       case MUI_TEXTURE_SPEAKER:
          return "speaker.png";
       case MUI_TEXTURE_MICROPHONE:
@@ -5106,8 +5118,31 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_MIDI_INPUT;
       case MENU_ENUM_LABEL_MIDI_OUTPUT:
          return MUI_TEXTURE_MIDI_OUTPUT;
+      case MENU_ENUM_LABEL_AUDIO_MUTE:
+      case MENU_ENUM_LABEL_AUDIO_RESPECT_SILENT_MODE:
+         return MUI_TEXTURE_MUTE;
+      case MENU_ENUM_LABEL_AUDIO_MIXER_MUTE:
+         return MUI_TEXTURE_MIXER_MUTE;
+      case MENU_ENUM_LABEL_AUDIO_REWIND_MUTE:
+         return MUI_TEXTURE_REWIND_MUTE;
+      case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_MUTE:
+         return MUI_TEXTURE_FAST_FORWARD_MUTE;
+      case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_SPEEDUP:
+         return MUI_TEXTURE_FAST_FORWARD;
+      case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_CALLBACK:
+         return MUI_TEXTURE_WAVEFORM;
+      case MENU_ENUM_LABEL_SYSTEM_BGM_ENABLE:
+         return MUI_TEXTURE_MUSIC;
+#ifdef HAVE_DSP_FILTER
+      case MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN:
+         return MUI_TEXTURE_CORE_OPTIONS;
+      case MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN_REMOVE:
+         return MUI_TEXTURE_REMOVE;
+#endif
+      case MENU_ENUM_LABEL_AUDIO_VOLUME:
       case MENU_ENUM_LABEL_MIDI_VOLUME:
          return MUI_TEXTURE_SPEAKER;
+      case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
       case MENU_ENUM_LABEL_AUDIO_ENABLE_MENU:
          return MUI_TEXTURE_MIXER;
       case MENU_ENUM_LABEL_MENU_SOUND_OK:
