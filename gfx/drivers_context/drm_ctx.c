@@ -539,8 +539,10 @@ static bool gfx_ctx_drm_wait_flip(gfx_ctx_drm_data_t *drm, bool block)
 
    /* Page flip has taken place. */
 
-   /* This buffer is not on-screen anymore. Release it to GBM. */
-   gbm_surface_release_buffer(drm->gbm_surface, drm->bo);
+   /* This buffer is not on-screen anymore. Release it to GBM.
+    * None after a mode switch: the old surface's were released there. */
+   if (drm->bo)
+      gbm_surface_release_buffer(drm->gbm_surface, drm->bo);
    /* This buffer is being shown now. */
    drm->bo = drm->next_bo;
 
@@ -664,6 +666,13 @@ static void gfx_ctx_drm_swap_buffers(void *data)
             gbm_surface_release_buffer(drm->gbm_surface, drm->bo);
          if (drm->next_bo)
             gbm_surface_release_buffer(drm->gbm_surface, drm->next_bo);
+         /* They die with the surface. Released again into the new one
+          * (gfx_ctx_drm_wait_flip), a stale pointer unlocked whichever new
+          * buffer took its address, often the one on screen, and later
+          * frames were drawn into the buffer being scanned out: a band
+          * across the picture, on some mode switches and not others. */
+         drm->bo      = NULL;
+         drm->next_bo = NULL;
          egl_destroy_surface(&drm->egl);
 
          gbm_surface_destroy(drm->gbm_surface);
