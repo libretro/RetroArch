@@ -727,6 +727,21 @@ bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *surface,
       struct texture_image *image)
 {
    CHECK(!surface && image && image->pixels && image->width && image->height);
+   if (image && image->pixels)
+   {
+      unsigned i, partial = 0, solid = 0;
+      CHECK(image->width == 96 && image->height == 96);
+      for (i = 0; i < image->width * image->height; i++)
+      {
+         unsigned alpha = image->pixels[i] >> 24;
+         CHECK((image->pixels[i] & 0xffffffu) == 0xffffffu);
+         if (alpha == 255)
+            solid++;
+         else if (alpha)
+            partial++;
+      }
+      CHECK(partial && solid && solid < image->width * image->height / 2);
+   }
    icon_attempts++;
    return false;
 }

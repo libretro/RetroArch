@@ -14,6 +14,7 @@
  */
 
 #include <stdio.h>
+#include <math.h>
 #include <formats/rpdf.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1151,21 +1152,123 @@ enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned 
    }
 }
 
+/* Signed distance to a rounded box with half extents w,h. */
+static double menu_media_box(double x, double y, double w, double h, double r)
+{
+   double dx = fabs(x) - w + r;
+   double dy = fabs(y) - h + r;
+   if (dx <= 0.0 || dy <= 0.0)
+      return MAX(dx, dy) - r;
+   return sqrt(dx * dx + dy * dy) - r;
+}
+
+/* Right-facing triangle with a vertical base at x = 0. */
+static double menu_media_wedge(double x, double y, double width)
+{
+   double slope = (x - width + y * 1.25) * 0.624695;
+   return MAX(-x, slope);
+}
+
+/* Centred coordinates on a 96px grid. The transport pairs share
+ * geometry so their weights and antialiasing mirror exactly. */
+static double menu_media_icon_distance(unsigned icon, double x, double y)
+{
+   double a, b;
+   double u = fabs(x);
+   double v = fabs(y);
+   switch (icon)
+   {
+      case MEDIA_ICON_PLAY:
+         return menu_media_wedge(x + 21, v, 46);
+      case MEDIA_ICON_PAUSE:
+         return menu_media_box(u - 17, y, 7, 35, 3);
+      case MEDIA_ICON_STOP:
+         return menu_media_box(x, y, 30, 30, 5);
+      case MEDIA_ICON_BACK:
+      case MEDIA_ICON_FORWARD:
+         if (icon == MEDIA_ICON_BACK)
+            x = -x;
+         a = menu_media_wedge(x + 40, v, 39);
+         b = menu_media_wedge(x - 2, v, 39);
+         return MIN(a, b);
+      case MEDIA_ICON_PREVIOUS:
+      case MEDIA_ICON_NEXT:
+         if (icon == MEDIA_ICON_PREVIOUS)
+            x = -x;
+         a = menu_media_wedge(x + 32, v, 46);
+         b = menu_media_box(x - 26, y, 6, 35, 3);
+         return MIN(a, b);
+      case MEDIA_ICON_SETTINGS:
+         if (v > 14)
+         {
+            x += y < 0 ? 14 : 6;
+            y = v - 26;
+         }
+         else
+            x -= 13;
+         a = menu_media_box(u, y, 41, 3.5, 3.5);
+         b = sqrt(x * x + y * y) - 9;
+         return MIN(a, b);
+      case MEDIA_ICON_AUDIO:
+         a = menu_media_box(x + 30, y, 10, 14, 2);
+         b = MAX(x + 5, (v - x - 40) * 0.707107);
+         b = MAX(b, -x - 26);
+         if (x < 0)
+            return MIN(a, b);
+         x += 8;
+         a = sqrt(x * x + y * y);
+         b = MIN(fabs(a - 26), fabs(a - 43)) - 3.5;
+         return MAX(b, (v - x) * 0.707107);
+      case MEDIA_ICON_CC:
+         a = menu_media_box(x, y, 42, 32, 7);
+         x += x < 0 ? 17 : -17;
+         b = menu_media_box(x, y, 13, 17, 7);
+         b = MAX(b, MIN(10 - v, x + 6));
+         return MAX(a, -b);
+      case MEDIA_ICON_SHADER:
+         a = (u + v - 42) * 0.707107;
+         b = sqrt(x * x + y * y);
+         return MIN(MAX(a, 18 - b), b - 10);
+      case MEDIA_ICON_SPREAD:
+         a = menu_media_box(u - 22, y, 19, 32, 4);
+         b = menu_media_box(u - 22, y, 12, 25, 1);
+         return MAX(a, -b);
+      default:
+         return 1.0;
+   }
+}
+
 void menu_media_icons_init(menu_media_controls_t *media)
 {
+   enum { side = 96 };
+   enum texture_filter_type filter = gfx_display_texture_filter();
+   uint32_t *pixels = (uint32_t*)malloc(side * side * sizeof(*pixels));
    unsigned i, x, y;
-   uint32_t pixels[16*16];
+   if (!pixels)
+      return;
    for (i = 0; i < MEDIA_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
-      img.width = img.height = 16;
+      /* Only the sliders have different upper and lower halves. */
+      unsigned rows = i == MEDIA_ICON_SETTINGS ? side : side / 2;
+      img.width = img.height = side;
       img.pixels = pixels;
-      for (y = 0; y < 16; y++)
-         for (x = 0; x < 16; x++)
-            pixels[y*16+x] = (media_masks[i][y] & (1u << x)) ? 0xffffffffU : 0xffffffU;
-      gfx_surface_submit_image_now_borrowed(gfx_surface_still(&media->icons[i],
-               gfx_display_texture_filter()), &img);
+      for (y = 0; y < rows; y++)
+         for (x = 0; x < side; x++)
+         {
+            double d = menu_media_icon_distance(i,
+                  x + 0.5 - side / 2, y + 0.5 - side / 2);
+            unsigned alpha = d >= 0.5 ? 0 : d <= -0.5 ? 255
+                  : (unsigned)(255.0 * (0.5 - d) + 0.5);
+            pixels[y * side + x] = (alpha << 24) | 0xffffffu;
+         }
+      for (; y < side; y++)
+         memmove(pixels + y * side, pixels + (side - y - 1) * side,
+               side * sizeof(*pixels));
+      gfx_surface_submit_image_now_borrowed(
+            gfx_surface_still(&media->icons[i], filter), &img);
    }
+   free(pixels);
 }
 
 void menu_media_icons_free(menu_media_controls_t *media)
