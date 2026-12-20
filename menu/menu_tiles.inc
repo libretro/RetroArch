@@ -3587,8 +3587,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
          gfx_thumbnail_draw(info->userdata,info->dims,&tiles_art[slot],
                x+size/5,top+size/3,VIDEO_SCALE_PACK(size*3/5,size*5/12),
                GFX_THUMBNAIL_ALIGN_CENTRE,1,1,NULL);
-      if (!live && !(art->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
-            && tile->movie && preview && theme->play_icon && theme->icon_backplate)
+      if (!live && tile->movie && preview && theme->play_icon && theme->icon_backplate)
       {
          /* Anchor to the fitted poster, including portrait and letterboxed
           * videos. The play icon has a transparent triangle at its centre. */
