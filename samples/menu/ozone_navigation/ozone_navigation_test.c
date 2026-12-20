@@ -85,6 +85,14 @@ static void check_icon_masks(void)
    /* The header uses padded status textures alongside the time. */
    CHECK(ozone_system_shape("SEGA - NAOMI 2") == OZ_SYS_NAOMI2,
          "system names are case insensitive");
+   CHECK(ozone_system_shape("Sony - PlayStation Vita (PSN)") == OZ_SYS_VITA
+         && ozone_system_shape("Nintendo - Nintendo 3DS (Digital)") == OZ_SYS_N3DS,
+         "digital playlists use the matching hardware");
+   for (i = 0; i < ARRAY_SIZE(ozone_system_icons); i++)
+      CHECK(ozone_system_shape(ozone_system_icons[i].name) == ozone_system_icons[i].shape,
+            "system alias resolves to its intended icon");
+   CHECK(ozone_system_shape("Sega - Dreamcast (Visual Memory Unit)") == OZ_SYS_VMU,
+         "VMU playlist uses the handheld instead of the Dreamcast pad");
    CHECK(ozone_system_shape("Custom - PlayStation") == OZONE_SHAPE_LAST,
          "unknown playlists retain their own artwork");
    for (i = OZ_SYS_CPC; i < OZONE_SHAPE_LAST; i++)

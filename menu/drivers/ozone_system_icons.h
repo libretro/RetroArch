@@ -66,6 +66,88 @@ static const struct
    { "The 3DO Company - 3DO", OZ_SYS_THREE_DO },
    { "Watara - Supervision", OZ_SYS_SUPERVISION },
    { "Wolfenstein 3D", OZ_SYS_WOLF },
+   { "Microsoft - Xbox One", OZ_SYS_ONE },
+   { "Microsoft - Xbox Series", OZ_SYS_SERIES },
+   { "Sony - PlayStation 3", OZ_SYS_PS3 },
+   { "Sony - PlayStation 4", OZ_SYS_PS4 },
+   { "Sony - PlayStation 5", OZ_SYS_PS5 },
+   { "Sony - PlayStation Vita", OZ_SYS_VITA },
+   { "Nintendo - Switch", OZ_SYS_SWITCH },
+   { "Nintendo - Nintendo 3DS", OZ_SYS_N3DS },
+   { "Nintendo - New Nintendo 3DS", OZ_SYS_NEW3DS },
+   { "Nintendo - Game & Watch", OZ_SYS_WATCH },
+   { "Sega - VMU", OZ_SYS_VMU },
+   { "GamePark - GP2X", OZ_SYS_GP2X },
+   { "Atari - ST (Tapes)", OZ_SYS_ST },
+   { "Commodore - 64 (PP)", OZ_SYS_C64 },
+   { "Commodore - 64 (Tapes)", OZ_SYS_C64 },
+   { "GamePark - GP2X (Digital)", OZ_SYS_GP2X },
+   { "Microsoft - Xbox (Development Kit Hard Drives)", OZ_SYS_XBOX },
+   { "Microsoft - Xbox 360 (Development Kit Hard Drives)", OZ_SYS_X360 },
+   { "Microsoft - Xbox 360 (Digital) (CDN)", OZ_SYS_X360 },
+   { "Microsoft - Xbox One (Digital)", OZ_SYS_ONE },
+   { "Nintendo - Game Boy Advance (e-Reader)", OZ_SYS_GBA },
+   { "Nintendo - Game Boy Advance (Multiboot)", OZ_SYS_GBA },
+   { "Nintendo - Game Boy Advance (Play-Yan)", OZ_SYS_GBA },
+   { "Nintendo - Game Boy Advance (Video)", OZ_SYS_GBA },
+   { "Nintendo - New Nintendo 3DS (Digital) (Deprecated)", OZ_SYS_NEW3DS },
+   { "Nintendo - Nintendo 3DS (Digital) (CDN)", OZ_SYS_N3DS },
+   { "Nintendo - Nintendo 3DS (Digital) (Deprecated)", OZ_SYS_N3DS },
+   { "Nintendo - Nintendo 3DS (Digital) (Dev ROMs)", OZ_SYS_N3DS },
+   { "Nintendo - Nintendo 3DS (Digital) (Pre Install)", OZ_SYS_N3DS },
+   { "Nintendo - Nintendo 3DS (Digital)", OZ_SYS_N3DS },
+   { "Nintendo - Nintendo 3DS (DLC)", OZ_SYS_N3DS },
+   { "Nintendo - Nintendo 64 (Mario no Photopi SmartMedia)", OZ_SYS_N64 },
+   { "Nintendo - Nintendo DS (Download Play) (BETA)", OZ_SYS_DS },
+   { "Nintendo - Nintendo DS (Download Play)", OZ_SYS_DS },
+   { "Nintendo - Nintendo DSi (Digital) (CDN)", OZ_SYS_DSI },
+   { "Nintendo - Nintendo DSi (Digital)", OZ_SYS_DSI },
+   { "Nintendo - Nintendo DSi (DLC)", OZ_SYS_DSI },
+   { "Nintendo - Wii (Digital) (CDN)", OZ_SYS_WII },
+   { "Nintendo - Wii (Digital)", OZ_SYS_WII },
+   { "Nintendo - Wii U (Digital) (CDN) (Dev)", OZ_SYS_WIIU },
+   { "Nintendo - Wii U (Digital) (CDN) (Lotcheck)", OZ_SYS_WIIU },
+   { "Nintendo - Wii U (Digital) (CDN)", OZ_SYS_WIIU },
+   { "Nintendo - Wii U (Digital)", OZ_SYS_WIIU },
+   { "Non Redump - Sony - PlayStation Portable", OZ_SYS_PSP },
+   { "Non-Redump - Microsoft - Xbox One", OZ_SYS_ONE },
+   { "Non-Redump - Nintendo - Wii U", OZ_SYS_WIIU },
+   { "Non-Redump - Nintendo - Wii", OZ_SYS_WII },
+   { "Non-Redump - Sega - Dreamcast", OZ_SYS_DC },
+   { "Non-Redump - Sony - PlayStation 2", OZ_SYS_PS2 },
+   { "Non-Redump - Sony - PlayStation 3", OZ_SYS_PS3 },
+   { "Non-Redump - Sony - PlayStation", OZ_SYS_PSX },
+   { "Sega - Dreamcast (Visual Memory Unit)", OZ_SYS_VMU },
+   { "Sony - PlayStation (PS one Classics) (PSN)", OZ_SYS_PSX },
+   { "Sony - PlayStation 3 (Development Kit Hard Drives) (Decrypted)", OZ_SYS_PS3 },
+   { "Sony - PlayStation 3 (DLC)", OZ_SYS_PS3 },
+   { "Sony - PlayStation 3 (Downloadable)", OZ_SYS_PS3 },
+   { "Sony - PlayStation 3 (PSN) (Content)", OZ_SYS_PS3 },
+   { "Sony - PlayStation 3 (PSN) (Updates)", OZ_SYS_PS3 },
+   { "Sony - PlayStation 3 (PSN)", OZ_SYS_PS3 },
+   { "Sony - PlayStation Portable (DLC)", OZ_SYS_PSP },
+   { "Sony - PlayStation Portable (PSN) (Encrypted)", OZ_SYS_PSP_PSN },
+   { "Sony - PlayStation Portable (PSX2PSP)", OZ_SYS_PSP },
+   { "Sony - PlayStation Portable (UMD Music)", OZ_SYS_PSP },
+   { "Sony - PlayStation Portable (UMD Video)", OZ_SYS_PSP },
+   { "Sony - PlayStation Vita (DLC)", OZ_SYS_VITA },
+   { "Sony - PlayStation Vita (PSN) (Content)", OZ_SYS_VITA },
+   { "Sony - PlayStation Vita (PSN) (Updates)", OZ_SYS_VITA },
+   { "Sony - PlayStation Vita (PSN)", OZ_SYS_VITA },
+   { "Unofficial - Microsoft - Xbox 360 (Title Updates)", OZ_SYS_X360 },
+   { "Unofficial - Nintendo - Nintendo 3DS (Digital) (Updates and DLC)", OZ_SYS_N3DS },
+   { "Unofficial - Nintendo - Wii (Digital) (Deprecated)", OZ_SYS_WII },
+   { "Unofficial - Nintendo - Wii (Digital) (Split DLC) (Deprecated)", OZ_SYS_WII },
+   { "Unofficial - Nintendo - Wii U (Digital) (Deprecated)", OZ_SYS_WIIU },
+   { "Unofficial - Sony - PlayStation 3 (PSN) (Decrypted)", OZ_SYS_PS3 },
+   { "Unofficial - Sony - PlayStation 4 (PSN)", OZ_SYS_PS4 },
+   { "Unofficial - Sony - PlayStation Portable (PSN) (Decrypted)", OZ_SYS_PSP_PSN },
+   { "Unofficial - Sony - PlayStation Portable (PSX2PSP)", OZ_SYS_PSP },
+   { "Unofficial - Sony - PlayStation Portable (UMD Music)", OZ_SYS_PSP },
+   { "Unofficial - Sony - PlayStation Portable (UMD Video)", OZ_SYS_PSP },
+   { "Unofficial - Sony - PlayStation Portable", OZ_SYS_PSP },
+   { "Unofficial - Sony - PlayStation Vita (PSN) (Decrypted)", OZ_SYS_VITA },
+   { "Unofficial - Sony - PlayStation Vita", OZ_SYS_VITA },
    { "Atari - 800", OZ_SYS_A800 },
    { "Commodore - C64", OZ_SYS_C64 },
    { "Sega - Genesis", OZ_SYS_GENESIS },
@@ -268,6 +350,165 @@ static void ozone_system_mask(uint32_t *p, unsigned icon)
          OZ_BOX(32,psp ? 44 : 46,3,.75,.75,true);
          break;
       }
+      case OZ_SYS_ONE:
+      case OZ_SYS_SERIES:
+      case OZ_SYS_PS3:
+      case OZ_SYS_PS4:
+      case OZ_SYS_PS5:
+      {
+         bool xbox = icon == OZ_SYS_ONE || icon == OZ_SYS_SERIES;
+         static const ozone_point_t compact[] = {
+            {32,18},{44,18},{55,13},{58,26},{60,35},{66,53},{56,53},
+            {50,53},{49,39},{40,39},{35,39},{29,39},{24,39},
+            {15,39},{14,53},{8,53},{-2,53},{4,35},{6,26},
+            {9,13},{20,18},{32,18}};
+         static const ozone_point_t flared[] = {
+            {32,15},{48,15},{53,12},{58,26},{62,37},{65,53},{58,53},
+            {53,53},{48,41},{42,41},{36,41},{28,41},{22,41},
+            {16,41},{11,53},{6,53},{-1,53},{2,37},{6,26},
+            {11,12},{16,15},{32,15}};
+         if (icon == OZ_SYS_PS3)
+         {
+            OZ_BOX(15,17,5,4,2,false);
+            OZ_BOX(49,17,5,4,2,false);
+            OZ_CONTOUR(compact,false,false);
+         }
+         else
+            OZ_CONTOUR(flared,false,false);
+         ozone_system_buttons(p,49,27,5);
+         if (xbox)
+         {
+            ozone_system_stick(p,15,26,5);
+            if (icon == OZ_SYS_SERIES)
+            {
+               OZ_DISC(24,34.8,5,true);
+               OZ_BOX(24,34.8,3.5,1.1,.5,false);
+               OZ_BOX(24,34.8,1.1,3.5,.5,false);
+               OZ_BOX(32,32,1,1.6,.9,true);
+            }
+            else
+               ozone_system_dpad(p,24,35,3.9);
+            OZ_DISC(32,20,2.7,true);
+            OZ_DISC(28,27,1.4,true);
+            OZ_DISC(36,27,1.4,true);
+         }
+         else
+         {
+            ozone_system_dpad(p,15,27,5);
+            OZ_DISC(24,37,6,false);
+            ozone_system_stick(p,24,37,4.3);
+            OZ_DISC(32,31,1.7,true);
+            if (icon == OZ_SYS_PS3)
+            {
+               OZ_BOX(27,26,2,1,.4,true);
+               OZ_BOX(37,26,2,1,.4,true);
+            }
+            else if (icon == OZ_SYS_PS4)
+               OZ_BOX(32,22,9,4.7,1.6,true);
+            else
+            {
+               static const ozone_point_t touch[] = {
+                  {21,17},{43,17},{40,26},{24,26}};
+               OZ_POLY(touch,true);
+               for (i = 0; i < 2; i++)
+               {
+                  static const ozone_point_t seam[] = {
+                     {4,49},{8,41},{16,34},{18,34},{10,44},{6,49}};
+                  ozone_point_t side[ARRAY_SIZE(seam)];
+                  for (j = 0; j < ARRAY_SIZE(seam); j++)
+                  {
+                     side[j] = seam[j];
+                     if (i)
+                        side[j].x = 64 - side[j].x;
+                  }
+                  OZ_POLY(side,true);
+               }
+            }
+         }
+         OZ_DISC(40,37,6,false);
+         ozone_system_stick(p,40,37,4.3);
+         break;
+      }
+      case OZ_SYS_SWITCH:
+         OZ_BOX(32,32,29,14,7,false);
+         OZ_BOX(32,32,16.9,11.8,.7,true);
+         for (i = 0; i < 2; i++)
+         {
+            double x = 8.5+47*i;
+            OZ_BOX(13+i*38,32,.7,14,0,true);
+            ozone_system_stick(p,x,26+i*12,3.8);
+            ozone_system_buttons(p,x,38-i*12,3.2);
+         }
+         break;
+      case OZ_SYS_VITA:
+      case OZ_SYS_GP2X:
+      case OZ_SYS_WATCH:
+      {
+         bool watch = icon == OZ_SYS_WATCH;
+         bool vita = icon == OZ_SYS_VITA;
+         ozone_icon_box(p,32,32,30,16,vita ? 13 : 4,vita ? 16 : 4,false);
+         if (!watch)
+            OZ_BOX(32,32,16,11,1,true);
+         if (watch)
+         {
+            OZ_BOX(32,32,18,13,1.5,true);
+            OZ_BOX(32,32,17,12,1,false);
+            OZ_BOX(32,32,15,10,1,true);
+            ozone_system_dpad(p,8,35,4);
+            OZ_DISC(56,35,3.3,true);
+            for (i = 0; i < 3; i++)
+               OZ_DISC(54,21+i*3.5,1.2,true);
+         }
+         else if (vita)
+         {
+            ozone_system_dpad(p,9,28,4);
+            ozone_system_buttons(p,55,28,3.5);
+            ozone_system_stick(p,11,38,3.5);
+            ozone_system_stick(p,53,38,3.5);
+            OZ_DISC(50,22,1.2,true);
+         }
+         else
+         {
+            ozone_system_stick(p,9,30,4.8);
+            ozone_system_buttons(p,55,30,4);
+            for (i = 0; i < 4; i++)
+            {
+               OZ_BOX(6+i*2,41,.55,2.5,.5,true);
+               OZ_BOX(52+i*2,41,.55,2.5,.5,true);
+            }
+         }
+         break;
+      }
+      case OZ_SYS_N3DS:
+      case OZ_SYS_NEW3DS:
+         OZ_BOX(32,18,24,13.2,3,false);
+         OZ_BOX(32,46,24,13.2,3,false);
+         OZ_BOX(32,18.5,18,10,1,true);
+         OZ_BOX(32,45,13,10,1,true);
+         OZ_DISC(32,6.7,.95,true);
+         ozone_system_stick(p,13.5,40,3.7);
+         ozone_system_dpad(p,14,51,3.6);
+         ozone_system_buttons(p,50.5,45,3.6);
+         if (icon == OZ_SYS_NEW3DS)
+            OZ_DISC(48,37,1.9,true);
+         OZ_BOX(32,57,3,.8,.8,true);
+         for (i = 0; i < 3; i++)
+         {
+            OZ_DISC(11,15+i*3,.9,true);
+            OZ_DISC(53,15+i*3,.9,true);
+         }
+         break;
+      case OZ_SYS_VMU:
+         OZ_BOX(32,36,17,24,8,false);
+         OZ_BOX(32,10,17,6,2,false);
+         OZ_BOX(32,16,17,.75,0,true);
+         OZ_BOX(32,28,13,9,1,true);
+         ozone_system_dpad(p,24,46,4.8);
+         OZ_DISC(37,48,2.5,true);
+         OZ_DISC(43,44,2.5,true);
+         OZ_BOX(28,55,2,.8,.8,true);
+         OZ_BOX(36,55,2,.8,.8,true);
+         break;
       case OZ_SYS_PSX:
       case OZ_SYS_PS2:
       case OZ_SYS_XBOX:
