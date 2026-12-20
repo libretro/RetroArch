@@ -2986,6 +2986,24 @@ static void xmb_test_submenu_motion(void)
       CHECK(handle.submenu_progress == 1 && handle.x == -220,
             "cancelled transition writers cannot revive after reversal");
    }
+   handle.use_ps3_layout = false;
+   handle.depth = handle.old_depth = 1; handle.x = 0;
+   stack.size = 2;
+   xmb_list_open(&handle, 0, true, false);
+   gfx_animation_update(now += 30000, false, 1, VIDEO_SCALE_PACK(1280,720));
+   {
+      float before_slide = handle.x;
+      stack.size = 3;
+      xmb_list_open(&handle, 0, true, false);
+      CHECK(handle.x == before_slide, "PSP deep entry preserves the current slide position");
+      gfx_animation_update(now += 30000, false, 1, VIDEO_SCALE_PACK(1280,720));
+      CHECK(handle.x < before_slide && handle.x > -140,
+            "PSP deep entry lets the unfinished horizontal slide continue");
+   }
+   stack.size = 4;
+   xmb_list_open(&handle, 0, false, false);
+   CHECK(handle.x == -140 && handle.submenu_progress == 1,
+         "disabled PSP deep navigation settles at the PSP horizontal offset");
    tag = (uintptr_t)&handle.x; gfx_animation_kill_by_tag(&tag);
    tag = (uintptr_t)&handle.submenu_progress; gfx_animation_kill_by_tag(&tag);
    tag = (uintptr_t)&handle.horizontal_list; gfx_animation_kill_by_tag(&tag);
@@ -3270,6 +3288,177 @@ static void xmb_test_context_parent_retirement(void)
    gfx_animation_kill_by_tag(&entry.tag);
    menu->entries.list = saved_list;
    config_get_ptr()->bools.menu_horizontal_animation = saved_animation;
+}
+
+static float chain_x[8], chain_alpha[8];
+static unsigned chain_rank[8], chain_count;
+
+static void xmb_test_chain_draw(gfx_display_ctx_draw_t *draw,
+      void *userdata, unsigned dims)
+{
+   unsigned i;
+   (void)userdata;
+   (void)dims;
+   for (i = 0; i < ARRAY_SIZE(chain_x); i++)
+      if (draw->texture == 1000 + i)
+      {
+         chain_x[i] = VIDEO_POS_X(draw->pos);
+         chain_alpha[i] = draw->coords->color[3];
+         chain_rank[i] = chain_count++;
+      }
+}
+
+static void xmb_test_parent_chain(void)
+{
+   static const unsigned depths[] = {3,4,5,4,3,2,3,4,3,2,1,2,3,2,3,4,5,4,3,2};
+   static const unsigned textures[] = {XMB_TEXTURE_VIDEO, XMB_TEXTURE_AUDIO,
+      XMB_TEXTURE_DRIVERS, XMB_TEXTURE_CORE, XMB_TEXTURE_LATENCY,
+      XMB_TEXTURE_PLAYLIST, XMB_TEXTURE_INPUT_SETTINGS, XMB_TEXTURE_SAVING};
+   static const enum msg_hash_enums labels[] = {MENU_ENUM_LABEL_VIDEO_SETTINGS,
+      MENU_ENUM_LABEL_AUDIO_SETTINGS, MENU_ENUM_LABEL_DRIVER_SETTINGS,
+      MENU_ENUM_LABEL_CORE_SETTINGS, MENU_ENUM_LABEL_LATENCY_SETTINGS,
+      MENU_ENUM_LABEL_PLAYLIST_SETTINGS, MENU_ENUM_LABEL_INPUT_SETTINGS,
+      MENU_ENUM_LABEL_SAVING_SETTINGS};
+   static gfx_surface_t surfaces[8];
+   static xmb_handle_t handle;
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t *saved_list = menu->entries.list;
+   size_t saved_selection = menu->selection_ptr, saved_begin = menu->entries.begin;
+   file_list_t stack = {0}, list = {0};
+   file_list_t *stacks[] = {&stack}, *selections[] = {&list};
+   menu_list_t lists = {0};
+   video_frame_info_t video = {0};
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved_backend = display->dispctx;
+   math_matrix_4x4 matrix;
+   retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+   float before_x[8], before_alpha[8];
+   unsigned before_rank[8], style, turn, i, j;
+   uintptr_t tag;
+   lists.menu_stack = stacks; lists.menu_stack_size = 1;
+   lists.selection_buf = selections; lists.selection_buf_size = 1;
+   menu->entries.list = &lists; menu->selection_ptr = 0;
+   backend.draw = xmb_test_chain_draw; backend.handles_transform = true;
+   display->dispctx = &backend;
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
+   for (style = 0; style < 4; style++)
+   {
+      memset(&handle, 0, sizeof(handle));
+      handle.tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
+      handle.use_ps3_layout = handle.allow_horizontal_animation = true;
+      handle.depth = handle.old_depth = 2;
+      handle.submenu_from_depth = 1; handle.submenu_progress = 1;
+      handle.x = -220; handle.alpha = 1; handle.icon_size = 100;
+      handle.icon_spacing_horizontal = 200; handle.margins_screen_left = 200;
+      handle.items_passive_alpha = 0.75f;
+      for (i = 0; i < ARRAY_SIZE(textures); i++)
+      {
+         surfaces[i].handle = 1000 + i;
+         handle.textures.list[textures[i]] = &surfaces[i];
+         handle.parent_icons[i / 2].count = 2;
+         handle.parent_icons[i / 2].icons[i % 2].enum_idx = labels[i];
+      }
+      for (i = 0; i < 16; i++) handle.item_color_base[i] = 1;
+      gfx_animation_update(now += 1000000, false, 1, video.dims);
+      stack.size = 3;
+      xmb_list_open(&handle, style, true, false);
+      for (turn = 1; turn < ARRAY_SIZE(depths); turn++)
+      {
+         gfx_animation_update(now += turn % 3 ? 25000 : 0, false, 1, video.dims);
+         memset(chain_alpha, 0, sizeof(chain_alpha)); chain_count = 0;
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+         for (i = 0; i < ARRAY_SIZE(chain_x); i++)
+         {
+            before_x[i] = chain_x[i]; before_alpha[i] = chain_alpha[i];
+            before_rank[i] = chain_rank[i];
+         }
+         stack.size = depths[turn];
+         xmb_list_open(&handle, style, true, false);
+         memset(chain_alpha, 0, sizeof(chain_alpha)); chain_count = 0;
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+         for (i = 0; i < ARRAY_SIZE(chain_x); i++)
+            if (before_alpha[i] > 0.0001f)
+            {
+               CHECK(fabsf(chain_alpha[i] - before_alpha[i]) < 0.0001f,
+                     "multi-page retargets preserve every visible parent row opacity");
+               CHECK(fabsf(chain_x[i] - before_x[i]) <= 1,
+                     "multi-page retargets preserve every visible parent row position");
+               for (j = i + 1; j < ARRAY_SIZE(chain_x); j++)
+                  if (before_alpha[j] > 0.0001f)
+                     CHECK((chain_rank[i] < chain_rank[j]) == (before_rank[i] < before_rank[j]),
+                           "multi-page retargets preserve the visible parent compositing order");
+            }
+      }
+      gfx_animation_update(now += 1000000, false, 1, video.dims);
+      memset(chain_alpha, 0, sizeof(chain_alpha)); chain_count = 0;
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+      CHECK(fabsf(chain_alpha[0] - 0.75f) < 0.0001f
+            && fabsf(chain_alpha[1] - 0.22f) < 0.0001f,
+            "multi-page navigation settles at the nearest parent column");
+      for (i = 2; i < ARRAY_SIZE(chain_alpha); i++)
+         CHECK(chain_alpha[i] == 0, "older parent trails disappear after settling");
+   }
+   for (i = 4; i < ARRAY_SIZE(handle.parent_icons); i++)
+   {
+      handle.parent_icons[i].count = 2;
+      handle.parent_icons[i].icons[0].enum_idx = labels[0];
+      handle.parent_icons[i].icons[1].enum_idx = labels[1];
+   }
+   handle.depth = handle.old_depth = handle.submenu_from_depth = 1;
+   handle.submenu_progress = 1; handle.submenu_reversing = false; handle.x = 0;
+   for (turn = 2; turn <= ARRAY_SIZE(handle.parent_icons) + 1; turn++)
+   {
+      float before_slide = handle.x;
+      stack.size = turn;
+      xmb_list_open(&handle, 0, true, false);
+      CHECK(handle.x == before_slide, "deep entry does not snap an unfinished root slide");
+      gfx_animation_update(now += 10000, false, 1, video.dims);
+      if (turn == 3)
+         CHECK(handle.x < before_slide,
+               "entering a deeper page lets the unfinished root slide continue");
+   }
+   chain_count = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(chain_count == ARRAY_SIZE(handle.parent_icons) * 2,
+         "rapid deep entry retains all eight bounded parent columns");
+   video.menu.flags = 0; chain_count = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(chain_count == 0, "hidden entry icons suppress the entire retained trail");
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
+   for (turn = ARRAY_SIZE(handle.parent_icons); turn > 0; turn--)
+   {
+      stack.size = turn;
+      xmb_list_open(&handle, 0, true, false);
+      gfx_animation_update(now += 10000, false, 1, video.dims);
+   }
+   gfx_animation_update(now += 1000000, false, 1, video.dims);
+   chain_count = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(chain_count == 0, "returning to the root retires the complete parent trail");
+   stack.size = 2; xmb_list_open(&handle, 0, true, false);
+   stack.size = 3; xmb_list_open(&handle, 0, true, false);
+   stack.size = 4; xmb_list_open(&handle, 0, false, false);
+   CHECK(handle.submenu_progress == 1 && !handle.submenu_reversing && handle.x == -220,
+         "disabled multi-page motion settles both the retained trail and root slide");
+   gfx_animation_update(now += 1000000, false, 1, video.dims);
+   chain_count = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(chain_count == 2, "disabled multi-page motion cannot revive older trails");
+   tag = (uintptr_t)&handle.x; gfx_animation_kill_by_tag(&tag);
+   tag = (uintptr_t)&handle.submenu_progress; gfx_animation_kill_by_tag(&tag);
+   tag = (uintptr_t)&handle.horizontal_list; gfx_animation_kill_by_tag(&tag);
+   display->dispctx = saved_backend;
+   menu->entries.list = saved_list;
+   menu->selection_ptr = saved_selection; menu->entries.begin = saved_begin;
 }
 
 static void xmb_test_parent_reflow(void)
@@ -4098,6 +4287,7 @@ int main(int argc, char **argv)
    xmb_test_submenu_reversal();
    xmb_test_root_parent_reversal();
    xmb_test_context_parent_retirement();
+   xmb_test_parent_chain();
    xmb_test_parent_reflow();
    xmb_test_parent_invalidation();
    xmb_free(xmb);
