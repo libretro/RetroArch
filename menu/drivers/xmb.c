@@ -5106,14 +5106,20 @@ static void xmb_submenu_parent_motion(const xmb_handle_t *xmb,
    {
       const xmb_parent_motion_t *start = previous
          ? &xmb->submenu_previous_start : &xmb->submenu_current_start;
-      float shift = previous && !opening ? 0 : -1;
-      float selected = previous ? 0 : 0.75f;
-      float passive = previous ? 0 : 0.22f;
+      float shift = (previous && !opening) || xmb->depth <= 1 ? 0 : -1;
+      float selected = previous || xmb->depth <= 1 ? 0 : 0.75f;
+      float passive = previous || xmb->depth <= 1 ? 0 : 0.22f;
       motion->shift = start->shift + (shift - start->shift) * progress;
       motion->selected_alpha = start->selected_alpha
          + (selected - start->selected_alpha) * progress;
       motion->passive_alpha = start->passive_alpha
          + (passive - start->passive_alpha) * progress;
+   }
+   else if (xmb->depth <= 1)
+   {
+      motion->shift = xmb->icon_size > 0 ? xmb->x / (xmb->icon_size * 2.2f) : 0;
+      motion->selected_alpha = 0.75f * (1 - progress);
+      motion->passive_alpha = 0.22f * (1 - progress);
    }
    else if (previous)
    {
@@ -5150,16 +5156,21 @@ static void xmb_list_open(xmb_handle_t *xmb,
                == XMB_SYSTEM_TAB_SETTINGS;
 
    bool reverse = submenu_animation && !xmb->context_active
-         && previous_depth > 1 && next_depth > 1
+         && previous_depth > 0 && next_depth > 0
          && (next_depth == previous_depth + 1 || next_depth == previous_depth - 1)
          && next_depth == xmb->submenu_from_depth && xmb->submenu_progress < 1;
 
    if (reverse)
    {
-      xmb_parent_motion_t previous_start;
-      xmb_submenu_parent_motion(xmb, false, &previous_start);
-      xmb_submenu_parent_motion(xmb, true, &xmb->submenu_current_start);
-      xmb->submenu_previous_start = previous_start;
+      if (previous_depth == 1 || next_depth == 1)
+         xmb_submenu_parent_motion(xmb, false, &xmb->submenu_current_start);
+      else
+      {
+         xmb_parent_motion_t previous_start;
+         xmb_submenu_parent_motion(xmb, false, &previous_start);
+         xmb_submenu_parent_motion(xmb, true, &xmb->submenu_current_start);
+         xmb->submenu_previous_start = previous_start;
+      }
    }
    xmb->depth = next_depth;
 
@@ -11595,7 +11606,7 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
       alpha = xmb->alpha * (xmb->depth > 1 ? progress : 1 - progress);
    if (xmb->depth <= 1)
    {
-      selected_alpha = 1 - progress;
+      selected_alpha = 0.75f * (1 - progress);
       passive_alpha = 0.22f * (1 - progress);
    }
    else if (!opening)
