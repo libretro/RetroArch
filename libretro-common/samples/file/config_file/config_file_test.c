@@ -1809,6 +1809,33 @@ static void test_config_save_strings(void)
    printf("[SUCCESS] pooled save strings survive replace, unset, append and take\n");
 }
 
+static void test_config_long_escaped_prefix(void)
+{
+   static const char prefix[] = "path = \"C:\\games\\";
+   static const char suffix[] = "\\\"#name\\\"\" # trailing comment\n";
+   size_t offset = sizeof(prefix) - 1 + 4096;
+   size_t len = offset + sizeof(suffix) - 1;
+   char *text = (char*)malloc(len + 1);
+   config_file_t *cfg;
+   struct config_entry_list *entry;
+   size_t i;
+   if (!text)
+      abort();
+   memcpy(text, prefix, sizeof(prefix) - 1);
+   memset(text + sizeof(prefix) - 1, 'a', 4096);
+   memcpy(text + offset, suffix, sizeof(suffix));
+   cfg = config_file_new_take_string(text, len, NULL);
+   if (!cfg || !(entry = config_get_entry(cfg, "path"))
+         || entry->value != text + 8
+         || strncmp(entry->value, "C:\\games\\", 9)
+         || strcmp(text + offset, "\"#name\""))
+      abort();
+   for (i = sizeof(prefix) - 1; i < offset; i++)
+      if (text[i] != 'a')
+         abort();
+   config_file_free(cfg);
+}
+
 /* A value with double quotes, backslashes and '#' in it is written so
  * that reading the file back gives the same value: every string over a
  * small alphabet up to five characters, written by config_file_dump
@@ -2099,5 +2126,6 @@ int main(void)
          "k = \"C:\\Games\\\" # c\n", "k", "C:\\Games\\");
    test_config_file_parse_contains(
          "k = \"\\\\server\\share\"\n", "k", "\\\\server\\share");
+   test_config_long_escaped_prefix();
    test_config_quoted_values_round_trip();
 }

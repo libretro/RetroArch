@@ -32,6 +32,7 @@
 #include <compat/strl.h>
 #include <compat/posix_string.h>
 #include <compat/msvc.h>
+#include <compat/intrinsics.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
@@ -461,29 +462,26 @@ static void config_file_sort_entries(
  * config_file_dump_value). A line with every quote escaped was written
  * before values were escaped - a directory ending in a backslash - and
  * its first quote closes it, the backslashes kept as they are. NULL
- * when there is no quote. *escaped is set when the text up to the
- * returned quote has escaping to undo: an escaped quote, or backslashes
- * before the closing one. Nearly every value has neither, and costs the
- * one strchr and a look at the byte before. */
-static char *config_file_literal_end(char *s, bool *escaped)
+ * when there is no quote. If unescaping is needed, report the
+ * first byte that changes so the prefix is never recopied. */
+static char *config_file_literal_end(char *s, char *first, char **escape_start)
 {
-   char *first = NULL;
-   char *q     = s;
-
-   *escaped    = false;
-   while ((q = strchr(q, '\"')))
+   char *q = first;
+   char *start = NULL;
+   while (q)
    {
-      size_t n = 0;
-      while (q - n > s && *(q - n - 1) == '\\')
-         n++;
-      if (!(n & 1))
+      char *run = q;
+      while (run > s && run[-1] == '\\')
+         run--;
+      if (q == first)
+         start = run;
+      if (!((q - run) & 1))
       {
-         *escaped = (first != NULL) || n;
+         if (escape_start)
+            *escape_start = start;
          return q;
       }
-      if (!first)
-         first = q;
-      q++;
+      q = strchr(q + 1, '"');
    }
    return first;
 }
@@ -523,16 +521,18 @@ static size_t config_file_unescape(char *s, size_t len)
    return w;
 }
 
-/* The value of a string literal at @line whose first quote has a
- * backslash before it, unescaped in place; its length. Kept out of
- * config_file_extract_value(), which nearly every value leaves through
- * the one strchr. */
-static CONFIG_FILE_NOINLINE size_t config_file_literal_escaped(char *line)
+/* The first quote has already been found. Only the run of
+ * backslashes immediately before it and the suffix can change.
+ * Keep the prefix intact, including ordinary path separators. */
+static CONFIG_FILE_NOINLINE size_t config_file_literal_escaped(
+      char *line, char *quote)
 {
-   bool escaped;
-   char *end  = config_file_literal_end(line, &escaped);
-   size_t idx = end ? (size_t)(end - line) : strlen(line);
-   return escaped ? config_file_unescape(line, idx) : idx;
+   char *start = NULL;
+   char *end = config_file_literal_end(line, quote, &start);
+   if (!start)
+      return (size_t)(quote - line);
+   return (size_t)(start - line)
+         + config_file_unescape(start, (size_t)(end - start));
 }
 
 static char *config_file_strip_comment(char *str)
@@ -564,9 +564,8 @@ static char *config_file_strip_comment(char *str)
       {
          /* Search for the end of the string literal
           * value */
-         bool escaped;
          char *literal_end = config_file_literal_end(literal_start + 1,
-               &escaped);
+               strchr(literal_start + 1, '"'), NULL);
 
          /* Check whether string literal end occurs
           * *after* the comment character
@@ -601,7 +600,7 @@ static char *config_file_extract_value(char *line, size_t *len)
       /* A backslash before a closing quote may also be the last
        * separator of a directory saved by an older version. */
       if (end && end > line && end[-1] == '\\')
-         n = config_file_literal_escaped(line);
+         n = config_file_literal_escaped(line, end);
       else
          n = end ? (size_t)(end - line) : strlen(line);
    }
@@ -1048,6 +1047,35 @@ int config_file_load_file(config_file_t *conf, const char *path,
 static char *config_pool_strings(config_file_t *conf, size_t key_len,
       size_t val_len);
 
+/* A high bit marks a byte above 0x7f, below 0x21 after subtraction,
+ * or equal to 0x7f after addition. Carries and borrows can affect
+ * higher bytes only after a lower byte has failed. On little-endian
+ * hosts the lowest set bit therefore identifies the first delimiter.
+ * Elsewhere finish the mixed word with the scalar scan, also used
+ * when there is no known newline boundary. */
+static char *config_file_key_end(char *line, const char *end)
+{
+   while (end && (size_t)(end - line) >= sizeof(size_t))
+   {
+      const size_t ones = (size_t)-1 / 255;
+      size_t word;
+      memcpy(&word, line, sizeof(word));
+      word = (word | (word - ones * 0x21) | (word + ones))
+            & (ones * 0x80);
+      if (word)
+      {
+         const size_t one = 1;
+         if (*(const unsigned char*)&one)
+            return line + compat_ctz_u64(word) / 8;
+         break;
+      }
+      line += sizeof(word);
+   }
+   while (CONFIG_FILE_ISGRAPH(*line))
+      line++;
+   return line;
+}
+
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
       uint32_t *khash, unsigned p_opts, const char *end)
@@ -1139,24 +1167,7 @@ static bool config_file_parse_line(config_file_t *conf,
     * allocated. */
    {
       const char *key_start = line;
-      /* Skip full words of printable non-space ASCII. The high bit
-       * flags bytes >= 0x80 directly, bytes below 0x21 after
-       * subtraction, and 0x7f after addition. A carry or borrow
-       * between bytes already implies an invalid byte. Let the
-       * scalar loop locate it, or handle a final line with no
-       * known newline boundary. */
-      while (end && (size_t)(end - line) >= sizeof(size_t))
-      {
-         const size_t ones = (size_t)-1 / 255;
-         size_t word;
-         memcpy(&word, line, sizeof(word));
-         if ((word | (word - ones * 0x21) | (word + ones))
-               & (ones * 0x80))
-            break;
-         line += sizeof(word);
-      }
-      while (CONFIG_FILE_ISGRAPH(*line))
-         line++;
+      line = config_file_key_end(line, end);
       idx = (size_t)(line - key_start);
       if (idx == 0)
          return false;
