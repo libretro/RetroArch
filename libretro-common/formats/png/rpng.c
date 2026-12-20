@@ -2076,6 +2076,36 @@ static void rpng_reverse_filter_copy_line_rgb(uint32_t *data,
    }
 }
 
+#if defined(RPNG_SSSE3)
+/* Four RGB16 pixels occupy 24 bytes. Overlapping loads at offsets 0
+ * and 8 stay inside the group. Select each channel's high byte and
+ * leave the alpha lanes clear for the opaque mask. */
+static RPNG_SSSE3_TARGET void rpng_copy_line_rgb16_ssse3(uint32_t *dst,
+      const uint8_t *src, unsigned width, bool rgba)
+{
+   const __m128i opaque = _mm_set1_epi32((int)0xff000000);
+   const __m128i low_mask = rgba
+         ? _mm_setr_epi8(0, 2, 4, -1, 6, 8, 10, -1, 12, 14, -1, -1, -1, -1, -1, -1)
+         : _mm_setr_epi8(4, 2, 0, -1, 10, 8, 6, -1, -1, 14, 12, -1, -1, -1, -1, -1);
+   const __m128i high_mask = rgba
+         ? _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 8, -1, 10, 12, 14, -1)
+         : _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, 8, -1, -1, -1, 14, 12, 10, -1);
+   while (width >= 4)
+   {
+      __m128i lo = _mm_loadu_si128((const __m128i*)src);
+      __m128i hi = _mm_loadu_si128((const __m128i*)(src + 8));
+      __m128i colors = _mm_or_si128(_mm_shuffle_epi8(lo, low_mask),
+            _mm_shuffle_epi8(hi, high_mask));
+      _mm_storeu_si128((__m128i*)dst, _mm_or_si128(colors, opaque));
+      width -= 4;
+      src += 24;
+      dst += 4;
+   }
+   if (width)
+      rpng_reverse_filter_copy_line_rgb(dst, src, width, 16, rgba, false);
+}
+#endif
+
 static void rpng_reverse_filter_copy_line_rgba(uint32_t *data,
       const uint8_t *decoded, unsigned width, unsigned bpp,
       bool supports_rgba)
@@ -3101,6 +3131,13 @@ static void rpng_reverse_filter_convert_line(uint32_t *data,
          break;
       case PNG_IHDR_COLOR_RGB:
 #if defined(RPNG_SSSE3)
+         if (pngp->ssse3 && ihdr->depth == 16
+               && !pngp->want_10bit && ihdr->width >= 4)
+         {
+            rpng_copy_line_rgb16_ssse3(data, decoded, ihdr->width,
+                  pngp->supports_rgba);
+            break;
+         }
          if (pngp->ssse3 && ihdr->depth == 8)
          {
             rpng_copy_line_rgb_ssse3(data, decoded, ihdr->width,

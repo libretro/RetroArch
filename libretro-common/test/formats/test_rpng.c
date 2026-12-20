@@ -814,6 +814,44 @@ START_TEST (test_rpng_palette_ring)
 }
 END_TEST
 
+/* Distinct high and low bytes make a misplaced shuffle lane visible.
+ * Widths span the scalar tail and consecutive four-pixel groups. */
+START_TEST (test_rpng_rgb16_channel_order)
+{
+   unsigned width;
+   for (width = 1; width <= 12; width++)
+   {
+      uint8_t ihdr[13] = {0,0,0,0, 0,0,0,1, 16,2,0,0,0};
+      uint8_t raw[73] = {0}, compressed[128], png[256];
+      size_t len = 8;
+      uLongf zlen = sizeof(compressed);
+      unsigned i, rgba;
+      ihdr[3] = (uint8_t)width;
+      for (i = 1; i <= 6 * width; i++)
+         raw[i] = (uint8_t)(i * 37);
+      ck_assert(compress2(compressed, &zlen, raw, 1 + width * 6, 6) == Z_OK);
+      memcpy(png, png_magic, 8);
+      len += rpng_sweep_emit_chunk(png + len, "IHDR", ihdr, sizeof(ihdr));
+      len += rpng_sweep_emit_chunk(png + len, "IDAT", compressed, zlen);
+      len += rpng_sweep_emit_chunk(png + len, "IEND", NULL, 0);
+      for (rgba = 0; rgba <= 1; rgba++)
+      {
+         unsigned w, h;
+         uint32_t *pixels = rpng_out_decode(png, len, rgba, NULL, 0, &w, &h);
+         ck_assert(pixels && w == width && h == 1);
+         for (i = 0; i < width; i++)
+         {
+            const uint8_t *rgb = raw + 1 + 6 * i;
+            uint32_t expected = 0xff000000u | ((uint32_t)rgb[2] << 8)
+                  | ((uint32_t)rgb[rgba ? 4 : 0] << 16) | rgb[rgba ? 0 : 4];
+            ck_assert_uint_eq(pixels[i], expected);
+         }
+         free(pixels);
+      }
+   }
+}
+END_TEST
+
 START_TEST (test_rpng_narrow_filters)
 {
    /* Two Paeth rows, two Average rows and a final single Paeth row.
@@ -1039,6 +1077,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_rpng_set_output_stride);
    tcase_add_test(tc_core, test_rpng_set_output_refused);
    tcase_add_test(tc_core, test_rpng_get_info);
+   tcase_add_test(tc_core, test_rpng_rgb16_channel_order);
    tcase_add_test(tc_core, test_rpng_narrow_filters);
    tcase_add_test(tc_core, test_rpng_gray_alpha_overlap);
    tcase_add_test(tc_core, test_rpng_palette_overlap);
