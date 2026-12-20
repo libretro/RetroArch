@@ -40,7 +40,8 @@ static bool xmb_mono_draw_icon(struct gfx_mono_work *work, size_t i)
    return true;
 }
 
-static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name)
+static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name,
+      size_t len)
 {
    size_t i;
    if (string_is_equal(name, "pointer.png"))
@@ -53,7 +54,7 @@ static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name)
       xmb_mono_key(work->pixels, string_is_equal(name, "key-hover.png"));
       return GFX_MONO_SIDE;
    }
-   i = xmb_mono_find(name);
+   i = xmb_mono_find_len(name, len);
    if (i == ARRAY_SIZE(xmb_mono_icons))
       return 0;
    return xmb_mono_draw_icon(work, i) ? GFX_MONO_SIDE : 0;

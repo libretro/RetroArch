@@ -4613,11 +4613,10 @@ static enum menu_art_style xmb_system_style(void)
    }
 }
 
-static bool xmb_mono_upload(struct gfx_mono_work *work,
-      gfx_surface_t **slot, const char *name, bool rgba)
+XMB_NOINLINE static bool xmb_mono_submit(struct gfx_mono_work *work,
+      gfx_surface_t **slot, unsigned side, bool rgba)
 {
    struct texture_image img = {0};
-   unsigned side = work ? xmb_mono_render(work, name) : 0;
    if (!side)
       return false;
    img.width = img.height = side;
@@ -4625,6 +4624,13 @@ static bool xmb_mono_upload(struct gfx_mono_work *work,
    img.supports_rgba = rgba;
    return gfx_surface_submit_image_now_borrowed(
          gfx_surface_still(slot, gfx_display_texture_filter()), &img);
+}
+
+static bool xmb_mono_upload(struct gfx_mono_work *work,
+      gfx_surface_t **slot, const char *name, size_t len, bool rgba)
+{
+   return work && xmb_mono_submit(work, slot,
+         xmb_mono_render(work, name, len), rgba);
 }
 
 /* Keep exact variants ahead of their parent system. Only match the
@@ -4705,7 +4711,8 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const file_list_t *list)
          if (!GFX_SURFACE_HANDLE(*slot) && !work)
             work = (struct gfx_mono_work*)malloc(sizeof(*work));
          if (GFX_SURFACE_HANDLE(*slot) ||
-               xmb_mono_upload(work, slot, xmb_mono_name(id), rgba))
+               (work && xmb_mono_draw_icon(work, id)
+               && xmb_mono_submit(work, slot, GFX_MONO_SIDE, rgba)))
          {
             node->core_platform = MENU_PLATFORM_COUNT + (unsigned)id;
             continue;
@@ -4729,7 +4736,7 @@ static void xmb_playlist_file(struct gfx_mono_work *mono, gfx_surface_t **slot,
    fill_pathname_join_special(path, dir, name, sizeof(path));
    if (!path_is_valid(path))
    {
-      if (xmb_mono_upload(mono, slot, fallback, rgba))
+      if (xmb_mono_upload(mono, slot, fallback, 0, rgba))
          return;
       fill_pathname_join_special(path, dir, fallback, sizeof(path));
    }
@@ -4790,21 +4797,25 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
       {
          char sysname[NAME_MAX_LENGTH];
          char filename[NAME_MAX_LENGTH + sizeof("-content.png")];
+         size_t filename_len;
          const char *console_name = NULL;
 
          RHMAP_SET_STR(xmb->playlist_db_node_map, path, node);
 
          fill_pathname(sysname, path_basename(path), "", sizeof(sysname));
-         fill_pathname_join_delim(filename, sysname, "png", '.', sizeof(filename));
-         if (!xmb_mono_upload(mono, &node->icon, filename, supports_rgba)
+         filename_len = fill_pathname_join_delim(filename, sysname,
+               "png", '.', sizeof(filename));
+         if (!xmb_mono_upload(mono, &node->icon, filename,
+                  filename_len, supports_rgba)
                && (custom || !menu_core_art_upload(&node->icon,
                      menu_playlist_icon_id(sysname), style, &scratch)))
             xmb_playlist_file(mono, &node->icon, iconpath, filename,
                   "default.png", supports_rgba);
 
-         fill_pathname_join_delim(filename, sysname, FILE_PATH_CONTENT_BASENAME,
-               '-', sizeof(filename));
-         if (!xmb_mono_upload(mono, &node->content_icon, filename, supports_rgba))
+         filename_len = fill_pathname_join_delim(filename, sysname,
+               FILE_PATH_CONTENT_BASENAME, '-', sizeof(filename));
+         if (!xmb_mono_upload(mono, &node->content_icon, filename,
+                  filename_len, supports_rgba))
             xmb_playlist_file(mono, &node->content_icon, iconpath, filename,
                   "default-content.png", supports_rgba);
 
@@ -9536,7 +9547,7 @@ static void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
    for (i = 0; i < XMB_TEXTURE_LAST; i++)
    {
       const char *name = xmb_texture_path(i);
-      if (name && !xmb_mono_upload(work, &xmb->textures.list[i], name, rgba))
+      if (name && !xmb_mono_upload(work, &xmb->textures.list[i], name, 0, rgba))
       {
          char path[PATH_MAX_LENGTH];
          fill_pathname_join_special(path, iconpath, name, sizeof(path));

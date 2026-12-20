@@ -1,14 +1,40 @@
 /* Compile the contour table once, including in menus built without XMB. */
 #include "xmb_monochrome.inc"
 
-static size_t xmb_mono_find(const char *name)
+/* Entries in a bucket have exactly len bytes before ".png". */
+static size_t xmb_mono_find_png(const char *name, size_t len, bool paired)
 {
-   unsigned first = (unsigned char)*name;
-   size_t lo, hi;
-   if (first >= 128)
+   size_t i, end, bucket;
+   if (!len || len >= ARRAY_SIZE(xmb_mono_png_offsets) / 4)
       return ARRAY_SIZE(xmb_mono_icons);
-   lo = xmb_mono_first[first];
-   hi = xmb_mono_first[first + 1];
+   /* Split equal lengths by the low bits of the middle byte. */
+   bucket = 4 * len + (name[len / 2] & 3);
+   end = xmb_mono_png_offsets[bucket + 1];
+   for (i = xmb_mono_png_offsets[bucket]; i < end; i++)
+   {
+      unsigned entry = xmb_mono_png_ids[i];
+      unsigned index = entry & 0x7fff;
+      const char *key = xmb_mono_name(index);
+      if (*key == *name && (!paired || (entry & 0x8000))
+            && !memcmp(name, key, len))
+         return index;
+   }
+   return ARRAY_SIZE(xmb_mono_icons);
+}
+
+static size_t xmb_mono_find_len(const char *name, size_t len)
+{
+   size_t lo = ARRAY_SIZE(xmb_mono_png_ids);
+   size_t hi = ARRAY_SIZE(xmb_mono_icons);
+   if (*name != '~')
+   {
+      if (!len)
+         len = strlen(name);
+      if (len <= 4 || memcmp(name + len - 4, ".png", 4))
+         return hi;
+      return xmb_mono_find_png(name, len - 4, false);
+   }
+   /* Internal family symbols follow the PNGs in sorted order. */
    while (lo < hi)
    {
       size_t i = lo + (hi - lo) / 2;
@@ -23,23 +49,9 @@ static size_t xmb_mono_find(const char *name)
    return ARRAY_SIZE(xmb_mono_icons);
 }
 
-/* Entries in a bucket have exactly len bytes before ".png". */
-static size_t xmb_mono_find_png(const char *name, size_t len, bool paired)
+static size_t xmb_mono_find(const char *name)
 {
-   size_t i, end;
-   if (!len || len >= ARRAY_SIZE(xmb_mono_png_offsets) - 1)
-      return ARRAY_SIZE(xmb_mono_icons);
-   end = xmb_mono_png_offsets[len + 1];
-   for (i = xmb_mono_png_offsets[len]; i < end; i++)
-   {
-      unsigned entry = xmb_mono_png_ids[i];
-      unsigned index = entry & 0x7fff;
-      const char *key = xmb_mono_name(index);
-      if (*key == *name && (!paired || (entry & 0x8000))
-            && !memcmp(name, key, len))
-         return index;
-   }
-   return ARRAY_SIZE(xmb_mono_icons);
+   return xmb_mono_find_len(name, 0);
 }
 
 /* Only paired system artwork can override a platform alias. An arbitrary

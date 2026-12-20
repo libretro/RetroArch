@@ -338,14 +338,6 @@ static INLINE const char *PREFIX_name(size_t i)
 }""".replace("PREFIX", prefix), file=out)
 
     if prefix == "xmb_mono":
-        # Each pair of adjacent offsets bounds one initial's search range.
-        bounds = [sum(ord(name[0]) < ch for name, _, _ in index)
-                  for ch in range(129)]
-        print("\nstatic const uint16_t xmb_mono_first[] = {", file=out)
-        for i in range(0, len(bounds), 12):
-            print("   " + ", ".join(map(str, bounds[i:i+12])) + ",", file=out)
-        print("};", file=out)
-
         # Group PNG indices by basename length. Bit 15 marks a matching
         # content icon so playlists never select an unpaired menu glyph.
         names = {name for name, _, _ in index}
@@ -353,13 +345,21 @@ static INLINE const char *PREFIX_name(size_t i)
                if name.endswith(".png")]
         if len(index) >= 32768:
             raise ValueError("Too many Monochrome icons")
-        offsets, ids = [], []
-        for length in range(max(len(base) for base, _ in png) + 1):
+        # The remaining entries are the sorted internal family symbols.
+        if any(not name.startswith("~core-") for name, _, _ in index[len(png):]):
+            raise ValueError("Expected PNGs followed by core symbols")
+        buckets = [[] for _ in range(4 * (max(len(base) for base, _ in png) + 1))]
+        for base, i in png:
+            if not base or base.startswith("~"):
+                raise ValueError("Invalid Monochrome PNG basename: " + base)
+            length = len(base)
+            bucket = 4 * length + (ord(base[length // 2]) & 3)
+            paired = base + "-content.png" in names
+            buckets[bucket].append(i | (0x8000 if paired else 0))
+        offsets, ids = [0], []
+        for bucket in buckets:
+            ids.extend(bucket)
             offsets.append(len(ids))
-            for base, i in png:
-                if len(base) == length:
-                    ids.append(i | (0x8000 if base + "-content.png" in names else 0))
-        offsets.append(len(ids))
         for label, values in (("png_offsets", offsets), ("png_ids", ids)):
             print("\nstatic const uint16_t xmb_mono_%s[] = {" % label, file=out)
             for i in range(0, len(values), 12):
