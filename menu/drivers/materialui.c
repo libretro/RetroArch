@@ -315,6 +315,8 @@ enum
    MUI_TEXTURE_EJECT,
    MUI_TEXTURE_CHECKMARK,
    MUI_TEXTURE_FAST_FORWARD,
+   MUI_TEXTURE_BLUETOOTH,
+   MUI_TEXTURE_USER,
    MUI_TEXTURE_LAST
 };
 
@@ -2452,6 +2454,10 @@ static const char *materialui_texture_path(unsigned id)
          return "menu_check.png";
       case MUI_TEXTURE_FAST_FORWARD:
          return "fast_forward.png";
+      case MUI_TEXTURE_BLUETOOTH:
+         return "bluetooth.png";
+      case MUI_TEXTURE_USER:
+         return "user.png";
       case MUI_TEXTURE_TAKE_SCREENSHOT:
          return "take_screenshot.png";
       case MUI_TEXTURE_CONFIGURATIONS:
@@ -4207,7 +4213,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_BATTERY_100;
       case MENU_ENUM_LABEL_BLUETOOTH_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_BLUETOOTH:
-         return MUI_TEXTURE_NETPLAY;
+         return MUI_TEXTURE_BLUETOOTH;
 #ifdef HAVE_NETWORKING
       case MENU_ENUM_LABEL_NETWORK_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_NETWORK:
@@ -4220,7 +4226,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #endif
       case MENU_ENUM_LABEL_USER_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_USER:
-         return MUI_TEXTURE_SETTINGS;
+         return MUI_TEXTURE_USER;
       case MENU_ENUM_LABEL_DIRECTORY_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DIRECTORY:
          return MUI_TEXTURE_FOLDER;

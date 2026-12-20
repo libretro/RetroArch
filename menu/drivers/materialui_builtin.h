@@ -1371,6 +1371,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 {
    switch (i)
    {
+      case MUI_TEXTURE_BLUETOOTH:
+      case MUI_TEXTURE_USER:
       case MUI_TEXTURE_FAST_FORWARD:
          return 64;
       case MUI_TEXTURE_POINTER:
@@ -1395,6 +1397,41 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       default:
          return 192;
    }
+}
+
+/* Four coverage samples per pixel, written directly to the upload mask.
+ * Coordinates are quarter pixels relative to the centre of the icon. */
+static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
+{
+   int x, y;
+   for (y = 0; y < 64; y++)
+      for (x = 0; x < 64; x++)
+      {
+         unsigned coverage = 0;
+         int sx, sy;
+         for (sy = 1; sy < 4; sy += 2)
+            for (sx = 1; sx < 4; sx += 2)
+            {
+               int dx = 4 * x + sx - 128;
+               int dy = 4 * y + sy - 128;
+               if (id == MUI_TEXTURE_BLUETOOTH)
+               {
+                  int ax = abs(dx), ay = abs(dy);
+                  /* Spine, crossed strokes and folded right tips. */
+                  coverage += (ax < 12 && ay < 108)
+                        || (abs(ax - ay) < 16 && ax + ay <= (dx < 0 ? 132 : 108))
+                        || (dx >= 0 && dx <= ay && abs(dx + ay - 96) < 16);
+               }
+               else
+               {
+                  int head = dy + 48;
+                  int shoulders = dy - 88;
+                  coverage += dx * dx + head * head <= 40 * 40
+                        || (dy <= 88 && dx * dx + 2 * shoulders * shoulders <= 96 * 96);
+               }
+            }
+         *pixels++ = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+      }
 }
 
 static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgba)
@@ -1444,6 +1481,10 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          break;
       case MUI_TEXTURE_UPDATER:
          mui_icon_last_arrows(pixels, 1);
+         break;
+      case MUI_TEXTURE_BLUETOOTH:
+      case MUI_TEXTURE_USER:
+         mui_icon_category(pixels, i);
          break;
       case MUI_TEXTURE_FAST_FORWARD:
          {
