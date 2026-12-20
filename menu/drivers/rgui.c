@@ -5645,14 +5645,22 @@ static void rgui_render_messagebox(
       /* The most glyphs a box on this framebuffer can be wide */
       int fit    = ((int)fb_width - 15) / stride;
       int need   = (int)(buttons.count - 1) * stride * 2;
+      const char *key = NULL;
+      const uint8_t *pixels = NULL;
+      int extra = 0;
       unsigned b;
       for (b = 0; b < buttons.count; b++)
       {
-         const char *key = menu_dialog_legend(buttons.icon[b]);
-         const uint8_t *pixels = menu_button_uses_keyboard(menu_st) ? NULL
-               : menu_button_pixels(menu_button_symbol_id(key));
-         int extra = pixels ? 6 + stride
-               : string_is_empty(key) ? 0 : ((int)utf8len(key) + 1) * stride;
+         /* Cancel comes first. The remaining buttons share the OK
+          * legend, but each caption has its own space limit. */
+         if (b < 2)
+         {
+            key = menu_dialog_legend(buttons.icon[b]);
+            pixels = key && !menu_button_uses_keyboard(menu_st)
+                  ? menu_button_pixels(menu_button_symbol_id(key)) : NULL;
+            extra = pixels ? 6 + stride
+                  : string_is_empty(key) ? 0 : ((int)utf8len(key) + 1) * stride;
+         }
          button_pixels[b] = pixels;
          button_label[b] = msg_hash_to_str((enum msg_hash_enums)buttons.label[b]);
          button_key[b] = key;
