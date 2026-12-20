@@ -93,15 +93,20 @@ static bool value_borrowed;
 void xmb_test_hint_stream(gfx_display_t *display, void *data, unsigned dims,
       const gfx_display_mesh_stream_t *stream, const gfx_display_mesh_draw_t *draw)
 {
-   static gfx_display_mesh_vertex_t vertices[169];
+   gfx_display_mesh_vertex_t *vertices;
    unsigned i;
    (void)display;
    (void)data;
    (void)dims;
    (void)draw;
    hint_vertices = stream->vertex_count;
-   CHECK(hint_vertices < ARRAY_SIZE(vertices), "hint exceeds the largest face symbol");
-   if (hint_vertices >= ARRAY_SIZE(vertices))
+   CHECK(hint_vertices <= 6 + 255u * MENU_BUTTON_STROKE_VERTICES,
+         "hint exceeds the shared glyph stroke limit");
+   if (hint_vertices > 6 + 255u * MENU_BUTTON_STROKE_VERTICES)
+      return;
+   vertices = (gfx_display_mesh_vertex_t*)calloc(hint_vertices + 1, sizeof(*vertices));
+   CHECK(vertices != NULL, "allocate the hint vertex lend with its sentinel");
+   if (!vertices)
       return;
    vertices[hint_vertices].rgba[3] = 37;
    CHECK(stream->write(stream->user, vertices) == hint_vertices
@@ -111,6 +116,7 @@ void xmb_test_hint_stream(gfx_display_t *display, void *data, unsigned dims,
       CHECK(vertices[i].x >= vertices[0].x && vertices[i].x <= vertices[5].x
             && vertices[i].y <= vertices[0].y && vertices[i].y >= vertices[5].y,
             "face symbol stays inside the backing");
+   free(vertices);
 }
 
 int xmb_test_text_width(void *font, const char *text,
@@ -2082,9 +2088,10 @@ static float xmb_test_options_hint_alpha(const xmb_handle_t *xmb,
 
 static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
 {
-   gfx_display_mesh_vertex_t vertices[25];
+   gfx_display_mesh_vertex_t vertices[7 + 3 * MENU_BUTTON_STROKE_VERTICES];
    xmb_options_hint_mesh_t triangle;
    unsigned i;
+   unsigned expected_vertices = 6 + 3 * MENU_BUTTON_STROKE_VERTICES;
    unsigned saved_type = list->list[0].type;
    settings_t *settings = config_get_ptr();
    bool saved_auto = settings->bools.menu_xmb_controls_auto;
@@ -2137,14 +2144,19 @@ static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
    triangle.glyph.rgba[0] = 15; triangle.glyph.rgba[1] = 30;
    triangle.glyph.rgba[2] = 45; triangle.glyph.rgba[3] = 128;
    triangle.left = 98; triangle.top = 98; triangle.right = 200; triangle.bottom = 116;
-   vertices[24].rgba[3] = 37;
-   CHECK(xmb_options_hint_mesh_write(&triangle, vertices) == 24
-         && vertices[24].rgba[3] == 37,
+   vertices[expected_vertices].rgba[3] = 37;
+   CHECK(xmb_options_hint_mesh_write(&triangle, vertices) == expected_vertices
+         && vertices[expected_vertices].rgba[3] == 37,
          "triangle stream writes exactly its promised vertex count");
-   for (i = 6; i < 24; i++)
+   for (i = 6; i < expected_vertices; i++)
       CHECK(vertices[i].x >= -1 && vertices[i].x <= 1
             && vertices[i].y >= -1 && vertices[i].y <= 1
-            && vertices[i].rgba[0] == 15 && vertices[i].rgba[3] == 128,
+            && vertices[i].rgba[0] == 15
+            && vertices[i].rgba[3] == ((i - 6) % MENU_BUTTON_STROKE_VERTICES < 2
+                  || (i - 6) % MENU_BUTTON_STROKE_VERTICES == 4
+                  || (i - 6) % MENU_BUTTON_STROKE_VERTICES == 14
+                  || (i - 6) % MENU_BUTTON_STROKE_VERTICES == 15
+                  || (i - 6) % MENU_BUTTON_STROKE_VERTICES == 17 ? 0 : 128),
             "triangle stream preserves the menu tint and bounded geometry");
    CHECK(vertices[0].rgba[0] == 255 && vertices[0].rgba[3] == 57,
          "dark text receives a light translucent options backing");
@@ -2918,11 +2930,14 @@ static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
       RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y,
       RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B
    };
-   static const unsigned counts[] = {24, 30, 102, 24};
+   static const enum menu_button_symbol symbols[] = {
+      MENU_SYMBOL_TRIANGLE, MENU_SYMBOL_SQUARE, MENU_SYMBOL_CIRCLE, MENU_SYMBOL_CROSS
+   };
    static video_frame_info_t video;
    static gfx_display_t display;
    struct menu_state *menu = menu_state_get_ptr();
    struct input_bind_label names;
+   menu_button_glyph_t expected;
    struct retro_keybind *bind = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_X);
    font_data_t *saved = xmb->font;
    static gfx_display_ctx_driver_t quad_ctx;
@@ -2950,7 +2965,8 @@ static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
       bind->joykey = faces[i];
       hint_vertices = 0;
       xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
-      CHECK(hint_vertices == counts[i], "remapped face button uses its own symbol");
+      menu_button_glyph_set_id(&expected, symbols[i]);
+      CHECK(hint_vertices == 6 + expected.strokes * MENU_BUTTON_STROKE_VERTICES, "remapped face button uses its own symbol");
    }
    quad_ctx.draw = xmb_test_hint_quad;
    display.dispctx = &quad_ctx;
@@ -2962,10 +2978,12 @@ static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
    display.dispctx = NULL;
    menu->legend_family = MENU_BUTTONS_XBOX;
    xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
-   CHECK(hint_vertices == 120, "Xbox bottom button draws a circled A");
+   menu_button_glyph_set_id(&expected, MENU_SYMBOL_A);
+   CHECK(hint_vertices == 6 + expected.strokes * MENU_BUTTON_STROKE_VERTICES, "Xbox bottom button draws a circled A");
    menu->legend_family = MENU_BUTTONS_NINTENDO;
    xmb_draw_options_hint(xmb, &video, NULL, &display, list, 0);
-   CHECK(hint_vertices == 168, "Nintendo bottom button draws a circled B");
+   menu_button_glyph_set_id(&expected, MENU_SYMBOL_B);
+   CHECK(hint_vertices == 6 + expected.strokes * MENU_BUTTON_STROKE_VERTICES, "Nintendo bottom button draws a circled B");
    menu->legend_family = MENU_BUTTONS_PLAYSTATION;
    names.joykey = strdup("Action Button Up (4)");
    names.joyaxis = NULL;
