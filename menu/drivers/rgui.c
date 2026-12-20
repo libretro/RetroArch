@@ -344,6 +344,8 @@ typedef struct
    rgui_media_gpu_view_t media_gpu_pending;
    rgui_media_gpu_view_t media_gpu_view;
    menu_media_controls_t media;
+   uint32_t media_icon_rows[MEDIA_ICON_COUNT][32];
+   uint8_t media_icon_size[MEDIA_ICON_COUNT];
    menu_input_pointer_t media_pointer;
    bool media_shader_active;
    char media_path[PATH_MAX_LENGTH];
@@ -6793,19 +6795,22 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
 {
    const gfx_media_view_t *view = &rgui->media.view;
    const gfx_media_rect_t *button = &view->layout.buttons[index];
-   const uint16_t *rows;
-   int size = MIN(16, MIN(button->w,button->h));
+   uint32_t *rows;
+   int size = MIN(32, MIN(button->w,button->h));
    int left = button->x + (button->w-size)/2;
    int top = button->y + (button->h-size)/2;
-   int x, y;
+   int y;
    if (icon == MEDIA_ICON_COUNT || size < 12)
       return false;
    if (icon == MEDIA_ICON_BACK || icon == MEDIA_ICON_FORWARD || icon == MEDIA_ICON_AUDIO)
    {
       int width = strlen(label+1)*rgui->font_width_stride;
       bool right = icon == MEDIA_ICON_FORWARD;
-      if (width+size+2 > button->w)
+      /* Leave room for the interval or audio track label. */
+      size = MIN(size, (int)button->w - width - 2);
+      if (size < 12)
          return false;
+      top = button->y + (button->h-size)/2;
       left = button->x + (button->w-size-width-2)/2;
       rgui_blit_line(rgui,right ? left : left+size+2,
             button->y+(button->h-(int)VIDEO_SCALE_H(rgui->font_dims))/2,
@@ -6816,33 +6821,20 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
    if (left < 0 || top < 0 || left+size > (int)VIDEO_SCALE_W(dims) ||
          top+size > (int)VIDEO_SCALE_H(dims))
       return false;
-   rows = menu_media_icon_rows(icon);
-   if (size == 16)
+   rows = rgui->media_icon_rows[icon];
+   if (rgui->media_icon_size[icon] != size)
    {
-      for (y = 0; y < 16; y++)
-      {
-         unsigned bits = rows[y];
-         uint16_t *row = rgui->frame_buf.data + (top+y)*rgui->frame_buf.stride + left;
-         while (bits)
-         {
-            row[compat_ctz(bits)] = color;
-            bits &= bits - 1;
-         }
-      }
+      menu_media_icon_rows(icon, size, rows);
+      rgui->media_icon_size[icon] = (uint8_t)size;
    }
-   else
+   for (y = 0; y < size; y++)
    {
-      /* Both axes use the same nearest-neighbour samples. */
-      uint8_t sample[16];
-      for (x = 0; x < size; x++)
-         sample[x] = (uint8_t)(x * 16 / size);
-      for (y = 0; y < size; y++)
+      uint32_t bits = rows[y];
+      uint16_t *row = rgui->frame_buf.data + (top+y)*rgui->frame_buf.stride + left;
+      while (bits)
       {
-         unsigned bits = rows[sample[y]];
-         uint16_t *row = rgui->frame_buf.data + (top+y)*rgui->frame_buf.stride + left;
-         for (x = 0; x < size; x++)
-            if (bits & (1u << sample[x]))
-               row[x] = color;
+         row[compat_ctz(bits)] = color;
+         bits &= bits - 1;
       }
    }
    return true;

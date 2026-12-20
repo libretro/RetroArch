@@ -3247,7 +3247,7 @@ static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
  * take the current theme colour at draw time, just like back.png. */
 static void materialui_init_browser_icons(materialui_handle_t *mui)
 {
-   enum { scale = 3, size = 24 * scale };
+   enum { scale = 8, size = 24 * scale };
    unsigned icon, i;
    float coord[size];
    for (i = 0; i < size; i++)
@@ -3276,21 +3276,22 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
             float dx, dy, coverage;
             if (icon == MUI_MEDIA_CAPTIONS)
             {
-               /* Cut two C-shaped strokes out of a rounded badge. */
-               float u = px - (px < 12.0f ? 8.0f : 16.0f);
+               /* Round both the badge and the inner caption strokes. */
+               float u = fabsf(px - 12.0f);
                float v = fabsf(py - 12.0f);
-               float a = MAX(0.0f, fabsf(px - 12.0f) - 8.0f);
+               float a = MAX(0.0f, u - 8.0f);
                float b = MAX(0.0f, v - 5.5f);
                float badge = sqrtf(a*a + b*b) - 2.0f;
-               float side = MAX(fabsf(u + 2.0f) - 1.0f, v - 3.0f);
-               float ends = MAX(fabsf(u) - 3.0f, fabsf(v - 3.0f) - 1.0f);
-               dx = MAX(0.0f, 1.0f + MAX(badge, -MIN(side, ends)));
+               float c = px - (px < 12.0f ? 8.0f : 16.0f);
+               float end = MAX(0.0f, fabsf(c) - 2.0f);
+               float side = MAX(0.0f, v - 3.0f);
+               float stroke = MIN((c+2)*(c+2) + side*side,
+                     end*end + (v-3)*(v-3));
+               dx = MAX(0.0f, 1.0f + MAX(badge, 1.0f - sqrtf(stroke)));
                dy = 0.0f;
             }
             else if (icon >= MUI_MEDIA_REWIND)
             {
-               /* Mirror the transport glyphs here so even drivers without
-                * rotation support use the same antialiased silhouettes. */
                bool skip = icon == MUI_MEDIA_PREVIOUS || icon == MUI_MEDIA_NEXT;
                float u = (icon == MUI_MEDIA_PREVIOUS || icon == MUI_MEDIA_REWIND)
                      ? 24.0f - px : px;
@@ -3298,14 +3299,15 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
                float edge;
                if (skip)
                {
-                  float triangle = MAX(5.0f - u, (u + 1.5f*v - 15.5f)*0.555f);
-                  float bar = MAX(fabsf(u - 18.0f) - 1.25f, v - 7.0f);
-                  edge = MIN(triangle, bar);
+                  float triangle = menu_media_wedge(u-5, v, 10.5, 0.65, 1.5);
+                  float a = MAX(0.0f, fabsf(u-18) - 0.6f);
+                  float b = MAX(0.0f, v - 6.35f);
+                  edge = MIN(triangle, sqrtf(a*a+b*b) - 0.65f);
                }
                else
                {
-                  float a = MAX(2.0f - u, (u + 1.5f*v - 12.0f)*0.555f);
-                  float b = MAX(12.0f - u, (u + 1.5f*v - 22.0f)*0.555f);
+                  float a = menu_media_wedge(u-2, v, 10, 0.5, 1.5);
+                  float b = menu_media_wedge(u-12, v, 10, 0.5, 1.5);
                   edge = MIN(a, b);
                }
                dx = MAX(0.0f, 1.0f + edge);

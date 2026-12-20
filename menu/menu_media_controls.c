@@ -1082,51 +1082,6 @@ static float menu_media_fit_text(const font_data_t *font, const char *text,
    return measured > width ? scale * (float)width / measured : scale;
 }
 
-/* Bit zero is the left edge. RGUI reads these rows directly. */
-static const uint16_t media_masks[MEDIA_ICON_COUNT][16] = {
-   /* Play */
-   { 0x0000, 0x0000, 0x0010, 0x0030, 0x00f0, 0x03f0, 0x07f0, 0x1ff0,
-     0x1ff0, 0x07f0, 0x03f0, 0x00f0, 0x0030, 0x0010, 0x0000, 0x0000 },
-   /* Pause */
-   { 0x0000, 0x0000, 0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0c30,
-     0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0c30, 0x0000, 0x0000 },
-   /* Back */
-   { 0x0000, 0x0000, 0x0000, 0x4080, 0x70e0, 0x78f0, 0x7cf8, 0x7ffe,
-     0x7ffe, 0x7cf8, 0x78f0, 0x70e0, 0x4080, 0x0000, 0x0000, 0x0000 },
-   /* Forward */
-   { 0x0000, 0x0000, 0x0000, 0x0102, 0x070e, 0x0f1e, 0x1f3e, 0x7ffe,
-     0x7ffe, 0x1f3e, 0x0f1e, 0x070e, 0x0102, 0x0000, 0x0000, 0x0000 },
-   /* Stop */
-   { 0x0000, 0x0000, 0x0000, 0x1ff8, 0x1ff8, 0x1ff8, 0x1ff8, 0x1ff8,
-     0x1ff8, 0x1ff8, 0x1ff8, 0x1ff8, 0x1ff8, 0x0000, 0x0000, 0x0000 },
-   /* Previous */
-   { 0x0000, 0x0000, 0x100c, 0x180c, 0x1c0c, 0x1f0c, 0x1f8c, 0x1fec,
-     0x1fec, 0x1f8c, 0x1f0c, 0x1c0c, 0x180c, 0x100c, 0x0000, 0x0000 },
-   /* Next */
-   { 0x0000, 0x0000, 0x3008, 0x3018, 0x3038, 0x30f8, 0x31f8, 0x37f8,
-     0x37f8, 0x31f8, 0x30f8, 0x3038, 0x3018, 0x3008, 0x0000, 0x0000 },
-   /* Settings */
-   { 0x0000, 0x0000, 0x0070, 0x7ffe, 0x0070, 0x0000, 0x0000, 0x0e00,
-     0x7ffe, 0x0e00, 0x0000, 0x0000, 0x00e0, 0x7ffe, 0x00e0, 0x0000 },
-   /* Audio */
-   { 0x0000, 0x0000, 0x0080, 0x00c0, 0x06e0, 0x0cfe, 0x08fe, 0x08fe,
-     0x08fe, 0x08fe, 0x0cfe, 0x06e0, 0x00c0, 0x0080, 0x0000, 0x0000 },
-   /* CC */
-   { 0x0000, 0x0000, 0x7ffe, 0x7ffe, 0x6186, 0x6186, 0x79e6, 0x79e6,
-     0x79e6, 0x79e6, 0x6186, 0x6186, 0x7ffe, 0x7ffe, 0x0000, 0x0000 },
-   /* Shader */
-   { 0x0000, 0x0000, 0x0180, 0x03c0, 0x0ff0, 0x1c38, 0x399c, 0xfbdf,
-     0xfbdf, 0x399c, 0x1c38, 0x0ff0, 0x03c0, 0x0180, 0x0000, 0x0000 },
-   /* Two facing pages */
-   { 0,0,0x7efe,0x4242,0x4242,0x4242,0x4242,0x4242,
-     0x4242,0x4242,0x4242,0x4242,0x4242,0x7efe,0,0 }
-};
-
-const uint16_t *menu_media_icon_rows(enum menu_media_icon icon)
-{
-   return media_masks[icon];
-}
-
 enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned index)
 {
    unsigned end = view->layout.button_count;
@@ -1162,11 +1117,31 @@ static double menu_media_box(double x, double y, double w, double h, double r)
    return sqrt(dx * dx + dy * dy) - r;
 }
 
-/* Right-facing triangle with a vertical base at x = 0. */
-static double menu_media_wedge(double x, double y, double width)
+/* Round the three corners by measuring distance to an inset triangle.
+ * y is folded onto the upper half. Outside the sloping segment the
+ * nearest point is either the tip or the end of the vertical base. */
+double menu_media_wedge(double x, double y, double width, double radius, double slope)
 {
-   double slope = (x - width + y * 1.25) * 0.624695;
-   return MAX(-x, slope);
+   double normal = sqrt(1 + slope * slope);
+   double tip = width - radius * normal;
+   double height = (tip - radius) / slope;
+   double t = (slope * (tip - x) + y) / (1 + slope * slope);
+   double dx, dy;
+   if (x <= radius && y <= height)
+      return -x;
+   if (t <= 0)
+   {
+      dx = x - tip;
+      dy = y;
+   }
+   else if (t >= height)
+   {
+      dx = x - radius;
+      dy = y - height;
+   }
+   else
+      return MAX(-x, (x - width + y * slope) / normal);
+   return sqrt(dx * dx + dy * dy) - radius;
 }
 
 /* Centred coordinates on a 96px grid. The transport pairs share
@@ -1179,7 +1154,7 @@ static double menu_media_icon_distance(unsigned icon, double x, double y)
    switch (icon)
    {
       case MEDIA_ICON_PLAY:
-         return menu_media_wedge(x + 21, v, 46);
+         return menu_media_wedge(x + 21, v, 46, 3, 1.25);
       case MEDIA_ICON_PAUSE:
          return menu_media_box(u - 17, y, 7, 35, 3);
       case MEDIA_ICON_STOP:
@@ -1188,14 +1163,14 @@ static double menu_media_icon_distance(unsigned icon, double x, double y)
       case MEDIA_ICON_FORWARD:
          if (icon == MEDIA_ICON_BACK)
             x = -x;
-         a = menu_media_wedge(x + 40, v, 39);
-         b = menu_media_wedge(x - 2, v, 39);
+         a = menu_media_wedge(x + 40, v, 39, 2.5, 1.25);
+         b = menu_media_wedge(x - 2, v, 39, 2.5, 1.25);
          return MIN(a, b);
       case MEDIA_ICON_PREVIOUS:
       case MEDIA_ICON_NEXT:
          if (icon == MEDIA_ICON_PREVIOUS)
             x = -x;
-         a = menu_media_wedge(x + 32, v, 46);
+         a = menu_media_wedge(x + 32, v, 46, 3, 1.25);
          b = menu_media_box(x - 26, y, 6, 35, 3);
          return MIN(a, b);
       case MEDIA_ICON_SETTINGS:
@@ -1222,11 +1197,11 @@ static double menu_media_icon_distance(unsigned icon, double x, double y)
       case MEDIA_ICON_CC:
          a = menu_media_box(x, y, 42, 32, 7);
          x += x < 0 ? 17 : -17;
-         b = menu_media_box(x, y, 13, 17, 7);
-         b = MAX(b, MIN(10 - v, x + 6));
+         b = menu_media_box(x, y, 13, 17, 9);
+         b = MAX(b, -menu_media_box(x - 5, y, 11, 10, 3));
          return MAX(a, -b);
       case MEDIA_ICON_SHADER:
-         a = (u + v - 42) * 0.707107;
+         a = menu_media_box((x+y)*0.707107, (x-y)*0.707107, 30, 30, 3);
          b = sqrt(x * x + y * y);
          return MIN(MAX(a, 18 - b), b - 10);
       case MEDIA_ICON_SPREAD:
@@ -1238,9 +1213,71 @@ static double menu_media_icon_distance(unsigned icon, double x, double y)
    }
 }
 
+#ifdef HAVE_RGUI
+/* RGUI writes native framebuffer colours. Resolve coverage once per
+ * button size into one bit per pixel, with bit zero on the left. */
+void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *rows)
+{
+   unsigned x, y;
+   double step = 96.0 / size;
+   for (y = 0; y < size; y++)
+   {
+      uint32_t bits = 0;
+      for (x = 0; x < size; x++)
+      {
+         double u = (x + 0.5 - size * 0.5) * step;
+         double v = (y + 0.5 - size * 0.5) * step;
+         bool ink;
+         /* Snap narrow horizontal and vertical strokes to whole pixels.
+          * Even-sized buttons have no sample on the centre line. */
+         if (icon == MEDIA_ICON_SETTINGS)
+         {
+            int pitch = (size + 2) / 4;
+            int dy = (int)y - (int)(size / 2);
+            int band = dy < -pitch/2 ? -1 : dy > pitch/2 ? 1 : 0;
+            int dx = (int)x - (int)(size / 2) - (band < 0
+                  ? -pitch/2 : band > 0 ? -pitch/3 : pitch/2);
+            int r = (size + 1) / 8;
+            dy -= band * pitch;
+            ink = (fabs(u) < 41 && (dy == 0 || (size >= 24 && dy == -1)))
+                  || dx*dx + dy*dy < r*r + 1;
+         }
+         else if (icon == MEDIA_ICON_SPREAD)
+         {
+            unsigned edge = size / 10;
+            unsigned border = (size + 6) / 12;
+            unsigned col = MIN(x, size-1-x);
+            unsigned row = MIN(y, size-1-y);
+            unsigned end = (size-1)/2;
+            ink = col >= edge && col < end && row >= size/6
+                  && (col < edge+border || col+border >= end || row < size/6+border);
+         }
+         else if (icon == MEDIA_ICON_CC && size < 24)
+         {
+            unsigned cell = size / 2;
+            unsigned col = x < cell ? x : x + 1 - (size-cell);
+            unsigned row = MIN(y, size-1-y);
+            unsigned stroke = (size+2)/10;
+            unsigned top = size/6;
+            ink = row >= top && x > 0 && x+1 < size
+                  && !(row >= top+stroke && col >= 2 && col+1 < cell
+                     && (col < 2+stroke || row < top+2*stroke));
+         }
+         else if (icon == MEDIA_ICON_AUDIO && u >= 0)
+            ink = menu_media_icon_distance(icon, u, v) <= MAX(0.0, step*0.6 - 3.5);
+         else
+            ink = menu_media_icon_distance(icon, u, v) <= 0;
+         if (ink)
+            bits |= UINT32_C(1) << x;
+      }
+      rows[y] = bits;
+   }
+}
+#endif
+
 void menu_media_icons_init(menu_media_controls_t *media)
 {
-   enum { side = 96 };
+   enum { side = 192 };
    enum texture_filter_type filter = gfx_display_texture_filter();
    uint32_t *pixels = (uint32_t*)malloc(side * side * sizeof(*pixels));
    unsigned i, x, y;
@@ -1257,7 +1294,8 @@ void menu_media_icons_init(menu_media_controls_t *media)
          for (x = 0; x < side; x++)
          {
             double d = menu_media_icon_distance(i,
-                  x + 0.5 - side / 2, y + 0.5 - side / 2);
+                  (x + 0.5 - side / 2) * (96.0 / side),
+                  (y + 0.5 - side / 2) * (96.0 / side)) * (side / 96.0);
             unsigned alpha = d >= 0.5 ? 0 : d <= -0.5 ? 255
                   : (unsigned)(255.0 * (0.5 - d) + 0.5);
             pixels[y * side + x] = (alpha << 24) | 0xffffffu;

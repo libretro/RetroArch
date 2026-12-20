@@ -71,7 +71,10 @@ const char *menu_media_tip(const gfx_media_view_t *view, char *time_text,
 void menu_media_icons_init(menu_media_controls_t *media);
 void menu_media_icons_free(menu_media_controls_t *media);
 enum menu_media_icon menu_media_icon_for(const gfx_media_view_t *view, unsigned index);
-const uint16_t *menu_media_icon_rows(enum menu_media_icon icon);
+double menu_media_wedge(double x, double y, double width, double radius, double slope);
+#ifdef HAVE_RGUI
+void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *rows);
+#endif
 
 bool menu_media_controls_display(unsigned *dims, float *hz);
 void menu_media_controls_settings_iterate(menu_media_controls_t *media);
