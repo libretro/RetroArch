@@ -184,7 +184,7 @@ static void menu_dirwalk_collect_stat(dir_list_iter_t *iter, unsigned mode, unsi
 /* The comparator travels with the walk. Never read live menu settings
  * on a worker or issue filesystem requests from inside a comparison. */
 static int menu_dirwalk_compare(const struct string_list_elem *a,
-      const struct string_list_elem *b, bool metadata, bool extension, bool desc)
+      const struct string_list_elem *b, bool metadata, bool extension, bool desc, bool cached)
 {
    int type_a = metadata ? dir_list_name_type(a->attr.i) : a->attr.i;
    int type_b = metadata ? dir_list_name_type(b->attr.i) : b->attr.i;
@@ -203,7 +203,9 @@ static int menu_dirwalk_compare(const struct string_list_elem *a,
          order = (x > y) - (x < y);
    }
    else if (extension && !folder)
-      order = strcasecmp(path_get_extension(a->data), path_get_extension(b->data));
+      order = cached
+            ? strcasecmp((const char*)a->userdata, (const char*)b->userdata)
+            : strcasecmp(path_get_extension(a->data), path_get_extension(b->data));
    if (!order)
    {
       if (!metadata && !extension && desc)
@@ -213,15 +215,17 @@ static int menu_dirwalk_compare(const struct string_list_elem *a,
    return desc ? (order > 0 ? -1 : 1) : order;
 }
 
-#define WALK_COMPARE(name, stat, ext, desc) \
+#define WALK_COMPARE(name, stat, ext, desc, cached) \
    static int menu_dirwalk_##name(const void *a, const void *b) \
    { return menu_dirwalk_compare((const struct string_list_elem*)a, \
-         (const struct string_list_elem*)b, stat, ext, desc); }
-WALK_COMPARE(name_desc, false, false, true)
-WALK_COMPARE(stat_asc, true, false, false)
-WALK_COMPARE(stat_desc, true, false, true)
-WALK_COMPARE(type_asc, false, true, false)
-WALK_COMPARE(type_desc, false, true, true)
+         (const struct string_list_elem*)b, stat, ext, desc, cached); }
+WALK_COMPARE(name_desc, false, false, true, false)
+WALK_COMPARE(stat_asc, true, false, false, false)
+WALK_COMPARE(stat_desc, true, false, true, false)
+WALK_COMPARE(type_asc, false, true, false, false)
+WALK_COMPARE(type_desc, false, true, true, false)
+WALK_COMPARE(cached_type_asc, false, true, false, true)
+WALK_COMPARE(cached_type_desc, false, true, true, true)
 #undef WALK_COMPARE
 
 static dir_list_sort_cmp_t menu_dirwalk_cmp(unsigned sort_mode);
@@ -240,7 +244,33 @@ static void menu_dirwalk_sort(struct string_list *list, unsigned sort_mode)
       {
          dir_list_sort_cmp_t cmp = menu_dirwalk_cmp(sort_mode);
          if (cmp && list->size > 1)
+         {
+            size_t count = 0;
+            /* Borrow unused userdata only for the duration of qsort.
+             * Resumable sorts keep the original comparator. */
+            if (sort_mode == MENU_DIRWALK_SORT_TYPE ||
+                sort_mode == MENU_DIRWALK_SORT_TYPE_DESC)
+            {
+               for (; count < list->size; count++)
+               {
+                  struct string_list_elem *row = &list->elems[count];
+                  if (row->userdata)
+                     break;
+                  if (row->attr.i != RARCH_DIRECTORY)
+                     row->userdata = (void*)path_get_extension(row->data);
+               }
+               if (count == list->size)
+                  cmp = sort_mode == MENU_DIRWALK_SORT_TYPE
+                        ? menu_dirwalk_cached_type_asc
+                        : menu_dirwalk_cached_type_desc;
+               else
+                  while (count)
+                     list->elems[--count].userdata = NULL;
+            }
             qsort(list->elems, list->size, sizeof(*list->elems), cmp);
+            while (count)
+               list->elems[--count].userdata = NULL;
+         }
          break;
       }
    }
