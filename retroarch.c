@@ -23,6 +23,7 @@
 #else
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winternl.h>
 #endif
 #if defined(DEBUG) && defined(HAVE_DRMINGW)
 #include "exchndl.h"
@@ -48,6 +49,13 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/utsname.h>
 #endif
 
 #include <setjmp.h>
@@ -10549,7 +10557,40 @@ bool retroarch_main_init_core(int argc, char *argv[],
                tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec);
       }
 
-#if defined(ANDROID)
+#if defined(__APPLE__)
+      {
+         char version[64] = "";
+         size_t size = sizeof(version);
+         struct utsname uts;
+         const char *os_name = "Apple";
+         const char *arch = "unknown";
+
+#if TARGET_OS_OSX
+         os_name = "macOS";
+#elif TARGET_OS_TV
+         os_name = "tvOS";
+#elif TARGET_OS_WATCH
+         os_name = "watchOS";
+#elif defined(TARGET_OS_VISION) && TARGET_OS_VISION
+         os_name = "visionOS";
+#elif TARGET_OS_IPHONE
+         os_name = "iOS";
+#endif
+
+         if (uname(&uts) == 0)
+            arch = uts.machine;
+
+         if (sysctlbyname("kern.osproductversion",
+                  version, &size, NULL, 0) == 0)
+            RARCH_LOG_OUTPUT(
+                  "Running on: %s %s (%s)\n",
+                  os_name, version, arch);
+         else if (uname(&uts) == 0)
+            RARCH_LOG_OUTPUT(
+                  "Running on: %s Darwin %s (%s)\n",
+                  os_name, uts.release, arch);
+      }
+#elif defined(ANDROID)
       {
          char manufacturer_model[PROP_VALUE_MAX * 2];
          int32_t major = 0;
@@ -10588,6 +10629,56 @@ bool retroarch_main_init_core(int argc, char *argv[],
             abi,
             manufacturer_model);
       }
+#elif defined(__linux__)
+      {
+         FILE *fp = fopen("/etc/os-release", "r");
+
+         if (fp)
+         {
+            char line[256];
+            char os_name[128] = "Linux";
+            char os_version[64] = "";
+
+            while (fgets(line, sizeof(line), fp))
+            {
+               if (string_starts_with_size(line, "PRETTY_NAME=", 12))
+               {
+                  size_t len = strlen(line + 12);
+                  if (len && line[12 + len - 1] == '\n')
+                     line[12 + len - 1] = '\0';
+
+                  snprintf(os_name, sizeof(os_name), "%s", line + 12);
+
+                  /* Remove surrounding quotes */
+                  len = strlen(os_name);
+                  if (len >= 2 && os_name[0] == '"' &&
+                        os_name[len - 1] == '"')
+                  {
+                     os_name[len - 1] = '\0';
+                     memmove(os_name, os_name + 1, len - 1);
+                  }
+
+                  break;
+               }
+            }
+
+            fclose(fp);
+
+            RARCH_LOG_OUTPUT("Running on: %s (%s)\n", os_name,
+#ifdef __aarch64__
+               "aarch64"
+#elif defined(__x86_64__)
+            "x86_64"
+#elif defined(__arm__)
+            "arm"
+#elif defined(__i386__)
+            "x86"
+#else
+            "unknown"
+#endif
+            );
+         }
+      }
 #elif defined(WEBOS)
       {
          frontend_state_t *frontend_st = frontend_state_get_ptr();
@@ -10605,6 +10696,49 @@ bool retroarch_main_init_core(int argc, char *argv[],
 #else
             RARCH_LOG_OUTPUT("Running on: %s (32-bit)\n", osbuf);
 #endif
+         }
+      }
+#elif defined(_WIN32)
+      {
+         typedef LONG (WINAPI *RtlGetVersionPtr)(PRTL_OSVERSIONINFOW);
+
+         HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+
+         if (ntdll)
+         {
+            RtlGetVersionPtr rtlGetVersion =
+               (RtlGetVersionPtr)GetProcAddress(
+                     ntdll, "RtlGetVersion");
+
+            if (rtlGetVersion)
+            {
+               RTL_OSVERSIONINFOW osvi;
+               memset(&osvi, 0, sizeof(osvi));
+               osvi.dwOSVersionInfoSize = sizeof(osvi);
+
+               if (rtlGetVersion(&osvi) == 0)
+               {
+                  const char *arch =
+#if defined(_M_ARM64)
+                     "ARM64";
+#elif defined(_M_ARM)
+                     "ARM";
+#elif defined(_M_X64)
+                     "x86_64";
+#elif defined(_M_IX86)
+                     "x86";
+#else
+                     "unknown";
+#endif
+
+                  RARCH_LOG_OUTPUT(
+                        "Running on: Windows %lu.%lu.%lu (%s)\n",
+                        osvi.dwMajorVersion,
+                        osvi.dwMinorVersion,
+                        osvi.dwBuildNumber,
+                        arch);
+               }
+            }
          }
       }
 #elif defined(HAVE_LIBNX)
