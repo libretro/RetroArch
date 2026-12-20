@@ -92,6 +92,25 @@ static const struct
    { "Atari - Jaguar CD", OZ_SYS_JAGCD },
    { "Commodore - CD32", OZ_SYS_CD32 },
    { "Commodore - CDTV", OZ_SYS_CDTV },
+   { "DOS", OZ_SYS_DOS },
+   { "IBM - PC and Compatibles", OZ_SYS_IBMPC },
+   { "Commodore - Amiga", OZ_SYS_AMIGA },
+   { "Apple - II", OZ_SYS_APPLE2 },
+   { "NEC - PC-98", OZ_SYS_PC98 },
+   { "NEC - PC-88", OZ_SYS_PC88 },
+   { "Commodore - 128", OZ_SYS_C128 },
+   { "Commodore - CBM-II", OZ_SYS_CBM },
+   { "Commodore - PET", OZ_SYS_PET },
+   { "Commodore - Plus-4", OZ_SYS_PLUS4 },
+   { "Epoch - Cassette Vision", OZ_SYS_CV },
+   { "Epoch - Super Cassette Vision", OZ_SYS_SCV },
+   { "Sony - PocketStation", OZ_SYS_POCKETSTATION },
+   { "Arduboy Inc - Arduboy", OZ_SYS_ARDUBOY },
+   { "Mobile - J2ME", OZ_SYS_J2ME },
+   { "PICO-8", OZ_SYS_PICO8 },
+   { "Philips - CD-i", OZ_SYS_CDI },
+   { "Funtech - Super Acan", OZ_SYS_ACAN },
+   { "Sony - PlayStation (PocketStation)", OZ_SYS_POCKETSTATION },
    { "Atari - ST (Tapes)", OZ_SYS_ST },
    { "Commodore - 64 (PP)", OZ_SYS_C64 },
    { "Commodore - 64 (Tapes)", OZ_SYS_C64 },
@@ -225,6 +244,16 @@ static unsigned ozone_core_shape(const char *display)
       { "Sega - Master System", OZ_SYS_SMS },
       { "Sega - Saturn/ST-V", OZ_SYS_SATURN },
       { "Arcade", OZ_SYS_ARCADE },
+      { "IBM PC compatible", OZ_SYS_IBMPC },
+      { "Apple II", OZ_SYS_APPLE2 },
+      { "Arduboy", OZ_SYS_ARDUBOY },
+      { "EPOCH/YENO Super Cassette Vision", OZ_SYS_SCV },
+      { "Funtech - Super A'Can", OZ_SYS_ACAN },
+      { "NEC - PC-88 series", OZ_SYS_PC88 },
+      { "Philips - CDi", OZ_SYS_CDI },
+      { "Commodore - C128", OZ_SYS_C128 },
+      { "Commodore - CBM-II 6x0/7x0", OZ_SYS_CBM },
+      { "Commodore - CBM-II 5x0", OZ_SYS_CBM },
       { "Mattel Intellivision", OZ_SYS_INTELLIVISION },
       { "mGBA Splitscreen", OZ_SYS_GBA },
       { "MSX/SVI/ColecoVision/SG-1000", OZ_SYS_MSX },
@@ -586,6 +615,186 @@ static void ozone_system_mask(uint32_t *p, unsigned icon)
             for (j = 0; j < 2; j++)
                OZ_DISC(49+5.5*i+j,28+6*j-i*2,2.3,true);
          OZ_BOX(37,37,4,1,1,true);
+         break;
+      }
+      case OZ_SYS_DOS:
+      case OZ_SYS_IBMPC:
+         OZ_BOX(32,27,24,20,4,false);
+         OZ_BOX(32,26,20,16,2,true);
+         if (icon == OZ_SYS_DOS)
+         {
+            ozone_icon_stroke(p,20,20,28,26,1.7);
+            ozone_icon_stroke(p,28,26,20,32,1.7);
+            ozone_icon_stroke(p,33,32,43,32,1.5);
+         }
+         else
+         {
+            OZ_BOX(32,26,17,13,1.5,false);
+            OZ_BOX(32,26,15.5,11.5,1,true);
+            for (i = 0; i < 3; i++)
+               OZ_BOX(22+i*5,44.5,1.5,.75,.6,true);
+         }
+         OZ_DISC(50,44.5,1.25,true);
+         OZ_BOX(32,49,9,3,1,false);
+         OZ_BOX(32,54,20,2.5,1.5,false);
+         break;
+      case OZ_SYS_AMIGA:
+      case OZ_SYS_APPLE2:
+      case OZ_SYS_C128:
+      case OZ_SYS_CBM:
+      case OZ_SYS_PLUS4:
+      case OZ_SYS_PC88:
+      case OZ_SYS_PC98:
+      {
+         bool keypad = icon == OZ_SYS_AMIGA || icon == OZ_SYS_C128
+                    || icon == OZ_SYS_CBM || icon == OZ_SYS_PC88;
+         double step = keypad ? 3.5 : 4.65;
+         double top = icon == OZ_SYS_CBM ? 10 : icon == OZ_SYS_C128 ? 12 : 16;
+         double bottom = icon == OZ_SYS_CBM ? 54 : icon == OZ_SYS_C128 ? 52 : 48;
+         double start = bottom - 20;
+         OZ_BOX(32,32,29,(bottom-top)*.5,2.4,false);
+         if (icon == OZ_SYS_CBM)
+         {
+            for (i = 0; i < 20; i++)
+               OZ_BOX(9+i*2.4,17,.6,4,.5,true);
+            OZ_BOX(32,24,29,.8,0,true);
+         }
+         else if (icon == OZ_SYS_AMIGA || icon == OZ_SYS_C128)
+         {
+            for (i = 0; i < 3; i++)
+               OZ_BOX(32,top+2.6+i*2.3,25,.6,.4,true);
+            if (icon == OZ_SYS_C128)
+               OZ_BOX(53,24,5,1.1,.5,true);
+         }
+         else if (icon == OZ_SYS_PLUS4)
+         {
+            OZ_BOX(32,22,25,2.5,1,true);
+            OZ_BOX(19,22,10,.75,.5,false);
+         }
+         else if (icon == OZ_SYS_PC88 || icon == OZ_SYS_PC98)
+         {
+            for (i = 0; i < 10; i++)
+               OZ_BOX(8+i*4.6,21,1.85,1.4,.4,true);
+            OZ_DISC(56,21,1,true);
+         }
+         else
+            OZ_BOX(13,21,6,.85,.5,true);
+         for (j = 0; j < 4; j++)
+            for (i = 0; i < 11; i++)
+               OZ_BOX(8+step*i+(j%2)*.9,start+j*4.2,step*.38,1.6,.4,true);
+         OZ_BOX(8+step*5,start+16.8,step*3,1.4,.55,true);
+         if (keypad)
+            for (i = 0; i < 15; i++)
+               OZ_BOX(48+i%3*4.1,start+i/3*4.2,1.5,1.6,.4,true);
+         break;
+      }
+      case OZ_SYS_PET:
+      {
+         static const ozone_point_t casework[] = {
+            {17,5},{47,5},{52,30},{12,30}};
+         static const ozone_point_t base[] = {
+            {8,33},{56,33},{62,58},{2,58}};
+         OZ_POLY(casework,false);
+         OZ_BOX(32,17,12,8.5,2.5,true);
+         OZ_BOX(32,31,16,3,0,false);
+         OZ_POLY(base,false);
+         OZ_BOX(32,39,22,3,1,true);
+         OZ_BOX(32,44,27,.8,0,true);
+         for (i = 0; i < 3; i++)
+            for (j = 0; j < 10; j++)
+               OZ_BOX(10+j*3.8,47+i*3.6,1.45,1.3,.35,true);
+         OZ_BOX(51,51,4,4.6,.8,true);
+         break;
+      }
+      case OZ_SYS_CV:
+         OZ_BOX(32,32,28,22,2,false);
+         OZ_BOX(32,28,6,16,1,true);
+         OZ_BOX(32,17,4.5,2.5,.4,false);
+         for (i = 0; i < 2; i++)
+         {
+            double x = 15+34*i;
+            OZ_DISC(x,20,5.6,true);
+            OZ_DISC(x,36,5.6,true);
+            OZ_BOX(x,48,8,2.5,.6,true);
+            OZ_DISC(x,48,1,false);
+         }
+         OZ_DISC(32,31,1.3,false);
+         OZ_DISC(32,39,1.3,false);
+         OZ_DISC(28.7,35,1.3,false);
+         OZ_DISC(35.3,35,1.3,false);
+         break;
+      case OZ_SYS_SCV:
+         OZ_BOX(32,32,20,27,3,false);
+         OZ_BOX(32,13,12,8,.6,true);
+         for (i = 0; i < 4; i++)
+         {
+            OZ_BOX(16,10+i*3,3.8,.7,.25,true);
+            OZ_BOX(48,10+i*3,3.8,.7,.25,true);
+         }
+         OZ_BOX(32,24,20,.8,0,true);
+         ozone_system_stick(p,32,40,11);
+         OZ_DISC(32,40,4,true);
+         break;
+      case OZ_SYS_POCKETSTATION:
+         ozone_icon_box(p,32,32,18,28,18,16,false);
+         OZ_BOX(32,21,13,10,3,true);
+         OZ_BOX(32,8,4,1.1,.8,true);
+         OZ_BOX(32,34,18,.75,0,true);
+         ozone_system_buttons(p,26,43,5.3);
+         OZ_DISC(43,43,3,true);
+         OZ_BOX(32,55,5,.9,.8,true);
+         break;
+      case OZ_SYS_ARDUBOY:
+         OZ_BOX(32,32,17,27,2,false);
+         OZ_BOX(32,17,11,7.5,.7,true);
+         OZ_BOX(32,26,6,.75,.4,true);
+         ozone_system_dpad(p,24,38,5.3);
+         OZ_DISC(37,40,2.5,true);
+         OZ_DISC(43,37,2.5,true);
+         for (i = 0; i < 4; i++)
+            OZ_DISC(18+28*(i%2),8+48*(i/2),1.25,true);
+         break;
+      case OZ_SYS_J2ME:
+         OZ_BOX(32,32,14,28,4,false);
+         OZ_BOX(32,8,4,1,1,true);
+         OZ_BOX(32,21,10,9,.8,true);
+         OZ_BOX(32,36,10,3,1,true);
+         OZ_DISC(32,36,4.5,false);
+         OZ_DISC(32,36,3,true);
+         for (i = 0; i < 12; i++)
+            OZ_BOX(25+7*(i%3),43+4.3*(i/3),2.7,1.45,.8,true);
+         break;
+      case OZ_SYS_PICO8:
+         OZ_BOX(22,31,15,10,5,false);
+         OZ_BOX(22,47,18,11,5,false);
+         OZ_BOX(22,30,7,3.5,1,true);
+         OZ_BOX(22,47,8,4,1,true);
+         OZ_BOX(48,17,6,11,1,false);
+         OZ_BOX(48,17,11,6,1,false);
+         OZ_BOX(48,17,5,5,.6,true);
+         break;
+      case OZ_SYS_CDI:
+      case OZ_SYS_ACAN:
+      {
+         static const ozone_point_t pad[] = {
+            {32,17},{54,17},{62,23},{62,36},{62,45},{58,49},{53,49},
+            {46,49},{45,42},{32,42},{19,42},{18,49},{11,49},
+            {6,49},{2,45},{2,36},{2,23},{10,17},{32,17}};
+         OZ_CONTOUR(pad,false,false);
+         if (icon == OZ_SYS_ACAN)
+         {
+            ozone_system_stick(p,14,32,7);
+            ozone_system_dpad(p,14,32,5);
+            ozone_system_buttons(p,49,32,5.5);
+            OZ_BOX(29,36,2,.8,.8,true);
+            OZ_BOX(35,36,2,.8,.8,true);
+         }
+         else
+         {
+            ozone_system_dpad(p,15,31,5.5);
+            for (i = 0; i < 3; i++)
+               OZ_DISC(42+i*5,35-i*4,2.5,true);
+         }
          break;
       }
       case OZ_SYS_CDTV:

@@ -87,6 +87,13 @@ static void check_icon_masks(void)
          && ozone_core_shape("Sony - PlayStation 2 (LRPS2)") == OZ_SYS_PS2
          && ozone_core_shape("Sega - MS/GG/MD/CD (Genesis Plus GX)") == OZ_SYS_GENESIS,
          "core platform names select system artwork");
+   CHECK(ozone_core_shape("DOS (DOSBox-Pure)") == OZ_SYS_DOS
+         && ozone_core_shape("Commodore - Amiga (PUAE 2021)") == OZ_SYS_AMIGA
+         && ozone_core_shape("Funtech - Super A'Can (Funacan)") == OZ_SYS_ACAN,
+         "computer and console display names match the corresponding artwork");
+   CHECK(ozone_system_shape("Sony - PlayStation (PocketStation)") == OZ_SYS_POCKETSTATION
+         && ozone_core_shape("Sony - PocketStation (Pokket)") == OZ_SYS_POCKETSTATION,
+         "PocketStation and PlayStation use distinct artwork");
    CHECK(ozone_core_shape(NULL) == OZONE_SHAPE_LAST
          && ozone_core_shape("Sony - PlayStation Plus (Unknown)") == OZONE_SHAPE_LAST,
          "missing and partial core platform names keep the fallback");
