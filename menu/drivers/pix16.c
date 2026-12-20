@@ -3522,18 +3522,37 @@ static void pix16_draw_browser_status(pix16_t *pix, enum msg_hash_enums message,
          y + (h - PIX16_GLYPH_H) / 2, msg, color, cols);
 }
 
-/* Leave the ends open when a group continues beyond the visible rows. */
-static void pix16_group_mark(pix16_t *pix, const file_list_t *list,
-      size_t i, unsigned active, int x, int y, int h,
-      uint16_t accent, uint16_t dim)
+/* Group IDs can recur in separate runs. Track only the visible run,
+ * looking one row beyond each edge to leave clipped brackets open. */
+typedef struct
 {
-   unsigned group = menu_settings_group(list, i);
-   int top = i && menu_settings_group(list, i - 1) == group ? 0 : 2;
-   int bottom = i + 1 < list->size && menu_settings_group(list, i + 1) == group ? 0 : 2;
-   pix16_fill(pix, x, y + top, 1, h - top - bottom, group == active ? accent : dim);
+   size_t end;
+   bool active;
+   bool continues;
+} pix16_group_t;
 
-   /* Turn the active rail into a bracket inside the three-pixel gutter. */
-   if (group == active)
+static void pix16_group_mark(pix16_t *pix, const file_list_t *list,
+      pix16_group_t *run, size_t i, size_t limit, size_t selection,
+      int x, int y, int h, uint16_t accent, uint16_t dim)
+{
+   int top = 0;
+   int bottom;
+
+   if (i >= run->end)
+   {
+      unsigned group = menu_settings_group(list, i);
+      if (run->end || !i || menu_settings_group(list, i - 1) != group)
+         top = 2;
+      run->end = i + 1;
+      while (run->end < limit && menu_settings_group(list, run->end) == group)
+         run->end++;
+      run->continues = run->end == limit && limit < list->size
+            && menu_settings_group(list, limit) == group;
+      run->active = selection >= i && selection < run->end;
+   }
+   bottom = i + 1 == run->end && !run->continues ? 2 : 0;
+   pix16_fill(pix, x, y + top, 1, h - top - bottom, run->active ? accent : dim);
+   if (run->active)
    {
       if (top)
          pix16_fill(pix, x + 1, y + top, 2, 1, accent);
@@ -3619,7 +3638,8 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
    size_t i, begin, rows, count;
    struct menu_state *menu_st = menu_state_get_ptr();
    file_list_t *list          = pix16_selection_buf();
-   unsigned active_group      = 0;
+   pix16_group_t group        = {0};
+   size_t group_limit         = 0;
    size_t selection           = menu_st->selection_ptr;
    int inner_x                = x + 4;
    int inner_w                = w - 8;
@@ -3653,7 +3673,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
 
    begin = pix16_scroll(selection, count, rows);
    if (selection < count && menu_has_settings_groups(pix16_menu_stack(), MENU_SETTINGS_TAB))
-      active_group = menu_settings_group(list, selection);
+      group_limit = MIN(count, begin + rows);
    row_y = y + 4;
 
    for (i = begin; i < count && i < begin + rows; i++, row_y += PIX16_ROW_H)
@@ -3683,8 +3703,9 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
          val_fg = pix->colors[PIX16_C_VALUE];
       }
 
-      if (active_group)
-         pix16_group_mark(pix, list, i, active_group, inner_x + 9, row_y,
+      if (group_limit)
+         pix16_group_mark(pix, list, &group, i, group_limit, selection,
+               inner_x + 9, row_y,
                PIX16_ROW_H, selected ? hl_fg : hl_bg, pix->colors[PIX16_C_TEXT_DIM]);
 
       inset += pix16_core_icon(pix, &list->list[i], inner_x + 12,
@@ -7589,7 +7610,8 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    file_list_t *list          = pix16_selection_buf();
-   unsigned active_group      = 0;
+   pix16_group_t group        = {0};
+   size_t group_limit         = 0;
    size_t selection           = menu_st->selection_ptr;
    size_t i, begin, rows, count;
    int row_y0, row_y;
@@ -7626,7 +7648,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
 
    begin      = pix16_scroll(selection, count, rows);
    if (selection < count && menu_has_settings_groups(pix16_menu_stack(), MENU_SETTINGS_TAB))
-      active_group = menu_settings_group(list, selection);
+      group_limit = MIN(count, begin + rows);
    row_y0     = y + 6 + ((h - 12) - (int)rows * PIX16_J_ROW_H) / 2;
    show_glove = !(pix->opt_back && pix16_stack_depth() == 1);
 
@@ -7676,8 +7698,9 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
       if (list->list[i].label && string_is_equal(list->list[i].label, PIX16_FAV_LABEL))
          value = NULL;   /* the toggle has no "..." */
 
-      if (active_group)
-         pix16_group_mark(pix, list, i, active_group, x + 21, row_y,
+      if (group_limit)
+         pix16_group_mark(pix, list, &group, i, group_limit, selection,
+               x + 21, row_y,
                PIX16_J_ROW_H, pix->colors[PIX16_C_J_GOLD], pix->colors[PIX16_C_J_DIM]);
 
       lx += pix16_core_icon(pix, &list->list[i], lx, row_y,
