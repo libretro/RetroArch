@@ -12855,9 +12855,7 @@ static void ozone_set_layout(
    const char *path_menu_font                       = settings->paths.path_menu_ozone_font;
    char tmp_dir[DIR_MAX_LENGTH];
    char font_path[PATH_MAX_LENGTH];
-#ifndef FONT_DRIVER_HAS_STROKES
    char default_font_path[PATH_MAX_LENGTH];
-#endif
    bool font_inited                                 = false;
    float scale_factor                               = ozone->last_scale_factor;
    float padding_factor                             = settings->floats.ozone_padding_factor;
@@ -12931,14 +12929,10 @@ static void ozone_set_layout(
    ozone->pointer_active_delta = CURSOR_ACTIVE_DELTA * scale_factor;
 
    /* Initialise fonts */
-   fill_pathname_join_special(tmp_dir, path_directory_assets, "pkg", sizeof(tmp_dir));
-#ifdef FONT_DRIVER_HAS_STROKES
-   strlcpy(font_path, *path_menu_font ? path_menu_font : FONT_DRIVER_BOLD,
-         sizeof(font_path));
-#else
    {
       const char *lang_font = font_driver_language_font_file();
 
+      fill_pathname_join_special(tmp_dir, path_directory_assets, "pkg", sizeof(tmp_dir));
       fill_pathname_join_special(default_font_path, ozone->assets_path, "bold.ttf",
             sizeof(default_font_path));
 
@@ -12951,8 +12945,6 @@ static void ozone_set_layout(
    if (path_menu_font && *path_menu_font)
       strlcpy(font_path, path_menu_font, sizeof(font_path));
 
-#endif
-
    /* Recorded here rather than at the call sites, so context reset
     * and the in-place rebuild cannot disagree on what is loaded. */
    strlcpy(ozone->last_font_path, path_menu_font ? path_menu_font : "",
@@ -12963,12 +12955,10 @@ static void ozone_set_layout(
    if (!(((ozone->flags & OZONE_FLAG_HAS_ALL_ASSETS) > 0) && font_inited))
       ozone->flags &= ~OZONE_FLAG_HAS_ALL_ASSETS;
 
-#ifdef FONT_DRIVER_HAS_STROKES
-   strlcpy(font_path, path_menu_font, sizeof(font_path));
-#else
    {
       const char *lang_font = font_driver_language_font_file();
 
+      fill_pathname_join_special(tmp_dir, path_directory_assets, "pkg", sizeof(tmp_dir));
       fill_pathname_join_special(default_font_path, ozone->assets_path, "regular.ttf",
             sizeof(default_font_path));
 
@@ -12980,8 +12970,6 @@ static void ozone_set_layout(
 
    if (path_menu_font && *path_menu_font)
       strlcpy(font_path, path_menu_font, sizeof(font_path));
-
-#endif
 
    ozone->font_unicode = !strcmp(path_menu_font, FILE_PATH_UNKNOWN) ? false : true;
 
@@ -13015,11 +13003,6 @@ static void ozone_set_layout(
    if (!(((ozone->flags & OZONE_FLAG_HAS_ALL_ASSETS) > 0) && font_inited))
       ozone->flags &= ~OZONE_FLAG_HAS_ALL_ASSETS;
 
-#ifdef FONT_DRIVER_HAS_STROKES
-   /* Only missing glyphs may need the package fallback chain. */
-   if (!*path_menu_font)
-      font_driver_set_language_font(ozone->fonts.title.font, tmp_dir, NULL);
-#else
    /* Mark every font as following the menu language, so a language
     * change can rebuild them in place instead of asking for a
     * restart. The title takes the bold face, the rest the regular
@@ -13045,7 +13028,6 @@ static void ozone_set_layout(
       font_driver_set_language_font(ozone->fonts.footer.font,
             tmp_dir, default_font_path);
    }
-#endif
 
    ozone_fit_columns(ozone, VIDEO_SCALE_W(ozone->last_dims));
 
