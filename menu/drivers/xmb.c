@@ -4580,14 +4580,48 @@ static enum menu_art_style xmb_system_style(void)
    }
 }
 
+#include "xmb_monochrome.h"
+
+static bool xmb_mono_upload(struct xmb_mono_work *work,
+      gfx_surface_t **slot, const char *name, bool rgba)
+{
+   struct texture_image img = {0};
+   unsigned side = work ? xmb_mono_render(work, name) : 0;
+   if (!side)
+      return false;
+   img.width = img.height = side;
+   img.pixels = work->pixels;
+   img.supports_rgba = rgba;
+   return gfx_surface_submit_image_now_borrowed(
+         gfx_surface_still(slot, gfx_display_texture_filter()), &img);
+}
+
+/* Unknown playlists can still supply their own files. If neither a
+ * drawing nor a file exists, use the theme's generic artwork. */
+static void xmb_playlist_file(struct xmb_mono_work *mono, gfx_surface_t **slot,
+      const char *dir, const char *name, const char *fallback, bool rgba)
+{
+   char path[PATH_MAX_LENGTH];
+   fill_pathname_join_special(path, dir, name, sizeof(path));
+   if (!path_is_valid(path))
+   {
+      if (xmb_mono_upload(mono, slot, fallback, rgba))
+         return;
+      fill_pathname_join_special(path, dir, fallback, sizeof(path));
+   }
+   gfx_surface_submit_path(gfx_surface_still(slot,
+         gfx_display_texture_filter()), path, rgba);
+}
+
 static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 {
    unsigned i;
    uint32_t *scratch = NULL;
    enum menu_art_style style = xmb_system_style();
-   bool custom = config_get_ptr()->uints.menu_xmb_theme == XMB_ICON_THEME_CUSTOM;
+   unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
+   bool custom = theme == XMB_ICON_THEME_CUSTOM;
+   struct xmb_mono_work *mono = NULL;
    char iconpath[PATH_MAX_LENGTH];
-   char icons_path_default[PATH_MAX_LENGTH];
    bool supports_rgba               = gfx_surface_wants_rgba();
    int depth                        = 1;
    size_t list_size                 = xmb_list_get_size(xmb, MENU_LIST_HORIZONTAL);
@@ -4611,8 +4645,10 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 
    fill_pathname_application_special(iconpath, sizeof(iconpath),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_ICONS);
-   fill_pathname_join_special(icons_path_default, iconpath,
-         "default", sizeof(icons_path_default));
+
+   if (list_size && (theme == XMB_ICON_THEME_MONOCHROME
+         || theme == XMB_ICON_THEME_MONOCHROME_INVERTED))
+      mono = (struct xmb_mono_work*)malloc(sizeof(*mono));
 
    for (i = 0; i < list_size; i++)
    {
@@ -4628,45 +4664,25 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 
       if (string_ends_with_size(path, ".lpl", strlen(path), STRLEN_CONST(".lpl")))
       {
-         size_t __len, syslen;
          char sysname[NAME_MAX_LENGTH];
-         char texturepath[PATH_MAX_LENGTH];
+         char filename[NAME_MAX_LENGTH + sizeof("-content.png")];
          const char *console_name = NULL;
 
          RHMAP_SET_STR(xmb->playlist_db_node_map, path, node);
 
-         syslen  = fill_pathname(sysname, path_basename(path), "",
-               sizeof(sysname));
-         if (custom || !menu_core_art_upload(&node->icon,
-                  menu_system_platform(sysname), style, &scratch))
-         {
-            __len   = fill_pathname_join_special(texturepath, iconpath, sysname,
-                  sizeof(texturepath));
-            strlcpy_lit(texturepath + __len, ".png", sizeof(texturepath) - __len);
+         fill_pathname(sysname, path_basename(path), "", sizeof(sysname));
+         fill_pathname_join_delim(filename, sysname, "png", '.', sizeof(filename));
+         if (!xmb_mono_upload(mono, &node->icon, filename, supports_rgba)
+               && (custom || !menu_core_art_upload(&node->icon,
+                     menu_system_platform(sysname), style, &scratch)))
+            xmb_playlist_file(mono, &node->icon, iconpath, filename,
+                  "default.png", supports_rgba);
 
-            if (!path_is_valid(texturepath))
-            {
-               __len  = fill_pathname_join_special(texturepath, iconpath, "default",
-                     sizeof(texturepath));
-               strlcpy_lit(texturepath + __len, ".png", sizeof(texturepath) - __len);
-            }
-
-            gfx_surface_submit_path(gfx_surface_still(&node->icon,
-                  gfx_display_texture_filter()),
-                  texturepath, supports_rgba);
-         }
-
-         strlcpy_lit(sysname + syslen, "-content.png", sizeof(sysname) - syslen);
-         fill_pathname_join_special(texturepath, iconpath, sysname,
-               sizeof(texturepath));
-
-         if (!path_is_valid(texturepath))
-            fill_pathname_join_delim(texturepath, icons_path_default,
-                  FILE_PATH_CONTENT_BASENAME, '-', sizeof(texturepath));
-
-         gfx_surface_submit_path(gfx_surface_still(&node->content_icon,
-               gfx_display_texture_filter()),
-               texturepath, supports_rgba);
+         fill_pathname_join_delim(filename, sysname, FILE_PATH_CONTENT_BASENAME,
+               '-', sizeof(filename));
+         if (!xmb_mono_upload(mono, &node->content_icon, filename, supports_rgba))
+            xmb_playlist_file(mono, &node->content_icon, iconpath, filename,
+                  "default-content.png", supports_rgba);
 
          console_name = xmb->horizontal_list.list[i].alt
                       ? xmb->horizontal_list.list[i].alt
@@ -4694,6 +4710,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
       }
    }
 
+   free(mono);
    free(scratch);
    xmb_toggle_horizontal_list(xmb);
 }
@@ -9257,8 +9274,6 @@ static void xmb_sync_wideglyph(xmb_handle_t *xmb)
    xmb_compute_wideglyph(xmb);
 }
 
-#include "xmb_monochrome.h"
-
 static void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
 {
    struct xmb_mono_work *work = (struct xmb_mono_work*)malloc(sizeof(*work));
@@ -9268,25 +9283,12 @@ static void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
    for (i = 0; i < XMB_TEXTURE_LAST; i++)
    {
       const char *name = xmb_texture_path(i);
-      gfx_surface_t *slot;
-      unsigned side;
-      if (!name)
-         continue;
-      slot = gfx_surface_still(&xmb->textures.list[i], filter);
-      side = work ? xmb_mono_render(work, name) : 0;
-      if (side)
-      {
-         struct texture_image img = {0};
-         img.width = img.height = side;
-         img.pixels = work->pixels;
-         img.supports_rgba = rgba;
-         if (gfx_surface_submit_image_now_borrowed(slot, &img))
-            continue;
-      }
+      if (name && !xmb_mono_upload(work, &xmb->textures.list[i], name, rgba))
       {
          char path[PATH_MAX_LENGTH];
          fill_pathname_join_special(path, iconpath, name, sizeof(path));
-         gfx_surface_submit_path(slot, path, rgba);
+         gfx_surface_submit_path(gfx_surface_still(&xmb->textures.list[i],
+               filter), path, rgba);
       }
    }
    free(work);
