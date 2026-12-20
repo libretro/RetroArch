@@ -584,6 +584,115 @@ def navigation_paths(name):
         yield [(128, 172), (136, 183)] + arc(128, 196, 8, 0, 2) + [(120, 183)]
 
 
+def monitor_frame():
+    return (arc(60, 68, 8, 2, 3) + arc(196, 68, 8, 3, 4)
+            + arc(196, 156, 8, 0, 1) + [(136, 164), (136, 172)]
+            + arc(158, 178, 6, 3, 5) + arc(98, 178, 6, 1, 3)
+            + [(120, 172), (120, 164)] + arc(60, 156, 8, 1, 2))
+
+
+def globe_paths():
+    # Build one quadrant of the graticule. Reflect its four windows
+    # to leave the meridians and parallels as continuous solid bands.
+    yield arc(128, 128, 64, 0, 4, 160)[:-1]
+    windows = [
+        curve((133, 78), (139, 83), (145, 90), (148, 99))
+        + curve((148, 99), (143, 100), (138, 101), (133, 101)),
+        curve((133, 111), (140, 111), (146, 110), (151, 108))
+        + curve((151, 108), (153, 113), (154, 118), (154, 123)) + [(133, 123)],
+        curve((146, 78), (154, 81), (161, 85), (166, 90))
+        + [(157, 95)] + curve((157, 95), (154, 88), (150, 82), (146, 78)),
+        curve((161, 105), (165, 103), (169, 101), (173, 98))
+        + curve((173, 98), (178, 106), (181, 114), (181.5, 123))
+        + curve((164, 123), (164, 117), (163, 111), (161, 105))]
+    for window in windows:
+        for side in (window, mirrored(window)):
+            yield side
+            yield [(x, 256-y) for x, y in side]
+
+
+def system_settings_paths(name):
+    from math import cos, sin, pi
+    if name == "menu_drivers.png":
+        # Open wrench with the screwdriver split behind its handle.
+        yield (curve((87, 71), (92, 66), (109, 68), (117, 76))
+               + curve((117, 76), (124, 84), (129, 99), (124, 108))
+               + arc(180, 180, 8, -0.5, 1.5, 32)
+               + curve((108, 120), (85, 130), (62, 105), (70, 87))
+               + [(83, 99), (90, 100), (100, 90), (99, 83)])
+        yield arc(180, 180, 4, 0, 4, 32)[:-1]
+        yield [(138, 111), (160, 89), (161, 80), (179, 70), (186, 77),
+               (176, 95), (167, 96), (145, 118)]
+        yield ([(107, 130), (126, 149)] + arc(87, 182, 4, 0.5, 1.5)
+               + arc(74, 169, 4, 1.5, 2.5))
+    elif name == "menu_latency.png":
+        for radius in (64, 52):
+            yield arc(127, 140, radius, 0, 4, 144)[:-1]
+        yield [(88, 136), (128, 136), (154, 167), (148, 172),
+               (124, 144), (88, 144)]
+        yield box(112, 60, 32, 12, 4)
+        button = [(81+x*0.8+y*0.6, 81.5-x*0.6+y*0.8)
+                  for x, y in box(-16, -6, 32, 12, 4)]
+        yield button
+        yield [(254-x, y) for x, y in button]
+    elif name == "menu_network.png":
+        for radius in (112, 80, 48):
+            # Quarter-circle tips tangent to the outer wavefront.
+            inset = (radius-3)/2**0.5
+            tip = arc(128-inset, 184-inset, 3, 1.5, 2.5)
+            yield (tip + arc(128, 184, radius, 2.5, 3.5, 48)
+                   + mirrored(tip) + arc(128, 184, radius-16, 3.5, 2.5, 48))
+        yield arc(128, 184, 16, 2.5, 3.5) + [(128, 184)]
+    elif name == "menu_saving.png":
+        yield (arc(116, 56, 8, 2, 3) + arc(140, 56, 8, 3, 4)
+               + [(148, 112), (184, 112), (128, 176), (72, 112), (108, 112)])
+        yield box(52, 192, 152, 16, 8)
+    elif name == "menu_updater.png":
+        yield from globe_paths()
+    elif name in ("menu_log.png", "menu_playlist.png"):
+        yield from browser_paths("file.png")
+        if name == "menu_log.png":
+            yield [(96, 158), (139, 116), (152, 118), (162, 128),
+                   (164, 141), (122, 184), (96, 184)]
+            yield [(104, 162), (142, 124), (149, 126), (154, 131),
+                   (156, 138), (118, 176), (104, 176)]
+        else:
+            yield (arc(113, 130, 5, 2, 3.3) + arc(146, 146.5, 5, -0.7, 0.7)
+                   + arc(113, 163, 5, 0.7, 2))
+    elif name == "menu_osd.png":
+        yield monitor_frame()
+        edge = [(80, 68), (68, 80)] + [(80 if i%2 else 68, 80+8*i)
+                                      for i in range(1, 9)] + [(80, 156)]
+        yield edge + mirrored(edge)
+        yield [(96+x, 128+y) for x, y in
+               ((-4,-12), (4,-12), (4,-4), (12,-4), (12,4), (4,4),
+                (4,12), (-4,12), (-4,4), (-12,4), (-12,-4), (-4,-4))]
+        for x in (116, 132):
+            yield box(x, 136, 8, 4)
+        for x, y in ((160, 120), (152, 128), (168, 128), (160, 136)):
+            yield arc(x, y, 4, 0, 4, 24)[:-1]
+    elif name == "menu_ui.png":
+        yield box(64, 60, 128, 136, 16)
+        yield ([(72, 99), (184, 99)] + arc(176, 180, 8, 0, 1)
+               + arc(80, 180, 8, 1, 2))
+        for y in (114, 142, 170):
+            yield box(80, y-10, 20, 20)
+            yield box(87, y-3, 6, 6)
+            yield box(112, y-4, 52, 8)
+    elif name == "menu_stream.png":
+        yield arc(128, 128, 16, 0, 4, 64)[:-1]
+        # Circular wavefronts and tangent end caps.
+        for cx, radius, r, angle in ((138, 68, 6, 0.48), (132, 42, 4, 0.54)):
+            dx = radius*cos(angle*pi/2)
+            dy = radius*sin(angle*pi/2)
+            wave = (arc(cx, 128, radius+r, -angle, angle, 48)
+                    + arc(cx+dx, 128+dy, r, angle, angle+2, 20)
+                    + arc(cx, 128, radius-r, angle, -angle, 48)
+                    + arc(cx+dx, 128-dy, r, 2-angle, 4-angle, 20))
+            yield wave
+            yield mirrored(wave)
+
+
 def settings_paths(name):
     from math import acos, cos, pi, sin
 
@@ -632,10 +741,7 @@ def settings_paths(name):
         yield eye
         yield mirrored(eye)
     elif name == "menu_notifications.png":
-        yield (arc(60, 68, 8, 2, 3) + arc(196, 68, 8, 3, 4)
-               + arc(196, 156, 8, 0, 1) + [(136, 164), (136, 172)]
-               + arc(158, 178, 6, 3, 5) + arc(98, 178, 6, 1, 3)
-               + [(120, 172), (120, 164)] + arc(60, 156, 8, 1, 2))
+        yield monitor_frame()
         yield box(60, 68, 136, 88, 4)
         yield box(68, 136, 76, 8)
     else:
@@ -657,7 +763,11 @@ def settings_paths(name):
 
 
 def asset_paths(name):
-    if name in ("menu_audio.png", "menu_mixer.png", "menu_power.png",
+    if name in ("menu_drivers.png", "menu_latency.png", "menu_network.png",
+                "menu_saving.png", "menu_updater.png", "menu_log.png",
+                "menu_osd.png", "menu_ui.png", "menu_playlist.png", "menu_stream.png"):
+        paths = system_settings_paths(name)
+    elif name in ("menu_audio.png", "menu_mixer.png", "menu_power.png",
                 "menu_shutdown.png", "menu_brightness.png", "menu_user.png",
                 "menu_privacy.png", "menu_notifications.png",
                 "menu_accessibility.png", "menu_help.png"):
