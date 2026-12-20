@@ -361,7 +361,27 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
       printf("music position=%.0f paused=%u\n", (double)state.position_us, state.paused);
    if (movie)
    {
+      unsigned step;
       MUSIC_REQUIRE(i < 4000 && retro_atomic_load_acquire_int(&music_feeds) > 0);
+      MUSIC_REQUIRE(state.seekable && target.pause(target.user, true, menu_st->current_time_us));
+      for (step = 0; step < 2; step++)
+      {
+         int64_t dest = state.duration_us / (step ? 8 : 2);
+         MUSIC_REQUIRE(target.seek(target.user, dest, menu_st->current_time_us));
+         for (i = 0; i < 4000; i++)
+         {
+            media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+            if (target.state(target.user, menu_st->current_time_us, &state)
+                  && !state.seeking) break;
+         }
+         MUSIC_REQUIRE(i < 4000 && state.paused && !state.seek_failed
+               && state.position_us >= dest - 100 && state.position_us <= dest + 100);
+      }
+      feeds = retro_atomic_load_acquire_int(&music_feeds);
+      MUSIC_REQUIRE(target.pause(target.user, false, menu_st->current_time_us));
+      for (i = 0; i < 4000 && retro_atomic_load_acquire_int(&music_feeds) == feeds; i++)
+         media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+      MUSIC_REQUIRE(i < 4000);
       MUSIC_REQUIRE(runloop_state_get_ptr()->current_core_type == core);
       puts("PASS: audio-only movie advances the menu music visualizer");
       return true;

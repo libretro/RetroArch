@@ -150,6 +150,11 @@ static gfx_music_player_t *gfx_music_player_open(const char *path, int64_t seek_
 #ifdef HAVE_RFLAC
    p->seekable = string_is_equal_noncase(path_get_extension(path), "flac");
 #endif
+#if defined(HAVE_RAAC) && defined(HAVE_RMP4)
+   if (string_is_equal_noncase(path_get_extension(path), "mov")
+         || string_is_equal_noncase(path_get_extension(path), "mp4"))
+      p->seekable = true;
+#endif
    p->path = (char*)malloc(strlen(path) + 1);
    p->visualizer = gfx_music_visualizer_new();
    if (!p->path || !p->visualizer)

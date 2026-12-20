@@ -495,6 +495,46 @@ static void task_audio_mixer_handle_upload_m4a(retro_task_t *task,
    task_audio_mixer_user_free(task, user_data);
 }
 
+#if defined(HAVE_RAAC) && defined(HAVE_RMP4)
+/* The full-load MOV path owns a complete, seekable buffer. Prepare
+ * the replacement voice before handing it to the mixer, as for FLAC. */
+static void task_audio_mixer_seek_movie(audio_mixer_stream_params_t *params,
+      struct audio_mixer_userdata *user)
+{
+   task_audio_mixer_viewer_t *v = &user->viewer;
+   unsigned rate = 0;
+   uint64_t frame;
+   audio_mixer_sound_t *sound;
+   void *decoder = audio_transfer_new(AUDIO_TYPE_AAC);
+   if (!decoder) goto fail;
+   audio_transfer_set_buffer_ptr(decoder, AUDIO_TYPE_AAC, params->buf, params->bufsize);
+   audio_transfer_set_output_rate(decoder, AUDIO_TYPE_AAC, v->seek_rate);
+   if (!audio_transfer_start(decoder, AUDIO_TYPE_AAC)
+         || !audio_transfer_info(decoder, AUDIO_TYPE_AAC, NULL, &rate, NULL)
+         || !rate) goto fail;
+   frame = (uint64_t)(v->seek_us / 1000000) * rate
+         + (uint64_t)(v->seek_us % 1000000) * rate / 1000000;
+   if (!audio_transfer_seek(decoder, AUDIO_TYPE_AAC, frame)) goto fail;
+   sound = audio_mixer_load_m4a_track_avail(params->buf, params->bufsize,
+         params->bufsize, -1);
+   if (!sound) goto fail;
+   audio_mixer_sound_set_data_owner(sound, params->buf_owner, params->buf_owner_free);
+   if (!audio_mixer_sound_set_prepared_transfer(sound, decoder, v->seek_rate, v->seek_s16))
+   {
+      audio_transfer_free(decoder, AUDIO_TYPE_AAC);
+      audio_mixer_destroy(sound);
+      return;
+   }
+   audio_mixer_sound_set_initial_paused(sound, true);
+   task_audio_mixer_add_prepared(params, user, sound);
+   return;
+
+fail:
+   if (decoder) audio_transfer_free(decoder, AUDIO_TYPE_AAC);
+   params->buf_owner_free(params->buf_owner);
+}
+#endif
+
 static void task_audio_mixer_handle_upload_m4a_and_play(retro_task_t *task,
       void *task_data,
       void *user_data, const char *err)
@@ -533,7 +573,12 @@ static void task_audio_mixer_handle_upload_m4a_and_play(retro_task_t *task,
    params.end_granule          = 0;
    params.basename             = (img->b.path && *img->b.path) ? (char*)path_basename_nocompression(img->b.path) : NULL;
 
-   task_audio_mixer_add_stream(&params, user);
+#if defined(HAVE_RAAC) && defined(HAVE_RMP4)
+   if (user->viewer.seek)
+      task_audio_mixer_seek_movie(&params, user);
+   else
+#endif
+      task_audio_mixer_add_stream(&params, user);
 
    if (img->b.path)
       free(img->b.path);

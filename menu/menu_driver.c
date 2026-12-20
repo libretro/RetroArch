@@ -17071,8 +17071,16 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
       return -1;
    }
    movie->direct = direct;
-   n = snprintf(movie->file, sizeof(movie->file), "%s%cMovie.%s",
-         movie->directory, PATH_DEFAULT_SLASH_C(), path_get_extension(name));
+   /* The viewer uses the cached basename as its title. Keep the
+    * remote name within the private directory and preserve its suffix. */
+   n = -1;
+   if (*name && *path_get_extension(name) && strlen(name) <= 255
+         && !strpbrk(name, "/\\:*?\"<>|#\r\n"))
+      n = snprintf(movie->file, sizeof(movie->file), "%s%c%s",
+            movie->directory, PATH_DEFAULT_SLASH_C(), name);
+   if (n < 0 || (size_t)n >= sizeof(movie->file))
+      n = snprintf(movie->file, sizeof(movie->file), "%s%cMovie.%s",
+            movie->directory, PATH_DEFAULT_SLASH_C(), path_get_extension(name));
    if (n < 0 || (size_t)n >= sizeof(movie->file))
       *movie->file = 0;
    if (*movie->file && (movie->url = strdup(url)) &&

@@ -70,6 +70,7 @@ static void *task_push_http_download_file(const char *url, const char *file,
       void (*cb)(retro_task_t *, void *, void *, const char *), void *user)
 {
    assert(!strcasecmp(path_get_extension(name), expected));
+   assert(!strcmp(path_basename(file), name));
    queued++;
    finish = cb;
    pending = user;
@@ -107,6 +108,7 @@ int main(void)
       static const char *movies[] = {
          "https://samples.ffmpeg.org/mov/Sample_V_mpeg2_A_mpeg1Layer2.mp4",
          "https://samples.ffmpeg.org/mov/resolution.mp4",
+         "https://samples.ffmpeg.org/mov/aacaudio.mov",
          "https://samples.ffmpeg.org/MPEG-4/encoded.m4v",
          "https://samples.ffmpeg.org/Matroska/H264+EAC3.mkv",
          "https://samples.ffmpeg.org/ffmpeg-bugs/trac/ticket1555/res_silence_then_sound.webm",
