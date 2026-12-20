@@ -383,6 +383,11 @@ static int rzip_open_internal(rzip_archive_t **out, const uint8_t *data,
          memcpy(name_out, p + CENTRAL_LEN, 32);
          memcpy(name_out + name_len - 32, p + CENTRAL_LEN + name_len - 32, 32);
       }
+      else if (name_len >= 16 && name_len < 32)
+      {
+         memcpy(name_out, p + CENTRAL_LEN, 16);
+         memcpy(name_out + name_len - 16, p + CENTRAL_LEN + name_len - 16, 16);
+      }
       else
          memcpy(name_out, p + CENTRAL_LEN, name_len);
       name_out[name_len] = '\0';
