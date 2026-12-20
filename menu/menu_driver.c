@@ -4237,6 +4237,7 @@ bool menu_is_grouped_settings_page(const char *page)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LATENCY_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_FRAME_THROTTLE_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_DRIVER_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
 }
 
@@ -4388,6 +4389,30 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VRR_RUNLOOP_ENABLE:
       case MENU_ENUM_LABEL_MENU_FRAME_RATE:
          return 26;
+
+      /* Drivers */
+      case MENU_ENUM_LABEL_MENU_DRIVER:
+      case MENU_ENUM_LABEL_VIDEO_DRIVER:
+         return 27;
+      case MENU_ENUM_LABEL_AUDIO_DRIVER:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_DRIVER:
+#endif
+         return 28;
+      case MENU_ENUM_LABEL_INPUT_DRIVER:
+      case MENU_ENUM_LABEL_JOYPAD_DRIVER:
+         return 29;
+      case MENU_ENUM_LABEL_RECORD_DRIVER:
+      case MENU_ENUM_LABEL_MIDI_DRIVER:
+         return 30;
+      case MENU_ENUM_LABEL_UI_COMPANION_DRIVER:
+         return 31;
+      case MENU_ENUM_LABEL_BLUETOOTH_DRIVER:
+      case MENU_ENUM_LABEL_WIFI_DRIVER:
+         return 32;
+      case MENU_ENUM_LABEL_CAMERA_DRIVER:
+      case MENU_ENUM_LABEL_LOCATION_DRIVER:
+         return 33;
       default:
          return 7;
    }
