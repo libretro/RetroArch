@@ -91,6 +91,9 @@ def write_cfg(path, d, driver, assets, hdr, scene):
         'menu_driver': 'xmb',
         'assets_directory': winpath(assets),
         'xmb_theme': '0',
+        # The PS3 focus halo pulses even with background effects off.
+        # Keep the same static PSP layout for every pixel comparison.
+        'xmb_layout': '2',
         'xmb_plastic_effect_enable': 'true',
         'menu_timedate_enable': 'false',
         'menu_battery_level_enable': 'false',
