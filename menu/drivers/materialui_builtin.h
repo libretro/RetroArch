@@ -1427,12 +1427,16 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 {
    int x, y;
-   int rows = 64;
-   int cols = 64;
+   enum { inset = 4, limit = 64 - inset };
+   int rows = limit;
+   int left = id == MUI_TEXTURE_VISIBILITY ? 2 : inset;
+   int right = 64 - left;
+   int cols = right;
 
    /* Reflection swaps the two sample positions on each symmetric axis. */
    switch (id)
    {
+      case MUI_TEXTURE_VISIBILITY:
       case MUI_TEXTURE_DRIVERS:
       case MUI_TEXTURE_RECORDING:
 #ifdef HAVE_NETWORKING
@@ -1453,10 +1457,17 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          break;
    }
 
-   for (y = 0; y < rows; y++)
+   /* The eye extends two pixels farther sideways than the other masks.
+    * Transparent mask texels still carry white RGB. */
+   for (x = 0; x < inset * 64; x++)
+      pixels[x] = pixels[limit * 64 + x] = 0x00ffffffu;
+
+   for (y = inset; y < rows; y++)
    {
       uint32_t *row = pixels + y * 64;
-      for (x = 0; x < cols; x++)
+      memcpy(row, pixels, left * sizeof(*row));
+      memcpy(row + right, pixels, left * sizeof(*row));
+      for (x = left; x < cols; x++)
       {
          unsigned coverage = 0;
          int sx, sy;
@@ -1646,7 +1657,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             }
          row[x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
       }
-      for (; x < 64; x++)
+      for (; x < right; x++)
          row[x] = row[63 - x];
       if (rows == 32)
          memcpy(pixels + (63 - y) * 64, row, 64 * sizeof(*row));
