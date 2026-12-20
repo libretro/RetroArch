@@ -206,24 +206,19 @@ static void wrap_install(void)
 {
    struct retro_vfs_interface_info info;
 
-   /* The implementation functions are declared in terms of
-    * libretro_vfs_implementation_file, which is the same struct as
-    * retro_vfs_file_handle under a different name depending on
-    * VFS_FRONTEND; the frontend builds this file with that defined
-    * and needs no casts, the samples do not. */
    memset(&wrap_iface, 0, sizeof(wrap_iface));
-   wrap_iface.get_path = (retro_vfs_get_path_t)retro_vfs_file_get_path_impl;
-   wrap_iface.open     = (retro_vfs_open_t)retro_vfs_file_open_impl;
-   wrap_iface.close    = (retro_vfs_close_t)retro_vfs_file_close_impl;
+   wrap_iface.get_path = retro_vfs_file_get_path_impl;
+   wrap_iface.open     = retro_vfs_file_open_impl;
+   wrap_iface.close    = retro_vfs_file_close_impl;
    wrap_iface.size     = wrap_size_cb;
-   wrap_iface.tell     = (retro_vfs_tell_t)retro_vfs_file_tell_impl;
-   wrap_iface.seek     = (retro_vfs_seek_t)retro_vfs_file_seek_impl;
+   wrap_iface.tell     = retro_vfs_file_tell_impl;
+   wrap_iface.seek     = retro_vfs_file_seek_impl;
    wrap_iface.read     = wrap_read;
-   wrap_iface.write    = (retro_vfs_write_t)retro_vfs_file_write_impl;
-   wrap_iface.flush    = (retro_vfs_flush_t)retro_vfs_file_flush_impl;
+   wrap_iface.write    = retro_vfs_file_write_impl;
+   wrap_iface.flush    = retro_vfs_file_flush_impl;
    wrap_iface.remove   = retro_vfs_file_remove_impl;
    wrap_iface.rename   = retro_vfs_file_rename_impl;
-   wrap_iface.truncate = (retro_vfs_truncate_t)retro_vfs_file_truncate_impl;
+   wrap_iface.truncate = retro_vfs_file_truncate_impl;
 
    info.required_interface_version = FILESTREAM_REQUIRED_VFS_VERSION;
    info.iface                      = &wrap_iface;

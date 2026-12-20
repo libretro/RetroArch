@@ -170,6 +170,9 @@ endif
 # stderr (which path, what was asked, what came back); a frontend
 # build never defines this.
 CFLAGS += -DVFS_COPY_DEBUG
+
+# Match file_stream.c's callback handle type. Its local define is empty.
+CFLAGS += -DVFS_FRONTEND=
 CFLAGS += -Wall -pedantic -std=gnu99 -g1 -I$(LIBRETRO_COMM_DIR)/include
 
 # The samples workflow passes SANITIZER=address,undefined to every
