@@ -408,7 +408,7 @@ static void menu_mono_xbox_s(uint32_t *p, unsigned side)
    {
       unsigned x, y, radius, kind;
    } controls[] = {
-      {70,92,20,OG_STICK}, {164,132,20,OG_STICK},
+      {70,92,20,OG_STICK},
       {96,130,24,OG_PAD}, {128,92,22,OG_JEWEL},
       {46,118,8,OG_BACK}, {62,134,8,OG_START},
       {194,138,10,OG_WHITE}, {210,122,10,OG_BLACK}
@@ -424,7 +424,8 @@ static void menu_mono_xbox_s(uint32_t *p, unsigned side)
          /* Project the pixel width onto the curved grip seam and
           * blend both edges of the narrow inset independently. */
          double width = step * (1.0 + v / 32.0);
-         if (seam < 1.0 + width * 0.5)
+         if (seam >= 1.0 + width * 0.5)
+            break;
          {
             unsigned pos = y * side + x;
             unsigned mirror = y * side + side - 1 - x;
@@ -442,10 +443,15 @@ static void menu_mono_xbox_s(uint32_t *p, unsigned side)
    {
       unsigned cx = controls[k].x, cy = controls[k].y;
       unsigned radius = controls[k].radius;
-      for (y = (cy - radius) / step; y < (cy + radius) / step; y++)
-         for (x = (cx - radius) / step; x < (cx + radius) / step; x++)
+      unsigned kind = controls[k].kind;
+      bool directional = kind == OG_BACK || kind == OG_START;
+      unsigned left = directional ? cx - radius : cx;
+      for (y = cy / step; y < (cy + radius) / step; y++)
+         for (x = left / step; x < (cx + radius) / step; x++)
          {
-            unsigned i, j, coverage = 0;
+            unsigned i, j, coverage = 0, keep = 0;
+            unsigned mx = 2 * cx / step - 1 - x;
+            unsigned my = 2 * cy / step - 1 - y;
             for (j = 0; j < 4; j++)
                for (i = 0; i < 4; i++)
                {
@@ -454,8 +460,8 @@ static void menu_mono_xbox_s(uint32_t *p, unsigned side)
                   int r2 = dx*dx + dy*dy;
                   int u = MAX(abs(dx), abs(dy));
                   int v = MIN(abs(dx), abs(dy));
-                  unsigned alpha = p[y * side + x] >> 24;
-                  switch (controls[k].kind)
+                  unsigned alpha = 0;
+                  switch (kind)
                   {
                      case OG_STICK:
                      {
@@ -475,6 +481,8 @@ static void menu_mono_xbox_s(uint32_t *p, unsigned side)
                            alpha = r2 >= 20*20*64 ? 0 :
                                  a*a + b*b > 3*3*64 ? 30 : 156;
                         }
+                        else
+                           keep++;
                         break;
                      case OG_JEWEL:
                         if (r2 < 21*21*64)
@@ -484,24 +492,40 @@ static void menu_mono_xbox_s(uint32_t *p, unsigned side)
                                  r2 >= 16*16*64 ? 148 :
                                  arm + u/3 < 5*8 ? 245 : 28;
                         }
+                        else
+                           keep++;
                         break;
                      case OG_BACK:
                      case OG_START:
                      {
-                        int dir = controls[k].kind == OG_BACK ? -dx : dx;
+                        int dir = kind == OG_BACK ? -dx : dx;
                         if (r2 < 8*8*64)
                            alpha = dir >= -2*8 && dir + 2*abs(dy) < 5*8 ? 215 : 0;
+                        else
+                           keep++;
                         break;
                      }
                      default:
                         if (r2 < 9*9*64)
                            alpha = r2 >= 6*6*64 ? 0 :
-                                 controls[k].kind == OG_WHITE ? 235 : 55;
+                                 kind == OG_WHITE ? 235 : 55;
+                        else
+                           keep++;
                         break;
                   }
                   coverage += alpha;
                }
-            p[y * side + x] = (((coverage + 8) / 16) << 24) | 0xffffffu;
+            /* Retain the original shell alpha separately at each
+             * reflected pixel. Back and Start only mirror vertically. */
+            for (i = 0; i < (directional ? 2u : 4u); i++)
+            {
+               unsigned pos = (i & 1 ? my : y) * side + (i & 2 ? mx : x);
+               unsigned sum = coverage + keep * (p[pos] >> 24);
+               p[pos] = (((sum + 8) / 16) << 24) | 0xffffffu;
+               /* The sticks replace the shell completely. */
+               if (kind == OG_STICK)
+                  p[pos + (40 * side + 94) / step] = p[pos];
+            }
          }
    }
 }
