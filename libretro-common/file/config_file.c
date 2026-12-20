@@ -691,12 +691,62 @@ static INLINE char *config_file_extract_value(char *line, size_t *len,
    return n ? line : config_file_empty_value;
 }
 
-/* Move semantics? */
+/* Both lists survive the merge. Keep the larger map when the donor
+ * already has room for both sets of keys without growing. Reverse
+ * the overwrite rule on swap to preserve duplicate precedence. */
+static void config_file_merge_map(config_file_t *dst, config_file_t *src,
+      bool overwrite)
+{
+   size_t i, cap;
+   size_t count = RHMAP_LEN(dst->entries_map);
+   size_t incoming = RHMAP_LEN(src->entries_map);
+   if (!incoming)
+      return;
+   if (incoming > count
+         && RHMAP_CAP(src->entries_map) >= RHMAP_CAP(dst->entries_map)
+         && (!count || count + incoming <= RHMAP_CAP(src->entries_map) / 2))
+   {
+      struct config_entry_list **tmp = dst->entries_map;
+      dst->entries_map = src->entries_map;
+      src->entries_map = tmp;
+      if (!count)
+         return;
+      overwrite = !overwrite;
+   }
+
+   for (i = 0, cap = RHMAP_CAP(src->entries_map); i < cap; i++)
+   {
+      uint32_t hash = RHMAP_KEY(src->entries_map, i);
+      const char *key;
+      if (!hash)
+         continue;
+      key = RHMAP_KEY_STR(src->entries_map, i);
+      if (key && src->entries_map[i])
+      {
+         struct config_entry_list **slot;
+         size_t before = RHMAP_LEN(dst->entries_map);
+         /* At the growth threshold, avoid resizing for duplicates. */
+         if (before * 2 > RHMAP_MAX(dst->entries_map))
+         {
+            ptrdiff_t index = RHMAP_IDX_FULL(dst->entries_map, hash, key);
+            if (index >= 0)
+            {
+               if (overwrite)
+                  dst->entries_map[index] = src->entries_map[i];
+               continue;
+            }
+         }
+         slot = RHMAP_PTR_FULL(dst->entries_map, hash, key);
+         if (overwrite || RHMAP_LEN(dst->entries_map) != before)
+            *slot = src->entries_map[i];
+      }
+   }
+}
+
 static void config_file_add_child_list(config_file_t *parent,
       config_file_t *child)
 {
    struct config_entry_list *list = child->entries;
-   bool merge_hash_map            = false;
 
    /* The child's entries borrow from buffers the child owns; the
     * entries are pilfered below, so the buffers must move with
@@ -739,8 +789,6 @@ static void config_file_add_child_list(config_file_t *parent,
             head = head->next;
          head->next        = child->entries;
       }
-
-      merge_hash_map    = true;
    }
    else
       parent->entries   = child->entries;
@@ -762,44 +810,9 @@ static void config_file_add_child_list(config_file_t *parent,
    else
       parent->tail = NULL;
 
-   /* Update hash map */
-   if (merge_hash_map)
-   {
-      size_t i;
-      size_t cap;
-
-      /* We are merging two lists - if any child entry
-       * (key) is not present in the parent list, add it
-       * to the parent hash map */
-      for (i = 0, cap = RHMAP_CAP(child->entries_map); i != cap; i++)
-      {
-         uint32_t child_hash   = RHMAP_KEY(child->entries_map, i);
-         const char *child_key = RHMAP_KEY_STR(child->entries_map, i);
-
-         if (child_hash &&
-             child_key &&
-             !RHMAP_HAS_FULL(parent->entries_map, child_hash, child_key))
-         {
-            struct config_entry_list *entry = child->entries_map[i];
-
-            if (entry)
-               RHMAP_SET_FULL(parent->entries_map, child_hash, child_key, entry);
-         }
-      }
-
-      /* Child entries map is no longer required,
-       * so free it now */
-      RHMAP_FREE(child->entries_map);
-   }
-   else
-   {
-      /* If parent list was originally empty,
-       * take map from child list */
-      RHMAP_FREE(parent->entries_map);
-      parent->entries_map = child->entries_map;
-      child->entries_map  = NULL;
-   }
-
+   /* Existing parent keys take priority over included keys. */
+   config_file_merge_map(parent, child, false);
+   RHMAP_FREE(child->entries_map);
    child->entries = NULL;
 }
 
@@ -1448,25 +1461,10 @@ void config_file_free(config_file_t *conf)
  **/
 bool config_file_append_conf(config_file_t *conf, config_file_t *new_conf)
 {
-   size_t i, cap;
-
    if (!new_conf)
       return false;
 
-   /* Update hash map */
-   for (i = 0, cap = RHMAP_CAP(new_conf->entries_map); i != cap; i++)
-   {
-      uint32_t new_hash   = RHMAP_KEY(new_conf->entries_map, i);
-      const char *new_key = RHMAP_KEY_STR(new_conf->entries_map, i);
-
-      if (new_hash && new_key)
-      {
-         struct config_entry_list *entry = new_conf->entries_map[i];
-
-         if (entry)
-            RHMAP_SET_FULL(conf->entries_map, new_hash, new_key, entry);
-      }
-   }
+   config_file_merge_map(conf, new_conf, true);
 
    if (new_conf->tail)
    {

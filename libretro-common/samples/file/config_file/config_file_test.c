@@ -1434,6 +1434,47 @@ static void test_config_file_append_conf_tail_matrix(void)
    printf("[SUCCESS] append_conf keeps tail/last valid in all four shapes\n");
 }
 
+static void test_config_merge_maps(void)
+{
+   config_file_t *dst = cfg_from("shared = parent\nlocal = kept\n");
+   config_file_t *src = cfg_from("shared = donor\na = one\nb = two\n");
+   struct config_entry_list **map;
+   struct config_entry_list *entry;
+   unsigned i;
+   char key[16];
+
+   config_file_reserve(src, 64);
+   map = src->entries_map;
+   if (!config_file_append_conf(dst, src) || dst->entries_map != map
+         || !(entry = config_get_entry(dst, "shared"))
+         || strcmp(entry->value, "donor")
+         || !(entry = config_get_entry(dst, "local"))
+         || strcmp(entry->value, "kept"))
+      abort();
+   config_unset(dst, "shared");
+   if (config_get_entry(dst, "shared") || !config_get_entry(dst, "b"))
+      abort();
+   config_file_free(dst);
+
+   /* Duplicate-only appends at the growth threshold need no resize. */
+   dst = config_file_new_alloc();
+   src = config_file_new_alloc();
+   if (!dst || !src)
+      abort();
+   map = dst->entries_map;
+   for (i = 0; i < RHMAP_CAP(map) / 2; i++)
+   {
+      sprintf(key, "key_%u", i);
+      config_set_string(dst, key, "old");
+      config_set_string(src, key, "new");
+   }
+   if (!config_file_append_conf(dst, src) || dst->entries_map != map
+         || !(entry = config_get_entry(dst, "key_0"))
+         || strcmp(entry->value, "new"))
+      abort();
+   config_file_free(dst);
+}
+
 /* Regression: config_get_config_path() passed conf->path straight to
  * strlcpy(), and a config built from a string has none. */
 static void test_config_get_config_path_pathless(void)
@@ -1902,7 +1943,7 @@ static void test_config_tail_is_single_authority(void)
    FILE *f;
 
    f = fopen(inc_path, "w");
-   fprintf(f, "inc_a = \"1\"\ninc_b = \"2\"\n");
+   fprintf(f, "inc_a = \"1\"\ninc_b = \"2\"\nmain_a = \"shadow\"\n");
    fclose(f);
    f = fopen(main_path, "w");
    fprintf(f, "main_a = \"1\"\n#include \"cfg_tail_inc.cfg\"\nmain_b = \"2\"\n");
@@ -1930,11 +1971,14 @@ static void test_config_tail_is_single_authority(void)
    for (e = cfg->entries; e; e = e->next)
       if (e->key)
          n++;
-   /* main_a, main_b, inc_a, inc_b, donor_a, fast_a, fast_b, slow_a */
-   if (n != 8)
+   /* The included main_a remains in the list but loses in the map. */
+   e = config_get_entry(cfg, "main_a");
+   if (!e || e->readonly || strcmp(e->value, "1"))
+      abort();
+   if (n != 9)
    {
       printf("[FAILED] entries lost across the tail-writing paths "
-            "(%u != 8)\n", (unsigned)n);
+            "(%u != 9)\n", (unsigned)n);
       abort();
    }
    if (     !config_get_entry(cfg, "inc_a")
@@ -2794,6 +2838,7 @@ int main(void)
    test_config_entry_cached_lengths();
    test_config_file_per_config_io();
    test_config_file_append_conf_tail_matrix();
+   test_config_merge_maps();
    test_config_get_config_path_pathless();
    test_stream_window_growth();
    test_stream_large_packet();
