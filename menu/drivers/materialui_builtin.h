@@ -1475,6 +1475,45 @@ static MUI_ICON_ATTR void mui_icon_category_frame(uint32_t *pixels,
    }
 }
 
+/* Draw a centred half ellipse. Radii are in quarter pixels.
+ * A vertical weight of two flattens the shoulders of the user icon. */
+static MUI_ICON_ATTR void mui_icon_category_arc(uint32_t *pixels,
+      int centre, int direction, int radius, int weight)
+{
+   int x, y;
+   int radius2 = radius * radius;
+   int extent = (radius + 3) / 4;
+   for (y = 0; y * 4 < radius; y++)
+   {
+      int dy = 4 * y + 1;
+      uint32_t *row = pixels + (direction > 0 ? centre + y : centre - 1 - y) * 64;
+      if (weight * dy * dy >= radius2)
+         break;
+      /* Each row is no wider than the last. Sample the edge until
+       * the farthest sample is inside, then fill the solid centre. */
+      for (x = extent - 1; x >= 0; x--)
+      {
+         int dx = 4 * x + 1;
+         int near2 = dx * dx + weight * dy * dy;
+         int step_x = 4 * (dx + 1);
+         int step_y = 4 * (dy + 1) * weight;
+         unsigned coverage;
+         if (near2 >= radius2)
+         {
+            extent = x;
+            continue;
+         }
+         if (near2 + step_x + step_y < radius2)
+         {
+            memset(row + 31 - x, 0xff, 2 * (x + 1) * sizeof(*row));
+            break;
+         }
+         coverage = 1 + (near2 + step_x < radius2) + (near2 + step_y < radius2);
+         row[31 - x] = row[32 + x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+      }
+   }
+}
+
 /* Four coverage samples per pixel, written directly to the upload mask.
  * Coordinates are quarter pixels relative to the centre of the icon. */
 static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
@@ -1710,6 +1749,41 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_USER || id == MUI_TEXTURE_ACCESSIBILITY)
+   {
+      bool user = id == MUI_TEXTURE_USER;
+      int centre = user ? 20 : 11;
+      int radius = user ? 40 : 24;
+      mui_icon_category_clear(pixels);
+      mui_icon_category_arc(pixels, centre, -1, radius, 1);
+      mui_icon_category_arc(pixels, centre, 1, radius, 1);
+      if (user)
+      {
+         mui_icon_category_arc(pixels, 54, -1, 96, 2);
+         return;
+      }
+
+      /* Legs advance half a pixel per row. The two edge pixels
+       * alternate between one and three covered samples. */
+      for (y = 0; y < 22; y++)
+      {
+         uint32_t *row = pixels + (36 + y) * 64;
+         int offset = (y + 1) / 2;
+         row[31 + offset] = row[32 - offset] =
+               (y & 1) ? 0xbfffffffu : 0x3fffffffu;
+         row[38 + offset] = row[25 - offset] =
+               (y & 1) ? 0x3fffffffu : 0xbfffffffu;
+         memset(row + 32 + offset, 0xff, 6 * sizeof(*row));
+         memset(row + 26 - offset, 0xff, 6 * sizeof(*row));
+      }
+      /* The torso overlaps the first two rows of the legs. */
+      for (y = 20; y < 26; y++)
+         memset(pixels + y * 64 + 7, 0xff, 50 * sizeof(*pixels));
+      for (y = 26; y < 38; y++)
+         memset(pixels + y * 64 + 26, 0xff, 12 * sizeof(*pixels));
+      return;
+   }
+
    if (id == MUI_TEXTURE_POWER_MANAGEMENT)
    {
       mui_icon_category_clear(pixels);
@@ -1755,32 +1829,9 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
    if (id == MUI_TEXTURE_ONSCREEN_NOTIFICATIONS)
    {
-      int part;
       mui_icon_category_clear(pixels);
-      /* The dome and clapper are opposite half circles. */
-      for (part = 0; part < 2; part++)
-      {
-         int radius = part ? 26 : 68; /* Quarter pixels */
-         int radius2 = radius * radius;
-         for (y = 0; y * 4 < radius; y++)
-         {
-            uint32_t *row = pixels + (part ? 52 + y : 26 - y) * 64;
-            for (x = 0; x * 4 < radius; x++)
-            {
-               int dx = 4 * x + 1;
-               int dy = 4 * y + 1;
-               int near2 = dx * dx + dy * dy;
-               unsigned coverage = 4;
-               if (near2 >= radius2)
-                  break;
-               if (near2 + 4 * (dx + dy + 2) >= radius2)
-                  coverage = 1 + (near2 + 4 * (dx + 1) < radius2)
-                        + (near2 + 4 * (dy + 1) < radius2);
-               row[31 - x] = row[32 + x] =
-                     0x00ffffffu | ((coverage * 255 / 4) << 24);
-            }
-         }
-      }
+      mui_icon_category_arc(pixels, 27, -1, 68, 1);
+      mui_icon_category_arc(pixels, 52, 1, 26, 1);
       /* Top tab, straight sides and flared lip. Each diagonal
        * edge of the lip covers one of the four samples. */
       for (y = 6; y < 13; y++)
@@ -2181,8 +2232,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 #ifdef HAVE_CHEEVOS
       case MUI_TEXTURE_ACHIEVEMENTS:
 #endif
-      case MUI_TEXTURE_ACCESSIBILITY:
-      case MUI_TEXTURE_USER:
          cols = 32;
          break;
    }
@@ -2277,23 +2326,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   coverage += (u * u + v * v <= 16 * 16 && r2 >= 52 * 52)
                         || r2 <= 32 * 32
                         || (dy >= -88 && dy < -64 && ax <= 120 + dy);
-               }
-               else if (id == MUI_TEXTURE_ACCESSIBILITY)
-               {
-                  int head = dy + 84;
-                  int ax = abs(dx);
-                  /* Head, outstretched arms, torso and splayed legs. */
-                  coverage += dx * dx + head * head <= 24 * 24
-                        || (ax < 100 && abs(dy + 36) < 12)
-                        || (ax < 24 && dy >= -24 && dy < 24)
-                        || (dy >= 16 && dy < 104 && abs(2 * ax - dy - 8) < 28);
-               }
-               else
-               {
-                  int head = dy + 48;
-                  int shoulders = dy - 88;
-                  coverage += dx * dx + head * head <= 40 * 40
-                        || (dy <= 88 && dx * dx + 2 * shoulders * shoulders <= 96 * 96);
                }
             }
          row[x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
