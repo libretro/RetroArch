@@ -341,11 +341,15 @@ bool xmb_test_wallpaper_legacy(const char *path, bool rgba,
    return true;
 }
 
-static void xmb_test_wallpaper_requests(xmb_handle_t *xmb)
+static void xmb_test_wallpaper_requests(xmb_handle_t *xmb, const char *existing_file)
 {
    const char *first = "missing-xmb-wallpaper-a.png";
-   const char *second = __FILE__;
+   const char *second = existing_file;
    gfx_surface_t *surface;
+   bool file_exists = second && path_is_valid(second);
+   CHECK(file_exists, "the relocated fixture supplies an existing file for path validation");
+   if (!file_exists)
+      return;
    wallpaper_submits = wallpaper_legacy_calls = 0;
    wallpaper_submit_ok = true;
    xmb_set_wallpaper(xmb, first, false);
@@ -4043,7 +4047,7 @@ int main(int argc, char **argv)
    xmb_test_context_footer(xmb);
    xmb_test_context_ticker(xmb);
    xmb_test_context_captions(xmb);
-   xmb_test_wallpaper_requests(xmb);
+   xmb_test_wallpaper_requests(xmb, argc > 0 ? argv[0] : NULL);
    xmb_test_text_contrast();
    xmb_test_context_surface(xmb);
    xmb_test_context_blur(xmb);
