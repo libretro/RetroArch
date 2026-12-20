@@ -6375,7 +6375,8 @@ static void menu_turbo_draw(unsigned period, unsigned held, void *ctx,
 {
    unsigned width  = 30 * unit;
    int left        = x - (int)width / 2;
-   int bottom      = y + (int)(3 * unit);
+   int top         = y - (int)(3 * unit);
+   int low         = y + (int)unit;
    if (period < 2 || period > 100)
       return;
    if (!held)
@@ -6387,20 +6388,19 @@ static void menu_turbo_draw(unsigned period, unsigned held, void *ctx,
       {
          unsigned start = i * width / period;
          unsigned end   = (i + 1) * width / period;
-         unsigned h     = i < held ? 6 * unit : unit;
-         rect(ctx, dims, left + (int)start, bottom - (int)h,
-               end - start - unit, h, color);
+         rect(ctx, dims, left + (int)start, i < held ? top : low,
+               end - start - unit, (i < held ? 3 : 2) * unit, color);
       }
    }
+   else if (held >= period)
+      rect(ctx, dims, left, top, width, 3 * unit, color);
    else
    {
-      unsigned fill = width;
-      if (held < period)
-         fill = MAX(1u, MIN(width - 1, (held * width + period / 2) / period));
-      rect(ctx, dims, left, y - (int)(3 * unit), fill, 6 * unit, color);
-      if (fill < width)
-         rect(ctx, dims, left + (int)fill, bottom - (int)unit,
-               width - fill, unit, color);
+      unsigned edge = MAX(1u, MIN(width - 1, (held * width + period / 2) / period));
+      unsigned stroke = MIN(unit, edge);
+      rect(ctx, dims, left, top, edge, 3 * unit, color);
+      rect(ctx, dims, left + (int)(edge - stroke), y, stroke, 3 * unit, color);
+      rect(ctx, dims, left + (int)edge, low, width - edge, 2 * unit, color);
    }
 }
 

@@ -1421,6 +1421,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_PULSE:
       case MUI_TEXTURE_AXIS_THRESHOLD:
       case MUI_TEXTURE_TRIGGER_RANGE:
       case MUI_TEXTURE_TRIGGER_ZONE:
@@ -2388,6 +2389,21 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             pixels[(10 + y) * 64 + x] = pixels[(53 - y) * 64 + x] = 0;
             pixels[x * 64 + 10 + y] = pixels[x * 64 + 53 - y] = 0;
          }
+      return;
+   }
+
+   if (id == MUI_TEXTURE_PULSE)
+   {
+      mui_icon_category_clear(pixels);
+      for (y = 12; y < 20; y++)
+         memset(pixels + y * 64 + 16, 0xff, 32 * sizeof(*pixels));
+      for (; y < 52; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         int left = y < 44 ? 16 : 4;
+         memset(row + left, 0xff, (24 - left) * sizeof(*row));
+         memset(row + 40, 0xff, (24 - left) * sizeof(*row));
+      }
       return;
    }
 
@@ -3361,6 +3377,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_PULSE:
       case MUI_TEXTURE_AXIS_THRESHOLD:
       case MUI_TEXTURE_TRIGGER_RANGE:
       case MUI_TEXTURE_TRIGGER_ZONE:
