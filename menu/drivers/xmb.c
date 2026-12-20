@@ -4712,7 +4712,7 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const file_list_t *list)
          if (!GFX_SURFACE_HANDLE(*slot) && !work)
             work = (struct gfx_mono_work*)malloc(sizeof(*work));
          if (GFX_SURFACE_HANDLE(*slot) ||
-               xmb_mono_upload(work, slot, xmb_mono_icons[id].name, rgba))
+               xmb_mono_upload(work, slot, xmb_mono_name(id), rgba))
          {
             node->core_platform = MENU_PLATFORM_COUNT + (unsigned)id;
             continue;

@@ -3,11 +3,16 @@
 
 static size_t xmb_mono_find(const char *name)
 {
-   size_t lo = 0, hi = ARRAY_SIZE(xmb_mono_icons);
+   unsigned first = (unsigned char)*name;
+   size_t lo, hi;
+   if (first >= 128)
+      return ARRAY_SIZE(xmb_mono_icons);
+   lo = xmb_mono_first[first];
+   hi = xmb_mono_first[first + 1];
    while (lo < hi)
    {
       size_t i = lo + (hi - lo) / 2;
-      int diff = strcmp(name, xmb_mono_icons[i].name);
+      int diff = strcmp(name + 1, xmb_mono_name(i) + 1);
       if (!diff)
          return i;
       if (diff < 0)
@@ -521,6 +526,6 @@ void menu_system_finish_mask(uint32_t *pixels, unsigned id)
    {
       size_t index = menu_mono_index(id);
       if (index < ARRAY_SIZE(xmb_mono_icons))
-         menu_mono_finish(pixels, MENU_ART_SIZE, xmb_mono_icons[index].name);
+         menu_mono_finish(pixels, MENU_ART_SIZE, xmb_mono_name(index));
    }
 }

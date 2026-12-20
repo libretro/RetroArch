@@ -27,7 +27,7 @@ static void xmb_mono_key(uint32_t *pixels, bool hover)
 
 static bool xmb_mono_draw_icon(struct gfx_mono_work *work, size_t i)
 {
-   const char *name = xmb_mono_icons[i].name;
+   const char *name = xmb_mono_name(i);
    if (string_is_equal(name, "Sega - Saturn.png"))
       menu_mono_saturn(work->pixels, GFX_MONO_SIDE);
    else

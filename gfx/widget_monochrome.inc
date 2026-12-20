@@ -168,24 +168,47 @@ static const uint32_t widget_mono_points[] = {
    0x0f10bc6u, 0x08ea7d8u, 0x0824758u, 0x0804728u,
 };
 
+static const char widget_mono_names[][512] = {
+   "menu_achievements.png\0"
+   "menu_add.png\0"
+   "menu_check.png\0"
+   "menu_exit.png\0"
+   "menu_frameskip.png\0"
+   "menu_hourglass.png\0"
+   "menu_info.png\0"
+   "menu_pause.png\0"
+   "menu_rewind.png\0"
+   "menu_volume_max.png\0"
+   "menu_volume_med.png\0"
+   "menu_volume_min.png\0"
+   "menu_volume_mute.png\0"
+   "resume.png",
+};
+
 static const struct
 {
-   const char *name;
    uint32_t start;
    uint16_t count;
+   uint16_t name_offset;
 } widget_mono_icons[] = {
-   { "menu_achievements.png", 0, 92 },
-   { "menu_add.png", 92, 42 },
-   { "menu_check.png", 134, 21 },
-   { "menu_exit.png", 155, 42 },
-   { "menu_frameskip.png", 197, 37 },
-   { "menu_hourglass.png", 234, 139 },
-   { "menu_info.png", 373, 105 },
-   { "menu_pause.png", 478, 34 },
-   { "menu_rewind.png", 512, 35 },
-   { "menu_volume_max.png", 547, 103 },
-   { "menu_volume_med.png", 650, 69 },
-   { "menu_volume_min.png", 719, 39 },
-   { "menu_volume_mute.png", 758, 57 },
-   { "resume.png", 815, 40 },
+   { 0, 92, 0 },
+   { 92, 42, 22 },
+   { 134, 21, 35 },
+   { 155, 42, 50 },
+   { 197, 37, 64 },
+   { 234, 139, 83 },
+   { 373, 105, 102 },
+   { 478, 34, 116 },
+   { 512, 35, 131 },
+   { 547, 103, 147 },
+   { 650, 69, 167 },
+   { 719, 39, 187 },
+   { 758, 57, 207 },
+   { 815, 40, 228 },
 };
+
+static INLINE const char *widget_mono_name(size_t i)
+{
+   unsigned offset = widget_mono_icons[i].name_offset;
+   return widget_mono_names[offset / 512] + offset % 512;
+}

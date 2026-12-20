@@ -2629,7 +2629,7 @@ void gfx_widgets_load_monochrome(gfx_surface_t **slots,
       if (!surface)
          continue;
       for (j = 0; work && j < ARRAY_SIZE(widget_mono_icons); j++)
-         if (string_is_equal(names[i], widget_mono_icons[j].name))
+         if (string_is_equal(names[i], widget_mono_name(j)))
             break;
       if (work && j < ARRAY_SIZE(widget_mono_icons)
             && gfx_mono_outline(work,
