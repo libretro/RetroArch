@@ -1,6 +1,6 @@
 /* Monochrome uses the original 256-unit canvas, including transparent
  * margins. Keep the 1/16-unit contours independent of display filtering. */
-#include "xmb_monochrome.inc"
+#include "menu_monochrome.inc"
 #include "menu_pointer.h"
 
 #include "../../gfx/gfx_monochrome.h"
@@ -23,23 +23,6 @@ static void xmb_mono_key(uint32_t *pixels, bool hover)
                (hover ? 0x454f52 : 0x2e3436);
          *pixels++ = (alpha << 24) | rgb;
       }
-}
-
-static size_t xmb_mono_find(const char *name)
-{
-   size_t lo = 0, hi = ARRAY_SIZE(xmb_mono_icons);
-   while (lo < hi)
-   {
-      size_t i = lo + (hi - lo) / 2;
-      int diff = strcmp(name, xmb_mono_icons[i].name);
-      if (!diff)
-         return i;
-      if (diff < 0)
-         hi = i;
-      else
-         lo = i + 1;
-   }
-   return ARRAY_SIZE(xmb_mono_icons);
 }
 
 static unsigned xmb_mono_render(struct gfx_mono_work *work, const char *name)

@@ -2561,7 +2561,7 @@ static void materialui_submit_playlist_icons(
          memcpy(name, icon->playlist_file, len);
          name[len] = '\0';
          icon->generated = menu_core_art_upload(&icon->image,
-               menu_system_platform(name), MENU_ART_MATERIAL, &scratch);
+               menu_playlist_icon_id(name), MENU_ART_MATERIAL, &scratch);
          if (icon->generated)
             continue;
       }

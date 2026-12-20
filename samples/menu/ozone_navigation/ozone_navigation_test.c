@@ -100,7 +100,7 @@ static void check_icon_masks(void)
          && ozone_core_shape("Commodore - Amiga (PUAE 2021)") == OZ_SYS_AMIGA
          && ozone_core_shape("Funtech - Super A'Can (Funacan)") == OZ_SYS_ACAN,
          "computer and console display names match the corresponding artwork");
-   CHECK(ozone_system_shape("Sony - PlayStation (PocketStation)") == OZ_SYS_POCKETSTATION
+   CHECK(menu_system_platform("Sony - PlayStation (PocketStation)") == MENU_PLATFORM_POCKETSTATION
          && ozone_core_shape("Sony - PocketStation (Pokket)") == OZ_SYS_POCKETSTATION,
          "PocketStation and PlayStation use distinct artwork");
    CHECK(ozone_core_shape(NULL) == OZONE_SHAPE_LAST
@@ -108,18 +108,22 @@ static void check_icon_masks(void)
          "missing and partial core platform names keep the fallback");
    CHECK(ozone_system_shape("SEGA - NAOMI 2") == OZ_SYS_NAOMI2,
          "system names are case insensitive");
-   CHECK(ozone_system_shape("Sony - PlayStation Vita (PSN)") == OZ_SYS_VITA
-         && ozone_system_shape("Nintendo - Nintendo 3DS (Digital)") == OZ_SYS_N3DS,
+   CHECK(menu_system_platform("Sony - PlayStation Vita (PSN)") == MENU_PLATFORM_VITA
+         && menu_system_platform("Nintendo - Nintendo 3DS (Digital)") == MENU_PLATFORM_N3DS,
          "digital playlists use the matching hardware");
    for (i = 0; i < ARRAY_SIZE(menu_system_icons); i++)
       CHECK(menu_system_platform(menu_system_icons[i].name) == menu_system_icons[i].shape,
             "system alias resolves to its intended icon");
-   CHECK(ozone_system_shape("Sega - Dreamcast (Visual Memory Unit)") == OZ_SYS_VMU,
+   CHECK(menu_system_platform("Sega - Dreamcast (Visual Memory Unit)") == MENU_PLATFORM_VMU,
          "VMU playlist uses the handheld instead of the Dreamcast pad");
    CHECK(ozone_system_shape("Sega - Naomi") == OZ_SYS_NAOMI
          && ozone_system_shape("Nintendo - Family Computer") == OZ_SYS_FAMICOM
          && ozone_system_shape("Nintendo - Family Computer Disk System") == OZ_SYS_FDS,
          "related playlist names select their own hardware");
+   CHECK(ozone_system_shape("Sony - PlayStation Vita (PSN)") > OZONE_SHAPE_LAST
+         && ozone_system_shape("Nintendo - Nintendo 3DS (Digital)") > OZONE_SHAPE_LAST
+         && ozone_system_shape("Sega - Dreamcast (Visual Memory Unit)") > OZONE_SHAPE_LAST,
+         "playlist variants with their own contours bypass the shared platform cache");
    CHECK(ozone_system_shape("Custom - PlayStation") == OZONE_SHAPE_LAST,
          "unknown playlists retain their own artwork");
    for (i = OZ_SYS_CPC; i < OZONE_SHAPE_LAST; i++)
@@ -132,7 +136,9 @@ static void check_icon_masks(void)
    }
    for (i = 1; i < MENU_PLATFORM_COUNT; i++)
    {
-      unsigned style;
+      unsigned style, count = 0;
+      CHECK(menu_system_contour(i, &count) && count,
+            "each platform has a Monochrome contour");
       CHECK(menu_system_platform(menu_platform_names[i]) == i,
             "canonical platform names resolve to their own artwork");
       for (style = MENU_ART_SILVER; style <= MENU_ART_SPRITE; style++)

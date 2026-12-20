@@ -458,7 +458,11 @@ enum menu_art_style
 #define MENU_ART_SIZE 256
 #endif
 
-void menu_system_icon_render(uint32_t *pixels, unsigned platform,
+/* Playlist-only IDs are for rendering, never platform cache indices. */
+unsigned menu_playlist_icon_id(const char *name);
+const uint32_t *menu_system_contour(unsigned id, unsigned *count);
+
+void menu_system_icon_render(uint32_t *pixels, unsigned id,
       enum menu_art_style style);
 
 #endif

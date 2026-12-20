@@ -3650,7 +3650,10 @@ static bool ozone_bind_system_icon(ozone_handle_t *ozone, ozone_node_t *node,
       unsigned shape, bool rgba, uint32_t **scratch)
 {
    gfx_surface_t **slot;
-   if (shape < OZ_SYS_CPC || shape >= OZONE_SHAPE_LAST)
+   /* Exact playlist variants belong to their node, not the platform cache. */
+   if (shape > OZONE_SHAPE_LAST)
+      return ozone_upload_mask(&node->icon, shape, rgba, scratch);
+   if (shape < OZ_SYS_CPC || shape == OZONE_SHAPE_LAST)
       return false;
    slot = &ozone->system_icons[shape - OZ_SYS_CPC];
    if ((!*slot || !(*slot)->handle)

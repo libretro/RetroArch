@@ -1973,12 +1973,73 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
    free(queue);
 }
 
-void menu_system_icon_render(uint32_t *pixels, unsigned platform,
+#if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
+#ifndef HAVE_XMB
+#include "menu_monochrome.inc"
+#endif
+
+/* Mark crossings in the destination's 4 x 8 sample masks. Propagating
+ * parity across each row preserves holes without a second image buffer. */
+static bool menu_system_outline(uint32_t *p, unsigned id)
+{
+   unsigned count, i, first = 0, y;
+   const uint32_t *points = menu_system_contour(id, &count);
+   const int unit = 4096 / (MENU_ART_SIZE * 8);
+   if (!points)
+      return false;
+   for (i = 0; i < count; i++)
+   {
+      uint32_t a = points[i], b;
+      int x0, x1, y0, y1;
+      if (a & (1u << 26))
+         first = i;
+      b = i + 1 == count || (points[i + 1] & (1u << 26))
+            ? points[first] : points[i + 1];
+      if ((a & 0x3ffe000u) > (b & 0x3ffe000u))
+      {
+         uint32_t tmp = a;
+         a = b;
+         b = tmp;
+      }
+      x0 = a & 8191;
+      x1 = b & 8191;
+      y0 = (a >> 13) & 8191;
+      y1 = (b >> 13) & 8191;
+      for (y = (y0 + unit/2 - 1)/unit; y < (unsigned)((y1 + unit/2 - 1)/unit); y++)
+      {
+         int dy = (int)y * unit + unit/2 - y0;
+         int span = y1 - y0;
+         unsigned x = (x0 * span + dy * (x1 - x0) + unit * span) / (2 * unit * span);
+         if (x < MENU_ART_SIZE * 4)
+            p[(y >> 3) * MENU_ART_SIZE + (x >> 2)] ^=
+                  (15u << (x & 3) & 15u) << (4 * (y & 7));
+      }
+   }
+   for (y = 0; y < MENU_ART_SIZE; y++)
+   {
+      uint32_t parity = 0;
+      for (i = 0; i < MENU_ART_SIZE; i++, p++)
+      {
+         *p ^= parity;
+         parity = ((*p >> 3) & 0x11111111u) * 15u;
+      }
+   }
+   return true;
+}
+#endif
+
+void menu_system_icon_render(uint32_t *pixels, unsigned id,
       enum menu_art_style style)
 {
+   unsigned platform = id % MENU_PLATFORM_COUNT;
    memset(pixels, 0, MENU_ART_SIZE*MENU_ART_SIZE*sizeof(*pixels));
    if (style != MENU_ART_SPRITE || !menu_art_console(pixels, platform))
-      ozone_system_mask(pixels, platform);
+   {
+#if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
+      if (!menu_system_outline(pixels, id))
+#endif
+         ozone_system_mask(pixels, platform);
+   }
    ozone_icon_resolve(pixels);
    if (style == MENU_ART_MATERIAL)
       menu_art_material(pixels, platform);

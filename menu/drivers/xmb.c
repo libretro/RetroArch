@@ -4650,27 +4650,10 @@ static size_t xmb_core_mono_index(const char *display, unsigned platform)
       const char *family = menu_core_family(display);
       return family ? xmb_mono_find(family) : ARRAY_SIZE(xmb_mono_icons);
    }
-   /* Some core platform labels have no identically named playlist. */
-   switch (platform)
-   {
-      case MENU_PLATFORM_TI83:
-         return xmb_mono_find("Texas Instruments - TI-83.png");
-      case MENU_PLATFORM_IMAGE:
-         return xmb_mono_find("image.png");
-      case MENU_PLATFORM_CAMERA:
-         return xmb_mono_find("~core-CAPTURE");
-      case MENU_PLATFORM_AUDIO:
-         return xmb_mono_find(string_starts_with_size(display,
-               "Internet Radio", STRLEN_CONST("Internet Radio"))
-               ? "~core-RADIO" : "~core-DISC");
-      case MENU_PLATFORM_PCW:
-         return xmb_mono_find("~core-PCW");
-      case MENU_PLATFORM_X16:
-         return xmb_mono_find("~core-X16");
-   }
-   fill_pathname_join_delim(filename, menu_platform_names[platform],
-         "png", '.', sizeof(filename));
-   return xmb_mono_find(filename);
+   if (platform == MENU_PLATFORM_AUDIO && string_starts_with_size(display,
+            "Internet Radio", STRLEN_CONST("Internet Radio")))
+      return xmb_mono_find("~core-RADIO");
+   return menu_mono_index(platform);
 }
 
 static void xmb_bind_core_art(xmb_handle_t *xmb, const file_list_t *list)
@@ -4803,7 +4786,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
          fill_pathname_join_delim(filename, sysname, "png", '.', sizeof(filename));
          if (!xmb_mono_upload(mono, &node->icon, filename, supports_rgba)
                && (custom || !menu_core_art_upload(&node->icon,
-                     menu_system_platform(sysname), style, &scratch)))
+                     menu_playlist_icon_id(sysname), style, &scratch)))
             xmb_playlist_file(mono, &node->icon, iconpath, filename,
                   "default.png", supports_rgba);
 

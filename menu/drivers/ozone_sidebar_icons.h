@@ -877,7 +877,9 @@ static void ozone_settings_mask(uint32_t *p, unsigned icon)
 
 static unsigned ozone_system_shape(const char *name)
 {
-   unsigned platform = menu_system_platform(name);
+   unsigned platform = menu_playlist_icon_id(name);
+   if (platform >= MENU_PLATFORM_COUNT)
+      return OZ_SYS_CPC + platform; /* Skip the pointer sentinel. */
    return platform ? OZ_SYS_CPC + platform - 1 : OZONE_SHAPE_LAST;
 }
 
@@ -892,9 +894,10 @@ static unsigned ozone_core_shape(const char *display)
 static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
 {
    unsigned i;
-   if (icon >= OZ_SYS_CPC && icon < OZONE_SHAPE_LAST)
+   if (icon >= OZ_SYS_CPC && icon != OZONE_SHAPE_LAST)
    {
-      menu_system_icon_render(p, icon - OZ_SYS_CPC + 1, MENU_ART_MONO);
+      unsigned id = icon - OZ_SYS_CPC + (icon < OZONE_SHAPE_LAST ? 1 : 0);
+      menu_system_icon_render(p, id, MENU_ART_MONO);
       return;
    }
    for (i = 0; i < OZONE_ICON_SIZE * OZONE_ICON_SIZE; i++)
