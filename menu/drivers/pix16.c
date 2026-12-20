@@ -3939,6 +3939,37 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
 static void pix16_order_refresh(pix16_t *pix);
 static const char *pix16_icon_of(const char *playlist);
 
+#include "pix16_dot_art.inc"
+
+/* Reconstruct the native 32x32 design before the usual crop, palette
+ * conversion and shine mask. Explicit user artwork bypasses this path. */
+static bool pix16_dot_render(const char *name, uint32_t *pixels)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(pix16_dot_programs); i++)
+   {
+      unsigned j;
+      if (!string_is_equal_noncase(name, pix16_dot_programs[i].name))
+         continue;
+      memset(pixels, 0, PIX16_DOT * PIX16_DOT * sizeof(*pixels));
+      for (j = 0; j < pix16_dot_programs[i].count; j++)
+      {
+         /* Five bits each for x, y, width-1 and height-1, then RGB index. */
+         uint32_t box = pix16_dot_boxes[pix16_dot_programs[i].start + j];
+         uint32_t color = pix16_dot_colors[box >> 20] | 0xff000000u;
+         unsigned x = box & 31, y = (box >> 5) & 31;
+         unsigned w = 1 + ((box >> 10) & 31);
+         unsigned h = 1 + ((box >> 15) & 31);
+         unsigned row, col;
+         for (row = y; row < y + h; row++)
+            for (col = x; col < x + w; col++)
+               pixels[row * PIX16_DOT + col] = color;
+      }
+      return true;
+   }
+   return false;
+}
+
 /* Tiles borrow entries until video reset. Inserting another icon must
  * never move them. A cached entry without pixels records a miss. */
 static const struct pix16_art *pix16_art_load(pix16_t *pix,
@@ -3971,24 +4002,20 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
    art->custom = custom;
    memcpy(art + 1, playlist_base, n + 1);
 
-   /* Render recognized platforms at high resolution, then retain a
-    * compact 64-pixel sprite in the same cache as custom Dot-Art. */
    if (!custom && playlist_base[0] != '@')
    {
-      unsigned platform = menu_system_platform(playlist_base);
-      if (platform)
+      uint32_t pixels[PIX16_DOT * PIX16_DOT];
+      if (pix16_dot_render(playlist_base, pixels))
       {
          memset(&ti, 0, sizeof(ti));
-         ti.width = ti.height = MENU_ART_SIZE;
-         ti.pixels = (uint32_t*)malloc(MENU_ART_SIZE * MENU_ART_SIZE * sizeof(uint32_t));
-         if (ti.pixels)
+         ti.width = ti.height = PIX16_DOT;
+         ti.pixels = pixels;
+         if (!pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT))
          {
-            menu_system_icon_render(ti.pixels, platform, MENU_ART_SPRITE);
-            ok = pix16_art_from_dot_art(pix, art, &ti, 64);
-            free(ti.pixels);
-            if (ok)
-               goto cache;
+            free(art);
+            return NULL;
          }
+         goto cache;
       }
    }
 
@@ -4064,6 +4091,26 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
       return NULL;
    }
 cache:
+   /* Keep native Dot-Art and explicit overrides. The grouped Arcade tile
+    * tries FBNeo next when Arcade.png is absent. */
+   if (!art->px && !custom && playlist_base[0] != '@'
+         && !string_is_equal_noncase(playlist_base, "Arcade"))
+   {
+      unsigned platform = menu_system_platform(playlist_base);
+      if (platform)
+      {
+         memset(&ti, 0, sizeof(ti));
+         ti.width = ti.height = MENU_ART_SIZE;
+         ti.pixels = (uint32_t*)malloc(MENU_ART_SIZE * MENU_ART_SIZE * sizeof(uint32_t));
+         if (ti.pixels)
+         {
+            menu_system_icon_render(ti.pixels, platform, MENU_ART_SPRITE);
+            pix16_art_from_dot_art(pix, art, &ti, 64);
+            free(ti.pixels);
+         }
+      }
+   }
+
    art->next = pix->arts[bucket];
    pix->arts[bucket] = art;
    return art->px ? art : NULL;
