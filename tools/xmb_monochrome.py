@@ -71,6 +71,49 @@ def trace(image):
             yield [(round(u*16), round(v*16)) for u, v in path]
 
 
+def box(x, y, w, h, r=0):
+    from math import cos, sin, pi
+    if not r:
+        return [(x, y), (x+w, y), (x+w, y+h), (x, y+h)]
+    points = []
+    for i, (cx, cy) in enumerate(((x+w-r, y+r), (x+w-r, y+h-r),
+                                  (x+r, y+h-r), (x+r, y+r))):
+        for j in range(9):
+            a = (i-1+j/8)*pi/2
+            points.append((cx+r*cos(a), cy+r*sin(a)))
+    return points
+
+def status_paths(name):
+    """Keep the original status margins on the 256-unit canvas."""
+    from math import cos, sin, pi
+
+    def arc(x, y, r, start, end, steps=12):
+        return [(x+r*cos(t*pi/2), y+r*sin(t*pi/2))
+                for t in (start+(end-start)*i/steps for i in range(steps+1))]
+
+    if name == "clock.png":
+        for radius in (28, 23):
+            yield arc(126, 118, radius, 0, 4, 96)[:-1]
+        # One continuous outline avoids even-odd cancellation at the elbow.
+        yield (arc(126, 103, 2.5, 2, 4) + arc(126, 118, 2.5, 0, 1)
+               + arc(114, 118, 2.5, 1, 3) + [(123.5, 115.5)])
+        return
+
+    # Integrate the terminal into the case to avoid a hairline seam.
+    yield (arc(122, 87, 3, 2, 3) + arc(130, 87, 3, 3, 4)
+           + [(133, 90)] + arc(135, 99, 9, 3, 4)
+           + arc(135, 137, 9, 0, 1) + arc(117, 137, 9, 1, 2)
+           + arc(117, 99, 9, 2, 3) + [(119, 90)])
+    yield box(112, 94, 28, 48, 5)
+    if name == "battery-charging.png":
+        yield [(129, 99), (116, 121), (124, 121),
+               (121, 137), (136, 114), (127, 114)]
+    else:
+        percent = 100 if name == "battery-full.png" else int(name[8:-4])
+        height = 40 * percent / 100
+        yield box(116, 138-height, 20, height, 3)
+
+
 def core_symbols():
     """Original Monochrome core family silhouettes on a 64-unit grid.
 
@@ -78,17 +121,6 @@ def core_symbols():
     a hole, and a third restores an island such as a speaker cone.
     """
     from math import cos, sin, pi
-
-    def box(x, y, w, h, r=0):
-        if not r:
-            return [(x, y), (x+w, y), (x+w, y+h), (x, y+h)]
-        points = []
-        for i, (cx, cy) in enumerate(((x+w-r, y+r), (x+w-r, y+h-r),
-                                      (x+r, y+h-r), (x+r, y+r))):
-            for j in range(9):
-                a = (i-1+j/8)*pi/2
-                points.append((cx+r*cos(a), cy+r*sin(a)))
-        return points
 
     def disc(x, y, r):
         return [(x+r*cos(i*pi/32), y+r*sin(i*pi/32)) for i in range(64)]
@@ -231,6 +263,11 @@ def wifi_settings(disconnect):
 
 
 def asset_paths(name):
+    if name == "clock.png" or name.startswith("battery-"):
+        for path in status_paths(name):
+            yield [(round(x*16), round(y*16)) for x, y in path]
+        return
+
     if name in ("signal-3.png", "signal-0.png"):
         for band in wifi_settings(name == "signal-0.png"):
             yield [(round(2048+(x-32)*46), round(2048+(y-32)*46))
