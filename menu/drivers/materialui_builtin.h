@@ -1934,20 +1934,39 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
    if (id == MUI_TEXTURE_BRIGHTNESS)
    {
-      /* Mirror one quadrant of the sun and its eight rays. */
+      /* Sample one octant at 8x8 coverage when creating the mask.
+       * Coordinates use sixteenths of a pixel. Each ray is a capsule
+       * with a 2.5 px radius and endpoints at 21.5 and 26.5 px. */
       for (y = 0; y < 32; y++)
-         for (x = 0; x < 32; x++)
+         for (x = 0; x <= y; x++)
          {
-            int dx = 2 * x + 1, dy = 2 * y + 1;
-            int r2 = dx * dx + dy * dy;
-            bool ray = r2 >= 40 * 40 && r2 < 56 * 56
-                  && (x < 3 || y < 3 || abs(x - y) < 4);
-            uint32_t color = ray || r2 < 29 * 29 ? 0xffffffffu :
-                  (r2 < 31 * 31 ? 0x7fffffffu : 0x00ffffffu);
+            int dx, dy;
+            unsigned coverage = 0;
+            uint32_t color;
+            for (dy = 16 * y + 1; dy < 16 * (y + 1); dy += 2)
+               for (dx = 16 * x + 1; dx < 16 * (x + 1); dx += 2)
+               {
+                  int along = dy < 344 ? 344 - dy : (dy > 424 ? dy - 424 : 0);
+                  int u = dx + dy;
+                  int v = dy - dx;
+                  /* Diagonal coordinates scale distances by sqrt(2). */
+                  int diag = u < 486 ? 486 - u : (u > 600 ? u - 600 : 0);
+                  if (dx * dx + dy * dy < 224 * 224
+                        || dx * dx + along * along < 40 * 40
+                        || v * v + diag * diag < 2 * 40 * 40)
+                     coverage++;
+               }
+            color = 0x00ffffffu | (((coverage * 255 + 32) / 64) << 24);
             pixels[(31 - y) * 64 + 31 - x] =
                   pixels[(31 - y) * 64 + 32 + x] = color;
             pixels[(32 + y) * 64 + 31 - x] =
                   pixels[(32 + y) * 64 + 32 + x] = color;
+            if (x == y)
+               continue;
+            pixels[(31 - x) * 64 + 31 - y] =
+                  pixels[(31 - x) * 64 + 32 + y] = color;
+            pixels[(32 + x) * 64 + 31 - y] =
+                  pixels[(32 + x) * 64 + 32 + y] = color;
          }
       return;
    }
