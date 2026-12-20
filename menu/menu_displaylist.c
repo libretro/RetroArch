@@ -3830,29 +3830,26 @@ static VIDEO_NOINLINE const char *menu_displaylist_lend_int(
 static unsigned menu_displaylist_parse_core_option_dropdown_list(
       file_list_t *info_list, const char *info_path)
 {
-   int j;
+   size_t j;
    char val_d[16];
    const char *val_d_row;
    unsigned count                  = 0;
    unsigned option_index           = 0;
-   unsigned checked                = 0;
-   bool checked_found              = false;
+   unsigned checked                = UINT_MAX;
+   uint32_t val_hash;
    core_option_manager_t *coreopts = NULL;
    struct core_option *option      = NULL;
    const char *val                 = NULL;
-   const char *lbl_enabled         = NULL;
-   const char *lbl_disabled        = NULL;
    const char *val_on_str          = NULL;
    const char *val_off_str         = NULL;
    const char *opt                 = NULL;
-   struct menu_state *menu_st      = menu_state_get_ptr();
 
    /* Fetch options */
    retroarch_ctl(RARCH_CTL_CORE_OPTIONS_LIST_GET, &coreopts);
 
    /* Path string has the format core_option_<opt_idx>
     * > Extract option index */
-   if (!coreopts || !info_path || !*info_path)
+   if (!info_list || !coreopts || !info_path || !*info_path)
       return 0;
    if (!(opt = strrchr(info_path, '_')))
       return 0;
@@ -3875,55 +3872,53 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
    if (!val || !*val)
       return 0;
 
-   lbl_enabled  = msg_hash_to_str(MENU_ENUM_LABEL_ENABLED);
-   lbl_disabled = msg_hash_to_str(MENU_ENUM_LABEL_DISABLED);
+   val_hash     = option->val_hashes[option->index];
    val_on_str   = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON);
    val_off_str  = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF);
 
+   if (option->vals->size > info_list->capacity)
+      file_list_reserve(info_list, option->vals->size);
+
    /* Loop over all option values */
-   for (j = 0; j < (int)option->vals->size; j++)
+   for (j = 0; j < option->vals->size; j++)
    {
-      const char *val_str       = option->vals->elems[j].data;
       const char *val_label_str = core_option_value_label(option, j);
 
       if (val_label_str && *val_label_str)
       {
-         if (string_is_equal(val_label_str, lbl_enabled))
+         if (*val_label_str == MENU_ENUM_LABEL_ENABLED_STR[0]
+               && string_is_equal(val_label_str, MENU_ENUM_LABEL_ENABLED_STR))
             val_label_str = val_on_str;
-         else if (string_is_equal(val_label_str, lbl_disabled))
+         else if (*val_label_str == MENU_ENUM_LABEL_DISABLED_STR[0]
+               && string_is_equal(val_label_str, MENU_ENUM_LABEL_DISABLED_STR))
             val_label_str = val_off_str;
 
-         /* The On/Off strings are already lent; a core's own label
-          * is copied into the region and lent, not strdup()ed */
-         if (     val_label_str != val_on_str
-               && val_label_str != val_off_str)
+         /* Core-owned labels must survive an option set change. */
+         if (val_label_str != val_on_str && val_label_str != val_off_str)
             val_label_str = menu_displaylist_lend_copy(
                   &menu_displaylist_setting_lend, val_label_str);
 
-         if (menu_entries_append(info_list,
-               val_label_str,
-               val_d_row,
-               MENU_ENUM_LABEL_NO_ITEMS,
-               MENU_SETTING_DROPDOWN_SETTING_CORE_OPTIONS_ITEM, j, 0, NULL))
-            count++;
-
-         if (!checked_found && string_is_equal(val_str, val))
+         if (menu_entries_append(info_list, val_label_str, val_d_row,
+               MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_SETTING_CORE_OPTIONS_ITEM,
+               j, 0, NULL))
          {
-            checked       = j;
-            checked_found = true;
+            /* Keep the first matching value for duplicates. Empty labels
+             * and failed appends do not occupy a displayed row. */
+            if (checked == UINT_MAX && option->val_hashes[j] == val_hash
+                  && string_is_equal(option->vals->elems[j].data, val))
+               checked = count;
+            count++;
          }
       }
    }
 
-   if (checked_found)
+   if (checked < count)
    {
-      menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
             info_list->list[checked].actiondata;
-
       if (cbs)
          cbs->checked = true;
-
-      menu_st->selection_ptr = checked;
+      menu_state_get_ptr()->selection_ptr = checked;
    }
 
    return count;
