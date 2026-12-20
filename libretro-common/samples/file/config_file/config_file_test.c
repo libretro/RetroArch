@@ -846,6 +846,40 @@ static void test_config_taken_getters(config_file_t *cfg, const char *key)
       abort();
 }
 
+static void test_config_prefixed_getters(void)
+{
+   static const char *inputs[] = {
+      "0", "00", "077", "077777777", "08", "0x", "0X", "0x1g",
+      "0xAf", "0XaBcDeF0", "0xffffffff", "0x100000000", "FFFFFFFF",
+      "aBcd", "-012", "-0x1", "+0x42", " 012", "0x1 ", "0x+1"
+   };
+   config_file_t *cfg = config_file_new_alloc();
+   unsigned i;
+   if (!cfg)
+      abort();
+   for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++)
+   {
+      unsigned base;
+      config_set_string(cfg, "key", inputs[i]);
+      for (base = 0; base <= 16; base += 16)
+      {
+         char *end;
+         unsigned long expected;
+         unsigned value = 42;
+         bool ok;
+         bool valid;
+         errno = 0;
+         expected = strtoul(inputs[i], &end, base);
+         valid = !errno && end != inputs[i] && !*end && expected <= UINT_MAX;
+         ok = base ? config_get_hex(cfg, "key", &value)
+                   : config_get_uint(cfg, "key", &value);
+         if (ok != valid || value != (valid ? (unsigned)expected : 42))
+            abort();
+      }
+   }
+   config_file_free(cfg);
+}
+
 static void test_config_decimal_getters(void)
 {
    config_file_t *cfg = config_file_new_alloc();
@@ -2555,6 +2589,7 @@ int main(void)
    test_config_file_borrowed_entry_lifecycle();
    test_config_file_take_string();
    test_config_userdata_arrays();
+   test_config_prefixed_getters();
    test_config_decimal_getters();
    test_config_take_string();
    test_config_entry_cached_lengths();

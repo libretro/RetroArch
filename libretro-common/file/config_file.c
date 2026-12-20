@@ -1913,8 +1913,34 @@ bool config_get_float(config_file_t *conf, const char *key, float *in)
    return true;
 }
 
+/* Callers limit the input to eight hex digits. ULONG_MAX asks
+ * for library conversion, including an exact match on 32-bit hosts. */
+static CONFIG_FILE_NOINLINE unsigned long config_hex_digits(
+      const char *s, size_t len)
+{
+   unsigned long val = 0;
+   if (!len)
+      return ULONG_MAX;
+   do
+   {
+      unsigned c = (unsigned char)*s++;
+      unsigned digit = c - '0';
+      if (digit > 9)
+      {
+         digit = c - 'a';
+         if (digit > 5)
+            digit = c - 'A';
+         if (digit > 5)
+            return ULONG_MAX;
+         digit += 10;
+      }
+      val = val * 16 + digit;
+   } while (--len);
+   return *s ? ULONG_MAX : val;
+}
+
 /* Nine decimal digits fit in long. LONG_MAX is outside that range
- * and requests the usual base-zero conversion for prefixes, whitespace,
+ * and requests the usual base-zero conversion for signed prefixes, whitespace,
  * a leading plus, unknown lengths and longer inputs. For negative
  * decimals the unsigned getters convert to the library result width
  * before checking the destination range, just as strtoul does. */
@@ -1944,12 +1970,36 @@ static CONFIG_FILE_NOINLINE long config_parse_decimal(
    return negative ? -val : val;
 }
 
-static INLINE long config_small_decimal(const struct config_entry_list *entry)
+/* The nine-character limit leaves at most seven hex digits or
+ * eight octal digits after the prefix. Both fit in signed long. */
+static long config_prefixed_integer(const char *s, size_t len)
+{
+   long val = 0;
+   if (*s == 'x' || *s == 'X')
+   {
+      unsigned long digits = config_hex_digits(s + 1, len - 1);
+      return digits == ULONG_MAX ? LONG_MAX : (long)digits;
+   }
+   do
+   {
+      unsigned digit = (unsigned char)*s++ - '0';
+      if (digit > 7)
+         return LONG_MAX;
+      val = val * 8 + digit;
+   } while (--len);
+   return *s ? LONG_MAX : val;
+}
+
+static INLINE long config_small_integer(const struct config_entry_list *entry)
 {
    if (!entry->value_len || entry->value_len > 9)
       return LONG_MAX;
    if (*entry->value == '0')
-      return entry->value[1] ? LONG_MAX : 0;
+   {
+      if (entry->value_len == 1)
+         return entry->value[1] ? LONG_MAX : 0;
+      return config_prefixed_integer(entry->value + 1, entry->value_len - 1);
+   }
    return config_parse_decimal(entry);
 }
 
@@ -1959,7 +2009,7 @@ bool config_get_int(config_file_t *conf, const char *key, int *in)
 
    if (entry && entry->value)
    {
-      long val = config_small_decimal(entry);
+      long val = config_small_integer(entry);
       errno = 0;
       if (val == LONG_MAX)
       {
@@ -1984,13 +2034,13 @@ static bool config_get_ulong(config_file_t *conf, const char *key,
       unsigned long *out)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
-   long decimal;
+   long parsed;
    if (!entry || !entry->value)
       return false;
    errno = 0;
-   decimal = config_small_decimal(entry);
-   if (decimal != LONG_MAX)
-      *out = (unsigned long)decimal;
+   parsed = config_small_integer(entry);
+   if (parsed != LONG_MAX)
+      *out = (unsigned long)parsed;
    else
    {
       char *end = NULL;
@@ -2023,10 +2073,10 @@ bool config_get_uint64(config_file_t *conf, const char *key, uint64_t *in)
    if (entry && entry->value)
    {
       uint64_t val;
-      long decimal = config_small_decimal(entry);
+      long parsed = config_small_integer(entry);
       errno = 0;
-      if (decimal != LONG_MAX)
-         val = (uint64_t)decimal;
+      if (parsed != LONG_MAX)
+         val = (uint64_t)parsed;
       else
       {
          char *end = NULL;
@@ -2058,13 +2108,24 @@ bool config_get_hex(config_file_t *conf, const char *key, unsigned *in)
 
    if (entry && entry->value)
    {
-      unsigned long  val;
-      char          *end = NULL;
+      const char *s = entry->value;
+      size_t len = entry->value_len;
+      unsigned long val;
       errno = 0;
-      val   = strtoul(entry->value, &end, 16);
-
-      if (errno != 0 || end == entry->value || *end != '\0')
-         return false;
+      if (len >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+      {
+         s += 2;
+         len -= 2;
+      }
+      val = len <= 8 && *s != '-' && *s != '+'
+            ? config_hex_digits(s, len) : ULONG_MAX;
+      if (val == ULONG_MAX)
+      {
+         char *end = NULL;
+         val = strtoul(entry->value, &end, 16);
+         if (errno != 0 || end == entry->value || *end != '\0')
+            return false;
+      }
 
       if (val > UINT_MAX)
          return false;
