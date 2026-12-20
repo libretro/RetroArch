@@ -402,8 +402,80 @@ def wifi_settings(disconnect):
         yield [(12, 12), (16, 8), (56, 48), (52, 52)]
 
 
+def media_tab():
+    # Mirror one continuous corner to keep all four edges symmetric.
+    corner = (curve((128, 20), (83, 20), (56, 23), (40, 40))
+              + curve((40, 40), (23, 56), (20, 83), (20, 128)))
+    left = corner + [(x, 256-y) for x, y in reversed(corner)]
+    return left + mirrored(left)
+
+
+def music_note():
+    # The stems meet both circular heads at the same chord. Follow
+    # their outside edges so there is no overlap at the joints.
+    return (arc(68, 196, 16, 0, 10/3, 60)
+            + arc(85, 68, 9, 2, 2.91)
+            + arc(177, 52, 7, 2.91, 4)
+            + arc(168, 180, 16, 0, 10/3, 60)
+            + arc(169, 89, 7, 0, -1.09)
+            + arc(93, 103, 9, 2.91, 2))
+
+
+def browser_paths(name):
+    if name in ("images.png", "musics.png", "movies.png"):
+        yield media_tab()
+
+    if name == "file.png":
+        yield (arc(80, 64, 8, 2, 3) + [(144, 56), (184, 96)]
+               + arc(176, 192, 8, 0, 1) + arc(80, 192, 8, 1, 2))
+        yield [(136, 64), (176, 104)] + arc(144, 96, 8, 1, 2)
+    elif name in ("folder.png", "menu_browser.png"):
+        yield ([(64, 108)] + arc(80, 84, 16, 2, 3)
+               + arc(112, 84, 16, 3, 4) + arc(176, 100, 16, 3, 4)
+               + [(192, 108)])
+        left = arc(56, 124, 8, 3, 1.82) + arc(73, 180, 8, 1.82, 1)
+        yield left + mirrored(left)
+    elif name == "zip.png":
+        yield box(72, 56, 112, 144, 8)
+        for y in (72, 136):
+            yield box(88, y, 80, 48, 2)
+            yield box(96, y+8, 64, 32, 1)
+            yield box(120, y+16, 16, 8, 1)
+    elif name == "image.png":
+        yield box(64, 56, 128, 144, 8)
+        yield box(72, 64, 112, 112, 4)
+        yield arc(100, 92, 12, 0, 4, 48)[:-1]
+        yield [(80, 168), (80, 148), (108, 128), (120, 140),
+               (144, 116), (176, 140), (176, 168)]
+    elif name in ("music.png", "musics.png"):
+        yield music_note()
+    elif name in ("movie.png", "menu_video.png"):
+        yield box(52, 76, 152, 104, 8)
+        yield box(84, 84, 88, 88, 4)
+        yield [(116, 112), (148, 128), (116, 144)]
+        for x in (60, 180):
+            for y in range(84, 157, 24):
+                yield box(x, y, 16, 16, 4)
+    elif name == "disc.png":
+        for radius in (96, 36, 28, 12):
+            yield arc(128, 128, radius, 0, 4, max(48, radius*2))[:-1]
+    elif name == "images.png":
+        yield (arc(64, 88, 16, 2, 3) + arc(128, 72, 16, 2, 3)
+               + arc(176, 72, 16, 3, 4) + arc(192, 88, 16, 3, 4)
+               + arc(192, 168, 16, 0, 1) + arc(64, 168, 16, 1, 2))
+        yield arc(72, 96, 8, 0, 4, 40)[:-1]
+        for radius in (40, 24):
+            yield arc(152, 128, radius, 0, 4, 96)[:-1]
+    elif name == "movies.png":
+        yield from playback_paths("menu_record.png")
+
+
 def asset_paths(name):
-    if name == "menu_hourglass.png":
+    if name in ("file.png", "folder.png", "menu_browser.png", "zip.png",
+                "image.png", "music.png", "movie.png", "menu_video.png",
+                "disc.png", "images.png", "musics.png", "movies.png"):
+        paths = browser_paths(name)
+    elif name == "menu_hourglass.png":
         paths = hourglass_paths()
     elif name == "menu_achievements.png":
         paths = trophy_paths()
