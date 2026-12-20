@@ -109,10 +109,44 @@ static int qstrcmp_plain_noext(const void *a_, const void *b_)
 {
    const struct string_list_elem *a = (const struct string_list_elem*)a_;
    const struct string_list_elem *b = (const struct string_list_elem*)b_;
-   size_t la      = dir_list_stem_len(a->data, strlen(a->data));
-   size_t lb      = dir_list_stem_len(b->data, strlen(b->data));
-   size_t len     = la < lb ? la : lb;
-   int rv         = dir_list_casecmp(a->data, b->data, len);
+   const char *x = a->data;
+   const char *y = b->data;
+   size_t i = 0, start = 0;
+   int rv;
+   size_t la, lb;
+
+   /* A mismatch before the first dot in a component decides the
+    * order immediately. Otherwise the last shared dot might end
+    * either stem, so compare the suffixes starting there. */
+   for (;; i++)
+   {
+      int cx = (unsigned char)x[i];
+      int cy = (unsigned char)y[i];
+      if (cx != cy)
+      {
+         if (cx == '.' || cy == '.')
+            break;
+         rv = tolower(cx) - tolower(cy);
+         if (rv)
+         {
+            if (!start)
+               return rv;
+            break;
+         }
+      }
+      else if (!cx)
+         return 0;
+      else if (cx == '.')
+         start = i + 1;
+      else if (dir_list_is_separator(cx))
+         start = 0;
+   }
+   i = start ? start - 1 : i;
+   x += i;
+   y += i;
+   la = dir_list_stem_len(x, strlen(x));
+   lb = dir_list_stem_len(y, strlen(y));
+   rv = dir_list_casecmp(x, y, la < lb ? la : lb);
    if (rv != 0)
       return rv;
    if (la != lb)
