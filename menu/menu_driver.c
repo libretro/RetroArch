@@ -4297,6 +4297,10 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
 #ifdef HAVE_AUDIOMIXER
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_SOUNDS_LIST_STR)
 #endif
+#ifdef HAVE_THREADS
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_THREADING_SETTINGS_LIST_STR)
+#endif
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MIDI_SETTINGS_LIST_STR)
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_SYNCHRONIZATION_SETTINGS_LIST_STR);
       return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
           && (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_OUTPUT_SETTINGS_LIST_STR)
@@ -5527,6 +5531,19 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_GATED:
       case MENU_ENUM_LABEL_FRAME_TIME_COUNTER_AUTO_RESET:
          return 236;
+      case MENU_ENUM_LABEL_MIDI_OUTPUT:
+      case MENU_ENUM_LABEL_MIDI_INPUT:
+         return 240;
+#ifdef HAVE_THREADS
+      case MENU_ENUM_LABEL_AUDIO_THREADED_PIPELINE:
+      case MENU_ENUM_LABEL_AUDIO_PIPELINE_FILL_CAP:
+         return 241;
+      case MENU_ENUM_LABEL_AUDIO_THREAD_PRIORITY:
+#ifdef HAVE_WASAPI
+      case MENU_ENUM_LABEL_AUDIO_WASAPI_MMCSS:
+#endif
+         return 242;
+#endif
 #ifdef HAVE_ONLINE_UPDATER
       case MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL:
       case MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL:
