@@ -140,7 +140,10 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
 #ifdef STB_FONT_STROKES
       if ((self->strokes = stroke_init(font_size, &self->cell_dims,
                   &self->line_metrics)))
+      {
+         self->strokes->face = face_index;
          return self;
+      }
 #endif
       /* The small face needs no additional allocation. */
       if (!font_rasterizer_stb_init_builtin(self, font_size))

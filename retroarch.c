@@ -1851,12 +1851,16 @@ static font_preload_t *menu_preload_fonts(const settings_t *settings)
    {
       if (*settings->paths.path_menu_ozone_font)
          return font_driver_preload_begin(settings->paths.path_menu_ozone_font, NULL);
+#ifdef FONT_DRIVER_HAS_STROKES
+      return NULL;
+#else
       if (!lang)
       {
          fill_pathname_join_special(second, assets, "ozone" PATH_DEFAULT_SLASH() "bold.ttf", sizeof(second));
          fill_pathname_join_special(first, assets, "ozone" PATH_DEFAULT_SLASH() "regular.ttf", sizeof(first));
          return font_driver_preload_begin(second, first);
       }
+#endif
    }
    else
 #endif

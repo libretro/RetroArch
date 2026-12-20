@@ -146,6 +146,48 @@ int main(void)
 
    test_bloom();
 
+#ifdef FONT_DRIVER_HAS_STROKES
+   {
+      unsigned face, c;
+      unsigned ink[2] = {0, 0};
+      int advances[95];
+      const char *paths[3] = { NULL, FONT_DRIVER_BOLD, FONT_DRIVER_MONO };
+      for (face = 0; face < 3; face++)
+      {
+         last_read_path = NULL;
+         ok = font_renderer_create_default(&drv, &handle,
+               paths[face], 32, FONT_ATLAS_FORMAT_A8);
+         CHECK(ok && !last_read_path, "built-in text avoids file reads");
+         if (!ok)
+            return 1;
+         for (c = 32; c <= 126; c++)
+         {
+            const struct font_glyph *g = drv->get_glyph(handle, c);
+            if (!g)
+               return 1;
+            if (!face)
+               advances[c - 32] = g->advance_x;
+            else if (face == 1)
+               CHECK(g->advance_x == advances[c - 32], "bold preserves layout");
+            else
+               CHECK(g->advance_x == 18, "statistics use equal ASCII columns");
+            if (face < 2 && c == 'A')
+            {
+               const struct font_atlas *at = drv->get_atlas(handle);
+               unsigned x, y;
+               for (y = 0; y < VIDEO_SCALE_H(g->dims); y++)
+                  for (x = 0; x < VIDEO_SCALE_W(g->dims); x++)
+                     ink[face] += coverage(at, VIDEO_SCALE_W(g->atlas_pos) + x,
+                           VIDEO_SCALE_H(g->atlas_pos) + y);
+            }
+         }
+         drv->free(handle);
+         handle = NULL;
+      }
+      CHECK(ink[1] > ink[0], "bold strokes add coverage");
+   }
+#endif
+
    /* 1. a path whose bytes are junk: stb must reject them, and
     *    create_default must free the buffer it read. */
    ok = font_renderer_create_default(&drv, &handle,

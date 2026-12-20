@@ -1308,6 +1308,9 @@ static void gfx_widgets_layout(
             is_threaded, p_dispwidget->ozone_bold_font_path, BASE_FONT_SIZE);
 
       /* Create msg_queue font */
+#ifdef FONT_DRIVER_HAS_STROKES
+      font_file[0] = '\0';
+#else
       {
          const char *lang_font = font_driver_language_font_file();
 
@@ -1318,6 +1321,7 @@ static void gfx_widgets_layout(
             strlcpy(font_file, p_dispwidget->ozone_regular_font_path,
                   sizeof(font_file));
       }
+#endif
       gfx_widgets_font_init(p_disp, p_dispwidget,
             &p_dispwidget->gfx_widget_fonts.msg_queue,
             is_threaded, font_file, MSG_QUEUE_FONT_SIZE);
@@ -2855,12 +2859,18 @@ bool gfx_widgets_init(
             dir_assets,
             "ozone",
             sizeof(p_dispwidget->ozone_path));
+#ifdef FONT_DRIVER_HAS_STROKES
+      p_dispwidget->ozone_regular_font_path[0] = '\0';
+      strlcpy(p_dispwidget->ozone_bold_font_path, FONT_DRIVER_BOLD,
+            sizeof(p_dispwidget->ozone_bold_font_path));
+#else
       fill_pathname_join_special(p_dispwidget->ozone_regular_font_path,
             p_dispwidget->ozone_path, "regular.ttf",
             sizeof(p_dispwidget->ozone_regular_font_path));
       fill_pathname_join_special(p_dispwidget->ozone_bold_font_path,
             p_dispwidget->ozone_path, "bold.ttf",
             sizeof(p_dispwidget->ozone_bold_font_path));
+#endif
       fill_pathname_join_special(
             theme_path,
             p_dispwidget->xmb_path,
