@@ -762,8 +762,133 @@ def settings_paths(name):
             yield box(120, 156, 16, 16)
 
 
+def rotate_pad(path, turns):
+    for _ in range(turns):
+        path = [(256-y, x) for x, y in path]
+    return path
+
+
+def stick_arrow():
+    return (arc(118, 114, 2, 1, 2) + [(116, 96)]
+            + arc(106, 94, 2, 1, 2.43) + arc(128, 66, 2, 2.43, 3.57)
+            + arc(150, 94, 2, 3.57, 5) + [(140, 96)]
+            + arc(138, 114, 2, 0, 1))
+
+
+def direction_paths(control):
+    # Draw Up once. Rotating the whole mask also rotates its cutouts.
+    if control == "DPAD":
+        arm = arc(110, 62, 10, 2, 3) + arc(146, 62, 10, 3, 4) + [(156, 100)]
+        yield [point for i in range(4) for point in rotate_pad(arm, i)]
+        yield (arc(194, 110, 2, 3, 4) + arc(194, 146, 2, 0, 1)
+               + [(148, 148)] + arc(146, 194, 2, 0, 1)
+               + arc(110, 194, 2, 1, 2) + [(108, 148)]
+               + arc(62, 146, 2, 1, 2) + arc(62, 110, 2, 2, 3))
+    elif control == "BTN":
+        for x, y in ((128, 72), (72, 128), (184, 128), (128, 184)):
+            yield arc(x, y, 32, 0, 4, 96)[:-1]
+            if y != 72:
+                yield arc(x, y, 24, 0, 4, 80)[:-1]
+    else:
+        from math import sqrt
+        d = 36/sqrt(2)
+        yield stick_arrow()
+        yield arc(128, 144, 24, 0, 4, 80)[:-1]
+        yield (arc(128, 152, 40, -0.5, 2.5, 80)
+               + arc(128-d, 152-d, 4, 2.5, 4.5, 16)
+               + arc(128, 152, 32, 2.5, -0.5, 80)
+               + arc(128+d, 152-d, 4, 1.5, 3.5, 16))
+
+
+def shoulder_paths(trigger):
+    # Left controller profile. The unselected button has an inset.
+    yield (curve((111, 43), (141, 51), (140, 51), (167, 53))
+           + curve((167, 53), (166, 81), (166, 108), (167, 137))
+           + curve((167, 137), (139, 135), (136, 135), (111, 123))
+           + curve((111, 123), (108, 94), (108, 72), (111, 43)))
+    yield (curve((86, 140), (107, 148), (145, 154), (181, 157))
+           + [(183, 213)] + curve((183, 213), (137, 211), (118, 204), (81, 196))
+           + curve((81, 196), (69, 184), (71, 154), (86, 140)))
+    if trigger:
+        yield (curve((88, 149), (114, 157), (143, 162), (173, 164))
+               + [(175, 204)] + curve((175, 204), (139, 202), (111, 195), (86, 189))
+               + curve((86, 189), (79, 177), (80, 161), (88, 149)))
+    else:
+        yield (curve((119, 54), (134, 58), (144, 59), (159, 60))
+               + [(159, 128)] + curve((159, 128), (140, 127), (133, 124), (119, 118))
+               + curve((119, 118), (117, 96), (117, 76), (119, 54)))
+
+
+def input_paths(key):
+    if key == "STCK-P":
+        yield [(256-x, 192-y) for x, y in stick_arrow()]
+        yield (arc(108, 143, 8, 1, 3) + arc(148, 143, 8, 3, 5)
+               + [(134, 151), (134, 160)] + arc(160, 168, 8, 3, 5)
+               + arc(96, 168, 8, 1, 3) + [(122, 160), (122, 151)])
+    elif key.startswith(("DPAD-", "STCK-", "BTN-")):
+        control, direction = key.split("-")
+        for path in direction_paths(control):
+            yield rotate_pad(path, "URDL".index(direction))
+    elif key in ("LB", "RB", "LT", "RT"):
+        for path in shoulder_paths(key[1] == "T"):
+            yield mirrored(path) if key[0] == "R" else path
+    elif key in ("SELECT", "START"):
+        for x in (64, 136):
+            yield box(x, 112, 56, 32, 16)
+        yield box(144 if key == "SELECT" else 72, 120, 40, 16, 8)
+    elif key == "MOUSE":
+        button = (curve((92, 112), (91, 85), (90, 73), (126, 72))
+                  + arc(128, 88, 8, 2.84, 2) + arc(128, 96, 8, 2, 1.16)
+                  + [(126, 113.5)])
+        yield button
+        yield mirrored(button)
+        yield (curve((92, 116), (116, 118), (140, 118), (164, 116))
+               + arc(128, 156, 36, 0, 2, 80))
+    elif key == "ADC":
+        top = [(48, 123)]
+        for x, w in ((140, 8), (164, 16), (196, 8)):
+            top.extend([(x, 123), (x, 96), (x+w, 96), (x+w, 123)])
+        yield (top + [(208, 123), (208, 131)]
+               + curve((131, 131), (120, 154), (110, 168), (96, 168))
+               + curve((96, 168), (82, 168), (72, 154), (61, 131)) + [(48, 131)])
+    elif key == "BIND_ALL":
+        for i in range(3):
+            yield box(88-8*i, 72+16*i, 80+16*i, 12 if i < 2 else 80)
+        for radius in (32, 28):
+            yield arc(128, 144, radius, 0, 4, 96)[:-1]
+        yield (arc(112, 149, 3, 1.5, 3.5) + [(121, 154)]
+               + arc(144, 133, 3, 2.5, 4.5) + [(121, 162)])
+    elif key == "TURBO":
+        # A single outer edge keeps the three stacked arrows solid.
+        left = []
+        for y in (72, 96, 120):
+            left.extend(arc(106, y, 4, 3, 1.58))
+            if y != 120:
+                left.append((117, y+20))
+        yield left + arc(128, 148, 4, 1.58, 0.42) + mirrored(left)
+        foot = arc(92, 172, 4, 1, 3) + curve((96, 168), (104, 158), (112, 156), (128, 156))
+        yield foot + mirrored(foot)
+    elif key == "LGUN":
+        slide = [(40, 104), (49, 85), (65, 90), (145, 89), (141, 96)]
+        for x in range(147, 167, 5):
+            slide.extend([(x, 87), (x+3, 87), (x-3, 96), (x-1, 96)])
+        yield (slide + [(168, 86), (195, 86), (199, 82), (211, 89),
+                        (217, 89), (221, 97), (215, 109)]
+               + curve((215, 109), (197, 106), (190, 118), (201, 129))
+               + curve((201, 129), (214, 141), (222, 155), (222, 172))
+               + curve((222, 172), (211, 172), (200, 170), (188, 166))
+               + [(188, 161), (170, 128), (153, 128), (157, 124), (157, 116),
+                  (103, 112), (100, 107), (49, 107), (47, 104)])
+        yield [(160, 116), (162, 116), (167, 125), (159, 125)]
+        yield (curve((172, 120), (195, 126), (214, 145), (217, 167))
+               + [(197, 164)])
+        yield arc(51, 89, 1.6, 0, 4, 24)[:-1]
+
+
 def asset_paths(name):
-    if name in ("menu_drivers.png", "menu_latency.png", "menu_network.png",
+    if name.startswith("input_"):
+        paths = input_paths(name[6:-4])
+    elif name in ("menu_drivers.png", "menu_latency.png", "menu_network.png",
                 "menu_saving.png", "menu_updater.png", "menu_log.png",
                 "menu_osd.png", "menu_ui.png", "menu_playlist.png", "menu_stream.png"):
         paths = system_settings_paths(name)
