@@ -1376,6 +1376,9 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 #ifdef HAVE_ONLINE_UPDATER
       case MUI_TEXTURE_EXPERIMENTAL:
 #endif
+#if HAVE_CLOUDSYNC
+      case MUI_TEXTURE_CLOUD:
+#endif
       case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:
       case MUI_TEXTURE_CAMERA:
@@ -1914,6 +1917,54 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                row[31 - inner] = row[32 + inner] = edge ^ 0xff000000u;
          }
       }
+      return;
+   }
+#endif
+
+#if HAVE_CLOUDSYNC
+   if (id == MUI_TEXTURE_CLOUD)
+   {
+      /* Mirror the cloud about its centre. Above the base, use the
+       * union of the two circular outlines at each sample. */
+      mui_icon_category_clear(pixels);
+      for (y = 12; y < 52; y++)
+         for (x = 0; x < 28; x++)
+         {
+            unsigned hits = 16;
+            uint32_t color;
+            if (y < 39 || x >= 15)
+            {
+               int dx, dy;
+               int ay = y < 29 ? 28 - y : y - 29;
+               int by = y < 39 ? 38 - y : y - 39;
+               int bx = x < 15 ? 14 - x : x - 15;
+               int head = x * x + ay * ay;
+               int side = bx * bx + by * by;
+               /* Sample only pixels straddling a circular boundary. */
+               if (head >= 17 * 17 && side >= 13 * 13)
+                  continue;
+               if (head + 2 * (x + ay + 1) <= 17 * 17
+                     || side + 2 * (bx + by + 1) <= 13 * 13)
+               {
+                  pixels[y * 64 + 31 - x] = pixels[y * 64 + 32 + x] = 0xffffffffu;
+                  continue;
+               }
+               hits = 0;
+               for (dy = 8 * y + 1; dy < 8 * (y + 1); dy += 2)
+                  for (dx = 8 * x + 1; dx < 8 * (x + 1); dx += 2)
+                  {
+                     int a = dy - 8 * 29;
+                     int b = dy - 8 * 39;
+                     int c = dx - 8 * 15;
+                     hits += dx * dx + a * a < 136 * 136
+                           || c * c + b * b < 104 * 104;
+                  }
+            }
+            if (!hits)
+               continue;
+            color = 0x00ffffffu | (((hits * 255 + 8) / 16) << 24);
+            pixels[y * 64 + 31 - x] = pixels[y * 64 + 32 + x] = color;
+         }
       return;
    }
 #endif
@@ -3041,6 +3092,9 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_RECORDING:
 #ifdef HAVE_ONLINE_UPDATER
       case MUI_TEXTURE_EXPERIMENTAL:
+#endif
+#if HAVE_CLOUDSYNC
+      case MUI_TEXTURE_CLOUD:
 #endif
       case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:
