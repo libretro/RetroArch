@@ -4289,6 +4289,11 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
 #endif
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST_STR)
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR);
+#ifdef HAVE_TRANSLATE
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST_STR))
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AI_SERVICE_SETTINGS_LIST_STR)
+             && config_get_ptr()->bools.ai_service_enable;
+#endif
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
 #ifdef HAVE_MICROPHONE
@@ -5557,6 +5562,17 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE:
       case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_COMPRESS:
          return 239;
+#endif
+#ifdef HAVE_TRANSLATE
+      case MENU_ENUM_LABEL_AI_SERVICE_ENABLE:
+      case MENU_ENUM_LABEL_AI_SERVICE_MODE:
+         return 243;
+      case MENU_ENUM_LABEL_AI_SERVICE_URL:
+      case MENU_ENUM_LABEL_AI_SERVICE_BACKEND:
+         return 244;
+      case MENU_ENUM_LABEL_AI_SERVICE_SOURCE_LANG:
+      case MENU_ENUM_LABEL_AI_SERVICE_TARGET_LANG:
+         return 245;
 #endif
       default:
          return 7;
