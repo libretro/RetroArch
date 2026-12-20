@@ -11055,6 +11055,26 @@ error:
       xmb_hide_fullscreen_thumbnails(xmb, false);
 }
 
+static void xmb_draw_settings_backdrop(xmb_handle_t *xmb,
+      const video_frame_info_t *video, void *userdata, gfx_display_t *display)
+{
+   float distance;
+   float alpha;
+   if (!video->menu.backdrop_blur || xmb->context_active
+         || xmb->context_closing || xmb->media.view.settings_preview
+         || video->menu.msgbox || menu_input_dialog_get_display_kb()
+         || *MENU_STATE_TEXT(menu_state_get_ptr()->driver_data)
+         || xmb_get_system_tab(xmb, (unsigned)xmb->categories_selection_ptr)
+               != XMB_SYSTEM_TAB_SETTINGS || xmb->icon_size <= 0)
+      return;
+
+   /* Follow the existing submenu slide, including its return to the root. */
+   distance = xmb->icon_size * (xmb->use_ps3_layout ? 2.2f : 1.4f);
+   alpha = MIN(1.0f, MAX(0.0f, -xmb->x / distance)) * xmb->alpha;
+   gfx_display_draw_blur(display, userdata, video->dims, 0, 0,
+         video->dims, alpha, 0);
+}
+
 static void xmb_frame(void *data, video_frame_info_t *video_info)
 {
    math_matrix_4x4 mymat               = {{ 0.0f }};
@@ -11280,6 +11300,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             xmb->bg_file_path != NULL,
             coord_black,
             coord_white);
+
+   xmb_draw_settings_backdrop(xmb, video_info, userdata, p_disp);
 
    selection = menu_st->selection_ptr;
 

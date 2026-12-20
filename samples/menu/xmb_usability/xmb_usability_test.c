@@ -2433,6 +2433,71 @@ static void xmb_test_context_blur(xmb_handle_t *xmb)
    xmb_context_clear(xmb);
 }
 
+static void xmb_test_settings_backdrop(void)
+{
+   static xmb_handle_t handle;
+   video_frame_info_t video = {0};
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = display->dispctx;
+   unsigned layout;
+   memset(&handle, 0, sizeof(handle));
+   handle.tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
+   handle.alpha = 0.8f;
+   handle.icon_size = 100;
+   video.menu.backdrop_blur = true;
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   backend.blur_rect = xmb_test_blur_rect;
+   display->dispctx = &backend;
+   blur_available = true;
+   for (layout = 0; layout < 2; layout++)
+   {
+      float distance = layout ? 220.0f : 140.0f;
+      handle.use_ps3_layout = layout != 0;
+      handle.x = 0;
+      blur_calls = 0;
+      xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+      CHECK(!blur_calls, "Settings root keeps the background sharp");
+      handle.x = -distance * 0.5f;
+      xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+      CHECK(blur_calls == 1 && fabsf(blur_alpha - 0.4f) < 0.0001f
+            && !blur_x && !blur_y && blur_dims == video.dims && !blur_dim,
+            "Settings blur follows the submenu slide without darkening");
+      handle.x = -distance * 2;
+      xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+      CHECK(blur_calls == 2 && blur_alpha == handle.alpha,
+            "deeper Settings lists keep a bounded full-frame blur");
+      handle.x = -distance * 0.25f;
+      xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+      CHECK(blur_calls == 3 && fabsf(blur_alpha - 0.2f) < 0.0001f,
+            "returning to Settings root fades the same backdrop out");
+   }
+   blur_calls = 0;
+   video.menu.backdrop_blur = false;
+   xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+   video.menu.backdrop_blur = true;
+   video.menu.msgbox = "modal";
+   xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+   video.menu.msgbox = NULL;
+   handle.context_active = true;
+   xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+   handle.context_active = false;
+   handle.media.view.settings_preview = true;
+   xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+   handle.media.view.settings_preview = false;
+   handle.tabs[0] = XMB_SYSTEM_TAB_MAIN;
+   xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+   handle.categories_selection_ptr = 1;
+   xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+   CHECK(!blur_calls, "disabled blur, modals, previews and other categories bypass Settings blur");
+   handle.categories_selection_ptr = 0;
+   handle.tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
+   backend.blur_rect = NULL;
+   xmb_draw_settings_backdrop(&handle, &video, NULL, display);
+   CHECK(!blur_calls, "unsupported drivers retain the ordinary Settings background");
+   display->dispctx = saved;
+}
+
 static void xmb_test_status(xmb_handle_t *xmb)
 {
    static const unsigned sizes[][2] = {{320,240},{1280,720},{1920,1080},{3840,2160}};
@@ -2881,6 +2946,7 @@ int main(int argc, char **argv)
    file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
    xmb_test_browser_preview(xmb, &lists);
+   xmb_test_settings_backdrop();
    xmb_test_status(xmb);
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
