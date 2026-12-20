@@ -9705,60 +9705,52 @@ static size_t setting_get_string_representation_shader_subframes(
 static size_t setting_get_string_representation_video_frame_delay(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   size_t _len                    = 0;
-   settings_t *settings           = config_get_ptr();
-   video_driver_state_t *video_st = video_state_get_ptr();
-   struct menu_state *menu_st     = menu_state_get_ptr();
-   const char *label              = NULL;
-   unsigned int value;
-   file_list_t *menu_stack;
+   settings_t *settings = config_get_ptr();
+   unsigned value, delay;
+   bool automatic;
 
    if (!setting || !settings)
       return 0;
 
    value = *setting->value.target.unsigned_integer;
+   automatic = settings->bools.video_frame_delay_auto;
+   delay = value < 20 ? value
+         : (unsigned)(1 / settings->floats.video_refresh_rate * 1000 * (value / 100.0f));
 
-   menu_stack = MENU_LIST_GET(menu_st->entries.list, 0);
-   if (menu_stack && menu_stack->size)
-      label = menu_stack->list[menu_stack->size - 1].label;
-
-   /* Non-automatic and dropdown list */
-   if (     !settings->bools.video_frame_delay_auto
-         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_STR))
+   /* Only the automatic setting outside the dropdown shows effective delay. */
+   if (automatic)
    {
-      if (value == 0)
-         _len = snprintf(s, len, "%s",
-               (settings->bools.video_frame_delay_auto)
-                  ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_AUTOMATIC)
-                  : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF));
-      else if (value >= 20)
-         _len = snprintf(s, len, "%u%% (%ums)",
-               value,
-               (unsigned)(1 / settings->floats.video_refresh_rate * 1000 * (value / 100.0f)));
-      else
-         _len = setting_format_unit(s, len, value, "ms", false);
-      return _len;
+      struct menu_state *menu_st = menu_state_get_ptr();
+      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      if (!stack || !stack->size || !string_is_equal(
+               stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_STR))
+      {
+         unsigned effective = video_state_get_ptr()->frame_delay_effective;
+         const char *label = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_EFFECTIVE);
+         if (!value)
+            return snprintf(s, len, "%s (%ums %s)",
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_AUTOMATIC),
+                  effective, label);
+         if (value >= 20)
+            return snprintf(s, len, "%u%% (%ums, %ums %s)",
+                  value, delay, effective, label);
+         return snprintf(s, len, "%ums (%ums %s)", value, effective, label);
+      }
    }
 
-   /* Automatic delay also shows current effective delay */
-   if (value == 0)
-      _len = snprintf(s, len, "%s (%ums %s)",
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_AUTOMATIC),
-            video_st->frame_delay_effective,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_EFFECTIVE));
-   else if (value >= 20)
-      _len = snprintf(s, len, "%u%% (%ums, %ums %s)",
-            value,
-            (unsigned)(1 / settings->floats.video_refresh_rate * 1000 * (value / 100.0f)),
-            video_st->frame_delay_effective,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_EFFECTIVE));
-   else
-      _len = snprintf(s, len, "%ums (%ums %s)",
-            value,
-            video_st->frame_delay_effective,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_EFFECTIVE));
-
-   return _len;
+   if (!value)
+      return setting_copy_message(automatic
+            ? MENU_ENUM_LABEL_VALUE_VIDEO_FRAME_DELAY_AUTOMATIC
+            : MENU_ENUM_LABEL_VALUE_OFF, s, len);
+   if (value < 20)
+      return setting_format_unit(s, len, value, "ms", false);
+   {
+      size_t n = setting_format_unit(s, len, value, "% (", false);
+      if (n >= len)
+         return n + setting_format_unit(NULL, 0, delay, "ms)", false);
+      return n + setting_format_unit(s + n, len - n, delay, "ms)", false);
+   }
 }
 
 static size_t setting_get_string_representation_uint_video_fse_negotiation(
@@ -10335,9 +10327,24 @@ static size_t setting_get_string_representation_uint_autosave_interval(
             ? MENU_ENUM_LABEL_VALUE_TIME_UNIT_SECONDS_SINGLE
             : MENU_ENUM_LABEL_VALUE_SECONDS), true);
 
-   /* Durations can exceed a day. Keep the hours unbounded. */
-   return snprintf(s, len, "%u:%02u:%02u",
-         seconds / 3600, seconds / 60 % 60, seconds % 60);
+   /* Hours can exceed two digits. Only minutes and seconds are fixed. */
+   {
+      unsigned hours = seconds / 3600;
+      size_t n = setting_format_uint(s, len, hours);
+      unsigned minutes = seconds / 60 % 60;
+      seconds %= 60;
+      if (n + 6 >= len)
+         return snprintf(s, len, "%u:%02u:%02u",
+               hours, minutes, seconds);
+      s[n]     = ':';
+      s[n + 1] = '0' + minutes / 10;
+      s[n + 2] = '0' + minutes % 10;
+      s[n + 3] = ':';
+      s[n + 4] = '0' + seconds / 10;
+      s[n + 5] = '0' + seconds % 10;
+      s[n + 6] = '\0';
+      return n + 6;
+   }
 }
 #endif
 

@@ -21396,6 +21396,10 @@ static bool menu_displaylist_ctl_internal(
 
                                     if (!keyboard || val == orig_value)
                                        len = setting->actions->repr(setting, row, sizeof(val_s));
+                                    /* Pool overflow copies when a long range
+                                     * exhausts the shared dropdown buffer. */
+                                    if (row == val_s && !info->list->strings)
+                                       file_list_set_strings(info->list, 0);
                                     menu_displaylist_lend_repr(row, len);
                                     label = row;
                                  }
