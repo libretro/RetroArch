@@ -16644,15 +16644,20 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
    return &shapes[id];
 }
 
-void menu_button_glyph_set(menu_button_glyph_t *hint,
-      const char *button)
+static INLINE void menu_button_glyph_set_id(menu_button_glyph_t *hint,
+      enum menu_button_symbol id)
 {
-   enum menu_button_symbol id = menu_button_symbol_id(button);
    const menu_button_shape_t *shape = menu_button_shape(id);
    hint->id = (uint8_t)id;
    hint->ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
    hint->strokes = shape->count + hint->ring;
    hint->connected = shape->connected;
+}
+
+void menu_button_glyph_set(menu_button_glyph_t *hint,
+      const char *button)
+{
+   menu_button_glyph_set_id(hint, menu_button_symbol_id(button));
 }
 
 /* Fixed-quad blitters (CTR, GDI, Switch 2D) cannot consume a triangle
@@ -16812,25 +16817,35 @@ bool menu_button_draw(menu_button_batch_t *batch,
          && VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims)
          && !menu_button_uses_keyboard(menu_state_get_ptr()))
    {
-      menu_button_glyph_t single;
-      menu_button_glyph_t *glyph = batch ? &batch->glyphs[batch->count] : &single;
-      menu_button_glyph_set(glyph, key);
-      if (glyph->strokes)
+      enum menu_button_symbol id = menu_button_symbol_id(key);
+      if (id != MENU_SYMBOL_NONE)
       {
+         bool quads = menu_button_quads_only(display);
+         menu_button_glyph_t single;
+         menu_button_glyph_t *glyph = batch && !quads
+               ? &batch->glyphs[batch->count] : &single;
+
          /* Inset the glyph inside the existing hit target, leaving a
           * gap before the action caption even at narrow footer sizes. */
          glyph->size = size * 0.72f;
          glyph->x = x + (size - glyph->size) * 0.5f;
          glyph->y = top + (size - glyph->size) * 0.5f;
-         glyph->width = VIDEO_SCALE_W(dims);
-         glyph->height = VIDEO_SCALE_H(dims);
          glyph->rgba[0] = FONT_COLOR_GET_RED(color);
          glyph->rgba[1] = FONT_COLOR_GET_GREEN(color);
          glyph->rgba[2] = FONT_COLOR_GET_BLUE(color);
          glyph->rgba[3] = FONT_COLOR_GET_ALPHA(color);
-         if (menu_button_quads_only(display))
+         /* Fixed quads use the pixel mask and never enter the mesh batch. */
+         if (quads)
+         {
+            glyph->id = (uint8_t)id;
             menu_button_glyph_quads(glyph, display, userdata, dims);
-         else if (batch)
+            return true;
+         }
+
+         menu_button_glyph_set_id(glyph, id);
+         glyph->width = VIDEO_SCALE_W(dims);
+         glyph->height = VIDEO_SCALE_H(dims);
+         if (batch)
          {
             batch->vertices += glyph->strokes * 6;
             if (++batch->count == ARRAY_SIZE(batch->glyphs))
