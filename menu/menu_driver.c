@@ -4294,6 +4294,20 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AI_SERVICE_SETTINGS_LIST_STR)
              && config_get_ptr()->bools.ai_service_enable;
 #endif
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_NETWORK_SETTINGS_LIST_STR))
+      {
+#ifdef HAVE_SMBCLIENT
+         if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST_STR))
+            return config_get_ptr()->bools.smb_client_enable;
+#endif
+#ifdef HAVE_NFSCLIENT
+         if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_NFS_CLIENT_SETTINGS_LIST_STR))
+            return true;
+#endif
+         return false;
+      }
+#endif
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
 #ifdef HAVE_MICROPHONE
@@ -5573,6 +5587,34 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_AI_SERVICE_SOURCE_LANG:
       case MENU_ENUM_LABEL_AI_SERVICE_TARGET_LANG:
          return 245;
+#endif
+#ifdef HAVE_SMBCLIENT
+      case MENU_ENUM_LABEL_SMB_CLIENT_SERVER:
+      case MENU_ENUM_LABEL_SMB_CLIENT_SHARE:
+      case MENU_ENUM_LABEL_SMB_CLIENT_SUBDIR:
+         return 246;
+      case MENU_ENUM_LABEL_SMB_CLIENT_USERNAME:
+      case MENU_ENUM_LABEL_SMB_CLIENT_PASSWORD:
+      case MENU_ENUM_LABEL_SMB_CLIENT_WORKGROUP:
+      case MENU_ENUM_LABEL_SMB_CLIENT_AUTH_MODE:
+         return 247;
+      case MENU_ENUM_LABEL_SMB_CLIENT_NUM_CONTEXTS:
+      case MENU_ENUM_LABEL_SMB_CLIENT_TIMEOUT:
+      case MENU_ENUM_LABEL_SMB_CLIENT_READAHEAD:
+         return 248;
+#endif
+#ifdef HAVE_NFSCLIENT
+      case MENU_ENUM_LABEL_NFS_CLIENT_SERVER:
+      case MENU_ENUM_LABEL_NFS_CLIENT_EXPORT:
+      case MENU_ENUM_LABEL_NFS_CLIENT_SUBDIR:
+         return 249;
+      case MENU_ENUM_LABEL_NFS_CLIENT_TIMEOUT:
+      case MENU_ENUM_LABEL_NFS_CLIENT_NUM_CONTEXTS:
+         return 250;
+      case MENU_ENUM_LABEL_NFS_CLIENT_PORT:
+      case MENU_ENUM_LABEL_NFS_CLIENT_MOUNT_PORT:
+      case MENU_ENUM_LABEL_NFS_CLIENT_VERSION:
+         return 251;
 #endif
       default:
          return 7;
