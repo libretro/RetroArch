@@ -1381,9 +1381,10 @@ extern bool config_file_force_linked_sort;
  * Repeated keys differ in case and carry their original ordinal. */
 static void test_config_file_dump_runs(void)
 {
-   static const unsigned counts[] = { 15, 16, 17, 31, 32, 33, 63, 64, 65, 513 };
+   static const unsigned counts[] = { 15, 16, 17, 31, 32, 33, 63, 64, 65,
+      513, 1536, 1537, 1539, 2047, 2048, 2049, 3072, 3073 };
    unsigned j;
-   char *text = (char*)malloc(32 * 513);
+   char *text = (char*)malloc(32 * 3073);
    if (!text)
       abort();
    for (j = 0; j < sizeof(counts) / sizeof(counts[0]); j++)

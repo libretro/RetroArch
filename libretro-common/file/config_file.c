@@ -377,10 +377,9 @@ static struct config_entry_list *config_file_sort_list_in_place(
 #define CONFIG_FILE_SORT_RUN 16
 
 static void config_file_sort_entries(
-      const struct config_entry_list **a, size_t n)
+      const struct config_entry_list **a, size_t n,
+      const struct config_entry_list **b)
 {
-   /* The merge workspace follows the n sortable entry pointers. */
-   const struct config_entry_list **b = a + n;
    size_t width;
    size_t i;
 
@@ -2530,13 +2529,61 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
     * dumps run from task handlers -- the same lesson config_file_write
     * already learned with its stdio buffer (and that tools/stack_budget.py
     * now keeps: 4 KiB is twice the frame budget). */
-   struct config_file_dump_buf *buf =
-      (struct config_file_dump_buf*)malloc(sizeof(*buf));
+   struct config_file_dump_buf *buf = NULL;
    struct config_entry_list       *list = NULL;
    const struct config_entry_list **ents = NULL;
    size_t n = 0;
+   bool ordered = true;
    struct config_include_list *includes = conf->includes;
    struct path_linked_list *ref_tmp = conf->references;
+
+   if (sort)
+   {
+      const struct config_entry_list *prev = NULL;
+      for (list = conf->entries; list; list = list->next)
+      {
+         if (!CONFIG_FILE_ENTRY_SERIALISABLE(list))
+            continue;
+         if (ordered && prev && strcasecmp(prev->key, list->key) > 0)
+            ordered = false;
+         prev = list;
+         n++;
+      }
+
+      if (!ordered)
+      {
+         /* The largest right run is either the final remainder
+          * or half the last full left run. Reuse its scratch space
+          * for buffered output once sorting is complete. Keep the
+          * sorted pointers beyond both, aligned in pointer slots. */
+         size_t width = CONFIG_FILE_SORT_RUN;
+         size_t scratch = 0;
+         size_t slots = (sizeof(*buf) + sizeof(*ents) - 1) / sizeof(*ents);
+         if (n > width)
+         {
+            while (width <= (n - 1) / 2)
+               width *= 2;
+            scratch = n - width;
+            if (width > CONFIG_FILE_SORT_RUN && scratch < width / 2)
+               scratch = width / 2;
+         }
+         if (slots < scratch)
+            slots = scratch;
+         if (CONFIG_FILE_SORT_ARRAY_OK && n <= (size_t)-1 / sizeof(*ents) - slots)
+            buf = (struct config_file_dump_buf*)malloc((slots + n) * sizeof(*ents));
+         if (buf)
+         {
+            size_t i = 0;
+            const struct config_entry_list **work =
+                  (const struct config_entry_list**)(void*)buf;
+            ents = work + slots;
+            for (list = conf->entries; list; list = list->next)
+               if (CONFIG_FILE_ENTRY_SERIALISABLE(list))
+                  ents[i++] = list;
+            config_file_sort_entries(ents, n, work);
+         }
+      }
+   }
 
    /* Returning void here meant an allocation failure wrote nothing,
     * left ferror() clean, and let config_file_write() rename its
@@ -2544,7 +2591,14 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
     * flag, so nothing retried.  The caller has to be able to tell
     * "wrote nothing" from "wrote everything". */
    if (!buf)
-      return false;
+   {
+      buf = (struct config_file_dump_buf*)malloc(sizeof(*buf));
+      if (!buf)
+         return false;
+      if (!ordered)
+         conf->entries = config_file_sort_list_in_place(
+               conf->entries, &conf->tail);
+   }
    buf->file = file;
    buf->fill = 0;
 
@@ -2558,41 +2612,11 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
       ref_tmp = ref_tmp->next;
    }
 
-   if (sort)
-   {
-      const struct config_entry_list *prev = NULL;
-      bool ordered = true;
-      for (list = conf->entries; list; list = list->next)
-      {
-         if (!CONFIG_FILE_ENTRY_SERIALISABLE(list))
-            continue;
-         if (ordered && prev && strcasecmp(prev->key, list->key) > 0)
-            ordered = false;
-         prev = list;
-         n++;
-      }
-
-      if (!ordered)
-      {
-         size_t slots = n + (n > CONFIG_FILE_SORT_RUN ? n / 2 : 0);
-         if (CONFIG_FILE_SORT_ARRAY_OK)
-            ents = (const struct config_entry_list**)malloc(slots * sizeof(*ents));
-         if (!ents)
-            conf->entries = config_file_sort_list_in_place(
-                  conf->entries, &conf->tail);
-      }
-   }
-
    if (ents)
    {
-      size_t i = 0;
-      for (list = conf->entries; list; list = list->next)
-         if (CONFIG_FILE_ENTRY_SERIALISABLE(list))
-            ents[i++] = list;
-      config_file_sort_entries(ents, n);
+      size_t i;
       for (i = 0; i < n; i++)
          config_file_dump_entry(buf, ents[i]);
-      free(ents);
    }
    else
    {
