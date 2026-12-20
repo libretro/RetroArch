@@ -617,7 +617,7 @@ static int64_t intfstream_buffered_view_miss(intfstream_internal_t *intf,
    return intfstream_buffered_loan(intf, pos, len, ptr);
 }
 
-int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
+static INLINE int64_t intfstream_view_internal(intfstream_internal_t *intf, uint64_t len,
       const uint8_t **ptr)
 {
    if (!intf || !ptr)
@@ -643,6 +643,12 @@ int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
    }
 
    return -1;
+}
+
+int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
+      const uint8_t **ptr)
+{
+   return intfstream_view_internal(intf, len, ptr);
 }
 
 int64_t intfstream_write(intfstream_internal_t *intf,
@@ -1110,6 +1116,10 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
       return data_read;
    }
 
+   if (intf->type == INTFSTREAM_BUFFERED
+         && intf->u.buffered.pos >= intf->u.buffered.size)
+      return 0;
+
    /* A buffered read wider than the window already goes straight
     * into scratch. Splitting it into window-sized lends can turn
     * one bulk read into dozens of positional reads. */
@@ -1125,7 +1135,7 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
          data_read = rzipstream_view(intf->u.rzip, step_len, &ptr);
       else
 #endif
-         data_read = intfstream_view(intf, step_len, &ptr);
+         data_read = intfstream_view_internal(intf, step_len, &ptr);
       if (data_read >= 0)
       {
          if (data_read > 0)
