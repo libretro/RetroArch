@@ -77,6 +77,18 @@ struct config_include_list
  * per-byte __ctype_b table load from the two hottest scan loops. */
 #define CONFIG_FILE_ISGRAPH(c) ((unsigned char)((unsigned char)(c) - 0x21) < 0x5e)
 
+static INLINE uint32_t config_hash_word(uint32_t h, const char *s)
+{
+   uint32_t k;
+   memcpy(&k, s, 4);
+   k *= 0xcc9e2d51u;
+   k  = (k << 15) | (k >> 17);
+   k *= 0x1b873593u;
+   h ^= k;
+   h  = (h << 13) | (h >> 19);
+   return h * 5 + 0xe6546b64u;
+}
+
 /* Internal key hash for the entries map (murmur3-32 over 4-byte
  * words).  rhmap's default rhmap_hash_string is FNV-1a, whose
  * one-multiply-per-byte dependency chain was the largest single
@@ -97,15 +109,17 @@ static uint32_t config_hash_span(const char *s, size_t _len)
 {
    uint32_t k;
    uint32_t h = 0x811c9dc5u ^ (uint32_t)_len;
-   while (_len >= 4)
+   /* Process pairs to overlap the independent word mixes. */
+   while (_len >= 8)
    {
-      memcpy(&k, s, 4);
-      k    *= 0xcc9e2d51u;
-      k     = (k << 15) | (k >> 17);
-      k    *= 0x1b873593u;
-      h    ^= k;
-      h     = (h << 13) | (h >> 19);
-      h     = h * 5 + 0xe6546b64u;
+      h     = config_hash_word(h, s);
+      h     = config_hash_word(h, s + 4);
+      s    += 8;
+      _len -= 8;
+   }
+   if (_len >= 4)
+   {
+      h     = config_hash_word(h, s);
       s    += 4;
       _len -= 4;
    }
@@ -1858,7 +1872,7 @@ void config_file_reserve(config_file_t *conf, size_t entries)
 
 /* A lookup needs no spare insertion slot. In particular, crossing the
  * load threshold on the last insert must not grow the map on a read. */
-static CONFIG_FILE_NOINLINE struct config_entry_list *config_find_entry(
+static INLINE struct config_entry_list *config_find_entry(
       const config_file_t *conf, const char *key, uint32_t hash)
 {
    struct config_entry_list **map = conf->entries_map;
