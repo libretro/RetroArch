@@ -6443,6 +6443,21 @@ static void menu_diagram_draw(const menu_entry_t *entry,
                7 * u, 3 * u, color);
       return;
    }
+   if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN)
+   {
+      /* Schematic display and usable area. Keep a gap around any
+       * nonzero margin, even at the bitmap drivers' smallest scale. */
+      float fraction = MIN((float)value, s->max) / s->max;
+      int inset = value ? MAX(u, (int)(3 * u * fraction + 0.5f)) : 0;
+      menu_diagram_frame(ctx, dims, x - 12 * u, y - 4 * u,
+            24 * u, 9 * u, u, idle, rect);
+      rect(ctx, dims, x - 11 * u + inset, y - 3 * u + inset,
+            22 * u - 2 * inset, 7 * u - 2 * inset, color);
+      if (entry)
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y,
+               u, color, idle, rect, fraction);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_SHOW_DECORATIONS)
    {
       /* Keep the same content rectangle inside the optional window chrome. */
