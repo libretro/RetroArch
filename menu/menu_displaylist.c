@@ -21238,6 +21238,21 @@ static bool menu_displaylist_ctl_internal(
                               val_d_row = menu_displaylist_lend_int(
                                     val_d + sizeof(val_d), setting->enum_idx);
 
+                              /* Plain ranges emit every step. Reserve their rows once
+                               * and pool decimal strings that exceed the setting buffer. */
+                              if (!has_repr && info->list && i_max >= i_min)
+                              {
+                                 uint64_t rows = ((int64_t)i_max - i_min) / i_step + 1;
+                                 if (rows > info->list->capacity && rows <= SIZE_MAX)
+                                    file_list_reserve(info->list, (size_t)rows);
+
+                                 /* Budget five digits and a terminator for the
+                                  * default 0..99999 range. The store caps blocks. */
+                                 if (rows > sizeof(menu_displaylist_lend.setting_rows) / sizeof("99999")
+                                       && rows <= SIZE_MAX / sizeof("99999"))
+                                    file_list_set_strings(info->list, (size_t)rows * sizeof("99999"));
+                              }
+
                               /* Integer steps stay exact beyond float precision. The wider
                                * counter also accommodates the final step past INT32_MAX. */
                               for (i = i_min; i <= i_max; i += i_step)
