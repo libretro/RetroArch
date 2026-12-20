@@ -5644,7 +5644,7 @@ static void rgui_render_messagebox(
       int stride = (int)rgui->font_width_stride;
       /* The most glyphs a box on this framebuffer can be wide */
       int fit    = ((int)fb_width - 15) / stride;
-      int need;
+      int need   = (int)(buttons.count - 1) * stride * 2;
       unsigned b;
       for (b = 0; b < buttons.count; b++)
       {
@@ -5659,9 +5659,8 @@ static void rgui_render_messagebox(
          button_w[b] = ((int)utf8len(button_label[b]) + 2) * stride;
          key_width[b] = button_w[b] + extra <= fit * stride ? extra : 0;
          button_w[b] += key_width[b];
+         need += button_w[b];
       }
-      need        = menu_dialog_buttons_layout(button_w, buttons.count,
-            stride * 2, 0, 0, NULL);
       row_step    = (int)rgui->font_height_stride + 2;
       button_rows = 1;
       /* Wider than the widest box: one button per line */
