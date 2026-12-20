@@ -2245,13 +2245,29 @@ size_t config_get_config_path(config_file_t *conf, char *s, size_t len)
    return 0;
 }
 
-bool config_get_array(config_file_t *conf, const char *key,
+CONFIG_FILE_NOINLINE bool config_get_array(config_file_t *conf, const char *key,
       char *s, size_t len)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
-   if (entry && entry->value)
+   if (!entry || !entry->value || !len)
+      return false;
+#ifdef LIBRETRO_STRL_CHECK_OVERLAP
+   /* Keep the overlap diagnostic in the checked copy routine. */
+   return strlcpy(s, entry->value, len) < len;
+#else
+   /* Zero also represents unknown lengths, including values too
+    * long for the cache. An empty string needs no scan. */
+   if (!entry->value_len && *entry->value)
       return strlcpy(s, entry->value, len) < len;
+   if (entry->value_len < len)
+   {
+      memcpy(s, entry->value, (size_t)entry->value_len + 1);
+      return true;
+   }
+   memcpy(s, entry->value, len - 1);
+   s[len - 1] = '\0';
    return false;
+#endif
 }
 
 bool config_get_path(config_file_t *conf, const char *key,

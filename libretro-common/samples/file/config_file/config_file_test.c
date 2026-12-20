@@ -817,6 +817,48 @@ static void test_config_userdata_arrays(void)
    printf("[SUCCESS] numeric arrays respect prefix priority and own their results\n");
 }
 
+static void test_config_array_copy(void)
+{
+   config_file_t *cfg = config_file_new_alloc();
+   char buf[6];
+   char *large = (char*)malloc(65537);
+   size_t len;
+   if (!cfg || !large)
+      abort();
+   config_set_string(cfg, "key", "abcd");
+   for (len = 0; len <= sizeof(buf); len++)
+   {
+      size_t copied = len > 4 ? 4 : (len ? len - 1 : 0);
+      memset(buf, '!', sizeof(buf));
+      if (config_get_array(cfg, "key", buf, len) != (len > 4)
+            || memcmp(buf, "abcd", copied)
+            || (len && buf[copied] != '\0')
+            || buf[len ? copied + 1 : 0] != '!')
+         abort();
+   }
+   config_get_entry(cfg, "key")->value_len = 0;
+   if (!config_get_array(cfg, "key", buf, sizeof(buf)) || strcmp(buf, "abcd"))
+      abort();
+   config_set_string(cfg, "key", "");
+   if (!config_get_array(cfg, "key", buf, 1) || buf[0])
+      abort();
+
+   /* Exercise both sides of the uint16_t cache limit. */
+   memset(large, 'x', 65536);
+   for (len = 65536; len >= 65535; len--)
+   {
+      large[len] = '\0';
+      config_set_string(cfg, "key", large);
+      if (config_get_array(cfg, "key", buf, sizeof(buf)) || strcmp(buf, "xxxxx"))
+         abort();
+      if (!config_get_array(cfg, "key", large, len + 1)
+            || large[len] || large[len - 1] != 'x')
+         abort();
+   }
+   free(large);
+   config_file_free(cfg);
+}
+
 static void test_config_taken_getters(config_file_t *cfg, const char *key)
 {
    char buf[16] = "unchanged";
@@ -2629,6 +2671,7 @@ int main(void)
    test_config_prefixed_getters();
    test_config_single_digit_getters();
    test_config_decimal_getters();
+   test_config_array_copy();
    test_config_take_string();
    test_config_entry_cached_lengths();
    test_config_file_per_config_io();
