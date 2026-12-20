@@ -4354,22 +4354,79 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_OSK_OVERLAY_SETTINGS:
          return MUI_TEXTURE_KEYBOARD;
 #endif
+      case MENU_ENUM_LABEL_VIDEO_SWAPCHAIN_BIT_DEPTH:
+      case MENU_ENUM_LABEL_VIDEO_FORCE_SRGB_DISABLE:
+         return MUI_TEXTURE_APPEARANCE;
+      case MENU_ENUM_LABEL_VIDEO_HW_DECODE:
+         return MUI_TEXTURE_VIDEO;
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+      case MENU_ENUM_LABEL_VIDEO_VULKAN_DRIVER_PATH:
+         return MUI_TEXTURE_FILE;
+#endif
+      case MENU_ENUM_LABEL_VIDEO_ROTATION:
+      case MENU_ENUM_LABEL_SCREEN_ORIENTATION:
+         return MUI_TEXTURE_RESTART;
+      case MENU_ENUM_LABEL_VIDEO_SOFT_FILTER:
+      case MENU_ENUM_LABEL_VIDEO_FILTER_FLICKER:
+         return MUI_TEXTURE_SHADERS;
+      case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_AUTO:
+      case MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_FROM_DISPLAY:
+      case MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_PAL_THRESHOLD:
+         return MUI_TEXTURE_LATENCY;
+#if defined(HAVE_THREADS) && !defined(__PSL1GHT__) && !defined(__PS3__)
+      case MENU_ENUM_LABEL_VIDEO_THREADED_DISPLAY_PACING:
+      case MENU_ENUM_LABEL_VIDEO_PRESENT_TIMING_FROM_DISPLAY:
+         return MUI_TEXTURE_LATENCY;
+      case MENU_ENUM_LABEL_VIDEO_THREADED_PRESENT_REPEAT:
+         return MUI_TEXTURE_PLAY_REPLAY;
+#ifdef HAVE_VIDEO_FILTER
+      case MENU_ENUM_LABEL_VIDEO_FILTER_THREADS:
+         return MUI_TEXTURE_SHADERS;
+#endif
+#if defined(HAVE_D3DKMT) || defined(HAVE_KMS) || (defined(HAVE_X11) && defined(HAVE_XCB)) || (defined(HAVE_WAYLAND) && defined(__linux__))
+      case MENU_ENUM_LABEL_VIDEO_THREADED_PACING_VBLANK:
+#endif
+      case MENU_ENUM_LABEL_VIDEO_THREADED:
+         return MUI_TEXTURE_DRIVERS;
+#endif
+#if defined(WIIU)
+      case MENU_ENUM_LABEL_VIDEO_WIIU_PREFER_DRC:
+#endif
+      case MENU_ENUM_LABEL_VIDEO_MONITOR_INDEX:
+      case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_POLLED:
       case MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_SDL_DISPLAY_SERVER:
          return MUI_TEXTURE_MONITOR;
+      case MENU_ENUM_LABEL_VIDEO_DRIVER:
+      case MENU_ENUM_LABEL_VIDEO_GPU_INDEX:
       case MENU_ENUM_LABEL_VIDEO_THREADING_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_USE_METAL_ARG_BUFFERS:
          return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_SCREEN_RESOLUTION:
       case MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_CTX_SCALING:
          return MUI_TEXTURE_SCALING;
+#if defined(_WIN32) && !defined(__WINRT__)
+      case MENU_ENUM_LABEL_VIDEO_DXGI_PRESENT:
+#endif
+#if defined(DINGUX) && defined(DINGUX_BETA)
+      case MENU_ENUM_LABEL_VIDEO_DINGUX_REFRESH_RATE:
+#endif
+      case MENU_ENUM_LABEL_PAL60_ENABLE:
+      case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE:
+      case MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_REFRESH_RATE:
       case MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS:
          return MUI_TEXTURE_SWAP;
       case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_NOTCH_WRITE_OVER:
          return MUI_TEXTURE_SCALE;
+#ifdef HAVE_WINDOW_OFFSET
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_X:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_Y:
+#endif
       case MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS:
          return MUI_TEXTURE_USER_INTERFACE;
+      case MENU_ENUM_LABEL_VIDEO_GAMMA:
       case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
       case MENU_ENUM_LABEL_BRIGHTNESS_CONTROL:
          return MUI_TEXTURE_OPACITY;
@@ -4863,6 +4920,10 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_OUTPUT_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_VIDEO_THREADING_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
