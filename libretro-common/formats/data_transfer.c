@@ -841,6 +841,8 @@ void data_transfer_window_rewind(data_transfer_t *dt)
     * frontier at the head boundary for the next lap */
    data_transfer_wdecommit_to(dt,
          (dt->whi + dt->page - 1) & ~(dt->page - 1));
+   /* The new window starts empty. Extending it refills any old holes. */
+   dt->window_punched = 0;
    dt->wtell  = 0;
    dt->wlo    = dt->keep;
    dt->whi    = dt->keep;
