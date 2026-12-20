@@ -480,7 +480,8 @@ def gear(cx, cy, radius, hole, phase):
         outline.extend(arc(cx, cy, radius, t-0.137, t+0.137, 8))
         outline.extend(arc(cx, cy, radius*0.81, t+0.177, t+2/3-0.177, 12))
     yield outline
-    yield arc(cx, cy, hole, 0, 4, 80)[:-1]
+    if hole:
+        yield arc(cx, cy, hole, 0, 4, 80)[:-1]
 
 
 def dashed_tab():
@@ -523,7 +524,6 @@ def rocket_paths():
 
 
 def navigation_paths(name):
-    from math import cos, sin, pi
     if name not in ("core.png", "database.png", "add.png"):
         yield media_tab()
     if name == "retroarch.png":
@@ -545,8 +545,7 @@ def navigation_paths(name):
                + arc(128, 128, 12, -0.284, 2.784, 56))
         yield arc(128, 128, 4, 0, 4, 32)[:-1]
     elif name == "favorites.png":
-        yield [(128+r*sin(i*pi/5), 128-r*cos(i*pi/5))
-               for i in range(10) for r in [36 if i%2 else 80]]
+        yield from content_paths("favorites-content.png")
     elif name == "add.png":
         yield from dashed_tab()
         yield rounded_cross(128, 128, 48, 4, False)
@@ -562,8 +561,7 @@ def navigation_paths(name):
     elif name == "core.png":
         yield from rocket_paths()
     elif name == "default.png":
-        for path in rocket_paths():
-            yield [(128+(x-128)*0.8125, 128+(y-128)*0.8125) for x, y in path]
+        yield from content_paths("default-content.png")
     elif name == "netplay.png":
         yield (arc(128, 112, 64, 2.08, 3.92, 72)
                + arc(192, 120, 16, 3, 4) + arc(192, 136, 16, 0, 1)
@@ -1022,8 +1020,91 @@ def network_paths(name):
             yield [(128+(x-128)*scale, 128+(y-128)*scale) for x, y in arrow]
 
 
+def content_paths(name):
+    if name in ("add-favorite.png", "favorites-content.png"):
+        # The content star stands alone without the navigation tile.
+        from math import cos, sin, pi
+        yield [(128+r*sin(i*pi/5), 128-r*cos(i*pi/5))
+               for i in range(10) for r in [36 if i%2 else 80]]
+    elif name == "achievement-list.png":
+        yield from trophy_paths()
+    elif name == "default-content.png":
+        for path in rocket_paths():
+            yield [(128+(x-128)*0.8125, 128+(y-128)*0.8125) for x, y in path]
+    else:
+        # Keep the lens and handle joined when inset into the folder.
+        if name == "explore.png":
+            yield media_tab()
+            yield from browser_paths("folder.png")
+        lens = arc(138, 118, 49, 1.665, 5.335, 112) + [(79, 194), (61, 178)]
+        for path in (lens, arc(138, 118, 33, 0, 4, 88)[:-1]):
+            if name == "explore.png":
+                path = [(131.5+(x-138)*0.43, 147+(y-118)*0.43) for x, y in path]
+            yield path
+
+
+def apply_paths(name):
+    if name == "setting.png":
+        yield from gear(108.5, 107.5, 51.5, 20, 1)
+    elif name == "subsetting.png":
+        yield from gear(128, 128, 58, 23, 1)
+    elif name == "menu_apply_cog.png":
+        yield from gear(128, 128, 70, 0, 1)
+    else:
+        arrow = (arc(128, 128, 68, 3, 4.5, 36)
+                 + [(188, 188), (134, 206), (152, 152)]
+                 + arc(128, 128, 51, 0.5, -1, 36))
+        yield arrow
+        yield [(256-x, 256-y) for x, y in arrow]
+
+    if name == "setting.png":
+        yield from gear(164.5, 168, 32, 15, 0.94)
+    elif name != "subsetting.png":
+        # Cut a single check through the gear or fill the gap between arrows.
+        tick = (arc(98, 137, 4, 1.5, 3.2) + [(113.5, 138)]
+                + arc(157.5, 103, 4, 2.5, 4.46, 20)
+                + arc(114, 154, 4, 0.46, 1.5))
+        if name == "menu_apply_toggle.png":
+            tick = [(128+(x-128)*0.88, 128+(y-128)*0.88) for x, y in tick]
+        yield tick
+
+
+def overlay_paths(name):
+    if name == "menu_override.png":
+        # Trace the open switch and all three terminals in one pass.
+        yield ([(60, 88), (95, 88), (141.8, 56.7), (146.2, 63.3),
+                (97.5, 96), (68, 96)]
+               + arc(64, 188, 16, -0.839, -0.161, 16)
+               + arc(128, 188, 16, 2.161, 3.839, 32)
+               + arc(192, 188, 16, 2.161, 2.839, 16)
+               + [(188, 96), (144, 96), (144, 88), (196, 88)]
+               + arc(192, 188, 16, -0.839, 1.839, 48)
+               + arc(128, 188, 16, 0.161, 1.839, 32)
+               + arc(64, 188, 16, 0.161, 2.839, 48))
+    else:
+        half = (arc(60, 68, 8, 3, 2) + arc(60, 156, 8, 2, 1)
+                + [(120, 164), (120, 172)] + arc(98, 178, 6, 3, 1, 24))
+        yield half + mirrored(half)
+        edge = [(80, 68)] + [(68 if i%2 else 80, 72+i*8) for i in range(11)] + [(80, 156)]
+        yield edge + mirrored(edge)
+        yield [(96+dx, 136+dy) for dx, dy in (
+            (-4,-12), (4,-12), (4,-4), (12,-4), (12,4), (4,4),
+            (4,12), (-4,12), (-4,4), (-12,4), (-12,-4), (-4,-4))]
+        for x in (116, 132):
+            yield box(x, 144, 8, 4)
+        for x, y in ((160, 128), (152, 136), (168, 136), (160, 144)):
+            yield arc(x, y, 4, 0, 4, 32)[:-1]
+
+
 def asset_paths(name):
-    if name in ("menu_room.png", "menu_room_lan.png", "menu_room_relay.png",
+    if name in ("add-favorite.png", "favorites-content.png", "achievement-list.png",
+                "default-content.png", "explore.png", "explore-content.png"):
+        paths = content_paths(name)
+    elif name in ("setting.png", "subsetting.png", "menu_apply_cog.png", "menu_apply_toggle.png"):
+        paths = apply_paths(name)
+    elif name in ("menu_override.png", "menu_overlay.png"):
+        paths = overlay_paths(name)
+    elif name in ("menu_room.png", "menu_room_lan.png", "menu_room_relay.png",
                 "wifi.png", "signal-transfer.png"):
         paths = network_paths(name)
     elif name in ("core-options.png", "core-disk-options.png", "core-infos.png",
