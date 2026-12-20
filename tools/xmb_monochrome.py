@@ -584,8 +584,85 @@ def navigation_paths(name):
         yield [(128, 172), (136, 183)] + arc(128, 196, 8, 0, 2) + [(120, 183)]
 
 
+def settings_paths(name):
+    from math import acos, cos, pi, sin
+
+    if name == "menu_audio.png":
+        # The settings note has thicker stems than the browser note.
+        end = 4-2*acos(4/16)/pi
+        yield (arc(80, 196, 16, 0, end, 64) + arc(94, 68, 10, 2, 2.91)
+               + arc(185, 51, 7, 2.91, 4) + arc(176, 180, 16, 0, end, 64)
+               + arc(178, 83, 2, 0, -1.09) + arc(100, 97, 4, 2.91, 2))
+    elif name == "menu_mixer.png":
+        # Trace each slider and thumb as one contour.
+        for x, y in ((72, 160), (128, 112), (184, 136)):
+            yield (arc(x, 72, 8, 2, 4) + [(x+8, y-8)]
+                   + arc(x+16, y, 8, 3, 5) + [(x+8, y+8)]
+                   + arc(x, 184, 8, 0, 2) + [(x-8, y+8)]
+                   + arc(x-16, y, 8, 1, 3) + [(x-8, y-8)])
+    elif name == "menu_power.png":
+        yield [(128, 32), (128, 106), (170, 85),
+               (128, 220), (128, 126), (86, 147)]
+    elif name == "menu_shutdown.png":
+        # Round both ends of the open ring at the same stroke width.
+        y = 128-58*sin(pi/3)
+        yield (arc(128, 128, 64, -2/3, 8/3, 144)
+               + arc(99, y, 6, 8/3, 14/3, 20)
+               + arc(128, 128, 52, 8/3, -2/3, 144)
+               + arc(157, y, 6, 4/3, 10/3, 20))
+        yield box(122, 48, 12, 64, 6)
+    elif name == "menu_brightness.png":
+        yield arc(128, 128, 35, 0, 4, 96)[:-1]
+        for i in range(8):
+            c, s = cos(i*pi/4), sin(i*pi/4)
+            yield [(128+x*c-y*s, 128+x*s+y*c)
+                   for x, y in box(48, -6, 32, 12, 3)]
+    elif name == "menu_user.png":
+        yield arc(128, 96, 48, 0, 4, 128)[:-1]
+        collar = arc(128, 96, 64, 1.57, 0.43, 48)
+        shoulder = [(64, 208)] + curve((64, 164), (64, 152), (69, 142), collar[0])
+        yield shoulder + collar + mirrored(shoulder)
+    elif name == "menu_privacy.png":
+        half = (curve((128, 123), (115, 103), (88, 96), (53, 103))
+                + curve((53, 103), (36, 106), (31, 99), (29, 89))
+                + curve((29, 89), (16, 152), (79, 191), (128, 149), 48))
+        yield half + mirrored(half)
+        eye = (curve((57, 124), (76, 122), (94, 121), (106, 132))
+               + curve((106, 132), (90, 145), (77, 154), (57, 124)))
+        yield eye
+        yield mirrored(eye)
+    elif name == "menu_notifications.png":
+        yield (arc(60, 68, 8, 2, 3) + arc(196, 68, 8, 3, 4)
+               + arc(196, 156, 8, 0, 1) + [(136, 164), (136, 172)]
+               + arc(158, 178, 6, 3, 5) + arc(98, 178, 6, 1, 3)
+               + [(120, 172), (120, 164)] + arc(60, 156, 8, 1, 2))
+        yield box(60, 68, 136, 88, 4)
+        yield box(68, 136, 76, 8)
+    else:
+        for radius in (64, 52):
+            yield arc(128, 128, radius, 0, 4, 128)[:-1]
+        if name == "menu_accessibility.png":
+            yield arc(128, 96, 9, 0, 4, 40)[:-1]
+            side = ([(128, 110)] + arc(97, 110, 5, 3.1, 1.1, 20)
+                    + [(118, 119), (117, 136)] + arc(113, 162, 5, 2.2, 0.2, 20)
+                    + [(128, 139)])
+            yield side + mirrored(side)
+        else:
+            yield (curve((104, 91), (126, 77), (159, 81), (159, 108))
+                   + curve((159, 108), (159, 129), (136, 132), (136, 145))
+                   + [(136, 152), (120, 152), (120, 145)]
+                   + curve((120, 145), (120, 125), (142, 122), (142, 108))
+                   + curve((142, 108), (142, 96), (125, 99), (111, 106)))
+            yield box(120, 156, 16, 16)
+
+
 def asset_paths(name):
-    if name in ("retroarch.png", "settings.png", "history.png", "favorites.png",
+    if name in ("menu_audio.png", "menu_mixer.png", "menu_power.png",
+                "menu_shutdown.png", "menu_brightness.png", "menu_user.png",
+                "menu_privacy.png", "menu_notifications.png",
+                "menu_accessibility.png", "menu_help.png"):
+        paths = settings_paths(name)
+    elif name in ("retroarch.png", "settings.png", "history.png", "favorites.png",
                 "add.png", "core.png", "database.png", "netplay.png", "lakka.png",
                 "default.png"):
         paths = navigation_paths(name)
