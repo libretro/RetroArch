@@ -208,6 +208,13 @@ static void check_seek_contract(const char *path, int64_t size,
    snprintf(label, sizeof(label), "[%s] position unchanged after failed relative seek", what);
    CHECK(filestream_tell(f) == mark, label);
 
+   /* getc leaves the backend ahead of the logical position. */
+   CHECK(filestream_getc(f) == SENTINEL[0], "prime lookahead at the mark");
+   CHECK(filestream_seek(f, INT64_MIN, RETRO_VFS_SEEK_POSITION_CURRENT) < 0,
+         "minimum relative offset fails with lookahead");
+   CHECK(filestream_tell(f) == mark + 1 && filestream_getc(f) == SENTINEL[1],
+         "failed relative seek preserves the cursor and unread bytes");
+
    /* Past the end is where the two paths genuinely disagree, and the
     * disagreement is not this test's to settle: seeking beyond EOF on
     * a read stream is legal in C and legal for lseek(), and the

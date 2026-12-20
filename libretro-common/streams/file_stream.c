@@ -1731,7 +1731,15 @@ int64_t filestream_seek(RFILE *stream, int64_t offset, int seek_position)
        * unconsumed lookahead; a relative seek must be taken from the
        * logical position. */
       if (seek_position == RETRO_VFS_SEEK_POSITION_CURRENT)
-         adjusted -= (int64_t)(stream->rbuf_len - stream->rbuf_pos);
+      {
+         int64_t unread = (int64_t)(stream->rbuf_len - stream->rbuf_pos);
+         if (offset < INT64_MIN + unread)
+         {
+            stream->err_flag = true;
+            return VFS_ERROR_RETURN_VALUE;
+         }
+         adjusted -= unread;
+      }
 
       output = filestream_raw_seek(stream, adjusted, seek_position);
 
