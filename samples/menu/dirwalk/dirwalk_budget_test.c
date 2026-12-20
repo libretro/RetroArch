@@ -865,6 +865,7 @@ done:
 
 int main(int argc, char *argv[])
 {
+   unsigned sweep;
    char small_dir[320];
    char big_dir[320];
    bool sanitize  = (argc > 1 && !strcmp(argv[1], "sanitize"));
@@ -1124,7 +1125,10 @@ int main(int argc, char *argv[])
     * listing's own array. Whatever the listing holds then is freed:
     * ASan/LSan own the verdict (a merge stopped part way left that
     * array half overwritten, some strings in it twice). */
+   for (sweep = 0; sweep < 2; sweep++)
    {
+      enum menu_dirwalk_sort mode = sweep ? MENU_DIRWALK_SORT_TYPE_DESC
+                                      : MENU_DIRWALK_SORT_DIR_FIRST;
       unsigned stop, steps_max = 0;
       for (stop = 1; stop < 5000; stop++)
       {
@@ -1132,7 +1136,7 @@ int main(int argc, char *argv[])
          unsigned spins;
          unsigned fired = refresh_fired;
          if (menu_dirwalk_request(small_dir, NULL, true, false, true,
-               MENU_DIRWALK_SORT_DIR_FIRST, 9, &out) != MENU_DIRWALK_PENDING)
+               mode, 9, &out) != MENU_DIRWALK_PENDING)
          {
             fprintf(stderr, "cancel sweep: walk not PENDING\n");
             goto out_queue;
@@ -1144,7 +1148,7 @@ int main(int argc, char *argv[])
             /* Ran to the end before this stop: every step was covered */
             steps_max = spins;
             if (menu_dirwalk_request(small_dir, NULL, true, false, true,
-                  MENU_DIRWALK_SORT_DIR_FIRST, 9, &out) == MENU_DIRWALK_DONE
+                  mode, 9, &out) == MENU_DIRWALK_DONE
                   && out)
                string_list_free(out);
             break;
@@ -1160,7 +1164,7 @@ int main(int argc, char *argv[])
          fprintf(stderr, "cancel sweep: the walk never finished\n");
          goto out_queue;
       }
-      fprintf(stderr, "[pass] cancel sweep (%u stop points)\n", steps_max);
+      fprintf(stderr, "[pass] cancel sweep (mode %u, %u stop points)\n", (unsigned)mode, steps_max);
    }
    clock_step = 0;
 

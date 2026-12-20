@@ -92,6 +92,7 @@ typedef struct
 #endif
    dir_list_sort_cmp_t cmp;         /* NULL when sort_mode is NONE */
    retro_msort_t *sort;             /* the stepped sort, once the walk ends */
+   size_t ext_count;                /* rows borrowing extensions */
    size_t sort_shift;               /* dir_list_sort_shift() while sorting */
    dir_list_sort_keys_t *sort_keys; /* folded names while sorting, or NULL */
    bool sort_keyed;                 /* sort_keys made: the sort may run */
@@ -230,6 +231,21 @@ WALK_COMPARE(cached_type_desc, false, true, true, true)
 
 static dir_list_sort_cmp_t menu_dirwalk_cmp(unsigned sort_mode);
 
+static dir_list_sort_cmp_t menu_dirwalk_extension_cmp(unsigned mode)
+{
+   if (mode == MENU_DIRWALK_SORT_TYPE)
+      return menu_dirwalk_cached_type_asc;
+   if (mode == MENU_DIRWALK_SORT_TYPE_DESC)
+      return menu_dirwalk_cached_type_desc;
+   return NULL;
+}
+
+static void menu_dirwalk_cache_extension(struct string_list_elem *row)
+{
+   if (row->attr.i != RARCH_DIRECTORY)
+      row->userdata = (void*)path_get_extension(row->data);
+}
+
 static void menu_dirwalk_sort(struct string_list *list, unsigned sort_mode)
 {
    switch (sort_mode)
@@ -246,23 +262,19 @@ static void menu_dirwalk_sort(struct string_list *list, unsigned sort_mode)
          if (cmp && list->size > 1)
          {
             size_t count = 0;
-            /* Borrow unused userdata only for the duration of qsort.
-             * Resumable sorts keep the original comparator. */
-            if (sort_mode == MENU_DIRWALK_SORT_TYPE ||
-                sort_mode == MENU_DIRWALK_SORT_TYPE_DESC)
+            dir_list_sort_cmp_t cached = menu_dirwalk_extension_cmp(sort_mode);
+            /* Sort-only requests may already own userdata. */
+            if (cached)
             {
                for (; count < list->size; count++)
                {
                   struct string_list_elem *row = &list->elems[count];
                   if (row->userdata)
                      break;
-                  if (row->attr.i != RARCH_DIRECTORY)
-                     row->userdata = (void*)path_get_extension(row->data);
+                  menu_dirwalk_cache_extension(row);
                }
                if (count == list->size)
-                  cmp = sort_mode == MENU_DIRWALK_SORT_TYPE
-                        ? menu_dirwalk_cached_type_asc
-                        : menu_dirwalk_cached_type_desc;
+                  cmp = cached;
                else
                   while (count)
                      list->elems[--count].userdata = NULL;
@@ -448,6 +460,17 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
          state->sort_keys = dir_list_sort_keys_new(state->list);
    }
    state->sort_keyed = !state->sort_keys;
+   /* The directory iterator leaves userdata empty for type sorts.
+    * Keep caller-supplied sort-only lists on their original comparator. */
+   if (state->iter && state->list)
+   {
+      dir_list_sort_cmp_t cached = menu_dirwalk_extension_cmp(state->sort_mode);
+      if (cached)
+      {
+         state->cmp = cached;
+         state->sort_keyed = false;
+      }
+   }
 
    if (!(state->sort = retro_msort_new(rows, n,
          sizeof(*rows), state->sort_keys
@@ -472,13 +495,29 @@ static bool menu_dirwalk_sort_step(menu_dirwalk_task_state_t *state,
    /* The keys first, under the same budget */
    if (!state->sort_keyed)
    {
-      if (!dir_list_sort_keys_fill(state->list, state->sort_keys,
+      if (!state->sort_keys)
+      {
+         while (state->ext_count < state->list->size)
+         {
+            menu_dirwalk_cache_extension(&state->list->elems[state->ext_count++]);
+            if (b && !(state->ext_count & 63) && !menu_dirwalk_within_budget(b))
+               return false;
+         }
+      }
+      else if (!dir_list_sort_keys_fill(state->list, state->sort_keys,
                b ? menu_dirwalk_within_budget : NULL, b))
          return false;
       state->sort_keyed = true;
    }
    if (!retro_msort_step(state->sort, b ? menu_dirwalk_within_budget : NULL, b))
       return false;
+   /* A completed merge stays complete while cleanup yields. */
+   while (state->ext_count)
+   {
+      state->list->elems[--state->ext_count].userdata = NULL;
+      if (b && !(state->ext_count & 63) && !menu_dirwalk_within_budget(b))
+         return false;
+   }
    retro_msort_free(state->sort);
    state->sort = NULL;
    dir_list_sort_keys_free(state->list, state->sort_keys);
@@ -753,6 +792,8 @@ static void menu_dirwalk_task_free(retro_task_t *task)
    menu_dirwalk_names_free(state->names);
    if (state->list)
    {
+      while (state->ext_count)
+         state->list->elems[--state->ext_count].userdata = NULL;
       dir_list_sort_unshift(state->list, state->sort_shift);
       string_list_free(state->list);
    }
