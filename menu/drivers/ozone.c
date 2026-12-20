@@ -13091,6 +13091,7 @@ static void ozone_context_reset(void *data, bool is_threaded)
       settings_t *settings = config_get_ptr();
       struct ozone_reset_work work;
 
+      menu_button_textures_init();
       work.ozone         = ozone;
       work.is_threaded   = is_threaded;
       work.supports_rgba = gfx_surface_wants_rgba();
@@ -13228,6 +13229,7 @@ static void ozone_context_destroy(void *data)
    menu_media_controls_context_reset(&ozone->media, true);
    gfx_thumbnail_reset(&ozone->thumbnails.previous_picture);
    ozone->context_generation++;
+   menu_button_textures_free();
    ozone_release_old_covers(ozone);
    (void)retro_atomic_exchange_ptr(&ozone->pending_theme, NULL);
 

@@ -9767,7 +9767,9 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    hint.glyph.rgba[1] = video->menu.font_color_green;
    hint.glyph.rgba[2] = video->menu.font_color_blue;
    hint.glyph.rgba[3] = 255 * MIN(xmb->alpha, alpha);
-   if (menu_button_quads_only(display))
+   if (menu_button_quads_only(display)
+         || (display && display->dispctx && display->dispctx->draw
+            && menu_button_texture(symbol, hint.glyph.size)))
    {
       float color[16];
       float shade = xmb_text_is_light(hint.glyph.rgba[0],
@@ -12729,6 +12731,7 @@ static void xmb_context_reset(void *data, bool is_threaded)
 
    if (xmb)
    {
+      menu_button_textures_init();
       xmb_context_reset_internal(xmb, is_threaded,
             config_get_ptr()->uints.menu_xmb_theme);
       menu_media_icons_init(&xmb->media);
@@ -13038,6 +13041,7 @@ static void xmb_context_destroy(void *data)
    menu_media_icons_free(&xmb->media);
    menu_media_controls_context_reset(&xmb->media, true);
    xmb->context_generation++;
+   menu_button_textures_free();
 
    xmb_free_textures(xmb);
 

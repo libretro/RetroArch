@@ -12456,6 +12456,7 @@ static void materialui_context_destroy(void *data)
     * on the video thread when this runs on the main thread. */
    materialui_reset_media_context(mui);
    mui->context_generation++;
+   menu_button_textures_free();
    materialui_release_previous_picture(mui);
    gfx_thumbnail_reset(mui->browser_thumbnail);
 
@@ -13239,6 +13240,7 @@ static void materialui_context_reset(void *data, bool is_threaded)
 
    if (!mui)
       return;
+   menu_button_textures_init();
    work.mui         = mui;
    work.is_threaded = is_threaded;
 

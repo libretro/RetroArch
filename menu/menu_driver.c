@@ -18317,80 +18317,124 @@ const uint8_t *menu_button_pixels(enum menu_button_symbol id)
    return id > MENU_SYMBOL_NONE && id <= MENU_SYMBOL_Y ? pixels[id - 1] : NULL;
 }
 
-static const uint8_t menu_button_ring[][8] = {
-   { 50, 0, 31, 4, 50, 12, 35, 15 },
-   { 31, 4, 15, 15, 35, 15, 23, 23 },
-   { 15, 15, 4, 31, 23, 23, 15, 35 },
-   { 4, 31, 0, 50, 15, 35, 12, 50 },
-   { 0, 50, 4, 69, 12, 50, 15, 65 },
-   { 4, 69, 15, 85, 15, 65, 23, 77 },
-   { 15, 85, 31, 96, 23, 77, 35, 85 },
-   { 31, 96, 50, 100, 35, 85, 50, 88 },
-   { 50, 100, 69, 96, 50, 88, 65, 85 },
-   { 69, 96, 85, 85, 65, 85, 77, 77 },
-   { 85, 85, 96, 69, 77, 77, 85, 65 },
-   { 96, 69, 100, 50, 85, 65, 88, 50 },
-   { 100, 50, 96, 31, 88, 50, 85, 35 },
-   { 96, 31, 85, 15, 85, 35, 77, 23 },
-   { 85, 15, 69, 4, 77, 23, 65, 15 },
-   { 69, 4, 50, 0, 65, 15, 50, 12 }
+/* Precomputed at 7.5 degree intervals to keep subpixel precision. */
+static const float menu_button_ring[][8] = {
+   { 50, 0, 43.47f, 0.43f, 50, 10, 44.78f, 10.34f },
+   { 43.47f, 0.43f, 37.06f, 1.70f, 44.78f, 10.34f, 39.65f, 11.36f },
+   { 37.06f, 1.70f, 30.87f, 3.81f, 39.65f, 11.36f, 34.69f, 13.04f },
+   { 30.87f, 3.81f, 25, 6.70f, 34.69f, 13.04f, 30, 15.36f },
+   { 25, 6.70f, 19.56f, 10.33f, 30, 15.36f, 25.65f, 18.27f },
+   { 19.56f, 10.33f, 14.64f, 14.64f, 25.65f, 18.27f, 21.72f, 21.72f },
+   { 14.64f, 14.64f, 10.33f, 19.56f, 21.72f, 21.72f, 18.27f, 25.65f },
+   { 10.33f, 19.56f, 6.70f, 25.00f, 18.27f, 25.65f, 15.36f, 30.00f },
+   { 6.70f, 25.00f, 3.81f, 30.87f, 15.36f, 30.00f, 13.04f, 34.69f },
+   { 3.81f, 30.87f, 1.70f, 37.06f, 13.04f, 34.69f, 11.36f, 39.65f },
+   { 1.70f, 37.06f, 0.43f, 43.47f, 11.36f, 39.65f, 10.34f, 44.78f },
+   { 0.43f, 43.47f, 0, 50.00f, 10.34f, 44.78f, 10, 50.00f },
+   { 0, 50.00f, 0.43f, 56.53f, 10, 50.00f, 10.34f, 55.22f },
+   { 0.43f, 56.53f, 1.70f, 62.94f, 10.34f, 55.22f, 11.36f, 60.35f },
+   { 1.70f, 62.94f, 3.81f, 69.13f, 11.36f, 60.35f, 13.04f, 65.31f },
+   { 3.81f, 69.13f, 6.70f, 75.00f, 13.04f, 65.31f, 15.36f, 70.00f },
+   { 6.70f, 75.00f, 10.33f, 80.44f, 15.36f, 70.00f, 18.27f, 74.35f },
+   { 10.33f, 80.44f, 14.64f, 85.36f, 18.27f, 74.35f, 21.72f, 78.28f },
+   { 14.64f, 85.36f, 19.56f, 89.67f, 21.72f, 78.28f, 25.65f, 81.73f },
+   { 19.56f, 89.67f, 25, 93.30f, 25.65f, 81.73f, 30, 84.64f },
+   { 25, 93.30f, 30.87f, 96.19f, 30, 84.64f, 34.69f, 86.96f },
+   { 30.87f, 96.19f, 37.06f, 98.30f, 34.69f, 86.96f, 39.65f, 88.64f },
+   { 37.06f, 98.30f, 43.47f, 99.57f, 39.65f, 88.64f, 44.78f, 89.66f },
+   { 43.47f, 99.57f, 50.00f, 100, 44.78f, 89.66f, 50.00f, 90 },
+   { 50.00f, 100, 56.53f, 99.57f, 50.00f, 90, 55.22f, 89.66f },
+   { 56.53f, 99.57f, 62.94f, 98.30f, 55.22f, 89.66f, 60.35f, 88.64f },
+   { 62.94f, 98.30f, 69.13f, 96.19f, 60.35f, 88.64f, 65.31f, 86.96f },
+   { 69.13f, 96.19f, 75.00f, 93.30f, 65.31f, 86.96f, 70.00f, 84.64f },
+   { 75.00f, 93.30f, 80.44f, 89.67f, 70.00f, 84.64f, 74.35f, 81.73f },
+   { 80.44f, 89.67f, 85.36f, 85.36f, 74.35f, 81.73f, 78.28f, 78.28f },
+   { 85.36f, 85.36f, 89.67f, 80.44f, 78.28f, 78.28f, 81.73f, 74.35f },
+   { 89.67f, 80.44f, 93.30f, 75, 81.73f, 74.35f, 84.64f, 70 },
+   { 93.30f, 75, 96.19f, 69.13f, 84.64f, 70, 86.96f, 65.31f },
+   { 96.19f, 69.13f, 98.30f, 62.94f, 86.96f, 65.31f, 88.64f, 60.35f },
+   { 98.30f, 62.94f, 99.57f, 56.53f, 88.64f, 60.35f, 89.66f, 55.22f },
+   { 99.57f, 56.53f, 100, 50, 89.66f, 55.22f, 90, 50 },
+   { 100, 50, 99.57f, 43.47f, 90, 50, 89.66f, 44.78f },
+   { 99.57f, 43.47f, 98.30f, 37.06f, 89.66f, 44.78f, 88.64f, 39.65f },
+   { 98.30f, 37.06f, 96.19f, 30.87f, 88.64f, 39.65f, 86.96f, 34.69f },
+   { 96.19f, 30.87f, 93.30f, 25, 86.96f, 34.69f, 84.64f, 30 },
+   { 93.30f, 25, 89.67f, 19.56f, 84.64f, 30, 81.73f, 25.65f },
+   { 89.67f, 19.56f, 85.36f, 14.64f, 81.73f, 25.65f, 78.28f, 21.72f },
+   { 85.36f, 14.64f, 80.44f, 10.33f, 78.28f, 21.72f, 74.35f, 18.27f },
+   { 80.44f, 10.33f, 75, 6.70f, 74.35f, 18.27f, 70, 15.36f },
+   { 75, 6.70f, 69.13f, 3.81f, 70, 15.36f, 65.31f, 13.04f },
+   { 69.13f, 3.81f, 62.94f, 1.70f, 65.31f, 13.04f, 60.35f, 11.36f },
+   { 62.94f, 1.70f, 56.53f, 0.43f, 60.35f, 11.36f, 55.22f, 10.34f },
+   { 56.53f, 0.43f, 50, 0, 55.22f, 10.34f, 50, 10 }
 };
 
 /* Each stroke is a quad, in hundredths of the button size. The short
  * arms overlap the diagonal slightly to cover its antialiased edge. */
 typedef struct menu_button_shape
 {
-   const uint8_t (*quads)[8];
+   const float (*quads)[8];
    uint8_t count;
 } menu_button_shape_t;
 
 static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
 {
-   static const uint8_t triangle[][8] = {
+   static const float triangle[][8] = {
       { 50, 0, 0, 100, 50, 24, 20, 88 },
       { 0, 100, 100, 100, 20, 88, 80, 88 },
       { 100, 100, 50, 0, 80, 88, 50, 24 }
    };
-   static const uint8_t square[][8] = {
+   static const float square[][8] = {
       { 0, 0, 0, 100, 12, 12, 12, 88 },
       { 0, 100, 100, 100, 12, 88, 88, 88 },
       { 100, 100, 100, 0, 88, 88, 88, 12 },
       { 100, 0, 0, 0, 88, 12, 12, 12 }
    };
-   static const uint8_t cross[][8] = {
+   static const float cross[][8] = {
       { 0, 10, 90, 100, 10, 0, 100, 90 },
       { 90, 0, 48, 42, 100, 10, 58, 52 },
       { 42, 48, 0, 90, 52, 58, 10, 100 }
    };
    /* The letters sit inside the same outline used by Circle. */
-   static const uint8_t a[][8] = {
-      { 55, 24, 35, 76, 45, 24, 24, 76 },
-      { 50, 37, 65, 76, 55, 24, 76, 76 },
-      { 40, 55, 60, 55, 37, 64, 63, 64 }
+   static const float a[][8] = {
+      { 55, 25, 35, 75, 45, 25, 25, 75 },
+      { 45, 25, 65, 75, 55, 25, 75, 75 },
+      { 38, 55, 62, 55, 36, 63, 64, 63 }
    };
-   static const uint8_t b[][8] = {
-      { 42, 24, 42, 76, 32, 24, 32, 76 },
-      { 42, 24, 58, 24, 42, 33, 55, 33 },
-      { 58, 24, 68, 34, 55, 33, 59, 37 },
-      { 68, 34, 68, 44, 59, 37, 59, 41 },
-      { 68, 44, 62, 50, 59, 41, 54, 46 },
-      { 42, 46, 54, 46, 42, 54, 54, 54 },
-      { 54, 46, 62, 50, 54, 54, 62, 50 },
-      { 62, 50, 69, 57, 54, 54, 60, 60 },
-      { 69, 57, 69, 66, 60, 60, 60, 63 },
-      { 69, 66, 59, 76, 60, 63, 56, 67 },
-      { 59, 76, 42, 76, 56, 67, 42, 67 }
+   static const float b[][8] = {
+      { 42, 25, 42, 75, 33, 25, 33, 75 },
+      { 38, 25, 52, 25, 38, 33, 52, 33 },
+      { 38, 45, 52, 45, 38, 53, 52, 53 },
+      { 38, 67, 53, 67, 38, 75, 53, 75 },
+      { 52, 25, 56.64f, 25.69f, 52, 33, 53.85f, 33.29f },
+      { 56.64f, 25.69f, 60.82f, 27.67f, 53.85f, 33.29f, 55.53f, 34.15f },
+      { 60.82f, 27.67f, 64.14f, 30.77f, 55.53f, 34.15f, 56.85f, 35.47f },
+      { 64.14f, 30.77f, 66.27f, 34.67f, 56.85f, 35.47f, 57.71f, 37.15f },
+      { 66.27f, 34.67f, 67, 39, 57.71f, 37.15f, 58, 39 },
+      { 67, 39, 66.27f, 43.33f, 58, 39, 57.71f, 40.85f },
+      { 66.27f, 43.33f, 64.14f, 47.23f, 57.71f, 40.85f, 56.85f, 42.53f },
+      { 64.14f, 47.23f, 60.82f, 50.33f, 56.85f, 42.53f, 55.53f, 43.85f },
+      { 60.82f, 50.33f, 56.64f, 52.31f, 55.53f, 43.85f, 53.85f, 44.71f },
+      { 56.64f, 52.31f, 52, 53, 53.85f, 44.71f, 52, 45 },
+      { 53, 45, 57.94f, 45.73f, 53, 53, 55.16f, 53.34f },
+      { 57.94f, 45.73f, 62.40f, 47.86f, 55.16f, 53.34f, 57.11f, 54.34f },
+      { 62.40f, 47.86f, 65.94f, 51.18f, 57.11f, 54.34f, 58.66f, 55.89f },
+      { 65.94f, 51.18f, 68.22f, 55.36f, 58.66f, 55.89f, 59.66f, 57.84f },
+      { 68.22f, 55.36f, 69, 60, 59.66f, 57.84f, 60, 60 },
+      { 69, 60, 68.22f, 64.64f, 60, 60, 59.66f, 62.16f },
+      { 68.22f, 64.64f, 65.94f, 68.82f, 59.66f, 62.16f, 58.66f, 64.11f },
+      { 65.94f, 68.82f, 62.40f, 72.14f, 58.66f, 64.11f, 57.11f, 65.66f },
+      { 62.40f, 72.14f, 57.94f, 74.27f, 57.11f, 65.66f, 55.16f, 66.66f },
+      { 57.94f, 74.27f, 53, 75, 55.16f, 66.66f, 53, 67 }
    };
-   static const uint8_t x[][8] = {
-      { 38, 26, 75, 74, 25, 26, 62, 74 },
-      { 75, 26, 54, 53, 62, 26, 48, 45 },
-      { 52, 55, 38, 74, 46, 47, 25, 74 }
+   static const float x[][8] = {
+      { 39, 25, 73, 75, 27, 25, 61, 75 },
+      { 73, 25, 39, 75, 61, 25, 27, 75 }
    };
-   static const uint8_t y[][8] = {
-      { 36, 26, 50, 46, 24, 26, 45, 56 },
-      { 76, 26, 55, 56, 64, 26, 50, 46 },
-      { 45, 56, 50, 46, 55, 56, 55, 56 },
-      { 55, 56, 55, 76, 45, 56, 45, 76 }
+   static const float y[][8] = {
+      { 37, 25, 55, 54, 26, 25, 45, 56 },
+      { 74, 25, 55, 56, 63, 25, 45, 54 },
+      { 55, 52, 55, 75, 45, 52, 45, 75 }
    };
 
    static const menu_button_shape_t shapes[] = {
@@ -18407,6 +18451,113 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
    return &shapes[id];
 }
 
+#define MENU_BUTTON_SIZE 120
+#define MENU_BUTTON_GRID (MENU_BUTTON_SIZE * 4)
+static gfx_surface_t *menu_button_cache[MENU_SYMBOL_Y + 1][3];
+
+/* Fill the union of the strokes so overlapping joins stay opaque. */
+static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
+{
+   const menu_button_shape_t *shape = menu_button_shape(id);
+   unsigned ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
+   unsigned i;
+   memset(mask, 0, MENU_BUTTON_GRID * MENU_BUTTON_GRID);
+   for (i = 0; i < ring + shape->count; i++)
+   {
+      const float *q = i < ring ? menu_button_ring[i] : shape->quads[i - ring];
+      static const unsigned order[] = {0, 2, 6, 4, 0};
+      unsigned y;
+      for (y = 0; y < MENU_BUTTON_GRID; y++)
+      {
+         float scan = (y + 0.5f) * (100.0f / MENU_BUTTON_GRID);
+         float left = 100, right = 0;
+         unsigned j;
+         for (j = 0; j < 4; j++)
+         {
+            const float *a = q + order[j];
+            const float *b = q + order[j + 1];
+            if ((a[1] > scan) != (b[1] > scan))
+            {
+               float x = a[0] + (scan - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+               left = MIN(left, x);
+               right = MAX(right, x);
+            }
+         }
+         if (right > left)
+         {
+            unsigned start = (unsigned)(left * (MENU_BUTTON_GRID / 100.0f) + 0.5f);
+            unsigned end = (unsigned)(right * (MENU_BUTTON_GRID / 100.0f) + 0.5f);
+            memset(mask + y * MENU_BUTTON_GRID + start, 255, end - start);
+         }
+      }
+   }
+}
+
+/* Average coverage before upload, including on drivers without mipmaps. */
+static void menu_button_reduce(uint8_t *mask, unsigned size)
+{
+   unsigned x, y;
+   for (y = 0; y < size; y++)
+      for (x = 0; x < size; x++)
+      {
+         const uint8_t *p = mask + 4 * size * y + 2 * x;
+         mask[y * size + x] = (p[0] + p[1] + p[2 * size] + p[2 * size + 1] + 2) / 4;
+      }
+}
+
+void menu_button_textures_init(void)
+{
+   unsigned id, level;
+   uint8_t *mask = (uint8_t*)malloc(MENU_BUTTON_GRID * MENU_BUTTON_GRID);
+   if (!mask)
+      return;
+   for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_Y; id++)
+   {
+      menu_button_mask(mask, (enum menu_button_symbol)id);
+      menu_button_reduce(mask, MENU_BUTTON_GRID / 2);
+      for (level = 0; level < 3; level++)
+      {
+         unsigned size = MENU_BUTTON_SIZE >> level;
+         unsigned i;
+         struct texture_image img = {0};
+         gfx_surface_t **slot = &menu_button_cache[id][level];
+         menu_button_reduce(mask, size);
+         if (*slot && ((*slot)->handle || (*slot)->inflight))
+            continue;
+         img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
+         if (!img.pixels)
+            continue;
+         img.width = img.height = size;
+         img.supports_rgba = gfx_surface_wants_rgba();
+         for (i = 0; i < size * size; i++)
+            img.pixels[i] = ((uint32_t)mask[i] << 24) | 0xffffffu;
+         if (!gfx_surface_take_image(gfx_surface_still(slot, TEXTURE_FILTER_LINEAR), &img))
+            image_texture_free(&img);
+      }
+   }
+   free(mask);
+}
+
+void menu_button_textures_free(void)
+{
+   unsigned id, level;
+   for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_Y; id++)
+      for (level = 0; level < 3; level++)
+      {
+         gfx_surface_free(menu_button_cache[id][level]);
+         menu_button_cache[id][level] = NULL;
+      }
+}
+
+uintptr_t menu_button_texture(enum menu_button_symbol id, float size)
+{
+   unsigned level = size <= 30.5f ? 2 : size <= 60.5f ? 1 : 0;
+   if (id <= MENU_SYMBOL_NONE || id > MENU_SYMBOL_Y || size > MENU_BUTTON_SIZE)
+      return 0;
+   return GFX_SURFACE_HANDLE(menu_button_cache[id][level]);
+}
+
+
 void menu_button_glyph_set_id(menu_button_glyph_t *hint,
       enum menu_button_symbol id)
 {
@@ -18422,10 +18573,8 @@ void menu_button_glyph_set(menu_button_glyph_t *hint,
    menu_button_glyph_set_id(hint, menu_button_symbol_id(button));
 }
 
-/* Fixed-quad blitters (CTR, GDI, Switch 2D) cannot consume a triangle
- * stream. Use the software menus' face masks, merging equal rows and
- * adjacent lit pixels. Round shared edges once to avoid seams. The
- * caller owns the blend group throughout the glyph. */
+/* The caller owns blending. Fixed-quad blitters can fall back to
+ * merged pixel spans when no texture is available. */
 void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
       gfx_display_t *display, void *userdata, unsigned dims)
 {
@@ -18449,6 +18598,14 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
    coords.color = color;
    draw.coords = &coords;
    draw.scale_factor = 1.0f;
+   draw.texture = menu_button_texture((enum menu_button_symbol)glyph->id, glyph->size);
+   if (draw.texture)
+   {
+      draw.pos = VIDEO_POS_PACK(x, bottom - edge[6]);
+      draw.dims = VIDEO_SCALE_PACK(edge[6], edge[6]);
+      gfx_display_draw(display->dispctx, &draw, userdata, dims);
+      return;
+   }
    for (row = 0; row < 6; )
    {
       unsigned next = row + 1;
@@ -18489,7 +18646,7 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    float y = 1 - hint->y * 2 / hint->height;
    float dx = unit * 2 / hint->width;
    float dy = unit * 2 / hint->height;
-   const uint8_t (*symbol)[8];
+   const float (*symbol)[8];
    gfx_display_mesh_vertex_t a, b, c, d;
    unsigned edge, out = 0;
    /* Half a pixel on each side of the nominal edge. Limit the
@@ -18506,7 +18663,7 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    b = c = d = a;
    for (edge = 0; edge < hint->strokes; edge++)
    {
-      const uint8_t *stroke = edge < hint->ring
+      const float *stroke = edge < hint->ring
             ? menu_button_ring[edge] : symbol[edge - hint->ring];
       float ax = x + stroke[0] * dx;
       float ay = y - stroke[1] * dy;
@@ -18599,8 +18756,7 @@ bool menu_button_draw(menu_button_batch_t *batch,
          glyph->rgba[1] = FONT_COLOR_GET_GREEN(color);
          glyph->rgba[2] = FONT_COLOR_GET_BLUE(color);
          glyph->rgba[3] = FONT_COLOR_GET_ALPHA(color);
-         /* Fixed quads use the pixel mask and never enter the mesh batch. */
-         if (quads)
+         if (quads || (display->dispctx->draw && menu_button_texture(id, glyph->size)))
          {
             glyph->id = (uint8_t)id;
             menu_button_glyph_quads(glyph, display, userdata, dims);
