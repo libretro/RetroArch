@@ -8789,6 +8789,8 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
       const file_list_t *list, int x_offset, size_t selection)
 {
    size_t i = mui->first_onscreen_entry;
+   size_t begin = i;
+   unsigned group;
    int inset = mui->margin / 4;
    float tint[16];
    bool accented = false;
@@ -8796,25 +8798,32 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
     * behind the header. Only visit the groups touching the viewport. */
    if (i >= list->size)
       return;
-   while (i && menu_settings_group(list, i - 1) == menu_settings_group(list, i))
-      i--;
+   group = menu_settings_group(list, i);
+   while (begin && menu_settings_group(list, begin - 1) == group)
+      begin--;
    hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint,
          0.06f * mui->transition_alpha);
    while (i < list->size && i <= mui->last_onscreen_entry)
    {
-      size_t begin = i;
-      unsigned group = menu_settings_group(list, i);
       bool active;
-      const materialui_node_t *first = (const materialui_node_t*)list->list[i].userdata;
+      const materialui_node_t *first = (const materialui_node_t*)list->list[begin].userdata;
       const materialui_node_t *last;
       int width, height;
-      while (++i < list->size && menu_settings_group(list, i) == group)
-         ;
+      /* Continue at the first visible row and reuse the next card's ID. */
+      while (++i < list->size)
+      {
+         unsigned next = menu_settings_group(list, i);
+         if (next != group)
+         {
+            group = next;
+            break;
+         }
+      }
       last = (const materialui_node_t*)list->list[i - 1].userdata;
+      active = selection >= begin && selection < i;
+      begin = i;
       if (!first || !last)
          continue;
-      /* Only tint the contiguous card containing the selected row. */
-      active = selection >= begin && selection < i;
       if (active != accented)
       {
          hex32_to_rgba_normalized(active ? mui->tile_theme.accent : mui->colors.list_text >> 8,
