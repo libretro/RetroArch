@@ -1421,6 +1421,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_AXIS_THRESHOLD:
       case MUI_TEXTURE_TRIGGER_RANGE:
       case MUI_TEXTURE_TRIGGER_ZONE:
       case MUI_TEXTURE_ANTI_ZONE:
@@ -2390,6 +2391,19 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_AXIS_THRESHOLD)
+   {
+      /* Low and high states meet at the activation point. */
+      mui_icon_category_clear(pixels);
+      for (y = 12; y < 52; y++)
+      {
+         int left = y >= 44 ? 5 : 28;
+         int end  = y < 20 ? 59 : 36;
+         memset(pixels + y * 64 + left, 0xff, (end - left) * sizeof(*pixels));
+      }
+      return;
+   }
+
    if (id == MUI_TEXTURE_TRIGGER_RANGE || id == MUI_TEXTURE_TRIGGER_ZONE)
    {
       /* A shoulder button above the travel arrow. The deadzone
@@ -3347,6 +3361,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_AXIS_THRESHOLD:
       case MUI_TEXTURE_TRIGGER_RANGE:
       case MUI_TEXTURE_TRIGGER_ZONE:
       case MUI_TEXTURE_ANTI_ZONE:

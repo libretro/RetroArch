@@ -346,6 +346,7 @@ enum
    MUI_TEXTURE_KEYBOARD,
    MUI_TEXTURE_MOUSE,
    MUI_TEXTURE_DPAD,
+   MUI_TEXTURE_AXIS_THRESHOLD,
    MUI_TEXTURE_TRIGGER_RANGE,
    MUI_TEXTURE_TRIGGER_ZONE,
    MUI_TEXTURE_ANTI_ZONE,
@@ -2591,6 +2592,8 @@ static const char *materialui_texture_path(unsigned id)
          return "mouse.png";
       case MUI_TEXTURE_DPAD:
          return "dpad.png";
+      case MUI_TEXTURE_AXIS_THRESHOLD:
+         return "axis_threshold.png";
       case MUI_TEXTURE_TRIGGER_RANGE:
          return "trigger_range.png";
       case MUI_TEXTURE_TRIGGER_ZONE:
@@ -4946,7 +4949,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_INPUT_DESCRIPTOR_HIDE_UNBOUND:
          return MUI_TEXTURE_VISIBILITY;
       case MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD:
-         return MUI_TEXTURE_QUALITY;
+         return MUI_TEXTURE_AXIS_THRESHOLD;
       case MENU_ENUM_LABEL_INPUT_TRIGGER_FULL_RANGE:
          return MUI_TEXTURE_TRIGGER_RANGE;
       case MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE:

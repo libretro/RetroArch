@@ -8545,6 +8545,19 @@ bool menu_setting_has_scale(const menu_entry_t *entry)
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
 }
 
+/* The vertical edge stays on the slider thumb, including at both ends. */
+void menu_axis_threshold_draw(void *ctx, unsigned dims, int x, int y,
+      unsigned width, unsigned marker, unsigned thumb, int unit,
+      uint32_t color, menu_grid_rect_t rect)
+{
+   unsigned right = marker + thumb;
+   if (marker)
+      rect(ctx, dims, x, y + 2 * unit, marker, unit, color);
+   rect(ctx, dims, x + (int)marker, y - 3 * unit, thumb, 7 * unit, color);
+   if (right < width)
+      rect(ctx, dims, x + (int)right, y - 2 * unit, width - right, unit, color);
+}
+
 /* The active interval is half-open. Deadzones use physical travel,
  * while signed sensitivity extends in either direction from zero. */
 static bool menu_input_travel_for(enum msg_hash_enums id, const menu_entry_t *entry,
@@ -8742,10 +8755,17 @@ void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
          span -= 8 * u;
          rect(ctx, dims, left + span * 3 / 4, y - 5 * u, 2 * u, u, color);
       }
-      rect(ctx, dims, left, y, span + 2 * u, u, idle);
+      if (id != MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+         rect(ctx, dims, left, y, span + 2 * u, u, idle);
       if (!gain && menu_input_travel_for(id, NULL, v, f, 30 * u, 2 * u, &travel))
       {
          mark = travel.marker;
+         if (id == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+         {
+            menu_axis_threshold_draw(ctx, dims, left, y, 30 * u, mark, 2 * u,
+                  u, color, rect);
+            return;
+         }
          if (menu_setting_has_zero_center(id))
             rect(ctx, dims, x, y - 2 * u, u, 5 * u, color);
          if (travel.end > travel.start)
@@ -9022,6 +9042,16 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    {
       unsigned pos = travel.marker;
       menu_input_meter_track(entry, x, y, width, MAX(6u, 5 * h), pos, thumb);
+      if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+      {
+         struct grid_gpu_ctx ctx;
+         ctx.disp = disp;
+         ctx.userdata = userdata;
+         ctx.font = NULL;
+         menu_axis_threshold_draw(&ctx, dims, x, y, width, pos, thumb, h,
+               (color >> 8) | (color << 24), grid_gpu_rect);
+         return;
+      }
       gfx_display_draw_quad(disp, userdata, dims, x, y,
             VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);
       gfx_display_set_alpha(rgba, alpha);

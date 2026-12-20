@@ -1301,7 +1301,9 @@ static INLINE bool menu_setting_has_fixed_diagram(const menu_entry_t *entry)
 
 static INLINE bool menu_setting_has_diagram(const menu_entry_t *entry)
 {
-   return menu_setting_is_response(entry) || menu_setting_has_fixed_diagram(entry);
+   return menu_setting_is_response(entry) || menu_setting_has_fixed_diagram(entry)
+         || (entry->setting_type == ST_FLOAT
+            && entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD);
 }
 
 void menu_slider_track(const menu_entry_t *entry, int x, int y,
@@ -1362,6 +1364,9 @@ typedef struct menu_input_travel
    unsigned start, end, marker;
 } menu_input_travel_t;
 
+void menu_axis_threshold_draw(void *ctx, unsigned dims, int x, int y,
+      unsigned width, unsigned marker, unsigned thumb, int unit,
+      uint32_t color, menu_grid_rect_t rect);
 void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, int marker, int thumb);
 bool menu_setting_input_travel(const menu_entry_t *entry, unsigned width,

@@ -8196,20 +8196,27 @@ static void rgui_render(void *data, unsigned dims,
                      unsigned k;
                      menu_input_meter_track(entry, left, mid, 5 * cell,
                            rgui->font_height_stride / 2, travel.marker, 1);
-                     if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+                     if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
+                        menu_axis_threshold_draw(rgui, p_disp->framebuf_dims, left,
+                              mid, 5 * cell, travel.marker, 1, 1, entry_value_color,
+                              rgui_diagram_rect);
+                     else
+                     {
+                        if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+                           rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                                 p_disp->framebuf_dims, left + (5 * cell - 1) / 2,
+                                 mid - 2, 1, 5, entry_value_color);
+                        for (k = 0; k < 5 * cell; k += 2)
+                           rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                                 p_disp->framebuf_dims, left + k, mid, 1, 1, entry_value_color);
+                        if (travel.end > travel.start)
+                           rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                                 p_disp->framebuf_dims, left + travel.start, mid - 1,
+                                 travel.end - travel.start, 3, entry_value_color);
                         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
-                              p_disp->framebuf_dims, left + (5 * cell - 1) / 2,
-                              mid - 2, 1, 5, entry_value_color);
-                     for (k = 0; k < 5 * cell; k += 2)
-                        rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
-                              p_disp->framebuf_dims, left + k, mid, 1, 1, entry_value_color);
-                     if (travel.end > travel.start)
-                        rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
-                              p_disp->framebuf_dims, left + travel.start, mid - 1,
-                              travel.end - travel.start, 3, entry_value_color);
-                     rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
-                           p_disp->framebuf_dims, left + MIN(travel.marker, 5 * cell - 1),
-                           mid - 3, 1, 7, entry_value_color);
+                              p_disp->framebuf_dims, left + MIN(travel.marker, 5 * cell - 1),
+                              mid - 3, 1, 7, entry_value_color);
+                     }
                   }
                   else if (scale_count)
                      rgui_setting_scale(rgui, p_disp->framebuf_dims, value_x, y,
