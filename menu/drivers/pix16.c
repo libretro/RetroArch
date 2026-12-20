@@ -3573,6 +3573,39 @@ static const char *pix16_core_art_name(const char *display)
       const char *display;
       const char *name;
    } aliases[] = {
+      { "Arcade (FB Alpha 2012 CPS-1)", "Capcom - CP System I" },
+      { "Arcade (FB Alpha 2012 CPS-2)", "Capcom - CP System II" },
+      { "Arcade (FB Alpha 2012 CPS-3)", "Capcom - CP System III" },
+      { "Arcade (FB Alpha 2012 Neo Geo)", "SNK - Neo Geo" },
+      { "Arcade (FB Alpha 2012)", "FB Alpha 2012 - Arcade Games" },
+      { "Arcade (FinalBurn Neo) (Neo-Geo)", "SNK - Neo Geo" },
+      { "Arcade (HBMAME)", "MAME" },
+      { "Arcade (MAME 2000)", "MAME 2000" },
+      { "Arcade (MAME 2003 Midway)", "MAME 2003" },
+      { "Arcade (MAME 2003)", "MAME 2003" },
+      { "Arcade (MAME 2003-Plus)", "MAME 2003-Plus" },
+      { "Arcade (MAME 2009)", "MAME" },
+      { "Arcade (MAME 2010)", "MAME 2010" },
+      { "Arcade (MAME 2015)", "MAME 2015" },
+      { "Arcade (MAME 2016)", "MAME 2016" },
+      { "Arcade (MAME)", "MAME" },
+      { "Arcade (MAME/Arcade)", "MAME" },
+      { "Button Test", "Libretro - Pad" },
+      { "Fairchild - ChannelF (FreeChaF)", "Fairchild - Channel F" },
+      { "Handheld Electronic (GW)", "Handheld Electronic Game" },
+      { "Java ME (SquirrelJME)", "Mobile - J2ME" },
+      { "Mac II (minivmac)", "Apple - Macintosh" },
+      { "Mega Duck / Cougar Boy (SameDuck)", "Welback - Mega-Duck" },
+      { "Multi (MAME/MESS)", "MAME" },
+      { "My386", "IBM - PC and Compatibles" },
+      { "PC (PCem)", "IBM - PC and Compatibles" },
+      { "Palm OS (Mu)", "Mobile - Palm OS" },
+      { "Playdia (PlaydiaEmu)", "Bandai - Playdia" },
+      { "Sharp X1 (X Millennium)", "Sharp - X1" },
+      { "Thomson - MO/TO (Theodore)", "Thomson - MOTO" },
+      { "VM Labs - NUON (Nuance)", "VM-Labs - NUON" },
+      { "VeMUlator", "Sega - Dreamcast (Visual Memory Unit)" },
+      { "VirtualXT", "IBM - PC and Compatibles" },
       { "Nokia - Symbian / N-Gage (EKA2L1)", "Nokia - N-Gage" },
       { "RPG Maker 2000/2003 (EasyRPG)", "RPG Maker" },
       { "RPG Maker XP/VX/VX Ace (mkxp-z)", "RPG Maker" },
@@ -3589,6 +3622,11 @@ static const char *pix16_core_art_name(const char *display)
    if (i < ARRAY_SIZE(pix16_dot_programs))
       return pix16_canonical_key(pix16_dot_programs[i].name);
 
+   /* Resolve specific core variants before dropping the suffix.
+    * For example, Arcade (MAME) has its own art distinct from FBNeo. */
+   for (i = 0; i < ARRAY_SIZE(aliases); i++)
+      if (string_is_equal_case_insensitive(display, aliases[i].display))
+         return aliases[i].name;
    platform = menu_core_platform(display);
    if (platform)
       return pix16_canonical_key(menu_platform_names[platform]);
@@ -3599,9 +3637,6 @@ static const char *pix16_core_art_name(const char *display)
       if (i < ARRAY_SIZE(pix16_dot_programs))
          return pix16_canonical_key(pix16_dot_programs[i].name);
    }
-   for (i = 0; i < ARRAY_SIZE(aliases); i++)
-      if (string_is_equal_case_insensitive(display, aliases[i].display))
-         return aliases[i].name;
    return NULL;
 }
 
