@@ -6305,10 +6305,20 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
-   if (id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING)
+   if (id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING || id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER)
    {
       unsigned mode = value;
-      bool smart = mode == VIDEO_SCALE_INTEGER_SCALING_SMART;
+      bool smart;
+      if (id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER)
+      {
+         if (!value)
+         {
+            rect(ctx, dims, x - 3 * u, y, 7 * u, u, idle);
+            return;
+         }
+         mode = settings->uints.video_scale_integer_scaling;
+      }
+      smart = mode == VIDEO_SCALE_INTEGER_SCALING_SMART;
       /* Smart may fit or crop. Show both outcomes side by side. */
       for (i = 0; i < (smart ? 2u : 1u); i++)
       {
