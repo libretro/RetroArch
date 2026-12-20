@@ -53,6 +53,7 @@ struct retro_msort
    size_t msort_a_pos;      /* merge: cursors in the pair */
    size_t msort_b_pos;
    size_t msort_o_pos;
+   bool msort_needs_merge;
    bool msort_merging;
    bool msort_from_scratch; /* which array this pass reads */
    bool msort_done;
@@ -128,11 +129,19 @@ int retro_msort_step(retro_msort_t *s,
             run = s->msort_run;
          qsort(s->msort_base + s->msort_run_pos * size, run, size,
                s->msort_cmp);
+         /* Sorted runs already form one ordered array if every
+          * boundary is in order. Leave scratch untouched in that case. */
+         if (!s->msort_needs_merge && s->msort_run_pos)
+         {
+            const unsigned char *first = s->msort_base + s->msort_run_pos * size;
+            if (s->msort_cmp(first - size, first) > 0)
+               s->msort_needs_merge = true;
+         }
          s->msort_run_pos += run;
          if (s->msort_run_pos < n && budget_cb && !budget_cb(userdata))
             return 0;
       }
-      if (n <= s->msort_run)
+      if (!s->msort_needs_merge)
       {
          s->msort_done = true;
          return 1;
@@ -159,7 +168,6 @@ int retro_msort_step(retro_msort_t *s,
       {
          size_t a_end = s->msort_pair + s->msort_width;
          size_t b_end = s->msort_pair + (s->msort_width << 1);
-         size_t batch = 0;
 
          if (a_end > n)
             a_end = n;
@@ -176,22 +184,38 @@ int retro_msort_step(retro_msort_t *s,
 
          while (s->msort_o_pos < b_end)
          {
-            if (   s->msort_a_pos < a_end
-                && (   s->msort_b_pos >= b_end
-                    || s->msort_cmp(src + s->msort_a_pos * size,
-                          src + s->msort_b_pos * size) <= 0))
-               retro_msort_copy(s, dst, s->msort_o_pos++, src,
-                     s->msort_a_pos++);
-            else
-               retro_msort_copy(s, dst, s->msort_o_pos++, src,
-                     s->msort_b_pos++);
+            size_t count = b_end - s->msort_o_pos;
+            size_t limit;
+            if (count > s->msort_batch)
+               count = s->msort_batch;
+            limit = s->msort_o_pos + count;
 
-            if (++batch >= s->msort_batch)
+            while (s->msort_o_pos < limit && s->msort_a_pos < a_end
+                  && s->msort_b_pos < b_end)
             {
-               batch = 0;
-               if (budget_cb && !budget_cb(userdata))
-                  return 0;
+               if (s->msort_cmp(src + s->msort_a_pos * size,
+                        src + s->msort_b_pos * size) <= 0)
+                  retro_msort_copy(s, dst, s->msort_o_pos++, src,
+                        s->msort_a_pos++);
+               else
+                  retro_msort_copy(s, dst, s->msort_o_pos++, src,
+                        s->msort_b_pos++);
             }
+
+            /* One run is exhausted. Copy the other up to the same
+             * budget boundary, including an unpaired final run. */
+            if (s->msort_o_pos < limit)
+            {
+               size_t *pos = s->msort_a_pos < a_end
+                     ? &s->msort_a_pos : &s->msort_b_pos;
+               size_t left = limit - s->msort_o_pos;
+               memcpy(dst + s->msort_o_pos * size, src + *pos * size,
+                     left * size);
+               *pos += left;
+               s->msort_o_pos = limit;
+            }
+            if (count == s->msort_batch && budget_cb && !budget_cb(userdata))
+               return 0;
          }
 
          s->msort_pair  = b_end;

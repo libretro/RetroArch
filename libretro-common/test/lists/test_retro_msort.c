@@ -187,6 +187,39 @@ START_TEST(test_msort_abandoned)
 }
 END_TEST
 
+START_TEST(test_msort_run_boundaries)
+{
+   elem8_t rows[] = {
+      {3, 0}, {1, 0}, {2, 0}, {6, 0}, {4, 0}, {5, 0}, {7, 0}
+   };
+   retro_msort_t *s;
+   unsigned i, yields = 0;
+
+   /* Three locally disordered runs already line up after qsort. */
+   s = retro_msort_new(rows, 7, sizeof(*rows), cmp8, 3, 2);
+   ck_assert_ptr_nonnull(s);
+   while (!retro_msort_step(s, budget_never, NULL))
+      yields++;
+   retro_msort_free(s);
+   ck_assert_uint_eq(yields, 2);
+   for (i = 0; i < 7; i++)
+      ck_assert_uint_eq(rows[i].key, i + 1);
+
+   /* Only the last boundary is out of order. The unpaired row
+    * moves to the front, leaving a long tail across three batches. */
+   rows[6].key = 0;
+   yields = 0;
+   s = retro_msort_new(rows, 7, sizeof(*rows), cmp8, 3, 2);
+   ck_assert_ptr_nonnull(s);
+   while (!retro_msort_step(s, budget_never, NULL))
+      yields++;
+   retro_msort_free(s);
+   ck_assert_uint_eq(yields, 11);
+   for (i = 0; i < 7; i++)
+      ck_assert_uint_eq(rows[i].key, i);
+}
+END_TEST
+
 START_TEST(test_msort_refuses)
 {
    int x = 0;
@@ -207,6 +240,7 @@ static Suite *create_suite(void)
    TCase *tc_core = tcase_create("Core");
    tcase_add_test(tc_core, test_msort_matches_qsort);
    tcase_add_test(tc_core, test_msort_abandoned);
+   tcase_add_test(tc_core, test_msort_run_boundaries);
    tcase_add_test(tc_core, test_msort_refuses);
    suite_add_tcase(s, tc_core);
    return s;
