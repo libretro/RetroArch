@@ -2030,10 +2030,8 @@ static void pix16_face_icon(pix16_t *pix, int x, int y,
       0xFFF07070, 0xFFF0D050, 0xFF8AB4F8, 0xFF6CD86C
    };
    unsigned family = style < MENU_BUTTONS_AUTO ? style : pix->guide.family;
-   const uint8_t *g = menu_button_pixels(face);
-   uint16_t edge = pix->conv(0xFF0A0A14);
-   uint16_t body = pix->conv(0xFF3A3A48);
-   uint16_t c;
+   const uint8_t *g;
+   uint16_t edge, body, c;
    static const uint8_t outer[10] = {2,1,0,0,0,0,0,0,1,2};
    static const uint8_t inner[10] = {5,3,2,1,1,1,1,2,3,5};
    int left   = MAX(0, pix->clip_x0 - x);
@@ -2041,8 +2039,13 @@ static void pix16_face_icon(pix16_t *pix, int x, int y,
    int top    = MAX(0, pix->clip_y0 - y);
    int bottom = MIN(10, pix->clip_y1 - y);
    int r, k;
-   if (!g || left >= right || top >= bottom)
+   if (left >= right || top >= bottom)
       return;
+   g = menu_button_pixels(face);
+   if (!g)
+      return;
+   edge = pix->conv(0xFF0A0A14);
+   body = pix->conv(0xFF3A3A48);
    if (family == MENU_BUTTONS_XBOX && face >= MENU_SYMBOL_A)
    {
       static const uint32_t xbox[] = {
