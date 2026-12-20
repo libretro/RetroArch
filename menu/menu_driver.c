@@ -4243,7 +4243,12 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
    if (stack->size == root + 3)
    {
       const char *child = stack->list[root + 2].label;
-      return child && string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
+      if (!child)
+         return false;
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR))
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_SYNCHRONIZATION_SETTINGS_LIST_STR);
+      return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
           && (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_OUTPUT_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_WINDOWED_MODE_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_FULLSCREEN_MODE_SETTINGS_LIST_STR)
@@ -4449,7 +4454,10 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_VULKAN_DRIVER_PATH:
 #endif
          return 27;
+      case MENU_ENUM_LABEL_AUDIO_ENABLE:
       case MENU_ENUM_LABEL_AUDIO_DRIVER:
+      case MENU_ENUM_LABEL_AUDIO_DEVICE:
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE:
 #ifdef HAVE_MICROPHONE
       case MENU_ENUM_LABEL_MICROPHONE_DRIVER:
 #endif
@@ -4914,6 +4922,40 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_FORCE_RESOLUTION:
 #endif
          return 129;
+
+      /* Audio > Output */
+      case MENU_ENUM_LABEL_AUDIO_RESAMPLER_DRIVER:
+      case MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY:
+      case MENU_ENUM_LABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING:
+         return 130;
+      case MENU_ENUM_LABEL_AUDIO_FASTPATH_S16:
+      case MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION:
+         return 131;
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT:
+      case MENU_ENUM_LABEL_AUDIO_HEADPHONE_VIRTUAL_SURROUND:
+         return 132;
+#ifdef HAVE_WASAPI
+      case MENU_ENUM_LABEL_AUDIO_WASAPI_EXCLUSIVE_MODE:
+      case MENU_ENUM_LABEL_AUDIO_WASAPI_SH_BUFFER_LENGTH:
+         return 133;
+#endif
+#ifdef HAVE_ASIO
+      case MENU_ENUM_LABEL_AUDIO_ASIO_OUTPUT_CHANNEL:
+      case MENU_ENUM_LABEL_AUDIO_ASIO_CONTROL_PANEL:
+         return 134;
+#endif
+
+      /* Audio > Synchronization */
+      case MENU_ENUM_LABEL_AUDIO_SYNC:
+      case MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW:
+      case MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA:
+      case MENU_ENUM_LABEL_AUDIO_SINK_RATE_ESTIMATION:
+         return 135;
+#ifdef HAVE_THREADS
+      case MENU_ENUM_LABEL_AUDIO_TIME_STRETCH:
+      case MENU_ENUM_LABEL_AUDIO_TIME_STRETCH_LOWPASS:
+         return 136;
+#endif
       default:
          return 7;
    }
