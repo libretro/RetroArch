@@ -9406,24 +9406,31 @@ static unsigned menu_displaylist_parse_input_device_names(
    }
 
    current = *configured ? menu_displaylist_device_name(configured) : disabled;
+   menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+         menu_displaylist_lend.setting_rows,
+         sizeof(menu_displaylist_lend.setting_rows));
 
    /* Disabled first, then reservations and connected devices. Keep a
     * configured Android keyboard available when it is disconnected. */
    for (i = first; i >= (keyboard ? -1 : 0); i--)
    {
-      size_t previous;
-      const char *entry = label;
+      size_t previous, len;
+      char *entry;
+      if (i != first && i >= MAX_INPUT_DEVICES
+            && !settings->arrays.input_reserved_devices[i - MAX_INPUT_DEVICES][0])
+         continue;
+      entry = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
+            label, capacity);
       if (i == first)
-         strlcpy(label, disabled, capacity);
+         len = strlcpy(entry, disabled, capacity);
       else if (i >= MAX_INPUT_DEVICES)
-         entry = menu_displaylist_device_name(
-               settings->arrays.input_reserved_devices[i - MAX_INPUT_DEVICES]);
+         len = strlcpy(entry, menu_displaylist_device_name(
+               settings->arrays.input_reserved_devices[i - MAX_INPUT_DEVICES]), capacity);
       else if (i < 0)
-         strlcpy(label, current, capacity);
+         len = strlcpy(entry, current, capacity);
       else
       {
          const char *name;
-         size_t len;
          unsigned idx;
 #ifdef ANDROID
          if (keyboard && !android_input_can_be_keyboard(input_driver_current_data(), i))
@@ -9435,9 +9442,12 @@ static unsigned menu_displaylist_parse_input_device_names(
          if (!name || !*name)
             continue;
          idx = input_config_get_device_name_index(i);
-         len = strlcpy(label, name, capacity);
+         len = strlcpy(entry, name, capacity);
          if (idx && len < capacity)
-            snprintf(label + len, capacity - len, " (#%u)", idx);
+         {
+            int written = snprintf(entry + len, capacity - len, " (#%u)", idx);
+            len = written < 0 ? capacity : len + (size_t)written;
+         }
       }
 
       if (!*entry || file_list_search(list, entry, &previous))
@@ -9446,6 +9456,8 @@ static unsigned menu_displaylist_parse_input_device_names(
                type, 0, count, NULL))
          continue;
 
+      menu_displaylist_lend_commit(&menu_displaylist_setting_lend, entry,
+            len < capacity ? len : capacity - 1);
       if (i == first || string_is_equal(entry, current) ||
             (!keyboard && current != configured && string_is_equal(entry, configured)))
          checked = count;

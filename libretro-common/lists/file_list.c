@@ -732,12 +732,13 @@ void file_list_free_userdata(const file_list_t *list, size_t idx)
 
 bool file_list_search(const file_list_t *list, const char *needle, size_t *idx)
 {
-   size_t i;
+   size_t i, needle_len;
    bool ret        = false;
 
-   if (!list)
+   if (!list || !list->size || !needle)
       return false;
 
+   needle_len = strlen(needle);
    for (i = 0; i < list->size; i++)
    {
       const char *str = NULL;
@@ -752,7 +753,7 @@ bool file_list_search(const file_list_t *list, const char *needle, size_t *idx)
             continue;
       }
 
-      if ((str = (const char *)compat_strcasestr(alt, needle)) == alt)
+      if ((str = compat_strcasestr_len(alt, needle, needle_len)) == alt)
       {
          /* Found match with first chars, best possible match. */
          *idx = i;
