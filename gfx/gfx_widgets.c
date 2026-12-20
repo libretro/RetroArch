@@ -2856,10 +2856,10 @@ bool gfx_widgets_init(
             "ozone",
             sizeof(p_dispwidget->ozone_path));
       fill_pathname_join_special(p_dispwidget->ozone_regular_font_path,
-            FONT_OZONE_DIR(p_dispwidget->ozone_path), "regular.ttf",
+            p_dispwidget->ozone_path, "regular.ttf",
             sizeof(p_dispwidget->ozone_regular_font_path));
       fill_pathname_join_special(p_dispwidget->ozone_bold_font_path,
-            FONT_OZONE_DIR(p_dispwidget->ozone_path), "bold.ttf",
+            p_dispwidget->ozone_path, "bold.ttf",
             sizeof(p_dispwidget->ozone_bold_font_path));
       fill_pathname_join_special(
             theme_path,
@@ -2874,7 +2874,7 @@ bool gfx_widgets_init(
             sizeof(p_dispwidget->monochrome_png_path)
             );
       fill_pathname_join_special(p_dispwidget->assets_pkg_dir,
-            FONT_ASSET_ROOT(settings->paths.directory_assets), "pkg",
+            settings->paths.directory_assets, "pkg",
             sizeof(p_dispwidget->assets_pkg_dir));
 
       p_dispwidget->flags |= DISPGFX_WIDGET_FLAG_INITED;

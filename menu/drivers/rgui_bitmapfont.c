@@ -27,11 +27,7 @@
 
 #include <string/stdstring.h>
 #include <file/file_path.h>
-#ifdef HAVE_GENERATED_MENU_FONTS
-#include "../../gfx/font_driver.h"
-#else
 #include <streams/rzip_stream.h>
-#endif
 #include <retro_miscellaneous.h>
 #if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA)
 #include <rthreads/rthreads.h>
@@ -67,10 +63,11 @@ static void bitmapfont_sheet_rows(const unsigned char *sheet,
    }
 }
 
-/* Generate directly into the row masks used by the blitter. */
+/* The built-in sheet uses the same packing as the external fonts.
+ * RGUI only blits row masks, so it needs no per-pixel lookup tables. */
 bitmapfont_lut_t *bitmapfont_load_builtin_rows(void)
 {
-   unsigned i, count = 256;
+   size_t count = sizeof(bitmap_bin) / FONT_OFFSET(1);
    bitmapfont_lut_t *font = (bitmapfont_lut_t*)calloc(1, sizeof(*font));
    if (!font)
       return NULL;
@@ -82,8 +79,7 @@ bitmapfont_lut_t *bitmapfont_load_builtin_rows(void)
       free(font);
       return NULL;
    }
-   for (i = 0; i < count; i++)
-      bitmapfont_get_rows((uint8_t)i, font->rows + i * FONT_HEIGHT);
+   bitmapfont_sheet_rows(bitmap_bin, count, FONT_WIDTH, FONT_HEIGHT, font->rows);
    return font;
 }
 
@@ -96,11 +92,6 @@ static bitmapfont_lut_t *bitmapfont_read_sheet(const char *path,
    size_t capacity = count * h * sizeof(uint16_t);
    const uint8_t *sheet = NULL;
    bitmapfont_lut_t *font = NULL;
-#ifdef HAVE_GENERATED_MENU_FONTS
-   uint8_t *dst;
-   if (bytes > capacity)
-      return NULL;
-#else
    rzipstream_t *stream = rzipstream_open(path, RETRO_VFS_FILE_ACCESS_READ);
    int64_t got = 0;
 
@@ -108,7 +99,6 @@ static bitmapfont_lut_t *bitmapfont_read_sheet(const char *path,
       return NULL;
    if (rzipstream_get_size(stream) != (int64_t)bytes || bytes > capacity)
       goto error;
-#endif
    if (!(font = (bitmapfont_lut_t*)calloc(1, sizeof(*font))))
       goto error;
    font->glyph_min = glyph_min;
@@ -116,12 +106,6 @@ static bitmapfont_lut_t *bitmapfont_read_sheet(const char *path,
    if (!(font->rows = (uint16_t*)malloc(capacity)))
       goto error;
 
-#ifdef HAVE_GENERATED_MENU_FONTS
-   dst = (uint8_t*)font->rows + capacity - bytes;
-   if (!font_driver_generated_sheet(path_basename(path), dst, bytes))
-      goto error;
-   sheet = dst;
-#else
    /* Borrow a contiguous raw sheet until close. For RZIP let the
     * decoder write directly into the tail of the row allocation.
     * Unpacking walks forwards: each 16-bit store ends no later
@@ -147,12 +131,7 @@ static bitmapfont_lut_t *bitmapfont_read_sheet(const char *path,
    }
    if (!sheet)
       goto error;
-#endif
    bitmapfont_sheet_rows(sheet, count, w, h, font->rows);
-#ifdef HAVE_GENERATED_MENU_FONTS
-   return font;
-error:
-#else
    if (rzipstream_close(stream) == 0)
       return font;
    bitmapfont_free_lut(font);
@@ -160,7 +139,6 @@ error:
 
 error:
    rzipstream_close(stream);
-#endif
    bitmapfont_free_lut(font);
    return NULL;
 }

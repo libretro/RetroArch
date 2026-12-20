@@ -467,11 +467,6 @@ static bool menu_screensaver_update_state(
        &&  screensaver->font_enabled)
    {
       char font_file[PATH_MAX_LENGTH];
-#ifdef HAVE_GENERATED_MENU_FONTS
-      (void)dir_assets;
-      strlcpy(font_file, FONT_DRIVER_GENERATED "pkg/" MENU_SS_FONT_FILE,
-            sizeof(font_file));
-#else
       char pkg_path[PATH_MAX_LENGTH];
       /* Get font file path */
       if (dir_assets && *dir_assets)
@@ -484,7 +479,6 @@ static bool menu_screensaver_update_state(
 
       if (!path_is_valid(font_file))
          strlcpy(font_file, FONT_DRIVER_PARTICLES, sizeof(font_file));
-#endif
 
       /* Create font */
       screensaver->font_data.font = gfx_display_font_file(p_disp,

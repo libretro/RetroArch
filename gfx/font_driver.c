@@ -120,27 +120,13 @@ static void font_file_data_free(RFILE *mapped, void *data)
    free(data);
 }
 
-#ifdef HAVE_GENERATED_MENU_FONTS
-#include "drivers_font_renderer/menu_font_recipe.h"
-#endif
-
-/* The bytes of @path, mapped, generated or read into @ref */
+/* The bytes of @path, mapped or read into @ref */
 static bool font_file_ref_read(font_file_ref_t *ref, const char *path)
 {
    RFILE   *mapped = NULL;
    void    *data   = NULL;
    int64_t  len    = 0;
    int64_t  ok;
-
-#ifdef HAVE_GENERATED_MENU_FONTS
-   if (!strncmp(path, FONT_DRIVER_GENERATED, sizeof(FONT_DRIVER_GENERATED) - 1))
-   {
-      ref->mapped = NULL;
-      ref->data   = menu_font_build(path + sizeof(FONT_DRIVER_GENERATED) - 1,
-            &ref->len);
-      return ref->data != NULL;
-   }
-#endif
 
 #if defined(VFS_HAVE_FILE_MAPPING) && defined(HAVE_MMAP)
    /* Only touch the pages used by this face. */
@@ -458,11 +444,7 @@ static const char *font_fallback_pkg_dir(void)
 {
    font_pkg_dir_t *head = (font_pkg_dir_t*)
       FONT_HEAD_LOAD(&font_fallback_pkg_dirs);
-#ifdef HAVE_GENERATED_MENU_FONTS
-   return head ? head->path : FONT_DRIVER_GENERATED "pkg";
-#else
    return head ? head->path : "";
-#endif
 }
 #endif
 
@@ -1726,21 +1708,6 @@ int font_renderer_create_with_preload(
    };
    unsigned i;
 
-#ifdef HAVE_GENERATED_MENU_FONTS
-   if (!font_path)
-   {
-#ifdef MENU_BUILTIN_OSD
-#if !(defined(__APPLE__) && defined(HAVE_CORETEXT)) && \
-      (!defined(HAVE_LANGEXTRA) || defined(WIIU))
-#error Built-in OSD recipes require CoreText or STB stroke support
-#endif
-      /* An empty request selects strokes without platform font discovery. */
-      font_path = "";
-#else
-      font_path = FONT_DRIVER_GENERATED MENU_DEFAULT_OSD;
-#endif
-   }
-#endif
    for (i = 0; font_backends[i]; i++)
    {
       const char      *path  = font_path;
@@ -1750,38 +1717,19 @@ int font_renderer_create_with_preload(
       font_file_ref_t *entry = NULL;
       void            *f;
 
-#ifdef HAVE_GENERATED_MENU_FONTS
-      if (!strncmp(path, FONT_DRIVER_GENERATED, sizeof(FONT_DRIVER_GENERATED) - 1))
-      {
-         entry = font_file_ref_acquire(path);
-#ifdef HAVE_FREETYPE
-         /* A theme without a face (Pixel) uses the built-in glyphs. */
-         if (!entry && font_backends[i] == &freetype_font_rasterizer)
-            continue;
-#endif
-      }
-      else
-#endif
 #ifdef HAVE_MENU
       /* Skip system font discovery and ASCII preload for particles. */
       if (font_path && !strcmp(font_path, FONT_DRIVER_PARTICLES))
       {
-#if defined(__APPLE__) && defined(HAVE_CORETEXT)
-         if (font_backends[i] != &coretext_font_rasterizer)
-#else
          if (font_backends[i] != &stb_font_rasterizer)
-#endif
             continue;
          preload_ascii = false;
          face = FONT_DRIVER_PARTICLE_FACE;
       }
       else
 #endif
-#if defined(HAVE_FREETYPE) && !defined(WIIU) && \
-      (defined(HAVE_LANGEXTRA) || (defined(__APPLE__) && defined(HAVE_CORETEXT)))
-      /* CoreText or STB supplies the built-in strokes. FreeType still
-       * gets first choice of a requested file, including paths whose
-       * names contain "fallback". Do not substitute a system font. */
+#if defined(HAVE_FREETYPE) && defined(HAVE_STROKE_FALLBACK) && !defined(WIIU)
+      /* Give a requested file priority over the emergency stroke face. */
       /* NULL requests the platform default (including the OSD).
        * An explicit empty string selects the file-free face. */
       if (font_backends[i] == &freetype_font_rasterizer && path)

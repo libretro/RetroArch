@@ -2,7 +2,7 @@
 """Convert RetroArch's built-in bitmap font between its three forms.
 
 The font that gfx/bitmapfont.c compiles in is 256 glyphs of 5x10
-pixels described by strokes and shared base glyphs. Two other
+pixels, one bit per pixel, seven bytes per glyph. Two other
 representations of the same data live beside this script:
 
   bitmapfont.bin   the raw 1792 bytes, in glyph order
@@ -21,103 +21,32 @@ all three agree, which they had not for some time - the C array had
 been edited directly and the .bin/.bmp left behind.
 """
 import sys, re, argparse
-from itertools import combinations
 
 GLYPHS, GW, GH = 256, 5, 10
 GBYTES         = (GW * GH + 7) // 8      # 7
 CELL, COLS     = 16, 16
 DIM            = CELL * COLS             # 256
 
-def stroke(a, b):
-    x, y = a % GW, a // GW
-    u, v = b % GW, b // GW
-    n = max(abs(u - x), abs(v - y), 1)
-    mask = 0
-    for i in range(n + 1):
-        col = (x * (n - i) + u * i + n // 2) // n
-        row = (y * (n - i) + v * i + n // 2) // n
-        mask |= 1 << (row * GW + col)
-    return mask
-
-def encode(mask):
-    # Prefer long segments, joining them when endpoints coincide.
-    points = [i for i in range(GW * GH) if mask & (1 << i)]
-    lines = [(stroke(a, b), a, b) for a, b in combinations(points, 2)]
-    lines = [(line, a, b) for line, a, b in lines if line & mask == line]
-    ops = []
-    last = None
-    while mask:
-        best = max(((bin(line & mask).count('1'), last in (a, b), a, b)
-                    for line, a, b in lines), default=(0, False, 0, 0))
-        count, join, a, b = best
-        if count < 2:
-            ops.extend(64 + i for i in points if mask & (1 << i))
-            break
-        if join:
-            if last == b:
-                a, b = b, a
-        else:
-            ops.append(64 + a)
-        ops.append(b)
-        mask &= ~stroke(a, b)
-        last = b
-    return ops
-
 def carray_read(path):
     s = open(path, encoding='utf-8', errors='surrogateescape').read()
-    def array(name):
-        body = s.split(name + '[] = {', 1)[1].split('};', 1)[0]
-        return [int(x) for x in re.findall(r'\d+', body)]
-    offsets = array('bitmapfont_offsets')
-    ops = array('bitmapfont_strokes')
-    if len(offsets) != GLYPHS + 1 or offsets[0] or offsets[-1] != len(ops):
-        raise SystemExit('Invalid glyph offsets')
-    masks = []
-    for g in range(GLYPHS):
-        mask = 0
-        last = None
-        start, end = offsets[g:g + 2]
-        if not 0 <= start <= end <= len(ops):
-            raise SystemExit('Invalid glyph range')
-        while start < end:
-            op = ops[start]
-            start += 1
-            if op == 128:
-                if start + 1 != end or ops[start] >= g:
-                    raise SystemExit('Invalid base glyph')
-                mask |= masks[ops[start]]
-                break
-            point = op & 63
-            if op >= 128 or point >= GW * GH or (last is None and op < 64):
-                raise SystemExit('Invalid stroke')
-            mask |= stroke(point if op & 64 else last, point)
-            last = point
-        masks.append(mask)
-    return b''.join(mask.to_bytes(GBYTES, 'little') for mask in masks)
+    i = s.find('bitmap_bin[%d] = {' % (GLYPHS * GBYTES))
+    if i < 0:
+        raise SystemExit('%s: no bitmap_bin[] found' % path)
+    body = re.sub(r'/\*.*?\*/', '', s[i:s.find('};', i)], flags=re.S)
+    v = bytes(int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{2})', body))
+    if len(v) != GLYPHS * GBYTES:
+        raise SystemExit('%s: got %d bytes, expected %d'
+                         % (path, len(v), GLYPHS * GBYTES))
+    return v
 
 def carray_write(data):
-    masks = []
-    offsets = [0]
-    ops = []
+    out = ['const unsigned char bitmap_bin[%d] = {' % len(data)]
     for g in range(GLYPHS):
-        mask = int.from_bytes(data[g * GBYTES:(g + 1) * GBYTES], 'little')
-        best = encode(mask)
-        for base, part in enumerate(masks):
-            if part and part & mask == part:
-                candidate = encode(mask ^ part) + [128, base]
-                if len(candidate) < len(best):
-                    best = candidate
-        masks.append(mask)
-        ops.extend(best)
-        offsets.append(len(ops))
-
-    def array(decl, values):
-        out = ['static const ' + decl + '[] = {']
-        for i in range(0, len(values), 16):
-            out.append('   ' + ', '.join(map(str, values[i:i + 16])) + ',')
-        return '\n'.join(out) + '\n};\n'
-    return (array('uint16_t bitmapfont_offsets', offsets) + '\n' +
-            array('uint8_t bitmapfont_strokes', ops))
+        row = data[g * GBYTES:(g + 1) * GBYTES]
+        out.append('   ' + ','.join('0x%02x' % b for b in row)
+                   + ', /* code=0x%02X */' % g)
+    out.append('};')
+    return '\n'.join(out) + '\n'
 
 def get_px(data, g, x, y):
     p = x + y * GW

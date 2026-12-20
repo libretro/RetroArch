@@ -1237,11 +1237,11 @@ static void pix16_glyph(pix16_t *pix, int x, int y, unsigned char c,
       uint16_t color, int scale)
 {
    int gx, gy;
-   uint8_t bits[PIX16_GLYPH_H];
+   const uint8_t *bits;
 
    if (c < 0x20 || c > 0x7E)
       c = '?';
-   pix16_font_rows(c, bits);
+   bits = pix16_font8x8[c - 0x20];
 
    /* Clip a native-size cell once instead of clipping each lit pixel. */
    if (scale == 1 && x >= pix->clip_x0 && y >= pix->clip_y0
@@ -1434,8 +1434,7 @@ static void pix16_rows_span(const uint8_t *rows, int n, int *lo, int *hi)
 static bool pix16_latin_composed(pix16_t *pix, int x, int y, uint32_t cp,
       uint16_t color, int scale)
 {
-   const uint8_t *mk;
-   uint8_t base[PIX16_GLYPH_H];
+   const uint8_t *mk, *base;
    unsigned above[2];
    int lo, hi, top_ink, k, na = 0, first = 0;
    unsigned char c;
@@ -1461,7 +1460,7 @@ static bool pix16_latin_composed(pix16_t *pix, int x, int y, uint32_t cp,
          above[na++] = mk[k];
    /* the font's own rows; on i and j the mark replaces the dot, so
     * their top two rows are left off */
-   pix16_font_rows(c, base);
+   base = pix16_font8x8[c - 0x20];
    if ((c == 'i' || c == 'j') && na)
       first = 2;
    ascender = c >= 'a' && !first && (base[0] | base[1]);
@@ -1717,11 +1716,7 @@ static int pix16_text(pix16_t *pix, int x, int y, const char *s,
                && x >= pix->clip_x0 && y >= pix->clip_y0
                && x + PIX16_GLYPH_W < pix->clip_x1
                && y + PIX16_GLYPH_H < pix->clip_y1)
-         {
-            uint8_t bits[PIX16_GLYPH_H];
-            pix16_font_rows(cp, bits);
-            pix16_glyph_native(pix, x, y, bits, color, true);
-         }
+            pix16_glyph_native(pix, x, y, pix16_font8x8[cp - 0x20], color, true);
          else
          {
             if (pix->text_shadow)

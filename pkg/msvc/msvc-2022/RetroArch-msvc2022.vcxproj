@@ -985,12 +985,6 @@
     <ResourceCompile Include="..\..\..\media\rarch.rc" />
   </ItemGroup>
   <Import Project="..\RetroArch.BuiltinShaders.targets" />
-  <ItemDefinitionGroup Condition="'$(MenuFontRecipes)' != ''">
-    <ClCompile>
-      <PreprocessorDefinitions>HAVE_GENERATED_MENU_FONTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(MenuFontRecipes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-    </ClCompile>
-  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\..\griffin\griffin.c">
       <CompileAs>CompileAsC</CompileAs>

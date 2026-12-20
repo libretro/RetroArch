@@ -3584,9 +3584,7 @@ ifeq ($(HAVE_RECORD_VULKAN), 1)
       $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_ir.o $(LIBRETRO_COMM_DIR)/gfx/shaders/rslc_emit.o): DEFINES += -DRSLC_EXTENDED -DRSLC_NO_DXBC
 endif
 
-ifneq ($(strip $(MENU_FONT_RECIPES)),)
-   DEFINES += -DHAVE_GENERATED_MENU_FONTS -I"$(MENU_FONT_RECIPES)"
-   ifeq ($(filter %/r7z_lzma.o,$(OBJ)),)
-      OBJ += $(LIBRETRO_COMM_DIR)/formats/7z/r7z_lzma.o
-   endif
+# Optional emergency alphabet for builds without usable font assets.
+ifeq ($(HAVE_STROKE_FALLBACK), 1)
+   DEFINES += -DHAVE_STROKE_FALLBACK
 endif

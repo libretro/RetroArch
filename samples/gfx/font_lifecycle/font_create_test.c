@@ -165,7 +165,7 @@ int main(void)
    {
       struct font_atlas *at = drv->get_atlas(handle);
       CHECK(at && at->buffer && at->dirty, "ASCII preloaded by default");
-#ifdef HAVE_LANGEXTRA
+#ifdef HAVE_STROKE_FALLBACK
       {
          static const unsigned codes[] = { 0x416, 0x5d0, 0xfe8d, 0xe01,
             0x30a2, 0x4e00, 0xac00, 0xd7a3, 0x1d60b,
@@ -241,7 +241,7 @@ int main(void)
          drv->free(handle);
    }
 
-#ifdef HAVE_LANGEXTRA
+#ifdef HAVE_STROKE_FALLBACK
    last_read_path = NULL;
    ok = font_renderer_create_default(&drv, &handle,
          "", 16, FONT_ATLAS_FORMAT_A16);

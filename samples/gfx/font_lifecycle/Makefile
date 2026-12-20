@@ -122,7 +122,7 @@ strokes: font_create_test.c stubs_retroarch.c $(SRC) \
         $(RA)/gfx/drivers_font_renderer/stroke_font.h \
         $(RA)/gfx/drivers_font_renderer/stroke_data.h \
         $(RA)/gfx/drivers_font_renderer/stroke_particles.h
-	$(CC) $(CFLAGS) -DFONT_TEST_REAL_STB -DHAVE_MENU -DHAVE_LANGEXTRA $(STROKE_FT) \
+	$(CC) $(CFLAGS) -DFONT_TEST_REAL_STB -DHAVE_MENU -DHAVE_LANGEXTRA -DHAVE_STROKE_FALLBACK $(STROKE_FT) \
 	   -o $@ $(filter %.c,$^) $(FT_LIBS) -lm
 check: all
 	ASAN_OPTIONS=detect_leaks=1 ./lifecycle

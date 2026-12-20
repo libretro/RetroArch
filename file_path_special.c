@@ -391,10 +391,6 @@ size_t fill_pathname_application_special(char *s,
                char tmp_dir2[DIR_MAX_LENGTH];
                const char *dir_assets = settings->paths.directory_assets;
 
-#ifdef HAVE_GENERATED_MENU_FONTS
-               if (strcmp(xmb_theme_ident(), "custom"))
-                  dir_assets = ":menu:";
-#endif
                fill_pathname_join_special(tmp_dir2, dir_assets, "xmb", sizeof(tmp_dir2));
                fill_pathname_join_special(tmp_dir, tmp_dir2, xmb_theme_ident(), sizeof(tmp_dir));
                _len = fill_pathname_join_special(s, tmp_dir, FILE_PATH_TTF_FONT, len);

@@ -9768,7 +9768,7 @@ static bool xmb_rebuild_fonts(xmb_handle_t *xmb, bool is_threaded,
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_FONT);
 
    fill_pathname_join_special(pkg_dir,
-         FONT_ASSET_ROOT(settings->paths.directory_assets), "pkg", sizeof(pkg_dir));
+         settings->paths.directory_assets, "pkg", sizeof(pkg_dir));
 
    /* An explicit menu font wins, and there is nothing to
     * re-resolve in that case. */
