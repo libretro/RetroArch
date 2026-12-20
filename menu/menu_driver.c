@@ -25,6 +25,7 @@
 #include <math.h>
 #include <retro_math.h>
 #include <file/file_path.h>
+#include <file/archive_mount.h>
 #include <lists/dir_list.h>
 #include <ctype.h>
 #include <string/stdstring.h>
@@ -4268,6 +4269,10 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CHEEVOS_APPEARANCE_SETTINGS_LIST_STR)
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CHEEVOS_VISIBILITY_SETTINGS_LIST_STR);
 #endif
+#ifdef HAVE_ONLINE_UPDATER
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_CORE_SETTINGS_LIST_STR))
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_UPDATER_SETTINGS_LIST_STR);
+#endif
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_FRAME_THROTTLE_SETTINGS_LIST_STR))
       {
 #ifdef HAVE_REWIND
@@ -5522,6 +5527,20 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_GATED:
       case MENU_ENUM_LABEL_FRAME_TIME_COUNTER_AUTO_RESET:
          return 236;
+#ifdef HAVE_ONLINE_UPDATER
+      case MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL:
+      case MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL:
+         return 237;
+      case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE:
+#ifdef HAVE_ASSET_MOUNTS
+      case MENU_ENUM_LABEL_KEEP_ASSETS_IN_ZIP:
+#endif
+         return 238;
+      case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP:
+      case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE:
+      case MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_COMPRESS:
+         return 239;
+#endif
       default:
          return 7;
    }
