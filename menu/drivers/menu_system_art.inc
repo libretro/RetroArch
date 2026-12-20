@@ -1796,49 +1796,50 @@ static void menu_art_material(uint32_t *p, unsigned id)
 {
    unsigned x, y;
    const int side = MENU_ART_SIZE;
-   const int pad = side / 8;
+   const unsigned pad = side / 8;
    uint32_t accent = menu_art_accent(id);
-   /* Keep source alpha intact while writing the inset into RGB. */
-   for (y = 0; y < MENU_ART_SIZE; y++)
+   /* Keep source alpha intact while writing the inset into RGB.
+    * Every four source columns yield three destination pixels. */
+   for (y = pad; y < MENU_ART_SIZE - pad; y++)
    {
       uint32_t base = menu_art_mix(accent,0x101627,48*y/side);
       uint32_t *row = p + y*side;
-      for (x = 0; x < MENU_ART_SIZE; x++)
+      const uint32_t *src = p + (y-pad)*4/3*side;
+      for (x = pad; x < MENU_ART_SIZE - pad; x++)
       {
-         uint32_t color = base;
-         if ((int)x >= pad && (int)x < side-pad && (int)y >= pad && (int)y < side-pad)
-         {
-            unsigned sx = (x-pad)*4/3;
-            unsigned sy = (y-pad)*4/3;
-            const uint32_t *q = p + sy*side+sx;
-            unsigned ink = ((q[0] >> 24) + (q[1] >> 24)
-                  + (q[side] >> 24) + (q[side+1] >> 24) + 2)/4;
-            if (ink)
-               color = ink == 255 ? 0xffffffu : menu_art_mix(base,0xffffff,ink);
-         }
+         const uint32_t *q = src + (x-pad)*4/3;
+         unsigned ink = ((q[0] >> 24) + (q[1] >> 24)
+               + (q[side] >> 24) + (q[side+1] >> 24) + 2)/4;
+         uint32_t color = !ink ? base : ink == 255 ? 0xffffffu :
+               menu_art_mix(base,0xffffff,ink);
          row[x] = (row[x] & 0xff000000u) | color;
       }
    }
-   /* The tile is symmetric on both axes. Only its curved edge needs
-    * a square root. Distances are in half pixels. */
+   /* The entire inset lies inside the opaque portion of the tile.
+    * Evaluate the rounded boundary only in the surrounding margin. */
    for (y = 0; y < MENU_ART_SIZE/2; y++)
    {
       uint32_t *top = p + y*side;
       uint32_t *bottom = p + (side-1-y)*side;
+      uint32_t upper = menu_art_mix(accent,0x101627,48*y/side);
+      uint32_t lower = menu_art_mix(accent,0x101627,48*(side-1-y)/side);
       int dy = MAX(0,side/2-1-2*(int)y);
       int radius = side*7/16;
-      for (x = 0; x < MENU_ART_SIZE/2; x++)
+      unsigned limit = y < pad ? side/2 : pad;
+      for (x = 0; x < limit; x++)
       {
          int dx = MAX(0,side/2-1-2*(int)x);
          int r2 = dx*dx + dy*dy;
          unsigned alpha = r2 <= (radius-1)*(radius-1) ? 255 :
                r2 >= (radius+1)*(radius+1) ? 0 :
                (unsigned)((radius+1-sqrt((double)r2))*127.5);
-         unsigned mx = side-1-x;
-         top[x] = (top[x] & 0xffffffu) | (alpha << 24);
-         top[mx] = (top[mx] & 0xffffffu) | (alpha << 24);
-         bottom[x] = (bottom[x] & 0xffffffu) | (alpha << 24);
-         bottom[mx] = (bottom[mx] & 0xffffffu) | (alpha << 24);
+         top[x] = top[side-1-x] = upper | (alpha << 24);
+         bottom[x] = bottom[side-1-x] = lower | (alpha << 24);
+      }
+      for (; x < side-limit; x++)
+      {
+         top[x] |= 0xff000000u;
+         bottom[x] |= 0xff000000u;
       }
    }
 }
@@ -2117,11 +2118,27 @@ static bool menu_system_outline(uint32_t *p, unsigned id)
       /* XOR the raw crossings. Only the high bit of each nibble
        * carries into the next pixel, where it fills all four samples. */
       uint32_t parity = 0;
-      for (i = 0; i < MENU_ART_SIZE; i++, p++)
+      /* Resolve coverage in place. Eight pixels without a crossing
+       * share one colour, even on a partially covered scanline. */
+      for (i = 0; i < MENU_ART_SIZE; i += 8, p += 8)
       {
-         uint32_t mask = *p;
-         *p = mask ^ (((parity >> 3) & 0x11111111u) * 15u);
-         parity ^= mask;
+         uint32_t carry = ((parity >> 3) & 0x11111111u) * 15u;
+         if (!(p[0] | p[1] | p[2] | p[3] | p[4] | p[5] | p[6] | p[7]))
+         {
+            uint32_t color = carry == 0 ? 0xffffffu :
+                  carry == 0xffffffffu ? carry : ozone_icon_color(carry);
+            p[0] = p[1] = p[2] = p[3] = p[4] = p[5] = p[6] = p[7] = color;
+         }
+         else
+         {
+            unsigned j;
+            for (j = 0; j < 8; j++)
+            {
+               uint32_t mask = p[j];
+               p[j] = ozone_icon_color(mask ^ (((parity >> 3) & 0x11111111u) * 15u));
+               parity ^= mask;
+            }
+         }
       }
    }
    return true;
@@ -2138,15 +2155,18 @@ void menu_system_icon_render(uint32_t *pixels, unsigned id,
    else
 #endif
    {
+      bool resolved = false;
       memset(pixels, 0, MENU_ART_SIZE*MENU_ART_SIZE*sizeof(*pixels));
       if (style != MENU_ART_SPRITE || !menu_art_console(pixels, platform))
       {
 #if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
-         if (!menu_system_outline(pixels, id))
+         resolved = menu_system_outline(pixels, id);
+         if (!resolved)
 #endif
             ozone_system_mask(pixels, platform);
       }
-      ozone_icon_resolve(pixels);
+      if (!resolved)
+         ozone_icon_resolve(pixels);
 #if defined(HAVE_OZONE) || defined(HAVE_MATERIALUI) || defined(HAVE_XMB)
       if (style != MENU_ART_SPRITE)
          menu_system_finish_mask(pixels, id);

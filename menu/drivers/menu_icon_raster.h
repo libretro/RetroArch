@@ -268,6 +268,15 @@ static void ozone_icon_contour(uint32_t *p, const ozone_point_t *path,
 }
 
 
+static uint32_t ozone_icon_color(uint32_t bits)
+{
+   bits -= (bits >> 1) & 0x55555555u;
+   bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
+   bits = ((bits + (bits >> 4)) & 0x0f0f0f0fu) * 0x01010101u;
+   bits = ((((bits >> 24) * 255 + 16) >> 5) << 24);
+   return bits | 0x00ffffffu;
+}
+
 static void ozone_icon_resolve(uint32_t *p)
 {
    unsigned i;
@@ -284,14 +293,7 @@ static void ozone_icon_resolve(uint32_t *p)
       if ((p[i] & p[i+1] & p[i+2] & p[i+3]) == 0xffffffffu)
          continue;
       for (j = i; j < i+4; j++)
-      {
-         uint32_t bits = p[j];
-         bits -= (bits >> 1) & 0x55555555u;
-         bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
-         bits = ((bits + (bits >> 4)) & 0x0f0f0f0fu) * 0x01010101u;
-         bits = ((((bits >> 24) * 255 + 16) >> 5) << 24);
-         p[j] = bits | 0x00ffffffu;
-      }
+         p[j] = ozone_icon_color(p[j]);
    }
 }
 
