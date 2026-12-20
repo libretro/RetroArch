@@ -355,12 +355,33 @@ static void check_unicode_headers(ozone_handle_t *ozone)
       source[i + 1] = (char)0xa9;
    }
    source[i] = '\0';
-   ozone_playlist_console_name(title, sizeof(title), source);
-   CHECK(strlen(title) == sizeof(title) - 2,
-         "bounded sidebar playlist name splits a UTF-8 character");
-   ozone_playlist_console_name(title, sizeof(title), "Vendor.System.lpl");
-   CHECK(string_is_equal(title, "Vendor.System"),
-         "playlist stem removes an internal dot");
+   {
+      file_list_t names = {0};
+      char clipped[NAME_MAX_LENGTH + 4];
+      CHECK(file_list_set_strings(&names, 0), "playlist string store");
+      file_list_append(&names, source, "", 0, 0, 0);
+      file_list_append(&names, "Vendor.System.lpl", "", 0, 0, 0);
+      file_list_append(&names, "Vendor - System - Model.lpl", "", 0, 0, 0);
+      menu_displaylist_set_playlist_name(&names, 0, false, true);
+      menu_displaylist_set_playlist_name(&names, 1, false, true);
+      menu_displaylist_set_playlist_name(&names, 2, true, true);
+      CHECK(strlen(names.list[0].alt) == NAME_MAX_LENGTH - 2,
+            "bounded sidebar playlist name splits a UTF-8 character");
+      CHECK(string_is_equal(names.list[1].alt, "Vendor.System"),
+            "playlist stem removes an internal dot");
+      CHECK(string_is_equal(names.list[2].alt, "System - Model")
+            && file_list_strings_has(names.strings, names.list[2].alt),
+            "truncated playlist name keeps the second separator in list storage");
+      /* XMB clips first, hiding the final dot at the buffer boundary. */
+      memset(clipped, 'x', NAME_MAX_LENGTH - 1);
+      clipped[1] = '.';
+      memcpy(clipped + NAME_MAX_LENGTH - 1, ".lpl", sizeof(".lpl"));
+      file_list_append(&names, clipped, "", 0, 0, 0);
+      menu_displaylist_set_playlist_name(&names, 3, false, false);
+      CHECK(string_is_equal(names.list[3].alt, "x"),
+            "XMB strips the last visible extension after clipping");
+      file_list_deinitialize(&names);
+   }
    lists.menu_stack = &stack_ptr;
    lists.menu_stack_size = 1;
    stack.list = &stack_item;

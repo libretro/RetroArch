@@ -399,6 +399,13 @@ typedef struct menu_displaylist_info
    enum msg_hash_enums enum_idx;
 } menu_displaylist_info_t;
 
+#if defined(HAVE_XMB) || defined(HAVE_OZONE)
+void menu_displaylist_horizontal_playlists(file_list_t *list,
+      settings_t *settings, void (*prepare)(void *), void *data);
+void menu_displaylist_set_playlist_name(file_list_t *list,
+      size_t index, bool truncate, bool utf8);
+#endif
+
 bool menu_displaylist_process(menu_displaylist_info_t *info);
 
 void menu_displaylist_info_free(menu_displaylist_info_t *info);

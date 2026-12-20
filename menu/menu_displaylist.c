@@ -8178,6 +8178,90 @@ static unsigned menu_displaylist_parse_playlists(
    return count;
 }
 
+#if defined(HAVE_XMB) || defined(HAVE_OZONE)
+/* The horizontal walk and both driver callbacks consume the request
+ * synchronously. Its strings are borrowed for this call only. */
+void menu_displaylist_horizontal_playlists(file_list_t *list,
+      settings_t *settings, void (*prepare)(void *), void *data)
+{
+   menu_displaylist_info_t info;
+   if (!*settings->paths.directory_playlist)
+      return;
+   menu_displaylist_info_init(&info);
+   info.list         = list;
+   info.path         = settings->paths.directory_playlist;
+   info.label        = (char*)MENU_ENUM_LABEL_PLAYLISTS_TAB_STR;
+   info.exts         = (char*)"lpl";
+   info.type_default = FILE_TYPE_PLAIN;
+   info.enum_idx     = MENU_ENUM_LABEL_PLAYLISTS_TAB;
+   if (menu_displaylist_ctl(DISPLAYLIST_DATABASE_PLAYLISTS_HORIZONTAL,
+            &info, settings))
+   {
+      if (prepare)
+         prepare(data);
+      menu_displaylist_process(&info);
+   }
+}
+
+/* Keep the temporary buffer off the normal list-store path. */
+static VIDEO_NOINLINE void menu_playlist_name_fallback(file_list_t *list,
+      size_t index, const char *name, size_t len)
+{
+   char text[NAME_MAX_LENGTH];
+   memcpy(text, name, len);
+   text[len] = '\0';
+   file_list_set_alt_at_offset(list, index, text);
+}
+
+void menu_displaylist_set_playlist_name(file_list_t *list,
+      size_t index, bool truncate, bool utf8)
+{
+   struct item_file *item = &list->list[index];
+   const char *name, *dot;
+   size_t len;
+   if (!item->path)
+      return;
+   name = path_basename(item->path);
+   dot  = strrchr(name, '.');
+   len  = dot ? (size_t)(dot - name) : strlen(name);
+   if (len >= NAME_MAX_LENGTH - 1)
+   {
+      len = NAME_MAX_LENGTH - 1;
+      if (utf8)
+      {
+         /* Ozone strips the extension before clipping to a full character. */
+         while (len && ((unsigned char)name[len] & 0xc0) == 0x80)
+            len--;
+      }
+      else
+      {
+         /* XMB removes the last extension visible after clipping. */
+         size_t i = len;
+         while (i && name[i - 1] != '.')
+            i--;
+         if (i)
+            len = i - 1;
+      }
+   }
+   if (truncate)
+   {
+      const char *sep = strstr(name, "- ");
+      if (sep && (size_t)(sep - name) + 2 <= len)
+      {
+         len -= (size_t)(sep - name) + 2;
+         name = sep + 2;
+      }
+   }
+   if (!item->alt && list->strings && len)
+   {
+      item->alt = file_list_strings_dup_len(list->strings, name, len);
+      if (item->alt)
+         return;
+   }
+   menu_playlist_name_fallback(list, index, name, len);
+}
+#endif
+
 static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       bool show_hidden_files, menu_displaylist_info_t *info)
 {

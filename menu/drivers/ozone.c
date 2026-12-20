@@ -6109,98 +6109,19 @@ static size_t ozone_list_get_size(void *data, enum menu_list_type type)
    return 0;
 }
 
-static void ozone_playlist_console_name(char *text, size_t size, const char *path)
-{
-   const char *name = path_basename(path);
-   const char *extension = strrchr(name, '.');
-   size_t stem_length = extension ? (size_t)(extension - name) : strlen(name);
-   /* Strip the actual suffix before truncating a multibyte name. */
-   utf8cpy(text, MIN(stem_length + 1, size), name, stem_length);
-}
-
 static void ozone_init_horizontal_list(ozone_handle_t *ozone, settings_t *settings)
 {
-   size_t i, list_size;
-   menu_displaylist_info_t info;
-   const char *dir_playlist          = settings->paths.directory_playlist;
-   bool ozone_truncate_playlist_name = settings->bools.ozone_truncate_playlist_name;
-   bool ozone_sort_after_truncate    = settings->bools.ozone_sort_after_truncate_playlist_name;
+   file_list_t *list = &ozone->horizontal_list;
+   bool truncate     = settings->bools.ozone_truncate_playlist_name;
+   size_t i;
 
-   menu_displaylist_info_init(&info);
+   menu_displaylist_horizontal_playlists(list, settings, NULL, NULL);
+   for (i = 0; i < list->size; i++)
+      menu_displaylist_set_playlist_name(list, i, truncate, true);
 
-   info.list                    = &ozone->horizontal_list;
-   info.path                    = strdup(dir_playlist);
-   info.label                   = strdup(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
-   info.exts                    = strldup("lpl", sizeof("lpl"));
-   info.type_default            = FILE_TYPE_PLAIN;
-   info.enum_idx                = MENU_ENUM_LABEL_PLAYLISTS_TAB;
-
-   if (info.path && *info.path)
-   {
-      if (menu_displaylist_ctl(DISPLAYLIST_DATABASE_PLAYLISTS_HORIZONTAL, &info, settings))
-         menu_displaylist_process(&info);
-   }
-
-   menu_displaylist_info_free(&info);
-
-   /* Loop through list and set console names */
-   list_size = ozone_list_get_size(ozone, MENU_LIST_HORIZONTAL);
-
-   for (i = 0; i < list_size; i++)
-   {
-      char playlist_file_noext[NAME_MAX_LENGTH];
-      char *console_name        = NULL;
-      const char *playlist_file = ozone->horizontal_list.list[i].path;
-
-      if (!playlist_file)
-      {
-         file_list_set_alt_at_offset(&ozone->horizontal_list, i, NULL);
-         continue;
-      }
-
-      ozone_playlist_console_name(playlist_file_noext,
-            sizeof(playlist_file_noext), playlist_file);
-
-      console_name = playlist_file_noext;
-
-      /* Truncate playlist names, if required
-       * > Format: "Vendor - Console"
-           Remove everything before the hyphen
-           and the subsequent space */
-      if (ozone_truncate_playlist_name)
-      {
-         bool hyphen_found = false;
-
-         for (;;)
-         {
-            /* Check for "- " */
-            if (*console_name == '\0')
-               break;
-            else if (*console_name == '-' && *(console_name + 1) == ' ')
-            {
-               hyphen_found = true;
-               break;
-            }
-
-            console_name++;
-         }
-
-         if (hyphen_found)
-            console_name += 2;
-         else
-            console_name = playlist_file_noext;
-      }
-
-      /* Assign console name to list */
-      file_list_set_alt_at_offset(&ozone->horizontal_list, i, console_name);
-   }
-
-   /* If playlist names were truncated and option is
-    * enabled, re-sort list by console name */
-   if (     ozone_truncate_playlist_name
-         && ozone_sort_after_truncate
-         && (list_size > 0))
-      file_list_sort_on_alt(&ozone->horizontal_list);
+   if (truncate && settings->bools.ozone_sort_after_truncate_playlist_name
+         && list->size)
+      file_list_sort_on_alt(list);
 }
 
 static void ozone_context_destroy_horizontal_list(ozone_handle_t *ozone)

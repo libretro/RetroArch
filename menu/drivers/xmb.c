@@ -3365,7 +3365,7 @@ static void xmb_list_open_new(xmb_handle_t *xmb,
    xmb->old_depth = xmb->depth;
 }
 
-static xmb_node_t *xmb_node_allocate_userdata(
+XMB_NOINLINE static xmb_node_t *xmb_node_allocate_userdata(
       xmb_handle_t *xmb, unsigned i)
 {
    xmb_node_t *tmp  = NULL;
@@ -4481,106 +4481,41 @@ static void xmb_set_view_name(file_list_t *list, size_t i)
  * cold playlist setup out of that optimizer, as for dialog setup. */
 #pragma optimize("", off)
 #endif
+static void xmb_prepare_horizontal_nodes(void *data)
+{
+   xmb_handle_t *xmb = (xmb_handle_t*)data;
+   size_t i;
+   for (i = 0; i < xmb->horizontal_list.size; i++)
+      xmb_node_allocate_userdata(xmb, (unsigned)i);
+}
+
 static void xmb_init_horizontal_list(xmb_handle_t *xmb)
 {
-   menu_displaylist_info_t info;
-   settings_t *settings             = config_get_ptr();
-   const char *dir_playlist         = settings->paths.directory_playlist;
-   bool truncate_playlist_name      = settings->bools.ozone_truncate_playlist_name;
-   bool sort_after_truncate         = settings->bools.ozone_sort_after_truncate_playlist_name;
+   settings_t *settings = config_get_ptr();
+   file_list_t *list    = &xmb->horizontal_list;
+   bool truncate        = settings->bools.ozone_truncate_playlist_name;
+   bool sort            = truncate && settings->bools.ozone_sort_after_truncate_playlist_name;
+   size_t i;
 
-   menu_displaylist_info_init(&info);
+   if (!*settings->paths.directory_playlist)
+      return;
+   menu_displaylist_horizontal_playlists(list, settings,
+         xmb_prepare_horizontal_nodes, xmb);
 
-   info.list                        = &xmb->horizontal_list;
-   info.path                        = strdup(dir_playlist);
-   info.label                       = strdup(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
-   info.exts                        = strldup("lpl", sizeof("lpl"));
-   info.type_default                = FILE_TYPE_PLAIN;
-   info.enum_idx                    = MENU_ENUM_LABEL_PLAYLISTS_TAB;
-
-   if (info.path && *info.path)
+   for (i = 0; i < list->size; i++)
    {
-      size_t i;
-
-      if (menu_displaylist_ctl(DISPLAYLIST_DATABASE_PLAYLISTS_HORIZONTAL, &info, settings))
-      {
-         for (i = 0; i < xmb->horizontal_list.size; i++)
-            xmb_node_allocate_userdata(xmb, (unsigned)i);
-         menu_displaylist_process(&info);
-      }
-
-      /* Loop through list and set console names */
-      for (i = 0; i < xmb->horizontal_list.size; i++)
-      {
-         char playlist_file_noext[NAME_MAX_LENGTH];
-         char *console_name        = NULL;
-         const char *playlist_file = xmb->horizontal_list.list[i].path;
-
-         if (!playlist_file)
-         {
-            file_list_set_alt_at_offset(&xmb->horizontal_list, i, NULL);
-            continue;
-         }
-
-         if (xmb->horizontal_list.list[i].type == MENU_EXPLORE_TAB
-               && !(truncate_playlist_name && sort_after_truncate))
-         {
-            xmb_set_view_name(&xmb->horizontal_list, i);
-            continue;
-         }
-
-         /* Remove extension */
-         fill_pathname(playlist_file_noext, path_basename(playlist_file), "",
-               sizeof(playlist_file_noext));
-
-         console_name = playlist_file_noext;
-
-         /* Truncate playlist names, if required
-          * > Format: "Vendor - Console"
-              Remove everything before the hyphen
-              and the subsequent space */
-         if (truncate_playlist_name)
-         {
-            bool hyphen_found = false;
-
-            for (;;)
-            {
-               /* Check for "- " */
-               if (*console_name == '\0')
-                  break;
-               else if (*console_name == '-' && *(console_name + 1) == ' ')
-               {
-                  hyphen_found = true;
-                  break;
-               }
-
-               console_name++;
-            }
-
-            if (hyphen_found)
-               console_name += 2;
-            else
-               console_name = playlist_file_noext;
-         }
-
-         /* Assign console name to list */
-         file_list_set_alt_at_offset(&xmb->horizontal_list, i, console_name);
-      }
-
-      /* If playlist names were truncated and option is
-       * enabled, re-sort list by console name */
-      if (     truncate_playlist_name
-            && sort_after_truncate
-            && xmb->horizontal_list.size > 0)
-      {
-         file_list_sort_on_alt(&xmb->horizontal_list);
-         for (i = 0; i < xmb->horizontal_list.size; i++)
-            if (xmb->horizontal_list.list[i].type == MENU_EXPLORE_TAB)
-               xmb_set_view_name(&xmb->horizontal_list, i);
-      }
+      if (!sort && list->list[i].type == MENU_EXPLORE_TAB)
+         xmb_set_view_name(list, i);
+      else
+         menu_displaylist_set_playlist_name(list, i, truncate, false);
    }
-
-   menu_displaylist_info_free(&info);
+   if (sort && list->size)
+   {
+      file_list_sort_on_alt(list);
+      for (i = 0; i < list->size; i++)
+         if (list->list[i].type == MENU_EXPLORE_TAB)
+            xmb_set_view_name(list, i);
+   }
 }
 
 #if defined(_MSC_VER) && _MSC_VER == 1400
