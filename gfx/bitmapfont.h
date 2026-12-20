@@ -33,9 +33,6 @@
 #define BITMAPFONT_GLYPHS 256
 #define BITMAPFONT_ROWS (BITMAPFONT_GLYPHS * FONT_HEIGHT)
 
-/* Only for trusted built-in programs from tools/bitmapfont_convert.py.
- * The caller supplies one byte per decoded row. */
-void bitmapfont_generate(uint8_t *dst, const uint8_t *program, size_t size);
 void bitmapfont_generate_builtin(uint8_t *rows);
 void bitmapfont_generate_builtin16(uint16_t *rows);
 

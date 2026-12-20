@@ -2,7 +2,7 @@
 """Convert RetroArch's built-in bitmap font between its three forms.
 
 The font that gfx/bitmapfont.c compiles in is 256 glyphs of 5x10
-pixels, encoded as shared row strips. Two other
+pixels, drawn with horizontal and diagonal strokes. Two other
 representations of the same data live beside this script:
 
   bitmapfont.bin   the raw 1792 bytes, in glyph order
@@ -10,6 +10,8 @@ representations of the same data live beside this script:
                    glyph in the top-left 5x10 of each cell, palette
                    index 1 = ink. This is the form you can edit in an
                    image editor.
+
+The --carray output is now a C drawing function.
 
 Usage:
   bitmapfont_convert.py export <bitmapfont.c> [--bin F] [--bmp F]
@@ -19,7 +21,7 @@ Usage:
   bitmapfont_convert.py check  <bitmapfont.c> <bitmapfont.bin> <bitmapfont.bmp>
 
 'check' is the one worth wiring into anything automated: it verifies
-all three agree, which they had not for some time - the C array had
+all three agree, which they had not for some time - the C source had
 been edited directly and the .bin/.bmp left behind.
 """
 import sys, re, argparse
@@ -29,82 +31,85 @@ GBYTES         = (GW * GH + 7) // 8      # 7
 CELL, COLS     = 16, 16
 DIM            = CELL * COLS             # 256
 
-def encode(rows):
-    # Choose the cheapest suffix at each row, allowing overlapping strips.
-    size = len(rows)
-    cost = [0] * (size + 1)
-    steps = [None] * size
-    for i in reversed(range(size)):
-        literal = rows[i:i+1]
-        if rows[i] >= 128:
-            literal = b'\x80' + literal
-        best = (len(literal) + cost[i+1], literal, 1)
-        for n in range(2, min(18, size-i) + 1):
-            j = rows.rfind(rows[i:i+n], max(0, i-1024), i+n-1)
-            if j < 0:
-                break
-            gap = i - j - 1
-            if gap < 8 and n <= 9 and (gap or n > 2):
-                op = bytes([128 + gap*8 + n-2])
-            elif n >= 3:
-                op = bytes([192 + (gap >> 8)*16 + n-3, gap & 255])
-            else:
-                continue
-            best = min(best, (len(op) + cost[i+n], op, n))
-        cost[i], op, n = best
-        steps[i] = op, n
-    result = bytearray()
-    i = 0
-    while i < size:
-        op, n = steps[i]
-        result.extend(op)
-        i += n
-    return result
-
-
-def decode(program):
-    rows = bytearray()
-    stream = iter(program)
-    for op in stream:
-        if op <= 128:
-            rows.append(op if op < 128 else next(stream))
+def draw(rows, w, h, first, name):
+    """Cover each glyph with strokes, reusing an earlier base if possible."""
+    glyphs = []
+    out = ['void ' + name + '(uint8_t *rows)', '{', '   uint8_t *g;',
+           '   memset(rows, 0, %d * %d);' % (len(rows)//h, h)]
+    for i in range(0, len(rows), h):
+        c = first + i//h
+        ink = {(x, y) for y in range(h) for x in range(w) if rows[i+y] >> x & 1}
+        base = max((g for g in glyphs if g <= ink), key=len, default=set())
+        glyphs.append(ink)
+        if not ink:
             continue
-        if op < 192:
-            distance, length = (op-128)//8 + 1, (op & 7) + 2
+        label = 'U+' if first else 'code '
+        out += ['', '   /* %s%04X%s */' % (label, c, ' '+chr(c) if 33 <= c <= 126 else ''),
+                '   g = rows + %d * %d;' % (i//h, h)]
+        left = ink.copy()
+        if len(base) >= 5 and len(base)*3 >= len(ink)*2:
+            out.append('   memcpy(g, rows + %d * %d, %d);' % (glyphs.index(base), h, h))
+            left -= base
+
+        # Enumerate only strokes contained entirely within the target.
+        shapes = []
+        for x, y in sorted(ink):
+            for dx in (-1, 0, 1):
+                for width in range(1, w-x+1):
+                    pts = set()
+                    for depth in range(1, h-y+1):
+                        pts.update((x+xx+dx*(depth-1), y+depth-1) for xx in range(width))
+                        if not pts <= ink:
+                            break
+                        if dx and depth < 2:
+                            continue
+                        shapes.append((pts.copy(), (x, y, width, depth, dx)))
+        while left:
+            pts, args = max(shapes, key=lambda t: (len(t[0] & left), -abs(t[1][-1]), len(t[0])))
+            left -= pts
+            if args[3] == 1:
+                out.append('   INK(g, %d, %d, %d);' % args[:3])
+            else:
+                out.append('   STROKE(g, %d, %d, %d, %d, %d);' % args)
+    return '\n'.join(out + ['}', ''])
+
+
+def read_rows(path, name, count, h):
+    """Replay the generated C drawing commands without a compiler."""
+    with open(path, encoding='utf-8') as src:
+        body = src.read().split('void ' + name + '(uint8_t *rows)\n{\n', 1)[1].split('\n}', 1)[0]
+    rows = bytearray(count*h)
+    for line in body.splitlines():
+        line = line.strip()
+        if not line or line.startswith(('/*', 'uint8_t *g;', 'memset(')):
+            continue
+        args = [int(x) for x in re.findall(r'-?\d+', line)]
+        if line.startswith('g = rows +'):
+            pos = args[0]*args[1]
+        elif line.startswith('memcpy(g, rows +'):
+            start = args[0]*args[1]
+            rows[pos:pos+args[2]] = rows[start:start+args[2]]
+        elif line.startswith(('INK(g,', 'STROKE(g,')):
+            x, y, width, depth, step = args + [1, 0] if len(args) == 3 else args
+            for j in range(depth):
+                rows[pos+y+j] |= ((1 << width)-1) << (x+j*step)
         else:
-            distance, length = (op-192)//16*256 + next(stream) + 1, (op & 15) + 3
-        for _ in range(length):
-            rows.append(rows[-distance])
+            raise ValueError('unrecognized drawing command: ' + line)
     return rows
 
 
-def read_rows(path, name):
-    s = open(path, encoding='utf-8').read()
-    body = s.split(name + '[] = {', 1)[1].split('};', 1)[0]
-    return decode(bytes(int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{2})', body)))
-
-
 def carray_read(path):
-    rows = read_rows(path, 'bitmapfont_program')
+    rows = read_rows(path, 'bitmapfont_generate_builtin', GLYPHS, GH)
     if len(rows) != GLYPHS * GH or max(rows) >= 1 << GW:
         raise SystemExit('invalid bitmap font rows')
     return b''.join(sum(rows[i+y] << (GW*y) for y in range(GH)).to_bytes(GBYTES, 'little')
                     for i in range(0, len(rows), GH))
 
 
-def row_array(rows, name):
-    program = encode(rows)
-    assert decode(program) == rows
-    out = ['static const uint8_t %s[] = {' % name]
-    for i in range(0, len(program), 12):
-        out.append('   ' + ', '.join('0x%02x' % b for b in program[i:i+12]) + ',')
-    return '\n'.join(out + ['};', ''])
-
-
 def carray_write(data):
     rows = bytes((int.from_bytes(data[i:i+GBYTES], 'little') >> (GW*y)) & 31
                  for i in range(0, len(data), GBYTES) for y in range(GH))
-    return row_array(rows, 'bitmapfont_program')
+    return draw(rows, GW, GH, 0, 'bitmapfont_generate_builtin')
 
 
 def get_px(data, g, x, y):
@@ -180,12 +185,12 @@ def main():
             with open(a.files[0], 'rb') as src:
                 rows = src.read()
         else:
-            rows = read_rows(a.files[0], 'pix16_program')
+            rows = read_rows(a.files[0], 'pix16_draw_font', 95, 8)
         if len(rows) != 95 * 8:
             ap.error('expected 95 Pix16 glyphs of eight rows each')
         if importing:
             with open(a.carray, 'w') as dst:
-                dst.write(row_array(rows, 'pix16_program'))
+                dst.write('static ' + draw(rows, 8, 8, 32, 'pix16_draw_font'))
         else:
             with open(a.bin, 'wb') as dst:
                 dst.write(rows)

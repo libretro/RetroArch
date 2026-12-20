@@ -24,49 +24,710 @@
 /* 8x8 glyphs for ASCII 0x20-0x7E.
  * From font8x8_basic by Daniel Hepper (public domain),
  * based on public domain IBM VGA fonts. Bit 0 = leftmost pixel. */
-static const uint8_t pix16_program[] = {
-   0x00, 0x85, 0x18, 0x3c, 0x3c, 0x18, 0x18, 0x00, 0x88, 0x36, 0x36, 0x00,
-   0x82, 0xb9, 0x7f, 0x88, 0xa0, 0x00, 0x0c, 0x3e, 0x03, 0x1e, 0x30, 0x1f,
-   0x0c, 0x00, 0x00, 0x63, 0x33, 0x18, 0x0c, 0x66, 0x63, 0x00, 0x1c, 0x36,
-   0x1c, 0x6e, 0x3b, 0x33, 0x6e, 0x00, 0x06, 0x06, 0x03, 0xc3, 0x37, 0x0c,
-   0x06, 0x06, 0x06, 0x0c, 0x18, 0x00, 0x99, 0x18, 0xc0, 0x0b, 0x00, 0x00,
-   0x66, 0x3c, 0x80, 0xff, 0x3c, 0x66, 0xb0, 0x00, 0x0c, 0x0c, 0x3f, 0x90,
-   0x00, 0x81, 0xc2, 0x0b, 0x06, 0xa9, 0x3f, 0x00, 0x86, 0xc0, 0x18, 0x60,
-   0x30, 0xc0, 0x2d, 0x03, 0x01, 0x00, 0x3e, 0x63, 0x73, 0x7b, 0x6f, 0x67,
-   0x3e, 0x00, 0x0c, 0x0e, 0x0c, 0x81, 0x3f, 0x00, 0x1e, 0x33, 0x30, 0x1c,
-   0x06, 0x33, 0xbc, 0x30, 0x33, 0x1e, 0x00, 0x38, 0x3c, 0x36, 0x33, 0x7f,
-   0x30, 0x78, 0x00, 0x3f, 0x03, 0x1f, 0x30, 0xc1, 0x0f, 0x1c, 0x06, 0x03,
-   0x1f, 0x33, 0xb9, 0x3f, 0x33, 0x30, 0x18, 0xc0, 0x30, 0xc0, 0x27, 0x33,
-   0x92, 0xba, 0x3e, 0x30, 0x18, 0x0e, 0xc1, 0x5b, 0x99, 0x9f, 0x06, 0xc1,
-   0x65, 0xc0, 0x9b, 0xc1, 0x7e, 0x92, 0xc1, 0xa7, 0xc1, 0x79, 0xc0, 0x2f,
-   0xb1, 0x00, 0x0c, 0xc0, 0x7f, 0x7b, 0x7b, 0x7b, 0x03, 0x1e, 0x00, 0x0c,
-   0xc0, 0x40, 0x3f, 0x90, 0x00, 0x3f, 0x66, 0x66, 0x3e, 0x90, 0x3f, 0x00,
-   0x3c, 0x66, 0x03, 0x03, 0x03, 0x66, 0x3c, 0x00, 0x1f, 0x36, 0x66, 0x66,
-   0x66, 0x36, 0x1f, 0x00, 0x7f, 0x46, 0x16, 0x1e, 0x16, 0x46, 0x7f, 0xbc,
-   0x06, 0x0f, 0xc2, 0x1f, 0x73, 0x66, 0x7c, 0x00, 0x33, 0xc0, 0x36, 0x99,
-   0x00, 0x1e, 0x0c, 0x82, 0x1e, 0x00, 0x78, 0x30, 0x30, 0x30, 0xc1, 0x8f,
-   0x67, 0x66, 0x36, 0x1e, 0x36, 0x66, 0x67, 0x00, 0x0f, 0xd0, 0x1e, 0x46,
-   0x66, 0x7f, 0x00, 0x63, 0x77, 0x7f, 0x7f, 0x6b, 0x63, 0x63, 0xb8, 0x67,
-   0x6f, 0x7b, 0x73, 0x63, 0xd1, 0x47, 0xa0, 0x63, 0x36, 0x1c, 0xc2, 0x6f,
-   0x06, 0x06, 0x0f, 0xc1, 0xbf, 0x33, 0x3b, 0x1e, 0x38, 0xc2, 0x0f, 0xc0,
-   0x37, 0xc0, 0x0f, 0x07, 0x0e, 0x38, 0xc1, 0xe7, 0x2d, 0xc3, 0x57, 0x33,
-   0x83, 0x3f, 0xbc, 0x1e, 0x0c, 0x00, 0xc0, 0x3d, 0x6b, 0x7f, 0x77, 0x63,
-   0x00, 0xc1, 0x44, 0x1c, 0x36, 0xb8, 0xc1, 0x15, 0xc1, 0x27, 0x7f, 0x63,
-   0x31, 0x18, 0x4c, 0xc0, 0x6f, 0x1e, 0x06, 0x82, 0x1e, 0x00, 0x03, 0xc1,
-   0xf0, 0x60, 0x40, 0x00, 0x1e, 0x18, 0x82, 0x1e, 0x00, 0x08, 0xc1, 0x2c,
-   0x00, 0x87, 0x80, 0xff, 0x0c, 0xd0, 0x1b, 0x84, 0x1e, 0x30, 0x3e, 0xd0,
-   0xd7, 0x07, 0x06, 0x06, 0xc0, 0xff, 0x3b, 0xc1, 0x0f, 0x33, 0x03, 0xd1,
-   0x7f, 0x30, 0xc0, 0x16, 0x33, 0x6e, 0xc2, 0x0f, 0x3f, 0x03, 0x1e, 0xc0,
-   0xb7, 0x06, 0x0f, 0x06, 0x90, 0xc0, 0x0f, 0x6e, 0xd1, 0x71, 0x1f, 0x07,
-   0x06, 0x36, 0x6e, 0x66, 0x66, 0x67, 0xd0, 0x49, 0x0e, 0xc2, 0xa7, 0x30,
-   0x00, 0xd3, 0x00, 0x07, 0x06, 0xd1, 0x00, 0x67, 0x00, 0x0e, 0xd3, 0x17,
-   0xc0, 0x2f, 0x33, 0xd1, 0x00, 0xb9, 0x1f, 0x33, 0x81, 0xb0, 0xc2, 0xf1,
-   0x1e, 0xb9, 0x3b, 0xd1, 0x01, 0x0f, 0xc4, 0x4f, 0x78, 0xb8, 0x3b, 0x6e,
-   0x66, 0xc2, 0x5f, 0xe2, 0x78, 0x00, 0x08, 0x0c, 0x3e, 0x0c, 0x0c, 0x2c,
-   0x18, 0xc1, 0x3f, 0x33, 0xc2, 0x87, 0xc3, 0xe9, 0xb9, 0xc0, 0xff, 0x7f,
-   0x36, 0xba, 0x36, 0xc3, 0xd2, 0x33, 0xc2, 0x8f, 0xb8, 0x3f, 0x19, 0x0c,
-   0x26, 0x3f, 0x00, 0x38, 0x0c, 0x0c, 0x07, 0x90, 0x38, 0x00, 0xc0, 0xf4,
-   0x9b, 0xc0, 0x0c, 0xc1, 0x12, 0x00, 0x6e, 0x3b, 0x00, 0x83,
-};
+#include "../../gfx/bitmap_strokes.h"
+
+static void pix16_draw_font(uint8_t *rows)
+{
+   uint8_t *g;
+   memset(rows, 0, 95 * 8);
+
+   /* U+0021 ! */
+   g = rows + 1 * 8;
+   STROKE(g, 3, 0, 2, 5, 0);
+   STROKE(g, 2, 1, 4, 2, 0);
+   INK(g, 3, 6, 2);
+
+   /* U+0022 " */
+   g = rows + 2 * 8;
+   STROKE(g, 1, 0, 2, 2, 0);
+   STROKE(g, 4, 0, 2, 2, 0);
+
+   /* U+0023 # */
+   g = rows + 3 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   STROKE(g, 4, 0, 2, 7, 0);
+   INK(g, 0, 2, 7);
+   INK(g, 0, 4, 7);
+
+   /* U+0024 $ */
+   g = rows + 4 * 8;
+   STROKE(g, 2, 0, 2, 3, -1);
+   STROKE(g, 4, 4, 2, 3, -1);
+   INK(g, 1, 3, 4);
+   INK(g, 0, 5, 5);
+   INK(g, 1, 1, 5);
+
+   /* U+0025 % */
+   g = rows + 5 * 8;
+   STROKE(g, 5, 1, 2, 6, -1);
+   STROKE(g, 0, 1, 2, 2, 0);
+   STROKE(g, 5, 5, 2, 2, 0);
+
+   /* U+0026 & */
+   g = rows + 6 * 8;
+   STROKE(g, 2, 3, 2, 4, 1);
+   STROKE(g, 2, 2, 2, 3, -1);
+   STROKE(g, 0, 5, 2, 2, 1);
+   STROKE(g, 2, 0, 2, 2, -1);
+   STROKE(g, 4, 0, 1, 3, 0);
+   STROKE(g, 5, 3, 2, 2, -1);
+   INK(g, 1, 6, 3);
+   INK(g, 4, 1, 2);
+
+   /* U+0027 ' */
+   g = rows + 7 * 8;
+   STROKE(g, 1, 0, 2, 2, 0);
+   INK(g, 0, 2, 2);
+
+   /* U+0028 ( */
+   g = rows + 8 * 8;
+   STROKE(g, 1, 2, 2, 3, 0);
+   STROKE(g, 1, 4, 2, 3, 1);
+   STROKE(g, 3, 0, 2, 3, -1);
+
+   /* U+0029 ) */
+   g = rows + 9 * 8;
+   STROKE(g, 3, 2, 2, 3, 0);
+   STROKE(g, 1, 0, 2, 3, 1);
+   STROKE(g, 3, 4, 2, 3, -1);
+
+   /* U+002A * */
+   g = rows + 10 * 8;
+   STROKE(g, 2, 2, 4, 3, 0);
+   INK(g, 0, 3, 8);
+   STROKE(g, 1, 1, 2, 5, 1);
+   STROKE(g, 5, 1, 2, 5, -1);
+
+   /* U+002B + */
+   g = rows + 11 * 8;
+   STROKE(g, 2, 1, 2, 5, 0);
+   INK(g, 0, 3, 6);
+
+   /* U+002C , */
+   g = rows + 12 * 8;
+   STROKE(g, 2, 5, 2, 2, 0);
+   INK(g, 1, 7, 2);
+
+   /* U+002D - */
+   g = rows + 13 * 8;
+   INK(g, 0, 3, 6);
+
+   /* U+002E . */
+   g = rows + 14 * 8;
+   STROKE(g, 2, 5, 2, 2, 0);
+
+   /* U+002F / */
+   g = rows + 15 * 8;
+   STROKE(g, 5, 0, 2, 6, -1);
+   STROKE(g, 0, 5, 1, 2, 0);
+
+   /* U+0030 0 */
+   g = rows + 16 * 8;
+   STROKE(g, 0, 1, 2, 5, 0);
+   STROKE(g, 5, 1, 2, 5, 0);
+   STROKE(g, 5, 1, 2, 5, -1);
+   INK(g, 1, 0, 5);
+   INK(g, 1, 6, 5);
+
+   /* U+0031 1 */
+   g = rows + 17 * 8;
+   STROKE(g, 2, 0, 2, 7, 0);
+   INK(g, 0, 6, 6);
+   INK(g, 1, 1, 3);
+
+   /* U+0032 2 */
+   g = rows + 18 * 8;
+   INK(g, 0, 6, 6);
+   STROKE(g, 2, 3, 2, 3, -1);
+   INK(g, 1, 0, 4);
+   STROKE(g, 4, 1, 2, 2, 0);
+   STROKE(g, 4, 5, 2, 2, 0);
+   INK(g, 0, 1, 2);
+   STROKE(g, 4, 0, 1, 4, 0);
+
+   /* U+0033 3 */
+   g = rows + 19 * 8;
+   STROKE(g, 4, 0, 1, 7, 0);
+   STROKE(g, 0, 5, 2, 2, 1);
+   STROKE(g, 1, 0, 2, 2, -1);
+   STROKE(g, 4, 1, 2, 2, 0);
+   STROKE(g, 4, 4, 2, 2, 0);
+   INK(g, 2, 3, 3);
+   INK(g, 1, 0, 4);
+   INK(g, 1, 6, 4);
+
+   /* U+0034 4 */
+   g = rows + 20 * 8;
+   STROKE(g, 4, 0, 2, 7, 0);
+   STROKE(g, 3, 0, 2, 4, -1);
+   INK(g, 0, 4, 7);
+   INK(g, 3, 6, 4);
+
+   /* U+0035 5 */
+   g = rows + 21 * 8;
+   STROKE(g, 0, 0, 2, 3, 0);
+   STROKE(g, 4, 3, 2, 3, 0);
+   INK(g, 0, 0, 6);
+   INK(g, 1, 6, 4);
+   INK(g, 0, 2, 5);
+   INK(g, 0, 5, 2);
+
+   /* U+0036 6 */
+   g = rows + 22 * 8;
+   STROKE(g, 0, 2, 2, 4, 0);
+   INK(g, 1, 6, 4);
+   STROKE(g, 4, 4, 2, 2, 0);
+   STROKE(g, 2, 0, 2, 3, -1);
+   INK(g, 0, 3, 5);
+   INK(g, 2, 0, 3);
+
+   /* U+0037 7 */
+   g = rows + 23 * 8;
+   INK(g, 0, 0, 6);
+   STROKE(g, 2, 4, 2, 3, 0);
+   STROKE(g, 4, 0, 2, 3, 0);
+   STROKE(g, 0, 0, 2, 2, 0);
+   INK(g, 3, 3, 2);
+
+   /* U+0038 8 */
+   g = rows + 24 * 8;
+   memcpy(g, rows + 19 * 8, 8);
+   STROKE(g, 1, 0, 1, 7, 0);
+   STROKE(g, 0, 1, 2, 2, 0);
+   STROKE(g, 0, 4, 2, 2, 0);
+
+   /* U+0039 9 */
+   g = rows + 25 * 8;
+   STROKE(g, 4, 1, 2, 4, 0);
+   STROKE(g, 0, 1, 2, 2, 0);
+   INK(g, 1, 0, 4);
+   STROKE(g, 4, 4, 2, 3, -1);
+   INK(g, 1, 3, 5);
+   INK(g, 1, 6, 3);
+
+   /* U+003A : */
+   g = rows + 26 * 8;
+   STROKE(g, 2, 1, 2, 2, 0);
+   STROKE(g, 2, 5, 2, 2, 0);
+
+   /* U+003B ; */
+   g = rows + 27 * 8;
+   memcpy(g, rows + 26 * 8, 8);
+   INK(g, 1, 7, 2);
+
+   /* U+003C < */
+   g = rows + 28 * 8;
+   STROKE(g, 0, 3, 2, 4, 1);
+   STROKE(g, 3, 0, 2, 4, -1);
+
+   /* U+003D = */
+   g = rows + 29 * 8;
+   INK(g, 0, 2, 6);
+   INK(g, 0, 5, 6);
+
+   /* U+003E > */
+   g = rows + 30 * 8;
+   STROKE(g, 1, 0, 2, 4, 1);
+   STROKE(g, 4, 3, 2, 4, -1);
+
+   /* U+003F ? */
+   g = rows + 31 * 8;
+   STROKE(g, 4, 2, 2, 3, -1);
+   INK(g, 1, 0, 4);
+   STROKE(g, 4, 1, 2, 2, 0);
+   INK(g, 0, 1, 2);
+   INK(g, 2, 6, 2);
+
+   /* U+0040 @ */
+   g = rows + 32 * 8;
+   STROKE(g, 3, 2, 4, 3, 0);
+   STROKE(g, 0, 1, 2, 5, 0);
+   INK(g, 1, 0, 5);
+   INK(g, 1, 6, 4);
+   STROKE(g, 5, 1, 2, 4, 0);
+
+   /* U+0041 A */
+   g = rows + 33 * 8;
+   STROKE(g, 0, 2, 2, 5, 0);
+   STROKE(g, 4, 2, 2, 5, 0);
+   INK(g, 1, 1, 4);
+   INK(g, 0, 4, 6);
+   STROKE(g, 2, 0, 2, 2, 0);
+
+   /* U+0042 B */
+   g = rows + 34 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   STROKE(g, 5, 0, 1, 7, 0);
+   INK(g, 0, 0, 6);
+   INK(g, 0, 6, 6);
+   INK(g, 1, 3, 5);
+   STROKE(g, 5, 1, 2, 2, 0);
+   STROKE(g, 5, 4, 2, 2, 0);
+
+   /* U+0043 C */
+   g = rows + 35 * 8;
+   STROKE(g, 0, 2, 2, 3, 0);
+   INK(g, 2, 0, 4);
+   INK(g, 2, 6, 4);
+   STROKE(g, 1, 1, 1, 5, 0);
+   INK(g, 5, 1, 2);
+   INK(g, 5, 5, 2);
+   INK(g, 1, 1, 2);
+   INK(g, 1, 5, 2);
+
+   /* U+0044 D */
+   g = rows + 36 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   STROKE(g, 5, 2, 2, 3, 0);
+   STROKE(g, 3, 0, 2, 3, 1);
+   STROKE(g, 5, 4, 2, 3, -1);
+   INK(g, 0, 0, 5);
+   INK(g, 0, 6, 5);
+
+   /* U+0045 E */
+   g = rows + 37 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   INK(g, 0, 0, 7);
+   INK(g, 0, 6, 7);
+   STROKE(g, 4, 2, 1, 3, 0);
+   INK(g, 1, 3, 4);
+   STROKE(g, 6, 0, 1, 2, 0);
+   STROKE(g, 6, 5, 1, 2, 0);
+
+   /* U+0046 F */
+   g = rows + 38 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   INK(g, 0, 0, 7);
+   STROKE(g, 4, 2, 1, 3, 0);
+   INK(g, 0, 6, 4);
+   INK(g, 1, 3, 4);
+   STROKE(g, 6, 0, 1, 2, 0);
+
+   /* U+0047 G */
+   g = rows + 39 * 8;
+   memcpy(g, rows + 35 * 8, 8);
+   STROKE(g, 5, 4, 2, 3, 0);
+   INK(g, 4, 4, 3);
+
+   /* U+0048 H */
+   g = rows + 40 * 8;
+   STROKE(g, 0, 0, 2, 7, 0);
+   STROKE(g, 4, 0, 2, 7, 0);
+   INK(g, 0, 3, 6);
+
+   /* U+0049 I */
+   g = rows + 41 * 8;
+   STROKE(g, 2, 0, 2, 7, 0);
+   INK(g, 1, 0, 4);
+   INK(g, 1, 6, 4);
+
+   /* U+004A J */
+   g = rows + 42 * 8;
+   STROKE(g, 4, 0, 2, 6, 0);
+   STROKE(g, 0, 4, 2, 2, 0);
+   INK(g, 1, 6, 4);
+   INK(g, 3, 0, 4);
+
+   /* U+004B K */
+   g = rows + 43 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   STROKE(g, 3, 3, 2, 3, 1);
+   STROKE(g, 5, 0, 2, 2, 0);
+   STROKE(g, 5, 5, 2, 2, 0);
+   INK(g, 4, 2, 2);
+   INK(g, 0, 0, 3);
+   INK(g, 0, 6, 3);
+
+   /* U+004C L */
+   g = rows + 44 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   INK(g, 0, 6, 7);
+   INK(g, 0, 0, 4);
+   STROKE(g, 5, 5, 2, 2, 0);
+   STROKE(g, 6, 4, 1, 3, 0);
+
+   /* U+004D M */
+   g = rows + 45 * 8;
+   STROKE(g, 0, 0, 2, 7, 0);
+   STROKE(g, 5, 0, 2, 7, 0);
+   STROKE(g, 0, 2, 7, 2, 0);
+   STROKE(g, 0, 1, 3, 3, 0);
+   STROKE(g, 4, 1, 3, 3, 0);
+   STROKE(g, 3, 2, 1, 3, 0);
+
+   /* U+004E N */
+   g = rows + 46 * 8;
+   STROKE(g, 0, 0, 2, 7, 0);
+   STROKE(g, 5, 0, 2, 7, 0);
+   STROKE(g, 0, 0, 2, 6, 1);
+
+   /* U+004F O */
+   g = rows + 47 * 8;
+   STROKE(g, 0, 2, 2, 3, 0);
+   STROKE(g, 5, 2, 2, 3, 0);
+   STROKE(g, 0, 4, 2, 3, 1);
+   STROKE(g, 2, 0, 2, 3, -1);
+   STROKE(g, 3, 0, 2, 3, 1);
+   STROKE(g, 5, 4, 2, 3, -1);
+
+   /* U+0050 P */
+   g = rows + 48 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   INK(g, 0, 0, 6);
+   STROKE(g, 5, 1, 2, 2, 0);
+   INK(g, 1, 3, 5);
+   INK(g, 0, 6, 4);
+
+   /* U+0051 Q */
+   g = rows + 49 * 8;
+   STROKE(g, 0, 1, 2, 4, 0);
+   STROKE(g, 4, 1, 2, 4, 0);
+   STROKE(g, 2, 5, 3, 2, 1);
+   INK(g, 1, 0, 4);
+   STROKE(g, 1, 0, 1, 6, 0);
+   STROKE(g, 3, 4, 2, 3, 0);
+
+   /* U+0052 R */
+   g = rows + 50 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   STROKE(g, 5, 0, 1, 7, 0);
+   STROKE(g, 0, 0, 1, 7, 1);
+   INK(g, 0, 0, 6);
+   STROKE(g, 5, 1, 2, 2, 0);
+   STROKE(g, 3, 3, 2, 3, 1);
+   INK(g, 0, 6, 3);
+
+   /* U+0053 S */
+   g = rows + 51 * 8;
+   STROKE(g, 0, 1, 2, 5, 1);
+   INK(g, 1, 0, 4);
+   INK(g, 1, 6, 4);
+   INK(g, 0, 5, 2);
+   INK(g, 4, 1, 2);
+   STROKE(g, 0, 2, 3, 2, 1);
+   STROKE(g, 4, 4, 2, 2, 0);
+
+   /* U+0054 T */
+   g = rows + 52 * 8;
+   memcpy(g, rows + 41 * 8, 8);
+   INK(g, 0, 0, 6);
+   STROKE(g, 0, 0, 1, 2, 0);
+   STROKE(g, 5, 0, 1, 2, 0);
+
+   /* U+0055 U */
+   g = rows + 53 * 8;
+   STROKE(g, 0, 0, 2, 7, 0);
+   STROKE(g, 4, 0, 2, 7, 0);
+   INK(g, 0, 6, 6);
+
+   /* U+0056 V */
+   g = rows + 54 * 8;
+   STROKE(g, 0, 0, 2, 5, 0);
+   STROKE(g, 4, 0, 2, 5, 0);
+   INK(g, 1, 5, 4);
+   STROKE(g, 2, 5, 2, 2, 0);
+
+   /* U+0057 W */
+   g = rows + 55 * 8;
+   STROKE(g, 0, 0, 2, 7, 0);
+   STROKE(g, 5, 0, 2, 7, 0);
+   INK(g, 0, 4, 7);
+   STROKE(g, 0, 4, 3, 2, 0);
+   STROKE(g, 4, 4, 3, 2, 0);
+   STROKE(g, 3, 3, 1, 2, 0);
+
+   /* U+0058 X */
+   g = rows + 56 * 8;
+   STROKE(g, 0, 1, 2, 6, 1);
+   STROKE(g, 5, 1, 2, 6, -1);
+   STROKE(g, 0, 0, 2, 2, 0);
+   STROKE(g, 5, 0, 2, 2, 0);
+
+   /* U+0059 Y */
+   g = rows + 57 * 8;
+   STROKE(g, 2, 3, 2, 4, 0);
+   STROKE(g, 0, 0, 2, 3, 0);
+   STROKE(g, 4, 0, 2, 3, 0);
+   INK(g, 1, 3, 4);
+   INK(g, 1, 6, 4);
+
+   /* U+005A Z */
+   g = rows + 58 * 8;
+   STROKE(g, 5, 1, 2, 6, -1);
+   INK(g, 0, 0, 7);
+   INK(g, 0, 6, 7);
+   STROKE(g, 0, 0, 2, 2, 0);
+   STROKE(g, 5, 5, 2, 2, 0);
+   STROKE(g, 0, 0, 1, 3, 0);
+   STROKE(g, 6, 4, 1, 3, 0);
+
+   /* U+005B [ */
+   g = rows + 59 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   INK(g, 1, 0, 4);
+   INK(g, 1, 6, 4);
+
+   /* U+005C \ */
+   g = rows + 60 * 8;
+   STROKE(g, 0, 0, 2, 6, 1);
+   STROKE(g, 6, 5, 1, 2, 0);
+
+   /* U+005D ] */
+   g = rows + 61 * 8;
+   STROKE(g, 3, 0, 2, 7, 0);
+   INK(g, 1, 0, 4);
+   INK(g, 1, 6, 4);
+
+   /* U+005E ^ */
+   g = rows + 62 * 8;
+   STROKE(g, 2, 1, 2, 3, -1);
+   STROKE(g, 3, 1, 2, 3, 1);
+   STROKE(g, 3, 0, 1, 2, 0);
+
+   /* U+005F _ */
+   g = rows + 63 * 8;
+   INK(g, 0, 7, 8);
+
+   /* U+0060 ` */
+   g = rows + 64 * 8;
+   STROKE(g, 2, 0, 2, 2, 0);
+   INK(g, 3, 2, 2);
+
+   /* U+0061 a */
+   g = rows + 65 * 8;
+   STROKE(g, 4, 3, 2, 3, 0);
+   INK(g, 1, 2, 4);
+   STROKE(g, 0, 5, 2, 2, 1);
+   INK(g, 1, 4, 5);
+   INK(g, 5, 6, 2);
+   INK(g, 1, 6, 3);
+
+   /* U+0062 b */
+   g = rows + 66 * 8;
+   STROKE(g, 1, 0, 2, 6, 0);
+   STROKE(g, 5, 3, 1, 4, 0);
+   INK(g, 1, 3, 5);
+   STROKE(g, 5, 4, 2, 2, 0);
+   INK(g, 3, 6, 3);
+   INK(g, 0, 6, 2);
+   INK(g, 0, 0, 3);
+
+   /* U+0063 c */
+   g = rows + 67 * 8;
+   STROKE(g, 0, 3, 2, 3, 0);
+   INK(g, 1, 2, 4);
+   INK(g, 1, 6, 4);
+   INK(g, 4, 3, 2);
+   INK(g, 4, 5, 2);
+
+   /* U+0064 d */
+   g = rows + 68 * 8;
+   STROKE(g, 4, 0, 2, 6, 0);
+   STROKE(g, 0, 4, 2, 2, 0);
+   INK(g, 1, 3, 5);
+   INK(g, 1, 6, 3);
+   INK(g, 5, 6, 2);
+   INK(g, 3, 0, 3);
+
+   /* U+0065 e */
+   g = rows + 69 * 8;
+   STROKE(g, 0, 3, 2, 3, 0);
+   INK(g, 0, 4, 6);
+   INK(g, 1, 2, 4);
+   INK(g, 1, 6, 4);
+   STROKE(g, 4, 3, 2, 2, 0);
+
+   /* U+0066 f */
+   g = rows + 70 * 8;
+   STROKE(g, 1, 1, 2, 6, 0);
+   STROKE(g, 3, 0, 2, 2, 1);
+   INK(g, 0, 3, 4);
+   INK(g, 0, 6, 4);
+   STROKE(g, 2, 0, 1, 7, 0);
+
+   /* U+0067 g */
+   g = rows + 71 * 8;
+   STROKE(g, 4, 3, 2, 4, 0);
+   INK(g, 0, 7, 5);
+   STROKE(g, 0, 3, 2, 2, 0);
+   INK(g, 1, 5, 5);
+   INK(g, 1, 2, 3);
+   INK(g, 5, 2, 2);
+
+   /* U+0068 h */
+   g = rows + 72 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   STROKE(g, 5, 3, 2, 4, 0);
+   STROKE(g, 4, 2, 1, 5, -1);
+   STROKE(g, 5, 2, 1, 5, 0);
+   INK(g, 0, 0, 3);
+
+   /* U+0069 i */
+   g = rows + 73 * 8;
+   STROKE(g, 2, 2, 2, 5, 0);
+   INK(g, 1, 6, 4);
+   INK(g, 2, 0, 2);
+   INK(g, 1, 2, 3);
+
+   /* U+006A j */
+   g = rows + 74 * 8;
+   STROKE(g, 4, 2, 2, 5, 0);
+   STROKE(g, 0, 5, 2, 2, 0);
+   INK(g, 1, 7, 4);
+   INK(g, 4, 0, 2);
+
+   /* U+006B k */
+   g = rows + 75 * 8;
+   STROKE(g, 1, 0, 2, 7, 0);
+   STROKE(g, 3, 4, 2, 3, 1);
+   STROKE(g, 5, 2, 2, 3, -1);
+   INK(g, 0, 0, 3);
+   INK(g, 0, 6, 3);
+
+   /* U+006C l */
+   g = rows + 76 * 8;
+   STROKE(g, 2, 0, 2, 7, 0);
+   INK(g, 1, 6, 4);
+   INK(g, 1, 0, 3);
+
+   /* U+006D m */
+   g = rows + 77 * 8;
+   STROKE(g, 0, 3, 7, 2, 0);
+   STROKE(g, 0, 2, 2, 5, 0);
+   STROKE(g, 5, 3, 2, 4, 0);
+   STROKE(g, 4, 2, 2, 3, 0);
+   STROKE(g, 3, 3, 1, 3, 0);
+
+   /* U+006E n */
+   g = rows + 78 * 8;
+   STROKE(g, 0, 2, 2, 5, 0);
+   STROKE(g, 4, 3, 2, 4, 0);
+   INK(g, 0, 2, 5);
+
+   /* U+006F o */
+   g = rows + 79 * 8;
+   memcpy(g, rows + 67 * 8, 8);
+   STROKE(g, 4, 3, 2, 3, 0);
+
+   /* U+0070 p */
+   g = rows + 80 * 8;
+   STROKE(g, 1, 3, 2, 5, 0);
+   STROKE(g, 5, 2, 1, 4, 0);
+   INK(g, 1, 5, 5);
+   INK(g, 0, 7, 4);
+   STROKE(g, 5, 3, 2, 2, 0);
+   INK(g, 3, 2, 3);
+   INK(g, 0, 2, 2);
+
+   /* U+0071 q */
+   g = rows + 81 * 8;
+   STROKE(g, 4, 3, 2, 5, 0);
+   STROKE(g, 0, 3, 2, 2, 0);
+   INK(g, 1, 5, 5);
+   INK(g, 1, 2, 3);
+   INK(g, 3, 7, 4);
+   INK(g, 5, 2, 2);
+
+   /* U+0072 r */
+   g = rows + 82 * 8;
+   STROKE(g, 1, 3, 2, 4, 0);
+   STROKE(g, 5, 3, 2, 2, 0);
+   INK(g, 3, 2, 3);
+   INK(g, 0, 6, 4);
+   INK(g, 0, 2, 2);
+   INK(g, 1, 3, 3);
+
+   /* U+0073 s */
+   g = rows + 83 * 8;
+   INK(g, 0, 6, 5);
+   INK(g, 1, 2, 5);
+   INK(g, 1, 4, 4);
+   INK(g, 0, 3, 2);
+   INK(g, 4, 5, 2);
+
+   /* U+0074 t */
+   g = rows + 84 * 8;
+   STROKE(g, 2, 1, 2, 5, 0);
+   INK(g, 1, 2, 5);
+   STROKE(g, 3, 0, 1, 7, 0);
+   STROKE(g, 5, 5, 1, 2, -1);
+
+   /* U+0075 u */
+   g = rows + 85 * 8;
+   STROKE(g, 0, 2, 2, 4, 0);
+   STROKE(g, 4, 2, 2, 4, 0);
+   INK(g, 1, 6, 3);
+   INK(g, 5, 6, 2);
+
+   /* U+0076 v */
+   g = rows + 86 * 8;
+   STROKE(g, 0, 2, 2, 3, 0);
+   STROKE(g, 4, 2, 2, 3, 0);
+   INK(g, 1, 5, 4);
+   STROKE(g, 2, 5, 2, 2, 0);
+
+   /* U+0077 w */
+   g = rows + 87 * 8;
+   STROKE(g, 0, 4, 7, 2, 0);
+   STROKE(g, 0, 2, 2, 4, 0);
+   STROKE(g, 5, 2, 2, 4, 0);
+   STROKE(g, 1, 4, 2, 3, 0);
+   STROKE(g, 4, 4, 2, 3, 0);
+   STROKE(g, 3, 3, 1, 3, 0);
+
+   /* U+0078 x */
+   g = rows + 88 * 8;
+   STROKE(g, 0, 2, 2, 3, 1);
+   STROKE(g, 3, 4, 2, 3, 1);
+   STROKE(g, 2, 4, 2, 3, -1);
+   STROKE(g, 5, 2, 2, 3, -1);
+
+   /* U+0079 y */
+   g = rows + 89 * 8;
+   STROKE(g, 4, 2, 2, 5, 0);
+   STROKE(g, 0, 2, 2, 3, 0);
+   INK(g, 0, 7, 5);
+   INK(g, 1, 5, 5);
+
+   /* U+007A z */
+   g = rows + 90 * 8;
+   STROKE(g, 4, 2, 2, 5, -1);
+   INK(g, 0, 2, 6);
+   INK(g, 0, 6, 6);
+   STROKE(g, 0, 2, 1, 2, 0);
+   STROKE(g, 5, 5, 1, 2, 0);
+
+   /* U+007B { */
+   g = rows + 91 * 8;
+   STROKE(g, 2, 1, 1, 5, 0);
+   STROKE(g, 3, 0, 1, 3, 0);
+   STROKE(g, 3, 4, 1, 3, 0);
+   INK(g, 0, 3, 3);
+   INK(g, 3, 0, 3);
+   INK(g, 3, 6, 3);
+
+   /* U+007C | */
+   g = rows + 92 * 8;
+   STROKE(g, 3, 0, 2, 3, 0);
+   STROKE(g, 3, 4, 2, 3, 0);
+
+   /* U+007D } */
+   g = rows + 93 * 8;
+   STROKE(g, 3, 1, 1, 5, 0);
+   INK(g, 0, 0, 3);
+   INK(g, 0, 6, 3);
+   STROKE(g, 2, 1, 2, 2, 0);
+   STROKE(g, 2, 4, 2, 2, 0);
+   INK(g, 3, 3, 3);
+
+   /* U+007E ~ */
+   g = rows + 94 * 8;
+   STROKE(g, 1, 0, 2, 2, -1);
+   STROKE(g, 5, 0, 2, 2, -1);
+   STROKE(g, 3, 0, 1, 2, 0);
+}
+
+#undef STROKE
+#undef INK
 
 #endif

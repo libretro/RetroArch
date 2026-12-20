@@ -13640,7 +13640,7 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
          sizeof(uint16_t));
    if (!pix->fb)
       goto error;
-   bitmapfont_generate((uint8_t*)pix->font8x8, pix16_program, sizeof(pix16_program));
+   pix16_draw_font((uint8_t*)pix->font8x8);
    pix->fb_stride = PIX16_FB_WIDTH;
    pix->rec    = pix->rects[0];
    pix->last   = pix->rects[1];
