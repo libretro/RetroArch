@@ -355,6 +355,9 @@ static int test_canvas_close(const char *path)
    th.anim_player = gfx_surface_player_new(th.anim, (enum image_type_enum)th.anim_type,
          0, &th.anim_surface, &cb, VIDEO_PLAYER_INLINE | GFX_SURFACE_PLAYER_HOLD_CANVAS);
    if (!th.anim_player) { gfx_thumbnail_reset(&th); return 1; }
+   th.anim_surface = gfx_surface_new_still(TEXTURE_FILTER_LINEAR);
+   if (!th.anim_surface) { gfx_thumbnail_reset(&th); return 1; }
+   ((gfx_surface_t*)th.anim_surface)->handle = th.texture = 17;
    gt_async_mode = 1;
    for (i = 0; i < 100 && !gt_async_pending; i++)
       gfx_thumbnail_animate(&th, cpu_features_get_time_usec());
@@ -368,7 +371,8 @@ static int test_canvas_close(const char *path)
    player = (gfx_surface_player_t*)th.anim_player;
    if (gfx_thumbnail_take_preview(&viewer, &th, "other.gif")
          || !gfx_thumbnail_take_preview(&viewer, &th, path)
-         || th.anim_player || th.anim_surface || viewer.anim_player != player
+         || viewer.texture != 17 || th.anim_player || th.anim_surface
+         || viewer.anim_player != player
          || player->cb.user != &viewer || player->surface != &viewer.anim_surface
          || !surface || surface->user != &viewer)
    {
@@ -538,6 +542,11 @@ int main(void)
     *    is decoded while one is travelling is skipped, not queued; and
     *    a reset while one is in flight discards it on delivery. */
    reset_thumb(&th);
+   /* A movie tile already has a visible poster when selected. */
+   th.anim_surface = gfx_surface_new_still(TEXTURE_FILTER_LINEAR);
+   if (!th.anim_surface)
+      return 1;
+   ((gfx_surface_t*)th.anim_surface)->handle = th.texture = 17;
    gt_uploads = 0;
    gt_last_crc = 0;
    gt_async_mode = 1;
@@ -568,6 +577,11 @@ int main(void)
          printf("[FAIL] async: %d posted, %d uploaded, inflight=%d before "
                 "delivery (want 1, 0, 1)\n", posted_before_flush,
                 gt_uploads, anim_inflight(&th));
+         bad = 1;
+      }
+      if (th.texture != 17 || th.status != GFX_THUMBNAIL_STATUS_AVAILABLE)
+      {
+         printf("[FAIL] async: lost poster before first frame delivery\n");
          bad = 1;
       }
       gt_async_flush();

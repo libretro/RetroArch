@@ -252,6 +252,8 @@ bool task_image_detach_video_stream(void *t, void **s, int *ty,
 /* No task, no verdict: the real accessor answers -1 (unknown) for
  * anything that is not a completed PNG image task, and unknown is
  * exactly what sends the open down its historical file probe. */
+void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
+size_t task_image_source_size(retro_task_t *task) { (void)task; return 0; }
 int task_image_png_probe(void *t) { (void)t; return -1; }
 
 bool task_push_image_load(const char *a, bool b, unsigned c, unsigned d,

@@ -541,6 +541,7 @@ typedef struct gfx_thumbnail_anim_lifetime
    struct gfx_thumbnail_anim_lifetime *next;
    gfx_surface_player_t *player;
    void *surface;
+   gfx_surface_t *poster; /* Visible until the first frame lands. */
    gfx_anim_preview_t *session;
    void *stream;
    void *buf;
@@ -604,6 +605,8 @@ static void gfx_thumbnail_anim_close(gfx_thumbnail_t *thumbnail)
       (gfx_thumbnail_anim_lifetime_t*)thumbnail->anim_lifetime;
    if (life)
    {
+      gfx_surface_t *poster = life->poster;
+      life->poster = NULL;
       life->player  = (gfx_surface_player_t*)thumbnail->anim_player;
       life->session = (gfx_anim_preview_t*)thumbnail->anim_sess;
       life->stream  = thumbnail->anim;
@@ -625,9 +628,19 @@ static void gfx_thumbnail_anim_close(gfx_thumbnail_t *thumbnail)
             surface->user = life;
          }
          thumbnail->anim_surface = NULL;
-         thumbnail->texture = 0;
+         if (!poster)
+            thumbnail->texture = 0;
          life->next = gfx_thumb_retired;
          gfx_thumb_retired = life;
+      }
+      /* Opening failed or was cancelled before the first frame. The
+       * queued surface is either retired above or still ours to drop. */
+      if (poster)
+      {
+         gfx_surface_free((gfx_surface_t*)thumbnail->anim_surface);
+         thumbnail->anim_surface = poster;
+         thumbnail->texture = poster->handle;
+         poster->user = thumbnail;
       }
    }
    thumbnail->anim_player       = NULL;
@@ -966,7 +979,15 @@ static void gfx_thumbnail_surface_shown(gfx_thumbnail_t *thumbnail,
 
 static void gfx_thumbnail_anim_shown(void *user, gfx_surface_t *s)
 {
-   gfx_thumbnail_surface_shown((gfx_thumbnail_t*)user, s, 0, true);
+   gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
+   gfx_thumbnail_anim_lifetime_t *life =
+      (gfx_thumbnail_anim_lifetime_t*)thumbnail->anim_lifetime;
+   gfx_thumbnail_surface_shown(thumbnail, s, 0, true);
+   if (life && life->poster && s->handle)
+   {
+      gfx_surface_free(life->poster);
+      life->poster = NULL;
+   }
 }
 
 /* A still's upload has landed on the video thread: the image the
@@ -1139,8 +1160,20 @@ static gfx_surface_t *gfx_thumbnail_anim_surface(void *user,
                || (s->imported ? 1 : 0) != (import ? 1 : 0)
                || (import && s->dims != dims)))
    {
-      thumbnail->texture = 0;
-      gfx_surface_free(s);
+      gfx_thumbnail_anim_lifetime_t *life =
+         (gfx_thumbnail_anim_lifetime_t*)thumbnail->anim_lifetime;
+      /* The player can request slots well before its first upload
+       * completes. Keep the existing still drawable across that gap,
+       * including retries with a different video surface format. */
+      if (life && !life->poster && !s->num_slots && !s->imported &&
+            s->handle && s->handle == thumbnail->texture && !s->inflight)
+         life->poster = s;
+      else
+      {
+         if (!life || !life->poster)
+            thumbnail->texture = 0;
+         gfx_surface_free(s);
+      }
       s = NULL;
       thumbnail->anim_surface = NULL;
    }

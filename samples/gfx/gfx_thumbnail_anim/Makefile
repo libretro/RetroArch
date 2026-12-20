@@ -40,17 +40,24 @@ SOURCES := gfx_thumbnail_anim_test.c \
            $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
            $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+           $(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
            $(LIBRETRO_COMM_DIR)/file/file_path.c \
            $(LIBRETRO_COMM_DIR)/file/file_path_io.c \
            $(LIBRETRO_COMM_DIR)/formats/data_transfer.c $(LIBRETRO_COMM_DIR)/streams/data_transfer_file.c \
            $(LIBRETRO_COMM_DIR)/formats/image_texture.c $(LIBRETRO_COMM_DIR)/streams/image_texture_file.c \
            $(LIBRETRO_COMM_DIR)/formats/image/image_yuv_blit.c \
+           $(LIBRETRO_COMM_DIR)/gfx/scaler/scaler.c \
+           $(LIBRETRO_COMM_DIR)/gfx/scaler/scaler_filter.c \
+           $(LIBRETRO_COMM_DIR)/gfx/scaler/scaler_int.c \
+           $(LIBRETRO_COMM_DIR)/gfx/scaler/pixconv.c \
+           $(LIBRETRO_COMM_DIR)/formats/image_texture_scale.c \
            $(LIBRETRO_COMM_DIR)/formats/image_texture_set.c \
            $(LIBRETRO_COMM_DIR)/formats/image_transfer.c \
            $(LIBRETRO_COMM_DIR)/formats/video_player.c \
            $(LIBRETRO_COMM_DIR)/formats/vp8/rvp8.c \
            $(LIBRETRO_COMM_DIR)/formats/webp/rwebp.c \
            $(LIBRETRO_COMM_DIR)/formats/image/image_cms.c \
+           $(LIBRETRO_COMM_DIR)/lists/dir_list.c \
            $(LIBRETRO_COMM_DIR)/lists/file_list.c \
            $(LIBRETRO_COMM_DIR)/lists/string_list.c \
            $(LIBRETRO_COMM_DIR)/memmap/memmap.c \
@@ -69,7 +76,7 @@ SOURCES := gfx_thumbnail_anim_test.c \
 # HAVE_GFX_INSTRUMENT has none of them, which is the point of the
 # define, so the sample names it for itself.
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
-           -DHAVE_RWEBP -DHAVE_THREADS -D_GNU_SOURCE \
+           -DHAVE_RWEBP -DHAVE_RPDF=0 -DHAVE_THREADS -D_GNU_SOURCE \
            -DHAVE_GFX_INSTRUMENT \
            -I$(REPO_ROOT) \
            -I$(LIBRETRO_COMM_DIR)/include
