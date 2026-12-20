@@ -1702,7 +1702,7 @@ void menu_button_textures_init(void);
 void menu_button_textures_free(void);
 uintptr_t menu_button_texture(enum menu_button_symbol id, float size);
 void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
-      gfx_display_t *display, void *userdata, unsigned dims);
+      gfx_display_t *display, void *userdata, unsigned dims, uintptr_t texture);
 void menu_button_glyph_set_id(menu_button_glyph_t *hint, enum menu_button_symbol id);
 void menu_button_glyph_set(menu_button_glyph_t *glyph, const char *button);
 unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices);

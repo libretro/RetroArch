@@ -10250,6 +10250,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    float width, right, baseline, padding, span, total;
    float limit = VIDEO_SCALE_W(video->dims) * 0.4f;
    xmb_options_hint_mesh_t hint;
+   uintptr_t texture;
    if (alpha <= 0 || !xmb->font || !VIDEO_SCALE_W(video->dims)
          || !VIDEO_SCALE_H(video->dims) || video->menu.msgbox
          || *MENU_STATE_TEXT(menu_state_get_ptr()->driver_data))
@@ -10298,9 +10299,9 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    hint.glyph.rgba[1] = video->menu.font_color_green;
    hint.glyph.rgba[2] = video->menu.font_color_blue;
    hint.glyph.rgba[3] = 255 * MIN(xmb->alpha, alpha);
-   if (menu_button_quads_only(display)
-         || (display && display->dispctx && display->dispctx->draw
-            && menu_button_texture(symbol, hint.glyph.size)))
+   texture = symbol != MENU_SYMBOL_NONE && display && display->dispctx
+         && display->dispctx->draw ? menu_button_texture(symbol, hint.glyph.size) : 0;
+   if (texture || menu_button_quads_only(display))
    {
       float color[16];
       float shade = xmb_text_is_light(hint.glyph.rgba[0],
@@ -10319,7 +10320,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
       {
          hint.glyph.id = (uint8_t)symbol;
          gfx_display_blend_begin(display->dispctx, userdata);
-         menu_button_glyph_quads(&hint.glyph, display, userdata, video->dims);
+         menu_button_glyph_quads(&hint.glyph, display, userdata, video->dims, texture);
          gfx_display_blend_end(display->dispctx, userdata);
       }
    }

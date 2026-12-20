@@ -18736,6 +18736,7 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
 
 #define MENU_BUTTON_SIZE 120
 #define MENU_BUTTON_GRID (MENU_BUTTON_SIZE * 4)
+#define MENU_BUTTON_MASK_SIDE (MENU_BUTTON_GRID / 2)
 static gfx_surface_t *menu_button_cache[MENU_SYMBOL_Y + 1][3];
 
 /* Fill the union of the strokes so overlapping joins stay opaque. */
@@ -18744,13 +18745,17 @@ static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
    const menu_button_shape_t *shape = menu_button_shape(id);
    unsigned ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
    unsigned i;
-   memset(mask, 0, MENU_BUTTON_GRID * MENU_BUTTON_GRID);
+   memset(mask, 0, MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE);
    for (i = 0; i < ring + shape->count; i++)
    {
       const float *q = i < ring ? menu_button_ring[i] : shape->quads[i - ring];
       static const unsigned order[] = {0, 2, 6, 4, 0};
+      float low = MIN(MIN(q[1], q[3]), MIN(q[5], q[7]));
+      float high = MAX(MAX(q[1], q[3]), MAX(q[5], q[7]));
+      unsigned first = (unsigned)(low * (MENU_BUTTON_GRID / 100.0f));
+      unsigned last = (unsigned)(high * (MENU_BUTTON_GRID / 100.0f));
       unsigned y;
-      for (y = 0; y < MENU_BUTTON_GRID; y++)
+      for (y = first; y <= last && y < MENU_BUTTON_GRID; y++)
       {
          float scan = (y + 0.5f) * (100.0f / MENU_BUTTON_GRID);
          float left = 100, right = 0;
@@ -18770,9 +18775,33 @@ static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
          {
             unsigned start = (unsigned)(left * (MENU_BUTTON_GRID / 100.0f) + 0.5f);
             unsigned end = (unsigned)(right * (MENU_BUTTON_GRID / 100.0f) + 0.5f);
-            memset(mask + y * MENU_BUTTON_GRID + start, 255, end - start);
+            uint8_t *row = mask + (y / 2) * MENU_BUTTON_MASK_SIDE;
+            unsigned shift = (y & 1) * 2;
+            unsigned col;
+            if (start == end)
+               continue;
+            /* Keep four samples per byte so overlapping quads set
+             * the same bits before the first coverage average. */
+            if (start & 1)
+            {
+               row[start / 2] |= 2u << shift;
+               start++;
+            }
+            for (col = start / 2; col < end / 2; col++)
+               row[col] |= 3u << shift;
+            if (end & 1)
+               row[col] |= 1u << shift;
          }
       }
+   }
+   /* Rounded average of four binary samples, indexed by occupancy. */
+   {
+      static const uint8_t alpha[16] = {
+         0, 64, 64, 128, 64, 128, 128, 191,
+         64, 128, 128, 191, 128, 191, 191, 255
+      };
+      for (i = 0; i < MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE; i++)
+         mask[i] = alpha[mask[i]];
    }
 }
 
@@ -18791,22 +18820,35 @@ static void menu_button_reduce(uint8_t *mask, unsigned size)
 void menu_button_textures_init(void)
 {
    unsigned id, level;
-   uint8_t *mask = (uint8_t*)malloc(MENU_BUTTON_GRID * MENU_BUTTON_GRID);
-   if (!mask)
-      return;
+   uint8_t *mask = NULL;
    for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_Y; id++)
    {
-      menu_button_mask(mask, (enum menu_button_symbol)id);
-      menu_button_reduce(mask, MENU_BUTTON_GRID / 2);
+      unsigned side = 0;
       for (level = 0; level < 3; level++)
       {
          unsigned size = MENU_BUTTON_SIZE >> level;
          unsigned i;
          struct texture_image img = {0};
          gfx_surface_t **slot = &menu_button_cache[id][level];
-         menu_button_reduce(mask, size);
          if (*slot && ((*slot)->handle || (*slot)->inflight))
             continue;
+         /* Generate only as far as the smallest missing level. */
+         if (!side)
+         {
+            if (!mask)
+            {
+               mask = (uint8_t*)malloc(MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE);
+               if (!mask)
+                  return;
+            }
+            menu_button_mask(mask, (enum menu_button_symbol)id);
+            side = MENU_BUTTON_MASK_SIDE;
+         }
+         while (side > size)
+         {
+            side /= 2;
+            menu_button_reduce(mask, side);
+         }
          img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
          if (!img.pixels)
             continue;
@@ -18859,9 +18901,9 @@ void menu_button_glyph_set(menu_button_glyph_t *hint,
 /* The caller owns blending. Fixed-quad blitters can fall back to
  * merged pixel spans when no texture is available. */
 void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
-      gfx_display_t *display, void *userdata, unsigned dims)
+      gfx_display_t *display, void *userdata, unsigned dims, uintptr_t texture)
 {
-   const uint8_t *rows = menu_button_pixels((enum menu_button_symbol)glyph->id);
+   const uint8_t *rows;
    gfx_display_ctx_draw_t draw = {0};
    struct video_coords coords = {0};
    float color[16];
@@ -18869,26 +18911,29 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
    int x = (int)(glyph->x + 0.5f);
    int bottom = (int)VIDEO_SCALE_H(dims) - (int)(glyph->y + 0.5f);
    unsigned i, row;
-   if (!rows)
-      return;
    for (i = 0; i < 4; i++)
       color[i] = color[4 + i] = color[8 + i] = color[12 + i]
             = glyph->rgba[i] * (1.0f / 255.0f);
-   edge[0] = 0;
-   for (i = 1; i <= 6; i++)
-      edge[i] = (int)(glyph->size * i / 6.0f + 0.5f);
    coords.vertices = 4;
    coords.color = color;
    draw.coords = &coords;
    draw.scale_factor = 1.0f;
-   draw.texture = menu_button_texture((enum menu_button_symbol)glyph->id, glyph->size);
+   draw.texture = texture;
    if (draw.texture)
    {
-      draw.pos = VIDEO_POS_PACK(x, bottom - edge[6]);
-      draw.dims = VIDEO_SCALE_PACK(edge[6], edge[6]);
+      /* Match the rounding of the final edge in the span fallback. */
+      int side = (int)(glyph->size * 6 / 6.0f + 0.5f);
+      draw.pos = VIDEO_POS_PACK(x, bottom - side);
+      draw.dims = VIDEO_SCALE_PACK(side, side);
       gfx_display_draw(display->dispctx, &draw, userdata, dims);
       return;
    }
+   rows = menu_button_pixels((enum menu_button_symbol)glyph->id);
+   if (!rows)
+      return;
+   edge[0] = 0;
+   for (i = 1; i <= 6; i++)
+      edge[i] = (int)(glyph->size * i / 6.0f + 0.5f);
    for (row = 0; row < 6; )
    {
       unsigned next = row + 1;
@@ -19026,6 +19071,7 @@ bool menu_button_draw(menu_button_batch_t *batch,
       if (id != MENU_SYMBOL_NONE)
       {
          bool quads = menu_button_quads_only(display);
+         uintptr_t texture;
          menu_button_glyph_t single;
          menu_button_glyph_t *glyph = batch && !quads
                ? &batch->glyphs[batch->count] : &single;
@@ -19039,10 +19085,11 @@ bool menu_button_draw(menu_button_batch_t *batch,
          glyph->rgba[1] = FONT_COLOR_GET_GREEN(color);
          glyph->rgba[2] = FONT_COLOR_GET_BLUE(color);
          glyph->rgba[3] = FONT_COLOR_GET_ALPHA(color);
-         if (quads || (display->dispctx->draw && menu_button_texture(id, glyph->size)))
+         texture = display->dispctx->draw ? menu_button_texture(id, glyph->size) : 0;
+         if (quads || texture)
          {
             glyph->id = (uint8_t)id;
-            menu_button_glyph_quads(glyph, display, userdata, dims);
+            menu_button_glyph_quads(glyph, display, userdata, dims, texture);
             return true;
          }
 
