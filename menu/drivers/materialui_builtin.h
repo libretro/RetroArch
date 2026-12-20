@@ -1372,6 +1372,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
    switch (i)
    {
       case MUI_TEXTURE_BLUETOOTH:
+      case MUI_TEXTURE_RECORDING:
+      case MUI_TEXTURE_CAMERA:
       case MUI_TEXTURE_ACCESSIBILITY:
       case MUI_TEXTURE_USER:
       case MUI_TEXTURE_FAST_FORWARD:
@@ -1422,6 +1424,23 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   coverage += (ax < 12 && ay < 108)
                         || (abs(ax - ay) < 16 && ax + ay <= (dx < 0 ? 132 : 108))
                         || (dx >= 0 && dx <= ay && abs(dx + ay - 96) < 16);
+               }
+               else if (id == MUI_TEXTURE_RECORDING)
+               {
+                  int r2 = dx * dx + dy * dy;
+                  coverage += r2 <= 48 * 48 || (r2 >= 76 * 76 && r2 <= 100 * 100);
+               }
+               else if (id == MUI_TEXTURE_CAMERA)
+               {
+                  /* Rounded body, raised viewfinder and a cutout around the lens. */
+                  int ax = abs(dx);
+                  int cy = dy - 12;
+                  int r2 = dx * dx + cy * cy;
+                  int u = ax > 84 ? ax - 84 : 0;
+                  int v = abs(cy) > 60 ? abs(cy) - 60 : 0;
+                  coverage += (u * u + v * v <= 16 * 16 && r2 >= 52 * 52)
+                        || r2 <= 32 * 32
+                        || (dy >= -88 && dy < -64 && ax <= 120 + dy);
                }
                else if (id == MUI_TEXTURE_ACCESSIBILITY)
                {
@@ -1494,6 +1513,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          mui_icon_last_arrows(pixels, 1);
          break;
       case MUI_TEXTURE_BLUETOOTH:
+      case MUI_TEXTURE_RECORDING:
+      case MUI_TEXTURE_CAMERA:
       case MUI_TEXTURE_ACCESSIBILITY:
       case MUI_TEXTURE_USER:
          mui_icon_category(pixels, i);

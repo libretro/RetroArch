@@ -318,6 +318,8 @@ enum
    MUI_TEXTURE_BLUETOOTH,
    MUI_TEXTURE_USER,
    MUI_TEXTURE_ACCESSIBILITY,
+   MUI_TEXTURE_RECORDING,
+   MUI_TEXTURE_CAMERA,
    MUI_TEXTURE_LAST
 };
 
@@ -2461,6 +2463,10 @@ static const char *materialui_texture_path(unsigned id)
          return "user.png";
       case MUI_TEXTURE_ACCESSIBILITY:
          return "accessibility.png";
+      case MUI_TEXTURE_RECORDING:
+         return "recording.png";
+      case MUI_TEXTURE_CAMERA:
+         return "camera.png";
       case MUI_TEXTURE_TAKE_SCREENSHOT:
          return "take_screenshot.png";
       case MUI_TEXTURE_CONFIGURATIONS:
@@ -4196,10 +4202,10 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_SAVE_STATE;
       case MENU_ENUM_LABEL_RECORDING_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_RECORDING:
-         return MUI_TEXTURE_VIDEO;
+         return MUI_TEXTURE_RECORDING;
       case MENU_ENUM_LABEL_CAMERA_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CAMERA:
-         return MUI_TEXTURE_TAKE_SCREENSHOT;
+         return MUI_TEXTURE_CAMERA;
       case MENU_ENUM_LABEL_CONFIGURATION_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CONFIGURATION:
          return MUI_TEXTURE_CONFIGURATIONS;
