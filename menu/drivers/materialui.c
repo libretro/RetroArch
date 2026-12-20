@@ -334,6 +334,7 @@ enum
    MUI_TEXTURE_AI_SERVICE,
 #endif
 #ifdef HAVE_NETWORKING
+   MUI_TEXTURE_SERVER,
    MUI_TEXTURE_NETWORK,
 #endif
 #ifdef HAVE_OVERLAY
@@ -2558,6 +2559,8 @@ static const char *materialui_texture_path(unsigned id)
          return "ai_service.png";
 #endif
 #ifdef HAVE_NETWORKING
+      case MUI_TEXTURE_SERVER:
+         return "server.png";
       case MUI_TEXTURE_NETWORK:
          return "network.png";
 #endif
@@ -5320,10 +5323,6 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #ifdef HAVE_NFSCLIENT
       case MENU_ENUM_LABEL_CLOUD_SYNC_NFS_SUBDIR:
          return MUI_TEXTURE_DIRECTORY;
-      case MENU_ENUM_LABEL_NFS_CLIENT_SETTINGS:
-#endif
-#ifdef HAVE_SMBCLIENT
-      case MENU_ENUM_LABEL_SMB_CLIENT_SETTINGS:
 #endif
 #ifdef HAVE_S3
       case MENU_ENUM_LABEL_CLOUD_SYNC_S3_URL:
@@ -5568,6 +5567,78 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_SETTINGS_SHOW_BLUETOOTH:
          return MUI_TEXTURE_BLUETOOTH;
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_SMBCLIENT
+      case MENU_ENUM_LABEL_SMB_CLIENT_SETTINGS:
+         return MUI_TEXTURE_FOLDER;
+#endif
+#ifdef HAVE_NFSCLIENT
+      case MENU_ENUM_LABEL_NFS_CLIENT_SETTINGS:
+         return MUI_TEXTURE_DIRECTORY;
+#endif
+      case MENU_ENUM_LABEL_NETPLAY_PUBLIC_ANNOUNCE:
+         return MUI_TEXTURE_NETWORK;
+      case MENU_ENUM_LABEL_NETPLAY_USE_MITM_SERVER:
+#ifdef HAVE_MCP
+      case MENU_ENUM_LABEL_MCP_SERVER_ENABLE:
+#endif
+         return MUI_TEXTURE_SERVER;
+      case MENU_ENUM_LABEL_NETPLAY_MITM_SERVER:
+      case MENU_ENUM_LABEL_NETPLAY_CUSTOM_MITM_SERVER:
+      case MENU_ENUM_LABEL_NETPLAY_IP_ADDRESS:
+         return MUI_TEXTURE_LOCATION;
+      case MENU_ENUM_LABEL_NETPLAY_TCP_UDP_PORT:
+      case MENU_ENUM_LABEL_NETWORK_CMD_PORT:
+      case MENU_ENUM_LABEL_NETWORK_REMOTE_PORT:
+#ifdef HAVE_MCP
+      case MENU_ENUM_LABEL_MCP_SERVER_PORT:
+#endif
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_NETPLAY_MAX_CONNECTIONS:
+#ifdef HAVE_NETWORKGAMEPAD
+      case MENU_ENUM_LABEL_NETWORK_REMOTE_FIRST_SENDER:
+#endif
+      case MENU_ENUM_LABEL_NETWORK_REMOTE_USERS:
+         return MUI_TEXTURE_USER;
+      case MENU_ENUM_LABEL_NETPLAY_MAX_PING:
+      case MENU_ENUM_LABEL_NETPLAY_INPUT_LATENCY_FRAMES_MIN:
+         return MUI_TEXTURE_LATENCY;
+      case MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES:
+      case MENU_ENUM_LABEL_NETPLAY_PASSWORD:
+      case MENU_ENUM_LABEL_NETPLAY_SPECTATE_PASSWORD:
+#ifdef HAVE_MCP
+      case MENU_ENUM_LABEL_MCP_SERVER_TOKEN:
+#endif
+         return MUI_TEXTURE_LOCK;
+      case MENU_ENUM_LABEL_NETPLAY_START_AS_SPECTATOR:
+         return MUI_TEXTURE_VISIBILITY;
+      case MENU_ENUM_LABEL_NETPLAY_FADE_CHAT:
+         return MUI_TEXTURE_OPACITY;
+      case MENU_ENUM_LABEL_NETPLAY_CHAT_COLOR_NAME:
+         return MUI_TEXTURE_FONT;
+      case MENU_ENUM_LABEL_NETPLAY_CHAT_COLOR_MSG:
+         return MUI_TEXTURE_APPEARANCE;
+      case MENU_ENUM_LABEL_NETPLAY_ALLOW_PAUSING:
+         return MUI_TEXTURE_PAUSE;
+      case MENU_ENUM_LABEL_NETPLAY_ANALOG_JOYPADS:
+      case MENU_ENUM_LABEL_NETPLAY_SHARE_ANALOG:
+         return MUI_TEXTURE_LEFT_STICK;
+      case MENU_ENUM_LABEL_NETPLAY_LOCKSTEP:
+         return MUI_TEXTURE_GAME_SCREENS;
+      case MENU_ENUM_LABEL_NETPLAY_ALLOW_SLAVES:
+         return MUI_TEXTURE_NETPLAY;
+      case MENU_ENUM_LABEL_NETPLAY_CHECK_FRAMES:
+         return MUI_TEXTURE_CHECKMARK;
+      case MENU_ENUM_LABEL_NETPLAY_INPUT_LATENCY_FRAMES_RANGE:
+         return MUI_TEXTURE_SCALE;
+      case MENU_ENUM_LABEL_NETPLAY_NAT_TRAVERSAL:
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_NETPLAY_SHARE_DIGITAL:
+      case MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES:
+      case MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE:
+         return MUI_TEXTURE_CONTROLS;
+      case MENU_ENUM_LABEL_NETWORK_CMD_ENABLE:
+      case MENU_ENUM_LABEL_STDIN_CMD_ENABLE:
+         return MUI_TEXTURE_LOGGING;
       case MENU_ENUM_LABEL_NETWORK_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_NETWORK:
          return MUI_TEXTURE_NETWORK;
@@ -5873,6 +5944,10 @@ static void materialui_compute_entries_box_default(
 #endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_POWER_MANAGEMENT_SETTINGS_LIST_STR)
+#ifdef HAVE_NETWORKING
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_NETWORK_SETTINGS_LIST_STR)
+#endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,

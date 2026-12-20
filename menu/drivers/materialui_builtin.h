@@ -1387,6 +1387,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_AI_SERVICE:
 #endif
 #ifdef HAVE_NETWORKING
+      case MUI_TEXTURE_SERVER:
       case MUI_TEXTURE_NETWORK:
 #endif
 #ifdef HAVE_OVERLAY
@@ -1966,6 +1967,33 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             color = 0x00ffffffu | (((hits * 255 + 8) / 16) << 24);
             pixels[y * 64 + 31 - x] = pixels[y * 64 + 32 + x] = color;
          }
+      return;
+   }
+#endif
+
+#ifdef HAVE_NETWORKING
+   if (id == MUI_TEXTURE_SERVER)
+   {
+      /* Two rack units with transparent status lights and vents. */
+      mui_icon_category_clear(pixels);
+      for (y = 9; y < 55; y++)
+      {
+         int line = (y - 9) % 26;
+         uint32_t *row = pixels + y * 64;
+         if (line >= 20)
+            continue;
+         if (line < 7 || line >= 13)
+         {
+            int edge = line == 0 || line == 19 ? 7 : 5;
+            memset(row + edge, 0xff, (64 - 2 * edge) * sizeof(*row));
+         }
+         else
+         {
+            memset(row + 5, 0xff, 7 * sizeof(*row));
+            memset(row + 18, 0xff, 16 * sizeof(*row));
+            memset(row + 52, 0xff, 7 * sizeof(*row));
+         }
+      }
       return;
    }
 #endif
@@ -3115,6 +3143,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_AI_SERVICE:
 #endif
 #ifdef HAVE_NETWORKING
+      case MUI_TEXTURE_SERVER:
       case MUI_TEXTURE_NETWORK:
 #endif
 #ifdef HAVE_OVERLAY
