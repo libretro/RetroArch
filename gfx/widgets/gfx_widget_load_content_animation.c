@@ -223,8 +223,17 @@ static void gfx_widget_load_content_animation_load_icon(void)
    /* If widget has a valid icon set, load it */
    if (state->current && state->current->has_icon)
    {
+      const struct load_content_start_cmd *cmd = state->current;
+      struct texture_image img = {0};
+      bool ready = false;
       state->icon_texture = gfx_surface_new_still(
             gfx_display_texture_filter());
+      if (!state->icon_texture)
+         return;
+      img.supports_rgba = gfx_surface_wants_rgba();
+#if defined(HAVE_MENU) && defined(HAVE_XMB)
+      ready = xmb_monochrome_image(cmd->icon_path + cmd->icon_file_offset, &img);
+#endif
       /* At the size it is drawn: a theme's system icon is a few
        * hundred pixels square for a box some seventy across, so the
        * rest was only decoded, uploaded and minified away.  The rows
@@ -232,27 +241,30 @@ static void gfx_widget_load_content_animation_load_icon(void)
        * main thread as before - the animation plays while the content
        * loads, when a task could not be relied on to land in time.
        * No size yet (layout has not run): the icon whole. */
-      if (state->icon_size)
+      if (!ready && cmd->icon_file_offset)
       {
-         image_texture_request_t req;
-         struct texture_image img = {0};
-         req.rgba            = gfx_surface_wants_rgba();
-         req.want_10bit      = false;
-         req.want_fp16       = false;
-         req.want_compressed = false;
-         req.jpeg_thumbnail  = true;
-         img.supports_rgba = req.rgba;
-         if (image_texture_load_request_sink(&img, state->current->icon_path, &req,
-                  state->icon_size, &image_texture_downscale_sink))
+         if (state->icon_size)
          {
-            image_texture_scale(&img, 0, state->icon_size);
-            gfx_surface_take_image(state->icon_texture, &img);
+            image_texture_request_t req;
+            req.rgba            = img.supports_rgba;
+            req.want_10bit      = false;
+            req.want_fp16       = false;
+            req.want_compressed = false;
+            req.jpeg_thumbnail  = true;
+            ready = image_texture_load_request_sink(&img, cmd->icon_path, &req,
+                  state->icon_size, &image_texture_downscale_sink);
          }
-         image_texture_free(&img);
+         else
+            gfx_surface_submit_file(state->icon_texture, cmd->icon_path,
+                  img.supports_rgba);
       }
-      else
-         gfx_surface_submit_file(state->icon_texture, state->current->icon_path,
-               gfx_surface_wants_rgba());
+      if (ready)
+      {
+         if (state->icon_size)
+            image_texture_scale(&img, 0, state->icon_size);
+         gfx_surface_take_image(state->icon_texture, &img);
+      }
+      image_texture_free(&img);
       state->icon_loaded_size = state->icon_size;
    }
 }
@@ -365,6 +377,15 @@ void gfx_widget_set_load_content_progress(int8_t progress)
    cmd->start    = false;
    cmd->progress = progress;
    mpsc_stack_push(&load_content_pending, &cmd->link);
+}
+
+static bool load_content_icon_available(const struct load_content_start_cmd *cmd)
+{
+#if defined(HAVE_MENU) && defined(HAVE_XMB)
+   if (xmb_monochrome_image(cmd->icon_path + cmd->icon_file_offset, NULL))
+      return true;
+#endif
+   return cmd->icon_file_offset && path_is_valid(cmd->icon_path);
 }
 
 static bool gfx_widget_start_load_content_animation_resolve(
@@ -518,15 +539,15 @@ static bool gfx_widget_start_load_content_animation_resolve(
       system_name = (core_info->display_name && *core_info->display_name)
             ? core_info->display_name : "RetroArch";
 
-   /* Skip all icon filesystem checks if no icon directory
-    * is set */
-   if (!*icon_directory)
-      goto icon_done;
-
-   /* All candidates share the directory. Write directly into the
-    * remaining path space, retaining the filename limit for resets. */
-   state->icon_file_offset = fill_pathname_join_special(state->icon_path,
-         icon_directory, "", sizeof(state->icon_path));
+   /* Keep the filename even without an assets directory. Never
+    * probe the working directory or a truncated path for a PNG. */
+   if (*icon_directory)
+   {
+      size_t offset = fill_pathname_join_special(state->icon_path,
+            icon_directory, "", sizeof(state->icon_path));
+      if (offset < sizeof(state->icon_path))
+         state->icon_file_offset = offset;
+   }
    icon_file = state->icon_path + state->icon_file_offset;
    icon_room = sizeof(state->icon_path) - state->icon_file_offset;
    if (icon_room > NAME_MAX_LENGTH)
@@ -537,7 +558,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
    if (has_db_name)
    {
       state->has_icon = fill_pathname(icon_file, system_name, ".png", icon_room)
-            < icon_room && path_is_valid(state->icon_path);
+            < icon_room && load_content_icon_available(state);
    }
 
    /* > If db_name is unavailable (or was extracted
@@ -560,7 +581,7 @@ static bool gfx_widget_start_load_content_animation_resolve(
           && !string_is_equal(core_db_name, system_name))
       {
          state->has_icon = fill_pathname(icon_file, core_db_name, ".png", icon_room)
-               < icon_room && path_is_valid(state->icon_path);
+               < icon_room && load_content_icon_available(state);
       }
    }
 
@@ -569,10 +590,8 @@ static bool gfx_widget_start_load_content_animation_resolve(
    if (!state->has_icon)
    {
       state->has_icon = strlcpy_lit(icon_file, "retroarch.png", icon_room)
-            < icon_room && path_is_valid(state->icon_path);
+            < icon_room && load_content_icon_available(state);
    }
-
-icon_done:
 
    /* Copy helpers can return the untruncated source length. */
    if (state->content_name_len >= LOAD_CONTENT_NAME_SIZE)

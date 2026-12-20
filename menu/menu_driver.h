@@ -1832,6 +1832,12 @@ bool menu_camera_preview_update(gfx_thumbnail_t *thumbnail);
 void menu_camera_preview_draw(gfx_thumbnail_t *thumbnail, void *userdata,
       unsigned video_dims, float x, float y, unsigned dims);
 
+#if defined(HAVE_XMB) && defined(HAVE_GFX_WIDGETS)
+struct texture_image;
+/* A NULL image probes the built-in table without rasterising. */
+bool xmb_monochrome_image(const char *filename, struct texture_image *img);
+#endif
+
 RETRO_END_DECLS
 
 #endif
