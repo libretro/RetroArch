@@ -338,6 +338,8 @@ enum
    MUI_TEXTURE_SWAP,
    MUI_TEXTURE_LEFT_STICK,
    MUI_TEXTURE_RIGHT_STICK,
+   MUI_TEXTURE_HEADPHONES,
+   MUI_TEXTURE_WAVEFORM,
    MUI_TEXTURE_SPEAKER,
    MUI_TEXTURE_MICROPHONE,
    MUI_TEXTURE_MIXER,
@@ -2544,6 +2546,10 @@ static const char *materialui_texture_path(unsigned id)
          return "left_stick.png";
       case MUI_TEXTURE_RIGHT_STICK:
          return "right_stick.png";
+      case MUI_TEXTURE_HEADPHONES:
+         return "headphones.png";
+      case MUI_TEXTURE_WAVEFORM:
+         return "waveform.png";
       case MUI_TEXTURE_SPEAKER:
          return "speaker.png";
       case MUI_TEXTURE_MICROPHONE:
@@ -4994,9 +5000,70 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_FRAMECOUNT_SHOW:
       case MENU_ENUM_LABEL_NOTIFICATION_SHOW_REFRESH_RATE:
          return MUI_TEXTURE_VIDEO;
+      case MENU_ENUM_LABEL_AUDIO_ENABLE:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_ENABLE:
+#endif
+         return MUI_TEXTURE_POWER_MANAGEMENT;
+      case MENU_ENUM_LABEL_AUDIO_DRIVER:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_DRIVER:
+#endif
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_INPUT_RATE:
+#endif
+         return MUI_TEXTURE_WAVEFORM;
+      case MENU_ENUM_LABEL_AUDIO_LATENCY:
+      case MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_LATENCY:
+#endif
+         return MUI_TEXTURE_LATENCY;
+      case MENU_ENUM_LABEL_AUDIO_RESAMPLER_DRIVER:
+      case MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_DRIVER:
+      case MENU_ENUM_LABEL_MICROPHONE_BLOCK_FRAMES:
+#endif
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY:
+      case MENU_ENUM_LABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY:
+#endif
+         return MUI_TEXTURE_MIXER;
+      case MENU_ENUM_LABEL_AUDIO_FASTPATH_S16:
+         return MUI_TEXTURE_FAST_FORWARD;
+      case MENU_ENUM_LABEL_AUDIO_HEADPHONE_VIRTUAL_SURROUND:
+         return MUI_TEXTURE_HEADPHONES;
+#ifdef HAVE_WASAPI
+      case MENU_ENUM_LABEL_AUDIO_WASAPI_EXCLUSIVE_MODE:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_WASAPI_EXCLUSIVE_MODE:
+#endif
+         return MUI_TEXTURE_LOCK;
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_WASAPI_FLOAT_FORMAT:
+         return MUI_TEXTURE_WAVEFORM;
+      case MENU_ENUM_LABEL_MICROPHONE_WASAPI_SH_BUFFER_LENGTH:
+#endif
+      case MENU_ENUM_LABEL_AUDIO_WASAPI_SH_BUFFER_LENGTH:
+         return MUI_TEXTURE_LATENCY;
+#endif
+#ifdef HAVE_ASIO
+      case MENU_ENUM_LABEL_AUDIO_ASIO_CONTROL_PANEL:
+         return MUI_TEXTURE_SETTINGS;
+      case MENU_ENUM_LABEL_AUDIO_ASIO_OUTPUT_CHANNEL:
+         return MUI_TEXTURE_MIXER;
+#endif
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT:
+      case MENU_ENUM_LABEL_AUDIO_DEVICE:
       case MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS:
          return MUI_TEXTURE_SPEAKER;
 #ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_DEVICE:
       case MENU_ENUM_LABEL_MICROPHONE_SETTINGS:
          return MUI_TEXTURE_MICROPHONE;
 #endif
@@ -5185,6 +5252,12 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
+#ifdef HAVE_MICROPHONE
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_MICROPHONE_SETTINGS_LIST_STR)
+#endif
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,

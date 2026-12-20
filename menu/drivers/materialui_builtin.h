@@ -1392,6 +1392,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
+      case MUI_TEXTURE_HEADPHONES:
+      case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_SPEAKER:
       case MUI_TEXTURE_MICROPHONE:
       case MUI_TEXTURE_MIXER:
@@ -2094,6 +2096,68 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_HEADPHONES)
+   {
+      mui_icon_category_clear(pixels);
+      /* Mirror one quarter of the headband. Sample only its edges. */
+      for (y = 0; y < 26; y++)
+         for (x = 0; x < 26; x++)
+         {
+            int dx, dy;
+            int near2 = x * x + y * y;
+            int far2 = near2 + 2 * (x + y + 1);
+            unsigned hits = 16;
+            uint32_t color;
+            if (near2 >= 26 * 26 || far2 <= 20 * 20)
+               continue;
+            if (near2 < 20 * 20 || far2 > 26 * 26)
+            {
+               hits = 0;
+               for (dy = 8 * y + 1; dy < 8 * (y + 1); dy += 2)
+                  for (dx = 8 * x + 1; dx < 8 * (x + 1); dx += 2)
+                  {
+                     int r2 = dx * dx + dy * dy;
+                     hits += r2 >= 160 * 160 && r2 < 208 * 208;
+                  }
+            }
+            color = 0x00ffffffu | (((hits * 255 + 8) / 16) << 24);
+            pixels[(31 - y) * 64 + 31 - x] = pixels[(31 - y) * 64 + 32 + x] = color;
+         }
+      for (y = 32; y < 57; y++)
+      {
+         int edge = y > 52 ? y - 52 : 0;
+         int width = y < 35 ? 6 : 15;
+         uint32_t *row = pixels + y * 64;
+         memset(row + 6 + edge, 0xff, (width - edge) * sizeof(*row));
+         memset(row + 58 - width, 0xff, (width - edge) * sizeof(*row));
+      }
+      return;
+   }
+
+   if (id == MUI_TEXTURE_WAVEFORM)
+   {
+      /* Mirror five sample bars about the horizontal centre line. */
+      static const uint8_t heights[] = { 8, 18, 27, 14, 6 };
+      mui_icon_category_clear(pixels);
+      for (x = 0; x < 5; x++)
+      {
+         int height = heights[x];
+         for (y = 0; y < height; y++)
+         {
+            uint32_t *top = pixels + (31 - y) * 64 + 5 + x * 12;
+            uint32_t *bottom = pixels + (32 + y) * 64 + 5 + x * 12;
+            int edge = height - y;
+            uint32_t outer = edge == 1 ? 0x0fffffffU :
+                  (edge == 2 ? 0x9fffffffU : 0xffffffffU);
+            uint32_t inner = edge == 1 ? 0x9fffffffU : 0xffffffffU;
+            top[0] = top[5] = bottom[0] = bottom[5] = outer;
+            top[1] = top[4] = bottom[1] = bottom[4] = inner;
+            top[2] = top[3] = bottom[2] = bottom[3] = 0xffffffffU;
+         }
+      }
+      return;
+   }
+
    if (id == MUI_TEXTURE_MIXER)
    {
       /* Three faders, with the stems aligned to whole pixels. */
@@ -2577,6 +2641,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
+      case MUI_TEXTURE_HEADPHONES:
+      case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_SPEAKER:
       case MUI_TEXTURE_MICROPHONE:
       case MUI_TEXTURE_MIXER:
