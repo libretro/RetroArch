@@ -3372,70 +3372,74 @@ static unsigned menu_displaylist_parse_core_backup_list(
    return count;
 }
 
+static VIDEO_NOINLINE unsigned menu_displaylist_append_installed_cores(
+      file_list_t *list, bool session)
+{
+   core_info_list_t *cores = NULL;
+   menu_search_terms_t *search;
+   size_t i;
+   unsigned count = 0;
+   const char *label = session ? MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST_STR : "";
+   enum msg_hash_enums id = session ? MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST
+         : MENU_ENUM_LABEL_CORE_MANAGER_ENTRY;
+   unsigned type = session ? FILE_TYPE_CORE : MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS;
+
+   core_info_get_list(&cores);
+   if (!cores || !cores->count)
+      return 0;
+
+   search = menu_entries_search_get_terms();
+   core_info_qsort(cores, CORE_INFO_LIST_SORT_DISPLAY_NAME);
+
+   /* The manager may append sideload and two built-in viewer settings.
+    * A filtered list can be much smaller than the installed set. */
+   if (!search)
+   {
+      size_t rows = cores->count + (session ? 0 : 3);
+      if (list && rows > list->capacity)
+         file_list_reserve(list, rows);
+   }
+
+   for (i = 0; i < cores->count; i++)
+   {
+      const core_info_t *core = &cores->list[i];
+      const char *name = core->display_name;
+      if (!core->path || (session && !*core->path))
+         continue;
+      if (session && (!name || !*name))
+         name = path_basename_nocompression(core->path);
+
+      if (search && (session || (name && *name)))
+      {
+         size_t j;
+         for (j = 0; j < search->size; j++)
+         {
+            const char *term = search->terms[j];
+            if (*term && !compat_strcasestr_len(name,
+                     term, search->term_bytes[j]))
+               break;
+         }
+         if (j != search->size)
+            continue;
+      }
+
+      /* Rows must survive core list reloads. Pool their owned strings. */
+      if (!count && cores->count >= 8)
+         file_list_set_strings(list, search ? 512 :
+               (cores->count > 64 ? 4096 : cores->count * 96));
+      if (menu_entries_append(list, core->path, label, id, type, 0, 0, NULL))
+      {
+         file_list_set_alt_at_offset(list, count, name);
+         count++;
+      }
+   }
+   return count;
+}
+
 static unsigned menu_displaylist_parse_core_manager_list(file_list_t *list,
       bool kiosk_mode_enable)
 {
-   unsigned count                   = 0;
-   core_info_list_t *core_info_list = NULL;
-
-   /* Get core list */
-   core_info_get_list(&core_info_list);
-
-   if (core_info_list)
-   {
-      size_t i;
-      size_t menu_index                = 0;
-      menu_search_terms_t *search_terms= menu_entries_search_get_terms();
-
-      /* Sort cores alphabetically */
-      core_info_qsort(core_info_list, CORE_INFO_LIST_SORT_DISPLAY_NAME);
-
-      /* Loop through cores */
-      for (i = 0; i < core_info_list->count; i++)
-      {
-         core_info_t *core_info = core_info_get(core_info_list, i);
-
-         if (core_info)
-         {
-            /* If a search is active, skip non-matching
-             * entries */
-            if (search_terms)
-            {
-               bool entry_valid = true;
-               size_t j;
-
-               for (j = 0; j < search_terms->size; j++)
-               {
-                  const char *search_term = search_terms->terms[j];
-                  if (   (search_term && *search_term)
-                      && (core_info->display_name && *core_info->display_name)
-                      && !compat_strcasestr_len(core_info->display_name,
-                            search_term, search_terms->term_bytes[j]))
-                  {
-                     entry_valid = false;
-                     break;
-                  }
-               }
-
-               if (!entry_valid)
-                  continue;
-            }
-
-            if (menu_entries_append(list,
-                     core_info->path,
-                     "",
-                     MENU_ENUM_LABEL_CORE_MANAGER_ENTRY,
-                     MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS,
-                     0, 0, NULL))
-            {
-               file_list_set_alt_at_offset(list, menu_index,
-                     core_info->display_name);
-               menu_index++;
-               count++;
-            }
-         }
-      }
-   }
+   unsigned count = menu_displaylist_append_installed_cores(list, false);
 
 #if !TARGET_OS_IPHONE
    /* Add 'sideload core' entry */
@@ -10580,63 +10584,7 @@ static unsigned menu_displaylist_parse_session_core_list(file_list_t *list)
 {
    unsigned count = 0;
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
-   core_info_list_t *core_info_list = NULL;
-
-   core_info_get_list(&core_info_list);
-
-   if (core_info_list)
-   {
-      size_t i;
-      size_t menu_index                 = 0;
-      menu_search_terms_t *search_terms = menu_entries_search_get_terms();
-
-      core_info_qsort(core_info_list, CORE_INFO_LIST_SORT_DISPLAY_NAME);
-
-      for (i = 0; i < core_info_list->count; i++)
-      {
-         core_info_t *core_info = core_info_get(core_info_list, i);
-
-         if (core_info && core_info->path && *core_info->path)
-         {
-            const char *display_name =
-               (core_info->display_name && *core_info->display_name)
-               ? core_info->display_name
-               : path_basename_nocompression(core_info->path);
-
-            if (search_terms)
-            {
-               bool entry_valid = true;
-               size_t j;
-
-               for (j = 0; j < search_terms->size; j++)
-               {
-                  const char *search_term = search_terms->terms[j];
-                  if (   (search_term && *search_term)
-                      && !compat_strcasestr_len(display_name,
-                            search_term, search_terms->term_bytes[j]))
-                  {
-                     entry_valid = false;
-                     break;
-                  }
-               }
-
-               if (!entry_valid)
-                  continue;
-            }
-
-            if (menu_entries_append(list,
-                     core_info->path,
-                     MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST_STR,
-                     MENU_ENUM_LABEL_DEFERRED_SESSION_CORE_LIST,
-                     FILE_TYPE_CORE, 0, 0, NULL))
-            {
-               file_list_set_alt_at_offset(list, menu_index, display_name);
-               menu_index++;
-               count++;
-            }
-         }
-      }
-   }
+   count = menu_displaylist_append_installed_cores(list, true);
 #else
    (void)list;
 #endif
