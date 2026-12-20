@@ -4244,7 +4244,8 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
    {
       const char *child = stack->list[root + 2].label;
       return child && string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
-          && (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR)
+          && (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_OUTPUT_SETTINGS_LIST_STR)
+              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SYNCHRONIZATION_SETTINGS_LIST_STR));
    }
 
@@ -4440,6 +4441,11 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       /* Drivers */
       case MENU_ENUM_LABEL_MENU_DRIVER:
       case MENU_ENUM_LABEL_VIDEO_DRIVER:
+      case MENU_ENUM_LABEL_VIDEO_GPU_INDEX:
+      case MENU_ENUM_LABEL_VIDEO_MONITOR_INDEX:
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+      case MENU_ENUM_LABEL_VIDEO_VULKAN_DRIVER_PATH:
+#endif
          return 27;
       case MENU_ENUM_LABEL_AUDIO_DRIVER:
 #ifdef HAVE_MICROPHONE
@@ -4839,6 +4845,42 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_TOP:
       case MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_BOTTOM:
          return 113;
+
+      /* Video > Output */
+      case MENU_ENUM_LABEL_VIDEO_SWAPCHAIN_BIT_DEPTH:
+      case MENU_ENUM_LABEL_VIDEO_HW_DECODE:
+#if defined(_WIN32) && !defined(__WINRT__)
+      case MENU_ENUM_LABEL_VIDEO_DXGI_PRESENT:
+#endif
+         return 119;
+#ifdef WIIU
+      case MENU_ENUM_LABEL_VIDEO_WIIU_PREFER_DRC:
+#endif
+      case MENU_ENUM_LABEL_VIDEO_ROTATION:
+      case MENU_ENUM_LABEL_SCREEN_ORIENTATION:
+      case MENU_ENUM_LABEL_SCREEN_RESOLUTION:
+         return 120;
+#ifdef HAVE_WINDOW_OFFSET
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_X:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OFFSET_Y:
+         return 121;
+#endif
+      case MENU_ENUM_LABEL_PAL60_ENABLE:
+      case MENU_ENUM_LABEL_VIDEO_GAMMA:
+      case MENU_ENUM_LABEL_VIDEO_SOFT_FILTER:
+      case MENU_ENUM_LABEL_VIDEO_FILTER_FLICKER:
+         return 122;
+#if defined(DINGUX) && defined(DINGUX_BETA)
+      case MENU_ENUM_LABEL_VIDEO_DINGUX_REFRESH_RATE:
+#endif
+      case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE:
+      case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_POLLED:
+      case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_AUTO:
+      case MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_FROM_DISPLAY:
+         return 123;
+      case MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_REFRESH_RATE:
+      case MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_PAL_THRESHOLD:
+         return 124;
       default:
          return 7;
    }
