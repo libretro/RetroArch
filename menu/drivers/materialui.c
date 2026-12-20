@@ -8735,132 +8735,6 @@ static void materialui_tile_highlight(void *data, video_frame_info_t *info,
          info->userdata, info->dims, x, y, width, height, radius, color, false, NULL);
 }
 
-static bool materialui_has_settings_groups(const file_list_t *stack)
-{
-   const char *page;
-   if (!stack || !stack->size || stack->list[0].type != MENU_SETTINGS)
-      return false;
-   if (stack->size == 1)
-      return true;
-   if (stack->size != 2 || !(page = stack->list[1].label))
-      return false;
-   return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
-       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
-       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
-}
-
-/* Group adjacent Settings categories by identity so hiding a category
- * never moves an unrelated row into its group. */
-static unsigned materialui_settings_group(const file_list_t *list, size_t i)
-{
-   const menu_file_list_cbs_t *cbs =
-         (const menu_file_list_cbs_t*)list->list[i].actiondata;
-   switch (cbs ? cbs->enum_idx : MSG_UNKNOWN)
-   {
-      case MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS:
-      case MENU_ENUM_LABEL_VIDEO_SETTINGS:
-      case MENU_ENUM_LABEL_AUDIO_SETTINGS:
-         return 1;
-      case MENU_ENUM_LABEL_INPUT_SETTINGS:
-      case MENU_ENUM_LABEL_LATENCY_SETTINGS:
-      case MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS:
-      case MENU_ENUM_LABEL_DRIVER_SETTINGS:
-         return 2;
-      case MENU_ENUM_LABEL_PLAYLIST_SETTINGS:
-      case MENU_ENUM_LABEL_CORE_SETTINGS:
-      case MENU_ENUM_LABEL_SAVING_SETTINGS:
-         return 3;
-      case MENU_ENUM_LABEL_RECORDING_SETTINGS:
-      case MENU_ENUM_LABEL_CAMERA_SETTINGS:
-         return 4;
-      case MENU_ENUM_LABEL_CONFIGURATION_SETTINGS:
-      case MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS:
-      case MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS:
-         return 5;
-      case MENU_ENUM_LABEL_BLUETOOTH_SETTINGS:
-      case MENU_ENUM_LABEL_WIFI_SETTINGS:
-      case MENU_ENUM_LABEL_NETWORK_SETTINGS:
-         return 6;
-
-      /* Audio */
-      case MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS:
-      case MENU_ENUM_LABEL_AUDIO_THREADING_SETTINGS:
-#ifdef HAVE_MICROPHONE
-      case MENU_ENUM_LABEL_MICROPHONE_SETTINGS:
-#endif
-      case MENU_ENUM_LABEL_AUDIO_SYNCHRONIZATION_SETTINGS:
-         return 8;
-      case MENU_ENUM_LABEL_MIDI_SETTINGS:
-      case MENU_ENUM_LABEL_AUDIO_MIXER_SETTINGS:
-      case MENU_ENUM_LABEL_MENU_SOUNDS:
-         return 9;
-      case MENU_ENUM_LABEL_AUDIO_VOLUME:
-      case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
-      case MENU_ENUM_LABEL_AUDIO_MUTE:
-      case MENU_ENUM_LABEL_AUDIO_MIXER_MUTE:
-      case MENU_ENUM_LABEL_AUDIO_RESPECT_SILENT_MODE:
-      case MENU_ENUM_LABEL_SYSTEM_BGM_ENABLE:
-         return 10;
-      case MENU_ENUM_LABEL_AUDIO_REWIND_MUTE:
-      case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_MUTE:
-      case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_SPEEDUP:
-      case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_CALLBACK:
-         return 11;
-
-      /* Video */
-      case MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS:
-      case MENU_ENUM_LABEL_VIDEO_THREADING_SETTINGS:
-      case MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS:
-      case MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS:
-         return 12;
-      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS:
-      case MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS:
-      case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
-      case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
-      case MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS:
-      case MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS:
-      case MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS:
-         return 13;
-
-      /* User Interface */
-      case MENU_ENUM_LABEL_MENU_SETTINGS:
-      case MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS:
-      case MENU_ENUM_LABEL_INPUT_MENU_SETTINGS:
-         return 14;
-      case MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_SETTINGS:
-#ifdef HAVE_OVERLAY
-      case MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS:
-#endif
-      case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
-         return 15;
-      case MENU_ENUM_LABEL_PAUSE_LIBRETRO:
-      case MENU_ENUM_LABEL_PAUSE_NONACTIVE:
-      case MENU_ENUM_LABEL_PAUSE_ON_DISCONNECT:
-      case MENU_ENUM_LABEL_MENU_SAVESTATE_RESUME:
-      case MENU_ENUM_LABEL_MENU_AUTO_INSERT_DISK:
-      case MENU_ENUM_LABEL_MENU_INSERT_DISK_RESUME:
-      case MENU_ENUM_LABEL_QUIT_ON_CLOSE_CONTENT:
-         return 16;
-      case MENU_ENUM_LABEL_MENU_REMEMBER_SELECTION:
-      case MENU_ENUM_LABEL_MENU_STARTUP_PAGE:
-      case MENU_ENUM_LABEL_CONFIRM_QUIT:
-      case MENU_ENUM_LABEL_CONFIRM_CLOSE:
-      case MENU_ENUM_LABEL_CONFIRM_RESET:
-      case MENU_ENUM_LABEL_NAVIGATION_WRAPAROUND:
-         return 17;
-      case MENU_ENUM_LABEL_SHOW_ADVANCED_SETTINGS:
-      case MENU_ENUM_LABEL_MENU_ENABLE_KIOSK_MODE:
-      case MENU_ENUM_LABEL_MENU_KIOSK_MODE_PASSWORD:
-         return 18;
-      case MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT:
-      case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION:
-      case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
-         return 19;
-      default:
-         return 7;
-   }
-}
-
 static void materialui_settings_surfaces(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims,
       const file_list_t *list, int x_offset)
@@ -8872,17 +8746,17 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
     * behind the header. Only visit the groups touching the viewport. */
    if (i >= list->size)
       return;
-   while (i && materialui_settings_group(list, i - 1) == materialui_settings_group(list, i))
+   while (i && menu_settings_group(list, i - 1) == menu_settings_group(list, i))
       i--;
    hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint,
          0.06f * mui->transition_alpha);
    while (i < list->size && i <= mui->last_onscreen_entry)
    {
-      unsigned group = materialui_settings_group(list, i);
+      unsigned group = menu_settings_group(list, i);
       const materialui_node_t *first = (const materialui_node_t*)list->list[i].userdata;
       const materialui_node_t *last;
       int width, height;
-      while (++i < list->size && materialui_settings_group(list, i) == group)
+      while (++i < list->size && menu_settings_group(list, i) == group)
          ;
       last = (const materialui_node_t*)list->list[i - 1].userdata;
       if (!first || !last)
@@ -11099,7 +10973,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    if (list)
    {
       const file_list_t *stack = MENU_LIST_GET(menu_list, 0);
-      if (materialui_has_settings_groups(stack))
+      if (menu_has_settings_groups(stack, MENU_SETTINGS))
          materialui_settings_surfaces(mui, p_disp, userdata, video_info->dims,
                list, list_x_offset);
    }

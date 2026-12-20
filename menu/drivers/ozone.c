@@ -7350,6 +7350,9 @@ static void ozone_draw_entries(
    unsigned selection_height         = button_height;
    float invert                      = (ozone->flags & OZONE_FLAG_FADE_DIRECTION) ? -1 : 1;
    float alpha_anim                  = old_list ? alpha : 1.0f - alpha;
+   menu_list_t *groups_list = menu_state_get_ptr()->entries.list;
+   bool grouped = !old_list && groups_list && ozone->depth <= 2
+         && menu_has_settings_groups(MENU_LIST_GET(groups_list, 0), MENU_SETTINGS_TAB);
 
    bottom_boundary                   = video_info_height
          - ozone->dimensions.header_height
@@ -7476,6 +7479,23 @@ static void ozone_draw_entries(
          gfx_display_set_alpha(ozone->theme_dynamic.entries_border, alpha);
          gfx_display_set_alpha(ozone->theme_dynamic.entries_checkmark, alpha);
          last_border_alpha = alpha;
+      }
+
+      /* Keep each description with its label. Only section boundaries
+       * cross the icon column on grouped Settings pages. */
+      if (grouped)
+      {
+         bool boundary = !i || menu_settings_group(selection_buf, i - 1)
+               != menu_settings_group(selection_buf, i);
+         unsigned inset = boundary ? 0 : ozone->dimensions.entry_icon_size
+               + 2 * ozone->dimensions.entry_icon_padding;
+         if (inset < entry_width)
+            gfx_display_draw_quad(p_disp, userdata, video_dims,
+                  border_start_x + (int)inset, border_start_y,
+                  VIDEO_SCALE_PACK(entry_width - inset,
+                     ozone->dimensions.spacer_1px * (boundary && i ? 2 : 1)),
+                  video_dims, ozone->theme_dynamic.entries_border, NULL);
+         goto border_iterate;
       }
 
       /* Borders */

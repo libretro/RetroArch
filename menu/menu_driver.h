@@ -1297,6 +1297,9 @@ static INLINE bool menu_setting_has_zero_center(enum msg_hash_enums id)
        || id == MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN_HORIZONTAL_OFFSET;
 }
 
+bool menu_has_settings_groups(const file_list_t *stack, unsigned root_type);
+unsigned menu_settings_group(const file_list_t *list, size_t i);
+
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
 static INLINE bool menu_setting_is_choice_for(enum msg_hash_enums id, unsigned type)
 {
