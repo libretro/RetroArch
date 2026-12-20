@@ -3991,10 +3991,11 @@ static HANDLE vfs_positional_handle(libretro_vfs_implementation_file *stream,
                                          : &stream->at_handle;
    HANDLE base, made = INVALID_HANDLE_VALUE;
    HANDLE at = (HANDLE)retro_atomic_load_acquire_ptr(slot);
-   DWORD  version = GetVersion();
+   DWORD  version;
    int    fd;
    if (at)
       return at;
+   version = GetVersion();
    if (version & 0x80000000u)
       return NULL;
 #ifdef VFS_NATIVE
