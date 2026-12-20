@@ -1,5 +1,8 @@
 #ifndef MENU_ICON_RASTER_H
 #define MENU_ICON_RASTER_H
+
+#include <string.h>
+
 #define OZONE_ICON_SIZE MENU_ART_SIZE
 #define OZONE_ICON_X_SCALE (OZONE_ICON_SIZE * 4 / 64)
 #define OZONE_ICON_Y_SCALE (OZONE_ICON_SIZE * 8 / 64)
@@ -21,6 +24,12 @@ static void ozone_icon_span(uint32_t *pixels, int y, double a, double b,
       return;
    first = x >> 2;
    last = (end - 1) >> 2;
+   /* A run of whole pixels needs no read-modify-write. */
+   if (mask == 0xffffffffu && !((x | end) & 3))
+   {
+      memset(row + first, erase ? 0 : 0xff, (last - first + 1) * sizeof(*row));
+      return;
+   }
    /* Clip the first and last pixels in each active four-bit subrow. */
    left = mask & (0x11111111u * ((15u << (x & 3)) & 15u));
    right = mask & (0x11111111u * (15u >> (3 - ((end - 1) & 3))));
@@ -50,35 +59,46 @@ static void ozone_icon_box(uint32_t *pixels, double cx, double cy,
 {
    int y = MAX(0, (int)((cy - h) * OZONE_ICON_Y_SCALE + 0.5));
    int end = MIN(OZONE_ICON_SIZE * 8, (int)((cy + h) * OZONE_ICON_Y_SCALE + 0.5));
+   /* Reflect only when the clipped sample interval is exactly centred.
+    * Both halves then have identical distances on the binary grid. */
+   bool mirror = y + end == cy * (2 * OZONE_ICON_Y_SCALE);
    for (; y < end; y++)
    {
       double dy = fabs((y + 0.5) / OZONE_ICON_Y_SCALE - cy) - (h - ry);
-      double extent = w;
       if (dy > 0 && ry > 0)
       {
          double d = dy / ry;
-         extent -= rx * (1 - sqrt(MAX(0.0, 1 - d * d)));
+         double extent = w - rx * (1 - sqrt(MAX(0.0, 1 - d * d)));
+         if (mirror && y + 1 < end)
+         {
+            end--;
+            ozone_icon_span(pixels, end, cx - extent, cx + extent, erase,
+                  15u << (4 * (end & 7)));
+         }
+         ozone_icon_span(pixels, y, cx - extent, cx + extent, erase,
+               15u << (4 * (y & 7)));
       }
-      /* Straight sides cover all eight subrows of an interior row. */
       else if (!(y & 7) && y + 8 <= end &&
             (ry <= 0 || (y + 7.5) / OZONE_ICON_Y_SCALE - cy <= h - ry))
       {
          ozone_icon_span(pixels, y, cx - w, cx + w, erase, 0xffffffffu);
          y += 7;
-         continue;
       }
-      ozone_icon_span(pixels, y, cx - extent, cx + extent, erase,
-            15u << (4 * (y & 7)));
+      else
+         ozone_icon_span(pixels, y, cx - w, cx + w, erase,
+               15u << (4 * (y & 7)));
    }
 }
 
 static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
       unsigned count, bool erase)
 {
-   unsigned i, j;
-   double lo = 64, hi = 0;
+   unsigned i, j, n = 0;
+   uint8_t active[96];
+   double edges[96];
+   double lo = 64, hi = 0, next = 0;
    int y, end;
-   if (count > 96)
+   if (count > ARRAY_SIZE(active))
       return;
    for (i = 0; i < count; i++)
    {
@@ -89,17 +109,26 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
    for (y = MAX(0, (int)(lo * OZONE_ICON_Y_SCALE)); y < end; y++)
    {
       double h = (y + 0.5) / OZONE_ICON_Y_SCALE;
-      double edges[96];
-      unsigned n = 0;
-      for (i = 0, j = count - 1; i < count; j = i++)
+      /* Only vertex heights change which edges cross the sample row. */
+      if (h >= next)
       {
-         double x;
-         unsigned k;
-         if ((v[i].y > h) == (v[j].y > h))
-            continue;
-         x = v[i].x + (h - v[i].y) * (v[j].x - v[i].x) /
-               (v[j].y - v[i].y);
-         k = n++;
+         n = 0;
+         next = hi;
+         for (i = 0, j = count - 1; i < count; j = i++)
+         {
+            if (v[i].y > h && v[i].y < next)
+               next = v[i].y;
+            if ((v[i].y > h) != (v[j].y > h))
+               active[n++] = (uint8_t)i;
+         }
+      }
+      for (i = 0; i < n; i++)
+      {
+         unsigned k = i;
+         unsigned a = active[i];
+         unsigned b = a ? a - 1 : count - 1;
+         double x = v[a].x + (h - v[a].y) * (v[b].x - v[a].x) /
+               (v[b].y - v[a].y);
          while (k && edges[k - 1] > x)
          {
             edges[k] = edges[k - 1];
@@ -108,13 +137,14 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
          edges[k] = x;
       }
       for (i = 0; i < n; i += 2)
-         ozone_icon_span(pixels, y, edges[i], edges[i + 1], erase, 15u << (4 * (y & 7)));
+         ozone_icon_span(pixels, y, edges[i], edges[i + 1], erase,
+               15u << (4 * (y & 7)));
    }
 }
 
 
-static void ozone_icon_stroke(uint32_t *p, double x, double y,
-      double u, double v, double radius)
+static void ozone_icon_segment(uint32_t *p, double x, double y,
+      double u, double v, double radius, bool start_cap)
 {
    double dx = u - x, dy = v - y;
    double scale = radius / sqrt(dx * dx + dy * dy);
@@ -126,8 +156,15 @@ static void ozone_icon_stroke(uint32_t *p, double x, double y,
    side[2].x = u + dy; side[2].y = v - dx;
    side[3].x = u - dy; side[3].y = v + dx;
    ozone_icon_polygon(p,side,4,false);
-   ozone_icon_box(p,x,y,radius,radius,radius,radius,false);
+   if (start_cap)
+      ozone_icon_box(p,x,y,radius,radius,radius,radius,false);
    ozone_icon_box(p,u,v,radius,radius,radius,radius,false);
+}
+
+static void ozone_icon_stroke(uint32_t *p, double x, double y,
+      double u, double v, double radius)
+{
+   ozone_icon_segment(p,x,y,u,v,radius,true);
 }
 
 static void ozone_icon_outline(uint32_t *p, const ozone_point_t *v,
@@ -135,7 +172,8 @@ static void ozone_icon_outline(uint32_t *p, const ozone_point_t *v,
 {
    unsigned i, j;
    for (i = 0, j = count - 1; i < count; j = i++)
-      ozone_icon_stroke(p,v[j].x,v[j].y,v[i].x,v[i].y,radius);
+      /* The previous segment supplies the start cap. */
+      ozone_icon_segment(p,v[j].x,v[j].y,v[i].x,v[i].y,radius,false);
 }
 
 /* Sample a cubic contour directly in design space. Adjacent segments
