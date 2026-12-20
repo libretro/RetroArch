@@ -4235,6 +4235,7 @@ bool menu_is_grouped_settings_page(const char *page)
 {
    return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LATENCY_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
 }
 
@@ -4345,6 +4346,33 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION:
       case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
          return 19;
+
+      /* Latency */
+      case MENU_ENUM_LABEL_VIDEO_VSYNC:
+      case MENU_ENUM_LABEL_VIDEO_ADAPTIVE_VSYNC:
+      case MENU_ENUM_LABEL_VIDEO_HARD_SYNC:
+      case MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES:
+      case MENU_ENUM_LABEL_VIDEO_WAITABLE_SWAPCHAINS:
+      case MENU_ENUM_LABEL_VIDEO_MAX_FRAME_LATENCY:
+      case MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES:
+      case MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC:
+      case MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC_OFFSET:
+         return 20;
+      case MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO:
+      case MENU_ENUM_LABEL_VIDEO_FRAME_DELAY:
+         return 21;
+      case MENU_ENUM_LABEL_RUNAHEAD_MODE:
+      case MENU_ENUM_LABEL_RUN_AHEAD_FRAMES:
+      case MENU_ENUM_LABEL_PREEMPT_FRAMES:
+      case MENU_ENUM_LABEL_RUN_AHEAD_HIDE_WARNINGS:
+      case MENU_ENUM_LABEL_RUN_AHEAD_UNSUPPORTED:
+         return 22;
+      case MENU_ENUM_LABEL_AUDIO_LATENCY:
+      case MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_LATENCY:
+#endif
+         return 23;
       default:
          return 7;
    }
