@@ -691,56 +691,61 @@ static INLINE char *config_file_extract_value(char *line, size_t *len,
    return n ? line : config_file_empty_value;
 }
 
-/* Both lists survive the merge. Keep the larger map when the donor
- * already has room for both sets of keys without growing. Reverse
+/* Merge the smaller map into the larger one when possible. Keep
+ * one empty slot for probe termination even if growth fails. Reverse
  * the overwrite rule on swap to preserve duplicate precedence. */
 static void config_file_merge_map(config_file_t *dst, config_file_t *src,
       bool overwrite)
 {
    size_t i, cap;
-   size_t count = RHMAP_LEN(dst->entries_map);
-   size_t incoming = RHMAP_LEN(src->entries_map);
+   struct config_entry_list **from = src->entries_map;
+   struct config_entry_list **to   = dst->entries_map;
+   size_t count = RHMAP_LEN(to);
+   size_t incoming = RHMAP_LEN(from);
    if (!incoming)
       return;
-   if (incoming > count
-         && RHMAP_CAP(src->entries_map) >= RHMAP_CAP(dst->entries_map)
-         && (!count || count + incoming <= RHMAP_CAP(src->entries_map) / 2))
+   if (incoming > count && RHMAP_CAP(from) >= RHMAP_CAP(to)
+         && count + incoming < RHMAP_CAP(from))
    {
-      struct config_entry_list **tmp = dst->entries_map;
-      dst->entries_map = src->entries_map;
-      src->entries_map = tmp;
+      src->entries_map = to;
+      to               = from;
+      from             = src->entries_map;
+      overwrite        = !overwrite;
       if (!count)
+      {
+         dst->entries_map = to;
          return;
-      overwrite = !overwrite;
+      }
    }
 
-   for (i = 0, cap = RHMAP_CAP(src->entries_map); i < cap; i++)
+   for (i = 0, cap = RHMAP_CAP(from); i < cap; i++)
    {
-      uint32_t hash = RHMAP_KEY(src->entries_map, i);
+      uint32_t hash = RHMAP_KEY(from, i);
       const char *key;
       if (!hash)
          continue;
-      key = RHMAP_KEY_STR(src->entries_map, i);
-      if (key && src->entries_map[i])
+      key = RHMAP_KEY_STR(from, i);
+      if (key && from[i])
       {
          struct config_entry_list **slot;
-         size_t before = RHMAP_LEN(dst->entries_map);
+         size_t before = RHMAP_LEN(to);
          /* At the growth threshold, avoid resizing for duplicates. */
-         if (before * 2 > RHMAP_MAX(dst->entries_map))
+         if (before * 2 > RHMAP_MAX(to))
          {
-            ptrdiff_t index = RHMAP_IDX_FULL(dst->entries_map, hash, key);
+            ptrdiff_t index = RHMAP_IDX_FULL(to, hash, key);
             if (index >= 0)
             {
                if (overwrite)
-                  dst->entries_map[index] = src->entries_map[i];
+                  to[index] = from[i];
                continue;
             }
          }
-         slot = RHMAP_PTR_FULL(dst->entries_map, hash, key);
-         if (overwrite || RHMAP_LEN(dst->entries_map) != before)
-            *slot = src->entries_map[i];
+         slot = RHMAP_PTR_FULL(to, hash, key);
+         if (overwrite || RHMAP_LEN(to) != before)
+            *slot = from[i];
       }
    }
+   dst->entries_map = to;
 }
 
 static void config_file_add_child_list(config_file_t *parent,

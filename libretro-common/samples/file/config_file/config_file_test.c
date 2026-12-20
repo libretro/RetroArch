@@ -1473,6 +1473,40 @@ static void test_config_merge_maps(void)
          || strcmp(entry->value, "new"))
       abort();
    config_file_free(dst);
+
+   /* A larger donor at the growth threshold needs no new map when
+    * the destination keys are a subset. A new key must still grow it. */
+   for (i = 0; i < 2; i++)
+   {
+      unsigned j;
+      size_t cap;
+      dst = config_file_new_alloc();
+      src = config_file_new_alloc();
+      if (!dst || !src)
+         abort();
+      config_set_string(dst, "key_0", "old");
+      if (i)
+         config_set_string(dst, "local", "kept");
+      map = src->entries_map;
+      cap = RHMAP_CAP(map);
+      for (j = 0; j < cap / 2; j++)
+      {
+         sprintf(key, "key_%u", j);
+         config_set_string(src, key, "new");
+      }
+      if (!config_file_append_conf(dst, src)
+            || RHMAP_LEN(dst->entries_map) != cap / 2 + i
+            || !(entry = config_get_entry(dst, "key_0"))
+            || strcmp(entry->value, "new"))
+         abort();
+      if (!i && dst->entries_map != map)
+         abort();
+      if (i && (RHMAP_CAP(dst->entries_map) <= cap
+               || !(entry = config_get_entry(dst, "local"))
+               || strcmp(entry->value, "kept")))
+         abort();
+      config_file_free(dst);
+   }
 }
 
 /* Regression: config_get_config_path() passed conf->path straight to
