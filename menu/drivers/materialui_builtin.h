@@ -1421,6 +1421,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_OUTER_ZONE:
+      case MUI_TEXTURE_RESPONSE_CURVE:
       case MUI_TEXTURE_TAP:
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
@@ -2383,16 +2385,44 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
-   /* The tap and recording masks are concentric discs and rings.
-    * Swapping axes and reflecting preserve all four sample positions. */
-   if (id == MUI_TEXTURE_TAP || id == MUI_TEXTURE_RECORDING)
+   /* Sample one octant for the circular masks and the curve plot. */
+   if (id == MUI_TEXTURE_TAP || id == MUI_TEXTURE_RECORDING
+         || id == MUI_TEXTURE_OUTER_ZONE || id == MUI_TEXTURE_RESPONSE_CURVE)
    {
-      bool tap = id == MUI_TEXTURE_TAP;
-      int disc = tap ? 38 * 38 : 48 * 48;
-      int inner = tap ? 68 * 68 : 76 * 76;
-      int outer = tap ? 88 * 88 : 100 * 100;
-      int radius = tap ? 22 : 25;
+      bool curve = id == MUI_TEXTURE_RESPONSE_CURVE;
+      int disc, inner, outer, radius;
+      switch (id)
+      {
+         case MUI_TEXTURE_RESPONSE_CURVE:
+            disc = 0;
+            inner = 132 * 132;
+            radius = 40;
+            break;
+         case MUI_TEXTURE_OUTER_ZONE:
+            disc = 20 * 20;
+            inner = 60 * 60;
+            radius = 25;
+            break;
+         case MUI_TEXTURE_TAP:
+            disc = 38 * 38;
+            inner = 68 * 68;
+            radius = 22;
+            break;
+         default: /* Recording */
+            disc = 48 * 48;
+            inner = 76 * 76;
+            radius = 25;
+            break;
+      }
+      outer = 16 * radius * radius;
       mui_icon_category_clear(pixels);
+      if (curve)
+      {
+         for (y = 6; y < 52; y++)
+            memset(pixels + y * 64 + 6, 0xff, 6 * sizeof(*pixels));
+         for (; y < 58; y++)
+            memset(pixels + y * 64 + 6, 0xff, 52 * sizeof(*pixels));
+      }
       for (y = 0; y < radius; y++)
          for (x = 0; x <= y; x++)
          {
@@ -2419,6 +2449,13 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                coverage = 4 - coverage;
             }
             color = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+            if (curve)
+            {
+               /* Reflect only along the diagonal inside the axes. */
+               pixels[(6 + y) * 64 + 18 + x] =
+                     pixels[(6 + x) * 64 + 18 + y] = color;
+               continue;
+            }
             pixels[(31 - y) * 64 + 31 - x] =
                   pixels[(31 - y) * 64 + 32 + x] = color;
             pixels[(32 + y) * 64 + 31 - x] =
@@ -3237,6 +3274,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_OUTER_ZONE:
+      case MUI_TEXTURE_RESPONSE_CURVE:
       case MUI_TEXTURE_TAP:
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
