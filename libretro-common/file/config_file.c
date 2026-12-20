@@ -110,8 +110,13 @@ static uint32_t config_hash_span(const char *s, size_t _len)
    }
    if (_len)
    {
-      k = 0;
-      memcpy(&k, s, _len);
+      /* Pack the tail low byte first. A variable-size memcpy here
+       * can spill k to the stack and loop even for 1-3 bytes. */
+      k = (unsigned char)s[0];
+      if (_len >= 2)
+         k |= (uint32_t)(unsigned char)s[1] << 8;
+      if (_len == 3)
+         k |= (uint32_t)(unsigned char)s[2] << 16;
       k *= 0xcc9e2d51u;
       k  = (k << 15) | (k >> 17);
       k *= 0x1b873593u;
@@ -238,7 +243,7 @@ static void config_file_free_owned(config_file_t *conf)
 /* Forward declaration */
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
-      uint32_t *khash, unsigned p_opts);
+      uint32_t *khash, unsigned p_opts, const char *end);
 
 /* Sorting for a dump collects the serialisable entries into a
  * pointer array and merges that, rather than threading a merge sort
@@ -984,7 +989,7 @@ static int config_file_parse_buffer(config_file_t *conf,
       list->value_len = 0;
       list->next      = NULL;
 
-      if (config_file_parse_line(conf, list, line, cb, &hash, p_opts))
+      if (config_file_parse_line(conf, list, line, cb, &hash, p_opts, next))
       {
          if (conf->entries)
             conf->tail->next = list;
@@ -1114,7 +1119,7 @@ static char *config_pool_strings(config_file_t *conf, size_t key_len,
 
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
-      uint32_t *khash, unsigned p_opts)
+      uint32_t *khash, unsigned p_opts, const char *end)
 {
    size_t idx            = 0;
    char *key             = NULL;
@@ -1216,6 +1221,22 @@ static bool config_file_parse_line(config_file_t *conf,
     * allocated. */
    {
       const char *key_start = line;
+      /* Skip full words of printable non-space ASCII. The high bit
+       * flags bytes >= 0x80 directly, bytes below 0x21 after
+       * subtraction, and 0x7f after addition. A carry or borrow
+       * between bytes already implies an invalid byte. Let the
+       * scalar loop locate it, or handle a final line with no
+       * known newline boundary. */
+      while (end && (size_t)(end - line) >= sizeof(size_t))
+      {
+         const size_t ones = (size_t)-1 / 255;
+         size_t word;
+         memcpy(&word, line, sizeof(word));
+         if ((word | (word - ones * 0x21) | (word + ones))
+               & (ones * 0x80))
+            break;
+         line += sizeof(word);
+      }
       while (CONFIG_FILE_ISGRAPH(*line))
          line++;
       idx = (size_t)(line - key_start);

@@ -389,15 +389,8 @@ static void test_config_file_high_bit_bytes_smoke(void)
 
 static void test_config_file_hash_map_agreement(void)
 {
-   /* The parser computes each entry's map hash inline during its key
-    * scan instead of re-walking the key with rhmap_hash_string; every
-    * *lookup* still hashes with the real rhmap_hash_string.  So if the
-    * inline fold ever diverges from rhmap_hash_string for any key
-    * byte, the entry becomes unfindable through the map while still
-    * sitting in the entry list.  Parse a corpus that covers the whole
-    * accepted key alphabet (0x21..0x7e), then require that every
-    * listed key resolves through config_get_entry to the entry
-    * holding it. */
+   /* Every parsed key must resolve through the same internal hash
+    * used for lookups, across all key lengths and ASCII bytes. */
    char *cfgtext = (char*)malloc(8192);
    const size_t capacity = 8192;
    size_t _len   = 0;
@@ -1892,6 +1885,44 @@ static void test_stream_large_packet(void)
    config_file_free(conf);
 }
 
+/* Compare the word scan with the scalar final-line path. Vary
+ * alignment and place a delimiter in every byte of the second word.
+ * Missing a delimiter would make the trailing "more" part of a key. */
+static void test_config_key_scan(void)
+{
+   static const unsigned char stops[] = { 1, 9, 13, 32, 127, 128, 255 };
+   char text[64];
+   size_t i, j;
+   for (i = 0; i < sizeof(size_t); i++)
+   {
+      size_t len = sizeof(size_t) + i;
+      char *key = text + i;
+      memset(text, ' ', i);
+      memset(key, '!', len);
+      key[len - 1] = '~';
+      for (j = 0; j < sizeof(stops); j++)
+      {
+         config_file_t *cfg;
+         key[len] = (char)stops[j];
+         strcpy(key + len + 1, "more = rejected\n");
+         cfg = cfg_from(text);
+         if (!cfg || cfg->entries)
+            abort();
+         config_file_free(cfg);
+      }
+      for (j = 0; j < 2; j++)
+      {
+         config_file_t *cfg;
+         strcpy(key + len, j ? " = accepted\n" : " = accepted");
+         cfg = cfg_from(text);
+         key[len] = '\0';
+         if (!cfg || !config_get_entry(cfg, key))
+            abort();
+         config_file_free(cfg);
+      }
+   }
+}
+
 static void test_config_file_sparse_hint(void)
 {
    static const char header[] =
@@ -1996,6 +2027,7 @@ int main(void)
 
    test_config_file_deinitialize_clears_fields();
    test_config_file_high_bit_bytes_smoke();
+   test_config_key_scan();
    test_config_file_hash_map_agreement();
    test_config_file_stream_matches_from_string();
    test_config_file_stream_nul_ends_stream();
