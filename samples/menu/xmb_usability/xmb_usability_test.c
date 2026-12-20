@@ -43,7 +43,7 @@ static float glow_alpha, glow_energy;
 static const font_data_t *glow_font;
 static unsigned glow_red, glow_green, glow_blue;
 static unsigned parent_icon_draws, passive_icon_draws, back_arrow_draws;
-static float parent_icon_x, passive_icon_x, back_arrow_alpha;
+static float parent_icon_x, passive_icon_x, back_arrow_alpha, back_arrow_halo;
 static unsigned failures;
 static unsigned wallpaper_submits, wallpaper_legacy_calls, wallpaper_cap;
 static gfx_surface_t *wallpaper_surface;
@@ -2496,6 +2496,8 @@ static void xmb_test_parent_draw(gfx_display_ctx_draw_t *draw,
    }
    else if (draw->texture == 333)
    {
+      if (back_arrow_draws < 12)
+         back_arrow_halo += draw->coords->color[3];
       back_arrow_draws++;
       back_arrow_alpha = draw->coords->color[3];
    }
@@ -2513,7 +2515,8 @@ static void xmb_test_settings_parent(void)
    gfx_display_ctx_driver_t *saved = display->dispctx;
    gfx_surface_t active = {0}, passive = {0}, arrow = {0};
    math_matrix_4x4 matrix;
-   unsigned step;
+   unsigned step, cycle;
+   float halo[5];
    memset(&handle, 0, sizeof(handle));
    handle.tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
    handle.use_ps3_layout = true;
@@ -2576,6 +2579,25 @@ static void xmb_test_settings_parent(void)
             "selected parent slides further left while neighboring icons keep their column");
       CHECK(back_arrow_draws == 13 && back_arrow_alpha == progress,
             "back arrow has a bounded halo and crisp fading foreground");
+   }
+   for (cycle = 0; cycle < 10; cycle++)
+   {
+      for (step = 0; step < ARRAY_SIZE(halo); step++)
+      {
+         video.frame_time = (retro_time_t)cycle * 1200000 + step * 300000;
+         back_arrow_draws = parent_icon_draws = 0;
+         back_arrow_halo = 0;
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+         halo[step] = back_arrow_halo;
+         CHECK(back_arrow_draws == 13 && back_arrow_alpha == 1 && parent_icon_draws == 1,
+               "idle arrow pulse leaves its crisp foreground and parent icon steady");
+         CHECK(fabsf(halo[step] - 0.64f * xmb_focus_pulse(video.frame_time)) < 0.0001f,
+               "back arrow halo stays in phase with the selected title");
+      }
+      CHECK(halo[0] > halo[1] * 1.7f && halo[1] > halo[2] * 5,
+            "back arrow halo brightens and dims while idle");
+      CHECK(fabsf(halo[3] - halo[1]) < 0.0001f && fabsf(halo[4] - halo[0]) < 0.0001f,
+            "back arrow glow repeats beyond its first pulse");
    }
    CHECK(fabsf(xmb_category_x(&handle, video.dims, 0) - 130) < 0.0001f
          && fabsf(xmb_category_x(&handle, video.dims, 1) - 528) < 0.0001f,

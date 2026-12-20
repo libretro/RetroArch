@@ -1479,6 +1479,14 @@ static void xmb_draw_icon(
             video_dims);
 }
 
+/* One frame clock keeps the selected title and back cue in phase. */
+static float xmb_focus_pulse(retro_time_t frame_time)
+{
+   /* Reduce before converting to float so long sessions retain the pulse. */
+   float phase = (frame_time % 1200000) * (1.0f / 1200000.0f);
+   return 0.55f + 0.45f * cosf(phase * 6.28318530718f);
+}
+
 static void xmb_draw_text_internal(
       bool shadows_enable,
       xmb_handle_t *xmb,
@@ -1542,9 +1550,7 @@ static void xmb_draw_text_internal(
    if (selected && xmb->use_ps3_layout)
    {
       float foreground_alpha = color_hp[3];
-      /* Reduce before converting to float so long sessions retain the pulse. */
-      float phase = (video_info->frame_time % 1200000) * (1.0f / 1200000.0f);
-      float bloom = 0.55f + 0.45f * cosf(phase * 6.28318530718f);
+      float bloom = xmb_focus_pulse(video_info->frame_time);
       if (xmb->font_bloom)
       {
          uint32_t halo;
@@ -11150,7 +11156,7 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
    float centre = xmb->margins_screen_left + xmb->icon_spacing_horizontal;
    float y = xmb->margins_screen_top
          + xmb->icon_spacing_vertical * xmb->active_item_factor;
-   float shift, passive_shift, alpha;
+   float shift, passive_shift, alpha, bloom;
    unsigned slot, i;
    bool opening = xmb->depth > xmb->submenu_from_depth;
    uintptr_t icon;
@@ -11222,6 +11228,7 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
    if (backdrop || alpha <= 0)
       return true;
    icon = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_ARROW]);
+   bloom = xmb_focus_pulse(video->frame_time);
    for (i = 0; i < 4; i++)
    {
       color[i * 4] = video->menu.font_color_red / 255.0f;
@@ -11233,7 +11240,8 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
       float radius = MAX(1.0f, xmb->last_scale_factor);
       float dx = i < ARRAY_SIZE(xmb_selection_halo) ? xmb_selection_halo[i][0] * radius : 0;
       float dy = i < ARRAY_SIZE(xmb_selection_halo) ? xmb_selection_halo[i][1] * radius : 0;
-      float weight = i < ARRAY_SIZE(xmb_selection_halo) ? xmb_selection_halo[i][2] : 1;
+      float weight = i < ARRAY_SIZE(xmb_selection_halo)
+            ? xmb_selection_halo[i][2] * bloom : 1;
       gfx_display_set_alpha(color, alpha * weight);
       xmb_draw_icon(userdata, display, display->dispctx, video->dims,
             false, false, xmb->icon_size, xmb->icon_size, icon,
