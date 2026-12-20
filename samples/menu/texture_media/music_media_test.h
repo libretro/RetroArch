@@ -312,6 +312,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
       bool (*target_at)(struct menu_state*, gfx_media_target_t*),
       menu_media_controls_t *media, bool (*art_ready)(struct menu_state*))
 {
+   bool movie = image_texture_get_type(path) == IMAGE_TYPE_MP4;
    unsigned i, changed;
    int feeds;
    size_t frees;
@@ -334,12 +335,16 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
       MUSIC_REQUIRE(media_music_browser_art(menu_st, path, draw, art_ready));
       if (getenv("MEDIA_TEST_MUSIC_ART_BROWSER")) return true;
    }
-   MUSIC_REQUIRE(task_push_audio_mixer_load_and_play(path, NULL, NULL, false,
-            AUDIO_MIXER_SLOT_SELECTION_MANUAL, 0));
-   for (i = 0; i < 100; i++) media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
-   MUSIC_REQUIRE(!retro_atomic_load_acquire_int(&music_feeds));
-   MUSIC_REQUIRE(!retro_atomic_load_acquire_int(&music_observers));
-   audio_driver_mixer_remove_stream(0);
+   /* Audio-only MOV fixtures enter through the movie viewer. */
+   if (!movie)
+   {
+      MUSIC_REQUIRE(task_push_audio_mixer_load_and_play(path, NULL, NULL, false,
+               AUDIO_MIXER_SLOT_SELECTION_MANUAL, 0));
+      for (i = 0; i < 100; i++) media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+      MUSIC_REQUIRE(!retro_atomic_load_acquire_int(&music_feeds));
+      MUSIC_REQUIRE(!retro_atomic_load_acquire_int(&music_observers));
+      audio_driver_mixer_remove_stream(0);
+   }
    MUSIC_REQUIRE(menu_driver_media_open(path));
    for (i = 0; i < 4000; i++)
    {
@@ -354,6 +359,13 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          menu_driver_media_startup_token(), target_at(menu_st, &target));
    if (target_at(menu_st, &target) && target.state(target.user, menu_st->current_time_us, &state))
       printf("music position=%.0f paused=%u\n", (double)state.position_us, state.paused);
+   if (movie)
+   {
+      MUSIC_REQUIRE(i < 4000 && retro_atomic_load_acquire_int(&music_feeds) > 0);
+      MUSIC_REQUIRE(runloop_state_get_ptr()->current_core_type == core);
+      puts("PASS: audio-only movie advances the menu music visualizer");
+      return true;
+   }
    printf("music deformation draws=%d grid writes=%d uploaded rows=%d (%d bytes)\n", retro_atomic_load_acquire_int(&music_deforms), retro_atomic_load_acquire_int(&music_grid_writes), retro_atomic_load_acquire_int(&music_uploaded_rows), retro_atomic_load_acquire_int(&music_uploaded_rows) * 1936);
    printf("music render paths: meshes=%d raster=%d\n",
          retro_atomic_load_acquire_int(&music_meshes), retro_atomic_load_acquire_int(&music_rasters));

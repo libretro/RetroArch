@@ -5238,7 +5238,7 @@ static void materialui_media_settings_hide(void *user)
    mui->flags |= MUI_FLAG_NEED_COMPUTE;
 }
 
-static void materialui_request_browser_media(materialui_handle_t *mui, bool music_view)
+static void materialui_request_browser_media(materialui_handle_t *mui, bool music_view, bool viewing)
 {
    mui->browser_preview_due = 0;
    mui->browser_suspended = false;
@@ -5247,8 +5247,8 @@ static void materialui_request_browser_media(materialui_handle_t *mui, bool musi
       gfx_thumbnail_request_music_file(mui->browser_path, mui->browser_thumbnail);
    else
 #endif
-      gfx_thumbnail_request_file(mui->browser_path, mui->browser_thumbnail,
-            config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
+      gfx_thumbnail_request_file_ex(mui->browser_path, mui->browser_thumbnail,
+            config_get_ptr()->uints.gfx_thumbnail_upscale_threshold, viewing);
 }
 
 /* The selected path can change before the next layout pass. Only
@@ -5342,7 +5342,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
        * its saved path without consulting the settings menu selection. */
       if (mui->media.settings_returning && viewing && *mui->browser_path
             && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN)
-         materialui_request_browser_media(mui, menu_media_music_supported(mui->browser_path));
+         materialui_request_browser_media(mui, menu_media_music_supported(mui->browser_path), true);
       gfx_thumbnail_animate(mui->browser_thumbnail, menu_driver_get_current_time());
       return;
    }
@@ -5372,7 +5372,10 @@ static void materialui_browser_update(materialui_handle_t *mui,
          {
             directory = parent;
             name = item->path;
-            music_view = viewing && music;
+            /* An audio-only movie keeps its movie extension after the
+             * viewer has handed it to the music player. */
+            music_view = viewing && (music || (same_name && same_directory
+                  && type == IMAGE_TYPE_MP4 && mui->browser_thumbnail->music_player));
             /* A mixed folder may already have a pane. Its music icon
              * can open a track even when no artwork reader exists. */
             music_placeholder = music && (same_name && mui->browser_name_music
@@ -5509,7 +5512,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
 
    /* The selected picture may have been repaired since a failed preview. */
    if (opening && mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING
-         && menu_media_selected_is_image(menu_st))
+         && (type == IMAGE_TYPE_MP4 || menu_media_selected_is_image(menu_st)))
       gfx_thumbnail_reset(mui->browser_thumbnail);
 
    /* Resolve the path even when previews are disabled, but avoid
@@ -5533,7 +5536,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
          if (now < mui->browser_preview_due)
             return;
       }
-      materialui_request_browser_media(mui, music_view);
+      materialui_request_browser_media(mui, music_view, viewing);
    }
    if (mui->previous_picture &&
          (mui->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_MISSING ||

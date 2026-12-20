@@ -835,7 +835,7 @@ fail:
  * conclusively still (return without opening anything), 1 APNG (skip
  * the probe). Only consulted for IMAGE_TYPE_PNG. */
 static void gfx_thumbnail_anim_open_probed(gfx_thumbnail_t *thumbnail,
-      const char *path, int png_probe)
+      const char *path, int png_probe, bool *audio_only)
 {
    gfx_anim_preview_t *p;
    settings_t *settings = config_get_ptr();
@@ -851,8 +851,7 @@ static void gfx_thumbnail_anim_open_probed(gfx_thumbnail_t *thumbnail,
     * admission live in gfx_anim_preview (shared with the desktop
     * companions' preview panes). NULL: a still, or not admitted - keep
     * the static thumbnail. */
-   if (!(p = hardware ? gfx_anim_preview_open_hw(path, png_probe)
-         : gfx_anim_preview_open(path, png_probe)))
+   if (!(p = gfx_anim_preview_open_viewer(path, png_probe, hardware, audio_only)))
       return;
 
    /* Hand the stream and the mapping to the thumbnail (install borrows
@@ -889,7 +888,7 @@ static void gfx_thumbnail_anim_open_probed(gfx_thumbnail_t *thumbnail,
 static void gfx_thumbnail_anim_open(gfx_thumbnail_t *thumbnail,
       const char *path)
 {
-   gfx_thumbnail_anim_open_probed(thumbnail, path, -1);
+   gfx_thumbnail_anim_open_probed(thumbnail, path, -1, NULL);
 }
 
 static INLINE bool gfx_thumbnail_is_video(enum image_type_enum type)
@@ -911,7 +910,7 @@ static INLINE bool gfx_thumbnail_is_video(enum image_type_enum type)
  * whole-file still decode, which keeps small files on exotic
  * platforms working exactly as before. */
 static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
-      const char *path, enum image_type_enum ptype)
+      const char *path, enum image_type_enum ptype, bool *audio_only)
 {
    if (   !gfx_thumbnail_is_video(ptype)
        && (ptype != IMAGE_TYPE_WEBP)
@@ -928,7 +927,7 @@ static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
    if (ptype == IMAGE_TYPE_WEBP && gfx_anim_preview_probe(path) != 1)
       return false;
 
-   gfx_thumbnail_anim_open(thumbnail, path);
+   gfx_thumbnail_anim_open_probed(thumbnail, path, -1, audio_only);
    if (!thumbnail->anim)
       return false;
 
@@ -1726,7 +1725,7 @@ open_anim:
           * transfer, decode path without the buffer) falls back to
           * the probe inside the open, exactly as before. */
          gfx_thumbnail_anim_open_probed(thumbnail_tag->thumbnail,
-               thumbnail_tag->path, png_probe);
+               thumbnail_tag->path, png_probe, NULL);
    }
 
 end:
@@ -2233,7 +2232,7 @@ void gfx_thumbnail_request(
       /* A WebM or MP4 that serves as its own thumbnail takes
        * the sliding window rather than the whole-file still
        * decode; see gfx_thumbnail_try_video_open. */
-      if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path, type))
+      if (gfx_thumbnail_try_video_open(thumbnail, thumbnail_path, type, NULL))
          goto end;
 
       if (gfx_thumbnail_unpark(thumbnail, thumbnail_path,
@@ -3362,7 +3361,7 @@ bool gfx_thumbnail_request_http_movie(const char *url, gfx_thumbnail_t *thumbnai
 {
    gfx_thumbnail_reset(thumbnail);
    thumbnail->file_hash = gfx_thumbnail_file_hash(url, NULL);
-   return gfx_thumbnail_try_video_open(thumbnail, url, gfx_anim_preview_path_type(url));
+   return gfx_thumbnail_try_video_open(thumbnail, url, gfx_anim_preview_path_type(url), NULL);
 }
 #endif
 
@@ -3370,8 +3369,17 @@ void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,
       unsigned gfx_thumbnail_upscale_threshold)
 {
+   gfx_thumbnail_request_file_ex(file_path, thumbnail,
+         gfx_thumbnail_upscale_threshold, true);
+}
+
+void gfx_thumbnail_request_file_ex(
+      const char *file_path, gfx_thumbnail_t *thumbnail,
+      unsigned gfx_thumbnail_upscale_threshold, bool allow_music)
+{
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
    gfx_thumbnail_tag_t *thumbnail_tag = NULL;
+   bool audio_only = false;
    size_t path_len;
 
    if (!thumbnail)
@@ -3400,8 +3408,12 @@ void gfx_thumbnail_request_file(
    /* Video containers take the sliding window before the still task
     * is ever queued; see gfx_thumbnail_try_video_open. */
    if (gfx_thumbnail_try_video_open(thumbnail, file_path,
-            image_texture_get_type_len(file_path, path_len)))
+            image_texture_get_type_len(file_path, path_len), allow_music ? &audio_only : NULL))
       return;
+#ifdef HAVE_AUDIOMIXER
+   if (audio_only && gfx_thumbnail_request_music_file(file_path, thumbnail))
+      return;
+#endif
 
    /* Load thumbnail */
    if (gfx_thumbnail_unpark(thumbnail, file_path, gfx_thumbnail_upscale_threshold))

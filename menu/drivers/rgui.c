@@ -3654,8 +3654,17 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
 #endif
                   gfx_thumbnail_request_file(rgui->media_path, &rgui->media_gpu, 0);
             }
-            session = rgui->media_gpu.anim_sess ? NULL
-               : gfx_anim_preview_open(rgui->media_path, -1);
+            session = NULL;
+            if (!rgui->media_gpu.anim_sess && !rgui->media_gpu.music_player)
+            {
+               bool audio_only;
+               session = gfx_anim_preview_open_viewer(rgui->media_path, -1, false, &audio_only);
+#ifdef HAVE_AUDIOMIXER
+               if (audio_only && !gpu)
+                  rgui->media_player = gfx_media_cpu_new_music(rgui->media_path,
+                        rgui_media_present, rgui, rgui_media_music_dims());
+#endif
+            }
          }
          if (session)
          {

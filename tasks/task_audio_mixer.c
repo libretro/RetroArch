@@ -1999,6 +1999,8 @@ static bool task_audio_mixer_load_and_play(
       t->callback     = task_audio_mixer_handle_upload_mp3_and_play;
    }
    else if (string_is_equal(ext_lower, "m4a")
+         || (viewer && (string_is_equal(ext_lower, "mov")
+                     || string_is_equal(ext_lower, "mp4")))
          || string_is_equal(ext_lower, "aac")
          || string_is_equal(ext_lower, "loas")
          || string_is_equal(ext_lower, "latm"))

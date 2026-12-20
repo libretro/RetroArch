@@ -28,6 +28,9 @@
 #include <file/file_path.h>
 #include <streams/file_stream.h>
 #include <formats/image.h>
+#ifdef HAVE_RMP4
+#include <formats/rmp4.h>
+#endif
 #include <formats/data_transfer.h>
 #include <streams/data_transfer_file.h>
 #if defined(HAVE_FFMPEG) && defined(HAVE_NETWORKING)
@@ -254,9 +257,6 @@ static size_t gfx_anim_gif_probe_read(void *user, size_t at, size_t need)
 }
 #endif
 
-static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
-      int png_probe, bool hardware);
-
 #if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
 #include "gfx_http_movie.inc"
 #endif
@@ -338,7 +338,7 @@ static data_transfer_t *gfx_movie_window(const char *path, size_t keep)
 
 gfx_anim_preview_t *gfx_anim_preview_open(const char *path, int png_probe)
 {
-   return gfx_anim_preview_open_internal(path, png_probe, false);
+   return gfx_anim_preview_open_viewer(path, png_probe, false, NULL);
 }
 
 static void gfx_anim_preview_audio_catalog(gfx_anim_preview_t *p)
@@ -410,11 +410,11 @@ static void gfx_anim_preview_audio_catalog(gfx_anim_preview_t *p)
 
 gfx_anim_preview_t *gfx_anim_preview_open_hw(const char *path, int png_probe)
 {
-   return gfx_anim_preview_open_internal(path, png_probe, true);
+   return gfx_anim_preview_open_viewer(path, png_probe, true, NULL);
 }
 
-static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
-      int png_probe, bool hardware)
+gfx_anim_preview_t *gfx_anim_preview_open_viewer(const char *path,
+      int png_probe, bool hardware, bool *audio_only)
 {
    enum image_type_enum type;
    gfx_anim_preview_t *p;
@@ -424,6 +424,8 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
    bool reserved;
    void *stream = NULL;
 
+   if (audio_only)
+      *audio_only = false;
    if (string_is_empty(path))
       return NULL;
 
@@ -557,6 +559,32 @@ static gfx_anim_preview_t *gfx_anim_preview_open_internal(const char *path,
          if (!data_transfer_window_extend(dt, avail))
             break;
       }
+#if defined(HAVE_RMP4) && defined(HAVE_RAAC)
+      /* Reuse the resident movie header on a failed viewer open. Never
+       * turn a movie with unsupported video into a music session. */
+      if (!stream && !need_more && audio_only && type == IMAGE_TYPE_MP4)
+      {
+         rmp4_t *m = rmp4_open_memory_avail(base, blen, avail, NULL, NULL, NULL);
+         if (m)
+         {
+            int i;
+            for (i = 0; i < rmp4_num_tracks(m); i++)
+            {
+               const rmp4_track *t = rmp4_get_track(m, i);
+               if (t && t->type == RMP4_TRACK_VIDEO)
+               {
+                  *audio_only = false;
+                  break;
+               }
+               if (t && t->type == RMP4_TRACK_AUDIO && t->codec == RMP4_CODEC_AAC)
+                  *audio_only = true;
+            }
+            rmp4_close(m);
+         }
+      }
+#else
+      (void)audio_only;
+#endif
       if (stream)
       {
          /* Restart the read frontier at the media floor and prime one

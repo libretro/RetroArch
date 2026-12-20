@@ -581,6 +581,10 @@ void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,
       unsigned gfx_thumbnail_upscale_threshold);
 
+void gfx_thumbnail_request_file_ex(
+      const char *file_path, gfx_thumbnail_t *thumbnail,
+      unsigned gfx_thumbnail_upscale_threshold, bool allow_music);
+
 /* Sends the stills asked for since the last call to the task queue,
  * in sets decoded across the cores at once. Called by a menu driver
  * at the end of a frame that may have asked for thumbnails; nothing
