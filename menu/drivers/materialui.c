@@ -4220,6 +4220,51 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 {
    switch (id)
    {
+      case MENU_ENUM_LABEL_SETTINGS_VIEWS_SETTINGS:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS:
+         return MUI_TEXTURE_CORE_OPTIONS;
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CORE:
+#ifdef HAVE_DYNAMIC
+      case MENU_ENUM_LABEL_CONTENT_SHOW_CONTENTLESS_CORES:
+#endif
+         return MUI_TEXTURE_CORES;
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT:
+         return MUI_TEXTURE_LOAD_CONTENT;
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC:
+      case MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC:
+#if defined(HAVE_CDROM) && defined(HAVE_LAKKA)
+      case MENU_ENUM_LABEL_MENU_SHOW_EJECT_DISC:
+#endif
+         return MUI_TEXTURE_DISK;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_HISTORY:
+         return MUI_TEXTURE_HISTORY;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES_FIRST:
+         return MUI_TEXTURE_ADD_TO_FAVORITES;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_IMAGES:
+         return MUI_TEXTURE_IMAGE;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_NETPLAY:
+         return MUI_TEXTURE_NETPLAY;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_ADD_ENTRY:
+         return MUI_TEXTURE_ADD;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_EXPLORE:
+         return MUI_TEXTURE_SEARCH;
+#ifdef HAVE_ONLINE_UPDATER
+      case MENU_ENUM_LABEL_MENU_SHOW_ONLINE_UPDATER:
+      case MENU_ENUM_LABEL_MENU_SHOW_CORE_UPDATER:
+         return MUI_TEXTURE_UPDATER;
+#endif
+      case MENU_ENUM_LABEL_MENU_SHOW_INFORMATION:
+         return MUI_TEXTURE_INFO;
+#if !TARGET_OS_IPHONE
+      case MENU_ENUM_LABEL_MENU_SHOW_QUIT_RETROARCH:
+         return MUI_TEXTURE_QUIT;
+      case MENU_ENUM_LABEL_MENU_SHOW_RESTART_RETROARCH:
+         return MUI_TEXTURE_RESTART;
+#endif
+      case MENU_ENUM_LABEL_MENU_SHOW_REBOOT:
+      case MENU_ENUM_LABEL_MENU_SHOW_SHUTDOWN:
+         return MUI_TEXTURE_POWER_MANAGEMENT;
       case MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE:
          return MUI_TEXTURE_USER_INTERFACE;
@@ -4229,9 +4274,11 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_FOLDER;
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_VIDEO:
          return MUI_TEXTURE_VIDEO;
       case MENU_ENUM_LABEL_AUDIO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_AUDIO:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_MUSIC:
          return MUI_TEXTURE_MUSIC;
       case MENU_ENUM_LABEL_INPUT_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_INPUT:
@@ -4247,6 +4294,8 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_DRIVERS;
       case MENU_ENUM_LABEL_PLAYLIST_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_PLAYLISTS:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLISTS:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLIST_TABS:
          return MUI_TEXTURE_PLAYLIST;
       case MENU_ENUM_LABEL_CORE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CORE:
@@ -4262,6 +4311,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_CAMERA;
       case MENU_ENUM_LABEL_CONFIGURATION_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CONFIGURATION:
+      case MENU_ENUM_LABEL_MENU_SHOW_CONFIGURATIONS:
          return MUI_TEXTURE_CONFIGURATIONS;
       case MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY:
@@ -4336,6 +4386,8 @@ static void materialui_compute_entries_box_default(
    categories = stack && stack->size && stack->list[0].type == MENU_SETTINGS
          && (stack->size == 1 || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR)
 #ifdef HAVE_TRANSLATE
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST_STR)
