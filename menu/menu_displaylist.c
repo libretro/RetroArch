@@ -3241,28 +3241,44 @@ end:
    return count;
 }
 
-/* Fetches a string representation of a backup
- * list entry timestamp.
- * Returns false in the event of an error */
+static INLINE void core_backup_write_pair(char *s, unsigned value)
+{
+   s[0] = (char)('0' + value / 10);
+   s[1] = (char)('0' + value % 10);
+}
+
 static size_t core_backup_list_get_entry_timestamp_str(
       const core_backup_list_entry_t *entry,
       enum core_backup_date_separator_type date_separator,
       char *s, size_t len)
 {
-   const char *format_str = "%04u-%02u-%02u %02u:%02u:%02u";
-   /* Get time format string */
+   const core_backup_list_date_t *d = &entry->date;
+   char sep = '-';
    if      (date_separator == CORE_BACKUP_DATE_SEPARATOR_SLASH)
-      format_str = "%04u/%02u/%02u %02u:%02u:%02u";
+      sep = '/';
    else if (date_separator == CORE_BACKUP_DATE_SEPARATOR_PERIOD)
-      format_str = "%04u.%02u.%02u %02u:%02u:%02u";
-   return snprintf(s, len,
-         format_str,
-         entry->date.year,
-         entry->date.month,
-         entry->date.day,
-         entry->date.hour,
-         entry->date.minute,
-         entry->date.second);
+      sep = '.';
+
+   /* Preserve minimum field widths for noncanonical archive names
+    * and snprintf truncation for short buffers. */
+   if (len < 20 || d->year > 9999 || d->month > 99 || d->day > 99
+         || d->hour > 99 || d->minute > 99 || d->second > 99)
+      return snprintf(s, len, "%04u%c%02u%c%02u %02u:%02u:%02u",
+            d->year, sep, d->month, sep, d->day,
+            d->hour, d->minute, d->second);
+
+   core_backup_write_pair(s,      d->year / 100);
+   core_backup_write_pair(s + 2,  d->year % 100);
+   s[4] = s[7] = sep;
+   core_backup_write_pair(s + 5,  d->month);
+   core_backup_write_pair(s + 8,  d->day);
+   s[10] = ' ';
+   core_backup_write_pair(s + 11, d->hour);
+   s[13] = s[16] = ':';
+   core_backup_write_pair(s + 14, d->minute);
+   core_backup_write_pair(s + 17, d->second);
+   s[19] = '\0';
+   return 19;
 }
 
 static unsigned menu_displaylist_parse_core_backup_list(
