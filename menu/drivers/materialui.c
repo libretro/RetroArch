@@ -3780,6 +3780,8 @@ static void materialui_render_messagebox(
       float icon_padding = 10 * scale_factor;
       float label_y      = row_y + icon_padding
             + ((mui->font_data.list.line_height + mui->margin) / 1.75f);
+      const char *ok_key = !text_only && buttons.count > 1
+            ? menu_dialog_legend(buttons.icon[1]) : NULL;
       int hover          = -1;
       unsigned b;
 
@@ -3830,7 +3832,8 @@ static void materialui_render_messagebox(
 
          if (buttons.icon[b] && !text_only
                && !menu_button_draw(NULL, p_disp, userdata, mui->font_data.list.font,
-                     menu_dialog_legend(buttons.icon[b]), row_y + dy + icon_padding, icon_x,
+                     b ? ok_key : menu_dialog_legend(buttons.icon[b]),
+                     row_y + dy + icon_padding, icon_x,
                      label_y + dy, icon_size, video_dims,
                      lit ? mui->colors.list_text_highlighted : mui->colors.list_text))
          {
