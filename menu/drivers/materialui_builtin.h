@@ -1360,7 +1360,12 @@ static void mui_icon_cursor_layer(uint32_t *out, const double (*v)[2], int n,
       {
          unsigned a = (unsigned)(area[x - 90] * 255 / 12 + .5);
          if (white)
-            out[y * 192 + x] |= a * 0x010101u;
+         {
+            /* Keep the interior pure white. Fade only on the outline
+             * side of the fill boundary. */
+            unsigned grey = a >= 128 ? 255 : a * 2;
+            out[y * 192 + x] |= grey * 0x010101u;
+         }
          else
             out[y * 192 + x] = a << 24;
       }
@@ -1369,13 +1374,14 @@ static void mui_icon_cursor_layer(uint32_t *out, const double (*v)[2], int n,
 
 static void mui_icon_pointer_icon(uint32_t *out)
 {
-   static const double border[][2] = {{31, 31.35},    {31.7, 30.96},  {32.96, 31.35},
-                                      {48.58, 45.95}, {48, 46.96},    {43.84, 48.7},
-                                      {46.25, 54.95}, {45.67, 55.46}, {39.14, 58.19},
-                                      {36.52, 51.58}, {31.73, 54.22}, {31, 53.42}};
-   static const double fill[][2] = {{33, 33.85}, {45.97, 45.98}, {41.25, 48.1},
-                                    {43.97, 54}, {40.06, 55.81}, {37.58, 49.94},
-                                    {33, 52.21}};
+   /* Parallel 45-degree edges and a constant-width stem. */
+   static const double border[][2] = {{31, 31.6}, {31.65, 30.96}, {32.6, 31.2},
+                                      {47.9, 46.5}, {47.7, 47.4}, {43.8, 49},
+                                      {46.2, 54.8}, {45.8, 55.6}, {39, 58.4},
+                                      {36.4, 52.1}, {31.8, 54}, {31, 53.5}};
+   static const double fill[][2] = {{33, 33.83}, {45.5, 46.33}, {41.33, 48},
+                                    {44, 54.33}, {40, 56}, {37.33, 49.67},
+                                    {33, 51.5}};
    static const unsigned char weight[19] = {
       1, 3, 5, 7, 11, 15, 20, 24, 27, 30, 27, 24, 20, 15, 11, 7, 5, 3, 1
    };
