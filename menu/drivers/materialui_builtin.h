@@ -1454,6 +1454,24 @@ static MUI_ICON_ATTR void mui_icon_category_clear(uint32_t *pixels)
       memmove(pixels + x, pixels, x * sizeof(*pixels));
 }
 
+/* Draw a six-pixel frame on a cleared 64x64 category mask. */
+static MUI_ICON_ATTR void mui_icon_category_frame(uint32_t *pixels,
+      int left, int top, int width, int height)
+{
+   int y;
+   for (y = 0; y < height; y++)
+   {
+      uint32_t *row = pixels + (top + y) * 64 + left;
+      if (y < 6 || y >= height - 6)
+         memset(row, 0xff, width * sizeof(*row));
+      else
+      {
+         memset(row, 0xff, 6 * sizeof(*row));
+         memset(row + width - 6, 0xff, 6 * sizeof(*row));
+      }
+   }
+}
+
 /* Four coverage samples per pixel, written directly to the upload mask.
  * Coordinates are quarter pixels relative to the centre of the icon. */
 static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
@@ -1777,30 +1795,34 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
    if (id == MUI_TEXTURE_MONITOR || id == MUI_TEXTURE_SCALING
          || id == MUI_TEXTURE_GAME_SCREENS || id == MUI_TEXTURE_STEREO)
    {
-      for (y = 0; y < 64; y++)
-         for (x = 0; x < 64; x++)
+      mui_icon_category_clear(pixels);
+      if (id == MUI_TEXTURE_MONITOR)
+      {
+         mui_icon_category_frame(pixels, 4, 8, 56, 40);
+         for (y = 48; y < 58; y++)
          {
-            int edge = MIN(x, 63 - x);
-            bool ink;
-            if (id == MUI_TEXTURE_MONITOR)
-               ink = (edge >= 4 && y >= 8 && y < 48
-                     && (edge < 10 || y < 14 || y >= 42))
-                  || (edge >= 28 && y >= 48 && y < 52)
-                  || (edge >= 18 && y >= 52 && y < 58);
-            else if (id == MUI_TEXTURE_SCALING)
-               ink = (x >= 4 && x < 60 && y >= 8 && y < 56
-                     && (edge < 10 || y < 14 || y >= 50))
-                  || (x >= 15 && x < 37 && y >= 29 && y < 45);
-            else if (id == MUI_TEXTURE_GAME_SCREENS)
-               ink = x >= 12 && x < 52 && (y >= 5 && y < 59)
-                  && (y < 29 || y >= 35)
-                  && (edge < 18 || y < 11 || y >= 53 || (y >= 23 && y < 41));
-            else
-               ink = (edge >= 3 && edge < 29 && y >= 19 && y < 45
-                     && (edge < 9 || edge >= 23 || y < 25 || y >= 39))
-                  || (edge >= 29 && y >= 23 && y < 29);
-            pixels[y * 64 + x] = ink ? 0xffffffffu : 0x00ffffffu;
+            int start = y < 52 ? 28 : 18;
+            memset(pixels + y * 64 + start, 0xff, (64 - 2 * start) * sizeof(*pixels));
          }
+      }
+      else if (id == MUI_TEXTURE_SCALING)
+      {
+         mui_icon_category_frame(pixels, 4, 8, 56, 48);
+         for (y = 29; y < 45; y++)
+            memset(pixels + y * 64 + 15, 0xff, 22 * sizeof(*pixels));
+      }
+      else if (id == MUI_TEXTURE_GAME_SCREENS)
+      {
+         mui_icon_category_frame(pixels, 12, 5, 40, 24);
+         mui_icon_category_frame(pixels, 12, 35, 40, 24);
+      }
+      else
+      {
+         mui_icon_category_frame(pixels, 3, 19, 26, 26);
+         mui_icon_category_frame(pixels, 35, 19, 26, 26);
+         for (y = 23; y < 29; y++)
+            memset(pixels + y * 64 + 29, 0xff, 6 * sizeof(*pixels));
+      }
       return;
    }
 
