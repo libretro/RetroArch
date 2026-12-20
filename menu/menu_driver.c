@@ -6051,7 +6051,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       rect(ctx, dims, x - 13 * u, y + u, 5 * u, 3 * u, color);
       return;
    }
-   if (id == MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP)
+   if (id == MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP || id == MENU_ENUM_LABEL_VIDEO_SKIP_DUPE_FRAMES)
    {
       /* One example of an omitted presentation, independent of cadence. */
       for (i = 0; i < 4; i++)
@@ -6060,8 +6060,15 @@ static void menu_diagram_draw(const menu_entry_t *entry,
          if (value && i == 2)
             rect(ctx, dims, left + u, y, 4 * u, u, idle);
          else
+         {
             menu_diagram_frame(ctx, dims, left, y - 2 * u,
                   6 * u, 5 * u, u, color, rect);
+            /* The core repeats the second frame. Matching marks show
+             * the repeated content even on a single-colour display. */
+            if (id == MENU_ENUM_LABEL_VIDEO_SKIP_DUPE_FRAMES)
+               rect(ctx, dims, left + (i ? (i == 3 ? 4 : 2) : 1) * u,
+                     y, u, u, color);
+         }
       }
       return;
    }
