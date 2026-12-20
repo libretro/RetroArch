@@ -7330,12 +7330,19 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       default:
          break;
    }
-   if (id == MENU_ENUM_LABEL_VIDEO_ROTATION)
+   if (id == MENU_ENUM_LABEL_VIDEO_ROTATION || id == MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE)
    {
-      menu_rotation_frame(ctx, dims, x - 8 * u, y, u, 0, color, rect);
+      unsigned base = 0;
+      unsigned turns = value;
+      if (id == MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE)
+      {
+         base = settings->uints.video_rotation & 3;
+         turns = base + (value ? retroarch_get_core_requested_rotation() : 0);
+      }
+      menu_rotation_frame(ctx, dims, x - 8 * u, y, u, base, color, rect);
       menu_diagram_arrow(ctx, dims, x, y, u, color, rect);
       menu_rotation_frame(ctx, dims, x + 8 * u, y, u,
-            value & 3, color, rect);
+            turns & 3, color, rect);
       return;
    }
    if (id == MENU_ENUM_LABEL_MENU_THUMBNAIL_PREVIEW_THREADS)
