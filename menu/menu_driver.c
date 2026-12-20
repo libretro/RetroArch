@@ -4240,6 +4240,8 @@ bool menu_is_grouped_settings_page(const char *page)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_FRAME_THROTTLE_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_DRIVER_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_PLAYLIST_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_CORE_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_CONFIGURATION_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_SAVING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
@@ -4511,6 +4513,45 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_PLAYLIST_USE_OLD_FORMAT:
       case MENU_ENUM_LABEL_PLAYLIST_COMPRESSION:
          return 55;
+
+      /* Core */
+      case MENU_ENUM_LABEL_CORE_MANAGER_LIST:
+#ifdef HAVE_CORE_SIGNATURES
+      case MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK:
+#endif
+#ifdef HAVE_ONLINE_UPDATER
+      case MENU_ENUM_LABEL_UPDATER_SETTINGS:
+#endif
+         return 56;
+      case MENU_ENUM_LABEL_CORE_FIRMWARE_NOTIFICATION_ENABLE:
+      case MENU_ENUM_LABEL_CORE_INFO_CACHE_ENABLE:
+      case MENU_ENUM_LABEL_CORE_INFO_SAVESTATE_BYPASS:
+         return 57;
+      case MENU_ENUM_LABEL_SYSTEMFILES_IN_CONTENT_DIR_ENABLE:
+      case MENU_ENUM_LABEL_CORE_OPTION_CATEGORY_ENABLE:
+         return 58;
+      case MENU_ENUM_LABEL_DRIVER_SWITCH_ENABLE:
+      case MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE:
+      case MENU_ENUM_LABEL_VIDEO_SHARED_CONTEXT:
+         return 59;
+      case MENU_ENUM_LABEL_DUMMY_ON_CORE_SHUTDOWN:
+#ifndef HAVE_DYNAMIC
+      case MENU_ENUM_LABEL_ALWAYS_RELOAD_CORE_ON_RUN_CONTENT:
+#endif
+         return 60;
+
+      /* Configuration */
+      case MENU_ENUM_LABEL_CONFIG_SAVE_ON_EXIT:
+      case MENU_ENUM_LABEL_REMAP_SAVE_ON_EXIT:
+         return 61;
+      case MENU_ENUM_LABEL_GAME_SPECIFIC_OPTIONS:
+      case MENU_ENUM_LABEL_AUTO_OVERRIDES_ENABLE:
+      case MENU_ENUM_LABEL_AUTO_REMAPS_ENABLE:
+      case MENU_ENUM_LABEL_INITIAL_DISK_CHANGE_ENABLE:
+         return 62;
+      case MENU_ENUM_LABEL_CONFIG_SAVE_MINIMAL:
+      case MENU_ENUM_LABEL_GLOBAL_CORE_OPTIONS:
+         return 63;
       default:
          return 7;
    }
