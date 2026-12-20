@@ -9644,22 +9644,21 @@ static bool config_load_file(const char *path, settings_t *settings)
 static bool config_video_screen_prefs_path(char *s, size_t len,
       const char *library_name, bool make_dir)
 {
-   char *config_directory;
-   if (!library_name || !*library_name)
+   size_t used;
+   if (!library_name || !*library_name || !len)
       return false;
-   if (!(config_directory = (char*)malloc(DIR_MAX_LENGTH)))
-      return false;
-   fill_pathname_application_special(config_directory,
-         DIR_MAX_LENGTH, APPLICATION_SPECIAL_DIRECTORY_CONFIG);
-   if (make_dir)
-   {
-      fill_pathname_join_special(s, config_directory, library_name, len);
-      if (!path_is_directory(s))
-         path_mkdir(s);
-   }
-   fill_pathname_join_special_ext(s, config_directory, library_name,
-         library_name, ".screens.cfg", len);
-   free(config_directory);
+
+   /* Build the core directory once, then append the file in place. */
+   *s = '\0';
+   fill_pathname_application_special(s,
+         len < DIR_MAX_LENGTH ? len : DIR_MAX_LENGTH,
+         APPLICATION_SPECIAL_DIRECTORY_CONFIG);
+   fill_pathname_join(s, s, library_name, len);
+   if (make_dir && !path_is_directory(s))
+      path_mkdir(s);
+   used = fill_pathname_join(s, s, library_name, len);
+   if (used < len)
+      strlcpy_lit(s + used, ".screens.cfg", len - used);
    return true;
 }
 
