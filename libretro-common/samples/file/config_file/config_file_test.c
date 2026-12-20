@@ -2156,11 +2156,17 @@ static void test_config_include_batches(void)
    { test_io_read_file, test_io_free_file, NULL };
    config_file_t *cfg;
    char *dumped;
-   char *text = (char*)malloc(64 * 40);
+   char *text = (char*)malloc(65536 + 64 * 41);
    size_t len = 0;
    unsigned i;
    if (!text)
       abort();
+   /* The first path exceeds the compact length cache. Its original
+    * spelling must survive even when resolution uses a shorter buffer. */
+   len = snprintf(text, 64, "#include \"");
+   memset(text + len, 'x', 65536);
+   len += 65536;
+   len += snprintf(text + len, 64, "\"\n");
    /* Cross multiple block boundaries. The nested directives in
     * sub.cfg must load their settings but stay out of this dump. */
    for (i = 0; i < 39; i++)

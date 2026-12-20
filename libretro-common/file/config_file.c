@@ -70,9 +70,11 @@ struct config_include_path
 struct config_include_list
 {
    struct config_include_list *next;
-   unsigned used;
-   unsigned cap;
-   struct config_include_path paths[1]; /* over-allocated to cap */
+   const char *path;
+   uint16_t len; /* Zero means the first path length did not fit. */
+   uint8_t used;
+   uint8_t cap;
+   /* Additional config_include_path records follow this header. */
 };
 
 /* C-locale isgraph(): true for 0x21..0x7e, i.e. printable ASCII
@@ -879,22 +881,22 @@ static void config_file_get_realpath(char *s, size_t len,
 }
 
 static void config_file_add_sub_conf(config_file_t *conf, const char *path,
-      size_t len, bool borrow)
+      size_t len, bool borrow, const char *end)
 {
    struct config_include_list *block = conf->includes_tail;
    if (!borrow || !block || block->used == block->cap)
    {
       unsigned cap = 1;
       size_t bytes;
-      /* Grow borrowed path batches gradually. Cap the unused space
-       * on the last block and retry a single record on allocation failure. */
-      if (borrow)
+      /* A final directive needs only the header. Otherwise grow
+       * borrowed batches gradually, up to 16 paths per block. */
+      if (borrow && end && end[1])
       {
          cap = 2;
          if (block && block != conf->includes)
             cap = block->cap < 16 ? block->cap * 2 : 16;
       }
-      bytes = sizeof(*block) + (cap - 1) * sizeof(block->paths[0]);
+      bytes = sizeof(*block) + (cap - 1) * sizeof(struct config_include_path);
       if (!borrow)
       {
          if (len >= (size_t)-1 - bytes)
@@ -910,23 +912,30 @@ static void config_file_add_sub_conf(config_file_t *conf, const char *path,
       if (!block)
          return;
       block->next = NULL;
-      block->used = 0;
-      block->cap  = cap;
+      block->used = 1;
+      block->cap  = (uint8_t)cap;
       /* A caller buffer or stream window can disappear immediately. */
       if (!borrow)
       {
          memcpy(block + 1, path, len + 1);
          path = (const char*)(block + 1);
       }
+      block->path = path;
+      block->len  = config_file_cache_len(len);
       if (conf->includes_tail)
          conf->includes_tail->next = block;
       else
          conf->includes = block;
       conf->includes_tail = block;
    }
-   block->paths[block->used].path = path;
-   block->paths[block->used].len  = len;
-   block->used++;
+   else
+   {
+      struct config_include_path *paths =
+            (struct config_include_path*)(block + 1);
+      paths[block->used - 1].path = path;
+      paths[block->used - 1].len  = len;
+      block->used++;
+   }
 }
 
 size_t config_file_add_reference(config_file_t *conf, char *path)
@@ -1320,7 +1329,7 @@ static bool config_file_parse_line(config_file_t *conf,
          /* Only the top-level file writes its directives back. */
          if (!conf->include_depth)
             config_file_add_sub_conf(conf, value, len,
-                  (p_opts & CONFIG_FILE_PARSE_BORROW) != 0);
+                  (p_opts & CONFIG_FILE_PARSE_BORROW) != 0, end);
          config_file_load_include(conf, value, len, cb, scratch);
       }
       else if (!strncmp(comment, "reference ", sizeof("reference ") - 1))
@@ -3079,12 +3088,21 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
     * any custom-set values */
    while (includes)
    {
-      unsigned i;
-      for (i = 0; i < includes->used; i++)
+      const struct config_include_path *paths =
+            (const struct config_include_path*)(includes + 1);
+      const char *path = includes->path;
+      size_t len = includes->len ? includes->len : strlen(path);
+      unsigned i = 0;
+      for (;;)
+      {
          config_file_dump_line(buf,
                "#include \"", STRLEN_CONST("#include \""),
-               includes->paths[i].path, includes->paths[i].len,
-               "\"\n", STRLEN_CONST("\"\n"));
+               path, len, "\"\n", STRLEN_CONST("\"\n"));
+         if (++i == includes->used)
+            break;
+         path = paths[i - 1].path;
+         len  = paths[i - 1].len;
+      }
       includes = includes->next;
    }
 
