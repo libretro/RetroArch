@@ -2957,7 +2957,7 @@ static void xmb_test_submenu_motion(void)
    menu->selection_ptr = saved_selection; menu->entries.begin = saved_begin;
 }
 
-static float reversal_x[4], reversal_alpha[4];
+static float reversal_x[4], reversal_y[4], reversal_alpha[4];
 
 static void xmb_test_reversal_draw(gfx_display_ctx_draw_t *draw,
       void *userdata, unsigned dims)
@@ -2970,6 +2970,8 @@ static void xmb_test_reversal_draw(gfx_display_ctx_draw_t *draw,
       if (draw->texture == textures[i])
       {
          reversal_x[i] = VIDEO_POS_X(draw->pos);
+         reversal_y[i] = VIDEO_SCALE_H(dims) - VIDEO_POS_Y(draw->pos)
+            - VIDEO_SCALE_H(draw->dims) * 0.5f;
          reversal_alpha[i] = draw->coords->color[3];
       }
 }
@@ -3014,7 +3016,8 @@ static void xmb_test_submenu_reversal(void)
       handle.x = -220; handle.alpha = 0.8f;
       handle.icon_size = 100; handle.icon_spacing_vertical = 60;
       handle.icon_spacing_horizontal = 200; handle.margins_screen_left = 200;
-      handle.active_item_factor = 2; handle.items_passive_alpha = 0.5f;
+      handle.active_item_factor = 2; handle.under_item_offset = 3;
+      handle.items_passive_alpha = 0.5f;
       for (i = 0; i < 4; i++)
       {
          surfaces[i].handle = handles[i];
@@ -3025,9 +3028,7 @@ static void xmb_test_submenu_reversal(void)
          handle.parent_icons[base_depth - 2 + i].count = 2;
          handle.parent_icons[base_depth - 2 + i].icons[0].enum_idx = i
             ? MENU_ENUM_LABEL_AUDIO_SETTINGS : MENU_ENUM_LABEL_VIDEO_SETTINGS;
-         handle.parent_icons[base_depth - 2 + i].icons[0].y = 2;
          handle.parent_icons[base_depth - 2 + i].icons[1].type = i ? FILE_TYPE_PLAIN : FILE_TYPE_DIRECTORY;
-         handle.parent_icons[base_depth - 2 + i].icons[1].y = 4;
       }
       gfx_animation_update(now += 1000000, false, 1, video.dims);
       stack.size = base_depth + 1;
@@ -3073,6 +3074,67 @@ static void xmb_test_submenu_reversal(void)
    display->dispctx = saved_backend;
    menu->entries.list = saved_list;
    menu->selection_ptr = saved_selection; menu->entries.begin = saved_begin;
+}
+
+static void xmb_test_parent_reflow(void)
+{
+   static xmb_handle_t handle;
+   static gfx_surface_t surfaces[3];
+   static struct item_file rows[3];
+   static menu_file_list_cbs_t cbs;
+   file_list_t list = {0};
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = display->dispctx;
+   video_frame_info_t video = {0};
+   math_matrix_4x4 matrix;
+   unsigned depth;
+   backend.draw = xmb_test_reversal_draw;
+   backend.handles_transform = true;
+   display->dispctx = &backend;
+   surfaces[0].handle = 111; surfaces[1].handle = 444; surfaces[2].handle = 555;
+   cbs.enum_idx = MENU_ENUM_LABEL_VIDEO_SETTINGS;
+   rows[0].type = FILE_TYPE_DIRECTORY;
+   rows[1].actiondata = &cbs;
+   rows[2].type = FILE_TYPE_PLAIN;
+   list.list = rows; list.size = 3;
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   for (depth = 1; depth <= 2; depth++)
+   {
+      memset(&handle, 0, sizeof(handle));
+      handle.tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
+      handle.use_ps3_layout = handle.show_horizontal_list = true;
+      handle.alpha = 1; handle.icon_size = 100;
+      handle.icon_spacing_vertical = 64;
+      handle.icon_spacing_horizontal = 200; handle.margins_screen_left = 200;
+      handle.margins_screen_top = 200;
+      handle.active_item_factor = 3; handle.under_item_offset = 5;
+      handle.above_item_offset = -1; handle.above_subitem_offset = 1.5f;
+      handle.textures.list[XMB_TEXTURE_VIDEO] = &surfaces[0];
+      handle.textures.list[XMB_TEXTURE_FOLDER] = &surfaces[1];
+      handle.textures.list[XMB_TEXTURE_FILE] = &surfaces[2];
+      handle.depth = depth;
+      xmb_cache_parent_icons(&handle, &list, 1, depth);
+      handle.depth = depth + 1; handle.submenu_from_depth = depth;
+      /* The live layout changes without rebuilding the retained semantic rows. */
+      handle.active_item_factor = 2; handle.under_item_offset = 3;
+      handle.above_item_offset = -0.5f; handle.above_subitem_offset = 1;
+      handle.icon_spacing_vertical = 80;
+      handle.submenu_reversing = true; handle.submenu_progress = 0.25f;
+      xmb_refresh_horizontal_offsets(&handle);
+      CHECK(!handle.submenu_reversing && handle.submenu_progress == 1,
+            "layout refresh retires interrupted parent motion");
+      memset(reversal_alpha, 0, sizeof(reversal_alpha));
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+      CHECK(reversal_alpha[0] > 0 && fabsf(reversal_y[0] - 360) <= 1,
+            "retained selected parent follows the live active-row anchor");
+      CHECK(reversal_alpha[2] > 0 && fabsf(reversal_y[2] - (depth == 1 ? 80 : 200)) <= 1,
+            "retained rows above selection use the original parent list depth and live spacing");
+      CHECK(reversal_alpha[3] > 0 && fabsf(reversal_y[3] - 520) <= 1,
+            "retained rows below selection follow the live under-item spacing");
+   }
+   display->dispctx = saved;
 }
 
 static void xmb_test_selection_glow(void)
@@ -3791,6 +3853,7 @@ int main(int argc, char **argv)
    xmb_test_button_labels();
    xmb_test_submenu_motion();
    xmb_test_submenu_reversal();
+   xmb_test_parent_reflow();
    xmb_free(xmb);
    free(xmb);
    file_list_deinitialize(&list);

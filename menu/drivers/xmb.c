@@ -440,7 +440,6 @@ typedef struct
 {
    enum msg_hash_enums enum_idx;
    unsigned type;
-   float y;
 } xmb_parent_icon_t;
 
 typedef struct
@@ -848,6 +847,19 @@ static INLINE float xmb_item_y(const xmb_handle_t *xmb,
       return icon_spacing_vertical    * xmb->active_item_factor;
 
    return icon_spacing_vertical       * (i - (int)current + xmb->under_item_offset);
+}
+
+/* Retained rows keep their list depth but follow the live layout geometry. */
+static INLINE float xmb_parent_item_y(const xmb_handle_t *xmb,
+      const xmb_parent_icons_t *parent, unsigned i, unsigned depth)
+{
+   float offset = xmb->under_item_offset;
+   if (i == parent->selected)
+      return xmb->icon_spacing_vertical * xmb->active_item_factor;
+   if (i < parent->selected)
+      offset = !xmb->show_horizontal_list || depth > 1
+         ? xmb->above_subitem_offset : xmb->above_item_offset;
+   return xmb->icon_spacing_vertical * ((int)i - (int)parent->selected + offset);
 }
 
 static INLINE bool xmb_row_contains_y(const xmb_handle_t *xmb,
@@ -11611,7 +11623,8 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
       const xmb_parent_icon_t *row = &parent->icons[i];
       bool selected = i == parent->selected;
       float x = centre + (selected ? shift : passive_shift);
-      float row_y = xmb->margins_screen_top + row->y * xmb->icon_spacing_vertical;
+      float row_y = xmb->margins_screen_top
+            + xmb_parent_item_y(xmb, parent, i, slot + 1);
       if (selected == backdrop)
          continue;
       icon = xmb_icon_get_id(xmb, NULL, NULL, row->enum_idx, "", "",
@@ -11640,7 +11653,8 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
             bool selected = i == previous->selected;
             float x = centre + distance * motion.shift * (selected ? 1 : 0.4f);
             float row_y = selected ? y
-               : xmb->margins_screen_top + row->y * xmb->icon_spacing_vertical;
+               : xmb->margins_screen_top + xmb_parent_item_y(xmb, previous, i,
+                     (unsigned)xmb->submenu_from_depth - 1);
             if (selected == backdrop)
                continue;
             icon = xmb_icon_get_id(xmb, NULL, NULL, row->enum_idx, "", "",
@@ -13336,8 +13350,6 @@ static void xmb_cache_parent_icons(xmb_handle_t *xmb, const file_list_t *list,
       xmb_parent_icon_t *icon = &parent->icons[parent->count++];
       icon->enum_idx = cbs ? cbs->enum_idx : MSG_UNKNOWN;
       icon->type = list->list[i].type;
-      icon->y = xmb->icon_spacing_vertical > 0
-            ? xmb_item_y(xmb, (int)i, selection) / xmb->icon_spacing_vertical : 0;
    }
 }
 
