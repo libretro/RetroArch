@@ -1861,8 +1861,14 @@ bool config_file_stream_push(config_file_stream_t *stream,
          slice = cut = (size_t)(end - src) + 1;
       }
       else
+      {
+         /* Skip long suffixes a block at a time before locating
+          * the last newline within the remaining bytes. */
+         while (cut >= 128 && !memchr(src + cut - 128, '\n', 128))
+            cut -= 128;
          while (cut && src[cut - 1] != '\n')
             cut--;
+      }
       if (cut)
       {
          if (!config_file_stream_copy(stream, src, cut))
@@ -1874,6 +1880,10 @@ bool config_file_stream_push(config_file_stream_t *stream,
             return false;
          }
          stream->len = 0;
+         /* Within this packet, leave the partial line in place
+          * for the next slice instead of copying it separately. */
+         if (slice < len)
+            slice = cut;
       }
       if (slice > cut && !config_file_stream_copy(stream,
             src + cut, slice - cut))
