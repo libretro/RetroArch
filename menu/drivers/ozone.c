@@ -9434,16 +9434,13 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
          /* Too wide even so: one under another, with their icons */
          if (row_need > row_max)
          {
+            int widest_label = label_w[0];
             text_only    = false;
             stacked      = true;
-            row_need     = 0;
-            for (b = 0; b < buttons.count; b++)
-            {
-               button_w[b] = label_w[b] + (int)(icon_padding * 4)
-                  + (int)icon_size;
-               if (row_need < button_w[b])
-                  row_need = button_w[b];
-            }
+            for (b = 1; b < buttons.count; b++)
+               widest_label = MAX(widest_label, label_w[b]);
+            row_need = MAX(0, widest_label + (int)(icon_padding * 4)
+                  + (int)icon_size);
             stack_h      = (int)(icon_size + icon_padding * 2)
                   * (int)(buttons.count - 1);
          }

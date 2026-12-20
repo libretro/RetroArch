@@ -3499,21 +3499,17 @@ static void materialui_render_messagebox(
           * end past its button */
          if (row_need > row_max)
          {
+            int widest_label = label_w[0];
             text_only    = false;
             stacked      = true;
-            row_need     = 0;
             if (row_max < usable_width)
-               row_max   = usable_width;
-            for (b = 0; b < buttons.count; b++)
-               if (label_w[b] + icon_padding * 2 + icon_size > row_max)
-                  text_only = true;
-            for (b = 0; b < buttons.count; b++)
-            {
-               button_w[b] = label_w[b] + (int)(icon_padding * 4)
-                  + (text_only ? 0 : (int)icon_size);
-               if (row_need < button_w[b])
-                  row_need = button_w[b];
-            }
+               row_max = usable_width;
+            for (b = 1; b < buttons.count; b++)
+               widest_label = MAX(widest_label, label_w[b]);
+            if (widest_label + icon_padding * 2 + icon_size > row_max)
+               text_only = true;
+            row_need = MAX(0, widest_label + (int)(icon_padding * 4)
+                  + (text_only ? 0 : (int)icon_size));
          }
       }
       row_h              = (int)(icon_size + icon_padding * 2);

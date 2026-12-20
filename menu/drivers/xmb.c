@@ -1647,19 +1647,15 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
           * unless a label would then end past its button */
          if (row_need > row_max)
          {
+            int widest_label = label_w[0];
             text_only    = menu_st->legend_pointer;
             stacked      = true;
-            row_need     = 0;
-            for (b = 0; b < buttons.count; b++)
-               if (label_w[b] + icon_padding * 2 + legend_width > row_max)
-                  text_only = true;
-            for (b = 0; b < buttons.count; b++)
-            {
-               button_w[b] = label_w[b] + (int)(icon_padding * 4)
-                  + (text_only ? 0 : (int)legend_width);
-               if (row_need < button_w[b])
-                  row_need = button_w[b];
-            }
+            for (b = 1; b < buttons.count; b++)
+               widest_label = MAX(widest_label, label_w[b]);
+            if (widest_label + icon_padding * 2 + legend_width > row_max)
+               text_only = true;
+            row_need = MAX(0, widest_label + (int)(icon_padding * 4)
+                  + (text_only ? 0 : (int)legend_width));
          }
       }
       cursor_h           = (int)(icon_size + icon_padding * 2);
