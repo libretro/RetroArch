@@ -2174,45 +2174,103 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
    if (id == MUI_TEXTURE_SPEAKER || id == MUI_TEXTURE_MICROPHONE)
    {
-      /* Mirror the speaker vertically and the microphone horizontally.
-       * Use eighth-pixel units for 4x4 coverage of the curved edges. */
       bool speaker = id == MUI_TEXTURE_SPEAKER;
-      for (y = 0; y < 64; y++)
-         for (x = 0; x < 32; x++)
+      /* Squared radii in eighth-pixel units, from the centre out. */
+      static const int waves[] = {112 * 112, 152 * 152, 208 * 208, 248 * 248};
+      static const int mic[] = {80 * 80, 128 * 128, 168 * 168};
+      const int *edges = speaker ? waves : mic;
+      int radius = speaker ? 31 : 21;
+      int outer2 = speaker ? waves[sizeof(waves) / sizeof(*waves) - 1]
+                           : mic[sizeof(mic) / sizeof(*mic) - 1];
+      mui_icon_category_clear(pixels);
+      if (speaker)
+      {
+         /* The cone's diagonal covers six of sixteen samples. */
+         for (y = 0; y < 24; y++)
          {
-            int dx, dy;
-            unsigned hits = 0;
+            uint32_t *row = pixels + (32 + y) * 64;
+            int start = y < 9 ? 4 : y + 6;
+            if (y >= 9)
+               row[start - 1] = 0x60ffffffu;
+            memset(row + start, 0xff, (29 - start) * sizeof(*row));
+         }
+      }
+      else
+      {
+         /* Straight capsule walls and cradle arms. */
+         for (y = 14; y < 29; y++)
+         {
+            uint32_t *row = pixels + y * 64;
+            memset(row + 22, 0xff, 20 * sizeof(*row));
+            if (y >= 24)
+            {
+               memset(row + 11, 0xff, 5 * sizeof(*row));
+               memset(row + 48, 0xff, 5 * sizeof(*row));
+            }
+         }
+      }
+
+      /* Sample the curved parts in eighth-pixel units. */
+      for (y = 0; y < radius; y++)
+      {
+         unsigned band = 0;
+         for (x = speaker ? y : 0; x < radius; x++)
+         {
+            int x0 = 8 * x + 1;
+            int y0 = 8 * y + 1;
+            int near2 = x0 * x0 + y0 * y0;
+            int far2 = near2 + 12 * (x0 + y0 + 6);
+            unsigned hits = 16;
             uint32_t color;
-            for (dy = 8 * y + 1; dy < 8 * (y + 1); dy += 2)
-               for (dx = 8 * x + 1; dx < 8 * (x + 1); dx += 2)
-               {
-                  if (speaker)
+            bool hole;
+            if (near2 >= outer2)
+               break;
+
+            /* Each row moves outwards. The bands alternate between
+             * transparent and solid, starting inside the mic capsule
+             * or in the gap before the first sound wave. */
+            while (near2 >= edges[band])
+               band++;
+            hole = (band & 1) != speaker;
+            /* The sample grid can cross at most one boundary. */
+            if (far2 >= edges[band])
+            {
+               int dx, dy;
+               hits = 0;
+               for (dy = y0; dy <= y0 + 6; dy += 2)
+                  for (dx = x0; dx <= x0 + 6; dx += 2)
                   {
-                     int d = dy - 8 * 27;
-                     int r2 = d * d + dx * dx;
-                     if ((dy >= 8 * 4 && dy < 8 * 29
-                              && (dx < 8 * 9 || dx < dy - 8 * 5))
-                           || (d > dx && ((r2 >= 112 * 112 && r2 < 152 * 152)
-                              || (r2 >= 208 * 208 && r2 < 248 * 248))))
-                        hits++;
+                     bool inside = dx * dx + dy * dy < edges[band];
+                     hits += (inside != hole) && (!speaker || dx > dy);
                   }
-                  else
-                  {
-                     int d = dy - 8 * 29;
-                     int cap = dy < 112 ? 112 - dy : (d > 0 ? d : 0);
-                     int r2 = dx * dx + (d > 0 ? d * d : 0);
-                     if (dx * dx + cap * cap < 80 * 80
-                           || (dy >= 8 * 24 && r2 >= 128 * 128 && r2 < 168 * 168)
-                           || (dy >= 8 * 49 && dy < 8 * 59 && dx < 8 * 3)
-                           || (dy >= 8 * 55 && dy < 8 * 60 && dx < 8 * 12))
-                        hits++;
-                  }
-               }
+            }
+            else if (hole)
+               continue;
+            else if (speaker && x == y)
+               hits = 6;
+            if (!hits)
+               continue;
             color = 0x00ffffffu | (((hits * 255 + 8) / 16) << 24);
             if (speaker)
-               pixels[(31 - x) * 64 + y] = pixels[(32 + x) * 64 + y] = color;
+               pixels[(32 + y) * 64 + 27 + x] = color;
             else
-               pixels[y * 64 + 31 - x] = pixels[y * 64 + 32 + x] = color;
+            {
+               if (y < 10 && x < 10)
+                  pixels[(13 - y) * 64 + 31 - x] =
+                        pixels[(13 - y) * 64 + 32 + x] = color;
+               pixels[(29 + y) * 64 + 31 - x] =
+                     pixels[(29 + y) * 64 + 32 + x] = color;
+            }
+         }
+      }
+      if (speaker)
+         for (y = 0; y < 31; y++)
+            memcpy(pixels + (31 - y) * 64, pixels + (32 + y) * 64, 64 * sizeof(*pixels));
+      else
+         for (y = 49; y < 60; y++)
+         {
+            int width = y < 55 ? 3 : 12;
+            memset(pixels + y * 64 + 32 - width, 0xff, 2 * width * sizeof(*pixels));
          }
       return;
    }
