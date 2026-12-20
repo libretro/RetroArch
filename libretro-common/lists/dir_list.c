@@ -335,8 +335,10 @@ void dir_list_sort_keys_free(struct string_list *list,
     * whole: all, in whatever order the sort has left them. */
    if (list)
       for (i = 0; i < keys->filled && i < list->size; i++)
-         memcpy(&list->elems[i].data, list->elems[i].data - sizeof(char*),
-               sizeof(char*));
+      {
+         const char *key = list->elems[i].data;
+         memcpy(&list->elems[i].data, key - sizeof(char*), sizeof(char*));
+      }
    free(keys);
 }
 
