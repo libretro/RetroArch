@@ -8584,112 +8584,35 @@ static void ozone_draw_thumbnail_bar(
 
       if (scroll_content_metadata)
       {
-         /* Entry enumeration */
+         const char *fields[4];
+         unsigned count = 0;
+         unsigned field;
          if (show_entry_idx)
-         {
-            ticker_buf[0] = '\0';
-
-            if (use_smooth_ticker)
-            {
-               ticker_smooth.src_str = ozone->selection_entry_enumeration;
-               gfx_animation_ticker_smooth(&ticker_smooth);
-            }
-            else
-            {
-               ticker.str = ozone->selection_entry_enumeration;
-               gfx_animation_ticker(&ticker);
-            }
-
-            ozone_content_metadata_line(
-                  video_dims,
-                  ozone,
-                  &y,
-                  ticker_x_offset + column_x,
-                  ticker_buf,
-                  text_color,
-                  1);
-         }
-
-         /* Core association */
+            fields[count++] = ozone->selection_entry_enumeration;
          if (show_entry_core)
-         {
-            ticker_buf[0] = '\0';
-
-            if (use_smooth_ticker)
-            {
-               ticker_smooth.src_str = ozone->selection_core_name;
-               gfx_animation_ticker_smooth(&ticker_smooth);
-            }
-            else
-            {
-               ticker.str = ozone->selection_core_name;
-               gfx_animation_ticker(&ticker);
-            }
-
-            ozone_content_metadata_line(
-                  video_dims,
-                  ozone,
-                  &y,
-                  ticker_x_offset + column_x,
-                  ticker_buf,
-                  text_color,
-                  1);
-         }
-
-         /* Playtime
-          * Note: It is essentially impossible for this string
-          * to exceed the width of the sidebar, but since we
-          * are ticker-texting everything else, we include this
-          * by default */
+            fields[count++] = ozone->selection_core_name;
          if (show_entry_playtime)
-         {
-            ticker_buf[0] = '\0';
-
-            if (use_smooth_ticker)
-            {
-               ticker_smooth.src_str = ozone->selection_playtime;
-               gfx_animation_ticker_smooth(&ticker_smooth);
-            }
-            else
-            {
-               ticker.str = ozone->selection_playtime;
-               gfx_animation_ticker(&ticker);
-            }
-
-            ozone_content_metadata_line(
-                  video_dims,
-                  ozone,
-                  &y,
-                  ticker_x_offset + column_x,
-                  ticker_buf,
-                  text_color,
-                  1);
-         }
-
-         /* Last played */
+            fields[count++] = ozone->selection_playtime;
          if (show_entry_last_played)
-         {
-            ticker_buf[0] = '\0';
+            fields[count++] = ozone->selection_lastplayed;
 
+         for (field = 0; field < count; field++)
+         {
+            const char *text;
+            ticker_buf[0] = '\0';
             if (use_smooth_ticker)
             {
-               ticker_smooth.src_str = ozone->selection_lastplayed;
-               gfx_animation_ticker_smooth(&ticker_smooth);
+               ticker_smooth.src_str = fields[field];
+               gfx_animation_ticker_smooth_view(&ticker_smooth, &text);
             }
             else
             {
-               ticker.str = ozone->selection_lastplayed;
-               gfx_animation_ticker(&ticker);
+               ticker.str = fields[field];
+               gfx_animation_ticker_view(&ticker, &text);
             }
 
-            ozone_content_metadata_line(
-                  video_dims,
-                  ozone,
-                  &y,
-                  ticker_x_offset + column_x,
-                  ticker_buf,
-                  text_color,
-                  1);
+            ozone_content_metadata_line(video_dims, ozone, &y,
+                  ticker_x_offset + column_x, text, text_color, 1);
          }
       }
       else
