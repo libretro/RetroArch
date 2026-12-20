@@ -1143,17 +1143,11 @@ static bool path_relative_split(const char *path, const char *base,
    return true;
 }
 
-size_t path_relative_to(char *s,
-      const char *path, const char *base, size_t len)
+static size_t path_relative_join(char *s, const char *trimmed_path,
+      const char *trimmed_base, size_t len)
 {
    size_t i;
    size_t _len;
-   const char *trimmed_path, *trimmed_base;
-
-   /* For different drives, return absolute path */
-   if (!path_relative_split(path, base, &trimmed_path, &trimmed_base))
-      return strlcpy(s, path, len);
-
    /* Each segment of base turns into ".." */
    _len = 0;
    for (i = 0; trimmed_base[i]; i++)
@@ -1172,6 +1166,18 @@ size_t path_relative_to(char *s,
 
    _len += strlcpy(s + _len, trimmed_path, len - _len);
    return _len;
+}
+
+size_t path_relative_to(char *s,
+      const char *path, const char *base, size_t len)
+{
+   const char *trimmed_path, *trimmed_base;
+
+   /* For different drives, return absolute path */
+   if (!path_relative_split(path, base, &trimmed_path, &trimmed_base))
+      return strlcpy(s, path, len);
+
+   return path_relative_join(s, trimmed_path, trimmed_base, len);
 }
 
 /**
@@ -1642,28 +1648,44 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    }
 #endif
 
-   /* Both working paths on the heap, to keep the frame within the
-    * 2 KiB thread-stack budget. */
-   paths    = (char*)malloc(2 * PATH_MAX_LENGTH);
-   abs_path = paths;
-   if (!abs_path)
+   /* Absolute inputs need only their clipped lengths. Relative
+    * joins and special path expansion need two full work areas. */
+   if (absolute)
    {
-      if (len)
-         *s = '\0';
-      return 0;
-   }
-   ref_path = abs_path + PATH_MAX_LENGTH;
-
-   /* Plain relative paths can be joined directly from the input. */
-   if (!relative)
-   {
-      fill_pathname_expand_special(abs_path, in_path, PATH_MAX_LENGTH);
+      size_t n = strlen(in_path);
+      size_t m = strlen(in_refpath);
+      if (n >= PATH_MAX_LENGTH)
+         n = PATH_MAX_LENGTH - 1;
+      if (m >= PATH_MAX_LENGTH)
+         m = PATH_MAX_LENGTH - 1;
+      paths = (char*)malloc(n + m + 2);
+      if (!paths)
+         goto error;
+      abs_path = paths;
+      ref_path = paths + n + 1;
+      memcpy(abs_path, in_path, n);
+      abs_path[n] = '\0';
+      memcpy(ref_path, in_refpath, m);
+      ref_path[m] = '\0';
       pathname_conform_slashes_to_os(abs_path);
-      if (!path_is_absolute(abs_path))
-         relative = abs_path;
    }
-
-   strlcpy(ref_path, in_refpath, PATH_MAX_LENGTH);
+   else
+   {
+      paths = (char*)malloc(2 * PATH_MAX_LENGTH);
+      if (!paths)
+         goto error;
+      abs_path = paths;
+      ref_path = paths + PATH_MAX_LENGTH;
+      /* Plain relative paths can be joined directly from the input. */
+      if (!relative)
+      {
+         fill_pathname_expand_special(abs_path, in_path, PATH_MAX_LENGTH);
+         pathname_conform_slashes_to_os(abs_path);
+         if (!path_is_absolute(abs_path))
+            relative = abs_path;
+      }
+      strlcpy(ref_path, in_refpath, PATH_MAX_LENGTH);
+   }
    pathname_conform_slashes_to_os(ref_path);
 
    /* Resolve a relative path against the referencing file's directory.
@@ -1705,15 +1727,24 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
       }
    }
    else
+   {
+      trimmed_path = abs_path;
+      trimmed_base = "";
       rel_slashes = get_pathname_num_slashes(abs_path);
+   }
 
    _len = fill_pathname_abbreviate_special(s, abs_path, len);
 
    /* Use the shortest path, preferring the relative path */
    if (rel_slashes <= get_pathname_num_slashes(s))
-      _len = path_relative_to(s, abs_path, ref_path, len);
+      _len = path_relative_join(s, trimmed_path, trimmed_base, len);
    free(paths);
    return _len;
+
+error:
+   if (len)
+      *s = '\0';
+   return 0;
 }
 
 /**

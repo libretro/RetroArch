@@ -347,6 +347,29 @@ static void test_abbreviated_or_relative_long_join(void)
       failures++;
    }
 
+   /* The relative form needs the original base even after the
+    * abbreviation has overwritten the output. */
+   strlcpy(out, TEST_DRIVE "/r/a/base.slangp", sizeof(out));
+   _len = fill_pathname_abbreviated_or_relative(out, out,
+         TEST_DRIVE "/r/b/c/other.slangp", sizeof(out));
+   if (_len != strlen("../b/c/other.slangp")
+         || !path_same(out, "../b/c/other.slangp"))
+   {
+      printf("[FAILED] overlapping base gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+
+#ifdef _WIN32
+   _len = fill_pathname_abbreviated_or_relative(out,
+         "C:/r/a/base.slangp", "D:/r/b/c/other.slangp", sizeof(out));
+   if (_len != strlen("D:/r/b/c/other.slangp")
+         || !path_same(out, "D:/r/b/c/other.slangp"))
+   {
+      printf("[FAILED] different drives gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+#endif
+
    /* The filename can overlap the output when shortening in place. */
    strlcpy(out, TEST_DRIVE "/r/long-sibling-name.slangp", sizeof(out));
    _len = fill_pathname_abbreviated_or_relative(out,
