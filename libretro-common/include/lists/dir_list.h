@@ -256,6 +256,11 @@ void dir_list_sort_unshift(struct string_list *list, size_t shift);
  **/
 typedef struct dir_list_sort_keys dir_list_sort_keys_t;
 dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list);
+/* When the order is known up front, store only the folded name or
+ * stem. Compare either form with dir_list_sort_keys_cmp(dir_first, false)
+ * since the key itself already excludes any ignored extension. */
+dir_list_sort_keys_t *dir_list_sort_keys_new_for_sort(struct string_list *list,
+      bool ignore_ext);
 bool dir_list_sort_keys_fill(struct string_list *list,
       dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud);
 void dir_list_sort_keys_free(struct string_list *list,

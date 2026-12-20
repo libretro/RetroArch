@@ -255,7 +255,7 @@ void dir_list_sort_unshift(struct string_list *list, size_t shift)
 }
 
 /* Store the original pointer immediately before each folded string.
- * Only incremental callers need a stem length before the pointer.
+ * Only dual-purpose keys need a stem length before the pointer.
  * Round each record to pointer width for aligned key comparisons. */
 static size_t dir_list_sort_key_stem(const char *key)
 {
@@ -264,10 +264,18 @@ static size_t dir_list_sort_key_stem(const char *key)
    return len;
 }
 
+enum dir_list_key_mode
+{
+   DIR_LIST_KEY_BOTH,
+   DIR_LIST_KEY_FULL,
+   DIR_LIST_KEY_STEM
+};
+
 struct dir_list_sort_keys
 {
    char *rec;                /* where the next key goes */
    size_t filled;            /* entries keyed, from the first */
+   enum dir_list_key_mode mode;
    unsigned char fold[256];
 };
 
@@ -276,8 +284,9 @@ struct dir_list_sort_keys
 #define DIR_LIST_SORT_KEY_BATCH 64
 
 static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct string_list *list,
-      size_t header, size_t skip)
+      enum dir_list_key_mode mode, size_t skip)
 {
+   size_t header = sizeof(char*) + (mode == DIR_LIST_KEY_BOTH ? sizeof(size_t) : 0);
    size_t i, total;
    dir_list_sort_keys_t *keys;
 
@@ -298,6 +307,7 @@ static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct string_list *list,
       return NULL;
    if (!(keys = (dir_list_sort_keys_t*)malloc(sizeof(*keys) + total)))
       return NULL;
+   keys->mode   = mode;
    keys->rec    = (char*)(keys + 1);
    keys->filled = 0;
    /* Folded as dir_list_casecmp() folds a differing byte */
@@ -308,17 +318,15 @@ static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct string_list *list,
 
 dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list)
 {
-   return dir_list_sort_keys_alloc(list, sizeof(size_t) + sizeof(char*), 0);
+   return dir_list_sort_keys_alloc(list, DIR_LIST_KEY_BOTH, 0);
 }
 
-/* Incremental callers can select either comparator after filling.
- * Synchronous sorts know up front which bytes will be compared. */
-enum dir_list_key_mode
+dir_list_sort_keys_t *dir_list_sort_keys_new_for_sort(struct string_list *list,
+      bool ignore_ext)
 {
-   DIR_LIST_KEY_BOTH,
-   DIR_LIST_KEY_FULL,
-   DIR_LIST_KEY_STEM
-};
+   return dir_list_sort_keys_alloc(list,
+         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, 0);
+}
 
 static bool dir_list_sort_keys_fill_internal(struct string_list *list,
       dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud,
@@ -370,7 +378,7 @@ bool dir_list_sort_keys_fill(struct string_list *list,
       dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud)
 {
    return dir_list_sort_keys_fill_internal(list, keys, budget_cb, ud,
-         DIR_LIST_KEY_BOTH, 0);
+         keys ? keys->mode : DIR_LIST_KEY_BOTH, 0);
 }
 
 void dir_list_sort_keys_free(struct string_list *list,
@@ -520,7 +528,8 @@ static void dir_list_sort_by(struct string_list *list, bool dir_first,
       keys = NULL;
       goto sort;
    }
-   keys = dir_list_sort_keys_alloc(list, sizeof(char*), skip);
+   keys = dir_list_sort_keys_alloc(list,
+         ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip);
    dir_list_sort_keys_fill_internal(list, keys, NULL, NULL,
          ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip);
 sort:

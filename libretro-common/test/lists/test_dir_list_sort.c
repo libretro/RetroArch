@@ -254,22 +254,27 @@ START_TEST(test_keys_match_plain)
          ck_assert_ptr_nonnull(names);
          shift = dir_list_sort_shift(&list);
          memcpy(names, list.elems, n * sizeof(*names));
-         keys  = dir_list_sort_keys_new(&list);
-         ck_assert_ptr_nonnull(keys);
-         /* Made in steps: a budget that runs out at every check */
+         keys = NULL;
+         for (mode = 0; mode < 8; mode++)
          {
-            unsigned steps = 0;
-            while (!dir_list_sort_keys_fill(&list, keys, no_budget, NULL))
-               steps++;
-            ck_assert_uint_eq(steps, (unsigned)((n - 1) / 64));
-         }
-         for (mode = 0; mode < 4; mode++)
-         {
-            dir_list_sort_cmp_t kc = dir_list_sort_keys_cmp(mode & 1,
-                  (mode & 2) != 0);
-            int (*rc)(const void*, const void*) = mode == 0 ? ref_plain
-               : mode == 1 ? ref_dir : mode == 2 ? ref_noext_plain
+            unsigned order = mode & 3;
+            dir_list_sort_cmp_t kc = dir_list_sort_keys_cmp(order & 1,
+                  mode < 4 && (order & 2) != 0);
+            int (*rc)(const void*, const void*) = order == 0 ? ref_plain
+               : order == 1 ? ref_dir : order == 2 ? ref_noext_plain
                : ref_dir_noext;
+            /* Dual-purpose keys first, then dedicated names and stems. */
+            if (mode == 0 || mode == 4 || mode == 6)
+            {
+               unsigned steps = 0;
+               dir_list_sort_keys_free(&list, keys);
+               keys = mode == 0 ? dir_list_sort_keys_new(&list)
+                  : dir_list_sort_keys_new_for_sort(&list, mode == 6);
+               ck_assert_ptr_nonnull(keys);
+               while (!dir_list_sort_keys_fill(&list, keys, no_budget, NULL))
+                  steps++;
+               ck_assert_uint_eq(steps, (unsigned)((n - 1) / 64));
+            }
             for (i = 0; i < n; i++)
                for (j = 0; j < n; j++)
                {

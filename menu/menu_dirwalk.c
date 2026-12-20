@@ -440,6 +440,7 @@ static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
  * and reports the phase complete. */
 static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
 {
+   unsigned key_mode = state->sort_mode;
    size_t n = state->names ? state->names->size : state->list->size;
    struct string_list_elem *rows = state->names
          ? state->names->rows : state->list->elems;
@@ -457,7 +458,18 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
       if (state->tag != MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE)
          state->sort_shift = dir_list_sort_shift(state->list);
       if (state->sort_mode <= MENU_DIRWALK_SORT_IGNORE_EXT)
-         state->sort_keys = dir_list_sort_keys_new(state->list);
+      {
+         /* A single run needs no merge scratch. Keep the existing
+          * dual-purpose keys for larger multi-run sorts. */
+         if (n <= MENU_DIRWALK_SORT_RUN)
+         {
+            key_mode = MENU_DIRWALK_SORT_DIR_FIRST;
+            state->sort_keys = dir_list_sort_keys_new_for_sort(state->list,
+                  state->sort_mode == MENU_DIRWALK_SORT_IGNORE_EXT);
+         }
+         else
+            state->sort_keys = dir_list_sort_keys_new(state->list);
+      }
    }
    state->sort_keyed = !state->sort_keys;
    /* The directory iterator leaves userdata empty for type sorts.
@@ -474,7 +486,7 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
 
    if (!(state->sort = retro_msort_new(rows, n,
          sizeof(*rows), state->sort_keys
-         ? menu_dirwalk_keys_cmp(state->sort_mode) : state->cmp,
+         ? menu_dirwalk_keys_cmp(key_mode) : state->cmp,
          MENU_DIRWALK_SORT_RUN, MENU_DIRWALK_SORT_BATCH)))
    {
       dir_list_sort_keys_free(state->list, state->sort_keys);
