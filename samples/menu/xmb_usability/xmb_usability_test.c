@@ -3214,6 +3214,60 @@ static void xmb_test_root_parent_reversal(void)
    menu->selection_ptr = saved_selection; menu->entries.begin = saved_begin;
 }
 
+static void xmb_test_context_parent_retirement(void)
+{
+   static xmb_handle_t handle;
+   static struct item_file rows[4];
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t *saved_list = menu->entries.list;
+   menu_list_t lists = {0};
+   file_list_t stack = {0};
+   file_list_t *stacks[] = {&stack};
+   gfx_animation_ctx_entry_t entry = {0};
+   retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+   bool saved_animation = config_get_ptr()->bools.menu_horizontal_animation;
+   unsigned pass;
+   memset(&handle, 0, sizeof(handle));
+   rows[2].label = (char*)MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR;
+   stack.list = rows; stack.size = 4;
+   lists.menu_stack = stacks; lists.menu_stack_size = 1;
+   menu->entries.list = &lists;
+   handle.context_rows = (xmb_context_row_t*)calloc(1, sizeof(*handle.context_rows));
+   CHECK(handle.context_rows != NULL, "allocate context retirement fixture");
+   handle.context_depth = 2;
+   handle.icon_size = 100;
+   handle.use_ps3_layout = handle.allow_horizontal_animation = true;
+   config_get_ptr()->bools.menu_horizontal_animation = true;
+   for (pass = 0; handle.context_rows && pass < 2; pass++)
+   {
+      gfx_animation_update(now += 1000000, false, 1, VIDEO_SCALE_PACK(1280,720));
+      handle.x = -55;
+      handle.submenu_progress = 0.25f;
+      handle.submenu_reversing = true;
+      entry.subject = &handle.submenu_progress;
+      entry.tag = (uintptr_t)&handle.submenu_progress;
+      entry.target_value = 1;
+      entry.duration = XMB_DELAY;
+      entry.easing_enum = EASING_OUT_QUAD;
+      gfx_animation_push(&entry);
+      xmb_context_sync(&handle, pass ? "chooser"
+            : MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, pass ? 4 : 3);
+      CHECK(handle.x == -220 && handle.submenu_progress == 1 && !handle.submenu_reversing,
+            "pinning the context view also settles the Settings parent fade");
+      gfx_animation_update(now += 30000, false, 1, VIDEO_SCALE_PACK(1280,720));
+      CHECK(handle.submenu_progress == 1,
+            "a retired parent writer cannot resume behind the context view");
+      if (!pass)
+         CHECK(handle.context_progress > 0 && handle.context_progress < 1,
+               "parent retirement leaves the independent context opening tween active");
+   }
+   xmb_context_clear(&handle);
+   entry.tag = (uintptr_t)&handle.submenu_progress;
+   gfx_animation_kill_by_tag(&entry.tag);
+   menu->entries.list = saved_list;
+   config_get_ptr()->bools.menu_horizontal_animation = saved_animation;
+}
+
 static void xmb_test_parent_reflow(void)
 {
    static xmb_handle_t handle;
@@ -4039,6 +4093,7 @@ int main(int argc, char **argv)
    xmb_test_submenu_motion();
    xmb_test_submenu_reversal();
    xmb_test_root_parent_reversal();
+   xmb_test_context_parent_retirement();
    xmb_test_parent_reflow();
    xmb_test_parent_invalidation();
    xmb_free(xmb);

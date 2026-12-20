@@ -4068,6 +4068,10 @@ static void xmb_context_sync(xmb_handle_t *xmb, const char *label, unsigned dept
       uintptr_t tag = (uintptr_t)&xmb->x;
       unsigned view_depth = xmb->context_active ? xmb->context_depth : depth;
       gfx_animation_kill_by_tag(&tag);
+      tag = (uintptr_t)&xmb->submenu_progress;
+      gfx_animation_kill_by_tag(&tag);
+      xmb->submenu_progress = 1;
+      xmb->submenu_reversing = false;
       xmb->x = xmb->icon_size * (xmb->use_ps3_layout ? 1.1f : 0.7f)
             * -(float)(view_depth > 1 ? 2 : 0);
    }
