@@ -6487,11 +6487,21 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
    if (id == MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX
-         || id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX)
+         || id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX
+         || id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_DISPLAY)
    {
-      bool window = id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX;
+      bool window = id != MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX;
       unsigned idx = value;
       float ratio;
+      if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_DISPLAY)
+      {
+         if (!value)
+         {
+            rect(ctx, dims, x - 3 * u, y, 7 * u, u, idle);
+            return;
+         }
+         idx = settings->uints.video_window_fit_aspect_ratio_idx;
+      }
       if (idx >= ASPECT_RATIO_END)
          return;
       /* Full fills the available area regardless of the content aspect. */
