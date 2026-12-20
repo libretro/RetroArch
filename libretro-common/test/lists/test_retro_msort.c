@@ -149,6 +149,7 @@ START_TEST(test_msort_matches_qsort)
       {
          run(counts[c], sizeof(elem8_t),  cmp8,  runs[r], 3);
          run(counts[c], sizeof(elem16_t), cmp16, runs[r], 1);
+         run(counts[c], 3 * sizeof(void*), cmp8, runs[r], 7);
          run(counts[c], sizeof(elem21_t), cmp21, runs[r], 0);
       }
 }
@@ -214,9 +215,37 @@ START_TEST(test_msort_run_boundaries)
    while (!retro_msort_step(s, budget_never, NULL))
       yields++;
    retro_msort_free(s);
-   ck_assert_uint_eq(yields, 11);
+   /* Three run checks and three merge batches. The first six rows
+    * form a single run without a separate merge pass. */
+   ck_assert_uint_eq(yields, 6);
    for (i = 0; i < 7; i++)
       ck_assert_uint_eq(rows[i].key, i);
+}
+END_TEST
+
+START_TEST(test_msort_wide_runs)
+{
+   unsigned i, pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      elem8_t rows[12], want[12];
+      retro_msort_t *s;
+      /* Four-row groups line up with a doubled run. Moving the
+       * second break to row six requires the original width. */
+      for (i = 0; i < 12; i++)
+      {
+         rows[i].key = pass && i >= 6 ? i - 6 : i % 4;
+         rows[i].pos = i;
+      }
+      memcpy(want, rows, sizeof(rows));
+      qsort(want, 12, sizeof(*want), cmp8);
+      s = retro_msort_new(rows, 12, sizeof(*rows), cmp8, 2, 1);
+      ck_assert_ptr_nonnull(s);
+      while (!retro_msort_step(s, budget_never, NULL))
+         ;
+      retro_msort_free(s);
+      ck_assert(!memcmp(rows, want, sizeof(rows)));
+   }
 }
 END_TEST
 
@@ -241,6 +270,7 @@ static Suite *create_suite(void)
    tcase_add_test(tc_core, test_msort_matches_qsort);
    tcase_add_test(tc_core, test_msort_abandoned);
    tcase_add_test(tc_core, test_msort_run_boundaries);
+   tcase_add_test(tc_core, test_msort_wide_runs);
    tcase_add_test(tc_core, test_msort_refuses);
    suite_add_tcase(s, tc_core);
    return s;

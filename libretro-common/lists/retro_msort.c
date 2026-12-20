@@ -30,8 +30,7 @@
 #define RETRO_MSORT_RUN   2048
 #define RETRO_MSORT_BATCH 1024
 
-/* Two words: the element size of a string list or a key-and-index
- * array, copied without a call */
+/* Two-word key-and-index records. */
 typedef struct retro_msort_pair
 {
    void *msort_a;
@@ -53,7 +52,6 @@ struct retro_msort
    size_t msort_a_pos;      /* merge: cursors in the pair */
    size_t msort_b_pos;
    size_t msort_o_pos;
-   bool msort_needs_merge;
    bool msort_merging;
    bool msort_from_scratch; /* which array this pass reads */
    bool msort_done;
@@ -103,6 +101,10 @@ static void retro_msort_copy(const retro_msort_t *s, unsigned char *dst,
 {
    if (s->msort_size == sizeof(retro_msort_pair_t))
       ((retro_msort_pair_t*)dst)[d] = ((const retro_msort_pair_t*)src)[i];
+   /* Let the compiler inline copies of three-word string list rows. */
+   else if (s->msort_size == 3 * sizeof(void*))
+      memcpy(dst + d * (3 * sizeof(void*)), src + i * (3 * sizeof(void*)),
+            3 * sizeof(void*));
    else
       memcpy(dst + d * s->msort_size, src + i * s->msort_size,
             s->msort_size);
@@ -129,29 +131,30 @@ int retro_msort_step(retro_msort_t *s,
             run = s->msort_run;
          qsort(s->msort_base + s->msort_run_pos * size, run, size,
                s->msort_cmp);
-         /* Sorted runs already form one ordered array if every
-          * boundary is in order. Leave scratch untouched in that case. */
-         if (!s->msort_needs_merge && s->msort_run_pos)
+         /* The first inverted boundary gives a wider starting run.
+          * Keep it only if every later inversion also falls between
+          * runs of that width. Otherwise use the original run size. */
+         if (s->msort_run_pos && s->msort_width != s->msort_run)
          {
             const unsigned char *first = s->msort_base + s->msort_run_pos * size;
             if (s->msort_cmp(first - size, first) > 0)
-               s->msort_needs_merge = true;
+            {
+               if (!s->msort_width)
+                  s->msort_width = s->msort_run_pos;
+               else if (s->msort_run_pos % s->msort_width)
+                  s->msort_width = s->msort_run;
+            }
          }
          s->msort_run_pos += run;
          if (s->msort_run_pos < n && budget_cb && !budget_cb(userdata))
             return 0;
       }
-      if (!s->msort_needs_merge)
+      if (!s->msort_width)
       {
          s->msort_done = true;
          return 1;
       }
       s->msort_merging = true;
-      s->msort_width   = s->msort_run;
-      s->msort_pair    = 0;
-      s->msort_a_pos   = 0;
-      s->msort_b_pos   = 0;
-      s->msort_o_pos   = 0;
       if (budget_cb && !budget_cb(userdata))
          return 0;
    }
