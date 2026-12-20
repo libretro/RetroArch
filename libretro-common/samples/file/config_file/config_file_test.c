@@ -2738,6 +2738,39 @@ static void test_stream_slice_boundary(void)
    }
 }
 
+static void test_stream_window_regrowth(void)
+{
+   static char text[9000];
+   config_file_stream_t *stream = config_file_stream_new(NULL);
+   config_file_t *cfg;
+   char *a, *b;
+   memset(text, 'x', sizeof(text));
+   memcpy(text, "a = ", 4);
+   text[4499] = '\n';
+   if (!stream || !config_file_stream_push(stream, text, 4096)
+         || !config_file_stream_push(stream, text + 4096, 4500 - 4096))
+      abort();
+
+   /* Reuse the input and grow past the first completed line. */
+   text[0] = 'b';
+   text[4499] = 'y';
+   text[8999] = '\n';
+   if (!config_file_stream_push(stream, text, 8192)
+         || !config_file_stream_push(stream, text + 8192, sizeof(text) - 8192))
+      abort();
+   cfg = config_file_stream_finish(stream);
+   if (!cfg)
+      abort();
+   a = config_take_string(cfg, "a");
+   b = config_take_string(cfg, "b");
+   config_file_free(cfg);
+   if (!a || strlen(a) != 4495 || !b || strlen(b) != 8995
+         || memcmp(a, text + 4, 4495) || memcmp(b, text + 4, 8995))
+      abort();
+   free(a);
+   free(b);
+}
+
 static void test_stream_split_line(void)
 {
    static const size_t prefixes[] = { 512, 1023, 1024, 1025 };
@@ -3135,6 +3168,7 @@ int main(void)
    test_config_merge_maps();
    test_config_get_config_path_pathless();
    test_stream_window_growth();
+   test_stream_window_regrowth();
    test_stream_slice_boundary();
    test_stream_split_line();
    test_stream_large_packet();

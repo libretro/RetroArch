@@ -1728,6 +1728,7 @@ struct config_file_stream
    size_t cap;       /* window allocation                              */
    size_t len;       /* unparsed bytes held at win[0..len)             */
    bool oom;
+   bool trimmed;     /* used the one-time window growth adjustment    */
    bool ended;       /* an embedded NUL ended the stream (see push)    */
 };
 
@@ -1742,6 +1743,7 @@ config_file_stream_t *config_file_stream_new(const char *path)
    st->len      = 0;
    st->oom      = false;
    st->ended    = false;
+   st->trimmed  = false;
    if (!(st->conf = config_file_new_alloc()))
    {
       free(st);
@@ -1760,7 +1762,7 @@ config_file_stream_t *config_file_stream_new(const char *path)
 }
 
 static bool config_file_stream_copy(config_file_stream_t *stream,
-      const char *data, size_t len)
+      const char *data, size_t len, bool complete)
 {
    size_t need;
    /* Grow the window to hold tail + packet + NUL. The total is checked
@@ -1789,11 +1791,13 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
          new_cap = 4096 + 128;
       else
       {
-         /* Double the payload for fragmented input. A large
-          * single packet may already exceed that target. */
+         /* Avoid doubling just to finish one long line. If later
+          * lines outgrow it, resume geometric growth. */
          size_t payload = new_cap - 128;
          new_cap = need;
-         if (payload <= ((size_t)-1 - 128) / 2 && payload * 2 > need)
+         if (complete && !stream->trimmed)
+            stream->trimmed = true;
+         else if (payload <= ((size_t)-1 - 128) / 2 && payload * 2 > need)
             new_cap = payload * 2;
          if (new_cap <= (size_t)-1 - 128)
             new_cap += 128;
@@ -1855,7 +1859,7 @@ bool config_file_stream_push(config_file_stream_t *stream,
       const char *end = slice >= 256
             ? (const char*)memchr(src, '\n', len) : NULL;
       if (slice >= 256 && !end)
-         return config_file_stream_copy(stream, src, len);
+         return config_file_stream_copy(stream, src, len, false);
       if (end && (stream->len >= 1024
                || (size_t)(end - src) >= 1024 - stream->len))
          slice = cut = (size_t)(end - src) + 1;
@@ -1870,7 +1874,7 @@ bool config_file_stream_push(config_file_stream_t *stream,
       }
       if (cut)
       {
-         if (!config_file_stream_copy(stream, src, cut))
+         if (!config_file_stream_copy(stream, src, cut, true))
             return false;
          if (config_file_parse_buffer(stream->conf, stream->win,
                0, NULL, CONFIG_FILE_PARSE_MORE) != 0)
@@ -1885,7 +1889,7 @@ bool config_file_stream_push(config_file_stream_t *stream,
             slice = cut;
       }
       if (slice > cut && !config_file_stream_copy(stream,
-            src + cut, slice - cut))
+            src + cut, slice - cut, false))
          return false;
       src += slice;
       len -= slice;
