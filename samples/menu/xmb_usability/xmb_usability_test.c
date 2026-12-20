@@ -3748,6 +3748,24 @@ static void xmb_test_selection_glow(void)
          100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, true);
    CHECK(glow_total == 1 && glow_last_shadow,
          "PSP selection retains its single ordinary shadowed draw");
+   video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 0;
+   glow_total = 0;
+   xmb_draw_text_internal(true, &handle, &video, glow_title,
+         100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, false);
+   CHECK(glow_total == 1 && glow_last_shadow,
+         "PSP dark text keeps its configured shadow treatment");
+   handle.use_ps3_layout = true;
+   glow_total = 0;
+   xmb_draw_text_internal(true, &handle, &video, glow_title,
+         100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, false);
+   CHECK(glow_total == 1 && !glow_last_shadow,
+         "dark PS3 text stays crisp without a black offset shadow");
+   video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
+   glow_total = 0;
+   xmb_draw_text_internal(false, &handle, &video, glow_title,
+         100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, false);
+   CHECK(glow_total == 1 && !glow_last_shadow,
+         "light PS3 text still respects disabled Shadow Effects");
    glow_title = NULL;
 }
 

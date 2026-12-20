@@ -1519,6 +1519,11 @@ static void xmb_draw_icon(
             video_dims);
 }
 
+static INLINE bool xmb_text_is_light(unsigned red, unsigned green, unsigned blue)
+{
+   return red * 299 + green * 587 + blue * 114 >= 128000;
+}
+
 /* One frame clock keeps the selected title and back cue in phase. */
 static float xmb_focus_pulse(retro_time_t frame_time)
 {
@@ -1586,6 +1591,12 @@ static void xmb_draw_text_internal(
       color_hp[1] = ((color >> 16) & 0xff) * (1.0f / 255.0f);
       color_hp[2] = ((color >>  8) & 0xff) * (1.0f / 255.0f);
    }
+
+   /* A black offset shadow muddies dark ink instead of separating it
+    * from a light theme. Keep the ordinary shadow for light PS3 text. */
+   if (xmb->use_ps3_layout && !xmb_text_is_light(
+            (color >> 24) & 0xff, (color >> 16) & 0xff, (color >> 8) & 0xff))
+      shadows_enable = false;
 
    if (selected && xmb->use_ps3_layout)
    {
@@ -7563,11 +7574,6 @@ static void xmb_draw_items(
       if (xmb_draw_item(&ctx, i, current) == -1)
          break;
    }
-}
-
-static INLINE bool xmb_text_is_light(unsigned red, unsigned green, unsigned blue)
-{
-   return red * 299 + green * 587 + blue * 114 >= 128000;
 }
 
 static void xmb_draw_fitted_label(xmb_handle_t *xmb,
