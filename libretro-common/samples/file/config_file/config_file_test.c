@@ -1254,6 +1254,11 @@ static struct { const char *name; const char *data; } test_io_members[] =
      "a = \"1\"\n#include \"sub.cfg\"\nc = \"3\"\n" },
    { "sub.cfg", "b = \"2\"\n#include \"empty.cfg\"\n#include \"nested.cfg\"\n" },
    { "empty.cfg", "# no settings\n" },
+   { "siblings.cfg",
+     "#include \"sub.cfg\"\n#include \"missing.cfg\"\n"
+     "#include \"blank.cfg\"\n#include \"last.cfg\"\n" },
+   { "blank.cfg", "" },
+   { "last.cfg", "last = \"yes\"\n" },
    { "nested.cfg", "nested = \"yes\"\n" },
    { NULL, NULL }
 };
@@ -1341,6 +1346,27 @@ static void test_config_file_per_config_io(void)
    if (!config_get_entry(conf, "b"))
       abort();
    config_file_free(conf);
+
+   /* Nested resolution must not overwrite the path used by siblings.
+    * Empty files release their buffers immediately, missing files
+    * supply none, and the next include must still load. */
+   test_io_reads = test_io_frees = 0;
+   if (!(conf = config_file_new_with_io("siblings.cfg", &io))
+         || test_io_reads != 6 || test_io_frees != 2
+         || !config_get_entry(conf, "nested")
+         || !config_get_entry(conf, "last"))
+      abort();
+   /* A failed reload keeps the old path. A successful one replaces it
+    * without invalidating entries borrowed from the earlier file. */
+   if (config_file_load_file(conf, "missing.cfg", NULL) != 1
+         || strcmp(conf->path, "siblings.cfg")
+         || config_file_load_file(conf, "root.cfg", NULL)
+         || strcmp(conf->path, "root.cfg")
+         || !config_get_entry(conf, "last") || !config_get_entry(conf, "a"))
+      abort();
+   config_file_free(conf);
+   if (test_io_frees != test_io_reads)
+      abort();
 
    /* A NULL io is refused rather than silently falling back. */
    if (config_file_new_with_io("root.cfg", NULL))

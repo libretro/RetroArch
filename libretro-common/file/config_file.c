@@ -275,7 +275,7 @@ static void config_file_free_owned(config_file_t *conf)
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
       uint32_t *khash, unsigned p_opts, const char *end,
-      char *comment);
+      char *comment, char **include_path);
 
 /* Sorting for a dump collects the serialisable entries into a
  * pointer array and merges that, rather than threading a merge sort
@@ -828,7 +828,8 @@ static void config_file_get_realpath(char *s, size_t len,
       if (home)
       {
          size_t _len = strlcpy(s, home,     len);
-         strlcpy(s + _len, path + 1, len - _len);
+         if (_len < len)
+            strlcpy(s + _len, path + 1, len - _len);
       }
       else
          strlcpy(s, path + 1, len);
@@ -983,6 +984,9 @@ static int config_file_parse_buffer(config_file_t *conf,
    size_t hint;
    /* Mark included entries once, even through nested includes. */
    bool readonly = conf->include_depth != 0;
+   /* Sibling includes can share resolution storage. A nested parse
+    * has its own buffer, so its parent's base path stays valid. */
+   char *include_path = NULL;
 
    if (line && (*line == '#' || *line == '\n' || *line == '\r'))
       line = config_file_skip_header(line);
@@ -1054,7 +1058,10 @@ static int config_file_parse_buffer(config_file_t *conf,
       {
          base_flags = 0;
          if (!(list = (struct config_entry_list*)malloc(sizeof(*list))))
+         {
+            free(include_path);
             return -1;
+         }
       }
 
       list->readonly  = readonly;
@@ -1062,7 +1069,7 @@ static int config_file_parse_buffer(config_file_t *conf,
       list->next      = NULL;
 
       if (config_file_parse_line(conf, list, line, cb, &hash, p_opts, next,
-            comment))
+            comment, &include_path))
       {
          if (conf->entries)
             conf->tail->next = list;
@@ -1111,12 +1118,26 @@ next_line:
       line = next + 1;
    }
 
+   if (include_path)
+      free(include_path);
    return 0;
 }
 
-static int config_file_load_internal(
-      struct config_file *conf,
-      const char *path, unsigned depth, config_file_cb_t *cb)
+static int config_file_parse_file(config_file_t *conf, char *buf,
+      int64_t length, const config_file_io_t *io, config_file_cb_t *cb)
+{
+   size_t len = length > 0 ? (size_t)length : 0;
+   int ret;
+   /* If adoption fails, copy the entries and release the input here. */
+   if (config_file_adopt_buffer(conf, buf, io))
+      return config_file_parse_buffer(conf, buf, len, cb, CONFIG_FILE_PARSE_BORROW);
+   ret = config_file_parse_buffer(conf, buf, len, cb, 0);
+   io->free_file(buf, io->ud);
+   return ret;
+}
+
+int config_file_load_file(config_file_t *conf, const char *path,
+      config_file_cb_t *cb)
 {
    /* The config's own interface wins over the process default, so a
     * caller can serve one config (and its includes) from somewhere
@@ -1148,43 +1169,50 @@ static int config_file_load_internal(
       return 1;
    }
 
+   free(conf->path);
    conf->path          = new_path;
-   conf->include_depth = depth;
+   conf->include_depth = 0;
 
-   /* Adopt the buffer so entries can borrow key/value strings
-    * straight out of it - no per-entry allocation or copy.  On
-    * adopt failure (OOM) fall back to the copying parse and free
-    * the buffer as before.  Once adopted, teardown owns it on
-    * every path, including a mid-parse -1: the caller frees the
-    * conf, which releases the buffer after the borrowed pointers
-    * into it are dropped. */
-   if (config_file_adopt_buffer(conf, buf, io))
-   {
-      if (config_file_parse_buffer(conf, buf,
-            (length > 0) ? (size_t)length : 0, cb,
-            CONFIG_FILE_PARSE_BORROW) != 0)
-         return -1;
-      return 0;
-   }
-
-   if (config_file_parse_buffer(conf, buf,
-         (length > 0) ? (size_t)length : 0, cb, 0) != 0)
-   {
-      io->free_file(buf, io->ud);
-      free(conf->path);
-      conf->path = NULL;
-      return -1;
-   }
-
-   io->free_file(buf, io->ud);
-
-   return 0;
+   return config_file_parse_file(conf, buf, length, io, cb);
 }
 
-int config_file_load_file(config_file_t *conf, const char *path,
-      config_file_cb_t *cb)
+static void config_file_load_include(config_file_t *conf,
+      char *path, size_t len, config_file_cb_t *cb, char **scratch)
 {
-   return config_file_load_internal(conf, path, 0, cb);
+   const config_file_io_t *io = conf->io ? conf->io : config_file_io_default;
+   config_file_t child;
+   char *buf;
+   int64_t length = 0;
+   if (!io)
+      return;
+
+   /* Slash-rooted and pathless includes need no resolution.
+    * Keep the original truncation and home expansion rules. */
+   if (len >= PATH_MAX_LENGTH || *path == '~'
+         || (conf->path && *conf->path && *path != '/'))
+   {
+      if (!*scratch && !(*scratch = (char*)malloc(PATH_MAX_LENGTH)))
+         return;
+      config_file_get_realpath(*scratch, PATH_MAX_LENGTH, path, conf->path);
+      path = *scratch;
+   }
+   if (!(buf = io->read_file(path, &length, io->ud)))
+      return;
+   if (!*buf)
+   {
+      io->free_file(buf, io->ud);
+      return;
+   }
+
+   config_file_initialize(&child);
+   child.io            = conf->io;
+   child.include_depth = conf->include_depth + 1;
+   /* The path is borrowed only for this synchronous parse. */
+   child.path = path;
+   if (!config_file_parse_file(&child, buf, length, io, cb))
+      config_file_add_child_list(conf, &child);
+   child.path = NULL;
+   config_file_deinitialize(&child);
 }
 
 static char *config_pool_strings(config_file_t *conf, size_t key_len,
@@ -1193,7 +1221,7 @@ static char *config_pool_strings(config_file_t *conf, size_t key_len,
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
       uint32_t *khash, unsigned p_opts, const char *end,
-      char *comment)
+      char *comment, char **include_path)
 {
    size_t idx            = 0;
    char *key             = NULL;
@@ -1205,46 +1233,16 @@ static bool config_file_parse_line(config_file_t *conf,
       size_t len;
       if (!strncmp(comment, "include ", sizeof("include ") - 1))
       {
-         config_file_t sub_conf;
-         char *real_path;
          char *include_line = comment + (sizeof("include ")-1);
          char *value;
          if (conf->include_depth >= MAX_INCLUDE_DEPTH)
             return false;
          value = config_file_extract_value(include_line, &len, NULL);
-         if (!len || !(real_path = (char*)malloc(PATH_MAX_LENGTH)))
+         if (!len)
             return false;
          config_file_add_sub_conf(conf, value, len,
                (p_opts & CONFIG_FILE_PARSE_BORROW) != 0);
-         config_file_get_realpath(real_path, PATH_MAX_LENGTH, value, conf->path);
-         config_file_initialize(&sub_conf);
-         /* Includes are fetched the same way their parent was. */
-         sub_conf.io = conf->io;
-         switch (config_file_load_internal(&sub_conf, real_path,
-            conf->include_depth + 1, cb))
-         {
-            case 0:
-               /* Pilfer internal list. */
-               config_file_add_child_list(conf, &sub_conf);
-               break;
-            case -1:
-            case 1:
-            default:
-               break;
-         }
-         /* Deinitialize on every outcome.  config_file_initialize
-          * above allocated the (empty) entries map eagerly - the
-          * RHMAP_BORROW_KEYS call forces the map header into
-          * existence - so the ret==1 path (include file missing or
-          * unreadable) leaked that header, its key table and its
-          * key-string table: ~370 bytes per unresolvable #include
-          * directive, found by LeakSanitizer.  A game override
-          * whose sub-config was deleted leaks it on every load.
-          * After a successful pilfer the struct's pointers are
-          * NULL/transferred, so the call is equally correct
-          * there. */
-         config_file_deinitialize(&sub_conf);
-         free(real_path);
+         config_file_load_include(conf, value, len, cb, include_path);
       }
       else if (!strncmp(comment, "reference ", sizeof("reference ") - 1))
       {
