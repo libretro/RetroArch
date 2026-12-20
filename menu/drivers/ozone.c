@@ -4144,6 +4144,8 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
    size_t y;
    int entry_width;
    char console_title[NAME_MAX_LENGTH];
+   const char *sidebar_text;
+   unsigned ticker_field_width;
    unsigned i, sidebar_height;
    gfx_animation_ctx_ticker_t ticker;
    gfx_animation_ctx_ticker_smooth_t ticker_smooth;
@@ -4283,6 +4285,27 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
 
    entry_width = (unsigned)ozone->dimensions_sidebar_width - ozone->dimensions.sidebar_padding_horizontal * 2;
 
+   /* All sidebar rows share the field and scratch buffer. The width
+    * can fall below the icon and padding during a sidebar transition. */
+   {
+      int available = entry_width - ozone->dimensions.sidebar_entry_icon_size
+            - (int)(40.0f * scale_factor);
+      ticker_field_width = available > 0 ? (unsigned)available : 0;
+   }
+   if (use_smooth_ticker)
+   {
+      ticker_smooth.field_width = ticker_field_width;
+      ticker_smooth.dst_str     = console_title;
+      ticker_smooth.dst_str_len = sizeof(console_title);
+   }
+   else
+   {
+      ticker.len   = !ozone->sidebar_collapsed && ozone->fonts.sidebar.glyph_width
+            ? ticker_field_width / ozone->fonts.sidebar.glyph_width : 0;
+      ticker.s     = console_title;
+      ticker.s_len = sizeof(console_title);
+   }
+
    /* A hovered category is only cached for the next click, unlike
     * an entry, which the pointer selects outright. Put the cursor
     * on the hovered row anyway, so the sidebar answers the mouse;
@@ -4373,24 +4396,6 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
          const char *title              = msg_hash_to_str(value_idx);
          uint32_t text_color            = 0;
          float    text_color_hp[4]      = {0.0f, 0.0f, 0.0f, 0.0f};
-         /* Available pixel width for the ticker.  scale_factor
-          * promotes the right operand to float, and entry_width
-          * may legitimately be small or zero (sidebar collapsed
-          * or animating in -- dimensions_sidebar_width is a float
-          * tween initialised to 0.0f), so the float sum can land
-          * below zero.  Implicit float-to-unsigned conversion of
-          * a negative is UB (C11 6.3.1.4 p1) -- UBSan flagged
-          * the previous integer-typed expression here as e.g.
-          * '-20.4167 outside the range of unsigned int'.  Compute
-          * in signed int (no float intruders) and clamp at zero;
-          * a non-positive width means there's no room to draw
-          * anything, which the ticker treats as 'skip' rather
-          * than scribbling at the wrap-around offset. */
-         int avail_width                = entry_width
-               - ozone->dimensions.sidebar_entry_icon_size
-               - (int)(40.0f * scale_factor);
-         unsigned ticker_field_width    = avail_width > 0
-               ? (unsigned)avail_width : 0;
          if (ozone->theme)
          {
             uint32_t rgba               = selected
@@ -4403,29 +4408,21 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
          if (use_smooth_ticker)
          {
             ticker_smooth.selected    = selected;
-            ticker_smooth.field_width = ticker_field_width;
             ticker_smooth.src_str     = title;
-            ticker_smooth.dst_str     = console_title;
-            ticker_smooth.dst_str_len = sizeof(console_title);
 
-            gfx_animation_ticker_smooth(&ticker_smooth);
+            gfx_animation_ticker_smooth_view(&ticker_smooth, &sidebar_text);
          }
          else
          {
-            ticker.len      = ozone->fonts.sidebar.glyph_width
-                  ? ticker_field_width / ozone->fonts.sidebar.glyph_width
-                  : 0;
-            ticker.s        = console_title;
-            ticker.s_len    = sizeof(console_title);
             ticker.selected = selected;
             ticker.str      = title;
 
-            gfx_animation_ticker(&ticker);
+            gfx_animation_ticker_view(&ticker, &sidebar_text);
          }
 
          gfx_display_draw_text_hp(
                ozone->fonts.sidebar.font,
-               console_title,
+               sidebar_text,
                ticker_x_offset
                      + ozone->sidebar_offset
                      + ozone->dimensions.sidebar_padding_horizontal
@@ -4536,51 +4533,30 @@ OZONE_NOINLINE static void ozone_draw_sidebar(
          if (ozone->sidebar_collapsed)
             goto console_iterate;
 
-         /* See matching computation earlier in this function for
-          * the rationale; entry_width can be small or zero
-          * (sidebar_width is a float tween, init 0.0f) and the
-          * float `40 * scale_factor` term promotes the sum to
-          * float, so the result can land below zero and the
-          * implicit conversion to unsigned/size_t is UB. */
+         if (use_smooth_ticker)
          {
-            int avail_width                = entry_width
-                  - ozone->dimensions.sidebar_entry_icon_size
-                  - (int)(40.0f * scale_factor);
-            unsigned ticker_field_width    = avail_width > 0
-                  ? (unsigned)avail_width : 0;
+            ticker_smooth.selected    = selected;
+            ticker_smooth.src_str     = node->console_name;
 
-            if (use_smooth_ticker)
-            {
-               ticker_smooth.selected    = selected;
-               ticker_smooth.field_width = ticker_field_width;
-               ticker_smooth.src_str     = node->console_name;
-               ticker_smooth.dst_str     = console_title;
-               ticker_smooth.dst_str_len = sizeof(console_title);
-
-               gfx_animation_ticker_smooth(&ticker_smooth);
-            }
-            else
-            {
-               ticker.len      = ozone->fonts.sidebar.glyph_width
-                     ? ticker_field_width / ozone->fonts.sidebar.glyph_width
-                     : 0;
-               ticker.s        = console_title;
-               ticker.s_len    = sizeof(console_title);
-               ticker.selected = selected;
-               ticker.str      = node->console_name;
-
-               gfx_animation_ticker(&ticker);
-            }
-            if (!selected || (use_smooth_ticker ? !ticker_smooth.idx : !ticker.idx))
-               ozone_sidebar_distinguish_name(&ozone->horizontal_list, i,
-                     console_title, sizeof(console_title),
-                     use_smooth_ticker ? ozone->fonts.sidebar.font : NULL,
-                     ticker_field_width);
+            gfx_animation_ticker_smooth_view(&ticker_smooth, &sidebar_text);
          }
+         else
+         {
+            ticker.selected = selected;
+            ticker.str      = node->console_name;
+
+            gfx_animation_ticker_view(&ticker, &sidebar_text);
+         }
+         if (sidebar_text == console_title
+               && (!selected || (use_smooth_ticker ? !ticker_smooth.idx : !ticker.idx)))
+            ozone_sidebar_distinguish_name(&ozone->horizontal_list, i,
+                  console_title, sizeof(console_title),
+                  use_smooth_ticker ? ozone->fonts.sidebar.font : NULL,
+                  ticker_field_width);
 
          gfx_display_draw_text_hp(
                ozone->fonts.sidebar.font,
-               console_title,
+               sidebar_text,
                ticker_x_offset
                      + ozone->sidebar_offset
                      + ozone->dimensions.sidebar_padding_horizontal
@@ -14533,6 +14509,7 @@ OZONE_NOINLINE static void ozone_draw_header(
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    char title[NAME_MAX_LENGTH];
+   const char *header_text;
    const char *title_source = (ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
          | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
          ? (ozone->media.view.external_image ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE)
@@ -14797,8 +14774,8 @@ OZONE_NOINLINE static void ozone_draw_header(
       ticker_smooth.src_str       = ozone->title_context;
       ticker_smooth.dst_str       = title;
       ticker_smooth.dst_str_len   = sizeof(title);
-      gfx_animation_ticker_smooth(&ticker_smooth);
-      gfx_display_draw_text(ozone->fonts.footer.font, title,
+      gfx_animation_ticker_smooth_view(&ticker_smooth, &header_text);
+      gfx_display_draw_text(ozone->fonts.footer.font, header_text,
             title_x,
             (ozone->dimensions.header_height - ozone->fonts.title.line_height
                   - 4 * scale_factor) / 2
@@ -14820,7 +14797,7 @@ OZONE_NOINLINE static void ozone_draw_header(
       ticker_smooth.dst_str     = title;
       ticker_smooth.dst_str_len = sizeof(title);
 
-      gfx_animation_ticker_smooth(&ticker_smooth);
+      gfx_animation_ticker_smooth_view(&ticker_smooth, &header_text);
    }
    else
    {
@@ -14832,7 +14809,7 @@ OZONE_NOINLINE static void ozone_draw_header(
       ticker.str      = title_source;
       ticker.selected = true;
 
-      gfx_animation_ticker(&ticker);
+      gfx_animation_ticker_view(&ticker, &header_text);
    }
 
    /* Stepped tickers count glyphs; wide letters can exceed their field. */
@@ -14842,7 +14819,7 @@ OZONE_NOINLINE static void ozone_draw_header(
 
    gfx_display_draw_text(
          ozone->fonts.title.font,
-         title,
+         header_text,
          ticker_x_offset + title_x,
          ozone->dimensions.header_height / 2 + ozone->fonts.title.line_centre_offset
                + (show_context ? ozone->fonts.footer.line_height / 2
