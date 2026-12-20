@@ -258,11 +258,9 @@ static bool config_file_parse_line(config_file_t *conf,
  * about a quarter at 3000 entries; an indirect call per comparison
  * and byte-wise element swaps are a poor trade for 8-byte elements.
  *
- * The merge is bottom-up and ping-pongs between the two halves of
- * one allocation, so no pass copies back.  It is stable by
- * construction, which matters: duplicate keys are legal and the
- * topmost wins on reload, so their relative order is meaning rather
- * than presentation. */
+ * The bottom-up merge copies only the right run, which never
+ * exceeds half the entry count. Stability matters: duplicate keys
+ * are legal and the topmost wins on reload. */
 /* Set by the sample test to exercise the zero-allocation fallback
  * below, which otherwise runs only when malloc() fails.  Compiled
  * out of every normal build. */
@@ -376,7 +374,9 @@ static struct config_entry_list *config_file_sort_list_in_place(
    }
 }
 
-static const struct config_entry_list **config_file_sort_entries(
+#define CONFIG_FILE_SORT_RUN 16
+
+static void config_file_sort_entries(
       const struct config_entry_list **a,
       const struct config_entry_list **b, size_t n)
 {
@@ -385,10 +385,10 @@ static const struct config_entry_list **config_file_sort_entries(
 
    /* Build stable runs of 16 by insertion first.  It costs a few
     * more comparisons than merging those levels would, and saves
-    * four full ping-pong passes over the whole array. */
-   for (i = 0; i < n; i += 16)
+    * four merge passes over the whole array. */
+   for (i = 0; i < n; i += CONFIG_FILE_SORT_RUN)
    {
-      size_t hi = i + 16 < n ? i + 16 : n;
+      size_t hi = i + CONFIG_FILE_SORT_RUN < n ? i + CONFIG_FILE_SORT_RUN : n;
       size_t j;
       for (j = i + 1; j < hi; j++)
       {
@@ -403,38 +403,32 @@ static const struct config_entry_list **config_file_sort_entries(
       }
    }
 
-   for (width = 16; width < n; width *= 2)
+   for (width = CONFIG_FILE_SORT_RUN; width < n; width *= 2)
    {
-      for (i = 0; i < n; i += width * 2)
+      for (i = 0; i + width < n; i += width * 2)
       {
-         size_t l   = i;
-         size_t mid = i + width     < n ? i + width     : n;
-         size_t r   = mid;
-         size_t hi  = i + width * 2 < n ? i + width * 2 : n;
-         size_t k   = i;
+         size_t mid = i + width;
+         size_t end = mid + width < n ? mid + width : n;
+         size_t l   = mid;
+         size_t r   = end - mid;
 
-         while (l < mid && r < hi)
+         if (strcasecmp(a[mid - 1]->key, a[mid]->key) <= 0)
+            continue;
+
+         /* Merge backwards so the unread left run stays in place.
+          * Take the right entry on ties to keep the left one first. */
+         memcpy(b, a + mid, r * sizeof(*b));
+         while (l > i && r)
          {
-            /* Strictly-less on the right, so equal keys keep the
-             * left - and with it the original order.  Only keyed
-             * entries are collected, so neither side is NULL. */
-            if (strcasecmp(a[r]->key, a[l]->key) < 0)
-               b[k++] = a[r++];
+            if (strcasecmp(a[l - 1]->key, b[r - 1]->key) > 0)
+               a[--end] = a[--l];
             else
-               b[k++] = a[l++];
+               a[--end] = b[--r];
          }
-         while (l < mid)
-            b[k++] = a[l++];
-         while (r < hi)
-            b[k++] = a[r++];
-      }
-      {
-         const struct config_entry_list **swap = a;
-         a                                     = b;
-         b                                     = swap;
+         if (r)
+            memcpy(a + i, b, r * sizeof(*b));
       }
    }
-   return a;
 }
 
 
@@ -2406,8 +2400,7 @@ size_t config_set_char(config_file_t *conf, const char *key, char val)
  * itself was cheap, but format parsing per line dominated the save
  * path.  Lines are assembled with memcpy at lengths that are
  * already known and flushed with fwrite; output is byte-identical
- * (no escaping is added - values containing '"' round-trip exactly
- * as lossily as before). */
+ * with quotes and trailing backslashes escaped below. */
 struct config_file_dump_buf
 {
    FILE *file;
@@ -2480,13 +2473,28 @@ static void config_file_dump_value(struct config_file_dump_buf *b,
 static void config_file_dump_entry(struct config_file_dump_buf *b,
       const struct config_entry_list *e)
 {
-   /* Lengths were cached when the strings were parsed or set;
-    * zero means unknown and falls back to measuring. */
-   config_file_dump_put(b, e->key,
-         e->key_len   ? e->key_len   : strlen(e->key));
+   size_t key_len = e->key_len ? e->key_len : strlen(e->key);
+   size_t val_len = e->value_len ? e->value_len : strlen(e->value);
+
+   /* Most entries fit in the current block without escaping. Reserve
+    * the whole line at once. The general writer handles block splits,
+    * embedded quotes and trailing backslashes. */
+   if (key_len < sizeof(b->data) && val_len < sizeof(b->data)
+         && key_len + val_len + 6 <= sizeof(b->data) - b->fill
+         && (!val_len || (e->value[val_len - 1] != '\\'
+               && !memchr(e->value, '"', val_len))))
+   {
+      char *dst = b->data + b->fill;
+      memcpy(dst, e->key, key_len);
+      memcpy(dst + key_len, " = \"", 4);
+      memcpy(dst + key_len + 4, e->value, val_len);
+      memcpy(dst + key_len + 4 + val_len, "\"\n", 2);
+      b->fill += key_len + val_len + 6;
+      return;
+   }
+   config_file_dump_put(b, e->key, key_len);
    config_file_dump_put(b, " = \"", STRLEN_CONST(" = \""));
-   config_file_dump_value(b, e->value,
-         e->value_len ? e->value_len : strlen(e->value));
+   config_file_dump_value(b, e->value, val_len);
    config_file_dump_put(b, "\"\n", STRLEN_CONST("\"\n"));
 }
 
@@ -2509,6 +2517,8 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
    struct config_file_dump_buf *buf =
       (struct config_file_dump_buf*)malloc(sizeof(*buf));
    struct config_entry_list       *list = NULL;
+   const struct config_entry_list **ents = NULL;
+   size_t n = 0;
    struct config_include_list *includes = conf->includes;
    struct path_linked_list *ref_tmp = conf->references;
 
@@ -2534,46 +2544,39 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
 
    if (sort)
    {
-      size_t i;
-      size_t n                              = 0;
-      const struct config_entry_list **ents = NULL;
-      const struct config_entry_list **sorted;
+      const struct config_entry_list *prev = NULL;
+      bool ordered = true;
+      for (list = conf->entries; list; list = list->next)
+      {
+         if (!CONFIG_FILE_ENTRY_SERIALISABLE(list))
+            continue;
+         if (ordered && prev && strcasecmp(prev->key, list->key) > 0)
+            ordered = false;
+         prev = list;
+         n++;
+      }
 
+      if (!ordered)
+      {
+         size_t slots = n + (n > CONFIG_FILE_SORT_RUN ? n / 2 : 0);
+         if (CONFIG_FILE_SORT_ARRAY_OK)
+            ents = (const struct config_entry_list**)malloc(slots * sizeof(*ents));
+         if (!ents)
+            conf->entries = config_file_sort_list_in_place(
+                  conf->entries, &conf->tail);
+      }
+   }
+
+   if (ents)
+   {
+      size_t i = 0;
       for (list = conf->entries; list; list = list->next)
          if (CONFIG_FILE_ENTRY_SERIALISABLE(list))
-            n++;
-
-      if (n)
-      {
-         /* One allocation used as two halves: the collected
-          * pointers and the merge's scratch. */
-         if (CONFIG_FILE_SORT_ARRAY_OK)
-            ents = (const struct config_entry_list**)
-               malloc(n * 2 * sizeof(*ents));
-
-         if (ents)
-         {
-            for (i = 0, list = conf->entries; list; list = list->next)
-               if (CONFIG_FILE_ENTRY_SERIALISABLE(list))
-                  ents[i++] = list;
-            sorted = config_file_sort_entries(ents, ents + n, n);
-            for (i = 0; i < n; i++)
-               config_file_dump_entry(buf, sorted[i]);
-            free(ents);
-         }
-         else
-         {
-            /* No room for the index: sort the list itself rather
-             * than fail the save. */
-            struct config_entry_list *tail = NULL;
-            conf->entries = config_file_sort_list_in_place(
-                  conf->entries, &tail);
-            conf->tail    = tail;
-            for (list = conf->entries; list; list = list->next)
-               if (CONFIG_FILE_ENTRY_SERIALISABLE(list))
-                  config_file_dump_entry(buf, list);
-         }
-      }
+            ents[i++] = list;
+      config_file_sort_entries(ents, ents + n, n);
+      for (i = 0; i < n; i++)
+         config_file_dump_entry(buf, ents[i]);
+      free(ents);
    }
    else
    {

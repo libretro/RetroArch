@@ -1377,6 +1377,41 @@ static void test_config_set_string_on_readonly_entry(void)
  * not: it moved conf->entries and left conf->tail mid-list. */
 extern bool config_file_force_linked_sort;
 
+/* Compare uneven merge runs against the independent linked sort.
+ * Repeated keys differ in case and carry their original ordinal. */
+static void test_config_file_dump_runs(void)
+{
+   static const unsigned counts[] = { 15, 16, 17, 31, 32, 33, 63, 64, 65, 513 };
+   unsigned j;
+   char *text = (char*)malloc(32 * 513);
+   if (!text)
+      abort();
+   for (j = 0; j < sizeof(counts) / sizeof(counts[0]); j++)
+   {
+      unsigned i;
+      size_t used = 0;
+      config_file_t *cfg;
+      char *array, *linked, *ordered;
+      for (i = 0; i < counts[j]; i++)
+         used += snprintf(text + used, 32, "%c%02u = \"%u\"\n",
+               (i & 1) ? 'k' : 'K', (i * 7) % 13, i);
+      cfg = cfg_from(text);
+      array = cfg_dump_to_string(cfg, true);
+      config_file_force_linked_sort = true;
+      linked = cfg_dump_to_string(cfg, true);
+      config_file_force_linked_sort = false;
+      ordered = cfg_dump_to_string(cfg, true);
+      if (strcmp(array, linked) || strcmp(array, ordered))
+         abort();
+      free(ordered);
+      free(linked);
+      free(array);
+      config_file_free(cfg);
+   }
+   free(text);
+   printf("[SUCCESS] stable config dumps across merge boundaries\n");
+}
+
 static void test_config_file_dump_sort_fallback(void)
 {
    static const char *text = "zeta = \"1\"\nAlpha = \"2\"\n"
@@ -1888,6 +1923,7 @@ int main(void)
    test_config_set_string_overwrite();
    test_config_file_dump_sort_is_side_effect_free();
    test_config_set_string_on_readonly_entry();
+   test_config_file_dump_runs();
    test_config_file_dump_sort_fallback();
    test_config_tail_is_single_authority();
    test_config_include_order_preserved();
