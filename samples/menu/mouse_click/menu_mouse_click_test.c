@@ -1445,6 +1445,35 @@ static void lane_tiles(const char *driver, const char *fixture)
    CHECK(menu_tiles_grid_active() && entries()->size == 65,
          "%s did not open the fixture in Tiles", driver);
 
+   if (string_is_equal(driver, "glui"))
+   {
+      unsigned ok = settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
+      unsigned cancel = ok == RETRO_DEVICE_ID_JOYPAD_A
+            ? RETRO_DEVICE_ID_JOYPAD_B : RETRO_DEVICE_ID_JOYPAD_A;
+      settings->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_LIST;
+      frames(6);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+      CHECK(st->selection_ptr == 1, "list did not select the first folder");
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(cancel);
+      CHECK(stack_depth() == depth && st->selection_ptr == 1,
+            "leaving list buttons changed the folder or selection");
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
+      tiles_pad(ok);
+      CHECK(menu_tiles_sort_action(MENU_ACTION_CANCEL),
+            "Right, Right, Left, OK did not open Sort");
+      frames(3);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+      tiles_pad(ok);
+      CHECK(menu_tiles_grid_active() && stack_depth() == depth && st->selection_ptr == 1,
+            "activating View did not preserve the selected folder in Tiles");
+      tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
+   }
+
 #ifdef RARCH_MOBILE
    if (string_is_equal(driver, "pix16"))
    {

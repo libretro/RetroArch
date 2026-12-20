@@ -1479,11 +1479,41 @@ bool menu_tiles_action(enum menu_action action)
    const char *path;
    size_t i = st->selection_ptr, step = tiles.columns;
    if (!tiles.available || action == MENU_ACTION_NOOP
-         || (!tiles.grid && action != MENU_ACTION_START)
+         || (!tiles.grid && action != MENU_ACTION_START && !tiles.header_focus
+            && action != MENU_ACTION_RIGHT)
          || !menu_tiles_context(&list, &path) || i >= list->size)
       return false;
    tiles_flick.rows = 0;
    tiles_header_mouse = false;
+   /* MaterialUI places Sort and View to the right of the file list.
+    * Keep the file selected while the D-pad moves between them. */
+   if (!tiles.grid)
+   {
+      int focus = tiles.header_focus;
+      tiles.header_focus = 0;
+      if (action != MENU_ACTION_START)
+      {
+         if (!st->driver_ctx || !string_is_equal(st->driver_ctx->ident, "glui")
+               || (uintptr_t)path != tiles_path || tiles.sort.open)
+            return false;
+         if (action == MENU_ACTION_RIGHT)
+         {
+            tiles.header_focus = !focus && tiles.sort.available
+                  ? MENU_TILES_SORT_BUTTON : -2;
+            return true;
+         }
+         if (!focus)
+            return false;
+         if (action == MENU_ACTION_LEFT && focus == -2 && tiles.sort.available)
+            tiles.header_focus = MENU_TILES_SORT_BUTTON;
+         else if (action == MENU_ACTION_OK)
+            menu_tiles_header_action(st, path, focus);
+         else if (action != MENU_ACTION_LEFT && action != MENU_ACTION_CANCEL
+               && action != MENU_ACTION_UP && action != MENU_ACTION_DOWN)
+            return false;
+         return true;
+      }
+   }
    if (tiles_marks.count && action == MENU_ACTION_CANCEL)
    {
       menu_tiles_clear_marks();
@@ -2117,9 +2147,12 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          || tiles.search_depth != search_depth || tiles.search_button != search_button
          || tiles.browser_status != list->browser_status
          || tiles.total != list->size;
+   if ((grid && changed) || grid != tiles.grid || dims != tiles.dims
+         || tiles_path != (uintptr_t)path || tiles.search_depth != search_depth
+         || (tiles.header_focus == MENU_TILES_SORT_BUTTON && !tiles.sort.available))
+      tiles.header_focus = 0;
    if (changed || !grid)
    {
-      tiles.header_focus = 0;
       if (tiles_pinch_span)
          tiles_pinch_span = -1;
    }
@@ -2715,6 +2748,16 @@ void menu_tiles_button(video_frame_info_t *info)
       return;
    menu_tiles_viewport(info, true);
    menu_tiles_draw_button(info);
+   if (tiles_view.header_focus)
+   {
+      int u = tiles_view.header;
+      int x = VIDEO_SCALE_W(info->dims) -
+            (tiles_view.header_focus == MENU_TILES_SORT_BUTTON ? 3 : 2) * u;
+      int y = VIDEO_SCALE_H(info->dims) - u;
+      int line = MAX(2, u / 16);
+      menu_tile_rect(info, x + u / 8, y - line, u * 3 / 4, line,
+            tiles_theme->button_icon);
+   }
    /* List drivers draw their pointer before this overlay. */
    if (tiles_view.sort.open || tiles_view.hover == MENU_TILES_SORT_BUTTON
          || tiles_view.hover == -2)
