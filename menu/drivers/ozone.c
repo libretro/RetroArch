@@ -896,6 +896,8 @@ struct ozone_handle
    bool compact_sidebar;
    bool hide_thumbnail_bar;
    bool reduce_motion;
+   bool entries_coasting;
+   bool touch_stopped_scroll;
    struct
    {
       uint64_t start;
@@ -13950,6 +13952,8 @@ static void ozone_render(void *data,
     * input breaks when changing orientation */
    p_disp->framebuf_dims   = dims;
 
+   ozone->entries_coasting = false;
+
    /* Read pointer state */
    menu_input_get_pointer_state(&ozone->pointer);
    ozone_more_pointer(ozone);
@@ -14178,6 +14182,7 @@ static void ozone_render(void *data,
        * > Entries */
       if (!(ozone->flags2 & OZONE_FLAG2_POINTER_IN_SIDEBAR))
       {
+         float previous_scroll = ozone->animations.scroll_y;
          float entry_bottom_boundary = VIDEO_SCALE_H(dims)
                - ozone->dimensions.header_height
                - ozone->dimensions.spacer_1px
@@ -14201,6 +14206,10 @@ static void ozone_render(void *data,
 
          if (ozone->animations.scroll_y > 0.0f)
             ozone->animations.scroll_y = 0.0f;
+         ozone->entries_coasting = ozone->pointer.type == MENU_POINTER_TOUCHSCREEN
+               && !(ozone->pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+               && fabsf(pointer_y_accel_norm) >= ozone->last_scale_factor
+               && previous_scroll != ozone->animations.scroll_y;
       }
       /* > Sidebar
        * Only process sidebar input here if the
@@ -17821,6 +17830,19 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
    if (!ozone)
       return -1;
 
+   ozone->touch_stopped_scroll = ozone->entries_coasting && !ozone->more_open
+         && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+         && (int)y > ozone->dimensions.header_height
+         && y < VIDEO_SCALE_H(ozone->last_dims) - ozone->dimensions.footer_height
+         && (int)x > ozone->dimensions_sidebar_width + ozone->sidebar_offset
+         && (int)x < (int)VIDEO_SCALE_W(ozone->last_dims) - ozone->animations.thumbnail_bar_position;
+   if (ozone->touch_stopped_scroll)
+   {
+      menu_state_get_ptr()->input_state.pointer.y_accel = 0.0f;
+      ozone->pointer.y_accel = 0.0f;
+   }
+
    ozone->search_press_node = 0;
    if (!list || !menu_settings_search_active() ||
        (int)y <= ozone->dimensions.header_height ||
@@ -17869,6 +17891,14 @@ static int ozone_pointer_up(void *userdata,
 
    press_node = ozone->search_press_node;
    ozone->search_press_node = 0;
+
+   if (ozone->touch_stopped_scroll)
+   {
+      ozone->touch_stopped_scroll = false;
+      if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS
+            || gesture == MENU_INPUT_GESTURE_LONG_PRESS)
+         return 0;
+   }
 
    if (ozone->more_open)
    {

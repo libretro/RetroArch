@@ -2283,6 +2283,37 @@ static void lane_tiles(const char *driver, const char *fixture)
    }
 }
 
+static void lane_ozone_stop_scroll(void)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   size_t depth;
+   config_get_ptr()->bools.menu_pointer_enable = true;
+   tiles_resize(VIDEO_SCALE_PACK(640, 360));
+   frames(10);
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_LEFT);
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
+   tiles_pad(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+   frames(20);
+   depth = stack_depth();
+
+   touch_at(12000, 10000);
+   touch_at(12000, 4000);
+   touch_at(12000, -2000);
+   touch_at(12000, -8000);
+   lift_touch();
+   CHECK(menu->input_state.pointer.y_accel < -1.0f, "list has no momentum after flick");
+
+   touch_at(12000, 10000);
+   CHECK(menu->input_state.pointer.y_accel == 0.0f, "touch did not stop list");
+   lift_touch();
+   frames(15);
+   CHECK(stack_depth() == depth, "stopping the list opened a setting");
+   touch_at(12000, 10000);
+   lift_touch();
+   frames(15);
+   CHECK(stack_depth() == depth + 1, "fresh tap did not open a setting");
+}
+
 int main(int argc, char *argv[])
 {
    char cmd[700];
@@ -2350,7 +2381,10 @@ int main(int argc, char *argv[])
 
    scripted_install();
 
-   if (driver)
+   if (driver && string_is_equal(driver, "ozone") && argc > 2
+         && string_is_equal(argv[2], "--stop-scroll"))
+      lane_ozone_stop_scroll();
+   else if (driver)
       lane_tiles(driver, fixture_dir);
    else
    {
