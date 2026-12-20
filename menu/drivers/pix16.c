@@ -2924,8 +2924,8 @@ static const char *pix16_help_label(pix16_t *pix, file_list_t *list, size_t i)
        * its represented path. Help needs neither the OK label nor value. */
       pix->entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                        | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-      menu_entry_get(&pix->entry, 0, i, list, true);
-      return pix16_entry_label(&pix->entry);
+      path = menu_entry_get_draw(&pix->entry, i, list);
+      return *pix->entry.rich_label ? pix->entry.rich_label : path;
    }
    if (i < list->size && (path = menu_cbs_get_file_caption(&list->list[i])))
       return path;
