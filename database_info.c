@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 #include <compat/strl.h>
+#include <compat/posix_string.h>
 #include <retro_endianness.h>
 #include <file/file_path.h>
 #include <lists/string_list.h>
@@ -2048,6 +2049,7 @@ struct database_info_list_read
    libretrodb_t *db;
    libretrodb_cursor_t *cur;
    database_info_t *items;
+   database_info_name_t *names;
    size_t count;
    size_t capacity;
    unsigned fields;
@@ -2055,6 +2057,7 @@ struct database_info_list_read
     * Each record's map is scanned for the "name" key alone, about a
     * tenth of the work of the full extraction. */
    bool names_only;
+   bool names_unordered;
    bool failed;
 };
 
@@ -2064,7 +2067,11 @@ void database_info_list_read_abort(database_info_list_read_t *r)
    if (!r)
       return;
    for (i = 0; i < r->count; i++)
-      database_info_fields_free(&r->items[i]);
+      if (r->names)
+         free(r->names[i].name);
+      else
+         database_info_fields_free(&r->items[i]);
+   free(r->names);
    free(r->items);
    if (r->db)
    {
@@ -2077,8 +2084,26 @@ void database_info_list_read_abort(database_info_list_read_t *r)
    free(r);
 }
 
-database_info_list_read_t *database_info_list_read_begin(
-      const char *rdb_path, const char *query, unsigned fields)
+static bool database_info_read_reserve(database_info_list_read_t *r,
+      size_t capacity, bool compact)
+{
+   size_t size = compact ? sizeof(*r->names) : sizeof(*r->items);
+   void *grown;
+   if (capacity > (size_t)-1 / size)
+      return false;
+   grown = realloc(compact ? (void*)r->names : (void*)r->items, capacity * size);
+   if (!grown)
+      return false;
+   if (compact)
+      r->names = (database_info_name_t*)grown;
+   else
+      r->items = (database_info_t*)grown;
+   r->capacity = capacity;
+   return true;
+}
+
+static database_info_list_read_t *database_info_read_begin(
+      const char *rdb_path, const char *query, unsigned fields, bool compact)
 {
    database_info_list_read_t *r = (database_info_list_read_t*)calloc(1,
          sizeof(*r));
@@ -2088,12 +2113,10 @@ database_info_list_read_t *database_info_list_read_begin(
    r->names_only = !query;
    /* Initial capacity: no realloc churn for a small database, less
     * for a large one */
-   r->capacity   = r->names_only ? 256 : 64;
    if (     !(r->db    = libretrodb_new())
          || !(r->cur   = libretrodb_cursor_new())
          || database_cursor_open(r->db, r->cur, rdb_path, query) != 0
-         || !(r->items = (database_info_t*)malloc(r->capacity
-               * sizeof(*r->items))))
+         || !database_info_read_reserve(r, r->names_only ? 256 : 64, compact))
    {
       database_info_list_read_abort(r);
       return NULL;
@@ -2101,20 +2124,23 @@ database_info_list_read_t *database_info_list_read_begin(
    return r;
 }
 
+database_info_list_read_t *database_info_list_read_begin(
+      const char *rdb_path, const char *query, unsigned fields)
+{
+   return database_info_read_begin(rdb_path, query, fields, false);
+}
+
+database_info_list_read_t *database_info_names_read_begin(const char *path)
+{
+   return database_info_read_begin(path, NULL, 0, true);
+}
+
 /* Room for one more record, growing geometrically */
 static bool database_info_list_read_room(database_info_list_read_t *r)
 {
-   database_info_t *grown;
-   if (r->count < r->capacity)
-      return true;
-   /* Left unset: a slot is written whole when its record is added,
-    * and only the records added are ever read or freed */
-   if (!(grown = (database_info_t*)realloc(r->items,
-         r->capacity * 2 * sizeof(*grown))))
-      return false;
-   r->items     = grown;
-   r->capacity *= 2;
-   return true;
+   return r->count < r->capacity ||
+         (r->capacity <= (size_t)-1 / 2 &&
+          database_info_read_reserve(r, r->capacity * 2, r->names != NULL));
 }
 
 int database_info_list_read_step(database_info_list_read_t *r,
@@ -2135,8 +2161,8 @@ int database_info_list_read_step(database_info_list_read_t *r,
       {
          /* The name alone: the record's other values are stepped over */
          char *found_name = NULL;
-         if (libretrodb_cursor_read_string_field(r->cur, "name",
-                  &found_name) != 0)
+         if (libretrodb_cursor_read_string_field_len(r->cur, "name",
+                  sizeof("name") - 1, &found_name) != 0)
             return 1;
          if (!found_name)
             continue;
@@ -2145,6 +2171,16 @@ int database_info_list_read_step(database_info_list_read_t *r,
          {
             free(found_name);
             return 1;
+         }
+         if (r->names)
+         {
+            if (!r->names_unordered && r->count &&
+                  strcasecmp(r->names[r->count - 1].name, found_name) > 0)
+               r->names_unordered = true;
+            r->names[r->count].name  = found_name;
+            r->names[r->count].index = r->count;
+            r->count++;
+            continue;
          }
          memset(&r->items[r->count], 0, sizeof(r->items[r->count]));
          r->items[r->count++].name = found_name;
@@ -2183,7 +2219,7 @@ database_info_list_t *database_info_list_read_end(
    database_info_list_t *list;
    if (!r)
       return NULL;
-   if (     r->failed
+   if (     r->failed || r->names
          || !(list = (database_info_list_t*)malloc(sizeof(*list))))
    {
       database_info_list_read_abort(r);
@@ -2195,6 +2231,33 @@ database_info_list_t *database_info_list_read_end(
    r->count    = 0;
    database_info_list_read_abort(r);
    return list;
+}
+
+database_info_names_t *database_info_names_read_end(database_info_list_read_t *r)
+{
+   database_info_names_t *names = NULL;
+   if (r && r->names && !r->failed &&
+         (names = (database_info_names_t*)malloc(sizeof(*names))))
+   {
+      names->needs_sort = r->names_unordered;
+      names->list  = r->names;
+      names->count = r->count;
+      r->names = NULL;
+      r->count = 0;
+   }
+   database_info_list_read_abort(r);
+   return names;
+}
+
+void database_info_names_free(database_info_names_t *names)
+{
+   size_t i;
+   if (!names)
+      return;
+   for (i = 0; i < names->count; i++)
+      free(names->list[i].name);
+   free(names->list);
+   free(names);
 }
 
 database_info_list_t *database_info_list_new_filtered(

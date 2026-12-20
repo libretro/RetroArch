@@ -42,11 +42,12 @@
 typedef struct db_info_handle
 {
    database_info_list_t *db_list;
+   database_info_names_t *names;
    /* The read in flight, a share of the frame's window a step, when
     * the task queue runs on the main thread */
    database_info_list_read_t *db_read;
    /* Then the sort by name, a share of the window a step */
-   struct db_info_sort_key *db_keys;
+   database_info_name_t *db_keys;
    retro_msort_t *db_sort;
    /* Then the records moved into the sorted order, a share of the
     * window a step */
@@ -58,6 +59,7 @@ typedef struct db_info_handle
    unsigned generation;   /* stale-completion guard */
 } db_info_handle_t;
 
+static database_info_names_t *db_info_cache_names;
 static database_info_list_t *db_info_cache_list = NULL;
 static char *db_info_cache_path                 = NULL;
 static char *db_info_cache_query                = NULL;
@@ -105,6 +107,11 @@ bool menu_dbinfo_cache_has(const char *path, const char *query)
    return true;
 }
 
+const database_info_names_t *menu_dbinfo_cache_names(const char *path)
+{
+   return menu_dbinfo_cache_has(path, NULL) ? db_info_cache_names : NULL;
+}
+
 database_info_list_t *menu_dbinfo_cache_get(const char *path,
       const char *query)
 {
@@ -115,6 +122,8 @@ database_info_list_t *menu_dbinfo_cache_get(const char *path,
 
 void menu_dbinfo_cache_free(void)
 {
+   database_info_names_free(db_info_cache_names);
+   db_info_cache_names = NULL;
    if (db_info_cache_list)
    {
       database_info_list_free(db_info_cache_list);
@@ -159,6 +168,7 @@ static void free_db_info_handle(db_info_handle_t *db)
    database_info_list_read_abort(db->db_read);
    db->db_read = NULL;
    retro_msort_free(db->db_sort);
+   database_info_names_free(db->names);
    free(db->db_keys);
    free(db);
 }
@@ -170,37 +180,32 @@ static void task_database_info_free(retro_task_t *task)
    free_db_info_handle((db_info_handle_t*)task->state);
 }
 
-typedef struct db_info_sort_key
-{
-   const char *name;
-   size_t index;
-} db_info_sort_key_t;
-
 /* The order the menu's sort on the row label left the list in
  * (case-insensitive), with ties kept in database order. */
 static int db_info_sort_cmp(const void *a_, const void *b_)
 {
-   const db_info_sort_key_t *a = (const db_info_sort_key_t*)a_;
-   const db_info_sort_key_t *b = (const db_info_sort_key_t*)b_;
+   const database_info_name_t *a = (const database_info_name_t*)a_;
+   const database_info_name_t *b = (const database_info_name_t*)b_;
    int ret = strcasecmp(a->name, b->name);
    if (ret)
       return ret;
    return a->index < b->index ? -1 : (a->index > b->index);
 }
 
-static const char *db_info_sort_name(const database_info_t *record)
+static char *db_info_sort_name(const database_info_t *record)
 {
-   return record->name ? record->name : "";
+   static char empty[1];
+   return record->name ? record->name : empty;
 }
 
 /* The sort keys of the records, in database order. NULL when nothing
  * needs to move: under two records, out of memory (the list stays in
  * database order), or a database in name order already, which one
  * pass says. */
-static db_info_sort_key_t *db_info_sort_keys(database_info_list_t *db_list)
+static database_info_name_t *db_info_sort_keys(database_info_list_t *db_list)
 {
    size_t i, n;
-   db_info_sort_key_t *keys;
+   database_info_name_t *keys;
    const char *prev;
    if (!db_list || (n = db_list->count) < 2 || n > (size_t)-1 / sizeof(*keys))
       return NULL;
@@ -220,7 +225,7 @@ static db_info_sort_key_t *db_info_sort_keys(database_info_list_t *db_list)
       if (i == n - 1)
          return NULL;
    }
-   if (!(keys = (db_info_sort_key_t*)malloc(n * sizeof(*keys))))
+   if (!(keys = (database_info_name_t*)malloc(n * sizeof(*keys))))
       return NULL;
    for (i = 0; i < n; i++)
    {
@@ -258,6 +263,52 @@ static void db_info_sort_by_name(db_info_handle_t *db)
 static bool db_info_within_budget(void *ud)
 {
    return task_nbio_slice_within_budget(ud, 0, 0);
+}
+
+/* Browse rows are already sort keys. Keep the original index for
+ * case-insensitive ties and never build or permute full records. */
+static bool db_info_browse_step(db_info_handle_t *db, nbio_budget_t *budget)
+{
+   bool (*within)(void*) = budget ? db_info_within_budget : NULL;
+   database_info_names_t *names;
+   void *sorted;
+   if (!db->names)
+   {
+      int ret;
+      if (!db->db_read && !(db->db_read = database_info_names_read_begin(db->path)))
+         return true;
+      ret = database_info_list_read_step(db->db_read, within, budget);
+      if (!ret)
+         return false;
+      db->names = database_info_names_read_end(db->db_read);
+      db->db_read = NULL;
+      if (!db->names || !db->names->needs_sort)
+         return true;
+      if (within && !within(budget))
+         return false;
+   }
+   names = db->names;
+   if (!db->db_sort)
+   {
+      if (!budget || !(db->db_sort = retro_msort_new(names->list,
+               names->count, sizeof(*names->list), db_info_sort_cmp, 0, 0)))
+      {
+         qsort(names->list, names->count, sizeof(*names->list), db_info_sort_cmp);
+         names->needs_sort = false;
+         return true;
+      }
+      if (!within(budget))
+         return false;
+   }
+   if (!retro_msort_step_take(&db->db_sort, &sorted, within, budget))
+      return false;
+   if (sorted)
+   {
+      free(names->list);
+      names->list = (database_info_name_t*)sorted;
+   }
+   names->needs_sort = false;
+   return true;
 }
 
 /* The read, the sort and the moves into order on the main thread,
@@ -314,7 +365,7 @@ static int db_info_step_main(db_info_handle_t *db, const char *query)
       if (sorted)
       {
          free(db->db_keys);
-         db->db_keys = (db_info_sort_key_t*)sorted;
+         db->db_keys = (database_info_name_t*)sorted;
       }
       if (!db_info_within_budget(&b))
          goto end;
@@ -345,7 +396,22 @@ static void task_database_info_handler(retro_task_t *task)
              * the main thread it is read a share of the frame's
              * window at a time, rather than every record of the
              * database in one frame. */
-            if (task_queue_is_threaded())
+            if (!query)
+            {
+               if (task_queue_is_threaded())
+                  db_info_browse_step(db, NULL);
+               else
+               {
+                  nbio_budget_t b;
+                  bool done;
+                  task_nbio_slice_open(&b);
+                  done = db_info_browse_step(db, &b);
+                  task_nbio_slice_close(&b);
+                  if (!done)
+                     return;
+               }
+            }
+            else if (task_queue_is_threaded())
             {
                db->db_list = database_info_list_new(db->path, query);
                db_info_sort_by_name(db);
@@ -395,13 +461,16 @@ static void cb_task_database_info(
    /* A scan that outlived the menu it was for: hand nothing over.
     * The result stays on the handle and the task's own cleanup
     * frees it. */
-   if (db->generation != db_info_generation)
+   if (db->generation != db_info_generation ||
+         (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
       return;
 
    /* Hand the result (which may be NULL on scan failure - cached
     * anyway, so the displaylist shows its empty-list fallback
     * instead of re-pushing the task forever) over to the cache. */
    menu_dbinfo_cache_free();
+   db_info_cache_names    = db->names;
+   db->names              = NULL;
    db_info_cache_list     = db->db_list;
    db_info_cache_path     = db->path;
    db_info_cache_query    = db->query;

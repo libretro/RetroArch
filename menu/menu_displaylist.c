@@ -6017,7 +6017,7 @@ typedef struct menu_staged_rows
 {
    file_list_t list;
    menu_playlist_row_ctx_t ctx;   /* playlist rows */
-   const void *source;            /* playlist_t, database_info_list_t */
+   const void *source;            /* playlist_t, database_info_names_t */
    const char *source_path;       /* playlist: path for rows without content;
                                    * database: the .rdb, each row's label */
    const char *stack_path;
@@ -6080,7 +6080,7 @@ static void menu_staged_rows_reap(void)
 /* One database record as a menu row: 1 appended, 0 nameless, -1 when
  * the append failed. */
 static int menu_displaylist_database_row(file_list_t *list,
-      const database_info_list_t *db_list, size_t i, const char *rdb_path)
+      const database_info_names_t *db_list, size_t i, const char *rdb_path)
 {
    const char *name = db_list->list[i].name;
    if (!name || !*name)
@@ -6097,7 +6097,7 @@ static int menu_staged_rows_row(menu_staged_rows_t *rows, file_list_t *list,
 #ifdef HAVE_LIBRETRODB
    if (rows->kind == MENU_STAGED_ROWS_DATABASE)
       return menu_displaylist_database_row(list,
-            (const database_info_list_t*)rows->source, i, rows->source_path);
+            (const database_info_names_t*)rows->source, i, rows->source_path);
 #endif
    return menu_displaylist_playlist_row(list, (playlist_t*)rows->source, i,
          &rows->ctx);
@@ -6122,8 +6122,8 @@ static bool menu_staged_rows_current(const menu_staged_rows_t *rows)
 #ifdef HAVE_LIBRETRODB
    if (rows->kind == MENU_STAGED_ROWS_DATABASE)
    {
-      const database_info_list_t *db_list = menu_dbinfo_cache_get(
-            rows->source_path, NULL);
+      const database_info_names_t *db_list = menu_dbinfo_cache_names(
+            rows->source_path);
       return db_list == rows->source && db_list->count == rows->size;
    }
 #endif
@@ -18463,7 +18463,7 @@ static bool menu_displaylist_ctl_internal(
                 * arrives via the one-slot cache and this list is
                 * refreshed by the task callback. The cache owns the
                 * returned list. */
-               database_info_list_t *db_list = menu_dbinfo_cache_get(info->path, NULL);
+               const database_info_names_t *db_list = menu_dbinfo_cache_names(info->path);
                const file_list_t *live       = menu_st->entries.list
                   ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
                menu_staged_rows_t *rows      = NULL;

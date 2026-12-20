@@ -170,6 +170,10 @@ int libretrodb_cursor_read_item(libretrodb_cursor_t *cursor,
 int libretrodb_cursor_read_string_field(libretrodb_cursor_t *cursor,
       const char *field, char **out);
 
+/* Same operation with a known field length, excluding the terminator. */
+int libretrodb_cursor_read_string_field_len(libretrodb_cursor_t *cursor,
+      const char *field, size_t field_len, char **out);
+
 /* What libretrodb_cursor_read_item() returns, with no record read,
  * when the budget set below ran out while a query passed over records
  * that do not match: call it again to go on from the next one. */

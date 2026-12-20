@@ -1128,6 +1128,35 @@ static char *read_names(const char *path, bool by_field)
 
 static bool reorder_never(void *ud) { (void)ud; return false; }
 
+static bool compact_names_match(const char *path)
+{
+   database_info_list_t *full = database_info_list_new(path, NULL);
+   database_info_list_read_t *read = database_info_names_read_begin(path);
+   database_info_names_t *names;
+   size_t i;
+   int ret;
+   bool ok;
+   do
+      ret = database_info_list_read_step(read, flip_budget, NULL);
+   while (!ret);
+   names = database_info_names_read_end(read);
+   ok = ret == 1 && full && names && full->count == names->count;
+   for (i = 0; ok && i < names->count; i++)
+      ok = names->list[i].index == i &&
+            !strcmp(names->list[i].name, full->list[i].name);
+   database_info_names_free(names);
+   database_info_list_free(full);
+   free(full);
+
+   read = database_info_names_read_begin(path);
+   for (i = 0; i < 300; i++)
+      if (database_info_list_read_step(read, reorder_never, NULL))
+         break;
+   database_info_list_read_abort(read);
+   return ok;
+}
+
+
 /* @n records named R00000.., and the order that reverses them in long
  * cycles: a random permutation from @seed */
 static database_info_list_t *reorder_fixture(size_t n, size_t *order,
@@ -1628,6 +1657,7 @@ int main(int argc, char **argv)
          FILE *f;
          long size = 0;
          char *whole = NULL;
+         check(compact_names_match(names_path), "compact browse names", "odd records");
          check(a && b && !strcmp(a, b) && strstr(a,
                   "Plain\nAfter crc\n-\nSecond\n-\nTyped later\n"
                   "After int key\n-\nNested\nLLLL")
@@ -1690,6 +1720,7 @@ int main(int argc, char **argv)
       {
          char *a = read_names(names_path, true);
          char *b = read_names(names_path, false);
+         check(compact_names_match(names_path), "compact browse names", "8000 records");
          check(a && b && !strcmp(a, b) && strstr(a, "Sized 7999\nend eof"),
                "string-field read, across windows", "8000 records");
          free(a);

@@ -157,9 +157,24 @@ typedef struct
 database_info_list_t *database_info_list_new(const char *rdb_path,
       const char *query);
 
+/* Browse rows own only their name and original position for stable ties. */
+typedef struct
+{
+   char *name;
+   size_t index;
+} database_info_name_t;
+
+typedef struct
+{
+   database_info_name_t *list;
+   size_t count;
+   bool needs_sort;
+} database_info_names_t;
+
 /* One-slot cache of the most recent async database scan result
  * (see tasks/task_database_info.c). The cache retains ownership
  * of the returned list - callers must not free it. */
+const database_info_names_t *menu_dbinfo_cache_names(const char *path);
 database_info_list_t *menu_dbinfo_cache_get(const char *path,
       const char *query);
 bool menu_dbinfo_cache_has(const char *path, const char *query);
@@ -294,6 +309,12 @@ database_info_list_t *database_info_list_read_end(
       database_info_list_read_t *r);
 
 void database_info_list_read_abort(database_info_list_read_t *r);
+
+/* Compact unfiltered browse. Use the same read_step and read_abort.
+ * names_free releases the entire returned list, including its wrapper. */
+database_info_list_read_t *database_info_names_read_begin(const char *path);
+database_info_names_t *database_info_names_read_end(database_info_list_read_t *r);
+void database_info_names_free(database_info_names_t *names);
 
 void database_info_list_free(database_info_list_t *list);
 

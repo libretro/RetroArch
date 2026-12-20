@@ -853,8 +853,12 @@ int libretrodb_read_at(libretrodb_t *db, uint64_t offset,
 int libretrodb_cursor_read_string_field(libretrodb_cursor_t *cursor,
       const char *field, char **out)
 {
-   size_t  field_len = strlen(field);
+   return libretrodb_cursor_read_string_field_len(cursor, field, strlen(field), out);
+}
 
+int libretrodb_cursor_read_string_field_len(libretrodb_cursor_t *cursor,
+      const char *field, size_t field_len, char **out)
+{
    *out = NULL;
    if (cursor->eof)
       return EOF;
