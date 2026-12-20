@@ -10,25 +10,37 @@ typedef struct ozone_point
 } ozone_point_t;
 
 static void ozone_icon_span(uint32_t *pixels, int y, double a, double b,
-      bool erase)
+      bool erase, uint32_t mask)
 {
-   int x = (int)(a * OZONE_ICON_X_SCALE + 0.5);
-   int end = (int)(b * OZONE_ICON_X_SCALE + 0.5);
+   int x = MAX(0, (int)(a * OZONE_ICON_X_SCALE + 0.5));
+   int end = MIN(OZONE_ICON_SIZE * 4, (int)(b * OZONE_ICON_X_SCALE + 0.5));
    uint32_t *row = pixels + (y >> 3) * OZONE_ICON_SIZE;
-   unsigned shift = (y & 7) * 4;
-   if (x < 0)
-      x = 0;
-   if (end > (OZONE_ICON_SIZE * 4))
-      end = (OZONE_ICON_SIZE * 4);
-   while (x < end)
+   int first, last;
+   uint32_t left, right;
+   if (x >= end)
+      return;
+   first = x >> 2;
+   last = (end - 1) >> 2;
+   /* Clip the first and last pixels in each active four-bit subrow. */
+   left = mask & (0x11111111u * ((15u << (x & 3)) & 15u));
+   right = mask & (0x11111111u * (15u >> (3 - ((end - 1) & 3))));
+   if (first == last)
+      left &= right;
+   if (erase)
    {
-      int next = MIN((x | 3) + 1, end);
-      unsigned bits = ((1u << (next - x)) - 1) << (shift + (x & 3));
-      if (erase)
-         row[x >> 2] &= ~bits;
-      else
-         row[x >> 2] |= bits;
-      x = next;
+      row[first] &= ~left;
+      for (x = first + 1; x < last; x++)
+         row[x] &= ~mask;
+      if (first != last)
+         row[last] &= ~right;
+   }
+   else
+   {
+      row[first] |= left;
+      for (x = first + 1; x < last; x++)
+         row[x] |= mask;
+      if (first != last)
+         row[last] |= right;
    }
 }
 
@@ -47,7 +59,16 @@ static void ozone_icon_box(uint32_t *pixels, double cx, double cy,
          double d = dy / ry;
          extent -= rx * (1 - sqrt(MAX(0.0, 1 - d * d)));
       }
-      ozone_icon_span(pixels, y, cx - extent, cx + extent, erase);
+      /* Straight sides cover all eight subrows of an interior row. */
+      else if (!(y & 7) && y + 8 <= end &&
+            (ry <= 0 || (y + 7.5) / OZONE_ICON_Y_SCALE - cy <= h - ry))
+      {
+         ozone_icon_span(pixels, y, cx - w, cx + w, erase, 0xffffffffu);
+         y += 7;
+         continue;
+      }
+      ozone_icon_span(pixels, y, cx - extent, cx + extent, erase,
+            15u << (4 * (y & 7)));
    }
 }
 
@@ -87,7 +108,7 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
          edges[k] = x;
       }
       for (i = 0; i < n; i += 2)
-         ozone_icon_span(pixels, y, edges[i], edges[i + 1], erase);
+         ozone_icon_span(pixels, y, edges[i], edges[i + 1], erase, 15u << (4 * (y & 7)));
    }
 }
 
@@ -142,19 +163,27 @@ static void ozone_icon_contour(uint32_t *p, const ozone_point_t *path,
 static void ozone_icon_resolve(uint32_t *p)
 {
    unsigned i;
-   /* Resolve only partial pixels. RGB stays white even at zero alpha
+   /* Skip groups of four solid or empty pixels. RGB stays white even at zero alpha
     * so linear sampling cannot introduce a dark fringe. */
-   for (i = 0; i < OZONE_ICON_SIZE * OZONE_ICON_SIZE; i++)
+   for (i = 0; i < OZONE_ICON_SIZE * OZONE_ICON_SIZE; i += 4)
    {
-      uint32_t bits = p[i];
-      if (bits && bits != 0xffffffffu)
+      unsigned j;
+      if (!(p[i] | p[i+1] | p[i+2] | p[i+3]))
       {
+         p[i] = p[i+1] = p[i+2] = p[i+3] = 0xffffffu;
+         continue;
+      }
+      if ((p[i] & p[i+1] & p[i+2] & p[i+3]) == 0xffffffffu)
+         continue;
+      for (j = i; j < i+4; j++)
+      {
+         uint32_t bits = p[j];
          bits -= (bits >> 1) & 0x55555555u;
          bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
          bits = ((bits + (bits >> 4)) & 0x0f0f0f0fu) * 0x01010101u;
          bits = ((((bits >> 24) * 255 + 16) >> 5) << 24);
+         p[j] = bits | 0x00ffffffu;
       }
-      p[i] = bits | 0x00ffffffu;
    }
 }
 
