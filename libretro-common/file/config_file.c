@@ -1888,7 +1888,7 @@ bool config_get_double(config_file_t *conf, const char *key, double *in)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
 
-   if (!entry)
+   if (!entry || !entry->value)
       return false;
 
    *in = rstrtod(entry->value, NULL);
@@ -1906,26 +1906,69 @@ bool config_get_float(config_file_t *conf, const char *key, float *in)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
 
-   if (!entry)
+   if (!entry || !entry->value)
       return false;
 
    *in = rstrtof(entry->value, NULL);
    return true;
 }
 
+/* Nine decimal digits fit in long. LONG_MAX is outside that range
+ * and requests the usual base-zero conversion for prefixes, whitespace,
+ * a leading plus, unknown lengths and longer inputs. For negative
+ * decimals the unsigned getters convert to the library result width
+ * before checking the destination range, just as strtoul does. */
+static CONFIG_FILE_NOINLINE long config_parse_decimal(
+      const struct config_entry_list *entry)
+{
+   const char *s = entry->value;
+   size_t len = entry->value_len;
+   bool negative = *s == '-';
+   long val = 0;
+   if (negative)
+   {
+      s++;
+      len--;
+   }
+   if (!len || (negative && len > 1 && *s == '0'))
+      return LONG_MAX;
+   do
+   {
+      unsigned digit = (unsigned char)*s++ - '0';
+      if (digit > 9)
+         return LONG_MAX;
+      val = val * 10 + digit;
+   } while (--len);
+   if (*s)
+      return LONG_MAX;
+   return negative ? -val : val;
+}
+
+static INLINE long config_small_decimal(const struct config_entry_list *entry)
+{
+   if (!entry->value_len || entry->value_len > 9)
+      return LONG_MAX;
+   if (*entry->value == '0')
+      return entry->value[1] ? LONG_MAX : 0;
+   return config_parse_decimal(entry);
+}
+
 bool config_get_int(config_file_t *conf, const char *key, int *in)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
 
-   if (entry)
+   if (entry && entry->value)
    {
-      long  val;
-      char *end = NULL;
+      long val = config_small_decimal(entry);
       errno = 0;
-      val   = strtol(entry->value, &end, 0);
+      if (val == LONG_MAX)
+      {
+         char *end = NULL;
+         val = strtol(entry->value, &end, 0);
 
-      if (errno != 0 || end == entry->value || *end != '\0')
-         return false;
+         if (errno != 0 || end == entry->value || *end != '\0')
+            return false;
+      }
 
       if (val < INT_MIN || val > INT_MAX)
          return false;
@@ -1937,30 +1980,39 @@ bool config_get_int(config_file_t *conf, const char *key, int *in)
    return false;
 }
 
-bool config_get_size_t(config_file_t *conf, const char *key, size_t *in)
+static bool config_get_ulong(config_file_t *conf, const char *key,
+      unsigned long *out)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
-
-   if (entry)
-   { 
-      unsigned long val;
+   long decimal;
+   if (!entry || !entry->value)
+      return false;
+   errno = 0;
+   decimal = config_small_decimal(entry);
+   if (decimal != LONG_MAX)
+      *out = (unsigned long)decimal;
+   else
+   {
       char *end = NULL;
-      errno = 0;
-      val   = (unsigned long)strtoul(entry->value, &end, 0);
-
+      unsigned long val = strtoul(entry->value, &end, 0);
       if (errno != 0 || end == entry->value || *end != '\0')
          return false;
-
-#if (SIZE_MAX < ULONG_MAX)
-      if (val > SIZE_MAX)
-         return false;
-#endif
-
-      *in = (size_t)val;
-      return true;
+      *out = val;
    }
+   return true;
+}
 
-   return false;
+bool config_get_size_t(config_file_t *conf, const char *key, size_t *in)
+{
+   unsigned long val;
+   if (!config_get_ulong(conf, key, &val))
+      return false;
+#if (SIZE_MAX < ULONG_MAX)
+   if (val > SIZE_MAX)
+      return false;
+#endif
+   *in = (size_t)val;
+   return true;
 }
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__>=199901L
@@ -1968,15 +2020,21 @@ bool config_get_uint64(config_file_t *conf, const char *key, uint64_t *in)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
 
-   if (entry)
+   if (entry && entry->value)
    {
       uint64_t val;
-      char    *end = NULL;
+      long decimal = config_small_decimal(entry);
       errno = 0;
-      val   = (uint64_t)strtoull(entry->value, &end, 0);
+      if (decimal != LONG_MAX)
+         val = (uint64_t)decimal;
+      else
+      {
+         char *end = NULL;
+         val = (uint64_t)strtoull(entry->value, &end, 0);
 
-      if (errno != 0 || end == entry->value || *end != '\0')
-         return false;
+         if (errno != 0 || end == entry->value || *end != '\0')
+            return false;
+      }
 
       *in = val;
       return true;
@@ -1987,33 +2045,18 @@ bool config_get_uint64(config_file_t *conf, const char *key, uint64_t *in)
 
 bool config_get_uint(config_file_t *conf, const char *key, unsigned *in)
 {
-   const struct config_entry_list *entry = config_get_entry(conf, key);
-
-   if (entry)
-   {
-      unsigned long  val;
-      char          *end = NULL;
-      errno = 0;
-      val   = strtoul(entry->value, &end, 0);
-
-      if (errno != 0 || end == entry->value || *end != '\0')
-         return false;
-
-      if (val > UINT_MAX)
-         return false;
-
-      *in = (unsigned)val;
-      return true;
-   }
-
-   return false;
+   unsigned long val;
+   if (!config_get_ulong(conf, key, &val) || val > UINT_MAX)
+      return false;
+   *in = (unsigned)val;
+   return true;
 }
 
 bool config_get_hex(config_file_t *conf, const char *key, unsigned *in)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
 
-   if (entry)
+   if (entry && entry->value)
    {
       unsigned long  val;
       char          *end = NULL;
@@ -2045,7 +2088,7 @@ bool config_get_char(config_file_t *conf, const char *key, char *in)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
 
-   if (entry)
+   if (entry && entry->value)
    {
       if (entry->value[0] && entry->value[1])
          return false;
@@ -2140,7 +2183,7 @@ bool config_get_array(config_file_t *conf, const char *key,
       char *s, size_t len)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
-   if (entry)
+   if (entry && entry->value)
       return strlcpy(s, entry->value, len) < len;
    return false;
 }
@@ -2152,7 +2195,7 @@ bool config_get_path(config_file_t *conf, const char *key,
    return config_get_array(conf, key, s, len);
 #else
    const struct config_entry_list *entry = config_get_entry(conf, key);
-   if (entry)
+   if (entry && entry->value)
    {
       fill_pathname_expand_special(s, entry->value, len);
       return true;
@@ -2173,7 +2216,7 @@ bool config_get_path(config_file_t *conf, const char *key,
 bool config_get_bool(config_file_t *conf, const char *key, bool *in)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
-   if (!entry)
+   if (!entry || !entry->value)
       return false;
    if      (
          entry->value[0] == '1'

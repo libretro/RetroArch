@@ -817,6 +817,66 @@ static void test_config_userdata_arrays(void)
    printf("[SUCCESS] numeric arrays respect prefix priority and own their results\n");
 }
 
+static void test_config_taken_getters(config_file_t *cfg, const char *key)
+{
+   char buf[16] = "unchanged";
+   char ch = 'x';
+   int i = 3;
+   unsigned u = 4;
+   size_t n = 5;
+   float f = 6;
+   double d = 7;
+   bool b = true;
+#if defined(__STDC_VERSION__) && __STDC_VERSION__>=199901L
+   uint64_t wide = 8;
+   if (config_get_uint64(cfg, key, &wide) || wide != 8)
+      abort();
+#endif
+   if (config_get_int(cfg, key, &i) || i != 3
+         || config_get_uint(cfg, key, &u) || u != 4
+         || config_get_hex(cfg, key, &u) || u != 4
+         || config_get_size_t(cfg, key, &n) || n != 5
+         || config_get_float(cfg, key, &f) || f != 6
+         || config_get_double(cfg, key, &d) || d != 7
+         || config_get_bool(cfg, key, &b) || !b
+         || config_get_char(cfg, key, &ch) || ch != 'x'
+         || config_get_array(cfg, key, buf, sizeof(buf))
+         || config_get_path(cfg, key, buf, sizeof(buf))
+         || strcmp(buf, "unchanged"))
+      abort();
+}
+
+static void test_config_decimal_getters(void)
+{
+   config_file_t *cfg = config_file_new_alloc();
+   size_t n;
+   unsigned u = 42;
+   int i;
+   if (!cfg)
+      abort();
+   config_set_string(cfg, "key", "1234");
+   errno = ERANGE;
+   if (!config_get_size_t(cfg, "key", &n) || n != 1234 || errno)
+      abort();
+   config_set_string(cfg, "key", "-1234");
+   if (!config_get_int(cfg, "key", &i) || i != -1234)
+      abort();
+   config_set_string(cfg, "key", "-1");
+   if (config_get_uint(cfg, "key", &u) != (ULONG_MAX == UINT_MAX)
+         || u != (ULONG_MAX == UINT_MAX ? UINT_MAX : 42))
+      abort();
+   config_set_string(cfg, "key", "012");
+   if (!config_get_uint(cfg, "key", &u) || u != 10)
+      abort();
+   config_set_string(cfg, "key", "08");
+   if (config_get_uint(cfg, "key", &u) || u != 10)
+      abort();
+   config_set_string(cfg, "key", "0x12");
+   if (!config_get_int(cfg, "key", &i) || i != 18)
+      abort();
+   config_file_free(cfg);
+}
+
 static void test_config_take_string(void)
 {
    /* config_take_string exists because core_info's historical idiom
@@ -855,6 +915,8 @@ static void test_config_take_string(void)
    if (     !(entry = config_get_entry(cfg, "borrowed_key"))
          || entry->value)
       abort();
+   test_config_taken_getters(cfg, "borrowed_key");
+   test_config_taken_getters(cfg, "owned_key");
    /* Missing and empty: NULL, entry untouched */
    if (config_take_string_cached(cfg, "no_such_key", &len) || len)
       abort();
@@ -2493,6 +2555,7 @@ int main(void)
    test_config_file_borrowed_entry_lifecycle();
    test_config_file_take_string();
    test_config_userdata_arrays();
+   test_config_decimal_getters();
    test_config_take_string();
    test_config_entry_cached_lengths();
    test_config_file_per_config_io();
