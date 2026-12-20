@@ -2016,13 +2016,79 @@ def pico_paths(content):
         yield mirrored(dot)
 
 
+def neo_geo_paths(system, content):
+    def circle(x, y, radius):
+        return arc(x, y, radius, 0, 4, 64)[:-1]
+
+    if system.endswith(" CD"):
+        if content:
+            yield from browser_paths("disc.png")
+            return
+        side = (curve((128, 52), (57, 52), (4, 79), (4, 128))
+                + curve((4, 128), (4, 174), (40, 204), (64, 204))[1:]
+                + curve((64, 204), (84, 204), (104, 196), (128, 196))[1:])
+        yield side + mirrored(side)[1:-1]
+        yield circle(68, 120, 24)
+        yield circle(68, 120, 16)
+        for x, y in ((124, 80), (156, 72)):
+            yield circle(x, y, 8)
+        for x, y in ((126, 126), (154, 102), (190, 94), (222, 106)):
+            yield circle(x, y, 14)
+    elif "Pocket" in system:
+        if content:
+            lip = curve((36, 44), (31, 44), (31, 68), (36, 68))
+            yield lip + arc(40, 172, 4, 2, 1) + mirrored(lip + arc(40, 172, 4, 2, 1))
+            yield box(36, 176, 184, 36, 4)
+            yield box(52, 84, 152, 76, 4)
+            yield box(60, 92, 136, 60, 4)
+            yield [(112, 184), (144, 184), (128, 200)]
+            return
+        side = (curve((128, 60), (87, 60), (48, 61), (29, 64))
+                + curve((29, 64), (23, 65), (20, 68), (20, 74))[1:]
+                + curve((20, 176), (20, 183), (30, 189), (38, 190))
+                + curve((38, 190), (68, 193), (96, 196), (128, 196))[1:])
+        yield side + mirrored(side)[1:-1]
+        screen = arc(84, 80, 4, 3, 2) + curve((80, 164), (80, 166), (105, 167), (128, 167))
+        yield screen + mirrored(screen)[1:]
+        yield box(32, 84, 16, 8, 4)
+        yield circle(60, 88, 4)
+        yield circle(50, 118, 18)
+        yield circle(50, 118, 10)
+        yield circle(218, 78, 6)
+        for x, y in ((200, 120), (216, 104)):
+            yield circle(x, y, 8)
+    elif content:
+        # Open vents at both edges of the cartridge and slots between ribs.
+        side = arc(76, 118, 4, 1, 2) + [(72, 46), (56, 50), (20, 50)]
+        for y in range(170, 210, 8):
+            side += [(20, y), (44, y), (44, y+4), (20, y+4)]
+        side.append((20, 210))
+        yield side + mirrored(side)
+        yield [(76, 46), (180, 46)] + arc(176, 114, 4, 0, 1) + arc(80, 114, 4, 1, 2)
+        for y in range(170, 210, 8):
+            for x in (52, 132):
+                yield box(x, y, 72, 4)
+    else:
+        yield box(20, 60, 216, 136, 4)
+        yield circle(84, 108, 28)
+        yield circle(84, 108, 12)
+        button = arc(114, 70, 2, 3.1, 1.1) + arc(126, 72, 2, 1.1, -0.9)
+        yield button
+        yield [(268-x, y) for x, y in button]
+        for x, y in ((144, 132), (156, 112), (172, 96), (192, 84)):
+            yield circle(x, y, 8)
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
                         r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
-    if system in ("SEGA - NAOMI", "SEGA - NAOMI 2"):
+    if system in ("SNK - Neo Geo", "SNK - Neo Geo CD",
+                  "SNK - Neo Geo Pocket", "SNK - Neo Geo Pocket Color"):
+        paths = neo_geo_paths(system, name.endswith("-content.png"))
+    elif system in ("SEGA - NAOMI", "SEGA - NAOMI 2"):
         paths = naomi_paths(system.endswith(" 2"), name.endswith("-content.png"))
     elif system == "Non Redump - Sega - ALLS":
         paths = alls_paths(name.endswith("-content.png"))
