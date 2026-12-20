@@ -5306,6 +5306,44 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
    }
 }
 
+/* Latency combines settings from several pages. Identify the device
+ * instead of repeating the same timer for every audio row. */
+static unsigned materialui_latency_icon(enum msg_hash_enums id)
+{
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_VIDEO_VSYNC:
+         return MUI_TEXTURE_MONITOR;
+      case MENU_ENUM_LABEL_VIDEO_HARD_SYNC:
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO:
+         return MUI_TEXTURE_MIXER;
+      case MENU_ENUM_LABEL_AUDIO_LATENCY:
+         return MUI_TEXTURE_SPEAKER;
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_LATENCY:
+         return MUI_TEXTURE_MICROPHONE;
+#endif
+#ifdef HAVE_RUNAHEAD
+      case MENU_ENUM_LABEL_RUNAHEAD_MODE:
+         return MUI_TEXTURE_FAST_FORWARD;
+      case MENU_ENUM_LABEL_RUN_AHEAD_FRAMES:
+      case MENU_ENUM_LABEL_PREEMPT_FRAMES:
+         return MUI_TEXTURE_GAME_SCREENS;
+      case MENU_ENUM_LABEL_RUN_AHEAD_HIDE_WARNINGS:
+         return MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
+      case MENU_ENUM_LABEL_RUN_AHEAD_UNSUPPORTED:
+         return MUI_TEXTURE_INFO;
+#endif
+#ifndef HAVE_LAKKA
+      case MENU_ENUM_LABEL_GAMEMODE_ENABLE:
+         return MUI_TEXTURE_CONTROLS;
+#endif
+      default:
+         return materialui_category_icon(id);
+   }
+}
+
 /* Used for standard, non-playlist entries
  * > MUI_LIST_VIEW_DEFAULT */
 static void materialui_compute_entries_box_default(
@@ -5314,7 +5352,7 @@ static void materialui_compute_entries_box_default(
 {
    size_t i;
    const file_list_t *stack;
-   bool categories;
+   bool categories, latency;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
    file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
@@ -5333,8 +5371,12 @@ static void materialui_compute_entries_box_default(
       return;
 
    stack = MENU_LIST_GET(menu_list, 0);
-   categories = stack && stack->size && stack->list[0].type == MENU_SETTINGS
-         && (stack->size == 1 || string_is_equal(stack->list[stack->size - 1].label,
+   categories = stack && stack->size && stack->list[0].type == MENU_SETTINGS;
+   latency = categories && stack->size > 1
+         && string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_LATENCY_SETTINGS_LIST_STR);
+   categories = categories && (stack->size == 1 || latency
+            || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR)
@@ -5425,7 +5467,9 @@ static void materialui_compute_entries_box_default(
       if (categories)
       {
          const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)list->list[i].actiondata;
-         unsigned icon = item ? materialui_category_icon(item->enum_idx) : MUI_TEXTURE_LAST;
+         unsigned icon = !item ? MUI_TEXTURE_LAST
+               : latency ? materialui_latency_icon(item->enum_idx)
+               : materialui_category_icon(item->enum_idx);
          if (icon != MUI_TEXTURE_LAST && GFX_SURFACE_HANDLE(mui->textures.list[icon]))
          {
             node->icon_type = MUI_ICON_TYPE_INTERNAL;
