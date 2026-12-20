@@ -4244,9 +4244,11 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
    {
       const char *child = stack->list[root + 2].label;
       const char *view  = stack->list[root + 3].label;
-      return child && view
-          && string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR)
-          && string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR)
+      if (!child || !view || !string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
+         return false;
+      if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST_STR))
+         return string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_LIST_STR);
+      return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR)
           && (string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR)
               || string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR));
    }
@@ -4257,6 +4259,7 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
          return false;
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR)
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST_STR)
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR);
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
@@ -5291,6 +5294,89 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
 #endif
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_INFORMATION:
          return 192;
+
+      /* On-Screen Notifications */
+      case MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_FONT_ENABLE:
+         return 193;
+      case MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE:
+      case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_AUTO:
+      case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR:
+#if !(defined(RARCH_CONSOLE) || defined(RARCH_MOBILE))
+      case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR_WINDOWED:
+#endif
+         return 194;
+      case MENU_ENUM_LABEL_VIDEO_FONT_PATH:
+      case MENU_ENUM_LABEL_VIDEO_FONT_SIZE:
+         return 195;
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y:
+         return 196;
+      case MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_GREEN:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_BLUE:
+         return 197;
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_ENABLE:
+      case MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_RED:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_GREEN:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_BLUE:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY:
+         return 198;
+
+      /* Notification Visibility */
+      case MENU_ENUM_LABEL_FPS_SHOW:
+      case MENU_ENUM_LABEL_FPS_UPDATE_INTERVAL:
+      case MENU_ENUM_LABEL_FRAMECOUNT_SHOW:
+         return 199;
+      case MENU_ENUM_LABEL_MEMORY_SHOW:
+      case MENU_ENUM_LABEL_MEMORY_UPDATE_INTERVAL:
+         return 200;
+      case MENU_ENUM_LABEL_TIME_SHOW:
+      case MENU_ENUM_LABEL_STATISTICS_SHOW:
+      case MENU_ENUM_LABEL_STATISTICS_HIDE_IN_MENU:
+         return 201;
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT_ANIMATION:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_WHEN_MENU_IS_ALIVE:
+         return 202;
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_AUTOCONFIG:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_AUTOCONFIG_FAILS:
+         return 203;
+#ifdef HAVE_CHEATS
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_CHEATS_APPLIED:
+#endif
+#ifdef HAVE_PATCH
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_PATCH_APPLIED:
+#endif
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_CORE_SIGNING_TEST_KEY:
+#endif
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_REMAP_LOAD:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_CONFIG_OVERRIDE_LOAD:
+         return 204;
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SET_INITIAL_DISK:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_DISK_CONTROL:
+         return 205;
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SAVE_STATE:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_FAST_FORWARD:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_REFRESH_RATE:
+         return 206;
+#ifdef HAVE_SCREENSHOTS
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT:
+#ifdef HAVE_GFX_WIDGETS
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_DURATION:
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_SCREENSHOT_FLASH:
+#endif
+         return 208;
+#endif
+#if defined(HAVE_NETWORKING) && defined(HAVE_GFX_WIDGETS)
+      case MENU_ENUM_LABEL_NETPLAY_PING_SHOW:
+#endif
+#ifdef HAVE_NETWORKING
+      case MENU_ENUM_LABEL_NOTIFICATION_SHOW_NETPLAY_EXTRA:
+         return 207;
+#endif
       default:
          return 7;
    }
