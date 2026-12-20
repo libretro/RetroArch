@@ -116,7 +116,24 @@ static INLINE bool menu_core_art_row(unsigned type)
    X(ACAN, "Funtech - Super Acan") \
    X(CPS1, "Capcom - CP System I") \
    X(CPS2, "Capcom - CP System II") \
-   X(CPS3, "Capcom - CP System III")
+   X(CPS3, "Capcom - CP System III") \
+   X(VIDEO, "FFmpeg") \
+   X(IMAGE, "Imageviewer") \
+   X(AUDIO, "Redbook Audio Player") \
+   X(CAMERA, "Video Capture Device") \
+   X(X68K, "Sharp - X68000") \
+   X(FMT, "Fujitsu - FM Towns") \
+   X(PCW, "Amstrad - PCW") \
+   X(MAC, "Mac II") \
+   X(TI83, "Texas Instruments TI-83") \
+   X(PALM, "Palm OS") \
+   X(JAVA, "Java ME") \
+   X(TAMA, "Bandai - Tamagotchi P1") \
+   X(CHIP8, "CHIP-8") \
+   X(Q1, "Quake") \
+   X(BBC, "Acorn - BBC Micro") \
+   X(ZX81, "Sinclair - ZX 81") \
+   X(X16, "Commander X16")
 
 enum menu_platform_id
 {
@@ -283,7 +300,25 @@ static INLINE unsigned menu_core_platform(const char *display)
       { "Sega - Mega Drive", MENU_PLATFORM_GENESIS },
       { "Atari - 800", MENU_PLATFORM_A800 },
       { "Panasonic - 3DO Interactive Multiplayer", MENU_PLATFORM_THREE_DO },
-      { "Arcade", MENU_PLATFORM_ARCADE },
+      { "MPV", MENU_PLATFORM_VIDEO },
+      { "Game Music Emu", MENU_PLATFORM_AUDIO },
+      { "Internet Radio", MENU_PLATFORM_AUDIO },
+      { "PocketCDG", MENU_PLATFORM_AUDIO },
+      { "Video Processor", MENU_PLATFORM_CAMERA },
+      { "CHIP-8/S-CHIP/XO-CHIP", MENU_PLATFORM_CHIP8 },
+      { "Commodore - PLUS/4", MENU_PLATFORM_PLUS4 },
+      { "VeMUlator", MENU_PLATFORM_VMU },
+      { "Philips CDi", MENU_PLATFORM_CDI },
+      { "Handheld Electronic", MENU_PLATFORM_WATCH },
+      { "PSP RemotePlay", MENU_PLATFORM_PSP },
+      { "Sega - Model 1", MENU_PLATFORM_ARCADE },
+      { "Sega - Model 2", MENU_PLATFORM_ARCADE },
+      { "Sega - Model 3", MENU_PLATFORM_ARCADE },
+      { "Sega - Lindbergh", MENU_PLATFORM_ARCADE },
+      { "Sega - Hikaru / Gaelco", MENU_PLATFORM_ARCADE },
+      { "Laserdisc arcade game", MENU_PLATFORM_ARCADE },
+      { "Doom 3", MENU_PLATFORM_DOOM },
+      { "Doom 3: Resurrection of Evil", MENU_PLATFORM_DOOM },
       { "IBM PC compatible", MENU_PLATFORM_IBMPC },
       { "Apple II", MENU_PLATFORM_APPLE2 },
       { "Arduboy", MENU_PLATFORM_ARDUBOY },
