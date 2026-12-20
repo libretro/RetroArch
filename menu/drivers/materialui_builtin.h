@@ -1380,6 +1380,9 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
+      case MUI_TEXTURE_ONSCREEN_DISPLAY:
+      case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
+      case MUI_TEXTURE_ONSCREEN_OVERLAY:
       case MUI_TEXTURE_DIRECTORY:
       case MUI_TEXTURE_DRIVERS:
       case MUI_TEXTURE_LATENCY:
@@ -1462,6 +1465,31 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (meridian >= 64 * 64 && meridian < 100 * 100));
                }
 #endif
+               else if (id == MUI_TEXTURE_ONSCREEN_NOTIFICATIONS)
+               {
+                  /* Bell with a flared lip and separate clapper. */
+                  int ax = abs(dx), cy = dy + 20;
+                  coverage += (ax < 16 && dy >= -104 && dy < -76)
+                        || (ax < 68 && dy < 32 && (cy >= 0 || dx * dx + cy * cy < 68 * 68))
+                        || (dy >= 32 && dy < 64 && ax < 68 + (dy - 32) && ax < 92)
+                        || (dy >= 80 && dx * dx + (dy - 80) * (dy - 80) < 26 * 26);
+               }
+               else if (id == MUI_TEXTURE_ONSCREEN_DISPLAY || id == MUI_TEXTURE_ONSCREEN_OVERLAY)
+               {
+                  /* Common display bezel with a banner or touch controls. */
+                  int ax = abs(dx), ay = abs(dy);
+                  bool bezel = ax < 112 && ay < 84 && ax + ay < 184
+                        && (ax >= 92 || ay >= 64);
+                  if (id == MUI_TEXTURE_ONSCREEN_DISPLAY)
+                     coverage += bezel || (dy >= 8 && dy < 44 && ax < 72);
+                  else
+                  {
+                     int xpad = abs(dx + 44), ypad = abs(dy - 8);
+                     coverage += bezel || (xpad < 32 && ypad < 32 && (xpad < 10 || ypad < 10))
+                           || ((dx - 28) * (dx - 28) + (dy - 24) * (dy - 24) < 16 * 16)
+                           || ((dx - 60) * (dx - 60) + (dy + 8) * (dy + 8) < 16 * 16);
+                  }
+               }
                else if (id == MUI_TEXTURE_DIRECTORY)
                {
                   /* Two tabbed folders on a shared directory tree. */
@@ -1621,6 +1649,9 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
+      case MUI_TEXTURE_ONSCREEN_DISPLAY:
+      case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
+      case MUI_TEXTURE_ONSCREEN_OVERLAY:
       case MUI_TEXTURE_DIRECTORY:
       case MUI_TEXTURE_DRIVERS:
       case MUI_TEXTURE_LATENCY:

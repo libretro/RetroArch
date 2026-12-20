@@ -326,6 +326,9 @@ enum
 #ifdef HAVE_NETWORKING
    MUI_TEXTURE_NETWORK,
 #endif
+   MUI_TEXTURE_ONSCREEN_DISPLAY,
+   MUI_TEXTURE_ONSCREEN_NOTIFICATIONS,
+   MUI_TEXTURE_ONSCREEN_OVERLAY,
    MUI_TEXTURE_DIRECTORY,
    MUI_TEXTURE_DRIVERS,
    MUI_TEXTURE_LATENCY,
@@ -2489,6 +2492,12 @@ static const char *materialui_texture_path(unsigned id)
       case MUI_TEXTURE_NETWORK:
          return "network.png";
 #endif
+      case MUI_TEXTURE_ONSCREEN_DISPLAY:
+         return "onscreen_display.png";
+      case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
+         return "onscreen_notifications.png";
+      case MUI_TEXTURE_ONSCREEN_OVERLAY:
+         return "onscreen_overlay.png";
       case MUI_TEXTURE_DIRECTORY:
          return "directory.png";
       case MUI_TEXTURE_DRIVERS:
@@ -4206,7 +4215,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE:
          return MUI_TEXTURE_SETTINGS;
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY:
-         return MUI_TEXTURE_IMAGE;
+         return MUI_TEXTURE_ONSCREEN_DISPLAY;
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
          return MUI_TEXTURE_FOLDER;
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
@@ -15615,7 +15624,6 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_NO_CORE_OPTIONS_AVAILABLE_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_INFORMATION_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_NO_SETTINGS_FOUND_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_NO_PRESETS_FOUND_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_NO_NETPLAY_CLIENTS_FOUND_STR)
@@ -16007,6 +16015,21 @@ static void materialui_list_insert(void *userdata,
             }
             /* TODO/FIXME - all this should go away and be refactored so that we don't have to do
              * all this manually inside this menu driver */
+            else if (string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_DISPLAY_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_ONSCREEN_DISPLAY;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
+            else if (string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
+            else if (string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_ONSCREEN_OVERLAY;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
             else if (string_is_equal(label, MENU_ENUM_LABEL_DRIVER_SETTINGS_STR))
             {
                node->icon_texture_index = MUI_TEXTURE_DRIVERS;
@@ -16040,7 +16063,6 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_CLOUD_SYNC_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_LOGGING_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_DISPLAY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_AI_SERVICE_SETTINGS_STR)
 #ifdef HAVE_SMBCLIENT
@@ -16063,7 +16085,6 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_LAKKA_SERVICES_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_USER_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_PRIVACY_SETTINGS_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_OSK_OVERLAY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_OVERLAY_LIGHTGUN_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_OVERLAY_MOUSE_SETTINGS_STR)
