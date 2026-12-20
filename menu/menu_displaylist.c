@@ -2023,18 +2023,26 @@ static void menu_filebrowser_sort_value(file_list_t *list,
    }
    else if (mode == MENU_DIRWALK_SORT_SIZE || mode == MENU_DIRWALK_SORT_SIZE_DESC)
    {
-      int64_t bytes = key;
-      unsigned unit = 2, fraction = 0;
-      if (bytes < 0)
+      uint64_t scale = 1;
+      unsigned unit = 2, shift = 0, value;
+      if (key < 0)
          return;
-      while (bytes >= 1024)
+      while (((uint64_t)key >> shift) >= 1024)
       {
-         fraction = ((unsigned)(bytes % 1024) * 10 + 512) / 1024;
-         bytes /= 1024;
+         shift += 10;
+         unit++;
+      }
+      scale <<= shift;
+      /* Round from the full byte count, including low bits below KiB. */
+      value = (unsigned)((uint64_t)key >> shift) * 10
+            + (unsigned)((((uint64_t)key & (scale - 1)) * 10 + scale / 2) >> shift);
+      if (value == 10240)
+      {
+         value = 10;
          unit++;
       }
       cbs->file_unit = unit;
-      cbs->data.file_value = (unsigned)bytes * 10 + fraction;
+      cbs->data.file_value = value;
    }
 }
 
