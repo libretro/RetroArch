@@ -10408,7 +10408,6 @@ static void input_config_save_keybinds_user(config_file_t *conf,
    for (i = 0; i < (unsigned)(user ? RARCH_FIRST_META_KEY : RARCH_BIND_LIST_END); i++)
    {
       struct config_bind_key key;
-      char btn[64];
       const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(i);
       const struct retro_keybind *bind;
       if (!map->valid)
@@ -10446,9 +10445,8 @@ static void input_config_save_keybinds_user(config_file_t *conf,
       }
 
       config_bind_key_init(&key, prefix, prefix_len, map);
-      btn[0] = '\0';
-      input_keymaps_translate_rk_to_str(RETRO_KEYBIND_KEY(bind), btn, sizeof(btn));
-      config_set_string(conf, key.name, btn);
+      config_set_string(conf, key.name,
+            input_keymaps_get_key_name(RETRO_KEYBIND_KEY(bind)));
       save_keybind_joykey(conf, &key, bind, !minimal);
       save_keybind_axis(conf, &key, bind, !minimal);
       save_keybind_mbutton(conf, &key, bind, !minimal);
@@ -10460,7 +10458,7 @@ static void input_config_save_keybinds_user_override(config_file_t *conf,
       const struct retro_keybind *override_bind)
 {
    struct config_bind_key key;
-   char btn[64];
+   const char *btn;
    char prefix[16];
    const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(bind_id);
    const struct retro_keybind *bind;
@@ -10472,8 +10470,7 @@ static void input_config_save_keybinds_user_override(config_file_t *conf,
 
    config_bind_key_init(&key, prefix,
          input_config_player_prefix(prefix, sizeof(prefix), user), map);
-   btn[0] = '\0';
-   input_keymaps_translate_rk_to_str(RETRO_KEYBIND_KEY(override_bind), btn, sizeof(btn));
+   btn = input_keymaps_get_key_name(RETRO_KEYBIND_KEY(override_bind));
    config_set_string(conf, key.name, btn);
    RARCH_DBG("[Override] %s = \"%s\"\n", key.name, btn);
 

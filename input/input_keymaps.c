@@ -2471,27 +2471,22 @@ enum retro_key input_keymaps_translate_keysym_to_rk(unsigned sym)
    return RETROK_UNKNOWN;
 }
 
-void input_keymaps_translate_rk_to_str(enum retro_key key, char *s, size_t len)
+const char *input_keymaps_get_key_name(enum retro_key key)
 {
+   static const char letters[][2] = {
+      "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+      "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"
+   };
    unsigned i;
 
-   *s = '\0';
-
+   if (key == RETROK_UNKNOWN)
+      return "nul";
    if (key >= RETROK_a && key <= RETROK_z)
-   {
-      s[0] = (key - RETROK_a) + 'a';
-      s[1] = '\0';
-      return;
-   }
-
+      return letters[key - RETROK_a];
    for (i = 0; input_config_key_map[i].str; i++)
-   {
-      if (input_config_key_map[i].key != key)
-         continue;
-
-      strlcpy(s, input_config_key_map[i].str, len);
-      break;
-   }
+      if (input_config_key_map[i].key == key)
+         return input_config_key_map[i].str;
+   return "";
 }
 
 /**

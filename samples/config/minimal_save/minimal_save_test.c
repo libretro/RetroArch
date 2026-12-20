@@ -110,8 +110,8 @@ unsigned input_config_get_saved_joypad_index(unsigned port) { return port; }
 void input_entries_write(void *conf) { (void)conf; }
 void input_plays_as_lay_out(void) { }
 void input_plays_as_write(void *conf) { (void)conf; }
-void input_keymaps_translate_rk_to_str(enum retro_key key, char *s, size_t len)
-{ (void)key; if (len) *s = '\0'; }
+const char *input_keymaps_get_key_name(enum retro_key key)
+{ (void)key; return ""; }
 void input_config_reset_binds(void) { }
 void input_config_forget_controllers(void) { }
 void input_config_set_device(unsigned port, unsigned id) { (void)port; (void)id; }

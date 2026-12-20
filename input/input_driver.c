@@ -8194,18 +8194,8 @@ size_t input_config_get_bind_string(
 
 #ifndef RARCH_CONSOLE
    {
-      char key[64];
-      key[0] = '\0';
-
-      input_keymaps_translate_rk_to_str(RETRO_KEYBIND_KEY(bind), key, sizeof(key));
-      if (     key[0] == 'n'
-            && key[1] == 'u'
-            && key[2] == 'l'
-            && key[3] == '\0'
-         )
-         *key = '\0';
-      /*empty?*/
-      else if (*key != '\0')
+      const char *key = input_keymaps_get_key_name(RETRO_KEYBIND_KEY(bind));
+      if (*key && RETRO_KEYBIND_KEY(bind) != RETROK_UNKNOWN)
       {
          if (delim)
             _len  = BIND_STR_CLAMP(
@@ -16602,11 +16592,10 @@ size_t input_entry_spec(unsigned number, char *s, size_t len)
    at = input_entry_pad_names(e->pad, s, len);
    if (e->key != RETROK_UNKNOWN)
    {
-      char key[64];
-      key[0] = '\0';
-      input_keymaps_translate_rk_to_str((enum retro_key)e->key, key, sizeof(key));
-      at += (size_t)snprintf(s + at, len - at, "%skey_%s",
-            at ? "+" : "", key);
+      at += strlcpy(s + at, at ? "+key_" : "key_", len - at);
+      if (at < len)
+         at += strlcpy(s + at,
+               input_keymaps_get_key_name((enum retro_key)e->key), len - at);
    }
    if (e->hold && at < len)
    {
