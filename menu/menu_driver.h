@@ -1639,7 +1639,6 @@ const uint8_t *menu_button_pixels(enum menu_button_symbol id);
 /* Shared face glyphs write directly into the display's vertex lend. */
 typedef struct menu_button_glyph
 {
-   const uint8_t (*symbol)[8];
    float x, y, size, width, height;
    uint8_t rgba[4];
    uint8_t strokes, ring, id;

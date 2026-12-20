@@ -16573,8 +16573,15 @@ static const uint8_t menu_button_ring[][8] = {
 
 /* Each stroke is a quad, in hundredths of the button size. Split the
  * short arms of the cross at the diagonal so the fade never overlaps. */
-void menu_button_glyph_set(menu_button_glyph_t *hint,
-      const char *button)
+typedef struct menu_button_shape
+{
+   const uint8_t (*quads)[8];
+   /* The first stroke seeds the outline. Cross has no shared
+    * endpoints after that, and letters share only their ring. */
+   uint8_t count, connected;
+} menu_button_shape_t;
+
+static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
 {
    static const uint8_t triangle[][8] = {
       { 50, 0, 0, 100, 50, 24, 20, 88 },
@@ -16623,13 +16630,7 @@ void menu_button_glyph_set(menu_button_glyph_t *hint,
       { 45, 56, 55, 56, 45, 76, 55, 76 }
    };
 
-   static const struct
-   {
-      const uint8_t (*quads)[8];
-      /* The first stroke seeds the outline. Cross has no shared
-       * endpoints after that, and letters share only their ring. */
-      uint8_t count, connected;
-   } shapes[] = {
+   static const menu_button_shape_t shapes[] = {
       { NULL, 0, 0 },
       { menu_button_ring, ARRAY_SIZE(menu_button_ring), ARRAY_SIZE(menu_button_ring) },
       { cross, ARRAY_SIZE(cross), 1 },
@@ -16640,12 +16641,18 @@ void menu_button_glyph_set(menu_button_glyph_t *hint,
       { x, ARRAY_SIZE(x), ARRAY_SIZE(menu_button_ring) },
       { y, ARRAY_SIZE(y), ARRAY_SIZE(menu_button_ring) }
    };
+   return &shapes[id];
+}
+
+void menu_button_glyph_set(menu_button_glyph_t *hint,
+      const char *button)
+{
    enum menu_button_symbol id = menu_button_symbol_id(button);
+   const menu_button_shape_t *shape = menu_button_shape(id);
    hint->id = (uint8_t)id;
-   hint->symbol = shapes[id].quads;
    hint->ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
-   hint->strokes = shapes[id].count + hint->ring;
-   hint->connected = shapes[id].connected;
+   hint->strokes = shape->count + hint->ring;
+   hint->connected = shape->connected;
 }
 
 /* Fixed-quad blitters (CTR, GDI, Switch 2D) cannot consume a triangle
@@ -16718,7 +16725,8 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    float outer_x, outer_y, inner_x, inner_y;
    unsigned edge, out = 0;
    unsigned connected = hint->connected;
-   const uint8_t (*outline)[8] = hint->ring ? menu_button_ring : hint->symbol;
+   const uint8_t (*symbol)[8] = menu_button_shape(hint->id)->quads;
+   const uint8_t (*outline)[8] = hint->ring ? menu_button_ring : symbol;
 
    if (!hint->strokes)
       return 0;
@@ -16737,7 +16745,7 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
          stroke = outline[edge];
       else
       {
-         stroke = hint->symbol[edge - hint->ring];
+         stroke = symbol[edge - hint->ring];
          outer_x = x + stroke[0] * dx;
          outer_y = y - stroke[1] * dy;
          inner_x = x + stroke[4] * dx;
@@ -16807,7 +16815,7 @@ bool menu_button_draw(menu_button_batch_t *batch,
       menu_button_glyph_t single;
       menu_button_glyph_t *glyph = batch ? &batch->glyphs[batch->count] : &single;
       menu_button_glyph_set(glyph, key);
-      if (glyph->symbol)
+      if (glyph->strokes)
       {
          /* Inset the glyph inside the existing hit target, leaving a
           * gap before the action caption even at narrow footer sizes. */

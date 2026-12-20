@@ -9609,7 +9609,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    menu_button_glyph_set(&hint.glyph, menu_button_uses_keyboard(menu_state_get_ptr())
          ? NULL : button);
    hint.glyph.size = MAX(8.0f, xmb->font_size * scale);
-   span = hint.glyph.symbol ? hint.glyph.size : string_is_empty(button) ? 0
+   span = hint.glyph.strokes ? hint.glyph.size : string_is_empty(button) ? 0
          : font_driver_get_message_width(xmb->font, button, strlen(button), scale);
    width = font_driver_get_message_width(xmb->font, label, strlen(label), scale);
    right = VIDEO_SCALE_W(video->dims) - MAX(12.0f, xmb->margins_title_left);
@@ -9677,7 +9677,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
       gfx_display_mesh_stream_draw(display, userdata, video->dims, &stream, &draw);
    }
    gfx_display_blend_end(display->dispctx, userdata);
-   if (button && !hint.glyph.symbol)
+   if (button && !hint.glyph.strokes)
       xmb_draw_text(video->xmb_shadows_enable, xmb, video, button,
             hint.glyph.x, baseline, scale, alpha, TEXT_ALIGN_LEFT, video->dims, xmb->font);
    xmb_draw_text(video->xmb_shadows_enable, xmb, video, label,
