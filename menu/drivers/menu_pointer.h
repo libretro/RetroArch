@@ -1,4 +1,4 @@
-/* Shared software pointer for MaterialUI and Ozone. */
+/* Shared software pointer for MaterialUI, Ozone and XMB. */
 #ifndef MENU_POINTER_H
 #define MENU_POINTER_H
 
@@ -34,9 +34,21 @@ static void menu_pointer_layer(uint32_t *out, const double (*v)[2], int n,
                edges[t] = p;
             }
          for (i = 0; i < m; i += 2)
-            for (x = (int)edges[i]; x < edges[i + 1]; x++)
-               area[x - 90] += (edges[i + 1] < x + 1 ? edges[i + 1] : x + 1) -
-                               (edges[i] > x ? edges[i] : x);
+         {
+            double left = edges[i], right = edges[i + 1];
+            int end = (int)right;
+            x = (int)left;
+            if (x == end)
+               area[x - 90] += right - left;
+            else
+            {
+               /* Only the two ends of a span can be fractional. */
+               area[x - 90] += x + 1 - left;
+               for (x++; x < end; x++)
+                  area[x - 90] += 1;
+               area[end - 90] += right - end;
+            }
+         }
       }
       for (x = 90; x < 150; x++)
       {
@@ -64,8 +76,8 @@ static void menu_pointer_render(uint32_t *out)
    static const double fill[][2] = {{33, 33.83}, {45.5, 46.33}, {41.33, 48},
                                     {44, 54.33}, {40, 56}, {37.33, 49.67},
                                     {33, 51.5}};
-   static const unsigned char weight[19] = {
-      1, 3, 5, 7, 11, 15, 20, 24, 27, 30, 27, 24, 20, 15, 11, 7, 5, 3, 1
+   static const unsigned char weight[10] = {
+      1, 3, 5, 7, 11, 15, 20, 24, 27, 30
    };
    int x, y, i;
    for (i = 0; i < 192 * 192; i++)
@@ -73,29 +85,31 @@ static void menu_pointer_render(uint32_t *out)
    menu_pointer_layer(out, border, 12, 0);
    menu_pointer_layer(out, fill, 7, 1);
    /* Blur alpha horizontally into one redundant greyscale channel.
-    * Each pass has weight 256 and offsets the shadow by 9 texels. */
+    * Pair equal weights around the centre tap. Each pass has weight 256
+    * and offsets the shadow by 9 texels. The last source column is 143,
+    * so the last horizontal tap reaches column 161. */
    for (y = 90; y < 177; y++)
-      for (x = 93; x < 165; x++)
+      for (x = 93; x < 162; x++)
       {
          uint32_t *p = out + y * 192 + x;
-         unsigned sum = 0;
-         for (i = 0; i < 19; i++)
-            sum += weight[i] * (p[-i] >> 24);
+         unsigned sum = weight[9] * (p[-9] >> 24);
+         for (i = 0; i < 9; i++)
+            sum += weight[i] * ((p[-i] >> 24) + (p[i - 18] >> 24));
          *p = (*p & 0xffffff00u) | ((sum + 128) >> 8);
       }
 
    /* Work upwards to restore each row after its last use. Composite
     * a quarter-opacity black shadow behind the antialiased edge. */
    for (y = 191; y >= 90; y--)
-      for (x = 93; x < 165; x++)
+      for (x = 93; x < 162; x++)
       {
          uint32_t *p = out + y * 192 + x;
          unsigned a = *p >> 24;
          if (a < 255)
          {
-            unsigned sum = 0;
-            for (i = 0; i < 19; i++)
-               sum += weight[i] * (p[-192 * i] & 255);
+            unsigned sum = weight[9] * (p[-192 * 9] & 255);
+            for (i = 0; i < 9; i++)
+               sum += weight[i] * ((p[-192 * i] & 255) + (p[192 * (i - 18)] & 255));
             a += ((255 - a) * sum + 130560u) / 261120u;
          }
          *p = (a << 24) | ((*p >> 8) & 255) * 0x010101u;
