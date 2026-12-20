@@ -1583,49 +1583,52 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   /* Draw one row per horizontal band of these pixel-aligned symbols. */
+   if (id == MUI_TEXTURE_FONT || id == MUI_TEXTURE_SCALE
 #ifdef HAVE_OVERLAY
-   if (id == MUI_TEXTURE_KEYBOARD)
-   {
-      for (y = 0; y < 64; y++)
-         for (x = 0; x < 64; x++)
-         {
-            bool body = x >= 4 && x < 60 && y >= 12 && y < 52;
-            bool key = x >= 9 && x < 55 && (x - 9) % 10 < 6
-                  && ((y >= 18 && y < 24) || (y >= 28 && y < 34));
-            bool space = y >= 39 && y < 45 && x >= 16 && x < 48;
-            pixels[y * 64 + x] = body && !key && !space
-                  ? 0xffffffffu : 0x00ffffffu;
-         }
-      return;
-   }
+         || id == MUI_TEXTURE_KEYBOARD
 #endif
-
-   /* Pixel-aligned type and resize symbols. */
-   if (id == MUI_TEXTURE_FONT || id == MUI_TEXTURE_SCALE)
+      )
    {
-      for (y = 0; y < 64; y++)
+      static const uint8_t font_ends[]  = {8, 16, 56, 64};
+      static const uint8_t scale_ends[] = {8, 15, 26, 38, 49, 56, 64};
+      const uint8_t *ends = id == MUI_TEXTURE_FONT ? font_ends : scale_ends;
+#ifdef HAVE_OVERLAY
+      static const uint8_t key_ends[] = {12, 18, 24, 28, 34, 39, 45, 52, 64};
+      if (id == MUI_TEXTURE_KEYBOARD)
+         ends = key_ends;
+#endif
+      for (y = 0; y < 64; ends++)
       {
-         int edge = MIN(y, 63 - y);
-         int left, right;
          uint32_t *row = pixels + y * 64;
+         int edge = MIN(y, 63 - y);
          for (x = 0; x < 64; x++)
             row[x] = 0x00ffffffu;
-         if (edge < 8)
-            continue;
-         if (id == MUI_TEXTURE_FONT)
+#ifdef HAVE_OVERLAY
+         if (id == MUI_TEXTURE_KEYBOARD && edge >= 12)
          {
-            left  = y < 16 ? 10 : 28;
-            right = 64 - left;
-            for (x = left; x < right; x++)
-               row[x] = 0xffffffffu;
+            memset(row + 4, 0xff, 56 * sizeof(*row));
+            /* The first row supplies transparent pixels for the keys. */
+            if (y == 18 || y == 28)
+               for (x = 9; x < 55; x += 10)
+                  memcpy(row + x, pixels, 6 * sizeof(*row));
+            else if (y == 39)
+               memcpy(row + 16, pixels, 32 * sizeof(*row));
          }
-         else
+#endif
+         if (id == MUI_TEXTURE_FONT && edge >= 8)
          {
-            right = edge < 15 ? 26 : 15;
-            if (edge < 26)
-               for (x = 8; x < right; x++)
-                  row[x] = row[63 - x] = 0xffffffffu;
+            int start = y < 16 ? 10 : 28;
+            memset(row + start, 0xff, (64 - 2 * start) * sizeof(*row));
          }
+         if (id == MUI_TEXTURE_SCALE && edge >= 8 && edge < 26)
+         {
+            int width = edge < 15 ? 18 : 7;
+            memset(row + 8, 0xff, width * sizeof(*row));
+            memset(row + 56 - width, 0xff, width * sizeof(*row));
+         }
+         while (++y < *ends)
+            memcpy(pixels + y * 64, row, 64 * sizeof(*row));
       }
       return;
    }
