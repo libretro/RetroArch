@@ -216,7 +216,6 @@ static retro_atomic_int_t  scrsh_overlaps;
  * stepper started beside it time to step */
 static retro_atomic_int_t  scrsh_crossed;
 static retro_atomic_int_t  scrsh_probe;
-static retro_atomic_int_t  scrsh_offers;
 /* Loads begun, those let go, the cancel steps among them, and the
  * main loads finished */
 static retro_atomic_int_t  scrsh_begun;
@@ -1021,7 +1020,7 @@ static void lane_toggle_in_game(unsigned cycles)
 static video_poke_interface_t         dplane_poke;
 static const video_poke_interface_t  *dplane_saved_poke;
 static unsigned dplane_sets, dplane_last_mode, dplane_set_answer;
-static unsigned dplane_waits, dplane_last_interval, dplane_last_max;
+static unsigned dplane_waits, dplane_last_max;
 static uint64_t dplane_last_id, dplane_wait_answer_from;
 static unsigned dplane_marks;
 /* (id, marker) of the last few markers, oldest first */
@@ -10554,6 +10553,7 @@ static void lane_frame_mem_mode(int mode, const uint8_t *ref,
    unsigned got_dims = 0;
    uint8_t *got;
    size_t differ = 0, len, i;
+#ifdef HAVE_GFX_INSTRUMENT
    thread_video_t *thr = (thread_video_t*)video_state_get_ptr()->data;
    /* A loan is lent at the core's own pitch, which a driver that reads
     * frame memory only at a wider multiple (D3D12's 256 bytes) copies
@@ -10561,6 +10561,7 @@ static void lane_frame_mem_mode(int mode, const uint8_t *ref,
    unsigned lent_pitch = 320 * (thr->info.rgb32 ? 4 : 2);
    bool in_place       = !mode || !thr->frame.pitch_align
       || !(lent_pitch % thr->frame.pitch_align);
+#endif
 
    use_fb(mode);
    run_frames(10);
@@ -15150,6 +15151,9 @@ static void lane_overlay_textures_pass(bool threaded)
    static uint32_t px[3][16 * 16];
    uintptr_t tex[3];
    unsigned i, j;
+#ifdef HAVE_GFX_INSTRUMENT
+   int page_loads;
+#endif
 
    /* Before the switch: the wrapper decides at init whether it has an
     * overlay to offer, from the driver it is about to wrap. */
@@ -15198,6 +15202,12 @@ static void lane_overlay_textures_pass(bool threaded)
       return;
    }
 
+#ifdef HAVE_GFX_INSTRUMENT
+   /* Driver setup also uploads menu textures. Measure only the two
+    * pages that must reuse the three handles created above. */
+   video_thread_wait_idle();
+   page_loads = gfx_instrument_get(GFX_INSTR_TEX_LOAD);
+#endif
    /* Page one: two of the textures. */
    CHECK(iface->load_textures(video_st->data, tex, 2),
          "load_textures refused page one (%s)", threaded ? "threaded" : "direct");
@@ -15241,6 +15251,12 @@ static void lane_overlay_textures_pass(bool threaded)
       iface->set_alpha(video_st->data, i, 1.0f);
    }
    run_frames(4);
+#ifdef HAVE_GFX_INSTRUMENT
+   video_thread_wait_idle();
+   page_loads = gfx_instrument_get(GFX_INSTR_TEX_LOAD) - page_loads;
+   CHECK(page_loads == 0, "overlay pages (%s): unexpected texture loads: %d",
+         threaded ? "threaded" : "direct", page_loads);
+#endif
    if (ovl_installed)
    {
       video_thread_wait_idle();
@@ -15568,7 +15584,7 @@ static void lane_overlay_textures(void)
       int unloads = gfx_instrument_get(GFX_INSTR_TEX_UNLOAD);
       int kib     = gfx_instrument_get(GFX_INSTR_OVERLAY_PIXEL_KIB);
       fprintf(stderr, "[baseline] overlay: %d loads, %d unloads for "
-            "4 pages over 2 passes, %d KiB of pack pixels held\n",
+            "4 pages over 2 passes (including setup), %d KiB of pack pixels held\n",
             loads, unloads, kib);
       /* What a pack holds in system memory after its textures exist
        * is what a release-after-upload would save and a video reinit
@@ -15576,14 +15592,6 @@ static void lane_overlay_textures(void)
        * so this is a check that the accounting balances, not a
        * measurement of a real pack. */
       CHECK(kib >= 0, "pack pixel accounting went negative (%d KiB)", kib);
-      /* Three images a pass, uploaded once each, and a page switch
-       * adds nothing - but the menu's own textures are loaded and
-       * unloaded through the same counters while these frames run,
-       * so the bound is on the order, not the exact count: six
-       * uploads plus the handful the menu makes, never one per page
-       * switch (which would be twelve and climbing with the frames). */
-      CHECK(loads <= 10, "%d texture loads for 6 overlay images: "
-            "a page switch is uploading", loads);
    }
    {
       /* A drawn page takes one uniform and one vertex range, whatever
@@ -19282,6 +19290,7 @@ static void scrsh_run(unsigned n)
 #if !defined(__APPLE__) && defined(HAVE_SLANG)
 /* The offers ring through the link's --wrap (build.sh) */
 #define HARNESS_WRAP_OFFERS 1
+static retro_atomic_int_t scrsh_offers;
 struct slang_blob;
 void __real_slang_blob_offer(const char *key, struct slang_blob *vs,
       struct slang_blob *fs);
@@ -19863,7 +19872,10 @@ static void lane_screen_shader_drop_no_wait(void)
    video_screen_shaders_t *store  = &video_st->screen_shaders;
    unsigned had = failures;
    unsigned slot;
-   int gen, offers;
+   int gen;
+#if defined(HARNESS_WRAP_OFFERS) && (defined(HAVE_RSLC) || defined(HAVE_GLSLANG))
+   int offers;
+#endif
 
    scrsh_lane_begin(true, true);
    if (!task_queue_is_threaded())
@@ -19884,7 +19896,9 @@ static void lane_screen_shader_drop_no_wait(void)
       video_driver_screen_set_shader(0, scrsh_files[SCRSH_B]);
       scrsh_run(5);
       remove(scrsh_files[SCRSH_B]);
+#if defined(HARNESS_WRAP_OFFERS) && (defined(HAVE_RSLC) || defined(HAVE_GLSLANG))
       offers = retro_atomic_load_acquire_int(&scrsh_offers);
+#endif
       CHECK(scrsh_holding_now(), "drop lane: a tick waited for the held "
             "step");
       CHECK(scrsh_retired(gen) && !retro_atomic_load_acquire_int(
