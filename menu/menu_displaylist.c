@@ -3566,11 +3566,14 @@ static const struct
 
 enum
 {
+   /* Bind IDs start at zero. Plays As also includes MAX_USERS. */
+   MENU_INPUT_LABEL_COUNT = MAX_USERS >= RARCH_ANALOG_BIND_LIST_END
+         ? MAX_USERS + 1 : RARCH_ANALOG_BIND_LIST_END,
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
-   MENU_INDEX_LABEL_COUNT = MAX_USERS > GFX_MAX_SHADERS
-         ? MAX_USERS : GFX_MAX_SHADERS + 1
+   MENU_INDEX_LABEL_COUNT = MENU_INPUT_LABEL_COUNT > GFX_MAX_SHADERS
+         ? MENU_INPUT_LABEL_COUNT : GFX_MAX_SHADERS + 1
 #else
-   MENU_INDEX_LABEL_COUNT = MAX_USERS
+   MENU_INDEX_LABEL_COUNT = MENU_INPUT_LABEL_COUNT
 #endif
 };
 
@@ -3595,6 +3598,8 @@ static struct menu_displaylist_lend
          [STRLEN_CONST("mixer_stream_4294967295_action_") + sizeof(menu_mixer_actions[0].suffix)];
 #endif
    /* Shared across lists and never overwritten once formatted. */
+   char no_bind[sizeof(RARCH_NO_BIND)];
+   char unbound_id[sizeof("-1")];
    char index_labels[MENU_INDEX_LABEL_COUNT][MENU_INDEX_LABEL_COUNT <= 100 ? 3 : 11];
 } menu_displaylist_lend;
 static bool menu_displaylist_lend_registered;
@@ -3612,9 +3617,13 @@ static menu_displaylist_lend_cursor_t menu_displaylist_setting_lend;
 static void menu_displaylist_register_strings(void)
 {
    if (!menu_displaylist_lend_registered)
+   {
+      memcpy(menu_displaylist_lend.no_bind, RARCH_NO_BIND, sizeof(RARCH_NO_BIND));
+      memcpy(menu_displaylist_lend.unbound_id, "-1", sizeof("-1"));
       menu_displaylist_lend_registered = file_list_add_static_strings(
             (const char*)&menu_displaylist_lend,
             sizeof(menu_displaylist_lend));
+   }
 }
 
 /* Starts a list's rows at the start of its region */
@@ -3720,15 +3729,19 @@ static char *menu_displaylist_prepend_uint(char *p, uint32_t value)
    return p;
 }
 
-/* Ports, netplay clients and shader pass counts share stable decimal labels.
+/* Input rows, netplay clients and shader pass counts share decimal labels.
  * Keep the digits right-aligned in each zero-initialized slot. */
 static VIDEO_NOINLINE const char *menu_displaylist_index_label(unsigned index)
 {
    char *slot = menu_displaylist_lend.index_labels[index];
    char *end  = slot + sizeof(menu_displaylist_lend.index_labels[0]) - 1;
-   menu_displaylist_register_strings();
    if (!end[-1])
-      menu_displaylist_prepend_uint(end, index);
+   {
+      menu_displaylist_register_strings();
+      return menu_displaylist_prepend_uint(end, index);
+   }
+   if (sizeof(menu_displaylist_lend.index_labels[0]) == 3)
+      return slot + (index < 10);
    while (!*slot)
       slot++;
    return slot;
@@ -9212,51 +9225,41 @@ static int menu_displaylist_parse_microphone_device_list(
 #endif
 
 static int menu_displaylist_parse_input_retropad_bind_list(
-      file_list_t *info_list, const char *info_path,
-      settings_t *settings)
+      file_list_t *info_list, const char *info_path)
 {
-   char id[16];
    unsigned count                = 0;
    unsigned i                    = 0;
-   rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
    enum msg_hash_enums enum_idx  = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting  = menu_setting_find_enum(enum_idx);
    bool turbo_bind               = enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_BIND;
+   unsigned end                  = turbo_bind ? RARCH_ANALOG_BIND_LIST_END
+                                              : RARCH_FIRST_CUSTOM_BIND;
    int selected;
 
-   if (!sys_info || !setting)
+   if (!setting)
       return 0;
    selected = turbo_bind ? setting_int_get(setting) : (int)setting_uint_get(setting);
 
-   /* Rows' labels are lent from the setting dropdowns' region, not
-    * strdup()ed per row; the caller cleared the list first */
-   menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
-         menu_displaylist_lend.setting_rows,
-         sizeof(menu_displaylist_lend.setting_rows));
+   menu_displaylist_register_strings();
 
    /* Keep the setting ID alongside the existing bind-order index so
     * drawing a preview never needs to parse the row label. */
    if (turbo_bind)
-      count += menu_entries_append_dropdown(info_list, RARCH_NO_BIND, "-1",
+      count += menu_entries_append_dropdown(info_list,
+            menu_displaylist_lend.no_bind, menu_displaylist_lend.unbound_id,
             MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_INPUT_RETROPAD_BIND,
             enum_idx, -1, selected < 0);
 
-   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
+   for (i = 0; i < end; i++)
    {
-      const char *row_id;
       int retro_id = input_config_bind_order[i];
-
-      if (!turbo_bind && i >= RARCH_FIRST_CUSTOM_BIND)
-         continue;
-
-      row_id = menu_displaylist_lend_int(id + sizeof(id), retro_id);
 
       /* Add menu entry: the bind's name is passed as msg_hash_to_str()
        * returns it, not copied into a buffer first (the US strings
        * are lent as they are) */
       count += menu_entries_append_dropdown(info_list,
             msg_hash_to_str(input_config_bind_label(retro_id)),
-            row_id,
+            menu_displaylist_index_label(retro_id),
             MENU_ENUM_LABEL_NO_ITEMS,
             MENU_SETTING_DROPDOWN_ITEM_INPUT_RETROPAD_BIND,
             enum_idx, i, retro_id == selected);
@@ -9314,7 +9317,6 @@ static unsigned menu_displaylist_parse_input_plays_as_list(
       menu_displaylist_info_t *info, settings_t *settings)
 {
    char entry_lbl[21];
-   char text[16];
    unsigned p, current, row;
    unsigned count             = 0;
    unsigned max_users         = settings->uints.input_max_users;
@@ -9334,7 +9336,7 @@ static unsigned menu_displaylist_parse_input_plays_as_list(
    for (p = 0; p <= max_users; p++)
    {
       const char *name = p
-            ? menu_displaylist_lend_int(text + sizeof(text), p)
+            ? menu_displaylist_index_label(p)
             : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO);
       count += menu_entries_append_dropdown(info->list, name, label,
             MSG_UNKNOWN, MENU_SETTING_DROPDOWN_ITEM_INPUT_PLAYS_AS,
@@ -9499,7 +9501,7 @@ static int menu_displaylist_parse_input_description_list(
    entry_lbl_row = menu_displaylist_input_label(
          entry_lbl + sizeof(entry_lbl), info->type);
 
-   count += menu_entries_append_dropdown(info->list, RARCH_NO_BIND,
+   count += menu_entries_append_dropdown(info->list, menu_displaylist_lend.no_bind,
          entry_lbl_row, MENU_ENUM_LABEL_INPUT_DESCRIPTION,
          MENU_SETTING_DROPDOWN_ITEM_INPUT_DESCRIPTION,
          0, RARCH_UNMAPPED, current_remap_idx == RARCH_UNMAPPED);
@@ -19880,7 +19882,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_DROPDOWN_LIST_INPUT_RETROPAD_BIND:
             menu_entries_clear(info->list);
             count              = menu_displaylist_parse_input_retropad_bind_list(
-                  info->list, info->path, settings);
+                  info->list, info->path);
 
             count = menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
             info->flags       |= MD_FLAG_NEED_REFRESH
