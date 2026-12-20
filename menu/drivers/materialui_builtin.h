@@ -58,6 +58,17 @@ static MUI_ICON_ATTR void mui_icon_list(uint32_t *out, int x, int y, int size, i
 #define MUI_ICON_CLEAR 0x00ffffffu
 #define MUI_ICON_SOLID 0xffffffffu
 
+/* Seed the first 64 transparent white pixels, then double the
+ * initialized area with non-overlapping copies. */
+static MUI_ICON_ATTR void mui_icon_clear(uint32_t *out, unsigned count)
+{
+   unsigned i;
+   for (i = 0; i < 64; i++)
+      out[i] = MUI_ICON_CLEAR;
+   for (i = 64; i < count; i *= 2)
+      memcpy(out + i, out, MIN(i, count - i) * sizeof(*out));
+}
+
 static MUI_ICON_ATTR void mui_icon_band(uint32_t *out, int y, int x, int end, unsigned color)
 {
    for (; x < end; x++)
@@ -116,8 +127,7 @@ static MUI_ICON_ATTR void mui_icon_hole(uint32_t *out, int x, int y, int radius,
 static MUI_ICON_ATTR bool mui_icon_draw(uint32_t *out, int id)
 {
    int i;
-   for (i = 0; i < MUI_ICON_SIDE * MUI_ICON_SIDE; i++)
-      out[i] = 0x00ffffffu;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    switch (id)
    {
       case MUI_TEXTURE_ADD:
@@ -528,8 +538,7 @@ static MUI_ICON_ATTR int mui_icon_coverage(int d, int rise, int unit)
 static MUI_ICON_ATTR void mui_icon_nav(uint32_t *out, int id)
 {
    int i, j;
-   for (i = 0; i < MUI_ICON_SIDE * MUI_ICON_SIDE; i++)
-      out[i] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    if (id == MUI_TEXTURE_BACK)
    {
       for (i = 0; i < 32; i++)
@@ -621,8 +630,7 @@ static MUI_ICON_ATTR unsigned mui_icon_edge(double v)
 static MUI_ICON_ATTR void mui_icon_switch_icon(uint32_t *out, int state)
 {
    int x, y;
-   for (y = 0; y < 96 * 96; y++)
-      out[y] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, 96 * 96);
    if (!state)
    {
       for (y = 33; y < 62; y++)
@@ -712,8 +720,7 @@ static MUI_ICON_ATTR int mui_icon_oval(int row, int inside)
 static MUI_ICON_ATTR void mui_icon_symbols(uint32_t *out, int id)
 {
    int i, j;
-   for (i = 0; i < 192 * 192; i++)
-      out[i] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    if (id == MUI_TEXTURE_NETPLAY)
    {
       mui_icon_rounded(out, 40, 24, 112, 112, 16, MUI_ICON_SOLID);
@@ -791,8 +798,7 @@ static MUI_ICON_ATTR int mui_icon_arc_extent(int previous, int row, long scale, 
 static MUI_ICON_ATTR void mui_icon_undo_symbol(uint32_t *out, int save)
 {
    int y, outer = 0, inner = 0;
-   for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
-      out[y] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    if (save)
    {
       for (y = 20; y < 56; y++)
@@ -835,8 +841,7 @@ static MUI_ICON_ATTR void mui_icon_undo_symbol(uint32_t *out, int save)
 static MUI_ICON_ATTR void mui_icon_history_symbol(uint32_t *out)
 {
    int y, outer = 0, inner = 0;
-   for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
-      out[y] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    for (y = 16; y < 92; y++)
    {
       outer = mui_icon_arc_extent(outer, y - 16, 25, -45, -7558, -6605);
@@ -868,8 +873,7 @@ static MUI_ICON_ATTR void mui_icon_history_symbol(uint32_t *out)
 static MUI_ICON_ATTR void mui_icon_restart_symbol(uint32_t *out)
 {
    int y, outer = 0, inner = 0;
-   for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
-      out[y] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    for (y = 32; y < 96; y++)
    {
       outer = mui_icon_arc_extent(outer, y - 32, 66, -320, -16585, -5877);
@@ -963,9 +967,8 @@ static MUI_ICON_ATTR void mui_icon_cog(uint32_t *out, int compact)
 
 static MUI_ICON_ATTR void mui_icon_detail(uint32_t *out, int id)
 {
-   int i, y, outer = 0, iris = 0, pupil = 0;
-   for (i = 0; i < 192 * 192; i++)
-      out[i] = MUI_ICON_CLEAR;
+   int y, outer = 0, iris = 0, pupil = 0;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    if (id != MUI_TEXTURE_SHADERS)
    {
       mui_icon_cog(out, id == MUI_TEXTURE_QUICKMENU);
@@ -1002,8 +1005,7 @@ static MUI_ICON_ATTR double mui_icon_lens_edge(double t)
 static MUI_ICON_ATTR void mui_icon_magnifier(uint32_t *out)
 {
    int x, y;
-   for (y = 0; y < 192 * 192; y++)
-      out[y] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    for (y = 52; y < 137; y++)
       for (x = 52; x <= y; x++)
       {
@@ -1143,8 +1145,7 @@ static MUI_ICON_ATTR void mui_icon_keyboard_cap(uint32_t *out, int hover, bool r
 static MUI_ICON_ATTR void mui_icon_last_arrows(uint32_t *out, int update)
 {
    int y, outer = 0, inner = 0;
-   for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
-      out[y] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    if (!update)
    {
       for (y = 32; y < 96; y++)
@@ -1228,8 +1229,7 @@ static MUI_ICON_ATTR int mui_icon_tooth_region(double x, double y)
 static MUI_ICON_ATTR void mui_icon_tabgear(uint32_t *out)
 {
    int i, j;
-   for (i = 0; i < 192 * 192; i++)
-      out[i] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    for (i = 0; i < 40; i++)
       for (j = 0; j < 40; j++)
       {
@@ -1351,8 +1351,7 @@ static MUI_ICON_ATTR void mui_icon_logo_shape(uint32_t *out)
 static MUI_ICON_ATTR void mui_icon_cores_icon(uint32_t *out)
 {
    int y, x;
-   for (y = 0; y < 192 * 192; y++)
-      out[y] = MUI_ICON_CLEAR;
+   mui_icon_clear(out, MUI_ICON_SIDE * MUI_ICON_SIDE);
    for (y = 12; y < 96; y++)
    {
       int mui_icon_edge = 12;
@@ -1500,15 +1499,9 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
    }
 }
 
-/* Seed one transparent white row, then double the initialized area
- * with non-overlapping copies until the 64x64 mask is filled. */
 static MUI_ICON_ATTR void mui_icon_category_clear(uint32_t *pixels)
 {
-   unsigned x;
-   for (x = 0; x < 64; x++)
-      pixels[x] = 0x00ffffffu;
-   for (x = 64; x < 64 * 64; x *= 2)
-      memmove(pixels + x, pixels, x * sizeof(*pixels));
+   mui_icon_clear(pixels, 64 * 64);
 }
 
 /* Draw a six-pixel frame on a cleared 64x64 category mask. */
