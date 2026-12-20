@@ -7628,7 +7628,8 @@ XMB_NOINLINE static void xmb_draw_context_sublabel(xmb_handle_t *xmb,
    ctx.video_dims = video_info->dims;
    ctx.shadows_enable = shadows;
    ctx.p_anim = anim_get_ptr();
-   node.x = xmb->x - xmb_context_offset(xmb, video_info->dims);
+   node.x = xmb_category_x(xmb, video_info->dims, xmb->categories_active_idx)
+         + xmb->icon_size * 0.5f - xmb->margins_screen_left - xmb->icon_spacing_horizontal;
    node.y = y - xmb->margins_screen_top;
    xmb_draw_item_sublabel(&ctx, &node, sublabel,
          (enum gfx_animation_ticker_type)video_info->menu.ticker_type,
@@ -7643,8 +7644,8 @@ static void xmb_draw_context_parent(xmb_handle_t *xmb,
 {
    unsigned i;
    xmb_context_layout_t layout;
-   float x = xmb->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal
-         - xmb_context_offset(xmb, video_info->dims);
+   float x = xmb_category_x(xmb, video_info->dims, xmb->categories_active_idx)
+         + xmb->icon_size * 0.5f;
    bool show_icons = (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS) != 0;
    float label_x = x + xmb->margins_label_left - (show_icons ? 0 : xmb->icon_size);
    float color[16];

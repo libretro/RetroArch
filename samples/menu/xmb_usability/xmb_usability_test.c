@@ -1104,6 +1104,12 @@ static void xmb_test_context(xmb_handle_t *xmb)
       CHECK(fabsf((start_x - parent_x) - (start_sub_x - sublabel_x)) < 0.1f
             && sublabel_y == start_sub_y,
             "selected title and multiline sublabel share the same translation");
+      xmb->categories_x_pos = 32;
+      xmb_draw_context_parent(xmb, &video, false, NULL, disp_get_ptr(), &matrix);
+      CHECK(fabsf(parent_x - (start_x - xmb_context_offset(xmb, video.dims) + 32)) < 0.1f
+            && fabsf(sublabel_x - parent_x) < 0.1f,
+            "options title and metadata follow the live category scroll position");
+      xmb->categories_x_pos = 0;
       xmb->context_progress = 1;
       xmb_context_layout(xmb, video.dims, 0, &opened);
       CHECK(closed.x > moving.x && moving.x > opened.x
@@ -1890,6 +1896,7 @@ static void xmb_test_context_cross(void)
    xmb->context_rows = &row;
    xmb->context_count = 1;
    xmb->context_depth = 1;
+   xmb->categories_active_idx = 2;
    xmb->show_horizontal_list = true;
    xmb->active_item_factor = 1;
    xmb->alpha = 1;
@@ -1913,9 +1920,6 @@ static void xmb_test_context_cross(void)
       {
          float closed;
          xmb->x = depth ? -xmb->icon_size * 2.2f : 0;
-         xmb->context_active = false;
-         xmb->context_progress = 1;
-         closed = xmb_category_x(xmb, video.dims, 2);
          for (closing = 0; closing < 2; closing++)
          for (step = 0; step <= 4; step++)
          {
@@ -1923,6 +1927,12 @@ static void xmb_test_context_cross(void)
             xmb->context_active = true;
             xmb->context_closing = closing != 0;
             xmb->context_progress = closing ? 1 - step * 0.25f : step * 0.25f;
+            xmb->categories_x_pos = -2 * xmb->icon_spacing_horizontal
+                  + xmb->icon_spacing_horizontal * (closing ? -0.5f : 0.5f)
+                  * (1 - xmb->context_progress);
+            xmb->context_active = false;
+            closed = xmb_category_x(xmb, video.dims, 2);
+            xmb->context_active = true;
             category = xmb_category_x(xmb, video.dims, 2);
             if (xmb->context_progress == 0)
                CHECK(fabsf(category - closed) < 0.001f,
