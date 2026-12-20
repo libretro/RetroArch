@@ -10,19 +10,32 @@
 static void xmb_mono_key(uint32_t *pixels, bool hover)
 {
    unsigned x, y;
-   for (y = 0; y < GFX_MONO_SIDE; y++)
-      for (x = 0; x < GFX_MONO_SIDE; x++)
+   unsigned face = hover ? 0x454f52 : 0x2e3436;
+   unsigned highlight = hover ? 0x586468 : 0x434d4f;
+
+   /* Reflect the corner geometry, keeping the highlight on top.
+    * Row 31 reaches the straight sides but still includes the highlight. */
+   for (y = 0; y < 32; y++)
+   {
+      uint32_t *top = pixels + y * GFX_MONO_SIDE;
+      uint32_t *bottom = pixels + (GFX_MONO_SIDE - 1 - y) * GFX_MONO_SIDE;
+      double dy = 30.5 - y;
+      for (x = 0; x < GFX_MONO_SIDE / 2; x++)
       {
-         double dx = fabs(x - 127.5) - 97;
-         double dy = fabs(y - 127.5) - 97;
+         double dx = 30.5 - x;
          double r = (dx > 0 && dy > 0) ? sqrt(dx*dx + dy*dy) : MAX(dx,dy);
          unsigned alpha = r <= 15.5 ? 255 : r >= 16.5 ? 0 :
                (unsigned)((16.5-r)*255 + 0.5);
-         unsigned rgb = r > 14 ? 0x1c1f1f :
-               (y < 32 && r > 12) ? (hover ? 0x586468 : 0x434d4f) :
-               (hover ? 0x454f52 : 0x2e3436);
-         *pixels++ = (alpha << 24) | rgb;
+         unsigned rgb = r > 14 ? 0x1c1f1f : face;
+         bottom[x] = bottom[GFX_MONO_SIDE - 1 - x] = (alpha << 24) | rgb;
+         if (r > 12 && r <= 14)
+            rgb = highlight;
+         top[x] = top[GFX_MONO_SIDE - 1 - x] = (alpha << 24) | rgb;
       }
+   }
+   for (y = 32; y < GFX_MONO_SIDE - 32; y++)
+      memcpy(pixels + y * GFX_MONO_SIDE, pixels + (GFX_MONO_SIDE - 32) * GFX_MONO_SIDE,
+            GFX_MONO_SIDE * sizeof(*pixels));
 }
 
 static bool xmb_mono_draw_icon(struct gfx_mono_work *work, size_t i)
