@@ -7604,9 +7604,9 @@ static void xmb_status_icon(xmb_handle_t *xmb, const video_frame_info_t *video_i
       return;
    for (i = 0; i < 16; i += 4)
    {
-      color[i] = xmb->item_color_base[0];
-      color[i + 1] = xmb->item_color_base[1];
-      color[i + 2] = xmb->item_color_base[2];
+      color[i] = video_info->menu.font_color_red / 255.0f;
+      color[i + 1] = video_info->menu.font_color_green / 255.0f;
+      color[i + 2] = video_info->menu.font_color_blue / 255.0f;
       color[i + 3] = xmb->alpha;
    }
    xmb_draw_icon(userdata, p_disp, p_disp->dispctx, video_info->dims,

@@ -3117,6 +3117,57 @@ static void xmb_test_status(xmb_handle_t *xmb)
    xmb->font_size = saved_font;
 }
 
+static void xmb_test_status_ink(void)
+{
+   static const unsigned inks[][3] = {{255,255,255}, {0,0,0}, {36,87,192}};
+   static xmb_handle_t handle;
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = display->dispctx;
+   video_frame_info_t video = {0};
+   math_matrix_4x4 matrix;
+   xmb_status_data_t data = {0};
+   xmb_status_layout_t layout;
+   xmb_test_icon_audit_t audit;
+   unsigned theme, ink, fade, i;
+   backend.draw = xmb_test_icon_draw;
+   backend.handles_transform = true;
+   display->dispctx = &backend;
+   handle.font_size = 32;
+   handle.icon_size = 100;
+   handle.last_scale_factor = 1;
+   data.timedate = "12/12 0:40";
+   data.timedate_width = 132;
+   data.clock_icon = 1;
+   video.dims = VIDEO_SCALE_PACK(1920,1080);
+   xmb_status_layout(&handle, video.dims, &data, &layout);
+   for (theme = 0; theme < XMB_THEME_LAST; theme++)
+   for (ink = 0; ink < ARRAY_SIZE(inks); ink++)
+   for (fade = 0; fade < 2; fade++)
+   {
+      memset(&audit, 0, sizeof(audit));
+      video.xmb_color_theme = theme;
+      video.menu.font_color_red = inks[ink][0];
+      video.menu.font_color_green = inks[ink][1];
+      video.menu.font_color_blue = inks[ink][2];
+      for (i = 0; i < 3; i++)
+         audit.expected[i] = inks[ink][i] / 255.0f;
+      handle.alpha = audit.expected[3] = fade ? 0.4f : 1;
+      for (i = 0; i < 16; i++)
+         handle.item_color_base[i] = i % 4 == 3 ? 1 : (theme & 1) ? 0 : 0.5f;
+      xmb_status_icon(&handle, &video, false, display, &audit, &layout,
+            101, layout.clock_x, &matrix);
+      xmb_status_icon(&handle, &video, false, display, &audit, &layout,
+            102, layout.battery_icon_x, &matrix);
+      CHECK(audit.calls == 2 && !audit.mismatches,
+            "clock and battery icons match status text ink and menu fade independently of artwork tint");
+      for (i = 0; i < 16; i++)
+         CHECK(handle.item_color_base[i] == (i % 4 == 3 ? 1 : (theme & 1) ? 0 : 0.5f),
+               "status icon colors leave the menu artwork tint untouched");
+   }
+   display->dispctx = saved;
+}
+
 static unsigned search_edits;
 
 static int xmb_test_edit(unsigned type, const char *label, bool wrap)
@@ -3534,6 +3585,7 @@ int main(int argc, char **argv)
    xmb_test_selection_glow();
    xmb_test_settings_backdrop();
    xmb_test_status(xmb);
+   xmb_test_status_ink();
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();
