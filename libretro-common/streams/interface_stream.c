@@ -910,7 +910,7 @@ void intfstream_rewind(intfstream_internal_t *intf)
          filestream_rewind(intf->u.file);
          break;
       case INTFSTREAM_MEMORY:
-         memstream_rewind(&intf->u.memory);
+         intf->u.memory.ptr = 0;
          break;
       case INTFSTREAM_CHD:
 #ifdef HAVE_CHD
