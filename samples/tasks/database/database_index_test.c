@@ -1699,6 +1699,27 @@ int main(int argc, char **argv)
          check(false, "string-field read, across windows", "fixture");
    }
 
+   /* Fixed points on both sides of a swap retain their records
+    * and consume their order entries just like moved rows. */
+   {
+      size_t order[6], i;
+      database_info_list_t *list = reorder_fixture(6, order, 7);
+      database_info_reorder_t r;
+      const size_t want[] = {0, 4, 2, 3, 1, 5};
+      bool ok;
+      memcpy(order, want, sizeof(order));
+      memset(&r, 0, sizeof(r));
+      ok = database_info_list_reorder_step(list, &r, order,
+            sizeof(size_t), reorder_never, NULL);
+      for (i = 0; i < 6; i++)
+         if (order[i] != (size_t)-1 ||
+               reorder_name_index(&list->list[i]) != (int)want[i])
+            ok = false;
+      check(ok, "sparse reorder consumes every index", "one swap");
+      database_info_list_free(list);
+      free(list);
+   }
+
    /* Records moved into a sorted order a batch of moves at a time end
     * in that order; stopped at any point and abandoned, every record is
     * in the list exactly once (and ASan sees each freed once) */

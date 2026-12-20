@@ -188,6 +188,11 @@ static int db_info_sort_cmp(const void *a_, const void *b_)
    return a->index < b->index ? -1 : (a->index > b->index);
 }
 
+static const char *db_info_sort_name(const database_info_t *record)
+{
+   return record->name ? record->name : "";
+}
+
 /* The sort keys of the records, in database order. NULL when nothing
  * needs to move: under two records, out of memory (the list stays in
  * database order), or a database in name order already, which one
@@ -196,20 +201,33 @@ static db_info_sort_key_t *db_info_sort_keys(database_info_list_t *db_list)
 {
    size_t i, n;
    db_info_sort_key_t *keys;
+   const char *prev;
    if (!db_list || (n = db_list->count) < 2 || n > (size_t)-1 / sizeof(*keys))
       return NULL;
+   /* Equal names are already in index order. Check the last pair
+    * first to catch an out-of-order append before scanning the list. */
+   if (strcasecmp(db_info_sort_name(&db_list->list[n - 2]),
+                  db_info_sort_name(&db_list->list[n - 1])) <= 0)
+   {
+      prev = db_info_sort_name(db_list->list);
+      for (i = 1; i < n - 1; i++)
+      {
+         const char *name = db_info_sort_name(&db_list->list[i]);
+         if (strcasecmp(prev, name) > 0)
+            break;
+         prev = name;
+      }
+      if (i == n - 1)
+         return NULL;
+   }
    if (!(keys = (db_info_sort_key_t*)malloc(n * sizeof(*keys))))
       return NULL;
    for (i = 0; i < n; i++)
    {
-      keys[i].name  = db_list->list[i].name ? db_list->list[i].name : "";
+      keys[i].name  = db_info_sort_name(&db_list->list[i]);
       keys[i].index = i;
    }
-   for (i = 1; i < n; i++)
-      if (db_info_sort_cmp(&keys[i - 1], &keys[i]) > 0)
-         return keys;
-   free(keys);
-   return NULL;
+   return keys;
 }
 
 /* Puts the records in the order of the sorted keys and frees them,
@@ -290,10 +308,14 @@ static int db_info_step_main(db_info_handle_t *db, const char *query)
    }
    if (db->db_sort)
    {
-      if (!retro_msort_step(db->db_sort, db_info_within_budget, &b))
+      void *sorted;
+      if (!retro_msort_step_take(&db->db_sort, &sorted, db_info_within_budget, &b))
          goto end;
-      retro_msort_free(db->db_sort);
-      db->db_sort = NULL;
+      if (sorted)
+      {
+         free(db->db_keys);
+         db->db_keys = (db_info_sort_key_t*)sorted;
+      }
       if (!db_info_within_budget(&b))
          goto end;
    }

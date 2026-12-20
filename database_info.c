@@ -2318,17 +2318,22 @@ bool database_info_list_reorder_step(database_info_list_t *list,
       return true;
    for (i = r->start; i < list->count; i++)
    {
-      size_t j, k;
+      size_t j = r->in_cycle ? r->at : i;
+      size_t k = DATABASE_INFO_ORDER(order, stride, j);
+      if (k == (size_t)-1)
+         continue;
       if (!r->in_cycle)
       {
-         if (DATABASE_INFO_ORDER(order, stride, i) == (size_t)-1)
+         /* A fixed point consumes its index without moving a record. */
+         if (k == i)
+         {
+            DATABASE_INFO_ORDER(order, stride, i) = (size_t)-1;
             continue;
+         }
          r->held     = list->list[i];
-         r->at       = i;
          r->in_cycle = true;
       }
-      j = r->at;
-      while ((k = DATABASE_INFO_ORDER(order, stride, j)) != i)
+      while (k != i)
       {
          if (     budget_cb
                && !(++moves % DATABASE_INFO_REORDER_BATCH)
@@ -2343,6 +2348,7 @@ bool database_info_list_reorder_step(database_info_list_t *list,
          list->list[j]                        = list->list[k];
          DATABASE_INFO_ORDER(order, stride, j) = (size_t)-1;
          j                                    = k;
+         k                                    = DATABASE_INFO_ORDER(order, stride, j);
       }
       list->list[j]                        = r->held;
       DATABASE_INFO_ORDER(order, stride, j) = (size_t)-1;
