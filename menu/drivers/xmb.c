@@ -357,7 +357,6 @@ typedef struct
    gfx_surface_t *content_icon;
    /* --- cold --- */
    char *fullpath;
-   char *console_name;
    xmb_icons_t *thumbnail_icon; /* lazily allocated, may be NULL */
 } xmb_node_t;
 
@@ -997,7 +996,6 @@ static xmb_node_t *xmb_alloc_node(void)
    node->zoom           = node->x = node->y  = 0;
    node->icon           = node->content_icon = NULL;
    node->fullpath       = NULL;
-   node->console_name   = NULL;
    node->thumbnail_icon = NULL;
 
    return node;
@@ -1071,9 +1069,6 @@ static void xmb_free_node(xmb_node_t *node)
 
    node->fullpath = NULL;
    xmb_node_icons_free(node);
-
-   if (node->console_name)
-      free(node->console_name);
 
    mempool_free(&xmb_node_pool, node);
    xmb_node_pool_release_if_idle();
@@ -3552,11 +3547,10 @@ static void xmb_set_title(xmb_handle_t *xmb)
    }
    else
    {
-      xmb_node_t *node = (xmb_node_t*)file_list_get_userdata_at_offset(
-            &xmb->horizontal_list,
-            xmb->categories_selection_ptr - (xmb->system_tab_end + 1));
-      const char *path = xmb->horizontal_list.list[
-            xmb->categories_selection_ptr - (xmb->system_tab_end + 1)].path;
+      const struct item_file *item = &xmb->horizontal_list.list[
+            xmb->categories_selection_ptr - (xmb->system_tab_end + 1)];
+      const char *path = item->path;
+      size_t used;
 
       if (!path)
          return;
@@ -3565,13 +3559,10 @@ static void xmb_set_title(xmb_handle_t *xmb)
       fill_pathname(xmb->title_name, path_basename(path), "", sizeof(xmb->title_name));
 
       /* Set alternative title for visible header */
-      if (node && node->console_name)
-      {
-         size_t used = strlcpy(xmb->title_name_alt,
-               node->console_name, sizeof(xmb->title_name_alt));
-         menu_entries_search_append_terms_len(xmb->title_name_alt,
-               sizeof(xmb->title_name_alt), used);
-      }
+      used = strlcpy(xmb->title_name_alt, item->alt ? item->alt : path,
+            sizeof(xmb->title_name_alt));
+      menu_entries_search_append_terms_len(xmb->title_name_alt,
+            sizeof(xmb->title_name_alt), used);
    }
 
    while ((scrub_char_ptr = strchr(xmb->title_name, '/')))
@@ -3920,9 +3911,6 @@ static const char *xmb_category_label(xmb_handle_t *xmb)
       if (index < xmb->horizontal_list.size)
       {
          const struct item_file *item = &xmb->horizontal_list.list[index];
-         const xmb_node_t *node = (const xmb_node_t*)item->userdata;
-         if (node && !string_is_empty(node->console_name))
-            return node->console_name;
          if (!string_is_empty(item->alt))
             return item->alt;
          if (!string_is_empty(item->path))
@@ -4468,6 +4456,22 @@ static void xmb_context_destroy_horizontal_list(xmb_handle_t *xmb)
    }
 }
 
+/* Saved views use the localized prefix for sorting, but display the
+ * complete title after it, including dots and further separators. */
+static void xmb_set_view_name(file_list_t *list, size_t i)
+{
+   struct item_file *item = &list->list[i];
+   char *sep = item->path ? strstr(item->path, ": ") : NULL;
+   if (!sep)
+      return;
+   /* A suffix in the list's string store has the same lifetime as
+    * the row. Otherwise the list needs its own copy. */
+   if (!item->alt && file_list_strings_has(list->strings, item->path))
+      item->alt = sep + 2;
+   else
+      file_list_set_alt_at_offset(list, i, sep + 2);
+}
+
 #if defined(_MSC_VER) && _MSC_VER == 1400
 /* VC8's P2 optimizer crashes here in /O2 Griffin builds. Keep this
  * cold playlist setup out of that optimizer, as for dialog setup. */
@@ -4514,6 +4518,13 @@ static void xmb_init_horizontal_list(xmb_handle_t *xmb)
             continue;
          }
 
+         if (xmb->horizontal_list.list[i].type == MENU_EXPLORE_TAB
+               && !(truncate_playlist_name && sort_after_truncate))
+         {
+            xmb_set_view_name(&xmb->horizontal_list, i);
+            continue;
+         }
+
          /* Remove extension */
          fill_pathname(playlist_file_noext, path_basename(playlist_file), "",
                sizeof(playlist_file_noext));
@@ -4557,7 +4568,12 @@ static void xmb_init_horizontal_list(xmb_handle_t *xmb)
       if (     truncate_playlist_name
             && sort_after_truncate
             && xmb->horizontal_list.size > 0)
+      {
          file_list_sort_on_alt(&xmb->horizontal_list);
+         for (i = 0; i < xmb->horizontal_list.size; i++)
+            if (xmb->horizontal_list.list[i].type == MENU_EXPLORE_TAB)
+               xmb_set_view_name(&xmb->horizontal_list, i);
+      }
    }
 
    menu_displaylist_info_free(&info);
@@ -4798,7 +4814,6 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
          char sysname[NAME_MAX_LENGTH];
          char filename[NAME_MAX_LENGTH + sizeof("-content.png")];
          size_t filename_len;
-         const char *console_name = NULL;
 
          RHMAP_SET_STR(xmb->playlist_db_node_map, path, node);
 
@@ -4818,30 +4833,6 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
                   filename_len, supports_rgba))
             xmb_playlist_file(mono, &node->content_icon, iconpath, filename,
                   "default-content.png", supports_rgba);
-
-         console_name = xmb->horizontal_list.list[i].alt
-                      ? xmb->horizontal_list.list[i].alt
-                      : xmb->horizontal_list.list[i].path;
-
-         if (node->console_name)
-            free(node->console_name);
-
-         if (console_name)
-            node->console_name = strdup(console_name);
-         else
-            node->console_name = strdup(path);
-      }
-      else if (string_ends_with_size(xmb->horizontal_list.list[i].label, ".lvw",
-            strlen(xmb->horizontal_list.list[i].label), STRLEN_CONST(".lvw")))
-      {
-         /* Free any previously-set console_name before
-          * overwriting; matches the .lpl branch above.
-          * xmb_context_reset_horizontal_list is called on every
-          * theme change / refresh, so without this free the
-          * console_name from the previous reset leaks. */
-         if (node->console_name)
-            free(node->console_name);
-         node->console_name = strdup(path + strlen(msg_hash_to_str(MENU_ENUM_LABEL_EXPLORE_VIEW)) + 2);
       }
    }
 

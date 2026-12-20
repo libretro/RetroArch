@@ -534,6 +534,32 @@ static void xmb_test_browser_preview(xmb_handle_t *xmb, menu_list_t *lists)
    lists->selection_buf[0] = old;
 }
 
+static void xmb_test_horizontal_names(void)
+{
+   file_list_t list = {0};
+   CHECK(file_list_set_strings(&list, 0), "horizontal string store");
+   file_list_append(&list, "Vue: Test", "Test.lvw",
+         MENU_EXPLORE_TAB, 0, 0);
+   xmb_set_view_name(&list, 0);
+   CHECK(list.list[0].alt == list.list[0].path + 5,
+         "saved view borrows the title from list storage");
+   file_list_deinitialize(&list);
+   memset(&list, 0, sizeof(list));
+   file_list_append(&list, "Vue: Games: Vol. 2", "Games: Vol. 2.lvw",
+         MENU_EXPLORE_TAB, 0, 0);
+   file_list_append(&list, "Vendor - System.lpl", "",
+         FILE_TYPE_PLAYLIST_COLLECTION, 0, 0);
+   file_list_set_alt_at_offset(&list, 0, "Vue: Games: Vol");
+   file_list_set_alt_at_offset(&list, 1, "System");
+   file_list_sort_on_alt(&list);
+   xmb_set_view_name(&list, 1);
+   CHECK(string_is_equal(list.list[1].alt, "Games: Vol. 2"),
+         "saved view keeps dots and separators after sorting");
+   CHECK(string_is_equal(list.list[0].alt, "System"),
+         "saved view caption leaves playlist truncation intact");
+   file_list_deinitialize(&list);
+}
+
 static void xmb_test_borrowed_paths(void)
 {
    static const char *paths[] = {
@@ -3970,6 +3996,7 @@ int main(int argc, char **argv)
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);
    xmb_test_sparkle_mesh();
+   xmb_test_horizontal_names();
    xmb_test_borrowed_paths();
    xmb_test_snapshot_storage(xmb);
    {
