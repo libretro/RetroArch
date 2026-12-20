@@ -131,12 +131,120 @@ static void menu_mono_genesis_pad(uint32_t *p, unsigned side)
       }
 }
 
+/* Keep the shell and face buttons from the playlist contour. Sample
+ * each inset control on the same 256-unit canvas at both resolutions. */
+static void menu_mono_x360(uint32_t *p, unsigned side)
+{
+   enum
+   {
+      X360_STICK, X360_ROCKER, X360_GUIDE, X360_BACK_KEY, X360_START_KEY
+   };
+   static const struct
+   {
+      unsigned x, y, radius, kind;
+   } controls[] = {
+      {60,90,18,X360_STICK}, {160,130,18,X360_STICK}, {92,130,24,X360_ROCKER},
+      {128,92,16,X360_GUIDE}, {102,90,8,X360_BACK_KEY}, {154,90,8,X360_START_KEY}
+   };
+   unsigned step = 256 / side;
+   unsigned k, x, y;
+   /* Mirror the curved shoulder cap and its recessed lower seam. */
+   for (y = 46 / step; y < 72 / step; y++)
+      for (x = 46 / step; x < 84 / step; x++)
+      {
+         unsigned i, j, coverage = 0, keep = 0;
+         unsigned pos = y * side + x;
+         unsigned mirror = y * side + side - 1 - x;
+         for (j = 0; j < 4; j++)
+            for (i = 0; i < 4; i++)
+            {
+               int dx = (int)((8*x + 2*i + 1) * step) - 70*8;
+               int dy = (int)((8*y + 2*j + 1) * step) - 52*8 - dx*dx/512;
+               int u = MAX(abs(dx + 5*8) - 14*8, 0);
+               int v = MAX(abs(dy) - 2*8, 0);
+               if (u*u + v*v < 3*3*64)
+                  coverage += 205;
+               else if (u >= 3*8 || dy < 0 || dy >= 8*8)
+                  keep++;
+            }
+         p[pos] = (((coverage + keep * (p[pos] >> 24) + 8) / 16) << 24) | 0xffffffu;
+         p[mirror] = (((coverage + keep * (p[mirror] >> 24) + 8) / 16) << 24) | 0xffffffu;
+      }
+   for (k = 0; k < ARRAY_SIZE(controls); k++)
+   {
+      unsigned cx = controls[k].x, cy = controls[k].y;
+      unsigned radius = controls[k].radius;
+      for (y = (cy - radius) / step; y < (cy + radius) / step; y++)
+         for (x = (cx - radius) / step; x < (cx + radius) / step; x++)
+         {
+            unsigned i, j, coverage = 0;
+            for (j = 0; j < 4; j++)
+               for (i = 0; i < 4; i++)
+               {
+                  int dx = (int)((8*x + 2*i + 1) * step) - (int)cx*8;
+                  int dy = (int)((8*y + 2*j + 1) * step) - (int)cy*8;
+                  int r2 = dx*dx + dy*dy;
+                  int u = MAX(abs(dx), abs(dy));
+                  int v = MIN(abs(dx), abs(dy));
+                  unsigned alpha = 255;
+                  switch (controls[k].kind)
+                  {
+                     case X360_STICK:
+                        if (r2 < 17*17*64)
+                        {
+                           int d = u - 9*8;
+                           alpha = r2 >= 13*13*64 ? 0 :
+                                 d*d + v*v < 2*2*64 ? 190 : 70;
+                        }
+                        break;
+                     case X360_ROCKER:
+                        if (r2 < 23*23*64)
+                        {
+                           int a = MAX(12*8 - u, 0);
+                           int b = MAX(12*8 - v, 0);
+                           alpha = r2 >= 20*20*64 ? 0 :
+                                 a*a + b*b > 6*6*64 ? 45 : 165;
+                        }
+                        break;
+                     case X360_GUIDE:
+                        if (r2 < 15*15*64)
+                        {
+                           /* High crossing, swept crown and tapered legs. */
+                           int arc = abs(dy + 5*8);
+                           int curve = dy < -5*8 ? arc + arc*arc/34 :
+                                 arc - arc*arc/310;
+                           int width = dy < -5*8 ? 26 + arc/3 :
+                                 MAX(0, 26 - arc/5);
+                           /* Four independent player indicators. */
+                           if (r2 >= 12*12*64)
+                              alpha = v < 12 ? 255 : 0;
+                           else if (abs(abs(dx) - curve) < width)
+                              alpha = 0;
+                        }
+                        break;
+                     default:
+                        if (9*dx*dx + 16*dy*dy < 9*8*8*64)
+                        {
+                           int dir = controls[k].kind == X360_BACK_KEY ? -dx : dx;
+                           alpha = dir >= -2*8 && dir + 2*abs(dy) < 5*8 ? 225 : 0;
+                        }
+                        break;
+                  }
+                  coverage += alpha;
+               }
+            p[y * side + x] = (((coverage + 8) / 16) << 24) | 0xffffffu;
+         }
+   }
+}
+
 static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
 {
    unsigned x, y;
    unsigned step = 256 / side;
    if (string_is_equal(name, "Sega - Mega Drive - Genesis.png"))
       menu_mono_genesis_pad(p, side);
+   else if (string_is_equal(name, "Microsoft - Xbox 360.png"))
+      menu_mono_x360(p, side);
    else if (string_is_equal(name, "Commodore - 128.png"))
    {
       /* Preserve the traced keybed inside the translucent rim. */
@@ -202,7 +310,7 @@ static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
 void menu_system_finish_mask(uint32_t *pixels, unsigned id)
 {
    if (id == MENU_PLATFORM_C128 || id == MENU_PLATFORM_GENESIS
-         || id >= MENU_PLATFORM_COUNT)
+         || id == MENU_PLATFORM_X360 || id >= MENU_PLATFORM_COUNT)
    {
       size_t index = menu_mono_index(id);
       if (index < ARRAY_SIZE(xmb_mono_icons))

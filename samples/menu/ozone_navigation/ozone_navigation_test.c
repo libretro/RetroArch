@@ -180,6 +180,29 @@ static void check_icon_masks(void)
       CHECK(!(buffer[pad + 60 / step] >> 24)
             && (buffer[pad + 90 / step] >> 24) == 255,
             "32X retains its original controller mask");
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_X360);
+      pad = 1 + (52 / step) * OZONE_ICON_SIZE;
+      edge = buffer[pad + 66 / step] >> 24;
+      CHECK(edge > 160 && edge < 240 && (buffer[pad + 188 / step] >> 24) == edge
+            && !(buffer[1 + (58 / step) * OZONE_ICON_SIZE + 66 / step] >> 24)
+            && !(buffer[1 + (68 / step) * OZONE_ICON_SIZE + 194 / step] >> 24),
+            "Xbox 360 shoulders have distinct seams and preserve the top face button");
+      pad = 1 + (130 / step) * OZONE_ICON_SIZE;
+      edge = buffer[pad + 92 / step] >> 24;
+      CHECK(edge > 0 && edge < (buffer[pad + 104 / step + (12 / step) * OZONE_ICON_SIZE] >> 24)
+            && !(buffer[pad + 112 / step] >> 24),
+            "Xbox 360 D-pad sits on a shaded circular rocker");
+      CHECK((buffer[pad + 160 / step] >> 24) > 0
+            && !(buffer[pad + 174 / step] >> 24)
+            && !(buffer[1 + (86 / step) * OZONE_ICON_SIZE + 128 / step] >> 24)
+            && (buffer[1 + (92 / step) * OZONE_ICON_SIZE + 128 / step] >> 24) > 180,
+            "Xbox 360 stick rim and Guide emblem remain distinct");
+      CHECK((buffer[1 + (78 / step) * OZONE_ICON_SIZE + 128 / step] >> 24) > 160
+            && (buffer[1 + (92 / step) * OZONE_ICON_SIZE + 140 / step] >> 24) > 160
+            && (buffer[1 + (104 / step) * OZONE_ICON_SIZE + 128 / step] >> 24) > 160
+            && (buffer[1 + (92 / step) * OZONE_ICON_SIZE + 114 / step] >> 24) > 160
+            && (buffer[1 + (80 / step) * OZONE_ICON_SIZE + 136 / step] >> 24) < 64,
+            "Xbox 360 Guide ring separates the four player indicators");
       ozone_sidebar_mask(buffer + 1, OZ_SYS_C128);
       CHECK((buffer[1 + (150 / step) * OZONE_ICON_SIZE + 10 / step] >> 24) == 128,
             "Commodore 128 case has a half-opacity rim");
