@@ -1972,7 +1972,7 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
 }
 
 static void config_file_reserve_suffix(config_file_t *conf,
-      const char *tail, size_t left, size_t count);
+      const char *tail, size_t left, size_t count, bool whole_packet);
 
 bool config_file_stream_push(config_file_stream_t *stream,
       const void *data, size_t len)
@@ -2038,7 +2038,7 @@ bool config_file_stream_push(config_file_stream_t *stream,
          if (stream->len >= 1024 && stream->len <= 4096
                && !stream->conf->entries && *stream->win != '#')
             config_file_reserve_suffix(stream->conf, stream->win,
-                  stream->len, 0);
+                  stream->len, 0, cut == len);
          if (config_file_parse_buffer(stream->conf, stream->win,
                0, NULL, CONFIG_FILE_PARSE_MORE
                | (cut < 128 ? CONFIG_FILE_PARSE_SHORT : 0)) != 0)
@@ -2721,15 +2721,38 @@ static size_t config_file_suffix_entries(const char *tail, size_t left)
    return left / (width + width / 4);
 }
 
+static char *config_string_block_alloc(config_file_t *conf,
+      size_t cap, size_t need)
+{
+   struct config_string_block *block = (struct config_string_block*)
+         malloc(sizeof(*block) + cap);
+   if (!block)
+      return NULL;
+   block->owner.next = conf->owned_bufs;
+   block->owner.data = NULL;
+   block->owner.io   = NULL;
+   block->remaining  = cap - need;
+   conf->owned_bufs  = &block->owner;
+   return (char*)(block + 1) + block->remaining;
+}
+
 static void config_file_reserve_suffix(config_file_t *conf,
-      const char *tail, size_t left, size_t count)
+      const char *tail, size_t left, size_t count, bool whole_packet)
 {
    size_t hint = config_file_suffix_entries(tail, left);
    /* Leave room for the prefix below the 4096-key boundary. */
    if (hint > 3072)
       hint = 3072;
    if (hint > count && hint > 8)
+   {
       RHMAP_FIT(conf->entries_map, count + hint);
+      /* A complete stream packet trades at least an equals sign
+       * and a newline per setting for two terminators. Skip partial
+       * packets and comments, which give a poor size estimate.
+       * On failure the parser still allocates blocks on demand. */
+      if (whole_packet && !conf->owned_bufs && !memchr(tail, '#', left))
+         config_string_block_alloc(conf, left, 0);
+   }
 }
 
 static INLINE size_t config_string_capacity(
@@ -2751,7 +2774,7 @@ static INLINE size_t config_string_capacity(
          size_t count = RHMAP_LEN(conf->entries_map);
          /* Only speculate after seeing enough distinct keys. */
          if (count >= 16 && left >= 1024)
-            config_file_reserve_suffix(conf, tail, left, count);
+            config_file_reserve_suffix(conf, tail, left, count, false);
          if (left < cap - need)
             return need + left + 1;
       }
@@ -2771,19 +2794,10 @@ static CONFIG_FILE_NOINLINE char *config_string_block_new(
       config_file_t *conf, size_t need, const char *tail,
       struct config_string_block *block)
 {
-   struct config_file_owned_buf *head = conf->owned_bufs;
    size_t cap = block || need > 512 ? 4096 : 512;
    if (tail || need > 512)
       cap = config_string_capacity(conf, need, tail, cap);
-   block = (struct config_string_block*)malloc(sizeof(*block) + cap);
-   if (!block)
-      return NULL;
-   block->owner.next = head;
-   block->owner.data = NULL;
-   block->owner.io   = NULL;
-   block->remaining  = cap - need;
-   conf->owned_bufs  = &block->owner;
-   return (char*)(block + 1) + block->remaining;
+   return config_string_block_alloc(conf, cap, need);
 }
 
 static INLINE char *config_pool_strings(config_file_t *conf, size_t key_len,

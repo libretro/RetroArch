@@ -2872,6 +2872,33 @@ static void test_stream_split_line(void)
    }
 }
 
+static void test_stream_string_reservation(void)
+{
+   char text[64 * 32];
+   unsigned i;
+   size_t len = 0;
+   config_file_stream_t *stream = config_file_stream_new(NULL);
+   config_file_t *cfg;
+   char *taken;
+   for (i = 0; i < 64; i++)
+      len += snprintf(text + len, 32, "setting_%03u = value_%03u\n", i, i);
+   /* Complete the first line across pushes. The entire batch should
+    * fit one string block and outlive both the input and window. */
+   if (!stream || !config_file_stream_push(stream, text, 7)
+         || !config_file_stream_push(stream, text + 7, len - 7))
+      abort();
+   memset(text, 0, sizeof(text));
+   cfg = config_file_stream_finish(stream);
+   if (!cfg || !cfg->owned_bufs || cfg->owned_bufs->next
+         || RHMAP_LEN(cfg->entries_map) != 64)
+      abort();
+   taken = config_take_string(cfg, "setting_063");
+   config_file_free(cfg);
+   if (!taken || strcmp(taken, "value_063"))
+      abort();
+   free(taken);
+}
+
 static void test_stream_large_packet(void)
 {
    static char text[32768];
@@ -3429,6 +3456,7 @@ int main(void)
    test_stream_final_value();
    test_stream_slice_boundary();
    test_stream_split_line();
+   test_stream_string_reservation();
    test_stream_large_packet();
    test_config_file_comment_blocks();
    test_config_unbound_input();
