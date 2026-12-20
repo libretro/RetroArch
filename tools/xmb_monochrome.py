@@ -1857,13 +1857,180 @@ def game_gear_paths(content):
         yield arc(x, y, 6, 0, 4, 40)[:-1]
 
 
+def naomi_connector(second, inset=False):
+    # The same connector appears recessed in the board and on its own.
+    if second:
+        yield [(12, 70), (179, 70), (179, 128), (12, 128)]
+        yield [(149, 93), (154, 93), (154, 90), (159, 90), (159, 93),
+               (164, 93), (164, 118), (149, 118)]
+        yield ([(12, 146), (179, 146)] + arc(159, 165, 20, 0, 1, 24) + [(12, 185)])
+        yield box(210, 97, 34, 89)
+        yield ([(185, 70), (244, 70), (244, 90), (203, 90), (203, 185),
+                (176, 185)] + arc(159, 165, 26, 0.55, 0) + [(185, 140), (12, 140),
+                                                            (12, 134), (185, 134)])
+        for x in (22, 233):
+            for y in (81, 175):
+                yield arc(x, y, 4, 0, 4, 32)[:-1]
+    else:
+        if not inset:
+            yield (curve((97, 69), (114, 59), (142, 59), (160, 69))
+               + arc(230, 77, 8, 3, 4) + arc(230, 177, 8, 0, 1)
+               + curve((178, 185), (159, 185), (146, 195), (128, 195))
+               + curve((128, 195), (110, 195), (97, 185), (78, 185))
+               + arc(26, 177, 8, 1, 2) + [(18, 147), (40, 128), (18, 109)]
+               + arc(26, 77, 8, 2, 3))
+            yield [(12, 109), (34, 128), (12, 147)]
+        yield box(55, 111, 144, 33)
+        for x in (35, 219):
+            for y in (87, 169):
+                yield arc(x, y, 4, 0, 4, 32)[:-1]
+        for x in (64, 93.5, 123, 152.5, 182):
+            for y in (92, 156):
+                yield box(x, y, 8, 8)
+
+
+def naomi_paths(second, content):
+    if content:
+        yield from naomi_connector(second)
+        return
+    yield (arc(26, 46, 6, 2, 3) + [(204, 40)] + arc(124, 136, 80, 0, 1, 48)
+           + arc(26, 210, 6, 1, 2))
+    yield ([(213, 40)] + arc(230, 46, 6, 3, 4) + arc(230, 210, 6, 0, 1)
+           + arc(130, 136, 83, 0.825, 0, 44))
+    for y, w, h in ((162, 44, 11), (180, 85, 4), (188, 96, 4), (196, 96, 4), (204, 85, 4)):
+        yield box(31, y, w, h)
+    # The board socket frames the connector with a curved cutout.
+    socket = (arc(35, 55, 5, 2, 3) + curve((89, 50), (103, 42), (121, 42), (135, 50))
+              + arc(189, 55, 5, 3, 4) + arc(189, 131, 5, 0, 1)
+              + curve((148, 136), (133, 136), (127, 144), (112, 144))
+              + curve((112, 144), (97, 144), (87, 136), (76, 136))
+              + arc(35, 131, 5, 1, 2))
+    if not second:
+        socket += [(30, 104), (25, 108), (25, 80), (30, 84)]
+    yield socket
+    if second:
+        for path in naomi_connector(True):
+            yield [(112+(x-128)*0.66, 93+(y-128)*0.66) for x, y in path]
+    else:
+        yield ([(35, 55), (89, 55)] + curve((89, 55), (103, 47), (121, 47), (135, 55))
+               + [(189, 55), (189, 131), (136, 131)]
+               + curve((136, 131), (121, 141), (103, 141), (88, 131))
+               + [(35, 131), (35, 99), (41, 94), (35, 89)])
+        for path in naomi_connector(False, inset=True):
+            yield [(112+(x-128)*0.75, 94+(y-128)*0.75) for x, y in path]
+
+
+def alls_paths(content):
+    if not content:
+        yield curve((87.5, 23), (103, 2), (153, 2), (168.5, 23)) + [(168.5, 63), (87.5, 63)]
+        yield ([(87, 74), (92, 69), (164, 69), (169, 74), (169, 128)]
+               + arc(178, 151, 5, -0.37, 1) + arc(78, 151, 5, 1, 2.37) + [(87, 128)])
+        panel = [(80, 75), (84, 74), (84, 128)] + arc(72, 142, 3, 0.37, 2.1)
+        yield panel
+        yield mirrored(panel)
+        yield ([(93, 88), (163, 88), (163, 128), (108, 128)]
+               + curve((108, 128), (107, 145), (101, 145), (100, 128)) + [(93, 128)])
+        yield [(104+x, 125.5+y*0.6) for x, y in arc(0, 0, 4, 0, 4, 32)[:-1]]
+        for x in (130, 140, 150):
+            yield box(x, 133, 7, 8, 2)
+        yield box(87.5, 160, 81, 86)
+        yield [(146, 164), (149, 164), (149, 201), (166, 201),
+               (166, 204), (149, 204), (149, 241), (146, 241)]
+        return
+
+    # Outer frame, connector fingers and recessed drive label.
+    frame = (arc(55, 21, 9, 3, 2) + arc(55, 235, 9, 2, 1))
+    inner = (arc(55, 21, 5, 3, 2) + arc(55, 235, 5, 2, 1))
+    yield frame + mirrored(frame) + [(184, 12), (184, 16)] + mirrored(inner)[::-1] + inner[::-1] + [(72, 16), (72, 12)]
+    yield box(76, 12, 104, 13)
+    for x in range(80, 177, 4):
+        yield box(x, 15, 2, 7)
+    edge = arc(61, 27, 6, 3, 2)
+    for y in (41, 56, 208, 223):
+        edge += [(55, y-2), (58, y), (55, y+2)]
+    edge += arc(61, 229, 6, 2, 1)
+    yield edge + mirrored(edge)
+    for x in (64, 192):
+        for y in (49, 216):
+            yield arc(x, y, 4, 0, 4, 32)[:-1]
+    yield box(75, 61, 106, 149, 6)
+    yield box(81, 67, 94, 137, 3)
+
+
+def beena_paths(content):
+    if content:
+        yield (arc(45, 37, 6, 2, 3) + arc(187, 61, 30, 3, 4)
+               + arc(216.5, 88, 16.5, 3, 1, 32) + arc(207, 215, 10, 0, 1)
+               + arc(49, 215, 10, 1, 2))
+        yield box(48, 40, 140, 176, 4)
+        yield box(56, 48, 124, 160, 4)
+        for y in (57, 179):
+            yield box(48, y, 8, 19)
+        return
+    handle = (curve((128, 41), (88, 41), (53, 52), (43, 65))
+              + curve((43, 65), (51, 61), (65, 59), (75, 58))
+              + curve((75, 58), (82, 51), (106, 49), (128, 49)))
+    yield handle + mirrored(handle)
+    half = (curve((128, 61), (51, 61), (33, 68), (28, 91))
+            + curve((28, 91), (22, 125), (18, 148), (21, 192))
+            + curve((21, 192), (22, 203), (29, 210), (37, 215))
+            + [(46, 215), (48, 210)] + arc(53, 200, 11, 1.3, 3, 24))
+    yield half + mirrored(half)
+    yield box(47, 193, 162, 13, 6.5)
+    yield curve((114, 71), (120, 69), (136, 69), (142, 71)) + arc(128, 70, 14, 0, 2)
+    brow = (curve((58, 76), (108, 68), (103, 88), (128, 91))
+            + curve((128, 95), (107, 95), (110, 74), (58, 76)))
+    vent = (curve((51, 76), (40, 80), (32, 83), (34, 102))
+            + curve((34, 102), (48, 98), (52, 94), (51, 76)))
+    for path in (brow, vent, arc(44, 85, 2, 0, 4, 24)[:-1], arc(44, 185, 2, 0, 4, 24)[:-1]):
+        yield path
+        yield mirrored(path)
+
+
+def pico_paths(content):
+    if content:
+        yield (arc(54, 39, 3, 2, 3) + arc(195, 49, 13, 3, 4)
+               + arc(195, 193, 13, 0, 1) + [(168, 206), (168, 230), (92, 230), (92, 206)]
+               + arc(64, 193, 13, 1, 2))
+        yield box(60, 45, 140, 131, 4)
+        yield box(68, 53, 124, 115, 4)
+        for y in (62, 104, 146):
+            yield box(60, y, 8, 11)
+        return
+    half = (curve((79, 74), (71, 40), (29, 40), (26, 70))
+            + [(22, 163)] + curve((22, 163), (21, 178), (29, 186), (40, 186))
+            + arc(46, 190, 6, 2, 1)
+            + [(58, 196), (56, 203), (76, 203), (78, 196)])
+    yield half + mirrored(half)
+    yield [(70, 51), (186, 51), (173, 70.5), (83, 70.5)]
+    yield [(75.5, 121), (180.5, 121), (176.5, 74), (79.5, 74)]
+    yield [(94, 91), (160, 89), (161, 104), (95, 107)]
+    yield [(74, 125), (182, 125)] + curve((183, 150), (165, 161), (91, 161), (73, 150))
+    yield box(108, 131, 40, 10)
+    yield box(48, 183, 160, 3)
+    for x in (46, 210):
+        yield [(x+u, 74+v*0.3) for u, v in arc(0, 0, 14, 0, 4, 64)[:-1]]
+    for x, y in ((46, 74), (38, 170), (102, 190)):
+        dot = arc(x, y, 2, 0, 4, 24)[:-1]
+        yield dot
+        yield mirrored(dot)
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
                         r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
-    if system in ("Sega - Dreamcast", "Non-Redump - Sega - Dreamcast", "Source Code - Sega - DreamCast"):
+    if system in ("SEGA - NAOMI", "SEGA - NAOMI 2"):
+        paths = naomi_paths(system.endswith(" 2"), name.endswith("-content.png"))
+    elif system == "Non Redump - Sega - ALLS":
+        paths = alls_paths(name.endswith("-content.png"))
+    elif system == "Sega - Beena":
+        paths = beena_paths(name.endswith("-content.png"))
+    elif system == "Sega - PICO":
+        paths = pico_paths(name.endswith("-content.png"))
+    elif system in ("Sega - Dreamcast", "Non-Redump - Sega - Dreamcast", "Source Code - Sega - DreamCast"):
         paths = dreamcast_paths(name.endswith("-content.png"), system.startswith("Source Code"))
     elif system in ("Sega - VMU", "Sega - Dreamcast (Visual Memory Unit)"):
         paths = vmu_paths(name.endswith("-content.png"), system != "Sega - VMU")
