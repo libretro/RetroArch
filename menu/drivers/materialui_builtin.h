@@ -1545,8 +1545,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 {
    int x, y;
    enum { inset = 4, limit = 64 - inset };
-   int rows = limit;
-   int cols = limit;
 
    if (id == MUI_TEXTURE_DRIVERS)
    {
@@ -2715,19 +2713,53 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
 #ifdef HAVE_OVERLAY
    if (id == MUI_TEXTURE_LIGHTGUN)
-      rows = cols = 32;
+   {
+      mui_icon_category_clear(pixels);
+      /* The reticle is symmetric across both axes and the diagonal.
+       * Its pixel-aligned crosshairs need no edge sampling. */
+      /* The 21-pixel outer circle ends before (15, 15). */
+      for (y = 0; y < 15; y++)
+         for (x = y; x < 28; x++)
+         {
+            uint32_t *row = pixels + (32 + y) * 64;
+            uint32_t *column = pixels + (32 + x) * 64;
+            uint32_t color = 0xffffffffu;
+            if (y >= 3 || x < 10)
+            {
+               int dx = 4 * x + 1;
+               int dy = 4 * y + 1;
+               int r2 = dx * dx + dy * dy;
+               int step_x = 4 * (dx + 1);
+               int step_y = 4 * (dy + 1);
+               int radius2 = r2 < 16 * 16 ? 16 * 16 :
+                     (r2 < 64 * 64 ? 64 * 64 : 84 * 84);
+               unsigned coverage;
+               if (r2 >= 84 * 84)
+                  break;
+               coverage = 1 + (r2 + step_x < radius2) + (r2 + step_y < radius2)
+                     + (r2 + step_x + step_y < radius2);
+               if (radius2 == 64 * 64)
+                  coverage = 4 - coverage;
+               color = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+            }
+            row[32 + x] = row[31 - x] = column[32 + y] = column[31 - y] = color;
+         }
+      for (y = 0; y < 28; y++)
+         memcpy(pixels + (31 - y) * 64, pixels + (32 + y) * 64, 64 * sizeof(*pixels));
+      return;
+   }
 #endif
 
    /* Transparent mask texels still carry white RGB. */
    for (x = 0; x < inset * 64; x++)
       pixels[x] = pixels[limit * 64 + x] = 0x00ffffffu;
 
-   for (y = inset; y < rows; y++)
+   for (y = inset; y < limit; y++)
    {
       uint32_t *row = pixels + y * 64;
       memcpy(row, pixels, inset * sizeof(*row));
       memcpy(row + limit, pixels, inset * sizeof(*row));
-      for (x = inset; x < cols; x++)
+      for (x = inset; x < limit; x++)
       {
          unsigned coverage = 0;
          int sx, sy;
@@ -2744,24 +2776,9 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (abs(ax - ay) < 16 && ax + ay <= (dx < 0 ? 132 : 108))
                         || (dx >= 0 && dx <= ay && abs(dx + ay - 96) < 16);
                }
-#ifdef HAVE_OVERLAY
-               else if (id == MUI_TEXTURE_LIGHTGUN)
-               {
-                  int ax = abs(dx), ay = abs(dy);
-                  int r2 = dx * dx + dy * dy;
-                  coverage += (r2 >= 64 * 64 && r2 < 84 * 84)
-                        || (ax < 12 && ay >= 40 && ay < 112)
-                        || (ay < 12 && ax >= 40 && ax < 112)
-                        || r2 < 16 * 16;
-               }
-#endif
             }
          row[x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
       }
-      for (; x < limit; x++)
-         row[x] = row[63 - x];
-      if (rows == 32)
-         memcpy(pixels + (63 - y) * 64, row, 64 * sizeof(*row));
    }
 }
 
