@@ -757,8 +757,9 @@ extern int action_switch_thumbnail(const char *path,
 extern int action_delete_savestate(const char *path,
       const char *label, unsigned type, size_t idx);
 static bool xmb_controls_bar(const xmb_handle_t *xmb);
-static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
-      xmb_action_bar_t *bar);
+static bool xmb_action_bar_visible(const xmb_handle_t *xmb);
+static int xmb_action_bar_height(const xmb_handle_t *xmb, unsigned dims);
+static int xmb_action_bar_top(const xmb_handle_t *xmb, unsigned dims);
 static int xmb_menu_entry_action(void *userdata,
       menu_entry_t *entry, size_t i, enum menu_action action);
 static bool xmb_load_image(void *userdata, void *data,
@@ -4742,12 +4743,11 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
             float y = xmb_item_y(xmb, (int)row->index, selection) + xmb->margins_screen_top;
             float half = xmb->icon_spacing_vertical * 0.5f
                   * (row->index == selection ? xmb->active_item_factor : 1.0f);
-            xmb_action_bar_t bar;
-            xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+            int bar_y = xmb_action_bar_top(xmb, xmb->last_dims);
             return !xmb->context_active && !xmb->show_fullscreen_thumbnails && !xmb->show_screensaver
                   && row->x > xmb->margins_screen_left
                   && row->x < VIDEO_SCALE_W(xmb->last_dims) - xmb->margins_screen_left
-                  && row->y < bar.y && row->y > y - half && row->y < y + half ? 0 : -1;
+                  && row->y < bar_y && row->y > y - half && row->y < y + half ? 0 : -1;
          }
       case MENU_ENVIRON_DROP_THUMBNAIL:
          if (xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, false) == 0)
@@ -6522,9 +6522,7 @@ XMB_NOINLINE static int xmb_draw_item(
       float entry_idx_margin = 12 * xmb->last_scale_factor;
       float x_position       = width - entry_idx_margin;
       float y_position       = height - entry_idx_margin;
-      xmb_action_bar_t bar;
-      xmb_action_bar_layout(xmb, video_dims, &bar);
-      y_position -= bar.height;
+      y_position -= xmb_action_bar_height(xmb, video_dims);
 
       xmb_draw_text(shadows_enable, xmb, video_info,
             xmb->entry_index_str, x_position, y_position,
@@ -7041,7 +7039,8 @@ static void xmb_draw_items(
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    xmb_draw_ctx_t ctx;
-   xmb_action_bar_t bar;
+   bool bar_visible;
+   int bar_y;
    size_t i;
    unsigned first, last;
    size_t end            = 0;
@@ -7049,13 +7048,16 @@ static void xmb_draw_items(
    if (!list)
       return;
 
-   xmb_action_bar_layout(xmb, video_dims, &bar);
+   bar_visible = xmb_action_bar_visible(xmb);
+   bar_y = (int)video_height;
+   if (bar_visible)
+      bar_y -= XMB_ACTION_BAR_HEIGHT(xmb->font_size, video_height);
 
    if (list->browser_status)
       xmb_draw_text(shadows_enable, xmb, video_info,
             msg_hash_to_str((enum msg_hash_enums)list->browser_status),
             VIDEO_SCALE_W(video_dims) * 0.5f,
-            (xmb->margins_screen_top + bar.y) * 0.5f,
+            (xmb->margins_screen_top + bar_y) * 0.5f,
             1, xmb->alpha_list, TEXT_ALIGN_CENTER, video_dims, xmb->font);
 
    if (!list->size)
@@ -7080,7 +7082,7 @@ static void xmb_draw_items(
    ctx.list              = list;
    ctx.color             = color;
    ctx.video_dims        = video_dims;
-   ctx.content_height    = bar.count ? (unsigned)bar.y : 0;
+   ctx.content_height    = bar_visible ? (unsigned)bar_y : 0;
    ctx.shadows_enable    = shadows_enable;
 
    if (cat_selection_ptr > xmb->system_tab_end)
@@ -9358,36 +9360,56 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
 }
 
 
+/* Back and Search are always present when the bar is visible.
+ * Its bounds do not depend on the selected entry's extra actions. */
+static bool xmb_action_bar_visible(const xmb_handle_t *xmb)
+{
+   retro_time_t now;
+   if (!xmb->action_bar_active || xmb->show_fullscreen_thumbnails
+         || xmb->show_screensaver || !xmb_controls_bar(xmb))
+      return false;
+   now = menu_driver_get_current_time();
+   return now >= xmb->action_bar_last_activity
+         && now - xmb->action_bar_last_activity < XMB_ACTION_BAR_TIMEOUT
+         && !menu_input_dialog_get_display_kb()
+         && !*MENU_STATE_TEXT(menu_state_get_ptr()->driver_data);
+}
+
+static int xmb_action_bar_height(const xmb_handle_t *xmb, unsigned dims)
+{
+   return xmb_action_bar_visible(xmb)
+         ? XMB_ACTION_BAR_HEIGHT(xmb->font_size, VIDEO_SCALE_H(dims)) : 0;
+}
+
+static int xmb_action_bar_top(const xmb_handle_t *xmb, unsigned dims)
+{
+   return (int)VIDEO_SCALE_H(dims) - xmb_action_bar_height(xmb, dims);
+}
+
 static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
       xmb_action_bar_t *bar)
 {
-   struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *list = menu_st->entries.list
-         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
-   menu_file_list_cbs_t *cbs = list && menu_st->selection_ptr < list->size
-         ? (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata : NULL;
-   bool pointer = xmb->pointer.type != MENU_POINTER_DISABLED;
-   retro_time_t now = menu_driver_get_current_time();
+   struct menu_state *menu_st;
+   file_list_t *list;
+   menu_file_list_cbs_t *cbs;
 
    bar->count = 0;
    bar->height = 0;
    bar->y = VIDEO_SCALE_H(dims);
-   bar->controller_hint = !pointer;
-   if (!xmb_controls_bar(xmb)
-         || !xmb->action_bar_active
-         || now < xmb->action_bar_last_activity
-         || now - xmb->action_bar_last_activity >= XMB_ACTION_BAR_TIMEOUT
-         || xmb->show_fullscreen_thumbnails || xmb->show_screensaver
-         || menu_input_dialog_get_display_kb()
-         || *MENU_STATE_TEXT(menu_st->driver_data))
+   bar->controller_hint = xmb->pointer.type == MENU_POINTER_DISABLED;
+   if (!xmb_action_bar_visible(xmb))
       return;
 
-   {
-      bar->actions[bar->count] = MENU_ACTION_CANCEL;
-      bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK;
-      bar->actions[bar->count] = MENU_ACTION_SEARCH;
-      bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_SEARCH;
-   }
+   menu_st = menu_state_get_ptr();
+   list = menu_st->entries.list
+         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+   cbs = list && menu_st->selection_ptr < list->size
+         ? (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata : NULL;
+
+   bar->actions[bar->count] = MENU_ACTION_CANCEL;
+   bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK;
+   bar->actions[bar->count] = MENU_ACTION_SEARCH;
+   bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_SEARCH;
    if (cbs && cbs->action_info && !config_get_ptr()->bools.menu_disable_info_button)
    {
       bar->actions[bar->count] = MENU_ACTION_INFO;
@@ -9412,11 +9434,8 @@ static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
          bar->labels[bar->count++] = MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS;
       }
    }
-   if (bar->count)
-   {
-      bar->height = XMB_ACTION_BAR_HEIGHT(xmb->font_size, VIDEO_SCALE_H(dims));
-      bar->y = VIDEO_SCALE_H(dims) - bar->height;
-   }
+   bar->height = XMB_ACTION_BAR_HEIGHT(xmb->font_size, VIDEO_SCALE_H(dims));
+   bar->y = VIDEO_SCALE_H(dims) - bar->height;
 }
 
 static void xmb_action_bar_update(xmb_handle_t *xmb, unsigned dims)
@@ -9426,13 +9445,11 @@ static void xmb_action_bar_update(xmb_handle_t *xmb, unsigned dims)
       xmb->controls_input = 2;
    if (xmb_controls_bar(xmb))
    {
-      xmb_action_bar_t bar;
-      bool mouse_hover;
-      xmb_action_bar_layout(xmb, dims, &bar);
-      mouse_hover = bar.count && xmb->pointer.type == MENU_POINTER_MOUSE
+      int bar_y = xmb_action_bar_top(xmb, dims);
+      bool mouse_hover = xmb->pointer.type == MENU_POINTER_MOUSE
             && VIDEO_POS_X(xmb->pointer.pos) >= 0
             && VIDEO_POS_X(xmb->pointer.pos) < (int)VIDEO_SCALE_W(dims)
-            && VIDEO_POS_Y(xmb->pointer.pos) >= bar.y
+            && VIDEO_POS_Y(xmb->pointer.pos) >= bar_y
             && VIDEO_POS_Y(xmb->pointer.pos) < (int)VIDEO_SCALE_H(dims);
       if (!xmb->action_bar_active || mouse_hover
             || (xmb->pointer.flags & (MENU_INP_PTR_FLG_ACTIVE | MENU_INP_PTR_FLG_PRESSED)))
@@ -10008,9 +10025,8 @@ static void xmb_render(void *data,
             && !menu_input_dialog_get_display_kb()
             && !*menu_st->driver_data->menu_state_msg)
       {
-         xmb_action_bar_t bar;
-         xmb_action_bar_layout(xmb, dims, &bar);
-         xmb_context_hover(xmb, dims, end, bar.y, menu_input, &menu_st->selection_ptr);
+         int bar_y = xmb_action_bar_top(xmb, dims);
+         xmb_context_hover(xmb, dims, end, bar_y, menu_input, &menu_st->selection_ptr);
       }
       else
          xmb->context_pointer_pos = UINT32_MAX;
@@ -10019,7 +10035,7 @@ static void xmb_render(void *data,
    if (xmb->pointer.type != MENU_POINTER_DISABLED && !xmb->context_active
          && !menu_grid_captures_pointer() && !xmb->media.controls.target.user)
    {
-      xmb_action_bar_t bar;
+      int bar_y;
       size_t selection     = menu_st->selection_ptr;
       int16_t margin_top   = (int16_t)xmb->margins_screen_top;
       int16_t margin_left  = (int16_t)xmb->margins_screen_left;
@@ -10030,8 +10046,8 @@ static void xmb_render(void *data,
       /* When determining current pointer selection, we
        * only track pointer movements between the left
        * and right screen margins */
-      xmb_action_bar_layout(xmb, dims, &bar);
-      if (     pointer_y < bar.y
+      bar_y = xmb_action_bar_top(xmb, dims);
+      if (     pointer_y < bar_y
             && (pointer_x > margin_left)
             && (pointer_x < margin_right))
       {
@@ -10057,7 +10073,7 @@ static void xmb_render(void *data,
        * - Above top margin: navigate left/right
        * - Beyond right margin: navigate up/down
        * Skip during drag operations to avoid fighting with drag scrolling */
-      if (     pointer_y < bar.y
+      if (     pointer_y < bar_y
             && (xmb->drag_mode == XMB_DRAG_NONE)
             && ((pointer_y < margin_top)
             || (pointer_x > margin_right)))
@@ -11983,13 +11999,12 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
       if (menu_core_enable)
       {
-         xmb_action_bar_t bar;
-         xmb_action_bar_layout(xmb, video_info->dims, &bar);
+         int bar_height = xmb_action_bar_height(xmb, video_info->dims);
          menu_entries_get_core_title(title_msg, sizeof(title_msg));
          xmb_draw_text(shadows_enable, xmb, video_info,
                title_msg,
                xmb->margins_title_left,
-               video_height - xmb->margins_title_bottom - bar.height,
+               video_height - xmb->margins_title_bottom - bar_height,
                1, 1, TEXT_ALIGN_LEFT,
                video_info->dims, xmb->font);
       }
@@ -12931,9 +12946,7 @@ static int xmb_pointer_down(void *userdata,
 
    {
       xmb_action_bar_t bar;
-      bool visible;
-      xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
-      visible = bar.count != 0;
+      bool visible = xmb_action_bar_visible(xmb);
       xmb->controls_input = 2;
       xmb_action_bar_activity(xmb);
       xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
