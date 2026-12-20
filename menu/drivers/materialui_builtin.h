@@ -1437,6 +1437,17 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
    }
 }
 
+/* Seed one transparent white row, then double the initialized area
+ * with non-overlapping copies until the 64x64 mask is filled. */
+static MUI_ICON_ATTR void mui_icon_category_clear(uint32_t *pixels)
+{
+   unsigned x;
+   for (x = 0; x < 64; x++)
+      pixels[x] = 0x00ffffffu;
+   for (x = 64; x < 64 * 64; x *= 2)
+      memcpy(pixels + x, pixels, x * sizeof(*pixels));
+}
+
 /* Four coverage samples per pixel, written directly to the upload mask.
  * Coordinates are quarter pixels relative to the centre of the icon. */
 static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
@@ -1532,8 +1543,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       int side = (window || terminal) ? 5 : 4;
       int top = window ? 9 : 11;
       int header = window ? 21 : (terminal ? 18 : 16);
-      for (x = 0; x < 64 * 64; x++)
-         pixels[x] = 0x00ffffffu;
+      mui_icon_category_clear(pixels);
       for (y = top; y < 64 - top; y++)
       {
          uint32_t *row = pixels + y * 64;
@@ -1597,23 +1607,30 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          || id == MUI_TEXTURE_TOUCH_FOUR)
    {
       int top = id == MUI_TEXTURE_TOUCH_TWO ? 32 : 19;
-      for (x = 0; x < 64 * 64; x++)
-         pixels[x] = 0x00ffffffu;
-      for (y = -9; y < 9; y++)
-         for (x = -9; x < 9; x++)
+      mui_icon_category_clear(pixels);
+
+      /* Compute a single quadrant, then mirror each completed row. */
+      for (y = 0; y < 9; y++)
+      {
+         uint32_t *row = pixels + (top + y) * 64 + 10;
+         int dy = 2 * y + 1;
+         for (x = 0; x < 9; x++)
          {
-            int dx = 2 * x + 1, dy = 2 * y + 1;
+            int dx = 2 * x + 1;
             int r2 = dx * dx + dy * dy;
-            uint32_t color = r2 < 16 * 16 ? 0xffffffffu :
+            row[8 - x] = row[9 + x] = r2 < 16 * 16 ? 0xffffffffu :
                   (r2 < 18 * 18 ? 0x7fffffffu : 0x00ffffffu);
-            pixels[(top + y) * 64 + 19 + x] =
-                  pixels[(top + y) * 64 + 45 + x] = color;
-            if (id == MUI_TEXTURE_TOUCH_THREE)
-               pixels[(45 + y) * 64 + 32 + x] = color;
-            else if (id == MUI_TEXTURE_TOUCH_FOUR)
-               pixels[(45 + y) * 64 + 19 + x] =
-                     pixels[(45 + y) * 64 + 45 + x] = color;
          }
+         memcpy(row + 26, row, 18 * sizeof(*row));
+         memcpy(pixels + (top - 1 - y) * 64 + 10, row, 44 * sizeof(*row));
+         if (id == MUI_TEXTURE_TOUCH_THREE)
+         {
+            memcpy(pixels + (45 + y) * 64 + 23, row, 18 * sizeof(*row));
+            memcpy(pixels + (44 - y) * 64 + 23, row, 18 * sizeof(*row));
+         }
+      }
+      if (id == MUI_TEXTURE_TOUCH_FOUR)
+         memcpy(pixels + 36 * 64, pixels + 10 * 64, 18 * 64 * sizeof(*pixels));
       return;
    }
 
@@ -1673,8 +1690,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
     * branches and two tabbed folders without supersampling. */
    if (id == MUI_TEXTURE_DIRECTORY)
    {
-      for (x = 0; x < 64 * 64; x++)
-         pixels[x] = 0x00ffffffu;
+      mui_icon_category_clear(pixels);
       for (y = 8; y < 49; y++)
          memset(pixels + y * 64 + 7, 0xff, 6 * sizeof(*pixels));
       for (y = 8; y <= 34; y += 26)
@@ -1695,6 +1711,11 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
    /* Reflection swaps the two sample positions on each symmetric axis. */
    switch (id)
    {
+      case MUI_TEXTURE_OPACITY:
+      case MUI_TEXTURE_LEFT_STICK:
+      case MUI_TEXTURE_RIGHT_STICK:
+         rows = 32;
+         break;
 #ifdef HAVE_OVERLAY
       case MUI_TEXTURE_LIGHTGUN:
 #endif
