@@ -1438,6 +1438,8 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 #endif
          rows = 32;
          /* fall through */
+      case MUI_TEXTURE_ONSCREEN_DISPLAY:
+      case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
       case MUI_TEXTURE_CAMERA:
       case MUI_TEXTURE_POWER_MANAGEMENT:
 #ifdef HAVE_CHEEVOS
