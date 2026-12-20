@@ -113,12 +113,20 @@ static bool mui_icon_draw(uint32_t *out, int id)
          mui_icon_tick(out, 52, 68);
          break;
       case MUI_TEXTURE_PARENT_DIRECTORY:
-         mui_icon_trapezoid(out, 95, 33, 2, 56, -1, 1);
-         MUI_ICON_BOX(80, 89, 32, 71);
-         mui_icon_trapezoid(out, 39, 89, 40, 8, -1, -1);
-         mui_icon_trapezoid(out, 113, 89, 40, 8, 1, 1);
-         mui_icon_trapezoid(out, 33, 97, 38, 19, 1, -1);
-         mui_icon_trapezoid(out, 121, 97, 38, 19, 1, -1);
+         /* The 45-degree edges bisect their boundary pixels. Mirror
+          * each span to keep the point centred over the shaft. */
+         for (i = 32; i < 116; i++)
+         {
+            int left  = i < 96 ? 127 - i : i - 64;
+            int right = i < 88 ? 96 : 168 - i;
+            uint32_t *row = out + i * MUI_ICON_SIDE;
+            mui_icon_band(out, i, left, right, MUI_ICON_SOLID);
+            mui_icon_band(out, i, 192 - right, 192 - left, MUI_ICON_SOLID);
+            row[left] = row[191 - left] = 0x80ffffffu;
+            if (i >= 88)
+               row[right - 1] = row[192 - right] = 0x80ffffffu;
+         }
+         MUI_ICON_BOX(80, 88, 32, 72);
          break;
       case MUI_TEXTURE_PLAYLIST:
          mui_icon_list(out, 32, 40, 32, 96);
@@ -156,9 +164,31 @@ static bool mui_icon_draw(uint32_t *out, int id)
          }
          break;
       case MUI_TEXTURE_FOLDER:
-         mui_icon_rounded(out, 16, 48, 160, 112, 16, MUI_ICON_SOLID);
-         mui_icon_rounded(out, 16, 32, 64, 48, 16, MUI_ICON_SOLID);
-         mui_icon_trapezoid(out, 64, 32, 17, 16, 0, 1);
+         MUI_ICON_BOX(16, 48, 160, 112);
+         /* The tab raises just the top left corner by 16 pixels.
+          * Reuse the same quarter circle for all four corners. */
+         for (i = 0; i < 16; i++)
+         {
+            int x;
+            int dy = 31 - 2 * i;
+            mui_icon_band(out, 32 + i, 32, 80 + i, MUI_ICON_SOLID);
+            out[(32 + i) * MUI_ICON_SIDE + 80 + i] = 0x80ffffffu;
+            for (x = 0; x < 16; x++)
+            {
+               int dx = 31 - 2 * x;
+               int d  = dx * dx + dy * dy;
+               uint32_t color = MUI_ICON_SOLID;
+               if (d >= 33 * 33)
+                  color = MUI_ICON_CLEAR;
+               else if (d > 31 * 31)
+                  color = MUI_ICON_CLEAR |
+                        ((uint32_t)((33 - sqrt((double)d)) * 127.5 + 0.5) << 24);
+               out[(32 + i) * MUI_ICON_SIDE + 16 + x] =
+               out[(48 + i) * MUI_ICON_SIDE + 175 - x] =
+               out[(159 - i) * MUI_ICON_SIDE + 16 + x] =
+               out[(159 - i) * MUI_ICON_SIDE + 175 - x] = color;
+            }
+         }
          break;
       case MUI_TEXTURE_FILE:
       case MUI_TEXTURE_CONFIGURATIONS:

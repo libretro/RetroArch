@@ -10818,7 +10818,9 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    {
       mui->tile_theme.search_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SEARCH]);
       mui->tile_theme.clear_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CLOSE]);
-      mui->tile_theme.icon_backplate = GFX_SURFACE_HANDLE(mui->textures.selection_medium);
+      mui->tile_theme.icon_backplate = GFX_SURFACE_HANDLE(mui->textures.selection_large);
+      if (!mui->tile_theme.icon_backplate)
+         mui->tile_theme.icon_backplate = GFX_SURFACE_HANDLE(mui->textures.selection_medium);
       mui->tile_theme.play_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_RESUME]);
       mui->tile_theme.back_icon = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_BACK]);
       mui->tile_theme.sort_icon[0] = GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_ASCENDING]);
