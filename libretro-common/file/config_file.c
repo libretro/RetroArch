@@ -495,7 +495,12 @@ static char *config_file_literal_end(char *s, char *first, char **escape_start)
             *escape_start = start;
          return q;
       }
-      q = strchr(q + 1, '"');
+      /* Each immediately following \" is preceded by exactly one
+       * backslash. Skip the pair without another search or run count. */
+      q++;
+      while (*q == '\\' && q[1] == '"')
+         q += 2;
+      q = strchr(q, '"');
    }
    return first;
 }
@@ -579,24 +584,15 @@ static char *config_file_strip_comment(char *str, char *comment)
          return ++comment;
       }
 
-      /* Comment character occurs at an offset:
-       * Search for the start of a string literal value */
-      literal_start = strchr(str, '\"');
-
-      /* Check whether string literal start occurs
-       * *before* the comment character */
-      if (literal_start && (literal_start < comment))
+      literal_start = (char*)memchr(str, '"', (size_t)(comment - str));
+      if (literal_start)
       {
-         /* Search for the end of the string literal
-          * value */
-         char *literal_end = config_file_literal_end(literal_start + 1,
-               strchr(literal_start + 1, '"'), NULL);
-
-         /* Check whether string literal end occurs
-          * *after* the comment character
-          * > If this is the case, ignore the comment
-          * > Leave 'str' untouched and return NULL */
-         if (literal_end && (literal_end > comment))
+         char *quote = strchr(literal_start + 1, '"');
+         /* Even the legacy fallback closes at the first quote.
+          * Only an escaped quote before '#' can change the answer. */
+         if (quote && quote < comment && quote[-1] == '\\')
+            quote = config_file_literal_end(literal_start + 1, quote, NULL);
+         if (quote && quote > comment)
             return NULL;
       }
 

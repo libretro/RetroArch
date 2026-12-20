@@ -2450,6 +2450,12 @@ int main(void)
    test_config_dump_quote_run();
    test_config_dump_short_values();
    test_config_escaped_suffix();
+   /* A hash on either side of adjacent escaped quotes stays literal.
+    * With no unescaped close, the first quote ends a legacy path. */
+   test_config_file_parse_contains("k = \"a\\\"\\\"#b\" # tail\n", "k", "a\"\"#b");
+   test_config_file_parse_contains("k = \"a#\\\"\\\"b\" # tail", "k", "a#\"\"b");
+   test_config_file_parse_contains("k = \"a\\\"\\\"#tail\n", "k", "a\\");
+   test_config_file_parse_contains("k = \"a#\\\"\\\"", "k", "a#\\");
    test_config_long_escaped_prefix();
    test_config_quoted_values_round_trip();
 }
