@@ -1939,37 +1939,6 @@ static CONFIG_FILE_NOINLINE unsigned long config_hex_digits(
    return *s ? ULONG_MAX : val;
 }
 
-/* Nine decimal digits fit in long. LONG_MAX is outside that range
- * and requests the usual base-zero conversion for signed prefixes, whitespace,
- * a leading plus, unknown lengths and longer inputs. For negative
- * decimals the unsigned getters convert to the library result width
- * before checking the destination range, just as strtoul does. */
-static CONFIG_FILE_NOINLINE long config_parse_decimal(
-      const struct config_entry_list *entry)
-{
-   const char *s = entry->value;
-   size_t len = entry->value_len;
-   bool negative = *s == '-';
-   long val = 0;
-   if (negative)
-   {
-      s++;
-      len--;
-   }
-   if (!len || (negative && len > 1 && *s == '0'))
-      return LONG_MAX;
-   do
-   {
-      unsigned digit = (unsigned char)*s++ - '0';
-      if (digit > 9)
-         return LONG_MAX;
-      val = val * 10 + digit;
-   } while (--len);
-   if (*s)
-      return LONG_MAX;
-   return negative ? -val : val;
-}
-
 /* The nine-character limit leaves at most seven hex digits or
  * eight octal digits after the prefix. Both fit in signed long. */
 static long config_prefixed_integer(const char *s, size_t len)
@@ -1990,17 +1959,51 @@ static long config_prefixed_integer(const char *s, size_t len)
    return *s ? LONG_MAX : val;
 }
 
+/* The caller handles single digits and passes two to nine bytes.
+ * Nine decimal digits fit in long. LONG_MAX requests the library
+ * conversion for signed prefixes, whitespace or a leading plus. For negative
+ * decimals the unsigned getters convert to the library result width
+ * before checking the destination range, just as strtoul does. */
+static CONFIG_FILE_NOINLINE long config_parse_integer(
+      const char *s, size_t len)
+{
+   bool negative = *s == '-';
+   long val = 0;
+   if (*s == '0')
+      return config_prefixed_integer(s + 1, len - 1);
+   if (negative)
+   {
+      s++;
+      len--;
+      if (len > 1 && *s == '0')
+         return LONG_MAX;
+   }
+   do
+   {
+      unsigned digit = (unsigned char)*s++ - '0';
+      if (digit > 9)
+         return LONG_MAX;
+      val = val * 10 + digit;
+   } while (--len);
+   if (*s)
+      return LONG_MAX;
+   return negative ? -val : val;
+}
+
 static INLINE long config_small_integer(const struct config_entry_list *entry)
 {
-   if (!entry->value_len || entry->value_len > 9)
+   size_t len = entry->value_len;
+   const char *s = entry->value;
+   if (!len || len > 9)
       return LONG_MAX;
-   if (*entry->value == '0')
+   if (len == 1)
    {
-      if (entry->value_len == 1)
-         return entry->value[1] ? LONG_MAX : 0;
-      return config_prefixed_integer(entry->value + 1, entry->value_len - 1);
+      unsigned digit = (unsigned char)*s - '0';
+      if (digit <= 9 && !s[1])
+         return digit;
+      return LONG_MAX;
    }
-   return config_parse_decimal(entry);
+   return config_parse_integer(s, len);
 }
 
 bool config_get_int(config_file_t *conf, const char *key, int *in)
@@ -2009,8 +2012,9 @@ bool config_get_int(config_file_t *conf, const char *key, int *in)
 
    if (entry && entry->value)
    {
-      long val = config_small_integer(entry);
+      long val;
       errno = 0;
+      val = config_small_integer(entry);
       if (val == LONG_MAX)
       {
          char *end = NULL;
@@ -2030,7 +2034,7 @@ bool config_get_int(config_file_t *conf, const char *key, int *in)
    return false;
 }
 
-static bool config_get_ulong(config_file_t *conf, const char *key,
+static INLINE bool config_get_ulong(config_file_t *conf, const char *key,
       unsigned long *out)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
@@ -2073,8 +2077,9 @@ bool config_get_uint64(config_file_t *conf, const char *key, uint64_t *in)
    if (entry && entry->value)
    {
       uint64_t val;
-      long parsed = config_small_integer(entry);
+      long parsed;
       errno = 0;
+      parsed = config_small_integer(entry);
       if (parsed != LONG_MAX)
          val = (uint64_t)parsed;
       else

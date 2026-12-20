@@ -880,6 +880,43 @@ static void test_config_prefixed_getters(void)
    config_file_free(cfg);
 }
 
+static void test_config_single_digit_getters(void)
+{
+   config_file_t *cfg = config_file_new_alloc();
+   static const char inputs[] = "0123456789+-x/: ";
+   unsigned i;
+   if (!cfg)
+      abort();
+   for (i = 0; inputs[i]; i++)
+   {
+      int n = 42;
+      unsigned u = 42;
+      size_t z = 42;
+      bool valid = i < 10;
+      unsigned expected = valid ? i : 42;
+      config_set_char(cfg, "key", inputs[i]);
+      if (config_get_int(cfg, "key", &n) != valid || n != (int)expected
+            || config_get_uint(cfg, "key", &u) != valid || u != expected
+            || config_get_size_t(cfg, "key", &z) != valid || z != expected)
+         abort();
+#if defined(__STDC_VERSION__) && __STDC_VERSION__>=199901L
+      {
+         uint64_t wide = 42;
+         if (config_get_uint64(cfg, "key", &wide) != valid || wide != expected)
+            abort();
+      }
+#endif
+      if (valid)
+      {
+         config_get_entry(cfg, "key")->value_len = 0;
+         u = 42;
+         if (!config_get_uint(cfg, "key", &u) || u != i)
+            abort();
+      }
+   }
+   config_file_free(cfg);
+}
+
 static void test_config_decimal_getters(void)
 {
    config_file_t *cfg = config_file_new_alloc();
@@ -2590,6 +2627,7 @@ int main(void)
    test_config_file_take_string();
    test_config_userdata_arrays();
    test_config_prefixed_getters();
+   test_config_single_digit_getters();
    test_config_decimal_getters();
    test_config_take_string();
    test_config_entry_cached_lengths();
