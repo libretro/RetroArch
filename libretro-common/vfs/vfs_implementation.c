@@ -3995,13 +3995,16 @@ static HANDLE vfs_positional_handle(libretro_vfs_implementation_file *stream,
    int    fd;
    if (at)
       return at;
+#ifdef VFS_NATIVE
+   /* Opening a native stream already established NT support for
+    * synchronous I/O at an offset on its own handle. */
+   if (!overlapped && (stream->hints & RFILE_HINT_WIN32_NATIVE))
+      return stream->fh;
+#endif
    version = GetVersion();
    if (version & 0x80000000u)
       return NULL;
 #ifdef VFS_NATIVE
-   /* its own handle is synchronous and reads at offsets already */
-   if ((stream->hints & RFILE_HINT_WIN32_NATIVE) && !overlapped)
-      return stream->fh;
    if (stream->hints & RFILE_HINT_WIN32_NATIVE)
       base = stream->fh;
    else
