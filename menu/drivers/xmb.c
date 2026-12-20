@@ -9483,6 +9483,7 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
 {
    unsigned i;
    xmb_action_bar_t bar;
+   int left = 0;
    int width = VIDEO_SCALE_W(video_info->dims);
    float bg[16] = {0};
    float backdrop = xmb_text_is_light(video_info->menu.font_color_red,
@@ -9503,7 +9504,6 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
       const char *draw_text = text;
       gfx_animation_ctx_ticker_smooth_t ticker;
       unsigned offset = 0;
-      int left = width * i / bar.count;
       int right = width * (i + 1) / bar.count;
       float scale = MAX(1.0f, xmb->font_size) < 12.0f
             ? 12.0f / MAX(1.0f, xmb->font_size) : 1.0f;
@@ -9553,6 +9553,7 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
             draw_text, left + 6 + offset,
             bar.y + (bar.height + xmb->font_size * scale) / 2.0f,
             scale, xmb->alpha, TEXT_ALIGN_LEFT, video_info->dims, xmb->font);
+      left = right;
    }
    gfx_display_blend_end(p_disp->dispctx, userdata);
 }
