@@ -245,6 +245,7 @@ enum ozone_entry_shape
    OZONE_SHAPE_UI,
    OZONE_SHAPE_MENU_APPLY_TOGGLE,
    OZONE_SHAPE_MENU_APPLY_COG,
+   OZONE_SHAPE_DIALOG,
    OZONE_SHAPE_LAST
 };
 
@@ -481,6 +482,8 @@ static unsigned ozone_entry_shape(unsigned id)
          return OZONE_SHAPE_MENU_APPLY_TOGGLE;
       case OZONE_ENTRIES_ICONS_TEXTURE_MENU_APPLY_COG:
          return OZONE_SHAPE_MENU_APPLY_COG;
+      case OZONE_ENTRIES_ICONS_TEXTURE_DIALOG_SLICE:
+         return OZONE_SHAPE_DIALOG;
       default:
          return OZONE_SHAPE_LAST;
    }
@@ -1023,6 +1026,10 @@ static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
       p[i] = 0;
    switch (icon)
    {
+      case OZONE_SHAPE_DIALOG:
+         /* Keep the straight edges opaque up to the 16/256 slice cuts. */
+         OZ_BOX(32,32,32,32,4,false);
+         break;
       case OZONE_SHAPE_FOLDER:
          {
             static const ozone_point_t front[] = {

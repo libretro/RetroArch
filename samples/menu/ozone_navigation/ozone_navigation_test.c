@@ -43,12 +43,21 @@ static void check_metadata_draw(void *data, const char *text, size_t text_len,
 
 static void check_icon_masks(void)
 {
-   uint32_t *buffer = (uint32_t*)calloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE + 2, sizeof(*buffer));
+   unsigned side = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
+   uint32_t *buffer = (uint32_t*)calloc(side * side + 2, sizeof(*buffer));
    unsigned i, previous_fill = 0;
    CHECK(ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_MUSIC) == OZONE_TAB_TEXTURE_MUSIC,
          "music header uses the sidebar note");
-   CHECK(ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_POINTER) == OZONE_SHAPE_LAST,
-         "pointer keeps its own texture");
+   for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_LAST; i++)
+   {
+      if (i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER)
+         continue;
+#ifdef HAVE_LAKKA
+      if (i == OZONE_ENTRIES_ICONS_TEXTURE_MAIN_MENU)
+         continue;
+#endif
+      CHECK(ozone_entry_shape(i) != OZONE_SHAPE_LAST, "default entry has a procedural texture");
+   }
    CHECK(buffer, "icon mask allocation");
    if (!buffer)
       return;
@@ -74,6 +83,11 @@ static void check_icon_masks(void)
       CHECK(!buffer[0] && !buffer[OZONE_ICON_SIZE * OZONE_ICON_SIZE + 1], "icon mask bounds");
    }
    /* The header uses padded status textures alongside the time. */
+   ozone_sidebar_mask(buffer + 1, OZONE_SHAPE_DIALOG);
+   CHECK(buffer[1] == 0xffffffu && buffer[1 + OZONE_ICON_SIZE / 16] == 0xffffffffu
+         && buffer[1 + OZONE_ICON_SIZE * (OZONE_ICON_SIZE / 2)] == 0xffffffffu,
+         "dialog corners end at the slice boundary");
+
    ozone_sidebar_mask(buffer + 1, ozone_entry_shape(OZONE_ENTRIES_ICONS_TEXTURE_CLOCK));
    {
       unsigned unit = OZONE_ICON_SIZE / 64;
@@ -131,6 +145,12 @@ static void check_icon_masks(void)
                "direction highlight follows binding");
       }
    }
+   buffer[MENU_POINTER_SIZE * MENU_POINTER_SIZE + 1] = 0;
+   menu_pointer_render(buffer + 1);
+   CHECK(!buffer[0] && !buffer[MENU_POINTER_SIZE * MENU_POINTER_SIZE + 1], "pointer bounds");
+   CHECK(buffer[1 + 96 * MENU_POINTER_SIZE + 96] == 0xff000000u
+         && buffer[1 + 132 * MENU_POINTER_SIZE + 108] == 0xffffffffu && !buffer[1],
+         "pointer has a black tip, white fill and transparent padding");
    free(buffer);
 }
 

@@ -305,8 +305,6 @@ enum
    OZONE_ENTRIES_ICONS_TEXTURE_POINTER,
    OZONE_ENTRIES_ICONS_TEXTURE_ADD,
    OZONE_ENTRIES_ICONS_TEXTURE_DISC,
-   OZONE_ENTRIES_ICONS_TEXTURE_KEY,
-   OZONE_ENTRIES_ICONS_TEXTURE_KEY_HOVER,
    OZONE_ENTRIES_ICONS_TEXTURE_DIALOG_SLICE,
    OZONE_ENTRIES_ICONS_TEXTURE_ACHIEVEMENTS,
    OZONE_ENTRIES_ICONS_TEXTURE_AUDIO,
@@ -3344,10 +3342,6 @@ static const char *ozone_entries_icon_texture_path(unsigned id)
       case OZONE_ENTRIES_ICONS_TEXTURE_ROOM_RELAY:
          return "menu_room_relay.png";
 #endif
-      case OZONE_ENTRIES_ICONS_TEXTURE_KEY:
-         return "key.png";
-      case OZONE_ENTRIES_ICONS_TEXTURE_KEY_HOVER:
-         return "key-hover.png";
       case OZONE_ENTRIES_ICONS_TEXTURE_DIALOG_SLICE:
          return "dialog-slice.png";
       case OZONE_ENTRIES_ICONS_TEXTURE_ACHIEVEMENTS:
@@ -3600,6 +3594,7 @@ static void ozone_tab_texture_path(unsigned i, void *ud, char *buf,
    }
 }
 
+#include "menu_pointer.h"
 #include "ozone_sidebar_icons.h"
 
 static void ozone_generate_icons(gfx_surface_t **slots,
@@ -3613,18 +3608,24 @@ static void ozone_generate_icons(gfx_surface_t **slots,
    for (i = 0; i < count; i++)
    {
       unsigned shape = sidebar ? i : ozone_entry_shape(i);
+      bool pointer = !sidebar && i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER;
       gfx_surface_t **slot = &slots[i];
       struct texture_image img = {0};
-      if (shape == OZONE_SHAPE_LAST || (*slot && ((*slot)->handle || (*slot)->inflight)))
+      if ((!pointer && shape == OZONE_SHAPE_LAST)
+            || (*slot && ((*slot)->handle || (*slot)->inflight)))
          continue;
       if (!scratch)
       {
-         scratch = (uint32_t*)malloc(OZONE_ICON_SIZE * OZONE_ICON_SIZE * sizeof(*scratch));
+         unsigned size = MAX(OZONE_ICON_SIZE, MENU_POINTER_SIZE);
+         scratch = (uint32_t*)malloc(size * size * sizeof(*scratch));
          if (!scratch)
             break;
       }
-      ozone_sidebar_mask(scratch, shape);
-      img.width = img.height = OZONE_ICON_SIZE;
+      if (pointer)
+         menu_pointer_render(scratch);
+      else
+         ozone_sidebar_mask(scratch, shape);
+      img.width = img.height = pointer ? MENU_POINTER_SIZE : OZONE_ICON_SIZE;
       img.pixels = scratch;
       img.supports_rgba = supports_rgba;
       gfx_surface_submit_image_now_borrowed(gfx_surface_still(slot, filter), &img);
@@ -3636,12 +3637,6 @@ static void ozone_entries_icon_path(unsigned i, void *ud, char *buf,
       size_t len)
 {
    ozone_handle_t *ozone = (ozone_handle_t*)ud;
-   if (!config_get_ptr()->bools.ozone_custom_icons
-         && ozone_entry_shape(i) != OZONE_SHAPE_LAST)
-   {
-      *buf = '\0';
-      return;
-   }
    fill_pathname_join_special(buf, ozone->icons_path,
          ozone_entries_icon_texture_path(i), len);
 }
@@ -13031,11 +13026,22 @@ static void ozone_context_reset(void *data, bool is_threaded)
       if (settings->bools.menu_ignore_missing_assets)
          ozone->flags2 |= OZONE_FLAG2_IGNORE_MISSING_ASSETS;
 
-      /* Icons textures init */
-      gfx_surface_submit_named_now_with_work(ozone->icons_textures,
-            OZONE_ENTRIES_ICONS_TEXTURE_LAST, gfx_display_texture_filter(),
-            ozone_entries_icon_path, ozone, work.supports_rgba,
-            ozone_reset_layout_and_textures, &work);
+      /* The default entry set no longer needs a file decode batch. */
+      if (settings->bools.ozone_custom_icons)
+         gfx_surface_submit_named_now_with_work(ozone->icons_textures,
+               OZONE_ENTRIES_ICONS_TEXTURE_LAST, gfx_display_texture_filter(),
+               ozone_entries_icon_path, ozone, work.supports_rgba,
+               ozone_reset_layout_and_textures, &work);
+      else
+      {
+         ozone_reset_layout_and_textures(&work);
+#ifdef HAVE_LAKKA
+         /* The first entry uses Lakka's own branding. */
+         gfx_surface_submit_named_now(ozone->icons_textures, 1,
+               gfx_display_texture_filter(), ozone_entries_icon_path, ozone,
+               work.supports_rgba);
+#endif
+      }
       ozone_generate_icons(ozone->icons_textures,
             OZONE_ENTRIES_ICONS_TEXTURE_LAST, false, work.supports_rgba);
 
