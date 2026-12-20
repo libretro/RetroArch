@@ -6462,7 +6462,7 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
       const char *value,
       unsigned x, unsigned y,
       uint32_t alpha_uint32,
-      menu_entry_t *entry,
+      const menu_entry_t *entry,
       math_matrix_4x4 *mymat)
 {
    bool switch_is_on                 = true;
@@ -7631,7 +7631,6 @@ border_iterate:
       char *rich_label             = ozone->draw_entry.rich_label;
       char *entry_value_ticker     = ozone->draw_entry.entry_value_ticker;
       char *wrapped_sublabel_str   = ozone->draw_entry.wrapped_sublabel_str;
-      menu_entry_t *entry          = &ozone->draw_entry.entry;
       uintptr_t texture;
       const menu_entry_t *e;
       gfx_animation_ctx_ticker_t ticker;
@@ -7708,10 +7707,10 @@ border_iterate:
       }
       else
       {
-         entry_path = ozone_resolve_draw_entry(entry, i, selection_buf, show_sublabel);
+         entry_path = ozone_resolve_draw_entry(&ozone->draw_entry.entry, i, selection_buf, show_sublabel);
          /* Icon lookup only borrows the live identifier for this draw. */
          entry_label = selection_buf->list[i].label;
-         e = entry;
+         e = &ozone->draw_entry.entry;
       }
 
       if (e->enum_idx == MENU_ENUM_LABEL_CHEEVOS_PASSWORD)
@@ -8176,24 +8175,24 @@ border_iterate:
       }
 
       if (diagram_width)
-         menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
+         menu_setting_meter_draw(p_disp, userdata, video_dims, e,
                (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width)
                   + (int)x_offset - (int)(2 * ozone->dimensions.entry_icon_padding
                      + measured_value_width + diagram_width),
                (int)((float)y + scroll_y + button_height * 0.5f),
                diagram_width, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
                MENU_METER_LINE);
-      else if ((entry_selected || menu_picker_channel(entry))
-            && !old_list && !menu_setting_has_diagram(entry) && menu_setting_has_scale(entry)
+      else if (!old_list && (entry_selected || menu_picker_channel(e))
+            && !menu_setting_has_diagram(e) && menu_setting_has_scale(e)
             && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
       {
-         bool channel = menu_picker_channel(entry);
-         bool centered = (entry->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE || channel)
+         bool channel = menu_picker_channel(e);
+         bool centered = (e->enum_idx == MENU_ENUM_LABEL_VALUE_PICKER_PALETTE || channel)
                && entry_width >= ozone->fonts.entries_label.glyph_width * 36;
          unsigned w = channel && centered
                ? MIN(entry_width * 2 / 5, (unsigned)button_height * 15 / 4)
                : MIN(entry_width / 4, ozone->fonts.entries_label.glyph_width * 7);
-         menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
+         menu_setting_meter_draw(p_disp, userdata, video_dims, e,
                (int)ozone->dimensions_sidebar_width + (int)entry_padding
                + (int)x_offset + (centered ? (int)(entry_width - w) / 2 :
                   (int)entry_width - (int)w - (int)ozone->dimensions.entry_icon_padding),
@@ -8235,7 +8234,7 @@ border_iterate:
                   + ozone->fonts.entries_label.line_centre_offset
                   + scroll_y),
             alpha_uint32,
-            entry,
+            e,
             mymat);
 
       y += OZONE_NODE_HEIGHT(node);
