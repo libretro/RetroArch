@@ -78,6 +78,10 @@ extern "C" {
 #  else
 #      if defined(__GNUC__) && __GNUC__ >= 4
 #        define RETRO_API RETRO_CALLCONV __attribute__((__visibility__("default")))
+#      elif defined(__GNUC__) && __GNUC__ == 2 && __GNUC_MINOR__ < 8 && defined(__i386__)
+         /* GCC 2.7 cannot parse a leading attribute before the return
+          * type. The default i386 calling convention is already cdecl. */
+#        define RETRO_API
 #      else
 #        define RETRO_API RETRO_CALLCONV
 #      endif

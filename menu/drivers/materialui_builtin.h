@@ -4,15 +4,22 @@
 #include <math.h>
 
 /* Fixed MaterialUI textures. Most are 192px white alpha masks tinted
- * by the menu. Keep the rasterizers out of the hot rendering path
- * and avoid duplicating them at each call site in optimized builds. */
-#if defined(__clang__) && __clang_major__ >= 10
-#pragma clang attribute push(__attribute__((minsize, noinline)), apply_to = function)
+ * by the menu. Optimize these setup functions for size where supported.
+ * Old preprocessors must skip the attribute probes entirely. */
+#if defined(__has_attribute)
+#if defined(__clang__) && __has_attribute(__minsize__) && __has_attribute(__noinline__)
+#define MUI_ICON_ATTR __attribute__((__minsize__, __noinline__))
+#elif defined(__GNUC__) && !defined(__clang__) && __has_attribute(__optimize__)
+#define MUI_ICON_ATTR __attribute__((__optimize__("Os")))
+#endif
+#endif
+#ifndef MUI_ICON_ATTR
+#define MUI_ICON_ATTR
 #endif
 
 #define MUI_ICON_SIDE 192
 
-static void mui_icon_trapezoid(uint32_t *out, int x, int y, int width, int h,
+static MUI_ICON_ATTR void mui_icon_trapezoid(uint32_t *out, int x, int y, int width, int h,
                                int left, int right)
 {
    int i, j, end = x + width;
@@ -22,7 +29,7 @@ static void mui_icon_trapezoid(uint32_t *out, int x, int y, int width, int h,
 }
 #define MUI_ICON_BOX(x, y, w, h) mui_icon_trapezoid(out, x, y, w, h, 0, 0)
 
-static void mui_icon_tick(uint32_t *out, int x, int y)
+static MUI_ICON_ATTR void mui_icon_tick(uint32_t *out, int x, int y)
 {
    mui_icon_trapezoid(out, x + 79, y, 2, 12, -1, 1);
    mui_icon_trapezoid(out, x + 67, y + 12, 25, 31, -1, -1);
@@ -31,7 +38,7 @@ static void mui_icon_tick(uint32_t *out, int x, int y)
    mui_icon_trapezoid(out, x + 11, y + 43, 50, 25, 1, -1);
 }
 
-static void mui_icon_list(uint32_t *out, int x, int y, int size, int length)
+static MUI_ICON_ATTR void mui_icon_list(uint32_t *out, int x, int y, int size, int length)
 {
    int i;
    for (i = 0; i < 3; i++, y += size + 8)
@@ -43,13 +50,13 @@ static void mui_icon_list(uint32_t *out, int x, int y, int size, int length)
 #define MUI_ICON_CLEAR 0x00ffffffu
 #define MUI_ICON_SOLID 0xffffffffu
 
-static void mui_icon_band(uint32_t *out, int y, int x, int end, unsigned color)
+static MUI_ICON_ATTR void mui_icon_band(uint32_t *out, int y, int x, int end, unsigned color)
 {
    for (; x < end; x++)
       out[y * MUI_ICON_SIDE + x] = color;
 }
 
-static void mui_icon_rounded(uint32_t *out, int x, int y, int w, int h, int radius,
+static MUI_ICON_ATTR void mui_icon_rounded(uint32_t *out, int x, int y, int w, int h, int radius,
                              unsigned color)
 {
    int i, dx = 0, d = radius * 2 + 1;
@@ -67,7 +74,7 @@ static void mui_icon_rounded(uint32_t *out, int x, int y, int w, int h, int radi
       mui_icon_band(out, y + i, x, x + w, color);
 }
 
-static void mui_icon_frame(uint32_t *out, int cx, int cy, int radius, long limit)
+static MUI_ICON_ATTR void mui_icon_frame(uint32_t *out, int cx, int cy, int radius, long limit)
 {
    int i, half = 0;
    for (i = 0; i < radius; i++)
@@ -85,7 +92,7 @@ static void mui_icon_frame(uint32_t *out, int cx, int cy, int radius, long limit
    }
 }
 
-static void mui_icon_hole(uint32_t *out, int x, int y, int radius, int limit)
+static MUI_ICON_ATTR void mui_icon_hole(uint32_t *out, int x, int y, int radius, int limit)
 {
    int i, half = 0;
    for (i = radius - 1; i >= 0; i--)
@@ -98,7 +105,7 @@ static void mui_icon_hole(uint32_t *out, int x, int y, int radius, int limit)
    }
 }
 
-static bool mui_icon_draw(uint32_t *out, int id)
+static MUI_ICON_ATTR bool mui_icon_draw(uint32_t *out, int id)
 {
    int i;
    for (i = 0; i < MUI_ICON_SIDE * MUI_ICON_SIDE; i++)
@@ -422,12 +429,12 @@ static bool mui_icon_draw(uint32_t *out, int id)
 }
 #define MUI_WHITE(a) (0x00ffffffu | ((unsigned)(a) << 24))
 
-static int mui_icon_positive_square(int x)
+static MUI_ICON_ATTR int mui_icon_positive_square(int x)
 {
    return x > 0 ? x * x : 0;
 }
 
-static void mui_icon_battery(uint32_t *out, int fill, int symbol)
+static MUI_ICON_ATTR void mui_icon_battery(uint32_t *out, int fill, int symbol)
 {
    int x, y;
    unsigned top = fill == 8 ? MUI_ICON_SOLID : MUI_WHITE(75);
@@ -497,7 +504,7 @@ static void mui_icon_battery(uint32_t *out, int fill, int symbol)
 
 /* Coverage of a pixel intersected by a sloping edge. */
 
-static int mui_icon_coverage(int d, int rise, int unit)
+static MUI_ICON_ATTR int mui_icon_coverage(int d, int rise, int unit)
 {
    int area;
    if (d >= unit)
@@ -510,7 +517,7 @@ static int mui_icon_coverage(int d, int rise, int unit)
    return (int)((255L * area + rise * unit) / (2 * rise * unit));
 }
 
-static void mui_icon_nav(uint32_t *out, int id)
+static MUI_ICON_ATTR void mui_icon_nav(uint32_t *out, int id)
 {
    int i, j;
    for (i = 0; i < MUI_ICON_SIDE * MUI_ICON_SIDE; i++)
@@ -598,12 +605,12 @@ static void mui_icon_nav(uint32_t *out, int id)
    }
 }
 
-static unsigned mui_icon_edge(double v)
+static MUI_ICON_ATTR unsigned mui_icon_edge(double v)
 {
    return v <= 0 ? 0 : (v >= 255 ? 255 : (unsigned)(v + 0.5));
 }
 
-static void mui_icon_switch_icon(uint32_t *out, int state)
+static MUI_ICON_ATTR void mui_icon_switch_icon(uint32_t *out, int state)
 {
    int x, y;
    for (y = 0; y < 96 * 96; y++)
@@ -675,7 +682,7 @@ static void mui_icon_switch_icon(uint32_t *out, int state)
 }
 /* Integer conics fitted to the original 192-pixel database outline. */
 
-static int mui_icon_oval(int row, int inside)
+static MUI_ICON_ATTR int mui_icon_oval(int row, int inside)
 {
    long y = 2 * row + 1;
    long limit =
@@ -694,7 +701,7 @@ static int mui_icon_oval(int row, int inside)
    return lo;
 }
 
-static void mui_icon_symbols(uint32_t *out, int id)
+static MUI_ICON_ATTR void mui_icon_symbols(uint32_t *out, int id)
 {
    int i, j;
    for (i = 0; i < 192 * 192; i++)
@@ -762,7 +769,7 @@ static void mui_icon_symbols(uint32_t *out, int id)
  * Doubled coordinates let us sample half pixels with integer arithmetic.
  * The implicit circle is scale*(x*x+y*y) + ax*x + ay*y + c <= 0. */
 
-static int mui_icon_arc_extent(int previous, int row, long scale, long ax, long ay,
+static MUI_ICON_ATTR int mui_icon_arc_extent(int previous, int row, long scale, long ax, long ay,
                                long c)
 {
    long y = 2 * row + 1;
@@ -773,7 +780,7 @@ static int mui_icon_arc_extent(int previous, int row, long scale, long ax, long 
    return (int)(x / 2);
 }
 
-static void mui_icon_undo_symbol(uint32_t *out, int save)
+static MUI_ICON_ATTR void mui_icon_undo_symbol(uint32_t *out, int save)
 {
    int y, outer = 0, inner = 0;
    for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
@@ -817,7 +824,7 @@ static void mui_icon_undo_symbol(uint32_t *out, int save)
    }
 }
 
-static void mui_icon_history_symbol(uint32_t *out)
+static MUI_ICON_ATTR void mui_icon_history_symbol(uint32_t *out)
 {
    int y, outer = 0, inner = 0;
    for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
@@ -850,7 +857,7 @@ static void mui_icon_history_symbol(uint32_t *out)
    }
 }
 
-static void mui_icon_restart_symbol(uint32_t *out)
+static MUI_ICON_ATTR void mui_icon_restart_symbol(uint32_t *out)
 {
    int y, outer = 0, inner = 0;
    for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
@@ -881,14 +888,14 @@ static void mui_icon_restart_symbol(uint32_t *out)
    mui_icon_trapezoid(out, 48, 45, 40, 40, 1, 0);
 }
 
-static void mui_icon_paired_band(uint32_t *out, int y, int left, int right,
+static MUI_ICON_ATTR void mui_icon_paired_band(uint32_t *out, int y, int left, int right,
                                  unsigned color)
 {
    mui_icon_band(out, y, left, right, color);
    mui_icon_band(out, 191 - y, left, right, color);
 }
 
-static void mui_icon_cog(uint32_t *out, int compact)
+static MUI_ICON_ATTR void mui_icon_cog(uint32_t *out, int compact)
 {
    int y, center = 0, gap = 0;
    int top = compact ? 40 : 16, shoulder = compact ? 57 : 40;
@@ -946,7 +953,7 @@ static void mui_icon_cog(uint32_t *out, int compact)
    }
 }
 
-static void mui_icon_detail(uint32_t *out, int id)
+static MUI_ICON_ATTR void mui_icon_detail(uint32_t *out, int id)
 {
    int i, y, outer = 0, iris = 0, pupil = 0;
    for (i = 0; i < 192 * 192; i++)
@@ -971,7 +978,7 @@ static void mui_icon_detail(uint32_t *out, int id)
 
 /* Smooth edge using the same falloff as the switch shadow. */
 
-static double mui_icon_lens_edge(double t)
+static MUI_ICON_ATTR double mui_icon_lens_edge(double t)
 {
    double q, f;
    if (t >= 3)
@@ -984,7 +991,7 @@ static double mui_icon_lens_edge(double t)
    return t < 0 ? 0.5 / (f * f) : 1 - 0.5 / (f * f);
 }
 
-static void mui_icon_magnifier(uint32_t *out)
+static MUI_ICON_ATTR void mui_icon_magnifier(uint32_t *out)
 {
    int x, y;
    for (y = 0; y < 192 * 192; y++)
@@ -1022,7 +1029,7 @@ static void mui_icon_magnifier(uint32_t *out)
       }
 }
 
-static double mui_icon_cap_coverage(double x, double y, double radius)
+static MUI_ICON_ATTR double mui_icon_cap_coverage(double x, double y, double radius)
 {
    double d = x * x + y * y, delta, hi, lo, gap, v;
    if (d <= (radius - 0.71) * (radius - 0.71))
@@ -1043,7 +1050,7 @@ static double mui_icon_cap_coverage(double x, double y, double radius)
    return delta > 0 ? 1 - v : v;
 }
 
-static unsigned mui_icon_cap_mix(unsigned a, unsigned b, double t)
+static MUI_ICON_ATTR unsigned mui_icon_cap_mix(unsigned a, unsigned b, double t)
 {
    unsigned i, result = 0xff000000u;
    if (t <= 0)
@@ -1055,7 +1062,7 @@ static unsigned mui_icon_cap_mix(unsigned a, unsigned b, double t)
    return result;
 }
 
-static void mui_icon_keyboard_cap(uint32_t *out, int hover)
+static MUI_ICON_ATTR void mui_icon_keyboard_cap(uint32_t *out, int hover)
 {
    int x, y;
    unsigned base = hover ? 0xff524f45u : 0xff36342eu;
@@ -1105,7 +1112,7 @@ static void mui_icon_keyboard_cap(uint32_t *out, int hover)
    }
 }
 
-static void mui_icon_last_arrows(uint32_t *out, int update)
+static MUI_ICON_ATTR void mui_icon_last_arrows(uint32_t *out, int update)
 {
    int y, outer = 0, inner = 0;
    for (y = 0; y < MUI_ICON_SIDE * MUI_ICON_SIDE; y++)
@@ -1166,7 +1173,7 @@ static void mui_icon_last_arrows(uint32_t *out, int update)
    }
 }
 
-static int mui_icon_gear_tooth(double x, double y)
+static MUI_ICON_ATTR int mui_icon_gear_tooth(double x, double y)
 {
    double u;
    if (y < 26 || y > 39.985)
@@ -1178,7 +1185,7 @@ static int mui_icon_gear_tooth(double x, double y)
 }
 /* Only supersample pixels intersecting the boundary. */
 
-static int mui_icon_tooth_region(double x, double y)
+static MUI_ICON_ATTR int mui_icon_tooth_region(double x, double y)
 {
    double d = x + 0.1395 * y - 15.34;
    if (y < 25.25 || y > 40.7 || d > 0.75)
@@ -1190,7 +1197,7 @@ static int mui_icon_tooth_region(double x, double y)
    return 0;
 }
 
-static void mui_icon_tabgear(uint32_t *out)
+static MUI_ICON_ATTR void mui_icon_tabgear(uint32_t *out)
 {
    int i, j;
    for (i = 0; i < 192 * 192; i++)
@@ -1237,7 +1244,7 @@ struct mui_icon_logo_pt
    double x, y;
 };
 
-static void mui_icon_logo_cross(double *edges, int *count, double h,
+static MUI_ICON_ATTR void mui_icon_logo_cross(double *edges, int *count, double h,
                                 struct mui_icon_logo_pt a, struct mui_icon_logo_pt b)
 {
    if ((a.y > h) != (b.y > h))
@@ -1253,7 +1260,7 @@ static void mui_icon_logo_cross(double *edges, int *count, double h,
    }
 }
 
-static void mui_icon_logo_shape(uint32_t *out)
+static MUI_ICON_ATTR void mui_icon_logo_shape(uint32_t *out)
 {
    static const int path[][3] = {
          {96, 68, 0},  {85, 68, 2},  {75, 56, 2},  {66, 56, 3},  {76, 68, 2},
@@ -1313,7 +1320,7 @@ static void mui_icon_logo_shape(uint32_t *out)
    }
 }
 
-static void mui_icon_cores_icon(uint32_t *out)
+static MUI_ICON_ATTR void mui_icon_cores_icon(uint32_t *out)
 {
    int y, x;
    for (y = 0; y < 192 * 192; y++)
@@ -1354,7 +1361,7 @@ static void mui_icon_cores_icon(uint32_t *out)
 #undef MUI_ICON_SOLID
 #undef MUI_WHITE
 
-static unsigned mui_icon_size(unsigned i)
+static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 {
    switch (i)
    {
@@ -1382,7 +1389,7 @@ static unsigned mui_icon_size(unsigned i)
    }
 }
 
-static bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgba)
+static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgba)
 {
    switch (i)
    {
@@ -1492,7 +1499,7 @@ static bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgba)
    return true;
 }
 
-static void materialui_builtin_icons(materialui_handle_t *mui,
+static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
                                      enum texture_filter_type filter, bool rgba,
                                      bool threaded)
 {
@@ -1541,7 +1548,5 @@ static void materialui_builtin_icons(materialui_handle_t *mui,
    free(scratch);
 }
 
-#if defined(__clang__) && __clang_major__ >= 10
-#pragma clang attribute pop
-#endif
+#undef MUI_ICON_ATTR
 #endif
