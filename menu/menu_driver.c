@@ -4246,7 +4246,8 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
       if (!child)
          return false;
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
-         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR);
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR)
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR);
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
 #ifdef HAVE_MICROPHONE
@@ -5146,6 +5147,67 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_TIMEDATE_STYLE:
       case MENU_ENUM_LABEL_TIMEDATE_DATE_SEPARATOR:
          return 171;
+
+      /* User Interface > Menu Item Visibility */
+      case MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_VIEWS_SETTINGS:
+         return 172;
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CORE:
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT:
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC:
+      case MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC:
+#if defined(HAVE_CDROM) && defined(HAVE_LAKKA)
+      case MENU_ENUM_LABEL_MENU_SHOW_EJECT_DISC:
+#endif
+         return 173;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLISTS:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLIST_TABS:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_HISTORY:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES_FIRST:
+         return 174;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_IMAGES:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_MUSIC:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_VIDEO:
+         return 175;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_NETPLAY:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_ADD_ENTRY:
+#ifdef HAVE_DYNAMIC
+      case MENU_ENUM_LABEL_CONTENT_SHOW_CONTENTLESS_CORES:
+#endif
+      case MENU_ENUM_LABEL_CONTENT_SHOW_EXPLORE:
+         return 176;
+      case MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS_PASSWORD:
+         return 177;
+#ifdef HAVE_ONLINE_UPDATER
+      case MENU_ENUM_LABEL_MENU_SHOW_ONLINE_UPDATER:
+      case MENU_ENUM_LABEL_MENU_SHOW_CORE_UPDATER:
+#endif
+#ifdef HAVE_MIST
+      case MENU_ENUM_LABEL_MENU_SHOW_CORE_MANAGER_STEAM:
+#endif
+      case MENU_ENUM_LABEL_MENU_SHOW_INFORMATION:
+      case MENU_ENUM_LABEL_MENU_SHOW_CONFIGURATIONS:
+      case MENU_ENUM_LABEL_SHOW_WIMP:
+         return 178;
+#if !TARGET_OS_IPHONE
+      case MENU_ENUM_LABEL_MENU_SHOW_QUIT_RETROARCH:
+      case MENU_ENUM_LABEL_MENU_SHOW_RESTART_RETROARCH:
+#endif
+      case MENU_ENUM_LABEL_MENU_SHOW_REBOOT:
+      case MENU_ENUM_LABEL_MENU_SHOW_SHUTDOWN:
+         return 179;
+      case MENU_ENUM_LABEL_TIMEDATE_ENABLE:
+      case MENU_ENUM_LABEL_BATTERY_LEVEL_ENABLE:
+      case MENU_ENUM_LABEL_CORE_ENABLE:
+         return 180;
+      case MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS:
+      case MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY:
+         return 181;
+      case MENU_ENUM_LABEL_MENU_SHOW_CONFIRM:
+      case MENU_ENUM_LABEL_RGUI_SHOW_START_SCREEN:
+         return 182;
       default:
          return 7;
    }
