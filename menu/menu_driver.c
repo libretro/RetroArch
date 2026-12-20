@@ -4231,6 +4231,21 @@ bool menu_has_settings_groups(const file_list_t *stack, unsigned root_type)
        && menu_settings_groups_at_root(stack, 0);
 }
 
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+static bool menu_share_settings_groups(const char *label)
+{
+#ifdef HAVE_SMBCLIENT
+   if (string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST_STR))
+      return config_get_ptr()->bools.smb_client_enable;
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_NFS_CLIENT_SETTINGS_LIST_STR))
+      return true;
+#endif
+   return false;
+}
+#endif
+
 /* RGUI keeps Main Menu below Settings on its stack. */
 bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
 {
@@ -4245,7 +4260,14 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
    {
       const char *child = stack->list[root + 2].label;
       const char *view  = stack->list[root + 3].label;
-      if (!child || !view || !string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
+      if (!child || !view)
+         return false;
+#if defined(HAVE_CLOUDSYNC) && (defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT))
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_SAVING_SETTINGS_LIST_STR)
+            && string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CLOUD_SYNC_SETTINGS_LIST_STR))
+         return menu_share_settings_groups(view);
+#endif
+      if (!string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
          return false;
       if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST_STR))
          return string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_LIST_STR);
@@ -4296,17 +4318,11 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
 #endif
 #if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_NETWORK_SETTINGS_LIST_STR))
-      {
-#ifdef HAVE_SMBCLIENT
-         if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST_STR))
-            return config_get_ptr()->bools.smb_client_enable;
+         return menu_share_settings_groups(child);
 #endif
-#ifdef HAVE_NFSCLIENT
-         if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_NFS_CLIENT_SETTINGS_LIST_STR))
-            return true;
-#endif
-         return false;
-      }
+#ifdef HAVE_CLOUDSYNC
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_SAVING_SETTINGS_LIST_STR))
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CLOUD_SYNC_SETTINGS_LIST_STR);
 #endif
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
@@ -5615,6 +5631,34 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_NFS_CLIENT_MOUNT_PORT:
       case MENU_ENUM_LABEL_NFS_CLIENT_VERSION:
          return 251;
+#endif
+#ifdef HAVE_CLOUDSYNC
+      case MENU_ENUM_LABEL_CLOUD_SYNC_ENABLE:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_MODE:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_DESTRUCTIVE:
+         return 252;
+      case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_SAVES:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_CONFIGS:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_THUMBS:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_SYSTEM:
+         return 253;
+      case MENU_ENUM_LABEL_CLOUD_SYNC_DRIVER:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_URL:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_USERNAME:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_PASSWORD:
+#ifdef HAVE_S3
+      case MENU_ENUM_LABEL_CLOUD_SYNC_S3_URL:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_ACCESS_KEY_ID:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_SECRET_ACCESS_KEY:
+#endif
+#ifdef HAVE_SMBCLIENT
+      case MENU_ENUM_LABEL_SMB_CLIENT_SETTINGS:
+#endif
+#ifdef HAVE_NFSCLIENT
+      case MENU_ENUM_LABEL_NFS_CLIENT_SETTINGS:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_NFS_SUBDIR:
+#endif
+         return 254;
 #endif
       default:
          return 7;
