@@ -2473,8 +2473,11 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          bool play = (automatic || selected) && !(selected && tiles.live);
          if (!play && (art->flags & GFX_THUMB_FLAG_ANIM_ACTIVE))
          {
-            gfx_thumbnail_reset(art);
-            tile->poster = true;
+            if (!gfx_thumbnail_stop_poster(art))
+            {
+               gfx_thumbnail_reset(art);
+               tile->poster = true;
+            }
             tile->playback_checked = false;
          }
          /* Stagger player opens after scrolling. A fullscreen stream

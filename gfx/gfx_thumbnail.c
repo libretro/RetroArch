@@ -541,7 +541,9 @@ typedef struct gfx_thumbnail_anim_lifetime
    struct gfx_thumbnail_anim_lifetime *next;
    gfx_surface_player_t *player;
    void *surface;
-   gfx_surface_t *poster; /* Visible until the first frame lands. */
+   gfx_surface_t *poster;
+   unsigned poster_dims; /* Nonzero for a poster restored on deselection. */
+   uint8_t poster_turns;
    gfx_anim_preview_t *session;
    void *stream;
    void *buf;
@@ -606,6 +608,14 @@ static void gfx_thumbnail_anim_close(gfx_thumbnail_t *thumbnail)
    if (life)
    {
       gfx_surface_t *poster = life->poster;
+      /* Publish the original still before retiring the video texture. */
+      if (poster && life->poster_dims)
+      {
+         thumbnail->texture = poster->handle;
+         thumbnail->dims = life->poster_dims;
+         thumbnail->flags = (thumbnail->flags & ~GFX_THUMB_FLAG_TURNS)
+               | life->poster_turns;
+      }
       life->poster = NULL;
       life->player  = (gfx_surface_player_t*)thumbnail->anim_player;
       life->session = (gfx_anim_preview_t*)thumbnail->anim_sess;
@@ -633,8 +643,8 @@ static void gfx_thumbnail_anim_close(gfx_thumbnail_t *thumbnail)
          life->next = gfx_thumb_retired;
          gfx_thumb_retired = life;
       }
-      /* Opening failed or was cancelled before the first frame. The
-       * queued surface is either retired above or still ours to drop. */
+      /* A preview ended or was cancelled. Its surface is either
+       * retired above or still ours to drop. */
       if (poster)
       {
          gfx_surface_free((gfx_surface_t*)thumbnail->anim_surface);
@@ -983,7 +993,7 @@ static void gfx_thumbnail_anim_shown(void *user, gfx_surface_t *s)
    gfx_thumbnail_anim_lifetime_t *life =
       (gfx_thumbnail_anim_lifetime_t*)thumbnail->anim_lifetime;
    gfx_thumbnail_surface_shown(thumbnail, s, 0, true);
-   if (life && life->poster && s->handle)
+   if (life && life->poster && !life->poster_dims && s->handle)
    {
       gfx_surface_free(life->poster);
       life->poster = NULL;
@@ -2616,10 +2626,36 @@ void gfx_thumbnail_play_poster(gfx_thumbnail_t *thumbnail, const char *path,
          || !gfx_thumbnail_has_file(thumbnail, path) || thumbnail->anim)
       return;
    gfx_thumbnail_anim_open(thumbnail, path);
+   /* Only the focused preview needs its poster back. Leave silent
+    * autoplay tiles on the normal first-frame release path. */
+   if (!silent && thumbnail->anim_lifetime && thumbnail->anim_surface)
+   {
+      gfx_surface_t *still = (gfx_surface_t*)thumbnail->anim_surface;
+      gfx_thumbnail_anim_lifetime_t *life =
+         (gfx_thumbnail_anim_lifetime_t*)thumbnail->anim_lifetime;
+      if (!still->num_slots && !still->imported && !still->inflight
+            && still->handle && still->handle == thumbnail->texture)
+      {
+         life->poster = still;
+         life->poster_dims = thumbnail->dims;
+         life->poster_turns = thumbnail->flags & GFX_THUMB_FLAG_TURNS;
+         thumbnail->anim_surface = NULL;
+      }
+   }
    if (thumbnail->anim_sess)
       ((gfx_anim_preview_t*)thumbnail->anim_sess)->silent = silent;
    if (thumbnail->anim_player)
       gfx_surface_player_set_cap((gfx_surface_player_t*)thumbnail->anim_player, 192);
+}
+
+bool gfx_thumbnail_stop_poster(gfx_thumbnail_t *thumbnail)
+{
+   gfx_thumbnail_anim_lifetime_t *life =
+      (gfx_thumbnail_anim_lifetime_t*)thumbnail->anim_lifetime;
+   if (!life || !life->poster_dims)
+      return false;
+   gfx_thumbnail_anim_close(thumbnail);
+   return true;
 }
 
 void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,

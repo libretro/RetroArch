@@ -543,6 +543,10 @@ bool gfx_thumbnail_take_preview(gfx_thumbnail_t *dest, gfx_thumbnail_t *source,
 void gfx_thumbnail_play_poster(gfx_thumbnail_t *thumbnail, const char *path,
       bool silent);
 
+/* Stop a focused preview and restore its still without a reload.
+ * False leaves the thumbnail untouched for the caller to reset. */
+bool gfx_thumbnail_stop_poster(gfx_thumbnail_t *thumbnail);
+
 /* A bounded still for a persistent browser slot. Never starts playback.
  * Pass NULL for both metadata outputs to preview a directory. */
 void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,

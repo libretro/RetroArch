@@ -336,6 +336,80 @@ static int test_live(void)
    return ok;
 }
 
+static int test_poster_return(const char *path)
+{
+   gfx_thumbnail_t th;
+   struct texture_image *img;
+   void *poster;
+   unsigned pass, i;
+   int64_t duration = 0;
+   int bad = 0;
+   reset_thumb(&th);
+   gt_async_mode = 0;
+   gt_still_capture = 1;
+   gt_still_cb = NULL;
+   gfx_thumbnail_request_poster(path, &th, 192, &duration, NULL);
+   gt_still_capture = 0;
+   if (!gt_still_cb || !(img = gt_still_image(0x7142u, 0)))
+      return 1;
+   gt_still_cb(NULL, img, gt_still_ud, NULL);
+   poster = th.anim_surface;
+   if (!poster || !th.texture)
+   {
+      printf("[FAIL] poster unavailable before selection\n");
+      gfx_thumbnail_reset(&th);
+      return 1;
+   }
+   ((gfx_surface_t*)poster)->handle = th.texture = 17;
+   gt_async_mode = 1;
+   /* Leave before delivery, after delivery, and during a later upload. */
+   for (pass = 0; pass < 3; pass++)
+   {
+      gfx_thumbnail_play_poster(&th, path, false);
+      for (i = 0; i < 120 && !gt_async_pending; i++)
+      {
+         gfx_thumbnail_animate(&th, cpu_features_get_time_usec());
+         retro_sleep(5);
+      }
+      if (!gt_async_pending || th.texture != 17)
+         bad = 1;
+      if (pass)
+      {
+         gt_async_flush();
+         if (th.texture != 2)
+            bad = 1;
+      }
+      if (pass == 2)
+      {
+         for (i = 0; i < 120 && !gt_async_pending; i++)
+         {
+            gfx_thumbnail_animate(&th, cpu_features_get_time_usec());
+            retro_sleep(5);
+         }
+         if (!gt_async_pending)
+            bad = 1;
+      }
+      if (!gfx_thumbnail_stop_poster(&th) || th.texture != 17 ||
+          th.anim_surface != poster || th.status != GFX_THUMBNAIL_STATUS_AVAILABLE ||
+          th.dims != VIDEO_SCALE_PACK(4,4) || th.anim_player ||
+          !gfx_thumbnail_has_file(&th, path))
+         bad = 1;
+      gt_async_flush();
+      if (th.texture != 17 || th.anim_surface != poster)
+         bad = 1;
+      if (bad)
+      {
+         printf("[FAIL] poster return on pass %u\n", pass);
+         break;
+      }
+   }
+   gfx_thumbnail_reset(&th);
+   gt_async_mode = 0;
+   if (!bad)
+      printf("[ok]   same poster restored on three preview exits\n");
+   return bad;
+}
+
 static int test_canvas_close(const char *path)
 {
    gfx_thumbnail_t th;
@@ -1516,6 +1590,7 @@ int main(void)
    if (!test_live())
       bad = 1;
 
+   if (test_poster_return(path)) bad = 1;
    if (test_canvas_close(path)) bad = 1;
    remove(path);
    printf("%s\n", bad ? "FAILED" : "PASS");
