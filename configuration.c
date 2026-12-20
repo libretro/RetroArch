@@ -6204,6 +6204,18 @@ void config_set_video_menu_xr(const video_screen_xr_t *values)
    settings->flags |= SETTINGS_FLG_MODIFIED;
 }
 
+/* Defaults, loading and baseline capture consume one table at a time. */
+union config_setting_rows
+{
+   struct config_bool_setting bools[SETTINGS_BOOL_COUNT_MAX];
+   struct config_int_setting ints[SETTINGS_INT_COUNT_MAX];
+   struct config_uint_setting uints[SETTINGS_UINT_COUNT_MAX];
+   struct config_size_setting sizes[SETTINGS_SIZE_COUNT_MAX];
+   struct config_float_setting floats[SETTINGS_FLOAT_COUNT_MAX];
+   struct config_array_setting arrays[SETTINGS_ARRAY_COUNT_MAX];
+   struct config_path_setting paths[SETTINGS_PATH_COUNT_MAX];
+};
+
 /**
  * config_set_defaults:
  *
@@ -6250,17 +6262,25 @@ void config_set_defaults(settings_t *target)
 #endif
    const char *def_mitm             = DEFAULT_NETPLAY_MITM_SERVER;
    video_viewport_settings_t *custom_vp = &settings->video_vp_custom;
-   struct config_float_setting      *float_settings = populate_settings_float (settings, &float_settings_size);
-   struct config_bool_setting       *bool_settings  = populate_settings_bool  (settings, &bool_settings_size);
-   struct config_int_setting        *int_settings   = populate_settings_int   (settings, &int_settings_size);
-   struct config_uint_setting       *uint_settings  = populate_settings_uint  (settings, &uint_settings_size);
-   struct config_size_setting       *size_settings  = populate_settings_size  (settings, &size_settings_size);
+   /* If the shared allocation fails, still try each smaller table. */
+   union config_setting_rows *rows =
+         (union config_setting_rows*)malloc(sizeof(*rows));
 
    memset(settings->uints.input_hotkey_direct, 0,
          sizeof(settings->uints.input_hotkey_direct));
 
-   if (bool_settings && (bool_settings_size > 0))
    {
+      struct config_bool_setting *bool_settings;
+      if (rows)
+      {
+         memset(rows->bools, 0, sizeof(rows->bools));
+         bool_settings = populate_settings_bool_into(settings,
+               &bool_settings_size, rows->bools);
+      }
+      else
+         bool_settings = populate_settings_bool(settings, &bool_settings_size);
+      if (!bool_settings)
+         bool_settings_size = 0;
       for (i = 0; i < (unsigned)bool_settings_size; i++)
       {
          if (     (bool_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
@@ -6268,11 +6288,22 @@ void config_set_defaults(settings_t *target)
             *bool_settings[i].ptr = bool_settings[i].def;
       }
 
-      free(bool_settings);
+      if (!rows)
+         free(bool_settings);
    }
 
-   if (int_settings && (int_settings_size > 0))
    {
+      struct config_int_setting *int_settings;
+      if (rows)
+      {
+         memset(rows->ints, 0, sizeof(rows->ints));
+         int_settings = populate_settings_int_into(settings,
+               &int_settings_size, rows->ints);
+      }
+      else
+         int_settings = populate_settings_int(settings, &int_settings_size);
+      if (!int_settings)
+         int_settings_size = 0;
       for (i = 0; i < (unsigned)int_settings_size; i++)
       {
          if (     (int_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
@@ -6280,11 +6311,22 @@ void config_set_defaults(settings_t *target)
             cfg_int_set(&int_settings[i], int_settings[i].def);
       }
 
-      free(int_settings);
+      if (!rows)
+         free(int_settings);
    }
 
-   if (uint_settings && (uint_settings_size > 0))
    {
+      struct config_uint_setting *uint_settings;
+      if (rows)
+      {
+         memset(rows->uints, 0, sizeof(rows->uints));
+         uint_settings = populate_settings_uint_into(settings,
+               &uint_settings_size, rows->uints);
+      }
+      else
+         uint_settings = populate_settings_uint(settings, &uint_settings_size);
+      if (!uint_settings)
+         uint_settings_size = 0;
       for (i = 0; i < (unsigned)uint_settings_size; i++)
       {
          if (     (uint_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
@@ -6292,11 +6334,22 @@ void config_set_defaults(settings_t *target)
             cfg_uint_set(&uint_settings[i], uint_settings[i].def);
       }
 
-      free(uint_settings);
+      if (!rows)
+         free(uint_settings);
    }
 
-   if (size_settings && (size_settings_size > 0))
    {
+      struct config_size_setting *size_settings;
+      if (rows)
+      {
+         memset(rows->sizes, 0, sizeof(rows->sizes));
+         size_settings = populate_settings_size_into(settings,
+               &size_settings_size, rows->sizes);
+      }
+      else
+         size_settings = populate_settings_size(settings, &size_settings_size);
+      if (!size_settings)
+         size_settings_size = 0;
       for (i = 0; i < (unsigned)size_settings_size; i++)
       {
          if (     (size_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
@@ -6304,11 +6357,22 @@ void config_set_defaults(settings_t *target)
             *size_settings[i].ptr = size_settings[i].def;
       }
 
-      free(size_settings);
+      if (!rows)
+         free(size_settings);
    }
 
-   if (float_settings && (float_settings_size > 0))
    {
+      struct config_float_setting *float_settings;
+      if (rows)
+      {
+         memset(rows->floats, 0, sizeof(rows->floats));
+         float_settings = populate_settings_float_into(settings,
+               &float_settings_size, rows->floats);
+      }
+      else
+         float_settings = populate_settings_float(settings, &float_settings_size);
+      if (!float_settings)
+         float_settings_size = 0;
       for (i = 0; i < (unsigned)float_settings_size; i++)
       {
          if (     (float_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
@@ -6316,8 +6380,11 @@ void config_set_defaults(settings_t *target)
             *float_settings[i].ptr = float_settings[i].def;
       }
 
-      free(float_settings);
+      if (!rows)
+         free(float_settings);
    }
+
+   free(rows);
 
    if (def_camera)
       configuration_set_string(settings,
@@ -6941,18 +7008,6 @@ void config_load(void)
          config_st->paths.directory_autoconfig : NULL, FILE_PATH_AUTOCONFIG_ZIP);
 #endif
 }
-
-/* Both the loader and the baseline builder consume one table at a time. */
-union config_setting_rows
-{
-   struct config_bool_setting bools[SETTINGS_BOOL_COUNT_MAX];
-   struct config_int_setting ints[SETTINGS_INT_COUNT_MAX];
-   struct config_uint_setting uints[SETTINGS_UINT_COUNT_MAX];
-   struct config_size_setting sizes[SETTINGS_SIZE_COUNT_MAX];
-   struct config_float_setting floats[SETTINGS_FLOAT_COUNT_MAX];
-   struct config_array_setting arrays[SETTINGS_ARRAY_COUNT_MAX];
-   struct config_path_setting paths[SETTINGS_PATH_COUNT_MAX];
-};
 
 #ifdef HAVE_CONFIGFILE
 static void config_normalize_video_scalars(settings_t *settings)
