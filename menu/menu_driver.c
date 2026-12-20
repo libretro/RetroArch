@@ -6858,6 +6858,22 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #ifdef GEKKO
+   if (id == MENU_ENUM_LABEL_VIDEO_VFILTER)
+   {
+      /* Bar height is the GX copy filter weight at each vertical tap. */
+      static const uint8_t weights[2][7] = {
+         { 0, 0, 21, 22, 21, 0, 0 },
+         { 8, 8, 10, 12, 10, 8, 8 }
+      };
+      for (i = 0; i < 7; i++)
+      {
+         int height = (weights[value != 0][i] * 7 * u + 11) / 22;
+         if (height)
+            rect(ctx, dims, x + ((int)i * 4 - 13) * u, y + 4 * u - height,
+                  3 * u, height, color);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_VI_WIDTH)
    {
       unsigned width = MAX(640u, MIN(value, 720u));
