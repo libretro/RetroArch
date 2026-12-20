@@ -985,6 +985,7 @@ static enum vfs_native_result vfs_native_open(
    stream->npos      = 0;
    stream->nbuf_at   = 0;
    stream->nbuf_len  = 0;
+   stream->nbuf_capacity = VFS_NATIVE_BUF;
    stream->nerr      = 0;
    stream->ndirty    = 0;
    stream->hints    |= RFILE_HINT_WIN32_NATIVE;
@@ -1153,11 +1154,16 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
        * whole file read use the caller's storage even below 64 KiB.
        * The size at open is a hint, never a cap on a growing file.
        * If scratch allocation fails, direct reads still work. */
-      if (!stream->buf && len < VFS_NATIVE_BUF
+      if (!stream->buf && len < stream->nbuf_capacity
             && at < (uint64_t)stream->size
             && len < (uint64_t)stream->size - at)
-         stream->buf = (char*)malloc(VFS_NATIVE_BUF);
-      if (!stream->buf || len >= VFS_NATIVE_BUF)
+      {
+         /* Round up for random refills, including after the file grows. */
+         if ((uint64_t)stream->size < VFS_NATIVE_BUF)
+            stream->nbuf_capacity = ((unsigned)stream->size + 4095u) & ~4095u;
+         stream->buf = (char*)malloc(stream->nbuf_capacity);
+      }
+      if (!stream->buf || len >= stream->nbuf_capacity)
       {
          if ((got = vfs_win32_io(stream->fh, NULL, p, len, at, false)) < 0)
             break;
@@ -1166,7 +1172,7 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
          return (int64_t)total;
       }
       {
-         uint64_t fill = VFS_NATIVE_BUF;
+         uint64_t fill = stream->nbuf_capacity;
          if (     at != stream->nbuf_at + stream->nbuf_len
                && (at != 0 || stream->nbuf_len))
             fill = (len + 4095) & ~(uint64_t)4095;

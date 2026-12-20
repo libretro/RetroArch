@@ -68,6 +68,7 @@ struct libretro_vfs_implementation_file
    uint64_t npos;
    uint64_t nbuf_at;
    size_t   nbuf_len;
+   unsigned nbuf_capacity;
    int      nerr;
    int      ndirty;
 #if !defined(_XBOX) && !defined(HAVE_MMAP)
