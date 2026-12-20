@@ -7186,6 +7186,7 @@ static void rgui_settings_brackets(rgui_t *rgui, const file_list_t *stack,
       unsigned dims)
 {
    size_t i = begin;
+   unsigned group;
    unsigned stride = rgui->font_height_stride;
    unsigned x = rgui->term_layout.start_x + rgui->font_width_stride + 1;
    unsigned y = rgui->term_layout.start_y;
@@ -7196,15 +7197,25 @@ static void rgui_settings_brackets(rgui_t *rgui, const file_list_t *stack,
          || rgui->font_width_stride < 5 || stride < 5)
       return;
    end = MIN(end, rows->size);
+   if (i >= end)
+      return;
+   group = menu_settings_group(rows, i);
    while (i < end)
    {
-      unsigned group = menu_settings_group(rows, i);
       size_t first = i;
       bool top = i != begin || !i || menu_settings_group(rows, i - 1) != group;
       bool bottom, active;
       unsigned height;
-      while (++i < end && menu_settings_group(rows, i) == group)
-         ;
+      /* Carry the first row of the next bracket across the boundary. */
+      while (++i < end)
+      {
+         unsigned next = menu_settings_group(rows, i);
+         if (next != group)
+         {
+            group = next;
+            break;
+         }
+      }
       bottom = i < end || i == rows->size || menu_settings_group(rows, i) != group;
       height = (unsigned)(i - first) * stride;
       active = selection >= first && selection < i;
