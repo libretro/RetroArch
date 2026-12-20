@@ -3206,6 +3206,35 @@ static void test_config_string_block_tail(void)
    free(taken);
 }
 
+static void test_config_copied_suffix(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      char text[256 * 32];
+      size_t len = 0;
+      unsigned i;
+      config_file_t *cfg;
+      char *taken;
+      /* Fill the first string block with distinct keys. The rest
+       * either keeps growing the map or repeats the first key. */
+      for (i = 0; i < 256; i++)
+         len += snprintf(text + len, 32, "setting_%03u = value_%03u\n",
+               pass && i >= 32 ? 0u : i, i);
+      cfg = config_file_new_from_string(text, NULL);
+      memset(text, 0, sizeof(text));
+      if (!cfg || RHMAP_LEN(cfg->entries_map) != (pass ? 32 : 256)
+            || RHMAP_CAP(cfg->entries_map) > (pass ? 64 : 512)
+            || !cfg->tail || strcmp(cfg->tail->value, "value_255"))
+         abort();
+      taken = config_take_string(cfg, pass ? "setting_000" : "setting_255");
+      config_file_free(cfg);
+      if (!taken || strcmp(taken, pass ? "value_000" : "value_255"))
+         abort();
+      free(taken);
+   }
+}
+
 static void test_config_string_block_capacity(void)
 {
    enum { value_len = 1024, line_len = 4 + value_len + 1 };
@@ -3372,6 +3401,7 @@ int main(void)
    test_config_file_dense_suffix();
    test_config_file_sparse_hint();
    test_config_string_block_tail();
+   test_config_copied_suffix();
    test_config_string_block_capacity();
    test_pooled_parse();
    test_config_file_dump_after_take_string();

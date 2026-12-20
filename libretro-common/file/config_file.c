@@ -2669,10 +2669,44 @@ struct config_string_block
    size_t remaining;
 };
 
+/* A known suffix length lets copied input skip intermediate map
+ * sizes. Sample away from the prefix so a long value or repeated
+ * overrides after ordinary settings need not inflate the map. */
+static size_t config_file_suffix_entries(const char *tail, size_t left)
+{
+   const char *first = strchr(tail + left / 2, '\n');
+   const char *p;
+   size_t key_len;
+   size_t i;
+   size_t width;
+   if (!first)
+      return 0;
+   first++;
+   key_len = strcspn(first, " =\t\r\n");
+   if (!key_len || key_len > 128)
+      return 0;
+   p = first;
+   for (i = 0; i < 8; i++)
+   {
+      const char *next = strchr(p, '\n');
+      if (!next || *p == '#' || !memchr(p, '=', (size_t)(next - p)))
+         return 0;
+      if (i && !strncmp(first, p, key_len + 1))
+         return 0;
+      p = next + 1;
+   }
+   /* Allow for wider lines outside the sample. */
+   width = (size_t)(p - first) / 8;
+   if (width < 32)
+      width = 32;
+   return left / (width + width / 4);
+}
+
 static CONFIG_FILE_NOINLINE size_t config_string_capacity(
-      struct config_file_owned_buf *head, size_t need, const char *tail,
+      config_file_t *conf, size_t need, const char *tail,
       size_t cap)
 {
+   struct config_file_owned_buf *head = conf->owned_bufs;
    /* Setters and incomplete stream packets have no known tail. */
    if (tail)
    {
@@ -2684,6 +2718,17 @@ static CONFIG_FILE_NOINLINE size_t config_string_capacity(
       if (cap > 512 && (!head || !head->next))
       {
          size_t left = strlen(tail);
+         size_t count = RHMAP_LEN(conf->entries_map);
+         /* Only speculate after seeing enough distinct keys. */
+         if (count >= 16 && left >= 1024)
+         {
+            size_t hint = config_file_suffix_entries(tail, left);
+            /* Leave room for the prefix below the 4096-key boundary. */
+            if (hint > 3072)
+               hint = 3072;
+            if (hint > count)
+               RHMAP_FIT(conf->entries_map, count + hint);
+         }
          if (left < cap - need)
             return need + left + 1;
       }
@@ -2712,7 +2757,7 @@ static char *config_pool_strings(config_file_t *conf, size_t key_len,
    {
       size_t cap = block || need > 512 ? 4096 : 512;
       if (tail || need > 512)
-         cap = config_string_capacity(head, need, tail, cap);
+         cap = config_string_capacity(conf, need, tail, cap);
       block = (struct config_string_block*)malloc(sizeof(*block) + cap);
       if (!block)
          return NULL;
