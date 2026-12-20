@@ -5,16 +5,33 @@
 #include <string.h>
 #include <boolean.h>
 #include <retro_miscellaneous.h>
+#include <retro_endianness.h>
 
 #define GFX_MONO_SIDE 256
 #define GFX_MONO_BAND (GFX_MONO_SIDE / 2)
 #define GFX_MONO_CROSSINGS 96
+#define GFX_MONO_STRIDE 56
 struct gfx_mono_work
 {
    uint32_t pixels[GFX_MONO_SIDE * GFX_MONO_SIDE];
-   uint16_t hits[GFX_MONO_BAND * 8 * GFX_MONO_CROSSINGS];
    uint8_t counts[GFX_MONO_SIDE * 8];
 };
+
+/* Use byte access to store crossings in the output without aliasing
+ * uint32_t pixels as uint16_t values. */
+static INLINE uint16_t gfx_mono_hit(const unsigned char *p, unsigned i)
+{
+   uint16_t x;
+   memcpy(&x, p + 2*i, sizeof(x));
+   return x;
+}
+
+static INLINE void gfx_mono_set_hit(unsigned char *p, unsigned i, uint16_t x)
+{
+   const unsigned char *src = (const unsigned char*)&x;
+   p[2*i] = src[0];
+   p[2*i+1] = src[1];
+}
 
 /* Collect edge crossings only on the scanlines touched by each edge.
  * Half-open intervals avoid counting a shared vertex twice. */
@@ -22,6 +39,10 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
       const uint32_t *points, unsigned count, int offset, int rows, unsigned stride)
 {
    unsigned i, first = 0, y;
+   unsigned char *data = (unsigned char*)work->pixels;
+   unsigned char *saved = data + 3 * GFX_MONO_SIDE * GFX_MONO_SIDE;
+   if (rows == GFX_MONO_SIDE)
+      data += sizeof(work->pixels) - GFX_MONO_SIDE * 8 * GFX_MONO_STRIDE * sizeof(uint16_t);
    memset(work->counts, 0, sizeof(work->counts));
    for (i = 0; i < count; i++)
    {
@@ -46,17 +67,17 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
       for (row = MAX(0,y0/2); row < MIN(rows * 8,y1/2); row++)
       {
          unsigned j = work->counts[row];
-         uint16_t *hits = work->hits + row*stride;
+         unsigned char *hits = data + row*stride*2;
          int x = (x0*(y1-y0) + (2*row+1-y0)*(x1-x0) + (y1-y0)/2) / (y1-y0);
          if (j == stride)
             return false;
          work->counts[row]++;
-         while (j && hits[j-1] > x)
+         while (j && gfx_mono_hit(hits, j-1) > x)
          {
-            hits[j] = hits[j-1];
+            gfx_mono_set_hit(hits, j, gfx_mono_hit(hits, j-1));
             j--;
          }
-         hits[j] = (uint16_t)x;
+         gfx_mono_set_hit(hits, j, (uint16_t)x);
       }
    }
 
@@ -69,64 +90,73 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
       unsigned char *coverage = (unsigned char*)blocks;
       for (row = y*8; row < y*8+8; row++)
       {
-         const uint16_t *hits = work->hits + row*stride;
+         const unsigned char *hits = data + row*stride*2;
          for (i = 1; i < work->counts[row]; i += 2)
          {
-            unsigned start = hits[i-1], end = hits[i];
+            unsigned start = gfx_mono_hit(hits, i-1);
+            unsigned end = gfx_mono_hit(hits, i);
             unsigned last;
             if (start == end)
                continue;
             last = (end - 1) >> 4;
             x = start >> 4;
-            if (x == last)
-               coverage[x] += end - start;
-            else
             {
-               /* Each byte accumulates at most 8 * 16 units, so a
-                * word addition cannot carry into an adjacent pixel.
-                * Load the end masks in memory order on either endian. */
-               static const unsigned char values[24] = {
-                  0,0,0,0,0,0,0,0, 16,16,16,16,16,16,16,16, 0,0,0,0,0,0,0,0
-               };
-               uint64_t head, tail;
-               coverage[x] += 16 - (start & 15);
-               x++;
-               memcpy(&head, values + 8 - (x & 7), sizeof(head));
-               memcpy(&tail, values + 16 - (last & 7), sizeof(tail));
+               /* Each byte holds at most 8 * 16 coverage units. Subtract
+                * two suffixes to include both partial endpoints without
+                * carrying or borrowing between adjacent bytes. */
+               uint64_t full = UINT64_C(0x1010101010101010);
+               uint64_t head = (full - (start & 15)) << ((x & 7) * 8);
+               uint64_t tail = (full - (((end - 1) & 15) + 1)) << ((last & 7) * 8);
                if ((x >> 3) == (last >> 3))
-                  blocks[x >> 3] += head & tail;
+                  blocks[x >> 3] += head - tail;
                else
                {
                   blocks[x >> 3] += head;
                   for (x = (x | 7) + 1; x + 8 <= last; x += 8)
-                     blocks[x >> 3] += UINT64_C(0x1010101010101010);
-                  blocks[last >> 3] += tail;
+                     blocks[x >> 3] += full;
+                  blocks[last >> 3] += full - tail;
                }
-               coverage[last] += end - (last << 4);
             }
          }
       }
-      for (x = 0; x < GFX_MONO_SIDE; x++)
-      {
-         unsigned alpha = (coverage[x]*255u + 64) >> 7;
-         work->pixels[(offset/16+y)*GFX_MONO_SIDE+x] = (alpha << 24) | 0xffffffu;
-      }
+#ifdef MSB_FIRST
+      for (x = 0; x < ARRAY_SIZE(blocks); x++)
+         blocks[x] = retro_cpu_to_le64(blocks[x]);
+#endif
+      if (rows == GFX_MONO_SIDE)
+         for (x = 0; x < GFX_MONO_SIDE; x++)
+         {
+            unsigned a = (coverage[x]*255u + 64) >> 7;
+            work->pixels[y*GFX_MONO_SIDE+x] = (a << 24) | 0xffffffu;
+         }
+      else
+         memcpy(saved + (offset/16+y)*GFX_MONO_SIDE, coverage, sizeof(blocks));
    }
    return true;
 }
 
-/* Try the full canvas with half the crossing capacity per subrow.
- * Dense outlines retry in two bands with the original 96 crossings.
- * The first pass checks every row before writing any pixels. */
+/* Keep crossings at the end of the output so completed rows can be
+ * written without overwriting unread hits. A stride of 56 avoids a
+ * power-of-two pitch between subrows. Denser outlines use the
+ * first three quarters of the buffer for 96 crossings per subrow in
+ * two bands, leaving the last quarter for one coverage byte per pixel. */
 static bool gfx_mono_outline(struct gfx_mono_work *work,
       const uint32_t *points, unsigned count)
 {
-   int y;
-   if (gfx_mono_band(work, points, count, 0, GFX_MONO_SIDE, GFX_MONO_CROSSINGS / 2))
+   unsigned i;
+   const unsigned size = GFX_MONO_SIDE * GFX_MONO_SIDE;
+   const unsigned char *coverage = (const unsigned char*)work->pixels + 3*size;
+   if (gfx_mono_band(work, points, count, 0, GFX_MONO_SIDE, GFX_MONO_STRIDE))
       return true;
-   for (y = 0; y < GFX_MONO_SIDE; y += GFX_MONO_BAND)
-      if (!gfx_mono_band(work, points, count, y * 16, GFX_MONO_BAND, GFX_MONO_CROSSINGS))
+   for (i = 0; i < GFX_MONO_SIDE; i += GFX_MONO_BAND)
+      if (!gfx_mono_band(work, points, count, i * 16, GFX_MONO_BAND, GFX_MONO_CROSSINGS))
          return false;
+   /* Expanding forwards never overwrites an unread coverage byte. */
+   for (i = 0; i < size; i++)
+   {
+      unsigned a = (coverage[i]*255u + 64) >> 7;
+      work->pixels[i] = (a << 24) | 0xffffffu;
+   }
    return true;
 }
 
