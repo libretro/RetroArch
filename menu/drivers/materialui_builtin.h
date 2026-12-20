@@ -1640,13 +1640,13 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
    if (id == MUI_TEXTURE_PAUSE)
    {
-      for (y = 0; y < 64; y++)
-         for (x = 0; x < 64; x++)
-         {
-            int edge = MIN(x, 63 - x);
-            pixels[y * 64 + x] = y >= 9 && y < 55 && edge >= 12 && edge < 26
-                  ? 0xffffffffu : 0x00ffffffu;
-         }
+      mui_icon_category_clear(pixels);
+      for (y = 9; y < 55; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         memset(row + 12, 0xff, 14 * sizeof(*row));
+         memset(row + 38, 0xff, 14 * sizeof(*row));
+      }
       return;
    }
 
@@ -1696,6 +1696,25 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          }
          while (++y < *ends)
             memcpy(pixels + y * 64, row, 64 * sizeof(*row));
+      }
+      return;
+   }
+
+   /* The arrows are related by a half turn. Each row has a solid
+    * span and one pixel with quarter coverage at the diagonal edge. */
+   if (id == MUI_TEXTURE_SWAP)
+   {
+      mui_icon_category_clear(pixels);
+      for (y = 8; y < 32; y++)
+      {
+         int distance = MIN(y - 8, 31 - y);
+         int start = distance >= 9 ? 8 : 45;
+         int tip = 45 + distance;
+         uint32_t *upper = pixels + y * 64;
+         uint32_t *lower = pixels + (63 - y) * 64;
+         for (x = start; x < tip; x++)
+            upper[x] = lower[63 - x] = 0xffffffffu;
+         upper[tip] = lower[63 - tip] = 0x3fffffffu;
       }
       return;
    }
@@ -1828,14 +1847,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                {
                   int r2 = dx * dx + dy * dy;
                   coverage += r2 < 38 * 38 || (r2 >= 68 * 68 && r2 < 88 * 88);
-               }
-               else if (id == MUI_TEXTURE_SWAP)
-               {
-                  /* Rotate the lower arrow into the upper half. */
-                  int ax = dy < 0 ? dx : -dx;
-                  int ay = abs(abs(dy) - 48);
-                  coverage += (ax >= -96 && ax < 60 && ay < 13)
-                        || (ax >= 52 && ax + ay < 100);
                }
                else if (id == MUI_TEXTURE_LEFT_STICK || id == MUI_TEXTURE_RIGHT_STICK)
                {
