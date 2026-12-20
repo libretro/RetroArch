@@ -105,6 +105,15 @@ static size_t dir_list_stem_len(const char *path, size_t len)
    return len;
 }
 
+/* A dot ends the stem only if no later dot or separator follows. */
+static bool dir_list_extension_tail(const char *s)
+{
+   for (; *s; s++)
+      if (*s == '.' || dir_list_is_separator(*s))
+         return false;
+   return true;
+}
+
 static int qstrcmp_plain_noext(const void *a_, const void *b_)
 {
    const struct string_list_elem *a = (const struct string_list_elem*)a_;
@@ -113,11 +122,10 @@ static int qstrcmp_plain_noext(const void *a_, const void *b_)
    const char *y = b->data;
    size_t i = 0, start = 0;
    int rv;
-   size_t la, lb;
 
    /* A mismatch before the first dot in a component decides the
     * order immediately. Otherwise the last shared dot might end
-    * either stem, so compare the suffixes starting there. */
+    * either stem, so check for later dots or separators. */
    for (;; i++)
    {
       int cx = (unsigned char)x[i];
@@ -126,6 +134,9 @@ static int qstrcmp_plain_noext(const void *a_, const void *b_)
       {
          if (cx == '.' || cy == '.')
             break;
+         /* Both bytes below 0x40 (e.g. digits) need no case folding. */
+         if (!start && (cx | cy) < 0x40)
+            return cx - cy;
          rv = tolower(cx) - tolower(cy);
          if (rv)
          {
@@ -141,17 +152,20 @@ static int qstrcmp_plain_noext(const void *a_, const void *b_)
       else if (dir_list_is_separator(cx))
          start = 0;
    }
-   i = start ? start - 1 : i;
    x += i;
    y += i;
-   la = dir_list_stem_len(x, strlen(x));
-   lb = dir_list_stem_len(y, strlen(y));
-   rv = dir_list_casecmp(x, y, la < lb ? la : lb);
-   if (rv != 0)
-      return rv;
-   if (la != lb)
-      return (la < lb) ? -1 : 1;
-   return 0;
+   if (start)
+   {
+      bool end_x = dir_list_extension_tail(x);
+      bool end_y = dir_list_extension_tail(y);
+      if (end_x || end_y)
+         return (int)end_y - (int)end_x;
+   }
+   if (*x == '.' && dir_list_extension_tail(x + 1))
+      return *y ? -1 : 0;
+   if (*y == '.' && dir_list_extension_tail(y + 1))
+      return *x ? 1 : 0;
+   return tolower((unsigned char)*x) - tolower((unsigned char)*y);
 }
 
 static int qstrcmp_dir(const void *a_, const void *b_)
