@@ -9369,17 +9369,23 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
 
 /* Back and Search are always present when the bar is visible.
  * Its bounds do not depend on the selected entry's extra actions. */
-static bool xmb_action_bar_visible(const xmb_handle_t *xmb)
+static bool xmb_action_bar_check_visible(const xmb_handle_t *xmb,
+      bool controls_bar_known)
 {
    retro_time_t now;
    if (!xmb->action_bar_active || xmb->show_fullscreen_thumbnails
-         || xmb->show_screensaver || !xmb_controls_bar(xmb))
+         || xmb->show_screensaver || (!controls_bar_known && !xmb_controls_bar(xmb)))
       return false;
    now = menu_driver_get_current_time();
    return now >= xmb->action_bar_last_activity
          && now - xmb->action_bar_last_activity < XMB_ACTION_BAR_TIMEOUT
          && !menu_input_dialog_get_display_kb()
          && !*MENU_STATE_TEXT(menu_state_get_ptr()->driver_data);
+}
+
+static bool xmb_action_bar_visible(const xmb_handle_t *xmb)
+{
+   return xmb_action_bar_check_visible(xmb, false);
 }
 
 static int xmb_action_bar_height(const xmb_handle_t *xmb, unsigned dims)
@@ -9452,12 +9458,13 @@ static void xmb_action_bar_update(xmb_handle_t *xmb, unsigned dims)
       xmb->controls_input = 2;
    if (xmb_controls_bar(xmb))
    {
-      int bar_y = xmb_action_bar_top(xmb, dims);
-      bool mouse_hover = xmb->pointer.type == MENU_POINTER_MOUSE
+      bool visible = xmb_action_bar_check_visible(xmb, true);
+      int height = (int)VIDEO_SCALE_H(dims);
+      bool mouse_hover = visible && xmb->pointer.type == MENU_POINTER_MOUSE
             && VIDEO_POS_X(xmb->pointer.pos) >= 0
             && VIDEO_POS_X(xmb->pointer.pos) < (int)VIDEO_SCALE_W(dims)
-            && VIDEO_POS_Y(xmb->pointer.pos) >= bar_y
-            && VIDEO_POS_Y(xmb->pointer.pos) < (int)VIDEO_SCALE_H(dims);
+            && VIDEO_POS_Y(xmb->pointer.pos) >= height - XMB_ACTION_BAR_HEIGHT(xmb->font_size, height)
+            && VIDEO_POS_Y(xmb->pointer.pos) < height;
       if (!xmb->action_bar_active || mouse_hover
             || (xmb->pointer.flags & (MENU_INP_PTR_FLG_ACTIVE | MENU_INP_PTR_FLG_PRESSED)))
          xmb->action_bar_last_activity = menu_driver_get_current_time();
