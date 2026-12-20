@@ -1527,9 +1527,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
    int x, y;
    enum { inset = 4, limit = 64 - inset };
    int rows = limit;
-   int left = id == MUI_TEXTURE_VISIBILITY ? 2 : inset;
-   int right = 64 - left;
-   int cols = right;
+   int cols = limit;
 
    if (id == MUI_TEXTURE_DRIVERS)
    {
@@ -1894,6 +1892,49 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          int width = y - 2;
          memset(row + 32 - width, 0xff, 2 * width * sizeof(*row));
          row[31 - width] = row[32 + width] = 0xbfffffffu;
+      }
+      return;
+   }
+
+   if (id == MUI_TEXTURE_VISIBILITY)
+   {
+      int extent = 30;
+      mui_icon_category_clear(pixels);
+      /* The pupil and its transparent ring lie entirely inside the
+       * eyelids. In each quadrant only the farther lid clips the eye. */
+      for (y = 0; y < 18; y++)
+      {
+         uint32_t *row = pixels + (32 + y) * 64;
+         int dy = 4 * y + 1;
+         int arc = dy + 60;
+         for (x = 0; x < extent; x++)
+         {
+            int dx = 4 * x + 1;
+            int r2 = dx * dx + dy * dy;
+            int step_x = 4 * (dx + 1);
+            int step_y = 4 * (dy + 1);
+            int radius2 = 24 * 24;
+            unsigned coverage;
+            if (r2 >= 46 * 46)
+            {
+               r2 = dx * dx + arc * arc;
+               radius2 = 132 * 132;
+               step_y = 4 * (arc + 1);
+               if (r2 >= radius2)
+               {
+                  extent = x;
+                  break;
+               }
+            }
+            else if (r2 >= radius2)
+               radius2 = 46 * 46;
+            coverage = 1 + (r2 + step_x < radius2) + (r2 + step_y < radius2)
+                  + (r2 + step_x + step_y < radius2);
+            if (radius2 == 46 * 46)
+               coverage = 4 - coverage;
+            row[31 - x] = row[32 + x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+         }
+         memcpy(pixels + (31 - y) * 64, row, 64 * sizeof(*row));
       }
       return;
    }
@@ -2560,7 +2601,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       case MUI_TEXTURE_LIGHTGUN:
 #endif
       case MUI_TEXTURE_MOUSE:
-      case MUI_TEXTURE_VISIBILITY:
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
@@ -2569,17 +2609,16 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          break;
    }
 
-   /* The eye extends two pixels farther sideways than the other masks.
-    * Transparent mask texels still carry white RGB. */
+   /* Transparent mask texels still carry white RGB. */
    for (x = 0; x < inset * 64; x++)
       pixels[x] = pixels[limit * 64 + x] = 0x00ffffffu;
 
    for (y = inset; y < rows; y++)
    {
       uint32_t *row = pixels + y * 64;
-      memcpy(row, pixels, left * sizeof(*row));
-      memcpy(row + right, pixels, left * sizeof(*row));
-      for (x = left; x < cols; x++)
+      memcpy(row, pixels, inset * sizeof(*row));
+      memcpy(row + limit, pixels, inset * sizeof(*row));
+      for (x = inset; x < cols; x++)
       {
          unsigned coverage = 0;
          int sx, sy;
@@ -2623,18 +2662,10 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   int cy = MAX(abs(dy) - 32, 0);
                   coverage += dx * dx + cy * cy < 72 * 72;
                }
-               else if (id == MUI_TEXTURE_VISIBILITY)
-               {
-                  /* Eye formed by two intersecting arcs and a pupil. */
-                  int y_arc = abs(dy) + 60;
-                  int r2 = dx * dx + dy * dy;
-                  coverage += dx * dx + y_arc * y_arc < 132 * 132
-                        && (r2 >= 46 * 46 || r2 < 24 * 24);
-               }
             }
          row[x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
       }
-      for (; x < right; x++)
+      for (; x < limit; x++)
          row[x] = row[63 - x];
       if (rows == 32)
          memcpy(pixels + (63 - y) * 64, row, 64 * sizeof(*row));
