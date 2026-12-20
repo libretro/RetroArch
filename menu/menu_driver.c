@@ -4236,6 +4236,7 @@ bool menu_is_grouped_settings_page(const char *page)
    return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LATENCY_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_FRAME_THROTTLE_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
 }
 
@@ -4291,6 +4292,8 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_AUDIO_RESPECT_SILENT_MODE:
       case MENU_ENUM_LABEL_SYSTEM_BGM_ENABLE:
          return 10;
+      case MENU_ENUM_LABEL_FASTFORWARD_RATIO:
+      case MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP:
       case MENU_ENUM_LABEL_AUDIO_REWIND_MUTE:
       case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_MUTE:
       case MENU_ENUM_LABEL_AUDIO_FASTFORWARD_SPEEDUP:
@@ -4373,6 +4376,18 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_MICROPHONE_LATENCY:
 #endif
          return 23;
+
+      /* Frame Throttle shares the playback audio controls in group 11. */
+#ifdef HAVE_REWIND
+      case MENU_ENUM_LABEL_REWIND_SETTINGS:
+#endif
+      case MENU_ENUM_LABEL_FRAME_TIME_COUNTER_SETTINGS:
+         return 24;
+      case MENU_ENUM_LABEL_SLOWMOTION_RATIO:
+         return 25;
+      case MENU_ENUM_LABEL_VRR_RUNLOOP_ENABLE:
+      case MENU_ENUM_LABEL_MENU_FRAME_RATE:
+         return 26;
       default:
          return 7;
    }
