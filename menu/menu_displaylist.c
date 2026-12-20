@@ -13714,65 +13714,19 @@ unsigned menu_displaylist_build_list(
          }
          break;
       case DISPLAYLIST_DROPDOWN_LIST_SCAN_METHOD:
-         menu_entries_clear(list);
-         {
-            struct string_list *scan_method_list =
-               manual_content_scan_get_menu_scan_method_list();
-
-            if (scan_method_list)
-            {
-               unsigned current = 0;
-               unsigned i;
-
-               /* Get currently selected system name */
-               current = manual_content_scan_get_scan_method_enum();
-
-               /* Loop through names */
-               for (i = 0; i < scan_method_list->size; i++)
-               {
-                  const char *item = scan_method_list->elems[i].data;
-
-                  count += menu_entries_append_dropdown(list,
-                        item, "",
-                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_SCAN_METHOD,
-                        i, 0,
-                        current == i);
-               }
-
-               /* Clean up */
-               string_list_free(scan_method_list);
-            }
-         }
-         break;
       case DISPLAYLIST_DROPDOWN_LIST_SCAN_USE_DB:
          menu_entries_clear(list);
          {
-            struct string_list *scan_use_db_list =
-               manual_content_scan_get_menu_scan_use_db_list();
-
-            if (scan_use_db_list)
-            {
-               unsigned current = 0;
-               unsigned i;
-
-               /* Get currently selected system name */
-               current = manual_content_scan_get_scan_use_db_enum();
-
-               /* Loop through names */
-               for (i = 0; i < scan_use_db_list->size; i++)
-               {
-                  const char *item = scan_use_db_list->elems[i].data;
-
-                  count += menu_entries_append_dropdown(list,
-                        item, "",
-                        MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_SCAN_USE_DB,
-                        i, 0,
-                        current == i);
-               }
-
-               /* Clean up */
-               string_list_free(scan_use_db_list);
-            }
+            bool database = type == DISPLAYLIST_DROPDOWN_LIST_SCAN_USE_DB;
+            unsigned current = database ? manual_content_scan_get_scan_use_db_enum()
+                                        : manual_content_scan_get_scan_method_enum();
+            unsigned item = database ? MENU_SETTING_DROPDOWN_ITEM_SCAN_USE_DB
+                                     : MENU_SETTING_DROPDOWN_ITEM_SCAN_METHOD;
+            unsigned i;
+            const char *name;
+            for (i = 0; (name = manual_content_scan_choice_label(database, i)); i++)
+               count += menu_entries_append_dropdown(list, name, "",
+                     MENU_ENUM_LABEL_NO_ITEMS, item, i, 0, current == i);
          }
          break;
       case DISPLAYLIST_DROPDOWN_LIST_SCAN_DB_SELECT:

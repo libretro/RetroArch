@@ -766,50 +766,8 @@ static int scan_method_right(
       unsigned type, const char *label,
       bool wraparound)
 {
-   struct string_list *scan_method_list                            =
-      manual_content_scan_get_menu_scan_method_list();
-
-   const char *current_scan_method                                 = NULL;
-   unsigned current_index                                          = 0;
-   unsigned next_index                                             = 0;
-   unsigned i;
-   struct menu_state *menu_st = menu_state_get_ptr();
-
-   if (!scan_method_list)
-      return -1;
-
-   if (manual_content_scan_get_menu_scan_method(&current_scan_method))
-   {
-      /* Get index of currently selected system name */
-      for (i = 0; i < scan_method_list->size; i++)
-      {
-         const char *scan_method = scan_method_list->elems[i].data;
-
-         if (string_is_equal(current_scan_method, scan_method))
-         {
-            current_index = i;
-            break;
-         }
-      }
-
-      /* Increment index */
-      next_index = current_index + 1;
-      if (next_index >= scan_method_list->size)
-      {
-         next_index = 0;
-         if (!wraparound && scan_method_list->size > 0)
-            next_index = (unsigned)(scan_method_list->size - 1);
-      }
-
-   }
-
-   /* Set system name */
-   manual_content_scan_set_menu_scan_method(
-      (enum manual_content_scan_method)next_index);
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-   /* Clean up */
-   string_list_free(scan_method_list);
-
+   manual_content_scan_step_choice(false, true, wraparound);
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    return 0;
 }
 
@@ -817,48 +775,8 @@ static int scan_use_db_right(
       unsigned type, const char *label,
       bool wraparound)
 {
-   struct string_list *scan_use_db_list                            =
-      manual_content_scan_get_menu_scan_use_db_list();
-
-   const char *current_scan_use_db                                 = NULL;
-   unsigned current_index                                          = 0;
-   unsigned next_index                                             = 0;
-   unsigned i;
-   struct menu_state *menu_st = menu_state_get_ptr();
-
-   if (!scan_use_db_list)
-      return -1;
-
-   if (manual_content_scan_get_menu_scan_use_db(&current_scan_use_db))
-   {
-      /* Get index of currently selected system name */
-      for (i = 0; i < scan_use_db_list->size; i++)
-      {
-         const char *scan_use_db = scan_use_db_list->elems[i].data;
-
-         if (string_is_equal(current_scan_use_db, scan_use_db))
-         {
-            current_index = i;
-            break;
-         }
-      }
-
-      next_index = current_index + 1;
-      if (next_index >= scan_use_db_list->size)
-      {
-         next_index = 0;
-         if (!wraparound && scan_use_db_list->size > 0)
-            next_index = (unsigned)(scan_use_db_list->size - 1);
-      }
-   }
-
-   /* Set system name */
-   manual_content_scan_set_menu_scan_use_db(
-      (enum manual_content_scan_db_usage)next_index);
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-   /* Clean up */
-   string_list_free(scan_use_db_list);
-
+   manual_content_scan_step_choice(true, true, wraparound);
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    return 0;
 }
 

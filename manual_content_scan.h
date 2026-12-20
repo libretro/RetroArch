@@ -418,8 +418,10 @@ bool manual_content_scan_get_menu_core_name(const char **core_name);
 
 /* Menu utility functions */
 
-struct string_list *manual_content_scan_get_menu_scan_method_list(void);
-struct string_list *manual_content_scan_get_menu_scan_use_db_list(void);
+/* Fixed choices follow the scan enums, independent of translation. */
+const char *manual_content_scan_choice_label(bool database, unsigned index);
+void manual_content_scan_step_choice(bool database, bool forward, bool wraparound);
+
 struct string_list *manual_content_scan_get_menu_scan_db_select_list(
                const char *path_content_database, bool show_hidden_files);
 

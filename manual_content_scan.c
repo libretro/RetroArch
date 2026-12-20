@@ -1509,58 +1509,60 @@ bool manual_content_scan_get_menu_content_dir(const char **content_dir)
    return true;
 }
 
+const char *manual_content_scan_choice_label(bool database, unsigned index)
+{
+   static const enum msg_hash_enums methods[] = {
+      MENU_ENUM_LABEL_VALUE_SCAN_METHOD_AUTO,
+      MENU_ENUM_LABEL_VALUE_SCAN_METHOD_CUSTOM
+   };
+   static const enum msg_hash_enums usage[] = {
+      MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_STRICT,
+      MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_LOOSE,
+      MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_CUSTOM_DAT,
+      MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_CUSTOM_DAT_LOOSE,
+      MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_NONE
+   };
+   if (index >= (database ? ARRAY_SIZE(usage) : ARRAY_SIZE(methods)))
+      return NULL;
+   return msg_hash_to_str(database ? usage[index] : methods[index]);
+}
+
 bool manual_content_scan_get_menu_scan_method(const char **scan_method)
 {
-   if (scan_method)
-   {
-      switch (scan_settings.scan_method)
-      {
-         case MANUAL_CONTENT_SCAN_METHOD_AUTOMATIC:
-            *scan_method = msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_SCAN_METHOD_AUTO);
-            return true;
-         case MANUAL_CONTENT_SCAN_METHOD_CUSTOM:
-            *scan_method = msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_SCAN_METHOD_CUSTOM);
-            return true;
-         default:
-            break;
-      }
-   }
-   return false;
+   const char *name = manual_content_scan_choice_label(false, scan_settings.scan_method);
+   if (!scan_method || !name)
+      return false;
+   *scan_method = name;
+   return true;
 }
 
 bool manual_content_scan_get_menu_scan_use_db(const char **scan_use_db)
 {
-   if (scan_use_db)
-   {
-      switch (scan_settings.db_usage)
-      {
-         case MANUAL_CONTENT_SCAN_USE_DB_STRICT:
-            *scan_use_db = msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_STRICT);
-            return true;
-         case MANUAL_CONTENT_SCAN_USE_DB_LOOSE:
-            *scan_use_db = msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_LOOSE);
-            return true;
-         case MANUAL_CONTENT_SCAN_USE_DB_DAT_STRICT:
-            *scan_use_db = msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_CUSTOM_DAT);
-            return true;
-         case MANUAL_CONTENT_SCAN_USE_DB_DAT_LOOSE:
-            *scan_use_db = msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_CUSTOM_DAT_LOOSE);
-            return true;
-         case MANUAL_CONTENT_SCAN_USE_DB_NONE:
-            *scan_use_db = msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_NONE);
-            return true;
-         default:
-            break;
-      }
-   }
-   return false;
+   const char *name = manual_content_scan_choice_label(true, scan_settings.db_usage);
+   if (!scan_use_db || !name)
+      return false;
+   *scan_use_db = name;
+   return true;
+}
+
+void manual_content_scan_step_choice(bool database, bool forward, bool wraparound)
+{
+   unsigned last = database ? (unsigned)MANUAL_CONTENT_SCAN_USE_DB_NONE
+                            : (unsigned)MANUAL_CONTENT_SCAN_METHOD_CUSTOM;
+   unsigned index = database ? (unsigned)scan_settings.db_usage
+                             : (unsigned)scan_settings.scan_method;
+
+   if (index > last)
+      index = 0;
+   else if (forward)
+      index = index < last ? index + 1 : (wraparound ? 0 : last);
+   else
+      index = index ? index - 1 : (wraparound ? last : 0);
+
+   if (database)
+      manual_content_scan_set_menu_scan_use_db((enum manual_content_scan_db_usage)index);
+   else
+      manual_content_scan_set_menu_scan_method((enum manual_content_scan_method)index);
 }
 
 unsigned manual_content_scan_get_scan_db_select_enum(void)
@@ -1667,76 +1669,6 @@ bool manual_content_scan_get_menu_core_name(const char **core_name)
 }
 
 /* Menu utility functions */
-
-
-struct string_list *manual_content_scan_get_menu_scan_method_list(void)
-{
-   union string_list_elem_attr attr;
-   struct string_list *name_list = string_list_new();
-
-   /* Sanity check */
-   if (!name_list)
-      return NULL;
-
-   attr.i = 0;
-
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_SCAN_METHOD_AUTO), attr))
-      goto error;
-
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_SCAN_METHOD_CUSTOM), attr))
-      goto error;
-
-   return name_list;
-
-error:
-   if (name_list)
-      string_list_free(name_list);
-   return NULL;
-
-}
-
-struct string_list *manual_content_scan_get_menu_scan_use_db_list(void)
-{
-   union string_list_elem_attr attr;
-   struct string_list *name_list = string_list_new();
-
-   /* Sanity check */
-   if (!name_list)
-      return NULL;
-
-   attr.i = 0;
-
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_STRICT), attr))
-      goto error;
-
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_LOOSE), attr))
-      goto error;
-
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_CUSTOM_DAT), attr))
-      goto error;
-
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_CUSTOM_DAT_LOOSE), attr))
-      goto error;
-
-   if (!string_list_append(name_list, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_SCAN_USE_DB_NONE), attr))
-      goto error;
-
-   return name_list;
-
-error:
-   if (name_list)
-      string_list_free(name_list);
-   return NULL;
-
-}
-
 
 struct string_list *manual_content_scan_get_menu_scan_db_select_list(
                const char *path_content_database, bool show_hidden_files)
