@@ -470,8 +470,126 @@ def browser_paths(name):
         yield from playback_paths("menu_record.png")
 
 
+def gear(cx, cy, radius, hole, phase):
+    # Six teeth with concentric tips, roots and hub.
+    outline = []
+    for tooth in range(6):
+        t = phase + tooth*2/3
+        outline.extend(arc(cx, cy, radius, t-0.137, t+0.137, 8))
+        outline.extend(arc(cx, cy, radius*0.81, t+0.177, t+2/3-0.177, 12))
+    yield outline
+    yield arc(cx, cy, hole, 0, 4, 80)[:-1]
+
+
+def dashed_tab():
+    # Space the dashes by distance along the curve, including corners.
+    from bisect import bisect_right
+    from math import hypot
+    path = media_tab()
+    lengths = [0]
+    edges = []
+    for (x, y), (u, v) in zip(path, path[1:]+path[:1]):
+        length = hypot(u-x, v-y)
+        if length:
+            edges.append((x, y, (u-x)/length, (v-y)/length))
+            lengths.append(lengths[-1]+length)
+
+    period = lengths[-1]/24
+    for i in range(24):
+        left, right = [], []
+        for j in range(13):
+            d = (i+0.125+j/16)*period
+            k = bisect_right(lengths, d)-1
+            x, y, dx, dy = edges[k]
+            x += dx*(d-lengths[k])
+            y += dy*(d-lengths[k])
+            left.append((x-4*dy, y+4*dx))
+            right.append((x+4*dy, y-4*dx))
+        yield left + right[::-1]
+
+
+def rocket_paths():
+    yield (curve((83.7, 153), (83.7, 91), (125, 64), (192, 64))
+           + curve((192, 64), (187, 131), (157, 173), (103.5, 173)))
+    yield arc(152.5, 99, 10, 0, 4, 48)[:-1]
+    yield (curve((64, 128), (70, 113), (79, 103), (93, 99))
+           + curve((93, 99), (87, 108), (84, 117), (81, 128)))
+    yield (curve((128, 192), (143, 184), (152, 174), (156.5, 160))
+           + curve((156.5, 160), (147, 167), (139, 171), (129, 175)))
+    yield (curve((69, 187), (74, 168), (81, 160), (89, 168))
+           + curve((89, 168), (97, 176), (88, 182), (69, 187)))
+
+
+def navigation_paths(name):
+    from math import cos, sin, pi
+    if name not in ("core.png", "database.png", "add.png"):
+        yield media_tab()
+    if name == "retroarch.png":
+        half = [(116.3, 97.3), (103.7, 82.8), (93, 82.8), (105, 97.3),
+                (78.8, 97.3), (73.3, 119), (55.3, 119), (60.7, 97.3),
+                (50, 97.3), (40, 137), (69, 137), (65.4, 151.5),
+                (92, 151.5), (73.2, 173.2), (89.6, 173.2), (107.5, 151.5)]
+        yield half + mirrored(half)
+        for x in (89, 149):
+            yield box(x, 108, 18, 18)
+    elif name == "settings.png":
+        yield from gear(108.8, 107.2, 51.2, 27.2, 1)
+        yield from gear(164.5, 167.8, 32, 15.2, 0.94)
+    elif name == "history.png":
+        for radius in (84, 76):
+            yield arc(128, 128, radius, 0, 4, 160)[:-1]
+        yield (arc(128, 64, 4, 2, 4) + [(132, 118.34)]
+               + arc(160, 96, 4, 2.5, 4.5, 24)
+               + arc(128, 128, 12, -0.284, 2.784, 56))
+        yield arc(128, 128, 4, 0, 4, 32)[:-1]
+    elif name == "favorites.png":
+        yield [(128+r*sin(i*pi/5), 128-r*cos(i*pi/5))
+               for i in range(10) for r in [36 if i%2 else 80]]
+    elif name == "add.png":
+        yield from dashed_tab()
+        yield rounded_cross(128, 128, 48, 4, False)
+    elif name == "database.png":
+        # Stack three elliptical drum sections. Only the top face
+        # curves upward, the others follow the preceding lower rim.
+        for y in (80, 120, 160):
+            top = arc(128, y, 64, 2, 4 if y == 80 else 0, 48)
+            bottom = arc(128, y+16, 64, 0, 2, 48)
+            offset = 0 if y == 80 else -8
+            yield ([(x, y+offset+(v-y)/4) for x, v in top]
+                   + [(x, y+16+(v-y-16)/4) for x, v in bottom])
+    elif name == "core.png":
+        yield from rocket_paths()
+    elif name == "default.png":
+        for path in rocket_paths():
+            yield [(128+(x-128)*0.8125, 128+(y-128)*0.8125) for x, y in path]
+    elif name == "netplay.png":
+        yield (arc(128, 112, 64, 2.08, 3.92, 72)
+               + arc(192, 120, 16, 3, 4) + arc(192, 136, 16, 0, 1)
+               + [(155, 181)] + arc(148, 184, 8, -0.25, 1)
+               + arc(136, 184, 8, 1, 3) + [(146, 176), (176, 146)]
+               + arc(128, 112, 48, 4, 2, 64) + [(80, 152)]
+               + arc(64, 136, 16, 1, 2) + arc(64, 120, 16, 2, 3))
+    elif name == "lakka.png":
+        yield arc(128, 84, 28, 0, 4, 72)[:-1]
+        yield arc(128, 132, 28, -0.46, 2.46, 60) + arc(128, 84, 36, 1.4, 0.6)
+        leaf = (arc(96, 108, 28, 1.09, 2.91, 40) + [(92, 84)]
+                + arc(128, 84, 36, 2, 1.54) + arc(128, 132, 36, 2.46, 2))
+        yield leaf
+        yield mirrored(leaf)
+        base = (arc(96, 156, 28, 2, 2.45) + arc(96, 108, 36, 1.4, 1.06)
+                + arc(128, 132, 36, 1.79, 1.12) + arc(96, 156, 28, 0.27, 1)
+                + [(68, 184)])
+        yield base
+        yield mirrored(base)
+        yield [(128, 172), (136, 183)] + arc(128, 196, 8, 0, 2) + [(120, 183)]
+
+
 def asset_paths(name):
-    if name in ("file.png", "folder.png", "menu_browser.png", "zip.png",
+    if name in ("retroarch.png", "settings.png", "history.png", "favorites.png",
+                "add.png", "core.png", "database.png", "netplay.png", "lakka.png",
+                "default.png"):
+        paths = navigation_paths(name)
+    elif name in ("file.png", "folder.png", "menu_browser.png", "zip.png",
                 "image.png", "music.png", "movie.png", "menu_video.png",
                 "disc.png", "images.png", "musics.png", "movies.png"):
         paths = browser_paths(name)
