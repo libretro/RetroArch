@@ -471,7 +471,7 @@ static void test_config_file_stream_matches_from_string(void)
     * sizes that cross every line boundary (1 and 7 bytes) plus one
     * larger than the whole text, and require the entry list to
     * match from_string exactly.  The window logic (tail retention,
-    * NUL displacement, slide-back) has its off-by-ones exercised
+    * line termination) has its off-by-ones exercised
     * hardest by the 1-byte case. */
    static const char *cfgtext =
          "alpha = \"1\"\n"
@@ -1863,6 +1863,34 @@ static void test_config_quoted_values_round_trip(void)
    printf("[SUCCESS] %u quoted values round-trip\n", checked);
 }
 
+static void test_stream_large_packet(void)
+{
+   static char text[32768];
+   config_file_stream_t *st = config_file_stream_new(NULL);
+   config_file_t *conf;
+   char *value;
+   size_t i;
+   memset(text, 'x', sizeof(text));
+   memcpy(text, "a = 1\nb = ", 10);
+   memcpy(text + 16383, "\nc = 3\nd = 4", 12);
+   text[16395] = '\0';
+   if (!st || !config_file_stream_push(st, text, sizeof(text)))
+      abort();
+   conf = config_file_stream_finish(st);
+   if (!conf || !(value = config_take_string(conf, "b"))
+         || strlen(value) != 16373)
+      abort();
+   for (i = 0; i < 16373; i++)
+      if (value[i] != 'x')
+         abort();
+   free(value);
+   value = config_take_string(conf, "d");
+   if (!value || strcmp(value, "4"))
+      abort();
+   free(value);
+   config_file_free(conf);
+}
+
 static void test_pooled_parse(void)
 {
    unsigned mode;
@@ -1953,6 +1981,7 @@ int main(void)
    test_config_file_per_config_io();
    test_config_file_append_conf_tail_matrix();
    test_config_get_config_path_pathless();
+   test_stream_large_packet();
    test_pooled_parse();
    test_config_file_dump_after_take_string();
    test_config_set_string_overwrite();

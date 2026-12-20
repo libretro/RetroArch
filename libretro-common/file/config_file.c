@@ -1546,12 +1546,9 @@ config_file_t *config_file_new_take_string(char *from_string,
 
 /* Streaming (push) parser - see the contract in config_file.h.
  *
- * The window buffer accumulates pushed bytes; every push parses the
- * complete lines it can see and slides the unconsumed tail back to
- * the front, so residency is bounded by the longest line plus the
- * largest packet rather than the file.  Bytes are copied exactly
- * once (packet -> window), the same total copy cost as the slurp
- * path's read into its buffer.  Parsing goes through
+ * Copy through the last newline of each slice, parse, then reuse
+ * the window for the remaining bytes. Only an incomplete line must
+ * survive across pushes. Parsing goes through
  * config_file_parse_buffer, the identical line loop behind every
  * other entry point, so streamed output cannot drift from slurped
  * output. */
@@ -1593,12 +1590,58 @@ config_file_stream_t *config_file_stream_new(const char *path)
    return st;
 }
 
+static bool config_file_stream_copy(config_file_stream_t *stream,
+      const char *data, size_t len)
+{
+   size_t need;
+   /* Grow the window to hold tail + packet + NUL. The total is checked
+    * before the capacity comparison: a sum that wrapped would compare
+    * small, pass, and leave the memcpy below writing len bytes into a
+    * window sized for the wrapped value. */
+   if (len > ((size_t)-1) - stream->len - 1)
+   {
+      stream->oom = true;
+      return false;
+   }
+   need = stream->len + len + 1;
+   if (need > stream->cap)
+   {
+      size_t new_cap = (stream->cap > 0) ? stream->cap : 512;
+      char *new_win;
+      /* Leave room for a partial line and terminator alongside
+       * a 4 KiB read. Resume power-of-two growth for longer lines. */
+      if (need > 2048 && need <= 4096 + 128)
+         new_cap = 4096 + 128;
+      else if (new_cap == 4096 + 128)
+         new_cap = 4096;
+      while (new_cap < need)
+      {
+         if (new_cap > ((size_t)-1) / 2)
+         {
+            stream->oom = true;
+            return false;
+         }
+         new_cap *= 2;
+      }
+      if (!(new_win = (char*)realloc(stream->win, new_cap)))
+      {
+         stream->oom = true;
+         return false;
+      }
+      stream->win = new_win;
+      stream->cap = new_cap;
+   }
+
+   memcpy(stream->win + stream->len, data, len);
+   stream->len += len;
+   stream->win[stream->len] = '\0';
+   return true;
+}
+
 bool config_file_stream_push(config_file_stream_t *stream,
       const void *data, size_t len)
 {
-   size_t need;
-   size_t cut;
-   const char *nl;
+   const char *src = (const char*)data;
 
    if (!stream || stream->oom)
       return false;
@@ -1627,81 +1670,42 @@ bool config_file_stream_push(config_file_stream_t *stream,
       }
    }
 
-   /* Grow the window to hold tail + packet + NUL. The total is checked
-    * before the capacity comparison: a sum that wrapped would compare
-    * small, pass, and leave the memcpy below writing len bytes into a
-    * window sized for the wrapped value. */
-   if (len > ((size_t)-1) - stream->len - 1)
+   while (len)
    {
-      stream->oom = true;
-      return false;
-   }
-   need = stream->len + len + 1;
-   if (need > stream->cap)
-   {
-      size_t new_cap = (stream->cap > 0) ? stream->cap : 512;
-      char *new_win;
-      while (new_cap < need)
+      size_t slice = len > 4096 ? 4096 : len;
+      size_t cut   = slice;
+      /* The retained prefix cannot contain a newline. Scan only
+       * new bytes, before copying, so the tail never needs moving. */
+      if (slice >= 256 && !memchr(src, '\n', slice))
       {
-         if (new_cap > ((size_t)-1) / 2)
+         /* A long line can span many slices. Copy the rest of it
+          * in one go, growing the window only once. */
+         const char *end = (const char*)memchr(src + slice, '\n', len - slice);
+         if (!end)
+            return config_file_stream_copy(stream, src, len);
+         slice = cut = (size_t)(end - src) + 1;
+      }
+      else
+         while (cut && src[cut - 1] != '\n')
+            cut--;
+      if (cut)
+      {
+         if (!config_file_stream_copy(stream, src, cut))
+            return false;
+         if (config_file_parse_buffer(stream->conf, stream->win,
+               0, NULL, 0) != 0)
          {
             stream->oom = true;
             return false;
          }
-         new_cap *= 2;
+         stream->len = 0;
       }
-      if (!(new_win = (char*)realloc(stream->win, new_cap)))
-      {
-         stream->oom = true;
+      if (slice > cut && !config_file_stream_copy(stream,
+            src + cut, slice - cut))
          return false;
-      }
-      stream->win = new_win;
-      stream->cap = new_cap;
+      src += slice;
+      len -= slice;
    }
-
-   memcpy(stream->win + stream->len, data, len);
-   stream->len            += len;
-   stream->win[stream->len] = '\0';
-
-   /* Parse every complete line in the window.  memrchr is not
-    * C89/MSVC, so find the last newline by scanning the packet we
-    * just appended backwards - any newline in the retained tail
-    * would have been consumed by the push that retained it. */
-   cut = stream->len;
-   nl  = NULL;
-   while (cut > stream->len - len)
-   {
-      if (stream->win[cut - 1] == '\n')
-      {
-         nl = &stream->win[cut - 1];
-         break;
-      }
-      cut--;
-   }
-   if (nl)
-   {
-      /* Terminate the parseable prefix just past its final
-       * newline, remembering the tail byte that NUL displaces.
-       * config_file_parse_buffer stops at the NUL; the parsed
-       * prefix is then dead and the tail slides to the front. */
-      size_t head = (size_t)(nl - stream->win) + 1;
-      char saved  = stream->win[head];
-      stream->win[head] = '\0';
-
-      if (config_file_parse_buffer(stream->conf, stream->win,
-            0, NULL, 0) != 0)
-      {
-         stream->oom = true;
-         return false;
-      }
-
-      stream->win[head] = saved;
-      stream->len      -= head;
-      if (stream->len)
-         memmove(stream->win, stream->win + head, stream->len);
-      stream->win[stream->len] = '\0';
-   }
-
    return true;
 }
 
