@@ -9475,10 +9475,24 @@ static unsigned menu_displaylist_parse_input_device_names(
    return count;
 }
 
+/* Both input description dropdowns have a fixed upper bound on the
+ * number of rows. Claim their space once and pack the strings locally. */
+static char *menu_displaylist_input_rows(size_t count)
+{
+   size_t bytes = count * NAME_MAX_LENGTH;
+   char *rows = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
+         NULL, bytes);
+   if (rows)
+      menu_displaylist_setting_lend.used += bytes;
+   return rows;
+}
+
 static int menu_displaylist_parse_input_description_list(
       menu_displaylist_info_t *info, settings_t *settings)
 {
    size_t i, j;
+   char fallback[NAME_MAX_LENGTH];
+   char *rows;
    char entry_lbl[21];
    const char *entry_lbl_row;
    unsigned user_idx;
@@ -9518,6 +9532,8 @@ static int menu_displaylist_parse_input_description_list(
          MENU_SETTING_DROPDOWN_ITEM_INPUT_DESCRIPTION,
          0, RARCH_UNMAPPED, current_remap_idx == RARCH_UNMAPPED);
 
+   rows = menu_displaylist_input_rows(RARCH_CUSTOM_BIND_LIST_END);
+
    /* Loop over core input definitions */
    for (j = 0; j < RARCH_CUSTOM_BIND_LIST_END; j++)
    {
@@ -9530,33 +9546,17 @@ static int menu_displaylist_parse_input_description_list(
        * this button */
       if (input_desc_btn && *input_desc_btn)
       {
-         char input_description[NAME_MAX_LENGTH];
-         char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
-               input_description, sizeof(input_description));
-         /* > Up to RARCH_FIRST_CUSTOM_BIND, inputs
-          *   are buttons - description can be used
-          *   directly
-          * > Above RARCH_FIRST_CUSTOM_BIND, inputs
-          *   are analog axes - have to add +/-
-          *   indicators */
-         size_t _len = strlcpy(row, input_desc_btn,
-               sizeof(input_description));
+         char *row = rows ? rows : fallback;
+         size_t len = strlcpy(row, input_desc_btn, sizeof(fallback));
          if (i >= RARCH_FIRST_CUSTOM_BIND)
          {
-            /* strlcpy() returns the description's own length: a long
-             * one leaves room for the sign only at the buffer's end */
-            if (_len > sizeof(input_description) - 2)
-               _len = sizeof(input_description) - 2;
-            if ((i % 2) == 0)
-               row[  _len] = '+';
-            else
-               row[  _len] = '-';
-            row   [++_len] = '\0';
+            if (len > sizeof(fallback) - 2)
+               len = sizeof(fallback) - 2;
+            row[len++] = (i & 1) ? '-' : '+';
+            row[len] = '\0';
          }
-
-         if (!*row)
-            continue;
-         menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, _len);
+         if (rows)
+            rows += len < sizeof(fallback) ? len + 1 : sizeof(fallback);
 
          count += menu_entries_append_dropdown(info->list, row, entry_lbl_row,
                MENU_ENUM_LABEL_INPUT_DESCRIPTION,
@@ -9594,6 +9594,7 @@ static int menu_displaylist_parse_input_description_kbd_list(
       file_list_t *info_list, unsigned info_type, settings_t *settings)
 {
    size_t i;
+   char *rows;
    size_t prefix_len = 0;
    const char *format, *placeholder;
    char entry_lbl[21];
@@ -9631,6 +9632,8 @@ static int menu_displaylist_parse_input_description_kbd_list(
             <= NAME_MAX_LENGTH)
       prefix_len = placeholder - format;
 
+   rows = menu_displaylist_input_rows(RARCH_MAX_KEYS);
+
    /* Loop over keyboard keys */
    for (i = 0; i < RARCH_MAX_KEYS; i++)
    {
@@ -9643,8 +9646,7 @@ static int menu_displaylist_parse_input_description_kbd_list(
       if (!key_label || !*key_label)
          continue;
 
-      row = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
-            input_description, sizeof(input_description));
+      row = rows ? rows : input_description;
       if (key_id == RETROK_FIRST)
          _len = strlcpy_lit(row, RARCH_NO_BIND, sizeof(input_description));
       else if (prefix_len)
@@ -9656,7 +9658,8 @@ static int menu_displaylist_parse_input_description_kbd_list(
       }
       else
          _len = snprintf(row, sizeof(input_description), format, key_label);
-      menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, _len);
+      if (rows)
+         rows += _len < sizeof(input_description) ? _len + 1 : sizeof(input_description);
 
       /* Add menu entry */
       count += menu_entries_append_dropdown(info_list, row, entry_lbl_row,
