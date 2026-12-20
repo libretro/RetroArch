@@ -50,7 +50,7 @@ typedef struct archive_member
    uint8_t *decoded;
 } member_t;
 
-typedef struct
+typedef struct file_archive_layer
 {
    char root[PATH_MAX_LENGTH];
    size_t prefix;
@@ -87,7 +87,7 @@ typedef struct
    uint8_t *owned;
 } lease_t;
 
-static layer_t *layers[2];
+static file_archive_batch_t mounts;
 static retro_atomic_int_t busy, active;
 
 /* Protect layer publication, reference acquisition and cache metadata.
@@ -178,9 +178,10 @@ static void publish_layer(unsigned slot, layer_t *l)
 {
    layer_t *old;
    enter_layers();
-   old = layers[slot];
-   layers[slot] = l;
-   retro_atomic_store_release_int(&active, layers[0] || layers[1]);
+   old = mounts.layers[slot];
+   mounts.layers[slot] = l;
+   retro_atomic_store_release_int(&active,
+         mounts.layers[0] || mounts.layers[1]);
    leave_layers();
    drop_layer(old);
 }
@@ -378,14 +379,34 @@ fail:
    return NULL;
 }
 
-static layer_t *lookup_root(const char *path, char *buf,
+void file_archive_batch_begin(file_archive_batch_t *batch)
+{
+   unsigned i;
+   enter_layers();
+   *batch = mounts;
+   for (i = 0; i < ARRAY_SIZE(batch->layers); i++)
+      if (batch->layers[i])
+         retro_atomic_fetch_add_int(&batch->layers[i]->refs, 1);
+   leave_layers();
+}
+
+void file_archive_batch_end(file_archive_batch_t *batch)
+{
+   unsigned i;
+   for (i = 0; i < ARRAY_SIZE(batch->layers); i++)
+      drop_layer(batch->layers[i]);
+}
+
+static layer_t *lookup_root(const file_archive_batch_t *batch,
+      const char *path, char *buf,
       const char **relative, size_t *length)
 {
    unsigned i;
    layer_t *l = NULL;
+   const file_archive_batch_t *roots = batch ? batch : &mounts;
    const char *key = path;
    size_t j, n;
-   if (!retro_atomic_load_acquire_int(&active) || !path ||
+   if ((!batch && !retro_atomic_load_acquire_int(&active)) || !path ||
          (n = strlen(path)) >= PATH_MAX_LENGTH - 2)
       return NULL;
    /* Borrow normalized paths for the duration of this lookup. */
@@ -398,17 +419,21 @@ static layer_t *lookup_root(const char *path, char *buf,
       buf[n] = '\0';
       key = buf;
    }
-   enter_layers();
-   for (i = 0; i < 2; i++)
+   if (!batch)
+      enter_layers();
+   for (i = 0; i < ARRAY_SIZE(roots->layers); i++)
    {
-      layer_t *p = layers[i];
+      layer_t *p = roots->layers[i];
       if (p && n >= p->prefix && (!key[p->prefix] || key[p->prefix] == '/')
             && !memcmp(key, p->root, p->prefix) && (!l || p->prefix > l->prefix))
          l = p;
    }
-   if (l)
-      retro_atomic_fetch_add_int(&l->refs, 1);
-   leave_layers();
+   if (!batch)
+   {
+      if (l)
+         retro_atomic_fetch_add_int(&l->refs, 1);
+      leave_layers();
+   }
    if (l)
    {
       size_t off = l->prefix + (n > l->prefix);
@@ -447,7 +472,7 @@ bool file_archive_only_dir(const char *path)
    char buf[PATH_MAX_LENGTH];
    const char *key;
    size_t key_len;
-   layer_t *l = lookup_root(path, buf, &key, &key_len);
+   layer_t *l = lookup_root(NULL, path, buf, &key, &key_len);
    bool only = false;
    if (l)
    {
@@ -471,7 +496,7 @@ int file_archive_stat(const char *path, int64_t *size)
    char buf[PATH_MAX_LENGTH];
    const char *key;
    size_t key_len;
-   layer_t *l = lookup_root(path, buf, &key, &key_len);
+   layer_t *l = lookup_root(NULL, path, buf, &key, &key_len);
    int flags = 0;
    if (l)
    {
@@ -503,7 +528,7 @@ struct string_list *file_archive_children(const char *path, bool hidden)
    char buf[PATH_MAX_LENGTH];
    const char *key;
    size_t n;
-   layer_t *l = lookup_root(path, buf, &key, &n);
+   layer_t *l = lookup_root(NULL, path, buf, &key, &n);
    struct string_list *list = NULL;
    if (l)
    {
@@ -569,7 +594,7 @@ static void unlink_idle(layer_t *l, member_t *m)
    l->idle -= (size_t)m->entry->size;
 }
 
-static void release_lease(lease_t *h)
+static void release_lease(lease_t *h, const file_archive_batch_t *batch)
 {
    layer_t *l = h->layer;
    unsigned slot = h->pinned;
@@ -592,12 +617,13 @@ static void release_lease(lease_t *h)
    }
    if (h->owned)
       free(h->owned);
-   drop_layer(l);
+   if (!batch)
+      drop_layer(l);
 }
 
 void file_archive_release(void *handle)
 {
-   release_lease((lease_t*)handle);
+   release_lease((lease_t*)handle, NULL);
    free(handle);
 }
 
@@ -662,12 +688,12 @@ static uint8_t *pin_decoded(lease_t *h, unsigned i, void **inflater)
 
 
 static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
-      lease_t *local)
+      lease_t *local, const file_archive_batch_t *batch)
 {
    char buf[PATH_MAX_LENGTH];
    const char *key;
    size_t key_len;
-   layer_t *l = lookup_root(path, buf, &key, &key_len);
+   layer_t *l = lookup_root(batch, path, buf, &key, &key_len);
    lease_t *h = local;
    unsigned i;
    member_t *m;
@@ -677,7 +703,8 @@ static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
    i = find_member(l, key, key_len);
    if (i == l->count || (!h && !(h = (lease_t*)malloc(sizeof(*h)))))
    {
-      drop_layer(l);
+      if (!batch)
+         drop_layer(l);
       return NULL;
    }
    h->layer  = l;
@@ -720,7 +747,7 @@ static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
       }
       rinflate_free(inflater);
    }
-   release_lease(h);
+   release_lease(h, batch);
    if (!local)
       free(h);
    return NULL;
@@ -728,20 +755,27 @@ static lease_t *acquire_lease(const char *path, uint8_t **data, uint64_t *size,
 
 void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size)
 {
-   return acquire_lease(path, data, size, NULL);
+   return acquire_lease(path, data, size, NULL, NULL);
 }
 
-bool file_archive_visit(const char *path,
+bool file_archive_batch_visit(const file_archive_batch_t *batch,
+      const char *path,
       void (*visit)(const uint8_t *data, size_t size, void *ud), void *ud)
 {
    lease_t local;
    uint8_t *data;
    uint64_t size;
-   if (!visit || !acquire_lease(path, &data, &size, &local))
+   if (!visit || !acquire_lease(path, &data, &size, &local, batch))
       return false;
    visit(data, (size_t)size, ud);
-   release_lease(&local);
+   release_lease(&local, batch);
    return true;
+}
+
+bool file_archive_visit(const char *path,
+      void (*visit)(const uint8_t *data, size_t size, void *ud), void *ud)
+{
+   return file_archive_batch_visit(NULL, path, visit, ud);
 }
 
 /* A delta is a recipe for the exact new ZIP, including its central
@@ -1177,7 +1211,7 @@ bool file_archive_mounted(unsigned slot)
 {
    bool mounted;
    enter_layers();
-   mounted = slot < 2 && layers[slot] != NULL;
+   mounted = slot < 2 && mounts.layers[slot] != NULL;
    leave_layers();
    return mounted;
 }
@@ -1210,7 +1244,7 @@ static layer_t *retain_slot(unsigned slot)
    if (slot >= 2)
       return NULL;
    enter_layers();
-   l = layers[slot];
+   l = mounts.layers[slot];
    if (l)
       retro_atomic_fetch_add_int(&l->refs, 1);
    leave_layers();

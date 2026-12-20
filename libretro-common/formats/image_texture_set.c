@@ -211,6 +211,7 @@ typedef struct
    struct texture_image *imgs;
    const image_texture_request_t *req;
 #ifdef HAVE_ASSET_MOUNTS
+   file_archive_batch_t batch;
    bool archive_only;
 #endif
 } image_texture_load_set_t;
@@ -276,7 +277,8 @@ static void image_texture_load_one(unsigned i, void *ud)
       image_set_png_t png;
       png.img = img;
       png.req = set->req;
-      if (file_archive_visit(set->paths[i], image_set_decode_png, &png))
+      if (file_archive_batch_visit(&set->batch, set->paths[i],
+               image_set_decode_png, &png))
          return;
    }
 #endif
@@ -325,6 +327,8 @@ void image_texture_load_set_split(const char *const *paths,
    set.req   = req;
 #ifdef HAVE_ASSET_MOUNTS
    set.archive_only = image_set_archive_only(paths, n);
+   if (set.archive_only)
+      file_archive_batch_begin(&set.batch);
 #endif
    if (head)
    {
@@ -332,15 +336,16 @@ void image_texture_load_set_split(const char *const *paths,
          head = n;
       image_texture_set_run_ex(head, image_texture_load_one, &set,
             data_transfer_pool_flush);
-      if (head == n)
-      {
-         if (work)
-            work(ud);
-         return;
-      }
       set.paths += head;
       set.imgs  += head;
    }
-   image_texture_set_run_internal(n - head, image_texture_load_one, &set,
-         data_transfer_pool_flush, work, ud);
+   if (head < n)
+      image_texture_set_run_internal(n - head, image_texture_load_one, &set,
+            data_transfer_pool_flush, work, ud);
+   else if (work)
+      work(ud);
+#ifdef HAVE_ASSET_MOUNTS
+   if (set.archive_only)
+      file_archive_batch_end(&set.batch);
+#endif
 }

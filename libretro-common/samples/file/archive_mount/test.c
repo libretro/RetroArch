@@ -228,6 +228,11 @@ static void unmount_during_visit(const uint8_t *data, size_t size, void *ud)
    assert(size == strlen(expected) && !memcmp(data, expected, size));
 }
 
+static void check_batch_data(const uint8_t *data, size_t size, void *ud)
+{
+   assert(size == 3 && !memcmp(data, ud, size));
+}
+
 static void check_cache(void)
 {
    uint8_t *a, *b, *other;
@@ -435,7 +440,20 @@ int main(void)
    assert(path_is_directory("assets/menu"));
    old = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
    assert(old);
-   install_ranges();
+   {
+      file_archive_batch_t batch;
+      file_archive_batch_begin(&batch);
+      install_ranges();
+      /* A replacement changes new visits, but both compressed and stored
+       * members of the old generation remain available to this batch. */
+      assert(file_archive_visit(path, check_batch_data, "new"));
+      assert(file_archive_batch_visit(&batch, path, check_batch_data, "old"));
+      assert(!file_archive_batch_visit(&batch, "assets/menu/new",
+               check_batch_data, "new"));
+      assert(file_archive_batch_visit(&batch, "assets/menu/old",
+               check_batch_data, "old"));
+      file_archive_batch_end(&batch);
+   }
    assert(!install("aab.zip"));
    assert(!install("bab.zip"));
    assert(!install("bad.zip"));
@@ -490,6 +508,18 @@ int main(void)
    assert(!file_archive_mounted(0));
    file_archive_mount(0, "assets", "bundle.zip");
    assert(file_archive_visit(path, unmount_during_visit, "new"));
+   assert(!file_archive_mounted(0));
+   file_archive_mount(0, "assets", "bundle.zip");
+   {
+      file_archive_batch_t batch;
+      file_archive_batch_begin(&batch);
+      assert(file_archive_batch_visit(&batch, path,
+               unmount_during_visit, "new"));
+      assert(!file_archive_visit(path, check_batch_data, "new"));
+      assert(file_archive_batch_visit(&batch, "assets/menu/new",
+               check_batch_data, "new"));
+      file_archive_batch_end(&batch);
+   }
    assert(!file_archive_mounted(0));
    file_archive_mount(0, NULL, NULL);
    assert(!path_is_valid("assets/menu/icon"));

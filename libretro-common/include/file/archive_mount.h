@@ -39,6 +39,19 @@ struct string_list *file_archive_children(const char *path, bool hidden);
  * callback returns, even if it replaces or unmounts the archive. */
 bool file_archive_visit(const char *path,
       void (*visit)(const uint8_t *data, size_t size, void *ud), void *ud);
+/* A batch pins the current mount generations. Begin before dispatch,
+ * share read-only among visitors, and end after all callbacks return.
+ * Like file_archive_visit, this bypasses loose-file lookup. */
+typedef struct
+{
+   struct file_archive_layer *layers[2];
+} file_archive_batch_t;
+
+void file_archive_batch_begin(file_archive_batch_t *batch);
+void file_archive_batch_end(file_archive_batch_t *batch);
+bool file_archive_batch_visit(const file_archive_batch_t *batch,
+      const char *path,
+      void (*visit)(const uint8_t *data, size_t size, void *ud), void *ud);
 /* On success the handle pins read-only data, possibly shared between
  * concurrent readers, until file_archive_release(). */
 void *file_archive_acquire(const char *path, uint8_t **data, uint64_t *size);
