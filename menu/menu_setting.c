@@ -844,22 +844,20 @@ static int setting_string_action_start_generic(rarch_setting_t *setting)
  * empty line takes that number out. */
 /* Keep the labels inline to avoid pointer relocations. Only the
  * associated text buffers are editable. */
-#define ENTRY_LABELS(n) \
-   { { "input_combo_" #n, "input_macro_" #n }, { "Combination " #n, "Macro " #n } }
+#define ENTRY_LABELS(n) { "Combination " #n, "Macro " #n }
 static const struct
 {
-   char name[2][sizeof("input_combo_16")];
-   char description[2][sizeof("Combination 16")];
-} menu_entry_labels[] = {
+   char combination[sizeof("Combination 16")];
+   char macro[sizeof("Macro 16")];
+} menu_entry_labels[INPUT_ENTRY_ROWS] = {
    ENTRY_LABELS(1),  ENTRY_LABELS(2),  ENTRY_LABELS(3),  ENTRY_LABELS(4),
    ENTRY_LABELS(5),  ENTRY_LABELS(6),  ENTRY_LABELS(7),  ENTRY_LABELS(8),
    ENTRY_LABELS(9),  ENTRY_LABELS(10), ENTRY_LABELS(11), ENTRY_LABELS(12),
    ENTRY_LABELS(13), ENTRY_LABELS(14), ENTRY_LABELS(15), ENTRY_LABELS(16)
 };
 #undef ENTRY_LABELS
-#define MENU_ENTRY_ROWS ARRAY_SIZE(menu_entry_labels)
-static char menu_entry_text[MENU_ENTRY_ROWS][256];
-static char menu_macro_text[MENU_ENTRY_ROWS][512];
+static char menu_entry_text[INPUT_ENTRY_ROWS][256];
+static char menu_macro_text[INPUT_ENTRY_ROWS][512];
 
 /* After a row's number is set or taken out the list is made again,
  * not only drawn again: which rows it has follows what there is - the
@@ -1161,16 +1159,26 @@ static size_t setting_macro_text_repr(rarch_setting_t *setting,
    return n;
 }
 
-void menu_setting_entries_refresh(void)
+uint32_t menu_setting_entries_refresh(void)
 {
+   uint32_t present = 0;
    unsigned i;
-   for (i = 0; i < MENU_ENTRY_ROWS; i++)
+   bool entries = input_entries_count() != 0;
+   bool macros  = input_macros_count() != 0;
+   for (i = 0; i < INPUT_ENTRY_ROWS; i++)
    {
-      if (!input_entry_spec(i + 1, menu_entry_text[i], sizeof(menu_entry_text[i])))
+      if (entries && input_entry_spec(i + 1,
+               menu_entry_text[i], sizeof(menu_entry_text[i])))
+         present |= (uint32_t)1 << i;
+      else
          menu_entry_text[i][0] = '\0';
-      if (!input_macro_spec(i + 1, menu_macro_text[i], sizeof(menu_macro_text[i])))
+      if (macros && input_macro_spec(i + 1,
+               menu_macro_text[i], sizeof(menu_macro_text[i])))
+         present |= (uint32_t)1 << (i + INPUT_ENTRY_ROWS);
+      else
          menu_macro_text[i][0] = '\0';
    }
+   return present;
 }
 
 static void setting_add_special_callbacks(
@@ -19639,7 +19647,7 @@ static void settings_build_input_hotkey(
          }
 
          /* entries and macros, a row a number: see menu_entry_text */
-         for (i = 0; i < MENU_ENTRY_ROWS; i++)
+         for (i = 0; i < INPUT_ENTRY_ROWS; i++)
          {
             unsigned k;
             for (k = 0; k < 2; k++)
@@ -19648,8 +19656,8 @@ static void settings_build_input_hotkey(
                      list, list_info,
                      k ? menu_macro_text[i] : menu_entry_text[i],
                      k ? sizeof(menu_macro_text[i]) : sizeof(menu_entry_text[i]),
-                     menu_entry_labels[i].name[k],
-                     menu_entry_labels[i].description[k], "",
+                     input_entry_keys[k][i],
+                     k ? menu_entry_labels[i].macro : menu_entry_labels[i].combination, "",
                      &group_info, &subgroup_info, parent_group,
                      k ? setting_macro_text_change : setting_entry_text_change,
                      NULL, false, NULL);

@@ -82,8 +82,9 @@ int menu_setting_set(unsigned type, unsigned action, bool wraparound);
 rarch_setting_t *menu_setting_find(const char *label);
 
 /* The hotkey list's rows for entries and macros, made to show what
- * there is now (see menu_setting.c). */
-void menu_setting_entries_refresh(void);
+ * there is now. Return occupied rows, combinations in the low 16 bits
+ * and macros in the high 16 bits. */
+uint32_t menu_setting_entries_refresh(void);
 
 /* The list of what a combination can do, opened for combination
  * @number: @pad the buttons held on its empty row, or 0 to change what

@@ -12140,27 +12140,21 @@ unsigned menu_displaylist_build_list(
              * row to add the next with. Listed as the text settings they
              * are (no entry type given): as an action a row was drawn
              * with no value, and showed nothing of what it held. */
-            menu_setting_entries_refresh();
             {
+               uint32_t present = menu_setting_entries_refresh();
                unsigned k;
                for (k = 0; k < 2; k++)
                {
-                  bool blank = false;
-                  for (i = 1; i <= 16; i++)
+                  /* Adding one sets the first vacant bit. Keep all
+                   * occupied rows and discard carry past the last row. */
+                  uint16_t rows = (uint16_t)(present | (present + 1u));
+                  present >>= INPUT_ENTRY_ROWS;
+                  for (i = 0; rows; i++, rows >>= 1)
                   {
-                     char key[32];
-                     char text[16];
-                     size_t has = k ? input_macro_spec(i, text, sizeof(text))
-                                    : input_entry_spec(i, text, sizeof(text));
-                     if (!has)
-                     {
-                        if (blank)
-                           continue;
-                        blank = true;
-                     }
-                     snprintf(key, sizeof(key), k ? "input_macro_%u" : "input_combo_%u", i);
+                     if (!(rows & 1))
+                        continue;
                      if (MENU_DISPLAYLIST_PARSE_SETTINGS(list,
-                              key, PARSE_ONLY_STRING, false, 0) == 0)
+                              input_entry_keys[k][i], PARSE_ONLY_STRING, false, 0) == 0)
                         count++;
                   }
                }

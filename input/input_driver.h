@@ -2780,6 +2780,10 @@ void input_binds_kept_invalidate(void);
 /* Entries: a hotkey or a command reached by buttons of the RetroPad
  * and a key held together, read from the configuration's input_combo_N
  * (see input_driver.c). Up to sixteen. */
+#define INPUT_ENTRY_ROWS 16
+/* Configuration names in menu order, combinations first, then macros. */
+extern const char input_entry_keys[2][INPUT_ENTRY_ROWS][sizeof("input_combo_16")];
+
 void input_entries_clear(void);
 unsigned input_entries_count(void);
 bool input_entry_add(unsigned number, const char *spec);

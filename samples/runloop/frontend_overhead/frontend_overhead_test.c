@@ -8502,6 +8502,17 @@ static void lane_menu_entry_rows(void)
    input_entries_clear();
    input_macros_clear();
 
+   /* The final macro occupies the high bit of the combined row mask. */
+   CHECK(   input_entry_add(16, "start : pause")
+         && input_macro_add(16, "a 1")
+         && menu_setting_entries_refresh() == 0x80008000u,
+         "menu rows: the last combination and macro must both be present");
+   input_entries_clear();
+   input_macros_clear();
+   CHECK(   !menu_setting_entries_refresh() && c16 && m16
+         && !c16->value.target.string[0] && !m16->value.target.string[0],
+         "menu rows: clearing both lists must also clear their edit buffers");
+
    /* a row shows what there is */
    input_entry_add(3, "start + select : pause");
    menu_setting_entries_refresh();

@@ -5039,7 +5039,7 @@ static int16_t input_state_device(
  * The steps of every macro are in one pool, so room is by what is
  * written and not by what could be: sixteen macros, thirty-two steps
  * to one, 256 steps in all. */
-#define INPUT_MACROS_MAX       16
+#define INPUT_MACROS_MAX       INPUT_ENTRY_ROWS
 #define INPUT_MACRO_STEPS_MAX  32
 #define INPUT_MACRO_POOL       256
 
@@ -15807,7 +15807,7 @@ INPUT_NOINLINE static void input_hotkey_set_make(unsigned port)
  * entry reaches is down while the entry's sources are; a command is
  * given once, when they go down, after the frame's input has been
  * gone through. With no entry there is one test a frame. */
-#define INPUT_ENTRIES_MAX 16
+#define INPUT_ENTRIES_MAX INPUT_ENTRY_ROWS
 
 enum
 {
@@ -16799,13 +16799,25 @@ size_t input_macro_spec(unsigned number, char *s, size_t len)
    return at < len ? at : len - 1;
 }
 
+/* Keep the keys inline so the menu can borrow them without a table
+ * of pointers. Both prefixes have the same length. */
+#define INPUT_ROW_KEYS(prefix) { \
+   prefix "1",  prefix "2",  prefix "3",  prefix "4", \
+   prefix "5",  prefix "6",  prefix "7",  prefix "8", \
+   prefix "9",  prefix "10", prefix "11", prefix "12", \
+   prefix "13", prefix "14", prefix "15", prefix "16" }
+const char input_entry_keys[2][INPUT_ENTRY_ROWS][sizeof("input_combo_16")] = {
+   INPUT_ROW_KEYS("input_combo_"),
+   INPUT_ROW_KEYS("input_macro_")
+};
+#undef INPUT_ROW_KEYS
+
 /* The entries and macros there are, written into the configuration as
  * it reads them back; and the line of any that there is not, taken
  * out, so that one removed stays removed. */
 void input_entries_write(void *data)
 {
    unsigned i;
-   char key[32];
    char spec[512];
    config_file_t *conf = (config_file_t*)data;
 
@@ -16813,7 +16825,7 @@ void input_entries_write(void *data)
       return;
    for (i = 1; i <= INPUT_ENTRIES_MAX; i++)
    {
-      snprintf(key, sizeof(key), "input_combo_%u", i);
+      const char *key = input_entry_keys[0][i - 1];
       if (input_entry_spec(i, spec, sizeof(spec)))
          config_set_string(conf, key, spec);
       else if (!(input_entries_unread & ((uint32_t)1 << i)))
@@ -16821,7 +16833,7 @@ void input_entries_write(void *data)
    }
    for (i = 1; i <= INPUT_MACROS_MAX; i++)
    {
-      snprintf(key, sizeof(key), "input_macro_%u", i);
+      const char *key = input_entry_keys[1][i - 1];
       if (input_macro_spec(i, spec, sizeof(spec)))
          config_set_string(conf, key, spec);
       else if (!(input_macros_unread & ((uint32_t)1 << i)))
@@ -16845,10 +16857,9 @@ void input_entries_read(void *data)
       return;
    for (i = 1; i <= INPUT_MACROS_MAX; i++)
    {
-      char key[32];
-      struct config_entry_list *entry;
-      snprintf(key, sizeof(key), "input_macro_%u", i);
-      entry = config_get_entry(conf, key);
+      const char *key = input_entry_keys[1][i - 1];
+      struct config_entry_list *entry = config_get_entry_len(conf, key,
+            sizeof("input_macro_1") - 1 + (i >= 10));
       if (!entry || !entry->value || !*entry->value)
          continue;
       if (!input_macro_add(i, entry->value))
@@ -16861,10 +16872,9 @@ void input_entries_read(void *data)
    }
    for (i = 1; i <= INPUT_ENTRIES_MAX; i++)
    {
-      char key[32];
-      struct config_entry_list *entry;
-      snprintf(key, sizeof(key), "input_combo_%u", i);
-      entry = config_get_entry(conf, key);
+      const char *key = input_entry_keys[0][i - 1];
+      struct config_entry_list *entry = config_get_entry_len(conf, key,
+            sizeof("input_combo_1") - 1 + (i >= 10));
       if (!entry || !entry->value || !*entry->value)
          continue;
       if (!input_entry_add(i, entry->value))
