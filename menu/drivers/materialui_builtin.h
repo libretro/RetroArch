@@ -1380,6 +1380,11 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
+#ifdef HAVE_OVERLAY
+      case MUI_TEXTURE_LIGHTGUN:
+      case MUI_TEXTURE_MOUSE:
+      case MUI_TEXTURE_KEYBOARD:
+#endif
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:
       case MUI_TEXTURE_APPEARANCE:
@@ -1578,6 +1583,23 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+#ifdef HAVE_OVERLAY
+   if (id == MUI_TEXTURE_KEYBOARD)
+   {
+      for (y = 0; y < 64; y++)
+         for (x = 0; x < 64; x++)
+         {
+            bool body = x >= 4 && x < 60 && y >= 12 && y < 52;
+            bool key = x >= 9 && x < 55 && (x - 9) % 10 < 6
+                  && ((y >= 18 && y < 24) || (y >= 28 && y < 34));
+            bool space = y >= 39 && y < 45 && x >= 16 && x < 48;
+            pixels[y * 64 + x] = body && !key && !space
+                  ? 0xffffffffu : 0x00ffffffu;
+         }
+      return;
+   }
+#endif
+
    /* Pixel-aligned type and resize symbols. */
    if (id == MUI_TEXTURE_FONT || id == MUI_TEXTURE_SCALE)
    {
@@ -1689,6 +1711,23 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   coverage += r2 < 100 * 100 && (r2 >= 80 * 80
                         || abs(dy) < 10
                         || (meridian >= 64 * 64 && meridian < 100 * 100));
+               }
+#endif
+#ifdef HAVE_OVERLAY
+               else if (id == MUI_TEXTURE_LIGHTGUN)
+               {
+                  int ax = abs(dx), ay = abs(dy);
+                  int r2 = dx * dx + dy * dy;
+                  coverage += (r2 >= 64 * 64 && r2 < 84 * 84)
+                        || (ax < 12 && ay >= 40 && ay < 112)
+                        || (ay < 12 && ax >= 40 && ax < 112)
+                        || r2 < 16 * 16;
+               }
+               else if (id == MUI_TEXTURE_MOUSE)
+               {
+                  int cy = MAX(abs(dy) - 32, 0);
+                  coverage += dx * dx + cy * cy < 72 * 72
+                        && abs(dy + 16) >= 8 && (dy > 0 || abs(dx) >= 8);
                }
 #endif
                else if (id == MUI_TEXTURE_APPEARANCE)
@@ -1852,6 +1891,11 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
 #endif
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
+#endif
+#ifdef HAVE_OVERLAY
+      case MUI_TEXTURE_LIGHTGUN:
+      case MUI_TEXTURE_MOUSE:
+      case MUI_TEXTURE_KEYBOARD:
 #endif
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:
