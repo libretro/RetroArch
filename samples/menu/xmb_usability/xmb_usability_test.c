@@ -79,6 +79,9 @@ static unsigned value_characters;
 static unsigned info_calls;
 static unsigned reset_calls;
 static float measured_alpha;
+static bool status_shape_audit, status_corner, status_top, status_left;
+static int status_x, status_y, status_w, status_h;
+static float bar_text_alpha;
 static float render_label_y, render_value_y;
 static unsigned quad_calls;
 static unsigned invalid_quads;
@@ -145,6 +148,22 @@ void xmb_test_draw_quad(gfx_display_t *display, void *data, unsigned video_dims,
    (void)y;
    (void)color;
    (void)texture;
+   if (status_shape_audit)
+   {
+      int right = x + VIDEO_SCALE_W(dims), bottom = y + VIDEO_SCALE_H(dims);
+      CHECK(x >= status_x - 4 && y >= status_y - 4
+            && right <= status_x + status_w + 1 && bottom <= status_y + status_h + 4,
+            "rounded status geometry stays inside its feathered strip");
+      if (color[3] > 0.08f)
+      {
+         status_corner |= x <= status_x && y <= status_y
+               && right > status_x && bottom > status_y;
+         status_top |= x <= status_x + status_w / 2 && y <= status_y
+               && right > status_x + status_w / 2 && bottom > status_y;
+         status_left |= x <= status_x && y <= status_y + status_h / 2
+               && right > status_x && bottom > status_y + status_h / 2;
+      }
+   }
    if (surface_audit)
    {
       surface_borrowed = surface_borrowed && color == surface_colors;
@@ -241,6 +260,8 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
+   if (string_is_equal(text, "Back"))
+      bar_text_alpha = rgba[3];
    if (dialog_audit && *text)
       CHECK(color == dialog_ink, "dialog body and labels use contrasting ink");
    if (text == glow_title)
@@ -1062,7 +1083,19 @@ static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
    xmb_action_bar_update(xmb, xmb->last_dims);
    xmb->pointer.flags = 0;
    xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
-   CHECK(bar.count == 4, "mouse motion must wake the bar");
+   CHECK(bar.count == 0, "ordinary mouse motion must not wake hidden controls");
+   xmb->pointer.pos = VIDEO_POS_PACK(4, 238);
+   xmb->pointer.flags = MENU_INP_PTR_FLG_ACTIVE;
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb->pointer.flags = 0;
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4, "deliberate bottom-edge mouse motion reveals controls");
+   xmb->pointer.pos = VIDEO_POS_PACK(160, 100);
+   menu_st->current_time_us += XMB_ACTION_BAR_TIMEOUT - 250000;
+   bar_text_alpha = -1;
+   xmb_draw_action_bar(xmb, &video, NULL, disp_get_ptr());
+   CHECK(fabsf(bar_text_alpha - xmb->alpha * 0.5f) < 0.0001f,
+         "bar legends fade during the last half-second of their existing timeout");
    xmb->pointer.type = MENU_POINTER_TOUCHSCREEN;
    xmb->pointer.flags = MENU_INP_PTR_FLG_PRESSED;
    menu_st->current_time_us += XMB_ACTION_BAR_TIMEOUT + 1;
@@ -1092,7 +1125,11 @@ static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
    xmb->pointer.flags = MENU_INP_PTR_FLG_ACTIVE;
    xmb_action_bar_update(xmb, xmb->last_dims);
    xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
-   CHECK(bar.count == 4, "mouse activity must select the bar in automatic mode");
+   CHECK(bar.count == 0, "incidental mouse activity preserves hidden automatic controls");
+   xmb->pointer.pos = VIDEO_POS_PACK(4, 238);
+   xmb_action_bar_update(xmb, xmb->last_dims);
+   xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
+   CHECK(bar.count == 4, "bottom-edge mouse intent selects the automatic bar");
    xmb->pointer.flags = 0;
    xmb_parse_menu_entry_action(xmb, MENU_ACTION_INFO);
    xmb_action_bar_update(xmb, xmb->last_dims);
@@ -2654,6 +2691,7 @@ static void xmb_test_context_surface(xmb_handle_t *xmb)
    video.dims = VIDEO_SCALE_PACK(1280,720);
    video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
    xmb->font_size = 24;
+   xmb->use_ps3_layout = false;
    surface_audit = surface_borrowed = true;
    surface_colors = color;
    surface_calls = 0;
@@ -2689,6 +2727,18 @@ static void xmb_test_context_surface(xmb_handle_t *xmb)
          VIDEO_SCALE_PACK(480,720), 1, true, color);
    CHECK(surface_calls == 1 && color[0] == 1,
          "light context backgrounds retain their contrast with dark text");
+   xmb->use_ps3_layout = true;
+   surface_calls = 0;
+   xmb_draw_context_surface(xmb, &video, NULL, disp_get_ptr(), 800, 0,
+         VIDEO_SCALE_PACK(480,720), 1, true, color);
+   CHECK(surface_calls == 3 && surface_bottom <= 0.42f && surface_top <= 0.34f
+         && surface_bottom > surface_top && surface_left > 0 && surface_right == 0,
+         "PS3 panel keeps the background visible with a soft glass boundary even without plastic icons");
+   surface_calls = 0;
+   xmb_draw_context_surface(xmb, &video, NULL, disp_get_ptr(), 810, 200,
+         VIDEO_SCALE_PACK(460,36), 1, false, color);
+   CHECK(surface_calls == 1 && surface_bottom <= 0.04f && surface_top <= 0.04f,
+         "PS3 focus glow carries selection above a faint unframed wash");
    CHECK(invalid_quads == 0, "context surfaces use valid bounded geometry");
    surface_audit = false;
    surface_colors = NULL;
@@ -3773,6 +3823,7 @@ static void xmb_test_status(xmb_handle_t *xmb)
    xmb_status_layout_t layout, no_icon;
    unsigned i;
    float saved_font = xmb->font_size;
+   float saved_alpha = xmb->alpha;
    data.timedate = "12/12 0:40";
    data.timedate_width = 132;
    data.clock_icon = 1;
@@ -3807,7 +3858,28 @@ static void xmb_test_status(xmb_handle_t *xmb)
          "long date formats use a bounded field instead of overflowing");
    CHECK(layout.battery_icon_x >= layout.x && layout.battery_right < layout.date_right - layout.date_width,
          "battery remains inside the strip and separate from long dates");
+   {
+      video_frame_info_t video = {0};
+      video.dims = VIDEO_SCALE_PACK(1280,720);
+      video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
+      data.battery = NULL;
+      data.battery_icon = data.clock_icon = 0;
+      data.timedate_width = 80;
+      xmb_status_layout(xmb, video.dims, &data, &layout);
+      status_x = (int)layout.x;
+      status_y = (int)layout.y;
+      status_w = (int)layout.width;
+      status_h = (int)layout.height;
+      xmb->alpha = 1;
+      status_shape_audit = true;
+      status_corner = status_top = status_left = false;
+      xmb_draw_status_strip(xmb, &video, false, disp_get_ptr(), NULL, &data, NULL);
+   }
+   CHECK(!status_corner && status_top && status_left,
+         "clock glass leaves the sharp corner clear while retaining its top and side");
+   status_shape_audit = false;
    xmb->font_size = saved_font;
+   xmb->alpha = saved_alpha;
 }
 
 static void xmb_test_status_ink(void)

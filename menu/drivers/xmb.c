@@ -7689,6 +7689,40 @@ static void xmb_status_rect(gfx_display_t *p_disp, void *userdata,
          VIDEO_SCALE_PACK((unsigned)width, (unsigned)height), dims, color, NULL);
 }
 
+/* The status strip runs off the right edge; only its left corners turn.
+ * Four bounded bands keep the shape available on fixed-function drivers. */
+static void xmb_status_round_rect(gfx_display_t *display, void *userdata,
+      unsigned dims, float x, float y, float width, float height,
+      float radius, float stroke, float tint, float alpha, bool outline)
+{
+   static const float inset[4] = {0.52f, 0.22f, 0.07f, 0.008f};
+   unsigned i;
+   radius = MIN(radius, MIN(width, height * 0.5f));
+   if (radius < 1)
+      return;
+   for (i = 0; i < 4; i++)
+   {
+      float begin = floorf(i * radius * 0.25f);
+      float end = floorf((i + 1) * radius * 0.25f);
+      float left = floorf(radius * inset[i]);
+      float previous = i ? floorf(radius * inset[i - 1]) : radius;
+      float w = outline ? MAX(stroke, previous - left + stroke) : width - left;
+      xmb_status_rect(display, userdata, dims, x + left, y + begin,
+            w, end - begin, tint, alpha);
+      xmb_status_rect(display, userdata, dims, x + left, y + height - end,
+            w, end - begin, tint, alpha);
+   }
+   xmb_status_rect(display, userdata, dims, x, y + radius,
+         outline ? stroke : width, height - 2 * radius, tint, alpha);
+   if (outline)
+   {
+      xmb_status_rect(display, userdata, dims, x + radius, y,
+            width - radius, stroke, tint, alpha);
+      xmb_status_rect(display, userdata, dims, x + radius, y + height - stroke,
+            width - radius, stroke, tint, alpha);
+   }
+}
+
 static void xmb_status_icon(xmb_handle_t *xmb, const video_frame_info_t *video_info,
       bool shadows, gfx_display_t *p_disp, void *userdata,
       const xmb_status_layout_t *layout, uintptr_t texture, float x,
@@ -7728,27 +7762,21 @@ XMB_NOINLINE static size_t xmb_draw_status_strip(xmb_handle_t *xmb,
       return 0;
    xmb_status_layout(xmb, video_info->dims, data, &layout);
    gfx_display_blend_begin(p_disp->dispctx, userdata);
-   /* Two faint outer bands supply the glass edge without a blur target. */
-   xmb_status_rect(p_disp, userdata, video_info->dims,
+   /* A low-fill glass strip with a rounded, feathered left edge. */
+   xmb_status_round_rect(p_disp, userdata, video_info->dims,
          layout.x - 3 * stroke, layout.y - 3 * stroke,
-         layout.width + 3 * stroke, layout.height + 6 * stroke, tint, alpha * 0.02f);
-   xmb_status_rect(p_disp, userdata, video_info->dims,
+         layout.width + 3 * stroke, layout.height + 6 * stroke,
+         7 * stroke, stroke, tint, alpha * 0.012f, false);
+   xmb_status_round_rect(p_disp, userdata, video_info->dims,
          layout.x - stroke, layout.y - stroke,
-         layout.width + stroke, layout.height + 2 * stroke, tint, alpha * 0.035f);
-   xmb_status_rect(p_disp, userdata, video_info->dims,
-         layout.x, layout.y, layout.width, layout.height, 1.0f - tint, alpha * 0.10f);
-   xmb_status_rect(p_disp, userdata, video_info->dims,
-         layout.x + 2 * stroke, layout.y, layout.width - 2 * stroke, stroke, tint, alpha * 0.18f);
-   xmb_status_rect(p_disp, userdata, video_info->dims,
-         layout.x + 2 * stroke, layout.y + layout.height - stroke,
-         layout.width - 2 * stroke, stroke, tint, alpha * 0.18f);
-   xmb_status_rect(p_disp, userdata, video_info->dims,
-         layout.x, layout.y + 2 * stroke, stroke, layout.height - 4 * stroke, tint, alpha * 0.18f);
-   xmb_status_rect(p_disp, userdata, video_info->dims,
-         layout.x + stroke, layout.y + stroke, stroke, stroke, tint, alpha * 0.14f);
-   xmb_status_rect(p_disp, userdata, video_info->dims,
-         layout.x + stroke, layout.y + layout.height - 2 * stroke,
-         stroke, stroke, tint, alpha * 0.14f);
+         layout.width + stroke, layout.height + 2 * stroke,
+         5 * stroke, stroke, tint, alpha * 0.025f, false);
+   xmb_status_round_rect(p_disp, userdata, video_info->dims,
+         layout.x, layout.y, layout.width, layout.height,
+         4 * stroke, stroke, tint, alpha * 0.025f, false);
+   xmb_status_round_rect(p_disp, userdata, video_info->dims,
+         layout.x, layout.y, layout.width, layout.height,
+         4 * stroke, stroke, tint, alpha * 0.14f, true);
    if (data->timedate)
    {
       if (data->timedate_width * layout.scale <= layout.date_width)
@@ -8177,6 +8205,38 @@ static void xmb_draw_context_surface(const xmb_handle_t *xmb,
    bool plastic = (video->menu.flags & VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE) != 0;
    if (alpha <= 0 || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return;
+   if (xmb->use_ps3_layout)
+   {
+      unsigned edge = MIN(VIDEO_SCALE_W(dims),
+            (unsigned)MAX(4.0f, xmb->font_size * 0.75f));
+      gfx_display_set_alpha(color, alpha * (panel ? 0.42f : 0.035f));
+      if (!panel)
+      {
+         /* The focused title supplies the emphasis, with only a faint wash. */
+         gfx_display_draw_quad(display, userdata, video->dims, x, y, dims,
+               video->dims, color, NULL);
+         return;
+      }
+      color[11] = color[15] = alpha * 0.34f;
+      if (VIDEO_SCALE_W(dims) > edge)
+         gfx_display_draw_quad(display, userdata, video->dims, x + edge, y,
+               VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims) - edge, VIDEO_SCALE_H(dims)),
+               video->dims, color, NULL);
+      color[3] = color[11] = 0;
+      gfx_display_draw_quad(display, userdata, video->dims, x, y,
+            VIDEO_SCALE_PACK(edge, VIDEO_SCALE_H(dims)), video->dims, color, NULL);
+      for (i = 0; i < 16; i += 4)
+      {
+         color[i] = video->menu.font_color_red / 255.0f;
+         color[i + 1] = video->menu.font_color_green / 255.0f;
+         color[i + 2] = video->menu.font_color_blue / 255.0f;
+      }
+      gfx_display_set_alpha(color, alpha * 0.10f);
+      color[7] = color[15] = 0;
+      gfx_display_draw_quad(display, userdata, video->dims, x, y,
+            VIDEO_SCALE_PACK(edge, VIDEO_SCALE_H(dims)), video->dims, color, NULL);
+      return;
+   }
    gfx_display_set_alpha(color, alpha * (panel ? 0.82f : 0.08f));
    if (plastic)
    {
@@ -8516,8 +8576,24 @@ static bool xmb_controls_bar(const xmb_handle_t *xmb)
    return settings->uints.menu_xmb_controls == 1;
 }
 
+/* Mouse motion is a reveal request only in the controls' own edge band. */
+static bool xmb_action_bar_pointer_intent(const xmb_handle_t *xmb,
+      unsigned dims, int x, int y)
+{
+   int height = VIDEO_SCALE_H(dims);
+   return xmb->pointer.type == MENU_POINTER_TOUCHSCREEN
+         || (xmb->pointer.type == MENU_POINTER_MOUSE && x >= 0
+            && x < (int)VIDEO_SCALE_W(dims)
+            && y >= height - XMB_ACTION_BAR_HEIGHT(xmb->font_size, height)
+            && y < height);
+}
+
 static void xmb_action_bar_activity(xmb_handle_t *xmb)
 {
+   if (xmb->pointer_action && xmb->pointer.type == MENU_POINTER_MOUSE
+         && !xmb_action_bar_pointer_intent(xmb, xmb->last_dims,
+            VIDEO_POS_X(xmb->pointer.pos), VIDEO_POS_Y(xmb->pointer.pos)))
+      return;
    xmb->action_bar_last_activity = menu_driver_get_current_time();
    xmb->action_bar_active = xmb_controls_bar(xmb);
 }
@@ -9980,22 +10056,23 @@ static void xmb_action_bar_layout(xmb_handle_t *xmb, unsigned dims,
 
 static void xmb_action_bar_update(xmb_handle_t *xmb, unsigned dims)
 {
-   if (xmb->pointer.type != MENU_POINTER_DISABLED
-         && (xmb->pointer.flags & (MENU_INP_PTR_FLG_ACTIVE | MENU_INP_PTR_FLG_PRESSED)))
+   bool visible = xmb_action_bar_check_visible(xmb, true);
+   bool active = (xmb->pointer.flags
+         & (MENU_INP_PTR_FLG_ACTIVE | MENU_INP_PTR_FLG_PRESSED)) != 0;
+   bool intent = xmb_action_bar_pointer_intent(xmb, dims,
+         VIDEO_POS_X(xmb->pointer.pos), VIDEO_POS_Y(xmb->pointer.pos));
+   bool wake = intent && (active
+         || (visible && xmb->pointer.type == MENU_POINTER_MOUSE));
+   if (wake)
       xmb->controls_input = 2;
    if (xmb_controls_bar(xmb))
    {
-      bool visible = xmb_action_bar_check_visible(xmb, true);
-      int height = (int)VIDEO_SCALE_H(dims);
-      bool mouse_hover = visible && xmb->pointer.type == MENU_POINTER_MOUSE
-            && VIDEO_POS_X(xmb->pointer.pos) >= 0
-            && VIDEO_POS_X(xmb->pointer.pos) < (int)VIDEO_SCALE_W(dims)
-            && VIDEO_POS_Y(xmb->pointer.pos) >= height - XMB_ACTION_BAR_HEIGHT(xmb->font_size, height)
-            && VIDEO_POS_Y(xmb->pointer.pos) < height;
-      if (!xmb->action_bar_active || mouse_hover
-            || (xmb->pointer.flags & (MENU_INP_PTR_FLG_ACTIVE | MENU_INP_PTR_FLG_PRESSED)))
+      if (wake || (!xmb->action_bar_active
+               && xmb->pointer.type == MENU_POINTER_DISABLED))
+      {
          xmb->action_bar_last_activity = menu_driver_get_current_time();
-      xmb->action_bar_active = true;
+         xmb->action_bar_active = true;
+      }
    }
    else
    {
@@ -10013,16 +10090,21 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
    int left = 0;
    int width = VIDEO_SCALE_W(video_info->dims);
    float bg[16] = {0};
+   float alpha;
+   retro_time_t remaining;
    float backdrop = xmb_text_is_light(video_info->menu.font_color_red,
          video_info->menu.font_color_green, video_info->menu.font_color_blue) ? 0.0f : 1.0f;
 
    xmb_action_bar_layout(xmb, video_info->dims, &bar);
    if (!bar.count)
       return;
+   remaining = XMB_ACTION_BAR_TIMEOUT - (menu_driver_get_current_time()
+         - xmb->action_bar_last_activity);
+   alpha = xmb->alpha * MIN(1.0f, MAX(0.0f, remaining / 500000.0f));
    for (i = 0; i < 16; i += 4)
       bg[i] = bg[i + 1] = bg[i + 2] = backdrop;
    gfx_display_blend_begin(p_disp->dispctx, userdata);
-   gfx_display_set_alpha(bg, xmb->alpha * (xmb->use_ps3_layout ? 0.15f : 0.35f));
+   gfx_display_set_alpha(bg, alpha * (xmb->use_ps3_layout ? 0.15f : 0.35f));
    gfx_display_draw_quad(p_disp, userdata, video_info->dims,
          0, bar.y, VIDEO_SCALE_PACK(width, bar.height), video_info->dims, bg, NULL);
    for (i = 0; i < bar.count; i++)
@@ -10048,7 +10130,7 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
             frame[j] = video_info->menu.font_color_red / 255.0f;
             frame[j + 1] = video_info->menu.font_color_green / 255.0f;
             frame[j + 2] = video_info->menu.font_color_blue / 255.0f;
-            frame[j + 3] = xmb->alpha * 0.75f;
+            frame[j + 3] = alpha * 0.75f;
          }
          gfx_display_draw_quad(p_disp, userdata, video_info->dims,
                left + 1, bar.y + 1, VIDEO_SCALE_PACK(right - left - 2, 1),
@@ -10079,7 +10161,7 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
       xmb_draw_text(video_info->xmb_shadows_enable, xmb, video_info,
             draw_text, left + 6 + offset,
             bar.y + (bar.height + xmb->font_size * scale) / 2.0f,
-            scale, xmb->alpha, TEXT_ALIGN_LEFT, video_info->dims, xmb->font);
+            scale, alpha, TEXT_ALIGN_LEFT, video_info->dims, xmb->font);
       left = right;
    }
    gfx_display_blend_end(p_disp->dispctx, userdata);
@@ -13702,7 +13784,8 @@ static int xmb_pointer_down(void *userdata,
       xmb_action_bar_t bar;
       bool visible = xmb_action_bar_visible(xmb);
       xmb->controls_input = 2;
-      xmb_action_bar_activity(xmb);
+      if (xmb_action_bar_pointer_intent(xmb, xmb->last_dims, x, y))
+         xmb_action_bar_activity(xmb);
       xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
       if (bar.count && (int)y >= bar.y)
       {
@@ -13836,7 +13919,8 @@ static int xmb_pointer_up(void *userdata,
       enum menu_action pressed = xmb->pointer_bar_action;
       xmb->pointer_bar_action = MENU_ACTION_NOOP;
       xmb->controls_input = 2;
-      xmb_action_bar_activity(xmb);
+      if (xmb_action_bar_pointer_intent(xmb, xmb->last_dims, x, y))
+         xmb_action_bar_activity(xmb);
       xmb_action_bar_layout(xmb, xmb->last_dims, &bar);
       if (bar.count && (int)y >= bar.y)
       {
