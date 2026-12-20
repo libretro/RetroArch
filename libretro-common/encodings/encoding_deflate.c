@@ -775,7 +775,7 @@ static int rinf_build(struct rinflate *s, const uint8_t *lengths, int num,
    if (code < limit)
    {
       /* Incomplete trees need zero entries for unused prefixes. */
-      memset(pfast, 0, (1 << fast_bits) * sizeof(pfast[0]));
+      memset(pfast, 0, ((size_t)1 << fast_bits) * sizeof(pfast[0]));
    }
 
    /* After sorting, next_sym[len] is the exclusive end of this

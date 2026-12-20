@@ -3010,7 +3010,7 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
       img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
       if (!img.pixels)
          return;
-      for (y = 0; y < (mirror ? size / 2 : size); y++)
+      for (y = 0; y < (unsigned)(mirror ? size / 2 : size); y++)
          for (x = 0; x < size; x++)
          {
             float px = coord[x];

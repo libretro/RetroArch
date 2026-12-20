@@ -10405,7 +10405,7 @@ static void input_config_save_keybinds_user(config_file_t *conf,
    size_t prefix_len;
    prefix_len = input_config_player_prefix(prefix, sizeof(prefix), user);
 
-   for (i = 0; i < (user ? RARCH_FIRST_META_KEY : RARCH_BIND_LIST_END); i++)
+   for (i = 0; i < (unsigned)(user ? RARCH_FIRST_META_KEY : RARCH_BIND_LIST_END); i++)
    {
       struct config_bind_key key;
       char btn[64];
