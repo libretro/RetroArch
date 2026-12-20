@@ -751,12 +751,17 @@ typedef struct xmb_handle
    xmb_parent_icons_t parent_icons[8];
 } xmb_handle_t;
 
-/* Two-radius halo for selected titles and the back arrow. */
+/* Compact halo for the back arrow. */
 static const float xmb_selection_halo[12][3] = {
    {-1, 0, 0.10f}, {1, 0, 0.10f}, {0, -1, 0.10f}, {0, 1, 0.10f},
    {-2.5f, 0, 0.03f}, {2.5f, 0, 0.03f}, {0, -2.5f, 0.03f}, {0, 2.5f, 0.03f},
    {-1.8f, -1.8f, 0.03f}, {1.8f, -1.8f, 0.03f},
    {-1.8f, 1.8f, 0.03f}, {1.8f, 1.8f, 0.03f}
+};
+
+/* Separable Gaussian weights for the selected title's wider halo. */
+static const float xmb_title_halo[5] = {
+   0.0545f, 0.2442f, 0.4026f, 0.2442f, 0.0545f
 };
 
 /* Constant color templates — safe to share across threads.
@@ -1536,20 +1541,23 @@ static void xmb_draw_text_internal(
 
    if (selected && xmb->use_ps3_layout)
    {
-      unsigned sample;
-      float radius = MAX(1.0f, xmb->font_size * scale_factor / 32.0f);
+      int row, column;
+      float radius = MAX(1.0f, xmb->font_size * scale_factor / 16.0f);
       float foreground_alpha = color_hp[3];
-      for (sample = 0; sample < ARRAY_SIZE(xmb_selection_halo); sample++)
-      {
-         uint32_t halo;
-         color_hp[3] = foreground_alpha * xmb_selection_halo[sample][2];
-         halo = (color & 0xffffff00) | (unsigned)(color_hp[3] * 255);
-         gfx_display_draw_text_hp(font, str,
-               x + xmb_selection_halo[sample][0] * radius,
-               y + xmb_selection_halo[sample][1] * radius,
-               video_dims, halo, color_hp, text_align, scale_factor,
-               false, 0, false);
-      }
+      for (row = -2; row <= 2; row++)
+         for (column = -2; column <= 2; column++)
+         {
+            uint32_t halo;
+            if (!row && !column)
+               continue;
+            color_hp[3] = foreground_alpha * xmb_title_halo[row + 2]
+                  * xmb_title_halo[column + 2] * 3.0f;
+            halo = (color & 0xffffff00) | (unsigned)(color_hp[3] * 255);
+            gfx_display_draw_text_hp(font, str,
+                  x + column * radius, y + row * radius,
+                  video_dims, halo, color_hp, text_align, scale_factor,
+                  false, 0, false);
+         }
       color_hp[3] = foreground_alpha;
       shadows_enable = false;
    }
