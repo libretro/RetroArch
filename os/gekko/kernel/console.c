@@ -46,14 +46,14 @@ static void glyph(unsigned col, unsigned row, unsigned char c)
 {
    uint32_t *dst = cell(col, row);
    unsigned x, y;
+   uint16_t rows[FONT_HEIGHT];
+   bitmapfont_get_rows(c, rows);
    for (y = 0; y < CELL_H; y++)
    {
       unsigned fy = y / SCALE;
       for (x = 0; x < CELL_W / 2; x++)
       {
-         unsigned bit = x + fy * FONT_WIDTH;
-         int on = fy < FONT_HEIGHT && x < FONT_WIDTH
-            && (bitmap_bin[FONT_OFFSET(c) + (bit >> 3)] & (1 << (bit & 7)));
+         int on = fy < FONT_HEIGHT && (rows[fy] & (1u << x));
          dst[x] = on ? FG : BG;
       }
       dst += fb_words;

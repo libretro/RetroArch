@@ -29,9 +29,8 @@
 #define FONT_WIDTH_STRIDE (FONT_WIDTH + 1)
 #define FONT_HEIGHT_STRIDE (FONT_HEIGHT + 1)
 
-#define FONT_OFFSET(x) ((x) * ((FONT_HEIGHT * FONT_WIDTH + 7) / 8))
-
-extern const unsigned char bitmap_bin[1792];
+/* Write FONT_HEIGHT row masks, bit zero at the left edge. */
+void bitmapfont_get_rows(uint8_t code, uint16_t *rows);
 
 typedef struct
 {

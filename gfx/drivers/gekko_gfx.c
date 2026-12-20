@@ -623,6 +623,7 @@ static void blit_line(gekko_video_t *gx, unsigned x, unsigned y,
 
    while (*msg)
    {
+      uint16_t rows[FONT_HEIGHT];
       uint32_t code = utf8_walk(&msg);
       /* The font's 256 codepoints are extended ASCII, with the 'oe'
        * ligatures where Windows-1252 puts them. */
@@ -634,12 +635,11 @@ static void blit_line(gekko_video_t *gx, unsigned x, unsigned y,
          code = '?';
       if (x + FONT_WIDTH_STRIDE * sx >= gx->mode.fb_width)
          break;
+      bitmapfont_get_rows((uint8_t)code, rows);
       for (j = 0; j < FONT_HEIGHT; j++)
          for (i = 0; i < FONT_WIDTH_STRIDE; i++)
          {
-            unsigned bit = i + j * FONT_WIDTH;
-            int on = i < FONT_WIDTH && (bitmap_bin[FONT_OFFSET(code)
-                  + (bit >> 3)] & (1u << (bit & 7)));
+            int on = rows[j] & (1u << i);
             uint32_t c = on ? 0xffffffffu : 0x000000ffu;
             for (a = 0; a < sx; a++)
                for (b = 0; b < sy; b++)

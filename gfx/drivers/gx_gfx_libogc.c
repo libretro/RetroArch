@@ -1009,6 +1009,7 @@ static void gx_blit_line(gx_video_t *gx,
    while (*message)
    {
       unsigned i, j;
+      uint16_t rows[FONT_HEIGHT];
       /* The bitmap font holds the 256 codepoints of extended ASCII; the
        * message is UTF-8, so one is decoded per glyph, the 'oe'
        * ligatures moved to where the font has them and anything past
@@ -1020,18 +1021,14 @@ static void gx_blit_line(gx_video_t *gx,
          code = 140;
       else if (code > 255)
          code = '?';
+      bitmapfont_get_rows((uint8_t)code, rows);
       for (j = 0; j < FONT_HEIGHT; j++)
       {
          for (i = 0; i < FONT_WIDTH; i++)
          {
-            uint8_t     rem = 1 << ((i + j * FONT_WIDTH) & 7);
-            unsigned offset = (i + j * FONT_WIDTH) >> 3;
-            bool        col =
-               (bitmap_bin[FONT_OFFSET(code) + offset]
-                & rem);
-            GXColor       c = b;
+            GXColor c = b;
 
-            if (col)
+            if (rows[j] & (1u << i))
                c = w;
 
             if (!gx->double_strike)
