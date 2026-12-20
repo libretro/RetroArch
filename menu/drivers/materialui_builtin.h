@@ -1377,6 +1377,9 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 #ifdef HAVE_TRANSLATE
       case MUI_TEXTURE_AI_SERVICE:
 #endif
+#ifdef HAVE_NETWORKING
+      case MUI_TEXTURE_NETWORK:
+#endif
       case MUI_TEXTURE_LATENCY:
       case MUI_TEXTURE_LOGGING:
       case MUI_TEXTURE_POWER_MANAGEMENT:
@@ -1444,6 +1447,17 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                            || (ax >= 58 && ax < 78 && ay < 16);
                   coverage += (ax < 104 && ay < 76 && ax + ay < 168 && !wave)
                         || (dx >= -80 && dy >= 60 && dx + dy < 28);
+               }
+#endif
+#ifdef HAVE_NETWORKING
+               else if (id == MUI_TEXTURE_NETWORK)
+               {
+                  /* Globe with an elliptical meridian and equator. */
+                  int r2 = dx * dx + dy * dy;
+                  int meridian = 4 * dx * dx + dy * dy;
+                  coverage += r2 < 100 * 100 && (r2 >= 80 * 80
+                        || abs(dy) < 10
+                        || (meridian >= 64 * 64 && meridian < 100 * 100));
                }
 #endif
                else if (id == MUI_TEXTURE_LATENCY)
@@ -1581,6 +1595,9 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_CAMERA:
 #ifdef HAVE_TRANSLATE
       case MUI_TEXTURE_AI_SERVICE:
+#endif
+#ifdef HAVE_NETWORKING
+      case MUI_TEXTURE_NETWORK:
 #endif
       case MUI_TEXTURE_LATENCY:
       case MUI_TEXTURE_LOGGING:

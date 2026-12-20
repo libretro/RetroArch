@@ -323,6 +323,9 @@ enum
 #ifdef HAVE_TRANSLATE
    MUI_TEXTURE_AI_SERVICE,
 #endif
+#ifdef HAVE_NETWORKING
+   MUI_TEXTURE_NETWORK,
+#endif
    MUI_TEXTURE_LATENCY,
    MUI_TEXTURE_LOGGING,
    MUI_TEXTURE_POWER_MANAGEMENT,
@@ -2480,6 +2483,10 @@ static const char *materialui_texture_path(unsigned id)
       case MUI_TEXTURE_AI_SERVICE:
          return "ai_service.png";
 #endif
+#ifdef HAVE_NETWORKING
+      case MUI_TEXTURE_NETWORK:
+         return "network.png";
+#endif
       case MUI_TEXTURE_LATENCY:
          return "latency.png";
       case MUI_TEXTURE_LOGGING:
@@ -4249,7 +4256,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #ifdef HAVE_NETWORKING
       case MENU_ENUM_LABEL_NETWORK_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_NETWORK:
-         return MUI_TEXTURE_NETPLAY;
+         return MUI_TEXTURE_NETWORK;
 #endif
 #ifdef HAVE_CHEEVOS
       case MENU_ENUM_LABEL_RETRO_ACHIEVEMENTS_SETTINGS:
@@ -15917,9 +15924,15 @@ static void materialui_list_insert(void *userdata,
                node->icon_texture_index = MUI_TEXTURE_REMOVE;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
+#ifdef HAVE_NETWORKING
+            else if (string_is_equal(label, MENU_ENUM_LABEL_NETWORK_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_NETWORK;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
+#endif
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_NETPLAY_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_NETWORK_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_NETWORK_HOSTING_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_NETWORK_INFORMATION_STR)
                   )
