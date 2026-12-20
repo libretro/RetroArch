@@ -2,13 +2,22 @@
 #define MATERIALUI_BUILTIN_H
 
 #include <math.h>
+#include "menu_pointer.h"
 
 /* Fixed MaterialUI textures. Most are 192px white alpha masks tinted
  * by the menu. Optimize these setup functions for size where supported.
  * Old preprocessors must skip the attribute probes entirely. */
 #if defined(__has_attribute)
 #if defined(__clang__) && __has_attribute(__minsize__) && __has_attribute(__noinline__)
+/* Attribute support predates pragma support. Keep one attribute per
+ * push so this also works with parsers that reject attribute lists. */
+#if __clang_major__ >= 15
+#define MUI_ICON_CLANG_PUSHED
+#pragma clang attribute push(__attribute__((__minsize__)), apply_to = function)
+#pragma clang attribute push(__attribute__((__noinline__)), apply_to = function)
+#else
 #define MUI_ICON_ATTR __attribute__((__minsize__, __noinline__))
+#endif
 #elif defined(__GNUC__) && !defined(__clang__) && __has_attribute(__optimize__)
 #define MUI_ICON_ATTR __attribute__((__optimize__("Os")))
 #endif
@@ -1353,8 +1362,6 @@ static MUI_ICON_ATTR void mui_icon_cores_icon(uint32_t *out)
    mui_icon_logo_shape(out);
 }
 
-#include "menu_pointer.h"
-
 #undef MUI_ICON_CLEAR
 #undef MUI_ICON_BOX
 #undef MUI_ICON_SIDE
@@ -1548,5 +1555,10 @@ static MUI_ICON_ATTR void materialui_builtin_icons(materialui_handle_t *mui,
    free(scratch);
 }
 
+#ifdef MUI_ICON_CLANG_PUSHED
+#pragma clang attribute pop
+#pragma clang attribute pop
+#undef MUI_ICON_CLANG_PUSHED
+#endif
 #undef MUI_ICON_ATTR
 #endif
