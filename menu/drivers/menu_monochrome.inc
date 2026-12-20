@@ -356,11 +356,18 @@ static void menu_mono_xbox_s(uint32_t *p, unsigned side)
          double u = (x + 0.5) * step - 32;
          double v = (y + 0.5) * step - 114;
          double seam = u - v*v / 64;
-         if (seam < 1)
+         /* Project the pixel width onto the curved grip seam and
+          * blend both edges of the narrow inset independently. */
+         double width = step * (1.0 + v / 32.0);
+         if (seam < 1.0 + width * 0.5)
          {
             unsigned pos = y * side + x;
             unsigned mirror = y * side + side - 1 - x;
-            unsigned tone = seam < -2 ? 185 : 108;
+            double grip = 0.5 - (seam + 2.0) / width;
+            double face = 0.5 + (seam - 1.0) / width;
+            unsigned tone = (unsigned)(108.5
+                  + 77 * MIN(1.0, MAX(0.0, grip))
+                  + 147 * MAX(0.0, face));
             p[pos] = (((p[pos] >> 24) * tone / 255) << 24) | 0xffffffu;
             p[mirror] = (((p[mirror] >> 24) * tone / 255) << 24) | 0xffffffu;
          }

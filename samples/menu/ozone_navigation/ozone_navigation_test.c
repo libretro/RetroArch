@@ -220,6 +220,11 @@ static void check_icon_masks(void)
       CHECK((buffer[1 + (138 / step) * OZONE_ICON_SIZE + 194 / step] >> 24) > 200
             && (buffer[1 + (122 / step) * OZONE_ICON_SIZE + 210 / step] >> 24) < 80,
             "Controller S distinguishes the white and black buttons");
+      pad = 1 + (154 / step) * OZONE_ICON_SIZE;
+      edge = buffer[pad + 58 / step] >> 24;
+      CHECK(edge > 108 && edge < 185
+            && edge == (buffer[pad + OZONE_ICON_SIZE - 1 - 58 / step] >> 24),
+            "Controller S grip seams blend symmetrically");
       ozone_sidebar_mask(buffer + 1, OZ_SYS_C128);
       CHECK((buffer[1 + (150 / step) * OZONE_ICON_SIZE + 10 / step] >> 24) == 128,
             "Commodore 128 case has a half-opacity rim");
