@@ -1404,6 +1404,16 @@ static VIDEO_NOINLINE size_t setting_format_unit(char *s, size_t len,
    return n;
 }
 
+/* A prefix may already have truncated the output. Count the suffix
+ * without advancing the pointer beyond the buffer in that case. */
+static INLINE size_t setting_append_unit(char *s, size_t len,
+      size_t n, unsigned value, const char *unit)
+{
+   if (n >= len)
+      return n + setting_format_unit(NULL, 0, value, unit, false);
+   return n + setting_format_unit(s + n, len - n, value, unit, false);
+}
+
 static VIDEO_NOINLINE size_t setting_format_int(char *s, size_t len, int value)
 {
    if (value >= 0)
@@ -1419,11 +1429,20 @@ static VIDEO_NOINLINE size_t setting_format_int(char *s, size_t len, int value)
 static size_t setting_get_string_representation_hex_and_uint(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   if (setting)
-      return snprintf(s, len, "%u (%08X)",
-            *setting->value.target.unsigned_integer,
-            *setting->value.target.unsigned_integer);
-   return 0;
+   unsigned value, i;
+   size_t n;
+   if (!setting)
+      return 0;
+   value = *setting->value.target.unsigned_integer;
+   n = setting_format_uint(s, len, value);
+   /* Eight uppercase digits, including leading zeroes, then ')'. */
+   if (len <= n + 11)
+      return snprintf(s, len, "%u (%08X)", value, value);
+   memcpy(s + n, " (00000000)", sizeof(" (00000000)"));
+   n += 2;
+   for (i = 8; value && i; i--, value >>= 4)
+      s[n + i - 1] = "0123456789ABCDEF"[value & 15];
+   return n + 9;
 }
 
 /* Show the request passed to the driver when it exceeds the configured
@@ -7865,9 +7884,7 @@ static VIDEO_NOINLINE size_t setting_format_viewport_dimension(
       return setting_format_uint(s, len, value);
 
    n = setting_format_unit(s, len, value, " (", false);
-   if (n >= len)
-      return n + setting_format_unit(NULL, 0, value / base, "x)", false);
-   return n + setting_format_unit(s + n, len - n, value / base, "x)", false);
+   return setting_append_unit(s, len, n, value / base, "x)");
 }
 
 static size_t setting_get_string_representation_uint_custom_vp_width(
@@ -9670,36 +9687,36 @@ static size_t setting_get_string_representation_uint_video_filter_threads(
 }
 #endif
 
-static size_t setting_get_string_representation_black_frame_insertion(rarch_setting_t *setting,
-      char *s, size_t len)
+/* Black frame insertion counts extra frames, shader subframes count
+ * the original frame too. Both show the same three refresh rates. */
+static VIDEO_NOINLINE size_t setting_format_refresh_rates(
+      rarch_setting_t *setting, char *s, size_t len, unsigned extra)
 {
-   if (setting)
-   {
-      unsigned value = *setting->value.target.unsigned_integer;
+   unsigned value, frames;
+   size_t n;
+   if (!setting)
+      return 0;
+   value = *setting->value.target.unsigned_integer;
+   frames = value + extra;
+   if (frames == 1)
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
 
-      if (value == 0)
-         return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
-      else
-         return snprintf(s, len, "%u (%u/50, %u/60, %u/70 Hz)",
-               value, ((value + 1) * 50), ((value + 1) * 60), ((value + 1) * 70));
-   }
-   return 0;
+   n = setting_format_unit(s, len, value, " (", false);
+   n = setting_append_unit(s, len, n, frames * 50, "/50, ");
+   n = setting_append_unit(s, len, n, frames * 60, "/60, ");
+   return setting_append_unit(s, len, n, frames * 70, "/70 Hz)");
+}
+
+static size_t setting_get_string_representation_black_frame_insertion(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   return setting_format_refresh_rates(setting, s, len, 1);
 }
 
 static size_t setting_get_string_representation_shader_subframes(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   if (setting)
-   {
-      unsigned value = *setting->value.target.unsigned_integer;
-
-      if (value == 1)
-         return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
-      else
-         return snprintf(s, len, "%u (%u/50, %u/60, %u/70 Hz)",
-               value, (value * 50), (value * 60), (value * 70));
-   }
-   return 0;
+   return setting_format_refresh_rates(setting, s, len, 0);
 }
 
 static size_t setting_get_string_representation_video_frame_delay(
@@ -9747,9 +9764,7 @@ static size_t setting_get_string_representation_video_frame_delay(
       return setting_format_unit(s, len, value, "ms", false);
    {
       size_t n = setting_format_unit(s, len, value, "% (", false);
-      if (n >= len)
-         return n + setting_format_unit(NULL, 0, delay, "ms)", false);
-      return n + setting_format_unit(s + n, len - n, delay, "ms)", false);
+      return setting_append_unit(s, len, n, delay, "ms)");
    }
 }
 
