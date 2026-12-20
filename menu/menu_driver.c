@@ -8766,6 +8766,8 @@ void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
                   u, color, rect);
             return;
          }
+         if (menu_setting_is_deadzone(id))
+            menu_deadzone_tick(id, &travel, ctx, dims, left, y, u, color, rect);
          if (menu_setting_has_zero_center(id))
             rect(ctx, dims, x, y - 2 * u, u, 5 * u, color);
          if (travel.end > travel.start)
@@ -9041,6 +9043,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    if (input_travel)
    {
       unsigned pos = travel.marker;
+      bool zone = menu_setting_is_deadzone(entry->enum_idx);
       menu_input_meter_track(entry, x, y, width, MAX(6u, 5 * h), pos, thumb);
       if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
       {
@@ -9055,6 +9058,15 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       gfx_display_draw_quad(disp, userdata, dims, x, y,
             VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);
       gfx_display_set_alpha(rgba, alpha);
+      if (zone)
+      {
+         struct grid_gpu_ctx ctx;
+         ctx.disp = disp;
+         ctx.userdata = userdata;
+         ctx.font = NULL;
+         menu_deadzone_tick(entry->enum_idx, &travel, &ctx, dims, x, y, h,
+               (color >> 8) | (color << 24), grid_gpu_rect);
+      }
       if (menu_setting_has_zero_center(entry->enum_idx))
          gfx_display_draw_quad(disp, userdata, dims, x + (int)((width - thumb) / 2),
                y - (int)h, VIDEO_SCALE_PACK(h, 2 * h), dims, rgba, NULL);
@@ -9068,11 +9080,13 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
                      VIDEO_SCALE_PACK(MIN(step - h, travel.end - i), 2 * h), dims, rgba, NULL);
          }
          else
-            gfx_display_draw_quad(disp, userdata, dims, x + (int)travel.start, y,
-                  VIDEO_SCALE_PACK(travel.end - travel.start, h), dims, rgba, NULL);
+            gfx_display_draw_quad(disp, userdata, dims, x + (int)travel.start,
+                  zone ? y - (int)h : y,
+                  VIDEO_SCALE_PACK(travel.end - travel.start, zone ? 3 * h : h), dims, rgba, NULL);
       }
-      gfx_display_draw_quad(disp, userdata, dims, x + (int)pos, y - (int)h,
-            VIDEO_SCALE_PACK(thumb, 3 * h), dims, rgba, NULL);
+      gfx_display_draw_quad(disp, userdata, dims, x + (int)pos,
+            y - (zone ? 3 : 1) * (int)h,
+            VIDEO_SCALE_PACK(thumb, (zone ? 7 : 3) * h), dims, rgba, NULL);
       return;
    }
    if (choices)

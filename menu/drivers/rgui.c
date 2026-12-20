@@ -8202,6 +8202,10 @@ static void rgui_render(void *data, unsigned dims,
                               rgui_diagram_rect);
                      else
                      {
+                        if (menu_setting_is_deadzone(entry->enum_idx))
+                           menu_deadzone_tick(entry->enum_idx, &travel, rgui,
+                                 p_disp->framebuf_dims, left, mid, 1,
+                                 entry_value_color, rgui_diagram_rect);
                         if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
                            rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
                                  p_disp->framebuf_dims, left + (5 * cell - 1) / 2,
