@@ -1329,6 +1329,13 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
       unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect);
 
 #define MENU_RESPONSE_SAMPLES 10
+/* Keep adjacent steps touching on steep curves. The first step
+ * starts at zero to show the jump caused by anti-deadzone. */
+static INLINE unsigned menu_response_stroke(unsigned level, unsigned previous,
+      unsigned thickness)
+{
+   return MAX(level - previous, thickness);
+}
 int menu_response_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, int thumb);
 const float *menu_setting_response_samples(void);

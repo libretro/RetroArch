@@ -6471,6 +6471,7 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
    if (menu_setting_is_response(entry))
    {
       const float *samples = menu_setting_response_samples();
+      unsigned previous = 0;
       unsigned span = rgui->font_height_stride - 2;
       int marker = menu_response_track(entry, left, y + height,
             step * count, height, step);
@@ -6484,7 +6485,9 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       {
          unsigned level = (unsigned)(samples[i] * (span - 1) + 0.5f);
          rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
-               left + step * i, y + span - level, step - 1, level + 1, color);
+               left + step * i, y + span - level, step,
+               menu_response_stroke(level, previous, 1), color);
+         previous = level;
       }
       return;
    }

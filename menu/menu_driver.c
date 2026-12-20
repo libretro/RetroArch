@@ -6339,6 +6339,17 @@ static INLINE bool menu_setting_is_range(const menu_entry_t *entry)
    return menu_setting_is_range_for(entry->enum_idx, entry->setting_type);
 }
 
+static INLINE float menu_response_sample(unsigned i, float curve, float anti)
+{
+   float x;
+   if (!i)
+      return anti;
+   if (i == MENU_RESPONSE_SAMPLES - 1)
+      return 1.0f;
+   x = (float)i / (MENU_RESPONSE_SAMPLES - 1);
+   return anti + (1.0f - anti) * (curve == 1.0f ? x : powf(x, curve));
+}
+
 /* Sample the usable part of stick travel, from just outside the
  * deadzone to full tilt. Match input_stick_axis_shaped before sensitivity.
  * Borrowed until the next sample request on the menu thread. */
@@ -6357,10 +6368,7 @@ const float *menu_setting_response_samples(void)
    {
       unsigned i;
       for (i = 0; i < MENU_RESPONSE_SAMPLES; i++)
-      {
-         float x = (float)i / (MENU_RESPONSE_SAMPLES - 1);
-         samples[i] = anti + (1.0f - anti) * (curve == 1.0f ? x : powf(x, curve));
-      }
+         samples[i] = menu_response_sample(i, curve, anti);
       last_curve = curve;
       last_anti  = anti;
    }
@@ -8734,16 +8742,25 @@ void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
             ? scalar : settings->floats.input_analog_response_curve;
       float anti = id == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE
             ? scalar : settings->floats.input_analog_anti_deadzone;
-      int i;
+      unsigned i, previous = 0;
+      int left = x - 15 * u;
       if (!(curve >= 0.5f && curve <= 3.0f))
          curve = 1.0f;
       if (!(anti >= 0.0f && anti <= 0.9f))
          anti = 0.0f;
-      for (i = 0; i < 10; i++)
+      for (i = 0; i < MENU_RESPONSE_SAMPLES; i++)
       {
-         float v = anti + (1 - anti) * powf(i / 9.0f, curve);
-         int h = u + (int)(6 * u * v + 0.5f);
-         rect(ctx, dims, x + (3 * i - 15) * u, y + 4 * u - h, 2 * u, h, color);
+         float v = menu_response_sample(i, curve, anti);
+         unsigned level = (unsigned)(5 * u * v + 0.5f);
+         rect(ctx, dims, left + 3 * (int)i * u, y + 2 * u - (int)level,
+               3 * u, menu_response_stroke(level, previous, unit), color);
+         previous = level;
+      }
+      if (s->max > s->min && scalar >= s->min && scalar <= s->max)
+      {
+         float fraction = (scalar - s->min) / (s->max - s->min);
+         rect(ctx, dims, left + (int)(27 * u * fraction + 0.5f),
+               y + 4 * u, 3 * u, u, color);
       }
    }
    else if (s->max > s->min)
@@ -8947,6 +8964,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    if (menu_setting_is_response(entry))
    {
       const float *samples = menu_setting_response_samples();
+      unsigned previous = 0;
       unsigned height = width / 4;
       unsigned gap = MAX(1u, width / 48);
       int bottom = y + (int)height / 2;
@@ -8964,10 +8982,10 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
          rgba[i + 2] = FONT_COLOR_GET_BLUE(color)  / 255.0f;
          rgba[i + 3] = alpha;
       }
-      if (style == MENU_METER_LINE)
+      if (marker >= 0)
       {
          gfx_display_set_alpha(rgba, alpha * 0.3f);
-         gfx_display_draw_quad(disp, userdata, dims, x, bottom,
+         gfx_display_draw_quad(disp, userdata, dims, x, bottom + (int)(2 * gap),
                VIDEO_SCALE_PACK(width, gap), dims, rgba, NULL);
          gfx_display_set_alpha(rgba, alpha);
       }
@@ -8975,11 +8993,12 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       {
          unsigned left = width * i / MENU_RESPONSE_SAMPLES;
          unsigned right = width * (i + 1) / MENU_RESPONSE_SAMPLES;
-         unsigned level = (unsigned)(samples[i] * (height - gap) + 0.5f);
-         unsigned bar = style == MENU_METER_LINE ? 2 * gap : level + gap;
+         unsigned level = (unsigned)(samples[i] * (height - 2 * gap) + 0.5f);
+         unsigned bar = menu_response_stroke(level, previous, 2 * gap);
          gfx_display_draw_quad(disp, userdata, dims, x + (int)left,
-               bottom - (int)(level + gap),
-               VIDEO_SCALE_PACK(right - left - gap, bar), dims, rgba, NULL);
+               bottom - (int)(level + 2 * gap),
+               VIDEO_SCALE_PACK(right - left, bar), dims, rgba, NULL);
+         previous = level;
       }
       if (marker >= 0)
          gfx_display_draw_quad(disp, userdata, dims, x + marker,

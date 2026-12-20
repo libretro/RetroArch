@@ -3128,6 +3128,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    if (menu_setting_is_response(entry))
    {
       const float *samples = menu_setting_response_samples();
+      unsigned previous = 0;
       int marker = menu_response_track(entry, x - 35 - pix->view_x,
             y + 3 - pix->view_y, 30, 5, 3);
       if (marker >= 0)
@@ -3135,7 +3136,9 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       for (i = 0; i < MENU_RESPONSE_SAMPLES; i++)
       {
          int level = (int)(samples[i] * 5 + 0.5f);
-         pix16_fill(pix, x - 35 + (int)i * 3, y + 5 - level, 2, level + 1, color);
+         pix16_fill(pix, x - 35 + (int)i * 3, y + 5 - level, 3,
+               menu_response_stroke(level, previous, 1), color);
+         previous = level;
       }
       return 5;
    }
