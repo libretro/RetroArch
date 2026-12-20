@@ -377,9 +377,10 @@ static struct config_entry_list *config_file_sort_list_in_place(
 #define CONFIG_FILE_SORT_RUN 16
 
 static void config_file_sort_entries(
-      const struct config_entry_list **a,
-      const struct config_entry_list **b, size_t n)
+      const struct config_entry_list **a, size_t n)
 {
+   /* The merge workspace follows the n sortable entry pointers. */
+   const struct config_entry_list **b = a + n;
    size_t width;
    size_t i;
 
@@ -2573,7 +2574,7 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
       for (list = conf->entries; list; list = list->next)
          if (CONFIG_FILE_ENTRY_SERIALISABLE(list))
             ents[i++] = list;
-      config_file_sort_entries(ents, ents + n, n);
+      config_file_sort_entries(ents, n);
       for (i = 0; i < n; i++)
          config_file_dump_entry(buf, ents[i]);
       free(ents);
