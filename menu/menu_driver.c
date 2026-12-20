@@ -17447,6 +17447,13 @@ int menu_dialog_buttons_layout(const int *w, unsigned count, int gap,
       return need;
    if (box_w > need)
    {
+      if (count == 2)
+      {
+         /* The single gap absorbs all spare space. */
+         x[0] = box_x;
+         x[1] = box_x + (box_w - w[1]);
+         return need;
+      }
       if (count > 1)
          extra = (box_w - need) / (int)(count - 1);
       else
