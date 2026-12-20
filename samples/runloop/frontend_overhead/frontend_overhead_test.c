@@ -7459,6 +7459,28 @@ static void lane_entries(void)
    saved[3]     = *input_autoconf_bind(0, RARCH_ENABLE_HOTKEY);
    saved_cfg_en = *input_config_bind(0, RARCH_ENABLE_HOTKEY);
 
+   /* Removing an earlier entry moves both menu and configuration-only
+    * numbers. Retargeting must keep the original sources and thresholds. */
+   input_entries_clear();
+   CHECK(   input_entry_set_from_pad(16, 1u << START, "pause")
+         && input_entry_add(255, "l3 : unpause")
+         && input_entry_add(3, "start+key_g held 1.5s pressed 25% : pause")
+         && input_entry_remove(16)
+         && !input_entry_target(16, spec, sizeof(spec))
+         && input_entry_target(255, spec, sizeof(spec)) == 7
+         && !strcmp(spec, "unpause"),
+         "entries: removing a row lost or misidentified its neighbours");
+   CHECK(   input_entry_set_target(3, "  macro_2\t")
+         && !input_entry_set_target(3, "macro_2 extra")
+         && !input_entry_set_target(3, "enable_hotkey")
+         && input_entry_target(3, spec, 4) == 7 && !strcmp(spec, "mac")
+         && input_entry_spec(3, spec, sizeof(spec))
+         && !strcmp(spec, "start+key_g held 1.5s pressed 25% : macro_2"),
+         "entries: changing a target changed sources or accepted invalid text");
+   input_entries_clear();
+   CHECK(!input_entry_set_target(3, "pause") && !input_entries_count(),
+         "entries: a cleared number still resolves");
+
    /* --- what reads as an entry --- */
    input_entries_clear();
    CHECK(input_entry_add(1, "start+select : pause"), "entries: two buttons and a command is not read");

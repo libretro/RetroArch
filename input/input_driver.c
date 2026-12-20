@@ -15839,6 +15839,7 @@ static struct
    uint8_t  count;
    uint8_t  key_count;
    uint8_t  command_count;
+   uint8_t slots[INPUT_ENTRIES_MAX]; /* one-based entry index per menu row */
 } input_entries;
 
 /* The commands an entry can reach: ones that have no hotkey and need
@@ -15892,6 +15893,7 @@ void input_entries_clear(void)
    input_entry_capture.number  = 0;
    input_entries.work          = 0;
    input_entries.count         = 0;
+   memset(input_entries.slots, 0, sizeof(input_entries.slots));
    input_entries.key_count     = 0;
    input_entries.command_count = 0;
    input_entries.on            = 0;
@@ -15904,8 +15906,8 @@ unsigned input_entries_count(void)
 }
 
 /* One word of an entry, between @s and @end with the spaces at its
- * ends left off, copied into @out. */
-static bool input_entry_word(const char *s, const char *end,
+ * ends left off, copied into @out. Return the length or zero on failure. */
+static size_t input_entry_word(const char *s, const char *end,
       char *out, size_t len)
 {
    size_t n;
@@ -15915,10 +15917,10 @@ static bool input_entry_word(const char *s, const char *end,
       end--;
    n = (size_t)(end - s);
    if (!n || n >= len)
-      return false;
+      return 0;
    memcpy(out, s, n);
    out[n] = '\0';
-   return true;
+   return n;
 }
 
 /* " held 2s" or " pressed 80%" between @s and @end: its number, in
@@ -15958,6 +15960,82 @@ static unsigned input_entry_amount(const char *s, const char *end,
    return n;
 }
 
+/* Targets are single identifiers. Borrow the trimmed span and keep
+ * the configuration parser's 63-byte word limit. */
+static bool input_entry_parse_target(input_entry_t *e, const char *word)
+{
+   const char *end;
+   size_t n;
+   unsigned i;
+   while (*word == ' ' || *word == '\t')
+      word++;
+   end = word;
+   while (*end && *end != ' ' && *end != '\t')
+      end++;
+   n = (size_t)(end - word);
+   if (!n || n >= 64)
+      return false;
+   if (*end)
+   {
+      const char *tail = end;
+      while (*tail == ' ' || *tail == '\t')
+         tail++;
+      if (*tail)
+         return false;
+   }
+
+   for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
+   {
+      const char *base = input_config_bind_map_get_base(i);
+      if (base && *base == *word && !strncmp(base, word, n) && !base[n])
+      {
+         /* The enabler is held to reach the other hotkeys. */
+         if (i == RARCH_ENABLE_HOTKEY)
+            return false;
+         e->kind   = INPUT_ENTRY_HOTKEY;
+         e->target = (uint16_t)i;
+         return true;
+      }
+   }
+   if (n >= 6 && !memcmp(word, "macro_", 6))
+   {
+      /* a macro by its number, for the first user or the one after @ */
+      unsigned number = 0, user = 1;
+      const char *d   = word + 6;
+      if (*d < '0' || *d > '9')
+         return false;
+      for (; *d >= '0' && *d <= '9'; d++)
+         if ((number = number * 10 + (unsigned)(*d - '0')) > 255)
+            return false;
+      if (*d == '@')
+      {
+         user = 0;
+         d++;
+         if (*d < '0' || *d > '9')
+            return false;
+         for (; *d >= '0' && *d <= '9'; d++)
+            if ((user = user * 10 + (unsigned)(*d - '0')) > MAX_USERS)
+               return false;
+      }
+      if (d != end || !number || !user)
+         return false;
+      e->kind   = INPUT_ENTRY_MACRO;
+      e->target = (uint16_t)(number | ((user - 1) << 8));
+      return true;
+   }
+   for (i = 0; i < ARRAY_SIZE(input_entry_commands); i++)
+   {
+      const char *name = input_entry_commands[i].name;
+      if (!strncmp(name, word, n) && !name[n])
+      {
+         e->kind   = INPUT_ENTRY_COMMAND;
+         e->target = input_entry_commands[i].cmd;
+         return true;
+      }
+   }
+   return false;
+}
+
 /* An entry read from how the configuration writes it, "sources :
  * target", into @out. False if it does not read as one. */
 static bool input_entry_parse(unsigned number, const char *spec,
@@ -15977,8 +16055,6 @@ static bool input_entry_parse(unsigned number, const char *spec,
 
    e.pad    = 0;
    e.key    = RETROK_UNKNOWN;
-   e.target = 0;
-   e.kind   = 0;
    e.number = (uint8_t)number;
    e.hold   = 0;
    e.depth  = 0;
@@ -16022,13 +16098,14 @@ static bool input_entry_parse(unsigned number, const char *spec,
    {
       const char *plus = (const char*)memchr(s, '+', (size_t)(colon_src - s));
       const char *end  = plus ? plus : colon_src;
+      size_t word_len  = input_entry_word(s, end, word, sizeof(word));
 
-      if (!input_entry_word(s, end, word, sizeof(word)))
+      if (!word_len)
          return false;
       if (!strncmp(word, "key_", 4))
       {
          enum retro_key key = input_config_translate_str_to_rk(
-               word + 4, strlen(word + 4));
+               word + 4, word_len - 4);
          /* one key to an entry, and one there is */
          if (key == RETROK_UNKNOWN || key >= RETROK_LAST
                || e.key != RETROK_UNKNOWN)
@@ -16052,62 +16129,8 @@ static bool input_entry_parse(unsigned number, const char *spec,
    if (!e.pad && e.key == RETROK_UNKNOWN)
       return false;
 
-   /* what it is: a hotkey by its bind's name, or a command */
-   if (!input_entry_word(colon + 1, colon + 1 + strlen(colon + 1),
-            word, sizeof(word)))
+   if (!input_entry_parse_target(&e, colon + 1))
       return false;
-   for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
-   {
-      const char *base = input_config_bind_map_get_base(i);
-      if (base && !strcmp(base, word))
-      {
-         e.kind   = INPUT_ENTRY_HOTKEY;
-         e.target = (uint16_t)i;
-         break;
-      }
-   }
-   /* the enabler is held to reach the others: it is not reached */
-   if (e.kind == INPUT_ENTRY_HOTKEY && e.target == RARCH_ENABLE_HOTKEY)
-      return false;
-   if (!e.kind && !strncmp(word, "macro_", 6))
-   {
-      /* a macro by its number, for the first user or the one after @ */
-      unsigned number = 0, user = 1;
-      const char *d   = word + 6;
-      if (*d < '0' || *d > '9')
-         return false;
-      for (; *d >= '0' && *d <= '9'; d++)
-         if ((number = number * 10 + (unsigned)(*d - '0')) > 255)
-            return false;
-      if (*d == '@')
-      {
-         user = 0;
-         d++;
-         if (*d < '0' || *d > '9')
-            return false;
-         for (; *d >= '0' && *d <= '9'; d++)
-            if ((user = user * 10 + (unsigned)(*d - '0')) > MAX_USERS)
-               return false;
-      }
-      if (*d || !number || !user)
-         return false;
-      e.kind   = INPUT_ENTRY_MACRO;
-      e.target = (uint16_t)(number | ((user - 1) << 8));
-   }
-   if (!e.kind)
-   {
-      for (i = 0; i < ARRAY_SIZE(input_entry_commands); i++)
-      {
-         if (strcmp(input_entry_commands[i].name, word))
-            continue;
-         e.kind   = INPUT_ENTRY_COMMAND;
-         e.target = input_entry_commands[i].cmd;
-         break;
-      }
-   }
-   if (!e.kind)
-      return false;
-
    *out = e;
    return true;
 }
@@ -16124,7 +16147,7 @@ static uint32_t input_macros_unread;
 /* The keys the entries name, for the driver, made again from the
  * entries; and every entry counted as up, so that one whose sources
  * are down when the entries change is given when they next go down. */
-static void input_entries_changed(void)
+INPUT_NOINLINE static void input_entries_changed(void)
 {
    unsigned i;
    input_entries.key_count = 0;
@@ -16140,30 +16163,62 @@ static void input_entries_changed(void)
    input_entries_work_update();
 }
 
-/* Entry @number is what @spec says: the one of that number if there is
- * one, a new one if there is room. False, and nothing changed, if
- * @spec does not read as an entry or there is no room. */
-bool input_entry_add(unsigned number, const char *spec)
+/* Menu rows use numbers 1 through 16. Higher configuration numbers
+ * remain valid and uncommon enough to scan for. */
+INPUT_NOINLINE static unsigned input_entry_find_other(unsigned number)
 {
    unsigned i;
-   input_entry_t e;
-
-   if (!number || number > 255 || !input_entry_parse(number, spec, &e))
-      return false;
    for (i = 0; i < input_entries.count; i++)
       if (input_entries.entry[i].number == number)
          break;
+   return i;
+}
+
+static INLINE unsigned input_entry_index(unsigned number)
+{
+   if (number - 1 < INPUT_ENTRIES_MAX)
+   {
+      unsigned slot = input_entries.slots[number - 1];
+      return slot ? slot - 1 : input_entries.count;
+   }
+   return input_entry_find_other(number);
+}
+
+static INLINE input_entry_t *input_entry_find(unsigned number)
+{
+   unsigned i = input_entry_index(number);
+   return i < input_entries.count ? &input_entries.entry[i] : NULL;
+}
+
+INPUT_NOINLINE static bool input_entry_store(const input_entry_t *entry)
+{
+   unsigned number = entry->number;
+   unsigned i      = input_entry_index(number);
    if (i == input_entries.count)
    {
       if (input_entries.count >= INPUT_ENTRIES_MAX)
          return false;
       input_entries.count++;
+      if (number - 1 < INPUT_ENTRIES_MAX)
+         input_entries.slots[number - 1] = (uint8_t)(i + 1);
    }
-   input_entries.entry[i] = e;
+   input_entries.entry[i] = *entry;
    if (number < 32)
       input_entries_unread &= ~((uint32_t)1 << number);
    input_entries_changed();
    return true;
+}
+
+/* Entry @number is what @spec says: the one of that number if there is
+ * one, a new one if there is room. False, and nothing changed, if
+ * @spec does not read as an entry or there is no room. */
+bool input_entry_add(unsigned number, const char *spec)
+{
+   input_entry_t e;
+
+   if (!number || number > 255 || !input_entry_parse(number, spec, &e))
+      return false;
+   return input_entry_store(&e);
 }
 
 static void input_entry_capture_end(const char *msg)
@@ -16289,15 +16344,20 @@ bool input_entry_remove(unsigned number)
       && (input_entries_unread & ((uint32_t)1 << number)) != 0;
    if (number < 32)
       input_entries_unread &= ~((uint32_t)1 << number);
-   for (i = 0; i < input_entries.count; i++)
-      if (input_entries.entry[i].number == number)
-         break;
+   i = input_entry_index(number);
    if (i == input_entries.count)
       return unread;
    if (input_entry_capture.number == number)
       input_entry_capture_end(NULL);
+   if (number - 1 < INPUT_ENTRIES_MAX)
+      input_entries.slots[number - 1] = 0;
    for (; i + 1 < input_entries.count; i++)
+   {
+      unsigned moved = input_entries.entry[i + 1].number;
       input_entries.entry[i] = input_entries.entry[i + 1];
+      if (moved - 1 < INPUT_ENTRIES_MAX)
+         input_entries.slots[moved - 1] = (uint8_t)(i + 1);
+   }
    input_entries.count--;
    input_entries_changed();
    return true;
@@ -16309,14 +16369,19 @@ static size_t input_entry_pad_names(unsigned pad, char *s, size_t len)
 {
    unsigned i;
    size_t at = 0;
-   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+   if (!len)
+      return 0;
+   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND && pad && at < len - 1; i++, pad >>= 1)
    {
       const char *base;
-      if (!(pad & (1u << i)) || !(base = input_config_bind_map_get_base(i)))
+      if (!(pad & 1) || !(base = input_config_bind_map_get_base(i)))
          continue;
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0, "%s%s",
-            at ? "+" : "", base);
+      if (at)
+         s[at++] = '+';
+      while (*base && at < len - 1)
+         s[at++] = *base++;
    }
+   s[at] = '\0';
    return at;
 }
 
@@ -16389,97 +16454,99 @@ size_t input_entry_target_desc(const char *target, char *s, size_t len)
 bool input_entry_set_from_pad(unsigned number, unsigned pad,
       const char *target)
 {
-   char spec[256];
-   size_t at;
-   if (!pad || !target || !*target)
+   input_entry_t e = {0};
+   if (!number || number > 255 || !(uint16_t)pad || !target)
       return false;
-   at = input_entry_pad_names(pad, spec, sizeof(spec));
-   snprintf(spec + at, sizeof(spec) - at, " : %s", target);
-   return input_entry_add(number, spec);
+   e.pad    = (uint16_t)pad;
+   e.key    = RETROK_UNKNOWN;
+   e.number = (uint8_t)number;
+   return input_entry_parse_target(&e, target) && input_entry_store(&e);
 }
 
-/* What entry @number is, changed to @target, its sources and time
- * held kept. */
+/* Validate before replacing the target. Leave the sources, hold time
+ * and button depth untouched on both success and failure. */
 bool input_entry_set_target(unsigned number, const char *target)
 {
-   char spec[256];
-   char *colon;
-   if (!target || !*target || !input_entry_spec(number, spec, sizeof(spec)))
+   input_entry_t *entry = input_entry_find(number);
+   input_entry_t e;
+   if (!entry || !target)
       return false;
-   if (!(colon = strstr(spec, " : ")))
+   e = *entry;
+   if (!input_entry_parse_target(&e, target))
       return false;
-   snprintf(colon, sizeof(spec) - (size_t)(colon - spec), " : %s", target);
-   return input_entry_add(number, spec);
+   *entry = e;
+   if (number < 32)
+      input_entries_unread &= ~((uint32_t)1 << number);
+   input_entries_changed();
+   return true;
 }
 
 /* How long entry @number's sources must be held first, in tenths of a
  * second: 0 for at once. */
 unsigned input_entry_hold(unsigned number)
 {
-   unsigned i;
-   for (i = 0; i < input_entries.count; i++)
-      if (input_entries.entry[i].number == number)
-         return input_entries.entry[i].hold;
-   return 0;
+   const input_entry_t *entry = input_entry_find(number);
+   return entry ? entry->hold : 0;
 }
 
 /* ... and set: up to 25 seconds. False if there is no such entry. */
 bool input_entry_set_hold(unsigned number, unsigned tenths)
 {
-   unsigned i;
-   if (tenths > 250)
+   input_entry_t *entry;
+   if (tenths > 250 || !(entry = input_entry_find(number)))
       return false;
-   for (i = 0; i < input_entries.count; i++)
-      if (input_entries.entry[i].number == number)
-      {
-         input_entries.entry[i].hold = (uint8_t)tenths;
-         if (number < 32)
-            input_entries_unread &= ~((uint32_t)1 << number);
-         input_entries_changed();
-         return true;
-      }
-   return false;
+   entry->hold = (uint8_t)tenths;
+   if (number < 32)
+      input_entries_unread &= ~((uint32_t)1 << number);
+   input_entries_changed();
+   return true;
 }
 
 /* How far in entry @number's buttons must be pushed, in percent: 0 for
  * any press. */
 unsigned input_entry_depth(unsigned number)
 {
-   unsigned i;
-   for (i = 0; i < input_entries.count; i++)
-      if (input_entries.entry[i].number == number)
-         return input_entries.entry[i].depth;
-   return 0;
+   const input_entry_t *entry = input_entry_find(number);
+   return entry ? entry->depth : 0;
 }
 
 /* ... and set. False if there is no such entry. */
 bool input_entry_set_depth(unsigned number, unsigned percent)
 {
-   unsigned i;
-   if (percent > 100)
+   input_entry_t *entry;
+   if (percent > 100 || !(entry = input_entry_find(number)))
       return false;
-   for (i = 0; i < input_entries.count; i++)
-      if (input_entries.entry[i].number == number)
-      {
-         input_entries.entry[i].depth = (uint8_t)percent;
-         if (number < 32)
-            input_entries_unread &= ~((uint32_t)1 << number);
-         input_entries_changed();
-         return true;
-      }
-   return false;
+   entry->depth = (uint8_t)percent;
+   if (number < 32)
+      input_entries_unread &= ~((uint32_t)1 << number);
+   input_entries_changed();
+   return true;
 }
 
-/* What entry @number is, as the configuration names it, in @s; its
- * length, 0 for none. */
+static size_t input_entry_format_target(const input_entry_t *e,
+      char *s, size_t len)
+{
+   unsigned i;
+   if (e->kind == INPUT_ENTRY_HOTKEY)
+      return strlcpy(s, input_config_bind_map_get_base(e->target), len);
+   if (e->kind == INPUT_ENTRY_MACRO)
+   {
+      if (e->target >> 8)
+         return (size_t)snprintf(s, len, "macro_%u@%u",
+               (unsigned)(e->target & 0xff), (unsigned)(e->target >> 8) + 1);
+      return (size_t)snprintf(s, len, "macro_%u", (unsigned)e->target);
+   }
+   for (i = 0; i < ARRAY_SIZE(input_entry_commands); i++)
+      if (input_entry_commands[i].cmd == e->target)
+         return strlcpy(s, input_entry_commands[i].name, len);
+   *s = '\0';
+   return 0;
+}
+
 size_t input_entry_target(unsigned number, char *s, size_t len)
 {
-   char spec[256];
-   const char *colon;
-   if (!len || !input_entry_spec(number, spec, sizeof(spec))
-         || !(colon = strstr(spec, " : ")))
-      return 0;
-   return strlcpy(s, colon + 3, len);
+   const input_entry_t *e = input_entry_find(number);
+   return e && len ? input_entry_format_target(e, s, len) : 0;
 }
 
 /* Entry @number as the configuration writes it, in @s; its length, 0
@@ -16487,55 +16554,31 @@ size_t input_entry_target(unsigned number, char *s, size_t len)
  * same entry. */
 size_t input_entry_spec(unsigned number, char *s, size_t len)
 {
-   unsigned i;
-   size_t at = 0;
-   const input_entry_t *e = NULL;
-
-   for (i = 0; i < input_entries.count; i++)
-      if (input_entries.entry[i].number == number)
-         e = &input_entries.entry[i];
+   size_t at;
+   const input_entry_t *e = input_entry_find(number);
    if (!e || !len)
       return 0;
-   s[0] = '\0';
-
    at = input_entry_pad_names(e->pad, s, len);
    if (e->key != RETROK_UNKNOWN)
    {
       char key[64];
       key[0] = '\0';
       input_keymaps_translate_rk_to_str((enum retro_key)e->key, key, sizeof(key));
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0, "%skey_%s",
+      at += (size_t)snprintf(s + at, len - at, "%skey_%s",
             at ? "+" : "", key);
    }
-   if (e->hold)
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0,
+   if (e->hold && at < len)
+      at += (size_t)snprintf(s + at, len - at,
             (e->hold % 10) ? " held %u.%us" : " held %us",
             (unsigned)(e->hold / 10), (unsigned)(e->hold % 10));
-   if (e->depth)
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0,
+   if (e->depth && at < len)
+      at += (size_t)snprintf(s + at, len - at,
             " pressed %u%%", (unsigned)e->depth);
 
-   if (e->kind == INPUT_ENTRY_HOTKEY)
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0, " : %s",
-            input_config_bind_map_get_base(e->target));
-   else if (e->kind == INPUT_ENTRY_MACRO)
-   {
-      if (e->target >> 8)
-         at += (size_t)snprintf(s + at, at < len ? len - at : 0,
-               " : macro_%u@%u", (unsigned)(e->target & 0xff),
-               (unsigned)(e->target >> 8) + 1);
-      else
-         at += (size_t)snprintf(s + at, at < len ? len - at : 0,
-               " : macro_%u", (unsigned)(e->target & 0xff));
-   }
-   else
-   {
-      const char *name = "";
-      for (i = 0; i < ARRAY_SIZE(input_entry_commands); i++)
-         if (input_entry_commands[i].cmd == e->target)
-            name = input_entry_commands[i].name;
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0, " : %s", name);
-   }
+   if (at < len)
+      at += strlcpy(s + at, " : ", len - at);
+   if (at < len)
+      at += input_entry_format_target(e, s + at, len - at);
    return at < len ? at : len - 1;
 }
 
@@ -16736,17 +16779,21 @@ size_t input_macro_spec(unsigned number, char *s, size_t len)
    if (m == input_macros.count || !len)
       return 0;
    s[0] = '\0';
-   for (i = 0; i < input_macros.macro[m].count; i++)
+   for (i = 0; i < input_macros.macro[m].count && at < len; i++)
    {
       const input_macro_step_t *st =
          &input_macros.pool[input_macros.macro[m].first + i];
       if (i)
-         at += (size_t)snprintf(s + at, at < len ? len - at : 0, ", ");
+         at += (size_t)snprintf(s + at, len - at, ", ");
+      if (at >= len)
+         break;
       if (st->buttons)
-         at += input_entry_pad_names(st->buttons, s + at, at < len ? len - at : 0);
+         at += input_entry_pad_names(st->buttons, s + at, len - at);
       else
-         at += (size_t)snprintf(s + at, at < len ? len - at : 0, "-");
-      at += (size_t)snprintf(s + at, at < len ? len - at : 0, " %u",
+         at += (size_t)snprintf(s + at, len - at, "-");
+      if (at >= len)
+         break;
+      at += (size_t)snprintf(s + at, len - at, " %u",
             (unsigned)st->frames);
    }
    return at < len ? at : len - 1;
