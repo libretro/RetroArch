@@ -1787,6 +1787,63 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+#ifdef HAVE_CHEEVOS
+   if (id == MUI_TEXTURE_ACHIEVEMENTS)
+   {
+      mui_icon_category_clear(pixels);
+      /* Straight cup walls and the tops of the two handles. */
+      for (y = 8; y < 25; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         int start = y >= 12 && y < 17 ? 5 : 17;
+         memset(row + start, 0xff, (64 - 2 * start) * sizeof(*row));
+         if (y >= 17 && y < 20)
+         {
+            memset(row + 5, 0xff, 5 * sizeof(*row));
+            memset(row + 54, 0xff, 5 * sizeof(*row));
+         }
+      }
+
+      mui_icon_category_arc(pixels, 25, 1, 60, 1);
+
+      /* Sample the handles with the bowl where their edges overlap. */
+      for (y = 20; y < 35; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         for (x = 12; x < 27; x++)
+         {
+            unsigned coverage = 0;
+            int sx, sy;
+            for (sy = 1; sy < 4; sy += 2)
+               for (sx = 1; sx < 4; sx += 2)
+               {
+                  int dx = 4 * x + sx;
+                  int cy = 4 * (y - 25) + sy;
+                  int hx = dx - 48;
+                  int hy = cy + 20;
+                  int handle = hx * hx + hy * hy;
+                  coverage += (dx < 60 && (cy < 0 || dx * dx + cy * cy < 60 * 60))
+                        || (handle >= 40 * 40 && handle < 60 * 60);
+               }
+            row[31 - x] = row[32 + x] =
+                  0x00ffffffu | ((coverage * 255 / 4) << 24);
+         }
+      }
+
+      /* At the last bowl row the stem fills one additional sample
+       * on each edge. Below it the stem has half-covered edges. */
+      for (y = 39; y < 57; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         int width = y < 48 ? 3 : (y < 52 ? 10 : 15);
+         memset(row + 32 - width, 0xff, 2 * width * sizeof(*row));
+         if (y < 48)
+            row[28] = row[35] = y == 39 ? 0xbfffffffu : 0x7fffffffu;
+      }
+      return;
+   }
+#endif
+
    if (id == MUI_TEXTURE_CAMERA)
    {
       mui_icon_category_clear(pixels);
@@ -2365,10 +2422,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       case MUI_TEXTURE_NETWORK:
 #endif
          rows = 32;
-         /* fall through */
-#ifdef HAVE_CHEEVOS
-      case MUI_TEXTURE_ACHIEVEMENTS:
-#endif
          cols = 32;
          break;
    }
@@ -2435,23 +2488,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   coverage += dx * dx + y_arc * y_arc < 132 * 132
                         && (r2 >= 46 * 46 || r2 < 24 * 24);
                }
-#ifdef HAVE_CHEEVOS
-               else if (id == MUI_TEXTURE_ACHIEVEMENTS)
-               {
-                  /* Cup with hollow handles, a stem and a stepped base. */
-                  int ax = abs(dx);
-                  int cy = dy + 28;
-                  int hx = ax - 48;
-                  int hy = MAX(0, dy + 48);
-                  int handle = hx * hx + hy * hy;
-                  coverage += (ax < 60 && dy >= -96 && (cy < 0 || dx * dx + cy * cy < 60 * 60))
-                        || (hx >= 0 && dy >= -80 && handle < 60 * 60
-                              && (dy < -60 || handle >= 40 * 40))
-                        || (ax < 14 && dy >= 24 && dy < 72)
-                        || (ax < 40 && dy >= 64 && dy < 80)
-                        || (ax < 60 && dy >= 80 && dy < 100);
-               }
-#endif
             }
          row[x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
       }
