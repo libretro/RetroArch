@@ -151,6 +151,14 @@ static void bind_keys(void)
    input_config_users_named(conf, &names);
    expect("a bind name in a file with one", names, true);
 
+   key[0] = '!';
+   len = input_config_bind_key(key, sizeof("input_player10_a_axis_label") - 1,
+         9, RETRO_DEVICE_ID_JOYPAD_A);
+   expect("short key buffer left untouched", len || key[0] != '!', false);
+   len = input_config_bind_key(key, sizeof("input_player10_a_axis_label"),
+         9, RETRO_DEVICE_ID_JOYPAD_A);
+   expect("room for longest suffix", len != sizeof("input_player10_a") - 1, false);
+
    memset(&bind, 0, sizeof(bind));
    len = input_config_bind_key(key, sizeof(key), 9,
          RETRO_DEVICE_ID_JOYPAD_A);

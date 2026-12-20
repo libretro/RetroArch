@@ -9499,10 +9499,11 @@ static bool config_load_conf(config_file_t *conf, const char *path,
    {
       char name[128];
       bool direct;
-      const char *base = input_config_bind_map_get_base(i);
-      if (!base || i == RARCH_ENABLE_HOTKEY || i == RARCH_GAME_FOCUS_TOGGLE)
+      size_t used;
+      if (i == RARCH_ENABLE_HOTKEY || i == RARCH_GAME_FOCUS_TOGGLE
+            || !(used = input_config_bind_key(name, sizeof(name), 0, i)))
          continue;
-      snprintf(name, sizeof(name), "input_%s_direct", base);
+      memcpy(name + used, "_direct", sizeof("_direct"));
       if (config_get_bool(conf, name, &direct))
       {
          if (direct)
@@ -11868,10 +11869,11 @@ bool config_save_file(const char *path)
    for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
    {
       char name[128];
-      const char *base = input_config_bind_map_get_base(i);
-      if (!base || i == RARCH_ENABLE_HOTKEY || i == RARCH_GAME_FOCUS_TOGGLE)
+      size_t used;
+      if (i == RARCH_ENABLE_HOTKEY || i == RARCH_GAME_FOCUS_TOGGLE
+            || !(used = input_config_bind_key(name, sizeof(name), 0, i)))
          continue;
-      snprintf(name, sizeof(name), "input_%s_direct", base);
+      memcpy(name + used, "_direct", sizeof("_direct"));
       if (BIT_GET(settings->uints.input_hotkey_direct, i))
          config_set_string(conf, name, "true");
       else
@@ -13388,7 +13390,8 @@ static const char *input_config_autoconfig_value(config_file_t *conf,
       const char *key, size_t limit)
 {
    const struct config_entry_list *entry = config_get_entry(conf, key);
-   if (entry && entry->value && strlen(entry->value) < limit)
+   if (entry && entry->value
+         && (entry->value_len ? entry->value_len : strlen(entry->value)) < limit)
       return entry->value;
    return NULL;
 }
@@ -13522,11 +13525,20 @@ uint32_t input_config_users_named(const void *conf_data, bool *names)
          break;
       if (!list->key || strncmp(list->key, "input_", STRLEN_CONST("input_")))
          continue;
-      if (!strncmp(list->key + STRLEN_CONST("input_"), "player",
-               STRLEN_CONST("player")))
+      if (named != all && !strncmp(list->key + STRLEN_CONST("input_"),
+               "player", STRLEN_CONST("player")))
       {
-         unsigned user = (unsigned)atoi(list->key
-               + STRLEN_CONST("input_player"));
+         const char *n = list->key + STRLEN_CONST("input_player");
+         unsigned user;
+         /* Generated keys have one or two digits and an underscore.
+          * Preserve the old conversion for other spellings. */
+         if (n[0] >= '0' && n[0] <= '9' && n[1] == '_')
+            user = n[0] - '0';
+         else if (n[0] >= '0' && n[0] <= '9'
+               && n[1] >= '0' && n[1] <= '9' && n[2] == '_')
+            user = (n[0] - '0') * 10 + n[1] - '0';
+         else
+            user = (unsigned)atoi(n);
          if (user >= 1 && user <= MAX_USERS)
             named |= (uint32_t)1 << (user - 1);
       }
@@ -13549,18 +13561,23 @@ size_t input_config_bind_key(char *s, size_t len, unsigned user, unsigned id)
    map = (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(id);
    if (!map->base || (map->meta && user))
       return 0;
-   _len = strlcpy_lit(s, "input_", len);
-   if (!map->meta)
+   _len = map->meta ? STRLEN_CONST("input_")
+                    : STRLEN_CONST("input_player1_") + (user >= 9);
+   /* Reserve space for the longest suffix before writing any bytes. */
+   if (!map->base_size || _len + map->base_size + STRLEN_CONST("_axis_label") > len)
+      return 0;
+   if (map->meta)
+      memcpy(s, "input_", STRLEN_CONST("input_"));
+   else
    {
-      _len += strlcpy_lit(s + _len, "player", len - _len);
+      memcpy(s, "input_player", STRLEN_CONST("input_player"));
       if (user >= 9)
-         s[_len++] = (char)('0' + (user + 1) / 10);
-      s[_len++] = (char)('0' + (user + 1) % 10);
-      s[_len++] = '_';
+         s[_len - 3] = (char)('0' + (user + 1) / 10);
+      s[_len - 2] = (char)('0' + (user + 1) % 10);
+      s[_len - 1] = '_';
    }
-   _len += strlcpy(s + _len, map->base, len - _len);
-   /* Room for the longest ending input_config_read_bind() adds */
-   return (_len + sizeof("_axis_label") <= len) ? _len : 0;
+   memcpy(s + _len, map->base, map->base_size);
+   return _len + map->base_size - 1;
 }
 
 void input_config_read_bind(void *conf_data, char *key, size_t _len,
@@ -13569,30 +13586,35 @@ void input_config_read_bind(void *conf_data, char *key, size_t _len,
    const struct config_entry_list *entry;
    config_file_t *conf = (config_file_t*)conf_data;
 
-   if (     (entry = config_get_entry(conf, key))
+   if (_len >= len || len - _len < (names ? sizeof("_axis_label") : sizeof("_axis")))
+      return;
+   if (     (entry = config_get_entry_len(conf, key, _len))
          && entry->value && *entry->value)
       RETRO_KEYBIND_SET_KEY(bind, input_config_translate_str_to_rk(
-               entry->value, strlen(entry->value)));
-   strlcpy_lit(key + _len, "_btn", len - _len);
-   if ((entry = config_get_entry(conf, key)) && entry->value)
+               entry->value, entry->value_len ? entry->value_len : strlen(entry->value)));
+   /* The size check above covers every suffix. */
+#define BIND_ENTRY(suffix) \
+   (memcpy(key + _len, suffix, sizeof(suffix)), \
+    config_get_entry_len(conf, key, _len + STRLEN_CONST(suffix)))
+   entry = BIND_ENTRY("_btn");
+   if (entry && entry->value)
       input_config_parse_joykey(entry->value, &bind->joykey);
-   strlcpy_lit(key + _len, "_axis", len - _len);
-   if ((entry = config_get_entry(conf, key)) && entry->value)
+   entry = BIND_ENTRY("_axis");
+   if (entry && entry->value)
       input_config_parse_joyaxis(entry->value, &bind->joyaxis);
-   strlcpy_lit(key + _len, "_mbtn", len - _len);
-   if ((entry = config_get_entry(conf, key)) && entry->value)
+   entry = BIND_ENTRY("_mbtn");
+   if (entry && entry->value)
       input_config_set_mouse_button(bind, entry->value);
 
    if (!names)
       return;
-   strlcpy_lit(key + _len, "_btn_label", len - _len);
-   if (     (entry = config_get_entry(conf, key))
-         && entry->value && *entry->value)
+   entry = BIND_ENTRY("_btn_label");
+   if (entry && entry->value && *entry->value)
       names->joykey  = strdup(entry->value);
-   strlcpy_lit(key + _len, "_axis_label", len - _len);
-   if (     (entry = config_get_entry(conf, key))
-         && entry->value && *entry->value)
+   entry = BIND_ENTRY("_axis_label");
+   if (entry && entry->value && *entry->value)
       names->joyaxis = strdup(entry->value);
+#undef BIND_ENTRY
 }
 
 void input_config_parse_joy_axis(char *s,

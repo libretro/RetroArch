@@ -411,6 +411,11 @@ struct config_file_entry
    const struct config_entry_list *next;
 };
 
+/* As config_get_entry, with the length of the NUL-terminated key
+ * already known (not including its terminator). */
+struct config_entry_list *config_get_entry_len(
+      const config_file_t *conf, const char *key, size_t key_len);
+
 struct config_entry_list *config_get_entry(
       const config_file_t *conf, const char *key);
 

@@ -14073,7 +14073,8 @@ void config_read_keybinds_conf(void *data)
             struct input_bind_label got = { NULL, NULL };
             input_config_read_bind(conf, key, _len, sizeof(key), &now,
                   names ? &got : NULL);
-            input_config_bind_names_take(i, j, &got);
+            if (got.joykey || got.joyaxis)
+               input_config_bind_names_take(i, j, &got);
             if (memcmp(&now, &input_config_binds[i][j], sizeof(now)))
                *input_config_bind_edit(i, j) = now;
          }

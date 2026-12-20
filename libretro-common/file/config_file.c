@@ -1780,10 +1780,25 @@ config_file_t *config_file_new_alloc(void)
    return conf;
 }
 
-struct config_entry_list *config_get_entry(
+/* A lookup needs no spare insertion slot. In particular, crossing the
+ * load threshold on the last insert must not grow the map on a read. */
+static CONFIG_FILE_NOINLINE struct config_entry_list *config_find_entry(
+      const config_file_t *conf, const char *key, uint32_t hash)
+{
+   ptrdiff_t idx = RHMAP_IDX_FULL(conf->entries_map, hash, key);
+   return idx < 0 ? NULL : conf->entries_map[idx];
+}
+
+struct config_entry_list *config_get_entry_len(
+      const config_file_t *conf, const char *key, size_t key_len)
+{
+   return config_find_entry(conf, key, config_hash_span(key, key_len));
+}
+
+CONFIG_FILE_NOINLINE struct config_entry_list *config_get_entry(
       const config_file_t *conf, const char *key)
 {
-   return RHMAP_GET_FULL(conf->entries_map, config_hash_span(key, strlen(key)), key);
+   return config_get_entry_len(conf, key, strlen(key));
 }
 
 /**
@@ -2174,7 +2189,7 @@ static void config_set_string_len(config_file_t *conf, const char *key,
    hash    = config_hash_span(key, key_len);
    if (!(conf->flags & CONF_FILE_FLG_GUARANTEED_NO_DUPLICATES))
    {
-      if ((entry = RHMAP_GET_FULL(conf->entries_map, hash, key)))
+      if ((entry = config_find_entry(conf, key, hash)))
       {
          /* The replacement is built before the old value is
           * released, the way the insert path below already treats
@@ -2251,20 +2266,17 @@ void config_set_string(config_file_t *conf, const char *key, const char *val)
 
 void config_unset(config_file_t *conf, const char *key)
 {
-   size_t key_len;
-   struct config_entry_list *entry = NULL;
+   uint32_t hash;
+   struct config_entry_list *entry;
 
    if (!conf || !key)
       return;
 
-   if (!(entry = config_get_entry(conf, key)))
+   hash = config_hash_span(key, strlen(key));
+   if (!(entry = config_find_entry(conf, key, hash)))
       return;
 
-   /* The entry's key was measured when it was parsed or set; the
-    * cache saturates to 0 above 64 KiB, which is the only case that
-    * has to measure again. */
-   key_len = entry->key_len ? entry->key_len : strlen(entry->key);
-   (void)RHMAP_DEL_FULL(conf->entries_map, config_hash_span(entry->key, key_len), entry->key);
+   (void)RHMAP_DEL_FULL(conf->entries_map, hash, entry->key);
 
    if (entry->key && !(entry->flags & CONF_ENTRY_FLG_KEY_BORROWED))
       free(entry->key);

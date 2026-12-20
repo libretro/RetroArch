@@ -442,7 +442,7 @@ static void test_config_file_hash_map_agreement(void)
             const struct config_entry_list *hit =
                   config_get_entry(cfg, ent.key);
             checked++;
-            if (!hit)
+            if (!hit || config_get_entry_len(cfg, ent.key, strlen(ent.key)) != hit)
                misses++;
             /* The map keeps the *first* entry for a duplicated
              * key; for unique keys the value must match. */
