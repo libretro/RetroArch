@@ -13474,14 +13474,19 @@ unsigned menu_displaylist_build_list(
             settings_t *settings           = config_get_ptr();
             unsigned current               = settings->uints.crt_switch_resolution_super;
             static const unsigned values[] = { 0, 1, 1920, 2560, 3840 };
+            static const char ids[][5] = { "0", "1", "1920", "2560", "3840" };
+            static const char names[][8] = { "NATIVE", "DYNAMIC" };
+            char *rows = menu_displaylist_lend.setting_rows;
             menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
-                  menu_displaylist_lend.setting_rows,
-                  sizeof(menu_displaylist_lend.setting_rows));
+                  rows, sizeof(menu_displaylist_lend.setting_rows));
+            /* Keep both captions and IDs in the registered row storage. */
+            memcpy(rows, ids, sizeof(ids));
+            memcpy(rows + sizeof(ids), names, sizeof(names));
             for (i = 0; i < ARRAY_SIZE(values); i++)
             {
-               char id[11];
-               const char *label = menu_displaylist_lend_uint(id, values[i]);
-               const char *name = i == 0 ? "NATIVE" : i == 1 ? "DYNAMIC" : label;
+               const char *label = rows + i * sizeof(ids[0]);
+               const char *name  = i < ARRAY_SIZE(names)
+                     ? rows + sizeof(ids) + i * sizeof(names[0]) : label;
                count += menu_entries_append_dropdown(list,
                      name, label,
                      MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_ITEM_CRT_SUPER_RESOLUTION,
