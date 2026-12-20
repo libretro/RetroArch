@@ -4245,6 +4245,8 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
       const char *child = stack->list[root + 2].label;
       return child && string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
           && (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_OUTPUT_SETTINGS_LIST_STR)
+              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_WINDOWED_MODE_SETTINGS_LIST_STR)
+              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_FULLSCREEN_MODE_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SYNCHRONIZATION_SETTINGS_LIST_STR));
    }
@@ -4881,6 +4883,37 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_REFRESH_RATE:
       case MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_PAL_THRESHOLD:
          return 124;
+
+      /* Video > Windowed Mode */
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_SAVE_POSITION:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_DISPLAY:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN:
+         return 125;
+      case MENU_ENUM_LABEL_VIDEO_SCALE:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX:
+         return 126;
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
+      case MENU_ENUM_LABEL_VIDEO_WINDOWED_VRR_WORKAROUND:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_SHOW_DECORATIONS:
+      case MENU_ENUM_LABEL_UI_MENUBAR_ENABLE:
+         return 127;
+
+      /* Video > Fullscreen Mode */
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN:
+      case MENU_ENUM_LABEL_VIDEO_WINDOWED_FULLSCREEN:
+      case MENU_ENUM_LABEL_VIDEO_FSE_NEGOTIATION:
+         return 128;
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X:
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y:
+#ifdef __WINRT__
+      case MENU_ENUM_LABEL_VIDEO_FORCE_RESOLUTION:
+#endif
+         return 129;
       default:
          return 7;
    }
