@@ -2271,6 +2271,46 @@ static void test_config_file_sparse_hint(void)
    config_file_free(cfg);
 }
 
+static void test_config_string_block_capacity(void)
+{
+   enum { value_len = 1024, line_len = 4 + value_len + 1 };
+   char text[4 * line_len + 1];
+   unsigned mode;
+   for (mode = 0; mode < 2; mode++)
+   {
+      config_file_stream_t *stream = mode ? config_file_stream_new(NULL) : NULL;
+      config_file_t *cfg;
+      char *taken;
+      unsigned i;
+      if (mode && !stream)
+         abort();
+      for (i = 0; i < 4; i++)
+      {
+         char *line = text + i * line_len;
+         memcpy(line, "a = ", 4);
+         line[0] = (char)('a' + i);
+         memset(line + 4, 'a' + i, value_len);
+         line[line_len - 1] = '\n';
+         if (stream && !config_file_stream_push(stream, line, line_len))
+            abort();
+      }
+      text[sizeof(text) - 1] = '\0';
+      cfg = stream ? config_file_stream_finish(stream)
+                   : config_file_new_from_string(text, NULL);
+      memset(text, 0, sizeof(text));
+      if (!cfg || !cfg->owned_bufs || cfg->owned_bufs->next)
+         abort();
+      taken = config_take_string(cfg, "d");
+      config_file_free(cfg);
+      if (!taken || strlen(taken) != value_len)
+         abort();
+      for (i = 0; i < value_len; i++)
+         if (taken[i] != 'd')
+            abort();
+      free(taken);
+   }
+}
+
 static void test_pooled_parse(void)
 {
    unsigned mode;
@@ -2368,6 +2408,7 @@ int main(void)
    test_stream_large_packet();
    test_config_file_pool_growth();
    test_config_file_sparse_hint();
+   test_config_string_block_capacity();
    test_pooled_parse();
    test_config_file_dump_after_take_string();
    test_config_set_string_overwrite();

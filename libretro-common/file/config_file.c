@@ -138,6 +138,8 @@ static uint32_t config_hash_span(const char *s, size_t _len)
  * from_string (caller-owned buffer) and the streaming window
  * (slides) do not. */
 #define CONFIG_FILE_PARSE_BORROW (1 << 0)
+/* A complete stream window can still be followed by more packets. */
+#define CONFIG_FILE_PARSE_MORE   (1 << 1)
 
 /* Shared storage for borrowed empty values: flagged VAL_BORROWED so
  * it is never freed, and never written through (see the read-only
@@ -1153,7 +1155,7 @@ int config_file_load_file(config_file_t *conf, const char *path,
 }
 
 static char *config_pool_strings(config_file_t *conf, size_t key_len,
-      size_t val_len);
+      size_t val_len, const char *tail);
 
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
@@ -1280,7 +1282,9 @@ static bool config_file_parse_line(config_file_t *conf,
             list->value  = value;
             return true;
          }
-         if ((key = config_pool_strings(conf, idx, value_len)))
+         key = config_pool_strings(conf, idx, value_len,
+               (p_opts & CONFIG_FILE_PARSE_MORE) ? NULL : (end ? end + 1 : ""));
+         if (key)
          {
             list->flags |= CONF_ENTRY_FLG_KEY_BORROWED
                   | CONF_ENTRY_FLG_VAL_BORROWED;
@@ -1734,7 +1738,7 @@ bool config_file_stream_push(config_file_stream_t *stream,
          if (!config_file_stream_copy(stream, src, cut))
             return false;
          if (config_file_parse_buffer(stream->conf, stream->win,
-               0, NULL, 0) != 0)
+               0, NULL, CONFIG_FILE_PARSE_MORE) != 0)
          {
             stream->oom = true;
             return false;
@@ -2200,7 +2204,7 @@ struct config_string_block
 };
 
 static char *config_pool_strings(config_file_t *conf, size_t key_len,
-      size_t val_len)
+      size_t val_len, const char *tail)
 {
    struct config_file_owned_buf *head = conf->owned_bufs;
    struct config_string_block *block = head && !head->data
@@ -2212,6 +2216,18 @@ static char *config_pool_strings(config_file_t *conf, size_t key_len,
    if (!block || block->remaining < need)
    {
       size_t cap = block || need > 512 ? 4096 : 512;
+      /* A NULL tail means more input is possible (setters or
+       * push packets). Only trim a known final allocation. */
+      if (tail && !*tail)
+         cap = need;
+      else if (need > 512)
+      {
+         /* Allow up to 128 extra bytes if that fits another pair
+          * of the same size, e.g. four 1 KiB values plus keys. */
+         size_t packed = ((4096 + 128) / need) * need;
+         if (packed > cap)
+            cap = packed;
+      }
       block = (struct config_string_block*)malloc(sizeof(*block) + cap);
       if (!block)
          return NULL;
@@ -2285,7 +2301,7 @@ static void config_set_string_len(config_file_t *conf, const char *key,
    entry->flags     = CONF_ENTRY_FLG_POOLED;
    entry->next      = NULL;
    entry->key       = (conf->flags & CONF_FILE_FLG_POOL_STRINGS)
-         ? config_pool_strings(conf, key_len, val_len) : NULL;
+         ? config_pool_strings(conf, key_len, val_len, NULL) : NULL;
    if (entry->key)
    {
       entry->value = entry->key + key_len + 1;
