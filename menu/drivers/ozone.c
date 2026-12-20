@@ -15643,6 +15643,8 @@ draw_footer:
       gfx_animation_ctx_ticker_smooth_t ticker_smooth;
       char core_title[NAME_MAX_LENGTH];
       char core_title_buf[NAME_MAX_LENGTH];
+      const char *title;
+      size_t title_len = 0;
       int usable_width;
       unsigned ticker_x_offset                        = 0;
       bool clip_core_title                            = false;
@@ -15683,7 +15685,7 @@ draw_footer:
             ticker_smooth.dst_str       = core_title_buf;
             ticker_smooth.dst_str_len   = sizeof(core_title_buf);
 
-            gfx_animation_ticker_smooth(&ticker_smooth);
+            gfx_animation_ticker_smooth_view(&ticker_smooth, &title);
          }
          else
          {
@@ -15697,13 +15699,16 @@ draw_footer:
             ticker.str                  = core_title;
             ticker.selected             = true;
 
-            gfx_animation_ticker(&ticker);
+            gfx_animation_ticker_view(&ticker, &title);
          }
 
-         clip_core_title = !use_smooth_ticker && dispctx
-               && dispctx->scissor_begin && dispctx->scissor_end
-               && font_driver_get_message_width(ozone->fonts.footer.font,
-                     core_title_buf, strlen(core_title_buf), 1.0f) > usable_width;
+         if (!use_smooth_ticker && dispctx
+               && dispctx->scissor_begin && dispctx->scissor_end)
+         {
+            title_len = strlen(title);
+            clip_core_title = font_driver_get_message_width(ozone->fonts.footer.font,
+                  title, title_len, 1.0f) > usable_width;
+         }
          if (clip_core_title)
          {
             /* Other footer hints share this font and remain outside the clip. */
@@ -15714,9 +15719,9 @@ draw_footer:
          }
 
          /* Draw text */
-         gfx_display_draw_text(
+         gfx_display_draw_text_len(
                ozone->fonts.footer.font,
-               core_title_buf,
+               title, title_len,
                ticker_x_offset + footer_margin,
                footer_text_y,
                video_dims,
