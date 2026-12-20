@@ -8735,6 +8735,79 @@ static void materialui_tile_highlight(void *data, video_frame_info_t *info,
          info->userdata, info->dims, x, y, width, height, radius, color, false, NULL);
 }
 
+/* Group adjacent Settings categories by identity so hiding a category
+ * never moves an unrelated row into its group. */
+static unsigned materialui_settings_group(const file_list_t *list, size_t i)
+{
+   const menu_file_list_cbs_t *cbs =
+         (const menu_file_list_cbs_t*)list->list[i].actiondata;
+   switch (cbs ? cbs->enum_idx : MSG_UNKNOWN)
+   {
+      case MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS:
+      case MENU_ENUM_LABEL_VIDEO_SETTINGS:
+      case MENU_ENUM_LABEL_AUDIO_SETTINGS:
+         return 1;
+      case MENU_ENUM_LABEL_INPUT_SETTINGS:
+      case MENU_ENUM_LABEL_LATENCY_SETTINGS:
+      case MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS:
+      case MENU_ENUM_LABEL_DRIVER_SETTINGS:
+         return 2;
+      case MENU_ENUM_LABEL_PLAYLIST_SETTINGS:
+      case MENU_ENUM_LABEL_CORE_SETTINGS:
+      case MENU_ENUM_LABEL_SAVING_SETTINGS:
+         return 3;
+      case MENU_ENUM_LABEL_RECORDING_SETTINGS:
+      case MENU_ENUM_LABEL_CAMERA_SETTINGS:
+         return 4;
+      case MENU_ENUM_LABEL_CONFIGURATION_SETTINGS:
+      case MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS:
+      case MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS:
+         return 5;
+      case MENU_ENUM_LABEL_BLUETOOTH_SETTINGS:
+      case MENU_ENUM_LABEL_WIFI_SETTINGS:
+      case MENU_ENUM_LABEL_NETWORK_SETTINGS:
+         return 6;
+      default:
+         return 7;
+   }
+}
+
+static void materialui_settings_surfaces(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims,
+      const file_list_t *list, int x_offset)
+{
+   size_t i = mui->first_onscreen_entry;
+   int inset = mui->margin / 4;
+   float tint[16];
+   /* Keep the top corners attached to the group while it scrolls
+    * behind the header. Only visit the groups touching the viewport. */
+   if (i >= list->size)
+      return;
+   while (i && materialui_settings_group(list, i - 1) == materialui_settings_group(list, i))
+      i--;
+   hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint,
+         0.06f * mui->transition_alpha);
+   while (i < list->size && i <= mui->last_onscreen_entry)
+   {
+      unsigned group = materialui_settings_group(list, i);
+      const materialui_node_t *first = (const materialui_node_t*)list->list[i].userdata;
+      const materialui_node_t *last;
+      int width, height;
+      while (++i < list->size && materialui_settings_group(list, i) == group)
+         ;
+      last = (const materialui_node_t*)list->list[i - 1].userdata;
+      if (!first || !last)
+         continue;
+      width  = (int)first->entry_width - 2 * inset;
+      height = (int)(last->y + last->entry_height - first->y) - 2 * inset;
+      if (width > 0 && height > 0)
+         materialui_draw_indicator(mui, disp, userdata, dims,
+               x_offset + (int)first->x + inset,
+               (int)(disp->header_height - mui->scroll_y + first->y) + inset,
+               width, height, mui->margin, tint);
+   }
+}
+
 static void materialui_render_selection_highlight(
       materialui_handle_t *mui,
       gfx_display_t *p_disp, void *userdata,
@@ -10933,6 +11006,14 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          userdata,
          video_info->dims,
          header_height, list_x_offset);
+
+   if (list)
+   {
+      const file_list_t *stack = MENU_LIST_GET(menu_list, 0);
+      if (stack && stack->size == 1 && stack->list[0].type == MENU_SETTINGS)
+         materialui_settings_surfaces(mui, p_disp, userdata, video_info->dims,
+               list, list_x_offset);
+   }
 
    if (mui->mouse_hover_row && mui->mouse_hover_row - 1 != selection
          && materialui_mouse_hover(mui) && mui->transition_alpha >= 1.0f)
