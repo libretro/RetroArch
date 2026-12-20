@@ -6667,6 +6667,26 @@ static void menu_diagram_draw(const menu_entry_t *entry,
                u, color, idle, rect, fraction);
       return;
    }
+#ifdef GEKKO
+   if (id == MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_TOP
+         || id == MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_BOTTOM)
+   {
+      bool top = id == MENU_ENUM_LABEL_VIDEO_OVERSCAN_CORRECTION_TOP;
+      unsigned upper = top ? value : settings->uints.video_overscan_correction_top;
+      unsigned lower = top ? settings->uints.video_overscan_correction_bottom : value;
+      /* Keep both corrected edges visible at bitmap resolution. */
+      int dy = (MIN(upper, 24u) * 3 * u + 23) / 24;
+      int dh = (MIN(lower, 24u) * 3 * u + 23) / 24;
+      menu_diagram_frame(ctx, dims, x - 11 * u, y - 4 * u,
+            22 * u, 9 * u, u, idle, rect);
+      rect(ctx, dims, x - 10 * u, y - 3 * u + dy,
+            20 * u, 7 * u - dy - dh, color);
+      if (entry)
+         menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u,
+               color, idle, rect, MIN(value, 24u) / 24.0f);
+      return;
+   }
+#endif
    if (id == MENU_ENUM_LABEL_VIDEO_CROP_OVERSCAN)
    {
       /* The core chooses the actual crop. Outline the overscan area
