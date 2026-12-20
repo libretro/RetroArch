@@ -939,7 +939,10 @@ void data_transfer_window_punch(data_transfer_t *dt, size_t from,
    t = (to / dt->page) * dt->page;
    if (t <= f)
       return;
-   dt->window_punched = 1;
+   /* A hole confined to the permanent head cannot affect a later
+    * extension, which always starts at or above the current keep. */
+   if (t > dt->keep)
+      dt->window_punched = 1;
    if (f < dt->readable_head)
       dt->readable_head = f;
 #ifdef DT_STRICT
