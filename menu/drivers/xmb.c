@@ -6367,6 +6367,8 @@ typedef struct
    unsigned                  content_height;
    bool                      shadows_enable;
    bool                      settings_page;
+   size_t                    group_begin;
+   size_t                    group_end;
 } xmb_draw_ctx_t;
 
 /* Keep the fade buffers and line tickers off the stack for unselected rows. */
@@ -6598,8 +6600,14 @@ XMB_NOINLINE static int xmb_draw_item(
 
    draw_alpha  = node->alpha;
    label_alpha = node->label_alpha;
-   /* PSP keeps its Settings contrast lift; PS3 retains the passive focus level. */
-   if (ctx->settings_page && !xmb->use_ps3_layout)
+   /* Keep PSP labels legible throughout Settings. On PS3, lift only
+    * the related rows. Preserve both endpoints of the fade. */
+   if (i >= ctx->group_begin && i < ctx->group_end)
+   {
+      draw_alpha  += 0.8f * draw_alpha * (1.0f - draw_alpha);
+      label_alpha += 0.8f * label_alpha * (1.0f - label_alpha);
+   }
+   else if (ctx->settings_page && !xmb->use_ps3_layout)
       label_alpha += 0.8f * label_alpha * (1.0f - label_alpha);
 
    tmp[0] = '\0';
@@ -7435,6 +7443,19 @@ static void xmb_draw_items(
    ctx.shadows_enable    = shadows_enable;
    ctx.settings_page     = menu_st->entries.list && menu_has_settings_groups(
          MENU_LIST_GET(menu_st->entries.list, 0), MENU_SETTINGS_TAB);
+   ctx.group_begin = ctx.group_end = 0;
+   if (ctx.settings_page && current < end && current >= first && current <= last)
+   {
+      unsigned group = menu_settings_group(list, current);
+      ctx.group_begin = current;
+      ctx.group_end   = current + 1;
+      while (ctx.group_begin > first &&
+             menu_settings_group(list, ctx.group_begin - 1) == group)
+         ctx.group_begin--;
+      while (ctx.group_end < end && ctx.group_end <= last &&
+             menu_settings_group(list, ctx.group_end) == group)
+         ctx.group_end++;
+   }
 
    if (cat_selection_ptr > xmb->system_tab_end)
       ctx.core_node      = xmb_get_userdata_from_horizontal_list(
