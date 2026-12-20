@@ -1127,6 +1127,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN
           || id == MENU_ENUM_LABEL_VIDEO_WINDOWED_FULLSCREEN
           || id == MENU_ENUM_LABEL_VIDEO_CROP_OVERSCAN
+          || id == MENU_ENUM_LABEL_VIDEO_GPU_SCREENSHOT
 #ifdef GEKKO
           || id == MENU_ENUM_LABEL_VIDEO_VFILTER
 #endif

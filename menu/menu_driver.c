@@ -7228,6 +7228,19 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
+   if (id == MENU_ENUM_LABEL_VIDEO_GPU_SCREENSHOT)
+   {
+      /* Mark the preferred capture stage: core frame or rendered viewport.
+       * Actual readback depends on the core and video driver. */
+      int selected_x = value ? x + 5 * u : x - 14 * u;
+      menu_diagram_frame(ctx, dims, x - 14 * u, y - 3 * u,
+            9 * u, 6 * u, u, value ? idle : color, rect);
+      menu_diagram_arrow(ctx, dims, x, y, u, idle, rect);
+      menu_diagram_frame(ctx, dims, x + 5 * u, y - 3 * u,
+            9 * u, 6 * u, u, value ? color : idle, rect);
+      rect(ctx, dims, selected_x, y + 4 * u, 9 * u, u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_CROP_OVERSCAN)
    {
       /* The core chooses the actual crop. Outline the overscan area
