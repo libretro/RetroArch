@@ -1380,6 +1380,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
+      case MUI_TEXTURE_FONT:
+      case MUI_TEXTURE_SCALE:
       case MUI_TEXTURE_APPEARANCE:
       case MUI_TEXTURE_VISIBILITY:
       case MUI_TEXTURE_USER_INTERFACE:
@@ -1527,6 +1529,36 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   }
                pixels[y * 64 + x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
             }
+      return;
+   }
+
+   /* Pixel-aligned type and resize symbols. */
+   if (id == MUI_TEXTURE_FONT || id == MUI_TEXTURE_SCALE)
+   {
+      for (y = 0; y < 64; y++)
+      {
+         int edge = MIN(y, 63 - y);
+         int left, right;
+         uint32_t *row = pixels + y * 64;
+         for (x = 0; x < 64; x++)
+            row[x] = 0x00ffffffu;
+         if (edge < 8)
+            continue;
+         if (id == MUI_TEXTURE_FONT)
+         {
+            left  = y < 16 ? 10 : 28;
+            right = 64 - left;
+            for (x = left; x < right; x++)
+               row[x] = 0xffffffffu;
+         }
+         else
+         {
+            right = edge < 15 ? 26 : 15;
+            if (edge < 26)
+               for (x = 8; x < right; x++)
+                  row[x] = row[63 - x] = 0xffffffffu;
+         }
+      }
       return;
    }
 
@@ -1787,6 +1819,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
 #ifdef HAVE_NETWORKING
       case MUI_TEXTURE_NETWORK:
 #endif
+      case MUI_TEXTURE_FONT:
+      case MUI_TEXTURE_SCALE:
       case MUI_TEXTURE_APPEARANCE:
       case MUI_TEXTURE_VISIBILITY:
       case MUI_TEXTURE_USER_INTERFACE:

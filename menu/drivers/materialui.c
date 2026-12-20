@@ -326,6 +326,8 @@ enum
 #ifdef HAVE_NETWORKING
    MUI_TEXTURE_NETWORK,
 #endif
+   MUI_TEXTURE_FONT,
+   MUI_TEXTURE_SCALE,
    MUI_TEXTURE_APPEARANCE,
    MUI_TEXTURE_VISIBILITY,
    MUI_TEXTURE_USER_INTERFACE,
@@ -2495,6 +2497,10 @@ static const char *materialui_texture_path(unsigned id)
       case MUI_TEXTURE_NETWORK:
          return "network.png";
 #endif
+      case MUI_TEXTURE_FONT:
+         return "font.png";
+      case MUI_TEXTURE_SCALE:
+         return "scale.png";
       case MUI_TEXTURE_APPEARANCE:
          return "appearance.png";
       case MUI_TEXTURE_VISIBILITY:
@@ -4220,6 +4226,27 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 {
    switch (id)
    {
+      case MENU_ENUM_LABEL_VIDEO_FONT_ENABLE:
+         return MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
+      case MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE:
+         return MUI_TEXTURE_USER_INTERFACE;
+      case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_AUTO:
+      case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR:
+#if !(defined(RARCH_CONSOLE) || defined(RARCH_MOBILE))
+      case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR_WINDOWED:
+#endif
+      case MENU_ENUM_LABEL_VIDEO_FONT_SIZE:
+         return MUI_TEXTURE_SCALE;
+      case MENU_ENUM_LABEL_VIDEO_FONT_PATH:
+         return MUI_TEXTURE_FONT;
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_ENABLE:
+         return MUI_TEXTURE_ONSCREEN_DISPLAY;
+      case MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION:
+      case MENU_ENUM_LABEL_VALUE_PICKER_BACKGROUND:
+      case MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY:
+         return MUI_TEXTURE_APPEARANCE;
       case MENU_ENUM_LABEL_TIME_SHOW:
          return MUI_TEXTURE_HISTORY;
       case MENU_ENUM_LABEL_STATISTICS_HIDE_IN_MENU:
@@ -4496,6 +4523,8 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST_STR)
 #ifdef HAVE_TRANSLATE
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST_STR)
