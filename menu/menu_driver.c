@@ -16576,21 +16576,27 @@ static unsigned menu_button_position(unsigned pad, unsigned id,
    return RARCH_FIRST_CUSTOM_BIND;
 }
 
+/* Recognize built-in face labels by address before parsing profile text. */
+static const char menu_button_circle[]   = "Circle";
+static const char menu_button_cross[]    = "Cross";
+static const char menu_button_triangle[] = "Triangle";
+static const char menu_button_square[]   = "Square";
+
 static const char *menu_button_default_label(unsigned pos, unsigned family)
 {
    switch (pos)
    {
       case RETRO_DEVICE_ID_JOYPAD_A:
-         return family == MENU_BUTTONS_PLAYSTATION ? "Circle"
+         return family == MENU_BUTTONS_PLAYSTATION ? menu_button_circle
               : family == MENU_BUTTONS_XBOX ? "B" : "A";
       case RETRO_DEVICE_ID_JOYPAD_B:
-         return family == MENU_BUTTONS_PLAYSTATION ? "Cross"
+         return family == MENU_BUTTONS_PLAYSTATION ? menu_button_cross
               : family == MENU_BUTTONS_XBOX ? "A" : "B";
       case RETRO_DEVICE_ID_JOYPAD_X:
-         return family == MENU_BUTTONS_PLAYSTATION ? "Triangle"
+         return family == MENU_BUTTONS_PLAYSTATION ? menu_button_triangle
               : family == MENU_BUTTONS_XBOX ? "Y" : "X";
       case RETRO_DEVICE_ID_JOYPAD_Y:
-         return family == MENU_BUTTONS_PLAYSTATION ? "Square"
+         return family == MENU_BUTTONS_PLAYSTATION ? menu_button_square
               : family == MENU_BUTTONS_XBOX ? "X" : "Y";
       case RETRO_DEVICE_ID_JOYPAD_L:
          return family == MENU_BUTTONS_PLAYSTATION ? "L1"
@@ -16816,16 +16822,23 @@ enum menu_button_symbol menu_button_symbol_id(const char *label)
    switch (label[0])
    {
       case 'T': case 't':
-         if (string_is_equal_case_insensitive(label + 1, "riangle"))
+         if (label == menu_button_triangle
+               || string_is_equal_case_insensitive(label + 1, "riangle"))
             return MENU_SYMBOL_TRIANGLE;
          break;
       case 'S': case 's':
-         if (string_is_equal_case_insensitive(label + 1, "quare"))
+         if (label == menu_button_square
+               || string_is_equal_case_insensitive(label + 1, "quare"))
             return MENU_SYMBOL_SQUARE;
          break;
       case 'C': case 'c':
       {
-         int second = tolower((unsigned char)label[1]);
+         int second;
+         if (label == menu_button_circle)
+            return MENU_SYMBOL_CIRCLE;
+         if (label == menu_button_cross)
+            return MENU_SYMBOL_CROSS;
+         second = tolower((unsigned char)label[1]);
          if (second == 'r')
             return string_is_equal_case_insensitive(label + 2, "oss")
                   ? MENU_SYMBOL_CROSS : MENU_SYMBOL_NONE;
