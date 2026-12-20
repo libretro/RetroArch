@@ -1798,32 +1798,49 @@ static void menu_art_material(uint32_t *p, unsigned id)
    const int side = MENU_ART_SIZE;
    const int pad = side / 8;
    uint32_t accent = menu_art_accent(id);
-   uint8_t *mask = (uint8_t*)malloc(side * side);
-   if (!mask)
-      return;
-   for (x = 0; x < (unsigned)(side*side); x++)
-      mask[x] = (uint8_t)(p[x] >> 24);
+   /* Keep source alpha intact while writing the inset into RGB. */
    for (y = 0; y < MENU_ART_SIZE; y++)
    {
       uint32_t base = menu_art_mix(accent,0x101627,48*y/side);
+      uint32_t *row = p + y*side;
       for (x = 0; x < MENU_ART_SIZE; x++)
       {
-         int dx = MAX(0,abs(2*(int)x+1-side)-side/2);
-         int dy = MAX(0,abs(2*(int)y+1-side)-side/2);
-         double d = side*.4375 - sqrt((double)(dx*dx+dy*dy));
-         unsigned alpha = d >= 1 ? 255 : d <= -1 ? 0 : (unsigned)((d+1)*127.5);
-         unsigned ink = 0;
+         uint32_t color = base;
          if ((int)x >= pad && (int)x < side-pad && (int)y >= pad && (int)y < side-pad)
          {
             unsigned sx = (x-pad)*4/3;
             unsigned sy = (y-pad)*4/3;
-            const uint8_t *q = mask + sy*side+sx;
-            ink = (q[0]+q[1]+q[side]+q[side+1]+2)/4;
+            const uint32_t *q = p + sy*side+sx;
+            unsigned ink = ((q[0] >> 24) + (q[1] >> 24)
+                  + (q[side] >> 24) + (q[side+1] >> 24) + 2)/4;
+            if (ink)
+               color = ink == 255 ? 0xffffffu : menu_art_mix(base,0xffffff,ink);
          }
-         p[y*side+x] = (alpha<<24) | menu_art_mix(base,0xffffff,ink);
+         row[x] = (row[x] & 0xff000000u) | color;
       }
    }
-   free(mask);
+   /* The tile is symmetric on both axes. Only its curved edge needs
+    * a square root. Distances are in half pixels. */
+   for (y = 0; y < MENU_ART_SIZE/2; y++)
+   {
+      uint32_t *top = p + y*side;
+      uint32_t *bottom = p + (side-1-y)*side;
+      int dy = MAX(0,side/2-1-2*(int)y);
+      int radius = side*7/16;
+      for (x = 0; x < MENU_ART_SIZE/2; x++)
+      {
+         int dx = MAX(0,side/2-1-2*(int)x);
+         int r2 = dx*dx + dy*dy;
+         unsigned alpha = r2 <= (radius-1)*(radius-1) ? 255 :
+               r2 >= (radius+1)*(radius+1) ? 0 :
+               (unsigned)((radius+1-sqrt((double)r2))*127.5);
+         unsigned mx = side-1-x;
+         top[x] = (top[x] & 0xffffffu) | (alpha << 24);
+         top[mx] = (top[mx] & 0xffffffu) | (alpha << 24);
+         bottom[x] = (bottom[x] & 0xffffffu) | (alpha << 24);
+         bottom[mx] = (bottom[mx] & 0xffffffu) | (alpha << 24);
+      }
+   }
 }
 
 /* Find enclosed controls in the sampled shell. A four-connected fill
@@ -1841,13 +1858,28 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
    if (style == MENU_ART_SILVER)
    {
       /* Keep the XMB theme tint and give inset controls a satin lip. */
-      for (i = 0; i < count; i++)
+      unsigned offset = side*step;
+      for (i = 0; i < offset; i++)
+         p[i] |= 0xffffffu;
+      for (; i < count-offset; i += side)
       {
-         unsigned above = i >= side*step ? p[i-side*step] >> 24 : 0;
-         unsigned below = i+side*step < count ? p[i+side*step] >> 24 : 0;
-         unsigned tone = above < 128 ? 255 : below < 128 ? 168 : 248 - 32*(i/side)/side;
-         p[i] = (p[i] & 0xff000000u) | tone*0x010101u;
+         unsigned x;
+         uint32_t tone = (248 - 32*(i/side)/side)*0x010101u;
+         for (x = 0; x < side; x++)
+         {
+            unsigned pos = i+x;
+            /* Each neighbour's alpha high bit selects a full RGB mask.
+             * A missing upper neighbour takes priority over the shadow. */
+            uint32_t above = 0u - (p[pos-offset] >> 31);
+            uint32_t below = 0u - (p[pos+offset] >> 31);
+            uint32_t color = (tone & below) | (0xa8a8a8u & ~below);
+            color |= 0xffffffu & ~above;
+            p[pos] = (p[pos] & 0xff000000u) | color;
+         }
       }
+      for (; i < count; i++)
+         p[i] = (p[i] & 0xff000000u) |
+               (p[i-offset] < 0x80000000u ? 0xffffffu : 0xa8a8a8u);
       return;
    }
    queue = (unsigned*)malloc(count * sizeof(*queue));
@@ -1896,7 +1928,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
       unsigned head = 0, tail = 1;
       unsigned left = side, right = 0, top = side, bottom = 0;
       uint32_t ink = 0x192139;
-      if (p[i] >= 0x80000000u || (p[i] & 0xffffffu))
+      if (p[i] & 0x80ffffffu)
          continue;
       queue[0] = i;
       p[i] |= 1;
@@ -1904,20 +1936,30 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
       {
          unsigned pos = queue[head++];
          unsigned x = pos%side, y = pos/side;
-         unsigned j;
          left = MIN(left,x);
          right = MAX(right,x);
          top = MIN(top,y);
          bottom = MAX(bottom,y);
-         for (j = 0; j < 4; j++)
+         /* A clear high bit and zero RGB identify unvisited gaps. */
+         if (x && !(p[pos-1] & 0x80ffffffu))
          {
-            unsigned n = j == 0 ? pos-1 : j == 1 ? pos+1 :
-                  j == 2 ? pos-side : pos+side;
-            if (n >= count || (!j && !x) || (j == 1 && x+1 == side)
-                  || p[n] >= 0x80000000u || (p[n] & 0xffffffu))
-               continue;
-            p[n] |= 1;
-            queue[tail++] = n;
+            p[pos-1] |= 1;
+            queue[tail++] = pos-1;
+         }
+         if (x+1 < side && !(p[pos+1] & 0x80ffffffu))
+         {
+            p[pos+1] |= 1;
+            queue[tail++] = pos+1;
+         }
+         if (y && !(p[pos-side] & 0x80ffffffu))
+         {
+            p[pos-side] |= 1;
+            queue[tail++] = pos-side;
+         }
+         if (y+1 < side && !(p[pos+side] & 0x80ffffffu))
+         {
+            p[pos+side] |= 1;
+            queue[tail++] = pos+side;
          }
       }
       if (!left || !top || right+1 == side || bottom+1 == side)
@@ -1941,35 +1983,68 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
          p[pos] = (p[pos] & 0xff000000u) | ink;
       }
    }
-   /* Reuse the fill workspace for immutable coverage during shading. */
-   for (i = 0; i < count; i++)
-      queue[i] = p[i] >> 24;
-   for (i = 0; i < count; i++)
+   /* Only the bevel reads adjacent coverage. Keep the queue available
+    * as a snapshot until all rows have been shaded. */
+   if (style != MENU_ART_FLAT)
+      for (i = 0; i < count; i++)
+         queue[i] = p[i] >> 24;
+   for (i = 0; i < count; i += side)
    {
-      unsigned x = i%side, y = i/side;
-      uint32_t ink = p[i] & 0xffffffu;
-      unsigned coverage = p[i] >> 24;
-      uint32_t body = shell;
-      if (id == MENU_PLATFORM_SWITCH)
-         body = x < side/4 ? 0x26bddd : x > side*3/4 ? 0xef4b46 : 0x505568;
-      if (style == MENU_ART_FLAT)
-         body = menu_art_mix(body,accent,28);
-      else
+      unsigned x = 0, y = i/side;
+      unsigned shade = style == MENU_ART_SPRITE ? (y*4/side)*20 : y*50/side;
+      while (x < side)
       {
-         unsigned above = y >= step ? queue[i-step*side] : 0;
-         unsigned below = y+step < side ? queue[i+step*side] : 0;
-         unsigned shade = style == MENU_ART_SPRITE ? (y*4/side)*20 : y*50/side;
-         body = menu_art_mix(body,0x12182c,shade);
-         if (above < 128 && coverage >= 128)
-            body = menu_art_mix(body,0xffffff,110);
-         else if (below < 128 && coverage >= 128)
-            body = menu_art_mix(body,0x101426,116);
-         if (ink == 0x244456 && (x+y)%side < side/2)
-            ink = 0x457489;
+         unsigned end = side;
+         uint32_t body = shell;
+         uint32_t light = 0, dark = 0;
+         /* Switch controllers give the shell three colour bands.
+          * Otherwise the entire row shares one set of bevel tones. */
+         if (id == MENU_PLATFORM_SWITCH)
+         {
+            if (x < side/4)
+            {
+               body = 0x26bddd;
+               end = side/4;
+            }
+            else if (x <= side*3/4)
+            {
+               body = 0x505568;
+               end = side*3/4+1;
+            }
+            else
+               body = 0xef4b46;
+         }
+         if (style == MENU_ART_FLAT)
+            body = menu_art_mix(body,accent,28);
+         else
+         {
+            body = menu_art_mix(body,0x12182c,shade);
+            light = menu_art_mix(body,0xffffff,110);
+            dark = menu_art_mix(body,0x101426,116);
+         }
+         for (; x < end; x++)
+         {
+            unsigned pos = i+x;
+            uint32_t ink = p[pos] & 0xffffffu;
+            unsigned coverage = p[pos] >> 24;
+            uint32_t color = body;
+            if (style != MENU_ART_FLAT)
+            {
+               if (coverage >= 128)
+               {
+                  if (y < step || queue[pos-step*side] < 128)
+                     color = light;
+                  else if (y+step >= side || queue[pos+step*side] < 128)
+                     color = dark;
+               }
+               if (ink == 0x244456 && (x+y)%side < side/2)
+                  ink = 0x457489;
+            }
+            if (ink > 1)
+               color = menu_art_mix(ink,color,coverage);
+            p[pos] = ((ink > 1 ? 255u : coverage)<<24) | color;
+         }
       }
-      if (ink > 1)
-         body = menu_art_mix(ink,body,coverage);
-      p[i] = ((ink > 1 ? 255u : coverage)<<24) | body;
    }
    free(queue);
 }
