@@ -2530,13 +2530,145 @@ def wii_paths(system, content):
                     + arc(2, -7, 12, 1.7, 3) + [(-2, -11), (0, -6), (6, -7)])
 
 
+def n64_media_paths(system):
+    if system.endswith("64DD"):
+        # Disk shell, shutter and recessed label.
+        yield (arc(32, 28, 8, 2, 3) + [(44, 20), (44, 228), (212, 228),
+               (212, 24), (220, 24), (224, 20)] + arc(224, 28, 8, 3, 4)
+               + arc(224, 228, 8, 0, 1) + arc(32, 228, 8, 1, 2))
+        yield ([(56, 20), (96, 20)] + arc(128, 60, 32, 2, 0, 48)
+               + [(160, 24), (200, 24), (200, 224), (160, 224)]
+               + arc(128, 204, 32, 4, 2, 48) + [(96, 224), (56, 224)])
+        yield [(108, 20), (148, 20)] + arc(128, 56, 20, 0, 2, 40)
+        yield [(116, 44), (128, 36), (140, 44)]
+        yield arc(128, 208, 20, 2, 4, 40) + [(148, 228), (108, 228)]
+        for inset in (0, 4):
+            side = ([(128, 96+inset)] + arc(76, 111, 12-inset, 3, 2)
+                    + arc(76, 156, 12-inset, 2, 1))
+            yield side + mirrored(side)[:-1]
+    elif "SmartMedia" in system:
+        from math import sin, pi
+        yield (arc(39, 19, 7, 2, 3) + [(197, 12), (224, 39)]
+               + arc(217, 237, 7, 0, 1) + [(198, 244)] + arc(195, 186, 3, 0, -1)
+               + arc(61, 186, 3, 3, 2) + [(58, 244)] + arc(39, 237, 7, 1, 2))
+        yield arc(75, 199, 10, 2, 3) + arc(181, 199, 10, 3, 4) + [(191, 244), (65, 244)]
+        yield box(59, 141, 77, 25, 2)
+        yield arc(174, 154, 23, 0, 4, 64)[:-1]
+        yield box(56, 37, 144, 88, 14)
+
+        # The two combs follow the same wave as the centre trace.
+        def wave(x):
+            return 80+10*sin((x-128)*pi/70)
+
+        trace = [(x, wave(x)-2.5) for x in range(62, 195, 2)]
+        yield trace + [(x, y+5) for x, y in reversed(trace)]
+        for sign in (-1, 1):
+            edge = 81+sign*38
+            comb = [(x, wave(x)+sign*11) for x in range(67, 190, 2)]
+            for x in range(189, 66, -13):
+                comb += [(x, edge), (x-5, edge)]
+                if x > 72:
+                    comb += [(u, wave(u)+sign*16) for u in range(x-5, x-14, -1)]
+            yield comb
+    else:
+        side = curve((24, 82), (36, 76), (51, 71), (64, 68)) + [(64, 196), (24, 196)]
+        yield side
+        yield mirrored(side)
+        for x, top, y, bottom, r in ((72, 60, 66, 196, 0), (80, 72, 81, 184, 8),
+                                     (88, 80, 89, 176, 4)):
+            side = curve((128, top), (x+5, top), (x, y-4), (x, y))
+            side += arc(x+r, bottom-r, r, 2, 1) if r else [(x, bottom)]
+            yield side + mirrored(side)[:-1]
+
+
+def gamecube_media_paths(system):
+    if "NPDP" in system:
+        side = (arc(85, 12, 2, 3, 2) + arc(85, 20, 2, 2, 1)
+                + arc(102, 35.5, 13.5, 3, 5, 28) + arc(66, 53, 4, 3, 2))
+        for i in range(18):
+            y = 68+i*8.45
+            side += [(62, y-1.5)] + arc(79, y, 1.5, 3, 5, 8) + [(62, y+1.5)]
+        side += arc(66, 242, 4, 2, 1)
+        yield side + mirrored(side)
+        for inset in (0, 4):
+            yield box(89+inset, 75+inset, 33-2*inset, 33-2*inset)
+        for inset in (0, 6):
+            yield box(89+inset, 114+inset, 79-2*inset, 106-2*inset)
+    else:
+        radius = 124 if system.startswith("Non-Redump") else (96 if system.startswith("Source Code") else 64)
+        for path in browser_paths("disc.png"):
+            yield [(128+(x-128)*radius/96, 128+(y-128)*radius/96) for x, y in path]
+        if radius == 64:
+            yield arc(128, 128, 60, 0.15, 1.85, 72) + arc(128, 128, 27, 1.65, 0.35, 40)
+
+
+def nintendo_controller_paths(system, content):
+    cube = "GameCube" in system
+    scale = 1
+    if content:
+        yield from (gamecube_media_paths(system) if cube else n64_media_paths(system))
+    else:
+        if cube:
+            side = (curve((128, 44), (107, 44), (91, 47), (76, 52))
+                    + curve((76, 52), (68, 51), (62, 52), (56, 56))[1:]
+                    + curve((56, 56), (32, 61), (21, 78), (24, 105))[1:]
+                    + curve((24, 105), (19, 145), (15, 204), (32, 211))[1:]
+                    + curve((32, 211), (42, 215), (50, 206), (52, 195))[1:]
+                    + curve((52, 195), (55, 174), (61, 147), (64, 142))[1:]
+                    + curve((64, 142), (69, 149), (71, 168), (92, 168))[1:]
+                    + curve((92, 168), (112, 168), (132, 141), (111, 120))[1:]
+                    + [(108, 116)] + curve((108, 116), (114, 114), (121, 112), (128, 112))[1:])
+            yield side + mirrored(side)[1:-1]
+            yield arc(64, 92, 16, 0, 4, 8)[:-1]
+            yield [(84, 136), (92, 136), (92, 128), (100, 128), (100, 136), (108, 136),
+                   (108, 144), (100, 144), (100, 152), (92, 152), (92, 144), (84, 144)]
+            button = (curve((177, 73), (181, 65), (193, 62), (198, 65))
+                      + curve((198, 65), (202, 68), (200, 74), (195, 75))[1:]
+                      + curve((195, 75), (185, 75), (185, 81), (180, 80))[1:]
+                      + curve((180, 80), (176, 79), (175, 76), (177, 73))[1:-1])
+            yield button
+            yield [(288-y, x-104) for x, y in button]
+            dots = [(64, 92, 12), (128, 98, 6), (168, 140, 16), (168, 140, 8),
+                    (176, 108, 8), (196, 92, 12)]
+        else:
+            if system.endswith("64DD"):
+                scale = 15/14
+            side = (curve((128, 16), (104, 16), (90, 20), (84, 24))
+                    + [(80, 32)] + curve((80, 32), (63, 34), (49, 38), (37, 44))[1:]
+                    + [(38, 47)] + curve((38, 47), (25, 56), (20, 64), (19, 78))[1:]
+                    + curve((19, 78), (8, 105), (7, 186), (34, 187))[1:]
+                    + curve((34, 187), (48, 190), (58, 148), (62, 131))[1:]
+                    + [(80, 135)] + curve((80, 135), (101, 138), (96, 240), (128, 240))[1:])
+            cross = []
+            for _ in range(4):
+                cross = [(b, -a) for a, b in cross] + [(6, -6)] + arc(14, -2, 4, 3, 4) + arc(14, 2, 4, 0, 1)
+            for path in (side + mirrored(side)[1:-1], arc(128, 136, 16, 0, 4, 8)[:-1],
+                         [(58+x, 82+y) for x, y in cross]):
+                yield [(128+(x-128)*scale, 128+(y-128)*scale) for x, y in path]
+            dots = [(128, 88, 8), (128, 136, 8), (174, 90, 10), (190, 106, 10),
+                    (194, 74, 6), (206, 62, 6), (218, 74, 6), (206, 86, 6)]
+        for x, y, r in dots:
+            yield arc(128+(x-128)*scale, 128+(y-128)*scale, r*scale, 0, 4, 48)[:-1]
+
+    if system.startswith("Source Code"):
+        y, size = (66, 1) if content else (211, 1.28)
+        bracket = [(88, -2), (114, -14), (114, -8), (94, 0), (114, 8), (114, 14), (88, 2)]
+        for shape in (bracket, mirrored(bracket), [(118, 20), (132, -20), (138, -20), (124, 20)]):
+            yield [(128+(a-128)*size, y+b*size) for a, b in shape]
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
                         r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
-    if re.fullmatch(r"(?:(?:Non-Redump|Unofficial) - )?Nintendo - Wii(?: U)?(?: [(]Digital[)].*)?", system):
+    if system in ("Nintendo - GameCube", "Nintendo - Nintendo GameCube (NPDP Carts)",
+                  "Non-Redump - Nintendo - Nintendo GameCube", "Source Code - Nintendo - GameCube",
+                  "Nintendo - Nintendo 64", "Nintendo - Nintendo 64DD",
+                  "Nintendo - Nintendo 64 (Mario no Photopi SmartMedia)"):
+        paths = nintendo_controller_paths(system, name.endswith("-content.png"))
+    elif re.fullmatch(r"(?:(?:Non-Redump|Unofficial) - )?Nintendo - Wii(?: U)?(?: [(]Digital[)].*)?", system):
         paths = wii_paths(system, name.endswith("-content.png"))
     elif re.fullmatch(r"(?:(?:Source Code|Unofficial) - )?Nintendo - (?:New )?Nintendo "
                     r"(?:3DS|DSi?)(?: .*)?", system):
