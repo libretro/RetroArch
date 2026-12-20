@@ -595,6 +595,28 @@ int64_t intfstream_read_at_direct(intfstream_internal_t *intf, void *s,
    return -1;
 }
 
+static INLINE int64_t intfstream_buffered_loan(intfstream_internal_t *intf,
+      uint64_t pos, uint64_t len, const uint8_t **ptr)
+{
+   uint64_t avail = intf->u.buffered.hi - pos;
+   if (len > avail)
+      len = avail;
+   *ptr = intf->u.buffered.buf + (pos - intf->u.buffered.lo);
+   intf->u.buffered.pos = pos + len;
+   return (int64_t)len;
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int64_t intfstream_buffered_view_miss(intfstream_internal_t *intf,
+      uint64_t pos, uint64_t len, const uint8_t **ptr)
+{
+   if (!intfstream_buffered_fill(intf, pos))
+      return -1;
+   return intfstream_buffered_loan(intf, pos, len, ptr);
+}
+
 int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
       const uint8_t **ptr)
 {
@@ -608,19 +630,11 @@ int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
       case INTFSTREAM_BUFFERED:
          {
             uint64_t p = intf->u.buffered.pos;
-            uint64_t n = len;
-            if (p >= intf->u.buffered.size || !n)
+            if (p >= intf->u.buffered.size || !len)
                return 0;
-            /* A refill already limits hi to both the window capacity
-             * and the file length observed at open. */
-            if (   !(p >= intf->u.buffered.lo && p < intf->u.buffered.hi)
-                && !intfstream_buffered_fill(intf, p))
-               return -1;
-            if (n > intf->u.buffered.hi - p)
-               n = intf->u.buffered.hi - p;
-            *ptr               = intf->u.buffered.buf + (p - intf->u.buffered.lo);
-            intf->u.buffered.pos = p + n;
-            return (int64_t)n;
+            if (p < intf->u.buffered.lo || p >= intf->u.buffered.hi)
+               return intfstream_buffered_view_miss(intf, p, len, ptr);
+            return intfstream_buffered_loan(intf, p, len, ptr);
          }
       case INTFSTREAM_MEMORY:
          return memstream_view(&intf->u.memory, len, ptr);
