@@ -1154,13 +1154,26 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
        * whole file read use the caller's storage even below 64 KiB.
        * The size at open is a hint, never a cap on a growing file.
        * If scratch allocation fails, direct reads still work. */
+      /* A tail probe needs little scratch. Restore sequential read-ahead
+       * if a later request starts far enough before the known end. */
+      if (stream->buf && stream->nbuf_capacity < VFS_NATIVE_BUF
+            && len < VFS_NATIVE_BUF && at < (uint64_t)stream->size
+            && (uint64_t)stream->size - at >= VFS_NATIVE_BUF)
+      {
+         char *grown = (char*)realloc(stream->buf, VFS_NATIVE_BUF);
+         if (grown)
+         {
+            stream->buf = grown;
+            stream->nbuf_capacity = VFS_NATIVE_BUF;
+         }
+      }
       if (!stream->buf && len < stream->nbuf_capacity
             && at < (uint64_t)stream->size
             && len < (uint64_t)stream->size - at)
       {
          /* Round up for random refills, including after the file grows. */
-         if ((uint64_t)stream->size < VFS_NATIVE_BUF)
-            stream->nbuf_capacity = ((unsigned)stream->size + 4095u) & ~4095u;
+         if ((uint64_t)stream->size - at < VFS_NATIVE_BUF)
+            stream->nbuf_capacity = ((unsigned)((uint64_t)stream->size - at) + 4095u) & ~4095u;
          stream->buf = (char*)malloc(stream->nbuf_capacity);
       }
       if (!stream->buf || len >= stream->nbuf_capacity)
