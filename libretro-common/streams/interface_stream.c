@@ -1042,9 +1042,8 @@ bool intfstream_is_compressed(intfstream_internal_t *intf)
 #define INTFSTREAM_CRC_MAX (256 * 1024)
 
 /* Only streams without a loan need scratch. Start at the requested
- * quantum and grow geometrically. Old bytes have already been hashed,
- * so there is no need to copy them. Keep the smaller buffer usable
- * if a larger allocation fails. */
+ * quantum and grow geometrically. Let the allocator extend the buffer
+ * in place, keeping the smaller buffer usable if growth fails. */
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
@@ -1056,9 +1055,8 @@ static size_t intfstream_crc_grow(intfstream_internal_t *intf, size_t want, size
       cap = want;
    if (cap > limit)
       cap = limit;
-   if (!(scratch = (uint8_t*)malloc(cap)))
+   if (!(scratch = (uint8_t*)realloc(intf->crc_scratch, cap)))
       return intf->crc_capacity;
-   free(intf->crc_scratch);
    intf->crc_scratch = scratch;
    intf->crc_capacity = (uint32_t)cap;
    return want;
