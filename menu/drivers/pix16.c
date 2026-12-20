@@ -3531,6 +3531,15 @@ static void pix16_group_mark(pix16_t *pix, const file_list_t *list,
    int top = i && menu_settings_group(list, i - 1) == group ? 0 : 2;
    int bottom = i + 1 < list->size && menu_settings_group(list, i + 1) == group ? 0 : 2;
    pix16_fill(pix, x, y + top, 1, h - top - bottom, group == active ? accent : dim);
+
+   /* Turn the active rail into a bracket inside the three-pixel gutter. */
+   if (group == active)
+   {
+      if (top)
+         pix16_fill(pix, x + 1, y + top, 2, 1, accent);
+      if (bottom)
+         pix16_fill(pix, x + 1, y + h - bottom - 1, 2, 1, accent);
+   }
 }
 
 static const struct pix16_art *pix16_art_get(pix16_t *pix, const char *base);
