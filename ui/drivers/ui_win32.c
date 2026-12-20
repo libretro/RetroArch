@@ -1347,29 +1347,17 @@ static unsigned int menu_id_to_meta_key(unsigned int menu_id)
    return 0;
 }
 
-/* Given a short key (meta key), get its name as a string.
- * For named keys the return value points into the global
- * input_config_key_map table.  For single printable-ASCII
- * characters the name is written into the caller-supplied
- * buffer (buf, buf_size) and the return value points there.
- * Returns NULL when no name can be determined. */
+/* Use the configuration name, falling back to a printable ASCII
+ * character in the caller's buffer for keys with no name. */
 static const char *win32_meta_key_to_name(unsigned int meta_key,
       char *buf, size_t buf_size)
 {
-   int i = 0;
-   const struct retro_keybind* key = input_config_bind(0, meta_key);
-   int key_code                    = RETRO_KEYBIND_KEY(key);
+   const struct retro_keybind *key = input_config_bind(0, meta_key);
+   enum retro_key key_code         = RETRO_KEYBIND_KEY(key);
+   const char *name                = input_keymaps_get_key_name(key_code);
 
-   for (;;)
-   {
-      const struct input_key_map* entry = &input_config_key_map[i];
-      if (!entry->str)
-         break;
-      if (entry->key == (enum retro_key)key_code)
-         return entry->str;
-      i++;
-   }
-
+   if (*name)
+      return name;
    if (key_code >= 32 && key_code < 127 && buf_size >= 2)
    {
       buf[0] = (char)key_code;

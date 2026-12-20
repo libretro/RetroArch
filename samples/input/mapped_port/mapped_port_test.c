@@ -145,7 +145,7 @@ bool menu_driver_copy_viewer_image(void) { return false; }
 /* input_keymaps.c is not linked: the keys the entries here name */
 const struct input_key_map input_config_key_map[] = {
    { "f", RETROK_f },
-   { NULL, RETROK_UNKNOWN } };
+   { "", RETROK_UNKNOWN } };
 bool menu_input_dialog_get_display_kb(void) { return false; }
 void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation)

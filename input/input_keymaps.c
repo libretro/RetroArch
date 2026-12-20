@@ -225,7 +225,7 @@ const struct input_key_map input_config_key_map[] = {
    { "app2", RETROK_LAUNCH_APP2 },
 
    { "nul", RETROK_UNKNOWN },
-   { NULL, RETROK_UNKNOWN },
+   { "", RETROK_UNKNOWN },
 };
 
 #ifdef HAVE_LIBNX
@@ -2483,7 +2483,7 @@ const char *input_keymaps_get_key_name(enum retro_key key)
       return "nul";
    if (key >= RETROK_a && key <= RETROK_z)
       return letters[key - RETROK_a];
-   for (i = 0; input_config_key_map[i].str; i++)
+   for (i = 0; i < ARRAY_SIZE(input_config_key_map) - 1; i++)
       if (input_config_key_map[i].key == key)
          return input_config_key_map[i].str;
    return "";

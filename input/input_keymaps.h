@@ -190,8 +190,10 @@ struct rarch_key_map
 
 struct input_key_map
 {
-   const char *str;
-   enum retro_key key;
+   /* Keep names inline to avoid a pointer relocation per key.
+    * Longest names: "print_screen" and "rightbracket". */
+   char str[14];
+   uint16_t key;
 };
 
 /**
