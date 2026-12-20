@@ -5570,7 +5570,7 @@ static void rgui_render_messagebox(
    int x, y;
    size_t i;
    char wrapped_message[MENU_LABEL_MAX_LENGTH];
-   unsigned width             = 0;
+   unsigned width;
    unsigned glyphs_width      = 0;
    unsigned height            = 0;
    unsigned line_count        = 0;
@@ -5634,9 +5634,7 @@ static void rgui_render_messagebox(
    for (i = 0; i < line_count; i++)
    {
       unsigned msglen       = (unsigned)utf8len(lines[i]);
-      unsigned line_width   = msglen * rgui->font_width_stride - 1 + 6 + 10;
       glyphs[i]             = msglen;
-      width                 = MAX(width, line_width);
       glyphs_width          = MAX(glyphs_width, msglen);
    }
 
@@ -5680,13 +5678,11 @@ static void rgui_render_messagebox(
          if (cells > fit)
             cells  = fit;
          if (cells > (int)glyphs_width)
-         {
             glyphs_width = (unsigned)cells;
-            width        = glyphs_width * stride - 1 + 6 + 10;
-         }
       }
    }
 
+   width                    = glyphs_width * rgui->font_width_stride - 1 + 6 + 10;
    height                   = (unsigned)(rgui->font_height_stride * line_count + 6 + 10);
 
    if (buttons.count)
