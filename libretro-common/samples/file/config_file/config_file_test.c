@@ -1516,7 +1516,11 @@ static void test_config_set_string_overwrite(void)
 
    /* A shorter replacement may alias the old allocation. */
    config_set_string(cfg, "k", entry->value + 2);
-   if (strcmp(entry->value, "dated!") || entry->value_len != 6)
+   if (entry->value != owned || strcmp(entry->value, "dated!")
+         || entry->value_len != 6)
+      abort();
+   config_set_string(cfg, "k", entry->value + 6);
+   if (entry->value != owned || *entry->value || entry->value_len)
       abort();
 
    config_set_string(cfg, "k", "replacement");

@@ -2449,10 +2449,15 @@ static void config_set_string_len(config_file_t *conf, const char *key,
             val_len = strlen(val);
          owned = (entry->flags & CONF_ENTRY_FLG_VAL_BORROWED)
                ? NULL : entry->value;
-         /* A matching nonzero cached length lets us reuse the buffer
-          * and its terminator. Zero may mean the length did not fit. */
+         /* Reuse short owned buffers on shrink, even for an aliased
+          * suffix. Release larger buffers when the value shrinks. */
          if (owned && val_len && val_len == entry->value_len)
             memmove(owned, val, val_len);
+         else if (owned && entry->value_len <= 64 && val_len < entry->value_len)
+         {
+            memmove(owned, val, val_len + 1);
+            entry->value_len = (uint16_t)val_len;
+         }
          else
          {
             /* Copy before freeing so an allocation failure leaves the
