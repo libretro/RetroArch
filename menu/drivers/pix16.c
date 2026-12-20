@@ -50,6 +50,7 @@
 
 #include "../menu_driver.h"
 #include "menu_core_platform.h"
+#include "menu_core_aliases.h"
 #include "../menu_input.h"
 #include "../menu_media_controls.h"
 #include "../menu_media_browser.h"
@@ -3539,18 +3540,6 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
 /* Use the tile cache, including user overrides and cached misses. */
 #include "pix16_dot_art.inc"
 
-static int pix16_name_compare(const char *name, size_t len, const char *key)
-{
-   size_t i;
-   for (i = 0; ; i++)
-   {
-      int ch = i < len ? (unsigned char)name[i] : 0;
-      int diff = tolower(ch) - tolower((unsigned char)key[i]);
-      if (diff || !ch)
-         return diff;
-   }
-}
-
 /* The generator sorts ASCII asset names case-insensitively. A core
  * display name may have a trailing implementation in parentheses. */
 static size_t pix16_dot_find(const char *name, size_t len)
@@ -3560,7 +3549,7 @@ static size_t pix16_dot_find(const char *name, size_t len)
    {
       size_t mid = lo + (hi - lo) / 2;
       const char *key = pix16_dot_programs[mid].name;
-      int diff = pix16_name_compare(name, len, key);
+      int diff = menu_art_name_compare(name, len, key);
       if (!diff)
          return mid;
       if (diff < 0)
@@ -3573,129 +3562,7 @@ static size_t pix16_dot_find(const char *name, size_t len)
 
 static const char *pix16_core_art_name(const char *display)
 {
-   static const struct
-   {
-      const char *display;
-      const char *name;
-   } aliases[] = {
-      /* Sorted by display name. :pix16: keys select shared core sprites. */
-      { "Anarch", ":pix16:TARGET" },
-      { "Aquaplus - P/ECE (piece-emu)", ":pix16:POCKET" },
-      { "Arcade (FB Alpha 2012 CPS-1)", "Capcom - CP System I" },
-      { "Arcade (FB Alpha 2012 CPS-2)", "Capcom - CP System II" },
-      { "Arcade (FB Alpha 2012 CPS-3)", "Capcom - CP System III" },
-      { "Arcade (FB Alpha 2012 Neo Geo)", "SNK - Neo Geo" },
-      { "Arcade (FB Alpha 2012)", "FB Alpha 2012 - Arcade Games" },
-      { "Arcade (FinalBurn Neo) (Neo-Geo)", "SNK - Neo Geo" },
-      { "Arcade (HBMAME)", "MAME" },
-      { "Arcade (MAME 2000)", "MAME 2000" },
-      { "Arcade (MAME 2003 Midway)", "MAME 2003" },
-      { "Arcade (MAME 2003)", "MAME 2003" },
-      { "Arcade (MAME 2003-Plus)", "MAME 2003-Plus" },
-      { "Arcade (MAME 2009)", "MAME" },
-      { "Arcade (MAME 2010)", "MAME 2010" },
-      { "Arcade (MAME 2015)", "MAME 2015" },
-      { "Arcade (MAME 2016)", "MAME 2016" },
-      { "Arcade (MAME)", "MAME" },
-      { "Arcade (MAME/Arcade)", "MAME" },
-      { "Arcadia 2001 / Interton VC 4000 (AmiArcadia)", "Emerson - Arcadia 2001" },
-      { "BBKEmu (BBK Electronic Dictionary)", ":pix16:DICT" },
-      { "Bennu Game Development", ":pix16:ENGINE" },
-      { "Button Test", "Libretro - Pad" },
-      { "Clydeware - GameTank (GameTank)", ":pix16:CART" },
-      { "Color TV-Game Simulator", ":pix16:PONG" },
-      { "Coolbar (CoolbarEmu)", ":pix16:PHONE" },
-      { "Cruzes", ":pix16:PUZZLE" },
-      { "Dingoo A320 / Gemei A330 (DingooEmu)", ":pix16:POCKET" },
-      { "Duke Nukem 3D (EDuke32)", ":pix16:TARGET" },
-      { "Elektronika - BK-0010/BK-0011(M)", ":pix16:KEYS" },
-      { "Elektronika Inženjering - Galaksija (Galaksija)", ":pix16:KEYS" },
-      { "Enterprise - 64/128 (ep128emu)", ":pix16:ENTERPRISE" },
-      { "Eternal Computer", ":pix16:KEYS" },
-      { "Fairchild - ChannelF (FreeChaF)", "Fairchild - Channel F" },
-      { "GAM4980", ":pix16:POCKET" },
-      { "GameMaker (AnyGM)", ":pix16:ENGINE" },
-      { "Gong", ":pix16:PONG" },
-      { "Handheld Electronic (GW)", "Handheld Electronic Game" },
-      { "HyperScan (HyperScanEmu)", ":pix16:DISC" },
-      { "Infocom Z-Machine (MojoZork)", ":pix16:BOOK" },
-      { "Java ME (SquirrelJME)", "Mobile - J2ME" },
-      { "LavaX (LavaXEmu)", ":pix16:PHONE" },
-      { "LowRes NX", ":pix16:CART" },
-      { "Lua Engine (Lutro)", "Lutro" },
-      { "Mac II (minivmac)", "Apple - Macintosh" },
-      { "MakeCode Arcade (unofficial)", ":pix16:CART" },
-      { "McSoftServe", ":pix16:ENGINE" },
-      { "Mega Duck / Cougar Boy (SameDuck)", "Welback - Mega-Duck" },
-      { "MicroW8", ":pix16:CART" },
-      { "Moonlight", ":pix16:NET" },
-      { "Mr.Boom (Bomberman)", "MrBoom" },
-      { "MRP (MrpEmu)", ":pix16:PHONE" },
-      { "Multi (jgenesis)", ":pix16:MULTI" },
-      { "Multi (MAME/MESS)", "MAME" },
-      { "Multi (MESS 2015)", ":pix16:MULTI" },
-      { "Multi (UME 2015)", ":pix16:MULTI" },
-      { "My386", "IBM - PC and Compatibles" },
-      { "Native32 (Native32Emu)", ":pix16:PHONE" },
-      { "Nicai (NicaiEmu)", ":pix16:PHONE" },
-      { "Nintendo - NES / FC / FDS / SNES / SFC / GB / GBC / GBA / NEC - PCE / PCE-CD / Sega - SMS / GG / Bandai - Wswan (MesenCE)", ":pix16:MULTI" },
-      { "Nokia - Symbian / N-Gage (EKA2L1)", "Nokia - N-Gage" },
-      { "Oberon RISC Emulator", ":pix16:CPU" },
-      { "Omicron", ":pix16:PUZZLE" },
-      { "ONScripter", ":pix16:BOOK" },
-      { "ONScripter Yuri", ":pix16:BOOK" },
-      { "OpenBOR (AnyBOR)", ":pix16:ENGINE" },
-      { "Palm OS (Mu)", "Mobile - Palm OS" },
-      { "PascalPong", ":pix16:PONG" },
-      { "PC (PCem)", "IBM - PC and Compatibles" },
-      { "Philips - P2000T (M2000)", ":pix16:KEYS" },
-      { "Picocomputer 6502", ":pix16:KEYS" },
-      { "Playdia (PlaydiaEmu)", "Bandai - Playdia" },
-      { "PuzzleScript (pzretro)", ":pix16:ENGINE" },
-      { "QEMU", ":pix16:CPU" },
-      { "ROM Cleaner", ":pix16:ROM" },
-      { "RPG Maker 2000/2003 (EasyRPG)", "RPG Maker" },
-      { "RPG Maker XP/VX/VX Ace (mkxp-z)", "RPG Maker" },
-      { "RVVM", ":pix16:CPU" },
-      { "SAM Coupe (SimCoupe)", ":pix16:SAM" },
-      { "SDLPAL", ":pix16:PAD" },
-      { "Sharp X1 (X Millennium)", "Sharp - X1" },
-      { "SnowFish (SnowFishEmu)", ":pix16:PHONE" },
-      { "SPMP8000 (SPMP8000Emu)", ":pix16:POCKET" },
-      { "Star Trek: Voyager - Elite Force (vitaVoyager)", ":pix16:TARGET" },
-      { "Super Bros War", ":pix16:PAD" },
-      { "Syobon Action", ":pix16:PAD" },
-      { "Test", ":pix16:BARS" },
-      { "Test Core - 3D Engine", ":pix16:BARS" },
-      { "Test Core - Advanced Test", ":pix16:BARS" },
-      { "Test for netplay", ":pix16:NET" },
-      { "Test RetroLuxury", ":pix16:BARS" },
-      { "TestAudio Callback", ":pix16:AUDIO" },
-      { "TestAudio NoCallback", ":pix16:AUDIO" },
-      { "TestAudio Playback Wav", ":pix16:AUDIO" },
-      { "TestGL", ":pix16:GPU" },
-      { "TestGL (FF)", ":pix16:GPU" },
-      { "TestGL ComputeShaders", ":pix16:GPU" },
-      { "TestSW", ":pix16:BARS" },
-      { "TestSW VRAM", ":pix16:BARS" },
-      { "TestVulkan", ":pix16:GPU" },
-      { "TestVulkan AsyncCompute", ":pix16:GPU" },
-      { "The Powder Toy", ":pix16:PUZZLE" },
-      { "Thomson - MO/TO (Theodore)", "Thomson - MOTO" },
-      { "Tyrian (OpenTyrian)", ":pix16:SHIP" },
-      { "Uxn / Varvara (zuxn)", ":pix16:CART" },
-      { "VaporSpec", ":pix16:CART" },
-      { "VeMUlator", "Sega - Dreamcast (Visual Memory Unit)" },
-      { "VidTest", ":pix16:BARS" },
-      { "Vircon32", ":pix16:CART" },
-      { "VirtualXT", "IBM - PC and Compatibles" },
-      { "VM Labs - NUON (Nuance)", "VM-Labs - NUON" },
-      { "VTech - V.Flash (FlashEm)", ":pix16:DISC" },
-      { "VXP (VxpEmu)", ":pix16:PHONE" },
-      { "WASM-4", ":pix16:CART" },
-      { "Wenquxing (WQXEmu)", ":pix16:DICT" },
-   };
-   size_t i, len, lo = 0, hi = ARRAY_SIZE(aliases);
+   size_t i, len;
    const char *suffix;
    unsigned platform;
    if (string_is_empty(display))
@@ -3705,18 +3572,10 @@ static const char *pix16_core_art_name(const char *display)
    if (i < ARRAY_SIZE(pix16_dot_programs))
       return pix16_canonical_key(pix16_dot_programs[i].name);
 
-   /* Resolve specific core variants before dropping the suffix.
-    * For example, Arcade (MAME) has its own art distinct from FBNeo. */
-   while (lo < hi)
    {
-      size_t mid = lo + (hi - lo) / 2;
-      int diff = pix16_name_compare(display, len, aliases[mid].display);
-      if (!diff)
-         return aliases[mid].name;
-      if (diff < 0)
-         hi = mid;
-      else
-         lo = mid + 1;
+      const char *alias = menu_core_playlist_alias(display);
+      if (alias)
+         return alias;
    }
    platform = menu_core_platform(display);
    if (platform)
@@ -3728,7 +3587,7 @@ static const char *pix16_core_art_name(const char *display)
       if (i < ARRAY_SIZE(pix16_dot_programs))
          return pix16_canonical_key(pix16_dot_programs[i].name);
    }
-   return NULL;
+   return menu_core_family(display);
 }
 
 static int pix16_core_icon(pix16_t *pix, const struct item_file *row,

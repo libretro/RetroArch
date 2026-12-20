@@ -71,6 +71,102 @@ def trace(image):
             yield [(round(u*16), round(v*16)) for u, v in path]
 
 
+def core_symbols():
+    """Original Monochrome core family silhouettes on a 64-unit grid.
+
+    Contours use even-odd fill. A second outline inside the first cuts
+    a hole, and a third restores an island such as a speaker cone.
+    """
+    from math import cos, sin, pi
+
+    def box(x, y, w, h, r=0):
+        if not r:
+            return [(x, y), (x+w, y), (x+w, y+h), (x, y+h)]
+        points = []
+        for i, (cx, cy) in enumerate(((x+w-r, y+r), (x+w-r, y+h-r),
+                                      (x+r, y+h-r), (x+r, y+r))):
+            for j in range(9):
+                a = (i-1+j/8)*pi/2
+                points.append((cx+r*cos(a), cy+r*sin(a)))
+        return points
+
+    def disc(x, y, r):
+        return [(x+r*cos(i*pi/32), y+r*sin(i*pi/32)) for i in range(64)]
+
+    def pad(x, y):
+        return [(x+a, y+b) for a, b in (
+            (-2,-6), (2,-6), (2,-2), (6,-2), (6,2), (2,2),
+            (2,6), (-2,6), (-2,2), (-6,2), (-6,-2), (-2,-2))]
+
+    def keys(x, y, cols, rows, dx, dy):
+        return [box(x+i*dx, y+j*dy, dx-1.6, dy-1.6, 0.6)
+                for i in range(cols) for j in range(rows)]
+
+    monitor = [box(4, 9, 56, 39, 4), box(9, 14, 46, 28, 1),
+               box(21, 51, 22, 4, 1)]
+    yield "BARS", monitor + [box(12+i*6, 17, 4, 17+i%3*2) for i in range(7)]
+    yield "ENGINE", monitor + [[(16, 20), (20, 20), (29, 28), (20, 36),
+                                (16, 36), (24, 28)], box(30, 33, 14, 3)]
+    yield "PONG", monitor + [box(14, 18, 4, 13), box(46, 25, 4, 13),
+                             disc(25, 25, 2.5)] + [box(31, 17+i*5, 2, 3) for i in range(5)]
+    yield "AUDIO", [box(13, 5, 38, 54, 4), disc(32, 16, 6), disc(32, 16, 2),
+                    disc(32, 39, 14), disc(32, 39, 9), disc(32, 39, 5)]
+    yield "NET", [disc(32, 49, 5)] + [
+        [(32+r*cos(a*pi/96), 49+r*sin(a*pi/96))
+         for r, steps in ((radius, range(119, 170)), (radius-5, range(169, 118, -1)))
+         for a in steps] for radius in (15, 25, 35)]
+    for kind in ("CPU", "GPU"):
+        chip = [box(11, 11, 42, 42, 3), box(18, 18, 28, 28, 2)]
+        for t in (5, 54):
+            for i in range(5):
+                chip.extend([box(t, 14+i*8, 5, 4), box(14+i*8, t, 4, 5)])
+        if kind == "CPU":
+            chip.append(box(23, 23, 18, 18, 2))
+        else:
+            chip.extend(box(22+i*8, 22, 4, 20) for i in range(3))
+        yield kind, chip
+
+    for kind in ("KEYS", "ENTERPRISE", "SAM", "DICT"):
+        dictionary = kind == "DICT"
+        shell = [box(4, 7 if dictionary else 15, 56, 42 if dictionary else 34, 3)]
+        if dictionary:
+            shell.extend([box(9, 11, 46, 11, 1), box(4, 24, 56, 2)])
+        else:
+            shell.append(box(8, 19, 14, 3, 1))
+        if kind == "SAM":
+            shell.extend(box(39+i*4, 18, 2, 5) for i in range(4))
+        cols = 8 if kind == "ENTERPRISE" else 10
+        shell.extend(keys(8, 28, cols, 3, 5, 5))
+        shell.append(box(16, 44, 26, 2.5, 1))
+        if kind == "ENTERPRISE":
+            shell.extend([disc(52, 33, 4), box(50, 38, 4, 6)])
+        yield kind, shell
+    yield "PHONE", [box(15, 4, 34, 56, 7), box(20, 13, 24, 22, 2),
+                    box(27, 8, 10, 2, 1)] + keys(21, 39, 3, 3, 8, 6)
+    yield "POCKET", [box(3, 15, 58, 34, 6), box(18, 20, 28, 24, 1),
+                     pad(11, 32), disc(51, 35, 2.8), disc(56, 29, 2.8)]
+    yield "PAD", [box(4, 16, 56, 32, 11), pad(16, 32), disc(44, 35, 3),
+                  disc(51, 29, 3), box(27, 36, 10, 2, 1)]
+    yield "CART", [box(11, 7, 42, 50, 4), box(16, 13, 32, 23, 2),
+                   box(16, 43, 32, 11, 1)] + [box(19+i*4, 46, 2, 6) for i in range(7)]
+    yield "ROM", [box(9, 9, 46, 46, 3), box(17, 9, 29, 17),
+                  box(35, 12, 6, 11), box(16, 33, 32, 19, 2)]
+    yield "MULTI", [[(32, 5), (60, 19), (32, 33), (4, 19)]] + [
+        [(4, y), (32, y+14), (60, y), (60, y+7), (32, y+21), (4, y+7)]
+        for y in (25, 36)]
+    yield "DISC", [disc(32, 32, 27), disc(32, 32, 12), disc(32, 32, 9),
+                   disc(32, 32, 4), [(12, 24), (20, 14), (25, 20), (19, 27)]]
+    yield "BOOK", [box(x, 12, 26, 40, 3) for x in (4, 34)] + [
+        box(x, 20+i*6, 16 if i < 3 else 10, 2) for x in (9, 39) for i in range(4)]
+    yield "PUZZLE", [box(10+i*15, 10+j*15, 13, 13, 2)
+                     for i in range(3) for j in range(3) if i+j < 4]
+    yield "TARGET", [disc(32, 32, 24), disc(32, 32, 19), disc(32, 32, 4)] + [
+        shape for t in (16, 38) for shape in (box(t, 30, 10, 4), box(30, t, 4, 10))]
+    yield "SHIP", [[(32, 4), (39, 26), (55, 42), (55, 49), (37, 43),
+                    (32, 59), (27, 43), (9, 49), (9, 42), (25, 26)],
+                   box(30, 21, 4, 14, 2)]
+
+
 source = (root / "xmb.c").read_text(encoding="utf-8")
 switch = source.split("static const char *xmb_texture_path(")[1].split("\n}")[0]
 names = sorted(set(re.findall(r'return "([^"]+\.png)"', switch))
@@ -90,13 +186,21 @@ for name in names:
         unique[contours] = (name, len(paths), len(contours))
         paths.extend(contours)
     index.append((name, *unique[contours][1:]))
+# Internal family keys sort after all asset filenames.
+for family, shapes in sorted(core_symbols()):
+    name = "~core-" + family
+    start = len(paths)
+    paths.extend((round(x*64), round(y*64), i == 0)
+                 for shape in shapes for i, (x, y) in enumerate(shape))
+    index.append((name, start, len(paths)-start))
+assert index == sorted(index)
 with (root / "xmb_monochrome.inc").open("w", encoding="utf-8", newline="\n") as out:
     print("""/* Generated by tools/xmb_monochrome.py. Contours adapted from
  * https://github.com/libretro/retroarch-assets/tree/master/xmb/monochrome
  * by RetroArch assets contributors. CC BY 4.0
  * https://creativecommons.org/licenses/by/4.0/ */
 static const uint32_t xmb_mono_points[] = {""", file=out)
-    for name, start, count in unique.values():
+    for name, start, count in list(unique.values()) + index[len(names):]:
         print("   /* %s */" % name, file=out)
         words = [x | y << 13 | int(first) << 26
                  for x, y, first in paths[start:start+count]]
@@ -113,4 +217,4 @@ static const struct
     for name, start, count in index:
         print('   { "%s", %d, %d },' % (name, start, count), file=out)
     print("};", file=out)
-print(len(names), "icons,", len(paths), "vertices")
+print(len(index), "icons,", len(paths), "vertices")

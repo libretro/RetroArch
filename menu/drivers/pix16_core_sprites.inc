@@ -28,9 +28,9 @@ static bool pix16_core_sprite(const char *name, uint32_t *p)
    const uint32_t dark = 0x171724, grey = 0x797987, light = 0xd7d8db;
    const uint32_t red = 0xe53e49, gold = 0xffc448, green = 0x69da87;
    unsigned i, j;
-   if (strncmp(name, ":pix16:", 7))
+   if (strncmp(name, "~core-", 6))
       return false;
-   name += 7;
+   name += 6;
    memset(p, 0, PIX16_DOT * PIX16_DOT * sizeof(*p));
 #define IS(k) (!strcmp(name, #k))
 #define BOX(x,y,w,h,c) pix16_sprite_box(p,x,y,w,h,c)

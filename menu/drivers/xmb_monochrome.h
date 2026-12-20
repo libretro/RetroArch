@@ -102,9 +102,26 @@ static bool xmb_mono_outline(struct xmb_mono_work *work,
    return true;
 }
 
-static unsigned xmb_mono_render(struct xmb_mono_work *work, const char *name)
+static size_t xmb_mono_find(const char *name)
 {
    size_t lo = 0, hi = ARRAY_SIZE(xmb_mono_icons);
+   while (lo < hi)
+   {
+      size_t i = lo + (hi - lo) / 2;
+      int diff = strcmp(name, xmb_mono_icons[i].name);
+      if (!diff)
+         return i;
+      if (diff < 0)
+         hi = i;
+      else
+         lo = i + 1;
+   }
+   return ARRAY_SIZE(xmb_mono_icons);
+}
+
+static unsigned xmb_mono_render(struct xmb_mono_work *work, const char *name)
+{
+   size_t i;
    if (string_is_equal(name, "pointer.png"))
    {
       menu_pointer_render(work->pixels);
@@ -115,18 +132,10 @@ static unsigned xmb_mono_render(struct xmb_mono_work *work, const char *name)
       xmb_mono_key(work->pixels, string_is_equal(name, "key-hover.png"));
       return XMB_MONO_SIDE;
    }
-   while (lo < hi)
-   {
-      size_t i = lo + (hi - lo) / 2;
-      int diff = strcmp(name, xmb_mono_icons[i].name);
-      if (!diff)
-         return xmb_mono_outline(work,
-               xmb_mono_points + xmb_mono_icons[i].start,
-               xmb_mono_icons[i].count) ? XMB_MONO_SIDE : 0;
-      if (diff < 0)
-         hi = i;
-      else
-         lo = i + 1;
-   }
-   return 0;
+   i = xmb_mono_find(name);
+   if (i == ARRAY_SIZE(xmb_mono_icons))
+      return 0;
+   return xmb_mono_outline(work,
+         xmb_mono_points + xmb_mono_icons[i].start,
+         xmb_mono_icons[i].count) ? XMB_MONO_SIDE : 0;
 }

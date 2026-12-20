@@ -439,6 +439,9 @@ typedef struct
    unsigned count, selected;
 } xmb_parent_icons_t;
 
+#include "menu_core_aliases.h"
+#include "xmb_monochrome.h"
+
 typedef struct xmb_handle
 {
    /* The ribbon's grid, drawn by the ribbon programs */
@@ -500,6 +503,7 @@ typedef struct xmb_handle
    unsigned controls_input; /* 0: initial mode, 1: gamepad/keyboard, 2: pointer */
    menu_media_controls_t media;
    menu_core_art_t core_art;
+   gfx_surface_t *mono_core_icons[ARRAY_SIZE(xmb_mono_icons)];
    menu_tile_icon_set_t browser_icons;
 
    /* Touch drag state for direction locking */
@@ -4580,8 +4584,6 @@ static enum menu_art_style xmb_system_style(void)
    }
 }
 
-#include "xmb_monochrome.h"
-
 static bool xmb_mono_upload(struct xmb_mono_work *work,
       gfx_surface_t **slot, const char *name, bool rgba)
 {
@@ -4594,6 +4596,105 @@ static bool xmb_mono_upload(struct xmb_mono_work *work,
    img.supports_rgba = rgba;
    return gfx_surface_submit_image_now_borrowed(
          gfx_surface_still(slot, gfx_display_texture_filter()), &img);
+}
+
+/* Keep exact variants ahead of their parent system. Only match the
+ * playlist part of a core label, never a partial name or a menu action. */
+static size_t xmb_core_mono_index(const char *display, unsigned platform)
+{
+   const char *alias, *suffix;
+   char filename[NAME_MAX_LENGTH];
+   size_t i, len;
+   if (string_is_empty(display))
+      return ARRAY_SIZE(xmb_mono_icons);
+
+   alias = menu_core_playlist_alias(display);
+   if (alias)
+   {
+      fill_pathname_join_delim(filename, alias, "png", '.', sizeof(filename));
+      i = xmb_mono_find(filename);
+      if (i < ARRAY_SIZE(xmb_mono_icons))
+         return i;
+   }
+
+   len = strlen(display);
+   suffix = strstr(display, " (");
+   for (;;)
+   {
+      if (len && len + sizeof(".png") <= sizeof(filename)
+            && (isupper((unsigned char)display[0]) || isdigit((unsigned char)display[0])))
+      {
+         memcpy(filename, display, len);
+         memcpy(filename + len, ".png", sizeof(".png"));
+         i = xmb_mono_find(filename);
+         if (i < ARRAY_SIZE(xmb_mono_icons))
+            return i;
+      }
+      if (!suffix)
+         break;
+      len = suffix - display;
+      suffix = NULL;
+   }
+   if (!platform)
+   {
+      const char *family = menu_core_family(display);
+      return family ? xmb_mono_find(family) : ARRAY_SIZE(xmb_mono_icons);
+   }
+   fill_pathname_join_delim(filename, menu_platform_names[platform],
+         "png", '.', sizeof(filename));
+   return xmb_mono_find(filename);
+}
+
+static void xmb_bind_core_art(xmb_handle_t *xmb, const file_list_t *list)
+{
+   unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
+   struct xmb_mono_work *work = NULL;
+   uint32_t *scratch = NULL;
+   bool rgba = gfx_surface_wants_rgba();
+   size_t i;
+   if (theme != XMB_ICON_THEME_MONOCHROME
+         && theme != XMB_ICON_THEME_MONOCHROME_INVERTED)
+   {
+      menu_core_art_bind(&xmb->core_art, list,
+            xmb_set_core_platform, xmb_system_style());
+      return;
+   }
+
+   xmb->core_art.pending = false;
+   if (xmb->core_art.style != MENU_ART_SILVER)
+      menu_core_art_free(&xmb->core_art);
+   xmb->core_art.style = MENU_ART_SILVER;
+   if (!list)
+      return;
+   for (i = 0; i < list->size; i++)
+   {
+      const struct item_file *row = &list->list[i];
+      xmb_node_t *node = (xmb_node_t*)row->userdata;
+      unsigned platform;
+      size_t id;
+      if (!node || !menu_core_art_row(row->type))
+         continue;
+      platform = menu_core_platform(row->alt);
+      id = xmb_core_mono_index(row->alt, platform);
+      if (id < ARRAY_SIZE(xmb_mono_icons))
+      {
+         gfx_surface_t **slot = &xmb->mono_core_icons[id];
+         if (!GFX_SURFACE_HANDLE(*slot) && !work)
+            work = (struct xmb_mono_work*)malloc(sizeof(*work));
+         if (GFX_SURFACE_HANDLE(*slot) ||
+               xmb_mono_upload(work, slot, xmb_mono_icons[id].name, rgba))
+         {
+            node->core_platform = MENU_PLATFORM_COUNT + (unsigned)id;
+            continue;
+         }
+      }
+      node->core_platform = platform;
+      if (platform && !GFX_SURFACE_HANDLE(xmb->core_art.icons[platform]))
+         menu_core_art_upload(&xmb->core_art.icons[platform],
+               platform, MENU_ART_SILVER, &scratch);
+   }
+   free(scratch);
+   free(work);
 }
 
 /* Unknown playlists can still supply their own files. If neither a
@@ -5065,9 +5166,7 @@ static void xmb_populate_entries(void *data,
       return;
 
    if (xmb->core_art.pending)
-      menu_core_art_bind(&xmb->core_art,
-            MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0),
-            xmb_set_core_platform, xmb_system_style());
+      xmb_bind_core_art(xmb, MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0));
 
    returning_from_context = xmb->context_active && depth <= (int)xmb->context_depth;
    xmb_context_sync(xmb, label, (unsigned)depth);
@@ -6836,7 +6935,10 @@ XMB_NOINLINE static int xmb_draw_item(
       float scale_factor       = node->zoom;
       if (node->core_platform && !(entry->flags & MENU_ENTRY_FLAG_CHECKED))
       {
-         uintptr_t system = GFX_SURFACE_HANDLE(xmb->core_art.icons[node->core_platform]);
+         unsigned id = node->core_platform;
+         uintptr_t system = id >= MENU_PLATFORM_COUNT
+               ? GFX_SURFACE_HANDLE(xmb->mono_core_icons[id - MENU_PLATFORM_COUNT])
+               : GFX_SURFACE_HANDLE(xmb->core_art.icons[id]);
          if (system)
             texture = system;
       }
@@ -9550,9 +9652,7 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
    xmb->allow_dynamic_wallpaper    = true;
 
    xmb_context_reset_horizontal_list(xmb);
-   menu_core_art_bind(&xmb->core_art,
-            MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0),
-            xmb_set_core_platform, xmb_system_style());
+   xmb_bind_core_art(xmb, MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0));
    xmb_set_title(xmb);
    /* Must run after xmb_set_title(): xmb_path_dynamic_wallpaper()
     * reads xmb->title_name to build the wallpaper filename.  The
@@ -12788,6 +12888,11 @@ static void xmb_free_textures(xmb_handle_t *xmb)
 {
    unsigned i;
    menu_core_art_free(&xmb->core_art);
+   for (i = 0; i < ARRAY_SIZE(xmb->mono_core_icons); i++)
+   {
+      gfx_surface_free(xmb->mono_core_icons[i]);
+      xmb->mono_core_icons[i] = NULL;
+   }
    for (i = 0; i < XMB_TEXTURE_LAST; i++)
    {
       gfx_surface_free(xmb->textures.list[i]);
