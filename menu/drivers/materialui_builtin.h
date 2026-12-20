@@ -2818,10 +2818,14 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   coverage = 4 - coverage;
                color = 0x00ffffffu | ((coverage * 255 / 4) << 24);
             }
-            row[32 + x] = row[31 - x] = column[32 + y] = column[31 - y] = color;
+            row[32 + x] = row[31 - x] = color;
+            pixels[(31 - y) * 64 + 32 + x] = pixels[(31 - y) * 64 + 31 - x] = color;
+            if (x != y)
+            {
+               column[32 + y] = column[31 - y] = color;
+               pixels[(31 - x) * 64 + 32 + y] = pixels[(31 - x) * 64 + 31 - y] = color;
+            }
          }
-      for (y = 0; y < 28; y++)
-         memcpy(pixels + (31 - y) * 64, pixels + (32 + y) * 64, 64 * sizeof(*pixels));
       return;
    }
 #endif
