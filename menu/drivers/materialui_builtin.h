@@ -1374,6 +1374,9 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
       case MUI_TEXTURE_CAMERA:
+#ifdef HAVE_TRANSLATE
+      case MUI_TEXTURE_AI_SERVICE:
+#endif
       case MUI_TEXTURE_LOGGING:
       case MUI_TEXTURE_POWER_MANAGEMENT:
 #ifdef HAVE_CHEEVOS
@@ -1430,6 +1433,18 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (abs(ax - ay) < 16 && ax + ay <= (dx < 0 ? 132 : 108))
                         || (dx >= 0 && dx <= ay && abs(dx + ay - 96) < 16);
                }
+#ifdef HAVE_TRANSLATE
+               else if (id == MUI_TEXTURE_AI_SERVICE)
+               {
+                  /* Speech bubble with a cut-out waveform. */
+                  int ax = abs(dx), ay = abs(dy + 16);
+                  bool wave = (ax < 10 && ay < 48)
+                           || (ax >= 24 && ax < 44 && ay < 32)
+                           || (ax >= 58 && ax < 78 && ay < 16);
+                  coverage += (ax < 104 && ay < 76 && ax + ay < 168 && !wave)
+                        || (dx >= -80 && dy >= 60 && dx + dy < 28);
+               }
+#endif
                else if (id == MUI_TEXTURE_LOGGING)
                {
                   /* Console prompt and baseline inside a terminal window. */
@@ -1552,6 +1567,9 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
       case MUI_TEXTURE_CAMERA:
+#ifdef HAVE_TRANSLATE
+      case MUI_TEXTURE_AI_SERVICE:
+#endif
       case MUI_TEXTURE_LOGGING:
       case MUI_TEXTURE_POWER_MANAGEMENT:
 #ifdef HAVE_CHEEVOS

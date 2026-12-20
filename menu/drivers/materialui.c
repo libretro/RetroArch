@@ -320,6 +320,9 @@ enum
    MUI_TEXTURE_ACCESSIBILITY,
    MUI_TEXTURE_RECORDING,
    MUI_TEXTURE_CAMERA,
+#ifdef HAVE_TRANSLATE
+   MUI_TEXTURE_AI_SERVICE,
+#endif
    MUI_TEXTURE_LOGGING,
    MUI_TEXTURE_POWER_MANAGEMENT,
 #ifdef HAVE_CHEEVOS
@@ -2472,6 +2475,10 @@ static const char *materialui_texture_path(unsigned id)
          return "recording.png";
       case MUI_TEXTURE_CAMERA:
          return "camera.png";
+#ifdef HAVE_TRANSLATE
+      case MUI_TEXTURE_AI_SERVICE:
+         return "ai_service.png";
+#endif
       case MUI_TEXTURE_LOGGING:
          return "logging.png";
       case MUI_TEXTURE_POWER_MANAGEMENT:
@@ -4228,7 +4235,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #ifdef HAVE_TRANSLATE
       case MENU_ENUM_LABEL_AI_SERVICE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_AI_SERVICE:
-         return MUI_TEXTURE_INFO;
+         return MUI_TEXTURE_AI_SERVICE;
 #endif
       case MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_POWER_MANAGEMENT:
@@ -4294,7 +4301,12 @@ static void materialui_compute_entries_box_default(
    stack = MENU_LIST_GET(menu_list, 0);
    categories = stack && stack->size && stack->list[0].type == MENU_SETTINGS
          && (stack->size == 1 || string_is_equal(stack->list[stack->size - 1].label,
-               MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR))
+               MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR)
+#ifdef HAVE_TRANSLATE
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST_STR)
+#endif
+            )
          && config_get_ptr()->bools.menu_materialui_icons_enable;
 
    for (i = 0; i < entries_end; i++)
