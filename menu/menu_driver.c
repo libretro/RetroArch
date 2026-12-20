@@ -7199,6 +7199,20 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       rect(ctx, dims, x - 8 * u, y - 2 * u, 17 * u, 5 * u, color);
       return;
    }
+   if (id == MENU_ENUM_LABEL_VIDEO_WINDOWED_FULLSCREEN)
+   {
+      /* A fullscreen window uses the desktop mode. Draw the desktop
+       * behind it as an exploded view so both layers remain visible. */
+      int left = x - 8 * u;
+      if (value)
+      {
+         left += 2 * u;
+         rect(ctx, dims, left - 4 * u, y - 4 * u, 16 * u, u, idle);
+         rect(ctx, dims, left - 4 * u, y - 3 * u, u, 6 * u, idle);
+      }
+      menu_diagram_frame(ctx, dims, left, y - 2 * u, 16 * u, 7 * u, u, color, rect);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN)
    {
       /* The outline is the display. Show the requested window mode
