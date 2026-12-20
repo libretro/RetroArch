@@ -11,7 +11,7 @@ SRC     := $(RA)/gfx/font_driver.c \
            $(RA)/libretro-common/encodings/encoding_utf.c \
            $(RA)/libretro-common/lists/string_list.c \
            $(RA)/libretro-common/time/rtime.c
-all: lifecycle lifecycle-threaded owner create fallback chain frame vg sdl2 omap bidi ticker
+all: lifecycle lifecycle-threaded owner create strokes fallback chain frame vg sdl2 omap bidi ticker
 lifecycle: font_lifecycle_test.c stubs_retroarch.c $(SRC)
 	$(CC) $(CFLAGS) -o $@ $^ -lm
 # Same tests with the marshalling branch compiled in, so a rebuild
@@ -109,11 +109,18 @@ else
 	printf '#!/bin/sh\necho "  skip: no FreeType development files"\n' > $@
 	chmod +x $@
 endif
+strokes: font_create_test.c stubs_retroarch.c $(SRC) \
+        $(RA)/gfx/drivers_font_renderer/stb.c $(RA)/gfx/bitmapfont.c \
+        $(RA)/libretro-common/gfx/font/rtt.c \
+        $(RA)/gfx/drivers_font_renderer/stroke_font.h \
+        $(RA)/gfx/drivers_font_renderer/stroke_data.h
+	$(CC) $(CFLAGS) -DFONT_TEST_REAL_STB -DHAVE_LANGEXTRA -o $@ $(filter %.c,$^) -lm
 check: all
 	ASAN_OPTIONS=detect_leaks=1 ./lifecycle
 	ASAN_OPTIONS=detect_leaks=1 ./lifecycle-threaded
 	ASAN_OPTIONS=detect_leaks=1 ./owner
 	ASAN_OPTIONS=detect_leaks=1 ./create
+	ASAN_OPTIONS=detect_leaks=1 ./strokes
 	ASAN_OPTIONS=detect_leaks=1 ./fallback
 	ASAN_OPTIONS=detect_leaks=1 ./chain
 	ASAN_OPTIONS=detect_leaks=1 ./frame
@@ -123,5 +130,5 @@ check: all
 	ASAN_OPTIONS=detect_leaks=1 ./bidi
 	ASAN_OPTIONS=detect_leaks=1 ./ticker
 clean:
-	rm -f lifecycle lifecycle-threaded owner create fallback chain frame vg sdl2 omap bidi ticker
+	rm -f lifecycle lifecycle-threaded owner create strokes fallback chain frame vg sdl2 omap bidi ticker
 .PHONY: all check clean

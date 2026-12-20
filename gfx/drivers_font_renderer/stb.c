@@ -33,9 +33,20 @@
 
 #include "../bitmapfont.h"
 
+/* CoreText already provides the stroke face on Apple targets. Keep
+ * the compact built-in alone on minimal builds and the Wii U. */
+#if defined(HAVE_LANGEXTRA) && !defined(WIIU) && \
+      !(defined(__APPLE__) && defined(HAVE_CORETEXT))
+#define STB_FONT_STROKES
+#include "stroke_font.h"
+#endif
+
 typedef struct
 {
    uint8_t *font_data;
+#ifdef STB_FONT_STROKES
+   stroke_canvas *strokes;
+#endif
    size_t font_data_size;
    rtt_scratch_t scratch;                /* ptr alignment */
    rtt_font_t info;                       /* ptr alignment */
@@ -54,6 +65,9 @@ static void font_rasterizer_stb_free(void *data)
       return;
    /* The bytes are borrowed - from font_driver.c, or on WiiU from the
     * OS shared font - and never freed here. */
+#ifdef STB_FONT_STROKES
+   free(self->strokes);
+#endif
    rtt_scratch_free(&self->scratch);
    free(self);
 }
@@ -93,7 +107,7 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
    /* stb reads the bytes in place and keeps none past free() */
    (void)owner;
 
-   if (!self || font_size < 1.0f)
+   if (!self || !(font_size >= 1.0f))
       goto error;
 
 #ifdef WIIU
@@ -110,8 +124,12 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
 #endif
    if (!font_data || !font_data_len)
    {
-      /* Nothing was loaded for us - either no candidate existed or it
-       * could not be read - so fall back to the built-in glyphs. */
+#ifdef STB_FONT_STROKES
+      if ((self->strokes = stroke_init(font_size, &self->cell_dims,
+                  &self->line_metrics)))
+         return self;
+#endif
+      /* The small face needs no additional allocation. */
       if (!font_rasterizer_stb_init_builtin(self, font_size))
          goto error;
       return self;
@@ -163,6 +181,10 @@ error:
 static unsigned font_rasterizer_stb_glyph_index(void *data, uint32_t code)
 {
    stb_face_t *self = (stb_face_t*)data;
+#ifdef STB_FONT_STROKES
+   if (self->strokes)
+      return stroke_lookup(code);
+#endif
    if (self->builtin_scale)
       return (code < 256) ? code + 1 : 0;
    return (unsigned)rtt_find_glyph(&self->info, code);
@@ -234,6 +256,11 @@ static bool font_rasterizer_stb_render_glyph(void *data, uint32_t code,
 
    (void)code;
 
+#ifdef STB_FONT_STROKES
+   if (self->strokes)
+      return stroke_render(self->strokes, gi, dst, pitch, cell_dims,
+            fmt == FONT_ATLAS_FORMAT_A16, glyph);
+#endif
    if (self->builtin_scale)
       return font_rasterizer_stb_render_builtin(self, gi, dst, pitch,
             cell_dims, fmt, glyph);
@@ -302,6 +329,10 @@ static const char * const *font_renderer_stb_get_default_fonts(
    (void)requested;
    (void)face_index;
    return wiiu_paths;
+#elif defined(STB_FONT_STROKES)
+   static const char * const builtin[] = { "", NULL };
+   (void)face_index;
+   return requested && *requested ? NULL : builtin;
 #else
    static const char * const paths[] = {
 #if defined(_WIN32) && !defined(__WINRT__)

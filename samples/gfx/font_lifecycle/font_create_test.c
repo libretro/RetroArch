@@ -144,8 +144,7 @@ int main(void)
    printf("  junk font: create_default -> %d\n", ok);
    if (ok) { drv->free(handle); handle = NULL; }
 
-   /* 2. no path: stb walks its candidate list, and with every read
-    *    returning junk it should end on the built-in glyphs. */
+   /* 2. No path and no readable font files. */
    read_should_fail = 1;
    ok = font_renderer_create_default(&drv, &handle,
          NULL, 16, FONT_ATLAS_FORMAT_A8);
@@ -156,6 +155,19 @@ int main(void)
    {
       struct font_atlas *at = drv->get_atlas(handle);
       CHECK(at && at->buffer && at->dirty, "ASCII preloaded by default");
+#ifdef HAVE_LANGEXTRA
+      {
+         static const unsigned codes[] = { 0x416, 0x5d0, 0xfe8d, 0xe01,
+            0x30a2, 0x4e00, 0xac00, 0xd7a3, 0x1d60b };
+         unsigned i;
+         for (i = 0; i < sizeof(codes) / sizeof(codes[0]); i++)
+         {
+            const struct font_glyph *g = drv->get_glyph(handle, codes[i]);
+            CHECK(g && g->dims && g->advance_x > 0,
+                  "file-free multilingual glyph");
+         }
+      }
+#endif
       drv->free(handle);
    }
 

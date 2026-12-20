@@ -291,12 +291,8 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
       return true;
    }
    if (self->strokes)
-   {
-      ct_clear_cell(dst, pitch, cell_dims, esz);
-      return stroke_render(self->strokes, gi,
-            VIDEO_SCALE_W(self->cell_dims) - 2 * CT_GLYPH_PADDING,
-            dst, pitch, cell_dims, fmt16, glyph);
-   }
+      return stroke_render(self->strokes, gi, dst, pitch, cell_dims,
+            fmt16, glyph);
    glyphs[0] = (CGGlyph)(gi - 1);
 
    /* kCTFontDefaultOrientation was renamed kCTFontOrientationDefault
@@ -479,14 +475,9 @@ static void *font_rasterizer_ct_init(uint8_t *font_data,
     * glyph cache. No font registration or graphics context is needed. */
    if (!font_data && !font_data_len && !owner)
    {
-      unsigned px = font_size > 127.0f ? 127 : (unsigned)font_size;
-      unsigned cell = px + 2 * CT_GLYPH_PADDING;
-      if (!(self->strokes = (stroke_canvas*)malloc(sizeof(stroke_canvas))))
+      if (!(self->strokes = stroke_init(font_size, &self->cell_dims,
+                  &self->line_metrics)))
          goto error;
-      self->cell_dims               = VIDEO_SCALE_PACK(cell, cell);
-      self->line_metrics.ascender   = px * 0.95f;
-      self->line_metrics.descender  = px * 0.25f;
-      self->line_metrics.height     = px * 1.2f;
       return self;
    }
    if (!font_data || !font_data_len)

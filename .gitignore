@@ -339,6 +339,7 @@ samples/audio/wasapi_mic/wasapi_mic_sim.c
 samples/gfx/font_lifecycle/lifecycle
 samples/gfx/font_lifecycle/lifecycle-threaded
 samples/gfx/font_lifecycle/create
+samples/gfx/font_lifecycle/strokes
 samples/gfx/font_lifecycle/fallback
 samples/gfx/font_lifecycle/chain
 samples/gfx/font_lifecycle/frame

@@ -1,4 +1,4 @@
-/* File-free glyphs for the Apple font backend. The only mutable
+/* File-free glyphs for the CoreText and STB font backends. The only mutable
  * workspace belongs to the face and is reused on cache misses. */
 #ifndef RARCH_STROKE_FONT_H
 #define RARCH_STROKE_FONT_H
@@ -10,9 +10,29 @@ typedef struct
 } stroke_line;
 typedef struct
 {
+   unsigned px;
    int n;
    stroke_line lines[128];
 } stroke_canvas;
+
+/* Match CoreText's two-pixel margin on each side so an external
+ * fallback face can use the same cell. */
+static stroke_canvas *stroke_init(float size, unsigned *dims,
+      struct font_line_metrics *metrics)
+{
+   stroke_canvas *s = (stroke_canvas*)malloc(sizeof(*s));
+   unsigned cell;
+   if (!s)
+      return NULL;
+   s->px              = size > 127.0f ? 127 : (unsigned)size;
+   cell               = s->px + 4;
+   *dims              = VIDEO_SCALE_PACK(cell, cell);
+   metrics->ascender  = s->px * 0.95f;
+   metrics->descender = s->px * 0.25f;
+   metrics->height    = s->px * 1.2f;
+   return s;
+}
+
 /* Stroke coordinates are in thousandths of an em, y up from the baseline. */
 static void stroke_segment(stroke_canvas *s, int a, int b, int c, int d)
 {
@@ -451,17 +471,23 @@ static void stroke_ink(uint8_t *dst, unsigned pitch, int w, int h, bool high,
       }
 }
 
-static bool stroke_render(stroke_canvas *s, unsigned gi, unsigned px,
+static bool stroke_render(stroke_canvas *s, unsigned gi,
                           uint8_t *dst, unsigned pitch, unsigned dims,
                           bool high, struct font_glyph *g)
 {
    unsigned cp = gi, mode = 0, off = 0;
+   unsigned px = s->px;
    float scale = px / 1000.0f;
    int advance = 0, i, left = 2000, right = -2000, top = -2000, bottom = 2000;
    int radius, w, h;
    int cw = VIDEO_SCALE_W(dims), ch = VIDEO_SCALE_H(dims);
    if (!gi)
       return false;
+   /* The atlas can recycle a cell from a larger glyph. Clear the
+    * full cell, including empty glyphs, without touching its neighbours. */
+   for (i = 0; i < ch; i++)
+      memset(dst + (size_t)i * pitch * (high ? 2 : 1), 0,
+            (size_t)cw * (high ? 2 : 1));
    s->n = 0;
    if (gi >= 0x110000)
    {
