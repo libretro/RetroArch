@@ -67,12 +67,21 @@ static bool gfx_mono_outline(struct gfx_mono_work *work,
          const uint16_t *hits = work->hits[row];
          for (i = 1; i < work->counts[row]; i += 2)
          {
-            unsigned end = hits[i];
-            for (x = hits[i-1]; x < end; )
+            unsigned start = hits[i-1], end = hits[i];
+            unsigned last;
+            if (start == end)
+               continue;
+            last = (end - 1) >> 4;
+            x = start >> 4;
+            if (x == last)
+               coverage[x] += end - start;
+            else
             {
-               unsigned next = MIN((x | 15u) + 1, end);
-               coverage[x >> 4] += next - x;
-               x = next;
+               /* Only the endpoints can have partial coverage. */
+               coverage[x] += 16 - (start & 15);
+               for (x++; x < last; x++)
+                  coverage[x] += 16;
+               coverage[last] += end - (last << 4);
             }
          }
       }
