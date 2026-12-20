@@ -164,6 +164,8 @@ static uint32_t config_hash_span(const char *s, size_t _len)
 #define CONFIG_FILE_PARSE_BORROW (1 << 0)
 /* A complete stream window can still be followed by more packets. */
 #define CONFIG_FILE_PARSE_MORE   (1 << 1)
+/* The stream owns one final line and will never reuse it. */
+#define CONFIG_FILE_PARSE_FINAL  (1 << 2)
 
 /* Shared storage for borrowed empty values: flagged VAL_BORROWED so
  * it is never freed, and never written through (see the read-only
@@ -287,6 +289,7 @@ struct config_parse_scratch
    char *path;
    struct config_entry_list **map;
    struct path_linked_list **reference_link;
+   char *window; /* transferable storage for one final stream line */
 };
 
 static void config_file_initialize_with_map(config_file_t *conf,
@@ -988,7 +991,7 @@ static CONFIG_FILE_NOINLINE size_t config_file_add_reference_len(config_file_t *
 
 size_t config_file_add_reference(config_file_t *conf, char *path)
 {
-   struct config_parse_scratch scratch = {NULL, NULL, NULL};
+   struct config_parse_scratch scratch = {NULL, NULL, NULL, NULL};
    size_t len = config_file_add_reference_len(conf, path,
          conf->path ? 0 : strlen(path), &scratch);
    free(scratch.path);
@@ -1044,8 +1047,10 @@ static int config_file_parse_buffer(config_file_t *conf,
    size_t hint;
    /* Mark included entries once, even through nested includes. */
    bool readonly = conf->include_depth != 0;
-   struct config_parse_scratch scratch = {NULL, NULL, NULL};
+   struct config_parse_scratch scratch = {NULL, NULL, NULL, NULL};
 
+   if (p_opts & CONFIG_FILE_PARSE_FINAL)
+      scratch.window = buf;
    if (line && (*line == '#' || *line == '\n' || *line == '\r'))
       line = config_file_skip_header(line);
    if (!line || !*line)
@@ -1425,6 +1430,18 @@ static bool config_file_parse_line(config_file_t *conf,
          {
             if (!(key = (char*)malloc(idx + 1)))
                return false;
+            if (scratch->window && value_len > 1024)
+            {
+               memcpy(key, key_start, idx);
+               key[idx] = '\0';
+               list->key = key;
+               /* Preserve the key before moving the value to the
+                * allocation base. It can then be taken or freed
+                * exactly like a separately allocated value. */
+               memmove(scratch->window, value, value_len + 1);
+               list->value = scratch->window;
+               return true;
+            }
             if (!(list->value = (char*)malloc(value_len + 1)))
             {
                free(key);
@@ -1909,8 +1926,26 @@ config_file_t *config_file_stream_finish(config_file_stream_t *stream)
    /* Parse the final, newline-less tail as its last line */
    if (!stream->oom && stream->len)
    {
-      if (config_file_parse_buffer(conf, stream->win, 0, NULL, 0) != 0)
+      if (config_file_parse_buffer(conf, stream->win, 0, NULL,
+               CONFIG_FILE_PARSE_FINAL) != 0)
          stream->oom = true;
+      else if (conf->tail && conf->tail->value == stream->win)
+      {
+         struct config_entry_list *entry = conf->tail;
+         size_t n = entry->value_len;
+         /* The last entry now owns the window. Trim excess space
+          * left by earlier lines if possible. An uncached length
+          * here is at least 65536, so a scan may be unnecessary. */
+         if (!n && stream->cap > 65536 + 256)
+            n = strlen(stream->win);
+         if (n && stream->cap - n > 256)
+         {
+            char *value = (char*)realloc(stream->win, n + 1);
+            if (value)
+               entry->value = value;
+         }
+         stream->win = NULL;
+      }
    }
 
    if (stream->oom)

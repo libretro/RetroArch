@@ -2771,6 +2771,46 @@ static void test_stream_window_regrowth(void)
    free(b);
 }
 
+static void test_stream_final_value(void)
+{
+   static const size_t lengths[] = { 1025, 65535, 65536, 66000 };
+   static const char prefix[] = "  last = \"";
+   static const char suffix[] = "\" # comment";
+   static char text[66000];
+   size_t i;
+   memset(text, 'x', sizeof(text));
+   for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++)
+   {
+      config_file_stream_t *stream = config_file_stream_new(NULL);
+      config_file_t *cfg;
+      struct config_entry_list *entry;
+      char *value;
+      if (!stream || (i == 0 && !config_file_stream_push(stream, "last = 1\n", 9))
+            || !config_file_stream_push(stream, prefix, sizeof(prefix) - 1)
+            || !config_file_stream_push(stream, text, lengths[i])
+            || !config_file_stream_push(stream, suffix, sizeof(suffix) - 1))
+         abort();
+      cfg = config_file_stream_finish(stream);
+      if (!cfg || !(entry = config_get_entry(cfg, "last")))
+         abort();
+      if (!i)
+      {
+         if (strcmp(entry->value, "1") || cfg->tail == entry
+               || strlen(cfg->tail->value) != lengths[i])
+            abort();
+         config_file_free(cfg);
+         continue;
+      }
+      value = entry->value;
+      if (config_take_string(cfg, "last") != value)
+         abort();
+      config_file_free(cfg);
+      if (!value || strlen(value) != lengths[i] || memcmp(value, text, lengths[i]))
+         abort();
+      free(value);
+   }
+}
+
 static void test_stream_split_line(void)
 {
    static const size_t prefixes[] = { 512, 1023, 1024, 1025 };
@@ -3169,6 +3209,7 @@ int main(void)
    test_config_get_config_path_pathless();
    test_stream_window_growth();
    test_stream_window_regrowth();
+   test_stream_final_value();
    test_stream_slice_boundary();
    test_stream_split_line();
    test_stream_large_packet();
