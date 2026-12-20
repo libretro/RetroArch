@@ -327,6 +327,9 @@ enum
    MUI_TEXTURE_NETWORK,
 #endif
 #ifdef HAVE_OVERLAY
+   MUI_TEXTURE_TOUCH_TWO,
+   MUI_TEXTURE_TOUCH_THREE,
+   MUI_TEXTURE_TOUCH_FOUR,
    MUI_TEXTURE_LIGHTGUN,
    MUI_TEXTURE_MOUSE,
    MUI_TEXTURE_KEYBOARD,
@@ -2503,6 +2506,12 @@ static const char *materialui_texture_path(unsigned id)
          return "network.png";
 #endif
 #ifdef HAVE_OVERLAY
+      case MUI_TEXTURE_TOUCH_TWO:
+         return "touch_two.png";
+      case MUI_TEXTURE_TOUCH_THREE:
+         return "touch_three.png";
+      case MUI_TEXTURE_TOUCH_FOUR:
+         return "touch_four.png";
       case MUI_TEXTURE_LIGHTGUN:
          return "lightgun.png";
       case MUI_TEXTURE_MOUSE:
@@ -4240,14 +4249,27 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
    switch (id)
    {
 #ifdef HAVE_OVERLAY
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_MSEC:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_MSEC:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY:
+         return MUI_TEXTURE_LATENCY;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT:
+         return MUI_TEXTURE_TOUCH_TWO;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT:
+         return MUI_TEXTURE_TOUCH_THREE;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT:
+         return MUI_TEXTURE_TOUCH_FOUR;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_ENABLE:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_TOUCH_SCREEN:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_POINTER_ENABLE:
          return MUI_TEXTURE_ONSCREEN_OVERLAY;
       case MENU_ENUM_LABEL_OVERLAY_AUTOLOAD_PREFERRED:
          return MUI_TEXTURE_ADD_TO_FAVORITES;
+      case MENU_ENUM_LABEL_OSK_OVERLAY_PRESET:
       case MENU_ENUM_LABEL_OVERLAY_PRESET:
          return MUI_TEXTURE_FILE;
+      case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
       case MENU_ENUM_LABEL_OVERLAY_OPACITY:
          return MUI_TEXTURE_APPEARANCE;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_BEHIND_MENU:
@@ -4256,6 +4278,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS:
          return MUI_TEXTURE_VISIBILITY;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_HIDE_WHEN_GAMEPAD_CONNECTED:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY:
@@ -4264,13 +4287,18 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE:
          return MUI_TEXTURE_CONTROLS;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SPEED:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_TO_DRAG:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_TO_DRAG:
       case MENU_ENUM_LABEL_OVERLAY_MOUSE_SETTINGS:
          return MUI_TEXTURE_MOUSE;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES:
          return MUI_TEXTURE_IMAGE;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_ROTATE:
          return MUI_TEXTURE_RESTART;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_CONTACT_SCALE:
+      case MENU_ENUM_LABEL_INPUT_OSK_OVERLAY_AUTO_SCALE:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_SCALE:
       case MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE:
       case MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT:
@@ -4279,6 +4307,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_SCALE;
       case MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE:
       case MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_ALLOW_OFFSCREEN:
       case MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE:
       case MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE:
       case MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT:
@@ -4286,6 +4315,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT:
       case MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT:
          return MUI_TEXTURE_ONSCREEN_DISPLAY;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_ON_TOUCH:
       case MENU_ENUM_LABEL_OVERLAY_LIGHTGUN_SETTINGS:
          return MUI_TEXTURE_LIGHTGUN;
       case MENU_ENUM_LABEL_OSK_OVERLAY_SETTINGS:
@@ -4593,6 +4623,12 @@ static void materialui_compute_entries_box_default(
 #ifdef HAVE_OVERLAY
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_ONSCREEN_OVERLAY_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_OSK_OVERLAY_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_OVERLAY_LIGHTGUN_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_OVERLAY_MOUSE_SETTINGS_LIST_STR)
 #endif
 #ifdef HAVE_TRANSLATE
             || string_is_equal(stack->list[stack->size - 1].label,
