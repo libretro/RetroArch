@@ -1393,6 +1393,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_HEADPHONES:
+      case MUI_TEXTURE_PRIORITY:
       case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_SPEAKER:
       case MUI_TEXTURE_MICROPHONE:
@@ -2134,6 +2135,26 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_PRIORITY)
+   {
+      /* Two upward chevrons. The slope repeats every two columns. */
+      mui_icon_category_clear(pixels);
+      for (x = 0; x < 23; x++)
+      {
+         int start = 10 + x / 2;
+         for (y = 0; y <= 11; y++)
+         {
+            uint32_t color = 0xffffffffu;
+            uint32_t *row = pixels + (start + y) * 64;
+            if (y == 0 || y == 11)
+               color = ((x & 1) == (y == 0)) ? 0x3fffffffu : 0xbfffffffu;
+            row[31 - x] = row[32 + x] =
+                  row[21 * 64 + 31 - x] = row[21 * 64 + 32 + x] = color;
+         }
+      }
+      return;
+   }
+
    if (id == MUI_TEXTURE_WAVEFORM)
    {
       /* Mirror five sample bars about the horizontal centre line. */
@@ -2700,6 +2721,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_HEADPHONES:
+      case MUI_TEXTURE_PRIORITY:
       case MUI_TEXTURE_WAVEFORM:
       case MUI_TEXTURE_SPEAKER:
       case MUI_TEXTURE_MICROPHONE:
