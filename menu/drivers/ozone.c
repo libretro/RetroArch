@@ -7504,16 +7504,14 @@ static void ozone_draw_entries(
          last_border_alpha = alpha;
       }
 
-      /* Keep each description with its label. Only section boundaries
-       * cross the icon column on grouped Settings pages. */
+      /* Keep each description with its label. Use a single full-width rule
+       * per row on grouped Settings pages. */
       if (grouped)
       {
          unsigned group = menu_settings_group(selection_buf, i);
          /* After skipped rows, recover the actual preceding divider state. */
          bool boundary = !i || group != (i == next_row ? previous_group
                : menu_settings_group(selection_buf, i - 1));
-         unsigned inset = boundary ? 0 : ozone->dimensions.entry_icon_size
-               + 2 * ozone->dimensions.entry_icon_padding;
          size_t focus = pointer_hover ? ozone->pointer_entries_selection : selection;
 
          previous_group = group;
@@ -7530,13 +7528,6 @@ static void ozone_draw_entries(
             rail_top = group_y;
             rail_bottom = border_start_y + (int)OZONE_NODE_HEIGHT(node);
          }
-         if (inset < entry_width)
-            gfx_display_draw_quad(p_disp, userdata, video_dims,
-                  border_start_x + (int)inset, border_start_y,
-                  VIDEO_SCALE_PACK(entry_width - inset,
-                     ozone->dimensions.spacer_1px * (boundary && i ? 2 : 1)),
-                  video_dims, ozone->theme_dynamic.entries_border, NULL);
-         goto border_iterate;
       }
 
       /* Borders */
@@ -7550,6 +7541,8 @@ static void ozone_draw_entries(
             video_dims,
             ozone->theme_dynamic.entries_border,
             NULL);
+      if (grouped)
+         goto border_iterate;
       gfx_display_draw_quad(
             p_disp,
             userdata,
