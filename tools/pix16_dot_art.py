@@ -3,7 +3,6 @@
 Usage: python tools/pix16_dot_art.py PATH_TO_RETROARCH_ASSETS
 Requires Pillow for regeneration only.
 """
-import re
 import sys
 from pathlib import Path
 from PIL import Image
@@ -54,16 +53,19 @@ def rectangles(grid):
         yield x, y, w, h, color
 
 
-header = (root / "menu_core_platform.h").read_text(encoding="utf-8")
-names = re.findall(r'X\(\w+, "([^"]+)"', header) + ["MAME"]
+# Dot-Art uses lowercase filenames for menu actions and a separate
+# -content suffix for individual games. Only compile playlist artwork.
+names = [p.stem for p in assets.glob("*.png")
+         if (p.stem[0].isupper() or p.stem[0].isdigit() or " - " in p.stem)
+         and not p.stem.endswith("-content")]
+if not names:
+    sys.exit("No Dot-Art playlist icons found")
 palette = {}
 programs = {}
 commands = []
 lookup = []
-for name in sorted(names):
+for name in sorted(names, key=str.lower):
     path = assets / (name + ".png")
-    if not path.exists():
-        continue
     grid = cells(Image.open(path))
     key = tuple(grid)
     if key not in programs:
@@ -75,7 +77,7 @@ for name in sorted(names):
         programs[key] = start, len(commands)-start, name
     lookup.append((name, *programs[key][:2]))
 
-assert len(commands) < 65536
+assert len(commands) < 2**32
 with (root / "pix16_dot_art.inc").open("w", encoding="utf-8", newline="\n") as out:
     def emit(line):
         print(line, file=out)
@@ -99,7 +101,7 @@ static const uint32_t pix16_dot_colors[] = {""")
 static const struct
 {
    const char *name;
-   uint16_t start, count;
+   uint32_t start, count;
 } pix16_dot_programs[] = {""")
     for name, start, count in lookup:
         emit('   { "%s", %d, %d },' % (name, start, count))

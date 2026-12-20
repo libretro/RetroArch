@@ -3537,15 +3537,83 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
       int bx, int by, int bw, int bh);
 
 /* Use the tile cache, including user overrides and cached misses. */
+#include "pix16_dot_art.inc"
+
+/* The generator sorts ASCII asset names case-insensitively. A core
+ * display name may have a trailing implementation in parentheses. */
+static size_t pix16_dot_find(const char *name, size_t len)
+{
+   size_t lo = 0, hi = ARRAY_SIZE(pix16_dot_programs);
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      const char *key = pix16_dot_programs[mid].name;
+      size_t i = 0;
+      int diff;
+      do
+      {
+         int ch = i < len ? (unsigned char)name[i] : 0;
+         diff = tolower(ch) - tolower((unsigned char)key[i]);
+         if (!diff && !ch)
+            return mid;
+         i++;
+      } while (!diff);
+      if (diff < 0)
+         hi = mid;
+      else
+         lo = mid + 1;
+   }
+   return ARRAY_SIZE(pix16_dot_programs);
+}
+
+static const char *pix16_core_art_name(const char *display)
+{
+   static const struct
+   {
+      const char *display;
+      const char *name;
+   } aliases[] = {
+      { "Nokia - Symbian / N-Gage (EKA2L1)", "Nokia - N-Gage" },
+      { "RPG Maker 2000/2003 (EasyRPG)", "RPG Maker" },
+      { "RPG Maker XP/VX/VX Ace (mkxp-z)", "RPG Maker" },
+      { "Lua Engine (Lutro)", "Lutro" },
+      { "Mr.Boom (Bomberman)", "MrBoom" },
+      { "Arcadia 2001 / Interton VC 4000 (AmiArcadia)", "Emerson - Arcadia 2001" }
+   };
+   size_t i;
+   const char *suffix;
+   unsigned platform;
+   if (string_is_empty(display))
+      return NULL;
+   i = pix16_dot_find(display, strlen(display));
+   if (i < ARRAY_SIZE(pix16_dot_programs))
+      return pix16_canonical_key(pix16_dot_programs[i].name);
+
+   platform = menu_core_platform(display);
+   if (platform)
+      return pix16_canonical_key(menu_platform_names[platform]);
+   suffix = strstr(display, " (");
+   if (suffix)
+   {
+      i = pix16_dot_find(display, suffix - display);
+      if (i < ARRAY_SIZE(pix16_dot_programs))
+         return pix16_canonical_key(pix16_dot_programs[i].name);
+   }
+   for (i = 0; i < ARRAY_SIZE(aliases); i++)
+      if (string_is_equal_case_insensitive(display, aliases[i].display))
+         return aliases[i].name;
+   return NULL;
+}
+
 static int pix16_core_icon(pix16_t *pix, const struct item_file *row,
       int x, int y, int width, int height)
 {
-   unsigned platform;
+   const char *name;
    const struct pix16_art *art;
    if (!menu_core_art_row(row->type) || width < height + 10 * PIX16_GLYPH_W)
       return 0;
-   platform = menu_core_platform(row->alt);
-   if (!platform || !(art = pix16_art_get(pix, pix16_canonical_key(menu_platform_names[platform]))))
+   name = pix16_core_art_name(row->alt);
+   if (!name || !(art = pix16_art_get(pix, name)))
       return 0;
    pix16_art_draw(pix, art, x, y, height, height - 1);
    return height + 3;
@@ -3939,35 +4007,30 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
 static void pix16_order_refresh(pix16_t *pix);
 static const char *pix16_icon_of(const char *playlist);
 
-#include "pix16_dot_art.inc"
 
 /* Reconstruct the native 32x32 design before the usual crop, palette
  * conversion and shine mask. Explicit user artwork bypasses this path. */
 static bool pix16_dot_render(const char *name, uint32_t *pixels)
 {
-   unsigned i;
-   for (i = 0; i < ARRAY_SIZE(pix16_dot_programs); i++)
+   size_t i = pix16_dot_find(name, strlen(name));
+   unsigned j;
+   if (i == ARRAY_SIZE(pix16_dot_programs))
+      return false;
+   memset(pixels, 0, PIX16_DOT * PIX16_DOT * sizeof(*pixels));
+   for (j = 0; j < pix16_dot_programs[i].count; j++)
    {
-      unsigned j;
-      if (!string_is_equal_noncase(name, pix16_dot_programs[i].name))
-         continue;
-      memset(pixels, 0, PIX16_DOT * PIX16_DOT * sizeof(*pixels));
-      for (j = 0; j < pix16_dot_programs[i].count; j++)
-      {
-         /* Five bits each for x, y, width-1 and height-1, then RGB index. */
-         uint32_t box = pix16_dot_boxes[pix16_dot_programs[i].start + j];
-         uint32_t color = pix16_dot_colors[box >> 20] | 0xff000000u;
-         unsigned x = box & 31, y = (box >> 5) & 31;
-         unsigned w = 1 + ((box >> 10) & 31);
-         unsigned h = 1 + ((box >> 15) & 31);
-         unsigned row, col;
-         for (row = y; row < y + h; row++)
-            for (col = x; col < x + w; col++)
-               pixels[row * PIX16_DOT + col] = color;
-      }
-      return true;
+      /* Five bits each for x, y, width-1 and height-1, then RGB index. */
+      uint32_t box = pix16_dot_boxes[pix16_dot_programs[i].start + j];
+      uint32_t color = pix16_dot_colors[box >> 20] | 0xff000000u;
+      unsigned x = box & 31, y = (box >> 5) & 31;
+      unsigned w = 1 + ((box >> 10) & 31);
+      unsigned h = 1 + ((box >> 15) & 31);
+      unsigned row, col;
+      for (row = y; row < y + h; row++)
+         for (col = x; col < x + w; col++)
+            pixels[row * PIX16_DOT + col] = color;
    }
-   return false;
+   return true;
 }
 
 /* Tiles borrow entries until video reset. Inserting another icon must
