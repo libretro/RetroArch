@@ -10265,81 +10265,83 @@ static void config_parse_file(void)
    }
 }
 
-static void save_keybind_joykey(config_file_t *conf,
-      const char *prefix,
-      const char *base,
-      const struct retro_keybind *bind,
-      bool save_empty)
+/* Keep the stem intact while writing each binding's suffixes. The
+ * config setters copy their keys before the next suffix is written. */
+struct config_bind_key
 {
-   char key[64];
-   char val[16];
-   size_t _len = fill_pathname_join_delim(key, prefix,
-         base, '_', sizeof(key));
-   strlcpy_lit(key + _len, "_btn", sizeof(key) - _len);
+   char name[64];
+   size_t len;
+};
 
-   if (bind->joykey == NO_BTN && !save_empty)
+static void config_bind_key_init(struct config_bind_key *key,
+      const char *prefix, size_t prefix_len, const struct input_bind_map *map)
+{
+   size_t size = map->base_size;
+   if (map->meta)
+   {
+      prefix = "input";
+      prefix_len = sizeof("input") - 1;
+   }
+   if (!size || prefix_len + size + 1 > sizeof(key->name))
+   {
+      key->len = fill_pathname_join_delim(key->name,
+            prefix, map->base, '_', sizeof(key->name));
       return;
-   input_config_format_joykey(val, sizeof(val), bind->joykey);
-   config_set_string(conf, key, val);
+   }
+   memcpy(key->name, prefix, prefix_len);
+   key->name[prefix_len] = '_';
+   memcpy(key->name + prefix_len + 1, map->base, size);
+   key->len = prefix_len + size;
 }
 
-static void save_keybind_joykey_label(config_file_t *conf,
-      const char *prefix,
-      const char *base,
-      const struct input_bind_label *label)
+#define BIND_KEY_SUFFIX(key, suffix) \
+   strlcpy_lit((key)->name + (key)->len, suffix, sizeof((key)->name) - (key)->len)
+
+static void save_keybind_joykey(config_file_t *conf,
+      struct config_bind_key *key, const struct retro_keybind *bind,
+      bool save_empty)
 {
-   char key[64];
-   size_t _len = fill_pathname_join_delim(key, prefix,
-         base, '_', sizeof(key));
-   _len += strlcpy_lit(key + _len, "_btn", sizeof(key) - _len);
-   if (label->joykey && *label->joykey)
-   {
-      strlcpy_lit(key + _len, "_label", sizeof(key) - _len);
-      config_set_string(conf, key, label->joykey);
-   }
+   char val[16];
+   if (bind->joykey == NO_BTN && !save_empty)
+      return;
+   BIND_KEY_SUFFIX(key, "_btn");
+   input_config_format_joykey(val, sizeof(val), bind->joykey);
+   config_set_string(conf, key->name, val);
 }
 
 static void save_keybind_axis(config_file_t *conf,
-      const char *prefix,
-      const char *base,
-      const struct retro_keybind *bind,
+      struct config_bind_key *key, const struct retro_keybind *bind,
       bool save_empty)
 {
-   char key[64];
-   char config[16];
-   size_t _len = fill_pathname_join_delim(key, prefix, base, '_', sizeof(key));
-   strlcpy_lit(key + _len, "_axis", sizeof(key) - _len);
-
+   char val[16];
    if (bind->joyaxis == AXIS_NONE && !save_empty)
       return;
-   input_config_format_joyaxis(config, sizeof(config), bind->joyaxis);
-   config_set_string(conf, key, config);
+   BIND_KEY_SUFFIX(key, "_axis");
+   input_config_format_joyaxis(val, sizeof(val), bind->joyaxis);
+   config_set_string(conf, key->name, val);
 }
 
-static void save_keybind_axis_label(config_file_t *conf,
-      const char *prefix,
-      const char *base,
-      const struct input_bind_label *label)
+static void save_keybind_labels(config_file_t *conf,
+      struct config_bind_key *key, const struct input_bind_label *label)
 {
-   char key[64];
-   size_t _len = fill_pathname_join_delim(key, prefix, base, '_', sizeof(key));
-   _len += strlcpy_lit(key + _len, "_axis", sizeof(key) - _len);
+   if (label->joykey && *label->joykey)
+   {
+      BIND_KEY_SUFFIX(key, "_btn_label");
+      config_set_string(conf, key->name, label->joykey);
+   }
    if (label->joyaxis && *label->joyaxis)
    {
-      strlcpy_lit(key + _len, "_label", sizeof(key) - _len);
-      config_set_string(conf, key, label->joyaxis);
+      BIND_KEY_SUFFIX(key, "_axis_label");
+      config_set_string(conf, key->name, label->joyaxis);
    }
 }
 
 static void save_keybind_mbutton(config_file_t *conf,
-      const char *prefix,
-      const char *base,
-      const struct retro_keybind *bind, bool save_empty)
+      struct config_bind_key *stem, const struct retro_keybind *bind,
+      bool save_empty)
 {
-   char key[64];
-   size_t _len = fill_pathname_join_delim(key, prefix,
-      base, '_', sizeof(key));
-   strlcpy_lit(key + _len, "_mbtn", sizeof(key) - _len);
+   char *key = stem->name;
+   BIND_KEY_SUFFIX(stem, "_mbtn");
 
    switch (RETRO_KEYBIND_MBUTTON(bind))
    {
@@ -10377,6 +10379,11 @@ static void save_keybind_mbutton(config_file_t *conf,
    }
 }
 
+static size_t input_config_player_prefix(char *s, size_t len, unsigned user)
+{
+   return snprintf(s, len, "input_player%u", user + 1);
+}
+
 void input_config_get_prefix(char *s, char len, char user, bool meta)
 {
    if (meta)
@@ -10386,190 +10393,93 @@ void input_config_get_prefix(char *s, char len, char user, bool meta)
          strlcpy_lit(s, "input", len);
    }
    else
-      snprintf(s, len, "input_player%u", user + 1);
+      input_config_player_prefix(s, len, user);
 }
 
-/**
- * input_config_save_keybinds_user:
- * @conf               : pointer to config file object
- * @user               : user number
- *
- * Save the current keybinds of a user (@user) to the config file (@conf).
- */
-static void input_config_save_keybinds_user(config_file_t *conf, unsigned user)
+static void input_config_save_keybinds_user(config_file_t *conf,
+      unsigned user, bool minimal)
 {
    unsigned i;
+   char prefix[16];
+   size_t prefix_len;
+   prefix_len = input_config_player_prefix(prefix, sizeof(prefix), user);
+
    for (i = 0; input_config_bind_map_get_valid(i); i++)
    {
-      char key[64];
+      struct config_bind_key key;
       char btn[64];
-      char prefix[16];
-      const struct input_bind_map *keybind =
-         (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(i);
-      bool meta                            = keybind ? keybind->meta : false;
-      const struct retro_keybind *bind     = input_config_bind(user, i);
-      const char                 *base     = NULL;
-
-      prefix[0]                            = '\0';
-      input_config_get_prefix(prefix, sizeof(prefix), user, meta);
-
-      if (!*prefix || !RETRO_KEYBIND_VALID(bind) || !keybind)
+      const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(i);
+      const struct retro_keybind *bind;
+      if (user && map->meta)
+         continue;
+      bind = input_config_bind(user, i);
+      if (!RETRO_KEYBIND_VALID(bind))
          continue;
 
-      base                                 = keybind->base;
-      btn[0]                               = '\0';
+      config_bind_key_init(&key, prefix, prefix_len, map);
+      if (minimal)
+      {
+         struct retro_keybind def;
+         input_config_bind_from_def(&def, input_config_bind_def(user, i));
+         if (   RETRO_KEYBIND_KEY(bind) == RETRO_KEYBIND_KEY(&def)
+             && bind->joykey == def.joykey
+             && bind->joyaxis == def.joyaxis
+             && RETRO_KEYBIND_MBUTTON(bind) == RETRO_KEYBIND_MBUTTON(&def))
+         {
+            config_unset(conf, key.name);
+            if (key.len + sizeof("_axis") <= sizeof(key.name))
+            {
+               BIND_KEY_SUFFIX(&key, "_btn");
+               config_unset(conf, key.name);
+               BIND_KEY_SUFFIX(&key, "_axis");
+               config_unset(conf, key.name);
+               BIND_KEY_SUFFIX(&key, "_mbtn");
+               config_unset(conf, key.name);
+            }
+            continue;
+         }
+      }
 
-      fill_pathname_join_delim(key, prefix, base, '_', sizeof(key));
-
+      btn[0] = '\0';
       input_keymaps_translate_rk_to_str(RETRO_KEYBIND_KEY(bind), btn, sizeof(btn));
-
-      config_set_string(conf, key, btn);
-      save_keybind_joykey (conf, prefix, base, bind, true);
-      save_keybind_axis   (conf, prefix, base, bind, true);
-      save_keybind_mbutton(conf, prefix, base, bind, true);
+      config_set_string(conf, key.name, btn);
+      save_keybind_joykey(conf, &key, bind, !minimal);
+      save_keybind_axis(conf, &key, bind, !minimal);
+      save_keybind_mbutton(conf, &key, bind, !minimal);
    }
 }
 
-/**
- * input_config_save_keybinds_user_override:
- * @conf               : pointer to config file object
- * @user               : user number
- * @bind_id            : bind number
- * @override_bind      : override retro_keybind for comparison and saving
- *
- * Save the current bind (@override_bind) override of a user (@user) to the
- * config file (@conf), and skip binds that are not modified.
- */
 static void input_config_save_keybinds_user_override(config_file_t *conf,
       unsigned user, unsigned bind_id,
       const struct retro_keybind *override_bind)
 {
-   unsigned i = bind_id;
+   struct config_bind_key key;
+   char btn[64];
+   char prefix[16];
+   const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(bind_id);
+   const struct retro_keybind *bind;
+   if (!map->valid || (user && map->meta))
+      return;
+   bind = input_config_bind(user, bind_id);
+   if (!RETRO_KEYBIND_VALID(bind))
+      return;
 
-   if (input_config_bind_map_get_valid(i))
-   {
-      char key[64];
-      char btn[64];
-      char prefix[16];
-      const struct input_bind_map *keybind =
-         (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(i);
-      bool meta                            = keybind ? keybind->meta : false;
-      const struct retro_keybind *bind     = input_config_bind(user, i);
-      const char                 *base     = NULL;
+   config_bind_key_init(&key, prefix,
+         input_config_player_prefix(prefix, sizeof(prefix), user), map);
+   btn[0] = '\0';
+   input_keymaps_translate_rk_to_str(RETRO_KEYBIND_KEY(override_bind), btn, sizeof(btn));
+   config_set_string(conf, key.name, btn);
+   RARCH_DBG("[Override] %s = \"%s\"\n", key.name, btn);
 
-      prefix[0]                            = '\0';
-      input_config_get_prefix(prefix, sizeof(prefix), user, meta);
-
-      if (!*prefix || !RETRO_KEYBIND_VALID(bind) || !keybind)
-         return;
-
-      base                                 = keybind->base;
-      btn[0]                               = '\0';
-
-      fill_pathname_join_delim(key, prefix, base, '_', sizeof(key));
-
-      input_keymaps_translate_rk_to_str(RETRO_KEYBIND_KEY(override_bind), btn, sizeof(btn));
-
-      config_set_string(conf, key, btn);
-
-      if (bind->joykey  != override_bind->joykey)
-         save_keybind_joykey (conf, prefix, base, override_bind, true);
-      if (bind->joyaxis != override_bind->joyaxis)
-         save_keybind_axis   (conf, prefix, base, override_bind, true);
-      if (RETRO_KEYBIND_MBUTTON(bind) != RETRO_KEYBIND_MBUTTON(override_bind))
-         save_keybind_mbutton(conf, prefix, base, override_bind, true);
-
-      RARCH_DBG("[Override] %s = \"%s\"\n", key, btn);
-   }
+   if (bind->joykey != override_bind->joykey)
+      save_keybind_joykey(conf, &key, override_bind, true);
+   if (bind->joyaxis != override_bind->joyaxis)
+      save_keybind_axis(conf, &key, override_bind, true);
+   if (RETRO_KEYBIND_MBUTTON(bind) != RETRO_KEYBIND_MBUTTON(override_bind))
+      save_keybind_mbutton(conf, &key, override_bind, true);
 }
 
-/**
- * input_config_save_keybinds_user_minimal:
- * @conf               : pointer to config file object
- * @user               : user number
- *
- *
- * Save the current keybinds of a user (@user) to the config file (@conf),
- * but only save binds that differ from defaults. Remove binds that match defaults.
- */
-static void input_config_save_keybinds_user_minimal(config_file_t *conf,
-      unsigned user)
-{
-   unsigned i;
-   for (i = 0; input_config_bind_map_get_valid(i); i++)
-   {
-      char key[64];
-      char btn[64];
-      char prefix[16];
-      const struct input_bind_map *keybind =
-         (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(i);
-      bool meta                            = keybind ? keybind->meta : false;
-      const struct retro_keybind *bind     = input_config_bind(user, i);
-      /* the bind's default, made from its definition as a reset makes
-       * it: no copy of every user's binds with the defaults loaded */
-      struct retro_keybind def_bind_made;
-      const struct retro_keybind *def_bind = &def_bind_made;
-      const char                 *base     = NULL;
-      bool differs_from_default            = false;
-
-      prefix[0]                            = '\0';
-      input_config_get_prefix(prefix, sizeof(prefix), user, meta);
-
-      if (!*prefix || !RETRO_KEYBIND_VALID(bind) || !keybind)
-         continue;
-
-      input_config_bind_from_def(&def_bind_made,
-            input_config_bind_def(user, i));
-
-      base                                 = keybind->base;
-      btn[0]                               = '\0';
-
-      /* Check if any component differs from default */
-      differs_from_default = (RETRO_KEYBIND_KEY(bind)     != RETRO_KEYBIND_KEY(def_bind))
-                          || (bind->joykey  != def_bind->joykey)
-                          || (bind->joyaxis != def_bind->joyaxis)
-                          || (RETRO_KEYBIND_MBUTTON(bind) != RETRO_KEYBIND_MBUTTON(def_bind));
-
-      fill_pathname_join_delim(key, prefix, base, '_', sizeof(key));
-
-      if (differs_from_default)
-      {
-         /* Save the current bind */
-         input_keymaps_translate_rk_to_str(RETRO_KEYBIND_KEY(bind), btn, sizeof(btn));
-         config_set_string(conf, key, btn);
-         save_keybind_joykey (conf, prefix, base, bind, false);
-         save_keybind_axis   (conf, prefix, base, bind, false);
-         save_keybind_mbutton(conf, prefix, base, bind, false);
-      }
-      else
-      {
-         /* Remove keys that match default */
-         char temp_key[64];
-
-         config_unset(conf, key);
-
-         /* Also unset joykey, axis, and mbutton keys.  Build the
-          * "prefix_base" stem once and overwrite just the suffix
-          * at the known offset for each variant; the prior form
-          * called fill_pathname_join_delim three times and let
-          * each strlcat re-scan temp_key from the start to find
-          * its end. */
-         {
-            size_t _len = fill_pathname_join_delim(temp_key,
-                  prefix, base, '_', sizeof(temp_key));
-            if (_len + sizeof("_axis") <= sizeof(temp_key))
-            {
-               memcpy(temp_key + _len, "_btn", sizeof("_btn"));
-               config_unset(conf, temp_key);
-               memcpy(temp_key + _len, "_axis", sizeof("_axis"));
-               config_unset(conf, temp_key);
-               memcpy(temp_key + _len, "_mbtn", sizeof("_mbtn"));
-               config_unset(conf, temp_key);
-            }
-         }
-      }
-   }
-}
+#undef BIND_KEY_SUFFIX
 
 void config_get_autoconf_profile_filename(
       const char *device_name, unsigned user,
@@ -10577,22 +10487,15 @@ void config_get_autoconf_profile_filename(
 {
    static const char invalid_filename_chars[] =
       "~#%&*{}\\:[]?/|'\"";
-   size_t i;
-   size_t _len;
-   char sanitised_name[PATH_MAX_LENGTH];
-   if (!device_name || !*device_name)
+   size_t used = 0;
+   if (!device_name || !*device_name || !len)
       return;
-   strlcpy(sanitised_name, device_name, sizeof(sanitised_name));
-   /* Remove invalid filename characters from
-    * input device name */
-   for (i = 0; sanitised_name[i]; i++)
+   while (used < len - 1 && device_name[used])
    {
-      if (strchr(invalid_filename_chars, sanitised_name[i]))
-         sanitised_name[i] = '_';
+      char c = device_name[used];
+      s[used++] = strchr(invalid_filename_chars, c) ? '_' : c;
    }
-   /* Generate autoconfig file path */
-   _len = strlcpy(s, sanitised_name, len);
-   strlcpy_lit(s + _len, ".cfg", len - _len);
+   strlcpy_lit(s + used, ".cfg", len - used);
 }
 
 /**
@@ -10606,7 +10509,7 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
 {
    unsigned i;
    unsigned dev;
-   char buf[PATH_MAX_LENGTH];
+   size_t dir_len;
    char autoconf_file[PATH_MAX_LENGTH];
    const char *a = NULL;
    config_file_t *conf                  = NULL;
@@ -10642,8 +10545,10 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
    }
 
    /* Generate autoconfig file path */
-   config_get_autoconf_profile_filename(device_name, dev, buf, sizeof(buf));
-   fill_pathname_join_special(autoconf_file, autoconf_dir, buf, sizeof(autoconf_file));
+   dir_len = fill_pathname_join(autoconf_file, autoconf_dir, "",
+         sizeof(autoconf_file));
+   config_get_autoconf_profile_filename(device_name, dev,
+         autoconf_file + dir_len, sizeof(autoconf_file) - dir_len);
 
    /* The directory only exists once profiles have been
     * downloaded or bundled */
@@ -10664,6 +10569,8 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
          config_file_free(conf);
       return false;
    }
+
+   conf->flags |= CONF_FILE_FLG_POOL_STRINGS;
 
    /* Pre-fill existing autoconf binds for empty binds */
    for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
@@ -10755,8 +10662,11 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
 
       if (RETRO_KEYBIND_VALID(bind))
       {
-         save_keybind_joykey(conf, "input", input_config_bind_map_get_base(id), bind, false);
-         save_keybind_axis(conf, "input", input_config_bind_map_get_base(id), bind, false);
+         struct config_bind_key key;
+         config_bind_key_init(&key, "input", sizeof("input") - 1,
+               INPUT_CONFIG_BIND_MAP_GET(id));
+         save_keybind_joykey(conf, &key, bind, false);
+         save_keybind_axis(conf, &key, bind, false);
       }
    }
 
@@ -10768,11 +10678,13 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
 
       if (RETRO_KEYBIND_VALID(bind))
       {
-         if (lbl->joykey && *lbl->joykey)
-            save_keybind_joykey_label(conf, "input", input_config_bind_map_get_base(id), lbl);
-
-         if (lbl->joyaxis && *lbl->joyaxis)
-            save_keybind_axis_label(conf, "input", input_config_bind_map_get_base(id), lbl);
+         if (lbl->joykey || lbl->joyaxis)
+         {
+            struct config_bind_key key;
+            config_bind_key_init(&key, "input", sizeof("input") - 1,
+                  INPUT_CONFIG_BIND_MAP_GET(id));
+            save_keybind_labels(conf, &key, lbl);
+         }
          /* written out: the bind is called nothing from here, as each
           * name was freed once it was saved */
          input_config_bind_names_drop(user, id);
@@ -10785,16 +10697,15 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
    {
       const struct retro_keybind *bind   = input_autoconf_bind(dev, i);
       const struct input_bind_label *lbl = input_autoconf_bind_names(dev, i);
-      const char *base                   = input_config_bind_map_get_base(i);
+      const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(i);
+      struct config_bind_key key;
 
-      if (!base)
+      if (!map->base)
          continue;
-      save_keybind_joykey(conf, "input", base, bind, false);
-      save_keybind_axis(conf, "input", base, bind, false);
-      if (lbl->joykey && *lbl->joykey)
-         save_keybind_joykey_label(conf, "input", base, lbl);
-      if (lbl->joyaxis && *lbl->joyaxis)
-         save_keybind_axis_label(conf, "input", base, lbl);
+      config_bind_key_init(&key, "input", sizeof("input") - 1, map);
+      save_keybind_joykey(conf, &key, bind, false);
+      save_keybind_axis(conf, &key, bind, false);
+      save_keybind_labels(conf, &key, lbl);
    }
 
    if (valid)
@@ -11952,12 +11863,7 @@ bool config_save_file(const char *path)
 #endif
 
    for (i = 0; i < MAX_USERS; i++)
-   {
-      if (minimal)
-         input_config_save_keybinds_user_minimal(conf, i);
-      else
-         input_config_save_keybinds_user(conf, i);
-   }
+      input_config_save_keybinds_user(conf, i, minimal);
 
    for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
    {
