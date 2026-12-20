@@ -18263,7 +18263,7 @@ void menu_dialog_confirm_set(struct menu_state *menu_st, unsigned msg, unsigned 
    /* A Cancel/OK confirm takes over from named buttons; the warning
     * waits for it and comes back */
    menu_st->dialog_st.button_count     = 0;
-   menu_st->dialog_st.button_highlight = 1;
+   menu_st->dialog_st.button_highlight = (cmd == CMD_EVENT_DELETE_STATE) ? 0 : 1;
    menu_st->dialog_st.button_hover     = -1;
    menu_st->dialog_st.confirm_hover_ok     = false;
    menu_st->dialog_st.confirm_hover_back   = false;
