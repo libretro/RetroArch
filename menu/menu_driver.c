@@ -5967,6 +5967,29 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
+   if (id == MENU_ENUM_LABEL_VIDEO_MAX_FRAME_LATENCY || id == MENU_ENUM_LABEL_VIDEO_WAITABLE_SWAPCHAINS)
+   {
+      int latency = (int)scalar;
+      unsigned frames;
+      if (id == MENU_ENUM_LABEL_VIDEO_WAITABLE_SWAPCHAINS)
+      {
+         if (!value)
+         {
+            rect(ctx, dims, x - 3 * u, y, 7 * u, u, idle);
+            return;
+         }
+         latency = settings->ints.video_max_frame_latency;
+      }
+      /* Show the requested queue depth. For -1 and 0, the extra bar
+       * places the requested vblank wait before or after Present. */
+      frames = (unsigned)MAX(1, MIN(4, latency));
+      for (i = 0; i < frames; i++)
+         menu_diagram_frame(ctx, dims, x + ((int)(2 * i + 1) - (int)frames) * 4 * u - 3 * u,
+               y - 2 * u, 6 * u, 5 * u, u, color, rect);
+      if (latency <= 0)
+         rect(ctx, dims, x + (latency < 0 ? -6 : 5) * u, y - 3 * u, u, 7 * u, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES || id == MENU_ENUM_LABEL_VIDEO_HARD_SYNC)
    {
       unsigned lead = value;

@@ -1114,6 +1114,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
    if (type == ST_BOOL)
       return id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO
           || id == MENU_ENUM_LABEL_VIDEO_HARD_SYNC
+          || id == MENU_ENUM_LABEL_VIDEO_WAITABLE_SWAPCHAINS
 #ifdef HAVE_REWIND
           || id == MENU_ENUM_LABEL_REWIND_ENABLE
 #endif
@@ -1126,6 +1127,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           ;
    if (type == ST_INT)
       return id == MENU_ENUM_LABEL_INPUT_TURBO_BIND
+          || id == MENU_ENUM_LABEL_VIDEO_MAX_FRAME_LATENCY
           || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X
 #ifdef HAVE_OVERLAY
           || id == MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT
