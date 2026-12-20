@@ -6442,8 +6442,21 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
-   if (id == MENU_ENUM_LABEL_VIDEO_SCALE)
+   if (id == MENU_ENUM_LABEL_VIDEO_SCALE || id == MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE)
    {
+      if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE)
+      {
+         unsigned size = settings->uints.window_position_dims;
+         if (settings->bools.video_window_fit_display)
+            return;
+         if (value && VIDEO_SCALE_W(size) && VIDEO_SCALE_H(size))
+         {
+            menu_aspect_frame(ctx, dims, x, y, u,
+                  (float)VIDEO_SCALE_W(size) / VIDEO_SCALE_H(size), 30, color, rect);
+            return;
+         }
+         value = settings->uints.video_scale;
+      }
       /* One block per whole multiple, including the first at 1x. */
       for (i = 0; i < 10; i++)
       {
