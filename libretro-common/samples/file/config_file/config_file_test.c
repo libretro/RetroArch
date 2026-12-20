@@ -2958,6 +2958,30 @@ static void test_config_value_scan(void)
    }
 }
 
+static void test_config_file_comment_blocks(void)
+{
+   /* Fill the initial entry block, then end with comments. */
+   char text[] =
+      "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\ng = 7\nh = 8\n"
+      "i = 9\nj = 10\nk = 11\nl = 12\nm = 13\nn = 14\no = 15\np = 16\n"
+      "# trailing comment\r\n\r\n# no final newline";
+   char directives[] =
+      "a = 1\n# first\n\n# second\r\n#reference \"base.cfg\"\n"
+      "# third\nb = \"in#side\" # trailing\n";
+   config_file_t *cfg = config_file_new_from_string(text, NULL);
+   if (!cfg || !cfg->entry_pool || cfg->entry_pool->next
+         || cfg->entry_pool->used != 16 || !config_get_entry(cfg, "p"))
+      abort();
+   config_file_free(cfg);
+
+   cfg = config_file_new_from_string(directives, NULL);
+   if (!cfg || !cfg->references || strcmp(cfg->references->path, "base.cfg")
+         || !config_get_entry(cfg, "b")
+         || strcmp(config_get_entry(cfg, "b")->value, "in#side"))
+      abort();
+   config_file_free(cfg);
+}
+
 static void test_config_file_pool_growth(void)
 {
    static const char comments[] = "#ignored\r\n\r\n#random\n";
@@ -3218,6 +3242,7 @@ int main(void)
    test_stream_slice_boundary();
    test_stream_split_line();
    test_stream_large_packet();
+   test_config_file_comment_blocks();
    test_config_file_pool_growth();
    test_config_file_sparse_hint();
    test_config_string_block_tail();

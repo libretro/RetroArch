@@ -1003,9 +1003,9 @@ size_t config_file_add_reference(config_file_t *conf, char *path)
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static char *config_file_skip_header(char *line)
+static char *config_file_skip_comments(char *line)
 {
-   /* Skip a leading comment block before sizing the pool and map.
+   /* Skip comment blocks before reserving space for entries.
     * Keep directives in the regular parser and preserve the same
     * in-place line and comment terminators. */
    while (line && (*line == '#' || *line == '\n'
@@ -1055,7 +1055,7 @@ static int config_file_parse_buffer(config_file_t *conf,
    if (p_opts & CONFIG_FILE_PARSE_FINAL)
       scratch.window = buf;
    if (line && (*line == '#' || *line == '\n' || *line == '\r'))
-      line = config_file_skip_header(line);
+      line = config_file_skip_comments(line);
    if (!line || !*line)
       return 0;
    if (line != buf)
@@ -1107,11 +1107,24 @@ static int config_file_parse_buffer(config_file_t *conf,
       struct config_entry_list *list = NULL;
       uint32_t hash                  = 0;
       uint8_t base_flags             = CONF_ENTRY_FLG_POOLED;
-      char *next                     = strchr(line, '\n');
-      char *comment = NULL;
+      char *next;
+      char *comment                  = NULL;
       if (may_have_comments)
+      {
+         /* A comment after a full entry block would otherwise
+          * allocate another block just to unwind its first slot. */
+         if (*line == '#')
+         {
+            line = config_file_skip_comments(line);
+            if (!line || !*line)
+               break;
+         }
+         next = strchr(line, '\n');
          comment = next ? (char*)memchr(line, '#', (size_t)(next - line))
                         : strchr(line, '#');
+      }
+      else
+         next = strchr(line, '\n');
       if (next)
          *next = '\0';               /* terminate this line in place */
 
