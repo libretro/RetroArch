@@ -41,6 +41,8 @@ static bool glow_audit;
 static const char *glow_title;
 static float glow_alpha, glow_radius;
 static unsigned glow_red, glow_green, glow_blue;
+static unsigned parent_icon_draws, passive_icon_draws, back_arrow_draws;
+static float parent_icon_x, passive_icon_x, back_arrow_alpha;
 static unsigned failures;
 static unsigned wallpaper_submits, wallpaper_legacy_calls, wallpaper_cap;
 static gfx_surface_t *wallpaper_surface;
@@ -2465,6 +2467,188 @@ static void xmb_test_context_blur(xmb_handle_t *xmb)
    xmb_context_clear(xmb);
 }
 
+static void xmb_test_parent_draw(gfx_display_ctx_draw_t *draw,
+      void *data, unsigned dims)
+{
+   (void)data;
+   (void)dims;
+   if (draw->texture == 111)
+   {
+      parent_icon_draws++;
+      parent_icon_x = VIDEO_POS_X(draw->pos) + VIDEO_SCALE_W(draw->dims) * 0.5f;
+   }
+   else if (draw->texture == 222)
+   {
+      passive_icon_draws++;
+      passive_icon_x = VIDEO_POS_X(draw->pos) + VIDEO_SCALE_W(draw->dims) * 0.5f;
+   }
+   else if (draw->texture == 333)
+   {
+      back_arrow_draws++;
+      back_arrow_alpha = draw->coords->color[3];
+   }
+}
+
+static void xmb_test_settings_parent(void)
+{
+   static xmb_handle_t handle;
+   static menu_file_list_cbs_t cbs[2];
+   static struct item_file rows[2];
+   file_list_t list = {0};
+   video_frame_info_t video = {0};
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = display->dispctx;
+   gfx_surface_t active = {0}, passive = {0}, arrow = {0};
+   math_matrix_4x4 matrix;
+   unsigned step;
+   memset(&handle, 0, sizeof(handle));
+   handle.tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
+   handle.use_ps3_layout = true;
+   handle.show_horizontal_list = true;
+   handle.depth = 1;
+   handle.alpha = 1;
+   handle.icon_size = 100;
+   handle.font_size = 24;
+   handle.last_scale_factor = 1;
+   handle.margins_screen_left = 200;
+   handle.margins_screen_top = 200;
+   handle.icon_spacing_horizontal = 200;
+   handle.icon_spacing_vertical = 60;
+   handle.active_item_factor = 2;
+   handle.under_item_offset = 3;
+   handle.submenu_from_depth = 1;
+   cbs[0].enum_idx = MENU_ENUM_LABEL_VIDEO_SETTINGS;
+   cbs[1].enum_idx = MENU_ENUM_LABEL_AUDIO_SETTINGS;
+   rows[0].actiondata = &cbs[0]; rows[1].actiondata = &cbs[1];
+   list.list = rows; list.size = 2;
+   xmb_cache_parent_icons(&handle, &list, 0, 1);
+   CHECK(handle.parent_icons[0].count == 2 && !handle.parent_icons[0].selected,
+         "outgoing Settings rows retain bounded semantic icon identifiers");
+   cbs[0].enum_idx = MSG_UNKNOWN;
+   cbs[1].enum_idx = MSG_UNKNOWN;
+   active.handle = 111; passive.handle = 222; arrow.handle = 333;
+   handle.textures.list[XMB_TEXTURE_VIDEO] = &active;
+   handle.textures.list[XMB_TEXTURE_AUDIO] = &passive;
+   handle.textures.list[XMB_TEXTURE_ARROW] = &arrow;
+   for (step = 0; step < 16; step++)
+      handle.item_color_base[step] = 1;
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
+   backend.draw = xmb_test_parent_draw;
+   backend.handles_transform = true;
+   display->dispctx = &backend;
+   handle.depth = 2;
+   handle.system_tab_end = 1;
+   handle.tabs[1] = XMB_SYSTEM_TAB_MAIN;
+   handle.categories_active_alpha = 1;
+   handle.categories_passive_alpha = 0.5f;
+   handle.categories_active_zoom = 1;
+   handle.categories_passive_zoom = 0.5f;
+   xmb_list_open_horizontal_list(&handle, false);
+   CHECK(fabsf(handle.main_menu_node.alpha - 0.11f) < 0.0001f,
+         "passive PS3 Settings categories remain dimly visible");
+   for (step = 1; step <= 4; step++)
+   {
+      float progress = step * 0.25f;
+      handle.x = -220 * progress;
+      handle.submenu_progress = progress;
+      parent_icon_draws = passive_icon_draws = back_arrow_draws = 0;
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+      CHECK(xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false),
+            "PS3 Settings uses the retained parent column");
+      CHECK(parent_icon_draws == 1 && passive_icon_draws == 1,
+            "entry icons stay single crisp draws with no glow");
+      CHECK(fabsf(parent_icon_x - (400 - 220 * progress)) <= 1
+            && fabsf(passive_icon_x - (400 - 88 * progress)) <= 1,
+            "selected parent slides further left while neighboring icons keep their column");
+      CHECK(back_arrow_draws == 13 && back_arrow_alpha == progress,
+            "back arrow has a bounded halo and crisp fading foreground");
+   }
+   CHECK(fabsf(xmb_category_x(&handle, video.dims, 0) - 130) < 0.0001f
+         && fabsf(xmb_category_x(&handle, video.dims, 1) - 528) < 0.0001f,
+         "selected category moves left while passive categories stay near their root positions");
+   handle.parent_icons[1] = handle.parent_icons[0];
+   handle.parent_icons[0].icons[0].enum_idx = MSG_UNKNOWN;
+   handle.depth = 3;
+   handle.submenu_from_depth = 2;
+   handle.submenu_progress = 0.5f;
+   parent_icon_draws = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(parent_icon_draws == 1 && fabsf(parent_icon_x - 290) <= 1,
+         "nested parent movement has an intermediate position independent of category offset");
+   active.handle = 444;
+   parent_icon_draws = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(!parent_icon_draws, "retained rows borrow replacement surfaces rather than stale handles");
+   handle.use_ps3_layout = false;
+   CHECK(!xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false),
+         "PSP retains its existing parent rendering");
+   display->dispctx = saved;
+}
+
+static void xmb_test_submenu_motion(void)
+{
+   static xmb_handle_t handle;
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t *saved_list = menu->entries.list;
+   size_t saved_selection = menu->selection_ptr, saved_begin = menu->entries.begin;
+   file_list_t stack = {0}, list = {0};
+   file_list_t *stacks[] = {&stack}, *selections[] = {&list};
+   menu_list_t lists = {0};
+   retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+   uintptr_t tag;
+   unsigned style;
+   xmb_handle_t *retired;
+   gfx_animation_ctx_entry_t animation = {0};
+   memset(&handle, 0, sizeof(handle));
+   lists.menu_stack = stacks; lists.menu_stack_size = 1;
+   lists.selection_buf = selections; lists.selection_buf_size = 1;
+   menu->entries.list = &lists; menu->selection_ptr = 0;
+   handle.tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
+   handle.icon_size = 100; handle.use_ps3_layout = true;
+   handle.allow_horizontal_animation = true;
+   for (style = 0; style < 4; style++)
+   {
+      handle.depth = handle.old_depth = 2;
+      handle.x = -220;
+      stack.size = 3;
+      gfx_animation_update(now += 1000000, false, 1, VIDEO_SCALE_PACK(1280,720));
+      xmb_list_open(&handle, style, true, false);
+      CHECK(handle.submenu_from_depth == 2 && !handle.submenu_progress,
+            "nested Settings starts a parent tween at the outgoing depth");
+      gfx_animation_update(now += 30000, false, 1, VIDEO_SCALE_PACK(1280,720));
+      CHECK(handle.submenu_progress > 0 && handle.submenu_progress < 1,
+            "nested Settings has a genuine intermediate tween frame");
+      stack.size = 2;
+      xmb_list_open(&handle, style, false, false);
+      CHECK(handle.submenu_progress == 1 && handle.submenu_from_depth == 3,
+            "disabled motion settles a reversed parent transition immediately");
+      gfx_animation_update(now += 1000000, false, 1, VIDEO_SCALE_PACK(1280,720));
+      CHECK(handle.submenu_progress == 1 && handle.x == -220,
+            "cancelled transition writers cannot revive after reversal");
+   }
+   tag = (uintptr_t)&handle.x; gfx_animation_kill_by_tag(&tag);
+   tag = (uintptr_t)&handle.submenu_progress; gfx_animation_kill_by_tag(&tag);
+   tag = (uintptr_t)&handle.horizontal_list; gfx_animation_kill_by_tag(&tag);
+   retired = (xmb_handle_t*)calloc(1, sizeof(*retired));
+   CHECK(retired != NULL, "allocate the submenu animation lifetime fixture");
+   if (retired)
+   {
+      animation.subject = &retired->submenu_progress;
+      animation.tag = (uintptr_t)&retired->submenu_progress;
+      animation.target_value = 1;
+      animation.duration = XMB_DELAY;
+      animation.easing_enum = EASING_OUT_QUAD;
+      gfx_animation_push(&animation);
+      xmb_free(retired);
+      free(retired);
+      gfx_animation_update(now += 1000000, false, 1, VIDEO_SCALE_PACK(1280,720));
+   }
+   menu->entries.list = saved_list;
+   menu->selection_ptr = saved_selection; menu->entries.begin = saved_begin;
+}
+
 static void xmb_test_selection_glow(void)
 {
    static xmb_handle_t handle;
@@ -3022,6 +3206,7 @@ int main(int argc, char **argv)
    file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
    xmb_test_browser_preview(xmb, &lists);
+   xmb_test_settings_parent();
    xmb_test_selection_glow();
    xmb_test_settings_backdrop();
    xmb_test_status(xmb);
@@ -3087,6 +3272,7 @@ int main(int argc, char **argv)
       menu_dialog_confirm_clear(state);
    }
    xmb_test_button_labels();
+   xmb_test_submenu_motion();
    xmb_free(xmb);
    free(xmb);
    file_list_deinitialize(&list);
