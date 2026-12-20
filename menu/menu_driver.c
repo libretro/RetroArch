@@ -5928,9 +5928,20 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       return;
    }
 #endif
-   if (id == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES)
+   if (id == MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES || id == MENU_ENUM_LABEL_VIDEO_HARD_SYNC)
    {
-      unsigned lead = MIN(value, 3u);
+      unsigned lead = value;
+      if (id == MENU_ENUM_LABEL_VIDEO_HARD_SYNC)
+      {
+         if (!value)
+         {
+            /* No hard-sync limit is requested. */
+            rect(ctx, dims, x - 3 * u, y, 7 * u, u, idle);
+            return;
+         }
+         lead = settings->uints.video_hard_sync_frames;
+      }
+      lead = MIN(lead, 3u);
       /* Align the first CPU and GPU frames, then extend the CPU row. */
       for (i = 0; i <= lead; i++)
          rect(ctx, dims, x + (7 * (int)i - 13) * u, y - 3 * u, 5 * u, 3 * u, color);
