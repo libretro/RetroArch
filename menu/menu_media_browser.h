@@ -28,6 +28,25 @@ typedef struct menu_tiles_theme
 
 extern const menu_tiles_theme_t menu_tiles_default_theme;
 
+#if defined(HAVE_OZONE) || defined(HAVE_XMB)
+enum menu_tile_icon
+{
+   MENU_TILE_PARENT, MENU_TILE_SEARCH,
+   MENU_TILE_ASCENDING, MENU_TILE_DESCENDING,
+   MENU_TILE_GRID, MENU_TILE_LIST, MENU_TILE_PLAY, MENU_TILE_CHECK,
+   MENU_TILE_ICON_COUNT
+};
+
+typedef struct menu_tile_icon_set
+{
+   menu_tiles_theme_t theme;
+   struct gfx_surface *surfaces[MENU_TILE_ICON_COUNT];
+} menu_tile_icon_set_t;
+
+void menu_tile_icons_init(menu_tile_icon_set_t *icons);
+void menu_tile_icons_free(menu_tile_icon_set_t *icons);
+#endif
+
 bool menu_browser_archive_label(const char *label);
 void menu_tiles_list_header(int x, int y, int width, int height);
 bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,

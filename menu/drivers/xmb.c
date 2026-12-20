@@ -492,6 +492,7 @@ typedef struct xmb_handle
    enum menu_action pointer_bar_action;
    unsigned controls_input; /* 0: initial mode, 1: gamepad/keyboard, 2: pointer */
    menu_media_controls_t media;
+   menu_tile_icon_set_t browser_icons;
 
    /* Touch drag state for direction locking */
    enum xmb_drag_mode drag_mode;
@@ -11310,7 +11311,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       return;
 
    if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info, xmb->font2 ? xmb->font2 : xmb->font,
-            GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_POINTER]), xmb->cursor_size, NULL))
+            GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_POINTER]), xmb->cursor_size,
+            &xmb->browser_icons.theme))
       return;
    xmb->changed_setting_color = video_info->menu.changed_setting_color;
 
@@ -12735,6 +12737,7 @@ static void xmb_context_reset(void *data, bool is_threaded)
       xmb_context_reset_internal(xmb, is_threaded,
             config_get_ptr()->uints.menu_xmb_theme);
       menu_media_icons_init(&xmb->media);
+      menu_tile_icons_init(&xmb->browser_icons);
    }
 
    video_driver_monitor_reset();
@@ -13038,6 +13041,7 @@ static void xmb_context_destroy(void *data)
    /* Signal the render path to stop using textures/fonts.
     * Under threaded video, xmb_frame() may be mid-render on
     * the video thread when this runs on the main thread. */
+   menu_tile_icons_free(&xmb->browser_icons);
    menu_media_icons_free(&xmb->media);
    menu_media_controls_context_reset(&xmb->media, true);
    xmb->context_generation++;
