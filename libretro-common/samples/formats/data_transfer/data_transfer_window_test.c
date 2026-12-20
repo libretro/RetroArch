@@ -107,7 +107,7 @@ int64_t __wrap_filestream_read_at(RFILE *stream, void *data, int64_t length,
    if (io_force_seek)
       return -1;
    if (io_stop && io_reads)
-      return 0;
+      return io_stop < 0 ? -1 : 0;
    if (io_limit && length > io_limit)
       length = io_limit;
    got = __real_filestream_read_at(stream, data, length, offset);
@@ -1255,12 +1255,17 @@ static void test_split_file_reads(const char *path, const uint8_t *ref)
    else
       ok("retry interrupted resident read");
    data_transfer_free(dt);
-   io_reads = 0;
-   io_stop  = 1;
-   dt = data_transfer_open_window(path, KEEP);
-   if (dt)
-      fail("EOF after a partial head must fail the open");
-   data_transfer_free(dt);
+   /* Once a positional read has delivered bytes, neither EOF nor
+    * an error on the remainder should restart it through a seek. */
+   for (mode = 0; mode < 2; mode++)
+   {
+      io_reads = io_ats = io_seeks = 0;
+      io_stop = mode ? -1 : 1;
+      dt = data_transfer_open_window(path, KEEP);
+      if (dt || io_reads != 1 || io_seeks != (io_ats ? 0u : 1u))
+         fail("interrupted partial head must fail without restarting");
+      data_transfer_free(dt);
+   }
    io_stop = 0;
    io_limit = 0;
 }
