@@ -109,12 +109,19 @@ else
 	printf '#!/bin/sh\necho "  skip: no FreeType development files"\n' > $@
 	chmod +x $@
 endif
+# When available, put FreeType ahead of the built-in renderer as in
+# desktop builds. An empty FT_LIBS also exercises STB on its own.
+ifneq ($(FT_LIBS),)
+strokes: $(RA)/gfx/drivers_font_renderer/freetype.c
+STROKE_FT := -DHAVE_FREETYPE $(FT_CFLAGS)
+endif
 strokes: font_create_test.c stubs_retroarch.c $(SRC) \
         $(RA)/gfx/drivers_font_renderer/stb.c $(RA)/gfx/bitmapfont.c \
         $(RA)/libretro-common/gfx/font/rtt.c \
         $(RA)/gfx/drivers_font_renderer/stroke_font.h \
         $(RA)/gfx/drivers_font_renderer/stroke_data.h
-	$(CC) $(CFLAGS) -DFONT_TEST_REAL_STB -DHAVE_LANGEXTRA -o $@ $(filter %.c,$^) -lm
+	$(CC) $(CFLAGS) -DFONT_TEST_REAL_STB -DHAVE_LANGEXTRA $(STROKE_FT) \
+	   -o $@ $(filter %.c,$^) $(FT_LIBS) -lm
 check: all
 	ASAN_OPTIONS=detect_leaks=1 ./lifecycle
 	ASAN_OPTIONS=detect_leaks=1 ./lifecycle-threaded

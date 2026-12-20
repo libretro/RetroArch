@@ -8,7 +8,16 @@
 #include "gfx/font_driver.h"
 
 int read_should_fail  = 0;
+extern const char *last_read_path;
+extern unsigned test_font_reads;
 
+#if defined(HAVE_FREETYPE) && defined(HAVE_FONTCONFIG)
+const char *get_user_language_iso639_1(bool limit)
+{
+   (void)limit;
+   return "en";
+}
+#endif
 
 static int fails = 0;
 #define CHECK(c,m) do { if(!(c)) { printf("  FAIL: %s\n", m); fails++; } } while (0)
@@ -145,9 +154,13 @@ int main(void)
    if (ok) { drv->free(handle); handle = NULL; }
 
    /* 2. No path and no readable font files. */
+   last_read_path = NULL;
    read_should_fail = 1;
    ok = font_renderer_create_default(&drv, &handle,
          NULL, 16, FONT_ATLAS_FORMAT_A8);
+#ifdef HAVE_LANGEXTRA
+   CHECK(!last_read_path, "built-in default does not probe system fonts");
+#endif
    printf("  no path:   create_default -> %d (%s)\n", ok,
           ok ? drv->ident : "none");
    CHECK(ok, "built-in fallback reached when nothing can be read");
@@ -194,7 +207,6 @@ int main(void)
     *    resolver unconditionally once swapped the menu font for the
     *    first system font on stb's candidate list. */
    {
-      extern const char *last_read_path;
       read_should_fail = 0;
       last_read_path   = NULL;
       ok = font_renderer_create_default(&drv, &handle,
@@ -205,6 +217,26 @@ int main(void)
       if (ok)
          drv->free(handle);
    }
+
+#ifdef HAVE_LANGEXTRA
+   last_read_path = NULL;
+   ok = font_renderer_create_default(&drv, &handle,
+         "", 16, FONT_ATLAS_FORMAT_A16);
+   CHECK(ok && !last_read_path, "empty path also uses built-in strokes");
+   if (ok)
+      drv->free(handle);
+
+   last_read_path = NULL;
+   test_font_reads = 0;
+   read_should_fail = 1;
+   ok = font_renderer_create_default(&drv, &handle,
+         "/some/explicit/fallback-font.ttf", 16, FONT_ATLAS_FORMAT_A8);
+   CHECK(ok && test_font_reads == 1 && last_read_path
+         && !strcmp(last_read_path, "/some/explicit/fallback-font.ttf"),
+         "missing language asset falls back without system substitution");
+   if (ok)
+      drv->free(handle);
+#endif
 
    printf("%s (%d failures)\n", fails ? "FAILURES" : "all checks passed", fails);
    return fails ? 1 : 0;

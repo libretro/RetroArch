@@ -1717,19 +1717,28 @@ int font_renderer_create_with_preload(
       font_file_ref_t *entry = NULL;
       void            *f;
 
-#if defined(__APPLE__) && defined(HAVE_CORETEXT) && defined(HAVE_FREETYPE)
-      /* With no requested font, use CoreText's built-in strokes before
-       * probing FreeType's system paths. Keep the existing file order. */
-      if (font_backends[i] == &freetype_font_rasterizer && (!path || !*path))
-         continue;
-#endif
-      /* Ask the rasterizer where to look. It gets the requested path so
-       * it can resolve against it - freetype hands it to fontconfig,
-       * which answers with a system font when a fallback was asked
-       * for - and returns NULL to accept the request as it stands.
-       * Doing the lookup and the read here is what keeps file I/O out
-       * of the rasterizers entirely. */
+#if defined(HAVE_FREETYPE) && !defined(WIIU) && \
+      (defined(HAVE_LANGEXTRA) || (defined(__APPLE__) && defined(HAVE_CORETEXT)))
+      /* CoreText or STB supplies the built-in strokes. FreeType still
+       * gets first choice of a requested file, including paths whose
+       * names contain "fallback". Do not substitute a system font. */
+      if (font_backends[i] == &freetype_font_rasterizer)
       {
+         if (!path || !*path)
+            continue;
+         if (!(entry = font_file_ref_acquire(path)))
+         {
+            /* The next backend can draw without a file. Avoid opening
+             * the same missing asset again or initialising FreeType. */
+            font_path = NULL;
+            continue;
+         }
+      }
+      else
+#endif
+      {
+         /* A renderer can resolve the request to a system font or
+          * return NULL to accept it as it stands. */
          const char * const *cand = font_backends[i]->get_default_fonts
             ? font_backends[i]->get_default_fonts(font_path, &face)
             : NULL;
@@ -1745,16 +1754,14 @@ int font_renderer_create_with_preload(
             }
          }
 
-         /* Nothing asked for and nothing offered: this backend has
-          * nothing to work with. */
          if (!path)
             continue;
+         if (*path)
+            entry = font_file_ref_acquire(path);
       }
 
-      /* One read per path, however many fonts are built from it: the
-       * rasterizer is lent the bytes, and the cache holds the
-       * reference for as long as the font lives. */
-      if (path && *path && (entry = font_file_ref_acquire(path)))
+      /* The rasterizer borrows the bytes for the cache's lifetime. */
+      if (entry)
       {
          data = entry->data;
          len  = (int64_t)entry->len;

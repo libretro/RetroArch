@@ -30,6 +30,7 @@ static settings_t test_settings;
 settings_t *config_get_ptr(void) { return &test_settings; }
 
 const char *last_read_path = NULL;
+unsigned test_font_reads = 0;
 
 /* Set by the fallback tests, which read real fonts from disk, and the
  * files they read, in order. Fallback files are read on threads of
@@ -82,6 +83,7 @@ bool filestream_read_file(const char *path, void **buf, int64_t *len)
       return true;
    }
    last_read_path = path;
+   test_font_reads++;
    if (read_should_fail)
    {
       *buf = NULL;
