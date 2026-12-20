@@ -4248,6 +4248,12 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
          return false;
       if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST_STR))
          return string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_LIST_STR);
+#ifdef HAVE_OVERLAY
+      if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_ONSCREEN_OVERLAY_SETTINGS_LIST_STR))
+         return string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_OVERLAY_LIGHTGUN_SETTINGS_LIST_STR)
+             || string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_OVERLAY_MOUSE_SETTINGS_LIST_STR)
+             || string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_OSK_OVERLAY_SETTINGS_LIST_STR);
+#endif
       return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR)
           && (string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR)
               || string_is_equal(view, MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR));
@@ -5429,6 +5435,39 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 216;
       case MENU_ENUM_LABEL_OSK_OVERLAY_SETTINGS:
          return 217;
+
+      /* Overlay Lightgun */
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT:
+         return 218;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_ON_TOUCH:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY:
+         return 219;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT:
+         return 220;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_ALLOW_OFFSCREEN:
+         return 221;
+
+      /* Overlay Mouse */
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SPEED:
+         return 222;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_TO_DRAG:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_MSEC:
+         return 223;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_TO_DRAG:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_MSEC:
+         return 224;
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD:
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT:
+         return 225;
+
+      /* Keyboard Overlay */
+      case MENU_ENUM_LABEL_OSK_OVERLAY_PRESET:
+         return 226;
+      case MENU_ENUM_LABEL_INPUT_OSK_OVERLAY_AUTO_SCALE:
+      case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
+         return 227;
 #endif
       default:
          return 7;
