@@ -7105,7 +7105,8 @@ static void pix16_draw_osk(pix16_t *pix)
 #define PIX16_J_BAR_H   24
 #define PIX16_J_HELP_H  40
 
-/* Command window with the tabs; the glove points at the active one */
+/* The gold diamond marks the current page. Only the list or BACK
+ * owns the glove, matching the action taken by Confirm. */
 static void pix16_j_tabs(pix16_t *pix, int active, int x, int y, int w, int h)
 {
    int order[PIX16_TAB_COUNT];
@@ -7144,9 +7145,21 @@ static void pix16_j_tabs(pix16_t *pix, int active, int x, int y, int w, int h)
    {
       size_t cols = slots[i] > 22 ? (size_t)((slots[i] - 22) / PIX16_GLYPH_W) : 0;
       pix16_hit_add(pix, sx, y, slots[i], h, i == n ? PIX16_HIT_BACK : PIX16_HIT_TAB, i == n ? 0 : order[i]);
+      if (i < n && order[i] == active)
+      {
+         int cx = sx + 10;
+         int cy = y + h / 2;
+         int d;
+         for (d = -3; d <= 3; d++)
+         {
+            int r = 3 - abs(d);
+            pix16_fill(pix, cx - r, cy + d, 2 * r + 1, 1, pix->colors[PIX16_C_J_GOLD]);
+         }
+      }
       if (i == cur)
       {
-         pix16_glove_cursor(pix, sx + 2, ty - 1);
+         if (i == n)
+            pix16_glove_cursor(pix, sx + 2, ty - 1);
          pix16_text_fit(pix, sx + 18, ty, names[i], pix->colors[PIX16_C_J_TEXT], cols);
       }
       else
