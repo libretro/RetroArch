@@ -277,13 +277,14 @@ static uint8_t *data_transfer_pool_take(size_t pg, size_t *slot_len)
 }
 
 /* Re-arm and keep, or decline and let the caller release. */
-static bool data_transfer_pool_give(uint8_t *m, size_t slot)
+static bool data_transfer_pool_give(uint8_t *m, size_t slot, size_t committed)
 {
    if (dt_pool_n >= DT_POOL_SLOTS)
       return false;
    if (dt_pool_n > 0 && dt_pool_slot != slot)
       return false;                /* different page size: not ours */
-   if (!memrearm(m, slot))
+   /* The untouched suffix is still inaccessible from checkout. */
+   if (committed && !memrearm(m, committed))
       return false;
    dt_pool_slot          = slot;
    dt_pool[dt_pool_n++]  = m;
@@ -1523,7 +1524,7 @@ void data_transfer_free(data_transfer_t *dt)
       {
 #if !defined(DT_NO_POOL)
          if (!dt->pooled
-               || !data_transfer_pool_give(dt->map, dt->map_len))
+               || !data_transfer_pool_give(dt->map, dt->map_len, dt->committed))
 #endif
             memrelease(dt->map, dt->map_len);
       }
