@@ -120,6 +120,9 @@ static void menu_mono_genesis_pad(uint32_t *p, unsigned side)
                {
                   int a = MAX(9*8 - across, 0);
                   int b = MAX(9*8 - along, 0);
+                  /* Four diagonal arrows on the rocker face. */
+                  if (along <= 14*8 && along + across >= 22*8)
+                     continue;
                   if (a*a + b*b <= 3*3*64)
                      coverage += 160;
                }
