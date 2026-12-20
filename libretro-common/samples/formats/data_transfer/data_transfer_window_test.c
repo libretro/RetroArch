@@ -1311,7 +1311,10 @@ int main(void)
    FILE *f;
 
    test_resident_read();
-   for (i = 0; i < n; i++) ref[i] = (uint8_t)(i * 211 + 13);
+   /* Give each 4 KiB read a distinct pattern so a retry at the
+    * wrong page offset cannot silently reproduce the expected bytes. */
+   for (i = 0; i < n; i++)
+      ref[i] = (uint8_t)(i * 211 + 13 + i / 4096);
    /* A whole first read can use an owned buffer. The same file
     * one byte over the limit still uses a moving window. */
    f = fopen(path, "wb"); fwrite(ref, 1, 65536, f); fclose(f);
