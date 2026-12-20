@@ -90,6 +90,102 @@ def arc(x, y, r, start, end, steps=12):
             for t in (start+(end-start)*i/steps for i in range(steps+1))]
 
 
+def rounded_cross(cx, cy, reach, radius, diagonal):
+    """Trace all four arms together to keep the centre solid."""
+    from math import cos, sin, pi, sqrt
+    path = []
+    for arm in range(4):
+        t = arm + (0.5 if diagonal else 0)
+        x = cx + reach*cos(t*pi/2)
+        y = cy + reach*sin(t*pi/2)
+        path.extend(arc(x, y, radius, t-1, t+1, 24))
+        d = radius*sqrt(2)
+        path.append((cx+d*cos((t+0.5)*pi/2), cy+d*sin((t+0.5)*pi/2)))
+    return path
+
+
+def volume_paths(name):
+    from math import sqrt
+
+    # The same horn and cabinet stay fixed as the volume changes.
+    yield (arc(56, 110, 4, 2, 3) + [(80, 106)]
+           + arc(111, 85, 3, 2.58, 4)
+           + arc(111, 171, 3, 0, 1.42) + [(80, 150)]
+           + arc(56, 146, 4, 1, 2))
+    if name == "menu_volume_mute.png":
+        yield rounded_cross(162, 128, 24*sqrt(2), 6, True)
+        return
+
+    # Concentric wavefronts, with wider strokes on the longer arcs.
+    count = {"menu_volume_min.png": 1, "menu_volume_med.png": 2,
+             "menu_volume_max.png": 3}[name]
+    for outer, inner in ((34, 22), (60, 44), (92, 72))[:count]:
+        yield (arc(110, 128, outer, -0.5, 0.5, 32)
+               + arc(110, 128, inner, 0.5, -0.5, 32))
+
+
+def curve(a, b, c, d, steps=20):
+    """Sample a cubic Bezier between adjacent contour landmarks."""
+    points = []
+    for i in range(steps+1):
+        t = i/steps
+        u = 1-t
+        points.append(tuple(u**3*x + 3*u*u*t*y + 3*u*t*t*z + t**3*w
+                            for x, y, z, w in zip(a, b, c, d)))
+    return points
+
+
+def mirrored(path):
+    return [(256-x, y) for x, y in reversed(path)]
+
+
+def hourglass_paths():
+    side = (arc(72, 56, 8, 3, 1, 24)
+            + curve((74, 64), (74, 91), (86, 114), (110, 127))
+            + curve((110, 127), (86, 140), (74, 164), (74, 192))
+            + arc(72, 200, 8, 3, 1, 24))
+    yield side + mirrored(side)
+    top = curve((86, 64), (86, 73), (88, 82), (91, 89), 10)
+    yield top + [(128, 98)] + mirrored(top)
+    # Leave a continuous stream of sand attached to the neck.
+    bottom = curve((86, 192), (86, 163), (99, 143), (124, 133))
+    yield bottom + arc(128, 148, 4, 2, 0) + mirrored(bottom)
+    yield box(124, 160, 8, 12, 4)
+    yield (arc(112, 192, 8, 2, 2.7) + arc(128, 184, 8, 2.7, 3.3)
+           + arc(144, 192, 8, 3.3, 4))
+
+
+def trophy_paths():
+    side = (curve((64, 72), (64, 100), (77, 123), (104, 128))
+            + curve((104, 128), (109, 134), (115, 138), (123, 139), 10)
+            + [(123, 141)] + arc(128, 150, 10, 2.67, 1.53)
+            + curve((121.26, 157.4), (119, 170), (115, 181), (107, 188)))
+    yield side + mirrored(side)
+    handle = (curve((72, 80), (74, 99), (83, 115), (99, 120))
+              + curve((99, 120), (92, 109), (89, 95), (87, 80)))
+    yield handle
+    yield mirrored(handle)
+
+
+def notification_paths(name):
+    from math import sqrt
+
+    if name == "menu_add.png":
+        yield rounded_cross(128, 128, 64, 8, False)
+    elif name == "menu_exit.png":
+        yield rounded_cross(128, 128, 56*sqrt(2), 8, True)
+    elif name == "menu_info.png":
+        for radius in (64, 52):
+            yield arc(128, 128, radius, 0, 4, 128)[:-1]
+        yield box(120, 96, 16, 16, 2)
+        yield box(120, 120, 16, 40, 2)
+    elif name == "menu_check.png":
+        # Retain the short, tapered leading stroke.
+        yield (arc(72, 144, 8, 1.5, 3.2, 20) + [(102, 145)]
+               + arc(184, 80, 8, 2.5, 4.5, 24)
+               + arc(103, 172, 12, 0.46, 1.5))
+
+
 def playback_paths(name):
     from math import atan2, pi
 
@@ -307,7 +403,15 @@ def wifi_settings(disconnect):
 
 
 def asset_paths(name):
-    if name in ("menu_pause.png", "resume.png", "menu_frameskip.png",
+    if name == "menu_hourglass.png":
+        paths = hourglass_paths()
+    elif name == "menu_achievements.png":
+        paths = trophy_paths()
+    elif name.startswith("menu_volume_"):
+        paths = volume_paths(name)
+    elif name in ("menu_add.png", "menu_exit.png", "menu_info.png", "menu_check.png"):
+        paths = notification_paths(name)
+    elif name in ("menu_pause.png", "resume.png", "menu_frameskip.png",
                 "menu_rewind.png", "menu_record.png"):
         paths = playback_paths(name)
     elif name == "clock.png" or name.startswith("battery-"):
