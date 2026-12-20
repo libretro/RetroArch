@@ -2892,6 +2892,30 @@ static void test_config_file_sparse_hint(void)
    config_file_free(cfg);
 }
 
+static void test_config_string_block_tail(void)
+{
+   /* Fill the first 512 bytes exactly. The second block must also
+    * fit the terminator missing from the last line of input. */
+   char text[513 + sizeof("b =2\nc =3")];
+   config_file_t *cfg;
+   char *taken;
+   memcpy(text, "a =", 3);
+   memset(text + 3, 'x', 509);
+   memcpy(text + 512, "\nb =2\nc =3", sizeof("\nb =2\nc =3"));
+   cfg = config_file_new_from_string(text, NULL);
+   memset(text, 0, sizeof(text));
+   if (!cfg || !cfg->owned_bufs || !cfg->owned_bufs->next
+         || cfg->owned_bufs->next->next
+         || !config_get_entry(cfg, "b")
+         || strcmp(config_get_entry(cfg, "b")->value, "2"))
+      abort();
+   taken = config_take_string(cfg, "c");
+   config_file_free(cfg);
+   if (!taken || strcmp(taken, "3"))
+      abort();
+   free(taken);
+}
+
 static void test_config_string_block_capacity(void)
 {
    enum { value_len = 1024, line_len = 4 + value_len + 1 };
@@ -3049,6 +3073,7 @@ int main(void)
    test_stream_large_packet();
    test_config_file_pool_growth();
    test_config_file_sparse_hint();
+   test_config_string_block_tail();
    test_config_string_block_capacity();
    test_pooled_parse();
    test_config_file_dump_after_take_string();

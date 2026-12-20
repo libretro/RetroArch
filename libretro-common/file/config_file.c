@@ -2493,6 +2493,35 @@ struct config_string_block
    size_t remaining;
 };
 
+static CONFIG_FILE_NOINLINE size_t config_string_capacity(
+      struct config_file_owned_buf *head, size_t need, const char *tail,
+      size_t cap)
+{
+   /* Setters and incomplete stream packets have no known tail. */
+   if (tail)
+   {
+      if (!*tail)
+         return need;
+      /* Limit suffix scans to the first two blocks. Each remaining
+       * pair replaces '=' and a newline with two terminators. Allow
+       * one extra byte for a missing final newline. */
+      if (cap > 512 && (!head || !head->next))
+      {
+         size_t left = strlen(tail);
+         if (left < cap - need)
+            return need + left + 1;
+      }
+   }
+   if (need > 512)
+   {
+      /* Allow up to 128 extra bytes to fit another pair. */
+      size_t packed = ((4096 + 128) / need) * need;
+      if (packed > cap)
+         return packed;
+   }
+   return cap;
+}
+
 static char *config_pool_strings(config_file_t *conf, size_t key_len,
       size_t val_len, const char *tail)
 {
@@ -2506,18 +2535,8 @@ static char *config_pool_strings(config_file_t *conf, size_t key_len,
    if (!block || block->remaining < need)
    {
       size_t cap = block || need > 512 ? 4096 : 512;
-      /* A NULL tail means more input is possible (setters or
-       * push packets). Only trim a known final allocation. */
-      if (tail && !*tail)
-         cap = need;
-      else if (need > 512)
-      {
-         /* Allow up to 128 extra bytes if that fits another pair
-          * of the same size, e.g. four 1 KiB values plus keys. */
-         size_t packed = ((4096 + 128) / need) * need;
-         if (packed > cap)
-            cap = packed;
-      }
+      if (tail || need > 512)
+         cap = config_string_capacity(head, need, tail, cap);
       block = (struct config_string_block*)malloc(sizeof(*block) + cap);
       if (!block)
          return NULL;
