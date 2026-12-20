@@ -1085,6 +1085,20 @@ static int callback_window_check(void)
       if (!data_transfer_window_grow_keep(dt, 4 * KEEP)
             || source.calls != calls)
          fail("head growth reuses the refilled window");
+      if (!data_transfer_window_extend(dt, 6 * KEEP))
+         fail("fill window for short head-growth read");
+      data_transfer_window_punch(dt, 4 * KEEP, 5 * KEEP);
+      source.short_read = 1;
+      calls = source.calls;
+      if (data_transfer_window_grow_keep(dt, 6 * KEEP)
+            || !data_transfer_failed(dt) || source.calls != calls + 1)
+         fail("short read restoring punched pages settles head growth");
+      source.short_read = 0;
+      calls = source.calls;
+      if (data_transfer_window_grow_keep(dt, 6 * KEEP)
+            || data_transfer_window_extend(dt, 7 * KEEP)
+            || source.calls != calls)
+         fail("failed head growth stays terminal after the reader recovers");
    }
    calls = source.calls; data_transfer_free(dt);
    if (source.calls != calls) fail("closing borrowed source performs no read");
