@@ -17135,11 +17135,14 @@ int menu_dialog_buttons_layout(const int *w, unsigned count, int gap,
       int box_x, int box_w, int *x)
 {
    unsigned i;
-   int need  = 0;
+   int need;
    int extra = 0;
    int at    = box_x;
-   for (i = 0; i < count; i++)
-      need += w[i] + (i ? gap : 0);
+   if (!count)
+      return 0;
+   need = w[0];
+   for (i = 1; i < count; i++)
+      need += w[i] + gap;
    if (!x)
       return need;
    if (box_w > need)
