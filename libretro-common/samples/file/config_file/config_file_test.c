@@ -28,6 +28,7 @@
 #include <ctype.h>
 #include <errno.h>
 
+#include <array/rhmap.h>
 #include <file/config_file.h>
 #include <file/config_file_userdata.h>
 #include <file/file_path.h>
@@ -385,6 +386,39 @@ static void test_config_file_high_bit_bytes_smoke(void)
    free(out);
    config_file_free(cfg);
    printf("[SUCCESS] high-bit byte in config parsed without crash\n");
+}
+
+/* A wrapped cluster can contain an entry at home between the hole
+ * and an entry that must move. Exercise both key ownership modes. */
+static void test_config_map_removal(void)
+{
+   int borrow;
+   for (borrow = 0; borrow <= 1; borrow++)
+   {
+      static const char *const names[] = {"first", "home", "third", "fourth"};
+      int *map = NULL;
+      int i;
+      uint32_t last;
+      if (borrow)
+         RHMAP_BORROW_KEYS(map);
+      RHMAP_FIT(map, 4);
+      last = (uint32_t)RHMAP_MAX(map);
+      for (i = 0; i < 4; i++)
+         RHMAP_SET_FULL(map, last + (i == 1), names[i], (i + 1) * 11);
+      RHMAP_DEL_IDX(map, last);
+      if (RHMAP_LEN(map) != 3 || RHMAP_HAS_FULL(map, last, "first")
+            || RHMAP_IDX_FULL(map, last + 1, "home") != 0
+            || RHMAP_IDX_FULL(map, last, "third") != last || map[last] != 33
+            || RHMAP_IDX_FULL(map, last, "fourth") != 1 || map[1] != 44)
+         abort();
+      if (!RHMAP_DEL_FULL(map, last, "third")
+            || RHMAP_DEL_FULL(map, last, "third")
+            || RHMAP_LEN(map) != 2
+            || map[0] != 22
+            || RHMAP_IDX_FULL(map, last, "fourth") != last || map[last] != 44)
+         abort();
+      RHMAP_FREE(map);
+   }
 }
 
 /* These keys have the same internal hash on little-endian hosts.
@@ -2741,6 +2775,7 @@ int main(void)
    test_config_file_high_bit_bytes_smoke();
    test_config_key_scan();
    test_config_value_scan();
+   test_config_map_removal();
    test_config_lookup_collision();
    test_config_file_hash_map_agreement();
    test_config_file_stream_matches_from_string();

@@ -150,6 +150,8 @@
 #define RHMAP_SET_FULL(b, key, str, val) (RHMAP__FIT1(b), b[rhmap__idx(RHMAP__HDR(b), (key), (str), 1, 0)] = (val))
 #define RHMAP_GET_FULL(b, key, str) (RHMAP__FIT1(b), b[rhmap__idx(RHMAP__HDR(b), (key), (str), 0, 0)])
 #define RHMAP_HAS_FULL(b, key, str) ((b) ? rhmap__idx(RHMAP__HDR(b), (key), (str), 0, 0) != -1 : 0)
+/* Delete an occupied slot before any intervening map mutation. */
+#define RHMAP_DEL_IDX(b, idx) rhmap__remove_at(RHMAP__HDR(b), (idx), sizeof(*(b)))
 #define RHMAP_DEL_FULL(b, key, str) ((b) ? rhmap__idx(RHMAP__HDR(b), (key), (str), 0, sizeof(*(b))) != -1 : 0)
 #define RHMAP_PTR_FULL(b, key, str) (RHMAP__FIT1(b), &b[rhmap__idx(RHMAP__HDR(b), (key), (str), 1, 0)])
 #define RHMAP_IDX_FULL(b, key, str) ((b) ? rhmap__idx(RHMAP__HDR(b), (key), (str), 0, 0) : -1)
@@ -264,6 +266,35 @@ static char *rhmap_strdup(const char *s)
     return out;
 }
 
+/* The caller must supply an occupied slot from the current map. */
+RHMAP__UNUSED static void rhmap__remove_at(struct rhmap__hdr *hdr,
+      size_t hole, size_t size)
+{
+   size_t mask = hdr->maxlen;
+   size_t i;
+   char *values = (char*)(hdr + 1) + size;
+
+   if (!hdr->borrow_keys)
+      free(hdr->key_strs[hole]);
+   hdr->len--;
+
+   /* Shift only entries whose probe path crosses the hole. Masked
+    * distances handle clusters that wrap around the end of the map.
+    * Transfer the key pointer with the value, without duplicating it. */
+   for (i = (hole + 1) & mask; hdr->keys[i]; i = (i + 1) & mask)
+   {
+      size_t home = hdr->keys[i] & mask;
+      if (((hole - home) & mask) >= ((i - home) & mask))
+         continue;
+      hdr->keys[hole]     = hdr->keys[i];
+      hdr->key_strs[hole] = hdr->key_strs[i];
+      memcpy(values + hole * size, values + i * size, size);
+      hole = i;
+   }
+   hdr->keys[hole]     = 0;
+   hdr->key_strs[hole] = NULL;
+}
+
 RHMAP__UNUSED static ptrdiff_t rhmap__idx(struct rhmap__hdr* hdr, uint32_t key, const char * str, int add, size_t del)
 {
    uint32_t i;
@@ -276,24 +307,7 @@ RHMAP__UNUSED static ptrdiff_t rhmap__idx(struct rhmap__hdr* hdr, uint32_t key, 
       if (hdr->keys[i &= hdr->maxlen] == key && (!hdr->key_strs[i] || !str || !strcmp(hdr->key_strs[i], str)))
       {
          if (del)
-         {
-            hdr->len--;
-            hdr->keys[i] = 0;
-            if (!hdr->borrow_keys)
-               free(hdr->key_strs[i]);
-            hdr->key_strs[i] = NULL;
-            while ((key = hdr->keys[i = (i + 1) & hdr->maxlen]) != 0)
-            {
-               if ((key = (uint32_t)rhmap__idx(hdr, key, hdr->key_strs[i], 1, 0)) == i) continue;
-               hdr->len--;
-               hdr->keys[i] = 0;
-               if (!hdr->borrow_keys)
-                  free(hdr->key_strs[i]);
-               hdr->key_strs[i] = NULL;
-               memcpy(((char*)(hdr + 1)) + (key + 1) * del,
-                     ((char*)(hdr + 1)) + (i + 1) * del, del);
-            }
-         }
+            rhmap__remove_at(hdr, i, del);
          return (ptrdiff_t)i;
       }
       if (!hdr->keys[i])

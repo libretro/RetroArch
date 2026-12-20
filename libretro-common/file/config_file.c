@@ -1873,7 +1873,7 @@ void config_file_reserve(config_file_t *conf, size_t entries)
 /* A lookup needs no spare insertion slot. In particular, crossing the
  * load threshold on the last insert must not grow the map on a read. */
 static INLINE struct config_entry_list *config_find_entry(
-      const config_file_t *conf, const char *key, uint32_t hash)
+      const config_file_t *conf, const char *key, uint32_t hash, uint32_t *slot)
 {
    struct config_entry_list **map = conf->entries_map;
    uint32_t mask;
@@ -1890,7 +1890,11 @@ static INLINE struct config_entry_list *config_find_entry(
       {
          const char *stored = RHMAP_KEY_STR(map, i);
          if (!stored || !strcmp(stored, key))
+         {
+            if (slot)
+               *slot = i;
             return map[i];
+         }
       }
    }
    return NULL;
@@ -1901,7 +1905,7 @@ struct config_entry_list *config_get_entry_len(
 {
    if (!RHMAP_LEN(conf->entries_map))
       return NULL;
-   return config_find_entry(conf, key, config_hash_span(key, key_len));
+   return config_find_entry(conf, key, config_hash_span(key, key_len), NULL);
 }
 
 CONFIG_FILE_NOINLINE struct config_entry_list *config_get_entry(
@@ -1909,7 +1913,7 @@ CONFIG_FILE_NOINLINE struct config_entry_list *config_get_entry(
 {
    if (!RHMAP_LEN(conf->entries_map))
       return NULL;
-   return config_find_entry(conf, key, config_hash_span(key, strlen(key)));
+   return config_find_entry(conf, key, config_hash_span(key, strlen(key)), NULL);
 }
 
 /**
@@ -2436,7 +2440,7 @@ static void config_set_string_len(config_file_t *conf, const char *key,
    hash    = config_hash_span(key, key_len);
    if (!(conf->flags & CONF_FILE_FLG_GUARANTEED_NO_DUPLICATES))
    {
-      if ((entry = config_find_entry(conf, key, hash)))
+      if ((entry = config_find_entry(conf, key, hash, NULL)))
       {
          char *owned;
          /* Unchanged value: still the common case when a whole
@@ -2536,17 +2540,17 @@ void config_set_string(config_file_t *conf, const char *key, const char *val)
 
 void config_unset(config_file_t *conf, const char *key)
 {
-   uint32_t hash;
+   uint32_t hash, slot;
    struct config_entry_list *entry;
 
    if (!conf || !key || !RHMAP_LEN(conf->entries_map))
       return;
 
    hash = config_hash_span(key, strlen(key));
-   if (!(entry = config_find_entry(conf, key, hash)))
+   if (!(entry = config_find_entry(conf, key, hash, &slot)))
       return;
 
-   (void)RHMAP_DEL_FULL(conf->entries_map, hash, entry->key);
+   RHMAP_DEL_IDX(conf->entries_map, slot);
 
    if (entry->key && !(entry->flags & CONF_ENTRY_FLG_KEY_BORROWED))
       free(entry->key);
