@@ -1181,6 +1181,11 @@ static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
          if ((got = vfs_win32_io(stream->fh, NULL, p, len, at, false)) < 0)
             break;
          stream->npos += (uint64_t)got;
+         /* A successful read beyond the opening size proves the file
+          * grew. Buffer subsequent small reads through the new data. */
+         if (!stream->buf && got > 0 && len < VFS_NATIVE_BUF
+               && stream->npos > (uint64_t)stream->size)
+            stream->buf = (char*)malloc(stream->nbuf_capacity);
          total        += (uint64_t)got;
          return (int64_t)total;
       }
