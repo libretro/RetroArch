@@ -1420,6 +1420,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_KEYBOARD:
 #endif
       case MUI_TEXTURE_MOUSE:
+      case MUI_TEXTURE_DPAD:
       case MUI_TEXTURE_TAP:
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
@@ -2364,6 +2365,24 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_DPAD)
+   {
+      mui_icon_category_clear(pixels);
+      for (y = 6; y < 58; y++)
+      {
+         int inset = (y >= 22 && y < 42) ? 6 : 22;
+         memset(pixels + y * 64 + inset, 0xff, (64 - 2 * inset) * sizeof(*pixels));
+      }
+      /* Cut a directional notch in each arm. */
+      for (y = 0; y < 6; y++)
+         for (x = 31 - y; x <= 32 + y; x++)
+         {
+            pixels[(10 + y) * 64 + x] = pixels[(53 - y) * 64 + x] = 0;
+            pixels[x * 64 + 10 + y] = pixels[x * 64 + 53 - y] = 0;
+         }
+      return;
+   }
+
    /* The tap and recording masks are concentric discs and rings.
     * Swapping axes and reflecting preserve all four sample positions. */
    if (id == MUI_TEXTURE_TAP || id == MUI_TEXTURE_RECORDING)
@@ -3224,6 +3243,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_KEYBOARD:
 #endif
       case MUI_TEXTURE_MOUSE:
+      case MUI_TEXTURE_DPAD:
       case MUI_TEXTURE_TAP:
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:

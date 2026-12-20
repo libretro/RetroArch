@@ -345,6 +345,7 @@ enum
    MUI_TEXTURE_KEYBOARD,
 #endif
    MUI_TEXTURE_MOUSE,
+   MUI_TEXTURE_DPAD,
    MUI_TEXTURE_TAP,
    MUI_TEXTURE_SWAP,
    MUI_TEXTURE_LEFT_STICK,
@@ -2582,6 +2583,8 @@ static const char *materialui_texture_path(unsigned id)
 #endif
       case MUI_TEXTURE_MOUSE:
          return "mouse.png";
+      case MUI_TEXTURE_DPAD:
+         return "dpad.png";
       case MUI_TEXTURE_TAP:
          return "tap.png";
       case MUI_TEXTURE_SWAP:
@@ -4887,6 +4890,35 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_MENU_INPUT_SWAP_OK_CANCEL:
       case MENU_ENUM_LABEL_MENU_INPUT_SWAP_SCROLL:
          return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS:
+      case MENU_ENUM_LABEL_INPUT_TURBO_ENABLE:
+         return MUI_TEXTURE_FAST_FORWARD;
+      case MENU_ENUM_LABEL_INPUT_TURBO_MODE:
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_INPUT_TURBO_BIND:
+         return MUI_TEXTURE_CONTROLS;
+      case MENU_ENUM_LABEL_INPUT_TURBO_BUTTON:
+      case MENU_ENUM_LABEL_VIBRATE_ON_KEYPRESS:
+         return MUI_TEXTURE_TAP;
+      case MENU_ENUM_LABEL_INPUT_TURBO_ALLOW_DPAD:
+         return MUI_TEXTURE_DPAD;
+      case MENU_ENUM_LABEL_INPUT_TURBO_PERIOD:
+         return MUI_TEXTURE_LATENCY;
+      case MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE:
+         return MUI_TEXTURE_WAVEFORM;
+      case MENU_ENUM_LABEL_INPUT_SENSOR_SETTINGS:
+      case MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE:
+         return MUI_TEXTURE_BRIGHTNESS;
+      case MENU_ENUM_LABEL_INPUT_SENSOR_ORIENTATION:
+         return MUI_TEXTURE_MONITOR;
+      case MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY:
+         return MUI_TEXTURE_AXIS_X;
+      case MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY:
+         return MUI_TEXTURE_RESTART;
+      case MENU_ENUM_LABEL_INPUT_HAPTIC_FEEDBACK_SETTINGS:
+      case MENU_ENUM_LABEL_ENABLE_DEVICE_VIBRATION:
+      case MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN:
+         return MUI_TEXTURE_WAVEFORM;
       case MENU_ENUM_LABEL_INPUT_UNIFIED_MENU_CONTROLS:
          return MUI_TEXTURE_CONTROLS;
       case MENU_ENUM_LABEL_INPUT_ALL_USERS_CONTROL_MENU:
@@ -6010,6 +6042,14 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_INPUT_MENU_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_INPUT_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_INPUT_TURBO_FIRE_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_INPUT_SENSOR_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
