@@ -14489,6 +14489,16 @@ OZONE_NOINLINE static void ozone_draw_header(
    enum gfx_animation_ticker_type menu_ticker_type;
    gfx_display_ctx_driver_t *dispctx;
 
+#ifdef HAVE_AUDIOMIXER
+   /* Leave the cached browser icon intact for the return to the list. */
+   if (video_info->menu.ozone_header_icon == OZONE_HEADER_ICON_DYNAMIC
+         && (ozone->flags2 & (OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS
+               | OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
+         && (ozone->thumbnails.left.music_player || ozone->thumbnails.right.music_player)
+         && icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_MUSIC])
+      header_icon = icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_MUSIC];
+#endif
+
    /* No header icon yet while the setting wants one: the RetroArch
     * logo of this frame's own textures. Not kept: under threaded video
     * this runs on the video thread, and a kept handle outlives the
