@@ -79,6 +79,7 @@ static unsigned value_characters;
 static unsigned info_calls;
 static unsigned reset_calls;
 static float measured_alpha;
+static float render_label_y, render_value_y;
 static unsigned quad_calls;
 static unsigned invalid_quads;
 static unsigned blur_calls, blur_dims;
@@ -300,9 +301,15 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       caption_y = y;
    }
    if (string_is_equal(text, "selected-title"))
+   {
       label_borrowed = text == expected_label_source;
+      render_label_y = y;
+   }
    if (string_is_equal(text, "setting-value"))
+   {
       value_borrowed = text == expected_value_source;
+      render_value_y = y;
+   }
    (void)font;
    (void)x;
    (void)y;
@@ -623,6 +630,10 @@ static void xmb_test_snapshot_storage(xmb_handle_t *xmb)
       file_list_deinitialize(&list);
 }
 
+static int xmb_test_parent_sublabel(file_list_t *list,
+      unsigned type, unsigned i, const char *label, const char *path,
+      char *s, size_t len);
+
 static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
 {
    xmb_node_t node;
@@ -692,6 +703,22 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    xmb->use_ps3_layout = false;
    xmb_draw_item(&ctx, 1, 0);
    CHECK(fabsf(measured_alpha - 0.9f) < 0.0001f, "PSP retains its Settings contrast lift");
+   xmb->use_ps3_layout = true;
+   xmb->assets_missing = false;
+   xmb->show_horizontal_list = true;
+   xmb->depth = 2;
+   node.y = 0;
+   label_borrowed = false;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(!label_borrowed,
+         "passive Settings rows do not cross the retained category strip");
+   xmb->show_horizontal_list = false;
+   xmb_draw_item(&ctx, 1, 0);
+   CHECK(label_borrowed,
+         "hidden category strip releases the Settings row space");
+   xmb->depth = 1;
+   xmb->assets_missing = true;
+   node.y = 235;
    ctx.settings_page = false;
    ctx.video_dims = VIDEO_SCALE_PACK(400,240);
    video.menu.xmb_vertical_fade_factor = 100;
@@ -709,6 +736,15 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    xmb_draw_item(&ctx, 1, 1);
    CHECK(xmb->draw_entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED,
          "visible selected row must request its sublabel");
+   cbs.action_sublabel = xmb_test_parent_sublabel;
+   xmb->use_ps3_layout = true;
+   xmb->margins_label_top = 8;
+   xmb_draw_item(&ctx, 1, 1);
+   CHECK(render_label_y == render_value_y,
+         "PS3 setting values share the raised title baseline above descriptions");
+   cbs.action_sublabel = NULL;
+   xmb->margins_label_top = 0;
+   xmb->use_ps3_layout = saved_ps3;
    ctx.video_dims = VIDEO_SCALE_PACK(640, 240);
    xmb_draw_item(&ctx, 1, 1);
    CHECK(!(xmb->draw_entry.flags & MENU_ENTRY_FLAG_SUBLABEL_ENABLED),
@@ -2939,6 +2975,27 @@ static void xmb_test_settings_parent(void)
    parent_icon_draws = 0;
    xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
    CHECK(!parent_icon_draws, "retained rows borrow replacement surfaces rather than stale handles");
+   active.handle = 111;
+   handle.depth = 2;
+   handle.submenu_from_depth = 1;
+   handle.submenu_progress = 1;
+   handle.x = -220;
+   handle.parent_icons[0].icons[0].enum_idx = MENU_ENUM_LABEL_VIDEO_SETTINGS;
+   handle.font_size = 24;
+   video.dims = VIDEO_SCALE_PACK(1280,540);
+   config_get_ptr()->bools.menu_xmb_controls_auto = false;
+   config_get_ptr()->uints.menu_xmb_controls = 1;
+   handle.action_bar_active = true;
+   handle.action_bar_last_activity = menu_state_get_ptr()->current_time_us;
+   passive_icon_draws = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   CHECK(!passive_icon_draws,
+         "retained ancestor icons stop above the visible controls bar");
+   handle.action_bar_active = false;
+   passive_icon_draws = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   CHECK(passive_icon_draws == 1,
+         "auto-hidden bar releases its ancestor icon space");
    handle.use_ps3_layout = false;
    CHECK(!xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false),
          "PSP retains its existing parent rendering");
@@ -3726,6 +3783,8 @@ static void xmb_test_status(xmb_handle_t *xmb)
       xmb_status_layout(xmb, dims, &data, &layout);
       CHECK(fabsf(layout.x + layout.width - sizes[i][0]) < 0.1f,
             "clock glass reaches the right screen edge");
+      CHECK(sizes[i][0] < 1280 || layout.width < sizes[i][0] * 0.30f,
+            "short clock content does not reserve a third of the screen");
       CHECK(layout.y > 0 && layout.y + layout.height < sizes[i][1],
             "clock glass remains within vertical safe bounds");
       CHECK(layout.date_right < layout.clock_x && layout.date_width > 0,

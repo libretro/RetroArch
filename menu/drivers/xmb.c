@@ -6619,7 +6619,7 @@ XMB_NOINLINE static int xmb_draw_item(
    menu_entry_t *entry = &xmb->draw_entry;
    const char *entry_path;
    const char *entry_label;
-   float icon_x, icon_y, label_offset, gfx_icon_x, gfx_icon_y, gfx_icon_height, gfx_icon_width;
+   float icon_x, icon_y, label_offset, value_offset, gfx_icon_x, gfx_icon_y, gfx_icon_height, gfx_icon_width;
    gfx_animation_ctx_ticker_t ticker;
    gfx_animation_ctx_ticker_smooth_t ticker_smooth;
    char tmp[NAME_MAX_LENGTH];
@@ -6702,6 +6702,25 @@ XMB_NOINLINE static int xmb_draw_item(
          row_bottom = MAX(row_bottom, icon_y + half_size * node->zoom);
       if (row_bottom > ctx->content_height)
          return -1;
+   }
+
+   /* Keep the retained category strip legible as preceding Settings
+    * rows scroll past it. Fade the whole row, without moving its tween. */
+   if (i != current && ctx->settings_page && xmb->use_ps3_layout
+         && xmb->depth > 1 && xmb->show_horizontal_list && !xmb->assets_missing)
+   {
+      float top = xmb->margins_screen_top - xmb->font_size * 0.25f;
+      float bottom = xmb->margins_screen_top + xmb->icon_size
+            + xmb->font_size * 1.5f;
+      float row_half = MAX(half_size * node->zoom, xmb->font_size);
+      float gap = MAX(top - (icon_y + row_half),
+            icon_y - row_half - bottom);
+      float opacity = MAX(0.0f, MIN(1.0f,
+               gap / MAX(1.0f, xmb->font_size * 0.5f)));
+      if (opacity <= 0)
+         return 0;
+      draw_alpha *= opacity;
+      label_alpha *= opacity;
    }
 
    icon_x = node->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal - half_size;
@@ -6926,6 +6945,8 @@ XMB_NOINLINE static int xmb_draw_item(
             use_smooth_ticker, show_entry_icons, label_alpha, sublabel_width);
    }
 
+   value_offset = xmb->use_ps3_layout ? label_offset : xmb->margins_label_top;
+
    /* Draw entry index of current selection */
    if (     i == current
          && *xmb->entry_index_str)
@@ -7028,7 +7049,7 @@ XMB_NOINLINE static int xmb_draw_item(
                (uint8_t)(255 * MAX(0.0f, MIN(1.0f, opacity))));
          menu_setting_meter_draw(ctx->p_disp, ctx->userdata, video_dims,
                entry, (int)(value_x + offset), (int)(xmb->margins_screen_top
-                  + node->y + xmb->margins_label_top - xmb->font_size * 0.4f),
+                  + node->y + value_offset - xmb->font_size * 0.4f),
                w, meter_color, MENU_METER_SEGMENTS);
       }
       xmb_draw_text_internal(shadows_enable, xmb, video_info, draw_text,
@@ -7041,7 +7062,7 @@ XMB_NOINLINE static int xmb_draw_item(
                   + extra_margins_setting_left,
             xmb->margins_screen_top
                   + node->y
-                  + xmb->margins_label_top,
+                  + value_offset,
             1, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
             video_dims, xmb->font,
             (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0, false);
@@ -7325,7 +7346,8 @@ XMB_NOINLINE static int xmb_draw_item(
                + xmb->margins_setting_left + xmb->icon_size + xmb->font_size * 0.75f;
          unsigned w = (unsigned)MAX(0.0f, MIN(width - left, xmb->font_size * 4.0f));
          menu_setting_meter_draw(ctx->p_disp, ctx->userdata, video_dims, entry,
-               (int)left, (int)(xmb->margins_screen_top + node->y), w,
+               (int)left, (int)(xmb->margins_screen_top + node->y
+                  + value_offset - xmb->margins_label_top), w,
                FONT_COLOR_RGBA(video_info->menu.font_color_red, video_info->menu.font_color_green,
                   video_info->menu.font_color_blue, (uint8_t)(255 * MIN(draw_alpha, xmb->alpha))),
                MENU_METER_SEGMENTS);
@@ -7369,7 +7391,8 @@ XMB_NOINLINE static int xmb_draw_item(
                + xmb->icon_spacing_horizontal
                + xmb->icon_size / 2.0
                + xmb->margins_setting_left,
-            xmb->margins_screen_top + node->y + xmb->icon_size / 2.0,
+            xmb->margins_screen_top + node->y + xmb->icon_size / 2.0
+               + value_offset - xmb->margins_label_top,
             draw_alpha,
             0,
             1,
@@ -7629,7 +7652,7 @@ static void xmb_status_layout(const xmb_handle_t *xmb, unsigned dims,
       layout->scale = MAX(0.65f, MIN(layout->scale, available / units));
    layout->icon_size = font * layout->scale * 1.25f;
    layout->width = MIN(MAX(1.0f, width - MAX(4.0f, width * 0.02f)),
-         MAX(width * 0.30f, units * layout->scale + right_pad + padding));
+         units * layout->scale + right_pad + padding);
    layout->x = width - layout->width;
    layout->y = MAX(2.0f, height * 0.07f);
    layout->height = MAX(24.0f, MAX(height * 0.052f, font * layout->scale * 2.15f));
@@ -9999,7 +10022,7 @@ static void xmb_draw_action_bar(xmb_handle_t *xmb,
    for (i = 0; i < 16; i += 4)
       bg[i] = bg[i + 1] = bg[i + 2] = backdrop;
    gfx_display_blend_begin(p_disp->dispctx, userdata);
-   gfx_display_set_alpha(bg, xmb->alpha * 0.35f);
+   gfx_display_set_alpha(bg, xmb->alpha * (xmb->use_ps3_layout ? 0.15f : 0.35f));
    gfx_display_draw_quad(p_disp, userdata, video_info->dims,
          0, bar.y, VIDEO_SCALE_PACK(width, bar.height), video_info->dims, bg, NULL);
    for (i = 0; i < bar.count; i++)
@@ -11565,6 +11588,8 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
          + xmb->icon_spacing_vertical * xmb->active_item_factor;
    float alpha, bloom;
    unsigned current, slot, pass, count, i;
+   int content_bottom = xmb_action_bar_height(xmb, video->dims)
+         ? xmb_action_bar_top(xmb, video->dims) : 0;
    bool show_icons = (video->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS) != 0;
    uintptr_t icon;
    if (!xmb->use_ps3_layout || xmb->context_active
@@ -11617,6 +11642,10 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
          float row_y = xmb->margins_screen_top
                + xmb_parent_item_y(xmb, parent, i, slot + 1);
          if (selected == backdrop || opacity <= 0)
+            continue;
+         /* Cached ancestor rows obey the same lower edge as live rows. */
+         if (!selected && content_bottom
+               && row_y + xmb->icon_size * 0.75f > content_bottom)
             continue;
          icon = xmb_icon_get_id(xmb, NULL, NULL, row->enum_idx, "", "",
                row->type, selected, false, video->menu.input_turbo_bind,
