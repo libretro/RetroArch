@@ -346,6 +346,8 @@ enum
    MUI_TEXTURE_KEYBOARD,
    MUI_TEXTURE_MOUSE,
    MUI_TEXTURE_DPAD,
+   MUI_TEXTURE_ANTI_ZONE,
+   MUI_TEXTURE_SENSITIVITY,
    MUI_TEXTURE_OUTER_ZONE,
    MUI_TEXTURE_RESPONSE_CURVE,
    MUI_TEXTURE_TAP,
@@ -2587,6 +2589,10 @@ static const char *materialui_texture_path(unsigned id)
          return "mouse.png";
       case MUI_TEXTURE_DPAD:
          return "dpad.png";
+      case MUI_TEXTURE_ANTI_ZONE:
+         return "anti_zone.png";
+      case MUI_TEXTURE_SENSITIVITY:
+         return "sensitivity.png";
       case MUI_TEXTURE_OUTER_ZONE:
          return "outer_zone.png";
       case MUI_TEXTURE_RESPONSE_CURVE:
@@ -4944,11 +4950,11 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE:
          return MUI_TEXTURE_OUTER_ZONE;
       case MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE:
-         return MUI_TEXTURE_SCALING;
+         return MUI_TEXTURE_ANTI_ZONE;
       case MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE:
          return MUI_TEXTURE_RESPONSE_CURVE;
       case MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY:
-         return MUI_TEXTURE_PRIORITY;
+         return MUI_TEXTURE_SENSITIVITY;
       case MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT:
       case MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR:
          return MUI_TEXTURE_LATENCY;

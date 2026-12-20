@@ -1421,6 +1421,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_ANTI_ZONE:
+      case MUI_TEXTURE_SENSITIVITY:
       case MUI_TEXTURE_OUTER_ZONE:
       case MUI_TEXTURE_RESPONSE_CURVE:
       case MUI_TEXTURE_TAP:
@@ -1608,6 +1610,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   pixels[(31 - y) * 64 + 32 + x] = color;
             pixels[(32 + y) * 64 + 31 - x] =
                   pixels[(32 + y) * 64 + 32 + x] = color;
+
          }
       return;
    }
@@ -2387,16 +2390,28 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
    /* Sample one octant for the circular masks and the curve plot. */
    if (id == MUI_TEXTURE_TAP || id == MUI_TEXTURE_RECORDING
+         || id == MUI_TEXTURE_ANTI_ZONE || id == MUI_TEXTURE_SENSITIVITY
          || id == MUI_TEXTURE_OUTER_ZONE || id == MUI_TEXTURE_RESPONSE_CURVE)
    {
       bool curve = id == MUI_TEXTURE_RESPONSE_CURVE;
       int disc, inner, outer, radius;
+      int lower_extent = id == MUI_TEXTURE_SENSITIVITY ? 12 : 32;
       switch (id)
       {
          case MUI_TEXTURE_RESPONSE_CURVE:
             disc = 0;
             inner = 132 * 132;
             radius = 40;
+            break;
+         case MUI_TEXTURE_ANTI_ZONE:
+            disc = 0;
+            inner = 20 * 20;
+            radius = 11;
+            break;
+         case MUI_TEXTURE_SENSITIVITY:
+            disc = 26 * 26;
+            inner = 80 * 80;
+            radius = 27;
             break;
          case MUI_TEXTURE_OUTER_ZONE:
             disc = 20 * 20;
@@ -2458,15 +2473,41 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             }
             pixels[(31 - y) * 64 + 31 - x] =
                   pixels[(31 - y) * 64 + 32 + x] = color;
-            pixels[(32 + y) * 64 + 31 - x] =
-                  pixels[(32 + y) * 64 + 32 + x] = color;
+            if (y < lower_extent)
+               pixels[(32 + y) * 64 + 31 - x] =
+                     pixels[(32 + y) * 64 + 32 + x] = color;
             if (x == y)
                continue;
             pixels[(31 - x) * 64 + 31 - y] =
                   pixels[(31 - x) * 64 + 32 + y] = color;
-            pixels[(32 + x) * 64 + 31 - y] =
-                  pixels[(32 + x) * 64 + 32 + y] = color;
+            if (x < lower_extent)
+               pixels[(32 + x) * 64 + 31 - y] =
+                     pixels[(32 + x) * 64 + 32 + y] = color;
          }
+      if (id == MUI_TEXTURE_ANTI_ZONE)
+      {
+         /* Outward chevrons show the jump past the centre. */
+         for (y = 0; y < 12; y++)
+            for (x = 0; x < 8; x++)
+            {
+               int offset = 29 - y - x;
+               uint32_t ink = x == 0 || x == 7 ? 0x7fffffffu : 0xffffffffu;
+               pixels[(31 - y) * 64 + 31 - offset] =
+                     pixels[(31 - y) * 64 + 32 + offset] =
+                     pixels[(32 + y) * 64 + 31 - offset] =
+                     pixels[(32 + y) * 64 + 32 + offset] = ink;
+            }
+      }
+      else if (id == MUI_TEXTURE_SENSITIVITY)
+      {
+         /* Taper the needle towards the dial. */
+         for (y = 3; y < 13; y++)
+         {
+            int width = (16 - y) / 3;
+            uint32_t *tip = pixels + (31 - y) * 64 + 32 + y;
+            memset(tip - width, 0xff, (2 * width + 1) * sizeof(*tip));
+         }
+      }
       return;
    }
 
@@ -2847,12 +2888,14 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   pixels[(31 - y) * 64 + 32 + x] = color;
             pixels[(32 + y) * 64 + 31 - x] =
                   pixels[(32 + y) * 64 + 32 + x] = color;
+
             if (x == y)
                continue;
             pixels[(31 - x) * 64 + 31 - y] =
                   pixels[(31 - x) * 64 + 32 + y] = color;
             pixels[(32 + x) * 64 + 31 - y] =
                   pixels[(32 + x) * 64 + 32 + y] = color;
+
          }
       return;
    }
@@ -3274,6 +3317,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_ANTI_ZONE:
+      case MUI_TEXTURE_SENSITIVITY:
       case MUI_TEXTURE_OUTER_ZONE:
       case MUI_TEXTURE_RESPONSE_CURVE:
       case MUI_TEXTURE_TAP:
