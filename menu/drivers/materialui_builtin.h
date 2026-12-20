@@ -1709,6 +1709,49 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_ONSCREEN_NOTIFICATIONS)
+   {
+      int part;
+      mui_icon_category_clear(pixels);
+      /* The dome and clapper are opposite half circles. */
+      for (part = 0; part < 2; part++)
+      {
+         int radius = part ? 26 : 68; /* Quarter pixels */
+         int radius2 = radius * radius;
+         for (y = 0; y * 4 < radius; y++)
+         {
+            uint32_t *row = pixels + (part ? 52 + y : 26 - y) * 64;
+            for (x = 0; x * 4 < radius; x++)
+            {
+               int dx = 4 * x + 1;
+               int dy = 4 * y + 1;
+               int near2 = dx * dx + dy * dy;
+               unsigned coverage = 4;
+               if (near2 >= radius2)
+                  break;
+               if (near2 + 4 * (dx + dy + 2) >= radius2)
+                  coverage = 1 + (near2 + 4 * (dx + 1) < radius2)
+                        + (near2 + 4 * (dy + 1) < radius2);
+               row[31 - x] = row[32 + x] =
+                     0x00ffffffu | ((coverage * 255 / 4) << 24);
+            }
+         }
+      }
+      /* Top tab, straight sides and flared lip. Each diagonal
+       * edge of the lip covers one of the four samples. */
+      for (y = 6; y < 13; y++)
+         memset(pixels + y * 64 + 28, 0xff, 8 * sizeof(*pixels));
+      for (y = 27; y < 48; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         int width = 17 + MIN(6, MAX(0, y - 40));
+         memset(row + 32 - width, 0xff, 2 * width * sizeof(*row));
+         if (y >= 40 && y < 46)
+            row[31 - width] = row[32 + width] = 0x3fffffffu;
+      }
+      return;
+   }
+
    if (id == MUI_TEXTURE_LATENCY)
    {
       mui_icon_category_clear(pixels);
@@ -2051,7 +2094,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 #endif
          rows = 32;
          /* fall through */
-      case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
       case MUI_TEXTURE_CAMERA:
       case MUI_TEXTURE_POWER_MANAGEMENT:
 #ifdef HAVE_CHEEVOS
@@ -2124,15 +2166,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   int r2 = dx * dx + dy * dy;
                   coverage += dx * dx + y_arc * y_arc < 132 * 132
                         && (r2 >= 46 * 46 || r2 < 24 * 24);
-               }
-               else if (id == MUI_TEXTURE_ONSCREEN_NOTIFICATIONS)
-               {
-                  /* Bell with a flared lip and separate clapper. */
-                  int ax = abs(dx), cy = dy + 20;
-                  coverage += (ax < 16 && dy >= -104 && dy < -76)
-                        || (ax < 68 && dy < 32 && (cy >= 0 || dx * dx + cy * cy < 68 * 68))
-                        || (dy >= 32 && dy < 64 && ax < 68 + (dy - 32) && ax < 92)
-                        || (dy >= 80 && dx * dx + (dy - 80) * (dy - 80) < 26 * 26);
                }
                else if (id == MUI_TEXTURE_POWER_MANAGEMENT)
                {
