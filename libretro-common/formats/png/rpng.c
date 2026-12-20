@@ -1807,6 +1807,38 @@ static RPNG_SSSE3_TARGET void rpng_copy_line_rgba_argb_ssse3(uint32_t *data,
       data[i] = ((unsigned)src[i*4+3] << 24) | ((unsigned)src[i*4+0] << 16)
               | ((unsigned)src[i*4+1] <<  8) | ((unsigned)src[i*4+2]);
 }
+
+#if defined(RPNG_AVX2)
+/* Reconstruct the RGBA bytes in the ring for the next row while
+ * converting the same samples to output pixels. */
+__attribute__((target("avx2")))
+static void rpng_filter_up_rgba_argb_avx2(uint32_t *dst,
+      uint8_t *raw, const uint8_t *prev, unsigned width)
+{
+   const __m256i swap = _mm256_setr_epi8(
+         2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
+         2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+   unsigned i = 0;
+   for (; width - i >= 16; i += 16)
+   {
+      size_t off = (size_t)i * 4;
+      __m256i a = _mm256_add_epi8(_mm256_loadu_si256((const __m256i*)(raw + off)),
+            _mm256_loadu_si256((const __m256i*)(prev + off)));
+      __m256i b = _mm256_add_epi8(_mm256_loadu_si256((const __m256i*)(raw + off + 32)),
+            _mm256_loadu_si256((const __m256i*)(prev + off + 32)));
+      _mm256_storeu_si256((__m256i*)(raw + off), a);
+      _mm256_storeu_si256((__m256i*)(raw + off + 32), b);
+      _mm256_storeu_si256((__m256i*)(dst + i), _mm256_shuffle_epi8(a, swap));
+      _mm256_storeu_si256((__m256i*)(dst + i + 8), _mm256_shuffle_epi8(b, swap));
+   }
+   if (i < width)
+   {
+      size_t off = (size_t)i * 4;
+      rpng_filter_up(raw + off, raw + off, prev + off, (width - i) * 4);
+      rpng_copy_line_rgba_argb_ssse3(dst + i, raw + off, width - i);
+   }
+}
+#endif
 #endif /* RPNG_SSSE3 */
 
 /* NEON RGBA → ARGB32/ABGR32 conversion: vld4_u8 de-interleaves all 4 channels. */
@@ -3390,6 +3422,16 @@ static int rpng_reverse_filter_copy_line(uint32_t *data,
          break;
 #endif
       case PNG_FILTER_UP:
+#if defined(RPNG_AVX2) && defined(RPNG_SSSE3)
+         if (pngp->avx2 && !pngp->supports_rgba && !pngp->cms
+               && !ihdr->interlace && ihdr->color_type == PNG_IHDR_COLOR_RGBA
+               && ihdr->depth == 8 && ihdr->width >= 16)
+         {
+            rpng_filter_up_rgba_argb_avx2(data, dec, pngp->prev_line, ihdr->width);
+            pngp->prev_line = dec;
+            return IMAGE_PROCESS_NEXT;
+         }
+#endif
          /* Filter Up is a pure vector add—no inter-byte dependency. */
          rpng_filter_up(dec, raw, pngp->prev_line, pngp->pitch);
          break;
