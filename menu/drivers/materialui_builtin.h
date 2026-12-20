@@ -1392,6 +1392,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
+      case MUI_TEXTURE_OPACITY:
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:
       case MUI_TEXTURE_APPEARANCE:
@@ -1696,8 +1697,9 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
    {
 #ifdef HAVE_OVERLAY
       case MUI_TEXTURE_LIGHTGUN:
-      case MUI_TEXTURE_MOUSE:
 #endif
+      case MUI_TEXTURE_MOUSE:
+      case MUI_TEXTURE_TAP:
       case MUI_TEXTURE_VISIBILITY:
       case MUI_TEXTURE_RECORDING:
 #ifdef HAVE_NETWORKING
@@ -1770,6 +1772,11 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                {
                   int cy = MAX(abs(dy) - 32, 0);
                   coverage += dx * dx + cy * cy < 72 * 72;
+               }
+               else if (id == MUI_TEXTURE_OPACITY)
+               {
+                  int r2 = dx * dx + dy * dy;
+                  coverage += r2 < 96 * 96 && (dx < 0 || r2 >= 74 * 74);
                }
                else if (id == MUI_TEXTURE_TAP)
                {
@@ -1895,17 +1902,16 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       if (rows == 32)
          memcpy(pixels + (63 - y) * 64, row, 64 * sizeof(*row));
    }
-#ifdef HAVE_OVERLAY
    /* Only the button gaps break the mouse body's vertical symmetry.
     * Both gaps are pixel aligned. */
    if (id == MUI_TEXTURE_MOUSE)
    {
       for (y = 6; y < 32; y++)
-         memcpy(pixels + y * 64 + 30, pixels, 4 * sizeof(*pixels));
-      for (y = 26; y < 30; y++)
-         memcpy(pixels + y * 64, pixels, 64 * sizeof(*pixels));
+         for (x = 30; x < 34; x++)
+            pixels[y * 64 + x] = 0x00ffffffu;
+      for (x = 26 * 64; x < 30 * 64; x++)
+         pixels[x] = 0x00ffffffu;
    }
-#endif
 }
 
 static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgba)
@@ -1977,6 +1983,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
+      case MUI_TEXTURE_OPACITY:
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:
       case MUI_TEXTURE_APPEARANCE:
