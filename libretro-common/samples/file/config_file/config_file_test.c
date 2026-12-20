@@ -3021,6 +3021,31 @@ static void test_config_file_comment_blocks(void)
    config_file_free(cfg);
 }
 
+static void test_config_unbound_input(void)
+{
+   static const char text[] =
+      "a = \"nul\"\nb = \"null\"\nc = \"nul\" # comment\r\nd = \"nul\"";
+   char *buf = strdup(text);
+   config_file_t *cfg;
+   struct config_entry_list *entry;
+   char *taken;
+   if (!buf)
+      abort();
+   cfg = config_file_new_take_string(buf, sizeof(text) - 1, NULL);
+   if (!cfg || !(entry = config_get_entry(cfg, "a"))
+         || entry->value != buf + 5 || strcmp(entry->value, "nul")
+         || !(entry = config_get_entry(cfg, "b"))
+         || strcmp(entry->value, "null")
+         || !(entry = config_get_entry(cfg, "d"))
+         || strcmp(entry->value, "nul"))
+      abort();
+   taken = config_take_string(cfg, "c");
+   config_file_free(cfg);
+   if (!taken || strcmp(taken, "nul"))
+      abort();
+   free(taken);
+}
+
 static void test_config_file_pool_growth(void)
 {
    static const char comments[] = "#ignored\r\n\r\n#random\n";
@@ -3406,6 +3431,7 @@ int main(void)
    test_stream_split_line();
    test_stream_large_packet();
    test_config_file_comment_blocks();
+   test_config_unbound_input();
    test_config_file_pool_growth();
    test_config_file_annotated_hint();
    test_config_file_dense_suffix();

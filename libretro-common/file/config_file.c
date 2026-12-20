@@ -1444,7 +1444,7 @@ static void config_file_load_include(config_file_t *conf,
    config_file_deinitialize(&child);
 }
 
-static char *config_pool_strings(config_file_t *conf, size_t key_len,
+static INLINE char *config_pool_strings(config_file_t *conf, size_t key_len,
       size_t val_len, const char *tail);
 
 static bool config_file_parse_line(config_file_t *conf,
@@ -1516,24 +1516,34 @@ static bool config_file_parse_line(config_file_t *conf,
       if (idx == 0)
          return false;
       *khash = config_hash_span(key_start, idx);
-      /* The writer always separates a key and value with " = ". */
-      if (line[0] == ' ' && line[1] == '=' && line[2] == ' ')
-         line += 3;
-      else
-      {
-         while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n')
-            line++;
-         /* If we don't have an equal sign here,
-          * we've got an invalid string. */
-         if (*line != '=')
-            return false;
-         line++;
-      }
       {
          size_t value_len;
-         /* Extract in place even for transient input. Copy both spans
-          * before the caller can reuse the line or slide the window. */
-         char *value = config_file_extract_value(line, &value_len, end);
+         char *value;
+         /* Unbound controller inputs use this exact spelling. */
+         if (end && end - line >= 8 && !memcmp(line, " = \"nul\"", 8))
+         {
+            value = line + 4;
+            value[3] = '\0';
+            value_len = 3;
+         }
+         else
+         {
+            /* The writer always separates a key and value with " = ". */
+            if (line[0] == ' ' && line[1] == '=' && line[2] == ' ')
+               line += 3;
+            else
+            {
+               while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n')
+                  line++;
+               /* If we don't have an equal sign here,
+                * we've got an invalid string. */
+               if (*line != '=')
+                  return false;
+               line++;
+            }
+            value = config_file_extract_value(line, &value_len, end);
+         }
+         /* Copy both spans before transient input can be reused. */
          list->value_len = config_file_cache_len(value_len);
          list->key_len   = config_file_cache_len(idx);
          if (p_opts & CONFIG_FILE_PARSE_BORROW)
@@ -2722,7 +2732,7 @@ static void config_file_reserve_suffix(config_file_t *conf,
       RHMAP_FIT(conf->entries_map, count + hint);
 }
 
-static CONFIG_FILE_NOINLINE size_t config_string_capacity(
+static INLINE size_t config_string_capacity(
       config_file_t *conf, size_t need, const char *tail,
       size_t cap)
 {
@@ -2756,7 +2766,27 @@ static CONFIG_FILE_NOINLINE size_t config_string_capacity(
    return cap;
 }
 
-static char *config_pool_strings(config_file_t *conf, size_t key_len,
+/* Keep allocation and sizing off the per-setting path. */
+static CONFIG_FILE_NOINLINE char *config_string_block_new(
+      config_file_t *conf, size_t need, const char *tail,
+      struct config_string_block *block)
+{
+   struct config_file_owned_buf *head = conf->owned_bufs;
+   size_t cap = block || need > 512 ? 4096 : 512;
+   if (tail || need > 512)
+      cap = config_string_capacity(conf, need, tail, cap);
+   block = (struct config_string_block*)malloc(sizeof(*block) + cap);
+   if (!block)
+      return NULL;
+   block->owner.next = head;
+   block->owner.data = NULL;
+   block->owner.io   = NULL;
+   block->remaining  = cap - need;
+   conf->owned_bufs  = &block->owner;
+   return (char*)(block + 1) + block->remaining;
+}
+
+static INLINE char *config_pool_strings(config_file_t *conf, size_t key_len,
       size_t val_len, const char *tail)
 {
    struct config_file_owned_buf *head = conf->owned_bufs;
@@ -2767,19 +2797,7 @@ static char *config_pool_strings(config_file_t *conf, size_t key_len,
       return NULL;
    need = key_len + val_len + 2;
    if (!block || block->remaining < need)
-   {
-      size_t cap = block || need > 512 ? 4096 : 512;
-      if (tail || need > 512)
-         cap = config_string_capacity(conf, need, tail, cap);
-      block = (struct config_string_block*)malloc(sizeof(*block) + cap);
-      if (!block)
-         return NULL;
-      block->owner.next = head;
-      block->owner.data = NULL;
-      block->owner.io   = NULL;
-      block->remaining  = cap;
-      conf->owned_bufs  = &block->owner;
-   }
+      return config_string_block_new(conf, need, tail, block);
    block->remaining -= need;
    return (char*)(block + 1) + block->remaining;
 }
