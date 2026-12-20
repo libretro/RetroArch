@@ -735,6 +735,14 @@ typedef struct xmb_handle
    menu_entry_t draw_entry;
 } xmb_handle_t;
 
+/* Two-radius halo for the selected title. */
+static const float xmb_selection_halo[12][3] = {
+   {-1, 0, 0.10f}, {1, 0, 0.10f}, {0, -1, 0.10f}, {0, 1, 0.10f},
+   {-2.5f, 0, 0.03f}, {2.5f, 0, 0.03f}, {0, -2.5f, 0.03f}, {0, 2.5f, 0.03f},
+   {-1.8f, -1.8f, 0.03f}, {1.8f, -1.8f, 0.03f},
+   {-1.8f, 1.8f, 0.03f}, {1.8f, 1.8f, 0.03f}
+};
+
 /* Constant color templates — safe to share across threads.
  * Mutable scratch copies are created on the stack where needed. */
 static const float xmb_color_black[16] = {
@@ -1461,7 +1469,7 @@ static void xmb_draw_text_internal(
       enum text_alignment text_align,
       unsigned video_dims,
       font_data_t* font,
-      bool changed)
+      bool changed, bool selected)
 {
    uint32_t color;
    uint8_t a8;
@@ -1510,6 +1518,26 @@ static void xmb_draw_text_internal(
       color_hp[2] = ((color >>  8) & 0xff) * (1.0f / 255.0f);
    }
 
+   if (selected && xmb->use_ps3_layout)
+   {
+      unsigned sample;
+      float radius = MAX(1.0f, xmb->font_size * scale_factor / 32.0f);
+      float foreground_alpha = color_hp[3];
+      for (sample = 0; sample < ARRAY_SIZE(xmb_selection_halo); sample++)
+      {
+         uint32_t halo;
+         color_hp[3] = foreground_alpha * xmb_selection_halo[sample][2];
+         halo = (color & 0xffffff00) | (unsigned)(color_hp[3] * 255);
+         gfx_display_draw_text_hp(font, str,
+               x + xmb_selection_halo[sample][0] * radius,
+               y + xmb_selection_halo[sample][1] * radius,
+               video_dims, halo, color_hp, text_align, scale_factor,
+               false, 0, false);
+      }
+      color_hp[3] = foreground_alpha;
+      shadows_enable = false;
+   }
+
    gfx_display_draw_text_hp(font, str, x, y,
          video_dims, color, color_hp, text_align, scale_factor,
          shadows_enable,
@@ -1523,7 +1551,7 @@ static void xmb_draw_text(
       enum text_alignment text_align, unsigned video_dims, font_data_t *font)
 {
    xmb_draw_text_internal(shadows_enable, xmb, video_info, str, x, y,
-         scale_factor, alpha, text_align, video_dims, font, false);
+         scale_factor, alpha, text_align, video_dims, font, false, false);
 }
 
 
@@ -6533,7 +6561,7 @@ XMB_NOINLINE static int xmb_draw_item(
    }
 
    /* Entry label */
-   xmb_draw_text(shadows_enable, xmb, video_info, draw_text,
+   xmb_draw_text_internal(shadows_enable, xmb, video_info, draw_text,
          (float)ticker_x_offset
                + node->x
                + xmb->margins_screen_left
@@ -6544,7 +6572,7 @@ XMB_NOINLINE static int xmb_draw_item(
                + node->y
                + label_offset,
          1, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
-         video_dims, xmb->font);
+         video_dims, xmb->font, false, i == current);
 
    /* Entry value */
    if (draw_text_value && *entry->value)
@@ -6635,7 +6663,7 @@ XMB_NOINLINE static int xmb_draw_item(
                   + xmb->margins_label_top,
             1, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
             video_dims, xmb->font,
-            (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0);
+            (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0, false);
    }
 
    gfx_display_set_alpha(color, MIN(draw_alpha * xmb->alpha_list, xmb->alpha));
@@ -7167,8 +7195,9 @@ static void xmb_draw_fitted_label(xmb_handle_t *xmb,
    }
    else if (centered)
       left += (width - text_width) * 0.5f;
-   xmb_draw_text(shadows, xmb, video_info, view, left + offset, y,
-         scale, alpha, TEXT_ALIGN_LEFT, video_info->dims, xmb->font);
+   xmb_draw_text_internal(shadows, xmb, video_info, view, left + offset, y,
+         scale, alpha, TEXT_ALIGN_LEFT, video_info->dims, xmb->font,
+         false, selected && origin != NULL);
 }
 
 /* Strings and texture handles are borrowed for this synchronous draw. */

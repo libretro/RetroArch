@@ -35,6 +35,12 @@ typedef struct
    unsigned mismatches;
 } xmb_test_icon_audit_t;
 
+static unsigned glow_draws, glow_total;
+static bool glow_last_shadow;
+static bool glow_audit;
+static const char *glow_title;
+static float glow_alpha, glow_radius;
+static unsigned glow_red, glow_green, glow_blue;
 static unsigned failures;
 static unsigned wallpaper_submits, wallpaper_legacy_calls, wallpaper_cap;
 static gfx_surface_t *wallpaper_surface;
@@ -208,6 +214,32 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
+   if (text == glow_title)
+   {
+      glow_total++;
+      glow_last_shadow = shadows;
+   }
+   if (glow_audit)
+   {
+      unsigned sample = glow_draws++;
+      CHECK(text == glow_title, "halo borrows the exact title without copies");
+      CHECK(fabsf(rgba[0] - glow_red / 255.0f) < 0.0001f
+            && fabsf(rgba[1] - glow_green / 255.0f) < 0.0001f
+            && fabsf(rgba[2] - glow_blue / 255.0f) < 0.0001f,
+            "title halo retains the foreground theme color");
+      if (sample < 12)
+      {
+         CHECK(!shadows && fabsf(rgba[3]
+                  - glow_alpha * xmb_selection_halo[sample][2]) < 0.0001f,
+               "halo samples are faint and have no shadow");
+         CHECK(fabsf(x - (100 + xmb_selection_halo[sample][0] * glow_radius)) < 0.0001f
+               && fabsf(y - (200 + xmb_selection_halo[sample][1] * glow_radius)) < 0.0001f,
+               "halo spreads symmetrically around the title");
+      }
+      else
+         CHECK(sample == 12 && x == 100 && y == 200 && rgba[3] == glow_alpha,
+               "the crisp title is drawn last at its original position and opacity");
+   }
    if (text == hint_name)
       hint_scale = scale;
    if (strstr(text, "Core: fixture"))
@@ -988,7 +1020,7 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb_draw_category_caption(xmb, &video, false, 1, 200, 80, 1);
    CHECK(caption_draws == 0, "passive categories have no caption");
    xmb_draw_category_caption(xmb, &video, false, 0, 200, 80, 1);
-   CHECK(caption_draws == 1 && caption_borrowed && caption_x >= 8 && caption_y > 80 && caption_y < 120,
+   CHECK(caption_draws == (xmb->use_ps3_layout ? 13u : 1u) && caption_borrowed && caption_x >= 8 && caption_y > 80 && caption_y < 120,
          "active caption is centered below its icon without copying fitting text");
    expected_caption = "A very long localized category with UTF-8 \xe6\x97\xa5\xe6\x9c\xac";
    caption_field = 0;
@@ -2259,7 +2291,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    caption_draws = value_requests = 0;
    caption_borrowed = false;
    xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
-   CHECK(caption_draws == 1 && caption_borrowed && !*xmb->draw_entry.path,
+   CHECK(caption_draws == (xmb->use_ps3_layout ? 13u : 1u) && caption_borrowed && !*xmb->draw_entry.path,
          "options borrow the live list caption without copying it to entry scratch");
    CHECK(value_requests == 0, "caption-only options do not request unused values");
    MENU_ENTRY_INITIALIZE(xmb->draw_entry);
@@ -2272,7 +2304,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    caption_draws = 0;
    caption_borrowed = false;
    xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
-   CHECK(caption_draws == 1 && caption_borrowed
+   CHECK(caption_draws == (xmb->use_ps3_layout ? 13u : 1u) && caption_borrowed
          && string_is_equal(expected_caption, "Generated options caption"),
          "generated options captions still draw from resolver-owned scratch");
    cbs.action_label = NULL;
@@ -2284,7 +2316,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    caption_draws = 0;
    caption_borrowed = false;
    xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
-   CHECK(caption_draws == 1 && caption_borrowed
+   CHECK(caption_draws == (xmb->use_ps3_layout ? 13u : 1u) && caption_borrowed
          && string_is_equal(expected_caption, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTIONS)),
          "empty-path core options retain their generated localized caption");
    row.type = FILE_TYPE_PLAYLIST_ENTRY;
@@ -2431,6 +2463,50 @@ static void xmb_test_context_blur(xmb_handle_t *xmb)
    display->dispctx = saved;
    xmb->alpha = 1;
    xmb_context_clear(xmb);
+}
+
+static void xmb_test_selection_glow(void)
+{
+   static xmb_handle_t handle;
+   video_frame_info_t video = {0};
+   unsigned theme, ink;
+   memset(&handle, 0, sizeof(handle));
+   handle.alpha = 0.75f;
+   handle.font_size = 48;
+   handle.use_ps3_layout = true;
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   glow_title = "glow-title";
+   glow_alpha = handle.alpha;
+   glow_radius = 1.5f;
+   for (theme = 0; theme < 22; theme++)
+      for (ink = 0; ink < 2; ink++)
+      {
+         video.xmb_color_theme = theme;
+         glow_red = video.menu.font_color_red = ink ? 255 : 0;
+         glow_green = video.menu.font_color_green = ink ? 255 : 0;
+         glow_blue = video.menu.font_color_blue = ink ? 255 : 0;
+         glow_draws = 0;
+         glow_audit = true;
+         xmb_draw_text_internal(true, &handle, &video, glow_title,
+               100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, true);
+         glow_audit = false;
+         CHECK(glow_draws == 13, "selected PS3 title has a bounded halo and crisp foreground");
+      }
+   glow_total = 0;
+   xmb_draw_text_internal(true, &handle, &video, glow_title,
+         100, 200, 1, 0, TEXT_ALIGN_LEFT, video.dims, NULL, false, true);
+   CHECK(!glow_total, "invisible selected titles do not emit halo draws");
+   xmb_draw_text_internal(true, &handle, &video, glow_title,
+         100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, false);
+   CHECK(glow_total == 1 && glow_last_shadow,
+         "passive titles retain their single ordinary shadowed draw");
+   handle.use_ps3_layout = false;
+   glow_total = 0;
+   xmb_draw_text_internal(true, &handle, &video, glow_title,
+         100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, true);
+   CHECK(glow_total == 1 && glow_last_shadow,
+         "PSP selection retains its single ordinary shadowed draw");
+   glow_title = NULL;
 }
 
 static void xmb_test_settings_backdrop(void)
@@ -2946,6 +3022,7 @@ int main(int argc, char **argv)
    file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
    file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
    xmb_test_browser_preview(xmb, &lists);
+   xmb_test_selection_glow();
    xmb_test_settings_backdrop();
    xmb_test_status(xmb);
    xmb_test_context_icons(xmb);
