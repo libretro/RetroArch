@@ -3145,10 +3145,12 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
    count = menu_setting_choice_count(entry, &index);
    if (count)
    {
+      unsigned pitch = count <= 6 ? 5 : 3;
       for (i = 0; i < count; i++)
-         pix16_fill(pix, x - 4 - (int)(count - i) * 5,
-               y + (i == index ? 1 : 3), 3, i == index ? 5 : 1, color);
-      return (count * 5 + 4 + PIX16_GLYPH_W - 1) / PIX16_GLYPH_W;
+         pix16_fill(pix, x - 4 - (int)((count - i) * pitch),
+               y + (i == index ? 1 : 3), count <= 6 ? 3 : 2,
+               i == index ? 5 : 1, color);
+      return (count * pitch + 4 + PIX16_GLYPH_W - 1) / PIX16_GLYPH_W;
    }
    if (entry->setting_type != ST_STRING_OPTIONS)
    {

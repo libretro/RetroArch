@@ -898,6 +898,8 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
          MENU_ENTRY_RESOLVE_COPY);
 }
 
+/* A 30-unit preview fits ten two-unit marks with one-unit gaps. */
+#define MENU_CHOICE_MAX 10
 static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, size_t count);
 
 enum menu_resampler_shape
@@ -927,7 +929,7 @@ void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const file_l
          && entry->type <= MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL)
    {
       entry->dropdown_id = menu_dropdown_id(entry->type, list->list[i].label, list->size);
-      entry->dropdown_count = list->size <= 6 ? (uint8_t)list->size : 0;
+      entry->dropdown_count = list->size <= MENU_CHOICE_MAX ? (uint8_t)list->size : 0;
       if (menu_setting_has_fixed_diagram_for(entry->dropdown_id, ST_STRING_OPTIONS))
          entry->dropdown_value = menu_resampler_shape_for(list->list[i].path);
       else
@@ -6246,7 +6248,7 @@ unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
    for (;;)
    {
       size_t len = strcspn(p, "|");
-      if (!len || ++count > 6)
+      if (!len || ++count > MENU_CHOICE_MAX)
          return 0;
       if (!strncmp(p, entry->value, len) && !entry->value[len])
       {
@@ -8566,13 +8568,16 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
 
 bool menu_setting_has_diagram(const menu_entry_t *entry)
 {
-   return menu_setting_is_range(entry) || menu_setting_has_fixed_diagram(entry)
+   unsigned index;
+   /* Reserve label space only when the current value maps to a mark. */
+   return menu_setting_has_fixed_diagram(entry) || menu_setting_is_range(entry)
+         || menu_setting_choice_count(entry, &index)
          || menu_setting_is_stream_gain(entry);
 }
 
 bool menu_setting_has_scale(const menu_entry_t *entry)
 {
-   return menu_setting_is_choice(entry) || menu_setting_has_diagram(entry)
+   return menu_setting_has_diagram(entry)
          || (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
 }
@@ -8720,7 +8725,7 @@ static enum msg_hash_enums menu_dropdown_id(unsigned type, const char *label, si
          || id == MENU_ENUM_LABEL_MENU_PIX16_BUTTON_STYLE
          || menu_setting_has_fixed_diagram_for(id, setting_type)
          || menu_setting_is_range_for(id, setting_type)
-         || (count >= 2 && count <= 6 && menu_setting_is_choice_for(id, setting_type)))
+         || (count >= 2 && count <= MENU_CHOICE_MAX && menu_setting_is_choice_for(id, setting_type)))
       return id;
    return MSG_UNKNOWN;
 }
@@ -8751,11 +8756,12 @@ void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
    else if (menu_setting_is_choice_for(id, s->type))
    {
       unsigned i, count = entry->dropdown_count, index = entry->idx;
-      if (index >= count || count > 6)
+      int pitch = count <= 6 ? 5 : count == 7 ? 4 : 3;
+      if (index >= count || count > MENU_CHOICE_MAX)
          return;
-      x -= (int)(count * 5 - 1) * u / 2;
-      for (i = 0; i < count; i++, x += 5 * u)
-         rect(ctx, dims, x, y - (i == index ? 3 : 1) * u, 4 * u,
+      x -= ((int)count * pitch - 1) * u / 2;
+      for (i = 0; i < count; i++, x += pitch * u)
+         rect(ctx, dims, x, y - (i == index ? 3 : 1) * u, (pitch - 1) * u,
                (i == index ? 7 : 3) * u, i == index ? color : idle);
    }
    else if (id == MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE
@@ -9165,10 +9171,10 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       {
          unsigned w = style == MENU_METER_THUMB ? step - 2 * h :
                style == MENU_METER_LINE ? (i == index ? step - h : 2 * h) : 3 * h;
-         unsigned height = style == MENU_METER_LINE ? h : 2 * h;
+         unsigned height = (i == index ? 5 : 2) * h;
          gfx_display_set_alpha(rgba, i == index ? alpha : alpha * 0.3f);
          gfx_display_draw_quad(disp, userdata, dims,
-               x + (int)(i * step + (step - w) / 2), y,
+               x + (int)(i * step + (step - w) / 2), y - (int)height / 2,
                VIDEO_SCALE_PACK(w, height), dims, rgba, NULL);
       }
       return;
