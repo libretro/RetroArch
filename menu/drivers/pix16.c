@@ -2041,7 +2041,9 @@ static void pix16_face_icon(pix16_t *pix, int x, int y,
    const uint8_t *g;
    uint16_t edge, body, c;
    static const uint8_t outer[10] = {2,1,0,0,0,0,0,0,1,2};
-   static const uint8_t inner[10] = {5,3,2,1,1,1,1,2,3,5};
+   static const uint8_t inner[10] = {
+      0, 0x3c, 0x7e, 0xff, 0xff, 0xff, 0xff, 0x7e, 0x3c, 0
+   };
    int left   = MAX(0, pix->clip_x0 - x);
    int right  = MIN(10, pix->clip_x1 - x);
    int top    = MAX(0, pix->clip_y0 - y);
@@ -2064,16 +2066,19 @@ static void pix16_face_icon(pix16_t *pix, int x, int y,
    else
       c = pix->conv(colors[face]);
 
-   /* Clip once and write each covered pixel once. The six mask bits
+   /* The fill mask covers columns 1 through 8. The six glyph bits
     * occupy columns 2 through 7 inside the rounded button. */
    for (r = top; r < bottom; r++)
    {
       uint16_t *row = pix->fb + (size_t)(y + r - pix->fb_y) * pix->fb_stride;
-      unsigned bits = (r >= 2 && r < 8) ? g[r - 2] : 0;
+      unsigned glyph = (r >= 2 && r < 8) ? g[r - 2] << 1 : 0;
+      unsigned fill = inner[r];
       int end = MIN(right, 10 - outer[r]);
       for (k = MAX(left, outer[r]); k < end; k++)
-         row[x + k - pix->fb_x] = (bits & (0x80u >> k)) ? c
-               : (k < inner[r] || k >= 10 - inner[r]) ? edge : body;
+      {
+         unsigned bit = 0x100u >> k;
+         row[x + k - pix->fb_x] = (glyph & bit) ? c : (fill & bit) ? body : edge;
+      }
    }
 }
 

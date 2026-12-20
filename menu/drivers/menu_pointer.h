@@ -89,14 +89,26 @@ static void menu_pointer_render(uint32_t *out)
     * and offsets the shadow by 9 texels. The last source column is 143,
     * so the last horizontal tap reaches column 161. */
    for (y = 90; y < 177; y++)
-      for (x = 93; x < 162; x++)
+   {
+      uint32_t *row = out + y * 192;
+      int end = 144;
+      /* Only nonempty spans and their 18-pixel tails need filtering. */
+      x = 93;
+      while (x < end && !row[x])
+         x++;
+      if (x == end)
+         continue;
+      while (!row[end - 1])
+         end--;
+      for (; x < end + 18; x++)
       {
-         uint32_t *p = out + y * 192 + x;
+         uint32_t *p = row + x;
          unsigned sum = weight[9] * (p[-9] >> 24);
          for (i = 0; i < 9; i++)
             sum += weight[i] * ((p[-i] >> 24) + (p[i - 18] >> 24));
          *p = (*p & 0xffffff00u) | ((sum + 128) >> 8);
       }
+   }
 
    /* Work upwards to restore each row after its last use. Composite
     * a quarter-opacity black shadow behind the antialiased edge. */

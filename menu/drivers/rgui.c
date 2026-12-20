@@ -28,6 +28,7 @@
 #include <string/stdstring.h>
 #include <memalign.h>
 #include <lists/file_list.h>
+#include <compat/intrinsics.h>
 #include <compat/strl.h>
 #include <compat/posix_string.h>
 #include <encodings/utf.h>
@@ -6807,13 +6808,33 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
          top+size > (int)VIDEO_SCALE_H(dims))
       return false;
    rows = menu_media_icon_rows(icon);
-   for (y = 0; y < size; y++)
+   if (size == 16)
    {
-      unsigned bits = rows[y*16/size];
-      uint16_t *row = rgui->frame_buf.data + (top+y)*rgui->frame_buf.stride;
+      for (y = 0; y < 16; y++)
+      {
+         unsigned bits = rows[y];
+         uint16_t *row = rgui->frame_buf.data + (top+y)*rgui->frame_buf.stride + left;
+         while (bits)
+         {
+            row[compat_ctz(bits)] = color;
+            bits &= bits - 1;
+         }
+      }
+   }
+   else
+   {
+      /* Both axes use the same nearest-neighbour samples. */
+      uint8_t sample[16];
       for (x = 0; x < size; x++)
-         if (bits & (1u << (x*16/size)))
-            row[left+x] = color;
+         sample[x] = (uint8_t)(x * 16 / size);
+      for (y = 0; y < size; y++)
+      {
+         unsigned bits = rows[sample[y]];
+         uint16_t *row = rgui->frame_buf.data + (top+y)*rgui->frame_buf.stride + left;
+         for (x = 0; x < size; x++)
+            if (bits & (1u << sample[x]))
+               row[x] = color;
+      }
    }
    return true;
 }
