@@ -55,6 +55,9 @@ static float hint_scale;
 static unsigned context_action_calls;
 static unsigned description_lines;
 static bool description_audit, description_tail;
+static bool dialog_audit;
+static unsigned dialog_rules, dialog_panels;
+static uint32_t dialog_ink;
 static unsigned sublabel_draws;
 static bool sublabel_unicode;
 static float sublabel_y;
@@ -155,6 +158,16 @@ void xmb_test_draw_quad(gfx_display_t *display, void *data, unsigned video_dims,
       }
       surface_calls++;
    }
+   if (dialog_audit)
+   {
+      CHECK(x >= 0 && y >= 0 && x + (int)VIDEO_SCALE_W(dims) <= (int)VIDEO_SCALE_W(video_dims)
+            && y + (int)VIDEO_SCALE_H(dims) <= (int)VIDEO_SCALE_H(video_dims),
+            "dialog geometry stays on screen");
+      if (VIDEO_SCALE_H(dims) <= 2)
+         dialog_rules++;
+      else if (VIDEO_SCALE_H(dims) > 40)
+         dialog_panels++;
+   }
    quad_calls++;
    if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims) || ref_dims != video_dims)
       invalid_quads++;
@@ -226,6 +239,8 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
+   if (dialog_audit && *text)
+      CHECK(color == dialog_ink, "dialog body and labels use contrasting ink");
    if (text == glow_title)
    {
       glow_total++;
@@ -1884,7 +1899,7 @@ static void xmb_test_dialog_icon_draw(gfx_display_ctx_draw_t *draw,
       if (fabsf(draw->coords->color[i] - (i % 4 == 3 && audit->calls == 1
                   ? 1.0f : audit->expected[i % 4])) > 0.00001f)
          visible = false;
-   CHECK(visible, "dialog fallback guides use dark high-contrast ink independently of theme");
+   CHECK(visible, "dialog fallback guides match the contrasting ink independently of theme");
    CHECK(draw->pipeline_id == 0, "dialog fallback guides bypass plastic shaders");
 }
 
@@ -1910,7 +1925,7 @@ static void xmb_test_dialog_contrast(void)
    struct retro_keybind *cancel = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_B);
    uint64_t saved_accept = accept->joykey;
    uint64_t saved_cancel = cancel->joykey;
-   unsigned theme, inverted, plastic, named, i;
+   unsigned theme, inverted, plastic, named, layout, i;
    CHECK(saved && xmb, "allocate isolated dialog contrast fixture");
    if (!saved || !xmb)
    {
@@ -1947,11 +1962,16 @@ static void xmb_test_dialog_contrast(void)
    for (i = 0; i < 3; i++)
       audit.expected[i] = 68.0f / 255.0f;
    audit.expected[3] = 1;
+   for (layout = 0; layout < 2; layout++)
    for (theme = 0; theme < XMB_THEME_LAST; theme++)
    for (inverted = 0; inverted < 2; inverted++)
    for (plastic = 0; plastic < 2; plastic++)
    for (named = 0; named < 2; named++)
    {
+      xmb->use_ps3_layout = layout != 0;
+      dialog_ink = layout ? 0xffffffff : 0x444444ff;
+      for (i = 0; i < 3; i++)
+         audit.expected[i] = layout ? 1 : 68.0f / 255.0f;
       menu->dialog_st.button_count = named ? 2 : 0;
       menu->dialog_st.button_highlight = named ? 0 : 1;
       audit.expected[3] = named ? 0.75f : 1;
@@ -1959,13 +1979,68 @@ static void xmb_test_dialog_contrast(void)
       video.menu.flags = plastic ? VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE : 0;
       for (i = 0; i < 16; i++)
          xmb->item_color_base[i] = i % 4 == 3 ? 1 : inverted ? 0 : 1;
-      audit.calls = 0;
+      audit.calls = dialog_rules = dialog_panels = 0;
+      dialog_audit = true;
       xmb_render_messagebox_internal(&audit, &video, display, &backend,
             video.dims, xmb, "Press again to quit...", false, &matrix);
+      dialog_audit = false;
+      CHECK(dialog_rules == (layout ? 2U : 0U) && dialog_panels == (layout ? 0U : 1U),
+            "PS3 uses thin rules and PSP retains its panel");
       CHECK(audit.calls == 2, "Quit renders both guides without extra material passes");
       for (i = 0; i < 16; i++)
          CHECK(xmb->item_color_base[i] == (i % 4 == 3 ? 1 : inverted ? 0 : 1),
                "dialog rendering leaves menu icon colors untouched");
+   }
+   dialog_ink = 0x444444ff;
+   for (i = 0; i < 3; i++)
+      audit.expected[i] = 68.0f / 255.0f;
+   audit.calls = dialog_rules = dialog_panels = 0;
+   dialog_audit = true;
+   xmb_render_messagebox_internal(&audit, &video, display, &backend,
+         video.dims, xmb, "Name\nvalue", true, &matrix);
+   dialog_audit = false;
+   CHECK(!dialog_rules && dialog_panels == 1,
+         "PS3 text entry retains its light panel and dark ink");
+   menu->dialog_st.confirm_cmd = 0;
+   menu->dialog_st.button_count = 0;
+   dialog_ink = 0xffffffff;
+   dialog_rules = dialog_panels = 0;
+   dialog_audit = true;
+   xmb_render_messagebox_internal(&audit, &video, display, &backend,
+         video.dims, xmb, "Updating database...\n50%", false, &matrix);
+   dialog_audit = false;
+   CHECK(dialog_rules == 2 && !dialog_panels,
+         "informational and progress text use the same PS3 rule treatment");
+   for (i = 0; i < 3; i++)
+   {
+      video.dims = i == 0 ? VIDEO_SCALE_PACK(320,480)
+         : i == 1 ? VIDEO_SCALE_PACK(640,480) : VIDEO_SCALE_PACK(1920,1080);
+      dialog_rules = dialog_panels = 0;
+      dialog_audit = true;
+      xmb_render_messagebox_internal(&audit, &video, display, &backend,
+            video.dims, xmb, "Please wait...", false, &matrix);
+      dialog_audit = false;
+      CHECK(dialog_rules == 2 && !dialog_panels,
+            "PS3 message rules fit portrait, standard and widescreen dimensions");
+   }
+   {
+      size_t length = sizeof(xmb->box_wrap.text) + 32;
+      char *large = (char*)malloc(length);
+      CHECK(large != NULL, "allocate oversized dialog fixture");
+      if (large)
+      {
+         memset(large, 'a', length - 1);
+         large[length - 1] = '\0';
+         xmb_render_messagebox_internal(&audit, &video, display, &backend,
+               video.dims, xmb, large, false, &matrix);
+         CHECK(!xmb->box_wrap.len,
+               "oversized dialogs invalidate borrowed line slots after uncached wrapping");
+         free(large);
+         xmb_render_messagebox_internal(&audit, &video, display, &backend,
+               video.dims, xmb, "Please wait...", false, &matrix);
+         CHECK(xmb->box_wrap.len && !strcmp(xmb->box_wrap.lines[0], "Please wait..."),
+               "cached dialog lines rebuild after oversized text retires");
+      }
    }
    display->dispctx = saved_backend;
    memcpy(&menu->dialog_st, saved, sizeof(*saved));

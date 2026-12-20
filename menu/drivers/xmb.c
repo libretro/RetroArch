@@ -1653,19 +1653,28 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
    int stack_h                         = 0;
    bool text_only                      = menu_st->legend_pointer;
    bool stacked                        = false;
-   bool input_dialog_display_kb        = false;
+   bool input_dialog_display_kb        = menu_input_dialog_get_display_kb();
+   bool ps3_dialog                     = xmb->use_ps3_layout
+         && !draw_caret && !input_dialog_display_kb;
+   uint32_t text_color                  = ps3_dialog ? 0xffffffff : 0x444444ff;
    unsigned rule_line                  = 0;
    bool add_row                        = false;
    bool heading                        = false;
    size_t wrapped_len                  = 0;
    size_t msg_len                      = strlen(message);
    char wrapped_buf[MENU_LABEL_MAX_LENGTH];
-   char *lines_buf[512];
    char *wrapped_message               = wrapped_buf;
-   char **lines                        = lines_buf;
+   char **lines                        = xmb->box_wrap.lines;
    bool keep_wrap                      = false;
    uint32_t font_generation            = 0;
    char *start, *nl, *end;
+
+   if (ps3_dialog)
+      for (i = 0; i < 16; i += 4)
+      {
+         selection_color[i] = selection_color[i + 1] = selection_color[i + 2] = 1;
+         selection_color[i + 3] = 0.12f;
+      }
 
    menu_dialog_get_buttons(menu_st, &buttons);
    /* The input dialog's label is no heading */
@@ -1758,6 +1767,10 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          longest_width = xmb->box_wrap.longest_width;
       }
    }
+
+   /* Uncached text borrows the cache's line slots only for this draw. */
+   if (!keep_wrap)
+      xmb->box_wrap.len = 0;
 
    if (!line_count)
    {
@@ -1858,7 +1871,6 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
       }
    }
 
-   input_dialog_display_kb = menu_input_dialog_get_display_kb();
    line_height             = xmb->font->size * 1.30f;
    y_position              = (input_dialog_display_kb)
                            ? video_height / 4 : video_height / 2;
@@ -2005,7 +2017,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
 
    /* The box's slices in one blend group; quads blend on their own and
     * are gathered into one strip ahead of the text */
-   if (     !xmb->assets_missing
+   if (     (!ps3_dialog && !xmb->assets_missing)
          || (input_dialog_display_kb
             && input_driver_keyboard_textbox_focus() && line_count > 1))
    {
@@ -2051,7 +2063,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
       gfx_display_blend_end(dispctx, userdata);
    }
 
-   if (xmb->assets_missing)
+   if (!ps3_dialog && xmb->assets_missing)
    {
       /* Fallback background without assets */
       float frame_color[16]                  = {
@@ -2073,6 +2085,25 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
             video_dims,
             frame_color,
             NULL);
+   }
+
+   if (ps3_dialog)
+   {
+      float rule_color[16] = {
+         1, 1, 1, 0.55f, 1, 1, 1, 0.55f,
+         1, 1, 1, 0.55f, 1, 1, 1, 0.55f
+      };
+      int inset = MIN((int)(xmb->margins_dialog * 2), (int)video_width / 4);
+      int thickness = MAX(1, (int)xmb->last_scale_factor);
+      int top = MIN((int)video_height - thickness,
+            MAX(0, slice_y - (int)(xmb->margins_slice * xmb->last_scale_factor)));
+      int bottom = MIN((int)video_height - thickness, top + slice_h);
+      gfx_display_draw_quad(p_disp, userdata, video_dims, inset, top,
+            VIDEO_SCALE_PACK(video_width - inset * 2, thickness),
+            video_dims, rule_color, NULL);
+      gfx_display_draw_quad(p_disp, userdata, video_dims, inset, bottom,
+            VIDEO_SCALE_PACK(video_width - inset * 2, thickness),
+            video_dims, rule_color, NULL);
    }
 
    if (draw_selection)
@@ -2098,7 +2129,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          menu_dialog_draw_path_underline(menu_st, &firmware_line_state,
                lines[i], xmb->font, p_disp, userdata, video_dims,
                x - (longest_width / 2.0), y + ((row + 0.85) * line_height),
-               0x444444ff);
+               text_color);
       }
 
       if (rule_line)
@@ -2110,6 +2141,10 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
                0.27f, 0.27f, 0.27f, 1.0f,
                0.27f, 0.27f, 0.27f, 1.0f,
          };
+
+         if (ps3_dialog)
+            for (i = 0; i < 16; i += 4)
+               rule_color[i] = rule_color[i + 1] = rule_color[i + 2] = 1;
 
          gfx_display_draw_quad(
                p_disp,
@@ -2132,7 +2167,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          gfx_display_draw_text(xmb->font, msg,
                x - (longest_width / 2.0),
                y + ((row + 0.85) * line_height),
-               video_dims, 0x444444ff,
+               video_dims, text_color,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
    }
 
@@ -2252,12 +2287,12 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
                && (icon = menu_button_draw_legend(NULL, p_disp, userdata, xmb->font2,
                      menu_dialog_button_action(buttons.icon[b]),
                      row_y + dy + icon_padding, icon_x, label_y + dy, legend_width, video_dims,
-                     0x444444ff, textures)) != XMB_TEXTURE_LAST)
+                     text_color, textures)) != XMB_TEXTURE_LAST)
          {
-            /* Match the dialog's dark text, independently of menu icons. */
+            /* Match the dialog ink, independently of menu icons. */
             for (i = 0; i < 16; i += 4)
             {
-               col[i] = col[i + 1] = col[i + 2] = 68.0f / 255.0f;
+               col[i] = col[i + 1] = col[i + 2] = ps3_dialog ? 1.0f : 68.0f / 255.0f;
                col[i + 3] = buttons.icon[b] == MENU_DIALOG_ICON_OK_DIM ? 0.75f : 1.0f;
             }
             xmb_draw_icon(
@@ -2290,7 +2325,7 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
                label_x,
                label_y + dy,
                video_dims,
-               0x444444ff,
+               text_color,
                TEXT_ALIGN_LEFT,
                1.0f,
                false,
@@ -12441,7 +12476,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             && !(   video_info->menu.backdrop_blur
                  && gfx_display_draw_blur(p_disp, userdata,
                     video_info->dims, 0, 0, video_info->dims,
-                    dark / 0.75f, dark * 0.6f)))
+                    dark / 0.75f, dark * (xmb->use_ps3_layout
+                       && !input_dialog_display_kb ? 0.85f : 0.6f))))
          xmb_draw_dark_layer(xmb, p_disp, dispctx,
                userdata, video_info->dims, dark);
       if (xmb->font && *box)
