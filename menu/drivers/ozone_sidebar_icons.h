@@ -4,11 +4,12 @@
 #ifndef OZONE_SIDEBAR_ICONS_H
 #define OZONE_SIDEBAR_ICONS_H
 
+#include "menu_icon_size.h"
 #include "menu_core_platform.h"
 #include "menu_icon_raster.h"
 
 /* Rotate a local shape around the centre of the icon. */
-static void ozone_icon_radial(uint32_t *p, const ozone_point_t *v,
+static MENU_ICON_GCC_SIZE void ozone_icon_radial(uint32_t *p, const ozone_point_t *v,
       unsigned count, unsigned copies, bool erase)
 {
    unsigned i, j;
@@ -30,7 +31,7 @@ static void ozone_icon_radial(uint32_t *p, const ozone_point_t *v,
 }
 
 /* Round the joins in the same coverage mask as the outline. */
-static void ozone_icon_face(uint32_t *p, const ozone_point_t *v,
+static MENU_ICON_GCC_SIZE void ozone_icon_face(uint32_t *p, const ozone_point_t *v,
       unsigned count, double radius)
 {
    ozone_icon_polygon(p,v,count,false);
@@ -130,7 +131,7 @@ enum ozone_entry_shape
    OZONE_SHAPE_LAST
 };
 
-static unsigned ozone_entry_shape(unsigned id)
+static MENU_ICON_GCC_SIZE unsigned ozone_entry_shape(unsigned id)
 {
    switch (id)
    {
@@ -372,7 +373,7 @@ static unsigned ozone_entry_shape(unsigned id)
 
 /* Each direction uses the same local coordinates. Positive y points
  * away from the centre, positive x across the face of the control. */
-static ozone_point_t ozone_pad_point(unsigned dir, double x, double y)
+static MENU_ICON_GCC_SIZE ozone_point_t ozone_pad_point(unsigned dir, double x, double y)
 {
    static const ozone_point_t axis[] = {{0,-1},{0,1},{-1,0},{1,0}};
    ozone_point_t v;
@@ -381,7 +382,7 @@ static ozone_point_t ozone_pad_point(unsigned dir, double x, double y)
    return v;
 }
 
-static void ozone_pad_line(uint32_t *p, unsigned dir,
+static MENU_ICON_GCC_SIZE void ozone_pad_line(uint32_t *p, unsigned dir,
       double x, double y, double u, double v, double radius)
 {
    ozone_point_t a = ozone_pad_point(dir,x,y);
@@ -389,7 +390,7 @@ static void ozone_pad_line(uint32_t *p, unsigned dir,
    ozone_icon_stroke(p,a.x,a.y,b.x,b.y,radius);
 }
 
-static void ozone_input_mask(uint32_t *p, unsigned icon)
+static MENU_ICON_GCC_SIZE void ozone_input_mask(uint32_t *p, unsigned icon)
 {
    unsigned i;
    switch (icon)
@@ -582,7 +583,7 @@ static void ozone_input_mask(uint32_t *p, unsigned icon)
    }
 }
 /* A round-ended arc with shared inner and outer sample angles. */
-static void ozone_icon_arc(uint32_t *p, double radius, double half_width,
+static MENU_ICON_GCC_SIZE void ozone_icon_arc(uint32_t *p, double radius, double half_width,
       double start, double sweep)
 {
    ozone_point_t edge[82];
@@ -601,7 +602,7 @@ static void ozone_icon_arc(uint32_t *p, double radius, double half_width,
    OZ_POLY(edge,false);
 }
 
-static void ozone_quick_mask(uint32_t *p, unsigned icon)
+static MENU_ICON_GCC_SIZE void ozone_quick_mask(uint32_t *p, unsigned icon)
 {
    unsigned i;
    switch (icon)
@@ -740,7 +741,7 @@ static void ozone_quick_mask(uint32_t *p, unsigned icon)
 }
 
 /* Rounded teeth overlap the hub before the centre is punched out. */
-static void ozone_icon_gear(uint32_t *p, double x, double y,
+static MENU_ICON_GCC_SIZE void ozone_icon_gear(uint32_t *p, double x, double y,
       double radius, bool hollow)
 {
    unsigned i;
@@ -756,7 +757,7 @@ static void ozone_icon_gear(uint32_t *p, double x, double y,
       OZ_DISC(x,y,radius * 0.36,true);
 }
 
-static void ozone_settings_mask(uint32_t *p, unsigned icon)
+static MENU_ICON_GCC_SIZE void ozone_settings_mask(uint32_t *p, unsigned icon)
 {
    unsigned i;
    switch (icon)
@@ -875,7 +876,7 @@ static void ozone_settings_mask(uint32_t *p, unsigned icon)
    }
 }
 
-static unsigned ozone_system_shape(const char *name)
+static MENU_ICON_GCC_SIZE unsigned ozone_system_shape(const char *name)
 {
    unsigned platform = menu_playlist_icon_id(name);
    if (platform >= MENU_PLATFORM_COUNT)
@@ -883,7 +884,7 @@ static unsigned ozone_system_shape(const char *name)
    return platform ? OZ_SYS_CPC + platform - 1 : OZONE_SHAPE_LAST;
 }
 
-static unsigned ozone_core_shape(const char *display)
+static MENU_ICON_GCC_SIZE unsigned ozone_core_shape(const char *display)
 {
    unsigned platform = menu_core_art_platform(display);
    return platform ? OZ_SYS_CPC + platform - 1 : OZONE_SHAPE_LAST;
@@ -891,7 +892,7 @@ static unsigned ozone_core_shape(const char *display)
 
 #undef OZ_CONTOUR
 
-static void ozone_sidebar_mask(uint32_t *p, unsigned icon)
+static MENU_ICON_GCC_SIZE void ozone_sidebar_mask(uint32_t *p, unsigned icon)
 {
    unsigned i;
    if (icon >= OZ_SYS_CPC && icon != OZONE_SHAPE_LAST)

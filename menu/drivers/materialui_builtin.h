@@ -2,6 +2,7 @@
 #define MATERIALUI_BUILTIN_H
 
 #include <math.h>
+#include "menu_icon_size.h"
 #include "menu_pointer.h"
 
 /* Fixed MaterialUI textures. Most are 192px white alpha masks tinted
@@ -18,12 +19,10 @@
 #else
 #define MUI_ICON_ATTR __attribute__((__minsize__, __noinline__))
 #endif
-#elif defined(__GNUC__) && !defined(__clang__) && __has_attribute(__optimize__)
-#define MUI_ICON_ATTR __attribute__((__optimize__("Os")))
 #endif
 #endif
 #ifndef MUI_ICON_ATTR
-#define MUI_ICON_ATTR
+#define MUI_ICON_ATTR MENU_ICON_GCC_SIZE
 #endif
 
 #define MUI_ICON_SIDE 192
