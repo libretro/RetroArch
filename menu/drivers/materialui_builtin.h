@@ -1784,6 +1784,57 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_CAMERA)
+   {
+      mui_icon_category_clear(pixels);
+      /* The rounded body and lens share a centre at (32, 35). */
+      for (y = 0; y < 19; y++)
+      {
+         uint32_t *row = pixels + (35 + y) * 64;
+         for (x = 0; x < 25; x++)
+         {
+            unsigned coverage = 4;
+            int sx, sy;
+            if (x < 13 && y < 13)
+            {
+               coverage = 0;
+               for (sy = 1; sy < 4; sy += 2)
+                  for (sx = 1; sx < 4; sx += 2)
+                  {
+                     int dx = 4 * x + sx;
+                     int dy = 4 * y + sy;
+                     int r2 = dx * dx + dy * dy;
+                     coverage += r2 <= 32 * 32 || r2 >= 52 * 52;
+                  }
+            }
+            else if (x >= 21 && y >= 15)
+            {
+               coverage = 0;
+               for (sy = 1; sy < 4; sy += 2)
+                  for (sx = 1; sx < 4; sx += 2)
+                  {
+                     int dx = 4 * (x - 21) + sx;
+                     int dy = 4 * (y - 15) + sy;
+                     coverage += dx * dx + dy * dy <= 16 * 16;
+                  }
+            }
+            row[31 - x] = row[32 + x] =
+                  0x00ffffffu | ((coverage * 255 / 4) << 24);
+         }
+         memcpy(pixels + (34 - y) * 64 + 7, row + 7, 50 * sizeof(*row));
+      }
+      /* The raised viewfinder widens by one pixel per side per row.
+       * Its sloping edges include three of the four samples. */
+      for (y = 10; y < 16; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         int width = y - 2;
+         memset(row + 32 - width, 0xff, 2 * width * sizeof(*row));
+         row[31 - width] = row[32 + width] = 0xbfffffffu;
+      }
+      return;
+   }
+
    if (id == MUI_TEXTURE_POWER_MANAGEMENT)
    {
       mui_icon_category_clear(pixels);
@@ -2253,7 +2304,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 #endif
          rows = 32;
          /* fall through */
-      case MUI_TEXTURE_CAMERA:
 #ifdef HAVE_CHEEVOS
       case MUI_TEXTURE_ACHIEVEMENTS:
 #endif
@@ -2340,18 +2390,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (ax < 60 && dy >= 80 && dy < 100);
                }
 #endif
-               else if (id == MUI_TEXTURE_CAMERA)
-               {
-                  /* Rounded body, raised viewfinder and a cutout around the lens. */
-                  int ax = abs(dx);
-                  int cy = dy - 12;
-                  int r2 = dx * dx + cy * cy;
-                  int u = ax > 84 ? ax - 84 : 0;
-                  int v = abs(cy) > 60 ? abs(cy) - 60 : 0;
-                  coverage += (u * u + v * v <= 16 * 16 && r2 >= 52 * 52)
-                        || r2 <= 32 * 32
-                        || (dy >= -88 && dy < -64 && ax <= 120 + dy);
-               }
             }
          row[x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
       }
