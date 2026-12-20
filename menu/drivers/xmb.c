@@ -760,9 +760,10 @@ static const float xmb_selection_halo[12][3] = {
    {-1.8f, 1.8f, 0.03f}, {1.8f, 1.8f, 0.03f}
 };
 
-/* Separable Gaussian weights for the selected title's wider halo. */
-static const float xmb_title_halo[5] = {
-   0.0545f, 0.2442f, 0.4026f, 0.2442f, 0.0545f
+/* A broad, low-opacity bloom leaves the title's original strokes crisp.
+ * Static separable weights keep this path available to every font backend. */
+static const float xmb_title_halo[7] = {
+   0.0290f, 0.1038f, 0.2232f, 0.2880f, 0.2232f, 0.1038f, 0.0290f
 };
 
 /* Constant color templates — safe to share across threads.
@@ -1543,16 +1544,16 @@ static void xmb_draw_text_internal(
    if (selected && xmb->use_ps3_layout)
    {
       int row, column;
-      float radius = MAX(1.0f, xmb->font_size * scale_factor / 16.0f);
+      float radius = MAX(1.0f, xmb->font_size * scale_factor / 12.0f);
       float foreground_alpha = color_hp[3];
-      for (row = -2; row <= 2; row++)
-         for (column = -2; column <= 2; column++)
+      for (row = -3; row <= 3; row++)
+         for (column = -3; column <= 3; column++)
          {
             uint32_t halo;
             if (!row && !column)
                continue;
-            color_hp[3] = foreground_alpha * xmb_title_halo[row + 2]
-                  * xmb_title_halo[column + 2] * 3.0f;
+            color_hp[3] = foreground_alpha * xmb_title_halo[row + 3]
+                  * xmb_title_halo[column + 3] * 2.0f;
             halo = (color & 0xffffff00) | (unsigned)(color_hp[3] * 255);
             gfx_display_draw_text_hp(font, str,
                   x + column * radius, y + row * radius,

@@ -39,7 +39,7 @@ static unsigned glow_draws, glow_total;
 static bool glow_last_shadow;
 static bool glow_audit;
 static const char *glow_title;
-static float glow_alpha, glow_radius;
+static float glow_alpha, glow_radius, glow_energy, glow_spread;
 static unsigned glow_red, glow_green, glow_blue;
 static unsigned parent_icon_draws, passive_icon_draws, back_arrow_draws;
 static float parent_icon_x, passive_icon_x, back_arrow_alpha;
@@ -235,20 +235,21 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
             && fabsf(rgba[1] - glow_green / 255.0f) < 0.0001f
             && fabsf(rgba[2] - glow_blue / 255.0f) < 0.0001f,
             "title halo retains the foreground theme color");
-      if (sample < 24)
+      if (sample < 48)
       {
-         unsigned cell = sample < 12 ? sample : sample + 1;
-         int row = (int)(cell / 5) - 2;
-         int column = (int)(cell % 5) - 2;
-         float weight = xmb_title_halo[row + 2] * xmb_title_halo[column + 2] * 3.0f;
-         CHECK(!shadows && fabsf(rgba[3] - glow_alpha * weight) < 0.0001f,
-               "title halo samples use a soft Gaussian falloff with no shadow");
+         unsigned cell = sample < 24 ? sample : sample + 1;
+         int row = (int)(cell / 7) - 3;
+         int column = (int)(cell % 7) - 3;
+         glow_energy += rgba[3];
+         glow_spread += rgba[3] * ((x - 100) * (x - 100) + (y - 200) * (y - 200));
+         CHECK(!shadows && rgba[3] > 0 && rgba[3] < glow_alpha * 0.13f,
+               "individual bloom samples stay faint without a hard outline or shadow");
          CHECK(fabsf(x - (100 + column * glow_radius)) < 0.0001f
                && fabsf(y - (200 + row * glow_radius)) < 0.0001f,
                "title halo spreads symmetrically beyond the letter edges");
       }
       else
-         CHECK(sample == 24 && x == 100 && y == 200 && rgba[3] == glow_alpha,
+         CHECK(sample == 48 && x == 100 && y == 200 && rgba[3] == glow_alpha,
                "the crisp title is drawn last at its original position and opacity");
    }
    if (text == hint_name)
@@ -1031,7 +1032,7 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb_draw_category_caption(xmb, &video, false, 1, 200, 80, 1);
    CHECK(caption_draws == 0, "passive categories have no caption");
    xmb_draw_category_caption(xmb, &video, false, 0, 200, 80, 1);
-   CHECK(caption_draws == (xmb->use_ps3_layout ? 25u : 1u) && caption_borrowed && caption_x >= 8 && caption_y > 80 && caption_y < 120,
+   CHECK(caption_draws == (xmb->use_ps3_layout ? 49u : 1u) && caption_borrowed && caption_x >= 8 && caption_y > 80 && caption_y < 120,
          "active caption is centered below its icon without copying fitting text");
    expected_caption = "A very long localized category with UTF-8 \xe6\x97\xa5\xe6\x9c\xac";
    caption_field = 0;
@@ -2308,7 +2309,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    caption_draws = value_requests = 0;
    caption_borrowed = false;
    xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
-   CHECK(caption_draws == (xmb->use_ps3_layout ? 25u : 1u) && caption_borrowed && !*xmb->draw_entry.path,
+   CHECK(caption_draws == (xmb->use_ps3_layout ? 49u : 1u) && caption_borrowed && !*xmb->draw_entry.path,
          "options borrow the live list caption without copying it to entry scratch");
    CHECK(value_requests == 0, "caption-only options do not request unused values");
    MENU_ENTRY_INITIALIZE(xmb->draw_entry);
@@ -2321,7 +2322,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    caption_draws = 0;
    caption_borrowed = false;
    xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
-   CHECK(caption_draws == (xmb->use_ps3_layout ? 25u : 1u) && caption_borrowed
+   CHECK(caption_draws == (xmb->use_ps3_layout ? 49u : 1u) && caption_borrowed
          && string_is_equal(expected_caption, "Generated options caption"),
          "generated options captions still draw from resolver-owned scratch");
    cbs.action_label = NULL;
@@ -2333,7 +2334,7 @@ static void xmb_test_context_captions(xmb_handle_t *xmb)
    caption_draws = 0;
    caption_borrowed = false;
    xmb_draw_context_panel(xmb, &video, false, NULL, disp_get_ptr(), &list, 0, NULL);
-   CHECK(caption_draws == (xmb->use_ps3_layout ? 25u : 1u) && caption_borrowed
+   CHECK(caption_draws == (xmb->use_ps3_layout ? 49u : 1u) && caption_borrowed
          && string_is_equal(expected_caption, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTIONS)),
          "empty-path core options retain their generated localized caption");
    row.type = FILE_TYPE_PLAYLIST_ENTRY;
@@ -2676,7 +2677,7 @@ static void xmb_test_selection_glow(void)
    video.dims = VIDEO_SCALE_PACK(1280,720);
    glow_title = "glow-title";
    glow_alpha = handle.alpha;
-   glow_radius = 3.0f;
+   glow_radius = 4.0f;
    for (theme = 0; theme < 22; theme++)
       for (ink = 0; ink < 2; ink++)
       {
@@ -2685,11 +2686,16 @@ static void xmb_test_selection_glow(void)
          glow_green = video.menu.font_color_green = ink ? 255 : 0;
          glow_blue = video.menu.font_color_blue = ink ? 255 : 0;
          glow_draws = 0;
+         glow_energy = glow_spread = 0;
          glow_audit = true;
          xmb_draw_text_internal(true, &handle, &video, glow_title,
                100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, true);
          glow_audit = false;
-         CHECK(glow_draws == 25, "selected PS3 title has a bounded halo and crisp foreground");
+         CHECK(glow_draws == 49, "selected PS3 title has a bounded halo and crisp foreground");
+         CHECK(glow_energy > 1.75f * glow_alpha && glow_energy < 1.9f * glow_alpha,
+               "bloom distributes limited opacity across the entire halo");
+         CHECK(glow_spread > 60 * glow_energy && glow_spread < 66 * glow_energy,
+               "bloom has a broad falloff instead of concentrating on the strokes");
       }
    glow_total = 0;
    xmb_draw_text_internal(true, &handle, &video, glow_title,
