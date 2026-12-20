@@ -637,7 +637,7 @@ int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
             return intfstream_buffered_loan(intf, p, len, ptr);
          }
       case INTFSTREAM_MEMORY:
-         return memstream_view(&intf->u.memory, len, ptr);
+         return memstream_view_internal(&intf->u.memory, len, ptr);
       default:
          break;
    }

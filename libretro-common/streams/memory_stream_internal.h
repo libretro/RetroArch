@@ -84,6 +84,22 @@ static INLINE int64_t memstream_seek_internal(memstream_t *stream, int64_t offse
    return -1;
 }
 
+static INLINE int64_t memstream_view_internal(memstream_t *stream, uint64_t len,
+      const uint8_t **ptr)
+{
+   uint64_t avail;
+   if (!stream || stream->ptr >= stream->size)
+      return 0;
+   avail = stream->size - stream->ptr;
+   if (len > avail)
+      len = avail;
+   *ptr         = stream->buf + stream->ptr;
+   stream->ptr += len;
+   if (stream->ptr > stream->max_ptr)
+      stream->max_ptr = stream->ptr;
+   return (int64_t)len;
+}
+
 /* The caller must supply at least one byte. For short fields, fixed-size
  * copies from the two ends cover the field without reading beyond it.
  * The stores may overlap each other and write the same bytes. */
