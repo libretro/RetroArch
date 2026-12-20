@@ -21366,8 +21366,11 @@ static bool menu_displaylist_ctl_internal(
                                     count++;
                                  }
 
+                                 /* Match the indexed selection at zero instead of
+                                  * accumulating a negative rounding residue. */
+                                 next = setting->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
+                                       ? min + (float)count * step : i + step;
                                  /* A positive step may round away at this magnitude. */
-                                 next = i + step;
                                  if (next <= i)
                                     break;
                                  i = next;

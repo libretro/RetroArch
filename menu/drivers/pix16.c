@@ -3165,10 +3165,14 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
          if (menu_setting_is_deadzone(entry->enum_idx))
             menu_deadzone_tick(entry->enum_idx, &travel, pix, 0,
                   x - 36, y + 3, 1, color, pix16_diagram_rect);
-         if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
-            pix16_fill(pix, x - 21, y + 1, 1, 5, color);
          for (i = 0; i < 32; i += 4)
             pix16_fill(pix, x - 36 + (int)i, y + 3, 2, 1, color);
+         if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+         {
+            menu_sensitivity_draw(&travel, pix, 0, x - 36, y + 3, 32, 2, 1,
+                  color, pix16_diagram_rect);
+            return 5;
+         }
          if (travel.end > travel.start)
             pix16_fill(pix, x - 36 + (int)travel.start, y + 2,
                   travel.end - travel.start, 3, color);

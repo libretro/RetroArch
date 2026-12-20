@@ -1311,6 +1311,7 @@ static INLINE bool menu_setting_has_diagram(const menu_entry_t *entry)
    return menu_setting_is_response(entry) || menu_setting_has_fixed_diagram(entry)
          || (entry->setting_type == ST_FLOAT
             && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD
+             || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
              || menu_setting_is_deadzone(entry->enum_idx)));
 }
 
@@ -1387,6 +1388,9 @@ static INLINE void menu_deadzone_tick(enum msg_hash_enums id,
    rect(ctx, dims, left + (int)pos, y - 2 * unit, stroke, 5 * unit, color);
 }
 
+void menu_sensitivity_draw(const menu_input_travel_t *travel, void *ctx,
+      unsigned dims, int x, int y, unsigned width, unsigned thumb, int unit,
+      uint32_t color, menu_grid_rect_t rect);
 void menu_axis_threshold_draw(void *ctx, unsigned dims, int x, int y,
       unsigned width, unsigned marker, unsigned thumb, int unit,
       uint32_t color, menu_grid_rect_t rect);

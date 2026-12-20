@@ -8545,6 +8545,19 @@ bool menu_setting_has_scale(const menu_entry_t *entry)
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
 }
 
+/* Zero projects above the track and the handle below it. At zero
+ * they coincide, even on a bitmap track with an odd travel span. */
+void menu_sensitivity_draw(const menu_input_travel_t *travel, void *ctx,
+      unsigned dims, int x, int y, unsigned width, unsigned thumb, int unit,
+      uint32_t color, menu_grid_rect_t rect)
+{
+   unsigned center = (width - thumb) / 2;
+   rect(ctx, dims, x + (int)center, y - 3 * unit, thumb, 2 * unit, color);
+   rect(ctx, dims, x + (int)travel->start, y - unit,
+         travel->end - travel->start, 3 * unit, color);
+   rect(ctx, dims, x + (int)travel->marker, y + 2 * unit, thumb, 2 * unit, color);
+}
+
 /* The vertical edge stays on the slider thumb, including at both ends. */
 void menu_axis_threshold_draw(void *ctx, unsigned dims, int x, int y,
       unsigned width, unsigned marker, unsigned thumb, int unit,
@@ -8763,6 +8776,12 @@ void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
          if (id == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD)
          {
             menu_axis_threshold_draw(ctx, dims, left, y, 30 * u, mark, 2 * u,
+                  u, color, rect);
+            return;
+         }
+         if (id == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+         {
+            menu_sensitivity_draw(&travel, ctx, dims, left, y, 30 * u, 2 * u,
                   u, color, rect);
             return;
          }
@@ -9058,12 +9077,18 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       gfx_display_draw_quad(disp, userdata, dims, x, y,
             VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);
       gfx_display_set_alpha(rgba, alpha);
-      if (zone)
+      if (zone || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
       {
          struct grid_gpu_ctx ctx;
          ctx.disp = disp;
          ctx.userdata = userdata;
          ctx.font = NULL;
+         if (!zone)
+         {
+            menu_sensitivity_draw(&travel, &ctx, dims, x, y, width, thumb, h,
+                  (color >> 8) | (color << 24), grid_gpu_rect);
+            return;
+         }
          menu_deadzone_tick(entry->enum_idx, &travel, &ctx, dims, x, y, h,
                (color >> 8) | (color << 24), grid_gpu_rect);
       }

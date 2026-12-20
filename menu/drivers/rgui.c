@@ -8206,20 +8206,22 @@ static void rgui_render(void *data, unsigned dims,
                            menu_deadzone_tick(entry->enum_idx, &travel, rgui,
                                  p_disp->framebuf_dims, left, mid, 1,
                                  entry_value_color, rgui_diagram_rect);
-                        if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
-                           rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
-                                 p_disp->framebuf_dims, left + (5 * cell - 1) / 2,
-                                 mid - 2, 1, 5, entry_value_color);
                         for (k = 0; k < 5 * cell; k += 2)
                            rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
                                  p_disp->framebuf_dims, left + k, mid, 1, 1, entry_value_color);
-                        if (travel.end > travel.start)
+                        if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY)
+                           menu_sensitivity_draw(&travel, rgui, p_disp->framebuf_dims,
+                                 left, mid, 5 * cell, 1, 1, entry_value_color, rgui_diagram_rect);
+                        else
+                        {
+                           if (travel.end > travel.start)
+                              rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                                    p_disp->framebuf_dims, left + travel.start, mid - 1,
+                                    travel.end - travel.start, 3, entry_value_color);
                            rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
-                                 p_disp->framebuf_dims, left + travel.start, mid - 1,
-                                 travel.end - travel.start, 3, entry_value_color);
-                        rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
-                              p_disp->framebuf_dims, left + MIN(travel.marker, 5 * cell - 1),
-                              mid - 3, 1, 7, entry_value_color);
+                                 p_disp->framebuf_dims, left + MIN(travel.marker, 5 * cell - 1),
+                                 mid - 3, 1, 7, entry_value_color);
+                        }
                      }
                   }
                   else if (scale_count)
