@@ -1629,20 +1629,26 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
    {
       size_t new_cap = (stream->cap > 0) ? stream->cap : 512;
       char *new_win;
-      /* Leave room for a partial line and terminator alongside
-       * a 4 KiB read. Resume power-of-two growth for longer lines. */
-      if (need > 2048 && need <= 4096 + 128)
-         new_cap = 4096 + 128;
-      else if (new_cap == 4096 + 128)
-         new_cap = 4096;
-      while (new_cap < need)
+      /* Keep a little headroom for the key, newline and NUL at
+       * each power of two. A 64 KiB value should not need a
+       * 128 KiB window just for its delimiters. */
+      if (need <= 2048)
       {
-         if (new_cap > ((size_t)-1) / 2)
-         {
-            stream->oom = true;
-            return false;
-         }
-         new_cap *= 2;
+         while (new_cap < need)
+            new_cap *= 2;
+      }
+      else if (need <= 4096 + 128)
+         new_cap = 4096 + 128;
+      else
+      {
+         /* Double the payload for fragmented input. A large
+          * single packet may already exceed that target. */
+         size_t payload = new_cap - 128;
+         new_cap = need;
+         if (payload <= ((size_t)-1 - 128) / 2 && payload * 2 > need)
+            new_cap = payload * 2;
+         if (new_cap <= (size_t)-1 - 128)
+            new_cap += 128;
       }
       if (!(new_win = (char*)realloc(stream->win, new_cap)))
       {

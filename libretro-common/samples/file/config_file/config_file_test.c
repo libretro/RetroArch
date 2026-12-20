@@ -2042,6 +2042,49 @@ static void test_config_quoted_values_round_trip(void)
    printf("[SUCCESS] %u quoted values round-trip\n", checked);
 }
 
+/* Grow past multiple window boundaries, then reuse the window
+ * for a second line after a split CRLF. */
+static void test_stream_window_growth(void)
+{
+   static const char tail[] = "\nend = 1";
+   static char text[sizeof("key = ") - 1 + 65536 + 1];
+   static const size_t chunks[] = { 511, 4096, 8192, 10000, sizeof(text) };
+   size_t i;
+   size_t prefix = sizeof("key = ") - 1;
+   memcpy(text, "key = ", prefix);
+   memset(text + prefix, 'x', 65536);
+   text[sizeof(text) - 1] = '\r';
+   for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++)
+   {
+      config_file_stream_t *stream = config_file_stream_new(NULL);
+      config_file_t *cfg;
+      char *value;
+      size_t pos = 0;
+      if (!stream)
+         abort();
+      while (pos < sizeof(text))
+      {
+         size_t n = sizeof(text) - pos;
+         if (n > chunks[i])
+            n = chunks[i];
+         if (!config_file_stream_push(stream, text + pos, n))
+            abort();
+         pos += n;
+      }
+      if (!config_file_stream_push(stream, tail, sizeof(tail) - 1))
+         abort();
+      cfg = config_file_stream_finish(stream);
+      if (!cfg || !config_get_entry(cfg, "end"))
+         abort();
+      value = config_take_string(cfg, "key");
+      config_file_free(cfg);
+      if (!value || strlen(value) != 65536
+            || memcmp(value, text + prefix, 65536))
+         abort();
+      free(value);
+   }
+}
+
 static void test_stream_large_packet(void)
 {
    static char text[32768];
@@ -2272,6 +2315,7 @@ int main(void)
    test_config_file_per_config_io();
    test_config_file_append_conf_tail_matrix();
    test_config_get_config_path_pathless();
+   test_stream_window_growth();
    test_stream_large_packet();
    test_config_file_pool_growth();
    test_config_file_sparse_hint();
