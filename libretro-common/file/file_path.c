@@ -1545,6 +1545,50 @@ static size_t path_copy_reference_name(char *s, size_t len,
    return name_len;
 }
 
+static size_t path_choose_reference(char *s, size_t len,
+      const char *abs_path, const char *ref_path)
+{
+   const char *trimmed_path, *trimmed_base;
+   int rel_slashes;
+   size_t _len;
+
+   /* Depth of the relative form: one '..' per directory left in the
+    * base past the common prefix, plus what remains of the path */
+   if (path_relative_split(abs_path, ref_path, &trimmed_path, &trimmed_base))
+   {
+      rel_slashes = get_pathname_num_slashes(trimmed_base)
+                  + get_pathname_num_slashes(trimmed_path);
+      /* A filename alone always wins, including ties. */
+      if (!rel_slashes)
+         return strlcpy(s, trimmed_path, len);
+   }
+   else
+   {
+      trimmed_path = abs_path;
+      trimmed_base = "";
+      rel_slashes = get_pathname_num_slashes(abs_path);
+   }
+
+   _len = fill_pathname_abbreviate_special(s, abs_path, len);
+
+   /* Use the shortest path, preferring the relative path */
+   if (rel_slashes <= get_pathname_num_slashes(s))
+      _len = path_relative_join(s, trimmed_path, trimmed_base, len);
+   return _len;
+}
+
+#ifdef UINTPTR_MAX
+/* Include the source terminator. Compare distances without forming
+ * pointers beyond either buffer. */
+static bool path_reference_disjoint(const char *s, size_t len,
+      const char *src, size_t n)
+{
+   uintptr_t out = (uintptr_t)s;
+   uintptr_t in  = (uintptr_t)src;
+   return out < in ? in - out >= len : out - in > n;
+}
+#endif
+
 /**
  * fill_pathname_abbreviated_or_relative:
  *
@@ -1562,7 +1606,6 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
       const char *in_refpath, const char *in_path, size_t len)
 {
    size_t _len;
-   int rel_slashes;
    const char *relative = NULL;
    const char *trimmed_path, *trimmed_base;
    char *paths, *abs_path, *ref_path;
@@ -1654,6 +1697,20 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    {
       size_t n = strlen(in_path);
       size_t m = strlen(in_refpath);
+#ifdef UINTPTR_MAX
+#ifdef _WIN32
+      const char other = '/';
+#else
+      const char other = '\\';
+#endif
+      /* Borrow native paths when neither can be overwritten by the
+       * intermediate abbreviation or the final relative path. */
+      if (n < PATH_MAX_LENGTH && m < PATH_MAX_LENGTH
+            && path_reference_disjoint(s, len, in_path, n)
+            && path_reference_disjoint(s, len, in_refpath, m)
+            && !strchr(in_path, other) && !strchr(in_refpath, other))
+         return path_choose_reference(s, len, in_path, in_refpath);
+#endif
       if (n >= PATH_MAX_LENGTH)
          n = PATH_MAX_LENGTH - 1;
       if (m >= PATH_MAX_LENGTH)
@@ -1712,32 +1769,7 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
       pathname_conform_slashes_to_os(ref_path);
    }
 
-   /* Depth of the relative form: one '..' per directory left in the
-    * base past the common prefix, plus what remains of the path */
-   if (path_relative_split(abs_path, ref_path, &trimmed_path, &trimmed_base))
-   {
-      rel_slashes = get_pathname_num_slashes(trimmed_base)
-                  + get_pathname_num_slashes(trimmed_path);
-      /* A filename alone always wins, including ties. */
-      if (!rel_slashes)
-      {
-         _len = strlcpy(s, trimmed_path, len);
-         free(paths);
-         return _len;
-      }
-   }
-   else
-   {
-      trimmed_path = abs_path;
-      trimmed_base = "";
-      rel_slashes = get_pathname_num_slashes(abs_path);
-   }
-
-   _len = fill_pathname_abbreviate_special(s, abs_path, len);
-
-   /* Use the shortest path, preferring the relative path */
-   if (rel_slashes <= get_pathname_num_slashes(s))
-      _len = path_relative_join(s, trimmed_path, trimmed_base, len);
+   _len = path_choose_reference(s, len, abs_path, ref_path);
    free(paths);
    return _len;
 

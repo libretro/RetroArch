@@ -347,6 +347,33 @@ static void test_abbreviated_or_relative_long_join(void)
       failures++;
    }
 
+   /* Native absolute paths can be borrowed only if writing the
+    * abbreviation cannot overwrite either input. */
+   strlcpy(refpath, TEST_DRIVE "/r/a/base.slangp", sizeof(refpath));
+   pathname_conform_slashes_to_os(refpath);
+   strlcpy(out, TEST_DRIVE "/r/b/c/other.slangp", sizeof(out));
+   pathname_conform_slashes_to_os(out);
+   _len = fill_pathname_abbreviated_or_relative(out + 2, refpath,
+         out, sizeof(out) - 2);
+   if (_len != strlen("../b/c/other.slangp")
+         || !path_same(out + 2, "../b/c/other.slangp"))
+   {
+      printf("[FAILED] output inside path gave \"%s\" (%zu)\n", out + 2, _len);
+      failures++;
+   }
+
+   strlcpy(out + 2, refpath, sizeof(out) - 2);
+   strlcpy(refpath, TEST_DRIVE "/r/b/c/other.slangp", sizeof(refpath));
+   pathname_conform_slashes_to_os(refpath);
+   _len = fill_pathname_abbreviated_or_relative(out, out + 2,
+         refpath, sizeof(out));
+   if (_len != strlen("../b/c/other.slangp")
+         || !path_same(out, "../b/c/other.slangp"))
+   {
+      printf("[FAILED] base inside output gave \"%s\" (%zu)\n", out, _len);
+      failures++;
+   }
+
    /* The relative form needs the original base even after the
     * abbreviation has overwritten the output. */
    strlcpy(out, TEST_DRIVE "/r/a/base.slangp", sizeof(out));
