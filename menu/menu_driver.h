@@ -1124,6 +1124,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_VIDEO_SMOOTH
           || id == MENU_ENUM_LABEL_VIDEO_WINDOW_SHOW_DECORATIONS
           || id == MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE
+          || id == MENU_ENUM_LABEL_VIDEO_WINDOW_SAVE_POSITION
           || id == MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_DISPLAY;
    if (type == ST_STRING_OPTIONS)
       return id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_DRIVER

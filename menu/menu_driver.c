@@ -6621,9 +6621,11 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       }
       return;
    }
-   if (id == MENU_ENUM_LABEL_VIDEO_SCALE || id == MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE)
+   if (id == MENU_ENUM_LABEL_VIDEO_SCALE
+         || id == MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE
+         || id == MENU_ENUM_LABEL_VIDEO_WINDOW_SAVE_POSITION)
    {
-      if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE)
+      if (id != MENU_ENUM_LABEL_VIDEO_SCALE)
       {
          unsigned size = settings->uints.window_position_dims;
          if (settings->bools.video_window_fit_display)
