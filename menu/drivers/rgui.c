@@ -7163,6 +7163,47 @@ static void rgui_grid_label(void *ctx, unsigned dims, int x, int y, int height,
             y - (int)rgui->font_height_stride / 2, hex, color, color);
 }
 
+/* Use the gutter between the cursor and the title. Keep the ends open
+ * when only part of a group is visible. */
+static void rgui_settings_brackets(rgui_t *rgui, const file_list_t *stack,
+      const file_list_t *rows, size_t begin, size_t end, size_t selection,
+      unsigned dims)
+{
+   size_t i = begin;
+   unsigned stride = rgui->font_height_stride;
+   unsigned x = rgui->term_layout.start_x + rgui->font_width_stride + 1;
+   unsigned y = rgui->term_layout.start_y;
+   if (!stack || (stack->size != 2 && stack->size != 3)
+         || !stack->list[1].label
+         || !string_is_equal(stack->list[1].label, MENU_ENUM_LABEL_SETTINGS_STR)
+         || (stack->size == 3 && (!stack->list[2].label
+             || !menu_is_grouped_settings_page(stack->list[2].label)))
+         || rgui->font_width_stride < 5 || stride < 5)
+      return;
+   end = MIN(end, rows->size);
+   while (i < end)
+   {
+      unsigned group = menu_settings_group(rows, i);
+      size_t first = i;
+      bool top = !i || menu_settings_group(rows, i - 1) != group;
+      bool bottom;
+      unsigned height;
+      uint16_t color;
+      while (++i < end && menu_settings_group(rows, i) == group)
+         ;
+      bottom = i == rows->size || menu_settings_group(rows, i) != group;
+      height = (unsigned)(i - first) * stride;
+      color = selection >= first && selection < i
+            ? rgui->colors.hover_color : rgui->colors.disabled_color;
+      rgui_diagram_rect(rgui, dims, x, y + top, 1, height - top - bottom, color);
+      if (top)
+         rgui_diagram_rect(rgui, dims, x + 1, y + 1, 2, 1, color);
+      if (bottom)
+         rgui_diagram_rect(rgui, dims, x + 1, y + height - 2, 2, 1, color);
+      y += height;
+   }
+}
+
 static void rgui_grid_rect(void *ctx, unsigned dims, int x, int y,
       unsigned w, unsigned h, uint32_t argb)
 {
@@ -7761,6 +7802,10 @@ static void rgui_render(void *data, unsigned dims,
                y + (rgui->term_layout.height + entries_end - 1) * rgui->font_height_stride / 2,
                msg, rgui->colors.normal_color, rgui->colors.shadow_color);
       }
+
+      if (show_entries && rows)
+         rgui_settings_brackets(rgui, MENU_LIST_GET(menu_list, 0), rows,
+               new_start, end, selection, p_disp->framebuf_dims);
 
       for (i = new_start; i < end && show_entries; i++, y += rgui->font_height_stride)
       {

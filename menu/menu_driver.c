@@ -4228,6 +4228,11 @@ bool menu_has_settings_groups(const file_list_t *stack, unsigned root_type)
       return true;
    if (stack->size != 2 || !(page = stack->list[1].label))
       return false;
+   return menu_is_grouped_settings_page(page);
+}
+
+bool menu_is_grouped_settings_page(const char *page)
+{
    return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
