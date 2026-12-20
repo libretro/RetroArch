@@ -939,8 +939,67 @@ def action_paths(name):
         yield [(x, 258-y) for x, y in triangle]
 
 
+def remap_controller():
+    # Keep both grips and shoulder buttons symmetric about the centre.
+    half = (arc(90, 134, 42, 3, 2, 28) + arc(74, 146, 26, 2, 1, 24)
+            + [(116, 172), (120, 166)])
+    yield half + mirrored(half)
+    shoulder = (curve((55, 102.5), (56, 94), (73, 85), (88, 85))
+                + curve((88, 88), (74, 88), (62, 95), (55, 102.5)))
+    yield shoulder
+    yield mirrored(shoulder)
+    for x in (92, 148):
+        yield box(x, 85, 16, 3, 1)
+    for x in (108, 132):
+        yield box(x, 128, 16, 8, 4)
+    for x in (108, 148):
+        for r in (12, 8):
+            yield arc(x, 156, r, 0, 4, 48)[:-1]
+    for x, y in ((178, 114), (164, 128), (192, 128), (178, 142)):
+        yield arc(x, y, 8, 0, 4, 48)[:-1]
+
+    # Rotate one squared arm around the D-pad hub.
+    arm = arc(74, 110, 2, 2, 3) + arc(82, 110, 2, 3, 4) + [(84, 120)]
+    pad = []
+    for _ in range(4):
+        pad.extend(arm)
+        arm = [(78-(y-126), 126+(x-78)) for x, y in arm]
+    yield pad
+    yield arc(78, 126, 6, 0, 4, 40)[:-1]
+
+
+def core_option_paths(name):
+    if name == "core-options.png":
+        yield from rocket_paths()
+        yield from gear(120, 138.5, 21, 8, 1)
+    elif name == "core-disk-options.png":
+        for r in (64, 24, 18.5, 8):
+            yield arc(128, 128, r, 0, 4, max(48, 2*int(r)))[:-1]
+    elif name == "core-infos.png":
+        yield from notification_paths("menu_info.png")
+    elif name == "core-input-remapping-options.png":
+        yield from remap_controller()
+    elif name == "core-cheat-options.png":
+        half = (curve((128, 52), (106, 63), (64, 114), (64, 141))
+                + curve((64, 141), (64, 173), (96, 173), (128, 140.5)))
+        yield half + mirrored(half)
+        yield [(128, 140.5), (153.6, 204), (102.4, 204)]
+    elif name == "core-shader-options.png":
+        # Join the eyelid and iris in one contour under even-odd fill.
+        half = (curve((128, 88), (95, 88), (72, 101), (53.6, 123.2))
+                + arc(60, 128, 8, 2.41, 0.41, 24)
+                + curve((66.4, 132.8), (76, 121), (90, 111), (104, 106.83))
+                + arc(128, 128, 32, 2.46, 1, 36))
+        yield half + mirrored(half)
+        yield arc(128, 128, 16, 0.16, 3.23, 64) + arc(128, 128, 6, 3, 0.46, 32)
+
+
 def asset_paths(name):
-    if name in ("savestate.png", "loadstate.png", "close.png", "reload.png",
+    if name in ("core-options.png", "core-disk-options.png", "core-infos.png",
+                "core-input-remapping-options.png", "core-cheat-options.png",
+                "core-shader-options.png"):
+        paths = core_option_paths(name)
+    elif name in ("savestate.png", "loadstate.png", "close.png", "reload.png",
                 "undo.png", "screenshot.png", "rename.png", "on.png", "off.png",
                 "arrow.png", "bluetooth.png"):
         paths = action_paths(name)
