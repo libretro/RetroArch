@@ -1126,6 +1126,12 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y;
    if (type == ST_FLOAT)
       return id == MENU_ENUM_LABEL_VIDEO_FONT_SIZE
+#ifdef HAVE_GFX_WIDGETS
+          || id == MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR
+#if !defined(RARCH_CONSOLE) && !defined(RARCH_MOBILE)
+          || id == MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR_WINDOWED
+#endif
+#endif
           || id == MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY
           || id == MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X
           || id == MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y

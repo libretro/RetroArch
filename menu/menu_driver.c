@@ -5405,6 +5405,28 @@ static void menu_diagram_draw(const menu_entry_t *entry,
          menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect, scalar);
       return;
    }
+#ifdef HAVE_GFX_WIDGETS
+   if (id == MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR
+#if !defined(RARCH_CONSOLE) && !defined(RARCH_MOBILE)
+         || id == MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR_WINDOWED
+#endif
+      )
+   {
+      /* Scale a notification icon and two text lines together. Keep the
+       * smallest sample legible and anchor it to the same lower edge. */
+      int h, left, top, stroke;
+      if (!(scalar >= 0.2f && scalar <= 5.01f))
+         return;
+      h      = 4 * u + (int)(scalar * 1.2f * u + 0.5f);
+      left   = x - 15 * u;
+      top    = y + 5 * u - h;
+      stroke = (h + 1) / 4;
+      rect(ctx, dims, left, top, h, h, color);
+      rect(ctx, dims, left + h + u, top + stroke, 2 * h - u, stroke, color);
+      rect(ctx, dims, left + h + u, top + h - stroke, h, stroke, idle);
+      return;
+   }
+#endif
    if (id == MENU_ENUM_LABEL_VIDEO_FONT_SIZE)
    {
       /* Draw type samples without loading fonts at each candidate size.
