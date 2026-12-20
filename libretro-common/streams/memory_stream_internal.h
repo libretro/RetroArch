@@ -37,6 +37,19 @@ struct memstream
    unsigned writing;
 };
 
+static INLINE int memstream_bind(memstream_t *stream, uint8_t *buf,
+      uint64_t size, unsigned writing)
+{
+   if (!stream || size > SIZE_MAX || (!buf && size))
+      return 0;
+   stream->ptr     = 0;
+   stream->max_ptr = 0;
+   stream->writing = writing;
+   stream->buf     = buf;
+   stream->size    = size;
+   return 1;
+}
+
 /* The caller must supply at least one byte. For short fields, fixed-size
  * copies from the two ends cover the field without reading beyond it.
  * The stores may overlap each other and write the same bytes. */

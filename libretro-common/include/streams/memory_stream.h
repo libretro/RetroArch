@@ -79,7 +79,8 @@ int64_t memstream_view(memstream_t *stream, uint64_t len,
  * memstream_set_buffer:
  *
  * Points the stream at @size bytes at @buf, from their start, as
- * memstream_open() would a new one.
+ * memstream_open() would a new one. An unrepresentable size or a null
+ * buffer with a nonzero size leaves the existing binding intact.
  */
 void memstream_set_buffer(memstream_t *stream, uint8_t *buf, uint64_t size,
       unsigned writing);

@@ -173,14 +173,10 @@ int64_t intfstream_get_size(intfstream_internal_t *intf)
 bool intfstream_resize(intfstream_internal_t *intf,
       intfstream_info_t *info)
 {
-   if (     !intf || !info
-         || intf->type != INTFSTREAM_MEMORY
-         || info->memory.buf.size > SIZE_MAX
-         || (info->memory.buf.size && !info->memory.buf.data))
+   if (!intf || !info || intf->type != INTFSTREAM_MEMORY)
       return false;
-   memstream_set_buffer(&intf->u.memory, info->memory.buf.data,
+   return memstream_bind(&intf->u.memory, info->memory.buf.data,
          info->memory.buf.size, info->memory.writable);
-   return true;
 }
 
 bool intfstream_open(intfstream_internal_t *intf, const char *path,

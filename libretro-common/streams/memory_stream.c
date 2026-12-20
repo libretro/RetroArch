@@ -32,14 +32,11 @@ memstream_t *memstream_open(uint8_t *buf, uint64_t size, unsigned writing)
 
    stream = (memstream_t*)malloc(sizeof(*stream));
 
-   if (!stream)
+   if (!memstream_bind(stream, buf, size, writing))
+   {
+      free(stream);
       return NULL;
-
-   stream->ptr       = 0;
-   stream->max_ptr   = 0;
-   stream->writing   = writing;
-   stream->buf       = buf;
-   stream->size      = size;
+   }
 
    return stream;
 }
@@ -76,11 +73,7 @@ int64_t memstream_view(memstream_t *stream, uint64_t len,
 void memstream_set_buffer(memstream_t *stream, uint8_t *buf, uint64_t size,
       unsigned writing)
 {
-   stream->ptr     = 0;
-   stream->max_ptr = 0;
-   stream->writing = writing;
-   stream->buf     = buf;
-   stream->size    = size;
+   memstream_bind(stream, buf, size, writing);
 }
 
 uint64_t memstream_get_size(memstream_t *stream)
