@@ -1324,16 +1324,18 @@ static void mui_icon_cores_icon(uint32_t *out)
    mui_icon_logo_shape(out);
 }
 
+/* Keep the hotspot in the original 64-unit coordinate system.
+ * Rasterise at 3x so large pointers retain a smooth outline. */
 static void mui_icon_cursor_layer(uint32_t *out, const double (*v)[2], int n,
                                   int white)
 {
    int y, x, k, i, j, m;
-   for (y = 30; y < 59; y++)
+   for (y = 90; y < 177; y++)
    {
-      double area[20] = {0};
-      for (k = 0; k < 32; k++)
+      double area[60] = {0};
+      for (k = 0; k < 12; k++)
       {
-         double h = y + (k + .5) / 32, edges[4];
+         double h = (y + (k + .5) / 12) / 3, edges[4];
          m = 0;
          for (i = 0, j = n - 1; i < n; j = i++)
             if ((v[i][1] > h) != (v[j][1] > h))
@@ -1341,6 +1343,7 @@ static void mui_icon_cursor_layer(uint32_t *out, const double (*v)[2], int n,
                double p = v[i][0] +
                           (h - v[i][1]) * (v[j][0] - v[i][0]) / (v[j][1] - v[i][1]);
                int t = m++;
+               p *= 3;
                while (t && edges[t - 1] > p)
                {
                   edges[t] = edges[t - 1];
@@ -1350,16 +1353,16 @@ static void mui_icon_cursor_layer(uint32_t *out, const double (*v)[2], int n,
             }
          for (i = 0; i < m; i += 2)
             for (x = (int)edges[i]; x < edges[i + 1]; x++)
-               area[x - 30] += (edges[i + 1] < x + 1 ? edges[i + 1] : x + 1) -
+               area[x - 90] += (edges[i + 1] < x + 1 ? edges[i + 1] : x + 1) -
                                (edges[i] > x ? edges[i] : x);
       }
-      for (x = 30; x < 50; x++)
+      for (x = 90; x < 150; x++)
       {
-         unsigned a = (unsigned)(area[x - 30] * 255 / 32 + .5);
+         unsigned a = (unsigned)(area[x - 90] * 255 / 12 + .5);
          if (white)
-            out[y * 64 + x] |= a * 0x010101u;
+            out[y * 192 + x] |= a * 0x010101u;
          else
-            out[y * 64 + x] = a << 24;
+            out[y * 192 + x] = a << 24;
       }
    }
 }
@@ -1373,31 +1376,41 @@ static void mui_icon_pointer_icon(uint32_t *out)
    static const double fill[][2] = {{33, 33.85}, {45.97, 45.98}, {41.25, 48.1},
                                     {43.97, 54}, {40.06, 55.81}, {37.58, 49.94},
                                     {33, 52.21}};
-   int x, y, i, j;
-   for (i = 0; i < 4096; i++)
+   static const unsigned char weight[19] = {
+      1, 3, 5, 7, 11, 15, 20, 24, 27, 30, 27, 24, 20, 15, 11, 7, 5, 3, 1
+   };
+   int x, y, i;
+   for (i = 0; i < 192 * 192; i++)
       out[i] = 0;
    mui_icon_cursor_layer(out, border, 12, 0);
    mui_icon_cursor_layer(out, fill, 7, 1);
-   /* Reverse order keeps all shadow samples on the original silhouette.
-    * Composite black behind partial mui_icon_coverage too, avoiding a light gap. */
-   for (y = 63; y >= 31; y--)
-      for (x = 54; x >= 31; x--)
+   /* Blur alpha horizontally into one redundant greyscale channel.
+    * Each pass has weight 256 and offsets the shadow by 9 texels. */
+   for (y = 90; y < 177; y++)
+      for (x = 93; x < 165; x++)
       {
-         static const unsigned weight[7] = {1, 6, 15, 20, 15, 6, 1};
-         uint32_t *p = out + y * 64 + x;
-         unsigned a = *p >> 24;
+         uint32_t *p = out + y * 192 + x;
          unsigned sum = 0;
-         if (a == 255)
-            continue;
-         for (i = 0; i < 7; i++)
+         for (i = 0; i < 19; i++)
+            sum += weight[i] * (p[-i] >> 24);
+         *p = (*p & 0xffffff00u) | ((sum + 128) >> 8);
+      }
+
+   /* Work upwards to restore each row after its last use. Composite
+    * a quarter-opacity black shadow behind the antialiased edge. */
+   for (y = 191; y >= 90; y--)
+      for (x = 93; x < 165; x++)
+      {
+         uint32_t *p = out + y * 192 + x;
+         unsigned a = *p >> 24;
+         if (a < 255)
          {
-            unsigned row = 0;
-            for (j = 0; j < 7; j++)
-               row += weight[j] * (p[-64 * i - j] >> 24);
-            sum += weight[i] * row;
+            unsigned sum = 0;
+            for (i = 0; i < 19; i++)
+               sum += weight[i] * (p[-192 * i] & 255);
+            a += ((255 - a) * sum + 130560u) / 261120u;
          }
-         a += ((255 - a) * sum + 2088960u) / 4177920u;
-         *p = a << 24;
+         *p = (a << 24) | ((*p >> 8) & 255) * 0x010101u;
       }
 }
 
@@ -1412,7 +1425,7 @@ static unsigned mui_icon_size(unsigned i)
    switch (i)
    {
       case MUI_TEXTURE_POINTER:
-         return 64;
+         return 192;
       case MUI_TEXTURE_SWITCH_ON:
       case MUI_TEXTURE_SWITCH_OFF:
       case MUI_TEXTURE_SWITCH_BG:
