@@ -1002,8 +1002,11 @@ size_t config_file_add_reference(config_file_t *conf, char *path)
 
 static bool config_file_is_directive(const char *line)
 {
-   return !strncmp(line, "#include ", sizeof("#include ") - 1)
-         || !strncmp(line, "#reference ", sizeof("#reference ") - 1);
+   /* Both callers already checked the leading '#'. */
+   if (line[1] == 'i')
+      return !strncmp(line + 1, "include ", sizeof("include ") - 1);
+   return line[1] == 'r'
+         && !strncmp(line + 1, "reference ", sizeof("reference ") - 1);
 }
 
 #if defined(__GNUC__)
@@ -1014,17 +1017,22 @@ static char *config_file_skip_comments(char *line)
    /* Skip comment blocks before reserving space for entries.
     * Keep directives in the regular parser and preserve the same
     * in-place line and comment terminators. */
-   while (line && (*line == '#' || *line == '\n'
-         || (*line == '\r' && line[1] == '\n')))
+   for (;;)
    {
-      char *next;
-      if (*line == '#' && config_file_is_directive(line))
-         break;
-      next = strchr(line, '\n');
+      char *next = line;
       if (*line == '#')
+      {
+         if (config_file_is_directive(line))
+            break;
+         next = strchr(line + 1, '\n');
          *line = '\0';
-      if (!next)
-         return NULL;
+         if (!next)
+            return NULL;
+      }
+      else if (*line == '\r' && line[1] == '\n')
+         next++;
+      else if (*line != '\n')
+         break;
       *next = '\0';
       line = next + 1;
    }
