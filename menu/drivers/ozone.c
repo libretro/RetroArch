@@ -1334,7 +1334,7 @@ static ozone_theme_t ozone_theme_light = {
    0x333333FF,                                           /* text_rgba */
    0x333333FF,                                           /* text_sidebar_rgba */
    0x374CFFFF,                                           /* text_selected_rgba */
-   0x878787FF,                                           /* text_sublabel_rgba */
+   0x404040FF,                                           /* text_sublabel_rgba */
 
    /* Screensaver 'tint' (RGB24) */
    0xEBEBEB,                                             /* screensaver_tint */
