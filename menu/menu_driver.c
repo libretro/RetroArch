@@ -4243,6 +4243,7 @@ bool menu_is_grouped_settings_page(const char *page)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_CORE_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_CONFIGURATION_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_SAVING_SETTINGS_LIST_STR)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
 }
@@ -4552,6 +4553,40 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_CONFIG_SAVE_MINIMAL:
       case MENU_ENUM_LABEL_GLOBAL_CORE_OPTIONS:
          return 63;
+
+      /* Recording */
+      case MENU_ENUM_LABEL_VIDEO_RECORD_QUALITY:
+      case MENU_ENUM_LABEL_RECORD_CONFIG:
+      case MENU_ENUM_LABEL_VIDEO_RECORD_THREADS:
+         return 64;
+      case MENU_ENUM_LABEL_VIDEO_POST_FILTER_RECORD:
+      case MENU_ENUM_LABEL_VIDEO_GPU_RECORD:
+      case MENU_ENUM_LABEL_VIDEO_RECORD_GAME_ONLY:
+         return 65;
+      case MENU_ENUM_LABEL_VIDEO_RECORD_ALLOW_FRAME_DROP:
+      case MENU_ENUM_LABEL_VIDEO_RECORD_HW_ENCODER:
+      case MENU_ENUM_LABEL_VIDEO_RECORD_FIFO_FRAMES:
+         return 66;
+      case MENU_ENUM_LABEL_STREAMING_MODE:
+      case MENU_ENUM_LABEL_VIDEO_STREAM_QUALITY:
+      case MENU_ENUM_LABEL_STREAM_CONFIG:
+         return 67;
+      case MENU_ENUM_LABEL_STREAMING_TITLE:
+      case MENU_ENUM_LABEL_STREAMING_URL:
+      case MENU_ENUM_LABEL_UDP_STREAM_PORT:
+         return 68;
+#ifdef HAVE_PYROWAVE
+      case MENU_ENUM_LABEL_PYROWAVE_DISCOVERY_ENABLE:
+      case MENU_ENUM_LABEL_PYROWAVE_FULL_OUTPUT:
+      case MENU_ENUM_LABEL_PYROWAVE_DEVICE_NAME:
+      case MENU_ENUM_LABEL_PYROWAVE_SHADER_DIRECTORY:
+         return 69;
+      case MENU_ENUM_LABEL_PYROWAVE_ACCEPT:
+      case MENU_ENUM_LABEL_PYROWAVE_DECLINE:
+      case MENU_ENUM_LABEL_PYROWAVE_STOP:
+      case MENU_ENUM_LABEL_PYROWAVE_SEND:
+         return 70;
+#endif
       default:
          return 7;
    }
