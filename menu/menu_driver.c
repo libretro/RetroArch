@@ -17401,6 +17401,7 @@ bool menu_button_draw(menu_button_batch_t *batch,
       font_data_t *font, const char *key, float top,
       float x, float y, float size, unsigned dims, uint32_t color)
 {
+   size_t len;
    int width;
    if (string_is_empty(key))
       return false;
@@ -17457,10 +17458,11 @@ bool menu_button_draw(menu_button_batch_t *batch,
          return true;
       }
    }
-   width = font_driver_get_message_width(font, key, strlen(key), 1.0f);
+   len = strlen(key);
+   width = font_driver_get_message_width(font, key, len, 1.0f);
    if (width <= 0 || width > size * 2.5f)
       return false;
-   gfx_display_draw_text(font, key, x + size * 0.5f, y, dims, color,
+   gfx_display_draw_text_len(font, key, len, x + size * 0.5f, y, dims, color,
          TEXT_ALIGN_CENTER, MIN(1.0f, size / width), false, 1.0f, false);
    return true;
 }
