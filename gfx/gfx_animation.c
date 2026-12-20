@@ -2856,12 +2856,7 @@ bool gfx_animation_line_ticker(gfx_animation_t *p_anim, gfx_animation_ctx_line_t
    layout = ticker_lcache_get(NULL, 1.0f, line_ticker->str,
          line_ticker_str_len, wrapped_str_len, line_ticker->line_len,
          100, false, NULL);
-   if (layout)
-   {
-      wrapped_str = layout->wrapped;
-      total_lines = layout->num_lines;
-   }
-   else
+   if (!layout)
    {
       if (wrapped_str_len > *line_ticker->wrap_scratch_cap)
       {
@@ -2886,29 +2881,33 @@ bool gfx_animation_line_ticker(gfx_animation_t *p_anim, gfx_animation_ctx_line_t
       if (!wrapped_str || !*wrapped_str)
          goto end;
 
-      /* Count total number of lines */
-      {
-         size_t slen      = strlen(wrapped_str);
-         const char *p    = wrapped_str;
-         size_t remaining = slen;
-         total_lines      = 1;
-
-         while (remaining > 0)
-         {
-            const char *nl = (const char *)memchr(p, '\n', remaining);
-            if (!nl)
-               break;
-            total_lines++;
-            nl++;
-            remaining -= (size_t)(nl - p);
-            p = nl;
-         }
-      }
       layout = ticker_lcache_get(NULL, 1.0f, line_ticker->str,
             line_ticker_str_len, wrapped_str_len, line_ticker->line_len,
             100, false, wrapped_str);
-      if (layout)
-         wrapped_str = layout->wrapped;
+   }
+   if (layout)
+   {
+      wrapped_str = layout->wrapped;
+      total_lines = layout->num_lines;
+   }
+   else
+   {
+      /* Only scan the wrapped text here if caching failed. */
+      size_t slen      = strlen(wrapped_str);
+      const char *p    = wrapped_str;
+      size_t remaining = slen;
+      total_lines      = 1;
+
+      while (remaining > 0)
+      {
+         const char *nl = (const char *)memchr(p, '\n', remaining);
+         if (!nl)
+            break;
+         total_lines++;
+         nl++;
+         remaining -= (size_t)(nl - p);
+         p = nl;
+      }
    }
 
    /* Check whether total number of lines fits within
@@ -3312,15 +3311,7 @@ bool gfx_animation_line_ticker_smooth(gfx_animation_t *p_anim, gfx_animation_ctx
    layout = ticker_lcache_get(line_ticker->font, line_ticker->font_scale,
          line_ticker->src_str, line_ticker_src_len, wrapped_str_len,
          line_len, wideglyph_width, wideglyph_str != NULL, NULL);
-   if (layout)
-   {
-      wrapped_str = layout->wrapped;
-      lines       = layout->lines;
-      num_lines   = layout->num_lines;
-      if (wrapped_str[layout->wrapped_len - 1] == '\n')
-         num_lines--;
-   }
-   else
+   if (!layout)
    {
       wrapped_buf[0] = '\0';
 
@@ -3335,34 +3326,38 @@ bool gfx_animation_line_ticker_smooth(gfx_animation_t *p_anim, gfx_animation_ctx
       if (!*wrapped_str)
          goto fail;
 
-      /* Split into lines using memchr */
-      {
-         const char *p       = wrapped_str;
-         const char *end_ptr = wrapped_str + strlen(wrapped_str);
-
-         while (p < end_ptr)
-         {
-            const char *nl = (const char*)memchr(p, '\n', end_ptr - p);
-            if (!nl)
-               nl = end_ptr;
-
-            if (num_lines >= GFX_LINE_TICKER_MAX_LINES)
-               break;
-
-            line_storage[num_lines].start = p;
-            line_storage[num_lines].len   = (size_t)(nl - p);
-            num_lines++;
-
-            p = nl + 1;
-         }
-      }
       layout = ticker_lcache_get(line_ticker->font, line_ticker->font_scale,
             line_ticker->src_str, line_ticker_src_len, wrapped_str_len,
             line_len, wideglyph_width, wideglyph_str != NULL, wrapped_str);
-      if (layout)
+   }
+   if (layout)
+   {
+      wrapped_str = layout->wrapped;
+      lines       = layout->lines;
+      num_lines   = layout->num_lines;
+      if (wrapped_str[layout->wrapped_len - 1] == '\n')
+         num_lines--;
+   }
+   else
+   {
+      /* Only scan the wrapped text here if caching failed. */
+      const char *p       = wrapped_str;
+      const char *end_ptr = wrapped_str + strlen(wrapped_str);
+
+      while (p < end_ptr)
       {
-         wrapped_str = layout->wrapped;
-         lines       = layout->lines;
+         const char *nl = (const char*)memchr(p, '\n', end_ptr - p);
+         if (!nl)
+            nl = end_ptr;
+
+         if (num_lines >= GFX_LINE_TICKER_MAX_LINES)
+            break;
+
+         line_storage[num_lines].start = p;
+         line_storage[num_lines].len   = (size_t)(nl - p);
+         num_lines++;
+
+         p = nl + 1;
       }
    }
 
