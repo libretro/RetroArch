@@ -401,6 +401,15 @@ bool menu_displaylist_build_smb_root(char *s, size_t len)
 }
 #endif
 
+/* Localized rows with no directory offset, item index or setting. */
+static VIDEO_NOINLINE bool menu_displaylist_append_message(file_list_t *list,
+      enum msg_hash_enums value, const char *label, enum msg_hash_enums id,
+      unsigned type)
+{
+   return menu_entries_append(list, msg_hash_to_str(value), label, id,
+         type, 0, 0, NULL);
+}
+
 /* Return the contribution to the caller's entry count. */
 static VIDEO_NOINLINE unsigned menu_displaylist_add_setting(
       file_list_t *list, const settings_t *settings,
@@ -2502,8 +2511,11 @@ static int filebrowser_parse(
       info_list->browser_status = path_is_compressed
          ? MENU_ENUM_LABEL_VALUE_UNABLE_TO_READ_COMPRESSED_FILE
          : MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND;
-      menu_entries_append(info_list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY),
-            "", MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY, MENU_SETTING_ACTION, 0, 0, NULL);
+      menu_displaylist_append_message(info_list,
+            MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY,
+            "",
+            MENU_ENUM_LABEL_VALUE_FILE_BROWSER_RETRY,
+            MENU_SETTING_ACTION);
 
 #if defined(HAVE_NFSCLIENT) || defined(HAVE_SMBCLIENT)
       if (!path_is_compressed && path && *path)
@@ -2515,9 +2527,11 @@ static int filebrowser_parse(
 
    if (walk_deferred)
    {
-      menu_entries_append(info_list,
-            msg_hash_to_str(MSG_LOADING), "",
-            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
+      menu_displaylist_append_message(info_list,
+            MSG_LOADING,
+            "",
+            MSG_UNKNOWN,
+            MENU_SETTING_NO_ITEM);
       count++;
       goto end;
    }
@@ -2813,11 +2827,11 @@ static int menu_displaylist_parse_core_info(
    if (   !core_info
        || !(core_info->flags & CORE_INFO_FLAG_HAS_INFO))
    {
-      if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE_INFORMATION_AVAILABLE),
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_NO_CORE_INFORMATION_AVAILABLE,
             MENU_ENUM_LABEL_NO_CORE_INFORMATION_AVAILABLE_STR,
             MENU_ENUM_LABEL_NO_CORE_INFORMATION_AVAILABLE,
-            0, 0, 0, NULL))
+            0))
          count++;
 
       goto end;
@@ -3167,11 +3181,11 @@ end:
 #endif
 
          /* Backup core */
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_CREATE_BACKUP),
-                  core_path,
-                  MENU_ENUM_LABEL_CORE_CREATE_BACKUP,
-                  MENU_SETTING_ACTION_CORE_CREATE_BACKUP, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_CORE_CREATE_BACKUP,
+               core_path,
+               MENU_ENUM_LABEL_CORE_CREATE_BACKUP,
+               MENU_SETTING_ACTION_CORE_CREATE_BACKUP))
             count++;
 
          {
@@ -3181,19 +3195,19 @@ end:
             {
                /* Restore core from backup */
                if (!core_locked)
-                  if (menu_entries_append(list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_RESTORE_BACKUP_LIST),
-                           core_path,
-                           MENU_ENUM_LABEL_CORE_RESTORE_BACKUP_LIST,
-                           MENU_SETTING_ACTION_CORE_RESTORE_BACKUP, 0, 0, NULL))
+                  if (menu_displaylist_append_message(list,
+                        MENU_ENUM_LABEL_VALUE_CORE_RESTORE_BACKUP_LIST,
+                        core_path,
+                        MENU_ENUM_LABEL_CORE_RESTORE_BACKUP_LIST,
+                        MENU_SETTING_ACTION_CORE_RESTORE_BACKUP))
                      count++;
 
                /* Delete core backup */
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DELETE_BACKUP_LIST),
-                        core_path,
-                        MENU_ENUM_LABEL_CORE_DELETE_BACKUP_LIST,
-                        MENU_SETTING_ACTION_CORE_DELETE_BACKUP, 0, 0, NULL))
+               if (menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_CORE_DELETE_BACKUP_LIST,
+                     core_path,
+                     MENU_ENUM_LABEL_CORE_DELETE_BACKUP_LIST,
+                     MENU_SETTING_ACTION_CORE_DELETE_BACKUP))
                   count++;
             }
          }
@@ -3205,20 +3219,20 @@ end:
           *   restored */
 #if defined(HAVE_NETWORKING) && defined(HAVE_ONLINE_UPDATER)
          if (settings->bools.menu_show_core_updater && !core_locked)
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_DELETE),
-                     core_path,
-                     MENU_ENUM_LABEL_CORE_DELETE,
-                     MENU_SETTING_ACTION_CORE_DELETE, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_CORE_DELETE,
+                  core_path,
+                  MENU_ENUM_LABEL_CORE_DELETE,
+                  MENU_SETTING_ACTION_CORE_DELETE))
                count++;
 #endif
 
          /* Reset core options */
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET),
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET,
                core_info ? core_info->core_name : NULL,
                MENU_ENUM_LABEL_CORE_OPTIONS_RESET,
-               MENU_SETTING_ACTION_CORE_OPTIONS_RESET, 0, 0, NULL))
+               MENU_SETTING_ACTION_CORE_OPTIONS_RESET))
             count++;
       }
 #endif
@@ -3329,11 +3343,11 @@ static unsigned menu_displaylist_parse_core_backup_list(
 
    /* Fallback, in case no backups are found */
    if (count == 0)
-      if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE_BACKUPS_AVAILABLE),
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_NO_CORE_BACKUPS_AVAILABLE,
             MENU_ENUM_LABEL_NO_CORE_BACKUPS_AVAILABLE_STR,
             MENU_ENUM_LABEL_NO_CORE_BACKUPS_AVAILABLE,
-            0, 0, 0, NULL))
+            0))
          count++;
 
    return count;
@@ -3484,22 +3498,20 @@ static unsigned menu_displaylist_parse_core_information_steam(
 
    if (installed)
    {
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_STEAM_UNINSTALL),
+      if (menu_displaylist_append_message(info_list,
+            MENU_ENUM_LABEL_VALUE_CORE_STEAM_UNINSTALL,
             core_dlc->name,
             MENU_ENUM_LABEL_CORE_STEAM_UNINSTALL,
-            MENU_SETTING_ACTION_CORE_STEAM_UNINSTALL,
-            0, 0, NULL))
+            MENU_SETTING_ACTION_CORE_STEAM_UNINSTALL))
          count++;
    }
    else
    {
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_STEAM_INSTALL),
+      if (menu_displaylist_append_message(info_list,
+            MENU_ENUM_LABEL_VALUE_CORE_STEAM_INSTALL,
             core_dlc->name,
             MENU_ENUM_LABEL_CORE_STEAM_INSTALL,
-            MENU_SETTING_ACTION_CORE_STEAM_INSTALL,
-            0, 0, NULL))
+            MENU_SETTING_ACTION_CORE_STEAM_INSTALL))
          count++;
    }
 
@@ -3864,51 +3876,51 @@ unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
       goto end;
 
    /* Show currently active core options file */
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_INFO),
+   if (menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_INFO,
          MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_INFO_STR,
          MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_INFO,
-         MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
+         MENU_SETTINGS_CORE_INFO_NONE))
       count++;
 
    /* Save core option overrides */
    if (!game_options_active)
    {
-      if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_GAME_SPECIFIC_CORE_OPTIONS_CREATE),
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_GAME_SPECIFIC_CORE_OPTIONS_CREATE,
             MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE_STR,
             MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE,
-            MENU_SETTING_ACTION_GAME_SPECIFIC_CORE_OPTIONS_CREATE, 0, 0, NULL))
+            MENU_SETTING_ACTION_GAME_SPECIFIC_CORE_OPTIONS_CREATE))
          count++;
    }
    else
    {
       /* Remove core option overrides */
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_GAME_SPECIFIC_CORE_OPTIONS_REMOVE),
-               MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_REMOVE_STR,
-               MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_REMOVE,
-               MENU_SETTING_ACTION_GAME_SPECIFIC_CORE_OPTIONS_REMOVE, 0, 0, NULL))
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_GAME_SPECIFIC_CORE_OPTIONS_REMOVE,
+            MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_REMOVE_STR,
+            MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_REMOVE,
+            MENU_SETTING_ACTION_GAME_SPECIFIC_CORE_OPTIONS_REMOVE))
          count++;
    }
 
    if (folder_options_active)
    {
-      if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE),
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE,
             MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE_STR,
             MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE,
-            MENU_SETTING_ACTION_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE, 0, 0, NULL))
+            MENU_SETTING_ACTION_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE))
          count++;
    }
    else
    {
       if (!game_options_active)
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE),
-                  MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE_STR,
-                  MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE,
-                  MENU_SETTING_ACTION_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE,
+               MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE_STR,
+               MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE,
+               MENU_SETTING_ACTION_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE))
             count++;
    }
 
@@ -3917,19 +3929,19 @@ end:
    {
       /* Flush core options to disk */
       if (show_core_options_flush)
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_FLUSH),
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_FLUSH,
                MENU_ENUM_LABEL_CORE_OPTIONS_FLUSH_STR,
                MENU_ENUM_LABEL_CORE_OPTIONS_FLUSH,
-               MENU_SETTING_ACTION_CORE_OPTIONS_FLUSH, 0, 0, NULL))
+               MENU_SETTING_ACTION_CORE_OPTIONS_FLUSH))
             count++;
 
       /* Reset core options */
-      if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET),
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET,
             "",
             MENU_ENUM_LABEL_CORE_OPTIONS_RESET,
-            MENU_SETTING_ACTION_CORE_OPTIONS_RESET, 0, 0, NULL))
+            MENU_SETTING_ACTION_CORE_OPTIONS_RESET))
          count++;
    }
 
@@ -3954,27 +3966,27 @@ unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
       return 0;
 
    /* Show currently 'active' remap file */
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_INFO),
+   if (menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_REMAP_FILE_INFO,
          MENU_ENUM_LABEL_REMAP_FILE_INFO_STR,
          MENU_ENUM_LABEL_REMAP_FILE_INFO,
-         MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
+         MENU_SETTINGS_CORE_INFO_NONE))
       count++;
 
    /* Load remap file */
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_LOAD),
+   if (menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_REMAP_FILE_LOAD,
          MENU_ENUM_LABEL_REMAP_FILE_LOAD_STR,
          MENU_ENUM_LABEL_REMAP_FILE_LOAD,
-         MENU_SETTING_ACTION_REMAP_FILE_LOAD, 0, 0, NULL))
+         MENU_SETTING_ACTION_REMAP_FILE_LOAD))
       count++;
 
    /* Save as */
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_SAVE_AS),
-            MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS_STR,
-            MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS,
-            MENU_SETTING_ACTION_REMAP_FILE_SAVE_AS, 0, 0, NULL))
+   if (menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_REMAP_FILE_SAVE_AS,
+         MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS_STR,
+         MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS,
+         MENU_SETTING_ACTION_REMAP_FILE_SAVE_AS))
       count++;
 
    if (!game_remap_active)
@@ -3982,30 +3994,30 @@ unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
       /* Save remap files */
       if (has_content)
       {
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_SAVE_GAME),
-                  MENU_ENUM_LABEL_REMAP_FILE_SAVE_GAME_STR,
-                  MENU_ENUM_LABEL_REMAP_FILE_SAVE_GAME,
-                  MENU_SETTING_ACTION_REMAP_FILE_SAVE_GAME, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_REMAP_FILE_SAVE_GAME,
+               MENU_ENUM_LABEL_REMAP_FILE_SAVE_GAME_STR,
+               MENU_ENUM_LABEL_REMAP_FILE_SAVE_GAME,
+               MENU_SETTING_ACTION_REMAP_FILE_SAVE_GAME))
             count++;
       }
 
       if (!content_dir_remap_active)
       {
          if (has_content &&
-               menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_SAVE_CONTENT_DIR),
-                  MENU_ENUM_LABEL_REMAP_FILE_SAVE_CONTENT_DIR_STR,
-                  MENU_ENUM_LABEL_REMAP_FILE_SAVE_CONTENT_DIR,
-                  MENU_SETTING_ACTION_REMAP_FILE_SAVE_CONTENT_DIR, 0, 0, NULL))
+               menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_REMAP_FILE_SAVE_CONTENT_DIR,
+                     MENU_ENUM_LABEL_REMAP_FILE_SAVE_CONTENT_DIR_STR,
+                     MENU_ENUM_LABEL_REMAP_FILE_SAVE_CONTENT_DIR,
+                     MENU_SETTING_ACTION_REMAP_FILE_SAVE_CONTENT_DIR))
             count++;
          if (
                !core_remap_active &&
-               menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_SAVE_CORE),
-                  MENU_ENUM_LABEL_REMAP_FILE_SAVE_CORE_STR,
-                  MENU_ENUM_LABEL_REMAP_FILE_SAVE_CORE,
-                  MENU_SETTING_ACTION_REMAP_FILE_SAVE_CORE, 0, 0, NULL))
+               menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_REMAP_FILE_SAVE_CORE,
+                     MENU_ENUM_LABEL_REMAP_FILE_SAVE_CORE_STR,
+                     MENU_ENUM_LABEL_REMAP_FILE_SAVE_CORE,
+                     MENU_SETTING_ACTION_REMAP_FILE_SAVE_CORE))
             count++;
       }
    }
@@ -4014,36 +4026,36 @@ unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
    if (has_content)
    {
       if (game_remap_active &&
-            menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_REMOVE_GAME),
-               MENU_ENUM_LABEL_REMAP_FILE_REMOVE_GAME_STR,
-               MENU_ENUM_LABEL_REMAP_FILE_REMOVE_GAME,
-               MENU_SETTING_ACTION_REMAP_FILE_REMOVE_GAME, 0, 0, NULL))
+            menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_REMAP_FILE_REMOVE_GAME,
+                  MENU_ENUM_LABEL_REMAP_FILE_REMOVE_GAME_STR,
+                  MENU_ENUM_LABEL_REMAP_FILE_REMOVE_GAME,
+                  MENU_SETTING_ACTION_REMAP_FILE_REMOVE_GAME))
          count++;
 
       if (content_dir_remap_active &&
-            menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_REMOVE_CONTENT_DIR),
-               MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CONTENT_DIR_STR,
-               MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CONTENT_DIR,
-               MENU_SETTING_ACTION_REMAP_FILE_REMOVE_CONTENT_DIR, 0, 0, NULL))
+            menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_REMAP_FILE_REMOVE_CONTENT_DIR,
+                  MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CONTENT_DIR_STR,
+                  MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CONTENT_DIR,
+                  MENU_SETTING_ACTION_REMAP_FILE_REMOVE_CONTENT_DIR))
          count++;
    }
 
    if (core_remap_active &&
-       menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_REMOVE_CORE),
-            MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CORE_STR,
-            MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CORE,
-            MENU_SETTING_ACTION_REMAP_FILE_REMOVE_CORE, 0, 0, NULL))
+       menu_displaylist_append_message(list,
+             MENU_ENUM_LABEL_VALUE_REMAP_FILE_REMOVE_CORE,
+             MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CORE_STR,
+             MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CORE,
+             MENU_SETTING_ACTION_REMAP_FILE_REMOVE_CORE))
       count++;
 
    /* Reset input remaps */
-   if (menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_RESET),
+   if (menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_REMAP_FILE_RESET,
          MENU_ENUM_LABEL_REMAP_FILE_RESET_STR,
          MENU_ENUM_LABEL_REMAP_FILE_RESET,
-         MENU_SETTING_ACTION_REMAP_FILE_RESET, 0, 0, NULL))
+         MENU_SETTING_ACTION_REMAP_FILE_RESET))
       count++;
 
    /* Flush input remaps to disk */
@@ -4051,11 +4063,11 @@ unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
        && (core_remap_active
        ||  content_dir_remap_active
        ||  game_remap_active)
-       && menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_FLUSH),
-         MENU_ENUM_LABEL_REMAP_FILE_FLUSH_STR,
-         MENU_ENUM_LABEL_REMAP_FILE_FLUSH,
-         MENU_SETTING_ACTION_REMAP_FILE_FLUSH, 0, 0, NULL))
+       && menu_displaylist_append_message(list,
+             MENU_ENUM_LABEL_VALUE_REMAP_FILE_FLUSH,
+             MENU_ENUM_LABEL_REMAP_FILE_FLUSH_STR,
+             MENU_ENUM_LABEL_REMAP_FILE_FLUSH,
+             MENU_SETTING_ACTION_REMAP_FILE_FLUSH))
       count++;
 
    return count;
@@ -5082,16 +5094,18 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
    /* A Wii U GameCube adapter that Windows' own driver cannot run: it
     * is on no port, so it has a row of its own, to move it to WinUSB */
    if (     winusb_bind_gca_waiting()
-         && menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_GCA_ENABLE), "",
+         && menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_INPUT_GCA_ENABLE,
+               "",
                MENU_ENUM_LABEL_INPUT_GCA_ENABLE,
-               MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
+               MENU_SETTINGS_CORE_INFO_NONE))
       count++;
    if (     winusb_bind_xid_waiting()
-         && menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_XID_ENABLE), "",
+         && menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_INPUT_XID_ENABLE,
+               "",
                MENU_ENUM_LABEL_INPUT_XID_ENABLE,
-               MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
+               MENU_SETTINGS_CORE_INFO_NONE))
       count++;
 #endif
 
@@ -6107,8 +6121,11 @@ static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
    if (rows->kind != MENU_STAGED_ROWS_PLAYLIST
          || !string_is_equal(menu_driver_ident(), "ozone"))
    {
-      menu_entries_append(info_list, msg_hash_to_str(MSG_LOADING), "",
-            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
+      menu_displaylist_append_message(info_list,
+            MSG_LOADING,
+            "",
+            MSG_UNKNOWN,
+            MENU_SETTING_NO_ITEM);
       count++;
    }
    return count;
@@ -6959,11 +6976,11 @@ end:
    if (count == 0)
    {
       if (add_empty_entry)
-         menu_entries_append(info_list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_SETTINGS_FOUND),
+         menu_displaylist_append_message(info_list,
+               MENU_ENUM_LABEL_VALUE_NO_SETTINGS_FOUND,
                MENU_ENUM_LABEL_NO_SETTINGS_FOUND_STR,
                MENU_ENUM_LABEL_NO_SETTINGS_FOUND,
-               0, 0, 0, NULL);
+               0);
       return -1;
    }
 
@@ -7141,19 +7158,19 @@ static int menu_displaylist_parse_load_content_settings(
       rarch_system_info_t *sys_info       = &runloop_state_get_ptr()->system;
 
       if (quickmenu_show_resume_content)
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RESUME_CONTENT),
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_RESUME_CONTENT,
                MENU_ENUM_LABEL_RESUME_CONTENT_STR,
                MENU_ENUM_LABEL_RESUME_CONTENT,
-               MENU_SETTING_ACTION_RUN, 0, 0, NULL))
+               MENU_SETTING_ACTION_RUN))
             count++;
 
       if (quickmenu_show_restart_content)
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RESTART_CONTENT),
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_RESTART_CONTENT,
                MENU_ENUM_LABEL_RESTART_CONTENT_STR,
                MENU_ENUM_LABEL_RESTART_CONTENT,
-               MENU_SETTING_ACTION_RUN, 0, 0, NULL))
+               MENU_SETTING_ACTION_RUN))
             count++;
 
       /* Note: Entry type depends on whether quick menu
@@ -7189,18 +7206,18 @@ static int menu_displaylist_parse_load_content_settings(
             count += menu_displaylist_add_setting(list, settings,
                   MENU_ENUM_LABEL_STATE_SLOT, PARSE_ONLY_INT, true);
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SAVE_STATE),
-                     MENU_ENUM_LABEL_SAVE_STATE_STR,
-                     MENU_ENUM_LABEL_SAVE_STATE,
-                     MENU_SETTING_ACTION_SAVESTATE, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_SAVE_STATE,
+                  MENU_ENUM_LABEL_SAVE_STATE_STR,
+                  MENU_ENUM_LABEL_SAVE_STATE,
+                  MENU_SETTING_ACTION_SAVESTATE))
                count++;
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LOAD_STATE),
-                     MENU_ENUM_LABEL_LOAD_STATE_STR,
-                     MENU_ENUM_LABEL_LOAD_STATE,
-                     MENU_SETTING_ACTION_LOADSTATE, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_LOAD_STATE,
+                  MENU_ENUM_LABEL_LOAD_STATE_STR,
+                  MENU_ENUM_LABEL_LOAD_STATE,
+                  MENU_SETTING_ACTION_LOADSTATE))
                count++;
 
             if (settings->bools.quick_menu_show_undo_save_load_state)
@@ -7209,19 +7226,19 @@ static int menu_displaylist_parse_load_content_settings(
                if (!rcheevos_hardcore_active())
 #endif
                {
-                  if (menu_entries_append(list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UNDO_LOAD_STATE),
-                           MENU_ENUM_LABEL_UNDO_LOAD_STATE_STR,
-                           MENU_ENUM_LABEL_UNDO_LOAD_STATE,
-                           MENU_SETTING_ACTION_LOADSTATE, 0, 0, NULL))
+                  if (menu_displaylist_append_message(list,
+                        MENU_ENUM_LABEL_VALUE_UNDO_LOAD_STATE,
+                        MENU_ENUM_LABEL_UNDO_LOAD_STATE_STR,
+                        MENU_ENUM_LABEL_UNDO_LOAD_STATE,
+                        MENU_SETTING_ACTION_LOADSTATE))
                      count++;
                }
 
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_UNDO_SAVE_STATE),
-                        MENU_ENUM_LABEL_UNDO_SAVE_STATE_STR,
-                        MENU_ENUM_LABEL_UNDO_SAVE_STATE,
-                        MENU_SETTING_ACTION_LOADSTATE, 0, 0, NULL))
+               if (menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_UNDO_SAVE_STATE,
+                     MENU_ENUM_LABEL_UNDO_SAVE_STATE_STR,
+                     MENU_ENUM_LABEL_UNDO_SAVE_STATE,
+                     MENU_SETTING_ACTION_LOADSTATE))
                   count++;
             }
          }
@@ -7258,21 +7275,21 @@ static int menu_displaylist_parse_load_content_settings(
 
       if ((!retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL))
             && disk_control_enabled(&sys_info->disk_control))
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISK_OPTIONS),
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_DISK_OPTIONS,
                MENU_ENUM_LABEL_DISK_OPTIONS_STR,
                MENU_ENUM_LABEL_DISK_OPTIONS,
-               MENU_SETTING_ACTION_CORE_DISK_OPTIONS, 0, 0, NULL))
+               MENU_SETTING_ACTION_CORE_DISK_OPTIONS))
             count++;
 
 #ifdef HAVE_SCREENSHOTS
       if (settings->bools.quick_menu_show_take_screenshot)
       {
-         if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TAKE_SCREENSHOT),
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_TAKE_SCREENSHOT,
                MENU_ENUM_LABEL_TAKE_SCREENSHOT_STR,
                MENU_ENUM_LABEL_TAKE_SCREENSHOT,
-               MENU_SETTING_ACTION_SCREENSHOT, 0, 0, NULL))
+               MENU_SETTING_ACTION_SCREENSHOT))
             count++;
       }
 #endif
@@ -7335,25 +7352,25 @@ static int menu_displaylist_parse_load_content_settings(
          count += menu_displaylist_add_setting(list, settings,
                MENU_ENUM_LABEL_REPLAY_SLOT, PARSE_ONLY_INT, true);
 
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RECORD_REPLAY),
-                  MENU_ENUM_LABEL_RECORD_REPLAY_STR,
-                  MENU_ENUM_LABEL_RECORD_REPLAY,
-                  MENU_SETTING_ACTION_RECORDREPLAY, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_RECORD_REPLAY,
+               MENU_ENUM_LABEL_RECORD_REPLAY_STR,
+               MENU_ENUM_LABEL_RECORD_REPLAY,
+               MENU_SETTING_ACTION_RECORDREPLAY))
             count++;
 
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAY_REPLAY),
-                  MENU_ENUM_LABEL_PLAY_REPLAY_STR,
-                  MENU_ENUM_LABEL_PLAY_REPLAY,
-                  MENU_SETTING_ACTION_PLAYREPLAY, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_PLAY_REPLAY,
+               MENU_ENUM_LABEL_PLAY_REPLAY_STR,
+               MENU_ENUM_LABEL_PLAY_REPLAY,
+               MENU_SETTING_ACTION_PLAYREPLAY))
             count++;
 
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HALT_REPLAY),
-                  MENU_ENUM_LABEL_HALT_REPLAY_STR,
-                  MENU_ENUM_LABEL_HALT_REPLAY,
-                  MENU_SETTING_ACTION_HALTREPLAY, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_HALT_REPLAY,
+               MENU_ENUM_LABEL_HALT_REPLAY_STR,
+               MENU_ENUM_LABEL_HALT_REPLAY,
+               MENU_SETTING_ACTION_HALTREPLAY))
             count++;
       }
 #endif
@@ -7382,10 +7399,11 @@ static int menu_displaylist_parse_load_content_settings(
          }
 
          if (   add_to_favorites_enabled
-             && menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES),
-                  MENU_ENUM_LABEL_ADD_TO_FAVORITES_STR,
-                  MENU_ENUM_LABEL_ADD_TO_FAVORITES, FILE_TYPE_PLAYLIST_ENTRY, 0, 0, NULL))
+             && menu_displaylist_append_message(list,
+                   MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES,
+                   MENU_ENUM_LABEL_ADD_TO_FAVORITES_STR,
+                   MENU_ENUM_LABEL_ADD_TO_FAVORITES,
+                   FILE_TYPE_PLAYLIST_ENTRY))
             count++;
       }
 
@@ -7524,11 +7542,11 @@ static int menu_displaylist_parse_horizontal_content_actions(
    {
       if (menu_displaylist_parse_load_content_settings(list,
                settings, true) == 0)
-         menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS),
+         menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_NO_ITEMS,
                MENU_ENUM_LABEL_NO_ITEMS_STR,
                MENU_ENUM_LABEL_NO_ITEMS,
-               MENU_SETTING_NO_ITEM, 0, 0, NULL);
+               MENU_SETTING_NO_ITEM);
    }
    else
    {
@@ -7667,11 +7685,11 @@ static int menu_displaylist_parse_horizontal_content_actions(
          }
 
          if (remove_entry_enabled)
-            menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DELETE_ENTRY),
+            menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_DELETE_ENTRY,
                   MENU_ENUM_LABEL_DELETE_ENTRY_STR,
                   MENU_ENUM_LABEL_DELETE_ENTRY,
-                  MENU_SETTING_ACTION_DELETE_ENTRY, 0, 0, NULL);
+                  MENU_SETTING_ACTION_DELETE_ENTRY);
       }
 
       /* Skip 'Add to Favourites' if we are currently
@@ -7683,37 +7701,39 @@ static int menu_displaylist_parse_horizontal_content_actions(
             && string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES))
          )
       {
-         menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES_PLAYLIST),
+         menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES_PLAYLIST,
                MENU_ENUM_LABEL_ADD_TO_FAVORITES_PLAYLIST_STR,
                MENU_ENUM_LABEL_ADD_TO_FAVORITES_PLAYLIST,
-               FILE_TYPE_PLAYLIST_ENTRY, 0, 0, NULL);
+               FILE_TYPE_PLAYLIST_ENTRY);
       }
 
       if (settings->bools.quick_menu_show_add_to_playlist)
       {
-         menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ADD_TO_PLAYLIST),
+         menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_ADD_TO_PLAYLIST,
                MENU_ENUM_LABEL_ADD_TO_PLAYLIST_STR,
                MENU_ENUM_LABEL_ADD_TO_PLAYLIST,
-               MENU_SETTING_ACTION, 0, 0, NULL);
+               MENU_SETTING_ACTION);
       }
 
       if (!settings->bools.kiosk_mode_enable)
       {
          if (settings->bools.quick_menu_show_set_core_association)
          {
-            menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SET_CORE_ASSOCIATION),
+            menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_SET_CORE_ASSOCIATION,
                   MENU_ENUM_LABEL_SET_CORE_ASSOCIATION_STR,
-                  MENU_ENUM_LABEL_SET_CORE_ASSOCIATION, FILE_TYPE_PLAYLIST_ENTRY, 0, 0, NULL);
+                  MENU_ENUM_LABEL_SET_CORE_ASSOCIATION,
+                  FILE_TYPE_PLAYLIST_ENTRY);
          }
          if (settings->bools.quick_menu_show_reset_core_association)
          {
-            menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RESET_CORE_ASSOCIATION),
+            menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_RESET_CORE_ASSOCIATION,
                   MENU_ENUM_LABEL_RESET_CORE_ASSOCIATION_STR,
-                  MENU_ENUM_LABEL_RESET_CORE_ASSOCIATION, FILE_TYPE_PLAYLIST_ENTRY, 0, 0, NULL);
+                  MENU_ENUM_LABEL_RESET_CORE_ASSOCIATION,
+                  FILE_TYPE_PLAYLIST_ENTRY);
          }
 
 #ifdef HAVE_NETWORKING
@@ -7738,19 +7758,21 @@ static int menu_displaylist_parse_horizontal_content_actions(
                download_enabled = false;
 
             if (download_enabled)
-               menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DOWNLOAD_PL_ENTRY_THUMBNAILS),
+               menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_DOWNLOAD_PL_ENTRY_THUMBNAILS,
                      MENU_ENUM_LABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS_STR,
-                     MENU_ENUM_LABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS, FILE_TYPE_PLAYLIST_ENTRY, 0, 0, NULL);
+                     MENU_ENUM_LABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS,
+                     FILE_TYPE_PLAYLIST_ENTRY);
          }
 #endif
       }
 
       if (settings->bools.quick_menu_show_information)
-         menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INFORMATION),
+         menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_INFORMATION,
                MENU_ENUM_LABEL_INFORMATION_STR,
-               MENU_ENUM_LABEL_INFORMATION, MENU_SETTING_ACTION, 0, 0, NULL);
+               MENU_ENUM_LABEL_INFORMATION,
+               MENU_SETTING_ACTION);
    }
 
    return 0;
@@ -8035,21 +8057,21 @@ static unsigned menu_displaylist_parse_playlists(
 #if defined(HAVE_DYNAMIC)
       if (settings->uints.menu_content_show_contentless_cores !=
             MENU_CONTENTLESS_CORES_DISPLAY_NONE)
-         if (menu_entries_append(info_list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_GOTO_CONTENTLESS_CORES),
-                  MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES_STR,
-                  MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES,
-                  MENU_CONTENTLESS_CORES_TAB, 0, 0, NULL))
+         if (menu_displaylist_append_message(info_list,
+               MENU_ENUM_LABEL_VALUE_GOTO_CONTENTLESS_CORES,
+               MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES_STR,
+               MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES,
+               MENU_CONTENTLESS_CORES_TAB))
             count++;
 #endif
 
 #if defined(HAVE_LIBRETRODB)
       if (settings->bools.menu_content_show_explore)
-         if (menu_entries_append(info_list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_GOTO_EXPLORE),
-                  MENU_ENUM_LABEL_GOTO_EXPLORE_STR,
-                  MENU_ENUM_LABEL_GOTO_EXPLORE,
-                  MENU_EXPLORE_TAB, 0, 0, NULL))
+         if (menu_displaylist_append_message(info_list,
+               MENU_ENUM_LABEL_VALUE_GOTO_EXPLORE,
+               MENU_ENUM_LABEL_GOTO_EXPLORE_STR,
+               MENU_ENUM_LABEL_GOTO_EXPLORE,
+               MENU_EXPLORE_TAB))
             count++;
 #endif
    }
@@ -8067,9 +8089,11 @@ static unsigned menu_displaylist_parse_playlists(
       {
          /* The playlist-directory walk continues in the background;
           * the refresh callback rebuilds this list on completion. */
-         if (menu_entries_append(info_list,
-               msg_hash_to_str(MSG_LOADING), "",
-               MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL))
+         if (menu_displaylist_append_message(info_list,
+               MSG_LOADING,
+               "",
+               MSG_UNKNOWN,
+               MENU_SETTING_NO_ITEM))
             count++;
          return count;
       }
@@ -8361,14 +8385,19 @@ static unsigned menu_displaylist_parse_playlist_files(file_list_t *list,
             : MENU_ENUM_LABEL_CREATE_NEW_PLAYLIST;
       action = quick ? MENU_ENUM_LABEL_ADD_ENTRY_TO_PLAYLIST_QUICKMENU
                      : MENU_ENUM_LABEL_ADD_ENTRY_TO_PLAYLIST;
-      menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CREATE_NEW_PLAYLIST),
-            msg_hash_to_str(create), create, MENU_SETTING_ACTION, 0, 0, NULL);
+      menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_CREATE_NEW_PLAYLIST,
+            msg_hash_to_str(create),
+            create,
+            MENU_SETTING_ACTION);
    }
 
    if (walk_status == MENU_DIRWALK_PENDING)
-      return menu_entries_append(list, msg_hash_to_str(MSG_LOADING), "",
-            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL) ? 1 : 0;
+      return menu_displaylist_append_message(list,
+            MSG_LOADING,
+            "",
+            MSG_UNKNOWN,
+            MENU_SETTING_NO_ITEM) ? 1 : 0;
 
    for (i = 0; i < names.size; i++)
    {
@@ -8522,11 +8551,11 @@ static bool menu_displaylist_parse_playlist_manager_settings(
                STRLEN_CONST("_video_history.lpl")));
 
    /* Label display mode */
-   menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE),
+   menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE,
          MENU_ENUM_LABEL_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE_STR,
          MENU_ENUM_LABEL_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE,
-         MENU_SETTING_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE, 0, 0, NULL);
+         MENU_SETTING_PLAYLIST_MANAGER_LABEL_DISPLAY_MODE);
 
    /* Thumbnail modes */
    right_thumbnail_label_value = MENU_ENUM_LABEL_VALUE_THUMBNAILS;
@@ -8558,28 +8587,28 @@ static bool menu_displaylist_parse_playlist_manager_settings(
    if (!is_media_history)
    {
       /* > Right thumbnail mode */
-      menu_entries_append(list,
-            msg_hash_to_str(right_thumbnail_label_value),
+      menu_displaylist_append_message(list,
+            right_thumbnail_label_value,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_RIGHT_THUMBNAIL_MODE_STR,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_RIGHT_THUMBNAIL_MODE,
-            MENU_SETTING_PLAYLIST_MANAGER_RIGHT_THUMBNAIL_MODE, 0, 0, NULL);
+            MENU_SETTING_PLAYLIST_MANAGER_RIGHT_THUMBNAIL_MODE);
 
       /* > Left thumbnail mode */
-      menu_entries_append(list,
-            msg_hash_to_str(left_thumbnail_label_value),
+      menu_displaylist_append_message(list,
+            left_thumbnail_label_value,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE_STR,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE,
-            MENU_SETTING_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE, 0, 0, NULL);
+            MENU_SETTING_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE);
    }
 
    /* Sorting mode
     * > Not relevant for history playlists  */
    if (!is_content_history)
-      menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE),
+      menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_SORT_MODE,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE_STR,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE,
-            MENU_SETTING_PLAYLIST_MANAGER_SORT_MODE, 0, 0, NULL);
+            MENU_SETTING_PLAYLIST_MANAGER_SORT_MODE);
 
    /* Default core association
     * > This is only shown for collection playlists
@@ -8587,41 +8616,41 @@ static bool menu_displaylist_parse_playlist_manager_settings(
    if (   !is_content_history
        && !string_is_equal(playlist_file, FILE_PATH_CONTENT_FAVORITES))
    {
-      menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_DEFAULT_CORE),
+      menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_DEFAULT_CORE,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_DEFAULT_CORE_STR,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_DEFAULT_CORE,
-            MENU_SETTING_PLAYLIST_MANAGER_DEFAULT_CORE, 0, 0, NULL);
+            MENU_SETTING_PLAYLIST_MANAGER_DEFAULT_CORE);
 
       /* Reset core associations */
-      menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_RESET_CORES),
+      menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_RESET_CORES,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_RESET_CORES_STR,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_RESET_CORES,
-            MENU_SETTING_ACTION_PLAYLIST_MANAGER_RESET_CORES, 0, 0, NULL);
+            MENU_SETTING_ACTION_PLAYLIST_MANAGER_RESET_CORES);
    }
 
    /* Refresh playlist */
    if (playlist_scan_refresh_enabled(playlist))
-      menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_REFRESH_PLAYLIST),
+      menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_REFRESH_PLAYLIST,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST_STR,
             MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST,
-            MENU_SETTING_ACTION_PLAYLIST_MANAGER_REFRESH_PLAYLIST, 0, 0, NULL);
+            MENU_SETTING_ACTION_PLAYLIST_MANAGER_REFRESH_PLAYLIST);
 
    /* Clean playlist */
-   menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_CLEAN_PLAYLIST),
+   menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_CLEAN_PLAYLIST,
          MENU_ENUM_LABEL_PLAYLIST_MANAGER_CLEAN_PLAYLIST_STR,
          MENU_ENUM_LABEL_PLAYLIST_MANAGER_CLEAN_PLAYLIST,
-         MENU_SETTING_ACTION_PLAYLIST_MANAGER_CLEAN_PLAYLIST, 0, 0, NULL);
+         MENU_SETTING_ACTION_PLAYLIST_MANAGER_CLEAN_PLAYLIST);
 
    /* Delete playlist */
-   menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST),
+   menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_DELETE_PLAYLIST,
          MENU_ENUM_LABEL_DELETE_PLAYLIST_STR,
          MENU_ENUM_LABEL_DELETE_PLAYLIST,
-         MENU_SETTING_ACTION_DELETE_PLAYLIST, 0, 0, NULL);
+         MENU_SETTING_ACTION_DELETE_PLAYLIST);
 
    return true;
 }
@@ -8916,11 +8945,11 @@ static unsigned menu_displaylist_parse_disk_options(file_list_t *list)
    /* Check whether disk is currently ejected */
    disk_ejected = disk_control_get_eject_state(&sys_info->disk_control);
 
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISK_INDEX),
-            MENU_ENUM_LABEL_DISK_INDEX_STR,
-            MENU_ENUM_LABEL_DISK_INDEX,
-            MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX, 0, 0, NULL))
+   if (menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_DISK_INDEX,
+         MENU_ENUM_LABEL_DISK_INDEX_STR,
+         MENU_ENUM_LABEL_DISK_INDEX,
+         MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_INDEX))
       count++;
 
    if (runloop_state_get_ptr()->pending_disk_control_insert)
@@ -8932,20 +8961,20 @@ static unsigned menu_displaylist_parse_disk_options(file_list_t *list)
    }
    else if (disk_ejected)
    {
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISK_TRAY_INSERT),
-               MENU_ENUM_LABEL_DISK_TRAY_INSERT_STR,
-               MENU_ENUM_LABEL_DISK_TRAY_INSERT,
-               MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_CYCLE_TRAY_STATUS, 0, 0, NULL))
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_DISK_TRAY_INSERT,
+            MENU_ENUM_LABEL_DISK_TRAY_INSERT_STR,
+            MENU_ENUM_LABEL_DISK_TRAY_INSERT,
+            MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_CYCLE_TRAY_STATUS))
          count++;
    }
    else
    {
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISK_TRAY_EJECT),
-               MENU_ENUM_LABEL_DISK_TRAY_EJECT_STR,
-               MENU_ENUM_LABEL_DISK_TRAY_EJECT,
-               MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_CYCLE_TRAY_STATUS, 0, 0, NULL))
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_DISK_TRAY_EJECT,
+            MENU_ENUM_LABEL_DISK_TRAY_EJECT_STR,
+            MENU_ENUM_LABEL_DISK_TRAY_EJECT,
+            MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_CYCLE_TRAY_STATUS))
          count++;
    }
 
@@ -8961,11 +8990,11 @@ static unsigned menu_displaylist_parse_disk_options(file_list_t *list)
     *   - Close tray
     * > If tray is currently open, this will
     *   only append a disk image */
-   if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISK_IMAGE_APPEND),
-            MENU_ENUM_LABEL_DISK_IMAGE_APPEND_STR,
-            MENU_ENUM_LABEL_DISK_IMAGE_APPEND,
-            MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_IMAGE_APPEND, 0, 0, NULL))
+   if (menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_DISK_IMAGE_APPEND,
+         MENU_ENUM_LABEL_DISK_IMAGE_APPEND_STR,
+         MENU_ENUM_LABEL_DISK_IMAGE_APPEND,
+         MENU_SETTINGS_CORE_DISK_OPTIONS_DISK_IMAGE_APPEND))
       count++;
 
    return count;
@@ -9557,16 +9586,16 @@ static unsigned bluetooth_list_fill(file_list_t *list)
    driver_bluetooth_get_devices(bluetooth_append_device, &devices);
    /* never left empty: a list with nothing in it cannot be left */
    if (!devices.count)
-      menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_BT_DEVICES_FOUND),
+      menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_NO_BT_DEVICES_FOUND,
             MENU_ENUM_LABEL_NO_BT_DEVICES_FOUND_STR,
             MENU_ENUM_LABEL_NO_BT_DEVICES_FOUND,
-            0, 0, 0, NULL);
-   menu_entries_append(list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BLUETOOTH_SCAN),
+            0);
+   menu_displaylist_append_message(list,
+         MENU_ENUM_LABEL_VALUE_BLUETOOTH_SCAN,
          MENU_ENUM_LABEL_BLUETOOTH_SCAN_STR,
          MENU_ENUM_LABEL_BLUETOOTH_SCAN,
-         0, 0, 0, NULL);
+         0);
    return devices.count ? devices.count + 1 : 2;
 }
 
@@ -9763,18 +9792,18 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
       if (info_flags & MD_FLAG_DOWNLOAD_CORE)
       {
 #ifdef HAVE_UPDATE_CORES
-         menu_entries_append(info_list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE),
+         menu_displaylist_append_message(info_list,
+               MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE,
                MENU_ENUM_LABEL_CORE_UPDATER_LIST_STR,
                MENU_ENUM_LABEL_CORE_UPDATER_LIST,
-               MENU_SETTING_ACTION, 0, 0, NULL);
+               MENU_SETTING_ACTION);
 #endif
 #if !TARGET_OS_IPHONE
-         menu_entries_append(info_list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SIDELOAD_CORE_LIST),
+         menu_displaylist_append_message(info_list,
+               MENU_ENUM_LABEL_VALUE_SIDELOAD_CORE_LIST,
                MENU_ENUM_LABEL_SIDELOAD_CORE_LIST_STR,
                MENU_ENUM_LABEL_SIDELOAD_CORE_LIST,
-               MENU_SETTING_ACTION, 0, 0, NULL);
+               MENU_SETTING_ACTION);
 #endif
       }
    }
@@ -9783,18 +9812,18 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
    if (info_flags & MD_FLAG_PUSH_BUILTIN_CORES)
    {
 #if defined(HAVE_VIDEOPROCESSOR)
-      menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_START_VIDEO_PROCESSOR),
+      menu_displaylist_append_message(info_list,
+            MENU_ENUM_LABEL_VALUE_START_VIDEO_PROCESSOR,
             MENU_ENUM_LABEL_START_VIDEO_PROCESSOR_STR,
             MENU_ENUM_LABEL_START_VIDEO_PROCESSOR,
-            MENU_SETTING_ACTION, 0, 0, NULL);
+            MENU_SETTING_ACTION);
 #endif
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
-      menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_START_NET_RETROPAD),
+      menu_displaylist_append_message(info_list,
+            MENU_ENUM_LABEL_VALUE_START_NET_RETROPAD,
             MENU_ENUM_LABEL_START_NET_RETROPAD_STR,
             MENU_ENUM_LABEL_START_NET_RETROPAD,
-            MENU_SETTING_ACTION, 0, 0, NULL);
+            MENU_SETTING_ACTION);
 #endif
    }
 
@@ -9814,9 +9843,11 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
           * because the playlist has no entries - say so, with the
           * entry the deferred dirwalk uses; the pump replaces it. */
          if (playlist_init_cached_pending())
-            menu_entries_append(info_list,
-                  msg_hash_to_str(MSG_LOADING), "",
-                  MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
+            menu_displaylist_append_message(info_list,
+                  MSG_LOADING,
+                  "",
+                  MSG_UNKNOWN,
+                  MENU_SETTING_NO_ITEM);
          else
             menu_entries_append(info_list,
                   msg_hash_to_str(menu_entries_search_get_terms()
@@ -9952,29 +9983,29 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
    settings_t *settings = config_get_ptr();
 
    /* Content directory */
-   if (menu_entries_append(info_list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_DIR),
+   if (menu_displaylist_append_message(info_list,
+         MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_DIR,
          MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR_STR,
          MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR,
-         MENU_SETTING_MANUAL_CONTENT_SCAN_DIR, 0, 0, NULL))
+         MENU_SETTING_MANUAL_CONTENT_SCAN_DIR))
       count++;
 
    /* Scan method - automatic or custom (more entries) */
-   if (menu_entries_append(info_list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCAN_METHOD),
+   if (menu_displaylist_append_message(info_list,
+         MENU_ENUM_LABEL_VALUE_SCAN_METHOD,
          MENU_ENUM_LABEL_SCAN_METHOD_STR,
          MENU_ENUM_LABEL_SCAN_METHOD,
-         MENU_SETTING_SCAN_METHOD, 0, 0, NULL))
+         MENU_SETTING_SCAN_METHOD))
       count++;
 
    if (manual_content_scan_get_scan_method_enum() == MANUAL_CONTENT_SCAN_METHOD_CUSTOM)
    {
       /* DB usage - matching strategy */
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCAN_USE_DB),
+      if (menu_displaylist_append_message(info_list,
+            MENU_ENUM_LABEL_VALUE_SCAN_USE_DB,
             MENU_ENUM_LABEL_SCAN_USE_DB_STR,
             MENU_ENUM_LABEL_SCAN_USE_DB,
-            MENU_SETTING_SCAN_USE_DB, 0, 0, NULL))
+            MENU_SETTING_SCAN_USE_DB))
          count++;
 
       if (manual_content_scan_get_scan_use_db_enum() == MANUAL_CONTENT_SCAN_USE_DB_DAT_LOOSE ||
@@ -9987,20 +10018,20 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
       else if (manual_content_scan_get_scan_use_db_enum() != MANUAL_CONTENT_SCAN_USE_DB_NONE)
       {
          /* Database selection */
-         if (menu_entries_append(info_list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCAN_DB_SELECT),
+         if (menu_displaylist_append_message(info_list,
+               MENU_ENUM_LABEL_VALUE_SCAN_DB_SELECT,
                MENU_ENUM_LABEL_SCAN_DB_SELECT_STR,
                MENU_ENUM_LABEL_SCAN_DB_SELECT,
-               MENU_SETTING_SCAN_DB_SELECT, 0, 0, NULL))
+               MENU_SETTING_SCAN_DB_SELECT))
             count++;
       }
 
       /* Target playlist (system name in old terminology) */
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME),
+      if (menu_displaylist_append_message(info_list,
+            MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_SYSTEM_NAME,
             MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SYSTEM_NAME_STR,
             MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SYSTEM_NAME,
-            MENU_SETTING_MANUAL_CONTENT_SCAN_SYSTEM_NAME, 0, 0, NULL))
+            MENU_SETTING_MANUAL_CONTENT_SCAN_SYSTEM_NAME))
          count++;
 
       if (manual_content_scan_get_menu_system_name_type() == MANUAL_CONTENT_SCAN_SYSTEM_NAME_CUSTOM)
@@ -10022,11 +10053,11 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
       }
 
       /* Core name */
-      if (menu_entries_append(info_list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_CORE_NAME),
+      if (menu_displaylist_append_message(info_list,
+            MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_CORE_NAME,
             MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_CORE_NAME_STR,
             MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_CORE_NAME,
-            MENU_SETTING_MANUAL_CONTENT_SCAN_CORE_NAME, 0, 0, NULL))
+            MENU_SETTING_MANUAL_CONTENT_SCAN_CORE_NAME))
          count++;
 
       /* File extensions */
@@ -10079,11 +10110,11 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
    }
 
    /* Start scan */
-   if (menu_entries_append(info_list,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_START),
+   if (menu_displaylist_append_message(info_list,
+         MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_START,
          MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_START_STR,
          MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_START,
-         MENU_SETTING_ACTION_MANUAL_CONTENT_SCAN_START, 0, 0, NULL))
+         MENU_SETTING_ACTION_MANUAL_CONTENT_SCAN_START))
       count++;
 
    return count;
@@ -10289,11 +10320,11 @@ static unsigned menu_displaylist_parse_session_setup(file_list_t *list)
       size_t len;
       unsigned k, staged;
 
-      if (menu_entries_append(list,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_CORE),
-               MENU_ENUM_LABEL_SESSION_CORE_STR,
-               MENU_ENUM_LABEL_SESSION_CORE,
-               MENU_SETTINGS_SESSION_CORE, 0, 0, NULL))
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_SESSION_CORE,
+            MENU_ENUM_LABEL_SESSION_CORE_STR,
+            MENU_ENUM_LABEL_SESSION_CORE,
+            MENU_SETTINGS_SESSION_CORE))
          count++;
 
       /* The list copies each label. Reuse the translated prefix and
@@ -10328,21 +10359,21 @@ static unsigned menu_displaylist_parse_session_setup(file_list_t *list)
       staged = menu_session_setup_count();
       if (staged >= 1)
       {
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_CLEAR),
-                  MENU_ENUM_LABEL_SESSION_CLEAR_STR,
-                  MENU_ENUM_LABEL_SESSION_CLEAR,
-                  MENU_SETTINGS_SESSION_CLEAR, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_SESSION_CLEAR,
+               MENU_ENUM_LABEL_SESSION_CLEAR_STR,
+               MENU_ENUM_LABEL_SESSION_CLEAR,
+               MENU_SETTINGS_SESSION_CLEAR))
             count++;
       }
 
       if (staged >= 2 && !menu_session_setup.core_check_pending)
       {
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SESSION_START),
-                  MENU_ENUM_LABEL_SESSION_START_STR,
-                  MENU_ENUM_LABEL_SESSION_START,
-                  MENU_SETTINGS_SESSION_START, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_SESSION_START,
+               MENU_ENUM_LABEL_SESSION_START_STR,
+               MENU_ENUM_LABEL_SESSION_START,
+               MENU_SETTINGS_SESSION_START))
             count++;
       }
    }
@@ -10815,11 +10846,11 @@ static VIDEO_NOINLINE unsigned menu_displaylist_no_entries_fallback(
       file_list_t *list, unsigned count, unsigned entry_type)
 {
    if (count == 0)
-      if (menu_entries_append(list,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
+      if (menu_displaylist_append_message(list,
+            MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY,
             MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
             MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
-            entry_type, 0, 0, NULL))
+            entry_type))
          count++;
    return count;
 }
@@ -11753,11 +11784,11 @@ unsigned menu_displaylist_build_list(
             }
 
             /* Show currently 'active' override file */
-            if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_INFO),
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_OVERRIDE_FILE_INFO,
                   msg_hash_to_str(MENU_ENUM_LABEL_OVERRIDE_FILE_INFO),
                   MENU_ENUM_LABEL_OVERRIDE_FILE_INFO,
-                  MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
+                  MENU_SETTINGS_CORE_INFO_NONE))
                count++;
 
             /* Load override file */
@@ -11859,11 +11890,11 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_SESSION_CORE_LIST:
          count = menu_displaylist_parse_session_core_list(list);
          if (count == 0)
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORES_AVAILABLE),
-                     MENU_ENUM_LABEL_NO_CORES_AVAILABLE_STR,
-                     MENU_ENUM_LABEL_NO_CORES_AVAILABLE,
-                     MENU_SETTINGS_NONE, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_NO_CORES_AVAILABLE,
+                  MENU_ENUM_LABEL_NO_CORES_AVAILABLE_STR,
+                  MENU_ENUM_LABEL_NO_CORES_AVAILABLE,
+                  MENU_SETTINGS_NONE))
                count++;
          break;
       case DISPLAYLIST_PLAYLIST_SETTINGS_LIST:
@@ -12160,30 +12191,30 @@ unsigned menu_displaylist_build_list(
 
             if (file_watch_supported())
             {
-               if (menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_WATCH_FOR_CHANGES),
-                        MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES_STR,
-                        MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES,
-                        0, 0, 0, NULL))
+               if (menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_SHADER_WATCH_FOR_CHANGES,
+                     MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES_STR,
+                     MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES,
+                     0))
                   count++;
             }
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_REMEMBER_LAST_DIR),
-                     MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR_STR,
-                     MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR,
-                     0, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_REMEMBER_LAST_DIR,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR_STR,
+                  MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR,
+                  0))
                count++;
 
             count += menu_displaylist_add_setting(list, settings,
                   MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE, PARSE_ONLY_BOOL, false);
 
             /* Show current shader preset */
-            if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_FILE_INFO),
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_FILE_INFO,
                   msg_hash_to_str(MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_FILE_INFO),
                   MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_FILE_INFO,
-                  MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
+                  MENU_SETTINGS_CORE_INFO_NONE))
                count++;
 
             count += menu_entries_append_action(list,
@@ -12255,11 +12286,11 @@ unsigned menu_displaylist_build_list(
                settings, false);
 
          if (count == 0)
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS),
-                     MENU_ENUM_LABEL_NO_ITEMS_STR,
-                     MENU_ENUM_LABEL_NO_ITEMS,
-                     MENU_SETTING_NO_ITEM, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_NO_ITEMS,
+                  MENU_ENUM_LABEL_NO_ITEMS_STR,
+                  MENU_ENUM_LABEL_NO_ITEMS,
+                  MENU_SETTING_NO_ITEM))
                count++;
          break;
       case DISPLAYLIST_BROWSE_URL_START:
@@ -12599,11 +12630,11 @@ unsigned menu_displaylist_build_list(
 
 #if defined(HAVE_DSP_FILTER)
          if (*settings->paths.path_audio_dsp_plugin)
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUDIO_DSP_PLUGIN_REMOVE),
-                     MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN_REMOVE_STR,
-                     MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN_REMOVE,
-                     MENU_SETTING_ACTION_AUDIO_DSP_PLUGIN_REMOVE, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_AUDIO_DSP_PLUGIN_REMOVE,
+                  MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN_REMOVE_STR,
+                  MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN_REMOVE,
+                  MENU_SETTING_ACTION_AUDIO_DSP_PLUGIN_REMOVE))
                count++;
 #endif
          break;
@@ -12684,11 +12715,11 @@ unsigned menu_displaylist_build_list(
                   MENU_ENUM_LABEL_VIDEO_FILTER, PARSE_ONLY_PATH, false);
 
             if (*settings->paths.path_softfilter_plugin)
-               if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FILTER_REMOVE),
+               if (menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_VIDEO_FILTER_REMOVE,
                      MENU_ENUM_LABEL_VIDEO_FILTER_REMOVE_STR,
                      MENU_ENUM_LABEL_VIDEO_FILTER_REMOVE,
-                     MENU_SETTING_ACTION_VIDEO_FILTER_REMOVE, 0, 0, NULL))
+                     MENU_SETTING_ACTION_VIDEO_FILTER_REMOVE))
                   count++;
 #endif
             count += menu_displaylist_add_setting(list, settings,
@@ -12705,11 +12736,11 @@ unsigned menu_displaylist_build_list(
             unsigned max_users = settings->uints.input_max_users;
 
 #ifdef HAVE_CONFIGFILE
-            if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST),
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST,
                   MENU_ENUM_LABEL_REMAP_FILE_MANAGER_LIST_STR,
                   MENU_ENUM_LABEL_REMAP_FILE_MANAGER_LIST,
-                  MENU_SETTING_ACTION_REMAP_FILE_MANAGER_LIST, 0, 0, NULL))
+                  MENU_SETTING_ACTION_REMAP_FILE_MANAGER_LIST))
                count++;
 #endif
             count += menu_entries_append_action(list,
@@ -12741,15 +12772,17 @@ unsigned menu_displaylist_build_list(
                load_enum = MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND;
             }
 
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILES_USER),
-                     load_lbl, load_enum,
-                     MENU_SETTING_ACTION_CHEAT_USER_DIR, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_FILES_USER,
+                  load_lbl,
+                  load_enum,
+                  MENU_SETTING_ACTION_CHEAT_USER_DIR))
                count++;
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_FILES_DOWNLOADED),
-                     load_lbl, load_enum,
-                     MENU_SETTING_ACTION_CHEAT_DOWNLOADED_DIR, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_CHEAT_FILES_DOWNLOADED,
+                  load_lbl,
+                  load_enum,
+                  MENU_SETTING_ACTION_CHEAT_DOWNLOADED_DIR))
                count++;
          }
          break;
@@ -12767,30 +12800,28 @@ unsigned menu_displaylist_build_list(
             /* Not stat'd here: a network location would block every
              * build; a stored folder that is gone falls back when opened */
             if (     manual_content_scan_get_menu_content_dir(&content_dir)
-                  && menu_entries_append(list,
-                     msg_hash_to_str(
-                        MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_DIR),
-                     MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR_STR,
-                     MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR,
-                     MENU_SETTING_MANUAL_CONTENT_SCAN_DIR, 0, 0, NULL))
+                  && menu_displaylist_append_message(list,
+                        MENU_ENUM_LABEL_VALUE_MANUAL_CONTENT_SCAN_DIR,
+                        MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR_STR,
+                        MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR,
+                        MENU_SETTING_MANUAL_CONTENT_SCAN_DIR))
                count++;
          }
 
          if (*settings->paths.directory_menu_content)
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES),
-                     MENU_ENUM_LABEL_FAVORITES_STR,
-                     MENU_ENUM_LABEL_FAVORITES,
-                     MENU_SETTING_ACTION_FAVORITES_DIR, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_FAVORITES,
+                  MENU_ENUM_LABEL_FAVORITES_STR,
+                  MENU_ENUM_LABEL_FAVORITES,
+                  MENU_SETTING_ACTION_FAVORITES_DIR))
                count++;
 
          if (info_list && info_list->info_count > 0)
-            if (menu_entries_append(list,
-                     msg_hash_to_str(
-                        MENU_ENUM_LABEL_VALUE_DOWNLOADED_FILE_DETECT_CORE_LIST),
-                     MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST_STR,
-                     MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_DOWNLOADED_FILE_DETECT_CORE_LIST,
+                  MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST_STR,
+                  MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST,
+                  MENU_SETTING_ACTION))
                count++;
 
          if (!settings->bools.kiosk_mode_enable)
@@ -12808,11 +12839,11 @@ unsigned menu_displaylist_build_list(
             settings_t *settings = config_get_ptr();
             if (settings->bools.smb_client_enable)
             {
-               if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SMB_CLIENT_BROWSE),
-                  msg_hash_to_str(MENU_ENUM_SUBLABEL_SMB_CLIENT_BROWSE),
-                  MENU_ENUM_LABEL_SMB_CLIENT_BROWSE,
-                  FILE_TYPE_DIRECTORY, 0, 0, NULL))
+               if (menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_SMB_CLIENT_BROWSE,
+                     msg_hash_to_str(MENU_ENUM_SUBLABEL_SMB_CLIENT_BROWSE),
+                     MENU_ENUM_LABEL_SMB_CLIENT_BROWSE,
+                     FILE_TYPE_DIRECTORY))
                   count++;
             }
          }
@@ -12822,11 +12853,11 @@ unsigned menu_displaylist_build_list(
             settings_t *settings = config_get_ptr();
             if (*settings->arrays.nfs_server)
             {
-               if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NFS_CLIENT_BROWSE),
-                  msg_hash_to_str(MENU_ENUM_SUBLABEL_NFS_CLIENT_BROWSE),
-                  MENU_ENUM_LABEL_NFS_CLIENT_BROWSE,
-                  FILE_TYPE_DIRECTORY, 0, 0, NULL))
+               if (menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_NFS_CLIENT_BROWSE,
+                     msg_hash_to_str(MENU_ENUM_SUBLABEL_NFS_CLIENT_BROWSE),
+                     MENU_ENUM_LABEL_NFS_CLIENT_BROWSE,
+                     FILE_TYPE_DIRECTORY))
                   count++;
             }
          }
@@ -13250,11 +13281,11 @@ unsigned menu_displaylist_build_list(
              * found, show a 'no entries available' item */
             if (    search_active
                 && (num_cheats_shown < 1)
-                &&  menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
-                     MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
-                     MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
-                     FILE_TYPE_NONE, 0, 0, NULL))
+                &&  menu_displaylist_append_message(list,
+                      MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY,
+                      MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
+                      MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
+                      FILE_TYPE_NONE))
                count++;
          }
 #endif
@@ -15270,11 +15301,11 @@ unsigned menu_displaylist_build_list(
           * Left/Right/OK/value callbacks live in menu/cbs. */
          if (r2p_is_supported())
          {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REBOOT_PAYLOAD),
-                     msg_hash_to_str(MENU_ENUM_LABEL_REBOOT_PAYLOAD),
-                     MENU_ENUM_LABEL_REBOOT_PAYLOAD,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
+            if (menu_displaylist_append_message(list,
+                  MENU_ENUM_LABEL_VALUE_REBOOT_PAYLOAD,
+                  msg_hash_to_str(MENU_ENUM_LABEL_REBOOT_PAYLOAD),
+                  MENU_ENUM_LABEL_REBOOT_PAYLOAD,
+                  MENU_SETTING_ACTION))
                count++;
 
             count += menu_displaylist_add_setting(list, settings,
@@ -15739,11 +15770,11 @@ unsigned menu_displaylist_build_list(
 
 #ifdef HAVE_RUNAHEAD
             if (!runahead_supported)
-               if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_RUN_AHEAD_UNSUPPORTED),
+               if (menu_displaylist_append_message(list,
+                     MENU_ENUM_LABEL_VALUE_RUN_AHEAD_UNSUPPORTED,
                      MENU_ENUM_LABEL_RUN_AHEAD_UNSUPPORTED_STR,
                      MENU_ENUM_LABEL_RUN_AHEAD_UNSUPPORTED,
-                     FILE_TYPE_NONE, 0, 0, NULL))
+                     FILE_TYPE_NONE))
                   count++;
 #endif
 #ifndef HAVE_LAKKA
@@ -15972,11 +16003,11 @@ unsigned menu_displaylist_build_list(
                   MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG_STR,
                   MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG);
             if (!settings->bools.global_core_options && (sys_info->info.library_name && *sys_info->info.library_name)
-                && menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET),
-                  "",
-                  MENU_ENUM_LABEL_CORE_OPTIONS_RESET,
-                  MENU_SETTING_ACTION_CORE_OPTIONS_RESET, 0, 0, NULL))
+                && menu_displaylist_append_message(list,
+                      MENU_ENUM_LABEL_VALUE_CORE_OPTIONS_RESET,
+                      "",
+                      MENU_ENUM_LABEL_CORE_OPTIONS_RESET,
+                      MENU_SETTING_ACTION_CORE_OPTIONS_RESET))
                count++;
             break;
          }
@@ -16551,11 +16582,11 @@ unsigned menu_displaylist_build_list(
              * the only mechanism for settingless action rows today. */
 #ifdef HAVE_CORE_SIGNATURES
             if (     core_trust_runtime_active()
-                  && menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_SIGNATURE_CHECK),
-                     MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK_STR,
-                     MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK,
-                     MENU_SETTING_ACTION_CORE_SIGNATURE_CHECK, 0, 0, NULL))
+                  && menu_displaylist_append_message(list,
+                        MENU_ENUM_LABEL_VALUE_CORE_SIGNATURE_CHECK,
+                        MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK_STR,
+                        MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK,
+                        MENU_SETTING_ACTION_CORE_SIGNATURE_CHECK))
                count++;
 #endif
 
@@ -17060,17 +17091,17 @@ unsigned menu_displaylist_build_list(
          break;
 #endif
       case DISPLAYLIST_BROWSE_URL_LIST:
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BROWSE_URL),
-                  MENU_ENUM_LABEL_BROWSE_URL_STR,
-                  MENU_ENUM_LABEL_BROWSE_URL,
-                  0, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_BROWSE_URL,
+               MENU_ENUM_LABEL_BROWSE_URL_STR,
+               MENU_ENUM_LABEL_BROWSE_URL,
+               0))
             count++;
-         if (menu_entries_append(list,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BROWSE_START),
-                  MENU_ENUM_LABEL_BROWSE_START_STR,
-                  MENU_ENUM_LABEL_BROWSE_START,
-                  0, 0, 0, NULL))
+         if (menu_displaylist_append_message(list,
+               MENU_ENUM_LABEL_VALUE_BROWSE_START,
+               MENU_ENUM_LABEL_BROWSE_START_STR,
+               MENU_ENUM_LABEL_BROWSE_START,
+               0))
             count++;
          break;
       case DISPLAYLIST_DISC_INFO:
@@ -17676,33 +17707,33 @@ static bool menu_displaylist_ctl_internal(
                {
                   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_SERVER, NULL))
                   {
-                     menu_entries_append(list,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_DISABLE_HOST),
+                     menu_displaylist_append_message(list,
+                           MENU_ENUM_LABEL_VALUE_NETPLAY_DISABLE_HOST,
                            MENU_ENUM_LABEL_NETPLAY_DISCONNECT_STR,
                            MENU_ENUM_LABEL_NETPLAY_DISCONNECT,
-                           MENU_SETTING_ACTION, 0, 0, NULL);
+                           MENU_SETTING_ACTION);
                      if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_DATA_INITED, NULL))
                      {
-                        menu_entries_append(list,
-                              msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_KICK),
+                        menu_displaylist_append_message(list,
+                              MENU_ENUM_LABEL_VALUE_NETPLAY_KICK,
                               MENU_ENUM_LABEL_NETPLAY_KICK_STR,
                               MENU_ENUM_LABEL_NETPLAY_KICK,
-                              MENU_SETTING_ACTION, 0, 0, NULL);
-                        menu_entries_append(list,
-                              msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_BAN),
+                              MENU_SETTING_ACTION);
+                        menu_displaylist_append_message(list,
+                              MENU_ENUM_LABEL_VALUE_NETPLAY_BAN,
                               MENU_ENUM_LABEL_NETPLAY_BAN_STR,
                               MENU_ENUM_LABEL_NETPLAY_BAN,
-                              MENU_SETTING_ACTION, 0, 0, NULL);
+                              MENU_SETTING_ACTION);
                      }
                   }
                }
                else
                {
-                  menu_entries_append(list,
-                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_ENABLE_HOST),
+                  menu_displaylist_append_message(list,
+                        MENU_ENUM_LABEL_VALUE_NETPLAY_ENABLE_HOST,
                         MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST_STR,
                         MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST,
-                        MENU_SETTING_ACTION, 0, 0, NULL);
+                        MENU_SETTING_ACTION);
                }
 
                for (i = 0; i < ARRAY_SIZE(build_list); i++)

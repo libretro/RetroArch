@@ -390,6 +390,14 @@ static video_screen_xr_t setting_video_screen_xr_value;
 /* The screens they offer, as the main thread last found them */
 static unsigned setting_video_screen_xr_mask;
 
+/* Keep the translation lookup and copy shared across value callbacks.
+ * Resolve at display time so a language change takes effect immediately. */
+static INLINE size_t setting_copy_message(enum msg_hash_enums id,
+      char *s, size_t len)
+{
+   return strlcpy(s, msg_hash_to_str(id), len);
+}
+
 /* Keep one copy of the lookup in speed builds. The pool only grows,
  * so a slot can hold the pool index plus one, with zero for empty. */
 static VIDEO_NOINLINE const setting_actions_t *settings_actions_intern(
@@ -1403,11 +1411,11 @@ static size_t setting_get_string_representation_menu_changed_setting_source(
    switch (*setting->value.target.integer)
    {
       case MENU_CHANGED_SETTING_SOURCE_CONFIG:
-         return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG), len);
+         return setting_copy_message(
+               MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG, s, len);
       case MENU_CHANGED_SETTING_SOURCE_DEFAULT:
-         return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT), len);
+         return setting_copy_message(
+               MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT, s, len);
       default:
          return snprintf(s, len, "%d", *setting->value.target.integer);
    }
@@ -1423,9 +1431,9 @@ static size_t setting_get_string_representation_menu_changed_setting_color(
 
    color = *setting->value.target.unsigned_integer;
    if (color == MENU_CHANGED_SETTING_COLOR_OFF)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
    if (color >= MENU_CHANGED_SETTING_COLOR_AUTO)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
 
    return snprintf(s, len, "#%06X", color & 0xFFFFFFu);
 }
@@ -3627,27 +3635,31 @@ static size_t setting_get_string_representation_streaming_mode(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case STREAMING_MODE_TWITCH:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_TWITCH), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_TWITCH;
+            break;
          case STREAMING_MODE_YOUTUBE:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_YOUTUBE), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_YOUTUBE;
+            break;
          case STREAMING_MODE_FACEBOOK:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_FACEBOOK), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_FACEBOOK;
+            break;
          case STREAMING_MODE_KICK:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_KICK), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_KICK;
+            break;
          case STREAMING_MODE_LOCAL:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_LOCAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_LOCAL;
+            break;
          case STREAMING_MODE_CUSTOM:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_CUSTOM), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STREAMING_MODE_CUSTOM;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -3657,21 +3669,25 @@ static size_t setting_get_string_representation_video_stream_quality(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RECORD_CONFIG_TYPE_STREAMING_CUSTOM:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_CUSTOM), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_CUSTOM;
+            break;
          case RECORD_CONFIG_TYPE_STREAMING_LOW_QUALITY:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_LOW_QUALITY), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_LOW_QUALITY;
+            break;
          case RECORD_CONFIG_TYPE_STREAMING_MED_QUALITY:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_MED_QUALITY), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_MED_QUALITY;
+            break;
          case RECORD_CONFIG_TYPE_STREAMING_HIGH_QUALITY:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_HIGH_QUALITY), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_STREAMING_HIGH_QUALITY;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -3681,36 +3697,40 @@ static size_t setting_get_string_representation_video_record_quality(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RECORD_CONFIG_TYPE_RECORDING_CUSTOM:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_CUSTOM), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_CUSTOM;
+            break;
          case RECORD_CONFIG_TYPE_RECORDING_LOW_QUALITY:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_LOW_QUALITY), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_LOW_QUALITY;
+            break;
          case RECORD_CONFIG_TYPE_RECORDING_MED_QUALITY:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_MED_QUALITY), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_MED_QUALITY;
+            break;
          case RECORD_CONFIG_TYPE_RECORDING_HIGH_QUALITY:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_HIGH_QUALITY), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_HIGH_QUALITY;
+            break;
          case RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_LOSSLESS_QUALITY;
+            break;
          case RECORD_CONFIG_TYPE_RECORDING_WEBM_FAST:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_WEBM_FAST), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_WEBM_FAST;
+            break;
          case RECORD_CONFIG_TYPE_RECORDING_WEBM_HIGH_QUALITY:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_WEBM_HIGH_QUALITY), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_WEBM_HIGH_QUALITY;
+            break;
          case RECORD_CONFIG_TYPE_RECORDING_GIF:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_GIF), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_GIF;
+            break;
          case RECORD_CONFIG_TYPE_RECORDING_APNG:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_APNG), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_RECORD_CONFIG_TYPE_RECORDING_APNG;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -3730,7 +3750,7 @@ static size_t setting_get_string_representation_video_font_path(
    if (!setting)
       return 0;
    if (!setting->value.target.string || !*setting->value.target.string)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_DONT_CARE, s, len);
    return strlcpy(s, path_basename(setting->value.target.string), len);
 }
 
@@ -3741,11 +3761,10 @@ static size_t setting_get_string_representation_vulkan_driver(
    if (!setting)
       return 0;
    if (vulkan_custom_driver_safe_mode())
-      return strlcpy(s, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SAFE_MODE), len);
+      return setting_copy_message(
+            MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SAFE_MODE, s, len);
    if (!setting->value.target.string || !*setting->value.target.string)
-      return strlcpy(s, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_SYSTEM, s, len);
    return fill_pathname(s, path_basename(setting->value.target.string),
          "", len);
 }
@@ -3756,21 +3775,25 @@ static size_t setting_get_string_representation_video_hdr_expand_gamut(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE;
+            break;
          case 1:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED;
+            break;
          case 2:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_WIDE), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_WIDE;
+            break;
          case 3:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_SUPER), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_SUPER;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -3780,18 +3803,22 @@ static size_t setting_get_string_representation_video_hdr_mode(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_OFF;
+            break;
          case 1:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_HDR10), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_HDR10;
+            break;
          case 2:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_SCRGB), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_SCRGB;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -3883,18 +3910,22 @@ static size_t setting_get_string_representation_video_swapchain_bit_depth(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_SWAPCHAIN_BIT_DEPTH_AUTO), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SWAPCHAIN_BIT_DEPTH_AUTO;
+            break;
          case 1:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_SWAPCHAIN_BIT_DEPTH_8), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SWAPCHAIN_BIT_DEPTH_8;
+            break;
          case 2:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_SWAPCHAIN_BIT_DEPTH_10), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SWAPCHAIN_BIT_DEPTH_10;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -3904,18 +3935,22 @@ static size_t setting_get_string_representation_video_hdr_subpixel_layout(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SUBPIXEL_LAYOUT_RGB), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SUBPIXEL_LAYOUT_RGB;
+            break;
          case 1:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SUBPIXEL_LAYOUT_RBG), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SUBPIXEL_LAYOUT_RBG;
+            break;
          case 2:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SUBPIXEL_LAYOUT_BGR), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SUBPIXEL_LAYOUT_BGR;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -3925,27 +3960,31 @@ static size_t setting_get_string_representation_video_stereo_mode(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_STEREO_MODE_2D:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_2D), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_2D;
+            break;
          case VIDEO_STEREO_MODE_SBS_HALF:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_SBS_HALF), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_SBS_HALF;
+            break;
          case VIDEO_STEREO_MODE_SBS_FULL:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_SBS_FULL), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_SBS_FULL;
+            break;
          case VIDEO_STEREO_MODE_TOP_BOTTOM:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_TOP_BOTTOM), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_TOP_BOTTOM;
+            break;
          case VIDEO_STEREO_MODE_ANAGLYPH:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_ANAGLYPH;
+            break;
          case VIDEO_STEREO_MODE_INTERLACED:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_STEREO_MODE_INTERLACED;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -3955,19 +3994,22 @@ static size_t setting_get_string_representation_video_split_screens(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_SPLIT_SCREENS_OFF:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
          case VIDEO_SPLIT_SCREENS_STACKED:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_STACKED), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_STACKED;
+            break;
          case VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SPLIT_SCREENS_SIDE_BY_SIDE;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -3977,18 +4019,22 @@ static size_t setting_get_string_representation_video_screen_layout(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_SCREEN_LAYOUT_VERTICAL:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_VERTICAL;
+            break;
          case VIDEO_SCREEN_LAYOUT_HORIZONTAL:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+            break;
          case VIDEO_SCREEN_LAYOUT_AUTO:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_LAYOUT_AUTO;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -4052,8 +4098,7 @@ static size_t setting_get_string_representation_video_menu_follows(
       return 0;
    follows = *setting->value.target.unsigned_integer;
    if (follows >= VIDEO_MENU_FOLLOWS_SEPARATE)
-      return strlcpy(s, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_SEPARATE), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_SEPARATE, s, len);
    return video_driver_screen_label(follows, msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_VIDEO_MENU_FOLLOWS_SCREEN), s, len);
 }
@@ -4066,11 +4111,11 @@ static size_t setting_get_string_representation_video_notifications_window(
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_NOTIFICATIONS_WITH_GAME:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_NOTIFICATIONS_WITH_GAME), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_NOTIFICATIONS_WITH_GAME, s, len);
          case VIDEO_NOTIFICATIONS_WITH_MENU:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_NOTIFICATIONS_WITH_MENU), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_NOTIFICATIONS_WITH_MENU, s, len);
       }
    }
    return 0;
@@ -4082,18 +4127,22 @@ static size_t setting_get_string_representation_video_blank_unused_screens(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_BLANK_UNUSED_OFF:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
          case VIDEO_BLANK_UNUSED_GAMES:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_BLANK_UNUSED_GAMES), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_BLANK_UNUSED_GAMES;
+            break;
          case VIDEO_BLANK_UNUSED_ALWAYS:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_ALWAYS), len);
+            msg = MENU_ENUM_LABEL_VALUE_ALWAYS;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -4446,13 +4495,11 @@ static size_t setting_video_screen_display_text(const char *value,
                ? MENU_ENUM_LABEL_VALUE_OFF : MENU_ENUM_LABEL_VALUE_AUTO),
             len);
    if (string_is_equal(value, VIDEO_WINDOW_DISPLAY_MAIN))
-      return strlcpy(s, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_MAIN), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_MAIN, s, len);
    if (string_is_equal(value, VIDEO_WINDOW_DISPLAY_BOTH))
-      return strlcpy(s, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_WINDOW_BOTH, s, len);
    if (!value[0])
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
    base = video_screen_prefs_over_base(value);
    if (     screen_row && base >= 0
          && (unsigned)base < RETRO_VIDEO_SCREENS_MAX)
@@ -5174,7 +5221,7 @@ static size_t setting_get_string_representation_video_screen_window_size(
       ? VIDEO_SCALE_H(shown.values.window_dims)
       : VIDEO_SCALE_W(shown.values.window_dims);
    if (!size)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
    return snprintf(s, len, "%u", size);
 }
 
@@ -5219,7 +5266,7 @@ static size_t setting_get_string_representation_video_screen_window_pos(
       return 0;
    video_driver_screen_shown_read(setting->index_offset, &shown);
    if (!shown.values.window_pos_set)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
    return snprintf(s, len, "%d",
          setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y
          ? VIDEO_POS_Y(shown.values.window_pos)
@@ -5412,8 +5459,7 @@ static size_t setting_get_string_representation_video_hdr_display_nits(
       return 0;
    setting_video_hdr_display_read(setting);
    if (*setting->value.target.unsigned_integer == 0)
-      return strlcpy(s, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT, s, len);
    return snprintf(s, len, "%u", *setting->value.target.unsigned_integer);
 }
 
@@ -5433,11 +5479,11 @@ static size_t setting_get_string_representation_video_openxr_controllers(
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_OPENXR_CONTROLLERS_COMBINED:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_CONTROLLERS_COMBINED), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_CONTROLLERS_COMBINED, s, len);
          case VIDEO_OPENXR_CONTROLLERS_SEPARATE:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_CONTROLLERS_SEPARATE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_CONTROLLERS_SEPARATE, s, len);
       }
    }
    return 0;
@@ -5448,18 +5494,22 @@ static size_t setting_get_string_representation_video_openxr_laser(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_OPENXR_LASER_AUTO:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_AUTO), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_AUTO;
+            break;
          case VIDEO_OPENXR_LASER_ALWAYS:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_ALWAYS), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_ALWAYS;
+            break;
          case VIDEO_OPENXR_LASER_OFF:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_OFF;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -5469,19 +5519,22 @@ static size_t setting_get_string_representation_video_openxr_laser_beam(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_OPENXR_LASER_BEAM_OFF:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_BEAM_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_BEAM_OFF;
+            break;
          case VIDEO_OPENXR_LASER_BEAM_EDIT:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_BEAM_EDIT), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_BEAM_EDIT;
+            break;
          case VIDEO_OPENXR_LASER_BEAM_ALWAYS:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_BEAM_ALWAYS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_BEAM_ALWAYS;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -5491,29 +5544,28 @@ static size_t setting_get_string_representation_video_openxr_edit_snap_angles(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_OPENXR_EDIT_SNAP_ANGLES_OFF:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_OFF),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_OFF;
+            break;
          case VIDEO_OPENXR_EDIT_SNAP_ANGLES_15:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_15),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_15;
+            break;
          case VIDEO_OPENXR_EDIT_SNAP_ANGLES_30:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_30),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_30;
+            break;
          case VIDEO_OPENXR_EDIT_SNAP_ANGLES_45:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_45),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_45;
+            break;
          case VIDEO_OPENXR_EDIT_SNAP_ANGLES_90:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_90),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SNAP_ANGLES_90;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -5523,33 +5575,31 @@ static size_t setting_get_string_representation_video_openxr_edit_hinge_gap(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_OPENXR_EDIT_HINGE_GAP_0:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_0),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_0;
+            break;
          case VIDEO_OPENXR_EDIT_HINGE_GAP_1:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_1),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_1;
+            break;
          case VIDEO_OPENXR_EDIT_HINGE_GAP_2:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_2),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_2;
+            break;
          case VIDEO_OPENXR_EDIT_HINGE_GAP_3:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_3),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_3;
+            break;
          case VIDEO_OPENXR_EDIT_HINGE_GAP_5:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_5),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_5;
+            break;
          case VIDEO_OPENXR_EDIT_HINGE_GAP_10:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_10),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_HINGE_GAP_10;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -5559,25 +5609,25 @@ static size_t setting_get_string_representation_video_openxr_edit_smoothing(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_OPENXR_EDIT_SMOOTHING_OFF:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SMOOTHING_OFF),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SMOOTHING_OFF;
+            break;
          case VIDEO_OPENXR_EDIT_SMOOTHING_LOW:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SMOOTHING_LOW),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SMOOTHING_LOW;
+            break;
          case VIDEO_OPENXR_EDIT_SMOOTHING_MEDIUM:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SMOOTHING_MEDIUM),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SMOOTHING_MEDIUM;
+            break;
          case VIDEO_OPENXR_EDIT_SMOOTHING_HIGH:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SMOOTHING_HIGH),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_EDIT_SMOOTHING_HIGH;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -5597,21 +5647,25 @@ static size_t setting_get_string_representation_video_openxr_touch_hands(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_OPENXR_TOUCH_HANDS_BOTH:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_BOTH), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_BOTH;
+            break;
          case VIDEO_OPENXR_TOUCH_HANDS_LEFT:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_LEFT), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_LEFT;
+            break;
          case VIDEO_OPENXR_TOUCH_HANDS_RIGHT:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_RIGHT), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_RIGHT;
+            break;
          case VIDEO_OPENXR_TOUCH_HANDS_NONE:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_HANDS_NONE;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -5657,7 +5711,7 @@ static size_t setting_get_string_representation_video_openxr_touch_button(
                MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_TOUCH_BUTTON_MISSING),
             msg_hash_to_str(name));
 #endif
-   return strlcpy(s, msg_hash_to_str(name), len);
+   return setting_copy_message( name, s, len);
 }
 
 /* The next or previous Touch Button the controllers have, round. The
@@ -5691,18 +5745,22 @@ static size_t setting_get_string_representation_video_openxr_placement(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_OPENXR_PLACEMENT_FIXED:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_PLACEMENT_FIXED), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_PLACEMENT_FIXED;
+            break;
          case VIDEO_OPENXR_PLACEMENT_FOLLOW:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_PLACEMENT_FOLLOW), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_PLACEMENT_FOLLOW;
+            break;
          case VIDEO_OPENXR_PLACEMENT_LAZY:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_PLACEMENT_LAZY), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_PLACEMENT_LAZY;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -5712,11 +5770,9 @@ VIDEO_NOINLINE size_t menu_setting_format_headset_rate(unsigned rate, char *s, s
    switch (rate)
    {
       case VIDEO_OPENXR_REFRESH_AUTO:
-         return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_REFRESH_AUTO), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_REFRESH_AUTO, s, len);
       case VIDEO_OPENXR_REFRESH_HEADSET:
-         return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_REFRESH_HEADSET), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_REFRESH_HEADSET, s, len);
    }
    return snprintf(s, len, "%u Hz", rate);
 }
@@ -5797,7 +5853,7 @@ static size_t setting_get_string_representation_state_slot(
       return _len;
    }
    if (*setting->value.target.integer == -1)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
    return snprintf(s, len, "#%d", *setting->value.target.integer);
 }
 
@@ -5868,7 +5924,7 @@ static size_t setting_get_string_representation_uint_keyboard_gamepad_mapping_ty
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE), len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_NONE, s, len);
          case 1:
             return strlcpy_lit(s, "iPega PG-9017", len);
          case 2:
@@ -5903,7 +5959,7 @@ static size_t setting_get_string_representation_uint_ai_service_mode(
          break;
    }
    if (enum_idx != 0)
-      return strlcpy(s, msg_hash_to_str(enum_idx), len);
+      return setting_copy_message( enum_idx, s, len);
    return 0;
 }
 
@@ -6118,7 +6174,7 @@ static size_t setting_get_string_representation_uint_ai_service_lang(
          break;
    }
    if (enum_idx != 0)
-      return strlcpy(s, msg_hash_to_str(enum_idx), len);
+      return setting_copy_message( enum_idx, s, len);
    return snprintf(s, len, "%d", *setting->value.target.unsigned_integer);
 }
 #endif
@@ -6142,7 +6198,7 @@ static size_t setting_get_string_representation_uint_accessibility_narrator_engi
          break;
    }
    if (enum_idx != 0)
-      return strlcpy(s, msg_hash_to_str(enum_idx), len);
+      return setting_copy_message( enum_idx, s, len);
    return 0;
 }
 #endif
@@ -6157,15 +6213,15 @@ static size_t setting_get_string_representation_uint_menu_thumbnails(
    {
       default:
       case 0:
-         return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
       case 1:
-         return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_SCREENSHOTS), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_SCREENSHOTS, s, len);
       case 2:
-         return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_TITLE_SCREENS), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_TITLE_SCREENS, s, len);
       case 3:
-         return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_BOXARTS), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_BOXARTS, s, len);
       case 4:
-         return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_LOGOS), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_THUMBNAIL_MODE_LOGOS, s, len);
    }
 }
 
@@ -6366,20 +6422,27 @@ static size_t setting_get_string_representation_uint_time_show(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case TIME_SHOW_HM:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TIMEDATE_HM), len);
+            msg = MENU_ENUM_LABEL_VALUE_TIMEDATE_HM;
+            break;
          case TIME_SHOW_HMS:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TIMEDATE_HMS), len);
+            msg = MENU_ENUM_LABEL_VALUE_TIMEDATE_HMS;
+            break;
          case TIME_SHOW_HM_AMPM:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TIMEDATE_HM_AMPM), len);
+            msg = MENU_ENUM_LABEL_VALUE_TIMEDATE_HM_AMPM;
+            break;
          case TIME_SHOW_HMS_AMPM:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TIMEDATE_HMS_AMPM), len);
+            msg = MENU_ENUM_LABEL_VALUE_TIMEDATE_HMS_AMPM;
+            break;
          case TIME_SHOW_OFF:
          default:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
 
    return 0;
@@ -6390,24 +6453,22 @@ static size_t setting_get_string_representation_uint_menu_add_content_entry_disp
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case MENU_ADD_CONTENT_ENTRY_DISPLAY_HIDDEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
          case MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_MAIN_TAB;
+            break;
          case MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_ADD_CONTENT_ENTRY_DISPLAY_PLAYLISTS_TAB;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -6417,29 +6478,25 @@ static size_t setting_get_string_representation_uint_menu_contentless_cores_disp
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case MENU_CONTENTLESS_CORES_DISPLAY_NONE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
          case MENU_CONTENTLESS_CORES_DISPLAY_ALL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_ALL),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_ALL;
+            break;
          case MENU_CONTENTLESS_CORES_DISPLAY_SINGLE_PURPOSE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_SINGLE_PURPOSE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_SINGLE_PURPOSE;
+            break;
          case MENU_CONTENTLESS_CORES_DISPLAY_CUSTOM:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_CUSTOM),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_SHOW_CONTENTLESS_CORES_CUSTOM;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -6449,199 +6506,127 @@ static size_t setting_get_string_representation_uint_rgui_menu_color_theme(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RGUI_THEME_CUSTOM:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CUSTOM),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CUSTOM;
+            break;
          case RGUI_THEME_CLASSIC_RED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_RED),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_RED;
+            break;
          case RGUI_THEME_CLASSIC_ORANGE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_ORANGE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_ORANGE;
+            break;
          case RGUI_THEME_CLASSIC_YELLOW:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_YELLOW),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_YELLOW;
+            break;
          case RGUI_THEME_CLASSIC_GREEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_GREEN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_GREEN;
+            break;
          case RGUI_THEME_CLASSIC_BLUE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_BLUE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_BLUE;
+            break;
          case RGUI_THEME_CLASSIC_VIOLET:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_VIOLET),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_VIOLET;
+            break;
          case RGUI_THEME_CLASSIC_GREY:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_GREY),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_CLASSIC_GREY;
+            break;
          case RGUI_THEME_LEGACY_RED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_LEGACY_RED),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_LEGACY_RED;
+            break;
          case RGUI_THEME_DARK_PURPLE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DARK_PURPLE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DARK_PURPLE;
+            break;
          case RGUI_THEME_MIDNIGHT_BLUE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_MIDNIGHT_BLUE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_MIDNIGHT_BLUE;
+            break;
          case RGUI_THEME_GOLDEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GOLDEN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GOLDEN;
+            break;
          case RGUI_THEME_ELECTRIC_BLUE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ELECTRIC_BLUE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ELECTRIC_BLUE;
+            break;
          case RGUI_THEME_APPLE_GREEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_APPLE_GREEN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_APPLE_GREEN;
+            break;
          case RGUI_THEME_VOLCANIC_RED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_VOLCANIC_RED),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_VOLCANIC_RED;
+            break;
          case RGUI_THEME_LAGOON:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_LAGOON),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_LAGOON;
+            break;
          case RGUI_THEME_BROGRAMMER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_BROGRAMMER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_BROGRAMMER;
+            break;
          case RGUI_THEME_DRACULA:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DRACULA),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DRACULA;
+            break;
          case RGUI_THEME_FAIRYFLOSS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_FAIRYFLOSS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_FAIRYFLOSS;
+            break;
          case RGUI_THEME_FLATUI:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_FLATUI),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_FLATUI;
+            break;
          case RGUI_THEME_GRUVBOX_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRUVBOX_DARK),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRUVBOX_DARK;
+            break;
          case RGUI_THEME_GRUVBOX_LIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRUVBOX_LIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRUVBOX_LIGHT;
+            break;
          case RGUI_THEME_HACKING_THE_KERNEL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_HACKING_THE_KERNEL),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_HACKING_THE_KERNEL;
+            break;
          case RGUI_THEME_NORD:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_NORD),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_NORD;
+            break;
          case RGUI_THEME_NOVA:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_NOVA),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_NOVA;
+            break;
          case RGUI_THEME_ONE_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ONE_DARK),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ONE_DARK;
+            break;
          case RGUI_THEME_PALENIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_PALENIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_PALENIGHT;
+            break;
          case RGUI_THEME_SOLARIZED_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_DARK),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_DARK;
+            break;
          case RGUI_THEME_SOLARIZED_LIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_LIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_SOLARIZED_LIGHT;
+            break;
          case RGUI_THEME_TANGO_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_TANGO_DARK),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_TANGO_DARK;
+            break;
          case RGUI_THEME_TANGO_LIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_TANGO_LIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_TANGO_LIGHT;
+            break;
          case RGUI_THEME_ZENBURN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ZENBURN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ZENBURN;
+            break;
          case RGUI_THEME_ANTI_ZENBURN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ANTI_ZENBURN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_ANTI_ZENBURN;
+            break;
          case RGUI_THEME_FLUX:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_FLUX),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_FLUX;
+            break;
          case RGUI_THEME_DYNAMIC:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DYNAMIC),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_DYNAMIC;
+            break;
          case RGUI_THEME_GRAY_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRAY_DARK),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRAY_DARK;
+            break;
          case RGUI_THEME_GRAY_LIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRAY_LIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_GRAY_LIGHT;
+            break;
          case RGUI_THEME_EVERGARDEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_EVERGARDEN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_MENU_COLOR_THEME_EVERGARDEN;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -6651,24 +6636,22 @@ static size_t setting_get_string_representation_uint_rgui_thumbnail_scaler(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RGUI_THUMB_SCALE_POINT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_THUMB_SCALE_POINT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_THUMB_SCALE_POINT;
+            break;
          case RGUI_THUMB_SCALE_BILINEAR:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_THUMB_SCALE_BILINEAR),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_THUMB_SCALE_BILINEAR;
+            break;
          case RGUI_THUMB_SCALE_SINC:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_THUMB_SCALE_SINC),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_THUMB_SCALE_SINC;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -6678,59 +6661,43 @@ static size_t setting_get_string_representation_uint_rgui_internal_upscale_level
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RGUI_UPSCALE_NONE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_NONE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_NONE;
+            break;
          case RGUI_UPSCALE_AUTO:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_AUTO),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_AUTO;
+            break;
          case RGUI_UPSCALE_X2:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X2),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X2;
+            break;
          case RGUI_UPSCALE_X3:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X3),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X3;
+            break;
          case RGUI_UPSCALE_X4:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X4),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X4;
+            break;
          case RGUI_UPSCALE_X5:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X5),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X5;
+            break;
          case RGUI_UPSCALE_X6:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X6),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X6;
+            break;
          case RGUI_UPSCALE_X7:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X7),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X7;
+            break;
          case RGUI_UPSCALE_X8:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X8),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X8;
+            break;
          case RGUI_UPSCALE_X9:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X9),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_UPSCALE_X9;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -6741,74 +6708,52 @@ static size_t setting_get_string_representation_uint_rgui_aspect_ratio(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RGUI_ASPECT_RATIO_4_3:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_4_3),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_4_3;
+            break;
          case RGUI_ASPECT_RATIO_16_9:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_9),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_9;
+            break;
          case RGUI_ASPECT_RATIO_16_9_CENTRE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_9_CENTRE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_9_CENTRE;
+            break;
          case RGUI_ASPECT_RATIO_16_10:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_10),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_10;
+            break;
          case RGUI_ASPECT_RATIO_16_10_CENTRE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_10_CENTRE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_16_10_CENTRE;
+            break;
          case RGUI_ASPECT_RATIO_21_9:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_21_9),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_21_9;
+            break;
          case RGUI_ASPECT_RATIO_21_9_CENTRE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_21_9_CENTRE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_21_9_CENTRE;
+            break;
          case RGUI_ASPECT_RATIO_3_2:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_3_2),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_3_2;
+            break;
          case RGUI_ASPECT_RATIO_3_2_CENTRE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_3_2_CENTRE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_3_2_CENTRE;
+            break;
          case RGUI_ASPECT_RATIO_5_3:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_5_3),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_5_3;
+            break;
          case RGUI_ASPECT_RATIO_5_3_CENTRE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_5_3_CENTRE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_5_3_CENTRE;
+            break;
          case RGUI_ASPECT_RATIO_AUTO:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_AUTO),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_AUTO;
+            break;
          case RGUI_ASPECT_RATIO_1_1:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_1_1),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_1_1;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -6818,29 +6763,25 @@ static size_t setting_get_string_representation_uint_rgui_aspect_ratio_lock(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RGUI_ASPECT_RATIO_LOCK_NONE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_NONE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_NONE;
+            break;
          case RGUI_ASPECT_RATIO_LOCK_FIT_SCREEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_FIT_SCREEN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_FIT_SCREEN;
+            break;
          case RGUI_ASPECT_RATIO_LOCK_INTEGER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_INTEGER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_INTEGER;
+            break;
          case RGUI_ASPECT_RATIO_LOCK_FILL_SCREEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_FILL_SCREEN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_ASPECT_RATIO_LOCK_FILL_SCREEN;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -6852,26 +6793,25 @@ static size_t setting_get_string_representation_uint_pix16_button_style(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case MENU_BUTTONS_AUTO:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+            msg = MENU_ENUM_LABEL_VALUE_AUTO;
+            break;
          case MENU_BUTTONS_PLAYSTATION:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_PLAYSTATION),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_PLAYSTATION;
+            break;
          case MENU_BUTTONS_NINTENDO:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_NINTENDO),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_NINTENDO;
+            break;
          case MENU_BUTTONS_XBOX:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_XBOX),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BUTTONS_XBOX;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -6881,69 +6821,49 @@ static size_t setting_get_string_representation_uint_pix16_transition(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case PIX16_TRANSITION_SWIRL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_SWIRL),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_SWIRL;
+            break;
          case PIX16_TRANSITION_MOSAIC:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_MOSAIC),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_MOSAIC;
+            break;
          case PIX16_TRANSITION_CRT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_CRT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_CRT;
+            break;
          case PIX16_TRANSITION_ZOOM:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_ZOOM),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_ZOOM;
+            break;
          case PIX16_TRANSITION_IRIS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_IRIS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_IRIS;
+            break;
          case PIX16_TRANSITION_WIPE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_WIPE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_WIPE;
+            break;
          case PIX16_TRANSITION_DISSOLVE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_DISSOLVE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_DISSOLVE;
+            break;
          case PIX16_TRANSITION_SPLIT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_SPLIT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_SPLIT;
+            break;
          case PIX16_TRANSITION_BLAST:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_BLAST),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_BLAST;
+            break;
          case PIX16_TRANSITION_ROLL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_ROLL),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_ROLL;
+            break;
          case PIX16_TRANSITION_STATIC:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_STATIC),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_STATIC;
+            break;
          case PIX16_TRANSITION_RANDOM:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_RANDOM),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_TRANSITION_RANDOM;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -6953,59 +6873,43 @@ static size_t setting_get_string_representation_uint_pix16_background(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case PIX16_BACKGROUND_DIAMONDS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_DIAMONDS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_DIAMONDS;
+            break;
          case PIX16_BACKGROUND_MODE7:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_MODE7),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_MODE7;
+            break;
          case PIX16_BACKGROUND_STARS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_STARS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_STARS;
+            break;
          case PIX16_BACKGROUND_WAVY:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_WAVY),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_WAVY;
+            break;
          case PIX16_BACKGROUND_WATER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_WATER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_WATER;
+            break;
          case PIX16_BACKGROUND_CLOUDS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_CLOUDS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_CLOUDS;
+            break;
          case PIX16_BACKGROUND_PLASMA:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_PLASMA),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_PLASMA;
+            break;
          case PIX16_BACKGROUND_RAIN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_RAIN;
+            break;
          case PIX16_BACKGROUND_SNOW:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_SNOW;
+            break;
          case PIX16_BACKGROUND_COPPER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_COPPER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_BACKGROUND_COPPER;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7015,84 +6919,58 @@ static size_t setting_get_string_representation_uint_pix16_palette(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case PIX16_PALETTE_SIXTEEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_SIXTEEN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_SIXTEEN;
+            break;
          case PIX16_PALETTE_AMBER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_AMBER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_AMBER;
+            break;
          case PIX16_PALETTE_GAMEBOY:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_GAMEBOY),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_GAMEBOY;
+            break;
          case PIX16_PALETTE_ICE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_ICE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_ICE;
+            break;
          case PIX16_PALETTE_VAPORWAVE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_VAPORWAVE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_VAPORWAVE;
+            break;
          case PIX16_PALETTE_SUNSET:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_SUNSET),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_SUNSET;
+            break;
          case PIX16_PALETTE_MONO:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_MONO),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_MONO;
+            break;
          case PIX16_PALETTE_CRIMSON:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_CRIMSON),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_CRIMSON;
+            break;
          case PIX16_PALETTE_COBALT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_COBALT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_COBALT;
+            break;
          case PIX16_PALETTE_FOREST:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_FOREST),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_FOREST;
+            break;
          case PIX16_PALETTE_PLUM:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_PLUM),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_PLUM;
+            break;
          case PIX16_PALETTE_SAKURA:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_SAKURA),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_SAKURA;
+            break;
          case PIX16_PALETTE_OCEAN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_OCEAN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_OCEAN;
+            break;
          case PIX16_PALETTE_COPPER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_COPPER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_COPPER;
+            break;
          case PIX16_PALETTE_MIDNIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_MIDNIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PIX16_PALETTE_MIDNIGHT;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7103,39 +6981,31 @@ static size_t setting_get_string_representation_uint_rgui_particle_effect(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RGUI_PARTICLE_EFFECT_NONE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_NONE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_NONE;
+            break;
          case RGUI_PARTICLE_EFFECT_SNOW:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_SNOW),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_SNOW;
+            break;
          case RGUI_PARTICLE_EFFECT_SNOW_ALT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_SNOW_ALT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_SNOW_ALT;
+            break;
          case RGUI_PARTICLE_EFFECT_RAIN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_RAIN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_RAIN;
+            break;
          case RGUI_PARTICLE_EFFECT_VORTEX:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_VORTEX),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_VORTEX;
+            break;
          case RGUI_PARTICLE_EFFECT_STARFIELD:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_STARFIELD),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_RGUI_PARTICLE_EFFECT_STARFIELD;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7148,15 +7018,9 @@ static size_t setting_get_string_representation_uint_menu_ticker_type(
       switch (*setting->value.target.unsigned_integer)
       {
          case TICKER_TYPE_BOUNCE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_TICKER_TYPE_BOUNCE),
-                  len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_MENU_TICKER_TYPE_BOUNCE, s, len);
          case TICKER_TYPE_LOOP:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_TICKER_TYPE_LOOP),
-                  len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_MENU_TICKER_TYPE_LOOP, s, len);
       }
    }
    return 0;
@@ -7177,7 +7041,7 @@ static size_t setting_get_string_representation_uint_menu_xmb_animation_move_up_
          case 1:
             return strlcpy_lit(s, "Easing Out Expo", len);
          case 2:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE), len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_NONE, s, len);
       }
    }
    return 0;
@@ -7228,45 +7092,49 @@ static size_t setting_get_string_representation_uint_xmb_icon_theme(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case XMB_ICON_THEME_MONOCHROME:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_MONOCHROME), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_MONOCHROME;
+            break;
          case XMB_ICON_THEME_FLATUI:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_FLATUI), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_FLATUI;
+            break;
          case XMB_ICON_THEME_FLATUX:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_FLATUX), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_FLATUX;
+            break;
          case XMB_ICON_THEME_RETROSYSTEM:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_RETROSYSTEM), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_RETROSYSTEM;
+            break;
          case XMB_ICON_THEME_PIXEL:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_PIXEL), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_PIXEL;
+            break;
          case XMB_ICON_THEME_SYSTEMATIC:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_SYSTEMATIC), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_SYSTEMATIC;
+            break;
          case XMB_ICON_THEME_DOTART:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_DOTART), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_DOTART;
+            break;
          case XMB_ICON_THEME_MONOCHROME_INVERTED:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_MONOCHROME_INVERTED), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_MONOCHROME_INVERTED;
+            break;
          case XMB_ICON_THEME_CUSTOM:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_CUSTOM), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_CUSTOM;
+            break;
          case XMB_ICON_THEME_AUTOMATIC:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_AUTOMATIC), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_AUTOMATIC;
+            break;
          case XMB_ICON_THEME_AUTOMATIC_INVERTED:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_AUTOMATIC_INVERTED), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_AUTOMATIC_INVERTED;
+            break;
          case XMB_ICON_THEME_DAITE:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_DAITE), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_ICON_THEME_DAITE;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7287,15 +7155,22 @@ static size_t setting_get_string_representation_uint_xmb_layout(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+            msg = MENU_ENUM_LABEL_VALUE_AUTO;
+            break;
          case 1:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_LAYOUT_CONSOLE), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_LAYOUT_CONSOLE;
+            break;
          case 2:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_XMB_LAYOUT_HANDHELD), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_LAYOUT_HANDHELD;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7305,119 +7180,79 @@ static size_t setting_get_string_representation_uint_xmb_menu_color_theme(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case XMB_THEME_WALLPAPER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_PLAIN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_PLAIN;
+            break;
          case XMB_THEME_LEGACY_RED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LEGACY_RED),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LEGACY_RED;
+            break;
          case XMB_THEME_DARK_PURPLE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK_PURPLE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK_PURPLE;
+            break;
          case XMB_THEME_MIDNIGHT_BLUE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MIDNIGHT_BLUE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MIDNIGHT_BLUE;
+            break;
          case XMB_THEME_GOLDEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GOLDEN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GOLDEN;
+            break;
          case XMB_THEME_ELECTRIC_BLUE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_ELECTRIC_BLUE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_ELECTRIC_BLUE;
+            break;
          case XMB_THEME_APPLE_GREEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_APPLE_GREEN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_APPLE_GREEN;
+            break;
          case XMB_THEME_UNDERSEA:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_UNDERSEA),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_UNDERSEA;
+            break;
          case XMB_THEME_VOLCANIC_RED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_VOLCANIC_RED),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_VOLCANIC_RED;
+            break;
          case XMB_THEME_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_DARK;
+            break;
          case XMB_THEME_LIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIGHT;
+            break;
          case XMB_THEME_MORNING_BLUE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MORNING_BLUE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MORNING_BLUE;
+            break;
          case XMB_THEME_SUNBEAM:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_SUNBEAM),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_SUNBEAM;
+            break;
          case XMB_THEME_LIME:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIME),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_LIME;
+            break;
          case XMB_THEME_MIDGAR:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MIDGAR),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_MIDGAR;
+            break;
          case XMB_THEME_PIKACHU_YELLOW:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_PIKACHU_YELLOW),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_PIKACHU_YELLOW;
+            break;
          case XMB_THEME_GAMECUBE_PURPLE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GAMECUBE_PURPLE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GAMECUBE_PURPLE;
+            break;
          case XMB_THEME_FAMICOM_RED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FAMICOM_RED),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FAMICOM_RED;
+            break;
          case XMB_THEME_FLAMING_HOT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FLAMING_HOT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_FLAMING_HOT;
+            break;
          case XMB_THEME_ICE_COLD:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_ICE_COLD),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_ICE_COLD;
+            break;
          case XMB_THEME_GRAY_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GRAY_DARK),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GRAY_DARK;
+            break;
          case XMB_THEME_GRAY_LIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GRAY_LIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_MENU_COLOR_THEME_GRAY_LIGHT;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7427,22 +7262,21 @@ static size_t setting_get_string_representation_uint_xmb_current_menu_icon(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_NONE;
+            break;
          case 2:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_TITLE), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_TITLE;
+            break;
          case 1:
          default:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_NORMAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_XMB_CURRENT_MENU_ICON_NORMAL;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7455,35 +7289,34 @@ static size_t setting_get_string_representation_uint_xmb_shader_pipeline(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case XMB_SHADER_PIPELINE_WALLPAPER:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
          case XMB_SHADER_PIPELINE_SIMPLE_RIBBON:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_RIBBON_SIMPLIFIED), len);
+            msg = MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_RIBBON_SIMPLIFIED;
+            break;
          case XMB_SHADER_PIPELINE_RIBBON:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_RIBBON), len);
+            msg = MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_RIBBON;
+            break;
          case XMB_SHADER_PIPELINE_SIMPLE_SNOW:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SIMPLE_SNOW), len);
+            msg = MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SIMPLE_SNOW;
+            break;
          case XMB_SHADER_PIPELINE_SNOW:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SNOW), len);
+            msg = MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SNOW;
+            break;
          case XMB_SHADER_PIPELINE_BOKEH:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_BOKEH), len);
+            msg = MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_BOKEH;
+            break;
          case XMB_SHADER_PIPELINE_SNOWFLAKE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SNOWFLAKE), len);
+            msg = MENU_ENUM_LABEL_VALUE_SHADER_PIPELINE_SNOWFLAKE;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7499,105 +7332,80 @@ static size_t setting_get_string_representation_uint_materialui_menu_color_theme
       switch (*setting->value.target.unsigned_integer)
       {
          case MATERIALUI_THEME_BLUE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE, s, len);
          case MATERIALUI_THEME_BLUE_GREY:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE_GREY), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_BLUE_GREY, s, len);
          case MATERIALUI_THEME_GREEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GREEN), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GREEN, s, len);
          case MATERIALUI_THEME_RED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_RED), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_RED, s, len);
          case MATERIALUI_THEME_YELLOW:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_YELLOW), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_YELLOW, s, len);
          case MATERIALUI_THEME_DARK_BLUE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_DARK_BLUE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_DARK_BLUE, s, len);
          case MATERIALUI_THEME_NVIDIA_SHIELD:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_NVIDIA_SHIELD), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_NVIDIA_SHIELD, s, len);
          case MATERIALUI_THEME_MATERIALUI:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_MATERIALUI), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_MATERIALUI, s, len);
          case MATERIALUI_THEME_MATERIALUI_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_MATERIALUI_DARK), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_MATERIALUI_DARK, s, len);
          case MATERIALUI_THEME_OZONE_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_OZONE_DARK), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_OZONE_DARK, s, len);
          case MATERIALUI_THEME_NORD:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_NORD), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_NORD, s, len);
          case MATERIALUI_THEME_GRUVBOX_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRUVBOX_DARK), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRUVBOX_DARK, s, len);
          case MATERIALUI_THEME_SOLARIZED_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_SOLARIZED_DARK), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_SOLARIZED_DARK, s, len);
          case MATERIALUI_THEME_CUTIE_BLUE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_BLUE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_BLUE, s, len);
          case MATERIALUI_THEME_CUTIE_CYAN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_CYAN), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_CYAN, s, len);
          case MATERIALUI_THEME_CUTIE_GREEN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_GREEN), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_GREEN, s, len);
          case MATERIALUI_THEME_CUTIE_ORANGE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_ORANGE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_ORANGE, s, len);
          case MATERIALUI_THEME_CUTIE_PINK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_PINK), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_PINK, s, len);
          case MATERIALUI_THEME_CUTIE_PURPLE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_PURPLE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_PURPLE, s, len);
          case MATERIALUI_THEME_CUTIE_RED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_RED), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_CUTIE_RED, s, len);
          case MATERIALUI_THEME_VIRTUAL_BOY:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_VIRTUAL_BOY), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_VIRTUAL_BOY, s, len);
          case MATERIALUI_THEME_HACKING_THE_KERNEL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_HACKING_THE_KERNEL), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_HACKING_THE_KERNEL, s, len);
          case MATERIALUI_THEME_GRAY_DARK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRAY_DARK), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRAY_DARK, s, len);
          case MATERIALUI_THEME_GRAY_LIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRAY_LIGHT), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_GRAY_LIGHT, s, len);
          case MATERIALUI_THEME_DRACULA:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_DRACULA), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_COLOR_THEME_DRACULA, s, len);
          default:
             break;
       }
@@ -7613,21 +7421,17 @@ static size_t setting_get_string_representation_uint_materialui_menu_transition_
       switch (*setting->value.target.unsigned_integer)
       {
          case MATERIALUI_TRANSITION_ANIM_AUTO:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_AUTO), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_AUTO, s, len);
          case MATERIALUI_TRANSITION_ANIM_FADE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_FADE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_FADE, s, len);
          case MATERIALUI_TRANSITION_ANIM_SLIDE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_SLIDE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_SLIDE, s, len);
          case MATERIALUI_TRANSITION_ANIM_NONE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_NONE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_MENU_TRANSITION_ANIM_NONE, s, len);
          default:
             break;
       }
@@ -7643,21 +7447,17 @@ static size_t setting_get_string_representation_uint_materialui_menu_thumbnail_v
       switch (*setting->value.target.unsigned_integer)
       {
          case MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DISABLED, s, len);
          case MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_SMALL, s, len);
          case MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_LIST_MEDIUM, s, len);
          case MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_PORTRAIT_DUAL_ICON, s, len);
          default:
             break;
       }
@@ -7673,25 +7473,20 @@ static size_t setting_get_string_representation_uint_materialui_menu_thumbnail_v
       switch (*setting->value.target.unsigned_integer)
       {
          case MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DISABLED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DISABLED), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DISABLED, s, len);
          case MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_SMALL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_SMALL), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_SMALL, s, len);
          case MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_MEDIUM:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_MEDIUM), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_MEDIUM, s, len);
          case MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_LARGE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_LARGE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_LIST_LARGE, s, len);
          case MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DESKTOP:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DESKTOP), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_THUMBNAIL_VIEW_LANDSCAPE_DESKTOP, s, len);
          default:
             break;
       }
@@ -7707,17 +7502,14 @@ static size_t setting_get_string_representation_uint_materialui_landscape_layout
       switch (*setting->value.target.unsigned_integer)
       {
          case MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_DISABLED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_DISABLED), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_DISABLED, s, len);
          case MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_ALWAYS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_ALWAYS), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_ALWAYS, s, len);
          case MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_EXCLUDE_THUMBNAIL_VIEWS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_EXCLUDE_THUMBNAIL_VIEWS), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION_EXCLUDE_THUMBNAIL_VIEWS, s, len);
          default:
             break;
       }
@@ -7817,22 +7609,21 @@ static size_t setting_get_string_representation_uint_ozone_header_icon(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_NONE;
+            break;
          case 2:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_FIXED), len);
+            msg = MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_FIXED;
+            break;
          case 1:
          default:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_DYNAMIC), len);
+            msg = MENU_ENUM_LABEL_VALUE_OZONE_HEADER_ICON_DYNAMIC;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7842,22 +7633,21 @@ static size_t setting_get_string_representation_uint_ozone_header_separator(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NONE;
+            break;
          case 2:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_MAXIMUM), len);
+            msg = MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_MAXIMUM;
+            break;
          case 1:
          default:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NORMAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_OZONE_HEADER_SEPARATOR_NORMAL;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7867,22 +7657,21 @@ static size_t setting_get_string_representation_uint_ozone_font_scale(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case OZONE_FONT_SCALE_SEPARATE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OZONE_FONT_SCALE_SEPARATE), len);
+            msg = MENU_ENUM_LABEL_VALUE_OZONE_FONT_SCALE_SEPARATE;
+            break;
          case OZONE_FONT_SCALE_GLOBAL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OZONE_FONT_SCALE_GLOBAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_OZONE_FONT_SCALE_GLOBAL;
+            break;
          case OZONE_FONT_SCALE_NONE:
          default:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7896,17 +7685,25 @@ static size_t setting_get_string_representation_uint_notification_show_screensho
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case NOTIFICATION_SHOW_SCREENSHOT_DURATION_NORMAL:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_NORMAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_NORMAL;
+            break;
          case NOTIFICATION_SHOW_SCREENSHOT_DURATION_FAST:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_FAST), len);
+            msg = MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_FAST;
+            break;
          case NOTIFICATION_SHOW_SCREENSHOT_DURATION_VERY_FAST:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_VERY_FAST), len);
+            msg = MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_VERY_FAST;
+            break;
          case NOTIFICATION_SHOW_SCREENSHOT_DURATION_INSTANT:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_INSTANT), len);
+            msg = MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_DURATION_INSTANT;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7916,15 +7713,22 @@ static size_t setting_get_string_representation_uint_notification_show_screensho
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case NOTIFICATION_SHOW_SCREENSHOT_FLASH_NORMAL:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_FLASH_NORMAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_FLASH_NORMAL;
+            break;
          case NOTIFICATION_SHOW_SCREENSHOT_FLASH_FAST:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_FLASH_FAST), len);
+            msg = MENU_ENUM_LABEL_VALUE_NOTIFICATION_SHOW_SCREENSHOT_FLASH_FAST;
+            break;
          case NOTIFICATION_SHOW_SCREENSHOT_FLASH_OFF:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -7936,21 +7740,25 @@ static size_t setting_get_string_representation_uint_video_autoswitch_refresh_ra
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case AUTOSWITCH_REFRESH_RATE_EXCLUSIVE_FULLSCREEN:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_AUTOSWITCH_REFRESH_RATE_EXCLUSIVE_FULLSCREEN), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_AUTOSWITCH_REFRESH_RATE_EXCLUSIVE_FULLSCREEN;
+            break;
          case AUTOSWITCH_REFRESH_RATE_WINDOWED_FULLSCREEN:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_AUTOSWITCH_REFRESH_RATE_WINDOWED_FULLSCREEN), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_AUTOSWITCH_REFRESH_RATE_WINDOWED_FULLSCREEN;
+            break;
          case AUTOSWITCH_REFRESH_RATE_ALL_FULLSCREEN:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_AUTOSWITCH_REFRESH_RATE_ALL_FULLSCREEN), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_AUTOSWITCH_REFRESH_RATE_ALL_FULLSCREEN;
+            break;
          case AUTOSWITCH_REFRESH_RATE_OFF:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -8098,7 +7906,7 @@ static size_t setting_get_string_representation_uint_microphone_wasapi_sh_buffer
       return snprintf(s, len, "%u (%.1f ms)",
             *setting->value.target.integer,
             (float)*setting->value.target.integer * 1000 / settings->uints.audio_output_sample_rate);
-   return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+   return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
 }
 #endif
 #endif
@@ -8110,7 +7918,7 @@ static size_t setting_get_string_representation_string_audio_device(rarch_settin
    if (!setting)
       return 0;
    if (!setting->value.target.string || !*setting->value.target.string)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_DONT_CARE, s, len);
    return strlcpy(s, setting->value.target.string, len);
 }
 #endif
@@ -8135,15 +7943,9 @@ static size_t setting_get_string_representation_uint_playlist_sublabel_runtime_t
       switch (*setting->value.target.unsigned_integer)
       {
          case PLAYLIST_RUNTIME_PER_CORE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PLAYLIST_RUNTIME_PER_CORE),
-                  len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_PLAYLIST_RUNTIME_PER_CORE, s, len);
          case PLAYLIST_RUNTIME_AGGREGATE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PLAYLIST_RUNTIME_AGGREGATE),
-                  len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_PLAYLIST_RUNTIME_AGGREGATE, s, len);
       }
    }
    return 0;
@@ -8308,24 +8110,22 @@ static size_t setting_get_string_representation_uint_playlist_inline_core_displa
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case PLAYLIST_INLINE_CORE_DISPLAY_HIST_FAV:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_HIST_FAV),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_HIST_FAV;
+            break;
          case PLAYLIST_INLINE_CORE_DISPLAY_ALWAYS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_ALWAYS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_ALWAYS;
+            break;
          case PLAYLIST_INLINE_CORE_DISPLAY_NEVER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_NEVER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PLAYLIST_INLINE_CORE_DISPLAY_NEVER;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -8358,7 +8158,7 @@ static size_t setting_get_string_representation_uint_menu_file_browser_tile_dens
          label = MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_LARGE;
          break;
    }
-   return strlcpy(s, msg_hash_to_str(label), len);
+   return setting_copy_message( label, s, len);
 }
 
 static size_t setting_get_string_representation_uint_menu_file_browser_view(
@@ -8377,24 +8177,22 @@ static size_t setting_get_string_representation_uint_menu_file_browser_extension
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS;
+            break;
          case MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY;
+            break;
          case MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -8404,24 +8202,22 @@ static size_t setting_get_string_representation_uint_playlist_entry_remove_enabl
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case PLAYLIST_ENTRY_REMOVE_ENABLE_HIST_FAV:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_HIST_FAV),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_HIST_FAV;
+            break;
          case PLAYLIST_ENTRY_REMOVE_ENABLE_ALL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_ALL),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_ALL;
+            break;
          case PLAYLIST_ENTRY_REMOVE_ENABLE_NONE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_NONE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PLAYLIST_ENTRY_REMOVE_ENABLE_NONE;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -8432,29 +8228,25 @@ static size_t setting_get_string_representation_uint_video_3ds_display_mode(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case CTR_VIDEO_MODE_3D:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CTR_VIDEO_MODE_3D),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CTR_VIDEO_MODE_3D;
+            break;
          case CTR_VIDEO_MODE_2D:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CTR_VIDEO_MODE_2D),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CTR_VIDEO_MODE_2D;
+            break;
          case CTR_VIDEO_MODE_2D_400X240:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CTR_VIDEO_MODE_2D_400X240),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CTR_VIDEO_MODE_2D_400X240;
+            break;
          case CTR_VIDEO_MODE_2D_800X240:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CTR_VIDEO_MODE_2D_800X240),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CTR_VIDEO_MODE_2D_800X240;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -8466,24 +8258,22 @@ static size_t setting_get_string_representation_uint_video_dingux_ipu_filter_typ
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case DINGUX_IPU_FILTER_BICUBIC:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_IPU_FILTER_BICUBIC),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_IPU_FILTER_BICUBIC;
+            break;
          case DINGUX_IPU_FILTER_BILINEAR:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_IPU_FILTER_BILINEAR),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_IPU_FILTER_BILINEAR;
+            break;
          case DINGUX_IPU_FILTER_NEAREST:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_IPU_FILTER_NEAREST),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_IPU_FILTER_NEAREST;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -8497,15 +8287,11 @@ static size_t setting_get_string_representation_uint_video_dingux_refresh_rate(
       switch (*setting->value.target.unsigned_integer)
       {
          case DINGUX_REFRESH_RATE_60HZ:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_REFRESH_RATE_60HZ),
-                  len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_REFRESH_RATE_60HZ, s, len);
          case DINGUX_REFRESH_RATE_50HZ:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_REFRESH_RATE_50HZ),
-                  len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_REFRESH_RATE_50HZ, s, len);
       }
    }
    return 0;
@@ -8521,15 +8307,11 @@ static size_t setting_get_string_representation_uint_video_dingux_rs90_softfilte
       switch (*setting->value.target.unsigned_integer)
       {
          case DINGUX_RS90_SOFTFILTER_POINT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_RS90_SOFTFILTER_POINT),
-                  len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_RS90_SOFTFILTER_POINT, s, len);
          case DINGUX_RS90_SOFTFILTER_BRESENHAM_HORZ:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_RS90_SOFTFILTER_BRESENHAM_HORZ),
-                  len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_DINGUX_RS90_SOFTFILTER_BRESENHAM_HORZ, s, len);
       }
    }
    return 0;
@@ -8542,24 +8324,22 @@ static size_t setting_get_string_representation_uint_input_auto_game_focus(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case AUTO_GAME_FOCUS_OFF:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_OFF),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_OFF;
+            break;
          case AUTO_GAME_FOCUS_ON:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_ON),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_ON;
+            break;
          case AUTO_GAME_FOCUS_DETECT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_DETECT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_AUTO_GAME_FOCUS_DETECT;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -8573,15 +8353,11 @@ static size_t setting_get_string_representation_uint_cloud_sync_sync_mode(
       switch (*setting->value.target.unsigned_integer)
       {
          case CLOUD_SYNC_MODE_AUTOMATIC:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE_AUTOMATIC),
-                  len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE_AUTOMATIC, s, len);
          case CLOUD_SYNC_MODE_MANUAL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE_MANUAL),
-                  len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_CLOUD_SYNC_SYNC_MODE_MANUAL, s, len);
       }
    }
    return 0;
@@ -8594,24 +8370,22 @@ static size_t setting_get_string_representation_uint_input_overlay_show_inputs(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case OVERLAY_SHOW_INPUT_NONE:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
          case OVERLAY_SHOW_INPUT_TOUCHED:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_INPUTS_TOUCHED),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_INPUTS_TOUCHED;
+            break;
          case OVERLAY_SHOW_INPUT_PHYSICAL:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_INPUTS_PHYSICAL),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_SHOW_INPUTS_PHYSICAL;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -8631,8 +8405,8 @@ static size_t setting_get_string_representation_overlay_lightgun_port(
    if (setting)
    {
       if (*setting->value.target.integer < 0)
-         return strlcpy(s, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_LIGHTGUN_PORT_ANY), len);
+         return setting_copy_message(
+               MENU_ENUM_LABEL_VALUE_INPUT_OVERLAY_LIGHTGUN_PORT_ANY, s, len);
       return snprintf(s, len, "%d", *setting->value.target.integer + 1);
    }
    return 0;
@@ -8643,45 +8417,49 @@ static size_t setting_get_string_representation_overlay_lightgun_action(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case OVERLAY_LIGHTGUN_ACTION_NONE:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NONE;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_TRIGGER:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_TRIGGER), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_TRIGGER;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_RELOAD:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_RELOAD), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_RELOAD;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_AUX_A:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_AUX_A), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_AUX_A;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_AUX_B:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_AUX_B), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_AUX_B;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_AUX_C:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_AUX_C), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_AUX_C;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_SELECT:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_SELECT), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_SELECT;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_START:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_START), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_START;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_DPAD_UP:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_DPAD_UP), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_DPAD_UP;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_DPAD_DOWN:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_DPAD_DOWN), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_DPAD_DOWN;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_DPAD_LEFT:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_DPAD_LEFT), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_DPAD_LEFT;
+            break;
          case OVERLAY_LIGHTGUN_ACTION_DPAD_RIGHT:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_DPAD_RIGHT), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_LIGHTGUN_DPAD_RIGHT;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -8691,21 +8469,25 @@ static size_t setting_get_string_representation_overlay_mouse_btn(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case OVERLAY_MOUSE_BTN_NONE:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NONE;
+            break;
          case OVERLAY_MOUSE_BTN_LMB:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_LEFT), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_LEFT;
+            break;
          case OVERLAY_MOUSE_BTN_RMB:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_RIGHT), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_RIGHT;
+            break;
          case OVERLAY_MOUSE_BTN_MMB:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_MIDDLE), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_MIDDLE;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
 
    return 0;
@@ -9724,7 +9506,7 @@ static size_t setting_get_string_representation_uint_cheat_lt(
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_CHEAT_SEARCH_LT_VAL), len);
+      return setting_copy_message( MENU_ENUM_LABEL_CHEAT_SEARCH_LT_VAL, s, len);
    return 0;
 }
 
@@ -9732,7 +9514,7 @@ static size_t setting_get_string_representation_uint_cheat_gt(
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_CHEAT_SEARCH_GT_VAL), len);
+      return setting_copy_message( MENU_ENUM_LABEL_CHEAT_SEARCH_GT_VAL, s, len);
    return 0;
 }
 
@@ -9740,7 +9522,7 @@ static size_t setting_get_string_representation_uint_cheat_lte(
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_CHEAT_SEARCH_LTE_VAL), len);
+      return setting_copy_message( MENU_ENUM_LABEL_CHEAT_SEARCH_LTE_VAL, s, len);
    return 0;
 }
 
@@ -9748,7 +9530,7 @@ static size_t setting_get_string_representation_uint_cheat_gte(
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_CHEAT_SEARCH_GTE_VAL), len);
+      return setting_copy_message( MENU_ENUM_LABEL_CHEAT_SEARCH_GTE_VAL, s, len);
    return 0;
 }
 
@@ -9756,7 +9538,7 @@ static size_t setting_get_string_representation_uint_cheat_eq(
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_CHEAT_SEARCH_EQ_VAL), len);
+      return setting_copy_message( MENU_ENUM_LABEL_CHEAT_SEARCH_EQ_VAL, s, len);
    return 0;
 }
 
@@ -9764,7 +9546,7 @@ static size_t setting_get_string_representation_uint_cheat_neq(
       rarch_setting_t *setting, char *s, size_t len)
 {
    if (setting)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_CHEAT_SEARCH_NEQ_VAL), len);
+      return setting_copy_message( MENU_ENUM_LABEL_CHEAT_SEARCH_NEQ_VAL, s, len);
    return 0;
 }
 
@@ -9825,7 +9607,7 @@ static size_t setting_get_string_representation_video_swap_interval(rarch_settin
    if (!setting)
       return 0;
    if (*setting->value.target.unsigned_integer == 0)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SWAP_INTERVAL_AUTO), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_SWAP_INTERVAL_AUTO, s, len);
    return snprintf(s, len, "%u", *setting->value.target.unsigned_integer);
 }
 
@@ -9836,7 +9618,7 @@ static size_t setting_get_string_representation_uint_video_filter_threads(
    if (!setting)
       return 0;
    if (*setting->value.target.unsigned_integer == 0)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
    return snprintf(s, len, "%u", *setting->value.target.unsigned_integer);
 }
 #endif
@@ -9849,7 +9631,7 @@ static size_t setting_get_string_representation_black_frame_insertion(rarch_sett
       unsigned value = *setting->value.target.unsigned_integer;
 
       if (value == 0)
-         return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
       else
          return snprintf(s, len, "%u (%u/50, %u/60, %u/70 Hz)",
                value, ((value + 1) * 50), ((value + 1) * 60), ((value + 1) * 70));
@@ -9865,7 +9647,7 @@ static size_t setting_get_string_representation_shader_subframes(
       unsigned value = *setting->value.target.unsigned_integer;
 
       if (value == 1)
-         return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
       else
          return snprintf(s, len, "%u (%u/50, %u/60, %u/70 Hz)",
                value, (value * 50), (value * 60), (value * 70));
@@ -9940,13 +9722,9 @@ static size_t setting_get_string_representation_uint_video_fse_negotiation(
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_FSE_RELAXED:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FSE_RELAXED),
-                  len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_FSE_RELAXED, s, len);
          case VIDEO_FSE_FORCED:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_FSE_FORCED),
-                  len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_VIDEO_FSE_FORCED, s, len);
       }
    }
    return 0;
@@ -9990,8 +9768,7 @@ static size_t setting_get_string_representation_uint_video_hw_decode(
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_HW_DECODE_OFF:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
          case VIDEO_HW_DECODE_VULKAN:
             return strlcpy(s, "Vulkan Video", len);
          case VIDEO_HW_DECODE_D3D11VA:
@@ -10005,8 +9782,7 @@ static size_t setting_get_string_representation_uint_video_hw_decode(
          case VIDEO_HW_DECODE_MEDIACODEC:
             return strlcpy(s, "MediaCodec", len);
          case VIDEO_HW_DECODE_AUTO:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_AUTO, s, len);
       }
    }
    return 0;
@@ -10017,25 +9793,25 @@ static size_t setting_get_string_representation_uint_video_rotation(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_ROTATION_NORMAL:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_NORMAL),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_NORMAL;
+            break;
          case VIDEO_ROTATION_90_DEG:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_90_DEG),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_90_DEG;
+            break;
          case VIDEO_ROTATION_180_DEG:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_180_DEG),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_180_DEG;
+            break;
          case VIDEO_ROTATION_270_DEG:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_270_DEG),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_ROTATION_270_DEG;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10045,21 +9821,25 @@ static size_t setting_get_string_representation_uint_screen_orientation(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case ORIENTATION_NORMAL:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_NORMAL),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_NORMAL;
+            break;
          case ORIENTATION_VERTICAL:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_VERTICAL),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_VERTICAL;
+            break;
          case ORIENTATION_FLIPPED:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_FLIPPED),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_FLIPPED;
+            break;
          case ORIENTATION_FLIPPED_ROTATED:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_FLIPPED_ROTATED),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_FLIPPED_ROTATED;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10082,7 +9862,7 @@ static size_t setting_get_string_representation_uint_crt_switch_resolutions(
       switch (*setting->value.target.unsigned_integer)
       {
          case CRT_SWITCH_NONE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
          case CRT_SWITCH_15KHZ:
             return strlcpy_lit(s, "15 KHz", len);
          case CRT_SWITCH_31KHZ:
@@ -10126,9 +9906,9 @@ static size_t setting_get_string_representation_uint_menu_frame_rate(
       switch (*setting->value.target.unsigned_integer)
       {
          case MENU_FRAME_RATE_DISPLAY:
-            return strlcpy(s, msg_hash_to_str(MSG_MENU_FRAME_RATE_DISPLAY), len);
+            return setting_copy_message( MSG_MENU_FRAME_RATE_DISPLAY, s, len);
          case MENU_FRAME_RATE_CONTENT:
-            return strlcpy(s, msg_hash_to_str(MSG_MENU_FRAME_RATE_CONTENT), len);
+            return setting_copy_message( MSG_MENU_FRAME_RATE_CONTENT, s, len);
       }
    }
    return 0;
@@ -10205,18 +9985,18 @@ static size_t setting_get_string_representation_uint_video_temporal_upscaler(
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_TEMPORAL_UPSCALER_DLSS:
-            return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_DLSS), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_DLSS, s, len);
          case VIDEO_TEMPORAL_UPSCALER_FSR:
-            return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_FSR), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_FSR, s, len);
          case VIDEO_TEMPORAL_UPSCALER_XESS:
-            return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_XESS), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_TEMPORAL_UPSCALER_XESS, s, len);
          default:
             break;
       }
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
    }
    return 0;
 }
@@ -10261,8 +10041,8 @@ static size_t setting_get_string_representation_int_video_dlss_nr_skin_structure
    {
       int v = *setting->value.target.integer;
       if (v < 0)
-         return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_SKIN_STRUCTURE_FOLLOW), len);
+         return setting_copy_message(
+               MENU_ENUM_LABEL_VALUE_VIDEO_DLSS_NR_SKIN_STRUCTURE_FOLLOW, s, len);
       return snprintf(s, len, "%d%%", v);
    }
    return 0;
@@ -10274,15 +10054,20 @@ static size_t setting_get_string_representation_uint_video_driver_pacing(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_DRIVER_PACING_ON:
-            return strlcpy(s, msg_hash_to_str(MSG_VIDEO_DRIVER_PACING_ON), len);
+            msg = MSG_VIDEO_DRIVER_PACING_ON;
+            break;
          case VIDEO_DRIVER_PACING_BOOST:
-            return strlcpy(s, msg_hash_to_str(MSG_VIDEO_DRIVER_PACING_BOOST), len);
+            msg = MSG_VIDEO_DRIVER_PACING_BOOST;
+            break;
          default:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10292,15 +10077,22 @@ static size_t setting_get_string_representation_uint_video_sdl_display_server(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_SDL_DISPLAY_SERVER_OFF:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
          case VIDEO_SDL_DISPLAY_SERVER_AUTO:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+            msg = MENU_ENUM_LABEL_VALUE_AUTO;
+            break;
          case VIDEO_SDL_DISPLAY_SERVER_ALWAYS:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ALWAYS), len);
+            msg = MENU_ENUM_LABEL_VALUE_ALWAYS;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10313,9 +10105,9 @@ static size_t setting_get_string_representation_uint_save_compression_codec(
       switch (*setting->value.target.unsigned_integer)
       {
          case 1:
-            return strlcpy(s, msg_hash_to_str(MSG_COMPRESSION_CODEC_ZSTD), len);
+            return setting_copy_message( MSG_COMPRESSION_CODEC_ZSTD, s, len);
          default:
-            return strlcpy(s, msg_hash_to_str(MSG_COMPRESSION_CODEC_DEFLATE), len);
+            return setting_copy_message( MSG_COMPRESSION_CODEC_DEFLATE, s, len);
       }
    }
    return 0;
@@ -10326,27 +10118,31 @@ static size_t setting_get_string_representation_uint_audio_resampler_quality(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RESAMPLER_QUALITY_DONTCARE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_DONT_CARE;
+            break;
          case RESAMPLER_QUALITY_LOWEST:
-            return strlcpy(s, msg_hash_to_str(MSG_RESAMPLER_QUALITY_LOWEST),
-                  len);
+            msg = MSG_RESAMPLER_QUALITY_LOWEST;
+            break;
          case RESAMPLER_QUALITY_LOWER:
-            return strlcpy(s, msg_hash_to_str(MSG_RESAMPLER_QUALITY_LOWER),
-                  len);
+            msg = MSG_RESAMPLER_QUALITY_LOWER;
+            break;
          case RESAMPLER_QUALITY_HIGHER:
-            return strlcpy(s, msg_hash_to_str(MSG_RESAMPLER_QUALITY_HIGHER),
-                  len);
+            msg = MSG_RESAMPLER_QUALITY_HIGHER;
+            break;
          case RESAMPLER_QUALITY_HIGHEST:
-            return strlcpy(s, msg_hash_to_str(MSG_RESAMPLER_QUALITY_HIGHEST),
-                  len);
+            msg = MSG_RESAMPLER_QUALITY_HIGHEST;
+            break;
          case RESAMPLER_QUALITY_NORMAL:
-            return strlcpy(s, msg_hash_to_str(MSG_RESAMPLER_QUALITY_NORMAL),
-                  len);
+            msg = MSG_RESAMPLER_QUALITY_NORMAL;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10362,7 +10158,8 @@ static size_t setting_get_string_representation_uint_audio_output_layout(
          case 2:  return strlcpy(s, "5.1", len);
          case 3:  return strlcpy(s, "5.1 Surround", len);
          case 4:  return strlcpy(s, "7.1", len);
-         default: return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUDIO_OUTPUT_LAYOUT_STEREO), len);
+         default: return setting_copy_message(
+                        MENU_ENUM_LABEL_VALUE_AUDIO_OUTPUT_LAYOUT_STEREO, s, len);
       }
    }
    return 0;
@@ -10387,8 +10184,8 @@ static size_t setting_get_string_representation_uint_media_player_visualizer_res
    if (*setting->value.target.unsigned_integer == GFX_MUSIC_VISUALIZER_RESOLUTION_640X360)
       return (size_t)snprintf(s, len, "%ux%u",
             GFX_MUSIC_VISUALIZER_WIDTH, GFX_MUSIC_VISUALIZER_HEIGHT);
-   return strlcpy(s, msg_hash_to_str(
-         MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO), len);
+   return setting_copy_message(
+         MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO, s, len);
 }
 
 static size_t setting_get_string_representation_uint_audio_format_negotiation(
@@ -10399,11 +10196,11 @@ static size_t setting_get_string_representation_uint_audio_format_negotiation(
       switch (*setting->value.target.unsigned_integer)
       {
          case AUDIO_FORMAT_NEGOTIATION_INT16:
-            return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_AUDIO_FORMAT_NEGOTIATION_INT16), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_AUDIO_FORMAT_NEGOTIATION_INT16, s, len);
          case AUDIO_FORMAT_NEGOTIATION_FLOAT:
-            return strlcpy(s, msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_AUDIO_FORMAT_NEGOTIATION_FLOAT), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_AUDIO_FORMAT_NEGOTIATION_FLOAT, s, len);
       }
    }
    return 0;
@@ -10470,7 +10267,7 @@ static size_t setting_get_string_representation_uint_input_remap_port(
    if (!setting)
       return 0;
    if (*setting->value.target.unsigned_integer >= MAX_USERS)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_NONE, s, len);
    return snprintf(s, len, "%u",
          *setting->value.target.unsigned_integer + 1);
 }
@@ -10485,7 +10282,7 @@ static size_t setting_get_string_representation_uint_autosave_interval(
 
    seconds = *setting->value.target.unsigned_integer;
    if (!seconds)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
    if (seconds < 60)
       return snprintf(s, len, "%u %s", seconds, msg_hash_to_str(seconds == 1
             ? MENU_ENUM_LABEL_VALUE_TIME_UNIT_SECONDS_SINGLE
@@ -10504,16 +10301,21 @@ static size_t setting_get_string_representation_tls_verify_mode(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case TLS_VERIFY_OPTIONAL:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TLS_VERIFY_MODE_OPTIONAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_TLS_VERIFY_MODE_OPTIONAL;
+            break;
          case TLS_VERIFY_DISABLED:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TLS_VERIFY_MODE_DISABLED), len);
+            msg = MENU_ENUM_LABEL_VALUE_TLS_VERIFY_MODE_DISABLED;
+            break;
          case TLS_VERIFY_REQUIRED:
          default:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TLS_VERIFY_MODE_REQUIRED), len);
+            msg = MENU_ENUM_LABEL_VALUE_TLS_VERIFY_MODE_REQUIRED;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10530,19 +10332,26 @@ static size_t setting_get_string_representation_netplay_share_digital(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RARCH_NETPLAY_SHARE_DIGITAL_NO_PREFERENCE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NO_PREFERENCE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NO_PREFERENCE;
+            break;
          case RARCH_NETPLAY_SHARE_DIGITAL_OR:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_OR), len);
+            msg = MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_OR;
+            break;
          case RARCH_NETPLAY_SHARE_DIGITAL_XOR:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_XOR), len);
+            msg = MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_XOR;
+            break;
          case RARCH_NETPLAY_SHARE_DIGITAL_VOTE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_VOTE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_DIGITAL_VOTE;
+            break;
          default:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NONE;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10552,17 +10361,23 @@ static size_t setting_get_string_representation_netplay_share_analog(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RARCH_NETPLAY_SHARE_ANALOG_NO_PREFERENCE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NO_PREFERENCE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NO_PREFERENCE;
+            break;
          case RARCH_NETPLAY_SHARE_ANALOG_MAX:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_ANALOG_MAX), len);
+            msg = MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_ANALOG_MAX;
+            break;
          case RARCH_NETPLAY_SHARE_ANALOG_AVERAGE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_ANALOG_AVERAGE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_ANALOG_AVERAGE;
+            break;
          default:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NETPLAY_SHARE_NONE;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10573,31 +10388,46 @@ static size_t setting_get_string_representation_gamepad_combo(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case INPUT_COMBO_NONE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NONE;
+            break;
          case INPUT_COMBO_DOWN_Y_L_R:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DOWN_Y_L_R), len);
+            msg = MENU_ENUM_LABEL_VALUE_DOWN_Y_L_R;
+            break;
          case INPUT_COMBO_L3_R3:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_L3_R3), len);
+            msg = MENU_ENUM_LABEL_VALUE_L3_R3;
+            break;
          case INPUT_COMBO_L1_R1_START_SELECT:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_L1_R1_START_SELECT), len);
+            msg = MENU_ENUM_LABEL_VALUE_L1_R1_START_SELECT;
+            break;
          case INPUT_COMBO_START_SELECT:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_START_SELECT), len);
+            msg = MENU_ENUM_LABEL_VALUE_START_SELECT;
+            break;
          case INPUT_COMBO_L3_R:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_L3_R), len);
+            msg = MENU_ENUM_LABEL_VALUE_L3_R;
+            break;
          case INPUT_COMBO_L_R:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_L_R), len);
+            msg = MENU_ENUM_LABEL_VALUE_L_R;
+            break;
          case INPUT_COMBO_HOLD_START:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HOLD_START), len);
+            msg = MENU_ENUM_LABEL_VALUE_HOLD_START;
+            break;
          case INPUT_COMBO_HOLD_SELECT:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HOLD_SELECT), len);
+            msg = MENU_ENUM_LABEL_VALUE_HOLD_SELECT;
+            break;
          case INPUT_COMBO_DOWN_SELECT:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DOWN_SELECT), len);
+            msg = MENU_ENUM_LABEL_VALUE_DOWN_SELECT;
+            break;
          case INPUT_COMBO_L2_R2:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_L2_R2), len);
+            msg = MENU_ENUM_LABEL_VALUE_L2_R2;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10607,21 +10437,25 @@ static size_t setting_get_string_representation_turbo_mode(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case INPUT_TURBO_MODE_CLASSIC:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC), len);
+            msg = MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC;
+            break;
          case INPUT_TURBO_MODE_CLASSIC_TOGGLE:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC_TOGGLE), len);
+            msg = MENU_ENUM_LABEL_VALUE_TURBO_MODE_CLASSIC_TOGGLE;
+            break;
          case INPUT_TURBO_MODE_SINGLEBUTTON:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TURBO_MODE_SINGLEBUTTON), len);
+            msg = MENU_ENUM_LABEL_VALUE_TURBO_MODE_SINGLEBUTTON;
+            break;
          case INPUT_TURBO_MODE_SINGLEBUTTON_HOLD:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TURBO_MODE_SINGLEBUTTON_HOLD), len);
+            msg = MENU_ENUM_LABEL_VALUE_TURBO_MODE_SINGLEBUTTON_HOLD;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10634,8 +10468,7 @@ static size_t setting_get_string_representation_turbo_duty_cycle(
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TURBO_DUTY_CYCLE_HALF), len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_TURBO_DUTY_CYCLE_HALF, s, len);
          default:
             return snprintf(s, len, "%d", *setting->value.target.unsigned_integer);
       }
@@ -10675,7 +10508,7 @@ static size_t setting_get_string_representation_input_aim_stick(
          e = MENU_ENUM_LABEL_VALUE_RIGHT_ANALOG;
          break;
    }
-   return strlcpy(s, msg_hash_to_str(e), len);
+   return setting_copy_message( e, s, len);
 }
 
 static size_t setting_get_string_representation_input_touchpad(
@@ -10696,7 +10529,7 @@ static size_t setting_get_string_representation_input_touchpad(
          e = MENU_ENUM_LABEL_VALUE_INPUT_TOUCHPAD_HALVES;
          break;
    }
-   return strlcpy(s, msg_hash_to_str(e), len);
+   return setting_copy_message( e, s, len);
 }
 
 /* A touchpad half's RetroPad button, by its name */
@@ -10731,7 +10564,7 @@ static size_t setting_get_string_representation_input_rotation(
          e = MENU_ENUM_LABEL_VALUE_INPUT_ROTATION_AUTO;
          break;
    }
-   return strlcpy(s, msg_hash_to_str(e), len);
+   return setting_copy_message( e, s, len);
 }
 
 #ifdef HAVE_OVERLAY
@@ -10750,7 +10583,7 @@ static size_t setting_get_string_representation_overlay_contact_method(
          e = MENU_ENUM_LABEL_VALUE_OVERLAY_CONTACT_METHOD_BOTH;
          break;
    }
-   return strlcpy(s, msg_hash_to_str(e), len);
+   return setting_copy_message( e, s, len);
 }
 #endif
 
@@ -10775,7 +10608,7 @@ static size_t setting_get_string_representation_socd(
          e = MENU_ENUM_LABEL_VALUE_INPUT_SOCD_UP;
          break;
    }
-   return strlcpy(s, msg_hash_to_str(e), len);
+   return setting_copy_message( e, s, len);
 }
 
 static size_t setting_get_string_representation_assign_ports_keyboard(
@@ -10794,21 +10627,22 @@ static size_t setting_get_string_representation_poll_type_behavior(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_POLL_TYPE_BEHAVIOR_EARLY), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_POLL_TYPE_BEHAVIOR_EARLY;
+            break;
          case 1:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_POLL_TYPE_BEHAVIOR_NORMAL), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_POLL_TYPE_BEHAVIOR_NORMAL;
+            break;
          case 2:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_INPUT_POLL_TYPE_BEHAVIOR_LATE), len);
+            msg = MENU_ENUM_LABEL_VALUE_INPUT_POLL_TYPE_BEHAVIOR_LATE;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10823,18 +10657,18 @@ static size_t setting_get_string_representation_runahead_mode(
       switch (*setting->value.target.unsigned_integer)
       {
          case MENU_RUNAHEAD_MODE_SINGLE_INSTANCE:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RUNAHEAD_MODE_SINGLE_INSTANCE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_RUNAHEAD_MODE_SINGLE_INSTANCE, s, len);
 #if (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
          case MENU_RUNAHEAD_MODE_SECOND_INSTANCE:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RUNAHEAD_MODE_SECOND_INSTANCE), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_RUNAHEAD_MODE_SECOND_INSTANCE, s, len);
 #endif
          case MENU_RUNAHEAD_MODE_PREEMPTIVE_FRAMES:
-            return strlcpy(s, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_RUNAHEAD_MODE_PREEMPTIVE_FRAMES), len);
+            return setting_copy_message(
+                  MENU_ENUM_LABEL_VALUE_RUNAHEAD_MODE_PREEMPTIVE_FRAMES, s, len);
          default:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
       }
    }
    return 0;
@@ -10947,17 +10781,25 @@ static size_t setting_get_string_representation_uint_libretro_log_level(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LOG_VERBOSITY_DEBUG), len);
+            msg = MENU_ENUM_LABEL_VALUE_LOG_VERBOSITY_DEBUG;
+            break;
          case 1:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LOG_VERBOSITY_INFO), len);
+            msg = MENU_ENUM_LABEL_VALUE_LOG_VERBOSITY_INFO;
+            break;
          case 2:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LOG_VERBOSITY_WARNING), len);
+            msg = MENU_ENUM_LABEL_VALUE_LOG_VERBOSITY_WARNING;
+            break;
          case 3:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LOG_VERBOSITY_ERROR), len);
+            msg = MENU_ENUM_LABEL_VALUE_LOG_VERBOSITY_ERROR;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10967,19 +10809,28 @@ static size_t setting_get_string_representation_uint_sensor_orientation(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case 0:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_AUTO), len);
+            msg = MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_AUTO;
+            break;
          case 1:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_0), len);
+            msg = MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_0;
+            break;
          case 2:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_90), len);
+            msg = MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_90;
+            break;
          case 3:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_180), len);
+            msg = MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_180;
+            break;
          case 4:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_270), len);
+            msg = MENU_ENUM_LABEL_VALUE_SENSOR_ORIENTATION_270;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -10992,9 +10843,9 @@ static size_t setting_get_string_representation_uint_quit_on_close_content(
       switch (*setting->value.target.unsigned_integer)
       {
          case QUIT_ON_CLOSE_CONTENT_DISABLED:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
          case QUIT_ON_CLOSE_CONTENT_ENABLED:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON), len);
+            return setting_copy_message( MENU_ENUM_LABEL_VALUE_ON, s, len);
          case QUIT_ON_CLOSE_CONTENT_CLI:
             return strlcpy_lit(s, "CLI", len);
       }
@@ -11032,16 +10883,21 @@ static size_t setting_get_string_representation_uint_video_scale_integer_scaling
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case VIDEO_SCALE_INTEGER_SCALING_OVERSCALE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_OVERSCALE), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_OVERSCALE;
+            break;
          case VIDEO_SCALE_INTEGER_SCALING_SMART:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_SMART), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_SMART;
+            break;
          case VIDEO_SCALE_INTEGER_SCALING_UNDERSCALE:
          default:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_UNDERSCALE), len);
+            msg = MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_UNDERSCALE;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -11053,15 +10909,22 @@ static size_t setting_get_string_representation_uint_playlist_show_history_icons
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case PLAYLIST_SHOW_HISTORY_ICONS_DEFAULT:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE), len);
+            msg = MENU_ENUM_LABEL_VALUE_DONT_CARE;
+            break;
          case PLAYLIST_SHOW_HISTORY_ICONS_MAIN:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MAIN), len);
+            msg = MENU_ENUM_LABEL_VALUE_MAIN;
+            break;
          case PLAYLIST_SHOW_HISTORY_ICONS_CONTENT:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT), len);
+            msg = MENU_ENUM_LABEL_VALUE_CONTENT;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -11074,7 +10937,7 @@ static size_t setting_get_string_representation_uint_menu_screensaver_timeout(
    if (!setting)
       return 0;
    if (*setting->value.target.unsigned_integer == 0)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
    _len  = snprintf(s, len, "%u ", *setting->value.target.unsigned_integer);
    _len += strlcpy(s + _len, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SECONDS), len - _len);
    return _len;
@@ -11086,29 +10949,25 @@ static size_t setting_get_string_representation_uint_menu_screensaver_animation(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case MENU_SCREENSAVER_BLANK:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
          case MENU_SCREENSAVER_SNOW:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_ANIMATION_SNOW),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_ANIMATION_SNOW;
+            break;
          case MENU_SCREENSAVER_STARFIELD:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_ANIMATION_STARFIELD),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_ANIMATION_STARFIELD;
+            break;
          case MENU_SCREENSAVER_VORTEX:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_ANIMATION_VORTEX),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_SCREENSAVER_ANIMATION_VORTEX;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -11119,29 +10978,25 @@ static size_t setting_get_string_representation_uint_menu_remember_selection(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case MENU_REMEMBER_SELECTION_ALWAYS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_ALWAYS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_ALWAYS;
+            break;
          case MENU_REMEMBER_SELECTION_PLAYLISTS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_PLAYLISTS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_PLAYLISTS;
+            break;
          case MENU_REMEMBER_SELECTION_MAIN:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_MAIN),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MENU_REMEMBER_SELECTION_MAIN;
+            break;
          case MENU_REMEMBER_SELECTION_OFF:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -11151,45 +11006,40 @@ static size_t setting_get_string_representation_uint_menu_startup_page(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case MENU_STARTUP_PAGE_MAIN_MENU:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MAIN_MENU),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_MAIN_MENU;
+            break;
          case MENU_STARTUP_PAGE_HISTORY:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_HISTORY_TAB;
+            break;
          case MENU_STARTUP_PAGE_FAVORITES:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_FAVORITES_TAB;
+            break;
          case MENU_STARTUP_PAGE_CONTENTLESS_CORES:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENTLESS_CORES_TAB),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CONTENTLESS_CORES_TAB;
+            break;
          case MENU_STARTUP_PAGE_EXPLORE:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_EXPLORE_TAB),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_EXPLORE_TAB;
+            break;
          case MENU_STARTUP_PAGE_PLAYLISTS:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB;
+            break;
          case MENU_STARTUP_PAGE_LOAD_CONTENT:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST;
+            break;
          case MENU_STARTUP_PAGE_START_DIRECTORY:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_FAVORITES;
+            break;
          case MENU_STARTUP_PAGE_DOWNLOADS:
-            return strlcpy(s,
-                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DOWNLOADED_FILE_DETECT_CORE_LIST),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_DOWNLOADED_FILE_DETECT_CORE_LIST;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -11200,24 +11050,33 @@ static size_t setting_get_string_representation_steam_rich_presence_format(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case STEAM_RICH_PRESENCE_FORMAT_CONTENT:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CONTENT), len);
+            msg = MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CONTENT;
+            break;
          case STEAM_RICH_PRESENCE_FORMAT_CORE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CORE), len);
+            msg = MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CORE;
+            break;
          case STEAM_RICH_PRESENCE_FORMAT_SYSTEM:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_SYSTEM), len);
+            msg = MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_SYSTEM;
+            break;
          case STEAM_RICH_PRESENCE_FORMAT_CONTENT_SYSTEM:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CONTENT_SYSTEM), len);
+            msg = MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CONTENT_SYSTEM;
+            break;
          case STEAM_RICH_PRESENCE_FORMAT_CONTENT_CORE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CONTENT_CORE), len);
+            msg = MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CONTENT_CORE;
+            break;
          case STEAM_RICH_PRESENCE_FORMAT_CONTENT_SYSTEM_CORE:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CONTENT_SYSTEM_CORE), len);
+            msg = MENU_ENUM_LABEL_VALUE_STEAM_RICH_PRESENCE_FORMAT_CONTENT_SYSTEM_CORE;
+            break;
          case STEAM_RICH_PRESENCE_FORMAT_NONE:
          default:
-            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE), len);
+            msg = MENU_ENUM_LABEL_VALUE_NONE;
+            break;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -12071,7 +11930,7 @@ static size_t setting_get_string_representation_smb_auth(
       case RETRO_SMB2_SEC_KRB5: /* SMB2_SEC_KRB5 */
          return strlcpy_lit(s, "Kerberos", len);
       default:
-         return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SMB_CLIENT_SEC_KRB_OR_NTLM), len);
+         return setting_copy_message( MENU_ENUM_LABEL_VALUE_SMB_CLIENT_SEC_KRB_OR_NTLM, s, len);
    }
 }
 
@@ -12129,7 +11988,7 @@ setting_get_string_representation_st_float_video_refresh_rate_auto(
       GFX_ANIMATION_SET_ACTIVE(p_anim);
       return _len;
    }
-   return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), len);
+   return setting_copy_message( MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE, s, len);
 }
 
 #ifdef HAVE_LIBNX
@@ -12140,8 +11999,8 @@ static size_t get_string_representation_split_joycon(
    unsigned index_offset = setting->index_offset;
    unsigned map          = settings->uints.input_split_joycon[index_offset];
    if (map == 0)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
-   return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
+   return setting_copy_message( MENU_ENUM_LABEL_VALUE_ON, s, len);
 }
 #endif
 
@@ -12215,12 +12074,12 @@ static size_t get_string_representation_input_device_reservation_type(
       return 0;
    map = settings->uints.input_device_reservation_type[setting->index_offset];
    if (map == INPUT_DEVICE_RESERVATION_NONE)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
    else if (map == INPUT_DEVICE_RESERVATION_PREFERRED)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DEVICE_RESERVATION_PREFERRED), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_DEVICE_RESERVATION_PREFERRED, s, len);
    else if (map == INPUT_DEVICE_RESERVATION_RESERVED)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DEVICE_RESERVATION_RESERVED), len);
-   return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISABLED), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_DEVICE_RESERVATION_RESERVED, s, len);
+   return setting_copy_message( MENU_ENUM_LABEL_VALUE_DISABLED, s, len);
 }
 
 static size_t setting_get_string_representation_input_device_reserved_device_name(rarch_setting_t *setting, char *s, size_t len)
@@ -12229,7 +12088,7 @@ static size_t setting_get_string_representation_input_device_reserved_device_nam
    if (!setting)
       return 0;
    if (!setting->value.target.string || !*setting->value.target.string)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_OFF, s, len);
    str = setting->value.target.string;
    if (   ((str[0] >= '0' && str[0] <= '9') || (str[0] >= 'a' && str[0] <= 'f') || (str[0] >= 'A' && str[0] <= 'F'))
        && ((str[1] >= '0' && str[1] <= '9') || (str[1] >= 'a' && str[1] <= 'f') || (str[1] >= 'A' && str[1] <= 'F'))
@@ -12249,8 +12108,7 @@ size_t menu_setting_keyboard_index_name(unsigned idx, char *s, size_t len)
 {
    const char *name;
    if (idx == 0)
-      return strlcpy(s,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX_ALL), len);
+      return setting_copy_message( MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_INDEX_ALL, s, len);
    /* a keyboard that is not there is read as "All" until it is */
    name = input_config_get_keyboard_display_name(idx - 1);
    return snprintf(s, len, "#%u: %s", idx,
@@ -14023,24 +13881,22 @@ static size_t setting_get_string_representation_uint_cheevos_visibility_summary(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case RCHEEVOS_SUMMARY_ALLGAMES:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CHEEVOS_VISIBILITY_SUMMARY_ALLGAMES),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CHEEVOS_VISIBILITY_SUMMARY_ALLGAMES;
+            break;
          case RCHEEVOS_SUMMARY_HASCHEEVOS:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CHEEVOS_VISIBILITY_SUMMARY_HASCHEEVOS),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CHEEVOS_VISIBILITY_SUMMARY_HASCHEEVOS;
+            break;
          case RCHEEVOS_SUMMARY_OFF:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_OFF),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_OFF;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -14051,39 +13907,31 @@ static size_t setting_get_string_representation_uint_cheevos_appearance_anchor(
 {
    if (setting)
    {
+      enum msg_hash_enums msg;
       switch (*setting->value.target.unsigned_integer)
       {
          case CHEEVOS_APPEARANCE_ANCHOR_TOPLEFT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_TOPLEFT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_TOPLEFT;
+            break;
          case CHEEVOS_APPEARANCE_ANCHOR_TOPCENTER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_TOPCENTER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_TOPCENTER;
+            break;
          case CHEEVOS_APPEARANCE_ANCHOR_TOPRIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_TOPRIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_TOPRIGHT;
+            break;
          case CHEEVOS_APPEARANCE_ANCHOR_BOTTOMLEFT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_BOTTOMLEFT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_BOTTOMLEFT;
+            break;
          case CHEEVOS_APPEARANCE_ANCHOR_BOTTOMCENTER:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_BOTTOMCENTER),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_BOTTOMCENTER;
+            break;
          case CHEEVOS_APPEARANCE_ANCHOR_BOTTOMRIGHT:
-            return strlcpy(s,
-                  msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_BOTTOMRIGHT),
-                  len);
+            msg = MENU_ENUM_LABEL_VALUE_CHEEVOS_APPEARANCE_ANCHOR_BOTTOMRIGHT;
+            break;
+         default:
+            return 0;
       }
+      return setting_copy_message( msg, s, len);
    }
    return 0;
 }
@@ -17093,7 +16941,7 @@ static size_t setting_get_string_representation_camera_pip_corner(
       default:
          break;
    }
-   return strlcpy(s, msg_hash_to_str(label), len);
+   return setting_copy_message( label, s, len);
 }
 
 static const setting_desc_t privacy_desc_0[] = {
