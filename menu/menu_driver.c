@@ -4268,6 +4268,14 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CHEEVOS_APPEARANCE_SETTINGS_LIST_STR)
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CHEEVOS_VISIBILITY_SETTINGS_LIST_STR);
 #endif
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_FRAME_THROTTLE_SETTINGS_LIST_STR))
+      {
+#ifdef HAVE_REWIND
+         if (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_REWIND_SETTINGS_LIST_STR))
+            return config_get_ptr()->bools.rewind_enable;
+#endif
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_FRAME_TIME_COUNTER_SETTINGS_LIST_STR);
+      }
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR)
 #ifdef HAVE_OVERLAY
@@ -5501,6 +5509,19 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_CHEEVOS_VERBOSE_ENABLE:
          return 233;
 #endif
+
+      /* Frame Throttle > Rewind and Frame Time Counter */
+#ifdef HAVE_REWIND
+      case MENU_ENUM_LABEL_REWIND_ENABLE:
+      case MENU_ENUM_LABEL_REWIND_GRANULARITY:
+         return 234;
+      case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE:
+      case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE_STEP:
+         return 235;
+#endif
+      case MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_GATED:
+      case MENU_ENUM_LABEL_FRAME_TIME_COUNTER_AUTO_RESET:
+         return 236;
       default:
          return 7;
    }
