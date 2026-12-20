@@ -326,6 +326,7 @@ struct data_transfer
    /* window mode (open_window): cyclic streaming state */
    uint8_t pooled;   /* map came from the slot pool                  */
    uint8_t window;   /* this dt is a cyclic window                   */
+   uint8_t window_punched; /* a punch may leave holes inside the frontier */
    size_t  readable_head; /* contiguous head before the first punched page */
    size_t  keep;     /* head bytes always resident                   */
    size_t  wlo, whi; /* the moving window [wlo, whi)                 */
@@ -856,15 +857,14 @@ bool data_transfer_window_grow_keep(data_transfer_t *dt, size_t keep)
       return true;
    if (dt->map_len)
    {
-      /* commit and read the extension; pages already inside the
-       * window are re-read harmlessly */
-      if (!data_transfer_wcommit(dt, dt->keep, keep))
-      {
-         data_transfer_wfail(dt);
-         return false;
-      }
-      if (!data_transfer_read_at(dt, dt->keep, dt->map + dt->keep,
-            keep - dt->keep))
+      size_t start = dt->keep;
+      /* An adjacent, uninterrupted window is already filled. After
+       * a punch the frontier alone cannot distinguish holes. */
+      if (!dt->window_punched && dt->wlo == start && dt->whi > start)
+         start = dt->whi < keep ? dt->whi : keep;
+      if (start < keep && (!data_transfer_wcommit(dt, start, keep)
+               || !data_transfer_read_at(dt, start, dt->map + start,
+                  keep - start)))
       {
          data_transfer_wfail(dt);
          return false;
@@ -939,6 +939,7 @@ void data_transfer_window_punch(data_transfer_t *dt, size_t from,
    t = (to / dt->page) * dt->page;
    if (t <= f)
       return;
+   dt->window_punched = 1;
    if (f < dt->readable_head)
       dt->readable_head = f;
 #ifdef DT_STRICT
