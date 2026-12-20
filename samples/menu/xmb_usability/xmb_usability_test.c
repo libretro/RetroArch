@@ -2957,6 +2957,124 @@ static void xmb_test_submenu_motion(void)
    menu->selection_ptr = saved_selection; menu->entries.begin = saved_begin;
 }
 
+static float reversal_x[4], reversal_alpha[4];
+
+static void xmb_test_reversal_draw(gfx_display_ctx_draw_t *draw,
+      void *userdata, unsigned dims)
+{
+   unsigned i;
+   static const uintptr_t textures[] = {111,222,444,555};
+   (void)userdata;
+   (void)dims;
+   for (i = 0; i < ARRAY_SIZE(textures); i++)
+      if (draw->texture == textures[i])
+      {
+         reversal_x[i] = VIDEO_POS_X(draw->pos);
+         reversal_alpha[i] = draw->coords->color[3];
+      }
+}
+
+static void xmb_test_submenu_reversal(void)
+{
+   static xmb_handle_t handle;
+   struct menu_state *menu = menu_state_get_ptr();
+   menu_list_t *saved_list = menu->entries.list;
+   size_t saved_selection = menu->selection_ptr, saved_begin = menu->entries.begin;
+   file_list_t stack = {0}, list = {0};
+   file_list_t *stacks[] = {&stack}, *selections[] = {&list};
+   menu_list_t lists = {0};
+   video_frame_info_t video = {0};
+   gfx_display_ctx_driver_t backend = {0};
+   gfx_display_t *display = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved_backend = display->dispctx;
+   static gfx_surface_t surfaces[4];
+   static const unsigned textures[] = {XMB_TEXTURE_VIDEO, XMB_TEXTURE_AUDIO,
+      XMB_TEXTURE_FOLDER, XMB_TEXTURE_FILE};
+   static const uintptr_t handles[] = {111,222,444,555};
+   math_matrix_4x4 matrix;
+   retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+   float before_x[4], before_alpha[4];
+   unsigned style, turn, i;
+   uintptr_t tag;
+   lists.menu_stack = stacks; lists.menu_stack_size = 1;
+   lists.selection_buf = selections; lists.selection_buf_size = 1;
+   menu->entries.list = &lists; menu->selection_ptr = 0;
+   backend.draw = xmb_test_reversal_draw;
+   backend.handles_transform = true;
+   display->dispctx = &backend;
+   video.dims = VIDEO_SCALE_PACK(1280,720);
+   for (style = 0; style < 8; style++)
+   {
+      unsigned base_depth = style < 4 ? 2 : 3;
+      memset(&handle, 0, sizeof(handle));
+      handle.tabs[0] = XMB_SYSTEM_TAB_SETTINGS;
+      handle.use_ps3_layout = handle.allow_horizontal_animation = true;
+      handle.depth = handle.old_depth = base_depth;
+      handle.submenu_from_depth = base_depth - 1; handle.submenu_progress = 1;
+      handle.x = -220; handle.alpha = 0.8f;
+      handle.icon_size = 100; handle.icon_spacing_vertical = 60;
+      handle.icon_spacing_horizontal = 200; handle.margins_screen_left = 200;
+      handle.active_item_factor = 2; handle.items_passive_alpha = 0.5f;
+      for (i = 0; i < 4; i++)
+      {
+         surfaces[i].handle = handles[i];
+         handle.textures.list[textures[i]] = &surfaces[i];
+      }
+      for (i = 0; i < 2; i++)
+      {
+         handle.parent_icons[base_depth - 2 + i].count = 2;
+         handle.parent_icons[base_depth - 2 + i].icons[0].enum_idx = i
+            ? MENU_ENUM_LABEL_AUDIO_SETTINGS : MENU_ENUM_LABEL_VIDEO_SETTINGS;
+         handle.parent_icons[base_depth - 2 + i].icons[0].y = 2;
+         handle.parent_icons[base_depth - 2 + i].icons[1].type = i ? FILE_TYPE_PLAIN : FILE_TYPE_DIRECTORY;
+         handle.parent_icons[base_depth - 2 + i].icons[1].y = 4;
+      }
+      gfx_animation_update(now += 1000000, false, 1, video.dims);
+      stack.size = base_depth + 1;
+      xmb_list_open(&handle, style % 4, true, false);
+      for (turn = 0; turn < 8; turn++)
+      {
+         gfx_animation_update(now += turn % 3 ? 30000 : 0, false, 1, video.dims);
+         memset(reversal_alpha, 0, sizeof(reversal_alpha));
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+         for (i = 0; i < 4; i++)
+         {
+            before_x[i] = reversal_x[i];
+            before_alpha[i] = reversal_alpha[i];
+         }
+         stack.size = stack.size == base_depth + 1 ? base_depth : base_depth + 1;
+         xmb_list_open(&handle, style % 4, true, false);
+         memset(reversal_alpha, 0, sizeof(reversal_alpha));
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+         for (i = 0; i < 4; i++)
+         {
+            CHECK(fabsf(reversal_alpha[i] - before_alpha[i]) < 0.0001f,
+                  "repeated nested reversals preserve each visible parent row opacity");
+            if (before_alpha[i] > 0.0001f)
+               CHECK(fabsf(reversal_x[i] - before_x[i]) <= 1,
+                     "repeated nested reversals preserve parent and passive row positions");
+         }
+      }
+      gfx_animation_update(now += 1000000, false, 1, video.dims);
+      CHECK(handle.submenu_progress == 1, "retargeted parent tween reaches its settled endpoint");
+      stack.size = base_depth;
+      xmb_list_open(&handle, style % 4, false, false);
+      CHECK(handle.submenu_progress == 1 && !handle.submenu_reversing,
+            "disabling motion clears reversal origins and settles immediately");
+      gfx_animation_update(now += 1000000, false, 1, video.dims);
+      CHECK(handle.submenu_progress == 1,
+            "retargeted writers cannot revive after motion is disabled");
+   }
+   tag = (uintptr_t)&handle.x; gfx_animation_kill_by_tag(&tag);
+   tag = (uintptr_t)&handle.submenu_progress; gfx_animation_kill_by_tag(&tag);
+   tag = (uintptr_t)&handle.horizontal_list; gfx_animation_kill_by_tag(&tag);
+   display->dispctx = saved_backend;
+   menu->entries.list = saved_list;
+   menu->selection_ptr = saved_selection; menu->entries.begin = saved_begin;
+}
+
 static void xmb_test_selection_glow(void)
 {
    static xmb_handle_t handle;
@@ -3672,6 +3790,7 @@ int main(int argc, char **argv)
    }
    xmb_test_button_labels();
    xmb_test_submenu_motion();
+   xmb_test_submenu_reversal();
    xmb_free(xmb);
    free(xmb);
    file_list_deinitialize(&list);

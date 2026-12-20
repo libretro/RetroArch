@@ -449,6 +449,11 @@ typedef struct
    unsigned count, selected;
 } xmb_parent_icons_t;
 
+typedef struct
+{
+   float shift, selected_alpha, passive_alpha;
+} xmb_parent_motion_t;
+
 #include "menu_core_aliases.h"
 #include "xmb_monochrome.h"
 
@@ -485,6 +490,7 @@ typedef struct xmb_handle
    size_t context_first;
    unsigned context_count;
    unsigned context_depth;
+   xmb_parent_motion_t submenu_current_start, submenu_previous_start;
    float submenu_progress;
    int submenu_from_depth;
    file_list_t horizontal_list;   /* ptr alignment */
@@ -688,6 +694,7 @@ typedef struct xmb_handle
    char thumbnails_left_status_prev;
    char thumbnails_right_status_prev;
 
+   bool submenu_reversing;
    bool allow_horizontal_animation;
    bool allow_dynamic_wallpaper;
    bool wallpaper_request_failed;
@@ -5072,6 +5079,42 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
    return 0;
 }
 
+/* Keep offsets in icon-spacing units. The existing submenu tween owns
+ * interpolation and repeated retargets on the same depth edge. */
+static void xmb_submenu_parent_motion(const xmb_handle_t *xmb,
+      bool previous, xmb_parent_motion_t *motion)
+{
+   float progress = MAX(0.0f, MIN(1.0f, xmb->submenu_progress));
+   bool opening = xmb->depth > xmb->submenu_from_depth;
+   if (xmb->submenu_reversing)
+   {
+      const xmb_parent_motion_t *start = previous
+         ? &xmb->submenu_previous_start : &xmb->submenu_current_start;
+      float shift = previous && !opening ? 0 : -1;
+      float selected = previous ? 0 : 0.75f;
+      float passive = previous ? 0 : 0.22f;
+      motion->shift = start->shift + (shift - start->shift) * progress;
+      motion->selected_alpha = start->selected_alpha
+         + (selected - start->selected_alpha) * progress;
+      motion->passive_alpha = start->passive_alpha
+         + (passive - start->passive_alpha) * progress;
+   }
+   else if (previous)
+   {
+      motion->shift = opening ? -1 : -(1 - progress);
+      motion->selected_alpha = 0.75f * (1 - progress);
+      motion->passive_alpha = 0;
+   }
+   else
+   {
+      motion->shift = opening ? -progress : -1;
+      motion->selected_alpha = opening ? 1 - 0.25f * progress : 0.75f * progress;
+      motion->passive_alpha = opening
+         ? xmb->items_passive_alpha * (1 - progress) + 0.22f * progress
+         : 0.22f * progress;
+   }
+}
+
 static void xmb_list_open(xmb_handle_t *xmb,
       unsigned animation_opening_main_menu,
       bool horizontal_animation,
@@ -5085,11 +5128,24 @@ static void xmb_list_open(xmb_handle_t *xmb,
    size_t selection           = menu_st->selection_ptr;
    int dir                    = 0;
    int previous_depth         = xmb->old_depth;
+   int next_depth             = (int)xmb_list_get_size(xmb, MENU_LIST_PLAIN);
    bool submenu_animation     = horizontal_animation && xmb->use_ps3_layout
          && xmb_get_system_tab(xmb, (unsigned)xmb->categories_selection_ptr)
                == XMB_SYSTEM_TAB_SETTINGS;
 
-   xmb->depth                 = (int)xmb_list_get_size(xmb, MENU_LIST_PLAIN);
+   bool reverse = submenu_animation && !xmb->context_active
+         && previous_depth > 1 && next_depth > 1
+         && (next_depth == previous_depth + 1 || next_depth == previous_depth - 1)
+         && next_depth == xmb->submenu_from_depth && xmb->submenu_progress < 1;
+
+   if (reverse)
+   {
+      xmb_parent_motion_t previous_start;
+      xmb_submenu_parent_motion(xmb, false, &previous_start);
+      xmb_submenu_parent_motion(xmb, true, &xmb->submenu_current_start);
+      xmb->submenu_previous_start = previous_start;
+   }
+   xmb->depth = next_depth;
 
    if (xmb->depth > xmb->old_depth)
       dir = 1;
@@ -5138,6 +5194,7 @@ static void xmb_list_open(xmb_handle_t *xmb,
    }
 
    gfx_animation_kill_by_tag(&tag);
+   xmb->submenu_reversing = reverse;
    xmb->submenu_from_depth = previous_depth;
    if (xmb->depth <= 2)
    {
@@ -9074,6 +9131,7 @@ static void xmb_refresh_horizontal_offsets(xmb_handle_t *xmb)
    tag = (uintptr_t)&xmb->submenu_progress;
    gfx_animation_kill_by_tag(&tag);
    xmb->submenu_progress = 1;
+   xmb->submenu_reversing = false;
 
    xmb->categories_x_pos = xmb->icon_spacing_horizontal
          * -(float)xmb->categories_selection_ptr;
@@ -11510,7 +11568,6 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
       shift = xmb->x;
    else
       shift = -distance * (opening ? progress : 1.0f);
-   passive_shift = shift * 0.4f;
    /* The root slide survives a rapid reversal, but its tween clock restarts.
     * Keep the back-arrow fade tied to the visible slide in either direction. */
    if (xmb->depth <= 2 && xmb->submenu_from_depth <= 2 && distance > 0)
@@ -11534,6 +11591,15 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
       selected_alpha = 1 - 0.25f * progress;
       passive_alpha = xmb->items_passive_alpha * (1 - progress) + 0.22f * progress;
    }
+   if (xmb->submenu_reversing)
+   {
+      xmb_parent_motion_t motion;
+      xmb_submenu_parent_motion(xmb, false, &motion);
+      shift = distance * motion.shift;
+      selected_alpha = motion.selected_alpha;
+      passive_alpha = motion.passive_alpha;
+   }
+   passive_shift = shift * 0.4f;
    for (i = 0; i < 4; i++)
    {
       color[i * 4] = xmb->item_color_base[i * 4];
@@ -11558,26 +11624,41 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
             x - xmb->icon_size * 0.5f, row_y + xmb->icon_size * 0.5f,
             xmb->alpha, 0, selected ? 1 : 0.5f, color, xmb->shadow_offset, matrix);
    }
-   if (!backdrop && xmb->submenu_from_depth > 1 && progress < 1
+   if ((!backdrop || xmb->submenu_reversing) && xmb->submenu_from_depth > 1 && progress < 1
          && (unsigned)xmb->submenu_from_depth - 2 < ARRAY_SIZE(xmb->parent_icons)
          && (unsigned)xmb->submenu_from_depth - 2 != slot)
    {
       const xmb_parent_icons_t *previous = &xmb->parent_icons[xmb->submenu_from_depth - 2];
       if (previous->count && previous->selected < previous->count)
       {
-         const xmb_parent_icon_t *row = &previous->icons[previous->selected];
-         float previous_shift = opening ? -distance : -distance * (1 - progress);
-         icon = xmb_icon_get_id(xmb, NULL, NULL, row->enum_idx, "", "",
-               row->type, true, false, video->menu.input_turbo_bind,
-               video->menu.input_turbo_button);
-         gfx_display_set_alpha(color, xmb->alpha * 0.75f * (1 - progress));
-         xmb_draw_icon(userdata, display, display->dispctx, video->dims,
-               false, false, xmb->icon_size, xmb->icon_size, icon,
-               centre + previous_shift - xmb->icon_size * 0.5f,
-               y + xmb->icon_size * 0.5f, xmb->alpha, 0, 1,
-               color, xmb->shadow_offset, matrix);
+         xmb_parent_motion_t motion;
+         xmb_submenu_parent_motion(xmb, true, &motion);
+         for (i = xmb->submenu_reversing ? 0 : previous->selected;
+               i < previous->count; i++)
+         {
+            const xmb_parent_icon_t *row = &previous->icons[i];
+            bool selected = i == previous->selected;
+            float x = centre + distance * motion.shift * (selected ? 1 : 0.4f);
+            float row_y = selected ? y
+               : xmb->margins_screen_top + row->y * xmb->icon_spacing_vertical;
+            if (selected == backdrop)
+               continue;
+            icon = xmb_icon_get_id(xmb, NULL, NULL, row->enum_idx, "", "",
+                  row->type, selected, false, video->menu.input_turbo_bind,
+                  video->menu.input_turbo_button);
+            gfx_display_set_alpha(color, xmb->alpha *
+                  (selected ? motion.selected_alpha : motion.passive_alpha));
+            xmb_draw_icon(userdata, display, display->dispctx, video->dims,
+                  false, false, xmb->icon_size, xmb->icon_size, icon,
+                  x - xmb->icon_size * 0.5f,
+                  row_y + xmb->icon_size * 0.5f, xmb->alpha, 0,
+                  selected ? 1 : 0.5f, color, xmb->shadow_offset, matrix);
+            if (!xmb->submenu_reversing)
+               break;
+         }
       }
    }
+
    if (backdrop || alpha <= 0)
       return true;
    icon = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_ARROW]);
