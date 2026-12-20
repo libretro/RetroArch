@@ -1,4 +1,4 @@
-"""Trace XMB Monochrome alpha boundaries into compact design-space contours.
+"""Construct XMB Monochrome symbols and trace remaining asset contours.
 
 Usage: python tools/xmb_monochrome.py PATH_TO_RETROARCH_ASSETS
 Pillow is only needed when rebuilding the contours.
@@ -524,9 +524,9 @@ def rocket_paths():
 
 
 def navigation_paths(name):
-    if name not in ("core.png", "database.png", "add.png"):
+    if name not in ("core.png", "database.png", "add.png", "menu_quickmenu.png"):
         yield media_tab()
-    if name == "retroarch.png":
+    if name in ("retroarch.png", "menu_quickmenu.png"):
         half = [(116.3, 97.3), (103.7, 82.8), (93, 82.8), (105, 97.3),
                 (78.8, 97.3), (73.3, 119), (55.3, 119), (60.7, 97.3),
                 (50, 97.3), (40, 137), (69, 137), (65.4, 151.5),
@@ -975,8 +975,6 @@ def core_option_paths(name):
             yield arc(128, 128, r, 0, 4, max(48, 2*int(r)))[:-1]
     elif name == "core-infos.png":
         yield from notification_paths("menu_info.png")
-    elif name == "core-input-remapping-options.png":
-        yield from remap_controller()
     elif name == "core-cheat-options.png":
         half = (curve((128, 52), (106, 63), (64, 114), (64, 141))
                 + curve((64, 141), (64, 173), (96, 173), (128, 140.5)))
@@ -1096,8 +1094,59 @@ def overlay_paths(name):
             yield arc(x, y, 4, 0, 4, 32)[:-1]
 
 
+def reticle_paths():
+    from math import asin, pi
+
+    # Cut the four windows from a continuous rim. The outer and inner
+    # arcs meet the same straight 8-unit spokes at different angles.
+    outer = asin(4/56)*2/pi
+    middle = asin(4/48)*2/pi
+    inner = asin(4/32)*2/pi
+    rim = []
+    for t, (x, y) in enumerate(((192, 128), (128, 192), (64, 128), (128, 64))):
+        rim.extend(arc(x, y, 4, t-1, t+1, 16))
+        rim.extend(arc(128, 128, 56, t+outer, t+1-outer, 32))
+        yield (arc(128, 128, 48, t+middle, t+1-middle, 32)
+               + arc(128, 128, 32, t+1-inner, t+inner, 24))
+    yield rim
+    for radius in (24, 8):
+        yield arc(128, 128, radius, 0, 4, 72)[:-1]
+
+
+def ai_tile_paths():
+    yield media_tab()
+    # Follow the antenna, ears and face as one cutout.
+    side = (arc(128, 54, 13, 3, 1.305, 32) + [(122, 86)]
+            + arc(92, 114, 28, 3, 2, 24) + [(64, 116)]
+            + arc(54, 124, 8, 3, 2) + arc(54, 152, 8, 2, 1)
+            + [(64, 160)] + arc(92, 162, 28, 2, 1, 24))
+    yield side + mirrored(side)
+    for x in (103, 153):
+        yield arc(x, 132, 15, 0, 4, 64)[:-1]
+    yield box(102, 162, 52, 11, 5.5)
+
+
+def sparkles():
+    for x, y, r in ((96.5, 106, 44), (179, 90.5, 15.5), (156, 165.5, 28)):
+        d = r*0.28
+        yield [(x, y-r), (x+d, y-d), (x+r, y), (x+d, y+d),
+               (x, y+r), (x-d, y+d), (x-r, y), (x-d, y-d)]
+
+
 def asset_paths(name):
-    if name in ("add-favorite.png", "favorites-content.png", "achievement-list.png",
+    if name == "cursor.png":
+        paths = reticle_paths()
+    elif name == "dialog-slice.png":
+        paths = [box(0, 0, 256, 256, 16)]
+    elif name == "ai.png":
+        # The robot tile occupies 68% of the normal navigation canvas.
+        paths = ([(128+(x-128)*0.68, 128+(y-128)*0.68) for x, y in path]
+                 for path in ai_tile_paths())
+    elif name in ("Libretro - Pad.png", "core-input-remapping-options.png"):
+        paths = remap_controller()
+    elif name == "menu_ai.png":
+        paths = sparkles()
+    elif name in ("add-favorite.png", "favorites-content.png", "achievement-list.png",
                 "default-content.png", "explore.png", "explore-content.png"):
         paths = content_paths(name)
     elif name in ("setting.png", "subsetting.png", "menu_apply_cog.png", "menu_apply_toggle.png"):
@@ -1108,7 +1157,7 @@ def asset_paths(name):
                 "wifi.png", "signal-transfer.png"):
         paths = network_paths(name)
     elif name in ("core-options.png", "core-disk-options.png", "core-infos.png",
-                "core-input-remapping-options.png", "core-cheat-options.png",
+                "core-cheat-options.png",
                 "core-shader-options.png"):
         paths = core_option_paths(name)
     elif name in ("savestate.png", "loadstate.png", "close.png", "reload.png",
@@ -1128,7 +1177,7 @@ def asset_paths(name):
         paths = settings_paths(name)
     elif name in ("retroarch.png", "settings.png", "history.png", "favorites.png",
                 "add.png", "core.png", "database.png", "netplay.png", "lakka.png",
-                "default.png"):
+                "default.png", "menu_quickmenu.png"):
         paths = navigation_paths(name)
     elif name in ("file.png", "folder.png", "menu_browser.png", "zip.png",
                 "image.png", "music.png", "movie.png", "menu_video.png",
@@ -1160,12 +1209,7 @@ def asset_paths(name):
                    for x, y in band]
         return
 
-    scale = 0.68 if name == "ai.png" else 1
-    for path in trace(Image.open(files[name])):
-        if scale != 1:
-            path = [(round(2048+(x-2048)*scale), round(2048+(y-2048)*scale))
-                    for x, y in path]
-        yield path
+    yield from trace(Image.open(files[name]))
 
 
 def add_asset(name):
