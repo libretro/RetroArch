@@ -1424,8 +1424,34 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 {
    int x, y;
-   for (y = 0; y < 64; y++)
-      for (x = 0; x < 64; x++)
+   int rows = 64;
+   int cols = 64;
+
+   /* Reflection swaps the two sample positions on each symmetric axis. */
+   switch (id)
+   {
+      case MUI_TEXTURE_DRIVERS:
+      case MUI_TEXTURE_RECORDING:
+#ifdef HAVE_NETWORKING
+      case MUI_TEXTURE_NETWORK:
+#endif
+         rows = 32;
+         /* fall through */
+      case MUI_TEXTURE_CAMERA:
+      case MUI_TEXTURE_POWER_MANAGEMENT:
+#ifdef HAVE_CHEEVOS
+      case MUI_TEXTURE_ACHIEVEMENTS:
+#endif
+      case MUI_TEXTURE_ACCESSIBILITY:
+      case MUI_TEXTURE_USER:
+         cols = 32;
+         break;
+   }
+
+   for (y = 0; y < rows; y++)
+   {
+      uint32_t *row = pixels + y * 64;
+      for (x = 0; x < cols; x++)
       {
          unsigned coverage = 0;
          int sx, sy;
@@ -1588,8 +1614,13 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (dy <= 88 && dx * dx + 2 * shoulders * shoulders <= 96 * 96);
                }
             }
-         *pixels++ = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+         row[x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
       }
+      for (; x < 64; x++)
+         row[x] = row[63 - x];
+      if (rows == 32)
+         memcpy(pixels + (63 - y) * 64, row, 64 * sizeof(*row));
+   }
 }
 
 static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgba)
