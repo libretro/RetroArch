@@ -2828,6 +2828,16 @@ static size_t gfx_animation_line_ticker_generic(uint64_t idx,
    return (excess_lines * 2) - phase;
 }
 
+/* A fitting cached layout already includes its terminating byte. */
+static void ticker_copy_wrapped(char *dst, size_t capacity,
+      const char *wrapped, const ticker_lcache_entry_t *layout)
+{
+   if (layout && layout->wrapped_len < capacity)
+      memcpy(dst, wrapped, layout->wrapped_len + 1);
+   else
+      strlcpy(dst, wrapped, capacity);
+}
+
 bool gfx_animation_line_ticker(gfx_animation_t *p_anim, gfx_animation_ctx_line_ticker_t *line_ticker)
 {
    const ticker_lcache_entry_t *layout = NULL;
@@ -2914,7 +2924,8 @@ bool gfx_animation_line_ticker(gfx_animation_t *p_anim, gfx_animation_ctx_line_t
     * the set limit */
    if (total_lines <= line_ticker->max_lines)
    {
-      strlcpy(line_ticker->s, wrapped_str, line_ticker->len);
+      ticker_copy_wrapped(line_ticker->s, line_ticker->len,
+            wrapped_str, layout);
       ret = true;
       goto end;
    }
@@ -3368,7 +3379,8 @@ bool gfx_animation_line_ticker_smooth(gfx_animation_t *p_anim, gfx_animation_ctx
     * the set field limit */
    if (num_lines <= max_display_lines)
    {
-      strlcpy(line_ticker->dst_str, wrapped_str, line_ticker->dst_str_len);
+      ticker_copy_wrapped(line_ticker->dst_str, line_ticker->dst_str_len,
+            wrapped_str, layout);
       *line_ticker->y_offset = 0.0f;
 
       if (line_ticker->fade_enabled)
