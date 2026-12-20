@@ -271,6 +271,16 @@ enum
    XMB_TEXTURE_MENU_APPLY_TOGGLE,
    XMB_TEXTURE_MENU_APPLY_COG,
    XMB_TEXTURE_DISC,
+   /* Only Monochrome has this set. Other themes stop at DISC. */
+   XMB_TEXTURE_MONO_FIRST,
+   XMB_TEXTURE_MONO_ACCESSIBILITY = XMB_TEXTURE_MONO_FIRST,
+   XMB_TEXTURE_MONO_AI_SERVICE,
+   XMB_TEXTURE_MONO_AI_ENABLE,
+   XMB_TEXTURE_MONO_BROWSER,
+   XMB_TEXTURE_MONO_HELP,
+   XMB_TEXTURE_MONO_WIFI_SETTINGS,
+   XMB_TEXTURE_MONO_WIFI_SCAN,
+   XMB_TEXTURE_MONO_WIFI_DISCONNECT,
    XMB_TEXTURE_LAST
 };
 
@@ -5508,6 +5518,46 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       const char *enum_label, unsigned type, bool active,
       bool checked, int input_turbo_bind, unsigned input_turbo_button)
 {
+   /* Missing optional artwork falls through to the normal label
+    * and entry type rules, including when another theme is active. */
+   unsigned extra = XMB_TEXTURE_LAST;
+   switch (enum_idx)
+   {
+      case MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY:
+      case MENU_ENUM_LABEL_ACCESSIBILITY_ENABLED:
+         extra = XMB_TEXTURE_MONO_ACCESSIBILITY;
+         break;
+      case MENU_ENUM_LABEL_AI_SERVICE_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_AI_SERVICE:
+         extra = XMB_TEXTURE_MONO_AI_SERVICE;
+         break;
+      case MENU_ENUM_LABEL_AI_SERVICE_ENABLE:
+         extra = XMB_TEXTURE_MONO_AI_ENABLE;
+         break;
+      case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
+         extra = XMB_TEXTURE_MONO_BROWSER;
+         break;
+      case MENU_ENUM_LABEL_HELP:
+         extra = XMB_TEXTURE_MONO_HELP;
+         break;
+      case MENU_ENUM_LABEL_WIFI_SETTINGS:
+      case MENU_ENUM_LABEL_WIFI_ENABLED:
+         extra = XMB_TEXTURE_MONO_WIFI_SETTINGS;
+         break;
+      case MENU_ENUM_LABEL_WIFI_NETWORK_SCAN:
+         extra = XMB_TEXTURE_MONO_WIFI_SCAN;
+         break;
+      case MENU_ENUM_LABEL_WIFI_DISCONNECT:
+         extra = XMB_TEXTURE_MONO_WIFI_DISCONNECT;
+         break;
+      default:
+         break;
+   }
+   if (extra != XMB_TEXTURE_LAST && GFX_SURFACE_HANDLE(xmb->textures.list[extra]))
+      return GFX_SURFACE_HANDLE(xmb->textures.list[extra]);
+
    switch (enum_idx)
    {
       case MENU_ENUM_LABEL_MAIN_MENU:
@@ -9254,6 +9304,22 @@ static const char *xmb_texture_path(unsigned id)
          return "menu_privacy.png";
       case XMB_TEXTURE_PLAYLIST:
          return "menu_playlist.png";
+      case XMB_TEXTURE_MONO_ACCESSIBILITY:
+         return "menu_accessibility.png";
+      case XMB_TEXTURE_MONO_AI_SERVICE:
+         return "menu_ai.png";
+      case XMB_TEXTURE_MONO_AI_ENABLE:
+         return "ai.png";
+      case XMB_TEXTURE_MONO_BROWSER:
+         return "menu_browser.png";
+      case XMB_TEXTURE_MONO_HELP:
+         return "menu_help.png";
+      case XMB_TEXTURE_MONO_WIFI_SETTINGS:
+         return "signal-3.png";
+      case XMB_TEXTURE_MONO_WIFI_SCAN:
+         return "signal-transfer.png";
+      case XMB_TEXTURE_MONO_WIFI_DISCONNECT:
+         return "signal-0.png";
       case XMB_TEXTURE_DISC:
          return "disc.png";
       case XMB_TEXTURE_QUICKMENU:
@@ -9658,7 +9724,7 @@ static void xmb_context_reset_internal(xmb_handle_t *xmb,
    {
       /* Build both fonts on the caller while workers decode the first
        * icon batch. Uploads still go through the normal deferred path. */
-      gfx_surface_submit_named_with_work(xmb->textures.list, XMB_TEXTURE_LAST,
+      gfx_surface_submit_named_with_work(xmb->textures.list, XMB_TEXTURE_MONO_FIRST,
             gfx_display_texture_filter(), xmb_texture_file_path, iconpath,
             gfx_surface_wants_rgba(), xmb_reset_fonts, &work);
       if (!path_is_valid(iconpath))

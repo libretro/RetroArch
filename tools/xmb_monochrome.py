@@ -187,6 +187,11 @@ source = (root / "xmb.c").read_text(encoding="utf-8")
 switch = source.split("static const char *xmb_texture_path(")[1].split("\n}")[0]
 names = sorted(set(re.findall(r'return "([^"]+\.png)"', switch))
                - {"pointer.png", "key.png", "key-hover.png"})
+# Append optional Monochrome settings artwork after the existing contours
+# to keep the offsets of unrelated icons stable.
+extras = sorted(set(re.findall(
+    r'case XMB_TEXTURE_MONO_\w+:\s+return "([^"]+)"', switch)))
+names = sorted(set(names) - set(extras))
 # Include matched system and content pairs. Variants often reuse the
 # same art, so store each outline once even across different systems.
 playlists = {p.name for p in assets.glob("*-content.png")}
@@ -200,8 +205,49 @@ if digital not in files:
     files[digital] = files["Microsoft - XBOX 360 (Digital).png"]
 
 
+def wifi_settings(disconnect):
+    """Three circular bands with a clear channel around the disconnect slash."""
+    from math import asin, cos, pi, sin, sqrt
+
+    for radius in (36, 26, 16):
+        for side in ((-1, 1) if disconnect else (0,)):
+            band = []
+            for r, steps in ((radius, range(33)), (radius-5, range(32, -1, -1))):
+                lo, hi = -0.84, 0.84
+                if side:
+                    # Clip each edge against x - y = 4 +/- 7.
+                    cut = asin(min(1, (21 + side*7) / (r*sqrt(2)))) - pi/4
+                    if side < 0:
+                        hi = cut
+                    else:
+                        lo = cut
+                for step in steps:
+                    t = lo + (hi-lo)*step/32
+                    band.append((32+r*sin(t), 49-r*cos(t)))
+            yield band
+    yield [(32+4*cos(i*pi/24), 46+4*sin(i*pi/24)) for i in range(48)]
+    if disconnect:
+        yield [(12, 12), (16, 8), (56, 48), (52, 52)]
+
+
+def asset_paths(name):
+    if name in ("signal-3.png", "signal-0.png"):
+        for band in wifi_settings(name == "signal-0.png"):
+            yield [(round(2048+(x-32)*46), round(2048+(y-32)*46))
+                   for x, y in band]
+        return
+
+    # Status bar symbols and the AI tile use different optical margins.
+    scale = {"signal-transfer.png": 1.95, "ai.png": 0.68}.get(name, 1)
+    for path in trace(Image.open(files[name])):
+        if scale != 1:
+            path = [(round(2048+(x-2048)*scale), round(2048+(y-2048)*scale))
+                    for x, y in path]
+        yield path
+
+
 def add_asset(name):
-    contours = tuple((x, y, i == 0) for path in trace(Image.open(files[name]))
+    contours = tuple((x, y, i == 0) for path in asset_paths(name)
                      for i, (x, y) in enumerate(path))
     assert contours and len(contours) < 65536, name
     assert all(0 <= x <= 4096 and 0 <= y <= 4096 for x, y, _ in contours)
@@ -223,11 +269,12 @@ for family, shapes in sorted(core_symbols()):
 # Keep standalone tabs at the end of the point buffer so adding one
 # does not renumber the paired assets or core symbols.
 drawings = list(unique.values()) + index[len(names):]
-for name in ("Arcade Controller", "Atari - XEGS controller", "Microsoft - Xbox Series",
-             "Nintendo - Family BASIC", "Nintendo - Family BASIC (Cartridge)",
-             "Nintendo - Family BASIC (Tapes)"):
+standalone = ("Arcade Controller", "Atari - XEGS controller", "Microsoft - Xbox Series",
+              "Nintendo - Family BASIC", "Nintendo - Family BASIC (Cartridge)",
+              "Nintendo - Family BASIC (Tapes)")
+for name in [tab + ".png" for tab in standalone] + extras:
     start = len(paths)
-    add_asset(name + ".png")
+    add_asset(name)
     if len(paths) != start:
         drawings.append(index[-1])
 
