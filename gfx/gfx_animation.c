@@ -2504,7 +2504,9 @@ variable_done:
                &char_offset3, &num_chars3,
                ticker->x_offset, ticker->dst_str_width);
 
-         if (     TICKER_WCACHE_IS_BYTES(src_entry)
+         if (!(num_chars1 | num_chars2 | num_chars3))
+            ticker->dst_str[0] = '\0';
+         else if (TICKER_WCACHE_IS_BYTES(src_entry)
                && TICKER_WCACHE_IS_BYTES(spacer_entry))
             build_ticker_loop_bytes(
                   ticker->src_str, ticker->spacer,

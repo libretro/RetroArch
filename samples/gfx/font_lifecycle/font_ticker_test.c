@@ -884,6 +884,12 @@ int main(void)
             "proportional filename fits and reports actual width");
 
       smooth.selected = true;
+      smooth.type_enum = TICKER_TYPE_LOOP;
+      smooth.field_width = 1;
+      strcpy(dst, "previous row");
+      gfx_animation_ticker_smooth_view(&smooth, &text);
+      CHECK(text == dst && !*text && !width,
+            "a proportional loop too narrow for a glyph clears the previous row");
       smooth.type_enum = TICKER_TYPE_BOUNCE;
       smooth.spacer = "";
       smooth.field_width = 48;
