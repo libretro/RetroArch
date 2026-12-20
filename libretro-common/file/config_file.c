@@ -177,30 +177,43 @@ static bool config_file_adopt_buffer(config_file_t *conf,
  * a cap.  Falls back to NULL on OOM - the caller then takes the
  * plain-malloc path, so allocation failure only loses the pooling,
  * not the entry. */
-static struct config_entry_list *config_file_entry_pool_alloc(
-      config_file_t *conf, size_t hint)
+static struct config_entry_list *config_file_entry_pool_grow(
+      config_file_t *conf, size_t hint, size_t len, size_t offset)
+{
+   struct config_file_entry_pool *blk = conf->entry_pool;
+   size_t cap = hint;
+   if (blk)
+   {
+      cap = blk->cap * 2;
+      if (cap > 1024)
+         cap = 1024;
+      /* Short lines can exhaust the initial estimate. Avoid a
+       * full doubling for the last few lines. The length may be
+       * unknown or understated, so it only limits growth. */
+      if (offset < len && (len - offset) / 8 < cap)
+         cap = 1 + (len - offset) / 8;
+   }
+   if (!cap)
+      cap = 16;
+   else if (cap < 4)
+      cap = 4;
+   blk = (struct config_file_entry_pool*)malloc(
+         sizeof(*blk) + (cap - 1) * sizeof(struct config_entry_list));
+   if (!blk)
+      return NULL;
+   blk->used        = 0;
+   blk->cap         = cap;
+   blk->next        = conf->entry_pool;
+   conf->entry_pool = blk;
+   return &blk->slab[blk->used++];
+}
+
+static INLINE struct config_entry_list *config_file_entry_pool_alloc(
+      config_file_t *conf, size_t hint, size_t len, size_t offset)
 {
    struct config_file_entry_pool *blk = conf->entry_pool;
    if (!blk || blk->used == blk->cap)
-   {
-      size_t cap = hint;
-      if (blk)
-      {
-         cap = blk->cap * 2;
-         if (cap > 1024)
-            cap = 1024;
-      }
-      if (cap < 16)
-         cap = 16;
-      blk = (struct config_file_entry_pool*)malloc(
-            sizeof(*blk) + (cap - 1) * sizeof(struct config_entry_list));
-      if (!blk)
-         return NULL;
-      blk->used        = 0;
-      blk->cap         = cap;
-      blk->next        = conf->entry_pool;
-      conf->entry_pool = blk;
-   }
+      return config_file_entry_pool_grow(conf, hint, len, offset);
    return &blk->slab[blk->used++];
 }
 
@@ -846,6 +859,32 @@ size_t config_file_add_reference(config_file_t *conf, char *path)
    return _len;
 }
 
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static char *config_file_skip_header(char *line)
+{
+   /* Skip a leading comment block before sizing the pool and map.
+    * Keep directives in the regular parser and preserve the same
+    * in-place line and comment terminators. */
+   while (line && (*line == '#' || *line == '\n'
+         || (*line == '\r' && line[1] == '\n')))
+   {
+      char *next;
+      if (*line == '#' && (!strncmp(line, "#include ", sizeof("#include ") - 1)
+            || !strncmp(line, "#reference ", sizeof("#reference ") - 1)))
+         break;
+      next = strchr(line, '\n');
+      if (*line == '#')
+         *line = '\0';
+      if (!next)
+         return NULL;
+      *next = '\0';
+      line = next + 1;
+   }
+   return line;
+}
+
 /**
  * config_file_parse_buffer:
  *
@@ -866,11 +905,20 @@ static int config_file_parse_buffer(config_file_t *conf,
       char *buf, size_t len, config_file_cb_t *cb, unsigned p_opts)
 {
    char *line = buf;
+   size_t hint;
 
-   /* Keep the cheap estimate for typical files. For large inputs
-    * bound both initial allocations by the first 4096 lines so a
-    * single long literal cannot reserve thousands of entries. */
-   size_t hint = len / 32;
+   if (line && (*line == '#' || *line == '\n' || *line == '\r'))
+      line = config_file_skip_header(line);
+   if (!line || !*line)
+      return 0;
+   if (line != buf)
+   {
+      size_t skipped = (size_t)(line - buf);
+      len = len > skipped ? len - skipped : 0;
+      buf = line;
+   }
+
+   hint = len / 32;
    if (hint > 128)
    {
       const char *scan = buf;
@@ -897,6 +945,11 @@ static int config_file_parse_buffer(config_file_t *conf,
    if (hint >= 2)
       RHMAP_FIT(conf->entries_map, hint);
 
+   /* Small overrides and controller profiles tend to have shorter
+    * lines. Round up without increasing the map reservation. */
+   if (len && len < 1024)
+      hint = (len + 23) / 24;
+
    while (line && *line)
    {
       struct config_entry_list *list = NULL;
@@ -906,7 +959,7 @@ static int config_file_parse_buffer(config_file_t *conf,
       if (next)
          *next = '\0';               /* terminate this line in place */
 
-      if (*line == '\0')
+      if (!*line || (*line == '\r' && !line[1]))
          goto next_line;
 
       /* Entry structs come from the conf's pool: entries are only
@@ -916,7 +969,7 @@ static int config_file_parse_buffer(config_file_t *conf,
        * entry.  Pool OOM falls back to plain malloc - the entry is
        * then flagged unpooled and freed individually as before. */
       if (!(list = config_file_entry_pool_alloc(conf,
-            hint)))
+            hint, len, (size_t)(line - buf))))
       {
          base_flags = 0;
          if (!(list = (struct config_entry_list*)malloc(sizeof(*list))))
@@ -2206,7 +2259,7 @@ static void config_set_string_len(config_file_t *conf, const char *key,
    }
    if (!val_len)
       val_len = strlen(val);
-   if (!(entry = config_file_entry_pool_alloc(conf, 0)))
+   if (!(entry = config_file_entry_pool_alloc(conf, 0, 0, 0)))
       return;
    entry->readonly  = false;
    entry->flags     = CONF_ENTRY_FLG_POOLED;

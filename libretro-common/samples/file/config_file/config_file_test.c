@@ -2108,6 +2108,51 @@ static void test_config_key_scan(void)
    }
 }
 
+static void test_config_file_pool_growth(void)
+{
+   static const char comments[] = "#ignored\r\n\r\n#random\n";
+   static const char directive[] = "# header\n#reference \"some/other.cfg\"\nk = 1\n";
+   config_file_t *cfg = config_file_new_take_string(
+         strdup(comments), sizeof(comments) - 1, NULL);
+   unsigned pass;
+   if (!cfg || cfg->entry_pool || cfg->entries)
+      abort();
+   config_file_free(cfg);
+
+   cfg = config_file_new_take_string(strdup(directive),
+         sizeof(directive) - 1, NULL);
+   if (!cfg || !cfg->references || !config_get_entry(cfg, "k"))
+      abort();
+   config_file_free(cfg);
+
+   /* A short tail should not require another full block. An
+    * understated length must never truncate the parsed input. */
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct config_file_entry_pool *blk;
+      char *text = (char*)malloc(1025 * 32);
+      size_t len = 0;
+      size_t cap = 0;
+      size_t used = 0;
+      unsigned i;
+      if (!text)
+         abort();
+      for (i = 0; i < 1025; i++)
+         len += snprintf(text + len, 32, "k%04u = 1\n", i);
+      cfg = config_file_new_take_string(text, pass ? 1 : len, NULL);
+      if (!cfg || !config_get_entry(cfg, "k1024"))
+         abort();
+      for (blk = cfg->entry_pool; blk; blk = blk->next)
+      {
+         cap  += blk->cap;
+         used += blk->used;
+      }
+      if (used != 1025 || (!pass && cap > 1100))
+         abort();
+      config_file_free(cfg);
+   }
+}
+
 static void test_config_file_sparse_hint(void)
 {
    static const char header[] =
@@ -2228,6 +2273,7 @@ int main(void)
    test_config_file_append_conf_tail_matrix();
    test_config_get_config_path_pathless();
    test_stream_large_packet();
+   test_config_file_pool_growth();
    test_config_file_sparse_hint();
    test_pooled_parse();
    test_config_file_dump_after_take_string();
