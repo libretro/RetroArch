@@ -1374,6 +1374,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
       case MUI_TEXTURE_CAMERA:
+      case MUI_TEXTURE_LOGGING:
       case MUI_TEXTURE_POWER_MANAGEMENT:
 #ifdef HAVE_CHEEVOS
       case MUI_TEXTURE_ACHIEVEMENTS:
@@ -1428,6 +1429,14 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   coverage += (ax < 12 && ay < 108)
                         || (abs(ax - ay) < 16 && ax + ay <= (dx < 0 ? 132 : 108))
                         || (dx >= 0 && dx <= ay && abs(dx + ay - 96) < 16);
+               }
+               else if (id == MUI_TEXTURE_LOGGING)
+               {
+                  /* Console prompt and baseline inside a terminal window. */
+                  int ax = abs(dx), ay = abs(dy);
+                  coverage += (ax < 108 && ay < 84 && (ax >= 88 || dy < -56 || dy >= 64))
+                        || (ay <= 36 && abs(dx + ay + 18) < 14)
+                        || (dx >= 4 && dx < 64 && dy >= 20 && dy < 40);
                }
                else if (id == MUI_TEXTURE_POWER_MANAGEMENT)
                {
@@ -1543,6 +1552,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_BLUETOOTH:
       case MUI_TEXTURE_RECORDING:
       case MUI_TEXTURE_CAMERA:
+      case MUI_TEXTURE_LOGGING:
       case MUI_TEXTURE_POWER_MANAGEMENT:
 #ifdef HAVE_CHEEVOS
       case MUI_TEXTURE_ACHIEVEMENTS:

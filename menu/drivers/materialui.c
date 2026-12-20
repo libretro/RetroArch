@@ -320,6 +320,7 @@ enum
    MUI_TEXTURE_ACCESSIBILITY,
    MUI_TEXTURE_RECORDING,
    MUI_TEXTURE_CAMERA,
+   MUI_TEXTURE_LOGGING,
    MUI_TEXTURE_POWER_MANAGEMENT,
 #ifdef HAVE_CHEEVOS
    MUI_TEXTURE_ACHIEVEMENTS,
@@ -2471,6 +2472,8 @@ static const char *materialui_texture_path(unsigned id)
          return "recording.png";
       case MUI_TEXTURE_CAMERA:
          return "camera.png";
+      case MUI_TEXTURE_LOGGING:
+         return "logging.png";
       case MUI_TEXTURE_POWER_MANAGEMENT:
          return "power_management.png";
 #ifdef HAVE_CHEEVOS
@@ -4256,7 +4259,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
 #endif
       case MENU_ENUM_LABEL_LOGGING_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_LOGGING:
-         return MUI_TEXTURE_FILE;
+         return MUI_TEXTURE_LOGGING;
       default:
          return MUI_TEXTURE_LAST;
    }
