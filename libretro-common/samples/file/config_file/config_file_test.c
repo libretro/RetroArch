@@ -1809,6 +1809,37 @@ static void test_config_save_strings(void)
    printf("[SUCCESS] pooled save strings survive replace, unset, append and take\n");
 }
 
+/* Exercise adjacent quotes across output blocks, including the
+ * last byte of a value and a run followed by trailing backslashes. */
+static void test_config_dump_quote_run(void)
+{
+   size_t n = 4096;
+   char *value = (char*)malloc(n + 3);
+   config_file_t *cfg = config_file_new_alloc();
+   unsigned pass;
+   if (!value || !cfg)
+      abort();
+   memset(value, '"', n);
+   for (pass = 0; pass < 2; pass++)
+   {
+      char *text;
+      size_t i;
+      strcpy(value + n, pass ? "\\\\" : "");
+      config_set_string(cfg, "k", value);
+      text = cfg_dump_to_string(cfg, false);
+      if (strncmp(text, "k = \"", 5))
+         abort();
+      for (i = 0; i < n; i++)
+         if (text[5 + 2 * i] != '\\' || text[6 + 2 * i] != '"')
+            abort();
+      if (strcmp(text + 5 + 2 * n, pass ? "\\\\\\\\\"\n" : "\"\n"))
+         abort();
+      free(text);
+   }
+   config_file_free(cfg);
+   free(value);
+}
+
 /* A quote found partway through a short copy must restart at the
  * value, retaining the prefix and doubling preceding backslashes. */
 static void test_config_dump_short_values(void)
@@ -1848,7 +1879,7 @@ static void test_config_escaped_suffix(void)
    /* The 10-byte line prefix and two escaped quotes leave 4082
     * bytes between the quotes for an exact 4096-byte block. */
    static const unsigned gaps[] = {
-      0, 1, 7, 8, 9, 16, 4081, 4082, 4083, 4084, 4096
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 4081, 4082, 4083, 4084, 4096
    };
    static const char tail[] = "\\folder\\file\"#end\\\\";
    unsigned i;
@@ -2196,6 +2227,7 @@ int main(void)
          "k = \"C:\\Games\\\" # c\n", "k", "C:\\Games\\");
    test_config_file_parse_contains(
          "k = \"\\\\server\\share\"\n", "k", "\\\\server\\share");
+   test_config_dump_quote_run();
    test_config_dump_short_values();
    test_config_escaped_suffix();
    test_config_long_escaped_prefix();

@@ -2416,21 +2416,39 @@ static void config_file_dump_put(struct config_file_dump_buf *b,
 #define CONFIG_FILE_ENTRY_SERIALISABLE(e) \
    (!(e)->readonly && (e)->key && (e)->value)
 
+/* Quotes often occur in clusters. Check one word before handing
+ * a longer search to libc. Subtracting one per byte marks zero
+ * bytes after XOR. A borrow can only affect higher bytes, so on
+ * little-endian hosts the first marked byte is an exact match. */
+static const char *config_file_next_quote(const char *v, const char *end)
+{
+   const size_t one = 1;
+   if (*(const unsigned char*)&one && (size_t)(end - v) >= sizeof(size_t))
+   {
+      const size_t ones = (size_t)-1 / 255;
+      size_t x;
+      memcpy(&x, v, sizeof(x));
+      x ^= ones * '"';
+      x = (x - ones) & ~x & (ones * 0x80);
+      if (x)
+         return v + compat_ctz_u64(x) / 8;
+      v += sizeof(x);
+   }
+   return (const char*)memchr(v, '"', (size_t)(end - v));
+}
+
 /* A value goes out as it is, but for its quotes: each is escaped with a
  * backslash, and a run of backslashes before one, or at the end of the
  * value, is doubled, so the run cannot be read as escaping the quote
  * after it. Other backslashes (e.g. in Windows paths) stay single.
- * A value without either costs one memchr. */
+ * The caller supplies the first quote (NULL if none) so we never
+ * search the prefix again, even if a short copy was interrupted. */
 static void config_file_dump_value(struct config_file_dump_buf *b,
-      const char *v, size_t len)
+      const char *v, size_t len, const char *q)
 {
    const char *end = v + len;
-   const char *q;
-   size_t tail     = 0;
-
-   while (tail < len && v[len - 1 - tail] == '\\')
-      tail++;
-   while ((q = (const char*)memchr(v, '\"', (size_t)(end - tail - v))))
+   const char *run;
+   while (q)
    {
       size_t span = (size_t)(q - v);
       size_t n = 0;
@@ -2454,10 +2472,16 @@ static void config_file_dump_value(struct config_file_dump_buf *b,
          config_file_dump_put(b, "\\\"", 2);
       }
       v = q + 1;
+      if (v == end)
+         return;
+      q = *v == '"' ? v : config_file_next_quote(v, end);
    }
    config_file_dump_put(b, v, (size_t)(end - v));
-   if (tail)
-      config_file_dump_put(b, end - tail, tail);
+   run = end;
+   while (run > v && run[-1] == '\\')
+      run--;
+   if (run != end)
+      config_file_dump_put(b, run, (size_t)(end - run));
 }
 
 static void config_file_dump_entry(struct config_file_dump_buf *b,
@@ -2465,6 +2489,7 @@ static void config_file_dump_entry(struct config_file_dump_buf *b,
 {
    size_t key_len = e->key_len ? e->key_len : strlen(e->key);
    size_t val_len = e->value_len ? e->value_len : strlen(e->value);
+   const char *q;
 
    /* Write the prefix once when the unescaped line fits. For short
     * values, check for quotes while copying. Only advance fill past
@@ -2484,13 +2509,17 @@ static void config_file_dump_entry(struct config_file_dump_buf *b,
          for (i = 0; i < val_len; i++)
          {
             if (e->value[i] == '"')
+            {
+               q = e->value + i;
                goto escaped;
+            }
             out[i] = e->value[i];
          }
       }
       else
       {
-         if (memchr(e->value, '"', val_len))
+         q = (const char*)memchr(e->value, '"', val_len);
+         if (q)
             goto escaped;
          memcpy(out, e->value, val_len);
       }
@@ -2502,9 +2531,10 @@ static void config_file_dump_entry(struct config_file_dump_buf *b,
    {
       config_file_dump_put(b, e->key, key_len);
       config_file_dump_put(b, " = \"", 4);
+      q = (const char*)memchr(e->value, '"', val_len);
    }
 escaped:
-   config_file_dump_value(b, e->value, val_len);
+   config_file_dump_value(b, e->value, val_len, q);
    config_file_dump_put(b, "\"\n", STRLEN_CONST("\"\n"));
 }
 
