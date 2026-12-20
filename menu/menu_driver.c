@@ -5508,18 +5508,19 @@ static void menu_diagram_draw(const menu_entry_t *entry,
    }
 #endif
 #ifdef HAVE_REWIND
-   if (id == MENU_ENUM_LABEL_REWIND_GRANULARITY)
+   if (id == MENU_ENUM_LABEL_REWIND_GRANULARITY || id == MENU_ENUM_LABEL_REWIND_ENABLE)
    {
       /* Read from the current frame at right into the past. Tall
        * ticks are snapshots, short ticks are intervening frames. */
-      unsigned interval = MAX(1u, value);
+      bool toggle = id == MENU_ENUM_LABEL_REWIND_ENABLE;
+      unsigned interval = toggle ? MAX(1u, settings->uints.rewind_granularity) : MAX(1u, value);
       for (i = 0; i < 15; i++)
       {
-         bool saved = i % interval == 0;
+         bool saved = (!toggle || value) && i % interval == 0;
          rect(ctx, dims, x + (14 - 2 * (int)i) * u, saved ? y - 3 * u : y + u,
                u, saved ? 6 * u : 2 * u, saved ? color : idle);
       }
-      if (entry)
+      if (entry && !toggle)
       {
          unsigned stop = 0;
          while (stop + 1 < ARRAY_SIZE(menu_rewind_steps)

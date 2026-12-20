@@ -1113,6 +1113,9 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
 {
    if (type == ST_BOOL)
       return id == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO
+#ifdef HAVE_REWIND
+          || id == MENU_ENUM_LABEL_REWIND_ENABLE
+#endif
           || id == MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP;
    if (type == ST_STRING_OPTIONS)
       return id == MENU_ENUM_LABEL_AUDIO_RESAMPLER_DRIVER
