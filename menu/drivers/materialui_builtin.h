@@ -1381,6 +1381,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 #endif
       case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:
+      case MUI_TEXTURE_QUALITY:
       case MUI_TEXTURE_CAMERA:
 #ifdef HAVE_TRANSLATE
       case MUI_TEXTURE_AI_SERVICE:
@@ -2028,6 +2029,16 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
             color = 0x00ffffffu | (((hits * 255 + 8) / 16) << 24);
             pixels[y * 64 + 31 - x] = pixels[y * 64 + 32 + x] = color;
          }
+      return;
+   }
+
+   if (id == MUI_TEXTURE_QUALITY)
+   {
+      /* Four ascending bars on a common baseline. */
+      mui_icon_category_clear(pixels);
+      for (x = 0; x < 4; x++)
+         for (y = 42 - x * 11; y < 55; y++)
+            memset(pixels + y * 64 + 6 + x * 14, 0xff, 10 * sizeof(*pixels));
       return;
    }
 
@@ -3098,6 +3109,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
 #endif
       case MUI_TEXTURE_SORT:
       case MUI_TEXTURE_LOCATION:
+      case MUI_TEXTURE_QUALITY:
       case MUI_TEXTURE_CAMERA:
 #ifdef HAVE_TRANSLATE
       case MUI_TEXTURE_AI_SERVICE:

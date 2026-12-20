@@ -319,6 +319,7 @@ enum
    MUI_TEXTURE_BLUETOOTH,
    MUI_TEXTURE_USER,
    MUI_TEXTURE_ACCESSIBILITY,
+   MUI_TEXTURE_QUALITY,
    MUI_TEXTURE_RECORDING,
    MUI_TEXTURE_CAMERA,
 #ifdef HAVE_ONLINE_UPDATER
@@ -2534,6 +2535,8 @@ static const char *materialui_texture_path(unsigned id)
          return "user.png";
       case MUI_TEXTURE_ACCESSIBILITY:
          return "accessibility.png";
+      case MUI_TEXTURE_QUALITY:
+         return "quality.png";
       case MUI_TEXTURE_RECORDING:
          return "recording.png";
 #ifdef HAVE_ONLINE_UPDATER
@@ -5437,10 +5440,63 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_SAVING_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_SAVING:
          return MUI_TEXTURE_SAVE_STATE;
+      case MENU_ENUM_LABEL_CAMERA_DRIVER:
+      case MENU_ENUM_LABEL_VIDEO_RECORD_THREADS:
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_VIDEO_RECORD_QUALITY:
+      case MENU_ENUM_LABEL_VIDEO_STREAM_QUALITY:
+         return MUI_TEXTURE_QUALITY;
+      case MENU_ENUM_LABEL_RECORD_CONFIG:
+      case MENU_ENUM_LABEL_STREAM_CONFIG:
+         return MUI_TEXTURE_CONFIGURATIONS;
+      case MENU_ENUM_LABEL_VIDEO_POST_FILTER_RECORD:
+         return MUI_TEXTURE_IMAGE;
+      case MENU_ENUM_LABEL_VIDEO_GPU_RECORD:
+         return MUI_TEXTURE_SHADERS;
+      case MENU_ENUM_LABEL_VIDEO_RECORD_GAME_ONLY:
+         return MUI_TEXTURE_CONTROLS;
+      case MENU_ENUM_LABEL_VIDEO_RECORD_ALLOW_FRAME_DROP:
+         return MUI_TEXTURE_FAST_FORWARD;
+      case MENU_ENUM_LABEL_VIDEO_RECORD_HW_ENCODER:
+         return MUI_TEXTURE_DRIVERS;
+      case MENU_ENUM_LABEL_VIDEO_RECORD_FIFO_FRAMES:
+         return MUI_TEXTURE_GAME_SCREENS;
+      case MENU_ENUM_LABEL_STREAMING_MODE:
+         return MUI_TEXTURE_MIDI_OUTPUT;
+      case MENU_ENUM_LABEL_STREAMING_TITLE:
+         return MUI_TEXTURE_FONT;
+      case MENU_ENUM_LABEL_STREAMING_URL:
+         return MUI_TEXTURE_LOCATION;
+      case MENU_ENUM_LABEL_UDP_STREAM_PORT:
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_CAMERA_ALLOW:
+         return MUI_TEXTURE_LOCK;
+      case MENU_ENUM_LABEL_CAMERA_PREVIEW:
+         return MUI_TEXTURE_VISIBILITY;
+#ifdef HAVE_GFX_WIDGETS
+      case MENU_ENUM_LABEL_CAMERA_PIP:
+         return MUI_TEXTURE_SCALING;
+      case MENU_ENUM_LABEL_CAMERA_PIP_CORNER:
+         return MUI_TEXTURE_ONSCREEN_DISPLAY;
+      case MENU_ENUM_LABEL_CAMERA_PIP_SIZE:
+         return MUI_TEXTURE_SCALE;
+#endif
+#ifdef HAVE_PYROWAVE
+      case MENU_ENUM_LABEL_PYROWAVE_DISCOVERY_ENABLE:
+         return MUI_TEXTURE_SEARCH;
+      case MENU_ENUM_LABEL_PYROWAVE_FULL_OUTPUT:
+         return MUI_TEXTURE_MONITOR;
+      case MENU_ENUM_LABEL_PYROWAVE_DEVICE_NAME:
+         return MUI_TEXTURE_FONT;
+      case MENU_ENUM_LABEL_PYROWAVE_SHADER_DIRECTORY:
+         return MUI_TEXTURE_FOLDER;
+#endif
+      case MENU_ENUM_LABEL_RECORD_DRIVER:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_RECORDING:
       case MENU_ENUM_LABEL_RECORDING_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_RECORDING:
          return MUI_TEXTURE_RECORDING;
+      case MENU_ENUM_LABEL_CAMERA_DEVICE:
       case MENU_ENUM_LABEL_CAMERA_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CAMERA:
          return MUI_TEXTURE_CAMERA;
@@ -5685,6 +5741,10 @@ static void materialui_compute_entries_box_default(
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_MICROPHONE_SETTINGS_LIST_STR)
 #endif
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_CAMERA_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_SAVING_SETTINGS_LIST_STR)
 #if HAVE_CLOUDSYNC
