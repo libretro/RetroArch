@@ -113,6 +113,35 @@ static void test_quicktime_fields(void)
          && t.pub.sample_rate == 48000, "QuickTime little-endian PCM");
 }
 
+static void test_quicktime_aac(void)
+{
+   rmp4_itrack t;
+   buf_t w;
+   size_t entry, wave, esds;
+   memset(&t, 0, sizeof(t));
+   t.pub.type = RMP4_TRACK_AUDIO;
+   w.n = 0;
+   put32(&w, 0); put32(&w, 1);
+   entry = box(&w, "mp4a");
+   putz(&w, 8); put32(&w, 0x10000); putz(&w, 16);
+   put32(&w, 1024); putz(&w, 12);
+   wave = box(&w, "wave");
+   put32(&w, 12); put32(&w, 0x66726d61); put32(&w, 0x6d703461);
+   esds = box(&w, "esds");
+   put32(&w, 0);
+   put8(&w, 3); put8(&w, 22); putz(&w, 3);
+   put8(&w, 4); put8(&w, 17); put8(&w, 0x40);
+   put8(&w, 0x15); putz(&w, 11);
+   put8(&w, 5); put8(&w, 2); put8(&w, 0x12); put8(&w, 0x10);
+   box_end(&w, esds);
+   box_end(&w, wave);
+   box_end(&w, entry);
+   rmp4_parse_stsd(&t, w.b, w.n);
+   CHECK(t.pub.codec == RMP4_CODEC_AAC && t.pub.codec_private_size == 2
+         && !memcmp(t.pub.codec_private, "\x12\x10", 2),
+         "QuickTime version 1 mp4a with wave/esds");
+}
+
 static void test_mpeg_entries(void)
 {
    static const unsigned types[] = { 0x6a, 0x61, 0x20, 0x6b, 0x69, 0x40 };
@@ -1068,6 +1097,7 @@ int main(void)
 #ifdef RMP4_TEST_ALLOCATOR
    test_quicktime_fields();
    test_mpeg_entries();
+   test_quicktime_aac();
    test_long_track();
    test_track_selection();
    test_text_timing();

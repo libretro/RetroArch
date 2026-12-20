@@ -767,10 +767,15 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
       }
       else if (e.type == RMP4_FOURCC('m','p','4','a'))
       {
-         rmp4_box esds;
+         rmp4_box esds, wave;
+         /* QuickTime can wrap the elementary stream descriptor in wave. */
          if (child_off < e.size
-             && rmp4_find_child(e.body + child_off, e.size - child_off,
-                   RMP4_FOURCC('e','s','d','s'), &esds)
+             && (rmp4_find_child(e.body + child_off, e.size - child_off,
+                      RMP4_FOURCC('e','s','d','s'), &esds)
+                 || (rmp4_find_child(e.body + child_off, e.size - child_off,
+                         RMP4_FOURCC('w','a','v','e'), &wave)
+                     && rmp4_find_child(wave.body, wave.size,
+                         RMP4_FOURCC('e','s','d','s'), &esds)))
              && esds.size > 4)
          {
             const uint8_t *dsi;

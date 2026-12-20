@@ -179,6 +179,7 @@ typedef struct
    int          hw_restart;
 #ifdef HAVE_RMP4
    int64_t      mp4_prefetch_ns, mp4_prefetch_start_ns;
+   int mp4_audio_only;
    rmp4_video_stream_t *mp4vs;       /* video stream when playing MP4   */
    int          mp4_hw_required;
    int          mp4_restoring, mp4_cpu_resume;
@@ -2104,6 +2105,11 @@ static int64_t media_seek_internal_resume(media_player_t *p, int64_t target_ns,
    }
 
 #ifdef HAVE_RMP4
+   if (p->mp4_audio_only)
+   {
+      p->play_ns = p->vpts_ns = target_ns;
+      goto seek_audio;
+   }
    if (p->mp4vs)
    {
       int64_t ms;
@@ -2941,7 +2947,7 @@ void MEDIA_CORE_PREFIX(retro_run)(void)
    media_check_input(p);
 
 #ifdef HAVE_RMP4
-   if (p->mp4vs)
+   if (p->mp4vs || p->mp4_audio_only)
    {
       if (p->mp4_hw_required && !p->hw_video)
       {
@@ -2960,13 +2966,14 @@ void MEDIA_CORE_PREFIX(retro_run)(void)
       if (p->dt && !data_transfer_complete(p->dt)
             && !data_transfer_failed(p->dt)
             && !data_transfer_capped(p->dt)
-            && (   p->pending_seek_ns >= 0
+            && (   p->mp4_audio_only || p->pending_seek_ns >= 0
                 || data_transfer_avail(p->dt)
                    < rmp4_video_stream_consumed(p->mp4vs)
                      + MEDIA_FILL_LOOKAHEAD))
       {
          size_t avail = data_transfer_iterate(p->dt, 4 * 1024 * 1024);
-         rmp4_video_stream_set_avail(p->mp4vs, avail);
+         if (p->mp4vs)
+            rmp4_video_stream_set_avail(p->mp4vs, avail);
          if (p->pending_seek_ns >= 0 && !p->seeking)
          {
             int64_t pos = media_seek(p, p->pending_seek_ns);
@@ -2988,6 +2995,19 @@ void MEDIA_CORE_PREFIX(retro_run)(void)
 #endif
       }
 
+#ifdef MEDIA_HAVE_AUDIO
+      if (p->mp4_audio_only)
+      {
+         if (p->aeof)
+         {
+            MEDIA_CORE_PREFIX(environ_cb)(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
+            return;
+         }
+         MEDIA_CORE_PREFIX(video_cb)(p->fb, 1, 1, sizeof(uint32_t));
+         p->play_ns = p->vpts_ns = (int64_t)((double)p->apos * 1e9 / p->arate);
+         goto audio;
+      }
+#endif
       if (p->mp4_restoring)
       {
          int ready = media_mp4_restore_step(p);
@@ -3525,29 +3545,28 @@ static bool media_load_mp4(media_player_t *p)
 #endif
       if (p->mp4vs)
          break;
-      if (!need_more || data_transfer_failed(p->dt)
-            || data_transfer_complete(p->dt))
-      {
-         if (MEDIA_CORE_PREFIX(log_cb))
-            MEDIA_CORE_PREFIX(log_cb)(RETRO_LOG_ERROR,
-               "[media] No supported MP4 video track.\n");
+      if (!need_more)
+         break; /* The movie may contain only audio. */
+      if (data_transfer_failed(p->dt) || data_transfer_complete(p->dt))
          return false;
-      }
       data_transfer_iterate(p->dt, 512 * 1024);
    }
-   /* The video callback consumes XRGB8888 words; have the stream's
-    * blit emit that order directly (the swap is baked at the blit's
-    * interleave stage at no per-frame cost), so the per-frame copy
-    * below needs no per-pixel swizzle. */
-   rmp4_video_stream_set_argb(p->mp4vs, 1);
-   rmp4_video_stream_set_decode_ahead(p->mp4vs, 1);
-   p->hw_video = 0;
-   p->hw_started = 0;
-   rmp4_video_stream_get_info(p->mp4vs, &w, &h, &nframes, &loops);
-   if (!w || !h)
-      return false;
-   p->width  = w;
-   p->height = h;
+   if (p->mp4vs)
+   {
+      /* The video callback consumes XRGB8888 words; have the stream's
+       * blit emit that order directly (the swap is baked at the blit's
+       * interleave stage at no per-frame cost), so the per-frame copy
+       * below needs no per-pixel swizzle. */
+      rmp4_video_stream_set_argb(p->mp4vs, 1);
+      rmp4_video_stream_set_decode_ahead(p->mp4vs, 1);
+      p->hw_video = 0;
+      p->hw_started = 0;
+      rmp4_video_stream_get_info(p->mp4vs, &w, &h, &nframes, &loops);
+      if (!w || !h)
+         return false;
+      p->width  = w;
+      p->height = h;
+   }
 
    /* Audio and duration come from a second, persistent demuxer over
     * the same buffer: the audio-gather cursor.  It walks only as far
@@ -3559,8 +3578,23 @@ static bool media_load_mp4(media_player_t *p)
       rmp4_t *m = rmp4_open_memory_avail(p->file_buf,
             (size_t)p->file_len, data_transfer_avail(p->dt), &need_more,
             NULL, NULL);
-      /* the video open above required the moov, so this cannot fail
-       * for want of bytes */
+      /* Do not silently drop unsupported video tracks. */
+      if (m && !p->mp4vs)
+      {
+         int i;
+         for (i = 0; i < rmp4_num_tracks(m); i++)
+         {
+            const rmp4_track *t = rmp4_get_track(m, i);
+            if (t && t->type == RMP4_TRACK_VIDEO)
+            {
+               if (MEDIA_CORE_PREFIX(log_cb))
+                  MEDIA_CORE_PREFIX(log_cb)(RETRO_LOG_ERROR,
+                        "[media] No supported MP4 video track.\n");
+               rmp4_close(m);
+               return false;
+            }
+         }
+      }
       if (m)
       {
          dur_ns = rmp4_duration_ns(m);
@@ -3719,6 +3753,20 @@ static bool media_load_mp4(media_player_t *p)
    }
 
    p->dur_ns = dur_ns > 0 ? dur_ns : 0;
+   if (!p->mp4vs)
+   {
+#ifdef MEDIA_HAVE_AUDIO
+      if (!p->actx)
+         return false;
+      p->mp4_audio_only = 1;
+      p->width = p->height = 1;
+      p->fps = 60.0;
+      p->frame_ns = (int64_t)(1000000000.0 / p->fps + 0.5);
+      return media_make_framebuffer(p, true);
+#else
+      return false;
+#endif
+   }
    /* the true mean rate comes from the timestamp span (presentation is
     * paced against the timestamps, so the announced rate must be their
     * mean or the pacing clock drifts); the duration-derived rate is
