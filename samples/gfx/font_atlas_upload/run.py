@@ -55,6 +55,8 @@ parts = {
 # What each test links beyond itself
 lc = root / 'libretro-common'
 extra = {
+    'd3d11_layout': [lc / 'encodings/encoding_utf.c',
+                     lc / 'compat/compat_strl.c'],
     'rsx_frame': [lc / 'rthreads/rthreads.c',
                   lc / 'rthreads/retro_eventcount.c',
                   lc / 'features/features_cpu.c',
@@ -66,14 +68,22 @@ with tempfile.TemporaryDirectory() as directory:
     for inc, (path, names) in parts.items():
         source = (root / path).read_text(encoding='utf-8')
         (tmp / inc).write_text(''.join(function(source, n) for n in names))
+    driver = (root / 'gfx/drivers/d3d11.c').read_text(encoding='utf-8')
+    start = driver.index('   {\n      d3d11_sprite_t *v_line = v;')
+    end = driver.index('#undef D3D11_FONT_SPRITE', start)
+    layout = driver[start:end + len('#undef D3D11_FONT_SPRITE')] + '\n   }\n'
+    layout = layout.replace('../font_layout.h', 'gfx/font_layout.h')
+    (tmp / 'd3d11_layout.inc').write_text(layout, encoding='utf-8')
     cc = shlex.split(os.environ.get('CC', 'cc'))
     flags = shlex.split(os.environ.get('CFLAGS',
         '-O1 -g -std=c89 -Wall -Wextra -Werror=declaration-after-statement'))
-    for test in ('test', 'gx2_frame', 'rsx_frame'):
+    for test in ('test', 'gx2_frame', 'rsx_frame', 'd3d11_layout'):
         exe = tmp / (test + '.exe' if os.name == 'nt' or 'mingw' in cc[0]
                      else test)
-        libs = ['-lpthread'] if test in extra and 'mingw' not in cc[0] else []
-        subprocess.run(cc + flags + ['-I' + str(tmp),
+        libs = ['-lpthread'] if test == 'rsx_frame' and 'mingw' not in cc[0] else []
+        if test == 'd3d11_layout' and 'mingw' not in cc[0]:
+            libs += ['-lm']
+        subprocess.run(cc + flags + ['-I' + str(tmp), '-I' + str(root),
                        '-I' + str(root / 'libretro-common/include'),
                        str(Path(__file__).with_name(test + '.c'))]
                        + [str(f) for f in extra.get(test, [])]

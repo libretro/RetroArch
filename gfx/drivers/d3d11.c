@@ -3271,9 +3271,9 @@ static void d3d11_font_render_msg(
             float shift_vp; \
             int advance_px = fx - lx; \
             if (text_align == TEXT_ALIGN_RIGHT) \
-               shift_vp = -(float)(int)(advance_px * scale) * inv_vp_w; \
+               shift_vp = -(float)advance_px * inv_vp_w; \
             else /* TEXT_ALIGN_CENTER */ \
-               shift_vp = -(float)((int)(advance_px * scale) / 2) * inv_vp_w; \
+               shift_vp = -(float)(advance_px / 2) * inv_vp_w; \
             if (shift_vp != 0.0f) \
             { \
                unsigned j; \
