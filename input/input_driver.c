@@ -16000,8 +16000,9 @@ static bool input_entry_parse_target(input_entry_t *e, const char *word)
 
    for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
    {
-      const char *base = input_config_bind_map_get_base(i);
-      if (base && *base == *word && !strncmp(base, word, n) && !base[n])
+      const struct input_bind_map *bind = &input_config_bind_map[i];
+      if (bind->base_size == n + 1
+            && !memcmp(bind->base, word, n))
       {
          /* The enabler is held to reach the other hotkeys. */
          if (i == RARCH_ENABLE_HOTKEY)
@@ -16421,7 +16422,7 @@ size_t input_entry_targets(char *s, size_t len)
       return 0;
    for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END && at < len - 1; i++)
    {
-      const char *base = input_config_bind_map_get_base(i);
+      const char *base = input_config_bind_map[i].base;
       if (i != RARCH_ENABLE_HOTKEY && base && *base)
          at = input_entry_append_target(s, at, len - 1, base);
    }
@@ -16451,8 +16452,8 @@ size_t input_entry_target_desc(const char *target, char *s, size_t len)
       return 0;
    for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
    {
-      const char *base = input_config_bind_map_get_base(i);
-      if (base && !strcmp(base, target))
+      const char *base = input_config_bind_map[i].base;
+      if (base && *base == *target && !strcmp(base, target))
          return strlcpy(s, input_config_bind_map_get_desc(i), len);
    }
    for (i = 0; i < ARRAY_SIZE(input_entry_commands); i++)

@@ -100,18 +100,18 @@ size_t fill_pathname_join_delim(char *s, const char *dir,
 /* configuration.c's bind names, for the hotkeys the tests name */
 bool input_config_bind_map_get_valid(unsigned i)
 { return i < RARCH_BIND_LIST_END; }
+#define TEST_BIND(id, name) [id] = { .base = name, .base_size = sizeof(name) }
+const struct input_bind_map input_config_bind_map[RARCH_BIND_LIST_END_NULL] = {
+   TEST_BIND(RARCH_ENABLE_HOTKEY, "enable_hotkey"),
+   TEST_BIND(RARCH_FAST_FORWARD_KEY, "toggle_fast_forward"),
+   TEST_BIND(RARCH_MENU_TOGGLE, "menu_toggle"),
+   TEST_BIND(RETRO_DEVICE_ID_JOYPAD_L3, "l3"),
+   TEST_BIND(RETRO_DEVICE_ID_JOYPAD_R3, "r3")
+};
+#undef TEST_BIND
 const char *input_config_bind_map_get_base(unsigned i)
 {
-   switch (i)
-   {
-      case RARCH_ENABLE_HOTKEY:    return "enable_hotkey";
-      case RARCH_FAST_FORWARD_KEY: return "toggle_fast_forward";
-      case RARCH_MENU_TOGGLE:      return "menu_toggle";
-      case RETRO_DEVICE_ID_JOYPAD_L3: return "l3";
-      case RETRO_DEVICE_ID_JOYPAD_R3: return "r3";
-      default:                     break;
-   }
-   return NULL;
+   return i < RARCH_BIND_LIST_END ? input_config_bind_map[i].base : NULL;
 }
 bool video_driver_has_focus(void) { return true; }
 /* netplay on: the ports are the session's */
