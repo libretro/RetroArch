@@ -8564,11 +8564,15 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
          unit, color, idle, rect);
 }
 
+bool menu_setting_has_diagram(const menu_entry_t *entry)
+{
+   return menu_setting_is_range(entry) || menu_setting_has_fixed_diagram(entry)
+         || menu_setting_is_stream_gain(entry);
+}
+
 bool menu_setting_has_scale(const menu_entry_t *entry)
 {
-   return menu_setting_is_choice(entry) || menu_setting_is_range(entry)
-         || menu_setting_is_stream_gain(entry)
-         || menu_setting_has_diagram(entry)
+   return menu_setting_is_choice(entry) || menu_setting_has_diagram(entry)
          || (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
 }
@@ -8963,6 +8967,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    float alpha = FONT_COLOR_GET_ALPHA(color) / 255.0f;
    uint32_t preview = 0;
    unsigned i, fill, h, index, thumb;
+   int handle;
    unsigned choices;
    menu_input_travel_t travel;
    bool input_travel;
@@ -9168,7 +9173,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       }
       return;
    }
-   menu_slider_track(entry, x, y, width, MAX(6u, 5 * h), fraction);
+   handle = menu_slider_track(entry, x, y, width, MAX(6u, 5 * h), fraction);
    if (style == MENU_METER_SEGMENTS)
    {
       unsigned lit = menu_setting_meter_steps(entry, fraction, 12);
@@ -9185,21 +9190,26 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
          gfx_display_draw_quad(disp, userdata, dims, x + (int)(i * step), y,
                VIDEO_SCALE_PACK(step - h, 2 * h), dims, rgba, NULL);
       }
+      if (handle >= 0)
+      {
+         gfx_display_set_alpha(rgba, alpha);
+         gfx_display_draw_quad(disp, userdata, dims, x + handle, y + (int)(3 * h),
+               VIDEO_SCALE_PACK(menu_slider_thumb_width(width), h), dims, rgba, NULL);
+      }
       return;
    }
    gfx_display_draw_quad(disp, userdata, dims, x, y,
          VIDEO_SCALE_PACK(width, h), dims, rgba, NULL);
    gfx_display_set_alpha(rgba, alpha);
    if (fill)
-      gfx_display_draw_quad(disp, userdata, dims, x, y,
-            VIDEO_SCALE_PACK(fill, h), dims, rgba, NULL);
+      gfx_display_draw_quad(disp, userdata, dims, x, y - (int)h,
+            VIDEO_SCALE_PACK(fill, 3 * h), dims, rgba, NULL);
    if (menu_setting_is_gain(entry))
       gfx_display_draw_quad(disp, userdata, dims, x + (int)(width * 3 / 4 - h),
             y - (int)(4 * h), VIDEO_SCALE_PACK(2 * h, 2 * h), dims, rgba, NULL);
-   if (style == MENU_METER_THUMB)
-      gfx_display_draw_quad(disp, userdata, dims,
-            x + (int)(fraction * (width - 2 * h)), y - (int)h,
-            VIDEO_SCALE_PACK(2 * h, 3 * h), dims, rgba, NULL);
+   if (handle >= 0)
+      gfx_display_draw_quad(disp, userdata, dims, x + handle, y - (int)(2 * h),
+            VIDEO_SCALE_PACK(menu_slider_thumb_width(width), 6 * h), dims, rgba, NULL);
 }
 
 #include "menu_settings_search.inc"
@@ -15274,10 +15284,10 @@ int menu_response_track(const menu_entry_t *entry, int x, int y,
 
 /* Only live, continuously adjustable settings belong here. In particular
  * do not restart audio or resize the menu on every pointer sample. */
-void menu_slider_track(const menu_entry_t *entry, int x, int y,
+int menu_slider_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, float fraction)
 {
-   int half = MAX(1, width / 30);
+   int thumb;
    switch (entry->enum_idx)
    {
 #ifdef HAVE_REWIND
@@ -15315,12 +15325,14 @@ void menu_slider_track(const menu_entry_t *entry, int x, int y,
 #endif
          break;
       default:
-         return;
+         return -1;
    }
    if (width < 2 || !(fraction >= 0.0f && fraction <= 1.0f))
-      return;
+      return -1;
+   thumb = (int)menu_slider_thumb_width(width);
    menu_input_meter_track(entry, x, y, width, radius,
-         (int)(fraction * (width - 2 * half) + 0.5f), 2 * half);
+         (int)(fraction * (width - thumb) + 0.5f), thumb);
+   return picker_tracks.slider.marker;
 }
 
 /* Resolve the selected row each time. A list refresh must never leave

@@ -6450,7 +6450,8 @@ static void rgui_picker_gradient(rgui_t *rgui, const menu_entry_t *entry,
  * the value. Leave another column blank between the two. */
 static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       unsigned value_x, unsigned y, unsigned count, unsigned mark,
-      bool choice, uint16_t color, const menu_entry_t *entry, uint32_t preview)
+      bool choice, uint16_t color, const menu_entry_t *entry, uint32_t preview,
+      float fraction)
 {
    unsigned i;
    unsigned cell   = rgui->font_width_stride;
@@ -6520,8 +6521,14 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
       return;
    }
    if (!choice)
-      menu_slider_track(entry, left, y + height, step * count, height,
-            (float)mark / count);
+   {
+      int handle = menu_slider_track(entry, left, y + height, step * count, height,
+            fraction);
+      if (handle >= 0)
+         rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
+               left + handle, y + rgui->font_height_stride - 1,
+               menu_slider_thumb_width(step * count), 1, color);
+   }
    if (gain)
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
             left + step * 6, y + (rgui->font_height_stride - height) / 2 - 1,
@@ -7870,6 +7877,7 @@ static void rgui_render(void *data, unsigned dims,
          const char *draw_text;
          const char *title;
          unsigned scale_count = 0, scale_mark = 0, value_chars = 0;
+         float scale_fraction = 0.0f;
          uint32_t preview = 0;
          menu_input_travel_t travel;
          bool input_travel = false;
@@ -8024,6 +8032,7 @@ static void rgui_render(void *data, unsigned dims,
                      float fraction = menu_setting_meter_preview(entry, &preview);
                      if (fraction >= 0.0f && fraction <= 1.0f)
                      {
+                        scale_fraction = fraction;
                         scale_count = 8;
                         scale_mark  = menu_picker_channel(entry)
                               ? (unsigned)(fraction * 255 + 0.5f)
@@ -8230,7 +8239,7 @@ static void rgui_render(void *data, unsigned dims,
                   else if (scale_count)
                      rgui_setting_scale(rgui, p_disp->framebuf_dims, value_x, y,
                            scale_count, scale_mark, menu_setting_is_choice(entry),
-                           entry_value_color, entry, preview);
+                           entry_value_color, entry, preview, scale_fraction);
                   /* Print entry value */
                   rgui_blit_line(rgui,
                         ticker_x_offset + value_x,

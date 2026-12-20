@@ -9107,6 +9107,7 @@ static void materialui_render_menu_entry_default(
    {
       case MUI_ENTRY_VALUE_TEXT:
          {
+            bool meter_drawn               = false;
             int value_x_offset             = 0;
             uint32_t entry_value_color     = 0;
             unsigned entry_value_width_max = (usable_width / 2) - mui->margin;
@@ -9182,7 +9183,8 @@ static void materialui_render_menu_entry_default(
 
             if (entry_selected && menu_setting_has_diagram(entry) && usable_width > 0)
             {
-               unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 6);
+               unsigned columns = menu_setting_has_fixed_diagram(entry) ? 6 : 9;
+               unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * columns);
                const char *turbo = menu_turbo_measure(entry->enum_idx);
                if (turbo)
                {
@@ -9201,13 +9203,16 @@ static void materialui_render_menu_entry_default(
                if (w >= 40 && entry_value_width + mui->margin + w
                      < (unsigned)(usable_width - usable_width / 3))
                {
+                  meter_drawn = true;
                   entry_value_width += mui->margin + w;
                   menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
-                        entry_x + (int)node->entry_width - entry_margin - (int)entry_value_width,
+                        entry_x + (int)node->entry_width - (int)mui->margin
+                           - (int)mui->landscape_optimization.entry_margin - (int)entry_value_width,
                         value_icon_y + (int)mui->icon_size / 2, w, entry_value_color, MENU_METER_THUMB);
                }
             }
-            else if ((entry_selected || menu_picker_channel(entry))
+            if (!meter_drawn && (entry_selected || menu_picker_channel(entry))
+                  && !menu_setting_has_fixed_diagram(entry)
                   && menu_setting_has_scale(entry) && usable_width > 0)
             {
                bool channel = menu_picker_channel(entry);

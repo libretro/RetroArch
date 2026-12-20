@@ -3210,13 +3210,15 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
          {
             bool gain = menu_setting_is_gain(entry);
             unsigned lit = menu_setting_meter_steps(entry, fraction, 8);
-            menu_slider_track(entry, x - 36 - pix->view_x, y + 3 - pix->view_y,
-                  32, 5, fraction);
+            int handle = menu_slider_track(entry, x - 36 - pix->view_x,
+                  y + 3 - pix->view_y, 32, 5, fraction);
+            if (handle >= 0)
+               pix16_fill(pix, x - 36 + handle, y + 6, 2, 1, color);
             if (gain)
-               pix16_fill(pix, x - 13, y, 1, 7, color);
+               pix16_fill(pix, x - 13, y, 1, 6, color);
             for (i = 0; i < 8; i++)
                pix16_fill(pix, x - 36 + (int)i * 4 + (gain ? (i < 6 ? -1 : 1) : 0),
-                     y + (i < lit ? 1 : 5), 3, i < lit ? 5 : 1, color);
+                     y + (i < lit ? 0 : 4), 3, i < lit ? 5 : 1, color);
          }
          return 5;
       }

@@ -1040,10 +1040,12 @@ static INLINE const char *menu_turbo_measure(enum msg_hash_enums id)
    return id == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD ? "100" : NULL;
 }
 
-/* Reserve five characters for 32768 frames or a rate up to 50.0x. */
+/* Reserve room for signed gain, 32768 frames or a rate up to 50.0x. */
 static INLINE bool menu_setting_needs_five_chars(enum msg_hash_enums id)
 {
-   if (id == MENU_ENUM_LABEL_FASTFORWARD_RATIO
+   if (id == MENU_ENUM_LABEL_AUDIO_VOLUME
+         || id == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME
+         || id == MENU_ENUM_LABEL_FASTFORWARD_RATIO
          || id == MENU_ENUM_LABEL_SLOWMOTION_RATIO
          || id == MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY
          || id == MENU_ENUM_LABEL_INPUT_HOTKEY_TAP_DELAY)
@@ -1307,16 +1309,15 @@ static INLINE bool menu_setting_is_deadzone(enum msg_hash_enums id)
          || id == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE;
 }
 
-static INLINE bool menu_setting_has_diagram(const menu_entry_t *entry)
+bool menu_setting_has_diagram(const menu_entry_t *entry);
+
+static INLINE unsigned menu_slider_thumb_width(unsigned width)
 {
-   return menu_setting_is_response(entry) || menu_setting_has_fixed_diagram(entry)
-         || (entry->setting_type == ST_FLOAT
-            && (entry->enum_idx == MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD
-             || entry->enum_idx == MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
-             || menu_setting_is_deadzone(entry->enum_idx)));
+   return 2 * MAX(1u, width / 30);
 }
 
-void menu_slider_track(const menu_entry_t *entry, int x, int y,
+/* Return the registered handle offset, or -1 for a preview-only meter. */
+int menu_slider_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, float fraction);
 void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
       int x, int y, unsigned unit, uint32_t color, uint32_t idle, menu_grid_rect_t rect);

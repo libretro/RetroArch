@@ -7789,7 +7789,8 @@ border_iterate:
       if (entry_selected && !old_list && !cursor_in_sidebar && menu_setting_has_diagram(e))
       {
          unsigned gap = ozone->dimensions.entry_icon_padding;
-         unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * 6);
+         unsigned columns = menu_setting_has_fixed_diagram(e) ? 6 : 9;
+         unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * columns);
          const char *turbo = menu_turbo_measure(e->enum_idx);
          const char *measure = turbo ? turbo : e->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
                ? "100%" : menu_setting_is_overlay_position(e->enum_idx)
@@ -8190,7 +8191,7 @@ border_iterate:
                diagram_width, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
                MENU_METER_LINE);
       else if (!old_list && (entry_selected || menu_picker_channel(e))
-            && !menu_setting_has_diagram(e) && menu_setting_has_scale(e)
+            && !menu_setting_has_fixed_diagram(e) && menu_setting_has_scale(e)
             && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
       {
          bool channel = menu_picker_channel(e);
