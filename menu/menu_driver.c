@@ -4249,6 +4249,9 @@ bool menu_is_grouped_settings_page(const char *page)
        || (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_RETRO_ACHIEVEMENTS_SETTINGS_LIST_STR)
            && config_get_ptr()->bools.cheevos_enable)
 #endif
+       || (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_ACCESSIBILITY_SETTINGS_LIST_STR)
+           && config_get_ptr()->bools.accessibility_enable)
+       || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
 }
@@ -4675,6 +4678,19 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 89;
 #endif
 #endif
+
+      /* Accessibility */
+      case MENU_ENUM_LABEL_ACCESSIBILITY_ENABLED:
+      case MENU_ENUM_LABEL_ACCESSIBILITY_NARRATOR_SPEECH_SPEED:
+         return 90;
+
+      /* User */
+      case MENU_ENUM_LABEL_PRIVACY_SETTINGS:
+      case MENU_ENUM_LABEL_ACCOUNTS_LIST:
+#if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
+      case MENU_ENUM_LABEL_KEYCHAIN_PASSPHRASE:
+#endif
+         return 91;
       default:
          return 7;
    }
