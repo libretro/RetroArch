@@ -286,6 +286,7 @@ void menu_mono_saturn(uint32_t *p, unsigned side)
          double cap = fabs(c) < 1 ? top - 6 * sqrt(1 - c*c) : top;
          double lip = 84 + 10 * d*d/10000;
          double base = 193 - 10 * d*d/10000;
+         unsigned solid_start, solid_end;
          if (d > 76)
          {
             double q = (d - 76) / 35;
@@ -293,14 +294,24 @@ void menu_mono_saturn(uint32_t *p, unsigned side)
             lip += 43 * (1 - extent);
             base -= 43 * (1 - extent);
          }
+         /* Inside both the faceplate and shell, beyond the shoulder
+          * seam, opacity and face coverage are both one. */
+         solid_start = (unsigned)(MAX(lip, top + 1.25) / step) + 1;
+         solid_end = (unsigned)(MIN(base, bottom) / step);
          for (j = 60 / step; j < 196 / step; j++)
          {
             double v = (j + 0.5) * step;
-            double opacity = MIN(1.0, MAX(0.0, (v - cap) / step + 0.5))
+            double opacity, shoulder, face, tone;
+            if (j >= solid_start && j < solid_end)
+            {
+               column[j - 60 / step] += 255;
+               continue;
+            }
+            opacity = MIN(1.0, MAX(0.0, (v - cap) / step + 0.5))
                   * MIN(1.0, MAX(0.0, (bottom - v) / step + 0.5));
-            double shoulder = MIN(1.0, MAX(0.0, (v - top) / step + 0.5));
-            double face = MIN(1.0, MAX(0.0, (MIN(v - lip, base - v) / step + 0.5)));
-            double tone = 150 + 59 * shoulder + 46 * face;
+            shoulder = MIN(1.0, MAX(0.0, (v - top) / step + 0.5));
+            face = MIN(1.0, MAX(0.0, (MIN(v - lip, base - v) / step + 0.5)));
+            tone = 150 + 59 * shoulder + 46 * face;
             if (cap < top - 1)
                tone -= 140 * MAX(0.0, MIN(1.0, (1.25 - fabs(v - top)) / step + 0.5));
             column[j - 60 / step] += (unsigned)(opacity * tone + 0.5);
@@ -329,16 +340,19 @@ void menu_mono_saturn(uint32_t *p, unsigned side)
          }
    }
 
-   /* A continuous disc with a raised cross and a thumb recess. */
-   for (y = 106 / step; y < 166 / step; y++)
-      for (x = 32 / step; x < 92 / step; x++)
+   /* The disc, raised cross and thumb recess share both axes.
+    * Reflect one quadrant about (62, 136) in design space. */
+   for (y = 136 / step; y < 166 / step; y++)
+      for (x = 62 / step; x < 92 / step; x++)
       {
+         unsigned mx = 124 / step - 1 - x;
+         unsigned my = 272 / step - 1 - y;
          unsigned coverage = 0;
          for (j = 0; j < 4; j++)
             for (i = 0; i < 4; i++)
             {
-               int dx = abs((int)((8*x + 2*i + 1) * step) - 62*8);
-               int dy = abs((int)((8*y + 2*j + 1) * step) - 136*8);
+               int dx = (int)((8*x + 2*i + 1) * step) - 62*8;
+               int dy = (int)((8*y + 2*j + 1) * step) - 136*8;
                int r2 = dx*dx + dy*dy;
                int u = MAX(14*8 - dx, 0);
                int v = MAX(14*8 - dy, 0);
@@ -349,7 +363,9 @@ void menu_mono_saturn(uint32_t *p, unsigned side)
                else if (r2 < 26*26*64)
                   coverage += u*u + v*v > 7*7*64 ? 36 : 144;
             }
-         p[y * side + x] = (((coverage + 8) / 16) << 24) | 0xffffffu;
+         p[y * side + x] = p[y * side + mx] =
+               p[my * side + x] = p[my * side + mx] =
+               (((coverage + 8) / 16) << 24) | 0xffffffu;
       }
 }
 
