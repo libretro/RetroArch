@@ -4245,6 +4245,10 @@ bool menu_is_grouped_settings_page(const char *page)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_SAVING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_NETWORK_SETTINGS_LIST_STR)
+#ifdef HAVE_CHEEVOS
+       || (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_RETRO_ACHIEVEMENTS_SETTINGS_LIST_STR)
+           && config_get_ptr()->bools.cheevos_enable)
+#endif
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST_STR)
        || string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR);
 }
@@ -4643,6 +4647,34 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 82;
       case MENU_ENUM_LABEL_STDIN_CMD_ENABLE:
          return 83;
+
+#ifdef HAVE_CHEEVOS
+      /* Achievements */
+      case MENU_ENUM_LABEL_CHEEVOS_ENABLE:
+      case MENU_ENUM_LABEL_CHEEVOS_USERNAME:
+      case MENU_ENUM_LABEL_CHEEVOS_PASSWORD:
+         return 84;
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_SETTINGS:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_SETTINGS:
+         return 85;
+      case MENU_ENUM_LABEL_CHEEVOS_HARDCORE_MODE_ENABLE:
+      case MENU_ENUM_LABEL_CHEEVOS_LEADERBOARDS_ENABLE:
+         return 86;
+      case MENU_ENUM_LABEL_CHEEVOS_RICHPRESENCE_ENABLE:
+      case MENU_ENUM_LABEL_CHEEVOS_BADGES_ENABLE:
+         return 87;
+      case MENU_ENUM_LABEL_CHEEVOS_TEST_UNOFFICIAL:
+         return 88;
+#ifdef HAVE_AUDIOMIXER
+      case MENU_ENUM_LABEL_CHEEVOS_UNLOCK_SOUND_ENABLE:
+#endif
+#ifdef HAVE_SCREENSHOTS
+      case MENU_ENUM_LABEL_CHEEVOS_AUTO_SCREENSHOT:
+#endif
+#if defined(HAVE_AUDIOMIXER) || defined(HAVE_SCREENSHOTS)
+         return 89;
+#endif
+#endif
       default:
          return 7;
    }
