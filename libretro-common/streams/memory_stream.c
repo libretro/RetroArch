@@ -174,7 +174,7 @@ int64_t memstream_seek(memstream_t *stream, int64_t offset, int whence)
 
 void memstream_rewind(memstream_t *stream)
 {
-   memstream_seek(stream, 0L, SEEK_SET);
+   stream->ptr = 0;
 }
 
 uint64_t memstream_pos(memstream_t *stream) { return stream->ptr; }
