@@ -61,11 +61,18 @@ const config_file_io_t *config_file_get_io_default(void)
    return config_file_io_default;
 }
 
-struct config_include_list
+struct config_include_path
 {
    const char *path;
-   size_t path_len;
+   size_t len;
+};
+
+struct config_include_list
+{
    struct config_include_list *next;
+   unsigned used;
+   unsigned cap;
+   struct config_include_path paths[1]; /* over-allocated to cap */
 };
 
 /* C-locale isgraph(): true for 0x21..0x7e, i.e. printable ASCII
@@ -874,35 +881,52 @@ static void config_file_get_realpath(char *s, size_t len,
 static void config_file_add_sub_conf(config_file_t *conf, const char *path,
       size_t len, bool borrow)
 {
-   struct config_include_list *node;
-   size_t extra;
-   if (!borrow && len >= (size_t)-1 - sizeof(*node))
-      return;
-   extra = borrow ? 0 : len + 1;
-   node = (struct config_include_list*)malloc(sizeof(*node) + extra);
-   if (node)
+   struct config_include_list *block = conf->includes_tail;
+   if (!borrow || !block || block->used == block->cap)
    {
-      /* Adopted input survives until teardown. Otherwise keep a copy
-       * after the node, independent of the caller or stream window. */
+      unsigned cap = 1;
+      size_t bytes;
+      /* Grow borrowed path batches gradually. Cap the unused space
+       * on the last block and retry a single record on allocation failure. */
+      if (borrow)
+      {
+         cap = 2;
+         if (block && block != conf->includes)
+            cap = block->cap < 16 ? block->cap * 2 : 16;
+      }
+      bytes = sizeof(*block) + (cap - 1) * sizeof(block->paths[0]);
       if (!borrow)
       {
-         memcpy(node + 1, path, extra);
-         path = (const char*)(node + 1);
+         if (len >= (size_t)-1 - bytes)
+            return;
+         bytes += len + 1;
       }
-      node->next     = NULL;
-      node->path     = path;
-      node->path_len = len;
-
-      /* Order is user-visible - config_file_dump() writes the
-       * '#include' lines back in list order - so this appends rather
-       * than prepends, but through the tracked tail instead of a
-       * walk per include. */
+      block = (struct config_include_list*)malloc(bytes);
+      if (!block && cap > 1)
+      {
+         cap = 1;
+         block = (struct config_include_list*)malloc(sizeof(*block));
+      }
+      if (!block)
+         return;
+      block->next = NULL;
+      block->used = 0;
+      block->cap  = cap;
+      /* A caller buffer or stream window can disappear immediately. */
+      if (!borrow)
+      {
+         memcpy(block + 1, path, len + 1);
+         path = (const char*)(block + 1);
+      }
       if (conf->includes_tail)
-         conf->includes_tail->next = node;
+         conf->includes_tail->next = block;
       else
-         conf->includes            = node;
-      conf->includes_tail          = node;
+         conf->includes = block;
+      conf->includes_tail = block;
    }
+   block->paths[block->used].path = path;
+   block->paths[block->used].len  = len;
+   block->used++;
 }
 
 size_t config_file_add_reference(config_file_t *conf, char *path)
@@ -1293,8 +1317,10 @@ static bool config_file_parse_line(config_file_t *conf,
          value = config_file_extract_value(include_line, &len, NULL);
          if (!len)
             return false;
-         config_file_add_sub_conf(conf, value, len,
-               (p_opts & CONFIG_FILE_PARSE_BORROW) != 0);
+         /* Only the top-level file writes its directives back. */
+         if (!conf->include_depth)
+            config_file_add_sub_conf(conf, value, len,
+                  (p_opts & CONFIG_FILE_PARSE_BORROW) != 0);
          config_file_load_include(conf, value, len, cb, scratch);
       }
       else if (!strncmp(comment, "reference ", sizeof("reference ") - 1))
@@ -1302,9 +1328,9 @@ static bool config_file_parse_line(config_file_t *conf,
          char *reference_line = comment + (sizeof("reference ")-1);
          if (!*reference_line)
             return false;
-         /* The reference list makes its own copy. */
-         config_file_add_reference(conf,
-               config_file_extract_value(reference_line, &len, NULL));
+         if (!conf->include_depth)
+            config_file_add_reference(conf,
+                  config_file_extract_value(reference_line, &len, NULL));
       }
       else
          return false;
@@ -3053,10 +3079,12 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
     * any custom-set values */
    while (includes)
    {
-      config_file_dump_line(buf,
-            "#include \"", STRLEN_CONST("#include \""),
-            includes->path, includes->path_len,
-            "\"\n", STRLEN_CONST("\"\n"));
+      unsigned i;
+      for (i = 0; i < includes->used; i++)
+         config_file_dump_line(buf,
+               "#include \"", STRLEN_CONST("#include \""),
+               includes->paths[i].path, includes->paths[i].len,
+               "\"\n", STRLEN_CONST("\"\n"));
       includes = includes->next;
    }
 

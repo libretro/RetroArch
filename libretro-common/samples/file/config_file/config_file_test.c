@@ -2150,6 +2150,33 @@ static void test_config_include_storage(void)
    config_file_free(cfg);
 }
 
+static void test_config_include_batches(void)
+{
+   static const config_file_io_t io =
+   { test_io_read_file, test_io_free_file, NULL };
+   config_file_t *cfg;
+   char *dumped;
+   char *text = (char*)malloc(64 * 40);
+   size_t len = 0;
+   unsigned i;
+   if (!text)
+      abort();
+   /* Cross multiple block boundaries. The nested directives in
+    * sub.cfg must load their settings but stay out of this dump. */
+   for (i = 0; i < 39; i++)
+      len += snprintf(text + len, 64, "#include \"missing_%u.cfg\"\n", i);
+   len += snprintf(text + len, 64, "#include \"sub.cfg\"\n");
+   cfg = config_file_new_take_string_with_io(strdup(text), len, NULL, &io);
+   if (!cfg || !config_get_entry(cfg, "nested"))
+      abort();
+   dumped = cfg_dump_to_string(cfg, true);
+   if (strcmp(dumped, text))
+      abort();
+   free(dumped);
+   config_file_free(cfg);
+   free(text);
+}
+
 /* Includes are appended through conf->includes_tail rather than by
  * walking the list.  Their order is user-visible - config_file_dump()
  * writes the '#include' lines back in list order - so it has to
@@ -3010,6 +3037,7 @@ int main(void)
    test_config_file_dump_sort_fallback();
    test_config_tail_is_single_authority();
    test_config_include_storage();
+   test_config_include_batches();
    test_config_include_order_preserved();
    test_config_set_over_parsed_keys_round_trips();
    test_config_set_insert_is_not_quadratic();
