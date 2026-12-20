@@ -8300,6 +8300,26 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       rect(ctx, dims, left + mark, y - 3 * u, 2 * u, 7 * u, color);
       return;
    }
+   if (id == MENU_ENUM_LABEL_INPUT_TOUCH_SCALE)
+   {
+      /* Equal hit cells for both axes of the scale. Underline the
+       * selected square even on single-colour bitmap menus. */
+      int left = x - 14 * u;
+      if (value < 1 || value > 4)
+         return;
+      if (entry)
+         menu_input_meter_track(entry, left - view_x, y - view_y,
+               28 * u, 6 * u, (value - 1) * 7 * u, 7 * u);
+      for (i = 1; i <= 4; i++, left += 7 * u)
+      {
+         int size = (int)(i + 1) * u;
+         rect(ctx, dims, left + (7 * u - size) / 2, y + 2 * u - size,
+               size, size, i == value ? color : idle);
+         if (i == value)
+            rect(ctx, dims, left + u, y + 3 * u, 5 * u, u, color);
+      }
+      return;
+   }
    if (id == MENU_ENUM_LABEL_INPUT_BIND_HOLD
          || id == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT)
    {
