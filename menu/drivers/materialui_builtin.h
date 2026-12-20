@@ -1392,6 +1392,9 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
+      case MUI_TEXTURE_SPEAKER:
+      case MUI_TEXTURE_MICROPHONE:
+      case MUI_TEXTURE_MIXER:
       case MUI_TEXTURE_BRIGHTNESS:
       case MUI_TEXTURE_OPACITY:
       case MUI_TEXTURE_AXIS_X:
@@ -2034,6 +2037,65 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_MIXER)
+   {
+      /* Three faders, with the stems aligned to whole pixels. */
+      mui_icon_category_clear(pixels);
+      for (x = 12; x <= 52; x += 20)
+         for (y = 7; y < 57; y++)
+         {
+            int centre = x == 12 ? 22 : (x == 32 ? 41 : 29);
+            int width = y >= centre - 5 && y < centre + 5 ? 8 : 2;
+            memset(pixels + y * 64 + x - width, 0xff, 2 * width * sizeof(*pixels));
+         }
+      return;
+   }
+
+   if (id == MUI_TEXTURE_SPEAKER || id == MUI_TEXTURE_MICROPHONE)
+   {
+      /* Mirror the speaker vertically and the microphone horizontally.
+       * Use eighth-pixel units for 4x4 coverage of the curved edges. */
+      bool speaker = id == MUI_TEXTURE_SPEAKER;
+      for (y = 0; y < 64; y++)
+         for (x = 0; x < 32; x++)
+         {
+            int dx, dy;
+            unsigned hits = 0;
+            uint32_t color;
+            for (dy = 8 * y + 1; dy < 8 * (y + 1); dy += 2)
+               for (dx = 8 * x + 1; dx < 8 * (x + 1); dx += 2)
+               {
+                  if (speaker)
+                  {
+                     int d = dy - 8 * 27;
+                     int r2 = d * d + dx * dx;
+                     if ((dy >= 8 * 4 && dy < 8 * 29
+                              && (dx < 8 * 9 || dx < dy - 8 * 5))
+                           || (d > dx && ((r2 >= 112 * 112 && r2 < 152 * 152)
+                              || (r2 >= 208 * 208 && r2 < 248 * 248))))
+                        hits++;
+                  }
+                  else
+                  {
+                     int d = dy - 8 * 29;
+                     int cap = dy < 112 ? 112 - dy : (d > 0 ? d : 0);
+                     int r2 = dx * dx + (d > 0 ? d * d : 0);
+                     if (dx * dx + cap * cap < 80 * 80
+                           || (dy >= 8 * 24 && r2 >= 128 * 128 && r2 < 168 * 168)
+                           || (dy >= 8 * 49 && dy < 8 * 59 && dx < 8 * 3)
+                           || (dy >= 8 * 55 && dy < 8 * 60 && dx < 8 * 12))
+                        hits++;
+                  }
+               }
+            color = 0x00ffffffu | (((hits * 255 + 8) / 16) << 24);
+            if (speaker)
+               pixels[(31 - x) * 64 + y] = pixels[(32 + x) * 64 + y] = color;
+            else
+               pixels[y * 64 + 31 - x] = pixels[y * 64 + 32 + x] = color;
+         }
+      return;
+   }
+
    if (id == MUI_TEXTURE_BRIGHTNESS)
    {
       /* Sample one octant at 8x8 coverage when creating the mask.
@@ -2479,6 +2541,9 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_SWAP:
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
+      case MUI_TEXTURE_SPEAKER:
+      case MUI_TEXTURE_MICROPHONE:
+      case MUI_TEXTURE_MIXER:
       case MUI_TEXTURE_BRIGHTNESS:
       case MUI_TEXTURE_OPACITY:
       case MUI_TEXTURE_AXIS_X:

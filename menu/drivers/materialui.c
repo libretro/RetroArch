@@ -338,6 +338,9 @@ enum
    MUI_TEXTURE_SWAP,
    MUI_TEXTURE_LEFT_STICK,
    MUI_TEXTURE_RIGHT_STICK,
+   MUI_TEXTURE_SPEAKER,
+   MUI_TEXTURE_MICROPHONE,
+   MUI_TEXTURE_MIXER,
    MUI_TEXTURE_BRIGHTNESS,
    MUI_TEXTURE_OPACITY,
    MUI_TEXTURE_AXIS_X,
@@ -2541,6 +2544,12 @@ static const char *materialui_texture_path(unsigned id)
          return "left_stick.png";
       case MUI_TEXTURE_RIGHT_STICK:
          return "right_stick.png";
+      case MUI_TEXTURE_SPEAKER:
+         return "speaker.png";
+      case MUI_TEXTURE_MICROPHONE:
+         return "microphone.png";
+      case MUI_TEXTURE_MIXER:
+         return "mixer.png";
       case MUI_TEXTURE_BRIGHTNESS:
          return "brightness.png";
       case MUI_TEXTURE_OPACITY:
@@ -4500,6 +4509,9 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_MONITOR;
       case MENU_ENUM_LABEL_VIDEO_DRIVER:
       case MENU_ENUM_LABEL_VIDEO_GPU_INDEX:
+#ifdef HAVE_THREADS
+      case MENU_ENUM_LABEL_AUDIO_THREADING_SETTINGS:
+#endif
       case MENU_ENUM_LABEL_VIDEO_THREADING_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_USE_METAL_ARG_BUFFERS:
          return MUI_TEXTURE_DRIVERS;
@@ -4517,6 +4529,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE:
       case MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_REFRESH_RATE:
       case MENU_ENUM_LABEL_VIDEO_FSE_NEGOTIATION:
+      case MENU_ENUM_LABEL_AUDIO_SYNCHRONIZATION_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS:
          return MUI_TEXTURE_SWAP;
       case MENU_ENUM_LABEL_UI_MENUBAR_ENABLE:
@@ -4981,6 +4994,18 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_FRAMECOUNT_SHOW:
       case MENU_ENUM_LABEL_NOTIFICATION_SHOW_REFRESH_RATE:
          return MUI_TEXTURE_VIDEO;
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS:
+         return MUI_TEXTURE_SPEAKER;
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_SETTINGS:
+         return MUI_TEXTURE_MICROPHONE;
+#endif
+#ifdef HAVE_AUDIOMIXER
+      case MENU_ENUM_LABEL_AUDIO_MIXER_SETTINGS:
+         return MUI_TEXTURE_MIXER;
+#endif
+      case MENU_ENUM_LABEL_MENU_SOUNDS:
+         return MUI_TEXTURE_TAP;
       case MENU_ENUM_LABEL_AUDIO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_AUDIO:
       case MENU_ENUM_LABEL_CONTENT_SHOW_MUSIC:
@@ -5158,6 +5183,8 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
