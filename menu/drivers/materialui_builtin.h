@@ -1377,6 +1377,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
 #ifdef HAVE_TRANSLATE
       case MUI_TEXTURE_AI_SERVICE:
 #endif
+      case MUI_TEXTURE_LATENCY:
       case MUI_TEXTURE_LOGGING:
       case MUI_TEXTURE_POWER_MANAGEMENT:
 #ifdef HAVE_CHEEVOS
@@ -1445,6 +1446,17 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (dx >= -80 && dy >= 60 && dx + dy < 28);
                }
 #endif
+               else if (id == MUI_TEXTURE_LATENCY)
+               {
+                  /* Stopwatch face, crown, side button and angled hand. */
+                  int cy = dy - 16;
+                  int r2 = dx * dx + cy * cy;
+                  coverage += (r2 >= 64 * 64 && r2 < 88 * 88)
+                        || (abs(dx) < 34 && dy >= -108 && dy < -86)
+                        || (dx > 0 && abs(dx + cy) < 22 && dx - cy >= 112 && dx - cy < 150)
+                        || (r2 < 15 * 15)
+                        || (abs(dx + cy) < 15 && dx >= 0 && dx - cy < 70);
+               }
                else if (id == MUI_TEXTURE_LOGGING)
                {
                   /* Console prompt and baseline inside a terminal window. */
@@ -1570,6 +1582,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
 #ifdef HAVE_TRANSLATE
       case MUI_TEXTURE_AI_SERVICE:
 #endif
+      case MUI_TEXTURE_LATENCY:
       case MUI_TEXTURE_LOGGING:
       case MUI_TEXTURE_POWER_MANAGEMENT:
 #ifdef HAVE_CHEEVOS

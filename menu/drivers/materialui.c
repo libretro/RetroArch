@@ -323,6 +323,7 @@ enum
 #ifdef HAVE_TRANSLATE
    MUI_TEXTURE_AI_SERVICE,
 #endif
+   MUI_TEXTURE_LATENCY,
    MUI_TEXTURE_LOGGING,
    MUI_TEXTURE_POWER_MANAGEMENT,
 #ifdef HAVE_CHEEVOS
@@ -2479,6 +2480,8 @@ static const char *materialui_texture_path(unsigned id)
       case MUI_TEXTURE_AI_SERVICE:
          return "ai_service.png";
 #endif
+      case MUI_TEXTURE_LATENCY:
+         return "latency.png";
       case MUI_TEXTURE_LOGGING:
          return "logging.png";
       case MUI_TEXTURE_POWER_MANAGEMENT:
@@ -4204,7 +4207,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_CONTROLS;
       case MENU_ENUM_LABEL_LATENCY_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_LATENCY:
-         return MUI_TEXTURE_HISTORY;
+         return MUI_TEXTURE_LATENCY;
       case MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FRAME_THROTTLE:
          return MUI_TEXTURE_FAST_FORWARD;
@@ -15650,8 +15653,12 @@ static void materialui_list_insert(void *userdata,
                node->icon_texture_index = MUI_TEXTURE_SCAN;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
-            else if (string_is_equal(label, MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_LATENCY_SETTINGS_STR))
+            else if (string_is_equal(label, MENU_ENUM_LABEL_LATENCY_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_LATENCY;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
+            else if (string_is_equal(label, MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY_STR))
             {
                node->icon_texture_index = MUI_TEXTURE_HISTORY;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
