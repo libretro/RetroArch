@@ -11286,7 +11286,9 @@ static uint8_t         *settings_lazy_enum2b;    /* builder+1 within the learned
 static uint16_t         settings_lazy_enum_base;
 static uint16_t         settings_lazy_enum_count;
 /* The bucket supplies the low hash byte. Each entry holds the
- * remaining 24 bits and the builder index in the low byte. */
+ * remaining 24 bits and a six-bit builder index. After a successful
+ * lookup bit 6 marks a row offset in bits 7-15. The stable row name
+ * supplies the full hash if the remaining hash bits collide. */
 static uint32_t *settings_lazy_names;
 static uint16_t *settings_lazy_offsets;
 static rarch_setting_t *settings_lazy_token;
@@ -11410,6 +11412,47 @@ static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list,
 
 static rarch_setting_t *settings_lazy_get(unsigned k);
 
+static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_name(
+      const char *label, uint32_t h, uint32_t *slot)
+{
+   uint32_t entry = *slot;
+   unsigned builder = entry & 63;
+   rarch_setting_t *sl;
+   rarch_setting_t *setting;
+
+   if (entry & 0x40)
+   {
+      sl = settings_lazy_lists[builder];
+      setting = sl + ((entry >> 7) & 511);
+      if (string_is_equal(label, setting->name))
+         return setting;
+      /* Only a full hash collision warrants another list scan. */
+      if (settings_lazy_hash(setting->name) != h)
+         return NULL;
+   }
+   else
+   {
+      if ((entry >> 8) != (h >> 8))
+         return NULL;
+      if (!(sl = settings_lazy_get(builder)))
+         return NULL;
+   }
+
+   for (setting = sl; setting->type != ST_NONE; setting++)
+   {
+      if (  setting->type <= ST_GROUP
+         && setting->name
+         && string_is_equal(label, setting->name))
+      {
+         if (setting - sl < 512)
+            *slot = (h & 0xffff0000u)
+                  | ((uint32_t)(setting - sl) << 7) | 0x40u | builder;
+         return setting;
+      }
+   }
+   return NULL;
+}
+
 /**
  * menu_setting_find:
  * @label              : name of setting to search for
@@ -11420,41 +11463,30 @@ static rarch_setting_t *settings_lazy_get(unsigned k);
  **/
 rarch_setting_t *menu_setting_find(const char *label)
 {
-   uint32_t h, lo, hi;
+   uint32_t h;
+   const uint16_t *bucket;
+   uint32_t *entry, *end;
 
    if (!label || !settings_lazy_names)
       return NULL;
 
-   h  = settings_lazy_hash(label);
-   lo = settings_lazy_offsets[h & 255];
-   hi = settings_lazy_offsets[(h & 255) + 1];
-   for (; lo < hi; lo++)
+   h      = settings_lazy_hash(label);
+   bucket = settings_lazy_offsets + (h & 255);
+   entry  = settings_lazy_names + bucket[0];
+   end    = settings_lazy_names + bucket[1];
+   for (; entry < end; entry++)
    {
-      uint32_t entry = settings_lazy_names[lo];
-      rarch_setting_t *sl;
       rarch_setting_t *setting;
-      if ((entry >> 8) != (h >> 8))
+      if ((*entry >> 16) != (h >> 16))
          continue;
-      sl = settings_lazy_get(entry & 255);
-      if (!sl)
+      if (!(setting = settings_lazy_find_name(label, h, entry)))
          continue;
-      for (setting = sl; setting->type != ST_NONE; setting++)
-      {
-         if (  setting->type <= ST_GROUP
-            && setting->name
-            && string_is_equal(label, setting->name))
-         {
-            if (!setting->short_description || !*setting->short_description)
-               return NULL;
-
-            if (setting->actions->read)
-               setting->actions->read(setting);
-
-            return setting;
-         }
-      }
+      if (!setting->short_description || !*setting->short_description)
+         return NULL;
+      if (setting->actions->read)
+         setting->actions->read(setting);
+      return setting;
    }
-
    return NULL;
 }
 
