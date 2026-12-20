@@ -9580,6 +9580,8 @@ static int menu_displaylist_parse_input_description_kbd_list(
       file_list_t *info_list, unsigned info_type, settings_t *settings)
 {
    size_t i;
+   size_t prefix_len = 0;
+   const char *format, *placeholder;
    char entry_lbl[21];
    const char *entry_lbl_row;
    unsigned current_key_id;
@@ -9606,6 +9608,15 @@ static int menu_displaylist_parse_input_description_kbd_list(
    entry_lbl_row = menu_displaylist_input_label(
          entry_lbl + sizeof(entry_lbl), info_type);
 
+   /* Most translations end with a single %s. Keep printf for other
+    * layouts and prefixes that could truncate a key description. */
+   format = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_KEY);
+   placeholder = strchr(format, '%');
+   if (placeholder && placeholder[1] == 's' && !placeholder[2]
+         && (size_t)(placeholder - format) + sizeof(key_descriptors[0].desc)
+            <= NAME_MAX_LENGTH)
+      prefix_len = placeholder - format;
+
    /* Loop over keyboard keys */
    for (i = 0; i < RARCH_MAX_KEYS; i++)
    {
@@ -9621,12 +9632,16 @@ static int menu_displaylist_parse_input_description_kbd_list(
       row = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
             input_description, sizeof(input_description));
       if (key_id == RETROK_FIRST)
-         _len = strlcpy(row, RARCH_NO_BIND, sizeof(input_description));
-      else
+         _len = strlcpy_lit(row, RARCH_NO_BIND, sizeof(input_description));
+      else if (prefix_len)
       {
-         _len = snprintf(row, sizeof(input_description), /* Format string below */
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_KEYBOARD_KEY), key_label);
+         memcpy(row, format, prefix_len);
+         _len = prefix_len;
+         while ((row[_len] = *key_label++) != '\0')
+            _len++;
       }
+      else
+         _len = snprintf(row, sizeof(input_description), format, key_label);
       menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, _len);
 
       /* Add menu entry */
