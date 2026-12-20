@@ -4329,7 +4329,8 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CLOUD_SYNC_SETTINGS_LIST_STR);
 #endif
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_INPUT_SETTINGS_LIST_STR))
-         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_INPUT_TURBO_FIRE_SETTINGS_LIST_STR)
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_INPUT_SENSOR_SETTINGS_LIST_STR)
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_INPUT_TURBO_FIRE_SETTINGS_LIST_STR)
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_INPUT_MENU_SETTINGS_LIST_STR);
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_OUTPUT_SETTINGS_LIST_STR)
@@ -5792,6 +5793,14 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_INPUT_ANDROID_SYSTEM_KEYBOARD:
          return 283;
 #endif
+      case MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE:
+#ifndef HAVE_COCOATOUCH
+      case MENU_ENUM_LABEL_INPUT_SENSOR_ORIENTATION:
+#endif
+         return 284;
+      case MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY:
+      case MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY:
+         return 285;
       default:
          return 7;
    }
