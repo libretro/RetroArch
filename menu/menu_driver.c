@@ -919,9 +919,8 @@ static unsigned menu_resampler_shape_for(const char *name)
    return MENU_KERNEL_BYPASS;
 }
 
-const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list)
+void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const file_list_t *list)
 {
-   const char *path = menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_DRAW);
    entry->dropdown_id = MSG_UNKNOWN;
    if (list && i < list->size
          && entry->type >= MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM
@@ -941,6 +940,12 @@ const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list
       entry->dropdown_value = entry->entry_idx < ARRAY_SIZE(input_config_bind_order)
             ? input_config_bind_order[entry->entry_idx] : (unsigned)-1;
    }
+}
+
+const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list)
+{
+   const char *path = menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_DRAW);
+   menu_entry_get_dropdown_preview(entry, i, list);
    return path;
 }
 

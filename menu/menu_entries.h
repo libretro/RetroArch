@@ -320,6 +320,8 @@ const char *menu_cbs_get_file_badge(const struct item_file *item, unsigned *widt
  * entry or list mutation. Actions and snapshots must use menu_entry_get. */
 const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list);
 
+void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const file_list_t *list);
+
 /* Caption-only draw of a list whose paths are already display text.
  * Borrows the live path unless PATH_ENABLED requests generated text.
  * Consume before the next entry or list mutation, as with get_draw. */

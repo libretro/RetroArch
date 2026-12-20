@@ -5686,6 +5686,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       menu_entry_get(&e->entry, 0, i, (void*)src, true);
+      menu_entry_get_dropdown_preview(&e->entry, i, src);
       /* Icon lookup needs the filename, independently of display-name
        * truncation. Preserve it while the outgoing list still owns it. */
       if ((e->entry.type == FILE_TYPE_PLAYLIST_COLLECTION
@@ -7724,9 +7725,13 @@ border_iterate:
       else
          entry_rich_label  = entry_path;
 
-      if (!old_list && (e->dropdown_id != MSG_UNKNOWN
-               || e->enum_idx == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
-               || e->enum_idx == MENU_ENUM_LABEL_OZONE_HEADER_ICON))
+      /* Theme and header icon choices carry their preview in the
+       * snapshot. Keep drawing it while the old list fades out. */
+      if (e->dropdown_id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
+            || e->dropdown_id == MENU_ENUM_LABEL_OZONE_HEADER_ICON
+            || (!old_list && (e->dropdown_id != MSG_UNKNOWN
+                  || e->enum_idx == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
+                  || e->enum_idx == MENU_ENUM_LABEL_OZONE_HEADER_ICON)))
       {
          bool current = e->dropdown_id == MSG_UNKNOWN;
          unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * 7);
