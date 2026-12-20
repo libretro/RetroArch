@@ -1863,6 +1863,40 @@ static void test_config_quoted_values_round_trip(void)
    printf("[SUCCESS] %u quoted values round-trip\n", checked);
 }
 
+static void test_pooled_parse(void)
+{
+   unsigned mode;
+   for (mode = 0; mode < 2; mode++)
+   {
+      char text[] = "key = first\nkey = second\nempty = \"\"\n";
+      config_file_t *parent = cfg_from("other = 1\n");
+      config_file_t *child;
+      char *taken;
+      if (mode)
+      {
+         config_file_stream_t *stream = config_file_stream_new(NULL);
+         if (!stream || !config_file_stream_push(stream, text, 12)
+               || !config_file_stream_push(stream, text + 12, sizeof(text) - 13))
+            abort();
+         child = config_file_stream_finish(stream);
+      }
+      else
+         child = config_file_new_from_string(text, NULL);
+      memset(text, 0, sizeof(text));
+      if (!child || !child->owned_bufs || child->owned_bufs->data
+            || !config_file_append_conf(parent, child))
+         abort();
+      taken = config_take_string(parent, "key");
+      if (!config_get_entry(parent, "empty")
+            || *config_get_entry(parent, "empty")->value)
+         abort();
+      config_file_free(parent);
+      if (!taken || strcmp(taken, "first"))
+         abort();
+      free(taken);
+   }
+}
+
 int main(void)
 {
    test_config_file_parse_contains("foo = \"bar\"\n",   "foo", "bar");
@@ -1919,6 +1953,7 @@ int main(void)
    test_config_file_per_config_io();
    test_config_file_append_conf_tail_matrix();
    test_config_get_config_path_pathless();
+   test_pooled_parse();
    test_config_file_dump_after_take_string();
    test_config_set_string_overwrite();
    test_config_file_dump_sort_is_side_effect_free();

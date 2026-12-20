@@ -126,8 +126,8 @@ static uint32_t config_hash_span(const char *s, size_t _len)
 }
 
 /* Internal parse option: entries borrow key/value strings from the
- * buffer being parsed instead of copying them out.  Only legal when
- * the conf owns that buffer for its whole lifetime (adopted via
+ * buffer being parsed instead of copying them out.  Entries may retain
+ * pointers only when the conf owns that buffer for its whole lifetime (adopted via
  * config_file_adopt_buffer) - the load paths qualify, the public
  * from_string (caller-owned buffer) and the streaming window
  * (slides) do not. */
@@ -921,19 +921,31 @@ static int config_file_parse_buffer(config_file_t *conf,
 {
    char *line = buf;
 
-   /* Pre-size the hash map from the buffer length instead of
-    * growing 16 -> 8192 by doubling: every doubling re-hashes and
-    * re-inserts all entries placed so far, which the profile put
-    * at 6.2% of parse time on a 3300-line config.  One byte of
-    * config text per 32 is a deliberate *under*-estimate of the
-    * entry count (real lines average ~30 bytes), so a typical load
-    * lands within one final grow of the same capacity it would
-    * have reached anyway - the map's ceiling is unchanged, only
-    * the intermediate re-hash passes go.  Growth failure is fine
-    * and needs no checking here: rhmap__grow keeps the old map on
-    * OOM, so the map falls back to growing per-insert as before. */
-   if (len >= 64)
-      RHMAP_FIT(conf->entries_map, len / 32);
+   /* Keep the cheap estimate for typical files. For large inputs
+    * bound both initial allocations by the first 4096 lines so a
+    * single long literal cannot reserve thousands of entries. */
+   size_t hint = len / 32;
+   if (hint > 128)
+   {
+      const char *scan = buf;
+      size_t estimate = hint;
+      hint = 1;
+      while (hint < estimate && hint < 4096
+            && (scan = strchr(scan, '\n')) != NULL)
+      {
+         scan++;
+         hint++;
+         /* Eight ordinary lines are enough to keep the byte hint
+          * for a typical settings file. */
+         if (hint == 9 && estimate <= 4096 && scan - buf <= 1024)
+         {
+            hint = estimate;
+            break;
+         }
+      }
+   }
+   if (hint >= 2)
+      RHMAP_FIT(conf->entries_map, hint);
 
    while (line && *line)
    {
@@ -954,7 +966,7 @@ static int config_file_parse_buffer(config_file_t *conf,
        * entry.  Pool OOM falls back to plain malloc - the entry is
        * then flagged unpooled and freed individually as before. */
       if (!(list = config_file_entry_pool_alloc(conf,
-            len ? (len / 32) : 0)))
+            hint)))
       {
          base_flags = 0;
          if (!(list = (struct config_entry_list*)malloc(sizeof(*list))))
@@ -1094,6 +1106,9 @@ int config_file_load_file(config_file_t *conf, const char *path,
    return config_file_load_internal(conf, path, 0, cb);
 }
 
+static char *config_pool_strings(config_file_t *conf, size_t key_len,
+      size_t val_len);
+
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
       uint32_t *khash, unsigned p_opts)
@@ -1214,28 +1229,42 @@ static bool config_file_parse_line(config_file_t *conf,
       line++;
       {
          size_t value_len = 0;
-         if (!(list->value = config_file_extract_value(line, p_opts,
-               &list->flags, &value_len)))
+         /* Extract in place even for transient input. Copy both spans
+          * before the caller can reuse the line or slide the window. */
+         char *value = config_file_extract_value(line, CONFIG_FILE_PARSE_BORROW,
+               &list->flags, &value_len);
+         if (!value)
             return false;
          list->value_len = config_file_cache_len(value_len);
-      }
-      list->key_len = config_file_cache_len(idx);
-      if (p_opts & CONFIG_FILE_PARSE_BORROW)
-      {
-         ((char*)key_start)[idx] = '\0';
-         list->flags |= CONF_ENTRY_FLG_KEY_BORROWED;
-         list->key    = (char*)key_start;
-         return true;
-      }
-      if (!(key = (char*)malloc(idx + 1)))
-      {
-         if (!(list->flags & CONF_ENTRY_FLG_VAL_BORROWED))
-            free(list->value);
-         list->value = NULL;
-         return false;
+         list->key_len   = config_file_cache_len(idx);
+         if (p_opts & CONFIG_FILE_PARSE_BORROW)
+         {
+            ((char*)key_start)[idx] = '\0';
+            list->flags |= CONF_ENTRY_FLG_KEY_BORROWED;
+            list->key    = (char*)key_start;
+            list->value  = value;
+            return true;
+         }
+         if ((key = config_pool_strings(conf, idx, value_len)))
+         {
+            list->flags |= CONF_ENTRY_FLG_KEY_BORROWED;
+            list->value  = key + idx + 1;
+         }
+         else
+         {
+            list->flags &= ~CONF_ENTRY_FLG_VAL_BORROWED;
+            if (!(key = (char*)malloc(idx + 1)))
+               return false;
+            if (!(list->value = (char*)malloc(value_len + 1)))
+            {
+               free(key);
+               return false;
+            }
+         }
+         memcpy(list->value, value, value_len + 1);
       }
       memcpy(key, key_start, idx);
-      key[idx]  = '\0';
+      key[idx] = '\0';
       list->key = key;
    }
    return true;
@@ -1532,13 +1561,6 @@ struct config_file_stream
    char *win;        /* accumulation window (unparsed tail + incoming) */
    size_t cap;       /* window allocation                              */
    size_t len;       /* unparsed bytes held at win[0..len)             */
-   /* Cumulative pushed bytes, saturating: this only ever feeds the
-    * map pre-size hint, and RHMAP_FIT is a no-op once the map is
-    * big enough, so a stream large enough to reach the ceiling
-    * wants the largest hint rather than a wrapped small one. The
-    * allocation and copy sizing is stream->len, checked separately
-    * at the top of push(). */
-   size_t total_in;
    bool oom;
    bool ended;       /* an embedded NUL ended the stream (see push)    */
 };
@@ -1552,7 +1574,6 @@ config_file_stream_t *config_file_stream_new(const char *path)
    st->win      = NULL;
    st->cap      = 0;
    st->len      = 0;
-   st->total_in = 0;
    st->oom      = false;
    st->ended    = false;
    if (!(st->conf = config_file_new_alloc()))
@@ -1640,10 +1661,6 @@ bool config_file_stream_push(config_file_stream_t *stream,
 
    memcpy(stream->win + stream->len, data, len);
    stream->len            += len;
-   if (stream->total_in > ((size_t)-1) - len)
-      stream->total_in     = (size_t)-1;
-   else
-      stream->total_in    += len;
    stream->win[stream->len] = '\0';
 
    /* Parse every complete line in the window.  memrchr is not
@@ -1670,12 +1687,6 @@ bool config_file_stream_push(config_file_stream_t *stream,
       size_t head = (size_t)(nl - stream->win) + 1;
       char saved  = stream->win[head];
       stream->win[head] = '\0';
-
-      /* Pre-size the map from cumulative input; RHMAP_FIT is a
-       * no-op once the map is already big enough, so this stays
-       * cheap on every push after the first few. */
-      if (stream->total_in >= 64)
-         RHMAP_FIT(stream->conf->entries_map, stream->total_in / 32);
 
       if (config_file_parse_buffer(stream->conf, stream->win,
             0, NULL, 0) != 0)
