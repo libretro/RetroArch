@@ -1722,12 +1722,154 @@ def sega_console_paths(system, content):
     return sega_pad(system in ("Saturn", "Sega Saturn"))
 
 
+def dreamcast_pad():
+    # Build the grips and circular face together, cutting the fine seams
+    # only between controls so the buttons stay solid under even-odd fill.
+    grip = (curve((51, 45), (34, 49), (22, 50), (20, 54))
+            + curve((20, 54), (-10, 95), (28, 244), (49, 244), 56)
+            + curve((49, 244), (54, 244), (54, 231), (62, 212)))
+    yield (grip + curve((62, 212), (83, 200), (166, 200), (187, 212))
+           + [(249-x, y) for x, y in reversed(grip)]
+           + curve((198, 45), (162, -5), (87, -5), (51, 45), 56))
+    for a, b in ((-0.39, -0.13), (0.023, 0.165), (0.32, 0.91),
+                 (1.07, 1.55), (1.72, 1.925), (2.25, 2.395)):
+        yield arc(124.5, 95, 88, a, b, 36) + arc(124.5, 95, 85.5, b, a, 36)
+    seam = curve((60, 215), (63, 193), (72, 181), (80, 171))
+    for line in (seam, [(249-x, y) for x, y in seam]):
+        yield line + [(x+2, y) for x, y in reversed(line)]
+    yield ([(82, 18)] + arc(122, 96, 40, 2, 1, 32)
+           + arc(130, 96, 40, 1, 0, 32) + [(170, 19), (167.5, 19)]
+           + arc(130, 96, 37.5, 0, 1, 32) + arc(122, 96, 37.5, 1, 2, 32)
+           + [(84.5, 18)])
+    yield (curve((95, 60), (95, 49), (157, 49), (157, 60))
+           + curve((157, 108), (157, 121), (95, 121), (95, 108)))
+    yield box(100, 61, 52, 47, 2)
+    for r in (22, 15.5):
+        yield arc(35.5, 83, r, 0, 4, 72)[:-1]
+    for x, y in ((203, 89), (183, 108), (222, 108), (202, 127)):
+        yield arc(x, y, 10.3, 0, 4, 48)[:-1]
+    arm = arc(-5, -17.5, 2, 2, 3) + arc(5, -17.5, 2, 3, 4) + [(7, -7)]
+    pad = []
+    for _ in range(4):
+        pad.extend((52.5+x, 140.5+y) for x, y in arm)
+        arm = [(-y, x) for x, y in arm]
+    yield pad
+    yield [(126, 169), (140, 192), (112, 192)]
+    yield [(126, 175), (134, 189), (118, 189)]
+
+
+def dreamcast_paths(content, source):
+    if content:
+        for r in (94, 35, 27.5, 11.5):
+            yield arc(128, 128, r, 0, 4, max(64, int(2*r)))[:-1]
+        yield (arc(128, 128, 38, 1.745, 0.255, 56)
+               + arc(128, 128, 91, 0.749, 1.251, 36))
+    else:
+        for path in dreamcast_pad():
+            yield [(128+(x-124.5)*0.81, 49+y*0.81) for x, y in path] if source else path
+    if source:
+        bracket = [(90, 25), (116, 13), (116, 18), (96, 27), (116, 35),
+                   (116, 40), (90, 29)]
+        for path in (bracket, mirrored(bracket), [(133, 7), (139, 7), (125, 46), (119, 46)]):
+            yield [(128+(x-128)*0.8, 190+(y-27)*0.76) for x, y in path] if content else path
+
+
+def vmu_wordmark():
+    # Two parallel strokes per letter within the cartridge label.
+    yield [(99,128),(82,128),(77,133),(77,145),(82,150),(88,150),(88,154),(77,154),
+           (77,158),(92,158),(92,146),(81,146),(81,132),(99,132)]
+    yield [(99,135),(84,135),(84,143),(95,143),(95,161),(77,161),(77,165),
+           (94,165),(99,160),(99,144),(94,139),(88,139),(88,138),(99,138)]
+    for x in (101,125):
+        yield [(x+22,128),(x+5,128),(x,133),(x,160),(x+5,165),(x+22,165),
+               (x+22,161),(x+4,161),(x+4,132),(x+22,132)]
+    for y in (135,148):
+        yield [(108,y),(123,y),(123,y+4),(112,y+4),(112,y+6),(123,y+6),
+               (123,y+10),(108,y+10)]
+    yield [(132,135),(147,135),(147,139),(136,139),(136,154),(140,154),
+           (140,149),(138,149),(138,143),(145,143),(145,158),(132,158)]
+    yield [(148,165),(158,131),(161,128),(167,128),(170,131),(181,165),
+           (163,165),(163,161),(175,161),(166,132),(162,132),(152,165)]
+    yield [(154,165),(164,135),(172,158),(163,158),(163,154),(167,154),(164,146),(158,165)]
+    for r in (4.5, 2.5):
+        yield arc(174, 126, r, 0, 4, 32)[:-1]
+
+
+def vmu_paths(content, branded):
+    if content:
+        side = (curve((62.5, 41), (77, 35), (91, 31), (106, 29))
+                + arc(128, 29, 22, 2, 1))
+        bottom = curve((128, 228), (103, 228), (81, 222), (62.5, 216))
+        yield bottom + side + mirrored(bottom + side)
+        yield curve((111.5, 29), (119, 27), (137, 27), (144.5, 29)) + arc(128, 29, 16.5, 0, 2)
+        rail = [(32, 43), (56.5, 43), (56.5, 214), (32, 203)]
+        yield rail
+        yield mirrored(rail)
+        yield box(68, 92, 121, 102, 5)
+        if branded:
+            yield from vmu_wordmark()
+        return
+    yield (curve((85, 31), (111, 21), (145, 21), (171, 31))
+           + curve((171, 50), (145, 39), (111, 39), (85, 50)))
+    # Both outer buttons intersect the case edge. Follow their exposed
+    # arcs in the case outline to avoid filling the gaps between rails.
+    yield (curve((85, 56), (111, 44), (145, 44), (171, 56))
+           + arc(167, 188, 9, -0.707, -3.293, 48)
+           + curve((171, 225), (145, 236), (111, 236), (85, 225))
+           + arc(99, 184, 17.5, 1.59, -1.59, 64))
+    for y, start, end in ((42, 2, 4), (47, 0, 2)):
+        yield arc(128, y, 14, start, end, 32) + arc(128, y, 10, end, start, 32)
+    rail = [(66, 57), (80, 57), (80, 223), (66, 216)]
+    for part in (rail, [(66, 51), (68, 32), (80, 32), (80, 51)]):
+        yield part
+        yield mirrored(part)
+    yield box(90, 86, 76, 64, 3)
+    for x, y, r in ((133, 172, 5), (152, 172, 5), (142, 192, 9)):
+        yield arc(x, y, r, 0, 4, 48)[:-1]
+    yield rounded_cross(99, 184, 9, 4, False)
+
+
+def game_gear_paths(content):
+    if content:
+        side = (arc(56, 56, 20, 3, 2) + [(36, 112), (40, 112)]
+                + arc(44, 216, 4, 2, 1))
+        yield side + mirrored(side)
+        for y in (56, 64):
+            yield box(108, y, 84, 4)
+        for x, y, w, h, r in ((52, 76, 148, 108, 20), (60, 84, 132, 92, 16)):
+            yield (arc(x+r, y+r, r, 2, 3) + arc(x+w-r, y+r, r, 3, 4)
+                   + arc(x+w-4, y+h-4, 4, 0, 1) + arc(x+4, y+h-4, 4, 1, 2))
+        return
+    half = (curve((128, 68), (95, 68), (44, 72), (23, 75))
+            + curve((23, 75), (13, 76), (10, 138), (14, 167))
+            + curve((14, 167), (16, 181), (72, 188), (128, 188)))
+    yield half + mirrored(half)
+    trim = ([(41, 73)] + curve((65, 137), (72, 155), (79, 160), (108, 160))
+            + [(128, 160), (128, 157)]
+            + curve((108, 157), (79, 157), (74, 152), (68, 136)) + [(44, 73)])
+    yield trim
+    # Break the trim around the upper button.
+    yield mirrored([(51, 99)] + trim[1:-1] + [(54, 99)])
+    yield [(212, 73), (215, 73), (210.5, 85), (207.5, 85)]
+    yield box(84, 80, 88, 64, 2)
+    yield rounded_cross(36, 116, 8, 4, False)
+    for x, y in ((206, 122), (222, 110), (204, 91)):
+        yield arc(x, y, 6, 0, 4, 40)[:-1]
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
                         r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
                         r"(-content)?[.]png", name)
-    if sega:
+    system = re.sub(r"(?:-content)?[.]png$", "", name)
+    if system in ("Sega - Dreamcast", "Non-Redump - Sega - Dreamcast", "Source Code - Sega - DreamCast"):
+        paths = dreamcast_paths(name.endswith("-content.png"), system.startswith("Source Code"))
+    elif system in ("Sega - VMU", "Sega - Dreamcast (Visual Memory Unit)"):
+        paths = vmu_paths(name.endswith("-content.png"), system != "Sega - VMU")
+    elif system == "Sega - Game Gear":
+        paths = game_gear_paths(name.endswith("-content.png"))
+    elif sega:
         paths = sega_console_paths(sega.group(1), bool(sega.group(2)))
     elif console:
         paths = (browser_paths("disc.png") if console.group(2)
