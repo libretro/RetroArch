@@ -2457,26 +2457,45 @@ size_t config_set_uint(config_file_t *conf, const char *key, unsigned int val)
 
 size_t config_set_hex(config_file_t *conf, const char *key, unsigned val)
 {
-   char buf[16];
-   size_t _len = snprintf(buf, sizeof(buf), "%x", val);
-   config_set_string_len(conf, key, buf, _len < sizeof(buf) ? _len : 0);
-   return _len;
+   char buf[(sizeof(unsigned) * CHAR_BIT + 3) / 4 + 1];
+   char *end = buf + sizeof(buf) - 1;
+   char *p   = end;
+   *p = '\0';
+   do
+   {
+      *--p = "0123456789abcdef"[val & 15];
+      val >>= 4;
+   } while (val);
+   config_set_string_len(conf, key, p, (size_t)(end - p));
+   return (size_t)(end - p);
 }
 
 size_t config_set_uint64(config_file_t *conf, const char *key, uint64_t val)
 {
-   char buf[32];
-   size_t _len = snprintf(buf, sizeof(buf), "%" PRIu64, val);
-   config_set_string_len(conf, key, buf, _len < sizeof(buf) ? _len : 0);
-   return _len;
+   /* At most 20 decimal digits plus the terminator. Keep the
+    * ordinary int setters on their native-width division path. */
+   char buf[21];
+   char *end = buf + sizeof(buf) - 1;
+   char *p   = end;
+   *p = '\0';
+   do
+   {
+      *--p = (char)('0' + val % 10);
+      val /= 10;
+   } while (val);
+   config_set_string_len(conf, key, p, (size_t)(end - p));
+   return (size_t)(end - p);
 }
 
 size_t config_set_char(config_file_t *conf, const char *key, char val)
 {
    char buf[2];
-   size_t _len = snprintf(buf, sizeof(buf), "%c", val);
-   config_set_string(conf, key, buf);
-   return _len;
+   buf[0] = val;
+   buf[1] = '\0';
+   /* Like %c, count a NUL as one output byte even though the
+    * resulting config value is an empty string. */
+   config_set_string_len(conf, key, buf, val ? 1 : 0);
+   return 1;
 }
 
 /**

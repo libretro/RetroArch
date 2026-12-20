@@ -1227,6 +1227,53 @@ static void test_config_file_dump_after_take_string(void)
          "config_take_string\n");
 }
 
+static void test_config_scalar_setters(void)
+{
+   static const unsigned hex[] = { 0, 9, 10, 15, 16, 0xabc, UINT_MAX };
+   static const uint64_t numbers[] = {
+      0, 9, 10, 99, 100, ((uint64_t)1 << 32) - 1,
+      (uint64_t)1 << 32, (uint64_t)1 << 63, (uint64_t)-1
+   };
+   static const char *decimal[] = {
+      "0", "9", "10", "99", "100", "4294967295", "4294967296",
+      "9223372036854775808", "18446744073709551615"
+   };
+   config_file_t *cfg = config_file_new_alloc();
+   struct config_entry_list *entry;
+   unsigned i;
+   if (!cfg)
+      abort();
+   for (i = 0; i < sizeof(hex) / sizeof(hex[0]); i++)
+   {
+      char expected[sizeof(unsigned) * CHAR_BIT + 1];
+      size_t len = snprintf(expected, sizeof(expected), "%x", hex[i]);
+      if (config_set_hex(cfg, "hex", hex[i]) != len
+            || !(entry = config_get_entry(cfg, "hex"))
+            || entry->value_len != len || strcmp(entry->value, expected))
+         abort();
+   }
+   for (i = 0; i < sizeof(numbers) / sizeof(numbers[0]); i++)
+   {
+      size_t len = strlen(decimal[i]);
+      if (config_set_uint64(cfg, "number", numbers[i]) != len
+            || !(entry = config_get_entry(cfg, "number"))
+            || entry->value_len != len || strcmp(entry->value, decimal[i]))
+         abort();
+   }
+   for (i = 0; i <= 255; i++)
+   {
+      char expected[2];
+      expected[0] = (char)i;
+      expected[1] = '\0';
+      if (config_set_char(cfg, "byte", expected[0]) != 1
+            || !(entry = config_get_entry(cfg, "byte"))
+            || entry->value_len != strlen(expected)
+            || strcmp(entry->value, expected))
+         abort();
+   }
+   config_file_free(cfg);
+}
+
 /* config_set_string() overwriting an existing value must leave the
  * entry consistent: new bytes, matching cached length, and the
  * borrowed flag cleared so the value is freed exactly once (checked
@@ -2458,6 +2505,7 @@ int main(void)
    test_config_string_block_capacity();
    test_pooled_parse();
    test_config_file_dump_after_take_string();
+   test_config_scalar_setters();
    test_config_set_string_overwrite();
    test_config_file_dump_sort_is_side_effect_free();
    test_config_set_string_on_readonly_entry();
