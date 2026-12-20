@@ -1393,6 +1393,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_OPACITY:
+      case MUI_TEXTURE_PAUSE:
+      case MUI_TEXTURE_LOCK:
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:
       case MUI_TEXTURE_APPEARANCE:
@@ -1636,6 +1638,18 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
 #endif
 
+   if (id == MUI_TEXTURE_PAUSE)
+   {
+      for (y = 0; y < 64; y++)
+         for (x = 0; x < 64; x++)
+         {
+            int edge = MIN(x, 63 - x);
+            pixels[y * 64 + x] = y >= 9 && y < 55 && edge >= 12 && edge < 26
+                  ? 0xffffffffu : 0x00ffffffu;
+         }
+      return;
+   }
+
    /* Draw one row per horizontal band of these pixel-aligned symbols. */
    if (id == MUI_TEXTURE_FONT || id == MUI_TEXTURE_SCALE
 #ifdef HAVE_OVERLAY
@@ -1728,6 +1742,7 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 #endif
          rows = 32;
          /* fall through */
+      case MUI_TEXTURE_LOCK:
       case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
       case MUI_TEXTURE_CAMERA:
       case MUI_TEXTURE_POWER_MANAGEMENT:
@@ -1798,6 +1813,16 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                {
                   int r2 = dx * dx + dy * dy;
                   coverage += r2 < 96 * 96 && (dx < 0 || r2 >= 74 * 74);
+               }
+               else if (id == MUI_TEXTURE_LOCK)
+               {
+                  int cy = MAX(-dy - 48, 0);
+                  int r2 = dx * dx + cy * cy;
+                  int key_y = dy - 32;
+                  coverage += dy < -20 ? (r2 >= 32 * 32 && r2 < 56 * 56)
+                        : (abs(dx) < 80 && dy < 100
+                           && dx * dx + key_y * key_y >= 20 * 20
+                           && !(abs(dx) < 10 && dy >= 32 && dy < 72));
                }
                else if (id == MUI_TEXTURE_TAP)
                {
@@ -2005,6 +2030,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_LEFT_STICK:
       case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_OPACITY:
+      case MUI_TEXTURE_PAUSE:
+      case MUI_TEXTURE_LOCK:
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:
       case MUI_TEXTURE_APPEARANCE:
