@@ -2079,13 +2079,154 @@ def neo_geo_paths(system, content):
             yield circle(x, y, 8)
 
 
+def game_boy_paths(system, content):
+    def dot(x, y, r):
+        return arc(x, y, r, 0, 4, 48)[:-1]
+
+    def pad(x, y):
+        points = []
+        for _ in range(4):
+            points = [(b, -a) for a, b in points]
+            points += [(6, -6)] + arc(12, -4, 2, 3, 4) + arc(12, 4, 2, 0, 1)
+        return [(x+a, y+b) for a, b in points]
+
+    source = system.startswith("Source Code")
+    advance = "Advance" in system
+    color = system.endswith("Color")
+    reader = system.endswith("(e-Reader)")
+    if system.endswith("(Play-Yan)"):
+        if content:
+            yield (arc(57, 31, 8, 2, 3) + [(179, 23), (207, 51), (207, 88),
+                   (198, 88), (198, 100), (205, 100)] + arc(197, 224, 8, 0, 1)
+                   + [(149, 232), (147, 228), (108, 228), (106, 232)]
+                   + arc(57, 224, 8, 1, 2) + [(49, 120), (57, 120), (57, 99),
+                   (49, 99), (49, 80), (57, 80), (57, 74), (49, 74)])
+            yield box(67, 57, 122, 147, 9)
+            yield box(75, 65, 106, 131, 4)
+            yield box(78, 214, 100, 6, 3)
+        else:
+            # Hinged Advance SP with a foreshortened lower deck.
+            side = (arc(75, 37, 10, 3, 2) + arc(75, 127, 10, 2, 1)
+                    + [(85, 137), (85, 140)] + curve((79, 140), (72, 140), (67, 144), (65, 152))
+                    + [(51, 205)] + arc(61, 226, 10, 2, 1) + [(85, 236), (85, 223)])
+            yield side + mirrored(side)
+            yield box(88, 226, 80, 10)
+            yield box(80, 44, 96, 76, 9)
+            yield [(x-(y-174)*0.08, 174+(y-174)*0.9) for x, y in pad(94, 174)]
+            for x, y, r in ((146, 175, 9), (169, 168, 9), (116, 202, 6), (140, 202, 6)):
+                yield [(a, y+(b-y)*0.67) for a, b in dot(x, y, r)]
+        return
+
+    if content:
+        if reader:
+            yield box(20, 80, 216, 96)
+            for x, y, start, end in ((56, 56, 3, 4), (28, 180, 1, 0)):
+                edge = arc(228, y+(8 if start == 3 else 12), 8, start, end)
+                edge += [(236, 76 if start == 3 else 180)]
+                yield edge + mirrored(edge)
+                for col in range(22):
+                    for row in (4, 12):
+                        yield box(x+8*col, y+row, 4, 4)
+            return
+        if advance:
+            side = arc(24, 68, 4, 3, 2) + [(20, 92), (24, 92)] + arc(28, 188, 4, 2, 1)
+            yield side + mirrored(side)
+            yield box(48, 96, 160, 80, 4)
+            yield box(56, 104, 144, 64, 4)
+        elif color:
+            side = arc(56, 44, 12, 3, 2)
+            for y in range(52, 80, 6):
+                side += [(44, y-1.6)] + arc(49, y, 1.6, 3, 5) + [(44, y+1.6)]
+            yield side + [(44, 224), (212, 224)] + mirrored(side)
+            yield box(63, 91, 130, 114, 6)
+        else:
+            yield (arc(48, 36, 4, 2, 3) + arc(192, 36, 4, 3, 4)
+                   + [(196, 40)] + arc(208, 44, 4, 3, 4) + [(212, 128),
+                   (208, 128), (208, 224), (48, 224), (48, 128), (44, 128)])
+            yield box(64, 44, 128, 32, 16)
+            yield box(72, 52, 112, 16, 8)
+            yield box(64, 88, 128, 112, 4)
+            yield box(72, 96, 112, 96, 4)
+            yield [(116, 204), (140, 204), (128, 220)]
+    elif advance:
+        # The reader sits above the console and shares its upper contour.
+        side = (curve((128, 60), (54, 60), (68, 62), (60, 65))
+                + curve((26, 69), (16, 70), (13, 79), (16, 84))
+                + curve((16, 84), (10, 99), (8, 134), (8, 160))[1:]
+                + curve((8, 160), (8, 172), (20, 174), (43, 182))[1:]
+                + curve((43, 182), (57, 190), (87, 196), (128, 196))[1:])
+        if reader:
+            yield arc(108, 20, 12, 3, 2) + [(56, 16), (48, 32), (208, 32), (200, 16)] + arc(148, 20, 12, 4, 3)
+            side = [(48, 40), (56, 56), (80, 72), (80, 113)] + [(x, y+52) for x, y in side if x < 80 or y > 100]
+            yield side + mirrored(side)[1:]
+            yield box(104, 48, 48, 64, 4)
+            yield box(112, 56, 32, 24, 4)
+            yield box(112, 88, 32, 16)
+        else:
+            yield side + mirrored(side)[1:-1]
+        offset = 52 if reader else 0
+        screen = (curve((128, 75), (114, 75), (94, 77), (81, 78))
+                  + curve((81, 78), (72, 79), (69, 82), (69, 91))[1:]
+                  + curve((65, 160), (64, 170), (69, 176), (78, 178))
+                  + curve((78, 178), (95, 181.5), (111.5, 183.25), (128, 183.25))[1:])
+        yield [(x, y+offset) for x, y in screen + mirrored(screen)[1:-1]]
+        yield pad(38, 118+offset)
+        for x, y, r in ((56, 152, 4), (56, 164, 4), (204, 84, 4), (206, 122, 6), (226, 114, 6)):
+            yield dot(x, y+offset, r)
+    else:
+        if color:
+            for y, bottom, inset, radius in ((20, 240, 64, 8), (32, 128, 72, 4)):
+                side = arc(inset+radius, y+radius, radius, 3, 2)
+                side += curve((inset, bottom-14), (inset, bottom-5), (102, bottom), (128, bottom))
+                yield side + mirrored(side)[:-1]
+            for x in (112, 132):
+                yield box(x, 200, 12, 4, 2)
+        else:
+            yield (arc(72, 28, 8, 2, 3) + arc(184, 28, 8, 3, 4)
+                   + arc(156, 200, 36, 0, 1) + arc(72, 228, 8, 1, 2))
+            yield (arc(80, 36, 4, 2, 3) + arc(176, 36, 4, 3, 4)
+                   + arc(156, 96, 24, 0, 1) + arc(80, 116, 4, 1, 2))
+            for x in (106, 130):
+                yield arc(x, 201, 1.7, 0.65, 2.65) + arc(x+10, 194, 1.7, 2.65, 4.65)
+        yield pad(90, 166)
+        yield dot(152, 168, 8)
+        yield dot(176, 156, 8)
+
+    if source:
+        cy = 136 if content else (128 if advance else 76)
+        scale = (1.28 if advance or color else 1.07) if content else (1.14 if advance else 1)
+        bracket = [(88, -2), (114, -14), (114, -8), (94, 0), (114, 8), (114, 14), (88, 2)]
+        for shape in (bracket, mirrored(bracket), [(118, 20), (132, -20), (138, -20), (124, 20)]):
+            yield [(128+(x-128)*scale, cy+y*scale) for x, y in shape]
+    elif system.endswith("(Multiboot)"):
+        for shape in (box(100, 119, 38, 38), box(106, 125, 26, 26),
+                      [(118, 102), (156, 102), (156, 140), (144, 140),
+                       (144, 134), (150, 134), (150, 108), (124, 108), (124, 114), (118, 114)]):
+            yield [(128+(x-128)*0.91, 136+(y-129)*0.91) for x, y in shape] if content else shape
+    elif system.endswith("(Video)"):
+        w, h, rail, gap = (16, 24, 5, 5) if content else (32, 34, 12, 8)
+        cy = 136 if content else 128
+        side = [(128-w+rail, cy-h+gap), (128-w+rail, cy-h), (128-w, cy-h)]
+        side += [(x, 2*cy-y) for x, y in reversed(side)]
+        yield side + mirrored(side)
+        for y in (-1, 1):
+            yield box(128-w+rail, cy+2 if y > 0 else cy-h+gap+4, 2*(w-rail), h-gap-6, 0 if content else 4)
+        if not content:
+            for x in (100, 152):
+                for y in range(98, 160, 8):
+                    yield box(x, y, 4, 4)
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
                         r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
-    if system in ("SNK - Neo Geo", "SNK - Neo Geo CD",
+    if re.fullmatch(r"(?:Source Code - )?Nintendo - Game Boy(?: Color| Advance"
+                    r"(?: [(](?:Multiboot|Play-Yan|Video|e-Reader)[)])?)?", system):
+        paths = game_boy_paths(system, name.endswith("-content.png"))
+    elif system in ("SNK - Neo Geo", "SNK - Neo Geo CD",
                   "SNK - Neo Geo Pocket", "SNK - Neo Geo Pocket Color"):
         paths = neo_geo_paths(system, name.endswith("-content.png"))
     elif system in ("SEGA - NAOMI", "SEGA - NAOMI 2"):
