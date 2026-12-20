@@ -2018,11 +2018,14 @@ static bool menu_system_outline(uint32_t *p, unsigned id)
    }
    for (y = 0; y < MENU_ART_SIZE; y++)
    {
+      /* XOR the raw crossings. Only the high bit of each nibble
+       * carries into the next pixel, where it fills all four samples. */
       uint32_t parity = 0;
       for (i = 0; i < MENU_ART_SIZE; i++, p++)
       {
-         *p ^= parity;
-         parity = ((*p >> 3) & 0x11111111u) * 15u;
+         uint32_t mask = *p;
+         *p = mask ^ (((parity >> 3) & 0x11111111u) * 15u);
+         parity ^= mask;
       }
    }
    return true;

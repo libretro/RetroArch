@@ -552,7 +552,10 @@ static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
             edge = 28 - sqrt(64 - (52 - v) * (52 - v));
          else if (v > 208)
             edge = 16 - sqrt(64 - (v - 208) * (v - 208));
-         for (x = 0; x < side / 2; x++)
+         /* Skip the distance calculation across the transparent margin. */
+         for (x = 0; x < (unsigned)edge / step - 1; x++)
+            p[y * side + x] = p[(y + 1) * side - 1 - x] = 0xffffffu;
+         for (; x < side / 2; x++)
          {
             double u = (x + 0.5) * step;
             double distance = MIN(u - edge, MIN(v - 44, 216 - v));
@@ -576,27 +579,44 @@ static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
    {
       /* Square key corners before applying the source's soft edge
        * once along each axis. Retain the unfiltered previous sample. */
-      unsigned axis, weight = 30 / step;
+      unsigned weight = 30 / step;
+      unsigned width = 224 / step;
+      unsigned height = 108 / step;
+      uint32_t *base = p + (72 * side + 16) / step;
+      unsigned centre = 256 - 2 * weight;
       for (y = 124 / step; y < 176 / step; y++)
          for (x = 20 / step; x < 236 / step; x++)
             p[y * side + x] = p[y * side + x] >> 31 ? 0xffffffffu : 0xffffffu;
-      for (axis = 0; axis < 2; axis++)
+      for (y = 0; y < height; y++)
       {
-         unsigned stride = axis ? side : 1;
-         unsigned lines = (axis ? 224 : 108) / step;
-         unsigned length = (axis ? 108 : 224) / step;
-         for (y = 0; y < lines; y++)
+         uint32_t *row = base + y * side;
+         unsigned left = 0;
+         for (x = 0; x < width; x += 2)
          {
-            uint32_t *q = p + (72 * side + 16) / step + y * (axis ? 1 : side);
-            unsigned prev = 0;
-            for (x = 0; x < length; x++, q += stride)
-            {
-               unsigned a = *q >> 24;
-               unsigned sum = (prev + (q[stride] >> 24)) * weight
-                     + a * (256 - 2 * weight);
-               *q = (((sum + 128) >> 8) << 24) | 0xffffffu;
-               prev = a;
-            }
+            unsigned a = row[x] >> 24;
+            unsigned b = row[x + 1] >> 24;
+            unsigned right = row[x + 2] >> 24;
+            /* Each weighted sum including rounding fits in 16 bits.
+             * Keep the two filtered alphas together for the next pass. */
+            uint32_t sum = ((left + b) | ((a + right) << 16)) * weight
+                  + (a | (b << 16)) * centre;
+            row[x] = ((sum + 0x00800080u) >> 8) & 0x00ff00ffu;
+            left = b;
+         }
+      }
+      for (x = 0; x < width; x += 2)
+      {
+         uint32_t *q = base + x;
+         uint32_t prev = 0;
+         for (y = 0; y < height; y++, q += side)
+         {
+            uint32_t a = *q;
+            uint32_t next = y + 1 < height ? q[side] :
+                  (q[side] >> 24) | ((q[side + 1] >> 24) << 16);
+            uint32_t sum = (prev + next) * weight + a * centre + 0x00800080u;
+            q[0] = (sum << 16) | 0xffffffu;
+            q[1] = sum | 0xffffffu;
+            prev = a;
          }
       }
    }
