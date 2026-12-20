@@ -14296,14 +14296,13 @@ enum setting_desc_class
    SDESC_ACTION
 };
 
-/* setting_desc_t.desc_flags */
 /* The top two bits of setting_desc_t.value_offset: the row edits one
  * half of the packed word at that offset rather than a whole value.
  * HI is a width or an x, LO a height or a y -- the halves of
  * VIDEO_SCALE_PACK and VIDEO_POS_PACK. */
-#define SDESC_OFF_HALF_HI      0x40000000u
-#define SDESC_OFF_HALF_LO      0x80000000u
-#define SDESC_OFF_MASK         0x3fffffffu
+#define SDESC_OFF_HALF_HI      0x00400000u
+#define SDESC_OFF_HALF_LO      0x00800000u
+#define SDESC_OFF_MASK         0x003fffffu
 
 #define SDESC_FLG_HAS_RANGE    (1 << 0)
 #define SDESC_FLG_ENFORCE_MIN  (1 << 1)
@@ -14312,39 +14311,31 @@ enum setting_desc_class
  * that the imperative blocks assign the *left* handler to action_ok
  * as well; that quirk is reproduced faithfully. */
 #define SDESC_FLG_REFRESH      (1 << 3)
-#define SDESC_FLG_DEF_FUNC     (1 << 5) /* default is the return of
-                                           def_resolver(), called at
-                                           list-build time */
+#define SDESC_FLG_DEF_FUNC     (1 << 5) /* def_i indexes a default resolver */
 #define SDESC_FLG_DEF_SETTINGS (1 << 4) /* default string is a settings_t
-                                           field at def_offset, resolved at
+                                           field at def_i, resolved at
                                            list-build time */
 
 typedef struct setting_desc
 {
-   /* offsetof into settings_t, plus a SDESC_OFF_HALF_* tag in the
-    * top two bits where the row edits one half of a packed word
-    * rather than a value of its own. settings_t is nowhere near 2^30
-    * bytes, so those bits are free. */
-   uint32_t                    value_offset;
+   /* Byte offset plus the two packed-half tags. These fields are
+    * private to this translation unit and never serialized. */
+   unsigned                    value_offset : 24;
+   unsigned                    type         : 3;
+   unsigned                    ui_type      : 5;
    float                       min;
    float                       max;
    float                       step;
-   uint32_t                    def_offset;     /* with SDESC_FLG_DEF_SETTINGS:
-                                                  offsetof of the settings_t
-                                                  field holding the default */
-   int32_t                     def_i;          /* bool/int/uint default   */
-   float                       def_f;          /* float default           */
-   uint16_t                    flags;          /* SD_FLAG_*               */
-   int16_t                     offset_by;
+   /* Integer default, resolver index, string/directory capacity or path
+    * offset (into settings_t or the default/filter string pair). */
+   int32_t                     def_i;
+   float                       def_f;
    const char                 *text;          /* float format, string/dir default,
                                                  or path strings (see below) */
    get_string_representation_t repr;           /* NULL = class default    */
    msg_hash_id_t               name_enum;
    msg_hash_id_t               short_enum;
-   uint16_t                    cmd_trigger;    /* enum event_command      */
-   uint8_t                     type;           /* enum setting_desc_class */
-   uint8_t                     desc_flags;     /* SDESC_FLG_*             */
-   uint8_t                     ui_type;        /* 0 = class default       */
+   uint16_t                    flags;          /* SD_FLAG_* */
    /* SDX_* indices; 0 = class default, or none for change */
    uint8_t                     action_ok;
    uint8_t                     action_start;
@@ -14352,176 +14343,235 @@ typedef struct setting_desc
    uint8_t                     action_left;
    uint8_t                     action_right;
    uint8_t                     action_change;
-   uint8_t                     def_resolver;   /* SDESC_FLG_DEF_FUNC:
-                                                  build-time default value */
+   /* Keep the adjustment signed for negative viewport coordinates. */
+   unsigned                    cmd_trigger : 10;
+   unsigned                    desc_flags  : 6;
+   signed int                  offset_by   : 16;
 } setting_desc_t;
+
+typedef char setting_desc_settings_fit[(sizeof(settings_t) <= SDESC_OFF_MASK + 1u) ? 1 : -1];
+typedef char setting_desc_command_fits[(CMD_EVENT_ADD_TO_PLAYLIST < 1024) ? 1 : -1];
+typedef char setting_desc_ui_fits[(ST_UI_TYPE_LAST <= 32) ? 1 : -1];
+typedef char setting_desc_class_fits[(SDESC_ACTION < 8) ? 1 : -1];
+
+/* Path rows always target a full path buffer. */
+#define SDESC_PATH_OFFSET(field) ((uint32_t)offsetof(settings_t, paths.field) \
+      + 0 * sizeof(char[sizeof(((settings_t*)0)->paths.field) == PATH_MAX_LENGTH ? 1 : -1]))
 
 /* Row builders.  Field order must match setting_desc_t. */
 #define SDESC_BOOL_ROW(field, label, def, sd_flags, dflags, cmd) \
-   { (uint32_t)offsetof(settings_t, bools.field), 0.0f, 0.0f, 0.0f, 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), 0, NULL, NULL, \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_BOOL, (dflags), 0, \
-     0, 0, 0, 0, 0, 0, 0 }
+   { (uint32_t)offsetof(settings_t, bools.field), SDESC_BOOL, 0, \
+     0.0f, 0.0f, 0.0f, (int32_t)(def), 0.0f, \
+     NULL, NULL, \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     0, 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), (dflags), 0 }
 #define SDESC_BOOL_ROW_EX(field, label, def, sd_flags, dflags, cmd, ok, _repr, _start, _select, _left, _right, _uitype) \
-   { (uint32_t)offsetof(settings_t, bools.field), 0.0f, 0.0f, 0.0f, 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), 0, NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_BOOL, (dflags), (uint8_t)(_uitype), \
-     (ok), (_start), (_select), (_left), (_right), 0, 0 }
+   { (uint32_t)offsetof(settings_t, bools.field), SDESC_BOOL, (uint8_t)(_uitype), \
+     0.0f, 0.0f, 0.0f, (int32_t)(def), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), (_start), (_select), (_left), (_right), 0, \
+     (uint16_t)(cmd), (dflags), 0 }
 
 /* _CH variant: like _EX but supplies the trailing change-handler
  * slot, for toggles that repaint or reinit on change. */
 #define SDESC_BOOL_ROW_CH(field, label, def, sd_flags, dflags, cmd, ok, _repr, _start, _select, _left, _right, _uitype, chg) \
-   { (uint32_t)offsetof(settings_t, bools.field), 0.0f, 0.0f, 0.0f, 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), 0, NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_BOOL, (dflags), (uint8_t)(_uitype), \
-     (ok), (_start), (_select), (_left), (_right), (chg), 0 }
+   { (uint32_t)offsetof(settings_t, bools.field), SDESC_BOOL, (uint8_t)(_uitype), \
+     0.0f, 0.0f, 0.0f, (int32_t)(def), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), (_start), (_select), (_left), (_right), (chg), \
+     (uint16_t)(cmd), (dflags), 0 }
 
 /* _DF variant: bool default resolved by a function at build time. */
 #define SDESC_BOOL_ROW_DF(field, label, resolver, sd_flags, dflags, cmd, ok, _repr, _start, _select, _left, _right, _uitype) \
-   { (uint32_t)offsetof(settings_t, bools.field), 0.0f, 0.0f, 0.0f, 0, 0, 0.0f, \
-     (uint16_t)(sd_flags), 0, NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_BOOL, ((dflags) | SDESC_FLG_DEF_FUNC), (uint8_t)(_uitype), \
-     (ok), (_start), (_select), (_left), (_right), 0, (resolver) }
+   { (uint32_t)offsetof(settings_t, bools.field), SDESC_BOOL, (uint8_t)(_uitype), \
+     0.0f, 0.0f, 0.0f, (resolver), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), (_start), (_select), (_left), (_right), 0, \
+     (uint16_t)(cmd), ((dflags) | SDESC_FLG_DEF_FUNC), 0 }
 
 /* _LV variants take the label and value enums as separate tokens for
  * the few registrations whose pair is mismatched. */
 #define SDESC_BOOL_ROW_LV(field, label, value, def, sd_flags, dflags, cmd) \
-   { (uint32_t)offsetof(settings_t, bools.field), 0.0f, 0.0f, 0.0f, 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), 0, NULL, NULL, \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##value, (uint16_t)(cmd), SDESC_BOOL, (dflags), 0, \
-     0, 0, 0, 0, 0, 0, 0 }
+   { (uint32_t)offsetof(settings_t, bools.field), SDESC_BOOL, 0, \
+     0.0f, 0.0f, 0.0f, (int32_t)(def), 0.0f, \
+     NULL, NULL, \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##value, (uint16_t)(sd_flags), \
+     0, 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), (dflags), 0 }
 #define SDESC_FLOAT_ROW_LV(field, label, value, def, _rounding, sd_flags, dflags, cmd) \
-   { (uint32_t)offsetof(settings_t, floats.field), 0.0f, 0.0f, 0.0f, 0, 0, (float)(def), \
-     (uint16_t)(sd_flags), 0, (_rounding), NULL, \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##value, (uint16_t)(cmd), SDESC_FLOAT, (dflags), 0, \
-     0, 0, 0, 0, 0, 0, 0 }
+   { (uint32_t)offsetof(settings_t, floats.field), SDESC_FLOAT, 0, \
+     0.0f, 0.0f, 0.0f, 0, (float)(def), \
+     (_rounding), NULL, \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##value, (uint16_t)(sd_flags), \
+     0, 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), (dflags), 0 }
 #define SDESC_STRING_ROW_LV(field, label, value, def, sd_flags, cmd, ok, _repr, _start, _select, _left, _right, _uitype) \
-   { (uint32_t)offsetof(settings_t, arrays.field), 0.0f, 0.0f, 0.0f, 0, (int32_t)sizeof(((settings_t*)0)->arrays.field), 0.0f, \
-     (uint16_t)(sd_flags), 0, (def), (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##value, (uint16_t)(cmd), SDESC_STRING, 0, (uint8_t)(_uitype), \
-     (ok), (_start), (_select), (_left), (_right), 0, 0 }
+   { (uint32_t)offsetof(settings_t, arrays.field), SDESC_STRING, (uint8_t)(_uitype), \
+     0.0f, 0.0f, 0.0f, (int32_t)sizeof(((settings_t*)0)->arrays.field), 0.0f, \
+     (def), (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##value, (uint16_t)(sd_flags), \
+     (ok), (_start), (_select), (_left), (_right), 0, \
+     (uint16_t)(cmd), 0, 0 }
 #define SDESC_ACTION_ROW_LV(label, value, sd_flags, ok, _repr, cmd) \
-   { 0, 0.0f, 0.0f, 0.0f, 0, 0, 0.0f, \
-     (uint16_t)(sd_flags), 0, NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##value, (uint16_t)(cmd), SDESC_ACTION, 0, 0, \
-     (ok), 0, 0, 0, 0, 0, 0 }
+   { 0, SDESC_ACTION, 0, \
+     0.0f, 0.0f, 0.0f, 0, 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##value, (uint16_t)(sd_flags), \
+     (ok), 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), 0, 0 }
 
 /* String rows whose value target lives in settings_t.paths rather
  * than settings_t.arrays (streaming title/url and friends). */
 #define SDESC_STRING_ROW_P(field, label, def, sd_flags, cmd, ok, _repr, _start, _select, _left, _right, _uitype) \
-   { (uint32_t)offsetof(settings_t, paths.field), 0.0f, 0.0f, 0.0f, 0, (int32_t)sizeof(((settings_t*)0)->paths.field), 0.0f, \
-     (uint16_t)(sd_flags), 0, (def), (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_STRING, 0, (uint8_t)(_uitype), \
-     (ok), (_start), (_select), (_left), (_right), 0, 0 }
+   { (uint32_t)offsetof(settings_t, paths.field), SDESC_STRING, (uint8_t)(_uitype), \
+     0.0f, 0.0f, 0.0f, (int32_t)sizeof(((settings_t*)0)->paths.field), 0.0f, \
+     (def), (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), (_start), (_select), (_left), (_right), 0, \
+     (uint16_t)(cmd), 0, 0 }
 
 #define SDESC_UINT_ROW(field, label, def, sd_flags, dflags, cmd, _min, _max, _step, offby, ok, _repr) \
-   { (uint32_t)offsetof(settings_t, uints.field), (float)(_min), (float)(_max), (float)(_step), 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), (int16_t)(offby), NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_UINT, (dflags), 0, \
-     (ok), 0, 0, 0, 0, 0, 0 }
+   { (uint32_t)offsetof(settings_t, uints.field), SDESC_UINT, 0, \
+     (float)(_min), (float)(_max), (float)(_step), (int32_t)(def), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), (dflags), (int16_t)(offby) }
 
 #define SDESC_INT_ROW(field, label, def, sd_flags, dflags, cmd, _min, _max, _step, offby, ok, _repr) \
-   { (uint32_t)offsetof(settings_t, ints.field), (float)(_min), (float)(_max), (float)(_step), 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), (int16_t)(offby), NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_INT, (dflags), 0, \
-     (ok), 0, 0, 0, 0, 0, 0 }
+   { (uint32_t)offsetof(settings_t, ints.field), SDESC_INT, 0, \
+     (float)(_min), (float)(_max), (float)(_step), (int32_t)(def), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), (dflags), (int16_t)(offby) }
 
 #define SDESC_FLOAT_ROW(field, label, def, _rounding, sd_flags, dflags, cmd, _min, _max, _step, ok, _repr) \
-   { (uint32_t)offsetof(settings_t, floats.field), (float)(_min), (float)(_max), (float)(_step), 0, 0, (float)(def), \
-     (uint16_t)(sd_flags), 0, (_rounding), (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_FLOAT, (dflags), 0, \
-     (ok), 0, 0, 0, 0, 0, 0 }
+   { (uint32_t)offsetof(settings_t, floats.field), SDESC_FLOAT, 0, \
+     (float)(_min), (float)(_max), (float)(_step), 0, (float)(def), \
+     (_rounding), (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), (dflags), 0 }
 
 #define SDESC_ACTION_ROW(label) \
-   { 0, 0.0f, 0.0f, 0.0f, 0, 0, 0.0f, \
-     0, 0, NULL, NULL, \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, 0, SDESC_ACTION, 0, 0, \
-     0, 0, 0, 0, 0, 0, 0 }
+   { 0, SDESC_ACTION, 0, \
+     0.0f, 0.0f, 0.0f, 0, 0.0f, \
+     NULL, NULL, \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, 0, \
+     0, 0, 0, 0, 0, 0, \
+     0, 0, 0 }
 #define SDESC_ACTION_ROW_EX(label, sd_flags, ok, _repr, cmd) \
-   { 0, 0.0f, 0.0f, 0.0f, 0, 0, 0.0f, \
-     (uint16_t)(sd_flags), 0, NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_ACTION, 0, 0, \
-     (ok), 0, 0, 0, 0, 0, 0 }
+   { 0, SDESC_ACTION, 0, \
+     0.0f, 0.0f, 0.0f, 0, 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), 0, 0 }
 
 /* _EX variants add action_start / action_select / ui_type overrides
  * (0 / NULL keeps the class default). */
 #define SDESC_UINT_ROW_EX(field, label, def, sd_flags, dflags, cmd, _min, _max, _step, offby, ok, _repr, _start, _select, _left, _right, _uitype) \
    SDESC_UINT_ROW_AT_EX(offsetof(settings_t, uints.field), label, def, sd_flags, dflags, cmd, _min, _max, _step, offby, ok, _repr, _start, _select, _left, _right, _uitype)
 #define SDESC_INT_ROW_EX(field, label, def, sd_flags, dflags, cmd, _min, _max, _step, offby, ok, _repr, _start, _select, _left, _right, _uitype) \
-   { (uint32_t)offsetof(settings_t, ints.field), (float)(_min), (float)(_max), (float)(_step), 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), (int16_t)(offby), NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_INT, (dflags), (uint8_t)(_uitype), \
-     (ok), (_start), (_select), (_left), (_right), 0, 0 }
+   { (uint32_t)offsetof(settings_t, ints.field), SDESC_INT, (uint8_t)(_uitype), \
+     (float)(_min), (float)(_max), (float)(_step), (int32_t)(def), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), (_start), (_select), (_left), (_right), 0, \
+     (uint16_t)(cmd), (dflags), (int16_t)(offby) }
 
 /* _AT variants take the settings_t offset expression directly, for
  * value targets that are inside settings_t but not under the plain
  * bools/ints/uints/floats structs (e.g. video_vp_custom members). */
 #define SDESC_UINT_ROW_AT_EX(offs, label, def, sd_flags, dflags, cmd, _min, _max, _step, offby, ok, _repr, _start, _select, _left, _right, _uitype) \
-   { (uint32_t)(offs), (float)(_min), (float)(_max), (float)(_step), 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), (int16_t)(offby), NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_UINT, (dflags), (uint8_t)(_uitype), \
-     (ok), (_start), (_select), (_left), (_right), 0, 0 }
+   { (uint32_t)(offs), SDESC_UINT, (uint8_t)(_uitype), \
+     (float)(_min), (float)(_max), (float)(_step), (int32_t)(def), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), (_start), (_select), (_left), (_right), 0, \
+     (uint16_t)(cmd), (dflags), (int16_t)(offby) }
 
 /* _CH variant: UINT with a change handler in the trailing slot. */
 #define SDESC_UINT_ROW_CH(field, label, def, sd_flags, dflags, cmd, _min, _max, _step, offby, ok, _repr, _uitype, chg) \
-   { (uint32_t)offsetof(settings_t, uints.field), (float)(_min), (float)(_max), (float)(_step), 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), (int16_t)(offby), NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_UINT, (dflags), (uint8_t)(_uitype), \
-     (ok), 0, 0, 0, 0, (chg), 0 }
+   { (uint32_t)offsetof(settings_t, uints.field), SDESC_UINT, (uint8_t)(_uitype), \
+     (float)(_min), (float)(_max), (float)(_step), (int32_t)(def), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), 0, 0, 0, 0, (chg), \
+     (uint16_t)(cmd), (dflags), (int16_t)(offby) }
 
 /* _DF variant: default is resolved by a function at build time
  * (SDESC_FLG_DEF_FUNC), for the settings whose default depends on
  * frontend-provided values. */
 #define SDESC_UINT_ROW_DF(field, label, resolver, sd_flags, dflags, cmd, _min, _max, _step, offby, ok, _repr, _uitype) \
-   { (uint32_t)offsetof(settings_t, uints.field), (float)(_min), (float)(_max), (float)(_step), 0, 0, 0.0f, \
-     (uint16_t)(sd_flags), (int16_t)(offby), NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_UINT, ((dflags) | SDESC_FLG_DEF_FUNC), (uint8_t)(_uitype), \
-     (ok), 0, 0, 0, 0, 0, (resolver) }
+   { (uint32_t)offsetof(settings_t, uints.field), SDESC_UINT, (uint8_t)(_uitype), \
+     (float)(_min), (float)(_max), (float)(_step), (resolver), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), ((dflags) | SDESC_FLG_DEF_FUNC), (int16_t)(offby) }
 
 #define SDESC_INT_ROW_AT(offs, label, def, sd_flags, dflags, cmd, _min, _max, _step, offby, ok, _repr) \
-   { (uint32_t)(offs), (float)(_min), (float)(_max), (float)(_step), 0, (int32_t)(def), 0.0f, \
-     (uint16_t)(sd_flags), (int16_t)(offby), NULL, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_INT, (dflags), 0, \
-     (ok), 0, 0, 0, 0, 0, 0 }
+   { (uint32_t)(offs), SDESC_INT, 0, \
+     (float)(_min), (float)(_max), (float)(_step), (int32_t)(def), 0.0f, \
+     NULL, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), (dflags), (int16_t)(offby) }
 
 #define SDESC_FLOAT_ROW_EX(field, label, def, _rounding, sd_flags, dflags, cmd, _min, _max, _step, ok, _repr, _start, _select, _left, _right, _uitype) \
-   { (uint32_t)offsetof(settings_t, floats.field), (float)(_min), (float)(_max), (float)(_step), 0, 0, (float)(def), \
-     (uint16_t)(sd_flags), 0, (_rounding), (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_FLOAT, (dflags), (uint8_t)(_uitype), \
-     (ok), (_start), (_select), (_left), (_right), 0, 0 }
+   { (uint32_t)offsetof(settings_t, floats.field), SDESC_FLOAT, (uint8_t)(_uitype), \
+     (float)(_min), (float)(_max), (float)(_step), 0, (float)(def), \
+     (_rounding), (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), (_start), (_select), (_left), (_right), 0, \
+     (uint16_t)(cmd), (dflags), 0 }
 
 /* String rows: value target is a char array inside settings_t;
  * def_i carries the buffer size and the text slot carries the
  * default string (see the field comment). */
 #define SDESC_STRING_ROW(field, label, def, sd_flags, cmd, ok, _repr, _start, _select, _left, _right, _uitype) \
-   { (uint32_t)offsetof(settings_t, arrays.field), 0.0f, 0.0f, 0.0f, 0, (int32_t)sizeof(((settings_t*)0)->arrays.field), 0.0f, \
-     (uint16_t)(sd_flags), 0, (def), (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_STRING, 0, (uint8_t)(_uitype), \
-     (ok), (_start), (_select), (_left), (_right), 0, 0 }
+   { (uint32_t)offsetof(settings_t, arrays.field), SDESC_STRING, (uint8_t)(_uitype), \
+     0.0f, 0.0f, 0.0f, (int32_t)sizeof(((settings_t*)0)->arrays.field), 0.0f, \
+     (def), (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     (ok), (_start), (_select), (_left), (_right), 0, \
+     (uint16_t)(cmd), 0, 0 }
 
 /* Literal path defaults and extension filters share a pair of adjacent
  * strings. sizeof(def) includes the terminator and gives the filter offset.
  * For _DS rows the default comes from settings_t, so text holds only
- * the filter and def_offset remains the offset into settings_t. */
+ * the filter and def_i holds the offset into settings_t. */
 #define SDESC_PATH_ROW(field, label, def, sd_flags, cmd, vals, _repr, _uitype) \
-   { (uint32_t)offsetof(settings_t, paths.field), 0.0f, 0.0f, 0.0f, sizeof(def), (int32_t)sizeof(((settings_t*)0)->paths.field), 0.0f, \
-     (uint16_t)(sd_flags), 0, def "\0" vals, (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_PATH, 0, (uint8_t)(_uitype), \
-     0, 0, 0, 0, 0, 0, 0 }
+   { SDESC_PATH_OFFSET(field), SDESC_PATH, (uint8_t)(_uitype), \
+     0.0f, 0.0f, 0.0f, (int32_t)sizeof(def), 0.0f, \
+     def "\0" vals, (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     0, 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), 0, 0 }
 #define SDESC_PATH_ROW_DS(field, label, def_field, sd_flags, cmd, vals, _repr, _uitype) \
-   { (uint32_t)offsetof(settings_t, paths.field), 0.0f, 0.0f, 0.0f, (uint32_t)offsetof(settings_t, paths.def_field), (int32_t)sizeof(((settings_t*)0)->paths.field), 0.0f, \
-     (uint16_t)(sd_flags), 0, (vals), (_repr), \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_PATH, SDESC_FLG_DEF_SETTINGS, (uint8_t)(_uitype), \
-     0, 0, 0, 0, 0, 0, 0 }
+   { SDESC_PATH_OFFSET(field), SDESC_PATH, (uint8_t)(_uitype), \
+     0.0f, 0.0f, 0.0f, (int32_t)offsetof(settings_t, paths.def_field), 0.0f, \
+     (vals), (_repr), \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     0, 0, 0, 0, 0, 0, \
+     (uint16_t)(cmd), SDESC_FLG_DEF_SETTINGS, 0 }
 
 /* Directory rows: like path rows.  Defaults are address constants
  * such as g_defaults.dirs[x], legal in static initializers, carried
  * in the text slot.  The def files' empty label is not stored. */
 #define SDESC_DIR_ROW(field, label, def, empty_label, sd_flags, cmd, _start) \
-   { (uint32_t)offsetof(settings_t, paths.field), 0.0f, 0.0f, 0.0f, 0, (int32_t)sizeof(((settings_t*)0)->paths.field), 0.0f, \
-     (uint16_t)(sd_flags), 0, (def), NULL, \
-     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(cmd), SDESC_DIR, 0, 0, \
-     0, (_start), 0, 0, 0, 0, 0 }
+   { (uint32_t)offsetof(settings_t, paths.field), SDESC_DIR, 0, \
+     0.0f, 0.0f, 0.0f, (int32_t)sizeof(((settings_t*)0)->paths.field), 0.0f, \
+     (def), NULL, \
+     (msg_hash_id_t)MENU_ENUM_LABEL_##label, (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_##label, (uint16_t)(sd_flags), \
+     0, (_start), 0, 0, 0, 0, \
+     (uint16_t)(cmd), 0, 0 }
 
 #define SDESC_RANGE_MINMAX \
    (SDESC_FLG_HAS_RANGE | SDESC_FLG_ENFORCE_MIN | SDESC_FLG_ENFORCE_MAX)
@@ -14627,9 +14677,9 @@ static void settings_list_add_desc(
             : 0;
       void *target            = (void*)((uint8_t*)settings + offs);
       int32_t eff_def_i       = (d->desc_flags & SDESC_FLG_DEF_FUNC)
-                                 && d->def_resolver
+                                 && d->def_i
                               ? ((int32_t (*)(void))
-                                 setting_desc_handlers[d->def_resolver])()
+                                 setting_desc_handlers[d->def_i])()
                               : d->def_i;
 
       switch (d->type)
@@ -14723,11 +14773,11 @@ static void settings_list_add_desc(
             CONFIG_PATH(
                   list, list_info,
                   (char*)settings + (d->value_offset & SDESC_OFF_MASK),
-                  (size_t)d->def_i,
+                  PATH_MAX_LENGTH,
                   d->name_enum,
                   d->short_enum,
                   (d->desc_flags & SDESC_FLG_DEF_SETTINGS)
-                        ? (const char*)settings + d->def_offset
+                        ? (const char*)settings + d->def_i
                         : d->text,
                   group_info,
                   subgroup_info,
@@ -14813,7 +14863,7 @@ static void settings_list_add_desc(
       if (d->type == SDESC_PATH && d->text)
       {
          const char *filter = (d->desc_flags & SDESC_FLG_DEF_SETTINGS)
-               ? d->text : d->text + d->def_offset;
+               ? d->text : d->text + d->def_i;
          MENU_SETTINGS_LIST_CURRENT_ADD_VALUES(list, list_info, filter);
       }
       if (d->name_enum == MENU_ENUM_LABEL_VIDEO_RECORD_FIFO_FRAMES)
