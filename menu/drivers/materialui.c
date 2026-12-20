@@ -326,6 +326,7 @@ enum
 #ifdef HAVE_NETWORKING
    MUI_TEXTURE_NETWORK,
 #endif
+   MUI_TEXTURE_USER_INTERFACE,
    MUI_TEXTURE_ONSCREEN_DISPLAY,
    MUI_TEXTURE_ONSCREEN_NOTIFICATIONS,
    MUI_TEXTURE_ONSCREEN_OVERLAY,
@@ -2492,6 +2493,8 @@ static const char *materialui_texture_path(unsigned id)
       case MUI_TEXTURE_NETWORK:
          return "network.png";
 #endif
+      case MUI_TEXTURE_USER_INTERFACE:
+         return "user_interface.png";
       case MUI_TEXTURE_ONSCREEN_DISPLAY:
          return "onscreen_display.png";
       case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
@@ -4213,7 +4216,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
    {
       case MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE:
-         return MUI_TEXTURE_SETTINGS;
+         return MUI_TEXTURE_USER_INTERFACE;
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY:
          return MUI_TEXTURE_ONSCREEN_DISPLAY;
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
@@ -16015,6 +16018,11 @@ static void materialui_list_insert(void *userdata,
             }
             /* TODO/FIXME - all this should go away and be refactored so that we don't have to do
              * all this manually inside this menu driver */
+            else if (string_is_equal(label, MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_USER_INTERFACE;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
             else if (string_is_equal(label, MENU_ENUM_LABEL_ONSCREEN_DISPLAY_SETTINGS_STR))
             {
                node->icon_texture_index = MUI_TEXTURE_ONSCREEN_DISPLAY;
@@ -16063,7 +16071,6 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_CLOUD_SYNC_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_LOGGING_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_AI_SERVICE_SETTINGS_STR)
 #ifdef HAVE_SMBCLIENT
                   || string_is_equal(label, MENU_ENUM_LABEL_SMB_CLIENT_SETTINGS_STR)
