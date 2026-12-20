@@ -1638,6 +1638,40 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
 #endif
 
+   if (id == MUI_TEXTURE_LOCK)
+   {
+      mui_icon_category_clear(pixels);
+      /* Mirror the shackle and keyhole. The rectangular body only
+       * needs coverage sampling where it intersects the keyhole. */
+      for (y = 6; y < 57; y++)
+      {
+         bool arch = y < 27;
+         uint32_t *row = pixels + y * 64;
+         if (!arch)
+         {
+            memset(row + 12, 0xff, 40 * sizeof(*row));
+            if (y < 35 || y >= 50)
+               continue;
+         }
+         for (x = arch ? 18 : 27; x < 32; x++)
+         {
+            unsigned coverage = 0;
+            int sx, sy;
+            for (sy = 1; sy < 4; sy += 2)
+               for (sx = 1; sx < 4; sx += 2)
+               {
+                  int dx = 4 * x + sx - 128;
+                  int dy = arch ? MAX(80 - 4 * y - sy, 0) : 4 * y + sy - 160;
+                  int r2 = dx * dx + dy * dy;
+                  coverage += arch ? (r2 >= 32 * 32 && r2 < 56 * 56)
+                        : (r2 >= 20 * 20 && !(dx > -10 && dy >= 0));
+               }
+            row[x] = row[63 - x] = 0x00ffffffu | ((coverage * 255 / 4) << 24);
+         }
+      }
+      return;
+   }
+
    if (id == MUI_TEXTURE_PAUSE)
    {
       mui_icon_category_clear(pixels);
@@ -1761,7 +1795,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 #endif
          rows = 32;
          /* fall through */
-      case MUI_TEXTURE_LOCK:
       case MUI_TEXTURE_ONSCREEN_NOTIFICATIONS:
       case MUI_TEXTURE_CAMERA:
       case MUI_TEXTURE_POWER_MANAGEMENT:
@@ -1832,16 +1865,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                {
                   int r2 = dx * dx + dy * dy;
                   coverage += r2 < 96 * 96 && (dx < 0 || r2 >= 74 * 74);
-               }
-               else if (id == MUI_TEXTURE_LOCK)
-               {
-                  int cy = MAX(-dy - 48, 0);
-                  int r2 = dx * dx + cy * cy;
-                  int key_y = dy - 32;
-                  coverage += dy < -20 ? (r2 >= 32 * 32 && r2 < 56 * 56)
-                        : (abs(dx) < 80 && dy < 100
-                           && dx * dx + key_y * key_y >= 20 * 20
-                           && !(abs(dx) < 10 && dy >= 32 && dy < 72));
                }
                else if (id == MUI_TEXTURE_TAP)
                {
