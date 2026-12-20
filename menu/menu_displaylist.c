@@ -3693,13 +3693,17 @@ static const char *menu_displaylist_lend_copy(
    return menu_displaylist_lend_copy_len(cursor, s, strlen(s));
 }
 
-/* A fallback row is copied by the list. Only measure a callback's
- * output when the setting region actually keeps it. */
-static VIDEO_NOINLINE void menu_displaylist_lend_repr(const char *row)
+/* Formatters normally return the stored length. Truncated snprintf
+ * output and callbacks that return a status need the actual length. */
+static VIDEO_NOINLINE void menu_displaylist_lend_repr(const char *row, size_t len)
 {
    menu_displaylist_lend_cursor_t *cursor = &menu_displaylist_setting_lend;
    if (row == cursor->base + cursor->used)
-      menu_displaylist_lend_commit(cursor, row, strlen(row));
+   {
+      if (len >= NAME_MAX_LENGTH || row[len])
+         len = strlen(row);
+      menu_displaylist_lend_commit(cursor, row, len);
+   }
 }
 
 /* Repeated float addition can produce a different row count from division.
@@ -21237,8 +21241,8 @@ static bool menu_displaylist_ctl_internal(
                                  {
                                     menu_displaylist_copy_option(setting->value.target.string,
                                           setting->size, p, len);
-                                    setting->actions->repr(setting, row, capacity);
-                                    menu_displaylist_lend_repr(row);
+                                    menu_displaylist_lend_repr(row,
+                                          setting->actions->repr(setting, row, capacity));
                                  }
                                  else
                                  {
@@ -21333,6 +21337,7 @@ static bool menu_displaylist_ctl_internal(
                                  {
                                     char *row = menu_displaylist_lend_room(
                                           &menu_displaylist_setting_lend, val_s, sizeof(val_s));
+                                    size_t len = 0;
                                     if (is_uint)
                                     {
                                        if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
@@ -21382,7 +21387,7 @@ static bool menu_displaylist_ctl_internal(
                                        {
                                           if (val > 0 && !input_config_get_keyboard_display_name(val - 1))
                                              continue;
-                                          menu_setting_keyboard_index_name(val, row, sizeof(val_s));
+                                          len = menu_setting_keyboard_index_name(val, row, sizeof(val_s));
                                        }
                                        setting_uint_set(setting, val);
                                     }
@@ -21390,8 +21395,8 @@ static bool menu_displaylist_ctl_internal(
                                        setting_int_set(setting, val);
 
                                     if (!keyboard || val == orig_value)
-                                       setting->actions->repr(setting, row, sizeof(val_s));
-                                    menu_displaylist_lend_repr(row);
+                                       len = setting->actions->repr(setting, row, sizeof(val_s));
+                                    menu_displaylist_lend_repr(row, len);
                                     label = row;
                                  }
 
@@ -21445,8 +21450,8 @@ static bool menu_displaylist_ctl_internal(
                                     row = menu_displaylist_lend_room(
                                           &menu_displaylist_setting_lend, val_s, sizeof(val_s));
                                     *setting->value.target.fraction = i;
-                                    setting->actions->repr(setting, row, sizeof(val_s));
-                                    menu_displaylist_lend_repr(row);
+                                    menu_displaylist_lend_repr(row,
+                                          setting->actions->repr(setting, row, sizeof(val_s)));
                                  }
                                  else
                                     row = menu_displaylist_lend_float(val_s, i);
