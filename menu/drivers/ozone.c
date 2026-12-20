@@ -7071,7 +7071,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
             : (ozone_node_t*)list->list[i].userdata;
       menu_entry_t *entry = &ozone->draw_entry.entry;
       gfx_animation_ctx_ticker_smooth_t ticker;
-      char label[NAME_MAX_LENGTH];
+      const char *label;
       unsigned text_offset = 0;
       int y;
       int height;
@@ -7170,6 +7170,16 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
                (unsigned)(x + width - padding - 10 * ozone->last_scale_factor),
                (unsigned)(y + height / 2 + 7 * ozone->last_scale_factor), mymat);
       }
+      /* Cover rows use the ordinary entry label buffer for scrolling
+       * text. Each line is drawn before the next ticker reuses it. */
+      ticker.font_scale = 1.0f;
+      ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
+      ticker.spacer = NULL;
+      ticker.x_offset = &text_offset;
+      ticker.dst_str_width = NULL;
+      ticker.field_width = text_width;
+      ticker.dst_str = ozone->draw_entry.rich_label;
+      ticker.dst_str_len = sizeof(ozone->draw_entry.rich_label);
       if (!title_visible)
       {
          if (node->cover)
@@ -7179,19 +7189,13 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       {
          bool smooth = (video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) != 0;
          ticker.font = ozone->fonts.entries_label.font;
-         ticker.font_scale = 1.0f;
          ticker.idx = ozone_cover_ticker_index(node->cover, p_anim,
                ozone->fonts.entries_label.glyph_width, text_width,
                title_selected, smooth);
          /* Keep character-paced steps while fitting proportional glyphs. */
          if (!smooth)
             ticker.idx *= ozone->fonts.entries_label.glyph_width;
-         ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-         ticker.spacer = NULL;
-         ticker.x_offset = &text_offset;
-         ticker.dst_str_width = NULL;
          ticker.selected = title_selected;
-         ticker.field_width = text_width;
          if (old_list)
          {
             entry = &ozone->entries_old[i].entry;
@@ -7199,16 +7203,13 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
          }
          else
             ticker.src_str = ozone_cover_title(entry, list, i);
-         ticker.dst_str = label;
-         ticker.dst_str_len = sizeof(label);
-         gfx_animation_ticker_smooth(&ticker);
-      }
-      if (title_visible)
+         gfx_animation_ticker_smooth_view(&ticker, &label);
          gfx_display_draw_text(ozone->fonts.entries_label.font, label,
                x + box_width + padding * 2 + text_offset,
                text_top + ozone->fonts.entries_label.line_height / 2
                      + ozone->fonts.entries_label.line_centre_offset,
                video_dims, color, TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
+      }
       if (sublabel_lines)
       {
          char *line = sublabel;
@@ -7225,18 +7226,10 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
             {
                text_offset = 0;
                ticker.font = ozone->fonts.entries_sublabel.font;
-               ticker.font_scale = 1.0f;
                ticker.idx = p_anim->ticker_pixel_idx;
-               ticker.type_enum = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-               ticker.spacer = NULL;
-               ticker.x_offset = &text_offset;
-               ticker.dst_str_width = NULL;
                ticker.selected = false;
-               ticker.field_width = text_width;
                ticker.src_str = line;
-               ticker.dst_str = label;
-               ticker.dst_str_len = sizeof(label);
-               gfx_animation_ticker_smooth(&ticker);
+               gfx_animation_ticker_smooth_view(&ticker, &label);
                gfx_display_draw_text(ozone->fonts.entries_sublabel.font, label,
                      x + box_width + padding * 2,
                      line_top + ozone->fonts.entries_sublabel.line_height / 2
