@@ -1879,23 +1879,20 @@ static size_t setting_get_string_representation_int_gpu_index(
       rarch_setting_t *setting,
       char *s, size_t len)
 {
-   size_t _len = 0;
-   if (setting)
+   struct string_list *list;
+   int index;
+   if (!setting)
+      return 0;
+   list = video_driver_get_gpu_api_devices(video_context_driver_get_api());
+   index = *setting->value.target.integer;
+   if (list && index >= 0 && (size_t)index < list->size
+         && list->elems[index].data && *list->elems[index].data)
    {
-      struct string_list *list = video_driver_get_gpu_api_devices(video_context_driver_get_api());
-      int index                = *setting->value.target.integer;
-      _len = snprintf(s, len, "%d", index);
-      if (      list
-            && (index >= 0)
-            && (index < (int)list->size)
-            && list->elems[index].data
-            && *list->elems[index].data)
-      {
-         _len += strlcpy_lit(s + _len, " - ", len - _len);
-         _len += strlcpy(s + _len, list->elems[index].data, len - _len);
-      }
+      size_t n = setting_format_unit(s, len, (unsigned)index, " - ", false);
+      const char *name = list->elems[index].data;
+      return n + (n < len ? strlcpy(s + n, name, len - n) : strlen(name));
    }
-   return _len;
+   return setting_format_int(s, len, index);
 }
 
 static size_t setting_get_string_representation_int(
@@ -7851,54 +7848,38 @@ static size_t setting_get_string_representation_uint_video_monitor_index(
    return strlcpy_lit(s, "0 (Auto)", len);
 }
 
+static VIDEO_NOINLINE size_t setting_format_viewport_dimension(
+      rarch_setting_t *setting, char *s, size_t len, bool height)
+{
+   const struct retro_game_geometry *geom;
+   unsigned value, base;
+   size_t n;
+   if (!setting)
+      return 0;
+   geom  = &video_state_get_ptr()->av_info.geometry;
+   value = setting_uint_get(setting);
+   if (retroarch_get_rotation() & 1)
+      height = !height;
+   base = height ? geom->base_height : geom->base_width;
+   if (!geom->base_width || !geom->base_height || value % base)
+      return setting_format_uint(s, len, value);
+
+   n = setting_format_unit(s, len, value, " (", false);
+   if (n >= len)
+      return n + setting_format_unit(NULL, 0, value / base, "x)", false);
+   return n + setting_format_unit(s + n, len - n, value / base, "x)", false);
+}
+
 static size_t setting_get_string_representation_uint_custom_vp_width(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   size_t _len;
-   unsigned v;
-   struct retro_game_geometry  *geom    = NULL;
-   video_driver_state_t *video_st       = video_state_get_ptr();
-   struct retro_system_av_info *av_info = &video_st->av_info;
-   unsigned int rotation                = retroarch_get_rotation();
-   if (!setting || !av_info)
-      return 0;
-   geom    = (struct retro_game_geometry*)&av_info->geometry;
-   v       = setting_uint_get(setting);
-   _len    = snprintf(s, len, "%u", v);
-   if (!geom->base_width || !geom->base_height)
-      return _len;
-   if (!(rotation % 2) && (v % geom->base_width == 0))
-      _len += snprintf(s + _len, len - _len, " (%ux)",
-            v / geom->base_width);
-   else if ((rotation % 2) && (v % geom->base_height == 0))
-      _len += snprintf(s + _len, len - _len, " (%ux)",
-            v / geom->base_height);
-   return _len;
+   return setting_format_viewport_dimension(setting, s, len, false);
 }
 
 static size_t setting_get_string_representation_uint_custom_vp_height(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   size_t _len;
-   unsigned v;
-   struct retro_game_geometry  *geom    = NULL;
-   video_driver_state_t *video_st       = video_state_get_ptr();
-   struct retro_system_av_info *av_info = &video_st->av_info;
-   unsigned int rotation                = retroarch_get_rotation();
-   if (!setting || !av_info)
-      return 0;
-   geom    = (struct retro_game_geometry*)&av_info->geometry;
-   v       = setting_uint_get(setting);
-   _len    = snprintf(s, len, "%u", v);
-   if (!geom->base_width || !geom->base_height)
-      return _len;
-   if (!(rotation % 2) && (v % geom->base_height == 0))
-      _len += snprintf(s + _len, len - _len, " (%ux)",
-            v / geom->base_height);
-   else  if ((rotation % 2) && (v % geom->base_width == 0))
-      _len += snprintf(s + _len, len - _len, " (%ux)",
-            v / geom->base_width);
-   return _len;
+   return setting_format_viewport_dimension(setting, s, len, true);
 }
 
 #ifdef HAVE_ASIO
@@ -7937,32 +7918,28 @@ static size_t setting_get_string_representation_uint_audio_asio_output_channel(
 static size_t setting_get_string_representation_uint_audio_wasapi_sh_buffer_length(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   size_t _len;
+   enum msg_hash_enums label;
+   unsigned value;
    settings_t *settings = config_get_ptr();
    if (!setting || !settings)
       return 0;
-   _len = snprintf(s, len, "%u (", *setting->value.target.integer);
+   value = (unsigned)*setting->value.target.integer;
    switch (*setting->value.target.integer)
    {
       case WASAPI_SH_BUFFER_AUDIO_LATENCY:
-         _len += strlcpy(s + _len,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_AUDIO_LATENCY), len - _len);
+         label = MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_AUDIO_LATENCY;
          break;
       case WASAPI_SH_BUFFER_DEVICE_PERIOD:
-         _len += strlcpy(s + _len,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_DEVICE_PERIOD), len - _len);
+         label = MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_DEVICE_PERIOD;
          break;
       case WASAPI_SH_BUFFER_CLIENT_BUFFER:
-         _len += strlcpy(s + _len,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_CLIENT_BUFFER), len - _len);
+         label = MENU_ENUM_LABEL_VALUE_WASAPI_SH_BUFFER_CLIENT_BUFFER;
          break;
       default:
-         _len += snprintf(s + _len, len - _len, "%.1f ms",
+         return snprintf(s, len, "%u (%.1f ms)", value,
                (float)*setting->value.target.integer * 1000 / settings->uints.audio_output_sample_rate);
-         break;
    }
-   _len += strlcpy_lit(s + _len, ")", len - _len);
-   return _len;
+   return snprintf(s, len, "%u (%s)", value, msg_hash_to_str(label));
 }
 
 #ifdef HAVE_MICROPHONE
