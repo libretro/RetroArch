@@ -7643,7 +7643,9 @@ border_iterate:
       ozone_node_t *node           = NULL;
       unsigned measured_value_width = 0;
       unsigned diagram_width = 0;
-      unsigned label_width = entry_width - ozone->dimensions.entry_icon_padding * 6;
+      unsigned gutter = ozone->dimensions.entry_icon_padding * 6;
+      unsigned label_width = entry_width > gutter ? entry_width - gutter : 0;
+      unsigned value_field_width = 0;
       const char *draw_label;
       const char *entry_path;
       const char *entry_label;
@@ -7809,6 +7811,32 @@ border_iterate:
             entry_value = "";
             measured_value_width = 0;
          }
+      }
+
+      /* Give ordinary text values a column before fitting either ticker.
+       * A long translated name must leave room for the current value. */
+      if (!measured_value_width && *entry_value && *entry_value != '('
+            && !(e->flags & MENU_ENTRY_FLAG_CHECKED)
+            && !string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE))
+            && e->enum_idx != MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
+            && e->enum_idx != MENU_ENUM_LABEL_OZONE_HEADER_ICON)
+      {
+         unsigned gap = ozone->dimensions.entry_icon_padding;
+         unsigned width = font_driver_get_message_width(ozone->fonts.entries_label.font,
+               entry_value, strlen(entry_value), 1.0f);
+         unsigned available = label_width > gap ? label_width - gap : 0;
+         value_field_width = MIN(width, available / 2);
+         if (width > value_field_width)
+         {
+            unsigned name_width = font_driver_get_message_width(ozone->fonts.entries_label.font,
+                  entry_rich_label, strlen(entry_rich_label), 1.0f);
+            value_field_width = MIN(width, available - MIN(name_width, available - value_field_width));
+         }
+         label_width = available - value_field_width;
+         if (width == value_field_width)
+            measured_value_width = width;
+         else if (!value_field_width)
+            entry_value = "";
       }
 
       if (use_smooth_ticker)
@@ -8120,9 +8148,7 @@ border_iterate:
          entry_value = "";
       else if (!measured_value_width && *entry_value)
       {
-         unsigned field_width = entry_width - ozone->dimensions.entry_icon_size
-               - ozone->dimensions.entry_icon_padding * 2
-               - (unsigned)utf8len(entry_rich_label) * ozone->fonts.entries_label.glyph_width;
+         unsigned field_width = value_field_width ? value_field_width : label_width;
          bool selected = entry_selected && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR);
 
          if (use_smooth_ticker)
