@@ -607,20 +607,23 @@ static data_transfer_t *data_transfer_start_window(data_transfer_t *dt, size_t k
    if (!dt)
       return NULL;
    dt->window = 1;
-   if (keep > dt->len)
-      keep = dt->len;
-   dt->readable_head = keep;
-   dt->keep   = keep;
-   dt->wlo    = keep;
-   dt->whi    = keep;
-   dt->wfreed = dt->page
-         ? ((keep + dt->page - 1) & ~(dt->page - 1)) : keep;
-   /* the head is resident from the start */
-   if (!data_transfer_wcommit(dt, 0, keep)
-         || !data_transfer_read_at(dt, 0, dt->map, keep))
+   if (keep)
    {
-      data_transfer_free(dt);
-      return NULL;
+      if (keep > dt->len)
+         keep = dt->len;
+      dt->readable_head = keep;
+      dt->keep   = keep;
+      dt->wlo    = keep;
+      dt->whi    = keep;
+      dt->wfreed = dt->page
+            ? ((keep + dt->page - 1) & ~(dt->page - 1)) : keep;
+      /* the head is resident from the start */
+      if (!data_transfer_wcommit(dt, 0, keep)
+            || !data_transfer_read_at(dt, 0, dt->map, keep))
+      {
+         data_transfer_free(dt);
+         return NULL;
+      }
    }
    if (!dt->map_len)
    {
