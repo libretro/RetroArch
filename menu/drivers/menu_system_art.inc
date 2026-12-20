@@ -1117,11 +1117,60 @@ static void ozone_system_mask(uint32_t *p, unsigned icon)
          OZ_BOX(28,55,2,.8,.8,true);
          OZ_BOX(36,55,2,.8,.8,true);
          break;
+      case MENU_PLATFORM_DC:
+      {
+         static const ozone_point_t shell[] = {
+            {5.5,13},
+            {0,17},{2,43},{9,57},{10,59},{12,63},{13,60.5},
+            {14,57},{15,54},{15.5,53},{22,50},{41,50},{47.5,53},
+            {48,54},{49,58},{49.5,60.5},{51,64},{56,52},{58,43},
+            {61,30},{61,17},{57,13},{46,9},{16,9},{5.5,13}};
+         static const ozone_point_t seam[] = {
+            {20.1,42.1},{17,45.4},{15.2,49.5},{14.7,54},
+            {15,54},{15.2,54},{15.4,54},{16,48.8},{18,45.6},{20.8,42.4},
+            {20.5,42.5},{20.4,42.5},{20.1,42.1}};
+         static const ozone_point_t cap[] = {
+            {21.05,4.1},{27,.8},{35,.9},{41.95,4.55},
+            {41.95,9},{41.95,13},{41.95,16},{35,16},{27,16},{21.05,16},
+            {21.05,13},{21.05,9},{21.05,4.2}};
+         static const ozone_point_t window[] = {
+            {24,15},{24,12.5},{39,12.5},{39,15},
+            {39,19},{39,23},{39,27},{39,30},{24,30},{24,27},
+            {24,23},{24,19},{24,15}};
+         static const ozone_point_t start[] = {{31.5,42},{35,48},{28,48}};
+         static const ozone_point_t inset[] = {{31.5,43.6},{33.7,47.2},{29.3,47.2}};
+         OZ_CONTOUR(shell,false,false);
+         OZ_DISC(31,23.5,22.3,true);
+         OZ_DISC(31,23.5,21.7,false);
+         OZ_BOX(31.5,12,11.1,22,10,true);
+         OZ_BOX(31.5,20,10.45,13.4,9.4,false);
+         OZ_CONTOUR(cap,false,false);
+         OZ_CONTOUR(seam,false,true);
+         {
+            ozone_point_t right[ARRAY_SIZE(seam)];
+            for (i = 0; i < ARRAY_SIZE(seam); i++)
+            {
+               right[i].x = 62.5 - seam[i].x;
+               right[i].y = seam[i].y;
+            }
+            OZ_CONTOUR(right,false,true);
+         }
+         OZ_CONTOUR(window,false,true);
+         OZ_BOX(31.5,21,6.5,5.9,.4,false);
+         ozone_system_stick(p,8.8,20.8,5.45);
+         ozone_system_dpad(p,13.2,35.1,4.9);
+         OZ_DISC(45.75,27,2.6,true);
+         OZ_DISC(50.6,22.2,2.55,true);
+         OZ_DISC(50.6,31.8,2.55,true);
+         OZ_DISC(55.5,27,2.6,true);
+         OZ_POLY(start,true);
+         OZ_POLY(inset,false);
+         break;
+      }
       case MENU_PLATFORM_PSX:
       case MENU_PLATFORM_PS2:
       case MENU_PLATFORM_XBOX:
       case MENU_PLATFORM_X360:
-      case MENU_PLATFORM_DC:
       case MENU_PLATFORM_GC:
       {
          bool sony = icon == MENU_PLATFORM_PSX || icon == MENU_PLATFORM_PS2;
@@ -1164,15 +1213,8 @@ static void ozone_system_mask(uint32_t *p, unsigned icon)
                ozone_system_stick(p,24,38,4.3);
             else
                ozone_system_dpad(p,24,38,4);
-            if (icon != MENU_PLATFORM_DC)
-            {
-               OZ_DISC(40,38,6,false);
-               ozone_system_stick(p,40,38,4.3);
-            }
-            else
-               OZ_BOX(32,19,6,6,1,false);
-            if (icon == MENU_PLATFORM_DC)
-               OZ_BOX(32,20,4.5,4,1,true);
+            OZ_DISC(40,38,6,false);
+            ozone_system_stick(p,40,38,4.3);
          }
          break;
       }
@@ -1232,24 +1274,44 @@ static void ozone_system_mask(uint32_t *p, unsigned icon)
       }
       case MENU_PLATFORM_N64:
       case MENU_PLATFORM_DD:
+      {
+         static const ozone_point_t half[] = {
+            {32,7},{28,7},{24,7.5},{20,8.2},
+            {15,8.8},{9,10.5},{9.2,11.7},
+            {5,14},{3,21},{3,32},{3,41},{5,46.8},{8.9,46.8},{12.3,46.8},{14.2,39},{15.4,32.8},
+            {17,33.2},{18.4,33.4},{20,33.8},{25,35},{23.5,60},{32,60},
+            {32,45},{32,20},{32,7}};
+         static const ozone_point_t shoulder[] = {
+            {20,8.5},{20.5,7.4},{20.8,6},{21,5.9},
+            {25,3.4},{39,3.4},{43,5.9},{43.2,6},{43.5,7.4},{44,8.5},
+            {38,9},{26,9},{20,8.5}};
+         static const ozone_point_t gate[] = {
+            {32,30},{34.85,31.15},{36,34},{34.85,36.85},
+            {32,38},{29.15,36.85},{28,34},{29.15,31.15}};
+         OZ_CONTOUR(half,false,false);
+         OZ_CONTOUR(half,true,false);
+         OZ_CONTOUR(shoulder,false,false);
+         ozone_system_dpad(p,14.5,20.5,4.5);
+         OZ_DISC(32,22,2,true);
+         OZ_POLY(gate,true);
+         OZ_DISC(32,34,2,false);
+         OZ_DISC(43.5,22.5,2.5,true);
+         OZ_DISC(47.5,26.5,2.5,true);
+         OZ_DISC(48.5,18.5,1.5,true);
+         OZ_DISC(54.5,18.5,1.5,true);
+         OZ_DISC(51.5,15.5,1.5,true);
+         OZ_DISC(51.5,21.5,1.5,true);
+         if (icon == MENU_PLATFORM_DD)
+            OZ_BOX(32,17,8,1,.8,true);
+         break;
+      }
       case MENU_PLATFORM_VB:
          OZ_BOX(32,25,28,11,10,false);
          for (i = 0; i < 2; i++)
             ozone_icon_box(p,12+40*i,34,8,19,8,17,false);
          ozone_system_dpad(p,13,26,5);
-         if (icon == MENU_PLATFORM_VB)
-            ozone_system_dpad(p,51,26,5);
-         else
-         {
-            OZ_BOX(32,39,7,17,7,false);
-            ozone_system_stick(p,32,35,4.6);
-            ozone_system_buttons(p,51,24,4);
-            OZ_DISC(42,30,2.1,true);
-            OZ_DISC(46,34,2.1,true);
-         }
+         ozone_system_dpad(p,51,26,5);
          OZ_DISC(32,23,2.2,true);
-         if (icon == MENU_PLATFORM_DD)
-            OZ_BOX(32,17,8,1,.8,true);
          break;
       case MENU_PLATFORM_NES:
       case MENU_PLATFORM_SMS:
