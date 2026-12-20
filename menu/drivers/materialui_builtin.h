@@ -1372,6 +1372,7 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
    switch (i)
    {
       case MUI_TEXTURE_BLUETOOTH:
+      case MUI_TEXTURE_ACCESSIBILITY:
       case MUI_TEXTURE_USER:
       case MUI_TEXTURE_FAST_FORWARD:
          return 64;
@@ -1421,6 +1422,16 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   coverage += (ax < 12 && ay < 108)
                         || (abs(ax - ay) < 16 && ax + ay <= (dx < 0 ? 132 : 108))
                         || (dx >= 0 && dx <= ay && abs(dx + ay - 96) < 16);
+               }
+               else if (id == MUI_TEXTURE_ACCESSIBILITY)
+               {
+                  int head = dy + 84;
+                  int ax = abs(dx);
+                  /* Head, outstretched arms, torso and splayed legs. */
+                  coverage += dx * dx + head * head <= 24 * 24
+                        || (ax < 100 && abs(dy + 36) < 12)
+                        || (ax < 24 && dy >= -24 && dy < 24)
+                        || (dy >= 16 && dy < 104 && abs(2 * ax - dy - 8) < 28);
                }
                else
                {
@@ -1483,6 +1494,7 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
          mui_icon_last_arrows(pixels, 1);
          break;
       case MUI_TEXTURE_BLUETOOTH:
+      case MUI_TEXTURE_ACCESSIBILITY:
       case MUI_TEXTURE_USER:
          mui_icon_category(pixels, i);
          break;

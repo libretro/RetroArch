@@ -317,6 +317,7 @@ enum
    MUI_TEXTURE_FAST_FORWARD,
    MUI_TEXTURE_BLUETOOTH,
    MUI_TEXTURE_USER,
+   MUI_TEXTURE_ACCESSIBILITY,
    MUI_TEXTURE_LAST
 };
 
@@ -2458,6 +2459,8 @@ static const char *materialui_texture_path(unsigned id)
          return "bluetooth.png";
       case MUI_TEXTURE_USER:
          return "user.png";
+      case MUI_TEXTURE_ACCESSIBILITY:
+         return "accessibility.png";
       case MUI_TEXTURE_TAKE_SCREENSHOT:
          return "take_screenshot.png";
       case MUI_TEXTURE_CONFIGURATIONS:
@@ -4202,7 +4205,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_CONFIGURATIONS;
       case MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY:
-         return MUI_TEXTURE_SETTINGS;
+         return MUI_TEXTURE_ACCESSIBILITY;
 #ifdef HAVE_TRANSLATE
       case MENU_ENUM_LABEL_AI_SERVICE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_AI_SERVICE:
