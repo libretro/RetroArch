@@ -610,13 +610,47 @@ static char *config_file_strip_comment(char *str)
    return NULL;
 }
 
+/* A high bit marks a byte above 0x7f, below 0x21 after subtraction,
+ * or equal to 0x7f after addition. Carries and borrows can affect
+ * higher bytes only after a lower byte has failed. On little-endian
+ * hosts the lowest set bit therefore identifies the first delimiter.
+ * Elsewhere finish the mixed word with the scalar scan, also used
+ * when there is no known newline boundary. */
+static INLINE char *config_file_graph_end(char *line, const char *end)
+{
+   while (end && (size_t)(end - line) >= sizeof(size_t))
+   {
+      const size_t ones = (size_t)-1 / 255;
+      size_t word;
+      memcpy(&word, line, sizeof(word));
+      word = (word | (word - ones * 0x21) | (word + ones))
+            & (ones * 0x80);
+      if (word)
+      {
+         const size_t one = 1;
+         if (*(const unsigned char*)&one)
+            return line + compat_ctz_u64(word) / 8;
+         break;
+      }
+      line += sizeof(word);
+   }
+   while (CONFIG_FILE_ISGRAPH(*line))
+      line++;
+   return line;
+}
+
 /* Extract in place. The caller decides whether the result must
  * outlive the input line. Empty values are valid settings. */
-static char *config_file_extract_value(char *line, size_t *len)
+static INLINE char *config_file_extract_value(char *line, size_t *len,
+      const char *limit)
 {
    size_t n = 0;
-   while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n')
-      line++;
+   /* The writer puts the opening quote immediately after " = ". */
+   if (*line != '"')
+   {
+      while (*line == ' ' || *line == '\t' || *line == '\r' || *line == '\n')
+         line++;
+   }
    if (*line == '"')
    {
       char *end;
@@ -629,9 +663,13 @@ static char *config_file_extract_value(char *line, size_t *len)
       else
          n = end ? (size_t)(end - line) : strlen(line);
    }
-   else
-      while (CONFIG_FILE_ISGRAPH(line[n]))
-         n++;
+   else if (CONFIG_FILE_ISGRAPH(*line))
+   {
+      /* Keep single-digit settings on the scalar path. */
+      n = 1;
+      if (CONFIG_FILE_ISGRAPH(line[1]))
+         n = (size_t)(config_file_graph_end(line + 2, limit) - line);
+   }
 
    line[n] = '\0';
    *len = n;
@@ -1112,35 +1150,6 @@ int config_file_load_file(config_file_t *conf, const char *path,
 static char *config_pool_strings(config_file_t *conf, size_t key_len,
       size_t val_len);
 
-/* A high bit marks a byte above 0x7f, below 0x21 after subtraction,
- * or equal to 0x7f after addition. Carries and borrows can affect
- * higher bytes only after a lower byte has failed. On little-endian
- * hosts the lowest set bit therefore identifies the first delimiter.
- * Elsewhere finish the mixed word with the scalar scan, also used
- * when there is no known newline boundary. */
-static char *config_file_key_end(char *line, const char *end)
-{
-   while (end && (size_t)(end - line) >= sizeof(size_t))
-   {
-      const size_t ones = (size_t)-1 / 255;
-      size_t word;
-      memcpy(&word, line, sizeof(word));
-      word = (word | (word - ones * 0x21) | (word + ones))
-            & (ones * 0x80);
-      if (word)
-      {
-         const size_t one = 1;
-         if (*(const unsigned char*)&one)
-            return line + compat_ctz_u64(word) / 8;
-         break;
-      }
-      line += sizeof(word);
-   }
-   while (CONFIG_FILE_ISGRAPH(*line))
-      line++;
-   return line;
-}
-
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
       uint32_t *khash, unsigned p_opts, const char *end)
@@ -1162,7 +1171,7 @@ static bool config_file_parse_line(config_file_t *conf,
          char *value;
          if (conf->include_depth >= MAX_INCLUDE_DEPTH)
             return false;
-         value = config_file_extract_value(include_line, &len);
+         value = config_file_extract_value(include_line, &len, NULL);
          if (!len || !(path = (char*)malloc(len + 1)))
             return false;
          memcpy(path, value, len + 1);
@@ -1211,7 +1220,7 @@ static bool config_file_parse_line(config_file_t *conf,
             return false;
          /* The reference list makes its own copy. */
          config_file_add_reference(conf,
-               config_file_extract_value(reference_line, &len));
+               config_file_extract_value(reference_line, &len, NULL));
       }
       else
          return false;
@@ -1232,7 +1241,7 @@ static bool config_file_parse_line(config_file_t *conf,
     * allocated. */
    {
       const char *key_start = line;
-      line = config_file_key_end(line, end);
+      line = config_file_graph_end(line, end);
       idx = (size_t)(line - key_start);
       if (idx == 0)
          return false;
@@ -1254,7 +1263,7 @@ static bool config_file_parse_line(config_file_t *conf,
          size_t value_len;
          /* Extract in place even for transient input. Copy both spans
           * before the caller can reuse the line or slide the window. */
-         char *value = config_file_extract_value(line, &value_len);
+         char *value = config_file_extract_value(line, &value_len, end);
          list->value_len = config_file_cache_len(value_len);
          list->key_len   = config_file_cache_len(idx);
          if (p_opts & CONFIG_FILE_PARSE_BORROW)

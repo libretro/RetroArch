@@ -2151,6 +2151,35 @@ static void test_config_key_scan(void)
    }
 }
 
+static void test_config_value_scan(void)
+{
+   static const unsigned char stops[] = { 1, 9, 13, 32, '#', 127, 128, 255 };
+   char text[96];
+   size_t i, j;
+   /* Exercise each delimiter position in a mixed word, including
+    * a comment stripped to NUL before the newline boundary. */
+   for (i = 1; i < 3 * sizeof(size_t); i++)
+   {
+      char *value = text + i + 4;
+      for (j = 0; j < sizeof(stops); j++)
+      {
+         config_file_t *cfg;
+         struct config_entry_list *entry;
+         memset(text, ' ', i);
+         memcpy(text + i, "k = ", 4);
+         memset(value, '~', i);
+         value[i] = (char)stops[j];
+         strcpy(value + i + 1, "trailing text\n");
+         cfg = cfg_from(text);
+         if (!cfg || !(entry = config_get_entry(cfg, "k")) || !entry->value)
+            abort();
+         if (strlen(entry->value) != i || memcmp(entry->value, value, i))
+            abort();
+         config_file_free(cfg);
+      }
+   }
+}
+
 static void test_config_file_pool_growth(void)
 {
    static const char comments[] = "#ignored\r\n\r\n#random\n";
@@ -2301,6 +2330,7 @@ int main(void)
    test_config_file_deinitialize_clears_fields();
    test_config_file_high_bit_bytes_smoke();
    test_config_key_scan();
+   test_config_value_scan();
    test_config_file_hash_map_agreement();
    test_config_file_stream_matches_from_string();
    test_config_file_stream_nul_ends_stream();
