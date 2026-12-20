@@ -1421,6 +1421,8 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_TRIGGER_RANGE:
+      case MUI_TEXTURE_TRIGGER_ZONE:
       case MUI_TEXTURE_ANTI_ZONE:
       case MUI_TEXTURE_SENSITIVITY:
       case MUI_TEXTURE_OUTER_ZONE:
@@ -2388,6 +2390,34 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_TRIGGER_RANGE || id == MUI_TEXTURE_TRIGGER_ZONE)
+   {
+      /* A shoulder button above the travel arrow. The deadzone
+       * version stops early at a separate threshold line. */
+      static const uint8_t inset[] = { 17, 13, 10, 8, 6, 5, 4, 3, 2, 1, 1 };
+      int head = id == MUI_TEXTURE_TRIGGER_RANGE ? 43 : 33;
+      mui_icon_category_clear(pixels);
+      for (y = 0; y < 15; y++)
+      {
+         int left = 7 + (y < 11 ? inset[y] : 0);
+         uint32_t *row = pixels + (6 + y) * 64;
+         memset(row + left, 0xff, (64 - 2 * left) * sizeof(*row));
+         row[left - 1] = row[64 - left] = 0x7fffffffu;
+      }
+      for (y = 25; y < head; y++)
+         memset(pixels + y * 64 + 28, 0xff, 8 * sizeof(*pixels));
+      for (y = 0; y < 15; y++)
+      {
+         uint32_t *row = pixels + (head + y) * 64;
+         memset(row + 17 + y, 0xff, (30 - 2 * y) * sizeof(*row));
+         row[17 + y] = row[46 - y] = 0x7fffffffu;
+      }
+      if (id == MUI_TEXTURE_TRIGGER_ZONE)
+         for (y = 52; y < 59; y++)
+            memset(pixels + y * 64 + 10, 0xff, 44 * sizeof(*pixels));
+      return;
+   }
+
    /* Sample one octant for the circular masks and the curve plot. */
    if (id == MUI_TEXTURE_TAP || id == MUI_TEXTURE_RECORDING
          || id == MUI_TEXTURE_ANTI_ZONE || id == MUI_TEXTURE_SENSITIVITY
@@ -3317,6 +3347,8 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_KEYBOARD:
       case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_DPAD:
+      case MUI_TEXTURE_TRIGGER_RANGE:
+      case MUI_TEXTURE_TRIGGER_ZONE:
       case MUI_TEXTURE_ANTI_ZONE:
       case MUI_TEXTURE_SENSITIVITY:
       case MUI_TEXTURE_OUTER_ZONE:
