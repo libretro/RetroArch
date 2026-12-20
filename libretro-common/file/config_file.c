@@ -2236,7 +2236,8 @@ char *config_take_string_cached(config_file_t *conf, const char *key,
       *cached_len = entry->value_len;
    entry->value     = NULL;
    entry->value_len = 0;
-   entry->flags    &= (uint8_t)~CONF_ENTRY_FLG_VAL_BORROWED;
+   entry->flags    &= (uint8_t)~(CONF_ENTRY_FLG_VAL_BORROWED
+                            | CONF_ENTRY_SPARE_MASK);
    return value;
 }
 
@@ -2449,14 +2450,25 @@ static void config_set_string_len(config_file_t *conf, const char *key,
             val_len = strlen(val);
          owned = (entry->flags & CONF_ENTRY_FLG_VAL_BORROWED)
                ? NULL : entry->value;
-         /* Reuse short owned buffers on shrink, even for an aliased
-          * suffix. Release larger buffers when the value shrinks. */
+         /* Two zero lengths can mean an uncached long value and
+          * an empty replacement. Release that buffer as usual. */
          if (owned && val_len && val_len == entry->value_len)
             memmove(owned, val, val_len);
-         else if (owned && entry->value_len <= 64 && val_len < entry->value_len)
+         else if (owned && entry->value_len <= 64
+               && val_len != entry->value_len
+               && val_len <= (size_t)entry->value_len
+                  + (entry->flags >> CONF_ENTRY_SPARE_SHIFT))
          {
+            /* Remember up to 31 spare bytes for subsequent growth.
+             * Keep releasing large buffers on shrink. */
+            unsigned spare = entry->value_len
+                  + (entry->flags >> CONF_ENTRY_SPARE_SHIFT) - (unsigned)val_len;
+            if (spare > 31)
+               spare = 31;
             memmove(owned, val, val_len + 1);
             entry->value_len = (uint16_t)val_len;
+            entry->flags = (uint8_t)((entry->flags & ~CONF_ENTRY_SPARE_MASK)
+                  | (spare << CONF_ENTRY_SPARE_SHIFT));
          }
          else
          {
@@ -2467,7 +2479,8 @@ static void config_set_string_len(config_file_t *conf, const char *key,
                return;
             memcpy(new_val, val, val_len + 1);
             free(owned);
-            entry->flags    &= (uint8_t)~CONF_ENTRY_FLG_VAL_BORROWED;
+            entry->flags    &= (uint8_t)~(CONF_ENTRY_FLG_VAL_BORROWED
+                                        | CONF_ENTRY_SPARE_MASK);
             entry->value     = new_val;
             entry->value_len = config_file_cache_len(val_len);
          }
@@ -2545,13 +2558,14 @@ void config_unset(config_file_t *conf, const char *key)
    entry->value   = NULL;
    entry->key_len = 0;
    entry->value_len = 0;
-   /* Only the string-ownership bits die with the strings: POOLED
+   /* Clear string ownership and spare space together. POOLED
     * describes the entry struct itself, which stays in its block
     * (clearing it here made deinitialize free() a pool-interior
     * pointer - caught immediately by ASan in the borrowed-entry
     * lifecycle test). */
    entry->flags  &= (uint8_t)~(CONF_ENTRY_FLG_KEY_BORROWED
-                             | CONF_ENTRY_FLG_VAL_BORROWED);
+                             | CONF_ENTRY_FLG_VAL_BORROWED
+                             | CONF_ENTRY_SPARE_MASK);
    conf->flags   |= CONF_FILE_FLG_MODIFIED;
 }
 

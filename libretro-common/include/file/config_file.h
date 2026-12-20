@@ -86,6 +86,10 @@ enum config_file_flags
 /* Entry struct lives in a conf-owned pool block, not an individual
  * malloc: teardown releases the block, never the entry. */
 #define CONF_ENTRY_FLG_POOLED       (1 << 2)
+/* High five bits count spare bytes after an owned value's terminator.
+ * Clear them whenever the value buffer changes hands. */
+#define CONF_ENTRY_SPARE_SHIFT 3
+#define CONF_ENTRY_SPARE_MASK  0xf8u
 
 /* A text buffer owned by a config_file that entries borrow from.
  * 'io' is the interface the buffer came from (NULL: plain free).

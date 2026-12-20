@@ -1523,6 +1523,32 @@ static void test_config_set_string_overwrite(void)
    if (entry->value != owned || *entry->value || entry->value_len)
       abort();
 
+   /* Grow back into the original buffer, then transfer ownership. */
+   config_set_string(cfg, "k", "restored");
+   if (entry->value != owned || strcmp(owned, "restored")
+         || entry->value_len != 8 || (entry->flags & CONF_ENTRY_SPARE_MASK))
+      abort();
+   config_set_string(cfg, "k", "abc");
+   out = config_take_string(cfg, "k");
+   if (out != owned || strcmp(out, "abc")
+         || (entry->flags & CONF_ENTRY_SPARE_MASK))
+      abort();
+   free(out);
+   out = NULL;
+
+   /* A large shrink can leave more free bytes than the count holds. */
+   config_set_string(cfg, "k", "0123456789012345678901234567890123456789");
+   owned = entry->value;
+   config_set_string(cfg, "k", "");
+   config_set_string(cfg, "k", "0123456789012345678901234567890");
+   if (entry->value != owned || entry->value_len != 31
+         || strcmp(owned, "0123456789012345678901234567890"))
+      abort();
+   config_set_string(cfg, "k", "x");
+   config_set_string(cfg, "k", "01234567890123456789012345678901");
+   if (entry->value_len != 32 || (entry->flags & CONF_ENTRY_SPARE_MASK))
+      abort();
+
    config_set_string(cfg, "k", "replacement");
    if (!(entry = config_get_entry(cfg, "k")))
       abort();
