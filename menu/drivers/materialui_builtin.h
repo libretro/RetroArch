@@ -1642,6 +1642,53 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
 
 #endif
 
+   /* The sticks pair a disc with a ring. Opacity uses one half of
+    * each. Both coverages come from the same quadrant samples. */
+   if (id == MUI_TEXTURE_LEFT_STICK || id == MUI_TEXTURE_RIGHT_STICK
+         || id == MUI_TEXTURE_OPACITY)
+   {
+      bool opacity = id == MUI_TEXTURE_OPACITY;
+      int radius = opacity ? 24 : 12;
+      int outer = opacity ? 96 * 96 : 48 * 48;
+      int inner = opacity ? 74 * 74 : 30 * 30;
+      int active = opacity ? 32 : (id == MUI_TEXTURE_LEFT_STICK ? 18 : 46);
+      int inactive = 64 - active;
+      mui_icon_category_clear(pixels);
+      for (y = 0; y < radius; y++)
+      {
+         uint32_t *row = pixels + (32 + y) * 64;
+         for (x = 0; x < radius; x++)
+         {
+            int dx = 4 * x + 1;
+            int dy = 4 * y + 1;
+            int near2 = dx * dx + dy * dy;
+            int edge = near2 < inner ? inner : outer;
+            unsigned coverage = 4;
+            unsigned disc, ring;
+            if (near2 >= outer)
+               break;
+            /* Only one circle can cross a pixel. Test the intermediate
+             * samples when the farthest one lies outside that circle. */
+            if (near2 + 4 * (dx + dy + 2) >= edge)
+               coverage = 1 + (near2 + 4 * (dx + 1) < edge)
+                     + (near2 + 4 * (dy + 1) < edge);
+            disc = edge == inner ? 4 : coverage;
+            ring = edge == inner ? 4 - coverage : coverage;
+            row[active - 1 - x] =
+                  0x00ffffffu | ((disc * 255 / 4) << 24);
+            row[inactive + x] =
+                  0x00ffffffu | ((ring * 255 / 4) << 24);
+            if (!opacity)
+            {
+               row[active + x] = row[active - 1 - x];
+               row[inactive - 1 - x] = row[inactive + x];
+            }
+         }
+         memcpy(pixels + (31 - y) * 64, row, 64 * sizeof(*row));
+      }
+      return;
+   }
+
    /* The tap and recording masks are concentric discs and rings.
     * Swapping axes and reflecting preserve all four sample positions. */
    if (id == MUI_TEXTURE_TAP || id == MUI_TEXTURE_RECORDING)
@@ -1863,11 +1910,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
    /* Reflection swaps the two sample positions on each symmetric axis. */
    switch (id)
    {
-      case MUI_TEXTURE_OPACITY:
-      case MUI_TEXTURE_LEFT_STICK:
-      case MUI_TEXTURE_RIGHT_STICK:
-         rows = 32;
-         break;
 #ifdef HAVE_OVERLAY
       case MUI_TEXTURE_LIGHTGUN:
 #endif
@@ -1943,19 +1985,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                {
                   int cy = MAX(abs(dy) - 32, 0);
                   coverage += dx * dx + cy * cy < 72 * 72;
-               }
-               else if (id == MUI_TEXTURE_OPACITY)
-               {
-                  int r2 = dx * dx + dy * dy;
-                  coverage += r2 < 96 * 96 && (dx < 0 || r2 >= 74 * 74);
-               }
-               else if (id == MUI_TEXTURE_LEFT_STICK || id == MUI_TEXTURE_RIGHT_STICK)
-               {
-                  /* Highlight the active side of a pair of sticks. */
-                  int ax = abs(dx) - 56;
-                  int r2 = ax * ax + dy * dy;
-                  bool active = (dx < 0) == (id == MUI_TEXTURE_LEFT_STICK);
-                  coverage += r2 < 48 * 48 && (active || r2 >= 30 * 30);
                }
                else if (id == MUI_TEXTURE_APPEARANCE)
                {
