@@ -1226,6 +1226,24 @@ static void test_split_file_reads(const char *path, const uint8_t *ref)
          ok(cases[mode]);
       data_transfer_free(dt);
    }
+   /* Split a refill that starts away from offset zero. */
+   for (mode = 0; mode < 2; mode++)
+   {
+      io_force_seek = mode;
+      dt = data_transfer_open_window(path, KEEP / 2);
+      if (!dt)
+         fail("open split refill fixture");
+      else if (data_transfer_window_is_reserved(dt))
+      {
+         io_reads = io_ats = io_seeks = 0;
+         if (!data_transfer_window_extend(dt, KEEP)
+               || io_reads != 8 || io_seeks != (io_ats ? 0u : 1u)
+               || memcmp(data_transfer_window_base(dt, NULL), ref, KEEP))
+            fail("short reads refill at the window offset");
+      }
+      data_transfer_free(dt);
+   }
+   io_force_seek = 0;
    /* Interrupt the eager fill after one piece. The retained cursor
     * must still serve a complete window from offset zero. */
    io_reads = 0;
