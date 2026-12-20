@@ -4263,6 +4263,11 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
       const char *child = stack->list[root + 2].label;
       if (!child)
          return false;
+#ifdef HAVE_CHEEVOS
+      if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_RETRO_ACHIEVEMENTS_SETTINGS_LIST_STR))
+         return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CHEEVOS_APPEARANCE_SETTINGS_LIST_STR)
+             || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CHEEVOS_VISIBILITY_SETTINGS_LIST_STR);
+#endif
       if (string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_USER_INTERFACE_SETTINGS_LIST_STR))
          return string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_MENU_SETTINGS_LIST_STR)
 #ifdef HAVE_OVERLAY
@@ -5468,6 +5473,33 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_INPUT_OSK_OVERLAY_AUTO_SCALE:
       case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
          return 227;
+#endif
+
+#ifdef HAVE_CHEEVOS
+      /* Achievements > Appearance */
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_ANCHOR:
+         return 228;
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_PADDING_AUTO:
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_PADDING_H:
+      case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_PADDING_V:
+         return 229;
+
+      /* Achievements > Visibility */
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_SUMMARY:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_UNLOCK:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_MASTERY:
+         return 230;
+      case MENU_ENUM_LABEL_CHEEVOS_CHALLENGE_INDICATORS:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_PROGRESS_TRACKER:
+         return 231;
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_LBOARD_START:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_LBOARD_SUBMIT:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_LBOARD_CANCEL:
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_LBOARD_TRACKERS:
+         return 232;
+      case MENU_ENUM_LABEL_CHEEVOS_VISIBILITY_ACCOUNT:
+      case MENU_ENUM_LABEL_CHEEVOS_VERBOSE_ENABLE:
+         return 233;
 #endif
       default:
          return 7;
