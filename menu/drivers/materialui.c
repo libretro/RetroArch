@@ -326,6 +326,7 @@ enum
 #ifdef HAVE_NETWORKING
    MUI_TEXTURE_NETWORK,
 #endif
+   MUI_TEXTURE_DIRECTORY,
    MUI_TEXTURE_DRIVERS,
    MUI_TEXTURE_LATENCY,
    MUI_TEXTURE_LOGGING,
@@ -2488,6 +2489,8 @@ static const char *materialui_texture_path(unsigned id)
       case MUI_TEXTURE_NETWORK:
          return "network.png";
 #endif
+      case MUI_TEXTURE_DIRECTORY:
+         return "directory.png";
       case MUI_TEXTURE_DRIVERS:
          return "drivers.png";
       case MUI_TEXTURE_LATENCY:
@@ -4271,7 +4274,7 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_USER;
       case MENU_ENUM_LABEL_DIRECTORY_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DIRECTORY:
-         return MUI_TEXTURE_FOLDER;
+         return MUI_TEXTURE_DIRECTORY;
 #ifdef HAVE_MIST
       case MENU_ENUM_LABEL_STEAM_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_STEAM:
@@ -16100,9 +16103,13 @@ static void materialui_list_insert(void *userdata,
                node->icon_texture_index = MUI_TEXTURE_SETTINGS;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
+            else if (string_is_equal(label, MENU_ENUM_LABEL_DIRECTORY_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_DIRECTORY;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_DIRECTORY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST_STR)
                   )
