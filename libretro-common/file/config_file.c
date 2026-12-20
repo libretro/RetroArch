@@ -2466,24 +2466,44 @@ static void config_file_dump_entry(struct config_file_dump_buf *b,
    size_t key_len = e->key_len ? e->key_len : strlen(e->key);
    size_t val_len = e->value_len ? e->value_len : strlen(e->value);
 
-   /* Most entries fit in the current block without escaping. Reserve
-    * the whole line at once. The general writer handles block splits,
-    * embedded quotes and trailing backslashes. */
+   /* Write the prefix once when the unescaped line fits. For short
+    * values, check for quotes while copying. Only advance fill past
+    * the value on success so the escape path can overwrite it. */
    if (key_len < sizeof(b->data) && val_len < sizeof(b->data)
          && key_len + val_len + 6 <= sizeof(b->data) - b->fill
-         && (!val_len || (e->value[val_len - 1] != '\\'
-               && !memchr(e->value, '"', val_len))))
+         && (!val_len || e->value[val_len - 1] != '\\'))
    {
       char *dst = b->data + b->fill;
+      char *out = dst + key_len + 4;
       memcpy(dst, e->key, key_len);
       memcpy(dst + key_len, " = \"", 4);
-      memcpy(dst + key_len + 4, e->value, val_len);
-      memcpy(dst + key_len + 4 + val_len, "\"\n", 2);
-      b->fill += key_len + val_len + 6;
+      b->fill += key_len + 4;
+      if (val_len <= 8)
+      {
+         size_t i;
+         for (i = 0; i < val_len; i++)
+         {
+            if (e->value[i] == '"')
+               goto escaped;
+            out[i] = e->value[i];
+         }
+      }
+      else
+      {
+         if (memchr(e->value, '"', val_len))
+            goto escaped;
+         memcpy(out, e->value, val_len);
+      }
+      memcpy(out + val_len, "\"\n", 2);
+      b->fill += val_len + 2;
       return;
    }
-   config_file_dump_put(b, e->key, key_len);
-   config_file_dump_put(b, " = \"", STRLEN_CONST(" = \""));
+   else
+   {
+      config_file_dump_put(b, e->key, key_len);
+      config_file_dump_put(b, " = \"", 4);
+   }
+escaped:
    config_file_dump_value(b, e->value, val_len);
    config_file_dump_put(b, "\"\n", STRLEN_CONST("\"\n"));
 }

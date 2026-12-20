@@ -1809,6 +1809,38 @@ static void test_config_save_strings(void)
    printf("[SUCCESS] pooled save strings survive replace, unset, append and take\n");
 }
 
+/* A quote found partway through a short copy must restart at the
+ * value, retaining the prefix and doubling preceding backslashes. */
+static void test_config_dump_short_values(void)
+{
+   config_file_t *cfg = config_file_new_alloc();
+   char val[12];
+   size_t n, pos;
+   if (!cfg)
+      abort();
+   for (n = 6; n <= 10; n++)
+      for (pos = 0; pos <= n; pos++)
+      {
+         char *text;
+         config_file_t *parsed;
+         struct config_entry_list *entry;
+         memset(val, 'a', n);
+         if (pos < n)
+            val[pos] = '"';
+         if (pos)
+            val[pos - 1] = '\\';
+         val[n] = '\0';
+         config_set_string(cfg, "short", val);
+         text = cfg_dump_to_string(cfg, false);
+         parsed = config_file_new_take_string(text, strlen(text), NULL);
+         if (!parsed || !(entry = config_get_entry(parsed, "short"))
+               || strcmp(entry->value, val))
+            abort();
+         config_file_free(parsed);
+      }
+   config_file_free(cfg);
+}
+
 /* Exercise both sides of the short-span cutoff and an overlapping
  * move with ordinary backslashes, escaped quotes and a final run. */
 static void test_config_escaped_suffix(void)
@@ -2164,6 +2196,7 @@ int main(void)
          "k = \"C:\\Games\\\" # c\n", "k", "C:\\Games\\");
    test_config_file_parse_contains(
          "k = \"\\\\server\\share\"\n", "k", "\\\\server\\share");
+   test_config_dump_short_values();
    test_config_escaped_suffix();
    test_config_long_escaped_prefix();
    test_config_quoted_values_round_trip();
