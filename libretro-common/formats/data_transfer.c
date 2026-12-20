@@ -1408,10 +1408,10 @@ void data_transfer_discard(data_transfer_t *dt, size_t up_to)
 bool data_transfer_refill(data_transfer_t *dt, size_t from)
 {
    size_t lo, end, at, i;
-   if (!dt)
+   if (!dt || dt->failed)
       return false;
    if (!dt->read_at || !dt->map_len || dt->window || from >= dt->low)
-      return !dt->failed;         /* nothing was released there */
+      return true;                /* nothing was released there */
    lo  = (from / dt->page) * dt->page;
    end = dt->low;
    if (end > dt->avail)
