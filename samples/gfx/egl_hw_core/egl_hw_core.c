@@ -7,6 +7,9 @@
  * frontend's get_proc_address - and it does not crash when it is given
  * no context: it says so on stderr, which is what the test looks for.
  *
+ * EGL_HW_CORE_MESS leaves state behind after the frame, as cores that
+ * draw in the frontend's context do; the frontend must still show it.
+ *
  * A real core is less polite.  Its first glGetString returns NULL and
  * it dereferences that, which is how this was found: on EGL the
  * threaded wrapper's ring bound the core's context to the window
@@ -23,12 +26,51 @@
 #define CORE_GL_VERSION           0x1F02
 #define CORE_GL_FRAMEBUFFER       0x8D40
 #define CORE_GL_COLOR_BUFFER_BIT  0x00004000
+#define CORE_GL_TEXTURE_2D        0x0DE1
+#define CORE_GL_TEXTURE0          0x84C0
+#define CORE_GL_TEXTURE3          0x84C3
+#define CORE_GL_RGBA              0x1908
+#define CORE_GL_UNSIGNED_BYTE     0x1401
+#define CORE_GL_FRONT_AND_BACK    0x0408
+#define CORE_GL_LINE              0x1B01
+#define CORE_GL_RASTERIZER_DISCARD 0x8C89
+#define CORE_GL_COLOR_LOGIC_OP    0x0BF2
+#define CORE_GL_CLEAR             0x1500
+#define CORE_GL_FRAMEBUFFER_SRGB  0x8DB9
+#define CORE_GL_UNPACK_ROW_LENGTH 0x0CF2
+#define CORE_GL_VERTEX_SHADER     0x8B31
+#define CORE_GL_FRAGMENT_SHADER   0x8B30
+
+/* EGL_HW_CORE_MESS: state the core leaves behind after its frame, as real
+ * cores do when they share the frontend's context. */
+#define MESS_COLORMASK 0x01
+#define MESS_TEXUNIT   0x02
+#define MESS_POLYMODE  0x04
+#define MESS_DISCARD   0x08
+#define MESS_LOGICOP   0x10
+#define MESS_SRGB      0x20
+#define MESS_ROWLEN    0x40
+#define MESS_PROGRAM   0x80
 
 typedef const unsigned char *(*core_get_string_t)(unsigned name);
 typedef void (*core_bind_framebuffer_t)(unsigned target, unsigned fbo);
 typedef void (*core_viewport_t)(int x, int y, int w, int h);
 typedef void (*core_clear_color_t)(float r, float g, float b, float a);
 typedef void (*core_clear_t)(unsigned mask);
+typedef void (*core_enum_t)(unsigned e);
+typedef void (*core_enum2_t)(unsigned a, unsigned b);
+typedef void (*core_mask4_t)(unsigned char r, unsigned char g,
+      unsigned char b, unsigned char a);
+typedef void (*core_gen_t)(int n, unsigned *names);
+typedef void (*core_tex_image_t)(unsigned target, int level, int ifmt,
+      int w, int h, int border, unsigned fmt, unsigned type, const void *px);
+typedef void (*core_pixel_store_t)(unsigned pname, int param);
+typedef unsigned (*core_create_shader_t)(unsigned type);
+typedef void (*core_shader_source_t)(unsigned sh, int n,
+      const char *const *src, const int *len);
+typedef unsigned (*core_create_program_t)(void);
+typedef void (*core_uint_t)(unsigned name);
+typedef void (*core_uint2_t)(unsigned a, unsigned b);
 
 static retro_video_refresh_t video_cb;
 static retro_environment_t   environ_cb;
@@ -45,6 +87,123 @@ static int                     cache_fbo;
 static unsigned                cached_fbo;
 static int                     dupe_odd;
 static unsigned                runs;
+static unsigned                mess;
+static unsigned                mess_program;
+
+static struct
+{
+   core_enum_t           enable;
+   core_enum_t           disable;
+   core_mask4_t          color_mask;
+   core_enum_t           active_texture;
+   core_enum2_t          bind_texture;
+   core_enum2_t          polygon_mode;
+   core_enum_t           logic_op;
+   core_pixel_store_t    pixel_store;
+   core_uint_t           use_program;
+} gl_mess;
+
+static const struct { const char *name; unsigned bit; } mess_names[] = {
+   { "colormask", MESS_COLORMASK },
+   { "texunit",   MESS_TEXUNIT   },
+   { "polymode",  MESS_POLYMODE  },
+   { "discard",   MESS_DISCARD   },
+   { "logicop",   MESS_LOGICOP   },
+   { "srgb",      MESS_SRGB      },
+   { "rowlen",    MESS_ROWLEN    },
+   { "program",   MESS_PROGRAM   }
+};
+
+static unsigned mess_parse(const char *list)
+{
+   unsigned i, bits = 0;
+   if (!list)
+      return 0;
+   for (i = 0; i < sizeof(mess_names) / sizeof(mess_names[0]); i++)
+      if (!strcmp(list, "all") || strstr(list, mess_names[i].name))
+         bits |= mess_names[i].bit;
+   return bits;
+}
+
+#define CORE_PROC(type, name) ((type)hw.get_proc_address(name))
+
+/* A red texture on unit 0 and a program that draws red: what the
+ * frontend shows if it draws with them. */
+static void mess_setup(void)
+{
+   static const unsigned char red[4] = { 255, 0, 0, 255 };
+   static const char *vs = "void main() { gl_Position = ftransform(); }";
+   static const char *fs = "void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }";
+
+   gl_mess.enable         = CORE_PROC(core_enum_t,        "glEnable");
+   gl_mess.disable        = CORE_PROC(core_enum_t,        "glDisable");
+   gl_mess.color_mask     = CORE_PROC(core_mask4_t,       "glColorMask");
+   gl_mess.active_texture = CORE_PROC(core_enum_t,        "glActiveTexture");
+   gl_mess.bind_texture   = CORE_PROC(core_enum2_t,       "glBindTexture");
+   gl_mess.polygon_mode   = CORE_PROC(core_enum2_t,       "glPolygonMode");
+   gl_mess.logic_op       = CORE_PROC(core_enum_t,        "glLogicOp");
+   gl_mess.pixel_store    = CORE_PROC(core_pixel_store_t, "glPixelStorei");
+   gl_mess.use_program    = CORE_PROC(core_uint_t,        "glUseProgram");
+
+   if (mess & MESS_TEXUNIT)
+   {
+      unsigned tex = 0;
+      CORE_PROC(core_gen_t, "glGenTextures")(1, &tex);
+      gl_mess.active_texture(CORE_GL_TEXTURE0);
+      gl_mess.bind_texture(CORE_GL_TEXTURE_2D, tex);
+      CORE_PROC(core_tex_image_t, "glTexImage2D")(CORE_GL_TEXTURE_2D, 0,
+            CORE_GL_RGBA, 1, 1, 0, CORE_GL_RGBA, CORE_GL_UNSIGNED_BYTE, red);
+   }
+   if (mess & MESS_PROGRAM)
+   {
+      core_create_shader_t create = CORE_PROC(core_create_shader_t, "glCreateShader");
+      core_shader_source_t source = CORE_PROC(core_shader_source_t, "glShaderSource");
+      core_uint_t          compile = CORE_PROC(core_uint_t, "glCompileShader");
+      core_uint2_t         attach  = CORE_PROC(core_uint2_t, "glAttachShader");
+      unsigned             v       = create(CORE_GL_VERTEX_SHADER);
+      unsigned             f       = create(CORE_GL_FRAGMENT_SHADER);
+      source(v, 1, &vs, NULL);
+      source(f, 1, &fs, NULL);
+      compile(v);
+      compile(f);
+      mess_program = CORE_PROC(core_create_program_t, "glCreateProgram")();
+      attach(mess_program, v);
+      attach(mess_program, f);
+      CORE_PROC(core_uint_t, "glLinkProgram")(mess_program);
+   }
+}
+
+/* What the clear needs: a core sets its own state first */
+static void mess_undo(void)
+{
+   gl_mess.color_mask(1, 1, 1, 1);
+   gl_mess.disable(CORE_GL_RASTERIZER_DISCARD);
+   gl_mess.disable(CORE_GL_COLOR_LOGIC_OP);
+   gl_mess.disable(CORE_GL_FRAMEBUFFER_SRGB);
+}
+
+static void mess_leave(void)
+{
+   if (mess & MESS_COLORMASK)
+      gl_mess.color_mask(0, 0, 0, 0);
+   if (mess & MESS_TEXUNIT)
+      gl_mess.active_texture(CORE_GL_TEXTURE3);
+   if (mess & MESS_POLYMODE)
+      gl_mess.polygon_mode(CORE_GL_FRONT_AND_BACK, CORE_GL_LINE);
+   if (mess & MESS_DISCARD)
+      gl_mess.enable(CORE_GL_RASTERIZER_DISCARD);
+   if (mess & MESS_LOGICOP)
+   {
+      gl_mess.enable(CORE_GL_COLOR_LOGIC_OP);
+      gl_mess.logic_op(CORE_GL_CLEAR);
+   }
+   if (mess & MESS_SRGB)
+      gl_mess.enable(CORE_GL_FRAMEBUFFER_SRGB);
+   if (mess & MESS_ROWLEN)
+      gl_mess.pixel_store(CORE_GL_UNPACK_ROW_LENGTH, 7);
+   if (mess & MESS_PROGRAM)
+      gl_mess.use_program(mess_program);
+}
 
 static void context_reset(void)
 {
@@ -68,6 +227,8 @@ static void context_reset(void)
    {
       fprintf(stderr, "[egl_hw_core] context_reset: GL_VERSION \"%s\"\n",
             (const char*)version);
+      if (mess)
+         mess_setup();
       if (cache_fbo)
       {
          cached_fbo = (unsigned)hw.get_current_framebuffer();
@@ -147,7 +308,11 @@ void retro_run(void)
    core_viewport(0, 0, W, H);
    /* 51, 153, 204 in a screenshot. */
    core_clear_color(0.2f, 0.6f, 0.8f, 1.0f);
+   if (mess)
+      mess_undo();
    core_clear(CORE_GL_COLOR_BUFFER_BIT);
+   if (mess)
+      mess_leave();
    video_cb(RETRO_HW_FRAME_BUFFER_VALID, W, H, 0);
 }
 
@@ -159,7 +324,16 @@ bool retro_load_game(const struct retro_game_info *game)
    memset(&hw, 0, sizeof(hw));
    cache_fbo          = getenv("EGL_HW_CORE_CACHE_FBO") != NULL;
    dupe_odd           = getenv("EGL_HW_CORE_DUPE") != NULL;
+   mess               = mess_parse(getenv("EGL_HW_CORE_MESS"));
    hw.context_type    = RETRO_HW_CONTEXT_OPENGL;
+   /* EGL_HW_CORE_GL_CORE=1: a 3.2 core profile, which glcore runs */
+   if (getenv("EGL_HW_CORE_GL_CORE"))
+   {
+      hw.context_type  = RETRO_HW_CONTEXT_OPENGL_CORE;
+      hw.version_major = 3;
+      hw.version_minor = 2;
+      mess            &= ~MESS_PROGRAM;
+   }
    hw.context_reset   = context_reset;
    hw.context_destroy = context_destroy;
    if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw))
@@ -167,6 +341,9 @@ bool retro_load_game(const struct retro_game_info *game)
       fprintf(stderr, "[egl_hw_core] SET_HW_RENDER refused\n");
       return false;
    }
+   /* EGL_HW_CORE_SHARED=1: asks for a context of its own */
+   if (getenv("EGL_HW_CORE_SHARED"))
+      environ_cb(RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT, NULL);
    return true;
 }
 

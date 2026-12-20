@@ -34,6 +34,7 @@ static void (*gl11_read_pixels)(GLsizei width, GLsizei height);
 #endif
 
 GL_FAKE(void, glPixelStorei, (GLenum pname, GLint param)) { (void)pname; (void)param; }
+GL_FAKE(void, glPolygonMode, (GLenum face, GLenum mode)) { (void)face; (void)mode; }
 GL_FAKE(void, glReadBuffer, (GLenum mode)) { (void)mode; }
 GL_FAKE(void, glReadPixels, (GLint x, GLint y, GLsizei width, GLsizei height,
       GLenum format, GLenum type, GLvoid *data))

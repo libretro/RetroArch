@@ -813,6 +813,19 @@ static void gl3_windows_take(gl3_t *gl);
 
 /* Straight alpha. Into the transparent UI layer, alpha accumulates as
  * coverage, so the layer composites as the UI drawn directly would. */
+static void gl3_core_write_state_reset(void)
+{
+   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+#ifdef GL_RASTERIZER_DISCARD
+   glDisable(GL_RASTERIZER_DISCARD);
+#endif
+#if !defined(HAVE_OPENGLES)
+   glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+   glDisable(GL_COLOR_LOGIC_OP);
+   glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
+}
+
 static void gl3_blend_alpha(const gl3_t *gl)
 {
    if (gl->views.ui_pass)
@@ -4639,6 +4652,18 @@ static void *gl3_init(const video_info_t *video)
          || !gl->ctx_driver->set_video_mode(gl->ctx_data, win_dims,
             (video->fullscreen || force_fullscreen)))
       goto error;
+
+   /* A context driver that makes its contexts with the window says
+    * only now that it could not share */
+   if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
+         && gl->ctx_driver->get_flags
+         && BIT32_GET(gl->ctx_driver->get_flags(gl->ctx_data),
+            GFX_CTX_FLAGS_NO_SHARED_CONTEXT))
+   {
+      gl->flags &= ~GL3_FLAG_USE_SHARED_CONTEXT;
+      RARCH_LOG("[GLCore] No shared context on \"%s\": the core shares this driver's.\n",
+            gl->ctx_driver->ident);
+   }
 
    if (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
       gl->ctx_driver->bind_hw_render(gl->ctx_data, false);
@@ -10171,6 +10196,9 @@ static bool gl3_frame(void *data, const void *frame,
        * rather than in the chain.active block below, which the
        * slang filter chain path never enters. */
       glDisable(GL_SCISSOR_TEST);
+      /* Without a shared context the core draws in this one */
+      if (!(gl->flags & GL3_FLAG_USE_SHARED_CONTEXT))
+         gl3_core_write_state_reset();
    }
    else
    {

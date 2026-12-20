@@ -29,6 +29,14 @@ one of those is the path taken:
                             finish
   unthreaded                the driver's own context, as ever
 
+The core can also leave state behind after its frame (colour mask,
+polygon mode, rasterizer discard, logic op, sRGB writes and more), as
+cores drawing in the frontend's context do.  Without a shared context
+that is the frontend's state too, and its picture must not change: on
+gl2, unthreaded and with the one context handed between threads, on
+glcore, and with a core that asked for a shared context it could not
+have.
+
 Needs Xvfb (xvfb-run) and a software GL (Mesa llvmpipe).
 Usage: egl_hw_core_test.py path/to/retroarch
 """
@@ -95,7 +103,7 @@ def read_png(path):
 
 
 def run(retroarch, name, threaded, hide, cache_fbo=False, frames=20,
-        menu=False):
+        menu=False, mess=False, gl_core=False, shared=False):
     d = tempfile.mkdtemp(prefix="egl_hw_core_")
     try:
         shot = os.path.join(d, "shot.png")
@@ -129,6 +137,12 @@ def run(retroarch, name, threaded, hide, cache_fbo=False, frames=20,
             env["EGL_HW_CORE_CACHE_FBO"] = "1"
         if menu:
             env["EGL_HW_CORE_DUPE"] = "1"
+        if mess:
+            env["EGL_HW_CORE_MESS"] = "all"
+        if gl_core:
+            env["EGL_HW_CORE_GL_CORE"] = "1"
+        if shared:
+            env["EGL_HW_CORE_SHARED"] = "1"
         cmd = ["xvfb-run", "-a", "-s", "-screen 0 1024x768x24", retroarch,
                "--config=" + cfg, "-L", CORE, "--max-frames=%d" % frames,
                "--max-frames-ss", "--max-frames-ss-path=" + shot, "-v"]
@@ -161,8 +175,10 @@ def run(retroarch, name, threaded, hide, cache_fbo=False, frames=20,
                 return fail("the shim did not refuse the share context")
             if "[EGL] Created shared context" in log:
                 return fail("a shared context was made anyway")
-            if "one GL context, handed between" not in log:
+            if threaded and "one GL context, handed between" not in log:
                 return fail("the ring did not hand the one context off")
+            if not threaded and "No shared context on" not in log:
+                return fail("the driver did not see it has no shared context")
             if "could not be made current" in log:
                 return fail("a bind failed on the way to the handoff")
         elif bool(hide) != ("[egl_shim] pbuffer created" in log):
@@ -208,8 +224,23 @@ def main():
         ("threaded, cached FBO",     True,  "",                   True),
         ("unthreaded",               False, "",                   False),
     ]
+    messy = [
+        ("unthreaded, messy core",               False, "",        False, False),
+        ("threaded, messy core",                 True,  "",        False, False),
+        ("threaded, one context, messy core",    True,  "noshare", False, False),
+        ("unthreaded, one context, shared asked, messy core",
+                                                 False, "noshare", False, True),
+        ("glcore, unthreaded, one context, messy core",
+                                                 False, "noshare", True,  False),
+        ("glcore, threaded, one context, messy core",
+                                                 True,  "noshare", True,  False),
+    ]
+    ok = True
+    for name, threaded, hide, gl_core, shared in messy:
+        ok = run(retroarch, name, threaded, hide, mess=True,
+                 gl_core=gl_core, shared=shared) and ok
     ok = run(retroarch, "threaded, one context, menu up, dupes", True,
-             "noshare", menu=True)
+             "noshare", menu=True) and ok
     for name, threaded, hide, cache_fbo in cases:
         if cache_fbo:
             # Which slot the core cached depends on when context_reset

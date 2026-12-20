@@ -3307,6 +3307,24 @@ error:
    return false;
 }
 
+static void gl2_core_write_state_reset(gl2_t *gl)
+{
+   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+#if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
+   glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+   glDisable(GL_COLOR_LOGIC_OP);
+#endif
+   if (gl->version_major >= 3)
+   {
+#ifdef GL_RASTERIZER_DISCARD
+      glDisable(GL_RASTERIZER_DISCARD);
+#endif
+#if defined(GL_FRAMEBUFFER_SRGB) && !defined(HAVE_OPENGLES)
+      glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
+   }
+}
+
 #ifdef HAVE_OPENGLES
 #define gl2_renderchain_restore_default_state(gl) \
    glDisable(GL_DEPTH_TEST); \
@@ -9680,6 +9698,10 @@ static bool gl2_frame(void *data, const void *frame,
       glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
       glBlendEquation(GL_FUNC_ADD);
       glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+
+      /* A core drawing in this context leaves its write state here */
+      if (!(gl->flags & GL2_FLAG_SHARED_CONTEXT_USE))
+         gl2_core_write_state_reset(gl);
    }
 
    gl->tex_info.tex           = gl->texture[gl->tex_index];
@@ -10778,15 +10800,6 @@ static const gfx_ctx_driver_t *gl2_get_context(gl2_t *gl)
             gfx_ctx->ident);
    }
 
-   /* A kept context comes with the shared one it had, and the core is
-    * not reset: it goes on with the objects it made. That holds only
-    * if it renders in the same one of the two as before - framebuffer
-    * and vertex array objects are not shared between them, and a
-    * threaded video toggle moves the core from one to the other. */
-   if (gfx_ctx && hwr->context_type != RETRO_HW_CONTEXT_NONE)
-      video_driver_hw_context_shared_note(
-            (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE) ? true : false);
-
    return gfx_ctx;
 }
 
@@ -11124,6 +11137,27 @@ static void *gl2_init(const video_info_t *video)
 #endif
 
    hwr = video_driver_get_hw_context();
+
+   /* A context driver that makes its contexts with the window says
+    * only now that it could not share */
+   if (     (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
+         && ctx_driver->get_flags
+         && BIT32_GET(ctx_driver->get_flags(gl->ctx_data),
+            GFX_CTX_FLAGS_NO_SHARED_CONTEXT))
+   {
+      gl->flags &= ~GL2_FLAG_SHARED_CONTEXT_USE;
+      RARCH_LOG("[GL] No shared context on \"%s\": the core shares this driver's.\n",
+            ctx_driver->ident);
+   }
+
+   /* A kept context comes with the shared one it had, and the core is
+    * not reset: it goes on with the objects it made. That holds only
+    * if it renders in the same one of the two as before - framebuffer
+    * and vertex array objects are not shared between them, and a
+    * threaded video toggle moves the core from one to the other. */
+   if (hwr->context_type != RETRO_HW_CONTEXT_NONE)
+      video_driver_hw_context_shared_note(
+            (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE) ? true : false);
 
    if (hwr->context_type == RETRO_HW_CONTEXT_OPENGL_CORE)
    {
