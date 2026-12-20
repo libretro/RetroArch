@@ -133,7 +133,7 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
       unsigned count, bool erase)
 {
    unsigned i, j, n = 0;
-   uint8_t active[96];
+   uint8_t active[96] = {0};
    int edges[96];
    double lo = 64, hi = 0, next = 0;
    int y, end;
@@ -166,7 +166,7 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
       if (n == 2)
       {
          const ozone_point_t *a = v + active[0];
-         const ozone_point_t *b = v + (active[0] ? active[0] - 1 : count - 1);
+         const ozone_point_t *b = v + (active[0] ? active[0] - 1u : count - 1);
          const ozone_point_t *c = v + active[1];
          /* Active indices are increasing, so only the first can wrap. */
          const ozone_point_t *d = c - 1;
