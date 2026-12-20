@@ -1236,6 +1236,34 @@ static void test_config_set_string_overwrite(void)
    config_file_t *cfg              = cfg_from("k = \"borrowed\"\n");
    struct config_entry_list *entry;
    char *out                       = NULL;
+   char *owned;
+   const char *borrowed;
+
+   entry = config_get_entry(cfg, "k");
+   if (!entry || !(entry->flags & CONF_ENTRY_FLG_VAL_BORROWED))
+      abort();
+   borrowed = entry->value;
+   config_set_string(cfg, "k", "modified");
+   if ((entry->flags & CONF_ENTRY_FLG_VAL_BORROWED)
+         || strcmp(borrowed, "borrowed") || strcmp(entry->value, "modified"))
+      abort();
+
+   owned = entry->value;
+   entry->readonly = true;
+   cfg->flags &= ~CONF_FILE_FLG_MODIFIED;
+   config_set_string(cfg, "k", "modified");
+   if (!entry->readonly || (cfg->flags & CONF_FILE_FLG_MODIFIED))
+      abort();
+   config_set_string(cfg, "k", "updated!");
+   if (entry->value != owned || strcmp(entry->value, "updated!")
+         || entry->value_len != 8 || entry->readonly
+         || !(cfg->flags & CONF_FILE_FLG_MODIFIED))
+      abort();
+
+   /* A shorter replacement may alias the old allocation. */
+   config_set_string(cfg, "k", entry->value + 2);
+   if (strcmp(entry->value, "dated!") || entry->value_len != 6)
+      abort();
 
    config_set_string(cfg, "k", "replacement");
    if (!(entry = config_get_entry(cfg, "k")))

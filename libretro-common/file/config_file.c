@@ -2279,13 +2279,7 @@ static void config_set_string_len(config_file_t *conf, const char *key,
    {
       if ((entry = config_find_entry(conf, key, hash)))
       {
-         /* The replacement is built before the old value is
-          * released, the way the insert path below already treats
-          * its strings: an allocation failure here used to free
-          * the existing value, leave entry->value NULL, and still
-          * mark the config modified - so the entry was lost and the
-          * next dump walked into strlen(NULL). */
-         char *new_val;
+         char *owned;
          /* Unchanged value: still the common case when a whole
           * settings block is written back, and it must stay
           * allocation-free. */
@@ -2293,15 +2287,25 @@ static void config_set_string_len(config_file_t *conf, const char *key,
             return;
          if (!val_len)
             val_len = strlen(val);
-         if (!(new_val = (char*)malloc(val_len + 1)))
-            return;
-         memcpy(new_val, val, val_len + 1);
-         if (     entry->value
-               && !(entry->flags & CONF_ENTRY_FLG_VAL_BORROWED))
-            free(entry->value);
-         entry->flags    &= (uint8_t)~CONF_ENTRY_FLG_VAL_BORROWED;
-         entry->value     = new_val;
-         entry->value_len = config_file_cache_len(val_len);
+         owned = (entry->flags & CONF_ENTRY_FLG_VAL_BORROWED)
+               ? NULL : entry->value;
+         /* A matching nonzero cached length lets us reuse the buffer
+          * and its terminator. Zero may mean the length did not fit. */
+         if (owned && val_len && val_len == entry->value_len)
+            memmove(owned, val, val_len);
+         else
+         {
+            /* Copy before freeing so an allocation failure leaves the
+             * entry intact and val can point inside the old string. */
+            char *new_val = (char*)malloc(val_len + 1);
+            if (!new_val)
+               return;
+            memcpy(new_val, val, val_len + 1);
+            free(owned);
+            entry->flags    &= (uint8_t)~CONF_ENTRY_FLG_VAL_BORROWED;
+            entry->value     = new_val;
+            entry->value_len = config_file_cache_len(val_len);
+         }
          entry->readonly  = false;
          conf->flags     |= CONF_FILE_FLG_MODIFIED;
          return;
