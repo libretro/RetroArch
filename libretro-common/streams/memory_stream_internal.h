@@ -37,10 +37,15 @@ struct memstream
    unsigned writing;
 };
 
+static INLINE int memstream_buffer_valid(const uint8_t *buf, uint64_t size)
+{
+   return size <= SIZE_MAX && (buf || !size);
+}
+
 static INLINE int memstream_bind(memstream_t *stream, uint8_t *buf,
       uint64_t size, unsigned writing)
 {
-   if (!stream || size > SIZE_MAX || (!buf && size))
+   if (!stream || !memstream_buffer_valid(buf, size))
       return 0;
    stream->ptr     = 0;
    stream->max_ptr = 0;

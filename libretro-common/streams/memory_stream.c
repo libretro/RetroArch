@@ -30,14 +30,11 @@ memstream_t *memstream_open(uint8_t *buf, uint64_t size, unsigned writing)
 {
    memstream_t *stream;
 
-   stream = (memstream_t*)malloc(sizeof(*stream));
-
-   if (!memstream_bind(stream, buf, size, writing))
-   {
-      free(stream);
+   if (!memstream_buffer_valid(buf, size))
       return NULL;
-   }
 
+   stream = (memstream_t*)malloc(sizeof(*stream));
+   memstream_bind(stream, buf, size, writing);
    return stream;
 }
 
