@@ -2764,6 +2764,7 @@ static void xmb_test_settings_parent(void)
    for (step = 0; step < 16; step++)
       handle.item_color_base[step] = 1;
    video.dims = VIDEO_SCALE_PACK(1280,720);
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
    video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
    backend.draw = xmb_test_parent_draw;
    backend.handles_transform = true;
@@ -2795,6 +2796,15 @@ static void xmb_test_settings_parent(void)
       CHECK(back_arrow_draws == 13 && back_arrow_alpha == progress,
             "back arrow has a bounded halo and crisp fading foreground");
    }
+   video.menu.flags = 0;
+   parent_icon_draws = passive_icon_draws = back_arrow_draws = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(!parent_icon_draws && !passive_icon_draws,
+         "hidden entry icons stay hidden in the retained Settings parent");
+   CHECK(back_arrow_draws == 13 && back_arrow_alpha == 1,
+         "hiding entry icons preserves the glowing Settings back cue");
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
    for (cycle = 0; cycle < 10; cycle++)
    {
       for (step = 0; step < ARRAY_SIZE(halo); step++)
@@ -2876,6 +2886,16 @@ static void xmb_test_settings_parent(void)
       CHECK(fabsf(passive_icon_alpha - 0.22f * progress) < 0.0001f,
             "returning passive parent rows fade in with their selected parent");
    }
+   handle.submenu_progress = 0.5f;
+   video.menu.flags = 0;
+   parent_icon_draws = passive_icon_draws = back_arrow_draws = 0;
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, true);
+   xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+   CHECK(!parent_icon_draws && !passive_icon_draws,
+         "hidden entry icons suppress the incoming and outgoing nested parents");
+   CHECK(back_arrow_draws == 13,
+         "hidden nested parent icons retain the glowing back cue");
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
    handle.parent_icons[1].selected = 0;
    handle.parent_icons[0].icons[0].enum_idx = MSG_UNKNOWN;
    handle.depth = 3;
@@ -3005,6 +3025,7 @@ static void xmb_test_submenu_reversal(void)
    backend.handles_transform = true;
    display->dispctx = &backend;
    video.dims = VIDEO_SCALE_PACK(1280,720);
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
    for (style = 0; style < 8; style++)
    {
       unsigned base_depth = style < 4 ? 2 : 3;
@@ -3029,6 +3050,7 @@ static void xmb_test_submenu_reversal(void)
          handle.parent_icons[base_depth - 2 + i].icons[0].enum_idx = i
             ? MENU_ENUM_LABEL_AUDIO_SETTINGS : MENU_ENUM_LABEL_VIDEO_SETTINGS;
          handle.parent_icons[base_depth - 2 + i].icons[1].type = i ? FILE_TYPE_PLAIN : FILE_TYPE_DIRECTORY;
+
       }
       gfx_animation_update(now += 1000000, false, 1, video.dims);
       stack.size = base_depth + 1;
@@ -3099,6 +3121,7 @@ static void xmb_test_parent_reflow(void)
    rows[2].type = FILE_TYPE_PLAIN;
    list.list = rows; list.size = 3;
    video.dims = VIDEO_SCALE_PACK(1280,720);
+   video.menu.flags = VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
    for (depth = 1; depth <= 2; depth++)
    {
       memset(&handle, 0, sizeof(handle));

@@ -11555,6 +11555,7 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
    float shift, passive_shift, alpha, bloom;
    float selected_alpha, passive_alpha;
    unsigned slot, i;
+   bool show_icons = (video->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS) != 0;
    bool opening = xmb->depth > xmb->submenu_from_depth;
    uintptr_t icon;
    if (!xmb->use_ps3_layout || xmb->context_active
@@ -11611,7 +11612,7 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
       color[i * 4 + 1] = xmb->item_color_base[i * 4 + 1];
       color[i * 4 + 2] = xmb->item_color_base[i * 4 + 2];
    }
-   for (i = 0; i < parent->count; i++)
+   for (i = 0; show_icons && i < parent->count; i++)
    {
       const xmb_parent_icon_t *row = &parent->icons[i];
       bool selected = i == parent->selected;
@@ -11630,7 +11631,8 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
             x - xmb->icon_size * 0.5f, row_y + xmb->icon_size * 0.5f,
             xmb->alpha, 0, selected ? 1 : 0.5f, color, xmb->shadow_offset, matrix);
    }
-   if ((!backdrop || xmb->submenu_reversing) && xmb->submenu_from_depth > 1 && progress < 1
+   if (show_icons && (!backdrop || xmb->submenu_reversing)
+         && xmb->submenu_from_depth > 1 && progress < 1
          && (unsigned)xmb->submenu_from_depth - 2 < ARRAY_SIZE(xmb->parent_icons)
          && (unsigned)xmb->submenu_from_depth - 2 != slot)
    {
