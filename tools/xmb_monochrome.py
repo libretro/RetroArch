@@ -1324,8 +1324,93 @@ def vita_paths(name):
             yield path
 
 
+def playstation_shell(model):
+    # Follow the left grip from the shoulder to the centre, then
+    # reflect the profile to keep both halves of the pad aligned.
+    if model == 1:
+        side = ([(84, 76), (78, 73), (71, 56)]
+                + curve((71, 56), (60, 51), (51, 51), (39, 56))
+                + [(32, 73)] + curve((32, 73), (19, 80), (12, 93), (12, 108))
+                + [(15, 179)] + curve((15, 179), (16, 207), (51, 215), (64, 186))
+                + [(83, 150)] + curve((83, 150), (85, 146), (88, 144), (96, 144)))
+    elif model in (2, 3):
+        side = (curve((89, 86), (83, 86), (85, 73), (74, 65.5))
+                + curve((74, 65.5), (68, 63.5), (61, 63.5), (56, 66))
+                + [(43, 88)] + curve((43, 88), (33, 95), (29, 105), (29, 118))
+                + [(20, 169)] + curve((20, 169), (19, 188), (42, 200), (56, 186))
+                + [(78, 158)] + curve((78, 158), (88, 174), (111, 170), (116, 152)))
+    elif model == 4:
+        side = (arc(96, 102, 4, 1, 2) + [(92, 70), (79, 70), (74, 64)]
+                + curve((74, 64), (60, 60), (49, 61), (42, 76))
+                + curve((42, 76), (32, 96), (23, 137), (20, 166))
+                + curve((20, 166), (24, 187), (35, 198), (51, 193))
+                + curve((51, 193), (65, 190), (68, 167), (76, 150))
+                + [(80, 146)] + curve((80, 146), (88, 156), (104, 157), (112, 146)))
+        yield [(96, 70), (160, 70)] + arc(156, 98, 4, 0, 1) + arc(100, 98, 4, 1, 2)
+    else:
+        # Separate the touchpad and grip panels with open seams.
+        panel = (curve((128, 60), (91, 60), (85, 60), (87, 68))
+                 + [(93, 98)] + curve((93, 98), (95, 106), (99, 108), (108, 108)))
+        yield panel + mirrored(panel)
+        grip = (curve((75, 59), (64, 55), (52, 59), (47, 64))
+                + [(47, 68), (42, 70)]
+                + curve((42, 70), (18, 115), (15, 175), (27, 194), 36)
+                + curve((27, 194), (33, 204), (45, 196), (48, 183))
+                + curve((48, 183), (62, 126), (68, 127), (82, 112))
+                + curve((82, 112), (91, 102), (91, 101), (88, 87))
+                + [(83, 64), (75, 62)])
+        yield grip
+        yield mirrored(grip)
+        side = (curve((105, 112), (97, 112), (93, 110), (92, 106))
+                + curve((92, 106), (79, 128), (70, 111), (50, 189), 32)
+                + [(43, 199)] + curve((43, 199), (55, 198), (56, 197), (59, 186))
+                + curve((59, 186), (73, 135), (78, 152), (94, 152)))
+    yield side + mirrored(side)
+
+
+def playstation_pad(model):
+    yield from playstation_shell(model)
+    # D-pad centre, face button centre, button pitch and cap radius.
+    dx, dy, bx, by, pitch, radius = (
+        (52, 108, 204, 108, 18, 10), (62, 114, 192, 116, 16, 8),
+        (62, 114, 192, 116, 16, 8), (62, 100, 196, 102, 16, 8),
+        (60, 97, 196, 99, 15, 7.5))[model-1]
+    scale = 1 if model == 1 else (0.7 if model == 5 else 0.75)
+    key = (arc(-6, -22, 2, 2, 3) + arc(6, -22, 2, 3, 4)
+           + [(8, -12), (2, -4), (-2, -4), (-8, -12)])
+    for _ in range(4):
+        yield [(dx+x*scale, dy+y*scale) for x, y in key]
+        key = [(-y, x) for x, y in key]
+    for x, y in ((0, -pitch), (pitch, 0), (0, pitch), (-pitch, 0)):
+        yield arc(bx+x, by+y, radius, 0, 4, 48)[:-1]
+    if model > 1:
+        x, y = (96, 148) if model <= 3 else ((96, 134) if model == 4 else (98, 129))
+        for cx in (x, 256-x):
+            yield arc(cx, y, 12, 0, 4, 56)[:-1]
+    if model == 1:
+        yield box(104, 124, 16, 8)
+        yield [(136, 124), (152, 128), (136, 132)]
+    elif model <= 3:
+        yield box(104, 112, 12, 8, 1)
+        yield [(140, 112), (152, 116), (140, 120)]
+        yield box(124, 132, 8, 4) if model == 2 else arc(128, 138, 6, 0, 4, 32)[:-1]
+    elif model == 4:
+        for x in (80, 168):
+            yield box(x, 74, 8, 12, 4)
+        yield arc(130, 132, 6, 0, 4, 32)[:-1]
+    else:
+        button = [(76+x+0.24*y, 76+y) for x, y in box(-3, -5.5, 6, 11, 3)]
+        yield button
+        yield mirrored(button)
+        yield box(121.5, 139.5, 13, 5, 2.5)
+
+
 def asset_paths(name):
-    if "Sony - PlayStation Portable" in name:
+    console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
+    if console:
+        paths = (browser_paths("disc.png") if console.group(2)
+                 else playstation_pad(int(console.group(1) or 1)))
+    elif "Sony - PlayStation Portable" in name:
         paths = psp_paths(name)
     elif name.startswith("Sony - PlayStation Vita"):
         paths = vita_paths(name)
