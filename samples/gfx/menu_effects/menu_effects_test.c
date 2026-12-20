@@ -90,6 +90,7 @@ void RARCH_ERR(const char *fmt, ...)
 
 #ifndef _WIN32
 /* The rest of the frontend shader_glsl.c refers to */
+const char gl_planar_sample_source[] = GL_PLANAR_SAMPLE_SOURCE;
 bool gl2_load_luts(const void *shader, GLuint *textures)
 { (void)shader; (void)textures; return true; }
 /* These effect draws have no planar input. The isolated shader backend

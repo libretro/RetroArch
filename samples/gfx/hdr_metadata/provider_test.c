@@ -33,6 +33,7 @@ static void video_driver_hdr_main_now(video_hdr_values_t *out)
 #define HAVE_D3D12
 #define HAVE_VULKAN
 #define HAVE_OPENGL_CORE
+#define HAVE_GLSL
 static retro_atomic_int_t video_hdr_display_found;
 static retro_atomic_int_t video_hdr_output_mode;
 unsigned video_driver_hdr_display(void);

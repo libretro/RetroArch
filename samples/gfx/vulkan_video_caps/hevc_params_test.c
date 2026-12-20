@@ -37,12 +37,13 @@ static int build_fixture(const hevc_fixture_t *f, vulkan_hevc_params_t *out)
          ok = vulkan_hevc_params_build(out, video, 0);
          if (ok && out->params.dependent_slice_segments_enabled)
          {
-            /* A permitted capability must not admit an unsupported
-             * dependent header: first=0, pps_id=0, dependent=1. */
+            /* A permitted capability must not admit a dependent header
+             * with no segment before it to inherit from: first=0,
+             * pps_id=0, dependent=1 is refused as missing input. */
             static const uint8_t dependent[] = {2, 1, 0x60};
             rh265_slice_info_t *slice = (rh265_slice_info_t*)calloc(1, sizeof(*slice));
             ok = slice && rh265_video_get_slice(video, dependent,
-                  sizeof(dependent), slice) == -2;
+                  sizeof(dependent), slice) == -1;
             free(slice);
          }
       }

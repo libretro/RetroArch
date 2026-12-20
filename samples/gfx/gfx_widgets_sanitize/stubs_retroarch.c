@@ -267,6 +267,9 @@ gfx_surface_t *gfx_surface_still(gfx_surface_t **slot,
 bool gfx_surface_submit_path(gfx_surface_t *s, const char *path,
       bool supports_rgba)
 { (void)s; (void)path; (void)supports_rgba; return false; }
+bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *s,
+      struct texture_image *img)
+{ (void)s; (void)img; return false; }
 bool gfx_surface_submit_buffer(gfx_surface_t *s,
       enum image_type_enum type, const void *buf, size_t len,
       bool supports_rgba)

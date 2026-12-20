@@ -78,9 +78,21 @@ typedef unsigned  VkFormat;
 typedef unsigned  VkImageLayout;
 
 #define VK_NULL_HANDLE 0
+#define VK_FORMAT_UNDEFINED      0
+#define VK_FORMAT_R8_UNORM       9
+#define VK_FORMAT_R8_SRGB        15
+#define VK_FORMAT_R8G8_UNORM     16
+#define VK_FORMAT_R8G8_SRGB      22
+#define VK_FORMAT_R8G8B8_UNORM   23
+#define VK_FORMAT_R8G8B8_SRGB    29
+#define VK_FORMAT_B8G8R8_UNORM   30
+#define VK_FORMAT_B8G8R8_SRGB    36
+#define VK_FORMAT_R8G8B8A8_UNORM 37
+#define VK_FORMAT_R8G8B8A8_SRGB  43
 #define VK_FORMAT_B8G8R8A8_UNORM 44
 #define VK_FORMAT_B8G8R8A8_SRGB  50
-#define VK_FORMAT_R8G8B8A8_UNORM 37
+#define VK_FORMAT_A8B8G8R8_UNORM_PACK32 51
+#define VK_FORMAT_A8B8G8R8_SRGB_PACK32  57
 #define VK_IMAGE_LAYOUT_UNDEFINED                0
 #define VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL     6
 #define VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL     7
@@ -283,7 +295,10 @@ typedef struct
    struct
    {
       VkPipeline               stock_pipeline, blend_pipeline;
+      VkPipeline               compose[4], compose_unorm[4];
+      VkPipeline               compose_stock, compose_inset;
       unsigned                 target, alpha;
+      bool                     on_unorm;
       video_views_map_t        scaled;
       const video_views_map_t *map;
       bool                     upscaled;

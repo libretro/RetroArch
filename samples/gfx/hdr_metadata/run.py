@@ -56,8 +56,10 @@ with tempfile.TemporaryDirectory(prefix="retroarch-hdr-query-") as directory:
         end_publish = code.index("\n   return true;", publish)
         (directory / (context + "_outcome.inc")).write_text(
             code[publish:end_publish] + "\n", encoding="utf-8")
-    (directory / "fp16.inc").write_text(source_block(source,
-            "static bool video_driver_fp16_source_in(")
+    glcore = source.index("#if defined(HAVE_OPENGL_CORE) && (defined(HAVE_GLSL)")
+    glcore_end = source.index("#endif", glcore) + len("#endif\n")
+    (directory / "fp16.inc").write_text(source[glcore:glcore_end]
+        + source_block(source, "static bool video_driver_fp16_source_in(")
         + source_block(source, "bool video_driver_supports_fp16_source("),
         encoding="utf-8")
     (directory / "dxgi.inc").write_text(dxgi, encoding="utf-8")

@@ -22,6 +22,10 @@ GLint test_get_uniform_location(GLuint prog, const GLchar *name);
 #define glGetUniformLocation test_get_uniform_location
 #endif
 #include "../../../gfx/drivers_shader/shader_glsl.c"
+#ifndef GLSL_PLANAR_ORACLE
+/* The oracle build takes gl_common.c's own, with its planar code */
+const char gl_planar_sample_source[] = GL_PLANAR_SAMPLE_SOURCE;
+#endif
 #ifndef _WIN32
 #undef glGetUniformLocation
 static unsigned uniform_lookups;

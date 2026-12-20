@@ -112,8 +112,10 @@ bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry)
    return true;
 }
 
+/* As gfx_widgets_msg_queue_push() sends it: the title with its length */
 static void push(gfx_widgets_task_cmd_t *cmd)
 {
+   cmd->title_len = cmd->title ? (uint16_t)strlen(cmd->title) : 0;
    gfx_widgets_task_cmd_apply(&dispwidget_st, cmd);
 }
 
