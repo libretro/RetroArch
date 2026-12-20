@@ -612,7 +612,18 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
 
    free(payload);
    if (keep_backup)
+   {
+      core_backup_list_t *list = core_backup_list_init(g_core_path, g_assets_dir);
+      const core_backup_list_entry_t *entry = NULL;
+      uint32_t crc = 0;
+      /* The temporary directory listing has already been freed. */
+      CHECK(list && core_backup_get_backup_crc(g_last_backup, &crc)
+            && core_backup_list_get_crc(list, crc, CORE_BACKUP_MODE_MANUAL, &entry)
+            && !strcmp(entry->backup_path, g_last_backup),
+            "backup list did not retain the saved archive path and CRC");
+      core_backup_list_free(list);
       return;
+   }
    /* Clear the assets dir between lanes so each starts clean. */
    {
       struct string_list *old = dir_list_new(g_assets_dir, NULL, true,
