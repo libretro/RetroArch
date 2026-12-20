@@ -1133,8 +1133,92 @@ def sparkles():
                (x, y+r), (x-d, y+d), (x-r, y), (x-d, y-d)]
 
 
+def vita_handheld():
+    side = (arc(64, 124, 44, 3, 2, 36)
+            + curve((20, 124), (20, 157), (33, 176), (68, 176)))
+    yield side + mirrored(side)
+    yield box(64, 88, 128, 76)
+    # Rotate a single tapered directional key around the pivot.
+    key = [(38, 101), (46, 101), (46, 107), (42, 111), (38, 107)]
+    for _ in range(4):
+        yield key
+        key = [(42-(y-112), 112+(x-42)) for x, y in key]
+    for x, y in ((216, 104), (208, 112), (224, 112), (216, 120)):
+        yield arc(x, y, 4, 0, 4, 32)[:-1]
+    yield arc(202, 98, 2, 0, 4, 24)[:-1]
+    for x in (46, 210):
+        yield arc(x, 138, 6, 0, 4, 40)[:-1]
+    for x, r in ((44, 8), (204, 4), (216, 4)):
+        yield [(u, 152+(v-152)/2) for u, v in arc(x, 152, r, 0, 4, 40)[:-1]]
+    vent = (curve((40, 164), (47, 164), (54, 166), (56, 172))
+            + curve((56, 172), (49, 171), (43, 169), (40, 164)))
+    yield vent
+    yield mirrored(vent)
+
+
+def vita_card():
+    side = (curve((128, 20), (90, 20), (52, 28), (52, 36))
+            + [(52, 52), (56, 52), (56, 76), (52, 76)])
+    yield side + [(52, 212), (72, 236), (204, 236)] + mirrored(side)
+    # Recessed label with an even four-unit border.
+    for d in (0, 4):
+        top = curve((72+d, 52+d), (72+d, 36+d), (184-d, 36+d), (184-d, 52+d))
+        yield top + [(184-d, 204-d), (72+d, 204-d)]
+    yield [(114, 208), (128, 220), (142, 208), (142, 212), (128, 224), (114, 212)]
+
+
+def vita_package():
+    # The edge rails are separated from the label by open channels.
+    yield (arc(54, 36, 16, 2, 3) + arc(202, 36, 16, 3, 4)
+           + [(218, 52)] + arc(213, 58, 6, 3, 2)
+           + arc(195, 224, 12, 0, 1) + arc(59, 226, 10, 1, 2)
+           + arc(43, 58, 6, 0, -1) + [(38, 52)])
+    yield box(66, 29, 124, 9, 4.5)
+    yield box(38, 57, 6, 90)
+    yield [(38, 169), (44, 169), (44, 223), (38, 214)]
+    yield [(213, 57), (218, 57)] + arc(213, 231, 5, 0, 1)
+    yield [(66, 198), (98, 198), (82, 217)]
+
+
+def vita_paths(name):
+    content = name.endswith("-content.png")
+    plain = name in ("Sony - PlayStation Vita.png", "Sony - PlayStation Vita-content.png")
+    if content:
+        if plain:
+            yield from vita_card()
+            return
+        yield from vita_package()
+    else:
+        yield from vita_handheld()
+        if plain:
+            return
+
+    # Leave a little more space around the smaller update badge.
+    if "(DLC)" in name or "(Updates)" in name:
+        badge = [arc(121, 76, 7, 2, 3) + arc(135, 76, 7, 3, 4)
+                 + [(142, 117), (162, 117), (128, 158), (94, 117), (114, 117)],
+                 box(93, 164, 70, 12, 6), rounded_cross(166, 142, 10, 4, False)]
+        scale = 1 if content else 0.5
+        if "(Updates)" in name:
+            scale *= 0.9
+        for path in badge:
+            yield [(128+(x-128)*scale, 127+(y-127)*scale) for x, y in path]
+    else:
+        # Keep the four face symbols aligned at both display sizes.
+        symbols = [[(116, 102), (128, 126), (104, 126)],
+                   arc(140, 114, 12, 0, 4, 56)[:-1],
+                   [(140, 129), (152, 141), (140, 153), (128, 141)],
+                   rounded_cross(116, 141, 12, 3, True)]
+        for path in symbols:
+            if content:
+                path = [(128+(x-128)*2, 121+(y-127.5)*2) for x, y in path]
+            yield path
+
+
 def asset_paths(name):
-    if name == "cursor.png":
+    if name.startswith("Sony - PlayStation Vita"):
+        paths = vita_paths(name)
+    elif name == "cursor.png":
         paths = reticle_paths()
     elif name == "dialog-slice.png":
         paths = [box(0, 0, 256, 256, 16)]
