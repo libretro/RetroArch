@@ -682,6 +682,7 @@ static void test_config_file_stream_reference(void)
 {
    static const char text[] = "#reference \"dir/one two.cfg\"\n";
    static const char more[] =
+      "#reference \"second.cfg\"\n"
       "plain = first\ntabs\t=\tsecond#comment\r\n"
       "quoted = \"a#b\"\nempty = \nlast =#tail";
    config_file_stream_t *stream = config_file_stream_new(NULL);
@@ -692,6 +693,12 @@ static void test_config_file_stream_reference(void)
    cfg = config_file_stream_finish(stream);
    if (!cfg || !cfg->references || !cfg->references->path
          || strcmp(cfg->references->path, "dir/one two.cfg")
+         || config_file_add_reference(cfg, "third.cfg") != 9
+         || !cfg->references->next
+         || strcmp(cfg->references->next->path, "second.cfg")
+         || !cfg->references->next->next
+         || strcmp(cfg->references->next->next->path, "third.cfg")
+         || cfg->references->next->next->next
          || !cfg->entries || cfg->entries->key || cfg->entries->value
          || cfg->entries->key_len || cfg->entries->value_len
          || !config_get_entry(cfg, "quoted")
@@ -1254,6 +1261,8 @@ static struct { const char *name; const char *data; } test_io_members[] =
      "a = \"1\"\n#include \"sub.cfg\"\nc = \"3\"\n" },
    { "sub.cfg", "b = \"2\"\n#include \"empty.cfg\"\n#include \"nested.cfg\"\n" },
    { "empty.cfg", "# no settings\n" },
+   { "refs.cfg",
+     "#reference \"one.cfg\"\n#include \"last.cfg\"\n#reference \"two.cfg\"\n" },
    { "tiny.cfg", "a = 1\n#include \"last.cfg\"\nb = 2\n" },
    { "repeated.cfg",
      "#include \"first.cfg\"\n#include \"second.cfg\"\n"
@@ -1360,6 +1369,15 @@ static void test_config_file_per_config_io(void)
    if (!(conf = config_file_new_with_io("root.cfg", &io)))
       abort();
    if (!config_get_entry(conf, "b"))
+      abort();
+   config_file_free(conf);
+
+   /* The include and both references share a temporary path buffer. */
+   if (!(conf = config_file_new_with_io("refs.cfg", &io))
+         || !conf->references || !conf->references->next
+         || !strstr(conf->references->path, "one.cfg")
+         || !strstr(conf->references->next->path, "two.cfg")
+         || conf->references->next->next)
       abort();
    config_file_free(conf);
 

@@ -282,16 +282,17 @@ static void config_file_free_owned(config_file_t *conf)
 
 /* A parse owns its scratch storage. Nested includes get their own
  * storage so they cannot overwrite a live parent path or map. */
-struct config_include_scratch
+struct config_parse_scratch
 {
    char *path;
    struct config_entry_list **map;
+   struct path_linked_list **reference_link;
 };
 
 static void config_file_initialize_with_map(config_file_t *conf,
       struct config_entry_list **map);
 
-static void config_include_scratch_free(struct config_include_scratch *scratch)
+static void config_parse_scratch_free(struct config_parse_scratch *scratch)
 {
    free(scratch->path);
    RHMAP_FREE(scratch->map);
@@ -301,7 +302,7 @@ static void config_include_scratch_free(struct config_include_scratch *scratch)
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
       uint32_t *khash, unsigned p_opts, const char *end,
-      char *comment, struct config_include_scratch *scratch);
+      char *comment, struct config_parse_scratch *scratch);
 
 /* Sorting for a dump collects the serialisable entries into a
  * pointer array and merges that, rather than threading a merge sort
@@ -938,50 +939,60 @@ static void config_file_add_sub_conf(config_file_t *conf, const char *path,
    }
 }
 
+static CONFIG_FILE_NOINLINE size_t config_file_add_reference_len(config_file_t *conf,
+      const char *path, size_t len, struct config_parse_scratch *scratch)
+{
+   struct path_linked_list **link = scratch->reference_link
+         ? scratch->reference_link : &conf->references;
+   char *copy;
+   size_t result = len;
+
+   /* Pathless configs keep the spelling from the input. Otherwise
+    * reuse the include resolver's buffer, copying only the stored
+    * bytes even when the resolver reports a longer source path. */
+   if (conf->path)
+   {
+      if (!scratch->path && !(scratch->path = (char*)malloc(PATH_MAX_LENGTH)))
+         return 0;
+      result = fill_pathname_abbreviated_or_relative(scratch->path,
+            conf->path, path, PATH_MAX_LENGTH);
+      path = scratch->path;
+      len  = result < PATH_MAX_LENGTH ? result : strlen(path);
+   }
+
+   if (!(copy = (char*)malloc(len + 1)))
+      return 0;
+   memcpy(copy, path, len + 1);
+
+   /* Resume at the last link. A previous load or an entry callback
+    * may already have appended references here. Also accept an empty
+    * head supplied by path_linked_list_new(). */
+   while (*link && (*link)->path)
+      link = &(*link)->next;
+   if (!*link)
+   {
+      struct path_linked_list *node =
+            (struct path_linked_list*)malloc(sizeof(*node));
+      if (!node)
+      {
+         free(copy);
+         return 0;
+      }
+      node->next = NULL;
+      *link = node;
+   }
+   (*link)->path = copy;
+   scratch->reference_link = &(*link)->next;
+   return result;
+}
+
 size_t config_file_add_reference(config_file_t *conf, char *path)
 {
-   size_t _len;
-   char *short_path;
-   if (!conf->references)
-   {
-      conf->references       = (struct path_linked_list*)malloc(sizeof(*conf->references));
-      /* NULL-check: the next two field writes NULL-deref on OOM,
-       * and the subsequent path_linked_list_add_path call would
-       * walk ->next through a NULL head.  On OOM bail before
-       * filling short_path - fill_pathname_abbreviated_or_
-       * relative returns the computed length regardless of
-       * whether references was successfully allocated, so
-       * compute-and-return a valid length is also an option, but
-       * returning 0 signals 'no reference added' cleanly and
-       * matches the state (no reference) that persists. */
-      if (!conf->references)
-         return 0;
-      conf->references->next = NULL;
-      conf->references->path = NULL;
-   }
-   /* A conf parsed from a string may have no path ("It is expected
-    * that the conf has it's path already set" was aspiration, not
-    * enforcement): a '#reference' directive then handed NULL to
-    * fill_pathname_abbreviated_or_relative, whose unconditional
-    * strlcpy(buf_b, in_refpath, ...) runs strlen on it - undefined
-    * behaviour, found by the differential fuzzer.  With no base
-    * path there is nothing to abbreviate against, so record the
-    * reference path verbatim - the same resolution fallback the
-    * '#include' handler adopted for pathless configs. */
-   if (!conf->path)
-   {
-      path_linked_list_add_path(conf->references, path);
-      return strlen(path);
-   }
-   /* Staged on the heap at full path size: a reference can be longer
-    * than one path component, and the list keeps its own copy */
-   if (!(short_path = (char*)malloc(PATH_MAX_LENGTH)))
-      return 0;
-   _len = fill_pathname_abbreviated_or_relative(short_path,
-         conf->path, path, PATH_MAX_LENGTH);
-   path_linked_list_add_path(conf->references, short_path);
-   free(short_path);
-   return _len;
+   struct config_parse_scratch scratch = {NULL, NULL, NULL};
+   size_t len = config_file_add_reference_len(conf, path,
+         conf->path ? 0 : strlen(path), &scratch);
+   free(scratch.path);
+   return len;
 }
 
 #if defined(__GNUC__)
@@ -1033,7 +1044,7 @@ static int config_file_parse_buffer(config_file_t *conf,
    size_t hint;
    /* Mark included entries once, even through nested includes. */
    bool readonly = conf->include_depth != 0;
-   struct config_include_scratch scratch = {NULL, NULL};
+   struct config_parse_scratch scratch = {NULL, NULL, NULL};
 
    if (line && (*line == '#' || *line == '\n' || *line == '\r'))
       line = config_file_skip_header(line);
@@ -1106,7 +1117,7 @@ static int config_file_parse_buffer(config_file_t *conf,
          base_flags = 0;
          if (!(list = (struct config_entry_list*)malloc(sizeof(*list))))
          {
-            config_include_scratch_free(&scratch);
+            config_parse_scratch_free(&scratch);
             return -1;
          }
       }
@@ -1166,7 +1177,7 @@ next_line:
    }
 
    if (scratch.path || scratch.map)
-      config_include_scratch_free(&scratch);
+      config_parse_scratch_free(&scratch);
    return 0;
 }
 
@@ -1228,7 +1239,7 @@ int config_file_load_file(config_file_t *conf, const char *path,
 
 static void config_file_load_include(config_file_t *conf,
       char *path, size_t len, config_file_cb_t *cb,
-      struct config_include_scratch *scratch)
+      struct config_parse_scratch *scratch)
 {
    const config_file_io_t *io = conf->io ? conf->io : config_file_io_default;
    config_file_t child;
@@ -1307,7 +1318,7 @@ static char *config_pool_strings(config_file_t *conf, size_t key_len,
 static bool config_file_parse_line(config_file_t *conf,
       struct config_entry_list *list, char *line, config_file_cb_t *cb,
       uint32_t *khash, unsigned p_opts, const char *end,
-      char *comment, struct config_include_scratch *scratch)
+      char *comment, struct config_parse_scratch *scratch)
 {
    size_t idx            = 0;
    char *key             = NULL;
@@ -1338,8 +1349,10 @@ static bool config_file_parse_line(config_file_t *conf,
          if (!*reference_line)
             return false;
          if (!conf->include_depth)
-            config_file_add_reference(conf,
-                  config_file_extract_value(reference_line, &len, NULL));
+         {
+            char *value = config_file_extract_value(reference_line, &len, NULL);
+            config_file_add_reference_len(conf, value, len, scratch);
+         }
       }
       else
          return false;
