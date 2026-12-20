@@ -9120,12 +9120,19 @@ static int menu_displaylist_append_devices(file_list_t *list,
    int size     = devices ? (int)devices->size : 0;
    int i;
 
+   /* Device lists can change on refresh. Keep one snapshot of each
+    * name for both fields of the row until the dropdown is cleared. */
+   menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+         menu_displaylist_lend.setting_rows,
+         sizeof(menu_displaylist_lend.setting_rows));
    for (i = include_default ? -1 : 0; i < size; i++)
    {
       const char *name = i < 0
             ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE)
             : devices->elems[i].data;
 
+      if (name && *name)
+         name = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, name);
       count += menu_entries_append_dropdown(list, name, i < 0 ? "" : name,
             id, type, 0, i, i == selected);
    }
