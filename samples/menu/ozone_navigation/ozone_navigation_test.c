@@ -111,7 +111,7 @@ static void check_icon_masks(void)
    CHECK(menu_system_platform("Sony - PlayStation Vita (PSN)") == MENU_PLATFORM_VITA
          && menu_system_platform("Nintendo - Nintendo 3DS (Digital)") == MENU_PLATFORM_N3DS,
          "digital playlists use the matching hardware");
-   for (i = 0; i < ARRAY_SIZE(menu_system_icons); i++)
+   for (i = 0; i < menu_system_icon_count; i++)
       CHECK(menu_system_platform(menu_system_icons[i].name) == menu_system_icons[i].shape,
             "system alias resolves to its intended icon");
    CHECK(menu_system_platform("Sega - Dreamcast (Visual Memory Unit)") == MENU_PLATFORM_VMU,
@@ -129,10 +129,10 @@ static void check_icon_masks(void)
    for (i = OZ_SYS_CPC; i < OZONE_SHAPE_LAST; i++)
    {
       unsigned j;
-      for (j = 0; j < ARRAY_SIZE(menu_system_icons); j++)
+      for (j = 0; j < menu_system_icon_count; j++)
          if (menu_system_platform(menu_system_icons[j].name) == i - OZ_SYS_CPC + 1)
             break;
-      CHECK(j < ARRAY_SIZE(menu_system_icons), "system artwork is reachable");
+      CHECK(j < menu_system_icon_count, "system artwork is reachable");
    }
    for (i = 1; i < MENU_PLATFORM_COUNT; i++)
    {

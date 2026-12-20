@@ -1,4 +1,5 @@
 #include "menu_core_platform.h"
+#include "menu_core_platform.inc"
 #include "menu_icon_raster.h"
 
 /* Monochrome playlist artwork in the sidebar's 64-unit design space.
