@@ -331,9 +331,13 @@ enum
    MUI_TEXTURE_TOUCH_THREE,
    MUI_TEXTURE_TOUCH_FOUR,
    MUI_TEXTURE_LIGHTGUN,
-   MUI_TEXTURE_MOUSE,
    MUI_TEXTURE_KEYBOARD,
 #endif
+   MUI_TEXTURE_MOUSE,
+   MUI_TEXTURE_TAP,
+   MUI_TEXTURE_SWAP,
+   MUI_TEXTURE_LEFT_STICK,
+   MUI_TEXTURE_RIGHT_STICK,
    MUI_TEXTURE_FONT,
    MUI_TEXTURE_SCALE,
    MUI_TEXTURE_APPEARANCE,
@@ -2514,11 +2518,19 @@ static const char *materialui_texture_path(unsigned id)
          return "touch_four.png";
       case MUI_TEXTURE_LIGHTGUN:
          return "lightgun.png";
-      case MUI_TEXTURE_MOUSE:
-         return "mouse.png";
       case MUI_TEXTURE_KEYBOARD:
          return "keyboard.png";
 #endif
+      case MUI_TEXTURE_MOUSE:
+         return "mouse.png";
+      case MUI_TEXTURE_TAP:
+         return "tap.png";
+      case MUI_TEXTURE_SWAP:
+         return "swap.png";
+      case MUI_TEXTURE_LEFT_STICK:
+         return "left_stick.png";
+      case MUI_TEXTURE_RIGHT_STICK:
+         return "right_stick.png";
       case MUI_TEXTURE_FONT:
          return "font.png";
       case MUI_TEXTURE_SCALE:
@@ -4321,6 +4333,34 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
       case MENU_ENUM_LABEL_OSK_OVERLAY_SETTINGS:
          return MUI_TEXTURE_KEYBOARD;
 #endif
+      case MENU_ENUM_LABEL_MOUSE_ENABLE:
+         return MUI_TEXTURE_MOUSE;
+      case MENU_ENUM_LABEL_POINTER_ENABLE:
+         return MUI_TEXTURE_TAP;
+      case MENU_ENUM_LABEL_MENU_INPUT_SWAP_OK_CANCEL:
+      case MENU_ENUM_LABEL_MENU_INPUT_SWAP_SCROLL:
+         return MUI_TEXTURE_SWAP;
+      case MENU_ENUM_LABEL_INPUT_UNIFIED_MENU_CONTROLS:
+         return MUI_TEXTURE_CONTROLS;
+      case MENU_ENUM_LABEL_INPUT_ALL_USERS_CONTROL_MENU:
+         return MUI_TEXTURE_USER;
+      case MENU_ENUM_LABEL_MENU_SINGLECLICK_PLAYLISTS:
+         return MUI_TEXTURE_PLAYLIST;
+      case MENU_ENUM_LABEL_MENU_ALLOW_TABS_BACK:
+         return MUI_TEXTURE_BACK;
+      case MENU_ENUM_LABEL_MENU_SCROLL_QUICK:
+      case MENU_ENUM_LABEL_MENU_SCROLL_FAST:
+         return MUI_TEXTURE_FAST_FORWARD;
+      case MENU_ENUM_LABEL_MENU_SCROLL_DELAY:
+         return MUI_TEXTURE_LATENCY;
+      case MENU_ENUM_LABEL_INPUT_DISABLE_INFO_BUTTON:
+         return MUI_TEXTURE_INFO;
+      case MENU_ENUM_LABEL_INPUT_DISABLE_SEARCH_BUTTON:
+         return MUI_TEXTURE_SEARCH;
+      case MENU_ENUM_LABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU:
+         return MUI_TEXTURE_LEFT_STICK;
+      case MENU_ENUM_LABEL_INPUT_DISABLE_RIGHT_ANALOG_IN_MENU:
+         return MUI_TEXTURE_RIGHT_STICK;
       case MENU_ENUM_LABEL_VIDEO_FONT_ENABLE:
          return MUI_TEXTURE_ONSCREEN_NOTIFICATIONS;
       case MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE:
@@ -4614,6 +4654,8 @@ static void materialui_compute_entries_box_default(
                MENU_ENUM_LABEL_DEFERRED_SETTINGS_VIEWS_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_MENU_VIEWS_SETTINGS_LIST_STR)
+            || string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_DEFERRED_INPUT_MENU_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_QUICK_MENU_VIEWS_SETTINGS_LIST_STR)
             || string_is_equal(stack->list[stack->size - 1].label,

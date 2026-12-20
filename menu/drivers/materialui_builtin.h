@@ -1385,9 +1385,13 @@ static MUI_ICON_ATTR unsigned mui_icon_size(unsigned i)
       case MUI_TEXTURE_TOUCH_THREE:
       case MUI_TEXTURE_TOUCH_FOUR:
       case MUI_TEXTURE_LIGHTGUN:
-      case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_KEYBOARD:
 #endif
+      case MUI_TEXTURE_MOUSE:
+      case MUI_TEXTURE_TAP:
+      case MUI_TEXTURE_SWAP:
+      case MUI_TEXTURE_LEFT_STICK:
+      case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:
       case MUI_TEXTURE_APPEARANCE:
@@ -1761,12 +1765,33 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                         || (ay < 12 && ax >= 40 && ax < 112)
                         || r2 < 16 * 16;
                }
+#endif
                else if (id == MUI_TEXTURE_MOUSE)
                {
                   int cy = MAX(abs(dy) - 32, 0);
                   coverage += dx * dx + cy * cy < 72 * 72;
                }
-#endif
+               else if (id == MUI_TEXTURE_TAP)
+               {
+                  int r2 = dx * dx + dy * dy;
+                  coverage += r2 < 38 * 38 || (r2 >= 68 * 68 && r2 < 88 * 88);
+               }
+               else if (id == MUI_TEXTURE_SWAP)
+               {
+                  /* Rotate the lower arrow into the upper half. */
+                  int ax = dy < 0 ? dx : -dx;
+                  int ay = abs(abs(dy) - 48);
+                  coverage += (ax >= -96 && ax < 60 && ay < 13)
+                        || (ax >= 52 && ax + ay < 100);
+               }
+               else if (id == MUI_TEXTURE_LEFT_STICK || id == MUI_TEXTURE_RIGHT_STICK)
+               {
+                  /* Highlight the active side of a pair of sticks. */
+                  int ax = abs(dx) - 56;
+                  int r2 = ax * ax + dy * dy;
+                  bool active = (dx < 0) == (id == MUI_TEXTURE_LEFT_STICK);
+                  coverage += r2 < 48 * 48 && (active || r2 >= 30 * 30);
+               }
                else if (id == MUI_TEXTURE_APPEARANCE)
                {
                   /* Paint palette with four wells and a thumb cutout. */
@@ -1945,9 +1970,13 @@ static MUI_ICON_ATTR bool mui_icon_render(uint32_t *pixels, unsigned i, bool rgb
       case MUI_TEXTURE_TOUCH_THREE:
       case MUI_TEXTURE_TOUCH_FOUR:
       case MUI_TEXTURE_LIGHTGUN:
-      case MUI_TEXTURE_MOUSE:
       case MUI_TEXTURE_KEYBOARD:
 #endif
+      case MUI_TEXTURE_MOUSE:
+      case MUI_TEXTURE_TAP:
+      case MUI_TEXTURE_SWAP:
+      case MUI_TEXTURE_LEFT_STICK:
+      case MUI_TEXTURE_RIGHT_STICK:
       case MUI_TEXTURE_FONT:
       case MUI_TEXTURE_SCALE:
       case MUI_TEXTURE_APPEARANCE:
