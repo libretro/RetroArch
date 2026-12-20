@@ -4244,7 +4244,8 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
    {
       const char *child = stack->list[root + 2].label;
       return child && string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
-          && string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR);
+          && (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR)
+              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SYNCHRONIZATION_SETTINGS_LIST_STR));
    }
 
    return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_AUDIO_SETTINGS_LIST_STR)
@@ -4384,17 +4385,29 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
          return 19;
 
-      /* Latency */
+      /* Video > Synchronization and Latency */
       case MENU_ENUM_LABEL_VIDEO_VSYNC:
+      case MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL:
+         return 20;
+      case MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES:
+      case MENU_ENUM_LABEL_VIDEO_SCAN_SUBFRAMES:
+         return 114;
+      case MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION:
+      case MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES:
+         return 115;
       case MENU_ENUM_LABEL_VIDEO_ADAPTIVE_VSYNC:
       case MENU_ENUM_LABEL_VIDEO_HARD_SYNC:
       case MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES:
+         return 116;
+      case MENU_ENUM_LABEL_VIDEO_D3D9EX_PRESENT:
       case MENU_ENUM_LABEL_VIDEO_WAITABLE_SWAPCHAINS:
+      case MENU_ENUM_LABEL_VIDEO_SKIP_DUPE_FRAMES:
       case MENU_ENUM_LABEL_VIDEO_MAX_FRAME_LATENCY:
       case MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES:
+         return 117;
       case MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC:
       case MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC_OFFSET:
-         return 20;
+         return 118;
       case MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO:
       case MENU_ENUM_LABEL_VIDEO_FRAME_DELAY:
          return 21;
@@ -4419,6 +4432,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 24;
       case MENU_ENUM_LABEL_SLOWMOTION_RATIO:
          return 25;
+      case MENU_ENUM_LABEL_VIDEO_DRIVER_PACING:
       case MENU_ENUM_LABEL_VRR_RUNLOOP_ENABLE:
       case MENU_ENUM_LABEL_MENU_FRAME_RATE:
          return 26;
