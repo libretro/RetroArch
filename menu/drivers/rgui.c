@@ -6132,7 +6132,10 @@ RGUI_NOINLINE static void rgui_render_osk(
    /* Draw input label text */
    if (input_label && *input_label)
    {
-      char input_label_buf[NAME_MAX_LENGTH];
+      /* The keyboard replaces the footer. Reuse its ticker scratch. */
+      char *input_label_buf = rgui->render_sublabel_buf;
+      const char *label;
+      size_t capacity = MIN(sizeof(rgui->render_sublabel_buf), NAME_MAX_LENGTH);
       unsigned input_label_length;
       int input_label_x, input_label_y;
       unsigned ticker_x_offset = 0;
@@ -6145,27 +6148,28 @@ RGUI_NOINLINE static void rgui_render_osk(
          ticker_smooth->field_width = input_label_max_length * rgui->font_width_stride;
          ticker_smooth->src_str     = input_label;
          ticker_smooth->dst_str     = input_label_buf;
-         ticker_smooth->dst_str_len = sizeof(input_label_buf);
+         ticker_smooth->dst_str_len = capacity;
          ticker_smooth->x_offset    = &ticker_x_offset;
 
-         gfx_animation_ticker_smooth(ticker_smooth);
+         gfx_animation_ticker_smooth_view(ticker_smooth, &label);
       }
       else
       {
          ticker->s                  = input_label_buf;
+         ticker->s_len              = capacity;
          ticker->len                = input_label_max_length;
          ticker->str                = input_label;
          ticker->selected           = true;
 
-         gfx_animation_ticker(ticker);
+         gfx_animation_ticker_view(ticker, &label);
       }
 
-      input_label_length = (unsigned)(utf8len(input_label_buf) * rgui->font_width_stride);
+      input_label_length = (unsigned)(utf8len(label) * rgui->font_width_stride);
       input_label_x      = ticker_x_offset + osk_x + input_offset_x
                            + ((input_label_max_length * rgui->font_width_stride) - input_label_length) / 2;
       input_label_y      = osk_y + input_offset_y;
 
-      rgui_blit_line(rgui, input_label_x, input_label_y, input_label_buf,
+      rgui_blit_line(rgui, input_label_x, input_label_y, label,
             rgui->colors.normal_color, rgui->colors.shadow_color);
    }
 
