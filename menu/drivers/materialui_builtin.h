@@ -1709,6 +1709,49 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
       return;
    }
 
+   if (id == MUI_TEXTURE_POWER_MANAGEMENT)
+   {
+      mui_icon_category_clear(pixels);
+      /* The ring is centred at (32, 34). Only the upper half has
+       * a gap, so both halves share the same radius tests. */
+      for (y = 0; y < 23; y++)
+      {
+         uint32_t *upper = pixels + (33 - y) * 64;
+         uint32_t *lower = pixels + (34 + y) * 64;
+         for (x = 0; x < 23; x++)
+         {
+            unsigned ring = 0, arc = 0;
+            int sx, sy;
+            for (sy = 1; sy < 4; sy += 2)
+               for (sx = 1; sx < 4; sx += 2)
+               {
+                  int dx = 4 * x + sx;
+                  int dy = 4 * y + sy;
+                  int r2 = dx * dx + dy * dy;
+                  if (r2 >= 64 * 64 && r2 <= 92 * 92)
+                  {
+                     ring++;
+                     arc += 3 * dx >= 2 * dy;
+                  }
+               }
+            if (!ring)
+               continue;
+            lower[31 - x] = lower[32 + x] =
+                  0x00ffffffu | ((ring * 255 / 4) << 24);
+            upper[31 - x] = upper[32 + x] =
+                  0x00ffffffu | ((arc * 255 / 4) << 24);
+         }
+      }
+      /* The vertical stroke has half-covered edges. */
+      for (y = 6; y < 33; y++)
+      {
+         uint32_t *row = pixels + y * 64;
+         row[28] = row[35] = 0x7fffffffu;
+         memset(row + 29, 0xff, 6 * sizeof(*row));
+      }
+      return;
+   }
+
    if (id == MUI_TEXTURE_ONSCREEN_NOTIFICATIONS)
    {
       int part;
@@ -2095,7 +2138,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
          rows = 32;
          /* fall through */
       case MUI_TEXTURE_CAMERA:
-      case MUI_TEXTURE_POWER_MANAGEMENT:
 #ifdef HAVE_CHEEVOS
       case MUI_TEXTURE_ACHIEVEMENTS:
 #endif
@@ -2166,13 +2208,6 @@ static MUI_ICON_ATTR void mui_icon_category(uint32_t *pixels, unsigned id)
                   int r2 = dx * dx + dy * dy;
                   coverage += dx * dx + y_arc * y_arc < 132 * 132
                         && (r2 >= 46 * 46 || r2 < 24 * 24);
-               }
-               else if (id == MUI_TEXTURE_POWER_MANAGEMENT)
-               {
-                  int cy = dy - 8;
-                  int r2 = dx * dx + cy * cy;
-                  coverage += (abs(dx) < 14 && dy >= -104 && dy < 4)
-                        || (r2 >= 64 * 64 && r2 <= 92 * 92 && 3 * abs(dx) >= -2 * cy);
                }
 #ifdef HAVE_CHEEVOS
                else if (id == MUI_TEXTURE_ACHIEVEMENTS)
