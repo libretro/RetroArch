@@ -162,6 +162,10 @@ config_file_t *config_file_new(const char *path);
 
 config_file_t *config_file_new_alloc(void);
 
+/* Hint the expected total number of entries before a bulk write.
+ * Failure leaves the existing map and normal growth policy intact. */
+void config_file_reserve(config_file_t *conf, size_t entries);
+
 /**
  * config_file_initialize:
  *

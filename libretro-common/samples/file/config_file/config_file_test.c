@@ -1729,7 +1729,13 @@ static void test_config_save_strings(void)
       snprintf(key, sizeof(key), "item_%u", i);
       config_set_uint(donor, key, i);
    }
+   /* Growing a populated index must retain the borrowed keys and the
+    * entries they resolve to. Smaller hints must leave it alone. */
    entry = config_get_entry(donor, "item_123");
+   config_file_reserve(donor, 3000);
+   config_file_reserve(donor, 16);
+   if (config_get_entry(donor, "item_123") != entry)
+      abort();
    if (!entry || (entry->flags & borrowed) != borrowed || entry->value_len != 3)
       abort();
    config_set_string(donor, "item_123", "new");

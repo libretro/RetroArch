@@ -10398,26 +10398,27 @@ void input_config_get_prefix(char *s, char len, char user, bool meta)
 }
 
 static void input_config_save_keybinds_user(config_file_t *conf,
-      unsigned user, bool minimal)
+      unsigned user, bool minimal, bool has_keys)
 {
    unsigned i;
    char prefix[16];
    size_t prefix_len;
    prefix_len = input_config_player_prefix(prefix, sizeof(prefix), user);
 
-   for (i = 0; input_config_bind_map_get_valid(i); i++)
+   for (i = 0; i < (user ? RARCH_FIRST_META_KEY : RARCH_BIND_LIST_END); i++)
    {
       struct config_bind_key key;
       char btn[64];
       const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(i);
       const struct retro_keybind *bind;
+      if (!map->valid)
+         break;
       if (user && map->meta)
          continue;
       bind = input_config_bind(user, i);
       if (!RETRO_KEYBIND_VALID(bind))
          continue;
 
-      config_bind_key_init(&key, prefix, prefix_len, map);
       if (minimal)
       {
          struct retro_keybind def;
@@ -10427,6 +10428,9 @@ static void input_config_save_keybinds_user(config_file_t *conf,
              && bind->joyaxis == def.joyaxis
              && RETRO_KEYBIND_MBUTTON(bind) == RETRO_KEYBIND_MBUTTON(&def))
          {
+            if (!has_keys)
+               continue;
+            config_bind_key_init(&key, prefix, prefix_len, map);
             config_unset(conf, key.name);
             if (key.len + sizeof("_axis") <= sizeof(key.name))
             {
@@ -10441,6 +10445,7 @@ static void input_config_save_keybinds_user(config_file_t *conf,
          }
       }
 
+      config_bind_key_init(&key, prefix, prefix_len, map);
       btn[0] = '\0';
       input_keymaps_translate_rk_to_str(RETRO_KEYBIND_KEY(bind), btn, sizeof(btn));
       config_set_string(conf, key.name, btn);
@@ -11058,6 +11063,13 @@ bool config_save_file(const char *path)
       config_file_free(conf);
       return false;
    }
+
+   /* Each full bind writes a key, button, axis and mouse button.
+    * Use the potential binding count to estimate the map size before
+    * inserting the other settings. Only the first player has hotkeys. */
+   if (!minimal)
+      config_file_reserve(conf, 4 * (MAX_USERS * RARCH_FIRST_META_KEY
+            + RARCH_BIND_LIST_END - RARCH_FIRST_META_KEY));
 
    /* If minimal mode, create a defaults struct and populate it */
    if (minimal)
@@ -11863,8 +11875,14 @@ bool config_save_file(const char *path)
 #endif
 #endif
 
-   for (i = 0; i < MAX_USERS; i++)
-      input_config_save_keybinds_user(conf, i, minimal);
+   {
+      /* A sparse file has no stale defaults to remove for players
+       * it never mentions. Still write every non-default bind. */
+      uint32_t named = minimal ? input_config_users_named(conf, NULL) : 0;
+      for (i = 0; i < MAX_USERS; i++)
+         input_config_save_keybinds_user(conf, i, minimal,
+               (named & ((uint32_t)1 << i)) != 0);
+   }
 
    for (i = RARCH_FIRST_META_KEY; i < RARCH_BIND_LIST_END; i++)
    {

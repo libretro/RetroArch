@@ -1780,6 +1780,13 @@ config_file_t *config_file_new_alloc(void)
    return conf;
 }
 
+void config_file_reserve(config_file_t *conf, size_t entries)
+{
+   /* Leave room for power-of-two rounding and the map's load factor. */
+   if (conf && conf->entries_map && entries <= (size_t)-1 / 8 / sizeof(void*))
+      RHMAP_FIT(conf->entries_map, entries);
+}
+
 /* A lookup needs no spare insertion slot. In particular, crossing the
  * load threshold on the last insert must not grow the map on a read. */
 static CONFIG_FILE_NOINLINE struct config_entry_list *config_find_entry(

@@ -155,6 +155,8 @@ static void key_putu(const char *key, unsigned long v)
 config_file_t *config_file_new_from_path_to_string(const char *path)
 { (void)path; return &conf_file; }
 config_file_t *config_file_new_alloc(void) { return &conf_file; }
+void config_file_reserve(config_file_t *conf, size_t entries)
+{ (void)conf; (void)entries; }
 void config_file_free(config_file_t *conf) { (void)conf; }
 bool config_file_write(config_file_t *conf, const char *path, bool val)
 { (void)conf; (void)path; (void)val; return true; }
