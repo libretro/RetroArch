@@ -160,6 +160,17 @@ static void check_icon_masks(void)
    {
       unsigned step = 256 / OZONE_ICON_SIZE;
       unsigned edge;
+      unsigned pad = 1 + (132 / step) * OZONE_ICON_SIZE;
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_GENESIS);
+      CHECK((buffer[pad + 60 / step] >> 24) == 255
+            && !(buffer[pad + 72 / step] >> 24)
+            && (buffer[pad + 86 / step] >> 24) == 255
+            && !(buffer[pad + 90 / step] >> 24),
+            "Genesis pad has a centre dimple, cross and circular rim");
+      ozone_sidebar_mask(buffer + 1, OZ_SYS_S32X);
+      CHECK(!(buffer[pad + 60 / step] >> 24)
+            && (buffer[pad + 90 / step] >> 24) == 255,
+            "32X retains its original controller mask");
       ozone_sidebar_mask(buffer + 1, OZ_SYS_C128);
       CHECK((buffer[1 + (150 / step) * OZONE_ICON_SIZE + 10 / step] >> 24) == 128,
             "Commodore 128 case has a half-opacity rim");

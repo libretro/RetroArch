@@ -89,14 +89,43 @@ const uint32_t *menu_system_contour(unsigned id, unsigned *count)
    return xmb_mono_points + xmb_mono_icons[index].start;
 }
 
-/* A single outline cannot encode the C128's translucent shell. Keep
- * the traced keybed and vents inside the eight-unit rim. */
-static void menu_mono_keyboard(uint32_t *p, unsigned side, const char *name)
+/* Three-button Mega Drive pad. The 32X and Mega-CD share the base
+ * contour, so replace the D-pad only on the Genesis artwork. */
+static void menu_mono_genesis_pad(uint32_t *p, unsigned side)
 {
    unsigned x, y;
    unsigned step = 256 / side;
-   if (string_is_equal(name, "Commodore - 128.png"))
+   /* Four samples per axis in eighths of a design pixel. Fold the
+    * rounded cross into one octant, leaving a dimple at the centre. */
+   for (y = 96 / step; y < 168 / step; y++)
+      for (x = 24 / step; x < 96 / step; x++)
+      {
+         unsigned i, j, samples = 0;
+         for (j = 0; j < 4; j++)
+            for (i = 0; i < 4; i++)
+            {
+               int dx = abs((int)((8*x + 2*i + 1) * step) - 60*8);
+               int dy = abs((int)((8*y + 2*j + 1) * step) - 132*8);
+               int r2 = dx*dx + dy*dy;
+               int u = MAX(MAX(dx, dy) - 18*8, 0);
+               int v = MAX(MIN(dx, dy) - 3*8, 0);
+               if (r2 < 4*4*64 || r2 >= 34*34*64
+                     || (r2 < 29*29*64 && u*u + v*v >= 3*3*64))
+                  samples++;
+            }
+         p[y * side + x] = (((samples * 255 + 8) / 16) << 24) | 0xffffffu;
+      }
+}
+
+static void menu_mono_finish(uint32_t *p, unsigned side, const char *name)
+{
+   unsigned x, y;
+   unsigned step = 256 / side;
+   if (string_is_equal(name, "Sega - Mega Drive - Genesis.png"))
+      menu_mono_genesis_pad(p, side);
+   else if (string_is_equal(name, "Commodore - 128.png"))
    {
+      /* Preserve the traced keybed inside the translucent rim. */
       for (y = 44 / step; y < 216 / step; y++)
       {
          double v = (y + 0.5) * step;
@@ -158,10 +187,11 @@ static void menu_mono_keyboard(uint32_t *p, unsigned side, const char *name)
 
 void menu_system_finish_mask(uint32_t *pixels, unsigned id)
 {
-   if (id == MENU_PLATFORM_C128 || id >= MENU_PLATFORM_COUNT)
+   if (id == MENU_PLATFORM_C128 || id == MENU_PLATFORM_GENESIS
+         || id >= MENU_PLATFORM_COUNT)
    {
       size_t index = menu_mono_index(id);
       if (index < ARRAY_SIZE(xmb_mono_icons))
-         menu_mono_keyboard(pixels, MENU_ART_SIZE, xmb_mono_icons[index].name);
+         menu_mono_finish(pixels, MENU_ART_SIZE, xmb_mono_icons[index].name);
    }
 }
