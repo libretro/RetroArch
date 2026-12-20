@@ -1271,15 +1271,7 @@ def psp_paths(name):
         for path in (arrow, box(88, 176, 80, 8, 4), rounded_cross(160, 152, 8, 4, False)):
             yield path if content else [(x/2+64, y/2+64) for x, y in path]
     elif "(PSX2PSP)" in name:
-        # Split the panel seams where they meet the round disc lid.
-        lid = arc(128, 128, 48, 0, 4, 112)[:-1]
-        for x in (100, 152):
-            for y in (76, 170):
-                seam = box(x, y, 4, 10)
-                yield seam if content else [(u/2+64, v/2+58) for u, v in seam]
-        for path in (box(60, 76, 136, 104), lid,
-                     arc(78, 156, 10, 0, 4, 40)[:-1], arc(178, 156, 10, 0, 4, 40)[:-1],
-                     arc(72, 136, 6, 0, 4, 32)[:-1]):
+        for path in ps_one_badge():
             yield path if content else [(x/2+64, y/2+58) for x, y in path]
     else:
         locked = "(Encrypted)" in name or "(Decrypted)" in name
@@ -1405,11 +1397,105 @@ def playstation_pad(model):
         yield box(121.5, 139.5, 13, 5, 2.5)
 
 
+def ps_one_badge():
+    # Split the panel seams where they meet the round disc lid.
+    for x in (100, 152):
+        for y in (76, 170):
+            yield box(x, y, 4, 10)
+    yield box(60, 76, 136, 104)
+    yield arc(128, 128, 48, 0, 4, 112)[:-1]
+    for x in (78, 178):
+        yield arc(x, 156, 10, 0, 4, 40)[:-1]
+    yield arc(72, 136, 6, 0, 4, 32)[:-1]
+
+
+def ps_drive():
+    # Recessed label and connector strip with five mounting holes.
+    yield box(48, 28, 160, 216, 4)
+    for x, w in ((48, 12), (64, 128), (196, 12)):
+        yield box(x, 12, w, 12, 1)
+    yield ([(52, 44), (68, 28), (148, 28), (176, 44), (188, 44),
+            (204, 64), (204, 124)] + arc(200, 144, 8, 2.33, 1.33)
+           + [(204, 156), (204, 224), (188, 240), (68, 240), (52, 228), (52, 156)]
+           + arc(56, 148, 6, 1, -0.22) + [(52, 116)])
+    yield (arc(68, 44, 4, 2, 3) + [(144, 40), (188, 68)]
+           + arc(184, 224, 4, 0, 1) + arc(72, 224, 4, 1, 2)
+           + [(68, 208), (64, 200)])
+    for x, y in ((200, 36), (56, 148), (200, 144), (56, 236), (200, 236)):
+        yield arc(x, y, 4, 0, 4, 32)[:-1]
+
+
+def ps_developer_badge():
+    bracket = [(82, 98), (108, 86), (108, 92), (90, 101),
+               (108, 109), (108, 115), (82, 103)]
+    yield bracket
+    yield mirrored(bracket)
+    yield (arc(128, 100, 13, -0.5, 1, 28) + [(119, 130), (111, 126)]
+           + arc(128, 100, 13, 1.5, 3, 28)
+           + [(124, 98), (128, 103), (134, 101)])
+
+
+def ps_playlist_paths(name):
+    content = name.endswith("-content.png")
+    ps4 = "PlayStation 4" in name
+    if content:
+        yield from ps_drive()
+    else:
+        yield from playstation_pad(4 if ps4 else 3)
+
+    def place(paths, cx, cy, scale, origin=128):
+        for path in paths:
+            yield [(cx+(x-128)*scale, cy+(y-origin)*scale) for x, y in path]
+
+    if "(PS one Classics)" in name:
+        yield from place(ps_one_badge(), 126, 141, 0.62) if content else place(ps_one_badge(), 128, 38, 0.5)
+        return
+
+    update = "(Updates)" in name
+    unlocked = "(Decrypted)" in name
+    dlc = "(DLC)" in name
+    developer = "Development Kit" in name
+    if update or dlc or "(Downloadable)" in name:
+        arrow = (arc(116, 76, 8, 2, 3) + arc(132, 76, 8, 3, 4)
+                 + [(140, 124), (164, 124), (124, 172), (84, 124), (108, 124)])
+        badge = [arrow, box(84, 180, 80, 8, 4), rounded_cross(156, 156, 8, 4, False)]
+        if content:
+            yield from place(badge, 128, 180 if update else 134,
+                             0.58 if update else (1 if dlc else 0.72))
+        elif dlc:
+            yield from place(badge, 130, 100, 0.19)
+        else:
+            yield from place(badge, 156 if update else 128, 46 if update else 43,
+                             0.37 if update else 0.51)
+        if not update:
+            return
+
+    if unlocked:
+        if content:
+            yield from place(psp_lock(True), 128, 168, 1 if developer else 0.88, 180)
+        else:
+            yield from place(psp_lock(True), 153, 41, 0.61, 180)
+    if developer and content:
+        yield from ps_developer_badge()
+    elif update or unlocked:
+        if content:
+            yield from place(face_symbols(), 128, 98, 1.3, 127.5)
+        else:
+            yield from place(face_symbols(), 102, 43 if update else 39, 0.85, 127.5)
+    elif content:
+        yield from place(face_symbols(), 128, 140 if ps4 else 134, 1.6, 127.5)
+    else:
+        yield from place(face_symbols(), 128, 35 if ps4 else 41, 1 if ps4 else 1.2, 127.5)
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     if console:
         paths = (browser_paths("disc.png") if console.group(2)
                  else playstation_pad(int(console.group(1) or 1)))
+    elif name.startswith(("Sony - PlayStation (PS one Classics)", "Sony - PlayStation 3 (",
+                          "Unofficial - Sony - PlayStation 3 (", "Unofficial - Sony - PlayStation 4 (")):
+        paths = ps_playlist_paths(name)
     elif "Sony - PlayStation Portable" in name:
         paths = psp_paths(name)
     elif name.startswith("Sony - PlayStation Vita"):
