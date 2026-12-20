@@ -7199,6 +7199,22 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       rect(ctx, dims, x - 8 * u, y - 2 * u, 17 * u, 5 * u, color);
       return;
    }
+   if (id == MENU_ENUM_LABEL_VIDEO_FSE_NEGOTIATION)
+   {
+      /* A broken line denotes permission; a solid line denotes an
+       * explicit acquisition request. Neither reports the driver result. */
+      if (value >= VIDEO_FSE_LAST)
+         return;
+      if (value == VIDEO_FSE_FORCED)
+         rect(ctx, dims, x - 13 * u, y, 11 * u, u, color);
+      else
+         for (i = 0; i < 3; i++)
+            rect(ctx, dims, x + ((int)i * 4 - 13) * u, y, 2 * u, u, color);
+      menu_diagram_arrow(ctx, dims, x, y, u, color, rect);
+      menu_diagram_frame(ctx, dims, x + 5 * u, y - 3 * u,
+            10 * u, 7 * u, u, color, rect);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_WINDOWED_FULLSCREEN)
    {
       /* A fullscreen window uses the desktop mode. Draw the desktop

@@ -1243,6 +1243,7 @@ static INLINE bool menu_setting_has_fixed_diagram_for(enum msg_hash_enums id, un
           || id == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX
           || id == MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX
           || id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X
+          || id == MENU_ENUM_LABEL_VIDEO_FSE_NEGOTIATION
           || id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y
           || id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS
           || id == MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING
