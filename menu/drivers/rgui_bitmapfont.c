@@ -174,7 +174,6 @@ static bitmapfont_lut_t *bitmapfont_draw_sheet(
 #define FONT_6X10_GLYPH_MAX_LSE 0x24F
 
 /* Greek and Coptic */
-#define FONT_6X10_FILE_GRK      "bitmap6x10_grk.bin"
 #define FONT_6X10_GLYPH_MIN_GRK 0x370
 #define FONT_6X10_GLYPH_MAX_GRK 0x3FF
 
@@ -186,9 +185,6 @@ static bitmapfont_lut_t *bitmapfont_draw_sheet(
  * Returns NULL if no suitable font is available. */
 bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 {
-   char font_dir[DIR_MAX_LENGTH];
-   char font_path[PATH_MAX_LENGTH];
-
    switch (language)
    {
 #ifdef HAVE_LANGEXTRA
@@ -221,19 +217,13 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
       case RETRO_LANGUAGE_BELARUSIAN:
          return bitmapfont_draw_sheet(FONT_6X10_GLYPH_MIN_CYR,
                FONT_6X10_GLYPH_MAX_CYR, bitmap6x10_cyr);
-#endif
       case RETRO_LANGUAGE_GREEK:
-         break;
+         return bitmapfont_draw_sheet(FONT_6X10_GLYPH_MIN_GRK,
+               FONT_6X10_GLYPH_MAX_GRK, bitmap6x10_grk);
+#endif
       default:
          return NULL;
    }
-
-   fill_pathname_application_special(font_dir, sizeof(font_dir),
-         APPLICATION_SPECIAL_DIRECTORY_ASSETS_RGUI_FONT);
-   fill_pathname_join_special(font_path, font_dir, FONT_6X10_FILE_GRK,
-         sizeof(font_path));
-   return bitmapfont_read_sheet(font_path, FONT_6X10_WIDTH, FONT_6X10_HEIGHT,
-         FONT_6X10_GLYPH_MIN_GRK, FONT_6X10_GLYPH_MAX_GRK);
 }
 
 #define FONT_10X10_GLYPH_MIN_ENG 0x0
@@ -243,7 +233,6 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 #define FONT_10X10_GLYPH_MIN_CHN 0x4E00
 #define FONT_10X10_GLYPH_MAX_CHN 0x9FFF
 
-#define FONT_10X10_FILE_JPN      "bitmap10x10_jpn.bin"
 #define FONT_10X10_GLYPH_MIN_JPN 0x3000
 #define FONT_10X10_GLYPH_MAX_JPN 0x30FF
 
@@ -278,17 +267,15 @@ bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
       case RETRO_LANGUAGE_RUSSIAN:
          return bitmapfont_draw_sheet(FONT_10X10_GLYPH_MIN_RUS,
                FONT_10X10_GLYPH_MAX_RUS, bitmap10x10_rus);
+      case RETRO_LANGUAGE_JAPANESE:
+         return bitmapfont_draw_sheet(FONT_10X10_GLYPH_MIN_JPN,
+               FONT_10X10_GLYPH_MAX_JPN, bitmap10x10_jpn);
 #endif
       case RETRO_LANGUAGE_CHINESE_SIMPLIFIED:
       case RETRO_LANGUAGE_CHINESE_TRADITIONAL:
          font_file = FONT_10X10_FILE_CHN;
          glyph_min = FONT_10X10_GLYPH_MIN_CHN;
          glyph_max = FONT_10X10_GLYPH_MAX_CHN;
-         break;
-      case RETRO_LANGUAGE_JAPANESE:
-         font_file = FONT_10X10_FILE_JPN;
-         glyph_min = FONT_10X10_GLYPH_MIN_JPN;
-         glyph_max = FONT_10X10_GLYPH_MAX_JPN;
          break;
       case RETRO_LANGUAGE_KOREAN:
          font_file = FONT_10X10_FILE_KOR;

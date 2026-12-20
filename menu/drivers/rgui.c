@@ -355,7 +355,7 @@ typedef struct
 
 #ifdef HAVE_LANGEXTRA
       bitmapfont_lut_t *eng_6x10;
-      bitmapfont_lut_t *lse_6x10;
+      bitmapfont_lut_t *extra_6x10;
       bitmapfont_lut_t *eng_10x10;
       bitmapfont_lut_t *chn_10x10;
       bitmapfont_lut_t *jpn_10x10;
@@ -1831,10 +1831,10 @@ static void rgui_fonts_free(rgui_t *rgui)
       rgui->fonts.eng_6x10 = NULL;
    }
 
-   if (rgui->fonts.lse_6x10)
+   if (rgui->fonts.extra_6x10)
    {
-      bitmapfont_free_lut(rgui->fonts.lse_6x10);
-      rgui->fonts.lse_6x10 = NULL;
+      bitmapfont_free_lut(rgui->fonts.extra_6x10);
+      rgui->fonts.extra_6x10 = NULL;
    }
 
    if (rgui->fonts.eng_10x10)
@@ -1971,6 +1971,7 @@ static bool rgui_fonts_init(rgui_t *rgui)
       case RETRO_LANGUAGE_TURKISH:
       case RETRO_LANGUAGE_SLOVAK:
       case RETRO_LANGUAGE_CZECH:
+      case RETRO_LANGUAGE_GREEK:
       case RETRO_LANGUAGE_HUNGARIAN:
       /* These languages are not yet implemented
       case RETRO_LANGUAGE_ROMANIAN:
@@ -1978,16 +1979,13 @@ static bool rgui_fonts_init(rgui_t *rgui)
       case RETRO_LANGUAGE_SERBIAN:
       case RETRO_LANGUAGE_WELSH:
       */
-      /* 6x10 fonts, including:
-       * Latin Extended A + B
-       *
-       */
+      /* Pair Latin-1 with Latin Extended A/B or Greek. */
       {
          rgui->fonts.eng_6x10 = bitmapfont_6x10_load(RETRO_LANGUAGE_ENGLISH);
-         rgui->fonts.lse_6x10 = bitmapfont_6x10_load(language);
+         rgui->fonts.extra_6x10 = bitmapfont_6x10_load(language);
 
          if (   !rgui->fonts.eng_6x10
-             || !rgui->fonts.lse_6x10)
+             || !rgui->fonts.extra_6x10)
          {
             const char *_msg = msg_hash_to_str(MSG_RGUI_MISSING_FONTS);
             rgui_fonts_free(rgui);
@@ -2006,7 +2004,6 @@ static bool rgui_fonts_init(rgui_t *rgui)
       }
 
       case RETRO_LANGUAGE_ARABIC:
-      case RETRO_LANGUAGE_GREEK:
       case RETRO_LANGUAGE_PERSIAN:
       case RETRO_LANGUAGE_HEBREW:
       default:
@@ -5305,7 +5302,7 @@ static void rgui_blit_line_6x10(
    uint16_t *frame_buf_data   = rgui->frame_buf.data;
    unsigned fb_stride         = rgui->frame_buf.stride;
    bitmapfont_lut_t *font_eng = rgui->fonts.eng_6x10;
-   bitmapfont_lut_t *font_lse = rgui->fonts.lse_6x10;
+   bitmapfont_lut_t *font_extra = rgui->fonts.extra_6x10;
 
    while (message && *message)
    {
@@ -5320,8 +5317,8 @@ static void rgui_blit_line_6x10(
          /* Find glyph LUT data */
          if (symbol <= font_eng->glyph_max)
             symbol_rows = font_eng->rows + (symbol * FONT_6X10_HEIGHT);
-         else if ((symbol >= font_lse->glyph_min) && (symbol <= font_lse->glyph_max))
-            symbol_rows = font_lse->rows + ((symbol - font_lse->glyph_min) * FONT_6X10_HEIGHT);
+         else if ((symbol >= font_extra->glyph_min) && (symbol <= font_extra->glyph_max))
+            symbol_rows = font_extra->rows + ((symbol - font_extra->glyph_min) * FONT_6X10_HEIGHT);
          else
             continue;
 
@@ -5346,7 +5343,7 @@ static void rgui_blit_line_6x10_shadow(
    uint16_t *frame_buf_data   = rgui->frame_buf.data;
    unsigned fb_stride         = rgui->frame_buf.stride;
    bitmapfont_lut_t *font_eng = rgui->fonts.eng_6x10;
-   bitmapfont_lut_t *font_lse = rgui->fonts.lse_6x10;
+   bitmapfont_lut_t *font_extra = rgui->fonts.extra_6x10;
 
    color_buf[0]               = color;
    color_buf[1]               = shadow_color;
@@ -5367,8 +5364,8 @@ static void rgui_blit_line_6x10_shadow(
          /* Find glyph LUT data */
          if (symbol <= font_eng->glyph_max)
             symbol_rows = font_eng->rows + (symbol * FONT_6X10_HEIGHT);
-         else if ((symbol >= font_lse->glyph_min) && (symbol <= font_lse->glyph_max))
-            symbol_rows = font_lse->rows + ((symbol - font_lse->glyph_min) * FONT_6X10_HEIGHT);
+         else if ((symbol >= font_extra->glyph_min) && (symbol <= font_extra->glyph_max))
+            symbol_rows = font_extra->rows + ((symbol - font_extra->glyph_min) * FONT_6X10_HEIGHT);
          else
             continue;
 
@@ -5477,6 +5474,7 @@ static void rgui_set_blit_functions(
          case RETRO_LANGUAGE_TURKISH:
          case RETRO_LANGUAGE_SLOVAK:
          case RETRO_LANGUAGE_CZECH:
+         case RETRO_LANGUAGE_GREEK:
          case RETRO_LANGUAGE_HUNGARIAN:
             rgui_blit_line    = rgui_blit_line_6x10_shadow;
             break;
@@ -5516,6 +5514,7 @@ static void rgui_set_blit_functions(
          case RETRO_LANGUAGE_TURKISH:
          case RETRO_LANGUAGE_SLOVAK:
          case RETRO_LANGUAGE_CZECH:
+         case RETRO_LANGUAGE_GREEK:
          case RETRO_LANGUAGE_HUNGARIAN:
             rgui_blit_line = rgui_blit_line_6x10;
             break;

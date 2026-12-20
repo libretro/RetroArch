@@ -25,8 +25,8 @@
 /* Built-in RGUI font with rows only. Free with bitmapfont_free_lut(). */
 bitmapfont_lut_t *bitmapfont_load_builtin_rows(void);
 
-/* RGUI and Pix16 draw Latin and Cyrillic at initialization.
- * Greek and East Asian glyphs use installed sheets. */
+/* RGUI and Pix16 draw Latin, Cyrillic, Greek and kana at initialization.
+ * Han and Hangul use installed sheets. */
 #define FONT_6X10_WIDTH  6
 #define FONT_6X10_HEIGHT 10
 /* FONT_HEIGHT_BASELINE_OFFSET:

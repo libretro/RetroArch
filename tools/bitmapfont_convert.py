@@ -189,12 +189,13 @@ def draw_sheets(directory):
     print('#include "../../gfx/bitmap_strokes.h"\n')
     for w, lang, first, count in ((6, 'eng', 0, 256), (6, 'lse', 256, 336),
                                   (6, 'cyr', 1024, 304), (10, 'eng', 0, 256),
-                                  (10, 'rus', 1024, 96)):
+                                  (10, 'rus', 1024, 96), (6, 'grk', 0x370, 144),
+                                  (10, 'jpn', 0x3000, 256)):
         name = 'bitmap%dx10_%s' % (w, lang)
         data = (Path(directory) / (name + '.bin')).read_bytes()
         stride = (w*10+7)//8
         if data.startswith(b'#RZIPv\x01#'):
-            # These five small sheets each fit in one RZIP chunk.
+            # These small sheets each fit in one RZIP chunk.
             if int.from_bytes(data[20:24], 'little') != len(data)-24:
                 raise ValueError('expected single RZIP chunk for ' + name)
             data = zlib.decompress(data[24:])
@@ -202,6 +203,8 @@ def draw_sheets(directory):
             raise ValueError('unexpected sheet size for ' + name)
         rows = [(int.from_bytes(data[i:i+stride], 'little') >> (w*y)) & ((1 << w)-1)
                 for i in range(0, len(data), stride) for y in range(10)]
+        if lang == 'jpn':
+            print('/* PixelMPlus, see retroarch-assets/rgui/font/bitmap10x10_jpn.txt. */')
         if w == 6:
             initial = None
             if first == 0:
