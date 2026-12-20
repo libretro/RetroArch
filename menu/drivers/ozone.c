@@ -13751,15 +13751,18 @@ static void ozone_render(void *data,
       ozone_restart_cursor_animation(ozone);
       if (ozone->reduce_motion)
       {
-         uintptr_t tags[6];
+         uintptr_t tags[7];
          tags[0] = (uintptr_t)ozone;
          tags[1] = (uintptr_t)MENU_LIST_GET_SELECTION(menu_list, 0);
          tags[2] = (uintptr_t)&ozone->sidebar_collapsed;
          tags[3] = (uintptr_t)&ozone->sidebar_offset;
          tags[4] = (uintptr_t)&ozone->show_thumbnail_bar;
+         tags[6] = (uintptr_t)&ozone->animations.messagebox_alpha;
          tags[5] = (uintptr_t)&ozone->animations.list_alpha;
          for (i = 0; i < ARRAY_SIZE(tags); i++)
             gfx_animation_kill_by_tag(&tags[i]);
+         if (ozone->msgbox_shown)
+            ozone->animations.messagebox_alpha = 1.0f;
          ozone->flags2 &= ~OZONE_FLAG2_CURSOR_WIGGLING;
          ozone_release_old_covers(ozone);
          ozone->flags &= ~OZONE_FLAG_DRAW_OLD_LIST;
@@ -16566,17 +16569,22 @@ flush_first_layer:
          ozone->msgbox_shown                = true;
 
          gfx_animation_kill_by_tag(&messagebox_tag);
-         ozone->animations.messagebox_alpha = 0.0f;
+         if (ozone->reduce_motion)
+            ozone->animations.messagebox_alpha = 1.0f;
+         else
+         {
+            ozone->animations.messagebox_alpha = 0.0f;
 
-         entry.cb                           = NULL;
-         entry.duration                     = ANIMATION_PUSH_ENTRY_DURATION;
-         entry.easing_enum                  = OZONE_EASING_ALPHA;
-         entry.subject                      = &ozone->animations.messagebox_alpha;
-         entry.tag                          = messagebox_tag;
-         entry.target_value                 = 1.0f;
-         entry.userdata                     = NULL;
+            entry.cb                           = NULL;
+            entry.duration                     = ANIMATION_PUSH_ENTRY_DURATION;
+            entry.easing_enum                  = OZONE_EASING_ALPHA;
+            entry.subject                      = &ozone->animations.messagebox_alpha;
+            entry.tag                          = messagebox_tag;
+            entry.target_value                 = 1.0f;
+            entry.userdata                     = NULL;
 
-         gfx_animation_push(&entry);
+            gfx_animation_push(&entry);
+         }
       }
 
       ozone_draw_backdrop(userdata,
