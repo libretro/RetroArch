@@ -2669,7 +2669,9 @@ static void xmb_test_selection_glow(void)
 {
    static xmb_handle_t handle;
    video_frame_info_t video = {0};
-   unsigned theme, ink;
+   static const unsigned cycles[] = {0, 1, 2, 8, 50, 72000, 2147483647};
+   float energy[5];
+   unsigned theme, ink, cycle, step;
    memset(&handle, 0, sizeof(handle));
    handle.alpha = 0.75f;
    handle.font_size = 48;
@@ -2697,6 +2699,29 @@ static void xmb_test_selection_glow(void)
          CHECK(glow_spread > 60 * glow_energy && glow_spread < 66 * glow_energy,
                "bloom has a broad falloff instead of concentrating on the strokes");
       }
+   /* No input, tween callbacks or menu clock updates between these frames. */
+   for (cycle = 0; cycle < ARRAY_SIZE(cycles); cycle++)
+   {
+      for (step = 0; step < ARRAY_SIZE(energy); step++)
+      {
+         video.frame_time = (retro_time_t)cycles[cycle] * 1200000 + step * 300000;
+         glow_draws = 0;
+         glow_energy = glow_spread = 0;
+         glow_audit = true;
+         xmb_draw_text_internal(true, &handle, &video, glow_title,
+               100, 200, 1, 1, TEXT_ALIGN_LEFT, video.dims, NULL, false, true);
+         glow_audit = false;
+         energy[step] = glow_energy;
+         CHECK(glow_draws == 49, "idle pulse retains its bounded halo and crisp foreground");
+      }
+      CHECK(energy[0] > energy[1] * 1.7f && energy[1] > energy[2] * 5,
+            "title bloom brightens and dims while selection stays idle");
+      CHECK(fabsf(energy[3] - energy[1]) < 0.0001f
+            && fabsf(energy[4] - energy[0]) < 0.0001f,
+            "idle bloom repeats smoothly instead of stopping after one pulse");
+      CHECK(energy[0] > 1.75f * glow_alpha && energy[2] < 0.2f * glow_alpha,
+            "pulse keeps its full range after long idle periods and timestamp wraps");
+   }
    glow_total = 0;
    xmb_draw_text_internal(true, &handle, &video, glow_title,
          100, 200, 1, 0, TEXT_ALIGN_LEFT, video.dims, NULL, false, true);

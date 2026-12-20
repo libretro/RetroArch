@@ -1546,6 +1546,10 @@ static void xmb_draw_text_internal(
       int row, column;
       float radius = MAX(1.0f, xmb->font_size * scale_factor / 12.0f);
       float foreground_alpha = color_hp[3];
+      /* Reduce the frame timestamp before converting to float: the bloom
+       * keeps breathing at idle, including after days of uptime. */
+      float phase = (video_info->frame_time % 1200000) * (1.0f / 1200000.0f);
+      float bloom = 1.1f + 0.9f * cosf(phase * 6.28318530718f);
       for (row = -3; row <= 3; row++)
          for (column = -3; column <= 3; column++)
          {
@@ -1553,7 +1557,7 @@ static void xmb_draw_text_internal(
             if (!row && !column)
                continue;
             color_hp[3] = foreground_alpha * xmb_title_halo[row + 3]
-                  * xmb_title_halo[column + 3] * 2.0f;
+                  * xmb_title_halo[column + 3] * bloom;
             halo = (color & 0xffffff00) | (unsigned)(color_hp[3] * 255);
             gfx_display_draw_text_hp(font, str,
                   x + column * radius, y + row * radius,
