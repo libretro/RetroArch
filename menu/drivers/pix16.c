@@ -1341,11 +1341,11 @@ static bitmapfont_lut_t *pix16_sheet_get(pix16_t *pix, enum pix16_sheet sh)
          RETRO_LANGUAGE_GREEK, RETRO_LANGUAGE_RUSSIAN, RETRO_LANGUAGE_JAPANESE,
          RETRO_LANGUAGE_CHINESE_SIMPLIFIED, RETRO_LANGUAGE_KOREAN };
       pix->sheet_tried |= (uint8_t)(1 << sh);
-      /* Cyrillic: the 6x10 sheet when installed, else the 10x10 one */
+      /* Cyrillic uses the generated 6x10 face. */
       if (sh <= PIX16_SHEET_CYRILLIC
             && (pix->sheet[sh] = bitmapfont_6x10_load(lang[sh])))
          pix->sheet_6x10 |= (uint8_t)(1 << sh);
-      else if (sh >= PIX16_SHEET_CYRILLIC)
+      else if (sh > PIX16_SHEET_CYRILLIC)
          pix->sheet[sh] = bitmapfont_10x10_load(lang[sh]);
    }
    return pix->sheet[sh];

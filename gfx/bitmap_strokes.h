@@ -3,7 +3,7 @@
 #include <string.h>
 
 #define INK(g, x, y, width) \
-   ((g)[y] |= (uint8_t)(((1u << (width)) - 1u) << (x)))
+   ((g)[y] |= (uint16_t)(((1u << (width)) - 1u) << (x)))
 #define STROKE(g, x, y, width, height, step) do { \
    int stroke_row; \
    for (stroke_row = 0; stroke_row < (height); stroke_row++) \

@@ -34,6 +34,7 @@
 #define BITMAPFONT_ROWS (BITMAPFONT_GLYPHS * FONT_HEIGHT)
 
 void bitmapfont_generate_builtin(uint8_t *rows);
+void bitmapfont_widen_rows(uint16_t *rows, unsigned count);
 void bitmapfont_generate_builtin16(uint16_t *rows);
 
 typedef struct

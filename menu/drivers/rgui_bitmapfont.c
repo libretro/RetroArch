@@ -142,14 +142,34 @@ error:
    return NULL;
 }
 
+#ifdef HAVE_LANGEXTRA
+#include "rgui_strokes.h"
+
+static bitmapfont_lut_t *bitmapfont_draw_sheet(
+      size_t first, size_t last, void (*draw)(uint16_t*))
+{
+   bitmapfont_lut_t *font = (bitmapfont_lut_t*)calloc(1, sizeof(*font));
+   if (!font)
+      return NULL;
+   font->rows = (uint16_t*)malloc((last - first + 1) * 10 * sizeof(uint16_t));
+   if (!font->rows)
+   {
+      free(font);
+      return NULL;
+   }
+   font->glyph_min = (uint16_t)first;
+   font->glyph_max = (uint16_t)last;
+   draw(font->rows);
+   return font;
+}
+#endif
+
 /* MACROS */
 /* extended ASCII: Basic Latin + Latin-1 Supplement */
-#define FONT_6X10_FILE_ENG      "bitmap6x10_eng.bin"
 #define FONT_6X10_GLYPH_MIN_ENG 0x0
 #define FONT_6X10_GLYPH_MAX_ENG 0xFF
 
 /* Latin Supplement Extended: Latin Extended A + B */
-#define FONT_6X10_FILE_LSE      "bitmap6x10_lse.bin"
 #define FONT_6X10_GLYPH_MIN_LSE 0x100
 #define FONT_6X10_GLYPH_MAX_LSE 0x24F
 
@@ -159,92 +179,63 @@ error:
 #define FONT_6X10_GLYPH_MAX_GRK 0x3FF
 
 /* Cyrillic + Cyrillic Supplement */
-#define FONT_6X10_FILE_CYR      "bitmap6x10_cyr.bin"
 #define FONT_6X10_GLYPH_MIN_CYR 0x400
 #define FONT_6X10_GLYPH_MAX_CYR 0x52F
 
 /* Loads a font of the specified language
- * Returns NULL if language is invalid or
- * font file is missing */
+ * Returns NULL if no suitable font is available. */
 bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 {
    char font_dir[DIR_MAX_LENGTH];
    char font_path[PATH_MAX_LENGTH];
-   const char *font_file      = NULL;
-   size_t glyph_min           = 0;
-   size_t glyph_max           = 0;
 
-   /* Get font file associated with
-    * specified language */
    switch (language)
    {
-	   /* Needed individually for any non-Latin languages */
-	   case RETRO_LANGUAGE_ENGLISH:
-	      font_file = FONT_6X10_FILE_ENG;
-	      glyph_min = FONT_6X10_GLYPH_MIN_ENG;
-	      glyph_max = FONT_6X10_GLYPH_MAX_ENG;
-	      break;
-	      /* All Latin alphabet languages go here */
-	   case RETRO_LANGUAGE_FRENCH:
-	   case RETRO_LANGUAGE_SPANISH:
-	   case RETRO_LANGUAGE_GERMAN:
-	   case RETRO_LANGUAGE_ITALIAN:
-	   case RETRO_LANGUAGE_DUTCH:
-	   case RETRO_LANGUAGE_PORTUGUESE_BRAZIL:
-	   case RETRO_LANGUAGE_PORTUGUESE_PORTUGAL:
-	   case RETRO_LANGUAGE_ESPERANTO:
-	   case RETRO_LANGUAGE_POLISH:
-	   case RETRO_LANGUAGE_VIETNAMESE:
-	   case RETRO_LANGUAGE_TURKISH:
-	   case RETRO_LANGUAGE_SLOVAK:
-	   case RETRO_LANGUAGE_ASTURIAN:
-	   case RETRO_LANGUAGE_FINNISH:
-	   case RETRO_LANGUAGE_INDONESIAN:
-	   case RETRO_LANGUAGE_SWEDISH:
-	   case RETRO_LANGUAGE_CZECH:
-	   case RETRO_LANGUAGE_HUNGARIAN:
-	   case RETRO_LANGUAGE_IRISH:
-#if 0
-	   /* These languages are not yet added */
-	   case RETRO_LANGUAGE_ROMANIAN:
-	   case RETRO_LANGUAGE_CROATIAN:
-	   case RETRO_LANGUAGE_SERBIAN:
-	   case RETRO_LANGUAGE_WELSH:
+#ifdef HAVE_LANGEXTRA
+      case RETRO_LANGUAGE_ENGLISH:
+         return bitmapfont_draw_sheet(FONT_6X10_GLYPH_MIN_ENG,
+               FONT_6X10_GLYPH_MAX_ENG, bitmap6x10_eng);
+      case RETRO_LANGUAGE_FRENCH:
+      case RETRO_LANGUAGE_SPANISH:
+      case RETRO_LANGUAGE_GERMAN:
+      case RETRO_LANGUAGE_ITALIAN:
+      case RETRO_LANGUAGE_DUTCH:
+      case RETRO_LANGUAGE_PORTUGUESE_BRAZIL:
+      case RETRO_LANGUAGE_PORTUGUESE_PORTUGAL:
+      case RETRO_LANGUAGE_ESPERANTO:
+      case RETRO_LANGUAGE_POLISH:
+      case RETRO_LANGUAGE_VIETNAMESE:
+      case RETRO_LANGUAGE_TURKISH:
+      case RETRO_LANGUAGE_SLOVAK:
+      case RETRO_LANGUAGE_ASTURIAN:
+      case RETRO_LANGUAGE_FINNISH:
+      case RETRO_LANGUAGE_INDONESIAN:
+      case RETRO_LANGUAGE_SWEDISH:
+      case RETRO_LANGUAGE_CZECH:
+      case RETRO_LANGUAGE_HUNGARIAN:
+      case RETRO_LANGUAGE_IRISH:
+         return bitmapfont_draw_sheet(FONT_6X10_GLYPH_MIN_LSE,
+               FONT_6X10_GLYPH_MAX_LSE, bitmap6x10_lse);
+      case RETRO_LANGUAGE_RUSSIAN:
+      case RETRO_LANGUAGE_UKRAINIAN:
+      case RETRO_LANGUAGE_BELARUSIAN:
+         return bitmapfont_draw_sheet(FONT_6X10_GLYPH_MIN_CYR,
+               FONT_6X10_GLYPH_MAX_CYR, bitmap6x10_cyr);
 #endif
-	      font_file = FONT_6X10_FILE_LSE;
-	      glyph_min = FONT_6X10_GLYPH_MIN_LSE;
-	      glyph_max = FONT_6X10_GLYPH_MAX_LSE;
-	      break;
-	   case RETRO_LANGUAGE_GREEK:
-	      font_file = FONT_6X10_FILE_GRK;
-	      glyph_min = FONT_6X10_GLYPH_MIN_GRK;
-	      glyph_max = FONT_6X10_GLYPH_MAX_GRK;
-	      break;
-	   case RETRO_LANGUAGE_RUSSIAN:
-	   case RETRO_LANGUAGE_UKRAINIAN:
-	   case RETRO_LANGUAGE_BELARUSIAN:
-	      font_file = FONT_6X10_FILE_CYR;
-	      glyph_min = FONT_6X10_GLYPH_MIN_CYR;
-	      glyph_max = FONT_6X10_GLYPH_MAX_CYR;
-	      break;
-	   default:
-	      break;
+      case RETRO_LANGUAGE_GREEK:
+         break;
+      default:
+         return NULL;
    }
 
-   if (!font_file)
-      return NULL;
-
-   /* Get font path */
    fill_pathname_application_special(font_dir, sizeof(font_dir),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_RGUI_FONT);
-   fill_pathname_join_special(font_path, font_dir, font_file,
+   fill_pathname_join_special(font_path, font_dir, FONT_6X10_FILE_GRK,
          sizeof(font_path));
-
    return bitmapfont_read_sheet(font_path, FONT_6X10_WIDTH, FONT_6X10_HEIGHT,
-         glyph_min, glyph_max);
+         FONT_6X10_GLYPH_MIN_GRK, FONT_6X10_GLYPH_MAX_GRK);
 }
 
-#define FONT_10X10_FILE_ENG      "bitmap10x10_eng.bin"
 #define FONT_10X10_GLYPH_MIN_ENG 0x0
 #define FONT_10X10_GLYPH_MAX_ENG 0xFF
 
@@ -260,7 +251,6 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 #define FONT_10X10_GLYPH_MIN_KOR 0xAC00
 #define FONT_10X10_GLYPH_MAX_KOR 0xD7A3
 
-#define FONT_10X10_FILE_RUS      "bitmap10x10_rus.bin"
 #define FONT_10X10_GLYPH_MIN_RUS 0x400
 #define FONT_10X10_GLYPH_MAX_RUS 0x45F
 
@@ -279,15 +269,16 @@ bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
    const char *font_file;
    size_t glyph_min, glyph_max;
 
-   /* Get font file associated with
-    * specified language */
    switch (language)
    {
+#ifdef HAVE_LANGEXTRA
       case RETRO_LANGUAGE_ENGLISH:
-         font_file = FONT_10X10_FILE_ENG;
-         glyph_min = FONT_10X10_GLYPH_MIN_ENG;
-         glyph_max = FONT_10X10_GLYPH_MAX_ENG;
-         break;
+         return bitmapfont_draw_sheet(FONT_10X10_GLYPH_MIN_ENG,
+               FONT_10X10_GLYPH_MAX_ENG, bitmap10x10_eng);
+      case RETRO_LANGUAGE_RUSSIAN:
+         return bitmapfont_draw_sheet(FONT_10X10_GLYPH_MIN_RUS,
+               FONT_10X10_GLYPH_MAX_RUS, bitmap10x10_rus);
+#endif
       case RETRO_LANGUAGE_CHINESE_SIMPLIFIED:
       case RETRO_LANGUAGE_CHINESE_TRADITIONAL:
          font_file = FONT_10X10_FILE_CHN;
@@ -303,11 +294,6 @@ bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
          font_file = FONT_10X10_FILE_KOR;
          glyph_min = FONT_10X10_GLYPH_MIN_KOR;
          glyph_max = FONT_10X10_GLYPH_MAX_KOR;
-         break;
-      case RETRO_LANGUAGE_RUSSIAN:
-         font_file = FONT_10X10_FILE_RUS;
-         glyph_min = FONT_10X10_GLYPH_MIN_RUS;
-         glyph_max = FONT_10X10_GLYPH_MAX_RUS;
          break;
       default:
          return NULL;

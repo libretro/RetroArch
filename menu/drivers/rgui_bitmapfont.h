@@ -25,10 +25,8 @@
 /* Built-in RGUI font with rows only. Free with bitmapfont_free_lut(). */
 bitmapfont_lut_t *bitmapfont_load_builtin_rows(void);
 
-/* Fixed-size glyph tables loaded from the RGUI font assets. These
- * are not font renderers: they read the prebuilt .bin tables that
- * ship alongside RetroArch and hand back a bitmapfont_lut_t to
- * RGUI and Pix16. */
+/* RGUI and Pix16 draw Latin and Cyrillic at initialization.
+ * Greek and East Asian glyphs use installed sheets. */
 #define FONT_6X10_WIDTH  6
 #define FONT_6X10_HEIGHT 10
 /* FONT_HEIGHT_BASELINE_OFFSET:
@@ -43,8 +41,7 @@ bitmapfont_lut_t *bitmapfont_load_builtin_rows(void);
 /* Loads a font of the specified language.
  * Returned object must be freed using
  * bitmapfont_free_lut().
- * Returns NULL if language is invalid or
- * font file is missing */
+ * Returns NULL if no suitable font is available. */
 bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language);
 #define FONT_10X10_WIDTH  10
 #define FONT_10X10_HEIGHT 10
@@ -58,8 +55,7 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language);
 /* Loads a font of the specified language.
  * Returned object must be freed using
  * bitmapfont_free_lut().
- * Returns NULL if language is invalid or
- * font file is missing */
+ * Returns NULL if no suitable font is available. */
 bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language);
 
 #if defined(HAVE_THREADS) && defined(HAVE_LANGEXTRA)

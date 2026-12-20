@@ -1438,17 +1438,21 @@ void bitmapfont_generate_builtin(uint8_t *rows)
 #undef STROKE
 #undef INK
 
-void bitmapfont_generate_builtin16(uint16_t *rows)
+void bitmapfont_widen_rows(uint16_t *rows, unsigned i)
 {
-   unsigned i = BITMAPFONT_ROWS;
    uint8_t *bytes = (uint8_t*)rows;
-   bitmapfont_generate_builtin(bytes);
    /* Widen backwards in the existing row allocation. */
    while (i)
    {
       i--;
       rows[i] = bytes[i];
    }
+}
+
+void bitmapfont_generate_builtin16(uint16_t *rows)
+{
+   bitmapfont_generate_builtin((uint8_t*)rows);
+   bitmapfont_widen_rows(rows, BITMAPFONT_ROWS);
 }
 
 /* Generates a boolean LUT:
