@@ -7424,6 +7424,8 @@ static void ozone_draw_entries(
    size_t old_selection_y            = 0;
    size_t hover_y                    = 0;
    size_t group_first                = SIZE_MAX;
+   size_t next_row                   = 0;
+   unsigned previous_group           = 0;
    int group_y                       = 0;
    int rail_top                      = 0;
    int rail_bottom                   = 0;
@@ -7585,11 +7587,16 @@ static void ozone_draw_entries(
        * cross the icon column on grouped Settings pages. */
       if (grouped)
       {
-         bool boundary = !i || menu_settings_group(selection_buf, i - 1)
-               != menu_settings_group(selection_buf, i);
+         unsigned group = menu_settings_group(selection_buf, i);
+         /* After skipped rows, recover the actual preceding divider state. */
+         bool boundary = !i || group != (i == next_row ? previous_group
+               : menu_settings_group(selection_buf, i - 1));
          unsigned inset = boundary ? 0 : ozone->dimensions.entry_icon_size
                + 2 * ozone->dimensions.entry_icon_padding;
          size_t focus = pointer_hover ? ozone->pointer_entries_selection : selection;
+
+         previous_group = group;
+         next_row = i + 1;
 
          /* Reuse the visible divider pass. Only mark multi-row groups. */
          if (boundary || group_first == SIZE_MAX)
