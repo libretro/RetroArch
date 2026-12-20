@@ -7199,6 +7199,17 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       rect(ctx, dims, x - 8 * u, y - 2 * u, 17 * u, 5 * u, color);
       return;
    }
+   if (id == MENU_ENUM_LABEL_VIDEO_FULLSCREEN)
+   {
+      /* The outline is the display. Show the requested window mode
+       * independently of content aspect and viewport scaling. */
+      int w = value ? 18 * u : 10 * u;
+      int h = value ? 7 * u : 3 * u;
+      menu_diagram_frame(ctx, dims, x - 10 * u, y - 4 * u,
+            20 * u, 9 * u, u, idle, rect);
+      rect(ctx, dims, x - w / 2, y + u / 2 - h / 2, w, h, color);
+      return;
+   }
    if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_SHOW_DECORATIONS)
    {
       /* Keep the same content rectangle inside the optional window chrome. */
