@@ -61,7 +61,7 @@ static const uint16_t *overlay_art_edges(const uint16_t *recipe,
 static bool overlay_art_contours(struct texture_image *image,
       const struct overlay_contour_art *art, const struct overlay_v2_style *style)
 {
-   unsigned y, width = 2 * art->width, height = 2 * art->height;
+   unsigned y, width = art->width, height = art->height;
    const uint16_t *recipe;
    uint32_t fill = style->fill;
    uint32_t ink = style->stroke;
