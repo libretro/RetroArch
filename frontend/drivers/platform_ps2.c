@@ -138,37 +138,31 @@ static void reset_IOP()
  * newCWD = pfs:/retroarch/
  * return true
 */
-bool getMountInfo(char *path, char *mountPoint, char *partition, char *newCWD)
+static bool getMountInfo(const char *path, char *mountPoint,
+      char *partition, char *newCWD)
 {
-   struct string_list *str_list = string_split(path, ":");
+   const char *fields[4];
+   size_t lengths[4];
+   unsigned i;
 
-   if (str_list->size < 3)
+   /* Borrow up to four nonempty fields. Extra fields are ignored. */
+   for (i = 0; i < 4; i++)
    {
-      string_list_free(str_list);
-      return false;
+      while (*path == ':')
+         path++;
+      fields[i]  = path;
+      lengths[i] = strcspn(path, ":");
+      if (i < 3 && !lengths[i])
+         return false;
+      path += lengths[i];
    }
 
-   /* Build partition string: "device:path" using strlcpy offsets */
-   size_t len = strlcpy(partition, str_list->elems[0].data, 50);
-   if (len < 50) {
-      len += strlcpy_lit(partition + len, ":", 50 - len);
-      if (len < 50)
-         strlcpy(partition + len, str_list->elems[1].data, 50 - len);
-   }
-
-   /* Build mountPoint string: "mount:" using strlcpy offset */
-   len = strlcpy(mountPoint, str_list->elems[2].data, 10);
-   if (len < 10)
-      strlcpy_lit(mountPoint + len, ":", 10 - len);
-
-   /* Build newCWD string using strlcpy offset */
-   len = strlcpy(newCWD, mountPoint, FILENAME_MAX);
-   if (len < FILENAME_MAX)
-      strlcpy(newCWD + len,
-            str_list->size >= 4 ? str_list->elems[3].data : "",
-            FILENAME_MAX - len);
-
-   string_list_free(str_list);
+   /* The source is bounded by the cwd buffer (FILENAME_MAX). */
+   snprintf(partition, 50, "%.*s:%.*s", (int)lengths[0], fields[0],
+         (int)lengths[1], fields[1]);
+   snprintf(mountPoint, 10, "%.*s:", (int)lengths[2], fields[2]);
+   snprintf(newCWD, FILENAME_MAX, "%s%.*s", mountPoint,
+         (int)lengths[3], fields[3]);
    return true;
 }
 
@@ -199,9 +193,8 @@ static void init_drivers(bool extra_drivers)
 
 static void mount_partition(void)
 {
-   char mount_path[FILENAME_MAX];
+   const char *mount_path = NULL;
    char new_cwd[FILENAME_MAX];
-   int should_mount  = 0;
    int bootDeviceID  = getBootDeviceID(cwd);
 
    if (hddStatus != HDD_INIT_STATUS_IRX_OK)
@@ -209,20 +202,16 @@ static void mount_partition(void)
 
    /* Try to mount HDD partition, either from cwd or default one */
    if (bootDeviceID == BOOT_DEVICE_HDD || bootDeviceID == BOOT_DEVICE_HDD0)
-   {
-      should_mount = 1;
-      strlcpy(mount_path, cwd, sizeof(mount_path));
-   }
+      mount_path = cwd;
 #if !defined(IS_SALAMANDER) && defined(DEBUG)
    else
    {
       /* Even if we're booting from USB, try to mount default partition */
-      strlcpy(mount_path, DEFAULT_PARTITION, sizeof(mount_path));
-      should_mount = 1;
+      mount_path = DEFAULT_PARTITION;
    }
 #endif
 
-   if (!should_mount)
+   if (!mount_path)
       return;
 
    if (getMountInfo(mount_path, mountPoint, partition, new_cwd) != 1)
