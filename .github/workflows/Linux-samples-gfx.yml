@@ -441,6 +441,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Check threaded video deadlines across missed refreshes at 120 Hz
+        run: make -C samples/gfx/pace_hold_start check SANITIZER=address,undefined
+
       - name: Link with lld
         run: sh .github/workflows/scripts/use-lld.sh
 
