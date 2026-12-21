@@ -536,6 +536,19 @@ static void menu_tile_archive_mask(uint32_t *pixels, unsigned width,
 {
    unsigned x, y;
    for (y = first_row; y < first_row + rows; y++)
+   {
+      /* Between the 16-pixel corner arcs the archive is a solid
+       * 180-pixel span with both edges on pixel boundaries. */
+      if (width == 256 && y >= 38 && y < 218)
+      {
+         for (x = 0; x < 38; x++)
+            *pixels++ = 0x00ffffffu;
+         for (; x < 218; x++)
+            *pixels++ = 0xffffffffu;
+         for (; x < width; x++)
+            *pixels++ = 0x00ffffffu;
+         continue;
+      }
       for (x = 0; x < width; x++)
       {
          double u = x + 0.5 - width * 0.5;
@@ -567,6 +580,7 @@ static void menu_tile_archive_mask(uint32_t *pixels, unsigned width,
          *pixels++ = 0x00ffffffu |
                ((uint32_t)(255.0 * MAX(0.0, MIN(1.0, 0.5 - d)) + 0.5) << 24);
       }
+   }
 }
 
 /* White coverage masks for the browser. The toolbar uses a 128-unit
