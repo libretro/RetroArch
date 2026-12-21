@@ -2055,6 +2055,18 @@ static bool ealsa_probe(int fd, int format, unsigned channels, unsigned rate)
    return ealsa_ioctl(fd, EALSA_IOCTL_HW_REFINE, &p) == 0;
 }
 
+/* Format support may change with the channel count. */
+static bool ealsa_choose_format(int fd, unsigned channels, unsigned rate, int *format)
+{
+   if (ealsa_probe(fd, EALSA_FORMAT_FLOAT, channels, rate))
+      *format = EALSA_FORMAT_FLOAT;
+   else if (ealsa_probe(fd, EALSA_FORMAT_S16, channels, rate))
+      *format = EALSA_FORMAT_S16;
+   else
+      return false;
+   return true;
+}
+
 /* ---- open and setup -------------------------------------------- */
 
 static bool ealsa_set_params(ealsa_t *ea, int format, unsigned channels,
@@ -2336,11 +2348,6 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
       }
    }
 
-   /* Float where the device takes it: the pipeline is float, and an
-    * s16 device is the only reason to narrow. */
-   if (ealsa_probe(ea->fd, EALSA_FORMAT_FLOAT, 2, rate))
-      format = EALSA_FORMAT_FLOAT;
-
    /* The layout the frontend asked for, if the device has that many
     * channels; the widest of 6 and 4 below it the device takes;
     * stereo otherwise. */
@@ -2352,7 +2359,7 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
    }
    for (ch = want_channels; ch >= 2; ch -= 2)
    {
-      if (ealsa_probe(ea->fd, format, ch, rate))
+      if (ealsa_choose_format(ea->fd, ch, rate, &format))
          break;
       if (ch == 2)
       {
@@ -2394,7 +2401,8 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
          RARCH_WARN("[TINYALSA] No usable speaker order for %u channels; opening stereo.\n", ch);
          ealsa_ioctl(ea->fd, EALSA_IOCTL_DROP, NULL);
          ch = 2;
-         if (!ealsa_set_params(ea, format, ch, rate, latency))
+         if (!ealsa_choose_format(ea->fd, ch, rate, &format)
+               || !ealsa_set_params(ea, format, ch, rate, latency))
          {
             RARCH_ERR("[TINYALSA] The device refused the parameters.\n");
             goto error;

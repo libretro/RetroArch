@@ -265,6 +265,12 @@ int main(void)
       static const float same6[6]  = { 1, 2, 3, 4, 5, 6 };
 
       caps_default(&c);
+      c.channels_min = c.channels_max = 6;
+      c.allow_s16 = 0;
+      check_order("a float-only six-channel PCM with no stereo mode", drv, &c,
+            AUDIO_LAYOUT_7POINT1, 6, AUDIO_LAYOUT_5POINT1, alsa51);
+
+      caps_default(&c);
       c.channels_max = 6;
       check_order("a 5.1 card with 7.1 asked for: 5.1, in ALSA's order", drv, &c,
             AUDIO_LAYOUT_7POINT1, 6, AUDIO_LAYOUT_5POINT1, alsa51);
