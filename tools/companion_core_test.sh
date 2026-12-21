@@ -33,6 +33,10 @@ SRCS="ui/companion/companion_core.c \
       ui/companion/companion_dock.c \
       ui/companion/companion_controls.c \
       gfx/gfx_anim_preview.c \
+      $LC/net/net_http.c \
+      $LC/net/net_socket.c \
+      $LC/net/net_compat.c \
+      $LC/encodings/encoding_base64.c \
       $LC/memory/mem_stats.c \
       $LC/formats/tga/rtga.c \
       ui/companion/test/companion_core_stubs.c \

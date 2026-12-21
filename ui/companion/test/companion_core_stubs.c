@@ -825,11 +825,6 @@ char stub_http_path[PATH_MAX_LENGTH];
 retro_task_callback_t stub_http_cb;
 void *stub_http_ud;
 
-void net_http_urlencode(char **dest, const char *source)
-{
-   *dest = strdup(source);
-}
-
 void *task_push_http_download_file_with_headers(const char *url,
       const char *path, bool mute, const char *title, const char *headers,
       retro_task_callback_t cb, void *user_data)

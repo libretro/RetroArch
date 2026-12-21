@@ -850,7 +850,7 @@ static void test_thumbnail_download(void)
 
    /* Qt's label-less form: the label is the path */
    CHECK(download(c, rom, rom), "label-less: started");
-   CHECK(string_ends_with(stub_http_url, "/DL/Named_Boxarts/Foo (USA).png"),
+   CHECK(string_ends_with(stub_http_url, "/DL/Named_Boxarts/Foo%20%28USA%29.png"),
          "label-less: the file stem is asked for: %s", stub_http_url);
    companion_core_thumbnail_path(c, "DL", "Named_Boxarts", rom, rom,
          p, sizeof(p));
