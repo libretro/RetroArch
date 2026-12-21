@@ -1522,6 +1522,10 @@ bool menu_driver_paste_load_content(void);
 unsigned menu_http_directory_rows(file_list_t *list);
 bool menu_driver_copy_viewer_image(void);
 void menu_driver_release_viewer_image(void);
+/* Allocate a writable image payload. Free it on failure or pass its
+ * files to menu_driver_drop() to transfer ownership. */
+struct menu_file_drop *menu_driver_drop_image_new(size_t size, int x, int y,
+      char **bytes);
 bool menu_driver_drop_image(const void *data, size_t size, int x, int y);
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y);
 

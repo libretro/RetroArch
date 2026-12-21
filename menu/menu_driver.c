@@ -11403,22 +11403,43 @@ bool menu_driver_drop(struct string_list *files)
    return false;
 }
 
+/* Keep the one list element expected by the drop dispatcher and the
+ * encoded bytes together. A packed list is released in a single free. */
+struct menu_file_drop *menu_driver_drop_image_new(size_t size, int x, int y,
+      char **bytes)
+{
+   struct menu_image_drop
+   {
+      struct menu_file_drop drop;
+      struct string_list_elem image;
+   } *image;
+   if (!size || size > SIZE_MAX - sizeof(*image) - 1)
+      return NULL;
+   image = (struct menu_image_drop*)malloc(sizeof(*image) + size + 1);
+   if (!image)
+      return NULL;
+   memset(image, 0, sizeof(*image));
+   *bytes = (char*)(image + 1);
+   (*bytes)[size] = '\0';
+   image->image.data      = *bytes;
+   image->drop.files.elems = &image->image;
+   image->drop.files.size = 1;
+   image->drop.image_size = size;
+   image->drop.x          = x;
+   image->drop.y          = y;
+   return &image->drop;
+}
+
 bool menu_driver_drop_image(const void *data, size_t size, int x, int y)
 {
-   struct string_list *files;
-   union string_list_elem_attr attr = {0};
-   if (!data || !size || size > 64u * 1024u * 1024u || x < 0 || y < 0)
+   struct menu_file_drop *drop;
+   char *bytes;
+   if (!data || size > 64u * 1024u * 1024u || x < 0 || y < 0)
       return false;
-   files = menu_driver_drop_new(x, y);
-   if (!files)
+   if (!(drop = menu_driver_drop_image_new(size, x, y, &bytes)))
       return false;
-   if (!string_list_append_n(files, (const char*)data, size, attr))
-   {
-      string_list_free(files);
-      return false;
-   }
-   ((struct menu_file_drop*)files)->image_size = size;
-   return menu_driver_drop(files);
+   memcpy(bytes, data, size);
+   return menu_driver_drop(&drop->files);
 }
 
 bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
