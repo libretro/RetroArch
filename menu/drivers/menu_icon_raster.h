@@ -59,6 +59,26 @@ static void ozone_icon_span(uint32_t *pixels, int y, int x, int end,
    }
 }
 
+/* Combine identical horizontal spans within each destination row. */
+static void ozone_icon_rows(uint32_t *pixels, int y, int limit,
+      int left, int right, bool erase)
+{
+   uint32_t mask = 0xffffffffu << (4 * (y & 7));
+   int next = (y | 7) + 1;
+   while (next <= limit)
+   {
+      ozone_icon_span(pixels, y, left, right, erase, mask);
+      y = next;
+      next += 8;
+      mask = 0xffffffffu;
+   }
+   if (y < limit)
+   {
+      mask &= (1u << (4 * (limit & 7))) - 1;
+      ozone_icon_span(pixels, y, left, right, erase, mask);
+   }
+}
+
 /* Rounded boxes, capsules and ellipses share a horizontal span. */
 static void ozone_icon_box(uint32_t *pixels, double cx, double cy,
       double w, double h, double rx, double ry, bool erase)
@@ -125,16 +145,8 @@ static void ozone_icon_box(uint32_t *pixels, double cx, double cy,
                limit--;
             limit = MAX(limit, y + 1);
          }
-         while (y < limit)
-         {
-            int next = MIN((y | 7) + 1, limit);
-            uint32_t mask = 0xffffffffu << (4 * (y & 7));
-            if (next & 7)
-               mask &= (1u << (4 * (next & 7))) - 1;
-            ozone_icon_span(pixels, y, start, stop, erase, mask);
-            y = next;
-         }
-         y--;
+         ozone_icon_rows(pixels, y, limit, start, stop, erase);
+         y = limit - 1;
       }
    }
 }
@@ -188,6 +200,18 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
          const ozone_point_t *d = c - 1;
          int left = 0, right = 0;
          uint32_t mask = 0;
+         if (a->x == b->x && c->x == d->x)
+         {
+            int u = ozone_icon_sample(a->x);
+            int w = ozone_icon_sample(c->x);
+            int limit = MIN(end, (int)(next * OZONE_ICON_Y_SCALE + 0.5));
+            /* A sample exactly on the next vertex belongs to the next pair. */
+            if ((limit - 0.5) / OZONE_ICON_Y_SCALE >= next)
+               limit--;
+            ozone_icon_rows(pixels, y, limit, MIN(u,w), MAX(u,w), erase);
+            y = limit - 1;
+            continue;
+         }
          for (;;)
          {
             int u = ozone_icon_crossing(a, b, h);
