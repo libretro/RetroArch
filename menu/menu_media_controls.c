@@ -329,6 +329,16 @@ static bool menu_media_statusbars_update(menu_media_controls_t *media,
    hide_windowed = !external_image && settings->bools.media_player_statusbars_windowed_hide
          && !settings->bools.video_fullscreen;
 #endif
+   /* Opening the viewer and presenting its first page can be seconds
+    * apart. Give the first ready target a full interval, but do not
+    * wake the bars on subsequent page changes. */
+   if (!media->statusbars_active)
+      media->statusbars_waiting_for_content = true;
+   if (media->statusbars_waiting_for_content && target && target->user)
+   {
+      media->statusbars_activity = now;
+      media->statusbars_waiting_for_content = false;
+   }
    if (!active || !media->statusbars_active || now < media->statusbars_activity
          || (valid && (!media->statusbars_pointer_valid
                || pointer->pos != media->statusbars_pointer

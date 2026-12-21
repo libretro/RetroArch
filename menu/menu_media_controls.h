@@ -51,6 +51,7 @@ typedef struct menu_media_controls
    int64_t tip_deadline;
    int tip_button;
    bool fullscreen, statusbars_active, statusbars_pointer_valid;
+   bool statusbars_waiting_for_content;
    bool statusbars_auto_hidden; /* idle bars that a touch can reveal */
    unsigned resume_audio_track; /* demux index + 1; zero automatic */
    bool subtitle_seeking, context_reset; /* main thread */

@@ -2862,6 +2862,24 @@ static void statusbars(void)
    CHECK(!m->controls.statusbars_hidden);
    menu_media_controls_cancel(m);
    CHECK(!m->statusbars_active);
+   /* The first PDF page arrives after the original idle deadline. */
+   m->fullscreen = true;
+   memset(&target, 0, sizeof(target));
+   menu_media_controls_update(m, &target, 640, 480, NULL, 94000000);
+   memset(&player, 0, sizeof(player));
+   player.available = true;
+   target.user = &player;
+   target.identity = &player;
+   target.image = true;
+   target.state = fake_state;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 98000000);
+   CHECK(!m->controls.statusbars_hidden);
+   menu_media_controls_update(m, &target, 640, 480, NULL, 100999999);
+   CHECK(!m->controls.statusbars_hidden);
+   menu_media_controls_update(m, &target, 640, 480, NULL, 101000000);
+   CHECK(m->controls.statusbars_hidden);
+   menu_media_controls_cancel(m);
+   memset(&target, 0, sizeof(target));
    /* Movies and music use the same policy even while paused. */
    for (kind = 0; kind < 2; kind++)
    {

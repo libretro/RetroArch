@@ -12050,6 +12050,8 @@ static void materialui_show_fullscreen_thumbnails(
          || !gfx_animation_push(&animation_entry))
       mui->fullscreen_thumbnail_alpha = 1.0f;
 
+   /* A quick reopen need not have an intervening closed frame. */
+   mui->media.statusbars_active = false;
    /* Enable fullscreen thumbnails */
    mui->fullscreen_thumbnail_selection = selection;
    /* Confirm can open the viewer while a browser press is still held. */

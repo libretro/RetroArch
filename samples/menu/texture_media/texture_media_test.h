@@ -1816,6 +1816,11 @@ int main(int argc,char **argv)
          retro_sleep(1);
       }
       CHECK("opened file reaches internal fullscreen view", tick < 4000);
+#if defined(ANDROID) || TARGET_OS_IOS
+      if (config_get_ptr()->uints.media_player_statusbars == 0)
+         CHECK("auto-hide starts with bars visible on the first ready frame",
+               !viewer->media.controls.statusbars_hidden);
+#endif
       CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &viewer->media, render));
 #if defined(TEST_MATERIALUI)
       if (image && !native_gpu)
