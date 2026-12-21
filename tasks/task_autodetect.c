@@ -527,7 +527,7 @@ static bool input_autoconfigure_index_begin(
       if (!(autoconfig_handle->index_build = config_file_new_alloc()))
          return false;
       autoconfig_handle->index_build->flags |=
-            CONF_FILE_FLG_GUARANTEED_NO_DUPLICATES;
+            CONF_FILE_FLG_GUARANTEED_NO_DUPLICATES | CONF_FILE_FLG_POOL_STRINGS;
    }
 
    snprintf(index_key, sizeof(index_key), "f%u", file_idx);
