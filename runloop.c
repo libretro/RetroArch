@@ -13440,11 +13440,42 @@ static void runloop_path_join_names(char *s, size_t len,
    s[used] = '\0';
 }
 
+/* The source paths can be cleared before unload. Keep the fixed list
+ * and its own copies together until runloop_path_deinit_subsystem(). */
+static struct string_list *runloop_subsystem_paths(
+      const char *const *paths, unsigned count)
+{
+   struct string_list *list;
+   char *storage;
+   size_t bytes = 0;
+   unsigned i;
+
+   for (i = 0; i < count; i++)
+   {
+      size_t len = strlen(paths[i]) + 1;
+      if (len > SIZE_MAX - bytes)
+         return NULL;
+      bytes += len;
+   }
+
+   if (!(list = string_list_new_packed(count, bytes, &storage)))
+      return NULL;
+
+   for (i = 0; i < count; i++)
+   {
+      size_t len = strlen(paths[i]) + 1;
+      list->elems[i].data     = storage;
+      list->elems[i].userdata = NULL;
+      list->elems[i].attr.i   = 0;
+      memcpy(storage, paths[i], len);
+      storage += len;
+   }
+   return list;
+}
+
 void runloop_path_set_special(char **argv, unsigned num_content)
 {
-   size_t i;
    char str[PATH_MAX_LENGTH];
-   union string_list_elem_attr attr;
    bool is_dir                         = false;
    runloop_state_t         *runloop_st = &runloop_state;
    const char *savestate_dir           = runloop_st->savestate_dir;
@@ -13452,12 +13483,8 @@ void runloop_path_set_special(char **argv, unsigned num_content)
    /* First content file is the significant one. */
    runloop_path_set_basename(argv[0]);
 
-   runloop_st->subsystem_fullpaths     = string_list_new();
-
-   attr.i = 0;
-
-   for (i = 0; i < num_content; i++)
-      string_list_append(runloop_st->subsystem_fullpaths, argv[i], attr);
+   runloop_st->subsystem_fullpaths = runloop_subsystem_paths(
+         (const char *const*)argv, num_content);
 
    runloop_path_join_names(str, sizeof(str), (const char *const*)argv,
          num_content);
