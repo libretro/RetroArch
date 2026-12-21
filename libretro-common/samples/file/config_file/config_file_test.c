@@ -2872,6 +2872,33 @@ static void test_stream_split_line(void)
    }
 }
 
+static void test_stream_batch_regrowth(void)
+{
+   char text[1900];
+   config_file_stream_t *stream = config_file_stream_new(NULL);
+   config_file_t *cfg;
+   char *value;
+   /* Start with a complete batch and retain part of the next key
+    * across the resize. The second batch still fits in 2 KiB. */
+   memset(text, '\n', sizeof(text));
+   memcpy(text, "a = 1\n", 6);
+   memcpy(text + 1200, "sec", 3);
+   if (!stream || !config_file_stream_push(stream, text, 1203))
+      abort();
+   memcpy(text, "ond = 2\n", 8);
+   memset(text + 8, '\n', sizeof(text) - 8);
+   if (!config_file_stream_push(stream, text, sizeof(text)))
+      abort();
+   cfg = config_file_stream_finish(stream);
+   if (!cfg || !config_get_entry(cfg, "a"))
+      abort();
+   value = config_take_string(cfg, "second");
+   config_file_free(cfg);
+   if (!value || strcmp(value, "2"))
+      abort();
+   free(value);
+}
+
 static void test_stream_string_reservation(void)
 {
    static char text[64 * 32];
@@ -3456,6 +3483,7 @@ int main(void)
    test_stream_final_value();
    test_stream_slice_boundary();
    test_stream_split_line();
+   test_stream_batch_regrowth();
    test_stream_string_reservation();
    test_stream_large_packet();
    test_config_file_comment_blocks();

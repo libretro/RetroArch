@@ -1931,16 +1931,15 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
    need = stream->len + len + 1;
    if (need > stream->cap)
    {
-      size_t new_cap = (stream->cap > 0) ? stream->cap : 512;
+      size_t new_cap = stream->cap ? stream->cap : 512;
       char *new_win;
       /* Keep a little headroom for the key, newline and NUL at
        * each power of two. A 64 KiB value should not need a
        * 128 KiB window just for its delimiters. */
-      if (need <= 2048)
-      {
-         while (new_cap < need)
-            new_cap *= 2;
-      }
+      if (need <= 1024)
+         new_cap = need <= 512 ? 512 : 1024;
+      else if (need <= 2048)
+         new_cap = 2048;
       else if (need <= 4096 + 128)
          new_cap = 4096 + 128;
       else
@@ -1956,6 +1955,12 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
          if (new_cap <= (size_t)-1 - 128)
             new_cap += 128;
       }
+      /* A complete initial batch is a useful estimate for later
+       * packets. Keep headroom for a partial line across pushes,
+       * then resume normal growth if a larger packet arrives. */
+      if (!stream->cap && complete && need > 1024
+            && need <= 4096 && new_cap - need > 128)
+         new_cap = need + 128;
       if (!(new_win = (char*)realloc(stream->win, new_cap)))
       {
          stream->oom = true;
