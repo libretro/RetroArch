@@ -1300,12 +1300,10 @@ static void winraw_joypad_xinput_fill(winraw_joypad_joypad_data_t *pad,
    pad->view.axes[5] = (int16_t)(st->right_trigger * 32767 / 255);
 }
 
-/* XInput's four pads are looked at: one that has come is given a
- * slot, one that has gone gives its slot up. Called when the driver
- * starts and when raw input reports a device coming or going - asking
- * XInput about a pad that is not there is slow, and is not done on
- * every poll. */
-static void winraw_joypad_xinput_rescan(void)
+/* A removal detected by polling needs a second look at the missing
+ * user and any vacant slots. Keep successful reads from this poll.
+ * Startup and device notifications always check all four users. */
+static void winraw_joypad_xinput_rescan(unsigned read_users)
 {
    unsigned u, i;
 
@@ -1315,7 +1313,11 @@ static void winraw_joypad_xinput_rescan(void)
    {
       winraw_xinput_state_t st;
       winraw_joypad_joypad_data_t *pad = NULL;
-      DWORD status = winraw_joypad_xi_get_state(u, &st);
+      DWORD status;
+
+      if (read_users & (1u << u))
+         continue;
+      status = winraw_joypad_xi_get_state(u, &st);
 
       for (i = 0; i < winraw_joypad_pad_count; i++)
          if (     winraw_joypad_pads[i].connected
@@ -1366,7 +1368,7 @@ static void winraw_joypad_xinput_rescan(void)
 /* Once a poll: the state of each XInput pad that is there. */
 static void winraw_joypad_xinput_poll(void)
 {
-   unsigned i;
+   unsigned i, read_users = 0;
    bool gone = false;
 
    if (!winraw_joypad_xinput_own)
@@ -1380,7 +1382,10 @@ static void winraw_joypad_xinput_poll(void)
          continue;
       status = winraw_joypad_xi_get_state((DWORD)pad->xuser, &st);
       if (status == ERROR_SUCCESS)
+      {
+         read_users |= 1u << pad->xuser;
          winraw_joypad_xinput_fill(pad, &st);
+      }
       else if (status == ERROR_DEVICE_NOT_CONNECTED)
          gone = true;
       else
@@ -1388,7 +1393,7 @@ static void winraw_joypad_xinput_poll(void)
          memset(&pad->view, 0, sizeof(pad->view));
    }
    if (gone)
-      winraw_joypad_xinput_rescan();
+      winraw_joypad_xinput_rescan(read_users);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1597,7 +1602,7 @@ static bool winraw_joypad_add_device_internal(HANDLE hDevice,
    {
       if (!xinput_scanned || !*xinput_scanned)
       {
-         winraw_joypad_xinput_rescan();
+         winraw_joypad_xinput_rescan(0);
          if (xinput_scanned)
             *xinput_scanned = true;
       }
@@ -1869,7 +1874,7 @@ static void winraw_joypad_remove_device(HANDLE hDevice)
             return;
          }
       /* not one of raw input's pads: it may have been XInput's */
-      winraw_joypad_xinput_rescan();
+      winraw_joypad_xinput_rescan(0);
       return;
    }
 
@@ -2566,7 +2571,7 @@ static void *winraw_joypad_joypad_init(void *data)
       winraw_joypad_xinput_load();
 
    if (!winraw_joypad_enumerate_devices())
-      winraw_joypad_xinput_rescan();
+      winraw_joypad_xinput_rescan(0);
    winraw_joypad_initialised = true;
 
    RARCH_LOG("[RawInput Joypad] Initialised, %u device(s) found.\n",
