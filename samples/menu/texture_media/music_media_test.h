@@ -688,7 +688,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                   mui->pointer.flags = MENU_INP_PTR_FLG_PRESSED;
                   mui->pointer.press_duration = MENU_INPUT_PRESS_TIME_SHORT / 2;
                   materialui_render_entry_touch_feedback(mui, disp_get_ptr(), NULL,
-                        &menu_st->input_state, rows, VIDEO_SCALE_PACK(1280, 720), header, 0, selected);
+                        &menu_st->input_state, rows, VIDEO_SCALE_PACK(1280, 720), header, 0, selected, false);
                   mui->pointer = pointer;
                   menu_st->input_state.ptr = hover;
                   MUSIC_REQUIRE(mui->touch_feedback_alpha == 0.0f);
@@ -779,12 +779,12 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                      anim_get_ptr()->delta_time = 1.0f;
                      mui->touch_feedback_alpha = 0.75f;
                      materialui_render_entry_touch_feedback(mui, disp_get_ptr(), NULL,
-                           &menu_st->input_state, rows, VIDEO_SCALE_PACK(1280, 720), header, 0, selected);
+                           &menu_st->input_state, rows, VIDEO_SCALE_PACK(1280, 720), header, 0, selected, false);
                      fading = mui->touch_feedback_alpha > 0.0f;
                      rows->list[added].userdata = &row;
                      rows->list[selected].userdata = replacement;
                      materialui_render_entry_touch_feedback(mui, disp_get_ptr(), NULL,
-                           &menu_st->input_state, rows, VIDEO_SCALE_PACK(1280, 720), header, 0, selected);
+                           &menu_st->input_state, rows, VIDEO_SCALE_PACK(1280, 720), header, 0, selected, false);
                      rows->list[added].userdata = replacement;
                      rows->list[selected].userdata = saved;
                      anim_get_ptr()->delta_time = delta;
