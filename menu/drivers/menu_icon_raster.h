@@ -7,10 +7,9 @@
 #define OZONE_ICON_X_SCALE (OZONE_ICON_SIZE * 4 / 64)
 #define OZONE_ICON_Y_SCALE (OZONE_ICON_SIZE * 8 / 64)
 
-typedef struct ozone_point
-{
-   double x, y;
-} ozone_point_t;
+#include "../../gfx/retroarch_invader.h"
+
+typedef retroarch_icon_point_t ozone_point_t;
 
 /* Quantise before sorting. Equal sample positions have zero width. */
 static int ozone_icon_sample(double x)
