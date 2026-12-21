@@ -226,16 +226,15 @@ static void gfx_thumbnail_anim_close(gfx_thumbnail_t *thumbnail)
 {
    (void)thumbnail;
 }
-gfx_anim_preview_t *gfx_anim_preview_open(const char *path, int png_probe)
+gfx_anim_preview_t *gfx_anim_preview_open_viewer(const char *path,
+      int png_probe, bool hardware, bool *audio_only)
 {
    CHECK(!strcmp(path, "policy.mp4") && png_probe == -1);
-   policy_cpu_opens++;
-   return NULL;
-}
-gfx_anim_preview_t *gfx_anim_preview_open_hw(const char *path, int png_probe)
-{
-   CHECK(!strcmp(path, "policy.mp4") && png_probe == -1);
-   policy_hw_opens++;
+   CHECK(audio_only == NULL);
+   if (hardware)
+      policy_hw_opens++;
+   else
+      policy_cpu_opens++;
    return NULL;
 }
 bool gfx_anim_preview_windowed(const gfx_anim_preview_t *preview)
@@ -293,7 +292,7 @@ static void policy_snapshot(void)
       if (mode != 2)
          flags |= GFX_SURFACE_PLAYER_GPU;
       policy_cpu_opens = policy_hw_opens = 0;
-      gfx_thumbnail_anim_open_probed(&thumbnail, "policy.mp4", -1);
+      gfx_thumbnail_anim_open_probed(&thumbnail, "policy.mp4", -1, NULL);
       CHECK(policy_hw_opens == (mode != 0 ? 1u : 0u));
       CHECK(policy_cpu_opens == (mode == 0 ? 1u : 0u));
       policy_reads = 0;

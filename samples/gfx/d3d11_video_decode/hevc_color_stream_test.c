@@ -125,7 +125,7 @@ static void color_blits(void)
                memset(pixels, 0xa5, sizeof(pixels));
                if (!kind) rmp4_video_blit_yuv(pixels, 19, 13, 3, y, 17, u, v, 17, matrix, 1, range, argb);
                else if (kind == 1) rmp4_video_blit_yuv444(pixels, 19, 13, 3, y, 17, u, v, 17, matrix, range, argb);
-               else rmp4_video_blit_yuv_hbd(pixels, 19, 13, 3, y10, 17, u10, v10, 17, 1, 1, 10, matrix, range, argb);
+               else rmp4_video_blit_yuv_hbd(pixels, 19, 13, 3, y10, 17, u10, v10, 17, 1, 1, 10, 10, matrix, range, argb);
                for (row = 0; row < 3; row++)
                {
                   for (x = 0; x < 13; x++)
