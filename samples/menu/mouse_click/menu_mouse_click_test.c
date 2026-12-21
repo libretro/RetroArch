@@ -1775,6 +1775,40 @@ static void lane_tiles(const char *driver, const char *fixture)
          tiles_pad(cancel);
    }
 
+   /* The same release speed must behave alike after rotation even
+    * when Auto changes the number and height of the rows. */
+   for (i = 0; i < 4; i++)
+   {
+      unsigned sample;
+      int height = i & 1 ? 1080 : 2400;
+      int step = i < 2 ? 11 : 23;
+      int64_t released;
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      st->selection_ptr = 0;
+      tiles_resize(VIDEO_SCALE_PACK(i & 1 ? 2400 : 1080, height));
+      touch_at(-11000, 16000);
+      for (sample = 1; sample <= 12; sample++)
+         touch_at(-11000, 16000 - (int)sample * step * 65535 / height);
+      released = menu_tiles_scroll_position();
+      CHECK(abs((int)released - 12 * step) <= 6, "rotation drag %u missed finger", i);
+      lift_touch();
+      frames(5);
+      CHECK(i < 2 ? menu_tiles_scroll_position() == released :
+            menu_tiles_scroll_position() > released + 20,
+            "rotation drag %u coasted %d pixels", i, (int)(menu_tiles_scroll_position() - released));
+      if (i >= 2)
+      {
+         tiles_resize(VIDEO_SCALE_PACK(i & 1 ? 1080 : 2400, i & 1 ? 2400 : 1080));
+         touch_at(-11000, 0);
+         released = menu_tiles_scroll_position();
+         /* At 2400 pixels, Pix16's 240-line pointer framebuffer
+          * needs ten display pixels to guarantee a distinct sample. */
+         touch_at(-11000, -12 * 65535 / (i & 1 ? 2400 : 1080));
+         CHECK(menu_tiles_scroll_position() > released, "caught rotation drag %u stalled", i);
+         lift_touch();
+      }
+   }
+
    /* A short swipe must cross the drag threshold in both orientations,
     * including when no display metrics are available. */
    for (i = 0; i < 2; i++)

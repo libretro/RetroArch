@@ -2134,7 +2134,10 @@ static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
             (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED) &&
             st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
             now - tiles_flick.last_move < 80000 &&
-            fabsf(tiles_flick.velocity) > tiles.height &&
+            /* Auto and manual density change row height. Use the short
+             * edge so the same motion launches a glide after rotation. */
+            fabsf(tiles_flick.velocity) >
+                  0.4f * MIN(VIDEO_SCALE_W(tiles.dims), VIDEO_SCALE_H(tiles.dims)) &&
             /* A drag can accelerate after the swipe timeout. Require
              * two recent moves in one direction or a matching swipe. */
             (tiles_flick.sustained ||
@@ -2316,7 +2319,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    size_t start;
    settings_t *settings;
    int restored_offset = 0;
-   bool changed, restore, resized, grid, reuse_posters;
+   bool changed, restore, resized, same_grid, grid, reuse_posters;
    const menu_search_terms_t *search;
    unsigned search_depth;
    bool search_button, keep_press, remote;
@@ -2484,8 +2487,9 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    tiles.browser_status = list->browser_status;
    tiles.search_depth = search_depth;
    tiles.search_button = search_button;
-   resized = tiles.grid && (dims != tiles.dims || unit != tiles.unit) && tiles_path == (uintptr_t)path
-         && tiles.total == list->size && tiles.selected == st->selection_ptr;
+   same_grid = tiles.grid && tiles_path == (uintptr_t)path && tiles.total == list->size;
+   resized = same_grid && (dims != tiles.dims || unit != tiles.unit) &&
+         tiles.selected == st->selection_ptr;
    if (dims != tiles.dims)
    {
       tiles_last_open.until = 0;
@@ -2679,12 +2683,19 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    }
    /* Hit-test against the new geometry before preparing previews.
     * A mouse track press can immediately change the visible range. */
-   if (resized && new_press_dims == dims && !st->input_state.select_inhibit &&
+   if (same_grid && new_press_dims == dims && !st->input_state.select_inhibit &&
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
    {
       unsigned pos = st->input_state.pointer.pos;
       unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
       int result = 0;
+      /* A selection change prevents restoring the old row, but the
+       * new press still belongs to this folder's incoming layout. */
+      if (!resized)
+      {
+         tiles_first_row = MIN(st->selection_ptr, list->size-1) / tiles.columns;
+         restore = true;
+      }
       menu_tiles_set_range();
       menu_tiles_handle_pointer(VIDEO_POS_X(pos), VIDEO_POS_Y(pos), pd, true,
             MENU_INPUT_GESTURE_NONE, &result, was_moving);
