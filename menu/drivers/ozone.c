@@ -6341,7 +6341,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone,
 
       if (string_is_equal_noncase(path_get_extension(path), "lpl"))
       {
-         size_t __len, syslen;
+         size_t syslen;
          unsigned shape;
          char sysname[NAME_MAX_LENGTH];
          char texturepath[PATH_MAX_LENGTH];
@@ -6357,24 +6357,22 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone,
             node->content_icon = NULL;
          node->attr &= ~(OZONE_NODE_SHARED_ICON_BIT | OZONE_NODE_SHARED_CONTENT_BIT);
 
-         syslen   = fill_pathname(sysname, path_basename(path), "", sizeof(sysname));
-         __len    = fill_pathname_join_special(texturepath,
-               ozone->icons_path, sysname,
-               sizeof(texturepath));
-         strlcpy_lit(texturepath + __len, ".png", sizeof(texturepath) - __len);
-
+         syslen = fill_pathname(sysname, path_basename(path), "", sizeof(sysname));
          shape = custom ? OZONE_SHAPE_LAST : ozone_system_shape(sysname);
          if (!ozone_bind_system_icon(ozone, node, shape, supports_rgba, scratch))
          {
+            size_t len = fill_pathname_join_special(texturepath, ozone->icons_path,
+                  sysname, sizeof(texturepath));
+            strlcpy_lit(texturepath + len, ".png", sizeof(texturepath) - len);
             if (!path_is_valid(texturepath))
             {
                gfx_surface_free(node->icon);
                node->icon = NULL;
-               fill_pathname_join_special(
-                     texturepath, ozone->icons_path, "default.png",
-                     sizeof(texturepath));
                if (!default_icon_submitted)
                {
+                  fill_pathname_join_special(
+                        texturepath, ozone->icons_path, "default.png",
+                        sizeof(texturepath));
                   gfx_surface_submit_file_now(gfx_surface_still(&ozone->playlist_default_icon,
                         gfx_display_texture_filter()), texturepath, supports_rgba);
                   default_icon_submitted = true;
@@ -6396,10 +6394,10 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone,
          {
             gfx_surface_free(node->content_icon);
             node->content_icon = NULL;
-            fill_pathname_join_delim(texturepath, ozone->icons_path_default,
-                  "content.png", '-', sizeof(texturepath));
             if (!default_content_submitted)
             {
+               fill_pathname_join_delim(texturepath, ozone->icons_path_default,
+                     "content.png", '-', sizeof(texturepath));
                gfx_surface_submit_file_now(gfx_surface_still(&ozone->playlist_default_content_icon,
                      gfx_display_texture_filter()), texturepath, supports_rgba);
                default_content_submitted = true;
