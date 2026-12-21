@@ -13960,6 +13960,14 @@ unsigned menu_event(
             if (tiles_grid && select_trigger)
                menu_tiles_hold_select(true);
             MENU_ACTION_RET(menu_button_id(MENU_ACTION_INFO, settings), MENU_ACTION_INFO);
+            /* Dispatch through the normal hotkey and pointer filters
+             * as soon as the hold completes. Consume its release. */
+            if (tiles_grid && keydown[RETRO_DEVICE_ID_JOYPAD_SELECT] &&
+                  menu_tiles_select_ready())
+            {
+               keydown[RETRO_DEVICE_ID_JOYPAD_SELECT] = false;
+               ret = MENU_ACTION_INFO;
+            }
          }
          MENU_ACTION_RET(menu_button_id(MENU_ACTION_SEARCH, settings), MENU_ACTION_SEARCH);
          MENU_ACTION_RET(menu_button_id(MENU_ACTION_SCAN, settings), MENU_ACTION_SCAN);

@@ -2074,9 +2074,12 @@ static void lane_tiles(const char *driver, const char *fixture)
             "Information lost the selected tile");
       held.buttons = 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
       frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+      CHECK(menu_tiles_sort_action(MENU_ACTION_NOOP),
+            "tile actions did not appear while Select was held");
       held.buttons = 0;
       frames(3);
-      CHECK(stack_depth() == depth, "held Select opened Information directly");
+      CHECK(stack_depth() == depth && menu_tiles_sort_action(MENU_ACTION_NOOP),
+            "releasing Select dismissed tile actions or opened Information");
       tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
       tiles_pad(ok);
       CHECK(stack_depth() == depth + 1 && !menu_tiles_grid_active(),

@@ -82,6 +82,7 @@ bool menu_tiles_take_preview(gfx_thumbnail_t *dest, const char *path);
 bool menu_tiles_grid_active(void);
 bool menu_tiles_touch_active(void);
 bool menu_tiles_hold_select(bool down);
+bool menu_tiles_select_ready(void);
 bool menu_tiles_in_browser(void);
 bool menu_tiles_scroll(int rows);
 /* Main-thread displacement from the top of the grid in UI pixels. */

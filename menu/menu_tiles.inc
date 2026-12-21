@@ -1460,27 +1460,30 @@ static void menu_tiles_drop(file_list_t *list, const char *path, int hit)
    tiles_sort_start = menu_driver_get_current_time();
 }
 
-/* Select already fires Information on release. Consume only a long
- * hold on a tile, and never apply it to a replacement after refresh. */
+bool menu_tiles_select_ready(void)
+{
+   return tiles_select_start && menu_driver_get_current_time() - tiles_select_start
+         >= MENU_INPUT_PRESS_TIME_LONG;
+}
+
+/* A short Select opens Information on release. Consume a completed
+ * hold even if a refresh replaced the tile while Select was down. */
 bool menu_tiles_hold_select(bool down)
 {
    file_list_t *list;
    const char *path;
-   retro_time_t start = tiles_select_start;
-   retro_time_t now = menu_driver_get_current_time();
+   bool ready = !down && menu_tiles_select_ready();
    tiles_select_start = 0;
-   if (!tiles.grid || tiles.sort.open || tiles.header_focus || tiles_press != -1 ||
-         !menu_tiles_context(&list, &path))
-      return false;
+   if ((!down && !ready) || !tiles.grid || tiles.sort.open || tiles.header_focus ||
+         tiles_press != -1 || !menu_tiles_context(&list, &path))
+      return ready;
    if (down)
    {
       tiles_flick.distance = 0;
       if (menu_tiles_record_item(list, path, menu_state_get_ptr()->selection_ptr))
-         tiles_select_start = now;
+         tiles_select_start = menu_driver_get_current_time();
       return false;
    }
-   if (!start || now - start < MENU_INPUT_PRESS_TIME_LONG)
-      return false;
    if (menu_tiles_item_valid(list, path))
       menu_tiles_open_actions(path);
    return true;
