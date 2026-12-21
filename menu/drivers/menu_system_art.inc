@@ -2013,6 +2013,17 @@ static void menu_art_material(uint32_t *p, unsigned id)
    }
 }
 
+#if MENU_ART_SIZE > 128
+static INLINE bool menu_art_empty_row(const uint32_t *p)
+{
+   unsigned x;
+   uint32_t bits = 0;
+   for (x = 0; x < MENU_ART_SIZE; x++)
+      bits |= p[x];
+   return !(bits >> 24);
+}
+#endif
+
 /* Find enclosed controls in the sampled shell. A four-connected fill
  * keeps gaps between grips transparent. The low bits temporarily hold
  * the control colour, leaving the coverage byte intact for bevels. */
@@ -2095,6 +2106,19 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
       p[i] = (p[i] & 0xff000000u) | ((p[i] & p[i-step*side]) >> 31);
    /* Leave one empty row on each side so the exterior stays connected
     * across the full width of the icon. */
+#if MENU_ART_SIZE > 128
+   /* Reduce a whole row at a time on large icons. The shorter scan
+    * on 128-pixel targets is cheaper with the early exit below. */
+   while (first < side && menu_art_empty_row(p + first*side))
+      first++;
+   if (first)
+      first--;
+   limit = side;
+   while (limit > first+1 && menu_art_empty_row(p + (limit-1)*side))
+      limit--;
+   if (limit < side)
+      limit++;
+#else
    while (first < count && !p[first])
       first++;
    first /= side;
@@ -2103,6 +2127,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
    for (i = count; i > (first+1)*side && !p[i-1]; i--)
       ;
    limit = MIN(side, (i+side-1)/side+1);
+#endif
    for (i = first*side; i < limit*side; i++)
    {
       unsigned pending = i, region = count;
