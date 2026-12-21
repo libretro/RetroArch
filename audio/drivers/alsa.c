@@ -425,6 +425,7 @@ typedef struct alsa
    /* Frames snd_pcm_writei() accepted since open; less what the device
     * still holds, it is what the device has consumed. */
    uint64_t frames_written;
+   uint64_t last_consumed;
    uint64_t presentation_epoch, presentation_first;
    /* Xruns the device reported on the write path: -EPIPE is the
     * device having run out of audio, which -EINTR and -ESTRPIPE
@@ -1592,11 +1593,10 @@ static size_t alsa_frames_consumed(void *data)
    snd_pcm_sframes_t delay = 0;
    if (!alsa || !alsa->pcm)
       return 0;
-   if (snd_pcm_delay(alsa->pcm, &delay) < 0 || delay < 0)
-      delay = 0;
-   if ((uint64_t)delay > alsa->frames_written)
-      return 0;
-   return (size_t)(alsa->frames_written - (uint64_t)delay);
+   if (snd_pcm_delay(alsa->pcm, &delay) >= 0 && delay >= 0
+         && (uint64_t)delay <= alsa->frames_written - alsa->last_consumed)
+      alsa->last_consumed = alsa->frames_written - (uint64_t)delay;
+   return (size_t)alsa->last_consumed;
 }
 
 static size_t alsa_underruns(void *data)

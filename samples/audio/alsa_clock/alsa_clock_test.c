@@ -48,6 +48,7 @@ static struct
    unsigned nominal;        /* what the driver asked for */
    double   audio_ppm;      /* the audio timestamp's offset, or 0 for none */
    int      have_audio;
+   int      delay_error;
    long     delay_frames;   /* what the device says it still holds */
    double   jitter_ns;      /* on the system timestamp */
    uint64_t written;        /* frames the driver has handed over */
@@ -82,6 +83,13 @@ static uint64_t audio_ns(void)
 {
    double ns = (double)dev.written * 1000000000.0 / dev.true_rate;
    return (uint64_t)(ns * (1.0 + dev.audio_ppm / 1000000.0));
+}
+
+int __wrap_snd_pcm_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *delay)
+{
+   (void)pcm;
+   *delay = dev.delay_frames;
+   return dev.delay_error;
 }
 
 int __wrap_snd_pcm_status(snd_pcm_t *pcm, snd_pcm_status_t *status);
@@ -350,6 +358,29 @@ int main(void)
          printf("   ok   said so, published nothing\n");
       else
          fail("unusable", "published an estimate it could not have had");
+   }
+
+   {
+      void *h = NULL;
+      device_reset();
+      run_driver(1.0, &h);
+      if (h)
+      {
+         size_t played = dev.written - dev.delay_frames;
+         if (audio_alsa.frames_consumed(h) != played)
+            fail("consumed", "incorrect initial position");
+         dev.delay_error = -EINTR;
+         if (audio_alsa.frames_consumed(h) != played)
+            fail("consumed", "interrupted query advanced position");
+         dev.delay_error = 0;
+         dev.delay_frames += 8;
+         if (audio_alsa.frames_consumed(h) != played)
+            fail("consumed", "position moved backwards");
+         dev.delay_frames -= 40;
+         if (audio_alsa.frames_consumed(h) != played + 32)
+            fail("consumed", "valid device progress was lost");
+         audio_alsa.free(h);
+      }
    }
 
    if (failures)

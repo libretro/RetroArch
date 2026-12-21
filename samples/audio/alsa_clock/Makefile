@@ -36,7 +36,7 @@ LDFLAGS += -Wl,--wrap=snd_pcm_status \
            -Wl,--wrap=snd_pcm_status_get_htstamp \
            -Wl,--wrap=snd_pcm_status_get_audio_htstamp \
            -Wl,--wrap=snd_pcm_status_get_delay \
-           -Wl,--wrap=snd_pcm_writei
+           -Wl,--wrap=snd_pcm_delay -Wl,--wrap=snd_pcm_writei
 
 ifneq ($(SAN),)
    SANITIZER := $(SAN)
