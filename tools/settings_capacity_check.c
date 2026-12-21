@@ -283,53 +283,6 @@ static char *find_in(const char *b, const char *e, const char *s)
    return NULL;
 }
 
-/* calloc\s*\(([^,]+),\s*sizeof\s*\(\s*struct\s+config_KIND_setting
- * \s*\)\s*\)  - the first; its size expression */
-static int alloc_expr(const char *b, const char *e, const char *kind,
-      const char **xb, const char **xe)
-{
-   const char *p;
-   char want[64];
-   sprintf(want, "config_%s_setting", kind);
-   for (p = b; p < e; p++)
-   {
-      const char *q, *c, *r;
-      if (!(q = lit(p, e, "calloc")))
-         continue;
-      q = ws(q, e);
-      if (q >= e || *q != '(')
-         continue;
-      q++;
-      for (c = q; c < e && *c != ','; c++);
-      if (c == q || c >= e)
-         continue;
-      r = ws(c + 1, e);
-      if (!(r = lit(r, e, "sizeof")))
-         continue;
-      r = ws(r, e);
-      if (r >= e || *r != '(')
-         continue;
-      r = ws(r + 1, e);
-      if (!(r = lit(r, e, "struct")))
-         continue;
-      if (r >= e || !CK_IS_SPACE(*r))
-         continue;
-      r = ws(r, e);
-      if (!(r = lit(r, e, want)))
-         continue;
-      r = ws(r, e);
-      if (r >= e || *r != ')')
-         continue;
-      r = ws(r + 1, e);
-      if (r >= e || *r != ')')
-         continue;
-      *xb = q;
-      *xe = c;
-      return 1;
-   }
-   return 0;
-}
-
 /* The rows of the config_KIND_rows[] table the def files generate, less
  * the empty one it ends in; 0 when there is none */
 static unsigned long table_rows(const char *b, const char *e,
@@ -422,18 +375,24 @@ int main(int argc, char **argv)
       {
          const char *kind = kinds[k];
          char head[64];
-         const char *start, *end = NULL, *xb, *xe, *s;
+         const char *start, *end, *rows, *limit, *xb, *xe, *s;
          unsigned long cap = 0, need;
          int ok = 1;
 
-         sprintf(head, "*populate_settings_%s(", kind);
+         sprintf(head, "*populate_settings_%s_into(", kind);
          start = find_in(text, te, head);
-         if (start)
-            end = find_in(start, te, "*size = count;");
-         if (!start || !end || !alloc_expr(start, end, kind, &xb, &xe))
+         end = start ? find_in(start, te, "*size = count;") : NULL;
+         rows = find_in(text, te, "union config_setting_rows");
+         limit = rows ? find_in(rows, te, "};") : NULL;
+         sprintf(head, "struct config_%s_setting %ss[", kind, kind);
+         xb = limit ? find_in(rows, limit, head) : NULL;
+         if (xb)
+            xb += strlen(head);
+         xe = xb ? find_in(xb, limit, "]") : NULL;
+         if (!end || !xe)
          {
-            printf("FAIL [%s] %s list: populate_settings_%s() or its"
-                  " allocation not found\n", name, kind, kind);
+            printf("FAIL [%s] %s list: population function or row array"
+                  " not found\n", name, kind);
             bad++;
             continue;
          }
