@@ -7,6 +7,7 @@
 #define font_driver_get_message_width xmb_test_text_width
 #define gfx_display_draw_text_hp xmb_test_draw_text
 #define gfx_display_draw_text xmb_test_draw_text_legacy
+#define gfx_display_blend_begin xmb_test_blend_begin
 #define gfx_display_draw_quad xmb_test_draw_quad
 #define gfx_display_mesh_stream_draw xmb_test_hint_stream
 #define gfx_surface_submit_path_capped xmb_test_wallpaper_submit
@@ -20,6 +21,7 @@
 #undef font_driver_get_message_width
 #undef gfx_display_draw_text_hp
 #undef gfx_display_draw_text
+#undef gfx_display_blend_begin
 #undef gfx_display_draw_quad
 #undef gfx_display_mesh_stream_draw
 #undef gfx_surface_submit_path_capped
@@ -55,10 +57,13 @@ static bool wallpaper_rgba, wallpaper_submit_ok;
 static unsigned hint_vertices;
 static const char *hint_name;
 static float hint_scale;
+static float hint_ink_center;
 static unsigned context_action_calls;
 static unsigned description_lines;
 static bool description_audit, description_tail;
 static bool dialog_audit;
+static bool dialog_legend_size_audit;
+static bool dialog_legend_draw_state;
 static unsigned dialog_rules, dialog_panels;
 static unsigned dialog_quads;
 static float dialog_rule_top, dialog_rule_bottom, dialog_prompt_scale;
@@ -121,6 +126,14 @@ void xmb_test_hint_stream(gfx_display_t *display, void *data, unsigned dims,
    (void)dims;
    (void)draw;
    hint_vertices = stream->vertex_count;
+   if (hint_ink_center && hint_vertices > 6)
+   {
+      const xmb_options_hint_mesh_t *hint = (const xmb_options_hint_mesh_t*)stream->user;
+      CHECK(hint->glyph.size <= 18,
+            "Options symbols match caption ink height");
+      CHECK(fabsf(hint->glyph.y + hint->glyph.size * 0.5f - hint_ink_center) < 0.01f,
+            "Options symbols share the caption vertical center");
+   }
    CHECK(hint_vertices <= 6 + 255u * MENU_BUTTON_STROKE_VERTICES,
          "hint exceeds the shared glyph stroke limit");
    if (hint_vertices > 6 + 255u * MENU_BUTTON_STROKE_VERTICES)
@@ -270,12 +283,19 @@ bool xmb_test_basic_ticker_view(gfx_animation_ctx_ticker_t *ticker, const char *
    return active;
 }
 
+void xmb_test_blend_begin(gfx_display_ctx_driver_t *backend, void *userdata)
+{
+   dialog_legend_draw_state = true;
+   gfx_display_blend_begin(backend, userdata);
+}
+
 void xmb_test_draw_text_legacy(const font_data_t *font, const char *text,
       float x, float y, unsigned dims, uint32_t color,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
    float rgba[4];
+   dialog_legend_draw_state = false;
    rgba[0] = FONT_COLOR_GET_RED(color) / 255.0f;
    rgba[1] = FONT_COLOR_GET_GREEN(color) / 255.0f;
    rgba[2] = FONT_COLOR_GET_BLUE(color) / 255.0f;
@@ -2048,6 +2068,17 @@ static void xmb_test_dialog_icon_draw(gfx_display_ctx_draw_t *draw,
    bool visible = true;
    (void)dims;
    audit->calls++;
+   if (dialog_legend_size_audit)
+   {
+      float center_y = VIDEO_SCALE_H(dims) - VIDEO_POS_Y(draw->pos)
+            - VIDEO_SCALE_H(draw->dims) * 0.5f;
+      CHECK(VIDEO_SCALE_H(draw->dims) <= 15,
+            "PS3 footer symbols stay within the scaled label em");
+      CHECK(dialog_legend_draw_state,
+            "each footer symbol restores display state after the preceding font draw");
+      CHECK(fabsf(center_y - (VIDEO_SCALE_H(dims) * 0.865f - 5.25f)) <= 2,
+            "PS3 footer symbols align with the label ink rather than the rule");
+   }
    for (i = 0; i < 16; i++)
       if (fabsf(draw->coords->color[i] - (i % 4 == 3 && audit->calls == 1
                   ? 1.0f : audit->expected[i % 4])) > 0.00001f)
@@ -2133,10 +2164,12 @@ static void xmb_test_dialog_contrast(void)
       for (i = 0; i < 16; i++)
          xmb->item_color_base[i] = i % 4 == 3 ? 1 : inverted ? 0 : 1;
       audit.calls = dialog_rules = dialog_panels = dialog_quads = 0;
+      dialog_legend_size_audit = layout != 0;
       dialog_audit = true;
       xmb_render_messagebox_internal(&audit, &video, display, &backend,
             video.dims, xmb, "Press again to quit...", false, &matrix);
       dialog_audit = false;
+      dialog_legend_size_audit = false;
       CHECK(dialog_rules == (layout ? 2U : 0U) && dialog_panels == (layout ? 0U : 1U),
             "PS3 uses thin rules and PSP retains its panel");
       CHECK(audit.calls == 2, "Quit renders both guides without extra material passes");
@@ -4180,6 +4213,7 @@ static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
    menu_button_glyph_t expected;
    struct retro_keybind *bind = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_X);
    font_data_t *saved = xmb->font;
+   static font_data_t hint_font;
    static gfx_display_ctx_driver_t quad_ctx;
    unsigned runs = 0;
    unsigned before;
@@ -4194,10 +4228,14 @@ static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
    xmb->is_playlist = true;
    xmb->context_active = false;
    xmb->show_fullscreen_thumbnails = false;
-   xmb->font = (font_data_t*)xmb;
+   hint_font.size = 32;
+   hint_font.metrics.ascender = 24;
+   hint_font.metrics.descender = 8;
+   xmb->font = &hint_font;
    xmb->font_size = 32;
    xmb->alpha = 1;
    video.dims = VIDEO_SCALE_PACK(540, 480);
+   hint_ink_center = 480 - MAX(32 * 2.2f, xmb->margins_title_bottom + 32) - 6;
    list->list[0].type = FILE_TYPE_RPL_ENTRY;
    for (i = 0; i < ARRAY_SIZE(faces); i++)
    {
@@ -4235,6 +4273,7 @@ static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
    hint_name = NULL;
    input_autoconf_bind_names_free(0);
    bind->joykey = NO_BTN;
+   hint_ink_center = 0;
    xmb->font = saved;
 }
 

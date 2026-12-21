@@ -1650,6 +1650,20 @@ static int xmb_confirm_box_h(const xmb_handle_t *xmb,
    return h;
 }
 
+static bool xmb_legend_is_text(const char *key)
+{
+   unsigned direction;
+   if (string_is_empty(key))
+      return false;
+   if (menu_button_uses_keyboard(menu_state_get_ptr()))
+      return true;
+   for (direction = MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_UP;
+         direction <= MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_RIGHT; direction++)
+      if (key == msg_hash_to_str((enum msg_hash_enums)direction))
+         return false;
+   return menu_button_symbol_id(key) == MENU_SYMBOL_NONE;
+}
+
 XMB_NOINLINE static void xmb_render_ps3_confirmation(
       void *userdata, const video_frame_info_t *video,
       gfx_display_t *display, gfx_display_ctx_driver_t *backend,
@@ -1667,7 +1681,10 @@ XMB_NOINLINE static void xmb_render_ps3_confirmation(
    unsigned height = VIDEO_SCALE_H(video->dims);
    float scale = 0.75f;
    float line_height = xmb->font->size * scale * 1.3f;
-   float icon_size = MAX(1, 50 * xmb->last_scale_factor);
+   float icon_size = MAX(1, xmb->font->size * scale);
+   float text_center = xmb->font->metrics.ascender > 0
+         ? (xmb->font->metrics.ascender - xmb->font->metrics.descender) * scale * 0.5f
+         : icon_size * 0.35f;
    int gap = MAX(8, (int)(width * 0.04f));
    int widths[MENU_DIALOG_BUTTONS_MAX];
    int positions[MENU_DIALOG_BUTTONS_MAX];
@@ -1736,7 +1753,6 @@ XMB_NOINLINE static void xmb_render_ps3_confirmation(
    }
    menu_dialog_set_hover(menu_state_get_ptr(), hover);
 
-   gfx_display_blend_begin(backend, userdata);
    for (i = 0; i < 2; i++)
    {
       enum menu_action action = i ? MENU_ACTION_CANCEL : MENU_ACTION_OK;
@@ -1745,21 +1761,37 @@ XMB_NOINLINE static void xmb_render_ps3_confirmation(
             : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CONFIRM);
       float label_width = font_driver_get_message_width(xmb->font,
             label, strlen(label), scale);
-      float x = width * (i ? 0.62f : 0.38f) - (label_width + icon_size * 1.5f) * 0.5f;
+      const char *key = menu_button_label(action);
+      bool text_key = xmb_legend_is_text(key);
+      float key_width = text_key ? font_driver_get_message_width(xmb->font,
+            key, strlen(key), scale) : icon_size;
+      float group_width = label_width + key_width + icon_size * 0.5f;
+      float fit = MIN(1.0f, width * 0.22f / MAX(1.0f, group_width));
+      float size = icon_size * fit;
+      float x = width * (i ? 0.62f : 0.38f) - group_width * fit * 0.5f;
       float y = height * 0.865f;
-      unsigned icon = menu_button_draw_legend(NULL, display, userdata,
-            xmb->font, action, y - icon_size, x, y, icon_size,
-            video->dims, 0xffffffff, textures);
-      if (icon != XMB_TEXTURE_LAST)
-         xmb_draw_icon(userdata, display, backend, video->dims,
-               false, false, icon_size, icon_size,
-               GFX_SURFACE_HANDLE(xmb->textures.list[icon]), x, y,
-               xmb->alpha, 0, 1, ink, xmb->shadow_offset, matrix);
-      gfx_display_draw_text(xmb->font, label, x + icon_size * 1.5f,
+      float top = y - text_center * fit - size * 0.5f;
+      gfx_display_blend_begin(backend, userdata);
+      if (text_key)
+         gfx_display_draw_text(xmb->font, key, x, y, video->dims,
+               0xffffffff, TEXT_ALIGN_LEFT, scale * fit, true, xmb->shadow_offset, false);
+      else
+      {
+         unsigned icon = menu_button_draw_legend(NULL, display, userdata,
+               xmb->font, action, top, x, y, size,
+               video->dims, 0xffffffff, textures);
+         if (icon != XMB_TEXTURE_LAST)
+            xmb_draw_icon(userdata, display, backend, video->dims,
+                  false, false, size, size,
+                  GFX_SURFACE_HANDLE(xmb->textures.list[icon]),
+                  x, top + size,
+                  xmb->alpha, 0, 1, ink, xmb->shadow_offset, matrix);
+      }
+      gfx_display_draw_text(xmb->font, label, x + (key_width + icon_size * 0.5f) * fit,
             y, video->dims, 0xffffffff, TEXT_ALIGN_LEFT,
-            scale, true, xmb->shadow_offset, false);
+            scale * fit, true, xmb->shadow_offset, false);
+      gfx_display_blend_end(backend, userdata);
    }
-   gfx_display_blend_end(backend, userdata);
 }
 
 XMB_NOINLINE static void xmb_render_messagebox_internal(
@@ -2405,6 +2437,11 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          float label_x   = button_x[b] + icon_padding * 2;
          float icon_x    = button_x[b] + icon_padding;
          int dy          = stacked ? cursor_h * (int)b : 0;
+         float guide_size = ps3_dialog ? xmb->font2->size : icon_size;
+         float guide_center = xmb->font2->metrics.ascender > 0
+               ? (xmb->font2->metrics.ascender - xmb->font2->metrics.descender) * 0.5f
+               : guide_size * 0.35f;
+         const char *key = menu_button_label(menu_dialog_button_action(buttons.icon[b]));
          unsigned icon;
          bool lit        = ((int)b == buttons.highlight);
 
@@ -2446,10 +2483,23 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
 
          gfx_display_blend_begin(dispctx, userdata);
 
-         if (buttons.icon[b] && !text_only
+         if (buttons.icon[b] && !text_only && ps3_dialog && xmb_legend_is_text(key))
+         {
+            float key_width = font_driver_get_message_width(xmb->font2,
+                  key, strlen(key), 1.0f);
+            float fit = MIN(1.0f, legend_width / MAX(1.0f, key_width));
+            gfx_display_draw_text(xmb->font2, key,
+                  icon_x + (legend_width - key_width * fit) * 0.5f,
+                  label_y + dy, video_dims, text_color,
+                  TEXT_ALIGN_LEFT, fit, false, 0, false);
+         }
+         else if (buttons.icon[b] && !text_only
                && (icon = menu_button_draw_legend(NULL, p_disp, userdata, xmb->font2,
                      menu_dialog_button_action(buttons.icon[b]),
-                     row_y + dy + icon_padding, icon_x, label_y + dy, legend_width, video_dims,
+                     ps3_dialog ? label_y + dy - guide_center - guide_size * 0.5f
+                        : row_y + dy + icon_padding,
+                     ps3_dialog ? icon_x + (legend_width - guide_size) * 0.5f : icon_x,
+                     label_y + dy, ps3_dialog ? guide_size : legend_width, video_dims,
                      text_color, textures)) != XMB_TEXTURE_LAST)
          {
             /* Match the dialog ink, independently of menu icons. */
@@ -2465,11 +2515,12 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
                   video_dims,
                   false,
                   false,
-                  icon_size,
-                  icon_size,
+                  ps3_dialog ? guide_size : icon_size,
+                  ps3_dialog ? guide_size : icon_size,
                   GFX_SURFACE_HANDLE(xmb->textures.list[icon]),
-                  icon_x,
-                  row_y + dy + icon_padding + icon_size,
+                  ps3_dialog ? icon_x + (legend_width - guide_size) * 0.5f : icon_x,
+                  ps3_dialog ? label_y + dy - guide_center + guide_size * 0.5f
+                     : row_y + dy + icon_padding + icon_size,
                   xmb->alpha,
                   0,
                   1,
@@ -10533,7 +10584,7 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    button = menu_button_label(MENU_ACTION_SEARCH);
    symbol = button && !menu_button_uses_keyboard(menu_state_get_ptr())
          ? menu_button_symbol_id(button) : MENU_SYMBOL_NONE;
-   hint.glyph.size = MAX(8.0f, xmb->font_size * scale);
+   hint.glyph.size = MAX(8.0f, xmb->font_size * scale * 0.72f);
    span = symbol != MENU_SYMBOL_NONE ? hint.glyph.size : string_is_empty(button) ? 0
          : font_driver_get_message_width(xmb->font, button, strlen(button), scale);
    width = font_driver_get_message_width(xmb->font, label, strlen(label), scale);
@@ -10563,7 +10614,10 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
    hint.glyph.width = VIDEO_SCALE_W(video->dims);
    hint.glyph.height = VIDEO_SCALE_H(video->dims);
    hint.glyph.x = right - width - (span ? span + hint.glyph.size * 0.5f : 0);
-   hint.glyph.y = baseline - hint.glyph.size;
+   hint.glyph.y = baseline - hint.glyph.size * 0.5f
+         - (xmb->font->metrics.ascender > 0
+            ? (xmb->font->metrics.ascender - xmb->font->metrics.descender) * scale * 0.5f
+            : xmb->font_size * scale * 0.35f);
    padding = MAX(2.0f, xmb->font_size * 0.18f);
    hint.left = MAX(0.0f, hint.glyph.x - padding);
    hint.top = MAX(0.0f, hint.glyph.y - padding);
