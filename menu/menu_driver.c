@@ -4703,11 +4703,13 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
 #endif
          return 41;
       case MENU_ENUM_LABEL_SAVESTATE_AUTOMATIC_INTERVAL:
+         return 312;
       case MENU_ENUM_LABEL_SAVESTATE_AUTO_INDEX:
       case MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP:
          return 42;
       case MENU_ENUM_LABEL_REPLAY_AUTO_INDEX:
       case MENU_ENUM_LABEL_REPLAY_MAX_KEEP:
+         return 313;
       case MENU_ENUM_LABEL_REPLAY_CHECKPOINT_INTERVAL:
       case MENU_ENUM_LABEL_REPLAY_CHECKPOINT_DESERIALIZE:
          return 43;
@@ -4736,13 +4738,15 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 48;
       case MENU_ENUM_LABEL_HISTORY_LIST_ENABLE:
       case MENU_ENUM_LABEL_CONTENT_HISTORY_SIZE:
-      case MENU_ENUM_LABEL_CONTENT_FAVORITES_SIZE:
          return 49;
+      case MENU_ENUM_LABEL_CONTENT_FAVORITES_SIZE:
+         return 314;
       case MENU_ENUM_LABEL_OZONE_TRUNCATE_PLAYLIST_NAME:
       case MENU_ENUM_LABEL_OZONE_SORT_AFTER_TRUNCATE_PLAYLIST_NAME:
       case MENU_ENUM_LABEL_PLAYLIST_SORT_ALPHABETICAL:
          return 50;
       case MENU_ENUM_LABEL_PLAYLIST_PORTABLE_PATHS:
+         return 315;
       case MENU_ENUM_LABEL_PLAYLIST_ENTRY_RENAME:
       case MENU_ENUM_LABEL_PLAYLIST_ENTRY_REMOVE:
          return 51;
@@ -4755,6 +4759,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_PLAYLIST_SUBLABEL_LAST_PLAYED_STYLE:
          return 53;
       case MENU_ENUM_LABEL_PLAYLIST_FUZZY_ARCHIVE_MATCH:
+         return 316;
       case MENU_ENUM_LABEL_SCAN_WITHOUT_CORE_MATCH:
       case MENU_ENUM_LABEL_SCAN_SERIAL_AND_CRC:
          return 54;
@@ -4798,6 +4803,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_INITIAL_DISK_CHANGE_ENABLE:
          return 62;
       case MENU_ENUM_LABEL_CONFIG_SAVE_MINIMAL:
+         return 317;
       case MENU_ENUM_LABEL_GLOBAL_CORE_OPTIONS:
          return 63;
 
