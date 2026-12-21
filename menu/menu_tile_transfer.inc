@@ -51,7 +51,8 @@ static void menu_tiles_clear_marks(void)
    menu_tiles_clear_set(&tiles_single_drop);
 }
 
-static struct menu_tile_pick *menu_tiles_pick(const char *dir, const char *name)
+static struct menu_tile_pick *menu_tiles_pick(const char *dir, const char *name,
+      bool may_move)
 {
    struct menu_tile_pick *item;
    size_t length = strlen(dir) + strlen(name) + 2;
@@ -68,7 +69,10 @@ static struct menu_tile_pick *menu_tiles_pick(const char *dir, const char *name)
    }
    item->name = path_basename_nocompression(item->path);
 #ifdef MENU_TILES_NATIVE_MOVE
-   item->identified = filestream_stat_identity(item->path, &item->identity) == 1;
+   if (may_move)
+      item->identified = filestream_stat_identity(item->path, &item->identity) == 1;
+#else
+   (void)may_move;
 #endif
    return item;
 }
@@ -372,7 +376,7 @@ static bool menu_tiles_transfer_action(enum msg_hash_enums action, const char *d
       }
       else
       {
-         if (!(*link = menu_tiles_pick(dir, tiles_press_name)))
+         if (!(*link = menu_tiles_pick(dir, tiles_press_name, true)))
             goto fail;
          tiles_marks.count++;
       }
@@ -387,7 +391,7 @@ static bool menu_tiles_transfer_action(enum msg_hash_enums action, const char *d
       struct menu_tile_set picked = tiles_marks;
       if (!multiple)
       {
-         picked.first = menu_tiles_pick(dir, tiles_press_name);
+         picked.first = menu_tiles_pick(dir, tiles_press_name, cut);
          picked.count = 1;
       }
       if (!picked.first)

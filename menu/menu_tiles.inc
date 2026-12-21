@@ -1019,7 +1019,7 @@ static void menu_tiles_bulk_select(file_list_t *list, const char *path,
          if (found != paste)
             continue;
       }
-      if (!(*tail = menu_tiles_pick(path, name)))
+      if (!(*tail = menu_tiles_pick(path, name, true)))
          goto fail;
       tail = &(*tail)->next;
       picked.count++;
@@ -1159,7 +1159,7 @@ static void menu_tiles_drop(file_list_t *list, const char *path, int hit)
    if (!tiles_marks.count)
    {
       menu_tiles_clear_set(&tiles_single_drop);
-      tiles_single_drop.first = menu_tiles_pick(path, tiles_press_name);
+      tiles_single_drop.first = menu_tiles_pick(path, tiles_press_name, true);
       if (!tiles_single_drop.first)
          return;
       tiles_single_drop.count = 1;
