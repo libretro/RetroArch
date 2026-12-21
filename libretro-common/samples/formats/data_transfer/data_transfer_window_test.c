@@ -1048,6 +1048,21 @@ static int callback_window_check(void)
                || source.bytes_read - before != 4
                || base[KEEP + 3] != (uint8_t)((KEEP + 3) * 17 + 3))
             fail("ensure reads only beyond the resident head");
+         if (!data_transfer_window_extend(dt, 2 * KEEP))
+            fail("fill sequential window for overlapping ensure");
+         before = source.bytes_read;
+         if (!data_transfer_window_ensure(dt, KEEP + 1, 2 * KEEP)
+               || source.bytes_read != before
+               || !data_transfer_window_ensure(dt, KEEP + 1, 2 * KEEP + 4)
+               || source.bytes_read - before != 4
+               || base[2 * KEEP + 3] != (uint8_t)((2 * KEEP + 3) * 17 + 3))
+            fail("ensure reuses the filled sequential window");
+         data_transfer_window_punch(dt, KEEP, 2 * KEEP);
+         before = source.bytes_read;
+         if (!data_transfer_window_ensure(dt, KEEP, KEEP + 4)
+               || source.bytes_read - before != 4 || base[KEEP] != 3)
+            fail("ensure restores punched sequential bytes");
+         data_transfer_window_rewind(dt);
       }
       data_transfer_window_punch(dt, 0, KEEP);
       if (!data_transfer_window_peek(dt, 0, bytes, 4) || bytes[0] != 3)

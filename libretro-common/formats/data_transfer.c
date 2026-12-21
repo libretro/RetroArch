@@ -781,6 +781,10 @@ bool data_transfer_window_ensure(data_transfer_t *dt, size_t lo,
    /* The permanent head stays readable up to its first punched page. */
    if (lo < dt->readable_head)
       lo = dt->readable_head;
+   /* The sequential reader already filled this prefix. A punch can
+    * leave holes inside the window, so only reuse an intact frontier. */
+   if (!dt->window_punched && lo >= dt->wlo && lo < dt->whi)
+      lo = dt->whi;
    if (lo >= hi)
       return true;
    if (!dt->map_len)
