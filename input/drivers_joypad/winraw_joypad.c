@@ -2175,18 +2175,30 @@ static INLINE bool winraw_joypad_owns_id(const winraw_joypad_held_t *held,
    return false;
 }
 
-/* A held ID or an earlier occurrence in this packet already has
- * a slot. Callers inspect at most WINRAW_JOYPAD_HELD_IDS reports. */
-static INLINE bool winraw_joypad_known_id(const winraw_joypad_held_t *held,
-      unsigned owned, const RAWHID *following, const BYTE *data)
+/* Only first occurrences can consume a slot or replace a held ID.
+ * Keep at most four IDs, never pointers into the next raw input record.
+ * A fifth distinct ID would flush every remaining candidate. Limit
+ * speculative work to 16 reports even for long runs of a single ID. */
+#define WINRAW_JOYPAD_LOOKAHEAD 16
+static INLINE bool winraw_joypad_next_id(const RAWHID *following,
+      DWORD *offset, BYTE *seen, unsigned *used)
 {
-   const BYTE *prior;
-   if (winraw_joypad_owns_id(held, owned, data[0]))
-      return true;
-   for (prior = following->bRawData; prior != data;
-         prior += following->dwSizeHid)
-      if (prior[0] == data[0])
+   if (*used == WINRAW_JOYPAD_HELD_IDS)
+      return false;
+   while (*offset < following->dwCount && *offset < WINRAW_JOYPAD_LOOKAHEAD)
+   {
+      unsigned i;
+      BYTE id = following->bRawData[*offset * following->dwSizeHid];
+      (*offset)++;
+      for (i = 0; i < *used; i++)
+         if (seen[i] == id)
+            break;
+      if (i == *used)
+      {
+         seen[(*used)++] = id;
          return true;
+      }
+   }
    return false;
 }
 
@@ -2196,28 +2208,28 @@ static INLINE bool winraw_joypad_known_id(const winraw_joypad_held_t *held,
 static void winraw_joypad_drop_replaced(winraw_joypad_held_t *held,
       const winraw_joypad_pending_t *pending, const RAWHID *following)
 {
-   const BYTE *data = following->bRawData;
+   BYTE seen[WINRAW_JOYPAD_HELD_IDS];
+   unsigned used    = 0;
+   DWORD offset     = 0;
    unsigned spare   = WINRAW_JOYPAD_HELD_IDS - held->count;
-   DWORD count      = following->dwCount;
 
-   if (count > WINRAW_JOYPAD_HELD_IDS)
-      count = WINRAW_JOYPAD_HELD_IDS;
-   for (; count && held->count > pending->owned;
-         count--, data += following->dwSizeHid)
+   while (held->count > pending->owned &&
+         winraw_joypad_next_id(following, &offset, seen, &used))
    {
+      BYTE id = seen[used - 1];
       unsigned i = held->count;
       unsigned k;
       for (;;)
       {
          k = held->order[--i];
-         if (pending->data[k][0] == data[0] || i == pending->owned)
+         if (pending->data[k][0] == id || i == pending->owned)
             break;
       }
-      if (pending->data[k][0] != data[0])
+      if (pending->data[k][0] != id)
       {
-         if (count == 1)
+         if (offset == following->dwCount)
             return;
-         if (!winraw_joypad_known_id(held, pending->owned, following, data))
+         if (!winraw_joypad_owns_id(held, pending->owned, id))
          {
             if (!spare)
                return;
@@ -2268,28 +2280,28 @@ void winraw_joypad_take_hid(HANDLE device, const BYTE *data,
    }
    if (count == 1)
    {
-      if (following)
+      if (following && following->bRawData[0] == data[0])
+         return;
+      if (following && following->dwCount > 1)
       {
-         const BYTE *next = following->bRawData;
+         BYTE seen[WINRAW_JOYPAD_HELD_IDS];
+         unsigned used = 0;
+         DWORD offset = 0;
          unsigned room;
-         if (next[0] == data[0])
-            return;
          held = &winraw_joypad_held[slot];
          room = WINRAW_JOYPAD_HELD_IDS - held->count;
-         /* Count the current slot as available for an update.
-          * Only search when the free slots alone may not suffice. */
-         if (following->dwCount > 1 && following->dwCount > room
+         /* Count the current slot as available for an update. */
+         if (following->dwCount > room
                && winraw_joypad_owns_id(held, held->count, data[0]))
             room++;
-         for (i = 1; room && i < WINRAW_JOYPAD_HELD_IDS
-               && i < following->dwCount; i++, next += following->dwSizeHid)
+         while (room && winraw_joypad_next_id(following, &offset, seen, &used))
          {
-            if (following->dwCount > room
-                  && !winraw_joypad_known_id(held, held->count, following, next)
-                  && --room == 0)
-               break;
-            if (next[following->dwSizeHid] == data[0])
+            BYTE id = seen[used - 1];
+            if (id == data[0])
                return;
+            if (following->dwCount > room
+                  && !winraw_joypad_owns_id(held, held->count, id))
+               room--;
          }
       }
       winraw_joypad_hold_report(slot, data, report_size, NULL, false);

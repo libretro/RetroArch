@@ -659,6 +659,35 @@ int main(void)
       winraw_joypad_parse_held();
    }
 
+   /* A burst of one ID must not hide a later replacement. */
+   {
+      union { RAWHID hid; BYTE bytes[32]; } next_record;
+      BYTE packet[] = { 1, 0, 0, 0,  3, 7, 0, 0 };
+      BYTE updates[] = { 2, 1, 0, 0,  2, 2, 0, 0,  2, 3, 0, 0,
+                         2, 8, 0, 0,  1, 9, 0, 0 };
+      winraw_joypad_held_t *held = &winraw_joypad_held[0];
+      unsigned reports;
+      next_record.hid.dwSizeHid = 4;
+      next_record.hid.dwCount   = 5;
+      memcpy(next_record.bytes + offsetof(RAWHID, bRawData),
+            updates, sizeof(updates));
+      for (reports = 1; reports <= 2; reports++)
+      {
+         report_copies = 0;
+         winraw_joypad_take_hid(HELD, packet, 4, reports, &next_record.hid);
+         winraw_joypad_take_hid(HELD, next_record.hid.bRawData, 4, 5, NULL);
+         if (report_copies != reports + 1 || held->count != reports + 1
+               || (reports == 2 && held->data[held->order[0]][1] != 7)
+               || held->data[held->order[reports - 1]][1] != 8
+               || held->data[held->order[reports]][1] != 9)
+         {
+            printf("FAIL: replacement after burst needed %u copies\n", report_copies);
+            failures++;
+         }
+         winraw_joypad_parse_held();
+      }
+   }
+
    /* A run can cross a record boundary. Keep the earlier ID, and
     * flush four distinct IDs before skipping a superseded fifth. */
    {
