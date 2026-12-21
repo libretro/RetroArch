@@ -4,6 +4,7 @@
 #include <string.h>
 #include <rthreads/rthreads.h>
 #include <retro_timers.h>
+#include <features/features_cpu.h>
 #include <queues/task_queue.h>
 #ifdef HAVE_GCD
 /* before malloc is renamed below */
@@ -19,10 +20,60 @@ static void *snapshot_malloc(size_t size)
    return malloc(size);
 }
 
+/* Only the initial regular pass test advances this clock. Restore
+ * real time before creating any workers. */
+static retro_time_t test_now;
+static retro_time_t snapshot_clock(void)
+{
+   retro_time_t now = test_now;
+   if (!now)
+      return cpu_features_get_time_usec();
+   test_now += 10;
+   return now;
+}
+
+#define cpu_features_get_time_usec snapshot_clock
 /* Exercise allocation failure in the production copy routine. */
 #define malloc snapshot_malloc
 #include "../../../queues/task_queue.c"
 #undef malloc
+#undef cpu_features_get_time_usec
+
+static unsigned timed_visits;
+static void timed_handler(retro_task_t *task)
+{
+   static const unsigned order[] = {0, 2, 1};
+   assert(timed_visits < 3);
+   assert((size_t)task->user_data == order[timed_visits]);
+   timed_visits++;
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void test_regular_deadlines(void)
+{
+   unsigned i;
+   task_queue_init(false, NULL);
+   task_queue_set_budget(0, 0, 20);
+   for (i = 0; i < 3; i++)
+   {
+      retro_task_t *t = task_init();
+      assert(t);
+      t->handler = timed_handler;
+      t->user_data = (void*)(size_t)i;
+      t->when = i ? 110 : 99;
+      task_queue_push(t);
+   }
+   /* At 100 the first task runs. At 110 the second is not yet due.
+    * At 120 the budget expires, leaving the third ahead on ties. */
+   test_now = 100;
+   task_queue_check();
+   assert(test_now == 130 && timed_visits == 1);
+   task_queue_check();
+   assert(test_now == 150 && timed_visits == 3);
+   test_now = 0;
+   task_queue_set_budget(0, 0, 0);
+   task_queue_deinit();
+}
 
 static unsigned regular_updates;
 static void regular_progress_push(retro_task_t *task, const char *msg,
@@ -1198,6 +1249,7 @@ int main(void)
    sthread_t *thread;
    unsigned i;
 
+   test_regular_deadlines();
    task_queue_init(true, NULL);
    assert(task_queue_is_threaded());
    gate_lock = slock_new();

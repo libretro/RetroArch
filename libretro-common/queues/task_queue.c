@@ -720,6 +720,7 @@ static void retro_task_regular_gather(void)
    retro_task_t *task;
    retro_time_t  started  = 0;
    unsigned      n_ran    = 0;
+   bool start_budget;
 
    task_queue_push_deferred();
    task_queue_cancel_deferred();
@@ -731,25 +732,31 @@ static void retro_task_regular_gather(void)
    pass = tasks_running;
    tasks_running.front = tasks_running.back = NULL;
 
-   /* The first due handler always runs. Only a second task can
-    * require an elapsed-time check on this detached pass. */
-   if (task_handler_budget_usec && pass.front != pass.back)
-      started = cpu_features_get_time_usec();
-
+   /* A scheduled task and the budget can use the same clock sample.
+    * Only a second task can require an elapsed-time check. */
+   start_budget = task_handler_budget_usec && pass.front != pass.back;
    while (pass.front)
    {
+      bool timed = n_ran && task_handler_budget_usec;
+      retro_time_t now = (start_budget || timed || pass.front->when)
+            ? cpu_features_get_time_usec() : 0;
+      if (start_budget)
+      {
+         started = now;
+         start_budget = false;
+      }
+
       /* Always run at least one due handler. Merge the untouched
        * suffix after any new pushes on ties, before yielding tasks.
        * With no pushes this just transfers the two queue pointers. */
-      if (   n_ran && task_handler_budget_usec
-          && cpu_features_get_time_usec() - started >= task_handler_budget_usec)
+      if (timed && now - started >= task_handler_budget_usec)
       {
          task_queue_merge_sorted(&tasks_running, &pass);
          break;
       }
       task = task_queue_get(&pass);
 
-      if (!task->when || task->when < cpu_features_get_time_usec())
+      if (!task->when || task->when < now)
       {
          /* Time the handler only when someone is listening: with no
           * callback registered this costs nothing at all. */
