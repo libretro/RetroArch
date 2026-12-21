@@ -54,17 +54,12 @@
 /* For DIJOYSTATE2 struct, rgbButtons will always have 128 elements */
 #define ARRAY_SIZE_RGB_BUTTONS 128
 
-/* DirectInput POV value indicating the hat is centred (no direction pressed).
- * rgdwPOV[] returns this sentinel when the hat is released. */
-#define DINPUT_POV_CENTERED 0xFFFFFFFFu
-
 RETRO_BEGIN_DECLS
 
 struct dinput_joypad_data
 {
    LPDIRECTINPUTDEVICE8 joypad;
-   DIJOYSTATE2          joy_state;
-   /* joy_state as the poll left it, lent to the readers
+   /* The pad as the poll left it, lent to the readers
     * (input_pad_view.h): 128 buttons, eight axes, four hats */
    input_pad_view_t     view;
    /* joy_name owns the allocation. Equal names share the same pointer. */
@@ -199,12 +194,10 @@ static INLINE uint16_t dinput_pov_hat(DWORD pov)
    return 0;
 }
 
-/* @pad's view of its joy_state, after the poll has read it */
-static INLINE void dinput_pad_make_view(struct dinput_joypad_data *pad)
+static INLINE void dinput_pad_make_view(input_pad_view_t *v,
+      const DIJOYSTATE2 *js)
 {
    unsigned i;
-   const DIJOYSTATE2 *js = &pad->joy_state;
-   input_pad_view_t  *v  = &pad->view;
 
    memset(&v->buttons, 0, sizeof(v->buttons));
    for (i = 0; i < ARRAY_SIZE_RGB_BUTTONS; i++)
@@ -226,11 +219,6 @@ static INLINE void dinput_pad_make_view(struct dinput_joypad_data *pad)
 /* @pad's state with nothing held: buttons up, axes at 0, hats centred */
 static INLINE void dinput_pad_release_state(struct dinput_joypad_data *pad)
 {
-   unsigned h;
-   memset(&pad->joy_state, 0, sizeof(pad->joy_state));
-   /* zero is a valid POV direction (north): a hat is centred apart */
-   for (h = 0; h < ARRAY_SIZE(pad->joy_state.rgdwPOV); h++)
-      pad->joy_state.rgdwPOV[h] = DINPUT_POV_CENTERED;
    memset(&pad->view, 0, sizeof(pad->view));
 }
 
@@ -239,6 +227,7 @@ static INLINE void dinput_pad_release_state(struct dinput_joypad_data *pad)
  * for another poll with no controls held. */
 static INLINE bool dinput_pad_poll(struct dinput_joypad_data *pad)
 {
+   DIJOYSTATE2 report;
    HRESULT ret;
    if (FAILED(IDirectInputDevice8_Poll(pad->joypad))
          && (FAILED(IDirectInputDevice8_Acquire(pad->joypad))
@@ -250,9 +239,9 @@ static INLINE bool dinput_pad_poll(struct dinput_joypad_data *pad)
 
    /* A successful read replaces the full report. */
    ret = IDirectInputDevice8_GetDeviceState(pad->joypad,
-         sizeof(DIJOYSTATE2), &pad->joy_state);
+         sizeof(report), &report);
    if (SUCCEEDED(ret))
-      dinput_pad_make_view(pad);
+      dinput_pad_make_view(&pad->view, &report);
    else
       dinput_pad_release_state(pad);
    return ret != DIERR_INPUTLOST && ret != DIERR_NOTACQUIRED;

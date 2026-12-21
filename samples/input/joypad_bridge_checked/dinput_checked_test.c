@@ -103,18 +103,19 @@ int main(void)
    for (n = 0; n < 4000; n++)
    {
       struct dinput_joypad_data *pad = &g_pads[n % 3];
+      DIJOYSTATE2 report;
       LONG *axes[8];
 
       pad->joypad = (LPDIRECTINPUTDEVICE8)(uintptr_t)1; /* never called through */
-      for (i = 0; i < sizeof(pad->joy_state.rgbButtons); i++)
-         pad->joy_state.rgbButtons[i] = (bv_rand() & 1) ? 0x80 : 0;
+      for (i = 0; i < sizeof(report.rgbButtons); i++)
+         report.rgbButtons[i] = (bv_rand() & 1) ? 0x80 : 0;
       for (i = 0; i < 4; i++)
-         pad->joy_state.rgdwPOV[i] = povs[bv_rand() % (sizeof(povs) / sizeof(povs[0]))];
-      axes[0] = &pad->joy_state.lX;   axes[1] = &pad->joy_state.lY;
-      axes[2] = &pad->joy_state.lZ;   axes[3] = &pad->joy_state.lRx;
-      axes[4] = &pad->joy_state.lRy;  axes[5] = &pad->joy_state.lRz;
-      axes[6] = &pad->joy_state.rglSlider[0];
-      axes[7] = &pad->joy_state.rglSlider[1];
+         report.rgdwPOV[i] = povs[bv_rand() % (sizeof(povs) / sizeof(povs[0]))];
+      axes[0] = &report.lX;   axes[1] = &report.lY;
+      axes[2] = &report.lZ;   axes[3] = &report.lRx;
+      axes[4] = &report.lRy;  axes[5] = &report.lRz;
+      axes[6] = &report.rglSlider[0];
+      axes[7] = &report.rglSlider[1];
       for (i = 0; i < 8; i++)
       {
          unsigned r = bv_rand() % 8;
@@ -125,10 +126,10 @@ int main(void)
                     : (LONG)(int16_t)bv_rand();
       }
       /* as the poll makes it */
-      dinput_pad_make_view(pad);
+      dinput_pad_make_view(&pad->view, &report);
       for (i = 0; i < ARRAY_SIZE_RGB_BUTTONS; i++)
          if (     (dinput_joypad.button(n % 3, (uint16_t)i) != 0)
-               != (pad->joy_state.rgbButtons[i] != 0))
+               != (report.rgbButtons[i] != 0))
             bad++;
       for (i = 0; i < 4; i++)
       {
@@ -137,7 +138,7 @@ int main(void)
          unsigned d;
          for (d = 0; d < 4; d++)
             if (     (dinput_joypad.button(n % 3, (uint16_t)HAT_MAP(i, dirs[d])) != 0)
-                  != pov_holds(pad->joy_state.rgdwPOV[i], dirs[d]))
+                  != pov_holds(report.rgdwPOV[i], dirs[d]))
                bad++;
       }
       for (i = 0; i < 8; i++)
@@ -152,8 +153,7 @@ int main(void)
    {
       input_bits_t bits;
       g_pads[5].joypad = NULL;
-      g_pads[5].joy_state.rgbButtons[3] = 0x80;
-      dinput_pad_make_view(&g_pads[5]);
+      BIT256_SET(g_pads[5].view.buttons, 3);
       if (dinput_joypad.view(5))
          bad++;
       dinput_joypad_get_buttons(5, &bits);
@@ -163,10 +163,10 @@ int main(void)
    }
 
    /* a pad that does not read holds nothing, its hats centred */
-   g_pads[0].joy_state.rgdwPOV[0] = 0;
+   g_pads[0].view.hats = 0xFFFF;
    dinput_pad_release_state(&g_pads[0]);
    for (i = 0; i < 4; i++)
-      if (dinput_joypad.button(0, (uint16_t)HAT_MAP(0, HAT_UP_MASK)))
+      if (dinput_joypad.button(0, (uint16_t)HAT_MAP(i, HAT_UP_MASK)))
          bad++;
 
    if (bad)
