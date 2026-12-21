@@ -2554,6 +2554,45 @@ static void check_browser_values(void)
       retroarch_config_deinit();
 }
 
+/* Row visibility varies by driver and configuration. Check relationships
+ * between settings without depending on absolute indices or group numbers. */
+static unsigned settings_row_group(enum msg_hash_enums id)
+{
+   menu_file_list_cbs_t cbs = {0};
+   struct item_file row     = {0};
+   file_list_t list         = {0};
+
+   cbs.enum_idx   = id;
+   row.actiondata = &cbs;
+   list.list      = &row;
+   list.size      = 1;
+   return menu_settings_group(&list, 0);
+}
+
+static void check_settings_groups(void)
+{
+   unsigned group = settings_row_group(MENU_ENUM_LABEL_NETPLAY_TCP_UDP_PORT);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_NETPLAY_IP_ADDRESS)
+         && group != settings_row_group(MENU_ENUM_LABEL_NETPLAY_MAX_CONNECTIONS),
+         "netplay address and port stay separate from connection limits");
+   group = settings_row_group(MENU_ENUM_LABEL_VIDEO_RECORD_QUALITY);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_RECORD_CONFIG)
+         && group != settings_row_group(MENU_ENUM_LABEL_VIDEO_RECORD_THREADS),
+         "hiding the custom preset does not group quality with encoder threads");
+   group = settings_row_group(MENU_ENUM_LABEL_CONTENT_HISTORY_DIRECTORY);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_CONTENT_VIDEO_HISTORY_DIRECTORY)
+         && group != settings_row_group(MENU_ENUM_LABEL_CONTENT_FAVORITES_DIRECTORY),
+         "media histories stay together and separate from favorites");
+   group = settings_row_group(MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT)
+         && group != settings_row_group(MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX),
+         "custom viewport geometry stays separate from aspect ratio");
+   group = settings_row_group(MENU_ENUM_LABEL_VIDEO_HARD_SYNC);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES)
+         && group != settings_row_group(MENU_ENUM_LABEL_VIDEO_ADAPTIVE_VSYNC),
+         "hard sync owns its frame count independently of adaptive vsync");
+}
+
 int main(void)
 {
    static const unsigned widths[] = {320, 640, 1280, 1920};
@@ -2561,6 +2600,7 @@ int main(void)
    size_t i;
    if (!ozone)
       return 1;
+   check_settings_groups();
    check_compact_reset(ozone);
    for (i = 0; i < ARRAY_SIZE(widths); i++)
    {

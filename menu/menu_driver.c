@@ -4590,6 +4590,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES:
          return 115;
       case MENU_ENUM_LABEL_VIDEO_ADAPTIVE_VSYNC:
+         return 333;
       case MENU_ENUM_LABEL_VIDEO_HARD_SYNC:
       case MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES:
          return 116;
@@ -4777,13 +4778,16 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
 #endif
          return 56;
       case MENU_ENUM_LABEL_CORE_FIRMWARE_NOTIFICATION_ENABLE:
+         return 328;
       case MENU_ENUM_LABEL_CORE_INFO_CACHE_ENABLE:
       case MENU_ENUM_LABEL_CORE_INFO_SAVESTATE_BYPASS:
          return 57;
       case MENU_ENUM_LABEL_SYSTEMFILES_IN_CONTENT_DIR_ENABLE:
+         return 329;
       case MENU_ENUM_LABEL_CORE_OPTION_CATEGORY_ENABLE:
          return 58;
       case MENU_ENUM_LABEL_DRIVER_SWITCH_ENABLE:
+         return 330;
       case MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE:
       case MENU_ENUM_LABEL_VIDEO_SHARED_CONTEXT:
          return 59;
@@ -4810,6 +4814,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       /* Recording */
       case MENU_ENUM_LABEL_VIDEO_RECORD_QUALITY:
       case MENU_ENUM_LABEL_RECORD_CONFIG:
+         return 318;
       case MENU_ENUM_LABEL_VIDEO_RECORD_THREADS:
          return 64;
       case MENU_ENUM_LABEL_VIDEO_POST_FILTER_RECORD:
@@ -4821,6 +4826,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_RECORD_FIFO_FRAMES:
          return 66;
       case MENU_ENUM_LABEL_STREAMING_MODE:
+         return 319;
       case MENU_ENUM_LABEL_VIDEO_STREAM_QUALITY:
       case MENU_ENUM_LABEL_STREAM_CONFIG:
          return 67;
@@ -4843,17 +4849,20 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
 
       /* Network */
       case MENU_ENUM_LABEL_NETPLAY_PUBLIC_ANNOUNCE:
+         return 320;
       case MENU_ENUM_LABEL_NETPLAY_USE_MITM_SERVER:
       case MENU_ENUM_LABEL_NETPLAY_MITM_SERVER:
       case MENU_ENUM_LABEL_NETPLAY_CUSTOM_MITM_SERVER:
          return 71;
       case MENU_ENUM_LABEL_NETPLAY_IP_ADDRESS:
       case MENU_ENUM_LABEL_NETPLAY_TCP_UDP_PORT:
+         return 321;
       case MENU_ENUM_LABEL_NETPLAY_MAX_CONNECTIONS:
       case MENU_ENUM_LABEL_NETPLAY_MAX_PING:
          return 72;
       case MENU_ENUM_LABEL_NETPLAY_PASSWORD:
       case MENU_ENUM_LABEL_NETPLAY_SPECTATE_PASSWORD:
+         return 322;
       case MENU_ENUM_LABEL_NETPLAY_START_AS_SPECTATOR:
          return 73;
       case MENU_ENUM_LABEL_NETPLAY_FADE_CHAT:
@@ -4868,6 +4877,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES:
          return 76;
       case MENU_ENUM_LABEL_NETPLAY_CHECK_FRAMES:
+         return 323;
       case MENU_ENUM_LABEL_NETPLAY_INPUT_LATENCY_FRAMES_MIN:
       case MENU_ENUM_LABEL_NETPLAY_INPUT_LATENCY_FRAMES_RANGE:
          return 77;
@@ -4875,6 +4885,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 78;
       case MENU_ENUM_LABEL_NETPLAY_SHARE_DIGITAL:
       case MENU_ENUM_LABEL_NETPLAY_SHARE_ANALOG:
+         return 324;
       case MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES:
          return 79;
       case MENU_ENUM_LABEL_NETWORK_CMD_ENABLE:
@@ -4899,6 +4910,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
 #ifdef HAVE_CHEEVOS
       /* Achievements */
       case MENU_ENUM_LABEL_CHEEVOS_ENABLE:
+         return 331;
       case MENU_ENUM_LABEL_CHEEVOS_USERNAME:
       case MENU_ENUM_LABEL_CHEEVOS_PASSWORD:
          return 84;
@@ -4947,9 +4959,11 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 93;
       case MENU_ENUM_LABEL_LIBRETRO_DIR_PATH:
       case MENU_ENUM_LABEL_LIBRETRO_INFO_PATH:
+         return 325;
       case MENU_ENUM_LABEL_RGUI_CONFIG_DIRECTORY:
          return 94;
       case MENU_ENUM_LABEL_CORE_ASSETS_DIRECTORY:
+         return 326;
       case MENU_ENUM_LABEL_ASSETS_DIRECTORY:
       case MENU_ENUM_LABEL_THUMBNAILS_DIRECTORY:
       case MENU_ENUM_LABEL_DYNAMIC_WALLPAPERS_DIRECTORY:
@@ -4979,6 +4993,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 100;
       case MENU_ENUM_LABEL_PLAYLIST_DIRECTORY:
       case MENU_ENUM_LABEL_CONTENT_FAVORITES_DIRECTORY:
+         return 327;
       case MENU_ENUM_LABEL_CONTENT_HISTORY_DIRECTORY:
       case MENU_ENUM_LABEL_CONTENT_IMAGE_HISTORY_DIRECTORY:
       case MENU_ENUM_LABEL_CONTENT_MUSIC_HISTORY_DIRECTORY:
@@ -5012,6 +5027,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 106;
       case MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX:
       case MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO:
+         return 332;
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X:
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y:
       case MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH:
