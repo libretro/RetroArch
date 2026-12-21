@@ -11380,6 +11380,13 @@ static uint32_t settings_lazy_hash(const char *s)
    return h ^ (h >> 16);
 }
 
+/* Share the startup and collision paths while allowing the common
+ * name lookup to inline the hash loop. */
+static VIDEO_NOINLINE uint32_t settings_lazy_hash_shared(const char *s)
+{
+   return settings_lazy_hash(s);
+}
+
 static void settings_lazy_free(void)
 {
    unsigned k;
@@ -11435,7 +11442,7 @@ static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list,
       }
       if (list[i].name && names < UINT16_MAX)
       {
-         uint32_t h = settings_lazy_hash(list[i].name);
+         uint32_t h = settings_lazy_hash_shared(list[i].name);
          if (names < capacity)
             hashes[names] = h;
          counts[h & 255]++;
@@ -11479,7 +11486,7 @@ static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list,
       if (names && list[i].name)
       {
          uint32_t h = cached < capacity
-               ? hashes[cached++] : settings_lazy_hash(list[i].name);
+               ? hashes[cached++] : settings_lazy_hash_shared(list[i].name);
          settings_lazy_names[counts[h & 255]++] = (h & ~255u) | k;
          names--;
       }
@@ -11504,7 +11511,7 @@ static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_name(
       if (string_is_equal(label, setting->name))
          return setting;
       /* Only a full hash collision warrants another list scan. */
-      if (settings_lazy_hash(setting->name) != h)
+      if (settings_lazy_hash_shared(setting->name) != h)
          return NULL;
    }
    else
