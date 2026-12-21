@@ -1658,6 +1658,31 @@ static void xmb_test_selection_motion(void)
    gfx_animation_update(now += 1000000, false, 1, dims);
    CHECK(nodes[0].x == 0 && nodes[1].y == xmb_item_y(xmb, 1, 1),
          "retargeted list and selection settle at their final anchors");
+   /* A long jump must settle offscreen rows even on a sparse list.
+    * Reversing immediately starts from those settled positions. */
+   {
+      xmb_node_t far_node = {0};
+      unsigned i;
+      for (i = 2; i <= 256; i++)
+         file_list_append(&list, "row", "", FILE_TYPE_PLAIN, 0, i);
+      if (list.size == 257)
+      {
+         list.list[256].userdata = &far_node;
+         menu->selection_ptr = 128;
+         xmb_selection_pointer_changed(xmb, true);
+         CHECK(nodes[1].y == xmb_item_y(xmb, 1, 128)
+               && nodes[1].zoom == xmb->items_passive_zoom
+               && far_node.y == xmb_item_y(xmb, 256, 128)
+               && far_node.alpha == xmb->items_passive_alpha,
+               "a long jump settles both sides of the animation window");
+         menu->selection_ptr = 1;
+         xmb_selection_pointer_changed(xmb, true);
+         CHECK(nodes[1].y == xmb_item_y(xmb, 1, 128)
+               && far_node.y == xmb_item_y(xmb, 256, 1),
+               "reversal starts at the settled position and updates distant rows");
+         list.list[256].userdata = NULL;
+      }
+   }
    gfx_animation_kill_by_tag(&tag);
    list.list[0].userdata = list.list[1].userdata = NULL;
    file_list_deinitialize(&list);

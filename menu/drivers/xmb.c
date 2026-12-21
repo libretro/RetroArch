@@ -3198,13 +3198,56 @@ static void xmb_update_savestate_thumbnail_image(void *data)
    xmb->thumbnails.savestate.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
 }
 
+/* gfx_animation_push() discards unchanged targets. Most rows only
+ * change position, so avoid submitting their other properties. */
+static void xmb_tween_to(gfx_animation_ctx_entry_t *entry,
+      float *subject, float target)
+{
+   if (*subject != target)
+   {
+      entry->subject = subject;
+      entry->target_value = target;
+      gfx_animation_push(entry);
+   }
+}
+
+static void xmb_slide_row(xmb_node_t *node, uintptr_t tag, float alpha)
+{
+   gfx_animation_ctx_entry_t entry = {0};
+   entry.duration    = XMB_DELAY;
+   entry.easing_enum = XMB_EASING_ALPHA;
+   entry.tag         = tag;
+   node->alpha      /= 5;
+   xmb_tween_to(&entry, &node->alpha, alpha);
+   xmb_tween_to(&entry, &node->label_alpha, alpha);
+   entry.easing_enum = XMB_EASING_XY;
+   xmb_tween_to(&entry, &node->x, 0);
+}
+
+/* Rows on the same side of the selection share every target except Y. */
+XMB_NOINLINE static void xmb_settle_rows(const xmb_handle_t *xmb,
+      const file_list_t *list, unsigned first, unsigned end, int current, float offset)
+{
+   unsigned i;
+   for (i = first; i < end; i++)
+   {
+      xmb_node_t *node = (xmb_node_t*)list->list[i].userdata;
+      if (!node)
+         continue;
+      node->alpha = node->label_alpha = xmb->items_passive_alpha;
+      node->zoom = xmb->items_passive_zoom;
+      node->x = 0;
+      node->y = xmb->icon_spacing_vertical * ((int)i - current + offset);
+   }
+}
+
 /* Is called when the pointer position changes
  * within a list/sub-list (vertically) */
 static void xmb_selection_pointer_changed(
       xmb_handle_t *xmb, bool allow_animations)
 {
-   unsigned i, end, height;
-   size_t num                 = 0;
+   gfx_animation_ctx_entry_t motion = {0};
+   unsigned i, end, height, first = 0, last;
    int threshold              = 0;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -3219,9 +3262,9 @@ static void xmb_selection_pointer_changed(
    if (!xmb)
       return;
 
-   end                        = (unsigned)MENU_LIST_GET_SELECTION(menu_list, 0)->size;
+   end                        = (unsigned)selection_buf->size;
    threshold                  = xmb->icon_size * 10;
-   menu_st->entries.begin     = num;
+   menu_st->entries.begin     = 0;
 
    height                     = VIDEO_SCALE_H(xmb->last_dims);
 
@@ -3354,7 +3397,36 @@ static void xmb_selection_pointer_changed(
    /* Retarget from the current values, including immediate reversals
     * whose replacement tween would otherwise be born at its target. */
    gfx_animation_kill_by_tag(&tag);
-   for (i = 0; i < end; i++)
+   motion.tag         = tag;
+   motion.duration    = anim_move_up_down ? XMB_DELAY * 4 : XMB_DELAY;
+   motion.easing_enum = anim_move_up_down ? EASING_OUT_EXPO : EASING_OUT_QUAD;
+   last = end;
+
+   /* On long lists, find the animation window once. Keep the final Y
+    * of every row current for jumps and immediate reversals. Short lists
+    * cost less to handle in a single pass. */
+   if (end > 128 && end <= INT_MAX && selection < end
+         && xmb->icon_spacing_vertical > 0)
+   {
+      first = (unsigned)selection;
+      last  = first + 1;
+      if (allow_animations)
+      {
+         while (first && xmb_item_y(xmb, first - 1, selection)
+               + xmb->margins_screen_top >= -threshold)
+            first--;
+         while (last < end && xmb_item_y(xmb, last, selection)
+               + xmb->margins_screen_top <= height + threshold)
+            last++;
+      }
+      xmb_settle_rows(xmb, selection_buf, 0, first, (int)selection,
+            !xmb->show_horizontal_list || xmb->depth > 1
+            ? xmb->above_subitem_offset : xmb->above_item_offset);
+      xmb_settle_rows(xmb, selection_buf, last, end, (int)selection,
+            xmb->under_item_offset);
+   }
+
+   for (i = first; i < last; i++)
    {
       float iy, real_iy;
       float ia;
@@ -3389,49 +3461,12 @@ static void xmb_selection_pointer_changed(
       }
       else
       {
-         /* Move up/down animation */
-         gfx_animation_ctx_entry_t anim_entry = {0};
-
-         anim_entry.target_value = ia;
-         anim_entry.subject      = &node->alpha;
-         anim_entry.tag          = tag;
-         anim_entry.cb           = NULL;
-
-         switch (anim_move_up_down)
-         {
-            case 0:
-               anim_entry.duration    = XMB_DELAY;
-               anim_entry.easing_enum = EASING_OUT_QUAD;
-               break;
-            case 1:
-               anim_entry.duration    = XMB_DELAY * 4;
-               anim_entry.easing_enum = EASING_OUT_EXPO;
-               break;
-         }
-
-         gfx_animation_push(&anim_entry);
-
-         anim_entry.subject      = &node->label_alpha;
-
-         gfx_animation_push(&anim_entry);
-
-         anim_entry.target_value = iz;
-         anim_entry.subject      = &node->zoom;
-
-         gfx_animation_push(&anim_entry);
-
-         anim_entry.target_value = iy;
-         anim_entry.subject      = &node->y;
-
-         gfx_animation_push(&anim_entry);
-
+         xmb_tween_to(&motion, &node->alpha, ia);
+         xmb_tween_to(&motion, &node->label_alpha, ia);
+         xmb_tween_to(&motion, &node->zoom, iz);
+         xmb_tween_to(&motion, &node->y, iy);
          /* A selection change may interrupt an incoming list slide. */
-         if (node->x != 0)
-         {
-            anim_entry.target_value = 0;
-            anim_entry.subject      = &node->x;
-            gfx_animation_push(&anim_entry);
-         }
+         xmb_tween_to(&motion, &node->x, 0);
       }
    }
 }
@@ -3457,19 +3492,6 @@ static void xmb_list_open_new(xmb_handle_t *xmb,
       if (!node)
          continue;
 
-      if (dir == 1)
-      {
-         node->alpha       = 0;
-         node->label_alpha = 0;
-      }
-      else if (dir == -1)
-      {
-         if (i != current)
-            node->alpha    = 0;
-         node->label_alpha = 0;
-      }
-
-      node->x        = xmb->icon_size * dir * 2;
       node->y        = xmb_item_y(xmb, i, current);
       node->zoom     = xmb->categories_passive_zoom;
 
@@ -3492,28 +3514,14 @@ static void xmb_list_open_new(xmb_handle_t *xmb,
       }
       else
       {
-         gfx_animation_ctx_entry_t anim_entry;
-
-         node->alpha /= 5;
-
-         anim_entry.duration     = XMB_DELAY;
-         anim_entry.target_value = ia;
-         anim_entry.subject      = &node->alpha;
-         anim_entry.easing_enum  = XMB_EASING_ALPHA;
-         anim_entry.tag          = (uintptr_t)list;
-         anim_entry.cb           = NULL;
-
-         gfx_animation_push(&anim_entry);
-
-         anim_entry.subject      = &node->label_alpha;
-
-         gfx_animation_push(&anim_entry);
-
-         anim_entry.target_value = 0;
-         anim_entry.subject      = &node->x;
-         anim_entry.easing_enum  = XMB_EASING_XY;
-
-         gfx_animation_push(&anim_entry);
+         if (dir == 1 || dir == -1)
+         {
+            if (dir == 1 || i != current)
+               node->alpha = 0;
+            node->label_alpha = 0;
+         }
+         node->x = xmb->icon_size * dir * 2;
+         xmb_slide_row(node, (uintptr_t)list, ia);
       }
    }
 
@@ -3591,33 +3599,6 @@ static xmb_node_t* xmb_get_userdata_from_horizontal_list(
    return (xmb_node_t*)file_list_get_userdata_at_offset(&xmb->horizontal_list, i);
 }
 
-static void xmb_push_animations(xmb_node_t *node,
-      uintptr_t tag, float ia, float ix)
-{
-   gfx_animation_ctx_entry_t anim_entry;
-
-   node->alpha            /= 5;
-
-   anim_entry.duration     = XMB_DELAY;
-   anim_entry.target_value = ia;
-   anim_entry.subject      = &node->alpha;
-   anim_entry.easing_enum  = XMB_EASING_ALPHA;
-   anim_entry.tag          = tag;
-   anim_entry.cb           = NULL;
-
-   gfx_animation_push(&anim_entry);
-
-   anim_entry.subject      = &node->label_alpha;
-
-   gfx_animation_push(&anim_entry);
-
-   anim_entry.target_value = ix;
-   anim_entry.subject      = &node->x;
-   anim_entry.easing_enum  = XMB_EASING_XY;
-
-   gfx_animation_push(&anim_entry);
-}
-
 XMB_NOINLINE static void xmb_animation_list_alpha(xmb_handle_t *xmb, bool fade_in)
 {
    struct gfx_animation_ctx_entry entry;
@@ -3637,47 +3618,30 @@ static void xmb_list_switch_new(xmb_handle_t *xmb,
       file_list_t *list, int dir, size_t current)
 {
    unsigned i;
-   unsigned height     = VIDEO_SCALE_H(xmb->last_dims);
-   unsigned last       = 0;
-   unsigned first      = 0;
-   size_t end          = 0;
-   bool menu_hor_anim  = config_get_ptr()->bools.menu_horizontal_animation;
+   unsigned first = 0, last = 0;
+   size_t end = list ? list->size : 0;
+   bool animate = config_get_ptr()->bools.menu_horizontal_animation;
 
-   if (list)
-      end              = list->size;
-   if (end > 0)
-      last             = (unsigned)(end - 1);
-
-   xmb_calculate_visible_range(xmb, height, end, (unsigned)current, &first, &last);
+   if (animate)
+      xmb_calculate_visible_range(xmb, VIDEO_SCALE_H(xmb->last_dims),
+            end, (unsigned)current, &first, &last);
 
    for (i = 0; i < end; i++)
    {
       xmb_node_t *node = (xmb_node_t*)list->list[i].userdata;
-      float ia         = xmb->items_passive_alpha;
-
+      float ia = i == current ? xmb->items_active_alpha : xmb->items_passive_alpha;
       if (!node)
          continue;
 
-      node->x           = xmb->icon_spacing_horizontal * dir;
-      node->alpha       = 0;
-      node->label_alpha = 0;
-
-      if (i == current)
-         ia = xmb->items_active_alpha;
-
-      if (i >= first && i <= last)
+      if (animate && i >= first && i <= last)
       {
-         if (!menu_hor_anim)
-         {
-            node->alpha = node->label_alpha = ia;
-            node->x     = 0;
-         }
-         else
-            xmb_push_animations(node, (uintptr_t)list, ia, 0);
+         node->x = xmb->icon_spacing_horizontal * dir;
+         node->alpha = node->label_alpha = 0;
+         xmb_slide_row(node, (uintptr_t)list, ia);
       }
       else
       {
-         node->x     = 0;
+         node->x = 0;
          node->alpha = node->label_alpha = ia;
       }
    }
