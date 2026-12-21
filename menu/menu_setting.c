@@ -11360,7 +11360,7 @@ static uint32_t *settings_lazy_names;
 static uint16_t *settings_lazy_offsets;
 static rarch_setting_t *settings_lazy_token;
 static rarch_setting_t *settings_lazy_last;
-static rarch_setting_t *settings_lazy_recent[64];
+static rarch_setting_t *settings_lazy_recent[256];
 
 static uint32_t settings_lazy_hash(const char *s)
 {
