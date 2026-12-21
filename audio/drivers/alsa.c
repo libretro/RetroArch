@@ -52,6 +52,16 @@
 #endif
 #include "../../verbosity.h"
 
+#if defined(HAVE_ALSA) || defined(HAVE_TINYALSA)
+/* Accept only queue depths consistent with forward playback. */
+static INLINE void alsa_update_consumed(uint64_t written, int64_t delay,
+      uint64_t *last)
+{
+   if (delay >= 0 && (uint64_t)delay <= written - *last)
+      *last = written - (uint64_t)delay;
+}
+#endif
+
 #ifdef HAVE_ALSA
 
 /* Bound readiness waits to two periods, clamped to 20-200 ms. */
@@ -1604,9 +1614,8 @@ static size_t alsa_frames_consumed(void *data)
    snd_pcm_sframes_t delay = 0;
    if (!alsa || !alsa->pcm)
       return 0;
-   if (snd_pcm_delay(alsa->pcm, &delay) >= 0 && delay >= 0
-         && (uint64_t)delay <= alsa->frames_written - alsa->last_consumed)
-      alsa->last_consumed = alsa->frames_written - (uint64_t)delay;
+   if (snd_pcm_delay(alsa->pcm, &delay) >= 0)
+      alsa_update_consumed(alsa->frames_written, delay, &alsa->last_consumed);
    return (size_t)alsa->last_consumed;
 }
 
@@ -2521,11 +2530,7 @@ static size_t tinyalsa_frames_consumed(void *data)
    ealsa_t        *ea = (ealsa_t*)data;
    ealsa_sframes_t delay = 0;
    if (ealsa_ioctl(ea->fd, EALSA_IOCTL_DELAY, &delay) == 0)
-   {
-      uint64_t queued = delay > 0 ? (uint64_t)delay : 0;
-      if (queued <= ea->frames_written - ea->last_consumed)
-         ea->last_consumed = ea->frames_written - queued;
-   }
+      alsa_update_consumed(ea->frames_written, delay, &ea->last_consumed);
    return (size_t)ea->last_consumed;
 }
 

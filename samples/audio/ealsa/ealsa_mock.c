@@ -80,6 +80,7 @@ static ealsa_mock_caps_t caps;
 static int      fds, next_fd = 5, started, paused, prepares, xrun_pending, nonblock_open;
 static int      frozen, fail_prepare, delay_error;
 static unsigned delay_errors_left;
+static int negative_delay_once;
 static size_t   xrun_at;
 static unsigned eintr_pending, interrupted_writes, scripted_polls, polls;
 static int poll_result;
@@ -106,6 +107,7 @@ void ealsa_mock_reset(ealsa_mock_caps_t *c)
 {
    if (c) caps = *c; else caps_default();
    fds = started = paused = prepares = xrun_pending = nonblock_open = 0;
+   negative_delay_once = 0;
    delay_error = 0; fail_prepare = 0; frozen = 0; eintr_pending = interrupted_writes = 0; scripted_polls = 0; polls = 0;
    took_rate = took_channels = took_period = took_buffer = 0;
    took_format = -1; committed = 0; queued = written = 0;
@@ -123,6 +125,7 @@ void ealsa_mock_inject_xruns(unsigned count, size_t after_frames)
    xrun_pending = count;
    xrun_at = written + after_frames;
 }
+void ealsa_mock_negative_delay_once(void) { negative_delay_once = 1; }
 void ealsa_mock_delay_error(int err, unsigned count)
 {
    delay_error = err;
@@ -320,7 +323,8 @@ int ealsa_mock_ioctl(int fd, unsigned long req, void *arg)
             errno = delay_error;
             return -1;
          }
-         *(m_sframes_t*)arg = (m_sframes_t)queued;
+         *(m_sframes_t*)arg = negative_delay_once ? -1 : (m_sframes_t)queued;
+         negative_delay_once = 0;
          return 0;
       case M_IOCTL_PREPARE:
          if (fail_prepare) { fail_prepare = 0; errno = EIO; return -1; }

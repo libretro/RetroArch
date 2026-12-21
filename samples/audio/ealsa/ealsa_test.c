@@ -339,6 +339,8 @@ int main(void)
          CHECK(drv->write(h, frame, chunk) == (ssize_t)chunk, "queue position test frames");
          ealsa_mock_delay_error(EINTR, 1);
          CHECK(drv->frames_consumed(h) == played, "failed delay advanced playback position");
+         ealsa_mock_negative_delay_once();
+         CHECK(drv->frames_consumed(h) == played, "negative delay advanced position");
          ealsa_mock_drain(32);
          ealsa_mock_delay_error(0, 0);
          CHECK(drv->frames_consumed(h) == played + 32, "position did not resume at the device");

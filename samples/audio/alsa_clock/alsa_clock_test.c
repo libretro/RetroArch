@@ -373,7 +373,10 @@ int main(void)
          if (audio_alsa.frames_consumed(h) != played)
             fail("consumed", "interrupted query advanced position");
          dev.delay_error = 0;
-         dev.delay_frames += 8;
+         dev.delay_frames = -1;
+         if (audio_alsa.frames_consumed(h) != played)
+            fail("consumed", "negative delay advanced position");
+         dev.delay_frames = dev.written - played + 8;
          if (audio_alsa.frames_consumed(h) != played)
             fail("consumed", "position moved backwards");
          dev.delay_frames -= 40;
