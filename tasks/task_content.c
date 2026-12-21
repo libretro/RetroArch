@@ -981,6 +981,17 @@ static uint8_t *content_file_pump_source(data_transfer_t *dt,
 
 /* ---- prefetch cache: bytes read ahead of the load ---- */
 
+struct content_deferred_menu_load
+{
+   uint8_t *data;
+   size_t size;
+   char *fullpath;
+   char *core_path;              /* the world this belongs to      */
+   enum rarch_core_type type;
+   content_ctx_info_t info;      /* argv-free by the deferral gate */
+   bool showed_animation;        /* launch card already on screen */
+};
+
 /* Take (transfer ownership of) a prefetched buffer for this exact
  * path, if the prefetch task deposited one. */
 static uint8_t *content_file_prefetch_take(content_state_t *p_content,
@@ -989,15 +1000,13 @@ static uint8_t *content_file_prefetch_take(content_state_t *p_content,
    size_t i;
    for (i = 0; i < p_content->prefetch_count; i++)
    {
-      if (     p_content->prefetch[i].path
-            && string_is_equal(p_content->prefetch[i].path, path))
+      struct content_deferred_menu_load *d = p_content->prefetch[i];
+      if (d && string_is_equal(d->fullpath, path))
       {
-         uint8_t *data = p_content->prefetch[i].data;
-         *size         = p_content->prefetch[i].size;
-         free(p_content->prefetch[i].path);
-         p_content->prefetch[i].path = NULL;
-         p_content->prefetch[i].data = NULL;
-         p_content->prefetch[i].size = 0;
+         uint8_t *data = d->data;
+         *size = d->size;
+         p_content->prefetch[i] = NULL;
+         free(d);
          return data;
       }
    }
@@ -5225,15 +5234,6 @@ end:
 #if defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
 /* ---- deferred menu load: prefetch, then the identical remainder ---- */
 
-struct content_deferred_menu_load
-{
-   char *fullpath;
-   char *core_path;              /* the world this belongs to      */
-   enum rarch_core_type type;
-   content_ctx_info_t info;      /* argv-free by the deferral gate */
-   bool showed_animation;        /* launch card already on screen */
-};
-
 static void task_content_deferred_menu_load_done(void *ud, bool all_ok);
 
 /* Drop whatever the load did not consume. */
@@ -5242,11 +5242,13 @@ static void content_file_prefetch_free(content_state_t *p_content)
    size_t i;
    for (i = 0; i < p_content->prefetch_count; i++)
    {
-      free(p_content->prefetch[i].path);
-      free(p_content->prefetch[i].data);
-      p_content->prefetch[i].path = NULL;
-      p_content->prefetch[i].data = NULL;
-      p_content->prefetch[i].size = 0;
+      struct content_deferred_menu_load *d = p_content->prefetch[i];
+      if (d)
+      {
+         free(d->data);
+         free(d);
+         p_content->prefetch[i] = NULL;
+      }
    }
    p_content->prefetch_count = 0;
 }
@@ -5262,20 +5264,22 @@ static void task_content_deferred_menu_load_done(void *ud, bool all_ok)
 {
    struct content_deferred_menu_load *d = (struct content_deferred_menu_load*)ud;
    content_state_t *p_content           = content_state_get_ptr();
+   content_ctx_info_t info;
+   unsigned after;
    (void)all_ok;
 
    p_content->flags &= ~CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING;
 
    /* A competing load may have replaced the world this continuation
     * was parked for; the stamps say which one it belongs to.  On a
-    * mismatch, stand down: drop the cache and the continuation, and
+    * mismatch, discard only this continuation and its buffer and
     * leave the current content alone. */
    if (   !string_is_equal(path_get(RARCH_PATH_CONTENT), d->fullpath)
        || !string_is_equal(path_get(RARCH_PATH_CORE),    d->core_path))
    {
       RARCH_LOG("[Content] Dropping a deferred load superseded by "
             "another: \"%s\".\n", d->fullpath);
-      content_file_prefetch_free(p_content);
+      free(d->data);
       free(d);
       return;
    }
@@ -5283,16 +5287,26 @@ static void task_content_deferred_menu_load_done(void *ud, bool all_ok)
 #if defined(HAVE_GFX_WIDGETS)
    content_load_animation_showing = d->showed_animation;
 #endif
-   if (!content_load(&d->info, p_content,
-           CONTENT_LOAD_AFTER_HISTORY
+   /* A synchronous load can consume and free the entry before it
+    * returns. Finish reading the continuation before publishing it. */
+   info  = d->info;
+   after = CONTENT_LOAD_AFTER_HISTORY
          | CONTENT_LOAD_AFTER_HISTORY_MENU
          | (d->type != CORE_TYPE_DUMMY ? CONTENT_LOAD_AFTER_QUICK_MENU : 0)
-         | CONTENT_LOAD_AFTER_MENU_ON_FAIL, true))
+         | CONTENT_LOAD_AFTER_MENU_ON_FAIL;
+   if (d->data && p_content->prefetch_count < ARRAY_SIZE(p_content->prefetch))
+      p_content->prefetch[p_content->prefetch_count++] = d;
+   else
+   {
+      free(d->data);
+      free(d);
+   }
+
+   if (!content_load(&info, p_content, after, true))
    {
       content_file_prefetch_free(p_content);
       retroarch_menu_running();
    }
-   free(d);
 }
 
 #if defined(HAVE_GFX_WIDGETS)
@@ -5305,29 +5319,15 @@ static void content_file_prefetch_progress(void *ud, int8_t progress)
 }
 #endif
 
-/* Deposit callback for task_push_content_prefetch.  ud carries the
- * deferred-load continuation for the done callback, not the content
- * state - the state is a singleton and is fetched here, never cast
- * from ud. */
+/* The single borrowed path is d->fullpath. Keep the buffer private
+ * until done verifies that this load still owns the launch. */
 static void content_file_prefetch_deposit(void *ud, const char *path,
       uint8_t *data, size_t size)
 {
-   content_state_t *p_content = content_state_get_ptr();
-   if (p_content->prefetch_count
-         >= ARRAY_SIZE(p_content->prefetch))
-   {
-      free(data);
-      return;
-   }
-   if (!(p_content->prefetch[p_content->prefetch_count].path
-         = strdup(path)))
-   {
-      free(data);
-      return;
-   }
-   p_content->prefetch[p_content->prefetch_count].data = data;
-   p_content->prefetch[p_content->prefetch_count].size = size;
-   p_content->prefetch_count++;
+   struct content_deferred_menu_load *d = (struct content_deferred_menu_load*)ud;
+   (void)path;
+   d->data = data;
+   d->size = size;
 }
 
 
@@ -5392,6 +5392,7 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
    if (!(d = (struct content_deferred_menu_load*)malloc(
                sizeof(*d) + path_size + core_size)))
       return false;
+   d->data      = NULL;
    d->fullpath  = (char*)(d + 1);
    d->core_path = d->fullpath + path_size;
    memcpy(d->fullpath, fullpath, path_size);

@@ -1121,9 +1121,20 @@ static void lane_prefetch_follows_new_core(void)
              "session validation was accepted during a deferred content load");
    }
 #endif
+   /* Stop at the handoff, before the staged load reads its input. */
+   {
+      unsigned frames = LOAD_FRAMES * 4;
+      content_state_t *state = content_state_get_ptr();
+      while ((state->flags & CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING) && frames--)
+         pump(1);
+      CHECK(state->prefetch_count == 1 && state->prefetch[0],
+            "deferred load lost its prefetched entry before the read");
+   }
    pump(LOAD_FRAMES * 4);
    CHECK(core_is_up(), "the second load of .fpath content did not go through");
 
+   CHECK(!content_state_get_ptr()->prefetch_count,
+         "finished load retained a prefetch entry");
    remove(game);
    if (failures == had)
       fprintf(stderr, "[pass] prefetch-follows-new-core lane\n");

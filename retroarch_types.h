@@ -302,17 +302,9 @@ typedef struct content_state
    unsigned pending_subsystem_rom_id;
    uint8_t flags;
 
-   /* Bytes prefetched ahead of the load by the content prefetch
-    * task, keyed by exact content path.  Consumed (ownership taken)
-    * by the load's read step when the path matches; leftovers are
-    * freed with the content state.  A small fixed table: a load is
-    * one content file, or a handful for subsystems. */
-   struct
-   {
-      char    *path;
-      uint8_t *data;
-      size_t   size;
-   } prefetch[8];
+   /* Each occupied slot owns the deferred load, including its exact
+    * path snapshot and prefetched bytes, until taken or discarded. */
+   struct content_deferred_menu_load *prefetch[8];
    size_t prefetch_count;
 
    /* A cancelled launch and the unload it yields to finish separately. */
