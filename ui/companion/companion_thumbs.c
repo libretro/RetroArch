@@ -108,7 +108,7 @@ struct ct_anim_frame
 /* What animate() asks of the animation thread, which takes it whole. */
 struct ct_anim_req
 {
-   char *path;
+   /* The owned, NUL-terminated playback path follows the struct. */
    unsigned dims;
    uintptr_t tag;
    uint32_t bg;
@@ -1375,17 +1375,22 @@ static enum video_player_present ct_play_present(void *user,
  * due - until superseded or quit. The session is published
  * (t->anim_sess) so the UI thread can start and feed the preview audio
  * through the mixer on its own ticks. */
+static void ct_anim_release_still(struct ct_job *still)
+{
+   if (still)
+   {
+      retro_atomic_fetch_add_int(&still->anim, -1);
+      ct_job_release(still);
+   }
+}
+
 static void ct_anim_req_free(struct ct_anim_req *req)
 {
-   if (!req)
-      return;
-   if (req->still)
+   if (req)
    {
-      retro_atomic_fetch_add_int(&req->still->anim, -1);
-      ct_job_release(req->still);
+      ct_anim_release_still(req->still);
+      free(req);
    }
-   free(req->path);
-   free(req);
 }
 
 /* The parked session if it is @path's; one for another file goes back
@@ -1415,7 +1420,7 @@ static void ct_anim_thread(void *ud)
    companion_thumbs_t *t = (companion_thumbs_t*)ud;
    for (;;)
    {
-      char path[PATH_MAX_LENGTH];
+      const char *path;
       unsigned dims;
       uintptr_t tag;
       uint32_t bg;
@@ -1446,7 +1451,7 @@ static void ct_anim_thread(void *ud)
                retro_atomic_exchange_ptr(&t->anim_req, NULL)))
          continue;
 
-      strlcpy(path, req->path, sizeof(path));
+      path = (const char*)(req + 1);
       dims = req->dims;
       tag  = req->tag;
       bg   = req->bg;
@@ -1482,17 +1487,18 @@ static void ct_anim_thread(void *ud)
                retro_eventcount_commit_wait(&t->anim_ec, key);
          }
       }
-      ct_anim_req_free(req);
+      ct_anim_release_still(req->still);
+      req->still = NULL;
 
       /* -1: no still-decode verdict to offer; the module probes the
        * PNG head itself. NULL: a still, or not admitted. */
       if (!sess && (ct_anim_stale(t, gen)
                || !(sess = gfx_anim_preview_open(path, -1))))
-         continue;
+         goto request_done;
       if (ct_anim_stale(t, gen))
       {
          gfx_anim_preview_close(sess);
-         continue;
+         goto request_done;
       }
       /* the UI thread may start the audio */
       retro_atomic_store_release_int(&t->anim_sess_gen, (int)gen);
@@ -1585,6 +1591,8 @@ static void ct_anim_thread(void *ud)
        * closing. */
       ct_sess_retire(t);
       gfx_anim_preview_close(sess);   /* audio too */
+request_done:
+      free(req);
    }
 }
 
@@ -1616,6 +1624,8 @@ void companion_thumbs_animate(companion_thumbs_t *t, const char *path,
 #ifdef HAVE_THREADS
    struct ct_anim_req *req;
    struct ct_entry    *e;
+   size_t path_len;
+   char *stored_path;
 #endif
    if (     !t || string_is_empty(path)
          || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
@@ -1623,13 +1633,15 @@ void companion_thumbs_animate(companion_thumbs_t *t, const char *path,
 #ifdef HAVE_THREADS
    if (!t->ecs_inited)
       return;
-   if (!(req = (struct ct_anim_req*)calloc(1, sizeof(*req))))
+   path_len = strlen(path);
+   if (path_len >= PATH_MAX_LENGTH)
+      path_len = PATH_MAX_LENGTH - 1;
+   if (!(req = (struct ct_anim_req*)malloc(sizeof(*req) + path_len + 1)))
       return;
-   if (!(req->path = strldup(path, strlen(path) + 1)))
-   {
-      free(req);
-      return;
-   }
+   stored_path = (char*)(req + 1);
+   memcpy(stored_path, path, path_len);
+   stored_path[path_len] = '\0';
+   req->still = NULL;
    ct_sess_audio_stop(t); /* the previous one, now */
    /* A session parked for the previous path is nobody's now. */
    ct_parked_drop(t, path);

@@ -588,7 +588,7 @@ static long long mono_ms(void)
 
 static void test_animation_long_frames(void)
 {
-   char slow[512], fast[512];
+   char slow[512], fast[512], requested[512];
    companion_thumbs_t *t = companion_thumbs_new(0, 1);
    long long t0, took;
    fixture(slow, sizeof(slow), "slow.png");
@@ -603,7 +603,10 @@ static void test_animation_long_frames(void)
 
    /* now inside a 5 s hold */
    t0 = mono_ms();
-   companion_thumbs_animate(t, fast, VIDEO_SCALE_PACK(16, 16), 12, 0);
+   /* The UI may reuse its path buffer as soon as animate returns. */
+   snprintf(requested, sizeof(requested), "%s", fast);
+   companion_thumbs_animate(t, requested, VIDEO_SCALE_PACK(16, 16), 12, 0);
+   requested[0] = '\0';
    CHECK(drain_tag(t, 12, 3000), "the next animation shows");
    CHECK(!strcmp(last_path, fast), "frame path matches the active clip");
    took = mono_ms() - t0;
