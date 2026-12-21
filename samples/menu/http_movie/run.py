@@ -15,6 +15,9 @@ row = source.index("bool menu_driver_http_movie_row(")
 code += "\n" + source[row:source.index("\n}", row) + 2]
 selected = source.index("bool menu_driver_http_movie_selected(")
 code += "\n" + source[selected:source.index("\n}", selected) + 2]
+tiles = (here.parents[2] / "menu/menu_tiles.inc").read_text(encoding="utf-8")
+context = tiles.index("static bool menu_tiles_context(")
+code += "\n" + tiles[context:tiles.index("\n}", context) + 2]
 common = here.parents[2] / "libretro-common"
 image = (common / "formats/image_texture.c").read_text(encoding="utf-8")
 first = image.index("enum image_type_enum image_texture_get_type(")

@@ -36,7 +36,12 @@ typedef struct { int status; } http_transfer_data_t;
 struct item_file { const char *path, *label; unsigned type; };
 typedef struct { size_t size; struct item_file *list; } file_list_t;
 struct driver { int (*environ_cb)(int, void *, void *); };
-struct menu_state { struct driver *driver_ctx; void *userdata; size_t selection_ptr; };
+struct menu_state {
+   struct driver *driver_ctx;
+   void *userdata;
+   size_t selection_ptr;
+   struct { file_list_t *list; } entries;
+};
 static struct { struct { const char *directory_cache; } paths;
    struct { unsigned menu_file_browser_remote_video; } uints;
 } settings = {{"cache"}, {0}};
@@ -59,7 +64,7 @@ static int open_now(int type, void *url, void *user)
    return stream_result;
 }
 static struct driver driver = {open_now};
-static struct menu_state menu_driver_state = {&driver, NULL, 0};
+static struct menu_state menu_driver_state = {&driver, NULL, 0, {NULL}};
 
 static bool menu_driver_media_open(const char *file)
 {
@@ -83,7 +88,15 @@ static void *task_push_http_download_file(const char *url, const char *file,
 
 #define FILE_TYPE_MOVIE 1
 typedef struct { bool http_movie; const char *url; } gfx_thumbnail_t;
-static struct item_file test_page = {"https://example.org/", NULL, 0};
+#define FILE_TYPE_HTTP_DIRECTORY_PAGE 2
+#define FILE_TYPE_PARENT_DIRECTORY 3
+#define MENU_ENUM_LABEL_FAVORITES_STR "favorites"
+#define menu_browser_archive_label(s) false
+#define menu_state_get_ptr() (&menu_driver_state)
+#define menu_input_dialog_get_display_kb() false
+#define MENU_LIST_GET(a,b) (a)
+static struct item_file test_page = {"https://example.org/", "url", FILE_TYPE_HTTP_DIRECTORY_PAGE};
+static file_list_t stack = {1, &test_page};
 static struct item_file movie = {"a b.mp4", "a%20b.mp4", FILE_TYPE_MOVIE};
 static file_list_t browser = {1, &movie};
 static bool browsing;
@@ -154,6 +167,17 @@ int main(void)
       gfx_thumbnail_t thumb = {true, "https://example.org/a%20b.mp4"};
       assert(!menu_driver_http_movie_selected(&thumb));
       assert(!menu_driver_http_movie_row(NULL));
+      {
+         file_list_t *rows;
+         const char *path;
+         menu_driver_state.entries.list = &stack;
+         /* Remote listings start with a file, without a parent row. */
+         assert(menu_tiles_context(&rows, &path));
+         assert(rows == &browser && path == test_page.path);
+         test_page.type = 0;
+         assert(!menu_tiles_context(&rows, &path));
+         test_page.type = FILE_TYPE_HTTP_DIRECTORY_PAGE;
+      }
       browsing = true;
       assert(menu_driver_http_movie_row(NULL));
       assert(menu_driver_http_movie_row(thumb.url));

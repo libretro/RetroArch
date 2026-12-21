@@ -475,7 +475,8 @@ static bool menu_tiles_context(file_list_t **out, const char **path)
    *path = stack->list[stack->size - 1].path;
    *out = list;
    return label && *path && **path &&
-         (list->list[0].type == FILE_TYPE_PARENT_DIRECTORY
+         (stack->list[stack->size - 1].type == FILE_TYPE_HTTP_DIRECTORY_PAGE
+          || list->list[0].type == FILE_TYPE_PARENT_DIRECTORY
           || string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
           || menu_browser_archive_label(label));
 }
@@ -2222,7 +2223,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    bool changed, restore, resized, grid, reuse_posters;
    const menu_search_terms_t *search;
    unsigned search_depth;
-   bool search_button, keep_header_press;
+   bool search_button, keep_header_press, remote;
    blocked = blocked || fullscreen;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
@@ -2536,16 +2537,20 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    }
    /* Grid mode bypasses the driver's normal preview update. Keep the
     * open stream ticking even while its poster is still queued. */
+   remote = string_starts_with_case_insensitive(path, "http://")
+         || string_starts_with_case_insensitive(path, "https://");
    tiles.live = NULL;
    for (i = 0; i < 2; i++)
    {
       gfx_thumbnail_t *thumb = i ? secondary : primary;
       const char *name = list->list[tiles.selected].path;
       char full[PATH_MAX_LENGTH];
-      if (!thumb || (!thumb->document && !(thumb->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)))
+      if (!thumb || (!thumb->document && !thumb->http_movie
+               && !(thumb->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)))
          continue;
-      if (!name || !*name || fill_pathname_join(full, path, name, sizeof(full)) >= sizeof(full)
-            || !gfx_thumbnail_has_file(thumb, full))
+      if (remote ? !menu_driver_http_movie_selected(thumb)
+            : (!name || !*name || fill_pathname_join(full, path, name, sizeof(full)) >= sizeof(full)
+               || !gfx_thumbnail_has_file(thumb, full)))
       {
          if (!thumb->document)
             gfx_thumbnail_reset(thumb);
@@ -2668,7 +2673,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       if (tile->index != start+i || strncmp(tile->name, name, sizeof(tile->name)-1))
       {
          enum image_type_enum format;
-         bool cover = (type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
+         bool cover = !remote && (type == FILE_TYPE_MUSIC || type == FILE_TYPE_PLAIN)
                && task_image_art_path(name);
          tiles_dirty = true;
          if (tile->index != SIZE_MAX)
@@ -2696,6 +2701,10 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       }
       if (tiles_dirty)
          tile->marked = tiles_marks.count && !tile->folder && *menu_tiles_mark(name);
+      /* HTTP rows have display names and encoded hrefs, not local
+       * paths. Only an explicitly opened stream supplies a live tile. */
+      if (remote)
+         continue;
       if (!tiles_in_archive && (tile->movie || tile->image))
       {
          gfx_thumbnail_t *art = &tiles_art[slot];
