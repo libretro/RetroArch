@@ -2007,19 +2007,25 @@ static void menu_tiles_drag(int y)
    tiles_y = y;
    tiles_scrolled = true;
    tiles.header_focus = 0;
-   tiles_flick.sustained = false;
    if (elapsed > 0 && elapsed < MENU_TILES_FLICK_TIMEOUT_US)
    {
       float speed = (float)delta * 1000000.0f / elapsed;
       /* Blend only the last two samples. Recursively averaging the
        * velocity can launch a glide after the finger has slowed down. */
-      tiles_flick.sustained = tiles_flick.velocity * speed > 0;
+      /* A single pixel of lift jitter can oppose a sustained flick.
+       * Keep the signed sample so a second correction still brakes it. */
+      tiles_flick.sustained = tiles_flick.velocity != 0.0f &&
+            (tiles_flick.last_speed * speed > 0 ||
+             (tiles_flick.sustained && abs(delta) == 1));
       tiles_flick.velocity = tiles_flick.sustained
             ? 0.6f * speed + 0.4f * tiles_flick.last_speed : speed;
       tiles_flick.last_speed = speed;
    }
    else
+   {
+      tiles_flick.sustained = false;
       tiles_flick.velocity = 0;
+   }
    tiles_flick.last_move = now;
    if (menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
          menu_tiles_last_start(&tiles))

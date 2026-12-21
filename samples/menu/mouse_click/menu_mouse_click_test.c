@@ -2359,6 +2359,32 @@ static void lane_tiles(const char *driver, const char *fixture)
       frames(3);
    }
 
+   /* The last sample of a sustained flick can wobble one pixel in
+    * either direction. A larger reversal should still brake it. */
+   for (i = 0; i < 3; i++)
+   {
+      int j;
+      int64_t released;
+      touch_at(-11000, 24000);
+      for (j = 1; j <= 4; j++)
+      {
+         held.touch_y = 24000 - j * 6500;
+         frames(1);
+      }
+      held.touch_y += i == 2 ? 680 : (i ? 68 : -68);
+      frames(1);
+      released = menu_tiles_scroll_position();
+      lift_touch();
+      frames(6);
+      CHECK(i == 2 ? menu_tiles_scroll_position() == released :
+            menu_tiles_scroll_position() > released + 20,
+            "lift wobble %u coasted %d pixels", i,
+            (int)(menu_tiles_scroll_position() - released));
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      frames(3);
+   }
+
    /* Once a pause has stopped the flick, a one-pixel adjustment
     * must not bring back its previous speed. */
    touch_at(-11000, 24000);
