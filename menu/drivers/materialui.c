@@ -9179,7 +9179,7 @@ static void materialui_render_menu_entry_default(
                GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_CHEVRON]),
                entry_x + node->entry_width - (int)mui->margin
                   - (int)mui->landscape_optimization.entry_margin - (int)entry_value_width,
-               value_icon_y + ((int)mui->icon_size - (int)entry_value_width) * 0.5f,
+               entry_y + (node->entry_height - entry_value_width) * 0.5f,
                0, 1, mui->colors.list_icon, mymat);
          break;
       case MUI_ENTRY_VALUE_TEXT:
@@ -11008,7 +11008,7 @@ static void materialui_tile_highlight(void *data, video_frame_info_t *info,
 
 static void materialui_settings_surfaces(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims,
-      const file_list_t *list, int x_offset, size_t selection)
+      const file_list_t *list, int x_offset)
 {
    size_t i = mui->first_onscreen_entry;
    size_t limit = mui->last_onscreen_entry < list->size
@@ -11016,12 +11016,10 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
    menu_settings_span_t span = {0};
    int inset = mui->margin / 4;
    float tint[16];
-   bool accented = false;
    hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint,
-         0.06f * mui->transition_alpha);
+         0.085f * mui->transition_alpha);
    while (i < limit)
    {
-      bool active;
       const materialui_node_t *first, *last;
       int width, height;
 
@@ -11029,16 +11027,9 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
       /* Extend clipped corners by one row behind the header or footer. */
       first = (const materialui_node_t*)list->list[i - span.above].userdata;
       last  = (const materialui_node_t*)list->list[span.end - 1 + span.below].userdata;
-      active = selection >= i && selection < span.end;
       i = span.end;
       if (!first || !last)
          continue;
-      if (active != accented)
-      {
-         hex32_to_rgba_normalized(active ? mui->tile_theme.accent : mui->colors.list_text >> 8,
-               tint, (active ? 0.13f : 0.06f) * mui->transition_alpha);
-         accented = active;
-      }
       width  = (int)first->entry_width - 2 * inset;
       height = (int)(last->y + last->entry_height - first->y) - 2 * inset;
       if (width > 0 && height > 0)
@@ -11054,7 +11045,7 @@ static void materialui_render_selection_highlight(
       gfx_display_t *p_disp, void *userdata,
       unsigned video_dims,
       unsigned header_height, int x_offset,
-      size_t selection, float *highlight_color,
+      size_t selection, bool grouped, float *highlight_color,
       float *shadow_top_colour, float *shadow_bottom_colour)
 {
    /* Only draw highlight if selection is onscreen */
@@ -11086,13 +11077,14 @@ static void materialui_render_selection_highlight(
       highlight_height = (int)(node->entry_height + 1.5f);
 
       /* Inset the paint only. The whole row remains a touch target. */
-      if (!(mui->flags & MUI_FLAG_SHOW_SELECTION_MARKER_SHADOW)
+      if ((grouped || !(mui->flags & MUI_FLAG_SHOW_SELECTION_MARKER_SHADOW))
             && highlight_width > (int)mui->margin && highlight_height > (int)mui->margin)
       {
-         int inset = (int)mui->margin / 4;
+         int inset = (int)mui->margin / (grouped ? 2 : 4);
+         int vertical = grouped ? inset : inset / 2;
          materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-               highlight_x + inset, highlight_y + inset / 2,
-               highlight_width - 2 * inset, highlight_height - 2 * (inset / 2),
+               highlight_x + inset, highlight_y + vertical,
+               highlight_width - 2 * inset, highlight_height - 2 * vertical,
                mui->margin * 3 / 4, highlight_color);
          return;
       }
@@ -11137,7 +11129,7 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
       menu_input_t *menu_input, const file_list_t *list,
       unsigned video_dims,
       unsigned header_height, int x_offset,
-      size_t current_selection)
+      size_t current_selection, bool grouped)
 {
    uint32_t pointer_target = materialui_pointer_target(mui);
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
@@ -11245,7 +11237,7 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
       materialui_render_selection_highlight(
             mui, p_disp, userdata, video_dims,
             header_height, x_offset,
-            mui->touch_feedback_selection,
+            mui->touch_feedback_selection, grouped,
             highlight_color,
             shadow_top_color, shadow_bottom_color);
    }
@@ -13062,6 +13054,7 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
 static void materialui_frame(void *data, video_frame_info_t *video_info)
 {
    int list_x_offset;
+   bool grouped;
    math_matrix_4x4 mymat    = {{ 0.0f }};
    materialui_handle_t *mui       = (materialui_handle_t*)data;
    gfx_display_t *p_disp          = disp_get_ptr();
@@ -13255,32 +13248,29 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          video_info->dims,
          header_height, list_x_offset);
 
-   if (list)
-   {
-      const file_list_t *stack = MENU_LIST_GET(menu_list, 0);
-      if (menu_has_settings_groups(stack, MENU_SETTINGS))
-         materialui_settings_surfaces(mui, p_disp, userdata, video_info->dims,
-               list, list_x_offset, selection);
-   }
+   grouped = list && menu_has_settings_groups(MENU_LIST_GET(menu_list, 0), MENU_SETTINGS);
+   if (grouped)
+      materialui_settings_surfaces(mui, p_disp, userdata, video_info->dims,
+            list, list_x_offset);
 
    if (mui->mouse_hover_row && mui->mouse_hover_row - 1 != selection
          && materialui_mouse_hover(mui) && mui->transition_alpha >= 1.0f)
       materialui_render_selection_highlight(mui, p_disp, userdata, video_info->dims,
-            header_height, list_x_offset, mui->mouse_hover_row - 1,
+            header_height, list_x_offset, mui->mouse_hover_row - 1, grouped,
             mui->colors.row_hover_color, NULL, NULL);
 
    /* Draw 'short press' touch feedback highlight */
    materialui_render_entry_touch_feedback(
          mui, p_disp, userdata, menu_input, list, VIDEO_SCALE_PACK(video_width,
                video_height),
-         header_height, list_x_offset, selection);
+         header_height, list_x_offset, selection, grouped);
 
    /* Draw 'highlighted entry' selection box */
    materialui_render_selection_highlight(
          mui,
          p_disp,
          userdata, video_info->dims,
-         header_height, list_x_offset, selection,
+         header_height, list_x_offset, selection, grouped,
          mui->colors.list_highlighted_background,
          mui->colors.selection_marker_shadow_top,
          mui->colors.selection_marker_shadow_bottom);
