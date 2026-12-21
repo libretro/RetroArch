@@ -828,9 +828,21 @@ static void check_face_glyphs(ozone_handle_t *ozone)
          draws++;
          CHECK(glyph_draws == draws, "mixed mouse and key icons share a mesh submission");
       }
+      for (i = MENU_SYMBOL_AXIS_L_RIGHT; i <= MENU_SYMBOL_AXIS_GENERIC; i++)
+      {
+         uint64_t rows[10];
+         unsigned combo = (i << 16) | (MENU_SYMBOL_MOUSE_1 << 8) | MENU_SYMBOL_KEY_LCTRL;
+         unsigned width = menu_bind_key_pixels(combo, rows);
+         CHECK(width == menu_bind_key_width(combo) && width <= 64 && (rows[4] >> 42),
+               "axis, mouse and modifier fit the software row");
+         menu_bind_key_draw(&display, NULL, dims, combo, 20, 40, 30, 0x11ffffcc);
+         CHECK(glyph_draws > draws, "mixed axis binding emits a mesh");
+         draws = glyph_draws;
+      }
       ctx.mesh_draw = NULL;
       ctx.draw = check_glyph_quad;
-      menu_bind_key_draw(&display, &quads, dims, (MENU_SYMBOL_MOUSE_1 << 8)
+      menu_bind_key_draw(&display, &quads, dims, (MENU_SYMBOL_AXIS_R_UP << 16)
+            | (MENU_SYMBOL_MOUSE_1 << 8)
             | MENU_SYMBOL_KEY_F1, 20, 40, 16, 0xffffffff);
       CHECK(quads > before, "named binding has a fixed blitter fallback");
       menu->legend_keyboard = true;

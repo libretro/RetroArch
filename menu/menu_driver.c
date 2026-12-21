@@ -20042,10 +20042,11 @@ const uint8_t *menu_button_pixels(enum menu_button_symbol id)
    return id > MENU_SYMBOL_NONE && id < MENU_SYMBOL_KEY_ESC ? pixels[id - 1] : NULL;
 }
 
-/* The low byte selects the keyboard cap. The high byte selects a
- * numbered mouse. Mixed bindings leave two pixels between them. */
+/* Mixed bindings leave two pixels between adjacent symbols. */
 static unsigned menu_bind_width(unsigned id)
 {
+   if (id >= MENU_SYMBOL_AXIS_L_RIGHT)
+      return id < MENU_SYMBOL_AXIS_L2 ? 17 : 10;
    if (id >= MENU_SYMBOL_MOUSE_1)
       return 12;
    if (id >= MENU_SYMBOL_KEY_ESC)
@@ -20059,7 +20060,12 @@ static unsigned menu_bind_width(unsigned id)
 unsigned menu_bind_key_width(unsigned binding)
 {
    unsigned w = menu_bind_width(binding & 0xff);
-   return binding >> 8 ? (w ? w + 14 : 12) : w;
+   unsigned axis = binding >> 16;
+   if (binding & 0xff00)
+      w = w ? w + 14 : 12;
+   if (axis)
+      w += menu_bind_width(axis) + (w ? 2 : 0);
+   return w;
 }
 
 /* Ten scanlines shared by both software menus and fixed blitters. */
@@ -20067,7 +20073,44 @@ static unsigned menu_bind_pixels(unsigned id, uint32_t rows[10])
 {
    unsigned w = menu_bind_width(id);
    unsigned i;
-   if (id >= MENU_SYMBOL_MOUSE_1)
+   if (id == MENU_SYMBOL_AXIS_GENERIC)
+   {
+      static const uint16_t travel[10] = {
+         0, 0, 0x084, 0x102, 0x3ff, 0x102, 0x084, 0, 0, 0
+      };
+      for (i = 0; i < 10; i++)
+         rows[i] = travel[i];
+   }
+   else if (id >= MENU_SYMBOL_AXIS_L_RIGHT)
+   {
+      static const uint16_t stick[10] = {
+         0x078, 0x186, 0x102, 0x201, 0x201, 0x201, 0x201, 0x102, 0x186, 0x078
+      };
+      static const uint16_t trigger[10] = {
+         0x1fe, 0x201, 0x201, 0x201, 0x201, 0x201, 0x102, 0x102, 0x084, 0x078
+      };
+      static const uint8_t arrows[][6] = {
+         { 0x08, 0x04, 0x02, 0x3f, 0x02, 0x04 },
+         { 0x04, 0x08, 0x10, 0x3f, 0x10, 0x08 },
+         { 0x0c, 0x0c, 0x0c, 0x2d, 0x1e, 0x0c },
+         { 0x0c, 0x1e, 0x2d, 0x0c, 0x0c, 0x0c }
+      };
+      bool right = id >= MENU_SYMBOL_AXIS_R_RIGHT && id != MENU_SYMBOL_AXIS_L2;
+      const uint8_t *letter = menu_button_pixels((enum menu_button_symbol)
+            (MENU_SYMBOL_KEY_A + (right ? 'R' : 'L') - 'A'));
+      const uint16_t *body = id >= MENU_SYMBOL_AXIS_L2 ? trigger : stick;
+      for (i = 0; i < 10; i++)
+      {
+         unsigned row = body[i];
+         if (i >= 2 && i < 8)
+            row |= letter[i - 2] << 2;
+         if (id < MENU_SYMBOL_AXIS_L2)
+            row = (row << 7) | (i >= 2 && i < 8
+                  ? arrows[(id - MENU_SYMBOL_AXIS_L_RIGHT) & 3][i - 2] : 0);
+         rows[i] = row;
+      }
+   }
+   else if (id >= MENU_SYMBOL_MOUSE_1)
    {
       static const uint8_t mouse[10] = {
          0x1c, 0x22, 0x49, 0x49, 0x49, 0x7f, 0x41, 0x41, 0x22, 0x1c
@@ -20153,12 +20196,13 @@ static unsigned menu_bind_pixels(unsigned id, uint32_t rows[10])
 unsigned menu_bind_key_pixels(unsigned binding, uint64_t rows[10])
 {
    unsigned id = binding & 0xff;
-   unsigned mouse = binding >> 8;
+   unsigned mouse = (binding >> 8) & 0xff;
+   unsigned axis = binding >> 16;
    uint32_t mask[10];
    unsigned i, w;
    if (!binding)
       return 0;
-   w = menu_bind_pixels(id ? id : mouse, mask);
+   w = menu_bind_pixels(id ? id : (mouse ? mouse : axis), mask);
    for (i = 0; i < 10; i++)
       rows[i] = mask[i];
    if (id && mouse)
@@ -20167,6 +20211,13 @@ unsigned menu_bind_key_pixels(unsigned binding, uint64_t rows[10])
       for (i = 0; i < 10; i++)
          rows[i] |= (uint64_t)mask[i] << (w + 2);
       w += 14;
+   }
+   if (axis && (id || mouse))
+   {
+      unsigned width = menu_bind_pixels(axis, mask);
+      for (i = 0; i < 10; i++)
+         rows[i] |= (uint64_t)mask[i] << (w + 2);
+      w += width + 2;
    }
    return w;
 }
@@ -20953,6 +21004,31 @@ static const float menu_mouse_outline[][8] = {
    { 8, 48, 58, 48, 8, 55, 58, 55 }
 };
 
+static const float menu_axis_trigger[][8] = {
+   { 10, 3, 90, 3, 13, 12, 87, 12 },
+   { 90, 3, 100, 13, 87, 12, 91, 16 },
+   { 100, 13, 100, 49, 91, 16, 91, 47 },
+   { 100, 49, 78, 96, 91, 47, 72, 87 },
+   { 78, 96, 22, 96, 72, 87, 28, 87 },
+   { 22, 96, 0, 49, 28, 87, 9, 47 },
+   { 0, 49, 0, 13, 9, 47, 9, 16 },
+   { 0, 13, 10, 3, 9, 16, 13, 12 }
+};
+
+static const float menu_axis_travel[][8] = {
+   { 12, 45, 88, 45, 12, 55, 88, 55 },
+   { 0, 50, 25, 25, 14, 50, 32, 32 },
+   { 0, 50, 25, 75, 14, 50, 32, 68 },
+   { 100, 50, 75, 25, 86, 50, 68, 32 },
+   { 100, 50, 75, 75, 86, 50, 68, 68 }
+};
+
+static unsigned menu_axis_letter(unsigned id)
+{
+   return (id >= MENU_SYMBOL_AXIS_R_RIGHT && id != MENU_SYMBOL_AXIS_L2
+         ? 'R' : 'L') - 'A';
+}
+
 unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices)
 {
    const menu_button_glyph_t *hint = (const menu_button_glyph_t*)data;
@@ -20972,7 +21048,14 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
 
    if (!hint->strokes)
       return 0;
-   if (hint->id >= MENU_SYMBOL_MOUSE_1)
+   if (hint->id == MENU_SYMBOL_AXIS_GENERIC)
+      symbol = menu_axis_travel;
+   else if (hint->id >= MENU_SYMBOL_AXIS_L_RIGHT)
+   {
+      outline = hint->id >= MENU_SYMBOL_AXIS_L2 ? menu_axis_trigger : menu_button_ring;
+      symbol = outline;
+   }
+   else if (hint->id >= MENU_SYMBOL_MOUSE_1)
       symbol = menu_mouse_outline;
    else if (hint->id >= MENU_SYMBOL_KEY_ESC)
       symbol = outline = menu_wide_key_frame[(menu_bind_width(hint->id) - 13) / 5];
@@ -21080,7 +21163,42 @@ static void menu_bind_append(menu_button_batch_t *batch,
    g->width = VIDEO_SCALE_W(dims);
    g->height = VIDEO_SCALE_H(dims);
    batch->count++;
-   if (id >= MENU_SYMBOL_MOUSE_1)
+   if (id == MENU_SYMBOL_AXIS_GENERIC)
+   {
+      g->ring = 0;
+      g->strokes = ARRAY_SIZE(menu_axis_travel);
+   }
+   else if (id >= MENU_SYMBOL_AXIS_L_RIGHT)
+   {
+      menu_button_glyph_t *letter = &batch->glyphs[batch->count++];
+      g->ring = id >= MENU_SYMBOL_AXIS_L2
+            ? ARRAY_SIZE(menu_axis_trigger) : ARRAY_SIZE(menu_button_ring);
+      g->strokes = g->ring;
+      *letter = *g;
+      letter->id = MENU_SYMBOL_KEY_A + menu_axis_letter(id);
+      letter->ring = 0;
+      letter->strokes = menu_key_chars[letter->id - MENU_SYMBOL_KEY_A].count;
+      letter->size = height * 0.82f;
+      letter->x += height * 0.09f;
+      letter->y += height * 0.11f;
+      batch->vertices += letter->strokes * MENU_BUTTON_STROKE_VERTICES;
+      if (id < MENU_SYMBOL_AXIS_L2)
+      {
+         static const uint8_t directions[] = {
+            MENU_SYMBOL_KEY_RIGHT, MENU_SYMBOL_KEY_LEFT,
+            MENU_SYMBOL_KEY_DOWN, MENU_SYMBOL_KEY_UP
+         };
+         menu_button_glyph_t *arrow = &batch->glyphs[batch->count++];
+         *arrow = *g;
+         arrow->id = directions[(id - MENU_SYMBOL_AXIS_L_RIGHT) & 3];
+         arrow->ring = 0;
+         arrow->strokes = menu_button_shape(arrow->id)->count;
+         arrow->x += height * 0.85f;
+         arrow->y += height * 0.04f;
+         batch->vertices += arrow->strokes * MENU_BUTTON_STROKE_VERTICES;
+      }
+   }
+   else if (id >= MENU_SYMBOL_MOUSE_1)
    {
       menu_button_glyph_t *digit = &batch->glyphs[batch->count++];
       g->ring = 0;
@@ -21129,18 +21247,29 @@ void menu_bind_key_draw(gfx_display_t *display, void *userdata, unsigned dims,
 {
    menu_button_batch_t batch;
    unsigned id = binding & 0xff;
-   unsigned mouse = binding >> 8;
+   unsigned mouse = (binding >> 8) & 0xff;
+   unsigned axis = binding >> 16;
    if (!binding || !display || !display->dispctx || height <= 0)
       return;
    batch.count = batch.vertices = 0;
    gfx_display_blend_begin(display->dispctx, userdata);
+   if (axis)
+   {
+      menu_bind_append(&batch, display, userdata, dims, axis, x, center_y, height, color);
+      x += height * (menu_bind_width(axis) + 2) * 0.1f;
+   }
    if (mouse)
    {
       menu_bind_append(&batch, display, userdata, dims, mouse, x, center_y, height, color);
       x += height * 1.4f;
    }
    if (id)
+   {
+      /* A wide modifier can consume six slots including its frame. */
+      if (id >= MENU_SYMBOL_KEY_ESC && batch.count + 6 > ARRAY_SIZE(batch.glyphs))
+         menu_button_batch_flush(&batch, display, userdata, dims);
       menu_bind_append(&batch, display, userdata, dims, id, x, center_y, height, color);
+   }
    menu_button_batch_flush(&batch, display, userdata, dims);
    gfx_display_blend_end(display->dispctx, userdata);
 }

@@ -2603,6 +2603,44 @@ static void lane_settings_search(void)
       entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
       menu_entry_get_draw(&entry, i, &list);
       CHECK(entry.bind_key == MENU_SYMBOL_KEY_A + 7, "player one bind draws a keyboard H");
+      {
+         unsigned j, pad = settings->uints.input_joypad_index[0];
+         struct retro_keybind *profile = input_autoconf_bind_edit(0, 0);
+         struct retro_keybind backup[RARCH_ANALOG_BIND_LIST_END];
+         settings->uints.input_joypad_index[0] = 0;
+         memcpy(backup, profile, sizeof(backup));
+         for (j = 0; j < RARCH_ANALOG_BIND_LIST_END; j++)
+         {
+            profile[j].joykey  = NO_BTN;
+            profile[j].joyaxis = AXIS_NONE;
+         }
+         bind->joykey  = NO_BTN;
+         bind->joyaxis = AXIS_NEG(0);
+         profile[RARCH_ANALOG_RIGHT_Y_PLUS].joyaxis = AXIS_NEG(0);
+         menu_entry_get_draw(&entry, i, &list);
+         CHECK((entry.bind_key >> 16) == MENU_SYMBOL_AXIS_R_DOWN
+               && (entry.bind_key & 255) == MENU_SYMBOL_KEY_A + 7
+               && strstr(entry.value, "-0"), "inverted physical stick keeps sign and key");
+         profile[RARCH_ANALOG_LEFT_X_MINUS].joyaxis = AXIS_NEG(0);
+         menu_entry_get_draw(&entry, i, &list);
+         CHECK((entry.bind_key >> 16) == MENU_SYMBOL_AXIS_GENERIC,
+               "ambiguous axis has no guessed direction");
+         bind->joyaxis = AXIS_POS(4);
+         profile[RETRO_DEVICE_ID_JOYPAD_L2].joyaxis = AXIS_POS(4);
+         menu_entry_get_draw(&entry, i, &list);
+         CHECK((entry.bind_key >> 16) == MENU_SYMBOL_AXIS_L2, "physical left trigger");
+         bind->joykey = 16;
+         menu_entry_get_draw(&entry, i, &list);
+         CHECK(!(entry.bind_key >> 16), "explicit button takes precedence");
+         bind->joykey  = NO_BTN;
+         bind->joyaxis = AXIS_NONE;
+         profile[id].joyaxis = profile[RARCH_ANALOG_LEFT_Y_MINUS].joyaxis = AXIS_NEG(1);
+         menu_entry_get_draw(&entry, i, &list);
+         CHECK((entry.bind_key >> 16) == MENU_SYMBOL_AXIS_L_UP
+               && strstr(entry.value, "-1 (Auto)"), "automatic axis retains its source");
+         memcpy(profile, backup, sizeof(backup));
+         settings->uints.input_joypad_index[0] = pad;
+      }
       *bind = saved;
    }
    file_list_deinitialize(&list);

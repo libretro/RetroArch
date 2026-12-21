@@ -2177,8 +2177,35 @@ size_t menu_setting_string_repr(rarch_setting_t *setting,
    return 0;
 }
 
+/* Resolve the physical control, independent of the action being edited.
+ * Match the signed half-axis exactly: profiles can invert either stick. */
+static unsigned menu_setting_axis_symbol(unsigned pad, uint32_t axis)
+{
+   unsigned id, found = 0;
+   if (pad >= MAX_USERS)
+      return MENU_SYMBOL_AXIS_GENERIC;
+   for (id = RETRO_DEVICE_ID_JOYPAD_L2; id < RARCH_ANALOG_BIND_LIST_END; id++)
+   {
+      const struct retro_keybind *profile;
+      if (id == RETRO_DEVICE_ID_JOYPAD_L3 || id == RETRO_DEVICE_ID_JOYPAD_R3)
+         continue;
+      profile = input_autoconf_bind(pad, id);
+      if (profile->joykey != NO_BTN || profile->joyaxis != axis)
+         continue;
+      if (found)
+         return MENU_SYMBOL_AXIS_GENERIC;
+      if (id == RETRO_DEVICE_ID_JOYPAD_L2)
+         found = MENU_SYMBOL_AXIS_L2;
+      else if (id == RETRO_DEVICE_ID_JOYPAD_R2)
+         found = MENU_SYMBOL_AXIS_R2;
+      else
+         found = MENU_SYMBOL_AXIS_L_RIGHT + id - RARCH_ANALOG_LEFT_X_PLUS;
+   }
+   return found ? found : MENU_SYMBOL_AXIS_GENERIC;
+}
+
 static size_t menu_setting_bind_repr(rarch_setting_t *setting,
-      char *s, size_t len, uint16_t *key)
+      char *s, size_t len, uint32_t *key)
 {
    size_t _len;
    struct retro_keybind rest;
@@ -2218,6 +2245,15 @@ static size_t menu_setting_bind_repr(rarch_setting_t *setting,
    }
    auto_bind    = (const struct retro_keybind*)
       input_config_get_bind_auto(index_offset, id);
+   if (key && keybind->joykey == NO_BTN)
+   {
+      /* Mirror the button-before-axis precedence of the text formatter. */
+      const struct retro_keybind *source = keybind->joyaxis != AXIS_NONE
+            ? keybind : auto_bind;
+      if (source && source->joykey == NO_BTN && source->joyaxis != AXIS_NONE)
+         *key |= menu_setting_axis_symbol(settings->uints.input_joypad_index[index_offset],
+               source->joyaxis) << 16;
+   }
    _len         = input_config_get_bind_string(settings, s, keybind,
          auto_bind, input_config_bind_names(index_offset, id),
          input_autoconf_bind_names(index_offset, id), true, len);
@@ -2244,7 +2280,7 @@ static size_t setting_get_string_representation_st_bind(rarch_setting_t *setting
 }
 
 /* Leave accessibility, search and nonstandard value callbacks textual. */
-bool menu_setting_bind_draw(rarch_setting_t *setting, char *s, size_t len, uint16_t *key)
+bool menu_setting_bind_draw(rarch_setting_t *setting, char *s, size_t len, uint32_t *key)
 {
    if (setting->actions->repr != setting_get_string_representation_st_bind)
       return false;

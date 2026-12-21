@@ -138,7 +138,7 @@ typedef struct menu_entry
    uint8_t flags;
    bool file_metadata;
    uint8_t dropdown_count;
-   uint16_t bind_key; /* Draw-only keyboard (low byte) and mouse (high byte). */
+   uint32_t bind_key; /* Draw-only symbol bytes: keyboard, mouse, axis. */
    enum msg_hash_enums dropdown_id;
    unsigned dropdown_value;
    char sublabel[MENU_LABEL_MAX_LENGTH];
