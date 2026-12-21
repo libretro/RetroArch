@@ -106,6 +106,11 @@ struct config_entry_list *config_get_entry(const config_file_t *conf,
 {
    return NULL;
 }
+struct config_entry_list *config_get_entry_len(const config_file_t *conf,
+      const char *key, size_t key_len)
+{
+   return NULL;
+}
 bool config_get_float(config_file_t *conf, const char *entry, float *in)
 {
    return false;

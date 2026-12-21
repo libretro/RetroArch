@@ -769,7 +769,8 @@ static config_file_t *input_autoconfigure_index_try(
          size_t device_len;
 
          index_key[key_len - 1] = (char)('0' + i);
-         if (     !(entry = config_get_entry(index_conf, index_key))
+         if (     !(entry = config_get_entry_len(index_conf, index_key,
+                        (size_t)key_len))
                || !entry->value)
             continue;
 
