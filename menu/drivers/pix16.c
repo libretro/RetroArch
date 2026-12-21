@@ -14182,66 +14182,93 @@ static void pix16_navigation_set(void *data, bool scroll)
  * RUN / LOAD SAVE window
  * ------------------------------------------------------------------ */
 
-/* Newest save state in one folder for a content name; updates *best */
-static void pix16_scan_states(const char *dir, const char *name,
-      int *slot, time_t *best)
+struct pix16_state_search
 {
-   struct string_list *files;
-   size_t i, nlen = strlen(name);
+   const char *name;
+   char *path;
+   size_t name_len;
+   size_t prefix;
+   time_t best;
+   int slot;
+};
 
-   if (string_is_empty(dir) || !path_is_directory(dir))
-      return;
-   if (!(files = dir_list_new(dir, NULL, false, false, false, false)))
-      return;
-
-   for (i = 0; i < files->size; i++)
-   {
-      const char *full = files->elems[i].data;
-      const char *base = path_basename(full);
-      const char *suf;
-      struct stat st;
-      int this_slot;
-
-      if (!base || strncmp(base, name, nlen) || strncmp(base + nlen, ".state", 6))
-         continue;
-      suf = base + nlen + 6;
-      if (*suf == '\0')
-         this_slot = 0;                       /* name.state  -> slot 0 */
-      else if (string_is_equal(suf, ".auto"))
-         this_slot = -1;                      /* name.state.auto */
-      else
-      {
-         char *end = NULL;
-         long v    = strtol(suf, &end, 10);   /* name.stateN -> slot N */
-         if (!end || *end || v < 0 || v > 999)
-            continue;
-         this_slot = (int)v;
-      }
-      if (stat(full, &st) != 0)
-         continue;
-      if (*slot == PIX16_SLOT_NONE || st.st_mtime > *best)
-      {
-         *slot = this_slot;
-         *best = st.st_mtime;
-      }
-   }
-   string_list_free(files);
+static bool pix16_state_path(struct pix16_state_search *search, const char *entry)
+{
+   size_t room = PATH_MAX_LENGTH - search->prefix;
+   return strlcpy(search->path + search->prefix, entry, room) < room;
 }
 
-/* The same, in every sub-folder of dir (per-core state folders) */
-static void pix16_scan_state_subdirs(const char *dir, const char *name,
-      int *slot, time_t *best)
+static bool pix16_visit_state(void *ctx, const char *entry, int type)
 {
-   struct string_list *entries;
-   size_t i;
+   struct pix16_state_search *search = (struct pix16_state_search*)ctx;
+   const char *base, *suffix;
+   struct stat st;
+   int slot;
+   (void)type;
+
+   if (!pix16_state_path(search, entry))
+      return true;
+   base = path_basename(search->path);
+   if (strncmp(base, search->name, search->name_len) ||
+         strncmp(base + search->name_len, ".state", 6))
+      return true;
+   suffix = base + search->name_len + 6;
+   if (!*suffix)
+      slot = 0;
+   else if (string_is_equal(suffix, ".auto"))
+      slot = -1;
+   else
+   {
+      char *end;
+      long v = strtol(suffix, &end, 10);
+      if (*end || v < 0 || v > 999)
+         return true;
+      slot = (int)v;
+   }
+   if (stat(search->path, &st) == 0 &&
+         (search->slot == PIX16_SLOT_NONE || st.st_mtime > search->best))
+   {
+      search->slot = slot;
+      search->best = st.st_mtime;
+   }
+   return true;
+}
+
+static void pix16_scan_states(struct pix16_state_search *search,
+      const char *dir, bool subdirs);
+
+static bool pix16_visit_state_subdir(void *ctx, const char *entry, int type)
+{
+   struct pix16_state_search *search = (struct pix16_state_search*)ctx;
+   (void)type;
+   if (pix16_state_path(search, entry))
+      pix16_scan_states(search, search->path, false);
+   return true;
+}
+
+static void pix16_scan_states(struct pix16_state_search *search,
+      const char *dir, bool subdirs)
+{
+   dir_list_iter_t *iter;
+   size_t saved_prefix = search->prefix;
+   size_t len;
    if (string_is_empty(dir) || !path_is_directory(dir))
       return;
-   if (!(entries = dir_list_new(dir, NULL, true, false, false, false)))
+   len = strlen(dir);
+   if (len >= PATH_MAX_LENGTH)
       return;
-   for (i = 0; i < entries->size; i++)
-      if (path_is_directory(entries->elems[i].data))
-         pix16_scan_states(entries->elems[i].data, name, slot, best);
-   string_list_free(entries);
+   iter = dir_list_iter_new_sink(dir, NULL, subdirs, false, false,
+         subdirs ? pix16_visit_state_subdir : pix16_visit_state, search);
+   if (!iter)
+      return;
+   if (dir != search->path)
+      memcpy(search->path, dir, len);
+   if (dir[len - 1] != '/' && dir[len - 1] != '\\')
+      search->path[len++] = '/';
+   search->prefix = len;
+   dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   search->prefix = saved_prefix;
 }
 
 /* Most recently written save state for a playlist entry, following
@@ -14253,16 +14280,15 @@ static int pix16_find_last_state(const struct playlist_entry *e)
    char content_dir_name[NAME_MAX_LENGTH];
    const char *core_name = NULL;
    core_info_t *core_info = NULL;
-   int slot               = PIX16_SLOT_NONE;
-   time_t best            = 0;
+   struct pix16_state_search search = {0};
    char *hash, *content, *base_dir, *dir, *dir2;
    char *buf;
 
    if (!e || string_is_empty(e->path))
-      return slot;
+      return PIX16_SLOT_NONE;
    /* four path buffers: too big for the stack */
    if (!(buf = (char*)malloc(4 * PATH_MAX_LENGTH)))
-      return slot;
+      return PIX16_SLOT_NONE;
    content  = buf;
    base_dir = buf + PATH_MAX_LENGTH;
    dir      = buf + 2 * PATH_MAX_LENGTH;
@@ -14294,34 +14320,40 @@ static int pix16_find_last_state(const struct playlist_entry *e)
 
    /* the plain folder, plus the per-content-folder and per-core
     * sub-folders RetroArch may be sorting states into */
-   pix16_scan_states(base_dir, name, &slot, &best);
+   /* The content path is no longer needed. Reuse its buffer for entries
+    * throughout the scan, including the one level of per-core folders. */
+   search.path = content;
+   search.name = name;
+   search.name_len = strlen(name);
+   search.slot = PIX16_SLOT_NONE;
+   pix16_scan_states(&search, base_dir, false);
    if (*content_dir_name)
    {
       fill_pathname_join_special(dir, base_dir, content_dir_name, PATH_MAX_LENGTH);
-      pix16_scan_states(dir, name, &slot, &best);
+      pix16_scan_states(&search, dir, false);
       if (core_name)
       {
          fill_pathname_join_special(dir2, dir, core_name, PATH_MAX_LENGTH);
-         pix16_scan_states(dir2, name, &slot, &best);
+         pix16_scan_states(&search, dir2, false);
       }
    }
    if (core_name)
    {
       fill_pathname_join_special(dir, base_dir, core_name, PATH_MAX_LENGTH);
-      pix16_scan_states(dir, name, &slot, &best);
+      pix16_scan_states(&search, dir, false);
    }
    else
    {
       /* core unknown (no core info file): look in every core folder */
-      pix16_scan_state_subdirs(base_dir, name, &slot, &best);
+      pix16_scan_states(&search, base_dir, true);
       if (*content_dir_name)
       {
          fill_pathname_join_special(dir, base_dir, content_dir_name, PATH_MAX_LENGTH);
-         pix16_scan_state_subdirs(dir, name, &slot, &best);
+         pix16_scan_states(&search, dir, true);
       }
    }
    free(buf);
-   return slot;
+   return search.slot;
 }
 
 /* Opens the window for the game at list index idx */
