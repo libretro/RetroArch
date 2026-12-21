@@ -283,6 +283,8 @@ void rjsonwriter_rawf(rjsonwriter_t *writer, const char *fmt, ...);
  * Special and control characters are automatically escaped.
  * If NULL is passed an empty string will be written (not JSON null). */
 void rjsonwriter_add_string(rjsonwriter_t *writer, const char *value);
+/* Write escaped string contents without the enclosing quotes. */
+void rjsonwriter_raw_string_len(rjsonwriter_t *writer, const char *value, int len);
 void rjsonwriter_add_string_len(rjsonwriter_t *writer, const char *value, int len);
 
 void rjsonwriter_add_double(rjsonwriter_t *writer, double value);

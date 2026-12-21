@@ -165,6 +165,14 @@ static char *core_info_last_dir_cores   = NULL;
 static bool core_info_last_show_hidden  = false;
 static bool core_info_last_enable_cache = false;
 
+static void core_info_split_notes(core_info_t *info)
+{
+   char *p = info->notes;
+   info->notes_size = p ? strlen(p) : 0;
+   while (p && (p = strchr(p, '|')))
+      *p++ = '\0';
+}
+
 #ifdef HAVE_CORE_INFO_CACHE
 /* JSON Handlers START */
 
@@ -261,7 +269,6 @@ static bool CCJSONObjectMemberHandler(void *context,
                            && !memcmp(pValue, "notes", sizeof("notes") - 1))
                      {
                         pCtx->current_string_val      = &pCtx->core_info->notes;
-                        pCtx->current_string_list_val = &pCtx->core_info->note_list;
                      }
                      break;
                   case 'p':
@@ -361,6 +368,8 @@ static bool CCJSONStringHandler(void *context,
       if (*pCtx->current_string_val)
          free(*pCtx->current_string_val);
       *pCtx->current_string_val = strdup(pValue);
+      if (pCtx->core_info && pCtx->current_string_val == &pCtx->core_info->notes)
+         core_info_split_notes(pCtx->core_info);
 
       /* No list for a value strdup could not hold; readers
        * tolerate a missing one */
@@ -595,8 +604,8 @@ static void core_info_transfer(core_info_t *src, core_info_t *dst)
    dst->databases_list            = src->databases_list;
    src->databases_list            = NULL;
 
-   dst->note_list                 = src->note_list;
-   src->note_list                 = NULL;
+   dst->notes_size                = src->notes_size;
+   src->notes_size                = 0;
 
    dst->firmware                  = src->firmware;
    dst->firmware_count            = src->firmware_count;
@@ -1019,7 +1028,23 @@ static bool core_info_cache_write(const core_info_t *items, size_t count,
       rjsonwriter_add_spaces(writer, 6);
       rjsonwriter_add_string(writer, "notes");
       rjsonwriter_raw(writer, ": ", 2);
-      rjsonwriter_add_string(writer, info->notes);
+      {
+         size_t pos = 0;
+         rjsonwriter_raw(writer, "\"", 1);
+         while (pos < info->notes_size)
+         {
+            const char *note = info->notes + pos;
+            size_t len = strlen(note);
+            rjsonwriter_raw_string_len(writer, note, (int)len);
+            pos += len;
+            if (pos < info->notes_size)
+            {
+               rjsonwriter_raw(writer, "|", 1);
+               pos++;
+            }
+         }
+         rjsonwriter_raw(writer, "\"", 1);
+      }
       rjsonwriter_raw(writer, ",\n", 2);
 
       rjsonwriter_add_spaces(writer, 6);
@@ -1663,12 +1688,7 @@ static void core_info_parse_config_file(
 
    info->notes = config_take_string(conf, "notes");
 
-   if (info->notes)
-   {
-
-      info->note_list =
-            string_split_packed(info->notes, "|");
-   }
+   core_info_split_notes(info);
 
    info->required_hw_api = config_take_string(conf, "required_hw_api");
 
@@ -1964,7 +1984,6 @@ static void core_info_free(core_info_t* info)
    free(info->notes);
    free(info->required_hw_api);
    free(info->description);
-   string_list_free(info->note_list);
    string_list_free(info->databases_list);
 
    for (i = 0; i < info->firmware_count; i++)

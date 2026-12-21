@@ -2865,11 +2865,12 @@ void menu_displaylist_filebrowser_poll(void)
 
 /* Return the checksum text in the original note. Keep the existing
  * filename limit and leave notes beginning with the marker standalone. */
-static VIDEO_NOINLINE const char *menu_core_info_md5(const struct string_list *notes,
+static VIDEO_NOINLINE const char *menu_core_info_md5(const core_info_t *info,
       const char *desc, uint8_t *hidden, char *name)
 {
    size_t i;
    const char *base;
+   const char *note = NULL;
    for (i = 0; i < 63 && desc[i]; i++)
    {
       if (desc[i] == ' ' && (desc[i + 1] == '(' || desc[i + 1] == '|'))
@@ -2878,9 +2879,8 @@ static VIDEO_NOINLINE const char *menu_core_info_md5(const struct string_list *n
    }
    name[i] = '\0';
    base = path_basename(name);
-   for (i = 0; i < notes->size; i++)
+   for (i = 0; (note = core_info_next_note(info, note)); i++)
    {
-      const char *note = notes->elems[i].data;
       const char *marker;
       if (!strstr(note, base) || !(marker = strstr(note, "(md5)")))
          continue;
@@ -3138,7 +3138,6 @@ static int menu_displaylist_parse_core_info(
          const char *missing_required = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MISSING_REQUIRED);
          const char *present_optional = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PRESENT_OPTIONAL);
          const char *present_required = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PRESENT_REQUIRED);
-         const struct string_list *notes = core_info->notes ? core_info->note_list : NULL;
          bool sublabels = settings->bools.menu_show_sublabels;
          size_t __len;
 
@@ -3218,9 +3217,14 @@ static int menu_displaylist_parse_core_info(
          /* The path row has copied its description. Reuse that space
           * for one bit per note and leave oversized lists standalone
           * if a larger map cannot be allocated. */
-         if (notes)
+         if (core_info->notes_size)
          {
-            size_t bytes = (notes->size + 7) / 8;
+            const char *note = NULL;
+            size_t count = 0;
+            size_t bytes;
+            while ((note = core_info_next_note(core_info, note)))
+               count++;
+            bytes = (count + 7) / 8;
             if (bytes <= sizeof(tmp_desc))
                hidden = (uint8_t*)memset(tmp_desc, 0, bytes);
             else
@@ -3234,7 +3238,7 @@ static int menu_displaylist_parse_core_info(
             if (!desc)
                continue;
 
-            checksum = hidden ? menu_core_info_md5(notes, desc, hidden, tmp) : NULL;
+            checksum = hidden ? menu_core_info_md5(core_info, desc, hidden, tmp) : NULL;
             snprintf(tmp, sizeof(tmp), "%s %s",
                   core_info->firmware[i].missing
                         ? (core_info->firmware[i].optional ? missing_optional : missing_required)
@@ -3259,15 +3263,15 @@ static int menu_displaylist_parse_core_info(
       free(long_path);
    }
 
-   if (core_info->notes && core_info->note_list)
+   if (core_info->notes_size)
    {
-      for (i = 0; i < core_info->note_list->size; i++)
+      const char *note = NULL;
+      for (i = 0; (note = core_info_next_note(core_info, note)); i++)
       {
          if (hidden && BIT_GET(hidden, i))
             continue;
 
-         strlcpy(tmp,
-               core_info->note_list->elems[i].data, sizeof(tmp));
+         strlcpy(tmp, note, sizeof(tmp));
          count += menu_entries_append_info(list, tmp,
                MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
       }

@@ -1199,10 +1199,9 @@ string_end:
    rjsonwriter_raw(writer, "\"", 1);
 }
 
-void rjsonwriter_add_string_len(rjsonwriter_t *writer, const char *value, int len)
+void rjsonwriter_raw_string_len(rjsonwriter_t *writer, const char *value, int len)
 {
    const char *p = (const char*)value, *raw = p, *end = p + len;
-   rjsonwriter_raw(writer, "\"", 1);
    while (p != end)
    {
       unsigned char c = (unsigned char)*p++;
@@ -1216,6 +1215,12 @@ void rjsonwriter_add_string_len(rjsonwriter_t *writer, const char *value, int le
    }
    if (raw != end)
       rjsonwriter_raw(writer, raw, (int)(end - raw));
+}
+
+void rjsonwriter_add_string_len(rjsonwriter_t *writer, const char *value, int len)
+{
+   rjsonwriter_raw(writer, "\"", 1);
+   rjsonwriter_raw_string_len(writer, value, len);
    rjsonwriter_raw(writer, "\"", 1);
 }
 

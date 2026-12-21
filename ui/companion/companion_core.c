@@ -3674,11 +3674,12 @@ bool companion_core_core_info_rows(
       }
    }
 
-   if (core_info->notes && core_info->note_list)
+   if (core_info->notes_size)
    {
-      for (i = 0; i < core_info->note_list->size; i++)
+      const char *note = NULL;
+      while ((note = core_info_next_note(core_info, note)))
          cc_info_append_row(keys, values,
-               "", core_info->note_list->elems[i].data,
+               "", note,
                COMPANION_CORE_INFO_ROW_NOTE_NO_KEY);
    }
 

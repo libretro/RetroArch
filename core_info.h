@@ -104,7 +104,7 @@ typedef struct
    char *required_hw_api;
    char *description;
    struct string_list *databases_list;
-   struct string_list *note_list;
+   size_t notes_size; /* notes with the pipe separators replaced by NUL */
    core_info_firmware_t *firmware;
    core_file_id_t core_file_id; /* ptr alignment */
    size_t firmware_count;
@@ -282,6 +282,20 @@ bool core_info_core_file_id_is_equal(const char *core_path_a, const char *core_p
  * next time that core info is initialised with
  * caching enabled */
 bool core_info_cache_force_refresh(const char *path_info);
+
+static INLINE const char *core_info_next_note(const core_info_t *info,
+      const char *previous)
+{
+   const char *p;
+   const char *end;
+   if (!info->notes)
+      return NULL;
+   p = previous ? previous + strlen(previous) + 1 : info->notes;
+   end = info->notes + info->notes_size;
+   while (p < end && !*p)
+      p++;
+   return p < end ? p : NULL;
+}
 
 /* Each token borrows a span of the pipe-delimited metadata string. */
 static INLINE const char *core_info_next_token(const char **cursor, size_t *len)
