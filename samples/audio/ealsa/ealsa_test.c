@@ -141,6 +141,31 @@ int main(void)
       drv->free(h);
    config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_FLOAT;
 
+   {
+      static const char *const rejected[] = {
+         ",1", "0,bad", "0,0extra", "0,0,1", "4294967296,0", "bogus"
+      };
+      static const char *const accepted[] = {
+         NULL, "", "default", "0", "0,", ",0", "0,0"
+      };
+      caps_default(&c);
+      ealsa_mock_reset(&c);
+      for (i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++)
+      {
+         h = drv->init(rejected[i], 48000, 64, &new_rate);
+         CHECK(!h, "selector '%s' opened the mock 0,0 device", rejected[i]);
+         if (h)
+            drv->free(h);
+      }
+      for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); i++)
+      {
+         h = drv->init(accepted[i], 48000, 64, &new_rate);
+         CHECK(h, "valid default-device selector failed");
+         if (h)
+            drv->free(h);
+      }
+   }
+
    printf("   a cooperative card: the asked-for rate, float, stereo\n");
    caps_default(&c);
    ealsa_mock_reset(&c);

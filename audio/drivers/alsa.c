@@ -2287,6 +2287,23 @@ static void tinyalsa_free(void *data)
    free(ea);
 }
 
+/* An omitted component selects index zero. */
+static bool ealsa_parse_index(const char **cursor, unsigned *index)
+{
+   const char *p = *cursor;
+   unsigned value = 0;
+   while (*p >= '0' && *p <= '9')
+   {
+      unsigned digit = (unsigned)(*p++ - '0');
+      if (value > (UINT_MAX - digit) / 10)
+         return false;
+      value = value * 10 + digit;
+   }
+   *index = value;
+   *cursor = p;
+   return true;
+}
+
 static void *tinyalsa_init(const char *devicestr, unsigned rate,
       unsigned latency,  unsigned *new_rate)
 {
@@ -2301,21 +2318,19 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
    ea->fd = -1;
 
    /* "<card>,<device>", either part optional. */
-   if (devicestr)
+   if (devicestr && strcmp(devicestr, "default") != 0)
    {
-      char *endp;
-      unsigned long v = strtoul(devicestr, &endp, 10);
-      if (endp != devicestr)
+      const char *p = devicestr;
+      if (!ealsa_parse_index(&p, &card))
+         goto invalid_device;
+      if (*p == ',')
       {
-         card = (unsigned)v;
-         if (*endp == ',')
-         {
-            const char *p = endp + 1;
-            v = strtoul(p, &endp, 10);
-            if (endp != p)
-               device = (unsigned)v;
-         }
+         p++;
+         if (!ealsa_parse_index(&p, &device))
+            goto invalid_device;
       }
+      if (*p)
+         goto invalid_device;
    }
 
    snprintf(path, sizeof(path), "/dev/snd/pcmC%uD%up", card, device);
@@ -2439,6 +2454,8 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
    RARCH_LOG("[TINYALSA] Can pause: %s.\n", ea->can_pause ? "yes" : "no");
    return ea;
 
+invalid_device:
+   RARCH_ERR("[TINYALSA] Invalid device selector \"%s\"; expected card,device.\n", devicestr);
 error:
    tinyalsa_free(ea);
    return NULL;
