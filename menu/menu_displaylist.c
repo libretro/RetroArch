@@ -9695,30 +9695,31 @@ static int menu_displaylist_parse_input_description_kbd_list(
    /* Loop over keyboard keys */
    for (i = 0; i < RARCH_MAX_KEYS; i++)
    {
-      size_t _len;
       char input_description[NAME_MAX_LENGTH];
-      char *row;
+      char *row             = rows ? rows : input_description;
       unsigned key_id       = key_descriptors[i].key;
       const char *key_label = key_descriptors[i].desc;
 
-      if (!key_label || !*key_label)
+      if (!*key_label)
          continue;
 
-      row = rows ? rows : input_description;
       if (key_id == RETROK_FIRST)
-         _len = strlcpy_lit(row, RARCH_NO_BIND, sizeof(input_description));
+         row = menu_displaylist_lend.no_bind;
       else if (prefix_len)
       {
          memcpy(row, format, prefix_len);
          /* The prefix check guarantees room for the full, terminated
           * descriptor. Advance past its padding without a length scan. */
          memcpy(row + prefix_len, key_label, sizeof(key_descriptors[i].desc));
-         _len = prefix_len + sizeof(key_descriptors[i].desc) - 1;
+         if (rows)
+            rows += prefix_len + sizeof(key_descriptors[i].desc);
       }
       else
-         _len = snprintf(row, sizeof(input_description), format, key_label);
-      if (rows)
-         rows += _len < sizeof(input_description) ? _len + 1 : sizeof(input_description);
+      {
+         size_t len = snprintf(row, sizeof(input_description), format, key_label);
+         if (rows)
+            rows += len < sizeof(input_description) ? len + 1 : sizeof(input_description);
+      }
 
       /* Add menu entry */
       count += menu_entries_append_dropdown(info_list, row, entry_lbl_row,
