@@ -213,6 +213,27 @@ def button_geometry(name, width, height):
             [(0.3125, 0.393), (0.6875, 0.393), (0.5, 0.241)],
             [(0.422, 0.359), (0.578, 0.359), (0.5, 0.296)],
         ]
+        # Blend the diagonal into the straight side on both edges of the
+        # stripe. Keep the two triangular direction marks angular.
+        for index in (0, 1):
+            plate = loops[index]
+            joined = []
+            for i, (x, y) in enumerate(plate):
+                if i not in (2, 4):
+                    joined.append((x, y))
+                    continue
+                prev, after = plate[i - 1], plate[(i + 1) % len(plate)]
+                start = (x + 0.10 * (prev[0] - x), y + 0.10 * (prev[1] - y))
+                end = (x + 0.10 * (after[0] - x), y + 0.10 * (after[1] - y))
+                for j in range(9):
+                    t = j / 8
+                    joined.append(
+                        tuple(
+                            (1 - t) ** 2 * a + 2 * t * (1 - t) * b + t * t * c
+                            for a, b, c in zip(start, (x, y), end)
+                        )
+                    )
+            loops[index] = joined
         paths = list(map(orient, loops))
         return [paths[0]], paths
     if not name.startswith("button_"):
@@ -431,7 +452,10 @@ def main():
                     assert all(0 <= v <= 4095 for v in coords)
                     if coords not in offsets:
                         offsets[coords] = len(points)
-                        points.extend((len(loop), *coords))
+                        assert len(loop) < 256
+                        points.append(len(loop))
+                        for x, y in zip(coords[::2], coords[1::2]):
+                            points.extend((x >> 4, ((x & 15) << 4) | (y >> 8), y & 255))
                     recipe.append(offsets[coords])
                 recipe.append(65535)
             print(
@@ -443,7 +467,7 @@ def main():
             if name == "menu_hamburger":
                 controls.append((name + "_inverted", name, width, height, "true"))
     assert len(points) < 65535
-    print("static const uint16_t contour_points[] = {")
+    print("static const uint8_t contour_points[] = {")
     for start in range(0, len(points), 16):
         print("   " + ", ".join(map(str, points[start : start + 16])) + ",")
     print("};\nstatic const struct overlay_contour_art controls[] = {")

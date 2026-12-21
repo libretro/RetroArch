@@ -13,7 +13,7 @@
 #include <string.h>
 #include <formats/image.h>
 
-/* Each contour starts with a vertex count followed by (x,y) pairs in
+/* One byte counts the vertices. Each three-byte pair packs x:y as 12:12 in
  * 1/4095 of the control's size. Recipes index shared contours; 65535 ends a layer. */
 struct overlay_contour_art
 {
@@ -24,33 +24,37 @@ struct overlay_contour_art
 };
 
 #include "overlay_v2_contours.inc"
-/* Each pixel temporarily stores the crossing bits of its four samples.
+/* Each pixel temporarily stores the crossing bits of its 4x4 samples.
  * Mark only the scanlines spanned by an edge, then resolve in place. */
 static const uint16_t *overlay_art_edges(const uint16_t *recipe,
       uint32_t *pixels, unsigned width, unsigned height, unsigned bit)
 {
    while (*recipe != 65535)
    {
-      const uint16_t *p = contour_points + *recipe++;
+      const uint8_t *p = contour_points + *recipe++;
       unsigned n = *p++;
-      const uint16_t *prev = p + (n - 1) * 2;
-      for (; n; n--, p += 2)
+      const uint8_t *prev = p + (n - 1) * 3;
+      for (; n; n--, p += 3)
       {
-         const uint16_t *lo = prev[1] < p[1] ? prev : p;
-         const uint16_t *hi = lo == p ? prev : p;
-         int y0 = lo[1] * height * 4;
-         int y1 = hi[1] * height * 4;
+         unsigned prev_y = ((prev[1] & 15) << 8) | prev[2];
+         unsigned next_y = ((p[1] & 15) << 8) | p[2];
+         const uint8_t *lo = prev_y < next_y ? prev : p;
+         const uint8_t *hi = lo == p ? prev : p;
+         int x0 = (lo[0] << 4) | (lo[1] >> 4);
+         int x1 = (hi[0] << 4) | (hi[1] >> 4);
+         int y0 = (lo == prev ? prev_y : next_y) * height * 8;
+         int y1 = (lo == prev ? next_y : prev_y) * height * 8;
          unsigned first = (y0 + 4094) / 8190;
          unsigned end   = (y1 + 4094) / 8190;
          unsigned j;
          for (j = first; j < end; j++)
          {
             float t = (float)((int)(j * 8190 + 4095) - y0) / (y1 - y0);
-            float x = lo[0] + t * (hi[0] - lo[0]);
-            unsigned k = (unsigned)(x * (width * 2.0f / 4095.0f) + 0.5f);
-            if (k < width * 2)
-               pixels[(j >> 1) * width + (k >> 1)] ^=
-                     bit << ((j & 1) * 4 + (k & 1) * 2);
+            float x = x0 + t * (x1 - x0);
+            unsigned k = (unsigned)(x * (width * 4.0f / 4095.0f) + 0.5f);
+            if (k < width * 4)
+               pixels[(j >> 2) * width + (k >> 2)] ^=
+                     bit << ((j & 3) * 8 + (k & 3) * 2);
          }
          prev = p;
       }
@@ -59,9 +63,10 @@ static const uint16_t *overlay_art_edges(const uint16_t *recipe,
 }
 
 static bool overlay_art_contours(struct texture_image *image,
-      const struct overlay_contour_art *art, const struct overlay_v2_style *style)
+      const struct overlay_contour_art *art, const struct overlay_v2_style *style,
+      unsigned width, unsigned height)
 {
-   unsigned y, width = art->width, height = art->height;
+   unsigned y;
    const uint16_t *recipe;
    uint32_t fill = style->fill;
    uint32_t ink = style->stroke;
@@ -82,24 +87,32 @@ static bool overlay_art_contours(struct texture_image *image,
       for (x = 0; x < width; x++)
       {
          unsigned marks = row[x];
-         unsigned left = state ^ (marks & 0x33);
-         unsigned right = left ^ ((marks >> 2) & 0x33);
-         unsigned k = (!!(left & 2) + !!(left & 32)
-               + !!(right & 2) + !!(right & 32)) * (ink & 255);
-         unsigned f = (((left & 3) == 1) + ((left >> 4) == 1)
-               + ((right & 3) == 1) + ((right >> 4) == 1)) * (fill & 255);
-         unsigned a = f + k;
-         state = right;
-         if (!marks && state == 0x11)
-            row[x] = solid_fill;
-         else if (!marks && (state & 0x22) == 0x22)
-            row[x] = solid_ink;
-         else if (a)
+         unsigned f = 0, k = 0, a, sample;
+         if (!marks && (state == 0 || state == 0x01010101u
+                  || (state & 0x02020202u) == 0x02020202u))
+         {
+            row[x] = !state ? 0 : state == 0x01010101u ? solid_fill : solid_ink;
+            continue;
+         }
+         /* Each byte tracks one subpixel row. Count four rows together. */
+         for (sample = 0; sample < 4; sample++, marks >>= 2)
+         {
+            unsigned ink_rows, fill_rows;
+            state ^= marks & 0x03030303u;
+            ink_rows = (state >> 1) & 0x01010101u;
+            fill_rows = state & ~ink_rows & 0x01010101u;
+            k += (ink_rows * 0x01010101u) >> 24;
+            f += (fill_rows * 0x01010101u) >> 24;
+         }
+         k *= ink & 255;
+         f *= fill & 255;
+         a = f + k;
+         if (a)
          {
             unsigned r = (f * (fill >> 24) + k * (ink >> 24)) / a;
             unsigned g = (f * ((fill >> 16) & 255) + k * ((ink >> 16) & 255)) / a;
             unsigned b = (f * ((fill >> 8) & 255) + k * ((ink >> 8) & 255)) / a;
-            row[x] = ((uint32_t)((a + 2) / 4) << 24) | (r << rs) | (g << 8) | (b << bs);
+            row[x] = ((uint32_t)((a + 8) / 16) << 24) | (r << rs) | (g << 8) | (b << bs);
          }
          else
             row[x] = 0;
@@ -219,14 +232,15 @@ static bool overlay_art_inside(int x, int y, int extent, int flat)
    return x * x + y * y <= radius * radius;
 }
 
-bool input_overlay_v2_render_art(struct texture_image *image, const char *name)
+bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *name,
+      unsigned width, unsigned height)
 {
    struct overlay_v2_style style;
    unsigned x, y;
    int flat, inner;
    unsigned rs = image->supports_rgba ? 0 : 16;
    unsigned bs = 16 - rs;
-   if (!name)
+   if (!name || width > 4096 || height > 4096 || ((width == 0) != (height == 0)))
       return false;
    if (!strncmp(name, "@shape/", 7))
       name += 7;
@@ -236,28 +250,31 @@ bool input_overlay_v2_render_art(struct texture_image *image, const char *name)
       size_t i;
       for (i = 0; i < sizeof(controls) / sizeof(controls[0]); i++)
          if (!strcmp(controls[i].name, style.kind))
-            return overlay_art_contours(image, &controls[i], &style);
+            return overlay_art_contours(image, &controls[i], &style,
+                  width ? width : controls[i].width, height ? height : controls[i].height);
    }
    flat = !strcmp(style.kind, "square") ? 240
       : (!strcmp(style.kind, "rounded-rect") ? 175 : 0);
    inner = 240 - (int)((style.width * 512 + 50) / 100);
-   image->pixels = (uint32_t*)malloc(128 * 128 * sizeof(*image->pixels));
+   if (!width)
+      width = height = 128;
+   image->pixels = (uint32_t*)malloc(width * height * sizeof(*image->pixels));
    if (!image->pixels)
       return false;
-   for (y = 0; y < 128; y++)
-      for (x = 0; x < 128; x++)
+   for (y = 0; y < height; y++)
+      for (x = 0; x < width; x++)
       {
          unsigned sx, sy, alpha = 0, red = 0, green = 0, blue = 0;
          for (sy = 0; sy < 2; sy++)
             for (sx = 0; sx < 2; sx++)
             {
-               int dx = abs((int)(4 * x + 2 * sx) - 255);
-               int dy = abs((int)(4 * y + 2 * sy) - 255);
+               int dx = abs((int)((4 * x + 2 * sx + 1) * 2048 / width) - 4096);
+               int dy = abs((int)((4 * y + 2 * sy + 1) * 2048 / height) - 4096);
                uint32_t c;
                unsigned a;
-               if (!overlay_art_inside(dx, dy, 240, flat))
+               if (!overlay_art_inside(dx, dy, 240 * 16, flat * 16))
                   continue;
-               c = overlay_art_inside(dx, dy, inner, flat)
+               c = overlay_art_inside(dx, dy, inner * 16, flat * 16)
                   ? style.fill : style.stroke;
                a = c & 255;
                alpha += a;
@@ -265,12 +282,17 @@ bool input_overlay_v2_render_art(struct texture_image *image, const char *name)
                green += a * ((c >> 16) & 255);
                blue  += a * ((c >> 8) & 255);
             }
-         image->pixels[y * 128 + x] = alpha
+         image->pixels[y * width + x] = alpha
             ? ((uint32_t)((alpha + 2) / 4) << 24) | ((red / alpha) << rs)
                | ((green / alpha) << 8) | ((blue / alpha) << bs) : 0;
       }
-   image->width  = 128;
-   image->height = 128;
+   image->width  = width;
+   image->height = height;
    image->pix10  = false;
    return true;
+}
+
+bool input_overlay_v2_render_art(struct texture_image *image, const char *name)
+{
+   return input_overlay_v2_render_art_sized(image, name, 0, 0);
 }

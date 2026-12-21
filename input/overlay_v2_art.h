@@ -16,7 +16,10 @@ bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *styl
 bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
       char *out, size_t size);
 
-/* Rasterize into a fresh texture slot. Its caller owns the pixels. */
+/* Rasterize into a fresh texture slot. Its caller owns the pixels.
+ * Two zero dimensions select the native size. Explicit axes are 1..4096. */
+bool input_overlay_v2_render_art_sized(struct texture_image *image, const char *name,
+      unsigned width, unsigned height);
 bool input_overlay_v2_render_art(struct texture_image *image, const char *name);
 
 #endif
