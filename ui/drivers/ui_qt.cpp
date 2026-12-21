@@ -6857,27 +6857,12 @@ void ThumbnailWidget::dropEvent(QDropEvent *event)
 
 ThumbnailLabel::ThumbnailLabel(QWidget *parent) :
    QWidget(parent)
-   ,m_pixmap(NULL)
-   ,m_pixmapWidth(0)
-   ,m_pixmapHeight(0)
 {
-}
-
-ThumbnailLabel::~ThumbnailLabel()
-{
-   if (m_pixmap)
-      delete m_pixmap;
 }
 
 void ThumbnailLabel::setPixmap(const QPixmap &pixmap)
 {
-   m_pixmapWidth = pixmap.width();
-   m_pixmapHeight = pixmap.height();
-
-   if (m_pixmap)
-      delete m_pixmap;
-
-   m_pixmap = new QPixmap(pixmap);
+   m_pixmap = pixmap;
 }
 
 QSize ThumbnailLabel::sizeHint() const
@@ -6887,63 +6872,27 @@ QSize ThumbnailLabel::sizeHint() const
 
 void ThumbnailLabel::paintEvent(QPaintEvent *event)
 {
-   QStyleOption o;
-   QPainter p;
-   int w = width();
-   int h = height();
-
+   QStyleOption option;
+   QPainter painter(this);
    event->accept();
+   option.initFrom(this);
+   style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, this);
 
-   o.initFrom(this);
-   p.begin(this);
-   style()->drawPrimitive(
-     QStyle::PE_Widget, &o, &p, this);
-   p.end();
+   if (m_pixmap.isNull() || width() <= 0 || height() <= 0)
+      return;
 
-   if (    !m_pixmap
-         || m_pixmap->isNull())
+   /* Keep Qt's smooth resampling when the pane and image sizes differ. */
+   QPixmap fitted = m_pixmap;
+   if (m_pixmap.size() != size())
    {
-      if (m_pixmap)
-         delete m_pixmap;
-      m_pixmap = new QPixmap(sizeHint());
-      m_pixmap->fill(QColor(0, 0, 0, 0));
+      int fittedHeight = (m_pixmap.height() / static_cast<float>(m_pixmap.width())) * width();
+      fitted = fittedHeight > height()
+            ? m_pixmap.scaledToHeight(height(), Qt::SmoothTransformation)
+            : m_pixmap.scaledToWidth(width(), Qt::SmoothTransformation);
    }
-
-   if (w > 0 && h > 0 && m_pixmap && !m_pixmap->isNull())
-   {
-      QPixmap pixmap;
-      QPainter pScale;
-      int pw               = 0;
-      int ph               = 0;
-      int newHeight        = (m_pixmap->height()
-                           / static_cast<float>(m_pixmap->width())) * width();
-      QPixmap pixmapScaled = *m_pixmap;
-
-      if (newHeight > h)
-         pixmapScaled = pixmapScaled.scaledToHeight(h, Qt::SmoothTransformation);
-      else
-         pixmapScaled = pixmapScaled.scaledToWidth(w,  Qt::SmoothTransformation);
-
-      pw = pixmapScaled.width();
-      ph = pixmapScaled.height();
-
-      pixmap = QPixmap(w, h);
-      pixmap.fill(QColor(0, 0, 0, 0));
-
-      pScale.begin(&pixmap);
-      pScale.drawPixmap(QRect((w - pw) / 2, (h - ph) / 2, pw, ph),
-            pixmapScaled, pixmapScaled.rect());
-      pScale.end();
-
-      if (!pixmap.isNull())
-      {
-         p.begin(this);
-         p.drawPixmap(rect(), pixmap, pixmap.rect());
-         p.end();
-      }
-   }
-   else
-      QWidget::paintEvent(event);
+   QRect target((width() - fitted.width()) / 2, (height() - fitted.height()) / 2,
+         fitted.width(), fitted.height());
+   painter.drawPixmap(target, fitted, fitted.rect());
 }
 
 static void ui_companion_qt_deinit(void *data)

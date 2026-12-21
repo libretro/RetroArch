@@ -270,18 +270,13 @@ class ThumbnailLabel : public QWidget
    Q_OBJECT
 public:
    ThumbnailLabel(QWidget *parent = 0);
-   ~ThumbnailLabel();
    QSize sizeHint() const;
 public slots:
    void setPixmap(const QPixmap &pixmap);
 protected:
    void paintEvent(QPaintEvent *event);
 private:
-   void updateMargins();
-
-   QPixmap *m_pixmap;
-   int m_pixmapWidth;
-   int m_pixmapHeight;
+   QPixmap m_pixmap;
 };
 
 class TreeView : public QTreeView
