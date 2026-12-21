@@ -1379,6 +1379,7 @@ bool input_driver_overlay_active_page(void);
 /* An overlay page is up and drawn: enabled, not hidden for a pen or a
  * connected controller. */
 bool input_driver_overlay_shown(void);
+bool input_driver_overlay_target_secondary(bool prefer_touch, bool *any_display);
 /* Whatever is down now is held back, control by control, until each is
  * let go: from the core (its buttons, keys, mouse and lightgun buttons
  * and the pointer press) and from what the run loop and the menu see
@@ -2578,6 +2579,7 @@ void input_driver_refresh_command(input_driver_state_t *input_st,
 
 #ifdef HAVE_OVERLAY
 void input_overlay_unload(void);
+void input_overlay_reload_preset(void);
 
 void input_overlay_init(void);
 

@@ -3077,6 +3077,9 @@ bool gx2_views_touch(int16_t x, int16_t y, int16_t *res_x, int16_t *res_y);
 /* A GamePad touch, as above, on a NO_INPUT screen's part of the packed
  * frame, which views fallback shows whole. */
 bool gx2_views_touch_no_input(int16_t x, int16_t y);
+bool gx2_overlay_controller_only(void);
+bool gx2_overlay_uses_gamepad(void);
+void gx2_overlay_gamepad_connected(bool connected);
 #endif
 #ifdef HAVE_OPENXR
 /* Main thread: the core's own view map and frame size the last frame

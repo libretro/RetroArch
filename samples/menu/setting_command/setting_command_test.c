@@ -49,6 +49,7 @@
 #include "../../../audio/audio_driver.h"
 #include "../../../configuration.h"
 #include "../../../file_path_special.h"
+#include "../../../input/overlay_v2_builtin.h"
 #include "../../../retroarch.h"
 #include "../../../setting_list.h"
 #include "../../../menu/menu_defines.h"
@@ -162,7 +163,7 @@ static void lane_start_picks(enum msg_hash_enums idx, const char *name)
 /* The bundled presets a mobile build resets to; file_path_special.h
  * names them on mobile only */
 #ifdef RARCH_MOBILE
-#define OVERLAY_DEFAULT     FILE_PATH_DEFAULT_OVERLAY
+#define OVERLAY_DEFAULT     OVERLAY_V2_BUILTIN_PATH
 #define OSK_OVERLAY_DEFAULT FILE_PATH_DEFAULT_OSK_OVERLAY
 #else
 #define OVERLAY_DEFAULT     NULL
@@ -183,9 +184,12 @@ static void lane_overlay_preset_start(enum msg_hash_enums idx,
 
    want[0] = '\0';
 #ifdef RARCH_MOBILE
-   fill_pathname_join_special(want,
-         config_get_ptr()->paths.directory_overlay, mobile_default,
-         sizeof(want));
+   if (idx == MENU_ENUM_LABEL_OVERLAY_PRESET)
+      strlcpy(want, mobile_default, sizeof(want));
+   else
+      fill_pathname_join_special(want,
+            config_get_ptr()->paths.directory_overlay, mobile_default,
+            sizeof(want));
 #else
    (void)mobile_default;
 #endif

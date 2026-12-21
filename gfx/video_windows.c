@@ -455,7 +455,7 @@ static unsigned video_windows_monitor_of(
 
 unsigned video_windows_overlay_window(const video_window_display_t *displays,
       unsigned count, const video_window_settings_t *settings,
-      const video_windows_route_t *r, unsigned num_screens)
+      const video_windows_route_t *r, unsigned num_screens, bool any_display)
 {
    unsigned i, s;
    unsigned own = 0;
@@ -473,7 +473,7 @@ unsigned video_windows_overlay_window(const video_window_display_t *displays,
       if (!m || m == own)
          continue;
       for (i = 0; i < count; i++)
-         if (displays[i].ordinal == m && displays[i].touch)
+         if (displays[i].ordinal == m && (any_display || displays[i].touch))
             return s;
    }
    return 0;
@@ -627,7 +627,7 @@ static unsigned video_windows_place_pick(const video_windows_place_in_t *in,
       {
          unsigned d = in->displays[i].ordinal;
          if (     video_windows_place_free(in, unable, host, d)
-               && video_windows_touch_panel(in, d))
+               && (in->overlay_any_display || video_windows_touch_panel(in, d)))
             return d;
       }
    return 0;
@@ -684,7 +684,7 @@ static void video_windows_place_route(const video_windows_place_in_t *in,
       r->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS);
    /* The overlay goes with the Presentation on a touch panel */
    if (     in->overlay && r->display
-         && video_windows_touch_panel(in, r->display))
+         && (in->overlay_any_display || video_windows_touch_panel(in, r->display)))
       r->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
    r->logo = !no_game && !in->mapless && !r->main_screens
       && !(in->menu_open && menu_main);
@@ -779,6 +779,7 @@ static bool video_windows_placed_same(const video_windows_host_t *host,
          || in->notifications != host->placed.notifications
          || in->mapless       != host->placed.mapless
          || in->menu_open     != host->placed.menu_open
+         || in->overlay_any_display != host->placed.overlay_any_display
          || in->overlay       != host->placed.overlay
          || in->fixed         != host->placed.fixed
          || in->switching     != host->placed.switching
@@ -832,6 +833,7 @@ static void video_windows_placed_keep(video_windows_host_t *host,
    host->placed.mapless       = in->mapless;
    host->placed.menu_open     = in->menu_open;
    host->placed.overlay       = in->overlay;
+   host->placed.overlay_any_display = in->overlay_any_display;
    host->placed.fixed         = in->fixed;
    host->placed.switching     = in->switching;
    host->placed.over          = in->over;

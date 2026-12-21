@@ -42276,3 +42276,143 @@ MSG_HASH(
    MSG_PYROWAVE_SHADERS_MISSING,
    "PyroWave shaders are missing. Set the PyroWave Shader Directory in Settings > Recording."
    )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_PAGE,
+   "Page"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_CONTROL,
+   "Control"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_X,
+   "Horizontal Position"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_Y,
+   "Vertical Position"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_WIDTH,
+   "Width"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_HEIGHT,
+   "Height"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SHAPE,
+   "Shape"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_DISPLAY,
+   "Display"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SAVE,
+   "Save Overlay Preset"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_RESET,
+   "Restore Built-in Default"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ERROR,
+   "Overlay edit could not be applied."
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_EMPTY,
+   "No editable overlay is available."
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LAYOUT,
+   "Edit Control Layout"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_FILL,
+   "Fill Color"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STROKE,
+   "Stroke Color"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_STROKE_WIDTH,
+   "Stroke Width"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_BINDING,
+   "Input Binding"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ADD,
+   "Add Button"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_REMOVE,
+   "Remove Button"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_UNDO,
+   "Undo Edit"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_DISCARD,
+   "Discard Edits"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SAVE_COPY,
+   "Save Overlay Copy"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ANIM_TRIGGER,
+   "Animation Trigger"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ANIM_MS,
+   "Animation Duration"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ANIM_SCALE,
+   "Animated Scale"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_ANIM_OPACITY,
+   "Animated Opacity"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_TEST,
+   "Test Press"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_HIT_WIDTH,
+   "Touch Area Width"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_HIT_HEIGHT,
+   "Touch Area Height"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SAVING,
+   "Saving overlay preset…"
+   )
+
+MSG_HASH(
+   MSG_OVERLAY_EDIT_SOURCE,
+   "Preset source"
+   )
+MSG_HASH(
+   MSG_OVERLAY_EDIT_LOADING,
+   "Loading overlay preset..."
+   )

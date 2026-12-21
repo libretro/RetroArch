@@ -6325,13 +6325,28 @@ static void grid_input(struct menu_state *menu_st, enum menu_action action,
    color_grid.cell = cell;
 }
 
+struct grid_gpu_ctx
+{
+   font_data_t *font;
+   gfx_display_t *disp;
+   void *userdata;
+};
+
+#ifdef HAVE_OVERLAY
+#include "menu_overlay_canvas.inc"
+#endif
+
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
-      menu_grid_rect_t rect, menu_grid_label_t label)
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
 {
    static const uint32_t surface[] = {0xff282533, 0xff282828, 0xe818304e, 0xff162570, 0xff111111};
    static const uint32_t accent[] = {0xffddc6ff, 0xff28f4de, 0xffffffff, 0xffffda58, 0xffffffff};
    int x, y, step, pad, gap, width, height, top;
    unsigned i;
+#ifdef HAVE_OVERLAY
+   if (overlay_canvas_try_draw(ctx, dims, rect, label, blend))
+      return;
+#endif
    if (!color_grid.draft)
       return;
    step = grid_layout(dims, &x, &y);
@@ -6385,12 +6400,6 @@ void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
    }
 }
 
-struct grid_gpu_ctx
-{
-   font_data_t *font;
-   gfx_display_t *disp;
-   void *userdata;
-};
 
 static void grid_gpu_rect(void *ctx, unsigned dims, int x, int y,
       unsigned w, unsigned h, uint32_t argb)
@@ -6417,7 +6426,7 @@ static void grid_gpu_label(void *ctx, unsigned dims, int x, int y, int height,
    if (!font || font->metrics.height <= 0)
       return;
    scale = MIN(1.0f, height * 0.88f / font->metrics.height);
-   gfx_display_draw_text_len(font, hex, 7, x,
+   gfx_display_draw_text_len(font, hex, strlen(hex), x,
          y + (font->metrics.ascender - font->metrics.descender) * scale * 0.5f,
          dims, (argb << 8) | 255, TEXT_ALIGN_CENTER, scale, false, 0, false);
 }
@@ -6426,14 +6435,18 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
       enum menu_grid_style style, font_data_t *font)
 {
    struct grid_gpu_ctx ctx;
-   if (!color_grid.draft)
+   if (!color_grid.draft
+#ifdef HAVE_OVERLAY
+         && !(retro_atomic_load_acquire_int(&canvas_visible) & 1)
+#endif
+      )
       return;
    ctx.disp = disp;
    ctx.userdata = userdata;
    ctx.font = font;
    if (font)
       font_driver_bind_block(font, NULL);
-   menu_grid_draw(&ctx, dims, style, grid_gpu_rect, grid_gpu_label);
+   menu_grid_draw(&ctx, dims, style, grid_gpu_rect, grid_gpu_label, NULL);
 }
 
 /* Read contiguous numeric choices directly. String options can have
@@ -11888,6 +11901,9 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
 void menu_driver_destroy(
       struct menu_state *menu_st)
 {
+#ifdef HAVE_OVERLAY
+   overlay_canvas_free();
+#endif
    color_grid.draft = NULL;
    color_grid.closing = false;
    picker_tracks.row = 0;
@@ -14689,6 +14705,11 @@ void menu_driver_toggle(
    bool video_vsync                   = false;
    bool video_frame_delay_auto        = false;
 
+#ifdef HAVE_OVERLAY
+   if (!on && overlay_canvas.selection)
+      overlay_canvas_close();
+#endif
+
    if (settings)
    {
 #ifdef HAVE_MICROPHONE
@@ -16092,6 +16113,20 @@ static int generic_menu_iterate(
          label                     = list->list[list->size - 1].label;
    }
 
+#ifdef HAVE_OVERLAY
+   if (!overlay_canvas.selection)
+      overlay_canvas_retire();
+   if (overlay_canvas.selection)
+   {
+      overlay_canvas_input(menu_st, action, menu_st->driver_ctx->set_texture
+            ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU));
+      menu_input_set_pointer_visibility(&menu_st->input_pointer_hw_state,
+            &menu_st->input_state, current_time);
+      BIT64_SET(menu->state, MENU_STATE_RENDER_FRAMEBUFFER);
+      BIT64_SET(menu->state, MENU_STATE_BLIT);
+      return 0;
+   }
+#endif
    color_grid.closing = false;
    picker_tracks.released = false;
    iterate_type = action_iterate_type(label, menu_st);
@@ -19892,6 +19927,9 @@ void menu_button_textures_init(void)
 void menu_button_textures_free(void)
 {
    unsigned id, level;
+#ifdef HAVE_OVERLAY
+   overlay_canvas_free();
+#endif
    for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_Y; id++)
       for (level = 0; level < 3; level++)
       {

@@ -18,7 +18,9 @@ TARGET := overlay_budget_test
 REPO_ROOT         := ../../..
 LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 
-SOURCES := overlay_budget_test.c \
+SOURCES := overlay_editor_test.c $(REPO_ROOT)/input/overlay_editor.c overlay_budget_test.c \
+           $(REPO_ROOT)/input/overlay_v2_builtin.c \
+           $(REPO_ROOT)/input/overlay_v2_art.c \
            $(REPO_ROOT)/tasks/task_overlay.c \
            $(REPO_ROOT)/tasks/task_nbio_slice.c \
            $(LIBRETRO_COMM_DIR)/formats/image_texture_set.c \

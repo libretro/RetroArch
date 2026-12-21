@@ -99,6 +99,7 @@
 #include "../driver.h"
 #include "../paths.h"
 #include "../file_path_special.h"
+#include "../input/overlay_v2_builtin.h"
 #include "../dynamic.h"
 #include "../list_special.h"
 #include "../msg_hash_lbl_str.h"
@@ -19967,11 +19968,11 @@ static int setting_overlay_preset_action_start(rarch_setting_t *setting)
       return -1;
    setting->value.target.string[0] = '\0';
 #ifdef RARCH_MOBILE
-   if (*settings->paths.directory_overlay)
+   if (setting->enum_idx == MENU_ENUM_LABEL_OVERLAY_PRESET)
+      strlcpy(setting->value.target.string, OVERLAY_V2_BUILTIN_PATH, setting->size);
+   else if (*settings->paths.directory_overlay)
       fill_pathname_join_special(setting->value.target.string,
-            settings->paths.directory_overlay,
-            (setting->enum_idx == MENU_ENUM_LABEL_OSK_OVERLAY_PRESET)
-            ? FILE_PATH_DEFAULT_OSK_OVERLAY : FILE_PATH_DEFAULT_OVERLAY,
+            settings->paths.directory_overlay, FILE_PATH_DEFAULT_OSK_OVERLAY,
             setting->size);
 #endif
    menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE

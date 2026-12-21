@@ -13018,8 +13018,24 @@ static void pix16_grid_label(void *ctx, unsigned dims, int x, int y, int height,
 {
    pix16_t *pix = (pix16_t*)ctx;
    if (height >= 9)
-      pix16_text(pix, x + pix->view_x - 7 * PIX16_GLYPH_W / 2,
-            y + pix->view_y - 4, hex, pix->conv(argb), 1, 7);
+      pix16_text(pix, x + pix->view_x - (int)strlen(hex) * PIX16_GLYPH_W / 2,
+            y + pix->view_y - 4, hex, pix->conv(argb), 1, (unsigned)strlen(hex));
+}
+
+#include "../menu_overlay_blend.h"
+
+static void pix16_canvas_span(void *ctx, unsigned dims, int x, int y,
+      unsigned w, uint32_t color)
+{
+   pix16_t *pix = (pix16_t*)ctx;
+   int end;
+   x += pix->view_x;
+   y += pix->view_y;
+   end = MIN(x + (int)w, pix->clip_x1);
+   x = MAX(x, pix->clip_x0);
+   if (x < end && y >= pix->clip_y0 && y < pix->clip_y1)
+      menu_overlay_blend(pix->fb + (size_t)(y - pix->fb_y) * pix->fb_stride
+            + (x - pix->fb_x), (unsigned)(end - x), color, pix->conv);
 }
 
 static void pix16_grid_rect(void *ctx, unsigned dims, int x, int y,
@@ -13612,7 +13628,8 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          own = pix16_launch_effect(pix, p_disp, t);
    }
 
-   menu_grid_draw(pix, p_disp->framebuf_dims, MENU_GRID_PIX16, pix16_grid_rect, pix16_grid_label);
+   menu_grid_draw(pix, p_disp->framebuf_dims, MENU_GRID_PIX16, pix16_grid_rect, pix16_grid_label,
+         pix16_canvas_span);
 
    /* The sampled launch image, unlike the menu, excludes the cursor. */
    if (!pix->swirl_active || (!own && !pix->launch_fx_in_upload))

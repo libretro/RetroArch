@@ -1768,8 +1768,10 @@ static bool video_thread_handle_packet(
          break;
 
       case CMD_OVERLAY_FULL_SCREEN:
+         if (thr->driver_data && thr->overlay && thr->overlay->secondary_display)
+            thr->overlay->secondary_display(thr->driver_data, pkt->data.overlay_page.secondary);
          if (thr->driver_data && thr->overlay && thr->overlay->full_screen)
-            thr->overlay->full_screen(thr->driver_data, pkt->data.b);
+            thr->overlay->full_screen(thr->driver_data, pkt->data.overlay_page.full_screen);
          video_thread_reply(thr, pkt);
          break;
 #endif
@@ -6142,8 +6144,9 @@ static void thread_overlay_full_screen(void *data, bool enable)
 
       if (!queued)
          pkt = &fallback;
-      pkt->type   = CMD_OVERLAY_FULL_SCREEN;
-      pkt->data.b = enable;
+      pkt->type = CMD_OVERLAY_FULL_SCREEN;
+      pkt->data.overlay_page.full_screen = enable;
+      pkt->data.overlay_page.secondary   = thr->overlay_secondary_main;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
@@ -6171,6 +6174,11 @@ static void thread_overlay_set_alpha(void *data, unsigned idx, float mod)
    }
 }
 
+static void thread_overlay_secondary_display(void *data, bool secondary)
+{
+   ((thread_video_t*)data)->overlay_secondary_main = secondary;
+}
+
 static const video_overlay_interface_t thread_overlay = {
    thread_overlay_enable,
    thread_overlay_load,
@@ -6179,6 +6187,7 @@ static const video_overlay_interface_t thread_overlay = {
    thread_overlay_vertex_geom,
    thread_overlay_full_screen,
    thread_overlay_set_alpha,
+   thread_overlay_secondary_display,
 };
 
 static void video_thread_get_overlay_interface(void *data,

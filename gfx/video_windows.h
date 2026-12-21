@@ -452,6 +452,7 @@ typedef struct video_windows_place_in
    /* The overlay is shown and Overlay on Touch Screen is on: it goes on
     * a built-in touch panel's Presentation, one of its own if need be */
    bool overlay;
+   bool overlay_any_display;
    /* RetroArch's window cannot move to another display (the 3DS's top
     * screen): it stays on its own, the others taking the Presentation */
    bool fixed;
@@ -603,6 +604,7 @@ typedef struct video_windows_host
       bool mapless;
       bool menu_open;
       bool overlay;
+      bool overlay_any_display;
       bool fixed;
       bool switching;
       bool valid;
@@ -728,7 +730,7 @@ void video_windows_resolve(const video_window_display_t *displays,
  * Pure. */
 unsigned video_windows_overlay_window(const video_window_display_t *displays,
       unsigned count, const video_window_settings_t *settings,
-      const video_windows_route_t *r, unsigned num_screens);
+      const video_windows_route_t *r, unsigned num_screens, bool any_display);
 
 /* A window id for Game Screen 1's own window, whose id 0 is the main
  * window's: the first past the content's screens, else one no screen

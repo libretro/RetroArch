@@ -7188,7 +7188,7 @@ static void rgui_grid_label(void *ctx, unsigned dims, int x, int y, int height,
    rgui_t *rgui = (rgui_t*)ctx;
    uint16_t color = argb32_to_pixel_platform_format(argb);
    if (height >= (int)rgui->font_height_stride)
-      rgui_blit_line(rgui, x - 7 * (int)rgui->font_width_stride / 2,
+      rgui_blit_line(rgui, x - (int)strlen(hex) * (int)rgui->font_width_stride / 2,
             y - (int)rgui->font_height_stride / 2, hex, color, color);
 }
 
@@ -7231,6 +7231,16 @@ static void rgui_settings_brackets(rgui_t *rgui, const file_list_t *stack,
          rgui_diagram_rect(rgui, dims, x + 2, y + height - 2, 1, 1, rgui->colors.hover_color);
       y += height;
    }
+}
+
+#include "../menu_overlay_blend.h"
+
+static void rgui_canvas_span(void *ctx, unsigned dims, int x, int y,
+      unsigned w, uint32_t color)
+{
+   rgui_t *rgui = (rgui_t*)ctx;
+   menu_overlay_blend(rgui->frame_buf.data + y * rgui->frame_buf.stride + x,
+         w, color, argb32_to_pixel_platform_format);
 }
 
 static void rgui_grid_rect(void *ctx, unsigned dims, int x, int y,
@@ -8392,7 +8402,8 @@ static void rgui_render(void *data, unsigned dims,
       rgui->msgbox_hover     = rgui_msgbox_hover(d);
    }
 
-   menu_grid_draw(rgui, p_disp->framebuf_dims, MENU_GRID_RGUI, rgui_grid_rect, rgui_grid_label);
+   menu_grid_draw(rgui, p_disp->framebuf_dims, MENU_GRID_RGUI, rgui_grid_rect, rgui_grid_label,
+         rgui_canvas_span);
 
    if (rgui->flags & RGUI_FLAG_SHOW_MOUSE)
    {

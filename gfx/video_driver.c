@@ -7070,9 +7070,10 @@ static bool video_driver_windows_place(video_driver_state_t *video_st,
    in->mapless        = running && !video_st->views.num_views
       && !video_st->views_split.num_views;
 #ifdef HAVE_OVERLAY
-   in->overlay        = settings->bools.input_overlay_touch_screen
-      && input_driver_overlay_shown();
+   in->overlay = input_driver_overlay_target_secondary(
+         settings->bools.input_overlay_touch_screen, &in->overlay_any_display);
 #else
+   in->overlay_any_display = false;
    in->overlay        = false;
 #endif
 #ifdef _3DS
@@ -7571,10 +7572,10 @@ static VIDEO_NOINLINE const video_windows_frame_t *video_driver_windows_frame(
 #ifdef HAVE_OVERLAY
          /* The overlay across a screen's own window on another touch
           * monitor, whose touches are then the overlay's */
-         if (     settings->bools.input_overlay_touch_screen
-               && input_driver_overlay_shown())
+         if (input_driver_overlay_target_secondary(
+                  settings->bools.input_overlay_touch_screen, &in.overlay_any_display))
             placed->ui_window = video_windows_overlay_window(list, count,
-                  out->settings, placed, out->core.num_screens);
+                  out->settings, placed, out->core.num_screens, in.overlay_any_display);
          if (placed->ui_window)
             placed->ui |= VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
 #endif

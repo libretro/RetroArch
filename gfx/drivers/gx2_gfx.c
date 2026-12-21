@@ -113,6 +113,7 @@ typedef struct
    unsigned overlays;
    bool overlay_enable;
    bool overlay_full_screen;
+   bool overlay_secondary;
    /* overlay[].tex are the overlay pack's (load_textures) */
    bool overlay_borrowed;
 #endif
@@ -1979,6 +1980,11 @@ static void gx2_render_overlay(void *data)
 
 }
 
+static void gx2_overlay_secondary_display(void *data, bool secondary)
+{
+   ((wiiu_video_t*)data)->overlay_secondary = secondary;
+}
+
 static const video_overlay_interface_t gx2_overlay_interface =
 {
    gx2_overlay_enable,
@@ -1988,6 +1994,7 @@ static const video_overlay_interface_t gx2_overlay_interface =
    gx2_overlay_vertex_geom,
    gx2_overlay_full_screen,
    gx2_overlay_set_alpha,
+   gx2_overlay_secondary_display,
 };
 
 static void gx2_get_overlay_interface(void *data,
@@ -2024,6 +2031,25 @@ static retro_atomic_int_t gx2_views_fallback;
 
 /* Where the GamePad's touches land, for the input driver */
 static video_views_touch_t gx2_views_touch_map;
+/* A controller-only DRC has no core content beneath the overlay.
+ * Input runs on the app thread even with threaded video. */
+static retro_atomic_int_t gx2_gamepad_output;
+static retro_atomic_int_t gx2_gamepad_present;
+
+void gx2_overlay_gamepad_connected(bool connected)
+{
+   retro_atomic_store_release_int(&gx2_gamepad_present, connected ? 1 : 0);
+}
+
+bool gx2_overlay_uses_gamepad(void)
+{
+   return retro_atomic_load_acquire_int(&gx2_gamepad_output) != 0;
+}
+
+bool gx2_overlay_controller_only(void)
+{
+   return retro_atomic_load_acquire_int(&gx2_gamepad_output) == 2;
+}
 
 bool gx2_views_touch(int16_t x, int16_t y, int16_t *res_x, int16_t *res_y)
 {
@@ -2166,7 +2192,7 @@ static void gx2_views_seed(const wiiu_video_t *wiiu)
  * frame. Sets views.split, the GamePad taking the screens after the
  * first. */
 static bool gx2_views_setup(wiiu_video_t *wiiu,
-      const video_views_map_t *map, bool prefer_drc)
+      const video_views_map_t *map, bool prefer_drc, bool secondary)
 {
    bool views = map->num_views
       && !wiiu->shader_preset
@@ -2183,7 +2209,12 @@ static bool gx2_views_setup(wiiu_video_t *wiiu,
    split = views && !prefer_drc && map->num_screens > 1
       && gx2_views_drc_make(wiiu);
    if (!split)
-      gx2_views_drc_free(wiiu);
+   {
+      if (secondary)
+         gx2_views_drc_make(wiiu);
+      else
+         gx2_views_drc_free(wiiu);
+   }
    wiiu->views.split = split;
    if (views != wiiu->views.active)
    {
@@ -2279,6 +2310,7 @@ static void gx2_free(void *data)
    gx2_free_overlay(wiiu);
 #endif
 
+   retro_atomic_store_release_int(&gx2_gamepad_output, 0);
    video_views_touch_publish(&gx2_views_touch_map, NULL, NULL, NULL, 0, 0);
    gx2_views_drc_free(wiiu);
    if (wiiu->views.v)
@@ -2783,6 +2815,12 @@ static bool gx2_frame(void *data, const void *frame,
       &video_info->osd_stat_params;
    bool statistics_show           = video_info->statistics_show;
    bool views                     = false;
+#ifdef HAVE_OVERLAY
+   bool secondary = wiiu->overlay_enable && wiiu->overlay_secondary
+      && !wiiu->menu.enable && retro_atomic_load_acquire_int(&gx2_gamepad_present);
+#else
+   bool secondary = false;
+#endif
 
    if (wiiu->vsync)
    {
@@ -2810,12 +2848,13 @@ static bool gx2_frame(void *data, const void *frame,
    if (frame)
       wiiu->views.frame_dims = dims;
    views = gx2_views_setup(wiiu, &video_info->views,
-         video_info->video_wiiu_prefer_drc);
+         video_info->video_wiiu_prefer_drc, secondary);
+   secondary = secondary && wiiu->views.drc.surface.image;
 
    if (wiiu->should_resize)
       gx2_update_viewport(wiiu);
 
-   if (wiiu->views.split)
+   if (wiiu->views.drc.surface.image)
       GX2ClearColor(&wiiu->views.drc, 0.0f, 0.0f, 0.0f, 1.0f);
    GX2ClearColor(&wiiu->color_buffer, 0.0f, 0.0f, 0.0f, 1.0f);
    /* Can't call GX2ClearColor after GX2SetContextState for whatever reason */
@@ -3057,7 +3096,23 @@ static bool gx2_frame(void *data, const void *frame,
 
 #ifdef HAVE_OVERLAY
    if (wiiu->overlay_enable)
+   {
+      if (secondary)
+      {
+         GX2SetColorBuffer(&wiiu->views.drc, GX2_RENDER_TARGET_0);
+         GX2SetViewport(0, 0, GX2_VIEWS_DRC_WIDTH, GX2_VIEWS_DRC_HEIGHT, 0, 1);
+         GX2SetScissor(0, 0, GX2_VIEWS_DRC_WIDTH, GX2_VIEWS_DRC_HEIGHT);
+      }
       gx2_render_overlay(wiiu);
+      if (secondary)
+      {
+         unsigned w = wiiu->color_buffer.surface.width;
+         unsigned h = wiiu->color_buffer.surface.height;
+         GX2SetColorBuffer(&wiiu->color_buffer, GX2_RENDER_TARGET_0);
+         GX2SetViewport(0, 0, w, h, 0, 1);
+         GX2SetScissor(0, 0, w, h);
+      }
+   }
 #endif
 
 #ifdef HAVE_MENU
@@ -3118,7 +3173,12 @@ static bool gx2_frame(void *data, const void *frame,
    if (wiiu->menu.enable)
       GX2DrawDone();
 
-   GX2CopyColorBufferToScanBuffer(wiiu->views.split
+#ifdef HAVE_OVERLAY
+   /* Only the output that was actually presented owns raw touches. */
+   retro_atomic_store_release_int(&gx2_gamepad_output,
+         secondary ? (wiiu->views.split ? 1 : 2) : 0);
+#endif
+   GX2CopyColorBufferToScanBuffer(wiiu->views.drc.surface.image
          ? &wiiu->views.drc : &wiiu->color_buffer, GX2_SCAN_TARGET_DRC);
    GX2CopyColorBufferToScanBuffer(&wiiu->color_buffer, GX2_SCAN_TARGET_TV);
 

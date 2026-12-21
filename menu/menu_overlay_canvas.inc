@@ -1,0 +1,618 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "../input/overlay_editor.h"
+#include "../input/overlay_v2_art.h"
+#include "../input/overlay_v2_motion.h"
+#include <queues/retro_triple_buffer.h>
+
+struct canvas_sprite
+{
+   /* Resource owner is the first row referencing this artwork on this page. */
+   unsigned owner;
+   struct canvas_bank *pending_bank;
+   struct texture_image *external;
+   bool software_menu;
+   struct overlay_v2_motion motion;
+   gfx_surface_t *surface;
+   struct texture_image raster;
+};
+
+struct canvas_bank
+{
+   /* Producer-only references: the edit session and its published frames. */
+   unsigned refs, count, prepared, geometry_revision;
+   bool refresh;
+   struct canvas_sprite *sprites;
+};
+
+struct canvas_control
+{
+   float bounds[2][4]; /* visual and input footprints */
+   float scale, opacity;
+   uintptr_t texture;
+   const struct texture_image *software;
+};
+
+struct canvas_frame
+{
+   struct canvas_bank *bank;
+   struct canvas_control *controls;
+   unsigned capacity, count, selected, geometry_revision;
+   float aspect;
+   bool pressed, light;
+};
+
+static struct
+{
+   unsigned *selection;
+   struct canvas_bank *bank;
+   uint32_t last_pos;
+   float origin_x, origin_y;
+   float cx, cy, w, h;
+   bool pressed, dragging, resizing, test_press, tap_parent, light;
+} overlay_canvas;
+
+static struct canvas_frame canvas_frames[3];
+static retro_triple_buffer_t canvas_exchange;
+/* Bit 0 allows a draw. Bit 1 lends the published frames to the single
+ * display consumer until it returns, including during a close. */
+static retro_atomic_int_t canvas_visible;
+static bool canvas_initialized;
+
+static void overlay_canvas_release(struct canvas_bank *bank)
+{
+   unsigned i;
+   if (!bank || --bank->refs)
+      return;
+   for (i = 0; i < bank->prepared; i++)
+   {
+      struct texture_image *external = bank->sprites[i].external;
+      gfx_surface_free(bank->sprites[i].surface);
+      image_texture_free(&bank->sprites[i].raster);
+      if (external)
+      {
+         image_texture_free(external);
+         free(external);
+      }
+   }
+   free(bank->sprites);
+   free(bank);
+}
+
+static void overlay_canvas_close(void)
+{
+   if (overlay_canvas.selection)
+      input_overlay_editor_suspend(false);
+   retro_atomic_fetch_and_int(&canvas_visible, ~1);
+   if (overlay_canvas.dragging)
+      overlay_editor_end_gesture();
+   overlay_canvas.dragging = false;
+   overlay_canvas.selection = NULL;
+   overlay_canvas_release(overlay_canvas.bank);
+   overlay_canvas.bank = NULL;
+}
+
+static void overlay_canvas_retire(void)
+{
+   unsigned i;
+   if (!canvas_initialized || retro_atomic_load_acquire_int(&canvas_visible))
+      return;
+   for (i = 0; i < ARRAY_SIZE(canvas_frames); i++)
+   {
+      overlay_canvas_release(canvas_frames[i].bank);
+      free(canvas_frames[i].controls);
+   }
+   memset(canvas_frames, 0, sizeof(canvas_frames));
+   canvas_initialized = false;
+}
+
+static void overlay_canvas_free(void)
+{
+   overlay_canvas_close();
+   overlay_canvas_retire();
+}
+
+static void overlay_canvas_publish(void)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   struct canvas_frame *frame = (struct canvas_frame*)
+         retro_triple_buffer_back(&canvas_exchange);
+   unsigned i;
+   int64_t now;
+   bool geometry_changed;
+   if (!bank->refresh)
+      return;
+   now = cpu_features_get_time_usec();
+   bank->refresh = bank->prepared < bank->count;
+   geometry_changed = frame->bank != bank ||
+      frame->geometry_revision != bank->geometry_revision ||
+      frame->selected != *overlay_canvas.selection;
+   if (frame->bank != bank)
+   {
+      overlay_canvas_release(frame->bank);
+      frame->bank = bank;
+      bank->refs++;
+   }
+   if (bank->count > frame->capacity)
+   {
+      struct canvas_control *controls = (struct canvas_control*)realloc(
+            frame->controls, bank->count * sizeof(*controls));
+      if (!controls)
+         return;
+      frame->controls = controls;
+      frame->capacity = bank->count;
+   }
+   frame->geometry_revision = bank->geometry_revision;
+   frame->aspect = overlay_editor_aspect();
+   frame->pressed = overlay_canvas.test_press;
+   frame->light = overlay_canvas.light;
+   frame->count = bank->count;
+   frame->selected = *overlay_canvas.selection;
+   for (i = 0; i < frame->count; i++)
+   {
+      struct canvas_control *c = &frame->controls[i];
+      unsigned pass;
+      c->scale = c->opacity = 1.0f;
+      c->texture = 0;
+      c->software = NULL;
+      if (i < bank->prepared)
+      {
+         const struct canvas_sprite *sprite = &bank->sprites[bank->sprites[i].owner];
+         struct overlay_v2_motion *motion = &bank->sprites[i].motion;
+         if (motion->duration_ms)
+         {
+            overlay_v2_motion_sample(motion, now, frame->pressed && i == frame->selected);
+            if (motion->loop || (motion->pressed && motion->phase_us < motion->duration_ms * 1000)
+                  || (!motion->pressed && motion->phase_us))
+               bank->refresh = true;
+            c->scale = motion->visual_scale;
+            c->opacity = motion->visual_opacity;
+         }
+         if (sprite->surface && sprite->surface->inflight)
+            bank->refresh = true;
+         c->texture = GFX_SURFACE_HANDLE(sprite->surface);
+         c->software = sprite->external ? sprite->external
+               : sprite->raster.pixels ? &sprite->raster : NULL;
+      }
+      if (!geometry_changed)
+         continue;
+      for (pass = 0; pass <= (unsigned)(i == frame->selected); pass++)
+      {
+         float *v = c->bounds[pass];
+         bool valid = pass ? overlay_editor_hitbox(i, v, v+1, v+2, v+3)
+               : overlay_editor_bounds(i, true, v, v+1, v+2, v+3);
+         if (!valid)
+            memset(v, 0, 4 * sizeof(*v));
+      }
+   }
+   retro_triple_buffer_publish(&canvas_exchange);
+   retro_atomic_fetch_or_int(&canvas_visible, 1);
+}
+
+/* The task holds one bank reference until its main-thread callback;
+ * closing an editor before decode completes only retires the result. */
+static void overlay_canvas_image_ready(retro_task_t *task, void *data,
+      void *userdata, const char *error)
+{
+   struct texture_image *image = (struct texture_image*)data;
+   struct canvas_sprite *sprite = (struct canvas_sprite*)userdata;
+   struct canvas_bank *bank = sprite->pending_bank;
+   if (bank == overlay_canvas.bank && image && !error)
+   {
+      bank->refresh = true;
+      if (sprite->software_menu)
+      {
+         sprite->external = image;
+         image = NULL;
+      }
+      else
+         gfx_surface_take_image(gfx_surface_still(&sprite->surface,
+               TEXTURE_FILTER_LINEAR), image);
+   }
+   if (image)
+   {
+      image_texture_free(image);
+      free(image);
+   }
+   sprite->pending_bank = NULL;
+   overlay_canvas_release(bank);
+}
+
+/* Grow the visible page's preview on the producer thread, at most one
+ * new raster per iterate. The display callback only borrows prepared art. */
+static void overlay_canvas_prepare(bool software)
+{
+   struct canvas_bank *bank = overlay_canvas.bank;
+   while (bank->prepared < bank->count)
+   {
+      unsigned i = bank->prepared++, j;
+      struct canvas_sprite *sprite = &bank->sprites[i];
+      const char *art = overlay_editor_art(i);
+      unsigned trigger;
+      bank->refresh = true;
+      overlay_editor_animation(i, &trigger, &sprite->motion.duration_ms,
+            &sprite->motion.scale, &sprite->motion.opacity);
+      sprite->motion.loop = trigger == 2;
+      if (!trigger)
+         sprite->motion.duration_ms = 0;
+      sprite->owner = i;
+      if (!*art)
+         continue;
+      for (j = 0; j < i; j++)
+         if (!strcmp(art, overlay_editor_art(j)))
+         {
+            sprite->owner = bank->sprites[j].owner;
+            break;
+         }
+      if (j != i)
+         continue;
+      if (strncmp(art, "@shape/", 7))
+      {
+         char path[PATH_MAX_LENGTH];
+         if (overlay_editor_image_path(i, path, sizeof(path)))
+         {
+            sprite->software_menu = software;
+            sprite->pending_bank = bank;
+            bank->refs++;
+            if (!task_push_image_load(path, !software && gfx_surface_wants_rgba(),
+                     0, 0, overlay_canvas_image_ready, sprite))
+            {
+               sprite->pending_bank = NULL;
+               overlay_canvas_release(bank);
+            }
+         }
+      }
+      else if (software)
+         input_overlay_v2_render_art(&sprite->raster, art + 7);
+      else
+      {
+         struct texture_image img = {0};
+         img.supports_rgba = gfx_surface_wants_rgba();
+         if (input_overlay_v2_render_art(&img, art + 7)
+               && !gfx_surface_take_image(gfx_surface_still(
+                  &sprite->surface, TEXTURE_FILTER_LINEAR), &img))
+            image_texture_free(&img);
+      }
+      break;
+   }
+}
+
+bool menu_overlay_canvas_open(unsigned *selection)
+{
+   unsigned count = overlay_editor_count();
+   struct canvas_bank *bank;
+   overlay_canvas_close();
+   if (!count || SIZE_MAX / count < sizeof(struct canvas_control))
+      return false;
+   bank = (struct canvas_bank*)calloc(1, sizeof(*bank));
+   if (!bank)
+      return false;
+   bank->refs = 1;
+   bank->sprites = (struct canvas_sprite*)calloc(count, sizeof(*bank->sprites));
+   if (!bank->sprites)
+   {
+      free(bank);
+      return false;
+   }
+   bank->count = count;
+   bank->refresh = true;
+   if (!canvas_initialized)
+   {
+      retro_triple_buffer_init(&canvas_exchange, canvas_frames, canvas_frames + 1,
+            canvas_frames + 2);
+      canvas_initialized = true;
+   }
+   input_overlay_editor_suspend(true);
+   overlay_canvas.bank = bank;
+   overlay_canvas.selection = selection;
+   overlay_canvas.test_press = false;
+   overlay_canvas.dragging = false;
+   overlay_canvas.pressed = true;
+   overlay_canvas_publish();
+   return true;
+}
+
+/* Both pointer and drawing paths use this page rectangle; opening a
+ * portrait page on a landscape monitor preserves circular controls. */
+struct canvas_view
+{
+   int x, y, w, h, bar;
+};
+
+static void overlay_canvas_view(unsigned dims, float aspect, struct canvas_view *view)
+{
+   int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   view->bar = MAX(18, h / 12);
+   h = MAX(0, h - view->bar);
+   view->w = w;
+   view->h = h;
+   if (aspect > 0 && w > 0 && h > 0)
+   {
+      if ((float)w / h > aspect)
+         view->w = MAX(1, (int)(h * aspect + 0.5f));
+      else
+         view->h = MAX(1, (int)(w / aspect + 0.5f));
+   }
+   view->x = (w - view->w) / 2;
+   view->y = view->bar + (h - view->h) / 2;
+}
+
+static void overlay_canvas_input(struct menu_state *menu_st,
+      enum menu_action action, unsigned dims)
+{
+   menu_input_pointer_hw_state_t *hw = &menu_st->input_pointer_hw_state;
+   unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   bool down = menu_st->input_state.pointer.type != MENU_POINTER_DISABLED
+      && (hw->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
+   unsigned i = *overlay_canvas.selection, n = overlay_canvas.bank->count;
+   float x, y;
+   struct canvas_view view;
+   int bar;
+   int pointer_x = (int)VIDEO_POS_X(hw->pos);
+   bool toolbar_down;
+   overlay_canvas_view(dims, overlay_editor_aspect(), &view);
+   bar = view.bar;
+   if (w == 0 || (int)h <= bar)
+      action = MENU_ACTION_CANCEL;
+   toolbar_down = down && !overlay_canvas.pressed && VIDEO_POS_Y(hw->pos) < bar;
+   if (action == MENU_ACTION_INFO || (toolbar_down
+            && pointer_x >= (int)w / 3 && pointer_x < (int)w * 2 / 3))
+   {
+      overlay_canvas.light = !overlay_canvas.light;
+      overlay_canvas.bank->refresh = true;
+      overlay_canvas.pressed = down;
+   }
+   if (action == MENU_ACTION_START || (toolbar_down && pointer_x >= (int)w * 2 / 3))
+   {
+      overlay_canvas.bank->refresh = true;
+      overlay_canvas.test_press = !overlay_canvas.test_press;
+      overlay_canvas.pressed = down;
+   }
+   if (action == MENU_ACTION_CANCEL || (hw->flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
+         || (toolbar_down && pointer_x < (int)w / 3))
+   {
+      overlay_canvas_close();
+      menu_st->input_state.select_inhibit = true;
+      menu_st->input_state.cancel_inhibit = true;
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      return;
+   }
+   overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
+   x = (float)((int)VIDEO_POS_X(hw->pos) - view.x) / view.w;
+   y = (float)((int)VIDEO_POS_Y(hw->pos) - view.y) / view.h;
+   if (down && !overlay_canvas.pressed)
+   {
+      unsigned j, pass;
+      float cx, cy, rw, rh;
+      float grip_x = (float)bar / (2 * view.w);
+      float grip_y = (float)bar / (2 * view.h);
+      bool selected = overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh);
+      overlay_canvas.resizing = selected &&
+         fabsf(x - cx - rw) < grip_x && fabsf(y - cy - rh) < grip_y;
+      overlay_canvas.tap_parent = false;
+      overlay_canvas.dragging = overlay_canvas.resizing;
+      for (pass = 0; !overlay_canvas.dragging && pass < 2; pass++)
+         for (j = n; j > 0; j--)
+         {
+            /* Pick visible art first. Input-only elements remain reachable
+             * in uncovered areas, or directly from the property list. */
+            if ((!pass && !*overlay_editor_art(j - 1))
+                  || !overlay_editor_bounds(j - 1, true, &cx, &cy, &rw, &rh)
+                  || fabsf(x - cx) > rw || fabsf(y - cy) > rh)
+               continue;
+            overlay_canvas.bank->refresh = true;
+            overlay_canvas.tap_parent = i == j - 1;
+            *overlay_canvas.selection = i = j - 1;
+            overlay_canvas.dragging = true;
+            break;
+         }
+      if (overlay_canvas.dragging)
+      {
+         overlay_editor_begin_gesture();
+         overlay_canvas.last_pos = hw->pos;
+         overlay_canvas.origin_x = x;
+         overlay_canvas.origin_y = y;
+         overlay_canvas.cx = cx;
+         overlay_canvas.cy = cy;
+         overlay_canvas.w = rw;
+         overlay_canvas.h = rh;
+      }
+   }
+   if (down && overlay_canvas.dragging && hw->pos != overlay_canvas.last_pos)
+   {
+      float dx = x - overlay_canvas.origin_x, dy = y - overlay_canvas.origin_y;
+      if (overlay_canvas.tap_parent && fabsf(dx) * view.w < 3 && fabsf(dy) * view.h < 3)
+         return;
+      overlay_canvas.tap_parent = false;
+      overlay_canvas.last_pos = hw->pos;
+      overlay_canvas.bank->refresh = true;
+      overlay_canvas.bank->geometry_revision++;
+      if (overlay_canvas.resizing)
+         overlay_editor_resize(i, overlay_canvas.w + dx, overlay_canvas.h + dy);
+      else
+         overlay_editor_place(i, overlay_canvas.cx + dx, overlay_canvas.cy + dy);
+   }
+   if (!down && overlay_canvas.dragging)
+   {
+      if (overlay_canvas.tap_parent)
+      {
+         *overlay_canvas.selection = overlay_editor_group_parent(i);
+         overlay_canvas.bank->refresh = true;
+      }
+      overlay_editor_end_gesture();
+      overlay_canvas.dragging = false;
+   }
+   overlay_canvas.pressed = down;
+   if (action != MENU_ACTION_NOOP)
+   {
+      overlay_canvas.bank->refresh = true;
+      overlay_canvas.bank->geometry_revision++;
+   }
+   if (action == MENU_ACTION_OK && n)
+      *overlay_canvas.selection = (i + 1) % n;
+   else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      overlay_editor_adjust(i, OVERLAY_EDIT_X, action == MENU_ACTION_RIGHT ? 1 : -1);
+   else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+      overlay_editor_adjust(i, OVERLAY_EDIT_Y, action == MENU_ACTION_DOWN ? 1 : -1);
+   overlay_canvas_publish();
+}
+
+/* CPU menus blend into the framebuffer loan; GPU menus borrow the
+ * uploaded texture. Both sample the same clipped region. */
+static void overlay_canvas_sprite(void *ctx, unsigned dims, menu_grid_rect_t rect,
+      menu_grid_span_t blend, const float crop[4],
+      const struct canvas_control *c, int x, int y, unsigned w, unsigned h)
+{
+   const struct texture_image *img;
+   unsigned row;
+   if (!w || !h)
+      return;
+   if (c->texture)
+   {
+      struct grid_gpu_ctx *gpu = (struct grid_gpu_ctx*)ctx;
+      gfx_display_ctx_draw_t draw = {0};
+      struct video_coords coords = {0};
+      float uv[8];
+      unsigned corner;
+      const float *base;
+      float white[] = {1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1};
+      white[3] = white[7] = white[11] = white[15] = c->opacity;
+      gfx_display_flush_batch(gpu->disp);
+      coords.vertices = 4;
+      coords.color = white;
+      if (crop[0] > 0.0f || crop[1] > 0.0f || crop[2] < 1.0f || crop[3] < 1.0f)
+      {
+         static const float standard[] = {0,1, 1,1, 0,0, 1,0};
+         base = gpu->disp->dispctx->get_default_tex_coords
+            ? gpu->disp->dispctx->get_default_tex_coords() : NULL;
+         if (!base)
+            base = standard;
+         for (corner = 0; corner < 4; corner++)
+         {
+            uv[2*corner] = base[2*corner] ? crop[2] : crop[0];
+            uv[2*corner+1] = base[2*corner+1] ? crop[3] : crop[1];
+         }
+         coords.tex_coord = uv;
+      }
+      draw.coords = &coords;
+      draw.scale_factor = 1.0f;
+      draw.texture = c->texture;
+      draw.pos = VIDEO_POS_PACK(x, VIDEO_SCALE_H(dims) - y - h);
+      draw.dims = VIDEO_SCALE_PACK(w, h);
+      gfx_display_blend_begin(gpu->disp->dispctx, gpu->userdata);
+      gfx_display_draw(gpu->disp->dispctx, &draw, gpu->userdata, dims);
+      gfx_display_blend_end(gpu->disp->dispctx, gpu->userdata);
+      return;
+   }
+   if (!(img = c->software))
+      return;
+   for (row = 0; row < h; row++)
+   {
+      unsigned sy = (unsigned)((crop[1] + (row + 0.5f) * (crop[3]-crop[1]) / h) * img->height);
+      float sx = crop[0] * img->width;
+      float step = (crop[2]-crop[0]) * img->width / w;
+      const uint32_t *pixels = img->pixels + MIN(sy, img->height-1) * (size_t)img->width;
+      unsigned col = 0;
+      while (col < w)
+      {
+         uint32_t pixel = pixels[MIN(img->width-1, (unsigned)(sx + (col + 0.5f) * step))];
+         unsigned end = col + 1;
+         while (end < w && pixels[MIN(img->width-1, (unsigned)(sx + (end + 0.5f) * step))] == pixel)
+            end++;
+         if (pixel >> 24)
+         {
+            unsigned a = MIN(255u, (unsigned)((pixel >> 24) * c->opacity));
+            uint32_t argb = (pixel & 0xffffffu) | (a << 24);
+            if (a == 255)
+               rect(ctx, dims, x + col, y + row, end - col, 1, argb);
+            else if (a && blend)
+               blend(ctx, dims, x + col, y + row, end - col, argb);
+         }
+         col = end;
+      }
+   }
+}
+
+static void overlay_canvas_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
+{
+   unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   const struct canvas_frame *frame = (const struct canvas_frame*)
+         retro_triple_buffer_front(&canvas_exchange);
+   unsigned n = frame->count, i;
+   struct canvas_view view;
+   int bar;
+   overlay_canvas_view(dims, frame->aspect, &view);
+   bar = view.bar;
+   if ((int)h <= bar || w < 1)
+      return;
+   rect(ctx, dims, 0, 0, w, h, 0xff101418);
+   rect(ctx, dims, view.x, view.y, view.w, view.h,
+         frame->light ? 0xffe6e2d7u : 0xff191e24u);
+   rect(ctx, dims, 0, 0, w, bar, 0xff343c47);
+   label(ctx, dims, w / 6, bar / 2, bar, "<", 0xffffffff);
+   rect(ctx, dims, w / 2 - bar / 4, bar / 4, bar / 2, bar / 2, 0xffe6e2d7);
+   rect(ctx, dims, w / 2, bar / 4, bar / 4, bar / 2, 0xff191e24);
+   label(ctx, dims, 5 * w / 6, bar / 2, bar, msg_hash_to_str(MSG_OVERLAY_EDIT_TEST),
+         frame->pressed ? 0xff48dacc : 0xffffffff);
+   w = view.w;
+   h = view.h;
+   for (i = 0; i < n; i++)
+   {
+      const struct canvas_control *c = &frame->controls[i];
+      bool selected = i == frame->selected;
+      unsigned pass;
+      for (pass = 0; pass <= (unsigned)selected; pass++)
+      {
+         const float *v = c->bounds[pass];
+         float cx = v[0], cy = v[1], rw = v[2], rh = v[3];
+         int x0, x1, y0, y1;
+         uint32_t color = pass ? 0xffedb857 : selected ? 0xff48dacc : 0xffadb6c0;
+         if (rw <= 0.0f || rh <= 0.0f)
+            continue;
+         if (!pass)
+         {
+            rw *= c->scale;
+            rh *= c->scale;
+         }
+         x0 = view.x + (int)(MAX(0.0f, MIN(1.0f, cx-rw)) * (w-1));
+         x1 = view.x + (int)(MAX(0.0f, MIN(1.0f, cx+rw)) * (w-1));
+         y0 = view.y + (int)(MAX(0.0f, MIN(1.0f, cy-rh)) * (h-1));
+         y1 = view.y + (int)(MAX(0.0f, MIN(1.0f, cy+rh)) * (h-1));
+         if (x1 <= x0 || y1 <= y0)
+            continue;
+         if (!pass)
+         {
+            float crop[4];
+            crop[0] = MAX(0.0f, (rw - cx) / (2 * rw));
+            crop[1] = MAX(0.0f, (rh - cy) / (2 * rh));
+            crop[2] = MIN(1.0f, (1.0f - cx + rw) / (2 * rw));
+            crop[3] = MIN(1.0f, (1.0f - cy + rh) / (2 * rh));
+            overlay_canvas_sprite(ctx, dims, rect, blend, crop, c, x0, y0, x1-x0, y1-y0);
+            if (!selected)
+               continue;
+         }
+         rect(ctx, dims, x0, y0, x1-x0, 1, color);
+         rect(ctx, dims, x0, y1, x1-x0, 1, color);
+         rect(ctx, dims, x0, y0, 1, y1-y0, color);
+         rect(ctx, dims, x1, y0, 1, y1-y0, color);
+         if (!pass && selected)
+         {
+            unsigned grip = MIN((unsigned)bar / 2, (unsigned)MIN(x1-x0,y1-y0));
+            rect(ctx, dims, x1-grip, y1-grip, grip, grip, color);
+         }
+      }
+   }
+}
+
+static bool overlay_canvas_try_draw(void *ctx, unsigned dims,
+      menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend)
+{
+   bool visible;
+   if (!(retro_atomic_load_acquire_int(&canvas_visible) & 1))
+      return false;
+   visible = (retro_atomic_fetch_add_int(&canvas_visible, 2) & 1) != 0;
+   if (visible)
+      overlay_canvas_draw(ctx, dims, rect, label, blend);
+   retro_atomic_fetch_sub_int(&canvas_visible, 2);
+   return visible;
+}

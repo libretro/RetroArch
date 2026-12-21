@@ -345,11 +345,16 @@ static void x11_monitors_worker(void *data)
       {
          /* On this connection: a hotplug is seen whichever display
           * server RetroArch runs. */
-         XRRSelectInput(dpy, DefaultRootWindow(dpy),
-               (major > 1 || minor >= 2)
-               ? RRScreenChangeNotifyMask | RRCrtcChangeNotifyMask
-                  | RROutputChangeNotifyMask
-               : RRScreenChangeNotifyMask);
+         int mask = RRScreenChangeNotifyMask;
+         if (major > 1 || minor >= 2)
+            mask |= RRCrtcChangeNotifyMask | RROutputChangeNotifyMask;
+#ifdef RRResourceChangeNotifyMask
+         /* RandR 1.5 logical monitors may disappear without a CRTC
+          * or connector changing, including a detached overlay's target. */
+         if (major > 1 || minor >= 5)
+            mask |= RRResourceChangeNotifyMask;
+#endif
+         XRRSelectInput(dpy, DefaultRootWindow(dpy), mask);
          rr_base = event_base;
          names   = major > 1 || minor >= 5;
       }

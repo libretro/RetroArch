@@ -1,0 +1,56 @@
+# Procedural input overlays
+
+Open **Settings → User Interface → On-Screen Overlay → Edit Overlay** to edit a layout. Neo-Retropad is built into the frontend and includes its digital, analog, portrait, landscape and hidden pages. A saved preset is an ordinary overlay configuration file. Use **Restore Built-in Default** to select the shipped preset again. Saved copies remain available in the overlay preset browser.
+
+In the layout canvas, select a control and drag it to move it. Drag the corner grip to resize its artwork around the center. This keeps the thumb of an analog stick centered on its travel area. Use the property list for precise gamepad adjustments, touch-area dimensions, shape, color, bindings and animation. **Test Press** previews the selected control's pressed transition. Use **Save Copy** to keep a separately named preset.
+
+## File format
+
+Set `overlay_format_version = 2` at the top of the file. The existing overlay page, descriptor, action, hitbox, page-switching and image fields are available. An image field can also refer to built-in vector artwork. A preset can mix both sources. A decorative element uses the existing `nul` binding. The ordinary v1 loader remains available for existing presets.
+
+This complete example makes one A button that shrinks when held and returns to its resting size on release.
+
+```ini
+overlay_format_version = 2
+overlays = 1
+overlay0_name = "Landscape"
+overlay0_full_screen = true
+overlay0_normalized = true
+overlay0_descs = 1
+overlay0_desc0 = "a,0.82,0.65,radial,0.05,0.089"
+overlay0_desc0_overlay = "@shape/button_a"
+overlay0_desc0_anim_trigger = "press"
+overlay0_desc0_anim_ms = 150
+overlay0_desc0_anim_scale = 0.88
+overlay0_desc0_anim_opacity = 0.80
+```
+
+With normalized coordinates, the descriptor fields are action, center X, center Y, hitbox shape, horizontal half-extent and vertical half-extent. The origin is at the top left. The two half-extents in the example give a nearly circular button on a 16:9 screen.
+
+### Appearance
+
+Generic shapes include `circle`, `ring`, `square`, `rounded-rect` and `thumb`. The built-in preset also uses named artwork such as `button_a` and `dpad_up`.
+
+A styled reference takes the form `@shape/kind/fill/stroke/width`. Fill and stroke each use eight hexadecimal digits in red, green, blue, alpha order. For generic shapes the width is an integer percentage of the shorter side. Named artwork retains its authored outlines and symbols. For example, `@shape/rounded-rect/282828ff/c0c0c0ff/4` draws a dark rounded rectangle with a silver border.
+
+| Descriptor suffix | Meaning |
+| --- | --- |
+| `_visual_scale_x`, `_visual_scale_y` | Positive multipliers for the artwork's width and height. Both default to 1. Input bounds and analog travel keep their authored size. |
+| `_center_x`, `_center_y` | Optional normalized position overrides. The editor uses these when moving elements. |
+| `_layout_scale_x`, `_layout_scale_y` | Scale a component of a grouped layout, including its input geometry. The editor uses these when resizing a D-pad as a unit. |
+| `_group` | Elements with the same nonempty group on a page move together in the editor. Each retains its own binding and appearance. |
+
+### Motion
+
+| Descriptor suffix | Meaning |
+| --- | --- |
+| `_anim_trigger` | `press` animates toward the endpoint while held and reverses on release. `loop` repeatedly travels to the endpoint and back. Omission or `off` leaves the element static. |
+| `_anim_ms` | Duration of one leg in milliseconds, from 1 to 60000. The runtime default is 120 ms. |
+| `_anim_scale` | Target visual scale relative to the resting size, greater than 0 and at most 16. The default is 1. |
+| `_anim_opacity` | Target opacity multiplier from 0 to 1. The default is 1. |
+
+Motion belongs to each descriptor. Two buttons can share a texture and animate independently. The frontend updates draw geometry and opacity using elapsed time. The texture and input hitbox stay in place in memory. The overlay animation preference also controls procedural motion.
+
+### Displays
+
+Set `overlay0_display = "secondary"` to request secondary-display presentation for page 0. The setting is per page. Output placement and direct touchscreen input depend on the platform and video driver. Use `primary` to keep that page on the primary display or `auto` to follow the frontend preference. Omitting the key also selects automatic routing.

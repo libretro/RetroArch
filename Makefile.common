@@ -1206,8 +1206,13 @@ endif
 
 ifeq ($(HAVE_OVERLAY), 1)
    DEFINES += -DHAVE_OVERLAY
-   OBJ += tasks/task_overlay.o \
+   OBJ += input/overlay_v2_builtin.o \
+          input/overlay_v2_art.o \
+          tasks/task_overlay.o \
           led/drivers/led_overlay.o
+   ifeq ($(HAVE_MENU), 1)
+      OBJ += input/overlay_editor.o
+   endif
 endif
 
 OBJ += gfx/drivers_font_renderer/stb.o \

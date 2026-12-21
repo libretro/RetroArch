@@ -110,6 +110,10 @@ static int16_t wiiu_input_state(
          break;
       case RETRO_DEVICE_POINTER:
       case RARCH_DEVICE_POINTER_SCREEN:
+         /* The GamePad publishes one contact. Its screen pointer still
+          * feeds the overlay when the DRC is a dedicated controller. */
+         if (idx || (device == RETRO_DEVICE_POINTER && gx2_overlay_controller_only()))
+            return 0;
          /* TODO: Emulate a relative mouse.
           * This is surprisingly hard to get working nicely.
           */

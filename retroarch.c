@@ -181,6 +181,9 @@
 #endif
 
 #include "input/input_remapping.h"
+#if defined(HAVE_MENU) && defined(HAVE_OVERLAY)
+#include "input/overlay_editor.h"
+#endif
 #include "input/drivers_hid/winusb_bind.h"
 #ifdef HAVE_OPENXR
 #include "input/common/input_openxr.h"
@@ -7507,6 +7510,9 @@ void main_exit(void *args)
    settings_t     *settings     = config_get_ptr();
 
    retroarch_drain_tasks_for_exit();
+#if defined(HAVE_MENU) && defined(HAVE_OVERLAY)
+   overlay_editor_close();
+#endif
 #ifdef HAVE_CLOUDSYNC
    /* A blocking cloud sync driver's worker: one bounded wait on the
     * way out, so no driver call runs into the teardown below. */

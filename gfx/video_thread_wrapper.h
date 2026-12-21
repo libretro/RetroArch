@@ -116,6 +116,11 @@ typedef struct thread_packet
    {
       struct
       {
+         bool full_screen;
+         bool secondary;
+      } overlay_page;
+      struct
+      {
          uint16_t *buffer;
          struct rpng_hdr_metadata *metadata;
       } hdr_viewport;
@@ -856,6 +861,7 @@ typedef struct thread_video
    retro_atomic_int_t send_cmd;
    retro_atomic_int_t reply_cmd;
 
+   bool overlay_secondary_main; /* Page setting, owned by the main thread. */
    retro_atomic_int_t alpha_update;
 
    /* Core frames cross to the video thread through a two-slot ring so

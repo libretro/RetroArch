@@ -432,11 +432,35 @@ static bool input_pointer_mouse_down(const input_pointer_frame_t *f,
    return (f->buttons & INPUT_POINTER_MIDDLE) != 0;
 }
 
+/* A screen-window mouse stands for the overlay pointer only in the
+ * live window that draws it. The core's separate touch list still
+ * uses real contacts. */
+static bool input_pointer_mouse_list(unsigned i, bool second, bool screen)
+{
+   if (!second)
+      return true;
+#ifdef HAVE_VIDEO_WINDOWS
+   if (screen && i < input_pointers.count && (input_pointers.in_window & (1u << i)))
+   {
+      uint32_t pos;
+      const input_video_window_t *w = &input_pointers.window[i];
+      return video_driver_window_overlay_point(w->window, w->generation,
+            VIDEO_POS_X(input_pointers.frame[i].pos),
+            VIDEO_POS_Y(input_pointers.frame[i].pos), &pos)
+         && pos != VIDEO_POS_PACK(-0x8000, -0x8000);
+   }
+#else
+   (void)i;
+   (void)screen;
+#endif
+   return false;
+}
+
 /* Pointer @idx of mouse @i: the touch in slot @slot (-1: none) if
  * there is one, else the mouse standing for it - if the port has a
  * mouse, the list is the main one and the driver lets it stand in.
  * False if there is neither, or no viewport to place it in. */
-static bool input_pointer_touch(unsigned i, unsigned idx, bool second,
+static bool input_pointer_touch(unsigned i, unsigned idx, bool use_mouse,
       int slot, uint32_t *pos, uint32_t *screen_pos, bool *down)
 {
    const input_pointer_frame_t *f = &input_pointers.frame[
@@ -444,7 +468,7 @@ static bool input_pointer_touch(unsigned i, unsigned idx, bool second,
    bool real    = slot >= 0
                && (input_pointers.touch_present & ((uint32_t)1 << slot));
    bool three   = (input_pointers.flags & INPUT_POINTERS_MOUSE_3_TOUCHES) != 0;
-   bool mouse   = !second
+   bool mouse   = use_mouse
                && !(input_pointers.flags & INPUT_POINTERS_TOUCH_SLOTS)
                && i < input_pointers.count && idx < (three ? 3u : 1u);
    bool confined = !(input_pointers.flags & INPUT_POINTERS_POINTER_OFFSCREEN);
@@ -464,7 +488,7 @@ static bool input_pointer_touch(unsigned i, unsigned idx, bool second,
 
 /* How many pointers of a list are down: its touches that are, or the
  * mouse standing for one. */
-static unsigned input_pointer_count(unsigned i, bool second)
+static unsigned input_pointer_count(unsigned i, bool second, bool screen)
 {
    unsigned n = 0;
    uint32_t down;
@@ -477,7 +501,8 @@ static unsigned input_pointer_count(unsigned i, bool second)
    for (; down; down &= down - 1)
       if (input_touch_in_list((unsigned)compat_ctz(down), second))
          n++;
-   if (n || second || (input_pointers.flags & INPUT_POINTERS_TOUCH_SLOTS))
+   if (n || !input_pointer_mouse_list(i, second, screen)
+         || (input_pointers.flags & INPUT_POINTERS_TOUCH_SLOTS))
       return n;
    first = input_touch_slot(0, false);
    if (     (input_pointers.flags & INPUT_POINTERS_TOUCH_ALONE)
@@ -550,8 +575,11 @@ static bool input_pointer_frame_pos(unsigned port, unsigned device,
          {
             uint32_t vp_pos = 0;
             bool down;
-            screen_pos      = 0;
-            input_pointer_touch(i, idx, false, input_touch_slot(idx, false),
+            bool screen = device == RARCH_DEVICE_POINTER_SCREEN;
+            bool second = screen && input_pointer_screen_second();
+            screen_pos = 0;
+            input_pointer_touch(i, idx, input_pointer_mouse_list(i, second, screen),
+                  input_touch_slot(idx, second),
                   &vp_pos, &screen_pos, &down);
             *pos = (device == RETRO_DEVICE_POINTER) ? vp_pos : screen_pos;
          }
@@ -591,7 +619,7 @@ static int input_pointer_frame_finger(unsigned port, unsigned device,
    slot = input_touch_slot(idx, second);
    real = slot >= 0
       && (input_pointers.touch_present & ((uint32_t)1 << slot));
-   if (!input_pointer_touch(i, idx, second, slot, &vp_pos, &screen_pos,
+   if (!input_pointer_touch(i, idx, input_pointer_mouse_list(i, second, screen), slot, &vp_pos, &screen_pos,
             &down))
       return 0;
    *pos = screen ? screen_pos : vp_pos;
@@ -731,13 +759,13 @@ static bool input_pointer_frame_read(unsigned port, unsigned device,
             bool real;
             if (id == RETRO_DEVICE_ID_POINTER_COUNT)
             {
-               *out = (int16_t)input_pointer_count(i, second);
+               *out = (int16_t)input_pointer_count(i, second, screen);
                break;
             }
             slot = input_touch_slot(idx, second);
             real = slot >= 0
                && (input_pointers.touch_present & ((uint32_t)1 << slot));
-            if (!input_pointer_touch(i, idx, second, slot,
+            if (!input_pointer_touch(i, idx, input_pointer_mouse_list(i, second, screen), slot,
                      &pos, &screen_pos, &down))
                break;
             if (screen)

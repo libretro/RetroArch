@@ -160,20 +160,23 @@ static void test_overlay_window(void)
    /* Game Screen 2 on the lower one, by Auto */
    video_windows_resolve(d, 2, OKEYS, s, &r);
    CHECK(r.target[1] == 2);
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 1);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 1);
    /* By name too */
    strcpy(keys[1], d[1].name);
    video_windows_resolve(d, 2, OKEYS, s, &r);
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 1);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 1);
    /* Not without touch there */
    d[1].touch = false;
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 0);
+   /* A v2 page explicitly assigned to the secondary output. */
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, true) == 1);
+   CHECK(video_windows_overlay_window(d, 1, s, &r, 2, true) == 0);
    d[1].touch = true;
    /* Not on RetroArch's own monitor: its touches are the main window's */
    strcpy(keys[1], d[0].name);
    video_windows_resolve(d, 2, OKEYS, s, &r);
    CHECK(r.target[1] == 1);
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 0);
    /* Saved bounds: where their centre is */
    keys[1][0]    = '\0';
    s[1].dims     = VIDEO_SCALE_PACK(1000, 800);
@@ -181,12 +184,12 @@ static void test_overlay_window(void)
    s[1].pos_set  = true;
    video_windows_resolve(d, 2, OKEYS, s, &r);
    CHECK(r.target[1] == 0);
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 1);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 1);
    s[1].pos      = VIDEO_POS_PACK(400, 1000);
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 0);
    /* Off the monitors: none */
    s[1].pos      = VIDEO_POS_PACK(9000, 2000);
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 0);
    memset(&s[1], 0, sizeof(s[1]));
    /* Game Screen 1's own window never: its id is a spare one */
    strcpy(keys[0], d[1].name);
@@ -194,21 +197,21 @@ static void test_overlay_window(void)
    strcpy(keys[2], VIDEO_WINDOW_DISPLAY_OFF);
    video_windows_resolve(d, 2, OKEYS, s, &r);
    CHECK(r.target[0] == 2 && !(r.screens & 2u));
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 0);
    /* The lowest of two */
    strcpy(keys[1], d[1].name);
    strcpy(keys[2], d[1].name);
    video_windows_resolve(d, 2, OKEYS, s, &r);
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 3) == 1);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 3, false) == 1);
    strcpy(keys[1], VIDEO_WINDOW_DISPLAY_OFF);
    video_windows_resolve(d, 2, OKEYS, s, &r);
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 3) == 2);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 3, false) == 2);
    /* Only the content's screens */
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 0);
    /* Not a placed route */
    r.monitors = false;
-   CHECK(video_windows_overlay_window(d, 2, s, &r, 2) == 0);
-   CHECK(video_windows_overlay_window(NULL, 0, s, &r, 2) == 0);
+   CHECK(video_windows_overlay_window(d, 2, s, &r, 2, false) == 0);
+   CHECK(video_windows_overlay_window(NULL, 0, s, &r, 2, false) == 0);
 #undef OKEYS
 }
 
@@ -1764,6 +1767,10 @@ static void test_place_overlay(void)
    strcpy(place_screen[1], "DP Screen");
    place_at(0);
    CHECK(place_r.display == 3 && !(place_r.ui & PLACE_OVL));
+   place_in.overlay_any_display = true;
+   place_at(0);
+   CHECK(place_r.display == 3 && (place_r.ui & PLACE_OVL));
+
    /* An untyped panel is not known to take touches */
    place_reset(1, 3);
    place_d[0].type = VIDEO_WINDOW_TYPE_INTERNAL;

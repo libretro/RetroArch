@@ -39,6 +39,8 @@
  * loading is faked - what matters here is how many items each
  * invocation takes on, not what an item does. */
 
+#include "../../../input/overlay_v2_art.h"
+#include "../../../input/overlay_v2_builtin.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -266,6 +268,7 @@ void input_overlay_free_overlay(struct overlay *overlay)
       overlay->descs[i].eightway_config = NULL;
    }
 
+   free(overlay->motions);
    if (overlay->load_images)
       free(overlay->load_images);
    overlay->load_images = NULL;
@@ -297,6 +300,8 @@ void RARCH_DBG(const char *fmt, ...) { }
 
 static char fixture_dir[256];
 
+static bool check_secondary;
+static bool disable_motion;
 static bool check_eightway;
 static bool check_bindings;
 static bool check_targets;
@@ -312,6 +317,14 @@ static bool write_fixture(const char *path, unsigned overlays,
    if (!f)
       return false;
 
+   if (check_secondary)
+      fputs("overlay_format_version = 2\noverlay0_display = secondary\n"
+            "overlay0_desc0_visual_scale_x = 1.5\n"
+            "overlay0_desc0_visual_scale_y = 0.5\n"
+            "overlay0_desc0_anim_trigger = press\n"
+            "overlay0_desc0_anim_ms = 80\n"
+            "overlay0_desc0_anim_scale = 1.5\n"
+            "overlay0_desc0_anim_opacity = 0.5\n", f);
    fprintf(f, "overlays = %u\n", overlays);
    for (o = 0; o < overlays; o++)
    {
@@ -358,7 +371,8 @@ static bool write_fixture(const char *path, unsigned overlays,
          else
             fprintf(f, "overlay%u_desc%u = \"a,0.5,0.5,rect,0.1,0.1\"\n",
                   o, d);
-         fprintf(f, "overlay%u_desc%u_overlay = img.png\n", o, d);
+         fprintf(f, "overlay%u_desc%u_overlay = %s\n", o, d,
+               check_secondary ? "@shape/ring" : "img.png");
       }
    }
    fclose(f);
@@ -406,6 +420,44 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    if (!data)
       return;
 
+   if (strcmp(data->overlay_path, OVERLAY_V2_BUILTIN_PATH) == 0)
+   {
+      CHECK(data->size == 12 && data->image_list->size == 31,
+            "built-in pages or shared shape textures missing");
+      for (i = 0; i < data->image_list->size; i++)
+      {
+         struct texture_image *img = (struct texture_image*)
+               data->image_list->elems[i].attr.p;
+         CHECK(img->pixels != NULL, "empty built-in shape");
+         free(img->pixels);
+      }
+   }
+   if (check_secondary && data->size == 1)
+   {
+      struct overlay *ol = data->overlays;
+      CHECK(ol->flags & OVERLAY_SECONDARY_DISPLAY, "missing secondary target");
+      CHECK(disable_motion ? !ol->motions :
+            ol->motions && ol->motions[0].duration_ms == 80
+            && ol->motions[0].scale == 1.5f && ol->motions[0].opacity == 0.5f
+            && !ol->motions[1].duration_ms, "per-instance animation parsing");
+      CHECK(ol->load_images_size == 3, "missing generated controls");
+      CHECK(ol->size == 2 && ol->descs[0].range_x == ol->descs[1].range_x
+            && ol->descs[0].range_y == ol->descs[1].range_y
+            && ol->descs[0].visual_range_x == ol->descs[0].range_x * 1.5f
+            && ol->descs[0].visual_range_y == ol->descs[0].range_y * 0.5f
+            && ol->descs[1].visual_range_x == ol->descs[1].range_x,
+            "visual scale must preserve input extent");
+      if (ol->load_images_size == 3)
+      {
+         struct texture_image *ring = &ol->load_images[1];
+         CHECK(ring->pixels && ring->pixels == ol->load_images[2].pixels,
+               "controls must borrow the same raster");
+         CHECK(ring->width == 128 && ring->height == 128
+               && ring->pixels[64 * 128 + 64] == 0
+               && ring->pixels[64 * 128 + 5] != 0, "ring coverage");
+         free(ring->pixels);
+      }
+   }
    if (check_targets && data->size == 3)
    {
       unsigned flags = OVERLAY_DESC_TARGET_PORTRAIT | OVERLAY_DESC_TARGET_LANDSCAPE;
@@ -462,6 +514,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
             && BIT256_GET(e->up_right, RETRO_DEVICE_ID_JOYPAD_RIGHT),
             "eightway direction overrides or diagonal masks differ");
    }
+   config_file_free(data->editable_conf);
    loaded_overlays = (unsigned)data->size;
    loaded_descs    = 0;
    for (i = 0; i < data->size; i++)
@@ -511,7 +564,8 @@ static unsigned run_load(unsigned overlays, unsigned descs,
    clock_now  = 0;
    clock_step = step;
 
-   if (!task_push_overlay_load_default(overlay_cb, cfg, 0, NULL))
+   if (!task_push_overlay_load_default(overlay_cb, cfg,
+            disable_motion ? OVERLAY_LOADER_NO_ANIM : 0, NULL))
    {
       CHECK(false, "overlay task push failed");
       task_queue_deinit();
@@ -806,6 +860,14 @@ static void lane_exhausted_window_progresses(void)
 /* A pack of @distinct images over @overlays overlays: each overlay's
  * base and its descs cycle through them, so every image is named more
  * than once */
+/* A task can leave the running list before the worker hands its
+ * completion to the main thread. Drain through the queue's wait path. */
+static bool predecode_wait(void *userdata)
+{
+   unsigned *ticks = (unsigned*)userdata;
+   return ++*ticks < 1000000;
+}
+
 static void lane_predecode(void)
 {
    char cfg[512], path[512];
@@ -856,11 +918,7 @@ static void lane_predecode(void)
       clock_now  = 0;
       clock_step = 0;
       if (task_push_overlay_load_default(overlay_cb, cfg, 0, NULL))
-         while (queue_busy() && ticks < 1000000)
-         {
-            task_queue_check();
-            ticks++;
-         }
+         task_queue_wait(predecode_wait, &ticks);
       task_queue_deinit();
       release_tracked_images();
       CHECK(loaded_overlays == overlays && loaded_descs == overlays * descs,
@@ -894,11 +952,7 @@ static void lane_predecode(void)
    ticks = loaded_overlays = images_loaded = 0;
    task_queue_init(true, NULL);
    if (task_push_overlay_load_default(overlay_cb, cfg, 0, NULL))
-      while (queue_busy() && ticks < 1000000)
-      {
-         task_queue_check();
-         ticks++;
-      }
+      task_queue_wait(predecode_wait, &ticks);
    task_queue_deinit();
    check_partial_batch = false;
    CHECK(ticks < 1000000 && !loaded_overlays && images_loaded == 2,
@@ -911,6 +965,64 @@ static void lane_predecode(void)
       fprintf(stderr, "[pass] predecode lane (%u threads)\n",
             decode_threads);
 }
+
+static void lane_motion_time(void)
+{
+   struct overlay_v2_motion m;
+   memset(&m, 0, sizeof(m));
+   m.duration_ms = 80;
+   m.scale = 1.5f;
+   m.opacity = 0.5f;
+   overlay_v2_motion_sample(&m, 1000000, true);
+   CHECK(m.visual_scale == 1.0f && m.visual_opacity == 1.0f, "press starts at rest");
+   overlay_v2_motion_sample(&m, 1040000, false);
+   CHECK(m.visual_scale == 1.25f && m.visual_opacity == 0.75f, "midpress reversal");
+   overlay_v2_motion_sample(&m, 1060000, true);
+   CHECK(m.visual_scale == 1.125f && m.visual_opacity == 0.875f, "midrelease reversal");
+   overlay_v2_motion_sample(&m, 1200000, true);
+   CHECK(m.visual_scale == 1.5f && m.visual_opacity == 0.5f, "held animation limit");
+   m.loop = true;
+   m.started = false;
+   m.phase_us = 0;
+   overlay_v2_motion_sample(&m, 0, false);
+   overlay_v2_motion_sample(&m, 120000, false);
+   CHECK(m.visual_scale == 1.25f, "loop reverse leg");
+   overlay_v2_motion_sample(&m, (int64_t)172800 * 1000000, false);
+   CHECK(m.visual_scale == 1.0f, "loop long pause");
+}
+
+static void lane_shape_style(void)
+{
+   const char *ref = "@shape/rounded-rect/e12f5780/192736ff/6";
+   struct texture_image image;
+   struct overlay_v2_style style;
+   char round_trip[64];
+   unsigned i;
+   memset(&image, 0, sizeof(image));
+   CHECK(input_overlay_v2_style_parse(ref, &style)
+         && input_overlay_v2_style_format(&style, round_trip, sizeof(round_trip))
+         && !strcmp(ref, round_trip), "style round trip failed");
+   CHECK(!input_overlay_v2_style_parse("@shape/square/1234", &style)
+         && !input_overlay_v2_style_parse("circle/ffffffff/00ff00ff/101", &style),
+         "malformed styles accepted");
+   for (i = 0; i < 2; i++)
+   {
+      uint32_t center = i ? 0x80572fe1u : 0x80e12f57u;
+      uint32_t stroke = i ? 0xff362719u : 0xff192736u;
+      image.supports_rgba = (bool)i;
+      CHECK(input_overlay_v2_render_art(&image, ref), "styled texture missing");
+      if (image.pixels)
+      {
+         CHECK(image.pixels[64 * 128 + 64] == center
+               && image.pixels[64 * 128 + 5] == stroke && !image.pixels[0],
+               "style changed alpha, channel order, or contour");
+         free(image.pixels);
+         image.pixels = NULL;
+      }
+   }
+}
+
+bool overlay_editor_test(const char *dir);
 
 int main(void)
 {
@@ -930,6 +1042,8 @@ int main(void)
       return 1;
    }
 
+   lane_shape_style();
+   lane_motion_time();
    check_bindings = true;
    run_load(1, 2, 0);
    CHECK(loaded_descs == 2, "binding descriptors missing");
@@ -959,6 +1073,24 @@ int main(void)
    missing_target = false;
    check_targets = false;
 
+   check_secondary = true;
+   run_load(1, 2, 0);
+   CHECK(loaded_descs == 2, "secondary page missing");
+   disable_motion = true;
+   run_load(1, 2, 0);
+   CHECK(loaded_descs == 2, "motion-off static page missing");
+   disable_motion = false;
+   check_secondary = false;
+   loaded_overlays = loaded_descs = images_loaded = 0;
+   task_queue_init(false, NULL);
+   CHECK(task_push_overlay_load_default(overlay_cb, OVERLAY_V2_BUILTIN_PATH,
+            0, NULL), "built-in preset unavailable");
+   while (queue_busy())
+      task_queue_check();
+   task_queue_deinit();
+   CHECK(loaded_overlays == 12 && loaded_descs == 304 && !images_loaded,
+         "built-in controls incomplete or required external images");
+   CHECK(overlay_editor_test(fixture_dir), "editor round trip");
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
    if (system(cmd) != 0) { }
 

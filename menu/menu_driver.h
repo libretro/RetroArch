@@ -942,6 +942,7 @@ enum menu_grid_style
 };
 
 typedef void (*menu_grid_rect_t)(void *, unsigned, int, int, unsigned, unsigned, uint32_t);
+typedef void (*menu_grid_span_t)(void *, unsigned, int, int, unsigned, uint32_t);
 typedef void (*menu_grid_label_t)(void *, unsigned, int, int, int, const char *, uint32_t);
 bool menu_grid_open(unsigned *draft);
 bool menu_grid_captures_pointer(void);
@@ -950,7 +951,10 @@ void menu_picker_tracks_clear(void);
 void menu_picker_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, int marker, int thumb);
 bool menu_picker_set_channel(unsigned row, unsigned value);
-void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label);
+#ifdef HAVE_OVERLAY
+bool menu_overlay_canvas_open(unsigned *selection);
+#endif
+void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend);
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font);
 
 /* Opaque ARGB for the selected color or an adjacent palette swatch. */

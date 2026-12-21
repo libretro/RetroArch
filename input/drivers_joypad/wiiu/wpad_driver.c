@@ -60,6 +60,9 @@ static void wpad_deregister(unsigned channel)
    if (slot >= MAX_USERS)
       return;
 
+   if (channel == VPAD_CHAN_0)
+      gx2_overlay_gamepad_connected(false);
+   memset(&joypad_state.wpad.pads[channel].view, 0, sizeof(joypad_state.wpad.pads[channel].view));
    input_autoconfigure_disconnect(slot, wpad_driver.ident);
    joypad_state.pads[slot].connected           = false;
    pad_connection_release_slot(&joypad_state.pads[slot]);
@@ -82,6 +85,8 @@ static void wpad_register(unsigned channel)
    if ((slot = pad_connection_find_vacant_pad(joypad_state.pads)) < 0)
       return;
 
+   if (channel == VPAD_CHAN_0)
+      gx2_overlay_gamepad_connected(true);
    joypad_state.pads[slot].connected = true;
    joypad_state.pads[slot].input_driver = &wpad_driver;
    input_pad_connect(slot, &wpad_driver);
@@ -168,6 +173,13 @@ static void wpad_update_touch_state(input_pad_view_t *v,
    }
 
    video_driver_get_viewport_info(&viewport);
+   if (gx2_overlay_uses_gamepad())
+   {
+      /* A controller surface uses the full panel, including areas
+       * outside the TV game viewport when it is letterboxed. */
+      viewport.pos  = 0;
+      viewport.dims = viewport.full_dims;
+   }
    wpad_get_touch_coordinates(&point, vpad, channel, &viewport, &touch_clamped);
 
    v->axes[WIIU_AXIS_TOUCH_X] = wpad_scale_touchpad(
@@ -230,7 +242,10 @@ static bool wpad_query_pad(unsigned port)
       (wpad_to_gamepad_channel(port) != WPAD_INVALID_CHANNEL);
 }
 
-static void wpad_destroy(void) { }
+static void wpad_destroy(void)
+{
+   gx2_overlay_gamepad_connected(false);
+}
 
 /* The view of the GamePad on @port; NULL for none */
 static const input_pad_view_t *wpad_view(unsigned port)

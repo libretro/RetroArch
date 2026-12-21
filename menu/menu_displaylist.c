@@ -122,6 +122,9 @@
 #include "../../cores/internal_cores.h"
 #endif
 
+#ifdef HAVE_OVERLAY
+#include "../input/overlay_editor.h"
+#endif
 #include "../configuration.h"
 #include "../file_path_special.h"
 #include "../defaults.h"
@@ -409,6 +412,170 @@ static VIDEO_NOINLINE bool menu_displaylist_append_message(file_list_t *list,
    return menu_entries_append(list, msg_hash_to_str(value), label, id,
          type, 0, 0, NULL);
 }
+
+#ifdef HAVE_OVERLAY
+/* Selection belongs to the menu. Geometry and preset ownership belong
+ * to the editor so every input path applies the same edit. */
+static unsigned overlay_editor_selection;
+
+enum overlay_editor_row
+{
+   EDIT_PAGE, EDIT_CONTROL, EDIT_X, EDIT_Y, EDIT_WIDTH, EDIT_HEIGHT,
+   EDIT_SHAPE, EDIT_DISPLAY, EDIT_FILL, EDIT_STROKE, EDIT_STROKE_WIDTH,
+   EDIT_BINDING, EDIT_ANIM_TRIGGER, EDIT_ANIM_MS, EDIT_ANIM_SCALE, EDIT_ANIM_OPACITY,
+   EDIT_HIT_WIDTH, EDIT_HIT_HEIGHT, EDIT_SAVE, EDIT_RESET, EDIT_LAYOUT, EDIT_ADD, EDIT_REMOVE,
+   EDIT_UNDO, EDIT_DISCARD, EDIT_SAVE_COPY
+};
+
+static int overlay_editor_row_ok(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   unsigned row = (unsigned)(entry_idx / 2);
+   int delta = entry_idx & 1 ? 1 : -1;
+   unsigned n = overlay_editor_count();
+   bool ok = true;
+
+   switch (row)
+   {
+      case EDIT_ADD:
+         ok = overlay_editor_add(&overlay_editor_selection);
+         break;
+      case EDIT_REMOVE:
+         ok = overlay_editor_remove(overlay_editor_selection);
+         break;
+      case EDIT_UNDO:
+         ok = overlay_editor_undo();
+         break;
+      case EDIT_DISCARD:
+         ok = overlay_editor_discard();
+         break;
+      case EDIT_LAYOUT:
+         ok = menu_overlay_canvas_open(&overlay_editor_selection);
+         break;
+      case EDIT_PAGE:
+         overlay_editor_page(delta);
+         overlay_editor_selection = 0;
+         break;
+      case EDIT_CONTROL:
+         if (n)
+            overlay_editor_selection = delta > 0
+               ? (overlay_editor_selection + 1) % n
+               : (overlay_editor_selection + n - 1) % n;
+         break;
+      case EDIT_SAVE_COPY:
+         ok = overlay_editor_save_copy();
+         break;
+      case EDIT_SAVE:
+         ok = overlay_editor_save();
+         break;
+      case EDIT_RESET:
+         ok = overlay_editor_reset();
+         overlay_editor_selection = 0;
+         break;
+      default:
+         ok = overlay_editor_adjust(overlay_editor_selection,
+               (enum overlay_editor_property)(row - EDIT_X), delta);
+         break;
+   }
+   if (!ok)
+   {
+      const char *msg = msg_hash_to_str(MSG_OVERLAY_EDIT_ERROR);
+      runloop_msg_queue_push(msg, strlen(msg), 1, 120, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   return 0;
+}
+
+static unsigned overlay_editor_source_row(file_list_t *list)
+{
+   const char *path = overlay_editor_source();
+   const char *label = msg_hash_to_str(MSG_OVERLAY_EDIT_SOURCE);
+   size_t size;
+   char *text;
+   if (!path || !*path)
+      return 0;
+   size = strlen(label) + strlen(path) + 3;
+   text = (char*)malloc(size);
+   if (!text)
+      return 0;
+   snprintf(text, size, "%s  %s", label, path);
+   if (menu_entries_append_owned(list, text, "", MSG_UNKNOWN,
+            MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
+      return 1;
+   free(text);
+   return 0;
+}
+
+static unsigned overlay_editor_list(file_list_t *list)
+{
+   static const enum msg_hash_enums labels[] = {
+      MSG_OVERLAY_EDIT_PAGE, MSG_OVERLAY_EDIT_CONTROL, MSG_OVERLAY_EDIT_X,
+      MSG_OVERLAY_EDIT_Y, MSG_OVERLAY_EDIT_WIDTH, MSG_OVERLAY_EDIT_HEIGHT,
+      MSG_OVERLAY_EDIT_SHAPE, MSG_OVERLAY_EDIT_DISPLAY,
+      MSG_OVERLAY_EDIT_FILL, MSG_OVERLAY_EDIT_STROKE, MSG_OVERLAY_EDIT_STROKE_WIDTH,
+      MSG_OVERLAY_EDIT_BINDING, MSG_OVERLAY_EDIT_ANIM_TRIGGER, MSG_OVERLAY_EDIT_ANIM_MS,
+      MSG_OVERLAY_EDIT_ANIM_SCALE, MSG_OVERLAY_EDIT_ANIM_OPACITY, MSG_OVERLAY_EDIT_HIT_WIDTH,
+      MSG_OVERLAY_EDIT_HIT_HEIGHT, MSG_OVERLAY_EDIT_SAVE, MSG_OVERLAY_EDIT_RESET,
+      MSG_OVERLAY_EDIT_LAYOUT, MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_REMOVE,
+      MSG_OVERLAY_EDIT_UNDO, MSG_OVERLAY_EDIT_DISCARD, MSG_OVERLAY_EDIT_SAVE_COPY
+   };
+   unsigned seq, count = 0;
+   bool opened = overlay_editor_open();
+   if (!opened)
+   {
+      enum msg_hash_enums status = overlay_editor_loading() ? MSG_OVERLAY_EDIT_LOADING
+            : overlay_editor_busy() ? MSG_OVERLAY_EDIT_SAVING : MSG_OVERLAY_EDIT_EMPTY;
+      count += menu_displaylist_append_message(list, status, "", MSG_UNKNOWN,
+            MENU_SETTING_NO_ITEM);
+      count += overlay_editor_source_row(list);
+      if (status != MSG_OVERLAY_EDIT_EMPTY)
+         return count;
+   }
+   if (overlay_editor_selection >= overlay_editor_count())
+      overlay_editor_selection = 0;
+   for (seq = 0; seq <= EDIT_SAVE_COPY; seq++)
+   {
+      unsigned row = seq == 0 ? EDIT_LAYOUT : seq <= EDIT_LAYOUT ? seq - 1 : seq;
+      unsigned side;
+      char value[64];
+      const char *name = msg_hash_to_str(labels[row]);
+      const char *formatted = "";
+      if (!opened && row != EDIT_RESET)
+         continue;
+      if (row == EDIT_PAGE)
+         formatted = overlay_editor_page_name();
+      else if (row == EDIT_CONTROL)
+         formatted = overlay_editor_name(overlay_editor_selection);
+      else if (row < EDIT_SAVE)
+      {
+         enum overlay_editor_property prop = (enum overlay_editor_property)(row - EDIT_X);
+         if (!overlay_editor_can_adjust(overlay_editor_selection, prop))
+            continue;
+         formatted = overlay_editor_value(overlay_editor_selection, prop, value, sizeof(value));
+      }
+      for (side = 0; side < (row < EDIT_SAVE ? 2u : 1u); side++)
+      {
+         char text[256];
+         menu_file_list_cbs_t *cbs;
+         if (row < EDIT_SAVE)
+            snprintf(text, sizeof(text), "%s %s  %s", side ? "+" : "-",
+                  name, formatted ? formatted : "");
+         if (!menu_entries_append(list, row < EDIT_SAVE ? text : name,
+                  "", MSG_UNKNOWN, MENU_SETTING_ACTION, 0, row * 2 + side, NULL))
+            continue;
+         cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
+         if (cbs)
+            cbs->action_ok = overlay_editor_row_ok;
+         count++;
+      }
+      /* Keep the canvas action first for gamepad and touch navigation. */
+      if (row == EDIT_LAYOUT)
+         count += overlay_editor_source_row(list);
+   }
+   return count;
+}
+#endif
 
 /* Return the contribution to the caller's entry count. */
 static VIDEO_NOINLINE unsigned menu_displaylist_add_setting(
@@ -15549,6 +15716,7 @@ unsigned menu_displaylist_build_list(
             static menu_displaylist_build_info_selective_t build_list[] = {
                {MENU_ENUM_LABEL_INPUT_OVERLAY_ENABLE,                      PARSE_ONLY_BOOL,  true  },
                {MENU_ENUM_LABEL_OVERLAY_AUTOLOAD_PREFERRED,                PARSE_ONLY_BOOL,  false },
+               {MENU_ENUM_LABEL_OVERLAY_EDITOR, PARSE_ACTION, true},
                {MENU_ENUM_LABEL_OVERLAY_PRESET,                            PARSE_ONLY_PATH,  false },
                {MENU_ENUM_LABEL_OVERLAY_OPACITY,                           PARSE_ONLY_FLOAT, false },
                {MENU_ENUM_LABEL_INPUT_OVERLAY_BEHIND_MENU,                 PARSE_ONLY_BOOL,  false },
@@ -15698,6 +15866,9 @@ unsigned menu_displaylist_build_list(
             count += menu_displaylist_parse_settings_rows(list, settings,
                   dl_rows_14, (unsigned)ARRAY_SIZE(dl_rows_14));
          }
+         break;
+      case DISPLAYLIST_OVERLAY_EDITOR_LIST:
+         count += overlay_editor_list(list);
          break;
       case DISPLAYLIST_OVERLAY_MOUSE_SETTINGS_LIST:
          {
@@ -20009,6 +20180,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_ONSCREEN_OVERLAY_SETTINGS_LIST:
          case DISPLAYLIST_OSK_OVERLAY_SETTINGS_LIST:
          case DISPLAYLIST_OVERLAY_LIGHTGUN_SETTINGS_LIST:
+         case DISPLAYLIST_OVERLAY_EDITOR_LIST:
          case DISPLAYLIST_OVERLAY_MOUSE_SETTINGS_LIST:
 #endif
          case DISPLAYLIST_ACCOUNTS_CHEEVOS_LIST:

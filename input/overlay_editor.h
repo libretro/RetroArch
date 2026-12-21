@@ -1,0 +1,47 @@
+#ifndef INPUT_OVERLAY_EDITOR_H
+#define INPUT_OVERLAY_EDITOR_H
+#include <stddef.h>
+#include <boolean.h>
+
+enum overlay_editor_property
+{
+   OVERLAY_EDIT_X, OVERLAY_EDIT_Y, OVERLAY_EDIT_WIDTH, OVERLAY_EDIT_HEIGHT,
+   OVERLAY_EDIT_SHAPE, OVERLAY_EDIT_DISPLAY, OVERLAY_EDIT_FILL, OVERLAY_EDIT_STROKE,
+   OVERLAY_EDIT_STROKE_WIDTH, OVERLAY_EDIT_BINDING, OVERLAY_EDIT_ANIM_TRIGGER,
+   OVERLAY_EDIT_ANIM_MS, OVERLAY_EDIT_ANIM_SCALE, OVERLAY_EDIT_ANIM_OPACITY,
+   OVERLAY_EDIT_HIT_WIDTH, OVERLAY_EDIT_HIT_HEIGHT
+};
+bool overlay_editor_open(void);
+bool overlay_editor_busy(void);
+bool overlay_editor_loading(void);
+const char *overlay_editor_source(void);
+void overlay_editor_close(void);
+unsigned overlay_editor_count(void);
+unsigned overlay_editor_group_parent(unsigned index);
+const char *overlay_editor_name(unsigned index);
+void overlay_editor_page(int delta);
+float overlay_editor_aspect(void);
+const char *overlay_editor_page_name(void);
+void input_overlay_editor_suspend(bool suspend);
+const char *overlay_editor_art(unsigned index);
+bool overlay_editor_image_path(unsigned index, char *path, size_t size);
+const char *overlay_editor_value(unsigned index, enum overlay_editor_property prop,
+      char *buf, size_t size);
+bool overlay_editor_can_adjust(unsigned index, enum overlay_editor_property prop);
+bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, int delta);
+bool overlay_editor_bounds(unsigned index, bool visual, float *cx, float *cy,
+      float *half_w, float *half_h);
+bool overlay_editor_hitbox(unsigned index, float *cx, float *cy, float *half_w, float *half_h);
+void overlay_editor_animation(unsigned index, unsigned *trigger, unsigned *ms, float *scale, float *opacity);
+bool overlay_editor_save_copy(void);
+bool overlay_editor_place(unsigned index, float cx, float cy);
+bool overlay_editor_resize(unsigned index, float half_w, float half_h);
+void overlay_editor_begin_gesture(void);
+void overlay_editor_end_gesture(void);
+bool overlay_editor_undo(void);
+bool overlay_editor_discard(void);
+bool overlay_editor_add(unsigned *new_index);
+bool overlay_editor_remove(unsigned index);
+bool overlay_editor_save(void);
+bool overlay_editor_reset(void);
+#endif

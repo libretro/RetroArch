@@ -1513,6 +1513,17 @@ int main(void)
          &&  rd(1, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) == 40
          &&  rd(1, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) == -3,
             "by Mouse Index: a port reads its device, in that device's window");
+      overlay_on_window = true;
+      input_pointer_frames_set(f, w, 2, INPUT_POINTERS_MOUSE_3_TOUCHES);
+      CHECK(rd(1, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 1
+            && rd(1, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 1
+            && !rd(0, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_COUNT),
+            "only the mouse in the overlay window presses its controls");
+      window_generation = 0;
+      CHECK(!rd(1, RARCH_DEVICE_POINTER_SCREEN, 0, RETRO_DEVICE_ID_POINTER_PRESSED),
+            "losing the target window releases its held mouse");
+      window_generation = 5;
+      overlay_on_window = false;
       /* a window that is gone: off-screen, not the main window's place */
       w[1].generation = 4;
       input_pointer_frames_set(f, w, 2, INPUT_POINTERS_MOUSE_3_TOUCHES);
@@ -1683,10 +1694,10 @@ int main(void)
       input_pointer_frames_set(f, NULL, 1, INPUT_POINTERS_TOUCH_SLOTS);
       input_pointer_touches_set(sparse, NULL, 32, 0x80000001u, 0x80000000u);
       CHECK(input_touch_slot(31, false) == 31 && input_touch_slot(32, false) == -1
-            && input_pointer_count(0, false) == 1 && input_pointer_count(0, true) == 0,
+            && input_pointer_count(0, false, false) == 1 && input_pointer_count(0, true, false) == 0,
             "sparse touches keep slot indices and count only the press");
       input_pointer_frames_clear();
-      CHECK(input_pointer_count(0, false) == 0,
+      CHECK(input_pointer_count(0, false, false) == 0,
             "a poll without a touch report keeps no old presses");
    }
    test_flags();

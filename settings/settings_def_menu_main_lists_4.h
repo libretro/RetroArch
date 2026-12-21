@@ -27,6 +27,10 @@ S_ACTION_EX(OVERLAY_LIGHTGUN_SETTINGS,
 /* Descriptor and configuration rows are #ifdef HAVE_OVERLAY; the string
  * tables always carry this row via the strings pass. */
 #if defined(HAVE_OVERLAY) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_ACTION_EX(OVERLAY_EDITOR,
+      "overlay_editor", SD_FLAG_NONE, NULL, NULL, 0,
+      "Edit Overlay",
+      "Edit control geometry and save a procedural overlay preset.")
 S_ACTION_EX(OVERLAY_MOUSE_SETTINGS,
       "overlay_mouse_settings", SD_FLAG_LAKKA_ADVANCED, NULL, NULL, 0,
       "Overlay Mouse",

@@ -1060,6 +1060,10 @@ MSG_HASH(
    "deferred_overlay_lightgun_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_OVERLAY_EDITOR_LIST,
+   "deferred_overlay_editor_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_OVERLAY_MOUSE_SETTINGS_LIST,
    "deferred_overlay_mouse_settings_list"
    )

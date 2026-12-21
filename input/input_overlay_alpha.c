@@ -162,7 +162,7 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
 
    if (want)
    {
-      if (!show_input && !led_map)
+      if (!show_input && !led_map && !ol->active->motions)
       {
          if (     (ol->flags & INPUT_OVERLAY_ALPHA_UNIFORM)
                && ol->alpha_sent[0] == mod)
@@ -191,22 +191,29 @@ void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
 
    /* A pressed desc is lit, unless the LED driver has hidden its
     * image: that stays hidden whatever is pressed. */
-   if (show_input)
+   if (show_input || ol->active->motions)
    {
       for (i = 0; i < ol->active->size; i++)
       {
          const struct overlay_desc *desc = &ol->active->descs[i];
-         if (     !desc->touch_mask
+         const struct overlay_v2_motion *m = ol->active->motions
+            ? &ol->active->motions[i] : NULL;
+         bool pressed = show_input && desc->touch_mask;
+         float alpha;
+         if (     (!pressed && !(m && m->duration_ms))
                || !(desc->flags & OVERLAY_DESC_HAS_IMAGE)
                || desc->image_index >= n
                || (!want && led_map && input_overlay_image_hidden(ol,
                      desc->image_index, lit, led_map)))
             continue;
+         alpha = pressed && mod > 0.0f ? desc->alpha_mod * opacity : mod;
+         if (m && m->duration_ms)
+            alpha *= m->visual_opacity;
          if (want)
-            want[desc->image_index] = desc->alpha_mod * opacity;
+            want[desc->image_index] = alpha;
          else
             ol->iface->set_alpha(ol->iface_data, desc->image_index,
-                  desc->alpha_mod * opacity);
+                  alpha);
       }
    }
 

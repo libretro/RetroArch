@@ -1,0 +1,22 @@
+#ifndef INPUT_OVERLAY_V2_ART_H
+#define INPUT_OVERLAY_V2_ART_H
+
+#include <boolean.h>
+
+#include <formats/image.h>
+
+struct overlay_v2_style
+{
+   char kind[32];
+   uint32_t fill, stroke; /* RRGGBBAA */
+   unsigned width;       /* Stroke as a percentage of the shorter side. */
+};
+
+bool input_overlay_v2_style_parse(const char *ref, struct overlay_v2_style *style);
+bool input_overlay_v2_style_format(const struct overlay_v2_style *style,
+      char *out, size_t size);
+
+/* Rasterize into a fresh texture slot. Its caller owns the pixels. */
+bool input_overlay_v2_render_art(struct texture_image *image, const char *name);
+
+#endif

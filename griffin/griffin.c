@@ -999,6 +999,11 @@ INPUT
 
 #ifdef HAVE_OVERLAY
 #include "../led/drivers/led_overlay.c"
+#include "../input/overlay_v2_builtin.c"
+#include "../input/overlay_v2_art.c"
+#ifdef HAVE_MENU
+#include "../input/overlay_editor.c"
+#endif
 #include "../tasks/task_overlay.c"
 #endif
 
