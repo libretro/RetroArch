@@ -22,6 +22,7 @@
 
 #include <lists/string_list.h>
 #include <retro_common_api.h>
+#include <retro_inline.h>
 
 RETRO_BEGIN_DECLS
 
@@ -101,14 +102,9 @@ typedef struct
    char *notes;
    char *required_hw_api;
    char *description;
-   struct string_list *categories_list;
    struct string_list *databases_list;
    struct string_list *note_list;
    struct string_list *supported_extensions_list;
-   struct string_list *authors_list;
-   struct string_list *permissions_list;
-   struct string_list *licenses_list;
-   struct string_list *required_hw_api_list;
    core_info_firmware_t *firmware;
    core_file_id_t core_file_id; /* ptr alignment */
    size_t firmware_count;
@@ -286,6 +282,29 @@ bool core_info_core_file_id_is_equal(const char *core_path_a, const char *core_p
  * next time that core info is initialised with
  * caching enabled */
 bool core_info_cache_force_refresh(const char *path_info);
+
+/* Format nonempty metadata tokens directly into the caller's row. */
+static INLINE void core_info_format_list(char *dst, size_t size, const char *src)
+{
+   size_t used = 0;
+   if (!size)
+      return;
+   while (*src && used < size - 1)
+   {
+      if (*src == '|')
+      {
+         do { src++; } while (*src == '|');
+         if (!used || !*src)
+            continue;
+         dst[used++] = ',';
+         if (used < size - 1)
+            dst[used++] = ' ';
+      }
+      else
+         dst[used++] = *src++;
+   }
+   dst[used] = '\0';
+}
 
 RETRO_END_DECLS
 

@@ -143,11 +143,11 @@ static void contentless_cores_init_info_entries(
          licenses_str[++_len] = '\0';
 
          /* Populate licences string */
-         if (core_info->licenses_list)
-            string_list_join_concat_special(
+         if (core_info->licenses)
+            core_info_format_list(
                           licenses_str + _len,
                   sizeof(licenses_str) - _len,
-                  core_info->licenses_list, ", ");
+                  core_info->licenses);
          /* No license found - set to N/A */
          else
             strlcpy(licenses_str       + _len,

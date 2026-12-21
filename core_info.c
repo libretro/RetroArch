@@ -202,18 +202,12 @@ static bool CCJSONObjectMemberHandler(void *context,
                   case 'a':
                      if (len == sizeof("authors") - 1
                            && !memcmp(pValue, "authors", sizeof("authors") - 1))
-                     {
                         pCtx->current_string_val      = &pCtx->core_info->authors;
-                        pCtx->current_string_list_val = &pCtx->core_info->authors_list;
-                     }
                      break;
                   case 'c':
                      if (len == sizeof("categories") - 1
                            && !memcmp(pValue, "categories", sizeof("categories") - 1))
-                     {
                         pCtx->current_string_val      = &pCtx->core_info->categories;
-                        pCtx->current_string_list_val = &pCtx->core_info->categories_list;
-                     }
                      else if (len == sizeof("core_name") - 1
                            && !memcmp(pValue, "core_name", sizeof("core_name") - 1))
                         pCtx->current_string_val      = &pCtx->core_info->core_name;
@@ -254,10 +248,7 @@ static bool CCJSONObjectMemberHandler(void *context,
                   case 'l':
                      if (len == sizeof("licenses") - 1
                            && !memcmp(pValue, "licenses", sizeof("licenses") - 1))
-                     {
                         pCtx->current_string_val      = &pCtx->core_info->licenses;
-                        pCtx->current_string_list_val = &pCtx->core_info->licenses_list;
-                     }
                      break;
                   case 'i':
                      if (len == sizeof("is_experimental") - 1
@@ -275,18 +266,12 @@ static bool CCJSONObjectMemberHandler(void *context,
                   case 'p':
                      if (len == sizeof("permissions") - 1
                            && !memcmp(pValue, "permissions", sizeof("permissions") - 1))
-                     {
                         pCtx->current_string_val      = &pCtx->core_info->permissions;
-                        pCtx->current_string_list_val = &pCtx->core_info->permissions_list;
-                     }
                      break;
                   case 'r':
                      if (len == sizeof("required_hw_api") - 1
                            && !memcmp(pValue, "required_hw_api", sizeof("required_hw_api") - 1))
-                     {
                         pCtx->current_string_val      = &pCtx->core_info->required_hw_api;
-                        pCtx->current_string_list_val = &pCtx->core_info->required_hw_api_list;
-                     }
                      break;
                   case 's':
                      if (len == sizeof("system_manufacturer") - 1
@@ -607,9 +592,6 @@ static void core_info_transfer(core_info_t *src, core_info_t *dst)
    dst->description               = src->description;
    src->description               = NULL;
 
-   dst->categories_list           = src->categories_list;
-   src->categories_list           = NULL;
-
    dst->databases_list            = src->databases_list;
    src->databases_list            = NULL;
 
@@ -618,18 +600,6 @@ static void core_info_transfer(core_info_t *src, core_info_t *dst)
 
    dst->supported_extensions_list = src->supported_extensions_list;
    src->supported_extensions_list = NULL;
-
-   dst->authors_list              = src->authors_list;
-   src->authors_list              = NULL;
-
-   dst->permissions_list          = src->permissions_list;
-   src->permissions_list          = NULL;
-
-   dst->licenses_list             = src->licenses_list;
-   src->licenses_list             = NULL;
-
-   dst->required_hw_api_list      = src->required_hw_api_list;
-   src->required_hw_api_list      = NULL;
 
    dst->firmware                  = src->firmware;
    dst->firmware_count            = src->firmware_count;
@@ -1737,39 +1707,11 @@ static void core_info_parse_config_file(
 
    info->authors = config_take_string(conf, "authors");
 
-   if (info->authors)
-   {
-
-      info->authors_list =
-            string_split_packed(info->authors, "|");
-   }
-
    info->permissions = config_take_string(conf, "permissions");
-
-   if (info->permissions)
-   {
-
-      info->permissions_list =
-            string_split_packed(info->permissions, "|");
-   }
 
    info->licenses = config_take_string(conf, "license");
 
-   if (info->licenses)
-   {
-
-      info->licenses_list =
-            string_split_packed(info->licenses, "|");
-   }
-
    info->categories = config_take_string(conf, "categories");
-
-   if (info->categories)
-   {
-
-      info->categories_list =
-            string_split_packed(info->categories, "|");
-   }
 
    info->databases = config_take_string(conf, "database");
 
@@ -1790,13 +1732,6 @@ static void core_info_parse_config_file(
    }
 
    info->required_hw_api = config_take_string(conf, "required_hw_api");
-
-   if (info->required_hw_api)
-   {
-
-      info->required_hw_api_list =
-            string_split_packed(info->required_hw_api, "|");
-   }
 
    info->description = config_take_string(conf, "description");
 
@@ -2091,13 +2026,8 @@ static void core_info_free(core_info_t* info)
    free(info->required_hw_api);
    free(info->description);
    string_list_free(info->supported_extensions_list);
-   string_list_free(info->authors_list);
    string_list_free(info->note_list);
-   string_list_free(info->permissions_list);
-   string_list_free(info->licenses_list);
-   string_list_free(info->categories_list);
    string_list_free(info->databases_list);
-   string_list_free(info->required_hw_api_list);
 
    for (i = 0; i < info->firmware_count; i++)
    {

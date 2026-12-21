@@ -104,9 +104,9 @@ static int menu_action_sublabel_file_browser_core(file_list_t *list, unsigned ty
    /* Search for specified core */
    if (
          core_info_find(path, &core_info)
-      && core_info->licenses_list)
-      string_list_join_concat_special(s + _len, len - _len,
-            core_info->licenses_list, ", ");
+      && core_info->licenses)
+      core_info_format_list(s + _len, len - _len,
+            core_info->licenses);
    else /* No license found - set to N/A */
       strlcpy(s + _len, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), len - _len);
 

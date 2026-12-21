@@ -2901,7 +2901,7 @@ static VIDEO_NOINLINE size_t menu_info_prefix(char *entry, const char *title)
 
 static VIDEO_NOINLINE unsigned menu_core_info_row(file_list_t *list,
       char *tmp, enum msg_hash_enums title, const char *value,
-      const struct string_list *items)
+      const char *items)
 {
    size_t len;
    if (!value && !items)
@@ -2909,7 +2909,7 @@ static VIDEO_NOINLINE unsigned menu_core_info_row(file_list_t *list,
 
    len = menu_info_prefix(tmp, msg_hash_to_str(title));
    if (items)
-      string_list_join_concat(tmp + len, NAME_MAX_LENGTH - len, items, ", ");
+      core_info_format_list(tmp + len, NAME_MAX_LENGTH - len, items);
    else
       strlcpy(tmp + len, value, NAME_MAX_LENGTH - len);
    return menu_entries_append_info(list, tmp, MENU_ENUM_LABEL_CORE_INFO_ENTRY, 0);
@@ -3023,18 +3023,18 @@ static int menu_displaylist_parse_core_info(
    }
 
    count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES,
-         NULL, core_info->categories_list);
+         NULL, core_info->categories);
    count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_AUTHORS,
-         NULL, core_info->authors_list);
+         NULL, core_info->authors);
    count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_PERMISSIONS,
-         NULL, core_info->permissions_list);
+         NULL, core_info->permissions);
    count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES,
-         NULL, core_info->licenses_list);
+         NULL, core_info->licenses);
    count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_SUPPORTED_EXTENSIONS,
-         NULL, core_info->supported_extensions_list);
+         NULL, core_info->supported_extensions);
    if (core_info->required_hw_api)
       count += menu_core_info_row(list, tmp, MENU_ENUM_LABEL_VALUE_CORE_INFO_REQUIRED_HW_API,
-            NULL, core_info->required_hw_api_list);
+            NULL, core_info->required_hw_api);
 
    switch (core_info->savestate_support_level)
    {

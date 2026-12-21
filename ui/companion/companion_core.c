@@ -3499,17 +3499,10 @@ static void cc_info_append_joined(
       struct string_list *keys,
       struct string_list *values,
       enum msg_hash_enums label_enum,
-      const struct string_list *src)
+      const char *src)
 {
    char buf[NAME_MAX_LENGTH * 4];
-   size_t i, _len = 0;
-   buf[0] = '\0';
-   for (i = 0; i < src->size; i++)
-   {
-      _len += strlcpy(buf + _len, src->elems[i].data, sizeof(buf) - _len);
-      if (i < src->size - 1)
-         _len += strlcpy_lit(buf + _len, ", ", sizeof(buf) - _len);
-   }
+   core_info_format_list(buf, sizeof(buf), src);
    cc_info_append_kv(keys, values, label_enum, buf);
 }
 
@@ -3554,26 +3547,26 @@ bool companion_core_core_info_rows(
             MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_MANUFACTURER,
             core_info->system_manufacturer);
 
-   if (core_info->categories_list)
+   if (core_info->categories)
       cc_info_append_joined(keys, values,
             MENU_ENUM_LABEL_VALUE_CORE_INFO_CATEGORIES,
-            core_info->categories_list);
-   if (core_info->authors_list)
+            core_info->categories);
+   if (core_info->authors)
       cc_info_append_joined(keys, values,
             MENU_ENUM_LABEL_VALUE_CORE_INFO_AUTHORS,
-            core_info->authors_list);
-   if (core_info->permissions_list)
+            core_info->authors);
+   if (core_info->permissions)
       cc_info_append_joined(keys, values,
             MENU_ENUM_LABEL_VALUE_CORE_INFO_PERMISSIONS,
-            core_info->permissions_list);
-   if (core_info->licenses_list)
+            core_info->permissions);
+   if (core_info->licenses)
       cc_info_append_joined(keys, values,
             MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES,
-            core_info->licenses_list);
-   if (core_info->supported_extensions_list)
+            core_info->licenses);
+   if (core_info->supported_extensions)
       cc_info_append_joined(keys, values,
             MENU_ENUM_LABEL_VALUE_CORE_INFO_SUPPORTED_EXTENSIONS,
-            core_info->supported_extensions_list);
+            core_info->supported_extensions);
 
    if (core_info->firmware_count > 0)
    {
