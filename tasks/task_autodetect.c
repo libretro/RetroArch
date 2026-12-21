@@ -1812,10 +1812,12 @@ static void cb_input_autoconfigure_handoff(retro_task_t *task,
       input_autoconfigure_disconnect_main(handoff->port, handoff->name);
 }
 
-static bool autoconfig_handoff_measure(const char *s, size_t *len,
+static bool autoconfig_handoff_measure(const char *s, size_t capacity, size_t *len,
       size_t *total)
 {
    *len = (s && *s) ? strlen(s) + 1 : 0;
+   if (*len > capacity)
+      *len = capacity;
    if (*len > (size_t)-1 - *total)
       return false;
    *total += *len;
@@ -1827,7 +1829,8 @@ static char *autoconfig_handoff_store(char **next, const char *s, size_t len)
    char *dst = *next;
    if (!len)
       return NULL;
-   memcpy(dst, s, len);
+   memcpy(dst, s, len - 1);
+   dst[len - 1] = '\0';
    *next += len;
    return dst;
 }
@@ -1844,10 +1847,17 @@ static bool input_autoconfigure_handoff(bool is_connect,
    size_t name_len, display_len, phys_len, driver_len;
    char *next;
 
-   if (   !autoconfig_handoff_measure(name, &name_len, &total)
-       || !autoconfig_handoff_measure(display_name, &display_len, &total)
-       || !autoconfig_handoff_measure(phys, &phys_len, &total)
-       || !autoconfig_handoff_measure(driver, &driver_len, &total))
+   /* Connect deduplication hashes the full name. The other strings
+    * are consumed only through the main thread's bounded copies. */
+   if (   !autoconfig_handoff_measure(name,
+               is_connect ? (size_t)-1 : sizeof(((input_device_info_t*)0)->name),
+               &name_len, &total)
+       || !autoconfig_handoff_measure(display_name,
+               sizeof(((input_device_info_t*)0)->display_name), &display_len, &total)
+       || !autoconfig_handoff_measure(phys,
+               sizeof(((input_device_info_t*)0)->phys), &phys_len, &total)
+       || !autoconfig_handoff_measure(driver,
+               sizeof(((input_device_info_t*)0)->joypad_driver), &driver_len, &total))
       return false;
    if (!(handoff = (autoconfig_handoff_t*)malloc(total)))
       return false;
