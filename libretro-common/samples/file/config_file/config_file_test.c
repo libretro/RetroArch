@@ -2886,6 +2886,9 @@ static void test_stream_small_batches(void)
    text[254] = '\n';
    if (!stream || !config_file_stream_push(stream, text, 255))
       abort();
+   /* An ignored packet can reuse the same pool scratch space. */
+   if (!config_file_stream_push(stream, "ignored\n\n", 9))
+      abort();
    memcpy(text, "b = 2\n", 6);
    if (!config_file_stream_push(stream, text, 6)
          || !config_file_stream_push(stream, "thi", 3))
@@ -2895,7 +2898,8 @@ static void test_stream_small_batches(void)
    if (!config_file_stream_push(stream, text, sizeof(text)))
       abort();
    cfg = config_file_stream_finish(stream);
-   if (!cfg || !(entry = config_get_entry(cfg, "b"))
+   if (!cfg || RHMAP_LEN(cfg->entries_map) != 3
+         || !(entry = config_get_entry(cfg, "b"))
          || strcmp(entry->value, "2")
          || !(entry = config_get_entry(cfg, "third"))
          || strcmp(entry->value, "3"))

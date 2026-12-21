@@ -1980,7 +1980,8 @@ static void config_file_reserve_suffix(config_file_t *conf,
       const char *tail, size_t left, size_t count, bool whole_packet);
 
 #define CONFIG_FILE_FIRST_STRING_BLOCK 512
-static char *config_stream_scratch(config_file_t *conf, size_t len);
+static CONFIG_FILE_NOINLINE char *config_stream_copy_batch(
+      config_file_t *conf, const char *src, size_t len);
 
 bool config_file_stream_push(config_file_stream_t *stream,
       const void *data, size_t len)
@@ -2015,17 +2016,13 @@ bool config_file_stream_push(config_file_stream_t *stream,
    }
 
    if (len < CONFIG_FILE_FIRST_STRING_BLOCK / 2 && !stream->win
-         && src[len - 1] == '\n'
-         && *src != '#' && memchr(src, '=', len))
+         && src[len - 1] == '\n' && *src != '#')
    {
-      char *batch = config_stream_scratch(stream->conf, len);
+      char *batch = config_stream_copy_batch(stream->conf, src, len);
       if (batch)
       {
-         memcpy(batch, src, len);
-         batch[len] = '\0';
          if (config_file_parse_buffer(stream->conf, batch, 0, NULL,
-                  CONFIG_FILE_PARSE_MORE
-                  | (len < 128 ? CONFIG_FILE_PARSE_SHORT : 0)) != 0)
+                  CONFIG_FILE_PARSE_MORE) != 0)
             stream->oom = true;
          return !stream->oom;
       }
@@ -2768,21 +2765,33 @@ static char *config_string_block_alloc(config_file_t *conf,
  * least an equals sign and newline with two terminators, so len
  * bytes suffice for all strings. Keep the two regions disjoint,
  * including the extra NUL on the input. */
-static char *config_stream_scratch(config_file_t *conf, size_t len)
+static CONFIG_FILE_NOINLINE char *config_stream_copy_batch(
+      config_file_t *conf, const char *src, size_t len)
 {
    struct config_file_owned_buf *head = conf->owned_bufs;
+   char *batch;
    if (!head)
    {
-      char *end = config_string_block_alloc(conf, CONFIG_FILE_FIRST_STRING_BLOCK, 0);
-      return end ? end - CONFIG_FILE_FIRST_STRING_BLOCK : NULL;
+      char *end;
+      /* Check for a setting only before allocating the first block.
+       * Later packets can reuse space even for ignored lines. */
+      if (!memchr(src, '=', len))
+         return NULL;
+      end = config_string_block_alloc(conf, CONFIG_FILE_FIRST_STRING_BLOCK, 0);
+      if (!end)
+         return NULL;
+      batch = end - CONFIG_FILE_FIRST_STRING_BLOCK;
    }
-   if (!head->data)
+   else
    {
       struct config_string_block *block = (struct config_string_block*)head;
-      if (block->remaining > 2 * len)
-         return (char*)(block + 1);
+      if (head->data || block->remaining <= 2 * len)
+         return NULL;
+      batch = (char*)(block + 1);
    }
-   return NULL;
+   memcpy(batch, src, len);
+   batch[len] = '\0';
+   return batch;
 }
 
 static void config_file_reserve_suffix(config_file_t *conf,
