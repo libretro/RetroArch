@@ -113,6 +113,39 @@ static void test_quicktime_fields(void)
          && t.pub.sample_rate == 48000, "QuickTime little-endian PCM");
 }
 
+static void test_wmv3_strf(void)
+{
+   unsigned extra;
+   for (extra = 0; extra <= 2; extra++)
+   {
+      rmp4_itrack t;
+      buf_t w = {{0},0};
+      size_t entry, field;
+      memset(&t, 0, sizeof(t));
+      t.pub.type = RMP4_TRACK_VIDEO;
+      put32(&w, 0); put32(&w, 1);
+      entry = box(&w, "WMV3");
+      putz(&w, 24); put32(&w, (720u << 16) | 576); putz(&w, 50);
+      field = box(&w, "strf");
+      put8(&w, extra ? 45 : 44); putz(&w, 15);
+      put32(&w, 0x574d5633); putz(&w, 20);
+      put32(&w, 0x4df10001);
+      if (extra) put8(&w, extra - 1);
+      box_end(&w, field);
+      field = box(&w, "ASF ");
+      put32(&w, 0x02000000); put32(&w, 0x1f200000);
+      box_end(&w, field);
+      box_end(&w, entry);
+      rmp4_parse_stsd(&t, w.b, w.n);
+      if (extra == 2)
+         CHECK(t.pub.codec != RMP4_CODEC_WMV3, "reject unknown WMV3 extension");
+      else
+         CHECK(t.pub.codec == RMP4_CODEC_WMV3 && t.pub.codec_private_size == 4
+               && t.pub.codec_private[3] == 1 && t.pub.asf_stream == 2,
+               "QuickTime WMV3 sequence excludes optional zero padding");
+   }
+}
+
 static void test_quicktime_aac(void)
 {
    rmp4_itrack t;
@@ -1097,6 +1130,7 @@ int main(void)
 #ifdef RMP4_TEST_ALLOCATOR
    test_quicktime_fields();
    test_mpeg_entries();
+   test_wmv3_strf();
    test_quicktime_aac();
    test_long_track();
    test_track_selection();

@@ -593,9 +593,12 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
          case RMP4_FOURCC('W','M','V','3'):
          {
             rmp4_box strf;
+            /* Some QuickTime writers pad the four-byte WMV3 sequence
+             * header with a trailing zero inside the strf atom. */
             if (e.size > 78 && rmp4_find_child(e.body + 78, e.size - 78,
                      RMP4_FOURCC('s','t','r','f'), &strf)
-                  && strf.size == 44 && !memcmp(strf.body + 16, "WMV3", 4)
+                  && (strf.size == 44 || (strf.size == 45 && !strf.body[44]))
+                  && !memcmp(strf.body + 16, "WMV3", 4)
                   && rmp4_asf_config(&t->pub, e.body + 78, e.size - 78))
             {
                t->pub.codec = RMP4_CODEC_WMV3;
