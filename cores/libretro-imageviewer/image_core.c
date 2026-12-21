@@ -7,6 +7,8 @@
 
 #include <boolean.h>
 #include <lists/dir_list.h>
+#include <array/rbuf.h>
+#include <retro_miscellaneous.h>
 #include <file/file_path.h>
 #include <compat/strl.h>
 #include <retro_environment.h>
@@ -76,7 +78,78 @@ static int       image_height;
 static bool      image_uploaded;
 static bool      can_dupe;
 static bool      slideshow_enable;
-static struct string_list *image_file_list;
+/* All siblings share the directory. Store each basename once and sort
+ * offsets so moving or growing the name buffer cannot invalidate them. */
+static char *image_names;
+static uint32_t *image_offsets;
+static char *image_path;
+static size_t image_prefix_len;
+static int image_index;
+
+static bool imageviewer_add_name(void *ctx, const char *name, int type)
+{
+   size_t len = strlen(name) + 1;
+   size_t offset = RBUF_LEN(image_names);
+   size_t *longest = (size_t *)ctx;
+   (void)type;
+   if (len > PATH_MAX_LENGTH - image_prefix_len)
+      return true;
+   /* Keep offset and buffer growth representable on 32-bit hosts. */
+   if (offset > UINT32_MAX - len ||
+       offset + len > (SIZE_MAX - sizeof(struct rbuf__hdr)) / 2 ||
+       RBUF_LEN(image_offsets) >= (SIZE_MAX - sizeof(struct rbuf__hdr)) / (2 * sizeof(*image_offsets)))
+      return false;
+   if (!RBUF_TRYFIT(image_offsets, RBUF_LEN(image_offsets) + 1) ||
+       !RBUF_TRYFIT(image_names, offset + len))
+      return false;
+   if (len > *longest)
+      *longest = len;
+   RBUF_RESIZE(image_names, offset + len);
+   memcpy(image_names + offset, name, len);
+   RBUF_PUSH(image_offsets, (uint32_t)offset);
+   return true;
+}
+
+static int imageviewer_compare_names(const void *a, const void *b)
+{
+   return dir_list_compare_paths(image_names + *(const uint32_t *)a,
+         image_names + *(const uint32_t *)b, false);
+}
+
+static bool imageviewer_list_images(const char *dir, const char *extensions)
+{
+   dir_list_iter_t *iter;
+   int result;
+   size_t longest = 1;
+   size_t dir_len = strlen(dir);
+   bool add_slash = dir_len && dir[dir_len - 1] != '/' && dir[dir_len - 1] != '\\';
+   image_prefix_len = dir_len + add_slash;
+   if (image_prefix_len >= PATH_MAX_LENGTH)
+      return false;
+   iter = dir_list_iter_new_sink(dir, extensions, false, true, false,
+         imageviewer_add_name, &longest);
+   if (!iter)
+      return false;
+   result = dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   if (result <= 0 || !(image_path = (char *)malloc(image_prefix_len + longest)))
+      return false;
+   memcpy(image_path, dir, dir_len);
+   if (add_slash)
+      image_path[dir_len] = '/';
+   if (RBUF_LEN(image_offsets) > 1)
+      qsort(image_offsets, RBUF_LEN(image_offsets), sizeof(*image_offsets),
+            imageviewer_compare_names);
+   return true;
+}
+
+static const char *imageviewer_path_at(size_t index)
+{
+   /* The walk reserved room for the longest name, including its NUL. */
+   const char *name = image_names + image_offsets[index];
+   memcpy(image_path + image_prefix_len, name, strlen(name) + 1);
+   return image_path;
+}
 
 #ifdef STB_IMAGE_IMPLEMENTATION
 static const char* IMAGE_CORE_PREFIX(valid_extensions) =
@@ -690,11 +763,12 @@ static bool imageviewer_load_game(const struct retro_game_info *info, struct cli
       if (!*extensions || !(dir = strdup(info->path)))
          goto error;
       path_basedir(dir);
-      image_file_list = dir_list_new(dir, extensions, false,true,false,false);
-      free(dir);
-      if (!image_file_list)
+      if (!imageviewer_list_images(dir, extensions))
+      {
+         free(dir);
          goto error;
-      dir_list_sort(image_file_list, false);
+      }
+      free(dir);
       if (!imageviewer_load(info->path, 0))
          goto error;
    }
@@ -702,8 +776,11 @@ static bool imageviewer_load_game(const struct retro_game_info *info, struct cli
    return true;
 
 error:
-   string_list_free(image_file_list);
-   image_file_list = NULL;
+   image_index = 0;
+   free(image_path);
+   image_path = NULL;
+   RBUF_FREE(image_offsets);
+   RBUF_FREE(image_names);
    return false;
 }
 
@@ -732,8 +809,11 @@ void IMAGE_CORE_PREFIX(retro_unload_game)(void)
    imageviewer_pending_free();
 #endif
    imageviewer_free_image();
-   string_list_free(image_file_list);
-   image_file_list = NULL;
+   image_index = 0;
+   free(image_path);
+   image_path = NULL;
+   RBUF_FREE(image_offsets);
+   RBUF_FREE(image_names);
    image_width  = 0;
    image_height = 0;
 }
@@ -748,7 +828,6 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
    bool next_image        = false;
    bool prev_image        = false;
    static int frames      = 0;
-   static int image_index = 0;
    uint16_t input         = 0;
    static uint16_t previnput;
    uint16_t realinput     = 0;
@@ -756,12 +835,12 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
 
    IMAGE_CORE_PREFIX(input_poll_cb)();
 
-   if (!image_file_list && !document)
+   if (!image_offsets && !document)
       goto display;
 
-   if (slideshow_enable)
+   if (slideshow_enable && image_offsets)
    {
-      if ((frames % 120 == 0) && image_index < (signed)(image_file_list->size - 1))
+      if ((frames % 120 == 0) && image_index < (signed)(RBUF_LEN(image_offsets) - 1))
          next_image = true;
    }
 
@@ -797,7 +876,7 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
 
    if (input & (1<<RETRO_DEVICE_ID_JOYPAD_UP))
    {
-      if ((image_index + 5) < (signed)(image_file_list->size - 1))
+      if ((image_index + 5) < (signed)(RBUF_LEN(image_offsets) - 1))
          forward_image   = true;
       else
          last_image      = true;
@@ -818,7 +897,7 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
    }
    if (input & (1<<RETRO_DEVICE_ID_JOYPAD_RIGHT))
    {
-      if (image_index < (signed)(image_file_list->size - 1))
+      if (image_index < (signed)(RBUF_LEN(image_offsets) - 1))
          next_image = true;
    }
 
@@ -854,14 +933,14 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
    }
    else if (last_image)
    {
-      image_index = (int)(image_file_list->size - 1);
+      image_index = (int)(RBUF_LEN(image_offsets) - 1);
       load_image  = true;
    }
 
 #ifdef STB_IMAGE_IMPLEMENTATION
    if (load_image)
    {
-      if (!imageviewer_load(image_file_list->elems[image_index].data, image_index))
+      if (!imageviewer_load(imageviewer_path_at(image_index), image_index))
       {
          IMAGE_CORE_PREFIX(environ_cb)(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
       }
@@ -871,7 +950,7 @@ void IMAGE_CORE_PREFIX(retro_run)(void)
     * one shown meanwhile; a failed one ends the core, as a failed load
     * always has */
    if (     (load_image
-            && !imageviewer_begin(image_file_list->elems[image_index].data))
+            && !imageviewer_begin(imageviewer_path_at(image_index)))
          || !imageviewer_pump())
    {
       imageviewer_pending_free();
@@ -889,7 +968,7 @@ display:
       int x, y;
       uint32_t *buf = &image_buffer[0];
 
-      for (y = 0; image_file_list && !document && y < image_height; y++)
+      for (y = 0; image_path && !document && y < image_height; y++)
       {
          for (x = 0; x < image_width; x++, buf++)
          {
