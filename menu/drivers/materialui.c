@@ -6190,6 +6190,52 @@ static unsigned materialui_latency_icon(enum msg_hash_enums id)
    }
 }
 
+static void materialui_draw_setting_meter(materialui_handle_t *mui,
+      gfx_display_t *disp, void *userdata, unsigned dims, const menu_entry_t *entry,
+      int x, int y, unsigned width, uint32_t color, enum menu_meter_style style,
+      int row_top, int row_height)
+{
+   if (style == MENU_METER_THUMB && width >= 8 && row_height >= 8
+         && (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
+            || entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY
+            || entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY))
+   {
+      unsigned thumb = menu_slider_thumb_width(width);
+      unsigned height = MIN((unsigned)row_height / 2, MAX(6u, mui->icon_size / 2));
+      unsigned track = MAX(2u, height / 4);
+      int gap = MAX(1u, track / 2);
+      int mark, active, rest;
+      int radius;
+      float ink[16];
+      float alpha = (color & 0xff) / 255.0f;
+      /* Keep both the handle and its vertical hit area in the owning row. */
+      y = MAX(row_top + (int)height / 2,
+            MIN(y, row_top + row_height - 1 - (int)height / 2));
+      radius = MIN((int)mui->icon_size / 2,
+            MIN(y - row_top, row_top + row_height - 1 - y));
+      mark = menu_slider_track(entry, x, y, width, radius, menu_setting_meter_fraction(entry));
+      if (mark >= 0)
+      {
+         active = mark - gap;
+         rest = mark + (int)thumb + gap;
+         hex32_to_rgba_normalized(color >> 8, ink, alpha);
+         if (active > 0)
+            materialui_draw_indicator(mui, disp, userdata, dims, x, y - (int)track / 2,
+                  active, track, MIN((unsigned)active, track) / 2, ink);
+         materialui_draw_indicator(mui, disp, userdata, dims, x + mark, y - (int)height / 2,
+               thumb, height, thumb / 2, ink);
+         if (rest < (int)width)
+         {
+            gfx_display_set_alpha(ink, alpha * 0.30f);
+            materialui_draw_indicator(mui, disp, userdata, dims, x + rest, y - (int)track / 2,
+                  width - rest, track, MIN(width - rest, track) / 2, ink);
+         }
+         return;
+      }
+   }
+   menu_setting_meter_draw(disp, userdata, dims, entry, x, y, width, color, style);
+}
+
 /* Used for standard, non-playlist entries
  * > MUI_LIST_VIEW_DEFAULT */
 static void materialui_compute_entries_box_default(
@@ -9479,10 +9525,11 @@ static void materialui_render_menu_entry_default(
                {
                   meter_drawn = true;
                   entry_value_width += mui->margin + w;
-                  menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
+                  materialui_draw_setting_meter(mui, p_disp, userdata, video_dims, entry,
                         entry_x + (int)node->entry_width - (int)mui->margin
                            - (int)mui->landscape_optimization.entry_margin - (int)entry_value_width,
-                        value_icon_y + (int)mui->icon_size / 2, w, entry_value_color, MENU_METER_THUMB);
+                        value_icon_y + (int)mui->icon_size / 2, w, entry_value_color, MENU_METER_THUMB,
+                        entry_y, (int)node->entry_height);
                }
             }
             if (!meter_drawn && (entry_selected || menu_picker_channel(entry) || menu_shader_slider(entry))
@@ -9495,12 +9542,13 @@ static void materialui_render_menu_entry_default(
                unsigned w = channel && centered
                      ? MIN((unsigned)usable_width * 2 / 5, (unsigned)node->entry_height * 3)
                      : MIN((unsigned)usable_width / 4, mui->font_data.list.glyph_width * 7);
-               menu_setting_meter_draw(p_disp, userdata, video_dims, entry,
+               materialui_draw_setting_meter(mui, p_disp, userdata, video_dims, entry,
                      entry_x + (centered ? ((int)node->entry_width - (int)w) / 2 :
                         (int)node->entry_width - entry_margin - (int)w),
                      entry_y + (centered ? (int)node->entry_height / 2 :
                         (int)node->entry_height - (int)(w / 12) - 2),
-                     w, entry_value_color, centered ? MENU_METER_PALETTE : MENU_METER_THUMB);
+                     w, entry_value_color, centered ? MENU_METER_PALETTE : MENU_METER_THUMB,
+                     entry_y, (int)node->entry_height);
             }
             /* Draw value string */
             if (key_width)
