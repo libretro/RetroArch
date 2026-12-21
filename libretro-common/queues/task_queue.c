@@ -515,23 +515,41 @@ static void task_queue_merge_sorted(task_queue_t *dst, task_queue_t *src)
       dst->back->next = src->front;
       dst->back       = src->back;
    }
+   else if (src->back->when < dst->front->when)
+   {
+      src->back->next = dst->front;
+      dst->front      = src->front;
+   }
    else
    {
       retro_task_t **link = &dst->front;
-      while (*link && src->front)
+      retro_task_t *left  = dst->front;
+      retro_task_t *right = src->front;
+      /* Keep links within each run intact. The older destination
+       * wins ties, so only strictly earlier source tasks move ahead. */
+      for (;;)
       {
-         if ((*link)->when > src->front->when)
+         while (left->when <= right->when)
          {
-            retro_task_t *task = task_queue_get(src);
-            task->next = *link;
-            *link = task;
+            link = &left->next;
+            left = *link;
+            if (!left)
+               break;
          }
-         link = &(*link)->next;
-      }
-      if (src->front)
-      {
-         *link     = src->front;
-         dst->back = src->back;
+         *link = right;
+         if (!left)
+         {
+            dst->back = src->back;
+            break;
+         }
+         do
+         {
+            link  = &right->next;
+            right = *link;
+         } while (right && right->when < left->when);
+         *link = left;
+         if (!right)
+            break;
       }
    }
    src->front = src->back = NULL;
