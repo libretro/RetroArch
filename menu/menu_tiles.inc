@@ -85,6 +85,7 @@ static struct
 {
    int distance, moved;
    float velocity;
+   bool sustained;
    retro_time_t last_move, start;
 } tiles_flick;
 static char tiles_press_name[PATH_MAX_LENGTH];
@@ -622,7 +623,7 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
    }
    tiles.hover = mouse && (!tiles.header_focus || tiles_header_mouse)
          ? hit : (tiles.header_focus ? tiles.header_focus : -1);
-   if (tiles_press == MENU_TILES_SCROLLBAR)
+   if (tiles_press == MENU_TILES_SCROLLBAR || tiles.scrolling)
       tiles.hover = -1;
    if (tiles.dragging_file)
    {
@@ -1822,11 +1823,13 @@ static void menu_tiles_drag(int y)
    tiles_y = y;
    tiles_scrolled = true;
    tiles.header_focus = 0;
+   tiles_flick.sustained = false;
    if (elapsed > 0 && elapsed < 100000)
    {
       float speed = (float)delta * 1000000.0f / elapsed;
       float old = tiles_flick.velocity;
-      tiles_flick.velocity = old * speed > 0 ? 0.6f * speed + 0.4f * old : speed;
+      tiles_flick.sustained = old * speed > 0;
+      tiles_flick.velocity = tiles_flick.sustained ? 0.6f * speed + 0.4f * old : speed;
    }
    else
       tiles_flick.velocity = 0;
@@ -1879,6 +1882,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          hit = -1;
       tiles_flick.distance = 0;
       tiles_flick.velocity = 0;
+      tiles_flick.sustained = false;
       tiles_flick.last_move = menu_driver_get_current_time();
    }
    /* A double click or tap on a folder should only open it once.
@@ -1942,7 +1946,11 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
             st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
             now - tiles_flick.last_move < 80000 &&
             fabsf(tiles_flick.velocity) > tiles.height &&
-            (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN))
+            /* A drag can accelerate after the swipe timeout. Require
+             * two recent moves in one direction or a matching swipe. */
+            (tiles_flick.sustained ||
+             (tiles_flick.velocity > 0 && gesture == MENU_INPUT_GESTURE_SWIPE_UP) ||
+             (tiles_flick.velocity < 0 && gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)))
       {
          int limit = 4 * (int)tiles.height;
          tiles_flick.distance = (int)MAX(-limit, MIN(limit, tiles_flick.velocity * 0.18f));
@@ -3590,13 +3598,16 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       int top = y + (stacked ? pad : (rh-size)/2);
       int tx = x + (stacked ? pad : size+2*pad);
       int tw = cw - (stacked ? 2*pad : size+3*pad);
-      bool selected = tiles_view.start+i == tiles_view.selected;
-      unsigned press = i == tiles_view.pressed_entry ? tiles_view.feedback[TILE_ENTRY] : 0;
+      /* The logical selection follows visible rows. Do not flash a
+       * new highlight under the finger each time a row enters. */
+      bool scrolling = tiles_view.scrolling || tiles_view.bar_drag;
+      bool selected = !scrolling && tiles_view.start+i == tiles_view.selected;
+      unsigned press = !scrolling && i == tiles_view.pressed_entry ? tiles_view.feedback[TILE_ENTRY] : 0;
       unsigned text_color = selected ? theme->selected_text : theme->text;
       unsigned surface = selected ? theme->selection :
             (int)i == tiles_view.hover ? theme->hover : theme->background;
       uintptr_t texture = 0;
-      bool live = selected && tiles_view.live &&
+      bool live = tiles_view.start+i == tiles_view.selected && tiles_view.live &&
             retro_atomic_load_acquire_int(&tiles_view.live->status) == GFX_THUMBNAIL_STATUS_AVAILABLE;
       gfx_thumbnail_t *art = live ? tiles_view.live : &tiles_art[slot];
       bool preview = (tile->image || tile->movie || tile->music) &&
@@ -3789,7 +3800,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
                if (use_hover && (int)i == tiles_view.hover && theme->draw_highlight &&
                      !tiles_view.sort.open && !press && !moving)
                   hovered_file = (int)i;
-               name = hovered_file != (int)i && tiles_view.start+i == reveal_index && line->keep
+               name = !scrolling && hovered_file != (int)i && tiles_view.start+i == reveal_index && line->keep
                      ? menu_tile_reveal(font,name,line->keep,tw,scale,
                            info->frame_time,&tiles_reveal_at) : text;
             }

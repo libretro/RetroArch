@@ -1948,6 +1948,31 @@ static void lane_tiles(const char *driver, const char *fixture)
       frames(3);
    }
 
+   /* Drag slowly, pause, then accelerate. Every moving frame must
+    * follow the finger, even across a row boundary. */
+   touch_at(-11000, 24000);
+   for (i = 1; i <= 18; i++)
+      touch_at(-11000, 24000 - (int)i * 400);
+   frames(30);
+   for (i = 1; i <= 7; i++)
+   {
+      int expected = (7200 + (int)i * 2400) * 960 / 65535;
+      held.touch_y = 16800 - (int)i * 2400;
+      frames(1);
+      CHECK(abs((int)menu_tiles_scroll_position() - expected) <= 4,
+            "accelerating drag missed the finger at frame %u", i);
+   }
+   lift_touch();
+   {
+      int64_t released = menu_tiles_scroll_position();
+      frames(5);
+      CHECK(menu_tiles_scroll_position() > released + 20,
+            "flick after a slow start stopped on release");
+   }
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(3);
+
    /* A slow drag can be shorter than half a tall portrait cell. */
    touch_at(-11000, 19000);
    for (i = 1; i <= 18; i++)
