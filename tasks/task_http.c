@@ -656,7 +656,6 @@ static void task_http_transfer_cleanup(retro_task_t *task)
          net_http_connection_free(http->connection.handle);
       free(http->validator);
       free(http->error_body);
-      free(http);
    }
 }
 
@@ -675,11 +674,12 @@ static bool task_http_finder(retro_task_t *task, void *user_data)
    return false;
 }
 
-/* Keep the request and its strings alive as one task-owned allocation.
+/* Store the request and its strings directly after the task.
  * The queue owns the title separately. */
-static http_handle_t *task_http_alloc(const char *url,
+static retro_task_t *task_http_alloc(const char *url,
       const char *path, bool in_place)
 {
+   retro_task_t *task;
    http_handle_t *http;
    size_t url_size = strlen(url) + 1;
    size_t path_size = path ? strlen(path) + 1 : 0;
@@ -699,8 +699,9 @@ static http_handle_t *task_http_alloc(const char *url,
          return NULL;
       temp_size = path_size + sizeof(".tmp") - 1;
    }
-   if (!(http = (http_handle_t*)malloc(size + temp_size)))
+   if (!(task = task_init_with_state(size + temp_size)))
       return NULL;
+   http = (http_handle_t*)task->state;
    memset(http, 0, sizeof(*http));
    http->connection_url = (char*)(http + 1);
    memcpy(http->connection_url, url, url_size);
@@ -712,10 +713,11 @@ static http_handle_t *task_http_alloc(const char *url,
                http->sink_path + path_size, temp_size, path))
          http->sink_temp = http->sink_path + path_size;
    }
-   return http;
+   return task;
 }
 
-static void *task_push_http_transfer_generic_titled(
+/* Keep the shared setup out of the individual GET and POST wrappers. */
+static TASK_HTTP_NOINLINE void *task_push_http_transfer_generic_titled(
       struct http_connection_t *conn,
       const char *url, bool mute, bool headers_accept_err,
       const char *title, const char *sink_path, bool sink_in_place,
@@ -757,8 +759,9 @@ static void *task_push_http_transfer_generic_titled(
       }
    }
 
-   if (!(http = task_http_alloc(url, sink_path, sink_in_place)))
+   if (!(t = task_http_alloc(url, sink_path, sink_in_place)))
       goto error;
+   http = (http_handle_t*)t->state;
 
    http->connection.handle  = conn;
    http->connection.cb      = &cb_http_conn_default;
@@ -795,15 +798,11 @@ static void *task_push_http_transfer_generic_titled(
                task_http_file_sink_spans, http);
    }
 
-   if (!(t = task_init()))
-      goto error;
-
    if (http->error)
       task_set_error(t, strldup(TASK_HTTP_ERR_TEMP,
                sizeof(TASK_HTTP_ERR_TEMP)));
 
    t->handler              = task_http_transfer_handler;
-   t->state                = http;
    t->callback             = cb;
    t->progress_cb          = task_window_progress_cb;
    t->cleanup              = task_http_transfer_cleanup;
@@ -837,7 +836,7 @@ error:
    {
       task_http_sink_close(http, false);
       free(http->validator);
-      free(http);
+      free(t);
    }
 
    return NULL;
