@@ -18043,12 +18043,7 @@ static void microphone_fill(int16_t *dst, const void *src,
    if (fill == MIC_FILL_FLOAT)
       convert_float_to_s16(dst, (const float*)src + done, n);
    else if (fill == MIC_FILL_LEFT_FLOAT)
-   {
-      const float *in = (const float*)src + done * 2;
-      size_t k;
-      for (k = 0; k < n; k++)
-         dst[k] = (int16_t)audio_float_to_s16_sat(in[k * 2]);
-   }
+      convert_float_to_s16_left(dst, (const float*)src + done * 2, n);
    else
    {
       const int16_t *in = (const int16_t*)src + (done << 1);

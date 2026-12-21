@@ -23,6 +23,7 @@
  * which the SIMD paths below test. */
 #include <retro_environment.h>
 
+#include <retro_inline.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -68,7 +69,6 @@ static bool float_to_s16_neon_enabled = false;
 void convert_float_s16_asm(int16_t *s, const float *in, size_t len);
 #else
 #include <arm_neon.h>
-#include <retro_inline.h>
 #define FLOAT_TO_S16_NEON_INTRINSICS 1
 
 static AUDIO_NEON_TARGET INLINE int16x4_t float_to_s16_neon_four(float32x4_t input)
@@ -85,6 +85,17 @@ static AUDIO_NEON_TARGET INLINE int16x8_t float_to_s16_neon_eight(const float *i
 {
    return vcombine_s16(float_to_s16_neon_four(vld1q_f32(in)),
          float_to_s16_neon_four(vld1q_f32(in + 4)));
+}
+
+static AUDIO_NEON_TARGET void float_to_s16_left_neon(int16_t *dst,
+      const float *in, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i += 4)
+   {
+      float32x4x2_t stereo = vld2q_f32(in + 2 * i);
+      vst1_s16(dst + i, float_to_s16_neon_four(stereo.val[0]));
+   }
 }
 
 static AUDIO_NEON_TARGET void float_to_s16_add_neon(int16_t *dst,
@@ -381,7 +392,7 @@ static void float_to_s16_avx512(int16_t *s, const float *in, size_t len)
 #endif
 
 #if defined(__SSE2__)
-static __m128i float_to_s16_sse2_pair(const float *in)
+static INLINE __m128i float_to_s16_sse2_pack(__m128 a, __m128 b)
 {
    __m128 factor     = _mm_set1_ps((float)0x8000);
    __m128 half       = _mm_set1_ps(0.5f);
@@ -400,8 +411,8 @@ static __m128i float_to_s16_sse2_pair(const float *in)
     * full-scale negative. NEON and AltiVec already give NaN -> 0 with
     * correct saturation. */
 
-   __m128 res_a   = _mm_mul_ps(_mm_loadu_ps(in + 0), factor); /* next four samples * 32768 */
-   __m128 res_b   = _mm_mul_ps(_mm_loadu_ps(in + 4), factor); /* the *next* next four   */
+   __m128 res_a   = _mm_mul_ps(a, factor); /* next four samples * 32768 */
+   __m128 res_b   = _mm_mul_ps(b, factor); /* the *next* next four   */
    __m128 bias_a, bias_b;
    __m128i ints_a, ints_b;
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
@@ -423,6 +434,11 @@ static __m128i float_to_s16_sse2_pair(const float *in)
    ints_a         = _mm_cvttps_epi32(res_a); /* rounded, truncating cvt */
    ints_b         = _mm_cvttps_epi32(res_b);
    return _mm_packs_epi32(ints_a, ints_b);
+}
+
+static __m128i float_to_s16_sse2_pair(const float *in)
+{
+   return float_to_s16_sse2_pack(_mm_loadu_ps(in), _mm_loadu_ps(in + 4));
 }
 #endif
 
@@ -583,6 +599,32 @@ void convert_float_to_s16_init_simd(void)
 #endif
 }
 #endif
+
+AUDIO_SIMD_BASE void convert_float_to_s16_left(int16_t *dst,
+      const float *in, size_t frames)
+{
+   size_t i = 0;
+#ifdef FLOAT_TO_S16_NEON_INTRINSICS
+   if (float_to_s16_neon_enabled && frames >= 4)
+   {
+      i = frames & ~(size_t)3;
+      float_to_s16_left_neon(dst, in, i);
+   }
+#elif defined(__SSE2__)
+   if (float_to_s16_base_simd)
+      for (; frames - i >= 8; i += 8)
+      {
+         const float *p = in + 2 * i;
+         __m128 a = _mm_shuffle_ps(_mm_loadu_ps(p), _mm_loadu_ps(p + 4),
+               _MM_SHUFFLE(2, 0, 2, 0));
+         __m128 b = _mm_shuffle_ps(_mm_loadu_ps(p + 8), _mm_loadu_ps(p + 12),
+               _MM_SHUFFLE(2, 0, 2, 0));
+         _mm_storeu_si128((__m128i*)(dst + i), float_to_s16_sse2_pack(a, b));
+      }
+#endif
+   for (; i < frames; i++)
+      dst[i] = float_to_s16_sample(in[2 * i]);
+}
 
 AUDIO_SIMD_BASE void convert_float_to_s16_add(int16_t *dst, const float *in, size_t len)
 {

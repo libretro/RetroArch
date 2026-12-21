@@ -56,6 +56,9 @@ void convert_float_to_s16(int16_t *out,
  **/
 void convert_float_to_s16_init_simd(void);
 
+/* Narrow the left channel of interleaved stereo directly into mono. */
+void convert_float_to_s16_left(int16_t *dst, const float *in, size_t frames);
+
 /* Saturate each converted sample to S16 before adding it to the
  * destination with a second saturation. */
 void convert_float_to_s16_add(int16_t *dst, const float *in, size_t samples);

@@ -1378,6 +1378,8 @@ int main(int argc, char **argv)
       return 1;
 
    enqueue_case();
+   convert_float_to_s16_init_simd();
+   enqueue_case();
    direct_read_case();
    capture_slice_case();
 
