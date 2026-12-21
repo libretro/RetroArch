@@ -298,6 +298,10 @@ int main(void)
    CHECK(n_start == 0, "running stream: start must not be called");
    CHECK(t1 - t0 < 3000.0, "stalled device: %f ms is not bounded", t1 - t0);
 
+   wrap_reset(WRAP_STALL_RUNNING);
+   CHECK(audio_alsa.wait_writable(ctx, SIZE_MAX / 8 + 1) == 0 && n_wait == 1,
+         "large byte request wrapped to zero frames");
+
    /* 3. Prepared stream with no space: it is started - it cannot gain
     *    space or arm a poll on its own - and when the device still
     *    delivers nothing, the bounded wait ends the call. */

@@ -53,6 +53,17 @@
 #include "../../verbosity.h"
 
 #if defined(HAVE_ALSA) || defined(HAVE_TINYALSA)
+/* PCM formats negotiated by these drivers have whole-byte frames. */
+static INLINE size_t alsa_bytes_to_frames(size_t bytes, unsigned frame_bytes)
+{
+   return bytes / frame_bytes;
+}
+
+static INLINE size_t alsa_frames_to_bytes(size_t frames, unsigned frame_bytes)
+{
+   return frames * frame_bytes;
+}
+
 /* Accept only queue depths consistent with forward playback. */
 static INLINE void alsa_update_consumed(uint64_t written, int64_t delay,
       uint64_t *last)
@@ -80,9 +91,6 @@ static int alsa_ready_timeout_ms(uint64_t period_frames, unsigned rate,
 #ifdef HAVE_ALSA
 #ifdef HAVE_MICROPHONE
 #include "../microphone_driver.h"
-
-#define BYTES_TO_FRAMES(bytes, frame_bits)  ((bytes) * 8 / frame_bits)
-#define FRAMES_TO_BYTES(frames, frame_bits) ((frames) * frame_bits / 8)
 
 typedef struct alsa_microphone_handle
 {
@@ -157,7 +165,7 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
    if (!driver_context || !mic || !buf)
       return -1;
 
-   size = BYTES_TO_FRAMES(len, mic->frame_bits);
+   size = alsa_bytes_to_frames(len, mic->frame_bits / 8);
    if (!size || !retro_atomic_load_acquire_int(&mic->on))
       return 0;
 
@@ -194,7 +202,7 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
       if (frames > 0)
       {
          read += frames;
-         buf  += FRAMES_TO_BYTES(frames, mic->frame_bits);
+         buf  += alsa_frames_to_bytes(frames, mic->frame_bits / 8);
          size -= frames;
          continue;
       }
@@ -220,11 +228,11 @@ static int alsa_microphone_read(void *driver_context, void *mic_context, void *s
          goto error;
    }
 
-   return (int)FRAMES_TO_BYTES(read, mic->frame_bits);
+   return (int)alsa_frames_to_bytes(read, mic->frame_bits / 8);
 
 error:
    /* The caller owns every complete frame read before the failure. */
-   return read ? (int)FRAMES_TO_BYTES(read, mic->frame_bits) : -1;
+   return read ? (int)alsa_frames_to_bytes(read, mic->frame_bits / 8) : -1;
 }
 
 static bool alsa_microphone_mic_alive(const void *driver_context, const void *mic_context)
@@ -336,7 +344,7 @@ static size_t alsa_microphone_wait_readable(void *driver_context,
    if (!mic || !mic->pcm)
       return 0;
 
-   want = BYTES_TO_FRAMES(len, mic->frame_bits);
+   want = alsa_bytes_to_frames(len, mic->frame_bits / 8);
    if (want > (snd_pcm_sframes_t)mic->period_frames)
       want = (snd_pcm_sframes_t)mic->period_frames;
 
@@ -356,7 +364,7 @@ static size_t alsa_microphone_wait_readable(void *driver_context,
       if (avail < 0)
          return 0;
       if (avail >= want)
-         return FRAMES_TO_BYTES(avail, mic->frame_bits);
+         return alsa_frames_to_bytes(avail, mic->frame_bits / 8);
 
       rc = snd_pcm_wait(mic->pcm, mic->timeout_ms);
       if (rc == 0)
@@ -924,9 +932,6 @@ error:
    return NULL;
 }
 
-#define BYTES_TO_FRAMES(bytes, frame_bits)  ((bytes) * 8 / frame_bits)
-#define FRAMES_TO_BYTES(frames, frame_bits) ((frames) * frame_bits / 8)
-
 /* Stopped is a state of this driver, not of the hardware: alive() is
  * false after stop() and true after start() on every device. A device
  * that can pause holds its buffer across the stop; one that cannot,
@@ -1051,7 +1056,7 @@ static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
 #endif
    if (stage->remaining && frames > 0)
    {
-      stage->next      += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
+      stage->next      += alsa_frames_to_bytes(frames, alsa->stream_info.frame_bits / 8);
       stage->remaining -= frames;
    }
    /* A PCM that accepts nothing needs the same bounded wait or short
@@ -1065,7 +1070,7 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
    ssize_t _len = 0;
    alsa_t *alsa           = (alsa_t*)data;
    const uint8_t *buf     = (const uint8_t*)buf_;
-   snd_pcm_sframes_t size = BYTES_TO_FRAMES(len, alsa->stream_info.frame_bits);
+   snd_pcm_sframes_t size = alsa_bytes_to_frames(len, alsa->stream_info.frame_bits / 8);
 
 #ifdef HAVE_RAC3
    if (alsa->ac3)
@@ -1098,13 +1103,13 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
          else if (frames < 0)
             goto error;
 
-         _len  += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
+         _len  += alsa_frames_to_bytes(frames, alsa->stream_info.frame_bits / 8);
          alsa->frames_written += (uint64_t)frames;
 #ifdef ALSA_PLAYBACK_DIAGNOSTICS
          alsa_note_restart(alsa);
 #endif
          alsa_clock_sample(alsa);
-         buf   += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
+         buf   += alsa_frames_to_bytes(frames, alsa->stream_info.frame_bits / 8);
          size  -= frames;
       }
    }
@@ -1152,13 +1157,13 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
             goto error;
 
          waits = 0;
-         _len += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
+         _len += alsa_frames_to_bytes(frames, alsa->stream_info.frame_bits / 8);
          alsa->frames_written += (uint64_t)frames;
 #ifdef ALSA_PLAYBACK_DIAGNOSTICS
          alsa_note_restart(alsa);
 #endif
          alsa_clock_sample(alsa);
-         buf  += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
+         buf  += alsa_frames_to_bytes(frames, alsa->stream_info.frame_bits / 8);
          size -= frames;
       }
    }
@@ -1295,7 +1300,7 @@ static size_t alsa_write_avail(void *data)
    if (avail < 0)
       return 0;
 
-   return FRAMES_TO_BYTES(avail, alsa->stream_info.frame_bits);
+   return alsa_frames_to_bytes(avail, alsa->stream_info.frame_bits / 8);
 }
 
 static size_t alsa_buffer_size(void *data)
@@ -1325,7 +1330,7 @@ static size_t alsa_buffer_size(void *data)
 static size_t alsa_wait_writable(void *data, size_t len)
 {
    alsa_t *alsa            = (alsa_t*)data;
-   snd_pcm_sframes_t want  = BYTES_TO_FRAMES(len, alsa->stream_info.frame_bits);
+   snd_pcm_sframes_t want  = alsa_bytes_to_frames(len, alsa->stream_info.frame_bits / 8);
 #ifdef ALSA_PLAYBACK_DIAGNOSTICS
    bool woke = false;
 #endif
@@ -1362,7 +1367,7 @@ static size_t alsa_wait_writable(void *data, size_t len)
       if (avail < 0)
          return 0;
       if (avail >= want)
-         return FRAMES_TO_BYTES(avail, alsa->stream_info.frame_bits);
+         return alsa_frames_to_bytes(avail, alsa->stream_info.frame_bits / 8);
 
       if (snd_pcm_state(alsa->pcm) == SND_PCM_STATE_PREPARED)
       {
@@ -1921,7 +1926,7 @@ typedef struct ealsa
    unsigned rate;
    unsigned channels;
    uint32_t layout;
-   unsigned frame_bits;
+   unsigned frame_bytes;
    int      ready_timeout_ms;
    size_t   buffer_size;      /* bytes */
    size_t   period_frames;
@@ -2123,8 +2128,10 @@ static bool ealsa_set_params(ealsa_t *ea, int format, unsigned channels,
    ea->rate          = rate;
    ea->channels      = channels;
    ea->has_float     = (format == EALSA_FORMAT_FLOAT);
-   ea->frame_bits    = ealsa_format_bits(format) * channels;
-   ea->buffer_size   = ea->buffer_frames * ea->frame_bits / 8;
+   ea->frame_bytes   = (ealsa_format_bits(format) / 8) * channels;
+   if (ea->buffer_frames > SIZE_MAX / ea->frame_bytes)
+      return false;
+   ea->buffer_size   = alsa_frames_to_bytes(ea->buffer_frames, ea->frame_bytes);
 
    memset(&sw, 0, sizeof(sw));
    sw.tstamp_mode       = EALSA_TSTAMP_NONE;
@@ -2393,7 +2400,7 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
          {
             /* Refill one period at a time as short writes drain it. */
             if (!(ea->stage = (uint8_t*)malloc(ea->period_frames
-                        * (ea->frame_bits / 8))))
+                        * ea->frame_bytes)))
                goto error;
          }
       }
@@ -2420,7 +2427,7 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
 {
    ealsa_t *ea      = (ealsa_t*)data;
    const uint8_t *p = (const uint8_t*)buf;
-   size_t   frames  = len * 8 / ea->frame_bits;
+   size_t   frames  = alsa_bytes_to_frames(len, ea->frame_bytes);
    size_t   written = 0;
    size_t   staged  = 0;
    unsigned retries = 0;
@@ -2501,9 +2508,9 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
       if (staged)
       {
          staged      -= x.result;
-         next_staged += (size_t)x.result * ea->frame_bits / 8;
+         next_staged += alsa_frames_to_bytes((size_t)x.result, ea->frame_bytes);
       }
-      p                   += (size_t)x.result * ea->frame_bits / 8;
+      p                   += alsa_frames_to_bytes((size_t)x.result, ea->frame_bytes);
       frames              -= x.result;
       written             += x.result;
       ea->frames_written  += x.result;
@@ -2515,10 +2522,10 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
             ea->running = true;
       }
    }
-   return (ssize_t)(written * ea->frame_bits / 8);
+   return (ssize_t)(alsa_frames_to_bytes(written, ea->frame_bytes));
 
 error:
-   return written ? (ssize_t)(written * ea->frame_bits / 8) : -1;
+   return written ? (ssize_t)(alsa_frames_to_bytes(written, ea->frame_bytes)) : -1;
 }
 
 /* Frames the device has played: what was handed to it, less what it
@@ -2536,7 +2543,7 @@ static size_t tinyalsa_write_avail(void *data)
 {
    ealsa_t *ea = (ealsa_t*)data;
    ealsa_sframes_t avail = ealsa_avail(ea);
-   return avail > 0 ? (size_t)avail * ea->frame_bits / 8 : 0;
+   return avail > 0 ? alsa_frames_to_bytes((size_t)avail, ea->frame_bytes) : 0;
 }
 
 static size_t tinyalsa_buffer_size(void *data)
@@ -2550,7 +2557,7 @@ static size_t tinyalsa_buffer_size(void *data)
 static size_t tinyalsa_wait_writable(void *data, size_t len)
 {
    ealsa_t *ea    = (ealsa_t*)data;
-   size_t   want  = len * 8 / ea->frame_bits;
+   size_t   want  = alsa_bytes_to_frames(len, ea->frame_bytes);
    unsigned laps  = 8;
    if (want > ea->buffer_frames)
       want = ea->buffer_frames;
@@ -2561,7 +2568,7 @@ static size_t tinyalsa_wait_writable(void *data, size_t len)
       if (avail < 0)
          return 0;
       if ((size_t)avail >= want)
-         return (size_t)avail * ea->frame_bits / 8;
+         return alsa_frames_to_bytes((size_t)avail, ea->frame_bytes);
       if (ea->nonblock || ea->is_paused)
          break;
       pfd.fd      = ea->fd;
