@@ -1213,6 +1213,12 @@ static double menu_media_icon_distance(unsigned icon, double x, double y)
    }
 }
 
+static bool menu_media_icon_mirrors_x(unsigned icon)
+{
+   return icon == MEDIA_ICON_PAUSE || icon == MEDIA_ICON_STOP
+         || icon == MEDIA_ICON_SHADER || icon == MEDIA_ICON_SPREAD;
+}
+
 #ifdef HAVE_RGUI
 /* RGUI writes native framebuffer colours. Resolve coverage once per
  * button size into one bit per pixel, with bit zero on the left. */
@@ -1220,12 +1226,15 @@ void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *ro
 {
    unsigned x, y;
    /* The slider positions differ above and below the centre. */
-   unsigned limit = icon == MEDIA_ICON_SETTINGS ? size : (size + 1) / 2;
+   bool mirror_y = icon != MEDIA_ICON_SETTINGS;
+   bool mirror_x = menu_media_icon_mirrors_x(icon);
+   unsigned limit = mirror_y ? (size + 1) / 2 : size;
+   unsigned cols = mirror_x ? (size + 1) / 2 : size;
    double step = 96.0 / size;
    for (y = 0; y < limit; y++)
    {
       uint32_t bits = 0;
-      for (x = 0; x < size; x++)
+      for (x = 0; x < cols; x++)
       {
          double u = (x + 0.5 - size * 0.5) * step;
          double v = (y + 0.5 - size * 0.5) * step;
@@ -1270,12 +1279,16 @@ void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *ro
          else
             ink = menu_media_icon_distance(icon, u, v) <= 0;
          if (ink)
+         {
             bits |= UINT32_C(1) << x;
+            if (mirror_x)
+               bits |= UINT32_C(1) << (size - 1 - x);
+         }
       }
       rows[y] = bits;
+      if (mirror_y)
+         rows[size - 1 - y] = bits;
    }
-   for (; y < size; y++)
-      rows[y] = rows[size - y - 1];
 }
 #endif
 
@@ -1292,8 +1305,7 @@ void menu_media_icons_init(menu_media_controls_t *media)
       struct texture_image img = {0};
       /* Only the sliders have different upper and lower halves. */
       unsigned rows = i == MEDIA_ICON_SETTINGS ? side - pad : side / 2;
-      bool mirror = i == MEDIA_ICON_PAUSE || i == MEDIA_ICON_STOP
-            || i == MEDIA_ICON_SHADER || i == MEDIA_ICON_SPREAD;
+      bool mirror = menu_media_icon_mirrors_x(i);
       unsigned cols = mirror ? side / 2 : side - pad;
       img.width = img.height = side;
       img.pixels = pixels;
