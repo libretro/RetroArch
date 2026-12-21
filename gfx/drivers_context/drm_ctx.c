@@ -35,7 +35,8 @@
 #include <libdrm/drm.h>
 #include <gbm.h>
 
-#include <lists/dir_list.h>
+#include <compat/strl.h>
+#include <retro_dirent.h>
 #include <lists/string_list.h>
 #include <string/stdstring.h>
 
@@ -971,15 +972,36 @@ static void gfx_ctx_drm_destroy_resources(gfx_ctx_drm_data_t *drm)
    }
 }
 
+/* Keep directory order for the fallback devices, including render nodes. */
+static const char *gfx_ctx_drm_next_node(struct RDIR *dir, char *path)
+{
+   static const char prefix[] = "/dev/dri/";
+   while (retro_readdir(dir))
+   {
+      const char *name = retro_dirent_get_name(dir);
+      size_t room = PATH_MAX_LENGTH - (sizeof(prefix) - 1);
+      if (string_is_empty(name))
+         continue;
+      if ((name[0] == '.' || name[0] == '$') &&
+            (!name[1] || (name[1] == '.' && !name[2])))
+         continue;
+      if (retro_dirent_is_dir(dir, NULL))
+         continue;
+      memcpy(path, prefix, sizeof(prefix) - 1);
+      if (strlcpy(path + sizeof(prefix) - 1, name, room) < room)
+         return path;
+   }
+   return NULL;
+}
+
 static void *gfx_ctx_drm_init(void *video_driver)
 {
-   int fd, i;
-   unsigned monitor_index;
-   unsigned gpu_index                   = 0;
+   int fd;
+   char node_path[PATH_MAX_LENGTH];
    const char *gpu                      = NULL;
    const char *preferred                = NULL;
    bool was_preferred                   = false;
-   struct string_list *gpu_descriptors  = NULL;
+   struct RDIR *nodes                   = NULL;
    settings_t *settings                 = config_get_ptr();
    gfx_ctx_drm_data_t *drm              = (gfx_ctx_drm_data_t*)
       calloc(1, sizeof(gfx_ctx_drm_data_t));
@@ -992,8 +1014,6 @@ static void *gfx_ctx_drm_init(void *video_driver)
    drm->hotplug_fd           = -1;
 #endif
    drm->max_swapchain_images = settings->uints.video_max_swapchain_images;
-
-   gpu_descriptors = dir_list_new("/dev/dri", NULL, false, true, false, false);
 
 #ifdef HAVE_WAYLAND
    /* A Wayland compositor holds DRM master, so a card opened here
@@ -1057,12 +1077,13 @@ nextgpu:
    }
    else
    {
-      if (!gpu_descriptors || gpu_index == gpu_descriptors->size)
+      if (!nodes)
+         nodes = retro_opendir_include_hidden("/dev/dri", true);
+      if (!nodes || !(gpu = gfx_ctx_drm_next_node(nodes, node_path)))
       {
          RARCH_ERR("[KMS] Couldn't find a suitable DRM device.\n");
          goto error;
       }
-      gpu = gpu_descriptors->elems[gpu_index++].data;
    }
 
    drm->fd    = open(gpu, O_RDWR);
@@ -1131,7 +1152,8 @@ have_device:
       goto nextgpu;
    }
 
-   dir_list_free(gpu_descriptors);
+   if (nodes)
+      retro_closedir(nodes);
 
    /* Setup the flip handler. */
    g_drm_fds.fd                   = fd;
@@ -1158,7 +1180,8 @@ have_device:
    return drm;
 
 error:
-   dir_list_free(gpu_descriptors);
+   if (nodes)
+      retro_closedir(nodes);
 
    gfx_ctx_drm_destroy_resources(drm);
 
