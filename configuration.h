@@ -443,6 +443,7 @@ typedef struct settings
       unsigned menu_screensaver_animation;
       unsigned menu_remember_selection;
       unsigned menu_startup_page;
+      unsigned menu_file_browser_remote_video;
       unsigned menu_file_browser_view;
       unsigned menu_file_browser_tile_density;
       unsigned menu_file_browser_sort;

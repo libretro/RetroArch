@@ -8227,6 +8227,16 @@ static size_t setting_get_string_representation_uint_menu_file_browser_tile_dens
    return setting_copy_message( label, s, len);
 }
 
+static size_t setting_get_string_representation_uint_remote_video(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (!setting)
+      return 0;
+   return strlcpy(s, msg_hash_to_str(*setting->value.target.unsigned_integer
+            ? MENU_ENUM_LABEL_VALUE_REMOTE_VIDEO_STREAM
+            : MENU_ENUM_LABEL_VALUE_REMOTE_VIDEO_DOWNLOAD), len);
+}
+
 static size_t setting_get_string_representation_uint_menu_file_browser_view(
       rarch_setting_t *setting, char *s, size_t len)
 {

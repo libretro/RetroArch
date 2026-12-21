@@ -21,6 +21,12 @@ S_BOOL(menu_file_browser_descending, MENU_FILE_BROWSER_DESCENDING,
       false, SD_FLAG_NONE, 0, 0,
       "Descending Order",
       "Show Z to A, newest first or largest first, depending on the selected sort order.")
+S_UINT(menu_file_browser_remote_video, MENU_FILE_BROWSER_REMOTE_VIDEO,
+      "menu_file_browser_remote_video",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, 1, 1, 0,
+      setting_action_ok_uint, setting_get_string_representation_uint_remote_video,
+      "Remote Video Playback",
+      "Download the entire video to disk before playback or stream it as needed. Streaming requires a server that supports HTTP range requests.")
 S_UINT(menu_file_browser_tile_density, MENU_FILE_BROWSER_TILE_DENSITY,
       "menu_file_browser_tile_density",
       MENU_TILE_DENSITY_STANDARD, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_TILE_DENSITY_LAST-1, 1, 0,

@@ -16,6 +16,7 @@
 #define string_is_equal(a,b) (!strcmp(a,b))
 #define menu_driver_media_can_open(s) true
 #define menu_paste_viewer_active() false
+#define menu_content_target(row,label) false
 #define menu_load_content_row(i) ((i) == 7)
 #define menu_http_directory_page() NULL
 #define MENU_LIST_GET_SELECTION(a,b) NULL
@@ -39,7 +40,9 @@ struct item_file { const char *path, *label; };
 typedef struct { size_t size; struct item_file *list; } file_list_t;
 struct driver { int (*environ_cb)(int, void *, void *); };
 struct menu_state { struct driver *driver_ctx; void *userdata; };
-static struct { struct { const char *directory_cache; } paths; } settings = {{"cache"}};
+static struct { struct { const char *directory_cache; } paths;
+   struct { unsigned menu_file_browser_remote_video; } uints;
+} settings = {{"cache"}, {0}};
 #define config_get_ptr() (&settings)
 static retro_task_t task_id, *menu_content_download;
 static size_t menu_content_download_row;
@@ -49,10 +52,14 @@ static unsigned synchronous, queued, opened;
 static void *pending;
 static void (*finish)(retro_task_t *, void *, void *, const char *);
 
+static const char *stream_url = "https://example.org/a%20b.mp4?x=1";
+static int stream_result;
 static int open_now(int type, void *url, void *user)
 {
+   assert(type == MENU_ENVIRON_OPEN_HTTP_MOVIE);
+   assert(!strcmp(url, stream_url));
    synchronous++;
-   return 0;
+   return stream_result;
 }
 static struct driver driver = {open_now};
 static struct menu_state menu_driver_state = {&driver, NULL};
@@ -92,7 +99,16 @@ int main(void)
    assert(!synchronous && opened == 2 && queued == 1);
    menu_request_content_url("https://example.org/2vuy.MOV?x=1#t=0", false, 7);
    assert(!synchronous && opened == 2 && queued == 2);
-   menu_content_download = NULL;
+   settings.uints.menu_file_browser_remote_video = 1;
+   assert(menu_http_movie_open(stream_url, "a b.mp4", 3, false) == 0);
+   assert(!menu_content_download && synchronous == 1 && queued == 2);
+   menu_request_content_url(stream_url, false, 7);
+   assert(synchronous == 2 && queued == 2);
+   stream_result = -1;
+   assert(menu_http_movie_open(stream_url, "a b.mp4", 3, false) == -1);
+   assert(synchronous == 3 && queued == 2);
+   settings.uints.menu_file_browser_remote_video = 0;
+   synchronous = 0;
    finish(&task_id, &response, pending, NULL);
    assert(opened == 2);
    /* The HTTP directory shares the policy. A failed transfer must
@@ -127,6 +143,6 @@ int main(void)
       }
    }
    menu_http_movie_free(menu_cached_movie);
-   puts("PASS: movie paste defers opening, reuses cache and ignores stale completion");
+   puts("PASS: remote movie dispatch, streaming, cache reuse and stale completion");
    return 0;
 }
