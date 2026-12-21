@@ -1948,8 +1948,18 @@ static void menu_art_material(uint32_t *p, unsigned id)
          if (!((src[0] | src[1] | src[2] | src[3] |
                   src[side] | src[side+1] | src[side+2] | src[side+3]) >> 24))
          {
-            for (j = 0; j < 3; j++)
-               row[x+j] = (row[x+j] & 0xff000000u) | base;
+            row[x]   = (row[x]   & 0xff000000u) | base;
+            row[x+1] = (row[x+1] & 0xff000000u) | base;
+            row[x+2] = (row[x+2] & 0xff000000u) | base;
+            continue;
+         }
+         /* A fully covered block needs no averaging or blending. */
+         if ((src[0] & src[1] & src[2] & src[3] &
+                  src[side] & src[side+1] & src[side+2] & src[side+3]) >= 0xff000000u)
+         {
+            row[x]   |= 0xffffffu;
+            row[x+1] |= 0xffffffu;
+            row[x+2] |= 0xffffffu;
             continue;
          }
          left = (src[0] >> 24) + (src[side] >> 24);
