@@ -51,6 +51,8 @@ static unsigned failures = 0;
 enum wrap_mode
 {
    WRAP_PASSTHRU = 0,     /* forward everything to libasound */
+   WRAP_DISCONNECTED,
+   WRAP_INTERRUPTED_ONCE,
    WRAP_STALL_RUNNING,    /* running, short of space, poll never signals */
    WRAP_PREPARED_DEAD,    /* prepared, no space, start "works", no drain */
    WRAP_PREPARED_RECOVER, /* prepared, no space, start underruns, recover
@@ -81,6 +83,10 @@ snd_pcm_sframes_t __wrap_snd_pcm_avail(snd_pcm_t *pcm)
    n_avail++;
    switch (wrap_mode)
    {
+      case WRAP_DISCONNECTED:
+         return -ENODEV;
+      case WRAP_INTERRUPTED_ONCE:
+         return n_avail == 1 ? -EINTR : 0;
       case WRAP_STALL_RUNNING:
       case WRAP_WAKE_NO_PROGRESS:
          return 16; /* always short of one period */
@@ -356,6 +362,18 @@ int main(void)
          t1 - t0);
 
    CHECK(audio_alsa.underruns(ctx) == xruns, "empty wakes counted as underruns");
+
+   wrap_reset(WRAP_DISCONNECTED);
+   CHECK(audio_alsa.write_avail(ctx) == 0, "disconnected PCM advertised space");
+   CHECK(audio_alsa.wait_writable(ctx, period_bytes) == 0, "disconnected PCM reported ready");
+   CHECK(n_wait == 0 && n_recover == 0, "device loss triggered wait or recovery");
+
+   wrap_reset(WRAP_INTERRUPTED_ONCE);
+   CHECK(audio_alsa.write_avail(ctx) == 0 && n_avail == 2,
+         "interrupted query failed to report the actual full buffer");
+   wrap_reset(WRAP_EPIPE_STORM);
+   CHECK(audio_alsa.write_avail(ctx) == audio_alsa.buffer_size(ctx),
+         "underrun blocked the write that recovers the stream");
 
    WATCHDOG_SET(0);
    wrap_reset(WRAP_PASSTHRU);

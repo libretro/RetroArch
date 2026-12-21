@@ -1263,13 +1263,19 @@ static size_t alsa_write_avail(void *data)
 {
    alsa_t *alsa            = (alsa_t*)data;
    snd_pcm_sframes_t avail;
+   unsigned retries = 0;
 #ifdef HAVE_RAC3
    if (alsa->ac3)
       return alsa_ac3_avail(alsa);
 #endif
-   avail = snd_pcm_avail(alsa->pcm);
-   if (avail < 0)
+   do
+      avail = snd_pcm_avail(alsa->pcm);
+   while (avail == -EINTR && retries++ < 8);
+   /* Let the writer reach its underrun or suspend recovery path. */
+   if (avail == -EPIPE || avail == -ESTRPIPE)
       return alsa->stream_info.buffer_size;
+   if (avail < 0)
+      return 0;
 
    return FRAMES_TO_BYTES(avail, alsa->stream_info.frame_bits);
 }
