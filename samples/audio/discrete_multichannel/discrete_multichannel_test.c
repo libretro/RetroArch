@@ -2789,6 +2789,20 @@ static void pending_output_case(bool floating, bool stereo)
                   "pending output let SRC overwrite owned scratch");
          }
          CHECK(!st->pipe_pending_bytes, "pending output did not progress");
+         if (partial && block == 0)
+         {
+            size_t held = retro_spsc_read_avail(&st->pipe_ring);
+            short_no_room = true;
+            AUDIO_FLAGS_SET(st, AUDIO_FLAG_NONBLOCK);
+            retry_parks = 0;
+            tracked_retry_event = &st->pipe_data;
+            audio_driver_pipeline_consume(st);
+            tracked_retry_event = NULL;
+            CHECK(retry_parks == 1 && retro_spsc_read_avail(&st->pipe_ring) == held,
+                  "first nonblocking pass spun or consumed unwritable source");
+            AUDIO_FLAGS_CLEAR(st, AUDIO_FLAG_NONBLOCK);
+            short_no_room = false;
+         }
          audio_driver_pipeline_consume(st);
          CHECK(!st->extra.render_source, "consumer retained a released ring span");
          if (!stereo)

@@ -12097,6 +12097,25 @@ void audio_driver_pyrowave_detach(record_pyrowave_audio_clock_t *clock)
 #endif
 
 #ifdef HAVE_THREADS
+static void audio_driver_pipeline_wait_for_room(audio_driver_state_t *audio_st)
+{
+   /* No write can pace this retry. A control wake yields the pass
+    * immediately; otherwise wait briefly for the next opportunity. */
+   if (retro_atomic_load_acquire_int(&audio_st->pipe_wake))
+      retro_atomic_store_release_int(&audio_st->pipe_wake, 0);
+   else
+   {
+      int key = retro_eventcount_prepare_wait(&audio_st->pipe_data);
+      if (retro_atomic_load_acquire_int(&audio_st->pipe_wake))
+      {
+         retro_eventcount_cancel_wait(&audio_st->pipe_data);
+         retro_atomic_store_release_int(&audio_st->pipe_wake, 0);
+      }
+      else
+         retro_eventcount_commit_wait_timeout(&audio_st->pipe_data, key, 1000);
+   }
+}
+
 /* Keep infrequent retries out of the steady-state consumer's code path. */
 #if defined(__GNUC__)
 __attribute__((noinline))
@@ -12156,21 +12175,7 @@ static void audio_driver_pipeline_retry(audio_driver_state_t *audio_st)
    }
 
 no_progress:
-   /* No write can pace this retry. A control wake yields the pass
-    * immediately; otherwise wait briefly for the next opportunity. */
-   if (retro_atomic_load_acquire_int(&audio_st->pipe_wake))
-      retro_atomic_store_release_int(&audio_st->pipe_wake, 0);
-   else
-   {
-      int key = retro_eventcount_prepare_wait(&audio_st->pipe_data);
-      if (retro_atomic_load_acquire_int(&audio_st->pipe_wake))
-      {
-         retro_eventcount_cancel_wait(&audio_st->pipe_data);
-         retro_atomic_store_release_int(&audio_st->pipe_wake, 0);
-      }
-      else
-         retro_eventcount_commit_wait_timeout(&audio_st->pipe_data, key, 1000);
-   }
+   audio_driver_pipeline_wait_for_room(audio_st);
 }
 
 /* Caller owns this native block and has resolved pending device output.
@@ -13142,7 +13147,16 @@ menu_device_write:
 #endif
    out_bytes   = audio_driver_output_bound(out_ratio, have) * frame_bytes;
    if (!audio->wait_writable(audio_st->context_audio_data, out_bytes + wait_margin))
+   {
+      /* Menu silence already parks in the wrapper when it makes no progress. */
+      if ((AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK)
+#ifdef HAVE_MENU
+            && !menu_source
+#endif
+         )
+         audio_driver_pipeline_wait_for_room(audio_st);
       return;
+   }
 #ifdef HAVE_MENU
    if (menu_source)
    {
