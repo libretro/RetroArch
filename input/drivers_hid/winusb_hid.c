@@ -882,24 +882,7 @@ static int16_t winusb_generic_scale(LONG v, LONG min, LONG max)
    return (int16_t)((((int64_t)(v - min) * 65534) / range) - 32767);
 }
 
-static void winusb_hidclass_write(winusb_device_t *dev,
-      const uint8_t *s, size_t len);
-
-/* The motors as the core last asked, in the adapter's output report:
- * at a poll, as every pad's rumble goes. */
-static void winusb_generic_send_rumble(winusb_generic_t *gen)
-{
-   uint8_t r[WINUSB_OUT_MAX];
-   winusb_device_t *dev = gen->dev;
-
-   gen->motors_due      = false;
-   if (     dev->out_len <= sizeof(r)
-         && hid_sjoy_output_report(&gen->out, gen->pp, r, dev->out_len,
-               gen->motors[0], gen->motors[1],
-               winusb_hidclass_api.SetUsageValue,
-               winusb_hidclass_api.SetUsageValueArray))
-      winusb_hidclass_write(dev, r, dev->out_len);
-}
+static void winusb_generic_send_rumble(winusb_generic_t *gen);
 
 /* One report into the pad's state; a report that does not carry a
  * value - a device that splits its state across report IDs - leaves
@@ -1859,6 +1842,42 @@ static void winusb_hidclass_flush(winusb_device_t *dev)
    winusb_hidclass_start_write(dev);
 }
 
+static void winusb_hidclass_submit(winusb_device_t *dev,
+      unsigned slot, ULONG len)
+{
+   dev->out_n[slot] = len;
+   dev->out_waiting = slot != dev->out_active;
+   if (!dev->out_waiting)
+      winusb_hidclass_start_write(dev);
+}
+
+/* The motors as the core last asked, in the adapter's output report.
+ * The parser can fail after clearing its destination. Only when both
+ * slots are occupied must it build the replacement elsewhere. */
+static void winusb_generic_send_rumble(winusb_generic_t *gen)
+{
+   winusb_device_t *dev = gen->dev;
+   uint8_t replacement[WINUSB_OUT_MAX];
+   uint8_t *report;
+   unsigned slot;
+   bool busy;
+
+   gen->motors_due = false;
+   if (dev->out_len > WINUSB_OUT_MAX)
+      return;
+   busy   = winusb_hidclass_in_flight(dev);
+   slot   = dev->out_active ^ (busy ? 1 : 0);
+   report = busy && dev->out_waiting ? replacement : dev->out[slot];
+   if (!hid_sjoy_output_report(&gen->out, gen->pp, report, dev->out_len,
+            gen->motors[0], gen->motors[1],
+            winusb_hidclass_api.SetUsageValue,
+            winusb_hidclass_api.SetUsageValueArray))
+      return;
+   if (report == replacement)
+      memcpy(dev->out[slot], replacement, dev->out_len);
+   winusb_hidclass_submit(dev, slot, dev->out_len);
+}
+
 static void winusb_hidclass_write(winusb_device_t *dev,
       const uint8_t *s, size_t len)
 {
@@ -1878,14 +1897,11 @@ static void winusb_hidclass_write(winusb_device_t *dev,
       }
       return;
    }
-   dev->out_waiting = winusb_hidclass_in_flight(dev);
-   slot = dev->out_active ^ (dev->out_waiting ? 1 : 0);
+   slot = dev->out_active ^ (winusb_hidclass_in_flight(dev) ? 1 : 0);
    memcpy(dev->out[slot], s, len);
    if (dev->hidclass && len < dev->out_len)
       memset(dev->out[slot] + len, 0, dev->out_len - len);
-   dev->out_n[slot] = (ULONG)len;
-   if (!dev->out_waiting)
-      winusb_hidclass_start_write(dev);
+   winusb_hidclass_submit(dev, slot, (ULONG)len);
 }
 
 /* An Xbox pad's gamepad in Windows.Gaming.Input: looked for while it
