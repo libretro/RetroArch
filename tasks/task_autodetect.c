@@ -61,8 +61,8 @@ typedef struct
 typedef struct
 {
    autoconfig_port_event_t event;
-   char name[sizeof(((input_device_info_t*)0)->name)];
    bool notify;
+   /* The saved display name follows the header in the same allocation. */
 } autoconfig_disconnect_t;
 
 typedef struct
@@ -2313,8 +2313,8 @@ static void input_autoconfigure_disconnect_handler(retro_task_t *task)
       task->style = TASK_STYLE_NEGATIVE;
 
       /* Get display name for task status message */
-      device_display_name = disconnect->name;
-      if (!device_display_name || !*device_display_name)
+      device_display_name = (const char*)(disconnect + 1);
+      if (!*device_display_name)
          device_display_name = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE);
 
       /* Set task title */
@@ -2360,6 +2360,8 @@ static bool input_autoconfigure_disconnect_main(unsigned port,
    retro_task_t *task                     = NULL;
    autoconfig_disconnect_t *disconnect = NULL;
    const char *display_name;
+   size_t name_len;
+   char *saved_name;
    settings_t *settings                   = config_get_ptr();
    bool notification_show_autoconfig      = settings ? settings->bools.notification_show_autoconfig : true;
    bool pause_on_disconnect               = settings ? settings->bools.pause_on_disconnect : true;
@@ -2381,20 +2383,22 @@ static bool input_autoconfigure_disconnect_main(unsigned port,
    if (pending.found && !pending.is_connect)
       return false;
 
-   /* Configure handle */
-   disconnect = (autoconfig_disconnect_t*)calloc(1, sizeof(*disconnect));
+   display_name = input_config_get_device_display_name(port);
+   if (!display_name)
+      display_name = name ? name : "";
+   name_len = strlen(display_name);
+   if (name_len >= sizeof(((input_device_info_t*)0)->name))
+      name_len = sizeof(((input_device_info_t*)0)->name) - 1;
 
+   disconnect = (autoconfig_disconnect_t*)malloc(sizeof(*disconnect) + name_len + 1);
    if (!disconnect)
       return false;
 
    disconnect->event.port = port;
    disconnect->notify = notification_show_autoconfig;
-
-   display_name = input_config_get_device_display_name(port);
-   if (!display_name)
-      display_name = name;
-   if (display_name && *display_name)
-      strlcpy(disconnect->name, display_name, sizeof(disconnect->name));
+   saved_name = (char*)(disconnect + 1);
+   memcpy(saved_name, display_name, name_len);
+   saved_name[name_len] = '\0';
 
    /* Configure task */
    if (!(task = task_init()))
