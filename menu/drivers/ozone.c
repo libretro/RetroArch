@@ -3703,9 +3703,8 @@ static bool ozone_upload_mask(gfx_surface_t **slot, unsigned shape,
 
 /* Synchronous uploads let all shapes borrow one context-reset buffer. */
 static void ozone_generate_icons(gfx_surface_t **slots,
-      unsigned count, bool sidebar, bool supports_rgba)
+      unsigned count, bool sidebar, bool supports_rgba, uint32_t **scratch)
 {
-   uint32_t *scratch = NULL;
    unsigned i;
    for (i = 0; i < count; i++)
    {
@@ -3713,9 +3712,8 @@ static void ozone_generate_icons(gfx_surface_t **slots,
       if (slots[i] && (slots[i]->handle || slots[i]->inflight))
          continue;
       if (shape != OZONE_SHAPE_LAST || i == OZONE_ENTRIES_ICONS_TEXTURE_POINTER)
-         ozone_upload_mask(&slots[i], shape, supports_rgba, &scratch);
+         ozone_upload_mask(&slots[i], shape, supports_rgba, scratch);
    }
-   free(scratch);
 }
 
 /* Playlist and core nodes borrow the same context-owned surface. */
@@ -13131,6 +13129,7 @@ static void ozone_thumbnails_reload(ozone_handle_t *ozone)
 struct ozone_reset_work
 {
    ozone_handle_t *ozone;
+   uint32_t *scratch;
    bool is_threaded;
    bool supports_rgba;
 };
@@ -13153,19 +13152,18 @@ static void ozone_reset_layout_and_textures(void *data)
             gfx_display_texture_filter(), ozone_texture_path, ozone, supports_rgba);
    else
    {
-      uint32_t *scratch = NULL;
       ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_RETROARCH],
-            OZONE_TAB_TEXTURE_MAIN_MENU, supports_rgba, &scratch);
+            OZONE_TAB_TEXTURE_MAIN_MENU, supports_rgba, &work->scratch);
       ozone_upload_mask(&ozone->textures[OZONE_TEXTURE_CURSOR_BORDER],
-            OZONE_SHAPE_BORDER, supports_rgba, &scratch);
-      free(scratch);
+            OZONE_SHAPE_BORDER, supports_rgba, &work->scratch);
    }
 
    /* Sidebar textures */
    if (settings->bools.ozone_custom_icons)
       gfx_surface_submit_named_now(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
             gfx_display_texture_filter(), ozone_tab_texture_path, ozone, supports_rgba);
-   ozone_generate_icons(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST, true, supports_rgba);
+   ozone_generate_icons(ozone->tab_textures, OZONE_TAB_TEXTURE_LAST,
+         true, supports_rgba, &work->scratch);
 
    /* Theme textures */
    ozone_unload_theme_textures(ozone);
@@ -13186,6 +13184,7 @@ static void ozone_context_reset(void *data, bool is_threaded)
 
       menu_button_textures_init();
       work.ozone         = ozone;
+      work.scratch       = NULL;
       work.is_threaded   = is_threaded;
       work.supports_rgba = gfx_surface_wants_rgba();
       ozone->flags |= OZONE_FLAG_HAS_ALL_ASSETS;
@@ -13210,7 +13209,8 @@ static void ozone_context_reset(void *data, bool is_threaded)
 #endif
       }
       ozone_generate_icons(ozone->icons_textures,
-            OZONE_ENTRIES_ICONS_TEXTURE_LAST, false, work.supports_rgba);
+            OZONE_ENTRIES_ICONS_TEXTURE_LAST, false, work.supports_rgba, &work.scratch);
+      free(work.scratch);
 
       /* Horizontal list */
       ozone_context_reset_horizontal_list(ozone);
