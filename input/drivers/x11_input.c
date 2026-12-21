@@ -83,8 +83,9 @@ typedef struct x11_input
    int mouse_delta_x[MAX_MOUSE_IDX];
    int mouse_delta_y[MAX_MOUSE_IDX];
    bool mouse_grabbed;
-   char state[32];
-   /* Keys held, kept from the events on event_display. */
+   /* Hide the keymap until the first focused poll and while unfocused.
+    * Only the poll drains events, so readers can use the map directly. */
+   bool keys_active;
    char keys[32];
 #ifdef HAVE_XI2
    bool ptr_inside[MAX_MOUSE_IDX];
@@ -551,7 +552,7 @@ static bool x_query_core_pointer(x11_input_t *x11, int *win_x, int *win_y)
 static bool x_keyboard_pressed(x11_input_t *x11, unsigned key)
 {
    int keycode = rarch_keysym_lut[(enum retro_key)key];
-   return x11->state[keycode >> 3] & (1 << (keycode & 7));
+   return x11->keys_active && (x11->keys[keycode >> 3] & (1 << (keycode & 7)));
 }
 
 static int16_t x_input_state(
@@ -595,10 +596,12 @@ static void x_input_keys_down(void *data, unsigned port,
    x11_input_t *x11 = (x11_input_t*)data;
    (void)port;
    (void)bind;
+   if (!x11->keys_active)
+      return;
    for (i = 0; i < count; i++)
    {
       unsigned sym = rarch_keysym_lut[keys[i]];
-      if (x11->state[sym >> 3] & (1 << (sym & 7)))
+      if (x11->keys[sym >> 3] & (1 << (sym & 7)))
          down[i >> 5] |= (1u << (i & 31));
    }
 }
@@ -714,7 +717,7 @@ static void x_input_poll_devices(void *data)
     * and ignore mouse input */
    if (!video_has_focus)
    {
-      memset(x11->state,         0, sizeof(x11->state));
+      x11->keys_active = false;
       memset(x11->mouse_delta_x, 0, sizeof(x11->mouse_delta_x));
       memset(x11->mouse_delta_y, 0, sizeof(x11->mouse_delta_y));
       memset(x11->mouse_l,       0, sizeof(x11->mouse_l));
@@ -729,12 +732,10 @@ static void x_input_poll_devices(void *data)
 
    /* Process keyboard */
    if (x11->event_display)
-   {
       x_events_drain(x11);
-      memcpy(x11->state, x11->keys, sizeof(x11->state));
-   }
    else
-      XQueryKeymap(x11->display, x11->state);
+      XQueryKeymap(x11->display, x11->keys);
+   x11->keys_active = true;
 
    /* If pointer is not inside the application
     * window, ignore mouse input. From events, each

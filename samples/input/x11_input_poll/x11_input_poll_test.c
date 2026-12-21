@@ -188,6 +188,14 @@ static bool held(x11_input_t *x11)
    return x_keyboard_pressed(x11, RETROK_a);
 }
 
+static bool x11_test_bound_key(x11_input_t *x11)
+{
+   const uint16_t key_id = RETROK_a;
+   uint32_t down = 0;
+   x_input_keys_down(x11, 0, &key_id, NULL, 1, &down);
+   return (down & 1) != 0;
+}
+
 /* Events reach the connections asynchronously; give them up to 2 s. */
 static bool settles_to(x11_input_t *x11, bool want)
 {
@@ -332,7 +340,10 @@ int main(void)
    CHECK(x11 && x11->event_display, "driver opens its key connection");
    if (!x11 || !x11->event_display)
       return 1;
-   CHECK(settles_to(x11, true), "key held before init reads held");
+   CHECK(!held(x11) && !x11_test_bound_key(x11),
+         "held keys are hidden before the first poll");
+   CHECK(settles_to(x11, true) && x11_test_bound_key(x11),
+         "key held before init reads held");
    key(false);
    CHECK(settles_to(x11, false), "release reads released");
 
@@ -395,7 +406,8 @@ int main(void)
    key(true);
    CHECK(settles_to(x11, true), "press reads held");
    focus(root);
-   CHECK(settles_to(x11, false), "unfocused reads released");
+   CHECK(settles_to(x11, false) && !x11_test_bound_key(x11),
+         "unfocused reads released");
    key(false);
    focus(g_x11_win);
    CHECK(settles_to(x11, false), "released while away reads released");
