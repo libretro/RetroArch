@@ -2145,9 +2145,16 @@ static ealsa_sframes_t ealsa_delay(ealsa_t *ea)
 }
 
 /* Frames the device could take now: its buffer less what it holds. */
-static size_t ealsa_avail(ealsa_t *ea)
+static ealsa_sframes_t ealsa_avail(ealsa_t *ea)
 {
-   ealsa_sframes_t d = ealsa_delay(ea);
+   ealsa_sframes_t d = 0;
+   if (ealsa_ioctl(ea->fd, EALSA_IOCTL_DELAY, &d) < 0)
+   {
+      /* A write can recover a stopped or suspended stream. */
+      if (errno == EPIPE || errno == ESTRPIPE)
+         return ea->buffer_frames;
+      return -1;
+   }
    if (d <= 0)
       return ea->buffer_frames;
    if ((size_t)d >= ea->buffer_frames)
@@ -2516,7 +2523,8 @@ static size_t tinyalsa_frames_consumed(void *data)
 static size_t tinyalsa_write_avail(void *data)
 {
    ealsa_t *ea = (ealsa_t*)data;
-   return ealsa_avail(ea) * ea->frame_bits / 8;
+   ealsa_sframes_t avail = ealsa_avail(ea);
+   return avail > 0 ? (size_t)avail * ea->frame_bits / 8 : 0;
 }
 
 static size_t tinyalsa_buffer_size(void *data)
@@ -2537,9 +2545,11 @@ static size_t tinyalsa_wait_writable(void *data, size_t len)
    while (laps--)
    {
       struct pollfd pfd;
-      size_t avail = ealsa_avail(ea);
-      if (avail >= want)
-         return avail * ea->frame_bits / 8;
+      ealsa_sframes_t avail = ealsa_avail(ea);
+      if (avail < 0)
+         return 0;
+      if ((size_t)avail >= want)
+         return (size_t)avail * ea->frame_bits / 8;
       if (ea->nonblock || ea->is_paused)
          break;
       pfd.fd      = ea->fd;
@@ -2555,7 +2565,7 @@ static size_t tinyalsa_wait_writable(void *data, size_t len)
             break;
       }
    }
-   return ealsa_avail(ea) * ea->frame_bits / 8;
+   return tinyalsa_write_avail(ea);
 }
 
 static bool tinyalsa_stop(void *data)

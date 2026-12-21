@@ -506,6 +506,13 @@ int main(void)
       CHECK(drv->wait_writable(h, chunk) == 0,
             "wait_writable found room at a device taking nothing");
 
+      ealsa_mock_delay_error(ENODEV);
+      before = ealsa_mock_polls();
+      CHECK(drv->write_avail(h) == 0, "disconnected PCM advertised space");
+      CHECK(drv->wait_writable(h, chunk) == 0, "disconnected PCM reported ready");
+      CHECK(ealsa_mock_polls() == before, "polled after device loss");
+      ealsa_mock_delay_error(0);
+
       /* A poll cut short by a signal is not a refusal. The device is
        * still full, so the write comes back short either way; what
        * says the signals were retried rather than taken for an answer
