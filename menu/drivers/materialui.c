@@ -6190,15 +6190,34 @@ static unsigned materialui_latency_icon(enum msg_hash_enums id)
    }
 }
 
+static bool materialui_has_linear_slider(enum msg_hash_enums id)
+{
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_MENU_SCALE_FACTOR:
+      case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:
+      case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
+      case MENU_ENUM_LABEL_MENU_TICKER_SPEED:
+      case MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT:
+      case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
+#ifdef HAVE_OVERLAY
+      case MENU_ENUM_LABEL_OVERLAY_OPACITY:
+      case MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY:
+#endif
+         return true;
+      default:
+         return false;
+   }
+}
+
 static void materialui_draw_setting_meter(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims, const menu_entry_t *entry,
       int x, int y, unsigned width, uint32_t color, enum menu_meter_style style,
       int row_top, int row_height)
 {
    if (style == MENU_METER_THUMB && width >= 8 && row_height >= 8
-         && (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
-            || entry->enum_idx == MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY
-            || entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY))
+         && materialui_has_linear_slider(entry->enum_idx))
    {
       unsigned thumb = menu_slider_thumb_width(width);
       unsigned height = MIN((unsigned)row_height / 2, MAX(6u, mui->icon_size / 2));
