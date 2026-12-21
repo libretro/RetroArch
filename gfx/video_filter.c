@@ -14,6 +14,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <limits.h>
 #include <stdlib.h>
 
 #include <compat/strl.h>
@@ -426,11 +427,12 @@ static const softfilter_get_implementation_t soft_plugs_builtin[] = {
 };
 
 static bool append_softfilter_plugs(rarch_softfilter_t *filt,
-      struct string_list *list)
+      const char *filter_config)
 {
    unsigned i;
    softfilter_simd_mask_t mask = (softfilter_simd_mask_t)cpu_features_get();
 
+   (void)filter_config;
    if (!(filt->plugs = (struct rarch_soft_plug*)
       calloc(ARRAY_SIZE(soft_plugs_builtin), sizeof(*filt->plugs))))
       return false;
@@ -447,70 +449,87 @@ static bool append_softfilter_plugs(rarch_softfilter_t *filt,
    return true;
 }
 #elif defined(HAVE_DYLIB)
-static bool append_softfilter_plugs(rarch_softfilter_t *filt,
-      struct string_list *list)
+struct softfilter_search
 {
-   unsigned i;
-   softfilter_simd_mask_t mask = (softfilter_simd_mask_t)cpu_features_get();
+   rarch_softfilter_t *filt;
+   softfilter_simd_mask_t mask;
+   size_t prefix, capacity;
+   char path[PATH_MAX_LENGTH];
+};
 
-   for (i = 0; i < list->size; i++)
+static bool load_softfilter_plug(void *ctx, const char *name, int type)
+{
+   struct softfilter_search *search = (struct softfilter_search*)ctx;
+   rarch_softfilter_t *filt = search->filt;
+   const struct softfilter_implementation *impl;
+   softfilter_get_implementation_t cb;
+   dylib_t lib;
+   size_t room = sizeof(search->path) - search->prefix;
+   (void)type;
+
+   if (strlcpy(search->path + search->prefix, name, room) >= room)
+      return true;
+   if (!(lib = dylib_load(search->path)))
+      return true;
+   cb = (softfilter_get_implementation_t)
+      dylib_proc(lib, "softfilter_get_implementation");
+   if (!cb || !(impl = cb(search->mask)) || impl->api_version != SOFTFILTER_API_VERSION)
    {
-      softfilter_get_implementation_t cb;
-      const struct softfilter_implementation *impl = NULL;
-      struct rarch_soft_plug *new_plugs            = NULL;
-      dylib_t lib                                  =
-         dylib_load(list->elems[i].data);
-
-      if (!lib)
-         continue;
-
-      cb = (softfilter_get_implementation_t)
-         dylib_proc(lib, "softfilter_get_implementation");
-
-      if (!cb)
-      {
-         dylib_close(lib);
-         continue;
-      }
-
-      impl = cb(mask);
-      if (!impl)
-      {
-         dylib_close(lib);
-         continue;
-      }
-
-      if (impl->api_version != SOFTFILTER_API_VERSION)
-      {
-         dylib_close(lib);
-         continue;
-      }
-
-      new_plugs = (struct rarch_soft_plug*)
-         realloc(filt->plugs, sizeof(*filt->plugs) * (filt->num_plugs + 1));
-      if (!new_plugs)
+      dylib_close(lib);
+      return true;
+   }
+   if (filt->num_plugs == search->capacity)
+   {
+      size_t capacity = search->capacity ? search->capacity * 2 : 4;
+      struct rarch_soft_plug *plugs;
+      if (capacity <= search->capacity || capacity > UINT_MAX ||
+          capacity > SIZE_MAX / sizeof(*plugs) ||
+          !(plugs = (struct rarch_soft_plug*)realloc(filt->plugs, capacity * sizeof(*plugs))))
       {
          dylib_close(lib);
          return false;
       }
-
-      RARCH_LOG("[SoftFilter] Found plug: %s (%s).\n",
-            impl->ident, impl->short_ident);
-
-      filt->plugs                       = new_plugs;
-      filt->plugs[filt->num_plugs].lib  = lib;
-      filt->plugs[filt->num_plugs].impl = impl;
-      filt->num_plugs++;
+      filt->plugs = plugs;
+      search->capacity = capacity;
    }
-
+   RARCH_LOG("[SoftFilter] Found plug: %s (%s).\n", impl->ident, impl->short_ident);
+   filt->plugs[filt->num_plugs].lib  = lib;
+   filt->plugs[filt->num_plugs].impl = impl;
+   filt->num_plugs++;
    return true;
+}
+
+static bool append_softfilter_plugs(rarch_softfilter_t *filt,
+      const char *filter_config)
+{
+   struct softfilter_search search;
+   dir_list_iter_t *iter;
+   char ext[16];
+   int result;
+
+   search.prefix = fill_pathname_basedir(search.path, filter_config, DIR_MAX_LENGTH);
+   if (!frontend_driver_get_core_extension(ext, sizeof(ext)))
+      return false;
+   search.filt = filt;
+   search.capacity = 0;
+   search.mask = (softfilter_simd_mask_t)cpu_features_get();
+   iter = dir_list_iter_new_sink(search.path, ext, false, false, false,
+         load_softfilter_plug, &search);
+   if (!iter)
+      return false;
+   if (search.prefix && search.path[search.prefix - 1] != '/' &&
+         search.path[search.prefix - 1] != '\\')
+      search.path[search.prefix++] = '/';
+   result = dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   return result > 0;
 }
 #else
 static bool append_softfilter_plugs(rarch_softfilter_t *filt,
-      struct string_list *list)
+      const char *filter_config)
 {
    (void)filt;
-   (void)list;
+   (void)filter_config;
 
    return false;
 }
@@ -522,11 +541,6 @@ rarch_softfilter_t *rarch_softfilter_new(const char *filter_config,
       unsigned max_dims)
 {
    softfilter_simd_mask_t cpu_features = (softfilter_simd_mask_t)cpu_features_get();
-#ifdef HAVE_DYLIB
-   char basedir[DIR_MAX_LENGTH];
-   char ext_name[16];
-#endif
-   struct string_list *plugs     = NULL;
    rarch_softfilter_t *filt      = (rarch_softfilter_t*)
       calloc(1, sizeof(*filt));
    if (!filt)
@@ -538,27 +552,11 @@ rarch_softfilter_t *rarch_softfilter_new(const char *filter_config,
       goto error;
    }
 
-#if defined(HAVE_DYLIB)
-   fill_pathname_basedir(basedir, filter_config, sizeof(basedir));
-
-   if (!frontend_driver_get_core_extension(ext_name, sizeof(ext_name)))
-         goto error;
-
-   if (!(plugs = dir_list_new(basedir, ext_name, false, false, false, false)))
-   {
-      RARCH_ERR("[SoftFilter] Could not build up string list...\n");
-      goto error;
-   }
-#endif
-   if (!append_softfilter_plugs(filt, plugs))
+   if (!append_softfilter_plugs(filt, filter_config))
    {
       RARCH_ERR("[SoftFilter] Failed to append softfilter plugins...\n");
       goto error;
    }
-
-   if (plugs)
-      string_list_free(plugs);
-   plugs = NULL;
 
    if (!create_softfilter_graph(filt, in_pixel_format,
             max_dims, cpu_features, threads))
@@ -570,9 +568,6 @@ rarch_softfilter_t *rarch_softfilter_new(const char *filter_config,
    return filt;
 
 error:
-   if (plugs)
-      string_list_free(plugs);
-   plugs = NULL;
    rarch_softfilter_free(filt);
    return NULL;
 }
