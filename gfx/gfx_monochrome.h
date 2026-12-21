@@ -93,8 +93,22 @@ static bool gfx_mono_band(struct gfx_mono_work *work,
    for (y = 0; y < (unsigned)rows; y++)
    {
       unsigned row, x;
-      uint64_t blocks[GFX_MONO_SIDE/8] = {0};
+      uint64_t blocks[GFX_MONO_SIDE/8];
       unsigned char *coverage = (unsigned char*)blocks;
+      uint64_t active;
+      /* No crossings in any of the eight subrows means the whole
+       * row is transparent white. */
+      memcpy(&active, work->counts + y*8, sizeof(active));
+      if (!active)
+      {
+         if (rows == GFX_MONO_SIDE)
+            for (x = 0; x < GFX_MONO_SIDE; x++)
+               work->pixels[y*GFX_MONO_SIDE+x] = 0xffffffu;
+         else
+            memset(saved + (offset/16+y)*GFX_MONO_SIDE, 0, GFX_MONO_SIDE);
+         continue;
+      }
+      memset(blocks, 0, sizeof(blocks));
       for (row = y*8; row < y*8+8; row++)
       {
          const unsigned char *hits = data + row*stride*2;
