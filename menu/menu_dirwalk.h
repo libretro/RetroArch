@@ -177,22 +177,15 @@ enum menu_dirwalk_status menu_dirwalk_request(
       enum menu_dirwalk_sort sort_mode, unsigned tag,
       struct string_list **out_list);
 
-/**
- * menu_dirwalk_request_listing:
- * As menu_dirwalk_request(), for a listing the caller reads itself (an
- * archive's members), so only the sort is budgeted.
- * @list               : the unsorted listing, handed over; NULL probes
- *                       for a sort already under way for this identity.
- * A listing that sorts inside the inline limit comes back DONE at once.
- * A larger one is sorted on a task (PENDING); the refresh callback
- * fires when it is done, and the re-issued probe returns DONE with it.
- * A probe that finds nothing returns FAILED: read the listing and call
- * again with it.  Identity: @dir, @ext, @sort_mode, @tag.
- **/
+/* Read an archive listing into the caller's empty header. Larger
+ * sorts move to a task. Repeating a pending request polls or consumes
+ * its result without reading the archive again. DONE transfers the
+ * entries to the caller. FAILED and PENDING leave no owned entries. */
 enum menu_dirwalk_status menu_dirwalk_request_listing(
       const char *dir, const char *ext,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
-      struct string_list *list, struct string_list **out_list);
+      bool (*read_list)(struct string_list*, const char*, const char*),
+      struct string_list *out);
 
 /**
  * menu_dirwalk_cancel:

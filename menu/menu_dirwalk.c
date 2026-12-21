@@ -1272,73 +1272,63 @@ bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
 enum menu_dirwalk_status menu_dirwalk_request_listing(
       const char *dir, const char *ext,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
-      struct string_list *list, struct string_list **out_list)
+      bool (*read_list)(struct string_list*, const char*, const char*),
+      struct string_list *out)
 {
-   if (!dir || !*dir || !out_list)
-   {
-      if (list)
-         string_list_free(list);
+   struct string_list *pending;
+   if (!dir || !*dir || !read_list || !out)
       return MENU_DIRWALK_FAILED;
-   }
 
-   if (   dirwalk_st.have_ident
-       && menu_dirwalk_ident_matches(&dirwalk_st.ident, dir, ext,
-            false, false, false, (unsigned)sort_mode, tag))
+   if (dirwalk_st.have_ident && !dirwalk_st.ident.name_rows
+         && menu_dirwalk_ident_matches(&dirwalk_st.ident, dir, ext,
+               false, false, false, (unsigned)sort_mode, tag))
    {
-      if (list)
-         string_list_free(list);
       if (dirwalk_st.ready)
       {
-         *out_list            = dirwalk_st.done_list;
+         pending = dirwalk_st.done_list;
          dirwalk_st.done_list = NULL;
-         dirwalk_st.ready     = false;
+         dirwalk_st.ready = false;
          menu_dirwalk_ident_clear(&dirwalk_st.ident);
          dirwalk_st.have_ident = false;
-         return *out_list ? MENU_DIRWALK_DONE : MENU_DIRWALK_FAILED;
+         if (!pending)
+            return MENU_DIRWALK_FAILED;
+         *out = *pending;
+         free(pending);
+         return MENU_DIRWALK_DONE;
       }
       if (dirwalk_st.task)
          return MENU_DIRWALK_PENDING;
-      /* The task push failed last time: the caller lists again. */
-      menu_dirwalk_ident_clear(&dirwalk_st.ident);
-      dirwalk_st.have_ident = false;
-      return MENU_DIRWALK_FAILED;
    }
 
-   /* A probe for a listing nobody handed over: the caller reads it. */
-   if (!list)
+   if (!read_list(out, dir, ext))
+   {
+      string_list_deinitialize(out);
       return MENU_DIRWALK_FAILED;
-
+   }
    menu_dirwalk_cancel();
 
-   /* The same split as a walk that fit its window: sorted on the spot
-    * up to the inline limit, the rest by the budgeted sort. */
-   if (   sort_mode == MENU_DIRWALK_SORT_NONE
-       || list->size <= MENU_DIRWALK_SORT_SYNC_MAX)
+   /* Inline reads and sorts use the caller's header. Move the array
+    * to a task only when the sort exceeds the frame's inline limit. */
+   if (sort_mode != MENU_DIRWALK_SORT_NONE
+         && out->size > MENU_DIRWALK_SORT_SYNC_MAX
+         && (pending = (struct string_list*)malloc(sizeof(*pending))))
    {
-      menu_dirwalk_sort(list, (unsigned)sort_mode);
-      *out_list = list;
-      return MENU_DIRWALK_DONE;
-   }
-
-   dirwalk_st.ident.dir = menu_dirwalk_copy_request(dir, ext,
-         &dirwalk_st.ident.ext);
-   dirwalk_st.ident.include_dirs       = false;
-   dirwalk_st.ident.include_hidden     = false;
-   dirwalk_st.ident.include_compressed = false;
-   dirwalk_st.ident.sort_mode          = (unsigned)sort_mode;
-   dirwalk_st.ident.tag                = tag;
-   dirwalk_st.have_ident               = true;
-
-   if (   !dirwalk_st.ident.dir
-       || !menu_dirwalk_task_push(NULL, list, NULL, (unsigned)sort_mode, tag))
-   {
+      *pending = *out;
+      dirwalk_st.ident.dir = menu_dirwalk_copy_request(dir, ext,
+            &dirwalk_st.ident.ext);
+      dirwalk_st.ident.sort_mode = (unsigned)sort_mode;
+      dirwalk_st.ident.tag = tag;
+      dirwalk_st.have_ident = true;
+      if (dirwalk_st.ident.dir
+            && menu_dirwalk_task_push(NULL, pending, NULL, (unsigned)sort_mode, tag))
+      {
+         memset(out, 0, sizeof(*out));
+         return MENU_DIRWALK_PENDING;
+      }
       menu_dirwalk_ident_clear(&dirwalk_st.ident);
       dirwalk_st.have_ident = false;
-      /* Sorted here after all: a stall beats a lost listing. */
-      menu_dirwalk_sort(list, (unsigned)sort_mode);
-      *out_list = list;
-      return MENU_DIRWALK_DONE;
+      free(pending);
    }
-
-   return MENU_DIRWALK_PENDING;
+   menu_dirwalk_sort(out, (unsigned)sort_mode);
+   return MENU_DIRWALK_DONE;
 }

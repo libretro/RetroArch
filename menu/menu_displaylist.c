@@ -2319,6 +2319,7 @@ static int filebrowser_parse(
    menu_filebrowser_rows_t *cached               = NULL;
    menu_filebrowser_rows_t *staged               = NULL;
    struct string_list *walk_list                = NULL;
+   struct string_list archive_members           = {0};
    enum menu_dirwalk_status walk_status         = MENU_DIRWALK_FAILED;
    struct string_list_elem *entries             = NULL;
    size_t scratch_bytes                         = 0;
@@ -2416,7 +2417,6 @@ static int filebrowser_parse(
                (sort_mode == MENU_DIRWALK_SORT_TYPE || sort_mode == MENU_DIRWALK_SORT_TYPE_DESC
                 || sort_mode == MENU_DIRWALK_SORT_NAME_DESC)
                ? sort_mode : MENU_DIRWALK_SORT_DIR_FIRST;
-         struct string_list *members = NULL;
          bool listed                 = true;
          if (filebrowser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM)
          {
@@ -2435,16 +2435,12 @@ static int filebrowser_parse(
             menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
             walk_status = menu_dirwalk_request_listing(path, archive_exts,
                   archive_sort, MENU_DIRWALK_TAG_FILEBROWSER,
-                  NULL, &walk_list);
-            if (walk_status == MENU_DIRWALK_FAILED)
+                  file_archive_get_file_list_noalloc, &archive_members);
+            if (walk_status == MENU_DIRWALK_DONE)
             {
-               if ((members = file_archive_get_file_list(path, archive_exts)))
-                  walk_status = menu_dirwalk_request_listing(path,
-                        archive_exts, archive_sort,
-                        MENU_DIRWALK_TAG_FILEBROWSER, members, &walk_list);
-            }
-            if (walk_status == MENU_DIRWALK_DONE && walk_list)
+               walk_list = &archive_members;
                ret = true;
+            }
             else if (walk_status == MENU_DIRWALK_PENDING)
                walk_deferred = ret = true;
          }
@@ -2585,7 +2581,8 @@ static int filebrowser_parse(
       if (!walk_preview)
       {
          scratch_bytes = walk_list->cap * sizeof(*entries);
-         free(walk_list);
+         if (walk_list != &archive_members)
+            free(walk_list);
       }
    }
    if (cached)

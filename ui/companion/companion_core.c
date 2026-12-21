@@ -5735,6 +5735,23 @@ playlist_t *companion_core_playlist_open_private(companion_core_t *core,
    return playlist_init(cfg);
 }
 
+struct companion_archive_member
+{
+   char *name;
+   size_t capacity;
+   size_t length;
+   unsigned count;
+};
+
+static void companion_core_first_member(const char *name, void *ctx)
+{
+   struct companion_archive_member *member = (struct companion_archive_member*)ctx;
+   if (!member->count)
+      member->length = strlcpy(member->name, name, member->capacity);
+   if (member->count < 2)
+      member->count++;
+}
+
 size_t companion_core_resolve_content_path(companion_core_t *core,
       const char *path, char *s, size_t len)
 {
@@ -5748,17 +5765,20 @@ size_t companion_core_resolve_content_path(companion_core_t *core,
 
    _len = strlcpy(s, path, len);
 
-   if (path_is_compressed_file(path))
+   if (_len < len - 1 && path_is_compressed_file(path))
    {
-      struct string_list *list = file_archive_get_file_list(path, NULL);
-      if (list)
+      struct companion_archive_member member;
+      /* Keep the archive path terminated until the complete listing
+       * confirms that the borrowed name was the only member. */
+      member.name     = s + _len + 1;
+      member.capacity = len - _len - 1;
+      member.length   = 0;
+      member.count    = 0;
+      if (file_archive_visit_names(path, companion_core_first_member, &member)
+            && member.count == 1)
       {
-         if (list->size == 1 && _len + 1 < len)
-         {
-            s[_len++] = '#';
-            _len     += strlcpy(s + _len, list->elems[0].data, len - _len);
-         }
-         string_list_free(list);
+         s[_len++] = '#';
+         _len += member.length;
       }
    }
    return _len;

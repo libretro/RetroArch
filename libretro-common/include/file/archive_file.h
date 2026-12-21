@@ -237,9 +237,8 @@ bool file_archive_visit_names(const char *path, file_archive_name_cb visit, void
 
 bool file_archive_has_member(const char *path, const char *member);
 
-/* Warning: 'list' must zero initialised before
- * calling this function, otherwise memory leaks/
- * undefined behaviour will occur */
+/* Initializes a fresh output header. Release any previous contents
+ * before calling, and deinitialize the result even on failure. */
 bool file_archive_get_file_list_noalloc(struct string_list *list,
       const char *path,
       const char *valid_exts);

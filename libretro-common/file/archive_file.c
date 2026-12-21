@@ -97,20 +97,19 @@ static int file_archive_get_file_list_cb(
       struct archive_extract_userdata *userdata)
 {
    union string_list_elem_attr attr;
+   size_t len = strlen(path);
 
    if (valid_exts)
    {
-      size_t _len = strlen(path);
-
       /* Reject empty names before the strlen-1 read below: a malformed
        * central directory can carry a zero-length name, which used to
        * index path[SIZE_MAX]. */
-      if (_len == 0)
+      if (len == 0)
          return 1;
 
       /* Checks if this entry is a directory or a file.
        * Skip if directory. */
-      if (path[_len - 1] == '/' || path[_len - 1] == '\\')
+      if (path[len - 1] == '/' || path[len - 1] == '\\')
          return 1;
 
       {
@@ -123,7 +122,7 @@ static int file_archive_get_file_list_cb(
    }
 
    attr.i = RARCH_COMPRESSED_FILE_IN_ARCHIVE;
-   return string_list_append(userdata->list, path, attr);
+   return string_list_append_n(userdata->list, path, len, attr);
 }
 
 static int file_archive_extract_cb(const char *name, const char *valid_exts,
@@ -646,8 +645,10 @@ bool file_archive_get_file_list_noalloc(struct string_list *list,
 {
    struct archive_extract_userdata userdata;
 
-   if (!list || !string_list_initialize(list))
+   if (!list)
       return false;
+   /* The first accepted member grows the row array. */
+   memset(list, 0, sizeof(*list));
 
    /* The archive iterator initializes archive_path when it opens the file. */
    userdata.current_file_path[0]            = '\0';
@@ -675,7 +676,7 @@ bool file_archive_get_file_list_noalloc(struct string_list *list,
 struct string_list *file_archive_get_file_list(const char *path,
       const char *valid_exts)
 {
-   struct string_list *list = (struct string_list*)calloc(1, sizeof(*list));
+   struct string_list *list = (struct string_list*)malloc(sizeof(*list));
    if (!list)
       return NULL;
    if (!file_archive_get_file_list_noalloc(list, path, valid_exts))
