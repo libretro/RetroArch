@@ -68,6 +68,7 @@ static bool asym_eventcount_init_mode(retro_asym_eventcount_t *ec, int asymmetri
 
    retro_atomic_store_relaxed_int(&ec->epoch, 0);
    retro_atomic_store_relaxed_int(&ec->waiters, 0);
+   retro_atomic_store_relaxed_int(&ec->armed, 0);
 
    /* Decide the protocol once. A platform with no process-wide barrier
     * runs the symmetric pair for this object's whole life; alternating
@@ -123,8 +124,23 @@ void retro_asym_eventcount_notify(retro_asym_eventcount_t *ec)
          return;
    }
 
-   /* Someone is inside a prepare/commit window. Broadcast under the
-    * lock, which is what pairs with commit_wait's check-under-lock. */
+   /* Someone is inside a prepare/commit window. Wake only a waiter that
+    * armed itself to sleep and has not been woken since: a waiter stays
+    * registered until it has woken and retaken the lock, and every
+    * notify in that time used to take the lock and broadcast again (a
+    * futex call each, on the producer, for a wake already sent). The
+    * fence orders the epoch store above before the exchange, against
+    * the waiter's arm-fence-recheck in commit_wait (asym_eventcount_sleep):
+    * either the exchange finds it armed and wakes it, or its recheck
+    * finds the new epoch and it does not sleep. Taking the flag back to
+    * 0 is what makes a second notify skip. A waiter between prepare and
+    * commit is not armed yet; its recheck sees this epoch. */
+   retro_atomic_thread_fence_seq_cst();
+   if (!retro_atomic_exchange_int(&ec->armed, 0))
+      return;
+
+   /* Broadcast under the lock, which is what pairs with the waiter's
+    * arm and recheck under the same lock. */
    slock_lock(ec->lock);
    scond_broadcast(ec->cond);
    slock_unlock(ec->lock);
@@ -169,14 +185,28 @@ void retro_asym_eventcount_cancel_wait(retro_asym_eventcount_t *ec)
    retro_atomic_fetch_sub_int(&ec->waiters, 1);
 }
 
+/* Under the lock: arm, then re-check the epoch past a full fence. The
+ * pair to notify's epoch store, fence and exchange (Dekker): a notify
+ * whose exchange misses the arm has its epoch seen here, and one that
+ * takes the arm broadcasts under this lock, so not before the sleep
+ * below has let it go. 1 when the epoch still equals @key and the
+ * caller is to sleep. */
+static int asym_eventcount_arm(retro_asym_eventcount_t *ec, int key)
+{
+   retro_atomic_store_relaxed_int(&ec->armed, 1);
+   retro_atomic_thread_fence_seq_cst();
+   return retro_atomic_load_acquire_int(&ec->epoch) == key;
+}
+
 void retro_asym_eventcount_commit_wait(retro_asym_eventcount_t *ec, int key)
 {
    /* The lock covers the re-check and the sleep together. A notify that
-    * bumped the epoch before this acquires the lock is seen by the
-    * re-check; one that bumps after it must take the lock to broadcast,
-    * and so cannot slip between the check and the wait. */
+    * bumped the epoch before the arm is seen by the re-check; one that
+    * bumps after it finds the arm and must take the lock to broadcast,
+    * and so cannot slip between the check and the wait. A spurious wake
+    * arms again. */
    slock_lock(ec->lock);
-   while (retro_atomic_load_acquire_int(&ec->epoch) == key)
+   while (asym_eventcount_arm(ec, key))
       scond_wait(ec->cond, ec->lock);
    retro_atomic_fetch_sub_int(&ec->waiters, 1);
    slock_unlock(ec->lock);
@@ -187,7 +217,7 @@ bool retro_asym_eventcount_commit_wait_timeout(retro_asym_eventcount_t *ec,
 {
    bool woken = true;
    slock_lock(ec->lock);
-   if (retro_atomic_load_acquire_int(&ec->epoch) == key)
+   if (asym_eventcount_arm(ec, key))
       woken = scond_wait_timeout(ec->cond, ec->lock, timeout_us);
    retro_atomic_fetch_sub_int(&ec->waiters, 1);
    slock_unlock(ec->lock);
