@@ -724,12 +724,25 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size,
          {
             double dx = px - 51.0f;
             double dy = py - 51.0f;
-            double ring = fabs(sqrt(dx * dx + dy * dy) - 28.0f) - 4.5f;
-            double t = (px + py) * 0.5f;
-            t = MAX(71.0f, MIN(98.0f, t));
-            dx = px - t;
-            dy = py - t;
-            d = MIN(ring, sqrt(dx * dx + dy * dy) - 5.0f);
+            double r2 = dx * dx + dy * dy;
+            /* The 4.5-unit stroke around radius 28 has at most a
+             * half-unit antialiased edge at either source size. */
+            if (r2 >= 24 * 24 && r2 <= 32 * 32)
+               d = -1.0;
+            else if (r2 <= 23 * 23 || r2 >= 33 * 33)
+               d = 1.0;
+            else
+               d = fabs(sqrt(r2) - 28.0) - 4.5;
+            if (px > 65 && py > 65 && px < 104 && py < 104)
+            {
+               double t = (px + py) * 0.5;
+               double handle;
+               t = MAX(71.0, MIN(98.0, t));
+               dx = px - t;
+               dy = py - t;
+               handle = sqrt(dx * dx + dy * dy) - 5.0;
+               d = MIN(d, handle);
+            }
          }
          else if (icon == MENU_TILE_GRID)
          {
