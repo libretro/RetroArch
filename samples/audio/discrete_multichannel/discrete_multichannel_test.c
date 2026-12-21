@@ -4669,12 +4669,21 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
 static void gather_fronts_case(void)
 {
    int16_t input[8 * 17 + 1], output[2 * 17 + 2];
+   float mixed[36], synth[34];
    unsigned ch, n, i;
+   for (i = 0; i < 34; i++)
+      synth[i] = ((int)i - 13) / 32.0f;
    for (i = 0; i < 8 * 17 + 1; i++)
       input[i] = (int16_t)(i * 5917);
    for (ch = 3; ch <= 8; ch++)
       for (n = 0; n <= 17; n++)
       {
+         mixed[0] = mixed[2 * n + 1] = 9.0f;
+         audio_gather_pcm_pair_f32(mixed + 1, input + 1, ch, n, 1.75f, synth, true);
+         CHECK(mixed[0] == 9.0f && mixed[2 * n + 1] == 9.0f, "mixed pair bounds");
+         for (i = 0; i < 2 * n; i++)
+            CHECK(mixed[i + 1] == input[1 + (i / 2) * ch + i % 2]
+                  * (1.75f / 32768.0f) + synth[i] * 1.75f, "mixed pair gather");
          output[0] = output[2 * n + 1] = 123;
          audio_gather_fronts_s16(output + 1, input + 1, ch, n);
          CHECK(output[0] == 123 && output[2 * n + 1] == 123, "front pair bounds");

@@ -2056,14 +2056,13 @@ static INLINE void audio_gather_sparse_f32(float *dst, const float *src,
    }
 }
 
-/* Gather PCM directly into the float resampler's stereo input.
- * A zero right offset duplicates an unpaired final channel. */
-static INLINE void audio_gather_pcm_gain_f32(float *dst, const int16_t *src,
-      unsigned stride, unsigned right, size_t frames, float gain)
+/* Adjacent stereo pairs can be widened and mixed as they are read. */
+static INLINE void audio_gather_pcm_pair_f32(float *dst, const int16_t *src,
+      unsigned stride, size_t frames, float gain, const float *synth, bool mix)
 {
    size_t f = 0;
 #ifdef __SSE2__
-   if (audio_upmix_simd_enabled && right == 1)
+   if (audio_upmix_simd_enabled)
    {
       const __m128 scale = _mm_set1_ps(gain / 2147483648.0f);
       for (; f + 1 < frames; f += 2)
@@ -2076,10 +2075,43 @@ static INLINE void audio_gather_pcm_gain_f32(float *dst, const int16_t *src,
          pairs = _mm_unpacklo_epi32(_mm_cvtsi32_si128(a), _mm_cvtsi32_si128(b));
          /* Place each sample in the high half of a signed 32-bit lane. */
          pairs = _mm_unpacklo_epi16(_mm_setzero_si128(), pairs);
-         _mm_storeu_ps(dst + 2 * f, _mm_mul_ps(_mm_cvtepi32_ps(pairs), scale));
+         {
+            __m128 v = _mm_mul_ps(_mm_cvtepi32_ps(pairs), scale);
+            if (mix)
+               v = _mm_add_ps(v, _mm_mul_ps(_mm_loadu_ps(synth + 2 * f),
+                        _mm_set1_ps(gain)));
+            _mm_storeu_ps(dst + 2 * f, v);
+         }
       }
    }
-   else if (audio_upmix_simd_enabled && !right)
+#endif
+   for (; f < frames; f++)
+   {
+      float left  = src[f * stride] * (gain / 32768.0f);
+      float right = src[f * stride + 1] * (gain / 32768.0f);
+      if (mix)
+      {
+         left  += synth[2 * f] * gain;
+         right += synth[2 * f + 1] * gain;
+      }
+      dst[2 * f]     = left;
+      dst[2 * f + 1] = right;
+   }
+}
+
+/* Gather PCM directly into the float resampler's stereo input.
+ * A zero right offset duplicates an unpaired final channel. */
+static INLINE void audio_gather_pcm_gain_f32(float *dst, const int16_t *src,
+      unsigned stride, unsigned right, size_t frames, float gain)
+{
+   size_t f = 0;
+   if (right == 1)
+   {
+      audio_gather_pcm_pair_f32(dst, src, stride, frames, gain, NULL, false);
+      return;
+   }
+#ifdef __SSE2__
+   if (audio_upmix_simd_enabled && !right)
    {
       /* Convert each mono sample once, then duplicate it for stereo SRC. */
       const __m128 scale = _mm_set1_ps(gain / 32768.0f);
@@ -7849,6 +7881,10 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                audio_driver_scale_input(audio_st->input_data, fin, samples,
                      audio_volume_gain);
          }
+         else if (synth_on && view && data == view->dst)
+            audio_gather_pcm_pair_f32(audio_st->input_data,
+                  (const int16_t*)view->src, view->stride, samples >> 1,
+                  audio_volume_gain, audio_st->synth_buf, true);
          else
          {
             audio_driver_flush_to_float(audio_st, (const int16_t*)data,
