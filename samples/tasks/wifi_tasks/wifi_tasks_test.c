@@ -107,6 +107,20 @@ static void check(bool cond, const char *what)
       failures++;
 }
 
+static void connect_done(retro_task_t *task, void *td, void *ud, const char *err)
+{
+   wifi_network_info_t *net = (wifi_network_info_t*)ud;
+   check(net && !strcmp(net->ssid, "harness"),
+         "Connect keeps its network copy through the callback");
+   callbacks++;
+}
+
+static void enqueue_pair(retro_task_t *task, void *td, void *ud, const char *err)
+{
+   check(task_push_wifi_enable(NULL), "a callback can start a request");
+   check(task_push_wifi_disable(cb), "the following request waits its turn");
+}
+
 static void pump_until_idle(void)
 {
    int i;
@@ -139,7 +153,7 @@ int main(void)
    check(retro_atomic_load_acquire_int(&scanning), "the scan is running");
 
    check(!task_push_wifi_scan(cb), "a second scan behind it is refused");
-   check(task_push_wifi_connect(cb, &net),
+   check(task_push_wifi_connect(connect_done, &net),
          "Connect during the scan is taken, not refused");
    check(task_push_wifi_disconnect(cb),
          "Disconnect during the scan is taken, not refused");
@@ -148,6 +162,8 @@ int main(void)
    check(task_push_wifi_enable(cb),
          "Wi-Fi Enabled on during the scan is taken, not refused");
 
+   net.ssid[0] = 0;
+   check(!task_push_wifi_enable(NULL), "a full hold refuses another request");
    pump_until_idle();
 
    ran[LOG_MAX - 1] = '\0';
@@ -168,6 +184,19 @@ int main(void)
    }
    check(callbacks == 6, "and finishes");
 
+   task_queue_deinit();
+   /* Each regular check runs exactly the requests already submitted. */
+   task_queue_init(false, NULL);
+   retro_atomic_store_release_int(&ran_n, 0);
+   check(task_push_wifi_disconnect(enqueue_pair), "start a callback chain");
+   task_queue_check();
+   task_queue_check();
+   check(retro_atomic_load_acquire_int(&ran_n) == 2 && callbacks == 6,
+         "only the first callback submission ran on the next check");
+   task_queue_check();
+   check(retro_atomic_load_acquire_int(&ran_n) == 3
+         && !memcmp(ran, "XED", 3) && callbacks == 7,
+         "the held request kept its callback and ran last");
    task_queue_deinit();
    printf(failures ? "\nFAILURES\n" : "\nall passed\n");
    return failures ? 1 : 0;
