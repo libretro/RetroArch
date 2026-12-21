@@ -919,8 +919,8 @@ static size_t gfx_anim_preview_audio_meta_end(struct data_transfer *dt,
    int    n   = 0;
    while (blen - pos >= 8 && n++ < 64)
    {
-      uint8_t tmp[8];
-      const uint8_t *h, *ext;
+      uint8_t tmp[16];
+      const uint8_t *h, *ext = NULL;
       uint64_t sz;
       size_t   hs = 8;
       /* The initial head is intact until the caller punches holes. */
@@ -928,7 +928,12 @@ static size_t gfx_anim_preview_audio_meta_end(struct data_transfer *dt,
          h = head + pos;
       else
       {
-         if (!data_transfer_window_peek(dt, pos, tmp, 8))
+         /* An extended-size header needs the following eight bytes too.
+          * A reader may still supply the basic header on its own. */
+         if (blen - pos >= sizeof(tmp)
+               && data_transfer_window_peek(dt, pos, tmp, sizeof(tmp)))
+            ext = tmp + 8;
+         else if (!data_transfer_window_peek(dt, pos, tmp, 8))
             return 0;
          h = tmp;
       }
@@ -942,7 +947,7 @@ static size_t gfx_anim_preview_audio_meta_end(struct data_transfer *dt,
             return 0;
          if (pos + 16 <= keep)
             ext = head + pos + 8;
-         else
+         else if (!ext)
          {
             if (!data_transfer_window_peek(dt, pos + 8, large, 8))
                return 0;
