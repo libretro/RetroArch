@@ -67,14 +67,17 @@ typedef struct hidraw_device
    bool bluetooth;
    char devnode[64];
    char name[NAME_MAX_LENGTH];
-   uint8_t data[2][HIDRAW_REPORT_MAX];
-   /* a pad with no handler, read from its report descriptor */
-   bool generic;
    bool watched; /* in the event set */
    bool ready;   /* read this poll */
-   hid_desc_layout_t layout;
-   input_pad_view_t view;  /* the state, as it is lent */
 } hidraw_device_t;
+
+/* Only pads without a dedicated handler need the descriptor and view. */
+typedef struct hidraw_generic_device
+{
+   hidraw_device_t device;
+   hid_desc_layout_t layout;
+   input_pad_view_t view;
+} hidraw_generic_device_t;
 
 typedef struct hidraw_hid
 {
@@ -145,7 +148,9 @@ static bool hidraw_hid_uevent(const char *node, unsigned *bus,
 static bool hidraw_hid_descriptor(const char *node, hid_desc_layout_t *layout)
 {
    char path[384];
-   uint8_t desc[4096];
+   uint8_t local_desc[1024];
+   uint8_t *desc = local_desc;
+   bool parsed;
    ssize_t len;
    int fd;
 
@@ -153,9 +158,19 @@ static bool hidraw_hid_descriptor(const char *node, hid_desc_layout_t *layout)
          node);
    if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
       return false;
-   len = read(fd, desc, sizeof(desc));
+   len = read(fd, local_desc, sizeof(local_desc));
+   if (len == (ssize_t)sizeof(local_desc))
+   {
+      /* A full read might be a prefix. Read the whole descriptor
+       * from the same node without keeping 4 KiB on the stack. */
+      desc = (uint8_t*)malloc(HID_MAX_DESCRIPTOR_SIZE);
+      len  = desc ? pread(fd, desc, HID_MAX_DESCRIPTOR_SIZE, 0) : -1;
+   }
    close(fd);
-   return len > 0 && hid_desc_parse(layout, desc, (size_t)len);
+   parsed = len > 0 && hid_desc_parse(layout, desc, (size_t)len);
+   if (desc != local_desc)
+      free(desc);
+   return parsed;
 }
 
 /* A pad with no handler, as one: its report decoded at the poll into
@@ -170,7 +185,7 @@ static void hidraw_generic_deinit(void *data) { }
 
 static void hidraw_generic_packet(void *data, uint8_t *packet, uint16_t size)
 {
-   hidraw_device_t *dev = (hidraw_device_t*)data;
+   hidraw_generic_device_t *dev = (hidraw_generic_device_t*)data;
    if (dev)
       hid_desc_decode(&dev->layout, packet, size, &dev->view.buttons.data[0],
             dev->view.axes, &dev->view.hats);
@@ -181,7 +196,7 @@ static void hidraw_generic_rumble(void *data,
 
 static void hidraw_generic_get_buttons(void *data, input_bits_t *state)
 {
-   hidraw_device_t *dev = (hidraw_device_t*)data;
+   hidraw_generic_device_t *dev = (hidraw_generic_device_t*)data;
    if (dev)
       *state = dev->view.buttons;
    else
@@ -190,26 +205,26 @@ static void hidraw_generic_get_buttons(void *data, input_bits_t *state)
 
 static int16_t hidraw_generic_axis(void *data, unsigned axis)
 {
-   hidraw_device_t *dev = (hidraw_device_t*)data;
+   hidraw_generic_device_t *dev = (hidraw_generic_device_t*)data;
    return (dev && axis < HID_DESC_AXES) ? dev->view.axes[axis] : 0;
 }
 
 static const char *hidraw_generic_name(void *data)
 {
-   hidraw_device_t *dev = (hidraw_device_t*)data;
-   return dev ? dev->name : NULL;
+   hidraw_generic_device_t *dev = (hidraw_generic_device_t*)data;
+   return dev ? dev->device.name : NULL;
 }
 
 static int32_t hidraw_generic_button(void *data, uint16_t joykey)
 {
-   hidraw_device_t *dev = (hidraw_device_t*)data;
+   hidraw_generic_device_t *dev = (hidraw_generic_device_t*)data;
    return (dev && joykey < 32)
       ? (int32_t)((dev->view.buttons.data[0] >> joykey) & 1) : 0;
 }
 
 static const input_pad_view_t *hidraw_generic_view(void *data)
 {
-   return &((hidraw_device_t*)data)->view;
+   return &((hidraw_generic_device_t*)data)->view;
 }
 
 static pad_connection_interface_t hidraw_generic_iface = {
@@ -248,6 +263,7 @@ static void hidraw_hid_add(hidraw_hid_t *hid, const char *devnode)
    char name[NAME_MAX_LENGTH];
    const char *node = strrchr(devnode, '/');
    hidraw_device_t *dev;
+   bool generic;
 
    node = node ? node + 1 : devnode;
    if (     strncmp(node, "hidraw", STRLEN_CONST("hidraw"))
@@ -255,17 +271,22 @@ static void hidraw_hid_add(hidraw_hid_t *hid, const char *devnode)
          || !hidraw_hid_uevent(node, &bus, &vid, &pid, name, sizeof(name)))
       return;
 
-   if (!(dev = (hidraw_device_t*)calloc(1, sizeof(*dev))))
-      return;
-   if (!hidraw_hid_handled(vid, pid, name))
+   generic = !hidraw_hid_handled(vid, pid, name);
+   if (generic)
    {
-      if (!hidraw_hid_descriptor(node, &dev->layout))
+      hidraw_generic_device_t *pad = (hidraw_generic_device_t*)
+            calloc(1, sizeof(*pad));
+      if (!pad)
+         return;
+      if (!hidraw_hid_descriptor(node, &pad->layout))
       {
-         free(dev);
+         free(pad);
          return;
       }
-      dev->generic = true;
+      dev = &pad->device;
    }
+   else if (!(dev = (hidraw_device_t*)calloc(1, sizeof(*dev))))
+      return;
    dev->slot = -1;
    dev->vid  = vid;
    dev->pid  = pid;
@@ -283,7 +304,7 @@ static void hidraw_hid_add(hidraw_hid_t *hid, const char *devnode)
    }
 
    /* the pad's handler starts it here, through set_report */
-   if (dev->generic)
+   if (generic)
    {
       joypad_connection_entry_t gen_entry;
       gen_entry.name  = dev->name;
@@ -460,6 +481,9 @@ static void hidraw_hid_poll(void *data)
    hidraw_hid_t *hid = (hidraw_hid_t*)data;
    hidraw_device_t *dev, *next;
    struct epoll_event events[MAX_USERS + 1];
+   /* The handler borrows the newest report only until it returns.
+    * A failed read must leave the preceding report intact. */
+   uint8_t reports[2][HIDRAW_REPORT_MAX];
    bool hotplugged   = false;
 
    if (!hid)
@@ -494,8 +518,6 @@ rewait:
       if (ready >= (int)ARRAY_SIZE(events))
          ready = -1;
    }
-   for (dev = hid->devices; dev; dev = dev->next)
-      dev->ready = ready < 0 || !dev->watched;
    for (i = 0; i < ready; i++)
       ((hidraw_device_t*)events[i].data.ptr)->ready = true;
 
@@ -503,30 +525,34 @@ rewait:
    {
       ssize_t len     = 0;
       ssize_t got_len = 0;
+      int read_error  = 0;
       unsigned n;
 
       next = dev->next;
-      if (!dev->ready)
+      if (ready >= 0 && dev->watched && !dev->ready)
       {
          pad_connection_idle(&hid->slots[dev->slot]);
          continue;
       }
+      dev->ready = false;
       /* the newest report is the pad's state */
       for (n = 0; n < HIDRAW_READS_MAX; n++)
       {
-         if ((len = read(dev->fd, dev->data[n & 1], HIDRAW_REPORT_MAX)) <= 0)
+         if ((len = read(dev->fd, reports[n & 1], HIDRAW_REPORT_MAX)) <= 0)
             break;
          got_len = len;
       }
+      if (len < 0)
+         read_error = errno;
       if (got_len > 0)
          pad_connection_packet(&hid->slots[dev->slot], dev->slot,
-               dev->data[(n - 1) & 1], (uint32_t)got_len);
+               reports[(n - 1) & 1], (uint32_t)got_len);
       else
          pad_connection_idle(&hid->slots[dev->slot]);
-      if (len < 0 && errno != EAGAIN && errno != EINTR)
+      if (read_error && read_error != EAGAIN && read_error != EINTR)
       {
          RARCH_LOG("[hidraw] \"%s\" at %s is gone (%s).\n",
-               dev->name, dev->devnode, strerror(errno));
+               dev->name, dev->devnode, strerror(read_error));
          hidraw_hid_remove(hid, dev, true);
       }
    }
