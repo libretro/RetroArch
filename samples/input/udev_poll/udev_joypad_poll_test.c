@@ -14,6 +14,7 @@
  * - an idle poll with four pads is one epoll_wait, no read, no poll();
  * - an event on one pad reads that pad alone;
  * - touch and pressure events wake their own nodes without waking the main pad;
+ * - motion sensors share a watch only while enabled;
  * - a pad unplugged is out of the set, even with its node still open
  *   elsewhere, and is not read;
  * - a hotplug is noticed through the set. */
@@ -201,6 +202,59 @@ static void test_pressure_poll(void)
          "a pressure node hangup clears its axes");
 }
 
+static void test_sensor_poll(void)
+{
+   int motion[2];
+   struct input_event sample;
+   struct epoll_event event;
+   struct udev_joypad *pad = &udev_pads[0];
+   float value = 0.0f;
+
+   if (pipe2(motion, O_NONBLOCK))
+      abort();
+   pad->sensor_fd = motion[0];
+   pad->sensor_has_accel = pad->sensor_has_gyro = true;
+   pad->sensor_divisor[ABS_X] = 2.0f;
+   pad->sensor_divisor[ABS_RX] = 1.0f;
+   udev_joypad_set_sensor_state(0, RETRO_SENSOR_ACCELEROMETER_ENABLE, 60);
+   udev_joypad_set_sensor_state(0, RETRO_SENSOR_GYROSCOPE_ENABLE, 60);
+   frame();
+   CHECK(waits == 1 && !total_reads(), "idle motion sensors need no read");
+
+   memset(&sample, 0, sizeof(sample));
+   sample.type = EV_ABS;
+   sample.code = ABS_RX;
+   sample.value = 90;
+   udev_joypad_set_sensor_state(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+   if (write(motion[1], &sample, sizeof(sample)) != (ssize_t)sizeof(sample))
+      abort();
+   frame();
+   CHECK(total_reads() == 2 && reads[MAX_USERS] == 2
+         && udev_joypad_get_sensor_input(0, RETRO_SENSOR_GYROSCOPE_X, &value)
+         && value > 1.56f && value < 1.58f,
+         "gyro still works after disabling the accelerometer");
+   frame();
+   CHECK(!total_reads(), "the drained gyro is idle");
+
+   udev_joypad_set_sensor_state(0, RETRO_SENSOR_GYROSCOPE_DISABLE, 0);
+   sample.code = ABS_X;
+   sample.value = 4;
+   if (write(motion[1], &sample, sizeof(sample)) != (ssize_t)sizeof(sample))
+      abort();
+   frame();
+   CHECK(!total_reads() && epoll_wait(udev_joypad_ep, &event, 1, 0) == 0,
+         "disabled motion sensors neither wake the wait nor consume events");
+   udev_joypad_set_sensor_state(0, RETRO_SENSOR_ACCELEROMETER_ENABLE, 60);
+   frame();
+   CHECK(total_reads() == 2
+         && udev_joypad_get_sensor_input(0, RETRO_SENSOR_ACCELEROMETER_X, &value)
+         && value == 2.0f, "enabling a sensor picks up queued input");
+   udev_joypad_set_sensor_state(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, 0);
+   close(motion[0]);
+   close(motion[1]);
+   pad->sensor_fd = -1;
+}
+
 int main(void)
 {
    struct epoll_event event;
@@ -242,6 +296,7 @@ int main(void)
 
    test_touch_poll();
    test_pressure_poll();
+   test_sensor_poll();
 
    /* the node stays open elsewhere, as the rumble writer's copy keeps it */
    kept = dup(pad_pipe[1][0]);

@@ -135,6 +135,7 @@ struct udev_joypad
    float sensor_data[SENSOR_AXES]; /* indexed by RETRO_SENSOR_* ID */
    bool sensor_accel_enabled;
    bool sensor_gyro_enabled;
+   bool sensor_watched;
    bool sensor_has_accel; /* sensor node has ABS_X/Y/Z or ABS_RX/RY/RZ */
    bool sensor_has_gyro;  /* sensor node has ABS_RX/RY/RZ */
    bool sensor_accel_on_rxyz_codes; /* wiimote: accel is reported on ABS_RX/RY/RZ instead of ABS_X/Y/Z. */
@@ -176,10 +177,11 @@ static uint32_t udev_pads_active;
 static uint32_t udev_pads_unwatched;
 #if defined(__linux__)
 /* Main nodes use the slot index, the monitor uses MAX_USERS,
- * then touch and pressure nodes each have a range in slot order. */
+ * then touch, pressure and sensor nodes each have a range in slot order. */
 #define UDEV_TOUCH_BASE (MAX_USERS + 1)
 #define UDEV_PRESSURE_BASE (UDEV_TOUCH_BASE + MAX_USERS)
-#define UDEV_EPOLL_CAPACITY (UDEV_PRESSURE_BASE + MAX_USERS)
+#define UDEV_SENSOR_BASE (UDEV_PRESSURE_BASE + MAX_USERS)
+#define UDEV_EPOLL_CAPACITY (UDEV_SENSOR_BASE + MAX_USERS)
 static int udev_joypad_ep = -1;
 static bool udev_joypad_mon_watched;
 
@@ -1561,6 +1563,7 @@ static void udev_hotplug_member(struct udev_device *dev, const char *devnode,
             close(pad->sensor_fd);
             pad->sensor_fd = -1;
             pad->sensor_device        = 0;
+            pad->sensor_watched       = false;
             pad->sensor_accel_enabled = false;
             pad->sensor_gyro_enabled  = false;
             pad->sensor_has_accel     = false;
@@ -1718,6 +1721,7 @@ static void udev_joypad_poll(void)
    uint32_t ready = udev_pads_active;
    uint32_t touch_ready = ~0u;
    uint32_t pressure_ready = ~0u;
+   uint32_t sensor_ready = ~0u;
 
    udev_rumble_poll();
 
@@ -1739,7 +1743,7 @@ static void udev_joypad_poll(void)
       ready = udev_pads_unwatched;
       n     = epoll_wait(udev_joypad_ep, events, UDEV_EPOLL_CAPACITY, 0);
       if (n >= 0)
-         touch_ready = pressure_ready = 0;
+         touch_ready = pressure_ready = sensor_ready = 0;
       for (i = 0; i < n; i++)
       {
          if (events[i].data.u32 < MAX_USERS)
@@ -1748,14 +1752,16 @@ static void udev_joypad_poll(void)
             hotplug = true;
          else if (events[i].data.u32 < UDEV_PRESSURE_BASE)
             touch_ready |= 1u << (events[i].data.u32 - UDEV_TOUCH_BASE);
-         else
+         else if (events[i].data.u32 < UDEV_SENSOR_BASE)
             pressure_ready |= 1u << (events[i].data.u32 - UDEV_PRESSURE_BASE);
+         else
+            sensor_ready |= 1u << (events[i].data.u32 - UDEV_SENSOR_BASE);
       }
       if (hotplug || (udev_joypad_mon && !udev_joypad_mon_watched))
       {
          udev_joypad_hotplug();
          /* A sibling node opened after the wait may already have events. */
-         touch_ready = pressure_ready = ~0u;
+         touch_ready = pressure_ready = sensor_ready = ~0u;
       }
    }
    else
@@ -1830,7 +1836,8 @@ static void udev_joypad_poll(void)
 
       /* Read sensor events from sibling IMU node */
       if (  pad->sensor_fd >= 0
-         && (pad->sensor_accel_enabled || pad->sensor_gyro_enabled))
+         && (pad->sensor_accel_enabled || pad->sensor_gyro_enabled)
+         && (!pad->sensor_watched || (sensor_ready & (1u << p))))
       {
          ssize_t slen;
          while ((slen = read(pad->sensor_fd, events, sizeof(events))) > 0)
@@ -2044,6 +2051,9 @@ static bool udev_joypad_set_sensor_state(unsigned port,
       enum retro_sensor_action action, unsigned rate)
 {
    struct udev_joypad *pad;
+#if defined(__linux__)
+   bool was_enabled;
+#endif
 
    if (port >= MAX_USERS)
       return false;
@@ -2053,28 +2063,50 @@ static bool udev_joypad_set_sensor_state(unsigned port,
    if (pad->sensor_fd < 0)
       return false;
 
+#if defined(__linux__)
+   was_enabled = pad->sensor_accel_enabled || pad->sensor_gyro_enabled;
+#endif
    switch (action)
    {
       case RETRO_SENSOR_ACCELEROMETER_ENABLE:
          if (!pad->sensor_has_accel)
             return false;
          pad->sensor_accel_enabled = true;
-         return true;
+         break;
       case RETRO_SENSOR_ACCELEROMETER_DISABLE:
          pad->sensor_accel_enabled = false;
-         return true;
+         break;
       case RETRO_SENSOR_GYROSCOPE_ENABLE:
          if (!pad->sensor_has_gyro)
             return false;
          pad->sensor_gyro_enabled = true;
-         return true;
+         break;
       case RETRO_SENSOR_GYROSCOPE_DISABLE:
          pad->sensor_gyro_enabled = false;
-         return true;
-      default:
          break;
+      default:
+         return false;
    }
-   return false;
+
+#if defined(__linux__)
+   /* Both sensors share the node. Leave it out of the wait while
+    * neither consumes its events. */
+   if (udev_joypad_ep >= 0)
+   {
+      if (pad->sensor_accel_enabled || pad->sensor_gyro_enabled)
+      {
+         if (!was_enabled)
+            pad->sensor_watched = udev_joypad_watch(pad->sensor_fd,
+                  UDEV_SENSOR_BASE + port);
+      }
+      else if (pad->sensor_watched)
+      {
+         epoll_ctl(udev_joypad_ep, EPOLL_CTL_DEL, pad->sensor_fd, NULL);
+         pad->sensor_watched = false;
+      }
+   }
+#endif
+   return true;
 }
 
 static bool udev_joypad_get_sensor_input(unsigned port,
