@@ -136,11 +136,9 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
       file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       size_t depth = stack->size;
       unsigned tick;
-      CHECK("the picture has its Shaders toolbar",
-            movie ? viewer->media.controls.target.shaders
-               && !viewer->media.controls.target.image
-            : viewer->media.controls.target.image
-               && viewer->media.controls.layout.button_count == 1);
+      CHECK("the viewer offers its Shaders toolbar action",
+            viewer->media.controls.target.shaders
+            && viewer->media.controls.target.image == !movie);
       CHECK("menu toggle is the viewer's", command_event(CMD_EVENT_MENU_TOGGLE, NULL));
       CHECK("menu toggle opens the picture's shader options",
             viewer->media.settings_open && !test_showing(viewer)

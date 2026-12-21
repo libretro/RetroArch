@@ -730,7 +730,7 @@ bool gfx_surface_submit_image_now_borrowed(gfx_surface_t *surface,
    if (image && image->pixels)
    {
       unsigned i, partial = 0, solid = 0;
-      CHECK(image->width == 96 && image->height == 96);
+      CHECK(image->width == 192 && image->height == 192);
       for (i = 0; i < image->width * image->height; i++)
       {
          unsigned alpha = image->pixels[i] >> 24;
