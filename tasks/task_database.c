@@ -2833,20 +2833,40 @@ static void append_archive_member(manual_scan_handle_t *_db,
       string_list_append(_db->content_list, path, attr);
 }
 
+struct scan_archive_listing
+{
+   manual_scan_handle_t *scan;
+   const char *path;
+   size_t path_len;
+   bool found;
+};
+
+static void scan_append_archive_name(const char *name, void *ctx)
+{
+   struct scan_archive_listing *listing = (struct scan_archive_listing*)ctx;
+   listing->found = true;
+   append_archive_member(listing->scan, listing->path, listing->path_len, name, 0, 0);
+}
+
 static bool add_files_from_archive(manual_scan_handle_t *_db,
       const char *path)
 {
-   size_t i;
-   size_t len = strlen(path);
-   struct string_list *list = file_archive_get_file_list(path,
-         *_db->task_config->file_exts ? _db->task_config->file_exts : NULL);
+   struct scan_archive_listing listing;
+   struct string_list *queue = _db->content_list;
+   size_t start = queue->size;
+   listing.scan = _db;
+   listing.path = path;
+   listing.path_len = strlen(path);
+   listing.found = false;
+   if (file_archive_visit_filtered_names(path,
+            *_db->task_config->file_exts ? _db->task_config->file_exts : NULL,
+            scan_append_archive_name, &listing))
+      return listing.found;
 
-   if (!list)
-      return false;
-   for (i = 0; i < list->size; i++)
-      append_archive_member(_db, path, len, list->elems[i].data, 0, 0);
-   string_list_free(list);
-   return i != 0;
+   /* A later archive error invalidates every row from this walk. */
+   while (queue->size > start)
+      free(queue->elems[--queue->size].data);
+   return false;
 }
 #ifdef HAVE_LIBRETRODB
 static void task_database_take_member_crc(database_state_handle_t *state,

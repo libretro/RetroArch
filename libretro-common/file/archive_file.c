@@ -86,6 +86,17 @@ static bool file_archive_matches_ext(const char *filter, const char *ext,
    return false;
 }
 
+/* A NULL filter includes directory and empty entries as well. */
+static bool file_archive_list_accepts(const char *path, size_t len,
+      const char *valid_exts)
+{
+   if (!valid_exts)
+      return true;
+   if (!len || path[len - 1] == '/' || path[len - 1] == '\\')
+      return false;
+   return file_archive_matches_ext(valid_exts, path_get_extension(path), true);
+}
+
 static int file_archive_get_file_list_cb(
       const char *path,
       const char *valid_exts,
@@ -99,28 +110,8 @@ static int file_archive_get_file_list_cb(
    union string_list_elem_attr attr;
    size_t len = strlen(path);
 
-   if (valid_exts)
-   {
-      /* Reject empty names before the strlen-1 read below: a malformed
-       * central directory can carry a zero-length name, which used to
-       * index path[SIZE_MAX]. */
-      if (len == 0)
-         return 1;
-
-      /* Checks if this entry is a directory or a file.
-       * Skip if directory. */
-      if (path[len - 1] == '/' || path[len - 1] == '\\')
-         return 1;
-
-      {
-         const char *ext = path_get_extension(path);
-         if (!ext)
-            return 1;
-         if (!file_archive_matches_ext(valid_exts, ext, true))
-            return -1;  /* keep iterating */
-      }
-   }
-
+   if (!file_archive_list_accepts(path, len, valid_exts))
+      return 1;
    attr.i = RARCH_COMPRESSED_FILE_IN_ARCHIVE;
    return string_list_append_n(userdata->list, path, len, attr);
 }
@@ -557,11 +548,13 @@ static int file_archive_visit_member(const char *name, const char *valid_exts,
       uint32_t checksum, struct archive_extract_userdata *userdata)
 {
    struct archive_name_walk *walk = (struct archive_name_walk*)userdata;
-   walk->visit(name, walk->ctx);
+   if (!valid_exts || file_archive_list_accepts(name, strlen(name), valid_exts))
+      walk->visit(name, walk->ctx);
    return 1;
 }
 
-bool file_archive_visit_names(const char *path, file_archive_name_cb visit, void *ctx)
+bool file_archive_visit_filtered_names(const char *path, const char *valid_exts,
+      file_archive_name_cb visit, void *ctx)
 {
    struct archive_name_walk *walk;
    bool ok;
@@ -570,10 +563,15 @@ bool file_archive_visit_names(const char *path, file_archive_name_cb visit, void
    walk->visit              = visit;
    walk->ctx                = ctx;
    walk->userdata.list_only = true;
-   ok = file_archive_walk(path, NULL, file_archive_visit_member, &walk->userdata,
+   ok = file_archive_walk(path, valid_exts, file_archive_visit_member, &walk->userdata,
          NULL, 0);
    free(walk);
    return ok;
+}
+
+bool file_archive_visit_names(const char *path, file_archive_name_cb visit, void *ctx)
+{
+   return file_archive_visit_filtered_names(path, NULL, visit, ctx);
 }
 
 static void file_archive_match_member(const char *name, void *ctx)

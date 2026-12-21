@@ -94,7 +94,6 @@ extern "C" {
 #include <streams/file_stream.h>
 #include <file/file_path.h>
 #include <file/archive_file.h>
-#include <lists/string_list.h>
 #include <compat/strl.h>
 
 #ifndef CXX_BUILD
@@ -10705,6 +10704,38 @@ static inline bool comp_hash_name_key_lower(const QHash<QString,
    return lhs.value("name").toLower() < rhs.value("name").toLower();
 }
 
+struct PlaylistArchiveFilter
+{
+   const QStringList *extensions;
+   const char *outerPath;
+   bool filterInside;
+   bool seen;
+   bool accepted;
+};
+
+static void playlistArchiveCheckMember(const char *name, void *ctx)
+{
+   PlaylistArchiveFilter *filter = static_cast<PlaylistArchiveFilter*>(ctx);
+   if (filter->seen)
+   {
+      filter->accepted = false;
+      return;
+   }
+   filter->seen = true;
+   if (filter->filterInside)
+   {
+      /* Match the virtual archive path, including any dots or hashes
+       * in its internal directories. */
+      QByteArray path(filter->outerPath);
+      path.append('#').append(name);
+      filter->accepted = filter->extensions->contains(
+            QString::fromUtf8(path_get_extension(path.constData())));
+   }
+   else
+      filter->accepted = filter->extensions->contains(
+            QString::fromUtf8(path_get_extension(filter->outerPath)));
+}
+
 bool MainWindow::addDirectoryFilesToList(QProgressDialog *dialog,
       QStringList &list, QDir &dir, QStringList &extensions)
 {
@@ -10749,58 +10780,13 @@ bool MainWindow::addDirectoryFilesToList(QProgressDialog *dialog,
          {
             if (extensions.contains(fileInfo.suffix()))
                add = true;
-            else
+            else if (path_is_compressed_file(pathData))
             {
-               if (path_is_compressed_file(pathData))
-               {
-                  struct string_list *archive_list =
-                     file_archive_get_file_list(pathData, NULL);
-
-                  if (archive_list)
-                  {
-                     if (archive_list->size == 1)
-                     {
-                        /* Assume archives with one file should have
-                         * that file loaded directly.
-                         * Don't just extend this to add all files
-                         * in a ZIP, because we might hit something like
-                         * MAME/FBA where only the archives themselves
-                         * Only append inner file reference if filter 
-                         * inside archives is enabled */
-                        if (playlistDialog->filterInArchive())
-                        {
-                            pathArray = (QString(pathData)
-                                  + QString("#")
-                                  + archive_list->elems[0].data).toUtf8();
-                            pathData = pathArray.constData();
-                        }
-
-                        if (!extensions.isEmpty() && playlistDialog->filterInArchive())
-                        {
-                            /* If the user chose to filter extensions
-                             * inside archives, and this particular file
-                             * inside the archive
-                             * doesn't have one of the chosen extensions,
-                             * then we skip it. */
-                            if (extensions.contains(
-                                  QString::fromUtf8(path_get_extension(pathData))))
-                               add = true;
-                        }
-                        {
-                           /* If the user chose to filter extensions
-                            * inside archives, and this particular file
-                            * inside the archive
-                            * doesn't have one of the chosen extensions,
-                            * then we skip it. */
-                           if (extensions.contains(
-                                 QString::fromUtf8(path_get_extension(pathData))))
-                              add = true;
-                        }
-                     }
-
-                     string_list_free(archive_list);
-                  }
-               }
+               PlaylistArchiveFilter filter = {
+                  &extensions, pathData, playlistDialog->filterInArchive(), false, false
+               };
+               add = file_archive_visit_names(pathData, playlistArchiveCheckMember, &filter)
+                     && filter.accepted;
             }
          }
 
