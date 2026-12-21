@@ -68,6 +68,7 @@
 
 #include "../../core.h"
 #include "../../configuration.h"
+#include "../../tasks/task_romm.h"
 #include "../../core_info.h"
 #include "../../core_session.h"
 #include "../../audio/audio_driver.h"
@@ -2446,9 +2447,16 @@ static bool menu_content_find_first_core(
       size_t default_info_length    = def_info->len;
 
       if (default_info_path && *default_info_path)
+      {
+#ifdef HAVE_ROMM
+         if (romm_path(default_info_path))
+            strlcpy(def_info->s, default_info_path, default_info_length);
+         else
+#endif
          fill_pathname_join_special(def_info->s,
                default_info_dir, default_info_path,
                default_info_length);
+      }
 
 #ifdef HAVE_COMPRESSION
       if (path_is_compressed_file(default_info_dir))
@@ -3079,6 +3087,10 @@ static int default_action_ok_load_content_from_playlist_from_menu(const char *_p
    content_info.argv                   = NULL;
    content_info.args                   = NULL;
    content_info.environ_get            = NULL;
+#ifdef HAVE_ROMM
+   if (romm_path(path))
+      return task_push_romm_load(path, _path, entry_label) ? 0 : -1;
+#endif
    if (!task_push_load_content_from_playlist_from_menu(
             _path, path, entry_label,
             &content_info,
@@ -3319,6 +3331,10 @@ static bool playlist_entry_path_is_valid(const char *entry_path)
    const char *archive_delim = NULL;
    if (!entry_path || !*entry_path)
       return false;
+#ifdef HAVE_ROMM
+   if (romm_path(entry_path))
+      return true;
+#endif
    archive_delim = path_get_archive_delim(entry_path);
    if (archive_delim)
    {
@@ -5159,6 +5175,10 @@ static int action_ok_load_core_deferred(const char *path,
    if (!menu)
       return -1;
 
+#ifdef HAVE_ROMM
+   if (romm_path(menu->deferred_path))
+      return task_push_romm_load(menu->deferred_path, path, NULL) ? 0 : -1;
+#endif
    if (!task_push_load_content_with_new_core_from_menu(
             path, menu->deferred_path,
             &content_info,

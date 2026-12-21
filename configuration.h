@@ -276,6 +276,7 @@ typedef struct settings
       unsigned network_remote_base_port;
       unsigned keymapper_port;
       unsigned cloud_sync_sync_mode;
+      unsigned romm_cache_size;
       unsigned video_window_opacity;
       unsigned crt_switch_resolution;
       unsigned crt_switch_resolution_super;
@@ -1227,6 +1228,7 @@ typedef struct settings
 
       /* Cloud Sync */
       bool cloud_sync_enable;
+      bool romm_enable;
       bool cloud_sync_destructive;
       bool cloud_sync_sync_save_files;
       bool cloud_sync_sync_save_states;

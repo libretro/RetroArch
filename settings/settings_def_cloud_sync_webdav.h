@@ -43,3 +43,16 @@ S_STRING(webdav_password, CLOUD_SYNC_PASSWORD,
       "Your password for your cloud storage account.")
 #endif
 #endif
+
+#if (defined(HAVE_CLOUDSYNC) && defined(HAVE_SSL) && defined(HAVE_THREADS) && defined(HAVE_MENU) && !defined(EMSCRIPTEN)) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_BOOL(romm_enable, ROMM_ENABLE,
+      "romm_enable",
+      false, SD_FLAG_NONE, 0, 0,
+      "Show RomM Library",
+      "Refresh platform playlists at startup using the WebDAV account above. Set the HTTPS URL to the RomM /api/sync/retroarch/ endpoint. Save synchronization is optional.")
+S_UINT(romm_cache_size, ROMM_CACHE_SIZE,
+      "romm_cache_size",
+      16, SD_FLAG_NONE, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 1, 512, 1, 1, setting_action_ok_uint, NULL,
+      "RomM Cache Size (GiB)",
+      "Keep downloaded games in the cache directory for offline play. Remove the least recently used copies first.")
+#endif

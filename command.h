@@ -163,6 +163,8 @@ enum event_command
 #ifdef HAVE_CLOUDSYNC
    /* Trigger cloud sync */
    CMD_EVENT_CLOUD_SYNC,
+   CMD_EVENT_ROMM_REFRESH,
+   CMD_EVENT_ROMM_CLEAR_CACHE,
    /* Resolve cloud sync conflicts by keeping local files */
    CMD_EVENT_CLOUD_SYNC_RESOLVE_KEEP_LOCAL,
    /* Resolve cloud sync conflicts by keeping server files */
