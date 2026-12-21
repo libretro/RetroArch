@@ -3648,13 +3648,12 @@ static size_t pix16_dot_find(const char *name, size_t len)
 
 static const char *pix16_core_art_name(const char *display)
 {
-   size_t i, len;
+   size_t i;
    const char *suffix;
    unsigned platform;
    if (string_is_empty(display))
       return NULL;
-   len = strlen(display);
-   i = pix16_dot_find(display, len);
+   i = pix16_dot_find(display, (size_t)-1);
    if (i < ARRAY_SIZE(pix16_dot_programs))
       return pix16_canonical_key(pix16_dot_programs[i].name);
 
@@ -4100,7 +4099,7 @@ static const char *pix16_icon_of(const char *playlist);
  * conversion and shine mask. Explicit user artwork bypasses this path. */
 static bool pix16_dot_render(const char *name, uint32_t *pixels)
 {
-   size_t i = pix16_dot_find(name, strlen(name));
+   size_t i = pix16_dot_find(name, (size_t)-1);
    unsigned j;
    if (i == ARRAY_SIZE(pix16_dot_programs))
       return pix16_core_sprite(name, pixels);
