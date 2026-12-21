@@ -3811,6 +3811,15 @@ static char *menu_displaylist_format_int(char *end, int32_t value)
    return p;
 }
 
+#if defined(HAVE_NETWORKING) || defined(HAVE_LAKKA)
+static const char *menu_displaylist_id_label(char fallback[12], int id)
+{
+   if ((unsigned)id < MENU_INDEX_LABEL_COUNT)
+      return menu_displaylist_index_label((unsigned)id);
+   return menu_displaylist_format_int(fallback + 12, id);
+}
+#endif
+
 /* Small fixed lists can reserve all ten unsigned digits and the
  * terminator, then lend the suffix without copying it. */
 static VIDEO_NOINLINE const char *menu_displaylist_lend_uint(
@@ -17449,11 +17458,7 @@ static VIDEO_NOINLINE unsigned menu_displaylist_netplay_clients(
       {
          netplay_client_info_t *client = &net_st->client_info[i];
          char buf[12];
-         const char *label = buf;
-         if ((unsigned)client->id < MAX_USERS)
-            label = menu_displaylist_index_label((unsigned)client->id);
-         else
-            snprintf(buf, sizeof(buf), "%d", client->id);
+         const char *label = menu_displaylist_id_label(buf, client->id);
          if (menu_entries_append(list, client->name, label,
                   action, item_type, 0, i, NULL))
             count++;
@@ -18185,6 +18190,7 @@ static bool menu_displaylist_ctl_internal(
                menu_entries_clear(info->list);
                if (drivers)
                {
+                  enum cpu_scaling_mode mode;
                   int count = 0;
 
                   menu_entries_append(info->list,
@@ -18193,13 +18199,14 @@ static bool menu_displaylist_ctl_internal(
                         MENU_ENUM_LABEL_CPU_PERF_MODE,
                         0, 0, 0, NULL);
 
-                  switch (get_cpu_scaling_mode(NULL))
+                  mode = get_cpu_scaling_mode(NULL);
+                  switch (mode)
                   {
                      case CPUSCALING_MANUAL:
                         while (*drivers)
                         {
-                           char policyid[16];
-                           snprintf(policyid, sizeof(policyid), "%u", count++);
+                           char buf[12];
+                           const char *policyid = menu_displaylist_id_label(buf, count++);
                            menu_entries_append(info->list,
                                  policyid,
                                  policyid,
@@ -18209,37 +18216,44 @@ static bool menu_displaylist_ctl_internal(
                         }
                         break;
                      case CPUSCALING_MANAGED_PER_CONTEXT:
-                        /* Allows user to pick two governors */
-                        menu_entries_append(info->list,
-                              msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_POLICY_CORE_GOVERNOR),
-                              "0",
-                              MENU_ENUM_LABEL_CPU_POLICY_CORE_GOVERNOR,
-                              0, 0, 0, NULL);
-
-                        menu_entries_append(info->list,
-                              msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_POLICY_MENU_GOVERNOR),
-                              "1",
-                              MENU_ENUM_LABEL_CPU_POLICY_MENU_GOVERNOR,
-                              0, 0, 0, NULL);
-
-                        /* fallthrough */
                      case CPUSCALING_MANAGED_PERFORMANCE:
+                     {
+                        const char *zero = menu_displaylist_index_label(0);
+                        const char *one  = menu_displaylist_index_label(1);
+
+                        if (mode == CPUSCALING_MANAGED_PER_CONTEXT)
+                        {
+                           /* Allows user to pick two governors */
+                           menu_entries_append(info->list,
+                                 msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_POLICY_CORE_GOVERNOR),
+                                 zero,
+                                 MENU_ENUM_LABEL_CPU_POLICY_CORE_GOVERNOR,
+                                 0, 0, 0, NULL);
+
+                           menu_entries_append(info->list,
+                                 msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CPU_POLICY_MENU_GOVERNOR),
+                                 one,
+                                 MENU_ENUM_LABEL_CPU_POLICY_MENU_GOVERNOR,
+                                 0, 0, 0, NULL);
+                        }
+
                         /* Allow users to choose max/min frequencies */
                         menu_entries_append(info->list,
-                              "0",
-                              "0",
+                              zero,
+                              zero,
                               MENU_ENUM_LABEL_CPU_MANAGED_MIN_FREQ,
                               MENU_SETTINGS_CPU_MANAGED_SET_MINFREQ,
                               0, 0, NULL);
 
                         menu_entries_append(info->list,
-                              "1",
-                              "1",
+                              one,
+                              one,
                               MENU_ENUM_LABEL_CPU_MANAGED_MAX_FREQ,
                               MENU_SETTINGS_CPU_MANAGED_SET_MAXFREQ,
                               0, 0, NULL);
 
                         break;
+                     }
                      case CPUSCALING_MAX_PERFORMANCE:
                      case CPUSCALING_MIN_POWER:
                      case CPUSCALING_BALANCED:
