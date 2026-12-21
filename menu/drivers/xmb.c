@@ -1650,6 +1650,118 @@ static int xmb_confirm_box_h(const xmb_handle_t *xmb,
    return h;
 }
 
+XMB_NOINLINE static void xmb_render_ps3_confirmation(
+      void *userdata, const video_frame_info_t *video,
+      gfx_display_t *display, gfx_display_ctx_driver_t *backend,
+      xmb_handle_t *xmb, const menu_dialog_buttons_t *buttons,
+      char **lines, unsigned line_count, math_matrix_4x4 *matrix)
+{
+   static const uint16_t textures[] = MENU_BUTTON_TEXTURES(
+         XMB_TEXTURE_INPUT_, XMB_TEXTURE_LAST);
+   float rule_color[16] = {
+      1, 1, 1, 0.55f, 1, 1, 1, 0.55f,
+      1, 1, 1, 0.55f, 1, 1, 1, 0.55f
+   };
+   float ink[16] = {1,1,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,1};
+   unsigned width = VIDEO_SCALE_W(video->dims);
+   unsigned height = VIDEO_SCALE_H(video->dims);
+   float scale = 0.75f;
+   float line_height = xmb->font->size * scale * 1.3f;
+   float icon_size = MAX(1, 50 * xmb->last_scale_factor);
+   int gap = MAX(8, (int)(width * 0.04f));
+   int widths[MENU_DIALOG_BUTTONS_MAX];
+   int positions[MENU_DIALOG_BUTTONS_MAX];
+   int row_width = 0;
+   int thickness = MAX(1, (int)xmb->last_scale_factor);
+   float prompt_y, row_y;
+   bool stacked;
+   int hover = -1;
+   unsigned i;
+
+   for (i = 0; i < buttons->count; i++)
+   {
+      const char *label = xmb->label_widths.str[i];
+      widths[i] = font_driver_get_message_width(xmb->font,
+            label, strlen(label), scale) + (int)(line_height * 1.5f);
+      row_width += widths[i] + (i ? gap : 0);
+   }
+   stacked = row_width > (int)(width * 0.9f);
+   if (stacked)
+   {
+      row_width = 0;
+      for (i = 0; i < buttons->count; i++)
+         row_width = MAX(row_width, widths[i]);
+      row_width = MIN(row_width, (int)(width * 0.9f));
+      for (i = 0; i < buttons->count; i++)
+      {
+         widths[i] = row_width;
+         positions[i] = ((int)width - row_width) / 2;
+      }
+   }
+   else
+      menu_dialog_buttons_layout(widths, buttons->count, gap,
+            ((int)width - row_width) / 2, row_width, positions);
+
+   /* Keep multiline confirmations above the choices. */
+   row_y = MIN(height * 0.55f, height * 0.80f
+         - (stacked ? buttons->count - 1 : 0) * line_height * 1.8f);
+   prompt_y = MIN(height * 0.48f - (line_count - 1) * line_height * 0.5f,
+         row_y - (line_count - 1) * line_height - line_height * 2.5f);
+   for (i = 0; i < 2; i++)
+      gfx_display_draw_quad(display, userdata, video->dims, 0,
+            height * (i ? 0.825f : 0.1875f),
+            VIDEO_SCALE_PACK(width, thickness), video->dims, rule_color, NULL);
+   for (i = 0; i < line_count; i++)
+      gfx_display_draw_text(xmb->font, lines[i], width * 0.5f,
+            prompt_y + i * line_height, video->dims, 0xffffffff,
+            TEXT_ALIGN_CENTER, scale, true, xmb->shadow_offset, false);
+
+   for (i = 0; i < buttons->count; i++)
+   {
+      const char *label = xmb->label_widths.str[i];
+      float y = row_y + (stacked ? i * line_height * 1.8f : 0);
+      float x = positions[i] + widths[i] * 0.5f;
+      bool pointed = VIDEO_POS_X(xmb->pointer.pos) >= positions[i]
+            && VIDEO_POS_X(xmb->pointer.pos) < positions[i] + widths[i]
+            && VIDEO_POS_Y(xmb->pointer.pos) >= y - line_height
+            && VIDEO_POS_Y(xmb->pointer.pos) < y + line_height * 0.5f;
+      if (pointed)
+         hover = i;
+      if (xmb->font_bloom && ((int)i == buttons->highlight || pointed))
+         gfx_display_draw_text(xmb->font_bloom, label, x, y,
+               video->dims, 0xffffff00 | (unsigned)(255 * xmb_focus_pulse(video->frame_time)),
+               TEXT_ALIGN_CENTER, scale, false, 0, false);
+      gfx_display_draw_text(xmb->font, label, x, y, video->dims,
+            0xffffffff, TEXT_ALIGN_CENTER, scale, true, xmb->shadow_offset, false);
+   }
+   menu_dialog_set_hover(menu_state_get_ptr(), hover);
+
+   gfx_display_blend_begin(backend, userdata);
+   for (i = 0; i < 2; i++)
+   {
+      enum menu_action action = i ? MENU_ACTION_CANCEL : MENU_ACTION_OK;
+      const char *label = msg_hash_to_str(i
+            ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
+            : MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CONFIRM);
+      float label_width = font_driver_get_message_width(xmb->font,
+            label, strlen(label), scale);
+      float x = width * (i ? 0.62f : 0.38f) - (label_width + icon_size * 1.5f) * 0.5f;
+      float y = height * 0.865f;
+      unsigned icon = menu_button_draw_legend(NULL, display, userdata,
+            xmb->font, action, y - icon_size, x, y, icon_size,
+            video->dims, 0xffffffff, textures);
+      if (icon != XMB_TEXTURE_LAST)
+         xmb_draw_icon(userdata, display, backend, video->dims,
+               false, false, icon_size, icon_size,
+               GFX_SURFACE_HANDLE(xmb->textures.list[icon]), x, y,
+               xmb->alpha, 0, 1, ink, xmb->shadow_offset, matrix);
+      gfx_display_draw_text(xmb->font, label, x + icon_size * 1.5f,
+            y, video->dims, 0xffffffff, TEXT_ALIGN_LEFT,
+            scale, true, xmb->shadow_offset, false);
+   }
+   gfx_display_blend_end(backend, userdata);
+}
+
 XMB_NOINLINE static void xmb_render_messagebox_internal(
       void *userdata,
       const video_frame_info_t *video_info,
@@ -1913,6 +2025,13 @@ XMB_NOINLINE static void xmb_render_messagebox_internal(
          xmb->box_wrap.longest_width   = longest_width;
          xmb->box_wrap.len             = msg_len;
       }
+   }
+
+   if (ps3_dialog && buttons.count && !heading && line_count <= 4)
+   {
+      xmb_render_ps3_confirmation(userdata, video_info, p_disp, dispctx,
+            xmb, &buttons, lines, line_count, mymat);
+      return;
    }
 
    line_height             = xmb->font->size * 1.30f;

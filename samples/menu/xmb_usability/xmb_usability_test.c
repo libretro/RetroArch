@@ -6,6 +6,7 @@
 #define gfx_animation_ticker xmb_test_basic_ticker
 #define font_driver_get_message_width xmb_test_text_width
 #define gfx_display_draw_text_hp xmb_test_draw_text
+#define gfx_display_draw_text xmb_test_draw_text_legacy
 #define gfx_display_draw_quad xmb_test_draw_quad
 #define gfx_display_mesh_stream_draw xmb_test_hint_stream
 #define gfx_surface_submit_path_capped xmb_test_wallpaper_submit
@@ -18,6 +19,7 @@
 #undef gfx_animation_ticker
 #undef font_driver_get_message_width
 #undef gfx_display_draw_text_hp
+#undef gfx_display_draw_text
 #undef gfx_display_draw_quad
 #undef gfx_display_mesh_stream_draw
 #undef gfx_surface_submit_path_capped
@@ -58,6 +60,13 @@ static unsigned description_lines;
 static bool description_audit, description_tail;
 static bool dialog_audit;
 static unsigned dialog_rules, dialog_panels;
+static unsigned dialog_quads;
+static float dialog_rule_top, dialog_rule_bottom, dialog_prompt_scale;
+static float dialog_prompt_x, dialog_prompt_y;
+static const font_data_t *dialog_bloom_font;
+static unsigned dialog_bloom_draws;
+static uint32_t dialog_bloom_color;
+static float dialog_cancel_x, dialog_cancel_y;
 static uint32_t dialog_ink;
 static unsigned sublabel_draws;
 static bool sublabel_unicode;
@@ -181,11 +190,17 @@ void xmb_test_draw_quad(gfx_display_t *display, void *data, unsigned video_dims,
    }
    if (dialog_audit)
    {
+      dialog_quads++;
       CHECK(x >= 0 && y >= 0 && x + (int)VIDEO_SCALE_W(dims) <= (int)VIDEO_SCALE_W(video_dims)
             && y + (int)VIDEO_SCALE_H(dims) <= (int)VIDEO_SCALE_H(video_dims),
             "dialog geometry stays on screen");
       if (VIDEO_SCALE_H(dims) <= 2)
+      {
+         if (!dialog_rules)
+            dialog_rule_top = y;
+         dialog_rule_bottom = y;
          dialog_rules++;
+      }
       else if (VIDEO_SCALE_H(dims) > 40)
          dialog_panels++;
    }
@@ -255,6 +270,20 @@ bool xmb_test_basic_ticker_view(gfx_animation_ctx_ticker_t *ticker, const char *
    return active;
 }
 
+void xmb_test_draw_text_legacy(const font_data_t *font, const char *text,
+      float x, float y, unsigned dims, uint32_t color,
+      enum text_alignment align, float scale, bool shadows,
+      float shadow_offset, bool outside)
+{
+   float rgba[4];
+   rgba[0] = FONT_COLOR_GET_RED(color) / 255.0f;
+   rgba[1] = FONT_COLOR_GET_GREEN(color) / 255.0f;
+   rgba[2] = FONT_COLOR_GET_BLUE(color) / 255.0f;
+   rgba[3] = FONT_COLOR_GET_ALPHA(color) / 255.0f;
+   xmb_test_draw_text(font, text, x, y, dims, color, rgba,
+         align, scale, shadows, shadow_offset, outside);
+}
+
 void xmb_test_draw_text(const font_data_t *font, const char *text,
       float x, float y, unsigned dims, uint32_t color, const float *rgba,
       enum text_alignment align, float scale, bool shadows,
@@ -263,7 +292,27 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
    if (string_is_equal(text, "Back"))
       bar_text_alpha = rgba[3];
    if (dialog_audit && *text)
-      CHECK(color == dialog_ink, "dialog body and labels use contrasting ink");
+   {
+      if (font == dialog_bloom_font)
+      {
+         dialog_bloom_draws++;
+         dialog_bloom_color = color;
+      }
+      else
+         CHECK(color == dialog_ink, "dialog body and labels use contrasting ink");
+      if (string_is_equal(text, "Press again to quit..."))
+      {
+         dialog_prompt_scale = scale;
+         dialog_prompt_x = x;
+         dialog_prompt_y = y;
+      }
+      if (font != dialog_bloom_font && string_is_equal(text,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL)))
+      {
+         dialog_cancel_x = x;
+         dialog_cancel_y = y;
+      }
+   }
    if (text == glow_title)
    {
       glow_total++;
@@ -2078,12 +2127,12 @@ static void xmb_test_dialog_contrast(void)
          audit.expected[i] = layout ? 1 : 68.0f / 255.0f;
       menu->dialog_st.button_count = named ? 2 : 0;
       menu->dialog_st.button_highlight = named ? 0 : 1;
-      audit.expected[3] = named ? 0.75f : 1;
+      audit.expected[3] = named && !layout ? 0.75f : 1;
       video.xmb_color_theme = theme;
       video.menu.flags = plastic ? VIDEO_MENU_FLAG_XMB_PLASTIC_EFFECT_ENABLE : 0;
       for (i = 0; i < 16; i++)
          xmb->item_color_base[i] = i % 4 == 3 ? 1 : inverted ? 0 : 1;
-      audit.calls = dialog_rules = dialog_panels = 0;
+      audit.calls = dialog_rules = dialog_panels = dialog_quads = 0;
       dialog_audit = true;
       xmb_render_messagebox_internal(&audit, &video, display, &backend,
             video.dims, xmb, "Press again to quit...", false, &matrix);
@@ -2091,14 +2140,69 @@ static void xmb_test_dialog_contrast(void)
       CHECK(dialog_rules == (layout ? 2U : 0U) && dialog_panels == (layout ? 0U : 1U),
             "PS3 uses thin rules and PSP retains its panel");
       CHECK(audit.calls == 2, "Quit renders both guides without extra material passes");
+      if (layout)
+      {
+         CHECK(dialog_quads == 2,
+               "PS3 confirmation choices have no filled focus or hover boxes");
+         CHECK(dialog_rule_top == 101 && dialog_rule_bottom == 445,
+               "PS3 confirmation rules frame the screen instead of the buttons");
+         CHECK(dialog_prompt_scale == 0.75f && dialog_prompt_x == 480
+               && dialog_prompt_y > 240 && dialog_prompt_y < 270,
+               "PS3 confirmation uses a smaller centered prompt");
+      }
       for (i = 0; i < 16; i++)
          CHECK(xmb->item_color_base[i] == (i % 4 == 3 ? 1 : inverted ? 0 : 1),
                "dialog rendering leaves menu icon colors untouched");
+   }
+   {
+      font_data_t bloom = {0};
+      uint32_t peak;
+      xmb->font_bloom = &bloom;
+      dialog_bloom_font = &bloom;
+      dialog_bloom_draws = 0;
+      dialog_audit = true;
+      video.frame_time = 0;
+      xmb_render_messagebox_internal(&audit, &video, display, &backend,
+            video.dims, xmb, "Press again to quit...", false, &matrix);
+      peak = dialog_bloom_color;
+      video.frame_time = 600000;
+      xmb_render_messagebox_internal(&audit, &video, display, &backend,
+            video.dims, xmb, "Press again to quit...", false, &matrix);
+      CHECK((dialog_bloom_color & 255) < (peak & 255),
+            "PS3 confirmation focuses its choice with a pulsing halo");
+      video.frame_time = 1200000;
+      xmb_render_messagebox_internal(&audit, &video, display, &backend,
+            video.dims, xmb, "Press again to quit...", false, &matrix);
+      CHECK(dialog_bloom_draws == 3 && dialog_bloom_color == peak,
+            "PS3 confirmation choice glow repeats without restarting");
+      xmb->pointer.pos = VIDEO_POS_PACK((int)dialog_cancel_x, (int)dialog_cancel_y);
+      xmb_render_messagebox_internal(&audit, &video, display, &backend,
+            video.dims, xmb, "Press again to quit...", false, &matrix);
+      CHECK(menu->dialog_st.button_hover == 0,
+            "plain PS3 choices retain pointer hit areas at their rendered positions");
+      xmb->pointer.pos = VIDEO_POS_PACK(0, 0);
+      xmb_render_messagebox_internal(&audit, &video, display, &backend,
+            video.dims, xmb, "Press again to quit...", false, &matrix);
+      CHECK(menu->dialog_st.button_hover == -1,
+            "moving away clears PS3 confirmation hover");
+      for (i = 0; i < 3; i++)
+      {
+         video.dims = i == 0 ? VIDEO_SCALE_PACK(320,240)
+            : i == 1 ? VIDEO_SCALE_PACK(320,480) : VIDEO_SCALE_PACK(1920,1080);
+         dialog_quads = 0;
+         xmb_render_messagebox_internal(&audit, &video, display, &backend,
+               video.dims, xmb, "Press again to quit...", false, &matrix);
+         CHECK(dialog_quads == 2, "PS3 confirmation rules fit compact and portrait views");
+      }
+      dialog_audit = false;
+      dialog_bloom_font = NULL;
+      xmb->font_bloom = NULL;
    }
    dialog_ink = 0x444444ff;
    for (i = 0; i < 3; i++)
       audit.expected[i] = 68.0f / 255.0f;
    audit.calls = dialog_rules = dialog_panels = 0;
+   audit.expected[3] = 0.75f;
    dialog_audit = true;
    xmb_render_messagebox_internal(&audit, &video, display, &backend,
          video.dims, xmb, "Name\nvalue", true, &matrix);
