@@ -8019,7 +8019,9 @@ static void rgui_render(void *data, unsigned dims,
                if (rgui_full_width_layout)
                   value_chars = fixed_width ? fixed_width : (unsigned)utf8len(entry_value);
                entry_value_len = rgui_full_width_layout ? value_chars : entry->spacing;
-               if (entry_selected && (meter_sample = menu_setting_meter_sample(entry->enum_idx)))
+               if (menu_shader_slider(entry))
+                  entry_value_len = MAX(entry_value_len, entry->spacing);
+               else if (entry_selected && (meter_sample = menu_setting_meter_sample(entry->enum_idx)))
                {
                   unsigned reserve = (unsigned)utf8len(meter_sample);
                   entry_value_len = MAX(entry_value_len, reserve);

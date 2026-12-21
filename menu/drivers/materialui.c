@@ -9459,7 +9459,7 @@ static void materialui_render_menu_entry_default(
                unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * columns);
                const char *meter_sample = menu_setting_meter_sample(entry->enum_idx);
                if (menu_shader_slider(entry))
-                  entry_value_width = MAX(entry_value_width, arrow + 7 * mui->font_data.list.glyph_width);
+                  entry_value_width = MAX(entry_value_width, arrow + entry->spacing * mui->font_data.list.glyph_width);
                else if (meter_sample)
                {
                   unsigned reserve = font_driver_get_message_width(mui->font_data.list.font,

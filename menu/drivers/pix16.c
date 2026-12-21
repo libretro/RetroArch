@@ -3453,6 +3453,8 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return cols;
    if (menu_picker_channel(&pix->entry))
       cols = MAX(cols, 3);
+   else if (menu_shader_slider(&pix->entry))
+      cols = MAX(cols, pix->entry.spacing);
    else if (selected && (meter_sample = menu_setting_meter_sample(pix->entry.enum_idx)))
    {
       size_t reserve = pix16_measure_units(meter_sample, 24);

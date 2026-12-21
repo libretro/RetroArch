@@ -7355,7 +7355,8 @@ XMB_NOINLINE static int xmb_draw_item(
          unsigned w;
          uint32_t meter_color;
          /* Keep the meter fixed across changes in sign or digit count. */
-         const char *meter_sample = menu_setting_meter_sample(entry->enum_idx);
+         const char *meter_sample = menu_shader_slider(entry)
+               ? "0000.00" : menu_setting_meter_sample(entry->enum_idx);
          if (meter_sample)
          {
             float reserve = font_driver_get_message_width(xmb->font, meter_sample,
