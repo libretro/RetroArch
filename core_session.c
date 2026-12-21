@@ -1518,7 +1518,7 @@ void core_session_options_sync(void)
          continue;
       for (i = 0; i < src->size; i++)
          if (     core_option_manager_get_idx(dst, src->opts[i].key, &j)
-               && src->opts[i].index < dst->opts[j].vals->size
+               && src->opts[i].index < dst->opts[j].num_values
                && src->opts[i].index != dst->opts[j].index)
          {
             dst->opts[j].index = src->opts[i].index;

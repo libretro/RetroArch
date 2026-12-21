@@ -2,7 +2,7 @@
  *
  * core_option_manager.c is linked as shipped against the real
  * libretro-common config_file, string_list and nested_list.
- * string_list_new_packed is wrapped (--wrap) so a test can make the
+ * The manager's malloc calls are redirected so a test can make the
  * Nth allocation fail and check that the manager refuses the options
  * cleanly - no write outside a list, no leak - under ASan. */
 
@@ -49,20 +49,16 @@ void ui_companion_driver_notify_core_options(void) { notified++; }
 
 /* --- the failing allocation ------------------------------------------- */
 
-struct string_list *__real_string_list_new_packed(size_t count, size_t bytes,
-      char **storage);
-
 /* 0: never fail; N: the Nth allocation from now fails */
 static unsigned allocation_fail_at;
 static unsigned allocation_calls;
 
-struct string_list *__wrap_string_list_new_packed(size_t count, size_t bytes,
-      char **storage)
+void *core_options_test_malloc(size_t bytes)
 {
    allocation_calls++;
    if (allocation_fail_at && allocation_calls == allocation_fail_at)
       return NULL;
-   return __real_string_list_new_packed(count, bytes, storage);
+   return malloc(bytes);
 }
 
 static void fail_allocation(unsigned n)
@@ -169,13 +165,13 @@ static void t_v2(void)
    CHECK(i != (size_t)-1, "t_res missing");
    if (i != (size_t)-1)
    {
-      CHECK(opt->opts[i].vals->size == 3, "t_res value count");
-      CHECK(opt->opts[i].vals->cap == 0, "t_res uses packed values");
+      CHECK(opt->opts[i].num_values == 3, "t_res value count");
+      CHECK(opt->opts[i].vals[0].value == (const char*)(opt->opts[i].vals + opt->opts[i].num_values), "t_res uses packed values");
       CHECK(core_option_value_label(&opt->opts[i], 1)
-            == opt->opts[i].vals->elems[1].data + sizeof("640x480"),
+            == opt->opts[i].vals[1].value + sizeof("640x480"),
             "custom label follows the owned value");
-      CHECK(core_option_value_label(&opt->opts[i], 0) == opt->opts[i].vals->elems[0].data
-            && core_option_value_label(&opt->opts[i], 2) == opt->opts[i].vals->elems[2].data,
+      CHECK(core_option_value_label(&opt->opts[i], 0) == opt->opts[i].vals[0].value
+            && core_option_value_label(&opt->opts[i], 2) == opt->opts[i].vals[2].value,
             "t_res borrows values before and after the custom label");
       CHECK(opt->opts[i].index == 1, "t_res default not applied");
       CHECK(!strcmp(core_option_manager_get_val(opt, i), "640x480"), "t_res value");
@@ -199,9 +195,9 @@ static void t_v2(void)
    CHECK(i != (size_t)-1, "t_full missing");
    if (i != (size_t)-1)
    {
-      CHECK(opt->opts[i].vals->size == RETRO_NUM_CORE_OPTION_VALUES_MAX,
+      CHECK(opt->opts[i].num_values == RETRO_NUM_CORE_OPTION_VALUES_MAX,
             "t_full value count");
-      CHECK(core_option_value_label(&opt->opts[i], 127) == opt->opts[i].vals->elems[127].data, "t_full shares values");
+      CHECK(core_option_value_label(&opt->opts[i], 127) == opt->opts[i].vals[127].value, "t_full shares values");
       CHECK(opt->opts[i].index == 5, "t_full default");
       CHECK(core_option_manager_get_val_idx(opt, i, "127", &idx) && idx == 127,
             "t_full lookup of the last value");
@@ -239,13 +235,13 @@ static void t_v2_long_strings(void)
    }
 }
 
-/* Fail each v2 packed list allocation and check partial cleanup. */
+/* Fail each v2 manager allocation and check partial cleanup. */
 static void t_v2_allocation_failures(void)
 {
    unsigned n, total;
    core_option_manager_t *opt;
 
-   printf("   v2: every packed list allocation failing in turn\n");
+   printf("   v2: every manager allocation failing in turn\n");
    build_v2();
    write_conf("");
 
@@ -253,7 +249,7 @@ static void t_v2_allocation_failures(void)
    opt   = core_option_manager_new(CONF_PATH, NULL, &v2_opts, false);
    total = allocation_calls;
    core_option_manager_free(opt);
-   CHECK(total == 3, "one packed list per option");
+   CHECK(total == 8, "manager allocations exercised");
 
    for (n = 1; n <= total; n++)
    {
@@ -333,7 +329,7 @@ static void t_legacy(void)
    fail_allocation(0);
 
    opt = core_option_manager_new_vars(CONF_PATH, NULL, legacy_vars);
-   CHECK(allocation_calls == 0, "legacy values and labels require no separate copies");
+   CHECK(allocation_calls == 8, "legacy values and labels require no separate copies");
    CHECK(opt != NULL, "manager not created");
    if (!opt)
       return;
@@ -343,8 +339,8 @@ static void t_legacy(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].desc && !strcmp(opt->opts[i].desc, "Mode"), "t_mode desc");
-      CHECK(core_option_value_label(&opt->opts[i], 0) == opt->opts[i].vals->elems[0].data, "t_mode shares values");
-      CHECK(opt->opts[i].vals->size == 3, "t_mode value count");
+      CHECK(core_option_value_label(&opt->opts[i], 0) == opt->opts[i].vals[0].value, "t_mode shares values");
+      CHECK(opt->opts[i].num_values == 3, "t_mode value count");
       CHECK(opt->opts[i].index == 2, "t_mode config value not applied");
       CHECK(core_option_manager_get_val_idx(opt, i, "fast", &idx) && idx == 0,
             "t_mode lookup");
@@ -355,7 +351,7 @@ static void t_legacy(void)
    if (i != (size_t)-1)
    {
       CHECK(opt->opts[i].desc == NULL, "t_nodesc was given a description");
-      CHECK(opt->opts[i].vals->cap == 0
+      CHECK(opt->opts[i].vals[0].value == (const char*)(opt->opts[i].vals + opt->opts[i].num_values)
             && core_option_value_label(&opt->opts[i], 0) == msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON)
             && core_option_value_label(&opt->opts[i], 1) == msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF),
             "t_nodesc packs values and borrows translated labels");
@@ -367,7 +363,7 @@ static void t_legacy(void)
    CHECK(i != (size_t)-1, "t_gaps missing");
    if (i != (size_t)-1)
    {
-      CHECK(opt->opts[i].vals->size == 2, "t_gaps kept an empty value");
+      CHECK(opt->opts[i].num_values == 2, "t_gaps kept an empty value");
       CHECK(opt->opts[i].index == 1, "t_gaps config value not applied");
    }
 

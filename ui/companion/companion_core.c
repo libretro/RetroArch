@@ -856,7 +856,7 @@ static bool companion_core_opt_row_add(companion_core_t *core,
 /* An option the menu would list: visible, named, with values */
 static bool companion_core_opt_shown(const struct core_option *option)
 {
-   return option && option->visible && option->vals && option->vals->size
+   return option && option->visible && option->vals && option->num_values
       && option->desc && *option->desc;
 }
 
@@ -1039,7 +1039,7 @@ size_t companion_core_option_value_count(companion_core_t *core, size_t i)
    (void)core;
    if (!o || i >= o->size || !o->opts[i].vals)
       return 0;
-   return o->opts[i].vals->size;
+   return o->opts[i].num_values;
 }
 
 const char *companion_core_option_value_label(companion_core_t *core, size_t i, size_t v)
@@ -1050,7 +1050,7 @@ const char *companion_core_option_value_label(companion_core_t *core, size_t i, 
    if (!o || i >= o->size)
       return "";
    opt = &o->opts[i];
-   if (!opt->vals || v >= opt->vals->size)
+   if (!opt->vals || v >= opt->num_values)
       return "";
    return core_option_value_label(opt, v);
 }
@@ -1068,7 +1068,7 @@ void companion_core_option_set(companion_core_t *core, size_t i, size_t v)
 {
    core_option_manager_t *o = companion_core_opts();
    (void)core;
-   if (!o || i >= o->size || !o->opts[i].vals || v >= o->opts[i].vals->size)
+   if (!o || i >= o->size || !o->opts[i].vals || v >= o->opts[i].num_values)
       return;
    core_option_manager_set_val(o, i, v, true);
 }

@@ -2414,8 +2414,7 @@ static void lane_core_option_dropdown(void)
    size_t previous = menu->selection_ptr;
    core_option_manager_t manager = {0};
    struct core_option option = {0};
-   struct string_list values = {0};
-   struct string_list_elem elems[6] = {0};
+   struct retro_core_option_value elems[6] = {0};
    uint32_t hashes[] = {7, 7, 3, 7, 7, 6};
    char *labels[] = {"", "Other", "Third", "First match", "Duplicate", "Last"};
    char *data[] = {"same", "other", "third", "same", "same", "last"};
@@ -2425,12 +2424,11 @@ static void lane_core_option_dropdown(void)
 
    for (i = 0; i < sizeof(elems) / sizeof(elems[0]); i++)
    {
-      elems[i].data = data[i];
-      elems[i].attr.str = labels[i];
+      elems[i].value = data[i];
+      elems[i].label = labels[i];
    }
-   values.elems = elems;
-   values.size = sizeof(elems) / sizeof(elems[0]);
-   option.vals = &values;
+   option.vals = elems;
+   option.num_values = ARRAY_SIZE(elems);
    option.val_hashes = hashes;
    option.index = 4;
    manager.opts = &option;

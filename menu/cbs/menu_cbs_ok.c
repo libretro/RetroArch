@@ -5272,7 +5272,7 @@ int action_ok_core_option_dropdown_list(const char *path,
    option = (struct core_option*)&coreopts->opts[option_index];
 
    if (   (!option)
-       ||  (option->vals->size != 2)
+       ||  (option->num_values != 2)
        || ((option->index != 0)
        &&  (option->index != 1))
       )

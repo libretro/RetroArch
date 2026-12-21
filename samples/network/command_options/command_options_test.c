@@ -182,8 +182,8 @@ bool core_option_manager_get_val_idx(core_option_manager_t *opt,
       size_t idx, const char *val, size_t *val_idx)
 {
    size_t i;
-   for (i = 0; i < opt->opts[idx].vals->size; i++)
-      if (string_is_equal(opt->opts[idx].vals->elems[i].data, val))
+   for (i = 0; i < opt->opts[idx].num_values; i++)
+      if (string_is_equal(opt->opts[idx].vals[i].value, val))
       {
          *val_idx = i;
          return true;
@@ -312,31 +312,27 @@ int main(void)
    CHECK(!cmd.state[RARCH_SLOWMOTION_KEY]);
 
    {
-      static struct string_list_elem res_vals[3];
-      static struct string_list_elem fps_vals[2];
-      static struct string_list res_list;
-      static struct string_list fps_list;
+      static struct retro_core_option_value res_vals[3];
+      static struct retro_core_option_value fps_vals[2];
       static struct core_option opts[2];
       static core_option_manager_t mgr;
 
       CHECK(!command_get_core_option(&cmd, ""));
       CHECK(cmd.error && strstr(reply, "has no options"));
 
-      res_vals[0].data = (char*)"320x240";
-      res_vals[1].data = (char*)"640x480";
-      res_vals[2].data = (char*)"1280x960 (slow)";
-      res_list.elems   = res_vals;
-      res_list.size    = 3;
-      fps_vals[0].data = (char*)"disabled";
-      fps_vals[1].data = (char*)"enabled";
-      fps_list.elems   = fps_vals;
-      fps_list.size    = 2;
+      res_vals[0].value = (char*)"320x240";
+      res_vals[1].value = (char*)"640x480";
+      res_vals[2].value = (char*)"1280x960 (slow)";
+      fps_vals[0].value = (char*)"disabled";
+      fps_vals[1].value = (char*)"enabled";
       opts[0].key      = (char*)"core_resolution";
       opts[0].desc     = (char*)"Internal resolution";
-      opts[0].vals     = &res_list;
+      opts[0].vals     = res_vals;
+      opts[0].num_values = ARRAY_SIZE(res_vals);
       opts[1].key      = (char*)"core_fps";
       opts[1].desc     = (char*)"Show FPS";
-      opts[1].vals     = &fps_list;
+      opts[1].vals     = fps_vals;
+      opts[1].num_values = ARRAY_SIZE(fps_vals);
       opts[1].index    = 1;
       mgr.opts         = opts;
       mgr.size         = 2;

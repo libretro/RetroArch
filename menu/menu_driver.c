@@ -895,7 +895,7 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
       if (coreopts)
          option                       = (struct core_option*)&coreopts->opts[option_index];
 
-      if (option && option->vals && option->vals->size == 2)
+      if (option && option->vals && option->num_values == 2)
          entry->setting_type = ST_BOOL;
    }
 

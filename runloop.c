@@ -8255,9 +8255,9 @@ bool core_options_remove_override(bool game_specific)
             continue;
 
          /* Set current config value from file entry */
-         for (j = 0; j < option->vals->size; j++)
+         for (j = 0; j < option->num_values; j++)
          {
-            if (string_is_equal(option->vals->elems[j].data, entry->value))
+            if (string_is_equal(option->vals[j].value, entry->value))
             {
                option->index = j;
                break;

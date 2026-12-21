@@ -4081,18 +4081,18 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
    val_on_str   = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON);
    val_off_str  = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF);
 
-   if (option->vals->size > info_list->capacity)
-      file_list_reserve(info_list, option->vals->size);
+   if (option->num_values > info_list->capacity)
+      file_list_reserve(info_list, option->num_values);
 
    /* Loop over all option values */
-   for (j = 0; j < option->vals->size; j++)
+   for (j = 0; j < option->num_values; j++)
    {
       const char *val_label_str = core_option_value_label(option, j);
 
       if (val_label_str && *val_label_str)
       {
          bool selected = !checked && option->val_hashes[j] == val_hash
-               && string_is_equal(option->vals->elems[j].data, val);
+               && string_is_equal(option->vals[j].value, val);
 
          if (*val_label_str == MENU_ENUM_LABEL_ENABLED_STR[0]
                && string_is_equal(val_label_str, MENU_ENUM_LABEL_ENABLED_STR))

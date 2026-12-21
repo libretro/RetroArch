@@ -5429,18 +5429,18 @@ static size_t command_core_option_line(const struct core_option *opt,
    size_t i;
    size_t _len;
    int    n = snprintf(s, len, "%s\t%s\t%s", opt->key,
-         opt->vals && opt->index < opt->vals->size
-         ? opt->vals->elems[opt->index].data : "",
+         opt->vals && opt->index < opt->num_values
+         ? opt->vals[opt->index].value : "",
          opt->desc ? opt->desc : "");
 
    if (n < 0 || (size_t)n >= len)
       return 0;
    _len = (size_t)n;
    if (values && opt->vals)
-      for (i = 0; i < opt->vals->size; i++)
+      for (i = 0; i < opt->num_values; i++)
       {
          n = snprintf(s + _len, len - _len, "%s%s", i ? "|" : "\t",
-               opt->vals->elems[i].data);
+               opt->vals[i].value);
          if (n < 0 || (size_t)n >= len - _len)
             return 0;
          _len += (size_t)n;

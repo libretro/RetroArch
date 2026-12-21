@@ -21,7 +21,6 @@
 
 #include <boolean.h>
 #include <retro_common_api.h>
-#include <lists/string_list.h>
 #include <lists/nested_list.h>
 #include <file/config_file.h>
 #include <libretro.h>
@@ -37,8 +36,9 @@ struct core_option
    char *info;
    char *info_categorized;
    char *key;
-   struct string_list *vals;
-   /* val_hashes[i]: hash of vals->elems[i].data; points
+   struct retro_core_option_value *vals;
+   size_t num_values;
+   /* val_hashes[i]: hash of vals[i].value; points
     * into the storage following the option array */
    uint32_t *val_hashes;
    /* default_index, index: correspond to
@@ -49,11 +49,11 @@ struct core_option
    bool visible;
 };
 
-/* The caller has checked index against vals->size. */
+/* The caller has checked index against num_values. */
 static INLINE const char *core_option_value_label(const struct core_option *option,
       size_t index)
 {
-   return option->vals->elems[index].attr.str;
+   return option->vals[index].label;
 }
 
 struct core_category
