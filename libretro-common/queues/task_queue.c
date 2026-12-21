@@ -2928,6 +2928,15 @@ static void retro_task_threaded_retrieve(task_retriever_data_t *data)
    task_live_each(false, task_match_retrieve, &a);
 }
 
+static void task_publish_finished(retro_task_t *task)
+{
+   retro_atomic_store_release_int(&task->qstate, TASK_Q_DONE);
+   retro_atomic_fetch_add_int(&tasks_finished_count, 1);
+   retro_atomic_fetch_sub_int(&tasks_running_count, 1);
+   task_stack_push(&task_finished_stack, task);
+   retro_eventcount_notify(&task_done_ec);
+}
+
 /* --- after a pass --- */
 /* A finished task goes to the checking thread; an unfinished one parks
  * unless a wake came in while it ran, or goes to the back of the tasks
@@ -2936,11 +2945,7 @@ static void retro_task_threaded_settle(retro_task_t *task)
 {
    if (retro_atomic_load_acquire_int(&task->flags) & RETRO_TASK_FLG_FINISHED)
    {
-      retro_atomic_store_release_int(&task->qstate, TASK_Q_DONE);
-      retro_atomic_fetch_add_int(&tasks_finished_count, 1);
-      retro_atomic_fetch_sub_int(&tasks_running_count, 1);
-      task_stack_push(&task_finished_stack, task);
-      retro_eventcount_notify(&task_done_ec);
+      task_publish_finished(task);
       return;
    }
    if (task->park && !retro_atomic_load_seq_cst_int(&task->wake))
@@ -3024,7 +3029,7 @@ static TASK_NOINLINE void retro_task_threaded_run_main(void)
       n_ran++;
 
       if (retro_atomic_load_acquire_int(&task->flags) & RETRO_TASK_FLG_FINISHED)
-         retro_task_threaded_settle(task);
+         task_publish_finished(task);
       else
       {
          if (task->park && !retro_atomic_load_seq_cst_int(&task->wake))
@@ -3930,7 +3935,9 @@ static void task_gcd_run(struct task_gcd *g, bool parallel)
       }
 
       flags = retro_atomic_load_acquire_int(&task->flags);
-      if (     !(flags & RETRO_TASK_FLG_FINISHED) && !task->when
+      if (flags & RETRO_TASK_FLG_FINISHED)
+         task_publish_finished(task);
+      else if (!task->when
             && !(task->park && !retro_atomic_load_seq_cst_int(&task->wake)))
       {
          task->park = 0;
