@@ -2032,7 +2032,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
    const unsigned side = MENU_ART_SIZE;
    const unsigned count = side*side;
    const unsigned step = style == MENU_ART_SPRITE ? side/48 : side/96;
-   uint32_t accent = menu_art_accent(id);
+   uint32_t accent;
    uint32_t shell = 0xd5dce5;
    unsigned i, first = 0, limit;
    if (style == MENU_ART_SILVER)
@@ -2045,16 +2045,17 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
       {
          unsigned x;
          uint32_t tone = (248 - 32*(i/side)/side)*0x010101u;
+         uint32_t delta = tone ^ 0xa8a8a8u;
          for (x = 0; x < side; x++)
          {
             unsigned pos = i+x;
-            /* Each neighbour's alpha high bit selects a full RGB mask.
-             * A missing upper neighbour takes priority over the shadow. */
+            /* Start with white RGB and preserve alpha. The lower neighbour
+             * selects the XOR difference for shadow or tone. Without an
+             * upper neighbour the highlight stays white. */
             uint32_t above = 0u - (p[pos-offset] >> 31);
             uint32_t below = 0u - (p[pos+offset] >> 31);
-            uint32_t color = (tone & below) | (0xa8a8a8u & ~below);
-            color |= 0xffffffu & ~above;
-            p[pos] = (p[pos] & 0xff000000u) | color;
+            uint32_t shade = (0xffffffu ^ 0xa8a8a8u) ^ (delta & below);
+            p[pos] = (p[pos] | 0xffffffu) ^ (shade & above);
          }
       }
       for (; i < count; i++)
@@ -2062,6 +2063,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
                (p[i-offset] < 0x80000000u ? 0xffffffu : 0xa8a8a8u);
       return;
    }
+   accent = menu_art_accent(id);
    switch (id)
    {
       case MENU_PLATFORM_PS2:
