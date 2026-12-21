@@ -12,6 +12,8 @@ enum menu_settings_glyph
    MENU_GLYPH_STEREO,
    MENU_GLYPH_PALETTE,
    MENU_GLYPH_VISIBILITY,
+   MENU_GLYPH_STATE_STACK,
+   MENU_GLYPH_REPLAY,
    /* The remaining symbols are for XMB's appearance controls. */
    MENU_GLYPH_COMMON_COUNT,
    MENU_GLYPH_OPACITY = MENU_GLYPH_COMMON_COUNT,

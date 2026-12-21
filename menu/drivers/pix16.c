@@ -3104,8 +3104,17 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       if (!on && !string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF))
               && !string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_DISABLED)))
          return 0;
-      pix16_fill(pix, x - 15, y + 3, 11, 1, color);
-      pix16_fill(pix, x - (on ? 9 : 15), y + 1, 5, 5, color);
+      /* A hollow thumb stays distinct on monochrome palettes. */
+      pix16_fill(pix, x - (on ? 15 : 10), y + 3, 6, 1, color);
+      if (on)
+         pix16_fill(pix, x - 9, y + 1, 5, 5, color);
+      else
+      {
+         pix16_fill(pix, x - 15, y + 1, 5, 1, color);
+         pix16_fill(pix, x - 15, y + 5, 5, 1, color);
+         pix16_fill(pix, x - 15, y + 2, 1, 3, color);
+         pix16_fill(pix, x - 11, y + 2, 1, 3, color);
+      }
       if (selected && menu_setting_has_fixed_diagram(entry)
             && x - left >= 18 * PIX16_GLYPH_W)
       {

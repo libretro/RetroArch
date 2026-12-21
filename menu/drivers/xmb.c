@@ -5619,6 +5619,12 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_MIC;
          break;
 #endif
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_STATE_STACK;
+         break;
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_REPLAY;
+         break;
       case MENU_ENUM_LABEL_XMB_RIBBON_PARTICLES_ENABLE:
          extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_SPARKLES;
          break;
@@ -5806,6 +5812,8 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_SCAN_DIRECTORY:
       case MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST:
       case MENU_ENUM_LABEL_FAVORITES: /* "Start Directory" */
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
+      case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
       case MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST:
       case MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FOLDER]);
@@ -6003,7 +6011,6 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_MIXER]);
       case MENU_ENUM_LABEL_CONFIGURATION_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CONFIGURATION:
-      case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SETTING]);
       case MENU_ENUM_LABEL_INPUT_SETTINGS:
       case MENU_ENUM_LABEL_INPUT_INFORMATION:
@@ -7502,11 +7509,11 @@ XMB_NOINLINE static int xmb_draw_item(
                MENU_METER_SEGMENTS);
       }
       if (texture_switch == GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SWITCH_OFF]))
-         gfx_display_set_alpha(color, MIN(draw_alpha / 2, xmb->alpha));
+         gfx_display_set_alpha(color, MIN(draw_alpha * 0.8f, xmb->alpha));
       else
          gfx_display_set_alpha(color, MIN(draw_alpha, xmb->alpha));
 
-      /* Copied only to be tinted */
+      /* Tint directly into the switch vertices, preserving the shared row colour. */
       if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
       {
          unsigned j;
@@ -7516,13 +7523,16 @@ XMB_NOINLINE static int xmb_draw_item(
                   video_info->menu.font_color_green,
                   video_info->menu.font_color_blue, 255),
                xmb->changed_setting_color);
-         memcpy(tinted_switch_color, color, sizeof(tinted_switch_color));
+         float red   = ((tint >> 24) & 0xff) * (1.0f / 255.0f);
+         float green = ((tint >> 16) & 0xff) * (1.0f / 255.0f);
+         float blue  = ((tint >>  8) & 0xff) * (1.0f / 255.0f);
          switch_color = tinted_switch_color;
          for (j = 0; j < 16; j += 4)
          {
-            switch_color[j]     *= ((tint >> 24) & 0xff) * (1.0f / 255.0f);
-            switch_color[j + 1] *= ((tint >> 16) & 0xff) * (1.0f / 255.0f);
-            switch_color[j + 2] *= ((tint >>  8) & 0xff) * (1.0f / 255.0f);
+            switch_color[j]     = color[j]     * red;
+            switch_color[j + 1] = color[j + 1] * green;
+            switch_color[j + 2] = color[j + 2] * blue;
+            switch_color[j + 3] = color[j + 3];
          }
       }
       xmb_draw_icon(

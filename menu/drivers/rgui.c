@@ -8287,17 +8287,6 @@ static void rgui_render(void *data, unsigned dims,
                }
                break;
             case RGUI_ENTRY_VALUE_SWITCH_ON:
-               rgui_render_toggle_switch(rgui,
-                     fb_width,
-                     rgui_full_width_layout
-                           ? (term_end_x - ((RGUI_SYMBOL_WIDTH_STRIDE * 3) + rgui->font_width_stride))
-                           : (term_end_x - ((entry_value_len + 1) * rgui->font_width_stride)),
-                     y,
-                     true,
-                     (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
-                           ? rgui->colors.changed_color : entry_color,
-                     rgui->colors.shadow_color);
-               break;
             case RGUI_ENTRY_VALUE_SWITCH_OFF:
                rgui_render_toggle_switch(rgui,
                      fb_width,
@@ -8305,11 +8294,9 @@ static void rgui_render(void *data, unsigned dims,
                            ? (term_end_x - ((RGUI_SYMBOL_WIDTH_STRIDE * 3) + rgui->font_width_stride))
                            : (term_end_x - ((entry_value_len + 1) * rgui->font_width_stride)),
                      y,
-                     false,
+                     entry_value_type == RGUI_ENTRY_VALUE_SWITCH_ON,
                      (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
-                           ? (entry_selected ? rgui->colors.changed_color
-                                 : rgui->colors.changed_disabled_color)
-                           : (entry_selected ? entry_color : rgui->colors.disabled_color),
+                           ? rgui->colors.changed_color : entry_color,
                      rgui->colors.shadow_color);
                break;
             case RGUI_ENTRY_VALUE_CHECKMARK:

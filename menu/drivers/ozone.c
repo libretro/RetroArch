@@ -391,6 +391,8 @@ enum
    OZONE_ENTRIES_ICONS_TEXTURE_STEREO,
    OZONE_ENTRIES_ICONS_TEXTURE_PALETTE,
    OZONE_ENTRIES_ICONS_TEXTURE_VISIBILITY,
+   OZONE_ENTRIES_ICONS_TEXTURE_STATE_STACK,
+   OZONE_ENTRIES_ICONS_TEXTURE_REPLAY,
    OZONE_ENTRIES_ICONS_TEXTURE_LAST
 };
 
@@ -2545,6 +2547,7 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESUME_CONTENT:
          return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_RESUME];
       case MENU_ENUM_LABEL_FAVORITES:
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
       case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
       case MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST:
       case MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS:
@@ -2761,7 +2764,6 @@ static uintptr_t ozone_entries_icon_get_texture(
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_MIXER];
       case MENU_ENUM_LABEL_CONFIGURATION_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CONFIGURATION:
-      case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
          return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_SETTING];
       case MENU_ENUM_LABEL_GLOBAL_CORE_OPTIONS:
       case MENU_ENUM_LABEL_CONFIG_SAVE_MINIMAL:
@@ -2829,10 +2831,12 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_CHEAT_FILE_SAVE_AS:
       case MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS:
       case MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS:
-      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE:
-      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY:
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_SAVING];
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU:
+            return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_STATE_STACK];
+      case MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY:
+            return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_REPLAY];
       case MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS:
       case MENU_ENUM_LABEL_LOGGING_SETTINGS:
       case MENU_ENUM_LABEL_DEFERRED_LOGGING_SETTINGS_LIST:
@@ -3576,6 +3580,10 @@ static const char *ozone_entries_icon_texture_path(unsigned id)
          return "input_MOUSE.png";
       case OZONE_ENTRIES_ICONS_TEXTURE_INPUT_LGUN:
          return "input_LGUN.png";
+      case OZONE_ENTRIES_ICONS_TEXTURE_STATE_STACK:
+         return "menu_state_stack.png";
+      case OZONE_ENTRIES_ICONS_TEXTURE_REPLAY:
+         return "menu_replay.png";
       case OZONE_ENTRIES_ICONS_TEXTURE_PALETTE:
          return "menu_palette.png";
       case OZONE_ENTRIES_ICONS_TEXTURE_VISIBILITY:
@@ -6659,9 +6667,8 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
             x,
             y,
             video_dims,
-            switch_is_on
-                  ? COLOR_TEXT_ALPHA(value_color, alpha_uint32)
-                  : COLOR_TEXT_ALPHA(value_color, alpha_uint32 >> 1),
+            COLOR_TEXT_ALPHA(value_color, switch_is_on ? alpha_uint32
+                  : alpha_uint32 - (alpha_uint32 >> 2)),
             TEXT_ALIGN_RIGHT,
             1.0f,
             false,

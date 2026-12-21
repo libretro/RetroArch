@@ -11,6 +11,25 @@ void menu_settings_icon_render(uint32_t *p, unsigned glyph)
    memset(p, 0, MENU_ART_SIZE * MENU_ART_SIZE * sizeof(*p));
    switch (glyph)
    {
+      case MENU_GLYPH_STATE_STACK:
+         /* Stacked save slots, with the front slot labelled. */
+         OZ_BOX(32,12,13,2,2,false);
+         OZ_BOX(32,19,17,2,2,false);
+         OZ_BOX(32,39,21,15,3,false);
+         OZ_BOX(32,39,16,10,1,true);
+         OZ_BOX(32,39,8,2,2,false);
+         break;
+      case MENU_GLYPH_REPLAY:
+         {
+            static const ozone_point_t arrow[] = {{9,10},{9,26},{25,26}};
+            static const ozone_point_t play[] = {{28,23},{28,41},{42,32}};
+            OZ_DISC(32,32,22,false);
+            OZ_DISC(32,32,17,true);
+            OZ_BOX(13,25,7,6,0,true);
+            OZ_POLY(arrow,false);
+            OZ_POLY(play,false);
+         }
+         break;
       case MENU_GLYPH_PALETTE:
          {
             static const ozone_point_t body[] = {
