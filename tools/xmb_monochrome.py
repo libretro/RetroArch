@@ -3294,6 +3294,363 @@ def atari_paths(system, content):
         raise ValueError(system)
 
 
+def xbox_paths(system, content):
+    name = system.lower()
+    digital = "digital" in name or "title updates" in name
+    dev = "development kit" in name
+    source = name.startswith("source code")
+    if content:
+        if not (digital or dev):
+            yield from browser_paths("disc.png")
+            if source:
+                yield from source_mark_paths(64, .98)
+            return
+        yield box(48, 12, 160, 232, 5)
+        for x in (60, 192):
+            yield box(x, 12, 4, 12)
+        yield box(48, 24, 160, 4)
+        yield [(68, 28), (148, 28), (176, 44), (188, 44), (204, 64),
+               (204, 124), (192, 144), (204, 156), (204, 224), (188, 240),
+               (64, 240), (52, 228), (52, 156), (64, 148), (52, 116), (52, 44)]
+        yield [(64, 44), (144, 44), (188, 68), (188, 228), (68, 228),
+               (68, 208), (64, 200)]
+        for x, y in ((200, 36), (56, 148), (200, 144), (56, 236), (200, 236)):
+            yield arc(x, y, 4, 0, 4, 24)[:-1]
+        if dev:
+            for path in list(source_mark_paths(134, 1.14))[:2]:
+                offset = -8 if path[0][0] < 128 else 8
+                yield [(x+offset, y) for x, y in path]
+            yield [
+                       (127, 110), (121, 123), (130, 128), (137, 115),
+                       (141, 122), (139, 131), (129, 138), (118, 156),
+                       (108, 151), (117, 134), (113, 125), (116, 116)]
+        else:
+            yield (arc(120, 84, 8, 2, 3) + arc(136, 84, 8, 3, 4)
+                   + [(144, 132), (168, 132), (128, 180), (88, 132), (112, 132)])
+            yield rounded_cross(160, 170, 9, 3, False)
+            yield box(88, 188, 80, 8, 4)
+        return
+
+    modern = "one" in name or "series" in name
+    if modern:
+        side = (curve((88, 54), (55, 55), (47, 66), (31, 117))
+                + curve((31, 117), (15, 173), (13, 184), (40, 201))
+                + curve((40, 201), (54, 209), (73, 162), (89, 162)))
+        yield side + mirrored(side)
+        buttons = [(72, 92, 12), (156, 128, 12), (112, 92, 4), (144, 92, 4),
+                   (184, 80, 8), (168, 94, 8), (200, 94, 8), (184, 108, 8)]
+        if "series" in name:
+            yield box(122, 101, 12, 6, 3)
+            yield from split_pad(98, 130, 14, 3)
+        else:
+            yield rounded_cross(98, 130, 12, 6, False)
+    elif "360" in name:
+        side = (curve((128, 74), (99, 74), (97, 52), (60, 55))
+                + curve((60, 55), (31, 55), (16, 150), (20, 179))
+                + curve((20, 179), (22, 204), (36, 210), (55, 194))
+                + curve((55, 194), (75, 177), (103, 170), (128, 170)))
+        yield side + mirrored(side)
+        buttons = [(60, 90, 16), (160, 130, 16), (128, 94, 14), (128, 94, 11),
+                   (102, 90, 6), (154, 90, 6), (194, 72, 8), (176, 90, 8),
+                   (212, 90, 8), (194, 108, 8)]
+        yield from split_pad(92, 130, 22, 6)
+    else:
+        side = (curve((128, 55), (100, 55), (86, 33), (49, 65))
+                + curve((49, 65), (29, 88), (0, 218), (42, 208))
+                + curve((42, 208), (59, 205), (68, 183), (76, 167))
+                + curve((76, 167), (90, 161), (106, 160), (128, 160)))
+        yield side + mirrored(side)
+        buttons = [(70, 98, 14), (164, 130, 14), (128, 92, 20), (128, 92, 16),
+                   (46, 118, 6), (62, 132, 6), (192, 76, 8), (176, 92, 8),
+                   (208, 92, 8), (192, 108, 8), (210, 122, 6), (194, 138, 6)]
+        yield from split_pad(96, 132, 16, 4)
+    for x, y, r in buttons:
+        yield arc(x, y, r, 0, 4, 40)[:-1]
+    if source:
+        yield from source_mark_paths(34, 1.1)
+    if digital:
+        yield [(120, 8), (136, 8), (136, 25), (145, 25), (128, 50), (111, 25), (120, 25)]
+        yield rounded_cross(158, 37, 9, 4, False)
+        if not modern:
+            yield box(112, 52, 32, 6, 3)
+
+
+def split_pad(x, y, radius, gap):
+    from math import asin, pi
+    inset = 2*asin(gap/radius)/pi
+    for i, (dx, dy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+        yield [(x+dx*gap, y+dy*gap)] + arc(x, y, radius, i+inset, i+1-inset)
+
+
+def computer_media(model):
+    if model in ("CD32", "CDTV", "PC-FX") or "Engine CD" in model or model == "Pocket PC":
+        yield from browser_paths("disc.png")
+    elif model == "64 (Tapes)":
+        yield from family_basic_paths("Atari - ST (Tapes)")
+    elif model == "Amiga":
+        yield from atari_paths("Atari - ST", True)
+    elif model == "64 (PP)":
+        yield box(32, 12, 192, 232, 4)
+        yield box(32, 44, 192, 52)
+        yield box(48, 44, 160, 52)
+        yield box(52, 52, 152, 36, 4)
+        for x in (32, 208):
+            for y in range(48, 96, 8):
+                yield box(x, y, 16, 4)
+    elif model == "VIC-20":
+        yield box(20, 72, 216, 112, 3)
+        yield box(32, 80, 192, 88, 3)
+        yield box(36, 84, 184, 80, 3)
+    elif model.startswith("MSX"):
+        yield box(24, 64, 208, 132, 5)
+        yield box(52, 64, 168, 120, 6)
+        yield box(60, 64, 152, 112, 3)
+        for y, r in ((76, 4), (160, 8)):
+            yield arc(40, y, r, 0, 4, 32)[:-1]
+    elif model.startswith("PC Engine"):
+        yield box(60, 24, 136, 208, 8)
+        yield box(68, 32, 120, 72, 4)
+        yield box(76, 40, 104, 56, 3)
+        yield box(68, 108, 120, 104)
+        yield box(76, 116, 104, 88)
+        yield [(108, 228), (108, 220), (128, 216), (148, 220), (148, 228)]
+    else:
+        large = model in ("C64", "CBM-II", "PC-8000 _ PC-8800 series")
+        hd = model == "PC-98"
+        x, y = (20, 20) if hd else (20, 25) if large else (36, 40)
+        yield box(x, y, 256-2*x, 256-2*y, 4)
+        yield box(x+11, y+10, 234-2*x, 48 if large or hd else 40, 4)
+        if not hd:
+            yield box(x+20, y+19, 216-2*x, 30 if large else 22, 3)
+        for r in ((32, 26, 22) if hd else (28, 19) if large else (24, 16)):
+            yield arc(128, 128, r, 0, 4, 64)[:-1]
+        yield arc(91 if large else 166 if hd else 160, 138, 5, 0, 4, 24)[:-1]
+        yield box(120, 168, 16, 80-y, 8)
+        yield box(x if large else 252-x, 72 if hd else 80, 4, 8)
+        for cx in (106, 150):
+            yield arc(cx, 256-y, 4, 2, 4)
+
+
+def keyboard_rows(x, y, columns, rows, pitch, height):
+    for row in range(rows):
+        offset = (row % 2)*pitch*.35
+        for col in range(columns):
+            yield box(x+col*pitch+offset, y+row*height, pitch-3, height-3, 1.4)
+    yield box(x+pitch*2, y+rows*height, pitch*(columns-5), height-3, 1.5)
+
+
+def computer_paths(model):
+    if model in ("64", "VIC-20", "C64"):
+        yield box(20, 76, 216, 5, 2)
+        yield box(20, 84, 216, 4)
+        yield box(20, 92, 216, 88, 4)
+        yield box(25, 100, 206, 73, 3)
+        yield box(29, 104, 198, 65, 2)
+        yield from keyboard_rows(32, 108, 14, 4, 12, 12)
+        for y in range(108, 156, 12):
+            yield box(208, y, 16, 9, 1)
+    elif model == "64 (PP)":
+        yield box(20, 64, 216, 36)
+        yield [(12, 112), (22, 104), (234, 104), (244, 112)]
+        yield [(12, 116), (244, 116), (240, 192), (16, 192)]
+        yield from keyboard_rows(26, 120, 15, 4, 12, 12)
+        for y in range(120, 170, 12):
+            yield box(212, y, 16, 9, 2)
+    elif model == "64 (Tapes)":
+        yield box(12, 36, 232, 180, 11)
+        yield box(44, 52, 144, 92, 5)
+        yield box(48, 56, 136, 84, 3)
+        yield [(52, 76), (68, 76), (76, 68), (156, 68), (164, 76),
+               (180, 76), (180, 124), (164, 124), (156, 132),
+               (76, 132), (68, 124), (52, 124)]
+        yield box(100, 88, 32, 24)
+        for x in (88, 144):
+            for r in (8, 4):
+                yield arc(x, 100, r, 0, 4, 32)[:-1]
+        yield box(192, 128, 36, 20)
+        yield box(196, 132, 16, 8)
+        yield box(216, 132, 8, 8)
+        yield box(192, 156, 36, 12)
+        for x in (12, 188):
+            yield box(x, 192, 56, 5)
+    elif model == "128":
+        yield [(10, 114), (23, 46), (233, 46), (246, 114), (246, 214), (10, 214)]
+        for y in range(58, 84, 5):
+            yield box(28, y, 200, 3)
+        yield box(188, 95, 40, 7)
+        yield box(18, 110, 220, 4)
+        for x in range(24, 220, 58):
+            yield box(x, 132, 38, 8)
+        yield from keyboard_rows(24, 144, 16, 4, 10, 10)
+        for x in (194, 207, 220):
+            for y in range(144, 184, 10):
+                yield box(x, y, 10, 7, 1)
+    elif model == "Amiga":
+        yield box(20, 66, 216, 13)
+        for y in (83, 91):
+            yield box(20, y, 212, 4)
+        yield box(20, 99, 216, 91, 3)
+        yield box(20, 123, 216, 6)
+        yield box(192, 114, 36, 9)
+        yield from keyboard_rows(24, 132, 10, 4, 12, 11)
+        for x in (188, 200, 212, 224):
+            for y in range(142, 186, 12):
+                yield box(x, y, 9, 9, 1)
+        yield rounded_cross(164, 166, 12, 5, False)
+    elif model == "CBM-II":
+        yield [(20, 98), (39, 48), (217, 48), (236, 98), (229, 106), (27, 106)]
+        for x in range(46, 212, 8):
+            dx = (128-x)*.04
+            yield [(x, 70), (x+dx, 53), (x+dx+3, 53), (x+3, 70)]
+        yield [(20, 108), (236, 108), (236, 190)] + curve(
+            (236, 190), (236, 214), (20, 214), (20, 190))
+        yield from keyboard_rows(30, 118, 15, 5, 10, 10)
+        for x in range(190, 230, 10):
+            for y in range(118, 178, 10):
+                yield box(x, y, 7, 7, 1)
+    elif model == "PET":
+        for path in ([(59, 38), (197, 38), (213, 125), (43, 125)],
+                     [(64, 43), (192, 43), (206, 120), (50, 120)]):
+            yield path
+        yield box(90, 55, 76, 53, 6)
+        yield box(77, 125, 102, 8)
+        for y, w, h in ((136, 174, 28), (168, 198, 36)):
+            yield [(128-w/2, y), (128+w/2, y), (140+w/2, y+h), (116-w/2, y+h)]
+        yield box(45, 143, 166, 16, 3)
+        yield box(38, 176, 63, 21, 3)
+        for x in range(48, 92, 7):
+            yield box(x, 187, 4, 8)
+        yield box(112, 180, 71, 15)
+        yield box(192, 180, 24, 15)
+        yield box(20, 208, 216, 10, 2)
+    elif model == "Plus-4":
+        yield box(22, 62, 212, 132, 4)
+        yield box(46, 94, 100, 4)
+        yield [(26, 114), (35, 102), (221, 102), (230, 114)]
+        for x in range(42, 150, 28):
+            yield box(x, 106, 24, 4)
+        yield from keyboard_rows(34, 126, 12, 3, 16, 16)
+    elif model.startswith("MSX"):
+        second = model == "MSX2"
+        yield box(20, 52 if second else 68, 216, 52 if second else 32)
+        yield box(36 if second else 156, 92 if second else 84, 184 if second else 60, 8)
+        yield box(24, 106, 208, 88 if second else 86)
+        yield from keyboard_rows(34, 134, 12, 4, 12, 11)
+        for x in range(40, 210, 16):
+            yield box(x, 113, 12, 4)
+        for x in range(40, 186, 12):
+            yield box(x, 121, 9, 7)
+        y = 168 if second else 146
+        yield box(192, y-14, 28, 28)
+        yield rounded_cross(206, y, 15, 2, True)
+        if second:
+            for x in (192, 204, 216):
+                for top in (122, 134):
+                    yield box(x, top, 8, 8)
+    elif model == "PC-98":
+        yield box(20, 68, 216, 120, 4)
+        for row, count in enumerate((13, 12, 13, 12, 13, 8)):
+            step = 208/count if row != 5 else 18
+            for col in range(count):
+                yield box(128+(col-count/2)*step, 92+row*16, step-3, 12, 1)
+    elif model == "PC-8000 _ PC-8800 series":
+        yield [(20, 90), (25, 64), (231, 64), (236, 90)]
+        for x in range(54, 206, 7):
+            if abs(x-128) > 5:
+                yield box(x, 69, 3, 14, 1)
+        yield box(20, 94, 216, 98)
+        yield box(24, 102, 208, 84, 5)
+        yield box(29, 107, 198, 74, 3)
+        yield box(164, 114, 44, 8)
+        yield box(166, 116, 40, 4)
+        yield from keyboard_rows(36, 128, 14, 4, 10, 10)
+        for x in (186, 198, 210):
+            for y in range(128, 178, 10):
+                yield box(x, y, 9, 7, 1)
+    elif model in ("PC-8001 - PC-8801", "PC-88"):
+        yield box(12, 66, 232, 124, 5)
+        yield box(20, 70, 216, 108, 4)
+        for y in (74, 78, 82):
+            yield box(26, y, 204, 2)
+        for x in range(34, 168, 21):
+            yield box(x, 96, 17, 8)
+        yield from keyboard_rows(34, 112, 13, 4, 11, 11)
+        for x in (192, 203, 214):
+            for y in range(112, 167, 11):
+                yield box(x, y, 8, 8, 1)
+    else:
+        raise ValueError(model)
+
+
+def platform_paths(system, content):
+    model = system.split(" - ", 1)[1]
+    if "xbox" in model.lower():
+        yield from xbox_paths(system, content)
+    elif content:
+        yield from computer_media(model)
+    elif model.startswith("PC Engine"):
+        yield (arc(21, 99, 9, 3, 2) + arc(21, 171, 9, 2, 1)
+               + arc(235, 171, 9, 1, 0) + arc(235, 99, 9, 0, -1)
+               + [(160, 80), (158, 76), (98, 76), (96, 80)])
+        yield (arc(40, 104, 8, 3, 2) + [(32, 132)]
+               + arc(48, 148, 24, 2.54, 4.74, 32)
+               + [(60, 172), (232, 172), (232, 104)]
+               + arc(224, 104, 8, 4, 3) + arc(128, 104, 40, 0, 2, 32))
+        yield rounded_cross(48, 148, 13, 5, False)
+        for x in (104, 132):
+            yield box(x, 152, 20, 7, 3.5)
+        yield box(176, 144, 52, 23, 11)
+        for x in (188, 216):
+            yield arc(x, 155, 8, 0, 4, 32)[:-1]
+    elif model == "PC-FX":
+        side = (curve((128, 68), (91, 68), (38, 76), (20, 94))
+                + curve((20, 94), (-3, 143), (0, 183), (76, 169))
+                + curve((76, 169), (83, 157), (106, 156), (128, 156)))
+        yield side + mirrored(side)
+        yield rounded_cross(52, 135, 14, 7, False)
+        for x, y in ((176, 128), (200, 120), (224, 112), (184, 152), (208, 144), (232, 136)):
+            yield arc(x, y, 8, 0, 4, 32)[:-1]
+        for x in (108, 132):
+            yield box(x, 144, 16, 7, 3)
+        for y in (126, 134):
+            yield box(120, y, 16, 4, 2)
+    elif model == "CD32":
+        side = ([(128, 116), (76, 114), (82, 88), (74, 76), (40, 76)]
+                + curve((40, 76), (26, 76), (5, 147), (12, 157))
+                + curve((12, 157), (20, 170), (96, 180), (128, 180)))
+        yield side + mirrored(side)
+        for x, y, r in ((44, 118, 18), (198, 111, 8), (220, 105, 8),
+                        (204, 134, 9), (227, 128, 7)):
+            yield arc(x, y, r, 0, 4, 36)[:-1]
+        yield box(144, 148, 32, 7, 3)
+    elif model == "CDTV":
+        yield box(12, 92, 232, 72, 6)
+        yield box(92, 92, 72, 9)
+        yield box(104, 92, 48, 4)
+        yield box(64, 104, 128, 56, 3)
+        yield rounded_cross(38, 136, 10, 4, False)
+        for x in (208, 232):
+            yield arc(x, 144, 8, 0, 4, 32)[:-1]
+        for y in (124, 136, 148):
+            for x in range(72, 184, 16):
+                yield box(x, y, 8, 4, 1)
+    elif model == "Pocket PC":
+        side = (curve((128, 4), (102, 4), (80, 10), (50, 16))
+                + [(50, 32), (60, 54), (60, 226)]
+                + curve((60, 226), (87, 245), (111, 251), (128, 251)))
+        yield side + mirrored(side)
+        yield box(72, 48, 112, 144)
+        for y in (18, 24, 30):
+            yield box(112, y, 32, 3, 1.5)
+        for x, y in ((157, 22), (96, 209), (160, 209), (83, 223), (173, 223)):
+            yield arc(x, y, 6, 0, 4, 32)[:-1]
+        yield box(101, 212, 54, 26, 13)
+        yield box(105, 216, 46, 18, 9)
+        yield rounded_cross(128, 225, 5, 2, False)
+    else:
+        yield from computer_paths(model)
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
@@ -3301,7 +3658,9 @@ def asset_paths(name):
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
     content = name.endswith("-content.png")
-    if system.startswith("Atari - ") or system in ("Non-Redump - Atari - Atari Jaguar CD", "Source Code - Atari - 8-bit Family"):
+    if re.match(r"(?:(?:Non[- ]Redump|Source Code|Unofficial) - )?(?:Microsoft|NEC|Commodore) - ", system):
+        paths = platform_paths(re.sub(r"^Non[- ]Redump - ", "", system), content)
+    elif system.startswith("Atari - ") or system in ("Non-Redump - Atari - Atari Jaguar CD", "Source Code - Atari - 8-bit Family"):
         paths = atari_paths(system, content)
     elif system == "Nintendo - e-Reader":
         paths = game_boy_paths("Nintendo - Game Boy Advance (e-Reader)", content)
