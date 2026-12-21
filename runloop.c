@@ -12520,8 +12520,8 @@ bool core_load_game(retro_ctx_load_content_info_t *load_info)
 #endif
    if (load_info && load_info->special)
       game_loaded = runloop_st->current_core.retro_load_game_special(
-            load_info->special->id, load_info->info, load_info->content->size);
-   else if (load_info && (load_info->content->elems[0].data && *load_info->content->elems[0].data))
+            load_info->special->id, load_info->info, load_info->count);
+   else if (load_info && (load_info->first_path && *load_info->first_path))
       game_loaded = runloop_st->current_core.retro_load_game(load_info->info);
    else if (content_get_flags() & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
       game_loaded = runloop_st->current_core.retro_load_game(NULL);

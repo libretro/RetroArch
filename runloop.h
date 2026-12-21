@@ -348,7 +348,8 @@ struct runloop
     * other consoles get too */
    retro_usec_t consoles_frame_time;             /* int64_t alignment */
 #endif
-   retro_ctx_load_content_info_t *load_content_info;
+   const struct retro_game_info *secondary_game_info;
+   bool secondary_load_with_info;
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
    char    *secondary_library_path;
 #endif

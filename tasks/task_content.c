@@ -152,6 +152,20 @@ typedef char task_content_session_max_checked[
 typedef struct content_stream content_stream_t;
 typedef struct content_information_ctx content_information_ctx_t;
 
+struct content_load_path
+{
+   const char *path;
+   char *replacement;
+   int flags;
+};
+
+struct content_load_paths
+{
+   struct content_load_path *elems;
+   size_t size;
+   size_t cap;
+};
+
 struct content_stream
 {
    const uint8_t *b;
@@ -1329,7 +1343,7 @@ error:
 #endif
 
 static void content_file_get_path(
-      struct string_list_elem *elem,
+      struct content_load_path *elem,
       const char *valid_exts,
       const char **path,
       bool *path_is_compressed)
@@ -1355,8 +1369,9 @@ static void content_file_get_path(
       if (serialized_path)
       {
          /* The element owns the replacement. */
-         free(elem->data);
-         elem->data = serialized_path;
+         free(elem->replacement);
+         elem->replacement = serialized_path;
+         elem->path = serialized_path;
          content_path = serialized_path;
       }
    }
@@ -1365,7 +1380,7 @@ static void content_file_get_path(
 #ifdef HAVE_COMPRESSION
    /* Check whether we are dealing with a
     * compressed file */
-   block_extract          = (elem->attr.i & BLCK_BLOCK_EXTRACT) != 0;
+   block_extract          = (elem->flags & BLCK_BLOCK_EXTRACT) != 0;
    path_is_archive        = path_is_compressed_file(content_path);
    path_is_inside_archive = path_contains_compressed_file(content_path);
    /* A core that blocks extraction is handed a 'parent'
@@ -1400,23 +1415,25 @@ static void content_file_get_path(
 
          if (archive_file && *archive_file)
          {
-            char info_path[PATH_MAX_LENGTH];
-            /* Build 'complete' archive file path */
-            size_t _len       = strlcpy(info_path,
-                  content_path, sizeof(info_path) - 2);
-            /* strlcpy() returns the path's own length: cap it where
-             * the copy stopped, so the '#' lands inside the buffer */
-            if (_len > sizeof(info_path) - 2)
-               _len = sizeof(info_path) - 2;
-            info_path[_len  ] = '#';
-            info_path[_len+1] = '\0';
-            _len             += 1;
-            strlcpy(info_path + _len, archive_file, sizeof(info_path) - _len);
-
-            /* Replace only storage owned by the element. */
-            free(elem->data);
-            elem->data = strdup(info_path);
-            content_path = elem->data;
+            size_t base_len = strlen(content_path);
+            size_t name_len = strlen(archive_file);
+            char *joined;
+            if (base_len > PATH_MAX_LENGTH - 2)
+               base_len = PATH_MAX_LENGTH - 2;
+            if (name_len > PATH_MAX_LENGTH - base_len - 2)
+               name_len = PATH_MAX_LENGTH - base_len - 2;
+            joined = (char*)malloc(base_len + name_len + 2);
+            if (joined)
+            {
+               memcpy(joined, content_path, base_len);
+               joined[base_len] = '#';
+               memcpy(joined + base_len + 1, archive_file, name_len);
+               joined[base_len + name_len + 1] = '\0';
+            }
+            free(elem->replacement);
+            elem->replacement = joined;
+            elem->path = joined;
+            content_path = joined;
          }
       }
       string_list_free(archive_list);
@@ -1428,7 +1445,7 @@ static void content_file_get_path(
 
 static void content_file_apply_overrides(
       content_state_t *p_content,
-      struct string_list_elem *elem,
+      struct content_load_path *elem,
       const char *path)
 {
    const content_file_override_t *override = NULL;
@@ -1439,11 +1456,11 @@ static void content_file_apply_overrides(
          path_get_extension(path), &override))
    {
       /* A frontend request for persistent data survives an override. */
-      elem->attr.i &= BLCK_BLOCK_EXTRACT | BLCK_REQUIRED | BLCK_PERSISTENT;
+      elem->flags &= BLCK_BLOCK_EXTRACT | BLCK_REQUIRED | BLCK_PERSISTENT;
       if (override->need_fullpath)
-         elem->attr.i |= BLCK_NEED_FULLPATH;
+         elem->flags |= BLCK_NEED_FULLPATH;
       if (override->persistent_data)
-         elem->attr.i |= BLCK_PERSISTENT;
+         elem->flags |= BLCK_PERSISTENT;
    }
 }
 
@@ -1468,7 +1485,7 @@ static bool content_path_is_network(const char *path)
 static bool content_file_list_build(
       content_state_t *p_content,
       content_file_list_t *file_list,
-      struct string_list_elem *elems,
+      struct content_load_path *elems,
       content_information_ctx_t *content_ctx,
       enum msg_hash_enums *error_enum,
       char **err_string,
@@ -1501,7 +1518,7 @@ static bool content_file_list_build(
    for (i = 0; i < file_list->size; i++)
    {
       const char *content_path = session_rom
-            ? session_rom : elems[i].data;
+            ? session_rom : elems[i].path;
       uint8_t *content_data    = NULL;
       size_t content_size      = 0;
       const char *valid_exts   = special
@@ -1518,7 +1535,7 @@ static bool content_file_list_build(
        * return an error */
       if (!content_path || !*content_path)
       {
-         if ((elems[i].attr.i & BLCK_REQUIRED) != 0)
+         if ((elems[i].flags & BLCK_REQUIRED) != 0)
          {
             *error_enum = MSG_ERROR_LIBRETRO_CORE_REQUIRES_CONTENT;
             return false;
@@ -1540,7 +1557,7 @@ static bool content_file_list_build(
           * the content into memory */
 
          /* Doesn't need fullpath? */
-         if (!((elems[i].attr.i & BLCK_NEED_FULLPATH) != 0))
+         if (!((elems[i].flags & BLCK_NEED_FULLPATH) != 0))
          {
             unsigned j;
             content_data = NULL;
@@ -1573,7 +1590,7 @@ static bool content_file_list_build(
             /* If this is compressed content and need_fullpath
              * is true, extract it to a temporary file */
             if (    content_compressed
-                && !((elems[i].attr.i & BLCK_BLOCK_EXTRACT) != 0)
+                && !((elems[i].flags & BLCK_BLOCK_EXTRACT) != 0)
                 && !content_file_extract_from_archive(content_ctx, file_list,
                      valid_exts, &content_path, err_string))
                return false;
@@ -1763,7 +1780,7 @@ static bool content_file_list_build(
       if (!content_file_list_set_info(
             file_list,
             content_path, content_data, content_size,
-            ((elems[i].attr.i & BLCK_PERSISTENT) != 0), i))
+            ((elems[i].flags & BLCK_PERSISTENT) != 0), i))
       {
          RARCH_LOG("[Content] Failed to process content file: \"%s\".\n", content_path);
          if (content_data && !borrowed)
@@ -1779,7 +1796,7 @@ static bool content_file_list_build(
 
 static bool content_file_load(
       content_state_t *p_content,
-      struct string_list *content,
+      struct content_load_paths *content,
       content_information_ctx_t *content_ctx,
       enum msg_hash_enums *error_enum,
       char **err_string,
@@ -1795,7 +1812,8 @@ static bool content_file_load(
       return false;
 
    /* Load content into core */
-   load_info.content = content;
+   load_info.count      = content->size;
+   load_info.first_path = content->elems[0].path;
    load_info.special = special;
    load_info.info    = p_content->content_list->game_info;
 
@@ -1912,7 +1930,7 @@ static const struct retro_subsystem_info *content_file_init_subsystem(
 }
 
 static bool content_file_set_attributes(
-      struct string_list *content,
+      struct content_load_paths *content,
       const struct retro_subsystem_info *special,
       content_information_ctx_t *content_ctx)
 {
@@ -1926,7 +1944,7 @@ static bool content_file_set_attributes(
        * supplied by content_init must never reach realloc(). */
       if (subsystem && subsystem->size > content->cap)
       {
-         struct string_list_elem *elems = (struct string_list_elem*)
+         struct content_load_path *elems = (struct content_load_path*)
                calloc(subsystem->size, sizeof(*elems));
          if (!elems)
             return false;
@@ -1937,34 +1955,35 @@ static bool content_file_set_attributes(
       /* A subsystem that takes no content may have no list */
       for (i = 0; subsystem && i < subsystem->size; i++)
       {
-         union string_list_elem_attr attr;
+         int flags;
 
-         attr.i = 0;
+         flags = 0;
          if (special->roms[i].block_extract)
-            attr.i |= BLCK_BLOCK_EXTRACT;
+            flags |= BLCK_BLOCK_EXTRACT;
          if (special->roms[i].need_fullpath)
-            attr.i |= BLCK_NEED_FULLPATH;
+            flags |= BLCK_NEED_FULLPATH;
          if (special->roms[i].required)
-            attr.i |= BLCK_REQUIRED;
+            flags |= BLCK_REQUIRED;
 
-         if (!string_list_append(content, subsystem_path_at(subsystem, i), attr))
-            return false;
+         content->elems[i].path = subsystem_path_at(subsystem, i);
+         content->elems[i].flags = flags;
+         content->size++;
       }
    }
    else
    {
-      union string_list_elem_attr attr;
+      int flags;
       const char *content_path = path_get(RARCH_PATH_CONTENT);
-      uint8_t flags            = content_get_flags();
+      uint8_t content_flags    = content_get_flags();
 
-      attr.i = 0;
+      flags = 0;
       if (content_ctx->flags & CONTENT_INFO_FLAG_BLOCK_EXTRACT)
-         attr.i |= BLCK_BLOCK_EXTRACT;
+         flags |= BLCK_BLOCK_EXTRACT;
       if (content_ctx->flags & CONTENT_INFO_FLAG_NEED_FULLPATH)
-         attr.i |= BLCK_NEED_FULLPATH;
-      if (!(flags
+         flags |= BLCK_NEED_FULLPATH;
+      if (!(content_flags
             & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT))
-         attr.i |= BLCK_REQUIRED;
+         flags |= BLCK_REQUIRED;
 
       /* If runahead is supported and we are not using
        * subsystems, content data buffer must *always*
@@ -1972,18 +1991,21 @@ static bool content_file_set_attributes(
        * instance runahead at any time (and secondary
        * core initialisation requires valid data) */
 #if defined(HAVE_RUNAHEAD)
-      attr.i |= BLCK_PERSISTENT;
+      flags |= BLCK_PERSISTENT;
 #endif
 
       if (!content_path || !*content_path)
       {
-         if (  (flags & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
+         if (  (content_flags & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
              && content_ctx->flags
              &  CONTENT_INFO_FLAG_SET_SUPPORTS_NO_GAME_ENABLE)
-            return string_list_append_n(content, "", STRLEN_CONST(""), attr);
+            content_path = "";
+         else
+            return true;
       }
-      else
-         return string_list_append(content, content_path, attr);
+      content->elems[0].path = content_path;
+      content->elems[0].flags = flags;
+      content->size = 1;
    }
    return true;
 }
@@ -1999,7 +2021,7 @@ static bool content_file_set_attributes(
 static bool content_file_init(
       content_information_ctx_t *content_ctx,
       content_state_t *p_content,
-      struct string_list *content,
+      struct content_load_paths *content,
       enum msg_hash_enums *error_enum,
       char **err_string)
 {
@@ -2039,7 +2061,7 @@ static bool content_file_init(
             for (k = 1; k < core_session_pending(); k++)
             {
                runloop_console_t *rec     = &runloop_st->consoles[k];
-               struct string_list_elem elem;
+               struct content_load_path elem = {0};
                const char *rom            = core_session_rom(k);
                content_file_list_t *files = content_file_list_init(1);
                enum msg_hash_enums why    = MSG_FAILED_TO_LOAD_CONTENT;
@@ -2067,16 +2089,14 @@ static bool content_file_init(
                      lends[num_lends++] = e;
                }
 
-               elem.attr.i = BLCK_REQUIRED | BLCK_PERSISTENT;
+               elem.flags = BLCK_REQUIRED | BLCK_PERSISTENT;
                if (content_ctx->flags & CONTENT_INFO_FLAG_BLOCK_EXTRACT)
-                  elem.attr.i |= BLCK_BLOCK_EXTRACT;
+                  elem.flags |= BLCK_BLOCK_EXTRACT;
                if (content_ctx->flags & CONTENT_INFO_FLAG_NEED_FULLPATH)
-                  elem.attr.i |= BLCK_NEED_FULLPATH;
+                  elem.flags |= BLCK_NEED_FULLPATH;
 
                content_file_list_free(rec->content);
                rec->content = NULL;
-               elem.data     = NULL;
-               elem.userdata = NULL;
                if (     rom && files
                      && content_file_list_build(p_content, files, &elem,
                         content_ctx, &why, &why_string, NULL, &first_type,
@@ -2093,7 +2113,7 @@ static bool content_file_init(
                   rec->failed = true;
                }
                content_file_list_free(files);
-               free(elem.data);
+               free(elem.replacement);
                free(why_string);
             }
          }
@@ -6166,6 +6186,9 @@ void content_deinit(void)
    content_state_t *p_content = content_state_get_ptr();
 
    content_file_override_free(p_content);
+#ifdef HAVE_RUNAHEAD
+   runloop_state_get_ptr()->secondary_game_info = NULL;
+#endif
    content_file_list_free(p_content->content_list);
 
    p_content->content_list = NULL;
@@ -6190,7 +6213,7 @@ void content_set_subsystem_info(void)
  * selected libretro core. */
 bool content_init(void)
 {
-   struct string_list content;
+   struct content_load_paths content;
    content_information_ctx_t content_ctx;
    enum msg_hash_enums error_enum     = MSG_UNKNOWN;
    content_state_t *p_content         = content_state_get_ptr();
@@ -6199,6 +6222,9 @@ bool content_init(void)
    runloop_state_t *runloop_st        = runloop_state_get_ptr();
    settings_t *settings               = config_get_ptr();
 
+#ifdef HAVE_RUNAHEAD
+   runloop_state_get_ptr()->secondary_game_info = NULL;
+#endif
    content_file_list_free(p_content->content_list);
    p_content->content_list            = NULL;
    p_content->flags                  &= ~CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING;
@@ -6220,7 +6246,7 @@ bool content_init(void)
    else
 #endif
    {
-      struct string_list_elem local[4];
+      struct content_load_path local[4] = {{0}};
       size_t i;
       content.elems = local;
       content.size  = 0;
@@ -6233,7 +6259,7 @@ bool content_init(void)
       }
       /* Archive and SAF resolution may replace individual paths. */
       for (i = 0; i < content.size; i++)
-         free(content.elems[i].data);
+         free(content.elems[i].replacement);
       if (content.elems != local)
          free(content.elems);
    }

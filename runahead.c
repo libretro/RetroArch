@@ -390,85 +390,13 @@ static int16_t input_state_get_last(unsigned port,
 }
 /* ===== END runahead input list ===== */
 
-static void free_retro_ctx_load_content_info(struct
-      retro_ctx_load_content_info *dest)
-{
-   if (!dest)
-      return;
-
-   string_list_free((struct string_list*)dest->content);
-   if (dest->info)
-      free(dest->info);
-
-   dest->info    = NULL;
-   dest->content = NULL;
-}
-
-static struct retro_game_info* clone_retro_game_info(const
-      struct retro_game_info *src)
-{
-   struct retro_game_info *dest = (struct retro_game_info*)malloc(
-         sizeof(struct retro_game_info));
-
-   if (!dest)
-      return NULL;
-
-   /* The copy task in flight copies the core binary, never this; the
-    * data is read only at retro_load_game on the secondary, on the
-    * main thread, after the task has reported ready. Unloading
-    * destroys the secondary - which invalidates any in-flight result
-    * through the copy generation - before retro_unload_game and
-    * before the content is freed, and a new secondary needs a new
-    * core_load_game, which replaces this clone. So the alias holds
-    * for as long as it is read.
-    *
-    * content_file_init() guarantees that all
-    * elements of the source retro_game_info
-    * struct will persist for the lifetime of
-    * the core. This means we do not have to
-    * copy any data; pointer assignment is
-    * sufficient */
-   dest->path = src->path;
-   dest->data = src->data;
-   dest->size = src->size;
-   dest->meta = src->meta;
-
-   return dest;
-}
-
-static struct retro_ctx_load_content_info
-*clone_retro_ctx_load_content_info(
-      const struct retro_ctx_load_content_info *src)
-{
-   struct retro_ctx_load_content_info *dest = NULL;
-   if (!src || src->special)
-      return NULL;   /* refuse to deal with the Special field */
-
-   dest          = (struct retro_ctx_load_content_info*)
-      malloc(sizeof(*dest));
-
-   if (!dest)
-      return NULL;
-
-   dest->info       = NULL;
-   dest->content    = NULL;
-   dest->special    = NULL;
-
-   if (src->info)
-      dest->info    = clone_retro_game_info(src->info);
-   if (src->content)
-      dest->content = string_list_clone(src->content);
-
-   return dest;
-}
-
 void runahead_set_load_content_info(void *data,
       const retro_ctx_load_content_info_t *ctx)
 {
    runloop_state_t *runloop_st = (runloop_state_t*)data;
-   free_retro_ctx_load_content_info(runloop_st->load_content_info);
-   free(runloop_st->load_content_info);
-   runloop_st->load_content_info = clone_retro_ctx_load_content_info(ctx);
+   /* The content file list owns game_info until content teardown. */
+   runloop_st->secondary_game_info = ctx && !ctx->special ? ctx->info : NULL;
+   runloop_st->secondary_load_with_info = ctx && ctx->count && ctx->first_path;
 }
 
 /* RUNAHEAD - SECONDARY CORE
@@ -1607,8 +1535,7 @@ static enum runahead_copy_status secondary_core_create(
       return RUNAHEAD_COPY_PENDING;
 
    if (     (last_core_type != CORE_TYPE_PLAIN)
-         || (!runloop_st->load_content_info)
-         || ( runloop_st->load_content_info->special))
+         || !runloop_st->secondary_game_info)
       return RUNAHEAD_COPY_UNAVAILABLE;
 
    /* The menu can start a copy before run-ahead hooks the core */
@@ -1651,11 +1578,10 @@ static enum runahead_copy_status secondary_core_create(
       runloop_st->secondary_core.flags &= ~RETRO_CORE_FLAG_INITED;
 
    /* Load Content */
-   if ( (   runloop_st->load_content_info->content->size > 0)
-         && runloop_st->load_content_info->content->elems[0].data)
+   if (runloop_st->secondary_load_with_info)
    {
       if (!runloop_st->secondary_core.retro_load_game(
-               runloop_st->load_content_info->info))
+               runloop_st->secondary_game_info))
       {
          runloop_st->secondary_core.flags &= ~RETRO_CORE_FLAG_GAME_LOADED;
          goto error;

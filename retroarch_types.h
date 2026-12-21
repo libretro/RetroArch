@@ -221,8 +221,9 @@ typedef struct retro_ctx_memory_info
 typedef struct retro_ctx_load_content_info
 {
    struct retro_game_info *info;
-   const struct string_list *content;
+   const char *first_path;
    const struct retro_subsystem_info *special;
+   size_t count;
 } retro_ctx_load_content_info_t;
 
 typedef struct retro_ctx_serialize_info
