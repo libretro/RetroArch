@@ -9688,6 +9688,8 @@ static int menu_displaylist_parse_input_description_kbd_list(
             <= NAME_MAX_LENGTH)
       prefix_len = placeholder - format;
 
+   if (info_list->capacity < RARCH_MAX_KEYS)
+      file_list_reserve(info_list, RARCH_MAX_KEYS);
    rows = menu_displaylist_input_rows(RARCH_MAX_KEYS);
 
    /* Loop over keyboard keys */
@@ -9708,9 +9710,10 @@ static int menu_displaylist_parse_input_description_kbd_list(
       else if (prefix_len)
       {
          memcpy(row, format, prefix_len);
-         _len = prefix_len;
-         while ((row[_len] = *key_label++) != '\0')
-            _len++;
+         /* The prefix check guarantees room for the full, terminated
+          * descriptor. Advance past its padding without a length scan. */
+         memcpy(row + prefix_len, key_label, sizeof(key_descriptors[i].desc));
+         _len = prefix_len + sizeof(key_descriptors[i].desc) - 1;
       }
       else
          _len = snprintf(row, sizeof(input_description), format, key_label);
