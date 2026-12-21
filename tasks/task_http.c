@@ -89,6 +89,8 @@ struct http_handle
    /* Full URL in the handle's tail storage. The duplicate finder needs
     * the untruncated key until the task retires, even after sink close. */
    char *connection_url;
+   /* The queue keeps the handle alive through the callback. */
+   http_transfer_data_t response;
 };
 
 typedef struct http_handle http_handle_t;
@@ -565,48 +567,33 @@ task_finished:
       }
       else
       {
-         data          = (http_transfer_data_t*)malloc(sizeof(*data));
-         /* NULL-check: the field writes below NULL-deref on OOM.
-          * Free the already-fetched 'tmp' buffer (which data was
-          * about to take ownership of), set a task error so the
-          * caller sees a clean failure, and skip the task_set_data
-          * attachment. */
-         if (!data)
-         {
-            if (tmp)
-               free(tmp);
-            task_set_error(task, strldup("Out of memory.",
-                  sizeof("Out of memory.")));
-         }
-         else
-         {
-            data->data    = tmp;
-            data->len     = _len;
-            data->headers = net_http_headers_take(http->handle, http->headers_accept_err);
-            data->status  = net_http_status(http->handle);
-            /* A resumed download that completed delivered the whole
-             * file; callers expect the status of a whole response. */
-            if (http->resumes && data->status == 206)
-               data->status = 200;
+         data          = &http->response;
+         data->data    = tmp;
+         data->len     = _len;
+         data->headers = net_http_headers_take(http->handle, http->headers_accept_err);
+         data->status  = net_http_status(http->handle);
+         /* A resumed download that completed delivered the whole
+          * file; callers expect the status of a whole response. */
+         if (http->resumes && data->status == 206)
+            data->status = 200;
 
-            task_set_data(task, data);
+         task_set_data(task, data);
 
-            /* RETRO_TASK_FLG_MUTE must not gate this.  MUTE suppresses
-             * the on-screen notification only, in
-             * task_queue_push_progress(); task->error is a separate
-             * channel handed to the callback unconditionally.  Gating
-             * it here quietened nothing and deleted the only failure
-             * signal muted transfers had -- and muted is the common
-             * case for internal traffic.  task_core_updater.c's list
-             * callback computes `data && (!err || !*err)`, which a
-             * failed DNS lookup satisfied, so an unreachable host
-             * looked like a successfully downloaded empty core list. */
-            /* A failed download to a file already set the error when
-             * its sink was closed; setting it again leaked that one. */
-            if (net_http_error(http->handle) && !task_get_error(task)
-                  && !(http->allow_not_modified && data->status == 304))
-               task_set_error(task, task_http_failure_string(http->handle));
-         }
+         /* RETRO_TASK_FLG_MUTE must not gate this.  MUTE suppresses
+          * the on-screen notification only, in
+          * task_queue_push_progress(); task->error is a separate
+          * channel handed to the callback unconditionally.  Gating
+          * it here quietened nothing and deleted the only failure
+          * signal muted transfers had -- and muted is the common
+          * case for internal traffic.  task_core_updater.c's list
+          * callback computes `data && (!err || !*err)`, which a
+          * failed DNS lookup satisfied, so an unreachable host
+          * looked like a successfully downloaded empty core list. */
+         /* A failed download to a file already set the error when
+          * its sink was closed; setting it again leaked that one. */
+         if (net_http_error(http->handle) && !task_get_error(task)
+               && !(http->allow_not_modified && data->status == 304))
+            task_set_error(task, task_http_failure_string(http->handle));
       }
       net_http_delete(http->handle);
    }
@@ -649,7 +636,6 @@ static void task_http_transfer_cleanup(retro_task_t *task)
       free(data->headers);
       if (data->data)
          free(data->data);
-      free(data);
    }
 
    /* Release the handle here rather than in the handler; see the note

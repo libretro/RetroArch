@@ -100,8 +100,9 @@ static void server_thread(void *unused)
             break;
       }
       snprintf(head, sizeof(head),
-            "HTTP/1.1 200 OK\r\nContent-Length: %u\r\n"
+            "HTTP/1.1 %s\r\nContent-Length: %u\r\n"
             "Connection: close\r\n\r\n",
+            have && strstr(rbuf, "GET /missing/") ? "404 Not Found" : "200 OK",
             (unsigned)(sizeof(body) - 1));
       send(cfd, head, strlen(head), 0);
       send(cfd, body, sizeof(body) - 1, 0);
@@ -140,7 +141,11 @@ static void server_stop(void)
       {
          /* Unblock the accept loop before closing: a close alone does
           * not wake a thread parked in accept() on every libc. */
+#ifdef _WIN32
+         shutdown(fd, SD_BOTH);
+#else
          shutdown(fd, SHUT_RDWR);
+#endif
          socket_close(fd);
       }
    }
@@ -382,6 +387,10 @@ int main(void)
 
    snprintf(url, sizeof(url), "http://127.0.0.1:%d", srv_port);
    run_cached_lane(url, 2);
+   /* An HTTP error with a parseable body still publishes an empty
+    * list. LeakSanitizer checks that the rejected body is released. */
+   snprintf(url, sizeof(url), "http://127.0.0.1:%d/missing", srv_port);
+   run_cached_lane(url, 0);
    /* nothing listens there: the fetch fails and an empty list lands */
    run_cached_lane("http://127.0.0.1:1", 0);
    core_updater_list_free_cached();

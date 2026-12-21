@@ -93,7 +93,8 @@ typedef struct core_updater_list_handle
     * nothing reading core_list ever sees it half-built */
    core_updater_list_t* parse_list;
    retro_task_t *http_task;
-   http_transfer_data_t *http_data;
+   char *http_body;
+   size_t http_len;
    enum core_updater_list_status status;
    /* One reference for the task, one for the HTTP callback while a
     * transfer is pushed: a task cancelled mid-transfer retires before
@@ -107,7 +108,7 @@ typedef struct core_updater_list_handle
     * read core info for those alone */
    bool installed_only;
    /* Set by the HTTP callback on the main thread, polled by the
-    * worker: a release store after the payload (http_data,
+    * worker: a release store after the payload (http_body, http_len,
     * http_task_success) and an acquire load before reading it. */
    retro_atomic_int_t http_task_complete;
    bool http_task_success;
@@ -616,18 +617,7 @@ static void cb_task_core_updater_backup(
 static void free_core_updater_list_handle(
       core_updater_list_handle_t *list_handle)
 {
-   if (list_handle->http_data)
-   {
-      /* since we took ownership, we have to destroy it ourself */
-      if (list_handle->http_data->data)
-         free(list_handle->http_data->data);
-      /* the headers list task_http.c attaches is part of that
-       * ownership */
-      free(list_handle->http_data->headers);
-
-      free(list_handle->http_data);
-   }
-
+   free(list_handle->http_body);
    core_updater_list_free(list_handle->parse_list);
 
    free(list_handle);
@@ -655,9 +645,14 @@ static void cb_http_task_core_updater_get_list(
    {
       if ((list_handle = (core_updater_list_handle_t*)transf->user_data))
       {
-         task_set_data(task, NULL); /* going to pass ownership to list_handle */
-
-         list_handle->http_data         = data;
+         /* Take only the successful body. The HTTP task retains
+          * its response and headers through cleanup. */
+         if (ret)
+         {
+            list_handle->http_body = data->data;
+            list_handle->http_len  = data->len;
+            data->data             = NULL;
+         }
          list_handle->http_task_success = ret;
          retro_atomic_store_release_int(&list_handle->http_task_complete, 1);
          task_queue_wake(list_handle->ident);
@@ -771,11 +766,10 @@ static void task_core_updater_get_list_handler(retro_task_t *task)
                 * parse in place; a failed transfer, or one with
                 * nothing in it, publishes an empty list */
                if (     list_handle->http_task_success
-                     && list_handle->http_data
                      && core_updater_list_parse_network_take(
                            list_handle->parse_list,
-                           (char*)list_handle->http_data->data,
-                           list_handle->http_data->len,
+                           list_handle->http_body,
+                           list_handle->http_len,
                            list_handle->installed_only
                               ? CORE_UPDATER_LIST_PARSE_INSTALLED_ONLY
                               : 0))
@@ -783,8 +777,8 @@ static void task_core_updater_get_list_handler(retro_task_t *task)
                else
                   list_handle->status = CORE_UPDATER_LIST_END;
 
-               if (list_handle->http_data)
-                  list_handle->http_data->data = NULL; /* taken */
+               /* The parser consumes its input even on failure. */
+               list_handle->http_body = NULL;
 
                if (!list_handle->http_task_success)
                {
@@ -967,7 +961,6 @@ static void *task_push_get_core_updater_list_captured(
    list_handle->http_task          = NULL;
    retro_atomic_store_release_int(&list_handle->http_task_complete, 0);
    list_handle->http_task_success  = false;
-   list_handle->http_data          = NULL;
    strlcpy(list_handle->dir_libretro, dir_libretro,
          sizeof(list_handle->dir_libretro));
    strlcpy(list_handle->path_libretro_info, path_libretro_info,
