@@ -37,6 +37,8 @@
 #include <stdint.h>
 #include <errno.h>
 #include <sys/ioctl.h>
+#include <sys/epoll.h>
+#include <fcntl.h>
 #include <linux/input.h>
 
 #include <boolean.h>
@@ -54,6 +56,16 @@ static int test_ioctl(int fd, unsigned long req, void *arg)
    struct input_absinfo *abs = (struct input_absinfo*)arg;
    (void)fd;
 
+   if (req == EVIOCGBIT(EV_KEY, KEY_MAX / 8 + 1))
+   {
+      ((uint8_t*)arg)[BTN_TOUCH / 8] |= 1 << (BTN_TOUCH & 7);
+      return 0;
+   }
+   if (req == EVIOCGBIT(EV_ABS, ABS_MAX / 8 + 1))
+   {
+      ((uint8_t*)arg)[0] = (1 << ABS_X) | (1 << ABS_Y);
+      return 0;
+   }
    if (_IOC_TYPE(req) == 'E' && _IOC_NR(req) == 0x0a)
    {
       /* EVIOCGMTSLOTS: the kernel refuses it without MT slots */
@@ -104,7 +116,50 @@ static int test_ioctl(int fd, unsigned long req, void *arg)
 }
 #define ioctl(fd, req, arg) test_ioctl((fd), (unsigned long)(req), (void*)(arg))
 
+static unsigned panel_allocs, panel_resizes, panel_frees, panel_fail_at;
+static bool panel_fail_resize;
+
+static void *panel_calloc(size_t count, size_t size)
+{
+   if (++panel_allocs == panel_fail_at)
+      return NULL;
+   return calloc(count, size);
+}
+
+static void *panel_realloc(void *ptr, size_t size)
+{
+   panel_resizes++;
+   return panel_fail_resize ? NULL : realloc(ptr, size);
+}
+
+static void panel_free(void *ptr)
+{
+   if (ptr)
+      panel_frees++;
+   free(ptr);
+}
+
+static int panel_open(const char *node, int flags)
+{
+   if (!strcmp(node, "denied"))
+   {
+      errno = EACCES;
+      return -1;
+   }
+   return open(node, flags);
+}
+
+#define open panel_open
+#define epoll_ctl(fd, op, device, event) 0
+#define calloc panel_calloc
+#define realloc panel_realloc
+#define free panel_free
 #include "input/drivers/udev_input.c"
+#undef free
+#undef realloc
+#undef calloc
+#undef epoll_ctl
+#undef open
 
 #undef ioctl
 
@@ -379,8 +434,62 @@ static void run(bool extras)
    report(before, "single-touch: the contact is slot 0, positions are from the axis minimum", extras);
 }
 
+static void panel_hotplug(void)
+{
+   udev_input_t *driver = (udev_input_t*)calloc(1, sizeof(*driver));
+   udev_input_device_t *first;
+   unsigned i, denied = 0;
+   CHECK(driver != NULL, "driver allocation failed");
+   if (!driver)
+      return;
+   driver->fd = -1;
+   CHECK(!udev_input_add_device(driver, UDEV_INPUT_TOUCHSCREEN,
+            "denied", udev_handle_touch, &denied) && denied == 1,
+         "denied node was not counted");
+   panel_mt = 1;
+   panel_allocs = panel_resizes = panel_frees = 0;
+   for (i = 0; i < 8; i++)
+      CHECK(udev_input_add_device(driver, UDEV_INPUT_TOUCHSCREEN,
+               "/dev/null", udev_handle_touch, NULL) == 1, "panel %u failed", i);
+   CHECK(panel_allocs == 16 && !panel_resizes,
+         "eight panels used %u allocations and %u resizes", panel_allocs, panel_resizes);
+   if (driver->num_devices != 8)
+   {
+      udev_input_free(driver);
+      return;
+   }
+   first = driver->devices[0];
+   panel_fail_resize = true;
+   panel_frees = 0;
+   CHECK(!udev_input_add_device(driver, UDEV_INPUT_TOUCHSCREEN,
+            "/dev/null", udev_handle_touch, NULL) && driver->num_devices == 8
+         && driver->devices[0] == first && panel_frees == 2,
+         "failed table growth lost a panel or leaked its state");
+   panel_fail_resize = false;
+   panel_fail_at = panel_allocs + 2;
+   CHECK(!udev_input_add_device(driver, UDEV_INPUT_TOUCHSCREEN,
+            "/dev/null", udev_handle_touch, NULL) && driver->num_devices == 8,
+         "registered a panel without slot storage");
+   panel_fail_at = 0;
+   panel_resizes = 0;
+   for (i = 0; i < 9; i++)
+      CHECK(udev_input_add_device(driver, UDEV_INPUT_TOUCHSCREEN,
+               "/dev/null", udev_handle_touch, NULL) == 1, "additional panel %u failed", i);
+   CHECK(panel_resizes == 2 && driver->devices[0] == first,
+         "growth used %u resizes or moved a panel", panel_resizes);
+   strlcpy(first->devnode, "removed", sizeof(first->devnode));
+   panel_frees = 0;
+   udev_input_remove_device(driver, "removed");
+   CHECK(panel_frees == 2 && driver->num_devices == 16,
+         "removal freed %u blocks", panel_frees);
+   panel_frees = 0;
+   udev_input_free(driver);
+   CHECK(panel_frees == 34, "shutdown freed %u blocks", panel_frees);
+}
+
 int main(void)
 {
+   panel_hotplug();
    run(false);
    run(true);
 

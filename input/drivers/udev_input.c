@@ -390,7 +390,7 @@ typedef struct
    udev_input_touch_limits_t info_pressure;
 
    /*
-    * Allocated data block compatible with the following structure:
+    * Borrowed tail of staging, compatible with the following structure:
     * struct input_mt_request_layout {
     *     __u32 code;
     *     __s32 values[info_slots->range];
@@ -554,6 +554,8 @@ typedef struct udev_input
    struct udev *udev;
    struct udev_monitor *monitor;
    udev_input_device_t **devices;
+   udev_input_device_t *local_devices[8];
+   size_t device_capacity;
 
    /* Indices of keyboards in the devices array. Negative values are invalid. */
    int32_t keyboards[MAX_INPUT_DEVICES];
@@ -1387,19 +1389,11 @@ static void udev_destroy_touch_dev(udev_input_device_t *dev)
 
    RARCH_DBG("[udev] Destroying touch device \"%s\"\n", dev->ident);
 
-   if (touch->request_data)
-   {
-       free(touch->request_data);
-       touch->request_data      = NULL;
-       touch->request_data_size = 0;
-   }
-
-   if (touch->staging)
-   {
-       free(touch->staging);
-       touch->staging = NULL;
-   }
-
+   free(touch->staging);
+   touch->staging           = NULL;
+   touch->request_data      = NULL;
+   touch->request_data_size = 0;
+   touch->is_touch_device   = false;
    touch->current_slot = UDEV_INPUT_TOUCH_SLOT_ID_NONE;
 }
 
@@ -1494,7 +1488,14 @@ static void udev_init_touch_dev(udev_input_device_t *dev)
       touch->info_slots.enabled = false;
    }
    else
+   {
+      /* staging_active counts slots in a uint16_t. Check before the
+       * signed range calculation and the allocation below. */
+      if (abs_info.maximum < abs_info.minimum ||
+            (int64_t)abs_info.maximum - abs_info.minimum >= UINT16_MAX)
+         return;
       udev_touch_set_limits_from(&abs_info, &touch->info_slots);
+   }
 
    touch->mt_slots = touch->info_slots.enabled
                   && touch->info_slots.range > 1;
@@ -1569,25 +1570,19 @@ static void udev_init_touch_dev(udev_input_device_t *dev)
    else
       udev_touch_set_limits_from(&abs_info, &touch->info_pressure);
 
-   /* Allocate the data blocks required for state tracking */
-   /* __u32 + __s32[num_slots] */
-   touch->request_data_size = sizeof(int32_t) + sizeof(uint32_t) * touch->info_slots.range;
-   touch->request_data      = calloc(1, touch->request_data_size);
-   if (!touch->request_data)
-   {
-      RARCH_ERR("[udev] Failed to allocate request_data for touch state tracking.\n");
-      udev_destroy_touch_dev(dev);
-      return;
-   }
-
-   touch->staging        = calloc(1, sizeof(*touch->staging) * touch->info_slots.range);
-   touch->staging_active = 0;
+   /* The ioctl borrows the aligned tail of the slot allocation.
+    * Both regions are live together during synchronization. */
+   touch->request_data_size = sizeof(uint32_t) * (1 + touch->info_slots.range);
+   touch->staging = (udev_slot_state_t*)calloc(1,
+         sizeof(*touch->staging) * touch->info_slots.range + touch->request_data_size);
    if (!touch->staging)
    {
-      RARCH_ERR("[udev] Failed to allocate staging for touch state tracking.\n");
+      RARCH_ERR("[udev] Failed to allocate touch state.\n");
       udev_destroy_touch_dev(dev);
       return;
    }
+   touch->request_data = (uint8_t*)(touch->staging + touch->info_slots.range);
+   touch->staging_active = 0;
    for (iii = 0; iii < touch->info_slots.range; ++iii)
       touch->staging[iii].tracking_id = UDEV_INPUT_TOUCH_TRACKING_ID_NONE;
 
@@ -3326,13 +3321,52 @@ static void udev_input_list_keyboards(udev_input_t *udev)
    (void)groups;
 }
 
+static void udev_input_free_device(udev_input_device_t *device)
+{
+#ifdef UDEV_TOUCH_SUPPORT
+   if (device->touch.staging)
+      udev_destroy_touch_dev(device);
+#endif
+   close(device->fd);
+   free(device);
+}
+
+/* Grow only the pointer table. The event queue retains device addresses. */
+static bool udev_input_append_device(udev_input_t *udev,
+      udev_input_device_t *device)
+{
+   if (!udev->devices)
+   {
+      udev->devices         = udev->local_devices;
+      udev->device_capacity = ARRAY_SIZE(udev->local_devices);
+   }
+   if (udev->num_devices == udev->device_capacity)
+   {
+      udev_input_device_t **grown;
+      size_t capacity = udev->device_capacity;
+      bool local = udev->devices == udev->local_devices;
+      if (capacity > (size_t)-1 / sizeof(*grown) / 2)
+         return false;
+      grown = (udev_input_device_t**)realloc(local ? NULL : udev->devices,
+            2 * capacity * sizeof(*grown));
+      if (!grown)
+         return false;
+      if (local)
+         memcpy(grown, udev->local_devices, sizeof(udev->local_devices));
+      udev->devices         = grown;
+      udev->device_capacity = 2 * capacity;
+   }
+   udev->devices[udev->num_devices++] = device;
+   return true;
+}
+
 static int udev_input_add_device(udev_input_t *udev,
-      enum udev_input_dev_type type, const char *devnode, device_handle_cb cb)
+      enum udev_input_dev_type type, const char *devnode, device_handle_cb cb,
+      unsigned *denied)
 {
    unsigned char keycaps[(KEY_MAX / 8) + 1] = {'\0'};
    unsigned char abscaps[(ABS_MAX / 8) + 1] = {'\0'};
    unsigned char relcaps[(REL_MAX / 8) + 1] = {'\0'};
-   udev_input_device_t **tmp                = NULL;
    udev_input_device_t *device              = NULL;
    struct input_absinfo absinfo;
    int fd                                   = -1;
@@ -3344,13 +3378,14 @@ static int udev_input_add_device(udev_input_t *udev,
    struct kevent event;
 #endif
 
-   st.st_dev = 0;
-
-   if (stat(devnode, &st) < 0)
-      goto end;
-
    fd = open(devnode, O_RDONLY | O_NONBLOCK);
    if (fd < 0)
+   {
+      if (denied && errno == EACCES)
+         (*denied)++;
+      return 0;
+   }
+   if (fstat(fd, &st) < 0)
       goto end;
 
    device = (udev_input_device_t*)calloc(1, sizeof(*device));
@@ -3445,8 +3480,9 @@ static int udev_input_add_device(udev_input_t *udev,
       if (touch)
       {
 #ifdef UDEV_TOUCH_SUPPORT
-          udev_init_touch_dev(device);
-          udev_sync_touch(device);
+         udev_init_touch_dev(device);
+         if (device->touch.is_touch_device)
+            udev_sync_touch(device);
 #endif
       }
 
@@ -3454,14 +3490,12 @@ static int udev_input_add_device(udev_input_t *udev,
          goto end;
    }
 
-   tmp = (udev_input_device_t**)realloc(udev->devices,
-         (udev->num_devices + 1) * sizeof(*udev->devices));
-
-   if (!tmp)
+#ifdef UDEV_TOUCH_SUPPORT
+   if (cb == udev_handle_touch && !device->touch.staging)
       goto end;
-
-   tmp[udev->num_devices++] = device;
-   udev->devices            = tmp;
+#endif
+   if (!udev_input_append_device(udev, device))
+      goto end;
 
 #if defined(HAVE_EPOLL)
    event.events             = EPOLLIN;
@@ -3488,10 +3522,10 @@ end:
     * an error */
    if (ret != 1)
    {
-      if (fd >= 0)
-         close(fd);
       if (device)
-         free(device);
+         udev_input_free_device(device);
+      else if (fd >= 0)
+         close(fd);
    }
 
    return ret;
@@ -3526,8 +3560,7 @@ static void udev_input_remove_device(udev_input_t *udev, const char *devnode)
          }
       }
 
-      close(udev->devices[i]->fd);
-      free(udev->devices[i]);
+      udev_input_free_device(udev->devices[i]);
       memmove(udev->devices + i, udev->devices + i + 1,
             (udev->num_devices - (i + 1)) * sizeof(*udev->devices));
       udev->num_devices--;
@@ -3588,7 +3621,7 @@ static void udev_input_handle_hotplug(udev_input_t *udev)
 
    /* Hotplug add */
    if (string_is_equal(action, "add"))
-      udev_input_add_device(udev, dev_type, devnode, cb);
+      udev_input_add_device(udev, dev_type, devnode, cb, NULL);
    /* Hotplug remove */
    else if (string_is_equal(action, "remove"))
       udev_input_remove_device(udev, devnode);
@@ -4106,10 +4139,10 @@ static void udev_input_free(void *data)
 
    for (i = 0; i < udev->num_devices; i++)
    {
-      close(udev->devices[i]->fd);
-      free(udev->devices[i]);
+      udev_input_free_device(udev->devices[i]);
    }
-   free(udev->devices);
+   if (udev->devices != udev->local_devices)
+      free(udev->devices);
 
    if (udev->monitor)
       udev_monitor_unref(udev->monitor);
@@ -4214,29 +4247,13 @@ static bool open_devices(udev_input_t *udev,
 
       /* Get the filename of the /sys entry for the device
        * and create a udev_device object (dev) representing it. */
-      dev     = udev_device_new_from_syspath(udev->udev, name);
+      dev = udev_device_new_from_syspath(udev->udev, name);
+      if (!dev)
+         continue;
       devnode = udev_device_get_devnode(dev);
-
-      if (devnode)
-      {
-         int fd = open(devnode, O_RDONLY | O_NONBLOCK);
-
-         if (fd != -1)
-         {
-            if (udev_input_add_device(udev, type, devnode, cb) == 0)
-               RARCH_DBG("[udev] udev_input_add_device error: %s (%s).\n",
-                     devnode, strerror(errno));
-
-            close(fd);
-         }
-         else
-         {
-            if (errno == EACCES)
-               (*denied)++;
-            RARCH_DBG("[udev] Could not open \"%s\": %s.\n",
-                  devnode, strerror(errno));
-         }
-      }
+      if (devnode && udev_input_add_device(udev, type, devnode, cb, denied) == 0)
+         RARCH_DBG("[udev] udev_input_add_device error: %s (%s).\n",
+               devnode, strerror(errno));
       udev_device_unref(dev);
    }
 
