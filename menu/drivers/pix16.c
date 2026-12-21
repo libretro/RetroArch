@@ -544,10 +544,10 @@ typedef struct
    size_t *arcade_idx;        /* arcade playlists behind one ARCADE tile */
    size_t arcade_count;
    size_t arcade_cap;
-   struct string_list *cnt_files; /* the boot game count, a slice per frame */
+   dir_list_iter_t *cnt_walk; /* the boot game count, a slice per frame */
    RFILE *cnt_fp;
    char *cnt_buf;
-   size_t cnt_idx;
+   size_t cnt_prefix;
    size_t cnt_tail;
    menu_entry_t entry;        /* large: kept off the stack */
    pix16_wiz_t wiz;           /* the Add System wizard */
@@ -9503,10 +9503,46 @@ static const pix16_boot_line_t pix16_boot_lines[] = {
 #define PIX16_CNT_CHUNK     16384
 #define PIX16_CNT_BUDGET_US 2000
 #define PIX16_CNT_KEY       "\"path\""
+/* Keep the directory prefix in front of the read buffer. Between files
+ * the buffer holds the borrowed entry name just long enough to open it. */
+static bool pix16_boot_open_playlist(void *ctx, const char *entry, int type)
+{
+   pix16_t *pix = (pix16_t*)ctx;
+   size_t room = PATH_MAX_LENGTH - pix->cnt_prefix;
+   (void)type;
+   if (strlcpy(pix->cnt_buf + pix->cnt_prefix, entry, room) >= room ||
+         !strncmp(path_basename(pix->cnt_buf), "content_", 8))
+      return true;
+   pix->cnt_fp = filestream_open(pix->cnt_buf, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   pix->cnt_tail = 0;
+   return true;
+}
+
+/* Return to the frame budget check after each directory entry. */
+static bool pix16_boot_one_entry(void *ctx)
+{
+   (void)ctx;
+   return false;
+}
+
+static void pix16_boot_count_free(pix16_t *pix)
+{
+   if (pix->cnt_fp)
+      filestream_close(pix->cnt_fp);
+   dir_list_iter_free(pix->cnt_walk);
+   free(pix->cnt_buf);
+   pix->cnt_fp   = NULL;
+   pix->cnt_walk = NULL;
+   pix->cnt_buf  = NULL;
+   pix->cnt_done = true;
+}
+
 static void pix16_boot_count_step(pix16_t *pix)
 {
    retro_time_t until;
    size_t klen = sizeof(PIX16_CNT_KEY) - 1;
+   char *chunk;
 
    if (pix->cnt_done)
       return;
@@ -9521,19 +9557,33 @@ static void pix16_boot_count_step(pix16_t *pix)
          pix->boot_systems = (int)pix->grid_count;
       }
       if (settings && !string_is_empty(settings->paths.directory_playlist))
-         pix->cnt_files = dir_list_new(settings->paths.directory_playlist,
-               "lpl", false, false, false, false);
-      if (!pix->cnt_files || !pix->cnt_files->size ||
-            !(pix->cnt_buf = (char*)malloc(PIX16_CNT_CHUNK + klen - 1)))
       {
-         if (pix->cnt_files)
-            string_list_free(pix->cnt_files);
-         pix->cnt_files = NULL;
-         pix->cnt_done = true;
+         const char *dir = settings->paths.directory_playlist;
+         size_t len = strlen(dir);
+         bool slash = dir[len - 1] != '/' && dir[len - 1] != '\\';
+         if (len < PATH_MAX_LENGTH)
+            pix->cnt_walk = dir_list_iter_new_sink(dir, "lpl", false, false,
+                  false, pix16_boot_open_playlist, pix);
+         if (pix->cnt_walk)
+         {
+            pix->cnt_prefix = len + slash;
+            pix->cnt_buf = (char*)malloc(pix->cnt_prefix + PIX16_CNT_CHUNK + klen - 1);
+            if (pix->cnt_buf)
+            {
+               memcpy(pix->cnt_buf, dir, len);
+               if (slash)
+                  pix->cnt_buf[len] = '/';
+            }
+         }
+      }
+      if (!pix->cnt_buf)
+      {
+         pix16_boot_count_free(pix);
          return;
       }
    }
 
+   chunk = pix->cnt_buf + pix->cnt_prefix;
    until = cpu_features_get_time_usec() + PIX16_CNT_BUDGET_US;
    do
    {
@@ -9541,25 +9591,16 @@ static void pix16_boot_count_step(pix16_t *pix)
       char *p, *end;
       if (!pix->cnt_fp)
       {
-         const char *f, *b;
-         if (pix->cnt_idx >= pix->cnt_files->size)
+         if (dir_list_iter_step(pix->cnt_walk, pix16_boot_one_entry, NULL) != 0)
          {
             pix->cnt_done = true;
             break;
          }
-         f = pix->cnt_files->elems[pix->cnt_idx++].data;
-         b = path_basename(f);
-         /* History and Favorites are not a system's games */
-         if (!b || !strncmp(b, "content_", 8))
-            continue;
-         pix->cnt_fp   = filestream_open(f, RETRO_VFS_FILE_ACCESS_READ,
-               RETRO_VFS_FILE_ACCESS_HINT_NONE);
-         pix->cnt_tail = 0;
          continue;
       }
       /* the last few bytes of the previous chunk come first, so a key
        * split between two reads is still found */
-      n = filestream_read(pix->cnt_fp, pix->cnt_buf + pix->cnt_tail,
+      n = filestream_read(pix->cnt_fp, chunk + pix->cnt_tail,
             PIX16_CNT_CHUNK);
       if (n <= 0)
       {
@@ -9567,38 +9608,20 @@ static void pix16_boot_count_step(pix16_t *pix)
          pix->cnt_fp = NULL;
          continue;
       }
-      end = pix->cnt_buf + pix->cnt_tail + n;
-      for (p = pix->cnt_buf; (size_t)(end - p) >= klen; p++)
+      end = chunk + pix->cnt_tail + n;
+      for (p = chunk; (size_t)(end - p) >= klen; p++)
          if (*p == '"' && !memcmp(p, PIX16_CNT_KEY, klen))
          {
             pix->boot_games++;
             p += klen - 1;
          }
-      pix->cnt_tail = (size_t)(end - pix->cnt_buf) < klen - 1
-            ? (size_t)(end - pix->cnt_buf) : klen - 1;
-      memmove(pix->cnt_buf, end - pix->cnt_tail, pix->cnt_tail);
+      pix->cnt_tail = (size_t)(end - chunk) < klen - 1
+            ? (size_t)(end - chunk) : klen - 1;
+      memmove(chunk, end - pix->cnt_tail, pix->cnt_tail);
    } while (cpu_features_get_time_usec() < until);
 
    if (pix->cnt_done)
-   {
-      string_list_free(pix->cnt_files);
-      pix->cnt_files = NULL;
-      free(pix->cnt_buf);
-      pix->cnt_buf = NULL;
-   }
-}
-
-static void pix16_boot_count_free(pix16_t *pix)
-{
-   if (pix->cnt_fp)
-      filestream_close(pix->cnt_fp);
-   if (pix->cnt_files)
-      string_list_free(pix->cnt_files);
-   free(pix->cnt_buf);
-   pix->cnt_fp    = NULL;
-   pix->cnt_files = NULL;
-   pix->cnt_buf   = NULL;
-   pix->cnt_done  = true;
+      pix16_boot_count_free(pix);
 }
 
 /* The text of BIOS line i */
