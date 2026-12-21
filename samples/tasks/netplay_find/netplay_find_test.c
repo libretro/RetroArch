@@ -312,9 +312,11 @@ static unsigned run_search(const struct string_list *playlists,
       string_list_append(data->playlists, playlists->elems[i].data, attr);
    if (extensions)
    {
-      data->extensions = string_list_new();
+      size_t bytes = 1;
       for (i = 0; i < extensions->size; i++)
-         string_list_append(data->extensions, extensions->elems[i].data, attr);
+         bytes += strlen(extensions->elems[i].data) + 1;
+      data->extensions = (char*)calloc(bytes, 1);
+      string_list_join_concat(data->extensions, bytes, extensions, "|");
    }
    data->crc = crc;
    strlcpy(data->content,   content,   sizeof(data->content));

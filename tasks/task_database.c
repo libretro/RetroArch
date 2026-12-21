@@ -365,7 +365,7 @@ typedef struct database_state_handle
    /* The extensions of the cores claiming each database, resolved
     * from core info when the scan starts, or NULL when no core
     * claims it. The per-file test is then one lookup in that list. */
-   struct string_list **claim_exts;
+   char **claim_exts;
    /* Bytes of index the scan may still allocate.  Indexes are held
     * for the whole scan, so without a ceiling a large database set
     * costs tens of megabytes.  See task_database_index_budget(). */
@@ -3216,7 +3216,7 @@ static enum scan_verdict task_database_matched(manual_scan_handle_t *_db,
             db_state->setfp_index[db_state->list_index];
          database_info_serial_index_t *si =
             db_state->serial_index[db_state->list_index];
-         struct string_list           *ce =
+         char                         *ce =
             db_state->claim_exts[db_state->list_index];
 
          memmove(&db_state->crc_index[1],
@@ -3319,7 +3319,7 @@ static bool task_database_state_alloc_arrays(
       calloc(count, sizeof(*db_state->serial_index));
    db_state->setfp_index = (database_info_crc_index_t**)
       calloc(count, sizeof(*db_state->setfp_index));
-   db_state->claim_exts = (struct string_list**)
+   db_state->claim_exts = (char**)
       calloc(count, sizeof(*db_state->claim_exts));
    db_state->index_budget = task_database_index_budget();
 
@@ -3485,7 +3485,7 @@ static bool task_database_fill_db_min_max(database_state_handle_t *db_state,
 static bool task_database_claimed(database_state_handle_t *db_state,
       const char *ext, bool member)
 {
-   return string_list_find_elem(
+   return core_info_has_token(
             db_state->claim_exts[db_state->list_index], ext)
       && (   member
           || !(db_state->flags[db_state->list_index]
@@ -3551,7 +3551,7 @@ static bool task_database_opens_archive_ext(manual_scan_handle_t *_db,
    if (_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
       return true;
    return !(db_state->flags[i] & DB_STATE_FLAG_ARCHIVE_MEMBER)
-      && string_list_find_elem(db_state->claim_exts[i], ext);
+      && core_info_has_token(db_state->claim_exts[i], ext);
 }
 
 /* Every member is looked up when the scan looks inside archives, as
@@ -3630,10 +3630,10 @@ static bool task_database_member_gate(manual_scan_handle_t *_db,
    if (mb->ext_state == SCAN_EXT_FIRST)
    {
       if (*first_claim < 0)
-         *first_claim = string_list_find_elem(db_state->claim_exts[i], ext) != 0;
+         *first_claim = core_info_has_token(db_state->claim_exts[i], ext) != 0;
       return *first_claim != 0;
    }
-   return string_list_find_elem(db_state->claim_exts[i], ext) != 0;
+   return core_info_has_token(db_state->claim_exts[i], ext) != 0;
 }
 
 /* @rom_name names the archive @path: an archive name whose name less
@@ -3704,7 +3704,7 @@ static enum scan_verdict task_database_iterate_every(
     * the scan explicitly ignores core matching. */
    if (   !rdb || !*rdb
        || (   !(_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
-           && (!db_state->claim_exts[i] || !db_state->claim_exts[i]->size)))
+           && !db_state->claim_exts[i]))
    {
       db_state->member_next = 0;
       return database_info_list_iterate_next(db_state);
@@ -3717,7 +3717,7 @@ static enum scan_verdict task_database_iterate_every(
    {
       if (   !m->first_ext_used
           || (   !(_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
-              && !string_list_find_elem(db_state->claim_exts[i], m->first_ext)))
+              && !core_info_has_token(db_state->claim_exts[i], m->first_ext)))
       {
          db_state->member_next = 0;
          return database_info_list_iterate_next(db_state);
@@ -4948,7 +4948,7 @@ static bool task_database_none_claims(manual_scan_handle_t *_db,
       return false;
    ext = path_get_extension(name);
    for (i = 0; i < db_state->list->size; i++)
-      if (   string_list_find_elem(db_state->claim_exts[i], ext)
+      if (   core_info_has_token(db_state->claim_exts[i], ext)
           && !(db_state->flags[i] & DB_STATE_FLAG_ARCHIVE_MEMBER))
          return false;
    return true;
@@ -5691,7 +5691,7 @@ static void free_manual_content_scan_handle(manual_scan_handle_t *manual_scan)
          {
             size_t ce;
             for (ce = 0; ce < db_count; ce++)
-               string_list_free(dbstate->claim_exts[ce]);
+               free(dbstate->claim_exts[ce]);
             free(dbstate->claim_exts);
             dbstate->claim_exts = NULL;
          }

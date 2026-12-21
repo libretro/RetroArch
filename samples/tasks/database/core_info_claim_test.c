@@ -112,18 +112,18 @@ static void list_up(void)
 static void claim_once(void)
 {
    bool member              = false;
-   struct string_list *exts = core_info_database_claim(
+   char *exts = core_info_database_claim(
          "/db/Test Alpha.rdb", &member);
    retro_atomic_fetch_add_int(&g_claims, 1);
    if (!exts)
       return;
-   if (     exts->size == 2
-         && string_list_find_elem(exts, "bin")
-         && string_list_find_elem(exts, "cue"))
+   if (     strlen(exts) == sizeof("bin|cue") - 1
+         && core_info_has_token(exts, "bin")
+         && core_info_has_token(exts, "cue"))
       retro_atomic_fetch_add_int(&g_whole, 1);
    else
       retro_atomic_fetch_add_int(&g_bad, 1);
-   string_list_free(exts);
+   free(exts);
 }
 
 #ifdef HAVE_THREADS

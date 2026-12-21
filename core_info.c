@@ -287,7 +287,6 @@ static bool CCJSONObjectMemberHandler(void *context,
                            && !memcmp(pValue, "supported_extensions", sizeof("supported_extensions") - 1))
                      {
                         pCtx->current_string_val      = &pCtx->core_info->supported_extensions;
-                        pCtx->current_string_list_val = &pCtx->core_info->supported_extensions_list;
                      }
                      else if (len == sizeof("supports_no_game") - 1
                            && !memcmp(pValue, "supports_no_game", sizeof("supports_no_game") - 1))
@@ -597,9 +596,6 @@ static void core_info_transfer(core_info_t *src, core_info_t *dst)
 
    dst->note_list                 = src->note_list;
    src->note_list                 = NULL;
-
-   dst->supported_extensions_list = src->supported_extensions_list;
-   src->supported_extensions_list = NULL;
 
    dst->firmware                  = src->firmware;
    dst->firmware_count            = src->firmware_count;
@@ -1374,18 +1370,11 @@ static core_path_list_t *core_info_path_list_new(const char *core_dir,
    size_t i, _len;
    char exts[32];
    core_path_list_t *path_list       = NULL;
-   struct string_list *core_ext_list = NULL;
    bool dir_list_ok                  = false;
    if (!core_exts || !*core_exts)
       return NULL;
    if (!(path_list = (core_path_list_t*)calloc(1, sizeof(*path_list))))
       return NULL;
-   if (!(core_ext_list = string_split_packed(core_exts, "|")))
-   {
-      core_info_path_list_free(path_list);
-      return NULL;
-   }
-
    /* Allocate list containers */
    path_list->dir_list               = string_list_new();
    path_list->core_list              = (core_file_path_list_t*)
@@ -1466,7 +1455,7 @@ static core_path_list_t *core_info_path_list_new(const char *core_dir,
 
       /* Check whether this is a core, lock or
        * 'standalone exempt' file */
-      if (string_list_find_elem(core_ext_list, file_ext))
+      if (core_info_has_token(core_exts, file_ext))
       {
          path_list->core_list->list[
                path_list->core_list->size].filename = filename;
@@ -1495,11 +1484,9 @@ static core_path_list_t *core_info_path_list_new(const char *core_dir,
 #endif
    }
 
-   string_list_free(core_ext_list);
    return path_list;
 
 error:
-   string_list_free(core_ext_list);
    core_info_path_list_free(path_list);
    return NULL;
 }
@@ -1697,13 +1684,6 @@ static void core_info_parse_config_file(
    info->system_manufacturer = config_take_string(conf, "manufacturer");
 
    info->supported_extensions = config_take_string(conf, "supported_extensions");
-
-   if (info->supported_extensions)
-   {
-
-      info->supported_extensions_list =
-            string_split_packed(info->supported_extensions, "|");
-   }
 
    info->authors = config_take_string(conf, "authors");
 
@@ -2025,7 +2005,6 @@ static void core_info_free(core_info_t* info)
    free(info->notes);
    free(info->required_hw_api);
    free(info->description);
-   string_list_free(info->supported_extensions_list);
    string_list_free(info->note_list);
    string_list_free(info->databases_list);
 
@@ -2311,13 +2290,26 @@ static bool core_info_does_support_any_file(const core_info_t *core,
       const struct string_list *list)
 {
    size_t i;
-   if (!list || !core || !core->supported_extensions_list)
+   if (!list || !core || !core->supported_extensions)
       return false;
 
    for (i = 0; i < list->size; i++)
-      if (string_list_find_elem_prefix(core->supported_extensions_list,
-               ".", path_get_extension(list->elems[i].data)))
-         return true;
+   {
+      const char *ext = path_get_extension(list->elems[i].data);
+      const char *cursor = core->supported_extensions;
+      const char *token;
+      size_t len;
+      size_t ext_len = strlen(ext);
+      while ((token = core_info_next_token(&cursor, &len)))
+      {
+         if (core_info_equal_token(token, len, ext, ext_len))
+            return true;
+         /* The dotted lookup historically used a 255-byte buffer. */
+         if (*token == '.' && core_info_equal_token(token + 1, len - 1,
+                  ext, ext_len > 253 ? 253 : ext_len))
+            return true;
+      }
+   }
    return false;
 }
 #endif
@@ -2326,16 +2318,16 @@ static bool core_info_does_support_file(
       const core_info_t *core, const char *path)
 {
    const char *ext;
-   if (!core || !core->supported_extensions_list)
+   if (!core || !core->supported_extensions)
       return false;
    if (!path || !*path)
       return false;
    ext = strrchr(path, '.');
    if (!ext)
-      return string_list_find_elem(core->supported_extensions_list, "/");
+      return core_info_has_token(core->supported_extensions, "/");
    if (!ext[1])
       return false;
-   return string_list_find_elem(core->supported_extensions_list, ext + 1);
+   return core_info_has_token(core->supported_extensions, ext + 1);
 }
 
 /* Orders the supported and unsupported halves of a partitioned
@@ -2730,11 +2722,11 @@ bool core_info_core_file_id_is_equal(const char *core_path_a,
    return !strcmp(core_file_id_a, core_file_id_b);
 }
 
-struct string_list *core_info_database_claim(
+char *core_info_database_claim(
       const char *database_path, bool *match_archive_member)
 {
-   union string_list_elem_attr attr;
-   struct string_list *exts      = NULL;
+   char *exts = NULL;
+   size_t used = 0;
    char *database                = NULL;
    const char *new_path          = path_basename_nocompression(
          database_path);
@@ -2749,7 +2741,6 @@ struct string_list *core_info_database_claim(
    if (!(database = strdup(new_path)))
       return NULL;
    path_remove_extension(database);
-   attr.i                        = 0;
 
    /* On a task thread, while the main thread may take the list down. */
 #ifdef CORE_INFO_LOCK_FREE
@@ -2766,10 +2757,10 @@ struct string_list *core_info_database_claim(
 
       for (i = 0; i < list->count; i++)
       {
-         size_t j;
          const core_info_t *info = &list->list[i];
-         const struct string_list *core_exts =
-            info->supported_extensions_list;
+         const char *cursor = info->supported_extensions;
+         const char *token;
+         size_t len;
 
          if (!string_list_find_elem(info->databases_list, database))
             continue;
@@ -2777,17 +2768,31 @@ struct string_list *core_info_database_claim(
          if (info->flags & CORE_INFO_FLAG_DATABASE_MATCH_ARCHIVE_MEMBER)
             *match_archive_member = true;
 
-         if (!core_exts || !core_exts->size)
-            continue;
-
-         if (!exts && !(exts = string_list_new()))
-            break;
-
-         for (j = 0; j < core_exts->size; j++)
-            if (!string_list_find_elem(exts, core_exts->elems[j].data))
-               string_list_append(exts, core_exts->elems[j].data, attr);
+         if (cursor && *cursor)
+         {
+            size_t bytes = strlen(cursor);
+            char *grown;
+            if (used > SIZE_MAX - 2 || bytes > SIZE_MAX - used - 2)
+               goto done;
+            grown = (char*)realloc(exts, used + bytes + 2);
+            if (!grown)
+               goto done;
+            exts = grown;
+            exts[used] = '\0';
+         }
+         while ((token = core_info_next_token(&cursor, &len)))
+         {
+            if (core_info_has_token_n(exts, token, len))
+               continue;
+            if (used)
+               exts[used++] = '|';
+            memcpy(exts + used, token, len);
+            used += len;
+            exts[used] = '\0';
+         }
       }
    }
+done:
 #ifdef CORE_INFO_LOCK_FREE
    retro_retire_leave(&core_info_retire, core_info_retired_free);
 #else
@@ -2795,6 +2800,11 @@ struct string_list *core_info_database_claim(
 #endif
 
    free(database);
+   if (!used)
+   {
+      free(exts);
+      return NULL;
+   }
    return exts;
 }
 

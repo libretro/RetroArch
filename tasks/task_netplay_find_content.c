@@ -100,7 +100,7 @@ struct netplay_crc_scan_data
    bool find_with_extension;
    playlist_config_t playlist_config;
    struct string_list *playlists;
-   struct string_list *extensions;
+   char *extensions;
    uint32_t crc;
    char content[NETPLAY_HOST_LONGSTR_LEN];
    char subsystem[NETPLAY_HOST_LONGSTR_LEN];
@@ -155,11 +155,11 @@ static void netplay_find_entry(struct netplay_crc_scan_data *data,
 
    if (data->find_names_found >= data->find_names.size)
       return;
-   if (data->extensions && data->extensions->size > 0)
+   if (data->extensions && data->extensions[strspn(data->extensions, "|")])
    {
       const char *extension = path_get_extension(entry->path);
       if (     (!extension || !*extension)
-            || !string_list_find_elem(data->extensions, extension))
+            || !core_info_has_token(data->extensions, extension))
          return;
    }
    if (!data->find_with_extension)
@@ -347,7 +347,7 @@ static void task_netplay_crc_scan_handler(retro_task_t *task)
          {
             if (string_is_equal_case_insensitive(
                      data->current.content, data->content)
-                  && string_list_find_elem(
+                  && core_info_has_token(
                      data->extensions, data->current.extension))
             {
                RARCH_LOG("[Lobby] Filename match with currently loaded content.\n");
@@ -874,7 +874,7 @@ static void task_netplay_crc_scan_cleanup(retro_task_t *task)
 
    string_list_free(data->current.subsystem_content);
    string_list_free(data->playlists);
-   string_list_free(data->extensions);
+   free(data->extensions);
 
    free(data);
 
@@ -922,9 +922,9 @@ bool task_push_netplay_crc_scan(uint32_t crc, const char *content,
       {
          strlcpy(data->core, coreinfo->path, sizeof(data->core));
 
-         if (coreinfo->supported_extensions_list)
+         if (coreinfo->supported_extensions)
             data->extensions =
-               string_list_clone(coreinfo->supported_extensions_list);
+               strdup(coreinfo->supported_extensions);
 
          break;
       }
