@@ -595,7 +595,10 @@ static int add_adapter(void *data, struct libusb_device *dev)
       for (i = 0; i < ARRAY_SIZE(adapter->short_busy); i++)
          retro_atomic_int_init(&adapter->short_busy[i], 0);
    }
-   retro_atomic_int_init(&adapter->out_busy, 0);
+   /* A handler may queue commands during init. Hold the sender
+    * until the interface is claimed and the first read is live. */
+   adapter->hid = hid;
+   retro_atomic_int_init(&adapter->out_busy, 1);
    retro_atomic_int_init(&adapter->queued_bytes, 0);
    retro_atomic_int_init(&adapter->sender_gate, 0);
 
@@ -604,16 +607,6 @@ static int add_adapter(void *data, struct libusb_device *dev)
          || !adapter->name[0])
       goto error;
    device_name = (const char*)adapter->name;
-
-   adapter->in_transfer = libusb_alloc_transfer(0);
-   if (ep.endpoint_out)
-      adapter->out_transfer = libusb_alloc_transfer(0);
-
-   if (!adapter->in_transfer || (ep.endpoint_out && !adapter->out_transfer))
-   {
-      RARCH_ERR("[libusb] Error allocating transfers.\n");
-      goto error;
-   }
 
    adapter->slot = pad_connection_pad_init(hid->slots,
          device_name, desc.idVendor, desc.idProduct,
@@ -630,6 +623,16 @@ static int add_adapter(void *data, struct libusb_device *dev)
    }
 
    RARCH_LOG("[libusb] Interface found: \"%s\".\n", adapter->name);
+
+   adapter->in_transfer = libusb_alloc_transfer(0);
+   if (ep.endpoint_out)
+      adapter->out_transfer = libusb_alloc_transfer(0);
+
+   if (!adapter->in_transfer || (ep.endpoint_out && !adapter->out_transfer))
+   {
+      RARCH_ERR("[libusb] Error allocating transfers.\n");
+      goto error;
+   }
 
    if (libusb_kernel_driver_active(adapter->handle, 0) == 1
          && libusb_detach_kernel_driver(adapter->handle, 0))
@@ -649,11 +652,6 @@ static int add_adapter(void *data, struct libusb_device *dev)
    RARCH_LOG("[libusb] Device 0x%p attached (VID/PID: %04x:%04x).\n",
          adapter->device, desc.idVendor, desc.idProduct);
 
-   libusb_hid_device_add_autodetect(adapter->slot,
-         device_name, libusb_hid.ident, desc.idVendor, desc.idProduct);
-
-   adapter->hid = hid;
-
    libusb_fill_interrupt_transfer(adapter->in_transfer, adapter->handle,
          (unsigned char)ep.endpoint_in, (unsigned char*)(adapter + 1) + command_bytes,
          ep.endpoint_in_max_size, libusb_adapter_in_cb, adapter, 0);
@@ -666,11 +664,15 @@ static int add_adapter(void *data, struct libusb_device *dev)
 
    adapter->next = hid->active;
    hid->active   = adapter;
+   libusb_adapter_send_next(adapter);
+
+   libusb_hid_device_add_autodetect(adapter->slot,
+         device_name, libusb_hid.ident, desc.idVendor, desc.idProduct);
 
    return 0;
 
 error:
-   /* Nothing is in flight: the read is the last thing started. */
+   /* Startup commands are still queued, with no transfer in flight. */
    if (adapter->slot >= 0 && hid->slots)
       pad_connection_pad_deinit(&hid->slots[adapter->slot], adapter->slot);
    libusb_adapter_destroy(adapter);
