@@ -83,6 +83,11 @@ static float recalc_step_based_on_length_of_action(rarch_setting_t *setting)
 #undef MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM
 #define MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,label,type,empty) \
    ((void)(list),(void)(type),(void)(empty),add_row(label))
+static bool picker_row(file_list_t *list, enum msg_hash_enums id)
+{
+   assert(0 && "unexpected color picker on recording page");
+   return false;
+}
 #include "menu_fragment.c"
 
 static void select_driver(const char *ident)
@@ -94,13 +99,14 @@ static void select_driver(const char *ident)
 }
 static void check_native(const char *ident, bool streaming)
 {
-   unsigned offered[6];
+   unsigned offered[STREAMING_MODE_CUSTOM + 1];
    select_driver(ident);
    test_settings.bools.quick_menu_show_start_streaming = true;
    assert(quick_stream_offered() == streaming);
-   assert(dropdown_modes(offered) == (streaming ? ARRAY_SIZE(native_modes) : 0u));
+   assert(dropdown_modes(offered, false) == (streaming ? ARRAY_SIZE(native_modes) : 0u));
    if (streaming)
       assert(!memcmp(offered,native_modes,sizeof(native_modes)));
+   assert(dropdown_modes(offered, true) == STREAMING_MODE_CUSTOM + 1);
    assert(has_row(MENU_ENUM_LABEL_RECORD_CONFIG));
    assert(has_row(MENU_ENUM_LABEL_VIDEO_GPU_RECORD));
    assert(has_row(MENU_ENUM_LABEL_VIDEO_RECORD_ALLOW_FRAME_DROP));
@@ -164,7 +170,7 @@ int main(void)
    assert(has_row(MENU_ENUM_LABEL_UDP_STREAM_PORT));
    assert(has_row(MENU_ENUM_LABEL_VIDEO_STREAM_QUALITY));
    assert(has_row(MENU_ENUM_LABEL_STREAMING_TITLE));
-   assert(quick_stream_offered() && dropdown_modes(offered) == 6);
+   assert(quick_stream_offered() && dropdown_modes(offered, false) == 6);
    assert(offered[4] == STREAMING_MODE_LOCAL);
    test_settings.bools.quick_menu_show_start_streaming = false;
    assert(!quick_stream_offered());
