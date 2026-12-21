@@ -27,6 +27,7 @@
 #include <formats/rjson.h>
 #include <formats/rjson_stream.h>
 #include <lists/dir_list.h>
+#include <array/rbuf.h>
 #include <file/archive_file.h>
 
 #ifdef HAVE_CONFIG_H
@@ -1293,35 +1294,26 @@ bool core_info_cache_force_refresh(const char *path_info)
 
 typedef struct
 {
-   const char *filename;
-   char **owner; /* the dir_list slot holding the path, handed over */
-} core_file_path_t;
-
-typedef struct
-{
-   core_file_path_t *list;
-   size_t size;
-} core_file_path_list_t;
-
-typedef struct
-{
-   const char *filename;
+   char *filename;
    uint32_t hash;
 } core_aux_file_path_t;
 
 typedef struct
 {
-   core_aux_file_path_t *list;
-   size_t size;
-} core_aux_file_path_list_t;
-
-typedef struct
-{
-   struct string_list *dir_list;
-   core_file_path_list_t *core_list;
-   core_aux_file_path_list_t *lock_list;
-   core_aux_file_path_list_t *standalone_exempt_list;
+   char **cores;
+   core_aux_file_path_t *locks;
+   core_aux_file_path_t *exempt;
 } core_path_list_t;
+
+struct core_directory_walk
+{
+   core_path_list_t *paths;
+   const char *dir;
+   size_t dir_len;
+   const char *extensions;
+   const char *filter;
+   bool hidden;
+};
 
 static uint32_t core_info_hash_string(const char *str)
 {
@@ -1334,172 +1326,139 @@ static uint32_t core_info_hash_string(const char *str)
 
 static void core_info_path_list_free(core_path_list_t *path_list)
 {
+   size_t i;
    if (!path_list)
       return;
-
-   if (path_list->core_list)
-   {
-      if (path_list->core_list->list)
-         free(path_list->core_list->list);
-      free(path_list->core_list);
-   }
-
-   if (path_list->lock_list)
-   {
-      if (path_list->lock_list->list)
-         free(path_list->lock_list->list);
-      free(path_list->lock_list);
-   }
-
-   if (path_list->standalone_exempt_list)
-   {
-      if (path_list->standalone_exempt_list->list)
-         free(path_list->standalone_exempt_list->list);
-      free(path_list->standalone_exempt_list);
-   }
-
-   if (path_list->dir_list)
-      string_list_free(path_list->dir_list);
-
+   for (i = 0; i < RBUF_LEN(path_list->cores); i++)
+      free(path_list->cores[i]);
+   for (i = 0; i < RBUF_LEN(path_list->locks); i++)
+      free(path_list->locks[i].filename);
+   for (i = 0; i < RBUF_LEN(path_list->exempt); i++)
+      free(path_list->exempt[i].filename);
+   RBUF_FREE(path_list->cores);
+   RBUF_FREE(path_list->locks);
+   RBUF_FREE(path_list->exempt);
    free(path_list);
 }
+
+static bool core_info_collect_name(void *ctx, const char *name, int type)
+{
+   struct core_directory_walk *walk = (struct core_directory_walk*)ctx;
+   core_path_list_t *paths = walk->paths;
+   const char *ext = path_get_extension(name);
+   size_t prefix = walk->dir_len;
+   size_t len = strlen(name);
+   bool slash = prefix && walk->dir[prefix - 1] != '/'
+         && walk->dir[prefix - 1] != '\\';
+   (void)type;
+   if (len + slash >= PATH_MAX_LENGTH - prefix)
+      return true;
+   if (core_info_has_token(walk->extensions, ext))
+   {
+      char *path;
+      if (!RBUF_TRYFIT(paths->cores, RBUF_LEN(paths->cores) + 1))
+         return false;
+      path = (char*)malloc(prefix + slash + len + 1);
+      if (!path)
+         return false;
+      memcpy(path, walk->dir, prefix);
+      if (slash)
+         path[prefix++] = '/';
+      memcpy(path + prefix, name, len + 1);
+      RBUF_PUSH(paths->cores, path);
+   }
+   else
+   {
+      core_aux_file_path_t **items;
+      core_aux_file_path_t item;
+      if (string_is_equal(ext, FILE_PATH_LOCK_EXTENSION_NO_DOT))
+         items = &paths->locks;
+#if defined(HAVE_DYNAMIC)
+      else if (string_is_equal(ext, FILE_PATH_STANDALONE_EXEMPT_EXTENSION_NO_DOT))
+         items = &paths->exempt;
+#endif
+      else
+         return true;
+      if (!RBUF_TRYFIT(*items, RBUF_LEN(*items) + 1))
+         return false;
+      if (!(item.filename = strdup(name)))
+         return false;
+      item.hash = core_info_hash_string(name);
+      RBUF_PUSH(*items, item);
+   }
+   return true;
+}
+
+static bool core_info_walk_directory(const char *dir, void *ctx)
+{
+   struct core_directory_walk *walk = (struct core_directory_walk*)ctx;
+   dir_list_iter_t *iter;
+   int result;
+   walk->dir = dir;
+   walk->dir_len = strlen(dir);
+   if (walk->dir_len >= PATH_MAX_LENGTH)
+      return false;
+   iter = dir_list_iter_new_sink(dir, walk->filter, false, walk->hidden,
+         false, core_info_collect_name, walk);
+   if (!iter)
+      return false;
+   result = dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   return result == 1;
+}
+
+#if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
+static void core_info_walk_package(const char *dir, void *ctx)
+{
+   core_info_walk_directory(dir, ctx);
+}
+#endif
 
 static core_path_list_t *core_info_path_list_new(const char *core_dir,
       const char *core_exts, bool show_hidden_files)
 {
-   size_t i, _len;
-   char exts[32];
-   core_path_list_t *path_list       = NULL;
-   bool dir_list_ok                  = false;
-   if (!core_exts || !*core_exts)
+   struct core_directory_walk walk;
+   char filter[32];
+   size_t len;
+   if (string_is_empty(core_exts) || !core_dir)
       return NULL;
-   if (!(path_list = (core_path_list_t*)calloc(1, sizeof(*path_list))))
-      return NULL;
-   /* Allocate list containers */
-   path_list->dir_list               = string_list_new();
-   path_list->core_list              = (core_file_path_list_t*)
-         calloc(1, sizeof(*path_list->core_list));
-   path_list->lock_list              = (core_aux_file_path_list_t*)
-         calloc(1, sizeof(*path_list->lock_list));
-   path_list->standalone_exempt_list = (core_aux_file_path_list_t*)
-         calloc(1, sizeof(*path_list->standalone_exempt_list));
-
-   if (   !path_list->dir_list
-       || !path_list->core_list
-       || !path_list->lock_list
-       || !path_list->standalone_exempt_list)
-      goto error;
-
-   /* Get list of file extensions to include
-    * > core + lock */
-   _len = strlcpy(exts, core_exts, sizeof(exts));
-#if defined(HAVE_DYNAMIC)
-   /* > 'standalone exempt' */
-   strlcpy_lit(exts + _len, "|lck|lsae", sizeof(exts) - _len);
+   len = strlcpy(filter, core_exts, sizeof(filter));
+   if (len < sizeof(filter))
+   {
+#ifdef HAVE_DYNAMIC
+      strlcpy_lit(filter + len, "|lck|lsae", sizeof(filter) - len);
 #else
-   strlcpy_lit(exts + _len, "|lck",      sizeof(exts) - _len);
+      strlcpy_lit(filter + len, "|lck", sizeof(filter) - len);
 #endif
-
-   /* Fetch core directory listing */
-   dir_list_ok = dir_list_append(path_list->dir_list,
-         core_dir, exts, false, show_hidden_files, false, false);
-
+   }
+   walk.filter = filter;
+   walk.extensions = core_exts;
+   walk.hidden = show_hidden_files;
+   walk.paths = (core_path_list_t*)calloc(1, sizeof(*walk.paths));
+   if (!walk.paths)
+      return NULL;
 #if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
-   {
-      /* UWP: browse the optional packages for additional cores */
-      struct string_list core_packages = {0};
-
-      if (string_list_initialize(&core_packages))
-      {
-         uwp_fill_installed_core_packages(&core_packages);
-         for (i = 0; i < core_packages.size; i++)
-            dir_list_append(path_list->dir_list,
-                  core_packages.elems[i].data, exts, false,
-                        show_hidden_files, false, false);
-         string_list_deinitialize(&core_packages);
-      }
-   }
+   core_info_walk_directory(core_dir, &walk);
+   uwp_visit_core_packages(core_info_walk_package, &walk);
 #else
-   /* Keep the old 'directory not found' behaviour */
-   if (!dir_list_ok)
-      goto error;
-#endif
-
-   /* Allocate sub lists */
-   path_list->core_list->list              = (core_file_path_t*)
-         malloc(path_list->dir_list->size *
-               sizeof(*path_list->core_list->list));
-   path_list->lock_list->list              = (core_aux_file_path_t*)
-         malloc(path_list->dir_list->size *
-               sizeof(*path_list->lock_list->list));
-   path_list->standalone_exempt_list->list = (core_aux_file_path_t*)
-         malloc(path_list->dir_list->size *
-               sizeof(*path_list->standalone_exempt_list->list));
-
-   if (   !path_list->core_list->list
-       || !path_list->lock_list->list
-       || !path_list->standalone_exempt_list->list)
-      goto error;
-
-   /* Parse directory listing */
-   for (i = 0; i < path_list->dir_list->size; i++)
+   if (!core_info_walk_directory(core_dir, &walk))
    {
-      const char *file_path = path_list->dir_list->elems[i].data;
-      const char *filename  = NULL;
-      const char *file_ext  = NULL;
-
-      if (   (!file_path || !*file_path)
-          || !(filename = path_basename_nocompression(file_path))
-          || !(file_ext = path_get_extension(filename)))
-         continue;
-
-      /* Check whether this is a core, lock or
-       * 'standalone exempt' file */
-      if (core_info_has_token(core_exts, file_ext))
-      {
-         path_list->core_list->list[
-               path_list->core_list->size].filename = filename;
-         path_list->core_list->list[
-               path_list->core_list->size].owner    =
-               &path_list->dir_list->elems[i].data;
-         path_list->core_list->size++;
-      }
-      else if (memcmp(file_ext, FILE_PATH_LOCK_EXTENSION_NO_DOT, sizeof(FILE_PATH_LOCK_EXTENSION_NO_DOT)) == 0)
-      {
-         path_list->lock_list->list[
-               path_list->lock_list->size].filename = filename;
-         path_list->lock_list->list[
-               path_list->lock_list->size].hash     = core_info_hash_string(filename);
-         path_list->lock_list->size++;
-      }
-#if defined(HAVE_DYNAMIC)
-      else if (memcmp(file_ext, FILE_PATH_STANDALONE_EXEMPT_EXTENSION_NO_DOT, sizeof(FILE_PATH_STANDALONE_EXEMPT_EXTENSION_NO_DOT) - 1) == 0)
-      {
-         path_list->standalone_exempt_list->list[
-               path_list->standalone_exempt_list->size].filename = filename;
-         path_list->standalone_exempt_list->list[
-               path_list->standalone_exempt_list->size].hash     = core_info_hash_string(filename);
-         path_list->standalone_exempt_list->size++;
-      }
-#endif
+      core_info_path_list_free(walk.paths);
+      return NULL;
    }
-
-   return path_list;
-
-error:
-   core_info_path_list_free(path_list);
-   return NULL;
+#endif
+   return walk.paths;
 }
 
 static bool core_info_path_is_locked(
-      core_aux_file_path_list_t *lock_list,
+      core_aux_file_path_t *lock_list,
       const char *core_file_name)
 {
    size_t i;
    uint32_t hash;
    char lock_filename[NAME_MAX_LENGTH];
 
-   if (lock_list->size < 1)
+   if (RBUF_LEN(lock_list) < 1)
       return false;
 
    fill_pathname(lock_filename, core_file_name,
@@ -1507,9 +1466,9 @@ static bool core_info_path_is_locked(
 
    hash = core_info_hash_string(lock_filename);
 
-   for (i = 0; i < lock_list->size; i++)
+   for (i = 0; i < RBUF_LEN(lock_list); i++)
    {
-      core_aux_file_path_t *lock_file = &lock_list->list[i];
+      core_aux_file_path_t *lock_file = &lock_list[i];
 
       if (  (lock_file->hash == hash)
           && string_is_equal(lock_file->filename, lock_filename))
@@ -1520,14 +1479,14 @@ static bool core_info_path_is_locked(
 }
 
 static bool core_info_path_is_standalone_exempt(
-      core_aux_file_path_list_t *exempt_list,
+      core_aux_file_path_t *exempt_list,
       const char *core_file_name)
 {
    size_t i;
    uint32_t hash;
    char exempt_filename[NAME_MAX_LENGTH];
 
-   if (exempt_list->size < 1)
+   if (RBUF_LEN(exempt_list) < 1)
       return false;
 
    fill_pathname(exempt_filename, core_file_name,
@@ -1535,9 +1494,9 @@ static bool core_info_path_is_standalone_exempt(
 
    hash = core_info_hash_string(exempt_filename);
 
-   for (i = 0; i < exempt_list->size; i++)
+   for (i = 0; i < RBUF_LEN(exempt_list); i++)
    {
-      core_aux_file_path_t *exempt_file = &exempt_list->list[i];
+      core_aux_file_path_t *exempt_file = &exempt_list[i];
 
       if (  (exempt_file->hash == hash)
           && string_is_equal(exempt_file->filename, exempt_filename))
@@ -2097,7 +2056,7 @@ static core_info_list_t *core_info_list_new(const char *path,
    core_info_list->all_ext    = NULL;
    core_info_list->all_ext_len = 0;
 
-   if (!(core_info = (core_info_t*)calloc(path_list->core_list->size,
+   if (!(core_info = (core_info_t*)calloc(RBUF_LEN(path_list->cores),
          sizeof(*core_info))))
    {
       core_info_list_free(core_info_list);
@@ -2106,7 +2065,7 @@ static core_info_list_t *core_info_list_new(const char *path,
    }
 
    core_info_list->list  = core_info;
-   core_info_list->count = path_list->core_list->size;
+   core_info_list->count = RBUF_LEN(path_list->cores);
 
 #ifdef HAVE_CORE_INFO_CACHE
    /* Read core info cache, if enabled */
@@ -2118,13 +2077,13 @@ static core_info_list_t *core_info_list_new(const char *path,
    }
 #endif
 
-   for (i = 0; i < path_list->core_list->size; i++)
+   for (i = 0; i < RBUF_LEN(path_list->cores); i++)
    {
       char core_file_id[256];
       config_file_t *conf         = NULL;
       core_info_t *info           = &core_info[i];
-      core_file_path_t *core_file = &path_list->core_list->list[i];
-      const char *core_filename   = core_file->filename;
+      char **core_path = &path_list->cores[i];
+      const char *core_filename   = path_basename_nocompression(*core_path);
       size_t _len = core_info_get_file_id(core_filename, core_file_id,
                sizeof(core_file_id));
       if (_len == 0)
@@ -2157,13 +2116,13 @@ static core_info_list_t *core_info_list_new(const char *path,
              * change between runs) */
             if (info->path)
                free(info->path);
-            info->path        = *core_file->owner;
-            *core_file->owner = NULL;
+            info->path        = *core_path;
+            *core_path = NULL;
 
             /* Core lock status is 'dynamic', and
              * cannot be cached */
             if (core_info_path_is_locked(
-                  path_list->lock_list, core_filename))
+                  path_list->locks, core_filename))
                info->flags |= CORE_INFO_FLAG_IS_LOCKED;
             else
                info->flags &= ~CORE_INFO_FLAG_IS_LOCKED;
@@ -2174,7 +2133,7 @@ static core_info_list_t *core_info_list_new(const char *path,
              *   supports contentless operation */
             if ((info->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME) &&
                   core_info_path_is_standalone_exempt(
-                        path_list->standalone_exempt_list,
+                        path_list->exempt,
                         core_filename))
                info->flags |= CORE_INFO_FLAG_IS_STANDALONE_EXEMPT;
             else
@@ -2192,12 +2151,12 @@ static core_info_list_t *core_info_list_new(const char *path,
       }
 
       /* Cache core path */
-      info->path              = *core_file->owner;
-      *core_file->owner       = NULL;
+      info->path              = *core_path;
+      *core_path       = NULL;
 
       /* Get core lock status */
       if (core_info_path_is_locked(
-            path_list->lock_list, core_filename))
+            path_list->locks, core_filename))
          info->flags |= CORE_INFO_FLAG_IS_LOCKED;
 
       /* Cache core file 'id' */
@@ -2225,7 +2184,7 @@ static core_info_list_t *core_info_list_new(const char *path,
       /* Get core 'standalone exempt' status */
       if ((info->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME) &&
             core_info_path_is_standalone_exempt(
-                  path_list->standalone_exempt_list,
+                  path_list->exempt,
                   core_filename))
          info->flags |= CORE_INFO_FLAG_IS_STANDALONE_EXEMPT;
 

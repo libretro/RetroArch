@@ -140,6 +140,9 @@
 #include "../core.h"
 #include "../core_session.h"
 #include "../frontend/frontend_driver.h"
+#if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
+#include "../os/uwp/uwp_func.h"
+#endif
 #include <file/file_watch.h>
 #include "../ui/ui_companion_driver.h"
 #include "../gfx/video_display_server.h"
@@ -8530,6 +8533,22 @@ void menu_displaylist_set_playlist_name(file_list_t *list,
 }
 #endif
 
+#if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
+struct menu_core_package_listing
+{
+   struct string_list *list;
+   const char *extensions;
+   bool show_hidden;
+};
+
+static void menu_append_core_package_dir(const char *dir, void *ctx)
+{
+   struct menu_core_package_listing *listing = (struct menu_core_package_listing*)ctx;
+   dir_list_append(listing->list, dir, listing->extensions,
+         true, listing->show_hidden, true, false);
+}
+#endif
+
 static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       bool show_hidden_files, menu_displaylist_info_t *info)
 {
@@ -8559,19 +8578,20 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    /* UWP joins the optional core packages into the same listing:
     * keep the one-shot construction (a handful of package
     * directories) and the local sort below. */
-   str_list = string_list_new();
-   dir_list_append(str_list, path, exts,
-         true, show_hidden_files, false, false);
-   /* UWP: browse the optional packages for additional cores */
-   struct string_list *core_packages = string_list_new();
-   uwp_fill_installed_core_packages(core_packages);
-   for (i = 0; i < core_packages->size; i++)
-      dir_list_append(str_list, core_packages->elems[i].data, exts,
-            true, show_hidden_files, true, false);
-
-   string_list_free(core_packages);
-   if (str_list)
-      dir_list_sort(str_list, true);
+   {
+      struct menu_core_package_listing listing;
+      str_list = string_list_new();
+      if (str_list)
+      {
+         dir_list_append(str_list, path, exts, true, show_hidden_files,
+               false, false);
+         listing.list        = str_list;
+         listing.extensions  = exts;
+         listing.show_hidden = show_hidden_files;
+         uwp_visit_core_packages(menu_append_core_package_dir, &listing);
+         dir_list_sort(str_list, true);
+      }
+   }
 #else
    {
       enum menu_dirwalk_status status;

@@ -1058,15 +1058,19 @@ extern "C" {
       return ret;
    }
 
-   void uwp_fill_installed_core_packages(struct string_list *list)
+   void uwp_visit_core_packages(void (*visit)(const char*, void*), void *ctx)
    {
       for (auto package : Package::Current().Dependencies())
       {
          if (package.IsOptional())
          {
-            string_list_elem_attr attr{};
             std::wstring path = std::wstring(package.InstalledLocation().Path().c_str()) + L"\\cores";
-            string_list_append(list, utf16_to_utf8_string_alloc(path.c_str()), attr);
+            char *value = utf16_to_utf8_string_alloc(path.c_str());
+            if (value)
+            {
+               visit(value, ctx);
+               free(value);
+            }
          }
       }
    }
