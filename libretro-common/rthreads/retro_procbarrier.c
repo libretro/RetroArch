@@ -75,7 +75,12 @@
 #define PB_WINDOWS 1
 #elif defined(__APPLE__)
 #define PB_DARWIN 1
-#elif defined(__linux__) || defined(__ANDROID__)
+#elif (defined(__linux__) || defined(__ANDROID__)) && !defined(__SWITCH2__) && !defined(HAVE_LIBNX) \
+      && !defined(SWITCH)
+/* Horizon (the Switch's libnx, the Switch 2's libounce) is built with
+ * toolchains that may define __linux__, but has no membarrier, no
+ * signals and no <sys/mman.h>: it resolves to NONE like the consoles
+ * below. */
 #define PB_LINUX 1
 #elif defined(__FreeBSD__) && !defined(__ORBIS__) && !defined(ORBIS)
 /* The PS4 is FreeBSD underneath and its toolchain defines __FreeBSD__,

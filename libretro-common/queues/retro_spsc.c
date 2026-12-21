@@ -43,7 +43,10 @@
 #define SPSC_MIRROR_WIN32
 #elif defined(RETRO_SPSC_MIRROR_SHM)
 #define SPSC_MIRROR_SHM
-#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__) && !defined(__SWITCH2__) && !defined(HAVE_LIBNX) \
+      && !defined(SWITCH)
+/* (Horizon -- libnx, libounce -- may be built by toolchains that define
+ * __linux__, but has no memfd and no <sys/mman.h>: the plain ring) */
 #include <sys/syscall.h>
 #ifdef __NR_memfd_create
 #define SPSC_MIRROR_MEMFD
