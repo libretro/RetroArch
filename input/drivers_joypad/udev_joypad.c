@@ -109,8 +109,6 @@ struct udev_joypad
 
    dev_t device;  /* TODO/FIXME - unsure of alignment */
 
-   char *path;
-
    int num_effects;
    int32_t vid;
    int32_t pid;
@@ -1377,7 +1375,6 @@ static int udev_add_pad(struct udev_device *dev, unsigned p, int fd, const char 
 
    pad->device = st.st_rdev;
    udev_pad_set_fd(p, fd);
-   pad->path   = strdup(path);
 
    udev_open_members(pad, &nodes, p);
 
@@ -1493,11 +1490,8 @@ static void udev_free_pad(unsigned pad)
    if (udev_pads[pad].pressure)
       close(udev_pads[pad].pressure_fd);
 
-   if (udev_pads[pad].path)
-      free(udev_pads[pad].path);
    if (udev_pads[pad].sensor_path)
       free(udev_pads[pad].sensor_path);
-   udev_pads[pad].path = NULL;
    if (*udev_pads[pad].ident)
       udev_pads[pad].ident[0] = '\0';
 
@@ -1508,14 +1502,13 @@ static void udev_free_pad(unsigned pad)
    udev_pads[pad].touch_fd  = -1;
 }
 
-static void udev_joypad_remove_device(const char *path)
+static void udev_joypad_remove_device(dev_t device)
 {
    int i;
 
    for (i = 0; i < MAX_USERS; i++)
    {
-      if (     (udev_pads[i].path && *udev_pads[i].path)
-            &&  string_is_equal(udev_pads[i].path, path))
+      if (device && udev_pads[i].device == device)
       {
          input_autoconfigure_disconnect(i, udev_pads[i].ident);
          udev_free_pad(i);
@@ -1677,11 +1670,11 @@ static void udev_joypad_hotplug(void)
                udev_check_device(dev, devnode);
             /* Hotplug removal */
             else if (string_is_equal(action, "remove"))
-               udev_joypad_remove_device(devnode);
+               udev_joypad_remove_device(udev_device_get_devnum(dev));
             /* Device change */
             else if  (string_is_equal(action, "change"))
             {
-               udev_joypad_remove_device(devnode);
+               udev_joypad_remove_device(udev_device_get_devnum(dev));
                udev_check_device(dev, devnode);
             }
          }
