@@ -28,7 +28,6 @@
 #include <fcntl.h>
 #include <sys/epoll.h>
 
-#include <compat/strl.h>
 #include <string/stdstring.h>
 
 #include "../input_driver.h"
@@ -95,14 +94,18 @@ static void linuxraw_poll_pad(struct linuxraw_joypad *pad)
    }
 }
 
-static bool linuxraw_joypad_init_pad(const char *path,
-      struct linuxraw_joypad *pad)
+static bool linuxraw_joypad_init_pad(unsigned idx)
 {
-   /* Device can have just been created, but not made accessible (yet).
-      IN_ATTRIB will signal when permissions change. */
-   if (access(path, R_OK) < 0)
-      return false;
+   struct linuxraw_joypad *pad = &linuxraw_pads[idx];
+   char path[sizeof("/dev/input/js4294967295")];
+
    if (pad->fd >= 0)
+      return false;
+   snprintf(path, sizeof(path), "/dev/input/js%u", idx);
+   RARCH_DBG("[LinuxRaw] Scanning path \"%s\".\n", path);
+
+   /* IN_ATTRIB signals when a newly created device becomes accessible. */
+   if (access(path, R_OK) < 0)
       return false;
 
    pad->fd     = open(path, O_RDONLY | O_NONBLOCK);
@@ -130,6 +133,26 @@ static const char *linuxraw_joypad_name(unsigned pad)
    if (pad >= MAX_USERS)
       return NULL;
    return linuxraw_pads[pad].ident;
+}
+
+/* Only the kernel's decimal jsN names identify slots. */
+static unsigned linuxraw_joypad_index(const char *name)
+{
+   unsigned idx = 0;
+   if (name[0] != 'j' || name[1] != 's' || !name[2]
+         || (name[2] == '0' && name[3]))
+      return MAX_USERS;
+   name += 2;
+   do
+   {
+      unsigned digit = (unsigned)(*name - '0');
+      if (digit > 9)
+         return MAX_USERS;
+      idx = idx * 10 + digit;
+      if (idx >= MAX_USERS)
+         return MAX_USERS;
+   } while (*++name);
+   return idx;
 }
 
 static void linuxraw_joypad_poll(void)
@@ -172,10 +195,10 @@ retry:
 
                j += sizeof(*event) + event->len;
                /* Named events include the terminator in len. */
-               if (!event->len || strncmp(event->name, "js", 2) != 0)
+               if (!event->len)
                   continue;
 
-               idx = (unsigned)strtoul(event->name + 2, NULL, 0);
+               idx = linuxraw_joypad_index(event->name);
                if (idx >= MAX_USERS)
                   continue;
 
@@ -212,13 +235,8 @@ retry:
                 * access to it is established. */
                else if (event->mask & (IN_CREATE | IN_ATTRIB))
                {
-                  char path[256];
-                  size_t _len = strlcpy_lit(path, "/dev/input/", sizeof(path));
-                  strlcpy(path + _len, event->name, sizeof(path) - _len);
-                  RARCH_DBG("[LinuxRaw] Reconnecting \"%s\".\n",path);
-
                   if (     (!linuxraw_pads[idx].ident || !*linuxraw_pads[idx].ident)
-                        && linuxraw_joypad_init_pad(path, &linuxraw_pads[idx]))
+                        && linuxraw_joypad_init_pad(idx))
                   {
                      input_autoconfigure_connect(
                            linuxraw_pads[idx].ident,
@@ -239,8 +257,6 @@ retry:
 static void *linuxraw_joypad_init(void *data)
 {
    unsigned i;
-   size_t _len;
-   char path[PATH_MAX_LENGTH];
    int fd      = epoll_create(32);
    bool init_ok;
 
@@ -248,7 +264,6 @@ static void *linuxraw_joypad_init(void *data)
       return NULL;
 
    linuxraw_epoll = fd;
-   _len           = strlcpy_lit(path, "/dev/input/js", sizeof(path));
 
    for (i = 0; i < MAX_USERS; i++)
    {
@@ -257,11 +272,7 @@ static void *linuxraw_joypad_init(void *data)
       pad->fd    = -1;
       pad->ident = input_config_get_device_name_ptr(i);
 
-      snprintf(path + _len, sizeof(path) - _len, "%u", (uint32_t)i);
-
-      init_ok = linuxraw_joypad_init_pad(path, pad);
-
-      RARCH_DBG("[LinuxRaw] Scanning path \"%s\", ident \"%s\".\n", path, pad->ident);
+      init_ok = linuxraw_joypad_init_pad(i);
       input_autoconfigure_connect(pad->ident, NULL, NULL, "linuxraw",
             i, 0, 0);
 

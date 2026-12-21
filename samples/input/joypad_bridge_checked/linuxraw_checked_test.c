@@ -40,6 +40,7 @@ static int check_hotplug(int *fds)
    struct epoll_event ready;
    struct inotify_event event;
    char name[16] = "js1";
+   char unrelated[16] = "js1.tmp";
    static char ident[] = "pad";
    struct linuxraw_joypad *pad = &linuxraw_pads[1];
 
@@ -48,6 +49,21 @@ static int check_hotplug(int *fds)
    memset(&ready, 0, sizeof(ready));
    ready.events = EPOLLIN;
    if (epoll_ctl(linuxraw_epoll, EPOLL_CTL_ADD, fds[0], &ready) < 0)
+      return 1;
+
+   pad->ident        = ident;
+   pad->fd           = dup(fds[0]);
+   pad->view.axes[0] = 123;
+   poll_allocs = 0;
+   /* An unrelated file sharing the slot prefix must not unplug it. */
+   memset(&event, 0, sizeof(event));
+   event.mask = IN_DELETE;
+   event.len  = sizeof(name);
+   if (write(fds[1], &event, sizeof(event)) != sizeof(event)
+         || write(fds[1], unrelated, sizeof(unrelated)) != sizeof(unrelated))
+      return 1;
+   linuxraw_joypad_poll();
+   if (pad->fd < 0 || !*ident || pad->view.axes[0] != 123)
       return 1;
 
    memset(&event, 0, sizeof(event));
@@ -60,10 +76,6 @@ static int check_hotplug(int *fds)
          || write(fds[1], name, sizeof(name)) != sizeof(name))
       return 1;
 
-   pad->ident        = ident;
-   pad->fd           = dup(fds[0]);
-   pad->view.axes[0] = 123;
-   poll_allocs = 0;
    linuxraw_joypad_poll();
    close(linuxraw_epoll);
    return poll_allocs || pad->fd != -1 || *ident || pad->view.axes[0];
