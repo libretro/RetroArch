@@ -1149,7 +1149,7 @@ static void check_scale_clamp(unsigned (*kernel)(float*, const float*, unsigned,
       unsigned done;
       memset(out, 0, sizeof(out));
       done = kernel(out + 1, input + 1, n, 1.5f);
-      if (done > n || n - done >= 8 || out[done + 1] != 0.0f
+      if (done > n || done < (n & ~1u) || out[done + 1] != 0.0f
             || memcmp(out + 1, ref + 1, done * sizeof(float)))
       {
          printf("FAIL: float gain kernel at %u samples\n", n);
@@ -1169,8 +1169,10 @@ int main(void)
    if (cpu_features_get() & RETRO_SIMD_AVX)
       check_widen_clamp(audio_driver_widen_clamp_avx);
    check_scale_clamp(audio_driver_scale_clamp_sse2);
+#ifndef AUDIO_DRIVER_HAVE_AVX_SCALE_CLAMP
    if (cpu_features_get() & RETRO_SIMD_AVX2)
       check_scale_clamp(audio_driver_scale_clamp_avx2);
+#endif
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
    if (cpu_features_get() & RETRO_SIMD_AVX512)
       check_scale_clamp(audio_driver_scale_clamp_avx512);

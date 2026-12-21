@@ -6006,19 +6006,36 @@ static unsigned audio_driver_clamp_avx2(float *dst, const float *src, unsigned n
    return i;
 }
 
+/* Slide an eight-lane window over the sign bits to select the
+ * leading n % 8 samples without a scalar-to-float mask conversion. */
+static const int32_t audio_scale_tail_mask[15] = {
+   -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0
+};
+
+static INLINE __m128 audio_driver_scale_clamp4(__m128 input, __m128 gain)
+{
+   __m128i bits = _mm_castps_si128(_mm_mul_ps(input, gain));
+   __m128i mag = _mm_and_si128(bits, _mm_set1_epi32(INT32_MAX));
+   __m128i nan = _mm_cmpgt_epi32(mag, _mm_set1_epi32(0x7f800000));
+   __m128 x = _mm_castsi128_ps(_mm_andnot_si128(nan, bits));
+   x = _mm_min_ps(x, _mm_set1_ps(1.0f));
+   return _mm_max_ps(x, _mm_set1_ps(-1.0f));
+}
+
 static unsigned audio_driver_scale_clamp_sse2(float *dst,
       const float *src, unsigned n, float gain)
 {
    unsigned i = 0;
    for (; n - i >= 4; i += 4)
    {
-      __m128i bits = _mm_castps_si128(_mm_mul_ps(
-            _mm_loadu_ps(src + i), _mm_set1_ps(gain)));
-      __m128i mag = _mm_and_si128(bits, _mm_set1_epi32(INT32_MAX));
-      __m128i nan = _mm_cmpgt_epi32(mag, _mm_set1_epi32(0x7f800000));
-      __m128 x = _mm_castsi128_ps(_mm_andnot_si128(nan, bits));
-      x = _mm_min_ps(x, _mm_set1_ps(1.0f));
-      _mm_storeu_ps(dst + i, _mm_max_ps(x, _mm_set1_ps(-1.0f)));
+      _mm_storeu_ps(dst + i, audio_driver_scale_clamp4(
+               _mm_loadu_ps(src + i), _mm_set1_ps(gain)));
+   }
+   if (n & 2u)
+   {
+      __m128 pair = _mm_loadl_pi(_mm_setzero_ps(), (const __m64*)(src + i));
+      _mm_storel_pi((__m64*)(dst + i), audio_driver_scale_clamp4(pair, _mm_set1_ps(gain)));
+      i += 2;
    }
    return i;
 }
@@ -6032,14 +6049,23 @@ static unsigned audio_driver_scale_clamp_avx(float *dst,
       const float *src, unsigned n, float gain)
 {
    unsigned i = 0;
-   for (; n - i >= 8; i += 8)
+   for (; i < (n & ~7u); i += 8)
    {
       __m256 x = _mm256_mul_ps(_mm256_loadu_ps(src + i), _mm256_set1_ps(gain));
       x = _mm256_and_ps(x, _mm256_cmp_ps(x, x, _CMP_ORD_Q));
       x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
       _mm256_storeu_ps(dst + i, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
    }
-   return i;
+   if (n & 7u)
+   {
+      __m256i mask = _mm256_loadu_si256((const __m256i*)(
+            audio_scale_tail_mask + 7 - (n & 7u)));
+      __m256 x = _mm256_mul_ps(_mm256_maskload_ps(src + i, mask), _mm256_set1_ps(gain));
+      x = _mm256_and_ps(x, _mm256_cmp_ps(x, x, _CMP_ORD_Q));
+      x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
+      _mm256_maskstore_ps(dst + i, mask, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
+   }
+   return n;
 }
 #endif
 
@@ -6071,12 +6097,15 @@ static size_t audio_driver_gather_clamp_avx2(float *dst, const float *src,
    return f;
 }
 
+/* With strict floating point the AVX ordered comparison also works
+ * on AVX2 and saves the separate magnitude mask. */
+#ifndef AUDIO_DRIVER_HAVE_AVX_SCALE_CLAMP
 AUDIO_CLAMP_TARGET("avx2")
 static unsigned audio_driver_scale_clamp_avx2(float *dst,
       const float *src, unsigned n, float gain)
 {
    unsigned i = 0;
-   for (; n - i >= 8; i += 8)
+   for (; i < (n & ~7u); i += 8)
    {
       __m256i bits = _mm256_castps_si256(_mm256_mul_ps(
             _mm256_loadu_ps(src + i), _mm256_set1_ps(gain)));
@@ -6086,8 +6115,21 @@ static unsigned audio_driver_scale_clamp_avx2(float *dst,
       x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
       _mm256_storeu_ps(dst + i, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
    }
-   return i;
+   if (n & 7u)
+   {
+      __m256i mask = _mm256_loadu_si256((const __m256i*)(
+            audio_scale_tail_mask + 7 - (n & 7u)));
+      __m256i bits = _mm256_castps_si256(_mm256_mul_ps(
+            _mm256_maskload_ps(src + i, mask), _mm256_set1_ps(gain)));
+      __m256i mag = _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX));
+      __m256i nan = _mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x7f800000));
+      __m256 x = _mm256_castsi256_ps(_mm256_andnot_si256(nan, bits));
+      x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
+      _mm256_maskstore_ps(dst + i, mask, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
+   }
+   return n;
 }
+#endif
 
 #ifdef AUDIO_MIX_HAVE_AVX512_GAIN
 AUDIO_CLAMP_TARGET("avx512f")
@@ -6947,12 +6989,8 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
          if (gain != 1.0f)
          {
-            unsigned i = audio_driver_scale_clamp(out_f, input, n, gain);
-            unsigned tail = i;
-            for (; i < n; i++)
-               out_f[i] = input[i] * gain;
-            if (tail < n)
-               audio_driver_copy_clamp(out_f + tail, out_f + tail, n - tail);
+            /* Stereo spans always contain complete pairs. */
+            audio_driver_scale_clamp(out_f, input, n, gain);
          }
          else
 #endif
@@ -8954,7 +8992,9 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       if (has_avx2)
       {
          audio_driver_widen_clamp = audio_driver_widen_clamp_avx2;
+#ifndef AUDIO_DRIVER_HAVE_AVX_SCALE_CLAMP
          audio_driver_scale_clamp = audio_driver_scale_clamp_avx2;
+#endif
       }
       audio_driver_gather_avx2 = has_avx2;
       audio_driver_wide_clamp = has_avx2
