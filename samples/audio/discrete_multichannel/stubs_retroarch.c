@@ -252,11 +252,14 @@ int driver_find_index(const char *label, const char *drv)
    return -1;
 }
 
-bool midi_driver_synth_active(void) { return false; }
+bool test_silent_synth;
+unsigned test_synth_renders;
+bool midi_driver_synth_active(void) { return test_silent_synth; }
 
 bool midi_driver_render_audio(float *out, size_t frames, unsigned rate)
 {
    (void)out; (void)frames; (void)rate;
+   test_synth_renders++;
    return false;
 }
 

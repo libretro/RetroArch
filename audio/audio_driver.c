@@ -7348,11 +7348,15 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          double   i16_ratio;
          unsigned out_frames;
          void *output;
-         bool     synth_on    = midi_driver_synth_active()
-               && audio_st->synth_buf && audio_st->input_data_int16;
+         /* A silent synth can leave the fronts in the original wide
+          * buffer until the output stage consumes them. */
+         bool synth_rendered = midi_driver_synth_active()
+               && audio_st->synth_buf && audio_st->input_data_int16
+               && midi_driver_render_audio(audio_st->synth_buf,
+                     rs_frames, (unsigned)audio_st->input);
          /* The gathered fronts and sample accumulator are discarded after
           * this flush. Synth and DSP can modify either in place. */
-         const struct audio_front_view *deferred = synth_on
+         const struct audio_front_view *deferred = synth_rendered
 #ifdef HAVE_DSP_FILTER
                || dsp
 #endif
@@ -7361,18 +7365,9 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                audio_driver_front_make(audio_st, data, rs_frames, view);
          audio_st->stat_frontend_is_float = false;
 
-         /* If an in-process synth is sounding, render its PCM at the input
-          * rate and sum it (converted to s16, saturating) into a writable
-          * copy of the game audio before DSP/resampling - mirroring the float
-          * path, which sums the synth into its pre-resample buffer.  The synth
-          * is added unscaled; the output stage applies the master volume gain
-          * to the combined signal, matching the float path's (game+synth)*gain
-          * ordering. */
-         /* The sum is written straight from the game audio into the
-          * writable view, one pass; a synth that rendered nothing
-          * leaves the game audio where it is, uncopied. */
-         if (synth_on && midi_driver_render_audio(audio_st->synth_buf,
-                  rs_frames, (unsigned)audio_st->input))
+         /* Sum at input rate before DSP/resampling. Master gain is
+          * applied to the combined signal at output. */
+         if (synth_rendered)
          {
             if (!work)
                work = audio_st->input_data_int16;

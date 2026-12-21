@@ -1941,6 +1941,9 @@ static void enable_integer_pcm(audio_driver_state_t *st)
 
 static void check_wide_pcm_destination(void)
 {
+   static float synth[66];
+   extern bool test_silent_synth;
+   extern unsigned test_synth_renders;
    static const float gains[] = {1.0f, 0.75f, 2.0f, 0.0f};
    static audio_driver_t driver;
    audio_driver_state_t *st = &audio_driver_st;
@@ -1948,10 +1951,10 @@ static void check_wide_pcm_destination(void)
    unsigned i, pass;
    for (i = 0; i < ARRAY_SIZE(input); i++)
       input[i] = (int16_t)(i * 997 - 32768);
-   for (pass = 0; pass < 2 * ARRAY_SIZE(gains); pass++)
+   for (pass = 0; pass < 4 * ARRAY_SIZE(gains); pass++)
    {
       struct audio_front_view view;
-      float gain = gains[pass / 2];
+      float gain = gains[(pass / 2) % ARRAY_SIZE(gains)];
       CHECK(up(false, AUDIO_LAYOUT_STEREO, false), "PCM destination stand-up");
       enable_integer_pcm(st);
       driver = scripted;
@@ -1969,7 +1972,13 @@ static void check_wide_pcm_destination(void)
       memset(scratch, 0xa5, sizeof(scratch));
       memset(st->output_samples_int16, 0x5a, sizeof(scratch));
       audio_driver_render_fronts(&view, scratch, input, 6);
+      st->synth_buf = synth;
+      test_silent_synth = pass >= 2 * ARRAY_SIZE(gains);
+      test_synth_renders = 0;
       audio_driver_flush_view(st, 1.0f, scratch, 66, false, false, false, &view);
+      CHECK(test_synth_renders == (unsigned)test_silent_synth, "silent synth render count");
+      test_silent_synth = false;
+      st->synth_buf = NULL;
       CHECK(cap_frames == 33, "PCM destination frame count");
       for (i = 0; i < 66; i++)
          expected[i] = i < 6 ? 0 : input[i / 2 * 6 + i % 2];

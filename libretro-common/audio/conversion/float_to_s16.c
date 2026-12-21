@@ -321,8 +321,9 @@ static __m512i float_to_s16_vector(__m512 input)
 #else
    __mmask16 ordered = _mm512_cmp_ps_mask(x, x, _CMP_ORD_Q);
 #endif
-   bias = _mm512_castsi512_ps(_mm512_or_si512(
-            _mm512_and_si512(_mm512_castps_si512(x), signmask), half));
+   /* Select the sign bit from x and the remaining bits from 0.5. */
+   bias = _mm512_castsi512_ps(_mm512_ternarylogic_epi32(
+            half, _mm512_castps_si512(x), signmask, 0xf8));
    /* Compute the bias independently and silence NaNs during rounding. */
    x = _mm512_maskz_add_ps(ordered, x, bias);
    x = _mm512_max_ps(_mm512_min_ps(x, vmax), vmin);
