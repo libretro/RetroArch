@@ -78,7 +78,7 @@ static int64_t tiles_thumb_origin;
 static int tiles_list_bar_width, tiles_list_bar_margin;
 static int tiles_press_x;
 static unsigned tiles_new_press_dims;
-#define MENU_TILES_SELECT_HOLD_US 250000
+#define MENU_TILES_ACTION_HOLD_US 250000
 static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
 static float tiles_pinch_span;
@@ -1464,7 +1464,7 @@ static void menu_tiles_drop(file_list_t *list, const char *path, int hit)
 bool menu_tiles_select_ready(void)
 {
    return tiles_select_start && menu_driver_get_current_time() - tiles_select_start
-         >= MENU_TILES_SELECT_HOLD_US;
+         >= MENU_TILES_ACTION_HOLD_US;
 }
 
 /* A short Select opens Information on release. Consume a completed
@@ -2664,6 +2664,18 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          int y = VIDEO_POS_Y(pos) * (int)h / (int)VIDEO_SCALE_H(pd);
          int x = VIDEO_POS_X(pos) * (int)w / (int)VIDEO_SCALE_W(pd);
          bool dragged = (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED) != 0;
+         /* Open on a stationary mouse hold. Consume the eventual
+          * release even if the panel appears under the pointer. */
+         if (tiles_press >= 0 && !dragged && !tiles_scrolled &&
+               st->input_state.pointer.type == MENU_POINTER_MOUSE &&
+               st->input_state.pointer.press_duration >= MENU_TILES_ACTION_HOLD_US &&
+               menu_tiles_hit(x, y) == tiles_press &&
+               menu_tiles_press_valid(list, path, tiles.start + tiles_press))
+         {
+            menu_tiles_select(tiles.start + tiles_press);
+            tiles_press = MENU_TILES_CONTROL_REPEAT;
+            menu_tiles_open_actions(path);
+         }
          /* A touch must be stationary through the hold threshold.
           * Crossing it midway through a scroll must never pick up a file. */
          if (tiles_press >= 0 && !tiles_scrolled && menu_tiles_file_type(tiles_press_type) &&

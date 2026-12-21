@@ -2133,8 +2133,18 @@ static void lane_tiles(const char *driver, const char *fixture)
                   "hold and drag did not offer a drop");
             CHECK(stack_depth() == depth + 1 && !path_is_valid(dest),
                   "cancelled drop changed the directory");
+            st->selection_ptr = 0;
             held.x = 180;
             held.y = 510;
+            frames(3);
+            held.left = true;
+            frames(250000 / FRAME_US + 5);
+            CHECK(st->selection_ptr == 2 && stack_depth() == depth + 1,
+                  "mouse hold did not select the file before release");
+            held.left = false;
+            frames(3);
+            CHECK(menu_tiles_sort_action(MENU_ACTION_CANCEL),
+                  "mouse release dismissed the file actions");
             frames(3);
             held.left = true;
             frames(3);
@@ -2690,13 +2700,14 @@ static void lane_tiles(const char *driver, const char *fixture)
    held.y = 260;
    frames(3);
    held.left = true;
-   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   frames(3);
    held.y = 720;
+   frames(250000 / FRAME_US + 5);
    frames(3);
    held.left = false;
    frames(3);
    CHECK(menu_tiles_activation_visible(1, false) && stack_depth() == depth,
-         "mouse drag after a hold did not scroll back in place");
+         "mouse drag held past the action timeout did not scroll back in place");
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(2);
 
