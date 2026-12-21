@@ -2508,6 +2508,22 @@ static void lane_tiles(const char *driver, const char *fixture)
       CHECK(menu_tiles_scroll_position() == edge && stack_depth() == depth,
             "edge %u did not settle in place", i);
 
+      /* A second finger cancels the pull. The visible stretch should
+       * still ease back while both fingers are on the screen. */
+      touch_at(-11000, direction * 8000);
+      touch_at(-11000, -direction * 8400);
+      pulled = direction * (menu_tiles_scroll_position() - edge);
+      tiles_pair(-11000, -direction * 8400, 11000, 0);
+      frames(3);
+      returning = direction * (menu_tiles_scroll_position() - edge);
+      CHECK(returning > 0 && returning < pulled,
+            "second finger snapped edge %u from %d to %d", i,
+            (int)pulled, (int)returning);
+      tiles_pair_lift();
+      frames(22);
+      CHECK(menu_tiles_scroll_position() == edge && stack_depth() == depth,
+            "cancelled pull did not settle at edge %u", i);
+
       /* Reverse into a flick while still inside the grid. Momentum
        * should carry it gently past the boundary before settling. */
       touch_at(-11000, -direction * 9000);

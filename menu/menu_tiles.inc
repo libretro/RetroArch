@@ -2622,7 +2622,14 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          && tiles_list_bar_width ? tiles_list_bar_width : (int)header / 14));
    tiles.bar_margin = string_is_equal(st->driver_ctx->ident, "glui") && tiles_list_bar_margin
          ? MIN(tiles_list_bar_margin, (int)header/2) : (int)header/4;
-   if (changed || tiles.sort.open || st->input_state.select_inhibit)
+   /* Cancelling a drag stops momentum, but the visible stretch still
+    * needs to ease back just as it does on a normal release. */
+   if (st->input_state.select_inhibit)
+   {
+      tiles_press = -1;
+      tiles_flick.distance = 0;
+   }
+   if (changed || tiles.sort.open)
       tiles_flick.distance = tiles.pull = 0;
    else if (tiles.pull && tiles_press == -1)
       menu_tiles_return_edge();
@@ -2635,8 +2642,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       unsigned pos = st->input_state.pointer.pos;
       /* Offscreen coordinates (often -1, -1) are not drag distances.
        * The driver also drops releases outside the menu bounds. */
-      if (st->input_state.select_inhibit ||
-            !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED) ||
+      if (!(st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED) ||
             (unsigned)VIDEO_POS_X(pos) >= VIDEO_SCALE_W(pd) ||
             (unsigned)VIDEO_POS_Y(pos) >= VIDEO_SCALE_H(pd))
          tiles_press = -1;
