@@ -183,6 +183,34 @@ static void pause_history_case(void)
 }
 #endif
 
+#ifdef AUDIO_PAUSE_CACHE_COSINE
+static void pause_cosine_case(void)
+{
+   static audio_driver_state_t st;
+   float ramp[2 * AUDIO_PAUSE_TAIL_FRAMES];
+   const float join[2] = {0};
+   unsigned n, i;
+   audio_driver_init_pause_cosine();
+   st.last_out[0] = 1.0f;
+   st.last_out[1] = -1.0f;
+   for (n = 0; n <= AUDIO_PAUSE_TAIL_FRAMES; n++)
+   {
+      audio_driver_pause_ramp(&st, ramp, join, 0, n);
+      for (i = 0; i < n; i++)
+      {
+         float gain = 0.5f * (1.0f + cosf((float)M_PI * (float)(i + 1) / (float)n));
+         if (ramp[2 * i] != gain || ramp[2 * i + 1] != -gain)
+         {
+            puts("FAIL: pause envelope changed with device room");
+            failures++;
+            return;
+         }
+      }
+   }
+}
+
+#endif
+
 static void resume_pcm_case(void)
 {
    static audio_driver_state_t st;
@@ -1111,6 +1139,9 @@ int main(void)
 #ifdef __SSE2__
    pause_history_case();
    pause_search_case();
+#endif
+#ifdef AUDIO_PAUSE_CACHE_COSINE
+   pause_cosine_case();
 #endif
    resume_pcm_case();
    pause_tail_case(true);

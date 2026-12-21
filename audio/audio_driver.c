@@ -6266,6 +6266,28 @@ static void audio_driver_widen_output(const audio_driver_state_t *audio_st,
       convert_s16_to_float(dst, src, samples, gain);
 }
 
+/* With fast math, the compiler may use a different vector cosine
+ * when filling the table than when applying the ramp. */
+#if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+#define AUDIO_PAUSE_CACHE_COSINE
+/* Both directions use the same cosine. Keep the final add or subtract
+ * separate: deriving one gain from the other would round it twice.
+ * Initialise before starting the audio worker, then only read it. */
+static float audio_pause_cosine[AUDIO_PAUSE_TAIL_FRAMES];
+static bool audio_pause_cosine_ready;
+
+static void audio_driver_init_pause_cosine(void)
+{
+   unsigned i;
+   if (audio_pause_cosine_ready)
+      return;
+   for (i = 0; i < AUDIO_PAUSE_TAIL_FRAMES; i++)
+      audio_pause_cosine[i] = cosf((float)M_PI * (float)(i + 1)
+            / (float)AUDIO_PAUSE_TAIL_FRAMES);
+   audio_pause_cosine_ready = true;
+}
+#endif
+
 /* The resume gain is in [0, 1], so a PCM16 sample stays in range.
  * Round halfway away from zero as in audio_float_to_s16_sat, without
  * normalising to float and scaling back to PCM units. */
@@ -6326,8 +6348,14 @@ static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
           * restart the gain near zero at the head of every buffer. */
          unsigned done  = AUDIO_PAUSE_TAIL_FRAMES
                - audio_st->fade_in_frames + (unsigned)j + 1;
+#ifdef AUDIO_PAUSE_CACHE_COSINE
+         float cosine = audio_pause_cosine_ready ? audio_pause_cosine[done - 1]
+               : cosf((float)M_PI * (float)done / (float)AUDIO_PAUSE_TAIL_FRAMES);
+         float g = 0.5f * (1.0f - cosine);
+#else
          float    g     = 0.5f * (1.0f - cosf((float)M_PI * (float)done
                / (float)AUDIO_PAUSE_TAIL_FRAMES));
+#endif
          if (is_float)
          {
             const float *in = (const float*)src + 2 * j;
@@ -8727,6 +8755,9 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    audio_driver_st.away         = false;
    audio_driver_st.away_stopped = false;
 
+#ifdef AUDIO_PAUSE_CACHE_COSINE
+   audio_driver_init_pause_cosine();
+#endif
    convert_s16_to_float_init_simd();
    {
       uint64_t features = cpu_features_get();
@@ -9893,6 +9924,12 @@ static bool audio_driver_core_silenced(void)
 static INLINE void audio_driver_pause_ramp(audio_driver_state_t *audio_st,
       float *ramp, const float *join, unsigned period, unsigned n)
 {
+#ifdef AUDIO_PAUSE_CACHE_COSINE
+   /* For a power-of-two length, scaling the index by the same
+    * power of two as the divisor preserves the rounded angle. */
+   unsigned step = audio_pause_cosine_ready && n && !(n & (n - 1))
+         ? AUDIO_PAUSE_TAIL_FRAMES / n : 0;
+#endif
    unsigned i;
    for (i = 0; i < n; )
    {
@@ -9903,8 +9940,14 @@ static INLINE void audio_driver_pause_ramp(audio_driver_state_t *audio_st,
       for (u = 0; u < count; u++, i++)
       {
          /* Raised cosine: a linear ramp still corners at both ends. */
+#ifdef AUDIO_PAUSE_CACHE_COSINE
+         float cosine = step ? audio_pause_cosine[(i + 1) * step - 1]
+               : cosf((float)M_PI * (float)(i + 1) / (float)n);
+         float g = 0.5f * (1.0f + cosine);
+#else
          float g = 0.5f * (1.0f + cosf((float)M_PI * (float)(i + 1)
                / (float)n));
+#endif
          if (period)
          {
             /* Age 'period' continues the waveform from where it stopped;
@@ -9995,8 +10038,7 @@ static void audio_driver_pause_tail(audio_driver_state_t *audio_st,
          if (region)
             ramp = (float*)region;
       }
-      /* A full ramp has a power-of-two length. Let the compiler fold
-       * its cosine divisor without rounding a shortened ramp differently. */
+      /* Specialise the common full-length ramp at unit table stride. */
       if (n == AUDIO_PAUSE_TAIL_FRAMES)
          audio_driver_pause_ramp(audio_st, ramp, join, period, AUDIO_PAUSE_TAIL_FRAMES);
       else
