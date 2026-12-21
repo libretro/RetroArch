@@ -81,8 +81,19 @@ static retro_time_t harness_time_usec(void)
 {
    return fake_clock ? fake_now : cpu_features_get_time_usec();
 }
+#include <rthreads/retro_eventcount.h>
+static retro_eventcount_t *tracked_retry_event;
+static unsigned retry_parks;
+static bool test_commit_wait(retro_eventcount_t *ec, int key, int64_t timeout_us)
+{
+   if (ec == tracked_retry_event)
+      retry_parks++;
+   return retro_eventcount_commit_wait_timeout(ec, key, timeout_us);
+}
+#define retro_eventcount_commit_wait_timeout test_commit_wait
 #define cpu_features_get_time_usec   harness_time_usec
 #include "../../../audio/audio_driver.c"
+#undef retro_eventcount_commit_wait_timeout
 #undef cpu_features_get_time_usec
 static struct audio_pipeline_stretch *transport_test_new(unsigned rate,
       unsigned channels, bool floating, uint32_t search,
@@ -2790,7 +2801,17 @@ static void pending_output_case(bool floating, bool stereo)
             CHECK(bytes > 0 && saved != NULL, "short write was not retained");
             if (saved && bytes) memcpy(saved, pointer, bytes);
             short_no_room = true;
+            AUDIO_FLAGS_SET(st, AUDIO_FLAG_NONBLOCK);
+            tracked_retry_event = &st->pipe_data;
+            retry_parks = 0;
+            retro_atomic_store_release_int(&st->pipe_wake, 1);
             audio_driver_pipeline_consume(st);
+            CHECK(!retry_parks && !retro_atomic_load_acquire_int(&st->pipe_wake),
+                  "pending retry did not yield to a control wake");
+            audio_driver_pipeline_consume(st);
+            CHECK(retry_parks == 1, "pending retry spun on zero nonblocking readiness");
+            tracked_retry_event = NULL;
+            AUDIO_FLAGS_CLEAR(st, AUDIO_FLAG_NONBLOCK);
             short_no_room = false;
             CHECK(st->pipe_pending == pointer && st->pipe_pending_bytes == bytes,
                   "unwritable device changed pending ownership");

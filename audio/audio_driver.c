@@ -12129,7 +12129,12 @@ static void audio_driver_pipeline_retry(audio_driver_state_t *audio_st)
       size_t bytes = audio_st->pipe_pending_bytes;
       size_t ready = audio->wait_writable(audio_st->context_audio_data, bytes);
       ssize_t written;
-      if (!ready) return;
+      if (!ready)
+      {
+         if (AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_NONBLOCK)
+            goto no_progress;
+         return;
+      }
       if (bytes > ready) bytes = ready;
       audio_driver_state_lock();
       written = audio->write(audio_st->context_audio_data, audio_st->pipe_pending, bytes);
@@ -12146,20 +12151,25 @@ static void audio_driver_pipeline_retry(audio_driver_state_t *audio_st)
          audio_st->pipe_pending_bytes = 0;
       if (!audio_st->pipe_pending_bytes) audio_st->pipe_pending = NULL;
       audio_driver_state_unlock();
-      if (!written)
+      if (written)
+         return;
+   }
+
+no_progress:
+   /* No write can pace this retry. A control wake yields the pass
+    * immediately; otherwise wait briefly for the next opportunity. */
+   if (retro_atomic_load_acquire_int(&audio_st->pipe_wake))
+      retro_atomic_store_release_int(&audio_st->pipe_wake, 0);
+   else
+   {
+      int key = retro_eventcount_prepare_wait(&audio_st->pipe_data);
+      if (retro_atomic_load_acquire_int(&audio_st->pipe_wake))
       {
-         /* A driver reporting room but accepting nothing must not spin. */
-         if (!retro_atomic_load_acquire_int(&audio_st->pipe_wake))
-         {
-            int key = retro_eventcount_prepare_wait(&audio_st->pipe_data);
-            if (retro_atomic_load_acquire_int(&audio_st->pipe_wake))
-               retro_eventcount_cancel_wait(&audio_st->pipe_data);
-            else
-               retro_eventcount_commit_wait_timeout(&audio_st->pipe_data,
-                     key, 1000);
-         }
+         retro_eventcount_cancel_wait(&audio_st->pipe_data);
+         retro_atomic_store_release_int(&audio_st->pipe_wake, 0);
       }
-      return;
+      else
+         retro_eventcount_commit_wait_timeout(&audio_st->pipe_data, key, 1000);
    }
 }
 
