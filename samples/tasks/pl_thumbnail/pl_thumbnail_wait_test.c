@@ -410,6 +410,33 @@ static void lane_batched(void)
       fprintf(stderr, "[pass] batched: 1000 entries in %u steps\n", ticks);
 }
 
+extern char stub_entry_path[32];
+
+static void lane_entry_key(void)
+{
+   settings_t *settings = config_get_ptr();
+   playlist_t *playlist = playlist_parse_end(playlist_parse_begin(NULL));
+   task_queue_init(false, NULL);
+   stub_playlist_entries = 1;
+   stub_thumbnails_resolve = true;
+   strlcpy(settings->paths.directory_thumbnails, "/thumbs",
+         sizeof(settings->paths.directory_thumbnails));
+   strlcpy(stub_entry_path, "A.lpl", sizeof(stub_entry_path));
+   CHECK(task_push_pl_entry_thumbnail_download("Lane", playlist, 0, false, true),
+         "first entry rejected");
+   CHECK(!task_push_pl_entry_thumbnail_download("Lane", playlist, 0, false, true),
+         "duplicate entry accepted");
+   /* The queued key must survive changes to the caller's path. */
+   stub_entry_path[0] = 'B';
+   CHECK(task_push_pl_entry_thumbnail_download("Lane", playlist, 0, false, true),
+         "same index in another playlist rejected");
+   playlist_free(playlist);
+   stub_entry_path[0] = '\0';
+   task_queue_reset();
+   task_queue_check();
+   task_queue_deinit();
+}
+
 int main(void)
 {
    task_queue_init(true, NULL);
@@ -419,6 +446,7 @@ int main(void)
    task_queue_deinit();
    lane_finished_unthreaded();
    lane_batched();
+   lane_entry_key();
 
    if (failures)
    {

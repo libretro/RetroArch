@@ -1,7 +1,4 @@
-/* The frontend surface tasks/task_pl_thumbnail_download.c references
- * beyond what the test drives.  The per-entry handler the lanes run
- * starts on a handle the test builds, so none of these is reached;
- * they stand in only so the unit links. */
+/* Frontend stubs for playlist and single-entry thumbnail tasks. */
 #include <stdlib.h>
 
 #include <boolean.h>
@@ -46,8 +43,14 @@ bool playlist_config_copy(const playlist_config_t *src, playlist_config_t *dst)
 void playlist_update_thumbnail_name_flag(playlist_t *playlist, size_t idx,
      enum playlist_thumbnail_name_flags thumbnail_flags)
 { (void)playlist; (void)idx; (void)thumbnail_flags; }
+char stub_entry_path[32];
 enum playlist_thumbnail_name_flags playlist_get_next_thumbnail_name_flag(
       playlist_t *playlist, size_t idx)
-{ (void)playlist; (void)idx; return PLAYLIST_THUMBNAIL_FLAG_NONE; }
+{
+   (void)playlist;
+   (void)idx;
+   return *stub_entry_path ? PLAYLIST_THUMBNAIL_FLAG_STD_NAME
+         : PLAYLIST_THUMBNAIL_FLAG_NONE;
+}
 char *playlist_get_conf_path(playlist_t *playlist)
-{ (void)playlist; return NULL; }
+{ (void)playlist; return stub_entry_path; }

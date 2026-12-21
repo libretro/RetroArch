@@ -67,7 +67,6 @@ enum pl_thumb_flags
 typedef struct pl_thumb_handle
 {
    char *system;
-   char *playlist_path;
    char *dir_thumbnails;
    playlist_t *playlist;
    /* The playlist read in flight, a share of the window a step */
@@ -102,7 +101,7 @@ typedef struct pl_thumb_handle
 
 typedef struct pl_entry_id
 {
-   char *playlist_path;
+   const char *playlist_path;
    size_t idx;
 } pl_entry_id_t;
 
@@ -377,12 +376,6 @@ static void free_pl_thumb_handle(pl_thumb_handle_t *pl_thumb)
       pl_thumb->system = NULL;
    }
 
-   if (pl_thumb->playlist_path)
-   {
-      free(pl_thumb->playlist_path);
-      pl_thumb->playlist_path = NULL;
-   }
-
    if (pl_thumb->dir_thumbnails)
    {
       free(pl_thumb->dir_thumbnails);
@@ -641,11 +634,11 @@ bool task_push_pl_thumbnail_download(
 {
    task_finder_data_t find_data;
    const char *playlist_file     = NULL;
-   retro_task_t *task            = task_init();
-   pl_thumb_handle_t *pl_thumb   = (pl_thumb_handle_t*)calloc(1, sizeof(pl_thumb_handle_t));
+   retro_task_t *task            = NULL;
+   pl_thumb_handle_t *pl_thumb   = NULL;
 
    /* Sanity check */
-   if (!playlist_config || !task || !pl_thumb)
+   if (!playlist_config)
       goto error;
 
    if (   (!system || !*system)
@@ -677,6 +670,10 @@ bool task_push_pl_thumbnail_download(
    find_data.userdata            = (void*)playlist_config->path;
 
    if (task_queue_find(&find_data))
+      return false;
+
+   if (!(task = task_init()) ||
+         !(pl_thumb = (pl_thumb_handle_t*)calloc(1, sizeof(*pl_thumb))))
       goto error;
 
    /* Configure handle */
@@ -684,7 +681,6 @@ bool task_push_pl_thumbnail_download(
       goto error;
 
    pl_thumb->system              = strdup(system);
-   pl_thumb->playlist_path       = NULL;
    pl_thumb->dir_thumbnails      = strdup(dir_thumbnails);
    pl_thumb->playlist            = NULL;
    pl_thumb->thumbnail_path_data = NULL;
@@ -757,7 +753,7 @@ static void pl_thumb_note_short_name(pl_thumb_handle_t *pl_thumb)
          types |= 1u << gfx_thumbnail_result_type_of(sub_dir);
    }
    if (types)
-      task_pl_thumbnail_match_note_downloads(pl_thumb->playlist_path,
+      task_pl_thumbnail_match_note_downloads(pl_thumb->playlist_config.path,
             pd->content_path, pd->content_label, system_name,
             types, pd->content_img_short,
             pl_thumb->thumb_dir_config.playlist_allow_non_png,
@@ -807,13 +803,13 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
 #ifdef HAVE_MATERIALUI
    if (menu_driver && !strcmp(menu_driver, "glui"))
    {
-      if (!string_is_equal(pl_thumb->playlist_path, a))
+      if (!string_is_equal(pl_thumb->playlist_config.path, a))
          return;
    }
    else
 #endif
    {
-      if (!string_is_equal(pl_thumb->playlist_path, a))
+      if (!string_is_equal(pl_thumb->playlist_config.path, a))
          return;
    }
 
@@ -961,7 +957,7 @@ static bool task_pl_entry_thumbnail_finder(retro_task_t *task, void *user_data)
       if ((pl_thumb = (pl_thumb_handle_t*)task->state))
          return (entry_id->idx == pl_thumb->list_index)
             &&   string_is_equal(entry_id->playlist_path,
-                 pl_thumb->playlist_path);
+                 pl_thumb->playlist_config.path);
    }
    return false;
 }
@@ -976,17 +972,16 @@ bool task_push_pl_entry_thumbnail_download(
    task_finder_data_t find_data;
    const char *a = NULL;
    settings_t *settings          = config_get_ptr();
-   retro_task_t *task            = task_init();
-   pl_thumb_handle_t *pl_thumb   = (pl_thumb_handle_t*)calloc(1, sizeof(pl_thumb_handle_t));
-   pl_entry_id_t *entry_id       = (pl_entry_id_t*)malloc(sizeof(pl_entry_id_t));
-   char *playlist_path           = NULL;
+   retro_task_t *task            = NULL;
+   pl_thumb_handle_t *pl_thumb   = NULL;
+   pl_entry_id_t entry_id;
    gfx_thumbnail_path_data_t *
          thumbnail_path_data     = NULL;
    const char *dir_thumbnails    = NULL;
    enum playlist_thumbnail_name_flags next_flag = PLAYLIST_THUMBNAIL_FLAG_INVALID;
 
    /* Sanity check */
-   if (!settings || !task || !pl_thumb || !playlist || !entry_id)
+   if (!settings || !playlist)
       goto error;
 
    dir_thumbnails                = settings->paths.directory_thumbnails;
@@ -1007,23 +1002,23 @@ bool task_push_pl_entry_thumbnail_download(
             ))
       goto error;
 
-   /* Copy playlist path
-    * (required for task finder and menu refresh functionality) */
-   playlist_path                 = strdup(a);
-
-   /* Concurrent download of thumbnails for the same
-    * playlist entry is not allowed */
-   entry_id->playlist_path       = playlist_path;
-   entry_id->idx                 = idx;
-
-   find_data.func                = task_pl_entry_thumbnail_finder;
-   find_data.userdata            = (void*)entry_id;
+   /* The synchronous finder only borrows the playlist path. */
+   entry_id.playlist_path = a;
+   entry_id.idx           = idx;
+   find_data.func         = task_pl_entry_thumbnail_finder;
+   find_data.userdata     = &entry_id;
 
    if (task_queue_find(&find_data))
+      return false;
+
+   if (!(task = task_init()) ||
+         !(pl_thumb = (pl_thumb_handle_t*)calloc(1, sizeof(*pl_thumb))))
       goto error;
 
-   free(entry_id);
-   entry_id = NULL;
+   /* Capture the same fixed-size config path as the playlist task.
+    * The entry task may outlive the caller's playlist. */
+   strlcpy(pl_thumb->playlist_config.path, a,
+         sizeof(pl_thumb->playlist_config.path));
 
    /* Initialise thumbnail path data
     * > Have to do this here rather than in the
@@ -1059,10 +1054,8 @@ bool task_push_pl_entry_thumbnail_download(
 
    }
 
-   /* Configure handle
-    * > Note: playlist_config is unused by this task */
+   /* Configure handle */
    pl_thumb->system              = NULL;
-   pl_thumb->playlist_path       = playlist_path;
    pl_thumb->dir_thumbnails      = strdup(dir_thumbnails);
    pl_thumb->playlist            = NULL;
    pl_thumb->thumbnail_path_data = thumbnail_path_data;
@@ -1108,18 +1101,6 @@ error:
    {
       free(pl_thumb);
       pl_thumb = NULL;
-   }
-
-   if (entry_id)
-   {
-      free(entry_id);
-      entry_id = NULL;
-   }
-
-   if (playlist_path)
-   {
-      free(playlist_path);
-      playlist_path = NULL;
    }
 
    if (thumbnail_path_data)
