@@ -13,7 +13,7 @@
  *
  * - an idle poll with four pads is one epoll_wait, no read, no poll();
  * - an event on one pad reads that pad alone;
- * - touch events wake their own node without waking the main pad;
+ * - touch and pressure events wake their own nodes without waking the main pad;
  * - a pad unplugged is out of the set, even with its node still open
  *   elsewhere, and is not read;
  * - a hotplug is noticed through the set. */
@@ -168,6 +168,39 @@ static void test_touch_poll(void)
    udev_close_touch_node(pad);
 }
 
+static void test_pressure_poll(void)
+{
+   int reports[2];
+   unsigned axes = 6;
+   uint8_t report[64] = {0};
+
+   if (pipe2(reports, O_NONBLOCK))
+      abort();
+   udev_pressure_attach(2, reports[0], &axes);
+   frame();
+   CHECK(waits == 1 && !total_reads(), "an idle pressure node needs no read");
+
+   report[0] = 1;
+   report[24] = 128;
+   if (write(reports[1], report, sizeof(report)) != (ssize_t)sizeof(report))
+      abort();
+   report[24] = 255;
+   if (write(reports[1], report, sizeof(report)) != (ssize_t)sizeof(report))
+      abort();
+   frame();
+   CHECK(reads[MAX_USERS] == 3 && total_reads() == 3
+         && udev_joypad_axis(2, AXIS_POS(6)) == 0x7fff,
+         "only the pressure node is read and the newest report wins");
+   frame();
+   CHECK(!total_reads() && udev_joypad_axis(2, AXIS_POS(6)) == 0x7fff,
+         "an idle pressure node holds its last value without a read");
+
+   close(reports[1]);
+   frame();
+   CHECK(!udev_pads[2].pressure && !udev_joypad_axis(2, AXIS_POS(6)),
+         "a pressure node hangup clears its axes");
+}
+
 int main(void)
 {
    struct epoll_event event;
@@ -208,6 +241,7 @@ int main(void)
          "an event on one pad reads that pad alone (%d reads)", total_reads());
 
    test_touch_poll();
+   test_pressure_poll();
 
    /* the node stays open elsewhere, as the rumble writer's copy keeps it */
    kept = dup(pad_pipe[1][0]);

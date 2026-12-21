@@ -89,7 +89,7 @@ int main(void)
       udev_joypad_bind_axis(pad, ABS_X, 0, &info);
    }
    udev_pad_set_fd(0, evdev[0]);
-   udev_pressure_attach(pad, sv[0], &axes);
+   udev_pressure_attach(0, sv[0], &axes);
    CHECK(axes == 16 && pad->pressure_axis == 6,
          "the pressures are not axes 6 to 15");
 

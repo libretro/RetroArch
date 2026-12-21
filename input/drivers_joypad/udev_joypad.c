@@ -143,6 +143,7 @@ struct udev_joypad
     * have: read from the pad's hidraw node into the axes from
     * pressure_axis on. */
    bool pressure;
+   bool pressure_watched;
    bool usb;
    uint8_t pressure_axis;
    int pressure_fd;
@@ -175,9 +176,10 @@ static uint32_t udev_pads_active;
 static uint32_t udev_pads_unwatched;
 #if defined(__linux__)
 /* Main nodes use the slot index, the monitor uses MAX_USERS,
- * and touch nodes follow the monitor in slot order. */
+ * then touch and pressure nodes each have a range in slot order. */
 #define UDEV_TOUCH_BASE (MAX_USERS + 1)
-#define UDEV_EPOLL_CAPACITY (UDEV_TOUCH_BASE + MAX_USERS)
+#define UDEV_PRESSURE_BASE (UDEV_TOUCH_BASE + MAX_USERS)
+#define UDEV_EPOLL_CAPACITY (UDEV_PRESSURE_BASE + MAX_USERS)
 static int udev_joypad_ep = -1;
 static bool udev_joypad_mon_watched;
 
@@ -1128,9 +1130,13 @@ static INLINE void udev_joypad_hat_event(struct udev_joypad *pad,
          | (bits << shift));
 }
 
-static void udev_pressure_attach(struct udev_joypad *pad, int fd,
-      unsigned *axes)
+static void udev_pressure_attach(unsigned p, int fd, unsigned *axes)
 {
+   struct udev_joypad *pad = &udev_pads[p];
+#if defined(__linux__)
+   pad->pressure_watched = udev_joypad_ep >= 0
+         && udev_joypad_watch(fd, UDEV_PRESSURE_BASE + p);
+#endif
    pad->pressure      = true;
    pad->pressure_fd   = fd;
    pad->pressure_axis = (uint8_t)*axes;
@@ -1170,6 +1176,7 @@ static void udev_pressure_read(struct udev_joypad *pad)
    {
       close(pad->pressure_fd);
       pad->pressure = false;
+      pad->pressure_watched = false;
       for (n = 0; n < UDEV_DS3_PRESSURES; n++)
          udev_joypad_store_axis(pad, pad->pressure_axis + n, 0);
    }
@@ -1245,8 +1252,8 @@ static void udev_find_members(struct udev_device *gamepad_dev,
 }
 
 /* The DualShock 3's pressures, from its hidraw node */
-static void udev_open_reports(struct udev_joypad *pad,
-      const udev_pad_nodes_t *n, unsigned p, unsigned *axes)
+static void udev_open_reports(const udev_pad_nodes_t *n, unsigned p,
+      unsigned *axes)
 {
    const char *devnode;
    int fd;
@@ -1255,7 +1262,7 @@ static void udev_open_reports(struct udev_joypad *pad,
    devnode = n->path[n->members.reports];
    if ((fd = open(devnode, O_RDONLY | O_NONBLOCK | O_CLOEXEC)) >= 0)
    {
-      udev_pressure_attach(pad, fd, axes);
+      udev_pressure_attach(p, fd, axes);
       RARCH_LOG("[udev] Pad #%u: button pressures from %s.\n", p, devnode);
    }
    else
@@ -1373,7 +1380,7 @@ static int udev_add_pad(struct udev_device *dev, unsigned p, int fd, const char 
    }
 
    udev_find_members(dev, pad, (uint64_t)st.st_rdev, &nodes);
-   udev_open_reports(pad, &nodes, p, &axes);
+   udev_open_reports(&nodes, p, &axes);
 
    pad->device = st.st_rdev;
    udev_pad_set_fd(p, fd);
@@ -1710,6 +1717,7 @@ static void udev_joypad_poll(void)
    /* Pads whose event node is read this poll */
    uint32_t ready = udev_pads_active;
    uint32_t touch_ready = ~0u;
+   uint32_t pressure_ready = ~0u;
 
    udev_rumble_poll();
 
@@ -1731,21 +1739,23 @@ static void udev_joypad_poll(void)
       ready = udev_pads_unwatched;
       n     = epoll_wait(udev_joypad_ep, events, UDEV_EPOLL_CAPACITY, 0);
       if (n >= 0)
-         touch_ready = 0;
+         touch_ready = pressure_ready = 0;
       for (i = 0; i < n; i++)
       {
          if (events[i].data.u32 < MAX_USERS)
             ready  |= 1u << events[i].data.u32;
          else if (events[i].data.u32 == MAX_USERS)
             hotplug = true;
-         else
+         else if (events[i].data.u32 < UDEV_PRESSURE_BASE)
             touch_ready |= 1u << (events[i].data.u32 - UDEV_TOUCH_BASE);
+         else
+            pressure_ready |= 1u << (events[i].data.u32 - UDEV_PRESSURE_BASE);
       }
       if (hotplug || (udev_joypad_mon && !udev_joypad_mon_watched))
       {
          udev_joypad_hotplug();
-         /* A touch node opened after the wait may already have events. */
-         touch_ready = ~0u;
+         /* A sibling node opened after the wait may already have events. */
+         touch_ready = pressure_ready = ~0u;
       }
    }
    else
@@ -1803,7 +1813,7 @@ static void udev_joypad_poll(void)
          }
       }
 
-      if (pad->pressure)
+      if (pad->pressure && (!pad->pressure_watched || (pressure_ready & (1u << p))))
          udev_pressure_read(pad);
 
       if (pad->touch_fd >= 0 && (!pad->touch_watched || (touch_ready & (1u << p))))
