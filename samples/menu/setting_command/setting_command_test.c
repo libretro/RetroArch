@@ -2547,15 +2547,34 @@ static void lane_settings_search(void)
             && !strstr(entry.value, "f1"), "mixed binding keeps button 16 beside F1: %s", entry.value);
       menu_entry_get(&entry, 0, i, &list, true);
       CHECK(!entry.bind_key && strstr(entry.value, "f1"), "text consumers still get the key name");
-      RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_LEFT);
-      RETRO_KEYBIND_SET_KEY(bind, RETROK_ESCAPE);
-      menu_entry_get_draw(&entry, i, &list);
-      CHECK(entry.bind_key == MENU_SYMBOL_KEY_ESC
-            && strstr(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_LEFT)),
-            "hotkey edits replace the keycap without hiding mouse bindings");
+      {
+         static const unsigned buttons[] = {
+            RETRO_DEVICE_ID_MOUSE_LEFT, RETRO_DEVICE_ID_MOUSE_RIGHT,
+            RETRO_DEVICE_ID_MOUSE_MIDDLE, RETRO_DEVICE_ID_MOUSE_BUTTON_4,
+            RETRO_DEVICE_ID_MOUSE_BUTTON_5
+         };
+         unsigned n;
+         RETRO_KEYBIND_SET_KEY(bind, RETROK_ESCAPE);
+         for (n = 0; n < ARRAY_SIZE(buttons); n++)
+         {
+            RETRO_KEYBIND_SET_MBUTTON(bind, buttons[n]);
+            menu_entry_get_draw(&entry, i, &list);
+            CHECK(entry.bind_key == (((MENU_SYMBOL_MOUSE_1 + n) << 8) | MENU_SYMBOL_KEY_ESC)
+                  && strstr(entry.value, "16") && !strstr(entry.value, "Mouse"),
+                  "pad, mouse and keyboard survive a mixed binding");
+         }
+         menu_entry_get(&entry, 0, i, &list, true);
+         CHECK(!entry.bind_key && strstr(entry.value,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_BUTTON5)),
+               "text consumers still get mouse names");
+      }
       RETRO_KEYBIND_SET_KEY(bind, RETROK_UNKNOWN);
       menu_entry_get_draw(&entry, i, &list);
-      CHECK(!entry.bind_key && strstr(entry.value, "16"), "clearing a key keeps the pad binding");
+      CHECK(entry.bind_key == (MENU_SYMBOL_MOUSE_5 << 8) && strstr(entry.value, "16"),
+            "clearing a key keeps mouse and pad bindings");
+      RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_KEYBIND_MBUTTON_NONE);
+      menu_entry_get_draw(&entry, i, &list);
+      CHECK(!entry.bind_key && strstr(entry.value, "16"), "clearing the mouse keeps the pad binding");
       *bind = saved;
    }
    file_list_deinitialize(&list);

@@ -7961,7 +7961,7 @@ static void rgui_render(void *data, unsigned dims,
 
          if (entry->bind_key)
          {
-            uint32_t bits[10];
+            uint64_t bits[10];
             unsigned w = menu_bind_key_pixels(entry->bind_key, bits);
             unsigned stride = rgui->font_width_stride;
             unsigned cols = (w + stride - 1) / stride + 1;
@@ -7975,7 +7975,7 @@ static void rgui_render(void *data, unsigned dims,
                if ((unsigned)(top + row) >= VIDEO_SCALE_H(p_disp->framebuf_dims))
                   continue;
                for (col = 0; col < w; col++)
-                  if ((bits[row] & (1u << (w - col - 1)))
+                  if ((bits[row] & (UINT64_C(1) << (w - col - 1)))
                         && (unsigned)(left + col) < VIDEO_SCALE_W(p_disp->framebuf_dims))
                      rgui->frame_buf.data[(top + row) * rgui->frame_buf.stride
                            + left + col] = color;

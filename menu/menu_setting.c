@@ -2178,7 +2178,7 @@ size_t menu_setting_string_repr(rarch_setting_t *setting,
 }
 
 static size_t menu_setting_bind_repr(rarch_setting_t *setting,
-      char *s, size_t len, uint8_t *key)
+      char *s, size_t len, uint16_t *key)
 {
    size_t _len;
    struct retro_keybind rest;
@@ -2195,11 +2195,24 @@ static size_t menu_setting_bind_repr(rarch_setting_t *setting,
    keybind      = input_config_bind(index_offset, id);
    if (key)
    {
-      *key = menu_bind_key_symbol(RETRO_KEYBIND_KEY(keybind));
+      unsigned mouse = 0;
+      unsigned symbol = menu_bind_key_symbol(RETRO_KEYBIND_KEY(keybind));
+      switch (RETRO_KEYBIND_MBUTTON(keybind))
+      {
+         case RETRO_DEVICE_ID_MOUSE_LEFT:     mouse = MENU_SYMBOL_MOUSE_1;     break;
+         case RETRO_DEVICE_ID_MOUSE_RIGHT:    mouse = MENU_SYMBOL_MOUSE_1 + 1; break;
+         case RETRO_DEVICE_ID_MOUSE_MIDDLE:   mouse = MENU_SYMBOL_MOUSE_1 + 2; break;
+         case RETRO_DEVICE_ID_MOUSE_BUTTON_4: mouse = MENU_SYMBOL_MOUSE_1 + 3; break;
+         case RETRO_DEVICE_ID_MOUSE_BUTTON_5: mouse = MENU_SYMBOL_MOUSE_5;     break;
+      }
+      *key = (uint16_t)((mouse << 8) | symbol);
       if (*key)
       {
          rest = *keybind;
-         RETRO_KEYBIND_SET_KEY(&rest, RETROK_UNKNOWN);
+         if (symbol)
+            RETRO_KEYBIND_SET_KEY(&rest, RETROK_UNKNOWN);
+         if (mouse)
+            RETRO_KEYBIND_SET_MBUTTON(&rest, RETRO_KEYBIND_MBUTTON_NONE);
          keybind = &rest;
       }
    }
@@ -2231,7 +2244,7 @@ static size_t setting_get_string_representation_st_bind(rarch_setting_t *setting
 }
 
 /* Leave accessibility, search and nonstandard value callbacks textual. */
-bool menu_setting_bind_draw(rarch_setting_t *setting, char *s, size_t len, uint8_t *key)
+bool menu_setting_bind_draw(rarch_setting_t *setting, char *s, size_t len, uint16_t *key)
 {
    if (setting->actions->repr != setting_get_string_representation_st_bind)
       return false;

@@ -3355,7 +3355,7 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
 
    if (pix->entry.bind_key)
    {
-      uint32_t bits[10];
+      uint64_t bits[10];
       unsigned w = menu_bind_key_pixels(pix->entry.bind_key, bits);
       int x = right - (int)w;
       int row, col;
@@ -3366,7 +3366,7 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       {
          uint16_t *dst = pix->fb + (size_t)(top + row - pix->fb_y) * pix->fb_stride;
          for (col = start; col < end; col++)
-            if (bits[row] & (1u << (w - col - 1)))
+            if (bits[row] & (UINT64_C(1) << (w - col - 1)))
                dst[x + col - pix->fb_x] = color;
       }
       key_cols = (w + 3 + PIX16_GLYPH_W - 1) / PIX16_GLYPH_W;

@@ -19833,6 +19833,10 @@ unsigned menu_bind_key_symbol(unsigned key)
       return MENU_SYMBOL_KEY_0 + key - RETROK_0;
    if (key >= RETROK_F1 && key <= RETROK_F15)
       return MENU_SYMBOL_KEY_F1 + key - RETROK_F1;
+   if (key >= RETROK_KP0 && key <= RETROK_KP_EQUALS)
+      return MENU_SYMBOL_KEY_KP0 + key - RETROK_KP0;
+   if (key >= RETROK_BROWSER_BACK && key <= RETROK_LAUNCH_APP2)
+      return MENU_SYMBOL_KEY_BROWSER_BACK + key - RETROK_BROWSER_BACK;
    switch (key)
    {
       case RETROK_ESCAPE:    return MENU_SYMBOL_KEY_ESC;
@@ -19842,25 +19846,101 @@ unsigned menu_bind_key_symbol(unsigned key)
       case RETROK_SPACE:     return MENU_SYMBOL_KEY_SPACE;
       case RETROK_SLASH:     return MENU_SYMBOL_KEY_SLASH;
       case RETROK_DELETE:    return MENU_SYMBOL_KEY_DELETE;
-      case RETROK_RSHIFT:    return MENU_SYMBOL_KEY_RSHIFT;
       case RETROK_PAGEUP:    return MENU_SYMBOL_KEY_PGUP;
       case RETROK_PAGEDOWN:  return MENU_SYMBOL_KEY_PGDN;
       case RETROK_LEFT:      return MENU_SYMBOL_KEY_LEFT;
       case RETROK_RIGHT:     return MENU_SYMBOL_KEY_RIGHT;
       case RETROK_UP:        return MENU_SYMBOL_KEY_UP;
       case RETROK_DOWN:      return MENU_SYMBOL_KEY_DOWN;
+      case RETROK_PLUS:          return MENU_SYMBOL_KEY_PLUS;
+      case RETROK_MINUS:         return MENU_SYMBOL_KEY_MINUS;
+      case RETROK_ASTERISK:      return MENU_SYMBOL_KEY_ASTERISK;
+      case RETROK_EQUALS:        return MENU_SYMBOL_KEY_EQUALS;
+      case RETROK_PERIOD:        return MENU_SYMBOL_KEY_PERIOD;
+      case RETROK_COMMA:         return MENU_SYMBOL_KEY_COMMA;
+      case RETROK_BACKQUOTE:     return MENU_SYMBOL_KEY_BACKQUOTE;
+      case RETROK_BACKSLASH:     return MENU_SYMBOL_KEY_BACKSLASH;
+      case RETROK_SEMICOLON:     return MENU_SYMBOL_KEY_SEMICOLON;
+      case RETROK_COLON:         return MENU_SYMBOL_KEY_COLON;
+      case RETROK_QUOTE:         return MENU_SYMBOL_KEY_QUOTE;
+      case RETROK_QUOTEDBL:      return MENU_SYMBOL_KEY_QUOTEDBL;
+      case RETROK_LEFTBRACKET:   return MENU_SYMBOL_KEY_LEFTBRACKET;
+      case RETROK_RIGHTBRACKET:  return MENU_SYMBOL_KEY_RIGHTBRACKET;
+      case RETROK_LEFTPAREN:     return MENU_SYMBOL_KEY_LEFTPAREN;
+      case RETROK_RIGHTPAREN:    return MENU_SYMBOL_KEY_RIGHTPAREN;
+      case RETROK_CARET:         return MENU_SYMBOL_KEY_CARET;
+      case RETROK_UNDERSCORE:    return MENU_SYMBOL_KEY_UNDERSCORE;
+      case RETROK_EXCLAIM:       return MENU_SYMBOL_KEY_EXCLAIM;
+      case RETROK_HASH:          return MENU_SYMBOL_KEY_HASH;
+      case RETROK_DOLLAR:        return MENU_SYMBOL_KEY_DOLLAR;
+      case RETROK_AMPERSAND:     return MENU_SYMBOL_KEY_AMPERSAND;
+      case RETROK_LESS:          return MENU_SYMBOL_KEY_LESS;
+      case RETROK_GREATER:       return MENU_SYMBOL_KEY_GREATER;
+      case RETROK_QUESTION:      return MENU_SYMBOL_KEY_QUESTION;
+      case RETROK_AT:            return MENU_SYMBOL_KEY_AT;
+      case RETROK_EURO:          return MENU_SYMBOL_KEY_EURO;
+      case RETROK_CLEAR:         return MENU_SYMBOL_KEY_CLEAR;
+      case RETROK_PAUSE:         return MENU_SYMBOL_KEY_PAUSE;
+      case RETROK_INSERT:        return MENU_SYMBOL_KEY_INSERT;
+      case RETROK_HOME:          return MENU_SYMBOL_KEY_HOME;
+      case RETROK_END:           return MENU_SYMBOL_KEY_END;
+      case RETROK_NUMLOCK:       return MENU_SYMBOL_KEY_NUMLOCK;
+      case RETROK_CAPSLOCK:      return MENU_SYMBOL_KEY_CAPSLOCK;
+      case RETROK_SCROLLOCK:     return MENU_SYMBOL_KEY_SCROLLOCK;
+      case RETROK_RSHIFT:        return MENU_SYMBOL_KEY_RIGHT_SHIFT;
+      case RETROK_LSHIFT:        return MENU_SYMBOL_KEY_LSHIFT;
+      case RETROK_RCTRL:         return MENU_SYMBOL_KEY_RCTRL;
+      case RETROK_LCTRL:         return MENU_SYMBOL_KEY_LCTRL;
+      case RETROK_RALT:          return MENU_SYMBOL_KEY_RALT;
+      case RETROK_LALT:          return MENU_SYMBOL_KEY_LALT;
+      case RETROK_RMETA:         return MENU_SYMBOL_KEY_RMETA;
+      case RETROK_LMETA:         return MENU_SYMBOL_KEY_LMETA;
+      case RETROK_LSUPER:        return MENU_SYMBOL_KEY_LSUPER;
+      case RETROK_RSUPER:        return MENU_SYMBOL_KEY_RSUPER;
+      case RETROK_MODE:          return MENU_SYMBOL_KEY_MODE;
+      case RETROK_COMPOSE:       return MENU_SYMBOL_KEY_COMPOSE;
+      case RETROK_HELP:          return MENU_SYMBOL_KEY_HELP;
+      case RETROK_PRINT:         return MENU_SYMBOL_KEY_PRINT;
+      case RETROK_SYSREQ:        return MENU_SYMBOL_KEY_SYSREQ;
+      case RETROK_BREAK:         return MENU_SYMBOL_KEY_BREAK;
+      case RETROK_MENU:          return MENU_SYMBOL_KEY_MENU;
+      case RETROK_POWER:         return MENU_SYMBOL_KEY_POWER;
+      case RETROK_UNDO:          return MENU_SYMBOL_KEY_UNDO;
+      case RETROK_OEM_102:       return MENU_SYMBOL_KEY_OEM_102;
       default:               return MENU_SYMBOL_NONE;
    }
 }
 
-static const char menu_bind_names[][4] = {
+static const char menu_bind_names[][6] = {
    "ESC", "TAB", "F1", "F2", "F3", "F4", "F5", "F6", "F7",
-   "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"
+   "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15",
+   "K0", "K1", "K2", "K3", "K4", "K5", "K6", "K7",
+   "K8", "K9", "K.", "K/", "K*", "K-", "K+", "KRT",
+   "K=", "CLR", "PAU", "INS", "HOME", "END", "NUM", "CAPS",
+   "SCLK", "R^", "L^", "RCTRL", "LCTRL", "RALT", "LALT", "RMT",
+   "LMT", "LSU", "RSU", "MODE", "CMP", "HELP", "PRT", "SYS",
+   "BRK", "MENU", "PWR", "UNDO", "OEM", "BCK", "FWD", "REF",
+   "BST", "SRC", "FAV", "WEB", "MUTE", "V-", "V+", "NEXT",
+   "PREV", "STOP", "PLAY", "MAIL", "MED", "APP1", "APP2"
 };
 
 static unsigned menu_bind_char(char c)
 {
-   return c >= 'A' ? MENU_SYMBOL_KEY_A + c - 'A' : MENU_SYMBOL_KEY_0 + c - '0';
+   if (c == '^')
+      return MENU_SYMBOL_KEY_SHIFT_ARROW;
+   if (c >= 'A')
+      return MENU_SYMBOL_KEY_A + c - 'A';
+   if (c >= '0' && c <= '9')
+      return MENU_SYMBOL_KEY_0 + c - '0';
+   switch (c)
+   {
+      case '+': return MENU_SYMBOL_KEY_PLUS;
+      case '-': return MENU_SYMBOL_KEY_MINUS;
+      case '*': return MENU_SYMBOL_KEY_ASTERISK;
+      case '/': return MENU_SYMBOL_KEY_DIVIDE;
+      case '=': return MENU_SYMBOL_KEY_EQUALS;
+      default:  return MENU_SYMBOL_KEY_PERIOD;
+   }
 }
 
 /* Six-pixel masks for direct framebuffer drawing, in symbol order. */
@@ -19922,17 +20002,76 @@ const uint8_t *menu_button_pixels(enum menu_button_symbol id)
       { 0x0E, 0x10, 0x1C, 0x12, 0x12, 0x0C },
       { 0x1E, 0x02, 0x04, 0x04, 0x08, 0x08 },
       { 0x0C, 0x12, 0x0C, 0x12, 0x12, 0x0C },
-      { 0x0C, 0x12, 0x12, 0x0E, 0x02, 0x0C }
+      { 0x0C, 0x12, 0x12, 0x0E, 0x02, 0x0C },
+      { 0x00, 0x0C, 0x3F, 0x0C, 0x0C, 0x00 },
+      { 0x00, 0x00, 0x3F, 0x00, 0x00, 0x00 },
+      { 0x00, 0x21, 0x12, 0x0C, 0x12, 0x21 },
+      { 0x03, 0x06, 0x0C, 0x0C, 0x18, 0x30 },
+      { 0x00, 0x1E, 0x00, 0x1E, 0x00, 0x00 },
+      { 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C },
+      { 0x00, 0x00, 0x00, 0x0C, 0x0C, 0x08 },
+      { 0x00, 0x11, 0x2A, 0x04, 0x00, 0x00 },
+      { 0x30, 0x18, 0x0C, 0x0C, 0x06, 0x03 },
+      { 0x00, 0x0C, 0x00, 0x0C, 0x0C, 0x08 },
+      { 0x00, 0x0C, 0x00, 0x00, 0x0C, 0x00 },
+      { 0x0C, 0x0C, 0x08, 0x00, 0x00, 0x00 },
+      { 0x12, 0x12, 0x12, 0x00, 0x00, 0x00 },
+      { 0x0E, 0x08, 0x08, 0x08, 0x08, 0x0E },
+      { 0x1C, 0x04, 0x04, 0x04, 0x04, 0x1C },
+      { 0x04, 0x08, 0x10, 0x10, 0x08, 0x04 },
+      { 0x08, 0x04, 0x02, 0x02, 0x04, 0x08 },
+      { 0x0C, 0x12, 0x21, 0x00, 0x00, 0x00 },
+      { 0x00, 0x00, 0x00, 0x00, 0x00, 0x3F },
+      { 0x0C, 0x0C, 0x0C, 0x0C, 0x00, 0x0C },
+      { 0x12, 0x3F, 0x12, 0x12, 0x3F, 0x12 },
+      { 0x0C, 0x1E, 0x18, 0x06, 0x1E, 0x0C },
+      { 0x0C, 0x12, 0x18, 0x0D, 0x12, 0x2D },
+      { 0x02, 0x08, 0x10, 0x10, 0x08, 0x02 },
+      { 0x10, 0x04, 0x02, 0x02, 0x04, 0x10 },
+      { 0x0C, 0x12, 0x02, 0x04, 0x00, 0x04 },
+      { 0x1E, 0x21, 0x2D, 0x2F, 0x20, 0x1E },
+      { 0x0E, 0x10, 0x3E, 0x10, 0x3E, 0x0E },
+      { 0x0C, 0x1E, 0x3F, 0x12, 0x12, 0x1E }
    };
-   return id > MENU_SYMBOL_NONE && id <= MENU_SYMBOL_KEY_9 ? pixels[id - 1] : NULL;
+   return id > MENU_SYMBOL_NONE && id < MENU_SYMBOL_KEY_ESC ? pixels[id - 1] : NULL;
+}
+
+/* The low byte selects the keyboard cap. The high byte selects a
+ * numbered mouse. Mixed bindings leave two pixels between them. */
+static unsigned menu_bind_width(unsigned id)
+{
+   if (id >= MENU_SYMBOL_MOUSE_1)
+      return 12;
+   if (id >= MENU_SYMBOL_KEY_ESC)
+   {
+      const char *name = menu_bind_names[id - MENU_SYMBOL_KEY_ESC];
+      return name[4] ? 28 : name[3] ? 23 : name[2] ? 18 : 13;
+   }
+   return id ? 10 : 0;
+}
+
+unsigned menu_bind_key_width(unsigned binding)
+{
+   unsigned w = menu_bind_width(binding & 0xff);
+   return binding >> 8 ? (w ? w + 14 : 12) : w;
 }
 
 /* Ten scanlines shared by both software menus and fixed blitters. */
-unsigned menu_bind_key_pixels(unsigned id, uint32_t rows[10])
+static unsigned menu_bind_pixels(unsigned id, uint32_t rows[10])
 {
-   unsigned w = menu_bind_key_width(id);
+   unsigned w = menu_bind_width(id);
    unsigned i;
-   if (id < MENU_SYMBOL_KEY_ESC)
+   if (id >= MENU_SYMBOL_MOUSE_1)
+   {
+      static const uint8_t mouse[10] = {
+         0x1c, 0x22, 0x49, 0x49, 0x49, 0x7f, 0x41, 0x41, 0x22, 0x1c
+      };
+      const uint8_t *digit = menu_button_pixels((enum menu_button_symbol)
+            (MENU_SYMBOL_KEY_0 + 1 + id - MENU_SYMBOL_MOUSE_1));
+      for (i = 0; i < 10; i++)
+         rows[i] = (mouse[i] << 5) | (i >= 2 && i < 8 ? digit[i - 2] >> 1 : 0);
+   }
+   else if (id < MENU_SYMBOL_KEY_ESC)
    {
       const uint8_t *pixels = menu_button_pixels((enum menu_button_symbol)id);
       for (i = 0; i < 10; i++)
@@ -19940,6 +20079,53 @@ unsigned menu_bind_key_pixels(unsigned id, uint32_t rows[10])
    }
    else
    {
+      /* Four columns per character keep adjacent letters and the
+       * bottom rim separate at the software menus' native size. */
+      static const uint8_t compact[][5] = {
+         {  6,  9, 15,  9,  9 },
+         { 14,  9, 14,  9, 14 },
+         {  7,  8,  8,  8,  7 },
+         { 14,  9,  9,  9, 14 },
+         { 15,  8, 14,  8, 15 },
+         { 15,  8, 14,  8,  8 },
+         {  7,  8, 11,  9,  7 },
+         {  9,  9, 15,  9,  9 },
+         { 15,  6,  6,  6, 15 },
+         {  1,  1,  1,  9,  6 },
+         {  9, 10, 12, 10,  9 },
+         {  8,  8,  8,  8, 15 },
+         {  9, 15, 15,  9,  9 },
+         {  9, 13, 11,  9,  9 },
+         {  6,  9,  9,  9,  6 },
+         { 14,  9, 14,  8,  8 },
+         {  6,  9,  9,  7,  5 },
+         { 14,  9, 14, 10,  9 },
+         {  7,  8,  6,  1, 14 },
+         { 15,  6,  6,  6,  6 },
+         {  9,  9,  9,  9,  6 },
+         {  9,  9,  9,  6,  6 },
+         {  9,  9, 15, 15,  9 },
+         {  9,  9,  6,  9,  9 },
+         {  9,  9,  6,  6,  6 },
+         { 15,  1,  2,  4, 15 },
+         {  6,  9, 11, 13,  6 },
+         {  2,  6,  2,  2,  7 },
+         { 14,  1,  6,  8, 15 },
+         { 14,  1,  6,  1, 14 },
+         {  9,  9, 15,  1,  1 },
+         { 15,  8, 14,  1, 14 },
+         {  6,  8, 14,  9,  6 },
+         { 15,  1,  2,  4,  4 },
+         {  6,  9,  6,  9,  6 },
+         {  6,  9,  7,  1,  6 },
+         {  0,  2, 15,  2,  0 },
+         {  0,  0, 15,  0,  0 },
+         {  0,  9,  6,  9,  0 },
+         {  1,  1,  2,  4,  8 },
+         {  0, 15,  0, 15,  0 },
+         {  0,  0,  0,  0,  6 },
+         {  6, 15,  6,  6,  6 }
+      };
       const char *name = menu_bind_names[id - MENU_SYMBOL_KEY_ESC];
       uint32_t full = (1u << w) - 1;
       rows[0] = rows[9] = (full >> 1) & ~1u;
@@ -19949,11 +20135,32 @@ unsigned menu_bind_key_pixels(unsigned id, uint32_t rows[10])
       for (i = 0; name[i]; i++)
       {
          unsigned j;
-         const uint8_t *pixels = menu_button_pixels(
-               (enum menu_button_symbol)menu_bind_char(name[i]));
-         for (j = 0; j < 6; j++)
-            rows[j + 2] |= (uint32_t)pixels[j] << (w - 7 - 5 * i);
+         unsigned ch = name[i] == '^' ? ARRAY_SIZE(compact) - 1
+               : menu_bind_char(name[i]) - MENU_SYMBOL_KEY_A;
+         for (j = 0; j < 5; j++)
+            rows[j + 2] |= (uint32_t)compact[ch][j] << (w - 6 - 5 * i);
       }
+   }
+   return w;
+}
+
+unsigned menu_bind_key_pixels(unsigned binding, uint64_t rows[10])
+{
+   unsigned id = binding & 0xff;
+   unsigned mouse = binding >> 8;
+   uint32_t mask[10];
+   unsigned i, w;
+   if (!binding)
+      return 0;
+   w = menu_bind_pixels(id ? id : mouse, mask);
+   for (i = 0; i < 10; i++)
+      rows[i] = mask[i];
+   if (id && mouse)
+   {
+      menu_bind_pixels(mouse, mask);
+      for (i = 0; i < 10; i++)
+         rows[i] |= (uint64_t)mask[i] << (w + 2);
+      w += 14;
    }
    return w;
 }
@@ -20010,16 +20217,24 @@ static const float menu_button_ring[][8] = {
    { 56.53f, 0.43f, 50, 0, 55.22f, 10.34f, 50, 10 }
 };
 
-static const float menu_key_frame[][8] = {
-   { 11, 0, 11, 7, 89, 0, 89, 7 },
-   { 89, 0, 100, 11, 89, 7, 93, 11 },
-   { 93, 11, 93, 86, 100, 11, 100, 86 },
-   { 100, 86, 89, 97, 93, 82, 89, 86 },
-   { 11, 86, 11, 97, 89, 86, 89, 97 },
-   { 11, 97, 0, 86, 11, 86, 7, 82 },
-   { 0, 11, 0, 86, 7, 11, 7, 86 },
-   { 0, 11, 11, 0, 7, 11, 11, 7 }
+/* Extend the horizontal edges only. Wide keys retain the same rim
+ * weight and corner cuts as a single character. */
+#define MENU_KEY_FRAME(w) { \
+   { 11, 0, w-11, 0, 11, 7, w-11, 7 }, \
+   { w-11, 0, w, 11, w-11, 7, w-7, 11 }, \
+   { w-7, 11, w-7, 86, w, 11, w, 86 }, \
+   { w, 86, w-11, 97, w-7, 82, w-11, 86 }, \
+   { 11, 86, w-11, 86, 11, 97, w-11, 97 }, \
+   { 11, 97, 0, 86, 11, 86, 7, 82 }, \
+   { 0, 11, 0, 86, 7, 11, 7, 86 }, \
+   { 0, 11, 11, 0, 7, 11, 11, 7 } \
+}
+static const float menu_key_frame[][8] = MENU_KEY_FRAME(100);
+static const float menu_wide_key_frame[][8][8] = {
+   MENU_KEY_FRAME(130), MENU_KEY_FRAME(180),
+   MENU_KEY_FRAME(230), MENU_KEY_FRAME(280)
 };
+#undef MENU_KEY_FRAME
 
 static INLINE unsigned menu_button_outline(unsigned id)
 {
@@ -20413,7 +20628,76 @@ static const float menu_key_strokes[][8] = {
    { 31, 31, 45, 20, 41, 31, 55, 20 },
    { 31, 41, 31, 72, 40, 41, 40, 72 },
    { 31, 20, 31, 49, 40, 20, 40, 49 },
-   { 59, 25, 36, 72, 69, 25, 46, 72 }
+   { 59, 25, 36, 72, 69, 25, 46, 72 },
+   { 45, 24, 45, 68, 55, 24, 55, 68 },
+   { 28, 41, 28, 51, 72, 41, 72, 51 },
+   { 28, 27, 61, 65, 39, 27, 72, 65 },
+   { 61, 27, 28, 65, 72, 27, 39, 65 },
+   { 57, 20, 31, 72, 69, 20, 43, 72 },
+   { 28, 32, 28, 41, 72, 32, 72, 41 },
+   { 28, 52, 28, 61, 72, 52, 72, 61 },
+   { 43, 58, 43, 72, 57, 58, 57, 72 },
+   { 44, 49, 44, 61, 60, 49, 60, 61 },
+   { 46, 55, 37, 77, 60, 55, 51, 77 },
+   { 23, 47, 38, 34, 23, 56, 38, 43 },
+   { 38, 34, 62, 47, 38, 43, 62, 56 },
+   { 62, 47, 77, 34, 62, 56, 77, 43 },
+   { 31, 20, 57, 72, 43, 20, 69, 72 },
+   { 43, 25, 43, 39, 57, 25, 57, 39 },
+   { 49, 20, 41, 44, 61, 20, 53, 44 },
+   { 33, 20, 33, 43, 43, 20, 43, 43 },
+   { 57, 20, 57, 43, 67, 20, 67, 43 },
+   { 36, 20, 36, 72, 46, 20, 46, 72 },
+   { 36, 20, 36, 29, 63, 20, 63, 29 },
+   { 36, 63, 36, 72, 63, 63, 63, 72 },
+   { 54, 20, 54, 72, 64, 20, 64, 72 },
+   { 37, 20, 37, 29, 64, 20, 64, 29 },
+   { 37, 63, 37, 72, 64, 63, 64, 72 },
+   { 49, 18, 33, 36, 59, 18, 43, 36 },
+   { 33, 36, 33, 56, 43, 36, 43, 56 },
+   { 33, 56, 49, 74, 43, 56, 59, 74 },
+   { 41, 18, 57, 36, 51, 18, 67, 36 },
+   { 57, 36, 57, 56, 67, 36, 67, 56 },
+   { 57, 56, 41, 74, 67, 56, 51, 74 },
+   { 23, 48, 45, 21, 33, 48, 55, 21 },
+   { 45, 21, 67, 48, 55, 21, 77, 48 },
+   { 25, 65, 25, 75, 75, 65, 75, 75 },
+   { 45, 19, 45, 52, 55, 19, 55, 52 },
+   { 40, 20, 31, 72, 48, 20, 39, 72 },
+   { 61, 20, 52, 72, 69, 20, 60, 72 },
+   { 25, 32, 25, 40, 75, 32, 75, 40 },
+   { 25, 52, 25, 60, 75, 52, 75, 60 },
+   { 31, 20, 31, 44, 40, 20, 40, 44 },
+   { 31, 35, 69, 48, 31, 44, 69, 57 },
+   { 31, 20, 31, 38, 40, 20, 40, 38 },
+   { 60, 20, 60, 36, 69, 20, 69, 36 },
+   { 60, 34, 23, 61, 70, 34, 33, 61 },
+   { 30, 34, 68, 72, 40, 34, 78, 72 },
+   { 24, 61, 24, 70, 53, 61, 53, 70 },
+   { 47, 70, 69, 45, 57, 70, 79, 45 },
+   { 32, 41, 65, 19, 32, 50, 65, 28 },
+   { 32, 41, 65, 63, 32, 50, 65, 72 },
+   { 68, 41, 35, 19, 68, 50, 35, 28 },
+   { 68, 41, 35, 63, 68, 50, 35, 72 },
+   { 31, 20, 31, 35, 40, 20, 40, 35 },
+   { 60, 20, 60, 42, 69, 20, 69, 42 },
+   { 59, 40, 45, 52, 69, 40, 55, 52 },
+   { 24, 20, 24, 28, 76, 20, 76, 28 },
+   { 24, 20, 24, 72, 32, 20, 32, 72 },
+   { 24, 64, 24, 72, 68, 64, 68, 72 },
+   { 68, 20, 68, 56, 76, 20, 76, 56 },
+   { 41, 35, 41, 43, 60, 35, 60, 43 },
+   { 41, 35, 41, 56, 49, 35, 49, 56 },
+   { 41, 49, 41, 56, 76, 49, 76, 56 },
+   { 22, 33, 22, 41, 60, 33, 60, 41 },
+   { 22, 49, 22, 57, 60, 49, 60, 57 },
+   { 20, 44, 45, 19, 30, 44, 55, 19 },
+   { 45, 19, 70, 44, 55, 19, 80, 44 },
+   { 20, 43, 20, 51, 41, 43, 41, 51 },
+   { 59, 43, 59, 51, 80, 43, 80, 51 },
+   { 34, 44, 34, 72, 42, 44, 42, 72 },
+   { 58, 44, 58, 72, 66, 44, 66, 72 },
+   { 34, 64, 34, 72, 66, 64, 66, 72 }
 };
 
 static const struct
@@ -20457,6 +20741,35 @@ static const struct
    { 2, { 9, 54 } }, /* 7 */
    { 5, { 9, 3, 16, 19, 10 } }, /* 8 */
    { 5, { 9, 53, 16, 19, 10 } }, /* 9 */
+   { 2, { 55, 56 } }, /* PLUS */
+   { 1, { 56 } }, /* MINUS */
+   { 3, { 57, 58, 56 } }, /* ASTERISK */
+   { 1, { 59 } }, /* DIVIDE */
+   { 2, { 60, 61 } }, /* EQUALS */
+   { 1, { 62 } }, /* PERIOD */
+   { 2, { 63, 64 } }, /* COMMA */
+   { 3, { 65, 66, 67 } }, /* BACKQUOTE */
+   { 1, { 68 } }, /* BACKSLASH */
+   { 3, { 69, 63, 64 } }, /* SEMICOLON */
+   { 2, { 69, 62 } }, /* COLON */
+   { 1, { 70 } }, /* QUOTE */
+   { 2, { 71, 72 } }, /* QUOTEDBL */
+   { 3, { 73, 74, 75 } }, /* LEFTBRACKET */
+   { 3, { 76, 77, 78 } }, /* RIGHTBRACKET */
+   { 3, { 79, 80, 81 } }, /* LEFTPAREN */
+   { 3, { 82, 83, 84 } }, /* RIGHTPAREN */
+   { 2, { 85, 86 } }, /* CARET */
+   { 1, { 87 } }, /* UNDERSCORE */
+   { 2, { 88, 62 } }, /* EXCLAIM */
+   { 4, { 89, 90, 91, 92 } }, /* HASH */
+   { 6, { 20, 9, 10, 93, 94, 34 } }, /* DOLLAR */
+   { 7, { 9, 95, 96, 97, 98, 99, 100 } }, /* AMPERSAND */
+   { 2, { 101, 102 } }, /* LESS */
+   { 2, { 103, 104 } }, /* GREATER */
+   { 5, { 9, 105, 106, 107, 62 } }, /* QUESTION */
+   { 7, { 108, 109, 110, 111, 112, 113, 114 } }, /* AT */
+   { 5, { 9, 10, 3, 115, 116 } }, /* EURO */
+   { 7, { 117, 118, 119, 120, 121, 122, 123 } }, /* SHIFT_ARROW */
 };
 
 void menu_button_glyph_set_id(menu_button_glyph_t *hint,
@@ -20509,7 +20822,7 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
    if (glyph->id >= MENU_SYMBOL_KEY_ESC)
    {
       uint32_t mask[10];
-      unsigned w = menu_bind_key_pixels(glyph->id, mask);
+      unsigned w = menu_bind_pixels(glyph->id, mask);
       float unit = glyph->size * 0.1f;
       for (row = 0; row < 10; row++)
       {
@@ -20616,6 +20929,24 @@ static INLINE void menu_button_vertex(gfx_display_mesh_vertex_t *v,
 #endif
 }
 
+/* Mouse body and wheel. The digit uses the existing key strokes. */
+static const float menu_mouse_outline[][8] = {
+   { 21, 2, 45, 2, 23, 10, 43, 10 },
+   { 45, 2, 60, 12, 43, 10, 53, 18 },
+   { 60, 12, 66, 27, 53, 18, 58, 28 },
+   { 66, 27, 66, 73, 58, 28, 58, 72 },
+   { 66, 73, 60, 88, 58, 72, 53, 82 },
+   { 60, 88, 45, 98, 53, 82, 43, 90 },
+   { 45, 98, 21, 98, 43, 90, 23, 90 },
+   { 21, 98, 6, 88, 23, 90, 13, 82 },
+   { 6, 88, 0, 73, 13, 82, 8, 72 },
+   { 0, 73, 0, 27, 8, 72, 8, 28 },
+   { 0, 27, 6, 12, 8, 28, 13, 18 },
+   { 6, 12, 21, 2, 13, 18, 23, 10 },
+   { 28, 17, 28, 43, 38, 17, 38, 43 },
+   { 8, 48, 58, 48, 8, 55, 58, 55 }
+};
+
 unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices)
 {
    const menu_button_glyph_t *hint = (const menu_button_glyph_t*)data;
@@ -20635,7 +20966,11 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
 
    if (!hint->strokes)
       return 0;
-   if (hint->id >= MENU_SYMBOL_KEY_A)
+   if (hint->id >= MENU_SYMBOL_MOUSE_1)
+      symbol = menu_mouse_outline;
+   else if (hint->id >= MENU_SYMBOL_KEY_ESC)
+      symbol = outline = menu_wide_key_frame[(menu_bind_width(hint->id) - 13) / 5];
+   else if (hint->id >= MENU_SYMBOL_KEY_A)
    {
       symbol  = menu_key_strokes;
       indices = menu_key_chars[hint->id - MENU_SYMBOL_KEY_A].stroke;
@@ -20713,16 +21048,14 @@ void menu_button_batch_flush(menu_button_batch_t *batch, gfx_display_t *display,
    batch->count = batch->vertices = 0;
 }
 
-/* A named key uses one wide frame and up to three unframed letters.
- * Submit them in one stream, with no per-key texture or font lookup. */
-void menu_bind_key_draw(gfx_display_t *display, void *userdata, unsigned dims,
+/* Append a mouse or key to the same vertex stream. Fixed blitters
+ * and cached textures submit immediately while blending is active. */
+static void menu_bind_append(menu_button_batch_t *batch,
+      gfx_display_t *display, void *userdata, unsigned dims,
       unsigned id, float x, float center_y, float height, uint32_t color)
 {
-   menu_button_batch_t batch;
-   menu_button_glyph_t *g = batch.glyphs;
+   menu_button_glyph_t *g = &batch->glyphs[batch->count];
    uintptr_t texture;
-   if (!id || !display || !display->dispctx || height <= 0)
-      return;
    g->id = (uint8_t)id;
    g->size = height;
    g->x = x;
@@ -20733,42 +21066,76 @@ void menu_bind_key_draw(gfx_display_t *display, void *userdata, unsigned dims,
    g->rgba[3] = FONT_COLOR_GET_ALPHA(color);
    texture = display->dispctx->draw
          ? menu_button_texture((enum menu_button_symbol)id, height) : 0;
-   gfx_display_blend_begin(display->dispctx, userdata);
    if (texture || menu_button_quads_only(display))
+   {
       menu_button_glyph_quads(g, display, userdata, dims, texture);
+      return;
+   }
+   g->width = VIDEO_SCALE_W(dims);
+   g->height = VIDEO_SCALE_H(dims);
+   batch->count++;
+   if (id >= MENU_SYMBOL_MOUSE_1)
+   {
+      menu_button_glyph_t *digit = &batch->glyphs[batch->count++];
+      g->ring = 0;
+      g->strokes = ARRAY_SIZE(menu_mouse_outline);
+      *digit = *g;
+      digit->id = (uint8_t)(MENU_SYMBOL_KEY_0 + 1 + id - MENU_SYMBOL_MOUSE_1);
+      digit->strokes = menu_key_chars[digit->id - MENU_SYMBOL_KEY_A].count;
+      digit->x += height * 0.49f;
+      digit->y += height * 0.04f;
+      batch->vertices += digit->strokes * MENU_BUTTON_STROKE_VERTICES;
+   }
+   else if (id < MENU_SYMBOL_KEY_ESC)
+      menu_button_glyph_set_id(g, (enum menu_button_symbol)id);
    else
    {
-      g->width = VIDEO_SCALE_W(dims);
-      g->height = VIDEO_SCALE_H(dims);
-      batch.count = 1;
-      if (id < MENU_SYMBOL_KEY_ESC)
+      const char *name = menu_bind_names[id - MENU_SYMBOL_KEY_ESC];
+      unsigned i;
+      g->strokes = g->ring = ARRAY_SIZE(menu_key_frame);
+      for (i = 0; name[i]; i++)
       {
-         menu_button_glyph_set_id(g, (enum menu_button_symbol)id);
-         batch.vertices = g->strokes * MENU_BUTTON_STROKE_VERTICES;
-      }
-      else
-      {
-         const char *name = menu_bind_names[id - MENU_SYMBOL_KEY_ESC];
-         float ratio = menu_bind_key_width(id) * 0.1f;
-         unsigned i;
-         g->id = MENU_SYMBOL_KEY_SLASH;
-         g->strokes = g->ring = ARRAY_SIZE(menu_key_frame);
-         batch.vertices = g->strokes * MENU_BUTTON_STROKE_VERTICES;
-         for (i = 0; name[i]; i++)
+         menu_button_glyph_t *letter = &batch->glyphs[batch->count++];
+         *letter = *g;
+         letter->id = (uint8_t)menu_bind_char(name[i]);
+         letter->ring = 0;
+         letter->strokes = menu_key_chars[letter->id - MENU_SYMBOL_KEY_A].count;
+         letter->x = x + (i * 0.5f - 0.1f) * height;
+         if (id >= MENU_SYMBOL_KEY_RIGHT_SHIFT && id <= MENU_SYMBOL_KEY_RSUPER)
          {
-            menu_button_glyph_t *letter = &batch.glyphs[batch.count++];
-            *letter = *g;
-            letter->id = (uint8_t)menu_bind_char(name[i]);
-            letter->ring = 0;
-            letter->strokes = menu_key_chars[letter->id - MENU_SYMBOL_KEY_A].count;
-            letter->x = x + (i * 0.5f - 0.1f) * height;
-            batch.vertices += letter->strokes * MENU_BUTTON_STROKE_VERTICES;
+            if (!i)
+            {
+               letter->size *= 0.74f;
+               letter->x += height * 0.07f;
+               letter->y += height * 0.12f;
+            }
+            else
+               letter->x += height * 0.035f;
          }
-         g->width /= ratio;
-         g->x /= ratio;
+         batch->vertices += letter->strokes * MENU_BUTTON_STROKE_VERTICES;
       }
-      menu_button_batch_flush(&batch, display, userdata, dims);
    }
+   batch->vertices += g->strokes * MENU_BUTTON_STROKE_VERTICES;
+}
+
+void menu_bind_key_draw(gfx_display_t *display, void *userdata, unsigned dims,
+      unsigned binding, float x, float center_y, float height, uint32_t color)
+{
+   menu_button_batch_t batch;
+   unsigned id = binding & 0xff;
+   unsigned mouse = binding >> 8;
+   if (!binding || !display || !display->dispctx || height <= 0)
+      return;
+   batch.count = batch.vertices = 0;
+   gfx_display_blend_begin(display->dispctx, userdata);
+   if (mouse)
+   {
+      menu_bind_append(&batch, display, userdata, dims, mouse, x, center_y, height, color);
+      x += height * 1.4f;
+   }
+   if (id)
+      menu_bind_append(&batch, display, userdata, dims, id, x, center_y, height, color);
+   menu_button_batch_flush(&batch, display, userdata, dims);
    gfx_display_blend_end(display->dispctx, userdata);
 }
 

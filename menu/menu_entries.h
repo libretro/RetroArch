@@ -135,10 +135,10 @@ typedef struct menu_entry
    unsigned spacing;
    enum msg_hash_enums enum_idx;
    uint8_t setting_type;
-   uint8_t bind_key; /* Draw-only keyboard symbol, separate from the other bindings. */
    uint8_t flags;
    bool file_metadata;
    uint8_t dropdown_count;
+   uint16_t bind_key; /* Draw-only keyboard (low byte) and mouse (high byte). */
    enum msg_hash_enums dropdown_id;
    unsigned dropdown_value;
    char sublabel[MENU_LABEL_MAX_LENGTH];

@@ -1,6 +1,7 @@
 /* Exercises the shipping footer layout and pointer dispatch.
  * Build RetroArch without Qt, then run ./build.sh from this directory. */
 #include "../../../menu/drivers/ozone.c"
+#include "../../../input/input_keymaps.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -797,19 +798,40 @@ static void check_face_glyphs(ozone_handle_t *ozone)
       unsigned draws = glyph_draws;
       unsigned before = quads;
       menu->legend_keyboard = false;
-      for (i = MENU_SYMBOL_KEY_ESC; i <= MENU_SYMBOL_KEY_F15; i++)
+      for (i = 0; input_config_key_map[i].str[0]; i++)
       {
-         uint32_t rows[10];
-         unsigned width = menu_bind_key_pixels(i, rows);
-         CHECK(width == menu_bind_key_width(i) && rows[8] == (1u << width) - 1,
-               "named key fits the software value column");
-         menu_bind_key_draw(&display, NULL, dims, i, 20, 40, 30, 0x11ffffcc);
-         CHECK(glyph_draws == ++draws && glyph_count > 8 * MENU_BUTTON_STROKE_VERTICES,
-               "named binding draws its frame and letters together in pad mode");
+         unsigned key = input_config_key_map[i].key;
+         unsigned id = menu_bind_key_symbol(key);
+         uint64_t rows[10];
+         unsigned width;
+         if (key == RETROK_UNKNOWN)
+            continue;
+         CHECK(id && id < MENU_SYMBOL_MOUSE_1, "every configurable key has an icon");
+         if (!id)
+            continue;
+         width = menu_bind_key_pixels(id, rows);
+         CHECK(width == menu_bind_key_width(id) && rows[8] == (1u << width) - 1,
+               "key fits the software value column");
+         menu_bind_key_draw(&display, NULL, dims, id, 20, 40, 30, 0x11ffffcc);
+         draws++;
+         CHECK(glyph_draws == draws && glyph_count > 8 * MENU_BUTTON_STROKE_VERTICES,
+               "binding draws its frame and legend together in pad mode");
+      }
+      for (i = MENU_SYMBOL_MOUSE_1; i <= MENU_SYMBOL_MOUSE_5; i++)
+      {
+         uint64_t rows[10];
+         unsigned pair = (i << 8) | MENU_SYMBOL_KEY_LCTRL;
+         unsigned width = menu_bind_key_pixels(pair, rows);
+         CHECK(width == menu_bind_key_width(pair) && width == 42
+               && (rows[5] >> 30) && (rows[5] & 1), "mouse and Ctrl fit the software row");
+         menu_bind_key_draw(&display, NULL, dims, pair, 20, 40, 30, 0x11ffffcc);
+         draws++;
+         CHECK(glyph_draws == draws, "mixed mouse and key icons share a mesh submission");
       }
       ctx.mesh_draw = NULL;
       ctx.draw = check_glyph_quad;
-      menu_bind_key_draw(&display, &quads, dims, MENU_SYMBOL_KEY_F1, 20, 40, 16, 0xffffffff);
+      menu_bind_key_draw(&display, &quads, dims, (MENU_SYMBOL_MOUSE_1 << 8)
+            | MENU_SYMBOL_KEY_F1, 20, 40, 16, 0xffffffff);
       CHECK(quads > before, "named binding has a fixed blitter fallback");
       menu->legend_keyboard = true;
    }
