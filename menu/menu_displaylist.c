@@ -2436,17 +2436,10 @@ static int filebrowser_parse(
                   NULL, &walk_list);
             if (walk_status == MENU_DIRWALK_FAILED)
             {
-               if ((members = (struct string_list*)calloc(1, sizeof(*members)))
-                     && file_archive_get_file_list_noalloc(members, path,
-                        archive_exts))
+               if ((members = file_archive_get_file_list(path, archive_exts)))
                   walk_status = menu_dirwalk_request_listing(path,
                         archive_exts, archive_sort,
                         MENU_DIRWALK_TAG_FILEBROWSER, members, &walk_list);
-               else if (members)
-               {
-                  string_list_deinitialize(members);
-                  free(members);
-               }
             }
             if (walk_status == MENU_DIRWALK_DONE && walk_list)
             {
@@ -13970,8 +13963,8 @@ unsigned menu_displaylist_build_list(
                      list->capacity < names.files->size + index)
                   file_list_reserve(list, names.files->size + index);
                count += menu_entries_append_dropdown(list,
-                     menu_displaylist_lend_copy_len(&menu_displaylist_setting_lend,
-                        name, names.files ? names.length : strlen(name)), "",
+                     names.files ? menu_displaylist_lend_copy_len(
+                        &menu_displaylist_setting_lend, name, names.length) : name, "",
                      MENU_ENUM_LABEL_NO_ITEMS, item, index, 0,
                      string_is_equal(current, name));
                index++;
