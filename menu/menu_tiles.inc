@@ -79,6 +79,7 @@ static unsigned tiles_new_touch_dims;
 static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
 static float tiles_pinch_span;
+static int tiles_pinch_target = -1;
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled, tiles_drag_active, tiles_file_armed;
 static struct
@@ -1074,6 +1075,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    }
    else
       return;
+   tiles_pinch_target = menu_tiles_hit((x1+x2)*width/(2*w), (y1+y2)*height/(2*h));
    tiles_pinch_span = -1;
 }
 
@@ -2270,6 +2272,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    unsigned i, header, unit, capacity, requests = 0;
    unsigned folders[2], folder_count = 0;
    bool attempted = false;
+   int pinch_target = tiles_pinch_target;
    unsigned new_touch_dims = tiles_new_touch_dims;
    unsigned old_rows = tiles.rows, old_height = tiles.height;
    unsigned old_row = 0;
@@ -2281,6 +2284,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    const menu_search_terms_t *search;
    unsigned search_depth;
    bool search_button, keep_header_press, remote;
+   tiles_pinch_target = -1;
    tiles_new_touch_dims = 0;
    blocked = blocked || fullscreen;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
@@ -2596,6 +2600,39 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          }
       }
    }
+   /* Keep the selection at the same relative height across reflow. */
+   if (resized)
+   {
+      size_t row = tiles.selected / tiles.columns;
+      unsigned offset = old_rows > 1
+            ? (old_row * (tiles.rows - 1) + (old_rows - 1) / 2) / (old_rows - 1)
+            : 0;
+      tiles_first_row = row > offset ? row - offset : 0;
+      /* A spread can remove several rows and columns. If the tile
+       * between the fingers would disappear, bring its row into view
+       * before resolving the selected preview. */
+      if (pinch_target >= 0 && (unsigned)pinch_target < tiles.count)
+      {
+         size_t target = tiles.start + pinch_target;
+         size_t target_row = target / tiles.columns;
+         /* If both fit with partial rows, share the viewport rather
+          * than moving gamepad focus for a one-row difference. */
+         if (target_row == row + tiles.rows || row == target_row + tiles.rows)
+         {
+            tiles_first_row = MIN(row, target_row);
+            tiles.offset = tiles.height / 2;
+         }
+         else if (target_row < tiles_first_row || target_row >= tiles_first_row + tiles.rows)
+         {
+            tiles_first_row = target_row < tiles_first_row
+                  ? target_row : target_row + 1 - tiles.rows;
+            tiles.offset = 0;
+            if (row < tiles_first_row || row >= tiles_first_row + tiles.rows)
+               menu_tiles_select(target);
+         }
+      }
+      restore = true;
+   }
    tiles.selected = MIN(st->selection_ptr, list->size-1);
    /* Grid mode skips the normal viewer teardown. Drop the old
     * controls and file queue while the tile keeps its decoder. */
@@ -2633,16 +2670,6 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          tiles.live = thumb;
    }
    capacity = (tiles.rows + 1) * tiles.columns;
-   /* Keep the selection at the same relative height across reflow. */
-   if (resized)
-   {
-      size_t row = tiles.selected / tiles.columns;
-      unsigned offset = old_rows > 1
-            ? (old_row * (tiles.rows - 1) + (old_rows - 1) / 2) / (old_rows - 1)
-            : 0;
-      tiles_first_row = row > offset ? row - offset : 0;
-      restore = true;
-   }
    if ((changed && !restore) || tiles.selected / tiles.columns < tiles_first_row)
       tiles_first_row = tiles.selected / tiles.columns;
    else if (tiles.selected / tiles.columns >= tiles_first_row + tiles.rows + (tiles.offset != 0))
