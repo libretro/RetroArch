@@ -6858,14 +6858,35 @@ static bool rgui_media_icon(rgui_t *rgui, unsigned dims, unsigned index,
       menu_media_icon_rows(icon, size, rows);
       rgui->media_icon_size[icon] = (uint8_t)size;
    }
+   /* Small glyphs have mostly short strokes. */
+   if (size < 24)
+   {
+      for (y = 0; y < size; y++)
+      {
+         uint32_t bits = rows[y];
+         uint16_t *row = rgui->frame_buf.data + (top+y)*rgui->frame_buf.stride + left;
+         while (bits)
+         {
+            row[compat_ctz(bits)] = color;
+            bits &= bits - 1;
+         }
+      }
+      return true;
+   }
    for (y = 0; y < size; y++)
    {
       uint32_t bits = rows[y];
       uint16_t *row = rgui->frame_buf.data + (top+y)*rgui->frame_buf.stride + left;
       while (bits)
       {
-         row[compat_ctz(bits)] = color;
-         bits &= bits - 1;
+         /* Adding the lowest set bit carries through its whole run. */
+         uint32_t next = bits + (bits & (0u - bits));
+         unsigned start = compat_ctz(bits);
+         unsigned end = next ? (unsigned)compat_ctz(next) : 32;
+         unsigned x;
+         for (x = start; x < end; x++)
+            row[x] = color;
+         bits &= next;
       }
    }
    return true;
