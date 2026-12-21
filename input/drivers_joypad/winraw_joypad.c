@@ -212,9 +212,6 @@ typedef struct winraw_joypad_joypad_data
 } winraw_joypad_joypad_data_t;
 
 #define WINRAW_BUTTON(pad, i)        BIT256_GET((pad)->view.buttons, (i))
-#define WINRAW_SET_BUTTON(pad, i, on) do { if (on) \
-   BIT256_SET((pad)->view.buttons, (i)); \
-   else BIT256_CLEAR((pad)->view.buttons, (i)); } while (0)
 /* hat @h's four bits: up, down, left, right from the low one */
 #define WINRAW_HAT(pad, h)  (((pad)->view.hats >> ((h) * 4)) & 0xf)
 #define WINRAW_SET_HAT(pad, h, bits) ((pad)->view.hats = (uint16_t)( \
@@ -583,11 +580,9 @@ static bool winraw_xinput_load(void)
  * A B X Y, the shoulders, Back and Start, the sticks. */
 static int winraw_xinput_buttons(WORD b)
 {
-   return  ((b & 0x1000) ? 0x001 : 0) | ((b & 0x2000) ? 0x002 : 0)
-         | ((b & 0x4000) ? 0x004 : 0) | ((b & 0x8000) ? 0x008 : 0)
-         | ((b & 0x0100) ? 0x010 : 0) | ((b & 0x0200) ? 0x020 : 0)
-         | ((b & 0x0020) ? 0x040 : 0) | ((b & 0x0010) ? 0x080 : 0)
-         | ((b & 0x0040) ? 0x100 : 0) | ((b & 0x0080) ? 0x200 : 0);
+   return ((b & 0xf000) >> 12) | ((b & 0x0300) >> 4)
+         | ((b & 0x0020) << 1) | ((b & 0x0010) << 3)
+         | ((b & 0x00c0) << 2);
 }
 
 /* The thread's: which of XInput's pads the pad in @slot is, worked
@@ -1280,18 +1275,13 @@ static void winraw_joypad_xinput_load(void)
 static void winraw_joypad_xinput_fill(winraw_joypad_joypad_data_t *pad,
       const winraw_xinput_state_t *st)
 {
-   /* the XInput driver's order: A B X Y LB RB Start Back L3 R3 */
-   static const WORD bits[10] = { 0x1000, 0x2000, 0x4000, 0x8000,
-      0x0100, 0x0200, 0x0010, 0x0020, 0x0040, 0x0080 };
-   unsigned i;
-
-   for (i = 0; i < 10; i++)
-      WINRAW_SET_BUTTON(pad, i, (st->buttons & bits[i]) != 0);
-   WINRAW_SET_HAT(pad, 0,
-           ((st->buttons & 0x0001) ? (1 << 0) : 0)
-         | ((st->buttons & 0x0002) ? (1 << 1) : 0)
-         | ((st->buttons & 0x0004) ? (1 << 2) : 0)
-         | ((st->buttons & 0x0008) ? (1 << 3) : 0));
+   /* XInput exposes Start before Back, the reverse of the raw HID
+    * layout used for rumble matching in winraw_xinput_buttons(). */
+   unsigned buttons = st->buttons;
+   pad->view.buttons.data[0] = (pad->view.buttons.data[0] & ~0x3ffu)
+         | ((buttons & 0xf000) >> 12) | ((buttons & 0x0300) >> 4)
+         | ((buttons & 0x00f0) << 2);
+   WINRAW_SET_HAT(pad, 0, buttons);
    pad->view.axes[0] = st->lx == -32768 ? -32767 : st->lx;
    pad->view.axes[1] = st->ly == -32768 ? -32767 : st->ly;
    pad->view.axes[2] = st->rx == -32768 ? -32767 : st->rx;
@@ -1920,15 +1910,14 @@ static void winraw_joypad_remove_device(HANDLE hDevice)
 static void winraw_joypad_out_publish_buttons(
       const winraw_joypad_joypad_data_t *pad)
 {
-   unsigned b;
-   int mask      = 0;
+   unsigned count;
+   int mask;
    unsigned slot = (unsigned)(pad - winraw_joypad_pads);
 
    if (slot >= MAX_USERS || !winraw_joypad_out[slot].xinput)
       return;
-   for (b = 0; b < 10 && b < pad->num_buttons; b++)
-      if (WINRAW_BUTTON(pad, b))
-         mask |= 1 << b;
+   count = pad->num_buttons < 10 ? pad->num_buttons : 10;
+   mask  = (int)(pad->view.buttons.data[0] & ((1u << count) - 1));
    retro_atomic_store_release_int(&winraw_joypad_out[slot].buttons, mask);
 }
 
@@ -1955,15 +1944,14 @@ static void winraw_joypad_sixaxis_init(void)
 static void winraw_joypad_parse_sixaxis(winraw_joypad_joypad_data_t *pad,
       const uint8_t *feature)
 {
-   unsigned i;
    const uint8_t *r = feature + 1;
    uint32_t b       = r[2] | ((uint32_t)r[3] << 8) | ((uint32_t)r[4] << 16);
 
    pad->num_buttons = 19;
    pad->num_axes    = 6;
    pad->num_hats    = 0;
-   for (i = 0; i < 19; i++)
-      WINRAW_SET_BUTTON(pad, i, (b >> i) & 1);
+   pad->view.buttons.data[0] = (pad->view.buttons.data[0] & ~0x7ffffu)
+         | (b & 0x7ffffu);
    pad->view.axes[0] = winraw_joypad_scale_axis(r[6], 0, 255);
    pad->view.axes[1] = winraw_joypad_scale_axis(r[7], 0, 255);
    pad->view.axes[2] = winraw_joypad_scale_axis(r[8], 0, 255);
