@@ -1240,7 +1240,7 @@ static int cheat_manager_init_memory(bool is_search_initialization,
 
       /* One block: the snapshot, filled from the core's memory below,
        * then the match bytes, set to 0xFF below */
-      if (cheat_st->total_memory_size > (size_t)-1 / 2)
+      if ((size_t)cheat_st->total_memory_size > (size_t)-1 / 2)
          cheat_st->prev_memory_buf = NULL;
       else
          cheat_st->prev_memory_buf = (uint8_t*)malloc(

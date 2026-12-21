@@ -4189,7 +4189,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                sys_info->mmaps.num_descriptors = 0;
                if (count)
                {
-                  if (count > (size_t)-1 / sizeof(*descriptors))
+                  if ((size_t)count > (size_t)-1 / sizeof(*descriptors))
                      return false;
                   if (!(descriptors = (struct retro_memory_descriptor*)
                            malloc(count * sizeof(*descriptors))))
