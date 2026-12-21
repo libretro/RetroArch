@@ -24,6 +24,7 @@
 #include <sys/ioctl.h>
 #include <fcntl.h>
 
+#include <compat/intrinsics.h>
 #include <compat/strl.h>
 
 #include "../input_driver.h"
@@ -37,6 +38,7 @@
 /* Linux parport driver does not support reading the control register
    Other platforms may support up to 17 buttons */
 #define PARPORT_NUM_BUTTONS 13
+#define PARPORT_BUTTON_MASK ((1u << PARPORT_NUM_BUTTONS) - 1)
 
 struct parport_joypad
 {
@@ -47,13 +49,15 @@ struct parport_joypad
    int fd;
    char saved_data;
    char saved_control;
-   bool button_enable[PARPORT_NUM_BUTTONS];
+   uint16_t button_enable;
 };
 
 /* TODO/FIXME - static global */
 static struct parport_joypad parport_pads[MAX_USERS];
 
-static void parport_poll_pad(struct parport_joypad *pad)
+static uint32_t parport_active;
+
+static bool parport_poll_pad(struct parport_joypad *pad)
 {
    /* RetroArch uses an extended version of the Linux
    * Multisystem 2-button joystick protocol for parallel port
@@ -89,40 +93,24 @@ static void parport_poll_pad(struct parport_joypad *pad)
    * implemented in the controller hardware.
    */
 
-   int i;
-   char data;
-   char status;
+   uint8_t data;
+   uint8_t status;
+   unsigned pins;
 
-   if (ioctl(pad->fd, PPRDATA, &data) < 0)
-      return;
-   if (ioctl(pad->fd, PPRSTATUS, &status) < 0)
-      return;
+   if (ioctl(pad->fd, PPRDATA, &data) < 0
+         || ioctl(pad->fd, PPRSTATUS, &status) < 0)
+      return false;
 
-   for (i = 0; i < 8; i++)
-   {
-      if (!(data & UINT8_C(1 << i)) && pad->button_enable[i])
-         BIT32_SET(pad->view.buttons.data[0], i);
-      else
-         BIT32_CLEAR(pad->view.buttons.data[0], i);
-   }
-   for (i = 3; i < 8; i++)
-   {
-      if (!(status & UINT8_C(1 << i)) && pad->button_enable[i + 5])
-         BIT32_SET(pad->view.buttons.data[0], i + 5);
-      else
-         BIT32_CLEAR(pad->view.buttons.data[0], i + 5);
-   }
-
-   if (BIT32_GET(pad->view.buttons.data[0], 12) && pad->button_enable[12])
-      BIT32_CLEAR(pad->view.buttons.data[0], 12);
-   else
-      BIT32_SET(pad->view.buttons.data[0], 12);
+   /* Data bits 0..7 and status bits 3..7 in binding order.
+    * Only the hardware-inverted BUSY bit is active high. */
+   pins = data | ((unsigned)(status & 0xf8) << 5);
+   pad->view.buttons.data[0] = (pins ^ 0xfffu) & pad->button_enable;
+   return true;
 }
 
 static bool parport_joypad_init_pad(
       const char *path, struct parport_joypad *pad)
 {
-   int i;
    char data;
    struct ppdev_frob_struct frob;
    int datadir          = 1; /* read */
@@ -187,15 +175,11 @@ static bool parport_joypad_init_pad(
       if (!set_control)
          RARCH_WARN("[Parport] Failed to clear nStrobe and nIRQ bits on %s.\n", path);
 
-      strlcpy(pad->ident, path, input_config_get_device_name_size(0));
-
-      for (i = 0; i < PARPORT_NUM_BUTTONS; i++)
-         pad->button_enable[i] = true;
-
+      pad->button_enable = PARPORT_BUTTON_MASK;
       return true;
 error:
       close(pad->fd);
-      pad->fd = 0;
+      pad->fd = -1;
       return false;
    }
 
@@ -204,13 +188,9 @@ error:
 
 static void parport_joypad_poll(void)
 {
-   int i;
-
-   for (i = 0; i < MAX_USERS; i++)
-   {
-      if (parport_pads[i].fd >= 0)
-         parport_poll_pad(&parport_pads[i]);
-   }
+   uint32_t active;
+   for (active = parport_active; active; active &= active - 1)
+      parport_poll_pad(&parport_pads[compat_ctz(active)]);
 }
 
 static void parport_free_pad(struct parport_joypad *pad)
@@ -221,7 +201,7 @@ static void parport_free_pad(struct parport_joypad *pad)
       RARCH_ERR("[Parport] Failed to restore original data register on %s.\n", pad->ident);
 
    data = pad->saved_control;
-   if (ioctl(pad->fd, PPWDATA, &data) < 0)
+   if (ioctl(pad->fd, PPWCONTROL, &data) < 0)
       RARCH_ERR("[Parport] Failed to restore original control register on %s.\n", pad->ident);
 
    if (ioctl(pad->fd, PPRELEASE) < 0)
@@ -233,87 +213,55 @@ static void parport_free_pad(struct parport_joypad *pad)
 
 static void *parport_joypad_init(void *data)
 {
-   int j;
    unsigned i;
-   char path[PATH_MAX_LENGTH];
-   bool found_enabled_button             = false;
-   bool found_disabled_button            = false;
-   char buf[PARPORT_NUM_BUTTONS * 3 + 1] = {0};
-   char pin[3 + 1]                       = {0};
-   size_t _len                           =
-      strlcpy_lit(path, "/dev/parport", sizeof(path));
+   char path[sizeof("/dev/parport4294967295")];
 
-   memset(buf, 0, PARPORT_NUM_BUTTONS * 3 + 1);
-
+   parport_active = 0;
    for (i = 0; i < MAX_USERS; i++)
    {
       struct parport_joypad *pad = &parport_pads[i];
+      unsigned disabled;
 
       pad->fd    = -1;
       pad->ident = input_config_get_device_name_ptr(i);
+      snprintf(path, sizeof(path), "/dev/parport%u", i);
+      if (!parport_joypad_init_pad(path, pad))
+         continue;
 
-      snprintf(path + _len, sizeof(path) - _len, "%u", (uint32_t)i);
-
-      if (parport_joypad_init_pad(path, pad))
+      strlcpy(pad->ident, path, input_config_get_device_name_size(i));
+      if (!parport_poll_pad(pad))
       {
-         /* If a pin is low on initialization it can either mean
-          * a button is pressed or that nothing is connected.
-          * Polling non-connected pins can render the menu unusable
-          * so assume the user is not holding any button on startup
-          * and disable any low pins.
-          */
-         parport_poll_pad(pad);
-         found_enabled_button  = false;
-         found_disabled_button = false;
-
-         for (j = 0; j < PARPORT_NUM_BUTTONS; j++)
-         {
-            if (!(BIT32_GET(pad->view.buttons.data[0], j)))
-            {
-               pad->button_enable[j] = true;
-               found_enabled_button = true;
-            }
-            else
-            {
-               pad->button_enable[j] = false;
-               found_disabled_button = true;
-            }
-         }
-
-         if (found_enabled_button)
-         {
-            if (found_disabled_button)
-            {
-               buf[0] = '\0';
-               for (j = 0; j < PARPORT_NUM_BUTTONS; j++)
-               {
-                  if (!pad->button_enable[j])
-                  {
-                     size_t _len = snprintf(pin, sizeof(pin), "%d ", j);
-                     strlcpy(buf + _len, pin, sizeof(buf) - _len);
-                  }
-               }
-               RARCH_WARN("[Parport] Pin(s) %son %s were low"
-                     " on init, assuming not connected.\n", \
-                     buf, path);
-            }
-         }
-         else
-         {
-            RARCH_WARN("[Parport] All pins low on %s, assuming"
-                  " nothing connected.\n", path);
-            parport_free_pad(pad);
-         }
+         parport_free_pad(pad);
+         *pad->ident = '\0';
+         continue;
       }
 
-      input_autoconfigure_connect(
-            "Generic Parallel Port device",
-            NULL, NULL,
-            "parport",
-            i,
-            0,
-            0
-            );
+      /* Pins asserted at startup are assumed disconnected. */
+      disabled = pad->view.buttons.data[0];
+      pad->view.buttons.data[0] = 0;
+      pad->button_enable = PARPORT_BUTTON_MASK & ~disabled;
+      if (!pad->button_enable)
+      {
+         RARCH_WARN("[Parport] All pins low on %s, assuming"
+               " nothing connected.\n", path);
+         parport_free_pad(pad);
+         *pad->ident = '\0';
+         continue;
+      }
+      if (disabled)
+      {
+         char buf[PARPORT_NUM_BUTTONS * 3 + 1];
+         size_t used = 0;
+         for (; disabled; disabled &= disabled - 1)
+            used += snprintf(buf + used, sizeof(buf) - used, "%d ",
+                  compat_ctz(disabled));
+         RARCH_WARN("[Parport] Pin(s) %son %s were low"
+               " on init, assuming not connected.\n", buf, path);
+      }
+
+      parport_active |= 1u << i;
+      input_autoconfigure_connect("Generic Parallel Port device",
+            NULL, NULL, "parport", i, 0, 0);
    }
 
    return (void*)-1;
@@ -329,6 +277,7 @@ static void parport_joypad_destroy(void)
          parport_free_pad(pad);
    }
 
+   parport_active = 0;
    memset(parport_pads, 0, sizeof(parport_pads));
    for (i = 0; i < MAX_USERS; i++)
       parport_pads[i].fd = -1;
@@ -378,7 +327,7 @@ static bool parport_joypad_query_pad(unsigned pad)
 
 static const char *parport_joypad_name(unsigned pad)
 {
-   if (pad >= MAX_USERS)
+   if (!parport_joypad_query_pad(pad))
       return NULL;
 
    return *parport_pads[pad].ident ? parport_pads[pad].ident : NULL;
