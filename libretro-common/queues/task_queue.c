@@ -2515,6 +2515,18 @@ static void task_ready_push(retro_task_t *task)
 #endif
 }
 
+/* Ready main-thread tasks all have when == 0. Keep FIFO order without
+ * comparing timestamps or walking the queue. */
+static void task_main_append(retro_task_t *task)
+{
+   task->next = NULL;
+   if (task_main_ready.back)
+      task_main_ready.back->next = task;
+   else
+      task_main_ready.front = task;
+   task_main_ready.back = task;
+}
+
 /* A task coming off a wait: due now, a park or a start time over. */
 static void task_release(retro_task_t *task)
 {
@@ -2523,7 +2535,7 @@ static void task_release(retro_task_t *task)
    task->when   = 0;
    task->parked = false;
    if (task_is_main_thread_task(task))
-      task_queue_put(&task_main_ready, task);
+      task_main_append(task);
    else
       task_ready_push(task);
 }
@@ -2633,9 +2645,8 @@ static retro_time_t task_timers_run(retro_task_t *task,
  * an immediate batch can join the ready queue as a whole. A wake has
  * priority over ordinary arrivals, so leave mixed batches to the
  * timer pass with their original FIFO order intact. */
-static void task_main_timers_run(void)
+static TASK_NOINLINE void task_main_timers_process(retro_task_t *task)
 {
-   retro_task_t *task = task_stack_detach(&task_main_inbox);
    task_queue_t batch;
    bool immediate = !task_main_timed;
    unsigned released = 0;
@@ -2662,6 +2673,13 @@ static void task_main_timers_run(void)
       task_queue_merge_sorted(&task_main_ready, &batch);
    else
       task_timers_run(batch.front, &task_main_timed, &task_main_wakes, &released);
+}
+
+static INLINE void task_main_timers_run(void)
+{
+   retro_task_t *task = task_stack_detach(&task_main_inbox);
+   if (task || task_main_timed)
+      task_main_timers_process(task);
 }
 
 /* Publish the wake flags before telling each affected timer consumer
@@ -2924,7 +2942,7 @@ static void task_main_reschedule(retro_task_t *task)
 
 /* Runs each main-thread task due at the start of the pass once,
  * within the handler budget; unfinished ones go back behind it. */
-static void retro_task_threaded_run_main(void)
+static TASK_NOINLINE void retro_task_threaded_run_main(void)
 {
    /* A main-thread handler that waits on the queue gathers again from
     * inside this pass; the pass further up the stack runs the tasks
@@ -2935,7 +2953,7 @@ static void retro_task_threaded_run_main(void)
    retro_task_t *pass;
    retro_task_t *tail;
 
-   if (in_run_main || !task_main_ready.front)
+   if (in_run_main)
       return;
    in_run_main = true;
 
@@ -3000,7 +3018,7 @@ static void retro_task_threaded_run_main(void)
          else
          {
             task->park = 0;
-            task_queue_put(&task_main_ready, task);
+            task_main_append(task);
          }
       }
    }
@@ -3094,6 +3112,42 @@ static void task_collect_finished(void)
    retro_atomic_fetch_sub_int(&tasks_finished_count, count);
 }
 
+static TASK_NOINLINE void task_gather_retire(void)
+{
+   /* Task callbacks can re-enter this function; the nested call
+    * leaves the retiring to the outer one. */
+   static bool in_gather = false;
+   unsigned     done    = 0;
+   retro_time_t started = (task_retire_budget_usec)
+      ? cpu_features_get_time_usec() : 0;
+   retro_task_t *task;
+
+   if (in_gather)
+      return;
+   in_gather = true;
+
+   task_collect_finished();
+
+   while (task_retire.front)
+   {
+      /* While catching up, admit at most one more retirement per
+       * check. Cleanup always releases at least one, too. */
+      if ((done && task_ep_ready.front)
+            || !task_retire_budget_allows(done, started))
+         break;
+      task = task_queue_get(&task_retire);
+      if (!task_retire.front)
+         task_retire.back = NULL;
+      /* Still findable while its callback runs. */
+      retro_task_internal_retire_callback(task);
+      task_live_unlink(task);
+      task_ep_retire(task);
+      done++;
+   }
+
+   in_gather = false;
+}
+
 /* --- the gather --- */
 /* Keep the handler and retirement stack frame off idle checks. */
 static TASK_NOINLINE void task_gather_active(int running)
@@ -3131,47 +3185,15 @@ static TASK_NOINLINE void task_gather_active(int running)
    }
 
    task_main_timers_run();
-   retro_task_threaded_run_main();
+   if (task_main_ready.front)
+      retro_task_threaded_run_main();
 
    /* Main-thread handlers can finish during this check. Test after
     * their pass, before starting the retirement clock. */
    if (!task_retire.front && !retro_atomic_load_acquire_ptr(&task_finished_stack))
       return;
 
-   {
-      /* Task callbacks can re-enter this function; the nested call
-       * leaves the retiring to the outer one. */
-      static bool in_gather = false;
-      unsigned     done    = 0;
-      retro_time_t started = (task_retire_budget_usec)
-         ? cpu_features_get_time_usec() : 0;
-      retro_task_t *task;
-
-      if (in_gather)
-         return;
-      in_gather = true;
-
-      task_collect_finished();
-
-      while (task_retire.front)
-      {
-         /* While catching up, admit at most one more retirement per
-          * check. Cleanup always releases at least one, too. */
-         if ((done && task_ep_ready.front)
-               || !task_retire_budget_allows(done, started))
-            break;
-         task = task_queue_get(&task_retire);
-         if (!task_retire.front)
-            task_retire.back = NULL;
-         /* Still findable while its callback runs. */
-         retro_task_internal_retire_callback(task);
-         task_live_unlink(task);
-         task_ep_retire(task);
-         done++;
-      }
-
-      in_gather = false;
-   }
+   task_gather_retire();
 }
 
 static void retro_task_threaded_gather(void)
@@ -3492,6 +3514,7 @@ static void retro_task_threaded_give_lists(void)
 
    while ((task = task_queue_get(&task_main_ready)))
       TASK_GIVE(task);
+   task_main_ready.back = NULL;
    for (task = task_main_timed; task; task = list)
    {
       list = task->next;

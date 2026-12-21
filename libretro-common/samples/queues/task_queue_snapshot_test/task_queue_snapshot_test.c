@@ -619,6 +619,39 @@ static void test_main_inbox(void)
    task_main_ready.back = NULL;
 }
 
+static unsigned handoff_calls;
+
+static void yield_for_handoff(retro_task_t *task)
+{
+   if (++handoff_calls > 2)
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void test_ready_handoff(void)
+{
+   retro_task_t *items[2];
+   unsigned i;
+   task_queue_init(true, NULL);
+   handoff_calls = 0;
+   for (i = 0; i < 2; i++)
+   {
+      items[i] = task_init();
+      assert(items[i]);
+      items[i]->handler = yield_for_handoff;
+      task_set_flags(items[i], RETRO_TASK_FLG_MAIN_THREAD, true);
+      task_queue_push(items[i]);
+   }
+   task_queue_check();
+   assert(handoff_calls == 2);
+   assert(task_main_ready.front == items[0] && task_main_ready.back == items[1]);
+   assert(items[0]->next == items[1] && !items[1]->next);
+   task_queue_unset_threaded();
+   task_queue_check();
+   assert(!task_main_ready.front && !task_main_ready.back);
+   assert(handoff_calls == 4);
+   task_queue_deinit();
+}
+
 static retro_task_t *rescheduled[5];
 static retro_time_t reschedule_base;
 static unsigned reschedule_calls;
@@ -1244,6 +1277,7 @@ int main(void)
 #ifdef TASK_QUEUE_LF
    test_timer_inbox();
    test_main_inbox();
+   test_ready_handoff();
    test_nested_reschedule();
    test_reset_wakes();
    test_cancel_batch(false);
