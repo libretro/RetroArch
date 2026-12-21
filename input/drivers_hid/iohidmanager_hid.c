@@ -27,6 +27,7 @@
 #include "../input_defines.h"
 #include "../input_driver.h"
 #include "../include/input_pad_view.h"
+#include "usb_hid_state.h"
 
 #include "../connect/joypad_connection.h"
 #include "../../tasks/tasks_internal.h"
@@ -220,14 +221,15 @@ static void iohidmanager_hid_joypad_get_buttons(void *data,
 static int16_t iohidmanager_hid_joypad_button(void *data,
       unsigned port, uint16_t joykey)
 {
+   iohidmanager_hid_t *hid = (iohidmanager_hid_t*)data;
    input_bits_t buttons;
    const input_pad_view_t *v = iohidmanager_hid_joypad_view(data, port);
    if (v)
       return input_pad_view_button(v, joykey);
    /* a handler that cannot lend: its buttons, no hat */
-   if (port >= MAX_USERS || GET_HAT_DIR(joykey) || joykey >= 256)
+   if (!hid || port >= MAX_USERS || GET_HAT_DIR(joykey) || joykey >= 256)
       return 0;
-   iohidmanager_hid_joypad_get_buttons(data, port, &buttons);
+   pad_connection_get_buttons(&hid->slots[port], port, &buttons);
    return BIT256_GET(buttons, joykey) != 0;
 }
 
@@ -236,26 +238,12 @@ static int16_t iohidmanager_hid_joypad_axis(void *data,
 {
    iohidmanager_hid_t   *hid = (iohidmanager_hid_t*)data;
    const input_pad_view_t *v = iohidmanager_hid_joypad_view(data, port);
-   int16_t val;
 
    if (v)
       return input_pad_view_axis(v, joyaxis);
    if (!hid || port >= MAX_USERS)
       return 0;
-   /* a handler that cannot lend */
-   if (AXIS_NEG_GET(joyaxis) < 16)
-   {
-      val = pad_connection_get_axis(&hid->slots[port], port,
-            AXIS_NEG_GET(joyaxis));
-      return (val < 0) ? val : 0;
-   }
-   if (AXIS_POS_GET(joyaxis) < 16)
-   {
-      val = pad_connection_get_axis(&hid->slots[port], port,
-            AXIS_POS_GET(joyaxis));
-      return (val > 0) ? val : 0;
-   }
-   return 0;
+   return usb_hid_bound_axis(&hid->slots[port], port, joyaxis);
 }
 
 static int16_t iohidmanager_hid_joypad_state(
@@ -265,22 +253,16 @@ static int16_t iohidmanager_hid_joypad_state(
       const uint32_t *joyaxes,
       unsigned port)
 {
-   unsigned i;
-   int16_t ret       = 0;
-   uint16_t port_idx = joypad_info->joy_idx;
+   iohidmanager_hid_t *hid = (iohidmanager_hid_t*)data;
+   unsigned idx = joypad_info->joy_idx;
+   const input_pad_view_t *view;
 
-   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
-   {
-      if (     joykeys[i] != NO_BTN
-            && iohidmanager_hid_joypad_button(data, port_idx, joykeys[i]))
-         ret |= (1 << i);
-      else if (joyaxes[i] != AXIS_NONE &&
-            ((float)abs(iohidmanager_hid_joypad_axis(data, port_idx,
-                  joyaxes[i])) / 0x8000) > joypad_info->axis_threshold)
-         ret |= (1 << i);
-   }
-
-   return ret;
+   if (!hid || idx >= MAX_USERS)
+      return 0;
+   view = iohidmanager_hid_joypad_view(data, idx);
+   if (view)
+      return input_pad_view_state(view, joypad_info, joykeys, joyaxes);
+   return usb_hid_bound_state(&hid->slots[idx], joypad_info, joykeys, joyaxes);
 }
 
 static bool iohidmanager_hid_joypad_rumble(void *data, unsigned pad,
