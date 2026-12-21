@@ -32,6 +32,20 @@
 #include <streams/data_transfer_file.h>
 #include <streams/image_texture_file.h>
 
+struct image_file_abort
+{
+   bool (*should_abort)(void *ud);
+   void *ud;
+};
+
+static bool image_file_continue(void *userdata, size_t avail, size_t len)
+{
+   struct image_file_abort *abort = (struct image_file_abort*)userdata;
+   (void)avail;
+   (void)len;
+   return !abort->should_abort(abort->ud);
+}
+
 bool image_texture_load_request(struct texture_image *out_img,
       const char *path, const image_texture_request_t *req,
       bool (*should_abort)(void *ud), void *ud)
@@ -49,6 +63,8 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
 
    if (png_probe)
       *png_probe = -1;
+   if (should_abort && should_abort(ud))
+      goto failed;
 
 #ifdef IMAGE_LOADER_HAS_WINDOW
    if (out_img && image_loader_window_supported(type)
@@ -81,7 +97,15 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
          bool kept          = false;
          bool loaded;
 
-         data_transfer_iterate(dt, 0);
+         if (should_abort)
+         {
+            struct image_file_abort abort;
+            abort.should_abort = should_abort;
+            abort.ud = ud;
+            data_transfer_iterate_while(dt, 0, image_file_continue, &abort);
+         }
+         else
+            data_transfer_iterate(dt, 0);
          ptr = data_transfer_ptr(dt, &file_len);
          loaded = data_transfer_complete(dt) && ptr && file_len
             && image_texture_load_buffer_sink_probe(dt, &kept, out_img, type,
@@ -92,6 +116,7 @@ bool image_texture_load_request_sink_probe(struct texture_image *out_img,
             return true;
       }
    }
+failed:
    /* nothing to decode leaves the image empty */
    if (out_img)
       image_texture_load_buffer_probe(NULL, NULL, out_img, type, NULL, 0,
