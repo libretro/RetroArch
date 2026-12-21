@@ -7959,6 +7959,31 @@ static void rgui_render(void *data, unsigned dims,
                value_end_x -= thumbnail_width;
          }
 
+         if (entry->bind_key)
+         {
+            uint32_t bits[10];
+            unsigned w = menu_bind_key_pixels(entry->bind_key, bits);
+            unsigned stride = rgui->font_width_stride;
+            unsigned cols = (w + stride - 1) / stride + 1;
+            unsigned row, col;
+            int left = (int)value_end_x - (int)(stride + w);
+            int top = (int)y + ((int)rgui->font_height_stride - 10) / 2;
+            uint16_t color = entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS
+                  ? rgui->colors.changed_color : entry_color;
+            for (row = 0; row < 10; row++)
+            {
+               if ((unsigned)(top + row) >= VIDEO_SCALE_H(p_disp->framebuf_dims))
+                  continue;
+               for (col = 0; col < w; col++)
+                  if ((bits[row] & (1u << (w - col - 1)))
+                        && (unsigned)(left + col) < VIDEO_SCALE_W(p_disp->framebuf_dims))
+                     rgui->frame_buf.data[(top + row) * rgui->frame_buf.stride
+                           + left + col] = color;
+            }
+            value_end_x -= MIN(value_end_x, cols * stride);
+            entry_title_max_len -= MIN(entry_title_max_len, cols);
+         }
+
          /* Get 'type' of entry value component */
          entry_value_type = rgui_get_entry_value_type(
                entry_value,
@@ -8060,7 +8085,9 @@ static void rgui_render(void *data, unsigned dims,
                   if (scale_count || input_travel)
                      entry_title_max_len -= 6;
                }
-               entry_title_max_len -= entry_value_len + 2;
+               if (entry->bind_key && entry_title_max_len < entry_value_len + 3)
+                  entry_value_len = entry_title_max_len > 3 ? entry_title_max_len - 3 : 0;
+               entry_title_max_len -= MIN(entry_title_max_len, entry_value_len + 2);
                break;
             case RGUI_ENTRY_VALUE_SWITCH_ON:
             case RGUI_ENTRY_VALUE_SWITCH_OFF:

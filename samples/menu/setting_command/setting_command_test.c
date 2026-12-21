@@ -2528,6 +2528,33 @@ static void lane_settings_search(void)
          break;
    }
    CHECK(i < list.size, "hotkey bindings retain the select callback");
+   if (i < list.size)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list.list[i].actiondata;
+      unsigned id = cbs->setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+      struct retro_keybind *bind = input_config_bind_edit(cbs->setting->index_offset, id);
+      struct retro_keybind saved = *bind;
+      menu_entry_t entry;
+      bind->joykey = 16;
+      RETRO_KEYBIND_SET_KEY(bind, RETROK_F1);
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+      menu_entry_get_draw(&entry, i, &list);
+      CHECK(entry.bind_key == MENU_SYMBOL_KEY_F1 && strstr(entry.value, "16")
+            && !strstr(entry.value, "f1"), "mixed binding keeps button 16 beside F1: %s", entry.value);
+      menu_entry_get(&entry, 0, i, &list, true);
+      CHECK(!entry.bind_key && strstr(entry.value, "f1"), "text consumers still get the key name");
+      RETRO_KEYBIND_SET_MBUTTON(bind, RETRO_DEVICE_ID_MOUSE_LEFT);
+      RETRO_KEYBIND_SET_KEY(bind, RETROK_ESCAPE);
+      menu_entry_get_draw(&entry, i, &list);
+      CHECK(entry.bind_key == MENU_SYMBOL_KEY_ESC
+            && strstr(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_MOUSE_LEFT)),
+            "hotkey edits replace the keycap without hiding mouse bindings");
+      RETRO_KEYBIND_SET_KEY(bind, RETROK_UNKNOWN);
+      menu_entry_get_draw(&entry, i, &list);
+      CHECK(!entry.bind_key && strstr(entry.value, "16"), "clearing a key keeps the pad binding");
+      *bind = saved;
+   }
    file_list_deinitialize(&list);
    terms.size = 2;
    menu_search_set_term(&terms, 0, "  port   1 ");
@@ -2542,6 +2569,20 @@ static void lane_settings_search(void)
          break;
    }
    CHECK(i < list.size, "player one bindings resolve to the correct port");
+   if (i < list.size)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)list.list[i].actiondata;
+      unsigned id = cbs->setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
+      struct retro_keybind *bind = input_config_bind_edit(0, id);
+      struct retro_keybind saved = *bind;
+      menu_entry_t entry;
+      RETRO_KEYBIND_SET_KEY(bind, RETROK_h);
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+      menu_entry_get_draw(&entry, i, &list);
+      CHECK(entry.bind_key == MENU_SYMBOL_KEY_A + 7, "player one bind draws a keyboard H");
+      *bind = saved;
+   }
    file_list_deinitialize(&list);
    terms.size = 1;
    menu_search_set_term(&terms, 0, "port 2 controls");

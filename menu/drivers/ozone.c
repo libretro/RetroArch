@@ -5782,6 +5782,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
    {
       ozone_old_entry_t *e     = &ozone->entries_old[j];
       const ozone_node_t *node = (const ozone_node_t*)src->list[i].userdata;
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)src->list[i].actiondata;
 
       e->entry_idx             = src->list[i].entry_idx;
 
@@ -5801,8 +5802,13 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
                       | MENU_ENTRY_FLAG_BASELINE_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
-      menu_entry_get(&e->entry, 0, i, (void*)src, true);
-      menu_entry_get_dropdown_preview(&e->entry, i, src);
+      if (cbs && cbs->setting && cbs->setting->type == ST_BIND)
+         menu_entry_get_draw(&e->entry, i, (file_list_t*)src);
+      else
+      {
+         menu_entry_get(&e->entry, 0, i, (void*)src, true);
+         menu_entry_get_dropdown_preview(&e->entry, i, src);
+      }
       /* Icon lookup needs the filename, independently of display-name
        * truncation. Preserve it while the outgoing list still owns it. */
       if ((e->entry.type == FILE_TYPE_PLAYLIST_COLLECTION
@@ -6594,7 +6600,16 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
       ozone_draw_checkmark(ozone, p_disp, userdata, video_dims, x, y, mymat);
       return;
    }
-   else if (!value || !*value)
+   if (entry->bind_key)
+   {
+      unsigned h = ozone->fonts.entries_label.line_height;
+      unsigned w = menu_bind_key_width(entry->bind_key) * h / 10;
+      menu_bind_key_draw(p_disp, userdata, video_dims, entry->bind_key,
+            (float)x - w, (float)(int)y - ozone->fonts.entries_label.line_centre_offset,
+            h, COLOR_TEXT_ALPHA(value_color, alpha_uint32));
+      x -= MIN(x, w + ozone->dimensions.entry_icon_padding);
+   }
+   if (!value || !*value)
       return;
 
    /* Text value */
@@ -7912,6 +7927,14 @@ border_iterate:
          entry_value         = e->password_value;
       else
          entry_value         = e->value;
+
+      if (e->bind_key)
+      {
+         unsigned reserve = menu_bind_key_width(e->bind_key)
+               * ozone->fonts.entries_label.line_height / 10
+               + ozone->dimensions.entry_icon_padding;
+         label_width -= MIN(reserve, label_width);
+      }
 
       /* Prepare text */
       if (*e->rich_label)

@@ -52,6 +52,7 @@ RETRO_BEGIN_DECLS
    entry.type               = 0; \
    entry.dropdown_id        = MSG_UNKNOWN; \
    entry.file_metadata      = false; \
+   entry.bind_key           = 0; \
    entry.setting_type       = 0; \
    entry.spacing            = 0; \
    entry.flags              = 0
@@ -134,6 +135,7 @@ typedef struct menu_entry
    unsigned spacing;
    enum msg_hash_enums enum_idx;
    uint8_t setting_type;
+   uint8_t bind_key; /* Draw-only keyboard symbol, separate from the other bindings. */
    uint8_t flags;
    bool file_metadata;
    uint8_t dropdown_count;

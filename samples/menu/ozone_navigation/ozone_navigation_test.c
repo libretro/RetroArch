@@ -793,6 +793,26 @@ static void check_face_glyphs(ozone_handle_t *ozone)
       menu_button_batch_flush(&batch, &display, NULL, dims);
       CHECK(!footer_width_calls, "alphanumeric keys skip text measurement");
    }
+   {
+      unsigned draws = glyph_draws;
+      unsigned before = quads;
+      menu->legend_keyboard = false;
+      for (i = MENU_SYMBOL_KEY_ESC; i <= MENU_SYMBOL_KEY_F15; i++)
+      {
+         uint32_t rows[10];
+         unsigned width = menu_bind_key_pixels(i, rows);
+         CHECK(width == menu_bind_key_width(i) && rows[8] == (1u << width) - 1,
+               "named key fits the software value column");
+         menu_bind_key_draw(&display, NULL, dims, i, 20, 40, 30, 0x11ffffcc);
+         CHECK(glyph_draws == ++draws && glyph_count > 8 * MENU_BUTTON_STROKE_VERTICES,
+               "named binding draws its frame and letters together in pad mode");
+      }
+      ctx.mesh_draw = NULL;
+      ctx.draw = check_glyph_quad;
+      menu_bind_key_draw(&display, &quads, dims, MENU_SYMBOL_KEY_F1, 20, 40, 16, 0xffffffff);
+      CHECK(quads > before, "named binding has a fixed blitter fallback");
+      menu->legend_keyboard = true;
+   }
    footer_width_unit = 200;
    CHECK(!menu_button_draw(&batch, &display, NULL, ozone->fonts.footer.font,
          "Keypad 0", 10, 0, 40, 40, dims, 0xffffffff) && !batch.count

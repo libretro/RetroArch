@@ -2171,10 +2171,11 @@ size_t menu_setting_string_repr(rarch_setting_t *setting,
    return 0;
 }
 
-static size_t setting_get_string_representation_st_bind(rarch_setting_t *setting,
-      char *s, size_t len)
+static size_t menu_setting_bind_repr(rarch_setting_t *setting,
+      char *s, size_t len, uint8_t *key)
 {
    size_t _len;
+   struct retro_keybind rest;
    unsigned index_offset                 = 0;
    unsigned id                           = 0;
    const struct retro_keybind* keybind   = NULL;
@@ -2186,11 +2187,26 @@ static size_t setting_get_string_representation_st_bind(rarch_setting_t *setting
    index_offset = setting->index_offset;
    id           = setting->bind_type - MENU_SETTINGS_BIND_BEGIN;
    keybind      = input_config_bind(index_offset, id);
+   if (key)
+   {
+      *key = menu_bind_key_symbol(RETRO_KEYBIND_KEY(keybind));
+      if (*key)
+      {
+         rest = *keybind;
+         RETRO_KEYBIND_SET_KEY(&rest, RETROK_UNKNOWN);
+         keybind = &rest;
+      }
+   }
    auto_bind    = (const struct retro_keybind*)
       input_config_get_bind_auto(index_offset, id);
    _len         = input_config_get_bind_string(settings, s, keybind,
          auto_bind, input_config_bind_names(index_offset, id),
          input_autoconf_bind_names(index_offset, id), true, len);
+   if (key && *key && string_is_equal(s, RARCH_NO_BIND))
+   {
+      *s = '\0';
+      _len = 0;
+   }
    if (id >= RARCH_FIRST_META_KEY && id < RARCH_BIND_LIST_END
          && BIT_GET(settings->uints.input_hotkey_direct, id) && _len < len)
       _len += snprintf(s + _len, len - _len, " [%s]",
@@ -2200,6 +2216,21 @@ static size_t setting_get_string_representation_st_bind(rarch_setting_t *setting
       _len     += input_config_plays_as_hotkey_string(id, s + _len,
             len - _len);
    return _len;
+}
+
+static size_t setting_get_string_representation_st_bind(rarch_setting_t *setting,
+      char *s, size_t len)
+{
+   return menu_setting_bind_repr(setting, s, len, NULL);
+}
+
+/* Leave accessibility, search and nonstandard value callbacks textual. */
+bool menu_setting_bind_draw(rarch_setting_t *setting, char *s, size_t len, uint8_t *key)
+{
+   if (setting->actions->repr != setting_get_string_representation_st_bind)
+      return false;
+   menu_setting_bind_repr(setting, s, len, key);
+   return true;
 }
 
 static int setting_action_action_ok(

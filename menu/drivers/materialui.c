@@ -8883,9 +8883,10 @@ static void materialui_render_menu_entry_default(
    entry_type              = entry->type;
 
    entry_file_type         = materialui_default_file_type(entry, entry_value);
-   entry_value_type        = materialui_get_entry_value_type(
-         mui, entry_value, entry->flags & MENU_ENTRY_FLAG_CHECKED,
-         entry_type, entry_file_type, entry->setting_type);
+   entry_value_type        = entry->bind_key ? MUI_ENTRY_VALUE_TEXT
+         : materialui_get_entry_value_type(mui, entry_value,
+               entry->flags & MENU_ENTRY_FLAG_CHECKED,
+               entry_type, entry_file_type, entry->setting_type);
 
    if (entry_file_type == FILE_TYPE_MORE && menu_entry_is_settings_link(entry))
    {
@@ -9196,9 +9197,15 @@ static void materialui_render_menu_entry_default(
             bool meter_drawn               = false;
             int value_x_offset             = 0;
             uint32_t entry_value_color     = 0;
+            unsigned key_height = mui->font_data.list.line_height;
+            unsigned key_width = menu_bind_key_width(entry->bind_key) * key_height / 10;
+            unsigned reserve = key_width ? key_width + mui->margin / 2 : 0;
             unsigned entry_value_width_max = (usable_width / 2) - mui->margin;
             const char *draw_value;
+            int value_right = entry_x + node->entry_width - (int)mui->margin
+                  - (int)mui->landscape_optimization.entry_margin;
 
+            entry_value_width_max -= MIN(entry_value_width_max, reserve);
             /* Apply ticker */
             if (mui->flags & MUI_FLAG_USE_SMOOTH_TICKER)
             {
@@ -9315,8 +9322,17 @@ static void materialui_render_menu_entry_default(
                      w, entry_value_color, centered ? MENU_METER_PALETTE : MENU_METER_THUMB);
             }
             /* Draw value string */
+            if (key_width)
+            {
+               menu_bind_key_draw(p_disp, userdata, video_dims, entry->bind_key,
+                     value_right - (int)key_width,
+                     label_y - mui->font_data.list.line_centre_offset,
+                     key_height, entry_value_color);
+               entry_value_width += reserve;
+               value_right -= reserve;
+            }
             gfx_display_draw_text(mui->font_data.list.font, draw_value,
-                  entry_x + value_x_offset + node->entry_width - (int)mui->margin - (int)mui->landscape_optimization.entry_margin,
+                  value_right + value_x_offset,
                   label_y,
                   video_dims,
                   entry_value_color,

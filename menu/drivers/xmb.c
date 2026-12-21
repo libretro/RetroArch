@@ -7192,7 +7192,7 @@ XMB_NOINLINE static int xmb_draw_item(
 
    value_width    = MAX(0.0f, text_right - value_x);
    sublabel_width = MAX(0.0f, text_right - label_x);
-   if ((draw_text_value && *entry->value) || texture_switch)
+   if (entry->bind_key || (draw_text_value && *entry->value) || texture_switch)
       text_right = MIN(text_right, value_x - xmb->font_size);
    label_width = MAX(0.0f, text_right - label_x - theme_width);
    glyph_width = MAX(1.0f, xmb->font_glyph_width);
@@ -7298,6 +7298,22 @@ XMB_NOINLINE static int xmb_draw_item(
          video_dims, xmb->font, false, i == current);
 
    /* Entry value */
+   if (entry->bind_key)
+   {
+      float h = xmb->font_size * 1.15f;
+      float advance = h * (menu_bind_key_width(entry->bind_key) * 0.1f + 0.3f);
+      float opacity = MIN(label_alpha * xmb->alpha_list, xmb->alpha);
+      uint32_t tint = FONT_COLOR_RGBA(video_info->menu.font_color_red,
+            video_info->menu.font_color_green, video_info->menu.font_color_blue, 255);
+      if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+         tint = menu_value_changed_tint(&xmb->changed_tint, tint, xmb->changed_setting_color);
+      menu_bind_key_draw(ctx->p_disp, ctx->userdata, video_dims, entry->bind_key,
+            value_x, xmb->margins_screen_top + node->y + value_offset
+            - xmb->font_size * 0.35f, h,
+            (tint & 0xffffff00) | (uint8_t)(255 * MAX(0.0f, MIN(1.0f, opacity))));
+      value_x += advance;
+      value_width = MAX(0.0f, value_width - advance);
+   }
    if (draw_text_value && *entry->value)
    {
       unsigned value_pixels = 0;
@@ -7374,13 +7390,7 @@ XMB_NOINLINE static int xmb_draw_item(
                w, meter_color, MENU_METER_SEGMENTS);
       }
       xmb_draw_text_internal(shadows_enable, xmb, video_info, draw_text,
-            (float)ticker_x_offset
-                  + node->x
-                  + xmb->margins_screen_left
-                  + xmb->icon_spacing_horizontal
-                  + xmb->margins_label_left
-                  + xmb->margins_setting_left
-                  + extra_margins_setting_left,
+            (float)ticker_x_offset + value_x,
             xmb->margins_screen_top
                   + node->y
                   + value_offset + (settings_link ? xmb->font_size * 0.2f : 0.0f),

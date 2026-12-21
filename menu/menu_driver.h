@@ -1775,9 +1775,26 @@ enum menu_button_symbol
    MENU_SYMBOL_KEY_A,
    MENU_SYMBOL_KEY_Z = MENU_SYMBOL_KEY_A + 25,
    MENU_SYMBOL_KEY_0,
-   MENU_SYMBOL_KEY_9 = MENU_SYMBOL_KEY_0 + 9
+   MENU_SYMBOL_KEY_9 = MENU_SYMBOL_KEY_0 + 9,
+   MENU_SYMBOL_KEY_ESC,
+   MENU_SYMBOL_KEY_TAB,
+   MENU_SYMBOL_KEY_F1,
+   MENU_SYMBOL_KEY_F15 = MENU_SYMBOL_KEY_F1 + 14
 };
 
+unsigned menu_bind_key_symbol(unsigned key);
+unsigned menu_bind_key_pixels(unsigned id, uint32_t rows[10]);
+static INLINE unsigned menu_bind_key_width(unsigned id)
+{
+   if (!id)
+      return 0;
+   if (id < MENU_SYMBOL_KEY_ESC)
+      return 10;
+   return id >= MENU_SYMBOL_KEY_F1 && id < MENU_SYMBOL_KEY_F1 + 9 ? 13 : 18;
+}
+
+void menu_bind_key_draw(gfx_display_t *display, void *userdata, unsigned dims,
+      unsigned id, float x, float center_y, float height, uint32_t color);
 enum menu_button_symbol menu_key_symbol_id(const char *label);
 enum menu_button_symbol menu_button_symbol_id(const char *label);
 const uint8_t *menu_button_pixels(enum menu_button_symbol id);

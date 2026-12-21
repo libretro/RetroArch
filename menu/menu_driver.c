@@ -712,6 +712,7 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
    entry->type                = list->list[i].type;
    entry->entry_idx           = list->list[i].entry_idx;
    entry->file_metadata       = false;
+   entry->bind_key            = 0;
    entry->setting_type        = 0;
    entry->flags              &= ~MENU_ENTRY_FLAG_BASELINE_DIFFERS;
 
@@ -797,6 +798,17 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
                entry->spacing = menu_file_browser_write_value(entry->value, cbs);
             }
          }
+#ifndef RARCH_CONSOLE
+         else if (mode == MENU_ENTRY_RESOLVE_DRAW && entry->setting_type == ST_BIND
+               && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
+               && menu_setting_bind_draw(cbs->setting, entry->value,
+                  sizeof(entry->value), &entry->bind_key))
+         {
+            entry->spacing = 19;
+            if (path_enabled && path)
+               strlcpy(entry->path, path, sizeof(entry->path));
+         }
+#endif
          else if (mode == MENU_ENTRY_RESOLVE_DRAW
                && entry->type == FILE_TYPE_RPL_ENTRY && path && *path
                && menu_cbs_plain_playlist_value(cbs, &entry->spacing, entry->value,
@@ -19782,6 +19794,45 @@ enum menu_button_symbol menu_key_symbol_id(const char *label)
    return MENU_SYMBOL_NONE;
 }
 
+/* Settings show the physical binding even when navigating with a pad. */
+unsigned menu_bind_key_symbol(unsigned key)
+{
+   if (key >= RETROK_a && key <= RETROK_z)
+      return MENU_SYMBOL_KEY_A + key - RETROK_a;
+   if (key >= RETROK_0 && key <= RETROK_9)
+      return MENU_SYMBOL_KEY_0 + key - RETROK_0;
+   if (key >= RETROK_F1 && key <= RETROK_F15)
+      return MENU_SYMBOL_KEY_F1 + key - RETROK_F1;
+   switch (key)
+   {
+      case RETROK_ESCAPE:    return MENU_SYMBOL_KEY_ESC;
+      case RETROK_TAB:       return MENU_SYMBOL_KEY_TAB;
+      case RETROK_RETURN:    return MENU_SYMBOL_KEY_ENTER;
+      case RETROK_BACKSPACE: return MENU_SYMBOL_KEY_BACKSPACE;
+      case RETROK_SPACE:     return MENU_SYMBOL_KEY_SPACE;
+      case RETROK_SLASH:     return MENU_SYMBOL_KEY_SLASH;
+      case RETROK_DELETE:    return MENU_SYMBOL_KEY_DELETE;
+      case RETROK_RSHIFT:    return MENU_SYMBOL_KEY_RSHIFT;
+      case RETROK_PAGEUP:    return MENU_SYMBOL_KEY_PGUP;
+      case RETROK_PAGEDOWN:  return MENU_SYMBOL_KEY_PGDN;
+      case RETROK_LEFT:      return MENU_SYMBOL_KEY_LEFT;
+      case RETROK_RIGHT:     return MENU_SYMBOL_KEY_RIGHT;
+      case RETROK_UP:        return MENU_SYMBOL_KEY_UP;
+      case RETROK_DOWN:      return MENU_SYMBOL_KEY_DOWN;
+      default:               return MENU_SYMBOL_NONE;
+   }
+}
+
+static const char menu_bind_names[][4] = {
+   "ESC", "TAB", "F1", "F2", "F3", "F4", "F5", "F6", "F7",
+   "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15"
+};
+
+static unsigned menu_bind_char(char c)
+{
+   return c >= 'A' ? MENU_SYMBOL_KEY_A + c - 'A' : MENU_SYMBOL_KEY_0 + c - '0';
+}
+
 /* Six-pixel masks for direct framebuffer drawing, in symbol order. */
 const uint8_t *menu_button_pixels(enum menu_button_symbol id)
 {
@@ -19844,6 +19895,37 @@ const uint8_t *menu_button_pixels(enum menu_button_symbol id)
       { 0x0C, 0x12, 0x12, 0x0E, 0x02, 0x0C }
    };
    return id > MENU_SYMBOL_NONE && id <= MENU_SYMBOL_KEY_9 ? pixels[id - 1] : NULL;
+}
+
+/* Ten scanlines shared by both software menus and fixed blitters. */
+unsigned menu_bind_key_pixels(unsigned id, uint32_t rows[10])
+{
+   unsigned w = menu_bind_key_width(id);
+   unsigned i;
+   if (id < MENU_SYMBOL_KEY_ESC)
+   {
+      const uint8_t *pixels = menu_button_pixels((enum menu_button_symbol)id);
+      for (i = 0; i < 10; i++)
+         rows[i] = menu_key_row(pixels, i);
+   }
+   else
+   {
+      const char *name = menu_bind_names[id - MENU_SYMBOL_KEY_ESC];
+      uint32_t full = (1u << w) - 1;
+      rows[0] = rows[9] = (full >> 1) & ~1u;
+      rows[8] = full;
+      for (i = 1; i < 8; i++)
+         rows[i] = (1u << (w - 1)) | 1;
+      for (i = 0; name[i]; i++)
+      {
+         unsigned j;
+         const uint8_t *pixels = menu_button_pixels(
+               (enum menu_button_symbol)menu_bind_char(name[i]));
+         for (j = 0; j < 6; j++)
+            rows[j + 2] |= (uint32_t)pixels[j] << (w - 7 - 5 * i);
+      }
+   }
+   return w;
 }
 
 /* Precomputed at 7.5 degree intervals to keep subpixel precision. */
@@ -20394,6 +20476,37 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
       gfx_display_draw(display->dispctx, &draw, userdata, dims);
       return;
    }
+   if (glyph->id >= MENU_SYMBOL_KEY_ESC)
+   {
+      uint32_t mask[10];
+      unsigned w = menu_bind_key_pixels(glyph->id, mask);
+      float unit = glyph->size * 0.1f;
+      for (row = 0; row < 10; row++)
+      {
+         int y0 = (int)(row * unit + 0.5f);
+         int y1 = (int)((row + 1) * unit + 0.5f);
+         for (i = 0; i < w; )
+         {
+            unsigned start = i;
+            int x0, x1;
+            while (i < w && (mask[row] & (1u << (w - 1 - i))))
+               i++;
+            if (start == i)
+            {
+               i++;
+               continue;
+            }
+            x0 = (int)(start * unit + 0.5f);
+            x1 = (int)(i * unit + 0.5f);
+            if (x1 <= x0 || y1 <= y0)
+               continue;
+            draw.pos  = VIDEO_POS_PACK(x + x0, bottom - y1);
+            draw.dims = VIDEO_SCALE_PACK(x1 - x0, y1 - y0);
+            gfx_display_draw(display->dispctx, &draw, userdata, dims);
+         }
+      }
+      return;
+   }
    rows = menu_button_pixels((enum menu_button_symbol)glyph->id);
    if (!rows)
       return;
@@ -20568,6 +20681,65 @@ void menu_button_batch_flush(menu_button_batch_t *batch, gfx_display_t *display,
    draw.program = GFX_MESH_PROGRAM_COLORED;
    gfx_display_mesh_stream_draw(display, userdata, dims, &stream, &draw);
    batch->count = batch->vertices = 0;
+}
+
+/* A named key uses one wide frame and up to three unframed letters.
+ * Submit them in one stream, with no per-key texture or font lookup. */
+void menu_bind_key_draw(gfx_display_t *display, void *userdata, unsigned dims,
+      unsigned id, float x, float center_y, float height, uint32_t color)
+{
+   menu_button_batch_t batch;
+   menu_button_glyph_t *g = batch.glyphs;
+   uintptr_t texture;
+   if (!id || !display || !display->dispctx || height <= 0)
+      return;
+   g->id = (uint8_t)id;
+   g->size = height;
+   g->x = x;
+   g->y = center_y - height * 0.5f;
+   g->rgba[0] = FONT_COLOR_GET_RED(color);
+   g->rgba[1] = FONT_COLOR_GET_GREEN(color);
+   g->rgba[2] = FONT_COLOR_GET_BLUE(color);
+   g->rgba[3] = FONT_COLOR_GET_ALPHA(color);
+   texture = display->dispctx->draw
+         ? menu_button_texture((enum menu_button_symbol)id, height) : 0;
+   gfx_display_blend_begin(display->dispctx, userdata);
+   if (texture || menu_button_quads_only(display))
+      menu_button_glyph_quads(g, display, userdata, dims, texture);
+   else
+   {
+      g->width = VIDEO_SCALE_W(dims);
+      g->height = VIDEO_SCALE_H(dims);
+      batch.count = 1;
+      if (id < MENU_SYMBOL_KEY_ESC)
+      {
+         menu_button_glyph_set_id(g, (enum menu_button_symbol)id);
+         batch.vertices = g->strokes * MENU_BUTTON_STROKE_VERTICES;
+      }
+      else
+      {
+         const char *name = menu_bind_names[id - MENU_SYMBOL_KEY_ESC];
+         float ratio = menu_bind_key_width(id) * 0.1f;
+         unsigned i;
+         g->id = MENU_SYMBOL_KEY_SLASH;
+         g->strokes = g->ring = ARRAY_SIZE(menu_key_frame);
+         batch.vertices = g->strokes * MENU_BUTTON_STROKE_VERTICES;
+         for (i = 0; name[i]; i++)
+         {
+            menu_button_glyph_t *letter = &batch.glyphs[batch.count++];
+            *letter = *g;
+            letter->id = (uint8_t)menu_bind_char(name[i]);
+            letter->ring = 0;
+            letter->strokes = menu_key_chars[letter->id - MENU_SYMBOL_KEY_A].count;
+            letter->x = x + (i * 0.5f - 0.1f) * height;
+            batch.vertices += letter->strokes * MENU_BUTTON_STROKE_VERTICES;
+         }
+         g->width /= ratio;
+         g->x /= ratio;
+      }
+      menu_button_batch_flush(&batch, display, userdata, dims);
+   }
+   gfx_display_blend_end(display->dispctx, userdata);
 }
 
 bool menu_button_draw(menu_button_batch_t *batch,

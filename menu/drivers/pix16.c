@@ -3351,6 +3351,29 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
    size_t cols;
    int width;
    const char *meter_sample;
+   size_t key_cols = 0;
+
+   if (pix->entry.bind_key)
+   {
+      uint32_t bits[10];
+      unsigned w = menu_bind_key_pixels(pix->entry.bind_key, bits);
+      int x = right - (int)w;
+      int row, col;
+      int top = y - 1;
+      int start = MAX(0, pix->clip_x0 - x);
+      int end = MIN((int)w, pix->clip_x1 - x);
+      for (row = MAX(0, pix->clip_y0 - top); row < MIN(10, pix->clip_y1 - top); row++)
+      {
+         uint16_t *dst = pix->fb + (size_t)(top + row - pix->fb_y) * pix->fb_stride;
+         for (col = start; col < end; col++)
+            if (bits[row] & (1u << (w - col - 1)))
+               dst[x + col - pix->fb_x] = color;
+      }
+      key_cols = (w + 3 + PIX16_GLYPH_W - 1) / PIX16_GLYPH_W;
+      if (string_is_empty(value))
+         return key_cols;
+      right = x - 3;
+   }
 
    /* File badges and formatted metadata already have an ASCII
     * column count. Hidden badges never reach this function. */
@@ -3386,6 +3409,7 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       size_t limit = (pix->entry.enum_idx >= MENU_ENUM_LABEL_INPUT_HOTKEY_BIND_BEGIN
             && pix->entry.enum_idx < MENU_ENUM_LABEL_INPUT_HOTKEY_BIND_END)
             ? 36 : 24;
+      limit -= key_cols * 2;
       units = pix16_measure_units(value, limit);
       if (units > limit)
          units = limit;
@@ -3393,6 +3417,8 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       width = (int)units * PIX16_UNIT_W;
    }
    pix16_text_fit(pix, right - width, y, value, color, cols);
+   if (key_cols)
+      return cols + key_cols;
    if (pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_BUTTON_STYLE
          && right - width - left >= 15 * PIX16_GLYPH_W)
    {
@@ -3792,7 +3818,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
 
       inset += pix16_core_icon(pix, &list->list[i], inner_x + 12,
             row_y, inner_w - 16, PIX16_ROW_H);
-      if (!string_is_empty(value))
+      if (pix->entry.bind_key || !string_is_empty(value))
          value_len = pix16_draw_row_value(pix, value, inner_x + inset,
                inner_x + inner_w - 4, text_y, val_fg, selected);
 
@@ -7854,7 +7880,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
 
       lx += pix16_core_icon(pix, &list->list[i], lx, row_y,
             right - lx, PIX16_J_ROW_H);
-      if (!string_is_empty(value))
+      if (pix->entry.bind_key || !string_is_empty(value))
          value_len = pix16_draw_row_value(pix, value, lx,
                right, ty, pix->colors[PIX16_C_J_VALUE], selected);
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)

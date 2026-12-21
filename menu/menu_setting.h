@@ -100,6 +100,7 @@ bool menu_setting_plain_integer(const rarch_setting_t *setting);
 
 size_t menu_setting_float_repr(rarch_setting_t *setting, char *s, size_t len);
 
+bool menu_setting_bind_draw(rarch_setting_t *setting, char *s, size_t len, uint8_t *key);
 size_t menu_setting_string_repr(rarch_setting_t *setting, char *s, size_t len);
 
 rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx);
