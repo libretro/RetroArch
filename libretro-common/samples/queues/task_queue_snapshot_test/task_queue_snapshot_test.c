@@ -115,6 +115,33 @@ static void test_retirement_progress(void)
    task_queue_deinit();
 }
 
+static unsigned untitled_updates;
+static void untitled_progress(retro_task_t *task)
+{
+   assert(task_get_progress(task) == 37);
+   assert(untitled_updates == 0 || completion_updates == untitled_updates - 1);
+   untitled_updates++;
+}
+
+#ifdef TASK_QUEUE_LF
+static void test_live_untitled_progress(void)
+{
+   retro_task_t *t = task_init();
+   assert(t);
+   task_queue_init(true, completion_push);
+   completion_updates = untitled_updates = 0;
+   t->handler = finish_muted;
+   t->progress_cb = untitled_progress;
+   task_set_progress(t, 37);
+   task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+   task_queue_push(t);
+   task_queue_check();
+   /* One callback during the live walk, one before the final push. */
+   assert(untitled_updates == 2 && completion_updates == 1);
+   task_queue_deinit();
+}
+#endif
+
 static void test_suppressed_completion(bool threaded)
 {
    retro_task_t task;
@@ -130,6 +157,8 @@ static void test_suppressed_completion(bool threaded)
          task.progress = 37;
          task.flags = mute ? RETRO_TASK_FLG_MUTE : 0;
          task.frontend_userdata = &task;
+         task.progress_cb = untitled_progress;
+         untitled_updates = 0;
          completion_updates = 0;
          task_queue_push_progress(&task);
          assert(completion_updates == 0);
@@ -143,6 +172,7 @@ static void test_suppressed_completion(bool threaded)
          task.frontend_userdata = &task;
          task_queue_push_progress(&task);
          assert(completion_updates == 2);
+         assert(untitled_updates == (mute ? 0u : 3u));
       }
    task_queue_deinit();
 }
@@ -1126,6 +1156,7 @@ int main(void)
    test_cancel_batch(true);
    test_cancel_slot();
    test_concurrent_cancels();
+   test_live_untitled_progress();
    test_live_unlink();
    test_delayed_cleanup();
 #endif

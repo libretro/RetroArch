@@ -381,12 +381,11 @@ static bool task_queue_msg_format(char *buf, const char *title,
  * carries the formatted string and nothing the epoch guards, so
  * msg_push() must not read the task's title or error; see
  * runloop_task_msg_queue_push(). */
-static void task_queue_push_progress(retro_task_t *task)
+static void task_queue_report_progress(retro_task_t *task, int flg)
 {
    char buf[TASK_PROGRESS_MSG_SIZE];
    bool have_msg = false;
    bool flush    = false;
-   int flg       = retro_atomic_load_acquire_int(&task->flags);
    bool finished = (flg & RETRO_TASK_FLG_FINISHED) != 0;
    bool mute     = (flg & RETRO_TASK_FLG_MUTE) != 0;
    bool report   = !mute && impl_current->msg_push;
@@ -444,6 +443,11 @@ static void task_queue_push_progress(retro_task_t *task)
     * message with nothing attached. */
    if (impl_current->msg_push && (have_msg || finished))
       impl_current->msg_push(task, buf, 1, 60, flush);
+}
+
+static void task_queue_push_progress(retro_task_t *task)
+{
+   task_queue_report_progress(task, retro_atomic_load_acquire_int(&task->flags));
 }
 
 static void task_queue_put(task_queue_t *queue, retro_task_t *task)
@@ -3026,7 +3030,25 @@ static void retro_task_threaded_gather(void)
          retro_atomic_load_acquire_ptr(&task_live);
       for (; task; task = TASK_LIVE_NEXT(task))
          if (retro_atomic_load_acquire_int(&task->qstate) == TASK_Q_LIVE)
-            task_queue_push_progress(task);
+         {
+            int flg = retro_atomic_load_acquire_int(&task->flags);
+            /* Skip the 1 KiB formatting frame for live tasks without
+             * text. A non-null title is only a hint here. The reporter
+             * reloads it under the reader epoch. Finished tasks still
+             * need the frontend notification even without a title. */
+            if (!(flg & RETRO_TASK_FLG_FINISHED))
+            {
+               if (flg & RETRO_TASK_FLG_MUTE)
+                  continue;
+               if (!impl_current->msg_push || !TASK_SHOWN(task, title_shown))
+               {
+                  if (task->progress_cb)
+                     task->progress_cb(task);
+                  continue;
+               }
+            }
+            task_queue_report_progress(task, flg);
+         }
    }
 
    task_main_timers_run();
