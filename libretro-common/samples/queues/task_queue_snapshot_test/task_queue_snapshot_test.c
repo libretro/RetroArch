@@ -899,6 +899,52 @@ static void test_reset_wakes(void)
 
 /* Include a duplicate, a miss and a held push in the same detached
  * batch. Find a colliding pair among more tasks than buckets. */
+static void test_cancel_pair(void)
+{
+   retro_task_t *tasks[6];
+   unsigned i;
+   task_queue_init(true, NULL);
+   for (i = 0; i < 6; i++)
+   {
+      retro_task_t *t = tasks[i] = task_init();
+      assert(t);
+      t->handler = reset_handler;
+      task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+      if (i < 4)
+         task_queue_push(t);
+      else
+         task_queue_defer(t);
+   }
+
+   /* A pair of live tasks, then a duplicate and a live/held pair. */
+   assert(task_queue_defer_cancel(tasks[0]->ident));
+   assert(task_queue_defer_cancel(tasks[2]->ident));
+   task_queue_cancel_deferred();
+   for (i = 0; i < 6; i++)
+      assert(!!(task_get_flags(tasks[i]) & RETRO_TASK_FLG_CANCELLED)
+            == (i == 0 || i == 2));
+
+   assert(task_queue_defer_cancel(tasks[1]->ident));
+   assert(task_queue_defer_cancel(tasks[1]->ident));
+   task_queue_cancel_deferred();
+   assert(task_get_flags(tasks[1]) & RETRO_TASK_FLG_CANCELLED);
+
+   assert(task_queue_defer_cancel(tasks[4]->ident));
+   assert(task_queue_defer_cancel(tasks[3]->ident));
+   task_queue_cancel_deferred();
+   for (i = 0; i < 6; i++)
+      assert(!!(task_get_flags(tasks[i]) & RETRO_TASK_FLG_CANCELLED)
+            == (i != 5));
+
+   assert(task_queue_defer_cancel(tasks[5]->ident));
+   assert(task_queue_defer_cancel(tasks[5]->ident + 1));
+   task_queue_cancel_deferred();
+   assert(task_get_flags(tasks[5]) & RETRO_TASK_FLG_CANCELLED);
+   task_queue_reset();
+   task_queue_wait(NULL, NULL);
+   task_queue_deinit();
+}
+
 static void test_cancel_batch(bool threaded)
 {
    retro_task_t *tasks[TASK_CANCEL_BUCKETS + 1];
@@ -1417,6 +1463,7 @@ int main(void)
    test_ready_handoff();
    test_nested_reschedule();
    test_reset_wakes();
+   test_cancel_pair();
    test_cancel_batch(false);
    test_cancel_batch(true);
    test_cancel_slot();

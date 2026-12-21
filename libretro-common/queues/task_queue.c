@@ -4827,6 +4827,64 @@ static bool task_cancel_visit(retro_task_t *task, void *data)
    return !batch->pending;
 }
 
+/* Two requests share a live-list epoch without clearing a bucket
+ * table. Equal IDs mean only one distinct match remains. */
+struct task_cancel_pair
+{
+   uint32_t first;
+   uint32_t second;
+   struct task_cancel_wakes wakes;
+};
+
+static INLINE bool task_cancel_pair_match(struct task_cancel_pair *pair,
+      retro_task_t *task, bool live)
+{
+   uint32_t ident = task->ident;
+   if (ident != pair->first && ident != pair->second)
+      return false;
+   if (live)
+      task_match_reset(task, &pair->wakes);
+   else
+      task_flags_set(task, RETRO_TASK_FLG_CANCELLED);
+   if (pair->first == pair->second)
+      return true;
+   if (ident == pair->first)
+      pair->first = pair->second;
+   else
+      pair->second = pair->first;
+   return false;
+}
+
+static bool task_cancel_pair_visit(retro_task_t *task, void *data)
+{
+   return task_cancel_pair_match((struct task_cancel_pair*)data, task, true);
+}
+
+static void task_cancel_two(struct task_cancel_node *node)
+{
+   struct task_cancel_pair pair;
+   struct task_cancel_node *next = node->next;
+   bool done;
+   pair.first  = node->ident;
+   pair.second = next->ident;
+   pair.wakes.main_thread = false;
+   pair.wakes.worker      = false;
+
+   done = task_live_each(false, task_cancel_pair_visit, &pair);
+   if (pair.wakes.main_thread || pair.wakes.worker)
+      task_notify_wakes(pair.wakes.main_thread, pair.wakes.worker);
+   if (!done)
+   {
+      retro_task_t *task;
+      for (task = (retro_task_t*)retro_atomic_load_acquire_ptr(&task_deferred);
+            task; task = task->next)
+         if (task_cancel_pair_match(&pair, task, false))
+            break;
+   }
+   task_cancel_free(node);
+   task_cancel_free(next);
+}
+
 static void task_cancel_many(struct task_cancel_node *node)
 {
    struct task_cancel_batch batch;
@@ -4895,10 +4953,18 @@ static TASK_NOINLINE void task_queue_cancel_batch(void)
    node = (struct task_cancel_node*)
       retro_atomic_exchange_ptr(&task_cancels, NULL);
 #ifdef TASK_QUEUE_LF
-   if (impl_current && node && node->next && node->next->next)
+   if (node && node->next && impl_current)
    {
-      task_cancel_many(node);
-      return;
+      if (node->next->next)
+      {
+         task_cancel_many(node);
+         return;
+      }
+      if (impl_current == &impl_threaded)
+      {
+         task_cancel_two(node);
+         return;
+      }
    }
 #endif
    while (node)
