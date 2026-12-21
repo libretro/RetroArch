@@ -148,7 +148,9 @@ bool string_list_initialize(struct string_list *list)
       calloc(32, sizeof(*elems));
    if (!elems)
    {
-      string_list_deinitialize(list);
+      list->elems = NULL;
+      list->size  = 0;
+      list->cap   = 0;
       return false;
    }
 

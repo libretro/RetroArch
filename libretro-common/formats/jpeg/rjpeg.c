@@ -4750,7 +4750,7 @@ static bool rjpeg_output_rows(rjpeg_jpeg *z, rjpeg_resample *res,
       bool supports_rgba, rjpeg_t *rjpeg)
 {
    const struct rjpeg_rows *rows = rjpeg->rows;
-   uint8_t *coutput[4];
+   uint8_t *coutput[4] = {NULL};
    int decode_n = z->img_n;
 
    /* use_fused depends only on the frame geometry and the selected

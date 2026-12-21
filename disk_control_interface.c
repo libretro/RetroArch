@@ -297,8 +297,11 @@ static size_t disk_control_get_index_set_msg(
             success
             ? msg_hash_to_str(MSG_SETTING_DISK_IN_TRAY)
             : msg_hash_to_str(MSG_FAILED_TO_SET_DISK), len);
-      if (_len >= len)
-         _len = len - 1;
+      if (_len >= len - 1)
+      {
+         *msg_duration = success ? 60 : 180;
+         return len - 1;
+      }
 
       /* The core writes the label straight after the
        * " - " separator, which is dropped if it has none */

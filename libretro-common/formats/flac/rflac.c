@@ -4591,7 +4591,9 @@ static uint32_t rflac__read_and_decode_metadata(rflac_read_proc onRead,
 
                      /* Extract each track index. */
                      for (iIndex = 0; iIndex < indexCount; ++iIndex) {
+#ifndef MSB_FIRST
                         rflac_cuesheet_track_index* pTrackIndex = (rflac_cuesheet_track_index*)pRunningTrackData;
+#endif
 
                         memcpy(pRunningTrackData, pRunningData, RFLAC_CUESHEET_TRACK_INDEX_SIZE_IN_BYTES);
                         pRunningData      += RFLAC_CUESHEET_TRACK_INDEX_SIZE_IN_BYTES;

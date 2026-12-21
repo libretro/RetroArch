@@ -129,7 +129,8 @@ static void test_row(void)
    int found = 0;
    struct config_path_setting *paths;
    test_name = "test_row";
-   paths = populate_settings_path(&settings, &n);
+   paths = populate_settings_path_into(&settings, &n,
+         (struct config_path_setting*)calloc(SETTINGS_PATH_COUNT_MAX, sizeof(*paths)));
    CHECK(paths != NULL);
    if (!paths)
       return;

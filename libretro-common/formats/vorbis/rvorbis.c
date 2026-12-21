@@ -182,9 +182,12 @@ enum RVorbisError
 
 #include <retro_inline.h>
 
-#if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 5)
+#if defined(__has_attribute)
+#if __has_attribute(no_sanitize)
 #define RVQ_WRAPS __attribute__((no_sanitize("signed-integer-overflow")))
-#else
+#endif
+#endif
+#ifndef RVQ_WRAPS
 #define RVQ_WRAPS
 #endif
 

@@ -246,10 +246,11 @@ void gfx_widget_screenshot_taken(
 static void gfx_widget_screenshot_end(void *userdata)
 {
    gfx_animation_ctx_entry_t entry;
-   dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)userdata;
    gfx_widget_screenshot_state_t *state = &p_w_screenshot_st;
    unsigned duration                    = (unsigned)
          retro_atomic_load_relaxed_int(&state->show_duration);
+
+   (void)userdata;
 
    entry.cb             = gfx_widget_screenshot_dispose;
    entry.easing_enum    = EASING_OUT_QUAD;

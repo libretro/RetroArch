@@ -121,7 +121,7 @@ void audio_layout_permute(void *out, const void *in, size_t frames,
    {
       uint32_t       *o = (uint32_t*)out;
       const uint32_t *i = (const uint32_t*)in;
-      uint32_t t[AUDIO_LAYOUT_ORDER_MAX];
+      uint32_t t[AUDIO_LAYOUT_ORDER_MAX] = {0};
       for (f = 0; f < frames; f++, o += channels, i += channels)
       {
          for (c = 0; c < channels; c++)
@@ -134,7 +134,7 @@ void audio_layout_permute(void *out, const void *in, size_t frames,
    {
       uint16_t       *o = (uint16_t*)out;
       const uint16_t *i = (const uint16_t*)in;
-      uint16_t t[AUDIO_LAYOUT_ORDER_MAX];
+      uint16_t t[AUDIO_LAYOUT_ORDER_MAX] = {0};
       for (f = 0; f < frames; f++, o += channels, i += channels)
       {
          for (c = 0; c < channels; c++)

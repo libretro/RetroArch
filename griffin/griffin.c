@@ -2043,7 +2043,9 @@ MENU
 #include "../gfx/gfx_media_subtitle.c"
 #include "../menu/menu_media_controls.c"
 #include "../menu/menu_media_browser.c"
+#ifndef GRIFFIN_SPLIT_MENU
 #include "../menu/menu_setting.c"
+#endif
 #if defined(HAVE_MATERIALUI) || defined(HAVE_XMB) || defined(HAVE_OZONE)
 #include "../menu/menu_screensaver.c"
 #endif
@@ -2076,11 +2078,11 @@ MENU
 #if defined(HAVE_RGUI) || (defined(HAVE_PIX16) && defined(HAVE_LANGEXTRA))
 #include "../menu/drivers/rgui_bitmapfont.c"
 #endif
-#ifdef HAVE_RGUI
+#if defined(HAVE_RGUI) && !defined(GRIFFIN_SPLIT_MENU)
 #include "../menu/drivers/rgui.c"
 #endif
 
-#ifdef HAVE_XMB
+#if defined(HAVE_XMB) && !defined(GRIFFIN_SPLIT_MENU)
 #include "../menu/drivers/xmb.c"
 #endif
 
@@ -2088,7 +2090,7 @@ MENU
 #include "../menu/drivers/pix16.c"
 #endif
 
-#ifdef HAVE_OZONE
+#if defined(HAVE_OZONE) && !defined(GRIFFIN_SPLIT_MENU)
 #include "../menu/drivers/ozone.c"
 #endif
 

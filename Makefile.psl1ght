@@ -72,9 +72,14 @@ RSX_SHADER_SOURCES := $(wildcard gfx/drivers/rsx_shaders/modern_*.vcg gfx/driver
 
 LIBCO_OBJ = libretro-common/libco/ps3.o
 
+# Keep the Griffin object under the 64 KiB PowerPC TOC limit.
+CFLAGS += -DGRIFFIN_SPLIT_MENU
+MENU_OBJ := menu/menu_setting.o menu/drivers/rgui.o \
+      menu/drivers/xmb.o menu/drivers/ozone.o
+
 # memmap.o is not listed here: griffin.c includes memmap.c, so
 # building it separately as well would define every symbol twice.
-OBJ = $(SHADER_OBJS) $(LIBCO_OBJ) \
+OBJ = $(SHADER_OBJS) $(LIBCO_OBJ) $(MENU_OBJ) \
       frontend/drivers/platform_ps3_userinfo.o \
       frontend/drivers/platform_ps3_locks.o griffin/griffin.o
 
@@ -141,6 +146,9 @@ ifneq ($(V),1)
 endif
 
 all: $(SELF_TARGET)
+
+# Match the built-in archive and frontend flags in griffin.c.
+$(MENU_OBJ): CFLAGS += -DVFS_FRONTEND -DHAVE_COMPRESSION=1 -DHAVE_RRAR=1 -DHAVE_RBZIP2=1
 
 define INFO
 CXX: $(CXX)

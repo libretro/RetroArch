@@ -2258,6 +2258,7 @@ static struct config_array_setting *populate_settings_array_into(
    return tmp;
 }
 
+#ifdef HAVE_KEYCHAIN
 static struct config_array_setting *populate_settings_array(
       settings_t *settings, int *size)
 {
@@ -2265,6 +2266,7 @@ static struct config_array_setting *populate_settings_array(
          (struct config_array_setting*)calloc(SETTINGS_ARRAY_COUNT_MAX,
                sizeof(struct config_array_setting)));
 }
+#endif
 
 static struct config_path_setting *populate_settings_path_into(
       settings_t *settings, int *size, struct config_path_setting *tmp)
@@ -2391,6 +2393,7 @@ static struct config_path_setting *populate_settings_path_into(
    return tmp;
 }
 
+#ifdef HAVE_KEYCHAIN
 static struct config_path_setting *populate_settings_path(
       settings_t *settings, int *size)
 {
@@ -2398,6 +2401,7 @@ static struct config_path_setting *populate_settings_path(
          (struct config_path_setting*)calloc(SETTINGS_PATH_COUNT_MAX,
                sizeof(struct config_path_setting)));
 }
+#endif
 
 #if defined(__APPLE__) && defined(HAVE_VULKAN)
 bool config_metal_arg_buffers_default(void)
