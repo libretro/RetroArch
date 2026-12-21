@@ -6128,7 +6128,7 @@ static unsigned audio_driver_scale_clamp_avx512(float *dst,
       const float *src, unsigned n, float gain)
 {
    unsigned i = 0;
-   for (; n - i >= 16; i += 16)
+   for (; i < (n & ~15u); i += 16)
    {
       __m512i bits = _mm512_castps_si512(_mm512_mul_ps(
             _mm512_loadu_ps(src + i), _mm512_set1_ps(gain)));
@@ -6138,7 +6138,20 @@ static unsigned audio_driver_scale_clamp_avx512(float *dst,
             _mm512_set1_ps(1.0f));
       _mm512_storeu_ps(dst + i, _mm512_max_ps(x, _mm512_set1_ps(-1.0f)));
    }
-   return i;
+   /* Finish a short stereo span without staging scaled samples for
+    * a second clamp pass or touching the next driver span. */
+   if (n & 15u)
+   {
+      __mmask16 m = (__mmask16)((1u << (n & 15u)) - 1u);
+      __m512i bits = _mm512_castps_si512(_mm512_maskz_mul_ps(m,
+            _mm512_maskz_loadu_ps(m, src + i), _mm512_set1_ps(gain)));
+      __m512i mag = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
+      __mmask16 ordered = _mm512_cmple_epi32_mask(mag, _mm512_set1_epi32(0x7f800000));
+      __m512 x = _mm512_maskz_min_ps(ordered, _mm512_castsi512_ps(bits),
+            _mm512_set1_ps(1.0f));
+      _mm512_mask_storeu_ps(dst + i, m, _mm512_max_ps(x, _mm512_set1_ps(-1.0f)));
+   }
+   return n;
 }
 #endif
 #undef AUDIO_CLAMP_TARGET
