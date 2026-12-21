@@ -5891,6 +5891,55 @@ static unsigned audio_driver_widen_clamp_avx(float *dst,
 }
 
 AUDIO_CLAMP_TARGET("avx2")
+static void audio_driver_scale_input_avx2(float *dst, const float *src,
+      size_t samples, float gain)
+{
+   const __m256 volume = _mm256_set1_ps(gain);
+   size_t i;
+   for (i = 0; samples - i >= 8; i += 8)
+      _mm256_storeu_ps(dst + i, _mm256_mul_ps(_mm256_loadu_ps(src + i), volume));
+   for (; i < samples; i++)
+      dst[i] = src[i] * gain;
+}
+
+/* Apply gain separately to each input before summing. The resampler
+ * needs the full sum, including peaks beyond device range. */
+AUDIO_CLAMP_TARGET("avx2")
+static void audio_mix_pcm_synth_avx2(float *dst, const int16_t *src,
+      const float *synth, size_t samples, float gain)
+{
+   const __m256 scale = _mm256_set1_ps(gain / 32768.0f);
+   const __m256 volume = _mm256_set1_ps(gain);
+   size_t i;
+   for (i = 0; samples - i >= 8; i += 8)
+   {
+      __m256i pcm = _mm256_cvtepi16_epi32(
+            _mm_loadu_si128((const __m128i*)(src + i)));
+      __m256 game = _mm256_mul_ps(_mm256_cvtepi32_ps(pcm), scale);
+      __m256 midi = _mm256_mul_ps(_mm256_loadu_ps(synth + i), volume);
+      _mm256_storeu_ps(dst + i, _mm256_add_ps(game, midi));
+   }
+   for (; i < samples; i++)
+      dst[i] = src[i] * (gain / 32768.0f) + synth[i] * gain;
+}
+
+AUDIO_CLAMP_TARGET("avx2")
+static void audio_mix_float_synth_avx2(float *dst, const float *src,
+      const float *synth, size_t samples, float gain)
+{
+   const __m256 volume = _mm256_set1_ps(gain);
+   size_t i;
+   for (i = 0; samples - i >= 8; i += 8)
+   {
+      __m256 game = _mm256_mul_ps(_mm256_loadu_ps(src + i), volume);
+      __m256 midi = _mm256_mul_ps(_mm256_loadu_ps(synth + i), volume);
+      _mm256_storeu_ps(dst + i, _mm256_add_ps(game, midi));
+   }
+   for (; i < samples; i++)
+      dst[i] = src[i] * gain + synth[i] * gain;
+}
+
+AUDIO_CLAMP_TARGET("avx2")
 static unsigned audio_driver_widen_clamp_avx2(float *dst,
       const int16_t *src, unsigned n, float gain)
 {
@@ -7113,6 +7162,23 @@ static void audio_driver_flush_to_float(audio_driver_state_t *audio_st,
       convert_s16_to_float(audio_st->input_data, data, samples, gain);
 }
 
+/* Keep the unclipped input for DSP or resampling. Small batches
+ * cost less in the inline loop than in the unrolled AVX2 kernel. */
+static INLINE void audio_driver_scale_input(float *dst, const float *src,
+      size_t samples, float gain)
+{
+   size_t i;
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+   if (audio_driver_gather_avx2 && samples >= 64)
+   {
+      audio_driver_scale_input_avx2(dst, src, samples, gain);
+      return;
+   }
+#endif
+   for (i = 0; i < samples; i++)
+      dst[i] = src[i] * gain;
+}
+
 /* Only a complete commit can release this storage without retaining a tail. */
 static void *audio_driver_lend_stereo_block(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, size_t bytes)
@@ -7757,6 +7823,18 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          if (is_float && view)
             audio_driver_front_float(audio_st->input_data, view, samples >> 1,
                   audio_volume_gain, synth_on ? audio_st->synth_buf : NULL);
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+         else if (synth_on && audio_driver_gather_avx2 && samples >= 8
+               && !view && (is_float || !audio_st->fold_src))
+         {
+            if (is_float)
+               audio_mix_float_synth_avx2(audio_st->input_data,
+                     (const float*)data, audio_st->synth_buf, samples, audio_volume_gain);
+            else
+               audio_mix_pcm_synth_avx2(audio_st->input_data,
+                     (const int16_t*)data, audio_st->synth_buf, samples, audio_volume_gain);
+         }
+#endif
          else if (is_float)
          {
             const float *fin = (const float*)data;
@@ -7768,8 +7846,8 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
             else if (audio_volume_gain == 1.0f)
                memcpy(audio_st->input_data, fin, samples * sizeof(float));
             else
-               for (s = 0; s < samples; s++)
-                  audio_st->input_data[s] = fin[s] * audio_volume_gain;
+               audio_driver_scale_input(audio_st->input_data, fin, samples,
+                     audio_volume_gain);
          }
          else
          {
@@ -7980,9 +8058,8 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
       else if (output_gain != 1.0f)
       {
-         size_t s;
-         for (s = 0; s < samples; s++)
-            audio_st->input_data[s] = src_data.data_in[s] * output_gain;
+         audio_driver_scale_input(audio_st->input_data, src_data.data_in,
+               samples, output_gain);
          src_data.data_in = audio_st->input_data;
       }
 #endif

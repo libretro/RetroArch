@@ -267,6 +267,27 @@ static void integer_gain_case(float volume)
    audio_driver_deinit();
 }
 
+static void check_input_gain(void)
+{
+   float src[80], dst[80];
+   size_t n, i;
+   for (i = 0; i < 80; i++)
+      src[i] = ((int)i - 40) / 16.0f;
+   for (n = 60; n <= 72; n++)
+   {
+      dst[0] = dst[n + 1] = 9.0f;
+      audio_driver_scale_input(dst + 1, src + 1, n, 1.75f);
+      for (i = 1; i <= n; i++)
+         if (dst[i] != src[i] * 1.75f)
+            break;
+      if (i <= n || dst[0] != 9.0f || dst[n + 1] != 9.0f)
+      {
+         printf("FAIL unclipped input gain at %u samples\n", (unsigned)n);
+         failures++;
+      }
+   }
+}
+
 extern bool test_synth_on, test_synth_silent;
 static float synth_at(size_t i) { return (float)((int)(i % 64) - 32) / 256.0f; }
 
@@ -275,30 +296,33 @@ static float synth_at(size_t i) { return (float)((int)(i % 64) - 32) / 256.0f; }
  * view in one pass; for a float core in the pass that brings its audio
  * in. Both must give what the copy and then the add gave, and a synth
  * that renders nothing must leave the batch on its passthrough. */
-static void synth_case(bool fastpath_s16, bool core_float, bool silent)
+static void synth_case(bool fastpath_s16, bool core_float, bool silent, float gain)
 {
    const char *what = silent
          ? (fastpath_s16 ? "silent synth, integer front pair"
                          : "silent synth, float path")
-         : core_float ? "synth, float core" : "synth, integer front pair";
+         : core_float ? "synth, float core" : fastpath_s16
+         ? "synth, integer front pair" : "synth, PCM to float";
+   bool float_mix = !silent && !fastpath_s16;
+   size_t frames = gain == 1.0f ? FRAMES : FRAMES - 1;
    unsigned m = 0;
    size_t i;
    test_synth_on     = true;
    test_synth_silent = silent;
-   setup(core_float, false, false, fastpath_s16, 1.0f);
+   setup(float_mix, false, false, fastpath_s16, gain);
    if (core_float)
    {
       audio_driver_set_core_float(true);
-      audio_driver_sample_batch_float(source_f, FRAMES);
+      audio_driver_sample_batch_float(source_f, frames);
    }
    else
-      batch(false);
-   for (i = 0; i < FRAMES * 2; i++)
+      audio_driver_sample_batch(source_i, frames);
+   for (i = 0; i < frames * 2; i++)
    {
       if (silent)
          m += captured_i[i] != source_i[i];
-      else if (core_float)
-         m += captured_f[i] != (float)(source_f[i] * 1.0f) + synth_at(i) * 1.0f;
+      else if (float_mix)
+         m += captured_f[i] != (float)(source_f[i] * gain) + synth_at(i) * gain;
       else
       {
          int32_t v = (int32_t)source_i[i] + audio_float_to_s16_sat(synth_at(i));
@@ -306,7 +330,7 @@ static void synth_case(bool fastpath_s16, bool core_float, bool silent)
          m += fastpath_s16 && captured_i[i] != (int16_t)v;
       }
    }
-   if (captured_samples != FRAMES * 2 || m
+   if (captured_samples != frames * 2 || m
          || (silent && (s16_to_float_calls || float_to_s16_calls)))
    {
       printf("FAIL %s: frames=%u mismatches=%u s16->f=%u f->s16=%u\n", what,
@@ -591,10 +615,14 @@ int main(void)
    staged_case("gain",         false, 0.5f, 0, true);
    integer_gain_case(0.5f);
    integer_gain_case(3.98f);
-   synth_case(true,  false, false);
-   synth_case(false, true,  false);
-   synth_case(true,  false, true);
-   synth_case(false, false, true);
+   check_input_gain();
+   synth_case(true,  false, false, 1.0f);
+   synth_case(false, true,  false, 1.0f);
+   synth_case(false, false, false, 1.0f);
+   synth_case(false, true,  false, 0.73f);
+   synth_case(false, false, false, 0.73f);
+   synth_case(true,  false, true, 1.0f);
+   synth_case(false, false, true, 1.0f);
    float_core_s16_case(false, false, 0);
    float_core_s16_case(true,  false, 0);
    float_core_s16_case(false, true,  0);
