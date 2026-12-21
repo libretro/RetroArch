@@ -5423,6 +5423,26 @@ static ssize_t audio_driver_stage_write(audio_driver_state_t *audio_st,
 }
 
 #ifdef __SSE2__
+static const float *audio_stage_pack_discrete(audio_driver_state_t *st,
+      void *dst, size_t first, size_t n, const void *src)
+{
+   const audio_stage_upmix_src_t *u = (const audio_stage_upmix_src_t*)src;
+   const struct audio_record_source *core = audio_driver_extra_source(st);
+   bool borrowed = core && core->borrow_extras;
+   unsigned stride = borrowed ? core->channels : st->extra.channels;
+   size_t offset = first * stride + (borrowed ? audio_driver_first_extra(core) : 0);
+   const float *extras = NULL;
+   const int16_t *pcm = NULL;
+   if (st->extra.read_int16)
+      pcm = (borrowed ? (const int16_t*)core->data : st->extra.read_i) + offset;
+   else
+      extras = (borrowed ? (const float*)core->data : st->extra.read_f) + offset;
+   audio_upmix_pack_discrete(&st->upmix, (int16_t*)dst,
+         (const float*)u->in + first * 2, extras, pcm, stride,
+         audio_driver_last_pair(core, st->extra.channels, stride), n);
+   return NULL;
+}
+
 static const float *audio_stage_narrow_surround(audio_driver_state_t *audio_st, void *dst,
       size_t first, size_t n, const void *src)
 {
@@ -5573,7 +5593,7 @@ static INLINE enum audio_stage_retry audio_driver_stage_retry(const audio_driver
       return AUDIO_STAGE_REPLAY;
    if (stage != audio_stage_remap_pcm && stage != audio_stage_upmix_s16 && stage != audio_stage_upmix_f32
 #ifdef __SSE2__
-         && stage != audio_stage_narrow_surround
+         && stage != audio_stage_narrow_surround && stage != audio_stage_pack_discrete
 #endif
       )
       return AUDIO_STAGE_PRESERVE;
@@ -5761,6 +5781,12 @@ static ssize_t audio_driver_write_frames(audio_driver_state_t *audio_st,
          w = audio_driver_stage_write(audio_st, audio, audio_stage_upmix_f32,
                &u, frames, audio_st->out_channels * sizeof(float),
                (uint8_t*)audio_st->upmix_buf, wait_room);
+#ifdef __SSE2__
+      else if (u.merge && audio_driver_can_narrow_surround(audio_st))
+         w = audio_driver_stage_write(audio_st, audio, audio_stage_pack_discrete,
+               &u, frames, audio_st->out_channels * sizeof(int16_t),
+               (uint8_t*)audio_st->upmix_i16, wait_room);
+#endif
       else
          /* a float mix into an int16 device: the one narrowing it needs */
          w = audio_driver_stage_write(audio_st, audio,
@@ -6494,6 +6520,19 @@ struct audio_front_view
 static INLINE int16_t *audio_driver_front_make(audio_driver_state_t *st,
       const void *data, size_t frames, const struct audio_front_view *view);
 
+#ifdef __SSE2__
+/* The first six samples are contiguous. The final pair occupies the
+ * last lane of a second load ending exactly at the frame boundary. */
+static INLINE void audio_pack_canonical_71(int16_t *out, const int16_t *in)
+{
+   __m128 a = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)in));
+   __m128 b = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)(in + 3)));
+   __m128 tail = _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 3, 2, 2));
+   _mm_storeu_si128((__m128i*)out,
+         _mm_castps_si128(_mm_shuffle_ps(a, tail, _MM_SHUFFLE(2, 0, 1, 0))));
+}
+#endif
+
 /* Canonical frames have holes between speaker groups. Compact directly
  * into the device span, keeping the final pair in its source order. */
 static const float *audio_stage_canonical_s16(audio_driver_state_t *st,
@@ -6503,18 +6542,60 @@ static const float *audio_stage_canonical_s16(audio_driver_state_t *st,
    const int16_t *in = (const int16_t*)core->data + first * AUDIO_PIPE_CANON_CHANNELS;
    int16_t *out = (int16_t*)dst;
    unsigned ch = st->out_channels;
-   unsigned last = (ch == 4 || core->layout == AUDIO_LAYOUT_5POINT1) ? 4 : 9;
+   unsigned last = core->layout == AUDIO_LAYOUT_5POINT1 ? 4 : 9;
    size_t f;
-   for (f = 0; f < n; f++, out += ch, in += AUDIO_PIPE_CANON_CHANNELS)
+   if (ch == 4)
    {
-      if (ch == 4)
+      f = 0;
+#ifdef __SSE2__
+      if (audio_upmix_simd_enabled)
+         for (; f + 1 < n; f += 2, out += 8, in += 2 * AUDIO_PIPE_CANON_CHANNELS)
+         {
+            __m128 a = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)in));
+            __m128 b = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)(in + AUDIO_PIPE_CANON_CHANNELS)));
+            _mm_storeu_si128((__m128i*)out,
+                  _mm_castps_si128(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0))));
+         }
+#endif
+      for (; f < n; f++, out += 4, in += AUDIO_PIPE_CANON_CHANNELS)
+      {
          memcpy(out, in, 2 * sizeof(*out));
-      else if (ch == 6)
-         memcpy(out, in, 4 * sizeof(*out));
-      else
-         memcpy(out, in, 6 * sizeof(*out));
-      memcpy(out + ch - 2, in + last, 2 * sizeof(*out));
+         memcpy(out + 2, in + 4, 2 * sizeof(*out));
+      }
    }
+   else if (ch == 6)
+   {
+      for (f = 0; f + 1 < n; f += 2, out += 12, in += 2 * AUDIO_PIPE_CANON_CHANNELS)
+      {
+         memcpy(out, in, 4 * sizeof(*out));
+         memcpy(out + 4, in + last, 2 * sizeof(*out));
+         memcpy(out + 6, in + AUDIO_PIPE_CANON_CHANNELS, 4 * sizeof(*out));
+         memcpy(out + 10, in + AUDIO_PIPE_CANON_CHANNELS + last, 2 * sizeof(*out));
+      }
+      if (f < n)
+      {
+         memcpy(out, in, 4 * sizeof(*out));
+         memcpy(out + 4, in + last, 2 * sizeof(*out));
+      }
+   }
+#ifdef __SSE2__
+   else if (audio_upmix_simd_enabled)
+   {
+      for (f = 0; f + 1 < n; f += 2, out += 16, in += 2 * AUDIO_PIPE_CANON_CHANNELS)
+      {
+         audio_pack_canonical_71(out, in);
+         audio_pack_canonical_71(out + 8, in + AUDIO_PIPE_CANON_CHANNELS);
+      }
+      if (f < n)
+         audio_pack_canonical_71(out, in);
+   }
+#endif
+   else
+      for (f = 0; f < n; f++, out += 8, in += AUDIO_PIPE_CANON_CHANNELS)
+      {
+         memcpy(out, in, 6 * sizeof(*out));
+         memcpy(out + 6, in + 9, 2 * sizeof(*out));
+      }
    return NULL;
 }
 

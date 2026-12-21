@@ -24,6 +24,11 @@
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
+#include <audio/audio_mix.h>
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+#include <immintrin.h>
+static bool upmix_pack_avx2;
+#endif
 #elif defined(AUDIO_HAVE_NEON)
 #include <arm_neon.h>
 #elif defined(__ALTIVEC__)
@@ -41,6 +46,9 @@ void audio_upmix_init_simd(uint64_t features)
 {
 #if defined(__SSE2__)
    audio_upmix_simd_enabled = (features & RETRO_SIMD_SSE2) != 0;
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+   upmix_pack_avx2 = (features & RETRO_SIMD_AVX2) != 0;
+#endif
 #elif defined(AUDIO_HAVE_NEON)
    audio_upmix_simd_enabled = (features & RETRO_SIMD_NEON) != 0;
 #elif defined(__ALTIVEC__)
@@ -2601,6 +2609,157 @@ bool audio_upmix_narrow_canonical(int16_t *out, const float *in,
    else
       upmix_narrow_six_sse2(out, in, frames, AUDIO_LAYOUT_5POINT1);
    return true;
+}
+
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+#if defined(_MSC_VER) && !defined(__clang__)
+#define UPMIX_TARGET_AVX2
+#else
+#define UPMIX_TARGET_AVX2 __attribute__((target("avx2")))
+#endif
+
+UPMIX_TARGET_AVX2
+static INLINE __m256i upmix_narrow_eight(__m256 input)
+{
+   __m256 v = _mm256_mul_ps(input, _mm256_set1_ps(32768.0f));
+   __m256 bias = _mm256_or_ps(_mm256_and_ps(v,
+         _mm256_castsi256_ps(_mm256_set1_epi32(INT32_MIN))), _mm256_set1_ps(0.5f));
+   __m256i magnitude = _mm256_and_si256(_mm256_castps_si256(v), _mm256_set1_epi32(INT32_MAX));
+   __m256i nan_mask = _mm256_cmpgt_epi32(magnitude, _mm256_set1_epi32(0x7f800000));
+   v = _mm256_andnot_ps(_mm256_castsi256_ps(nan_mask), _mm256_add_ps(v, bias));
+   v = _mm256_min_ps(v, _mm256_set1_ps(32767.0f));
+   return _mm256_cvttps_epi32(_mm256_max_ps(v, _mm256_set1_ps(-32768.0f)));
+}
+
+UPMIX_TARGET_AVX2
+static size_t upmix_pack_quad_avx2(int16_t *out, const float *front,
+      const float *rear, size_t frames)
+{
+   size_t i;
+   /* Packing is lane-local. Interleave the two pairs in each half. */
+   for (i = 0; i + 3 < frames; i += 4)
+   {
+      __m256i f = upmix_narrow_eight(_mm256_loadu_ps(front + 2*i));
+      __m256i r = upmix_narrow_eight(_mm256_loadu_ps(rear + 2*i));
+      __m256i v = _mm256_shuffle_epi32(_mm256_packs_epi32(f, r), _MM_SHUFFLE(3, 1, 2, 0));
+      _mm256_storeu_si256((__m256i*)(out + 4*i), v);
+   }
+   _mm256_zeroupper();
+   return i;
+}
+#endif
+
+static INLINE float upmix_discrete_bass(float state, float coeff, const float *front)
+{
+   float m = (front[0] + front[1]) * UPMIX_CENTRE_GAIN;
+   return state + coeff * (m - state);
+}
+
+/* Float stereo and a complete set of discrete speakers to device PCM. */
+void audio_upmix_pack_discrete(audio_upmix_t *up, int16_t *out,
+      const float *front, const float *extras, const int16_t *pcm,
+      unsigned stride, unsigned last, size_t frames)
+{
+   unsigned ch = up->channels;
+   float lfe = up->lfe_state;
+   size_t i = 0;
+   float coeff = up->lfe_coeff;
+
+   /* The supplied LFE replaces the generated sample, but subsequent
+    * stereo upmixes still need the same filter history. */
+   if (pcm)
+   {
+      /* These speakers are already in device format. */
+      for (; i + 1 < frames; i += 2)
+      {
+         __m128i f = upmix_narrow_four(_mm_loadu_ps(front + 2*i));
+         __m128i pairs = _mm_packs_epi32(f, f);
+         unsigned k;
+         for (k = 0; k < 2; k++, out += ch)
+         {
+            const int16_t *p = pcm + (i+k) * stride;
+            int32_t pair = _mm_cvtsi128_si32(pairs);
+            memcpy(out, &pair, sizeof(pair));
+            pairs = _mm_srli_si128(pairs, 4);
+            if (ch != 4)
+            {
+               lfe = upmix_discrete_bass(lfe, coeff, front + 2 * (i + k));
+               if (ch == 6)
+                  memcpy(out + 2, p, 2 * sizeof(*p));
+               else
+                  memcpy(out + 2, p, 4 * sizeof(*p));
+            }
+            memcpy(out + ch - 2, p + last, 2 * sizeof(*p));
+         }
+      }
+   }
+   else if (ch == 4)
+   {
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+      if (upmix_pack_avx2 && stride == 2 && frames >= 8)
+      {
+         i = upmix_pack_quad_avx2(out, front, extras, frames);
+         out += 4 * i;
+      }
+#endif
+      for (; i + 3 < frames; i += 4, out += 16)
+      {
+         const float *p = extras + i * stride;
+         __m128i fronts = _mm_packs_epi32(upmix_narrow_four(_mm_loadu_ps(front + 2*i)),
+               upmix_narrow_four(_mm_loadu_ps(front + 2*i + 4)));
+         __m128i rears = _mm_packs_epi32(upmix_narrow_four(upmix_load_pairs(p, stride)),
+               upmix_narrow_four(upmix_load_pairs(p + 2 * stride, stride)));
+         _mm_storeu_si128((__m128i*)out, _mm_unpacklo_epi32(fronts, rears));
+         _mm_storeu_si128((__m128i*)(out + 8), _mm_unpackhi_epi32(fronts, rears));
+      }
+   }
+   else if (ch == 8)
+   {
+      for (; i + 1 < frames; i += 2, out += 16)
+      {
+         const float *p = extras + i * stride;
+         __m128 f = _mm_loadu_ps(front + 2*i);
+         __m128 a = upmix_load_pairs(p, stride);
+         __m128i first = upmix_narrow_four(_mm_movelh_ps(f, a));
+         __m128i second = upmix_narrow_four(_mm_movehl_ps(a, f));
+         __m128i r0 = upmix_narrow_four(upmix_load_pairs(p + 2, last - 2));
+         __m128i r1 = upmix_narrow_four(upmix_load_pairs(p + stride + 2, last - 2));
+         lfe = upmix_discrete_bass(lfe, coeff, front + 2*i);
+         lfe = upmix_discrete_bass(lfe, coeff, front + 2*i + 2);
+         _mm_storeu_si128((__m128i*)out, _mm_packs_epi32(first, r0));
+         _mm_storeu_si128((__m128i*)(out + 8), _mm_packs_epi32(second, r1));
+      }
+   }
+   else
+   {
+      for (; i + 1 < frames; i += 2, out += 12)
+      {
+         const float *p = extras + i * stride;
+         __m128 f = _mm_loadu_ps(front + 2*i);
+         __m128 r = upmix_load_pairs(p, last);
+         __m128i a = upmix_narrow_four(_mm_movelh_ps(f, r));
+         __m128i b = upmix_narrow_four(_mm_movehl_ps(f, r));
+         __m128i tail = upmix_narrow_four(upmix_load_pairs(p + stride, last));
+         lfe = upmix_discrete_bass(lfe, coeff, front + 2*i);
+         lfe = upmix_discrete_bass(lfe, coeff, front + 2*i + 2);
+         _mm_storeu_si128((__m128i*)out, _mm_packs_epi32(a, b));
+         _mm_storel_epi64((__m128i*)(out + 8), _mm_packs_epi32(tail, tail));
+      }
+   }
+   for (; i < frames; i++, out += ch)
+   {
+      unsigned k;
+      if (ch != 4)
+         lfe = upmix_discrete_bass(lfe, coeff, front + 2*i);
+      out[0] = (int16_t)audio_float_to_s16_sat(front[2*i]);
+      out[1] = (int16_t)audio_float_to_s16_sat(front[2*i+1]);
+      for (k = 0; k < ch - 2; k++)
+      {
+         size_t pos = i * stride + (k < ch - 4 ? k : last + k - (ch - 4));
+         out[k + 2] = pcm ? pcm[pos] : (int16_t)audio_float_to_s16_sat(extras[pos]);
+      }
+   }
+   up->lfe_state = lfe;
 }
 
 static void audio_upmix_narrow_quad(int16_t *out, const int16_t *in,

@@ -186,6 +186,10 @@ bool audio_upmix_widen_canonical(float *out, const int16_t *in,
 #endif
 
 #ifdef __SSE2__
+/* Float stereo and a complete set of discrete speakers to device PCM. */
+void audio_upmix_pack_discrete(audio_upmix_t *up, int16_t *out,
+      const float *front, const float *extras, const int16_t *pcm,
+      unsigned stride, unsigned last, size_t frames);
 /* Packed or strided quad, 5.1 or 7.1 with integer fronts and float extras. */
 void audio_upmix_narrow_surround(audio_upmix_t *up, int16_t *out,
       const int16_t *in, const float *extras, unsigned stride, unsigned last_pair, size_t frames);

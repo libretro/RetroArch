@@ -2517,6 +2517,115 @@ static ssize_t canonical_byte_retry(void *d, const void *buf, size_t size)
    return (ssize_t)size;
 }
 
+#ifdef __SSE2__
+static void discrete_pack_case(void)
+{
+   static const uint32_t layouts[] = { AUDIO_LAYOUT_QUAD, AUDIO_LAYOUT_5POINT1,
+      AUDIO_LAYOUT_5POINT1_SURROUND, AUDIO_LAYOUT_7POINT1 };
+   static audio_driver_state_t st;
+   uint64_t features = cpu_features_get();
+   unsigned saved = dev_channels, l, pass, i, n;
+   float front[40], extras[20 * 11], wide[20 * 8];
+   int16_t pcm[20 * 11], expected[20 * 8], actual[20 * 8];
+   audio_stage_upmix_src_t u = {0};
+   audio_driver_t driver = {0};
+   struct audio_record_source core = {0};
+   if (!(features & RETRO_SIMD_SSE2))
+      return;
+   driver.write_begin = packed_begin;
+   driver.write_end = packed_end;
+   driver.write = canonical_byte_retry;
+   u.floating = u.merge = true;
+   u.in = front;
+   u.front_stride = 2;
+   st.upmix_buf = wide;
+   st.upmix_i16 = actual;
+   st.upmix_frames = 20;
+   for (i = 0; i < ARRAY_SIZE(extras); i++)
+   {
+      pcm[i] = (int16_t)(i * 7919);
+      extras[i] = pcm[i] / 26000.0f;
+      if (i < ARRAY_SIZE(front))
+         front[i] = extras[i];
+   }
+   front[2] = 0.5f / 32768;
+   front[3] = -0.5f / 32768;
+   extras[3] = NAN;
+   extras[4] = INFINITY;
+   for (l = 0; l < ARRAY_SIZE(layouts); l++)
+   {
+      dev_channels = st.out_channels = audio_layout_channels(layouts[l]);
+      st.out_layout = core.layout = layouts[l];
+      st.extra.positions = core.layout & ~AUDIO_LAYOUT_STEREO;
+      st.extra.channels = dev_channels - 2;
+      audio_upmix_init(&st.upmix, core.layout, 48000);
+      for (pass = 0; pass < 12; pass++)
+      {
+         audio_upmix_init_simd(pass < 6 ? RETRO_SIMD_SSE2 : features);
+         if (pass == 0 || pass == 6)
+         {
+            unsigned last = dev_channels == 4 || core.layout == AUDIO_LAYOUT_5POINT1 ? 4 : 9;
+            core.data = pcm;
+            audio_upmix_init_simd(pass ? features : 0);
+            for (n = 0; n <= 17; n++)
+            {
+               actual[n * dev_channels] = 123;
+               audio_stage_canonical_s16(&st, actual, 1, n, &core);
+               CHECK(actual[n * dev_channels] == 123, "canonical output boundary");
+               for (i = 0; i < n * dev_channels; i++)
+               {
+                  unsigned slot = i % dev_channels;
+                  if (slot >= dev_channels - 2)
+                     slot += last - (dev_channels - 2);
+                  CHECK(actual[i] == pcm[(1 + i / dev_channels) * 11 + slot],
+                        "canonical device order");
+               }
+            }
+            audio_upmix_init_simd(pass ? features : RETRO_SIMD_SSE2);
+         }
+         st.extra.read_int16 = (pass & 1) != 0;
+         st.extra.read_i = pcm;
+         st.extra.read_f = extras;
+         core.borrow_extras = pass % 6 >= 2;
+         core.channels = pass % 6 >= 4 ? 11 : dev_channels;
+         core.floating = !st.extra.read_int16;
+         core.data = core.floating ? (const void*)extras : (const void*)pcm;
+         st.extra.render_source = core.borrow_extras ? &core : NULL;
+         for (n = 1; n <= 17; n++)
+         {
+            float bass;
+            st.upmix.lfe_state = 0.25f;
+            audio_stage_upmix_f32_s16(&st, expected, 1, n, &u);
+            bass = st.upmix.lfe_state;
+            st.upmix.lfe_state = 0.25f;
+            actual[n * dev_channels] = 123;
+            audio_stage_pack_discrete(&st, actual, 1, n, &u);
+            CHECK(!memcmp(actual, expected, n * dev_channels * sizeof(*actual))
+                  && actual[n * dev_channels] == 123 && st.upmix.lfe_state == bass,
+                  "direct surround samples and bass");
+         }
+         {
+            size_t bytes = 5 * dev_channels * sizeof(*actual);
+            float bass;
+            st.upmix.lfe_state = 0.25f;
+            audio_stage_upmix_f32_s16(&st, expected, 0, 5, &u);
+            bass = st.upmix.lfe_state;
+            st.upmix.lfe_state = 0.25f;
+            st.extra.out_frames = 5;
+            wide[0] = 42.0f;
+            expected_packed = expected;
+            CHECK(audio_driver_write_frames(&st, &driver, front, 5, true, false)
+                     == (ssize_t)bytes && wide[0] == 42.0f && st.upmix.lfe_state == bass,
+                  "direct surround retry repeated bass or staged float");
+            expected_packed = NULL;
+         }
+      }
+   }
+   dev_channels = saved;
+   audio_upmix_init_simd(features);
+}
+#endif
+
 static ssize_t canonical_short_end(void *d, size_t size)
 {
    size_t fb = dev_channels * sizeof(int16_t);
@@ -4635,6 +4744,9 @@ int main(void)
    const char *only = getenv("DM_ONLY");
 #define RUN(tag, call) do { if (!only || strstr(only, tag)) { call; } } while (0)
    printf("discrete multi-channel:\n");
+#ifdef __SSE2__
+   RUN("discretepack", discrete_pack_case());
+#endif
    RUN("rewindframes", rewind_frame_cases());
    RUN("multireverse", multi_rewind_cases());
    RUN("mixedreverse", rewind_mixed_cases());
