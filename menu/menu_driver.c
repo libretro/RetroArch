@@ -4357,6 +4357,9 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_AUDIO_SYNCHRONIZATION_SETTINGS_LIST_STR);
       return string_is_equal(page, MENU_ENUM_LABEL_DEFERRED_VIDEO_SETTINGS_LIST_STR)
           && (string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_OUTPUT_SETTINGS_LIST_STR)
+#if defined(HAVE_THREADS) && !defined(__PSL1GHT__) && !defined(__PS3__)
+              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_THREADING_SETTINGS_LIST_STR)
+#endif
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_WINDOWED_MODE_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_FULLSCREEN_MODE_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR)
@@ -5824,6 +5827,22 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY:
       case MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY:
          return 285;
+
+#if defined(HAVE_THREADS) && !defined(__PSL1GHT__) && !defined(__PS3__)
+      /* Video > Threading. Keep dependent options with their switches. */
+      case MENU_ENUM_LABEL_VIDEO_THREADED:
+         return 286;
+      case MENU_ENUM_LABEL_VIDEO_THREADED_DISPLAY_PACING:
+      case MENU_ENUM_LABEL_VIDEO_THREADED_PACING_VBLANK:
+         return 287;
+      case MENU_ENUM_LABEL_VIDEO_THREADED_PRESENT_REPEAT:
+      case MENU_ENUM_LABEL_VIDEO_PRESENT_TIMING_FROM_DISPLAY:
+         return 288;
+#ifdef HAVE_VIDEO_FILTER
+      case MENU_ENUM_LABEL_VIDEO_FILTER_THREADS:
+         return 289;
+#endif
+#endif
       default:
          return 7;
    }
