@@ -5359,7 +5359,7 @@ static const uint16_t rgui_symbol_rows[][RGUI_SYMBOL_HEIGHT] = {
    {  0, 12, 30, 18, 18, 30, 30, 30,  0,  0 }, /* battery_60 */
    {  0, 12, 30, 18, 18, 18, 30, 30,  0,  0 }, /* battery_40 */
    {  0, 12, 30, 18, 18, 18, 18, 30,  0,  0 }, /* battery_20 */
-   {  6,  6,  6,  6,  6,  6,  6,  6,  6,  0 }, /* checkmark */
+   {  0,  0, 16, 24, 13,  7,  2,  0,  0,  0 }, /* checkmark */
    {  0,  0,  0, 30, 31, 30,  0,  0,  0,  0 }, /* switch_on_left */
    {  0,  0,  0, 15, 15, 15,  0,  0,  0,  0 }, /* switch_on_centre */
    {  0, 14, 31, 31, 31, 31, 31, 14,  0,  0 }, /* switch_on_right */
@@ -7850,6 +7850,7 @@ static void rgui_render(void *data, unsigned dims,
          unsigned fixed_width;
          const char *meter_sample;
          unsigned value_end_x                        = term_end_x;
+         unsigned check_x                            = x + rgui->font_width_stride;
          size_t entry_title_max_len                  = 0;
          unsigned entry_value_len                    = 0;
          enum rgui_entry_value_type entry_value_type = RGUI_ENTRY_VALUE_NONE;
@@ -8065,6 +8066,9 @@ static void rgui_render(void *data, unsigned dims,
             bool current = entry->enum_idx == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME;
             int cx = value_end_x - (6 + (current ? entry_value_len : 0)) * rgui->font_width_stride;
             int cy = y + rgui->font_height_stride / 2;
+            /* Preview rows already reserve the trailing check column. */
+            if (!current)
+               check_x = value_end_x - 2 * rgui->font_width_stride;
             entry_title_max_len -= 7;
             if (current || entry->dropdown_id == MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME)
             {
@@ -8243,9 +8247,7 @@ static void rgui_render(void *data, unsigned dims,
                /* Print marker for currently selected
                 * item in drop-down lists */
                rgui_blit_symbol(rgui,
-                     x + rgui->font_width_stride,
-                     y,
-                     RGUI_SYMBOL_CHECKMARK,
+                     check_x, y, RGUI_SYMBOL_CHECKMARK,
                      (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
                            ? rgui->colors.changed_color : entry_color,
                      rgui->colors.shadow_color);
