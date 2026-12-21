@@ -242,6 +242,9 @@ bool file_list_strings_has(const struct file_list_strings *strings,
    uintptr_t p = (uintptr_t)s;
    if (!strings || !s)
       return false;
+   /* Database rows can all point to the same label in an older block. */
+   if (s == strings->shared_label)
+      return true;
    for (block = strings->head; block; block = block->next)
       if (p - (uintptr_t)FILE_LIST_STRINGS_DATA(block) < block->size)
          return true;
