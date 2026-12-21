@@ -31,7 +31,7 @@ CFLAGS += -Wall $(INCDIRS)
 CFLAGS += -DHAVE_ALSA -DHAVE_THREADS -DHAVE_MICROPHONE -D_GNU_SOURCE
 LDFLAGS += -lasound -lm -lpthread
 LDFLAGS += -Wl,--wrap=snd_pcm_get_chmap \
-           -Wl,--wrap=snd_pcm_hw_params_test_channels \
+           -Wl,--wrap=snd_pcm_hw_params_set_channels \
            -Wl,--wrap=snd_pcm_writei \
            -Wl,--wrap=snd_pcm_mmap_writei -Wl,--wrap=snd_pcm_avail_update -Wl,--wrap=snd_pcm_avail \
            -Wl,--wrap=snd_pcm_mmap_begin -Wl,--wrap=snd_pcm_mmap_commit -Wl,--wrap=snd_pcm_status \

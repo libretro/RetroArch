@@ -26,6 +26,7 @@ static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
 
 /* the card */
+static int stereo_float_only;
 static unsigned scr_max_channels = 8;
 static int      scr_map_n;            /* 0: no map */
 static int      scr_map[8];
@@ -135,12 +136,17 @@ snd_pcm_chmap_t *__wrap_snd_pcm_get_chmap(snd_pcm_t *pcm)
    return m;
 }
 
-int __real_snd_pcm_hw_params_test_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned int val);
-int __wrap_snd_pcm_hw_params_test_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned int val)
+int __real_snd_pcm_hw_params_set_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned int val);
+int __wrap_snd_pcm_hw_params_set_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, unsigned int val)
 {
+   snd_pcm_format_t format;
+   if (stereo_float_only && val > 2
+         && snd_pcm_hw_params_get_format(p, &format) == 0
+         && format == SND_PCM_FORMAT_FLOAT)
+      return -EINVAL;
    if (val > scr_max_channels)
       return -EINVAL;
-   return __real_snd_pcm_hw_params_test_channels(pcm, p, val);
+   return __real_snd_pcm_hw_params_set_channels(pcm, p, val);
 }
 
 snd_pcm_sframes_t __wrap_snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t size)
@@ -392,6 +398,21 @@ int main(void)
    static const unsigned alsa71[8] = { 0, 1, 4, 5, 2, 3, 6, 7 };
 
    printf("alsa speaker order:\n");
+
+   {
+      unsigned rate = 0;
+      void *h;
+      stereo_float_only = 1;
+      config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_FLOAT;
+      test_requested_layout = AUDIO_LAYOUT_5POINT1;
+      h = audio_alsa.init("null", 48000, 4, &rate);
+      CHECK(h && audio_alsa.layout(h) == AUDIO_LAYOUT_5POINT1 && !audio_alsa.use_float(h),
+            "lost six-channel S16 playback to stereo float");
+      if (h)
+         audio_alsa.free(h);
+      config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_INT16;
+      stereo_float_only = 0;
+   }
 
    scr_map_n = 0; scr_max_channels = 2;
    run("a stereo card", AUDIO_LAYOUT_5POINT1, 2, AUDIO_LAYOUT_STEREO, same);

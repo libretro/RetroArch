@@ -76,6 +76,17 @@ static bool alsa_positions_of_chmap(snd_pcm_t *pcm, unsigned channels,
    return true;
 }
 
+static int alsa_try_format_channels(snd_pcm_t *pcm, snd_pcm_hw_params_t *candidate,
+      const snd_pcm_hw_params_t *params, snd_pcm_format_t format, unsigned channels)
+{
+   int err;
+   snd_pcm_hw_params_copy(candidate, params);
+   err = snd_pcm_hw_params_set_format(pcm, candidate, format);
+   if (err < 0)
+      return err;
+   return snd_pcm_hw_params_set_channels(pcm, candidate, channels);
+}
+
 int alsa_init_pcm(snd_pcm_t **pcm,
    const char* device,
    snd_pcm_stream_t stream,
@@ -127,26 +138,6 @@ int alsa_init_pcm(snd_pcm_t **pcm,
       goto error;
    }
 
-   /* Honour the audio format-negotiation hint for both directions: 'Int16'
-    * skips the float request and uses S16 directly. Capture wants this as
-    * much as playback does - the libretro microphone interface is int16
-    * only, so a float capture stream is converted back to int16 before the
-    * core ever sees it. Either way we fall back to S16 if float is
-    * unavailable. */
-   if (     config_get_ptr()->uints.audio_format_negotiation
-               == AUDIO_FORMAT_NEGOTIATION_INT16)
-      format = SND_PCM_FORMAT_S16;
-   else
-      format = (snd_pcm_hw_params_test_format(*pcm, params, SND_PCM_FORMAT_FLOAT) == 0)
-            ? SND_PCM_FORMAT_FLOAT : SND_PCM_FORMAT_S16;
-   stream_info->has_float = (format == SND_PCM_FORMAT_FLOAT);
-
-   RARCH_LOG("[ALSA] Using %s sample format for %s device \"%s\".\n",
-         snd_pcm_format_name(format),
-         snd_pcm_stream_name(stream),
-         snd_pcm_name(*pcm)
-   );
-
    /* Playback for the threaded pipeline opens hw and plug PCMs for
     * mmap, so the driver can lend their buffer. An ioplug or extplug
     * PCM - PulseAudio's or PipeWire's - only emulates mmap, and
@@ -174,48 +165,42 @@ int alsa_init_pcm(snd_pcm_t **pcm,
       goto error;
    }
 
-   if ((errnum = snd_pcm_hw_params_set_format(*pcm, params, format)) < 0)
+   /* Test format and channel count together after fixing access. Some
+    * devices offer float in stereo but need S16 for surround. */
    {
-      RARCH_ERR("[ALSA] Failed to set %s format for %s device \"%s\": %s.\n",
-            snd_pcm_format_name(format),
-            snd_pcm_stream_name(stream),
-            snd_pcm_name(*pcm),
-            snd_strerror(errnum));
-
-      goto error;
+      snd_pcm_hw_params_t *candidate;
+      unsigned requested = channels;
+      bool prefer_float = config_get_ptr()->uints.audio_format_negotiation
+            != AUDIO_FORMAT_NEGOTIATION_INT16;
+      snd_pcm_hw_params_alloca(&candidate);
+      for (;;)
+      {
+         format = prefer_float ? SND_PCM_FORMAT_FLOAT : SND_PCM_FORMAT_S16;
+         errnum = alsa_try_format_channels(*pcm, candidate, params, format, channels);
+         if (errnum < 0 && prefer_float)
+         {
+            format = SND_PCM_FORMAT_S16;
+            errnum = alsa_try_format_channels(*pcm, candidate, params, format, channels);
+         }
+         if (errnum >= 0)
+            break;
+         if (channels <= 2)
+         {
+            RARCH_ERR("[ALSA] No usable format for %u-channel %s on %s: %s.\n",
+                  channels, snd_pcm_stream_name(stream), snd_pcm_name(*pcm),
+                  snd_strerror(errnum));
+            goto error;
+         }
+         channels = channels > 6 ? 6 : channels > 4 ? 4 : 2;
+      }
+      snd_pcm_hw_params_copy(params, candidate);
+      if (channels != requested)
+         RARCH_WARN("[ALSA] %s device %s requested %u channels, opening %u.\n",
+               snd_pcm_stream_name(stream), snd_pcm_name(*pcm), requested, channels);
    }
-
-   /* A wider count than stereo is a request: a device that will not
-    * take it gets the next narrower of 6 and 4 it does take, else
-    * stereo, and the caller learns the count from
-    * stream_info->channels. Stereo itself is required. */
-   if (channels > 2)
-   {
-      unsigned want = channels;
-      while (channels > 2
-            && snd_pcm_hw_params_test_channels(*pcm, params, channels) < 0)
-         channels = (channels > 6) ? 6 : (channels > 4) ? 4 : 2;
-      if (     channels > 2
-            && (errnum = snd_pcm_hw_params_set_channels(*pcm, params, channels)) < 0)
-         channels = 2;
-      if (channels != want)
-         RARCH_WARN("[ALSA] %s device \"%s\" would not open with %u channels; opening %u.\n",
-               snd_pcm_stream_name(stream),
-               snd_pcm_name(*pcm),
-               want,
-               channels);
-   }
-   if (channels <= 2
-         && (errnum = snd_pcm_hw_params_set_channels(*pcm, params, channels)) < 0)
-   {
-      RARCH_ERR("[ALSA] Failed to set %u-channel audio for %s device \"%s\": %s.\n",
-            channels,
-            snd_pcm_stream_name(stream),
-            snd_pcm_name(*pcm),
-            snd_strerror(errnum));
-
-      goto error;
-   }
+   stream_info->has_float = format == SND_PCM_FORMAT_FLOAT;
+   RARCH_LOG("[ALSA] Using %s sample format for %s device %s.\n",
+         snd_pcm_format_name(format), snd_pcm_stream_name(stream), snd_pcm_name(*pcm));
    stream_info->frame_bits = snd_pcm_format_physical_width(format) * channels;
    stream_info->channels   = channels;
    stream_info->layout     = 0;
