@@ -396,6 +396,22 @@ static void content_file_list_free_entry(
    file_info->data_borrowed   = false;
 }
 
+/* Each record owns a file path and its optional private directory.
+ * The list's tail points back to its first record until unload. */
+struct content_temporary_file
+{
+   struct content_temporary_file *next;
+};
+
+static void content_delete_temporary(const char *path)
+{
+   RARCH_LOG("[Content] %s: \"%s\".\n",
+         msg_hash_to_str(MSG_REMOVING_TEMPORARY_CONTENT_FILE), path);
+   if (filestream_delete(path) != 0)
+      RARCH_ERR("[Content] %s: \"%s\".\n",
+            msg_hash_to_str(MSG_FAILED_TO_REMOVE_TEMPORARY_FILE), path);
+}
+
 static void content_file_list_free(
       content_file_list_t *file_list)
 {
@@ -415,31 +431,19 @@ static void content_file_list_free(
 
    if (file_list->temporary_files)
    {
-      size_t i;
-
-      /* Remove any temporary content files from
-       * the file system */
-      for (i = 0; i < file_list->temporary_files->size; i++)
+      struct content_temporary_file *node = file_list->temporary_files->next;
+      file_list->temporary_files->next = NULL;
+      while (node)
       {
-         const char *path = file_list->temporary_files->elems[i].data;
-
-         if (!path || !*path)
-            continue;
-
-         RARCH_LOG("[Content] %s: \"%s\".\n",
-               msg_hash_to_str(MSG_REMOVING_TEMPORARY_CONTENT_FILE),
-               path);
-
-         /* a private staging directory (attr 1) is listed after the
-          * file it held, so it is empty by now and the same remove
-          * takes it through the VFS */
-         if (filestream_delete(path) != 0)
-            RARCH_ERR("[Content] %s: \"%s\".\n",
-                  msg_hash_to_str(MSG_FAILED_TO_REMOVE_TEMPORARY_FILE),
-                  path);
+         struct content_temporary_file *next = node->next;
+         const char *path = (const char*)(node + 1);
+         const char *dir = path + strlen(path) + 1;
+         content_delete_temporary(path);
+         if (*dir)
+            content_delete_temporary(dir);
+         free(node);
+         node = next;
       }
-
-      string_list_free(file_list->temporary_files);
    }
 
    if (file_list->size != 1)
@@ -513,36 +517,30 @@ static content_file_list_t *content_file_list_init(size_t len)
    return NULL;
 }
 
-/* Allocate tracking before creating any temporary files on disk. */
-static bool content_file_list_prepare_temporary(content_file_list_t *file_list)
+static struct content_temporary_file *content_temporary_new(
+      const char *path, const char *dir)
 {
-   if (!file_list->temporary_files)
-      file_list->temporary_files = string_list_new();
-   return file_list->temporary_files != NULL;
-}
-
-/* Convenience function: Adds an entry to the
- * temporary (i.e. extracted) content file list.
- * Returns pointer to allocated char array. */
-static const char *content_file_list_append_temporary_kind(
-      content_file_list_t *file_list, const char *path, int kind)
-{
-   if (file_list && (path && *path))
+   size_t path_len = strlen(path) + 1;
+   size_t dir_len = dir ? strlen(dir) + 1 : 1;
+   struct content_temporary_file *node = (struct content_temporary_file*)
+         malloc(sizeof(*node) + path_len + dir_len);
+   if (node)
    {
-      union string_list_elem_attr attr;
-      attr.i = kind;
-      if (string_list_append(file_list->temporary_files,
-               path, attr))
-         return file_list->temporary_files->elems[
-            file_list->temporary_files->size - 1].data;
+      char *name = (char*)(node + 1);
+      memcpy(name, path, path_len);
+      memcpy(name + path_len, dir ? dir : "", dir_len);
    }
-   return NULL;
+   return node;
 }
 
-static const char *content_file_list_append_temporary(
-      content_file_list_t *file_list, const char *path)
+static const char *content_file_list_track(content_file_list_t *list,
+      struct content_temporary_file *node)
 {
-   return content_file_list_append_temporary_kind(file_list, path, 0);
+   node->next = list->temporary_files ? list->temporary_files->next : node;
+   if (list->temporary_files)
+      list->temporary_files->next = node;
+   list->temporary_files = node;
+   return (const char*)(node + 1);
 }
 
 /* The caller retains the data buffer on failure. */
@@ -1252,9 +1250,7 @@ static bool content_file_extract_from_archive(
    unsigned i;
    char tmp_path[PATH_MAX_LENGTH];
    char tmp_dir[DIR_MAX_LENGTH];
-
-   if (!content_file_list_prepare_temporary(file_list))
-      return false;
+   struct content_temporary_file *node;
 
    tmp_path[0]  = '\0';
 
@@ -1313,13 +1309,13 @@ static bool content_file_extract_from_archive(
    /* Add path of extracted file to temporary content
     * list (so it can be deleted when deinitialising
     * the core) */
-   if (!(tmp_path_ptr = content_file_list_append_temporary(
-         file_list, tmp_path)))
-      return false;
-
-   /* The directory follows its own file in the list, so teardown
-    * empties it before removing it. */
-   content_file_list_append_temporary(file_list, tmp_dir);
+   if (!(node = content_temporary_new(tmp_path, tmp_dir)))
+   {
+      filestream_delete(tmp_path);
+      filestream_delete(tmp_dir);
+      goto error;
+   }
+   tmp_path_ptr = content_file_list_track(file_list, node);
 
    /* Update content path pointer */
    *content_path = tmp_path_ptr;
@@ -1339,6 +1335,93 @@ error:
          *content_path);
    *err_string = strdup(tmp_path);
    return false;
+}
+#endif
+
+#ifdef HAVE_COMPRESSION
+struct content_archive_choice
+{
+   char *joined;
+   size_t prefix;
+   size_t capacity;
+   bool tied;
+   bool failed;
+};
+
+static void content_archive_choose_name(const char *name, void *ctx)
+{
+   struct content_archive_choice *choice = (struct content_archive_choice*)ctx;
+   size_t len;
+   if (choice->failed)
+      return;
+   if (choice->joined)
+   {
+      const char *best = choice->joined + choice->prefix;
+      int order = dir_list_compare_paths(name, best, false);
+      if (order >= 0)
+      {
+         if (!order && strcmp(name, best))
+            choice->tied = true;
+         return;
+      }
+   }
+   len = strlen(name) + 1;
+   if (len > choice->capacity)
+   {
+      char *buf = len <= SIZE_MAX - choice->prefix
+            ? (char*)realloc(choice->joined, choice->prefix + len) : NULL;
+      if (!buf)
+      {
+         choice->failed = true;
+         return;
+      }
+      choice->joined = buf;
+      choice->capacity = len;
+   }
+   memcpy(choice->joined + choice->prefix, name, len);
+   choice->tied = false;
+}
+
+static char *content_archive_first_path(const char *archive, const char *exts)
+{
+   struct content_archive_choice choice = {0};
+   size_t base_len = strlen(archive);
+   if (base_len > PATH_MAX_LENGTH - 2)
+      base_len = PATH_MAX_LENGTH - 2;
+   choice.prefix = base_len + 1;
+   if (!file_archive_visit_filtered_names(archive, exts,
+            content_archive_choose_name, &choice)
+         || choice.failed || !choice.joined || !choice.joined[choice.prefix])
+      goto error;
+   if (choice.tied)
+   {
+      /* qsort's choice between distinct case-equivalent names depends
+       * on the platform. Keep its exact spelling on this uncommon path. */
+      struct string_list *list = file_archive_get_file_list(archive, exts);
+      size_t len;
+      if (!list || !list->size)
+      {
+         string_list_free(list);
+         goto error;
+      }
+      dir_list_sort(list, true);
+      len = strlen(list->elems[0].data) + 1;
+      if (len > choice.capacity || !*list->elems[0].data)
+      {
+         string_list_free(list);
+         goto error;
+      }
+      memcpy(choice.joined + choice.prefix, list->elems[0].data, len);
+      string_list_free(list);
+   }
+   memcpy(choice.joined, archive, base_len);
+   choice.joined[base_len] = '#';
+   if (choice.capacity > PATH_MAX_LENGTH - choice.prefix)
+      choice.joined[PATH_MAX_LENGTH - 1] = '\0';
+   return choice.joined;
+error:
+   free(choice.joined);
+   return NULL;
 }
 #endif
 
@@ -1398,45 +1481,14 @@ static void content_file_get_path(
           && path_is_archive
           && !path_is_inside_archive)
    {
-      /* Get internal archive file list */
-      struct string_list *archive_list =
-            file_archive_get_file_list(content_path, valid_exts);
-
-      if (    archive_list
-          && (archive_list->size > 0))
+      char *joined = content_archive_first_path(content_path, valid_exts);
+      if (joined)
       {
-         const char *archive_file = NULL;
-
-         /* Ensure that list is sorted alphabetically */
-         if (archive_list->size > 1)
-            dir_list_sort(archive_list, true);
-
-         archive_file = archive_list->elems[0].data;
-
-         if (archive_file && *archive_file)
-         {
-            size_t base_len = strlen(content_path);
-            size_t name_len = strlen(archive_file);
-            char *joined;
-            if (base_len > PATH_MAX_LENGTH - 2)
-               base_len = PATH_MAX_LENGTH - 2;
-            if (name_len > PATH_MAX_LENGTH - base_len - 2)
-               name_len = PATH_MAX_LENGTH - base_len - 2;
-            joined = (char*)malloc(base_len + name_len + 2);
-            if (joined)
-            {
-               memcpy(joined, content_path, base_len);
-               joined[base_len] = '#';
-               memcpy(joined + base_len + 1, archive_file, name_len);
-               joined[base_len + name_len + 1] = '\0';
-            }
-            free(elem->replacement);
-            elem->replacement = joined;
-            elem->path = joined;
-            content_path = joined;
-         }
+         free(elem->replacement);
+         elem->replacement = joined;
+         elem->path = joined;
+         content_path = joined;
       }
-      string_list_free(archive_list);
    }
 #endif
 
@@ -1634,9 +1686,7 @@ static bool content_file_list_build(
                   static unsigned stage_seq = 0;
                   unsigned attempt;
                   bool made = false;
-
-                  if (!content_file_list_prepare_temporary(file_list))
-                     return false;
+                  struct content_temporary_file *node;
 
                   for (attempt = 0; attempt < 64 && !made; attempt++)
                   {
@@ -1662,6 +1712,11 @@ static bool content_file_list_build(
                   strlcat(part_path, ".part", sizeof(part_path));
                   RARCH_LOG("[Content] Core does not support VFS - staging network content to \"%s\".\n",
                         new_path);
+                  if (!(node = content_temporary_new(new_path, stage_dir)))
+                  {
+                     filestream_delete(stage_dir);
+                     return false;
+                  }
                   if (filestream_copy(content_path, part_path) != 0
                         || filestream_rename(part_path, new_path) != 0)
                   {
@@ -1670,6 +1725,7 @@ static bool content_file_list_build(
                      if (content_path[0] == 'n')
                         RARCH_ERR("[Content] NFS: %s\n", nfs_get_last_error());
 #endif
+                     free(node);
                      filestream_delete(part_path);
                      filestream_delete(stage_dir);
                      snprintf(msg, sizeof(msg), "%s: \"%s\". (during copy read or write)\n",
@@ -1678,11 +1734,7 @@ static bool content_file_list_build(
                      *err_string = strdup(msg);
                      return false;
                   }
-                  /* file first, then the directory that held it */
-                  content_path = content_file_list_append_temporary(
-                        file_list, new_path);
-                  content_file_list_append_temporary_kind(
-                        file_list, stage_dir, 1);
+                  content_path = content_file_list_track(file_list, node);
                   *vfs_copy = true;
                }
             }
@@ -1707,9 +1759,7 @@ static bool content_file_list_build(
                   /* Fallback to a file copy into an accessible directory */
                   char new_basedir[DIR_MAX_LENGTH];
                   char new_path[PATH_MAX_LENGTH];
-
-                  if (!content_file_list_prepare_temporary(file_list))
-                     return false;
+                  struct content_temporary_file *node;
 
                   RARCH_LOG("[Content] Core does not support VFS"
                      " - copying to cache directory...\n");
@@ -1746,9 +1796,12 @@ static bool content_file_list_build(
 
                   /* filestream_copy() goes through the VFS copy, and
                    * the destination directory is created for us. */
+                  if (!(node = content_temporary_new(new_path, NULL)))
+                     return false;
                   if (filestream_copy(content_path, new_path) != 0)
                   {
                      char msg[PATH_MAX_LENGTH];
+                     free(node);
                      /* TODO/FIXME - localize */
                      snprintf(msg, sizeof(msg), "%s: \"%s\". (during copy read or write)\n",
                         msg_hash_to_str(MSG_COULD_NOT_READ_CONTENT_FILE),
@@ -1757,8 +1810,7 @@ static bool content_file_list_build(
                      return false;
                   }
 
-                  content_path = content_file_list_append_temporary(
-                     file_list, new_path);
+                  content_path = content_file_list_track(file_list, node);
 
                   *vfs_copy = true;
                }

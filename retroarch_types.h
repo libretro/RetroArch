@@ -285,7 +285,7 @@ typedef struct content_file_info
 typedef struct content_file_list
 {
    content_file_info_t *entries;
-   struct string_list *temporary_files;
+   struct content_temporary_file *temporary_files;
    struct retro_game_info *game_info;
    struct retro_game_info_ext *game_info_ext;
    size_t size;
