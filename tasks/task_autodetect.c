@@ -68,8 +68,7 @@ typedef struct
 typedef struct
 {
    autoconfig_port_event_t event;
-   char *dir_autoconfig;
-   char *dir_driver_autoconfig;
+   const char *scan_dirs[2]; /* Base directory, then driver fallback. */
    config_file_t *autoconfig_file;
    /* External scan, carried between ticks.  The directory listing is
     * walked a slice at a time rather than in one go: on a cold cache
@@ -896,34 +895,26 @@ static config_file_t *input_autoconfigure_index_try(
 static bool input_autoconfigure_scan_config_files_external(
       autoconfig_handle_t *autoconfig_handle)
 {
-   const char *dir_autoconfig        = autoconfig_handle->dir_autoconfig;
-   const char *dir_driver_autoconfig = autoconfig_handle->dir_driver_autoconfig;
-   const char *dirs[2];
-   unsigned    num_dirs = 0;
-   unsigned    budget   = AUTOCONFIG_SCAN_ENTRIES_PER_TICK;
+   unsigned budget = AUTOCONFIG_SCAN_ENTRIES_PER_TICK;
+   const unsigned num_dirs = sizeof(autoconfig_handle->scan_dirs) /
+         sizeof(autoconfig_handle->scan_dirs[0]);
 
-   if (     (dir_autoconfig && *dir_autoconfig)
-         && path_is_directory(dir_autoconfig))
-      dirs[num_dirs++] = dir_autoconfig;
-
-   if (     (dir_driver_autoconfig && *dir_driver_autoconfig)
-         && path_is_directory(dir_driver_autoconfig))
-      dirs[num_dirs++] = dir_driver_autoconfig;
-
-   while (budget > 0)
+   while (budget > 0 && autoconfig_handle->scan_dir_idx < num_dirs)
    {
+      const char *dir = autoconfig_handle->scan_dirs[autoconfig_handle->scan_dir_idx];
       const char *entry_name;
       /* Index and profile loads each keep their own path. */
       char        config_file_path[PATH_MAX_LENGTH];
       config_file_t *config = NULL;
       unsigned    affinity  = 0;
 
-      if (autoconfig_handle->scan_dir_idx >= num_dirs)
-         break;                            /* every directory walked */
-
       if (!autoconfig_handle->scan_rdir)
       {
-         const char *dir = dirs[autoconfig_handle->scan_dir_idx];
+         if (!dir || !*dir || !path_is_directory(dir))
+         {
+            autoconfig_handle->scan_dir_idx++;
+            continue;
+         }
 
          /* Entering a new directory: try its index first.  A
           * verified hit answers the connect with two file
@@ -974,7 +965,7 @@ static bool input_autoconfigure_scan_config_files_external(
                      && (autoconfig_handle->scan_max_affinity >
                           autoconfig_handle->scan_dir_start_affinity)))
             input_autoconfigure_index_write(autoconfig_handle,
-                  dirs[autoconfig_handle->scan_dir_idx],
+                  dir,
                   config_file_path, sizeof(config_file_path));
          else if (autoconfig_handle->index_build)
          {
@@ -999,7 +990,7 @@ static bool input_autoconfigure_scan_config_files_external(
          continue;
 
       fill_pathname_join_special(config_file_path,
-            dirs[autoconfig_handle->scan_dir_idx], entry_name,
+            dir, entry_name,
             sizeof(config_file_path));
 
       /* Read and parse every profile.  An earlier revision skipped
@@ -2138,8 +2129,6 @@ static bool input_autoconfigure_connect_main(
       autoconfig_handle->flags |= AUTOCONF_FLAG_SUPPRESS_NOTIFICATIONS;
    if (!notification_show_autoconfig_fails)
       autoconfig_handle->flags |= AUTOCONF_FLAG_SUPPRESS_FAILURE_NOTIF;
-   autoconfig_handle->dir_autoconfig               = NULL;
-   autoconfig_handle->dir_driver_autoconfig        = NULL;
    autoconfig_handle->autoconfig_file              = NULL;
 
    if (name && *name)
@@ -2162,13 +2151,13 @@ static bool input_autoconfigure_connect_main(
    {
       char *base = (char*)(autoconfig_handle + 1);
       memcpy(base, dir_autoconfig, base_size);
-      autoconfig_handle->dir_autoconfig = base;
+      autoconfig_handle->scan_dirs[0] = base;
       if (driver_size)
       {
          char *joined = base + base_size;
          fill_pathname_join_special(joined, base,
                autoconfig_handle->device_info.joypad_driver, driver_size);
-         autoconfig_handle->dir_driver_autoconfig = joined;
+         autoconfig_handle->scan_dirs[1] = joined;
       }
    }
 
