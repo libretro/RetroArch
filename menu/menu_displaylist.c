@@ -19545,7 +19545,13 @@ static bool menu_displaylist_ctl_internal(
                      if (i < 0)
                         _len = strlcpy_lit(row, "Auto", sizeof(val));
                      else
-                        _len = snprintf(row, sizeof(val), "#%d", i);
+                     {
+                        char *end;
+                        row[0] = '#';
+                        end = menu_displaylist_write_uint(row + 1, (unsigned)i);
+                        *end = '\0';
+                        _len = end - row;
+                     }
 
                      if (found && slot_mtimes[i + 1])
                         _len += runloop_state_mtime_append_date(row + _len,
