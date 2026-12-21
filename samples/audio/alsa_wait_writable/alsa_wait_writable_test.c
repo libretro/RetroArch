@@ -306,6 +306,13 @@ int main(void)
    CHECK(audio_alsa.wait_writable(ctx, SIZE_MAX / 8 + 1) == 0 && n_wait == 1,
          "large byte request wrapped to zero frames");
 
+   wrap_reset(WRAP_STALL_RUNNING);
+   audio_alsa.set_nonblock_state(ctx, true);
+   got = audio_alsa.wait_writable(ctx, period_bytes);
+   CHECK(got == 16 * (audio_alsa.use_float(ctx) ? 8u : 4u) && n_wait == 0,
+         "nonblocking readiness lost a short writable span or slept");
+   audio_alsa.set_nonblock_state(ctx, false);
+
    /* 3. Prepared stream with no space: it is started - it cannot gain
     *    space or arm a poll on its own - and when the device still
     *    delivers nothing, the bounded wait ends the call. */

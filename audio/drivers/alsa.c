@@ -1399,6 +1399,9 @@ static size_t alsa_wait_writable(void *data, size_t len)
             return 0;
       }
 
+      if (alsa->nonblock)
+         return alsa_writable_bytes(alsa, avail);
+
       rc = snd_pcm_wait(alsa->pcm, alsa->ready_timeout_ms);
 #ifdef ALSA_PLAYBACK_DIAGNOSTICS
       woke = rc > 0;
