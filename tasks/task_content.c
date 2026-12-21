@@ -181,7 +181,6 @@ struct content_information_ctx
 
    char *valid_extensions;
    char *directory_cache;
-   char *directory_system;
 
    struct
    {
@@ -685,6 +684,16 @@ static bool content_file_list_set_info(
 /* Content information context helper functions START */
 /*****************************************************/
 
+static const char *content_prepare_cache_directory(const settings_t *settings)
+{
+   const char *dir = settings ? settings->paths.directory_cache : NULL;
+   if (!dir || !*dir)
+      return NULL;
+   if (!path_is_directory(dir))
+      path_mkdir(dir);
+   return dir;
+}
+
 /**
  * content_information_ctx_init:
  *
@@ -695,19 +704,13 @@ static bool content_file_list_set_info(
  * @param content_ctx          : context to initialise.
  * @param settings             : current settings (may be NULL).
  * @param runloop_st           : current runloop state (may be NULL).
- * @param include_sys_info     : if true, also populate fields from
- *                               the system info (valid_extensions,
- *                               block_extract, need_fullpath, subsystem,
- *                               directory_cache, set_supports_no_game).
  **/
 static void content_information_ctx_init(
       content_information_ctx_t *content_ctx,
       settings_t *settings,
-      runloop_state_t *runloop_st,
-      bool include_sys_info)
+      runloop_state_t *runloop_st)
 {
    content_ctx->flags              = 0;
-   content_ctx->directory_system   = NULL;
    content_ctx->directory_cache    = NULL;
    content_ctx->name_ips           = NULL;
    content_ctx->name_bps           = NULL;
@@ -737,6 +740,10 @@ static void content_information_ctx_init(
 
    if (runloop_st)
    {
+      rarch_system_info_t *sys_info     = &runloop_st->system;
+      struct retro_system_info *sysinfo = &sys_info->info;
+      const char *dir;
+
       if (*runloop_st->name.ips)
          content_ctx->name_ips      = strdup(runloop_st->name.ips);
       if (*runloop_st->name.bps)
@@ -745,34 +752,13 @@ static void content_information_ctx_init(
          content_ctx->name_ups      = strdup(runloop_st->name.ups);
       if (*runloop_st->name.xdelta)
          content_ctx->name_xdelta   = strdup(runloop_st->name.xdelta);
-   }
-
-   if (settings)
-   {
-      const char *path_dir_system = settings->paths.directory_system;
-      if (path_dir_system && *path_dir_system)
-         content_ctx->directory_system = strdup(path_dir_system);
-   }
-
-   if (include_sys_info && runloop_st)
-   {
-      rarch_system_info_t *sys_info    = &runloop_st->system;
-      struct retro_system_info *sysinfo = &sys_info->info;
 
       if (settings && settings->bools.set_supports_no_game_enable)
          content_ctx->flags |= CONTENT_INFO_FLAG_SET_SUPPORTS_NO_GAME_ENABLE;
 
-      if (settings)
-      {
-         const char *path_dir_cache = settings->paths.directory_cache;
-         if (path_dir_cache && *path_dir_cache)
-         {
-            content_ctx->directory_cache = strdup(path_dir_cache);
-
-            if (!path_is_directory(path_dir_cache))
-               path_mkdir(path_dir_cache);
-         }
-      }
+      dir = content_prepare_cache_directory(settings);
+      if (dir)
+         content_ctx->directory_cache = strdup(dir);
 
       if (sysinfo->valid_extensions && *sysinfo->valid_extensions)
          content_ctx->valid_extensions = strdup(sysinfo->valid_extensions);
@@ -803,8 +789,6 @@ static void content_information_ctx_free(
       free(content_ctx->name_ups);
    if (content_ctx->name_xdelta)
       free(content_ctx->name_xdelta);
-   if (content_ctx->directory_system)
-      free(content_ctx->directory_system);
    if (content_ctx->directory_cache)
       free(content_ctx->directory_cache);
    if (content_ctx->valid_extensions)
@@ -4859,7 +4843,6 @@ static bool task_push_to_history_list_from_playlist_pre_load_static(
 static bool command_event_cmd_exec(
       content_state_t *p_content,
       const char *data,
-      content_information_ctx_t *content_ctx,
       bool launched_from_cli,
       unsigned after
       )
@@ -4913,17 +4896,13 @@ static bool command_event_cmd_exec(
 
 static bool task_push_dummy_core(content_ctx_info_t *content_info, unsigned after)
 {
-   content_information_ctx_t content_ctx;
    content_state_t              *p_content = content_state_get_ptr();
    bool ret                                = true;
-   settings_t *settings                    = config_get_ptr();
    runloop_state_t *runloop_st             = runloop_state_get_ptr();
    rarch_system_info_t *sys_info           = &runloop_st->system;
 
    if (!content_info || content_load_in_flight())
       return false;
-
-   content_information_ctx_init(&content_ctx, settings, runloop_st, false);
 
    if (!content_info->environ_get)
       content_info->environ_get            = menu_content_environment_get;
@@ -4939,8 +4918,6 @@ static bool task_push_dummy_core(content_ctx_info_t *content_info, unsigned afte
    /* Loads content into currently selected core. */
    ret = content_load(content_info, p_content,
          CONTENT_LOAD_AFTER_HISTORY | after, true);
-
-   content_information_ctx_free(&content_ctx);
 
    return ret;
 }
@@ -4964,20 +4941,18 @@ bool task_push_load_content_from_playlist_from_menu(
       retro_task_callback_t cb,
       void *user_data)
 {
-   content_information_ctx_t content_ctx;
    content_state_t                 *p_content = content_state_get_ptr();
    bool ret                                   = true;
-   settings_t *settings                       = config_get_ptr();
    runloop_state_t *runloop_st                = runloop_state_get_ptr();
    rarch_system_info_t *sys_info              = &runloop_st->system;
 #ifndef HAVE_DYNAMIC
+   settings_t *settings                       = config_get_ptr();
    bool force_core_reload                     = settings->bools.always_reload_core_on_run_content;
 #endif
 
    if (content_load_refused())
       return false;
    content_load_prev_save();
-   content_information_ctx_init(&content_ctx, settings, runloop_st, false);
 
    if (label)
       strlcpy(runloop_st->name.label, label, sizeof(runloop_st->name.label));
@@ -5033,7 +5008,7 @@ bool task_push_load_content_from_playlist_from_menu(
     * > On targets that do not support dynamic core loading,
     *   command_event_cmd_exec() will fork a new instance */
    if ((ret = command_event_cmd_exec(p_content,
-         fullpath, &content_ctx, false,
+         fullpath, false,
          CONTENT_LOAD_AFTER_MENU_ON_FAIL)))
    {
 #ifndef HAVE_DYNAMIC
@@ -5052,19 +5027,14 @@ end:
    if (!ret)
       retroarch_menu_running();
 
-   content_information_ctx_free(&content_ctx);
-
    return ret;
 }
 #endif
 
 bool task_push_start_current_core(content_ctx_info_t *content_info)
 {
-   content_information_ctx_t content_ctx;
    bool ret                           = true;
    content_state_t *p_content         = content_state_get_ptr();
-   settings_t *settings               = config_get_ptr();
-   runloop_state_t *runloop_st        = runloop_state_get_ptr();
 
    if (!content_info || content_load_refused())
       return false;
@@ -5072,7 +5042,6 @@ bool task_push_start_current_core(content_ctx_info_t *content_info)
 #ifdef HAVE_MENU
    content_load_prev_save();
 #endif
-   content_information_ctx_init(&content_ctx, settings, runloop_st, false);
 
    if (!content_info->environ_get)
       content_info->environ_get            = menu_content_environment_get;
@@ -5098,8 +5067,6 @@ bool task_push_start_current_core(content_ctx_info_t *content_info)
       retroarch_menu_running();
 #endif
    }
-
-   content_information_ctx_free(&content_ctx);
 
    return ret;
 }
@@ -5162,11 +5129,8 @@ bool task_push_load_contentless_core_from_menu(
 #if defined(HAVE_DYNAMIC)
    content_ctx_info_t content_info       = {0};
 #endif
-   content_information_ctx_t content_ctx;
    content_state_t *p_content            = content_state_get_ptr();
    bool ret                              = true;
-   runloop_state_t *runloop_st           = runloop_state_get_ptr();
-   settings_t *settings                  = config_get_ptr();
    bool flush_menu                       = true;
    const char *menu_label                = NULL;
 
@@ -5174,7 +5138,6 @@ bool task_push_load_contentless_core_from_menu(
       return false;
 
    content_load_prev_save();
-   content_information_ctx_init(&content_ctx, settings, runloop_st, false);
 
    /* Set core path */
    path_set(RARCH_PATH_CORE, core_path);
@@ -5215,7 +5178,7 @@ bool task_push_load_contentless_core_from_menu(
     * non-functional code here as a place-marker for
     * future devs who may wish to implement this... */
    if (!(ret = command_event_cmd_exec(p_content,
-         path_get(RARCH_PATH_CONTENT), &content_ctx,
+         path_get(RARCH_PATH_CONTENT),
          false, 0)))
    {
       retroarch_menu_running();
@@ -5234,7 +5197,6 @@ bool task_push_load_contentless_core_from_menu(
 
 end:
 #endif
-   content_information_ctx_free(&content_ctx);
 
    return ret;
 }
@@ -5364,9 +5326,7 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
     * BLCK_NEED_FULLPATH decision for the core being loaded: its
     * need_fullpath and its own per-extension overrides, as it
     * declared them when LOAD_CORE asked it.  The override list held
-    * here is still the running core's.  (The caller's content_ctx is
-    * built before LOAD_CORE and without sys info; it cannot answer
-    * this.) */
+    * here is still the running core's. */
    {
       bool need_fullpath = runloop_st->system.info.need_fullpath;
       if (!runloop_core_probe_need_fullpath(path_get(RARCH_PATH_CORE),
@@ -5458,12 +5418,11 @@ bool task_push_load_content_with_new_core_from_menu(
       retro_task_callback_t cb,
       void *user_data)
 {
-   content_information_ctx_t content_ctx;
    content_state_t                 *p_content = content_state_get_ptr();
    bool ret                                   = true;
-   settings_t *settings                       = config_get_ptr();
    runloop_state_t *runloop_st                = runloop_state_get_ptr();
 #ifndef HAVE_DYNAMIC
+   settings_t *settings                       = config_get_ptr();
    bool force_core_reload                     = settings->bools.always_reload_core_on_run_content;
    /* Check whether specified core is already loaded
     * > If so, we can skip loading the core and
@@ -5480,7 +5439,6 @@ bool task_push_load_content_with_new_core_from_menu(
    if (content_load_refused())
       return false;
    content_load_prev_save();
-   content_information_ctx_init(&content_ctx, settings, runloop_st, false);
 
    runloop_st->name.label[0]               = '\0';
 
@@ -5504,10 +5462,7 @@ bool task_push_load_content_with_new_core_from_menu(
     * everything.  The continuation starts the identical job. */
    if (task_content_defer_menu_load(p_content, runloop_st,
          fullpath, type, content_info))
-   {
-      content_information_ctx_free(&content_ctx);
       return true;
-   }
 
    /* Loads content into currently selected core. */
    if (!(ret = content_load(content_info, p_content,
@@ -5518,7 +5473,7 @@ bool task_push_load_content_with_new_core_from_menu(
       retroarch_menu_running();
 #else
    if (!(ret = command_event_cmd_exec(p_content,
-         path_get(RARCH_PATH_CONTENT), &content_ctx,
+         path_get(RARCH_PATH_CONTENT),
          false, 0)))
    {
       retroarch_menu_running();
@@ -5532,7 +5487,6 @@ bool task_push_load_content_with_new_core_from_menu(
 
 end:
 #endif
-   content_information_ctx_free(&content_ctx);
 
    return ret;
 }
@@ -5551,13 +5505,10 @@ static bool task_load_content_internal_session(
       retro_task_callback_t cb,
       void *user_data)
 {
-   content_information_ctx_t content_ctx;
    content_state_t *p_content              = content_state_get_ptr();
    bool ret                                = false;
-   runloop_state_t *runloop_st             = runloop_state_get_ptr();
-   settings_t *settings                    = config_get_ptr();
 
-   content_information_ctx_init(&content_ctx, settings, runloop_st, true);
+   content_prepare_cache_directory(config_get_ptr());
 
    if (!content_info->environ_get)
       content_info->environ_get            = menu_content_environment_get;
@@ -5586,8 +5537,6 @@ static bool task_load_content_internal_session(
          | after,
           !loading_from_cli, session_core, session_roms, session_count,
           session_block, cb, user_data);
-
-   content_information_ctx_free(&content_ctx);
 
    return ret;
 }
@@ -6254,7 +6203,7 @@ bool content_init(void)
    p_content->content_list            = NULL;
    p_content->flags                  &= ~CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING;
 
-   content_information_ctx_init(&content_ctx, settings, runloop_st, true);
+   content_information_ctx_init(&content_ctx, settings, runloop_st);
 
    p_content->flags |= CONTENT_ST_FLAG_IS_INITED;
 
