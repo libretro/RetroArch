@@ -118,7 +118,7 @@
 #if defined(HAVE_MATERIALUI) || defined(HAVE_XMB) || defined(HAVE_OZONE)
 #include "menu_screensaver.h"
 #endif
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV)
 #include "../../cores/internal_cores.h"
 #endif
 
@@ -1181,13 +1181,13 @@ static VIDEO_NOINLINE int filebrowser_append_row(file_list_t *info_list,
       switch (path_is_media_type_ext(file_path, ext))
       {
          case RARCH_CONTENT_MUSIC:
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
             if (builtin_mediaplayer_enable)
                file_type = FILE_TYPE_MUSIC;
 #endif
             break;
          case RARCH_CONTENT_MOVIE:
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
             if (builtin_mediaplayer_enable)
                file_type = FILE_TYPE_MOVIE;
 #endif
@@ -3618,7 +3618,7 @@ static unsigned menu_displaylist_parse_core_manager_list(file_list_t *list,
             MENU_ENUM_LABEL_SIDELOAD_CORE_LIST);
 #endif
 
-#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU) || defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU) || defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
    {
       /* The settings entries below need 'settings',
        * so the scope only exists where one of the entries below
@@ -3628,7 +3628,7 @@ static unsigned menu_displaylist_parse_core_manager_list(file_list_t *list,
       count += menu_displaylist_add_setting(list, settings,
             MENU_ENUM_LABEL_USE_BUILTIN_IMAGE_VIEWER, PARSE_ONLY_BOOL, false);
 #endif
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined (HAVE_AUDIOMIXER)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined (HAVE_AUDIOMIXER)
       count += menu_displaylist_add_setting(list, settings,
             MENU_ENUM_LABEL_USE_BUILTIN_PLAYER, PARSE_ONLY_BOOL, false);
 #endif
@@ -18470,7 +18470,7 @@ static bool menu_displaylist_ctl_internal(
 #endif /* HAVE_LIBNX */
          case DISPLAYLIST_MUSIC_LIST:
             {
-#if defined(HAVE_AUDIOMIXER) || defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_AUDIOMIXER) || defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV)
                char combined_path[PATH_MAX_LENGTH];
                const char *ext  = NULL;
                bool run_music;
@@ -18483,10 +18483,10 @@ static bool menu_displaylist_ctl_internal(
 #endif
                menu_entries_clear(info->list);
 
-#if defined(HAVE_AUDIOMIXER) || defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_AUDIOMIXER) || defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV)
                if (multimedia_builtin_mediaplayer_enable)
                {
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV)
                   struct retro_system_info sysinfo = {0};
 #endif
 #ifdef HAVE_AUDIOMIXER
@@ -18507,8 +18507,8 @@ static bool menu_displaylist_ctl_internal(
                         count++;
                   }
 #endif
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
-#if defined(HAVE_FFMPEG)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG_CORE)
                   libretro_ffmpeg_retro_get_system_info(&sysinfo);
 #elif defined(HAVE_MPV)
                   libretro_mpv_retro_get_system_info(&sysinfo);

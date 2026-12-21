@@ -610,7 +610,7 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
       { "crc",       FILE_TYPE_CRC },
       { "sha1",      FILE_TYPE_SHA1 },
       { "md5",       FILE_TYPE_MD5 },
-#if defined(HAVE_WEBMPLAYER) && !defined(HAVE_FFMPEG) && !defined(HAVE_MPV)
+#if defined(HAVE_WEBMPLAYER) && !defined(HAVE_FFMPEG_CORE) && !defined(HAVE_MPV)
 #ifdef HAVE_RAVI
       { "avi",       FILE_TYPE_AVI },
 #endif
@@ -629,7 +629,7 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
 #endif
 #endif
 #endif
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV)
       /* video containers */
       { "ogm",       FILE_TYPE_OGM },
       { "mkv",       FILE_TYPE_MKV },
@@ -659,14 +659,14 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
 #ifdef HAVE_RDVDPLAYER
       { "ifo",       FILE_TYPE_VOB },
 #endif
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_RWMA)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined(HAVE_RWMA)
       { "wma",       FILE_TYPE_WMA },
 #endif
 #ifdef HAVE_RWMA
       { "xwma",      FILE_TYPE_WMA },
       { "xma",       FILE_TYPE_WMA },
 #endif
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
 #if !defined(HAVE_AUDIOMIXER) || defined(HAVE_RMP3)
       { "mp3",       FILE_TYPE_MP3 },
 #endif
@@ -708,7 +708,7 @@ enum msg_file_type msg_hash_to_file_type(const char *value)
       { "weba",      FILE_TYPE_WEBA },
 #endif
 #endif
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV)
       /* Further media formats; with FFmpeg, only routed to the player
        * if its build can open them. Extensions claimed above win. */
       { "ogv",       FILE_TYPE_MOVIE_OTHER },

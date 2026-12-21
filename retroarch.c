@@ -266,7 +266,7 @@
 #include "version_git.h"
 
 #include "retroarch.h"
-#ifdef HAVE_FFMPEG
+#ifdef HAVE_FFMPEG_CORE
 #include "cores/internal_cores.h"
 #endif
 
@@ -3486,7 +3486,7 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
    file_type = msg_hash_to_file_type(ext_lower);
    switch (file_type)
    {
-#if defined(HAVE_WEBMPLAYER) && !defined(HAVE_FFMPEG) && !defined(HAVE_MPV)
+#if defined(HAVE_WEBMPLAYER) && !defined(HAVE_FFMPEG_CORE) && !defined(HAVE_MPV)
 #ifdef HAVE_RAVI
       case FILE_TYPE_AVI:
 #endif
@@ -3505,7 +3505,7 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
 #endif
          return RARCH_CONTENT_MOVIE;
 #endif
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV)
       case FILE_TYPE_OGM:
       case FILE_TYPE_MKV:
       case FILE_TYPE_AVI:
@@ -3531,7 +3531,7 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
          return RARCH_CONTENT_MOVIE;
       case FILE_TYPE_MOVIE_OTHER:
       case FILE_TYPE_MUSIC_OTHER:
-#ifdef HAVE_FFMPEG
+#ifdef HAVE_FFMPEG_CORE
          /* Only if this build's FFmpeg can open it. */
          if (!libretro_ffmpeg_ffmpeg_core_supports_extension(ext_lower))
             return RARCH_CONTENT_NONE;
@@ -3541,7 +3541,7 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
       case FILE_TYPE_WMA:
       case FILE_TYPE_M4A:
 #endif
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
 #if !defined(HAVE_AUDIOMIXER) || defined(HAVE_RVORBIS)
       case FILE_TYPE_OGG:
 #endif
@@ -3560,7 +3560,7 @@ enum rarch_content_type path_is_media_type_ext(const char *path,
       case FILE_TYPE_XM:
 #endif
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_RAAC) && defined(HAVE_RMP4) \
-      && !defined(HAVE_FFMPEG) && !defined(HAVE_MPV)
+      && !defined(HAVE_FFMPEG_CORE) && !defined(HAVE_MPV)
       /* without FFmpeg/MPV (which claim m4a above), the mixer's AAC
        * path takes it as music */
       case FILE_TYPE_M4A:
@@ -8731,12 +8731,14 @@ static void retroarch_parse_input_libretro_path(
       if (find_last_slash(path))
          goto end;
       /* First check for built-in cores */
+#ifdef HAVE_FFMPEG_CORE
       if (!memcmp(path, "ffmpeg", STRLEN_CONST("ffmpeg")))
       {
          runloop_set_current_core_type(CORE_TYPE_FFMPEG, true);
          return;
       }
-      else if (!memcmp(path, "mpv", STRLEN_CONST("mpv")))
+#endif
+      if (!memcmp(path, "mpv", STRLEN_CONST("mpv")))
       {
          runloop_set_current_core_type(CORE_TYPE_MPV, true);
          return;
@@ -8746,11 +8748,13 @@ static void retroarch_parse_input_libretro_path(
          runloop_set_current_core_type(CORE_TYPE_WEBM, true);
          return;
       }
-      else if (!memcmp(path, "imageviewer", STRLEN_CONST("imageviewer")))
+#ifdef HAVE_IMAGEVIEWER
+      if (!memcmp(path, "imageviewer", STRLEN_CONST("imageviewer")))
       {
          runloop_set_current_core_type(CORE_TYPE_IMAGEVIEWER, true);
          return;
       }
+#endif
       if (!memcmp(path, "netretropad", STRLEN_CONST("netretropad")))
       {
          runloop_set_current_core_type(CORE_TYPE_NETRETROPAD, true);
@@ -10299,7 +10303,7 @@ enum rarch_core_type retroarch_builtin_core_type(const char *fullpath)
              * switch between FFmpeg and MPV at runtime */
 #if defined(HAVE_MPV)
             return CORE_TYPE_MPV;
-#elif defined(HAVE_FFMPEG)
+#elif defined(HAVE_FFMPEG_CORE)
             return CORE_TYPE_FFMPEG;
 #elif defined(HAVE_WEBMPLAYER)
             if (cont_type == RARCH_CONTENT_MOVIE

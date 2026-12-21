@@ -129,6 +129,11 @@ int menu_load_content_file(const char *file, const char *path,
 #ifdef HAVE_IMAGEVIEWER
    if (file_reference && retroarch_builtin_core_type(file) == CORE_TYPE_IMAGEVIEWER)
       return menu_driver_open_external_image(file) ? 0 : menu_load_content_path(file, CORE_TYPE_IMAGEVIEWER);
+#else
+   if (file_reference && config_get_ptr()->bools.multimedia_builtin_imageviewer_enable
+         && path_is_media_type(file) == RARCH_CONTENT_IMAGE
+         && menu_driver_open_external_image(file))
+      return 0;
 #endif
 #ifdef HAVE_DYNAMIC
    /* Load Core can select a library outside the scanned core directory. */

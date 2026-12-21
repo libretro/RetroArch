@@ -831,6 +831,7 @@ if [ "$HAVE_FFMPEG" != 'no' ]; then
 else
    HAVE_FFMPEG='no'
 fi
+check_enabled FFMPEG FFMPEG_CORE 'the built-in FFmpeg core' 'FFmpeg is' false
 
 if [ "$OS" != 'Win32' ]; then
    check_lib '' DYNAMIC "$DYLIB" dlopen

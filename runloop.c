@@ -410,7 +410,7 @@ static void runloop_game_ai_think_cb(void *userdata,
 
 #define SYMBOL_DUMMY(x) inst->x = libretro_dummy_##x
 
-#ifdef HAVE_FFMPEG
+#ifdef HAVE_FFMPEG_CORE
 #define SYMBOL_FFMPEG(x) inst->x = libretro_ffmpeg_##x
 #endif
 
@@ -5965,7 +5965,7 @@ bool runloop_init_libretro_symbols(
          CORE_SYMBOLS(SYMBOL_DUMMY);
          break;
       case CORE_TYPE_FFMPEG:
-#ifdef HAVE_FFMPEG
+#ifdef HAVE_FFMPEG_CORE
          CORE_SYMBOLS(SYMBOL_FFMPEG);
 #endif
          break;

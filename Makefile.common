@@ -3214,8 +3214,11 @@ endif
 # Record
 
 ifeq ($(HAVE_FFMPEG), 1)
-   OBJ += record/drivers/record_ffmpeg.o \
-          cores/libretro-ffmpeg/ffmpeg_core.o
+   OBJ += record/drivers/record_ffmpeg.o
+   ifeq ($(HAVE_FFMPEG_CORE), 1)
+      OBJ += cores/libretro-ffmpeg/ffmpeg_core.o
+      DEFINES += -DHAVE_FFMPEG_CORE
+   endif
 
    LIBS += $(AVCODEC_LIBS) $(AVFORMAT_LIBS) $(AVUTIL_LIBS) $(SWSCALE_LIBS) $(SWRESAMPLE_LIBS) $(FFMPEG_LIBS) $(AVDEVICE_LIBS)
    DEFINES += -DHAVE_FFMPEG

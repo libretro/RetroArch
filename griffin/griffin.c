@@ -1556,7 +1556,7 @@ CORES
 #include "../gfx/gfx_music_player.c"
 #include "../gfx/gfx_music_gpu.c"
 #endif
-#ifdef HAVE_FFMPEG
+#ifdef HAVE_FFMPEG_CORE
 #include "../cores/libretro-ffmpeg/ffmpeg_core.c"
 #endif
 

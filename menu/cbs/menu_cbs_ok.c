@@ -5180,7 +5180,7 @@ static int action_ok_load_core_deferred(const char *path,
 DEFAULT_ACTION_OK_START_BUILTIN_CORE(action_ok_start_net_retropad_core, CORE_TYPE_NETRETROPAD)
 DEFAULT_ACTION_OK_START_BUILTIN_CORE(action_ok_start_video_processor_core, CORE_TYPE_VIDEO_PROCESSOR)
 
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
 static int action_ok_file_load_ffmpeg(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
@@ -5207,7 +5207,7 @@ static int action_ok_file_load_ffmpeg(const char *path,
 #if defined(HAVE_MPV)
    return menu_load_content_path(
          new_path, CORE_TYPE_MPV);
-#elif defined(HAVE_FFMPEG)
+#elif defined(HAVE_FFMPEG_CORE)
    return menu_load_content_path(
          new_path, CORE_TYPE_FFMPEG);
 #else
@@ -5236,7 +5236,7 @@ static int action_ok_audio_run(const char *path,
 #ifdef HAVE_MPV
    return menu_load_content_path(
          combined_path, CORE_TYPE_MPV);
-#elif defined(HAVE_FFMPEG)
+#elif defined(HAVE_FFMPEG_CORE)
    return menu_load_content_path(
          combined_path, CORE_TYPE_FFMPEG);
 #else
@@ -5713,7 +5713,11 @@ static int action_ok_file_load_imageviewer(const char *path,
    else
       fullpath[0] = '\0';
 
+#ifdef HAVE_IMAGEVIEWER
    return menu_load_content_path(fullpath, CORE_TYPE_IMAGEVIEWER);
+#else
+   return menu_driver_open_external_image(fullpath) ? 0 : -1;
+#endif
 }
 
 static int action_ok_file_load_current_core(const char *path,
@@ -11790,7 +11794,7 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
                BIND_ACTION_OK(cbs, action_ok_session_add_rom);
                break;
             }
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
             /* TODO/FIXME - handle scan case */
             BIND_ACTION_OK(cbs, action_ok_file_load_ffmpeg);
 #endif

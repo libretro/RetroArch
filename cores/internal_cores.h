@@ -81,7 +81,7 @@ void *libretro_dummy_retro_get_memory_data(unsigned id);
 size_t libretro_dummy_retro_get_memory_size(unsigned id);
 
 
-#ifdef HAVE_FFMPEG
+#ifdef HAVE_FFMPEG_CORE
 /* Internal ffmpeg core. */
 
 void libretro_ffmpeg_retro_init(void);

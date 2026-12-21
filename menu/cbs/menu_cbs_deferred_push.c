@@ -334,7 +334,7 @@ static int general_push(menu_displaylist_info_t *info,
    menu_handle_t *menu                        = menu_state_get_ptr()->driver_data;
    bool is_session_browser;
    bool manual;
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined (HAVE_AUDIOMIXER) || defined(HAVE_RDVDPLAYER) || defined(HAVE_RAVI)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV) || defined (HAVE_AUDIOMIXER) || defined(HAVE_RDVDPLAYER) || defined(HAVE_RAVI)
    bool multimedia_builtin_mediaplayer_enable = settings->bools.multimedia_builtin_mediaplayer_enable;
 #endif
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
@@ -541,12 +541,12 @@ static int general_push(menu_displaylist_info_t *info,
 
    /* Do not invent a media-only filter for Browse Archive — see
     * PUSH_ARCHIVE_OPEN above. */
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG_CORE) || defined(HAVE_MPV)
    if (multimedia_builtin_mediaplayer_enable
          && id != PUSH_ARCHIVE_OPEN && !is_session_browser)
    {
       struct retro_system_info sysinfo = {0};
-#if defined(HAVE_FFMPEG)
+#if defined(HAVE_FFMPEG_CORE)
       libretro_ffmpeg_retro_get_system_info(&sysinfo);
 #elif defined(HAVE_MPV)
       libretro_mpv_retro_get_system_info(&sysinfo);
