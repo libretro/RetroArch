@@ -403,29 +403,33 @@ static INLINE size_t setting_copy_message(enum msg_hash_enums id,
 static VIDEO_NOINLINE const setting_actions_t *settings_actions_intern(
       const setting_actions_t *t)
 {
-   static uint16_t slots[2 * ARRAY_SIZE(settings_actions_pool)];
-   const unsigned mask = ARRAY_SIZE(slots) - 1;
+   static uint16_t slots[ARRAY_SIZE(settings_actions_pool) * 3 / 2];
    uintptr_t hash = 2166136261u;
+   uintptr_t other = 0;
    unsigned i, slot;
 
-   /* Mix one native word at a time without aliasing pointer types.
-    * A full comparison below resolves collisions. */
-   for (i = 0; i + sizeof(uintptr_t) <= sizeof(*t); i += sizeof(uintptr_t))
+   /* Mix pairs of words independently. The final comparison covers
+    * the whole tuple, including any bytes outside complete pairs. */
+   for (i = 0; i + 2 * sizeof(uintptr_t) <= sizeof(*t); i += 2 * sizeof(uintptr_t))
    {
-      uintptr_t word;
-      memcpy(&word, (const uint8_t*)t + i, sizeof(word));
-      hash = (hash ^ word) * 16777619u;
+      uintptr_t pair[2];
+      memcpy(pair, (const uint8_t*)t + i, sizeof(pair));
+      hash  = (hash ^ pair[0]) * 16777619u;
+      other = (other ^ pair[1]) * 16777619u;
    }
+   hash += other * 33u;
 #if UINTPTR_MAX > UINT32_MAX
    hash ^= hash >> 32;
 #endif
-   slot = (hash ^ (hash >> 16)) & mask;
+   /* Scale the folded hash into the table without division. */
+   slot = ((uint16_t)(hash ^ (hash >> 16)) * ARRAY_SIZE(slots)) >> 16;
    while (slots[slot])
    {
       i = slots[slot] - 1;
       if (!memcmp(&settings_actions_pool[i], t, sizeof(*t)))
          return &settings_actions_pool[i];
-      slot = (slot + 1) & mask;
+      if (++slot == ARRAY_SIZE(slots))
+         slot = 0;
    }
    /* A configuration outgrowing the pool is a build-time defect;
     * fail loud rather than deref past the array. */
