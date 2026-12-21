@@ -337,8 +337,13 @@ static bool task_queue_msg_format(char *buf, const char *title,
    char *out = buf;
    char *end = buf + TASK_PROGRESS_MSG_SIZE - 1;
    bool percent = progress >= 0 && progress <= 100;
+#if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L
+   size_t len = strnlen(title, TASK_PROGRESS_MSG_SIZE - 1);
+#else
    const char *nul = (const char*)memchr(title, 0,
          TASK_PROGRESS_MSG_SIZE - 1);
+   size_t len = nul ? (size_t)(nul - title) : TASK_PROGRESS_MSG_SIZE - 1;
+#endif
    size_t room;
 
    if (failed)
@@ -348,6 +353,12 @@ static bool task_queue_msg_format(char *buf, const char *title,
    }
    else if (percent)
    {
+      /* Emit two digits with one load, independent of byte order. */
+      static const char digits[] =
+         "00010203040506070809101112131415161718192021222324"
+         "25262728293031323334353637383940414243444546474849"
+         "50515253545556575859606162636465666768697071727374"
+         "75767778798081828384858687888990919293949596979899";
       if (progress == 100)
       {
          memcpy(out, "100%: ", 6);
@@ -355,24 +366,27 @@ static bool task_queue_msg_format(char *buf, const char *title,
       }
       else
       {
-         if (progress >= 10)
-            *out++ = (char)('0' + progress / 10);
-         *out++ = (char)('0' + progress % 10);
+         if (progress < 10)
+            *out++ = (char)('0' + progress);
+         else
+         {
+            memcpy(out, digits + 2 * progress, 2);
+            out += 2;
+         }
          memcpy(out, "%: ", 3);
          out += 3;
       }
    }
    room = (size_t)(end - out);
-   if (!nul || (size_t)(nul - title) >= room)
+   if (len >= room)
    {
       memcpy(out, title, room);
       *end = '\0';
    }
    else if (failed || percent)
-      memcpy(out, title, (size_t)(nul - title) + 1);
+      memcpy(out, title, len + 1);
    else
    {
-      size_t len = (size_t)(nul - title);
       size_t dots = room - len < 3 ? room - len : 3;
       memcpy(out, title, len);
       memcpy(out + len, "...", dots);
