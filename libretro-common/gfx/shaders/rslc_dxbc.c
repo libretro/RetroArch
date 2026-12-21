@@ -30,7 +30,10 @@
  * HLSL: varyings and attributes are TEXCOORD<location>, the colour
  * outputs SV_Target<location + index>, uniform blocks cb<binding>,
  * samplers t<binding> and s<binding>, storage buffers t<binding> when
- * readonly and u<binding> otherwise, images u<binding>.
+ * readonly and u<binding> otherwise, images u<binding>.  A comparing
+ * sampler's s<binding> is declared a comparison sampler; a texture
+ * that is only read (a buffer, a multisampled one) has no s<binding>.
+ * gl_FragStencilRefARB is oStencilRef (SV_StencilRef), shader model 5.
  *
  * Values live in four-component registers.  A scalar or vector is one
  * register, a matrix one register per column, an array or struct the
@@ -89,7 +92,7 @@ enum dx_op
    DX_IMM_ATOMIC_OR = 182, DX_IMM_ATOMIC_XOR = 183, DX_IMM_ATOMIC_EXCH = 184,
    DX_IMM_ATOMIC_CMP_EXCH = 185, DX_IMM_ATOMIC_IMAX = 186, DX_IMM_ATOMIC_IMIN = 187,
    DX_IMM_ATOMIC_UMAX = 188, DX_IMM_ATOMIC_UMIN = 189, DX_SYNC = 190,
-   DX_LOD = 108, DX_BUFINFO = 121, DX_SAMPLE_C = 70,
+   DX_LOD = 108, DX_BUFINFO = 121, DX_SAMPLE_C = 70, DX_SAMPLE_C_LZ = 71,
    DX_EMIT_STREAM = 117, DX_CUT_STREAM = 118, DX_DCL_STREAM = 143, DX_DCL_GS_INSTANCES = 206
 };
 
@@ -105,6 +108,7 @@ enum dx_op
 #define DXO_RESOURCE   7
 #define DXO_CB         8
 #define DXO_ODEPTH     12
+#define DXO_OSTENCILREF 41  /* shader model 5 */
 #define DXO_NULL       13
 #define DXO_UAV        30
 #define DXO_TGSM       31
@@ -142,10 +146,15 @@ enum dx_op
 
 /* Resource dimensions. */
 #define DX_DIM_BUFFER     1
+#define DX_DIM_TEX1D      2
 #define DX_DIM_TEX2D      3
 #define DX_DIM_TEX2DMS    4
+#define DX_DIM_TEX3D      5
+#define DX_DIM_TEXCUBE    6
+#define DX_DIM_TEX1DARRAY 7
 #define DX_DIM_TEX2DARRAY 8
 #define DX_DIM_TEX2DMSARRAY 9
+#define DX_DIM_TEXCUBEARRAY 10  /* shader model 4.1 */
 #define DX_DIM_RAW        11
 
 /* The instruction flag a conditional takes when it tests non-zero. */
@@ -199,7 +208,7 @@ struct dx_sig
 {
    const char *name;
    uint32_t    index;   /* semantic index */
-   uint32_t    reg;     /* RSLC_UNSET: oDepth */
+   uint32_t    reg;     /* RSLC_UNSET: oDepth, or oStencilRef when the name is dx_stencilref */
    uint8_t     sv;      /* DX_SV_* */
    uint8_t     ct;      /* DX_CT_* */
    uint8_t     mask;
@@ -409,6 +418,7 @@ static bool dx_put_opnd(struct dx_emit *e, const struct dx_opnd *o, bool dst, un
    {
       case DXO_NULL:
       case DXO_ODEPTH:
+      case DXO_OSTENCILREF:
          dims = 0;
          break;
       case DXO_CB:
@@ -429,7 +439,7 @@ static bool dx_put_opnd(struct dx_emit *e, const struct dx_opnd *o, bool dst, un
 
    if (o->file == DXO_NULL || o->n == 0 || o->file == DXO_STREAM)
       tok |= 0;   /* no components: a null destination, a declared register */
-   else if (o->file == DXO_ODEPTH || o->file == DXO_THREADIDINGROUPFLAT)
+   else if (o->file == DXO_ODEPTH || o->file == DXO_OSTENCILREF || o->file == DXO_THREADIDINGROUPFLAT)
       tok |= 1;   /* one component */
    else if (o->file == DXO_SAMPLER && o->n != 4)
       tok |= 0;
@@ -496,7 +506,7 @@ static unsigned dx_opnd_len(const struct dx_opnd *o)
       n++;
    switch (o->file)
    {
-      case DXO_NULL: case DXO_ODEPTH: case DXO_THREADID: case DXO_GROUPID:
+      case DXO_NULL: case DXO_ODEPTH: case DXO_OSTENCILREF: case DXO_THREADID: case DXO_GROUPID:
       case DXO_THREADIDINGROUP: case DXO_THREADIDINGROUPFLAT: case DXO_GSINSTANCEID:
          return n;
       case DXO_CB: case DXO_XTEMP:
@@ -1118,6 +1128,7 @@ static struct dx_place dx_home(struct dx_emit *e, uint32_t var, uint32_t n)
 
 static const char dx_texcoord[] = "TEXCOORD";
 static const char dx_target[]   = "SV_Target";
+static const char dx_stencilref[] = "SV_StencilRef";
 
 /* An output element: the signature entry and the temporary it is kept
  * in until the stage ends. */
@@ -1541,6 +1552,17 @@ static bool dx_interface(struct dx_emit *e)
             dv->has_home = true;
             if (!dx_out_add(e, "SV_Depth", 0, RSLC_UNSET, 0, DX_SV_NONE, v->type, 1, dv->home, 0))
                return false;
+            break;
+         case RSLC_BI_FRAGSTENCILREF:
+            /* oStencilRef: the reference the stencil test and write use
+             * for this fragment, an unsigned value of shader model 5 */
+            if (e->sm < 50)
+               return dx_fail(e, "gl_FragStencilRefARB needs shader model 5", 0);
+            dv->home = dx_place_of(DXO_TEMP, dx_temp(e, 1));
+            dv->has_home = true;
+            if (!dx_out_add(e, dx_stencilref, 0, RSLC_UNSET, 0, DX_SV_NONE, v->type, 1, dv->home, 0))
+               return false;
+            e->osig[e->nosig - 1].ct = DX_CT_UINT;
             break;
          case RSLC_BI_CLIPDISTANCE:
          case RSLC_BI_CULLDISTANCE:
@@ -3125,7 +3147,52 @@ struct dx_tex
    uint32_t t;
    uint8_t  kind;
    uint8_t  base;
+   uint8_t  sdim;     /* RSLC_SDIM_* */
+   uint8_t  sx;       /* RSLC_SX_* */
+   uint8_t  cn;       /* components of an address: the dimension's, and the layer */
 };
+
+/* What every texture function needs of the sampler's type: the
+ * dimension, whether it has layers, compares or is multisampled. */
+static void dx_tex_shape(struct dx_tex *tx, const struct rslc_type *t)
+{
+   tx->kind = (uint8_t)t->kind;
+   tx->base = (uint8_t)t->base;
+   tx->sdim = RSLC_SDIM_2D;
+   tx->sx   = 0;
+   if (t->kind == RSLC_TY_SAMPLERX)
+   {
+      tx->sdim = (uint8_t)t->rows;
+      tx->sx   = (uint8_t)t->cols;
+   }
+   else if (t->kind == RSLC_TY_SAMPLER2DARRAY)
+      tx->sx = RSLC_SX_ARRAY;
+   else if (t->kind == RSLC_TY_SAMPLER2DMSARRAY)
+      tx->sx = RSLC_SX_ARRAY | RSLC_SX_MS;
+   tx->cn = (uint8_t)((tx->sdim == RSLC_SDIM_1D ? 1 : tx->sdim == RSLC_SDIM_2D ? 2 : 3)
+         + ((tx->sx & RSLC_SX_ARRAY) ? 1 : 0));
+}
+
+/* The resource dimension a sampler's texture is declared with. */
+static uint32_t dx_tex_dim(const struct rslc_type *t)
+{
+   struct dx_tex tx;
+   bool arr;
+   if (t->kind == RSLC_TY_SAMPLERBUFFER)
+      return DX_DIM_BUFFER;
+   dx_tex_shape(&tx, t);
+   arr = (tx.sx & RSLC_SX_ARRAY) != 0;
+   if (tx.sx & RSLC_SX_MS)
+      return arr ? DX_DIM_TEX2DMSARRAY : DX_DIM_TEX2DMS;
+   switch (tx.sdim)
+   {
+      case RSLC_SDIM_1D:   return arr ? DX_DIM_TEX1DARRAY : DX_DIM_TEX1D;
+      case RSLC_SDIM_3D:   return DX_DIM_TEX3D;
+      case RSLC_SDIM_CUBE: return arr ? DX_DIM_TEXCUBEARRAY : DX_DIM_TEXCUBE;
+      default:             break;
+   }
+   return arr ? DX_DIM_TEX2DARRAY : DX_DIM_TEX2D;
+}
 
 static bool dx_tex_of(struct dx_emit *e, uint32_t node, struct dx_tex *tx)
 {
@@ -3151,13 +3218,13 @@ static bool dx_tex_of(struct dx_emit *e, uint32_t node, struct dx_tex *tx)
       if (v->type->kind == RSLC_TY_ARRAY)
          return dx_fail(e, "an array of samplers as a parameter", n->line);
       tx->t    = e->tex_bind[v->id];
-      tx->kind = t->kind;
-      tx->base = t->base;
+      dx_tex_shape(tx, t);
       return true;
    }
    tx->t    = (v->binding == RSLC_UNSET ? 0 : v->binding) + k;
-   tx->kind = t->kind;
-   tx->base = t->base;
+   dx_tex_shape(tx, t);
+   if (tx->sdim == RSLC_SDIM_CUBE && (tx->sx & RSLC_SX_ARRAY) && e->sm < 41)
+      return dx_fail(e, "an array of cube maps needs shader model 4.1", n->line);
    return true;
 }
 
@@ -3208,25 +3275,39 @@ static bool dx_texture(struct dx_emit *e, const struct rslc_node *n, unsigned bf
    struct dx_tex tx;
    struct dx_opnd r = dx_tmp(e, 4), src[5];
    uint32_t ext = 0;
-   bool arr;
+   bool shadow, proj;
    if (!dx_tex_of(e, rslc_list_item(e->c, n->b, 0), &tx))
       return false;
-   arr = tx.kind == RSLC_TY_SAMPLER2DARRAY;
+   shadow = (tx.sx & RSLC_SX_SHADOW) != 0;
+   proj   = bfn == RSLC_BFN_TEXTUREPROJ || bfn == RSLC_BFN_TEXTUREPROJOFFSET
+      || bfn == RSLC_BFN_TEXTUREPROJLOD || bfn == RSLC_BFN_TEXTUREPROJLODOFFSET;
    switch (bfn)
    {
       case RSLC_BFN_TEXTURE:
       case RSLC_BFN_TEXTUREOFFSET:
       case RSLC_BFN_TEXTUREPROJ:
       case RSLC_BFN_TEXTUREPROJOFFSET:
+      case RSLC_BFN_TEXTURELOD:
+      case RSLC_BFN_TEXTURELODOFFSET:
+      case RSLC_BFN_TEXTUREPROJLOD:
+      case RSLC_BFN_TEXTUREPROJLODOFFSET:
       {
-         struct dx_opnd coord = args[1];
-         unsigned bias_at = bfn == RSLC_BFN_TEXTUREOFFSET || bfn == RSLC_BFN_TEXTUREPROJOFFSET
-            ? 3 : 2;
-         if (bfn == RSLC_BFN_TEXTUREOFFSET || bfn == RSLC_BFN_TEXTUREPROJOFFSET)
-            if (!dx_offset_token(e, rslc_list_item(e->c, n->b, 2), &ext))
-               return false;
-         if (bfn == RSLC_BFN_TEXTUREPROJ || bfn == RSLC_BFN_TEXTUREPROJOFFSET)
+         struct dx_opnd coord = args[1], ref;
+         bool lod = bfn == RSLC_BFN_TEXTURELOD || bfn == RSLC_BFN_TEXTURELODOFFSET
+            || bfn == RSLC_BFN_TEXTUREPROJLOD || bfn == RSLC_BFN_TEXTUREPROJLODOFFSET;
+         bool off = bfn == RSLC_BFN_TEXTUREOFFSET || bfn == RSLC_BFN_TEXTUREPROJOFFSET
+            || bfn == RSLC_BFN_TEXTURELODOFFSET || bfn == RSLC_BFN_TEXTUREPROJLODOFFSET;
+         /* what follows the coordinate: the level; else the offset, then the bias */
+         unsigned bias_at = off ? 3 : 2;
+         /* a shadow sampler's reference: the coordinate's last component;
+          * an array of cube maps has it after the coordinate */
+         unsigned ref_at = coord.n - 1;
+         bool ref_arg = shadow && tx.sdim == RSLC_SDIM_CUBE && (tx.sx & RSLC_SX_ARRAY);
+         if (off && !dx_offset_token(e, rslc_list_item(e->c, n->b, lod ? 3 : 2), &ext))
+            return false;
+         if (proj)
          {
+            /* a sampler2D's alone: the front end has no other */
             struct dx_opnd c = dx_tmp(e, 2);
             dx_op2(e, DX_DIV, c, coord, dx_splat(dx_comp(coord, coord.n - 1), 2));
             coord = c;
@@ -3234,7 +3315,54 @@ static bool dx_texture(struct dx_emit *e, const struct rslc_node *n, unsigned bf
          src[0] = coord;
          src[1] = dx_tex_res(&tx);
          src[2] = dx_tex_smp(&tx);
-         if (cnt > bias_at)
+         if (shadow)
+         {
+            /* the comparison has no level of its own: implicit in a
+             * fragment stage, the first level elsewhere and when asked
+             * for by a constant zero */
+            bool lz = e->c->stage != RSLC_STAGE_FRAGMENT;
+            if (ref_arg)
+            {
+               if (cnt < 3)
+                  return dx_fail(e, "an array of cube maps compared with no reference", n->line);
+               ref = dx_comp(args[2], 0);
+            }
+            else
+               ref = dx_comp(coord, ref_at);
+            if (lod)
+            {
+               struct rslc_cval cv;
+               uint32_t ln = rslc_list_item(e->c, n->b, 2);
+               if (     !dx_is_const(e, ln) || !rslc_const_eval(e->c, ln, &cv)
+                     || (cv.v[0] & 0x7fffffffu))
+                  return dx_fail(e, "a compared lookup at a level other than a constant zero", n->line);
+               lz = true;
+            }
+            else if (cnt > bias_at && !ref_arg)
+               return dx_fail(e, "a compared lookup with a bias", n->line);
+            /* one value: the texture's red alone, into one component */
+            src[1].swz[1] = src[1].swz[2] = src[1].swz[3] = src[1].swz[0];
+            src[3] = ref;
+            r.n    = 1;
+            if (!dx_inst_ext(e, lz ? DX_SAMPLE_C_LZ : DX_SAMPLE_C, 0, ext, &r, 1, src, 4))
+               return false;
+            out->v = r;
+            return true;
+         }
+         if (lod)
+         {
+            src[3] = dx_comp(args[2], 0);
+            if (!dx_inst_ext(e, DX_SAMPLE_L, 0, ext, &r, 1, src, 4))
+               return false;
+         }
+         else if (e->c->stage != RSLC_STAGE_FRAGMENT)
+         {
+            /* no derivatives outside a fragment stage: the first level */
+            src[3] = dx_immf(0.0f);
+            if (!dx_inst_ext(e, DX_SAMPLE_L, 0, ext, &r, 1, src, 4))
+               return false;
+         }
+         else if (cnt > bias_at)
          {
             src[3] = dx_comp(args[bias_at], 0);
             if (!dx_inst_ext(e, DX_SAMPLE_B, 0, ext, &r, 1, src, 4))
@@ -3244,31 +3372,10 @@ static bool dx_texture(struct dx_emit *e, const struct rslc_node *n, unsigned bf
             return false;
          break;
       }
-      case RSLC_BFN_TEXTURELOD:
-      case RSLC_BFN_TEXTURELODOFFSET:
-      case RSLC_BFN_TEXTUREPROJLOD:
-      case RSLC_BFN_TEXTUREPROJLODOFFSET:
-      {
-         struct dx_opnd coord = args[1];
-         if (bfn == RSLC_BFN_TEXTURELODOFFSET || bfn == RSLC_BFN_TEXTUREPROJLODOFFSET)
-            if (!dx_offset_token(e, rslc_list_item(e->c, n->b, 3), &ext))
-               return false;
-         if (bfn == RSLC_BFN_TEXTUREPROJLOD || bfn == RSLC_BFN_TEXTUREPROJLODOFFSET)
-         {
-            struct dx_opnd c = dx_tmp(e, 2);
-            dx_op2(e, DX_DIV, c, coord, dx_splat(dx_comp(coord, coord.n - 1), 2));
-            coord = c;
-         }
-         src[0] = coord;
-         src[1] = dx_tex_res(&tx);
-         src[2] = dx_tex_smp(&tx);
-         src[3] = dx_comp(args[2], 0);
-         if (!dx_inst_ext(e, DX_SAMPLE_L, 0, ext, &r, 1, src, 4))
-            return false;
-         break;
-      }
       case RSLC_BFN_TEXTUREGRAD:
       case RSLC_BFN_TEXTUREGRADOFFSET:
+         if (shadow)
+            return dx_fail(e, "a compared lookup with gradients", n->line);
          if (bfn == RSLC_BFN_TEXTUREGRADOFFSET
                && !dx_offset_token(e, rslc_list_item(e->c, n->b, 4), &ext))
             return false;
@@ -3286,6 +3393,8 @@ static bool dx_texture(struct dx_emit *e, const struct rslc_node *n, unsigned bf
          unsigned comp_at = bfn == RSLC_BFN_TEXTUREGATHEROFFSET ? 3 : 2;
          struct rslc_cval cv;
          uint32_t comp = 0;
+         if (shadow)
+            return dx_fail(e, "a compared gather", n->line);
          if (bfn == RSLC_BFN_TEXTUREGATHEROFFSET
                && !dx_offset_token(e, rslc_list_item(e->c, n->b, 2), &ext))
             return false;
@@ -3324,9 +3433,9 @@ static bool dx_texture(struct dx_emit *e, const struct rslc_node *n, unsigned bf
                return false;
             break;
          }
-         if (tx.kind == RSLC_TY_SAMPLER2DMSARRAY)
+         if (tx.sx & RSLC_SX_MS)
          {
-            addr = dx_ld_addr(e, args[1], 3, dx_immu(0), 3);
+            addr = dx_ld_addr(e, args[1], tx.cn, dx_immu(0), tx.cn);
             src[0] = addr;
             src[1] = dx_tex_res(&tx);
             src[2] = dx_comp(args[2], 0);
@@ -3334,7 +3443,9 @@ static bool dx_texture(struct dx_emit *e, const struct rslc_node *n, unsigned bf
                return false;
             break;
          }
-         addr = dx_ld_addr(e, args[1], arr ? 3 : 2, args[2], arr ? 3 : 2);
+         if (tx.sdim == RSLC_SDIM_CUBE)
+            return dx_fail(e, "a texel fetched from a cube map", n->line);
+         addr = dx_ld_addr(e, args[1], tx.cn, args[2], tx.cn);
          src[0] = addr;
          src[1] = dx_tex_res(&tx);
          if (!dx_inst_ext(e, DX_LD, 0, ext, &r, 1, src, 2))
@@ -4240,7 +4351,7 @@ static bool dx_write_outputs(struct dx_emit *e)
       struct dx_opnd d;
       if (s->reg == RSLC_UNSET)
       {
-         d = dx_reg(DXO_ODEPTH, 0, 1);
+         d = dx_reg(s->name == dx_stencilref ? DXO_OSTENCILREF : DXO_ODEPTH, 0, 1);
          if (!dx_mov(e, d, dx_at(&e->oc_home[k], 0, 1)))
             return false;
          continue;
@@ -4635,12 +4746,16 @@ static bool dx_decls(struct dx_emit *e)
       const struct rslc_var *v = pr->samplers[i];
       const struct rslc_type *t = v->type->kind == RSLC_TY_ARRAY ? v->type->elem : v->type;
       uint32_t count = v->type->kind == RSLC_TY_ARRAY ? v->type->array_len : 1;
-      if (!e->used[v->id] || t->kind == RSLC_TY_SAMPLERBUFFER || t->kind == RSLC_TY_SAMPLER2DMSARRAY)
+      /* a buffer and a multisampled texture are read, never sampled */
+      if (     !e->used[v->id] || t->kind == RSLC_TY_SAMPLERBUFFER || t->kind == RSLC_TY_SAMPLER2DMSARRAY
+            || (t->kind == RSLC_TY_SAMPLERX && (t->cols & RSLC_SX_MS)))
          continue;
       for (k = 0; k < count; k++)
       {
          struct dx_opnd s = dx_reg(DXO_SAMPLER, (v->binding == RSLC_UNSET ? 0 : v->binding) + k, 0);
-         if (!dx_decl1(e, DX_DCL_SAMPLER, 0, s, false))
+         /* a shadow sampler's is a comparison sampler */
+         if (!dx_decl1(e, DX_DCL_SAMPLER,
+                  t->kind == RSLC_TY_SAMPLERX && (t->cols & RSLC_SX_SHADOW) ? 1u << 11 : 0, s, false))
             return false;
       }
    }
@@ -4652,9 +4767,7 @@ static bool dx_decls(struct dx_emit *e)
       uint32_t dim;
       if (!e->used[v->id])
          continue;
-      dim = t->kind == RSLC_TY_SAMPLER2DARRAY ? DX_DIM_TEX2DARRAY
-         : t->kind == RSLC_TY_SAMPLER2DMSARRAY ? DX_DIM_TEX2DMSARRAY
-         : t->kind == RSLC_TY_SAMPLERBUFFER ? DX_DIM_BUFFER : DX_DIM_TEX2D;
+      dim = dx_tex_dim(t);
       for (k = 0; k < count; k++)
       {
          struct dx_opnd o = dx_reg(DXO_RESOURCE, (v->binding == RSLC_UNSET ? 0 : v->binding) + k, 0);
@@ -4768,7 +4881,8 @@ static bool dx_decls(struct dx_emit *e)
       unsigned n;
       if (s->reg == RSLC_UNSET)
       {
-         if (!dx_decl1(e, DX_DCL_OUTPUT, 0, dx_reg(DXO_ODEPTH, 0, 1), true))
+         if (!dx_decl1(e, DX_DCL_OUTPUT, 0,
+                  dx_reg(s->name == dx_stencilref ? DXO_OSTENCILREF : DXO_ODEPTH, 0, 1), true))
             return false;
          continue;
       }

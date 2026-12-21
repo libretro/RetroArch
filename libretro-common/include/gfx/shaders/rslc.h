@@ -54,10 +54,15 @@
  * (placed as glslang places it under GL_EXT_scalar_block_layout) or
  * ends in an array of unstated length
  * (GL_EXT_uniform_buffer_unsized_array; SPIR-V only), a block member
- * that says its layout(offset) (SPIR-V only),
- * gl_FragStencilRefARB (SPIR-V only), and one multisampled image read
- * and written a sample at a time: sampler2DMS and image2DMS with their
- * i and u forms (SPIR-V only), the two-channel and 16-bit image
+ * that says its layout(offset) (SPIR-V and Direct3D bytecode only),
+ * gl_FragStencilRefARB (SPIR-V, and Direct3D bytecode of shader model
+ * 5, only), the other samplers - 1D, 3D, cube, their arrays, the
+ * comparing ones and sampler2DMS (SPIR-V and Direct3D bytecode only;
+ * the bytecode has no compared lookup at a level other than a constant
+ * zero, with a bias or gradients, and no compared gather) -, and one
+ * multisampled image read
+ * and written a sample at a time: image2DMS with its i and u forms
+ * (SPIR-V only), the two-channel and 16-bit image
  * formats, and a write-only image that leaves its format out (SPIR-V
  * only), and specialization constants: layout(constant_id) on a global
  * const bool, int, uint or float, and local_size_x_id to _z_id (SPIR-V

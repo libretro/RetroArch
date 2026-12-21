@@ -4230,8 +4230,8 @@ static uint32_t rslc_p_primary(struct rslc_parser *p)
       if (     sym->decl && sym->decl->kind == RSLC_DK_VAR
             && ((struct rslc_var*)sym->decl->ptr)->storage == RSLC_ST_BUILTIN
             && ((struct rslc_var*)sym->decl->ptr)->builtin == RSLC_BI_FRAGSTENCILREF
-            && !p->c->prog.spirv_only)
-         p->c->prog.spirv_only = "gl_FragStencilRefARB";
+            && !p->c->prog.binary_only)
+         p->c->prog.binary_only = "gl_FragStencilRefARB";
 #endif
       if (sym->decl && sym->decl->kind == RSLC_DK_VAR)
          return rslc_p_var_ref(p, (struct rslc_var*)sym->decl->ptr, line);
@@ -5994,12 +5994,12 @@ static bool rslc_p_block_decl(struct rslc_parser *p, struct rslc_quals *q,
          /* layout(offset = n) on a member: it is placed there and the
           * rest follow, as a fragment stage's half of a push block shared
           * with the vertex stage starts past the vertex stage's.  SPIR-V
-          * only: nothing printed says it. */
+          * and Direct3D bytecode only: nothing printed says it. */
          if (fq.offset != RSLC_UNSET)
          {
             fields[nfields].offset_p1 = fq.offset + 1;
-            if (!p->c->prog.spirv_only)
-               p->c->prog.spirv_only = "a block member's layout(offset)";
+            if (!p->c->prog.binary_only)
+               p->c->prog.binary_only = "a block member's layout(offset)";
          }
 #endif
          nfields++;
@@ -6587,7 +6587,7 @@ static struct rslc_var *rslc_p_var_make(struct rslc_parser *p, const struct rslc
 #ifdef RSLC_EXTENDED
       if (vt->kind == RSLC_TY_SAMPLERX
             || (vt->kind == RSLC_TY_ARRAY && vt->elem->kind == RSLC_TY_SAMPLERX))
-         p->c->prog.spirv_only = "a sampler other than 2D, 2D array, 2D multisample array or buffer";
+         p->c->prog.binary_only = "a sampler other than 2D, 2D array, 2D multisample array or buffer";
 #endif
    }
    else if (q->is_uniform)

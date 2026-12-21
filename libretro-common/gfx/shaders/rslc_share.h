@@ -457,7 +457,7 @@ struct rslc_var
 #define RSLC_BI_HELPERINVOCATION   18   /* RSLC_EXTENDED, fragment */
 #define RSLC_BI_POINTCOORD         19   /* RSLC_EXTENDED, fragment */
 #define RSLC_BI_PRIMITIVEID        20   /* RSLC_EXTENDED, geometry gl_PrimitiveIDIn */
-#define RSLC_BI_FRAGSTENCILREF     21   /* RSLC_EXTENDED, fragment out; SPIR-V only */
+#define RSLC_BI_FRAGSTENCILREF     21   /* RSLC_EXTENDED, fragment out; SPIR-V and DXBC only */
 #define RSLC_BI_BARYCOORD          22   /* RSLC_EXTENDED, fragment in; SPIR-V only */
 #define RSLC_BI_BARYCOORDNOPERSP   23
 
@@ -713,6 +713,9 @@ struct rslc_prog
    /* what the SPIR-V destination alone takes, named for the others'
     * refusal; NULL when nothing is */
    const char             *spirv_only;
+   /* what only the destinations that are not text take (SPIR-V and
+    * Direct3D bytecode), named the same way; NULL when nothing is */
+   const char             *binary_only;
    /* spirv_execution_mode (GL_EXT_spirv_intrinsics): the capabilities
     * and extensions it asks for, and each mode as its word count, the
     * mode and its literals */

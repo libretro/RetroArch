@@ -381,6 +381,28 @@ static const char fs_shadow[] =
    "   col = vec4(a, b, c, d) + g + vec4(s, 0.0);\n"
    "}\n";
 
+/* The compared lookups Direct3D bytecode has a form of: the implicit
+ * level, a constant level zero, a constant offset; one reference per
+ * lookup, the coordinate's last component */
+static const char fs_shadow_dx[] =
+   "#version 450\n"
+   "layout(set = 1, binding = 0) uniform sampler1DShadow h1;\n"
+   "layout(set = 1, binding = 1) uniform sampler2DShadow h2;\n"
+   "layout(set = 1, binding = 2) uniform sampler2DArrayShadow ha;\n"
+   "layout(set = 1, binding = 3) uniform samplerCubeShadow hc;\n"
+   "layout(location = 0) in vec4 uv;\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   float a = texture(h1, uv.xyz) + textureOffset(h1, uv.xyz, 1);\n"
+   "   float b = texture(h2, uv.xyz) + textureLod(h2, uv.xyz, 0.0)\n"
+   "           + textureOffset(h2, uv.xyz, ivec2(1, -1)) + textureLodOffset(h2, uv.xyz, 0.0, ivec2(1, 0));\n"
+   "   float c = texture(ha, uv) + textureOffset(ha, uv, ivec2(0, 1));\n"
+   "   float d = texture(hc, uv);\n"
+   "   ivec3 s = ivec3(textureSize(h2, 0), textureSize(h1, 0));\n"
+   "   col = vec4(a, b, c, d) + vec4(s, 0.0);\n"
+   "}\n";
+
 /* A vertex stage that redeclares its gl_PerVertex and asks, through
  * GL_EXT_spirv_intrinsics, for round-to-even arithmetic */
 static const char vs_pervertex[] =
@@ -1441,7 +1463,15 @@ int main(int argc, char **argv)
          { "wide_line", gs_wide_line, RSLC_STAGE_GEOMETRY, 2 },
          { "passthrough", gs_passthrough, RSLC_STAGE_GEOMETRY, 2 },
          { "layer_frag", fs_layer, RSLC_STAGE_FRAGMENT, 0 },
-         { "inline", fs_inline, RSLC_STAGE_FRAGMENT, 0 }
+         { "inline", fs_inline, RSLC_STAGE_FRAGMENT, 0 },
+         /* the other sampler shapes, the compared lookups, a
+          * multisampled texture read a sample at a time, a block member
+          * at its stated offset and the stencil reference */
+         { "shapes", fs_shapes, RSLC_STAGE_FRAGMENT, 0 },
+         { "shadow_dx", fs_shadow_dx, RSLC_STAGE_FRAGMENT, 0 },
+         { "fs_resolve_ms", fs_resolve_ms, RSLC_STAGE_FRAGMENT, 0 },
+         { "member_offset", fs_member_offset, RSLC_STAGE_FRAGMENT, 0 },
+         { "stencil_export", fs_stencil_export, RSLC_STAGE_FRAGMENT, 0 }
       };
       unsigned i;
       for (i = 0; i < sizeof(dx) / sizeof(dx[0]); i++)
@@ -1511,6 +1541,16 @@ int main(int argc, char **argv)
          CHECK(!compile(fs_subgroup, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
          /* a pixel stage reads the layer, never writes it */
          CHECK(!compile(fs_layer_write, RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
+         /* a compared lookup at a level, with a bias or with gradients,
+          * and a compared gather */
+         CHECK(!compile(fs_shadow, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "compared") != NULL);
+         /* the stencil reference is shader model 5's, an array of cube
+          * maps 4.1's */
+         CHECK(!compile(fs_stencil_export, RSLC_DST_DXBC, 41, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "shader model 5") != NULL);
+         CHECK(!compile(fs_shapes, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "shader model 4.1") != NULL);
          cur_stage = RSLC_STAGE_COMPUTE;
          CHECK(!compile(cs_decode, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));
          CHECK(strstr(err, "shader model 5") != NULL);
@@ -1521,8 +1561,8 @@ int main(int argc, char **argv)
     * SampledCubeArray 45, ImageQuery 50; the depth comparing ones'
     * OpImageSampleDref* 89 and 90, OpImageDrefGather 97), the builtins
     * redeclared, spirv_execution_mode, gl_PointCoord and a geometry
-    * stage's plain input arrays: SPIR-V only, every other destination
-    * refusing */
+    * stage's plain input arrays: SPIR-V only, every printed destination
+    * refusing (Direct3D bytecode takes the sampler shapes, above) */
    {
       static const struct { const char *name, *src; enum rslc_stage stage; } sp[] = {
          { "shapes", fs_shapes, RSLC_STAGE_FRAGMENT },
@@ -1585,10 +1625,11 @@ int main(int argc, char **argv)
          if (sp[i].src != gs_arrays)
          {
             CHECK(!compile(sp[i].src, RSLC_DST_GLSL, 450, &o, &r, err, sizeof(err)));
-            CHECK(strstr(err, "only the SPIR-V destination") != NULL);
+            CHECK(strstr(err, "only the SPIR-V") != NULL);
             CHECK(!compile(sp[i].src, RSLC_DST_HLSL, 50, &o, &r, err, sizeof(err)));
             CHECK(!compile(sp[i].src, RSLC_DST_MSL, 23, &o, &r, err, sizeof(err)));
-            CHECK(!compile(sp[i].src, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
+            if (sp[i].src != fs_shapes)
+               CHECK(!compile(sp[i].src, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
          }
       }
       cur_stage = RSLC_STAGE_GEOMETRY;
@@ -1774,7 +1815,8 @@ int main(int argc, char **argv)
       }
 
       /* A member that says its offset is placed there (68), the next
-       * ones after it (72, then the vec4 at 80); SPIR-V only */
+       * ones after it (72, then the vec4 at 80); SPIR-V and Direct3D
+       * bytecode only */
       cur_stage = RSLC_STAGE_FRAGMENT;
       memset(&r, 0, sizeof(r));
       CHECK(compile(fs_member_offset, RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
@@ -1804,7 +1846,8 @@ int main(int argc, char **argv)
       CHECK(strstr(err, "SPIR-V") != NULL);
 
       /* gl_FragStencilRefARB: StencilExportEXT (5013), its extension and
-       * StencilRefReplacingEXT (5027) on the entry point; SPIR-V only */
+       * StencilRefReplacingEXT (5027) on the entry point; SPIR-V and
+       * Direct3D bytecode only */
       memset(&r, 0, sizeof(r));
       CHECK(compile(fs_stencil_export, RSLC_DST_SPIRV, 0, &o, &r, err, sizeof(err)));
       if (err[0])

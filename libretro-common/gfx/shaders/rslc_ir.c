@@ -5756,6 +5756,13 @@ bool rslc_emit_dst(struct rslc_ctx *c, struct rslc_result *result)
       rslc_err(c, "only the SPIR-V destination takes ", c->prog.spirv_only, 0);
       return false;
    }
+   if (     c->prog.binary_only
+         && c->opts->dst != RSLC_DST_SPIRV && c->opts->dst != RSLC_DST_REFLECT
+         && c->opts->dst != RSLC_DST_DXBC)
+   {
+      rslc_err(c, "only the SPIR-V and Direct3D bytecode destinations take ", c->prog.binary_only, 0);
+      return false;
+   }
 #endif
    switch (c->opts->dst)
    {
