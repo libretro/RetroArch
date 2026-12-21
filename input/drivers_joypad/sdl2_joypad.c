@@ -491,21 +491,25 @@ static int16_t sdl2_joypad_state(
 
 static void sdl2_joypad_poll(void)
 {
-   SDL_Event event;
+   SDL_Event events[8];
+   int count, i;
 
    SDL_PumpEvents();
 
-   while (SDL_PeepEvents(&event, 1,
-            SDL_GETEVENT, SDL_JOYDEVICEADDED, SDL_JOYDEVICEREMOVED) > 0)
+   while ((count = SDL_PeepEvents(events, sizeof(events) / sizeof(events[0]),
+            SDL_GETEVENT, SDL_JOYDEVICEADDED, SDL_JOYDEVICEREMOVED)) > 0)
    {
-      switch (event.type)
+      for (i = 0; i < count; i++)
       {
-         case SDL_JOYDEVICEADDED:
-            sdl2_pad_connect(event.jdevice.which);
-            break;
-         case SDL_JOYDEVICEREMOVED:
-            sdl2_pad_disconnect(event.jdevice.which);
-            break;
+         switch (events[i].type)
+         {
+            case SDL_JOYDEVICEADDED:
+               sdl2_pad_connect(events[i].jdevice.which);
+               break;
+            case SDL_JOYDEVICEREMOVED:
+               sdl2_pad_disconnect(events[i].jdevice.which);
+               break;
+         }
       }
    }
 

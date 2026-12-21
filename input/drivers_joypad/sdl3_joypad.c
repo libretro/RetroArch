@@ -650,24 +650,28 @@ static int16_t sdl3_joypad_state(
 
 static void sdl3_joypad_poll(void)
 {
-   SDL_Event event;
+   SDL_Event events[8];
+   int count, i;
 
    /* Detects devices too: before the read, so the flush below can't
     * drop what it adds. */
    if (!sdl3_pump_input_events())
       SDL_UpdateGamepads();
 
-   while (SDL_PeepEvents(&event, 1, SDL_GETEVENT,
-            SDL_EVENT_JOYSTICK_ADDED, SDL_EVENT_JOYSTICK_REMOVED) > 0)
+   while ((count = SDL_PeepEvents(events, sizeof(events) / sizeof(events[0]),
+            SDL_GETEVENT, SDL_EVENT_JOYSTICK_ADDED, SDL_EVENT_JOYSTICK_REMOVED)) > 0)
    {
-      switch (event.type)
+      for (i = 0; i < count; i++)
       {
-         case SDL_EVENT_JOYSTICK_ADDED:
-            sdl3_joypad_connect(event.jdevice.which);
-            break;
-         case SDL_EVENT_JOYSTICK_REMOVED:
-            sdl3_joypad_disconnect(event.jdevice.which);
-            break;
+         switch (events[i].type)
+         {
+            case SDL_EVENT_JOYSTICK_ADDED:
+               sdl3_joypad_connect(events[i].jdevice.which);
+               break;
+            case SDL_EVENT_JOYSTICK_REMOVED:
+               sdl3_joypad_disconnect(events[i].jdevice.which);
+               break;
+         }
       }
    }
 
