@@ -3133,7 +3133,8 @@ static struct
 } menu_cbs_last;
 
 static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
-      const file_list_t *list, menu_file_list_cbs_t *cbs,
+      const file_list_t *list, enum msg_hash_enums enum_idx,
+      const rarch_setting_t *setting,
       const char *label, unsigned type, size_t idx)
 {
    const menu_file_list_cbs_t *b = &menu_cbs_last.bound;
@@ -3141,15 +3142,40 @@ static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
          || menu_cbs_last.idx + 1  != idx
          || menu_cbs_last.driver   != menu_driver_ctx
          || menu_cbs_last.type     != type
-         || b->enum_idx            != cbs->enum_idx
-         || b->setting             != cbs->setting
-         || (   cbs->enum_idx != MENU_ENUM_LABEL_PLAYLIST_ENTRY
+         || b->enum_idx            != enum_idx
+         || b->setting             != setting
+         || (   enum_idx != MENU_ENUM_LABEL_PLAYLIST_ENTRY
              && list->list[idx - 1].label != label
              && (   !list->list[idx - 1].label
                  || strcmp(list->list[idx - 1].label, label))))
       return false;
-   menu_cbs_last.idx = idx;
    return true;
+}
+
+/* Only unchecked dropdown rows may borrow the previous binding.
+ * Check before taking a pool block, without advancing the cache on
+ * allocation failure. Dropdown callers pass no explicit setting. */
+static menu_file_list_cbs_t *menu_cbs_shared_dropdown(
+      const struct menu_state *menu_st, const file_list_t *stack,
+      const file_list_t *list, const char *label,
+      enum msg_hash_enums enum_idx, unsigned type)
+{
+   menu_file_list_cbs_t *prev;
+   const char *parent;
+   if (!list->size || list->actiondata_free != menu_entries_cbs_free
+         || !stack || !stack->size
+         || menu_cbs_last.state != MENU_CBS_CACHE_READY)
+      return NULL;
+   prev = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
+   if (!prev || !prev->shared_dropdown)
+      return NULL;
+   parent = stack->list[stack->size - 1].label;
+   if (!parent || strcmp(menu_cbs_last.menu_lbl, parent)
+         || !menu_cbs_match(menu_st->driver_ctx, list, enum_idx,
+               enum_idx == MSG_UNKNOWN ? NULL : menu_setting_find_enum(enum_idx),
+               label, type, list->size))
+      return NULL;
+   return prev;
 }
 
 static void menu_cbs_copy_binding(menu_file_list_cbs_t *cbs)
@@ -3211,15 +3237,14 @@ static enum menu_cbs_parent menu_cbs_parent_type(const char *label, size_t len)
    return MENU_CBS_PARENT_OTHER;
 }
 
-/* Return true if the row took a reference to the previous binding. */
-static bool menu_cbs_init(
+static void menu_cbs_init(
       struct menu_state *menu_st,
       const menu_ctx_driver_t *menu_driver_ctx,
       file_list_t *list,
       menu_file_list_cbs_t *cbs,
       const char *path,
       const char *label,
-      unsigned type, size_t idx, bool share_dropdown)
+      unsigned type, size_t idx)
 {
    size_t menu_lbl_len;
    enum menu_cbs_parent parent;
@@ -3242,22 +3267,12 @@ static bool menu_cbs_init(
    same_parent = label && menu_lbl
          && menu_cbs_last.state == MENU_CBS_CACHE_READY
          && !strcmp(menu_cbs_last.menu_lbl, menu_lbl);
-   if (same_parent && menu_cbs_match(menu_driver_ctx, list, cbs, label, type, idx))
+   if (same_parent && menu_cbs_match(menu_driver_ctx, list,
+            cbs->enum_idx, cbs->setting, label, type, idx))
    {
-      if (share_dropdown)
-      {
-         menu_file_list_cbs_t *prev = (menu_file_list_cbs_t*)
-               list->list[idx - 1].actiondata;
-         if (prev && prev->shared_dropdown)
-         {
-            prev->data.dropdown_refs++;
-            list->list[idx].actiondata = prev;
-            mempool_free(&menu_cbs_pool, cbs);
-            return true;
-         }
-      }
+      menu_cbs_last.idx = idx;
       menu_cbs_copy_binding(cbs);
-      return false;
+      return;
    }
 
    /* A cache hit already filled every action. Clear recycled pool
@@ -3280,7 +3295,7 @@ static bool menu_cbs_init(
    cbs->action_get_value           = NULL;
 
    if (!label || !menu_lbl)
-      return false;
+      return;
 
    /* Keep the parent snapshot across rows, but do not expose the old
     * actions while binding a new row. */
@@ -3392,7 +3407,6 @@ static bool menu_cbs_init(
       menu_driver_ctx->bind_init(cbs, path, label, type, idx);
 
    menu_cbs_remember(menu_driver_ctx, list, cbs, type, idx);
-   return false;
 }
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -11634,6 +11648,7 @@ static bool menu_entries_append_internal(
       rarch_setting_t *setting, bool share_dropdown)
 {
    menu_ctx_list_t list_info;
+   menu_file_list_cbs_t *shared = NULL;
    size_t idx;
    const char *menu_path       = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
@@ -11647,7 +11662,9 @@ static bool menu_entries_append_internal(
       return (enum_idx != MSG_UNKNOWN || setting) &&
             file_list_append(list, path, label, type, 0, (size_t)enum_idx);
 
-   if (!(cbs = menu_cbs_alloc()))
+   if (share_dropdown)
+      shared = menu_cbs_shared_dropdown(menu_st, mlist, list, label, enum_idx, type);
+   if (!shared && !(cbs = menu_cbs_alloc()))
       return false;
 
    /* Bail out on a failed append rather than carrying on with
@@ -11659,13 +11676,16 @@ static bool menu_entries_append_internal(
             : file_list_append(list, path, label, type, directory_ptr,
                entry_idx)))
    {
-      mempool_free(&menu_cbs_pool, cbs);
+      if (cbs)
+         mempool_free(&menu_cbs_pool, cbs);
       return false;
    }
 
    if (mlist && mlist->size)
       menu_path          = mlist->list[mlist->size - 1].path;
    idx                   = list->size - 1;
+   if (shared)
+      menu_cbs_last.idx = idx;
 
    /* The menu path is handed to list_insert() by pointer rather than
     * copied.  It is the same string for every entry of a list, so the
@@ -11708,6 +11728,13 @@ static bool menu_entries_append_internal(
     * handed directly. */
    list->actiondata_free           = menu_entries_cbs_free;
 
+   if (shared)
+   {
+      shared->data.dropdown_refs++;
+      list->list[idx].actiondata = shared;
+      return true;
+   }
+
    cbs->enum_idx                   = enum_idx;
    cbs->checked                    = false;
    cbs->setting                    = setting;
@@ -11724,9 +11751,8 @@ static bool menu_entries_append_internal(
    }
 
    list->list[idx].actiondata      = cbs;
-   if (menu_cbs_init(menu_st, menu_st->driver_ctx,
-            list, cbs, path, label, type, idx, share_dropdown))
-      return true;
+   menu_cbs_init(menu_st, menu_st->driver_ctx,
+         list, cbs, path, label, type, idx);
 
    /* Option rows keep their value in the list entry. Only the
     * selected row needs a private checkmark after the build. */
@@ -11795,7 +11821,7 @@ void menu_entries_prepend(file_list_t *list,
 
    menu_cbs_init(menu_st,
          menu_st->driver_ctx,
-         list, cbs, path, label, type, idx, false);
+         list, cbs, path, label, type, idx);
 }
 
 void menu_entries_flush_stack(const char *needle, unsigned final_type)

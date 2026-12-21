@@ -36,6 +36,14 @@ static file_list_t settings_scan;
 static int menu_cbs_pool, value;
 static unsigned live, fail_cbs, fail_list, continued, owned_calls;
 static char *expected_owned;
+static menu_file_list_cbs_t *menu_cbs_shared_dropdown(
+      const struct menu_state *menu, const file_list_t *stack,
+      const file_list_t *list, const char *label, enum msg_hash_enums id,
+      unsigned type)
+{
+   assert(list->size);
+   return &value;
+}
 static menu_file_list_cbs_t *menu_cbs_alloc(void)
 { if (fail_cbs) return NULL; live++; return &value; }
 static void mempool_free(int *pool, void *p)
@@ -92,6 +100,16 @@ int main(void)
             mempool_free(&menu_cbs_pool, &value);
          }
       }
+   /* A matched dropdown needs no fresh block. Failure to append the
+    * row must leave the previous binding alone. */
+   list.size = 1;
+   fail_cbs = fail_list = 1;
+   continued = 0;
+   assert(!menu_entries_append_internal(&list,path,NULL,"l",MSG_UNKNOWN,0,0,0,NULL,true));
+   assert(!continued && !live && list.size == 1);
+   fail_list = 0;
+   assert(menu_entries_append_internal(&list,path,NULL,"l",MSG_UNKNOWN,0,0,0,NULL,true));
+   assert(continued == 1 && !live && list.size == 2);
    puts("PASS: menu append/owned append/prepend allocation failures and success controls");
    return 0;
 }
