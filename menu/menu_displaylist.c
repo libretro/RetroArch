@@ -21225,6 +21225,7 @@ static bool menu_displaylist_ctl_internal(
                               bool is_uint       = setting->type == ST_UINT;
                               bool has_repr      = setting->actions->repr != NULL;
                               bool keyboard      = is_uint && menu_displaylist_keyboard_index(setting);
+                              bool direct;
                               unsigned orig_uint = 0;
                               int32_t orig_value;
                               unsigned setting_type;
@@ -21237,6 +21238,10 @@ static bool menu_displaylist_ctl_internal(
                                     ? (int32_t)setting->max : (special || is_uint ? 9999 : 99999);
                               int32_t i_step = (int32_t)setting->step;
 
+                              /* Plain decimal callbacks only echo the value.
+                               * Keep unsigned filtering independent of formatting. */
+                              direct = !has_repr || (!keyboard && (!is_uint || i_min >= 0)
+                                    && menu_setting_plain_integer(setting));
                               if (i_step < 1)
                                  i_step = 1;
 
@@ -21341,19 +21346,25 @@ static bool menu_displaylist_ctl_internal(
                                              continue;
                                           len = menu_setting_keyboard_index_name(val, row, sizeof(val_s));
                                        }
-                                       setting_uint_set(setting, val);
                                     }
-                                    else
-                                       setting_int_set(setting, val);
 
-                                    if (!keyboard || val == orig_value)
-                                       len = setting->actions->repr(setting, row, sizeof(val_s));
+                                    if (direct)
+                                       label = menu_displaylist_lend_int(val_s + sizeof(val_s), val);
+                                    else
+                                    {
+                                       if (is_uint)
+                                          setting_uint_set(setting, val);
+                                       else
+                                          setting_int_set(setting, val);
+                                       if (!keyboard || val == orig_value)
+                                          len = setting->actions->repr(setting, row, sizeof(val_s));
+                                       menu_displaylist_lend_repr(row, len);
+                                       label = row;
+                                    }
                                     /* Pool overflow copies when a long range
                                      * exhausts the shared dropdown buffer. */
                                     if (row == val_s && !info->list->strings)
                                        file_list_set_strings(info->list, 0);
-                                    menu_displaylist_lend_repr(row, len);
-                                    label = row;
                                  }
 
                                  if (menu_entries_append(info->list, label, val_d_row,
@@ -21366,7 +21377,7 @@ static bool menu_displaylist_ctl_internal(
                                  }
                               }
 
-                              if (has_repr)
+                              if (!direct)
                               {
                                  if (is_uint)
                                     setting_uint_set(setting, orig_uint);

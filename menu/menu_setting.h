@@ -96,6 +96,8 @@ void menu_setting_entry_pending(void);
 
 unsigned menu_setting_latency_request(enum msg_hash_enums id, unsigned value);
 
+bool menu_setting_plain_integer(const rarch_setting_t *setting);
+
 size_t menu_setting_string_repr(rarch_setting_t *setting, char *s, size_t len);
 
 rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx);

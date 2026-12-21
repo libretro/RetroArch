@@ -1907,6 +1907,15 @@ static size_t setting_get_string_representation_int(
    return 0;
 }
 
+bool menu_setting_plain_integer(const rarch_setting_t *setting)
+{
+   if (setting->free_flags & (SD_FREE_FLAG_PACKED_HI | SD_FREE_FLAG_PACKED_LO))
+      return false;
+   return setting->actions->repr == (setting->type == ST_UINT
+         ? setting_get_string_representation_uint
+         : setting_get_string_representation_int);
+}
+
 static int setting_fraction_action_left_default(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
