@@ -138,7 +138,6 @@ static XINPUT_FEEDBACK     g_xinput_rumble_states[4];
 static XINPUT_VIBRATION    g_xinput_rumble_states[4];
 #endif
 static xinput_joypad_state g_xinput_states[4];
-static bool xinput_active_port[4] = {0};
 
 /* the rumble writer, shared with the hybrid driver */
 #include "xinput_rumble_writer.h"
@@ -334,9 +333,6 @@ static void *xinput_joypad_init(void *data)
       goto error;
 #endif
 
-   for (i = 0; i < 4; ++i)
-      xinput_active_port[i] = false;
-
    for (j = 0; j < MAX_USERS; j++)
    {
       const char *name = xinput_joypad_name(j);
@@ -354,13 +350,6 @@ static void *xinput_joypad_init(void *data)
                vid,
                pid);
       }
-   }
-
-   for (i = 0; i < MAX_USERS; ++i)
-   {
-      int xuser = pad_index_to_xuser_index(i);
-      if (xuser >= 0 && xuser < 4)
-         xinput_active_port[xuser] = true;
    }
 
 #ifdef __WINRT__
@@ -455,94 +444,55 @@ static int16_t xinput_joypad_state_func(
 
 static void xinput_joypad_poll(void)
 {
-   int i;
+   unsigned i;
+   unsigned probe_port = 4;
+   bool scan_all = false;
 #ifdef __WINRT__
-   bool has_active_ports = false;
+   scan_all = true;
+   /* UWP can expose its first controllers after startup. */
+   for (i = 0; i < 4; i++)
+      if (g_xinput_states[i].connected)
+         scan_all = false;
 #endif
 
-   /* Hotplugging detection: scanning one port at a time every few frames,
-    * to avoid polling overload and framerate drops. */
-   xinput_poll_counter++;
-   if (xinput_poll_counter >= 15)
+   /* Fold the rotating hotplug probe into the normal read. */
+   if (++xinput_poll_counter >= 15)
    {
-      xinput_poll_counter = 0;
-      if (!xinput_active_port[xinput_hotplug_index])
-      {
-         XINPUT_STATE tmp_state;
-         DWORD result = g_XInputGetStateEx(xinput_hotplug_index, &tmp_state);
-         if (result == ERROR_SUCCESS)
-         {
-            const char *name = xinput_joypad_name(xinput_hotplug_index);
-            int32_t vid = 0;
-            int32_t pid = 0;
-            input_autoconfigure_connect(
-                  name,
-                  NULL, NULL,
-                  xinput_joypad.ident,
-                  xinput_hotplug_index,
-                  vid,
-                  pid);
-
-            xinput_active_port[xinput_hotplug_index] = true;
-         }
-      }
+      xinput_poll_counter  = 0;
+      probe_port           = xinput_hotplug_index;
       xinput_hotplug_index = (xinput_hotplug_index + 1) % 4;
    }
 
-#ifdef __WINRT__
-   for (i = 0; i < 4; ++i)
-   {
-      if (xinput_active_port[i])
-         has_active_ports = true;
-   }
-#endif
-
-   for (i = 0; i < 4; ++i)
+   for (i = 0; i < 4; i++)
    {
       DWORD status;
       XINPUT_STATE tmp_xstate;
-      bool success, new_connected;
-      xinput_joypad_state *state;
-      /* On UWP, controllers may become available after initialization.
-       * If no ports are currently active, we need to poll all ports
-       * to catch any late arriving controllers. */
-#ifdef __WINRT__
-      if (!xinput_active_port[i] && has_active_ports)
-         continue;
-#else
-      if (!xinput_active_port[i])
-         continue;
-#endif
+      xinput_joypad_state *state = &g_xinput_states[i];
 
-      state          = &g_xinput_states[i];
-      status         = g_XInputGetStateEx(i, &tmp_xstate);
-      success        = status == ERROR_SUCCESS;
-      new_connected  = status != ERROR_DEVICE_NOT_CONNECTED;
+      if (!state->connected && i != probe_port && !scan_all)
+         continue;
 
-      if (success)
+      status = g_XInputGetStateEx(i, &tmp_xstate);
+      if (status == ERROR_SUCCESS)
+      {
          xinput_joypad_make_view(&state->view, &tmp_xstate.Gamepad);
-      else
+         if (!state->connected)
+         {
+            state->connected = true;
+            input_autoconfigure_connect(xinput_joypad_name(i),
+                  NULL, NULL, xinput_joypad.ident, i, 0, 0);
+         }
+      }
+      else if (state->connected)
+      {
          /* A transient error leaves the pad connected but unreadable. */
          memset(&state->view, 0, sizeof(state->view));
-
-      if (new_connected != state->connected)
-      {
-         /* Normally, dinput handles device insertion/removal for us, but
-          * since dinput is not available on UWP we have to do it ourselves */
-         /* Also note that on UWP, the controllers are not available on startup
-          * and are instead 'plugged in' a moment later because Microsoft reasons */
-         /* TODO: This may be bad for performance? */
-         if (new_connected)
+         if (status == ERROR_DEVICE_NOT_CONNECTED)
          {
-            /* This is kinda ugly, but it's the same thing that dinput does */
-            xinput_joypad_destroy();
-            xinput_joypad_init(NULL);
-            return;
+            const char *name = xinput_joypad_name(i);
+            state->connected = false;
+            input_autoconfigure_disconnect(i, name);
          }
-
-         state->connected = new_connected;
-         if (!success)
-            input_autoconfigure_disconnect(i, xinput_joypad_name(i));
       }
    }
 }
