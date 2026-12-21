@@ -7495,6 +7495,9 @@ static void ozone_draw_entries(
    size_t y                          = ozone->dimensions.header_height
          + ozone->dimensions.spacer_1px
          + ozone->dimensions.entry_padding_vertical;
+   size_t first_entry                = old_list || (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST)
+         ? 0 : entries_end;
+   size_t first_y                    = y;
    float sidebar_offset              = ozone->sidebar_offset;
    unsigned entry_width              = video_width
          - (unsigned)ozone->dimensions_sidebar_width
@@ -7626,6 +7629,12 @@ static void ozone_draw_entries(
          break;
       }
 
+      if (first_entry == entries_end)
+      {
+         first_entry = i;
+         first_y     = y;
+      }
+
       border_start_x = (unsigned)ozone->dimensions_sidebar_width + x_offset + entry_padding;
       border_start_y = y + scroll_y;
 
@@ -7737,13 +7746,14 @@ border_iterate:
             (1 - ozone->animations.cursor_alpha) * alpha,
             mymat);
 
-   /* Icons + text */
-   y = ozone->dimensions.header_height + ozone->dimensions.spacer_1px + ozone->dimensions.entry_padding_vertical;
-
+   /* Reuse the border pass's first visible row. Outgoing lists have
+    * a separate offset and empty playlists skip borders entirely. */
+   y = first_y;
    if (old_list)
       y += ozone->old_list_offset_y;
 
-   for (i = 0; i < entries_end; i++)
+   /* Icons + text */
+   for (i = first_entry; i < entries_end; i++)
    {
       char *rich_label             = ozone->draw_entry.rich_label;
       char *entry_value_ticker     = ozone->draw_entry.entry_value_ticker;
