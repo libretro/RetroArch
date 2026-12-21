@@ -2790,8 +2790,32 @@ def asset_paths(name):
     yield from trace(Image.open(files[name]))
 
 
-def straight_runs(path):
-    """Collapse exact grid segments without moving corners or backtracking."""
+def same_crossings(a, b, c):
+    """Can the two edges be joined without changing any sampled crossing?"""
+    if a[1] > c[1]:
+        a, c = c, a
+    if not a[1] <= b[1] <= c[1]:
+        return False
+
+    def crossing(p, q, y, width):
+        dy = q[1] - p[1]
+        x = p[0]*dy + (y-p[1])*(q[0]-p[0])
+        return (2*x + width*dy) // (2*width*dy)
+
+    # In 1/16-pixel units, gfx_mono_band rounds x to one unit on
+    # odd rows. menu_system_outline uses four or eight units at
+    # MENU_ART_SIZE 256 or 128. Check both resolutions independently.
+    for step, width in ((2, 1), (2, 4), (4, 8)):
+        first = a[1] + (step//2 - a[1]) % step
+        for y in range(first, c[1], step):
+            p, q = (a, b) if y < b[1] else (b, c)
+            if crossing(p, q, y, width) != crossing(a, c, y, width):
+                return False
+    return True
+
+
+def compact_path(path):
+    """Remove redundant vertices on all supported raster grids."""
     # Anchor the closed path at a corner so a straight run cannot
     # straddle the join. Even-odd fill is independent of winding.
     path = list(path)
@@ -2806,12 +2830,8 @@ def straight_runs(path):
     for x, y in path[top:] + path[:top+1]:
         if points and points[-1] == (x, y):
             continue
-        if len(points) >= 2:
-            ax, ay = points[-2]
-            bx, by = points[-1]
-            if ((bx-ax)*(y-by) == (by-ay)*(x-bx)
-                    and (bx-ax)*(x-bx) + (by-ay)*(y-by) > 0):
-                points.pop()
+        while len(points) >= 2 and same_crossings(points[-2], points[-1], (x, y)):
+            points.pop()
         points.append((x, y))
     # The rasterisers already close the last edge.
     if len(points) > 1 and points[-1] == points[0]:
@@ -2821,7 +2841,7 @@ def straight_runs(path):
 
 def add_asset(name):
     contours = tuple((x, y, i == 0) for path in asset_paths(name)
-                     for i, (x, y) in enumerate(straight_runs(path)))
+                     for i, (x, y) in enumerate(compact_path(path)))
     assert contours and len(contours) < 65536, name
     assert all(0 <= x <= 4096 and 0 <= y <= 4096 for x, y, _ in contours)
     if contours not in unique:
