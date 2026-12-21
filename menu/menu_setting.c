@@ -2122,7 +2122,7 @@ static size_t setting_get_string_representation_st_bool(rarch_setting_t *setting
 }
 
 /**
- * setting_get_string_representation_st_float:
+ * menu_setting_float_repr:
  * @setting            : pointer to setting
  * @s                  : string for the type to be represented on-screen as
  *                       a label.
@@ -2130,7 +2130,7 @@ static size_t setting_get_string_representation_st_bool(rarch_setting_t *setting
  *
  * Set a settings' label value. The setting is of type ST_FLOAT.
  **/
-static size_t setting_get_string_representation_st_float(rarch_setting_t *setting,
+size_t menu_setting_float_repr(rarch_setting_t *setting,
       char *s, size_t len)
 {
    if (setting)
@@ -2257,7 +2257,7 @@ static void setting_init_float(rarch_setting_t *row, const char *name,
       setting_fraction_action_left_default,
       setting_fraction_action_right_default,
       general_write_handler, general_read_handler,
-      setting_get_string_representation_st_float
+      menu_setting_float_repr
    };
 
    memset(row, 0, sizeof(*row));

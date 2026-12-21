@@ -21390,6 +21390,8 @@ static bool menu_displaylist_ctl_internal(
                            {
                               float i;
                               bool has_repr          = setting->actions->repr != NULL;
+                              const char *format = setting->actions->repr == menu_setting_float_repr
+                                    ? setting->aux.rounding_fraction : NULL;
                               char val_d[16];
                               const char *val_d_row;
                               float orig_value       = *setting->value.target.fraction;
@@ -21416,9 +21418,23 @@ static bool menu_displaylist_ctl_internal(
                                  {
                                     row = menu_displaylist_lend_room(
                                           &menu_displaylist_setting_lend, val_s, sizeof(val_s));
-                                    *setting->value.target.fraction = i;
-                                    menu_displaylist_lend_repr(row,
-                                          setting->actions->repr(setting, row, sizeof(val_s)));
+                                    if (format)
+                                    {
+                                       int len = snprintf(row, sizeof(val_s), format, i);
+                                       if (len < 0)
+                                       {
+                                          row[0] = 0;
+                                          len = 0;
+                                       }
+                                       menu_displaylist_lend_commit(&menu_displaylist_setting_lend,
+                                             row, (size_t)len < sizeof(val_s) ? (size_t)len : sizeof(val_s) - 1);
+                                    }
+                                    else
+                                    {
+                                       *setting->value.target.fraction = i;
+                                       menu_displaylist_lend_repr(row,
+                                             setting->actions->repr(setting, row, sizeof(val_s)));
+                                    }
                                  }
                                  else
                                     row = menu_displaylist_lend_float(val_s, i);
@@ -21441,7 +21457,7 @@ static bool menu_displaylist_ctl_internal(
                                  i = next;
                               }
 
-                              if (has_repr)
+                              if (has_repr && !format)
                                  *setting->value.target.fraction = orig_value;
                            }
                            break;
