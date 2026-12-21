@@ -173,6 +173,8 @@ int main(void)
       for (n = 0; n <= 100; n++)
       {
          check(in, n, 0, "length", tier);
+         /* A borrowed span can end at the last accessible float. */
+         check(in + (4096 - n), n, 1, "end of allocation", tier);
          if (n >= 2)
             check_in_place(in + 128, n, tier);
          check(in + 1 + (n % 7), n, 0, "offset", tier);

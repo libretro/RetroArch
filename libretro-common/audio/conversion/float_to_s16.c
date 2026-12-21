@@ -108,13 +108,9 @@ static AUDIO_NEON_TARGET void float_to_s16_add_neon(int16_t *dst,
       vst1q_s16(dst + i, vqaddq_s16(vld1q_s16(game + i), pcm));
    }
 }
-#endif
 
 static AUDIO_NEON_TARGET void float_to_s16_neon(int16_t *s, const float *in, size_t len)
 {
-#ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
-   convert_float_s16_asm(s, in, len);
-#else
    while (len >= 8)
    {
       vst1q_s16(s, float_to_s16_neon_eight(in));
@@ -122,20 +118,48 @@ static AUDIO_NEON_TARGET void float_to_s16_neon(int16_t *s, const float *in, siz
       s   += 8;
       len -= 8;
    }
-#endif
+   /* Read only complete groups within this span. A short commit may
+    * resume at an odd sample, so leave a lone value to the scalar rule. */
+   if (len >= 4)
+   {
+      vst1_s16(s, float_to_s16_neon_four(vld1q_f32(in)));
+      in += 4;
+      s += 4;
+      len -= 4;
+   }
+   if (len >= 2)
+   {
+      float32x2_t pair = vld1_f32(in);
+      int16x4_t pcm = float_to_s16_neon_four(vcombine_f32(pair, pair));
+      vst1_lane_s16(s, pcm, 0);
+      vst1_lane_s16(s + 1, pcm, 1);
+      in += 2;
+      s += 2;
+      len -= 2;
+   }
+   if (len)
+      *s = float_to_s16_sample(*in);
 }
+#endif
 
 AUDIO_SIMD_BASE void convert_float_to_s16(int16_t *s, const float *in, size_t len)
 {
+#ifdef HAVE_ARM_NEON_ASM_OPTIMIZATIONS
    if (float_to_s16_neon_enabled && len >= 8)
    {
       size_t count = len & ~(size_t)7;
-      float_to_s16_neon(s, in, count);
+      convert_float_s16_asm(s, in, count);
       s += count;
       in += count;
       len -= count;
    }
-
+#else
+   if (float_to_s16_neon_enabled && len >= 2)
+   {
+      float_to_s16_neon(s, in, len);
+      return;
+   }
+#endif
    float_to_s16_scalar(s, in, len);
 }
 
