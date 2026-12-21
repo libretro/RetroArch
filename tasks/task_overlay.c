@@ -478,7 +478,6 @@ static bool task_overlay_load_image_texture(
       overlay_loader_t *loader,
       struct overlay *overlay,
       struct texture_image *image,
-      const char *full_path,
       const char *rel_path,
       unsigned *pack_idx)
 {
@@ -489,7 +488,12 @@ static bool task_overlay_load_image_texture(
    {
       union string_list_elem_attr attr;
       overlay_anim_src_t anim;
+      char full_path[PATH_MAX_LENGTH];
       int png_probe = -1;
+
+      if (!overlay_resolve_path(full_path, loader->overlay_path,
+               rel_path, sizeof(full_path)))
+         return false;
 
       anim.data = NULL;
       anim.len  = 0;
@@ -626,14 +630,11 @@ static void task_overlay_load_desc_image(
    if (config_get_path(conf, overlay_desc_image_key,
             image_path, sizeof(image_path)))
    {
-      char path[PATH_MAX_LENGTH];
       /* The page array is allocated once, so the unique image list can
        * safely reference this slot for the lifetime of the pack. */
       struct texture_image *image = &overlay->load_images[overlay->load_images_size];
-      if (overlay_resolve_path(path, loader->overlay_path,
-               image_path, sizeof(path))
-            && task_overlay_load_image_texture(loader, overlay, image,
-               path, image_path, &desc->pack_image_index))
+      if (task_overlay_load_image_texture(loader, overlay, image,
+               image_path, &desc->pack_image_index))
       {
          desc->image_index = overlay->load_images_size - 1;
          if (OVERLAY_HAS_IMAGE(image))
@@ -1284,16 +1285,11 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
 
       if (has_background)
       {
-         char overlay_resolved_path[PATH_MAX_LENGTH];
-         overlay_resolved_path[0] = '\0';
-
-         if (!overlay_resolve_path(overlay_resolved_path, loader->overlay_path,
-                  tmp_str, sizeof(overlay_resolved_path))
-               || !task_overlay_load_image_texture(loader, overlay, texture_img,
-               overlay_resolved_path, tmp_str, NULL))
+         if (!task_overlay_load_image_texture(loader, overlay, texture_img,
+                  tmp_str, NULL))
          {
-            RARCH_ERR("[Overlay] Failed to load image: \"%s\".\n",
-                  *overlay_resolved_path ? overlay_resolved_path : tmp_str);
+            RARCH_ERR("[Overlay] Failed to load image \"%s\" for \"%s\".\n",
+                  tmp_str, loader->overlay_path);
             loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
             goto error;
          }
