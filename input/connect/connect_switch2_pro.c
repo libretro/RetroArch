@@ -31,6 +31,7 @@
 #include <stdlib.h>
 
 #include <boolean.h>
+#include <retro_atomic.h>
 #include <retro_miscellaneous.h>
 
 #include "joypad_connection.h"
@@ -56,10 +57,11 @@ struct hidpad_switch2_pro_data
    /* the sticks' reach either way, widened as they go further */
    int16_t reach_up[4];
    int16_t reach_down[4];
-   uint16_t motors[2];  /* strong, weak: what the core asked last */
+   retro_atomic_int_t requested[2]; /* strong, weak: written by the core */
+   uint16_t motors[2]; /* last encoded by the poll */
+   uint8_t rumble_report[SWITCH2_PRO_REPORT_LEN];
    uint8_t sequence;
    uint8_t since_sent;  /* reports since rumble last went */
-   bool motors_due;
    int16_t imu[6];      /* accel x y z, gyro x y z, as sent */
    uint32_t clock_first;
    uint8_t clock_count;
@@ -81,6 +83,8 @@ static void *hidpad_switch2_pro_init(void *data, uint32_t slot,
             calloc(1, sizeof(struct hidpad_switch2_pro_data))))
       return NULL;
 
+   retro_atomic_int_init(&device->requested[0], 0);
+   retro_atomic_int_init(&device->requested[1], 0);
    device->connection = connection;
    device->driver     = driver;
    device->slot       = slot;
@@ -203,26 +207,34 @@ static void hidpad_switch2_pro_send_rumble(
 {
    static const unsigned high_freq = 0x187;
    static const unsigned low_freq  = 0x112;
-   uint8_t r[SWITCH2_PRO_REPORT_LEN];
-   unsigned high = (unsigned)((uint32_t)device->motors[1]
-         * SWITCH2_PRO_RUMBLE_MAX / 0xffff);
-   unsigned low  = (unsigned)((uint32_t)device->motors[0]
-         * SWITCH2_PRO_RUMBLE_MAX / 0xffff);
+   uint8_t *r = device->rumble_report;
+   uint16_t strong = (uint16_t)retro_atomic_load_relaxed_int(
+         &device->requested[0]);
+   uint16_t weak = (uint16_t)retro_atomic_load_relaxed_int(
+         &device->requested[1]);
 
-   memset(r, 0, sizeof(r));
+   if (strong != device->motors[0] || weak != device->motors[1])
+   {
+      unsigned high = (unsigned)((uint32_t)weak * SWITCH2_PRO_RUMBLE_MAX / 0xffff);
+      unsigned low  = (unsigned)((uint32_t)strong * SWITCH2_PRO_RUMBLE_MAX / 0xffff);
+
+      device->motors[0] = strong;
+      device->motors[1] = weak;
+      r[2] = r[0x12] = (uint8_t)(high_freq & 0xff);
+      r[3] = r[0x13] = (uint8_t)(((high >> 4) & 0xfc) | ((high_freq >> 8) & 0x03));
+      r[4] = r[0x14] = (uint8_t)((high >> 12) | (low_freq << 4));
+      r[5] = r[0x15] = (uint8_t)((low & 0xc0) | ((low_freq >> 4) & 0x3f));
+      r[6] = r[0x16] = (uint8_t)(low >> 8);
+   }
+   else if (!strong && !weak)
+      return;
+
    r[0] = 0x02;
-   r[1] = (uint8_t)(0x50 | (device->sequence++ & 0x0f));
-   r[2] = (uint8_t)(high_freq & 0xff);
-   r[3] = (uint8_t)(((high >> 4) & 0xfc) | ((high_freq >> 8) & 0x03));
-   r[4] = (uint8_t)((high >> 12) | (low_freq << 4));
-   r[5] = (uint8_t)((low & 0xc0) | ((low_freq >> 4) & 0x3f));
-   r[6] = (uint8_t)(low >> 8);
-   memmove(r + 0x11, r + 1, 6);
-
+   r[1] = r[0x11] = (uint8_t)(0x50 | (device->sequence++ & 0x0f));
    if (device->driver && device->driver->send_control)
-      device->driver->send_control(device->connection, r, sizeof(r));
+      device->driver->send_control(device->connection, r,
+            sizeof(device->rumble_report));
    device->since_sent = 0;
-   device->motors_due = false;
 }
 
 static void hidpad_switch2_pro_packet_handler(void *data,
@@ -236,10 +248,9 @@ static void hidpad_switch2_pro_packet_handler(void *data,
    hidpad_switch2_pro_decode(device, packet);
    hidpad_switch2_pro_motion(device, packet);
 
-   if (device->since_sent < 0xff)
+   if (device->since_sent < SWITCH2_PRO_RUMBLE_HOLD)
       device->since_sent++;
-   if (     device->since_sent >= SWITCH2_PRO_RUMBLE_HOLD
-         && (device->motors_due || device->motors[0] || device->motors[1]))
+   if (device->since_sent >= SWITCH2_PRO_RUMBLE_HOLD)
       hidpad_switch2_pro_send_rumble(device);
 }
 
@@ -250,11 +261,8 @@ static void hidpad_switch2_pro_set_rumble(void *data,
       (struct hidpad_switch2_pro_data*)data;
    unsigned idx = (effect == RETRO_RUMBLE_STRONG) ? 0 : 1;
 
-   if (device && device->motors[idx] != strength)
-   {
-      device->motors[idx] = strength;
-      device->motors_due  = true;
-   }
+   if (device)
+      retro_atomic_store_relaxed_int(&device->requested[idx], strength);
 }
 
 static void hidpad_switch2_pro_get_buttons(void *data, input_bits_t *state)
