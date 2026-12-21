@@ -611,7 +611,8 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
       -3, MENU_TILES_SEARCH_BUTTON, MENU_TILES_CLEAR_BUTTON, MENU_TILES_SORT_BUTTON, -2
    };
    unsigned pos = st->input_state.pointer.pos;
-   unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
+   unsigned pd = st->driver_ctx->set_texture && !menu_tiles_touch_active()
+         ? disp_get_ptr()->framebuf_dims : dims;
    bool mouse = st->input_state.pointer.type == MENU_POINTER_MOUSE;
    bool down = tiles_press != -1 && !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED);
    int hit = -1, step = 0;
@@ -712,6 +713,13 @@ static size_t menu_tiles_last_start(const menu_tile_page_t *page)
 bool menu_tiles_grid_active(void)
 {
    return tiles.available && tiles.grid;
+}
+
+/* Touch uses the full UI resolution even on software menu drivers. */
+bool menu_tiles_touch_active(void)
+{
+   return menu_tiles_grid_active() &&
+         menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN;
 }
 
 bool menu_tiles_take_preview(gfx_thumbnail_t *dest, const char *path)
@@ -2581,7 +2589,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       menu_tiles_coast();
    if (tiles_press != -1)
    {
-      unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
+      unsigned pd = st->driver_ctx->set_texture && !menu_tiles_touch_active()
+         ? disp_get_ptr()->framebuf_dims : dims;
       unsigned pos = st->input_state.pointer.pos;
       /* Offscreen coordinates (often -1, -1) are not drag distances.
        * The driver also drops releases outside the menu bounds. */
@@ -2687,7 +2696,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
    {
       unsigned pos = st->input_state.pointer.pos;
-      unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
+      unsigned pd = st->driver_ctx->set_texture && !menu_tiles_touch_active()
+         ? disp_get_ptr()->framebuf_dims : dims;
       int result = 0;
       /* A selection change prevents restoring the old row, but the
        * new press still belongs to this folder's incoming layout. */

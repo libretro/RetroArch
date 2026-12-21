@@ -1801,10 +1801,9 @@ static void lane_tiles(const char *driver, const char *fixture)
          tiles_resize(VIDEO_SCALE_PACK(i & 1 ? 1080 : 2400, i & 1 ? 2400 : 1080));
          touch_at(-11000, 0);
          released = menu_tiles_scroll_position();
-         /* At 2400 pixels, Pix16's 240-line pointer framebuffer
-          * needs ten display pixels to guarantee a distinct sample. */
-         touch_at(-11000, -12 * 65535 / (i & 1 ? 2400 : 1080));
-         CHECK(menu_tiles_scroll_position() > released, "caught rotation drag %u stalled", i);
+         touch_at(-11000, -6 * 65535 / (i & 1 ? 2400 : 1080));
+         CHECK(abs((int)(menu_tiles_scroll_position() - released) - 6) <= 1,
+               "caught rotation drag %u lost precision", i);
          lift_touch();
       }
    }
@@ -2393,8 +2392,6 @@ static void lane_tiles(const char *driver, const char *fixture)
    touch_at(-11000, 19000);
    for (i = 1; i <= 18; i++)
    {
-      /* Pix16 rounds through its own pointer framebuffer. Compare the
-       * displacement from touch-down to avoid adding two rounding errors. */
       int expected = (int)i * 520 * 960 / 65535;
       touch_at(-11000, 19000 - (int)i * 520);
       if (i > 8)

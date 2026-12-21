@@ -1414,7 +1414,8 @@ static float menu_input_get_dpi(
           * menu may keep its old framebuffer shape after rotation, so
           * convert to pointer units just as for reported DPI below. */
          float fallback = MIN(VIDEO_SCALE_W(video_dims), height) * (96.0f / 720.0f);
-         if (height && menu->driver_ctx && menu->driver_ctx->set_texture)
+         if (height && menu->driver_ctx && menu->driver_ctx->set_texture
+               && !menu_tiles_touch_active())
             fallback *= (float)VIDEO_SCALE_H(p_disp->framebuf_dims) / height;
          return fallback;
       }
@@ -1441,7 +1442,7 @@ static float menu_input_get_dpi(
          && menu->driver_ctx->set_texture;
 
       /* Read framebuffer info? */
-      if (menu_has_fb)
+      if (menu_has_fb && !menu_tiles_touch_active())
       {
          unsigned fb_height         = VIDEO_SCALE_H(p_disp->framebuf_dims);
          /* Rationale for current 'DPI' determination method:
@@ -2483,6 +2484,7 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
     * for framebuffer-based menu drivers, like RGUI. */
    bool menu_has_fb                             =
          (menu && menu->driver_ctx && menu->driver_ctx->set_texture);
+   bool tiles_touch                             = menu_has_fb && menu_tiles_grid_active();
    /* With views the window's point is mapped here: the pointer
     * device's is in the core's packed frame. */
    int pointer_device                           =
@@ -2535,7 +2537,11 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
     * NOT be dependent on this */
    fb_width             = VIDEO_SCALE_W(p_disp->framebuf_dims);
    fb_height            = VIDEO_SCALE_H(p_disp->framebuf_dims);
-   if (window)
+   /* Keep the same pointer device, but avoid rounding both contacts
+    * through the low-resolution software framebuffer before Tiles. */
+   if (tiles_touch)
+      menu_has_fb = false;
+   if (window || (tiles_touch && !layout))
    {
       unsigned dims     = video_driver_get_ui_layer_dims(
             VIDEO_WINDOW_UI_MENU);
@@ -13219,8 +13225,7 @@ unsigned menu_event(
       if (multiple_touches && menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN &&
             (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
       {
-         unsigned dims = menu && menu->driver_ctx && menu->driver_ctx->set_texture
-               ? p_disp->framebuf_dims : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+         unsigned dims = video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
          menu_tiles_pinch(pointer_hw_state->pos, second_touch, dims);
          cancel_press = true;
       }
@@ -15263,7 +15268,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          {
             menu_ctx_pointer_t *point = (menu_ctx_pointer_t*)data;
             unsigned dims           = menu_st->driver_ctx
-               && menu_st->driver_ctx->set_texture
+               && menu_st->driver_ctx->set_texture && !menu_tiles_touch_active()
                ? disp_get_ptr()->framebuf_dims
                : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
             menu_pointer_outside_press = (unsigned)point->x >= VIDEO_SCALE_W(dims)
@@ -15290,7 +15295,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          {
             menu_ctx_pointer_t *point = (menu_ctx_pointer_t*)data;
             unsigned dims           = menu_st->driver_ctx
-               && menu_st->driver_ctx->set_texture
+               && menu_st->driver_ctx->set_texture && !menu_tiles_touch_active()
                ? disp_get_ptr()->framebuf_dims
                : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
             if (menu_pointer_outside_press)
