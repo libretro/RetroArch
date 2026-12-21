@@ -3573,20 +3573,18 @@ static void pix16_draw_tab_bar(pix16_t *pix, int active)
 }
 
 static void pix16_draw_title_bar(pix16_t *pix, const char *title,
-      uint16_t bg, uint16_t fg, bool clock)
+      uint16_t bg, uint16_t fg, bool scroll)
 {
    int x         = PIX16_SAFE;
    int y         = PIX16_SAFE;
    int w         = PIX16_FB_WIDTH - 2 * PIX16_SAFE;
-   size_t max_ch = (size_t)((w - 12 - (clock ? 48 : 0)) / PIX16_GLYPH_W);
+   size_t max_ch = (size_t)((w - 12) / PIX16_GLYPH_W);
 
    pix16_panel(pix, x, y, w, PIX16_BAR_H, bg);
    /* capitals as drawn, from the title itself */
    pix->text_upper = true;
-   pix16_text_fit(pix, x + 6, y + 5, title ? title : "", fg, max_ch);
+   pix16_text_ticker(pix, x + 6, y + 5, title ? title : "", fg, max_ch, scroll);
    pix->text_upper = false;
-   if (clock)
-      pix16_draw_clock(pix, x + w - 6, y + 5, fg);
 }
 
 static void pix16_draw_footer(pix16_t *pix, bool at_root)
@@ -7499,7 +7497,7 @@ static void pix16_j_tabs(pix16_t *pix, int active, int x, int y, int w, int h)
    }
 }
 
-static void pix16_j_title(pix16_t *pix, const char *title, bool clock,
+static void pix16_j_title(pix16_t *pix, const char *title, bool clock, bool scroll,
       int x, int y, int w, int h)
 {
    int ty        = y + (h - PIX16_GLYPH_H) / 2;
@@ -7507,8 +7505,8 @@ static void pix16_j_title(pix16_t *pix, const char *title, bool clock,
 
    pix16_window(pix, x, y, w, h);
    pix->text_upper = true;
-   pix16_text_fit(pix, x + 10, ty, title ? title : "",
-         pix->colors[PIX16_C_J_GOLD], max_ch);
+   pix16_text_ticker(pix, x + 10, ty, title ? title : "",
+         pix->colors[PIX16_C_J_GOLD], max_ch, scroll);
    pix->text_upper = false;
    if (clock)
       pix16_draw_clock(pix, x + w - 10, ty, pix->colors[PIX16_C_J_TEXT]);
@@ -8921,7 +8919,8 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
       int qw = w;   /* full width: long option names fit */
       pix16_fill(pix, 0, 0, PIX16_FB_WIDTH, PIX16_FB_HEIGHT,
             pix->colors[PIX16_C_SCRIM]);
-      pix16_j_title(pix, pix16_msg(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), false, x, y, qw, PIX16_J_BAR_H);
+      pix16_j_title(pix, pix16_msg(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS),
+            false, false, x, y, qw, PIX16_J_BAR_H);
       pix16_j_list(pix, x, list_y, qw, bottom - list_y, false);
       pix16_draw_guide_c(pix, x, x + w, guide_y, true);
       return;
@@ -8932,7 +8931,8 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
    if (at_root)
       pix16_j_tabs(pix, tab, x, y, w, PIX16_J_BAR_H);
    else
-      pix16_j_title(pix, pix->shown_title, true, x, y, w, PIX16_J_BAR_H);
+      pix16_j_title(pix, pix->shown_title, true, tab == PIX16_TAB_SETUP,
+            x, y, w, PIX16_J_BAR_H);
 
    if (at_root && pix->opt_back)
       pix16_j_about(pix, x, list_y, w, bottom - PIX16_J_HELP_H - 2 - list_y);
@@ -13516,7 +13516,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
             hl_bg = bg;
             hl_fg = fg;
          }
-         pix16_draw_title_bar(pix, pix->shown_title, bg, fg, false);
+         pix16_draw_title_bar(pix, pix->shown_title, bg, fg, tab == PIX16_TAB_SETUP);
       }
 
       if (systems)
