@@ -741,6 +741,30 @@ static void check_face_glyphs(ozone_handle_t *ozone)
    CHECK(quads == 4 && !batch.count, "quad-only footer draws the square in four runs");
    CHECK(!footer_width_calls, "face symbols skip text measurement");
    menu->legend_keyboard = true;
+   {
+      static const char *keys[] = {
+         "/", "Enter", "Bksp", "Left", "Right", "Up", "Down", "Space",
+         "Del", "PgUp", "PgDn", "RShift"
+      };
+      for (i = 0; i < ARRAY_SIZE(keys); i++)
+         CHECK(menu_button_draw(NULL, &display, &quads, ozone->fonts.footer.font,
+               keys[i], 10, 0, 40, 16, dims, 0xffffffff), "keycap span fallback");
+      CHECK(quads > 4 && !footer_width_calls, "keycaps skip font measurement");
+      ctx.mesh_draw = check_glyph_mesh;
+      ctx.draw = NULL;
+      for (i = 0; i < ARRAY_SIZE(keys); i++)
+      {
+         unsigned slot = batch.count;
+         CHECK(menu_button_draw(&batch, &display, NULL, ozone->fonts.footer.font,
+               keys[i], 10, 40 * i, 40, 40, dims, 0xffffffff)
+               && batch.glyphs[slot].id == MENU_SYMBOL_KEY_SLASH + i,
+               "keyboard shortcut selects its own keycap");
+      }
+      menu_button_batch_flush(&batch, &display, NULL, dims);
+      CHECK(!footer_width_calls && menu_key_symbol_id("Return") == MENU_SYMBOL_KEY_ENTER
+            && menu_key_symbol_id("Backspace") == MENU_SYMBOL_KEY_BACKSPACE,
+            "unified names share the same keycaps");
+   }
    footer_width_unit = 200;
    CHECK(!menu_button_draw(&batch, &display, NULL, ozone->fonts.footer.font,
          "X", 10, 0, 40, 40, dims, 0xffffffff) && !batch.count

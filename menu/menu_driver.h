@@ -1759,11 +1759,35 @@ enum menu_button_symbol
    MENU_SYMBOL_A,
    MENU_SYMBOL_B,
    MENU_SYMBOL_X,
-   MENU_SYMBOL_Y
+   MENU_SYMBOL_Y,
+   MENU_SYMBOL_KEY_SLASH,
+   MENU_SYMBOL_KEY_ENTER,
+   MENU_SYMBOL_KEY_BACKSPACE,
+   MENU_SYMBOL_KEY_LEFT,
+   MENU_SYMBOL_KEY_RIGHT,
+   MENU_SYMBOL_KEY_UP,
+   MENU_SYMBOL_KEY_DOWN,
+   MENU_SYMBOL_KEY_SPACE,
+   MENU_SYMBOL_KEY_DELETE,
+   MENU_SYMBOL_KEY_PGUP,
+   MENU_SYMBOL_KEY_PGDN,
+   MENU_SYMBOL_KEY_RSHIFT
 };
 
+enum menu_button_symbol menu_key_symbol_id(const char *label);
 enum menu_button_symbol menu_button_symbol_id(const char *label);
 const uint8_t *menu_button_pixels(enum menu_button_symbol id);
+
+/* Ten-pixel keycap for the software menus. The six-bit legend sits
+ * inside a clipped outline with a thicker bottom edge. */
+static INLINE unsigned menu_key_row(const uint8_t *pixels, unsigned row)
+{
+   if (!row || row == 9)
+      return 0x1fe;
+   if (row == 8)
+      return 0x3ff;
+   return 0x201 | (row >= 2 ? pixels[row - 2] << 2 : 0);
+}
 
 /* Shared face glyphs write directly into the display's vertex lend. */
 #define MENU_BUTTON_STROKE_VERTICES 18 /* Core and two antialiased edges */

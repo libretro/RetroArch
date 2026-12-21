@@ -15453,7 +15453,8 @@ static void ozone_draw_footer(
    float icon_padding                     = 8 * scale_factor;
    bool keyboard                          = menu_button_uses_keyboard(menu_st)
          && !menu_st->legend_pointer;
-   float legend_width                     = keyboard
+   /* Only unified bindings can need a wider text column. */
+   float legend_width                     = keyboard && config_get_ptr()->bools.menu_unified_controls
          ? MAX(icon_size, (float)ozone->footer_labels.key_width) : icon_size;
    float key_gap                          = keyboard ? 0.6f * icon_padding : 0.0f;
    float icon_padding_small               = icon_padding / 5 + key_gap;
@@ -15661,8 +15662,18 @@ draw_footer:
 
          /* Use the same actions as the overflow list. */
 #define OZONE_FOOTER_CONTROL(control, at) do { \
-   unsigned icon = ozone_button_icon(ozone, &batch, p_disp, userdata, icon_y, \
-         (control), video_dims, legend_width, (at), footer_text_y); \
+   unsigned icon; \
+   if (legend_width > icon_size) \
+   { \
+      const char *key = menu_button_label(control); \
+      float cell = menu_key_symbol_id(key) ? icon_size : legend_width; \
+      menu_button_draw(&batch, p_disp, userdata, ozone->fonts.footer.font, key, \
+            icon_y, (at) + (legend_width - cell) * 0.5f, footer_text_y, \
+            cell, video_dims, ozone->theme->text_rgba); \
+      break; \
+   } \
+   icon = ozone_button_icon(ozone, &batch, p_disp, userdata, icon_y, \
+         (control), video_dims, icon_size, (at), footer_text_y); \
    if (icon != OZONE_ENTRIES_ICONS_TEXTURE_LAST) \
       ozone_draw_icon(p_disp, userdata, video_dims, icon_size, icon_size, \
             icons_tex[icon], (at), icon_y, 0.0f, 1.0f, col, mymat); \

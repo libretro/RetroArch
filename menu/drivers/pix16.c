@@ -2093,6 +2093,19 @@ static void pix16_face_icon(pix16_t *pix, int x, int y,
       return;
    edge = pix->conv(0xFF0A0A14);
    body = pix->conv(0xFF3A3A48);
+   if (face >= MENU_SYMBOL_KEY_SLASH)
+   {
+      c = pix->conv(0xFFFFFFFF);
+      for (r = top; r < bottom; r++)
+      {
+         uint16_t *row = pix->fb + (size_t)(y + r - pix->fb_y) * pix->fb_stride;
+         unsigned bits = menu_key_row(g, r);
+         int inset = r == 0 || r == 9;
+         for (k = MAX(left, inset); k < MIN(right, 10 - inset); k++)
+            row[x + k - pix->fb_x] = (bits & (0x200u >> k)) ? c : edge;
+      }
+      return;
+   }
    if (family == MENU_BUTTONS_XBOX && face >= MENU_SYMBOL_A)
    {
       static const uint32_t xbox[] = {
@@ -2144,7 +2157,7 @@ static const char *pix16_select_name(const pix16_t *pix)
    if (pix->touch_guide)
       return "...";
    if (pix->guide.keys && !pix->guide.unified)
-      return narrow ? "RSFT" : "RSHIFT";
+      return NULL;
    name = pix16_button_label(pix, MENU_ACTION_INFO);
    if (narrow && string_is_equal_noncase(name, "SELECT"))
       return "SEL";
@@ -2163,17 +2176,6 @@ static bool pix16_guide_tight(const pix16_t *pix)
 #define PIX16_PILL_GAP(pix)  (pix16_guide_tight(pix) ? 2 : 3)
 #define PIX16_PAIR_GAP(pix)  (pix16_guide_tight(pix) ? 1 : 2)
 
-/* The menu's own keys for OK and back, used when no pad is
- * connected; shortened in the 4:3 layout */
-static const char *pix16_okback_key(bool ok)
-{
-   if (!ok && menu_input_dialog_get_display_kb())
-      return "ESC";   /* backspace deletes while typing */
-   if (pix16_fb_w < PIX16_WIDE_W)
-      return ok ? "ENTR" : "BK";
-   return ok ? "ENTER" : "BKSP";
-}
-
 static const char *pix16_face_text(const pix16_t *pix, bool ok,
       enum menu_button_symbol *face)
 {
@@ -2182,9 +2184,14 @@ static const char *pix16_face_text(const pix16_t *pix, bool ok,
    if (pix->touch_guide)
       return ok ? ">" : "<";
    if (pix->guide.keys && !pix->guide.unified)
-      return pix16_okback_key(ok);
+   {
+      if (!ok && menu_input_dialog_get_display_kb())
+         return "ESC"; /* Backspace deletes while typing. */
+      *face = ok ? MENU_SYMBOL_KEY_ENTER : MENU_SYMBOL_KEY_BACKSPACE;
+      return NULL;
+   }
    label = pix16_button_label(pix, action);
-   *face = pix->guide.keys ? MENU_SYMBOL_NONE : menu_button_symbol_id(label);
+   *face = pix->guide.keys ? menu_key_symbol_id(label) : menu_button_symbol_id(label);
    return *face == MENU_SYMBOL_NONE ? label : NULL;
 }
 
@@ -7007,8 +7014,14 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
             PIX16_HIT_ACTION, MENU_ACTION_OK);
       hx += save_w + 10;
       actions_x = hx;
-      hx += pix16_pill(pix, hx, hy, select_name,
-            pix16_text_w(select_name) + PIX16_PILL_PAD(pix), pill_bg, pill_fg) + 4;
+      if (select_name)
+         hx += pix16_pill(pix, hx, hy, select_name,
+               pix16_text_w(select_name) + PIX16_PILL_PAD(pix), pill_bg, pill_fg) + 4;
+      else
+      {
+         pix16_face_icon(pix, hx, hy, MENU_SYMBOL_KEY_RSHIFT, pix->buttons);
+         hx += 14;
+      }
       if (x + w - 8 > hx)
       {
          const char *actions = pix16_msg(MSG_PIX16_ORDER_ACTIONS);
@@ -8045,8 +8058,6 @@ static int pix16_pill(pix16_t *pix, int x, int y, const char *text,
 static int pix16_guide_item_width(pix16_t *pix, pix16_guide_item_t *it,
       pix16_button_t *right)
 {
-   bool keys;
-   bool narrow = pix16_fb_w < PIX16_WIDE_W;
    int pad = PIX16_PILL_PAD(pix);
    int w;
    it->label_w = pix16_text_w(it->label);
@@ -8065,19 +8076,30 @@ static int pix16_guide_item_width(pix16_t *pix, pix16_guide_item_t *it,
       pix16_measure_face(pix, it->key == 'A', &it->button);
       return w + it->button.width;
    }
-   keys = pix->guide.keys && !pix->guide.unified;
+   if (pix->guide.keys && !pix->guide.unified)
+   {
+      it->button.text  = NULL;
+      it->button.width = 10;
+      it->button.face  = MENU_SYMBOL_KEY_SPACE;
+      if (it->key == 'L')
+      {
+         it->button.face = MENU_SYMBOL_KEY_PGUP;
+         right->text     = NULL;
+         right->face     = MENU_SYMBOL_KEY_PGDN;
+         right->width    = 10;
+         w += right->width + PIX16_PAIR_GAP(pix);
+      }
+      return w + it->button.width + PIX16_PILL_GAP(pix);
+   }
    if (it->key == 'L')
    {
-      it->button.text = keys ? (narrow ? "PGU" : "PGUP")
-            : pix16_button_label(pix, MENU_ACTION_SCROLL_UP);
-      right->text = keys ? (narrow ? "PGD" : "PGDN")
-            : pix16_button_label(pix, MENU_ACTION_SCROLL_DOWN);
+      it->button.text = pix16_button_label(pix, MENU_ACTION_SCROLL_UP);
+      right->text = pix16_button_label(pix, MENU_ACTION_SCROLL_DOWN);
       right->width = pix16_text_w(right->text) + pad;
       w += right->width + PIX16_PAIR_GAP(pix);
    }
    else
-      it->button.text = keys ? (narrow ? "SPC" : "SPACE")
-            : pix16_button_label(pix, MENU_ACTION_START);
+      it->button.text = pix16_button_label(pix, MENU_ACTION_START);
    it->button.width = pix16_text_w(it->button.text) + pad;
    return w + it->button.width + PIX16_PILL_GAP(pix);
 }
@@ -8125,6 +8147,15 @@ static size_t pix16_guide_fit(pix16_t *pix, pix16_guide_t *guide,
    return count;
 }
 
+static int pix16_guide_button(pix16_t *pix, int x, int y,
+      const pix16_button_t *button, uint16_t bg, uint16_t fg)
+{
+   if (button->text)
+      return pix16_pill(pix, x, y, button->text, button->width, bg, fg);
+   pix16_face_icon(pix, x, y, button->face, pix->buttons);
+   return button->width;
+}
+
 static int pix16_draw_guide_items(pix16_t *pix, int x, int y, bool jrpg,
       const pix16_guide_t *guide, size_t first, size_t n)
 {
@@ -8150,18 +8181,15 @@ static int pix16_draw_guide_items(pix16_t *pix, int x, int y, bool jrpg,
                x += pix16_okback(pix, x, y, g[k].key == 'A', jrpg, &g[k].button);
                break;
             case 'L':
-               w = pix16_pill(pix, x, y, g[k].button.text, g[k].button.width,
-                     lr_bg, lr_fg);
+               w = pix16_guide_button(pix, x, y, &g[k].button, lr_bg, lr_fg);
                pix16_hit_add(pix, x, y - 1, w, 13, PIX16_HIT_ACTION, MENU_ACTION_SCROLL_UP);
                x += w + PIX16_PAIR_GAP(pix);
-               w = pix16_pill(pix, x, y, guide->shoulder_r.text,
-                     guide->shoulder_r.width, lr_bg, lr_fg);
+               w = pix16_guide_button(pix, x, y, &guide->shoulder_r, lr_bg, lr_fg);
                pix16_hit_add(pix, x, y - 1, w, 13, PIX16_HIT_ACTION, MENU_ACTION_SCROLL_DOWN);
                x += w + PIX16_PILL_GAP(pix);
                break;
             case 'S':
-               x += pix16_pill(pix, x, y, g[k].button.text, g[k].button.width,
-                     lr_bg, lr_fg) + PIX16_PILL_GAP(pix);
+               x += pix16_guide_button(pix, x, y, &g[k].button, lr_bg, lr_fg) + PIX16_PILL_GAP(pix);
                break;
          }
          pix->text_shadow = jrpg;

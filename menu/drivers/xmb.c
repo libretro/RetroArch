@@ -1656,7 +1656,7 @@ static bool xmb_legend_is_text(const char *key)
    if (string_is_empty(key))
       return false;
    if (menu_button_uses_keyboard(menu_state_get_ptr()))
-      return true;
+      return menu_key_symbol_id(key) == MENU_SYMBOL_NONE;
    for (direction = MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_UP;
          direction <= MENU_ENUM_LABEL_VALUE_INPUT_JOYPAD_RIGHT; direction++)
       if (key == msg_hash_to_str((enum msg_hash_enums)direction))
@@ -10569,8 +10569,8 @@ XMB_NOINLINE static void xmb_draw_options_hint(xmb_handle_t *xmb,
       return;
    label = msg_hash_to_str(MSG_OZONE_CONFIRM_OPTIONS);
    button = menu_button_label(MENU_ACTION_SEARCH);
-   symbol = button && !menu_button_uses_keyboard(menu_state_get_ptr())
-         ? menu_button_symbol_id(button) : MENU_SYMBOL_NONE;
+   symbol = menu_button_uses_keyboard(menu_state_get_ptr())
+         ? menu_key_symbol_id(button) : menu_button_symbol_id(button);
    hint.glyph.size = MAX(8.0f, xmb->font_size * scale * 0.72f);
    span = symbol != MENU_SYMBOL_NONE ? hint.glyph.size : string_is_empty(button) ? 0
          : font_driver_get_message_width(xmb->font, button, strlen(button), scale);

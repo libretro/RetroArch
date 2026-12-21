@@ -5636,10 +5636,11 @@ static void rgui_render_messagebox(
           * legend, but each caption has its own space limit. */
          if (b < 2)
          {
+            bool keys = menu_button_uses_keyboard(menu_st);
             key = menu_dialog_legend(buttons.icon[b]);
-            pixels = key && !menu_button_uses_keyboard(menu_st)
-                  ? menu_button_pixels(menu_button_symbol_id(key)) : NULL;
-            extra = pixels ? 6 + stride
+            pixels = key ? menu_button_pixels(keys
+                  ? menu_key_symbol_id(key) : menu_button_symbol_id(key)) : NULL;
+            extra = pixels ? (keys ? 10 : 6) + stride
                   : string_is_empty(key) ? 0 : ((int)utf8len(key) + 1) * stride;
          }
          button_pixels[b] = pixels;
@@ -5835,7 +5836,23 @@ static void rgui_render_messagebox(
             if (key_width[b])
             {
                uint16_t color = lit ? rgui->colors.hover_color : rgui->colors.normal_color;
-               if (button_pixels[b])
+               if (button_pixels[b] && menu_button_uses_keyboard(menu_st))
+               {
+                  int top = cursor_y + (cursor_h - 10) / 2;
+                  int row, col;
+                  for (row = 0; row < 10; row++)
+                  {
+                     unsigned bits = menu_key_row(button_pixels[b], row);
+                     if ((unsigned)(top + row) >= fb_height)
+                        continue;
+                     for (col = 0; col < 10; col++)
+                        if ((bits & (0x200u >> col))
+                              && (unsigned)(label_x + col) < fb_width)
+                           frame_buf_data[(top + row) * rgui->frame_buf.stride
+                                 + (label_x + col)] = color;
+                  }
+               }
+               else if (button_pixels[b])
                {
                   int top = cursor_y + (cursor_h - 6) / 2;
                   int row, col;

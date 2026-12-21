@@ -19668,6 +19668,72 @@ enum menu_button_symbol menu_button_symbol_id(const char *label)
    return MENU_SYMBOL_NONE;
 }
 
+/* Match both the menu shortcuts and unified keyboard binding names.
+ * Keep this separate from pad labels (notably A, B, X and Y). */
+enum menu_button_symbol menu_key_symbol_id(const char *label)
+{
+   if (string_is_empty(label))
+      return MENU_SYMBOL_NONE;
+   switch (*label)
+   {
+      case '/':
+         if (!label[1])
+            return MENU_SYMBOL_KEY_SLASH;
+         break;
+      case 'E':
+         if (string_is_equal(label, "Enter"))
+            return MENU_SYMBOL_KEY_ENTER;
+         break;
+      case 'R':
+         if (string_is_equal(label, "Return"))
+            return MENU_SYMBOL_KEY_ENTER;
+         if (string_is_equal(label, "Right"))
+            return MENU_SYMBOL_KEY_RIGHT;
+         if (string_is_equal(label, "RShift"))
+            return MENU_SYMBOL_KEY_RSHIFT;
+         if (string_is_equal(label, "Right Shift"))
+            return MENU_SYMBOL_KEY_RSHIFT;
+         break;
+      case 'B':
+         if (string_is_equal(label, "Bksp"))
+            return MENU_SYMBOL_KEY_BACKSPACE;
+         if (string_is_equal(label, "Backspace"))
+            return MENU_SYMBOL_KEY_BACKSPACE;
+         break;
+      case 'L':
+         if (string_is_equal(label, "Left"))
+            return MENU_SYMBOL_KEY_LEFT;
+         break;
+      case 'U':
+         if (string_is_equal(label, "Up"))
+            return MENU_SYMBOL_KEY_UP;
+         break;
+      case 'D':
+         if (string_is_equal(label, "Down"))
+            return MENU_SYMBOL_KEY_DOWN;
+         if (string_is_equal(label, "Del"))
+            return MENU_SYMBOL_KEY_DELETE;
+         if (string_is_equal(label, "Delete"))
+            return MENU_SYMBOL_KEY_DELETE;
+         break;
+      case 'S':
+         if (string_is_equal(label, "Space"))
+            return MENU_SYMBOL_KEY_SPACE;
+         break;
+      case 'P':
+         if (string_is_equal(label, "PgUp"))
+            return MENU_SYMBOL_KEY_PGUP;
+         if (string_is_equal(label, "Page Up"))
+            return MENU_SYMBOL_KEY_PGUP;
+         if (string_is_equal(label, "PgDn"))
+            return MENU_SYMBOL_KEY_PGDN;
+         if (string_is_equal(label, "Page Down"))
+            return MENU_SYMBOL_KEY_PGDN;
+         break;
+   }
+   return MENU_SYMBOL_NONE;
+}
+
 /* Six-pixel masks for direct framebuffer drawing, in symbol order. */
 const uint8_t *menu_button_pixels(enum menu_button_symbol id)
 {
@@ -19679,9 +19745,21 @@ const uint8_t *menu_button_pixels(enum menu_button_symbol id)
       { 0x0C, 0x12, 0x12, 0x1E, 0x12, 0x12 },
       { 0x1C, 0x12, 0x1C, 0x12, 0x12, 0x1C },
       { 0x21, 0x12, 0x0C, 0x0C, 0x12, 0x21 },
-      { 0x21, 0x12, 0x0C, 0x0C, 0x0C, 0x0C }
+      { 0x21, 0x12, 0x0C, 0x0C, 0x0C, 0x0C },
+      { 0x03, 0x06, 0x0C, 0x0C, 0x18, 0x30 },
+      { 0x01, 0x09, 0x11, 0x3F, 0x10, 0x08 },
+      { 0x0F, 0x11, 0x25, 0x25, 0x11, 0x0F },
+      { 0x00, 0x08, 0x10, 0x3F, 0x10, 0x08 },
+      { 0x00, 0x04, 0x02, 0x3F, 0x02, 0x04 },
+      { 0x0C, 0x1E, 0x2D, 0x0C, 0x0C, 0x0C },
+      { 0x0C, 0x0C, 0x0C, 0x2D, 0x1E, 0x0C },
+      { 0x00, 0x00, 0x00, 0x21, 0x3F, 0x00 },
+      { 0x3C, 0x22, 0x29, 0x29, 0x22, 0x3C },
+      { 0x3F, 0x00, 0x0C, 0x1E, 0x2D, 0x0C },
+      { 0x0C, 0x2D, 0x1E, 0x0C, 0x00, 0x3F },
+      { 0x00, 0x08, 0x1C, 0x3E, 0x14, 0x17 }
    };
-   return id > MENU_SYMBOL_NONE && id <= MENU_SYMBOL_Y ? pixels[id - 1] : NULL;
+   return id > MENU_SYMBOL_NONE && id <= MENU_SYMBOL_KEY_RSHIFT ? pixels[id - 1] : NULL;
 }
 
 /* Precomputed at 7.5 degree intervals to keep subpixel precision. */
@@ -19735,6 +19813,23 @@ static const float menu_button_ring[][8] = {
    { 62.94f, 1.70f, 56.53f, 0.43f, 60.35f, 11.36f, 55.22f, 10.34f },
    { 56.53f, 0.43f, 50, 0, 55.22f, 10.34f, 50, 10 }
 };
+
+static const float menu_key_frame[][8] = {
+   { 11, 0, 11, 7, 89, 0, 89, 7 },
+   { 89, 0, 100, 11, 89, 7, 93, 11 },
+   { 93, 11, 93, 86, 100, 11, 100, 86 },
+   { 100, 86, 89, 97, 93, 82, 89, 86 },
+   { 11, 86, 11, 97, 89, 86, 89, 97 },
+   { 11, 97, 0, 86, 11, 86, 7, 82 },
+   { 0, 11, 0, 86, 7, 11, 7, 86 },
+   { 0, 11, 11, 0, 7, 11, 11, 7 }
+};
+
+static INLINE unsigned menu_button_outline(unsigned id)
+{
+   return id >= MENU_SYMBOL_KEY_SLASH ? ARRAY_SIZE(menu_key_frame)
+         : id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
+}
 
 /* Each stroke is a quad, in hundredths of the button size. The short
  * arms overlap the diagonal slightly to cover its antialiased edge. */
@@ -19804,6 +19899,81 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
       { 55, 52, 55, 75, 45, 52, 45, 75 }
    };
 
+   static const float key_slash[][8] = {
+      { 56, 21, 32, 71, 68, 21, 44, 71 }
+   };
+   static const float key_enter[][8] = {
+      { 20, 54, 39, 35, 34, 54, 46, 42 },
+      { 20, 54, 39, 73, 34, 54, 46, 66 },
+      { 31, 49, 31, 59, 78, 49, 78, 59 },
+      { 68, 22, 68, 49, 78, 22, 78, 49 }
+   };
+   static const float key_backspace[][8] = {
+      { 16, 46, 36, 23, 27, 46, 40, 31 },
+      { 16, 46, 36, 69, 27, 46, 40, 61 },
+      { 36, 23, 36, 31, 83, 23, 83, 31 },
+      { 36, 61, 36, 69, 83, 61, 83, 69 },
+      { 75, 31, 75, 61, 83, 31, 83, 61 },
+      { 42, 39, 61, 58, 48, 34, 67, 53 },
+      { 61, 34, 42, 53, 67, 39, 48, 58 }
+   };
+   static const float key_left[][8] = {
+      { 21, 46, 43, 24, 35, 46, 50, 31 },
+      { 21, 46, 43, 68, 35, 46, 50, 61 },
+      { 32, 41, 32, 51, 79, 41, 79, 51 }
+   };
+   static const float key_right[][8] = {
+      { 79, 46, 57, 24, 65, 46, 50, 31 },
+      { 79, 46, 57, 68, 65, 46, 50, 61 },
+      { 68, 41, 68, 51, 21, 41, 21, 51 }
+   };
+   static const float key_up[][8] = {
+      { 50, 18, 27, 41, 50, 32, 34, 48 },
+      { 50, 18, 73, 41, 50, 32, 66, 48 },
+      { 45, 28, 45, 73, 55, 28, 55, 73 }
+   };
+   static const float key_down[][8] = {
+      { 50, 74, 27, 51, 50, 60, 34, 44 },
+      { 50, 74, 73, 51, 50, 60, 66, 44 },
+      { 45, 64, 45, 19, 55, 64, 55, 19 }
+   };
+   static const float key_space[][8] = {
+      { 21, 42, 21, 62, 31, 42, 31, 62 },
+      { 31, 52, 31, 62, 69, 52, 69, 62 },
+      { 69, 42, 69, 62, 79, 42, 79, 62 }
+   };
+   static const float key_delete[][8] = {
+      { 84, 46, 64, 23, 73, 46, 60, 31 },
+      { 84, 46, 64, 69, 73, 46, 60, 61 },
+      { 64, 23, 64, 31, 17, 23, 17, 31 },
+      { 64, 61, 64, 69, 17, 61, 17, 69 },
+      { 25, 31, 25, 61, 17, 31, 17, 61 },
+      { 58, 39, 39, 58, 52, 34, 33, 53 },
+      { 39, 34, 58, 53, 33, 39, 52, 58 }
+   };
+   static const float key_pgup[][8] = {
+      { 26, 18, 26, 26, 74, 18, 74, 26 },
+      { 50, 31, 30, 51, 50, 45, 37, 58 },
+      { 50, 31, 70, 51, 50, 45, 63, 58 },
+      { 45, 42, 45, 74, 55, 42, 55, 74 }
+   };
+   static const float key_pgdn[][8] = {
+      { 26, 74, 26, 66, 74, 74, 74, 66 },
+      { 50, 61, 30, 41, 50, 47, 37, 34 },
+      { 50, 61, 70, 41, 50, 47, 63, 34 },
+      { 45, 50, 45, 18, 55, 50, 55, 18 }
+   };
+   static const float key_rshift[][8] = {
+      { 34, 23, 15, 44, 34, 37, 22, 51 },
+      { 34, 23, 53, 44, 34, 37, 46, 51 },
+      { 29, 34, 29, 68, 39, 34, 39, 68 },
+      { 59, 34, 59, 68, 66, 34, 66, 68 },
+      { 66, 34, 66, 41, 79, 34, 79, 41 },
+      { 75, 41, 75, 54, 82, 41, 82, 54 },
+      { 66, 49, 66, 56, 78, 49, 78, 56 },
+      { 65, 55, 74, 68, 73, 55, 83, 68 }
+   };
+
    static const menu_button_shape_t shapes[] = {
       { NULL, 0 },
       { menu_button_ring, ARRAY_SIZE(menu_button_ring) },
@@ -19813,7 +19983,19 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
       { a, ARRAY_SIZE(a) },
       { b, ARRAY_SIZE(b) },
       { x, ARRAY_SIZE(x) },
-      { y, ARRAY_SIZE(y) }
+      { y, ARRAY_SIZE(y) },
+      { key_slash, ARRAY_SIZE(key_slash) },
+      { key_enter, ARRAY_SIZE(key_enter) },
+      { key_backspace, ARRAY_SIZE(key_backspace) },
+      { key_left, ARRAY_SIZE(key_left) },
+      { key_right, ARRAY_SIZE(key_right) },
+      { key_up, ARRAY_SIZE(key_up) },
+      { key_down, ARRAY_SIZE(key_down) },
+      { key_space, ARRAY_SIZE(key_space) },
+      { key_delete, ARRAY_SIZE(key_delete) },
+      { key_pgup, ARRAY_SIZE(key_pgup) },
+      { key_pgdn, ARRAY_SIZE(key_pgdn) },
+      { key_rshift, ARRAY_SIZE(key_rshift) }
    };
    return &shapes[id];
 }
@@ -19821,27 +20003,31 @@ static INLINE const menu_button_shape_t *menu_button_shape(unsigned id)
 #define MENU_BUTTON_SIZE 120
 #define MENU_BUTTON_GRID (MENU_BUTTON_SIZE * 4)
 #define MENU_BUTTON_MASK_SIDE (MENU_BUTTON_GRID / 2)
-static gfx_surface_t *menu_button_cache[MENU_SYMBOL_Y + 1][3];
+static gfx_surface_t *menu_button_cache[MENU_SYMBOL_KEY_RSHIFT + 1][3];
 
 /* Fill the union of the strokes so overlapping joins stay opaque. */
 static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
 {
    const menu_button_shape_t *shape = menu_button_shape(id);
-   unsigned ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
+   const float (*outline)[8] = id >= MENU_SYMBOL_KEY_SLASH ? menu_key_frame : menu_button_ring;
+   unsigned ring = menu_button_outline(id);
    unsigned i;
-   memset(mask, 0, MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE);
+   unsigned side = id >= MENU_SYMBOL_KEY_SLASH
+         ? MENU_BUTTON_MASK_SIDE / 2 : MENU_BUTTON_MASK_SIDE;
+   unsigned grid = side * 2;
+   memset(mask, 0, side * side);
    for (i = 0; i < ring + shape->count; i++)
    {
-      const float *q = i < ring ? menu_button_ring[i] : shape->quads[i - ring];
+      const float *q = i < ring ? outline[i] : shape->quads[i - ring];
       static const unsigned order[] = {0, 2, 6, 4, 0};
       float low = MIN(MIN(q[1], q[3]), MIN(q[5], q[7]));
       float high = MAX(MAX(q[1], q[3]), MAX(q[5], q[7]));
-      unsigned first = (unsigned)(low * (MENU_BUTTON_GRID / 100.0f));
-      unsigned last = (unsigned)(high * (MENU_BUTTON_GRID / 100.0f));
+      unsigned first = (unsigned)(low * (grid / 100.0f));
+      unsigned last = (unsigned)(high * (grid / 100.0f));
       unsigned y;
-      for (y = first; y <= last && y < MENU_BUTTON_GRID; y++)
+      for (y = first; y <= last && y < grid; y++)
       {
-         float scan = (y + 0.5f) * (100.0f / MENU_BUTTON_GRID);
+         float scan = (y + 0.5f) * (100.0f / grid);
          float left = 100, right = 0;
          unsigned j;
          for (j = 0; j < 4; j++)
@@ -19857,9 +20043,9 @@ static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
          }
          if (right > left)
          {
-            unsigned start = (unsigned)(left * (MENU_BUTTON_GRID / 100.0f) + 0.5f);
-            unsigned end = (unsigned)(right * (MENU_BUTTON_GRID / 100.0f) + 0.5f);
-            uint8_t *row = mask + (y / 2) * MENU_BUTTON_MASK_SIDE;
+            unsigned start = (unsigned)(left * (grid / 100.0f) + 0.5f);
+            unsigned end = (unsigned)(right * (grid / 100.0f) + 0.5f);
+            uint8_t *row = mask + (y / 2) * side;
             unsigned shift = (y & 1) * 2;
             unsigned col;
             if (start == end)
@@ -19884,7 +20070,7 @@ static void menu_button_mask(uint8_t *mask, enum menu_button_symbol id)
          0, 64, 64, 128, 64, 128, 128, 191,
          64, 128, 128, 191, 128, 191, 191, 255
       };
-      for (i = 0; i < MENU_BUTTON_MASK_SIDE * MENU_BUTTON_MASK_SIDE; i++)
+      for (i = 0; i < side * side; i++)
          mask[i] = alpha[mask[i]];
    }
 }
@@ -19905,10 +20091,12 @@ void menu_button_textures_init(void)
 {
    unsigned id, level;
    uint8_t *mask = NULL;
-   for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_Y; id++)
+   for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_KEY_RSHIFT; id++)
    {
+      /* A single 60px level covers the small keyboard legends. */
       unsigned side = 0;
-      for (level = 0; level < 3; level++)
+      bool key = id >= MENU_SYMBOL_KEY_SLASH;
+      for (level = key ? 1 : 0; level < (key ? 2 : 3); level++)
       {
          unsigned size = MENU_BUTTON_SIZE >> level;
          unsigned i;
@@ -19926,7 +20114,7 @@ void menu_button_textures_init(void)
                   return;
             }
             menu_button_mask(mask, (enum menu_button_symbol)id);
-            side = MENU_BUTTON_MASK_SIDE;
+            side = key ? MENU_BUTTON_MASK_SIDE / 2 : MENU_BUTTON_MASK_SIDE;
          }
          while (side > size)
          {
@@ -19953,7 +20141,7 @@ void menu_button_textures_free(void)
 #ifdef HAVE_OVERLAY
    overlay_canvas_free();
 #endif
-   for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_Y; id++)
+   for (id = MENU_SYMBOL_CIRCLE; id <= MENU_SYMBOL_KEY_RSHIFT; id++)
       for (level = 0; level < 3; level++)
       {
          gfx_surface_free(menu_button_cache[id][level]);
@@ -19964,8 +20152,10 @@ void menu_button_textures_free(void)
 uintptr_t menu_button_texture(enum menu_button_symbol id, float size)
 {
    unsigned level = size <= 30.5f ? 2 : size <= 60.5f ? 1 : 0;
-   if (id <= MENU_SYMBOL_NONE || id > MENU_SYMBOL_Y || size > MENU_BUTTON_SIZE)
+   if (id <= MENU_SYMBOL_NONE || id > MENU_SYMBOL_KEY_RSHIFT || size > MENU_BUTTON_SIZE)
       return 0;
+   if (id >= MENU_SYMBOL_KEY_SLASH)
+      level = 1;
    return GFX_SURFACE_HANDLE(menu_button_cache[id][level]);
 }
 
@@ -19975,7 +20165,7 @@ void menu_button_glyph_set_id(menu_button_glyph_t *hint,
 {
    const menu_button_shape_t *shape = menu_button_shape(id);
    hint->id = (uint8_t)id;
-   hint->ring = id >= MENU_SYMBOL_A ? ARRAY_SIZE(menu_button_ring) : 0;
+   hint->ring = menu_button_outline(id);
    hint->strokes = shape->count + hint->ring;
 }
 
@@ -19995,6 +20185,7 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
    struct video_coords coords = {0};
    float color[16];
    int edge[7];
+   float cells = 6.0f;
    int x = (int)(glyph->x + 0.5f);
    int bottom = (int)VIDEO_SCALE_H(dims) - (int)(glyph->y + 0.5f);
    unsigned i, row;
@@ -20018,9 +20209,27 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
    rows = menu_button_pixels((enum menu_button_symbol)glyph->id);
    if (!rows)
       return;
+   if (glyph->id >= MENU_SYMBOL_KEY_SLASH)
+   {
+      int side = (int)(glyph->size + 0.5f);
+      int line = MAX(1, (side + 6) / 12);
+      for (i = 0; i < 4; i++)
+      {
+         int w = i < 2 ? side - 2 * line : line;
+         int h = i < 2 ? (i ? 2 * line : line) : side - 2 * line;
+         int dx = i < 2 ? line : i == 2 ? 0 : side - line;
+         int dy = i < 2 ? (i ? side - h : 0) : line;
+         draw.pos = VIDEO_POS_PACK(x + dx, bottom - dy - h);
+         draw.dims = VIDEO_SCALE_PACK(w, h);
+         gfx_display_draw(display->dispctx, &draw, userdata, dims);
+      }
+      cells = 10.0f;
+      x += side / 5;
+      bottom -= side / 5;
+   }
    edge[0] = 0;
    for (i = 1; i <= 6; i++)
-      edge[i] = (int)(glyph->size * i / 6.0f + 0.5f);
+      edge[i] = (int)(glyph->size * i / cells + 0.5f);
    for (row = 0; row < 6; )
    {
       unsigned next = row + 1;
@@ -20045,6 +20254,8 @@ void menu_button_glyph_quads(const menu_button_glyph_t *glyph,
          unsigned start = run >> 4;
          unsigned col = run & 15;
          bits &= 0x3fu >> col;
+         if (edge[start] == edge[col] || edge[row] == edge[next])
+            continue;
          draw.pos = VIDEO_POS_PACK(x + edge[start], bottom - edge[next]);
          draw.dims = VIDEO_SCALE_PACK(edge[col] - edge[start], edge[next] - edge[row]);
          gfx_display_draw(display->dispctx, &draw, userdata, dims);
@@ -20082,6 +20293,7 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    float y = 1 - hint->y * 2 / hint->height;
    float dx = unit * 2 / hint->width;
    float dy = unit * 2 / hint->height;
+   const float (*outline)[8] = hint->id >= MENU_SYMBOL_KEY_SLASH ? menu_key_frame : menu_button_ring;
    const float (*symbol)[8];
    uint8_t clear[4], ink[4];
    unsigned edge, out = 0;
@@ -20098,7 +20310,7 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    for (edge = 0; edge < hint->strokes; edge++)
    {
       const float *stroke = edge < hint->ring
-            ? menu_button_ring[edge] : symbol[edge - hint->ring];
+            ? outline[edge] : symbol[edge - hint->ring];
       float ax = x + stroke[0] * dx;
       float ay = y - stroke[1] * dy;
       float bx = x + stroke[2] * dx;
@@ -20174,10 +20386,10 @@ bool menu_button_draw(menu_button_batch_t *batch,
    if (display && display->dispctx && size >= 8.0f
          && (display->dispctx->mesh_draw || display->dispctx->handles_vertex_strip
             || display->dispctx->draw)
-         && VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims)
-         && !menu_button_uses_keyboard(menu_state_get_ptr()))
+         && VIDEO_SCALE_W(dims) && VIDEO_SCALE_H(dims))
    {
-      enum menu_button_symbol id = menu_button_symbol_id(key);
+      enum menu_button_symbol id = menu_button_uses_keyboard(menu_state_get_ptr())
+            ? menu_key_symbol_id(key) : menu_button_symbol_id(key);
       if (id != MENU_SYMBOL_NONE)
       {
          bool quads = menu_button_quads_only(display);
@@ -20188,7 +20400,7 @@ bool menu_button_draw(menu_button_batch_t *batch,
 
          /* Inset the glyph inside the existing hit target, leaving a
           * gap before the action caption even at narrow footer sizes. */
-         glyph->size = size * 0.72f;
+         glyph->size = size * (id >= MENU_SYMBOL_KEY_SLASH ? 0.84f : 0.72f);
          glyph->x = x + (size - glyph->size) * 0.5f;
          glyph->y = top + (size - glyph->size) * 0.5f;
          glyph->rgba[0] = FONT_COLOR_GET_RED(color);
