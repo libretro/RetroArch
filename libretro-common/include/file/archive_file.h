@@ -230,6 +230,8 @@ bool file_archive_extract_file(const char *archive_path,
       const char *valid_exts, const char *extraction_dir,
       char *out_path, size_t len);
 
+bool file_archive_has_member(const char *path, const char *member);
+
 /* Warning: 'list' must zero initialised before
  * calling this function, otherwise memory leaks/
  * undefined behaviour will occur */

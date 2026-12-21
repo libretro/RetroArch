@@ -1776,9 +1776,6 @@ bool playlist_content_path_is_valid(const char *path)
       char archive_path[PATH_MAX_LENGTH];
       const char *delim                  = path_get_archive_delim(path);
       size_t _len                        = 0;
-      struct string_list *archive_list   = NULL;
-      const char *content_file           = NULL;
-      bool content_found                 = false;
 
       if (!delim)
          return false;
@@ -1795,37 +1792,7 @@ bool playlist_content_path_is_valid(const char *path)
       if (!path_is_valid(archive_path))
          return false;
 
-      /* Check if file exists inside archive */
-      if (!(archive_list = file_archive_get_file_list(archive_path, NULL)))
-         return false;
-
-      /* > Get playlist entry content file name
-       *   (sans archive file path) */
-      content_file = delim;
-      content_file++;
-
-      if (content_file && *content_file)
-      {
-         size_t i;
-
-         /* > Loop over archive file contents */
-         for (i = 0; i < archive_list->size; i++)
-         {
-            const char *archive_file = archive_list->elems[i].data;
-            if (!archive_file || !*archive_file)
-               continue;
-            if (string_is_equal(content_file, archive_file))
-            {
-               content_found = true;
-               break;
-            }
-         }
-      }
-
-      /* Clean up */
-      string_list_free(archive_list);
-
-      return content_found;
+      return file_archive_has_member(archive_path, delim + 1);
    }
    /* This is a 'normal' path - just check if
     * it's valid */

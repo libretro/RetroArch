@@ -550,6 +550,16 @@ static void test_appledouble_exact_member_selection(void)
       failures++;
    }
 
+   if (!file_archive_has_member(tmp_path, rom_name)
+         || file_archive_has_member(tmp_path, "GAME.NES")
+         || file_archive_has_member(tmp_path, "game")
+         || file_archive_has_member(tmp_path, "__MACOSX/._game.nes")
+         || file_archive_has_member(tmp_path, ""))
+   {
+      printf("[FAIL] Exact member lookup disagrees with the archive listing\n");
+      failures++;
+   }
+
    list = file_archive_get_file_list(tmp_path, "nes");
    if (!list)
    {

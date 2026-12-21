@@ -34,6 +34,12 @@
 #include <string/stdstring.h>
 
 
+struct archive_member_query
+{
+   struct archive_extract_userdata userdata;
+   const char *member;
+};
+
 static int file_archive_get_file_list_cb(
       const char *path,
       const char *valid_exts,
@@ -515,6 +521,34 @@ static bool file_archive_walk(const char *file, const char *valid_exts,
    }
 
    return returnerr;
+}
+
+static int file_archive_match_member(const char *name, const char *valid_exts,
+      const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size,
+      uint32_t checksum, struct archive_extract_userdata *userdata)
+{
+   struct archive_member_query *query = (struct archive_member_query*)userdata;
+   if (!userdata->found_file && string_is_equal(name, query->member))
+      userdata->found_file = true;
+   /* Finish the walk so a malformed trailing entry still fails validation. */
+   return 1;
+}
+
+bool file_archive_has_member(const char *path, const char *member)
+{
+   struct archive_member_query *query;
+   bool found;
+   if (string_is_empty(member))
+      return false;
+   query = (struct archive_member_query*)calloc(1, sizeof(*query));
+   if (!query)
+      return false;
+   query->member             = member;
+   query->userdata.list_only = true;
+   found = file_archive_walk(path, NULL, file_archive_match_member,
+         &query->userdata) && query->userdata.found_file;
+   free(query);
+   return found;
 }
 
 int file_archive_parse_file_progress(file_archive_transfer_t *state)
