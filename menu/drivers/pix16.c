@@ -2150,15 +2150,24 @@ static const char *pix16_button_label(const pix16_t *pix,
    return name;
 }
 
-static const char *pix16_select_name(const pix16_t *pix)
+static const char *pix16_select_name(const pix16_t *pix, enum menu_button_symbol *face)
 {
    const char *name;
    bool narrow = pix16_fb_w < PIX16_WIDE_W;
    if (pix->touch_guide)
       return "...";
    if (pix->guide.keys && !pix->guide.unified)
+   {
+      *face = MENU_SYMBOL_KEY_RSHIFT;
       return NULL;
+   }
    name = pix16_button_label(pix, MENU_ACTION_INFO);
+   if (pix->guide.keys)
+   {
+      *face = menu_key_symbol_id(name);
+      if (*face != MENU_SYMBOL_NONE)
+         return NULL;
+   }
    if (narrow && string_is_equal_noncase(name, "SELECT"))
       return "SEL";
    return name;
@@ -6982,7 +6991,8 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
       uint16_t pill_bg = pix->tab_color[PIX16_TAB_SETUP];
       uint16_t pill_fg = pix->tab_fg[PIX16_TAB_SETUP];
       const char *save = pix16_msg(MSG_PIX16_ORDER_SAVE);
-      const char *select_name = pix16_select_name(pix);
+      enum menu_button_symbol face = MENU_SYMBOL_NONE;
+      const char *select_name = pix16_select_name(pix, &face);
       int save_w = pix16_text_w(save);
       pix16_button_t button;
       /* The controller moves rows with Left/Right. Show the resulting
@@ -7019,7 +7029,7 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
                pix16_text_w(select_name) + PIX16_PILL_PAD(pix), pill_bg, pill_fg) + 4;
       else
       {
-         pix16_face_icon(pix, hx, hy, MENU_SYMBOL_KEY_RSHIFT, pix->buttons);
+         pix16_face_icon(pix, hx, hy, face, pix->buttons);
          hx += 14;
       }
       if (x + w - 8 > hx)
@@ -8053,6 +8063,31 @@ static int pix16_pill(pix16_t *pix, int x, int y, const char *text,
    return w;
 }
 
+static void pix16_measure_guide_button(pix16_t *pix, pix16_button_t *button,
+      enum menu_action action, int pad)
+{
+   if (pix->guide.keys && !pix->guide.unified)
+   {
+      button->face = action == MENU_ACTION_START ? MENU_SYMBOL_KEY_SPACE
+            : action == MENU_ACTION_SCROLL_UP ? MENU_SYMBOL_KEY_PGUP : MENU_SYMBOL_KEY_PGDN;
+      button->text  = NULL;
+      button->width = 10;
+      return;
+   }
+   button->text = pix16_button_label(pix, action);
+   if (pix->guide.keys)
+   {
+      button->face = menu_key_symbol_id(button->text);
+      if (button->face != MENU_SYMBOL_NONE)
+      {
+         button->text  = NULL;
+         button->width = 10;
+         return;
+      }
+   }
+   button->width = pix16_text_w(button->text) + pad;
+}
+
 /* Resolve only this item's controls. Keep the same names, face and
  * pixel advances for the draw pass, even when the guide has pages. */
 static int pix16_guide_item_width(pix16_t *pix, pix16_guide_item_t *it,
@@ -8076,31 +8111,14 @@ static int pix16_guide_item_width(pix16_t *pix, pix16_guide_item_t *it,
       pix16_measure_face(pix, it->key == 'A', &it->button);
       return w + it->button.width;
    }
-   if (pix->guide.keys && !pix->guide.unified)
-   {
-      it->button.text  = NULL;
-      it->button.width = 10;
-      it->button.face  = MENU_SYMBOL_KEY_SPACE;
-      if (it->key == 'L')
-      {
-         it->button.face = MENU_SYMBOL_KEY_PGUP;
-         right->text     = NULL;
-         right->face     = MENU_SYMBOL_KEY_PGDN;
-         right->width    = 10;
-         w += right->width + PIX16_PAIR_GAP(pix);
-      }
-      return w + it->button.width + PIX16_PILL_GAP(pix);
-   }
    if (it->key == 'L')
    {
-      it->button.text = pix16_button_label(pix, MENU_ACTION_SCROLL_UP);
-      right->text = pix16_button_label(pix, MENU_ACTION_SCROLL_DOWN);
-      right->width = pix16_text_w(right->text) + pad;
+      pix16_measure_guide_button(pix, &it->button, MENU_ACTION_SCROLL_UP, pad);
+      pix16_measure_guide_button(pix, right, MENU_ACTION_SCROLL_DOWN, pad);
       w += right->width + PIX16_PAIR_GAP(pix);
    }
    else
-      it->button.text = pix16_button_label(pix, MENU_ACTION_START);
-   it->button.width = pix16_text_w(it->button.text) + pad;
+      pix16_measure_guide_button(pix, &it->button, MENU_ACTION_START, pad);
    return w + it->button.width + PIX16_PILL_GAP(pix);
 }
 

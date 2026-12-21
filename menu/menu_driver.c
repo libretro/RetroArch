@@ -19674,12 +19674,16 @@ enum menu_button_symbol menu_key_symbol_id(const char *label)
 {
    if (string_is_empty(label))
       return MENU_SYMBOL_NONE;
+   if (!label[1])
+   {
+      if (*label >= 'A' && *label <= 'Z')
+         return (enum menu_button_symbol)(MENU_SYMBOL_KEY_A + (*label - 'A'));
+      if (*label >= '0' && *label <= '9')
+         return (enum menu_button_symbol)(MENU_SYMBOL_KEY_0 + (*label - '0'));
+      return *label == '/' ? MENU_SYMBOL_KEY_SLASH : MENU_SYMBOL_NONE;
+   }
    switch (*label)
    {
-      case '/':
-         if (!label[1])
-            return MENU_SYMBOL_KEY_SLASH;
-         break;
       case 'E':
          if (string_is_equal(label, "Enter"))
             return MENU_SYMBOL_KEY_ENTER;
@@ -19757,9 +19761,45 @@ const uint8_t *menu_button_pixels(enum menu_button_symbol id)
       { 0x3C, 0x22, 0x29, 0x29, 0x22, 0x3C },
       { 0x3F, 0x00, 0x0C, 0x1E, 0x2D, 0x0C },
       { 0x0C, 0x2D, 0x1E, 0x0C, 0x00, 0x3F },
-      { 0x00, 0x08, 0x1C, 0x3E, 0x14, 0x17 }
+      { 0x00, 0x08, 0x1C, 0x3E, 0x14, 0x17 },
+      { 0x0C, 0x12, 0x12, 0x1E, 0x12, 0x12 },
+      { 0x1C, 0x12, 0x1C, 0x12, 0x12, 0x1C },
+      { 0x0E, 0x10, 0x10, 0x10, 0x10, 0x0E },
+      { 0x1C, 0x12, 0x12, 0x12, 0x12, 0x1C },
+      { 0x1E, 0x10, 0x1C, 0x10, 0x10, 0x1E },
+      { 0x1E, 0x10, 0x1C, 0x10, 0x10, 0x10 },
+      { 0x0E, 0x10, 0x10, 0x16, 0x12, 0x0E },
+      { 0x12, 0x12, 0x1E, 0x12, 0x12, 0x12 },
+      { 0x1E, 0x0C, 0x0C, 0x0C, 0x0C, 0x1E },
+      { 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C },
+      { 0x12, 0x14, 0x18, 0x18, 0x14, 0x12 },
+      { 0x10, 0x10, 0x10, 0x10, 0x10, 0x1E },
+      { 0x21, 0x33, 0x2D, 0x21, 0x21, 0x21 },
+      { 0x21, 0x31, 0x29, 0x25, 0x23, 0x21 },
+      { 0x0C, 0x12, 0x12, 0x12, 0x12, 0x0C },
+      { 0x1C, 0x12, 0x12, 0x1C, 0x10, 0x10 },
+      { 0x0C, 0x12, 0x12, 0x12, 0x14, 0x0A },
+      { 0x1C, 0x12, 0x12, 0x1C, 0x14, 0x12 },
+      { 0x0E, 0x10, 0x0C, 0x02, 0x12, 0x0C },
+      { 0x3F, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C },
+      { 0x12, 0x12, 0x12, 0x12, 0x12, 0x0C },
+      { 0x21, 0x21, 0x12, 0x12, 0x0C, 0x0C },
+      { 0x21, 0x21, 0x21, 0x2D, 0x33, 0x21 },
+      { 0x21, 0x12, 0x0C, 0x0C, 0x12, 0x21 },
+      { 0x21, 0x12, 0x0C, 0x0C, 0x0C, 0x0C },
+      { 0x1E, 0x02, 0x04, 0x08, 0x10, 0x1E },
+      { 0x0C, 0x12, 0x16, 0x1A, 0x12, 0x0C },
+      { 0x04, 0x1C, 0x04, 0x04, 0x04, 0x1E },
+      { 0x1C, 0x02, 0x02, 0x0C, 0x10, 0x1E },
+      { 0x1C, 0x02, 0x0C, 0x02, 0x02, 0x1C },
+      { 0x04, 0x0C, 0x14, 0x24, 0x3F, 0x04 },
+      { 0x1E, 0x10, 0x1C, 0x02, 0x02, 0x1C },
+      { 0x0E, 0x10, 0x1C, 0x12, 0x12, 0x0C },
+      { 0x1E, 0x02, 0x04, 0x04, 0x08, 0x08 },
+      { 0x0C, 0x12, 0x0C, 0x12, 0x12, 0x0C },
+      { 0x0C, 0x12, 0x12, 0x0E, 0x02, 0x0C }
    };
-   return id > MENU_SYMBOL_NONE && id <= MENU_SYMBOL_KEY_RSHIFT ? pixels[id - 1] : NULL;
+   return id > MENU_SYMBOL_NONE && id <= MENU_SYMBOL_KEY_9 ? pixels[id - 1] : NULL;
 }
 
 /* Precomputed at 7.5 degree intervals to keep subpixel precision. */
@@ -20160,13 +20200,117 @@ uintptr_t menu_button_texture(enum menu_button_symbol id, float size)
 }
 
 
+/* Remapped alphanumerics share straight strokes. Index them directly
+ * when writing the batch instead of uploading 36 more textures. */
+static const float menu_key_strokes[][8] = {
+   { 25, 72, 45, 20, 35, 72, 55, 20 },
+   { 45, 20, 65, 72, 55, 20, 75, 72 },
+   { 37, 51, 37, 59, 63, 51, 63, 59 },
+   { 31, 20, 31, 72, 40, 20, 40, 72 },
+   { 31, 20, 31, 29, 62, 20, 62, 29 },
+   { 31, 41, 31, 50, 62, 41, 62, 50 },
+   { 31, 63, 31, 72, 62, 63, 62, 72 },
+   { 58, 25, 58, 45, 67, 25, 67, 45 },
+   { 60, 47, 60, 67, 69, 47, 69, 67 },
+   { 31, 20, 31, 29, 69, 20, 69, 29 },
+   { 31, 63, 31, 72, 69, 63, 69, 72 },
+   { 31, 20, 31, 29, 60, 20, 60, 29 },
+   { 31, 63, 31, 72, 60, 63, 60, 72 },
+   { 60, 28, 60, 64, 69, 28, 69, 64 },
+   { 51, 20, 60, 29, 60, 20, 69, 29 },
+   { 60, 63, 51, 72, 69, 63, 60, 72 },
+   { 31, 41, 31, 50, 69, 41, 69, 50 },
+   { 60, 41, 60, 72, 69, 41, 69, 72 },
+   { 50, 41, 50, 50, 69, 41, 69, 50 },
+   { 60, 20, 60, 72, 69, 20, 69, 72 },
+   { 45, 20, 45, 72, 55, 20, 55, 72 },
+   { 31, 53, 31, 72, 40, 53, 40, 72 },
+   { 31, 52, 59, 20, 42, 52, 70, 20 },
+   { 44, 40, 60, 72, 55, 40, 71, 72 },
+   { 24, 20, 24, 72, 33, 20, 33, 72 },
+   { 67, 20, 67, 72, 76, 20, 76, 72 },
+   { 24, 20, 45, 54, 34, 20, 55, 54 },
+   { 45, 54, 66, 20, 55, 54, 76, 20 },
+   { 31, 20, 59, 72, 41, 20, 69, 72 },
+   { 60, 20, 60, 49, 69, 20, 69, 49 },
+   { 46, 52, 65, 76, 56, 52, 75, 76 },
+   { 44, 47, 60, 72, 54, 47, 70, 72 },
+   { 31, 20, 31, 40, 40, 20, 40, 40 },
+   { 31, 40, 69, 57, 31, 31, 69, 48 },
+   { 60, 48, 60, 72, 69, 48, 69, 72 },
+   { 60, 20, 60, 34, 69, 20, 69, 34 },
+   { 31, 58, 31, 72, 40, 58, 40, 72 },
+   { 27, 20, 27, 29, 73, 20, 73, 29 },
+   { 24, 20, 45, 72, 34, 20, 55, 72 },
+   { 45, 72, 66, 20, 55, 72, 76, 20 },
+   { 19, 20, 32, 72, 29, 20, 42, 72 },
+   { 32, 72, 45, 38, 42, 72, 55, 38 },
+   { 45, 38, 58, 72, 55, 38, 68, 72 },
+   { 58, 72, 71, 20, 68, 72, 81, 20 },
+   { 25, 20, 64, 72, 36, 20, 75, 72 },
+   { 64, 20, 25, 72, 75, 20, 36, 72 },
+   { 24, 20, 45, 50, 34, 20, 55, 50 },
+   { 66, 20, 45, 50, 76, 20, 55, 50 },
+   { 45, 46, 45, 72, 55, 46, 55, 72 },
+   { 59, 25, 31, 67, 69, 25, 41, 67 },
+   { 33, 63, 57, 29, 43, 63, 67, 29 },
+   { 31, 31, 45, 20, 41, 31, 55, 20 },
+   { 31, 41, 31, 72, 40, 41, 40, 72 },
+   { 31, 20, 31, 49, 40, 20, 40, 49 },
+   { 59, 25, 36, 72, 69, 25, 46, 72 }
+};
+
+static const struct
+{
+   uint8_t count;
+   uint8_t stroke[7];
+} menu_key_chars[] = {
+   { 3, { 0, 1, 2 } }, /* A */
+   { 6, { 3, 4, 5, 6, 7, 8 } }, /* B */
+   { 3, { 9, 3, 10 } }, /* C */
+   { 6, { 3, 11, 12, 13, 14, 15 } }, /* D */
+   { 4, { 9, 3, 16, 10 } }, /* E */
+   { 3, { 9, 3, 16 } }, /* F */
+   { 5, { 9, 3, 10, 17, 18 } }, /* G */
+   { 3, { 3, 16, 19 } }, /* H */
+   { 3, { 9, 20, 10 } }, /* I */
+   { 3, { 19, 10, 21 } }, /* J */
+   { 3, { 3, 22, 23 } }, /* K */
+   { 2, { 3, 10 } }, /* L */
+   { 4, { 24, 25, 26, 27 } }, /* M */
+   { 3, { 3, 19, 28 } }, /* N */
+   { 4, { 9, 3, 19, 10 } }, /* O */
+   { 4, { 9, 3, 16, 29 } }, /* P */
+   { 5, { 9, 3, 19, 10, 30 } }, /* Q */
+   { 5, { 9, 3, 16, 29, 31 } }, /* R */
+   { 7, { 9, 32, 33, 34, 10, 35, 36 } }, /* S */
+   { 2, { 37, 20 } }, /* T */
+   { 3, { 3, 10, 19 } }, /* U */
+   { 2, { 38, 39 } }, /* V */
+   { 4, { 40, 41, 42, 43 } }, /* W */
+   { 2, { 44, 45 } }, /* X */
+   { 3, { 46, 47, 48 } }, /* Y */
+   { 3, { 9, 49, 10 } }, /* Z */
+   { 5, { 9, 3, 19, 10, 50 } }, /* 0 */
+   { 3, { 20, 10, 51 } }, /* 1 */
+   { 5, { 9, 29, 16, 52, 10 } }, /* 2 */
+   { 4, { 9, 19, 16, 10 } }, /* 3 */
+   { 3, { 53, 16, 19 } }, /* 4 */
+   { 5, { 9, 53, 16, 17, 10 } }, /* 5 */
+   { 5, { 9, 3, 16, 17, 10 } }, /* 6 */
+   { 2, { 9, 54 } }, /* 7 */
+   { 5, { 9, 3, 16, 19, 10 } }, /* 8 */
+   { 5, { 9, 53, 16, 19, 10 } }, /* 9 */
+};
+
 void menu_button_glyph_set_id(menu_button_glyph_t *hint,
       enum menu_button_symbol id)
 {
-   const menu_button_shape_t *shape = menu_button_shape(id);
    hint->id = (uint8_t)id;
    hint->ring = menu_button_outline(id);
-   hint->strokes = shape->count + hint->ring;
+   hint->strokes = hint->ring + (id >= MENU_SYMBOL_KEY_A
+         ? menu_key_chars[id - MENU_SYMBOL_KEY_A].count
+         : menu_button_shape(id)->count);
 }
 
 void menu_button_glyph_set(menu_button_glyph_t *hint,
@@ -20295,6 +20439,7 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
    float dy = unit * 2 / hint->height;
    const float (*outline)[8] = hint->id >= MENU_SYMBOL_KEY_SLASH ? menu_key_frame : menu_button_ring;
    const float (*symbol)[8];
+   const uint8_t *indices = NULL;
    uint8_t clear[4], ink[4];
    unsigned edge, out = 0;
    /* Half a pixel on each side of the nominal edge. Limit the
@@ -20303,14 +20448,21 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
 
    if (!hint->strokes)
       return 0;
-   symbol = menu_button_shape(hint->id)->quads;
+   if (hint->id >= MENU_SYMBOL_KEY_A)
+   {
+      symbol  = menu_key_strokes;
+      indices = menu_key_chars[hint->id - MENU_SYMBOL_KEY_A].stroke;
+   }
+   else
+      symbol = menu_button_shape(hint->id)->quads;
    memcpy(ink, hint->rgba, sizeof(ink));
    memcpy(clear, ink, sizeof(clear));
    clear[3] = 0;
    for (edge = 0; edge < hint->strokes; edge++)
    {
+      unsigned index = edge - hint->ring;
       const float *stroke = edge < hint->ring
-            ? outline[edge] : symbol[edge - hint->ring];
+            ? outline[edge] : symbol[indices ? indices[index] : index];
       float ax = x + stroke[0] * dx;
       float ay = y - stroke[1] * dy;
       float bx = x + stroke[2] * dx;

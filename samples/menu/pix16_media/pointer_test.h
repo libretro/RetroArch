@@ -46,6 +46,7 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
       RETRO_DEVICE_ID_JOYPAD_START, RETRO_DEVICE_ID_JOYPAD_SELECT
    };
    unsigned keys[ARRAY_SIZE(ids)];
+   enum menu_button_symbol face = MENU_SYMBOL_NONE;
    unsigned pad = menu->legend_pad;
    unsigned profile = menu->legend_profile;
    unsigned port = menu->legend_port;
@@ -158,7 +159,18 @@ static void pix16_test_keyboard_guide(pix16_t *pix, struct menu_state *menu)
    item.key = 'S';
    pix16_guide_item_width(pix, &item, &right);
    CHECK("unbound keys do not advertise Start or Select",
-         string_is_equal(item.button.text, "-") && string_is_equal(pix16_select_name(pix), "-"));
+         string_is_equal(item.button.text, "-") && string_is_equal(pix16_select_name(pix, &face), "-"));
+   {
+      struct retro_keybind *start = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_START);
+      struct retro_keybind *select_key = input_config_bind_edit(0, RETRO_DEVICE_ID_JOYPAD_SELECT);
+      RETRO_KEYBIND_SET_KEY(start, RETROK_x);
+      RETRO_KEYBIND_SET_KEY(select_key, RETROK_7);
+      pix16_guide_item_width(pix, &item, &right);
+      CHECK("remapped Start and Select use keyboard keycaps",
+            !item.button.text && item.button.width == 10
+            && item.button.face == MENU_SYMBOL_KEY_A + ('X' - 'A')
+            && !pix16_select_name(pix, &face) && face == MENU_SYMBOL_KEY_0 + 7);
+   }
    for (i = 0; i < ARRAY_SIZE(ids); i++)
    {
       struct retro_keybind *bind = input_config_bind_edit(0, ids[i]);

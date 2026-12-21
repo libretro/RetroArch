@@ -765,10 +765,38 @@ static void check_face_glyphs(ozone_handle_t *ozone)
             && menu_key_symbol_id("Backspace") == MENU_SYMBOL_KEY_BACKSPACE,
             "unified names share the same keycaps");
    }
+   {
+      static const char keys[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+      char key[2] = {0};
+      ctx.mesh_draw = NULL;
+      ctx.draw = check_glyph_quad;
+      for (i = 0; i < sizeof(keys) - 1; i++)
+      {
+         unsigned before = quads;
+         key[0] = keys[i];
+         CHECK(menu_button_draw(NULL, &display, &quads, ozone->fonts.footer.font,
+               key, 10, 0, 40, 16, dims, 0xffffffff) && quads > before + 4,
+               "fixed blitter draws both the frame and the character");
+      }
+      ctx.mesh_draw = check_glyph_mesh;
+      ctx.draw = NULL;
+      for (i = 0; i < sizeof(keys) - 1; i++)
+      {
+         unsigned slot = batch.count;
+         key[0] = keys[i];
+         CHECK(menu_button_draw(&batch, &display, NULL, ozone->fonts.footer.font,
+               key, 10, slot * 40, 40, 40, dims, 0xffffffff)
+               && batch.glyphs[slot].id == MENU_SYMBOL_KEY_A + i
+               && menu_button_pixels((enum menu_button_symbol)batch.glyphs[slot].id),
+               "bound letters and digits use keyboard shapes, including A/B/X/Y");
+      }
+      menu_button_batch_flush(&batch, &display, NULL, dims);
+      CHECK(!footer_width_calls, "alphanumeric keys skip text measurement");
+   }
    footer_width_unit = 200;
    CHECK(!menu_button_draw(&batch, &display, NULL, ozone->fonts.footer.font,
-         "X", 10, 0, 40, 40, dims, 0xffffffff) && !batch.count
-         && footer_width_calls == 1, "a keyboard X stays on the text path");
+         "Keypad 0", 10, 0, 40, 40, dims, 0xffffffff) && !batch.count
+         && footer_width_calls == 1, "an unsupported key name retains the text fallback");
    footer_width_unit = 10;
    menu->legend_keyboard = false;
    for (i = 0; i < ARRAY_SIZE(ids); i++)

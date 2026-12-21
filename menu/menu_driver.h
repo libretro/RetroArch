@@ -1771,7 +1771,11 @@ enum menu_button_symbol
    MENU_SYMBOL_KEY_DELETE,
    MENU_SYMBOL_KEY_PGUP,
    MENU_SYMBOL_KEY_PGDN,
-   MENU_SYMBOL_KEY_RSHIFT
+   MENU_SYMBOL_KEY_RSHIFT,
+   MENU_SYMBOL_KEY_A,
+   MENU_SYMBOL_KEY_Z = MENU_SYMBOL_KEY_A + 25,
+   MENU_SYMBOL_KEY_0,
+   MENU_SYMBOL_KEY_9 = MENU_SYMBOL_KEY_0 + 9
 };
 
 enum menu_button_symbol menu_key_symbol_id(const char *label);
