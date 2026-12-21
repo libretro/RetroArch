@@ -1028,8 +1028,8 @@ static void menu_tiles_set_density(unsigned density)
    }
 }
 
-/* One density step per contact pair. A negative span consumes the
- * gesture until a finger lifts, including invalid or extra contacts. */
+/* A completed zoom consumes the pair until either finger lifts.
+ * Invalid gestures stay cancelled until all fingers lift. */
 void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
 {
    static int start_cell;
@@ -1046,9 +1046,13 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
       tiles_pinch_span = 0;
       return;
    }
+   tiles_flick.distance = 0;
+   /* The input driver leaves the second position zero for extra
+    * contacts. The origin itself is also outside the grid. */
+   if (!second)
+      tiles_wait_for_lift = true;
    if (tiles_wait_for_lift || tiles_pinch_span < 0)
       return;
-   tiles_flick.distance = 0;
    /* Input precedes layout. Only a new pair may start on the first
     * frame after rotation. Hit-test both contacts against the new grid. */
    if (tiles.dims != dims && !tiles_pinch_span && tiles_press == -1)
@@ -1074,7 +1078,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
          x1*width >= right*w || x2*width >= right*w ||
          y1*height < (int)tiles.header*h || y2*height < (int)tiles.header*h)
    {
-      tiles_pinch_span = -1;
+      tiles_wait_for_lift = true;
       return;
    }
    dx = (float)(x1-x2)*width/w;
@@ -1090,7 +1094,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
             span == 0.0f ||
             menu_tiles_hit(x1*width/w, y1*height/h) == MENU_TILES_SCROLLBAR ||
             menu_tiles_hit(x2*width/w, y2*height/h) == MENU_TILES_SCROLLBAR)
-         tiles_pinch_span = -1;
+         tiles_wait_for_lift = true;
       else
       {
          /* One finger may stay still while the other crosses a row.
@@ -2357,8 +2361,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    tiles_pinch_target = -1;
    tiles_new_press_dims = 0;
    tiles_pending_pinch.dims = 0;
-   /* The pair detector resets when either finger lifts. After rotation
-    * keep ignoring replacement contacts until the old touch ends. */
+   /* Rotation also cancels the entire touch, including replacements. */
    if (!st->input_state.select_inhibit &&
          !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
       tiles_wait_for_lift = false;

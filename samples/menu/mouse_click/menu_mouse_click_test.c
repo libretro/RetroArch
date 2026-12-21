@@ -109,7 +109,7 @@ struct mouse
    int16_t x, y;
    bool    left, right, wheel_up, wheel_down;
    int16_t touch_x, touch_y, second_x, second_y;
-   bool    touch, second;
+   bool    touch, second, third;
    uint16_t buttons;
 };
 
@@ -152,7 +152,7 @@ static int16_t scripted_input_state(
       if (id == RETRO_DEVICE_ID_POINTER_PRESSED)
          return idx ? latched.second : latched.touch;
       if (id == RETRO_DEVICE_ID_POINTER_COUNT)
-         return latched.touch + latched.second;
+         return latched.touch + latched.second + latched.third;
       if (id == RETRO_DEVICE_ID_POINTER_X)
          return idx ? latched.second_x : latched.touch_x;
       if (id == RETRO_DEVICE_ID_POINTER_Y)
@@ -1627,6 +1627,30 @@ static void lane_tiles(const char *driver, const char *fixture)
    tiles_pair_lift();
    CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
          stack_depth() == depth && !st->selection_ptr, "pinch moved or opened an entry");
+
+   /* Extra fingers cancel the gesture. Replacing a contact while
+    * one remains down must not restart zoom on the same touch. */
+   tiles_pair(-5000, 0, 5000, 0);
+   held.third = true;
+   frames(2);
+   held.third = false;
+   tiles_pair(-16000, 0, 16000, 0);
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD,
+         "third contact did not cancel pinch");
+   held.second = false;
+   frames(2);
+   tiles_pair(-5000, 0, 5000, 0);
+   tiles_pair(-16000, 0, 16000, 0);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
+         stack_depth() == depth, "replacement revived three-finger gesture");
+   tiles_pair(-5000, 0, 5000, 0);
+   tiles_pair(-16000, 0, 16000, 0);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_LARGE,
+         "fresh pinch blocked after three-finger gesture");
+   settings->uints.menu_file_browser_tile_density = MENU_TILE_DENSITY_STANDARD;
+   frames(3);
 
    /* Never reinterpret a header press, scrollbar grab or a change
     * in output dimensions as a request to scale the grid. */
