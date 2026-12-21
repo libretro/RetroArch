@@ -429,9 +429,7 @@ def browser_paths(name):
         yield media_tab()
 
     if name == "file.png":
-        yield (arc(80, 64, 8, 2, 3) + [(144, 56), (184, 96)]
-               + arc(176, 192, 8, 0, 1) + arc(80, 192, 8, 1, 2))
-        yield [(136, 64), (176, 104)] + arc(144, 96, 8, 1, 2)
+        yield from folded_page_paths(72, 56, 112, 144)
     elif name in ("folder.png", "menu_browser.png"):
         yield ([(64, 108)] + arc(80, 84, 16, 2, 3)
                + arc(112, 84, 16, 3, 4) + arc(176, 100, 16, 3, 4)
@@ -2847,13 +2845,260 @@ def nes_paths(system, content):
         yield from source_mark_paths(cy, scale)
 
 
+def folded_page_paths(x, y, w, h):
+    yield (arc(x+8, y+8, 8, 2, 3) + [(x+w-40, y), (x+w, y+40)]
+           + arc(x+w-8, y+h-8, 8, 0, 1) + arc(x+8, y+h-8, 8, 1, 2))
+    yield [(x+w-48, y+8), (x+w-8, y+48)] + arc(x+w-40, y+40, 8, 1, 2)
+
+
+def triforce_paths(content):
+    if content:
+        side = ([(52, 76), (52, 88), (47, 88)] + arc(41, 91, 6, 0, 2, 24)
+                + [(35, 88), (31, 88), (31, 76), (21, 76), (12, 85), (12, 171),
+                   (21, 180), (47, 180), (47, 168), (52, 168)]
+                + arc(58, 165, 6, 2, 4, 24) + [(64, 168), (68, 168), (68, 180)])
+        yield side + mirrored(side)
+        for x in (41, 215):
+            yield arc(x, 91, 3.5, 0, 4, 24)[:-1]
+        for x in (58, 198):
+            yield arc(x, 165, 3.5, 0, 4, 24)[:-1]
+        for x in (16, 237):
+            yield box(x, 120, 3, 17)
+        yield box(24, 102, 208, 54, 5)
+        yield box(28, 106, 200, 46, 1)
+        yield box(120, 173, 16, 4)
+    else:
+        yield box(84, 20, 88, 16)
+        side = [(84, 40), (92, 68), (92, 107), (84, 123)] + arc(88, 136, 4, 2, 1)
+        yield side + mirrored(side)
+        yield box(100, 48, 56, 48)
+        for x in (98, 135):
+            yield arc(x, 107, 3.5, 2, 4) + arc(x, 116, 1.6, 0, 2)
+            for y in (113, 118):
+                for i in range(3):
+                    yield box(x+5+7*i-(y-113)*0.4, y-1.5, 5, 3, 1.5)
+        yield box(88, 144, 80, 96)
+        yield box(112, 152, 32, 32, 7)
+        yield box(116, 156, 24, 24, 3)
+        for x in (120, 132):
+            for y in (160, 172):
+                yield box(x, y, 4, 4)
+
+
+def amiibo_paths(content):
+    if content:
+        for r in (90, 87, 76):
+            yield arc(128, 128, r, 0, 4, 120)[:-1]
+    scale = 0.535 if content else 1
+
+    def place(path):
+        return [(128+(x-128)*scale, 128+(y-128)*scale) for x, y in path]
+
+    for angle in (-0.32, 0, 0.32):
+        ray = arc(128, 128, 108, angle-0.08, angle+0.08)
+        ray += arc(128, 128, 76, angle+0.08, angle-0.08)
+        yield place(ray)
+        yield place(mirrored(ray))
+    yield place(curve((147, 171), (147, 130), (150, 109), (126, 109))
+                + curve((126, 109), (98, 109), (100, 157), (139, 146))[1:]
+                + [(139, 169)] + curve((139, 169), (116, 184), (78, 162), (78, 128))[1:]
+                + curve((78, 128), (78, 68), (175, 68), (175, 128))[1:] + [(175, 171)])
+
+
+def virtual_boy_paths(content):
+    if content:
+        side = arc(48, 52, 12, 3, 2) + arc(40, 188, 4, 2, 1) + arc(40, 196, 4, 3, 2) + arc(48, 204, 12, 2, 1)
+        yield side + mirrored(side)
+        yield box(64, 56, 128, 112, 5)
+        yield box(72, 64, 112, 96, 4)
+        yield [(120, 172), (136, 172), (128, 188)]
+        return
+    side = ([(128, 76)] + arc(126, 68, 8, 1, 2)
+            + curve((118, 68), (108, 68), (91, 49), (65, 48))[1:]
+            + curve((65, 48), (41, 47), (28, 73), (40, 92))[1:]
+            + curve((40, 92), (51, 112), (24, 119), (24, 168))[1:]
+            + curve((24, 168), (24, 200), (32, 208), (44, 208))[1:]
+            + curve((44, 208), (63, 208), (55, 190), (65, 132))[1:]
+            + curve((65, 132), (67, 120), (71, 116), (82, 116))[1:]
+            + [(92, 116)] + arc(96, 144, 4, 2, 1))
+    yield side + mirrored(side)[1:]
+    for x in (64, 192):
+        pad = []
+        for _ in range(4):
+            pad = [(b, -a) for a, b in pad] + [(4, -4)] + arc(10, -2, 2, 3, 4) + arc(10, 2, 2, 0, 1)
+        yield [(x+a, 72+b) for a, b in pad]
+    for x, y in ((86, 82), (102, 90), (154, 90), (170, 82)):
+        yield arc(x, y, 6, 0, 4, 32)[:-1]
+
+
+def pokemon_mini_paths(content):
+    if content:
+        side = (curve((128, 49), (100, 49), (71, 52), (55, 53))
+                + curve((55, 53), (44, 53), (44, 61), (44, 72))[1:]
+                + [(44, 102), (48, 102), (48, 180)]
+                + curve((48, 180), (48, 193), (85, 207), (128, 207))[1:])
+        yield side + mirrored(side)[1:-1]
+
+        for x, y, bottom in ((64, 107, 178), (72, 116, 168)):
+            side = [(x, y)] + curve((x, bottom-18), (x, bottom-10), (94, bottom), (128, bottom))
+            yield side + mirrored(side)[1:]
+        yield curve((73, 95), (92, 77), (164, 77), (183, 95))
+        yield [(115, 189), (141, 189), (128, 202)]
+        return
+    yield (curve((45, 59), (49, 12), (66, 14), (128, 14))
+           + curve((128, 14), (191, 14), (203, 11), (211, 76))[1:]
+           + curve((211, 76), (216, 112), (218, 183), (215, 222))[1:]
+           + curve((215, 222), (214, 237), (200, 246), (186, 241))[1:]
+           + curve((186, 241), (136, 223), (155, 227), (98, 224))[1:]
+           + curve((98, 224), (46, 222), (40, 211), (38, 187))[1:]
+           + curve((38, 187), (36, 149), (40, 102), (45, 59))[1:-1])
+    yield curve((206, 35), (219, 35), (222, 69), (219, 83)) + [(217, 83)]
+    yield [(126+68*x, 94+52*y) for x, y in arc(0, 0, 1, 0, 4, 80)[:-1]]
+    half = curve((126, 63), (103, 63), (87, 64), (84, 67))
+    half += curve((84, 67), (79, 71), (79, 117), (84, 122))[1:]
+    half += curve((84, 122), (87, 125), (103, 126), (126, 126))[1:]
+    yield half + [(252-x, y) for x, y in reversed(half)][1:-1]
+    for x, y, r in ((82, 178, 28), (82, 178, 6), (127, 174, 6), (127, 201, 4),
+                    (188, 163, 12), (158, 188, 12)):
+        yield arc(x, y, r, 0, 4, 48)[:-1]
+    pad = []
+    for _ in range(4):
+        pad = [(b, -a) for a, b in pad] + [(9, -9), (23, -9), (24, 0), (23, 9)]
+    yield [(82+x, 178+y) for x, y in pad]
+    arrow = [(11, -5), (21, 0), (11, 5)]
+    for _ in range(4):
+        yield [(82+x, 178+y) for x, y in arrow]
+        arrow = [(-y, x) for x, y in arrow]
+
+
+def game_watch_paths(content):
+    if not content:
+        yield box(12, 56, 232, 144, 4)
+        yield box(68, 76, 120, 96, 4)
+        for x in (44, 212):
+            yield arc(x, 164, 8, 0, 4, 40)[:-1]
+        for x in (132, 152, 172):
+            yield box(x, 180, 16, 8, 4)
+        return
+    side = (curve((130, 31), (46, 31), (31, 46), (31, 130))
+            + curve((31, 130), (31, 214), (46, 229), (130, 229))[1:])
+    yield side + [(260-x, y) for x, y in reversed(side)][1:-1]
+    # The figure divides the dial into separate openings.
+    def outline(start, *segments):
+        path = [start]
+        for segment in segments:
+            if len(segment) == 2:
+                path.append(segment)
+            else:
+                path += curve(path[-1], segment[:2], segment[2:4], segment[4:])[1:]
+        return path
+
+    yield outline((75, 77), (124, 26, 226, 64, 204, 148), (201, 153),
+                  (196, 159, 181, 149, 179, 147), (177, 139),
+                  (184, 141, 197, 149, 200, 139), (201, 124, 181, 117, 171, 132), (135, 130), (132, 128),
+                  (146, 129, 173, 125, 145, 118), (145, 107, 157, 105, 166, 114),
+                  (168, 111), (201, 117, 192, 83, 171, 92),
+                  (161, 67, 132, 61, 119, 77), (105, 93, 109, 112, 122, 123),
+                  (118, 127, 97, 111, 93, 104), (95, 92, 83, 80, 75, 77))
+    yield outline((54, 125), (56, 113, 58, 105, 61, 97),
+                  (70, 107, 79, 115, 87, 110), (112, 129), (106, 142),
+                  (95, 134, 87, 135, 76, 142), (71, 126, 67, 122, 54, 125))
+    yield outline((61, 163), (77, 168, 76, 139, 94, 146), (104, 151, 94, 163, 113, 168),
+                  (130, 170, 112, 196, 110, 205), (89, 198, 71, 183, 61, 163))
+    yield outline((127, 168), (136, 158, 135, 150, 136, 138), (173, 139),
+                  (179, 146), (183, 149, 192, 151, 199, 161),
+                  (180, 139, 168, 160, 169, 191), (149, 205),
+                  (151, 192, 139, 188, 127, 190), (131, 182, 129, 172, 127, 168))
+    yield outline((162, 201), (185, 191, 193, 176, 200, 163), (205, 190),
+                  (215, 196, 211, 199, 191, 200), (196, 211, 179, 214, 183, 201))
+
+
+def nintendo_other_paths(system, content):
+    if system.endswith("Switch"):
+        if content:
+            yield box(56, 20, 144, 216, 8)
+            yield box(104, 28, 48, 4, 2)
+            yield box(64, 40, 128, 164, 8)
+            yield box(68, 44, 120, 156, 7)
+            yield [(116, 216), (140, 216), (128, 228)]
+        else:
+            side = ([(56, 84), (54, 88), (52, 88), (52, 84)]
+                    + arc(40, 104, 20, 3, 2) + arc(40, 152, 20, 2, 1))
+            yield side + mirrored(side)
+            yield box(56, 88, 144, 72)
+            for x, y, r in ((36, 108, 8), (220, 132, 8), (212, 156, 4)):
+                yield arc(x, y, r, 0, 4, 36)[:-1]
+            for x, y in ((36, 132), (220, 108)):
+                for dx, dy in ((-8, 0), (8, 0), (0, -8), (0, 8)):
+                    yield arc(x+dx, y+dy, 4, 0, 4, 24)[:-1]
+            yield box(40, 148, 8, 8, 1.5)
+            yield box(36, 92, 8, 4)
+            yield box(208, 92, 4, 6)
+    elif system.endswith("Wallpapers"):
+        if not content:
+            yield box(7, 20, 242, 170, 9)
+            yield box(20, 32, 216, 136, 8)
+            yield arc(218, 179, 5.5, 0, 4, 28)[:-1]
+            yield [(110, 198), (146, 198)] + curve((146, 215), (135, 221), (121, 221), (110, 215))
+            side = ([(128, 227)] + curve((128, 227), (118, 227), (109, 224), (102, 220))[1:]
+                    + [(102, 212), (92, 212)] + arc(79, 232, 5, 2.5, 1))
+            yield side + mirrored(side)[1:]
+        yield from folded_page_paths(34, 72 if content else 44, 188, 112)
+    elif system.endswith("Compact Flash"):
+        if content:
+            yield (arc(27, 46, 10, 2, 3) + arc(229, 46, 10, 3, 4)
+                   + arc(229, 210, 10, 0, 1) + arc(27, 210, 10, 1, 2)
+                   + [(17, 118), (22, 118), (22, 99), (17, 99)])
+            side = ([(46, 42), (46, 46)] + arc(36, 52, 6, 3, 2)
+                    + [(30, 128), (26, 136)] + arc(32, 208, 6, 2, 1))
+            yield side + mirrored(side)
+            yield box(38, 52, 180, 152, 14)
+            yield [(48, 81), (60, 61), (72, 81)]
+        else:
+            side = arc(19, 53, 7, 3, 2) + [(12, 190)] + arc(28, 211, 7, 1.8, 1)
+            yield side + mirrored(side)
+            yield box(36, 64, 184, 104)
+            yield [(109, 90), (155, 116), (109, 142)]
+            yield box(89, 177, 78, 7, 1.5)
+            yield arc(219, 193, 2.5, 0, 4, 16)[:-1]
+            for i in range(3):
+                slit = [(50+i, 195+6*i), (81+i, 195+6*i), (81+i, 198+6*i), (50+i, 198+6*i)]
+                yield slit
+                yield mirrored(slit)
+    elif content:
+        yield from folded_page_paths(72, 56, 112, 144)
+    else:
+        yield box(8, 76, 240, 104, 52)
+        yield box(21, 89, 214, 78, 39)
+        yield [(102, 152), (102, 104), (117, 104), (139, 138), (139, 104),
+               (154, 104), (154, 152), (139, 152), (117, 118), (117, 152)]
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
                         r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
-    if system in ("Nintendo - Family BASIC", "Nintendo - Family BASIC (Cartridge)",
+    content = name.endswith("-content.png")
+    if system == "Nintendo - e-Reader":
+        paths = game_boy_paths("Nintendo - Game Boy Advance (e-Reader)", content)
+    elif system == "Nintendo - Virtual Boy":
+        paths = virtual_boy_paths(content)
+    elif system == "Nintendo - Pokemon Mini":
+        paths = pokemon_mini_paths(content)
+    elif system == "Nintendo - Game & Watch":
+        paths = game_watch_paths(content)
+    elif system == "Nintendo - amiibo":
+        paths = amiibo_paths(content)
+    elif system == "Namco, Sega, Nintendo - TriForce (Cartridges)":
+        paths = triforce_paths(content)
+    elif system in ("Nintendo - Kiosk Video Compact Flash", "Nintendo - Switch",
+                    "Nintendo - Wallpapers", "Nintendo - Misc"):
+        paths = nintendo_other_paths(system, content)
+    elif content and system in ("IBM - PC and Compatibles", "Mobile - J2ME", "Mobile - Palm OS"):
+        paths = folded_page_paths(72, 56, 112, 144)
+    elif system in ("Nintendo - Family BASIC", "Nintendo - Family BASIC (Cartridge)",
                   "Nintendo - Family BASIC (Tapes)"):
         paths = family_basic_paths(system)
     elif system in ("Nintendo - Satellaview", "Nintendo - Sufami Turbo",
