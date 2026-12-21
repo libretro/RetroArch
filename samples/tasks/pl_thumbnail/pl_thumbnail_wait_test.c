@@ -111,6 +111,7 @@ void *task_push_http_download_file(const char *url, const char *path,
 
 /* ---- the rest of the frontend, stubbed ---- */
 
+void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return ""; }
@@ -430,11 +431,63 @@ static void lane_entry_key(void)
    stub_entry_path[0] = 'B';
    CHECK(task_push_pl_entry_thumbnail_download("Lane", playlist, 0, false, true),
          "same index in another playlist rejected");
+   stub_entry_path[0] = 'C';
+   pl_thumb_resume = cpu_features_get_time_usec() + PL_THUMB_PAUSE_US;
+   CHECK(!task_push_pl_entry_thumbnail_download("Lane", playlist, 0, false, true),
+         "automatic download ignored backoff");
+   CHECK(task_push_pl_entry_thumbnail_download("Lane", playlist, 0, true, false),
+         "manual download blocked by backoff");
+   pl_thumb_resume = 0;
    playlist_free(playlist);
    stub_entry_path[0] = '\0';
    task_queue_reset();
    task_queue_check();
    task_queue_deinit();
+}
+
+static void lane_automatic(void)
+{
+   static gfx_thumbnail_path_data_t pd;
+   static pl_thumb_handle_t handle;
+   gfx_thumbnail_dir_config_t cfg;
+   unsigned i;
+   retro_time_t now = cpu_features_get_time_usec();
+   memset(&cfg, 0, sizeof(cfg));
+   cfg.gfx_thumbnails = 3;
+   cfg.menu_icon_thumbnails = 2;
+   CHECK(pl_thumb_requested(&pd, &cfg, false) == (1u << 3),
+         "unused title and screenshot slots requested");
+   pd.playlist_left_mode = PLAYLIST_THUMBNAIL_MODE_SCREENSHOTS;
+   pd.playlist_right_mode = PLAYLIST_THUMBNAIL_MODE_OFF;
+   CHECK(pl_thumb_requested(&pd, &cfg, true) == ((1u << 1) | (1u << 2)),
+         "playlist overrides or icon slot ignored");
+   CHECK(pl_thumb_remote("remote-56dd9ba6", "au30sec.mp4")
+         && pl_thumb_remote("history", "HTTPS://example.org/a.mp4")
+         && !pl_thumb_remote("remote-games", "games/a.rom"),
+         "wrong remote classification");
+
+   handle.thumbnail_path_data = &pd;
+   handle.name_flags = PLAYLIST_THUMBNAIL_FLAG_STD_NAME;
+   handle.http_type = 1;
+   handle.requested_types = (1u << 1) | (1u << 3);
+   strlcpy(pd.system, "A", sizeof(pd.system));
+   strlcpy(pd.content_img, "Test.png", sizeof(pd.content_img));
+   pl_thumb_result(&handle, 404, now);
+   CHECK(pl_thumb_uncached(&handle, now) == (1u << 3), "404 affected another type");
+   CHECK(pl_thumb_uncached(&handle, now + PL_THUMB_DAY_US) == handle.requested_types,
+         "cached miss did not expire");
+   pl_thumb_result(&handle, 200, now);
+   CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
+         "success did not invalidate a miss");
+   for (i = 0; i < 12; i++)
+      pl_thumb_result(&handle, 503, now);
+   CHECK(!pl_thumb_backoff(now), "one system paused all downloads");
+   pd.system[0] = 'B';
+   pl_thumb_result(&handle, 503, now);
+   CHECK(pl_thumb_backoff(now), "repeated errors did not pause downloads");
+   CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
+         "temporary error cached as a miss");
+   CHECK(!pl_thumb_backoff(now + PL_THUMB_PAUSE_US), "backoff did not expire");
 }
 
 int main(void)
@@ -447,6 +500,7 @@ int main(void)
    lane_finished_unthreaded();
    lane_batched();
    lane_entry_key();
+   lane_automatic();
 
    if (failures)
    {

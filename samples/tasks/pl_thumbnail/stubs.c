@@ -29,7 +29,7 @@ bool gfx_thumbnail_set_content_playlist(gfx_thumbnail_path_data_t *path_data,
       playlist_t *playlist, size_t idx)
 { (void)path_data; (void)playlist; (void)idx; return stub_thumbnails_resolve; }
 void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)
-{ (void)cfg; }
+{ cfg->gfx_thumbnails = 3; }
 bool gfx_thumbnail_update_path_cfg(gfx_thumbnail_path_data_t *path_data,
       enum gfx_thumbnail_id thumbnail_id,
       const gfx_thumbnail_dir_config_t *cfg)

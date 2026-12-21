@@ -2369,9 +2369,7 @@ void gfx_thumbnail_request(
           && curr_flag == PLAYLIST_THUMBNAIL_FLAG_INVALID)
            playlist_update_thumbnail_name_flag(playlist, idx, PLAYLIST_THUMBNAIL_FLAG_FULL_NAME);
 
-      /* Trigger thumbnail download *
-       * Note: download will grab all 3 possible thumbnails, no matter
-       * what left/right thumbnails are set at the moment */
+      /* One task covers the enabled artwork types for this entry. */
       task_push_pl_entry_thumbnail_download(path_data->system, playlist,
             (unsigned)idx, false, true);
    }
