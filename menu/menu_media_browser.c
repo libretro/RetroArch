@@ -569,15 +569,19 @@ static void menu_tile_archive_mask(uint32_t *pixels, unsigned width)
 }
 
 /* White coverage masks for the browser. The toolbar uses a 128-unit
- * grid. The parent arrow occupies three quarters of its 256px tile. */
+ * grid. Convert distances to output pixels before resolving coverage. */
 static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
 {
+   const bool full = icon == MENU_TILE_PARENT || icon == MENU_TILE_LANDSCAPE ||
+         icon == MENU_TILE_MUSIC || icon == MENU_TILE_FOLDER ||
+         icon == MENU_TILE_FILE || icon == MENU_TILE_MOVIE;
+   double scale = size / (full ? 256.0 : 128.0);
    unsigned x, y;
    for (y = 0; y < size; y++)
       for (x = 0; x < size; x++)
       {
-         double px = x + 0.5f;
-         double py = y + 0.5f;
+         double px = (x + 0.5) / scale;
+         double py = (y + 0.5) / scale;
          double d;
          if (icon == MENU_TILE_PARENT)
          {
@@ -614,9 +618,10 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
             double play = MAX(99-px, (px-177+1.5*fabs(py-128))*0.5547);
             d = MAX(frame, -MIN(holes, play));
          }
-         else if (icon == MENU_TILE_BACK || icon == MENU_TILE_CLEAR)
+         else if (icon == MENU_TILE_BACK || icon == MENU_TILE_CHEVRON || icon == MENU_TILE_CLEAR)
          {
-            double u = icon == MENU_TILE_BACK ? px-47 : fabs(px-64);
+            double u = icon == MENU_TILE_BACK ? px-47 :
+                  icon == MENU_TILE_CHEVRON ? 81-px : fabs(px-64);
             double v = fabs(py-64);
             double t = MIN(33.0, MAX(0.0, (u+v)*0.5));
             d = sqrt((u-t)*(u-t)+(v-t)*(v-t))-5.0;
@@ -665,13 +670,14 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
             right = (dx - b) * (dx - b) + (dy + b) * (dy + b);
             d = sqrt(MIN(left, right)) - 4.5;
          }
-         else if (icon == MENU_TILE_PLAY)
+         else if (icon == MENU_TILE_PLAY_DISC)
          {
-            /* Distance to the vertical base and the two sloping edges
-             * of a triangle pointing at (100, 64). */
-            double slope = (3.0 * (px - 100.0) + 4.0 * fabs(py - 64.0)) / 5.0;
-            d = MAX(36.0 - px, slope);
+            double dx = px-64;
+            double dy = py-64;
+            d = sqrt(dx*dx + dy*dy) - 63;
          }
+         else if (icon == MENU_TILE_PLAY)
+            d = menu_media_wedge(px-47, fabs(py-64), 47, 3, 1.35);
          else if (icon == MENU_TILE_SEARCH)
          {
             double dx = px - 51.0f;
@@ -693,7 +699,7 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
          }
          else
          {
-            int row = y < 44 ? 0 : y < 84 ? 1 : 2;
+            int row = py < 44 ? 0 : py < 84 ? 1 : 2;
             double dy = py - (24 + row * 40);
             double left = 12.0f;
             double right = 116.0f;
@@ -711,7 +717,7 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
             d = sqrt(dx * dx + dy * dy) - 8.0f;
          }
          pixels[y * size + x] = 0x00ffffffu |
-               ((uint32_t)(255.0f * MAX(0.0f, MIN(1.0f, 0.5f - d)) + 0.5f) << 24);
+               ((uint32_t)(255.0f * MAX(0.0f, MIN(1.0f, 0.5f - d*scale)) + 0.5f) << 24);
       }
 }
 
@@ -746,10 +752,7 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
    for (i = 0; i < MENU_TILE_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
-      img.width = img.height = (i == MENU_TILE_PARENT ||
-            i == MENU_TILE_LANDSCAPE || i == MENU_TILE_MUSIC ||
-            i == MENU_TILE_FOLDER || i == MENU_TILE_FILE ||
-            i == MENU_TILE_MOVIE) ? 256 : 128;
+      img.width = img.height = pixel_grid ? 128 : 256;
       img.pixels = pixels;
       if (i == MENU_TILE_ARCHIVE || i == MENU_TILE_ZIPPER)
       {
@@ -785,6 +788,8 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
    free(pixels);
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
+   theme->play_backplate = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PLAY_DISC]);
+   theme->chevron_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_CHEVRON]);
    theme->back_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_BACK]);
    theme->clear_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_CLEAR]);
    theme->landscape_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_LANDSCAPE]);

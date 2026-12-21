@@ -2885,7 +2885,7 @@ static void menu_tiles_draw_action_tip(video_frame_info_t *info, int x, int y, i
    int pad = u/6;
    float scale;
    bool above = !tiles_view.grid;
-   if (!tiles_theme->chevron_icon || tiles_view.sort.open ||
+   if (!tiles_theme->draw_highlight || tiles_view.sort.open ||
          !tiles_font || tiles_font->size <= 0 || !u)
       goto hide;
    if (tiles_view.hover == -2)
@@ -2980,7 +2980,7 @@ bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
             chip_width[i] = MIN(width-2*pad,measured+2*pad);
          }
       }
-      if (!tiles_view.sort.open && tiles_theme->chevron_icon &&
+      if (!tiles_view.sort.open && tiles_theme->draw_highlight &&
           tiles_view.mouse_y >= bar->y && tiles_view.mouse_y < bar->y+bar->height &&
           tiles_view.mouse_x >= left && tiles_view.mouse_x < left+(current ? width : chip_width[i]) &&
           strcmp(text[i],bar->part[i].name))
@@ -3653,7 +3653,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
             (theme->play_backplate || theme->icon_backplate))
       {
          /* Anchor to the fitted poster, including portrait and letterboxed
-          * videos. The play icon has a transparent triangle at its centre. */
+          * videos. Keep the badge inside the shorter fitted dimension. */
          uintptr_t mask = theme->play_backplate ? theme->play_backplate : theme->icon_backplate;
          uintptr_t play = theme->play_icon;
          int width = stacked ? tw : size;
@@ -3663,14 +3663,17 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
          int bx, by;
          gfx_thumbnail_get_draw_dimensions(&tiles_art[slot],
                VIDEO_SCALE_PACK(width,size),1.0f,&pw,&ph);
-         diameter = MAX(14, MIN(unit/2, (int)MIN(pw,ph)*2/3));
-         margin = MAX(1, diameter/10);
-         bx = left + (width+(int)pw)/2 - diameter - margin;
-         by = top + (size+(int)ph)/2 - diameter - margin;
-         bx = MAX(left,bx);
-         by = MAX(top,by);
-         menu_tile_quad(info,bx,by,diameter,diameter,0x101418,0.90f,&mask);
-         menu_tile_quad(info,bx,by,diameter,diameter,0xFFFFFF,1.0f,&play);
+         diameter = MIN(unit/2, (int)MIN(pw,ph)*2/3);
+         if (diameter >= 8)
+         {
+            margin = MAX(1, diameter/10);
+            bx = left + (width+(int)pw)/2 - diameter - margin;
+            by = top + (size+(int)ph)/2 - diameter - margin;
+            bx = MAX(left,bx);
+            by = MAX(top,by);
+            menu_tile_quad(info,bx,by,diameter,diameter,0x101418,0.90f,&mask);
+            menu_tile_quad(info,bx,by,diameter,diameter,0xFFFFFF,1.0f,&play);
+         }
       }
       else if (!live && tile->movie && !texture)
       {
@@ -3714,7 +3717,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
             {
                memcpy(text,name,line->keep);
                memcpy(text+line->keep,"...",4);
-               if (use_hover && (int)i == tiles_view.hover && theme->chevron_icon &&
+               if (use_hover && (int)i == tiles_view.hover && theme->draw_highlight &&
                      !tiles_view.sort.open && !press && !moving)
                   hovered_file = (int)i;
                name = hovered_file != (int)i && tiles_view.start+i == reveal_index && line->keep
