@@ -1466,32 +1466,37 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
    for (i = start; i < count; i++)
    {
       const HIDP_VALUE_CAPS *cap = &caps[i];
-      winraw_joypad_value_t first;
       winraw_joypad_value_t *entry;
+      LONG minimum, maximum;
+      USHORT detail;
+      uint8_t usage;
       int slot = i < resolved ? cap->PhysicalMin
             : winraw_joypad_value_slot(cap, &sliders, &hats);
       if (slot < 0)
          continue;
-      /* When compacting in place, only descriptor zero can overlap
-       * its destination. Later entries fit before the current cap. */
-      entry = i == 0 && caps != local_caps && values != pad->inline_values
-            ? &first : &values[pad->num_values];
-      entry->usage   = (uint8_t)(cap->IsRange
+
+      /* The first entry can overlap its descriptor. Finish reading
+       * the descriptor before writing any part of the entry. */
+      usage   = (uint8_t)(cap->IsRange
             ? cap->Range.UsageMin : cap->NotRange.Usage);
+      minimum = cap->LogicalMin;
+      maximum = cap->LogicalMax;
+      detail  = usage == HID_USAGE_GENERIC_HATSWITCH
+            ? cap->UsagePage : cap->BitSize;
+
+      entry          = &values[pad->num_values];
+      entry->usage   = usage;
       entry->slot    = (uint8_t)slot;
-      entry->minimum = cap->LogicalMin;
-      entry->maximum = cap->LogicalMax;
-      if (entry->usage == HID_USAGE_GENERIC_HATSWITCH)
-         entry->detail.hat_page = cap->UsagePage;
+      entry->minimum = minimum;
+      entry->maximum = maximum;
+      if (usage == HID_USAGE_GENERIC_HATSWITCH)
+         entry->detail.hat_page = detail;
       else
       {
-         entry->detail.axis_bits = cap->BitSize;
+         entry->detail.axis_bits = detail;
          if (slot >= pad->num_axes)
             pad->num_axes = (uint16_t)(slot + 1);
       }
-
-      if (entry == &first)
-         memcpy(values, &first, sizeof(first));
       pad->num_values++;
    }
    pad->num_hats = (uint16_t)hats;
