@@ -493,12 +493,6 @@ static content_file_list_t *content_file_list_init(size_t len)
       file_list->game_info       = &single->info;
       file_list->game_info_ext   = &single->ext;
       file_list->size            = 1;
-      file_list->temporary_files = string_list_new();
-      if (!file_list->temporary_files)
-      {
-         free(single);
-         return NULL;
-      }
       return file_list;
    }
 
@@ -509,31 +503,36 @@ static content_file_list_t *content_file_list_init(size_t len)
       file_list->size            = 0;
       file_list->game_info       = NULL;
       file_list->game_info_ext   = NULL;
-      file_list->temporary_files = string_list_new();
+      file_list->temporary_files = NULL;
 
-      if (file_list->temporary_files)
+      /* Create entries list */
+      if ((file_list->entries             = (content_file_info_t *)
+            calloc(len, sizeof(content_file_info_t))))
       {
-         /* Create entries list */
-         if ((file_list->entries             = (content_file_info_t *)
-               calloc(len, sizeof(content_file_info_t))))
+         file_list->size                  = len;
+         /* Create retro_game_info object */
+         if ((file_list->game_info        = (struct retro_game_info *)
+                  calloc(len, sizeof(struct retro_game_info))))
          {
-            file_list->size                  = len;
-            /* Create retro_game_info object */
-            if ((file_list->game_info        = (struct retro_game_info *)
-                     calloc(len, sizeof(struct retro_game_info))))
-            {
-               /* Create retro_game_info_ext object */
-               if ((file_list->game_info_ext =
-                        (struct retro_game_info_ext *)
-                        calloc(len, sizeof(struct retro_game_info_ext))))
-                  return file_list;
-            }
+            /* Create retro_game_info_ext object */
+            if ((file_list->game_info_ext =
+                     (struct retro_game_info_ext *)
+                     calloc(len, sizeof(struct retro_game_info_ext))))
+               return file_list;
          }
       }
    }
 
    content_file_list_free(file_list);
    return NULL;
+}
+
+/* Allocate tracking before creating any temporary files on disk. */
+static bool content_file_list_prepare_temporary(content_file_list_t *file_list)
+{
+   if (!file_list->temporary_files)
+      file_list->temporary_files = string_list_new();
+   return file_list->temporary_files != NULL;
 }
 
 /* Convenience function: Adds an entry to the
@@ -1301,6 +1300,9 @@ static bool content_file_extract_from_archive(
    char tmp_path[PATH_MAX_LENGTH];
    char tmp_dir[DIR_MAX_LENGTH];
 
+   if (!content_file_list_prepare_temporary(file_list))
+      return false;
+
    tmp_path[0]  = '\0';
 
    /* TODO/FIXME - localize */
@@ -1689,6 +1691,9 @@ static bool content_file_list_build(
                   unsigned attempt;
                   bool made = false;
 
+                  if (!content_file_list_prepare_temporary(file_list))
+                     return false;
+
                   for (attempt = 0; attempt < 64 && !made; attempt++)
                   {
                      snprintf(new_path, sizeof(new_path), "retroarch-stage-%u-%u",
@@ -1758,6 +1763,9 @@ static bool content_file_list_build(
                   /* Fallback to a file copy into an accessible directory */
                   char new_basedir[DIR_MAX_LENGTH];
                   char new_path[PATH_MAX_LENGTH];
+
+                  if (!content_file_list_prepare_temporary(file_list))
+                     return false;
 
                   RARCH_LOG("[Content] Core does not support VFS"
                      " - copying to cache directory...\n");
