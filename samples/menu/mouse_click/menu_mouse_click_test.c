@@ -2831,6 +2831,23 @@ static void lane_tiles(const char *driver, const char *fixture)
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(3);
 
+   /* Minor horizontal jitter must not erase a slow vertical turn.
+    * Each sample rises one pixel while wobbling two pixels either way. */
+   touch_at(-20000, 19000);
+   touch_at(12000, 15000);
+   for (i = 1; i <= 24; i++)
+   {
+      held.touch_x = 12000 + (i & 1 ? 136 : -136);
+      held.touch_y = 15000 - (int)i * 91;
+      frames(1);
+      if (i >= 8)
+         CHECK(abs((int)menu_tiles_scroll_position() - (int)i) <= 1,
+               "slow turn lost vertical travel at sample %u", i);
+   }
+   lift_touch();
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(3);
+
    /* A hold with a little finger movement is still not a tap. */
    touch_at(31600, -31400);
    touch_at(31700, -31300);

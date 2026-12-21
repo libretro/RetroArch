@@ -2667,8 +2667,11 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
           * An inward swipe from the scrollbar stays cancelled. */
          if (!tiles.dragging_file && !tiles_drag_active && dragged)
          {
+            int dx = abs(x - tiles_press_x);
             int dy = abs(y - tiles_y);
-            if (abs(x - tiles_press_x) > dy)
+            /* Let a slow turn accumulate through small lateral jitter. */
+            int threshold = tiles_sideways ? (int)tiles.header / 8 : 0;
+            if (dx > dy && dx >= threshold)
             {
                if (tiles_press == MENU_TILES_SCROLLBAR)
                   tiles_press = -1;
@@ -2681,7 +2684,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
                   tiles_flick.last_move = menu_driver_get_current_time();
                }
             }
-            else if (!tiles_sideways || dy >= (int)tiles.header / 8)
+            else if (dy >= threshold)
                tiles_drag_active = true;
          }
          if (!tiles.dragging_file && tiles_drag_active)
