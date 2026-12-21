@@ -424,7 +424,8 @@ typedef struct menu_ctx_load_image
 enum menu_thumbnail_refresh_reason
 {
    MENU_THUMBNAIL_REFRESH_CONTENT,
-   MENU_THUMBNAIL_REFRESH_TYPE
+   MENU_THUMBNAIL_REFRESH_TYPE,
+   MENU_THUMBNAIL_REFRESH_ICON
 };
 
 typedef struct menu_ctx_driver

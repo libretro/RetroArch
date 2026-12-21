@@ -2823,6 +2823,34 @@ static void xmb_refresh_thumbnail_image(void *data, size_t i,
    if (!xmb)
       return;
 
+   if (reason == MENU_THUMBNAIL_REFRESH_ICON)
+   {
+      if (xmb->is_playlist && menu_st->entries.list)
+      {
+         file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+         xmb_node_t *node = NULL;
+         /* Search results may put the playlist entry at another row. */
+         if (list && (i >= list->size || list->list[i].entry_idx != i))
+         {
+            size_t row;
+            for (row = 0; row < list->size; row++)
+               if (list->list[row].entry_idx == i)
+                  break;
+            i = row;
+         }
+         if (list && i < list->size && list->list[i].type == FILE_TYPE_RPL_ENTRY)
+            node = (xmb_node_t*)list->list[i].userdata;
+         if (node && node->thumbnail_icon &&
+               node->thumbnail_icon->icon.status == GFX_THUMBNAIL_STATUS_MISSING)
+         {
+            node->thumbnail_icon->thumbnail_path_data.icon_path[0] = 0;
+            gfx_thumbnail_reset(&node->thumbnail_icon->icon);
+            xmb->thumbnails.pending_icons = XMB_PENDING_THUMBNAIL_ICONS;
+         }
+      }
+      return;
+   }
+
    /* Only refresh thumbnails if thumbnails are enabled */
    if (     (xmb->is_quick_menu || xmb->is_playlist || xmb->is_explore_list)
          && (  gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)

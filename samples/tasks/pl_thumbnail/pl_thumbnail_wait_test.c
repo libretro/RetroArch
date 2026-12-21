@@ -72,8 +72,13 @@ static void transfer_callback(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
    struct transfer *t = (struct transfer*)task->state;
+   pl_thumb_handle_t *handle = (pl_thumb_handle_t*)t->user_data;
+   http_transfer_data_t response;
    (void)user_data;
-   t->cb(task, task_data, t->user_data, err);
+   (void)task_data;
+   memset(&response, 0, sizeof(response));
+   response.status = handle->http_type == 2 ? 404 : 200;
+   t->cb(task, &response, t->user_data, handle->http_type == 3 ? "disk error" : err);
    retro_atomic_fetch_add_int(&transfer_callbacks, 1);
 }
 
@@ -157,7 +162,11 @@ uint8_t __wrap_task_get_flags(retro_task_t *task)
 static void parent_callback(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
-   (void)task; (void)task_data; (void)user_data; (void)err;
+   pl_thumb_handle_t *handle = (pl_thumb_handle_t*)task->state;
+   (void)task_data; (void)user_data; (void)err;
+   if (retro_atomic_load_acquire_int(&transfer_callbacks) == 3)
+      CHECK(handle->downloaded_types == pl_thumb_bit(1),
+            "missing or failed file reported as downloaded");
    retro_atomic_store_release_int(&parent_retired_after,
          retro_atomic_load_acquire_int(&transfer_callbacks));
    retro_atomic_store_release_int(&parent_retired, 1);

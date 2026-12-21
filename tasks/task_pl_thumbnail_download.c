@@ -56,9 +56,7 @@ enum pl_thumb_status
 
 enum pl_thumb_flags
 {
-   PL_THUMB_FLAG_OVERWRITE          = (1 << 0),
-   PL_THUMB_FLAG_RIGHT_THUMB_EXISTS = (1 << 1),
-   PL_THUMB_FLAG_LEFT_THUMB_EXISTS  = (1 << 2)
+   PL_THUMB_FLAG_OVERWRITE = (1 << 0)
 };
 
 /* Watchdog for a pass waiting on its transfer: the transfer's callback
@@ -89,6 +87,8 @@ typedef struct pl_thumb_handle
    unsigned type_idx;
    unsigned requested_types; /* zero for explicit downloads */
    unsigned http_type;
+   unsigned downloaded_types;
+   unsigned existing_types;
 
    /* Set by the transfer's callback on the main thread, read by the
     * handler on the worker. */
@@ -446,7 +446,12 @@ void cb_http_task_download_pl_thumbnail(
 
    /* Logged from the handle's path while the task still waits on this
     * callback, so the path is still this transfer's */
-   if (data && pl_thumb->http_type)
+   /* The file sink commits before reporting success. Remember exactly
+    * which artwork changed instead of probing both slots before and
+    * after every entry, including failed transfers. */
+   if (!err || !*err)
+      pl_thumb->downloaded_types |= pl_thumb_bit(pl_thumb->http_type);
+   if (data && pl_thumb->http_type && (data->status != 200 || !err || !*err))
       pl_thumb_result(pl_thumb, data->status, cpu_features_get_time_usec());
    if (pl_thumb->requested_types && data && data->status == 404)
       RARCH_DBG("[Thumbnail] Missing \"%s\" (HTTP 404).\n", pl_thumb->http_path);
@@ -484,9 +489,12 @@ static void download_pl_thumbnail(pl_thumb_handle_t *pl_thumb)
       return;
 
    /* Only download missing thumbnails */
-   if (     path_is_valid(pl_thumb->http_path)
-         && !(pl_thumb->flags & PL_THUMB_FLAG_OVERWRITE))
+   if (!(pl_thumb->flags & PL_THUMB_FLAG_OVERWRITE)
+         && path_is_valid(pl_thumb->http_path))
+   {
+      pl_thumb->existing_types |= pl_thumb_bit(pl_thumb->type_idx);
       return;
+   }
 
    /* The body is streamed straight to the file as it arrives, so the
     * output directory has to exist before the transfer starts: made
@@ -896,7 +904,6 @@ error:
 static void pl_thumb_note_short_name(pl_thumb_handle_t *pl_thumb)
 {
    char content_dir[DIR_MAX_LENGTH];
-   char path[PATH_MAX_LENGTH];
    unsigned types = 0;
    unsigned type_idx;
    gfx_thumbnail_path_data_t *pd = pl_thumb->thumbnail_path_data;
@@ -907,15 +914,9 @@ static void pl_thumb_note_short_name(pl_thumb_handle_t *pl_thumb)
       return;
    for (type_idx = 1; type_idx <= 3; type_idx++)
    {
-      size_t _len;
       const char *sub_dir = NULL;
-      if (!gfx_thumbnail_get_sub_directory(type_idx, &sub_dir))
-         continue;
-      fill_pathname_join_special_ext(path, pl_thumb->dir_thumbnails,
-            system_name, sub_dir, "", sizeof(path));
-      _len = fill_pathname_slash(path, sizeof(path));
-      strlcpy(path + _len, pd->content_img_short, sizeof(path) - _len);
-      if (path_is_valid(path))
+      if (((pl_thumb->downloaded_types | pl_thumb->existing_types) & pl_thumb_bit(type_idx))
+            && gfx_thumbnail_get_sub_directory(type_idx, &sub_dir))
          types |= 1u << gfx_thumbnail_result_type_of(sub_dir);
    }
    if (types)
@@ -932,87 +933,38 @@ static void cb_task_pl_entry_thumbnail_refresh_menu(
       void *user_data, const char *err)
 {
 #if defined(RARCH_INTERNAL) && defined(HAVE_MENU)
-   const char *a = NULL;
-   pl_thumb_handle_t *pl_thumb     = NULL;
-   bool do_refresh                 = false;
-   playlist_t *current_playlist    = playlist_get_cached();
-   menu_handle_t *menu             = menu_state_get_ptr()->driver_data;
-#ifdef HAVE_MATERIALUI
-   const char *menu_driver         = menu_driver_ident();
-#endif
+   struct menu_state *menu_st = menu_state_get_ptr();
+   playlist_t *current = playlist_get_cached();
+   pl_thumb_handle_t *handle = task ? (pl_thumb_handle_t*)task->state : NULL;
+   const char *path;
+   unsigned icons, previews;
 
-   if (!task)
+   if (!handle || !handle->thumbnail_path_data)
       return;
 
-   pl_thumb                        = (pl_thumb_handle_t*)task->state;
+   if (handle->name_flags & PLAYLIST_THUMBNAIL_FLAG_SHORT_NAME)
+      pl_thumb_note_short_name(handle);
 
-   if (!pl_thumb || !pl_thumb->thumbnail_path_data)
+   if (!handle->downloaded_types || !current || !menu_st->driver_data
+         || !menu_st->driver_ctx || !menu_st->driver_ctx->refresh_thumbnail_image)
       return;
 
-   if (pl_thumb->name_flags & PLAYLIST_THUMBNAIL_FLAG_SHORT_NAME)
-      pl_thumb_note_short_name(pl_thumb);
-
-   /* Only refresh if current playlist hasn't changed,
-    * and menu selection pointer is on the same entry
-    * (Note: this is crude, but it's sufficient to prevent
-    * 'refresh' from getting spammed when switching
-    * playlists or scrolling through one playlist at
-    * maximum speed with on demand downloads enabled)
-    * NOTE: GLUI requires special treatment, since
-    * it displays multiple thumbnails at a time... */
-   if (!current_playlist || !menu)
-      return;
-   a = playlist_get_conf_path(current_playlist);
-   if (!a || !*a)
+   path = playlist_get_conf_path(current);
+   if (!path || !*path || !string_is_equal(handle->playlist_config.path, path))
       return;
 
-#ifdef HAVE_MATERIALUI
-   if (menu_driver && !strcmp(menu_driver, "glui"))
-   {
-      if (!string_is_equal(pl_thumb->playlist_config.path, a))
-         return;
-   }
-   else
-#endif
-   {
-      if (!string_is_equal(pl_thumb->playlist_config.path, a))
-         return;
-   }
-
-   /* Only refresh if left/right thumbnails did not exist
-    * when the task began, but do exist now
-    * (with the caveat that we must also refresh if existing
-    * files have been overwritten) */
-
-   if (   !(pl_thumb->flags & PL_THUMB_FLAG_RIGHT_THUMB_EXISTS)
-         ||(pl_thumb->flags & PL_THUMB_FLAG_OVERWRITE))
-      if (gfx_thumbnail_update_path(pl_thumb->thumbnail_path_data, GFX_THUMBNAIL_RIGHT))
-      {
-         if (*pl_thumb->thumbnail_path_data->right_path)
-            do_refresh = path_is_valid(pl_thumb->thumbnail_path_data->right_path);
-      }
-
-   if (!do_refresh)
-      if (    !(pl_thumb->flags & PL_THUMB_FLAG_LEFT_THUMB_EXISTS)
-            || (pl_thumb->flags & PL_THUMB_FLAG_OVERWRITE))
-      {
-         if (gfx_thumbnail_update_path(pl_thumb->thumbnail_path_data, GFX_THUMBNAIL_LEFT))
-         {
-            if (*pl_thumb->thumbnail_path_data->left_path)
-               do_refresh = path_is_valid(pl_thumb->thumbnail_path_data->left_path);
-         }
-      }
-
-   if (do_refresh)
-   {
-      struct menu_state *menu_st = menu_state_get_ptr();
-      unsigned i                 = (unsigned)pl_thumb->list_index;
-      if (     menu_st->driver_ctx
-            && menu_st->driver_ctx->refresh_thumbnail_image)
-         menu_st->driver_ctx->refresh_thumbnail_image(
-               menu_st->userdata, i, MENU_THUMBNAIL_REFRESH_CONTENT);
-
-   }
+   icons = pl_thumb_bit(gfx_thumbnail_resolve_type(
+         handle->thumbnail_path_data->playlist_icon_mode,
+         handle->thumb_dir_config.menu_icon_thumbnails));
+   previews = pl_thumb_requested(handle->thumbnail_path_data,
+         &handle->thumb_dir_config, false);
+   if ((handle->downloaded_types & icons)
+         && !strcmp(menu_st->driver_ctx->ident, "xmb"))
+      menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
+            handle->list_index, MENU_THUMBNAIL_REFRESH_ICON);
+   if (handle->downloaded_types & previews)
+      menu_st->driver_ctx->refresh_thumbnail_image(menu_st->userdata,
+            handle->list_index, MENU_THUMBNAIL_REFRESH_CONTENT);
 
 #endif
 }
@@ -1040,27 +992,6 @@ static void task_pl_entry_thumbnail_download_handler(retro_task_t *task)
    switch (pl_thumb->status)
    {
       case PL_THUMB_BEGIN:
-         /* Check whether current right/left thumbnails
-          * already exist (required for menu refresh callback) */
-         pl_thumb->flags &= ~PL_THUMB_FLAG_RIGHT_THUMB_EXISTS;
-         pl_thumb->flags &= ~PL_THUMB_FLAG_LEFT_THUMB_EXISTS;
-
-         if (gfx_thumbnail_update_path_cfg(pl_thumb->thumbnail_path_data,
-                  GFX_THUMBNAIL_RIGHT, &pl_thumb->thumb_dir_config))
-         {
-            if (     *pl_thumb->thumbnail_path_data->right_path
-                  && path_is_valid(pl_thumb->thumbnail_path_data->right_path))
-               pl_thumb->flags |= PL_THUMB_FLAG_RIGHT_THUMB_EXISTS;
-         }
-
-         if (gfx_thumbnail_update_path_cfg(pl_thumb->thumbnail_path_data,
-                  GFX_THUMBNAIL_LEFT, &pl_thumb->thumb_dir_config))
-         {
-            if (     *pl_thumb->thumbnail_path_data->left_path
-                  && path_is_valid(pl_thumb->thumbnail_path_data->left_path))
-               pl_thumb->flags |= PL_THUMB_FLAG_LEFT_THUMB_EXISTS;
-         }
-
          /* Set task title */
          task_free_title(task);
          if (*pl_thumb->thumbnail_path_data->content_label)
