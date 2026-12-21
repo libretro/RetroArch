@@ -2351,17 +2351,25 @@ static void lane_tiles(const char *driver, const char *fixture)
    /* Spread around entry 16 near the bottom of the landscape grid.
     * It must stay on screen even when the new layout has fewer columns. */
    CHECK(menu_tiles_activation_visible(16, false), "pinch fixture missed entry 16");
-   tiles_pair(-5000, 26500, 5000, 26500);
-   tiles_pair(-14500, 26500, 14500, 26500);
-   tiles_pair_lift();
-   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_LARGE &&
-         menu_tiles_activation_visible(16, false) && stack_depth() == depth,
-         "spread pushed the intended tile off screen");
-   settings->uints.menu_file_browser_tile_density = MENU_TILE_DENSITY_STANDARD;
-   frames(3);
-   menu_tiles_action(MENU_ACTION_SCROLL_UP);
-   st->selection_ptr = 0;
-   frames(3);
+   for (i = 0; i < 2; i++)
+   {
+      tiles_pair(-5000, 26500, 5000, 26500);
+      /* A stationary thumb and a moving finger can shift the midpoint
+       * into the preceding row before the zoom threshold is reached. */
+      if (i)
+         tiles_pair(-5000, 6000, 5000, 26500);
+      else
+         tiles_pair(-14500, 26500, 14500, 26500);
+      tiles_pair_lift();
+      CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_LARGE &&
+            menu_tiles_activation_visible(16, false) && stack_depth() == depth,
+            "spread %u pushed the intended tile off screen", i);
+      settings->uints.menu_file_browser_tile_density = MENU_TILE_DENSITY_STANDARD;
+      frames(3);
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      st->selection_ptr = 0;
+      frames(3);
+   }
 
    /* Refresh under a stationary finger. The first folder changes but
     * its cell, the parent directory and the row count stay the same. */

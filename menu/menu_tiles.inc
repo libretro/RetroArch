@@ -1018,6 +1018,7 @@ static void menu_tiles_set_density(unsigned density)
  * gesture until a finger lifts, including invalid or extra contacts. */
 void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
 {
+   static int start_cell;
    int w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    int x1 = VIDEO_POS_X(first), y1 = VIDEO_POS_Y(first);
    int x2 = VIDEO_POS_X(second), y2 = VIDEO_POS_Y(second);
@@ -1057,7 +1058,12 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
             menu_tiles_hit(x2*width/w, y2*height/h) == MENU_TILES_SCROLLBAR)
          tiles_pinch_span = -1;
       else
+      {
+         /* One finger may stay still while the other crosses a row.
+          * Pick the cell when the pair forms, before the midpoint drifts. */
+         start_cell = menu_tiles_hit((x1+x2)*width/(2*w), (y1+y2)*height/(2*h));
          tiles_pinch_span = span;
+      }
       return;
    }
    if (density == MENU_TILE_DENSITY_AUTO)
@@ -1075,7 +1081,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    }
    else
       return;
-   tiles_pinch_target = menu_tiles_hit((x1+x2)*width/(2*w), (y1+y2)*height/(2*h));
+   tiles_pinch_target = start_cell;
    tiles_pinch_span = -1;
 }
 
