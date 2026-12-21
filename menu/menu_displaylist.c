@@ -3893,12 +3893,13 @@ static VIDEO_NOINLINE void menu_displaylist_reserve_float_range(
    /* Allow for a decimal value and, on shader rows, an index label. */
    size_t bytes = shader ? 12 : 8;
    size_t shared_rows = sizeof(menu_displaylist_lend.setting_rows) / bytes;
+   size_t pool_rows = shader ? shared_rows : sizeof(menu_displaylist_lend.setting_rows) / 32;
    if (!list || !(step > 0.0f))
       return;
    /* A reopened list usually has room already. This estimate only
     * skips a reservation, never a displayed value. */
    if (list->capacity && limit - value < step * list->capacity
-         && (list->strings || limit - value < step * shared_rows))
+         && (list->strings || limit - value < step * pool_rows))
       return;
    while (shader ? value < limit : value <= limit)
    {
@@ -3913,6 +3914,10 @@ static VIDEO_NOINLINE void menu_displaylist_reserve_float_range(
       file_list_reserve(list, rows);
    if (rows > shared_rows)
       file_list_set_strings(list, rows * bytes);
+   /* Leave room for wider values and units. The pool allocates
+    * its first block only when a label needs copying. */
+   else if (rows > pool_rows)
+      file_list_set_strings(list, 4096);
 }
 
 static VIDEO_NOINLINE char *menu_displaylist_lend_float(char fallback[16],
