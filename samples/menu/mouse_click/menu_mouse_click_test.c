@@ -1708,6 +1708,24 @@ static void lane_tiles(const char *driver, const char *fixture)
          tiles_pad(settings->bools.input_menu_swap_ok_cancel_buttons
                ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
    }
+   /* The thumb stays captured away from the track. A second touch
+    * must cancel that drag without turning it into a density pinch. */
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(3);
+   touch_at(32400, -24500);
+   touch_at(12000, -21500);
+   CHECK(menu_tiles_scroll_position() > 0, "landscape thumb did not move");
+   tiles_pair(12000, -21500, -12000, -21500);
+   tiles_pair(4000, -21500, -4000, -21500);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_AUTO &&
+         stack_depth() == depth, "second finger on a thumb drag changed Auto");
+   tiles_pair(12000, -21500, -12000, -21500);
+   tiles_pair(4000, -21500, -4000, -21500);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD,
+         "fresh pinch after thumb release did not step down from Large");
+   settings->uints.menu_file_browser_tile_density = MENU_TILE_DENSITY_AUTO;
    scripted_dpi = 96.0f;
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    st->selection_ptr = 0;
