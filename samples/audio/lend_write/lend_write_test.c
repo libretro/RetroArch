@@ -1133,6 +1133,33 @@ static void check_widen_clamp(unsigned (*kernel)(float*, const int16_t*, unsigne
    }
 }
 
+static void check_unity_clamp(unsigned (*kernel)(float*, const float*, unsigned))
+{
+   static const uint32_t bits[] = {
+      0x7fc00001u, 0x7f800000u, 0xff800000u, 0x80000000u,
+      0x3e800000u, 0xc0000000u, 0x40000000u, 0xffc00001u
+   };
+   float input[130], ref[130], out[130];
+   unsigned i, n, in_place;
+   for (i = 0; i < 130; i++)
+      memcpy(input + i, bits + i % 8, sizeof(float));
+   audio_driver_copy_clamp(ref, input, 130);
+   for (in_place = 0; in_place < 2; in_place++)
+      for (n = 0; n <= 128; n++)
+      {
+         const float *src = in_place ? out : input;
+         memcpy(out, input, sizeof(out));
+         out[0] = out[n + 1] = 9.0f;
+         if (kernel(out + 1, src + 1, n) != n || out[0] != 9.0f
+               || out[n + 1] != 9.0f || memcmp(out + 1, ref + 1, n * sizeof(float)))
+         {
+            printf("FAIL: unity clamp at %u samples (in place %u)\n", n, in_place);
+            failures++;
+            return;
+         }
+      }
+}
+
 static void check_scale_clamp(unsigned (*kernel)(float*, const float*, unsigned, float))
 {
    static const uint32_t special[] = { 0x7fc00001u, 0x7f800000u, 0xff800000u };
@@ -1168,6 +1195,12 @@ int main(void)
    check_widen_clamp(audio_driver_widen_clamp_sse2);
    if (cpu_features_get() & RETRO_SIMD_AVX)
       check_widen_clamp(audio_driver_widen_clamp_avx);
+   if (cpu_features_get() & RETRO_SIMD_AVX2)
+      check_unity_clamp(audio_driver_clamp_avx2);
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+   if (cpu_features_get() & RETRO_SIMD_AVX512)
+      check_unity_clamp(audio_driver_clamp_avx512);
+#endif
    check_scale_clamp(audio_driver_scale_clamp_sse2);
 #ifndef AUDIO_DRIVER_HAVE_AVX_SCALE_CLAMP
    if (cpu_features_get() & RETRO_SIMD_AVX2)
