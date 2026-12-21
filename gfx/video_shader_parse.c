@@ -1368,50 +1368,36 @@ void video_shader_resolve_parameters(struct video_shader *shader)
 #else
    {
       struct video_shader_parameter *param = &shader->parameters[0];
-      for (i = 0; i < shader->passes; i++)
+      for (i = 0; i < shader->passes &&
+            shader->num_parameters < ARRAY_SIZE(shader->parameters); i++)
       {
          const char *path             = shader->pass[i].source.path;
-         uint8_t *buf                 = NULL;
-         int64_t buf_len              = 0;
+         char *buf                 = NULL;
 
          if (!path || !*path)
             continue;
 
          /* Through the same door the drivers use, so a source is
           * fetched one way whoever wants it */
-         if (video_shader_source_read(path, (char**)&buf, &buf_len))
+         if (video_shader_source_read(path, &buf, NULL))
          {
-            size_t line_index         = 0;
-            struct string_list lines  = {0};
-            bool lines_inited         = false;
-
-            /* Split into lines */
-            if (buf_len > 0)
-            {
-               string_list_initialize(&lines);
-               lines_inited = string_split_noalloc(&lines, (const char*)buf, "\n");
-            }
-
-            /* Buffer is no longer required - clean up */
-            if ((void*)buf)
-               free((void*)buf);
-
-            if (!lines_inited)
-               continue;
+            char *next = buf;
 
             /* Even though the pass is set in the loop too,
              * not all passes have parameters */
             param->pass = (int)i;
 
             while ((shader->num_parameters < ARRAY_SIZE(shader->parameters))
-                  && (line_index < lines.size))
+                  && *next)
             {
                int n_parsed;
-               const char *line = lines.elems[line_index].data;
+               const char *line = next;
                const char *p    = NULL;
                const char *end  = NULL;
                char *endptr     = NULL;
-               line_index++;
+               next += strcspn(next, "\n");
+               if (*next)
+                  *next++ = '\0';
 
                /* Check if this is a '#pragma parameter' line */
                if (strncmp("#pragma parameter", line,
@@ -1510,7 +1496,7 @@ void video_shader_resolve_parameters(struct video_shader *shader)
                param++;
             }
 
-            string_list_deinitialize(&lines);
+            free(buf);
          }
       }
    }
