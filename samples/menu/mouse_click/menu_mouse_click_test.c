@@ -1658,6 +1658,15 @@ static void lane_tiles(const char *driver, const char *fixture)
    tiles_pair_lift();
    CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD,
          "replacing one finger revived a rotated pinch");
+   /* Both contacts can arrive before the first portrait layout. */
+   tiles_resize(VIDEO_SCALE_PACK(720, 960));
+   tiles_pair(-5000, 0, 5000, 0);
+   tiles_pair(-16000, 0, 16000, 0);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_LARGE,
+         "first portrait pinch missed");
+   settings->uints.menu_file_browser_tile_density = MENU_TILE_DENSITY_STANDARD;
+   tiles_resize(VIDEO_SCALE_PACK(960, 720));
    /* With both fingers released, a fresh pinch works normally. */
    tiles_pair(-5000, -19000, 5000, -19000);
    tiles_pair(-16000, -19000, 16000, -19000);

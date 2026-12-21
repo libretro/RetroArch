@@ -79,6 +79,11 @@ static unsigned tiles_new_press_dims;
 static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
 static float tiles_pinch_span;
+static struct
+{
+   unsigned dims;
+   uint32_t first, second;
+} tiles_pending_pinch;
 static bool tiles_wait_for_lift;
 static int tiles_pinch_target = -1;
 static int tiles_press = -1, tiles_y;
@@ -1035,6 +1040,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    int right = width - menu_tiles_bar_target();
    float dx, dy, span, threshold;
    unsigned density = tiles.sort.density;
+   tiles_pending_pinch.dims = 0;
    if (!dims)
    {
       tiles_pinch_span = 0;
@@ -1043,6 +1049,20 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    if (tiles_wait_for_lift || tiles_pinch_span < 0)
       return;
    tiles_flick.distance = 0;
+   /* Input precedes layout. Only a new pair may start on the first
+    * frame after rotation. Hit-test both contacts against the new grid. */
+   if (tiles.dims != dims && !tiles_pinch_span && tiles_press == -1)
+   {
+      const struct menu_state *st = menu_state_get_ptr();
+      if (!st->input_state.select_inhibit &&
+            !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+      {
+         tiles_pending_pinch.dims = dims;
+         tiles_pending_pinch.first = first;
+         tiles_pending_pinch.second = second;
+         return;
+      }
+   }
    /* The first contact may have left its original control. Consume
     * the pair before cancellation clears the press or file drag.
     * Empty grid space still accepts a pinch. */
@@ -2318,6 +2338,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    bool attempted = false;
    int pinch_target = tiles_pinch_target;
    unsigned new_press_dims = tiles_new_press_dims;
+   bool new_pair = tiles_pending_pinch.dims == dims && dims;
    /* Reflow stops motion before we can hit-test a deferred press.
     * Keep its braking intent without carrying over the old offsets. */
    bool was_moving = tiles_flick.distance || tiles.pull;
@@ -2333,12 +2354,13 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    bool search_button, keep_press, remote;
    tiles_pinch_target = -1;
    tiles_new_press_dims = 0;
+   tiles_pending_pinch.dims = 0;
    /* The pair detector resets when either finger lifts. After rotation
     * keep ignoring replacement contacts until the old touch ends. */
    if (!st->input_state.select_inhibit &&
          !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
       tiles_wait_for_lift = false;
-   else if (tiles.grid && tiles.dims != dims && !new_press_dims &&
+   else if (tiles.grid && tiles.dims != dims && !new_press_dims && !new_pair &&
          st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
       tiles_wait_for_lift = true;
    blocked = blocked || fullscreen;
@@ -2754,6 +2776,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       tiles_first_row = tiles.selected / tiles.columns + 1 - tiles.rows;
    start = tiles.start;
    menu_tiles_set_range();
+   if (new_pair && same_grid)
+      menu_tiles_pinch(tiles_pending_pinch.first, tiles_pending_pinch.second, dims);
    tiles.scrolling = tiles.pull || tiles_flick.distance || (tiles_press == MENU_TILES_EMPTY_PRESS && tiles_scrolled);
    if (changed || start != tiles.start)
    {
