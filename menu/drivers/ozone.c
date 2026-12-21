@@ -3796,10 +3796,10 @@ static bool ozone_bind_system_icon(ozone_handle_t *ozone, ozone_node_t *node,
  * replaced while this list is visible, so only use the row's own text.
  * One surface per platform lives until context teardown, including
  * while a snapshot of the previous list fades out. */
-static void ozone_bind_core_icons(ozone_handle_t *ozone, file_list_t *list)
+static void ozone_bind_core_icons(ozone_handle_t *ozone, file_list_t *list,
+      uint32_t **scratch)
 {
    size_t i;
-   uint32_t *scratch = NULL;
    bool rgba = gfx_surface_wants_rgba();
    if (!list)
       return;
@@ -3817,9 +3817,8 @@ static void ozone_bind_core_icons(ozone_handle_t *ozone, file_list_t *list)
          node->attr &= ~OZONE_NODE_SHARED_ICON_BIT;
       }
       ozone_bind_system_icon(ozone, node, ozone_core_shape(list->list[i].alt),
-            rgba, &scratch);
+            rgba, scratch);
    }
-   free(scratch);
 }
 
 static void ozone_entries_icon_path(unsigned i, void *ud, char *buf,
@@ -6301,10 +6300,10 @@ static ozone_node_t *ozone_alloc_node(void)
    return node;
 }
 
-static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
+static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone,
+      uint32_t **scratch)
 {
    unsigned i;
-   uint32_t *scratch = NULL;
    bool custom = config_get_ptr()->bools.ozone_custom_icons;
    bool supports_rgba = gfx_surface_wants_rgba();
    bool default_icon_submitted = false;
@@ -6357,7 +6356,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
          strlcpy_lit(texturepath + __len, ".png", sizeof(texturepath) - __len);
 
          shape = custom ? OZONE_SHAPE_LAST : ozone_system_shape(sysname);
-         if (!ozone_bind_system_icon(ozone, node, shape, supports_rgba, &scratch))
+         if (!ozone_bind_system_icon(ozone, node, shape, supports_rgba, scratch))
          {
             if (!path_is_valid(texturepath))
             {
@@ -6430,12 +6429,12 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
          node->console_name = strldup(view_file, view_len + 1);
       }
    }
-   free(scratch);
 }
 
 static void ozone_refresh_horizontal_list(ozone_handle_t *ozone,
       settings_t *settings)
 {
+   uint32_t *scratch = NULL;
    struct menu_state *menu_st = menu_state_get_ptr();
 
    ozone_context_destroy_horizontal_list(ozone);
@@ -6454,7 +6453,8 @@ static void ozone_refresh_horizontal_list(ozone_handle_t *ozone,
    ozone->horizontal_list.size     = 0;
    ozone_init_horizontal_list(ozone, settings);
 
-   ozone_context_reset_horizontal_list(ozone);
+   ozone_context_reset_horizontal_list(ozone, &scratch);
+   free(scratch);
 }
 
 static void ozone_refresh_system_tabs_list(ozone_handle_t * ozone)
@@ -13265,11 +13265,12 @@ static void ozone_context_reset(void *data, bool is_threaded)
       }
       ozone_generate_icons(ozone->icons_textures,
             OZONE_ENTRIES_ICONS_TEXTURE_LAST, false, work.supports_rgba, &work.scratch);
-      free(work.scratch);
 
       /* Horizontal list */
-      ozone_context_reset_horizontal_list(ozone);
-      ozone_bind_core_icons(ozone, MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0));
+      ozone_context_reset_horizontal_list(ozone, &work.scratch);
+      ozone_bind_core_icons(ozone, MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0),
+            &work.scratch);
+      free(work.scratch);
 
       /* State reset */
       ozone->flags                       &= ~(OZONE_FLAG_DRAW_OLD_LIST
@@ -17168,7 +17169,9 @@ static void ozone_populate_entries(
 
    if (ozone->core_icons_pending)
    {
-      ozone_bind_core_icons(ozone, MENU_LIST_GET_SELECTION(menu_list, 0));
+      uint32_t *scratch = NULL;
+      ozone_bind_core_icons(ozone, MENU_LIST_GET_SELECTION(menu_list, 0), &scratch);
+      free(scratch);
       ozone->core_icons_pending = false;
    }
 

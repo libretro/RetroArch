@@ -517,6 +517,7 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
 
 static void check_sidebar_name_borrow(ozone_handle_t *ozone)
 {
+   uint32_t *scratch = NULL;
    struct item_file item;
    ozone_node_t node;
    bool init = !config_get_ptr();
@@ -534,13 +535,13 @@ static void check_sidebar_name_borrow(ozone_handle_t *ozone)
    strlcpy_lit(ozone->icons_path, "/nonexistent/ozone-name-borrow", sizeof(ozone->icons_path));
    strlcpy_lit(ozone->icons_path_default, "/nonexistent/ozone-name-borrow/default",
          sizeof(ozone->icons_path_default));
-   ozone_context_reset_horizontal_list(ozone);
+   ozone_context_reset_horizontal_list(ozone, &scratch);
    CHECK(node.console_name == item.alt, "sidebar duplicates its list-owned name");
    item.alt = "Renamed Example";
-   ozone_context_reset_horizontal_list(ozone);
+   ozone_context_reset_horizontal_list(ozone, &scratch);
    CHECK(node.console_name == item.alt, "sidebar reset does not borrow the updated name");
    item.alt = NULL;
-   ozone_context_reset_horizontal_list(ozone);
+   ozone_context_reset_horizontal_list(ozone, &scratch);
    CHECK(node.console_name == item.path, "sidebar path fallback is copied");
    if (node.console_name != item.path && node.console_name != item.alt)
       free(node.console_name);
@@ -550,10 +551,12 @@ static void check_sidebar_name_borrow(ozone_handle_t *ozone)
    if (init)
       retroarch_config_deinit();
    memset(ozone, 0, sizeof(*ozone));
+   free(scratch);
 }
 
 static void check_core_icons(ozone_handle_t *ozone)
 {
+   uint32_t *scratch = NULL;
    file_list_t list;
    struct item_file rows[5];
    ozone_node_t nodes[5];
@@ -582,17 +585,18 @@ static void check_core_icons(ozone_handle_t *ozone)
    rows[3].alt = "unknown_libretro.dll.zip";
    rows[4].type = FILE_TYPE_DIRECTORY;
    rows[4].alt = rows[0].alt;
-   ozone_bind_core_icons(ozone, &list);
+   ozone_bind_core_icons(ozone, &list, &scratch);
    CHECK(nodes[0].icon == &snes && nodes[1].icon == &snes
          && (nodes[1].attr & OZONE_NODE_SHARED_ICON_BIT),
          "load core and updater share one platform surface");
    CHECK(nodes[2].icon == &psx && !nodes[3].icon && !nodes[4].icon,
          "manager binds known cores and leaves unknown cores and folders alone");
    rows[1].alt = NULL;
-   ozone_bind_core_icons(ozone, &list);
+   ozone_bind_core_icons(ozone, &list, &scratch);
    CHECK(!nodes[1].icon, "rebinding a row drops obsolete platform artwork");
    ozone->system_icons[OZ_SYS_SNES - OZ_SYS_CPC] = NULL;
    ozone->system_icons[OZ_SYS_PSX - OZ_SYS_CPC] = NULL;
+   free(scratch);
 }
 
 static void check_playlist_category_icons(ozone_handle_t *ozone)
