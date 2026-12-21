@@ -130,6 +130,52 @@ static void reader_thread(void *unused)
    }
 }
 
+extern bool stub_load_enabled;
+extern retro_task_t *stub_load;
+
+static int lane_classic_load(void)
+{
+   unsigned i;
+   int bad = 0;
+   stub_load_enabled = true;
+   for (i = 0; i < 4; i++)
+   {
+      retro_task_t *task;
+      nbio_handle_t *nbio;
+      char *path;
+      bool pushed = (i & 1)
+         ? task_push_audio_mixer_load_and_play("classic.ogg", NULL, NULL,
+               false, AUDIO_MIXER_SLOT_SELECTION_AUTOMATIC, 0)
+         : task_push_audio_mixer_load("classic.ogg", NULL, NULL,
+               false, AUDIO_MIXER_SLOT_SELECTION_AUTOMATIC, 0);
+      if (!pushed || !stub_load)
+         return 1;
+      task = stub_load;
+      stub_load = NULL;
+      nbio = (nbio_handle_t*)task->state;
+      path = nbio->path;
+      if (nbio->cb(nbio, 0) != 0)
+         bad = 1;
+      if (i >= 2)
+         task_set_flags(task, RETRO_TASK_FLG_CANCELLED, true);
+      task_audio_mixer_load_handler(task);
+      if (i >= 2)
+         bad |= task->task_data != NULL || nbio->path != path;
+      else
+      {
+         struct audio_mixer_task_data *upload =
+               (struct audio_mixer_task_data*)task->task_data;
+         bad |= !upload || upload->b.path != path || nbio->path != NULL;
+      }
+      task->callback(task, task->task_data, task->user_data, NULL);
+      task->cleanup(task);
+      free(task);
+   }
+   stub_load_enabled = false;
+   printf("  %s: classic load path handoff and cancellation\n", bad ? "FAIL" : "ok");
+   return bad;
+}
+
 int main(void)
 {
    struct audio_mixer_wfeed  w;
@@ -180,6 +226,8 @@ int main(void)
             ROUNDS);
    if (!bad)
       bad = lane_steady_state_parks();
+   if (!bad)
+      bad = lane_classic_load();
    printf(bad ? "mixer wfeed: FAILED\n" : "mixer wfeed: ok\n");
    return bad;
 }
