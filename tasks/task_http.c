@@ -1114,7 +1114,6 @@ void* task_push_http_transfer_file(const char* url, bool mute,
  * the next request or returns one complete body to the updater. */
 typedef struct
 {
-   char *url;
    char etag[128];
    unsigned slot;
    unsigned index;
@@ -1187,6 +1186,9 @@ static void task_zip_response(retro_task_t *task, void *raw,
    file_transfer_t *transfer = (file_transfer_t*)userdata;
    zip_http_t *z = (zip_http_t*)transfer->user_data;
    http_transfer_data_t *data = (http_transfer_data_t*)raw;
+   /* The current handle outlives this callback. Each follow-up
+    * copies the URL in task_http_alloc() before it is queued. */
+   const http_handle_t *http = (const http_handle_t*)task->state;
    retro_task_callback_t complete = z->complete;
    bool retry = false;
 
@@ -1202,7 +1204,7 @@ static void task_zip_response(retro_task_t *task, void *raw,
                "Range: bytes=%u-%u\r\nIf-Range: %s\r\n",
                (unsigned)r->start, (unsigned)(r->end - 1), z->etag);
          if (r->start < r->end && r->end <= z->plan.length
-               && task_push_http_conditional_sink(z->url, z->mute,
+               && task_push_http_conditional_sink(http->connection_url, z->mute,
                   task_zip_range_sink, z, headers,
                   task_zip_response, transfer))
             return;
@@ -1227,12 +1229,12 @@ static void task_zip_response(retro_task_t *task, void *raw,
    free(z->plan.bytes);
    if (retry && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
    {
-      if (task_push_http_transfer_file(z->url, z->mute, NULL, complete, transfer))
+      if (task_push_http_transfer_file(http->connection_url, z->mute,
+               NULL, complete, transfer))
          complete = NULL;
       else
          err = "Could not queue full ZIP download.";
    }
-   free(z->url);
    free(z);
    if (complete)
       complete(task, raw, transfer, err);
@@ -1248,23 +1250,19 @@ void *task_push_http_zip_update(const char *url, bool mute, unsigned slot,
       return task_push_http_transfer_file(url, mute, NULL, cb, transfer);
    if (suffix && !transfer->user_data && (z = (zip_http_t*)calloc(1, sizeof(*z))))
    {
-      if ((z->url = strdup(url)))
-      {
-         void *t;
-         z->slot = slot;
-         z->suffix = suffix;
-         z->mute = mute;
-         z->complete = cb;
-         transfer->user_data = z;
-         snprintf(headers, sizeof(headers),
-               "If-None-Match: %s\r\nRange: bytes=-%u\r\n", tag, (unsigned)suffix);
-         t = task_push_http_conditional_file(url, mute, headers,
-               task_zip_response, transfer);
-         if (t)
-            return t;
-         transfer->user_data = NULL;
-         free(z->url);
-      }
+      void *t;
+      z->slot = slot;
+      z->suffix = suffix;
+      z->mute = mute;
+      z->complete = cb;
+      transfer->user_data = z;
+      snprintf(headers, sizeof(headers),
+            "If-None-Match: %s\r\nRange: bytes=-%u\r\n", tag, (unsigned)suffix);
+      t = task_push_http_conditional_file(url, mute, headers,
+            task_zip_response, transfer);
+      if (t)
+         return t;
+      transfer->user_data = NULL;
       free(z);
    }
    snprintf(headers, sizeof(headers), "If-None-Match: %s\r\n", tag);
