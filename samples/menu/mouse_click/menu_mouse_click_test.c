@@ -1679,6 +1679,22 @@ static void lane_tiles(const char *driver, const char *fixture)
    CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
          menu_tiles_grid_active() && !st->selection_ptr, "invalid pinch changed the grid");
 
+   /* The first contact lands during reflow. The second starts nearby.
+    * Small changes in separation must not zoom, but a full spread should. */
+   tiles_resize(VIDEO_SCALE_PACK(960, 720));
+   touch_at(-800, 0);
+   tiles_pair(-800, 0, 800, 0);
+   tiles_pair(-1300, 0, 1300, 0);
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD,
+         "close contact jitter changed density");
+   tiles_pair(-12000, 0, 12000, 0);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_LARGE &&
+         stack_depth() == depth, "staggered spread after rotation missed");
+   settings->uints.menu_file_browser_tile_density = MENU_TILE_DENSITY_STANDARD;
+   tiles_resize(VIDEO_SCALE_PACK(720, 960));
+   frames(3);
+
    /* Auto is the leftmost segment. The other three retain their
     * saved values and gamepad order across a rotation. */
    touch_at(22700, -30400);

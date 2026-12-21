@@ -1087,7 +1087,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
        * Simultaneous contacts have no prior press to check. */
       if ((tiles_press == -1 && (menu_state_get_ptr()->input_state.pointer.flags
                   & MENU_INP_PTR_FLG_PRESSED)) ||
-            span < tiles.header/2.0f ||
+            span == 0.0f ||
             menu_tiles_hit(x1*width/w, y1*height/h) == MENU_TILES_SCROLLBAR ||
             menu_tiles_hit(x2*width/w, y2*height/h) == MENU_TILES_SCROLLBAR)
          tiles_pinch_span = -1;
@@ -1096,7 +1096,9 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
          /* One finger may stay still while the other crosses a row.
           * Pick the cell when the pair forms, before the midpoint drifts. */
          start_cell = menu_tiles_hit((x1+x2)*width/(2*w), (y1+y2)*height/(2*h));
-         tiles_pinch_span = span;
+         /* A close pair can still spread. Require it to clear the
+          * minimum separation before counting movement toward zoom. */
+         tiles_pinch_span = MAX(span, tiles.header / 2.0f);
       }
       return;
    }
