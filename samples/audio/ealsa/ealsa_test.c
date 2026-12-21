@@ -119,6 +119,15 @@ int main(void)
       }
    }
 
+   caps_default(&c);
+   c.period_max = 2000000;
+   ealsa_mock_reset(&c);
+   h = drv->init("0,0", 192000, 22400, &new_rate);
+   CHECK(h && ealsa_mock_period() == 1075200 && ealsa_mock_buffer() == 4300800,
+         "large rate-latency product wrapped during negotiation");
+   if (h)
+      drv->free(h);
+
    printf("   a cooperative card: the asked-for rate, float, stereo\n");
    caps_default(&c);
    ealsa_mock_reset(&c);

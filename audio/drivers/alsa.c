@@ -2062,11 +2062,16 @@ static bool ealsa_set_params(ealsa_t *ea, int format, unsigned channels,
 {
    struct ealsa_hw_params hw;
    struct ealsa_sw_params sw;
-   unsigned period_frames, periods = 4;
+   const unsigned periods = 4;
+   uint64_t requested_frames = (uint64_t)rate * latency_ms / 1000;
+   unsigned period_frames;
+
+   if (requested_frames > UINT_MAX)
+      return false;
 
    /* A period of a quarter of the asked-for latency, so the device
     * wakes four times across a buffer that holds the latency. */
-   period_frames = (rate * latency_ms) / (1000 * periods);
+   period_frames = (unsigned)requested_frames / periods;
    if (period_frames < 64)
       period_frames = 64;
 
@@ -2101,13 +2106,15 @@ static bool ealsa_set_params(ealsa_t *ea, int format, unsigned channels,
     * buffer keeps the range it refined and the kernel chooses. */
    {
       struct ealsa_hw_params want = hw;
-      unsigned buffer_frames = (rate * latency_ms) / 1000;
-      unsigned n             = (buffer_frames + period_frames - 1) / period_frames;
+      uint64_t n = (requested_frames + period_frames - 1) / period_frames;
       if (n < 2)
          n = 2;
-      ealsa_interval_exact(&want, EALSA_P_BUFFER_SIZE, n * period_frames);
-      if (ealsa_ioctl(ea->fd, EALSA_IOCTL_HW_REFINE, &want) == 0)
-         hw = want;
+      if (n * period_frames <= UINT_MAX)
+      {
+         ealsa_interval_exact(&want, EALSA_P_BUFFER_SIZE, (unsigned)(n * period_frames));
+         if (ealsa_ioctl(ea->fd, EALSA_IOCTL_HW_REFINE, &want) == 0)
+            hw = want;
+      }
    }
 
    if (ealsa_ioctl(ea->fd, EALSA_IOCTL_HW_PARAMS, &hw) < 0)
@@ -2115,13 +2122,17 @@ static bool ealsa_set_params(ealsa_t *ea, int format, unsigned channels,
 
    ea->period_frames = ealsa_interval_min(&hw, EALSA_P_PERIOD_SIZE);
    ea->buffer_frames = ealsa_interval_min(&hw, EALSA_P_BUFFER_SIZE);
-   if (ea->buffer_frames < ea->period_frames)
-      ea->buffer_frames = ea->period_frames
-            * ealsa_interval_min(&hw, EALSA_P_PERIODS);
    if (!ea->period_frames)
       ea->period_frames = period_frames;
-   if (!ea->buffer_frames)
-      ea->buffer_frames = ea->period_frames * periods;
+   if (ea->buffer_frames < ea->period_frames)
+   {
+      unsigned count = ealsa_interval_min(&hw, EALSA_P_PERIODS);
+      if (!count)
+         count = periods;
+      if (ea->period_frames > UINT_MAX / count)
+         return false;
+      ea->buffer_frames = ea->period_frames * count;
+   }
    /* Bound readiness polls using the period the device accepted. */
    ea->ready_timeout_ms = alsa_ready_timeout_ms(ea->period_frames, rate, 2, 100);
    ea->can_pause     = (hw.info & EALSA_INFO_PAUSE) != 0;
