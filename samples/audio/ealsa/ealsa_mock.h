@@ -60,6 +60,7 @@ unsigned long ealsa_mock_start_threshold(void);
 size_t   ealsa_mock_first_bytes(void *out, size_t len);
 unsigned ealsa_mock_chmap_reads(void);
 
+int  ealsa_mock_opened_nonblocking(void);
 int  ealsa_mock_open(const char *path, int flags);
 int  ealsa_mock_ioctl(int fd, unsigned long req, void *arg);
 int  ealsa_mock_close(int fd);
