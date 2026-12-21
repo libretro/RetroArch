@@ -16,10 +16,8 @@
  *
  *   xmb         The same fixture against the other horizontal list;
  *               the explore view's node no longer aliases the cursor.
- *               Each horizontal-list node owns a copy of its
- *               playlist's console name; every copy of the fixture
- *               playlist's name must be freed by deinit. The link
- *               wraps strdup and free (see build.sh) to count them.
+ *               The fixture playlist's list-owned caption must appear
+ *               and its owner must be freed by deinit.
  *
  *   materialui  An icon whose decode is still queued when the playlist
  *               icon array is freed and rebuilt (RESET_HORIZONTAL_LIST
@@ -84,12 +82,13 @@ static unsigned failures = 0;
 
 /* --- the string accounting ----------------------------------------- */
 
-/* build.sh links with --wrap=strdup --wrap=free. Every strdup of
- * watch_text is recorded until it is freed; whatever is still recorded
- * after deinit was never freed. Inert while watch_text is NULL. */
+/* Watch the fixture caption after the real setter installs it. Track
+ * the string store when it owns the caption, or the standalone string
+ * when the setter used its fallback. A store can own several rows. */
 #define WATCH_MAX 64
 
-char *__real_strdup(const char *s);
+void __real_menu_displaylist_set_playlist_name(file_list_t *list,
+      size_t index, bool truncate, bool utf8);
 void  __real_free(void *p);
 
 static const char *watch_text;
@@ -98,18 +97,26 @@ static unsigned    watched_count;
 static unsigned    watched_overflow;
 static unsigned    watched_seen;
 
-char *__wrap_strdup(const char *s)
+void __wrap_menu_displaylist_set_playlist_name(file_list_t *list,
+      size_t index, bool truncate, bool utf8)
 {
-   char *p = __real_strdup(s);
-   if (p && watch_text && !strcmp(s, watch_text))
-   {
-      watched_seen++;
-      if (watched_count < WATCH_MAX)
-         watched[watched_count++] = p;
-      else
-         watched_overflow++;
-   }
-   return p;
+   char *caption;
+   void *owner;
+   unsigned i;
+   __real_menu_displaylist_set_playlist_name(list, index, truncate, utf8);
+   caption = list->list[index].alt;
+   if (!watch_text || !caption || strcmp(caption, watch_text))
+      return;
+   watched_seen++;
+   owner = file_list_strings_has(list->strings, caption)
+         ? (void*)list->strings : (void*)caption;
+   for (i = 0; i < watched_count; i++)
+      if (watched[i] == owner)
+         return;
+   if (watched_count < WATCH_MAX)
+      watched[watched_count++] = owner;
+   else
+      watched_overflow++;
 }
 
 void __wrap_free(void *p)
@@ -765,10 +772,10 @@ int main(int argc, char *argv[])
    if (watch_text)
    {
       CHECK(watched_seen > 0,
-            "fixture: no copy of \"%s\" was ever made", watch_text);
+            "fixture: playlist caption \"%s\" was never installed", watch_text);
       CHECK(watched_count == 0 && watched_overflow == 0,
-            "%u of %u copies of \"%s\" not freed by deinit",
-            watched_count + watched_overflow, watched_seen, watch_text);
+            "%u caption owner(s) for \"%s\" still live or untracked at deinit",
+            watched_count + watched_overflow, watch_text);
    }
    CHECK(live_count == 0,
          "%u texture(s) still live after deinit (%u loaded, %u unloaded)",
