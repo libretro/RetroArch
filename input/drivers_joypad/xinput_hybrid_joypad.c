@@ -28,6 +28,7 @@
 
 /* TODO/FIXME - integrate dinput_joypad into this version */
 
+#include <limits.h>
 #include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
@@ -439,18 +440,8 @@ static void xinput_joypad_make_view(input_pad_view_t *v,
 
 #endif
 
-/* Per-enumeration snapshot of RAWINPUT HID devices, built by the walk
- * before IDirectInput8_EnumDevices() and freed after it returns, and
- * kept in the job rather than a global: a walk the task queue let go
- * of may still be running when the next one starts. The old code
- * re-fetched the entire raw device list and re-queried
- * RIDI_DEVICEINFO for every device once per enumerated pad -
- * O(pads x devices) queries against the device stack. The snapshot
- * reduces that to one RIDI_DEVICEINFO query per HID device per
- * enumeration; the RIDI_DEVICENAME / "IG_" check is resolved lazily
- * and memoized, so name queries keep the old behavior (only
- * VID/PID-matched devices) but now happen at most once per device
- * across all pads. */
+/* Each enumeration owns its HID snapshot. Only unfamiliar product
+ * GUIDs need it, and only matching VID/PID pairs need a path query. */
 typedef struct
 {
    HANDLE hDevice;
@@ -459,6 +450,7 @@ typedef struct
 } dinput_hid_dev_cache_entry_t;
 
 #define DINPUT_LOCAL_DEVICES 32
+#define DINPUT_HID_CACHE_PENDING UINT_MAX
 
 static void dinput_hid_dev_cache_build(struct dinput_enum_job *job,
       dinput_hid_dev_cache_entry_t *local_hid)
@@ -587,10 +579,12 @@ static bool guid_is_xinput_device(struct dinput_enum_job *job,
          return true;
    }
 
-   /* Consult the per-enumeration HID device snapshot. If the
-    * snapshot could not be built, this reports 'not XInput' - the
-    * same result the old per-pad code produced when the raw device
-    * list queries failed. */
+   /* Building clears the pending count even on failure, so an empty
+    * or unavailable list is queried only once per enumeration. */
+   if (job->hid_cache_cnt == DINPUT_HID_CACHE_PENDING)
+      dinput_hid_dev_cache_build(job,
+            (dinput_hid_dev_cache_entry_t*)job->hid_cache);
+
    for (i = 0; i < job->hid_cache_cnt; i++)
    {
       dinput_hid_dev_cache_entry_t *e =
@@ -625,7 +619,9 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
 
    /* XInput supplies both state and rumble. Only the identity from
     * DirectInput enumeration is needed for a mapped controller. */
-   if (job->block_xinput && guid_is_xinput_device(job, &inst->guidProduct))
+   if (     job->block_xinput
+         && job->next_xuser < ARRAY_SIZE(job->xinput_connected)
+         && guid_is_xinput_device(job, &inst->guidProduct))
    {
       while (job->next_xuser < ARRAY_SIZE(job->xinput_connected)
             && !job->xinput_connected[job->next_xuser])
@@ -677,14 +673,11 @@ enum_iteration_done:
 
 static void dinput_enum_hybrid_run(struct dinput_enum_job *job)
 {
-   /* Build the RAWINPUT HID device snapshot consulted by
-    * guid_is_xinput_device() for the duration of this enumeration.
-    * EnumDevices() walks the whole HID/PnP tree synchronously and
-    * can stall for seconds if a device driver stack (e.g. Bluetooth)
-    * is still coming up after a fresh boot - which is exactly why
-    * this runs on the task queue instead of blocking startup. */
+   /* EnumDevices calls back synchronously, so the first lookup can
+    * borrow this storage until the walk returns. */
    dinput_hid_dev_cache_entry_t local_hid[DINPUT_LOCAL_DEVICES];
-   dinput_hid_dev_cache_build(job, local_hid);
+   job->hid_cache     = local_hid;
+   job->hid_cache_cnt = DINPUT_HID_CACHE_PENDING;
 
    IDirectInput8_EnumDevices(job->ctx, DI8DEVCLASS_GAMECTRL,
          enum_joypad_cb_hybrid, job, DIEDFL_ATTACHEDONLY);
