@@ -14,82 +14,87 @@
 #include <formats/image.h>
 
 /* Each contour starts with a vertex count followed by (x,y) pairs in
- * 1/255 of the control's size. Zero ends one even-odd fill layer. */
+ * 1/4095 of the control's size. Recipes index shared contours; 65535 ends a layer. */
 struct overlay_contour_art
 {
    const char *name;
-   const unsigned char *contours;
+   const uint16_t *contours;
    unsigned width, height;
    bool inverted;
 };
 
 #include "overlay_v2_contours.inc"
-/* Toggle crossings on one subpixel scanline. A bit per layer gives
- * both even-odd fills without allocating an intermediate surface. */
-static const unsigned char *overlay_art_edges(const unsigned char *p,
-      unsigned char *edges, int width, int height, int sample_y, int bit)
+/* Each pixel temporarily stores the crossing bits of its four samples.
+ * Mark only the scanlines spanned by an edge, then resolve in place. */
+static const uint16_t *overlay_art_edges(const uint16_t *recipe,
+      uint32_t *pixels, unsigned width, unsigned height, unsigned bit)
 {
-   unsigned n;
-   while ((n = *p++) != 0)
+   while (*recipe != 65535)
    {
-      unsigned i;
-      const unsigned char *prev = p + (n - 1) * 2;
-      for (i = 0; i < n; i++, p += 2)
+      const uint16_t *p = contour_points + *recipe++;
+      unsigned n = *p++;
+      const uint16_t *prev = p + (n - 1) * 2;
+      for (; n; n--, p += 2)
       {
-         int y0 = prev[1] * height * 4;
-         int y1 = p[1] * height * 4;
-         if ((y0 > sample_y) != (y1 > sample_y))
+         const uint16_t *lo = prev[1] < p[1] ? prev : p;
+         const uint16_t *hi = lo == p ? prev : p;
+         int y0 = lo[1] * height * 4;
+         int y1 = hi[1] * height * 4;
+         unsigned first = (y0 + 4094) / 8190;
+         unsigned end   = (y1 + 4094) / 8190;
+         unsigned j;
+         for (j = first; j < end; j++)
          {
-            float t = (float)(sample_y - y0) / (float)(y1 - y0);
-            float x = prev[0] + t * (p[0] - prev[0]);
-            unsigned k = (unsigned)(x * (width * 2.0f / 255.0f) + 0.5f);
-            edges[k] ^= (unsigned char)bit;
+            float t = (float)((int)(j * 8190 + 4095) - y0) / (y1 - y0);
+            float x = lo[0] + t * (hi[0] - lo[0]);
+            unsigned k = (unsigned)(x * (width * 2.0f / 4095.0f) + 0.5f);
+            if (k < width * 2)
+               pixels[(j >> 1) * width + (k >> 1)] ^=
+                     bit << ((j & 1) * 4 + (k & 1) * 2);
          }
          prev = p;
       }
    }
-   return p;
+   return recipe + 1;
 }
 
 static bool overlay_art_contours(struct texture_image *image,
       const struct overlay_contour_art *art, const struct overlay_v2_style *style)
 {
-   unsigned y, width = art->width, height = art->height;
+   unsigned y, width = 2 * art->width, height = 2 * art->height;
+   const uint16_t *recipe;
    uint32_t fill = style->fill;
    uint32_t ink = style->stroke;
    unsigned rs = image->supports_rgba ? 0 : 16, bs = 16 - rs;
-   /* The largest table entry is a horizontal direction, 158 pixels. */
-   unsigned char edges[2 * 158 + 1];
-   if (width * 2 >= sizeof(edges))
-      return false;
+   uint32_t solid_fill = ((fill & 255) << 24) | ((fill >> 24) << rs)
+         | ((fill >> 8) & 0xff00) | (((fill >> 8) & 255) << bs);
+   uint32_t solid_ink = ((ink & 255) << 24) | ((ink >> 24) << rs)
+         | ((ink >> 8) & 0xff00) | (((ink >> 8) & 255) << bs);
    image->pixels = (uint32_t*)calloc(width * height, sizeof(*image->pixels));
    if (!image->pixels)
       return false;
+   recipe = overlay_art_edges(art->contours, image->pixels, width, height, 1);
+   overlay_art_edges(recipe, image->pixels, width, height, 2);
    for (y = 0; y < height; y++)
    {
-      unsigned sy, x;
+      unsigned x, state = 0;
       uint32_t *row = image->pixels + y * width;
-      for (sy = 0; sy < 2; sy++)
-      {
-         unsigned state = 0;
-         int sample_y = (int)(y * 4 + sy * 2 + 1) * 255;
-         const unsigned char *p;
-         memset(edges, 0, width * 2 + 1);
-         p = overlay_art_edges(art->contours, edges, width, height, sample_y, 1);
-         overlay_art_edges(p, edges, width, height, sample_y, 2);
-         for (x = 0; x < width * 2; x++)
-         {
-            state ^= edges[x];
-            if (state)
-               row[x >> 1] += (state & 2) ? 0x10000 : 1;
-         }
-      }
       for (x = 0; x < width; x++)
       {
-         unsigned f = (row[x] & 0xffff) * (fill & 255);
-         unsigned k = (row[x] >> 16) * (ink & 255);
+         unsigned marks = row[x];
+         unsigned left = state ^ (marks & 0x33);
+         unsigned right = left ^ ((marks >> 2) & 0x33);
+         unsigned k = (!!(left & 2) + !!(left & 32)
+               + !!(right & 2) + !!(right & 32)) * (ink & 255);
+         unsigned f = (((left & 3) == 1) + ((left >> 4) == 1)
+               + ((right & 3) == 1) + ((right >> 4) == 1)) * (fill & 255);
          unsigned a = f + k;
-         if (a)
+         state = right;
+         if (!marks && state == 0x11)
+            row[x] = solid_fill;
+         else if (!marks && (state & 0x22) == 0x22)
+            row[x] = solid_ink;
+         else if (a)
          {
             unsigned r = (f * (fill >> 24) + k * (ink >> 24)) / a;
             unsigned g = (f * ((fill >> 16) & 255) + k * ((ink >> 16) & 255)) / a;
