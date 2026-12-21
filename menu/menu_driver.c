@@ -8568,6 +8568,46 @@ void menu_fixed_diagram_draw(const menu_entry_t *entry, void *ctx, unsigned dims
          unit, color, idle, rect);
 }
 
+/* Borrow a width sample so the meter stays put when the value
+ * gains digits or shows the effective latency requested by a core. */
+const char *menu_setting_meter_sample(enum msg_hash_enums id)
+{
+   switch (id)
+   {
+      case MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE:
+         return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TURBO_DUTY_CYCLE_HALF);
+      case MENU_ENUM_LABEL_INPUT_TURBO_PERIOD:
+         return "100";
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_INPUT_RATE:
+#endif
+         return "192000";
+      case MENU_ENUM_LABEL_AUDIO_LATENCY:
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_LATENCY:
+#endif
+      {
+         unsigned minimum = menu_setting_latency_request(id, 0);
+         if (!minimum)
+            return "512";
+         /* The longest pair is the last value below the minimum. */
+         if (minimum <= 10)
+            return minimum == 10 ? "9 -> 10" : "7 -> 8";
+         if (minimum <= 100)
+            return minimum == 100 ? "99 -> 100" : "15 -> 16";
+         return "511 -> 512";
+      }
+      case MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR:
+         return "16";
+      case MENU_ENUM_LABEL_MIDI_VOLUME:
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY:
+         return "100%";
+      default:
+         return NULL;
+   }
+}
+
 bool menu_setting_has_diagram(const menu_entry_t *entry)
 {
    unsigned index;

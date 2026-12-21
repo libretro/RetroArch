@@ -9227,11 +9227,11 @@ static void materialui_render_menu_entry_default(
             {
                unsigned columns = menu_setting_has_fixed_diagram(entry) ? 6 : 9;
                unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * columns);
-               const char *turbo = menu_turbo_measure(entry->enum_idx);
-               if (turbo)
+               const char *meter_sample = menu_setting_meter_sample(entry->enum_idx);
+               if (meter_sample)
                {
                   unsigned reserve = font_driver_get_message_width(mui->font_data.list.font,
-                        turbo, strlen(turbo), 1.0f) + mui->font_data.list.glyph_width;
+                        meter_sample, strlen(meter_sample), 1.0f) + mui->font_data.list.glyph_width;
                   entry_value_width = MAX(entry_value_width, reserve);
                }
                else if (menu_setting_needs_five_chars(entry->enum_idx))

@@ -7905,8 +7905,8 @@ border_iterate:
          unsigned gap = ozone->dimensions.entry_icon_padding;
          unsigned columns = menu_setting_has_fixed_diagram(e) ? 6 : 9;
          unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * columns);
-         const char *turbo = menu_turbo_measure(e->enum_idx);
-         const char *measure = turbo ? turbo : e->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
+         const char *meter_sample = menu_setting_meter_sample(e->enum_idx);
+         const char *measure = meter_sample ? meter_sample : e->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
                ? "100%" : menu_setting_is_overlay_position(e->enum_idx)
                ? "-0.000" : menu_setting_is_runahead_count(e->enum_idx)
                ? "12" : menu_setting_needs_five_chars(e->enum_idx)
