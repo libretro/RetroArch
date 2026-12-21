@@ -853,7 +853,7 @@ done:
 /* Horizontal tabs must not consume or supersede the main menu's walk. */
 static bool check_playlist_rows(const char *root)
 {
-   char dir[512], path[768];
+   char dir[512], request[512], path[768];
    struct menu_dirwalk_names tabs = {0}, menu = {0};
    file_list_t horizontal = {0}, regular = {0};
    struct string_list *ref;
@@ -872,9 +872,12 @@ static bool check_playlist_rows(const char *root)
    ref = reference_list(dir, NULL, true, false, true, MENU_DIRWALK_SORT_IGNORE_EXT);
    if (!ref)
       return false;
-   if (menu_dirwalk_request_names(dir, NULL, true, false,
+   strlcpy(request, dir, sizeof(request));
+   if (menu_dirwalk_request_names(request, NULL, true, false,
             MENU_DIRWALK_TAG_PLAYLISTS, &regular.strings, &menu) != MENU_DIRWALK_PENDING)
       goto done;
+   /* Deferred rows must survive reuse of the caller's path buffer. */
+   memset(request, 'x', strlen(request));
    if (!menu_dirwalk_read_names(dir, false, true, &horizontal.strings, &tabs)
          || !pump_until_refresh(fired, NULL)
          || menu_dirwalk_request_names(dir, NULL, true, false,

@@ -121,6 +121,7 @@ struct menu_dirwalk_names
    struct file_list_strings *strings;
    const char *prefix;
    size_t prefix_len;
+   bool prefix_slash;
    bool playlists;
    bool horizontal;
 };

@@ -83,8 +83,9 @@ typedef struct
    dir_list_iter_t *iter;           /* NULL for a sort-only task */
 #ifdef HAVE_SMBCLIENT
    struct smb_discovery *discovery;
-   char *request_dir, *request_ext;
+   char *request_ext;
 #endif
+   char *request_dir;
    struct string_list *list;
    struct menu_dirwalk_names *names;
 #ifdef RETRO_ATOMIC_HAS_PTR
@@ -331,26 +332,16 @@ static void menu_dirwalk_names_free(struct menu_dirwalk_names *names)
    }
 }
 
-/* Keep the directory prefix across yields without borrowing menu state.
- * Match the directory iterator's separator rule. */
+/* Borrow the directory during enumeration. A deferred walk switches
+ * to its own request string before the worker can run. */
 static bool menu_dirwalk_prefix(struct menu_dirwalk_names *names,
       const char *dir)
 {
    size_t len = strlen(dir);
-   bool slash = dir[len - 1] != '/' && dir[len - 1] != '\\';
-   char *prefix;
-   if (len + slash >= PATH_MAX_LENGTH)
-      return false;
-   prefix = file_list_strings_alloc(names->strings, len + slash + 1);
-   if (!prefix)
-      return false;
-   memcpy(prefix, dir, len);
-   if (slash)
-      prefix[len++] = '/';
-   prefix[len] = '\0';
-   names->prefix = prefix;
-   names->prefix_len = len;
-   return true;
+   names->prefix = dir;
+   names->prefix_slash = dir[len - 1] != '/' && dir[len - 1] != '\\';
+   names->prefix_len = len + names->prefix_slash;
+   return names->prefix_len < PATH_MAX_LENGTH;
 }
 
 /* Sort by basename without comparing the common directory prefix. */
@@ -402,10 +393,16 @@ static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
    }
    row = &names->rows[names->size];
    row->type   = type;
+   if (!names->strings && !(names->strings = file_list_strings_new(4096)))
+      return false;
    if (!(stored = file_list_strings_alloc(names->strings, off + len + 1)))
       return false;
    if (off)
-      memcpy(stored, names->prefix, off);
+   {
+      memcpy(stored, names->prefix, off - names->prefix_slash);
+      if (names->prefix_slash)
+         stored[off - 1] = '/';
+   }
    row->prefix_len = (unsigned)off;
    row->name     = stored + off;
    memcpy(row->name, path, len + 1);
@@ -796,9 +793,7 @@ static void menu_dirwalk_task_callback(retro_task_t *task,
    if (state->generation != dirwalk_st.generation)
       return;
 
-#ifdef HAVE_SMBCLIENT
    state->request_dir = NULL; /* The slot owns the completed request. */
-#endif
    dirwalk_st.task = NULL;
 
    if (state->ok)
@@ -833,8 +828,8 @@ static void menu_dirwalk_task_free(retro_task_t *task)
    dir_list_iter_free(state->iter);
 #ifdef HAVE_SMBCLIENT
    smb_discovery_free(state->discovery);
-   free(state->request_dir);
 #endif
+   free(state->request_dir);
    /* A sort stopped part way: retro_msort_free() leaves every string
     * in the listing exactly once, then they move back from their keys
     * and from past the folder path */
@@ -874,11 +869,13 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
    }
 
    state->iter       = iter;   /* NULL: sort-only task */
-#ifdef HAVE_SMBCLIENT
    /* The slot borrows these strings until the main-thread callback
     * takes ownership back. A cancelled worker can finish opening the
     * share after the slot has moved on. */
    state->request_dir = dirwalk_st.ident.dir;
+   if (names && names->prefix)
+      names->prefix = state->request_dir;
+#ifdef HAVE_SMBCLIENT
    state->request_ext = dirwalk_st.ident.ext;
    state->discover   = string_is_equal(dirwalk_st.ident.dir, "smb://");
    /* A listing handed over to be sorted is not a share to open. */
@@ -929,9 +926,7 @@ void menu_dirwalk_cancel(void)
       /* Thread-safe under the threaded queue; the handler notices on
        * its next invocation and finishes, and the task's own cleanup
        * releases the iterator and partial list. */
-#ifdef HAVE_SMBCLIENT
       dirwalk_st.ident.dir = NULL; /* Task cleanup owns the strings. */
-#endif
       task_set_flags(dirwalk_st.task, RETRO_TASK_FLG_CANCELLED, true);
       dirwalk_st.task = NULL;
    }
@@ -1056,12 +1051,7 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
    {
       if (!(names = (struct menu_dirwalk_names*)calloc(1, sizeof(*names))))
          return MENU_DIRWALK_FAILED;
-      names->strings = *strings ? *strings : file_list_strings_new(4096);
-      if (!names->strings)
-      {
-         free(names);
-         return MENU_DIRWALK_FAILED;
-      }
+      names->strings = *strings;
       *strings = NULL;
       names->playlists = tag == MENU_DIRWALK_TAG_PLAYLISTS;
       if ((names->playlists || tag == MENU_DIRWALK_TAG_ADD_TO_PLAYLIST ||
@@ -1072,7 +1062,8 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
          return MENU_DIRWALK_FAILED;
       }
    }
-   else if (!(list = string_list_new()))
+   /* Allocate row storage on the first accepted entry. */
+   else if (!(list = (struct string_list*)calloc(1, sizeof(*list))))
       return MENU_DIRWALK_FAILED;
 
 #ifdef HAVE_SMBCLIENT
@@ -1185,6 +1176,7 @@ enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
    {
       file_list_strings_release(*strings);
       *strings = names->strings;
+      names->prefix = NULL;
       *out = *names;
       free(names);
    }
@@ -1240,14 +1232,14 @@ void menu_dirwalk_read_core_packages(const char *dir, const char *ext, bool hidd
       struct file_list_strings **strings, struct menu_dirwalk_names *out)
 {
    struct menu_core_package_listing listing;
-   if (!*strings && !(*strings = file_list_strings_new(4096)))
-      return;
    out->strings = *strings;
    listing.names = out;
    listing.ext = ext;
    listing.hidden = hidden;
    menu_dirwalk_append_names(out, dir, ext, hidden, false);
    packages(menu_dirwalk_append_core_package, &listing);
+   *strings = out->strings;
+   out->prefix = NULL;
    if (out->size > 1)
       qsort(out->rows, out->size, sizeof(*out->rows), menu_dirwalk_compare_full_paths);
 }
@@ -1256,15 +1248,17 @@ bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
       bool horizontal_playlists, struct file_list_strings **strings,
       struct menu_dirwalk_names *out)
 {
+   bool ok;
    if (!dir || !*dir || !strings || !out)
-      return false;
-   if (!*strings && !(*strings = file_list_strings_new(4096)))
       return false;
    memset(out, 0, sizeof(*out));
    out->strings    = *strings;
    out->playlists  = horizontal_playlists;
    out->horizontal = horizontal_playlists;
-   if (!menu_dirwalk_append_names(out, dir, NULL, include_hidden, true))
+   ok = menu_dirwalk_append_names(out, dir, NULL, include_hidden, true);
+   *strings = out->strings;
+   out->prefix = NULL;
+   if (!ok)
    {
       free(out->rows);
       memset(out, 0, sizeof(*out));
