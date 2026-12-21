@@ -783,7 +783,7 @@ struct ozone_handle
     * VIDEO_SCALE_PACK's layout. */
    unsigned last_dims;
    unsigned entries_height;
-   unsigned pointer_search_size; /* Zero for incomplete layouts */
+   unsigned entry_search_size; /* Zero for incomplete layouts */
    unsigned theme_dynamic_cursor_state; /* 0 -> 1 -> 0 -> 1 [...] */
    unsigned selection_core_name_lines;
    unsigned old_list_offset_y;
@@ -6966,7 +6966,7 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
       }
    }
 
-   ozone->pointer_search_size = (unsigned)selection_buf->size;
+   ozone->entry_search_size = (unsigned)selection_buf->size;
    if (!selection_buf->size)
       return;
 
@@ -7009,12 +7009,12 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
 
       /* Keep the search in the range where float positions retain whole pixels. */
       if (ozone->entries_height >= (1u << 24))
-         ozone->pointer_search_size = 0;
+         ozone->entry_search_size = 0;
 
       /* Cache node first - if missing, skip without expensive menu_entry_get */
       if (!(node = (ozone_node_t*)selection_buf->list[i].userdata))
       {
-         ozone->pointer_search_size = 0;
+         ozone->entry_search_size = 0;
          continue;
       }
 
@@ -7449,6 +7449,49 @@ static const char *ozone_resolve_draw_entry(menu_entry_t *entry,
    return menu_entry_get_draw(entry, i, list);
 }
 
+static float ozone_entry_top(const ozone_handle_t *ozone, const ozone_node_t *node)
+{
+   return ozone->dimensions.header_height
+         + ozone->dimensions.spacer_1px
+         + ozone->dimensions.entry_padding_vertical
+         + ozone->animations.scroll_y
+         + node->position_y;
+}
+
+/* Skip rows wholly above the header using the positions from layout.
+ * The pointer scan stops at a missing node, so sparse lists must still
+ * walk from the beginning. */
+static size_t ozone_entry_start(const ozone_handle_t *ozone,
+      const file_list_t *list, size_t count, bool borders)
+{
+   size_t lo = 0, hi = count;
+   size_t top = ozone->dimensions.header_height
+         + ozone->dimensions.entry_padding_vertical;
+   /* Scanning a short prefix costs less than probing a long list. */
+   if (ozone->animations.scroll_y >= -32.0f * ozone->dimensions.entry_height
+         || count < 32 || count != ozone->entry_search_size
+         || (ozone->flags & OZONE_FLAG_NEED_COMPUTE))
+      return 0;
+   while (hi - lo > 8)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      const ozone_node_t *node = (const ozone_node_t*)list->list[mid].userdata;
+      if (!node)
+         return 0;
+      /* Match each pass's clipping margin and float addition order. */
+      if (borders
+            ? top + ozone->dimensions.spacer_1px + node->position_y
+                  + ozone->animations.scroll_y + OZONE_NODE_HEIGHT(node)
+                  + 20 * ozone->last_scale_factor < top
+            : ozone_entry_top(ozone, node) + OZONE_NODE_HEIGHT(node)
+                  <= ozone->dimensions.header_height)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   return lo;
+}
+
 static void ozone_draw_entries(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -7596,9 +7639,23 @@ static void ozone_draw_entries(
       }
    }
 
-   /* Borders layer */
-   /* Cache alpha to avoid redundant set_alpha calls each entry */
-   for (i = 0; i < entries_end; i++)
+   /* Borders layer. Keep rows needed for cursor positions even when
+    * they are above the visible range. */
+   i = first_entry ? ozone_entry_start(ozone, selection_buf, entries_end, true) : 0;
+   if (i)
+   {
+      const ozone_node_t *start;
+      i = MIN(i, selection);
+      i = MIN(i, selection_old);
+      if (pointer_hover)
+         i = MIN(i, ozone->pointer_entries_selection);
+      start = (const ozone_node_t*)selection_buf->list[i].userdata;
+      if (start)
+         y += start->position_y;
+      else
+         i = 0;
+   }
+   for (; i < entries_end; i++)
    {
       bool entry_selected     = selection == i;
       bool entry_old_selected = selection_old == i;
@@ -13826,42 +13883,6 @@ static enum ozone_confirm_action ozone_confirm_for_selection(
    return OZONE_CONFIRM_OK;
 }
 
-static float ozone_entry_top(const ozone_handle_t *ozone, const ozone_node_t *node)
-{
-   return ozone->dimensions.header_height
-         + ozone->dimensions.spacer_1px
-         + ozone->dimensions.entry_padding_vertical
-         + ozone->animations.scroll_y
-         + node->position_y;
-}
-
-/* Skip rows wholly above the header using the positions from layout.
- * The pointer scan stops at a missing node, so sparse lists must still
- * walk from the beginning. */
-static size_t ozone_pointer_start(const ozone_handle_t *ozone,
-      const file_list_t *list, unsigned count)
-{
-   size_t lo = 0, hi = count;
-   /* Scanning a short prefix costs less than probing a long list. */
-   if (ozone->animations.scroll_y >= -32.0f * ozone->dimensions.entry_height
-         || count < 32 || count != ozone->pointer_search_size
-         || (ozone->flags & OZONE_FLAG_NEED_COMPUTE))
-      return 0;
-   while (hi - lo > 8)
-   {
-      size_t mid = lo + (hi - lo) / 2;
-      const ozone_node_t *node = (const ozone_node_t*)list->list[mid].userdata;
-      if (!node)
-         return 0;
-      if (ozone_entry_top(ozone, node) + OZONE_NODE_HEIGHT(node)
-            <= ozone->dimensions.header_height)
-         lo = mid + 1;
-      else
-         hi = mid;
-   }
-   return lo;
-}
-
 static void ozone_render(void *data,
       unsigned dims,
       bool is_idle)
@@ -14408,7 +14429,7 @@ static void ozone_render(void *data,
       if (entries_end > 0)
          ozone->last_onscreen_entry = entries_end - 1;
 
-      for (i = ozone_pointer_start(ozone, selection_buf, entries_end);
+      for (i = ozone_entry_start(ozone, selection_buf, entries_end, false);
             i < entries_end; i++)
       {
          float entry_y;
