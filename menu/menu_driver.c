@@ -5224,6 +5224,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_MENU_PIX16_START_SCREEN:
          return 146;
       case MENU_ENUM_LABEL_MENU_PIX16_BUTTON_STYLE:
+         return 359;
       case MENU_ENUM_LABEL_MENU_PIX16_TRANSITION:
          return 147;
       case MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND:
@@ -5247,17 +5248,20 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_MENU_RGUI_TRANSPARENCY:
       case MENU_ENUM_LABEL_MENU_LINEAR_FILTER:
       case MENU_ENUM_LABEL_MENU_RGUI_INTERNAL_UPSCALE_LEVEL:
+         return 334;
       case MENU_ENUM_LABEL_MENU_RGUI_ASPECT_RATIO:
       case MENU_ENUM_LABEL_MENU_RGUI_ASPECT_RATIO_LOCK:
          return 153;
       case MENU_ENUM_LABEL_MENU_XMB_VERTICAL_FADE_FACTOR:
       case MENU_ENUM_LABEL_MENU_XMB_SHOW_HORIZONTAL_LIST:
+         return 335;
       case MENU_ENUM_LABEL_MENU_XMB_SHOW_TITLE_HEADER:
       case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN:
       case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN_HORIZONTAL_OFFSET:
          return 154;
       case MENU_ENUM_LABEL_XMB_CONTROLS_AUTO:
       case MENU_ENUM_LABEL_XMB_CONTROLS:
+         return 336;
       case MENU_ENUM_LABEL_XMB_LAYOUT:
          return 155;
       case MENU_ENUM_LABEL_MENU_RGUI_SHADOWS:
@@ -5282,6 +5286,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 158;
       case MENU_ENUM_LABEL_OZONE_SHOW_SIDEBAR:
       case MENU_ENUM_LABEL_OZONE_COLLAPSE_SIDEBAR:
+         return 337;
       case MENU_ENUM_LABEL_OZONE_PLAYLIST_COVER_LIST:
          return 159;
       case MENU_ENUM_LABEL_OZONE_REDUCE_MOTION:
@@ -5292,11 +5297,13 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_MENU_XMB_ANIMATION_MOVE_UP_DOWN:
          return 160;
       case MENU_ENUM_LABEL_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION:
+         return 338;
       case MENU_ENUM_LABEL_MATERIALUI_SHOW_NAV_BAR:
       case MENU_ENUM_LABEL_MATERIALUI_AUTO_ROTATE_NAV_BAR:
          return 161;
       case MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_PORTRAIT:
       case MENU_ENUM_LABEL_MATERIALUI_MENU_THUMBNAIL_VIEW_LANDSCAPE:
+         return 339;
       case MENU_ENUM_LABEL_MATERIALUI_DUAL_THUMBNAIL_LIST_VIEW_ENABLE:
       case MENU_ENUM_LABEL_MATERIALUI_THUMBNAIL_BACKGROUND_ENABLE:
          return 162;
@@ -5323,6 +5330,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_OZONE_FONT:
       case MENU_ENUM_LABEL_OZONE_FONT_SCALE:
       case MENU_ENUM_LABEL_OZONE_FONT_SCALE_FACTOR_GLOBAL:
+         return 340;
       case MENU_ENUM_LABEL_OZONE_FONT_SCALE_FACTOR_TITLE:
       case MENU_ENUM_LABEL_OZONE_FONT_SCALE_FACTOR_SIDEBAR:
       case MENU_ENUM_LABEL_OZONE_FONT_SCALE_FACTOR_LABEL:
@@ -5340,6 +5348,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_MENU_TICKER_TYPE:
       case MENU_ENUM_LABEL_MENU_TICKER_SPEED:
       case MENU_ENUM_LABEL_MENU_TICKER_SMOOTH:
+         return 341;
       case MENU_ENUM_LABEL_MENU_SHOW_FULL_PATHS:
       case MENU_ENUM_LABEL_OZONE_SCROLL_CONTENT_METADATA:
       case MENU_ENUM_LABEL_MENU_RGUI_EXTENDED_ASCII:
@@ -5356,6 +5365,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 172;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CORE:
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT:
+         return 342;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC:
       case MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC:
 #if defined(HAVE_CDROM) && defined(HAVE_LAKKA)
@@ -5364,7 +5374,9 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 173;
       case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLISTS:
       case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLIST_TABS:
+         return 343;
       case MENU_ENUM_LABEL_CONTENT_SHOW_HISTORY:
+         return 344;
       case MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES:
       case MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES_FIRST:
          return 174;
@@ -5419,10 +5431,12 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_UNDO_SAVE_LOAD_STATE:
+         return 345;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY:
          return 184;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_OPTIONS:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH:
+         return 346;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
          return 185;
@@ -5462,9 +5476,11 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
 
       /* On-Screen Notifications */
       case MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS:
+         return 347;
       case MENU_ENUM_LABEL_VIDEO_FONT_ENABLE:
          return 193;
       case MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE:
+         return 348;
       case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_AUTO:
       case MENU_ENUM_LABEL_MENU_WIDGET_SCALE_FACTOR:
 #if !(defined(RARCH_CONSOLE) || defined(RARCH_MOBILE))
@@ -5493,16 +5509,19 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       /* Notification Visibility */
       case MENU_ENUM_LABEL_FPS_SHOW:
       case MENU_ENUM_LABEL_FPS_UPDATE_INTERVAL:
+         return 349;
       case MENU_ENUM_LABEL_FRAMECOUNT_SHOW:
          return 199;
       case MENU_ENUM_LABEL_MEMORY_SHOW:
       case MENU_ENUM_LABEL_MEMORY_UPDATE_INTERVAL:
          return 200;
       case MENU_ENUM_LABEL_TIME_SHOW:
+         return 350;
       case MENU_ENUM_LABEL_STATISTICS_SHOW:
       case MENU_ENUM_LABEL_STATISTICS_HIDE_IN_MENU:
          return 201;
       case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT_ANIMATION:
+         return 351;
       case MENU_ENUM_LABEL_NOTIFICATION_SHOW_WHEN_MENU_IS_ALIVE:
          return 202;
       case MENU_ENUM_LABEL_NOTIFICATION_SHOW_AUTOCONFIG:
@@ -5557,13 +5576,16 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 210;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT:
+         return 352;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_ALLOW_ANIMATED_IMAGES:
          return 211;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY:
+         return 353;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD:
+         return 354;
       case MENU_ENUM_LABEL_INPUT_OVERLAY_CONTACT_SCALE:
       case MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE:
          return 212;
@@ -5572,15 +5594,19 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
          return 213;
       case MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE:
       case MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE:
+         return 355;
       case MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE:
       case MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE:
+         return 356;
       case MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE:
       case MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE:
          return 214;
       case MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT:
       case MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT:
+         return 357;
       case MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT:
       case MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT:
+         return 358;
       case MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT:
       case MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT:
          return 215;

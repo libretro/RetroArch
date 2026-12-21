@@ -2591,6 +2591,28 @@ static void check_settings_groups(void)
    CHECK(group == settings_row_group(MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES)
          && group != settings_row_group(MENU_ENUM_LABEL_VIDEO_ADAPTIVE_VSYNC),
          "hard sync owns its frame count independently of adaptive vsync");
+   group = settings_row_group(MENU_ENUM_LABEL_FPS_SHOW);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_FPS_UPDATE_INTERVAL)
+         && group != settings_row_group(MENU_ENUM_LABEL_FRAMECOUNT_SHOW),
+         "frame count is independent of the FPS interval");
+   group = settings_row_group(MENU_ENUM_LABEL_STATISTICS_SHOW);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_STATISTICS_HIDE_IN_MENU)
+         && group != settings_row_group(MENU_ENUM_LABEL_TIME_SHOW),
+         "statistics visibility does not include the clock");
+   group = settings_row_group(MENU_ENUM_LABEL_MATERIALUI_SHOW_NAV_BAR);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_MATERIALUI_AUTO_ROTATE_NAV_BAR)
+         && group != settings_row_group(MENU_ENUM_LABEL_MATERIALUI_LANDSCAPE_LAYOUT_OPTIMIZATION),
+         "navigation bar rotation is separate from landscape layout");
+#ifdef HAVE_OVERLAY
+   group = settings_row_group(MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE)
+         && group != settings_row_group(MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE),
+         "landscape offsets move the overlay independently of separation");
+   group = settings_row_group(MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT);
+   CHECK(group == settings_row_group(MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT)
+         && group != settings_row_group(MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT),
+         "portrait offsets move the overlay independently of separation");
+#endif
 }
 
 int main(void)
