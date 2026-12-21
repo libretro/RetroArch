@@ -2544,6 +2544,23 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
       }
       if (x.result <= 0)
          break;
+      /* The kernel does not auto-start this stream. Count the opening
+       * transfer only once it can play; discard it if START fails. */
+      if (!ea->running && !ea->is_paused)
+      {
+         unsigned attempts = 0;
+         int rc;
+         do
+            rc = ealsa_ioctl(ea->fd, EALSA_IOCTL_START, NULL);
+         while (rc < 0 && errno == EINTR && ++attempts < 9);
+         if (rc < 0)
+         {
+            ealsa_ioctl(ea->fd, EALSA_IOCTL_DROP, NULL);
+            ealsa_recover(ea);
+            goto error;
+         }
+         ea->running = true;
+      }
       retries = 0;
       if (staged)
       {
@@ -2554,13 +2571,6 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
       frames              -= x.result;
       written             += x.result;
       ea->frames_written  += x.result;
-      /* Started once the buffer holds something: the threshold is
-       * past the buffer's end, so the kernel never starts it. */
-      if (!ea->running && !ea->is_paused)
-      {
-         if (ealsa_ioctl(ea->fd, EALSA_IOCTL_START, NULL) == 0)
-            ea->running = true;
-      }
    }
    return (ssize_t)(alsa_frames_to_bytes(written, ea->frame_bytes));
 

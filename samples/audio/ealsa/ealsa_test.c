@@ -650,9 +650,15 @@ int main(void)
       {
          drv->set_nonblock_state(h, false);
          drv->start(h, false);
+         ealsa_mock_start_error(EIO, 1);
+         CHECK(drv->write(h, frame, chunk) < 0, "failed START reported playable frames");
+         CHECK(!ealsa_mock_queued(), "failed START left the opening audio queued");
+         ealsa_mock_start_error(EINTR, 2);
          w = drv->write(h, frame, chunk);
          printf("      the first write reported %ld of %u bytes\n", (long)w, (unsigned)chunk);
          CHECK(w == (ssize_t)chunk, "the first write reported %ld of %u bytes", (long)w, (unsigned)chunk);
+         CHECK(ealsa_mock_started() && ealsa_mock_queued() == chunk / (2 * sizeof(float)),
+               "interrupted START did not play exactly one opening chunk");
          drv->free(h);
       }
    }
