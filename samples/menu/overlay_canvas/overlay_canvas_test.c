@@ -339,6 +339,15 @@ static void check_marquee_delete(bool all)
    group_y[0] = group_y[1] = group_y[2] = 0.50f;
    menu.legend_keys = 0;
    assert(menu_overlay_canvas_open(&selected));
+   /* An empty box clears the old target for Delete. */
+   point(&menu, dims, 10, 70, false, MENU_ACTION_NOOP);
+   point(&menu, dims, 10, 70, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 45, 98, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 45, 98, false, MENU_ACTION_NOOP);
+   menu.legend_keys = 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+   point(&menu, dims, 45, 98, false, MENU_ACTION_SCAN);
+   assert(control_count == 3 && overlay_canvas.bank->empty_box);
+   menu.legend_keys = 0;
    point(&menu, dims, x, 140, false, MENU_ACTION_NOOP);
    point(&menu, dims, x, 140, true, MENU_ACTION_NOOP);
    point(&menu, dims, 575, 297, true, MENU_ACTION_NOOP);
