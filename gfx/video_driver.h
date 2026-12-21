@@ -23,6 +23,7 @@
 #include <retro_common_api.h>
 #include <retro_atomic.h>
 #include <boolean.h>
+#include <lists/string_list.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../config.h"
