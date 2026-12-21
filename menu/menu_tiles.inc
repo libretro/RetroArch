@@ -78,7 +78,7 @@ static int64_t tiles_thumb_origin;
 static int tiles_list_bar_width, tiles_list_bar_margin;
 static int tiles_press_x;
 static unsigned tiles_new_press_dims;
-#define MENU_TILES_SELECT_HOLD_US 500000
+#define MENU_TILES_SELECT_HOLD_US 250000
 static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
 static float tiles_pinch_span;

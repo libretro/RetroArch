@@ -1013,7 +1013,7 @@ static void tiles_resize(unsigned dims)
 static void tiles_item_panel(void)
 {
    held.buttons = 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
-   frames(500000 / FRAME_US + 5);
+   frames(250000 / FRAME_US + 5);
    held.buttons = 0;
    frames(3);
 }
@@ -2073,7 +2073,7 @@ static void lane_tiles(const char *driver, const char *fixture)
       CHECK(stack_depth() == depth && st->selection_ptr == 1,
             "Information lost the selected tile");
       held.buttons = 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
-      frames(500000 / FRAME_US + 5);
+      frames(250000 / FRAME_US + 5);
       CHECK(menu_tiles_sort_action(MENU_ACTION_NOOP),
             "tile actions did not appear while Select was held");
       held.buttons = 0;
