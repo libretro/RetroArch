@@ -131,7 +131,7 @@ struct udev_joypad
 
    /* Sensor (IMU) support: sibling evdev node for accelerometer/gyroscope */
    int sensor_fd;
-   char *sensor_path;
+   dev_t sensor_device;
    float sensor_divisor[SENSOR_AXES];
    float sensor_data[SENSOR_AXES]; /* indexed by RETRO_SENSOR_* ID */
    bool sensor_accel_enabled;
@@ -151,7 +151,7 @@ struct udev_joypad
    /* A DualShock 4's or DualSense's touchpad: a sibling evdev node of
     * its own, its first two multitouch slots read into the view */
    int touch_fd;
-   char *touch_path;
+   dev_t touch_device;
    int32_t touch_min[2];
    int32_t touch_span[2];
    uint8_t touch_slot;
@@ -938,7 +938,7 @@ static bool udev_set_rumble_gain(unsigned i, unsigned gain)
 #endif
 
 static void udev_open_sensor_node(struct udev_joypad *pad,
-      const char *devnode, unsigned p)
+      const char *devnode, dev_t device, unsigned p)
 {
    unsigned long absbit[NBITS(ABS_MAX)]         = {0};
    int fd = open(devnode, O_RDONLY | O_NONBLOCK);
@@ -994,8 +994,8 @@ static void udev_open_sensor_node(struct udev_joypad *pad,
       return;
    }
 
-   pad->sensor_fd   = fd;
-   pad->sensor_path = strdup(devnode);
+   pad->sensor_fd     = fd;
+   pad->sensor_device = device;
 
    RARCH_LOG("[udev] Pad #%u: found sensor at %s "
          "(accel=%s%s, gyro=%s).\n",
@@ -1060,7 +1060,7 @@ static void udev_touch_event(struct udev_joypad *pad,
 }
 
 static void udev_open_touch_node(struct udev_joypad *pad, const char *path,
-      unsigned p)
+      dev_t device, unsigned p)
 {
    struct input_absinfo info;
    int fd;
@@ -1080,7 +1080,7 @@ static void udev_open_touch_node(struct udev_joypad *pad, const char *path,
       pad->touch_span[a] = info.maximum - info.minimum;
    }
    pad->touch_fd          = fd;
-   pad->touch_path        = strdup(path);
+   pad->touch_device      = device;
    pad->touch_slot        = 0;
    pad->view.touch_down   = 0;
    pad->view.touchpad     = true;
@@ -1091,10 +1091,8 @@ static void udev_close_touch_node(struct udev_joypad *pad)
 {
    if (pad->touch_fd >= 0)
       close(pad->touch_fd);
-   if (pad->touch_path)
-      free(pad->touch_path);
    pad->touch_fd        = -1;
-   pad->touch_path      = NULL;
+   pad->touch_device    = 0;
    pad->view.touchpad   = false;
    pad->view.touch_down = 0;
 }
@@ -1257,9 +1255,15 @@ static void udev_open_members(struct udev_joypad *pad,
 {
    unsigned i;
    for (i = 0; n->members.sensors[i] >= 0 && pad->sensor_fd < 0; i++)
-      udev_open_sensor_node(pad, n->path[n->members.sensors[i]], p);
+   {
+      int idx = n->members.sensors[i];
+      udev_open_sensor_node(pad, n->path[idx], (dev_t)n->node[idx].rdev, p);
+   }
    if (n->members.touchpad >= 0)
-      udev_open_touch_node(pad, n->path[n->members.touchpad], p);
+   {
+      int idx = n->members.touchpad;
+      udev_open_touch_node(pad, n->path[idx], (dev_t)n->node[idx].rdev, p);
+   }
 }
 
 static int udev_add_pad(struct udev_device *dev, unsigned p, int fd, const char *path)
@@ -1490,8 +1494,6 @@ static void udev_free_pad(unsigned pad)
    if (udev_pads[pad].pressure)
       close(udev_pads[pad].pressure_fd);
 
-   if (udev_pads[pad].sensor_path)
-      free(udev_pads[pad].sensor_path);
    if (*udev_pads[pad].ident)
       udev_pads[pad].ident[0] = '\0';
 
@@ -1530,19 +1532,19 @@ static void udev_hotplug_member(struct udev_device *dev, const char *devnode,
 
    if (!add)
    {
+      dev_t device = udev_device_get_devnum(dev);
+      if (!device)
+         return;
       for (i = 0; i < MAX_USERS; i++)
       {
          struct udev_joypad *pad = &udev_pads[i];
-         if (     pad->touch_fd >= 0 && pad->touch_path
-               && string_is_equal(pad->touch_path, devnode))
+         if (pad->touch_fd >= 0 && pad->touch_device == device)
             udev_close_touch_node(pad);
-         else if (pad->sensor_fd >= 0 && pad->sensor_path
-               && string_is_equal(pad->sensor_path, devnode))
+         else if (pad->sensor_fd >= 0 && pad->sensor_device == device)
          {
             close(pad->sensor_fd);
             pad->sensor_fd = -1;
-            free(pad->sensor_path);
-            pad->sensor_path          = NULL;
+            pad->sensor_device        = 0;
             pad->sensor_accel_enabled = false;
             pad->sensor_gyro_enabled  = false;
             pad->sensor_has_accel     = false;
@@ -1580,10 +1582,10 @@ static void udev_hotplug_member(struct udev_device *dev, const char *devnode,
       if (m.touchpad == 0)
       {
          if (pad->touch_fd < 0)
-            udev_open_touch_node(pad, devnode, i);
+            udev_open_touch_node(pad, devnode, (dev_t)node.rdev, i);
       }
       else if (m.sensors[0] == 0 && pad->sensor_fd < 0)
-         udev_open_sensor_node(pad, devnode, i);
+         udev_open_sensor_node(pad, devnode, (dev_t)node.rdev, i);
       return;
    }
 }
