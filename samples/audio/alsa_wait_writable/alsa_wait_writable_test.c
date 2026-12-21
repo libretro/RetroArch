@@ -245,6 +245,7 @@ int main(void)
    void *ctx         = NULL;
    size_t period_bytes;
    size_t got;
+   size_t xruns;
    double t0, t1;
 
    setenv("ALSA_CONFIG_PATH", "/usr/share/alsa/alsa.conf", 0);
@@ -279,6 +280,7 @@ int main(void)
     *    a park. The timeout handed to snd_pcm_wait() must be the
     *    clamped two-period value, and one timeout ends the call. */
    WATCHDOG_SET(2);
+   xruns = audio_alsa.underruns(ctx);
    wrap_reset(WRAP_STALL_RUNNING);
    t0  = now_ms();
    got = audio_alsa.wait_writable(ctx, period_bytes);
@@ -306,20 +308,27 @@ int main(void)
     *    prepared stream reporting a full buffer, and the next lap
     *    returns with that space. */
    WATCHDOG_SET(4);
+   CHECK(audio_alsa.underruns(ctx) == xruns, "ordinary timeouts counted as underruns");
    wrap_reset(WRAP_PREPARED_RECOVER);
    got = audio_alsa.wait_writable(ctx, period_bytes);
    CHECK(got > 0, "recovered prepared: expected space, got 0");
    CHECK(n_start >= 1, "recovered prepared: start never attempted");
    CHECK(n_recover >= 1, "recovered prepared: recover never ran");
 
+   CHECK(audio_alsa.underruns(ctx) == xruns + 1,
+         "prepared start: expected exactly one new underrun");
+
    /* 5. Underrun storm: avail underruns on every lap and recovery
     *    keeps succeeding; the lap cap ends the call. */
    WATCHDOG_SET(5);
+   xruns = audio_alsa.underruns(ctx);
    wrap_reset(WRAP_EPIPE_STORM);
    t0  = now_ms();
    got = audio_alsa.wait_writable(ctx, period_bytes);
    t1  = now_ms();
    CHECK(got == 0, "EPIPE storm: expected 0, got %u", (unsigned)got);
+   CHECK(n_recover > 0 && audio_alsa.underruns(ctx) == xruns + n_recover,
+         "avail storm: expected one count per EPIPE");
    CHECK(n_recover <= 16, "EPIPE storm: %u recoveries is uncapped",
          n_recover);
    CHECK(t1 - t0 < 3000.0, "EPIPE storm: %f ms is not bounded", t1 - t0);
@@ -328,6 +337,7 @@ int main(void)
     *    of letting the loop spin on a device that signals and never
     *    drains. */
    WATCHDOG_SET(6);
+   xruns = audio_alsa.underruns(ctx);
    wrap_reset(WRAP_WAKE_NO_PROGRESS);
    t0  = now_ms();
    got = audio_alsa.wait_writable(ctx, period_bytes);
@@ -336,6 +346,8 @@ int main(void)
    CHECK(n_wait <= 16, "no-progress wakes: %u waits is uncapped", n_wait);
    CHECK(t1 - t0 < 3000.0, "no-progress wakes: %f ms is not bounded",
          t1 - t0);
+
+   CHECK(audio_alsa.underruns(ctx) == xruns, "empty wakes counted as underruns");
 
    WATCHDOG_SET(0);
    wrap_reset(WRAP_PASSTHRU);
