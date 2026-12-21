@@ -74,7 +74,6 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_CONTROL_REPEAT (-19)
 static int64_t tiles_thumb_origin;
 static int tiles_list_bar_width, tiles_list_bar_margin;
-static bool tiles_thumb_grabbed;
 static int tiles_press_x;
 static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
@@ -909,9 +908,13 @@ static void menu_tiles_drag_thumb(int y, bool down)
       int margin = menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
             ? 2 * tiles.bar_margin : tiles.bar_width / 2;
       tiles_y = y;
-      tiles_thumb_grabbed = y >= top - margin && y < top + height + margin;
-      if (tiles_thumb_grabbed)
+      if (y >= top - margin && y < top + height + margin)
+      {
+         /* A thumb grab has no competing tap action. Follow even
+          * small movements from the original point of contact. */
+         tiles_drag_active = true;
          tiles_thumb_origin = current * travel;
+      }
       else
       {
          /* At either end the thumb cannot center under the pointer.
@@ -919,8 +922,8 @@ static void menu_tiles_drag_thumb(int y, bool down)
          int offset = y - (int)tiles.header - tiles.bar_width - height / 2;
          tiles_thumb_origin = MAX(0, MIN(offset, travel)) * last;
       }
-      /* A second finger can still cancel a touch. Wait for a drag
-       * or a completed tap before moving the viewport. */
+      /* Defer touch track jumps until a vertical drag or a tap.
+       * A second finger or a sideways swipe can still cancel them. */
       if (menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
          return;
    }
@@ -2076,7 +2079,8 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          tiles_scrolled = tiles_drag_active;
          menu_tiles_drag_thumb(y, true);
       }
-      else if (st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
+      else if (!tiles_drag_active &&
+            st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
             !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
          menu_tiles_drag_thumb(tiles_y, false);
       return true;
@@ -2486,8 +2490,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
           * A vertical drag can then drift sideways without losing it. */
          if (!tiles.dragging_file && !tiles_drag_active && dragged)
          {
-            if (abs(x - tiles_press_x) > abs(y - tiles_y) &&
-                  !(tiles_press == MENU_TILES_SCROLLBAR && tiles_thumb_grabbed))
+            if (abs(x - tiles_press_x) > abs(y - tiles_y))
                tiles_press = -1;
             else
                tiles_drag_active = true;

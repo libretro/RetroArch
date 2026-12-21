@@ -2308,6 +2308,22 @@ static void lane_tiles(const char *driver, const char *fixture)
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(2);
 
+   /* The thumb already owns the touch. A six-pixel adjustment is
+    * below the normal tap threshold and should survive release. */
+   touch_at(32400, -25000);
+   CHECK(!menu_tiles_scroll_position(), "touching the thumb shifted the grid");
+   touch_at(32400, -24460);
+   {
+      int64_t adjusted = menu_tiles_scroll_position();
+      CHECK(adjusted > 0 && adjusted < 100, "thumb ignored a fine touch adjustment");
+      lift_touch();
+      frames(3);
+      CHECK(menu_tiles_scroll_position() == adjusted && stack_depth() == depth,
+            "lifting after a fine adjustment reset the thumb");
+   }
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(2);
+
    /* The scrollbar covers the rightmost tile. A click must stay on
     * the thumb, and a drag must keep tracking after the page changes. */
    held.x = 959;
