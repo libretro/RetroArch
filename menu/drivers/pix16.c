@@ -3967,15 +3967,15 @@ static void pix16_art_free_all(pix16_t *pix)
 #define PIX16_DOT 32
 /* Most standard Dot-Art cells are solid. Compare whole rows so the
  * compiler can check several pixels at once. */
-static INLINE bool pix16_solid_cell(const uint32_t *src, unsigned stride)
+static INLINE bool pix16_solid_cell(const uint32_t *src, unsigned stride, unsigned size)
 {
    unsigned i, j;
    uint32_t pixel = *src;
-   for (j = 0; j < 8; j++)
+   for (j = 0; j < size; j++)
    {
       const uint32_t *row = src + j * stride;
       uint32_t diff = 0;
-      for (i = 0; i < 8; i++)
+      for (i = 0; i < size; i++)
          diff |= row[i] ^ pixel;
       if (diff)
          return false;
@@ -3994,6 +3994,8 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
    uint32_t *sprite = ti->pixels;
    unsigned bw = ti->width / side, bh = ti->height / side;
    unsigned x, y, x0 = side, y0 = side, x1 = 0, y1 = 0, w, h;
+   /* Compare the alpha sum directly, including for non-square cells. */
+   const uint64_t threshold = (uint64_t)bw * bh * 110;
 
    if (!bw || !bh)
       return true;
@@ -4002,7 +4004,10 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
       {
          const uint32_t *src = ti->pixels + (size_t)y * bh * ti->width + x * bw;
          uint32_t pixel;
-         if (bw == 8 && bh == 8 && pix16_solid_cell(src, ti->width))
+         if (bw == bh && (bw == 1
+                  || (bw == 8 && pix16_solid_cell(src, ti->width, 8))
+                  || (bw == 4 && pix16_solid_cell(src, ti->width, 4))
+                  || (bw == 2 && pix16_solid_cell(src, ti->width, 2))))
             pixel = (*src >> 24) < 110 ? 0 : *src | 0xff000000u;
          else
          {
@@ -4018,7 +4023,7 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
                   g += ((c >>  8) & 0xff) * alpha;
                   b += ( c        & 0xff) * alpha;
                }
-            pixel = a / (bw * bh) < 110 ? 0 : 0xff000000u
+            pixel = a < threshold ? 0 : 0xff000000u
                   | ((r / a) << 16) | ((g / a) << 8) | (b / a);
          }
          sprite[y * side + x] = pixel;
