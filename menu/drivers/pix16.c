@@ -1295,14 +1295,15 @@ static INLINE void pix16_glyph(pix16_t *pix, int x, int y, unsigned char c,
    pix16_glyph_bits(pix, x, y, pix->font8x8[c - 0x20], color, scale);
 }
 
-static void pix16_checked_mark(pix16_t *pix, int right, size_t value_len,
+static size_t pix16_checked_mark(pix16_t *pix, int right, size_t value_len,
       int y, uint16_t color)
 {
    static const uint8_t tick[PIX16_GLYPH_H] = {0, 128, 192, 96, 51, 30, 12, 0};
    int x = right - (int)(value_len + 2) * PIX16_GLYPH_W;
-   const uint8_t *bits = pix->entry.dropdown_id == MSG_UNKNOWN
-         ? pix->font8x8['*' - 0x20] : tick;
-   pix16_glyph_bits(pix, x, y, bits, color, 1);
+   bool dropdown = menu_entry_is_dropdown(&pix->entry);
+   pix16_glyph_bits(pix, x, y, dropdown ? tick : pix->font8x8['*' - 0x20],
+         color, 1);
+   return dropdown ? value_len + 2 : value_len;
 }
 
 static uint32_t pix16_utf8_next(const char **sp)
@@ -3782,7 +3783,8 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
                inner_x + inner_w - 4, text_y, val_fg, selected);
 
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)
-         pix16_checked_mark(pix, inner_x + inner_w - 4, value_len, text_y, val_fg);
+         value_len = pix16_checked_mark(pix, inner_x + inner_w - 4,
+               value_len, text_y, val_fg);
 
       if (pix->entry.dropdown_id != MSG_UNKNOWN && inner_w >= 16 * PIX16_GLYPH_W)
       {
@@ -7835,7 +7837,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
          value_len = pix16_draw_row_value(pix, value, lx,
                right, ty, pix->colors[PIX16_C_J_VALUE], selected);
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)
-         pix16_checked_mark(pix, right, value_len, ty,
+         value_len = pix16_checked_mark(pix, right, value_len, ty,
                pix->colors[PIX16_C_J_GOLD]);
 
       {

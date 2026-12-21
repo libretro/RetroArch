@@ -8110,6 +8110,13 @@ static void rgui_render(void *data, unsigned dims,
                menu_dropdown_draw(entry, rgui, p_disp->framebuf_dims,
                      cx, cy, 1, entry_color, entry_color, rgui_diagram_rect);
          }
+         else if (entry_value_type == RGUI_ENTRY_VALUE_CHECKMARK
+               && menu_entry_is_dropdown(entry) && entry_title_max_len > 3
+               && value_end_x >= 2 * rgui->font_width_stride)
+         {
+            check_x = value_end_x - 2 * rgui->font_width_stride;
+            entry_title_max_len -= 3;
+         }
 
          /* The header and each preceding field have already been blitted.
           * Reuse the header ticker destination for clipped text only. */

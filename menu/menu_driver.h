@@ -964,6 +964,13 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu
 /* Opaque ARGB for the selected color or an adjacent palette swatch. */
 uint32_t menu_picker_neighbor(int delta);
 uint32_t menu_setting_color_preview(const menu_entry_t *entry);
+/* Plain choices have no preview ID but share the same saved marker. */
+static INLINE bool menu_entry_is_dropdown(const menu_entry_t *entry)
+{
+   return entry->type >= MENU_SETTING_DROPDOWN_ITEM
+       && entry->type <= MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL;
+}
+
 static INLINE bool menu_picker_channel(const menu_entry_t *entry)
 {
    return entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_RED
