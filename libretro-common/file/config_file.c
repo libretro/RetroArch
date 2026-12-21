@@ -1976,9 +1976,6 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
    return true;
 }
 
-static void config_file_reserve_batch(config_file_t *conf,
-      const char *buf, size_t len);
-
 static void config_file_reserve_suffix(config_file_t *conf,
       const char *tail, size_t left, size_t count, bool whole_packet);
 
@@ -2045,11 +2042,9 @@ bool config_file_stream_push(config_file_stream_t *stream,
                && *stream->win != '#')
          {
             config_file_t *conf = stream->conf;
-            if (!conf->entries)
-               config_file_reserve_suffix(conf, stream->win,
-                     stream->len, 0, cut == len);
-            else if (RHMAP_CAP(conf->entries_map) <= 128)
-               config_file_reserve_batch(conf, stream->win, stream->len);
+            if (!conf->entries || RHMAP_CAP(conf->entries_map) <= 128)
+               config_file_reserve_suffix(conf, stream->win, stream->len,
+                     0, cut == len);
          }
          if (config_file_parse_buffer(stream->conf, stream->win,
                0, NULL, CONFIG_FILE_PARSE_MORE
@@ -2733,24 +2728,6 @@ static size_t config_file_suffix_entries(const char *tail, size_t left)
    return left / (width + width / 4);
 }
 
-/* Grow a small map before allocating the next batch of entries so
- * the old table need not overlap their storage. Skip likely repeats.
- * A hash collision only suppresses the hint, never a real insert. */
-static void config_file_reserve_batch(config_file_t *conf,
-      const char *buf, size_t len)
-{
-   size_t count = RHMAP_LEN(conf->entries_map);
-   size_t limit = RHMAP_CAP(conf->entries_map) / 2;
-   size_t n;
-   if (count < limit / 2 || count >= limit)
-      return;
-   n = strcspn(buf, " =\t\r\n");
-   if (!n || n > 128 || RHMAP_HAS(conf->entries_map, config_hash_span(buf, n)))
-      return;
-   if (config_file_suffix_entries(buf, len) > limit - count)
-      RHMAP_FIT(conf->entries_map, limit + 1);
-}
-
 static char *config_string_block_alloc(config_file_t *conf,
       size_t cap, size_t need)
 {
@@ -2769,20 +2746,43 @@ static char *config_string_block_alloc(config_file_t *conf,
 static void config_file_reserve_suffix(config_file_t *conf,
       const char *tail, size_t left, size_t count, bool whole_packet)
 {
-   size_t hint = config_file_suffix_entries(tail, left);
-   /* Leave room for the prefix below the 4096-key boundary. */
-   if (hint > 3072)
-      hint = 3072;
-   if (hint > count && hint > 8)
+   size_t reserve;
+   /* Stream windows pass zero. The copied-input caller supplies
+    * the number of keys already indexed before this suffix. */
+   if (!count && conf->entries)
    {
-      RHMAP_FIT(conf->entries_map, count + hint);
-      /* A complete stream packet trades at least an equals sign
-       * and a newline per setting for two terminators. Skip partial
-       * packets and comments, which give a poor size estimate.
-       * On failure the parser still allocates blocks on demand. */
-      if (whole_packet && !conf->owned_bufs && !memchr(tail, '#', left))
-         config_string_block_alloc(conf, left, 0);
+      /* A later stream batch can move one resize ahead of entry
+       * allocation. A matching hash suppresses only this hint. */
+      size_t used = RHMAP_LEN(conf->entries_map);
+      size_t limit = RHMAP_CAP(conf->entries_map) / 2;
+      size_t n;
+      if (used < limit / 2 || used >= limit)
+         return;
+      n = strcspn(tail, " =\t\r\n");
+      if (!n || n > 128
+            || RHMAP_HAS(conf->entries_map, config_hash_span(tail, n))
+            || config_file_suffix_entries(tail, left) <= limit - used)
+         return;
+      reserve = limit + 1;
+      whole_packet = false;
    }
+   else
+   {
+      size_t hint = config_file_suffix_entries(tail, left);
+      /* Leave room for the prefix below the 4096-key boundary. */
+      if (hint > 3072)
+         hint = 3072;
+      if (hint <= count || hint <= 8)
+         return;
+      reserve = count + hint;
+   }
+   RHMAP_FIT(conf->entries_map, reserve);
+   /* A complete stream packet trades at least an equals sign
+    * and a newline per setting for two terminators. Skip partial
+    * packets and comments, which give a poor size estimate.
+    * On failure the parser still allocates blocks on demand. */
+   if (whole_packet && !conf->owned_bufs && !memchr(tail, '#', left))
+      config_string_block_alloc(conf, left, 0);
 }
 
 static INLINE size_t config_string_capacity(
