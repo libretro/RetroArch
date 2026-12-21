@@ -9,6 +9,13 @@ S_BOOL(quick_menu_show_take_screenshot, QUICK_MENU_SHOW_TAKE_SCREENSHOT,
       DEFAULT_QUICK_MENU_SHOW_TAKE_SCREENSHOT, SD_FLAG_NONE, 0, 0,
       "Show 'Take Screenshot'",
       "Show the 'Take Screenshot' option.")
+#if defined(HAVE_PYROWAVE) || defined(SETTINGS_DEF_STRINGS_PASS)
+S_BOOL(quick_menu_show_pyrowave_devices, QUICK_MENU_SHOW_PYROWAVE_DEVICES,
+      "quick_menu_show_pyrowave_devices",
+      true, SD_FLAG_NONE, 0, 0,
+      "Show 'Pyrowave Devices'",
+      "Show the 'Pyrowave Devices' option in the Quick Menu.")
+#endif
 S_BOOL(quick_menu_show_savestate_submenu, QUICK_MENU_SHOW_SAVESTATE_SUBMENU,
       "quick_menu_show_savestate_submenu",
       DEFAULT_QUICK_MENU_SHOW_SAVESTATE_SUBMENU, SD_FLAG_NONE, 0, 0,

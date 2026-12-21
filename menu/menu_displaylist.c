@@ -7392,10 +7392,11 @@ static int menu_displaylist_parse_load_content_settings(
 #endif
 
 #ifdef HAVE_PYROWAVE
-      count += menu_entries_append_action(list,
-            MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICES,
-            MENU_ENUM_LABEL_PYROWAVE_DEVICES_STR,
-            MENU_ENUM_LABEL_PYROWAVE_DEVICES);
+      if (settings->bools.quick_menu_show_pyrowave_devices)
+         count += menu_entries_append_action(list,
+               MENU_ENUM_LABEL_VALUE_PYROWAVE_DEVICES,
+               MENU_ENUM_LABEL_PYROWAVE_DEVICES_STR,
+               MENU_ENUM_LABEL_PYROWAVE_DEVICES);
 #endif
       if (string_is_not_equal(settings->arrays.record_driver, "null"))
       {
@@ -16547,6 +16548,9 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS,           PARSE_ONLY_BOOL},
 #ifdef HAVE_SCREENSHOTS
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT,        PARSE_ONLY_BOOL},
+#endif
+#ifdef HAVE_PYROWAVE
+               {MENU_ENUM_LABEL_QUICK_MENU_SHOW_PYROWAVE_DEVICES,       PARSE_ONLY_BOOL},
 #endif
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_RECORDING,        PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_STREAMING,        PARSE_ONLY_BOOL},

@@ -1097,6 +1097,9 @@ typedef struct settings
       bool quick_menu_show_restart_content;
       bool quick_menu_show_close_content;
       bool quick_menu_show_take_screenshot;
+#ifdef HAVE_PYROWAVE
+      bool quick_menu_show_pyrowave_devices;
+#endif
       bool quick_menu_show_savestate_submenu;
       bool quick_menu_show_save_load_state;
       bool quick_menu_show_replay;
