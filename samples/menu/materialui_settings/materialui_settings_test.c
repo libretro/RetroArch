@@ -90,6 +90,17 @@ static bool test_builtin_icons(void)
    return true;
 }
 
+/* OK needs the owning setting label, the option text and its stored value.
+ * A popup click may point at a different row from the menu input's ptr. */
+static int choose_popup(const char *path, const char *label, unsigned type,
+      size_t idx, size_t entry_idx)
+{
+   if (string_is_equal(path, "Option B") && string_is_equal(label, "123")
+         && idx == 1 && entry_idx == 7)
+      edits++;
+   return 0;
+}
+
 int main(void)
 {
    static materialui_handle_t mui;
@@ -342,6 +353,31 @@ int main(void)
       materialui_menu_entry_action(&mui, &entry, 1, MENU_ACTION_RIGHT);
       if (edits != 1 || dispatched != MENU_ACTION_RIGHT)
          return 1;
+   }
+   {
+      materialui_popup_row_t parent = {0};
+      mui.popup.rows = &parent;
+      mui.popup.x = 40;
+      mui.popup.y = 25;
+      mui.popup.width = 120;
+      mui.popup.slots = 1;
+      mui.popup.row_height = 48;
+      row[1].path = "Option B";
+      row[1].label = "123";
+      row[1].entry_idx = 7;
+      cbs.action_ok = choose_popup;
+      menu->selection_ptr = 0;
+      edits = 0;
+      materialui_wheel_scroll(&mui, 1);
+      if (mui.popup.first != 1 || menu->selection_ptr != 1 ||
+            materialui_popup_hit(&mui.popup, 39, 25) >= 0 ||
+            materialui_popup_hit(&mui.popup, 40, 73) >= 0)
+         return 1;
+      materialui_pointer_down(&mui, 50, 30, 0, &cbs, &entry, 0);
+      materialui_pointer_up(&mui, 50, 30, 0, MENU_INPUT_GESTURE_TAP, &cbs, &entry, 0);
+      if (edits != 1)
+         return 1;
+      mui.popup.rows = NULL;
    }
    if (!test_builtin_icons())
       return 1;

@@ -3390,6 +3390,12 @@ static int setting_action_ok_uint(
    return 1;
 }
 
+bool menu_setting_opens_choice_list(const rarch_setting_t *setting)
+{
+   return setting && setting->actions && (setting->actions->ok == setting_action_ok_uint
+         || setting->actions->ok == setting_action_ok_uint_special);
+}
+
 static int setting_action_ok_retropad_bind(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {

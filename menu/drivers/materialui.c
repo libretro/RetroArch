@@ -607,9 +607,31 @@ typedef struct
    float y;
    enum materialui_node_icon_type icon_type;
    float switch_progress; /* Negative until the first draw. */
+   bool choice_list;
    bool reserve_file_icon;
    bool switch_changed[2]; /* Last observed baseline tint for off and on. */
 } materialui_node_t;
+
+/* Only the visible parent rows need a snapshot: the generic menu replaces
+ * their list when it builds the choices. Choice strings stay in that list. */
+typedef struct
+{
+   menu_entry_t entry;
+   materialui_node_t node;
+   float group_top, group_height;
+} materialui_popup_row_t;
+
+typedef struct
+{
+   materialui_popup_row_t *rows;
+   size_t count, anchor, first, pressed_row;
+   unsigned dims, slots, row_height;
+   int x, y, width, press_y;
+   bool opens_above;
+   size_t press_first;
+   float parent_scroll;
+   char title[NAME_MAX_LENGTH];
+} materialui_popup_t;
 
 static void materialui_set_core_platform(void *data, unsigned platform)
 {
@@ -983,6 +1005,7 @@ typedef struct materialui_handle
    bool suppress_viewer_return_hover;
    bool pointer_outside_list;
    bool ignore_launch_press;
+   materialui_popup_t popup;
    bool settings_page;
    bool settings_results;
    bool pointer_press_active;
@@ -3071,7 +3094,7 @@ static const char *materialui_browser_name(const materialui_handle_t *mui)
 static const char *materialui_header_title(const materialui_handle_t *mui)
 {
    if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
-      return mui->menu_title;
+      return mui->popup.rows ? mui->popup.title : mui->menu_title;
    if (mui->media.view.external_image)
       return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE);
    return *mui->browser_path ? materialui_browser_name(mui) : mui->fullscreen_thumbnail_label;
@@ -6376,6 +6399,13 @@ static void materialui_compute_entries_box_default(
        * The rendered entry may only contain a display label. */
       node->reserve_file_icon = has_icon && (mui->flags & MUI_FLAG_IS_FILE_LIST);
 
+      node->choice_list = false;
+      if (mui->settings_page && !mui->settings_results)
+      {
+         const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)list->list[i].actiondata;
+         node->choice_list = item && menu_setting_opens_choice_list(item->setting);
+      }
+
       num_sublabel_lines = materialui_count_sublabel_lines(
             mui, usable_width, list, i, has_icon, i == menu_st->selection_ptr);
 
@@ -7798,6 +7828,40 @@ static size_t materialui_playlist_row_bound(const file_list_t *list,
  * - Determine index of first/last on-screen entries
  * - Handle dynamic pointer input
  * - Handle streaming thumbnails */
+static MUI_NOINLINE void materialui_popup_cancel(materialui_handle_t *mui,
+      file_list_t *list, size_t selection)
+{
+   menu_entry_t choice;
+   MENU_ENTRY_INITIALIZE(choice);
+   choice.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&choice, 0, selection, list, false);
+   generic_menu_entry_action(mui, &choice, selection, MENU_ACTION_CANCEL);
+}
+
+static void materialui_popup_close(materialui_handle_t *mui)
+{
+   free(mui->popup.rows);
+   memset(&mui->popup, 0, sizeof(mui->popup));
+}
+
+static void materialui_popup_scroll(materialui_popup_t *popup,
+      struct menu_state *menu_st, int first, size_t count)
+{
+   if (count < popup->slots || !popup->slots)
+      return;
+   popup->first = (size_t)MAX(0, MIN(first, (int)(count - popup->slots)));
+   menu_st->selection_ptr = MAX(popup->first, MIN(menu_st->selection_ptr,
+            popup->first + popup->slots - 1));
+}
+
+static int materialui_popup_hit(const materialui_popup_t *popup, int x, int y)
+{
+   if (x < popup->x || x >= popup->x + popup->width || y < popup->y
+         || y >= popup->y + (int)(popup->row_height * popup->slots))
+      return -1;
+   return (int)popup->first + (y - popup->y) / (int)popup->row_height;
+}
+
 static void materialui_render(void *data,
       unsigned dims, bool is_idle)
 {
@@ -7847,6 +7911,37 @@ static void materialui_render(void *data,
 
    if (!mui || !list)
       return;
+
+   if (mui->popup.rows)
+   {
+      materialui_popup_t *popup = &mui->popup;
+      if (dims != popup->dims && selection < entries_end)
+      {
+         materialui_popup_cancel(mui, list, selection);
+         return;
+      }
+      if (entries_end >= popup->slots && popup->slots)
+      {
+         uint32_t previous = mui->pointer.pos;
+         menu_input_get_pointer_state(&mui->pointer);
+         if (mui->pointer.type == MENU_POINTER_MOUSE && previous != mui->pointer.pos
+               && !(mui->pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+         {
+            int hit = materialui_popup_hit(popup, VIDEO_POS_X(mui->pointer.pos),
+                  VIDEO_POS_Y(mui->pointer.pos));
+            if (hit >= 0)
+               menu_st->selection_ptr = (size_t)hit;
+         }
+         if (popup->pressed_row && (mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
+         {
+            int first = (int)popup->press_first + (popup->press_y
+                  - VIDEO_POS_Y(mui->pointer.pos)) / (int)popup->row_height;
+            materialui_popup_scroll(popup, menu_st, first, entries_end);
+         }
+         return;
+      }
+      materialui_popup_close(mui);
+   }
 
    menu_tiles_list_header(mui->icon_size, mui->sys_bar_height,
          (int)VIDEO_SCALE_W(dims) - (int)VIDEO_SCALE_W(materialui_visible_nav_dims(mui))
@@ -7910,7 +8005,7 @@ static void materialui_render(void *data,
        *   on screen entry before readjusting the layout.
        * Opening Search exposes a list whose onscreen range predates
        * Tiles. Keep the tile selection for the search history. */
-      if (!keyboard_over_tiles)
+      if (!keyboard_over_tiles && !mui->restore_reset_scroll)
          materialui_auto_select_onscreen_entry(mui, MUI_ONSCREEN_ENTRY_CENTRE);
 
       /* Note: We don't need a full context reset here
@@ -9205,7 +9300,10 @@ static void materialui_render_menu_entry_default(
             int value_right = entry_x + node->entry_width - (int)mui->margin
                   - (int)mui->landscape_optimization.entry_margin;
 
+            unsigned arrow = !key_width && node->choice_list && usable_width > (int)mui->icon_size * 3
+                  ? mui->font_data.list.glyph_width * 2 : 0;
             entry_value_width_max -= MIN(entry_value_width_max, reserve);
+
             /* Apply ticker */
             if (mui->flags & MUI_FLAG_USE_SMOOTH_TICKER)
             {
@@ -9274,6 +9372,17 @@ static void materialui_render_menu_entry_default(
                      & 0xffffff00) | (entry_value_color & 0xff);
             }
 
+            entry_value_width += arrow;
+            if (arrow)
+            {
+               float right = entry_x + node->entry_width - mui->margin
+                     - mui->landscape_optimization.entry_margin;
+               gfx_display_draw_text(mui->font_data.list.font,
+                     mui->popup.rows && entry_selected ? "\xe2\x96\xb4" : "\xe2\x96\xbe",
+                     right, label_y, video_dims, entry_value_color, TEXT_ALIGN_RIGHT,
+                     1.0f, false, 0.0f, draw_text_outside);
+            }
+
             if (entry_selected && menu_setting_has_diagram(entry) && usable_width > 0)
             {
                unsigned columns = menu_setting_has_fixed_diagram(entry) ? 6 : 9;
@@ -9332,7 +9441,7 @@ static void materialui_render_menu_entry_default(
                value_right -= reserve;
             }
             gfx_display_draw_text(mui->font_data.list.font, draw_value,
-                  value_right + value_x_offset,
+                  value_right + value_x_offset - (int)arrow,
                   label_y,
                   video_dims,
                   entry_value_color,
@@ -11322,7 +11431,7 @@ static bool materialui_header_has_search(const materialui_handle_t *mui)
    return !(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
       && ((mui->flags & (MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_FILE_LIST
                      | MUI_FLAG_IS_CORE_UPDATER_LIST))
-            || (mui->settings_page && !config_get_ptr()->bools.menu_disable_search_button));
+            || ((mui->settings_page || mui->popup.rows) && !config_get_ptr()->bools.menu_disable_search_button));
 }
 
 /* Return the length to measure, or zero when the width is still valid. */
@@ -13077,6 +13186,76 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
 
 /* Main function of the menu driver
  * Draws all menu elements */
+static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
+      void *userdata, unsigned dims, const file_list_t *choices, size_t focus)
+{
+   materialui_popup_t *popup = &mui->popup;
+   unsigned pad = MAX(1U, mui->margin / 3);
+   unsigned height = popup->row_height * popup->slots;
+   unsigned i;
+   int right = popup->x + popup->width;
+   unsigned icon = popup->row_height * 3 / 4;
+   bool palette = popup->rows[popup->anchor].entry.enum_idx == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME;
+   int label_x = popup->x + mui->margin;
+   int check_x = right - mui->margin - icon;
+   int label_end = palette ? check_x - (int)(popup->row_height + pad) : check_x;
+   float shadow[16];
+   hex32_to_rgba_normalized(0, shadow, 0.30f);
+   materialui_draw_indicator(mui, disp, userdata, dims, popup->x - 1,
+         popup->y - pad + 2, popup->width + 2, height + 2 * pad + 2,
+         pad, shadow);
+   materialui_draw_indicator(mui, disp, userdata, dims, popup->x,
+         popup->y - pad, popup->width, height + 2 * pad, pad,
+         mui->colors.title_bar_background);
+   if (choices->size > popup->slots)
+   {
+      unsigned length = MAX(pad, (unsigned)(height * popup->slots / choices->size));
+      unsigned offset = (unsigned)((height - length) * popup->first / (choices->size - popup->slots));
+      materialui_draw_indicator(mui, disp, userdata, dims, right - MAX(2U, pad / 2),
+            popup->y + offset, MAX(1U, pad / 3), length, 1, mui->colors.list_icon);
+   }
+   for (i = 0; i < popup->slots && popup->first + i < choices->size; i++)
+   {
+      size_t idx = popup->first + i;
+      const struct item_file *item = &choices->list[idx];
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
+      int top = popup->y + i * popup->row_height;
+      int mid = top + popup->row_height / 2;
+      if (idx == focus)
+         materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad, top,
+               popup->width - 2 * pad, popup->row_height, pad,
+               mui->colors.list_highlighted_background);
+      if (cbs && cbs->checked)
+         materialui_draw_icon(userdata, disp, dims, icon,
+               GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]),
+               check_x, mid - icon / 2, 0, 1, mui->colors.list_switch_on,
+               materialui_icon_mvp(disp, userdata));
+      if (palette)
+      {
+         unsigned w = popup->row_height;
+         const materialui_theme_t *t = materialui_get_theme((enum materialui_color_theme)item->entry_idx);
+         menu_dropdown_swatches(disp, userdata, dims, label_end, mid, w, 255,
+               t->list_background, t->title_bar_background,
+               materialui_highlight_color((enum materialui_color_theme)item->entry_idx, t, mui->cutie_highlight),
+               t->list_text);
+      }
+      if (item->path && label_end > label_x)
+      {
+         gfx_display_draw_text(mui->font_data.list.font, item->path, label_x,
+               mid + mui->font_data.list.line_centre_offset, dims,
+               idx == focus ? mui->colors.list_text_highlighted : mui->colors.list_text,
+               TEXT_ALIGN_LEFT, 1.0f, false, 0, false);
+      }
+   }
+   if (label_end > label_x)
+   {
+      gfx_display_scissor_begin(disp, userdata, dims, label_x, popup->y,
+            VIDEO_SCALE_PACK(label_end - label_x, height));
+      font_flush(dims, &mui->font_data.list);
+      disp->dispctx->scissor_end(userdata, dims);
+   }
+}
+
 static void materialui_frame(void *data, video_frame_info_t *video_info)
 {
    int list_x_offset;
@@ -13274,6 +13453,35 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          video_info->dims,
          header_height, list_x_offset);
 
+   if (mui->popup.rows)
+   {
+      size_t j;
+      float tint[16];
+      float scroll = mui->scroll_y;
+      int inset = (int)mui->margin / 4;
+      hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint, 0.085f);
+      mui->scroll_y = 0;
+      for (j = 0; j < mui->popup.count; j++)
+      {
+         materialui_popup_row_t *row = &mui->popup.rows[j];
+         if (row->group_height > 2 * inset)
+            materialui_draw_indicator(mui, p_disp, userdata, video_info->dims,
+                  (int)row->node.x + inset, (int)(header_height + row->group_top) + inset,
+                  (int)row->node.entry_width - 2 * inset, (int)row->group_height - 2 * inset,
+                  mui->margin, tint);
+         if (j == mui->popup.anchor)
+            materialui_draw_indicator(mui, p_disp, userdata, video_info->dims,
+                  (int)row->node.x + 2 * inset, (int)(header_height + row->node.y) + 2 * inset,
+                  (int)row->node.entry_width - 4 * inset, (int)row->node.entry_height - 4 * inset,
+                  mui->margin * 3 / 4, mui->colors.list_highlighted_background);
+         materialui_render_menu_entry_default(mui, userdata, video_info->dims,
+               &row->node, &row->entry, *row->entry.rich_label
+                  ? row->entry.rich_label : row->entry.path,
+               j == mui->popup.anchor, false, header_height, 0);
+      }
+      mui->scroll_y = scroll;
+      goto flush_list;
+   }
    grouped = list && menu_has_settings_groups(MENU_LIST_GET(menu_list, 0), MENU_SETTINGS);
    if (grouped)
       materialui_settings_surfaces(mui, p_disp, userdata, video_info->dims,
@@ -13317,6 +13525,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
             userdata, selection,
             video_info->dims, video_info->menu.flags, list_x_offset);
 
+flush_list:
    /* Flush first layer of text
     * > Menu list only uses list and hint fonts */
    font_flush(VIDEO_SCALE_PACK(video_width,
@@ -13426,6 +13635,8 @@ draw_viewer:
    font_flush(VIDEO_SCALE_PACK(video_width,
          video_height), &mui->font_data.hint);
 
+   if (mui->popup.rows && list)
+      materialui_popup_draw(mui, p_disp, userdata, video_info->dims, list, selection);
    menu_tiles_draw_transition(video_info, mui->tile_theme.background);
 
    /* Handle onscreen keyboard */
@@ -14690,6 +14901,7 @@ static void materialui_free(void *data)
    if (!mui)
       return;
 
+   materialui_popup_close(mui);
    menu_media_controls_cancel(&mui->media);
    materialui_release_previous_picture(mui);
    gfx_thumbnail_reset(mui->browser_thumbnail);
@@ -14871,6 +15083,14 @@ static bool materialui_wheel_scroll(void *data, int notches)
    if (!mui)
       return false;
 
+   if (mui->popup.rows)
+   {
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+      int first = (int)mui->popup.first + notches;
+      materialui_popup_scroll(&mui->popup, menu_state_get_ptr(), first, list->size);
+      return true;
+   }
+
    /* Let fullscreen controls and pending launches handle Up/Down. */
    if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          || mui->transition_alpha_lock)
@@ -14997,6 +15217,15 @@ static void materialui_navigation_set(void *data, bool scroll)
    materialui_handle_t *mui = (materialui_handle_t*)data;
    if (!mui)
       return;
+   if (mui->popup.rows)
+   {
+      size_t focus = menu_state_get_ptr()->selection_ptr;
+      if (focus < mui->popup.first)
+         mui->popup.first = focus;
+      else if (focus >= mui->popup.first + mui->popup.slots)
+         mui->popup.first = focus + 1 - mui->popup.slots;
+      return;
+   }
    materialui_update_selected_entry(mui);
    materialui_animate_scroll(
          mui,
@@ -15258,6 +15487,31 @@ static void materialui_populate_entries(void *data, const char *path,
 
    /* Set menu title */
    menu_entries_get_title(mui->menu_title, sizeof(mui->menu_title));
+   if (mui->popup.rows)
+   {
+      file_list_t *choices = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      bool dropdown = string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_STR)
+            || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_SPECIAL_STR);
+      if (!dropdown || !choices || !choices->size || choices->size > 128)
+      {
+         if (!dropdown)
+         {
+            mui->reset_setting = mui->popup.rows[mui->popup.anchor].entry.enum_idx;
+            mui->reset_scroll_y = mui->popup.parent_scroll;
+         }
+         materialui_popup_close(mui);
+      }
+      else
+      {
+         unsigned slots = MIN(mui->popup.slots, choices->size);
+         if (mui->popup.opens_above)
+            mui->popup.y += (mui->popup.slots - slots) * mui->popup.row_height;
+         mui->popup.slots = slots;
+         mui->popup.first = MIN(menu_st->selection_ptr > mui->popup.slots / 2
+               ? menu_st->selection_ptr - mui->popup.slots / 2 : 0,
+               choices->size - mui->popup.slots);
+      }
+   }
    mui->settings_results = menu_settings_search_active();
    mui->settings_page = mui->settings_results || menu_settings_search_enabled(label);
 
@@ -16500,9 +16754,32 @@ static int materialui_menu_entry_action(
    materialui_handle_t *mui    = (materialui_handle_t*)userdata;
    menu_entry_t *entry_ptr     = entry;
    size_t selection            = i;
+   enum menu_action new_action;
+   if (mui->popup.rows)
+   {
+      materialui_popup_t *popup = &mui->popup;
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      int step = 0;
+      switch (action)
+      {
+         case MENU_ACTION_UP:
+         case MENU_ACTION_DOWN:
+            return generic_menu_entry_action(userdata, entry, i, action);
+         case MENU_ACTION_SCROLL_UP: step = -(int)popup->slots; break;
+         case MENU_ACTION_SCROLL_DOWN: step = (int)popup->slots; break;
+         case MENU_ACTION_CANCEL:
+         case MENU_ACTION_OK:
+         case MENU_ACTION_SELECT:
+         case MENU_ACTION_NOOP:
+            return generic_menu_entry_action(userdata, entry, i, action);
+         default: return 0;
+      }
+      menu_st->selection_ptr = (size_t)MAX(0, MIN((int)list->size - 1, (int)i + step));
+      materialui_navigation_set(mui, true);
+      return 0;
+   }
    /* Process input action */
-   enum menu_action new_action = materialui_parse_menu_entry_action(
-         mui, action);
+   new_action = materialui_parse_menu_entry_action(mui, action);
 
    /* NOTE: It would make sense to stop here if the
     * resultant action is a NOOP (MENU_ACTION_NOOP),
@@ -16542,7 +16819,107 @@ static int materialui_menu_entry_action(
 static int materialui_list_push(void *data, void *userdata,
       menu_displaylist_info_t *info, unsigned type)
 {
-   /* Use common lists for all drivers */
+   materialui_handle_t *mui = (materialui_handle_t*)userdata;
+   file_list_t *list = info->list;
+   size_t i, begin, end, anchor;
+   enum msg_hash_enums setting_id;
+   int top, bottom, above, below, left, right, gap;
+   unsigned row;
+   materialui_popup_t *popup;
+   if (!mui || (type != DISPLAYLIST_DROPDOWN_LIST && type != DISPLAYLIST_DROPDOWN_LIST_SPECIAL)
+         || !mui->settings_page
+         || mui->settings_results || mui->popup.rows || !info->path || !list
+         || !disp_get_ptr()->dispctx || !disp_get_ptr()->dispctx->scissor_begin
+         || !disp_get_ptr()->dispctx->scissor_end
+         || list != MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0)
+         || mui->list_view_type != MUI_LIST_VIEW_DEFAULT)
+      return -1;
+   setting_id = (enum msg_hash_enums)atoi(info->path);
+   begin = mui->first_onscreen_entry;
+   end = MIN(list->size, mui->last_onscreen_entry + 1);
+   for (anchor = begin; anchor < end; anchor++)
+   {
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[anchor].actiondata;
+      if (cbs && cbs->setting && cbs->setting->enum_idx == setting_id)
+         break;
+   }
+   if (anchor >= end || !list->list[anchor].userdata)
+      return -1;
+   {
+      materialui_node_t *node = (materialui_node_t*)list->list[anchor].userdata;
+      gap = (int)mui->margin / 2;
+      top = disp_get_ptr()->header_height + gap;
+      bottom = VIDEO_SCALE_H(mui->last_dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - gap;
+      above = (int)(disp_get_ptr()->header_height + node->y - mui->scroll_y) - top - gap;
+      below = bottom - (top + above + gap + (int)node->entry_height) - gap;
+      left = (int)node->x + mui->landscape_optimization.entry_margin + gap;
+      right = (int)(node->x + node->entry_width) - mui->landscape_optimization.entry_margin - gap;
+   }
+   row = MAX(1U, mui->icon_size * 4 / 5);
+   if (MAX(above, below) < (int)row || right - left < (int)(mui->margin * 5 + row * 2))
+      return -1;
+   popup = &mui->popup;
+   popup->rows = (materialui_popup_row_t*)calloc(end - begin, sizeof(*popup->rows));
+   if (!popup->rows)
+      return -1;
+   popup->count = end - begin;
+   popup->anchor = anchor - begin;
+   popup->dims = mui->last_dims;
+   popup->parent_scroll = mui->scroll_y;
+   popup->row_height = row;
+   popup->slots = MIN(8U, (unsigned)MAX(above, below) / row);
+   popup->width = MIN(right - left, (int)(mui->font_data.list.glyph_width * 32));
+   popup->x = right - popup->width;
+   popup->opens_above = above > below;
+   popup->y = below >= above ? bottom - below : top + above - (int)(row * popup->slots);
+   strlcpy(popup->title, mui->menu_title, sizeof(popup->title));
+   for (i = begin; i < end; i++)
+   {
+      materialui_popup_row_t *r = &popup->rows[i - begin];
+      if (!list->list[i].userdata)
+      {
+         materialui_popup_close(mui);
+         break;
+      }
+      /* Only borrow resolved icon IDs and row geometry. Thumbnail resources
+       * and their asynchronous state belong to the outgoing list. */
+      {
+         const materialui_node_t *node = (const materialui_node_t*)list->list[i].userdata;
+         r->node.x = node->x;
+         r->node.y = node->y - mui->scroll_y;
+         r->node.entry_width = node->entry_width;
+         r->node.entry_height = node->entry_height;
+         r->node.text_height = node->text_height;
+         r->node.icon_type = node->icon_type;
+         r->node.icon_texture_index = node->icon_texture_index;
+         r->node.choice_list = node->choice_list;
+         r->node.switch_progress = -1.0f;
+      }
+      MENU_ENTRY_INITIALIZE(r->entry);
+      r->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
+            | MENU_ENTRY_FLAG_VALUE_ENABLED | MENU_ENTRY_FLAG_BASELINE_ENABLED;
+      if (config_get_ptr()->bools.menu_show_sublabels &&
+            (!config_get_ptr()->bools.menu_show_sublabels_current_selection_only || i == anchor))
+         r->entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
+      menu_entry_get(&r->entry, 0, i, list, true);
+   }
+   if (popup->rows)
+   {
+      menu_settings_span_t span = {0};
+      for (i = begin; i < end; i = span.end)
+      {
+         const materialui_node_t *first, *last;
+         menu_settings_group_span(list, begin, end, i, &span);
+         first = (const materialui_node_t*)list->list[i - span.above].userdata;
+         last = (const materialui_node_t*)list->list[span.end - 1 + span.below].userdata;
+         if (first && last)
+         {
+            popup->rows[i - begin].group_top = first->y - mui->scroll_y;
+            popup->rows[i - begin].group_height = last->y + last->entry_height - first->y;
+         }
+      }
+   }
+   /* The ordinary dropdown builder owns the choices and applies the setting. */
    return -1;
 }
 
@@ -16674,6 +17051,13 @@ static int materialui_pointer_down(void *userdata,
    if (!mui)
       return -1;
 
+   if (mui->popup.rows)
+   {
+      mui->popup.pressed_row = materialui_popup_hit(&mui->popup, x, y) + 1;
+      mui->popup.press_y = y;
+      mui->popup.press_first = mui->popup.first;
+      return 0;
+   }
    mui->viewer_reveal_pressed = false;
    mui->viewer_toolbar_pressed = false;
    mui->pointer_press_active = false;
@@ -17018,6 +17402,24 @@ static int materialui_pointer_up(void *userdata,
 
    if (!mui)
       return -1;
+
+   if (mui->popup.rows)
+   {
+      int hit = materialui_popup_hit(&mui->popup, x, y);
+      size_t origin = mui->popup.pressed_row;
+      mui->popup.pressed_row = 0;
+      if (press && hit < 0 && !origin)
+         return generic_menu_entry_action(mui, entry, selection, MENU_ACTION_CANCEL);
+      if (press && hit >= 0 && (size_t)hit + 1 == origin && (size_t)hit < entries_end)
+      {
+         MENU_ENTRY_INITIALIZE((*entry));
+         entry->flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+         menu_entry_get(entry, 0, hit, rows, false);
+         menu_st->selection_ptr = hit;
+         return generic_menu_entry_action(mui, entry, hit, MENU_ACTION_OK);
+      }
+      return 0;
+   }
 
    if (press)
    {
@@ -17447,6 +17849,7 @@ static void materialui_list_insert(void *userdata,
       mui->core_art.pending = true;
    node->icon_type          = MUI_ICON_TYPE_NONE;
    node->icon_texture_index = 0;
+   node->choice_list        = false;
    node->switch_progress    = -1.0f;
    node->reserve_file_icon  = false;
    node->entry_width        = 0.0f;
