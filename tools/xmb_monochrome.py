@@ -2792,8 +2792,18 @@ def asset_paths(name):
 
 def straight_runs(path):
     """Collapse exact grid segments without moving corners or backtracking."""
+    # Anchor the closed path at a corner so a straight run cannot
+    # straddle the join. Even-odd fill is independent of winding.
+    path = list(path)
+    if not path:
+        return []
+    # Trace the left edge first to reduce scanline insertion work.
+    area = sum(path[i-1][0]*y - x*path[i-1][1] for i, (x, y) in enumerate(path))
+    if area > 0:
+        path.reverse()
+    top = min(range(len(path)), key=lambda i: (path[i][1], path[i][0]))
     points = []
-    for x, y in path:
+    for x, y in path[top:] + path[:top+1]:
         if points and points[-1] == (x, y):
             continue
         if len(points) >= 2:
@@ -2968,8 +2978,11 @@ def pair_drawings(drawings, fixed):
 
 
 def ordered_points(parts):
-    # Feed leftmost contours to the scanline insertion sort first.
-    for part in sorted(parts, key=lambda p: min(x for x, _, _ in p)):
+    # Sort by horizontal centre to feed the scanline insertion sort.
+    def centre(part):
+        return min(x for x, _, _ in part) + max(x for x, _, _ in part)
+
+    for part in sorted(parts, key=centre):
         yield from part
 
 
