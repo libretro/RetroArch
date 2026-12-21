@@ -581,16 +581,16 @@ static void file_list_clear_internal(file_list_t *list, bool actions)
 
    for (i = 0; i < list->size; i++)
    {
+      struct item_file *item;
       if (actions)
          file_list_free_actiondata(list, i);
-      file_list_strfree(list, list->list[i].path);
-      list->list[i].path  = NULL;
-
-      file_list_strfree(list, list->list[i].label);
-      list->list[i].label = NULL;
-
-      file_list_strfree(list, list->list[i].alt);
-      list->list[i].alt   = NULL;
+      item = &list->list[i];
+      file_list_strfree(list, item->path);
+      file_list_strfree(list, item->label);
+      file_list_strfree(list, item->alt);
+      item->path  = NULL;
+      item->label = NULL;
+      item->alt   = NULL;
    }
 
    list->size = 0;
