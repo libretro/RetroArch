@@ -88,6 +88,15 @@ static void finish_muted(retro_task_t *task)
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
+static void push_muted_finisher(void)
+{
+   retro_task_t *t = task_init();
+   assert(t);
+   t->handler = finish_muted;
+   task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD | RETRO_TASK_FLG_MUTE, true);
+   task_queue_push(t);
+}
+
 /* All handlers finish on the first check. The remaining checks must
  * still deliver one terminal notification per retirement. */
 static void test_retirement_progress(void)
@@ -97,13 +106,7 @@ static void test_retirement_progress(void)
    task_queue_set_budget(0, 1, 0);
    completion_updates = 0;
    for (i = 0; i < 4; i++)
-   {
-      retro_task_t *t = task_init();
-      assert(t);
-      t->handler = finish_muted;
-      task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD | RETRO_TASK_FLG_MUTE, true);
-      task_queue_push(t);
-   }
+      push_muted_finisher();
    for (i = 1; i <= 4; i++)
    {
       task_queue_check();
@@ -111,6 +114,16 @@ static void test_retirement_progress(void)
    }
    task_queue_check();
    assert(completion_updates == 4);
+
+   /* One callback left over and one new finish share a time budget. */
+   push_muted_finisher();
+   push_muted_finisher();
+   task_queue_check();
+   assert(completion_updates == 5);
+   push_muted_finisher();
+   task_queue_set_budget(1000000, 0, 0);
+   task_queue_check();
+   assert(completion_updates == 7);
    task_queue_set_budget(0, 0, 0);
    task_queue_deinit();
 }
@@ -1076,7 +1089,7 @@ static void test_finished_runs(void)
          }
          retro_atomic_store_release_int(&tasks_finished_count,
                (int)(sizes[k] - split + 1));
-         task_collect_finished();
+         task_collect_finished(task_stack_detach(&task_finished_stack));
          assert(retro_atomic_load_acquire_int(&tasks_finished_count) == 1);
          retro_atomic_store_release_int(&tasks_finished_count, 0);
          for (j = 0; j < 17; j++)
@@ -1128,7 +1141,7 @@ static void test_finished_batches(void)
             task_queue_put(&task_retire, &items[i]);
          for (; i < 5; i++)
             task_stack_push(&task_finished_stack, &items[i]);
-         task_collect_finished();
+         task_collect_finished(task_stack_detach(&task_finished_stack));
          assert(retro_atomic_load_acquire_int(&tasks_finished_count) == 1);
          retro_atomic_store_release_int(&tasks_finished_count, 0);
          assert(task_retire.back == last);

@@ -623,9 +623,9 @@ static void retro_task_internal_gather(void)
    retro_time_t  started = (task_retire_budget_usec)
       ? cpu_features_get_time_usec() : 0;
 
-   while (task_retire_budget_allows(done, started)
-         && (task = task_queue_get(&tasks_finished)))
+   while (tasks_finished.front && task_retire_budget_allows(done, started))
    {
+      task = task_queue_get(&tasks_finished);
       /* Already popped off the queue, so it is unreachable either way
        * and the split is unobservable here. */
       retro_task_internal_retire_callback(task);
@@ -3071,9 +3071,8 @@ static TASK_NOINLINE task_queue_t task_sort_finished(task_queue_t batch)
 
 /* Reverse and count in one pass. A worker can already have counted a
  * finish it has not pushed yet, so subtract only the detached batch. */
-static void task_collect_finished(void)
+static void task_collect_finished(retro_task_t *task)
 {
-   retro_task_t *task = task_stack_detach(&task_finished_stack);
    int count = 1;
    if (!task)
       return;
@@ -3118,15 +3117,21 @@ static TASK_NOINLINE void task_gather_retire(void)
     * leaves the retiring to the outer one. */
    static bool in_gather = false;
    unsigned     done    = 0;
-   retro_time_t started = (task_retire_budget_usec)
-      ? cpu_features_get_time_usec() : 0;
+   retro_time_t started = 0;
    retro_task_t *task;
 
    if (in_gather)
       return;
    in_gather = true;
 
-   task_collect_finished();
+   /* The first callback always fits. Start timing before sorting only
+    * when the detached batch and backlog can supply a second one. */
+   task = task_stack_detach(&task_finished_stack);
+   if (task_retire_budget_usec
+         && ((task && task->next)
+          || (task_retire.front && (task || task_retire.front->next))))
+      started = cpu_features_get_time_usec();
+   task_collect_finished(task);
 
    while (task_retire.front)
    {
