@@ -136,7 +136,7 @@ static int file_archive_extract_cb(const char *name, const char *valid_exts,
    /* Extract first file that matches our list. */
    if (ext && file_archive_matches_ext(valid_exts, ext, false))
    {
-      char new_path[PATH_MAX_LENGTH];
+      char *new_path = userdata->transfer->pending_path;
       const char *delim;
 
       if ((delim = path_get_archive_delim(userdata->archive_path)))
@@ -148,10 +148,10 @@ static int file_archive_extract_cb(const char *name, const char *valid_exts,
 
       if (userdata->extraction_directory)
          fill_pathname_join_special(new_path, userdata->extraction_directory,
-               path_basename(name), sizeof(new_path));
+               path_basename(name), sizeof(userdata->transfer->pending_path));
       else
          fill_pathname_resolve_relative(new_path, userdata->archive_path,
-               path_basename(name), sizeof(new_path));
+               path_basename(name), sizeof(userdata->transfer->pending_path));
 
       /* Start it rather than driving it to completion here. If it
        * parks, the iterate loop resumes it on later ticks; the
@@ -163,10 +163,7 @@ static int file_archive_extract_cb(const char *name, const char *valid_exts,
                checksum, userdata);
 
          if (pret != -1)
-         {
             userdata->found_file = true;
-            userdata->first_extracted_file_path = strdup(new_path);
-         }
       }
 
       return 0;
@@ -529,7 +526,8 @@ deinit_error:
  * Returns: true (1) on success, otherwise false (0).
  **/
 static bool file_archive_walk(const char *file, const char *valid_exts,
-      file_archive_file_cb file_cb, struct archive_extract_userdata *userdata)
+      file_archive_file_cb file_cb, struct archive_extract_userdata *userdata,
+      char *extracted_path, size_t extracted_path_size)
 {
    file_archive_transfer_t state;
    bool returnerr          = true;
@@ -549,6 +547,9 @@ static bool file_archive_walk(const char *file, const char *valid_exts,
          break;
    }
 
+   /* Publish the path only after a parked member has finished writing. */
+   if (returnerr && extracted_path && userdata->found_file)
+      strlcpy(extracted_path, state.pending_path, extracted_path_size);
    return returnerr;
 }
 
@@ -570,7 +571,8 @@ bool file_archive_visit_names(const char *path, file_archive_name_cb visit, void
    walk->visit              = visit;
    walk->ctx                = ctx;
    walk->userdata.list_only = true;
-   ok = file_archive_walk(path, NULL, file_archive_visit_member, &walk->userdata);
+   ok = file_archive_walk(path, NULL, file_archive_visit_member, &walk->userdata,
+         NULL, 0);
    free(walk);
    return ok;
 }
@@ -619,7 +621,6 @@ bool file_archive_extract_file(
       char *s, size_t len)
 {
    struct archive_extract_userdata userdata;
-   bool ok;
 
    userdata.archive_path[0]                 = '\0';
    userdata.current_file_path[0]            = '\0';
@@ -634,12 +635,8 @@ bool file_archive_extract_file(
    userdata.transfer                        = NULL;
    userdata.dec                             = NULL;
 
-   ok = valid_exts && file_archive_walk(archive_path, valid_exts,
-         file_archive_extract_cb, &userdata) && userdata.found_file;
-   if (ok && !string_is_empty(userdata.first_extracted_file_path))
-      strlcpy(s, userdata.first_extracted_file_path, len);
-   free(userdata.first_extracted_file_path);
-   return ok;
+   return valid_exts && file_archive_walk(archive_path, valid_exts,
+         file_archive_extract_cb, &userdata, s, len) && userdata.found_file;
 }
 
 /* Warning: 'list' must zero initialised before
@@ -668,7 +665,7 @@ bool file_archive_get_file_list_noalloc(struct string_list *list,
    userdata.dec                             = NULL;
 
    return file_archive_walk(path, valid_exts,
-         file_archive_get_file_list_cb, &userdata);
+         file_archive_get_file_list_cb, &userdata, NULL, 0);
 }
 
 /**
@@ -698,7 +695,7 @@ struct string_list *file_archive_get_file_list(const char *path,
    if (!userdata.list)
       return NULL;
    if (!file_archive_walk(path, valid_exts,
-         file_archive_get_file_list_cb, &userdata))
+         file_archive_get_file_list_cb, &userdata, NULL, 0))
    {
       string_list_free(userdata.list);
       return NULL;
