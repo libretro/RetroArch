@@ -21,6 +21,7 @@
 #define ealsa_close(fd)             ealsa_mock_close((fd))
 #define ealsa_poll(fds, n, timeout) ealsa_mock_poll((void*)(fds), (n), (timeout))
 
+#include "../ealsa/device_dir_test.h"
 #include "../../../configuration.h"
 #include "../../../audio/drivers/alsa.c"
 
@@ -523,6 +524,7 @@ int main(void)
       drv->free(h);
    }
 
+   device_dir_fixture(1);
    printf("   the device list is what the kernel exposes\n");
    caps_default(&c);
    ealsa_mock_reset(&c);
@@ -533,13 +535,14 @@ int main(void)
       {
          printf("      %u device(s): %s\n", (unsigned)list->size,
                list->size ? list->elems[0].data : "none");
-         CHECK(list->size == 1, "%u devices for one card", (unsigned)list->size);
-         CHECK(list->size && string_is_equal(list->elems[0].data, "0,0"),
-               "the device is named %s", list->size ? list->elems[0].data : "?");
+         CHECK(list->size == 4 && !strcmp(list->elems[0].data, "0,0")
+               && !strcmp(list->elems[1].data, "0,2") && !strcmp(list->elems[2].data, "0,12")
+               && !strcmp(list->elems[3].data, "10,9"), "incorrect playback device list");
          drv->device_list_free(NULL, list);
       }
       CHECK(ealsa_mock_open_fds() == 0, "the listing left %d descriptor(s) open", ealsa_mock_open_fds());
    }
+   device_dir_fixture(0);
 
    /* The write and wait loops in the states no real card gives on
     * demand. These cases came from tinyalsa_write_test, which drove

@@ -1771,6 +1771,7 @@ audio_driver_t audio_alsa = {
 
 #include <stdio.h>
 #include <string.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <poll.h>
@@ -2687,33 +2688,60 @@ static uint32_t tinyalsa_layout(void *data)
    return ea ? ea->layout : AUDIO_LAYOUT_STEREO;
 }
 
-/* The playback devices the kernel exposes, as "<card>,<device>" with
- * the name the driver reports. */
+/* Keep the device picker in numeric card/device order. */
+static int ealsa_compare_devices(const void *a, const void *b)
+{
+   const char *left = ((const struct string_list_elem*)a)->data;
+   const char *right = ((const struct string_list_elem*)b)->data;
+   unsigned lc, rc, ld, rd;
+   ealsa_parse_index(&left, &lc);
+   ealsa_parse_index(&right, &rc);
+   if (lc != rc)
+      return lc < rc ? -1 : 1;
+   left++;
+   right++;
+   ealsa_parse_index(&left, &ld);
+   ealsa_parse_index(&right, &rd);
+   return ld < rd ? -1 : ld > rd;
+}
+
+#ifndef EALSA_DEVICE_DIR
+#define EALSA_DEVICE_DIR "/dev/snd"
+#endif
+
 static void *tinyalsa_device_list_new(void *data)
 {
    struct string_list *list = string_list_new();
-   unsigned card, device;
+   struct dirent *entry;
+   DIR *dir;
    (void)data;
    if (!list)
       return NULL;
-   for (card = 0; card < 8; card++)
+   if (!(dir = opendir(EALSA_DEVICE_DIR)))
+      return list;
+   while ((entry = readdir(dir)))
    {
-      for (device = 0; device < 8; device++)
+      const char *p = entry->d_name;
+      unsigned card, device;
+      char label[32];
+      union string_list_elem_attr attr = {0};
+      if (strncmp(p, "pcmC", 4))
+         continue;
+      p += 4;
+      if (*p < '0' || *p > '9' || !ealsa_parse_index(&p, &card) || *p++ != 'D'
+            || *p < '0' || *p > '9' || !ealsa_parse_index(&p, &device) || strcmp(p, "p"))
+         continue;
+      snprintf(label, sizeof(label), "%u,%u", card, device);
+      if (!string_list_append(list, label, attr))
       {
-         char path[64], label[32];
-         int fd;
-         union string_list_elem_attr attr;
-         snprintf(path, sizeof(path), "/dev/snd/pcmC%uD%up", card, device);
-         /* Opened only to see whether it is there; the name the
-          * frontend shows is the "<card>,<device>" it passes back. */
-         if ((fd = ealsa_open_dev(path, O_RDWR | O_NONBLOCK)) < 0)
-            continue;
-         ealsa_close(fd);
-         snprintf(label, sizeof(label), "%u,%u", card, device);
-         attr.i = 0;
-         string_list_append(list, label, attr);
+         string_list_free(list);
+         closedir(dir);
+         return NULL;
       }
    }
+   closedir(dir);
+   if (list->size > 1)
+      qsort(list->elems, list->size, sizeof(*list->elems), ealsa_compare_devices);
    return list;
 }
 
