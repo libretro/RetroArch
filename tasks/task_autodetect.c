@@ -306,6 +306,9 @@ static unsigned input_autoconfigure_get_config_file_affinity(
          config_pid = (uint16_t)tmp_int;
       if ((entry = config_get_entry(config, keys[i].device)) && entry->value)
          config_device = entry->value;
+      /* An alternate without an identity cannot match or enter the index. */
+      if (i && !config_vid && !config_pid && !*config_device)
+         continue;
       if ((entry = config_get_entry(config, keys[i].phys)) && entry->value)
          config_phys = entry->value;
 
@@ -552,13 +555,6 @@ static void input_autoconfigure_index_collect(
    char index_key[32];
    char index_val[NAME_MAX_LENGTH + 128];
    unsigned file_idx = autoconfig_handle->index_build_count;
-
-   /* Absent alternatives are not stored */
-   if (     (i > 0)
-         && (config_vid == 0)
-         && (config_pid == 0)
-         && (*config_device == '\0'))
-      return;
 
    snprintf(index_key, sizeof(index_key), "i%u_%d", file_idx, i);
    /* Device names and physical locations come from the file and
