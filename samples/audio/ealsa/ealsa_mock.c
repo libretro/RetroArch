@@ -160,6 +160,8 @@ size_t ealsa_mock_first_bytes(void *out, size_t len)
 }
 unsigned ealsa_mock_chmap_reads(void) { return chmap_reads; }
 
+int ealsa_mock_opened_nonblocking(void) { return nonblock_open; }
+
 int ealsa_mock_open(const char *path, int flags)
 {
    if (strstr(path, "controlC0") && caps.chmap_n && !caps.open_fails)

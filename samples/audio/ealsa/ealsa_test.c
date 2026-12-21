@@ -179,6 +179,7 @@ int main(void)
          ealsa_mock_period(), ealsa_mock_buffer());
    CHECK(ealsa_mock_rate() == 48000, "the device was set to %u Hz", ealsa_mock_rate());
    CHECK(new_rate == 48000, "new_rate is %u", new_rate);
+   CHECK(ealsa_mock_opened_nonblocking(), "PCM descriptor can block before the bounded poll");
    CHECK(drv->use_float(h), "float was available and not taken");
    CHECK(drv->layout(h) == AUDIO_LAYOUT_STEREO, "layout is 0x%x", drv->layout(h));
    CHECK(ealsa_mock_channels() == 2, "%u channels opened", ealsa_mock_channels());

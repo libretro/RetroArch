@@ -2335,7 +2335,8 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
    }
 
    snprintf(path, sizeof(path), "/dev/snd/pcmC%uD%up", card, device);
-   if ((ea->fd = ealsa_open_dev(path, O_RDWR)) < 0)
+   /* Blocking writes wait in the bounded poll loop after EAGAIN. */
+   if ((ea->fd = ealsa_open_dev(path, O_RDWR | O_NONBLOCK)) < 0)
    {
       RARCH_ERR("[TINYALSA] Cannot open %s.\n", path);
       goto error;
