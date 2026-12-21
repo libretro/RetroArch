@@ -29,6 +29,7 @@
 
 #include <vfs/vfs.h>
 #include <retro_atomic.h>
+#include <vfs/vfs_mtp.h>
 
 /* Windows positional I/O keeps a second handle in a pointer atomic; the
  * volatile backend (a PS2 TU forced onto it, built with MinGW in the
@@ -56,6 +57,9 @@ struct libretro_vfs_implementation_file
    /* mapped read-ahead: where the next hint is due, the last read's end */
    uint64_t ra_next;
    uint64_t ra_last;
+#endif
+#ifdef VFS_HAVE_MTP
+   struct vfs_mtp_file *mtp;
 #endif
    FILE *fp;
 #ifdef _WIN32

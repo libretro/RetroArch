@@ -18,6 +18,13 @@
  * The menu thread hit-tests queued payloads. */
 #include <ole2.h>
 
+#include <vfs/vfs_mtp.h>
+#ifdef VFS_HAVE_MTP
+static FORMATETC win32_shell_format = {
+   0, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL
+};
+#endif
+
 static HWND win32_text_drop_window;
 static bool win32_text_drop_offered;
 
@@ -44,7 +51,11 @@ static FORMATETC win32_contents_format = {
 static FORMATETC *win32_drop_format(IDataObject *data)
 {
    FORMATETC *formats[] = { &win32_png_format, &win32_file_format,
-      &win32_contents_format, &win32_dib_format, &win32_url_format, &win32_text_format };
+      &win32_contents_format, &win32_dib_format, &win32_url_format, &win32_text_format
+#ifdef VFS_HAVE_MTP
+      , &win32_shell_format
+#endif
+   };
    unsigned i;
    if (!data)
       return NULL;
@@ -202,6 +213,16 @@ static HRESULT STDMETHODCALLTYPE win32_drop_receive(IDropTarget *self,
          || !ScreenToClient(win32_text_drop_window, &client)
          || FAILED(data->lpVtbl->GetData(data, format, &medium)))
       return S_OK;
+#ifdef VFS_HAVE_MTP
+   if (format == &win32_shell_format)
+   {
+      char *path = vfs_mtp_shell_folder(medium.hGlobal);
+      if (path && menu_driver_drop_text(path, strlen(path), client.x, client.y))
+         *effect = DROPEFFECT_COPY;
+      free(path);
+   }
+   else
+#endif
    if (format == &win32_file_format)
    {
       if (medium.tymed == TYMED_HGLOBAL && medium.hGlobal
@@ -250,6 +271,10 @@ static void win32_text_drop_sync(HWND hwnd, bool enable)
 {
    if (enable && !win32_text_drop_window && SUCCEEDED(OleInitialize(NULL)))
    {
+#ifdef VFS_HAVE_MTP
+      if (vfs_mtp_available())
+         win32_shell_format.cfFormat = RegisterClipboardFormatA("Shell IDList Array");
+#endif
       win32_url_format.cfFormat = RegisterClipboardFormatA("UniformResourceLocatorW");
       win32_png_format.cfFormat = RegisterClipboardFormatA("PNG");
       win32_contents_format.cfFormat = RegisterClipboardFormatA("FileContents");

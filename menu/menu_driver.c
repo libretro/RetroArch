@@ -27,6 +27,7 @@
 #include <file/file_path.h>
 #include <file/archive_mount.h>
 #include <lists/dir_list.h>
+#include <vfs/vfs_mtp.h>
 #include <ctype.h>
 #include <string/stdstring.h>
 #include <compat/strcasestr.h>
@@ -11224,6 +11225,24 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
    if (!len)
       return false;
 #ifdef HAVE_NETWORKING
+#ifdef VFS_HAVE_MTP
+   if (!osk && len < PATH_MAX_LENGTH)
+   {
+      char input[PATH_MAX_LENGTH], path[PATH_MAX_LENGTH];
+      if (menu_clipboard_path(text, len, input) && vfs_mtp_shell_path(path, sizeof(path), input))
+      {
+         list = menu_driver_drop_new(x, y);
+         if (!list)
+            return false;
+         if (!string_list_append(list, path, attr))
+         {
+            string_list_free(list);
+            return false;
+         }
+         return menu_driver_drop(list);
+      }
+   }
+#endif
    if (!osk && (menu_content_url(text, len)
          || (len >= STRLEN_CONST("file://") && string_starts_with_case_insensitive(text, "file://"))))
    {
@@ -17892,6 +17911,11 @@ static bool menu_download_folder(const char *dir)
 static void menu_downloader_source(const char *source, size_t row)
 {
    char path[PATH_MAX_LENGTH];
+#ifdef VFS_HAVE_MTP
+   if (vfs_mtp_shell_path(path, sizeof(path), source))
+      menu_download_folder(path);
+   else
+#endif
    if (menu_content_url(source, strlen(source)))
       menu_request_content_url(source, false, row);
    else if (string_starts_with_case_insensitive(source, "file://"))

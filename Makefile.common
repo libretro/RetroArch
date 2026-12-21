@@ -1601,6 +1601,10 @@ endif
 # Shared companion core (ui/companion/) is needed by every desktop
 # companion driver: Qt, native Win32, native Cocoa. Added once.
 ifneq ($(findstring Win32,$(OS)),)
+   ifneq ($(HAVE_MTP), 0)
+      DEFINES += -DHAVE_MTP_WIN32
+      OBJ += $(LIBRETRO_COMM_DIR)/vfs/vfs_mtp_win32.o
+   endif
    OBJ += ui/drivers/ui_win32.o \
           ui/drivers/ui_win32_companion.o
    # comctl32: InitCommonControls / list-view / status bar used by the

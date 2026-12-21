@@ -17,6 +17,12 @@
 
 #define WIN32_LEAN_AND_MEAN
 
+/* Snapshot the actual target before requesting newer SDK declarations. */
+#if defined(HAVE_MTP_WIN32) && ((defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0501) \
+      || (defined(WINVER) && WINVER < 0x0501))
+#undef HAVE_MTP_WIN32
+#endif
+
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601 /* Windows 7 */
 #endif

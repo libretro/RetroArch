@@ -173,7 +173,8 @@ enum vfs_scheme
    VFS_SCHEME_CDROM,
    VFS_SCHEME_SAF,
    VFS_SCHEME_SMB,
-   VFS_SCHEME_NFS
+   VFS_SCHEME_NFS,
+   VFS_SCHEME_MTP
 };
 
 /* Replace the following symbol with something appropriate

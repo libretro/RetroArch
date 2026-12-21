@@ -197,9 +197,31 @@ static char *win32_clipboard_read_drop(bool multiple)
    return result;
 }
 
+#include <vfs/vfs_mtp.h>
+
 char *frontend_clipboard_get_file(void)
 {
-   return win32_clipboard_read_drop(false);
+   char *file = win32_clipboard_read_drop(false);
+#ifdef VFS_HAVE_MTP
+   if (!file && vfs_mtp_available())
+   {
+      UINT format = RegisterClipboardFormatA("Shell IDList Array");
+      if (format && IsClipboardFormatAvailable(format) && OpenClipboard(NULL))
+      {
+         /* Resolving an Explorer folder can call into a device driver.
+          * Release the clipboard before making any Shell calls. */
+         HANDLE data = GetClipboardData(format);
+         HGLOBAL copy = data ? (HGLOBAL)OleDuplicateData(data, format, 0) : NULL;
+         CloseClipboard();
+         if (copy)
+         {
+            file = vfs_mtp_shell_folder(copy);
+            GlobalFree(copy);
+         }
+      }
+   }
+#endif
+   return file;
 }
 
 char *frontend_clipboard_get_files(void)
