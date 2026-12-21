@@ -302,6 +302,10 @@ static void lanes(bool threaded)
       { NULL, 0, 0, false } };
    static const report_t dropped[] = {
       { "pad E", 5, 5, true }, { NULL, 0, 0, false } };
+   static char long_a[130], long_b[130];
+   static const report_t long_names[] = {
+      { long_a, 1, 1, true }, { long_b, 1, 1, true },
+      { long_b, 1, 1, true }, { NULL, 0, 0, false } };
    bool reported;
 
    printf("reports from another thread, %s queue\n",
@@ -324,6 +328,17 @@ static void lanes(bool threaded)
    check(     retro_atomic_load_acquire_int(&pushes_off_main) == 2
          && pushes_on_main == 1,
          "and queues one connect, on the main thread");
+
+   memset(long_a, 'x', sizeof(long_a) - 1);
+   memcpy(long_b, long_a, sizeof(long_a));
+   long_b[127] = 'y';
+   pushes_reset();
+   reported = report_from_thread(long_names);
+   memset(long_a, 0, sizeof(long_a));
+   memset(long_b, 0, sizeof(long_b));
+   check(reported && settle() && pushes_on_main == 2
+         && strlen(port_names[1]) == 127 && strspn(port_names[1], "x") == 127,
+         "full names distinguish connects and suppress a repeat after truncation");
 
    check(report_from_thread(swapped) && settle()
          && !strcmp(port_names[2], "pad B"),

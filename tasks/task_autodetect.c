@@ -1765,6 +1765,7 @@ typedef struct
    unsigned port;
    unsigned vid;
    unsigned pid;
+   uint32_t name_hash;
    uint32_t ident;
    char     tag[INPUT_PAD_TAG_LEN + 1];
    uint8_t  flags;
@@ -1775,7 +1776,7 @@ typedef struct
 typedef char input_device_info_tag_fits[
    (sizeof(((input_device_info_t*)0)->tag) == INPUT_PAD_TAG_LEN + 1) ? 1 : -1];
 
-static bool input_autoconfigure_connect_main(const char *name,
+static bool input_autoconfigure_connect_main(const char *name, uint32_t name_hash,
       const char *display_name, const char *phys, const char *driver,
       unsigned port, unsigned vid, unsigned pid, uint8_t flags,
       uint32_t ident, const char *tag);
@@ -1804,7 +1805,7 @@ static void cb_input_autoconfigure_handoff(retro_task_t *task,
    if (!handoff || (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
       return;
    if (handoff->is_connect)
-      input_autoconfigure_connect_main(handoff->name,
+      input_autoconfigure_connect_main(handoff->name, handoff->name_hash,
             handoff->display_name, handoff->phys, handoff->driver,
             handoff->port, handoff->vid, handoff->pid, handoff->flags,
             handoff->ident, handoff->tag);
@@ -1836,7 +1837,7 @@ static char *autoconfig_handoff_store(char **next, const char *s, size_t len)
 }
 
 /* True once queued; the main thread decides what it does. */
-static bool input_autoconfigure_handoff(bool is_connect,
+static bool input_autoconfigure_handoff(bool is_connect, uint32_t name_hash,
       const char *name, const char *display_name, const char *phys,
       const char *driver, unsigned port, unsigned vid, unsigned pid,
       uint8_t flags, uint32_t ident, const char *tag)
@@ -1847,10 +1848,9 @@ static bool input_autoconfigure_handoff(bool is_connect,
    size_t name_len, display_len, phys_len, driver_len;
    char *next;
 
-   /* Connect deduplication hashes the full name. The other strings
-    * are consumed only through the main thread's bounded copies. */
+   /* The hash covers the full connect name; its stored prefix is enough for the remaining consumers. */
    if (   !autoconfig_handoff_measure(name,
-               is_connect ? (size_t)-1 : sizeof(((input_device_info_t*)0)->name),
+               sizeof(((input_device_info_t*)0)->name),
                &name_len, &total)
        || !autoconfig_handoff_measure(display_name,
                sizeof(((input_device_info_t*)0)->display_name), &display_len, &total)
@@ -1873,6 +1873,7 @@ static bool input_autoconfigure_handoff(bool is_connect,
    handoff->vid        = vid;
    handoff->pid        = pid;
    handoff->ident      = ident;
+   handoff->name_hash  = name_hash;
    handoff->flags      = flags;
    strlcpy(handoff->tag, tag ? tag : "", sizeof(handoff->tag));
    handoff->is_connect = is_connect ? 1 : 0;
@@ -1968,13 +1969,16 @@ static bool input_autoconfigure_connect_id(
       uint32_t ident,
       const char *tag)
 {
+   uint32_t name_hash;
+
    if (port >= MAX_INPUT_DEVICES)
       return false;
+   name_hash = djb2_calculate(name ? name : "");
    /* Reported on a driver's own thread. */
    if (!task_is_on_main_thread())
-      return input_autoconfigure_handoff(true, name, display_name, phys,
+      return input_autoconfigure_handoff(true, name_hash, name, display_name, phys,
             driver, port, vid, pid, flags, ident, tag);
-   return input_autoconfigure_connect_main(name, display_name, phys,
+   return input_autoconfigure_connect_main(name, name_hash, display_name, phys,
          driver, port, vid, pid, flags, ident, tag);
 }
 
@@ -2038,7 +2042,7 @@ bool input_autoconfigure_connect_ex(
 }
 
 static bool input_autoconfigure_connect_main(
-      const char *name,
+      const char *name, uint32_t name_hash,
       const char *display_name,
       const char *phys,
       const char *driver,
@@ -2051,7 +2055,6 @@ static bool input_autoconfigure_connect_main(
 {
    task_finder_data_t find_data;
    autoconfig_port_pending_t pending;
-   uint32_t name_hash;
    retro_task_t *task                     = NULL;
    autoconfig_handle_t *autoconfig_handle = NULL;
    size_t base_size                       = 0;
@@ -2077,7 +2080,6 @@ static bool input_autoconfigure_connect_main(
     * however long the earlier scan takes. A driver's report is not
     * dropped behind a reconnect either: the reconnect takes no Plays
     * As entry, and a joypad driver restart's report must. */
-   name_hash          = djb2_calculate((name && *name) ? name : "");
    memset(&pending, 0, sizeof(pending));
    pending.port       = port;
    find_data.func     = autoconfigure_port_finder;
@@ -2357,7 +2359,7 @@ bool input_autoconfigure_disconnect(unsigned port, const char *name)
    if (port >= MAX_INPUT_DEVICES)
       return false;
    if (!task_is_on_main_thread())
-      return input_autoconfigure_handoff(false, name, NULL, NULL, NULL,
+      return input_autoconfigure_handoff(false, 0, name, NULL, NULL, NULL,
             port, 0, 0, 0, 0, NULL);
    return input_autoconfigure_disconnect_main(port, name);
 }
