@@ -2359,6 +2359,33 @@ static void lane_tiles(const char *driver, const char *fixture)
       frames(3);
    }
 
+   /* Finish a fast swipe with two one-pixel corrections. Neither
+    * easing to a stop nor reversing slowly should launch a glide. */
+   for (i = 0; i < 2; i++)
+   {
+      int64_t stopped;
+      int j;
+      touch_at(-11000, 24000);
+      for (j = 1; j <= 4; j++)
+      {
+         held.touch_y = 24000 - j * 6500;
+         frames(1);
+      }
+      for (j = 1; j <= 2; j++)
+      {
+         held.touch_y = -2000 + (i ? 68 : -68) * j;
+         frames(1);
+      }
+      stopped = menu_tiles_scroll_position();
+      lift_touch();
+      frames(6);
+      CHECK(menu_tiles_scroll_position() == stopped && stack_depth() == depth,
+            "slow finish %u drifted %d pixels", i,
+            (int)(menu_tiles_scroll_position() - stopped));
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      frames(3);
+   }
+
    /* Drag slowly, pause, then accelerate. Every moving frame must
     * follow the finger, even across a row boundary. */
    touch_at(-11000, 24000);

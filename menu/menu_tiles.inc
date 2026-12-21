@@ -91,7 +91,7 @@ static bool tiles_scrolled, tiles_drag_active, tiles_sideways, tiles_file_armed;
 static struct
 {
    int distance, moved;
-   float velocity;
+   float velocity, last_speed;
    bool sustained;
    retro_time_t last_move, start;
 } tiles_flick;
@@ -2009,9 +2009,12 @@ static void menu_tiles_drag(int y)
    if (elapsed > 0 && elapsed < 100000)
    {
       float speed = (float)delta * 1000000.0f / elapsed;
-      float old = tiles_flick.velocity;
-      tiles_flick.sustained = old * speed > 0;
-      tiles_flick.velocity = tiles_flick.sustained ? 0.6f * speed + 0.4f * old : speed;
+      /* Blend only the last two samples. Recursively averaging the
+       * velocity can launch a glide after the finger has slowed down. */
+      tiles_flick.sustained = tiles_flick.velocity * speed > 0;
+      tiles_flick.velocity = tiles_flick.sustained
+            ? 0.6f * speed + 0.4f * tiles_flick.last_speed : speed;
+      tiles_flick.last_speed = speed;
    }
    else
       tiles_flick.velocity = 0;
