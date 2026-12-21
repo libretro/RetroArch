@@ -1,13 +1,33 @@
 /* Shared by the menu drivers through menu_system_art.inc. */
+struct menu_core_alias
+{
+   const char *display;
+   const char *name;
+};
+
+static const char *menu_core_alias_find(const char *display,
+      const struct menu_core_alias *aliases, size_t hi)
+{
+   size_t lo = 0;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      int diff = menu_art_name_compare(display, (size_t)-1, aliases[mid].display);
+      if (!diff)
+         return aliases[mid].name;
+      if (diff < 0)
+         hi = mid;
+      else
+         lo = mid + 1;
+   }
+   return NULL;
+}
+
 /* Playlist names shared by Dot-Art and Monochrome. Look up the
  * complete core display name before removing implementation suffixes. */
 const char *menu_core_playlist_alias(const char *display)
 {
-   static const struct
-   {
-      const char *display;
-      const char *name;
-   } aliases[] = {
+   static const struct menu_core_alias aliases[] = {
       { "Arcade (FB Alpha 2012 CPS-1)", "Capcom - CP System I" },
       { "Arcade (FB Alpha 2012 CPS-2)", "Capcom - CP System II" },
       { "Arcade (FB Alpha 2012 CPS-3)", "Capcom - CP System III" },
@@ -48,28 +68,12 @@ const char *menu_core_playlist_alias(const char *display)
       { "VirtualXT", "IBM - PC and Compatibles" },
       { "VM Labs - NUON (Nuance)", "VM-Labs - NUON" },
    };
-   size_t lo = 0, hi = ARRAY_SIZE(aliases);
-   while (lo < hi)
-   {
-      size_t mid = lo + (hi - lo) / 2;
-      int diff = menu_art_name_compare(display, (size_t)-1, aliases[mid].display);
-      if (!diff)
-         return aliases[mid].name;
-      if (diff < 0)
-         hi = mid;
-      else
-         lo = mid + 1;
-   }
-   return NULL;
+   return menu_core_alias_find(display, aliases, ARRAY_SIZE(aliases));
 }
 
 const char *menu_core_family(const char *display)
 {
-   static const struct
-   {
-      const char *display;
-      const char *name;
-   } aliases[] = {
+   static const struct menu_core_alias aliases[] = {
       /* Sorted by display name. Keys select shared core families. */
       { "Anarch", "~core-TARGET" },
       { "Aquaplus - P/ECE (piece-emu)", "~core-POCKET" },
@@ -148,19 +152,7 @@ const char *menu_core_family(const char *display)
       { "WASM-4", "~core-CART" },
       { "Wenquxing (WQXEmu)", "~core-DICT" },
    };
-   size_t lo = 0, hi = ARRAY_SIZE(aliases);
-   while (lo < hi)
-   {
-      size_t mid = lo + (hi - lo) / 2;
-      int diff = menu_art_name_compare(display, (size_t)-1, aliases[mid].display);
-      if (!diff)
-         return aliases[mid].name;
-      if (diff < 0)
-         hi = mid;
-      else
-         lo = mid + 1;
-   }
-   return NULL;
+   return menu_core_alias_find(display, aliases, ARRAY_SIZE(aliases));
 }
 
 const char *const menu_platform_names[MENU_PLATFORM_COUNT] = {
@@ -286,24 +278,45 @@ unsigned menu_system_platform(const char *name)
  * suffix, including known multi-system groups, never a partial prefix. */
 static unsigned menu_core_platform_span(const char *display, size_t len)
 {
-   static const struct
-   {
-      const char *name;
-      unsigned shape;
-   } groups[] = {
+   /* Sorted by display name, ahead of the playlist lookup. */
+   static const struct menu_system_icon groups[] = {
       { "Amstrad - CPC/GX4000", MENU_PLATFORM_CPC },
+      { "Apple II", MENU_PLATFORM_APPLE2 },
+      { "Arduboy", MENU_PLATFORM_ARDUBOY },
       { "Atari - 400/800/600XL/800XL/130XE/5200", MENU_PLATFORM_A800 },
+      { "Atari - 800", MENU_PLATFORM_A800 },
       { "Atari - ST / STE / TT / Falcon", MENU_PLATFORM_ST },
       { "Bandai - WonderSwan/Color", MENU_PLATFORM_WSC },
+      { "CHIP-8/S-CHIP/XO-CHIP", MENU_PLATFORM_CHIP8 },
       { "Coleco - ColecoVision / ADAM", MENU_PLATFORM_COLECO },
+      { "ColecoVision/CreatiVision/My Vision", MENU_PLATFORM_COLECO },
+      { "Commodore - C128", MENU_PLATFORM_C128 },
+      { "Commodore - C64", MENU_PLATFORM_C64 },
       { "Commodore - C64 SuperCPU", MENU_PLATFORM_C64 },
       { "Commodore - C64DTV", MENU_PLATFORM_C64 },
+      { "Commodore - CBM-II 5x0", MENU_PLATFORM_CBM },
+      { "Commodore - CBM-II 6x0/7x0", MENU_PLATFORM_CBM },
+      { "Commodore - PLUS/4", MENU_PLATFORM_PLUS4 },
+      { "Doom 3", MENU_PLATFORM_DOOM },
+      { "Doom 3: Resurrection of Evil", MENU_PLATFORM_DOOM },
+      { "EPOCH/YENO Super Cassette Vision", MENU_PLATFORM_SCV },
+      { "Funtech - Super A'Can", MENU_PLATFORM_ACAN },
+      { "Game Music Emu", MENU_PLATFORM_AUDIO },
+      { "Handheld Electronic", MENU_PLATFORM_WATCH },
+      { "IBM PC compatible", MENU_PLATFORM_IBMPC },
+      { "Internet Radio", MENU_PLATFORM_AUDIO },
+      { "Laserdisc arcade game", MENU_PLATFORM_ARCADE },
       { "Magnavox - Odyssey2 / Philips Videopac+", MENU_PLATFORM_ODYSSEY },
+      { "Mattel Intellivision", MENU_PLATFORM_INTELLIVISION },
+      { "mGBA Splitscreen", MENU_PLATFORM_GBA },
       { "Microsoft - MSX/MSX2/MSX2+/turbo R", MENU_PLATFORM_MSX },
       { "Microsoft - Xbox / Sega Chihiro", MENU_PLATFORM_XBOX },
+      { "MPV", MENU_PLATFORM_VIDEO },
+      { "MSX/SVI/ColecoVision/SG-1000", MENU_PLATFORM_MSX },
       { "NEC - PC Engine / CD", MENU_PLATFORM_PCE },
       { "NEC - PC Engine / SuperGrafx / CD", MENU_PLATFORM_PCE },
       { "NEC - PC Engine / SuperGrafx / CD / LaserActive", MENU_PLATFORM_PCE },
+      { "NEC - PC-88 series", MENU_PLATFORM_PC88 },
       { "Nintendo - 3DS", MENU_PLATFORM_N3DS },
       { "Nintendo - DS", MENU_PLATFORM_DS },
       { "Nintendo - Game Boy / Color", MENU_PLATFORM_GB },
@@ -317,68 +330,49 @@ static unsigned menu_core_platform_span(const char *display, size_t len)
       { "Nintendo - SNES / SFC", MENU_PLATFORM_SNES },
       { "Nintendo - SNES / SFC / Game Boy / Color", MENU_PLATFORM_SNES },
       { "Nintendo - SNES / SFC / SGB / GB / GBC", MENU_PLATFORM_SNES },
-      { "SNK - Neo Geo AES/MVS/CD/CDZ", MENU_PLATFORM_NEOGEO },
-      { "SNK - Neo Geo Pocket / Color", MENU_PLATFORM_NGPC },
+      { "Panasonic - 3DO Interactive Multiplayer", MENU_PLATFORM_THREE_DO },
+      { "Philips - CDi", MENU_PLATFORM_CDI },
+      { "Philips CDi", MENU_PLATFORM_CDI },
+      { "PocketCDG", MENU_PLATFORM_AUDIO },
+      { "PSP RemotePlay", MENU_PLATFORM_PSP },
+      { "Quake II - Ground Zero", MENU_PLATFORM_Q2 },
+      { "Quake II - The Reckoning", MENU_PLATFORM_Q2 },
+      { "Quake II - Zaero", MENU_PLATFORM_Q2 },
+      { "Quake III: Arena", MENU_PLATFORM_Q3 },
       { "Sega - Dreamcast/Naomi", MENU_PLATFORM_DC },
+      { "Sega - Genesis", MENU_PLATFORM_GENESIS },
+      { "Sega - Hikaru / Gaelco", MENU_PLATFORM_ARCADE },
+      { "Sega - Lindbergh", MENU_PLATFORM_ARCADE },
+      { "Sega - Master System", MENU_PLATFORM_SMS },
       { "Sega - MD/CD", MENU_PLATFORM_GENESIS },
+      { "Sega - Mega Drive", MENU_PLATFORM_GENESIS },
+      { "Sega - Model 1", MENU_PLATFORM_ARCADE },
+      { "Sega - Model 2", MENU_PLATFORM_ARCADE },
+      { "Sega - Model 3", MENU_PLATFORM_ARCADE },
       { "Sega - MS/GG", MENU_PLATFORM_SMS },
       { "Sega - MS/GG/MD/CD", MENU_PLATFORM_GENESIS },
       { "Sega - MS/GG/MD/CD/32X", MENU_PLATFORM_GENESIS },
       { "Sega - MS/GG/SG-1000", MENU_PLATFORM_SMS },
-      { "Sega - Master System", MENU_PLATFORM_SMS },
       { "Sega - Saturn/ST-V", MENU_PLATFORM_SATURN },
-      { "Commodore - C64", MENU_PLATFORM_C64 },
-      { "Sega - Genesis", MENU_PLATFORM_GENESIS },
-      { "Sega - Mega Drive", MENU_PLATFORM_GENESIS },
-      { "Atari - 800", MENU_PLATFORM_A800 },
-      { "Panasonic - 3DO Interactive Multiplayer", MENU_PLATFORM_THREE_DO },
-      { "MPV", MENU_PLATFORM_VIDEO },
-      { "Game Music Emu", MENU_PLATFORM_AUDIO },
-      { "Internet Radio", MENU_PLATFORM_AUDIO },
-      { "PocketCDG", MENU_PLATFORM_AUDIO },
-      { "Video Processor", MENU_PLATFORM_CAMERA },
-      { "CHIP-8/S-CHIP/XO-CHIP", MENU_PLATFORM_CHIP8 },
-      { "Commodore - PLUS/4", MENU_PLATFORM_PLUS4 },
+      { "SNK - Neo Geo AES/MVS/CD/CDZ", MENU_PLATFORM_NEOGEO },
+      { "SNK - Neo Geo Pocket / Color", MENU_PLATFORM_NGPC },
       { "VeMUlator", MENU_PLATFORM_VMU },
-      { "Philips CDi", MENU_PLATFORM_CDI },
-      { "Handheld Electronic", MENU_PLATFORM_WATCH },
-      { "PSP RemotePlay", MENU_PLATFORM_PSP },
-      { "Sega - Model 1", MENU_PLATFORM_ARCADE },
-      { "Sega - Model 2", MENU_PLATFORM_ARCADE },
-      { "Sega - Model 3", MENU_PLATFORM_ARCADE },
-      { "Sega - Lindbergh", MENU_PLATFORM_ARCADE },
-      { "Sega - Hikaru / Gaelco", MENU_PLATFORM_ARCADE },
-      { "Laserdisc arcade game", MENU_PLATFORM_ARCADE },
-      { "Doom 3", MENU_PLATFORM_DOOM },
-      { "Doom 3: Resurrection of Evil", MENU_PLATFORM_DOOM },
-      { "IBM PC compatible", MENU_PLATFORM_IBMPC },
-      { "Apple II", MENU_PLATFORM_APPLE2 },
-      { "Arduboy", MENU_PLATFORM_ARDUBOY },
-      { "EPOCH/YENO Super Cassette Vision", MENU_PLATFORM_SCV },
-      { "Funtech - Super A'Can", MENU_PLATFORM_ACAN },
-      { "NEC - PC-88 series", MENU_PLATFORM_PC88 },
-      { "Philips - CDi", MENU_PLATFORM_CDI },
-      { "Commodore - C128", MENU_PLATFORM_C128 },
-      { "Commodore - CBM-II 6x0/7x0", MENU_PLATFORM_CBM },
-      { "Commodore - CBM-II 5x0", MENU_PLATFORM_CBM },
-      { "Mattel Intellivision", MENU_PLATFORM_INTELLIVISION },
-      { "mGBA Splitscreen", MENU_PLATFORM_GBA },
-      { "MSX/SVI/ColecoVision/SG-1000", MENU_PLATFORM_MSX },
-      { "ColecoVision/CreatiVision/My Vision", MENU_PLATFORM_COLECO },
-      { "Quake III: Arena", MENU_PLATFORM_Q3 },
-      { "Quake II - Ground Zero", MENU_PLATFORM_Q2 },
-      { "Quake II - The Reckoning", MENU_PLATFORM_Q2 },
-      { "Quake II - Zaero", MENU_PLATFORM_Q2 },
+      { "Video Processor", MENU_PLATFORM_CAMERA }
    };
-   unsigned i;
-   int first;
+   size_t lo = 0, hi = ARRAY_SIZE(groups);
    if (!len || len >= 128)
       return MENU_PLATFORM_NONE;
-   first = tolower((unsigned char)*display);
-   for (i = 0; i < ARRAY_SIZE(groups); i++)
-      if (first == tolower((unsigned char)*groups[i].name)
-            && !menu_art_name_compare(display + 1, len - 1, groups[i].name + 1))
-         return groups[i].shape;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      int diff = menu_art_name_compare(display, len, groups[mid].name);
+      if (!diff)
+         return groups[mid].shape;
+      if (diff < 0)
+         hi = mid;
+      else
+         lo = mid + 1;
+   }
    return menu_system_platform_span(display, len);
 }
 
