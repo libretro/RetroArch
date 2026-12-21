@@ -211,6 +211,78 @@ static void pause_cosine_case(void)
 
 #endif
 
+static void muted_history_case(void)
+{
+   static audio_driver_state_t st;
+   int16_t input[66], out[66];
+   unsigned i;
+   memset(input, 0x55, sizeof(input));
+   memset(st.pause_hist, 0x55, sizeof(st.pause_hist));
+   st.pause_hist_pos = AUDIO_PAUSE_HIST_FRAMES - 13;
+   st.pause_mute_frames = 34;
+   st.fade_in_frames = 35;
+   st.last_out[0] = st.last_out[1] = 1.0f;
+   audio_driver_pause_track_from(&st, input, out, 33, false);
+   for (i = 0; i < 66; i++)
+      if (out[i] || st.pause_hist[(2 * AUDIO_PAUSE_HIST_FRAMES - 26 + i)
+               % (2 * AUDIO_PAUSE_HIST_FRAMES)] != 0.0f)
+         break;
+   if (i != 66 || st.pause_hist_pos != 20 || st.pause_hist_fill != 33
+         || st.last_out[0] || st.last_out[1] || st.fade_in_frames != 2
+         || st.pause_mute_frames != 1)
+   {
+      puts("FAIL: muted pause history across ring wrap");
+      failures++;
+   }
+}
+
+#ifdef AUDIO_RESUME_SSE2
+static void resume_simd_case(void)
+{
+   static audio_driver_state_t st;
+   int16_t samples[2 * AUDIO_PAUSE_TAIL_FRAMES + 2];
+   int16_t expected[2 * AUDIO_PAUSE_TAIL_FRAMES + 2];
+   float src[2 * AUDIO_PAUSE_TAIL_FRAMES + 2];
+   float dst[2 * AUDIO_PAUSE_TAIL_FRAMES + 2];
+   bool saved = audio_upmix_simd_enabled;
+   unsigned n, i;
+   if (!(cpu_features_get() & RETRO_SIMD_SSE2))
+      return;
+   for (n = 1; n <= AUDIO_PAUSE_TAIL_FRAMES; n++)
+   {
+      unsigned mute = n % 7;
+      for (i = 0; i < ARRAY_SIZE(samples); i++)
+         samples[i] = (int16_t)(i * 7919 + n * 117);
+      for (i = 0; i < ARRAY_SIZE(src); i++)
+         src[i] = samples[i] / 32768.0f;
+      memcpy(expected, samples, sizeof(samples));
+      st.fade_in_frames = n;
+      st.pause_mute_frames = mute;
+      audio_upmix_simd_enabled = false;
+      audio_driver_pause_track(&st, expected + 1, n, false);
+      st.fade_in_frames = n;
+      st.pause_mute_frames = mute;
+      audio_upmix_simd_enabled = true;
+      audio_driver_pause_track(&st, samples + 1, n, false);
+      st.fade_in_frames = n;
+      st.pause_mute_frames = mute;
+      audio_driver_pause_track_from(&st, src + 1, dst + 1, n, true);
+      audio_upmix_simd_enabled = false;
+      st.fade_in_frames = n;
+      st.pause_mute_frames = mute;
+      audio_driver_pause_track(&st, src + 1, n, true);
+      if (memcmp(expected, samples, sizeof(samples))
+            || memcmp(src + 1, dst + 1, n * 2 * sizeof(float)))
+      {
+         puts("FAIL: resume SIMD changed a sample or guard");
+         failures++;
+         break;
+      }
+   }
+   audio_upmix_simd_enabled = saved;
+}
+#endif
+
 static void resume_pcm_case(void)
 {
    static audio_driver_state_t st;
@@ -1142,6 +1214,10 @@ int main(void)
 #endif
 #ifdef AUDIO_PAUSE_CACHE_COSINE
    pause_cosine_case();
+#endif
+   muted_history_case();
+#ifdef AUDIO_RESUME_SSE2
+   resume_simd_case();
 #endif
    resume_pcm_case();
    pause_tail_case(true);

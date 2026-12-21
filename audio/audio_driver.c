@@ -6297,6 +6297,20 @@ static INLINE int16_t audio_driver_resume_s16(int16_t sample, float gain)
    return (int16_t)(scaled + (sample < 0 ? -0.5f : 0.5f));
 }
 
+#if defined(AUDIO_PAUSE_CACHE_COSINE) && defined(__SSE2__) && !defined(__FMA__) && !defined(__FMA4__) \
+      && (!defined(__i386__) || defined(__SSE_MATH__))
+#define AUDIO_RESUME_SSE2
+/* Each sample occupies the high half of a signed 32-bit lane. Scale
+ * the gain by 2^-16 to compensate before rounding half away from zero. */
+static INLINE __m128i audio_resume_half_sse2(__m128i samples, __m128 gain)
+{
+   __m128 bias = _mm_or_ps(_mm_set1_ps(0.5f),
+         _mm_castsi128_ps(_mm_and_si128(samples, _mm_set1_epi32(INT32_MIN))));
+   __m128 scaled = _mm_mul_ps(_mm_cvtepi32_ps(samples), gain);
+   return _mm_cvttps_epi32(_mm_add_ps(scaled, bias));
+}
+#endif
+
 #if defined(__SSE2__)
 static bool audio_pause_history_wide;
 #endif
@@ -6320,6 +6334,7 @@ static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
       const void *src,
       void *buf, size_t num_frames, bool is_float)
 {
+   const void *history = buf;
    if (num_frames < 1)
       return;
 
@@ -6341,7 +6356,37 @@ static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
       size_t j;
       /* The mute below replaces this prefix with silence. It still
        * consumes ramp time, so keep j relative to the original block. */
-      for (j = audio_st->pause_mute_frames; j < n; j++)
+      j = audio_st->pause_mute_frames;
+#ifdef AUDIO_RESUME_SSE2
+      if (audio_upmix_simd_enabled && audio_pause_cosine_ready)
+      {
+         const float *cosine = audio_pause_cosine + (AUDIO_PAUSE_TAIL_FRAMES
+               - audio_st->fade_in_frames);
+         if (is_float)
+            for (; j + 3 < n; j += 4)
+            {
+               const float *in = (const float*)src + 2 * j;
+               float *out = (float*)buf + 2 * j;
+               __m128 g = _mm_mul_ps(_mm_sub_ps(_mm_set1_ps(1.0f), _mm_loadu_ps(cosine + j)),
+                     _mm_set1_ps(0.5f));
+               _mm_storeu_ps(out, _mm_mul_ps(_mm_loadu_ps(in), _mm_unpacklo_ps(g, g)));
+               _mm_storeu_ps(out + 4, _mm_mul_ps(_mm_loadu_ps(in + 4), _mm_unpackhi_ps(g, g)));
+            }
+         else
+            for (; j + 3 < n; j += 4)
+            {
+               __m128i v = _mm_loadu_si128((const __m128i*)((const int16_t*)src + 2 * j));
+               __m128 g = _mm_mul_ps(_mm_sub_ps(_mm_set1_ps(1.0f), _mm_loadu_ps(cosine + j)),
+                     _mm_set1_ps(0.5f / 65536.0f));
+               __m128i lo = audio_resume_half_sse2(_mm_unpacklo_epi16(_mm_setzero_si128(), v),
+                     _mm_unpacklo_ps(g, g));
+               __m128i hi = audio_resume_half_sse2(_mm_unpackhi_epi16(_mm_setzero_si128(), v),
+                     _mm_unpackhi_ps(g, g));
+               _mm_storeu_si128((__m128i*)((int16_t*)buf + 2 * j), _mm_packs_epi32(lo, hi));
+            }
+      }
+#endif
+      for (; j < n; j++)
       {
          /* Progress against the whole ramp, not what is left of it: the
           * counter falls as the ramp is spent, so measuring from it would
@@ -6383,6 +6428,10 @@ static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
             ? audio_st->pause_mute_frames : num_frames;
       memset(buf, 0, n * 2 * (is_float ? sizeof(float) : sizeof(int16_t)));
       audio_st->pause_mute_frames -= (unsigned)n;
+      /* The tap still receives the actual output. History can fill
+       * silence directly instead of widening a buffer of PCM zeros. */
+      if (n == num_frames)
+         history = NULL;
    }
 
 #if defined(HAVE_RECORD_MEDIACODEC) || defined(HAVE_PYROWAVE) || defined(RECORD_AUDIO_TAP_TEST)
@@ -6394,7 +6443,7 @@ static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
                audio_st->out_rate);
    }
 #endif
-   audio_driver_pause_history(audio_st, buf, num_frames, is_float, 2);
+   audio_driver_pause_history(audio_st, history, num_frames, is_float, 2);
 }
 
 static void audio_driver_pause_history(audio_driver_state_t *audio_st,
@@ -6418,7 +6467,7 @@ static void audio_driver_pause_history(audio_driver_state_t *audio_st,
          float *dst = audio_st->pause_hist + audio_st->pause_hist_pos * 2;
          if (span > left)
             span = left;
-         /* A muted float prefix has no source samples to stage. */
+         /* A muted prefix has no source samples to stage. */
          if (!buf)
             memset(dst, 0, span * 2 * sizeof(float));
          else if (is_float)
