@@ -158,7 +158,8 @@ static void overlay_normalize_member(char *s)
        * read cursor chasing it - past the end of the buffer. */
       if (w > s)
          *w++ = '/';
-      memmove(w, seg, seg_len);
+      if (w != seg)
+         memmove(w, seg, seg_len);
       w     += seg_len;
       /* A '..' kept for want of anything to pop stays uncounted, so a
        * later '..' cannot consume it and escape the archive root. */
@@ -226,15 +227,16 @@ static char *task_overlay_conf_read_file(const char *path,
 {
    char member_path[PATH_MAX_LENGTH];
    const char *archive_path = (const char*)ud;
+   const char *delim        = path_get_archive_delim(path);
    const char *try_path     = NULL;
    void   *buf              = NULL;
    int64_t buf_len          = 0;
 
-   if (path_get_archive_delim(path))
+   if (delim)
    {
-      strlcpy(member_path, path, sizeof(member_path));
-      overlay_normalize_member(member_path
-            + (path_get_archive_delim(member_path) + 1 - member_path));
+      if (strlcpy(member_path, path, sizeof(member_path)) >= sizeof(member_path))
+         return NULL;
+      overlay_normalize_member(member_path + (delim - path) + 1);
       try_path = member_path;
    }
    else
@@ -248,11 +250,13 @@ static char *task_overlay_conf_read_file(const char *path,
                sizeof(member_path));
          if (a_len + 1 < sizeof(member_path))
          {
+            size_t room = sizeof(member_path) - a_len - 1;
             member_path[a_len] = '#';
-            strlcpy(member_path + a_len + 1, path + dir_len,
-                  sizeof(member_path) - a_len - 1);
-            overlay_normalize_member(member_path + a_len + 1);
-            try_path           = member_path;
+            if (strlcpy(member_path + a_len + 1, path + dir_len, room) < room)
+            {
+               overlay_normalize_member(member_path + a_len + 1);
+               try_path = member_path;
+            }
          }
       }
    }
@@ -281,7 +285,7 @@ static char *task_overlay_conf_read_file(const char *path,
 
    /* Not a member (or not mappable onto the archive): a delim path
     * cannot be a plain file, anything else may be. */
-   if (path_get_archive_delim(path))
+   if (delim)
       return NULL;
    if (!filestream_read_file(path, &buf, &buf_len))
       return NULL;
