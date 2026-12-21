@@ -1808,7 +1808,16 @@ static void menu_art_material(uint32_t *p, unsigned id)
       for (x = pad; x < MENU_ART_SIZE - pad; x += 3, src += 4)
       {
          unsigned j;
-         unsigned left = (src[0] >> 24) + (src[side] >> 24);
+         unsigned left;
+         /* A transparent 4x2 block contributes only the tile colour. */
+         if (!((src[0] | src[1] | src[2] | src[3] |
+                  src[side] | src[side+1] | src[side+2] | src[side+3]) >> 24))
+         {
+            for (j = 0; j < 3; j++)
+               row[x+j] = (row[x+j] & 0xff000000u) | base;
+            continue;
+         }
+         left = (src[0] >> 24) + (src[side] >> 24);
          for (j = 0; j < 3; j++)
          {
             unsigned right = (src[j+1] >> 24) + (src[side+j+1] >> 24);
@@ -1835,11 +1844,21 @@ static void menu_art_material(uint32_t *p, unsigned id)
       {
          int dx = MAX(0,side/2-1-2*(int)x);
          int r2 = dx*dx + dy*dy;
-         unsigned alpha = r2 <= (radius-1)*(radius-1) ? 255 :
-               r2 >= (radius+1)*(radius+1) ? 0 :
+         unsigned alpha;
+         /* Distance only decreases towards the middle of the row. */
+         if (r2 <= (radius-1)*(radius-1))
+            break;
+         alpha = r2 >= (radius+1)*(radius+1) ? 0 :
                (unsigned)((radius+1-sqrt((double)r2))*127.5);
          top[x] = top[side-1-x] = upper | (alpha << 24);
          bottom[x] = bottom[side-1-x] = lower | (alpha << 24);
+      }
+      upper |= 0xff000000u;
+      lower |= 0xff000000u;
+      for (; x < limit; x++)
+      {
+         top[x] = top[side-1-x] = upper;
+         bottom[x] = bottom[side-1-x] = lower;
       }
       for (; x < side-limit; x++)
       {
