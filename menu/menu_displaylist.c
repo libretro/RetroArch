@@ -18531,6 +18531,11 @@ static bool menu_displaylist_ctl_internal(
                {
                   char buf_tmp[64];
                   size_t _len;
+                  const size_t max_prefix = sizeof(buf_tmp) - (pass_count <= 100
+                        ? sizeof(" #99 ") : sizeof(" #4294967295 "));
+#ifdef HAVE_SLANG
+                  const char *val_simulated = NULL;
+#endif
                   const char *val_shdr =
                      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER);
                   const char *shdr_pass =
@@ -18591,6 +18596,7 @@ static bool menu_displaylist_ctl_internal(
 
                      if (settings->bools.video_shader_simulated_input_resolution)
                      {
+                        val_simulated = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_SIMULATED_RES_PASS);
                         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(info->list,
                                  MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH,
                                  PARSE_ONLY_UINT, false) == 0)
@@ -18610,43 +18616,42 @@ static bool menu_displaylist_ctl_internal(
                            0, 0, 0, NULL))
                      count++;
 
+                  /* Leave room for " #", the pass number, a space and NUL. */
                   _len = strlcpy(buf_tmp, val_shdr, sizeof(buf_tmp));
+                  if (_len > max_prefix)
+                     _len = max_prefix;
+                  buf_tmp[_len++] = ' ';
+                  buf_tmp[_len++] = '#';
 
                   for (i = 0; i < pass_count; i++)
                   {
-                     size_t _len3;
-                     size_t _len2 = _len + snprintf(buf_tmp + _len, sizeof(buf_tmp) - _len, " #%u", i);
+                     size_t room;
+                     char *suffix = menu_displaylist_write_uint(buf_tmp + _len, i);
+                     *suffix = '\0';
 
                      if (menu_entries_append(info->list, buf_tmp, shdr_pass,
                               MENU_ENUM_LABEL_VIDEO_SHADER_PASS,
                               MENU_SETTINGS_SHADER_PASS_0 + i, 0, 0, NULL))
                         count++;
 
-                     buf_tmp[  _len2] = ' ';
-                     buf_tmp[++_len2] = '\0';
-
-                     _len3            = _len2;
-                     strlcpy(buf_tmp + _len3, val_filter, sizeof(buf_tmp) - _len3);
+                     *suffix++ = ' ';
+                     room = sizeof(buf_tmp) - (suffix - buf_tmp);
+                     strlcpy(suffix, val_filter, room);
                      if (menu_entries_append(info->list, buf_tmp, shdr_filter_pass,
                               MENU_ENUM_LABEL_VIDEO_SHADER_FILTER_PASS,
                               MENU_SETTINGS_SHADER_PASS_FILTER_0 + i, 0, 0, NULL))
                         count++;
 
-                     _len3            = _len2;
-                     strlcpy(buf_tmp + _len3, val_scale, sizeof(buf_tmp) - _len3);
+                     strlcpy(suffix, val_scale, room);
                      if (menu_entries_append(info->list, buf_tmp, shdr_scale_pass,
                               MENU_ENUM_LABEL_VIDEO_SHADER_SCALE_PASS,
                               MENU_SETTINGS_SHADER_PASS_SCALE_0 + i, 0, 0, NULL))
                         count++;
 
 #ifdef HAVE_SLANG
-                     if (settings->bools.video_shader_simulated_input_resolution
-                           && video_driver_test_all_flags(GFX_CTX_FLAGS_SHADERS_SLANG))
+                     if (val_simulated)
                      {
-                        _len3 = _len2;
-                        strlcpy(buf_tmp + _len3,
-                              msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_SIMULATED_RES_PASS),
-                              sizeof(buf_tmp) - _len3);
+                        strlcpy(suffix, val_simulated, room);
                         if (menu_entries_append(info->list, buf_tmp,
                                  MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_RES_PASS_STR,
                                  MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_RES_PASS,
