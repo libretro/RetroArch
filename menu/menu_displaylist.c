@@ -21481,7 +21481,18 @@ static bool menu_displaylist_ctl_internal(
                                   * default 0..99999 range. The store caps blocks. */
                                  if (rows > sizeof(menu_displaylist_lend.setting_rows) / sizeof("99999")
                                        && rows <= SIZE_MAX / sizeof("99999"))
-                                    file_list_set_strings(info->list, (size_t)rows * sizeof("99999"));
+                                 {
+                                    size_t bytes = (size_t)rows * sizeof("99999");
+                                    /* Leave 4 KiB of headroom for the enum label and
+                                     * a minimum block. Allow two extra bytes per row
+                                     * for wider ranges only if this still saves space. */
+                                    size_t shared = sizeof(menu_displaylist_lend.setting_rows) - 4096;
+                                    if (i_min >= -9999 && i_max <= 99999)
+                                       bytes -= shared;
+                                    else if (i_min >= -999999 && i_max <= 9999999 && rows < shared / 2)
+                                       bytes = (size_t)rows * sizeof("-999999") - shared;
+                                    file_list_set_strings(info->list, bytes);
+                                 }
                               }
 
                               /* Integer steps stay exact beyond float precision. The wider
