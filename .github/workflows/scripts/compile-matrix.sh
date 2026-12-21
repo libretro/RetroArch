@@ -267,6 +267,23 @@ done
 # and a CA bundle split into parts under MSVC's 64 KiB string limit.
 MSVC_OLD_CC=${MSVC_OLD_CC:-i686-w64-mingw32-gcc}
 if command -v "$MSVC_OLD_CC" > /dev/null 2>&1; then
+   # Generate x86 code with the VC8 job's Windows targets. Only the
+   # native GitLab Griffin build exercises the VC8 optimizer itself.
+   for tu in menu/drivers/materialui.c menu/menu_media_browser.c \
+         gfx/drivers_shader/shader_glsl.c libretro-common/file/config_file.c \
+         libretro-common/formats/subtitle/rsubtitle_srt.c; do
+      if out=$("$MSVC_OLD_CC" $INC $BASE -Igfx/include -std=gnu89 -O2 \
+            -D_WIN32_WINNT=0x0400 -D_WIN32_WINDOWS=0x0410 \
+            -DHAVE_MATERIALUI -DHAVE_OZONE -DHAVE_OPENGL -DHAVE_GLSL \
+            -Werror=sign-compare -Werror=discarded-qualifiers \
+            -Werror=maybe-uninitialized -c "$tu" -o /dev/null 2>&1); then
+         echo "ok    legacy Win32 -O2: $tu"
+      else
+         echo "FAIL  legacy Win32 -O2: $tu"
+         show_out "$out"
+         fail=1
+      fi
+   done
    MSVC_OLD_STACK="$CRYPTO_SET libretro-common/net/net_socket_ssl_retro.c network/tls_log.c libretro-common/net/net_smb2.c libretro-common/net/net_krb5.c libretro-common/net/net_nfs3.c libretro-common/vfs/vfs_implementation_smb.c libretro-common/vfs/vfs_implementation_nfs.c libretro-common/vfs/vfs_prefetch.c"
    MSVC_OLD_DEFS="-DRARCH_INTERNAL -DHAVE_NETWORKING -DHAVE_THREADS -DHAVE_CONFIGFILE -DHAVE_CRYPTO -DHAVE_KEYCHAIN -DHAVE_SSL -DHAVE_RETROSSL -DHAVE_SMBCLIENT -DHAVE_RETROSMB -DHAVE_NFSCLIENT -DHAVE_RETRONFS -DLEGACY_WIN32_NO_MIGRATION_NOTE"
    for winnt in 0x0410 0x0501; do
@@ -299,7 +316,7 @@ PYEOF
       echo "FAIL  cacert.h has a part at or over MSVC's 64 KiB string limit"; fail=1
    fi
 else
-   echo "skip  msvc-old network stack (no $MSVC_OLD_CC)"
+   echo "skip  legacy Win32 -O2 and msvc-old network stack (no $MSVC_OLD_CC)"
 fi
 
 # Every platform makefile on Makefile.common, without its toolchain: the

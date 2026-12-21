@@ -142,6 +142,32 @@ writing the code:
   file, run `tools/ci_local.py which` on it and run the samples it
   lists.
 
+### Legacy compilers and optimization safety
+
+- Preserve the fallback paths for GCC 2.x and Visual C++ 2005 (VC8).
+  Gate compiler-specific attributes, intrinsics and pragmas on verified
+  support. Nest feature probes such as `__has_attribute(...)` inside a
+  separate guard so older preprocessors never parse an unknown operator.
+  Keep a portable implementation for compilers without the optimization.
+- Treat new warnings as regressions. Check signedness after integer
+  promotion, const qualifiers at API boundaries, initialization and
+  unused helpers in builds where features are off. Fix the cause without
+  globally disabling diagnostics or discarding const from read-only data.
+- For shared headers, identify all consuming translation units and check
+  the affected C, C++ (including Qt) and Griffin configurations. Compile
+  optimized release objects as well as running syntax checks. Debug and
+  syntax-only builds skip optimizer paths that can fail in release builds.
+- For VC8 C1001, try simplifying the affected code first. If a workaround
+  is needed, guard it with `defined(_MSC_VER) && _MSC_VER == 1400`, limit
+  `#pragma optimize("", off)` to the affected function and restore the
+  command-line options immediately afterwards with `#pragma optimize("", on)`.
+  Document the failing compiler and build flags beside the workaround.
+- Add a regression check where practical. After pushing, check the affected
+  GitHub Actions and GitLab jobs on a revision containing the fix. For VC8,
+  check `build-retroarch-windows-msvc05-i686` on GitLab. Report missing
+  toolchains and pending or cancelled jobs. Confirm a platform-specific
+  fix only after the affected toolchain passes.
+
 ## File layout
 
 - Includes go at the top of a file, right after the initial copyright

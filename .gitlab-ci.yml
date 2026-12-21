@@ -207,6 +207,8 @@ build-retroarch-windows-msvc05-i686:
     PEDEPS_BIN_DIR: C:\Program Files\pedeps-0.1.9-win64\bin
     VS80COMNTOOLS:  C:\Program Files (x86)\Microsoft Visual Studio 8\Common7\Tools\
     MSVC_PLATFORM:  windows_msvc2005_x86
+    # Enforce signed comparisons and const qualifiers on the real VC8 build.
+    _CL_: "-we4018 -we4090"
   before_script:
     - $Env:HOME = "."
     - $Env:Path += -join(";", "$Env:MSYS_BIN_DIR", ";", "$Env:SDK_BIN_DIR", ";", "$Env:RCEDIT_BIN_DIR", ";", "$Env:PEDEPS_BIN_DIR")
