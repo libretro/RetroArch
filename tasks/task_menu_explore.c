@@ -58,18 +58,6 @@ static void free_menu_explore_init_handle(
       menu_explore->build = NULL;
    }
 
-   if (menu_explore->directory_playlist)
-   {
-      free(menu_explore->directory_playlist);
-      menu_explore->directory_playlist = NULL;
-   }
-
-   if (menu_explore->directory_database)
-   {
-      free(menu_explore->directory_database);
-      menu_explore->directory_database = NULL;
-   }
-
    if (menu_explore->state)
    {
       menu_explore_free_state(menu_explore->state);
@@ -191,7 +179,7 @@ static void task_menu_explore_init_handler(retro_task_t *task)
 
    if (!menu_explore->build)
    {
-      menu_explore->build = menu_explore_build_begin(
+      menu_explore->build = menu_explore_build_begin_borrowed(
             menu_explore->directory_playlist,
             menu_explore->directory_database);
       if (!menu_explore->build)
@@ -233,19 +221,13 @@ bool task_push_menu_explore_init(const char *directory_playlist,
       const char *directory_database)
 {
    task_finder_data_t find_data;
-   retro_task_t *task                       = NULL;
-   menu_explore_init_handle_t *menu_explore = NULL;
+   retro_task_t *task;
+   menu_explore_init_handle_t *menu_explore;
+   size_t playlists, databases;
 
    if (   (!directory_playlist || !*directory_playlist)
        || (!directory_database || !*directory_database))
-      goto error;
-
-   task         = task_init();
-   menu_explore = (menu_explore_init_handle_t*)calloc(1,
-         sizeof(menu_explore_init_handle_t));
-
-   if (!task || !menu_explore)
-      goto error;
+      return false;
 
    /* Explore menu is singular - cannot perform
     * multiple initialisations simultaneously */
@@ -253,13 +235,30 @@ bool task_push_menu_explore_init(const char *directory_playlist,
    find_data.userdata = NULL;
 
    if (task_queue_find(&find_data))
-      goto error;
+      return false;
 
-   /* Configure handle */
-   menu_explore->state              = NULL;
-   menu_explore->directory_playlist = strdup(directory_playlist);
-   menu_explore->directory_database = strdup(directory_database);
-   menu_explore->generation         = menu_explore_init_generation;
+   /* Snapshot both paths before publication. Cleanup ends or aborts the
+    * build before releasing this handle and its trailing strings. */
+   playlists = strlen(directory_playlist) + 1;
+   databases = strlen(directory_database) + 1;
+   if (playlists > SIZE_MAX - sizeof(*menu_explore)
+         || databases > SIZE_MAX - sizeof(*menu_explore) - playlists)
+      return false;
+   menu_explore = (menu_explore_init_handle_t*)calloc(1,
+         sizeof(*menu_explore) + playlists + databases);
+   if (!menu_explore)
+      return false;
+   if (!(task = task_init()))
+   {
+      free(menu_explore);
+      return false;
+   }
+
+   menu_explore->directory_playlist = (char*)(menu_explore + 1);
+   menu_explore->directory_database = menu_explore->directory_playlist + playlists;
+   memcpy(menu_explore->directory_playlist, directory_playlist, playlists);
+   memcpy(menu_explore->directory_database, directory_database, databases);
+   menu_explore->generation = menu_explore_init_generation;
 
    /* Configure task
     * > Note: This is a silent task, with no user
@@ -280,19 +279,6 @@ bool task_push_menu_explore_init(const char *directory_playlist,
    task_queue_push(task);
 
    return true;
-
-error:
-
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-
-   free_menu_explore_init_handle(menu_explore);
-   menu_explore = NULL;
-
-   return false;
 }
 
 bool menu_explore_init_in_progress(void *data)

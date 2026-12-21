@@ -828,6 +828,10 @@ explore_state_t *menu_explore_build_list(const char *directory_playlist,
 typedef struct explore_build explore_build_t;
 explore_build_t *menu_explore_build_begin(const char *directory_playlist,
       const char *directory_database);
+/* As above, but the caller keeps both paths alive and unchanged
+ * until menu_explore_build_end() or menu_explore_build_abort(). */
+explore_build_t *menu_explore_build_begin_borrowed(const char *directory_playlist,
+      const char *directory_database);
 int menu_explore_build_step(explore_build_t *b,
       bool (*within)(void*), void *ud);
 explore_state_t *menu_explore_build_end(explore_build_t *b);

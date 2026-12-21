@@ -496,8 +496,8 @@ struct explore_build
    playlist_parse_t *parse;     /* the playlist being read     */
    playlist_t *playlist;        /* the playlist being indexed  */
    libretrodb_cursor_t *cur;    /* the RDB being walked        */
-   char *directory_playlist;
-   char *directory_database;
+   const char *directory_playlist;
+   const char *directory_database;
    size_t entry_pos;            /* next entry of the playlist  */
    size_t used_entries;
    size_t rdb_pos;              /* next RDB to walk            */
@@ -966,24 +966,51 @@ static int explore_build_step_sort(struct explore_build *b,
    return 1;
 }
 
-explore_build_t *menu_explore_build_begin(const char *directory_playlist,
-      const char *directory_database)
+static explore_build_t *explore_build_begin(const char *directory_playlist,
+      const char *directory_database, bool borrow)
 {
-   struct explore_build *b = (struct explore_build*)calloc(1, sizeof(*b));
+   size_t playlists = borrow ? 0 : strlen(directory_playlist) + 1;
+   size_t databases = borrow ? 0 : strlen(directory_database) + 1;
+   struct explore_build *b;
+
+   if (playlists > SIZE_MAX - sizeof(*b)
+         || databases > SIZE_MAX - sizeof(*b) - playlists)
+      return NULL;
+   b = (struct explore_build*)calloc(1, sizeof(*b) + playlists + databases);
    if (!b)
       return NULL;
    b->state = (explore_state_t*)calloc(1, sizeof(*b->state));
-   b->directory_playlist = strdup(directory_playlist);
-   b->directory_database = strdup(directory_database);
-   if (!b->state || !b->directory_playlist || !b->directory_database)
+   if (!b->state)
    {
-      menu_explore_build_abort(b);
+      free(b);
       return NULL;
    }
+   if (!borrow)
+   {
+      char *paths = (char*)(b + 1);
+      memcpy(paths, directory_playlist, playlists);
+      memcpy(paths + playlists, directory_database, databases);
+      directory_playlist = paths;
+      directory_database = paths + playlists;
+   }
+   b->directory_playlist = directory_playlist;
+   b->directory_database = directory_database;
    b->state->label_explore_item_str = MENU_ENUM_LABEL_EXPLORE_ITEM_STR;
    b->dir   = retro_vfs_opendir_impl(directory_playlist, false);
    b->phase = EXPLORE_BUILD_PLAYLISTS;
    return b;
+}
+
+explore_build_t *menu_explore_build_begin(const char *directory_playlist,
+      const char *directory_database)
+{
+   return explore_build_begin(directory_playlist, directory_database, false);
+}
+
+explore_build_t *menu_explore_build_begin_borrowed(const char *directory_playlist,
+      const char *directory_database)
+{
+   return explore_build_begin(directory_playlist, directory_database, true);
 }
 
 int menu_explore_build_step(explore_build_t *b,
@@ -1050,8 +1077,6 @@ static void explore_build_release(struct explore_build *b)
    RBUF_FREE(b->split_buf);
    for (i = 0; i != EXPLORE_CAT_COUNT; i++)
       RHMAP_FREE(b->cat_maps[i]);
-   free(b->directory_playlist);
-   free(b->directory_database);
 }
 
 explore_state_t *menu_explore_build_end(explore_build_t *b)
