@@ -60,16 +60,46 @@ static bool readparse_uint32(const char *path, uint32_t *value)
    return true;
 }
 
-static struct string_list* readparse_list(const char *path)
+static char *read_list_text(const char *path)
 {
    char *tmpbuf;
-   struct string_list* ret;
    if (!filestream_read_file(path, (void**)&tmpbuf, NULL))
       return NULL;
    string_remove_all_chars(tmpbuf, '\n');
-   ret = string_split(tmpbuf, " ");
-   free(tmpbuf);
-   return ret;
+   return tmpbuf;
+}
+
+static uint32_t *read_frequencies(const char *path)
+{
+   char *text = read_list_text(path);
+   char *p;
+   uint32_t *freqs;
+   size_t count = 0;
+   if (!text)
+      return NULL;
+
+   for (p = text; *p; p++)
+      if (*p != ' ' && (p == text || p[-1] == ' '))
+         count++;
+
+   /* The step lookup reads one frequency ahead and stops at zero. */
+   freqs = calloc(count + 1, sizeof(*freqs));
+   if (freqs)
+   {
+      uint32_t *out = freqs;
+      char *save;
+      for (p = strtok_r(text, " ", &save); p; p = strtok_r(NULL, " ", &save))
+      {
+         uint32_t freq = (uint32_t)atol(p);
+         *out++ = freq;
+         if (abs_min_freq > freq || abs_min_freq == 1)
+            abs_min_freq = freq;
+         if (abs_max_freq < freq || abs_max_freq == ~0U)
+            abs_max_freq = freq;
+      }
+   }
+   free(text);
+   return freqs;
 }
 
 static void free_drivers(cpu_scaling_driver_t **d)
@@ -100,7 +130,7 @@ cpu_scaling_driver_t **get_cpu_scaling_drivers(bool can_update)
        !scaling_drivers))
    {
       /* Parse /sys/devices/system/cpu/cpufreq/ policies */
-      int i, j, pc;
+      int i, pc;
       struct string_list *policy_dir = dir_list_new(CPU_POLICIES_DIR, NULL,
         true, false, false, false);
       if (!policy_dir)
@@ -116,7 +146,7 @@ cpu_scaling_driver_t **get_cpu_scaling_drivers(bool can_update)
       {
          uint32_t polid;
          cpu_scaling_driver_t *drv;
-         struct string_list *tmplst;
+         char *governors;
          char fpath[PATH_MAX_LENGTH];
          char *fname = strrchr(policy_dir->elems[i].data, '/');
 
@@ -170,7 +200,12 @@ cpu_scaling_driver_t **get_cpu_scaling_drivers(bool can_update)
 
          fill_pathname_join(fpath, policy_dir->elems[i].data,
             "scaling_available_governors", sizeof(fpath));
-         drv->available_governors = readparse_list(fpath);
+         governors = read_list_text(fpath);
+         if (governors)
+         {
+            drv->available_governors = string_split(governors, " ");
+            free(governors);
+         }
 
          fill_pathname_join(fpath, policy_dir->elems[i].data,
             "affected_cpus", sizeof(fpath));
@@ -185,21 +220,7 @@ cpu_scaling_driver_t **get_cpu_scaling_drivers(bool can_update)
          /* This is not available in many platforms! */
          fill_pathname_join(fpath, policy_dir->elems[i].data,
             "scaling_available_frequencies", sizeof(fpath));
-         tmplst = readparse_list(fpath);
-         if (tmplst)
-         {
-            drv->available_freqs = calloc(tmplst->size, sizeof(uint32_t));
-            for (j = 0; j < tmplst->size; j++)
-            {
-               uint32_t freq = (uint32_t)atol(tmplst->elems[j].data);
-               drv->available_freqs[j] = freq;
-               if (abs_min_freq > freq || abs_min_freq == 1)
-                  abs_min_freq = freq;
-               if (abs_max_freq < freq || abs_max_freq == ~0U)
-                  abs_max_freq = freq;
-            }
-            string_list_free(tmplst);
-         }
+         drv->available_freqs = read_frequencies(fpath);
 
          /* Move to the list */
          scaling_drivers[pc++] = drv;
