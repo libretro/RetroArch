@@ -553,8 +553,8 @@ void *task_queue_retriever_info_next(task_retriever_info_t **link);
  * May be \c NULL, in which case this function does nothing.
  * The list, its nodes, and its elements will all be freed.
  *
- * If the list's elements must be cleaned up with anything besides \c free,
- * then the caller must do that itself before invoking this function.
+ * Each node owns its inline result. Release any resources held inside
+ * a result before this call, but do not free the result separately.
  */
 void task_queue_retriever_info_free(task_retriever_info_t *list);
 

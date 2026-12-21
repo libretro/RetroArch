@@ -49,6 +49,43 @@ static void timed_handler(retro_task_t *task)
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
+static bool retrieve_timed(retro_task_t *task, void *out)
+{
+   size_t id = (size_t)task->user_data;
+   *(long double*)out = (long double)id;
+   return id != 1;
+}
+
+static void test_retrieve(void)
+{
+   task_retriever_data_t query = {0};
+   task_retriever_info_t *cursor;
+   query.handler      = timed_handler;
+   query.func         = retrieve_timed;
+   query.element_size = (size_t)-1;
+   fail_allocation = 1;
+   task_queue_retrieve(&query);
+   assert(!query.list && fail_allocation == 1);
+
+   /* Fail the first allocation, reject the middle task and keep the last. */
+   query.element_size = sizeof(long double);
+   task_queue_retrieve(&query);
+   assert(!fail_allocation && query.list && !query.list->next);
+   assert(*(long double*)query.list->data == 2);
+   task_queue_retriever_info_free(query.list);
+   query.list = NULL;
+
+   fail_allocation = 4;
+   task_queue_retrieve(&query);
+   assert(fail_allocation == 1);
+   fail_allocation = 0;
+   cursor = query.list;
+   assert(*(long double*)task_queue_retriever_info_next(&cursor) == 0);
+   assert(*(long double*)task_queue_retriever_info_next(&cursor) == 2);
+   assert(!task_queue_retriever_info_next(&cursor));
+   task_queue_retriever_info_free(query.list);
+}
+
 static void test_regular_deadlines(void)
 {
    unsigned i;
@@ -63,6 +100,7 @@ static void test_regular_deadlines(void)
       t->when = i ? 110 : 99;
       task_queue_push(t);
    }
+   test_retrieve();
    /* At 100 the first task runs. At 110 the second is not yet due.
     * At 120 the budget expires, leaving the third ahead on ties. */
    test_now = 100;
@@ -201,6 +239,7 @@ static void test_empty_live_search(void)
 {
    retro_task_t *t = task_init();
    task_finder_data_t find;
+   task_retriever_data_t query = {0};
    assert(t);
    t->handler = finish_muted;
    task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
@@ -217,10 +256,17 @@ static void test_empty_live_search(void)
    task_queue_push(t);
 #endif
    assert(task_queue_find(&find));
+   query.handler      = finish_muted;
+   query.func         = retrieve_timed;
+   query.element_size = sizeof(long double);
+   task_queue_retrieve(&query);
+   assert(query.list && !query.list->next);
    task_queue_check();
    find.userdata = NULL;
    assert(!task_queue_find(&find));
    task_queue_deinit();
+   assert(*(long double*)query.list->data == 0);
+   task_queue_retriever_info_free(query.list);
 }
 
 static void test_live_untitled_progress(void)

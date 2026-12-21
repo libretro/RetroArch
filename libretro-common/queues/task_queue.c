@@ -879,60 +879,61 @@ static bool retro_task_regular_find(retro_task_finder_t func, void *user_data)
    return false;
 }
 
+/* Keep the result aligned even on C89 targets without max_align_t. */
+union task_retrieve_header
+{
+   task_retriever_info_t info;
+   long double ld;
+   uint64_t u64;
+};
+
+struct task_retrieve_args
+{
+   task_retriever_data_t *data;
+   task_retriever_info_t **next;
+};
+
+static void task_retrieve_begin(struct task_retrieve_args *a,
+      task_retriever_data_t *data)
+{
+   a->data = data;
+   a->next = &data->list;
+   while (*a->next)
+      a->next = &(*a->next)->next;
+}
+
+static bool task_match_retrieve(retro_task_t *task, void *user)
+{
+   struct task_retrieve_args *a = (struct task_retrieve_args*)user;
+   task_retriever_data_t *data  = a->data;
+   union task_retrieve_header *node;
+
+   if (task->handler != data->handler ||
+       data->element_size > (size_t)-1 - sizeof(*node))
+      return false;
+   node = (union task_retrieve_header*)malloc(sizeof(*node) + data->element_size);
+   if (!node)
+      return false;
+
+   node->info.data = node + 1;
+   if (!data->func(task, node->info.data))
+   {
+      free(node);
+      return false;
+   }
+   node->info.next = NULL;
+   *a->next        = &node->info;
+   a->next         = &node->info.next;
+   return false;
+}
+
 static void retro_task_regular_retrieve(task_retriever_data_t *data)
 {
-   retro_task_t *task          = NULL;
-   task_retriever_info_t *tail = NULL;
-
-   /* Parse all running tasks and handle matching handlers */
-   for (task = tasks_running.front; task != NULL; task = task->next)
-   {
-      task_retriever_info_t *info = NULL;
-      if (task->handler != data->handler)
-         continue;
-
-      /* Create new link.  NULL-check both allocations: the previous
-       * form dereferenced info on the very next line, and passed
-       * info->data (potentially NULL from the second malloc) into
-       * data->func which is free to dereference it.  On OOM just
-       * skip this task - the retriever already tolerates tasks
-       * being absent from the result list (data->func returning
-       * false is the documented 'skip' signal). */
-      if (!(info = (task_retriever_info_t*)
-            malloc(sizeof(task_retriever_info_t))))
-         continue;
-      if (!(info->data = malloc(data->element_size)))
-      {
-         free(info);
-         continue;
-      }
-      info->next = NULL;
-
-      /* Call retriever function and fill info-specific data */
-      if (!data->func(task, info->data))
-      {
-         free(info->data);
-         free(info);
-         continue;
-      }
-
-      /* Add link to list */
-      if (data->list)
-      {
-         if (tail)
-         {
-            tail->next = info;
-            tail       = tail->next;
-         }
-         else
-            tail       = info;
-      }
-      else
-      {
-         data->list    = info;
-         tail          = data->list;
-      }
-   }
+   struct task_retrieve_args a;
+   retro_task_t *task;
+   task_retrieve_begin(&a, data);
+   for (task = tasks_running.front; task; task = task->next)
+      task_match_retrieve(task, &a);
 }
 
 static struct retro_task_impl impl_regular = {
@@ -2910,47 +2911,10 @@ static bool task_threaded_has_blocking(void)
    return task_live_each(false, task_match_blocking, NULL);
 }
 
-struct task_retrieve_args
-{
-   task_retriever_data_t *data;
-   task_retriever_info_t *tail;
-};
-
-static bool task_match_retrieve(retro_task_t *task, void *user)
-{
-   struct task_retrieve_args *a = (struct task_retrieve_args*)user;
-   task_retriever_data_t *data  = a->data;
-   task_retriever_info_t *info;
-   if (task->handler != data->handler)
-      return false;
-   if (!(info = (task_retriever_info_t*)malloc(sizeof(*info))))
-      return false;
-   if (!(info->data = malloc(data->element_size)))
-   {
-      free(info);
-      return false;
-   }
-   info->next = NULL;
-   if (!data->func(task, info->data))
-   {
-      free(info->data);
-      free(info);
-      return false;
-   }
-   if (a->tail)
-      a->tail->next = info;
-   else
-      data->list    = info;
-   a->tail = info;
-   return false;
-}
-
 static void retro_task_threaded_retrieve(task_retriever_data_t *data)
 {
    struct task_retrieve_args a;
-   a.data = data;
-   a.tail = NULL;
-   for (a.tail = data->list; a.tail && a.tail->next; a.tail = a.tail->next) { }
+   task_retrieve_begin(&a, data);
    task_live_each(false, task_match_retrieve, &a);
 }
 
@@ -4998,7 +4962,6 @@ void task_queue_retriever_info_free(task_retriever_info_t *list)
    while (list)
    {
       info = list->next;
-      free(list->data);
       free(list);
       list = info;
    }
