@@ -2874,7 +2874,7 @@ static void test_stream_split_line(void)
 
 static void test_stream_string_reservation(void)
 {
-   char text[64 * 32];
+   static char text[64 * 32];
    unsigned i;
    size_t len = 0;
    config_file_stream_t *stream = config_file_stream_new(NULL);
@@ -3264,7 +3264,7 @@ static void test_config_copied_suffix(void)
    for (pass = 0; pass < 4; pass++)
    {
       bool repeated = (pass & 1) != 0;
-      char text[256 * 32];
+      static char text[256 * 32];
       size_t len = 0;
       unsigned i;
       config_file_t *cfg;
@@ -3300,7 +3300,7 @@ static void test_config_copied_suffix(void)
 static void test_config_string_block_capacity(void)
 {
    enum { value_len = 1024, line_len = 4 + value_len + 1 };
-   char text[4 * line_len + 1];
+   static char text[4 * line_len + 1];
    unsigned mode;
    for (mode = 0; mode < 2; mode++)
    {
