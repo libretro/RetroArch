@@ -1407,6 +1407,17 @@ static float menu_input_get_dpi(
     * to the pointer coordinate space. Keep the hardware cache intact. */
    if (dpi <= 0.0f)
    {
+      if (menu_tiles_grid_active())
+      {
+         unsigned height = VIDEO_SCALE_H(video_dims);
+         /* Use the short display edge in both orientations. A software
+          * menu may keep its old framebuffer shape after rotation, so
+          * convert to pointer units just as for reported DPI below. */
+         float fallback = MIN(VIDEO_SCALE_W(video_dims), height) * (96.0f / 720.0f);
+         if (height && menu->driver_ctx && menu->driver_ctx->set_texture)
+            fallback *= (float)VIDEO_SCALE_H(p_disp->framebuf_dims) / height;
+         return fallback;
+      }
 #ifdef HAVE_PIX16
       /* Pix16 grows the framebuffer vertically in portrait. Use the
        * short edge so the same motion still counts as a drag on rotation. */
@@ -1416,12 +1427,6 @@ static float menu_input_get_dpi(
          return MIN(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims)) * (96.0f / 720.0f);
       }
 #endif
-      if (menu_tiles_grid_active())
-      {
-         unsigned dims = menu->driver_ctx && menu->driver_ctx->set_texture
-               ? p_disp->framebuf_dims : video_dims;
-         return VIDEO_SCALE_H(dims) * (96.0f / 720.0f);
-      }
    }
 
    /* RGUI uses a framebuffer texture, which means we

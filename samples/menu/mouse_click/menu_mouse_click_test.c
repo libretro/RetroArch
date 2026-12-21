@@ -1687,6 +1687,27 @@ static void lane_tiles(const char *driver, const char *fixture)
          tiles_pad(cancel);
       CHECK(st->selection_ptr == 5, "landscape tap hit tile %zu instead of 5", st->selection_ptr);
    }
+   /* A short swipe must cross the drag threshold in both orientations,
+    * including when no display metrics are available. */
+   for (i = 0; i < 2; i++)
+   {
+      int pixels = no_metrics ? 24 : 54;
+      int height = i ? 1080 : 2400;
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      st->selection_ptr = 0;
+      tiles_resize(VIDEO_SCALE_PACK(i ? 2400 : 1080, height));
+      frames(3);
+      touch_at(11000, 12000);
+      touch_at(11000, 12000 - pixels * 65535 / height);
+      CHECK(abs((int)menu_tiles_scroll_position() - pixels) <= 6,
+            "short swipe missed at height %d", height);
+      frames(8);
+      lift_touch();
+      CHECK(stack_depth() == depth, "short swipe opened a tile at height %d", height);
+      if (stack_depth() > depth)
+         tiles_pad(settings->bools.input_menu_swap_ok_cancel_buttons
+               ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
+   }
    scripted_dpi = 96.0f;
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    st->selection_ptr = 0;
