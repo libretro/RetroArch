@@ -1903,7 +1903,8 @@ enum menu_button_symbol
    MENU_SYMBOL_AXIS_R_UP,
    MENU_SYMBOL_AXIS_L2,
    MENU_SYMBOL_AXIS_R2,
-   MENU_SYMBOL_AXIS_GENERIC
+   MENU_SYMBOL_AXIS_GENERIC,
+   MENU_SYMBOL_INSTALLED
 };
 
 unsigned menu_bind_key_symbol(unsigned key);

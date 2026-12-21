@@ -865,6 +865,18 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
                entry->path,
                path_enabled ? sizeof(entry->path) : 0);
 
+         /* Keep the downloader's textual marker for non-drawing callers.
+          * Locked cores have a distinct value and must remain identifiable. */
+         if (entry->enum_idx == MENU_ENUM_LABEL_CORE_UPDATER_ENTRY
+               && mode == MENU_ENTRY_RESOLVE_DRAW
+               && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
+               && string_is_equal(entry->value, "[#]"))
+         {
+            entry->bind_key = MENU_SYMBOL_INSTALLED;
+            entry->spacing  = 0;
+            *entry->value   = '\0';
+         }
+
          if (entry->setting_type == ST_DIR && !*entry->value
                && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED)
                && cbs->setting->value.target.string && !*cbs->setting->value.target.string
@@ -20288,7 +20300,15 @@ static unsigned menu_bind_pixels(unsigned id, uint32_t rows[10])
 {
    unsigned w = menu_bind_width(id);
    unsigned i;
-   if (id == MENU_SYMBOL_AXIS_GENERIC)
+   if (id == MENU_SYMBOL_INSTALLED)
+   {
+      static const uint16_t check[10] = {
+         0x078, 0x186, 0x102, 0x205, 0x209, 0x251, 0x221, 0x102, 0x186, 0x078
+      };
+      for (i = 0; i < 10; i++)
+         rows[i] = check[i];
+   }
+   else if (id == MENU_SYMBOL_AXIS_GENERIC)
    {
       static const uint16_t travel[10] = {
          0, 0, 0x084, 0x102, 0x3ff, 0x102, 0x084, 0, 0, 0
@@ -21230,6 +21250,11 @@ static const float menu_axis_trigger[][8] = {
    { 0, 13, 10, 3, 9, 16, 13, 12 }
 };
 
+static const float menu_installed_tick[][8] = {
+   { 22, 52, 43, 73, 30, 44, 51, 65 },
+   { 43, 73, 79, 37, 35, 65, 71, 29 }
+};
+
 static const float menu_axis_travel[][8] = {
    { 12, 45, 88, 45, 12, 55, 88, 55 },
    { 0, 50, 25, 25, 14, 50, 32, 32 },
@@ -21263,7 +21288,12 @@ unsigned menu_button_glyph_write(void *data, gfx_display_mesh_vertex_t *vertices
 
    if (!hint->strokes)
       return 0;
-   if (hint->id == MENU_SYMBOL_AXIS_GENERIC)
+   if (hint->id == MENU_SYMBOL_INSTALLED)
+   {
+      outline = menu_button_ring;
+      symbol  = menu_installed_tick;
+   }
+   else if (hint->id == MENU_SYMBOL_AXIS_GENERIC)
       symbol = menu_axis_travel;
    else if (hint->id >= MENU_SYMBOL_AXIS_L_RIGHT)
    {
@@ -21378,7 +21408,12 @@ static void menu_bind_append(menu_button_batch_t *batch,
    g->width = VIDEO_SCALE_W(dims);
    g->height = VIDEO_SCALE_H(dims);
    batch->count++;
-   if (id == MENU_SYMBOL_AXIS_GENERIC)
+   if (id == MENU_SYMBOL_INSTALLED)
+   {
+      g->ring = ARRAY_SIZE(menu_button_ring);
+      g->strokes = g->ring + ARRAY_SIZE(menu_installed_tick);
+   }
+   else if (id == MENU_SYMBOL_AXIS_GENERIC)
    {
       g->ring = 0;
       g->strokes = ARRAY_SIZE(menu_axis_travel);

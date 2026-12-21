@@ -828,6 +828,15 @@ static void check_face_glyphs(ozone_handle_t *ozone)
          draws++;
          CHECK(glyph_draws == draws, "mixed mouse and key icons share a mesh submission");
       }
+      {
+         uint64_t rows[10];
+         CHECK(menu_bind_key_pixels(MENU_SYMBOL_INSTALLED, rows) == 10
+               && (rows[6] & 0x20), "installed check fits the software value column");
+         menu_bind_key_draw(&display, NULL, dims, MENU_SYMBOL_INSTALLED,
+               20, 40, 30, 0x11ffffcc);
+         draws++;
+         CHECK(glyph_draws == draws, "installed check and ring share one draw");
+      }
       for (i = MENU_SYMBOL_AXIS_L_RIGHT; i <= MENU_SYMBOL_AXIS_GENERIC; i++)
       {
          uint64_t rows[10];
