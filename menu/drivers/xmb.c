@@ -64,6 +64,7 @@
 #include "../../core_info.h"
 #include "../../file_path_special.h"
 #include "menu_core_art.h"
+#include "menu_settings_icons.h"
 #include "../../input/input_osk.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../msg_hash_lbl_str.h"
@@ -282,7 +283,8 @@ enum
    XMB_TEXTURE_MONO_WIFI_SETTINGS,
    XMB_TEXTURE_MONO_WIFI_SCAN,
    XMB_TEXTURE_MONO_WIFI_DISCONNECT,
-   XMB_TEXTURE_LAST
+   XMB_TEXTURE_GLYPH_FIRST,
+   XMB_TEXTURE_LAST = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_COUNT
 };
 
 enum
@@ -5591,6 +5593,23 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
    unsigned extra = XMB_TEXTURE_LAST;
    switch (enum_idx)
    {
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_SPEAKER;
+         break;
+#ifdef HAVE_MICROPHONE
+      case MENU_ENUM_LABEL_MICROPHONE_SETTINGS:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_MIC;
+         break;
+#endif
+      case MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_RESIZE;
+         break;
+      case MENU_ENUM_LABEL_INPUT_HAPTIC_FEEDBACK_SETTINGS:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_HAPTIC;
+         break;
+      case MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_STEREO;
+         break;
       case MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY:
       case MENU_ENUM_LABEL_ACCESSIBILITY_ENABLED:
@@ -5862,14 +5881,35 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_EXIT]);
 
       /* Settings icons */
+      case MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_IMAGE]);
+      case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
+      case MENU_ENUM_LABEL_INPUT_SENSOR_SETTINGS:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_BRIGHTNESS]);
+      case MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RELOAD]);
+      case MENU_ENUM_LABEL_MIDI_SETTINGS:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_MUSIC]);
+      case MENU_ENUM_LABEL_MENU_SOUNDS:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_NOTIFICATIONS]);
+      case MENU_ENUM_LABEL_INPUT_HOTKEY_BINDS:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_INPUT_BIND_ALL]);
+      case MENU_ENUM_LABEL_INPUT_MENU_SETTINGS:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_INPUT_DPAD_U]);
+#ifdef HAVE_THREADS
+      case MENU_ENUM_LABEL_AUDIO_THREADING_SETTINGS:
+#endif
+      case MENU_ENUM_LABEL_VIDEO_THREADING_SETTINGS:
       case MENU_ENUM_LABEL_DRIVER_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_DRIVERS]);
+      case MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS:
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
       case MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_GAME_SCREENS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_VIDEO]);
+      case MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS:
       case MENU_ENUM_LABEL_AUDIO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_AUDIO:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_AUDIO]);
@@ -5931,6 +5971,8 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_INPUT_RETROPAD_BIND:
          TEXTURE_RETROPAD(type)
          break;
+      case MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS:
+      case MENU_ENUM_LABEL_AUDIO_SYNCHRONIZATION_SETTINGS:
       case MENU_ENUM_LABEL_LATENCY_SETTINGS:
       case MENU_ENUM_LABEL_CONTENT_SHOW_LATENCY:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_LATENCY:
@@ -6014,10 +6056,12 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_CORE_LOCK:
       case MENU_ENUM_LABEL_CORE_SET_STANDALONE_EXEMPT:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CORE]);
+      case MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS:
       case MENU_ENUM_LABEL_ONSCREEN_DISPLAY_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_OSD]);
       case MENU_ENUM_LABEL_SHOW_WIMP:
+      case MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS:
       case MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_UI]);
@@ -9650,7 +9694,7 @@ static void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
    enum texture_filter_type filter = gfx_display_texture_filter();
    bool rgba = gfx_surface_wants_rgba();
    unsigned i;
-   for (i = 0; i < XMB_TEXTURE_LAST; i++)
+   for (i = 0; i < XMB_TEXTURE_GLYPH_FIRST; i++)
    {
       const char *name = xmb_texture_path(i);
       if (name && !xmb_mono_upload(work, &xmb->textures.list[i], name, 0, rgba))
@@ -9661,6 +9705,13 @@ static void xmb_load_monochrome(xmb_handle_t *xmb, const char *iconpath)
                filter), path, rgba);
       }
    }
+   if (work)
+      for (i = 0; i < MENU_GLYPH_COUNT; i++)
+      {
+         menu_settings_icon_render(work->pixels, i);
+         xmb_mono_submit(work, &xmb->textures.list[XMB_TEXTURE_GLYPH_FIRST + i],
+               MENU_ART_SIZE, rgba);
+      }
    free(work);
 }
 

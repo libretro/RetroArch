@@ -1,0 +1,19 @@
+#ifndef MENU_SETTINGS_ICONS_H
+#define MENU_SETTINGS_ICONS_H
+
+#include "menu_core_platform.h"
+
+enum menu_settings_glyph
+{
+   MENU_GLYPH_SPEAKER,
+   MENU_GLYPH_MIC,
+   MENU_GLYPH_RESIZE,
+   MENU_GLYPH_HAPTIC,
+   MENU_GLYPH_STEREO,
+   MENU_GLYPH_COUNT
+};
+
+/* Render into the driver's existing MENU_ART_SIZE square staging area. */
+void menu_settings_icon_render(uint32_t *pixels, unsigned glyph);
+
+#endif

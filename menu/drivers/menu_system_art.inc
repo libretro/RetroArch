@@ -2,6 +2,70 @@
 #include "menu_core_platform.inc"
 #include "menu_icon_raster.h"
 
+#if defined(HAVE_OZONE) || defined(HAVE_XMB)
+#include "menu_settings_icons.h"
+
+void menu_settings_icon_render(uint32_t *p, unsigned glyph)
+{
+   unsigned i;
+   memset(p, 0, MENU_ART_SIZE * MENU_ART_SIZE * sizeof(*p));
+   switch (glyph)
+   {
+      case MENU_GLYPH_SPEAKER:
+         {
+            static const ozone_point_t cone[] = {
+               {12,25},{21,25},{32,15},{32,49},{21,39},{12,39}
+            };
+            /* Two concentric sound waves, clipped to the right. */
+            OZ_DISC(31,32,22,false);
+            OZ_DISC(31,32,18,true);
+            OZ_DISC(31,32,13,false);
+            OZ_DISC(31,32,9,true);
+            OZ_BOX(19,32,19,24,0,true);
+            OZ_BOX(43,12,16,5,0,true);
+            OZ_BOX(43,52,16,5,0,true);
+            OZ_POLY(cone,false);
+            ozone_icon_outline(p,cone,ARRAY_SIZE(cone),1.5);
+         }
+         break;
+      case MENU_GLYPH_MIC:
+         OZ_BOX(32,28,17,17,17,false);
+         OZ_BOX(32,28,13,13,13,true);
+         OZ_BOX(32,17,19,11,0,true);
+         OZ_BOX(32,24,8,13,8,false);
+         OZ_BOX(32,48,2,6,0,false);
+         OZ_BOX(32,53,10,2,2,false);
+         break;
+      case MENU_GLYPH_RESIZE:
+         OZ_BOX(32,32,22,18,3,false);
+         OZ_BOX(32,32,18,14,1,true);
+         OZ_BOX(22,40,9,7,1,false);
+         OZ_BOX(22,40,5,3,0,true);
+         ozone_icon_stroke(p,34,31,44,23,2);
+         ozone_icon_stroke(p,36,23,44,23,2);
+         ozone_icon_stroke(p,44,23,44,30,2);
+         break;
+      case MENU_GLYPH_HAPTIC:
+         OZ_BOX(32,32,10,19,4,false);
+         OZ_BOX(32,31,6.5,14,1,true);
+         for (i = 0; i < 2; i++)
+         {
+            int side = i ? 1 : -1;
+            OZ_BOX(32 + side * 16,32,1.8,12,1.8,false);
+            OZ_BOX(32 + side * 22,32,1.8,6,1.8,false);
+         }
+         break;
+      case MENU_GLYPH_STEREO:
+         OZ_BOX(32,31,24,13,5,false);
+         OZ_BOX(32,43,4,5,4,true);
+         OZ_BOX(21,31,7,7,2,true);
+         OZ_BOX(43,31,7,7,2,true);
+         break;
+   }
+   ozone_icon_resolve(p);
+}
+#endif
+
 /* Monochrome playlist artwork in the sidebar's 64-unit design space.
  * Punch controls out of the shell before resolving sample coverage. */
 static void ozone_system_dpad(uint32_t *p, double x, double y, double r)

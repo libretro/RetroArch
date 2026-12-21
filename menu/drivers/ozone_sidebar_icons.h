@@ -7,6 +7,7 @@
 #include "menu_icon_size.h"
 #include "menu_core_platform.h"
 #include "menu_icon_raster.h"
+#include "menu_settings_icons.h"
 
 /* Rotate a local shape around the centre of the icon. */
 static MENU_ICON_GCC_SIZE void ozone_icon_radial(uint32_t *p, const ozone_point_t *v,
@@ -124,7 +125,8 @@ enum ozone_entry_shape
    OZONE_SHAPE_MENU_APPLY_TOGGLE,
    OZONE_SHAPE_MENU_APPLY_COG,
    OZONE_SHAPE_DIALOG,
-   OZONE_SHAPE_BORDER,
+   OZONE_SHAPE_SETTINGS_FIRST,
+   OZONE_SHAPE_BORDER = OZONE_SHAPE_SETTINGS_FIRST + MENU_GLYPH_COUNT,
 #define OZ_PLATFORM_ID(key, name) OZ_SYS_##key,
    MENU_CORE_PLATFORMS(OZ_PLATFORM_ID)
 #undef OZ_PLATFORM_ID
@@ -352,6 +354,16 @@ static MENU_ICON_GCC_SIZE unsigned ozone_entry_shape(unsigned id)
       case OZONE_ENTRIES_ICONS_TEXTURE_ROOM_RELAY:
          return OZONE_SHAPE_ROOM_RELAY;
 #endif
+      case OZONE_ENTRIES_ICONS_TEXTURE_SPEAKER:
+         return OZONE_SHAPE_SETTINGS_FIRST + MENU_GLYPH_SPEAKER;
+      case OZONE_ENTRIES_ICONS_TEXTURE_MIC:
+         return OZONE_SHAPE_SETTINGS_FIRST + MENU_GLYPH_MIC;
+      case OZONE_ENTRIES_ICONS_TEXTURE_RESIZE:
+         return OZONE_SHAPE_SETTINGS_FIRST + MENU_GLYPH_RESIZE;
+      case OZONE_ENTRIES_ICONS_TEXTURE_HAPTIC:
+         return OZONE_SHAPE_SETTINGS_FIRST + MENU_GLYPH_HAPTIC;
+      case OZONE_ENTRIES_ICONS_TEXTURE_STEREO:
+         return OZONE_SHAPE_SETTINGS_FIRST + MENU_GLYPH_STEREO;
       case OZONE_ENTRIES_ICONS_TEXTURE_DRIVERS:
          return OZONE_SHAPE_DRIVERS;
       case OZONE_ENTRIES_ICONS_TEXTURE_LOG:
@@ -895,6 +907,11 @@ static MENU_ICON_GCC_SIZE unsigned ozone_core_shape(const char *display)
 static MENU_ICON_GCC_SIZE void ozone_sidebar_mask(uint32_t *p, unsigned icon)
 {
    unsigned i;
+   if (icon >= OZONE_SHAPE_SETTINGS_FIRST && icon < OZONE_SHAPE_BORDER)
+   {
+      menu_settings_icon_render(p, icon - OZONE_SHAPE_SETTINGS_FIRST);
+      return;
+   }
    if (icon >= OZ_SYS_CPC && icon != OZONE_SHAPE_LAST)
    {
       unsigned id = icon - OZ_SYS_CPC + (icon < OZONE_SHAPE_LAST ? 1 : 0);
