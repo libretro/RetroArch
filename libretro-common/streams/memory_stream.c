@@ -181,13 +181,7 @@ char *memstream_gets(memstream_t *stream, char *s, size_t len)
 
 int memstream_getc(memstream_t *stream)
 {
-   uint64_t pos = stream->ptr;
-   if (pos >= stream->size)
-      return EOF;
-   stream->ptr = pos + 1;
-   stream->max_ptr = stream->ptr > stream->max_ptr
-         ? stream->ptr : stream->max_ptr;
-   return stream->buf[pos];
+   return memstream_getc_internal(stream);
 }
 
 void memstream_putc(memstream_t *stream, int c)

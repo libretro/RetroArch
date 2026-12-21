@@ -84,6 +84,17 @@ static INLINE int64_t memstream_seek_internal(memstream_t *stream, int64_t offse
    return -1;
 }
 
+static INLINE int memstream_getc_internal(memstream_t *stream)
+{
+   uint64_t pos = stream->ptr;
+   if (pos >= stream->size)
+      return EOF;
+   stream->ptr = pos + 1;
+   stream->max_ptr = stream->ptr > stream->max_ptr
+         ? stream->ptr : stream->max_ptr;
+   return stream->buf[pos];
+}
+
 static INLINE int64_t memstream_view_internal(memstream_t *stream, uint64_t len,
       const uint8_t **ptr)
 {
