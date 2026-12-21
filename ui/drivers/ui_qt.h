@@ -231,7 +231,8 @@ private:
    bool m_loadingPlaylists = false;
    void appendEntriesFromCore();
    void startNextPendingPlaylist(bool append);
-   mutable QCache<QString, QPixmap> m_cache; /* filled lazily from data() */
+   typedef QPair<QString, unsigned> ThumbnailKey;
+   mutable QCache<ThumbnailKey, QPixmap> m_cache; /* filled lazily from data() */
    /* stages of imageAt()/data(): one conversion per (path, dims) */
    QPixmap *pixmapFor(const QString &path, unsigned dims) const;
    ThumbnailType m_thumbnailType = THUMBNAIL_TYPE_BOXART;

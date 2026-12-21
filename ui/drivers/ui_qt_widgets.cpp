@@ -10531,29 +10531,29 @@ void PlaylistModel::reloadSystemThumbnails(const QString system)
    const char *path_dir_thumbnails = settings->paths.directory_thumbnails;
    QString           path          = QDir::cleanPath(QString(path_dir_thumbnails))
 	   + QString("/") + system;
-   QList<QString>             keys = m_cache.keys();
+   const QList<ThumbnailKey> keys  = m_cache.keys();
 
    m_thumbnailPaths.clear();
    for (i = 0; i < keys.size(); i++)
    {
-      QString key = keys.at(i);
-      if (key.startsWith(path))
+      const ThumbnailKey &key = keys.at(i);
+      if (key.first.startsWith(path))
       {
          m_cache.remove(key);
          if (m_engine)
             companion_thumbs_forget(m_engine,
-                  key.left(key.lastIndexOf(QLatin1Char('@'))).toUtf8().constData());
+                  key.first.toUtf8().constData());
       }
    }
 }
 
 void PlaylistModel::reloadThumbnailPath(const QString path)
 {
-   QList<QString> keys = m_cache.keys();
+   const QList<ThumbnailKey> keys = m_cache.keys();
    int i;
    m_thumbnailPaths.clear();
    for (i = 0; i < keys.size(); i++)
-      if (keys.at(i).startsWith(path + QLatin1Char('@')))
+      if (keys.at(i).first == path)
          m_cache.remove(keys.at(i));
    if (m_engine)
       companion_thumbs_forget(m_engine, path.toUtf8().constData());
@@ -10563,16 +10563,15 @@ void PlaylistModel::reloadThumbnailPath(const QString path)
 void PlaylistModel::loadThumbnail(const QModelIndex &index)
 {
    QString path = getCurrentTypeThumbnailPath(index);
-   if (!m_engine || path.isEmpty())
+   if (!m_engine || path.isEmpty() || m_pendingRows.contains(path))
       return;
-   if (companion_thumbs_get(m_engine, path.toUtf8().constData(),
-            VIDEO_SCALE_PACK(m_thumbSize, m_thumbSize)))
+   const QByteArray encodedPath = path.toUtf8();
+   const unsigned dims = VIDEO_SCALE_PACK(m_thumbSize, m_thumbSize);
+   if (companion_thumbs_get(m_engine, encodedPath.constData(), dims))
       return;                         /* data() serves it from the cache */
-   if (m_pendingRows.contains(path))
-      return;
    m_pendingRows.insert(path, QPersistentModelIndex(index));
-   companion_thumbs_request(m_engine, path.toUtf8().constData(),
-         VIDEO_SCALE_PACK(m_thumbSize, m_thumbSize), 0, true, 0x00000000u);
+   companion_thumbs_request(m_engine, encodedPath.constData(), dims, 0,
+         true, 0x00000000u);
    if (!m_pollTimer.isActive())
       m_pollTimer.start();
 }
@@ -10621,8 +10620,7 @@ QPixmap *PlaylistModel::pixmapFor(const QString &path, unsigned dims) const
 {
    int w       = (int)VIDEO_SCALE_W(dims);
    int h       = (int)VIDEO_SCALE_H(dims);
-   QString key = path + QLatin1Char('@') + QString::number(w)
-      + QLatin1Char('x') + QString::number(h);
+   const ThumbnailKey key(path, dims);
    QPixmap *pm = m_cache.object(key);
    const uint32_t *bits;
    if (pm)
