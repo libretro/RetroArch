@@ -7,6 +7,8 @@ REPO_ROOT := ../../..
 LRC       := $(REPO_ROOT)/libretro-common
 SOURCES   := drm_vkms_live_test.c \
              $(LRC)/compat/compat_strl.c \
+             $(LRC)/file/retro_dirent.c \
+             $(LRC)/vfs/vfs_implementation.c \
              $(LRC)/string/stdstring.c \
              $(LRC)/encodings/encoding_utf.c \
              $(REPO_ROOT)/gfx/video_views.c \
@@ -37,7 +39,7 @@ all: $(TARGET) $(VBLANK) $(CLIENT)
 $(CLIENT): drm_client_vblank_live_test.c $(REPO_ROOT)/gfx/common/drm_vblank.h
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS)
 $(TARGET): $(SOURCES) $(REPO_ROOT)/gfx/drivers/drm_gfx.c $(REPO_ROOT)/gfx/common/drm_common.c
-	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDFLAGS)
+	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -o $@ $(SOURCES) -Wl,--gc-sections $(LDFLAGS)
 $(VBLANK): $(VBLANK_SOURCES)
 	$(CC) $(CFLAGS) -DHAVE_KMS -o $@ $(VBLANK_SOURCES) $(LDFLAGS)
 check: fetch-check $(TARGET) $(VBLANK) $(CLIENT)

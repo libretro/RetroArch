@@ -88,36 +88,31 @@ int font_renderer_create_default(const font_renderer_driver_t **drv,
    return 1;
 }
 
-/* /dev/dri: a card with no display, a render node, a card with one */
-static const char *dri_names[3] = { "/dev/dri/card0", "/dev/dri/renderD128",
-   "/dev/dri/card1" };
-struct string_list *dir_list_new(const char *dir, const char *ext,
-      bool a, bool b, bool c, bool d)
+/* Probe past a card with no display, a render node and a directory. */
+struct RDIR { unsigned pos; };
+static const char *dri_names[] = { "card0", "renderD128", "card-dir", "card1", "card2" };
+static unsigned dri_reads, dri_closes;
+struct RDIR *retro_opendir_include_hidden(const char *dir, bool hidden)
 {
-   unsigned i;
-   struct string_list *l = (struct string_list*)calloc(1, sizeof(*l));
-   (void)dir; (void)ext; (void)a; (void)b; (void)c; (void)d;
-   l->elems = (struct string_list_elem*)calloc(3, sizeof(*l->elems));
-   for (i = 0; i < 3; i++)
-      l->elems[i].data = strdup(dri_names[i]);
-   l->size = l->cap = 3;
-   return l;
+   static struct RDIR listing;
+   listing.pos = 0;
+   return hidden && !strcmp(dir, "/dev/dri") ? &listing : NULL;
 }
-void dir_list_free(struct string_list *l)
+int retro_readdir(struct RDIR *dir)
 {
-   unsigned i;
-   if (!l)
-      return;
-   for (i = 0; i < l->size; i++)
-      free(l->elems[i].data);
-   free(l->elems);
-   free(l);
+   dri_reads++;
+   return dir->pos++ < ARRAY_SIZE(dri_names);
 }
-const char *path_basename_nocompression(const char *path)
+const char *retro_dirent_get_name(struct RDIR *dir)
 {
-   const char *s = strrchr(path, '/');
-   return s ? s + 1 : path;
+   return dri_names[dir->pos - 1];
 }
+bool retro_dirent_is_dir(struct RDIR *dir, const char *unused)
+{
+   (void)unused;
+   return dir->pos == 3;
+}
+void retro_closedir(struct RDIR *dir) { (void)dir; dri_closes++; }
 
 /* ---- the fake kernel ------------------------------------------------- */
 
@@ -800,6 +795,7 @@ int main(void)
     * opened, the console's mode kept and a blank frame under the planes */
    info.rgb32 = true;
    v = (struct drm_video*)drm_init(&info);
+   CHECK(dri_reads == 4 && dri_closes == 1, "stop the directory walk at the selected card");
    CHECK(v && drm.fd == FAKE_FD && fds_open == 1,
          "the card with a display is the one kept (%d open)", fds_open);
    CHECK(v && drm.mode.hdisplay == 1920 && crtc_mode.hdisplay == 1920

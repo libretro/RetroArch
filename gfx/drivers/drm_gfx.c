@@ -27,8 +27,7 @@
 
 #include <compat/strl.h>
 #include <retro_miscellaneous.h>
-#include <file/file_path.h>
-#include <lists/dir_list.h>
+#include <retro_dirent.h>
 #include <retro_atomic.h>
 #include <string/stdstring.h>
 #include <encodings/utf.h>
@@ -1608,31 +1607,48 @@ static bool drm_set_mode(const drmModeModeInfo *mode)
    return true;
 }
 
+static bool drm_open_display_card(unsigned monitor)
+{
+   static const char prefix[] = "/dev/dri/";
+   struct RDIR *dir = retro_opendir_include_hidden("/dev/dri", true);
+   char path[PATH_MAX_LENGTH];
+   bool found = false;
+   if (!dir)
+      return false;
+   memcpy(path, prefix, sizeof(prefix) - 1);
+   while (retro_readdir(dir))
+   {
+      const char *name = retro_dirent_get_name(dir);
+      size_t room = sizeof(path) - (sizeof(prefix) - 1);
+      if (!name || !strstr(name, "card") || retro_dirent_is_dir(dir, NULL))
+         continue;
+      if (strlcpy(path + sizeof(prefix) - 1, name, room) >= room)
+         continue;
+      if (init_drm_card(path, monitor))
+      {
+         RARCH_LOG("[DRM] Using %s%s.\n", path,
+               drm.atomic ? "" : ", without atomic commits");
+         found = true;
+         break;
+      }
+   }
+   retro_closedir(dir);
+   return found;
+}
+
 /* The first card with a display for the monitor index, at the size a
  * fullscreen video asks for, else the mode it runs, else its first */
 static bool init_drm(const video_info_t *video)
 {
-   size_t i;
    drmModeModeInfo custom;
    settings_t *settings     = config_get_ptr();
    unsigned monitor         = settings ? settings->uints.video_monitor_index : 0;
    const drmModeModeInfo *m = NULL;
-   struct string_list *cards = dir_list_new("/dev/dri", NULL, false, true,
-         false, false);
-
-   for (i = 0; cards && i < cards->size; i++)
-      if (     strstr(path_basename_nocompression(cards->elems[i].data), "card")
-            && init_drm_card(cards->elems[i].data, monitor))
-         break;
-   if (!cards || i == cards->size)
+   if (!drm_open_display_card(monitor))
    {
-      dir_list_free(cards);
       RARCH_ERR("[DRM] No card drives a display with a plane for frames.\n");
       return false;
    }
-   RARCH_LOG("[DRM] Using %s%s.\n", cards->elems[i].data,
-         drm.atomic ? "" : ", without atomic commits");
-   dir_list_free(cards);
 
    /* The CRT switch's mode, then HDMI timings, then a fullscreen size,
     * then the console's */

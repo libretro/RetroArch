@@ -62,48 +62,6 @@ int font_renderer_create_default(const font_renderer_driver_t **drv,
    return 0;
 }
 
-/* /dev/dri as it is */
-struct string_list *dir_list_new(const char *dir, const char *ext,
-      bool a, bool b, bool c, bool d)
-{
-   DIR *dp;
-   struct dirent *e;
-   struct string_list *l = (struct string_list*)calloc(1, sizeof(*l));
-   (void)ext; (void)a; (void)b; (void)c; (void)d;
-   if (!l || !(dp = opendir(dir)))
-   {
-      free(l);
-      return NULL;
-   }
-   l->elems = (struct string_list_elem*)calloc(64, sizeof(*l->elems));
-   while ((e = readdir(dp)) && l->size < 64)
-   {
-      char p[300];
-      if (e->d_name[0] == '.')
-         continue;
-      snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
-      l->elems[l->size++].data = strdup(p);
-   }
-   closedir(dp);
-   l->cap = 64;
-   return l;
-}
-void dir_list_free(struct string_list *l)
-{
-   unsigned i;
-   if (!l)
-      return;
-   for (i = 0; i < l->size; i++)
-      free(l->elems[i].data);
-   free(l->elems);
-   free(l);
-}
-const char *path_basename_nocompression(const char *path)
-{
-   const char *s = strrchr(path, '/');
-   return s ? s + 1 : path;
-}
-
 /* ---- the screen, read back through writeback ------------------------- */
 
 static unsigned failures;
