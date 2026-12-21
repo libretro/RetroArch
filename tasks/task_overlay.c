@@ -49,6 +49,7 @@ typedef struct
    overlay_anim_src_t anim;
    bool ok;
    bool taken;
+   bool archive_member;
 } overlay_predecoded_t;
 
 typedef struct overlay_loader overlay_loader_t;
@@ -354,9 +355,19 @@ static void task_overlay_predecode_one(unsigned i, void *ud)
    int png_probe = -1;
    char full_path[PATH_MAX_LENGTH];
 
-   item->ok = overlay_resolve_path(full_path, loader->overlay_path,
-         elem->data, sizeof(full_path))
-      && task_overlay_decode(&item->img, full_path, &loader->req,
+   if (!overlay_resolve_path(full_path, loader->overlay_path,
+            elem->data, sizeof(full_path)))
+      return;
+#ifdef HAVE_COMPRESSION
+   /* A loose config can name an archived image. Leave extraction to
+    * the archive reader on the loader thread. */
+   if (path_get_archive_delim(full_path))
+   {
+      item->archive_member = true;
+      return;
+   }
+#endif
+   item->ok = task_overlay_decode(&item->img, full_path, &loader->req,
          &png_probe, (loader->flags & OVERLAY_LOADER_NO_ANIM)
                ? NULL : &item->anim);
 }
@@ -448,6 +459,7 @@ static bool task_overlay_take_predecoded(overlay_loader_t *loader,
       overlay_anim_src_t *anim)
 {
    overlay_predecoded_t *item;
+   bool handled;
    int idx;
    if (!loader->predecoded
          || !(idx = string_list_find_elem(loader->predecoded, rel_path)))
@@ -456,6 +468,7 @@ static bool task_overlay_take_predecoded(overlay_loader_t *loader,
    if (item->taken)
       return false;
    item->taken = true;
+   handled = !item->archive_member;
    if (item->ok)
    {
       *image     = item->img;
@@ -466,7 +479,7 @@ static bool task_overlay_take_predecoded(overlay_loader_t *loader,
    /* Release the batch as soon as the last result changes hands. */
    if (--loader->remaining == 0)
       task_overlay_predecoded_free(loader);
-   return true;
+   return handled;
 }
 
 static void task_overlay_image_done(struct overlay *overlay)
@@ -491,10 +504,6 @@ static bool task_overlay_load_image_texture(
       char full_path[PATH_MAX_LENGTH];
       int png_probe = -1;
 
-      if (!overlay_resolve_path(full_path, loader->overlay_path,
-               rel_path, sizeof(full_path)))
-         return false;
-
       anim.data = NULL;
       anim.len  = 0;
 
@@ -504,8 +513,16 @@ static bool task_overlay_load_image_texture(
        * else comes back eight. */
       image->pix10         = loader->req.want_10bit;
 
+      if (task_overlay_take_predecoded(loader, rel_path, image, &anim))
+      {
+         if (!image->pixels && !image->compressed)
+            return false;
+      }
+      else if (!overlay_resolve_path(full_path, loader->overlay_path,
+                  rel_path, sizeof(full_path)))
+         return false;
 #ifdef HAVE_COMPRESSION
-      if (path_get_archive_delim(full_path))
+      else if (path_get_archive_delim(full_path))
       {
          void *buf       = NULL;
          int64_t buf_len = 0;
@@ -556,21 +573,10 @@ static bool task_overlay_load_image_texture(
          }
          free(buf);
       }
-      else
 #endif
-      {
-         image_texture_request_t req = loader->req;
-         /* A predecoded image that failed is as failed as a decode
-          * here: an empty image */
-         if (task_overlay_take_predecoded(loader, rel_path, image, &anim))
-         {
-            if (!image->pixels && !image->compressed)
-               return false;
-         }
-         else if (!task_overlay_decode(image, full_path, &req, &png_probe,
-                  (loader->flags & OVERLAY_LOADER_NO_ANIM) ? NULL : &anim))
-            return false;
-      }
+      else if (!task_overlay_decode(image, full_path, &loader->req, &png_probe,
+               (loader->flags & OVERLAY_LOADER_NO_ANIM) ? NULL : &anim))
+         return false;
 
       attr.p = (void*)image;
       if (!string_list_append(loader->image_list, rel_path, attr))
