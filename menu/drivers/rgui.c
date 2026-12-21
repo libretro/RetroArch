@@ -4818,6 +4818,12 @@ static void rgui_prepare_colors(
 
 /* rgui_blit_line() */
 
+/* Prefer a bit scan when compat_ctz uses a compiler intrinsic. Keep
+ * the five-column tables for targets with a software scan. */
+#if (defined(__GNUC__) && !defined(RARCH_CONSOLE)) || \
+      (defined(_MSC_VER) && _MSC_VER >= 1400 && !defined(_XBOX) && !defined(__WINRT__))
+#define RGUI_GLYPH_CTZ
+#else
 /* A blit walks only the pixels a glyph has: each row mask
  * (bitmapfont_lut_t.rows) is taken 5 columns at a time, and these
  * give the set columns of each 5-bit run, in ascending order, so
@@ -4862,6 +4868,8 @@ static const uint8_t rgui_glyph_run_cols[32][5] = {
    {0, 1, 2, 3, 4}
 };
 
+#endif
+
 static INLINE void rgui_blit_glyph(uint16_t *dst, unsigned stride,
       const uint16_t *rows, unsigned height, uint16_t color)
 {
@@ -4870,6 +4878,13 @@ static INLINE void rgui_blit_glyph(uint16_t *dst, unsigned stride,
    for (j = 0; j < height; j++, dst += stride)
    {
       unsigned mask = rows[j];
+#ifdef RGUI_GLYPH_CTZ
+      while (mask)
+      {
+         dst[compat_ctz(mask)] = color;
+         mask &= mask - 1;
+      }
+#else
       uint16_t *run = dst;
 
       for (; mask; mask >>= 5, run += 5)
@@ -4881,6 +4896,7 @@ static INLINE void rgui_blit_glyph(uint16_t *dst, unsigned stride,
          for (k = 0; k < count; k++)
             run[cols[k]] = color;
       }
+#endif
    }
 }
 
@@ -4893,6 +4909,18 @@ static INLINE void rgui_blit_glyph_shadow(uint16_t *dst, unsigned stride,
    for (j = 0; j < height; j++, dst += stride)
    {
       unsigned mask = rows[j];
+#ifdef RGUI_GLYPH_CTZ
+      /* Ascending columns let foreground pixels overwrite right shadows. */
+      while (mask)
+      {
+         uint16_t *pixel = dst + compat_ctz(mask);
+         pixel[0] = color_buf[0];
+         pixel[1] = color_buf[1];
+         pixel[stride] = shadow_color_buf[0];
+         pixel[stride + 1] = shadow_color_buf[1];
+         mask &= mask - 1;
+      }
+#else
       uint16_t *run = dst;
 
       for (; mask; mask >>= 5, run += 5)
@@ -4913,8 +4941,11 @@ static INLINE void rgui_blit_glyph_shadow(uint16_t *dst, unsigned stride,
             memcpy(frame_buf_ptr, shadow_color_buf, 2 * sizeof(uint16_t));
          }
       }
+#endif
    }
 }
+
+#undef RGUI_GLYPH_CTZ
 
 static void rgui_blit_line_regular(
       rgui_t *rgui,
