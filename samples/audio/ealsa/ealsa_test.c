@@ -21,6 +21,7 @@
 #define ealsa_close(fd)             ealsa_mock_close((fd))
 #define ealsa_poll(fds, n, timeout) ealsa_mock_poll((void*)(fds), (n), (timeout))
 
+#include "../../../configuration.h"
 #include "../../../audio/drivers/alsa.c"
 
 static unsigned failures = 0;
@@ -96,6 +97,8 @@ int main(void)
    ealsa_mock_caps_t c;
    size_t i;
 
+   config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_FLOAT;
+
    printf("embedded alsa:\n");
 
    CHECK(alsa_ready_timeout_ms(UINT64_MAX, 48000, 20, 200) == 200,
@@ -127,6 +130,16 @@ int main(void)
          "large rate-latency product wrapped during negotiation");
    if (h)
       drv->free(h);
+
+   caps_default(&c);
+   ealsa_mock_reset(&c);
+   config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_INT16;
+   h = drv->init("0,0", 48000, 64, &new_rate);
+   CHECK(h && !drv->use_float(h) && ealsa_mock_format() == EALSA_FMT_S16_LE,
+         "explicit Int16 request did not open an S16 PCM");
+   if (h)
+      drv->free(h);
+   config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_FLOAT;
 
    printf("   a cooperative card: the asked-for rate, float, stereo\n");
    caps_default(&c);

@@ -27,6 +27,7 @@ static int mock_poll(void *fds, unsigned n, int timeout);
 #define ealsa_close(fd)             mock_close((fd))
 #define ealsa_poll(fds, n, timeout) mock_poll((void*)(fds), (n), (timeout))
 
+#include "../../../configuration.h"
 #include "../../../audio/drivers/alsa.c"
 
 static unsigned failures = 0;
@@ -193,6 +194,8 @@ int main(void)
    void *h;
    unsigned new_rate;
    size_t i;
+
+   config_get_ptr()->uints.audio_format_negotiation = AUDIO_FORMAT_NEGOTIATION_FLOAT;
 
    printf("embedded alsa:\n");
 

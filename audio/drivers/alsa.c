@@ -1781,6 +1781,7 @@ audio_driver_t audio_alsa = {
 #include <retro_endianness.h>
 #include <retro_miscellaneous.h>
 
+#include "../../configuration.h"
 #include "../audio_upmix.h"
 
 /* The kernel's PCM ABI, spelled out rather than included.
@@ -2058,7 +2059,8 @@ static bool ealsa_probe(int fd, int format, unsigned channels, unsigned rate)
 /* Format support may change with the channel count. */
 static bool ealsa_choose_format(int fd, unsigned channels, unsigned rate, int *format)
 {
-   if (ealsa_probe(fd, EALSA_FORMAT_FLOAT, channels, rate))
+   if (config_get_ptr()->uints.audio_format_negotiation != AUDIO_FORMAT_NEGOTIATION_INT16
+         && ealsa_probe(fd, EALSA_FORMAT_FLOAT, channels, rate))
       *format = EALSA_FORMAT_FLOAT;
    else if (ealsa_probe(fd, EALSA_FORMAT_S16, channels, rate))
       *format = EALSA_FORMAT_S16;
