@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
+#include <wchar.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windowsx.h>
 
@@ -524,19 +525,21 @@ static void dinput_joypad_poll(void)
 void dinput_pad_copy_names(struct dinput_joypad_data *pad,
       const DIDEVICEINSTANCE *inst)
 {
-   /* Both names are bounded by the fixed arrays in DIDEVICEINSTANCE.
-    * Include each terminator when placing them in the same allocation. */
+   /* The callback owns the source strings. Keep one copy of each
+    * distinct name in the pad's allocation. */
    char *names;
 #ifdef UNICODE
+   bool same_name = wcscmp(inst->tszProductName, inst->tszInstanceName) == 0;
    int product_len = WideCharToMultiByte(CP_UTF8, 0, inst->tszProductName,
          -1, NULL, 0, NULL, NULL);
-   int instance_len = WideCharToMultiByte(CP_UTF8, 0, inst->tszInstanceName,
-         -1, NULL, 0, NULL, NULL);
-   if (!product_len || !instance_len)
+   int instance_len = same_name ? 0 : WideCharToMultiByte(CP_UTF8, 0,
+         inst->tszInstanceName, -1, NULL, 0, NULL, NULL);
+   if (!product_len || (!same_name && !instance_len))
       return;
 #else
+   bool same_name = strcmp(inst->tszProductName, inst->tszInstanceName) == 0;
    size_t product_len  = strlen(inst->tszProductName) + 1;
-   size_t instance_len = strlen(inst->tszInstanceName) + 1;
+   size_t instance_len = same_name ? 0 : strlen(inst->tszInstanceName) + 1;
 #endif
 
    if (!(names = (char*)malloc(product_len + instance_len)))
@@ -544,18 +547,19 @@ void dinput_pad_copy_names(struct dinput_joypad_data *pad,
 #ifdef UNICODE
    if (   !WideCharToMultiByte(CP_UTF8, 0, inst->tszProductName,
                -1, names, product_len, NULL, NULL)
-       || !WideCharToMultiByte(CP_UTF8, 0, inst->tszInstanceName,
-               -1, names + product_len, instance_len, NULL, NULL))
+       || (!same_name && !WideCharToMultiByte(CP_UTF8, 0, inst->tszInstanceName,
+               -1, names + product_len, instance_len, NULL, NULL)))
    {
       free(names);
       return;
    }
 #else
    memcpy(names, inst->tszProductName, product_len);
-   memcpy(names + product_len, inst->tszInstanceName, instance_len);
+   if (!same_name)
+      memcpy(names + product_len, inst->tszInstanceName, instance_len);
 #endif
    pad->joy_name          = names;
-   pad->joy_friendly_name = names + product_len;
+   pad->joy_friendly_name = same_name ? names : names + product_len;
 }
 
 static BOOL CALLBACK enum_joypad_cb(const DIDEVICEINSTANCE *inst, void *p)

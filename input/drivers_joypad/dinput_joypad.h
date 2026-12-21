@@ -67,7 +67,7 @@ struct dinput_joypad_data
    /* joy_state as the poll left it, lent to the readers
     * (input_pad_view.h): 128 buttons, eight axes, four hats */
    input_pad_view_t     view;
-   /* joy_name owns both strings. joy_friendly_name points inside it. */
+   /* joy_name owns the allocation. Equal names share the same pointer. */
    char                *joy_name;
    char                *joy_friendly_name;
    int32_t              vid;
