@@ -355,6 +355,8 @@ static void lane_multiple_files(void)
          deposit_count);
    if (deposit_count == 2)
    {
+      CHECK(!strcmp(deposits[0].path, p1) && !strcmp(deposits[1].path, p2),
+            "deposited paths differ");
       CHECK(deposits[0].size == 6u * 1024u * 1024u
             && deposits[1].size == 5u * 1024u * 1024u,
             "deposited sizes are wrong (%u, %u)",
@@ -536,6 +538,9 @@ static void lane_progress_callback(void)
       return;
    }
 
+   /* The queue owns a snapshot before the first handler invocation. */
+   path[0] = '\0';
+   paths[0] = NULL;
    while (queue_busy() && ticks < 100000)
    {
       task_queue_check();
@@ -711,6 +716,14 @@ int main(void)
    {
       fprintf(stderr, "fixture mkdir failed\n");
       return 1;
+   }
+
+   {
+      const char *invalid[] = { "first.bin", NULL };
+      CHECK(!task_push_content_prefetch(invalid, (size_t)-1, on_deposit,
+            on_done, NULL), "oversized item count accepted");
+      CHECK(!task_push_content_prefetch(invalid, 2, on_deposit,
+            on_done, NULL), "null path accepted");
    }
 
    lane_contents_and_budget();

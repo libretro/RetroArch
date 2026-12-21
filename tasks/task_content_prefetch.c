@@ -20,6 +20,8 @@
  * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -43,7 +45,7 @@
 
 struct content_prefetch_item
 {
-   char *path;
+   const char *path;
    size_t total;                       /* bytes this item will yield */
    size_t done;                        /* bytes it has yielded       */
    data_transfer_t *dt;
@@ -329,10 +331,58 @@ static void content_prefetch_cleanup(retro_task_t *task)
    {
       content_prefetch_item_close(&st->items[i]);
       free(st->items[i].out);          /* not handed off, if any */
-      free(st->items[i].path);
    }
-   free(st->items);
    free(st);
+}
+
+/* Use the compiler's item alignment without a flexible array member.
+ * Only the state, item records and path snapshots share the allocation.
+ * The deposit callback takes ownership of each completed buffer. */
+struct content_prefetch_layout
+{
+   struct content_prefetch_state state;
+   struct content_prefetch_item first;
+};
+
+static struct content_prefetch_state *content_prefetch_alloc(
+      const char **paths, size_t count)
+{
+   struct content_prefetch_state *st;
+   size_t offset = offsetof(struct content_prefetch_layout, first);
+   size_t records, total, i;
+   char *dst;
+
+   if (count > (SIZE_MAX - offset) / sizeof(*st->items))
+      return NULL;
+   records = offset + count * sizeof(*st->items);
+   total   = records;
+   for (i = 0; i < count; i++)
+   {
+      size_t len;
+      if (!paths[i])
+         return NULL;
+      len = strlen(paths[i]);
+      if (len >= SIZE_MAX - total)
+         return NULL;
+      total += len + 1;
+   }
+
+   if (!(st = (struct content_prefetch_state*)malloc(total)))
+      return NULL;
+   memset(st, 0, records);
+   st->items = (struct content_prefetch_item*)((char*)st + offset);
+   st->count = count;
+   dst       = (char*)st + records;
+   for (i = 0; i < count; i++)
+   {
+      /* The remaining size is exact for the common single-file load. */
+      size_t bytes = i + 1 == count ? total - records : strlen(paths[i]) + 1;
+      st->items[i].path = dst;
+      memcpy(dst, paths[i], bytes);
+      dst     += bytes;
+      records += bytes;
+   }
+   return st;
 }
 
 bool task_push_content_prefetch(const char **paths, size_t count,
@@ -348,24 +398,17 @@ bool task_push_content_prefetch_progress(const char **paths,
       content_prefetch_done_t done,
       content_prefetch_progress_t progress, void *ud)
 {
-   struct content_prefetch_state *st = NULL;
-   retro_task_t *t                   = NULL;
-   size_t i;
+   struct content_prefetch_state *st;
+   retro_task_t *t;
 
    if (!paths || !count || !deposit)
       return false;
-   if (!(t = task_init()))
+   if (!(st = content_prefetch_alloc(paths, count)))
       return false;
-   if (!(st = (struct content_prefetch_state*)calloc(1, sizeof(*st))))
-      goto error;
-   if (!(st->items = (struct content_prefetch_item*)
-         calloc(count, sizeof(*st->items))))
-      goto error;
-   for (i = 0; i < count; i++)
+   if (!(t = task_init()))
    {
-      if (!(st->items[i].path = strdup(paths[i])))
-         goto error;
-      st->count++;
+      free(st);
+      return false;
    }
    /* -1 so the first real value - including a 0%% at the start of a
     * large read - is reported rather than matching the initial. */
@@ -387,15 +430,4 @@ bool task_push_content_prefetch_progress(const char **paths,
       t->progress_cb = content_prefetch_task_progress;
    task_queue_push(t);
    return true;
-
-error:
-   if (st)
-   {
-      for (i = 0; i < st->count; i++)
-         free(st->items[i].path);
-      free(st->items);
-      free(st);
-   }
-   free(t);
-   return false;
 }
