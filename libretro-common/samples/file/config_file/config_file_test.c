@@ -2907,6 +2907,40 @@ static void test_stream_small_batches(void)
    free(value);
 }
 
+static void test_stream_full_string_block(void)
+{
+   char text[255];
+   config_file_stream_t *stream = config_file_stream_new(NULL);
+   config_file_t *cfg;
+   struct config_entry_list *entry;
+   char *taken;
+   /* The first packet fits alongside its strings. The second needs
+    * a window. All three values must fit one string block. */
+   memset(text, 'x', sizeof(text));
+   memcpy(text, "a = ", 4);
+   text[254] = '\n';
+   if (!stream || !config_file_stream_push(stream, text, sizeof(text)))
+      abort();
+   text[0] = 'b';
+   text[4] = 'y';
+   if (!config_file_stream_push(stream, text, sizeof(text))
+         || !config_file_stream_push(stream, "c = 3\n", 6))
+      abort();
+   memset(text, 0, sizeof(text));
+   cfg = config_file_stream_finish(stream);
+   if (!cfg || !cfg->owned_bufs || cfg->owned_bufs->next
+         || !(entry = config_get_entry(cfg, "a"))
+         || strspn(entry->value, "x") != 250
+         || !(entry = config_get_entry(cfg, "c"))
+         || strcmp(entry->value, "3"))
+      abort();
+   taken = config_take_string(cfg, "b");
+   config_file_free(cfg);
+   if (!taken || taken[0] != 'y' || strspn(taken + 1, "x") != 249)
+      abort();
+   free(taken);
+}
+
 static void test_stream_batch_regrowth(void)
 {
    char text[1900];
@@ -3544,6 +3578,7 @@ int main(void)
    test_stream_slice_boundary();
    test_stream_split_line();
    test_stream_small_batches();
+   test_stream_full_string_block();
    test_stream_batch_regrowth();
    test_stream_repeated_batch();
    test_stream_string_reservation();

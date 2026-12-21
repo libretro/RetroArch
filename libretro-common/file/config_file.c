@@ -1979,22 +1979,8 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
 static void config_file_reserve_suffix(config_file_t *conf,
       const char *tail, size_t left, size_t count, bool whole_packet);
 
-/* A complete small packet needs no persistent window. Keep this
- * buffer off the stack of larger pushes. MORE copies all surviving
- * strings before the batch goes out of scope. */
-#define CONFIG_FILE_SMALL_BATCH 256
-static CONFIG_FILE_NOINLINE bool config_file_stream_small_batch(
-      config_file_stream_t *stream, const char *src, size_t len)
-{
-   char batch[CONFIG_FILE_SMALL_BATCH];
-   memcpy(batch, src, len);
-   batch[len] = '\0';
-   if (config_file_parse_buffer(stream->conf, batch, 0, NULL,
-            CONFIG_FILE_PARSE_MORE
-            | (len < 128 ? CONFIG_FILE_PARSE_SHORT : 0)) != 0)
-      stream->oom = true;
-   return !stream->oom;
-}
+#define CONFIG_FILE_FIRST_STRING_BLOCK 512
+static char *config_stream_scratch(config_file_t *conf, size_t len);
 
 bool config_file_stream_push(config_file_stream_t *stream,
       const void *data, size_t len)
@@ -2028,8 +2014,22 @@ bool config_file_stream_push(config_file_stream_t *stream,
       }
    }
 
-   if (len < CONFIG_FILE_SMALL_BATCH && !stream->win && src[len - 1] == '\n')
-      return config_file_stream_small_batch(stream, src, len);
+   if (len < CONFIG_FILE_FIRST_STRING_BLOCK / 2 && !stream->win
+         && src[len - 1] == '\n'
+         && *src != '#' && memchr(src, '=', len))
+   {
+      char *batch = config_stream_scratch(stream->conf, len);
+      if (batch)
+      {
+         memcpy(batch, src, len);
+         batch[len] = '\0';
+         if (config_file_parse_buffer(stream->conf, batch, 0, NULL,
+                  CONFIG_FILE_PARSE_MORE
+                  | (len < 128 ? CONFIG_FILE_PARSE_SHORT : 0)) != 0)
+            stream->oom = true;
+         return !stream->oom;
+      }
+   }
 
    while (len)
    {
@@ -2763,6 +2763,28 @@ static char *config_string_block_alloc(config_file_t *conf,
    return (char*)(block + 1) + block->remaining;
 }
 
+/* Copy complete lines into the low end of the string block.
+ * Strings grow down from the high end. Each setting replaces at
+ * least an equals sign and newline with two terminators, so len
+ * bytes suffice for all strings. Keep the two regions disjoint,
+ * including the extra NUL on the input. */
+static char *config_stream_scratch(config_file_t *conf, size_t len)
+{
+   struct config_file_owned_buf *head = conf->owned_bufs;
+   if (!head)
+   {
+      char *end = config_string_block_alloc(conf, CONFIG_FILE_FIRST_STRING_BLOCK, 0);
+      return end ? end - CONFIG_FILE_FIRST_STRING_BLOCK : NULL;
+   }
+   if (!head->data)
+   {
+      struct config_string_block *block = (struct config_string_block*)head;
+      if (block->remaining > 2 * len)
+         return (char*)(block + 1);
+   }
+   return NULL;
+}
+
 static void config_file_reserve_suffix(config_file_t *conf,
       const char *tail, size_t left, size_t count, bool whole_packet)
 {
@@ -2844,7 +2866,7 @@ static CONFIG_FILE_NOINLINE char *config_string_block_new(
       config_file_t *conf, size_t need, const char *tail,
       struct config_string_block *block)
 {
-   size_t cap = block || need > 512 ? 4096 : 512;
+   size_t cap = block || need > 512 ? 4096 : CONFIG_FILE_FIRST_STRING_BLOCK;
    if (tail || need > 512)
       cap = config_string_capacity(conf, need, tail, cap);
    return config_string_block_alloc(conf, cap, need);
