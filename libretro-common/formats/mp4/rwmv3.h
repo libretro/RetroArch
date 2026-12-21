@@ -175,11 +175,11 @@ static unsigned rwmv_unary(rwmv_bits *b, unsigned max, unsigned stop)
    return n;
 }
 
-/* STRUCT_C, Annex J. Reject loop filtering, multiresolution, range
+/* STRUCT_C, Annex J. Reject multiresolution, range
  * reduction, sync markers, B pictures and explicit quantization. */
 static int rwmv_sequence(const uint8_t *seq)
 {
-   return !(seq[0] & 0xb0) && (seq[1] & 15) == 1 && !(seq[2] & 5) &&
+   return !(seq[0] & 0xb0) && (seq[1] & 7) == 1 && !(seq[2] & 5) &&
           (seq[3] & 0xfd) == 1 && (seq[2] & 48) != 48;
 }
 

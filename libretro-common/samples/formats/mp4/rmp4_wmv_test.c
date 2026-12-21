@@ -26,7 +26,16 @@ int main(void)
    static const uint8_t skip[]  = {0x24,0x54,0};
    /* Zero motion, Y0 coded with one positive residual at index zero. */
    static const uint8_t residual[] = {0x24,0x50,2,7,0xf0};
-   unsigned i;
+   static const uint8_t variable[] = {0x4e,0x39,0x1a,1};
+   /* Mixed motion, one skipped 4-MV macroblock. */
+   static const uint8_t mixed[] = {0x24,0x2a,0xa0,0};
+   /* Positive DC on the top half, left half or top-left quarter of Y0. */
+   static const uint8_t split[][6] = {
+      {0x24,0x50,1,3,0x7f,0xf0},
+      {0x24,0x50,1,3,0x5f,0xc0},
+      {0x24,0x50,1,3,0x15,0xf8}
+   };
+   unsigned i, j;
    const uint8_t *frame;
    uint8_t saved[384];
    rmp4_wmv *v = rmp4_wmv_open(16, 16, config, sizeof(config));
@@ -51,6 +60,27 @@ int main(void)
    for (i = 0; i < sizeof(saved); i++)
       if (frame[i] != saved[i] + (i < 128 && (i % 16) < 8))
          return 7;
+   rmp4_wmv_free(v);
+   /* The visible height ends halfway through the last macroblock. */
+   v = rmp4_wmv_open(16, 8, variable, sizeof(variable));
+   if (!v || decode(v, intra, sizeof(intra), &frame) != 1)
+      return 8;
+   memcpy(saved, frame, sizeof(saved));
+   if (decode(v, mixed, sizeof(mixed), &frame) != 1 ||
+       memcmp(saved, frame, sizeof(saved)))
+      return 9;
+   for (j = 0; j < 3; j++)
+   {
+      if (decode(v, split[j], sizeof(split[j]), &frame) != 1)
+         return 10;
+      for (i = 0; i < sizeof(saved); i++)
+      {
+         if (i / 16 < (j == 1 ? 8 : 4) && i % 16 < (j == 0 ? 8 : 4))
+            saved[i] += 2;
+         if (frame[i] != saved[i])
+            return 11;
+      }
+   }
    rmp4_wmv_free(v);
    puts("WMV3 I/P decoding and truncated picture recovery passed");
    return 0;

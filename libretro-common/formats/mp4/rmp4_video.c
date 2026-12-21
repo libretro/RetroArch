@@ -2953,7 +2953,7 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
 #ifdef HAVE_RWMV3
       case 9: /* Windows Media YV12 */
       {
-         size_t pixels = (size_t)s->width * s->height;
+         size_t pixels = (size_t)s->width * ((s->height + 15) & ~15u);
          const uint8_t *cr = s->wmv_frame + pixels;
          rmp4_blit_ctx_t c;
          RMP4_BLIT_CTX(c, s, dst, s->width, s->wmv_frame, cr + pixels / 4,

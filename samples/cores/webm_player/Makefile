@@ -47,8 +47,8 @@ else
 LDLIBS += -lwinmm
 endif
 ifeq ($(MP4),1)
-CFLAGS += -DHAVE_RMP4 -DHAVE_RH264 -DHAVE_RH265
-SOURCES += $(COMMON)/formats/mp4/rmp4.c \
+CFLAGS += -DHAVE_RMP4 -DHAVE_RWMV3 -DHAVE_RH264 -DHAVE_RH265
+SOURCES += $(COMMON)/formats/mp4/rmp4.c $(COMMON)/formats/mp4/rmp4_wmv.c \
  $(COMMON)/formats/mp4/rmp4_video.c
 endif
 ifeq ($(DTS),1)
