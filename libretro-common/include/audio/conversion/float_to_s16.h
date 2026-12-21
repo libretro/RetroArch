@@ -59,6 +59,11 @@ void convert_float_to_s16_init_simd(void);
 /* Narrow the left channel of interleaved stereo directly into mono. */
 void convert_float_to_s16_left(int16_t *dst, const float *in, size_t frames);
 
+/* Saturating sum of game PCM and separately saturated float samples.
+ * The game buffer may equal dst or be entirely separate. */
+void convert_float_to_s16_add_from(int16_t *dst, const int16_t *game,
+      const float *in, size_t samples);
+
 /* Saturate each converted sample to S16 before adding it to the
  * destination with a second saturation. */
 void convert_float_to_s16_add(int16_t *dst, const float *in, size_t samples);

@@ -7374,19 +7374,9 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
          if (synth_on && midi_driver_render_audio(audio_st->synth_buf,
                   rs_frames, (unsigned)audio_st->input))
          {
-            const int16_t *game = (const int16_t*)rs_in;
-            size_t s;
             if (!work)
                work = audio_st->input_data_int16;
-            for (s = 0; s < samples; s++)
-            {
-               int32_t v  = (int32_t)game[s]
-                         + audio_float_to_s16_sat(
-                              audio_st->synth_buf[s]);
-               if      (v >  32767) v =  32767;
-               else if (v < -32768) v = -32768;
-               work[s] = (int16_t)v;
-            }
+            convert_float_to_s16_add_from(work, rs_in, audio_st->synth_buf, samples);
             rs_in = work;
          }
 

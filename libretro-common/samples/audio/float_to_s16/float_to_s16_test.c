@@ -52,6 +52,7 @@ static void check(const float *in, size_t n, size_t out_off,
 {
    int16_t *base = (int16_t*)malloc((out_off + n + 1) * sizeof(*base));
    int16_t *out  = base + out_off;
+   int16_t *game = (int16_t*)malloc((n + 1) * sizeof(*game));
    size_t   i;
    unsigned bad = 0;
    out[n]       = 0x5A5A;
@@ -79,6 +80,20 @@ static void check(const float *in, size_t n, size_t out_off,
          printf("FAIL tier %d %s add [%u]: got %d want %d\n",
                tier, what, (unsigned)i, out[i], want);
    }
+   /* A borrowed game buffer must survive the mix, including the tail. */
+   for (i = 0; i < n; i++)
+      game[i + 1] = (int16_t)(i * 7919u);
+   convert_float_to_s16_add_from(out, game + 1, in, n);
+   for (i = 0; i < n; i++)
+   {
+      int16_t original = (int16_t)(i * 7919u);
+      int32_t sum = (int32_t)original + reference(in[i]);
+      int16_t want = sum > INT16_MAX ? INT16_MAX :
+            (sum < INT16_MIN ? INT16_MIN : (int16_t)sum);
+      if ((out[i] != want || game[i + 1] != original) && bad++ < 4)
+         printf("FAIL tier %d %s borrowed add [%u]\n", tier, what, (unsigned)i);
+   }
+   free(game);
    if (out[n] != 0x5A5A)
    {
       printf("FAIL tier %d %s n=%u: wrote past the end\n", tier, what,

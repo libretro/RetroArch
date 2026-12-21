@@ -99,13 +99,13 @@ static AUDIO_NEON_TARGET void float_to_s16_left_neon(int16_t *dst,
 }
 
 static AUDIO_NEON_TARGET void float_to_s16_add_neon(int16_t *dst,
-      const float *in, size_t count)
+      const int16_t *game, const float *in, size_t count)
 {
    size_t i;
    for (i = 0; i < count; i += 8)
    {
       int16x8_t pcm = float_to_s16_neon_eight(in + i);
-      vst1q_s16(dst + i, vqaddq_s16(vld1q_s16(dst + i), pcm));
+      vst1q_s16(dst + i, vqaddq_s16(vld1q_s16(game + i), pcm));
    }
 }
 #endif
@@ -214,7 +214,7 @@ int float_to_s16_tier_cap = -1;
 #define FLOAT_TO_S16_HAVE_AVX 1
 FLOAT_TO_S16_TARGET_AVX
 static void float_to_s16_avx(int16_t *dst, const float *in, size_t count,
-      bool add)
+      const int16_t *game)
 {
    size_t i;
    const __m256 sign = _mm256_castsi256_ps(_mm256_set1_epi32(INT32_MIN));
@@ -230,8 +230,8 @@ static void float_to_s16_avx(int16_t *dst, const float *in, size_t count,
       rounded = _mm256_cvttps_epi32(_mm256_max_ps(x, _mm256_set1_ps(-32768.0f)));
       pcm = _mm_packs_epi32(_mm256_castsi256_si128(rounded),
             _mm256_extractf128_si256(rounded, 1));
-      if (add)
-         pcm = _mm_adds_epi16(_mm_loadu_si128((const __m128i*)(dst + i)), pcm);
+      if (game)
+         pcm = _mm_adds_epi16(_mm_loadu_si128((const __m128i*)(game + i)), pcm);
       _mm_storeu_si128((__m128i*)(dst + i), pcm);
    }
    FLOAT_TO_S16_ZEROUPPER();
@@ -286,12 +286,13 @@ static size_t float_to_s16_avx2(int16_t *s, const float *in, size_t len)
 }
 
 FLOAT_TO_S16_TARGET_AVX2
-static void float_to_s16_add_avx2(int16_t *dst, const float *in, size_t len)
+static void float_to_s16_add_avx2(int16_t *dst,
+      const int16_t *game, const float *in, size_t len)
 {
    size_t i;
    for (i = 0; i < len; i += 16)
    {
-      __m256i base = _mm256_loadu_si256((const __m256i*)(dst + i));
+      __m256i base = _mm256_loadu_si256((const __m256i*)(game + i));
       __m256i pcm = float_to_s16_pair(in + i);
       _mm256_storeu_si256((__m256i*)(dst + i), _mm256_adds_epi16(base, pcm));
    }
@@ -329,12 +330,13 @@ static __m512i float_to_s16_vector(__m512 input)
 }
 
 FLOAT_TO_S16_TARGET_AVX512
-static void float_to_s16_add_avx512(int16_t *dst, const float *in, size_t len)
+static void float_to_s16_add_avx512(int16_t *dst,
+      const int16_t *game, const float *in, size_t len)
 {
    size_t i;
    for (i = 0; i < len; i += 16)
    {
-      __m256i base = _mm256_loadu_si256((const __m256i*)(dst + i));
+      __m256i base = _mm256_loadu_si256((const __m256i*)(game + i));
       __m512i pcm = float_to_s16_vector(_mm512_loadu_ps(in + i));
       __m256i sum = _mm256_adds_epi16(base, _mm512_cvtsepi32_epi16(pcm));
       _mm256_storeu_si256((__m256i*)(dst + i), sum);
@@ -557,7 +559,7 @@ AUDIO_SIMD_BASE void convert_float_to_s16(int16_t *s, const float *in, size_t le
    if (tier == 1 && len >= 32)
    {
       size_t done = len & ~(size_t)7;
-      float_to_s16_avx(s, in, done, false);
+      float_to_s16_avx(s, in, done, NULL);
       s   += done;
       in  += done;
       len -= done;
@@ -626,7 +628,11 @@ AUDIO_SIMD_BASE void convert_float_to_s16_left(int16_t *dst,
       dst[i] = float_to_s16_sample(in[2 * i]);
 }
 
-AUDIO_SIMD_BASE void convert_float_to_s16_add(int16_t *dst, const float *in, size_t len)
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static INLINE AUDIO_SIMD_BASE void float_to_s16_mix(int16_t *dst,
+      const int16_t *game, const float *in, size_t len)
 {
 #ifdef FLOAT_TO_S16_HAVE_WIDE
    int tier = float_to_s16_active_tier();
@@ -635,10 +641,13 @@ AUDIO_SIMD_BASE void convert_float_to_s16_add(int16_t *dst, const float *in, siz
    {
 #ifdef FLOAT_TO_S16_HAVE_AVX512
       if (tier == 3)
-         float_to_s16_add_avx512(dst, in, count);
+         float_to_s16_add_avx512(dst, game, in, count);
       else
 #endif
-         float_to_s16_add_avx2(dst, in, count);
+         float_to_s16_add_avx2(dst, game, in, count);
+      if (count == len)
+         return;
+      game += count;
       dst += count;
       in  += count;
       len -= count;
@@ -647,7 +656,10 @@ AUDIO_SIMD_BASE void convert_float_to_s16_add(int16_t *dst, const float *in, siz
    else if (tier == 1 && len >= 32)
    {
       count = len & ~(size_t)7;
-      float_to_s16_avx(dst, in, count, true);
+      float_to_s16_avx(dst, in, count, game);
+      if (count == len)
+         return;
+      game += count;
       dst += count;
       in  += count;
       len -= count;
@@ -657,9 +669,10 @@ AUDIO_SIMD_BASE void convert_float_to_s16_add(int16_t *dst, const float *in, siz
 #ifdef __SSE2__
    while (float_to_s16_base_simd && len >= 8)
    {
-      __m128i base = _mm_loadu_si128((const __m128i*)dst);
+      __m128i base = _mm_loadu_si128((const __m128i*)game);
       __m128i pcm  = float_to_s16_sse2_pair(in);
       _mm_storeu_si128((__m128i*)dst, _mm_adds_epi16(base, pcm));
+      game += 8;
       dst += 8;
       in  += 8;
       len -= 8;
@@ -668,20 +681,34 @@ AUDIO_SIMD_BASE void convert_float_to_s16_add(int16_t *dst, const float *in, siz
    if (float_to_s16_neon_enabled && len >= 8)
    {
       size_t count = len & ~(size_t)7;
-      float_to_s16_add_neon(dst, in, count);
+      float_to_s16_add_neon(dst, game, in, count);
+      if (count == len)
+         return;
+      game += count;
       dst += count;
       in  += count;
       len -= count;
    }
 #endif
-#if defined(__SSE2__) || defined(FLOAT_TO_S16_NEON_INTRINSICS)
    while (len)
    {
-      int32_t sum = (int32_t)*dst + float_to_s16_sample(*in++);
+      int32_t sum = (int32_t)*game++ + float_to_s16_sample(*in++);
       *dst++ = sum > INT16_MAX ? INT16_MAX :
             (sum < INT16_MIN ? INT16_MIN : (int16_t)sum);
       len--;
    }
+}
+
+AUDIO_SIMD_BASE void convert_float_to_s16_add_from(int16_t *dst,
+      const int16_t *game, const float *in, size_t len)
+{
+   float_to_s16_mix(dst, game, in, len);
+}
+
+AUDIO_SIMD_BASE void convert_float_to_s16_add(int16_t *dst, const float *in, size_t len)
+{
+#if defined(__SSE2__) || defined(FLOAT_TO_S16_NEON_INTRINSICS)
+   float_to_s16_mix(dst, dst, in, len);
 #else
    while (len)
    {
