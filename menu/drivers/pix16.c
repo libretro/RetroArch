@@ -4007,7 +4007,7 @@ static INLINE bool pix16_solid_cell(const uint32_t *src, unsigned stride, unsign
 /* A blank or undersized image is a cacheable miss. Only allocation
  * failure needs a retry. */
 static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
-      struct texture_image *ti, unsigned side)
+      struct texture_image *ti, unsigned side, bool native)
 {
    /* the sprite is averaged down inside the decoded image: block
     * (x, y) is stored at y * side + x, never past the first of its own
@@ -4023,31 +4023,39 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
    for (y = 0; y < side; y++)
       for (x = 0; x < side; x++)
       {
-         const uint32_t *src = ti->pixels + (size_t)y * bh * ti->width + x * bw;
+         uint32_t *dst = sprite + y * side + x;
          uint32_t pixel;
-         if (bw == bh && (bw == 1
-                  || (bw == 8 && pix16_solid_cell(src, ti->width, 8))
-                  || (bw == 4 && pix16_solid_cell(src, ti->width, 4))
-                  || (bw == 2 && pix16_solid_cell(src, ti->width, 2))))
-            pixel = (*src >> 24) < 110 ? 0 : *src | 0xff000000u;
+         /* Native drawings already contain transparent black or opaque
+          * ARGB at the target size. Borrow them directly for cropping. */
+         if (native)
+            pixel = *dst;
          else
          {
-            unsigned i, j;
-            uint32_t r = 0, g = 0, b = 0, a = 0;
-            for (j = 0; j < bh; j++)
-               for (i = 0; i < bw; i++)
-               {
-                  uint32_t c = src[j * ti->width + i];
-                  unsigned alpha = c >> 24;
-                  a += alpha;
-                  r += ((c >> 16) & 0xff) * alpha;
-                  g += ((c >>  8) & 0xff) * alpha;
-                  b += ( c        & 0xff) * alpha;
-               }
-            pixel = a < threshold ? 0 : 0xff000000u
-                  | ((r / a) << 16) | ((g / a) << 8) | (b / a);
+            const uint32_t *src = ti->pixels + (size_t)y * bh * ti->width + x * bw;
+            if (bw == bh && (bw == 1
+                     || (bw == 8 && pix16_solid_cell(src, ti->width, 8))
+                     || (bw == 4 && pix16_solid_cell(src, ti->width, 4))
+                     || (bw == 2 && pix16_solid_cell(src, ti->width, 2))))
+               pixel = (*src >> 24) < 110 ? 0 : *src | 0xff000000u;
+            else
+            {
+               unsigned i, j;
+               uint32_t r = 0, g = 0, b = 0, a = 0;
+               for (j = 0; j < bh; j++)
+                  for (i = 0; i < bw; i++)
+                  {
+                     uint32_t c = src[j * ti->width + i];
+                     unsigned alpha = c >> 24;
+                     a += alpha;
+                     r += ((c >> 16) & 0xff) * alpha;
+                     g += ((c >>  8) & 0xff) * alpha;
+                     b += ( c        & 0xff) * alpha;
+                  }
+               pixel = a < threshold ? 0 : 0xff000000u
+                     | ((r / a) << 16) | ((g / a) << 8) | (b / a);
+            }
+            *dst = pixel;
          }
-         sprite[y * side + x] = pixel;
          if (!pixel)
             continue;
          if (x < x0)
@@ -4153,7 +4161,7 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
          memset(&ti, 0, sizeof(ti));
          ti.width = ti.height = PIX16_DOT;
          ti.pixels = pixels;
-         if (!pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT))
+         if (!pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT, true))
          {
             free(art);
             return NULL;
@@ -4201,7 +4209,7 @@ static const struct pix16_art *pix16_art_load(pix16_t *pix,
    }
 
    if (playlist_base[0] != '@')
-      ok = pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT);
+      ok = pix16_art_from_dot_art(pix, art, &ti, PIX16_DOT, false);
    else
    {
       n          = (size_t)ti.width * ti.height;
@@ -4248,7 +4256,7 @@ cache:
          if (ti.pixels)
          {
             menu_system_icon_render(ti.pixels, platform, MENU_ART_SPRITE);
-            pix16_art_from_dot_art(pix, art, &ti, 64);
+            pix16_art_from_dot_art(pix, art, &ti, 64, false);
             free(ti.pixels);
          }
       }
