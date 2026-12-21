@@ -21464,9 +21464,9 @@ static bool menu_displaylist_ctl_internal(
                               val_d_row = menu_displaylist_lend_int(
                                     val_d + sizeof(val_d), setting->enum_idx);
 
-                              /* Plain ranges emit every step. Reserve their rows once
+                              /* Reserve direct decimal ranges up front
                                * and pool decimal strings that exceed the setting buffer. */
-                              if (!has_repr && info->list && i_max >= i_min)
+                              if (direct && info->list && i_max >= i_min)
                               {
                                  uint64_t rows = ((int64_t)i_max - i_min) / i_step + 1;
                                  if (rows > info->list->capacity && rows <= SIZE_MAX)
