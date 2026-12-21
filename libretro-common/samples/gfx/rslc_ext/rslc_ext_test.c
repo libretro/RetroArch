@@ -403,6 +403,41 @@ static const char fs_shadow_dx[] =
    "   col = vec4(a, b, c, d) + vec4(s, 0.0);\n"
    "}\n";
 
+/* What a renderer's generated stages ask of Direct3D bytecode beyond
+ * the samplers: the signed packs, a multisampled texture's count, and an
+ * input array indexed with a value */
+static const char fs_dx_more[] =
+   "#version 450\n"
+   "layout(set = 0, binding = 0) uniform sampler2DMS tex;\n"
+   "layout(push_constant) uniform push { uint which; };\n"
+   "layout(location = 0) in vec4 in_regs[4];\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   vec4 r1 = in_regs[which] + in_regs[1];\n"
+   "   vec4 a  = vec4(uintBitsToFloat(packSnorm4x8(r1))) + unpackSnorm4x8(floatBitsToUint(r1.x));\n"
+   "   vec2 b  = unpackSnorm2x16(packSnorm2x16(r1.xy));\n"
+   "   col = a + vec4(b, float(textureSamples(tex)), 1.0);\n"
+   "}\n";
+
+/* Six clip distances, in two registers, and a position made invariant
+ * after its declaration */
+static const char vs_dx_clip6[] =
+   "#version 450\n"
+   "layout(location = 0) in vec4 pos;\n"
+   "layout(location = 1) in vec4 planes[6];\n"
+   "invariant gl_Position;\n"
+   "void main()\n"
+   "{\n"
+   "   gl_Position = pos * 2.0 + pos;\n"
+   "   gl_ClipDistance[0] = dot(pos, planes[0]);\n"
+   "   gl_ClipDistance[1] = dot(pos, planes[1]);\n"
+   "   gl_ClipDistance[2] = dot(pos, planes[2]);\n"
+   "   gl_ClipDistance[3] = dot(pos, planes[3]);\n"
+   "   gl_ClipDistance[4] = dot(pos, planes[4]);\n"
+   "   gl_ClipDistance[5] = dot(pos, planes[5]);\n"
+   "}\n";
+
 /* A vertex stage that redeclares its gl_PerVertex and asks, through
  * GL_EXT_spirv_intrinsics, for round-to-even arithmetic */
 static const char vs_pervertex[] =
@@ -1471,7 +1506,13 @@ int main(int argc, char **argv)
          { "shadow_dx", fs_shadow_dx, RSLC_STAGE_FRAGMENT, 0 },
          { "fs_resolve_ms", fs_resolve_ms, RSLC_STAGE_FRAGMENT, 0 },
          { "member_offset", fs_member_offset, RSLC_STAGE_FRAGMENT, 0 },
-         { "stencil_export", fs_stencil_export, RSLC_STAGE_FRAGMENT, 0 }
+         { "stencil_export", fs_stencil_export, RSLC_STAGE_FRAGMENT, 0 },
+         /* a uniform block's last member of unstated length, the signed
+          * packs, textureSamples, an input array indexed with a value,
+          * six clip distances and an invariant position */
+         { "unsized_uniform", vs_unsized_uniform, RSLC_STAGE_VERTEX, 1 },
+         { "dx_more", fs_dx_more, RSLC_STAGE_FRAGMENT, 0 },
+         { "dx_clip6", vs_dx_clip6, RSLC_STAGE_VERTEX, 1 }
       };
       unsigned i;
       for (i = 0; i < sizeof(dx) / sizeof(dx[0]); i++)
@@ -1501,15 +1542,48 @@ int main(int argc, char **argv)
             {
                const uint32_t *t = r.spirv + shex / 4 + 2;
                uint32_t words = t[1], k = 2;
+               unsigned big_cb = 0, flags_seen = 0;
                while (k < words)
                {
                   uint32_t op = t[k] & 0x7ffu;
                   uint32_t len = op == 53 ? t[k + 1] : (t[k] >> 24) & 0x7fu;
                   CHECK(op != 4 && op != 44);
+                  /* dcl_constantbuffer cb[4096]: a block ending in an
+                   * array of unstated length */
+                  if (op == 89 && t[k + 3] == 4096)
+                     big_cb++;
+                  /* dcl_globalFlags: refactoring allowed (bit 11) unless
+                   * an output is invariant */
+                  if (op == 106)
+                  {
+                     flags_seen++;
+                     CHECK(!(t[k] & (1u << 11)) == (dx[i].src == vs_dx_clip6));
+                  }
                   if (!len)
                      break;
                   k += len;
                }
+               CHECK(flags_seen == 1);
+               CHECK(big_cb == (dx[i].src == vs_unsized_uniform ? 2u : 0u));
+            }
+            if (dx[i].src == vs_dx_clip6)
+            {
+               /* the output signature: SV_ClipDistance 0 with four
+                * components and 1 with two */
+               const uint32_t *sg = r.spirv + r.spirv[9] / 4 + 2;
+               uint32_t ne = sg[0], q;
+               unsigned clips = 0;
+               for (q = 0; q < ne; q++)
+               {
+                  const uint32_t *el = sg + 2 + q * 6;
+                  const char *nm = (const char*)sg + el[0];
+                  if (!strcmp(nm, "SV_ClipDistance"))
+                  {
+                     CHECK((el[1] == 0 && (el[5] & 0xffu) == 0xfu) || (el[1] == 1 && (el[5] & 0xffu) == 0x3u));
+                     clips++;
+                  }
+               }
+               CHECK(clips == 2);
             }
             {
                char file[64];
@@ -1550,6 +1624,8 @@ int main(int argc, char **argv)
          CHECK(!compile(fs_stencil_export, RSLC_DST_DXBC, 41, &o, &r, err, sizeof(err)));
          CHECK(strstr(err, "shader model 5") != NULL);
          CHECK(!compile(fs_shapes, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));
+         CHECK(strstr(err, "shader model 4.1") != NULL);
+         CHECK(!compile(fs_dx_more, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));
          CHECK(strstr(err, "shader model 4.1") != NULL);
          cur_stage = RSLC_STAGE_COMPUTE;
          CHECK(!compile(cs_decode, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));

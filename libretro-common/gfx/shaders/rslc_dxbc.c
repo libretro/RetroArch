@@ -92,7 +92,7 @@ enum dx_op
    DX_IMM_ATOMIC_OR = 182, DX_IMM_ATOMIC_XOR = 183, DX_IMM_ATOMIC_EXCH = 184,
    DX_IMM_ATOMIC_CMP_EXCH = 185, DX_IMM_ATOMIC_IMAX = 186, DX_IMM_ATOMIC_IMIN = 187,
    DX_IMM_ATOMIC_UMAX = 188, DX_IMM_ATOMIC_UMIN = 189, DX_SYNC = 190,
-   DX_LOD = 108, DX_BUFINFO = 121, DX_SAMPLE_C = 70, DX_SAMPLE_C_LZ = 71,
+   DX_LOD = 108, DX_SAMPLE_INFO = 111, DX_BUFINFO = 121, DX_SAMPLE_C = 70, DX_SAMPLE_C_LZ = 71,
    DX_EMIT_STREAM = 117, DX_CUT_STREAM = 118, DX_DCL_STREAM = 143, DX_DCL_GS_INSTANCES = 206
 };
 
@@ -1352,7 +1352,25 @@ static bool dx_interface(struct dx_emit *e)
       uint32_t loc = v->location == RSLC_UNSET ? 0 : v->location;
       struct dx_var *dv = &e->vars[v->id];
       if (dv->dynamic)
-         return dx_fail(e, "a stage input indexed with a variable", v->line);
+      {
+         /* indexed with a value: an input register cannot be, so its
+          * elements are copied where the stage starts to a home that can */
+         struct dx_place h;
+         uint32_t rows = dx_slots(v->type), k;
+         if ((v->quals & RSLC_VQ_IOBLOCK) || v->type->kind != RSLC_TY_ARRAY
+               || v->type->elem->kind == RSLC_TY_ARRAY || v->type->elem->kind == RSLC_TY_STRUCT
+               || v->type->elem->kind == RSLC_TY_MAT)
+            return dx_fail(e, "a stage input indexed with a variable that is not an array of vectors", v->line);
+         if (!dx_in_var(e, &pk, frag, loc, v->type,
+                  frag ? dx_interp(v, v->interp, v->quals, v->type) : 0, &h))
+            return false;
+         dv->home = dx_home(e, v->id, rows);
+         dv->has_home = true;
+         for (k = 0; k < rows; k++)
+            if (!dx_ic_add(e, dv->home, k, RSLC_UNSET, h.reg + k, h.comp, dx_width(v->type)))
+               return false;
+         continue;
+      }
       if (v->quals & RSLC_VQ_IOBLOCK)
       {
          /* a member each, at its own place: the block's home is the
@@ -1571,13 +1589,23 @@ static bool dx_interface(struct dx_emit *e)
             dv->has_home = true;
             if (!n)
                break;
-            if (n > 4)
-               return dx_fail(e, "more than four clip or cull distances", v->line);
-            if (!dx_pack(e, &pk, n, 1, DX_GROUP_ALONE, &reg, &comp)
-                  || !dx_out_add(e, v->builtin == RSLC_BI_CLIPDISTANCE ? "SV_ClipDistance"
-                     : "SV_CullDistance", 0, reg, 0, v->builtin == RSLC_BI_CLIPDISTANCE
-                     ? DX_SV_CLIP : DX_SV_CULL, v->type->elem, n, dv->home, (uint8_t)n))
-               return false;
+            if (n > 8)
+               return dx_fail(e, "more than eight clip or cull distances", v->line);
+            {
+               /* four to a register: SV_ClipDistance0, then 1 */
+               uint32_t first;
+               for (first = 0; first < n; first += 4)
+               {
+                  uint32_t part = n - first > 4 ? 4 : n - first;
+                  struct dx_place h = dv->home;
+                  h.reg += first;
+                  if (!dx_pack(e, &pk, part, 1, DX_GROUP_ALONE, &reg, &comp)
+                        || !dx_out_add(e, v->builtin == RSLC_BI_CLIPDISTANCE ? "SV_ClipDistance"
+                           : "SV_CullDistance", first / 4, reg, 0, v->builtin == RSLC_BI_CLIPDISTANCE
+                           ? DX_SV_CLIP : DX_SV_CULL, v->type->elem, part, h, (uint8_t)part))
+                     return false;
+               }
+            }
             break;
          case RSLC_BI_LAYER:
             dv->home = dx_place_of(DXO_TEMP, dx_temp(e, 1));
@@ -3905,6 +3933,61 @@ static bool dx_builtin(struct dx_emit *e, const struct rslc_node *n, struct dx_v
          dx_op2(e, DX_MUL, r, r, dx_splat(dx_immf(four ? 1.0f / 255.0f : 1.0f / 65535.0f), nc));
          break;
       }
+      case RSLC_BFN_PACKSNORM4X8:
+      case RSLC_BFN_PACKSNORM2X16:
+      {
+         /* round(clamp(v, -1, 1) * max) as a signed field each */
+         bool four = bfn == RSLC_BFN_PACKSNORM4X8;
+         unsigned k, nc = four ? 4 : 2;
+         struct dx_opnd s = dx_tmp(e, nc);
+         dx_op2(e, DX_MAX, s, a[0], dx_splat(dx_immf(-1.0f), nc));
+         dx_op2(e, DX_MIN, s, s, dx_splat(dx_immf(1.0f), nc));
+         dx_op2(e, DX_MUL, s, s, dx_splat(dx_immf(four ? 127.0f : 32767.0f), nc));
+         dx_op1(e, DX_ROUND_NE, s, s);
+         dx_op1(e, DX_FTOI, s, s);
+         dx_op2(e, DX_AND, s, s, dx_splat(dx_immu(four ? 0xffu : 0xffffu), nc));
+         dx_mov(e, r, dx_comp(s, 0));
+         for (k = 1; k < nc; k++)
+         {
+            struct dx_opnd sh = dx_tmp(e, 1);
+            dx_op2(e, DX_ISHL, sh, dx_comp(s, k), dx_immu(k * (four ? 8 : 16)));
+            dx_op2(e, DX_OR, r, r, sh);
+         }
+         break;
+      }
+      case RSLC_BFN_UNPACKSNORM4X8:
+      case RSLC_BFN_UNPACKSNORM2X16:
+      {
+         /* each field with its sign, over max, no lower than -1 */
+         bool four = bfn == RSLC_BFN_UNPACKSNORM4X8;
+         unsigned k, nc = four ? 4 : 2, bits = four ? 8 : 16;
+         struct dx_opnd u = dx_tmp(e, nc);
+         for (k = 0; k < nc; k++)
+         {
+            struct dx_opnd d = dx_comp(u, k);
+            d.swz[0] = (uint8_t)k;
+            dx_op2(e, DX_ISHL, d, dx_comp(a[0], 0), dx_immu(32 - bits - k * bits));
+         }
+         dx_op2(e, DX_ISHR, u, u, dx_splat(dx_immu(32 - bits), nc));
+         dx_op1(e, DX_ITOF, r, u);
+         dx_op2(e, DX_MUL, r, r, dx_splat(dx_immf(four ? 1.0f / 127.0f : 1.0f / 32767.0f), nc));
+         dx_op2(e, DX_MAX, r, r, dx_splat(dx_immf(-1.0f), nc));
+         break;
+      }
+      case RSLC_BFN_TEXTURESAMPLES:
+      {
+         /* sampleinfo: the count in x, as an unsigned value */
+         struct dx_tex tx;
+         struct dx_opnd src;
+         if (e->sm < 41)
+            return dx_fail(e, "textureSamples needs shader model 4.1", n->line);
+         if (!dx_tex_of(e, rslc_list_item(e->c, n->b, 0), &tx))
+            return false;
+         src = dx_tex_res(&tx);
+         if (!dx_inst(e, DX_SAMPLE_INFO, 1u << 11, &r, 1, &src, 1))
+            return false;
+         break;
+      }
       case RSLC_BFN_PACKHALF2X16:
       {
          struct dx_opnd h = dx_tmp(e, 2);
@@ -4716,7 +4799,13 @@ static bool dx_decls(struct dx_emit *e)
    const struct rslc_prog *pr = &e->c->prog;
    uint32_t i, k;
    uint32_t flags = 1u << 11;   /* refactoring allowed */
+   uint32_t iv;
 
+   /* an invariant output: the stage's arithmetic is then done as
+    * written, the same in every stage that writes it the same way */
+   for (iv = 1; iv < pr->nvars; iv++)
+      if (pr->vars[iv]->quals & RSLC_VQ_INVARIANT)
+         flags &= ~(1u << 11);
    if (e->early_z)
       flags |= 1u << 13;   /* force early depth / stencil */
    if (!dx_op0(e, DX_DCL_GLOBAL_FLAGS, flags))
@@ -4736,6 +4825,12 @@ static bool dx_decls(struct dx_emit *e)
       o.idx[1] = (size + 15) / 16;
       if (!o.idx[1])
          o.idx[1] = 1;
+      /* a last member of unstated length: as long as what is bound, so
+       * declared as long as a constant buffer can be */
+      if (     b->type->nfields
+            && b->type->fields[b->type->nfields - 1].type->kind == RSLC_TY_ARRAY
+            && !b->type->fields[b->type->nfields - 1].type->array_len)
+         o.idx[1] = 4096;
       if (!dx_w(e, DX_DCL_CONSTANT_BUFFER | (e->cb_dynamic[i] ? 1u << 11 : 0) | (4u << 24))
             || !dx_put_opnd(e, &o, false, 0))
          return false;

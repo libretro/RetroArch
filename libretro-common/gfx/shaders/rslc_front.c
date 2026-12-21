@@ -5891,7 +5891,7 @@ static bool rslc_p_block_make(struct rslc_parser *p, const struct rslc_quals *q,
     * buffer std430 unless it says otherwise.  Only a block's last member
     * may be an array of unstated length: a storage buffer's, or a
     * uniform block's (GL_EXT_uniform_buffer_unsized_array), which only
-    * the SPIR-V destination takes. */
+    * the SPIR-V and Direct3D bytecode destinations take. */
    b->buffer   = q->is_buffer;
    b->readonly = q->readonly;
    b->coherent = q->coherent;
@@ -5906,8 +5906,8 @@ static bool rslc_p_block_make(struct rslc_parser *p, const struct rslc_quals *q,
             return rslc_p_fail(p, "only a block's last member may be unsized", NULL);
          if (idx == 1)
             return rslc_p_fail(p, "a push constant block's member may not be unsized", NULL);
-         if (!q->is_buffer && !p->c->prog.spirv_only)
-            p->c->prog.spirv_only = "an unsized array in a uniform block";
+         if (!q->is_buffer && !p->c->prog.binary_only)
+            p->c->prog.binary_only = "an unsized array in a uniform block";
       }
 #endif
    pr->has_block[idx] = true;
@@ -6683,7 +6683,8 @@ static uint32_t rslc_p_declaration(struct rslc_parser *p, bool global)
          if (v->storage != RSLC_ST_OUT && v->storage != RSLC_ST_BUILTIN)
             return rslc_p_fail(p, "only an output can be made invariant", NULL);
          v->quals |= RSLC_VQ_INVARIANT;
-         p->c->prog.spirv_only = "invariant on a declared variable";
+         if (!p->c->prog.binary_only)
+            p->c->prog.binary_only = "invariant on a declared variable";
          rslc_p_next(p);
          if (!rslc_p_accept(p, RSLC_P_COMMA))
             break;

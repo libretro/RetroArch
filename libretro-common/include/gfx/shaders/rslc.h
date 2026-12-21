@@ -53,7 +53,8 @@
  * dialect, gl_WorkGroupSize, and a uniform block that says std430
  * (placed as glslang places it under GL_EXT_scalar_block_layout) or
  * ends in an array of unstated length
- * (GL_EXT_uniform_buffer_unsized_array; SPIR-V only), a block member
+ * (GL_EXT_uniform_buffer_unsized_array; SPIR-V and Direct3D bytecode
+ * only, the bytecode declaring the block 4096 registers long), a block member
  * that says its layout(offset) (SPIR-V and Direct3D bytecode only),
  * gl_FragStencilRefARB (SPIR-V, and Direct3D bytecode of shader model
  * 5, only), the other samplers - 1D, 3D, cube, their arrays, the
