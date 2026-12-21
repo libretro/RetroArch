@@ -2326,7 +2326,7 @@ static void lane_numeric_dropdown(void)
    menu_file_list_cbs_t *first, *selected, *last;
    unsigned i;
    for (i = 0; i < 6; i++)
-      if (!menu_entries_append_numeric(&list, "value", "1",
+      if (!menu_entries_append_option(&list, "value", "1",
                MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM, i, i, i == 2))
          break;
 
@@ -2353,6 +2353,54 @@ static void lane_numeric_dropdown(void)
                "last reference survives out-of-order release");
    }
    file_list_deinitialize(&list);
+}
+
+static void lane_string_dropdown(void)
+{
+   rarch_setting_t *s = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_ROTATION);
+   CHECK(s, "string dropdown fixture");
+   if (s)
+   {
+      rarch_setting_t saved = *s;
+      setting_actions_t actions = {0};
+      struct menu_state *menu = menu_state_get_ptr();
+      size_t previous = menu->selection_ptr;
+      file_list_t list = {0};
+      menu_displaylist_info_t info;
+      char value[] = "two";
+      char key[24];
+      unsigned i;
+
+      s->actions = &actions;
+      s->type = ST_STRING_OPTIONS;
+      s->flags = 0;
+      s->size = sizeof(value);
+      s->value.target.string = value;
+      s->aux.values = "one|two|two|end";
+      snprintf(key, sizeof(key), "%u", (unsigned)s->enum_idx);
+      menu_displaylist_info_init(&info);
+      info.list = &list;
+      info.path = key;
+      for (i = 0; i < 2; i++)
+      {
+         menu_displaylist_ctl(i ? DISPLAYLIST_DROPDOWN_LIST_SPECIAL
+               : DISPLAYLIST_DROPDOWN_LIST, &info, config_get_ptr());
+         CHECK(list.size == 4 && menu->selection_ptr == 1,
+               "first duplicate option is selected");
+         if (list.size == 4)
+         {
+            menu_file_list_cbs_t *selected = (menu_file_list_cbs_t*)list.list[1].actiondata;
+            menu_file_list_cbs_t *other = (menu_file_list_cbs_t*)list.list[2].actiondata;
+            CHECK(selected && selected->checked && !selected->shared_dropdown,
+                  "first match has private callbacks");
+            CHECK(other && !other->checked && other == list.list[3].actiondata,
+                  "later match shares unchecked callbacks");
+         }
+      }
+      *s = saved;
+      menu->selection_ptr = previous;
+      file_list_deinitialize(&list);
+   }
 }
 
 static void lane_setting_meter(void)
@@ -2592,6 +2640,7 @@ int main(int argc, char *argv[])
    CHECK(inits > 0, "fixture: the counting init never ran");
 
    lane_numeric_dropdown();
+   lane_string_dropdown();
    lane_setting_meter();
    lane_settings_search();
    if (argc > 1 && !strcmp(argv[1], "--settings-search"))

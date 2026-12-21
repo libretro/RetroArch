@@ -11538,7 +11538,7 @@ static bool menu_entries_append_internal(
       size_t entry_idx,
       rarch_setting_t *setting, bool share_dropdown);
 
-bool menu_entries_append_numeric(file_list_t *list,
+bool menu_entries_append_option(file_list_t *list,
       const char *path, const char *label, unsigned type,
       size_t directory_ptr, size_t entry_idx, bool selected)
 {
@@ -11716,7 +11716,7 @@ static bool menu_entries_append_internal(
             list, cbs, path, label, type, idx, share_dropdown))
       return true;
 
-   /* Numeric rows keep their value in the list entry. Only the
+   /* Option rows keep their value in the list entry. Only the
     * selected row needs a private checkmark after the build. */
    if (share_dropdown && !cbs->file_unit && !cbs->data.search && !cbs->checked)
    {
