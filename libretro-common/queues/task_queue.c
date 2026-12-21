@@ -675,7 +675,7 @@ static void retro_task_internal_gather(void)
 {
    retro_task_t *task   = NULL;
    unsigned      done   = 0;
-   retro_time_t  started = (task_retire_budget_usec)
+   retro_time_t  started = (task_retire_budget_usec && tasks_finished.front->next)
       ? cpu_features_get_time_usec() : 0;
 
    while (tasks_finished.front && task_retire_budget_allows(done, started))
@@ -1327,7 +1327,7 @@ static void retro_task_threaded_gather(void)
        * retiring list stays findable and is picked up next check. */
       {
       unsigned     done    = 0;
-      retro_time_t started = (task_retire_budget_usec)
+      retro_time_t started = (task_retire_budget_usec && task->next)
          ? cpu_features_get_time_usec() : 0;
       while (task)
       {
@@ -2274,6 +2274,7 @@ static void task_ep_drain(bool bounded)
 {
    unsigned done = 0;
    retro_time_t started = bounded && task_retire_budget_usec
+         && task_ep_ready.front && task_ep_ready.front->next
          ? cpu_features_get_time_usec() : 0;
    while (task_ep_ready.front
          && (!bounded || task_retire_budget_allows(done, started)))

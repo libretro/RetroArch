@@ -90,7 +90,7 @@ static void test_regular_deadlines(void)
 {
    unsigned i;
    task_queue_init(false, NULL);
-   task_queue_set_budget(0, 0, 20);
+   task_queue_set_budget(100, 0, 20);
    for (i = 0; i < 3; i++)
    {
       retro_task_t *t = task_init();
@@ -107,7 +107,8 @@ static void test_regular_deadlines(void)
    task_queue_check();
    assert(test_now == 130 && timed_visits == 1);
    task_queue_check();
-   assert(test_now == 150 && timed_visits == 3);
+   /* Only the two-task retirement starts and checks the clock. */
+   assert(test_now == 170 && timed_visits == 3);
    test_now = 0;
    task_queue_set_budget(0, 0, 0);
    task_queue_deinit();
