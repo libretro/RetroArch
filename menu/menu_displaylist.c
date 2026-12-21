@@ -281,7 +281,8 @@ static VIDEO_NOINLINE bool menu_row_matches(const char *text, const void *terms,
 typedef struct menu_filebrowser_rows
 {
    struct menu_filebrowser_rows *next;
-   struct string_list source;
+   struct string_list_elem *source;
+   size_t source_size;
    file_list_t list;
    uint32_t *stems;
    file_list_t *target;
@@ -873,7 +874,8 @@ static void menu_filebrowser_release_source_row(struct string_list_elem *elem)
 }
 
 static void menu_file_browser_prepare_extensions(
-      file_list_t *list, unsigned mode, struct string_list *source)
+      file_list_t *list, unsigned mode, struct string_list_elem **scratch,
+      size_t scratch_bytes)
 {
    uint32_t local[MENU_FILE_BROWSER_SMALL_ROWS * 2];
    uint32_t *stems, *allocated = NULL;
@@ -919,13 +921,15 @@ static void menu_file_browser_prepare_extensions(
    row_mask = menu_file_browser_stem_mask((uint32_t)(last + 1));
    if (cap <= ARRAY_SIZE(local))
       stems = local;
-   else if (source && !source->size && source->elems && source->cap
-         && cap * sizeof(*stems) <= source->cap * sizeof(*source->elems))
-      stems = (uint32_t*)source->elems;
+   else if (scratch && cap <= scratch_bytes / sizeof(*stems))
+      stems = (uint32_t*)*scratch;
    else
    {
-      if (source)
-         dir_list_deinitialize(source);
+      if (scratch)
+      {
+         free(*scratch);
+         *scratch = NULL;
+      }
       allocated = (uint32_t*)calloc(cap, sizeof(*stems));
       if (!allocated)
          return;
@@ -1265,12 +1269,13 @@ static void *menu_rows_alloc(size_t size, const char *strings[3],
  * Publication and cancellation must release that storage only once. */
 static void menu_filebrowser_release_source(menu_filebrowser_rows_t *rows)
 {
-   if ((void*)rows->stems != (void*)rows->source.elems)
+   if ((void*)rows->stems != (void*)rows->source)
       free(rows->stems);
    rows->stems = NULL;
    rows->stem_cap = 0;
-   free(rows->source.elems);
-   memset(&rows->source, 0, sizeof(rows->source));
+   free(rows->source);
+   rows->source = NULL;
+   rows->source_size = 0;
    rows->index = 0;
 }
 
@@ -1306,10 +1311,10 @@ static void menu_filebrowser_rows_reap(void)
          break;
       if (rows->cached_count)
          free(rows->cached_paths[--rows->cached_count]);
-      else if (rows->index < rows->source.size)
+      else if (rows->index < rows->source_size)
       {
-         free(rows->source.elems[rows->index].userdata);
-         free(rows->source.elems[rows->index++].data);
+         free(rows->source[rows->index].userdata);
+         free(rows->source[rows->index++].data);
       }
       else if (rows->list.size)
          file_list_pop(&rows->list, NULL);
@@ -2125,7 +2130,7 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows, size_t
       if (!rows->stem_cap)
       {
          /* Include any later rows already accepted during a search. */
-         size_t remaining = (rows->source.size - rows->index)
+         size_t remaining = (rows->source_size - rows->index)
                + (rows->list.size - 1 - idx);
          size_t cap = 0;
          if (!remaining)
@@ -2145,9 +2150,9 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows, size_t
          /* Reads and cancellation cleanup both start at index. Never
           * touch a source element whose name has not been consumed. */
          if (cap && cap * sizeof(*rows->stems)
-               <= rows->index * sizeof(*rows->source.elems))
+               <= rows->index * sizeof(*rows->source))
          {
-            rows->stems = (uint32_t*)rows->source.elems;
+            rows->stems = (uint32_t*)rows->source;
             memset(rows->stems, 0, cap * sizeof(*rows->stems));
          }
          else if (cap)
@@ -2235,15 +2240,15 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    /* Keep smaller listings responsive across several polls. Amortise
     * the wait between polls for very large listings on fast machines. */
    size_t row_limit = MIN(MENU_FILEBROWSER_ROW_FRAME_MAX,
-         MAX(MENU_STAGED_ROW_FRAME_MAX, rows->source.size / 4));
+         MAX(MENU_STAGED_ROW_FRAME_MAX, rows->source_size / 4));
    /* This runs on the main thread even with a threaded task queue. */
    retro_perf_tick_t mark = CPU_FEATURES_MARK();
-   while (rows->index < rows->source.size && n < row_limit)
+   while (rows->index < rows->source_size && n < row_limit)
    {
       int appended;
       int64_t key;
       bool have_key;
-      struct string_list_elem *elem = &rows->source.elems[rows->index];
+      struct string_list_elem *elem = &rows->source[rows->index];
       if (n && !(n & 15)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
@@ -2280,10 +2285,10 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
          break;
       }
    }
-   if (menu_filebrowser_rows != rows || rows->index != rows->source.size)
+   if (menu_filebrowser_rows != rows || rows->index != rows->source_size)
       return;
    if (defer_hints && rows->count <= MENU_FILE_BROWSER_SMALL_ROWS)
-      menu_file_browser_prepare_extensions(&rows->list, rows->extension_mode, NULL);
+      menu_file_browser_prepare_extensions(&rows->list, rows->extension_mode, NULL, 0);
    menu_filebrowser_release_source(rows);
    rows->list.browser_status = rows->count ? 0 : (rows->search_count
          ? MSG_NO_MATCHING_ENTRIES : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
@@ -2313,10 +2318,10 @@ static int filebrowser_parse(
    bool cache_failed                            = false;
    menu_filebrowser_rows_t *cached               = NULL;
    menu_filebrowser_rows_t *staged               = NULL;
-   bool list_presorted                          = false;
    struct string_list *walk_list                = NULL;
    enum menu_dirwalk_status walk_status         = MENU_DIRWALK_FAILED;
-   struct string_list str_list                  = {0};
+   struct string_list_elem *entries             = NULL;
+   size_t scratch_bytes                         = 0;
    settings_t *settings                         = config_get_ptr();
    unsigned count                               = 0;
    unsigned walk_tag                            = MENU_DIRWALK_TAG_FILEBROWSER;
@@ -2394,14 +2399,11 @@ static int filebrowser_parse(
 
       if (     menu_filebrowser_rows
             && info_list == &menu_filebrowser_rows->list
-            && menu_filebrowser_rows->source.size)
+            && menu_filebrowser_rows->source_size)
       {
          /* Staging an archive: the listing the view read and sorted
           * comes back here, rather than the archive being read again. */
-         str_list = menu_filebrowser_rows->source;
-         memset(&menu_filebrowser_rows->source, 0,
-               sizeof(menu_filebrowser_rows->source));
-         list_presorted = ret = true;
+         ret = true;
       }
       else
       {
@@ -2442,11 +2444,7 @@ static int filebrowser_parse(
                         MENU_DIRWALK_TAG_FILEBROWSER, members, &walk_list);
             }
             if (walk_status == MENU_DIRWALK_DONE && walk_list)
-            {
-               str_list       = *walk_list;
-               free(walk_list);
-               list_presorted = ret = true;
-            }
+               ret = true;
             else if (walk_status == MENU_DIRWALK_PENDING)
                walk_deferred = ret = true;
          }
@@ -2512,20 +2510,9 @@ static int filebrowser_parse(
                walk_tag, &walk_list);
 
       if (walk_status == MENU_DIRWALK_DONE && walk_list)
-      {
-         /* Move the completed heap listing into the local list the
-          * append loop reads; the module sorted it already. */
-         str_list       = *walk_list;
-         free(walk_list);
-         list_presorted = true;
-         ret            = true;
-      }
+         ret = true;
       else if (walk_status == MENU_DIRWALK_PREVIEW && walk_list)
-      {
-         /* The task owns these immutable strings through this build. */
-         str_list = *walk_list;
-         list_presorted = walk_preview = ret = true;
-      }
+         walk_preview = ret = true;
       else if (walk_status == MENU_DIRWALK_PENDING)
       {
          /* The walk continues in the background (off the main
@@ -2548,7 +2535,7 @@ static int filebrowser_parse(
             && info_list != &menu_filebrowser_rows->list
             && (cached = menu_filebrowser_cache_find(menu_filebrowser_rows)))
       {
-         list_presorted = walk_preview = ret = true;
+         walk_preview = ret = true;
          walk_deferred = false;
          cache_failed = walk_status == MENU_DIRWALK_FAILED;
          menu_filebrowser_rows->cached_preview = true;
@@ -2590,9 +2577,25 @@ static int filebrowser_parse(
          break;
    }
 
-   list_size = cached ? cached->cached_count : str_list.size;
-   if (list_size && !list_presorted)
-      dir_list_sort(&str_list, true);
+   list_size = 0;
+   if (walk_list)
+   {
+      entries = walk_list->elems;
+      list_size = walk_list->size;
+      if (!walk_preview)
+      {
+         scratch_bytes = walk_list->cap * sizeof(*entries);
+         free(walk_list);
+      }
+   }
+   if (cached)
+      list_size = cached->cached_count;
+   if (menu_filebrowser_rows && info_list == &menu_filebrowser_rows->list)
+   {
+      staged = menu_filebrowser_rows;
+      if (staged->source)
+         list_size = staged->source_size;
+   }
 
    /* An archive with many members shows its first batch and builds the
     * rest in steps, as a large folder does.  The sorted listing goes to
@@ -2609,20 +2612,16 @@ static int filebrowser_parse(
                type_data, show_hidden_files, builtin_mediaplayer_enable,
                builtin_imageviewer_enable, filter_ext, search_terms);
          if (     menu_filebrowser_rows && !menu_filebrowser_rows->requested
-               && !menu_filebrowser_rows->source.size)
+               && !menu_filebrowser_rows->source_size)
          {
-            menu_filebrowser_rows->source    = str_list;
+            menu_filebrowser_rows->source    = entries;
+            menu_filebrowser_rows->source_size = list_size;
             menu_filebrowser_rows->requested = true;
-            str_list.cap  = 0;
-            str_list.size = MENU_FILEBROWSER_ROW_BATCH;
             list_size     = MENU_FILEBROWSER_ROW_BATCH;
             walk_preview  = true;
          }
       }
    }
-
-   if (menu_filebrowser_rows && info_list == &menu_filebrowser_rows->list)
-      staged = menu_filebrowser_rows;
 
    allow_parent_directory = allow_parent_directory && !path_is_compressed
          && !filebrowser_parent_is_hidden_root(full_path);
@@ -2701,7 +2700,11 @@ static int filebrowser_parse(
 
    if (staged)
    {
-      staged->source = str_list;
+      if (entries && !walk_preview)
+      {
+         staged->source = entries;
+         staged->source_size = list_size;
+      }
       staged->extensions = content_browser;
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
       if (type == DISPLAYLIST_VULKAN_DRIVERS)
@@ -2737,11 +2740,11 @@ static int filebrowser_parse(
          }
          continue;
       }
-      name = str_list.elems[i].data;
-      attr = dir_list_name_type(str_list.elems[i].attr.i);
-      have_key = metadata && dir_list_name_stat(&str_list.elems[i], &key);
+      name = entries[i].data;
+      attr = dir_list_name_type(entries[i].attr.i);
+      have_key = metadata && dir_list_name_stat(&entries[i], &key);
       if (!walk_preview)
-         adopt = &str_list.elems[i].data;
+         adopt = &entries[i].data;
       if (filebrowser_append_row(info_list, name, adopt, attr,
                type_default, type, filebrowser_type,
                builtin_mediaplayer_enable,
@@ -2761,12 +2764,10 @@ static int filebrowser_parse(
       /* Release rejected names and leftover metadata while the source
        * row is hot. Preview rows still belong to the walk. */
       if (adopt)
-         menu_filebrowser_release_source_row(&str_list.elems[i]);
+         menu_filebrowser_release_source_row(&entries[i]);
    }
 
-   if (!walk_preview)
-      str_list.size = 0; /* The empty array can now hold duplicate hints. */
-   else
+   if (walk_preview)
    {
       menu_entries_append(info_list, msg_hash_to_str(cache_failed
                ? MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND : MSG_LOADING), "",
@@ -2781,9 +2782,9 @@ static int filebrowser_parse(
    if (settings && !cached && content_browser)
       menu_file_browser_prepare_extensions(info_list,
             settings->uints.menu_file_browser_extension_display,
-            walk_preview ? NULL : &str_list);
+            walk_preview ? NULL : &entries, scratch_bytes);
    if (!walk_preview)
-      dir_list_deinitialize(&str_list);
+      free(entries);
 
    info_list->browser_status = count ? 0 : (search_terms && search_terms->size
          ? MSG_NO_MATCHING_ENTRIES : MENU_ENUM_LABEL_VALUE_NO_ITEMS_AVAILABLE);
@@ -2842,7 +2843,7 @@ void menu_displaylist_filebrowser_poll(void)
    {
       /* An archive's listing is staged already; a folder's is the
        * walk's result. */
-      if (     !rows->source.size
+      if (     !rows->source_size
             && menu_dirwalk_result_size() <= MENU_FILEBROWSER_ROW_BATCH * 2)
       {
          menu_displaylist_filebrowser_cancel();
