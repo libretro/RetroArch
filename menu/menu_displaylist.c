@@ -6934,6 +6934,7 @@ VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
       ST_SIZE,                   /* PARSE_ONLY_SIZE           */
    };
    uint32_t flags;
+   rarch_setting_t *resolved;
    enum setting_type precond   = precond_lut[parse_type];
    size_t             count    = 0;
 
@@ -6952,13 +6953,17 @@ VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
          goto end;
    }
 
+   /* The caller resolved the first row. Keep the second lookup for
+    * settings with read callbacks and for children reached by walking
+    * a group, where duplicate names must resolve in list order. */
+   resolved = setting->actions->read ? NULL : setting;
+
    for (;;)
    {
       bool time_to_exit             = false;
       const char *short_description = setting->short_description;
       const char *name              = setting->name;
       enum setting_type type        = setting->type;
-      rarch_setting_t **list        = &setting;
       int type_flags                = 0;
 
       switch (parse_type)
@@ -7023,7 +7028,7 @@ VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
          menu_entries_append(info_list,
                short_description, name,
                (enum msg_hash_enums)entry_type,
-               type_flags, 0, 0, NULL);
+               type_flags, 0, 0, resolved);
       else
       {
          if (
@@ -7035,7 +7040,8 @@ VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
             entry_type = type_flags;
 
          menu_entries_append(info_list, short_description,
-               name, MSG_UNKNOWN, entry_type, 0, 0, menu_setting_find(name));
+               name, MSG_UNKNOWN, entry_type, 0, 0,
+               resolved ? resolved : menu_setting_find(name));
       }
       count++;
 
@@ -7066,7 +7072,8 @@ loop:
 
       if (time_to_exit)
          break;
-      (*list = *list + 1);
+      resolved = NULL;
+      setting++;
    }
 
 end:

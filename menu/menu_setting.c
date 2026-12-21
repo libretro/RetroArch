@@ -12598,17 +12598,17 @@ static int setting_video_screen_edit(rarch_setting_t *setting,
 
 static void general_read_handler(rarch_setting_t *setting)
 {
-   settings_t      *settings = config_get_ptr();
-
    if (!setting || setting->enum_idx == MSG_UNKNOWN)
       return;
 
    switch (setting->enum_idx)
    {
       case MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW:
-         *setting->value.target.fraction = settings->floats.audio_max_timing_skew;
+         *setting->value.target.fraction = config_get_ptr()->floats.audio_max_timing_skew;
          break;
       case MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA:
+      {
+         settings_t *settings = config_get_ptr();
          if (*setting->value.target.fraction < 0.0005)
          {
             configuration_set_bool(settings, settings->bools.audio_rate_control, false);
@@ -12620,12 +12620,13 @@ static void general_read_handler(rarch_setting_t *setting)
             audio_set_float(AUDIO_ACTION_RATE_CONTROL_DELTA, *setting->value.target.fraction);
          }
          break;
+      }
       case MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_AUTO:
-         *setting->value.target.fraction = settings->floats.video_refresh_rate;
+         *setting->value.target.fraction = config_get_ptr()->floats.video_refresh_rate;
          break;
 #ifdef ANDROID
       case MENU_ENUM_LABEL_INPUT_SELECT_PHYSICAL_KEYBOARD:
-         setting->value.target.string = settings->arrays.input_android_physical_keyboard;
+         setting->value.target.string = config_get_ptr()->arrays.input_android_physical_keyboard;
          break;
 #endif
       default:
