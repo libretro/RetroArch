@@ -6537,7 +6537,7 @@ static void rgui_setting_scale(rgui_t *rgui, unsigned dims,
    for (i = 0; i < count; i++)
    {
       bool lit = choice ? i == mark : i < mark;
-      unsigned h = lit ? height : 1;
+      unsigned h = lit ? (choice ? MIN(height + 2, rgui->font_height_stride) : height) : 1;
       rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride, dims,
             left + step * i + (gain && i >= 6 ? 2 : 0),
             y + (rgui->font_height_stride - h) / 2,

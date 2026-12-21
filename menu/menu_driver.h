@@ -1376,6 +1376,13 @@ static INLINE bool menu_setting_is_choice(const menu_entry_t *entry)
 }
 
 unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index);
+
+/* Ten choices need three pixels each. Keep drag tracks at full size. */
+static INLINE unsigned menu_setting_meter_min_width(const menu_entry_t *entry)
+{
+   return menu_setting_is_choice(entry) || menu_setting_has_fixed_diagram(entry)
+         ? 32 : 40;
+}
 typedef struct menu_input_travel
 {
    unsigned start, end, marker;

@@ -8577,7 +8577,8 @@ bool menu_setting_has_diagram(const menu_entry_t *entry)
 
 bool menu_setting_has_scale(const menu_entry_t *entry)
 {
-   return menu_setting_has_diagram(entry)
+   /* Only inline layout needs the exact count before drawing. */
+   return menu_setting_is_choice(entry) || menu_setting_has_diagram(entry)
          || (entry->enum_idx >= MENU_ENUM_LABEL_VALUE_PICKER_NOTIFICATION
             && entry->enum_idx <= MENU_ENUM_LABEL_VALUE_PICKER_BLUE);
 }
@@ -8761,8 +8762,12 @@ void menu_dropdown_draw(const menu_entry_t *entry, void *ctx, unsigned dims,
          return;
       x -= ((int)count * pitch - 1) * u / 2;
       for (i = 0; i < count; i++, x += pitch * u)
-         rect(ctx, dims, x, y - (i == index ? 3 : 1) * u, (pitch - 1) * u,
-               (i == index ? 7 : 3) * u, i == index ? color : idle);
+      {
+         /* Bitmap drivers use the same ink for both states. */
+         int radius = i == index ? 3 : color == idle ? 0 : 1;
+         rect(ctx, dims, x, y - radius * u, (pitch - 1) * u,
+               (2 * radius + 1) * u, i == index ? color : idle);
+      }
    }
    else if (id == MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE
          || id == MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE)
@@ -8977,7 +8982,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    unsigned choices;
    menu_input_travel_t travel;
    bool input_travel;
-   if (width < 40 || alpha <= 0)
+   if (width < menu_setting_meter_min_width(entry) || alpha <= 0)
       return;
    if (menu_setting_has_fixed_diagram(entry))
    {
@@ -9166,15 +9171,16 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    }
    if (choices)
    {
-      unsigned step = width / choices;
       for (i = 0; i < choices; i++)
       {
-         unsigned w = style == MENU_METER_THUMB ? step - 2 * h :
-               style == MENU_METER_LINE ? (i == index ? step - h : 2 * h) : 3 * h;
-         unsigned height = (i == index ? 5 : 2) * h;
-         gfx_display_set_alpha(rgba, i == index ? alpha : alpha * 0.3f);
+         unsigned left = width * i / choices;
+         unsigned step = width * (i + 1) / choices - left;
+         unsigned w = style == MENU_METER_THUMB ? step - MIN(2 * h, step / 2) :
+               style == MENU_METER_LINE && i == index ? step - h : MIN(step - h, 4 * h);
+         unsigned height = (i == index ? 7 : 3) * h;
+         gfx_display_set_alpha(rgba, i == index ? alpha : alpha * 0.5f);
          gfx_display_draw_quad(disp, userdata, dims,
-               x + (int)(i * step + (step - w) / 2), y - (int)height / 2,
+               x + (int)(left + (step - w) / 2), y - (int)height / 2,
                VIDEO_SCALE_PACK(w, height), dims, rgba, NULL);
       }
       return;

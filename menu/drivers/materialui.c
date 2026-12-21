@@ -9202,7 +9202,7 @@ static void materialui_render_menu_entry_default(
                   entry_value_width = MAX(entry_value_width, 7 * mui->font_data.list.glyph_width);
                else if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
                   entry_value_width = MAX(entry_value_width, 5 * mui->font_data.list.glyph_width);
-               if (w >= 40 && entry_value_width + mui->margin + w
+               if (w >= menu_setting_meter_min_width(entry) && entry_value_width + mui->margin + w
                      < (unsigned)(usable_width - usable_width / 3))
                {
                   meter_drawn = true;
