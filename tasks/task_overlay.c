@@ -173,7 +173,7 @@ static void overlay_normalize_member(char *s)
 /* Resolve a relative image path against the overlay config path.
  * When the config is inside an archive (e.g. overlays.zip#dir/cfg),
  * the image path is resolved within the same archive. */
-static void overlay_resolve_path(char *s,
+static bool overlay_resolve_path(char *s,
       const char *overlay_path,
       const char *rel_path, size_t len)
 {
@@ -185,28 +185,19 @@ static void overlay_resolve_path(char *s,
       const char *inner  = delim + 1;
       const char *slash  = find_last_slash(inner);
 
-      /* Copy archive path including '#' */
-      strlcpy(s, overlay_path, len);
-      if (archive_len < len)
-      {
-         size_t _len = archive_len;
-         /* Copy inner directory if present */
-         if (slash)
-         {
-            size_t dir_len = (size_t)(slash - inner + 1);
-            if (_len + dir_len < len)
-            {
-               memcpy(s + _len, inner, dir_len);
-               _len += dir_len;
-            }
-         }
-         strlcpy(s + _len, rel_path, len - _len);
-         overlay_normalize_member(s + archive_len);
-      }
-      return;
+      size_t prefix_len = slash ? (size_t)(slash + 1 - overlay_path)
+                                : archive_len;
+      size_t rel_len = strlen(rel_path);
+      if (prefix_len >= len || rel_len >= len - prefix_len)
+         return false;
+      memcpy(s, overlay_path, prefix_len);
+      memcpy(s + prefix_len, rel_path, rel_len + 1);
+      overlay_normalize_member(s + archive_len);
+      return true;
    }
 #endif
    fill_pathname_resolve_relative(s, overlay_path, rel_path, len);
+   return true;
 }
 
 #ifdef HAVE_COMPRESSION
@@ -363,9 +354,9 @@ static void task_overlay_predecode_one(unsigned i, void *ud)
    int png_probe = -1;
    char full_path[PATH_MAX_LENGTH];
 
-   overlay_resolve_path(full_path, loader->overlay_path,
-         elem->data, sizeof(full_path));
-   item->ok = task_overlay_decode(&item->img, full_path, &loader->req,
+   item->ok = overlay_resolve_path(full_path, loader->overlay_path,
+         elem->data, sizeof(full_path))
+      && task_overlay_decode(&item->img, full_path, &loader->req,
          &png_probe, (loader->flags & OVERLAY_LOADER_NO_ANIM)
                ? NULL : &item->anim);
 }
@@ -639,10 +630,9 @@ static void task_overlay_load_desc_image(
       /* The page array is allocated once, so the unique image list can
        * safely reference this slot for the lifetime of the pack. */
       struct texture_image *image = &overlay->load_images[overlay->load_images_size];
-      overlay_resolve_path(path, loader->overlay_path,
-            image_path, sizeof(path));
-
-      if (task_overlay_load_image_texture(loader, overlay, image,
+      if (overlay_resolve_path(path, loader->overlay_path,
+               image_path, sizeof(path))
+            && task_overlay_load_image_texture(loader, overlay, image,
                path, image_path, &desc->pack_image_index))
       {
          desc->image_index = overlay->load_images_size - 1;
@@ -1295,18 +1285,15 @@ static void task_overlay_deferred_load(retro_task_t *task, void *budget)
       if (has_background)
       {
          char overlay_resolved_path[PATH_MAX_LENGTH];
-
          overlay_resolved_path[0] = '\0';
 
-         overlay_resolve_path(overlay_resolved_path,
-               loader->overlay_path,
-               tmp_str, sizeof(overlay_resolved_path));
-
-         if (!task_overlay_load_image_texture(loader, overlay, texture_img,
+         if (!overlay_resolve_path(overlay_resolved_path, loader->overlay_path,
+                  tmp_str, sizeof(overlay_resolved_path))
+               || !task_overlay_load_image_texture(loader, overlay, texture_img,
                overlay_resolved_path, tmp_str, NULL))
          {
             RARCH_ERR("[Overlay] Failed to load image: \"%s\".\n",
-                  overlay_resolved_path);
+                  *overlay_resolved_path ? overlay_resolved_path : tmp_str);
             loader->loading_status = OVERLAY_IMAGE_TRANSFER_ERROR;
             goto error;
          }
