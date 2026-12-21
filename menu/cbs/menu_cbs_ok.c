@@ -5953,7 +5953,7 @@ static int action_ok_core_updater_list(const char *path,
        * > Core list can be populated directly
        *   using the play feature delivery
        *   interface */
-      struct string_list *available_cores =
+      char **available_cores =
          play_feature_delivery_available_cores();
       bool ret                            = false;
 
@@ -5968,7 +5968,7 @@ static int action_ok_core_updater_list(const char *path,
             path_libretro_info,
             available_cores);
 
-      string_list_free(available_cores);
+      play_feature_delivery_free_cores(available_cores);
 
       if (!ret)
          return -1;

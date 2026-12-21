@@ -26,8 +26,6 @@
 #include <retro_common_api.h>
 #include <libretro.h>
 
-#include <lists/string_list.h>
-
 #include <boolean.h>
 
 RETRO_BEGIN_DECLS
@@ -213,7 +211,7 @@ bool core_updater_list_parse_pfd_data(
       core_updater_list_t *core_list,
       const char *path_dir_libretro,
       const char *path_libretro_info,
-      const struct string_list *pfd_cores);
+      char *const *pfd_cores);
 
 RETRO_END_DECLS
 

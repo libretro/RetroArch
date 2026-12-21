@@ -3941,7 +3941,7 @@ static void task_play_feature_delivery_switch_cores_handler(
              * detailed checking - just report any problems
              * to the user as a generic 'failed to retrieve
              * core list' error */
-            struct string_list *available_cores =
+            char **available_cores =
                   play_feature_delivery_available_cores();
             bool ret                        = false;
 
@@ -3959,7 +3959,7 @@ static void task_play_feature_delivery_switch_cores_handler(
                   pfd_switch_cores_handle->path_libretro_info,
                   available_cores);
 
-            string_list_free(available_cores);
+            play_feature_delivery_free_cores(available_cores);
 
             /* Cache list size */
             if (ret)

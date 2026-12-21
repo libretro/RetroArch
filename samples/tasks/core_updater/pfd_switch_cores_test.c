@@ -114,19 +114,21 @@ static retro_atomic_int_t pfd_status_asks;
 
 bool play_feature_delivery_enabled(void) { return true; }
 
-struct string_list *play_feature_delivery_available_cores(void)
+char **play_feature_delivery_available_cores(void)
 {
-   union string_list_elem_attr attr;
-   struct string_list *list = string_list_new();
+   char **list = (char**)calloc(NUM_CORES + 1, sizeof(*list));
    int i;
-   attr.i = 0;
    if (!list)
       return NULL;
    for (i = 0; i < NUM_CORES; i++)
    {
       char name[64];
       snprintf(name, sizeof(name), "pfd%02d_libretro_android.so", i);
-      string_list_append(list, name, attr);
+      if (!(list[i] = strdup(name)))
+      {
+         play_feature_delivery_free_cores(list);
+         return NULL;
+      }
    }
    return list;
 }
@@ -381,7 +383,7 @@ static void lane_recovery(bool threaded, enum recovery_outcome outcome)
 {
    char core_path[PATH_MAX_LENGTH];
    char bak_path[PATH_MAX_LENGTH + sizeof(".bak")];
-   struct string_list *cores = NULL;
+   char **cores = NULL;
    core_updater_list_t *list = NULL;
    FILE *f;
    int i;
@@ -414,12 +416,12 @@ static void lane_recovery(bool threaded, enum recovery_outcome outcome)
          || !core_updater_list_parse_pfd_data(list, g_dir, g_dir, cores))
    {
       printf("  SKIP: could not create fixture\n");
-      string_list_free(cores);
+      play_feature_delivery_free_cores(cores);
       core_updater_list_free(list);
       lane_end();
       return;
    }
-   string_list_free(cores);
+   play_feature_delivery_free_cores(cores);
 
    if (outcome == INSTALL_FAILS)
       retro_atomic_store_release_int(&pfd_fail, 1);
@@ -456,7 +458,7 @@ static void lane_recovery(bool threaded, enum recovery_outcome outcome)
  * waits once. */
 static void lane_menu_picks_held(bool threaded)
 {
-   struct string_list *cores = NULL;
+   char **cores = NULL;
    core_updater_list_t *list = NULL;
    char name[3][64];
    int i;
@@ -471,12 +473,12 @@ static void lane_menu_picks_held(bool threaded)
          || !core_updater_list_parse_pfd_data(list, g_dir, g_dir, cores))
    {
       printf("  SKIP: could not create fixture\n");
-      string_list_free(cores);
+      play_feature_delivery_free_cores(cores);
       core_updater_list_free(list);
       lane_end();
       return;
    }
-   string_list_free(cores);
+   play_feature_delivery_free_cores(cores);
 
    /* the first stays downloading until let go */
    retro_atomic_store_release_int(&pfd_hold, 1);

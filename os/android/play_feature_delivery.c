@@ -241,21 +241,19 @@ bool play_feature_delivery_enabled(void)
 
 /* Returns a list of cores currently available
  * via play feature delivery.
- * Returns a new string_list on success, or
+ * Returns owned, NULL-terminated filenames on success, or
  * NULL on failure */
-struct string_list *play_feature_delivery_available_cores(void)
+char **play_feature_delivery_available_cores(void)
 {
    JNIEnv *env                   = jni_thread_getenv();
    struct android_app *app       = (struct android_app*)g_android;
-   struct string_list *core_list = string_list_new();
-   union string_list_elem_attr attr;
+   char **core_list = NULL;
+   size_t count = 0;
    jobjectArray available_cores  = NULL;
    jsize num_cores;
    jsize i;
 
-   attr.i = 0;
-
-   if (!env || !app || !app->getAvailableCores || !core_list)
+   if (!env || !app || !app->getAvailableCores)
       goto error;
 
    CALL_OBJ_METHOD(env, available_cores, app->activity->clazz,
@@ -264,8 +262,8 @@ struct string_list *play_feature_delivery_available_cores(void)
       goto error;
 
    num_cores = (*env)->GetArrayLength(env, available_cores);
-   if ((size_t)num_cores > core_list->cap &&
-       !string_list_capacity(core_list, num_cores))
+   if (num_cores <= 0 || (size_t)num_cores >= SIZE_MAX / sizeof(*core_list)
+         || !(core_list = (char**)calloc((size_t)num_cores + 1, sizeof(*core_list))))
       goto error;
 
    for (i = 0; i < num_cores; i++)
@@ -294,12 +292,13 @@ struct string_list *play_feature_delivery_available_cores(void)
       /* Only the list owns bytes beyond ReleaseStringUTFChars. */
       len       = strlen(core_name);
       core_file = len && len <= SIZE_MAX - sizeof(suffix)
-            ? string_list_append_alloc(core_list, len + sizeof(suffix) - 1, attr)
+            ? (char*)malloc(len + sizeof(suffix))
             : NULL;
       if (core_file)
       {
          memcpy(core_file, core_name, len);
          memcpy(core_file + len, suffix, sizeof(suffix));
+         core_list[count++] = core_file;
       }
       (*env)->ReleaseStringUTFChars(env, name, core_name);
       (*env)->DeleteLocalRef(env, name);
@@ -307,7 +306,7 @@ struct string_list *play_feature_delivery_available_cores(void)
          goto error;
    }
 
-   if (!core_list->size)
+   if (!count)
       goto error;
 
    (*env)->DeleteLocalRef(env, available_cores);
@@ -316,8 +315,7 @@ struct string_list *play_feature_delivery_available_cores(void)
 error:
    if (available_cores)
       (*env)->DeleteLocalRef(env, available_cores);
-   if (core_list)
-      string_list_free(core_list);
+   play_feature_delivery_free_cores(core_list);
 
    return NULL;
 }

@@ -23,7 +23,6 @@
 #include <file/file_path.h>
 #include <retro_dirent.h>
 #include <string/stdstring.h>
-#include <lists/string_list.h>
 #include <net/net_http.h>
 #include <array/rbuf.h>
 #include <retro_miscellaneous.h>
@@ -1205,12 +1204,12 @@ bool core_updater_list_parse_pfd_data(
       core_updater_list_t *core_list,
       const char *path_dir_libretro,
       const char *path_libretro_info,
-      const struct string_list *pfd_cores)
+      char *const *pfd_cores)
 {
    size_t i;
 
    /* Sanity check */
-   if (!core_list || !pfd_cores || (pfd_cores->size < 1))
+   if (!core_list || !pfd_cores || !pfd_cores[0])
       return false;
 
    /* We're populating a list 'from scratch' - remove
@@ -1218,9 +1217,9 @@ bool core_updater_list_parse_pfd_data(
    core_updater_list_reset(core_list);
 
    /* Loop over play feature delivery core list */
-   for (i = 0; i < pfd_cores->size; i++)
+   for (i = 0; pfd_cores[i]; i++)
    {
-      const char *filename_str = pfd_cores->elems[i].data;
+      const char *filename_str = pfd_cores[i];
 
       if (!filename_str || !*filename_str)
          continue;

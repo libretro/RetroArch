@@ -20,9 +20,10 @@
 #define __PLAY_FEATURE_DELIVERY_H
 
 #include <retro_common_api.h>
+#include <retro_inline.h>
 #include <libretro.h>
 
-#include <lists/string_list.h>
+#include <stdlib.h>
 
 #include <boolean.h>
 
@@ -52,9 +53,20 @@ bool play_feature_delivery_enabled(void);
 
 /* Returns a list of cores currently available
  * via play feature delivery.
- * Returns a new string_list on success, or
+ * Returns owned, NULL-terminated filenames on success, or
  * NULL on failure */
-struct string_list *play_feature_delivery_available_cores(void);
+char **play_feature_delivery_available_cores(void);
+
+static INLINE void play_feature_delivery_free_cores(char **cores)
+{
+   if (cores)
+   {
+      char **p;
+      for (p = cores; *p; p++)
+         free(*p);
+      free(cores);
+   }
+}
 
 /* Returns true if specified core is currently
  * installed via play feature delivery */
