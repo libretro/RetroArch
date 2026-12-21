@@ -1191,8 +1191,9 @@ enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
    return status;
 }
 
-bool menu_dirwalk_horizontal_playlists(const char *dir, bool include_hidden,
-      struct file_list_strings **strings, struct menu_dirwalk_names *out)
+bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
+      bool horizontal_playlists, struct file_list_strings **strings,
+      struct menu_dirwalk_names *out)
 {
    dir_list_iter_t *iter;
    int result;
@@ -1202,8 +1203,8 @@ bool menu_dirwalk_horizontal_playlists(const char *dir, bool include_hidden,
       return false;
    memset(out, 0, sizeof(*out));
    out->strings    = *strings;
-   out->playlists  = true;
-   out->horizontal = true;
+   out->playlists  = horizontal_playlists;
+   out->horizontal = horizontal_playlists;
    if (!menu_dirwalk_prefix(out, dir))
       return false;
    if (!(iter = menu_dirwalk_open(dir, NULL, true, include_hidden,
@@ -1217,7 +1218,8 @@ bool menu_dirwalk_horizontal_playlists(const char *dir, bool include_hidden,
       memset(out, 0, sizeof(*out));
       return false;
    }
-   menu_dirwalk_sort_result(NULL, out, MENU_DIRWALK_SORT_IGNORE_EXT);
+   menu_dirwalk_sort_result(NULL, out, horizontal_playlists
+         ? MENU_DIRWALK_SORT_IGNORE_EXT : MENU_DIRWALK_SORT_DIR_FIRST);
    return true;
 }
 

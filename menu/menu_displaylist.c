@@ -8348,7 +8348,7 @@ static unsigned menu_displaylist_parse_playlists(
    if (horizontal)
    {
       if (     (retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
-            || !menu_dirwalk_horizontal_playlists(path, show_hidden_files,
+            || !menu_dirwalk_read_names(path, show_hidden_files, true,
                   &info_list->strings, &names))
          return count;
    }

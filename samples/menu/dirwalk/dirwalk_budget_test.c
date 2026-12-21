@@ -825,7 +825,7 @@ static bool check_playlist_rows(const char *root)
    if (menu_dirwalk_request_names(dir, NULL, true, false,
             MENU_DIRWALK_TAG_PLAYLISTS, &regular.strings, &menu) != MENU_DIRWALK_PENDING)
       goto done;
-   if (!menu_dirwalk_horizontal_playlists(dir, false, &horizontal.strings, &tabs)
+   if (!menu_dirwalk_read_names(dir, false, true, &horizontal.strings, &tabs)
          || !pump_until_refresh(fired, NULL)
          || menu_dirwalk_request_names(dir, NULL, true, false,
                MENU_DIRWALK_TAG_PLAYLISTS, &regular.strings, &menu) != MENU_DIRWALK_DONE)
@@ -853,7 +853,25 @@ static bool check_playlist_rows(const char *root)
          goto done;
       n++;
    }
-   ok = n == 86 && n == tabs.size && n == menu.size;
+   if (n != 86 || n != tabs.size || n != menu.size)
+      goto done;
+   free(tabs.rows);
+   memset(&tabs, 0, sizeof(tabs));
+   dir_list_sort(ref, true);
+   if (!menu_dirwalk_read_names(dir, false, false, &horizontal.strings, &tabs)
+         || tabs.size != ref->size)
+      goto done;
+   for (i = 0; i < tabs.size; i++)
+   {
+      char *full = menu_dirwalk_full_path(&tabs.rows[i]);
+      char *name = tabs.rows[i].name;
+      if (!full || strcmp(full, ref->elems[i].data)
+            || tabs.rows[i].type != ref->elems[i].attr.i
+            || !file_list_append_owned(&horizontal, name, full, 0, 0, 0)
+            || horizontal.list[i].path != name || horizontal.list[i].label != full)
+         goto done;
+   }
+   ok = true;
 done:
    free(menu.rows);
    free(tabs.rows);

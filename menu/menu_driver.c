@@ -26,7 +26,6 @@
 #include <retro_math.h>
 #include <file/file_path.h>
 #include <file/archive_mount.h>
-#include <lists/dir_list.h>
 #include <vfs/vfs_mtp.h>
 #include <ctype.h>
 #include <string/stdstring.h>
@@ -18497,25 +18496,28 @@ static unsigned menu_download_local_rows(file_list_t *list, const char *dir)
 {
    unsigned count = 0;
    size_t i;
-   struct string_list *files = dir_list_new(dir, NULL, true,
-         config_get_ptr()->bools.show_hidden_files, true, false);
-   if (!files)
+   struct menu_dirwalk_names files = {0};
+   if (!list || !menu_dirwalk_read_names(dir,
+            config_get_ptr()->bools.show_hidden_files, false, &list->strings, &files))
       return 0;
-   dir_list_sort(files, true);
-   for (i = 0; i < files->size; i++)
+   for (i = 0; i < files.size; i++)
    {
       menu_file_list_cbs_t *cbs;
-      const char *file = files->elems[i].data;
-      unsigned type = files->elems[i].attr.i == RARCH_DIRECTORY
+      char *file = menu_dirwalk_full_path(&files.rows[i]);
+      char *name = (char*)path_basename(file);
+      unsigned type = files.rows[i].type == RARCH_DIRECTORY
             ? FILE_TYPE_DIRECTORY : FILE_TYPE_PLAIN;
-      if (!menu_entries_append(list, path_basename(file), file, MSG_UNKNOWN, type, 0, 0, NULL))
+      /* The label and its displayed basename share the menu's storage. */
+      if (!(*name
+               ? menu_entries_append_owned(list, name, file, MSG_UNKNOWN, type, 0, 0, NULL)
+               : menu_entries_append(list, "", file, MSG_UNKNOWN, type, 0, 0, NULL)))
          break;
       cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
       cbs->action_ok = menu_download_local_open;
       cbs->action_ok_full_path = true;
       count++;
    }
-   dir_list_free(files);
+   free(files.rows);
    return count;
 }
 
