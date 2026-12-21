@@ -4207,18 +4207,44 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
     * it even on drivers without a hardware scissor. */
    pad = u/4;
    menu_tile_rect(info,0,0,w,u,theme->header);
-   if (tiles_view.feedback[TILE_BACK])
-      menu_tile_rect(info,0,0,u,u,menu_tiles_button_color(TILE_BACK));
-   if (theme->back_icon)
    {
-      uintptr_t back = theme->back_icon;
-      menu_tile_quad(info,0,0,u,u,
-            tiles_view.feedback[TILE_BACK] >= 50 ? theme->button_icon : theme->header_text >> 8,1.0f,&back);
+      unsigned level = tiles_view.feedback[TILE_BACK];
+      unsigned ink = theme->header_text;
+      if (theme->draw_highlight)
+      {
+         bool focused = tiles_view.header_focus == -3;
+         if (level || focused)
+         {
+            int side = MAX(1, u * 5 / 6);
+            int inset = (u - side) / 2;
+            unsigned opacity = level <= 100 ? (8 * level + 50) / 100
+                  : 8 + (4 * (level - 100) + 50) / 100;
+            if (focused)
+            {
+               int ring = MAX(1, u / 24);
+               menu_tiles_surface(info, inset - ring, inset - ring,
+                     side + 2 * ring, side + 2 * ring, side / 2 + ring, ink >> 8);
+               opacity = 12;
+            }
+            menu_tiles_surface(info, inset, inset, side, side, side / 2,
+                  menu_tiles_mix_color(theme->header, ink >> 8, opacity));
+         }
+      }
+      else if (level)
+      {
+         menu_tile_rect(info,0,0,u,u,menu_tiles_button_color(TILE_BACK));
+         if (level >= 50)
+            ink = (theme->button_icon << 8) | 255;
+      }
+      if (theme->back_icon)
+      {
+         uintptr_t back = theme->back_icon;
+         menu_tile_quad(info,0,0,u,u,ink >> 8,1.0f,&back);
+      }
+      else
+         gfx_display_draw_text(font,"<",pad,u*7/10,info->dims,
+               ink,TEXT_ALIGN_LEFT,header_scale,false,0.0f,false);
    }
-   else
-      gfx_display_draw_text(font,"<",pad,u*7/10,info->dims,
-            tiles_view.feedback[TILE_BACK] >= 50 ? (theme->button_icon << 8) | 255 : theme->header_text,TEXT_ALIGN_LEFT,
-            header_scale,false,0.0f,false);
    {
       bool trail = menu_tiles_draw_path(font,info,u*7/10,header_scale,theme->header_text,-1);
       if (tiles_view.search_depth)
@@ -4297,7 +4323,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
    else
       menu_tiles_draw_tip(info,font,scale,theme->header_text,&file_tip);
    menu_tiles_draw_button(info);
-   if (tiles_view.header_focus)
+   if (tiles_view.header_focus && !(tiles_view.header_focus == -3 && theme->draw_highlight))
    {
       int id = tiles_view.header_focus;
       int left = 0, width = u, line = MAX(2,u/16);
