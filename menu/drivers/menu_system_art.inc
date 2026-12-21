@@ -2332,6 +2332,12 @@ static bool menu_system_outline(uint32_t *p, unsigned id)
          else
          {
             unsigned j;
+#if defined(__GNUC__) && __GNUC__ >= 8 && !defined(__clang__) \
+      && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+            /* Unroll the parity scan so GCC can keep the eight masks
+             * in registers for the colour conversion at -O2. */
+#pragma GCC unroll 8
+#endif
             for (j = 0; j < 8; j++)
             {
                uint32_t mask = p[j];
