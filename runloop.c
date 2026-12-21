@@ -13413,22 +13413,31 @@ static void runloop_path_join_names(char *s, size_t len,
       const char *const *paths, unsigned count)
 {
    unsigned i;
-   union string_list_elem_attr attr;
-   struct string_list names = {0};
+   size_t used = 0;
 
-   string_list_initialize(&names);
-   attr.i = 0;
-   for (i = 0; i < count; i++)
+   if (!len)
+      return;
+   for (i = 0; i < count && used < len - 1; i++)
    {
-      char *dot;
-      if (     string_list_append(&names, path_basename(paths[i]), attr)
-            && (dot = strrchr(names.elems[names.size - 1].data, '.')))
-         *dot = '\0';
-   }
+      const char *base, *dot;
+      size_t n;
+      if (i)
+      {
+         n = strlcpy(s + used, " + ", len - used);
+         if (n >= len - used - 1)
+            return;
+         used += n;
+      }
 
-   *s = '\0';
-   string_list_join_concat(s, len, &names, " + ");
-   string_list_deinitialize(&names);
+      base = path_basename(paths[i]);
+      dot  = strrchr(base, '.');
+      n    = dot ? (size_t)(dot - base) : strlen(base);
+      if (n > len - used - 1)
+         n = len - used - 1;
+      memcpy(s + used, base, n);
+      used += n;
+   }
+   s[used] = '\0';
 }
 
 void runloop_path_set_special(char **argv, unsigned num_content)
