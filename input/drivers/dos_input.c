@@ -37,7 +37,12 @@
 #define LOCK_FUNC(x) LockCode(x, (int)x##_End - (int)x)
 
 /* static globals for interrupt handler */
-static uint16_t normal_keys[MAX_KEYS];
+static volatile struct
+{
+   uint8_t keys[2][0x60]; /* ordinary and E0-prefixed scan codes */
+   uint8_t prefix;
+   uint8_t changed;
+} dos_irq_keys;
 static _go32_dpmi_seginfo old_kbd_int;
 static _go32_dpmi_seginfo kbd_int;
 
@@ -73,7 +78,7 @@ static int LockCode(void *a, int size)
 
 static void keyb_int(void)
 {
-   unsigned char buffer = normal_keys[LAST_KEYCODE];
+   unsigned char buffer        = dos_irq_keys.prefix;
    unsigned char rawcode       = inp(0x60);
    /* read scancode from keyboard controller */
    unsigned char make_break    = !(rawcode & 0x80);
@@ -84,7 +89,10 @@ static void keyb_int(void)
    {
       /* second byte of an extended key */
       if (scancode < 0x60)
-         normal_keys[scancode | (1 << 8)] = make_break;
+      {
+         dos_irq_keys.keys[1][scancode] = make_break;
+         dos_irq_keys.changed = 1;
+      }
 
       buffer = 0;
    }
@@ -94,10 +102,11 @@ static void keyb_int(void)
       buffer = rawcode; /* first byte of an extended key */
    else if (scancode < 0x60)
    {
-      normal_keys[scancode] = make_break;
+      dos_irq_keys.keys[0][scancode] = make_break;
+      dos_irq_keys.changed = 1;
       buffer = 0;
    }
-   normal_keys[LAST_KEYCODE] = buffer;
+   dos_irq_keys.prefix = buffer;
    outp(0x20, 0x20); /* must send EOI to finish interrupt */
 }
 END_FUNC(keyb_int)
@@ -134,8 +143,8 @@ static void dos_input_keys_down(void *data, unsigned port,
    for (i = 0; i < count; i++)
    {
       /* as a key is looked up for the keyboard device below */
-      unsigned sym = rarch_keysym_lut[keys[i]] & LAST_KEYCODE;
-      if (keys[i] < RETROK_LAST && dos_key_state[sym])
+      if (keys[i] < RETROK_LAST
+            && dos_key_state[rarch_keysym_lut[keys[i]] & LAST_KEYCODE])
          down[i >> 5] |= (1u << (i & 31));
    }
 }
@@ -173,18 +182,27 @@ static int16_t dos_input_state(
 
 static void dos_input_poll(void *data)
 {
-   uint32_t key;
-   uint16_t *cur_state = dos_keyboard_state_get();
+   unsigned bank, scan;
 
-   for (key = 0; key < LAST_KEYCODE; key++)
+   if (!dos_irq_keys.changed)
+      return;
+   /* Clear before scanning so an interrupt during event delivery
+    * schedules another poll, even for a key already visited. */
+   dos_irq_keys.changed = 0;
+   for (bank = 0; bank < 2; bank++)
    {
-      if (cur_state[key] != normal_keys[key])
+      for (scan = 0; scan < 0x60; scan++)
       {
-         unsigned code = input_keymaps_translate_keysym_to_rk(key);
-         input_keyboard_event(normal_keys[key], code, code, 0, RETRO_DEVICE_KEYBOARD);
+         unsigned key = (bank << 8) | scan;
+         uint8_t down = dos_irq_keys.keys[bank][scan];
+         if (dos_key_state[key] != down)
+         {
+            unsigned code = input_keymaps_translate_keysym_to_rk(key);
+            dos_key_state[key] = down;
+            input_keyboard_event(down, code, code, 0, RETRO_DEVICE_KEYBOARD);
+         }
       }
    }
-   memcpy(cur_state, normal_keys, sizeof(normal_keys));
 }
 
 static void dos_input_free_input(void *data)
@@ -205,10 +223,10 @@ static void* dos_input_init(const char *joypad_driver)
    _go32_dpmi_get_protected_mode_interrupt_vector(9, &old_kbd_int);
 
    memset(&kbd_int,    0, sizeof(kbd_int));
-   memset(normal_keys, 0, sizeof(normal_keys));
+   memset((void*)&dos_irq_keys, 0, sizeof(dos_irq_keys));
 
    LOCK_FUNC(keyb_int);
-   LOCK_VAR(normal_keys);
+   LOCK_VAR(dos_irq_keys);
 
    kbd_int.pm_selector = _go32_my_cs();
    kbd_int.pm_offset   = (uint32_t)&keyb_int;
