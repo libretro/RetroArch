@@ -23,6 +23,7 @@ struct canvas_bank
    unsigned refs, count, prepared, geometry_revision;
    unsigned view_w, view_h, preview_revision, next_preview, planned;
    bool refresh;
+   bool empty_box;
    unsigned marked_count;
    bool *marked;
    struct canvas_sprite *sprites;
@@ -183,7 +184,7 @@ static void overlay_canvas_publish(void)
    frame->pressed = overlay_canvas.test_press;
    frame->light = overlay_canvas.light;
    frame->count = bank->count;
-   frame->selected = *overlay_canvas.selection;
+   frame->selected = bank->empty_box ? bank->count : *overlay_canvas.selection;
    frame->multi = bank->marked_count > 1;
    frame->marquee = overlay_canvas.marquee;
    if (frame->marquee)
@@ -478,6 +479,7 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
 
 static void overlay_canvas_unmark(struct canvas_bank *bank)
 {
+   bank->empty_box = false;
    if (bank->marked_count)
    {
       memset(bank->marked, 0, bank->count * sizeof(*bank->marked));
@@ -511,6 +513,7 @@ static void overlay_canvas_mark_box(struct canvas_bank *bank, float x, float y)
          bank->marked_count++;
       }
    }
+   bank->empty_box = bank->marked_count == 0;
    bank->refresh = true;
 }
 
@@ -536,17 +539,22 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       action = MENU_ACTION_CANCEL;
    toolbar_down = down && !overlay_canvas.pressed && VIDEO_POS_Y(hw->pos) < bar;
    /* The menu keyboard poll maps physical Delete to the Y bit. Latch it
-    * across canvas rebuilds so holding the key removes one control. */
+    * across canvas rebuilds so holding the key removes the selection only once. */
    if (delete_down && !overlay_canvas.delete_held && action != MENU_ACTION_CANCEL)
    {
       unsigned *selection = overlay_canvas.selection;
+      struct canvas_bank *bank = overlay_canvas.bank;
       overlay_canvas.delete_held = true;
+      if (bank->empty_box || overlay_canvas.marquee)
+         return;
       if (overlay_canvas.dragging)
       {
          overlay_editor_end_gesture();
          overlay_canvas.dragging = false;
       }
-      if (overlay_editor_remove(i))
+      if (bank->marked_count > 1
+            ? overlay_editor_remove_selection(bank->marked, n)
+            : overlay_editor_remove(i))
       {
          n = overlay_editor_count();
          *selection = n ? MIN(i, n - 1) : 0;
@@ -581,7 +589,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
    x = (float)((int)VIDEO_POS_X(hw->pos) - view.x) / view.w;
    y = (float)((int)VIDEO_POS_Y(hw->pos) - view.y) / view.h;
-   if (clip & 1)
+   if ((clip & 1) && !overlay_canvas.bank->empty_box)
       overlay_editor_copy(i);
    if (clip & 2)
    {
@@ -612,7 +620,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       float grip_x = (float)bar / (2 * view.w);
       float grip_y = (float)bar / (2 * view.h);
       bool selected = overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh);
-      overlay_canvas.resizing = overlay_canvas.bank->marked_count < 2 && selected &&
+      overlay_canvas.resizing = !overlay_canvas.bank->empty_box && overlay_canvas.bank->marked_count < 2 && selected &&
          fabsf(x - cx - rw) < grip_x && fabsf(y - cy - rh) < grip_y;
       overlay_canvas.tap_parent = false;
       overlay_canvas.dragging = overlay_canvas.resizing;
@@ -707,9 +715,9 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas_unmark(overlay_canvas.bank);
       *overlay_canvas.selection = (i + 1) % n;
    }
-   else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+   else if (!overlay_canvas.bank->empty_box && (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT))
       overlay_editor_adjust(i, OVERLAY_EDIT_X, action == MENU_ACTION_RIGHT ? 1 : -1);
-   else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+   else if (!overlay_canvas.bank->empty_box && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN))
       overlay_editor_adjust(i, OVERLAY_EDIT_Y, action == MENU_ACTION_DOWN ? 1 : -1);
    overlay_canvas_resize_preview(&view, menu_st->driver_ctx->set_texture != NULL);
    overlay_canvas_publish();

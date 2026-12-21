@@ -104,6 +104,20 @@ bool overlay_editor_paste(float x, float y, unsigned *index)
    return true;
 }
 
+bool overlay_editor_remove_selection(const bool *selected, unsigned count)
+{
+   unsigned i, kept = 0;
+   assert(marquee_fixture && count == control_count);
+   for (i = 0; i < count; i++)
+      if (!selected[i])
+      {
+         group_x[kept] = group_x[i];
+         group_y[kept++] = group_y[i];
+      }
+   control_count = kept;
+   return kept < count;
+}
+
 bool overlay_editor_remove(unsigned i)
 {
    assert(i < control_count);
@@ -311,6 +325,43 @@ static void check_marquee_move(bool reverse)
    marquee_fixture = false;
 }
 
+static void check_marquee_delete(bool all)
+{
+   unsigned selected = 2;
+   unsigned dims = VIDEO_SCALE_PACK(600,400);
+   int x = all ? 10 : 205;
+
+   marquee_fixture = true;
+   control_count = 3;
+   group_x[0] = 0.20f;
+   group_x[1] = 0.47f;
+   group_x[2] = 0.84f;
+   group_y[0] = group_y[1] = group_y[2] = 0.50f;
+   menu.legend_keys = 0;
+   assert(menu_overlay_canvas_open(&selected));
+   point(&menu, dims, x, 140, false, MENU_ACTION_NOOP);
+   point(&menu, dims, x, 140, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 575, 297, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 575, 297, false, MENU_ACTION_NOOP);
+   assert(overlay_canvas.bank->marked_count == (all ? 3u : 2u));
+   menu.legend_keys = 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+   point(&menu, dims, 575, 297, false, MENU_ACTION_SCAN);
+   assert(selected == 0 && control_count == (all ? 0u : 1u));
+   if (all)
+      assert(!overlay_canvas.selection && !suspended);
+   else
+   {
+      assert(overlay_canvas.selection && group_x[0] == 0.20f);
+      point(&menu, dims, 575, 297, false, MENU_ACTION_SCAN);
+      assert(control_count == 1 && selected == 0);
+      menu.legend_keys = 0;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   }
+   overlay_canvas_free();
+   menu.legend_keys = 0;
+   marquee_fixture = false;
+}
+
 int main(void)
 {
    menu_ctx_driver_t driver = {0};
@@ -425,6 +476,8 @@ int main(void)
    }
    check_marquee_move(false);
    check_marquee_move(true);
+   check_marquee_delete(false);
+   check_marquee_delete(true);
    puts("PASS overlay canvas input, preview, animation and teardown");
    return 0;
 }

@@ -86,6 +86,13 @@ bool overlay_editor_test(const char *dir)
       REQUIRE(overlay_editor_undo());
       REQUIRE(overlay_editor_bounds(1, false, &x, &y, &w, &h) && x == child_x);
       REQUIRE(overlay_editor_bounds(n, false, &x, &y, &w, &h) && x == added_x);
+      mask[1] = false;
+      REQUIRE(overlay_editor_remove_selection(mask, n + 1));
+      REQUIRE(overlay_editor_count() == n - 1);
+      REQUIRE(overlay_editor_bounds(0, false, &x, &y, &w, &h) && x == child_x);
+      REQUIRE(overlay_editor_undo() && overlay_editor_count() == n + 1);
+      REQUIRE(overlay_editor_bounds(0, false, &x, &y, &w, &h) && x == parent_x);
+      REQUIRE(overlay_editor_bounds(n, false, &x, &y, &w, &h) && x == added_x);
       free(mask);
    }
    REQUIRE(overlay_editor_remove(0) && overlay_editor_count() == n);

@@ -1128,20 +1128,21 @@ bool overlay_editor_add(unsigned *new_index)
 /* Compact the descriptors in original draw order. Move all properties,
  * including unknown keys supplied by newer authors. Each new destination
  * key is independent of the source entry that the unset will retire. */
-bool overlay_editor_remove(unsigned index)
+static bool editor_remove_descriptors(const bool *selected, unsigned n, unsigned first)
 {
-   unsigned i, n = overlay_editor_count();
+   unsigned i, removed = 0;
    char key[64], src[64], dst[64], value[32];
-   if (index >= n)
+   if (editor_saving || first >= n)
       return false;
    editor_start_change();
-   for (i = index; i < n; i++)
+   for (i = first; i < n; i++)
    {
       struct config_entry_list *entry;
       size_t prefix;
+      bool drop = selected ? selected[i] : i == first;
       editor_key(src, sizeof(src), i, "");
       prefix = strlen(src);
-      editor_key(dst, sizeof(dst), i ? i - 1 : 0, "");
+      editor_key(dst, sizeof(dst), i - removed, "");
       for (entry = editor_doc->entries; entry; entry = entry->next)
       {
          const char *suffix;
@@ -1164,7 +1165,7 @@ bool overlay_editor_remove(unsigned index)
             return false;
          }
          snprintf(name, cap, "%s%s", dst, suffix);
-         if (i != index)
+         if (!drop)
             editor_set(name, entry->value);
          if (!editor_change_failed)
             editor_set(old_name, NULL);
@@ -1173,10 +1174,28 @@ bool overlay_editor_remove(unsigned index)
          if (editor_change_failed)
             return false;
       }
+      if (drop)
+         removed++;
    }
    snprintf(key, sizeof(key), "overlay%u_descs", editor_page);
-   snprintf(value, sizeof(value), "%u", n - 1);
+   snprintf(value, sizeof(value), "%u", n - removed);
    return editor_set(key, value);
+}
+
+bool overlay_editor_remove(unsigned index)
+{
+   return editor_remove_descriptors(NULL, overlay_editor_count(), index);
+}
+
+bool overlay_editor_remove_selection(const bool *selected, unsigned count)
+{
+   unsigned first;
+   if (!selected || count != overlay_editor_count())
+      return false;
+   for (first = 0; first < count; first++)
+      if (selected[first])
+         break;
+   return editor_remove_descriptors(selected, count, first);
 }
 
 const char *overlay_editor_value(unsigned index, enum overlay_editor_property prop,
