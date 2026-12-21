@@ -131,14 +131,14 @@ static void fake_target(int state, int atomic_fail, int direct_fail)
 
 static retro_atomic_int_t atomic_writes;
 
-bool filestream_write_file(const char *path, const void *data, int64_t size)
+bool filestream_write_file_staged(const char *path, const void *data, int64_t size)
 {
-   (void)path; (void)size;
+   (void)size;
    written_body = data;
    retro_atomic_fetch_add_int(&writes, 1);
    if (retro_atomic_load_acquire_int(&direct_fails))
    {
-      retro_atomic_store_release_int(&target, TARGET_PARTIAL);
+      filestream_delete(path);
       return false;
    }
    retro_atomic_store_release_int(&target, TARGET_NEW);
