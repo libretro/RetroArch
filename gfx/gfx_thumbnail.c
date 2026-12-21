@@ -1912,6 +1912,9 @@ void gfx_thumbnail_flush_requests(void)
    }
 }
 
+#if defined(HAVE_MENU) || defined(HAVE_RAVI)
+static void gfx_file_poster_load(retro_task_t *task);
+#endif
 static void gfx_thumbnail_folder_scan(retro_task_t *task);
 static void gfx_thumbnail_poster_done(retro_task_t *task,
       void *data, void *userdata, const char *err);
@@ -1946,6 +1949,9 @@ static bool gfx_thumbnail_cancel_finder(retro_task_t *task, void *userdata)
    /* Uploads, tile posters and folder scans carry thumbnail tags.
     * Other image tasks can have unrelated user data. */
    if (!task || (task->callback != gfx_thumbnail_handle_upload
+#if defined(HAVE_MENU) || defined(HAVE_RAVI)
+         && task->handler != gfx_file_poster_load
+#endif
          && task->handler != gfx_thumbnail_folder_scan
          && task->callback != gfx_thumbnail_poster_done))
       return false;
@@ -2388,6 +2394,8 @@ static void gfx_file_poster_load(retro_task_t *task)
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)task->user_data;
    gfx_file_poster_t *poster = (gfx_file_poster_t*)task->task_data;
    struct texture_image *image = &poster->image;
+   if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+      goto finished;
 #ifdef HAVE_MENU
    if (image_texture_get_type(tag->path) == IMAGE_TYPE_PDF)
    {
@@ -2395,6 +2403,11 @@ static void gfx_file_poster_load(retro_task_t *task)
       if (pdf)
       {
          int w, h;
+         if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         {
+            rpdf_close(pdf);
+            goto finished;
+         }
          poster->bytes = rpdf_file_size(pdf);
          image->pixels = rpdf_render(pdf, 0, &w, &h);
          if (image->pixels)
@@ -2416,6 +2429,11 @@ static void gfx_file_poster_load(retro_task_t *task)
          unsigned w = VIDEO_SCALE_W(session->dims);
          unsigned h = VIDEO_SCALE_H(session->dims);
          const uint32_t *pixels;
+         if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         {
+            gfx_anim_preview_close(session);
+            goto finished;
+         }
          image_transfer_anim_stream_set_argb(session->stream, session->type,
                !image->supports_rgba);
          pixels = image_transfer_anim_stream_next(session->stream, session->type, NULL);
@@ -2443,6 +2461,7 @@ static void gfx_file_poster_load(retro_task_t *task)
    }
    if (image->pixels)
       image_texture_scale(image, 0, 192);
+finished:
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
