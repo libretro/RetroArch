@@ -28,7 +28,8 @@ int main(void)
    for (n = 0; n < 4000; n++)
    {
       unsigned pad        = n % ((DEFAULT_MAX_PADS < 3) ? DEFAULT_MAX_PADS : 3);
-      XINPUT_GAMEPAD *gp  = &g_xinput_states[pad].xstate.Gamepad;
+      XINPUT_GAMEPAD xdk_gamepad;
+      XINPUT_GAMEPAD *gp  = &xdk_gamepad;
       SHORT *thumbs[4];
 
       gp->wButtons = (WORD)bv_rand();
@@ -43,7 +44,7 @@ int main(void)
                     : (r == 3) ? -0x8000 : (SHORT)bv_rand();
       }
       /* as the poll leaves it */
-      xdk_joypad_make_view(&g_xinput_states[pad]);
+      xdk_joypad_make_view(&g_xinput_states[pad].view, gp);
       bad += bv_compare(&xdk_joypad, pad);
       bad += bv_compare_view(&xdk_joypad, pad);
       /* and what the view says is the pad's: a face button, the d-pad

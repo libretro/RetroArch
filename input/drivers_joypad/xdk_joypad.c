@@ -28,7 +28,6 @@ typedef struct
    /* the pad as its poll left it, lent to the readers (input_pad_view.h):
     * the RetroPad's buttons, the d-pad as hat 0, axes 0-3 the sticks */
    input_pad_view_t view;
-   XINPUT_STATE xstate;
    bool connected;
 } xinput_joypad_state;
 
@@ -101,14 +100,11 @@ static bool xdk_joypad_button_state(const XINPUT_GAMEPAD *pad, unsigned id)
    return false;
 }
 
-/* The view of what the poll read into @st->xstate */
-static void xdk_joypad_make_view(xinput_joypad_state *st)
+static void xdk_joypad_make_view(input_pad_view_t *v,
+      const XINPUT_GAMEPAD *pad)
 {
    unsigned i;
-   XINPUT_GAMEPAD *pad = &st->xstate.Gamepad;
-   input_pad_view_t *v = &st->view;
-   uint32_t bits       = 0;
-   int16_t sticks[4];
+   uint32_t bits = 0;
 
    for (i = 0; i < 16; i++)
       if (xdk_joypad_button_state(pad, i))
@@ -119,12 +115,10 @@ static void xdk_joypad_make_view(xinput_joypad_state *st)
          | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)  ? 2 : 0)
          | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_LEFT)  ? 4 : 0)
          | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) ? 8 : 0));
-   sticks[0]          = pad->sThumbLX;
-   sticks[1]          = pad->sThumbLY;
-   sticks[2]          = pad->sThumbRX;
-   sticks[3]          = pad->sThumbRY;
-   for (i = 0; i < 4; i++)
-      v->axes[i]      = (sticks[i] == -32768) ? -32767 : sticks[i];
+   v->axes[0] = (pad->sThumbLX == -32768) ? -32767 : pad->sThumbLX;
+   v->axes[1] = (pad->sThumbLY == -32768) ? -32767 : pad->sThumbLY;
+   v->axes[2] = (pad->sThumbRX == -32768) ? -32767 : pad->sThumbRX;
+   v->axes[3] = (pad->sThumbRY == -32768) ? -32767 : pad->sThumbRY;
 }
 
 static int32_t xdk_joypad_button(unsigned port, uint16_t joykey)
@@ -171,6 +165,7 @@ static const input_pad_view_t *xdk_joypad_view(unsigned port)
 static void xdk_joypad_poll(void)
 {
    unsigned port;
+   XINPUT_STATE xdk_state;
    DWORD dwInsertions, dwRemovals;
 
 #ifdef __cplusplus
@@ -196,7 +191,6 @@ static void xdk_joypad_poll(void)
 
          g_xinput_states[port].id        = 0;
          g_xinput_states[port].connected = false;
-         memset(&g_xinput_states[port].xstate, 0, sizeof(XINPUT_STATE));
          memset(&g_xinput_states[port].view, 0, sizeof(input_pad_view_t));
 
          input_autoconfigure_disconnect(port, xdk_joypad.ident);
@@ -225,16 +219,15 @@ static void xdk_joypad_poll(void)
       /* Unreadable: the handle stays until the pad is removed. */
       if (     XInputPoll(g_xinput_states[port].id) != ERROR_SUCCESS
             || XInputGetState(g_xinput_states[port].id,
-               &g_xinput_states[port].xstate) != ERROR_SUCCESS)
+               &xdk_state) != ERROR_SUCCESS)
       {
          g_xinput_states[port].connected = false;
-         memset(&g_xinput_states[port].xstate, 0, sizeof(XINPUT_STATE));
          memset(&g_xinput_states[port].view, 0, sizeof(input_pad_view_t));
          continue;
       }
 
       g_xinput_states[port].connected = true;
-      xdk_joypad_make_view(&g_xinput_states[port]);
+      xdk_joypad_make_view(&g_xinput_states[port].view, &xdk_state.Gamepad);
    }
 }
 
