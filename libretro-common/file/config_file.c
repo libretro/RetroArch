@@ -1976,6 +1976,9 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
    return true;
 }
 
+static void config_file_reserve_batch(config_file_t *conf,
+      const char *buf, size_t len);
+
 static void config_file_reserve_suffix(config_file_t *conf,
       const char *tail, size_t left, size_t count, bool whole_packet);
 
@@ -2038,12 +2041,16 @@ bool config_file_stream_push(config_file_stream_t *stream,
       {
          if (!config_file_stream_copy(stream, src, cut, true))
             return false;
-         /* Sample only the first substantial batch of complete
-          * lines. A large window can be a single long value. */
          if (stream->len >= 1024 && stream->len <= 4096
-               && !stream->conf->entries && *stream->win != '#')
-            config_file_reserve_suffix(stream->conf, stream->win,
-                  stream->len, 0, cut == len);
+               && *stream->win != '#')
+         {
+            config_file_t *conf = stream->conf;
+            if (!conf->entries)
+               config_file_reserve_suffix(conf, stream->win,
+                     stream->len, 0, cut == len);
+            else if (RHMAP_CAP(conf->entries_map) <= 128)
+               config_file_reserve_batch(conf, stream->win, stream->len);
+         }
          if (config_file_parse_buffer(stream->conf, stream->win,
                0, NULL, CONFIG_FILE_PARSE_MORE
                | (cut < 128 ? CONFIG_FILE_PARSE_SHORT : 0)) != 0)
@@ -2724,6 +2731,24 @@ static size_t config_file_suffix_entries(const char *tail, size_t left)
    if (width < 32)
       width = 32;
    return left / (width + width / 4);
+}
+
+/* Grow a small map before allocating the next batch of entries so
+ * the old table need not overlap their storage. Skip likely repeats.
+ * A hash collision only suppresses the hint, never a real insert. */
+static void config_file_reserve_batch(config_file_t *conf,
+      const char *buf, size_t len)
+{
+   size_t count = RHMAP_LEN(conf->entries_map);
+   size_t limit = RHMAP_CAP(conf->entries_map) / 2;
+   size_t n;
+   if (count < limit / 2 || count >= limit)
+      return;
+   n = strcspn(buf, " =\t\r\n");
+   if (!n || n > 128 || RHMAP_HAS(conf->entries_map, config_hash_span(buf, n)))
+      return;
+   if (config_file_suffix_entries(buf, len) > limit - count)
+      RHMAP_FIT(conf->entries_map, limit + 1);
 }
 
 static char *config_string_block_alloc(config_file_t *conf,

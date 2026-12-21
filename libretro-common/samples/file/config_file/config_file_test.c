@@ -2899,6 +2899,31 @@ static void test_stream_batch_regrowth(void)
    free(value);
 }
 
+static void test_stream_repeated_batch(void)
+{
+   char text[48 * 40];
+   size_t len = 0;
+   unsigned i;
+   config_file_stream_t *stream = config_file_stream_new(NULL);
+   config_file_t *cfg;
+   struct config_entry_list *entry;
+   /* The second batch looks dense but contains only overrides. */
+   for (i = 0; i < 48; i++)
+      len += snprintf(text + len, 40, "controller_key_%03u = value_%03u\n", i, i);
+   if (!stream || !config_file_stream_push(stream, text, len))
+      abort();
+   memcpy(strstr(text, "value_000"), "value_new", 9);
+   if (!config_file_stream_push(stream, text, len))
+      abort();
+   cfg = config_file_stream_finish(stream);
+   if (!cfg || RHMAP_LEN(cfg->entries_map) != 48
+         || RHMAP_CAP(cfg->entries_map) != 128
+         || !(entry = config_get_entry(cfg, "controller_key_000"))
+         || strcmp(entry->value, "value_000"))
+      abort();
+   config_file_free(cfg);
+}
+
 static void test_stream_string_reservation(void)
 {
    static char text[64 * 32];
@@ -3484,6 +3509,7 @@ int main(void)
    test_stream_slice_boundary();
    test_stream_split_line();
    test_stream_batch_regrowth();
+   test_stream_repeated_batch();
    test_stream_string_reservation();
    test_stream_large_packet();
    test_config_file_comment_blocks();
