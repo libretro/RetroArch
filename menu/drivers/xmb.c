@@ -5128,6 +5128,9 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
          if (xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, false) == 0)
             return 0;
          return xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, true);
+      case MENU_ENVIRON_HAS_HTTP_MOVIE:
+         return gfx_thumbnail_has_file(&xmb->thumbnails.left, (const char*)data)
+               && xmb->thumbnails.left.http_movie ? 0 : -1;
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
 #ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
@@ -11584,7 +11587,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       float right_thumbnail_draw_height = 0.0f;
       float left_thumbnail_draw_width   = 0.0f;
       float left_thumbnail_draw_height  = 0.0f;
-      float background_alpha            = xmb->is_file_list ? 1.0f : 0.95f;
+      float background_alpha            = (xmb->is_file_list || xmb->thumbnails.left.http_movie) ? 1.0f : 0.95f;
       float background_color[16]        = {
             0.0f, 0.0f, 0.0f, 1.0f,
             0.0f, 0.0f, 0.0f, 1.0f,

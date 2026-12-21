@@ -42,10 +42,12 @@ struct menu_state {
    size_t selection_ptr;
    struct { file_list_t *list; } entries;
 };
-static struct { struct { const char *directory_cache; } paths;
-   struct { unsigned menu_file_browser_remote_video; } uints;
-} settings = {{"cache"}, {0}};
-#define config_get_ptr() (&settings)
+typedef struct { struct { const char *directory_cache; } paths;
+   struct { unsigned menu_file_browser_remote_video, video_hw_decode; } uints;
+   struct { bool menu_thumbnail_preview_audio; } bools;
+} settings_t;
+static settings_t settings = {{"cache"}, {0}, {true}};
+static settings_t *config_get_ptr(void) { return &settings; }
 static retro_task_t task_id, *menu_content_download;
 static size_t menu_content_download_row;
 static bool menu_content_download_viewer;
@@ -56,8 +58,38 @@ static void (*finish)(retro_task_t *, void *, void *, const char *);
 
 static const char *stream_url = "https://example.org/a%20b.mp4?x=1";
 static int stream_result;
+#ifdef MENU_ASYNC_MOVIE
+/* The test explicitly completes each worker to control ordering. */
+#define MENU_ENVIRON_HAS_HTTP_MOVIE 2
+#define VIDEO_HW_DECODE_OFF 0
+typedef int retro_atomic_int_t;
+#define retro_atomic_store_release_int(p,v) (*(p) = (v))
+#define retro_atomic_load_acquire_int(p) (*(p))
+static int menu_media_startup, menu_movie_loading;
+static unsigned menu_media_launch_serial;
+#define menu_driver_media_startup_token() menu_media_startup
+typedef void sthread_t;
+#define sthread_create(fn,data) (data)
+#define sthread_join(thread) ((void)0)
+typedef struct gfx_anim_preview { bool primed; } gfx_anim_preview_t;
+#define gfx_anim_preview_open_viewer(...) calloc(1, sizeof(gfx_anim_preview_t))
+#define gfx_anim_preview_prime_audio(p) ((p)->primed = true)
+#define gfx_anim_preview_close(p) free(p)
+static bool live;
+struct gfx_anim_preview *menu_driver_take_http_preview(const char *url);
+#endif
 static int open_now(int type, void *url, void *user)
 {
+#ifdef MENU_ASYNC_MOVIE
+   if (type == MENU_ENVIRON_HAS_HTTP_MOVIE)
+      return live ? 0 : -1;
+   if (!live)
+   {
+      gfx_anim_preview_t *p = menu_driver_take_http_preview(url);
+      assert(p && p->primed && !menu_driver_take_http_preview(url));
+      free(p);
+   }
+#endif
    assert(type == MENU_ENVIRON_OPEN_HTTP_MOVIE);
    assert(!strcmp(url, stream_url));
    synchronous++;
@@ -122,6 +154,22 @@ int main(void)
    assert(!synchronous && opened == 2 && queued == 2);
    settings.uints.menu_file_browser_remote_video = 1;
    assert(menu_http_movie_open(stream_url, "a b.mp4", 3, false) == 0);
+#ifdef MENU_ASYNC_MOVIE
+   menu_movie_poll(false);
+   assert(!synchronous && menu_movie_loading == 1);
+   menu_movie_cancel();
+   assert(!menu_movie_loading);
+   menu_request_content_url(stream_url, false, 7);
+   menu_movie_poll(false);
+   assert(!synchronous && menu_movie_jobs->next);
+   menu_movie_worker(menu_movie_current);
+   menu_movie_poll(false);
+   assert(menu_movie_loading == menu_media_startup && (menu_media_startup & 1));
+   menu_movie_worker(menu_movie_jobs);
+   menu_movie_poll(false);
+   assert(!menu_movie_jobs);
+   live = true;
+#endif
    assert(!menu_content_download && synchronous == 1 && queued == 2);
    menu_request_content_url(stream_url, false, 7);
    assert(synchronous == 2 && queued == 2);

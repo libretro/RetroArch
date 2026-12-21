@@ -1609,6 +1609,22 @@ void gfx_anim_preview_seek_commit(gfx_anim_preview_t *p, int64_t position_us)
    gfx_anim_preview_set_paused(p, p->paused);
 }
 
+/* Prepare the independent audio range on the opener thread. Mixer
+ * registration still belongs to the first presented frame. */
+void gfx_anim_preview_prime_audio(gfx_anim_preview_t *p)
+{
+#ifdef GFX_ANIM_PREVIEW_AUDIO
+   if (p && p->path && image_type_is_movie(p->type))
+   {
+      p->startup_audio_probed = true;
+      p->startup_audio = gfx_anim_preview_audio_source(p, &p->audio_hi,
+            &p->startup_prime_hi);
+   }
+#else
+   (void)p;
+#endif
+}
+
 void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p)
 {
 #if defined(GFX_ANIM_PREVIEW_AUDIO)
@@ -1624,7 +1640,17 @@ void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p)
    if (p->audio_dt || retro_atomic_load_acquire_int(&p->requested_audio_track))
       return;
 
-   if (!(w = gfx_anim_preview_audio_source(p, &p->audio_hi, &prime_hi)))
+   if (p->startup_audio_probed)
+   {
+      /* A failed audio request must not retry on the menu thread. */
+      if (!p->startup_audio)
+         return;
+      p->startup_audio_probed = false;
+      w = (gfx_anim_preview_audio_win_t*)p->startup_audio;
+      p->startup_audio = NULL;
+      prime_hi = p->startup_prime_hi;
+   }
+   else if (!(w = gfx_anim_preview_audio_source(p, &p->audio_hi, &prime_hi)))
       return;
    base = data_transfer_window_base(w->dt, &blen);
 
@@ -1867,7 +1893,11 @@ void gfx_anim_preview_audio_stop(gfx_anim_preview_t *p)
 {
 #if defined(GFX_ANIM_PREVIEW_AUDIO)
    if (p)
+   {
+      gfx_anim_preview_audio_win_release(p->startup_audio);
+      p->startup_audio = NULL;
       gfx_anim_preview_audio_stop_slot(p);
+   }
 #else
    (void)p;
 #endif

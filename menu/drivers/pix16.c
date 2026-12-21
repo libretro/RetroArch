@@ -13978,6 +13978,9 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
       return 0;
    }
+   if (type == MENU_ENVIRON_HAS_HTTP_MOVIE)
+      return gfx_thumbnail_has_file(&pix->media_image, (const char*)data)
+            && pix->media_image.http_movie ? 0 : -1;
    if (type == MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE || type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
    {
       if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)

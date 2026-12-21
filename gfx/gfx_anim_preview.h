@@ -125,6 +125,9 @@ typedef struct gfx_anim_preview
    struct audio_mixer_voice *audio_voice; /* static-pool clock binding */
    size_t audio_serial;
    size_t audio_hi;
+   void *startup_audio;
+   size_t startup_prime_hi;
+   bool startup_audio_probed;
    size_t audio_tell;   /* the decoder's position at the last feed */
    int    audio_slot;
    bool   paused;               /* main-thread media transport state */
@@ -249,6 +252,7 @@ int gfx_anim_preview_seek_step(void *user, int64_t target_us,
 void gfx_anim_preview_seek_cancel(gfx_anim_preview_t *p);
 void gfx_anim_preview_seek_commit(gfx_anim_preview_t *p, int64_t position_us);
 
+void gfx_anim_preview_prime_audio(gfx_anim_preview_t *p);
 void gfx_anim_preview_audio_begin(gfx_anim_preview_t *p);
 bool gfx_anim_preview_audio_feed(gfx_anim_preview_t *p);
 void gfx_anim_preview_audio_stop(gfx_anim_preview_t *p);

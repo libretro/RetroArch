@@ -10210,7 +10210,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       float left_thumbnail_draw_width   = 0.0f;
       float left_thumbnail_draw_height  = 0.0f;
       float background_alpha            = ozone->animations.fullscreen_thumbnail_alpha
-            * ((ozone->flags & OZONE_FLAG_IS_FILE_LIST) ? 1.0f : 0.95f);
+            * ((ozone->flags & OZONE_FLAG_IS_FILE_LIST) || ozone->thumbnails.left.http_movie ? 1.0f : 0.95f);
       float background_color[16] = {
          0.0f, 0.0f, 0.0f, 1.0f,
          0.0f, 0.0f, 0.0f, 1.0f,
@@ -17890,6 +17890,9 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
          if (!ozone_drop_row_cover(ozone, (const struct menu_file_drop*)data))
             return 0;
          return ozone_sidebar_image(ozone, (const struct menu_file_drop*)data, false);
+      case MENU_ENVIRON_HAS_HTTP_MOVIE:
+         return gfx_thumbnail_has_file(&ozone->thumbnails.left, (const char*)data)
+               && ozone->thumbnails.left.http_movie ? 0 : -1;
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
 #ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:

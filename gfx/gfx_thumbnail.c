@@ -851,7 +851,12 @@ static void gfx_thumbnail_anim_open_probed(gfx_thumbnail_t *thumbnail,
     * admission live in gfx_anim_preview (shared with the desktop
     * companions' preview panes). NULL: a still, or not admitted - keep
     * the static thumbnail. */
-   if (!(p = gfx_anim_preview_open_viewer(path, png_probe, hardware, audio_only)))
+#if defined(HAVE_MENU) && defined(HAVE_NETWORKING)
+   p = menu_driver_take_http_preview(path);
+   if (!p)
+#endif
+      p = gfx_anim_preview_open_viewer(path, png_probe, hardware, audio_only);
+   if (!p)
       return;
 
    /* Hand the stream and the mapping to the thumbnail (install borrows
@@ -875,9 +880,18 @@ static void gfx_thumbnail_anim_open_probed(gfx_thumbnail_t *thumbnail,
       int windowed              = gfx_anim_preview_windowed(p) ? 1 : 0;
       p->stream = NULL;
       p->dt     = NULL;
+      if (gfx_thumbnail_anim_install(thumbnail, stream, type,
+               (void*)base, blen, dt, windowed, path) && p->startup_audio_probed
+            && thumbnail->anim_sess)
+      {
+         gfx_anim_preview_t *session = (gfx_anim_preview_t*)thumbnail->anim_sess;
+         session->startup_audio_probed = true;
+         session->startup_audio = p->startup_audio;
+         session->startup_prime_hi = p->startup_prime_hi;
+         session->audio_hi = p->audio_hi;
+         p->startup_audio = NULL;
+      }
       gfx_anim_preview_release(p);
-      gfx_thumbnail_anim_install(thumbnail, stream, type,
-            (void*)base, blen, dt, windowed, path);
    }
 }
 

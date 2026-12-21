@@ -112,6 +112,11 @@
 #endif
 #include "../gfx/gfx_thumbnail_results.h"
 #include "../gfx/gfx_thumbnail.h"
+#if defined(HAVE_NETWORKING) && defined(HAVE_THREADS) && !defined(__EMSCRIPTEN__)
+#include "../gfx/gfx_anim_preview.h"
+#include <rthreads/rthreads.h>
+#define MENU_ASYNC_MOVIE
+#endif
 #include <streams/image_texture_file.h>
 #include "../gfx/gfx_surface.h"
 #include "../input/input_driver.h"
@@ -434,6 +439,11 @@ static bool menu_media_launch_browsing;
 static bool menu_media_launch_external_image;
 static bool menu_media_launch_activate;
 static unsigned menu_media_launch_serial;
+#ifdef MENU_ASYNC_MOVIE
+static void menu_movie_cancel(void);
+#endif
+/* 1 while opening, then the matching first-frame token. */
+static retro_atomic_int_t menu_movie_loading = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t menu_media_startup = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 /* menu_file_list_cbs_t is fixed-size and allocated once per appended
@@ -11800,6 +11810,7 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
    if (menu_is_alive && menu_st->driver_ctx->frame)
    {
       gfx_display_t *p_disp = disp_get_ptr();
+      int startup, loading;
       p_disp->frame_time = video_info->frame_time;
 #ifdef CPU_FEATURES_PERF_COUNTER_CHEAP
       if (video_info->frame_mark)
@@ -11817,7 +11828,9 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
       /* Nothing the menu gathered may still be waiting when the frame
        * it belongs to is over */
       gfx_display_flush_batch(p_disp);
-      if (menu_driver_media_startup_token())
+      loading = retro_atomic_load_acquire_int(&menu_movie_loading);
+      startup = menu_driver_media_startup_token();
+      if (startup || loading == 1)
       {
          static float black[16] = {
             0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f,
@@ -11832,6 +11845,21 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
          gfx_display_draw_quad(p_disp, video_info->userdata,
                video_info->dims, 0, 0, video_info->dims,
                video_info->dims, black, NULL);
+         if (loading == 1 || loading == startup)
+         {
+            static float cyan[16] = {
+               0,1,1,1, 0,1,1,1, 0,1,1,1, 0,1,1,1
+            };
+            unsigned w = VIDEO_SCALE_W(video_info->dims);
+            unsigned h = VIDEO_SCALE_H(video_info->dims);
+            unsigned phase = (unsigned)((cpu_features_get_time_usec() / 1000) % 1600);
+            if (phase > 800)
+               phase = 1600 - phase;
+            gfx_display_draw_quad(p_disp, video_info->userdata, video_info->dims,
+                  3 * w / 8 + phase * w / 4000, h / 2,
+                  VIDEO_SCALE_PACK(w / 20 + 1, h / 160 + 1),
+                  video_info->dims, cyan, NULL);
+         }
          gfx_display_flush_batch(p_disp);
          if (video_st->current_video && video_st->current_video->set_viewport)
             video_st->current_video->set_viewport(video_st->data,
@@ -17435,6 +17463,9 @@ static bool menu_driver_launch_open(const char *path, bool cover)
 
 bool menu_driver_media_open(const char *path)
 {
+#ifdef MENU_ASYNC_MOVIE
+   menu_movie_cancel();
+#endif
    if (!path)
    {
       menu_driver_media_launch_clear();
@@ -17750,6 +17781,156 @@ static struct item_file *menu_http_directory_page(void)
    return page && menu_content_url(page->path, strlen(page->path)) ? page : NULL;
 }
 
+#ifdef MENU_ASYNC_MOVIE
+/* Only the main thread touches menu state. A cancelled open retains
+ * its own URL and decoder until it finishes, never a driver pointer. */
+struct menu_movie_job
+{
+   sthread_t *thread;
+   char *url;
+   gfx_anim_preview_t *preview;
+   retro_atomic_int_t done;
+   retro_atomic_int_t cancelled;
+   bool audio;
+   bool hardware;
+   struct menu_movie_job *next;
+};
+
+static struct menu_movie_job *menu_movie_jobs;
+static struct menu_movie_job *menu_movie_current;
+static struct menu_movie_job *menu_movie_dispatch;
+
+static void menu_movie_cancel(void)
+{
+   if (menu_movie_current)
+   {
+      if (menu_movie_current->thread)
+         retro_atomic_store_release_int(&menu_movie_current->cancelled, 1);
+      else
+      {
+         free(menu_movie_current->url);
+         free(menu_movie_current);
+      }
+      menu_movie_current = NULL;
+      retro_atomic_store_release_int(&menu_movie_loading, 0);
+   }
+}
+
+static void menu_movie_worker(void *data)
+{
+   struct menu_movie_job *job = (struct menu_movie_job*)data;
+   job->preview = gfx_anim_preview_open_viewer(job->url, -1, job->hardware, NULL);
+   if (job->audio && job->preview && !retro_atomic_load_acquire_int(&job->cancelled))
+      gfx_anim_preview_prime_audio(job->preview);
+   if (retro_atomic_load_acquire_int(&job->cancelled))
+   {
+      gfx_anim_preview_close(job->preview);
+      job->preview = NULL;
+   }
+   retro_atomic_store_release_int(&job->done, 1);
+}
+
+static int menu_movie_start(const char *url)
+{
+   settings_t *settings = config_get_ptr();
+   struct menu_movie_job *job;
+   job = (struct menu_movie_job*)calloc(1, sizeof(*job));
+   if (!job)
+      return -1;
+   job->hardware = settings->uints.video_hw_decode != VIDEO_HW_DECODE_OFF;
+   job->audio = settings->bools.menu_thumbnail_preview_audio;
+   job->url = strdup(url);
+   if (!job->url)
+   {
+      free(job);
+      return -1;
+   }
+   menu_movie_current = job;
+   retro_atomic_store_release_int(&menu_movie_loading, 1);
+   return 0;
+}
+
+static void menu_movie_poll(bool shutdown)
+{
+   struct menu_movie_job **link = &menu_movie_jobs;
+   /* Allow an immediate retry while one cancelled request drains.
+    * Further retries replace the queued request without spawning more. */
+   if (!shutdown && menu_movie_current && !menu_movie_current->thread
+         && (!menu_movie_jobs || !menu_movie_jobs->next))
+   {
+      struct menu_movie_job *job = menu_movie_current;
+      job->thread = sthread_create(menu_movie_worker, job);
+      if (!job->thread)
+      {
+         const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+         menu_movie_cancel();
+         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      }
+      else
+      {
+         job->next = menu_movie_jobs;
+         menu_movie_jobs = job;
+      }
+   }
+   while (*link)
+   {
+      struct menu_movie_job *job = *link;
+      if (!shutdown && !retro_atomic_load_acquire_int(&job->done))
+      {
+         link = &job->next;
+         continue;
+      }
+      sthread_join(job->thread);
+      *link = job->next;
+      if (job == menu_movie_current)
+      {
+         struct menu_state *menu = &menu_driver_state;
+         menu_movie_current = NULL;
+         if (!shutdown && menu->driver_ctx && menu->driver_ctx->environ_cb)
+         {
+            bool opened;
+            menu_movie_dispatch = job;
+            menu_media_launch_serial = menu_media_launch_serial >= 0x3fffffffU
+               ? 1 : menu_media_launch_serial + 1;
+            retro_atomic_store_release_int(&menu_media_startup,
+                  (int)(menu_media_launch_serial << 1) | 1);
+            retro_atomic_store_release_int(&menu_movie_loading, menu_driver_media_startup_token());
+            opened = job->preview && menu->driver_ctx->environ_cb(
+                  MENU_ENVIRON_OPEN_HTTP_MOVIE, job->url, menu->userdata) == 0;
+            menu_movie_dispatch = NULL;
+            if (!opened)
+            {
+               const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+               retro_atomic_store_release_int(&menu_media_startup, 0);
+               runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+                     MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+            }
+         }
+         else
+            retro_atomic_store_release_int(&menu_movie_loading, 0);
+      }
+      gfx_anim_preview_close(job->preview);
+      free(job->url);
+      free(job);
+   }
+}
+#endif
+
+struct gfx_anim_preview *menu_driver_take_http_preview(const char *url)
+{
+#ifdef MENU_ASYNC_MOVIE
+   if (menu_movie_dispatch && string_is_equal(menu_movie_dispatch->url, url))
+   {
+      gfx_anim_preview_t *preview = menu_movie_dispatch->preview;
+      menu_movie_dispatch->preview = NULL;
+      return preview;
+   }
+#endif
+   (void)url;
+   return NULL;
+}
+
 struct menu_http_movie
 {
    char *url;
@@ -17812,6 +17993,9 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
    retro_task_t *task;
    int n;
 
+#ifdef MENU_ASYNC_MOVIE
+   menu_movie_cancel();
+#endif
    if (config_get_ptr()->uints.menu_file_browser_remote_video)
    {
       struct menu_state *menu = &menu_driver_state;
@@ -17819,6 +18003,11 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
       menu_content_download = NULL;
       if (!menu->driver_ctx || !menu->driver_ctx->environ_cb)
          return -1;
+#ifdef MENU_ASYNC_MOVIE
+      if (menu->driver_ctx->environ_cb(MENU_ENVIRON_HAS_HTTP_MOVIE,
+               (void*)url, menu->userdata) != 0)
+         return menu_movie_start(url);
+#endif
       return menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_HTTP_MOVIE,
             (void*)url, menu->userdata) == 0 ? 0 : -1;
    }
@@ -17879,6 +18068,10 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
 
 static void menu_http_movie_deinit(void)
 {
+#ifdef MENU_ASYNC_MOVIE
+   menu_movie_cancel();
+   menu_movie_poll(true);
+#endif
 #ifdef HAVE_RPNG
    menu_wallpaper_download = NULL;
 #endif
@@ -18497,6 +18690,15 @@ bool menu_driver_iterate(
    menu_displaylist_staged_poll();
    if (menu_st->frame_work)
       menu_driver_frame_work(menu_st, p_disp, settings, current_time);
+#ifdef MENU_ASYNC_MOVIE
+   if (menu_movie_current && action != MENU_ACTION_NOOP)
+   {
+      menu_movie_cancel();
+      if (action == MENU_ACTION_CANCEL)
+         action = MENU_ACTION_NOOP;
+   }
+   menu_movie_poll(false);
+#endif
    action = menu_driver_media_launch(menu_st, action);
    if (action != MENU_ACTION_NOOP && menu_tiles_sort_action(action))
       action = MENU_ACTION_NOOP;
@@ -18508,6 +18710,9 @@ bool menu_driver_iterate(
             retro_atomic_exchange_ptr(&menu_drop_pending, NULL);
       if (drop)
       {
+#ifdef MENU_ASYNC_MOVIE
+         menu_movie_cancel();
+#endif
          if (drop->text)
          {
             if (retro_atomic_load_acquire_int(&menu_osk_open) && menu_input_dialog_get_display_kb()

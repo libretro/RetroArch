@@ -1583,6 +1583,8 @@ bool menu_driver_open_external_image(const char *path);
 /* Whether menu_driver_media_open() would take path; queues nothing. */
 bool menu_driver_media_can_open(const char *path);
 #ifdef HAVE_NETWORKING
+struct gfx_anim_preview;
+struct gfx_anim_preview *menu_driver_take_http_preview(const char *url);
 bool menu_driver_http_movie_row(const char *url);
 bool menu_driver_http_movie_selected(const gfx_thumbnail_t *thumbnail);
 #else

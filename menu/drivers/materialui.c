@@ -15687,6 +15687,9 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
          }
       case MENU_ENVIRON_DROP_THUMBNAIL:
          return materialui_drop_playlist_image(mui, (const struct menu_file_drop*)data);
+      case MENU_ENVIRON_HAS_HTTP_MOVIE:
+         return gfx_thumbnail_has_file(mui->browser_thumbnail, (const char*)data)
+               && mui->browser_thumbnail->http_movie ? 0 : -1;
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
 #ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:

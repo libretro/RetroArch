@@ -3592,8 +3592,12 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
             session = NULL;
             if (!GFX_WEB_MOVIE(&rgui->media_gpu) && !rgui->media_gpu.anim_sess && !rgui->media_gpu.music_player)
             {
-               bool audio_only;
-               session = gfx_anim_preview_open_viewer(rgui->media_path, -1, false, &audio_only);
+               bool audio_only = false;
+#ifdef HAVE_NETWORKING
+               session = menu_driver_take_http_preview(rgui->media_path);
+               if (!session)
+#endif
+                  session = gfx_anim_preview_open_viewer(rgui->media_path, -1, false, &audio_only);
 #ifdef HAVE_AUDIOMIXER
                if (audio_only && !gpu)
                   rgui->media_player = gfx_media_cpu_new_music(rgui->media_path,
@@ -10491,6 +10495,9 @@ static int rgui_environ(
             return -1;
          }
 #ifdef HAVE_NETWORKING
+      case MENU_ENVIRON_HAS_HTTP_MOVIE:
+         return gfx_thumbnail_has_file(&rgui->media_gpu, (const char*)data)
+               && rgui->media_gpu.http_movie ? 0 : -1;
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
          if (strlcpy(rgui->media_requested_path, (const char*)data,
                   sizeof(rgui->media_requested_path)) >= sizeof(rgui->media_requested_path))
