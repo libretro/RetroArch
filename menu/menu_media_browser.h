@@ -60,7 +60,7 @@ void menu_tiles_list_header(int x, int y, int width, int height);
 bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
       int baseline, float scale, unsigned color, int search_hover_x);
 struct menu_media_controls;
-bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool blocked,
+bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fullscreen, bool blocked,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary);
 /* Call once per frame, even when inactive, to reset transient state.
  * Only prepare driver textures and draw when this returns true. */

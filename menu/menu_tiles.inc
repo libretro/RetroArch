@@ -6,6 +6,7 @@ typedef struct menu_tile
 {
    char name[256];
    size_t index;
+   unsigned type;
    int64_t duration_us;
    uint64_t bytes;
    bool folder, poster, parent, movie, music, archive, image;
@@ -344,20 +345,60 @@ static void menu_tiles_publish(void)
 static void menu_tiles_clear_marks(void);
 static void menu_tiles_clear_clipboard(void);
 
-/* List view and fullscreen media release previews temporarily. Keep
- * ancestor positions until the browser itself is reset. */
-static void menu_tiles_release_page(void)
+/* Keep completed, file-backed posters in their slots during a fullscreen
+ * visit. A matching row alone cannot identify a file after a refresh. */
+static struct retro_vfs_file_identity tiles_poster_ids[MENU_TILES_MAX];
+
+static bool menu_tiles_same_poster(unsigned slot, const file_list_t *list,
+      const char *path, bool returning)
+{
+   const menu_tile_t *tile = &tiles.items[slot];
+   gfx_thumbnail_t *art = &tiles_art[slot];
+   struct retro_vfs_file_identity id = {0};
+   const char *name;
+   char full[PATH_MAX_LENGTH];
+   if (tiles_in_archive || tile->folder || tile->index >= list->size ||
+         retro_atomic_load_acquire_int(&art->status) != GFX_THUMBNAIL_STATUS_AVAILABLE ||
+         !art->texture || art->anim || !art->anim_surface)
+      return false;
+   name = list->list[tile->index].path;
+   if (tile->type != list->list[tile->index].type || !name
+         || fill_pathname_join(full, path, name, sizeof(full)) >= sizeof(full)
+         || !gfx_thumbnail_has_file(art, full)
+         || filestream_stat_identity(full, &id) != 1
+         || id.type != RETRO_VFS_IDENTITY_REGULAR
+         || (tile->bytes && id.size != tile->bytes))
+      return false;
+   if (returning)
+      return memcmp(&id, &tiles_poster_ids[slot], sizeof(id)) == 0;
+   tiles_poster_ids[slot] = id;
+   return true;
+}
+
+static void menu_tiles_release_page(const file_list_t *list, const char *path)
 {
    unsigned i;
+   bool kept = false;
    menu_tiles_clear_marks();
    menu_tiles_forget_sort_name();
    if (tiles_initialized)
       for (i = 0; i < MENU_TILES_MAX; i++)
+      {
+         if (list && tiles.items[i].index >= tiles.start
+               && tiles.items[i].index - tiles.start < tiles.count
+               && menu_tiles_same_poster(i, list, path, false))
+         {
+            tiles.items[i].playback_checked = false;
+            kept = true;
+            continue;
+         }
          gfx_thumbnail_reset(&tiles_art[i]);
+         tiles.items[i].index = SIZE_MAX;
+      }
    tiles_flick.rows = 0;
    tiles_pinch_span = 0;
    tiles_select_start = 0;
-   tiles_initialized = false;
+   tiles_initialized = kept;
    tiles_column_offset = 0;
    tiles.available = tiles.grid = false;
    tiles_focus.start = 0;
@@ -381,7 +422,7 @@ static void menu_tiles_reset_browser(void)
    tiles_switch_start = 0;
    tiles_last_open.until = 0;
    memset(tiles_history, 0, sizeof(tiles_history));
-   menu_tiles_release_page();
+   menu_tiles_release_page(NULL, NULL);
 }
 
 void menu_tiles_reset(void)
@@ -1990,7 +2031,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    return true;
 }
 
-bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool blocked,
+bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fullscreen, bool blocked,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary)
 {
    struct menu_state *st = menu_state_get_ptr();
@@ -2005,21 +2046,23 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
    size_t start;
    settings_t *settings;
-   bool changed, restore, resized, grid;
+   bool changed, restore, resized, grid, reuse_posters;
    const menu_search_terms_t *search;
    unsigned search_depth;
    bool search_button, keep_header_press;
+   blocked = blocked || fullscreen;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
       tiles_switch_start = 0;
       tiles_last_open.until = 0;
-      if (tiles.available)
+      if (tiles.available || (tiles_initialized && !fullscreen))
       {
-         /* Release preview textures during fullscreen playback, but keep
-          * the first row for a return to the same directory and layout. */
          uintptr_t resume = blocked && tiles.grid ? tiles_path : 0;
-         if (blocked)
-            menu_tiles_release_page();
+         if (fullscreen && tiles.grid && menu_tiles_context(&list, &path)
+               && (uintptr_t)path == tiles_path && !strstr(path, "://"))
+            menu_tiles_release_page(list, path);
+         else if (blocked)
+            menu_tiles_release_page(NULL, NULL);
          else
             menu_tiles_reset_browser();
          tiles_return_path = resume;
@@ -2064,6 +2107,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
    }
    restore = tiles_return_path == (uintptr_t)path
          && dims == tiles.dims && tiles.total == list->size;
+   reuse_posters = restore && !tiles.available && tiles_initialized;
    tiles_return_path = 0;
    header = MAX(32, MIN(w/(h >= w ? 8 : 6), h/13));
    unit = header;
@@ -2202,7 +2246,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
        * visibility checks below still follow a changed selection. */
       if (tiles_initialized)
       {
-         menu_tiles_release_page();
+         menu_tiles_release_page(NULL, NULL);
          tiles.available = true;
       }
       if (!changed || restore)
@@ -2403,8 +2447,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          size_t index = tiles.items[i].index;
          /* Keep pending callbacks and textures in place only when the
           * same entry still owns this slot after reflow. */
-         if (resized && index >= start && index - start < tiles.count
-               && index % capacity == i)
+         if (index >= start && index - start < tiles.count && index % capacity == i
+               && (resized || (reuse_posters && menu_tiles_same_poster(i, list, path, true))))
             continue;
          gfx_thumbnail_reset(&tiles_art[i]);
          tiles.items[i].index = SIZE_MAX;
@@ -2446,6 +2490,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool bl
          if (tile->index != SIZE_MAX)
             gfx_thumbnail_reset(&tiles_art[slot]);
          tile->index = start+i;
+         tile->type = type;
          strlcpy(tile->name, name, sizeof(tile->name));
          tile->playback_checked = false;
          tile->duration_us = 0;
