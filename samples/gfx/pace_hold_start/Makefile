@@ -21,8 +21,8 @@ endif
 all: $(TARGET)
 
 # The wait, taken from the wrapper.
-pace_hold_start_driver.h: $(CORE_DIR)/gfx/video_thread_wrapper.c extract_hold.awk
-	awk -f extract_hold.awk $(CORE_DIR)/gfx/video_thread_wrapper.c > $@.tmp && mv $@.tmp $@
+pace_hold_start_driver.h: $(CORE_DIR)/gfx/video_thread_wrapper.c $(CORE_DIR)/runloop.h extract_hold.awk
+	awk -f extract_hold.awk $(CORE_DIR)/gfx/video_thread_wrapper.c $(CORE_DIR)/runloop.h > $@.tmp && mv $@.tmp $@
 
 pace_hold_start_test.o: pace_hold_start_driver.h
 
