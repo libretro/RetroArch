@@ -1019,6 +1019,12 @@ static void lane_temporary_playlist_sort(void)
    CHECK(list && list->size == ARRAY_SIZE(titles), "missing view order entries");
    if (list && list->size == ARRAY_SIZE(titles))
    {
+      const menu_file_list_cbs_t *binding = (const menu_file_list_cbs_t*)
+            list->list[0].actiondata;
+      CHECK(binding && binding->shared_binding && binding->data.binding_refs == list->size,
+            "playlist rows should share one binding");
+      for (i = 1; i < list->size; i++)
+         CHECK(list->list[i].actiondata == binding, "unexpected private playlist binding");
       selected = menu_displaylist_playlist_view_sort(list, 3, true);
       CHECK(list->list[0].entry_idx == 2 && list->list[1].entry_idx == 1
             && list->list[2].entry_idx == 3 && list->list[3].entry_idx == 0,

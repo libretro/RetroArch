@@ -203,7 +203,7 @@ typedef struct menu_file_list_cbs
    {
       menu_search_terms_t *search;
       uint32_t file_value;
-      size_t dropdown_refs; /* shared, unchecked dropdown rows only */
+      size_t binding_refs; /* shared playlist and dropdown rows */
    } data;
    enum msg_hash_enums enum_idx;
    /* When the generic sublabel handler is bound from the data map,
@@ -213,7 +213,7 @@ typedef struct menu_file_list_cbs
     * these carry the title enum and formatting variant. */
    enum msg_hash_enums title_enum;
    unsigned title_variant : 7;
-   unsigned shared_dropdown : 1;
+   unsigned shared_binding : 1;
    unsigned checked : 1;
    unsigned action_ok_full_path : 1;
    unsigned file_unit : 4; /* 0 = stack/ordinary, 1 = date, 2..8 = B..EiB */
@@ -243,6 +243,10 @@ void menu_entries_prepend(file_list_t *list,
       const char *path, const char *label,
       enum msg_hash_enums enum_idx,
       unsigned type, size_t directory_ptr, size_t entry_idx);
+
+/* Playlist bindings are shared. Keep per-game data on the list entry. */
+bool menu_entries_append_playlist(file_list_t *list,
+      const char *title, const char *content_path, size_t entry_idx);
 
 /* Setting dropdowns only. Pass selected for any row that will be
  * checked. Other rows may share callbacks and must not mutate them. */

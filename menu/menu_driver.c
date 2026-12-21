@@ -475,7 +475,7 @@ static menu_file_list_cbs_t *menu_cbs_alloc(void)
       /* Pool blocks retain their previous contents. */
       if (cbs)
       {
-         cbs->shared_dropdown = false;
+         cbs->shared_binding = false;
          cbs->file_unit = 0;
          cbs->file_stem_len = 0;
          cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
@@ -1088,9 +1088,9 @@ void menu_entries_cbs_free(void *actiondata)
    if (!cbs)
       return;
 
-   if (cbs->shared_dropdown)
+   if (cbs->shared_binding)
    {
-      if (--cbs->data.dropdown_refs)
+      if (--cbs->data.binding_refs)
          return;
    }
    else if (!cbs->file_unit && cbs->data.search)
@@ -3203,10 +3203,10 @@ static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
    return true;
 }
 
-/* Only unchecked dropdown rows may borrow the previous binding.
+/* Playlist and unchecked dropdown rows may share a binding.
  * Check before taking a pool block, without advancing the cache on
- * allocation failure. Dropdown callers pass no explicit setting. */
-static menu_file_list_cbs_t *menu_cbs_shared_dropdown(
+ * allocation failure. Callers pass no explicit setting. */
+static menu_file_list_cbs_t *menu_cbs_shared_row(
       const struct menu_state *menu_st, const file_list_t *stack,
       const file_list_t *list, const char *label,
       enum msg_hash_enums enum_idx, unsigned type)
@@ -3218,14 +3218,15 @@ static menu_file_list_cbs_t *menu_cbs_shared_dropdown(
          || menu_cbs_last.state != MENU_CBS_CACHE_READY)
       return NULL;
    prev = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
-   if (!prev || !prev->shared_dropdown)
+   if (!prev || !prev->shared_binding)
       return NULL;
    parent = stack->list[stack->size - 1].label;
-   /* NO_ITEMS is a placeholder for option rows, never a setting.
+   /* Neither playlist entries nor option placeholders name settings.
     * Real settings still run their read callbacks on each lookup. */
    if (!parent || strcmp(menu_cbs_last.menu_lbl, parent)
          || !menu_cbs_match(menu_st->driver_ctx, list, enum_idx,
                enum_idx == MSG_UNKNOWN || enum_idx == MENU_ENUM_LABEL_NO_ITEMS
+                  || enum_idx == MENU_ENUM_LABEL_PLAYLIST_ENTRY
                   ? NULL : menu_setting_find_enum(enum_idx),
                label, type, list->size))
       return NULL;
@@ -11661,7 +11662,15 @@ static bool menu_entries_append_internal(
       unsigned type,
       size_t directory_ptr,
       size_t entry_idx,
-      rarch_setting_t *setting, bool share_dropdown);
+      rarch_setting_t *setting, bool share_binding);
+
+bool menu_entries_append_playlist(file_list_t *list,
+      const char *title, const char *content_path, size_t entry_idx)
+{
+   return menu_entries_append_internal(list, title, NULL, content_path,
+         MENU_ENUM_LABEL_PLAYLIST_ENTRY, FILE_TYPE_RPL_ENTRY, 0, entry_idx,
+         NULL, true);
+}
 
 bool menu_entries_append_option(file_list_t *list,
       const char *path, const char *label, unsigned type,
@@ -11760,7 +11769,7 @@ static bool menu_entries_append_internal(
       unsigned type,
       size_t directory_ptr,
       size_t entry_idx,
-      rarch_setting_t *setting, bool share_dropdown)
+      rarch_setting_t *setting, bool share_binding)
 {
    menu_ctx_list_t list_info;
    menu_file_list_cbs_t *shared = NULL;
@@ -11777,8 +11786,8 @@ static bool menu_entries_append_internal(
       return (enum_idx != MSG_UNKNOWN || setting) &&
             file_list_append(list, path, label, type, 0, (size_t)enum_idx);
 
-   if (share_dropdown)
-      shared = menu_cbs_shared_dropdown(menu_st, mlist, list, label, enum_idx, type);
+   if (share_binding)
+      shared = menu_cbs_shared_row(menu_st, mlist, list, label, enum_idx, type);
    if (!shared && !(cbs = menu_cbs_alloc()))
       return false;
 
@@ -11845,7 +11854,7 @@ static bool menu_entries_append_internal(
 
    if (shared)
    {
-      shared->data.dropdown_refs++;
+      shared->data.binding_refs++;
       list->list[idx].actiondata = shared;
       return true;
    }
@@ -11870,12 +11879,12 @@ static bool menu_entries_append_internal(
    menu_cbs_init(menu_st, menu_st->driver_ctx,
          list, cbs, path, label, type, idx);
 
-   /* Option rows keep their value in the list entry. Only the
-    * selected row needs a private checkmark after the build. */
-   if (share_dropdown && !cbs->file_unit && !cbs->data.search && !cbs->checked)
+   /* The list entry holds the playlist index or option value.
+    * Checked options and rows with private data keep their own binding. */
+   if (share_binding && !cbs->file_unit && !cbs->data.search && !cbs->checked)
    {
-      cbs->shared_dropdown = true;
-      cbs->data.dropdown_refs = 1;
+      cbs->shared_binding = true;
+      cbs->data.binding_refs = 1;
    }
 
    return true;

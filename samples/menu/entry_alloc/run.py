@@ -36,7 +36,7 @@ static file_list_t settings_scan;
 static int menu_cbs_pool, value;
 static unsigned live, fail_cbs, fail_list, continued, owned_calls;
 static char *expected_owned;
-static menu_file_list_cbs_t *menu_cbs_shared_dropdown(
+static menu_file_list_cbs_t *menu_cbs_shared_row(
       const struct menu_state *menu, const file_list_t *stack,
       const file_list_t *list, const char *label, enum msg_hash_enums id,
       unsigned type)

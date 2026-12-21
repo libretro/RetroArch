@@ -6077,8 +6077,7 @@ static int menu_displaylist_playlist_row(file_list_t *info_list,
             && remaining <= (size_t)-1 - info_list->size)
          file_list_reserve(info_list, info_list->size + remaining);
    }
-   return menu_entries_append(info_list, lbl, entry_path,
-         MENU_ENUM_LABEL_PLAYLIST_ENTRY, FILE_TYPE_RPL_ENTRY, 0, i, NULL)
+   return menu_entries_append_playlist(info_list, lbl, entry_path, i)
          ? 1 : -1;
 }
 

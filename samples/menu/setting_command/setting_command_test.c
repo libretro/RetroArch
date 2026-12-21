@@ -2347,12 +2347,12 @@ static void lane_numeric_dropdown(void)
          selected->checked = true;
       CHECK(first && last && !first->checked && !last->checked,
             "checkmark stays on the selected option");
-      CHECK(last && last == list.list[3].actiondata && last->shared_dropdown,
+      CHECK(last && last == list.list[3].actiondata && last->shared_binding,
             "sharing resumes after the checked option");
       file_list_free_actiondata(&list, 4);
       file_list_free_actiondata(&list, 3);
-      if (last && last->shared_dropdown)
-         CHECK(last->data.dropdown_refs == 1 && last->action_ok,
+      if (last && last->shared_binding)
+         CHECK(last->data.binding_refs == 1 && last->action_ok,
                "last reference survives out-of-order release");
    }
    file_list_deinitialize(&list);
@@ -2394,7 +2394,7 @@ static void lane_string_dropdown(void)
          {
             menu_file_list_cbs_t *selected = (menu_file_list_cbs_t*)list.list[1].actiondata;
             menu_file_list_cbs_t *other = (menu_file_list_cbs_t*)list.list[2].actiondata;
-            CHECK(selected && selected->checked && !selected->shared_dropdown,
+            CHECK(selected && selected->checked && !selected->shared_binding,
                   "first match has private callbacks");
             CHECK(other && !other->checked && other == list.list[3].actiondata,
                   "later match shares unchecked callbacks");
