@@ -10599,6 +10599,8 @@ static int rgui_environ(
 #endif
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) ? 0 : -1;
+      case MENU_ENVIRON_FULLSCREEN_PRESET_APPLIED:
+         return menu_media_controls_preset_applied(&rgui->media) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:
          return menu_media_controls_toggle_shaders(&rgui->media) ? 0 : -1;
       case MENU_ENVIRON_ENABLE_MOUSE_CURSOR:

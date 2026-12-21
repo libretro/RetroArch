@@ -5198,6 +5198,8 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
 #endif
       case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
          return (xmb->show_fullscreen_thumbnails) ? 0 : -1;
+      case MENU_ENVIRON_FULLSCREEN_PRESET_APPLIED:
+         return menu_media_controls_preset_applied(&xmb->media) ? 0 : -1;
       case MENU_ENVIRON_FULLSCREEN_SHADERS:
          return menu_media_controls_toggle_shaders(&xmb->media) ? 0 : -1;
       case MENU_ENVIRON_ENABLE_MOUSE_CURSOR:

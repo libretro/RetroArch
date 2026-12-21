@@ -55,7 +55,7 @@ typedef struct menu_media_controls
    bool statusbars_auto_hidden; /* idle bars that a touch can reveal */
    unsigned resume_audio_track; /* demux index + 1; zero automatic */
    bool subtitle_seeking, context_reset; /* main thread */
-   bool settings_open, settings_returning; /* main thread */
+   bool settings_open, settings_returning, settings_shaders; /* main thread */
 } menu_media_controls_t;
 
 bool menu_media_copy_image(menu_media_controls_t *media, struct rpdf *pdf,
@@ -100,6 +100,7 @@ bool menu_media_controls_action(menu_media_controls_t *media,
 /* The menu toggle in a viewer: opens the shader options of what is
  * shown, or from a page the viewer opened returns to it. False where
  * there is neither. */
+bool menu_media_controls_preset_applied(menu_media_controls_t *media);
 bool menu_media_controls_toggle_shaders(menu_media_controls_t *media);
 bool menu_media_controls_release(menu_media_controls_t *media,
       unsigned x, unsigned y, int64_t now);

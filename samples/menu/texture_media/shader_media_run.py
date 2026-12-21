@@ -52,6 +52,7 @@ with tempfile.TemporaryDirectory(prefix='media-shaders-') as tmp:
     image = dst / 'red.png'
     image.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 256, 192, 8, 2, 0, 0, 0))
                      + chunk(b'IDAT', zlib.compress((b'\0' + b'\xff\0\0' * 256) * 192)) + chunk(b'IEND', b''))
+    (dst / 'red2.png').write_bytes(image.read_bytes())
     ext = 'glsl' if a.video_driver == 'gl' else 'slang'
     source = glsl if ext == 'glsl' else slang
     sample = 'texture(Texture, uv)' if ext == 'glsl' else 'texture(Source, uv)'

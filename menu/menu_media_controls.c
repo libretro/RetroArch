@@ -184,6 +184,7 @@ static bool menu_media_controls_open_settings(void *user, bool shaders)
    media->settings_depth = stack->size;
    media->settings_selection = menu_st->selection_ptr;
    media->settings_parent = (uintptr_t)stack->list[stack->size - 1].path;
+   media->settings_shaders = shaders;
    media->settings_open = true;
    if (generic_action_ok_displaylist_push(NULL, NULL,
             shaders ? msg_hash_to_str(MENU_ENUM_LABEL_SHADER_OPTIONS) : "", 0,
@@ -775,6 +776,14 @@ bool menu_media_controls_action(
    gfx_media_controls_action(&media->controls, command, now);
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    return true;
+}
+
+/* Only unwind a picker opened from the viewer's Shaders button.
+ * Ordinary preset loads must never toggle a viewer into settings. */
+bool menu_media_controls_preset_applied(menu_media_controls_t *media)
+{
+   return media->settings_open && media->settings_shaders
+      && menu_media_controls_toggle_shaders(media);
 }
 
 bool menu_media_controls_toggle_shaders(menu_media_controls_t *media)

@@ -2606,8 +2606,8 @@ static void movie_toggle(void)
    CHECK(settings_opened == ++opened && media->settings_open);
    CHECK(!player.pauses && !player.seeks);
    CHECK(file_list_append(stack[0], "/shaders", "", 0, 0, 0));
-   CHECK(file_list_append(stack[0], "/parameters", "", 0, 0, 0));
-   CHECK(menu_media_controls_toggle_shaders(media));
+   CHECK(file_list_append(stack[0], "/presets", "", 0, 0, 0));
+   CHECK(menu_media_controls_preset_applied(media));
    CHECK(stack[0]->size == 1 && settings_opened == opened);
    test_menu.flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    /* and from the page its Settings button opened */
@@ -2618,6 +2618,7 @@ static void movie_toggle(void)
    CHECK(gfx_media_controls_action(&media->controls, GFX_MEDIA_ACTIVATE, 4));
    CHECK(settings_opened == ++opened && media->settings_open);
    CHECK(file_list_append(stack[0], "/settings", "", 0, 0, 0));
+   CHECK(!menu_media_controls_preset_applied(media));
    CHECK(menu_media_controls_toggle_shaders(media));
    CHECK(stack[0]->size == 1 && settings_opened == opened);
    test_menu.flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;

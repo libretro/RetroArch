@@ -2888,11 +2888,14 @@ static int generic_action_ok(const char *path,
                 string_is_equal(menu_label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_APPEND_STR))
                menu_shader_manager_append_preset(shader, action_path,
                                                  string_is_equal(menu_label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PREPEND_STR));
-            else
-               menu_shader_manager_set_preset(shader,
+            else if (menu_shader_manager_set_preset(shader,
                      menu_driver_get_last_shader_preset_type(),
-                     action_path,
-                     true);
+                     action_path, true)
+                  && menu_st->driver_ctx && menu_st->driver_ctx->environ_cb
+                  && menu_st->driver_ctx->environ_cb(
+                     MENU_ENVIRON_FULLSCREEN_PRESET_APPLIED, NULL,
+                     menu_st->userdata) == 0)
+               return 0; /* The viewer already popped the shader stack. */
          }
 #endif
          break;

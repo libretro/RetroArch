@@ -2,6 +2,7 @@
 #define SHADER_MEDIA_TEST_H
 
 #include "../../../menu/menu_shader.h"
+#include "../../../menu/menu_cbs.h"
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 
 static bool media_shader_colour(unsigned red, unsigned green, unsigned blue)
@@ -180,6 +181,49 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
             test_showing(viewer) && stack->size == depth
             && MEDIA_SAME()
             && thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE);
+      {
+         menu_file_list_cbs_t cbs = {0};
+         char folder[PATH_MAX_LENGTH];
+         const char *name = path_basename(reload);
+         const char *label = MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR;
+         fill_pathname_basedir(folder, reload, sizeof(folder));
+         render(menu_st);
+         if (!movie)
+         {
+            gfx_media_target_t *target = &viewer->media.controls.target;
+            CHECK("enter dual view", target->spread
+                  && target->spread(target->user, target->source_path));
+            for (tick = 0; tick < 300 && !thumbnail->spread; tick++)
+            {
+               task_queue_check();
+               render(menu_st);
+            }
+            CHECK("dual view ready", thumbnail->spread);
+            texture = thumbnail->texture;
+         }
+         CHECK("open the viewer shader picker",
+               command_event(CMD_EVENT_MENU_TOGGLE, NULL)
+               && viewer->media.settings_open
+               && file_list_append(stack, folder, label, 0, 0, 0));
+         menu_cbs_init_bind_ok(&cbs, name, "", FILE_TYPE_SHADER_PRESET,
+               0, label, strlen(label));
+         CHECK("selecting a preset unwinds the entire picker",
+               cbs.action_ok && !cbs.action_ok(name, "", FILE_TYPE_SHADER_PRESET, 0, 0)
+               && stack->size == depth);
+         for (tick = 0; tick < 300 && !test_showing(viewer); tick++)
+         {
+            task_queue_check();
+            menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
+                  config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
+            render(menu_st);
+         }
+         render(menu_st);
+         CHECK("preset restores viewer controls without an inset",
+               test_showing(viewer) && MEDIA_SAME()
+               && (movie || thumbnail->spread)
+               && !viewer->media.settings_open && !viewer->media.controls.settings_preview
+               && viewer->media.controls.target.user);
+      }
       CHECK("Back then leaves the viewer", test_action(viewer, MENU_ACTION_CANCEL)
             == MENU_ACTION_NOOP && !test_showing(viewer));
    }
