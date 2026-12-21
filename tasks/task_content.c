@@ -2375,8 +2375,7 @@ struct content_load_job
 
 struct content_session_validation
 {
-   char *block; /* the core path and the ROMs, one allocation */
-   char *core_path;
+   char *core_path; /* owns the block containing the ROM paths too */
    char *roms[CORE_SESSION_MAX];
    content_ctx_info_t info;
    retro_task_callback_t cb;
@@ -2776,23 +2775,35 @@ static void content_firmware_tell(bool session)
 }
 #endif
 
-/* Copies @count strings into one allocation, @out borrowing each. */
-static char *content_session_pack(char **out, const char *const *strs,
-      unsigned count)
+/* Validation keeps the core path at the start of the block. A parked
+ * launch already owns its core path and only needs the ROMs. */
+static char *content_session_pack(char **out, const char *const *roms,
+      unsigned count, const char *core_path)
 {
+   size_t lengths[CORE_SESSION_MAX];
+   size_t core_size = core_path ? strlen(core_path) + 1 : 0;
+   size_t total     = core_size;
    unsigned i;
-   size_t total = 0;
    char *block, *p;
-   for (i = 0; i < count; i++)
-      total += strlen(strs[i]) + 1;
-   if (!(block = (char*)malloc(total ? total : 1)))
+
+   if (!count || count > CORE_SESSION_MAX)
       return NULL;
-   for (p = block, i = 0; i < count; i++)
+   for (i = 0; i < count; i++)
    {
-      size_t len = strlen(strs[i]) + 1;
-      memcpy(p, strs[i], len);
-      out[i]     = p;
-      p         += len;
+      lengths[i] = strlen(roms[i]) + 1;
+      if (lengths[i] > SIZE_MAX - total)
+         return NULL;
+      total += lengths[i];
+   }
+   if (!(block = (char*)malloc(total)))
+      return NULL;
+   if (core_size)
+      memcpy(block, core_path, core_size);
+   for (p = block + core_size, i = 0; i < count; i++)
+   {
+      memcpy(p, roms[i], lengths[i]);
+      out[i] = p;
+      p     += lengths[i];
    }
    return block;
 }
@@ -4030,7 +4041,7 @@ bool task_content_park_startup(const char *core_path,
       for (i = 0; i < count; i++)
          roms[i] = core_session_rom(i);
       if (!(d->session_block = content_session_pack(d->session_roms,
-                  roms, count)))
+                  roms, count, NULL)))
          goto error;
    }
    d->session_count = count;
@@ -5811,7 +5822,7 @@ static void content_session_validation_cleanup(retro_task_t *task)
 {
    struct content_session_validation *load =
       (struct content_session_validation*)task->state;
-   free(load->block);
+   free(load->core_path);
    free(load);
 }
 
@@ -5920,7 +5931,7 @@ static void content_session_validation_done(retro_task_t *task,
                   | CONTENT_LOAD_AFTER_MENU_ON_FAIL
                   | CONTENT_LOAD_AFTER_DUMMY_IS_FAIL,
                   load->core_path, load->roms, load->count,
-                  &load->block, load->cb, load->user_data))
+                  &load->core_path, load->cb, load->user_data))
             return;
          refusal = MSG_FAILED_TO_LOAD_CONTENT;
       }
@@ -5947,7 +5958,6 @@ bool task_push_load_session_with_core(
    struct content_session_validation *load;
    retro_task_t *task;
    enum msg_hash_enums refusal;
-   unsigned i;
 
    if (!content_load_try_session())
       return false;
@@ -5979,18 +5989,9 @@ bool task_push_load_session_with_core(
    load->user_data = user_data;
    if (content_info)
       load->info.environ_get = content_info->environ_get;
-   {
-      const char *src[CORE_SESSION_MAX + 1];
-      char *dst[CORE_SESSION_MAX + 1];
-      src[0] = core_path;
-      for (i = 0; i < count; i++)
-         src[i + 1] = roms[i];
-      if (!(load->block = content_session_pack(dst, src, count + 1)))
-         goto error;
-      load->core_path = dst[0];
-      for (i = 0; i < count; i++)
-         load->roms[i] = dst[i + 1];
-   }
+   load->core_path = content_session_pack(load->roms, roms, count, core_path);
+   if (!load->core_path)
+      goto error;
 
    task->handler  = content_session_validation_handler;
    task->callback = content_session_validation_done;
