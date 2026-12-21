@@ -43,6 +43,7 @@ typedef struct
    {
       VkRenderPass render_pass;
       VkRenderPass ui_render_pass;
+      VkRenderPass compose_pass;
       VkFormat ui_format;
    } views;
 } vk_t;
