@@ -1927,7 +1927,7 @@ static const struct retro_subsystem_info *content_file_init_subsystem(
    return special;
 }
 
-static void content_file_set_attributes(
+static bool content_file_set_attributes(
       struct string_list *content,
       const struct retro_subsystem_info *special,
       content_information_ctx_t *content_ctx)
@@ -1937,6 +1937,18 @@ static void content_file_set_attributes(
    if (!path_is_empty(RARCH_PATH_SUBSYSTEM) && special)
    {
       size_t i;
+
+      /* Reserve the entire list before appending. The inline array
+       * supplied by content_init must never reach realloc(). */
+      if (subsystem && subsystem->size > content->cap)
+      {
+         struct string_list_elem *elems = (struct string_list_elem*)
+               calloc(subsystem->size, sizeof(*elems));
+         if (!elems)
+            return false;
+         content->elems = elems;
+         content->cap   = subsystem->size;
+      }
 
       /* A subsystem that takes no content may have no list */
       for (i = 0; subsystem && i < subsystem->size; i++)
@@ -1951,7 +1963,8 @@ static void content_file_set_attributes(
          if (special->roms[i].required)
             attr.i |= BLCK_REQUIRED;
 
-         string_list_append(content, subsystem->elems[i].data, attr);
+         if (!string_list_append(content, subsystem->elems[i].data, attr))
+            return false;
       }
    }
    else
@@ -1983,11 +1996,12 @@ static void content_file_set_attributes(
          if (  (flags & CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT)
              && content_ctx->flags
              &  CONTENT_INFO_FLAG_SET_SUPPORTS_NO_GAME_ENABLE)
-            string_list_append_n(content, "", STRLEN_CONST(""), attr);
+            return string_list_append_n(content, "", STRLEN_CONST(""), attr);
       }
       else
-         string_list_append(content, content_path, attr);
+         return string_list_append(content, content_path, attr);
    }
+   return true;
 }
 
 /**
@@ -2014,7 +2028,11 @@ static bool content_file_init(
    if (!ret)
       return false;
 
-   content_file_set_attributes(content, special, content_ctx);
+   if (!content_file_set_attributes(content, special, content_ctx))
+   {
+      *error_enum = MSG_FAILED_TO_LOAD_CONTENT;
+      return false;
+   }
 
    if (content->size > 0)
    {
@@ -6252,15 +6270,23 @@ bool content_init(void)
    }
    else
 #endif
-   if (string_list_initialize(&content))
    {
+      struct string_list_elem local[4];
+      size_t i;
+      content.elems = local;
+      content.size  = 0;
+      content.cap   = sizeof(local) / sizeof(local[0]);
       if (!content_file_init(&content_ctx, p_content,
             &content, &error_enum, &err_string))
       {
          content_deinit();
          ret = false;
       }
-      string_list_deinitialize(&content);
+      /* Archive and SAF resolution may replace individual paths. */
+      for (i = 0; i < content.size; i++)
+         free(content.elems[i].data);
+      if (content.elems != local)
+         free(content.elems);
    }
 
    content_information_ctx_free(&content_ctx);
