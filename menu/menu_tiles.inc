@@ -75,7 +75,7 @@ static bool tiles_initialized, tiles_in_archive;
 static int64_t tiles_thumb_origin;
 static int tiles_list_bar_width, tiles_list_bar_margin;
 static int tiles_press_x;
-static unsigned tiles_new_touch_dims;
+static unsigned tiles_new_press_dims;
 static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
 static float tiles_pinch_span;
@@ -2037,13 +2037,13 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    /* Pointer dispatch precedes layout. A resize on the release frame
     * can leave old cells under new coordinates. Compare the UI layer,
     * since a software menu's pointer framebuffer may not resize. */
-   tiles_new_touch_dims = 0;
+   tiles_new_press_dims = 0;
    if (tiles.grid && tiles.dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU))
    {
-      /* A release belongs to the old layout. A fresh touch belongs
+      /* A release belongs to the old layout. A fresh press belongs
        * to the new one, whose cells are built later this frame. */
-      if (down && st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
-         tiles_new_touch_dims = video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+      if (down)
+         tiles_new_press_dims = video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
       tiles_press = -1;
       *result = 0;
       return true;
@@ -2285,7 +2285,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    unsigned folders[2], folder_count = 0;
    bool attempted = false;
    int pinch_target = tiles_pinch_target;
-   unsigned new_touch_dims = tiles_new_touch_dims;
+   unsigned new_press_dims = tiles_new_press_dims;
    unsigned old_rows = tiles.rows, old_height = tiles.height;
    unsigned old_row = 0;
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
@@ -2297,13 +2297,13 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    unsigned search_depth;
    bool search_button, keep_header_press, remote;
    tiles_pinch_target = -1;
-   tiles_new_touch_dims = 0;
+   tiles_new_press_dims = 0;
    /* The pair detector resets when either finger lifts. After rotation
     * keep ignoring replacement contacts until the old touch ends. */
    if (!st->input_state.select_inhibit &&
          !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
       tiles_wait_for_lift = false;
-   else if (tiles.grid && tiles.dims != dims && !new_touch_dims &&
+   else if (tiles.grid && tiles.dims != dims && !new_press_dims &&
          st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
       tiles_wait_for_lift = true;
    blocked = blocked || fullscreen;
@@ -2697,7 +2697,6 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    tiles_first_row = MIN(tiles_first_row, menu_tiles_last_start(&tiles));
    if (tiles_first_row == menu_tiles_last_start(&tiles))
       tiles.offset = 0;
-   tiles.bar_drag = tiles_press == MENU_TILES_SCROLLBAR;
    tiles.scrolling = tiles.pull || tiles_flick.distance || (tiles_press == MENU_TILES_EMPTY_PRESS && tiles_scrolled);
    start = tiles_first_row * tiles.columns;
    if (changed || start != tiles.start)
@@ -2894,8 +2893,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          requests++;
       }
    }
-   if (resized && new_touch_dims == dims && !st->input_state.select_inhibit &&
-         st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
+   if (resized && new_press_dims == dims && !st->input_state.select_inhibit &&
          (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
    {
       unsigned pos = st->input_state.pointer.pos;
@@ -2904,6 +2902,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       menu_tiles_pointer(VIDEO_POS_X(pos), VIDEO_POS_Y(pos), pd, true,
             MENU_INPUT_GESTURE_NONE, &result);
    }
+   tiles.bar_drag = tiles_press == MENU_TILES_SCROLLBAR;
    menu_tiles_update_buttons(st, dims, settings);
    menu_tiles_publish();
    return true;

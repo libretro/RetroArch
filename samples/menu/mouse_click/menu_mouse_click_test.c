@@ -1760,6 +1760,40 @@ static void lane_tiles(const char *driver, const char *fixture)
          tiles_pad(settings->bools.input_menu_swap_ok_cancel_buttons
                ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
    }
+   /* Grab the thumb on the first frame of the landscape layout.
+    * Both pointer types must track the new height without a jump. */
+   for (i = 0; i < 2; i++)
+   {
+      int64_t moved;
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      st->selection_ptr = 0;
+      tiles_resize(VIDEO_SCALE_PACK(1080, 2400));
+      frames(3);
+      tiles_resize(VIDEO_SCALE_PACK(2400, 1080));
+      if (i)
+      {
+         held.x = 2399;
+         held.y = 140;
+         held.left = true;
+         frames(2);
+      }
+      else
+         touch_at(32400, -24270);
+      CHECK(!menu_tiles_scroll_position(), "rotated thumb jumped on grab %u", i);
+      if (i)
+      {
+         held.y = 200;
+         frames(2);
+      }
+      else
+         touch_at(32400, -20630);
+      moved = menu_tiles_scroll_position();
+      held.left = false;
+      lift_touch();
+      CHECK(moved > 225 && moved < 290 && menu_tiles_scroll_position() == moved &&
+            stack_depth() == depth, "first rotated thumb drag %u moved %d pixels", i, (int)moved);
+   }
+
    /* The thumb stays captured away from the track. A second touch
     * must cancel that drag without turning it into a density pinch. */
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
