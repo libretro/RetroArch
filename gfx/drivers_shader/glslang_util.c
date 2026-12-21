@@ -1130,7 +1130,7 @@ enum glslang_format glslang_find_format(const char *fmt)
                }
                else /* R16G16... */
                {
-                  if (fmt[5] == '_') /* R16G16_xxx */
+                  if (fmt[6] == '_') /* R16G16_xxx */
                   {
                      FMT(R16G16_UINT);
                      FMT(R16G16_SINT);
@@ -1153,7 +1153,7 @@ enum glslang_format glslang_find_format(const char *fmt)
                }
                else
                {
-                  if (fmt[5] == '_') /* R32G32_xxx */
+                  if (fmt[6] == '_') /* R32G32_xxx */
                   {
                      FMT(R32G32_UINT);
                      FMT(R32G32_SINT);

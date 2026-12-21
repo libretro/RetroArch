@@ -186,9 +186,37 @@ static void reset_reads(void)
       sources[i].reads = 0;
 }
 
+static void check_formats(void)
+{
+   static const struct
+   {
+      const char *name;
+      enum glslang_format format;
+   } cases[] = {
+      { "R16G16_UINT", SLANG_FORMAT_R16G16_UINT },
+      { "R16G16_SINT", SLANG_FORMAT_R16G16_SINT },
+      { "R16G16_SFLOAT", SLANG_FORMAT_R16G16_SFLOAT },
+      { "R32G32_UINT", SLANG_FORMAT_R32G32_UINT },
+      { "R32G32_SINT", SLANG_FORMAT_R32G32_SINT },
+      { "R32G32_SFLOAT", SLANG_FORMAT_R32G32_SFLOAT },
+      { "R16G16B16A16_UINT", SLANG_FORMAT_R16G16B16A16_UINT },
+      { "R16G16B16A16_SINT", SLANG_FORMAT_R16G16B16A16_SINT },
+      { "R16G16B16A16_SFLOAT", SLANG_FORMAT_R16G16B16A16_SFLOAT },
+      { "R32G32B32A32_UINT", SLANG_FORMAT_R32G32B32A32_UINT },
+      { "R32G32B32A32_SINT", SLANG_FORMAT_R32G32B32A32_SINT },
+      { "R32G32B32A32_SFLOAT", SLANG_FORMAT_R32G32B32A32_SFLOAT }
+   };
+   unsigned i;
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+      CHECK(glslang_find_format(cases[i].name) == cases[i].format,
+            cases[i].name);
+}
+
 int main(void)
 {
    struct video_shader *s = (struct video_shader*)calloc(1, sizeof(*s));
+
+   check_formats();
 
    if (!s)
    {
