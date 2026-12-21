@@ -3834,22 +3834,24 @@ static void cw_info_fill(ui_companion_win32_wimp_t *w)
 }
 
 /* Scale @img to fit @maxw x @maxh preserving aspect, as a 32-bit DIB. */
-static HBITMAP cw_boxart_scale(const struct texture_image *img,
-      int maxw, int maxh, uint32_t bg)
+static HBITMAP cw_scale_bitmap(const struct texture_image *img,
+      int maxw, int maxh, uint32_t bg, unsigned inset, const uint32_t *ink)
 {
+   unsigned width = img->width - 2 * inset;
+   unsigned height = img->height - 2 * inset;
    uint32_t *buf;
    HBITMAP bmp;
    int dw, dh, x, y;
 
-   if (!img->pixels || !img->width || !img->height || maxw < 1 || maxh < 1)
+   if (!img->pixels || !width || !height || maxw < 1 || maxh < 1)
       return NULL;
 
    dw = maxw;
-   dh = (int)((unsigned)maxw * img->height / img->width);
+   dh = (int)((unsigned)maxw * height / width);
    if (dh > maxh)
    {
       dh = maxh;
-      dw = (int)((unsigned)maxh * img->width / img->height);
+      dw = (int)((unsigned)maxh * width / height);
    }
    if (dw < 1) dw = 1;
    if (dh < 1) dh = 1;
@@ -3860,15 +3862,17 @@ static HBITMAP cw_boxart_scale(const struct texture_image *img,
    for (y = 0; y < dh; y++)
    {
       const uint32_t *src = img->pixels
-         + (size_t)((unsigned)y * img->height / dh) * img->width;
+         + (size_t)(inset + (unsigned)y * height / dh) * img->width + inset;
       uint32_t *dst = buf + (size_t)y * dw;
       for (x = 0; x < dw; x++)
       {
          /* Composite the source alpha over @bg so transparent PNGs (the
           * XMB icons) sit on the control colour rather than on black;
           * the result is opaque, which every comctl32 draws the same. */
-         uint32_t s = src[(unsigned)x * img->width / dw];
+         uint32_t s = src[(unsigned)x * width / dw];
          unsigned a = (s >> 24) & 0xff;
+         if (ink)
+            s = (s & 0xff000000u) | *ink;
          if (a == 0xff || bg == 0)
             dst[x] = s | 0xff000000u;
          else
@@ -3882,6 +3886,12 @@ static HBITMAP cw_boxart_scale(const struct texture_image *img,
       }
    }
    return bmp;
+}
+
+static HBITMAP cw_boxart_scale(const struct texture_image *img,
+      int maxw, int maxh, uint32_t bg)
+{
+   return cw_scale_bitmap(img, maxw, maxh, bg, 0, NULL);
 }
 
 /* Put engine pixels (@dims) into thumbnail pane @t's static control.
@@ -10030,31 +10040,15 @@ static HBITMAP cw_scut_bitmap(ui_companion_win32_wimp_t *w, size_t i)
    char path[PATH_MAX_LENGTH];
    uint32_t ink = cw_sys_color_argb(COLOR_BTNTEXT) & 0x00ffffffu;
    HBITMAP bmp  = NULL;
-   unsigned x, y;
+   unsigned inset;
    if (!companion_shortcut_icon_path(config_get_ptr(), i, path, sizeof(path)))
       return NULL;
    memset(&ti, 0, sizeof(ti));
    if (!image_texture_load(&ti, path))
       return NULL;
-   if (ti.width > 48 && ti.height > 48)
-   {
-      /* Crop in place: rows only ever move towards the start. */
-      unsigned cw = ti.width - 48, ch = ti.height - 48;
-      for (y = 0; y < ch; y++)
-         memmove(ti.pixels + (size_t)y * cw,
-               ti.pixels + (size_t)(y + 24) * ti.width + 24,
-               cw * sizeof(uint32_t));
-      ti.width  = cw;
-      ti.height = ch;
-   }
-   for (y = 0; y < ti.height; y++)
-      for (x = 0; x < ti.width; x++)
-      {
-         uint32_t *px = &ti.pixels[(size_t)y * ti.width + x];
-         *px = (*px & 0xff000000u) | ink;
-      }
-   bmp = cw_boxart_scale(&ti, CW_S(w, 32), CW_S(w, 32),
-         cw_sys_color_argb(COLOR_BTNFACE));
+   inset = ti.width > 48 && ti.height > 48 ? 24 : 0;
+   bmp = cw_scale_bitmap(&ti, CW_S(w, 32), CW_S(w, 32),
+         cw_sys_color_argb(COLOR_BTNFACE), inset, &ink);
    image_texture_free(&ti);
    return bmp;
 }
