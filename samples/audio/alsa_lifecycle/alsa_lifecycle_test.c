@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
+#include <limits.h>
 
 #include <alsa/asoundlib.h>
 #include <boolean.h>
@@ -667,6 +668,26 @@ static void s_capture_start(void)
    microphone_alsa.free(drv);
 }
 
+static void s_latency_overflow(void)
+{
+   unsigned latency = UINT_MAX / 1000 + 1;
+   unsigned rate = 0;
+   void *pcm = audio_alsa.init("null", 48000, latency, &rate);
+   void *drv = microphone_alsa.init();
+   CHECK(!pcm, "playback accepted a wrapped buffer duration");
+   if (pcm)
+      audio_alsa.free(pcm);
+   CHECK(drv != NULL, "microphone initialization failed");
+   if (drv)
+   {
+      void *mic = microphone_alsa.open_mic(drv, "null", 48000, latency, &rate);
+      CHECK(!mic, "capture accepted a wrapped buffer duration");
+      if (mic)
+         microphone_alsa.close_mic(drv, mic);
+      microphone_alsa.free(drv);
+   }
+}
+
 int main(void)
 {
    pthread_t wd;
@@ -677,6 +698,7 @@ int main(void)
    s_stop_start(1,  0,    "a device that can pause: stop pauses, start unpauses",         1, 0, 1, 0);
    s_stop_start(0,  0,    "a device that cannot pause: stop drops, start prepares",       0, 1, 0, 1);
    s_stop_start(1, -EIO,  "a device that says it can pause and refuses: stop drops",      1, 1, 0, 1);
+   s_latency_overflow();
    s_repeated();
    s_blocking_write();
    s_blocking_read();

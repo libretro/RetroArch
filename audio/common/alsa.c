@@ -16,6 +16,7 @@
 #include <lists/string_list.h>
 #include <string/stdstring.h>
 
+#include <limits.h>
 #include <alsa/asoundlib.h>
 
 #include "alsa.h"
@@ -90,10 +91,17 @@ int alsa_init_pcm(snd_pcm_t **pcm,
    snd_pcm_uframes_t buffer_size;
    snd_pcm_hw_params_t *params    = NULL;
    snd_pcm_sw_params_t *sw_params = NULL;
-   unsigned latency_usec          = latency * 1000;
+   unsigned latency_usec;
    unsigned periods               = 4;
    const char *alsa_dev           = device ? device : "default";
    int errnum                     = 0;
+
+   if (latency > UINT_MAX / 1000)
+   {
+      RARCH_ERR("[ALSA] Buffer duration %u ms exceeds the ALSA microsecond range.\n", latency);
+      return -EINVAL;
+   }
+   latency_usec = latency * 1000;
 
    RARCH_DBG("[ALSA] Requesting device \"%s\" for %s stream...\n", alsa_dev, snd_pcm_stream_name(stream));
 
