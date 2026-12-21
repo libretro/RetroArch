@@ -2359,6 +2359,28 @@ static void lane_tiles(const char *driver, const char *fixture)
       frames(3);
    }
 
+   /* Once a pause has stopped the flick, a one-pixel adjustment
+    * must not bring back its previous speed. */
+   touch_at(-11000, 24000);
+   for (i = 1; i <= 4; i++)
+   {
+      held.touch_y = 24000 - (int)i * 6500;
+      frames(1);
+   }
+   frames(4);
+   held.touch_y -= 68;
+   frames(1);
+   {
+      int64_t stopped = menu_tiles_scroll_position();
+      lift_touch();
+      frames(6);
+      CHECK(menu_tiles_scroll_position() == stopped && stack_depth() == depth,
+            "adjustment after pause drifted %d pixels",
+            (int)(menu_tiles_scroll_position() - stopped));
+   }
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(3);
+
    /* Finish a fast swipe with two one-pixel corrections. Neither
     * easing to a stop nor reversing slowly should launch a glide. */
    for (i = 0; i < 2; i++)

@@ -4,6 +4,8 @@
 #define MENU_TILES_MAX_ROWS 8
 #define MENU_TILES_MAX ((MENU_TILES_MAX_ROWS + 1) * 4)
 #define MENU_TILES_FADE_US 150000
+/* A pause that stops a flick must also expire its velocity samples. */
+#define MENU_TILES_FLICK_TIMEOUT_US 80000
 typedef struct menu_tile
 {
    char name[256];
@@ -2006,7 +2008,7 @@ static void menu_tiles_drag(int y)
    tiles_scrolled = true;
    tiles.header_focus = 0;
    tiles_flick.sustained = false;
-   if (elapsed > 0 && elapsed < 100000)
+   if (elapsed > 0 && elapsed < MENU_TILES_FLICK_TIMEOUT_US)
    {
       float speed = (float)delta * 1000000.0f / elapsed;
       /* Blend only the last two samples. Recursively averaging the
@@ -2173,7 +2175,7 @@ static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
       if (tiles_drag_active && tiles_scrolled &&
             (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED) &&
             st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
-            now - tiles_flick.last_move < 80000 &&
+            now - tiles_flick.last_move < MENU_TILES_FLICK_TIMEOUT_US &&
             /* Auto and manual density change row height. Use the short
              * edge so the same motion launches a glide after rotation. */
             fabsf(tiles_flick.velocity) >
