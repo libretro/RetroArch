@@ -7,6 +7,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/inotify.h>
 
 static unsigned poll_allocs;
 static unsigned linuxraw_test_reads;
@@ -23,6 +25,16 @@ static void *count_calloc(size_t count, size_t size)
    return calloc(count, size);
 }
 
+static unsigned linuxraw_test_connects;
+static unsigned linuxraw_test_disconnects;
+static int linuxraw_test_source;
+static int linuxraw_test_opened = -1;
+
+#define access(path, mode) (strcmp(path, "/dev/input/js1") ? -1 : 0)
+#define open(path, flags) (linuxraw_test_opened = dup(linuxraw_test_source))
+#define inotify_init() (-1)
+#define input_autoconfigure_connect linuxraw_test_connect
+#define input_autoconfigure_disconnect linuxraw_test_disconnect
 #define calloc count_calloc
 #define read linuxraw_test_read
 
@@ -30,8 +42,46 @@ static void *count_calloc(size_t count, size_t size)
 
 #undef read
 #undef calloc
+#undef access
+#undef open
+#undef inotify_init
+#undef input_autoconfigure_connect
+#undef input_autoconfigure_disconnect
+
+bool linuxraw_test_connect(const char *name, const char *display_name,
+      const char *phys, const char *driver, unsigned port,
+      unsigned vid, unsigned pid)
+{
+   linuxraw_test_connects++;
+   return true;
+}
+
+bool linuxraw_test_disconnect(unsigned port, const char *name)
+{
+   linuxraw_test_disconnects++;
+   return true;
+}
 
 #include "bridge_view.h"
+
+/* /dev/null cannot join epoll. A later attempt on the same slot
+ * with a pollable descriptor must work and announce only that pad. */
+static int check_registration(int source)
+{
+   int bad;
+   linuxraw_test_source = open("/dev/null", O_RDONLY);
+   if (linuxraw_test_source < 0 || !linuxraw_joypad_init(NULL))
+      return 1;
+   bad = linuxraw_test_opened < 0 || fcntl(linuxraw_test_opened, F_GETFD) != -1
+      || linuxraw_test_connects || linuxraw_joypad_query_pad(1);
+   close(linuxraw_test_source);
+   linuxraw_test_source = source;
+   if (!linuxraw_joypad_init_pad(1) || !linuxraw_joypad_query_pad(1)
+         || linuxraw_test_connects != 1 || linuxraw_joypad_init_pad(1))
+      bad = 1;
+   linuxraw_joypad_destroy();
+   return bad;
+}
 
 /* Reuse the drained pipe as an inotify queue. An overflow has no
  * name, and must not hide the disconnect in the same read. */
@@ -44,6 +94,7 @@ static int check_hotplug(int *fds)
    static char ident[] = "pad";
    struct linuxraw_joypad *pad = &linuxraw_pads[1];
 
+   linuxraw_hotplug = true;
    linuxraw_epoll   = epoll_create(1);
    linuxraw_inotify = fds[0];
    memset(&ready, 0, sizeof(ready));
@@ -78,7 +129,8 @@ static int check_hotplug(int *fds)
 
    linuxraw_joypad_poll();
    close(linuxraw_epoll);
-   return poll_allocs || pad->fd != -1 || *ident || pad->view.axes[0];
+   return poll_allocs || pad->fd != -1 || *ident || pad->view.axes[0]
+      || linuxraw_test_connects != 1 || linuxraw_test_disconnects != 1;
 }
 
 int main(void)
@@ -93,6 +145,7 @@ int main(void)
       return 1;
    fcntl(fds[0], F_SETFL, O_NONBLOCK);
 
+   bad += check_registration(fds[0]);
    for (n = 0; n < 4000; n++)
    {
       unsigned p                  = n % 3;

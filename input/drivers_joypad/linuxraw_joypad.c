@@ -98,6 +98,7 @@ static bool linuxraw_joypad_init_pad(unsigned idx)
 {
    struct linuxraw_joypad *pad = &linuxraw_pads[idx];
    char path[sizeof("/dev/input/js4294967295")];
+   int fd;
 
    if (pad->fd >= 0)
       return false;
@@ -108,21 +109,28 @@ static bool linuxraw_joypad_init_pad(unsigned idx)
    if (access(path, R_OK) < 0)
       return false;
 
-   pad->fd     = open(path, O_RDONLY | O_NONBLOCK);
-   *pad->ident = '\0';
-
-   if (pad->fd >= 0)
+   fd = open(path, O_RDONLY | O_NONBLOCK);
+   if (fd >= 0)
    {
       struct epoll_event event;
+      size_t capacity = input_config_get_device_name_size(idx);
 
-      ioctl(pad->fd,
-               JSIOCGNAME(input_config_get_device_name_size(0)), pad->ident);
+      event.events   = EPOLLIN;
+      event.data.ptr = pad;
+      if (epoll_ctl(linuxraw_epoll, EPOLL_CTL_ADD, fd, &event) < 0)
+      {
+         close(fd);
+         return false;
+      }
 
-      event.events             = EPOLLIN;
-      event.data.ptr           = pad;
-      RARCH_LOG("[LinuxRaw] Device name is \"%s\".\n",pad->ident);
-      if (epoll_ctl(linuxraw_epoll, EPOLL_CTL_ADD, pad->fd, &event) >= 0)
-         return true;
+      pad->fd     = fd;
+      *pad->ident = '\0';
+      ioctl(fd, JSIOCGNAME(capacity), pad->ident);
+      pad->ident[capacity - 1] = '\0';
+      RARCH_LOG("[LinuxRaw] Device name is \"%s\".\n", pad->ident);
+      input_autoconfigure_connect(pad->ident, NULL, NULL, "linuxraw",
+            idx, 0, 0);
+      return true;
    }
 
    return false;
@@ -221,32 +229,14 @@ retry:
                            sizeof(linuxraw_pads[idx].axes_hi));
                      linuxraw_pads[idx].fd = -1;
                      *linuxraw_pads[idx].ident = '\0';
-
-                     input_autoconfigure_connect(
-                           NULL,
-                           NULL, NULL,
-                           "linuxraw",
-                           idx,
-                           0,
-                           0);
                   }
                }
                /* Sometimes, device will be created before
                 * access to it is established. */
                else if (event->mask & (IN_CREATE | IN_ATTRIB))
                {
-                  if (     (!linuxraw_pads[idx].ident || !*linuxraw_pads[idx].ident)
-                        && linuxraw_joypad_init_pad(idx))
-                  {
-                     input_autoconfigure_connect(
-                           linuxraw_pads[idx].ident,
-                           NULL, NULL,
-                           "linuxraw",
-                           idx,
-                           0,
-                           0);
-                     RARCH_LOG("[LinuxRaw] Reconnected \"%s\".\n",linuxraw_pads[idx].ident);
-                  }
+                  if (linuxraw_joypad_init_pad(idx))
+                     RARCH_LOG("[LinuxRaw] Reconnected \"%s\".\n", linuxraw_pads[idx].ident);
                }
             }
          }
@@ -258,7 +248,6 @@ static void *linuxraw_joypad_init(void *data)
 {
    unsigned i;
    int fd      = epoll_create(32);
-   bool init_ok;
 
    if (fd < 0)
       return NULL;
@@ -272,11 +261,7 @@ static void *linuxraw_joypad_init(void *data)
       pad->fd    = -1;
       pad->ident = input_config_get_device_name_ptr(i);
 
-      init_ok = linuxraw_joypad_init_pad(i);
-      input_autoconfigure_connect(pad->ident, NULL, NULL, "linuxraw",
-            i, 0, 0);
-
-      if (init_ok)
+      if (linuxraw_joypad_init_pad(i))
          linuxraw_poll_pad(pad);
    }
 
