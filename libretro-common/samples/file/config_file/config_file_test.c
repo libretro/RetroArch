@@ -2872,6 +2872,41 @@ static void test_stream_split_line(void)
    }
 }
 
+static void test_stream_small_batches(void)
+{
+   char text[256];
+   config_file_stream_t *stream = config_file_stream_new(NULL);
+   config_file_t *cfg;
+   char *value;
+   struct config_entry_list *entry;
+   /* Reuse the same input for two complete batches, then split a
+    * key across the transition to a persistent window. */
+   memset(text, 'x', sizeof(text));
+   memcpy(text, "a = ", 4);
+   text[254] = '\n';
+   if (!stream || !config_file_stream_push(stream, text, 255))
+      abort();
+   memcpy(text, "b = 2\n", 6);
+   if (!config_file_stream_push(stream, text, 6)
+         || !config_file_stream_push(stream, "thi", 3))
+      abort();
+   memset(text, '\n', sizeof(text));
+   memcpy(text, "rd = 3\n", 7);
+   if (!config_file_stream_push(stream, text, sizeof(text)))
+      abort();
+   cfg = config_file_stream_finish(stream);
+   if (!cfg || !(entry = config_get_entry(cfg, "b"))
+         || strcmp(entry->value, "2")
+         || !(entry = config_get_entry(cfg, "third"))
+         || strcmp(entry->value, "3"))
+      abort();
+   value = config_take_string(cfg, "a");
+   config_file_free(cfg);
+   if (!value || strlen(value) != 250 || strspn(value, "x") != 250)
+      abort();
+   free(value);
+}
+
 static void test_stream_batch_regrowth(void)
 {
    char text[1900];
@@ -3508,6 +3543,7 @@ int main(void)
    test_stream_final_value();
    test_stream_slice_boundary();
    test_stream_split_line();
+   test_stream_small_batches();
    test_stream_batch_regrowth();
    test_stream_repeated_batch();
    test_stream_string_reservation();

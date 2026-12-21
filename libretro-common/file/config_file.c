@@ -1979,6 +1979,23 @@ static bool config_file_stream_copy(config_file_stream_t *stream,
 static void config_file_reserve_suffix(config_file_t *conf,
       const char *tail, size_t left, size_t count, bool whole_packet);
 
+/* A complete small packet needs no persistent window. Keep this
+ * buffer off the stack of larger pushes. MORE copies all surviving
+ * strings before the batch goes out of scope. */
+#define CONFIG_FILE_SMALL_BATCH 256
+static CONFIG_FILE_NOINLINE bool config_file_stream_small_batch(
+      config_file_stream_t *stream, const char *src, size_t len)
+{
+   char batch[CONFIG_FILE_SMALL_BATCH];
+   memcpy(batch, src, len);
+   batch[len] = '\0';
+   if (config_file_parse_buffer(stream->conf, batch, 0, NULL,
+            CONFIG_FILE_PARSE_MORE
+            | (len < 128 ? CONFIG_FILE_PARSE_SHORT : 0)) != 0)
+      stream->oom = true;
+   return !stream->oom;
+}
+
 bool config_file_stream_push(config_file_stream_t *stream,
       const void *data, size_t len)
 {
@@ -2010,6 +2027,9 @@ bool config_file_stream_push(config_file_stream_t *stream,
             return true;
       }
    }
+
+   if (len < CONFIG_FILE_SMALL_BATCH && !stream->win && src[len - 1] == '\n')
+      return config_file_stream_small_batch(stream, src, len);
 
    while (len)
    {
