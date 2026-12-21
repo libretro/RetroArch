@@ -319,7 +319,16 @@ static bool menu_media_statusbars_update(menu_media_controls_t *media,
    bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
       && !(pointer->flags & MENU_INP_PTR_FLG_RESET);
    bool hidden;
+   bool hide_windowed = false;
    unsigned mode = settings->uints.media_player_statusbars;
+#if defined(ANDROID) || TARGET_OS_IOS
+   /* The phone viewer fills the app surface even when the desktop
+    * video_fullscreen preference is unset. */
+   (void)external_image;
+#else
+   hide_windowed = !external_image && settings->bools.media_player_statusbars_windowed_hide
+         && !settings->bools.video_fullscreen;
+#endif
    if (!active || !media->statusbars_active || now < media->statusbars_activity
          || (valid && (!media->statusbars_pointer_valid
                || pointer->pos != media->statusbars_pointer
@@ -330,8 +339,8 @@ static bool menu_media_statusbars_update(menu_media_controls_t *media,
    if (valid) media->statusbars_pointer = pointer->pos;
    hidden = active && !media->settings_open && (mode == 2
       || (mode != 1 && (now - media->statusbars_activity >= 3000000
-            || (!external_image && settings->bools.media_player_statusbars_windowed_hide
-               && !settings->bools.video_fullscreen))));
+            || hide_windowed)));
+   media->statusbars_auto_hidden = hidden && mode == 0 && !hide_windowed;
    if (hidden == media->controls.statusbars_hidden) return false;
    media->controls.statusbars_hidden = hidden;
    return true;

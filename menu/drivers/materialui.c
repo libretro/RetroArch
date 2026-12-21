@@ -987,6 +987,7 @@ typedef struct materialui_handle
    bool settings_results;
    bool pointer_press_active;
    bool viewer_back_pressed;
+   bool viewer_reveal_pressed;
    bool viewer_toolbar_pressed;
    bool pointer_press_in_preview;
    bool pointer_press_cancelled;
@@ -16583,6 +16584,7 @@ static int materialui_pointer_down(void *userdata,
    if (!mui)
       return -1;
 
+   mui->viewer_reveal_pressed = false;
    mui->viewer_toolbar_pressed = false;
    mui->pointer_press_active = false;
    /* The previous release may have happened outside the window. */
@@ -16605,7 +16607,10 @@ static int materialui_pointer_down(void *userdata,
    {
       mui->pointer_press_in_preview = false;
       mui->pointer_press_cancelled = false;
-      /* A tap that reveals hidden bars must not also close the viewer. */
+      /* Remember visibility at touch-down. The inactivity timer can
+       * reveal the bars before this gesture reaches pointer-up. */
+      mui->viewer_reveal_pressed = mui->media.statusbars_auto_hidden
+            && menu_st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN;
       mui->viewer_back_pressed = !mui->media.controls.statusbars_hidden
             && x < mui->icon_size && y >= mui->sys_bar_height
             && y < mui->sys_bar_height + mui->icon_size;
@@ -17003,6 +17008,11 @@ static int materialui_pointer_up(void *userdata,
    if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
    {
       menu_input->pointer.y_accel = 0.0f;
+      if (had_press && press && mui->viewer_reveal_pressed)
+      {
+         mui->media.statusbars_activity = menu_driver_get_current_time();
+         return 0;
+      }
       if (had_press && (mui->flags & MUI_FLAG_IS_PLAYLIST)
             && !*mui->browser_path && selection < entries_end
             && (gesture == MENU_INPUT_GESTURE_SWIPE_LEFT

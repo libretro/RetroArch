@@ -1818,6 +1818,31 @@ int main(int argc,char **argv)
       CHECK("opened file reaches internal fullscreen view", tick < 4000);
       CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &viewer->media, render));
 #if defined(TEST_MATERIALUI)
+      if (image && !native_gpu)
+      {
+         menu_input_pointer_t saved_pointer = menu_st->input_state.pointer;
+         unsigned mode = config_get_ptr()->uints.media_player_statusbars;
+         bool windowed_hide = config_get_ptr()->bools.media_player_statusbars_windowed_hide;
+         unsigned x = VIDEO_SCALE_W(video_driver_get_ui_dims()) / 2;
+         unsigned y = VIDEO_SCALE_H(video_driver_get_ui_dims()) / 2;
+         config_get_ptr()->uints.media_player_statusbars = 0;
+         config_get_ptr()->bools.media_player_statusbars_windowed_hide = false;
+         menu_st->input_state.pointer.type = MENU_POINTER_TOUCHSCREEN;
+         render(menu_st);
+         viewer->media.statusbars_activity = menu_st->current_time_us - 3000000;
+         render(menu_st);
+         CHECK("idle image hides statusbars", viewer->media.controls.statusbars_hidden);
+         materialui_pointer_down(viewer, x, y, 0, NULL, NULL, 0);
+         /* A quick tap can finish between two menu frames. */
+         materialui_pointer_up(viewer, x, y, 0, MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         render(menu_st);
+         CHECK("touch reveals statusbars without dismissing the viewer",
+               test_showing(viewer) && !viewer->media.controls.statusbars_hidden);
+         menu_st->input_state.pointer = saved_pointer;
+         config_get_ptr()->uints.media_player_statusbars = mode;
+         config_get_ptr()->bools.media_player_statusbars_windowed_hide = windowed_hide;
+         render(menu_st);
+      }
       CHECK("fullscreen viewer title is the active filename",
             string_is_equal(materialui_header_title(viewer), path_basename(argv[1])));
 #else
