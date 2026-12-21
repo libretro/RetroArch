@@ -3299,6 +3299,24 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
       return cols;
    }
 
+   if (menu_entry_is_settings_link(&pix->entry))
+   {
+      int i;
+      /* Fill the focused arrow, leaving the other links open. */
+      for (i = 0; i < 4; i++)
+      {
+         int x = right - 5 + i;
+         if (selected || i == 3)
+            pix16_fill(pix, x, y + i, 1, 7 - 2 * i, color);
+         else
+         {
+            pix16_fill(pix, x, y + i, 1, 1, color);
+            pix16_fill(pix, x, y + 6 - i, 1, 1, color);
+         }
+      }
+      return 1;
+   }
+
    /* Keep the modifier exception visible beside a keyboard bind. */
    {
       size_t limit = (pix->entry.enum_idx >= MENU_ENUM_LABEL_INPUT_HOTKEY_BIND_BEGIN
@@ -3309,13 +3327,6 @@ static size_t pix16_draw_row_value(pix16_t *pix, const char *value,
          units = limit;
       cols  = (units + 1) / 2;
       width = (int)units * PIX16_UNIT_W;
-   }
-   if (menu_entry_is_settings_link(&pix->entry))
-   {
-      int i;
-      for (i = 0; i < 4; i++)
-         pix16_fill(pix, right - 5 + i, y + i, 1, 7 - 2 * i, color);
-      return 1;
    }
    pix16_text_fit(pix, right - width, y, value, color, cols);
    if (pix->entry.enum_idx == MENU_ENUM_LABEL_MENU_PIX16_BUTTON_STYLE

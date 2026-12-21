@@ -7073,8 +7073,8 @@ XMB_NOINLINE static int xmb_draw_item(
                   + extra_margins_setting_left,
             xmb->margins_screen_top
                   + node->y
-                  + value_offset,
-            1, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
+                  + value_offset + (settings_link ? xmb->font_size * 0.2f : 0.0f),
+            settings_link ? 1.6f : 1.0f, label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
             video_dims, xmb->font,
             (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0, false);
    }

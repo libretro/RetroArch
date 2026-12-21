@@ -457,7 +457,8 @@ enum materialui_entry_value_type
    MUI_ENTRY_VALUE_TEXT,
    MUI_ENTRY_VALUE_SWITCH_ON,
    MUI_ENTRY_VALUE_SWITCH_OFF,
-   MUI_ENTRY_VALUE_CHECKMARK
+   MUI_ENTRY_VALUE_CHECKMARK,
+   MUI_ENTRY_VALUE_SETTINGS_LINK
 };
 
 /* Defines common positions when referencing
@@ -8819,8 +8820,13 @@ static void materialui_render_menu_entry_default(
 
    if (entry_file_type == FILE_TYPE_MORE && menu_entry_is_settings_link(entry))
    {
-      entry_value      = "\xe2\x80\xba"; /* Single right angle */
-      entry_value_type = MUI_ENTRY_VALUE_TEXT;
+      if (GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_CHEVRON]))
+         entry_value_type = MUI_ENTRY_VALUE_SETTINGS_LINK;
+      else
+      {
+         entry_value = "\xe2\x80\xba";
+         entry_value_type = MUI_ENTRY_VALUE_TEXT;
+      }
    }
 
    /* Draw entry icon
@@ -9107,6 +9113,15 @@ static void materialui_render_menu_entry_default(
    /* Draw entry value */
    switch (entry_value_type)
    {
+      case MUI_ENTRY_VALUE_SETTINGS_LINK:
+         entry_value_width = mui->font_data.list.glyph_width * 2;
+         materialui_draw_icon(userdata, p_disp, video_dims, entry_value_width,
+               GFX_SURFACE_HANDLE(mui->textures.browser_icons[MUI_BROWSER_CHEVRON]),
+               entry_x + node->entry_width - (int)mui->margin
+                  - (int)mui->landscape_optimization.entry_margin - (int)entry_value_width,
+               value_icon_y + ((int)mui->icon_size - (int)entry_value_width) * 0.5f,
+               0, 1, mui->colors.list_icon, mymat);
+         break;
       case MUI_ENTRY_VALUE_TEXT:
          {
             bool meter_drawn               = false;

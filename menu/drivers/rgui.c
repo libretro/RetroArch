@@ -7993,8 +7993,24 @@ static void rgui_render(void *data, unsigned dims,
          switch (entry_value_type)
          {
             case RGUI_ENTRY_VALUE_TEXT:
-               if (menu_entry_is_settings_link(entry))
-                  entry_value = ">";
+               if (menu_entry_is_settings_link(entry) && entry_title_max_len >= 3
+                     && value_end_x >= 2 * rgui->font_width_stride)
+               {
+                  unsigned i;
+                  unsigned radius = MIN(3u, (rgui->font_height_stride - 1) / 2);
+                  unsigned mid = y + rgui->font_height_stride / 2;
+                  unsigned left = value_end_x - 2 * rgui->font_width_stride;
+                  for (i = 0; i <= radius; i++)
+                  {
+                     unsigned h = radius - i;
+                     rgui_color_rect(rgui->frame_buf.data, rgui->frame_buf.stride,
+                           p_disp->framebuf_dims, left + i, mid - h, 1,
+                           2 * h + 1, entry_color);
+                  }
+                  entry_title_max_len -= 3;
+                  entry_value_type = RGUI_ENTRY_VALUE_NONE;
+                  break;
+               }
                /* If using full width layout, resize fields
                 * according to actual length of value string.
                 * Otherwise, use classic fixed widths 'rounded

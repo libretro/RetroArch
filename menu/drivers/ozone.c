@@ -6500,7 +6500,12 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
          {
             if (!menu_entry_is_settings_link(entry))
                return;
-            value = "\xe2\x80\xba";
+            gfx_display_draw_text(ozone->fonts.entries_label.font,
+                  "\xe2\x80\xba", x,
+                  (int)y + ozone->fonts.entries_label.line_centre_offset * 0.6f,
+                  video_dims, COLOR_TEXT_ALPHA(value_color, alpha_uint32),
+                  TEXT_ALIGN_RIGHT, 1.6f, false, 1.0f, false);
+            return;
          }
          if (string_starts_with_size(entry->value, "(", STRLEN_CONST("("))
                && string_ends_with  (entry->value, ")"))
