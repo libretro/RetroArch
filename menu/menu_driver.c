@@ -11581,7 +11581,7 @@ unsigned menu_entries_append_dropdown(file_list_t *list,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected)
 {
    if (!menu_entries_append_internal(list, path, NULL, label,
-            id, type, directory_ptr, entry_idx, NULL, false))
+            id, type, directory_ptr, entry_idx, NULL, !selected))
       return 0;
 
    if (selected)

@@ -4040,7 +4040,7 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
    const char *val_d_row;
    unsigned count                  = 0;
    unsigned option_index           = 0;
-   unsigned checked                = UINT_MAX;
+   bool checked                    = false;
    uint32_t val_hash;
    core_option_manager_t *coreopts = NULL;
    struct core_option *option      = NULL;
@@ -4091,6 +4091,9 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
 
       if (val_label_str && *val_label_str)
       {
+         bool selected = !checked && option->val_hashes[j] == val_hash
+               && string_is_equal(option->vals->elems[j].data, val);
+
          if (*val_label_str == MENU_ENUM_LABEL_ENABLED_STR[0]
                && string_is_equal(val_label_str, MENU_ENUM_LABEL_ENABLED_STR))
             val_label_str = val_on_str;
@@ -4103,27 +4106,17 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
             val_label_str = menu_displaylist_lend_copy(
                   &menu_displaylist_setting_lend, val_label_str);
 
-         if (menu_entries_append(info_list, val_label_str, val_d_row,
+         /* Keep the original value ID even when labels are skipped.
+          * Only a successful append consumes the first matching value. */
+         if (menu_entries_append_dropdown(info_list, val_label_str, val_d_row,
                MENU_ENUM_LABEL_NO_ITEMS, MENU_SETTING_DROPDOWN_SETTING_CORE_OPTIONS_ITEM,
-               j, 0, NULL))
+               j, 0, selected))
          {
-            /* Keep the first matching value for duplicates. Empty labels
-             * and failed appends do not occupy a displayed row. */
-            if (checked == UINT_MAX && option->val_hashes[j] == val_hash
-                  && string_is_equal(option->vals->elems[j].data, val))
-               checked = count;
+            if (selected)
+               checked = true;
             count++;
          }
       }
-   }
-
-   if (checked < count)
-   {
-      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-            info_list->list[checked].actiondata;
-      if (cbs)
-         cbs->checked = true;
-      menu_state_get_ptr()->selection_ptr = checked;
    }
 
    return count;

@@ -261,7 +261,8 @@ unsigned menu_entries_append_action(file_list_t *list,
 unsigned menu_entries_append_info(file_list_t *list, const char *path,
       enum msg_hash_enums id, size_t entry_idx);
 
-/* Select the new row only on success. Return zero or one added row. */
+/* Select the new row only on success. Unchecked rows may share
+ * callbacks and must not mutate them. Return zero or one added row. */
 unsigned menu_entries_append_dropdown(file_list_t *list,
       const char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected);

@@ -2403,6 +2403,60 @@ static void lane_string_dropdown(void)
    }
 }
 
+static void lane_core_option_dropdown(void)
+{
+   runloop_state_t *runloop = runloop_state_get_ptr();
+   core_option_manager_t *saved = runloop->core_options;
+   struct menu_state *menu = menu_state_get_ptr();
+   size_t previous = menu->selection_ptr;
+   core_option_manager_t manager = {0};
+   struct core_option option = {0};
+   struct string_list values = {0};
+   struct string_list_elem elems[6] = {0};
+   uint32_t hashes[] = {7, 7, 3, 7, 7, 6};
+   char *labels[] = {"", "Other", "Third", "First match", "Duplicate", "Last"};
+   char *data[] = {"same", "other", "third", "same", "same", "last"};
+   file_list_t list = {0};
+   menu_displaylist_info_t info;
+   unsigned i;
+
+   for (i = 0; i < sizeof(elems) / sizeof(elems[0]); i++)
+   {
+      elems[i].data = data[i];
+      elems[i].attr.str = labels[i];
+   }
+   values.elems = elems;
+   values.size = sizeof(elems) / sizeof(elems[0]);
+   option.vals = &values;
+   option.val_hashes = hashes;
+   option.index = 4;
+   manager.opts = &option;
+   manager.size = 1;
+   runloop->core_options = &manager;
+
+   menu_displaylist_info_init(&info);
+   info.list = &list;
+   info.path = "core_option_0";
+   menu_displaylist_ctl(DISPLAYLIST_DROPDOWN_LIST, &info, config_get_ptr());
+   runloop->core_options = saved;
+   CHECK(list.size == 5 && menu->selection_ptr == 2,
+         "skip empty labels and select the first visible matching value");
+   if (list.size == 5)
+   {
+      for (i = 0; i < list.size; i++)
+      {
+         menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list.list[i].actiondata;
+         CHECK(list.list[i].directory_ptr == i + 1 && cbs && cbs->checked == (i == 2),
+               "preserve core option IDs and isolate the checkmark");
+      }
+      CHECK(list.list[0].actiondata == list.list[1].actiondata &&
+            list.list[3].actiondata == list.list[4].actiondata,
+            "unchecked core options share matching bindings");
+   }
+   menu->selection_ptr = previous;
+   file_list_deinitialize(&list);
+}
+
 static void lane_setting_meter(void)
 {
    menu_entry_t entry = {0};
@@ -2641,6 +2695,7 @@ int main(int argc, char *argv[])
 
    lane_numeric_dropdown();
    lane_string_dropdown();
+   lane_core_option_dropdown();
    lane_setting_meter();
    lane_settings_search();
    if (argc > 1 && !strcmp(argv[1], "--settings-search"))
