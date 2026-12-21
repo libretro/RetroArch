@@ -378,6 +378,12 @@ static AUDIO_NEON_TARGET void resampler_sinc_process_neon(void *re_, struct resa
 #endif
 
 #ifdef SINC_HAVE_AVX
+#if defined(_MSC_VER) && !defined(__clang__)
+/* Runtime dispatch guards these intrinsics. /arch:AVX would raise
+ * the baseline for the entire Griffin translation unit. */
+#pragma warning(push)
+#pragma warning(disable: 4752)
+#endif
 SINC_TARGET_AVX
 static void resampler_sinc_process_avx_kaiser(void *re_, struct resampler_data *data)
 {
@@ -511,6 +517,9 @@ static void resampler_sinc_process_avx(void *re_, struct resampler_data *data)
    data->output_frames = out_frames;
    SINC_ZEROUPPER();
 }
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 #endif
 
 #ifdef SINC_HAVE_AVX512
@@ -901,6 +910,10 @@ static void resampler_sinc_process_sse(void *re_, struct resampler_data *data)
    data->output_frames = out_frames
 
 #ifdef SINC_HAVE_AVX
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable: 4752)
+#endif
 /* Eight taps a step: the table block is laid out so unpacklo/unpackhi
  * give frames 0-3 and 4-7 their doubled coefficients. */
 #define SINC_IL_AVX_STEP(acc0, acc1, w, i, c) \
@@ -970,6 +983,9 @@ static void resampler_sinc_process_avx_il(void *re_, struct resampler_data *data
    SINC_IL_RUN(resamp, data, SINC_IL_AVX_PLAIN);
    SINC_ZEROUPPER();
 }
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 #endif
 
 #ifdef SINC_HAVE_AVX512

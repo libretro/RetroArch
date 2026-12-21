@@ -815,6 +815,12 @@ static SINC_I16_TARGET_SSE2 void sinc_i16_process_sse2_mono(
 #endif
 
 #ifdef SINC_I16_HAVE_AVX2
+#if defined(_MSC_VER) && !defined(__clang__)
+/* Runtime dispatch guards these intrinsics. /arch:AVX would raise
+ * the baseline for the entire Griffin translation unit. */
+#pragma warning(push)
+#pragma warning(disable: 4752)
+#endif
 /* The 256-bit forms of the SSE2 macros above */
 #define SINC_I16_AVX2_INTERP(c, dt8, vds, vsb) do { \
    __m256i s_ = _mm256_srai_epi32((dt8), 31); \
@@ -989,6 +995,9 @@ static SINC_I16_TARGET_AVX2 void sinc_i16_process_avx2_mono(
 {
    sinc_i16_process_avx2_impl(re, data, 1);
 }
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
 #endif
 
 #ifdef SINC_I16_HAVE_AVX512
