@@ -3236,6 +3236,9 @@ static void materialui_init_round_mask(gfx_surface_t **slot,
       unsigned size, unsigned corner, uint32_t *scratch)
 {
    unsigned x, y;
+   unsigned first_edge = corner, first_solid = corner;
+   float outer = (corner + 0.5f) * (corner + 0.5f);
+   float inner = (corner - 0.5f) * (corner - 0.5f);
    gfx_surface_t *surface = gfx_surface_still(slot, gfx_display_texture_filter());
    struct texture_image img = {0};
    img.width = img.height = size;
@@ -3248,15 +3251,34 @@ static void materialui_init_round_mask(gfx_surface_t **slot,
       uint32_t *top = img.pixels + y * size;
       uint32_t *bottom = img.pixels + (size - 1 - y) * size;
       float dy = MAX(0.0f, (float)corner - y - 0.5f);
-      for (x = 0; x < size / 2; x++)
+      /* From the top to the centre both circle intersections move
+       * left. Walk each boundary once across the whole quadrant. */
+      while (first_edge)
       {
-         float dx = MAX(0.0f, (float)corner - x - 0.5f);
+         float dx = (float)(corner - first_edge) + 0.5f;
+         if (dx * dx + dy * dy >= outer)
+            break;
+         first_edge--;
+      }
+      while (first_solid)
+      {
+         float dx = (float)(corner - first_solid) + 0.5f;
+         if (dx * dx + dy * dy > inner)
+            break;
+         first_solid--;
+      }
+      for (x = 0; x < first_edge; x++)
+         top[x] = top[size - 1 - x] = 0x00ffffffu;
+      for (; x < first_solid; x++)
+      {
+         float dx = (float)corner - x - 0.5f;
          float coverage = corner + 0.5f - sqrtf(dx * dx + dy * dy);
          unsigned alpha = (unsigned)(255.0f * MAX(0.0f, MIN(coverage, 1.0f)));
-         uint32_t pixel = (alpha << 24) | 0xffffff;
-         top[x] = top[size - 1 - x] = pixel;
-         bottom[x] = bottom[size - 1 - x] = pixel;
+         top[x] = top[size - 1 - x] = (alpha << 24) | 0xffffffu;
       }
+      for (; x < size - first_solid; x++)
+         top[x] = 0xffffffffu;
+      memmove(bottom, top, size * sizeof(*top));
    }
    materialui_submit_mask(surface, &img, scratch);
 }
