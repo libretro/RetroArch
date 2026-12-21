@@ -3210,13 +3210,36 @@ static void materialui_texture_file_path(unsigned i, void *ud, char *buf,
 #define MUI_MASK_SIZE (2 * MUI_CORNER + 2)
 #define MUI_MEDIUM_MASK_SCALE 2
 #define MUI_LARGE_MASK_SCALE 4
+#define MUI_BROWSER_ICON_SCALE 8
+#define MUI_BROWSER_ICON_SIZE (24 * MUI_BROWSER_ICON_SCALE)
+
+/* A pending replacement needs private pixels even when the current
+ * video driver uploads synchronously. */
+static uint32_t *materialui_mask_pixels(gfx_surface_t *surface, unsigned size,
+      uint32_t *scratch)
+{
+   if (scratch && size <= MUI_BROWSER_ICON_SIZE && surface && !surface->inflight)
+      return scratch;
+   return (uint32_t*)malloc(size * size * sizeof(uint32_t));
+}
+
+static void materialui_submit_mask(gfx_surface_t *surface,
+      struct texture_image *img, uint32_t *scratch)
+{
+   if (img->pixels == scratch)
+      gfx_surface_submit_image_now_borrowed(surface, img);
+   else if (!gfx_surface_take_image(surface, img))
+      image_texture_free(img);
+}
+
 static void materialui_init_round_mask(gfx_surface_t **slot,
-      unsigned size, unsigned corner)
+      unsigned size, unsigned corner, uint32_t *scratch)
 {
    unsigned x, y;
+   gfx_surface_t *surface = gfx_surface_still(slot, gfx_display_texture_filter());
    struct texture_image img = {0};
    img.width = img.height = size;
-   img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
+   img.pixels = materialui_mask_pixels(surface, size, scratch);
    if (!img.pixels)
       return;
    /* The mask is even-sized and symmetric about both axes. */
@@ -3235,25 +3258,22 @@ static void materialui_init_round_mask(gfx_surface_t **slot,
          bottom[x] = bottom[size - 1 - x] = pixel;
       }
    }
-   if (!gfx_surface_take_image(gfx_surface_still(slot,
-            gfx_display_texture_filter()), &img))
-      image_texture_free(&img);
+   materialui_submit_mask(surface, &img, scratch);
 }
 
-static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale)
+static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale,
+      uint32_t *scratch)
 {
-   materialui_init_round_mask(slot, MUI_MASK_SIZE * scale, MUI_CORNER * scale);
+   materialui_init_round_mask(slot, MUI_MASK_SIZE * scale, MUI_CORNER * scale, scratch);
 }
 
 /* Draw the browser symbols once on a 24-unit grid. Their white masks
  * take the current theme colour at draw time, just like back.png. */
-static void materialui_init_browser_icons(materialui_handle_t *mui)
+static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *scratch)
 {
-   enum { scale = 8, size = 24 * scale };
+   enum { scale = MUI_BROWSER_ICON_SCALE, size = MUI_BROWSER_ICON_SIZE };
    unsigned icon, i;
    float coord[size];
-   uint32_t *pixels = NULL;
-   bool threaded = video_driver_thread_wrapper_active();
    for (i = 0; i < size; i++)
       coord[i] = (i + 0.5f) / scale;
    for (icon = 0; icon < MUI_BROWSER_ICON_COUNT; icon++)
@@ -3270,9 +3290,11 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
       gfx_surface_t *surface;
       struct texture_image img = {0};
       img.width = img.height = size;
-      if (!pixels && !(pixels = (uint32_t*)malloc(size * size * sizeof(*pixels))))
+      surface = gfx_surface_still(&mui->textures.browser_icons[icon],
+            gfx_display_texture_filter());
+      img.pixels = materialui_mask_pixels(surface, size, scratch);
+      if (!img.pixels)
          return;
-      img.pixels = pixels;
       for (y = 0; y < (unsigned)(mirror ? size / 2 : size); y++)
          for (x = 0; x < size; x++)
          {
@@ -3350,19 +3372,8 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
             if (mirror)
                img.pixels[(size - 1 - y) * size + x] = img.pixels[y * size + x];
          }
-      surface = gfx_surface_still(&mui->textures.browser_icons[icon],
-            gfx_display_texture_filter());
-      if (!threaded && surface && !surface->inflight)
-         gfx_surface_submit_image_now_borrowed(surface, &img);
-      else
-      {
-         /* A queued upload or replacement needs its own pixels. */
-         if (!gfx_surface_take_image(surface, &img))
-            image_texture_free(&img);
-         pixels = NULL;
-      }
+      materialui_submit_mask(surface, &img, scratch);
    }
-   free(pixels);
 }
 
 /* Borrow only within the current viewport. Keep the historical zero
@@ -15455,15 +15466,21 @@ static void materialui_reset_layout_and_masks(void *data)
    struct materialui_reset_work *work = (struct materialui_reset_work*)data;
    materialui_handle_t *mui           = work->mui;
 
+   uint32_t *scratch = NULL;
+
    materialui_layout(mui, menu_state_get_ptr(), disp_get_ptr(),
          config_get_ptr(), work->is_threaded);
    mui->restore_reset_scroll = mui->reset_setting != MSG_UNKNOWN;
    materialui_context_bg_destroy(mui);
-   materialui_init_round_mask(&mui->textures.tile_disc, 128, 64);
-   materialui_init_selection_mask(&mui->textures.selection, 1);
-   materialui_init_selection_mask(&mui->textures.selection_medium, MUI_MEDIUM_MASK_SCALE);
-   materialui_init_selection_mask(&mui->textures.selection_large, MUI_LARGE_MASK_SCALE);
-   materialui_init_browser_icons(mui);
+   /* The browser icons are the largest masks in this reset. */
+   if (!video_driver_thread_wrapper_active())
+      scratch = (uint32_t*)malloc(MUI_BROWSER_ICON_SIZE * MUI_BROWSER_ICON_SIZE * sizeof(*scratch));
+   materialui_init_round_mask(&mui->textures.tile_disc, 128, 64, scratch);
+   materialui_init_selection_mask(&mui->textures.selection, 1, scratch);
+   materialui_init_selection_mask(&mui->textures.selection_medium, MUI_MEDIUM_MASK_SCALE, scratch);
+   materialui_init_selection_mask(&mui->textures.selection_large, MUI_LARGE_MASK_SCALE, scratch);
+   materialui_init_browser_icons(mui, scratch);
+   free(scratch);
 }
 
 #include "materialui_builtin.h"
