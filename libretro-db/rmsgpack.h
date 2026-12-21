@@ -76,6 +76,13 @@ int rmsgpack_skip_value(intfstream_t *fd);
 int rmsgpack_read_string_field(intfstream_t *fd, const char *field,
       size_t field_len, char **out);
 
+/* With a pool, returned strings stay valid until the pool is freed.
+ * Initialise *pool to NULL. Without one, the caller owns each string. */
+struct rmsgpack_string_pool;
+int rmsgpack_read_string_field_pool(intfstream_t *fd, const char *field,
+      size_t field_len, char **out, struct rmsgpack_string_pool **pool);
+void rmsgpack_string_pool_free(struct rmsgpack_string_pool *pool);
+
 /* A value being read in place, handed to a rmsgpack_read_map_select()
  * taker: rmsgpack_reader_read() reads the one value at its position,
  * as rmsgpack_read() reads one from a stream. */

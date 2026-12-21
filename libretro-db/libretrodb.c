@@ -891,7 +891,20 @@ int libretrodb_cursor_read_string_field_len(libretrodb_cursor_t *cursor,
       return 0;
    }
 
-   switch (rmsgpack_read_string_field(cursor->fd, field, field_len, out))
+   return libretrodb_cursor_read_string_field_pool(cursor, field, field_len,
+         out, NULL);
+}
+
+int libretrodb_cursor_read_string_field_pool(libretrodb_cursor_t *cursor,
+      const char *field, size_t field_len, char **out,
+      struct rmsgpack_string_pool **pool)
+{
+   *out = NULL;
+   if (cursor->eof)
+      return EOF;
+   if (cursor->query)
+      return -1;
+   switch (rmsgpack_read_string_field_pool(cursor->fd, field, field_len, out, pool))
    {
       case 1:
          cursor->eof = 1;

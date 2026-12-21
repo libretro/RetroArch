@@ -554,24 +554,68 @@ static int rmsgpack_src_uint(struct rmsgpack_src *s, uint64_t *v, size_t len)
    return 0;
 }
 
-/* @len octets, the payload of a string or binary, in a fresh
- * allocation ending in a 0 */
 /* the octets the stream has left */
 static uint64_t rmsgpack_src_left(const struct rmsgpack_src *s)
 {
    return s->size > s->pos ? s->size - s->pos : 0;
 }
 
-static int rmsgpack_src_buff(struct rmsgpack_src *s, uint64_t len, char **pbuff)
+struct rmsgpack_string_pool
+{
+   struct rmsgpack_string_pool *prev;
+   char *next;
+   size_t left;
+};
+
+void rmsgpack_string_pool_free(struct rmsgpack_string_pool *pool)
+{
+   while (pool)
+   {
+      struct rmsgpack_string_pool *prev = pool->prev;
+      free(pool);
+      pool = prev;
+   }
+}
+
+/* Never relocate a published string. Start small for short lists. */
+static char *rmsgpack_string_reserve(struct rmsgpack_string_pool **pool,
+      size_t size)
+{
+   struct rmsgpack_string_pool *block = *pool;
+   if (!block || block->left < size)
+   {
+      size_t capacity = block ? 16384 : 1024;
+      if (capacity < size)
+         capacity = size;
+      if (capacity > (size_t)-1 - sizeof(*block))
+         return NULL;
+      block = (struct rmsgpack_string_pool*)malloc(sizeof(*block) + capacity);
+      if (!block)
+         return NULL;
+      block->prev = *pool;
+      block->next = (char*)(block + 1);
+      block->left = capacity;
+      *pool = block;
+   }
+   return block->next;
+}
+
+/* Read the payload directly into its final storage. The pooled
+ * caller advances the block only when it accepts the string. */
+static int rmsgpack_src_buff(struct rmsgpack_src *s, uint64_t len, char **pbuff,
+      struct rmsgpack_string_pool **pool)
 {
    /* a payload claims no more than the stream has left */
    if (len > rmsgpack_src_left(s) || len >= (uint64_t)((size_t)-1))
       return -1;
-   if (!(*pbuff = (char*)malloc((size_t)len + 1)))
+   *pbuff = pool ? rmsgpack_string_reserve(pool, (size_t)len + 1)
+                 : (char*)malloc((size_t)len + 1);
+   if (!*pbuff)
       return -1;
    if (rmsgpack_src_read(s, *pbuff, (size_t)len) == -1)
    {
-      free(*pbuff);
+      if (!pool)
+         free(*pbuff);
       *pbuff = NULL;
       return -1;
    }
@@ -640,7 +684,7 @@ static int rmsgpack_src_value(struct rmsgpack_src *s,
       return rmsgpack_src_items(s, type - MPF_FIXARRAY, false, callbacks, data, depth);
    else if (type < MPF_NIL)
    {
-      if (rmsgpack_src_buff(s, type - MPF_FIXSTR, &buff) == -1)
+      if (rmsgpack_src_buff(s, type - MPF_FIXSTR, &buff, NULL) == -1)
          return -1;
       if (callbacks->read_string)
          return callbacks->read_string(buff, (uint32_t)(type - MPF_FIXSTR), data);
@@ -674,7 +718,7 @@ static int rmsgpack_src_value(struct rmsgpack_src *s,
          bool str = type >= _MPF_STR8;
          if (     rmsgpack_src_uint(s, &tmp_len,
                      (size_t)1 << (type - (str ? _MPF_STR8 : _MPF_BIN8))) == -1
-               || rmsgpack_src_buff(s, tmp_len, &buff) == -1)
+               || rmsgpack_src_buff(s, tmp_len, &buff, NULL) == -1)
             return -1;
          if (str && callbacks->read_string)
             return callbacks->read_string(buff, (uint32_t)tmp_len, data);
@@ -867,6 +911,12 @@ static int rmsgpack_src_skip_typed(struct rmsgpack_src *s, uint8_t type,
 int rmsgpack_read_string_field(intfstream_t *fd, const char *field,
       size_t field_len, char **out)
 {
+   return rmsgpack_read_string_field_pool(fd, field, field_len, out, NULL);
+}
+
+int rmsgpack_read_string_field_pool(intfstream_t *fd, const char *field,
+      size_t field_len, char **out, struct rmsgpack_string_pool **pool)
+{
    struct rmsgpack_src s;
    uint64_t pairs = 0, i;
    uint8_t  type;
@@ -951,11 +1001,18 @@ int rmsgpack_read_string_field(intfstream_t *fd, const char *field,
          if (str)
          {
             char *buf = NULL;
-            if (rmsgpack_src_buff(&s, len, &buf) == -1)
+            if (rmsgpack_src_buff(&s, len, &buf, pool) == -1)
                goto fail;
             if (*buf)
+            {
+               if (pool)
+               {
+                  (*pool)->next += (size_t)len + 1;
+                  (*pool)->left -= (size_t)len + 1;
+               }
                *out = buf;
-            else
+            }
+            else if (!pool)
                free(buf);
             continue;
          }
@@ -971,7 +1028,8 @@ int rmsgpack_read_string_field(intfstream_t *fd, const char *field,
 
 fail:
    rmsgpack_src_done(&s);
-   free(*out);
+   if (!pool)
+      free(*out);
    *out = NULL;
    return -1;
 }

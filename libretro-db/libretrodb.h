@@ -174,6 +174,12 @@ int libretrodb_cursor_read_string_field(libretrodb_cursor_t *cursor,
 int libretrodb_cursor_read_string_field_len(libretrodb_cursor_t *cursor,
       const char *field, size_t field_len, char **out);
 
+/* Unfiltered cursors only. See rmsgpack_string_pool_free() for ownership. */
+struct rmsgpack_string_pool;
+int libretrodb_cursor_read_string_field_pool(libretrodb_cursor_t *cursor,
+      const char *field, size_t field_len, char **out,
+      struct rmsgpack_string_pool **pool);
+
 /* What libretrodb_cursor_read_item() returns, with no record read,
  * when the budget set below ran out while a query passed over records
  * that do not match: call it again to go on from the next one. */

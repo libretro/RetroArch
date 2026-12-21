@@ -289,6 +289,34 @@ static void split_reads(const char *path)
             || !value || strcmp(value, "x") || cursor != stop || seeks)
          failures++;
       free(value);
+      {
+         struct rmsgpack_string_pool *pool = NULL;
+         char *first = NULL;
+         unsigned i;
+         /* Multiple blocks, with each string crossing the loan. */
+         packet[0] = 0x81;
+         packet[1] = 0xa1;
+         packet[2] = 'n';
+         packet[3] = 0xd9;
+         packet[4] = 100;
+         for (i = 0; i < 200; i++)
+         {
+            cursor = 0;
+            memset(packet + 5, i ? 'b' : 'a', 100);
+            if (rmsgpack_read_string_field_pool(fd, "n", 1, &value, &pool)
+                  || !value || strlen(value) != 100 || value[99] != (i ? 'b' : 'a'))
+               failures++;
+            if (!i)
+               first = value;
+         }
+         /* The second field is missing after a pooled value was read. */
+         packet[0] = 0x82;
+         cursor = 0;
+         if (rmsgpack_read_string_field_pool(fd, "n", 1, &value, &pool) != -1
+               || value || !first || first[0] != 'a' || first[99] != 'a')
+            failures++;
+         rmsgpack_string_pool_free(pool);
+      }
       intfstream_close(fd);
       free(fd);
    }

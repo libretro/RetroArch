@@ -169,6 +169,7 @@ typedef struct
    database_info_name_t *list;
    size_t count;
    bool needs_sort;
+   struct rmsgpack_string_pool *pool;
 } database_info_names_t;
 
 /* One-slot cache of the most recent async database scan result

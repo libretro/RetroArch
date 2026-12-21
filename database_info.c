@@ -2050,6 +2050,7 @@ struct database_info_list_read
    libretrodb_cursor_t *cur;
    database_info_t *items;
    database_info_name_t *names;
+   struct rmsgpack_string_pool *pool;
    size_t count;
    size_t capacity;
    unsigned fields;
@@ -2066,11 +2067,10 @@ void database_info_list_read_abort(database_info_list_read_t *r)
    size_t i;
    if (!r)
       return;
-   for (i = 0; i < r->count; i++)
-      if (r->names)
-         free(r->names[i].name);
-      else
+   if (r->items)
+      for (i = 0; i < r->count; i++)
          database_info_fields_free(&r->items[i]);
+   rmsgpack_string_pool_free(r->pool);
    free(r->names);
    free(r->items);
    if (r->db)
@@ -2161,15 +2161,16 @@ int database_info_list_read_step(database_info_list_read_t *r,
       {
          /* The name alone: the record's other values are stepped over */
          char *found_name = NULL;
-         if (libretrodb_cursor_read_string_field_len(r->cur, "name",
-                  sizeof("name") - 1, &found_name) != 0)
+         if (libretrodb_cursor_read_string_field_pool(r->cur, "name",
+                  sizeof("name") - 1, &found_name, r->names ? &r->pool : NULL) != 0)
             return 1;
          if (!found_name)
             continue;
          /* Out of memory: the names so far, as the read always gave */
          if (!database_info_list_read_room(r))
          {
-            free(found_name);
+            if (!r->names)
+               free(found_name);
             return 1;
          }
          if (r->names)
@@ -2239,6 +2240,8 @@ database_info_names_t *database_info_names_read_end(database_info_list_read_t *r
    if (r && r->names && !r->failed &&
          (names = (database_info_names_t*)malloc(sizeof(*names))))
    {
+      names->pool = r->pool;
+      r->pool = NULL;
       names->needs_sort = r->names_unordered;
       names->list  = r->names;
       names->count = r->count;
@@ -2251,11 +2254,9 @@ database_info_names_t *database_info_names_read_end(database_info_list_read_t *r
 
 void database_info_names_free(database_info_names_t *names)
 {
-   size_t i;
    if (!names)
       return;
-   for (i = 0; i < names->count; i++)
-      free(names->list[i].name);
+   rmsgpack_string_pool_free(names->pool);
    free(names->list);
    free(names);
 }
