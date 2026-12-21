@@ -358,41 +358,14 @@ static void content_file_list_free_entry(
    if (!file_info)
       return;
 
-   if (file_info->full_path)
-   {
-      free(file_info->full_path);
-      file_info->full_path = NULL;
-   }
-
-   if (file_info->archive_path)
-   {
-      free(file_info->archive_path);
-      file_info->archive_path = NULL;
-   }
-
-   if (file_info->archive_file)
-   {
-      free(file_info->archive_file);
-      file_info->archive_file = NULL;
-   }
-
-   if (file_info->dir)
-   {
-      free(file_info->dir);
-      file_info->dir = NULL;
-   }
-
-   if (file_info->name)
-   {
-      free(file_info->name);
-      file_info->name = NULL;
-   }
-
-   if (file_info->ext)
-   {
-      free(file_info->ext);
-      file_info->ext = NULL;
-   }
+   /* All path fields borrow storage from the full path allocation. */
+   free(file_info->full_path);
+   file_info->full_path    = NULL;
+   file_info->archive_path = NULL;
+   file_info->archive_file = NULL;
+   file_info->dir          = NULL;
+   file_info->name         = NULL;
+   file_info->ext          = NULL;
 
    if (file_info->meta)
    {
@@ -559,7 +532,7 @@ static const char *content_file_list_append_temporary(
    return content_file_list_append_temporary_kind(file_list, path, 0);
 }
 
-/* NOTE: Takes ownership of supplied 'data' buffer */
+/* The caller retains the data buffer on failure. */
 static bool content_file_list_set_info(
       content_file_list_t *file_list,
       const char *path,
@@ -600,105 +573,87 @@ static bool content_file_list_set_info(
    game_info_ext->file_in_archive = false;
    game_info_ext->persistent_data = false;
 
-   /* Assign data */
    if (   ( data && !data_size)
        || (!data &&  data_size))
       return false;
 
+   if (path && *path)
+   {
+      char dir[DIR_MAX_LENGTH];
+      char name[NAME_MAX_LENGTH];
+      char archive[PATH_MAX_LENGTH];
+      const char *delim = path_get_archive_delim(path);
+      const char *ext   = path_get_extension(path);
+      const char *base  = path;
+      size_t path_len   = strlen(path) + 1;
+      size_t ext_len    = strlen(ext) + 1;
+      size_t archive_len = 0;
+      size_t dir_len, name_len, extra;
+      char *p;
+
+      /* An archive member takes its directory and canonical name
+       * from the parent archive. Keep the original truncation limit. */
+      if (delim)
+      {
+         archive_len = (size_t)(delim - path) + 1;
+         if (archive_len > sizeof(archive))
+            archive_len = sizeof(archive);
+         memcpy(archive, path, archive_len - 1);
+         archive[archive_len - 1] = '\0';
+         base = archive;
+      }
+
+      dir_len = fill_pathname_parent_dir(dir, base, sizeof(dir));
+      fill_pathname_base(name, base, sizeof(name));
+      path_remove_extension(name);
+      if (dir_len && PATH_CHAR_IS_SLASH(dir[dir_len - 1]))
+         dir[--dir_len] = '\0';
+      if (dir_len)
+         dir_len++;
+      name_len = *name ? strlen(name) + 1 : 0;
+      extra    = archive_len + dir_len + name_len;
+      if (   path_len > SIZE_MAX - extra
+          || ext_len > SIZE_MAX - extra - path_len)
+         return false;
+
+      p = (char*)malloc(path_len + extra + ext_len);
+      if (!p)
+         return false;
+
+      file_info->full_path = p;
+      memcpy(p, path, path_len);
+      p += path_len;
+      if (delim)
+      {
+         file_info->file_in_archive = true;
+         if (delim[1])
+            file_info->archive_file = file_info->full_path + (delim - path) + 1;
+         file_info->archive_path = p;
+         memcpy(p, archive, archive_len);
+         p += archive_len;
+      }
+      if (dir_len)
+      {
+         file_info->dir = p;
+         memcpy(p, dir, dir_len);
+         p += dir_len;
+      }
+      if (name_len)
+      {
+         file_info->name = p;
+         memcpy(p, name, name_len);
+         p += name_len;
+      }
+      /* The core expects a lowercase extension, even for mixed-case paths. */
+      file_info->ext = p;
+      memcpy(p, ext, ext_len);
+      string_to_lower(p);
+   }
+
+   /* Take ownership only after all fallible work has succeeded. */
    file_info->data            = data;
    file_info->data_size       = data_size;
    file_info->persistent_data = persistent_data;
-
-   /* Assign paths
-    * > There is some degree of redundant data
-    *   here, but we need it in this format
-    *   (persistent copies of each parameter)
-    *   to minimise complications when passing
-    *   extended path info to cores */
-   if (path && *path)
-   {
-      char dir [DIR_MAX_LENGTH];
-      char name[NAME_MAX_LENGTH];
-      const char *archive_delim = NULL;
-      const char *ext           = NULL;
-
-      /* 'Full' path - may point to a file
-       * inside an archive */
-      file_info->full_path      = strdup(path);
-
-      /* File extension - may be used core-side
-       * to differentiate content types */
-      if ((ext = path_get_extension(path)))
-      {
-         file_info->ext         = strdup(ext);
-         /* File extension is always presented
-          * core-side in lowercase format */
-         string_to_lower(file_info->ext);
-      }
-
-      /* Check whether path corresponds to a file
-       * inside an archive */
-      if ((archive_delim = path_get_archive_delim(path)))
-      {
-         char archive_path[PATH_MAX_LENGTH];
-         size_t _len      = 0;
-
-         file_info->file_in_archive = true;
-
-         /* Extract path of parent archive */
-         if ((_len = (size_t)(1 + archive_delim - path))
-                 >= PATH_MAX_LENGTH)
-            _len = PATH_MAX_LENGTH;
-
-         strlcpy(archive_path, path, _len * sizeof(char));
-         if (*archive_path)
-            file_info->archive_path = strdup(archive_path);
-
-         /* Extract name of file in archive */
-         archive_delim++;
-         if (archive_delim && *archive_delim)
-            file_info->archive_file = strdup(archive_delim);
-
-         /* Extract parent directory - may be used
-          * core-side as a reference point for searching
-          * related content (e.g. same file name, different
-          * extension) */
-         fill_pathname_parent_dir(dir, archive_path, sizeof(dir));
-
-         /* Extract 'canonical' name/id of content file -
-          * may be used core-side as a reference point for
-          * searching related content. For archived content,
-          * this is the basename of the archive file without
-          * extension */
-         fill_pathname_base(name, archive_path, sizeof(name));
-      }
-      else
-      {
-         /* If path corresponds to a 'normal' file,
-          * just extract parent directory */
-         fill_pathname_parent_dir(dir, path, sizeof(dir));
-
-         /* For uncompressed content, 'canonical' name/id
-          * is the basename of the content file, without
-          * extension */
-         fill_pathname_base(name, path, sizeof(name));
-      }
-      path_remove_extension(name);
-
-      if (*dir)
-      {
-         /* Remove any trailing slash */
-         char *last_slash     = find_last_slash(dir);
-         if (last_slash && (last_slash[1] == '\0'))
-            *last_slash       = '\0';
-
-         if (*dir)
-            file_info->dir    = strdup(dir);
-      }
-
-      if (*name)
-         file_info->name      = strdup(name);
-   }
 
    /* Assign retro_game_info pointers */
    game_info->path                = file_info->full_path;
