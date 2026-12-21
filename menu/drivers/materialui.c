@@ -3272,6 +3272,12 @@ static void materialui_init_selection_mask(gfx_surface_t **slot, unsigned scale,
 static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *scratch)
 {
    enum { scale = MUI_BROWSER_ICON_SCALE, size = MUI_BROWSER_ICON_SIZE };
+   /* Transparent margins in whole design units. Keep the fractional
+    * antialiased edge inside the region passed to the rasterizer. */
+   static const uint8_t inset[MUI_BROWSER_ICON_COUNT][2] = {
+      {2, 4}, {2, 4}, {2, 2}, {2, 4}, {7, 4}, /* sort, grid, list, chevron */
+      {1, 4}, {1, 4}, {1, 4}, {3, 4}, {3, 4}  /* captions, seek, skip */
+   };
    unsigned icon, i;
    float coord[size];
    for (i = 0; i < size; i++)
@@ -3287,6 +3293,8 @@ static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *sc
             || icon >= MUI_MEDIA_CAPTIONS;
 #endif
       unsigned x, y;
+      unsigned pad_x = inset[icon][0] * scale;
+      unsigned pad_y = inset[icon][1] * scale;
       gfx_surface_t *surface;
       struct texture_image img = {0};
       img.width = img.height = size;
@@ -3295,8 +3303,13 @@ static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *sc
       img.pixels = materialui_mask_pixels(surface, size, scratch);
       if (!img.pixels)
          return;
-      for (y = 0; y < (unsigned)(mirror ? size / 2 : size); y++)
-         for (x = 0; x < size; x++)
+      for (i = 0; i < pad_y * size; i++)
+         img.pixels[i] = img.pixels[size * size - 1 - i] = 0x00ffffffu;
+      for (y = pad_y; y < size - pad_y; y++)
+         for (x = 0; x < pad_x; x++)
+            img.pixels[y * size + x] = img.pixels[y * size + size - 1 - x] = 0x00ffffffu;
+      for (y = pad_y; y < (mirror ? size / 2 : size - pad_y); y++)
+         for (x = pad_x; x < size - pad_x; x++)
          {
             float px = coord[x];
             float py = coord[y];
@@ -3326,17 +3339,18 @@ static void materialui_init_browser_icons(materialui_handle_t *mui, uint32_t *sc
                float edge;
                if (skip)
                {
-                  float triangle = menu_media_wedge(u-5, v, 10.5, 0.65, 1.5);
-                  float a = MAX(0.0f, fabsf(u-18) - 0.6f);
-                  float b = MAX(0.0f, v - 6.35f);
-                  edge = MIN(triangle, sqrtf(a*a+b*b) - 0.65f);
+                  if (u < 16)
+                     edge = menu_media_wedge(u-5, v, 10.5, 0.65, 1.5);
+                  else
+                  {
+                     float a = MAX(0.0f, fabsf(u-18) - 0.6f);
+                     float b = MAX(0.0f, v - 6.35f);
+                     edge = sqrtf(a*a+b*b) - 0.65f;
+                  }
                }
                else
-               {
-                  float a = menu_media_wedge(u-2, v, 10, 0.5, 1.5);
-                  float b = menu_media_wedge(u-12, v, 10, 0.5, 1.5);
-                  edge = MIN(a, b);
-               }
+                  /* The rounded tip ends before the second wedge begins. */
+                  edge = menu_media_wedge(u < 11.875f ? u-2 : u-12, v, 10, 0.5, 1.5);
                dx = MAX(0.0f, 1.0f + edge);
                dy = 0.0f;
             }
