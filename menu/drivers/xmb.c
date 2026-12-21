@@ -278,7 +278,6 @@ enum
    XMB_TEXTURE_MONO_ACCESSIBILITY = XMB_TEXTURE_MONO_FIRST,
    XMB_TEXTURE_MONO_AI_SERVICE,
    XMB_TEXTURE_MONO_AI_ENABLE,
-   XMB_TEXTURE_MONO_BROWSER,
    XMB_TEXTURE_MONO_HELP,
    XMB_TEXTURE_MONO_WIFI_SETTINGS,
    XMB_TEXTURE_MONO_WIFI_SCAN,
@@ -5833,7 +5832,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          break;
       case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
-         extra = XMB_TEXTURE_MONO_BROWSER;
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_FILE_BROWSER;
          break;
       case MENU_ENUM_LABEL_HELP:
          extra = XMB_TEXTURE_MONO_HELP;
@@ -5865,6 +5864,8 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SETTINGS]);
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_OPTIONS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CORE_OPTIONS]);
+      case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
+      case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
       case MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_LIST:
       case MENU_ENUM_LABEL_REMAP_FILE_MANAGER_LIST:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SETTING]);
@@ -5977,8 +5978,6 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_SCAN_DIRECTORY:
       case MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST:
       case MENU_ENUM_LABEL_FAVORITES: /* "Start Directory" */
-      case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
-      case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
       case MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST:
       case MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FOLDER]);
@@ -9810,8 +9809,6 @@ static const char *xmb_texture_path(unsigned id)
          return "menu_ai.png";
       case XMB_TEXTURE_MONO_AI_ENABLE:
          return "ai.png";
-      case XMB_TEXTURE_MONO_BROWSER:
-         return "menu_browser.png";
       case XMB_TEXTURE_MONO_HELP:
          return "menu_help.png";
       case XMB_TEXTURE_MONO_WIFI_SETTINGS:

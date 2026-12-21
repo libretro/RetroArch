@@ -393,6 +393,7 @@ enum
    OZONE_ENTRIES_ICONS_TEXTURE_VISIBILITY,
    OZONE_ENTRIES_ICONS_TEXTURE_STATE_STACK,
    OZONE_ENTRIES_ICONS_TEXTURE_REPLAY,
+   OZONE_ENTRIES_ICONS_TEXTURE_FILE_BROWSER,
    OZONE_ENTRIES_ICONS_TEXTURE_LAST
 };
 
@@ -2549,9 +2550,10 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_RESUME_CONTENT:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESUME_CONTENT:
          return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_RESUME];
-      case MENU_ENUM_LABEL_FAVORITES:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
       case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
+         return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_FILE_BROWSER];
+      case MENU_ENUM_LABEL_FAVORITES:
       case MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST:
       case MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS:
       case MENU_ENUM_LABEL_DEFERRED_CORE_CONTENT_DIRS_LIST:
@@ -3587,6 +3589,8 @@ static const char *ozone_entries_icon_texture_path(unsigned id)
          return "menu_state_stack.png";
       case OZONE_ENTRIES_ICONS_TEXTURE_REPLAY:
          return "menu_replay.png";
+      case OZONE_ENTRIES_ICONS_TEXTURE_FILE_BROWSER:
+         return "file_browser_settings.png";
       case OZONE_ENTRIES_ICONS_TEXTURE_PALETTE:
          return "menu_palette.png";
       case OZONE_ENTRIES_ICONS_TEXTURE_VISIBILITY:

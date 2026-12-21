@@ -11,6 +11,15 @@ void menu_settings_icon_render(uint32_t *p, unsigned glyph)
    memset(p, 0, MENU_ART_SIZE * MENU_ART_SIZE * sizeof(*p));
    switch (glyph)
    {
+      case MENU_GLYPH_FILE_BROWSER:
+         /* Folder tab and two inset adjustment sliders. */
+         OZ_BOX(22,20,10,5,3,false);
+         OZ_BOX(32,34,20,15,3,false);
+         OZ_BOX(32,29,14,1.5,1.5,true);
+         OZ_DISC(26,29,3.5,true);
+         OZ_BOX(32,39,14,1.5,1.5,true);
+         OZ_DISC(38,39,3.5,true);
+         break;
       case MENU_GLYPH_STATE_STACK:
          /* Stacked save slots, with the front slot labelled. */
          OZ_BOX(32,12,13,2,2,false);
