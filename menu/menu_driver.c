@@ -10929,6 +10929,18 @@ static unsigned menu_selected_session_target(void)
    return 0;
 }
 
+static bool menu_viewer_open_music(const char *path)
+{
+   if (!menu_media_music_supported(path) || !path_is_valid(path)
+         || !menu_paste_viewer_active())
+      return false;
+#ifdef HAVE_NETWORKING
+   menu_content_download = NULL;
+#endif
+   return menu_driver_state.driver_ctx->environ_cb(MENU_ENVIRON_OPEN_MUSIC,
+         (void*)path, menu_driver_state.userdata) == 0;
+}
+
 bool menu_driver_paste_load_content(void)
 {
    char path[PATH_MAX_LENGTH];
@@ -11018,6 +11030,9 @@ bool menu_driver_paste_load_content(void)
    }
    /* Some native clipboard readers pump events while awaiting a reply. */
 #ifdef HAVE_NETWORKING
+   if (viewer && string_starts_with_case_insensitive(path, "file://")
+         && !menu_file_uri_path(path, path))
+      return true;
    if (menu_content_url(path, strlen(path)))
    {
       if (viewer ? menu_paste_viewer_active() : menu_selected_load_content() != NULL)
@@ -11027,7 +11042,7 @@ bool menu_driver_paste_load_content(void)
 #endif
    if (viewer)
    {
-      if (menu_paste_viewer_active())
+      if (menu_paste_viewer_active() && !menu_viewer_open_music(path))
          menu_open_image_file(&menu_driver_state, path);
       return true;
    }
@@ -18268,10 +18283,17 @@ struct gfx_anim_preview *menu_driver_take_http_preview(const char *url)
    return NULL;
 }
 
+enum menu_http_media_target
+{
+   MENU_HTTP_MEDIA_DIRECTORY,
+   MENU_HTTP_MEDIA_LOAD_CONTENT,
+   MENU_HTTP_MEDIA_VIEWER
+};
+
 struct menu_http_movie
 {
    char *url;
-   bool direct;
+   enum menu_http_media_target target;
    char file[PATH_MAX_LENGTH];
    char directory[DIR_MAX_LENGTH];
 };
@@ -18302,7 +18324,9 @@ static void menu_http_movie_finish(retro_task_t *task, void *data, void *userdat
    {
       bool target_valid;
       menu_content_download = NULL;
-      if (movie->direct)
+      if (movie->target == MENU_HTTP_MEDIA_VIEWER)
+         target_valid = menu_paste_viewer_active();
+      else if (movie->target == MENU_HTTP_MEDIA_LOAD_CONTENT)
          target_valid = menu_load_content_row(menu_content_download_row)
                && !menu_paste_viewer_active();
       else
@@ -18312,7 +18336,8 @@ static void menu_http_movie_finish(retro_task_t *task, void *data, void *userdat
                && string_is_equal(url, movie->url);
       if (target_valid && !error && response
             && response->status >= 200 && response->status < 300
-            && menu_driver_media_open(movie->file))
+            && (movie->target == MENU_HTTP_MEDIA_VIEWER ? menu_viewer_open_music(movie->file)
+                              : menu_driver_media_open(movie->file)))
       {
          menu_http_movie_free(menu_cached_movie);
          menu_cached_movie = movie;
@@ -18322,7 +18347,8 @@ static void menu_http_movie_finish(retro_task_t *task, void *data, void *userdat
    menu_http_movie_free(movie);
 }
 
-static int menu_http_movie_open(const char *url, const char *name, size_t row, bool direct)
+static int menu_http_movie_open(const char *url, const char *name, size_t row,
+      enum menu_http_media_target target)
 {
    const char *parent = config_get_ptr()->paths.directory_cache;
    char fallback[DIR_MAX_LENGTH], leaf[96];
@@ -18333,7 +18359,7 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
 #ifdef MENU_ASYNC_MOVIE
    menu_movie_cancel();
 #endif
-   if (config_get_ptr()->uints.menu_file_browser_remote_video)
+   if (target != MENU_HTTP_MEDIA_VIEWER && config_get_ptr()->uints.menu_file_browser_remote_video)
    {
       struct menu_state *menu = &menu_driver_state;
       /* A previously queued download must not replace the stream. */
@@ -18353,7 +18379,8 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
     * for both video and audio. Queue one transfer to disk and let both
     * decoders seek the local file after completion. */
    if (menu_cached_movie && string_is_equal(url, menu_cached_movie->url)
-         && menu_driver_media_open(menu_cached_movie->file))
+         && (target == MENU_HTTP_MEDIA_VIEWER ? menu_viewer_open_music(menu_cached_movie->file)
+                    : menu_driver_media_open(menu_cached_movie->file)))
    {
       menu_content_download = NULL;
       return 0;
@@ -18378,7 +18405,7 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
       free(movie);
       return -1;
    }
-   movie->direct = direct;
+   movie->target = target;
    /* The viewer uses the cached basename as its title. Keep the
     * remote name within the private directory and preserve its suffix. */
    n = -1;
@@ -18555,7 +18582,7 @@ static int menu_http_entry_open(const char *path, const char *label,
    }
    if (type == FILE_TYPE_MOVIE && menu_driver_media_can_open(path))
    {
-      return menu_http_movie_open(url, path, idx, false);
+      return menu_http_movie_open(url, path, idx, MENU_HTTP_MEDIA_DIRECTORY);
    }
    if (type == FILE_TYPE_DIRECTORY || type == FILE_TYPE_IMAGEVIEWER)
       menu_request_content_url(url, false, idx);
@@ -18859,15 +18886,17 @@ static void menu_request_content_url(const char *url, bool viewer, size_t row)
    size_t n = strcspn(url, "?#");
    char *copy;
    retro_task_t *task;
-   if (!viewer && n < sizeof(name)
-         && !menu_content_target(row, MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
+   if (n < sizeof(name) && (viewer
+         || !menu_content_target(row, MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS)))
    {
       memcpy(name, url, n);
       name[n] = 0;
-      if (image_type_is_movie(image_texture_get_type(name))
+      if ((viewer ? menu_media_music_supported(path_basename(name))
+                  : image_type_is_movie(image_texture_get_type(name)))
             && menu_driver_media_can_open(path_basename(name)))
       {
-         if (menu_http_movie_open(url, path_basename(name), row, true) < 0)
+         if (menu_http_movie_open(url, path_basename(name), row,
+                  viewer ? MENU_HTTP_MEDIA_VIEWER : MENU_HTTP_MEDIA_LOAD_CONTENT) < 0)
          {
             const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
             runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
@@ -18918,7 +18947,8 @@ static void menu_open_dropped_image(struct menu_state *menu, const struct menu_f
    }
    else
    {
-      menu_open_image_file(menu, src);
+      if (!menu_viewer_open_music(src))
+         menu_open_image_file(menu, src);
       return;
    }
    menu_open_image_texture(menu, &image);

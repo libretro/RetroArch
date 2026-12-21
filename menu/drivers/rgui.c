@@ -10563,6 +10563,8 @@ static int rgui_environ(
          return gfx_thumbnail_has_file(&rgui->media_gpu, (const char*)data)
                && rgui->media_gpu.http_movie ? 0 : -1;
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
+#endif
+      case MENU_ENVIRON_OPEN_MUSIC:
          if (strlcpy(rgui->media_requested_path, (const char*)data,
                   sizeof(rgui->media_requested_path)) >= sizeof(rgui->media_requested_path))
          {
@@ -10571,12 +10573,12 @@ static int rgui_environ(
          }
          rgui_media_settings_show(rgui);
          rgui_media_update(rgui, disp_get_ptr()->framebuf_dims);
-         if (GFX_WEB_MOVIE(&rgui->media_gpu) || rgui->media_gpu.anim_sess || rgui->media_player)
+         if (GFX_WEB_MOVIE(&rgui->media_gpu) || rgui->media_gpu.anim_sess
+               || rgui->media_gpu.music_player || rgui->media_player)
             return 0;
          rgui->media_requested_path[0] = 0;
          rgui_media_settings_hide(rgui);
          return -1;
-#endif
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
          {
             settings_t *settings = config_get_ptr();

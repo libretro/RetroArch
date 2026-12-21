@@ -16154,6 +16154,9 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
       case MENU_ENVIRON_HAS_HTTP_MOVIE:
          return gfx_thumbnail_has_file(mui->browser_thumbnail, (const char*)data)
                && mui->browser_thumbnail->http_movie ? 0 : -1;
+#ifdef HAVE_AUDIOMIXER
+      case MENU_ENVIRON_OPEN_MUSIC:
+#endif
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
 #ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
@@ -16167,13 +16170,21 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
          }
          else
 #endif
+#ifdef HAVE_AUDIOMIXER
+         if (type == MENU_ENVIRON_OPEN_MUSIC)
+         {
+            if (!gfx_thumbnail_request_music_file((const char*)data, mui->browser_thumbnail))
+               return -1;
+         }
+         else
+#endif
          if (!gfx_thumbnail_show_image(mui->browser_thumbnail, (struct texture_image*)data))
             return -1;
          mui->clipboard_image_open = true;
          mui->fullscreen_thumbnail_selection = menu_state_get_ptr()->selection_ptr;
          mui->fullscreen_thumbnail_alpha = 1.0f;
          mui->flags |= MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS;
-         strlcpy(mui->fullscreen_thumbnail_label, type == MENU_ENVIRON_OPEN_HTTP_MOVIE
+         strlcpy(mui->fullscreen_thumbnail_label, type != MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE
                ? path_basename((const char*)data) : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
                sizeof(mui->fullscreen_thumbnail_label));
          return 0;

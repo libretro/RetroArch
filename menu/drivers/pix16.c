@@ -14088,7 +14088,8 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
    if (type == MENU_ENVIRON_HAS_HTTP_MOVIE)
       return gfx_thumbnail_has_file(&pix->media_image, (const char*)data)
             && pix->media_image.http_movie ? 0 : -1;
-   if (type == MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE || type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
+   if (type == MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE || type == MENU_ENVIRON_OPEN_HTTP_MOVIE
+         || type == MENU_ENVIRON_OPEN_MUSIC)
    {
       if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
       {
@@ -14098,7 +14099,14 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
             return -1;
       }
       else
-      if (!gfx_thumbnail_show_image(&pix->media_image, (struct texture_image*)data))
+      if (type == MENU_ENVIRON_OPEN_MUSIC)
+      {
+#ifdef HAVE_AUDIOMIXER
+         if (!gfx_thumbnail_request_music_file((const char*)data, &pix->media_image))
+#endif
+            return -1;
+      }
+      else if (!gfx_thumbnail_show_image(&pix->media_image, (struct texture_image*)data))
          return -1;
       gfx_thumbnail_reset(&pix->media_secondary);
       gfx_thumbnail_reset(&pix->previous_picture);
@@ -14107,7 +14115,7 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
       pix->media_active = true;
       pix->media_bytes = 0;
       pix->media_wait_image = false;
-      strlcpy(pix->media_title, type == MENU_ENVIRON_OPEN_HTTP_MOVIE
+      strlcpy(pix->media_title, type != MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE
             ? path_basename((const char*)data) : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
             sizeof(pix->media_title));
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;

@@ -5158,12 +5158,23 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
       case MENU_ENVIRON_HAS_HTTP_MOVIE:
          return gfx_thumbnail_has_file(&xmb->thumbnails.left, (const char*)data)
                && xmb->thumbnails.left.http_movie ? 0 : -1;
+#ifdef HAVE_AUDIOMIXER
+      case MENU_ENVIRON_OPEN_MUSIC:
+#endif
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
 #ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
          if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
          {
             if (!gfx_thumbnail_request_http_movie((const char*)data, &xmb->thumbnails.left))
+               return -1;
+         }
+         else
+#endif
+#ifdef HAVE_AUDIOMIXER
+         if (type == MENU_ENVIRON_OPEN_MUSIC)
+         {
+            if (!gfx_thumbnail_request_music_file((const char*)data, &xmb->thumbnails.left))
                return -1;
          }
          else
@@ -5177,7 +5188,7 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
          xmb->want_fullscreen_thumbnails = true;
          xmb->fullscreen_thumbnails_available = true;
          xmb->fullscreen_thumbnail_alpha = 1.0f;
-         strlcpy(xmb->fullscreen_thumbnail_label, type == MENU_ENVIRON_OPEN_HTTP_MOVIE
+         strlcpy(xmb->fullscreen_thumbnail_label, type != MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE
                ? path_basename((const char*)data) : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
                sizeof(xmb->fullscreen_thumbnail_label));
          return 0;

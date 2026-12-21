@@ -17963,6 +17963,9 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
       case MENU_ENVIRON_HAS_HTTP_MOVIE:
          return gfx_thumbnail_has_file(&ozone->thumbnails.left, (const char*)data)
                && ozone->thumbnails.left.http_movie ? 0 : -1;
+#ifdef HAVE_AUDIOMIXER
+      case MENU_ENVIRON_OPEN_MUSIC:
+#endif
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
 #ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
@@ -17973,13 +17976,21 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
          }
          else
 #endif
+#ifdef HAVE_AUDIOMIXER
+         if (type == MENU_ENVIRON_OPEN_MUSIC)
+         {
+            if (!gfx_thumbnail_request_music_file((const char*)data, &ozone->thumbnails.left))
+               return -1;
+         }
+         else
+#endif
          if (!gfx_thumbnail_show_image(&ozone->thumbnails.left,
                   (struct texture_image*)data))
             return -1;
          gfx_thumbnail_reset(&ozone->thumbnails.right);
          ozone->flags |= OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
          ozone_show_fullscreen_thumbnails(ozone);
-         strlcpy(ozone->fullscreen_thumbnail_label, type == MENU_ENVIRON_OPEN_HTTP_MOVIE
+         strlcpy(ozone->fullscreen_thumbnail_label, type != MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE
                ? path_basename((const char*)data) : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGE),
                sizeof(ozone->fullscreen_thumbnail_label));
          return 0;
