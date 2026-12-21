@@ -242,8 +242,16 @@ enum menu_file_browser_tile_density
    MENU_TILE_DENSITY_COMPACT = 0,
    MENU_TILE_DENSITY_STANDARD,
    MENU_TILE_DENSITY_LARGE,
+   /* Keep the three existing configuration values stable. */
+   MENU_TILE_DENSITY_AUTO,
    MENU_TILE_DENSITY_LAST
 };
+
+#ifdef RARCH_MOBILE
+#define MENU_TILE_DENSITY_DEFAULT MENU_TILE_DENSITY_AUTO
+#else
+#define MENU_TILE_DENSITY_DEFAULT MENU_TILE_DENSITY_STANDARD
+#endif
 
 enum menu_file_browser_view_type
 {

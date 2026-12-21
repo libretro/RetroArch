@@ -69,7 +69,7 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_SORT_FIRST (-6)
 #define MENU_TILES_SORT_ROWS (MENU_BROWSER_SORT_LAST + 1)
 #define MENU_TILES_DENSITY_FIRST (-14)
-#define MENU_TILES_DENSITY_LABEL (-17)
+#define MENU_TILES_DENSITY_LABEL (-20)
 #define MENU_TILES_SCROLLBAR (-18)
 #define MENU_TILES_CONTROL_REPEAT (-19)
 static int64_t tiles_thumb_origin;
@@ -129,7 +129,7 @@ static uintptr_t tiles_switch_path;
 static size_t tiles_first_row;
 static size_t tiles_column_offset;
 
-#define TILE_PATH_HIT (-20)
+#define TILE_PATH_HIT (-21)
 typedef struct tile_path_bar
 {
    int x, y, width, height, count;
@@ -961,6 +961,41 @@ bool menu_tiles_activation_visible(size_t index, bool list_visible)
          && index < list->size;
 }
 
+/* Auto is first on screen, but follows Large in saved settings. */
+static unsigned menu_tiles_density_segment(unsigned density)
+{
+   return density == MENU_TILE_DENSITY_AUTO ? 0 : density + 1;
+}
+
+/* Use the physical size of the standard cell unit. Portrait reserves
+ * more space for stacked labels. Requery display metrics on rotation,
+ * never on each animation frame. */
+static unsigned menu_tiles_auto_density(unsigned dims, unsigned header)
+{
+   static unsigned last_dims;
+   static float dpi;
+   bool portrait = VIDEO_SCALE_H(dims) >= VIDEO_SCALE_W(dims);
+   float target;
+   if (dims != last_dims)
+   {
+      gfx_ctx_metrics_t metrics;
+      metrics.type = DISPLAY_METRIC_DPI;
+      metrics.value = &dpi;
+      if (!video_context_driver_get_metrics(&metrics))
+         dpi = 0.0f;
+      last_dims = dims;
+   }
+   if (!(dpi > 0.0f))
+      return portrait ? MENU_TILE_DENSITY_STANDARD : MENU_TILE_DENSITY_LARGE;
+   /* Choose the closest of the existing 0.8x, 1x and 1.33x sizes. */
+   target = dpi * (portrait ? 0.30f : 0.27f);
+   if (target < header * 0.90f)
+      return MENU_TILE_DENSITY_COMPACT;
+   if (target > header * (7.0f / 6.0f))
+      return MENU_TILE_DENSITY_LARGE;
+   return MENU_TILE_DENSITY_STANDARD;
+}
+
 static void menu_tiles_set_density(unsigned density)
 {
    settings_t *settings = config_get_ptr();
@@ -1012,10 +1047,12 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
       tiles_pinch_span = span < tiles.header/2.0f ? -1 : span;
       return;
    }
+   if (density == MENU_TILE_DENSITY_AUTO)
+      density = menu_tiles_auto_density(tiles.dims, tiles.header);
    threshold = MAX(tiles.header*0.75f, tiles_pinch_span*0.25f);
    if (span >= tiles_pinch_span + threshold)
    {
-      if (density + 1 < MENU_TILE_DENSITY_LAST)
+      if (density < MENU_TILE_DENSITY_LARGE)
          menu_tiles_set_density(density + 1);
    }
    else if (span <= tiles_pinch_span - threshold)
@@ -2138,7 +2175,8 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       if (tiles.grid && hit <= MENU_TILES_DENSITY_FIRST &&
             hit > MENU_TILES_DENSITY_FIRST - MENU_TILE_DENSITY_LAST)
       {
-         menu_tiles_set_density(MENU_TILES_DENSITY_FIRST-hit);
+         unsigned segment = MENU_TILES_DENSITY_FIRST-hit;
+         menu_tiles_set_density(segment ? segment - 1 : MENU_TILE_DENSITY_AUTO);
          return true;
       }
       if (hit <= MENU_TILES_SORT_FIRST)
@@ -2338,7 +2376,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       tiles.sort.density = settings->uints.menu_file_browser_tile_density;
       if (tiles.sort.density >= MENU_TILE_DENSITY_LAST)
          tiles.sort.density = MENU_TILE_DENSITY_STANDARD;
-      tiles.sort.density_position = (float)tiles.sort.density;
+      tiles.sort.density_position = (float)menu_tiles_density_segment(tiles.sort.density);
       if (tiles_density_start)
       {
          retro_time_t elapsed = menu_driver_get_current_time() - tiles_density_start;
@@ -2349,11 +2387,12 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          else
          {
             float remaining = 1.0f - (float)elapsed / 120000.0f;
-            tiles.sort.density_position += (tiles_density_from - tiles.sort.density)
+            tiles.sort.density_position += (tiles_density_from - tiles.sort.density_position)
                   * remaining * remaining;
          }
       }
-      switch (tiles.sort.density)
+      switch (tiles.sort.density == MENU_TILE_DENSITY_AUTO
+            ? menu_tiles_auto_density(dims, header) : tiles.sort.density)
       {
          case MENU_TILE_DENSITY_COMPACT:
             unit = MAX(32, header * 4 / 5);
@@ -3294,6 +3333,7 @@ static void menu_tiles_draw_density(video_frame_info_t *info,
       const menu_sort_box_t *box, unsigned panel, float scale)
 {
    static const enum msg_hash_enums labels[] = {
+      MENU_ENUM_LABEL_VALUE_AUTO,
       MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_COMPACT,
       MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_STANDARD,
       MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_LARGE
@@ -3306,7 +3346,7 @@ static void menu_tiles_draw_density(video_frame_info_t *info,
    int radius = MAX(1,h/2-1);
    unsigned outline = focus ? t->accent : menu_tiles_mix_color(panel,t->text >> 8,40);
    float position = tiles_view.sort.density_position;
-   bool moving = position != (float)tiles_view.sort.density;
+   bool moving = position != (float)menu_tiles_density_segment(tiles_view.sort.density);
    int i;
    menu_tiles_surface(info,x,y,width,h,radius,outline);
    menu_tiles_surface(info,x+border,y+border,width-2*border,h-2*border,radius-border,panel);
@@ -3336,6 +3376,8 @@ static void menu_tiles_draw_density(video_frame_info_t *info,
       bool hover = tiles_view.hover == MENU_TILES_DENSITY_FIRST-i;
       unsigned ink = active ? t->selected_text : t->text;
       char label[256];
+      float label_scale = scale;
+      int measured;
       if (!moving && (active || hover))
       {
          unsigned fill = active ? t->selection : menu_tiles_mix_color(panel,t->text >> 8,8);
@@ -3354,9 +3396,12 @@ static void menu_tiles_draw_density(video_frame_info_t *info,
       if (active && !moving)
          menu_tile_rect(info,(left+right)/2-pad,y+h-border-MAX(2,r/10),2*pad,MAX(1,r/24),ink >> 8);
       strlcpy(label,msg_hash_to_str(labels[i]),sizeof(label));
-      menu_tile_clip(tiles_font,label,sizeof(label),right-left-pad,scale);
+      measured = font_driver_get_message_width((void*)tiles_font,label,strlen(label),scale);
+      if (measured > right-left-pad)
+         label_scale *= MAX(0.75f, (float)(right-left-pad) / measured);
+      menu_tile_clip(tiles_font,label,sizeof(label),right-left-pad,label_scale);
       gfx_display_draw_text(tiles_font,label,(left+right)/2,y+h/2+r/8,info->dims,
-            ink,TEXT_ALIGN_CENTER,scale,false,0.0f,false);
+            ink,TEXT_ALIGN_CENTER,label_scale,false,0.0f,false);
    }
 }
 

@@ -8217,6 +8217,9 @@ static size_t setting_get_string_representation_uint_menu_file_browser_tile_dens
       return 0;
    switch (*setting->value.target.unsigned_integer)
    {
+      case MENU_TILE_DENSITY_AUTO:
+         label = MENU_ENUM_LABEL_VALUE_AUTO;
+         break;
       case MENU_TILE_DENSITY_COMPACT:
          label = MENU_ENUM_LABEL_VALUE_MENU_TILE_DENSITY_COMPACT;
          break;

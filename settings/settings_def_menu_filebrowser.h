@@ -29,10 +29,10 @@ S_UINT(menu_file_browser_remote_video, MENU_FILE_BROWSER_REMOTE_VIDEO,
       "Download the entire video to disk before playback or stream it as needed. Streaming requires a server that supports HTTP range requests.")
 S_UINT(menu_file_browser_tile_density, MENU_FILE_BROWSER_TILE_DENSITY,
       "menu_file_browser_tile_density",
-      MENU_TILE_DENSITY_STANDARD, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_TILE_DENSITY_LAST-1, 1, 0,
+      MENU_TILE_DENSITY_DEFAULT, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_TILE_DENSITY_LAST-1, 1, 0,
       setting_action_ok_uint, setting_get_string_representation_uint_menu_file_browser_tile_density,
       "Tile Density",
-      "Choose Compact to see more files or Large for bigger previews and text. Applies only to Tiles view.")
+      "Auto adjusts tile size to screen orientation and pixel density. Choose Compact to see more files or Large for bigger previews and text.")
 S_BOOL(menu_file_browser_folder_previews, MENU_FILE_BROWSER_FOLDER_PREVIEWS,
       "menu_file_browser_folder_previews",
       true, SD_FLAG_NONE, 0, 0,
