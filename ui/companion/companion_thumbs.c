@@ -293,6 +293,22 @@ static void *ct_slot_take(ct_slot_t *slot)
 #define CT_SLOT_TAKE(p) ct_slot_take(p)
 #endif
 
+/* Cache entries, parked sessions and playback requests own their paths.
+ * Store the string directly after the record so its lifetime matches. */
+static void *ct_alloc_with_path(size_t record_size, const char *path, size_t len)
+{
+   char *record;
+   if (len >= (size_t)-1 - record_size)
+      return NULL;
+   record = (char*)malloc(record_size + len + 1);
+   if (record)
+   {
+      memcpy(record + record_size, path, len);
+      record[record_size + len] = '\0';
+   }
+   return record;
+}
+
 /* --- scaling (pure) ---------------------------------------------------- */
 
 /* R,G,B,A memory order -> ARGB word. */
@@ -611,7 +627,6 @@ static void ct_parked_free(struct ct_parked *pk)
    if (!pk)
       return;
    gfx_anim_preview_close(pk->sess);
-   free(pk->path);
    free(pk);
 }
 #endif
@@ -770,16 +785,16 @@ static uint32_t *ct_decode_video_still(companion_thumbs_t *t,
    if (     t && job && !ct_quitting(t)
          && retro_atomic_load_acquire_int(&job->anim) > 0)
    {
-      struct ct_parked *pk = (struct ct_parked*)malloc(sizeof(*pk));
-      if (pk && (pk->path = strldup(path, strlen(path) + 1)))
+      struct ct_parked *pk = (struct ct_parked*)ct_alloc_with_path(
+            sizeof(*pk), path, strlen(path));
+      if (pk)
       {
+         pk->path = (char*)(pk + 1);
          pk->sess = sess;
          sess     = NULL;
          ct_parked_free((struct ct_parked*)
                retro_atomic_exchange_ptr(&t->parked, pk));
       }
-      else
-         free(pk);
    }
 #else
    (void)t;
@@ -911,19 +926,11 @@ static struct ct_entry *ct_insert(companion_thumbs_t *t, const char *path,
    size_t k;
    if (t->ht_count * 2 >= t->ht_size && !ct_grow(t))
       return NULL;
-   e = (struct ct_entry*)calloc(1, sizeof(*e));
+   e = (struct ct_entry*)ct_alloc_with_path(sizeof(*e), path, strlen(path));
    if (!e)
       return NULL;
-   /* strldup(s, n) copies n - 1 characters (a buffer size, strlcpy
-    * style): pass the length plus one. Declared for any -std, unlike
-    * strdup under -ansi, where the implicit int would truncate the
-    * pointer on 64-bit. */
-   e->path = strldup(path, strlen(path) + 1);
-   if (!e->path)
-   {
-      free(e);
-      return NULL;
-   }
+   memset(e, 0, sizeof(*e));
+   e->path = (char*)(e + 1);
    e->dims  = dims;
    k        = ct_hash(path, dims) & (t->ht_size - 1);
    e->chain = t->ht[k];
@@ -969,7 +976,6 @@ static void ct_lru_push_front(companion_thumbs_t *t, struct ct_entry *e)
 static void ct_entry_free(companion_thumbs_t *t, struct ct_entry *e)
 {
    ct_unlink_ht(t, e);
-   free(e->path);
    free(e->bits);
    free(e);
 }
@@ -1410,7 +1416,6 @@ static gfx_anim_preview_t *ct_parked_take(companion_thumbs_t *t,
       return NULL;
    }
    sess = pk->sess;
-   free(pk->path);
    free(pk);
    return sess;
 }
@@ -1625,7 +1630,6 @@ void companion_thumbs_animate(companion_thumbs_t *t, const char *path,
    struct ct_anim_req *req;
    struct ct_entry    *e;
    size_t path_len;
-   char *stored_path;
 #endif
    if (     !t || string_is_empty(path)
          || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
@@ -1636,11 +1640,8 @@ void companion_thumbs_animate(companion_thumbs_t *t, const char *path,
    path_len = strlen(path);
    if (path_len >= PATH_MAX_LENGTH)
       path_len = PATH_MAX_LENGTH - 1;
-   if (!(req = (struct ct_anim_req*)malloc(sizeof(*req) + path_len + 1)))
+   if (!(req = (struct ct_anim_req*)ct_alloc_with_path(sizeof(*req), path, path_len)))
       return;
-   stored_path = (char*)(req + 1);
-   memcpy(stored_path, path, path_len);
-   stored_path[path_len] = '\0';
    req->still = NULL;
    ct_sess_audio_stop(t); /* the previous one, now */
    /* A session parked for the previous path is nobody's now. */
@@ -1811,7 +1812,6 @@ void companion_thumbs_free(companion_thumbs_t *t)
       while (e)
       {
          struct ct_entry *next = e->chain;
-         free(e->path);
          free(e->bits);
          free(e);
          e = next;
