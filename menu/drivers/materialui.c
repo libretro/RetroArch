@@ -565,6 +565,9 @@ typedef struct
    /* Navigation bar icon colours */
    float nav_bar_icon_active[16];
    float nav_bar_indicator[16];
+   float popup_surface[16];
+   float popup_selected[16];
+   float popup_ink[16];
    float row_hover_color[16];
    float nav_hover_color[16];
    float nav_bar_icon_passive[16];
@@ -2371,6 +2374,7 @@ static void materialui_prepare_colors(
    const materialui_theme_t *current_theme = materialui_get_theme(color_theme);
    size_t i;
 
+   unsigned surface = 0, selected = 0;
    materialui_theme_t palette = *current_theme;
 
    mui->cutie_highlight = config_get_ptr()->uints.menu_materialui_cutie_highlight;
@@ -2412,6 +2416,11 @@ static void materialui_prepare_colors(
       unsigned fg = (current_theme->list_text >> i) & 255;
       unsigned button = (mui->tile_theme.button >> i) & 255;
       unsigned icon = (mui->tile_theme.button_icon >> i) & 255;
+      unsigned accent = (current_theme->list_switch_on >> i) & 255;
+      /* Keep the menu close to the list tone across light and dark palettes. */
+      unsigned tone = (93 * bg + 4 * fg + 3 * accent + 50) / 100;
+      surface |= tone << i;
+      selected |= ((90 * tone + 10 * accent + 50) / 100) << i;
       mui->tile_theme.hover |= ((92 * bg + 8 * fg + 50) / 100) << i;
       mui->tile_theme.button_hover |= ((92 * button + 8 * icon + 50) / 100) << i;
    }
@@ -2425,6 +2434,9 @@ static void materialui_prepare_colors(
             (float)m->alpha);
    }
 
+   hex32_to_rgba_normalized(surface, mui->colors.popup_surface, 1.0f);
+   hex32_to_rgba_normalized(selected, mui->colors.popup_selected, 1.0f);
+   hex32_to_rgba_normalized(current_theme->list_text, mui->colors.popup_ink, 1.0f);
    hex32_to_rgba_normalized(current_theme->list_text, mui->colors.row_hover_color, 0.08f);
    hex32_to_rgba_normalized(current_theme->nav_bar_icon_passive, mui->colors.nav_hover_color, 0.08f);
    /* M3 pairs a secondary container with its own foreground colour. */
@@ -13208,7 +13220,7 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
          pad, shadow);
    materialui_draw_indicator(mui, disp, userdata, dims, popup->x,
          popup->y - pad, popup->width, height + 2 * pad, pad,
-         mui->colors.title_bar_background);
+         mui->colors.popup_surface);
    if (choices->size > popup->slots)
    {
       unsigned length = MAX(pad, (unsigned)(height * popup->slots / choices->size));
@@ -13223,14 +13235,18 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
       int top = popup->y + i * popup->row_height;
       int mid = top + popup->row_height / 2;
-      if (idx == focus)
+      if (cbs && cbs->checked)
          materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad, top,
                popup->width - 2 * pad, popup->row_height, pad,
-               mui->colors.list_highlighted_background);
+               mui->colors.popup_selected);
+      if (idx == focus)
+         materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad,
+               top + pad, MAX(2U, pad / 2), popup->row_height - 2 * pad,
+               pad / 4, mui->colors.popup_ink);
       if (cbs && cbs->checked)
          materialui_draw_icon(userdata, disp, dims, icon,
                GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]),
-               check_x, mid - icon / 2, 0, 1, mui->colors.list_switch_on,
+               check_x, mid - icon / 2, 0, 1, mui->colors.popup_ink,
                materialui_icon_mvp(disp, userdata));
       if (palette)
       {
@@ -13245,7 +13261,7 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
       {
          gfx_display_draw_text(mui->font_data.list.font, item->path, label_x,
                mid + mui->font_data.list.line_centre_offset, dims,
-               idx == focus ? mui->colors.list_text_highlighted : mui->colors.list_text,
+               mui->colors.list_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0, false);
       }
    }
