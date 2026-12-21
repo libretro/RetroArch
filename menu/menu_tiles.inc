@@ -4294,7 +4294,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       {
          uintptr_t icon = theme->clear_icon;
          unsigned bg = menu_tiles_button_color(TILE_CLEAR);
-         menu_tiles_surface(info,u+2,2,u-4,u-4,u/3,bg);
+         menu_tiles_button_surface(info,u,0,u,MENU_TILES_CLEAR_BUTTON,bg);
          if (icon)
             menu_tile_quad(info,u+u/6,u/6,u*2/3,u*2/3,tiles_button_fg,1.0f,&icon);
          else
@@ -4367,7 +4367,6 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       menu_tiles_draw_tip(info,font,scale,theme->header_text,&file_tip);
    menu_tiles_draw_button(info);
    if (tiles_view.header_focus && (!theme->draw_highlight
-         || tiles_view.header_focus == MENU_TILES_CLEAR_BUTTON
          || tiles_view.header_focus <= TILE_PATH_HIT))
    {
       int id = tiles_view.header_focus;
