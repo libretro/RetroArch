@@ -973,7 +973,28 @@ static void s_pipe_source_off(audio_driver_state_t *st)
    pipe_publish = 800; pipe_tick = 16667; pipe_rate_hz = 60; pipe_primed = PIPE_PRIMED;
 }
 
+static void s_pipe_capped_late(audio_driver_state_t *st)
+{
+   reset(st, false);
+   st->input            = 48000;
+   st->pipe_latency     = 4;
+   st->pipe_pass_frames = 400;
+   st->pipe_frame_bytes = 2 * sizeof(int16_t);
+   st->buffer_size      = 192 * st->pipe_frame_bytes;
+   retro_atomic_int_init(&st->runloop_snapshot, AUDIO_SNAP_PIPE_CAP);
+   retro_atomic_int_init(&st->pipe_late_slack_passes, 0);
+   retro_spsc_init(&st->pipe_ring, 4096 * st->pipe_frame_bytes);
+
+   CHECK(audio_driver_pipe_prime_frames(st) == 800, "initial fill changed");
+   audio_driver_pipe_late_grow(st);
+   CHECK(audio_driver_pipe_target_frames(st) == 1200, "missing late frame");
+   CHECK(audio_driver_pipe_prime_frames(st) == 1200,
+         "underrun trim discards the extra publish");
+   retro_spsc_free(&st->pipe_ring);
+}
+
 static const scenario_t scenarios[] = {
+   { "a capped 120 Hz pipe retains its late frame", s_pipe_capped_late },
    { "a source a thousand parts per million off, rate control off", s_pipe_source_off },
    { "a callback core's park: woken by a resume, a pass when playing", s_callback_park },
    { "a display-paced core late by a refresh now and then",  s_pipe_late_frames },

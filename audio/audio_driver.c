@@ -11183,15 +11183,11 @@ static size_t audio_driver_pipe_prime_frames(audio_driver_state_t *audio_st)
    if (     retro_atomic_load_acquire_int(&audio_st->runloop_snapshot)
          & AUDIO_SNAP_PIPE_CAP)
    {
-      /* Without rate control nothing brings the fill to a setpoint:
-       * what priming leaves is what is kept, and that is the latency
-       * setting's worth - two publishes, as below, unless the setting
-       * asks for less (audio_driver_pipe_keep_frames()) */
+      /* The target already includes the capped initial fill and any
+       * extra publishes earned on underruns. Recomputing the initial
+       * fill here would trim away that cushion on the next catch-up. */
       if (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL))
-      {
-         target = audio_driver_pipe_keep_frames(audio_st);
          return target > limit ? limit : target;
-      }
       target = device / 2;
       if (target < audio_st->pipe_pass_frames)
          target = audio_st->pipe_pass_frames;
