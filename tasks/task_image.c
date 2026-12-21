@@ -592,10 +592,11 @@ static void task_image_set_done(retro_task_t *task, void *task_data,
    for (i = 0; i < set->n; i++)
    {
       task_image_set_item_t *item = task_image_set_items(set) + i;
-      struct texture_image *img   = item->img;
-      item->img = NULL;
-      set->cb(img, item->png_probe, item->ud);
+      set->cb(item->img, item->png_probe, item->ud);
    }
+   /* Every image now belongs to its callback. Cleanup only needs
+    * to walk the items when retirement skipped delivery. */
+   set->n = 0;
 }
 
 static void task_image_set_free(task_image_set_t *set)
@@ -673,7 +674,7 @@ bool task_push_image_load_set(const char *const *paths,
       ? IMAGE_FLAG_WANT_HDR : 0;
    if (!(t = task_init()))
    {
-      task_image_set_free(set);
+      free(set);
       return false;
    }
    t->state    = set;
