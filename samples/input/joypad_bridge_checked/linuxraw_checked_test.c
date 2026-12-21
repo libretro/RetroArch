@@ -9,6 +9,13 @@
 #include <stdlib.h>
 
 static unsigned poll_allocs;
+static unsigned linuxraw_test_reads;
+
+static ssize_t linuxraw_test_read(int fd, void *data, size_t size)
+{
+   linuxraw_test_reads++;
+   return read(fd, data, size);
+}
 
 static void *count_calloc(size_t count, size_t size)
 {
@@ -17,9 +24,11 @@ static void *count_calloc(size_t count, size_t size)
 }
 
 #define calloc count_calloc
+#define read linuxraw_test_read
 
 #include "../../../input/drivers_joypad/linuxraw_joypad.c"
 
+#undef read
 #undef calloc
 
 #include "bridge_view.h"
@@ -76,7 +85,7 @@ int main(void)
    {
       unsigned p                  = n % 3;
       struct linuxraw_joypad *pad = &linuxraw_pads[p];
-      unsigned events             = 1 + bv_rand() % 12;
+      unsigned events             = n ? 1 + bv_rand() % 12 : 65;
 
       /* a few events, as the kernel sends them, some past the 32
        * buttons and 32 axes the driver keeps */
@@ -101,11 +110,20 @@ int main(void)
             if (e.number < NUM_AXES)
                want_axes[p][e.number] = e.value;
          }
+         if (!n && i < 32)
+            e.type |= JS_EVENT_INIT;
          if (write(fds[1], &e, sizeof(e)) != (ssize_t)sizeof(e))
             return 1;
       }
       pad->fd = fds[0];
+      linuxraw_test_reads = 0;
       linuxraw_poll_pad(pad);
+      if (!n && linuxraw_test_reads > 4)
+      {
+         printf("65 events took %u reads including the empty read\n",
+               linuxraw_test_reads);
+         bad++;
+      }
 
       /* what the events said */
       for (i = 0; i < NUM_BUTTONS; i++)

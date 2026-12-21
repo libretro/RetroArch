@@ -59,30 +59,38 @@ static bool linuxraw_hotplug                           = false;
 
 static void linuxraw_poll_pad(struct linuxraw_joypad *pad)
 {
-   struct js_event event;
+   struct js_event events[32];
+   ssize_t bytes;
 
-   while (read(pad->fd, &event, sizeof(event)) == (ssize_t)sizeof(event))
+   /* Drain nonblocking bursts in order, including the initial state. */
+   while ((bytes = read(pad->fd, events, sizeof(events))) > 0)
    {
-      unsigned type = event.type & ~JS_EVENT_INIT;
-
-      switch (type)
+      size_t i;
+      size_t count = (size_t)bytes / sizeof(events[0]);
+      for (i = 0; i < count; i++)
       {
-         case JS_EVENT_BUTTON:
-            if (event.number < NUM_BUTTONS)
-            {
-               if (event.value)
-                  BIT256_SET(pad->view.buttons, event.number);
-               else
-                  BIT256_CLEAR(pad->view.buttons, event.number);
-            }
-            break;
+         const struct js_event *event = &events[i];
+         unsigned type = event->type & ~JS_EVENT_INIT;
 
-         case JS_EVENT_AXIS:
-            if (event.number < INPUT_PAD_VIEW_AXES)
-               pad->view.axes[event.number] = event.value;
-            else if (event.number < NUM_AXES)
-               pad->axes_hi[event.number - INPUT_PAD_VIEW_AXES] = event.value;
-            break;
+         switch (type)
+         {
+            case JS_EVENT_BUTTON:
+               if (event->number < NUM_BUTTONS)
+               {
+                  if (event->value)
+                     BIT256_SET(pad->view.buttons, event->number);
+                  else
+                     BIT256_CLEAR(pad->view.buttons, event->number);
+               }
+               break;
+
+            case JS_EVENT_AXIS:
+               if (event->number < INPUT_PAD_VIEW_AXES)
+                  pad->view.axes[event->number] = event->value;
+               else if (event->number < NUM_AXES)
+                  pad->axes_hi[event->number - INPUT_PAD_VIEW_AXES] = event->value;
+               break;
+         }
       }
    }
 }
