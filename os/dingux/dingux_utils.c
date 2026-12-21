@@ -20,7 +20,7 @@
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #if defined(RS90)
-#include <lists/dir_list.h>
+#include <retro_dirent.h>
 #endif
 
 #include <stdlib.h>
@@ -39,8 +39,8 @@
 #define DINGUX_BASE_DIR                   "retroarch"
 #define DINGUX_BASE_DIR_HIDDEN            ".retroarch"
 #define DINGUX_RS90_MEDIA_PATH            "/media"
-#define DINGUX_RS90_DEFAULT_SD_PATH       "/media/mmcblk0p1"
-#define DINGUX_RS90_DATA_PATH             "/media/data"
+#define DINGUX_RS90_DEFAULT_SD_NAME       "mmcblk0p1"
+#define DINGUX_RS90_DATA_NAME             "data"
 
 /* OpenDingux Beta defines */
 #define DINGUX_BATTERY_VOLTAGE_MIN        "/sys/class/power_supply/jz-battery/voltage_min_design"
@@ -404,7 +404,7 @@ size_t dingux_get_base_path(char *s, size_t len)
 {
    const char *home             = NULL;
 #if defined(RS90)
-   struct string_list *dir_list = NULL;
+   struct RDIR *media;
 #endif
    if (!s || (len < 1))
       return 0;
@@ -416,44 +416,32 @@ size_t dingux_get_base_path(char *s, size_t len)
     * here. We therefore attempt to use a base
     * path on the external microsd card */
 
-   /* Get list of directories in /media */
-   if ((dir_list = dir_list_new(DINGUX_RS90_MEDIA_PATH,
-         NULL, true, true, false, false)))
+   media = retro_opendir_include_hidden(DINGUX_RS90_MEDIA_PATH, true);
+   if (media)
    {
-      size_t i, _len  = 0;
-      bool path_found = false;
-
-      for (i = 0; i < dir_list->size; i++)
+      while (retro_readdir(media))
       {
-         const char *dir_path = dir_list->elems[i].data;
-         int dir_type         = dir_list->elems[i].attr.i;
-
-         /* Skip files and invalid entries */
-         if (  (dir_type != RARCH_DIRECTORY)
-             || (!dir_path || !*dir_path)
-             || string_is_equal(dir_path, DINGUX_RS90_DATA_PATH))
+         const char *name = retro_dirent_get_name(media);
+         size_t path_len;
+         if (string_is_empty(name))
+            continue;
+         /* Match the directory walk's dot and dollar pseudo-entries. */
+         if ((name[0] == '.' || name[0] == '$') &&
+               (!name[1] || (name[1] == '.' && !name[2])))
+            continue;
+         if (string_is_equal(name, DINGUX_RS90_DATA_NAME) ||
+               !retro_dirent_is_dir(media, NULL))
             continue;
 
-         /* Build 'retroarch' subdirectory path */
-         _len = snprintf(s, len, "%s%c%s", dir_path,
-               PATH_DEFAULT_SLASH_C(), DINGUX_BASE_DIR);
-
-         /* We can use this subdirectory path if:
-          * - Directory corresponds to an unlabelled
-          *   microsd card
-          * - Subdirectory already exists */
-         if (   string_is_equal(dir_path, DINGUX_RS90_DEFAULT_SD_PATH)
-             || path_is_directory(s))
+         path_len = snprintf(s, len, DINGUX_RS90_MEDIA_PATH "/%s%c" DINGUX_BASE_DIR,
+               name, PATH_DEFAULT_SLASH_C());
+         if (string_is_equal(name, DINGUX_RS90_DEFAULT_SD_NAME) || path_is_directory(s))
          {
-            path_found = true;
-            break;
+            retro_closedir(media);
+            return path_len;
          }
       }
-
-      dir_list_free(dir_list);
-
-      if (path_found)
-         return _len;
+      retro_closedir(media);
    }
 #endif
    /* Get home directory
