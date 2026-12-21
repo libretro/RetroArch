@@ -2116,6 +2116,26 @@ static INLINE void audio_gather_pcm_f32(float *dst, const int16_t *src,
    audio_gather_pcm_gain_f32(dst, src, stride, right, frames, 1.0f);
 }
 
+#ifdef __SSE2__
+/* Load only the front pair of each frame, including at the end of a span. */
+static INLINE void audio_gather_pcm_pairs_sse2(uint8_t *out, const uint8_t *in,
+      size_t src_stride, size_t frames)
+{
+   size_t f = 0;
+   for (; f + 3 < frames; f += 4)
+   {
+      int32_t a, b, c, d;
+      memcpy(&a, in + f * src_stride, sizeof(a));
+      memcpy(&b, in + (f + 1) * src_stride, sizeof(b));
+      memcpy(&c, in + (f + 2) * src_stride, sizeof(c));
+      memcpy(&d, in + (f + 3) * src_stride, sizeof(d));
+      _mm_storeu_si128((__m128i*)(out + f * sizeof(int32_t)), _mm_set_epi32(d, c, b, a));
+   }
+   for (; f < frames; f++)
+      memcpy(out + f * sizeof(int32_t), in + f * src_stride, sizeof(int32_t));
+}
+#endif
+
 /* Gather or scatter complete stereo pairs. Strides and pair size are in bytes. */
 static INLINE void audio_copy_strided_pair(void *dst, size_t dst_stride,
       const void *src, size_t src_stride, size_t pair_size, size_t frames)
@@ -2128,17 +2148,7 @@ static INLINE void audio_copy_strided_pair(void *dst, size_t dst_stride,
    if (pair_size == sizeof(int32_t) && dst_stride == pair_size &&
          audio_upmix_simd_enabled && frames >= 256)
    {
-      for (; f + 3 < frames; f += 4)
-      {
-         int32_t a, b, c, d;
-         memcpy(&a, in + f * src_stride, sizeof(a));
-         memcpy(&b, in + (f + 1) * src_stride, sizeof(b));
-         memcpy(&c, in + (f + 2) * src_stride, sizeof(c));
-         memcpy(&d, in + (f + 3) * src_stride, sizeof(d));
-         _mm_storeu_si128((__m128i*)(out + f * dst_stride), _mm_set_epi32(d, c, b, a));
-      }
-      for (; f < frames; f++)
-         memcpy(out + f * dst_stride, in + f * src_stride, pair_size);
+      audio_gather_pcm_pairs_sse2(out, in, src_stride, frames);
       return;
    }
 #endif
@@ -14020,6 +14030,12 @@ static INLINE void audio_gather_fronts_s16(int16_t *fronts,
       }
       for (; f < frames; f++)
          memcpy(fronts + 2 * f, data + 6 * f, 2 * sizeof(*fronts));
+      return;
+   }
+   if (audio_upmix_simd_enabled)
+   {
+      audio_gather_pcm_pairs_sse2((uint8_t*)fronts, (const uint8_t*)data,
+            channels * sizeof(*data), frames);
       return;
    }
 #endif

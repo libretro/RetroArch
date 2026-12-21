@@ -4548,6 +4548,24 @@ static void surround_pcm_dispatch_case(uint64_t features, unsigned layout)
    }
 }
 
+static void gather_fronts_case(void)
+{
+   int16_t input[8 * 17 + 1], output[2 * 17 + 2];
+   unsigned ch, n, i;
+   for (i = 0; i < 8 * 17 + 1; i++)
+      input[i] = (int16_t)(i * 5917);
+   for (ch = 3; ch <= 8; ch++)
+      for (n = 0; n <= 17; n++)
+      {
+         output[0] = output[2 * n + 1] = 123;
+         audio_gather_fronts_s16(output + 1, input + 1, ch, n);
+         CHECK(output[0] == 123 && output[2 * n + 1] == 123, "front pair bounds");
+         for (i = 0; i < 2 * n; i++)
+            CHECK(output[i + 1] == input[1 + (i / 2) * ch + i % 2],
+                  "front pair gather");
+      }
+}
+
 static void runtime_simd_case(void)
 {
    uint64_t features = cpu_features_get();
@@ -4561,6 +4579,7 @@ static void runtime_simd_case(void)
    }
    audio_upmix_init_simd(0);
    CHECK(!audio_upmix_simd_enabled, "zero feature mask enabled SIMD");
+   gather_fronts_case();
    canonical_prefix_case();
    stereo_widen_blocks_case();
    canonical_widen_case();
@@ -4574,6 +4593,7 @@ static void runtime_simd_case(void)
 #elif defined(__ALTIVEC__)
    CHECK(audio_upmix_simd_enabled == !!(features & RETRO_SIMD_VMX), "VMX dispatch");
 #endif
+   gather_fronts_case();
    canonical_prefix_case();
    stereo_widen_blocks_case();
    audio_downmix_s16(selected, pcm, 5, AUDIO_LAYOUT_5POINT1, 6);
