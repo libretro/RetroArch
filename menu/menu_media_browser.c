@@ -517,7 +517,7 @@ opened:
 #include "drivers/menu_system_art.inc"
 #endif
 
-#if defined(HAVE_OZONE) || defined(HAVE_XMB)
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_PIX16)
 /* Signed distance to a rounded rectangle, given half extents. */
 static double menu_tile_box_distance(double x, double y,
       double w, double h, double radius)
@@ -585,6 +585,41 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
             double head = MAX((32.0f + u - py) * 0.707107f, py - 128.0f);
             double stem = MAX(u - 32.0f, MAX(120.0f - py, py - 224.0f));
             d = MIN(head, stem);
+         }
+         else if (icon == MENU_TILE_FOLDER)
+         {
+            /* Keep the front clear for embedded folder thumbnails. */
+            double body = menu_tile_box_distance(px-128, py-142, 122, 82, 13);
+            double tab = menu_tile_box_distance(px-73, py-56, 67, 24, 12);
+            tab = MAX(tab, (px-py-71)*0.707107);
+            d = MIN(body, MAX(tab, py-52));
+         }
+         else if (icon == MENU_TILE_FILE)
+         {
+            /* Fold the top right corner and punch out three text lines. */
+            double page = menu_tile_box_distance(px-128, py-128, 84, 108, 13);
+            double fold = menu_tile_box_distance(px-188, py-44, 37, 37, 9);
+            double line = menu_tile_box_distance(px-128, fabs(py-135)-17, 54, 6, 6);
+            double last = menu_tile_box_distance(px-110, py-186, 36, 6, 6);
+            page = MAX(page, (px-py-133)*0.707107);
+            d = MIN(MAX(page, -fold), MAX((px-py-148)*0.707107,
+                     menu_tile_box_distance(px-185, py-44, 24, 27, 7)));
+            d = MAX(d, -MIN(line, last));
+         }
+         else if (icon == MENU_TILE_MOVIE)
+         {
+            double frame = menu_tile_box_distance(px-128, py-128, 120, 88, 14);
+            double holes = menu_tile_box_distance(fabs(px-128)-99,
+                  fabs(fabs(py-128)-40)-20, 9, 12, 3);
+            double play = MAX(99-px, (px-177+1.5*fabs(py-128))*0.5547);
+            d = MAX(frame, -MIN(holes, play));
+         }
+         else if (icon == MENU_TILE_BACK || icon == MENU_TILE_CLEAR)
+         {
+            double u = icon == MENU_TILE_BACK ? px-47 : fabs(px-64);
+            double v = fabs(py-64);
+            double t = MIN(33.0, MAX(0.0, (u+v)*0.5));
+            d = sqrt((u-t)*(u-t)+(v-t)*(v-t))-5.0;
          }
          else if (icon == MENU_TILE_MUSIC)
          {
@@ -683,6 +718,12 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
 static uintptr_t menu_tile_texture(void *data, unsigned type)
 {
    menu_tile_icon_set_t *icons = (menu_tile_icon_set_t*)data;
+   if (type == FILE_TYPE_DIRECTORY)
+      return GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_FOLDER]);
+   if (type == FILE_TYPE_PLAIN)
+      return GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_FILE]);
+   if (type == FILE_TYPE_MOVIE)
+      return GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_MOVIE]);
    if (type == FILE_TYPE_MUSIC)
       return GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_MUSIC]);
    if (type == FILE_TYPE_IMAGE && icons->theme.landscape_icon)
@@ -693,7 +734,7 @@ static uintptr_t menu_tile_texture(void *data, unsigned type)
          ? GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_PARENT]) : 0;
 }
 
-void menu_tile_icons_init(menu_tile_icon_set_t *icons)
+void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
 {
    menu_tiles_theme_t *theme = &icons->theme;
    enum texture_filter_type filter = gfx_display_texture_filter();
@@ -706,7 +747,9 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons)
    {
       struct texture_image img = {0};
       img.width = img.height = (i == MENU_TILE_PARENT ||
-            i == MENU_TILE_LANDSCAPE || i == MENU_TILE_MUSIC) ? 256 : 128;
+            i == MENU_TILE_LANDSCAPE || i == MENU_TILE_MUSIC ||
+            i == MENU_TILE_FOLDER || i == MENU_TILE_FILE ||
+            i == MENU_TILE_MOVIE) ? 256 : 128;
       img.pixels = pixels;
       if (i == MENU_TILE_ARCHIVE || i == MENU_TILE_ZIPPER)
       {
@@ -716,12 +759,34 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons)
       }
       else
          menu_tile_mask(pixels, i, img.width);
+      if (pixel_grid)
+      {
+         /* Pix16 uses hard pixel edges. Resolve coverage in place onto
+          * a 64-cell grid, preserving the half-width zipper's aspect. */
+         unsigned x, y, step = img.height / 64;
+         unsigned width = img.width / step;
+         for (y = 0; y < 64; y++)
+            for (x = 0; x < width; x++)
+            {
+               unsigned a, b, coverage = 0;
+               for (b = 0; b < step; b++)
+                  for (a = 0; a < step; a++)
+                     coverage += pixels[(y*step+b)*img.width+x*step+a] >> 24;
+               pixels[y*width+x] = coverage >= 127*step*step
+                     ? 0xffffffffu : 0x00ffffffu;
+            }
+         img.width = width;
+         img.height = 64;
+      }
       gfx_surface_submit_image_now_borrowed(
-            gfx_surface_still(&icons->surfaces[i], filter), &img);
+            gfx_surface_still(&icons->surfaces[i],
+                  pixel_grid ? TEXTURE_FILTER_NEAREST : filter), &img);
    }
    free(pixels);
    theme->userdata = icons;
    theme->icon_texture = menu_tile_texture;
+   theme->back_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_BACK]);
+   theme->clear_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_CLEAR]);
    theme->landscape_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_LANDSCAPE]);
    theme->zipper_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_ZIPPER]);
    theme->check_icon = GFX_SURFACE_HANDLE(icons->surfaces[MENU_TILE_CHECK]);

@@ -31,7 +31,7 @@ typedef struct menu_tiles_theme
 
 extern const menu_tiles_theme_t menu_tiles_default_theme;
 
-#if defined(HAVE_OZONE) || defined(HAVE_XMB)
+#if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(HAVE_PIX16)
 enum menu_tile_icon
 {
    MENU_TILE_PARENT, MENU_TILE_SEARCH,
@@ -40,6 +40,7 @@ enum menu_tile_icon
    MENU_TILE_ARCHIVE, MENU_TILE_ZIPPER,
    MENU_TILE_IMAGE, MENU_TILE_LANDSCAPE,
    MENU_TILE_MUSIC,
+   MENU_TILE_BACK, MENU_TILE_CLEAR, MENU_TILE_FOLDER, MENU_TILE_FILE, MENU_TILE_MOVIE,
    MENU_TILE_ICON_COUNT
 };
 
@@ -49,7 +50,7 @@ typedef struct menu_tile_icon_set
    struct gfx_surface *surfaces[MENU_TILE_ICON_COUNT];
 } menu_tile_icon_set_t;
 
-void menu_tile_icons_init(menu_tile_icon_set_t *icons);
+void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid);
 void menu_tile_icons_free(menu_tile_icon_set_t *icons);
 #endif
 

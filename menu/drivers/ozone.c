@@ -13093,7 +13093,7 @@ static void ozone_reset_layout_and_textures(void *data)
 
    /* Textures init */
    menu_media_icons_init(&ozone->media);
-   menu_tile_icons_init(&ozone->browser_icons);
+   menu_tile_icons_init(&ozone->browser_icons, false);
    if (settings->bools.ozone_custom_icons)
       gfx_surface_submit_named_now(ozone->textures, OZONE_TEXTURE_LAST,
             gfx_display_texture_filter(), ozone_texture_path, ozone, supports_rgba);

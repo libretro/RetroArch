@@ -13284,7 +13284,7 @@ static void xmb_context_reset(void *data, bool is_threaded)
       xmb_context_reset_internal(xmb, is_threaded,
             config_get_ptr()->uints.menu_xmb_theme);
       menu_media_icons_init(&xmb->media);
-      menu_tile_icons_init(&xmb->browser_icons);
+      menu_tile_icons_init(&xmb->browser_icons, false);
    }
 
    video_driver_monitor_reset();

@@ -503,6 +503,7 @@ typedef struct
    retro_time_t boot_go_t0;   /* button pressed on the logo: flash, then go */
 
    menu_media_controls_t media;
+   menu_tile_icon_set_t browser_icons;
    gfx_thumbnail_t media_image, media_secondary, previous_picture;
    font_data_t *media_font;
    retro_atomic_int_t media_resources_tried;
@@ -12947,6 +12948,7 @@ static void pix16_swap_rects(pix16_rect_t **a, pix16_rect_t **b)
 static void pix16_prepare_media_resources(pix16_t *pix)
 {
    menu_media_icons_init(&pix->media);
+   menu_tile_icons_init(&pix->browser_icons, true);
    pix->media_font = gfx_display_font_file(disp_get_ptr(),
          config_get_ptr()->paths.path_font, 24.0f, pix->media_threaded);
    retro_atomic_store_release_int(&pix->media_resources_tried, 1);
@@ -13655,7 +13657,8 @@ static void pix16_frame(void *data, video_frame_info_t *video_info)
       return;
    font = retro_atomic_load_acquire_int(&pix->media_resources_tried)
       ? pix->media_font : NULL;
-   if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info, font, 0, 0, NULL))
+   if (menu_tiles_begin_frame() && menu_tiles_draw_frame(video_info, font, 0, 0,
+            font ? &pix->browser_icons.theme : NULL))
       return;
    fullscreen = pix16_menu_fullscreen(pix->wide_cfg);
    if (pix16_media_frame(pix, video_info, fullscreen, font))
@@ -13854,6 +13857,7 @@ static void pix16_context_destroy(void *data)
    if (!pix) return;
    pix16_preview_reset(pix);
    menu_media_icons_free(&pix->media);
+   menu_tile_icons_free(&pix->browser_icons);
    pix16_media_close(pix, true);
    pix->media_blank = false;
    font_driver_free(pix->media_font);
