@@ -4734,6 +4734,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
    uint32_t *scratch = NULL;
    enum menu_art_style style = xmb_system_style();
    unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
+   bool first_playlist = true;
    bool custom = theme == XMB_ICON_THEME_CUSTOM;
    struct gfx_mono_work *mono = NULL;
    char iconpath[PATH_MAX_LENGTH];
@@ -4758,13 +4759,6 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 
    RHMAP_FREE(xmb->playlist_db_node_map);
 
-   fill_pathname_application_special(iconpath, sizeof(iconpath),
-         APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_ICONS);
-
-   if (list_size && (theme == XMB_ICON_THEME_MONOCHROME
-         || theme == XMB_ICON_THEME_MONOCHROME_INVERTED))
-      mono = (struct gfx_mono_work*)malloc(sizeof(*mono));
-
    for (i = 0; i < list_size; i++)
    {
       const char *path = NULL;
@@ -4782,6 +4776,16 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
          char sysname[NAME_MAX_LENGTH];
          char filename[NAME_MAX_LENGTH + sizeof("-content.png")];
          size_t filename_len;
+
+         if (first_playlist)
+         {
+            first_playlist = false;
+            fill_pathname_application_special(iconpath, sizeof(iconpath),
+                  APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_ICONS);
+            if (theme == XMB_ICON_THEME_MONOCHROME
+                  || theme == XMB_ICON_THEME_MONOCHROME_INVERTED)
+               mono = (struct gfx_mono_work*)malloc(sizeof(*mono));
+         }
 
          RHMAP_SET_STR(xmb->playlist_db_node_map, path, node);
 
