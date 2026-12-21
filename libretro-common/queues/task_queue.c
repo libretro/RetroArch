@@ -458,7 +458,7 @@ static void task_queue_push_progress(retro_task_t *task)
 
 static void task_queue_put(task_queue_t *queue, retro_task_t *task)
 {
-   task->next                   = NULL;
+   task->next = NULL;
 
    if (queue->front)
    {
@@ -469,26 +469,23 @@ static void task_queue_put(task_queue_t *queue, retro_task_t *task)
        * all the other items with the same 'when'.
        * This primarily affects items with a 'when' of 0.
        */
-      if (queue->back)
+      if (queue->back->when > task->when)
       {
-         if (queue->back->when > task->when)
-         {
-            retro_task_t** prev = &queue->front;
-            while (*prev && (*prev)->when <= task->when)
-               prev             = &((*prev)->next);
+         retro_task_t** prev = &queue->front;
+         while (*prev && (*prev)->when <= task->when)
+            prev             = &((*prev)->next);
 
-            task->next          = *prev;
-            *prev               = task;
-            return;
-         }
-
-         queue->back->next      = task;
+         task->next          = *prev;
+         *prev               = task;
+         return;
       }
+
+      queue->back->next = task;
    }
    else
-      queue->front              = task;
+      queue->front = task;
 
-   queue->back                  = task;
+   queue->back = task;
 }
 
 static retro_task_t *task_queue_get(task_queue_t *queue)
