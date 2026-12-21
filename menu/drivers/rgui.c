@@ -7191,7 +7191,7 @@ static void rgui_settings_brackets(rgui_t *rgui, const file_list_t *stack,
       unsigned dims)
 {
    size_t i = begin;
-   unsigned group;
+   menu_settings_span_t span = {0};
    unsigned stride = rgui->font_height_stride;
    unsigned x = rgui->term_layout.start_x + rgui->font_width_stride + 1;
    unsigned y = rgui->term_layout.start_y;
@@ -7202,28 +7202,16 @@ static void rgui_settings_brackets(rgui_t *rgui, const file_list_t *stack,
          || rgui->font_width_stride < 5 || stride < 5)
       return;
    end = MIN(end, rows->size);
-   if (i >= end)
-      return;
-   group = menu_settings_group(rows, i);
    while (i < end)
    {
-      size_t first = i;
-      bool top = i != begin || !i || menu_settings_group(rows, i - 1) != group;
-      bool bottom, active;
+      bool top, bottom, active;
       unsigned height;
-      /* Carry the first row of the next bracket across the boundary. */
-      while (++i < end)
-      {
-         unsigned next = menu_settings_group(rows, i);
-         if (next != group)
-         {
-            group = next;
-            break;
-         }
-      }
-      bottom = i < end || i == rows->size || menu_settings_group(rows, i) != group;
-      height = (unsigned)(i - first) * stride;
-      active = selection >= first && selection < i;
+      menu_settings_group_span(rows, begin, end, i, &span);
+      top    = !span.above;
+      bottom = !span.below;
+      active = selection >= i && selection < span.end;
+      height = (unsigned)(span.end - i) * stride;
+      i      = span.end;
 
       /* Reserve the bracket shape for focus, even on monochrome themes. */
       rgui_diagram_rect(rgui, dims, x, y + top, active ? 2 : 1,

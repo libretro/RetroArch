@@ -2569,6 +2569,48 @@ static unsigned settings_row_group(enum msg_hash_enums id)
    return menu_settings_group(&list, 0);
 }
 
+static void check_settings_spans(ozone_handle_t *ozone)
+{
+   menu_file_list_cbs_t confirm = {0}, clock = {0};
+   struct item_file rows[5] = {0};
+   file_list_t list = {0};
+   menu_settings_span_t span = {0};
+   menu_settings_span_t clipped = {0};
+   ozone_node_t node = {0};
+   int top, bottom;
+   size_t i;
+
+   confirm.enum_idx = MENU_ENUM_LABEL_CONFIRM_RESET;
+   clock.enum_idx   = MENU_ENUM_LABEL_TIME_SHOW;
+   list.list = rows;
+   list.size = ARRAY_SIZE(rows);
+   for (i = 0; i < list.size; i++)
+      rows[i].actiondata = i == 3 ? &clock : &confirm;
+
+   menu_settings_group_span(&list, 1, 5, 2, &span);
+   CHECK(span.first == 1 && span.end == 3 && span.above && !span.below,
+         "focus finds the clipped start without crossing a different group");
+   menu_settings_group_span(&list, 1, 5, 3, &span);
+   CHECK(span.first == 3 && span.end == 4 && !span.above && !span.below,
+         "next group has two real edges");
+   menu_settings_group_span(&list, 1, 5, 4, &span);
+   CHECK(span.first == 4 && span.end == 5 && !span.above && !span.below,
+         "a repeated group ID starts a new section at the list end");
+   menu_settings_group_span(&list, 1, 2, 1, &clipped);
+   CHECK(clipped.first == 1 && clipped.end == 2 && clipped.above && clipped.below,
+         "a single visible row can continue past both edges");
+
+   rows[1].userdata = &node;
+   OZONE_NODE_SET_HEIGHT(&node, 60);
+   CHECK(ozone_settings_rail(ozone, &list, 1, 2, 1, 0, 480, &top, &bottom)
+         && bottom - top == 60, "Ozone keeps the rail on a clipped section");
+   CHECK(!ozone_settings_rail(ozone, &list, 1, 2, 2, 0, 480, &top, &bottom),
+         "offscreen focus does not highlight a visible neighbour");
+   rows[3].userdata = &node;
+   CHECK(!ozone_settings_rail(ozone, &list, 3, 4, 3, 0, 480, &top, &bottom),
+         "a standalone row has no rail");
+}
+
 static void check_settings_groups(void)
 {
    unsigned group = settings_row_group(MENU_ENUM_LABEL_NETPLAY_TCP_UDP_PORT);
@@ -2623,6 +2665,7 @@ int main(void)
    if (!ozone)
       return 1;
    check_settings_groups();
+   check_settings_spans(ozone);
    check_compact_reset(ozone);
    for (i = 0; i < ARRAY_SIZE(widths); i++)
    {

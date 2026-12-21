@@ -3595,47 +3595,19 @@ static void pix16_draw_browser_status(pix16_t *pix, enum msg_hash_enums message,
          y + (h - PIX16_GLYPH_H) / 2, msg, color, cols);
 }
 
-/* Group IDs can recur in separate runs. Track only the visible run,
- * looking one row beyond each edge to leave clipped brackets open. */
-typedef struct
-{
-   size_t end;
-   unsigned next_group;
-   bool active;
-   bool continues;
-} pix16_group_t;
-
 static void pix16_group_mark(pix16_t *pix, const file_list_t *list,
-      pix16_group_t *run, size_t i, size_t limit, size_t selection,
+      menu_settings_span_t *run, size_t i, size_t limit, size_t selection,
       int x, int y, int h, uint16_t accent, uint16_t dim)
 {
-   int top = 0;
-   int bottom;
-
+   int top, bottom;
+   bool active;
    if (i >= run->end)
-   {
-      /* The previous run stopped on this row and already read its ID. */
-      unsigned group = run->end ? run->next_group : menu_settings_group(list, i);
-      if (run->end || !i || menu_settings_group(list, i - 1) != group)
-         top = 2;
-      run->end = i + 1;
-      while (run->end < limit)
-      {
-         unsigned next = menu_settings_group(list, run->end);
-         if (next != group)
-         {
-            run->next_group = next;
-            break;
-         }
-         run->end++;
-      }
-      run->continues = run->end == limit && limit < list->size
-            && menu_settings_group(list, limit) == group;
-      run->active = selection >= i && selection < run->end;
-   }
-   bottom = i + 1 == run->end && !run->continues ? 2 : 0;
-   pix16_fill(pix, x, y + top, 1, h - top - bottom, run->active ? accent : dim);
-   if (run->active)
+      menu_settings_group_span(list, i, limit, i, run);
+   top    = i == run->first && !run->above ? 2 : 0;
+   bottom = i + 1 == run->end && !run->below ? 2 : 0;
+   active = selection >= run->first && selection < run->end;
+   pix16_fill(pix, x, y + top, 1, h - top - bottom, active ? accent : dim);
+   if (active)
    {
       if (top)
          pix16_fill(pix, x + 1, y + top, 2, 1, accent);
@@ -3720,7 +3692,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
    size_t i, begin, rows, count;
    struct menu_state *menu_st = menu_state_get_ptr();
    file_list_t *list          = pix16_selection_buf();
-   pix16_group_t group        = {0};
+   menu_settings_span_t group = {0};
    size_t group_limit         = 0;
    size_t selection           = menu_st->selection_ptr;
    int inner_x                = x + 4;
@@ -7753,7 +7725,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    file_list_t *list          = pix16_selection_buf();
-   pix16_group_t group        = {0};
+   menu_settings_span_t group = {0};
    size_t group_limit         = 0;
    size_t selection           = menu_st->selection_ptr;
    size_t i, begin, rows, count;

@@ -1353,6 +1353,18 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root);
 bool menu_has_settings_groups(const file_list_t *stack, unsigned root_type);
 unsigned menu_settings_group(const file_list_t *list, size_t i);
 
+/* Zero-initialize for a new viewport. Advance to end for the next group,
+ * or start at the focused row to visit only its contiguous neighbours. */
+typedef struct menu_settings_span
+{
+   size_t first, end;
+   unsigned next_group;
+   bool above, below;
+} menu_settings_span_t;
+
+void menu_settings_group_span(const file_list_t *list, size_t begin,
+      size_t limit, size_t row, menu_settings_span_t *span);
+
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
 static INLINE bool menu_setting_is_choice_for(enum msg_hash_enums id, unsigned type)
 {

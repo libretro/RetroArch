@@ -7492,6 +7492,36 @@ static size_t ozone_entry_start(const ozone_handle_t *ozone,
    return lo;
 }
 
+/* Use the cached row positions so the divider pass need not classify
+ * every row. A clipped group can have just one visible member. */
+static bool ozone_settings_rail(const ozone_handle_t *ozone,
+      const file_list_t *list, size_t begin, size_t limit, size_t focus,
+      float scroll_y, unsigned height, int *top, int *bottom)
+{
+   menu_settings_span_t span = {0};
+   const ozone_node_t *first, *last;
+   int gap = ozone->dimensions.spacer_5px;
+   int origin = ozone->dimensions.header_height + ozone->dimensions.spacer_1px
+         + ozone->dimensions.entry_padding_vertical;
+
+   if (focus < begin || focus >= limit)
+      return false;
+   menu_settings_group_span(list, begin, limit, focus, &span);
+   if (span.end - span.first == 1 && !span.above && !span.below)
+      return false;
+   first = (const ozone_node_t*)list->list[span.first].userdata;
+   last  = (const ozone_node_t*)list->list[span.end - 1].userdata;
+   if (!first || !last)
+      return false;
+
+   *top    = (int)(origin + first->position_y + scroll_y);
+   *bottom = (int)(origin + last->position_y + scroll_y) + (int)OZONE_NODE_HEIGHT(last);
+   *top    = MAX(*top + (span.above ? 0 : gap), (int)ozone->dimensions.header_height);
+   *bottom = MIN(*bottom - (span.below ? 0 : gap),
+         (int)height - (int)ozone->dimensions.footer_height);
+   return *bottom > *top;
+}
+
 static void ozone_draw_entries(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -7528,12 +7558,6 @@ static void ozone_draw_entries(
    size_t selection_y                = 0; /* 0 means no selection (we assume that no entry has y = 0) */
    size_t old_selection_y            = 0;
    size_t hover_y                    = 0;
-   size_t group_first                = SIZE_MAX;
-   size_t next_row                   = 0;
-   unsigned previous_group           = 0;
-   int group_y                       = 0;
-   int rail_top                      = 0;
-   int rail_bottom                   = 0;
    bool pointer_hover                = false;
    int entry_padding                 = old_list
          ? ozone_get_entries_padding_old_list(ozone)
@@ -7711,32 +7735,6 @@ static void ozone_draw_entries(
          last_border_alpha = alpha;
       }
 
-      /* Keep each description with its label. Use a single full-width rule
-       * per row on grouped Settings pages. */
-      if (grouped)
-      {
-         unsigned group = menu_settings_group(selection_buf, i);
-         /* After skipped rows, recover the actual preceding divider state. */
-         bool boundary = !i || group != (i == next_row ? previous_group
-               : menu_settings_group(selection_buf, i - 1));
-         size_t focus = pointer_hover ? ozone->pointer_entries_selection : selection;
-
-         previous_group = group;
-         next_row = i + 1;
-
-         /* Reuse the visible divider pass. Only mark multi-row groups. */
-         if (boundary || group_first == SIZE_MAX)
-         {
-            group_first = i;
-            group_y = border_start_y;
-         }
-         if (group_first < i && group_first <= focus && focus <= i)
-         {
-            rail_top = group_y;
-            rail_bottom = border_start_y + (int)OZONE_NODE_HEIGHT(node);
-         }
-      }
-
       /* Borders */
       gfx_display_draw_quad(
             p_disp,
@@ -7769,19 +7767,21 @@ border_iterate:
    if (menu_show_sublabels && menu_current_sel_only && !old_list && (selection < selection_old))
       old_selection_y -= selection_height - button_height;
 
-   if (!cursor_in_sidebar && rail_bottom > rail_top
+   if (grouped && !cursor_in_sidebar
          && entry_padding >= 3 * ozone->dimensions.spacer_5px)
    {
+      int top, bottom;
+      size_t focus = pointer_hover ? ozone->pointer_entries_selection : selection;
       int gap = ozone->dimensions.spacer_5px;
-      int top = MAX(rail_top + gap, (int)ozone->dimensions.header_height);
-      int bottom = MIN(rail_bottom - gap,
-            (int)video_info_height - (int)ozone->dimensions.footer_height);
-      gfx_display_set_alpha(ozone->theme_dynamic.cursor_border, alpha);
-      if (bottom > top)
+      if (ozone_settings_rail(ozone, selection_buf, first_entry, i, focus,
+               scroll_y, video_info_height, &top, &bottom))
+      {
+         gfx_display_set_alpha(ozone->theme_dynamic.cursor_border, alpha);
          gfx_display_draw_quad(p_disp, userdata, video_dims,
                (int)ozone->dimensions_sidebar_width + x_offset + entry_padding - 2 * gap,
                top, VIDEO_SCALE_PACK(ozone->dimensions.spacer_2px, bottom - top),
                video_dims, ozone->theme_dynamic.cursor_border, NULL);
+      }
    }
 
    /* Cursor(s) layer - current */

@@ -5985,6 +5985,35 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
    }
 }
 
+/* [begin, limit) is the visible part of the list. Read at most one
+ * neighbour past either edge to distinguish clipping from a real gap. */
+void menu_settings_group_span(const file_list_t *list, size_t begin,
+      size_t limit, size_t row, menu_settings_span_t *span)
+{
+   bool advance = span->end && row == span->end;
+   unsigned group = advance ? span->next_group : menu_settings_group(list, row);
+   size_t first = row;
+   size_t end = row + 1;
+
+   if (!advance)
+      while (first > begin && menu_settings_group(list, first - 1) == group)
+         first--;
+   while (end < limit)
+   {
+      unsigned next = menu_settings_group(list, end);
+      if (next != group)
+      {
+         span->next_group = next;
+         break;
+      }
+      end++;
+   }
+   span->first = first;
+   span->end   = end;
+   span->above = !advance && first == begin && first && menu_settings_group(list, first - 1) == group;
+   span->below = end == limit && end < list->size && menu_settings_group(list, end) == group;
+}
+
 /* Only replace the generic More marker on settings pages. Other actions
  * (including those that open a file picker) keep their own presentation. */
 bool menu_entry_is_settings_link(const menu_entry_t *entry)

@@ -7832,15 +7832,11 @@ static void xmb_draw_items(
    ctx.group_begin = ctx.group_end = 0;
    if (ctx.settings_page && current < end && current >= first && current <= last)
    {
-      unsigned group = menu_settings_group(list, current);
-      ctx.group_begin = current;
-      ctx.group_end   = current + 1;
-      while (ctx.group_begin > first &&
-             menu_settings_group(list, ctx.group_begin - 1) == group)
-         ctx.group_begin--;
-      while (ctx.group_end < end && ctx.group_end <= last &&
-             menu_settings_group(list, ctx.group_end) == group)
-         ctx.group_end++;
+      menu_settings_span_t span = {0};
+      menu_settings_group_span(list, first, last < end ? last + 1 : end,
+            current, &span);
+      ctx.group_begin = span.first;
+      ctx.group_end   = span.end;
    }
 
    if (cat_selection_ptr > xmb->system_tab_end)

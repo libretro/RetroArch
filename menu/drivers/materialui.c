@@ -10999,39 +10999,26 @@ static void materialui_settings_surfaces(materialui_handle_t *mui,
       const file_list_t *list, int x_offset, size_t selection)
 {
    size_t i = mui->first_onscreen_entry;
-   size_t begin = i;
-   unsigned group;
+   size_t limit = mui->last_onscreen_entry < list->size
+         ? mui->last_onscreen_entry + 1 : list->size;
+   menu_settings_span_t span = {0};
    int inset = mui->margin / 4;
    float tint[16];
    bool accented = false;
-   /* Keep the top corners attached to the group while it scrolls
-    * behind the header. Only visit the groups touching the viewport. */
-   if (i >= list->size)
-      return;
-   group = menu_settings_group(list, i);
-   while (begin && menu_settings_group(list, begin - 1) == group)
-      begin--;
    hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint,
          0.06f * mui->transition_alpha);
-   while (i < list->size && i <= mui->last_onscreen_entry)
+   while (i < limit)
    {
       bool active;
-      const materialui_node_t *first = (const materialui_node_t*)list->list[begin].userdata;
-      const materialui_node_t *last;
+      const materialui_node_t *first, *last;
       int width, height;
-      /* Continue at the first visible row and reuse the next card's ID. */
-      while (++i < list->size)
-      {
-         unsigned next = menu_settings_group(list, i);
-         if (next != group)
-         {
-            group = next;
-            break;
-         }
-      }
-      last = (const materialui_node_t*)list->list[i - 1].userdata;
-      active = selection >= begin && selection < i;
-      begin = i;
+
+      menu_settings_group_span(list, mui->first_onscreen_entry, limit, i, &span);
+      /* Extend clipped corners by one row behind the header or footer. */
+      first = (const materialui_node_t*)list->list[i - span.above].userdata;
+      last  = (const materialui_node_t*)list->list[span.end - 1 + span.below].userdata;
+      active = selection >= i && selection < span.end;
+      i = span.end;
       if (!first || !last)
          continue;
       if (active != accented)
