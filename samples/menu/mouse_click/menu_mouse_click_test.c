@@ -46,6 +46,7 @@
 #include "../../../menu/menu_driver.h"
 #include "../../../menu/menu_cbs.h"
 #include "../../../menu/menu_media_browser.h"
+#include "../../../menu/menu_media_controls.h"
 #include "../../../input/input_driver.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../gfx/gfx_display.h"
@@ -2537,8 +2538,28 @@ static void lane_tiles(const char *driver, const char *fixture)
       lift_touch();
       CHECK(direction * (menu_tiles_scroll_position() - edge) < 0,
             "flick started outside edge %u", i);
-      frames(7);
-      pulled = direction * (menu_tiles_scroll_position() - edge);
+      if (!i)
+      {
+         /* Sample closely around impact so the first frame past the
+          * boundary has less than one pixel of visible stretch. */
+         menu_media_controls_t media = {0};
+         retro_time_t release = st->current_time_us;
+         unsigned elapsed;
+         for (elapsed = 250; elapsed <= 120000; elapsed += 250)
+         {
+            st->current_time_us = release + elapsed;
+            menu_tiles_update(&media, VIDEO_SCALE_PACK(720, 960), false, false, NULL, NULL);
+         }
+         pulled = direction * (menu_tiles_scroll_position() - edge);
+         st->current_time_us = release + 500000;
+         menu_tiles_update(&media, VIDEO_SCALE_PACK(720, 960), false, false, NULL, NULL);
+         st->current_time_us = release;
+      }
+      else
+      {
+         frames(7);
+         pulled = direction * (menu_tiles_scroll_position() - edge);
+      }
       CHECK(pulled > 0 && pulled < 84, "flick stopped abruptly at edge %u", i);
       frames(30);
       CHECK(menu_tiles_scroll_position() == edge && stack_depth() == depth,

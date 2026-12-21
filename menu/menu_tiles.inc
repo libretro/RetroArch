@@ -850,6 +850,12 @@ static void menu_tiles_return_edge(void)
     * Both curves finish at the boundary with zero velocity. */
    tiles.pull = (int)(t * t * (tiles_edge.released * (3.0f - 2.0f * t)
          + tiles_edge.impulse * (1.0f - t)));
+   /* Zero ends the animation. Keep the first pixel on the rising
+    * side of a flick whose peak will be visible. The impulse term
+    * t*t(1-t) peaks at t = 2/3 with a value of 4/27. */
+   if (!tiles.pull && t > 2.0f / 3.0f &&
+         fabsf(tiles_edge.impulse) >= 27.0f / 4.0f)
+      tiles.pull = tiles_edge.impulse < 0.0f ? -1 : 1;
 }
 
 /* Integrate the release speed over time, independent of frame rate. */
