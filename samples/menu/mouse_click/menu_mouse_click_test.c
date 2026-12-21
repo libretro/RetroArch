@@ -1739,6 +1739,42 @@ static void lane_tiles(const char *driver, const char *fixture)
          tiles_pad(cancel);
       CHECK(st->selection_ptr == 5, "landscape tap hit tile %zu instead of 5", st->selection_ptr);
    }
+   /* A tap on moving content brakes it even if the device rotates
+    * on the press frame. The next tap should open the visible cell. */
+   for (i = 0; i < 2; i++)
+   {
+      int64_t stopped;
+      unsigned cancel = settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      st->selection_ptr = 0;
+      tiles_resize(VIDEO_SCALE_PACK(1080, 2400));
+      frames(3);
+      touch_at(-11000, 0);
+      touch_at(-11000, i ? 4000 : -4000);
+      touch_at(-11000, i ? 8000 : -8000);
+      lift_touch();
+      stopped = menu_tiles_scroll_position();
+      frames(2);
+      CHECK(menu_tiles_scroll_position() > stopped && (i ? stopped < 0 : stopped > 0),
+            "rotation fixture %u was not moving", i);
+      tiles_resize(VIDEO_SCALE_PACK(2400, 1080));
+      touch_at(8000, -18000);
+      stopped = menu_tiles_scroll_position();
+      lift_touch();
+      frames(4);
+      CHECK(stack_depth() == depth && menu_tiles_scroll_position() == stopped,
+            "rotation brake %u activated a tile or kept moving", i);
+      if (stack_depth() == depth)
+      {
+         touch_at(8000, -18000);
+         lift_touch();
+         CHECK(stack_depth() == depth + 1, "fresh tap after rotation brake %u missed", i);
+      }
+      if (stack_depth() == depth + 1)
+         tiles_pad(cancel);
+   }
+
    /* A short swipe must cross the drag threshold in both orientations,
     * including when no display metrics are available. */
    for (i = 0; i < 2; i++)

@@ -2022,8 +2022,8 @@ static void menu_tiles_remember_open(const char *path, int x, int y,
    tiles_last_open.kind = kind;
 }
 
-bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
-      enum menu_input_pointer_gesture gesture, int *result)
+static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
+      enum menu_input_pointer_gesture gesture, int *result, bool moving)
 {
    struct menu_state *st = menu_state_get_ptr();
    int hit, pressed = tiles_press;
@@ -2056,7 +2056,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       tiles_select_start = 0;
       /* A press on a moving cell brakes the grid. It may start a
        * new drag, but releasing it cannot open the cell underneath. */
-      caught = (tiles_flick.distance || tiles.pull) && hit >= -1 &&
+      caught = moving && hit >= -1 &&
             y >= (int)tiles.header &&
             st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN;
       if (caught)
@@ -2274,6 +2274,13 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    return true;
 }
 
+bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
+      enum menu_input_pointer_gesture gesture, int *result)
+{
+   return menu_tiles_handle_pointer(x, y, dims, down, gesture, result,
+         tiles_flick.distance || tiles.pull);
+}
+
 static void menu_tiles_set_range(void)
 {
    unsigned count;
@@ -2300,6 +2307,9 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    bool attempted = false;
    int pinch_target = tiles_pinch_target;
    unsigned new_press_dims = tiles_new_press_dims;
+   /* Reflow stops motion before we can hit-test a deferred press.
+    * Keep its braking intent without carrying over the old offsets. */
+   bool was_moving = tiles_flick.distance || tiles.pull;
    unsigned old_rows = tiles.rows, old_height = tiles.height;
    unsigned old_row = 0;
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
@@ -2676,8 +2686,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
       int result = 0;
       menu_tiles_set_range();
-      menu_tiles_pointer(VIDEO_POS_X(pos), VIDEO_POS_Y(pos), pd, true,
-            MENU_INPUT_GESTURE_NONE, &result);
+      menu_tiles_handle_pointer(VIDEO_POS_X(pos), VIDEO_POS_Y(pos), pd, true,
+            MENU_INPUT_GESTURE_NONE, &result, was_moving);
       keep_press = true;
    }
    tiles.selected = MIN(st->selection_ptr, list->size-1);
