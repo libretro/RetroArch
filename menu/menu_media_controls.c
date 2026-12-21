@@ -1182,16 +1182,16 @@ static double menu_media_icon_distance(unsigned icon, double x, double y)
       case MEDIA_ICON_FORWARD:
          if (icon == MEDIA_ICON_BACK)
             x = -x;
-         a = menu_media_wedge(x + 40, v, 39, 2.5, 1.25);
-         b = menu_media_wedge(x - 2, v, 39, 2.5, 1.25);
-         return MIN(a, b);
+         /* The two wedges leave a gap around x = 0 wider than
+          * the antialias fringe. Only one can contribute coverage. */
+         return menu_media_wedge(x < 0 ? x + 40 : x - 2, v, 39, 2.5, 1.25);
       case MEDIA_ICON_PREVIOUS:
       case MEDIA_ICON_NEXT:
          if (icon == MEDIA_ICON_PREVIOUS)
             x = -x;
-         a = menu_media_wedge(x + 32, v, 46, 3, 1.25);
-         b = menu_media_box(x - 26, y, 6, 35, 3);
-         return MIN(a, b);
+         if (x < 17)
+            return menu_media_wedge(x + 32, v, 46, 3, 1.25);
+         return menu_media_box(x - 26, y, 6, 35, 3);
       case MEDIA_ICON_SETTINGS:
          if (v > 14)
          {
@@ -1313,7 +1313,14 @@ void menu_media_icon_rows(enum menu_media_icon icon, unsigned size, uint32_t *ro
 
 void menu_media_icons_init(menu_media_controls_t *media)
 {
-   enum { side = 192, pad = 10 };
+   enum { side = 192 };
+   /* Transparent margins on the 96-unit grid, allowing for antialiasing.
+    * An unlisted trailing icon gets zero inset and renders in full. */
+   static const uint8_t inset[MEDIA_ICON_COUNT][2] = {
+      {22, 12}, {23, 12}, {6, 16}, {6, 16}, /* play, pause, back, forward */
+      {17, 17}, {14, 12}, {14, 12}, {6, 12}, /* stop, previous, next, settings */
+      {6, 5}, {5, 15}, {5, 5}, {6, 15}  /* audio, captions, shader, spread */
+   };
    enum texture_filter_type filter = gfx_display_texture_filter();
    uint32_t *pixels = (uint32_t*)malloc(side * side * sizeof(*pixels));
    unsigned i, x, y;
@@ -1323,18 +1330,18 @@ void menu_media_icons_init(menu_media_controls_t *media)
    {
       struct texture_image img = {0};
       /* Only the sliders have different upper and lower halves. */
-      unsigned rows = i == MEDIA_ICON_SETTINGS ? side - pad : side / 2;
+      unsigned pad_x = inset[i][0] * (side / 96);
+      unsigned pad_y = inset[i][1] * (side / 96);
+      unsigned rows = i == MEDIA_ICON_SETTINGS ? side - pad_y : side / 2;
       bool mirror = menu_media_icon_mirrors_x(i);
-      unsigned cols = mirror ? side / 2 : side - pad;
+      unsigned cols = mirror ? side / 2 : side - pad_x;
       img.width = img.height = side;
       img.pixels = pixels;
-      /* The widest shapes reach 42 units from centre. Leave one
-       * extra unit for antialiasing and clear the outer margin. */
-      for (y = 0; y < pad * side; y++)
+      for (y = 0; y < pad_y * side; y++)
          pixels[y] = 0xffffffu;
-      for (y = pad; y < rows; y++)
+      for (y = pad_y; y < rows; y++)
       {
-         for (x = 0; x < pad; x++)
+         for (x = 0; x < pad_x; x++)
             pixels[y * side + x] = pixels[y * side + side - 1 - x] = 0xffffffu;
          for (; x < cols; x++)
          {
@@ -1345,7 +1352,7 @@ void menu_media_icons_init(menu_media_controls_t *media)
                   : (unsigned)(255.0 * (0.5 - d) + 0.5);
             pixels[y * side + x] = (alpha << 24) | 0xffffffu;
          }
-         for (; x < side - pad; x++)
+         for (; x < side - pad_x; x++)
             pixels[y * side + x] = pixels[y * side + side - 1 - x];
       }
       for (; y < side; y++)
