@@ -6663,11 +6663,41 @@ static void (*materialui_compute_entries_box)(
  * materialui_compute_entries_box() END
  * ============================== */
 
-/* Compute the scroll value depending on the highlighted entry */
-static float materialui_get_scroll(materialui_handle_t *mui,
-      gfx_display_t *p_disp)
+/* Each layout records the running height before adding the current row.
+ * During a rebuild the old positions may no longer match the list. */
+static float materialui_get_entry_top(const file_list_t *list, size_t index,
+      bool layout_valid)
 {
    size_t i;
+   float top = 0.0f;
+
+   if (!list)
+      return 0.0f;
+
+   if (layout_valid && index < list->size)
+   {
+      const materialui_node_t *node = (const materialui_node_t*)list->list[index].userdata;
+      if (node)
+         return node->y;
+   }
+
+   if (index > list->size)
+      index = list->size;
+
+   for (i = 0; i < index; i++)
+   {
+      const materialui_node_t *node = (const materialui_node_t*)list->list[i].userdata;
+      if (node)
+         top += node->entry_height;
+   }
+
+   return top;
+}
+
+/* Compute the scroll value depending on the highlighted entry */
+static float materialui_get_scroll(materialui_handle_t *mui,
+      gfx_display_t *p_disp, bool layout_valid)
+{
    unsigned height;
    materialui_node_t *node    = NULL;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -6694,23 +6724,7 @@ static float materialui_get_scroll(materialui_handle_t *mui,
     * navigation bar */
    view_centre = materialui_list_view_height(mui, height, header_height) / 2.0f;
 
-   /* Get the vertical midpoint of the currently
-    * selected entry */
-
-   /* > Account for entries *before* current selection */
-   for (i = 0; i < selection; i++)
-   {
-      node = (materialui_node_t*)list->list[i].userdata;
-
-      /* If this ever happens, the scroll position
-       * will be entirely wrong... */
-      if (!node)
-         continue;
-
-      selection_centre += node->entry_height;
-   }
-
-   /* > Account for current selection */
+   selection_centre = materialui_get_entry_top(list, selection, layout_valid);
    node = (materialui_node_t*)list->list[selection].userdata;
    if (node)
       selection_centre += node->entry_height / 2.0f;
@@ -6726,32 +6740,6 @@ static float materialui_get_scroll(materialui_handle_t *mui,
     * centre of the selected item is at the centre of the
     * list view */
    return selection_centre - view_centre;
-}
-
-/* Sum the heights of all entries before @index, i.e. the scroll_y at
- * which @index sits flush with the top of the list view. */
-static float materialui_get_entry_top(materialui_handle_t *mui, size_t index)
-{
-   size_t i;
-   struct menu_state *menu_st = menu_state_get_ptr();
-   menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *list          = MENU_LIST_GET_SELECTION(menu_list, 0);
-   float top                  = 0.0f;
-
-   if (!list)
-      return 0.0f;
-
-   if (index > list->size)
-      index = list->size;
-
-   for (i = 0; i < index; i++)
-   {
-      materialui_node_t *node = (materialui_node_t*)list->list[i].userdata;
-      if (node)
-         top += node->entry_height;
-   }
-
-   return top;
 }
 
 static INLINE float materialui_get_scroll_y_max(
@@ -7933,6 +7921,7 @@ static void materialui_render(void *data,
    if (mui->flags & MUI_FLAG_NEED_COMPUTE)
    {
       bool   preserve      = mui->preserve_scroll_on_compute;
+      bool   compute       = mui->font_data.list.font && mui->font_data.hint.font;
       size_t anchor_idx    = 0;
       float  anchor_offset = 0.0f;
 
@@ -7945,10 +7934,10 @@ static void materialui_render(void *data,
       {
          anchor_idx    = mui->first_onscreen_entry;
          anchor_offset = mui->scroll_y
-               - materialui_get_entry_top(mui, anchor_idx);
+               - materialui_get_entry_top(list, anchor_idx, false);
       }
 
-      if (mui->font_data.list.font && mui->font_data.hint.font)
+      if (compute)
          materialui_compute_entries_box(mui, materialui_settings_list_dims(mui, dims),
                header_height);
 
@@ -7964,7 +7953,7 @@ static void materialui_render(void *data,
          /* Nothing was added, removed or reordered - only geometry
           * changed - so restore the same view rather than jumping. */
          materialui_restore_scroll_anchor(mui,
-               materialui_get_entry_top(mui, anchor_idx) + anchor_offset,
+               materialui_get_entry_top(list, anchor_idx, compute) + anchor_offset,
                dims_h, header_height);
          mui->preserve_scroll_on_compute = false;
       }
@@ -7982,7 +7971,7 @@ static void materialui_render(void *data,
          materialui_kill_scroll_animation(mui, menu_st);
 
          /* Get new scroll position */
-         mui->scroll_y  =  materialui_get_scroll(mui, p_disp);
+         mui->scroll_y = materialui_get_scroll(mui, p_disp, compute);
       }
 
       mui->thumbnail_scan_size = 0;
@@ -14983,7 +14972,9 @@ static void materialui_navigation_set(void *data, bool scroll)
    materialui_update_selected_entry(mui);
    materialui_animate_scroll(
          mui,
-         materialui_get_scroll(mui, disp_get_ptr()),
+         materialui_get_scroll(mui, disp_get_ptr(),
+               !(mui->flags & MUI_FLAG_NEED_COMPUTE)
+                     && mui->font_data.list.font && mui->font_data.hint.font),
          (scroll) ? MUI_ANIM_DURATION_SCROLL : 0, MUI_SCROLL_SELECTION);
 }
 

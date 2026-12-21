@@ -168,6 +168,23 @@ int main(void)
       nodes[i].y = i * 100;
    }
 
+   /* A pending rebuild may leave the selected row at its old position.
+    * Keep the same centre after layout and clamp a stale selection. */
+   mui.last_dims = VIDEO_SCALE_PACK(1280, 100);
+   menu->selection_ptr = 2;
+   nodes[1].y = 0;
+   if (materialui_get_scroll(&mui, disp_get_ptr(), false) != 100.0f)
+      return 1;
+   nodes[1].y = 100;
+   if (materialui_get_scroll(&mui, disp_get_ptr(), true) != 100.0f)
+      return 1;
+   row[1].userdata = NULL;
+   if (materialui_get_scroll(&mui, disp_get_ptr(), true) != 50.0f)
+      return 1;
+   row[1].userdata = &nodes[1];
+   menu->selection_ptr = 0;
+   mui.last_dims = 0;
+
    /* Missing callbacks skip layout work, but both dynamic details
     * and the section prefix of a settings result need line height. */
    {
