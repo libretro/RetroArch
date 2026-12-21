@@ -91,6 +91,7 @@ static struct
 static struct
 {
    int raw, released;
+   float impulse;
    retro_time_t start;
 } tiles_edge;
 static char tiles_press_name[PATH_MAX_LENGTH];
@@ -811,14 +812,64 @@ static bool menu_tiles_scroll_pixels(int64_t delta)
    return pos > 0 && pos < limit;
 }
 
+/* Match MaterialUI list resistance without moving thumbnail slots,
+ * the scrollbar or saved folder positions beyond the content. */
+#define MENU_TILES_RESISTANCE 0.35f
+static void menu_tiles_return_edge(void)
+{
+   retro_time_t now = menu_driver_get_current_time();
+   float t;
+   if (!tiles_edge.start)
+   {
+      tiles_edge.start = now;
+      tiles_edge.released = tiles.pull;
+      tiles_edge.impulse = 0.0f;
+   }
+   t = 1.0f - MIN(1.0f, (now - tiles_edge.start) / 320000.0f);
+   /* A held pull starts at rest. A flick arrives with outward speed.
+    * Both curves finish at the boundary with zero velocity. */
+   tiles.pull = (int)(t * t * (tiles_edge.released * (3.0f - 2.0f * t)
+         + tiles_edge.impulse * (1.0f - t)));
+}
+
 /* Integrate the release speed over time, independent of frame rate. */
 static void menu_tiles_coast(void)
 {
    retro_time_t elapsed = menu_driver_get_current_time() - tiles_flick.start;
    float t = MIN(1.0f, (float)elapsed / 360000.0f);
    int target = (int)(tiles_flick.distance * t * (2.0f - t));
-   if (elapsed < 0 || elapsed > 460000 ||
-         !menu_tiles_scroll_pixels(target - tiles_flick.moved) || t >= 1.0f)
+   int64_t origin = menu_tiles_content_position() - tiles_flick.moved;
+   if (elapsed < 0 || elapsed > 460000)
+   {
+      tiles_flick.distance = 0;
+      return;
+   }
+   if (!menu_tiles_scroll_pixels(target - tiles_flick.moved))
+   {
+      int distance = tiles_flick.distance;
+      int travelled = (int)(menu_tiles_content_position() - origin);
+      if (travelled == target && t < 1.0f)
+      {
+         tiles_flick.moved = target;
+         return;
+      }
+      tiles_flick.distance = 0;
+      if (abs(travelled) < abs(distance))
+      {
+         /* Invert the coast curve at contact so a slow frame does
+          * not change the impact speed or delay the rebound. */
+         float remaining = sqrtf(1.0f - (float)travelled / distance);
+         float limit = (VIDEO_SCALE_H(tiles.dims) - tiles.header) * 0.5f;
+         float impulse = 2.0f * distance * remaining *
+               MENU_TILES_RESISTANCE * (320000.0f / 360000.0f);
+         tiles_edge.start = tiles_flick.start +
+               (retro_time_t)(360000.0f * (1.0f - remaining));
+         tiles_edge.released = 0;
+         tiles_edge.impulse = MAX(-limit, MIN(limit, impulse));
+         menu_tiles_return_edge();
+      }
+   }
+   else if (t >= 1.0f)
       tiles_flick.distance = 0;
    tiles_flick.moved = target;
 }
@@ -1823,22 +1874,6 @@ static int menu_tiles_header_action(struct menu_state *st, const char *path, int
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
    menu_entry_get(&entry, 0, st->selection_ptr, NULL, true);
    return menu_entry_action(&entry, st->selection_ptr, MENU_ACTION_CANCEL);
-}
-
-/* Match MaterialUI list resistance without moving thumbnail slots,
- * the scrollbar or saved folder positions beyond the content. */
-#define MENU_TILES_RESISTANCE 0.35f
-static void menu_tiles_return_edge(void)
-{
-   retro_time_t now = menu_driver_get_current_time();
-   float t;
-   if (!tiles_edge.start)
-   {
-      tiles_edge.start = now;
-      tiles_edge.released = tiles.pull;
-   }
-   t = 1.0f - MIN(1.0f, (now - tiles_edge.start) / 320000.0f);
-   tiles.pull = (int)(tiles_edge.released * t * t * (3.0f - 2.0f * t));
 }
 
 /* Include the distance travelled before crossing the drag threshold. */

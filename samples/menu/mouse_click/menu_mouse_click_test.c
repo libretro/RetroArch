@@ -1998,6 +1998,26 @@ static void lane_tiles(const char *driver, const char *fixture)
       frames(30);
       CHECK(menu_tiles_scroll_position() == edge && stack_depth() == depth,
             "edge %u did not settle in place", i);
+
+      /* Reverse into a flick while still inside the grid. Momentum
+       * should carry it gently past the boundary before settling. */
+      touch_at(-11000, -direction * 9000);
+      touch_at(-11000, direction * 9000);
+      held.touch_y = direction * 6000;
+      frames(1);
+      held.touch_y = direction * 3000;
+      frames(1);
+      held.touch_y = 0;
+      frames(1);
+      lift_touch();
+      CHECK(direction * (menu_tiles_scroll_position() - edge) < 0,
+            "flick started outside edge %u", i);
+      frames(7);
+      pulled = direction * (menu_tiles_scroll_position() - edge);
+      CHECK(pulled > 0 && pulled < 84, "flick stopped abruptly at edge %u", i);
+      frames(30);
+      CHECK(menu_tiles_scroll_position() == edge && stack_depth() == depth,
+            "flick did not settle at edge %u", i);
    }
    for (i = 0; i < 11; i++)
       menu_tiles_action(MENU_ACTION_SCROLL_UP);
