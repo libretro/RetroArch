@@ -92,7 +92,8 @@ typedef struct libusb_hid
 typedef struct libusb_command
 {
    mpsc_stack_node_t link;   /* first: a node is its command */
-   size_t len;
+   uint16_t len;             /* bounded by LIBUSB_SEND_QUEUE_MAX */
+   uint16_t capacity;        /* heap payload space across reuses */
 } libusb_command_t;
 
 /* Bytes of commands an adapter holds before it drops new ones. */
@@ -127,6 +128,8 @@ struct libusb_adapter
    /* One short command in flight and another waiting. Each slot stays
     * claimed through the transfer callback, including cancellation. */
    retro_atomic_int_t short_busy[2];
+   /* One completed short overflow command, claimed by exchange. */
+   retro_atomic_ptr_t short_spare;
    retro_atomic_int_t out_busy;
    retro_atomic_int_t queued_bytes;
    /* Removal (bit 0) and send_control() calls (increments of 2). */
@@ -177,6 +180,10 @@ static void libusb_command_release(struct libusb_adapter *adapter,
          retro_atomic_store_release_int(&adapter->short_busy[i], 0);
          return;
       }
+   if (     cmd->capacity <= LIBUSB_HID_SHORT_BYTES
+         && !retro_atomic_load_relaxed_ptr(&adapter->short_spare)
+         && retro_atomic_cas_ptr(&adapter->short_spare, NULL, cmd))
+      return;
    free(cmd);
 }
 
@@ -327,6 +334,16 @@ static void libusb_hid_device_send_control(void *data,
             cmd = libusb_hid_short_command(adapter, i);
             break;
          }
+      if (!cmd && retro_atomic_load_relaxed_ptr(&adapter->short_spare))
+      {
+         cmd = (libusb_command_t*)retro_atomic_exchange_ptr(
+               &adapter->short_spare, NULL);
+         if (cmd && cmd->capacity < len)
+         {
+            free(cmd);
+            cmd = NULL;
+         }
+      }
    }
    if (!cmd)
    {
@@ -335,8 +352,9 @@ static void libusb_hid_device_send_control(void *data,
          retro_atomic_fetch_sub_int(&adapter->queued_bytes, (int)len);
          goto done;
       }
+      cmd->capacity = (uint16_t)len;
    }
-   cmd->len = len;
+   cmd->len = (uint16_t)len;
    memcpy(cmd + 1, s, len);
    mpsc_stack_push(&adapter->pending, &cmd->link);
 
@@ -378,6 +396,7 @@ static void libusb_adapter_destroy(struct libusb_adapter *adapter)
       while ((cmd = libusb_adapter_next_command(adapter)))
          libusb_command_release(adapter, cmd);
    }
+   free(retro_atomic_load_relaxed_ptr(&adapter->short_spare));
    free(adapter);
 }
 
@@ -564,6 +583,7 @@ static int add_adapter(void *data, struct libusb_device *dev)
    adapter->slot             = -1;
 
    mpsc_stack_init(&adapter->pending);
+   retro_atomic_ptr_init(&adapter->short_spare, NULL);
    if (ep.endpoint_out)
    {
       unsigned i;
