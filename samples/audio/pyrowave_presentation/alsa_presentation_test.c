@@ -29,6 +29,21 @@ snd_pcm_state_t __wrap_snd_pcm_state(snd_pcm_t *pcm)
    return presentation_script ? presentation_state : __real_snd_pcm_state(pcm);
 }
 
+static unsigned interrupted_starts;
+int __real_snd_pcm_start(snd_pcm_t *pcm);
+int __wrap_snd_pcm_start(snd_pcm_t *pcm)
+{
+   if (!presentation_script)
+      return __real_snd_pcm_start(pcm);
+   if (interrupted_starts)
+   {
+      interrupted_starts--;
+      return -EINTR;
+   }
+   presentation_state = SND_PCM_STATE_RUNNING;
+   return 0;
+}
+
 int __real_snd_pcm_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *delay);
 int __wrap_snd_pcm_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *delay)
 {
@@ -128,6 +143,24 @@ int main(void)
    presentation_state = SND_PCM_STATE_RUNNING;
    position = presentation_position(device);
    presentation_require(position.epoch != epoch && !position.valid && !position.drained, "suspend invalidates old ranges");
+   {
+      unsigned i;
+      presentation_state = SND_PCM_STATE_PREPARED;
+      for (i = 0; i < 32; i++)
+      {
+         presentation_write = 100;
+         presentation_require(audio_alsa.write(device, silence, 100 * frame_bytes)
+               == (ssize_t)(100 * frame_bytes), "queue startup frames");
+      }
+      interrupted_starts = 32;
+      position = presentation_position(device);
+      presentation_require(!position.failed && !position.valid && interrupted_starts > 0,
+            "repeated signals should leave presentation pending");
+      interrupted_starts = 2;
+      position = presentation_position(device);
+      presentation_require(position.valid && !position.failed && !interrupted_starts,
+            "interrupted start should resume with queued frames");
+   }
    presentation_state = SND_PCM_STATE_DISCONNECTED;
    position = presentation_position(device);
    presentation_require(position.failed && !position.valid && !position.drained, "device removal");

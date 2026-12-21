@@ -33,7 +33,7 @@ SOURCES := alsa_presentation_test.c stubs_retroarch.c \
            $(COMMON)/compat/compat_strl.c $(COMMON)/compat/compat_strldup.c \
            $(COMMON)/string/stdstring.c $(COMMON)/encodings/encoding_utf.c
 LDLIBS := -lasound -lm -lpthread \
-          -Wl,--wrap=snd_pcm_state -Wl,--wrap=snd_pcm_delay \
+          -Wl,--wrap=snd_pcm_start -Wl,--wrap=snd_pcm_state -Wl,--wrap=snd_pcm_delay \
           -Wl,--wrap=snd_pcm_writei -Wl,--wrap=snd_pcm_recover
 endif
 ifneq ($(SANITIZER),)

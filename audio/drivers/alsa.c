@@ -971,6 +971,16 @@ static bool alsa_start(void *data, bool is_shutdown)
 
 static size_t alsa_write_begin(void *data, size_t len, void **region);
 
+static int alsa_start_queued_pcm(snd_pcm_t *pcm)
+{
+   unsigned retries = 0;
+   int rc;
+   do
+      rc = snd_pcm_start(pcm);
+   while (rc == -EINTR && retries++ < 8);
+   return rc;
+}
+
 static void alsa_mmap_start_if_ready(alsa_t *alsa)
 {
    if (snd_pcm_state(alsa->pcm) == SND_PCM_STATE_PREPARED)
@@ -979,7 +989,7 @@ static void alsa_mmap_start_if_ready(alsa_t *alsa)
       if (     avail >= 0
             && alsa->stream_info.buffer_frames - (snd_pcm_uframes_t)avail
                >= alsa->stream_info.start_frames)
-         snd_pcm_start(alsa->pcm);
+         alsa_start_queued_pcm(alsa->pcm);
    }
 }
 
@@ -1603,8 +1613,12 @@ static bool alsa_presentation_position(void *data,
          && alsa->stream_info.start_frames
          && alsa->frames_written - alsa->presentation_first >= alsa->stream_info.start_frames)
    {
-      if (snd_pcm_start(alsa->pcm) < 0)
-      { position->failed = true; return true; }
+      int rc = alsa_start_queued_pcm(alsa->pcm);
+      if (rc < 0)
+      {
+         position->failed = rc != -EINTR;
+         return true;
+      }
       state = snd_pcm_state(alsa->pcm);
    }
    if (state != SND_PCM_STATE_RUNNING && state != SND_PCM_STATE_PAUSED) return true;
