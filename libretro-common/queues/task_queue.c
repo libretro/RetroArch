@@ -21,6 +21,7 @@
  */
 
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2967,6 +2968,53 @@ static void retro_task_threaded_run_main(void)
    in_run_main = false;
 }
 
+/* Order only the detached batch, then walk any retirement backlog
+ * once. The set bits of n mark sorted runs of 1, 2, 4, ... groups.
+ * Merge older runs on the left so equal times stay in finish order.
+ * Each group costs at least one of the int-counted finishes, so one
+ * slot per unsigned bit suffices. No recursion or heap storage. */
+#define TASK_FINISH_GROUP 8
+/* Keep the run array off the ordinary gather stack. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static task_queue_t task_sort_finished(task_queue_t batch)
+{
+   task_queue_t runs[sizeof(unsigned) * CHAR_BIT];
+   unsigned n = 0;
+   unsigned i;
+   while (batch.front)
+   {
+      task_queue_t run = { NULL, NULL };
+      unsigned j;
+      /* Limit insertion walks to short groups. Keep extending a run
+       * while each new item fits directly at either end. */
+      for (j = 0; j < TASK_FINISH_GROUP && batch.front; j++)
+         task_queue_put(&run, task_queue_get(&batch));
+      while (batch.front && (batch.front->when < run.front->when
+            || batch.front->when >= run.back->when))
+         task_queue_put(&run, task_queue_get(&batch));
+
+      for (i = 0; n & (1u << i); i++)
+      {
+         task_queue_merge_sorted(&runs[i], &run);
+         run = runs[i];
+      }
+      runs[i] = run;
+      n++;
+   }
+   /* The lowest occupied slot holds the newest run. */
+   for (i = 0; n; n >>= 1, i++)
+      if (n & 1)
+      {
+         task_queue_merge_sorted(&runs[i], &batch);
+         batch = runs[i];
+      }
+   return batch;
+}
+
 /* Reverse and count in one pass. A worker can already have counted a
  * finish it has not pushed yet, so subtract only the detached batch. */
 static void task_collect_finished(void)
@@ -2995,11 +3043,17 @@ static void task_collect_finished(void)
          task        = next;
          count++;
       } while (task);
-      if (sorted)
-         task_queue_merge_sorted(&task_retire, &batch);
-      else
+      if (!sorted && count <= TASK_FINISH_GROUP && !task_retire.front)
+      {
          while ((task = task_queue_get(&batch)))
             task_queue_put(&task_retire, task);
+      }
+      else
+      {
+         if (!sorted)
+            batch = task_sort_finished(batch);
+         task_queue_merge_sorted(&task_retire, &batch);
+      }
    }
    retro_atomic_fetch_sub_int(&tasks_finished_count, count);
 }

@@ -967,6 +967,41 @@ static void test_live_unlink(void)
    for (i = 0; i < 8; i++)
       free(items[i]);
 }
+
+/* Exercise carries between runs and ties spanning the backlog. */
+static void test_finished_runs(void)
+{
+   static retro_task_t items[257];
+   static const unsigned sizes[] = { 8, 9, 16, 17, 63, 64, 65, 127, 257 };
+   unsigned i, j, k, split;
+   for (k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++)
+      for (split = 0; split <= 7; split += 7)
+      {
+         retro_task_t *last = NULL;
+         for (i = 0; i < sizes[k]; i++)
+         {
+            items[i].when = (i * 13 + i / 7) % 17;
+            if (i < split)
+               task_queue_put(&task_retire, &items[i]);
+            else
+               task_stack_push(&task_finished_stack, &items[i]);
+         }
+         retro_atomic_store_release_int(&tasks_finished_count,
+               (int)(sizes[k] - split + 1));
+         task_collect_finished();
+         assert(retro_atomic_load_acquire_int(&tasks_finished_count) == 1);
+         retro_atomic_store_release_int(&tasks_finished_count, 0);
+         for (j = 0; j < 17; j++)
+            for (i = 0; i < sizes[k]; i++)
+               if (items[i].when == j)
+               {
+                  last = task_queue_get(&task_retire);
+                  assert(last == &items[i]);
+               }
+         assert(!task_retire.front && task_retire.back == last);
+         task_retire.back = NULL;
+      }
+}
 #endif
 
 /* Compare every split of five tasks with three possible timestamps
@@ -1162,6 +1197,7 @@ int main(void)
    test_concurrent_cancels();
    test_live_untitled_progress();
    test_live_unlink();
+   test_finished_runs();
    test_delayed_cleanup();
 #endif
    test_finished_batches();
