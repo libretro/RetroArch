@@ -23,6 +23,7 @@
 #include <stddef.h>
 
 #include <retro_common_api.h>
+#include "subsystem_paths.h"
 #include <retro_miscellaneous.h>
 #include <lists/string_list.h>
 
@@ -128,7 +129,7 @@ struct playlist_entry
    char *subsystem_name;
    char *runtime_str;
    char *last_played_str;
-   struct string_list *subsystem_roms;
+   struct subsystem_paths *subsystem_roms;
    playlist_path_id_t *path_id;
    /* Note: due to platform dependence, have to record
     * timestamp as either a string or independent integer

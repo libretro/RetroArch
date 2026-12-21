@@ -740,7 +740,7 @@ static bool netplay_lan_ad_server(netplay_t *netplay)
       struct ad_packet ad_packet_buffer  = {0};
       struct retro_system_info *sysinfo  =
          &runloop_state_get_ptr()->system.info;
-      struct string_list *subsystem      = path_get_subsystem_list();
+      const struct subsystem_paths *subsystem      = path_get_subsystem_list();
       settings_t *settings               = config_get_ptr();
 
       /* Make sure it's a valid query */
@@ -818,7 +818,7 @@ static bool netplay_lan_ad_server(netplay_t *netplay)
 
          for (i = 0; i < subsystem->size && buf_len + 1 < avail; i++)
          {
-            const char *base = path_basename(subsystem->elems[i].data);
+            const char *base = path_basename(subsystem_path_at(subsystem, i));
             size_t      blen = strlen(base);
 
             if (i > 0)
@@ -9826,7 +9826,7 @@ static void netplay_announce(netplay_t *netplay)
    net_driver_state_t *net_st       = &networking_driver_st;
    struct netplay_room *host_room   = &net_st->host_room;
    struct retro_system_info *system = &runloop_state_get_ptr()->system.info;
-   struct string_list *subsystem    = path_get_subsystem_list();
+   const struct subsystem_paths *subsystem    = path_get_subsystem_list();
    settings_t *settings             = config_get_ptr();
 
    net_http_urlencode(&username, netplay->nick);
@@ -9849,7 +9849,7 @@ static void netplay_announce(netplay_t *netplay)
 
       for (i = 0; i < subsystem->size && buf_len + 1 < avail; i++)
       {
-         const char *base = path_basename(subsystem->elems[i].data);
+         const char *base = path_basename(subsystem_path_at(subsystem, i));
          size_t      blen = strlen(base);
 
          if (i > 0)

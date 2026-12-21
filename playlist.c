@@ -28,7 +28,6 @@
 #include <streams/file_stream.h>
 #include <file/file_path.h>
 #include <file/archive_file.h>
-#include <lists/string_list.h>
 #include <lists/file_list.h>
 #include <formats/rjson.h>
 #include <formats/rjson_stream.h>
@@ -820,7 +819,7 @@ static void playlist_free_entry(const playlist_t *playlist,
    playlist_str_free(playlist, entry->runtime_str);
    playlist_str_free(playlist, entry->last_played_str);
    if (entry->subsystem_roms)
-      string_list_free(entry->subsystem_roms);
+      free(entry->subsystem_roms);
    if (entry->path_id)
       playlist_path_id_free(entry->path_id);
 
@@ -1886,14 +1885,20 @@ static bool playlist_push_new_entry(playlist_t *playlist,
       playlist_path_id_t *path_id,
       const char *real_core_path, const char *core_name)
 {
-   size_t i;
+   struct subsystem_paths *roms = NULL;
 
    if (playlist->config.capacity == 0)
       return false;
 
+   if (entry->subsystem_roms && !(roms = subsystem_paths_copy(entry->subsystem_roms)))
+      return false;
+
    /* full, the last entry makes way */
    if (!playlist_entries_push_front(playlist))
-      return false; /* out of memory */
+   {
+      free(roms);
+      return false;
+   }
 
    {
       playlist->entries[0].path               = NULL;
@@ -1939,15 +1944,7 @@ static bool playlist_push_new_entry(playlist_t *playlist,
       if (entry->subsystem_name && *entry->subsystem_name)
          playlist->entries[0].subsystem_name  = strdup(entry->subsystem_name);
 
-      if (entry->subsystem_roms)
-      {
-         union string_list_elem_attr attributes = {0};
-
-         playlist->entries[0].subsystem_roms    = string_list_new();
-
-         for (i = 0; i < entry->subsystem_roms->size; i++)
-            string_list_append(playlist->entries[0].subsystem_roms, entry->subsystem_roms->elems[i].data, attributes);
-      }
+      playlist->entries[0].subsystem_roms = roms;
    }
 
    playlist->flags   |= CNT_PLAYLIST_FLG_MOD;
@@ -2096,25 +2093,26 @@ bool playlist_push(playlist_t *playlist,
       if (entry->subsystem_roms)
       {
          unsigned j;
-         const struct string_list *roms = playlist->entries[i].subsystem_roms;
+         const struct subsystem_paths *roms = playlist->entries[i].subsystem_roms;
          bool                   unequal = false;
 
-         if (entry->subsystem_roms->size != roms->size)
+         if (!roms || entry->subsystem_roms->size != roms->size)
             continue;
 
          for (j = 0; j < entry->subsystem_roms->size; j++)
          {
             char real_rom_path[PATH_MAX_LENGTH];
 
-            if (entry->subsystem_roms->elems[j].data && *entry->subsystem_roms->elems[j].data)
+            const char *path = subsystem_path_at(entry->subsystem_roms, j);
+            if (*path)
             {
-               strlcpy(real_rom_path, entry->subsystem_roms->elems[j].data, sizeof(real_rom_path));
+               strlcpy(real_rom_path, path, sizeof(real_rom_path));
                path_resolve_realpath(real_rom_path, sizeof(real_rom_path), true);
             }
             else
                real_rom_path[0] = '\0';
 
-            if (!playlist_path_equal(real_rom_path, roms->elems[j].data,
+            if (!playlist_path_equal(real_rom_path, subsystem_path_at(roms, j),
                      &playlist->config))
             {
                unequal = true;
@@ -2701,12 +2699,8 @@ static void playlist_write_json_entry(rjsonwriter_t *writer,
 
       for (j = 0; j < entry->subsystem_roms->size; j++)
       {
-         const struct string_list *roms = entry->subsystem_roms;
          rjsonwriter_add_spaces(writer, 8);
-         rjsonwriter_add_string(writer,
-               (roms->elems[j].data && *roms->elems[j].data)
-               ? roms->elems[j].data
-               : "");
+         rjsonwriter_add_string(writer, subsystem_path_at(entry->subsystem_roms, j));
 
          if (j < entry->subsystem_roms->size - 1)
          {
@@ -3277,12 +3271,8 @@ static bool JSONStringHandler(void *context, const char *pValue, size_t len)
    {
       if (len && (pValue && *pValue))
       {
-         union string_list_elem_attr attr = {0};
-
-         if (!pCtx->current_entry->subsystem_roms)
-            pCtx->current_entry->subsystem_roms = string_list_new();
-
-         string_list_append(pCtx->current_entry->subsystem_roms, pValue, attr);
+         if (!subsystem_paths_append(&pCtx->current_entry->subsystem_roms, pValue))
+            return false;
       }
    }
    else if ((pCtx->flags & JSON_CTX_FLG_IN_ITEMS)
@@ -4118,19 +4108,11 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
          if (     (entry->subsystem_roms)
                && (entry->subsystem_roms->size > 0))
          {
-            struct string_list* subsystem_roms_new_paths = string_list_new();
-            union string_list_elem_attr attributes       = { 0 };
-
-            if (!subsystem_roms_new_paths)
-            {
-               p->res   = false;
-               p->phase = PLAYLIST_PARSE_PHASE_ERROR;
-               return -1;
-            }
+            struct subsystem_paths *subsystem_roms_new_paths = NULL;
 
             for (j = 0; j < entry->subsystem_roms->size; j++)
             {
-               const char* subsystem_rom_path = entry->subsystem_roms->elems[j].data;
+               const char* subsystem_rom_path = subsystem_path_at(entry->subsystem_roms, j);
 
                if (!subsystem_rom_path || !*subsystem_rom_path)
                   continue;
@@ -4142,10 +4124,16 @@ static int playlist_parse_step_autofix(playlist_parse_t *p,
                      playlist->base_content_directory, p->oldref_len,
                      playlist->config.base_content_directory, p->newref_len,
                      sizeof(tmp_entry_path));
-               string_list_append(subsystem_roms_new_paths, tmp_entry_path, attributes);
+               if (!subsystem_paths_append(&subsystem_roms_new_paths, tmp_entry_path))
+               {
+                  free(subsystem_roms_new_paths);
+                  p->res   = false;
+                  p->phase = PLAYLIST_PARSE_PHASE_ERROR;
+                  return -1;
+               }
             }
 
-            string_list_free(entry->subsystem_roms);
+            free(entry->subsystem_roms);
             entry->subsystem_roms = subsystem_roms_new_paths;
          }
       }

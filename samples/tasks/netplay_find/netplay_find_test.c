@@ -52,7 +52,7 @@ uint32_t netplay_content_crc(void) { return 0; }
 bool netplay_driver_ctl(enum rarch_netplay_ctl_state s, void *d)
 { (void)s; (void)d; return false; }
 const char *path_get(enum rarch_path_type type) { (void)type; return ""; }
-struct string_list *path_get_subsystem_list(void) { return NULL; }
+struct subsystem_paths *path_get_subsystem_list(void) { return NULL; }
 bool path_is_empty(enum rarch_path_type type) { (void)type; return true; }
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       unsigned duration, bool flush, char *title,

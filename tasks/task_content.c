@@ -1853,7 +1853,7 @@ static const struct retro_subsystem_info *content_file_init_subsystem(
       char **err_string,
       bool *ret)
 {
-   struct string_list *subsystem              = path_get_subsystem_list();
+   const struct subsystem_paths *subsystem              = path_get_subsystem_list();
    const struct retro_subsystem_info *special = libretro_find_subsystem_info(
             subsystem_data, (unsigned)subsystem_current_count,
             path_get(RARCH_PATH_SUBSYSTEM));
@@ -1916,7 +1916,7 @@ static bool content_file_set_attributes(
       const struct retro_subsystem_info *special,
       content_information_ctx_t *content_ctx)
 {
-   struct string_list *subsystem = path_get_subsystem_list();
+   const struct subsystem_paths *subsystem = path_get_subsystem_list();
 
    if (!path_is_empty(RARCH_PATH_SUBSYSTEM) && special)
    {
@@ -1947,7 +1947,7 @@ static bool content_file_set_attributes(
          if (special->roms[i].required)
             attr.i |= BLCK_REQUIRED;
 
-         if (!string_list_append(content, subsystem->elems[i].data, attr))
+         if (!string_list_append(content, subsystem_path_at(subsystem, i), attr))
             return false;
       }
    }
@@ -4698,7 +4698,7 @@ static void task_push_to_history_list(
             entry.db_name         = (char*)db_name;
             entry.subsystem_ident = (char*)path_get(RARCH_PATH_SUBSYSTEM);
             entry.subsystem_name  = (char*)subsystem_name;
-            entry.subsystem_roms  = (struct string_list*)path_get_subsystem_list();
+            entry.subsystem_roms  = path_get_subsystem_list();
             PLAYLIST_SET_ENTRY_SLOT(&entry, runloop_st->entry_state_slot);
 
             command_playlist_push_write(playlist_hist, &entry);

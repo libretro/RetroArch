@@ -6689,7 +6689,7 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
             ext[++_len]  = '\0';
             strlcpy(ext + _len, mem->extension, sizeof(ext) - _len);
             fill_pathname(savename,
-                  runloop_st->subsystem_fullpaths->elems[i].data, "",
+                  subsystem_path_at(runloop_st->subsystem_fullpaths, i), "",
                   sizeof(savename));
 
             if (path_is_directory(savefile_dir))
@@ -8011,7 +8011,7 @@ void runloop_pause_checks(void)
    video_st->frame_delay_pause      = true;
 }
 
-struct string_list *path_get_subsystem_list(void)
+struct subsystem_paths *path_get_subsystem_list(void)
 {
    runloop_state_t *runloop_st = &runloop_state;
    return runloop_st->subsystem_fullpaths;
@@ -13482,7 +13482,7 @@ void runloop_path_deinit_subsystem(void)
 {
    runloop_state_t *runloop_st  = &runloop_state;
    if (runloop_st->subsystem_fullpaths)
-      string_list_free(runloop_st->subsystem_fullpaths);
+      free(runloop_st->subsystem_fullpaths);
    runloop_st->subsystem_fullpaths = NULL;
 }
 
@@ -13520,33 +13520,39 @@ static void runloop_path_join_names(char *s, size_t len,
 
 /* The source paths can be cleared before unload. Keep the fixed list
  * and its own copies together until runloop_path_deinit_subsystem(). */
-static struct string_list *runloop_subsystem_paths(
-      const char *const *paths, unsigned count)
+static struct subsystem_paths *runloop_subsystem_paths(
+      const char *const *paths, size_t count)
 {
-   struct string_list *list;
-   char *storage;
+   struct subsystem_paths *list;
+   uint32_t *offsets;
+   char *strings;
    size_t bytes = 0;
+   size_t header;
    unsigned i;
-
-   for (i = 0; i < count; i++)
-   {
-      size_t len = strlen(paths[i]) + 1;
-      if (len > SIZE_MAX - bytes)
-         return NULL;
-      bytes += len;
-   }
-
-   if (!(list = string_list_new_packed(count, bytes, &storage)))
+   if (count > (SIZE_MAX - sizeof(*list)) / sizeof(uint32_t))
       return NULL;
-
+   header = sizeof(*list) + count * sizeof(uint32_t);
+   for (i = 0; i < count; i++)
+   {
+      size_t len = strlen(paths[i]);
+      if (len >= UINT32_MAX - bytes || len >= SIZE_MAX - header - bytes)
+         return NULL;
+      bytes += len + 1;
+   }
+   list = (struct subsystem_paths*)malloc(header + bytes);
+   if (!list)
+      return NULL;
+   list->size  = (uint32_t)count;
+   list->bytes = (uint32_t)bytes;
+   offsets = (uint32_t*)(list + 1);
+   strings = (char*)(offsets + count);
+   bytes = 0;
    for (i = 0; i < count; i++)
    {
       size_t len = strlen(paths[i]) + 1;
-      list->elems[i].data     = storage;
-      list->elems[i].userdata = NULL;
-      list->elems[i].attr.i   = 0;
-      memcpy(storage, paths[i], len);
-      storage += len;
+      offsets[i] = (uint32_t)bytes;
+      memcpy(strings + bytes, paths[i], len);
+      bytes += len;
    }
    return list;
 }

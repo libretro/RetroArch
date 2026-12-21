@@ -598,8 +598,6 @@ static void playlist_sub_run(const char *core)
    menu_file_list_cbs_t cbs;
    playlist_config_t config;
    struct playlist_entry entry;
-   union string_list_elem_attr attr;
-   struct string_list *roms = string_list_new();
    char lpl[400];
    snprintf(sub_game, sizeof(sub_game), "%s/sub.bin", dir);
    write_file(sub_game);
@@ -607,7 +605,6 @@ static void playlist_sub_run(const char *core)
    memset(&config, 0, sizeof(config));
    config.capacity       = 16;
    playlist_config_set_path(&config, lpl);
-   attr.i                = 0;
    memset(&entry, 0, sizeof(entry));
    entry.path            = sub_game;
    entry.label           = (char*)"sub";
@@ -615,12 +612,11 @@ static void playlist_sub_run(const char *core)
    entry.core_name       = (char*)"bad";
    entry.subsystem_ident = (char*)"harness_sub";
    entry.subsystem_name  = (char*)"Harness Sub";
-   entry.subsystem_roms  = roms;
-   CHECK(     roms && string_list_append(roms, sub_game, attr)
+   CHECK(     subsystem_paths_append(&entry.subsystem_roms, sub_game)
          &&   playlist_init_cached(&config)
          &&   playlist_push(playlist_get_cached(), &entry),
          "no playlist entry");
-   string_list_free(roms);
+   free(entry.subsystem_roms);
    memset(&cbs, 0, sizeof(cbs));
    menu_cbs_init_bind_ok(&cbs, "", "", FILE_TYPE_PLAYLIST_ENTRY, 0, "", 0);
    CHECK(cbs.action_ok != NULL, "no OK action for a playlist entry");
@@ -667,21 +663,17 @@ static bool good_runs_game(void)
 static void mode_netplay_sub(void)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   union string_list_elem_attr attr;
    bool said                   = false;
    bool error                  = false;
    unsigned i;
    snprintf(sub_game, sizeof(sub_game), "%s/sub.bin", dir);
    write_file(sub_game);
-   attr.i = 0;
    /* A core runs; netplay reloads a session of bad_core with subsystem
     * content */
    staged_trust(good_core);
    path_set(RARCH_PATH_CORE, bad_core);
    path_set(RARCH_PATH_SUBSYSTEM, "harness_sub");
-   if (!runloop_st->subsystem_fullpaths)
-      runloop_st->subsystem_fullpaths = string_list_new();
-   string_list_append(runloop_st->subsystem_fullpaths, sub_game, attr);
+   CHECK(subsystem_paths_append(&runloop_st->subsystem_fullpaths, sub_game), "subsystem path");
    refusal_queued(bad_core, false, &error);
    error = false;
    CHECK(task_push_netplay_content_reload(NULL),

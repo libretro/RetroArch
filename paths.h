@@ -19,6 +19,7 @@
 
 #include <boolean.h>
 #include <retro_common_api.h>
+#include "subsystem_paths.h"
 
 #include <lists/string_list.h>
 
@@ -76,7 +77,7 @@ bool path_set(enum rarch_path_type type, const char *path);
 
 size_t path_get_realsize(enum rarch_path_type type);
 
-struct string_list *path_get_subsystem_list(void);
+struct subsystem_paths *path_get_subsystem_list(void);
 
 char *path_get_ptr(enum rarch_path_type type);
 

@@ -274,8 +274,8 @@ static void check_json_full_contents(playlist_t *pl, const char *lane)
       CHECK(streq(e->subsystem_ident, "sgb"), "%s: e0 subsystem_ident", lane);
       CHECK(streq(e->subsystem_name, "Super Game Boy"), "%s: e0 subsystem_name", lane);
       CHECK(e->subsystem_roms && e->subsystem_roms->size == 2
-            && streq(e->subsystem_roms->elems[0].data, "/games/snes/SGB.sfc")
-            && streq(e->subsystem_roms->elems[1].data, "/games/gb/Game.gb"),
+            && streq(subsystem_path_at(e->subsystem_roms, 0), "/games/snes/SGB.sfc")
+            && streq(subsystem_path_at(e->subsystem_roms, 1), "/games/gb/Game.gb"),
             "%s: e0 subsystem_roms", lane);
       CHECK(PLAYLIST_RUNTIME_HOURS(e) == 12 && PLAYLIST_RUNTIME_MINUTES(e) == 34
             && PLAYLIST_RUNTIME_SECONDS(e) == 56, "%s: e0 runtime", lane);

@@ -341,7 +341,7 @@ static bool srv_address_to_string(NSNetService *srv, char *address,
 - (NSData *)content_crc
 {
     uint32_t crc = 0;
-    struct string_list *subsystem = path_get_subsystem_list();
+    const struct subsystem_paths *subsystem = path_get_subsystem_list();
     if (!subsystem || subsystem->size <= 0)
         crc = netplay_content_crc();
     return [[NSString stringWithFormat:@"%08x", (uint32_t)htonl(crc)] dataUsingEncoding:NSUTF8StringEncoding];
@@ -395,7 +395,7 @@ static bool srv_address_to_string(NSNetService *srv, char *address,
 
 - (NSData *)content
 {
-    struct string_list *subsystem = path_get_subsystem_list();
+    const struct subsystem_paths *subsystem = path_get_subsystem_list();
     if (subsystem && subsystem->size > 0)
     {
         unsigned i;
@@ -403,7 +403,7 @@ static bool srv_address_to_string(NSNetService *srv, char *address,
 
         for (i = 0;;)
         {
-            const char *pb = path_basename(subsystem->elems[i].data);
+            const char *pb = path_basename(subsystem_path_at(subsystem, i));
             [data appendBytes:pb length:strlen(pb)];
             if (++i >= subsystem->size)
                 break;
@@ -426,7 +426,7 @@ static bool srv_address_to_string(NSNetService *srv, char *address,
 
 - (NSData *)subsystem_name
 {
-    struct string_list *subsystem = path_get_subsystem_list();
+    const struct subsystem_paths *subsystem = path_get_subsystem_list();
     NSData *d;
     if (subsystem && subsystem->size > 0)
     {

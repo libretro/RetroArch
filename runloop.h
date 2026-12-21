@@ -24,6 +24,7 @@
 #include <boolean.h>
 #include <retro_inline.h>
 #include <retro_common_api.h>
+#include "subsystem_paths.h"
 #include <libretro.h>
 #include <dynamic/dylib.h>
 #include <queues/message_queue.h>
@@ -366,7 +367,7 @@ struct runloop
 #endif
    struct retro_perf_counter *perf_counters_libretro[MAX_COUNTERS];
    bool    *load_no_content_hook;
-   struct string_list *subsystem_fullpaths;
+   struct subsystem_paths *subsystem_fullpaths;
    struct retro_subsystem_info subsystem_data[SUBSYSTEM_MAX_SUBSYSTEMS];
    struct retro_callbacks retro_ctx;                     /* ptr alignment */
    msg_queue_t msg_queue;                                /* ptr alignment */

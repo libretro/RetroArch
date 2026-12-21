@@ -3564,7 +3564,7 @@ static int action_ok_playlist_entry_collection(const char *path,
       }
 
       for (i = 0; i < entry->subsystem_roms->size; i++)
-         content_add_subsystem(entry->subsystem_roms->elems[i].data);
+         content_add_subsystem(subsystem_path_at(entry->subsystem_roms, i));
 
       task_push_load_subsystem_with_core(
             NULL, content_label, &content_info,

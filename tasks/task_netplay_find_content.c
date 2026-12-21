@@ -110,6 +110,27 @@ struct netplay_crc_scan_data
 
 static struct netplay_crc_scan_state scan_state = {0};
 
+static struct string_list *netplay_copy_subsystem_paths(
+      const struct subsystem_paths *paths)
+{
+   char *storage;
+   struct string_list *list = string_list_new_packed(paths->size,
+         paths->bytes, &storage);
+   unsigned i;
+   if (!list)
+      return NULL;
+   if (paths->size)
+      memcpy(storage, subsystem_path_at(paths, 0), paths->bytes);
+   for (i = 0; i < paths->size; i++)
+   {
+      list->elems[i].data = storage +
+            (subsystem_path_at(paths, i) - subsystem_path_at(paths, 0));
+      list->elems[i].userdata = NULL;
+      list->elems[i].attr.i = 0;
+   }
+   return list;
+}
+
 static bool netplay_find_within_budget(void *ud)
 {
    return task_nbio_slice_within_budget(ud, 0, 0);
@@ -956,7 +977,7 @@ bool task_push_netplay_crc_scan(uint32_t crc, const char *content,
 
    if (path_get_subsystem_list())
       data->current.subsystem_content =
-         string_list_clone(path_get_subsystem_list());
+         netplay_copy_subsystem_paths(path_get_subsystem_list());
 
    data->current.core_loaded =
       string_is_equal_case_insensitive(sysinfo->library_name, core);
@@ -1023,7 +1044,7 @@ bool task_push_netplay_content_reload(const char *hostname)
          if (path_get_subsystem_list())
          {
             data->current.subsystem_content =
-               string_list_clone(path_get_subsystem_list());
+               netplay_copy_subsystem_paths(path_get_subsystem_list());
 
             if (data->current.subsystem_content &&
                   data->current.subsystem_content->size > 0)
