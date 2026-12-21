@@ -79,6 +79,7 @@ static char refine_why_buf[128];
 static ealsa_mock_caps_t caps;
 static int      fds, next_fd = 5, started, paused, prepares, xrun_pending, nonblock_open;
 static int      frozen, fail_prepare, delay_error;
+static unsigned delay_errors_left;
 static size_t   xrun_at;
 static unsigned eintr_pending, interrupted_writes, scripted_polls, polls;
 static int poll_result;
@@ -122,7 +123,11 @@ void ealsa_mock_inject_xruns(unsigned count, size_t after_frames)
    xrun_pending = count;
    xrun_at = written + after_frames;
 }
-void ealsa_mock_delay_error(int err) { delay_error = err; }
+void ealsa_mock_delay_error(int err, unsigned count)
+{
+   delay_error = err;
+   delay_errors_left = count;
+}
 void ealsa_mock_fail_next_prepare(void) { fail_prepare = 1; }
 void ealsa_mock_freeze(int on) { frozen = on; }
 void ealsa_mock_interrupt_writes(unsigned n) { interrupted_writes = n; }
@@ -309,7 +314,12 @@ int ealsa_mock_ioctl(int fd, unsigned long req, void *arg)
          sw_taken = *(struct m_sw_params*)arg;
          return 0;
       case M_IOCTL_DELAY:
-         if (delay_error) { errno = delay_error; return -1; }
+         if (delay_error && delay_errors_left)
+         {
+            delay_errors_left--;
+            errno = delay_error;
+            return -1;
+         }
          *(m_sframes_t*)arg = (m_sframes_t)queued;
          return 0;
       case M_IOCTL_PREPARE:

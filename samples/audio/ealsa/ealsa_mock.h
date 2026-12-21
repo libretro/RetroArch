@@ -34,7 +34,7 @@ typedef struct
 void ealsa_mock_reset(ealsa_mock_caps_t *caps);   /* NULL: a cooperative card */
 void ealsa_mock_drain(size_t frames);             /* the device plays this much */
 void ealsa_mock_inject_xruns(unsigned count, size_t after_frames);
-void ealsa_mock_delay_error(int err);
+void ealsa_mock_delay_error(int err, unsigned count);
 void ealsa_mock_fail_next_prepare(void);
 void ealsa_mock_inject_poll(int events_or_error, unsigned count);
 void ealsa_mock_freeze(int on);        /* the device takes nothing and never signals */

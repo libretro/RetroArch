@@ -2140,8 +2140,11 @@ static bool ealsa_set_params(ealsa_t *ea, int format, unsigned channels,
 static ealsa_sframes_t ealsa_avail(ealsa_t *ea)
 {
    ealsa_sframes_t d = 0;
-   if (ealsa_ioctl(ea->fd, EALSA_IOCTL_DELAY, &d) < 0)
+   unsigned retries = 0;
+   while (ealsa_ioctl(ea->fd, EALSA_IOCTL_DELAY, &d) < 0)
    {
+      if (errno == EINTR && retries++ < 8)
+         continue;
       /* A write can recover a stopped or suspended stream. */
       if (errno == EPIPE || errno == ESTRPIPE)
          return ea->buffer_frames;

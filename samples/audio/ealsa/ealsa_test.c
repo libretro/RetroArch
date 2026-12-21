@@ -337,11 +337,23 @@ int main(void)
          CHECK(played <= ealsa_mock_written(), "frames_consumed is ahead of what was written");
 
          CHECK(drv->write(h, frame, chunk) == (ssize_t)chunk, "queue position test frames");
-         ealsa_mock_delay_error(EINTR);
+         ealsa_mock_delay_error(EINTR, 1);
          CHECK(drv->frames_consumed(h) == played, "failed delay advanced playback position");
          ealsa_mock_drain(32);
-         ealsa_mock_delay_error(0);
+         ealsa_mock_delay_error(0, 0);
          CHECK(drv->frames_consumed(h) == played + 32, "position did not resume at the device");
+      }
+
+      {
+         size_t room = drv->write_avail(h);
+         CHECK(room >= chunk, "insufficient room for interrupted readiness test");
+         ealsa_mock_delay_error(EINTR, 1);
+         CHECK(drv->write_avail(h) == room, "interrupted query hid writable frames");
+         ealsa_mock_delay_error(EINTR, 2);
+         CHECK(drv->wait_writable(h, chunk) == room, "interrupted wait missed available room");
+         ealsa_mock_delay_error(EINTR, 64);
+         CHECK(drv->wait_writable(h, chunk) == 0, "readiness retried past its signal budget");
+         ealsa_mock_delay_error(0, 0);
       }
 
       printf("   a full device: non-blocking comes back short, blocking waits\n");
@@ -513,12 +525,12 @@ int main(void)
       CHECK(drv->wait_writable(h, chunk) == 0,
             "wait_writable found room at a device taking nothing");
 
-      ealsa_mock_delay_error(ENODEV);
+      ealsa_mock_delay_error(ENODEV, 2);
       before = ealsa_mock_polls();
       CHECK(drv->write_avail(h) == 0, "disconnected PCM advertised space");
       CHECK(drv->wait_writable(h, chunk) == 0, "disconnected PCM reported ready");
       CHECK(ealsa_mock_polls() == before, "polled after device loss");
-      ealsa_mock_delay_error(0);
+      ealsa_mock_delay_error(0, 0);
 
       /* A poll cut short by a signal is not a refusal. The device is
        * still full, so the write comes back short either way; what
