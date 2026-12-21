@@ -1292,6 +1292,13 @@ static void alsa_free(void *data)
    }
 }
 
+static INLINE size_t alsa_writable_bytes(const alsa_t *alsa, snd_pcm_uframes_t avail)
+{
+   if (avail >= alsa->stream_info.buffer_frames)
+      return alsa->stream_info.buffer_size;
+   return alsa_frames_to_bytes(avail, alsa->stream_info.frame_bits / 8);
+}
+
 static size_t alsa_write_avail(void *data)
 {
    alsa_t *alsa            = (alsa_t*)data;
@@ -1310,7 +1317,7 @@ static size_t alsa_write_avail(void *data)
    if (avail < 0)
       return 0;
 
-   return alsa_frames_to_bytes(avail, alsa->stream_info.frame_bits / 8);
+   return alsa_writable_bytes(alsa, avail);
 }
 
 static size_t alsa_buffer_size(void *data)
@@ -1377,7 +1384,7 @@ static size_t alsa_wait_writable(void *data, size_t len)
       if (avail < 0)
          return 0;
       if (avail >= want)
-         return alsa_frames_to_bytes(avail, alsa->stream_info.frame_bits / 8);
+         return alsa_writable_bytes(alsa, avail);
 
       if (snd_pcm_state(alsa->pcm) == SND_PCM_STATE_PREPARED)
       {

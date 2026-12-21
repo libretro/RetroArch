@@ -19,6 +19,7 @@
  * scripted. */
 
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -53,6 +54,7 @@ enum wrap_mode
    WRAP_PASSTHRU = 0,     /* forward everything to libasound */
    WRAP_DISCONNECTED,
    WRAP_INTERRUPTED_ONCE,
+   WRAP_EXCESS_ROOM,
    WRAP_STALL_RUNNING,    /* running, short of space, poll never signals */
    WRAP_PREPARED_DEAD,    /* prepared, no space, start "works", no drain */
    WRAP_PREPARED_RECOVER, /* prepared, no space, start underruns, recover
@@ -83,6 +85,8 @@ snd_pcm_sframes_t __wrap_snd_pcm_avail(snd_pcm_t *pcm)
    n_avail++;
    switch (wrap_mode)
    {
+      case WRAP_EXCESS_ROOM:
+         return LONG_MAX;
       case WRAP_DISCONNECTED:
          return -ENODEV;
       case WRAP_INTERRUPTED_ONCE:
@@ -366,6 +370,12 @@ int main(void)
          t1 - t0);
 
    CHECK(audio_alsa.underruns(ctx) == xruns, "empty wakes counted as underruns");
+
+   wrap_reset(WRAP_EXCESS_ROOM);
+   CHECK(audio_alsa.write_avail(ctx) == audio_alsa.buffer_size(ctx),
+         "write_avail exceeded negotiated capacity");
+   CHECK(audio_alsa.wait_writable(ctx, period_bytes) == audio_alsa.buffer_size(ctx),
+         "wait_writable exceeded negotiated capacity");
 
    wrap_reset(WRAP_DISCONNECTED);
    CHECK(audio_alsa.write_avail(ctx) == 0, "disconnected PCM advertised space");
