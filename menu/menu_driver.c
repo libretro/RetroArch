@@ -3126,6 +3126,7 @@ static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
          || b->enum_idx            != cbs->enum_idx
          || b->setting             != cbs->setting
          || (   cbs->enum_idx != MENU_ENUM_LABEL_PLAYLIST_ENTRY
+             && list->list[idx - 1].label != label
              && (   !list->list[idx - 1].label
                  || strcmp(list->list[idx - 1].label, label))))
       return false;
