@@ -75,6 +75,7 @@ static bool tiles_initialized, tiles_in_archive;
 static int64_t tiles_thumb_origin;
 static int tiles_list_bar_width, tiles_list_bar_margin;
 static int tiles_press_x;
+static unsigned tiles_new_touch_dims;
 static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
 static float tiles_pinch_span;
@@ -1973,8 +1974,13 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    /* Pointer dispatch precedes layout. A resize on the release frame
     * can leave old cells under new coordinates. Compare the UI layer,
     * since a software menu's pointer framebuffer may not resize. */
+   tiles_new_touch_dims = 0;
    if (tiles.grid && tiles.dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU))
    {
+      /* A release belongs to the old layout. A fresh touch belongs
+       * to the new one, whose cells are built later this frame. */
+      if (down && st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
+         tiles_new_touch_dims = video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
       tiles_press = -1;
       *result = 0;
       return true;
@@ -2214,6 +2220,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    unsigned i, header, unit, capacity, requests = 0;
    unsigned folders[2], folder_count = 0;
    bool attempted = false;
+   unsigned new_touch_dims = tiles_new_touch_dims;
    unsigned old_rows = tiles.rows;
    unsigned old_row = 0;
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
@@ -2224,6 +2231,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    const menu_search_terms_t *search;
    unsigned search_depth;
    bool search_button, keep_header_press, remote;
+   tiles_new_touch_dims = 0;
    blocked = blocked || fullscreen;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
@@ -2379,6 +2387,12 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    tiles.search_button = search_button;
    resized = tiles.grid && (dims != tiles.dims || unit != tiles.unit) && tiles_path == (uintptr_t)path
          && tiles.total == list->size && tiles.selected == st->selection_ptr;
+   if (dims != tiles.dims)
+   {
+      tiles_last_open.until = 0;
+      tiles.dragging_file = false;
+      tiles_press = -1;
+   }
    if (resized)
       old_row = (unsigned)((tiles.selected - tiles.start) / tiles.columns);
    /* List can enter or leave a folder while the grid is suspended. */
@@ -2776,6 +2790,16 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          gfx_thumbnail_request_poster(full,&tiles_art[slot],192,NULL,NULL);
          requests++;
       }
+   }
+   if (resized && new_touch_dims == dims && !st->input_state.select_inhibit &&
+         st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
+         (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+   {
+      unsigned pos = st->input_state.pointer.pos;
+      unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
+      int result = 0;
+      menu_tiles_pointer(VIDEO_POS_X(pos), VIDEO_POS_Y(pos), pd, true,
+            MENU_INPUT_GESTURE_NONE, &result);
    }
    menu_tiles_update_buttons(st, dims, settings);
    menu_tiles_publish();

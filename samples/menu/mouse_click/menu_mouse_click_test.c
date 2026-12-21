@@ -1614,6 +1614,26 @@ static void lane_tiles(const char *driver, const char *fixture)
    CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
          menu_tiles_grid_active() && !st->selection_ptr, "invalid pinch changed the grid");
 
+   /* A new contact can arrive before the first landscape layout. */
+   tiles_resize(VIDEO_SCALE_PACK(960, 720));
+   touch_at(-6000, -19000);
+   lift_touch();
+   CHECK(stack_depth() == depth + 1, "first landscape tap missed");
+   if (stack_depth() == depth + 1)
+      tiles_pad(settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
+   tiles_resize(VIDEO_SCALE_PACK(720, 960));
+   frames(3);
+   tiles_resize(VIDEO_SCALE_PACK(960, 720));
+   touch_at(-6000, 18000);
+   touch_at(-6000, 6000);
+   CHECK(menu_tiles_scroll_position() > 100, "first landscape drag missed");
+   lift_touch();
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   st->selection_ptr = 0;
+   tiles_resize(VIDEO_SCALE_PACK(720, 960));
+   frames(3);
+
    /* From Back, wrap left through View to Sort. Up from the first
     * sort option reaches density. Cancel returns to the same tile. */
    {
