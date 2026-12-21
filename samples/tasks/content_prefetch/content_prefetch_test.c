@@ -363,10 +363,19 @@ static void lane_multiple_files(void)
             (unsigned)deposits[0].size, (unsigned)deposits[1].size);
       CHECK(deposit_matches(0, 6u * 1024u * 1024u),
             "first file's bytes differ");
+      CHECK(deposit_matches(1, 5u * 1024u * 1024u),
+            "second file's bytes differ");
    }
    CHECK(progress_last == 100,
          "final progress across two files was %d, wanted 100",
          (int)progress_last);
+
+   /* Two ticks finish the first file. Cancel during the second. */
+   release_deposits();
+   run_prefetch(paths, 2, 3);
+   CHECK(done_called && !done_all_ok, "second transfer was not cancelled");
+   CHECK(deposit_count == 1 && deposit_matches(0, 6u * 1024u * 1024u),
+         "cancellation lost the completed file or deposited a partial file");
 
    if (failures == had)
       fprintf(stderr, "[pass] multiple-files lane\n");

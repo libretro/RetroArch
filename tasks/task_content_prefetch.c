@@ -46,17 +46,8 @@
 struct content_prefetch_item
 {
    const char *path;
-   size_t total;                       /* bytes this item will yield */
-   size_t done;                        /* bytes it has yielded       */
-   data_transfer_t *dt;
-   RFILE *file;                        /* plain-file source        */
-#ifdef HAVE_COMPRESSION
-   file_archive_entry_source_t *src;   /* archive-entry source     */
-#endif
    uint8_t *out;                       /* completed buffer, held   */
    size_t   out_len;                   /* until the task callback  */
-   uint8_t opened;
-   uint8_t finished;
 };
 
 struct content_prefetch_state
@@ -64,6 +55,14 @@ struct content_prefetch_state
    struct content_prefetch_item *items;
    size_t count;
    size_t cursor;                      /* one file at a time       */
+   /* Only the current file needs a reader. Earlier items retain
+    * their output until the pump delivers the batch in order. */
+   data_transfer_t *dt;
+   RFILE *file;                        /* plain-file source        */
+#ifdef HAVE_COMPRESSION
+   file_archive_entry_source_t *src;   /* archive-entry source     */
+#endif
+   size_t item_done;
    content_prefetch_deposit_t deposit;
    content_prefetch_done_t done;
    content_prefetch_progress_t progress_cb;
@@ -149,64 +148,61 @@ static int64_t content_prefetch_entry_read(void *ud, uint8_t *dst,
 }
 #endif
 
-static void content_prefetch_item_close(struct content_prefetch_item *it)
+static void content_prefetch_item_close(struct content_prefetch_state *st)
 {
-   if (it->dt)
+   if (st->dt)
    {
-      data_transfer_free(it->dt);
-      it->dt = NULL;
+      data_transfer_free(st->dt);
+      st->dt = NULL;
    }
-   if (it->file)
+   if (st->file)
    {
-      filestream_close(it->file);
-      it->file = NULL;
+      filestream_close(st->file);
+      st->file = NULL;
    }
 #ifdef HAVE_COMPRESSION
-   if (it->src)
+   if (st->src)
    {
-      file_archive_entry_source_close(it->src);
-      it->src = NULL;
+      file_archive_entry_source_close(st->src);
+      st->src = NULL;
    }
 #endif
 }
 
 /* Open the item's source lazily, on the tick that reaches it. */
-static bool content_prefetch_item_open(struct content_prefetch_item *it)
+static bool content_prefetch_item_open(struct content_prefetch_state *st)
 {
-   it->opened = 1;
+   const char *path = st->items[st->cursor].path;
+   /* Only items before cursor can reach deposit or cleanup. */
+   st->items[st->cursor].out = NULL;
+   st->item_done = 0;
 
 #ifdef HAVE_COMPRESSION
-   if (path_contains_compressed_file(it->path))
+   if (path_contains_compressed_file(path))
    {
       int64_t usize = 0;
-      if (!(it->src = file_archive_entry_source_open(it->path, &usize)))
+      if (!(st->src = file_archive_entry_source_open(path, &usize)))
          return false;                 /* 7z etc.: skip, not fail */
-      it->total = (usize > 0) ? (size_t)usize : 0;
       if (usize <= 0
-            || !(it->dt = data_transfer_open_source((size_t)usize,
-                  content_prefetch_entry_read, it->src)))
-      {
-         content_prefetch_item_close(it);
+            || !(st->dt = data_transfer_open_source((size_t)usize,
+                  content_prefetch_entry_read, st->src)))
          return false;
-      }
+      st->bytes_total += (size_t)usize;
       return true;
    }
 #endif
    {
-      int64_t sz = path_get_size(it->path);
+      int64_t sz = path_get_size(path);
       if (sz <= 0)
          return false;
-      it->total  = (size_t)sz;
-      if (!(it->file = filestream_open(it->path,
+      if (!(st->file = filestream_open(path,
             RETRO_VFS_FILE_ACCESS_READ,
             RETRO_VFS_FILE_ACCESS_HINT_NONE)))
          return false;
-      if (!(it->dt = data_transfer_open_source((size_t)sz,
-            content_prefetch_file_read, it->file)))
-      {
-         content_prefetch_item_close(it);
+      if (!(st->dt = data_transfer_open_source((size_t)sz,
+            content_prefetch_file_read, st->file)))
          return false;
-      }
+      st->bytes_total += (size_t)sz;
    }
    return true;
 }
@@ -237,48 +233,36 @@ static void content_prefetch_handler(retro_task_t *task)
 
    it = &st->items[st->cursor];
 
-   if (!it->opened)
+   if (!st->dt && !content_prefetch_item_open(st))
    {
-      if (content_prefetch_item_open(it))
-         st->bytes_total += it->total;
-      else
-      {
-         /* skipped: the load's ordinary read path covers it */
-         st->all_ok = 0;
-         it->finished = 1;
-         content_prefetch_item_close(it);
-         st->cursor++;
-         return;
-      }
+      /* The ordinary load covers a skipped or unopened item. */
+      st->all_ok = 0;
+      content_prefetch_item_close(st);
+      st->cursor++;
+      return;
    }
 
-   data_transfer_iterate(it->dt, CONTENT_PREFETCH_TICK_BYTES);
+   data_transfer_iterate(st->dt, CONTENT_PREFETCH_TICK_BYTES);
 
    {
       /* Charge the delta rather than the absolute, so the running
        * total stays right across several items. */
-      size_t avail = data_transfer_avail(it->dt);
-      if (avail > it->done)
+      size_t avail = data_transfer_avail(st->dt);
+      if (avail > st->item_done)
       {
-         st->bytes_done += avail - it->done;
-         it->done        = avail;
+         st->bytes_done += avail - st->item_done;
+         st->item_done   = avail;
       }
       content_prefetch_update_progress(task, st);
    }
 
-   if (data_transfer_failed(it->dt))
-   {
+   if (data_transfer_failed(st->dt))
       st->all_ok = 0;
-      it->finished = 1;
-      content_prefetch_item_close(it);
-      st->cursor++;
-      return;
-   }
-   if (data_transfer_complete(it->dt))
+   else if (data_transfer_complete(st->dt))
    {
       size_t len   = 0;
-      uint8_t *out = data_transfer_source_detach(it->dt, &len);
-      it->dt       = NULL;
+      uint8_t *out = data_transfer_source_detach(st->dt, &len);
+      st->dt       = NULL;
       if (out)
       {
          it->out     = out;
@@ -286,10 +270,12 @@ static void content_prefetch_handler(retro_task_t *task)
       }
       else
          st->all_ok = 0;
-      it->finished = 1;
-      content_prefetch_item_close(it);
-      st->cursor++;
    }
+   else
+      return;
+
+   content_prefetch_item_close(st);
+   st->cursor++;
 }
 
 /* Invoked by the task queue from task_queue_check(), on the thread
@@ -306,16 +292,14 @@ static void content_prefetch_task_callback(retro_task_t *task,
 
    if (!st)
       return;
-   for (i = 0; i < st->count; i++)
+   for (i = 0; i < st->cursor; i++)
    {
       struct content_prefetch_item *it = &st->items[i];
       if (it->out)
-      {
          st->deposit(st->ud, it->path, it->out, it->out_len);
-         it->out     = NULL;   /* ownership transferred */
-         it->out_len = 0;
-      }
    }
+   /* Every completed output now belongs to the recipient. */
+   st->cursor = 0;
    if (st->done)
       st->done(st->ud, st->all_ok ? true : false);
 }
@@ -327,11 +311,10 @@ static void content_prefetch_cleanup(retro_task_t *task)
    size_t i;
    if (!st)
       return;
-   for (i = 0; i < st->count; i++)
-   {
-      content_prefetch_item_close(&st->items[i]);
+   if (st->dt)
+      content_prefetch_item_close(st);
+   for (i = 0; i < st->cursor; i++)
       free(st->items[i].out);          /* not handed off, if any */
-   }
    free(st);
 }
 
@@ -369,7 +352,6 @@ static struct content_prefetch_state *content_prefetch_alloc(
 
    if (!(st = (struct content_prefetch_state*)malloc(total)))
       return NULL;
-   memset((char*)st + offset, 0, records - offset);
    st->items = (struct content_prefetch_item*)((char*)st + offset);
    st->count = count;
    dst       = (char*)st + records;
@@ -398,6 +380,11 @@ static bool content_prefetch_submit(struct content_prefetch_state *st,
    }
    /* -1 so the first real value - including a 0%% at the start of a
     * large read - is reported rather than matching the initial. */
+   st->dt          = NULL;
+   st->file        = NULL;
+#ifdef HAVE_COMPRESSION
+   st->src         = NULL;
+#endif
    st->cursor      = 0;
    st->bytes_total = 0;
    st->bytes_done  = 0;
@@ -453,7 +440,6 @@ bool task_push_content_prefetch_borrowed(const char *path,
       return false;
    if (!(load = (struct content_prefetch_layout*)malloc(sizeof(*load))))
       return false;
-   memset(&load->first, 0, sizeof(load->first));
    load->first.path  = path;
    load->state.items = &load->first;
    load->state.count = 1;
