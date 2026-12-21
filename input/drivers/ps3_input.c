@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef __PSL1GHT__
 #include <io/kb.h>
@@ -80,7 +81,8 @@ typedef struct ps3_input
    unsigned mice_connected;
 #endif
    KbInfo kbinfo;
-   KbData kbdata[PS3_MAX_KB_PORT_NUM];
+   KbData kbdata[PS3_MAX_KB_PORT_NUM][2];
+   uint8_t kb_bank[PS3_MAX_KB_PORT_NUM];
 #ifdef HAVE_LIGHTGUN
    cameraType type;
    cameraReadInfo camread;
@@ -480,7 +482,7 @@ static void ps3_read_gem(ps3_input_t *ps3)
 static void ps3_input_poll(void *data)
 {
    unsigned i, j;
-   KbData last_kbdata[PS3_MAX_KB_PORT_NUM];
+   unsigned changed_ports = 0;
 #ifdef HAVE_MOUSE
    mouseInfo mouse_info;
 #endif
@@ -498,53 +500,59 @@ static void ps3_input_poll(void *data)
    }
 
    /* Read every port before dispatch so callbacks see one poll's state.
-    * Only the previous key codes are needed for edge detection. */
+    * Keep the previous report intact until the next read succeeds. */
    for (i = 0; i < PS3_MAX_KB_PORT_NUM; i++)
    {
-      KbData *keys = &ps3->kbdata[i];
-      if (!ps3->kbinfo.status[i])
+      unsigned bank = ps3->kb_bank[i];
+      const KbData *previous = &ps3->kbdata[i][bank];
+      KbData *keys = &ps3->kbdata[i][bank ^ 1];
+
+      if (!ps3->kbinfo.status[i] || ioKbRead(i, keys) != 0)
          continue;
-
-      last_kbdata[i].nb_keycode = keys->nb_keycode;
-      if (keys->nb_keycode > 0)
-         memcpy(last_kbdata[i].keycode, keys->keycode,
-               keys->nb_keycode * sizeof(keys->keycode[0]));
-
-      ioKbRead(i, keys);
       if ((unsigned)keys->nb_keycode >
             sizeof(keys->keycode) / sizeof(keys->keycode[0]))
          keys->nb_keycode = 0;
+
+      /* Publish modifier-only changes even when no key edges follow. */
+      ps3->kb_bank[i] = bank ^ 1;
+      if (keys->nb_keycode != previous->nb_keycode ||
+            (keys->nb_keycode && memcmp(keys->keycode, previous->keycode,
+               keys->nb_keycode * sizeof(keys->keycode[0])) != 0))
+         changed_ports |= 1U << i;
    }
 
    for (i = 0; i < PS3_MAX_KB_PORT_NUM; i++)
    {
-      /* Set keyboard modifier based on shift,ctrl and alt state */
-      uint16_t mod          = 0;
+      const KbData *keys;
+      const KbData *previous;
+      uint16_t mod = 0;
 
-      if (!ps3->kbinfo.status[i])
+      if (!(changed_ports & (1U << i)))
          continue;
 
-      if (     ps3->kbdata[i].mkey._KbMkeyU._KbMkeyS.l_alt 
-            || ps3->kbdata[i].mkey._KbMkeyU._KbMkeyS.r_alt)
+      keys     = &ps3->kbdata[i][ps3->kb_bank[i]];
+      previous = &ps3->kbdata[i][ps3->kb_bank[i] ^ 1];
+      if (     keys->mkey._KbMkeyU._KbMkeyS.l_alt
+            || keys->mkey._KbMkeyU._KbMkeyS.r_alt)
          mod |= RETROKMOD_ALT;
-      if (     ps3->kbdata[i].mkey._KbMkeyU._KbMkeyS.l_ctrl 
-            || ps3->kbdata[i].mkey._KbMkeyU._KbMkeyS.r_ctrl)
+      if (     keys->mkey._KbMkeyU._KbMkeyS.l_ctrl
+            || keys->mkey._KbMkeyU._KbMkeyS.r_ctrl)
          mod |= RETROKMOD_CTRL;
-      if (     ps3->kbdata[i].mkey._KbMkeyU._KbMkeyS.l_shift
-            || ps3->kbdata[i].mkey._KbMkeyU._KbMkeyS.r_shift)
+      if (     keys->mkey._KbMkeyU._KbMkeyS.l_shift
+            || keys->mkey._KbMkeyU._KbMkeyS.r_shift)
          mod |= RETROKMOD_SHIFT;
 
       /* TODO/FIXME: Windows keys.  */
 
-      for (j = 0; j < last_kbdata[i].nb_keycode; j++)
+      for (j = 0; j < previous->nb_keycode; j++)
       {
          unsigned k;
-         int code            = last_kbdata[i].keycode[j];
+         int code            = previous->keycode[j];
          int newly_depressed = 1;
 
-         for (k = 0; k < (unsigned)ps3->kbdata[i].nb_keycode; k++)
+         for (k = 0; k < (unsigned)keys->nb_keycode; k++)
          {
-            if (ps3->kbdata[i].keycode[k] == code)
+            if (keys->keycode[k] == code)
             {
                newly_depressed = 0;
                break;
@@ -558,15 +566,15 @@ static void ps3_input_poll(void *data)
          }
       }
 
-      for (j = 0; j < ps3->kbdata[i].nb_keycode; j++)
+      for (j = 0; j < keys->nb_keycode; j++)
       {
          unsigned k;
-         int code          = ps3->kbdata[i].keycode[j];
+         int code          = keys->keycode[j];
          int newly_pressed = 1;
 
-         for (k = 0; k < (unsigned)last_kbdata[i].nb_keycode; k++)
+         for (k = 0; k < (unsigned)previous->nb_keycode; k++)
          {
-            if (last_kbdata[i].keycode[k] == code)
+            if (previous->keycode[k] == code)
             {
                newly_pressed = 0;
                break;
@@ -611,7 +619,7 @@ static bool ps3_keyboard_port_input_pressed(
          for (j = 0; j < PS3_MAX_KB_PORT_NUM; j++)
          {
             if (ps3->kbinfo.status[j] 
-                  && (ps3->kbdata[j].mkey._KbMkeyU.mkeys & (1 << i)))
+                  && (ps3->kbdata[j][ps3->kb_bank[j]].mkey._KbMkeyU.mkeys & (1 << i)))
                return true;
          }
          return false;
@@ -624,9 +632,10 @@ static bool ps3_keyboard_port_input_pressed(
       {
          if (ps3->kbinfo.status[i])
          {
-            for (j = 0; j < ps3->kbdata[i].nb_keycode; j++)
+            const KbData *keys = &ps3->kbdata[i][ps3->kb_bank[i]];
+            for (j = 0; j < keys->nb_keycode; j++)
             {
-               if (ps3->kbdata[i].keycode[j] == code)
+               if (keys->keycode[j] == code)
                   return true;
             }
          }
