@@ -196,7 +196,8 @@ public:
    void abandonPending();
    bool isSupportedImage(const QString path) const;
    QString getPlaylistThumbnailsDir(const QString playlistName, const QString type) const;
-   QString getThumbnailPath(const PlaylistEntry &entry, QString type) const;
+   void getThumbnailPaths(const PlaylistEntry &entry, const char *const *types,
+         QString *paths, size_t count) const;
    /* Where an image dropped for @entry is saved. */
    QString getThumbnailSavePath(const PlaylistEntry &entry, const QString type) const;
 
@@ -239,7 +240,6 @@ private:
    /* Per row, at m_thumbnailType: a lookup stats up to about twenty
     * files, too many for every paint. */
    mutable QHash<int, QString> m_thumbnailPaths;
-   QString getThumbnailPath(const QModelIndex &index, QString type) const;
    QString getCurrentTypeThumbnailPath(const QModelIndex &index) const;
 };
 

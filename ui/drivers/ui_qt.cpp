@@ -2253,8 +2253,9 @@ void MainWindow::onFileSystemDirLoaded(const QString &path)
 
 void MainWindow::onThumbnailsChanged(const QString &playlistPath)
 {
-   int i;
+   size_t i;
    PlaylistEntry entry;
+   QString paths[4];
    /* All Playlists shows rows of every playlist */
    if (     !currentPlaylistIsAll()
          && (   playlistPath.isEmpty()
@@ -2271,13 +2272,10 @@ void MainWindow::onThumbnailsChanged(const QString &playlistPath)
    entry = getCurrentContentEntry();
    if (entry.path.isEmpty())
       return;
-   for (i = 0; i < 4; i++)
-   {
-      QString path = m_playlistModel->getThumbnailPath(
-            entry, qt_thumbnail_subdirs[i]);
-      if (path != m_sidebarPending[i])
-         showSidebarImage(i, path, m_sidebarAcceptDrop);
-   }
+   m_playlistModel->getThumbnailPaths(entry, qt_thumbnail_subdirs, paths, ARRAY_SIZE(paths));
+   for (i = 0; i < ARRAY_SIZE(paths); i++)
+      if (paths[i] != m_sidebarPending[i])
+         showSidebarImage(i, paths[i], m_sidebarAcceptDrop);
 }
 
 /* workaround for columns being resized */
@@ -4595,9 +4593,10 @@ void MainWindow::onCurrentItemChanged(const PlaylistEntry &entry)
             && !currentPlaylistIsSpecial())
          acceptDrop = true;
 
-      for (i = 0; i < 4; i++)
-         showSidebarImage((int)i, m_playlistModel->getThumbnailPath(
-               entry, qt_thumbnail_subdirs[i]), acceptDrop);
+      QString paths[4];
+      m_playlistModel->getThumbnailPaths(entry, qt_thumbnail_subdirs, paths, ARRAY_SIZE(paths));
+      for (i = 0; i < ARRAY_SIZE(paths); i++)
+         showSidebarImage((int)i, paths[i], acceptDrop);
    }
    setCoreActions();
 }

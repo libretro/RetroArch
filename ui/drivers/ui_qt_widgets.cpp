@@ -10429,12 +10429,6 @@ void PlaylistModel::setThumbnailSize(int size)
    m_pendingRows.clear();
 }
 
-QString PlaylistModel::getThumbnailPath(const QModelIndex &index,
-      QString type) const
-{
-   return getThumbnailPath(m_contents.at(index.row()), type);
-}
-
 /* Thumbnail layout, name sanitising and extension probing live in the
  * companion core; these are the Qt string wrappers. */
 QString PlaylistModel::getPlaylistThumbnailsDir(
@@ -10470,23 +10464,25 @@ QString PlaylistModel::getThumbnailSavePath(const PlaylistEntry &entry,
    return QString::fromUtf8(path);
 }
 
-QString PlaylistModel::getThumbnailPath(const PlaylistEntry &entry, QString type) const
+void PlaylistModel::getThumbnailPaths(const PlaylistEntry &entry,
+      const char *const *types, QString *paths, size_t count) const
 {
-   char path[PATH_MAX_LENGTH];
-   QByteArray dbArray    = entry.thumbnailSystem.toUtf8();
-   QByteArray typeArray  = type.toUtf8();
-   QByteArray labelArray = entry.labelNoExt.toUtf8();
-   QByteArray pathArray  = entry.path.toUtf8();
-
-   companion_core_thumbnail_path(ui_companion_qt_core(),
-         dbArray.constData(), typeArray.constData(), labelArray.constData(),
-         pathArray.constData(), path, sizeof(path));
-   return QString::fromUtf8(path);
+   const QByteArray db = entry.thumbnailSystem.toUtf8();
+   const QByteArray label = entry.labelNoExt.toUtf8();
+   const QByteArray content = entry.path.toUtf8();
+   for (size_t i = 0; i < count; i++)
+   {
+      char path[PATH_MAX_LENGTH];
+      companion_core_thumbnail_path(ui_companion_qt_core(), db.constData(),
+            types[i], label.constData(), content.constData(), path, sizeof(path));
+      paths[i] = QString::fromUtf8(path);
+   }
 }
 
 QString PlaylistModel::getCurrentTypeThumbnailPath(const QModelIndex &index) const
 {
    QString path;
+   const char *type = NULL;
    QHash<int, QString>::const_iterator it =
       m_thumbnailPaths.constFind(index.row());
 
@@ -10496,21 +10492,23 @@ QString PlaylistModel::getCurrentTypeThumbnailPath(const QModelIndex &index) con
    switch (m_thumbnailType)
    {
       case THUMBNAIL_TYPE_BOXART:
-         path = getThumbnailPath(index, THUMBNAIL_BOXART);
+         type = THUMBNAIL_BOXART;
          break;
       case THUMBNAIL_TYPE_SCREENSHOT:
-         path = getThumbnailPath(index, THUMBNAIL_SCREENSHOT);
+         type = THUMBNAIL_SCREENSHOT;
          break;
       case THUMBNAIL_TYPE_TITLE_SCREEN:
-         path = getThumbnailPath(index, THUMBNAIL_TITLE);
+         type = THUMBNAIL_TITLE;
          break;
       case THUMBNAIL_TYPE_LOGO:
-         path = getThumbnailPath(index, THUMBNAIL_LOGO);
+         type = THUMBNAIL_LOGO;
          break;
       default:
          break;
    }
 
+   if (type)
+      getThumbnailPaths(m_contents.at(index.row()), &type, &path, 1);
    m_thumbnailPaths.insert(index.row(), path);
    return path;
 }
