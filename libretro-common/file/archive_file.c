@@ -22,6 +22,7 @@
 
 #include <retro_posix_source.h>
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,6 +47,44 @@ struct archive_member_query
    bool found;
    const char *member;
 };
+
+/* Listing accepts a leading dot and historically compares against a
+ * 255-byte dotted name. Extraction matches the whole, undotted token. */
+static bool file_archive_matches_ext(const char *filter, const char *ext,
+      bool listing)
+{
+   size_t len = strlen(ext);
+   while (*filter)
+   {
+      const char *token = filter;
+      size_t size = strcspn(token, "|");
+      size_t i;
+      filter += size;
+      if (*filter)
+         filter++;
+      if (listing && size && *token == '.')
+      {
+         token++;
+         if (--size != (len > 253 ? 253 : len))
+            continue;
+      }
+      else if (!size || size != len)
+         continue;
+      for (i = 0; i < size; i++)
+      {
+         unsigned char a = (unsigned char)token[i];
+         unsigned char b = (unsigned char)ext[i];
+         if (a == b)
+            continue;
+         if (listing ? tolower(a) != tolower(b)
+               : ((a ^ b) != 32 || (a | 32) < 'a' || (a | 32) > 'z'))
+            break;
+      }
+      if (i == size)
+         return true;
+   }
+   return false;
+}
 
 static int file_archive_get_file_list_cb(
       const char *path,
@@ -74,28 +113,11 @@ static int file_archive_get_file_list_cb(
       if (path[_len - 1] == '/' || path[_len - 1] == '\\')
          return 1;
 
-      /* The extension list is split once per walk by the caller and
-       * carried in userdata->ext - the same field, with the same
-       * meaning, that file_archive_extract_cb already reads.  It used
-       * to be split here instead, which meant one
-       * string_list_initialize / string_split_noalloc /
-       * string_list_deinitialize cycle per archive member: a pair of
-       * heap allocations per entry, for a list that cannot change
-       * during the walk.
-       *
-       * Gate the extension test on the split list but keep the
-       * directory skip above gated on valid_exts, so that a split
-       * which failed to allocate still skips directories and still
-       * falls through to append rather than rejecting everything -
-       * exactly what the old inline code did on that path. */
-      if (userdata->ext)
       {
-         const char *file_ext = path_get_extension(path);
-
-         if (!file_ext)
+         const char *ext = path_get_extension(path);
+         if (!ext)
             return 1;
-
-         if (!string_list_find_elem_prefix(userdata->ext, ".", file_ext))
+         if (!file_archive_matches_ext(valid_exts, ext, true))
             return -1;  /* keep iterating */
       }
    }
@@ -112,7 +134,7 @@ static int file_archive_extract_cb(const char *name, const char *valid_exts,
    const char *ext                   = path_get_extension(name);
 
    /* Extract first file that matches our list. */
-   if (ext && string_list_find_elem(userdata->ext, ext))
+   if (ext && file_archive_matches_ext(valid_exts, ext, false))
    {
       char new_path[PATH_MAX_LENGTH];
       const char *delim;
@@ -597,13 +619,13 @@ bool file_archive_extract_file(
       char *s, size_t len)
 {
    struct archive_extract_userdata userdata;
-   struct string_list *list                 = string_split(valid_exts, "|");
+   bool ok;
 
    userdata.archive_path[0]                 = '\0';
    userdata.current_file_path[0]            = '\0';
    userdata.first_extracted_file_path       = NULL;
    userdata.extraction_directory            = extraction_directory;
-   userdata.ext                             = list;
+   userdata.ext                             = NULL;
    userdata.list                            = NULL;
    userdata.found_file                      = false;
    userdata.list_only                       = false;
@@ -612,30 +634,12 @@ bool file_archive_extract_file(
    userdata.transfer                        = NULL;
    userdata.dec                             = NULL;
 
-   if (     list
-         && file_archive_walk(archive_path, valid_exts,
-            file_archive_extract_cb, &userdata)
-         && userdata.found_file
-      )
-   {
-      if (    userdata.first_extracted_file_path 
-          && *userdata.first_extracted_file_path)
-         strlcpy(s, userdata.first_extracted_file_path, len);
-      /* The success path used to return here without freeing either
-       * the split extension list or the path strdup'd by
-       * file_archive_extract_cb, so every archive load through this
-       * function leaked both.  Only the failure path below cleaned
-       * up.  Fall through to the shared cleanup instead. */
-      free(userdata.first_extracted_file_path);
-      string_list_free(list);
-      return true;
-   }
-
-   if (userdata.first_extracted_file_path)
-      free(userdata.first_extracted_file_path);
-   if (list)
-      string_list_free(list);
-   return false;
+   ok = valid_exts && file_archive_walk(archive_path, valid_exts,
+         file_archive_extract_cb, &userdata) && userdata.found_file;
+   if (ok && !string_is_empty(userdata.first_extracted_file_path))
+      strlcpy(s, userdata.first_extracted_file_path, len);
+   free(userdata.first_extracted_file_path);
+   return ok;
 }
 
 /* Warning: 'list' must zero initialised before
@@ -646,7 +650,6 @@ bool file_archive_get_file_list_noalloc(struct string_list *list,
       const char *valid_exts)
 {
    struct archive_extract_userdata userdata;
-   bool ret;
 
    if (!list || !string_list_initialize(list))
       return false;
@@ -655,10 +658,7 @@ bool file_archive_get_file_list_noalloc(struct string_list *list,
    userdata.current_file_path[0]            = '\0';
    userdata.first_extracted_file_path       = NULL;
    userdata.extraction_directory            = NULL;
-   /* Split the extension list once for the whole walk rather than once
-    * per archive member; the listing callback reads it from here. */
-   userdata.ext                             = valid_exts
-      ? string_split(valid_exts, "|") : NULL;
+   userdata.ext                             = NULL;
    userdata.list                            = list;
    userdata.found_file                      = false;
    userdata.list_only                       = true;
@@ -667,13 +667,8 @@ bool file_archive_get_file_list_noalloc(struct string_list *list,
    userdata.transfer                        = NULL;
    userdata.dec                             = NULL;
 
-   ret = file_archive_walk(path, valid_exts,
-            file_archive_get_file_list_cb, &userdata);
-
-   if (userdata.ext)
-      string_list_free(userdata.ext);
-
-   return ret;
+   return file_archive_walk(path, valid_exts,
+         file_archive_get_file_list_cb, &userdata);
 }
 
 /**
@@ -691,9 +686,7 @@ struct string_list *file_archive_get_file_list(const char *path,
    userdata.current_file_path[0]            = '\0';
    userdata.first_extracted_file_path       = NULL;
    userdata.extraction_directory            = NULL;
-   /* Split once for the whole walk; see the twin above. */
-   userdata.ext                             = valid_exts
-      ? string_split(valid_exts, "|") : NULL;
+   userdata.ext                             = NULL;
    userdata.list                            = string_list_new();
    userdata.found_file                      = false;
    userdata.list_only                       = true;
@@ -703,21 +696,13 @@ struct string_list *file_archive_get_file_list(const char *path,
    userdata.dec                             = NULL;
 
    if (!userdata.list)
-   {
-      if (userdata.ext)
-         string_list_free(userdata.ext);
       return NULL;
-   }
    if (!file_archive_walk(path, valid_exts,
          file_archive_get_file_list_cb, &userdata))
    {
-      if (userdata.ext)
-         string_list_free(userdata.ext);
       string_list_free(userdata.list);
       return NULL;
    }
-   if (userdata.ext)
-      string_list_free(userdata.ext);
    return userdata.list;
 }
 
