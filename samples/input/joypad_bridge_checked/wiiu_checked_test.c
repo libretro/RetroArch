@@ -13,6 +13,9 @@
 
 #include "bridge_view.h"
 
+bool gx2_overlay_uses_gamepad(void) { return false; }
+void gx2_overlay_gamepad_connected(bool connected) { (void)connected; }
+
 /* The slots: the GamePad, a Wiimote, a HID pad, and one with nothing */
 #define SLOT_WPAD 0
 #define SLOT_KPAD 1
