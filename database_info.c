@@ -22,17 +22,13 @@
 #include <compat/posix_string.h>
 #include <retro_endianness.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
-#include <lists/dir_list.h>
 #include <string/stdstring.h>
 #include <streams/interface_stream.h>
 
 #include "libretro-db/libretrodb.h"
 #include "libretro-db/rmsgpack.h"
 
-#include "core_info.h"
 #include "database_info.h"
-#include "manual_content_scan.h"
 
 int database_info_build_query_enum(char *s, size_t len,
       enum database_query_type type,
@@ -783,133 +779,6 @@ static int database_cursor_open(libretrodb_t *db,
 
    return 0;
 }
-
-/* Types 'cue' and 'gdi' are prioritized */
-static bool type_is_prioritized(const char *path)
-{
-   const char *ext = path_get_extension(path);
-   if (ext)
-   {
-      char e0, e1, e2;
-
-      /* ext[1] and ext[2] were read before anything established the
-       * string was that long, and path_get_extension() returns a
-       * pointer to the terminator for a path with no extension - a
-       * three byte read past the end of the string, on every element
-       * of the qsort() comparator below. */
-      if (!ext[0] || !ext[1] || !ext[2] || ext[3] != '\0')
-         return false;
-
-      e0 = ext[0] | 0x20;
-      e1 = ext[1] | 0x20;
-      e2 = ext[2] | 0x20;
-
-      return (e0 == 'c' && e1 == 'u' && e2 == 'e')
-          || (e0 == 'g' && e1 == 'd' && e2 == 'i');
-   }
-   return false;
-}
-
-static int dir_entry_compare(const void *left, const void *right)
-{
-   const struct string_list_elem *le = (const struct string_list_elem*)left;
-   const struct string_list_elem *re = (const struct string_list_elem*)right;
-   bool                            l = type_is_prioritized(le->data);
-   bool                            r = type_is_prioritized(re->data);
-
-   return (int) r - (int) l;
-}
-
-database_info_handle_t *database_info_dir_init(const char *dir,
-      enum database_type type, char *file_exts,
-      bool show_hidden_files, bool recursive, bool include_archive,
-      struct string_list **content_list)
-{
-   core_info_list_t *core_info_list = NULL;
-   struct string_list       *list   = NULL;
-   database_info_handle_t     *db   = (database_info_handle_t*)
-      malloc(sizeof(*db));
-
-   if (!db)
-      return NULL;
-
-   /* File list will include all supported files, 
-    * unless extension list is given */
-   if (!file_exts || !*file_exts)
-      core_info_get_list(&core_info_list);
-
-   if (!(list = dir_list_new(dir, core_info_list ? core_info_list->all_ext : file_exts,
-         false, show_hidden_files,
-         include_archive, recursive)))
-   {
-      free(db);
-      return NULL;
-   }
-
-   /* dir list prioritize */
-   qsort(list->elems, list->size, sizeof(*list->elems), dir_entry_compare);
-
-   db->status             = DATABASE_STATUS_ITERATE;
-   db->type               = type;
-   *content_list          = list;
-
-   return db;
-}
-
-database_info_handle_t *database_info_dir_init_from_list(
-      enum database_type type, struct string_list *list)
-{
-   database_info_handle_t *db = (database_info_handle_t*)
-      malloc(sizeof(*db));
-
-   if (!db)
-      return NULL;
-
-   /* dir list prioritize - same cue/gdi ordering as
-    * database_info_dir_init() */
-   qsort(list->elems, list->size, sizeof(*list->elems),
-         dir_entry_compare);
-
-   db->status = DATABASE_STATUS_ITERATE;
-   db->type   = type;
-
-   return db;
-}
-
-database_info_handle_t *database_info_file_init(const char *path,
-      enum database_type type, retro_task_t *task, struct string_list **content_list)
-{
-   union string_list_elem_attr attr;
-   struct string_list        *list  = NULL;
-   database_info_handle_t      *db  = (database_info_handle_t*)
-      malloc(sizeof(*db));
-
-   if (!db)
-      return NULL;
-
-   if (!(list = string_list_new()))
-   {
-      free(db);
-      return NULL;
-   }
-
-   attr.i                 = 0;
-   string_list_append(list, path, attr);
-
-   db->status             = DATABASE_STATUS_ITERATE;
-   db->type               = type;
-   *content_list          = list;
-
-   return db;
-}
-
-void database_info_free(database_info_handle_t *db)
-{
-/*   if (db)
-      string_list_free(db->list);*/
-}
-
-
 
 /* ------------------------------------------------------------------
  * CRC index

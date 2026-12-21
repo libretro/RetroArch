@@ -293,7 +293,7 @@ SCAN_TEST_WRAPS := -Wl,--wrap=libretrodb_open -Wl,--wrap=task_queue_park \
 	-Wl,--wrap=database_info_list_new_crc \
 	-Wl,--wrap=database_info_list_lookup_crc \
 	-Wl,--wrap=database_info_index_job_new \
-	-Wl,--wrap=database_info_dir_init_from_list \
+	-Wl,--wrap=manual_content_scan_sort_disc_first \
 	-Wl,--wrap=database_info_index_job_step \
 	-Wl,--wrap=task_nbio_slice_within_budget \
 	-Wl,--wrap=fill_pathname_join_delim \

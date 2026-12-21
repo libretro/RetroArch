@@ -342,25 +342,6 @@ bool database_info_list_reorder_step(database_info_list_t *list,
 void database_info_list_reorder_abort(database_info_list_t *list,
       database_info_reorder_t *r);
 
-database_info_handle_t *database_info_dir_init(const char *dir,
-      enum database_type type, char* file_exts,
-      bool show_hidden_files, bool recursive, bool include_archive, 
-      struct string_list **content_list);
-
-/* As database_info_dir_init(), but over a content list the caller has
- * already built (e.g. incrementally via dir_list_iter_step() so the
- * walk could be spread across task gathers).  Applies the same
- * cue/gdi-prioritising sort the directory variant applies and borrows
- * @list without taking ownership.  Returns NULL only on allocation
- * failure. */
-database_info_handle_t *database_info_dir_init_from_list(
-      enum database_type type, struct string_list *list);
-
-database_info_handle_t *database_info_file_init(const char *path,
-      enum database_type type, retro_task_t *task, struct string_list **content_list);
-
-void database_info_free(database_info_handle_t *handle);
-
 int database_info_build_query_enum(
       char *query, size_t len, enum database_query_type type, const char *path);
 

@@ -471,6 +471,8 @@ bool manual_content_scan_dat_path_is_valid(const char *path,
 struct string_list *manual_content_scan_get_content_list(
       manual_content_scan_task_config_t *task_config);
 
+void manual_content_scan_sort_disc_first(struct string_list *list);
+
 /* Resumable counterpart of
  * manual_content_scan_get_content_list(): creates
  * @*list and, when the content dir is a directory, a

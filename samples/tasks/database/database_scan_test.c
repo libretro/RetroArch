@@ -463,12 +463,9 @@ static bool               content_sorted;
 static const char *const *share_paths;
 static size_t             share_count;
 
-database_info_handle_t *__real_database_info_dir_init_from_list(
-      enum database_type type, struct string_list *list);
-database_info_handle_t *__wrap_database_info_dir_init_from_list(
-      enum database_type type, struct string_list *list)
+void __real_manual_content_scan_sort_disc_first(struct string_list *list);
+void __wrap_manual_content_scan_sort_disc_first(struct string_list *list)
 {
-   database_info_handle_t *db;
    size_t                  i;
 
    for (i = 0; share_paths && list && i < share_count; i++)
@@ -478,11 +475,10 @@ database_info_handle_t *__wrap_database_info_dir_init_from_list(
       attr.i = 0;
       string_list_append(list, share_paths[i], attr);
    }
-   db = __real_database_info_dir_init_from_list(type, list);
+   __real_manual_content_scan_sort_disc_first(list);
 
-   if (db && content_sorted)
+   if (content_sorted)
       dir_list_sort(list, false);
-   return db;
 }
 
 static int failures = 0;

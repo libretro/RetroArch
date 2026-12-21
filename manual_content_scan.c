@@ -2242,6 +2242,48 @@ bool manual_content_scan_content_list_iter_new(
    return true;
 }
 
+/* Types 'cue' and 'gdi' are prioritized */
+static bool manual_scan_disc_descriptor(const char *path)
+{
+   const char *ext = path_get_extension(path);
+   if (ext)
+   {
+      char e0, e1, e2;
+
+      /* ext[1] and ext[2] were read before anything established the
+       * string was that long, and path_get_extension() returns a
+       * pointer to the terminator for a path with no extension - a
+       * three byte read past the end of the string, on every element
+       * of the qsort() comparator below. */
+      if (!ext[0] || !ext[1] || !ext[2] || ext[3] != '\0')
+         return false;
+
+      e0 = ext[0] | 0x20;
+      e1 = ext[1] | 0x20;
+      e2 = ext[2] | 0x20;
+
+      return (e0 == 'c' && e1 == 'u' && e2 == 'e')
+          || (e0 == 'g' && e1 == 'd' && e2 == 'i');
+   }
+   return false;
+}
+
+static int manual_scan_compare_disc_priority(const void *left, const void *right)
+{
+   const struct string_list_elem *le = (const struct string_list_elem*)left;
+   const struct string_list_elem *re = (const struct string_list_elem*)right;
+   bool                            l = manual_scan_disc_descriptor(le->data);
+   bool                            r = manual_scan_disc_descriptor(re->data);
+
+   return (int) r - (int) l;
+}
+
+void manual_content_scan_sort_disc_first(struct string_list *list)
+{
+   qsort(list->elems, list->size, sizeof(*list->elems),
+         manual_scan_compare_disc_priority);
+}
+
 struct string_list *manual_content_scan_get_content_list(
       manual_content_scan_task_config_t *task_config)
 {

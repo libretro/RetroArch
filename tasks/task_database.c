@@ -663,7 +663,7 @@ typedef struct manual_scan_handle
    char *playlist_directory;
 #ifdef HAVE_LIBRETRODB
    char *content_database_path;
-   database_info_handle_t *handle;
+   database_info_handle_t handle;
 #ifdef SCAN_HAVE_READERS
    scan_readers_t *readers;
 #endif
@@ -2266,7 +2266,7 @@ static void scan_readers_stop(manual_scan_handle_t *manual_scan)
 
 /* Free slots take the eligible files of the window ahead, in list
  * order.  None while the scan is on a cue or gdi: those sort first
- * (database_info_dir_init_from_list()), and each prunes its tracks
+ * (manual_content_scan_sort_disc_first()), and each prunes its tracks
  * when the scan reaches it. */
 static void scan_readers_fill(manual_scan_handle_t *manual_scan)
 {
@@ -5711,8 +5711,6 @@ static void free_manual_content_scan_handle(manual_scan_handle_t *manual_scan)
       manual_scan->content_database_path = NULL;
       if (manual_scan->state.buf)
          free(manual_scan->state.buf);
-      if (manual_scan->handle)
-         free(manual_scan->handle);
    }
 #endif
 
@@ -6001,11 +5999,6 @@ static bool manual_scan_begin_setup(retro_task_t *task,
 
       if (manual_scan->flags & DB_HANDLE_FLAG_IS_DIRECTORY)
       {
-         /* Start the incremental walk.  Extension derivation
-          * matches database_info_dir_init(): all supported core
-          * extensions unless an explicit list is given.  The
-          * cue/gdi-prioritising sort follows on completion in
-          * database_info_dir_init_from_list(). */
          core_info_list_t *core_info_list = NULL;
          char *file_exts                  =
                manual_scan->task_config->file_exts;
@@ -6034,12 +6027,14 @@ static bool manual_scan_begin_setup(retro_task_t *task,
       }
       else
       {
-         if (!(manual_scan->handle = database_info_file_init(
-               manual_scan->task_config->content_dir,
-               DATABASE_TYPE_ITERATE,
-               task, &manual_scan->content_list)))
+         union string_list_elem_attr attr = {0};
+         manual_scan->content_list = string_list_new();
+         if (!manual_scan->content_list ||
+               !string_list_append(manual_scan->content_list,
+                     manual_scan->task_config->content_dir, attr))
             return true;
-         manual_scan->handle->status = DATABASE_STATUS_ITERATE_START;
+         manual_scan->handle.type   = DATABASE_TYPE_ITERATE;
+         manual_scan->handle.status = DATABASE_STATUS_ITERATE_START;
       }
 
       if (dbstate && !dbstate->list)
@@ -6227,7 +6222,7 @@ static bool manual_scan_begin_dir_list(retro_task_t *task,
    if (is_db_scan)
    {
       if (  (manual_scan->flags & DB_HANDLE_FLAG_IS_DIRECTORY)
-          && !manual_scan->handle)
+          && manual_scan->handle.status == DATABASE_STATUS_NONE)
       {
          if (  !manual_scan->content_list
              || manual_scan->content_list->size < 1)
@@ -6239,11 +6234,9 @@ static bool manual_scan_begin_dir_list(retro_task_t *task,
             return true;
          }
 
-         /* cue, gdi prioritization in sorting */
-         if (!(manual_scan->handle = database_info_dir_init_from_list(
-               DATABASE_TYPE_ITERATE, manual_scan->content_list)))
-            return true;
-         manual_scan->handle->status = DATABASE_STATUS_ITERATE_START;
+         manual_content_scan_sort_disc_first(manual_scan->content_list);
+         manual_scan->handle.type   = DATABASE_TYPE_ITERATE;
+         manual_scan->handle.status = DATABASE_STATUS_ITERATE_START;
       }
    }
    else
@@ -6730,7 +6723,7 @@ static enum scan_step task_manual_scan_iterate_step(retro_task_t *task,
       manual_scan_handle_t *manual_scan, nbio_budget_t *b)
 {
 #ifdef HAVE_LIBRETRODB
-   database_info_handle_t  *dbinfo  = manual_scan->handle;
+   database_info_handle_t  *dbinfo  = &manual_scan->handle;
    database_state_handle_t *dbstate = &manual_scan->state;
 #else
    (void)b;
