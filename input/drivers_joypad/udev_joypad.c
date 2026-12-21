@@ -135,7 +135,6 @@ struct udev_joypad
    float sensor_data[SENSOR_AXES]; /* indexed by RETRO_SENSOR_* ID */
    bool sensor_accel_enabled;
    bool sensor_gyro_enabled;
-   bool sensor_watched;
    bool sensor_has_accel; /* sensor node has ABS_X/Y/Z or ABS_RX/RY/RZ */
    bool sensor_has_gyro;  /* sensor node has ABS_RX/RY/RZ */
    bool sensor_accel_on_rxyz_codes; /* wiimote: accel is reported on ABS_RX/RY/RZ instead of ABS_X/Y/Z. */
@@ -144,7 +143,6 @@ struct udev_joypad
     * have: read from the pad's hidraw node into the axes from
     * pressure_axis on. */
    bool pressure;
-   bool pressure_watched;
    bool usb;
    uint8_t pressure_axis;
    int pressure_fd;
@@ -156,7 +154,6 @@ struct udev_joypad
    int32_t touch_min[2];
    int32_t touch_span[2];
    uint8_t touch_slot;
-   bool touch_watched;
 };
 
 struct joypad_udev_entry
@@ -175,6 +172,9 @@ static struct udev_joypad udev_pads[MAX_USERS];
 static uint32_t udev_pads_active;
 /* Active pads the event set could not take */
 static uint32_t udev_pads_unwatched;
+static uint32_t udev_touch_unwatched;
+static uint32_t udev_pressure_unwatched;
+static uint32_t udev_sensor_unwatched;
 #if defined(__linux__)
 /* Main nodes use the slot index, the monitor uses MAX_USERS,
  * then touch, pressure and sensor nodes each have a range in slot order. */
@@ -218,7 +218,9 @@ static void udev_pad_unwatch(unsigned p)
    if (udev_joypad_ep >= 0 && udev_pads[p].fd >= 0)
       epoll_ctl(udev_joypad_ep, EPOLL_CTL_DEL, udev_pads[p].fd, &event);
 #endif
-   udev_pads_unwatched &= ~(1u << p);
+   udev_pads_unwatched     &= ~(1u << p);
+   udev_pressure_unwatched &= ~(1u << p);
+   udev_sensor_unwatched   &= ~(1u << p);
 }
 
 /* Rumble is written off the frontend's thread.
@@ -1070,8 +1072,8 @@ static void udev_touch_set_fd(unsigned p, int fd)
 {
    udev_pads[p].touch_fd = fd;
 #if defined(__linux__)
-   udev_pads[p].touch_watched = udev_joypad_ep >= 0
-         && udev_joypad_watch(fd, UDEV_TOUCH_BASE + p);
+   if (udev_joypad_ep >= 0 && !udev_joypad_watch(fd, UDEV_TOUCH_BASE + p))
+      udev_touch_unwatched |= 1u << p;
 #endif
 }
 
@@ -1108,7 +1110,7 @@ static void udev_close_touch_node(struct udev_joypad *pad)
    if (pad->touch_fd >= 0)
       close(pad->touch_fd);
    pad->touch_fd        = -1;
-   pad->touch_watched   = false;
+   udev_touch_unwatched &= ~(1u << (pad - udev_pads));
    pad->touch_device    = 0;
    pad->view.touchpad   = false;
    pad->view.touch_down = 0;
@@ -1136,8 +1138,8 @@ static void udev_pressure_attach(unsigned p, int fd, unsigned *axes)
 {
    struct udev_joypad *pad = &udev_pads[p];
 #if defined(__linux__)
-   pad->pressure_watched = udev_joypad_ep >= 0
-         && udev_joypad_watch(fd, UDEV_PRESSURE_BASE + p);
+   if (udev_joypad_ep >= 0 && !udev_joypad_watch(fd, UDEV_PRESSURE_BASE + p))
+      udev_pressure_unwatched |= 1u << p;
 #endif
    pad->pressure      = true;
    pad->pressure_fd   = fd;
@@ -1178,7 +1180,7 @@ static void udev_pressure_read(struct udev_joypad *pad)
    {
       close(pad->pressure_fd);
       pad->pressure = false;
-      pad->pressure_watched = false;
+      udev_pressure_unwatched &= ~(1u << (pad - udev_pads));
       for (n = 0; n < UDEV_DS3_PRESSURES; n++)
          udev_joypad_store_axis(pad, pad->pressure_axis + n, 0);
    }
@@ -1563,7 +1565,7 @@ static void udev_hotplug_member(struct udev_device *dev, const char *devnode,
             close(pad->sensor_fd);
             pad->sensor_fd = -1;
             pad->sensor_device        = 0;
-            pad->sensor_watched       = false;
+            udev_sensor_unwatched &= ~(1u << i);
             pad->sensor_accel_enabled = false;
             pad->sensor_gyro_enabled  = false;
             pad->sensor_has_accel     = false;
@@ -1743,7 +1745,11 @@ static void udev_joypad_poll(void)
       ready = udev_pads_unwatched;
       n     = epoll_wait(udev_joypad_ep, events, UDEV_EPOLL_CAPACITY, 0);
       if (n >= 0)
-         touch_ready = pressure_ready = sensor_ready = 0;
+      {
+         touch_ready    = udev_touch_unwatched;
+         pressure_ready = udev_pressure_unwatched;
+         sensor_ready   = udev_sensor_unwatched;
+      }
       for (i = 0; i < n; i++)
       {
          if (events[i].data.u32 < MAX_USERS)
@@ -1773,7 +1779,8 @@ static void udev_joypad_poll(void)
    }
 
    /* Hotplug may have replaced the set of active pads. */
-   for (active = udev_pads_active; active; active &= active - 1)
+   active = udev_pads_active & (ready | touch_ready | pressure_ready | sensor_ready);
+   for (; active; active &= active - 1)
    {
       int i;
       ssize_t _len;
@@ -1819,10 +1826,10 @@ static void udev_joypad_poll(void)
          }
       }
 
-      if (pad->pressure && (!pad->pressure_watched || (pressure_ready & (1u << p))))
+      if ((pressure_ready & (1u << p)) && pad->pressure)
          udev_pressure_read(pad);
 
-      if (pad->touch_fd >= 0 && (!pad->touch_watched || (touch_ready & (1u << p))))
+      if ((touch_ready & (1u << p)) && pad->touch_fd >= 0)
       {
          ssize_t tlen;
          while ((tlen = read(pad->touch_fd, events, sizeof(events))) > 0)
@@ -1835,9 +1842,9 @@ static void udev_joypad_poll(void)
       }
 
       /* Read sensor events from sibling IMU node */
-      if (  pad->sensor_fd >= 0
-         && (pad->sensor_accel_enabled || pad->sensor_gyro_enabled)
-         && (!pad->sensor_watched || (sensor_ready & (1u << p))))
+      if (     (sensor_ready & (1u << p))
+            && pad->sensor_fd >= 0
+            && (pad->sensor_accel_enabled || pad->sensor_gyro_enabled))
       {
          ssize_t slen;
          while ((slen = read(pad->sensor_fd, events, sizeof(events))) > 0)
@@ -2095,14 +2102,15 @@ static bool udev_joypad_set_sensor_state(unsigned port,
    {
       if (pad->sensor_accel_enabled || pad->sensor_gyro_enabled)
       {
-         if (!was_enabled)
-            pad->sensor_watched = udev_joypad_watch(pad->sensor_fd,
-                  UDEV_SENSOR_BASE + port);
+         if (!was_enabled && !udev_joypad_watch(pad->sensor_fd,
+                  UDEV_SENSOR_BASE + port))
+            udev_sensor_unwatched |= 1u << port;
       }
-      else if (pad->sensor_watched)
+      else if (was_enabled)
       {
-         epoll_ctl(udev_joypad_ep, EPOLL_CTL_DEL, pad->sensor_fd, NULL);
-         pad->sensor_watched = false;
+         if (!(udev_sensor_unwatched & (1u << port)))
+            epoll_ctl(udev_joypad_ep, EPOLL_CTL_DEL, pad->sensor_fd, NULL);
+         udev_sensor_unwatched &= ~(1u << port);
       }
    }
 #endif
