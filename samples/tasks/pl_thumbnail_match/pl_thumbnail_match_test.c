@@ -26,6 +26,7 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <retro_miscellaneous.h>
+#include <retro_timers.h>
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 
@@ -1134,7 +1135,14 @@ static unsigned run(retro_time_t step)
       task_queue_check();
       ticks++;
       idle = queue_busy() ? 0 : idle + 1;
-      if (!task_queue_is_threaded() && resolve_queued())
+      if (task_queue_is_threaded())
+      {
+         /* A tight poll can exhaust the check budget before a worker
+          * finishes even a small folder on a mounted filesystem. */
+         if (!idle && !(ticks % 64))
+            retro_sleep(1);
+      }
+      else if (resolve_queued())
          resolve_seen = true;
    }
    return ticks;
@@ -3579,7 +3587,10 @@ static void measure_item(retro_task_t *task, retro_time_t took)
       moves   += sort_delta(m->results,
             m->results ? &m->results->sort : NULL,
             &last_results, &last_results_moved);
-   if (index_moves)
+   /* An ordered directory can finish both index sorts in the
+    * comparison-only pass. Count its steps without charging moves. */
+   if (index_moves || (m->index && m->index->scratch
+            && !m->index->work.sort.width && m->index->work.sort.i))
       index_items++;
    if (t1_moves)
       t1_items++;
