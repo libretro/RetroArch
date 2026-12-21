@@ -478,11 +478,21 @@ static void dinput_hid_dev_cache_build(struct dinput_enum_job *job,
          hid = (dinput_hid_dev_cache_entry_t*)raw_devs;
       else
       {
-         if (num_raw_devs > (size_t)-1 / sizeof(*hid))
-            goto done;
-         if (!(hid = (dinput_hid_dev_cache_entry_t*)
-                  malloc(num_raw_devs * sizeof(*hid))))
-            goto done;
+         /* The raw list also includes keyboards and mice. Only HID
+          * devices need space in the separate cache. */
+         unsigned hid_count = 0;
+         for (i = 0; i < num_raw_devs; i++)
+            if (raw_devs[i].dwType == RIM_TYPEHID)
+               hid_count++;
+
+         if (hid_count > DINPUT_LOCAL_DEVICES)
+         {
+            if (hid_count > (size_t)-1 / sizeof(*hid))
+               goto done;
+            if (!(hid = (dinput_hid_dev_cache_entry_t*)
+                     malloc(hid_count * sizeof(*hid))))
+               goto done;
+         }
       }
    }
 
