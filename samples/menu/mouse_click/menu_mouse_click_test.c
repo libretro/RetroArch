@@ -1628,6 +1628,20 @@ static void lane_tiles(const char *driver, const char *fixture)
    CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
          stack_depth() == depth && !st->selection_ptr, "pinch moved or opened an entry");
 
+   /* Keep swiping with a second thumb resting on the display.
+    * The growing distance between fingers must not change density. */
+   touch_at(-5000, 20000);
+   touch_at(-5000, 5000);
+   CHECK(menu_tiles_scroll_position() > 0, "swipe before second contact did not scroll");
+   tiles_pair(-5000, 5000, 5000, 5000);
+   tiles_pair(-5000, -18000, 5000, 5000);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
+         stack_depth() == depth, "second thumb turned a swipe into zoom");
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   st->selection_ptr = 0;
+   frames(3);
+
    /* Extra fingers cancel the gesture. Replacing a contact while
     * one remains down must not restart zoom on the same touch. */
    tiles_pair(-5000, 0, 5000, 0);
@@ -1853,7 +1867,13 @@ static void lane_tiles(const char *driver, const char *fixture)
          touch_at(-11000, -6 * 65535 / (i & 1 ? 2400 : 1080));
          CHECK(abs((int)(menu_tiles_scroll_position() - released) - 6) <= 1,
                "caught rotation drag %u lost precision", i);
-         lift_touch();
+         released = menu_tiles_scroll_position();
+         tiles_pair(-11000, 0, 11000, 0);
+         tiles_pair(4000, 0, 11000, 0);
+         tiles_pair_lift();
+         CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_AUTO &&
+               menu_tiles_scroll_position() == released && stack_depth() == depth,
+               "second contact moved or zoomed caught glide %u", i);
       }
    }
 

@@ -1069,9 +1069,10 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    }
    /* The first contact may have left its original control. Consume
     * the pair before cancellation clears the press or file drag.
-    * Empty grid space still accepts a pinch. */
+    * Empty grid space accepts a pinch until the first contact starts
+    * scrolling or catches a glide. */
    if (!tiles.grid || tiles.sort.open || !w || !h ||
-         (tiles_press < -1 && tiles_press != MENU_TILES_EMPTY_PRESS) ||
+         (tiles_press < -1 && (tiles_press != MENU_TILES_EMPTY_PRESS || tiles_scrolled)) ||
          tiles.dragging_file || (tiles_press >= 0 && tiles_file_armed) ||
          tiles.dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU) ||
          x1 < 0 || x2 < 0 || y1 >= h || y2 >= h ||
