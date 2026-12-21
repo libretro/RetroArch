@@ -3899,8 +3899,14 @@ static void transport_scheduler_cases(void)
          tail = retro_atomic_load_relaxed_size(&st->pipe_ring.tail);
          scripted_threaded.wait_writable = short_device_wait;
          short_no_room = true;
+         AUDIO_FLAGS_SET(st, AUDIO_FLAG_NONBLOCK);
+         tracked_retry_event = &st->pipe_data;
+         retry_parks = 0;
          CHECK(audio_driver_callback() && retro_atomic_load_relaxed_size(&st->pipe_ring.tail) == tail,
                "scheduler consumed source without device room");
+         CHECK(retry_parks == 1, "transport spun with queued source and no device room");
+         tracked_retry_event = NULL;
+         AUDIO_FLAGS_CLEAR(st, AUDIO_FLAG_NONBLOCK);
          short_no_room = false;
          scripted_threaded.write = short_device_write;
          short_zero = true; short_fail = false;

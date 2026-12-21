@@ -12394,9 +12394,16 @@ static bool audio_driver_pipeline_transport_discard(size_t frames)
    return audio_driver_transport_discard(frames, true);
 }
 
+enum audio_transport_pass_result
+{
+   AUDIO_TRANSPORT_NO_PROGRESS,
+   AUDIO_TRANSPORT_NO_ROOM,
+   AUDIO_TRANSPORT_PROGRESS
+};
+
 static bool audio_driver_pipeline_transport_run(struct audio_pipeline_stretch *stage,
       uint32_t *serial, size_t input_budget, size_t output_budget,
-      bool finishing, bool *complete, bool *progress)
+      bool finishing, bool *complete, enum audio_transport_pass_result *result)
 {
    int snap;
    double ratio;
@@ -12407,7 +12414,7 @@ static bool audio_driver_pipeline_transport_run(struct audio_pipeline_stretch *s
 #endif
    audio_driver_state_t *audio_st = &audio_driver_st;
    const audio_driver_t *audio    = audio_st->current_audio;
-   *progress = false;
+   *result = AUDIO_TRANSPORT_NO_PROGRESS;
    if (!stage || !serial || !complete || !audio_st->pipe_threaded
          || !audio || !audio->wait_writable || !audio_st->context_audio_data)
       return false;
@@ -12428,7 +12435,7 @@ static bool audio_driver_pipeline_transport_run(struct audio_pipeline_stretch *s
    if (audio_st->pipe_pending_bytes)
    {
       audio_driver_pipeline_retry(audio_st);
-      *progress = true;
+      *result = AUDIO_TRANSPORT_PROGRESS;
       return true;
    }
    /* WSOLA owns duration only when pitch preservation is selected. A
@@ -12463,7 +12470,10 @@ static bool audio_driver_pipeline_transport_run(struct audio_pipeline_stretch *s
    if (!output_budget) return true;
    if (!audio->wait_writable(audio_st->context_audio_data,
             audio_driver_output_bound(ratio, output_budget) * frame_bytes))
+   {
+      *result = AUDIO_TRANSPORT_NO_ROOM;
       return true;
+   }
    if (finishing)
    {
       if (!audio_pipeline_stretch_finish(stage, output_budget, &block, complete))
@@ -12484,12 +12494,13 @@ static bool audio_driver_pipeline_transport_run(struct audio_pipeline_stretch *s
       audio_driver_pipeline_render(audio_st, audio_st->pipe_float
             ? (const void*)audio_menu_silence_float : (const void*)audio_menu_silence_int16, output_budget,
             AUDIO_LAYOUT_STEREO, snap);
-      *progress = true;
+      *result = AUDIO_TRANSPORT_PROGRESS;
       return true;
    }
 #endif
    released = block.input_used;
-   *progress = released || block.frames;
+   if (released || block.frames)
+      *result = AUDIO_TRANSPORT_PROGRESS;
    if (block.frames)
    {
       audio_driver_pipeline_render(audio_st, block.data, block.frames,
@@ -12508,9 +12519,9 @@ bool audio_driver_pipeline_transport_step(struct audio_pipeline_stretch *stage,
       uint32_t *serial, size_t input_budget, size_t output_budget,
       bool finishing, bool *complete)
 {
-   bool progress;
+   enum audio_transport_pass_result result;
    return audio_driver_pipeline_transport_run(stage, serial, input_budget,
-         output_budget, finishing, complete, &progress);
+         output_budget, finishing, complete, &result);
 }
 
 static bool audio_driver_transport_wait(audio_driver_state_t *st, size_t need,
@@ -12559,7 +12570,8 @@ static bool audio_driver_transport_wait(audio_driver_state_t *st, size_t need,
 
 static void audio_driver_transport_consume(audio_driver_state_t *st)
 {
-   bool complete, progress;
+   enum audio_transport_pass_result result;
+   bool complete;
    const audio_driver_t *audio = st->current_audio;
    size_t input_budget         = st->pipe_pass_frames;
    size_t held = retro_spsc_read_avail(&st->pipe_ring) / st->pipe_frame_bytes;
@@ -12581,7 +12593,7 @@ static void audio_driver_transport_consume(audio_driver_state_t *st)
             st->pipe_underruns_seen = audio->underruns(st->context_audio_data);
          audio_driver_pipeline_transport_run(st->pipe_transport,
                &st->pipe_transport_serial, 0, st->pipe_pass_frames,
-               false, &complete, &progress);
+               false, &complete, &result);
          return;
       }
    }
@@ -12695,10 +12707,12 @@ static void audio_driver_transport_consume(audio_driver_state_t *st)
    }
    if (!audio_driver_pipeline_transport_run(st->pipe_transport,
             &st->pipe_transport_serial, input_budget,
-            st->pipe_pass_frames, false, &complete, &progress))
+            st->pipe_pass_frames, false, &complete, &result))
       return;
    /* Drain retained synthesis before sleeping for more source. */
-   if (!progress && !st->pipe_pending_bytes)
+   if (result == AUDIO_TRANSPORT_NO_ROOM && (AUDIO_FLAGS_GET(st) & AUDIO_FLAG_NONBLOCK))
+      audio_driver_pipeline_wait_for_room(st);
+   else if (result != AUDIO_TRANSPORT_PROGRESS && !st->pipe_pending_bytes)
       audio_driver_transport_wait(st, st->pipe_frame_bytes, 1);
 }
 
