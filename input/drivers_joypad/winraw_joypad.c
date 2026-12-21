@@ -1527,7 +1527,8 @@ static void winraw_joypad_init_values(winraw_joypad_joypad_data_t *pad,
       free(buffer);
 }
 
-static bool winraw_joypad_add_device(HANDLE hDevice)
+static bool winraw_joypad_add_device_internal(HANDLE hDevice,
+      bool *xinput_scanned)
 {
    int slot;
    unsigned t;
@@ -1588,13 +1589,18 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
          device_path[0] = '\0';
    }
 
-   /* XInput's to read, not raw input's: XInput's pads are looked at
-    * again, this one among them. */
+   /* The first XInput interface discovers all users. Keep that point
+    * in the startup walk so mixed controllers retain their slot order. */
    if (win_pad_owner(winraw_joypad_xinput_own
             ? WIN_PAD_DRV_WINRAW_XINPUT : WIN_PAD_DRV_WINRAW,
             device_path, true, false) == WIN_PAD_VIEW_XINPUT)
    {
-      winraw_joypad_xinput_rescan();
+      if (!xinput_scanned || !*xinput_scanned)
+      {
+         winraw_joypad_xinput_rescan();
+         if (xinput_scanned)
+            *xinput_scanned = true;
+      }
       return false;
    }
 
@@ -1842,6 +1848,11 @@ static bool winraw_joypad_add_device(HANDLE hDevice)
          caps.FeatureReportByteLength);
 
    return true;
+}
+
+static bool winraw_joypad_add_device(HANDLE hDevice)
+{
+   return winraw_joypad_add_device_internal(hDevice, NULL);
 }
 
 static void winraw_joypad_remove_device(HANDLE hDevice)
@@ -2493,24 +2504,26 @@ static bool winraw_joypad_register_devices(void)
 }
 
 /* Enumerate devices already connected at init time */
-static void winraw_joypad_enumerate_devices(void)
+static bool winraw_joypad_enumerate_devices(void)
 {
+   bool xinput_scanned = false;
    RAWINPUTDEVICELIST local_raw[32];
    UINT i, num_devices;
    RAWINPUTDEVICELIST *dev_list = win_raw_device_list_read(local_raw,
          ARRAY_SIZE(local_raw), &num_devices);
 
    if (!dev_list)
-      return;
+      return false;
 
    for (i = 0; i < num_devices; i++)
    {
       if (dev_list[i].dwType == RIM_TYPEHID)
-         winraw_joypad_add_device(dev_list[i].hDevice);
+         winraw_joypad_add_device_internal(dev_list[i].hDevice, &xinput_scanned);
    }
 
    if (dev_list != local_raw)
       free(dev_list);
+   return xinput_scanned;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2552,8 +2565,8 @@ static void *winraw_joypad_joypad_init(void *data)
    if (winraw_joypad_xinput_own)
       winraw_joypad_xinput_load();
 
-   winraw_joypad_enumerate_devices();
-   winraw_joypad_xinput_rescan();
+   if (!winraw_joypad_enumerate_devices())
+      winraw_joypad_xinput_rescan();
    winraw_joypad_initialised = true;
 
    RARCH_LOG("[RawInput Joypad] Initialised, %u device(s) found.\n",
