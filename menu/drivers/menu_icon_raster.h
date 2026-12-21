@@ -247,13 +247,13 @@ static void ozone_icon_segment(uint32_t *p, double x, double y,
    ozone_icon_box(p,u,v,radius,radius,radius,radius,false);
 }
 
-static void ozone_icon_stroke(uint32_t *p, double x, double y,
+static INLINE void ozone_icon_stroke(uint32_t *p, double x, double y,
       double u, double v, double radius)
 {
    ozone_icon_segment(p,x,y,u,v,radius,true);
 }
 
-static void ozone_icon_outline(uint32_t *p, const ozone_point_t *v,
+static INLINE void ozone_icon_outline(uint32_t *p, const ozone_point_t *v,
       unsigned count, double radius)
 {
    unsigned i, j;
@@ -264,7 +264,7 @@ static void ozone_icon_outline(uint32_t *p, const ozone_point_t *v,
 
 /* Sample a cubic contour directly in design space. Adjacent segments
  * share their endpoints, including the closing edge. */
-static void ozone_icon_contour(uint32_t *p, const ozone_point_t *path,
+static INLINE void ozone_icon_contour(uint32_t *p, const ozone_point_t *path,
       unsigned segments, bool mirror, bool erase)
 {
    ozone_point_t v[96];
