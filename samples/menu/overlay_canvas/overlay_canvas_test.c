@@ -28,10 +28,12 @@ static float center_y = 0.5f;
 static float radius = 0.1f;
 static unsigned begins, ends, draws;
 static bool suspended;
+static unsigned control_count = 1;
+static float large_radius[3] = {0.10f, 0.10f, 0.10f};
 
 float overlay_editor_aspect(void) { return 600.0f / 367.0f; }
-unsigned overlay_editor_count(void) { return 1; }
-const char *overlay_editor_art(unsigned i) { return "@shape/ring"; }
+unsigned overlay_editor_count(void) { return control_count; }
+const char *overlay_editor_art(unsigned i) { static const char *names[] = {"@shape/ring", "@shape/dpad_up", "@shape/hotkey_menu"}; return names[i]; }
 unsigned overlay_editor_group_parent(unsigned i) { return i; }
 
 bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
@@ -39,8 +41,9 @@ bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
 {
    *x = center_x;
    *y = center_y;
-   *w = *h = radius;
-   return i == 0;
+   *w = control_count == 1 ? radius : large_radius[i];
+   *h = control_count == 1 ? radius : 0.14f;
+   return i < control_count;
 }
 
 bool overlay_editor_hitbox(unsigned i, float *x, float *y, float *w, float *h)
@@ -48,7 +51,7 @@ bool overlay_editor_hitbox(unsigned i, float *x, float *y, float *w, float *h)
    *x = center_x;
    *y = center_y;
    *w = *h = 0.1f;
-   return i == 0;
+   return i < control_count;
 }
 
 bool overlay_editor_place(unsigned i, float x, float y)
@@ -60,7 +63,10 @@ bool overlay_editor_place(unsigned i, float x, float y)
 
 bool overlay_editor_resize(unsigned i, float w, float h)
 {
-   radius = w;
+   if (control_count == 1)
+      radius = w;
+   else
+      large_radius[i] = w;
    return true;
 }
 
@@ -254,6 +260,45 @@ int main(void)
    assert(!suspended && !overlay_canvas.selection);
    assert(!overlay_canvas_try_draw(NULL, dims, paint, label, NULL));
    overlay_canvas_free();
+   {
+      unsigned widths[3], heights[3], i, pass, tick;
+      dims = VIDEO_SCALE_PACK(3840,2160);
+      selected = 0;
+      control_count = 3;
+      menu_overlay_canvas_open(&selected);
+      for (pass = 0; pass < 3; pass++)
+      {
+         for (tick = 0; tick < 9; tick++)
+            point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+         for (i = 0; i < 3; i++)
+         {
+            point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+            frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+            assert(frame->selected == i);
+            assert(frame->controls[i].software);
+            widths[i] = frame->controls[i].software->width;
+            heights[i] = frame->controls[i].software->height;
+            assert(widths[i] >= 600 && heights[i] >= 500);
+            point(&menu, dims, 0, 0, false, MENU_ACTION_OK);
+         }
+         frame = (const struct canvas_frame*)retro_triple_buffer_front(&canvas_exchange);
+         for (i = 0; i < 3; i++)
+         {
+            assert(frame->controls[i].software);
+            assert(frame->controls[i].software->width == widths[i]);
+            assert(frame->controls[i].software->height == heights[i]);
+         }
+         if (!pass)
+         {
+            assert(overlay_editor_resize(1, 0.14f, 0.14f));
+            overlay_canvas.bank->geometry_revision++;
+         }
+         else
+            assert(widths[1] > widths[0]);
+      }
+      point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+      overlay_canvas_free();
+   }
    puts("PASS overlay canvas input, preview, animation and teardown");
    return 0;
 }
