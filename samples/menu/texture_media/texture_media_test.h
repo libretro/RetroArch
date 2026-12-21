@@ -1950,10 +1950,15 @@ int main(int argc,char **argv)
          gfx_media_controls_t *controls = &viewer->media.controls;
          if (controls->target.image && controls->layout.button_count)
          {
-            gfx_media_rect_t button = controls->layout.buttons[0];
+            unsigned bars = config_get_ptr()->uints.media_player_statusbars;
+            gfx_media_rect_t button;
+            config_get_ptr()->uints.media_player_statusbars = 1;
             menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
             menu_st->input_state.pointer.flags = 0;
             render(menu_st);
+            CHECK("image Shaders button is visible", !controls->statusbars_hidden
+                  && controls->target.shaders);
+            button = controls->layout.buttons[controls->layout.button_count - 1];
             materialui_pointer_down(viewer, button.x + button.w / 2,
                   button.y + button.h / 2, 0, NULL, NULL, 0);
             CHECK("image toolbar captures a press", controls->held);
@@ -1995,6 +2000,7 @@ int main(int argc,char **argv)
             test_release(viewer, button.x, controls->layout.panel.y - 10);
             CHECK("a picture tap after a toolbar drag closes the viewer",
                   !test_showing(viewer));
+            config_get_ptr()->uints.media_player_statusbars = bars;
             test_action(viewer, MENU_ACTION_OK);
             render(menu_st);
          }
