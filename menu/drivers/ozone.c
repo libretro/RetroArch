@@ -8001,13 +8001,13 @@ border_iterate:
          }
       }
 
-      if (entry_selected && !old_list && !cursor_in_sidebar && menu_setting_has_diagram(e))
+      if ((entry_selected || menu_shader_slider(e)) && !old_list && !cursor_in_sidebar && menu_setting_has_diagram(e))
       {
          unsigned gap = ozone->dimensions.entry_icon_padding;
          unsigned columns = menu_setting_has_fixed_diagram(e) ? 6 : 9;
          unsigned w = MIN(entry_width / 5, ozone->fonts.entries_label.glyph_width * columns);
          const char *meter_sample = menu_setting_meter_sample(e->enum_idx);
-         const char *measure = meter_sample ? meter_sample : e->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
+         const char *measure = menu_shader_slider(e) ? "-00.00" : meter_sample ? meter_sample : e->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN
                ? "100%" : menu_setting_is_overlay_position(e->enum_idx)
                ? "-0.000" : menu_setting_is_runahead_count(e->enum_idx)
                ? "12" : menu_setting_needs_five_chars(e->enum_idx)
@@ -8405,7 +8405,7 @@ border_iterate:
                (int)((float)y + scroll_y + button_height * 0.5f),
                diagram_width, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
                MENU_METER_LINE);
-      else if (!old_list && (entry_selected || menu_picker_channel(e))
+      else if (!old_list && (entry_selected || menu_picker_channel(e) || menu_shader_slider(e))
             && !menu_setting_has_fixed_diagram(e) && menu_setting_has_scale(e)
             && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
       {

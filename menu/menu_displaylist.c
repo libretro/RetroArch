@@ -3915,11 +3915,11 @@ static VIDEO_NOINLINE void menu_displaylist_reserve_float_range(
 }
 
 static VIDEO_NOINLINE char *menu_displaylist_lend_float(char fallback[16],
-      float value)
+      float value, bool shader)
 {
    menu_displaylist_lend_cursor_t *cursor = &menu_displaylist_setting_lend;
    char *row = menu_displaylist_lend_room(cursor, fallback, 16);
-   int len   = snprintf(row, 16, "%.2f", value);
+   int len   = snprintf(row, 16, shader ? menu_shader_value_format(value) : "%.2f", value);
    /* snprintf reports the requested length, even after truncation. */
    if (len < 0)
    {
@@ -17489,7 +17489,7 @@ static unsigned menu_displaylist_build_shader_parameter(
    unsigned count                       = 0;
    bool     single_value;
    float    max                         = 0.0f;
-   float    half_step                   = 0.0f;
+   float    closest                     = 0.0f;
    unsigned i                           = 0;
    unsigned checked                     = 0;
    bool     checked_found               = false;
@@ -17499,9 +17499,9 @@ static unsigned menu_displaylist_build_shader_parameter(
 
    video_shader_driver_get_current_shader(&shader_info);
 
-   param = &shader_info.data->parameters[offset];
-   if (!param)
+   if (!shader_info.data || offset >= shader_info.data->num_parameters)
       return 0;
+   param = &shader_info.data->parameters[offset];
 
    /* Rows' text and labels are written to the lent region, not
     * strdup()ed per row; both callers cleared the list first */
@@ -17511,18 +17511,17 @@ static unsigned menu_displaylist_build_shader_parameter(
 
    current_value               = param->minimum;
    max                         = param->maximum;
-   half_step                   = param->step * 0.5f;
-   single_value                = half_step <= 0.0f;
+   single_value                = !(param->step > 0.0f);
    original_value              = video_shader_param_get(param);
    if (!single_value)
       menu_displaylist_reserve_float_range(list, current_value,
             max + 0.0001f, param->step, true);
 
    /* A non-advancing step offers only the minimum, at index zero. */
-   for (i = 0; single_value || current_value < max + 0.0001f; i++)
+   for (i = 0; single_value || current_value <= max; i++)
    {
       char val_s[16], val_d[16];
-      char *row_s = menu_displaylist_lend_float(val_s, current_value);
+      char *row_s = menu_displaylist_lend_float(val_s, current_value, true);
       const char *row_d;
       float next_value;
       row_d = menu_displaylist_lend_int(val_d + sizeof(val_d), i);
@@ -17530,17 +17529,21 @@ static unsigned menu_displaylist_build_shader_parameter(
       if (menu_entries_append(list, row_s, row_d, MENU_ENUM_LABEL_NO_ITEMS,
                setting_type, i, entry_type, NULL))
       {
-         if (!checked_found && (single_value ||
-               fabs(current_value - original_value) < half_step))
+         float distance = fabsf(current_value - original_value);
+         if (!checked_found || distance < closest)
          {
+            closest       = distance;
             checked       = count;
             checked_found = true;
          }
          count++;
       }
 
-      /* A positive step may also round away at this magnitude. */
-      next_value = current_value + param->step;
+      /* Match the slider grid without accumulating float error.
+       * Include the upper stop even for a partial last step. */
+      next_value = MIN(max, param->minimum + (i + 1) * param->step);
+      if (max - next_value < param->step * 0.0001f)
+         next_value = max;
       if (single_value || next_value <= current_value)
          break;
       current_value = next_value;
@@ -21645,7 +21648,7 @@ static bool menu_displaylist_ctl_internal(
                                     }
                                  }
                                  else
-                                    row = menu_displaylist_lend_float(val_s, i);
+                                    row = menu_displaylist_lend_float(val_s, i, false);
 
                                  if (menu_entries_append_option(info->list, row, val_d_row,
                                           setting_type, 0, 0, selected))

@@ -3179,7 +3179,7 @@ static size_t pix16_setting_indicator(pix16_t *pix, int left, int right,
       }
       return 2;
    }
-   if (!selected && !menu_picker_channel(entry))
+   if (!selected && !menu_picker_channel(entry) && !menu_shader_slider(entry))
       return 0;
    if (menu_setting_has_fixed_diagram(entry))
    {

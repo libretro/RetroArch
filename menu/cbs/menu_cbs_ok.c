@@ -888,7 +888,7 @@ int generic_action_ok_displaylist_push(
          dl_type            = DISPLAYLIST_GENERIC;
          break;
       case ACTION_OK_DL_DROPDOWN_BOX_LIST_SHADER_PARAMETER:
-         info.type          = (unsigned)(MENU_SETTINGS_SHADER_PARAMETER_0 + idx);
+         info.type          = type;
          info.directory_ptr = idx;
          info_path          = path;
          info_label         = MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PARAMETER_STR;
@@ -8740,11 +8740,11 @@ static int action_ok_push_dropdown_item_video_shader_param_generic(const char *p
 
    video_shader_driver_get_current_shader(&shader_info);
 
-   if (shader)
-      param_menu = &shader->parameters [entry_idx - offset];
-
-   if (!shader_info.data || !param_menu)
+   if (!shader || !shader_info.data || entry_idx < offset
+         || entry_idx - offset >= shader->num_parameters
+         || entry_idx - offset >= shader_info.data->num_parameters)
       return -1;
+   param_menu = &shader->parameters[entry_idx - offset];
 
    /* Clamp against the live parameter's stable range, then submit
     * through the driver-level setter (see menu_cbs_right.c). */
@@ -9714,16 +9714,22 @@ static int action_ok_remappings_port_list(const char *path,
 static int action_ok_shader_parameter_dropdown_box_list(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   return generic_dropdown_box_list(idx,
-         ACTION_OK_DL_DROPDOWN_BOX_LIST_SHADER_PARAMETER);
-}
-
-static int action_ok_shader_preset_parameter_dropdown_box_list(
-      const char *path,
-      const char *label, unsigned type, size_t idx, size_t entry_idx)
-{
-   return generic_dropdown_box_list(idx,
-         ACTION_OK_DL_DROPDOWN_BOX_LIST_SHADER_PRESET_PARAMETER);
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   bool preset = type >= MENU_SETTINGS_SHADER_PRESET_PARAMETER_0;
+   unsigned index = type - (preset ? MENU_SETTINGS_SHADER_PRESET_PARAMETER_0
+                                  : MENU_SETTINGS_SHADER_PARAMETER_0);
+   video_shader_ctx_t live = {0};
+   const struct video_shader_parameter *p;
+   video_shader_driver_get_current_shader(&live);
+   if (!live.data || index >= live.data->num_parameters)
+      return 0;
+   p = &live.data->parameters[index];
+   if (p->maximum > p->minimum && p->step > 0.0f)
+      generic_action_ok_displaylist_push(NULL, NULL, NULL, type, idx, 0,
+            preset ? ACTION_OK_DL_DROPDOWN_BOX_LIST_SHADER_PRESET_PARAMETER
+                   : ACTION_OK_DL_DROPDOWN_BOX_LIST_SHADER_PARAMETER);
+#endif
+   return 0;
 }
 
 static int action_ok_scan_method(const char *path,
@@ -11216,7 +11222,7 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
    else if (type >= MENU_SETTINGS_SHADER_PRESET_PARAMETER_0
          && type <= MENU_SETTINGS_SHADER_PRESET_PARAMETER_LAST)
    {
-      BIND_ACTION_OK(cbs, action_ok_shader_preset_parameter_dropdown_box_list);
+      BIND_ACTION_OK(cbs, action_ok_shader_parameter_dropdown_box_list);
    }
    else if (type >= MENU_SETTINGS_CHEAT_BEGIN
          && type <= MENU_SETTINGS_CHEAT_END)

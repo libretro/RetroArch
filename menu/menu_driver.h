@@ -985,6 +985,28 @@ static INLINE uint32_t menu_picker_sample(const menu_entry_t *entry,
    return (rgb & ~(255u << shift)) | (value << shift);
 }
 
+static INLINE const char *menu_shader_value_format(float v)
+{
+   /* Keep ordinary hundredths aligned despite float rounding. */
+   float cents = v * 100.0f;
+   float error;
+   if (!(v > -1000000.0f && v < 1000000.0f))
+      return "%.7g";
+   error = cents - (int)(cents + (cents < 0 ? -0.5f : 0.5f));
+   return error > -0.0001f && error < 0.0001f ? "%.2f" : "%.7g";
+}
+
+static INLINE bool menu_shader_parameter_type(unsigned type)
+{
+   return type >= MENU_SETTINGS_SHADER_PARAMETER_0
+         && type <= MENU_SETTINGS_SHADER_PRESET_PARAMETER_LAST;
+}
+
+static INLINE bool menu_shader_slider(const menu_entry_t *entry)
+{
+   return menu_shader_parameter_type(entry->type) && entry->shader_fraction >= 0.0f;
+}
+
 static INLINE bool menu_setting_is_stream_gain(const menu_entry_t *entry)
 {
 #ifdef HAVE_AUDIOMIXER

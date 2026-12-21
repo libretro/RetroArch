@@ -8053,7 +8053,7 @@ static void rgui_render(void *data, unsigned dims,
                /* Reserve a scale only when the label keeps at least
                 * fourteen columns. Fixed diagrams use five columns
                 * and can sit beside a scrolling value. */
-               if ((entry_selected || menu_picker_channel(entry))
+               if ((entry_selected || menu_picker_channel(entry) || menu_shader_slider(entry))
                      && entry_title_max_len >= entry_value_len + 22
                      && menu_setting_has_scale(entry)
                      && entry_value_len && (menu_setting_has_fixed_diagram(entry)

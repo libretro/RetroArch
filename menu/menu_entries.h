@@ -141,6 +141,7 @@ typedef struct menu_entry
    uint32_t bind_key; /* Draw-only symbol bytes: keyboard, mouse, axis. */
    enum msg_hash_enums dropdown_id;
    unsigned dropdown_value;
+   float shader_fraction; /* Negative for fixed shader rows. */
    char sublabel[MENU_LABEL_MAX_LENGTH];
    char path[NAME_MAX_LENGTH];
    char label[MENU_LABEL_MAX_LENGTH];

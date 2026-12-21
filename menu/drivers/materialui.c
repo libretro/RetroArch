@@ -9300,7 +9300,7 @@ static void materialui_render_menu_entry_default(
             int value_right = entry_x + node->entry_width - (int)mui->margin
                   - (int)mui->landscape_optimization.entry_margin;
 
-            unsigned arrow = !key_width && node->choice_list && usable_width > (int)mui->icon_size * 3
+            unsigned arrow = !key_width && (node->choice_list || menu_shader_slider(entry)) && usable_width > (int)mui->icon_size * 3
                   ? mui->font_data.list.glyph_width * 2 : 0;
             entry_value_width_max -= MIN(entry_value_width_max, reserve);
 
@@ -9383,12 +9383,14 @@ static void materialui_render_menu_entry_default(
                      1.0f, false, 0.0f, draw_text_outside);
             }
 
-            if (entry_selected && menu_setting_has_diagram(entry) && usable_width > 0)
+            if ((entry_selected || menu_shader_slider(entry)) && menu_setting_has_diagram(entry) && usable_width > 0)
             {
-               unsigned columns = menu_setting_has_fixed_diagram(entry) ? 6 : 9;
+               unsigned columns = menu_shader_slider(entry) ? 16 : menu_setting_has_fixed_diagram(entry) ? 6 : 9;
                unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * columns);
                const char *meter_sample = menu_setting_meter_sample(entry->enum_idx);
-               if (meter_sample)
+               if (menu_shader_slider(entry))
+                  entry_value_width = MAX(entry_value_width, arrow + 7 * mui->font_data.list.glyph_width);
+               else if (meter_sample)
                {
                   unsigned reserve = font_driver_get_message_width(mui->font_data.list.font,
                         meter_sample, strlen(meter_sample), 1.0f) + mui->font_data.list.glyph_width;
@@ -9413,7 +9415,7 @@ static void materialui_render_menu_entry_default(
                         value_icon_y + (int)mui->icon_size / 2, w, entry_value_color, MENU_METER_THUMB);
                }
             }
-            if (!meter_drawn && (entry_selected || menu_picker_channel(entry))
+            if (!meter_drawn && (entry_selected || menu_picker_channel(entry) || menu_shader_slider(entry))
                   && !menu_setting_has_fixed_diagram(entry)
                   && menu_setting_has_scale(entry) && usable_width > 0)
             {
@@ -15492,7 +15494,10 @@ static void materialui_populate_entries(void *data, const char *path,
       file_list_t *choices = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       bool dropdown = string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_STR)
             || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_SPECIAL_STR);
-      if (!dropdown || !choices || !choices->size || choices->size > 128)
+      bool shader = string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PARAMETER_STR)
+            || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PRESET_PARAMETER_STR);
+      dropdown = dropdown || shader;
+      if (!dropdown || !choices || !choices->size || (!shader && choices->size > 128))
       {
          if (!dropdown)
          {
@@ -16826,21 +16831,24 @@ static int materialui_list_push(void *data, void *userdata,
    int top, bottom, above, below, left, right, gap;
    unsigned row;
    materialui_popup_t *popup;
-   if (!mui || (type != DISPLAYLIST_DROPDOWN_LIST && type != DISPLAYLIST_DROPDOWN_LIST_SPECIAL)
-         || !mui->settings_page
-         || mui->settings_results || mui->popup.rows || !info->path || !list
+   bool shader = type == DISPLAYLIST_DROPDOWN_LIST_VIDEO_SHADER_PARAMETER
+         || type == DISPLAYLIST_DROPDOWN_LIST_VIDEO_SHADER_PRESET_PARAMETER;
+   if (!mui || (!shader && (type != DISPLAYLIST_DROPDOWN_LIST && type != DISPLAYLIST_DROPDOWN_LIST_SPECIAL))
+         || (!shader && (!mui->settings_page || !info->path))
+         || mui->settings_results || mui->popup.rows || !list
          || !disp_get_ptr()->dispctx || !disp_get_ptr()->dispctx->scissor_begin
          || !disp_get_ptr()->dispctx->scissor_end
          || list != MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0)
          || mui->list_view_type != MUI_LIST_VIEW_DEFAULT)
       return -1;
-   setting_id = (enum msg_hash_enums)atoi(info->path);
+   setting_id = shader ? MSG_UNKNOWN : (enum msg_hash_enums)atoi(info->path);
    begin = mui->first_onscreen_entry;
    end = MIN(list->size, mui->last_onscreen_entry + 1);
    for (anchor = begin; anchor < end; anchor++)
    {
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[anchor].actiondata;
-      if (cbs && cbs->setting && cbs->setting->enum_idx == setting_id)
+      if (shader ? list->list[anchor].type == info->type
+                 : cbs && cbs->setting && cbs->setting->enum_idx == setting_id)
          break;
    }
    if (anchor >= end || !list->list[anchor].userdata)

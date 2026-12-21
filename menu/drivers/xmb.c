@@ -7345,7 +7345,7 @@ XMB_NOINLINE static int xmb_draw_item(
       }
       /* Keep the scale on the value baseline, clear of the full-width
        * description below. A scrolling value needs the entire field. */
-      if (i == current && draw_text == entry->value && *draw_text
+      if ((i == current || menu_shader_slider(entry)) && draw_text == entry->value && *draw_text
             && menu_setting_has_scale(entry))
       {
          float opacity = MIN(label_alpha * xmb->alpha_list, xmb->alpha);

@@ -681,6 +681,35 @@ bool menu_entries_explore_is_quick_menu(void)
 }
 #endif
 
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+static unsigned menu_shader_index(unsigned type)
+{
+   return type - (type >= MENU_SETTINGS_SHADER_PRESET_PARAMETER_0
+         ? MENU_SETTINGS_SHADER_PRESET_PARAMETER_0 : MENU_SETTINGS_SHADER_PARAMETER_0);
+}
+
+/* Read the value and thumb from the same atomic sample. */
+static void menu_shader_row(menu_entry_t *entry)
+{
+   video_shader_ctx_t live = {0};
+   unsigned index = menu_shader_index(entry->type);
+   entry->value[0] = '\0';
+   video_shader_driver_get_current_shader(&live);
+   if (live.data && index < live.data->num_parameters)
+   {
+      const struct video_shader_parameter *p = &live.data->parameters[index];
+      float v = video_shader_param_get(p);
+      if (p->maximum > p->minimum && p->step > 0.0f)
+      {
+         float f = (v - p->minimum) / (p->maximum - p->minimum);
+         entry->shader_fraction = MAX(0.0f, MIN(f, 1.0f));
+         entry->spacing = 7;
+         snprintf(entry->value, sizeof(entry->value), menu_shader_value_format(v), v);
+      }
+   }
+}
+#endif
+
 static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation,
       enum menu_entry_resolve_mode mode)
@@ -709,6 +738,7 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
       display_path = path;
    entry_label                = list->list[i].label;
    entry->type                = list->list[i].type;
+   entry->shader_fraction     = -1.0f;
    entry->entry_idx           = list->list[i].entry_idx;
    entry->file_metadata       = false;
    entry->bind_key            = 0;
@@ -787,6 +817,16 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
           && cbs->action_get_value
           && use_representation)
       {
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+         if (menu_shader_parameter_type(entry->type)
+               && (entry_flags & MENU_ENTRY_FLAG_VALUE_ENABLED))
+         {
+            if (path_enabled && path)
+               strlcpy(entry->path, path, sizeof(entry->path));
+            menu_shader_row(entry);
+         }
+         else
+#endif
          if (cbs->file_unit)
          {
             if (path_enabled && path)
@@ -6138,11 +6178,17 @@ struct picker_track
    int x, y, width, radius;
    int marker, thumb;
    unsigned stream_type;
+   unsigned shader_type;
+   unsigned shader_row;
 };
 
 static struct
 {
    struct picker_track rows[3];
+   /* Visible shader rows share one drag capture. No shader pointers survive
+    * a frame, and the slot is checked against the active list on each move. */
+   struct picker_track shader[64];
+   unsigned shader_count;
    struct picker_track slider;
    enum msg_hash_enums slider_id;
    enum msg_hash_enums drag_id;
@@ -6161,6 +6207,7 @@ static struct
 
 void menu_picker_tracks_clear(void)
 {
+   picker_tracks.shader_count = 0;
    picker_tracks.visible = 0;
    picker_tracks.slider_visible = false;
 }
@@ -8937,7 +8984,7 @@ bool menu_setting_has_diagram(const menu_entry_t *entry)
    /* Reserve label space only when the current value maps to a mark. */
    return menu_setting_has_fixed_diagram(entry) || menu_setting_is_range(entry)
          || menu_setting_choice_count(entry, &index)
-         || menu_setting_is_stream_gain(entry);
+         || menu_setting_is_stream_gain(entry) || menu_shader_slider(entry);
 }
 
 bool menu_setting_has_scale(const menu_entry_t *entry)
@@ -9262,6 +9309,8 @@ float menu_setting_meter_preview(const menu_entry_t *entry, uint32_t *preview)
    float value;
    if (preview)
       *preview = 0;
+   if (menu_shader_slider(entry))
+      return entry->shader_fraction;
 #ifdef HAVE_AUDIOMIXER
    if (menu_setting_is_stream_gain(entry))
    {
@@ -15819,6 +15868,14 @@ void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, int marker, int thumb)
 {
    struct picker_track *track = &picker_tracks.slider;
+   if (menu_shader_slider(entry))
+   {
+      if (picker_tracks.shader_count >= ARRAY_SIZE(picker_tracks.shader))
+         return;
+      track = &picker_tracks.shader[picker_tracks.shader_count++];
+      track->shader_type = entry->type;
+      track->shader_row = entry->idx;
+   }
    track->stream_type = menu_setting_is_stream_gain(entry) ? entry->type : 0;
    picker_tracks.slider_id = entry->enum_idx;
    picker_tracks.slider_visible = true;
@@ -15849,7 +15906,7 @@ int menu_response_track(const menu_entry_t *entry, int x, int y,
 int menu_slider_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, float fraction)
 {
-   int thumb;
+   int thumb, marker;
    switch (entry->enum_idx)
    {
 #ifdef HAVE_REWIND
@@ -15887,16 +15944,16 @@ int menu_slider_track(const menu_entry_t *entry, int x, int y,
 #endif
          break;
       default:
-         if (!menu_setting_is_stream_gain(entry))
+         if (!menu_setting_is_stream_gain(entry) && !menu_shader_slider(entry))
             return -1;
          break;
    }
    if (width < 2 || !(fraction >= 0.0f && fraction <= 1.0f))
       return -1;
    thumb = (int)menu_slider_thumb_width(width);
-   menu_input_meter_track(entry, x, y, width, radius,
-         (int)(fraction * (width - thumb) + 0.5f), thumb);
-   return picker_tracks.slider.marker;
+   marker = (int)(fraction * (width - thumb) + 0.5f);
+   menu_input_meter_track(entry, x, y, width, radius, marker, thumb);
+   return marker;
 }
 
 /* Resolve the selected row each time. A list refresh must never leave
@@ -16014,6 +16071,33 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
    settings_redraw = true;
 }
 
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+static void menu_shader_slider_apply(unsigned type, float fraction)
+{
+   video_shader_ctx_t live = {0};
+   struct video_shader *shader = menu_shader_get();
+   unsigned index = menu_shader_index(type);
+   const struct video_shader_parameter *p;
+   float v;
+   video_shader_driver_get_current_shader(&live);
+   if (!shader || !live.data || index >= shader->num_parameters
+         || index >= live.data->num_parameters)
+      return;
+   p = &live.data->parameters[index];
+   if (!(p->step > 0.0f && p->maximum > p->minimum))
+      return;
+   v = fraction >= 1.0f ? p->maximum : p->minimum + p->step *
+         floorf(fraction * (p->maximum - p->minimum) / p->step + 0.5f);
+   v = MIN(v, p->maximum);
+   if (v == video_shader_param_get(p))
+      return;
+   video_shader_driver_set_parameter(live.data, index, v);
+   video_shader_param_set(&shader->parameters[index], v);
+   shader->flags |= SHDR_FLAG_MODIFIED;
+   settings_redraw = true;
+}
+#endif
+
 static bool menu_track_input(struct menu_state *menu_st, bool picker)
 {
    menu_input_t *input = &menu_st->input_state;
@@ -16029,19 +16113,42 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
    unsigned slot = AUDIO_MIXER_MAX_STREAMS;
 #endif
    rarch_setting_t *setting = NULL;
+   const struct picker_track *slider = &picker_tracks.slider;
 
    if (!picker)
    {
       if (!picker_tracks.sliding && (!pressed || !picker_tracks.slider_visible))
          return false;
+      if (picker_tracks.sliding)
+         slider = &picker_tracks.drag;
+      else if (picker_tracks.shader_count)
+      {
+         unsigned i;
+         for (i = 0; i < picker_tracks.shader_count; i++)
+         {
+            slider = &picker_tracks.shader[i];
+            if (x >= slider->x && x < slider->x + slider->width
+                  && abs(y - slider->y) <= slider->radius)
+               break;
+         }
+         if (i == picker_tracks.shader_count)
+            return false;
+      }
+      if (slider->shader_type)
+      {
+         file_list_t *list = menu_st->entries.list
+               ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+         valid = list && slider->shader_row < list->size
+               && list->list[slider->shader_row].type == slider->shader_type
+               && (!picker_tracks.sliding || menu_st->selection_ptr == slider->shader_row);
+      }
+      else
 #ifdef HAVE_AUDIOMIXER
       /* Stream actions have no setting descriptor. Keep the captured
        * slot tied to its row even if the menu changes during a drag. */
-      if (picker_tracks.sliding ? picker_tracks.drag.stream_type
-                                : picker_tracks.slider.stream_type)
+      if (slider->stream_type)
       {
-         unsigned type = picker_tracks.sliding ? picker_tracks.drag.stream_type
-                                               : picker_tracks.slider.stream_type;
+         unsigned type = slider->stream_type;
          file_list_t *list = menu_st->entries.list
                ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
          slot = type - MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_BEGIN;
@@ -16084,7 +16191,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       for (i = 0; i < (picker ? 3u : 1u); i++)
       {
          const struct picker_track *track = picker
-               ? &picker_tracks.rows[i] : &picker_tracks.slider;
+               ? &picker_tracks.rows[i] : slider;
          if ((picker && !(picker_tracks.visible & (1u << i)))
                || x < track->x || x >= track->x + track->width
                || abs(y - track->y) > track->radius)
@@ -16096,6 +16203,12 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
                && x - track->x < track->marker + track->thumb;
          if (!picker)
          {
+            if (track->shader_type && menu_st->selection_ptr != track->shader_row)
+            {
+               menu_st->selection_ptr = track->shader_row;
+               if (menu_st->driver_ctx->navigation_set)
+                  menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+            }
             picker_tracks.sliding = true;
             picker_tracks.drag_id = picker_tracks.slider_id;
             if (menu_setting_is_overlay_separation(picker_tracks.drag_id)
@@ -16175,6 +16288,11 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       {
          int pos = MAX(0, MIN(span, dx - inset));
          float fraction = (float)(vertical ? span - pos : pos) / span;
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+         if (slider->shader_type)
+            menu_shader_slider_apply(slider->shader_type, fraction);
+         else
+#endif
 #ifdef HAVE_AUDIOMIXER
          if (slot < AUDIO_MIXER_MAX_STREAMS)
          {
