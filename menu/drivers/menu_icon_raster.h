@@ -342,19 +342,36 @@ static uint32_t ozone_icon_color(uint32_t bits)
 static void ozone_icon_resolve(uint32_t *p)
 {
    unsigned i;
-   /* Skip groups of four solid or empty pixels. RGB stays white even at zero alpha
-    * so linear sampling cannot introduce a dark fringe. */
-   for (i = 0; i < OZONE_ICON_SIZE * OZONE_ICON_SIZE; i += 4)
+#if defined(__LP64__) || defined(_WIN64)
+   const unsigned group = 8;
+#else
+   const unsigned group = 4;
+#endif
+   for (i = 0; i < OZONE_ICON_SIZE * OZONE_ICON_SIZE; i += group)
    {
       unsigned j;
-      if (!(p[i] | p[i+1] | p[i+2] | p[i+3]))
+#if defined(__LP64__) || defined(_WIN64)
+      /* Read pairs without assuming alignment beyond a single pixel. */
+      uint64_t a, b, c, d;
+      memcpy(&a, p + i, sizeof(a));
+      memcpy(&b, p + i + 2, sizeof(b));
+      memcpy(&c, p + i + 4, sizeof(c));
+      memcpy(&d, p + i + 6, sizeof(d));
+#else
+      uint32_t a = p[i], b = p[i+1], c = p[i+2], d = p[i+3];
+#endif
+      /* Skip solid and empty groups. Keep transparent RGB white so
+       * linear sampling cannot introduce a dark fringe. */
+      if (!(a | b | c | d))
       {
          p[i] = p[i+1] = p[i+2] = p[i+3] = 0xffffffu;
+         if (group == 8)
+            p[i+4] = p[i+5] = p[i+6] = p[i+7] = 0xffffffu;
          continue;
       }
-      if ((p[i] & p[i+1] & p[i+2] & p[i+3]) == 0xffffffffu)
+      if (!(~(a & b & c & d)))
          continue;
-      for (j = i; j < i+4; j++)
+      for (j = i; j < i + group; j++)
          p[j] = ozone_icon_color(p[j]);
    }
 }
