@@ -51,8 +51,23 @@
 #include "../retroarch.h"
 #include "../runloop.h"
 
+/* Both queued operations begin with their immutable port and sequence. */
 typedef struct
 {
+   unsigned port;
+   unsigned seq;
+} autoconfig_port_event_t;
+
+typedef struct
+{
+   autoconfig_port_event_t event;
+   char name[sizeof(((input_device_info_t*)0)->name)];
+   bool notify;
+} autoconfig_disconnect_t;
+
+typedef struct
+{
+   autoconfig_port_event_t event;
    char *dir_autoconfig;
    char *dir_driver_autoconfig;
    config_file_t *autoconfig_file;
@@ -74,12 +89,6 @@ typedef struct
    unsigned       scan_dir_start_affinity;
    unsigned       scan_max_affinity;
    unsigned       scan_dir_idx;
-   unsigned       port;
-   /* Place of this connect or disconnect in its port's sequence (see
-    * autoconfig_port_seq), and a hash of the name the driver
-    * reported.  Both are fixed before the task is queued, so a finder
-    * can read them while the handler is running. */
-   unsigned       seq;
    uint32_t       name_hash;
    input_device_info_t device_info; /* unsigned alignment */
    uint8_t flags;
@@ -126,12 +135,12 @@ typedef struct
    uint8_t  reconnect;
 } autoconfig_port_pending_t;
 
-/* Whether @handle's operation is still the newest on its port */
+/* Whether the operation is still the newest on its port. */
 static bool autoconfig_handle_is_current(
-      const autoconfig_handle_t *autoconfig_handle)
+      const autoconfig_port_event_t *event)
 {
-   return autoconfig_handle->seq == (unsigned)retro_atomic_load_acquire_int(
-         &autoconfig_port_seq[autoconfig_handle->port]);
+   return event->seq == (unsigned)retro_atomic_load_acquire_int(
+         &autoconfig_port_seq[event->port]);
 }
 
 /*********************/
@@ -1478,11 +1487,11 @@ static void cb_input_autoconfigure_connect(
 
    /* A newer connect or disconnect was queued for this port while
     * this one ran; that one owns the port's state */
-   if (!autoconfig_handle_is_current(autoconfig_handle))
+   if (!autoconfig_handle_is_current(&autoconfig_handle->event))
       return;
 
    /* Use local copy of port index for brevity... */
-   port = autoconfig_handle->port;
+   port = autoconfig_handle->event.port;
 
    /* We perform the actual 'connect' in this
     * callback, to ensure it occurs on the main
@@ -1708,7 +1717,7 @@ static void input_autoconfigure_connect_handler(retro_task_t *task)
             snprintf(task_title, sizeof(task_title),
                   msg_hash_to_str(MSG_DEVICE_CONFIGURED_IN_PORT_NR),
                   device_display_name,
-                  autoconfig_handle->port + 1);
+                  autoconfig_handle->event.port + 1);
       }
       /* Device is autoconfigured, but a (most likely
        * incorrect) fallback definition was used... */
@@ -1738,7 +1747,7 @@ static void input_autoconfigure_connect_handler(retro_task_t *task)
       task->style = TASK_STYLE_NEGATIVE;
       snprintf(task_title, sizeof(task_title),
             msg_hash_to_str(MSG_INPUT_DS3_NEEDS_ENABLING),
-            device_display_name, autoconfig_handle->port + 1);
+            device_display_name, autoconfig_handle->event.port + 1);
    }
 #endif
 
@@ -1746,8 +1755,8 @@ static void input_autoconfigure_connect_handler(retro_task_t *task)
     * reconnect: that one shows its own */
    task_free_title(task);
    if (     *task_title
-         && autoconfig_handle->seq != (unsigned)retro_atomic_load_acquire_int(
-               &autoconfig_port_replaced[autoconfig_handle->port]))
+         && autoconfig_handle->event.seq != (unsigned)retro_atomic_load_acquire_int(
+               &autoconfig_port_replaced[autoconfig_handle->event.port]))
    {
       task_set_title(task, strdup(task_title));
       RARCH_LOG("[Autoconf] %s.\n", task_title);
@@ -1786,7 +1795,7 @@ static bool input_autoconfigure_connect_main(const char *name,
 static bool input_autoconfigure_disconnect_main(unsigned port,
       const char *name);
 
-static void input_autoconfigure_handoff_free(retro_task_t *task)
+static void input_autoconfigure_state_free(retro_task_t *task)
 {
    free(task->state);
    task->state = NULL;
@@ -1878,7 +1887,7 @@ static bool input_autoconfigure_handoff(bool is_connect,
    }
    task->handler  = input_autoconfigure_handoff_handler;
    task->callback = cb_input_autoconfigure_handoff;
-   task->cleanup  = input_autoconfigure_handoff_free;
+   task->cleanup  = input_autoconfigure_state_free;
    task->state    = handoff;
    task_set_flags(task, RETRO_TASK_FLG_MAIN_THREAD, true);
    task_queue_push(task);
@@ -1892,7 +1901,7 @@ static void input_autoconfigure_disconnect_handler(retro_task_t *task);
  * fields it reads are all fixed before the task is queued. */
 static bool autoconfigure_port_finder(retro_task_t *task, void *user_data)
 {
-   autoconfig_handle_t *autoconfig_handle = NULL;
+   const autoconfig_port_event_t *event;
    autoconfig_port_pending_t *pending     = (autoconfig_port_pending_t*)user_data;
    bool is_connect;
 
@@ -1903,23 +1912,26 @@ static bool autoconfigure_port_finder(retro_task_t *task, void *user_data)
    if (!is_connect && task->handler != input_autoconfigure_disconnect_handler)
       return false;
 
-   if (!(autoconfig_handle = (autoconfig_handle_t*)task->state))
+   if (!(event = (const autoconfig_port_event_t*)task->state))
       return false;
 
-   if (autoconfig_handle->port != pending->port)
+   if (event->port != pending->port)
       return false;
 
-   if (pending->found && autoconfig_handle->seq <= pending->seq)
+   if (pending->found && event->seq <= pending->seq)
       return false;
 
    pending->found      = 1;
    pending->is_connect = is_connect ? 1 : 0;
-   pending->reconnect  = (autoconfig_handle->flags
-         & AUTOCONF_FLAG_RECONNECT) ? 1 : 0;
-   pending->seq        = autoconfig_handle->seq;
-   pending->vid        = autoconfig_handle->device_info.vid;
-   pending->pid        = autoconfig_handle->device_info.pid;
-   pending->name_hash  = autoconfig_handle->name_hash;
+   pending->seq        = event->seq;
+   if (is_connect)
+   {
+      const autoconfig_handle_t *handle = (const autoconfig_handle_t*)task->state;
+      pending->reconnect = (handle->flags & AUTOCONF_FLAG_RECONNECT) ? 1 : 0;
+      pending->vid       = handle->device_info.vid;
+      pending->pid       = handle->device_info.pid;
+      pending->name_hash = handle->name_hash;
+   }
    return false;
 }
 
@@ -2107,7 +2119,7 @@ static bool input_autoconfigure_connect_main(
             calloc(1, sizeof(*autoconfig_handle) + base_size + driver_size)))
       return false;
 
-   autoconfig_handle->port                         = port;
+   autoconfig_handle->event.port                         = port;
    autoconfig_handle->name_hash                    = name_hash;
    autoconfig_handle->device_info.vid              = vid;
    autoconfig_handle->device_info.pid              = pid;
@@ -2210,7 +2222,7 @@ static bool input_autoconfigure_connect_main(
    if (replaces)
       retro_atomic_store_release_int(&autoconfig_port_replaced[port],
             (int)pending.seq);
-   autoconfig_handle->seq = (unsigned)retro_atomic_fetch_add_int(
+   autoconfig_handle->event.seq = (unsigned)retro_atomic_fetch_add_int(
          &autoconfig_port_seq[port], 1) + 1;
    task_queue_push(task);
 
@@ -2264,21 +2276,21 @@ static void cb_input_autoconfigure_disconnect(
       void *user_data, const char *err)
 {
    unsigned port;
-   autoconfig_handle_t *autoconfig_handle = NULL;
+   autoconfig_disconnect_t *disconnect = NULL;
 
    if (!task)
       return;
 
-   if (!(autoconfig_handle = (autoconfig_handle_t*)task->state))
+   if (!(disconnect = (autoconfig_disconnect_t*)task->state))
       return;
 
    /* A newer connect or disconnect was queued for this port while
     * this one waited; that one owns the port's state */
-   if (!autoconfig_handle_is_current(autoconfig_handle))
+   if (!autoconfig_handle_is_current(&disconnect->event))
       return;
 
    /* Use local copy of port index for brevity... */
-   port = autoconfig_handle->port;
+   port = disconnect->event.port;
 
    /* We perform the actual 'disconnect' in this
     * callback, to ensure it occurs on the main thread */
@@ -2303,12 +2315,12 @@ static void cb_input_autoconfigure_disconnect(
 
 static void input_autoconfigure_disconnect_handler(retro_task_t *task)
 {
-   autoconfig_handle_t *autoconfig_handle = NULL;
+   autoconfig_disconnect_t *disconnect = NULL;
 
    if (!task)
       return;
 
-   if ((autoconfig_handle = (autoconfig_handle_t*)task->state))
+   if ((disconnect = (autoconfig_disconnect_t*)task->state))
    {
       char task_title[NAME_MAX_LENGTH + 16];
       const char *device_display_name = NULL;
@@ -2316,9 +2328,7 @@ static void input_autoconfigure_disconnect_handler(retro_task_t *task)
       task->style = TASK_STYLE_NEGATIVE;
 
       /* Get display name for task status message */
-      device_display_name = autoconfig_handle->device_info.display_name;
-      if (!device_display_name || !*device_display_name)
-         device_display_name = autoconfig_handle->device_info.name;
+      device_display_name = disconnect->name;
       if (!device_display_name || !*device_display_name)
          device_display_name = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE);
 
@@ -2326,10 +2336,10 @@ static void input_autoconfigure_disconnect_handler(retro_task_t *task)
       snprintf(task_title, sizeof(task_title),
             msg_hash_to_str(MSG_DEVICE_DISCONNECTED_FROM_PORT_NR),
             device_display_name,
-            autoconfig_handle->port + 1);
+            disconnect->event.port + 1);
 
       task_free_title(task);
-      if (!(autoconfig_handle->flags & AUTOCONF_FLAG_SUPPRESS_NOTIFICATIONS))
+      if (disconnect->notify)
          task_set_title(task, strdup(task_title));
       if (*task_title)
          RARCH_LOG("[Autoconf] %s.\n", task_title);
@@ -2363,7 +2373,8 @@ static bool input_autoconfigure_disconnect_main(unsigned port,
    task_finder_data_t find_data;
    autoconfig_port_pending_t pending;
    retro_task_t *task                     = NULL;
-   autoconfig_handle_t *autoconfig_handle = NULL;
+   autoconfig_disconnect_t *disconnect = NULL;
+   const char *display_name;
    settings_t *settings                   = config_get_ptr();
    bool notification_show_autoconfig      = settings ? settings->bools.notification_show_autoconfig : true;
    bool pause_on_disconnect               = settings ? settings->bools.pause_on_disconnect : true;
@@ -2386,39 +2397,34 @@ static bool input_autoconfigure_disconnect_main(unsigned port,
       return false;
 
    /* Configure handle */
-   autoconfig_handle = (autoconfig_handle_t*)calloc(1, sizeof(autoconfig_handle_t));
+   disconnect = (autoconfig_disconnect_t*)calloc(1, sizeof(*disconnect));
 
-   if (!autoconfig_handle)
+   if (!disconnect)
       return false;
 
-   autoconfig_handle->port      = port;
-   if (!notification_show_autoconfig)
-      autoconfig_handle->flags |= AUTOCONF_FLAG_SUPPRESS_NOTIFICATIONS;
+   disconnect->event.port = port;
+   disconnect->notify = notification_show_autoconfig;
 
-   /* Use display_name as name instead since autoconfig display_name
-    * is destroyed already, and real name does not matter at this point */
-   if (input_config_get_device_display_name(port))
-      strlcpy(autoconfig_handle->device_info.name,
-            input_config_get_device_display_name(port),
-            sizeof(autoconfig_handle->device_info.name));
-   else if (name && *name)
-      strlcpy(autoconfig_handle->device_info.name,
-            name, sizeof(autoconfig_handle->device_info.name));
+   display_name = input_config_get_device_display_name(port);
+   if (!display_name)
+      display_name = name;
+   if (display_name && *display_name)
+      strlcpy(disconnect->name, display_name, sizeof(disconnect->name));
 
    /* Configure task */
    if (!(task = task_init()))
    {
-      free_autoconfig_handle(autoconfig_handle);
+      free(disconnect);
       return false;
    }
 
    task->handler  = input_autoconfigure_disconnect_handler;
-   task->state    = autoconfig_handle;
+   task->state    = disconnect;
    task->title    = NULL;
    task->callback = cb_input_autoconfigure_disconnect;
-   task->cleanup  = input_autoconfigure_free;
+   task->cleanup  = input_autoconfigure_state_free;
 
-   autoconfig_handle->seq = (unsigned)retro_atomic_fetch_add_int(
+   disconnect->event.seq = (unsigned)retro_atomic_fetch_add_int(
          &autoconfig_port_seq[port], 1) + 1;
    task_queue_push(task);
 
