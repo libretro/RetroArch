@@ -4363,6 +4363,12 @@ static uint8_t materialui_count_lines(const char *str)
    return lines;
 }
 
+/* A 52-unit track inside the nominal 64-unit trailing slot. */
+static unsigned materialui_settings_switch_width(const materialui_handle_t *mui)
+{
+   return MAX(1U, mui->icon_size * 52 / 64);
+}
+
 /* Reserve the same trailing column during measurement and drawing.
  * On very narrow layouts keep the switch alongside the title only. */
 static bool materialui_has_switch_column(const materialui_handle_t *mui,
@@ -4452,7 +4458,7 @@ static uint8_t materialui_count_sublabel_lines(
    if (has_icon)
       usable_width -= (int)mui->icon_size;
    if (materialui_has_switch_column(mui, &entry, usable_width))
-      usable_width -= (int)(mui->icon_size + mui->margin);
+      usable_width -= (int)(materialui_settings_switch_width(mui) + mui->margin / 2);
    sublabel_width_max = usable_width - (int)mui->sublabel_padding;
 
    return materialui_count_lines(materialui_sublabel_view(mui, &entry,
@@ -8609,12 +8615,12 @@ static float materialui_switch_ink(const materialui_handle_t *mui, const float *
 static void materialui_draw_switch(materialui_handle_t *mui, gfx_display_t *p_disp,
       void *userdata, unsigned video_dims, int x, float y, unsigned w,
       bool on, float position, float *switch_color, float *bg_color,
-      bool other_changed, bool manage_blend, math_matrix_4x4 *mat)
+      bool other_changed, bool pressed, bool manage_blend, math_matrix_4x4 *mat)
 {
    unsigned h = w * 32 / 52;
    unsigned min_width = w * 16 / 52;
    unsigned large = w * 24 / 52;
-   unsigned thumb = min_width + (unsigned)((large - min_width) * position + 0.5f);
+   unsigned thumb = pressed ? w * 28 / 52 : min_width + (unsigned)((large - min_width) * position + 0.5f);
    int inset = (h - thumb) / 2;
    int stroke = MAX(1U, w * 2 / 52);
    int top = (int)(y + (w - h) * 0.5f);
@@ -8698,7 +8704,7 @@ static void materialui_sort_switch(void *data, video_frame_info_t *info,
          x, y, size, on, materialui_control_position(progress, on, 160.0f),
          on ? mui->colors.list_switch_on : mui->colors.list_switch_off,
          on ? mui->colors.list_switch_on_background : mui->colors.list_switch_off_background,
-         false, false, materialui_icon_mvp(disp, info->userdata));
+         false, false, false, materialui_icon_mvp(disp, info->userdata));
 }
 
 static void materialui_render_switch_icon(
@@ -8711,6 +8717,7 @@ static void materialui_render_switch_icon(
       int x_offset,
       bool on,
       bool changed,
+      unsigned width, bool pressed,
       math_matrix_4x4 *mymat)
 {
    unsigned switch_texture_index = on ?
@@ -8722,18 +8729,20 @@ static void materialui_render_switch_icon(
    float changed_color[16];
    int x                         = x_offset + node->x + node->entry_width -
          (int)mui->landscape_optimization.entry_margin -
-         (int)mui->margin - (int)mui->icon_size;
+         (int)mui->margin - (int)width;
+
+   y += (mui->icon_size - width) * 0.5f;
 
    switch_color = materialui_switch_tint(mui, switch_color, changed, changed_color);
 
    /* Keep the trailing icon slot. Thumb size and track fill
     * distinguish the two states independently of colour. */
-   if (GFX_SURFACE_HANDLE(mui->textures.selection) && mui->icon_size >= 16)
+   if (GFX_SURFACE_HANDLE(mui->textures.selection) && width >= 16)
    {
       node->switch_changed[on] = changed;
       materialui_draw_switch(mui, p_disp, userdata, video_dims, x, y,
-            mui->icon_size, on, materialui_control_position(&node->switch_progress, on, 160.0f),
-            switch_color, bg_color, node->switch_changed[!on], true, mymat);
+            width, on, materialui_control_position(&node->switch_progress, on, 160.0f),
+            switch_color, bg_color, node->switch_changed[!on], pressed, true, mymat);
       return;
    }
 
@@ -8742,7 +8751,7 @@ static void materialui_render_switch_icon(
       materialui_draw_icon(
             userdata, p_disp,
             video_dims,
-            mui->icon_size,
+            width,
             GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SWITCH_BG]),
             x,
             y,
@@ -8756,7 +8765,7 @@ static void materialui_render_switch_icon(
       materialui_draw_icon(
             userdata, p_disp,
             video_dims,
-            mui->icon_size,
+            width,
             GFX_SURFACE_HANDLE(mui->textures.list[switch_texture_index]),
             x,
             y,
@@ -9101,7 +9110,7 @@ static void materialui_render_menu_entry_default(
 
       if (materialui_has_switch_column(mui, entry, usable_width))
       {
-         sublabel_width -= (int)(mui->icon_size + mui->margin);
+         sublabel_width -= (int)(materialui_settings_switch_width(mui) + mui->margin / 2);
          if (entry_value_type == MUI_ENTRY_VALUE_SWITCH_ON
                || entry_value_type == MUI_ENTRY_VALUE_SWITCH_OFF)
             value_icon_y = entry_y + (node->entry_height - mui->icon_size) * 0.5f;
@@ -9317,12 +9326,13 @@ static void materialui_render_menu_entry_default(
       case MUI_ENTRY_VALUE_SWITCH_ON:
       case MUI_ENTRY_VALUE_SWITCH_OFF:
          {
+            bool settings_switch = entry->setting_type == ST_BOOL;
+            entry_value_width = settings_switch ? materialui_settings_switch_width(mui) : mui->icon_size;
             materialui_render_switch_icon(mui, node, p_disp, userdata,
                   video_dims, value_icon_y, x_offset,
                   entry_value_type == MUI_ENTRY_VALUE_SWITCH_ON,
                   (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0,
-                  mymat);
-            entry_value_width = mui->icon_size;
+                  (unsigned)entry_value_width, settings_switch && touch_feedback_active, mymat);
             if (entry_selected && menu_setting_has_fixed_diagram(entry) && usable_width > 0)
             {
                unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * 6);
