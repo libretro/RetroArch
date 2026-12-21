@@ -8072,6 +8072,13 @@ static size_t pix16_guide_build(pix16_t *pix, pix16_guide_item_t *g)
    {
       PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OK));
       PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
+      if (list && sel < list->size && pix16_root_tab() == PIX16_TAB_SETUP)
+      {
+         const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+               list->list[sel].actiondata;
+         if (menu_cbs_start_resets_setting(cbs))
+            PIX16_G('R', msg_hash_to_str(MSG_RESET));
+      }
       PIX16_G('L', pix16_stack_depth() <= 1 ? pix16_msg(MSG_PIX16_GUIDE_TABS) : pix16_msg(MSG_PIX16_GUIDE_PAGE));
    }
 #undef PIX16_G
@@ -8232,12 +8239,18 @@ static int pix16_draw_guide_items(pix16_t *pix, int x, int y, bool jrpg,
                pix16_hit_add(pix, x, y - 1, w, 13, PIX16_HIT_ACTION, MENU_ACTION_SCROLL_DOWN);
                x += w + PIX16_PILL_GAP(pix);
                break;
+            case 'R':
             case 'S':
                x += pix16_guide_button(pix, x, y, &g[k].button, lr_bg, lr_fg) + PIX16_PILL_GAP(pix);
                break;
          }
          pix->text_shadow = jrpg;
-         pix16_text(pix, x, y + 1, g[k].label, text, 1, 0);
+         {
+            bool upper = pix->text_upper;
+            pix->text_upper = upper || g[k].key == 'R';
+            pix16_text(pix, x, y + 1, g[k].label, text, 1, 0);
+            pix->text_upper = upper;
+         }
          pix->text_shadow = false;
          x += g[k].label_w;
       }

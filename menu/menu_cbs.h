@@ -419,6 +419,8 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
 int menu_cbs_init_bind_info(menu_file_list_cbs_t *cbs,
       const char *path, const char *label, unsigned type, size_t idx);
 
+bool menu_cbs_start_resets_setting(const menu_file_list_cbs_t *cbs);
+
 int menu_cbs_init_bind_start(menu_file_list_cbs_t *cbs,
       const char *path, const char *label, unsigned type, size_t idx);
 

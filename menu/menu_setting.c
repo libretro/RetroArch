@@ -2095,6 +2095,12 @@ static int setting_generic_action_start_default(rarch_setting_t *setting)
    return 0;
 }
 
+bool menu_setting_start_resets(const rarch_setting_t *setting)
+{
+   return setting && setting->actions
+         && setting->actions->start == setting_generic_action_start_default;
+}
+
 static size_t setting_get_string_representation_default(rarch_setting_t *setting,
       char *s, size_t len)
 {

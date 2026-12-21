@@ -958,6 +958,12 @@ static int action_start_lookup_setting(
    return menu_setting_set(type, MENU_ACTION_START, false);
 }
 
+bool menu_cbs_start_resets_setting(const menu_file_list_cbs_t *cbs)
+{
+   return cbs && cbs->action_start == action_start_lookup_setting
+         && menu_setting_start_resets(cbs->setting);
+}
+
 static int menu_cbs_init_bind_start_compare_label(menu_file_list_cbs_t *cbs)
 {
    if (cbs->enum_idx != MSG_UNKNOWN)
