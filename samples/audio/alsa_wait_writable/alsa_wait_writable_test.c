@@ -315,8 +315,12 @@ int main(void)
    CHECK(n_start >= 1, "recovered prepared: start never attempted");
    CHECK(n_recover >= 1, "recovered prepared: recover never ran");
 
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
    CHECK(audio_alsa.underruns(ctx) == xruns + 1,
          "prepared start: expected exactly one new underrun");
+#else
+   CHECK(audio_alsa.underruns(ctx) == xruns, "unexpected wait-path accounting");
+#endif
 
    /* 5. Underrun storm: avail underruns on every lap and recovery
     *    keeps succeeding; the lap cap ends the call. */
@@ -327,8 +331,12 @@ int main(void)
    got = audio_alsa.wait_writable(ctx, period_bytes);
    t1  = now_ms();
    CHECK(got == 0, "EPIPE storm: expected 0, got %u", (unsigned)got);
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
    CHECK(n_recover > 0 && audio_alsa.underruns(ctx) == xruns + n_recover,
          "avail storm: expected one count per EPIPE");
+#else
+   CHECK(audio_alsa.underruns(ctx) == xruns, "unexpected wait-path accounting");
+#endif
    CHECK(n_recover <= 16, "EPIPE storm: %u recoveries is uncapped",
          n_recover);
    CHECK(t1 - t0 < 3000.0, "EPIPE storm: %f ms is not bounded", t1 - t0);

@@ -37,7 +37,10 @@
 #endif
 
 #ifdef HAVE_ALSA
+/* Developer instrumentation. Opt in with -DALSA_PLAYBACK_DIAGNOSTICS. */
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
 #include <time.h>
+#endif
 #include <alsa/asoundlib.h>
 #include <alsa/pcm.h>
 #endif
@@ -427,11 +430,13 @@ typedef struct alsa
     * device having run out of audio, which -EINTR and -ESTRPIPE
     * beside it are not. */
    retro_atomic_size_t underruns;
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
    /* Playback writer totals, reported after the writer stops. */
    uint64_t mapped_frames, copied_mmap_frames, writei_frames;
    uint64_t recovered_xruns, wake_samples;
    uint64_t xrun_start_us, max_restart_us, timed_restarts;
    snd_pcm_uframes_t max_wake_avail;
+#endif
    /* Where the outstanding lend sits in the device's buffer. */
    snd_pcm_uframes_t lend_off;
    void *lend_region;
@@ -494,6 +499,7 @@ static void alsa_presentation_reset(alsa_t *alsa)
    alsa->presentation_first = alsa->frames_written;
 }
 
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
 static uint64_t alsa_monotonic_us(void)
 {
 #ifdef CLOCK_MONOTONIC
@@ -520,10 +526,12 @@ static void alsa_note_restart(alsa_t *alsa)
    }
 }
 
+#endif
 static int alsa_recover(alsa_t *alsa, int err)
 {
    retro_atomic_store_release_int(&alsa->clk_rebase, 1);
    if (err != -EINTR) alsa_presentation_reset(alsa);
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
    if (err == -EPIPE)
    {
       int rc;
@@ -535,6 +543,7 @@ static int alsa_recover(alsa_t *alsa, int err)
          alsa->recovered_xruns++;
       return rc;
    }
+#endif
    return snd_pcm_recover(alsa->pcm, err, 1);
 }
 
@@ -982,7 +991,9 @@ static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
                frames = snd_pcm_mmap_commit(alsa->pcm, alsa->lend_off, count);
                if (frames > 0)
                {
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
                   alsa->mapped_frames += frames;
+#endif
                   alsa_mmap_start_if_ready(alsa);
                }
                return frames ? frames : -EAGAIN;
@@ -1010,6 +1021,7 @@ static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
       frames = snd_pcm_mmap_writei(alsa->pcm, buf, size);
    else
       frames = snd_pcm_writei(alsa->pcm, buf, size);
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
    if (frames > 0)
    {
       if (alsa->stream_info.mmap)
@@ -1017,6 +1029,7 @@ static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
       else
          alsa->writei_frames += frames;
    }
+#endif
    if (stage->remaining && frames > 0)
    {
       stage->next      += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
@@ -1052,6 +1065,10 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
 
          if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
          {
+#ifndef ALSA_PLAYBACK_DIAGNOSTICS
+            if (frames == -EPIPE)
+               retro_atomic_fetch_add_size(&alsa->underruns, 1);
+#endif
             if (alsa_recover(alsa, (int)frames) < 0)
                goto error;
 
@@ -1064,7 +1081,9 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
 
          _len  += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
          alsa->frames_written += (uint64_t)frames;
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
          alsa_note_restart(alsa);
+#endif
          alsa_clock_sample(alsa);
          buf   += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
          size  -= frames;
@@ -1087,6 +1106,10 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
 
          if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
          {
+#ifndef ALSA_PLAYBACK_DIAGNOSTICS
+            if (frames == -EPIPE)
+               retro_atomic_fetch_add_size(&alsa->underruns, 1);
+#endif
             if (alsa_recover(alsa, (int)frames) < 0)
                goto error;
             break;
@@ -1112,7 +1135,9 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
          waits = 0;
          _len += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
          alsa->frames_written += (uint64_t)frames;
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
          alsa_note_restart(alsa);
+#endif
          alsa_clock_sample(alsa);
          buf  += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
          size -= frames;
@@ -1180,6 +1205,7 @@ static void alsa_free(void *data)
 
    if (alsa)
    {
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
 #ifdef HAVE_RAC3
       if (!alsa->ac3)
 #endif
@@ -1199,6 +1225,7 @@ static void alsa_free(void *data)
                   (unsigned long)alsa->max_wake_avail,
                   (unsigned long)(alsa->stream_info.buffer_frames - alsa->max_wake_avail));
       }
+#endif
       /* What the device clock was doing, against the rate this driver
        * asked for. Logged, not acted on: until these have been read
        * off a range of hardware they are measurements, and a clock
@@ -1274,7 +1301,9 @@ static size_t alsa_wait_writable(void *data, size_t len)
 {
    alsa_t *alsa            = (alsa_t*)data;
    snd_pcm_sframes_t want  = BYTES_TO_FRAMES(len, alsa->stream_info.frame_bits);
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
    bool woke = false;
+#endif
    int laps                = ALSA_WAIT_WRITABLE_LAPS;
 #ifdef HAVE_RAC3
    if (alsa->ac3)
@@ -1288,6 +1317,7 @@ static size_t alsa_wait_writable(void *data, size_t len)
       int rc;
       snd_pcm_sframes_t avail = snd_pcm_avail(alsa->pcm);
 
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
       if (woke && avail >= 0 && (snd_pcm_uframes_t)avail <= alsa->stream_info.buffer_frames)
       {
          alsa->wake_samples++;
@@ -1295,6 +1325,7 @@ static size_t alsa_wait_writable(void *data, size_t len)
             alsa->max_wake_avail = avail;
       }
       woke = false;
+#endif
       if (avail == -EPIPE || avail == -ESTRPIPE || avail == -EINTR)
       {
          if (alsa_recover(alsa, (int)avail) < 0)
@@ -1321,7 +1352,9 @@ static size_t alsa_wait_writable(void *data, size_t len)
       }
 
       rc = snd_pcm_wait(alsa->pcm, alsa->ready_timeout_ms);
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
       woke = rc > 0;
+#endif
       if (rc == 0)
          return 0;
       if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
@@ -1628,6 +1661,10 @@ static ssize_t alsa_write_end(void *data, size_t len)
    c = snd_pcm_mmap_commit(alsa->pcm, alsa->lend_off, len / fb);
    if (c < 0)
    {
+#ifndef ALSA_PLAYBACK_DIAGNOSTICS
+      if (c == -EPIPE)
+         retro_atomic_fetch_add_size(&alsa->underruns, 1);
+#endif
       alsa_recover(alsa, (int)c);
       return 0;
    }
@@ -1635,8 +1672,10 @@ static ssize_t alsa_write_end(void *data, size_t len)
    if (!c)
       return 0;
    alsa_mmap_start_if_ready(alsa);
+#ifdef ALSA_PLAYBACK_DIAGNOSTICS
    alsa_note_restart(alsa);
    alsa->mapped_frames += c;
+#endif
    alsa->frames_written += (uint64_t)c;
    alsa_clock_sample(alsa);
    return (ssize_t)c * (ssize_t)fb;
