@@ -1027,7 +1027,11 @@ static void test_progress_format(void)
    static char title[1100];
    static char expected[1200];
    static char actual[TASK_PROGRESS_MSG_SIZE];
-   static const unsigned lengths[] = {0, 7, 1010, 1021, 1022, 1023, 1099};
+   /* Exact fit and either side for failure, 1-3 digits and ellipsis. */
+   static const unsigned lengths[] = {
+      0, 7, 1009, 1010, 1011, 1016, 1017, 1018, 1019, 1020,
+      1021, 1022, 1023, 1024, 1099
+   };
    unsigned i;
    int progress;
    for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++)

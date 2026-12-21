@@ -356,6 +356,11 @@ static bool task_queue_msg_format(char *buf, const char *title,
    }
    if (len > (size_t)(end - out))
       len = (size_t)(end - out);
+   else if (failed || percent)
+   {
+      memcpy(out, title, len + 1);
+      return percent;
+   }
    memcpy(out, title, len);
    out += len;
    if (!failed && !percent)
