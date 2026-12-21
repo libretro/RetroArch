@@ -65,6 +65,29 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "b"));
    REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h) && x == 0.2f && y == 0.8f);
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n + 1);
+   {
+      bool *mask = (bool*)calloc(n + 1, sizeof(*mask));
+      float parent_x, child_x, added_x, moved;
+      REQUIRE(mask);
+      mask[0] = mask[1] = mask[n] = true;
+      REQUIRE(overlay_editor_bounds(0, false, &parent_x, &y, &w, &h));
+      REQUIRE(overlay_editor_bounds(1, false, &child_x, &y, &w, &h));
+      REQUIRE(overlay_editor_bounds(n, false, &added_x, &y, &w, &h));
+      overlay_editor_begin_gesture();
+      REQUIRE(overlay_editor_move_selection(mask, n + 1, 0.02f, 0));
+      REQUIRE(overlay_editor_bounds(1, false, &x, &y, &w, &h));
+      REQUIRE(x > child_x + 0.019f && x < child_x + 0.021f);
+      REQUIRE(overlay_editor_move_selection(mask, n + 1, 2.0f, 0));
+      overlay_editor_end_gesture();
+      REQUIRE(overlay_editor_bounds(n, false, &x, &y, &w, &h) && x == 1.0f);
+      moved = x - added_x;
+      REQUIRE(overlay_editor_bounds(0, false, &x, &y, &w, &h));
+      REQUIRE(x > parent_x + moved - 0.001f && x < parent_x + moved + 0.001f);
+      REQUIRE(overlay_editor_undo());
+      REQUIRE(overlay_editor_bounds(1, false, &x, &y, &w, &h) && x == child_x);
+      REQUIRE(overlay_editor_bounds(n, false, &x, &y, &w, &h) && x == added_x);
+      free(mask);
+   }
    REQUIRE(overlay_editor_remove(0) && overlay_editor_count() == n);
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n + 1);
    REQUIRE(overlay_editor_discard() && overlay_editor_count() == n);

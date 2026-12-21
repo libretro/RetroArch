@@ -30,6 +30,9 @@ static unsigned begins, ends, draws;
 static bool suspended;
 static unsigned copies, pastes;
 static unsigned control_count = 1;
+static bool marquee_fixture;
+static float group_x[3] = {0.20f, 0.47f, 0.84f};
+static float group_y[3] = {0.50f, 0.50f, 0.50f};
 static float large_radius[3] = {0.10f, 0.10f, 0.10f};
 
 float overlay_editor_aspect(void) { return 600.0f / 367.0f; }
@@ -40,8 +43,8 @@ unsigned overlay_editor_group_parent(unsigned i) { return i; }
 bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
       float *w, float *h)
 {
-   *x = center_x;
-   *y = center_y;
+   *x = marquee_fixture ? group_x[i] : center_x;
+   *y = marquee_fixture ? group_y[i] : center_y;
    *w = control_count == 1 ? radius : large_radius[i];
    *h = control_count == 1 ? radius : 0.14f;
    return i < control_count;
@@ -49,16 +52,36 @@ bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
 
 bool overlay_editor_hitbox(unsigned i, float *x, float *y, float *w, float *h)
 {
-   *x = center_x;
-   *y = center_y;
+   *x = marquee_fixture ? group_x[i] : center_x;
+   *y = marquee_fixture ? group_y[i] : center_y;
    *w = *h = 0.1f;
    return i < control_count;
 }
 
 bool overlay_editor_place(unsigned i, float x, float y)
 {
+   if (marquee_fixture)
+   {
+      group_x[i] = x;
+      group_y[i] = y;
+      return true;
+   }
    center_x = x;
    center_y = y;
+   return true;
+}
+
+bool overlay_editor_move_selection(const bool *selected, unsigned count,
+      float dx, float dy)
+{
+   unsigned i;
+   assert(marquee_fixture && count == 3);
+   for (i = 0; i < count; i++)
+      if (selected[i])
+      {
+         group_x[i] += dx;
+         group_y[i] += dy;
+      }
    return true;
 }
 
@@ -243,6 +266,51 @@ static struct menu_state menu;
 
 struct menu_state *menu_state_get_ptr(void) { return &menu; }
 
+static void check_marquee_move(bool reverse)
+{
+   unsigned selected = 2;
+   unsigned dims = VIDEO_SCALE_PACK(600,400);
+   unsigned start_count;
+   int x0 = reverse ? 365 : 35;
+   int y0 = reverse ? 297 : 140;
+   int x1 = reverse ? 35 : 365;
+   int y1 = reverse ? 140 : 297;
+
+   marquee_fixture = true;
+   control_count = 3;
+   group_x[0] = 0.20f;
+   group_x[1] = 0.47f;
+   group_x[2] = 0.84f;
+   group_y[0] = group_y[1] = group_y[2] = 0.50f;
+   menu.input_state.pointer.type = MENU_POINTER_MOUSE;
+   assert(menu_overlay_canvas_open(&selected));
+   point(&menu, dims, x0, y0, false, MENU_ACTION_NOOP);
+   point(&menu, dims, x0, y0, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x1, y1, true, MENU_ACTION_NOOP);
+   point(&menu, dims, x1, y1, false, MENU_ACTION_NOOP);
+
+   assert(overlay_canvas.bank->marked_count == 2);
+   assert(overlay_canvas.bank->marked[0] && overlay_canvas.bank->marked[1]);
+   assert(!overlay_canvas.bank->marked[2]);
+
+   /* Grab the first of the enclosed controls and move over two frames. */
+   assert(begins == ends);
+   start_count = begins;
+   point(&menu, dims, 120, 216, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 136, 225, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 150, 236, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 150, 236, false, MENU_ACTION_NOOP);
+   assert(begins == start_count + 1 && ends == begins);
+   assert(fabs(group_x[0] - 0.25f) < 0.002f);
+   assert(fabs(group_x[1] - 0.52f) < 0.002f);
+   assert(fabs(group_y[0] - (0.50f + 20.0f / 367)) < 0.002f);
+   assert(fabs(group_y[1] - group_y[0]) < 0.002f);
+   assert(group_x[2] == 0.84f && group_y[2] == 0.50f);
+   point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
+   overlay_canvas_free();
+   marquee_fixture = false;
+}
+
 int main(void)
 {
    menu_ctx_driver_t driver = {0};
@@ -355,6 +423,8 @@ int main(void)
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       overlay_canvas_free();
    }
+   check_marquee_move(false);
+   check_marquee_move(true);
    puts("PASS overlay canvas input, preview, animation and teardown");
    return 0;
 }

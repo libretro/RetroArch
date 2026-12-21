@@ -2,7 +2,7 @@
 
 Open **Settings → User Interface → On-Screen Overlay → Edit Overlay** to edit a layout. Neo-Retropad is built into the frontend and includes its digital, analog, portrait, landscape and hidden pages. A saved preset is an ordinary overlay configuration file. Use **Restore Built-in Default** to select the shipped preset again. Saved copies remain available in the overlay preset browser.
 
-In the layout canvas, select a control and drag it to move it. Drag the corner grip to resize its artwork around the center. This keeps the thumb of an analog stick centered on its travel area. Use the property list for precise gamepad adjustments, touch-area dimensions, shape, color, bindings and animation. **Test Press** previews the selected control's pressed transition. Use **Save Copy** to keep a separately named preset.
+In the layout canvas, select a control and drag it to move it. Drag the corner grip to resize its artwork around the center. This keeps the thumb of an analog stick centered on its travel area. To move several controls together, hold the left mouse button on empty canvas space and drag a rectangle across them. Release, then drag any highlighted control. Use **Undo** to reverse the whole move. Use the property list for precise gamepad adjustments, touch-area dimensions, shape, color, bindings and animation. **Test Press** previews the selected control's pressed transition. Use **Save Copy** to keep a separately named preset.
 
 ## File format
 

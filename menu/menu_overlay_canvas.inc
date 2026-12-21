@@ -23,12 +23,15 @@ struct canvas_bank
    unsigned refs, count, prepared, geometry_revision;
    unsigned view_w, view_h, preview_revision, next_preview, planned;
    bool refresh;
+   unsigned marked_count;
+   bool *marked;
    struct canvas_sprite *sprites;
 };
 
 struct canvas_control
 {
    struct canvas_preview *preview;
+   bool marked;
    float bounds[2][4]; /* visual and input footprints */
    float scale, opacity;
    uintptr_t texture;
@@ -59,11 +62,14 @@ struct canvas_frame
    struct canvas_control *controls;
    unsigned capacity, count, selected, geometry_revision;
    float aspect;
-   bool pressed, light;
+   float box[4];
+   bool pressed, light, marquee, multi;
 };
 
 static struct
 {
+   bool marquee;
+   float box[4];
    unsigned *selection;
    struct canvas_bank *bank;
    uint32_t last_pos;
@@ -96,6 +102,7 @@ static void overlay_canvas_release(struct canvas_bank *bank)
          free(external);
       }
    }
+   free(bank->marked);
    free(bank->sprites);
    free(bank);
 }
@@ -108,6 +115,7 @@ static void overlay_canvas_close(void)
    if (overlay_canvas.dragging)
       overlay_editor_end_gesture();
    overlay_canvas.dragging = false;
+   overlay_canvas.marquee = false;
    overlay_canvas.selection = NULL;
    overlay_canvas_release(overlay_canvas.bank);
    overlay_canvas.bank = NULL;
@@ -176,10 +184,15 @@ static void overlay_canvas_publish(void)
    frame->light = overlay_canvas.light;
    frame->count = bank->count;
    frame->selected = *overlay_canvas.selection;
+   frame->multi = bank->marked_count > 1;
+   frame->marquee = overlay_canvas.marquee;
+   if (frame->marquee)
+      memcpy(frame->box, overlay_canvas.box, sizeof(frame->box));
    for (i = 0; i < frame->count; i++)
    {
       struct canvas_control *c = &frame->controls[i];
       unsigned pass;
+      c->marked = bank->marked[i];
       c->scale = c->opacity = 1.0f;
       c->texture = 0;
       c->software = NULL;
@@ -335,8 +348,11 @@ bool menu_overlay_canvas_open(unsigned *selection)
       return false;
    bank->refs = 1;
    bank->sprites = (struct canvas_sprite*)calloc(count, sizeof(*bank->sprites));
-   if (!bank->sprites)
+   bank->marked = (bool*)calloc(count, sizeof(*bank->marked));
+   if (!bank->sprites || !bank->marked)
    {
+      free(bank->marked);
+      free(bank->sprites);
       free(bank);
       return false;
    }
@@ -460,6 +476,44 @@ static void overlay_canvas_resize_preview(const struct canvas_view *view,
    }
 }
 
+static void overlay_canvas_unmark(struct canvas_bank *bank)
+{
+   if (bank->marked_count)
+   {
+      memset(bank->marked, 0, bank->count * sizeof(*bank->marked));
+      bank->marked_count = 0;
+      bank->refresh = true;
+   }
+}
+
+static void overlay_canvas_mark_box(struct canvas_bank *bank, float x, float y)
+{
+   unsigned i;
+   float *b = overlay_canvas.box;
+   x = MAX(0.0f, MIN(1.0f, x));
+   y = MAX(0.0f, MIN(1.0f, y));
+   b[0] = MIN(overlay_canvas.origin_x, x);
+   b[1] = MIN(overlay_canvas.origin_y, y);
+   b[2] = MAX(overlay_canvas.origin_x, x);
+   b[3] = MAX(overlay_canvas.origin_y, y);
+   bank->marked_count = 0;
+   for (i = 0; i < bank->count; i++)
+   {
+      float cx, cy, rw, rh;
+      bank->marked[i] = *overlay_editor_art(i)
+         && overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh)
+         && rw > 0 && rh > 0 && cx+rw >= b[0] && cx-rw <= b[2]
+         && cy+rh >= b[1] && cy-rh <= b[3];
+      if (bank->marked[i])
+      {
+         if (!bank->marked_count)
+            *overlay_canvas.selection = i;
+         bank->marked_count++;
+      }
+   }
+   bank->refresh = true;
+}
+
 static void overlay_canvas_input(struct menu_state *menu_st,
       enum menu_action action, unsigned dims)
 {
@@ -473,7 +527,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    int bar;
    int pointer_x = (int)VIDEO_POS_X(hw->pos);
    unsigned clip = menu_st->overlay_clip_keys;
-   bool toolbar_down;
+   bool toolbar_down, marquee_start = false;
    bool delete_down = (menu_st->legend_keys & (1u << RETRO_DEVICE_ID_JOYPAD_Y)) != 0;
    overlay_canvas_view(dims, overlay_editor_aspect(), &view);
    menu_st->overlay_clip_keys = 0;
@@ -558,7 +612,7 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       float grip_x = (float)bar / (2 * view.w);
       float grip_y = (float)bar / (2 * view.h);
       bool selected = overlay_editor_bounds(i, true, &cx, &cy, &rw, &rh);
-      overlay_canvas.resizing = selected &&
+      overlay_canvas.resizing = overlay_canvas.bank->marked_count < 2 && selected &&
          fabsf(x - cx - rw) < grip_x && fabsf(y - cy - rh) < grip_y;
       overlay_canvas.tap_parent = false;
       overlay_canvas.dragging = overlay_canvas.resizing;
@@ -572,11 +626,21 @@ static void overlay_canvas_input(struct menu_state *menu_st,
                   || fabsf(x - cx) > rw || fabsf(y - cy) > rh)
                continue;
             overlay_canvas.bank->refresh = true;
-            overlay_canvas.tap_parent = i == j - 1;
+            if (!overlay_canvas.bank->marked[j - 1])
+               overlay_canvas_unmark(overlay_canvas.bank);
+            overlay_canvas.tap_parent = i == j - 1 && overlay_canvas.bank->marked_count < 2;
             *overlay_canvas.selection = i = j - 1;
             overlay_canvas.dragging = true;
             break;
          }
+      if (!overlay_canvas.dragging && menu_st->input_state.pointer.type == MENU_POINTER_MOUSE
+            && x >= 0 && x <= 1 && y >= 0 && y <= 1)
+      {
+         overlay_canvas.origin_x = x;
+         overlay_canvas.origin_y = y;
+         overlay_canvas.marquee = true;
+         marquee_start = true;
+      }
       if (overlay_canvas.dragging)
       {
          overlay_editor_begin_gesture();
@@ -587,6 +651,19 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          overlay_canvas.cy = cy;
          overlay_canvas.w = rw;
          overlay_canvas.h = rh;
+      }
+   }
+   if (overlay_canvas.marquee)
+   {
+      if (marquee_start || hw->pos != overlay_canvas.last_pos)
+      {
+         overlay_canvas_mark_box(overlay_canvas.bank, x, y);
+         overlay_canvas.last_pos = hw->pos;
+      }
+      if (!down)
+      {
+         overlay_canvas.marquee = false;
+         overlay_canvas.bank->refresh = true;
       }
    }
    if (down && overlay_canvas.dragging && hw->pos != overlay_canvas.last_pos)
@@ -600,6 +677,12 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.bank->geometry_revision++;
       if (overlay_canvas.resizing)
          overlay_editor_resize(i, overlay_canvas.w + dx, overlay_canvas.h + dy);
+      else if (overlay_canvas.bank->marked_count > 1)
+      {
+         overlay_editor_move_selection(overlay_canvas.bank->marked, n, dx, dy);
+         overlay_canvas.origin_x = x;
+         overlay_canvas.origin_y = y;
+      }
       else
          overlay_editor_place(i, overlay_canvas.cx + dx, overlay_canvas.cy + dy);
    }
@@ -620,7 +703,10 @@ static void overlay_canvas_input(struct menu_state *menu_st,
       overlay_canvas.bank->geometry_revision++;
    }
    if (action == MENU_ACTION_OK && n)
+   {
+      overlay_canvas_unmark(overlay_canvas.bank);
       *overlay_canvas.selection = (i + 1) % n;
+   }
    else if (action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
       overlay_editor_adjust(i, OVERLAY_EDIT_X, action == MENU_ACTION_RIGHT ? 1 : -1);
    else if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
@@ -739,7 +825,7 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
          const float *v = c->bounds[pass];
          float cx = v[0], cy = v[1], rw = v[2], rh = v[3];
          int x0, x1, y0, y1;
-         uint32_t color = pass ? 0xffedb857 : selected ? 0xff48dacc : 0xffadb6c0;
+         uint32_t color = pass ? 0xffedb857 : (selected || c->marked) ? 0xff48dacc : 0xffadb6c0;
          if (rw <= 0.0f || rh <= 0.0f)
             continue;
          if (!pass)
@@ -761,19 +847,30 @@ static void overlay_canvas_draw(void *ctx, unsigned dims,
             crop[2] = MIN(1.0f, (1.0f - cx + rw) / (2 * rw));
             crop[3] = MIN(1.0f, (1.0f - cy + rh) / (2 * rh));
             overlay_canvas_sprite(ctx, dims, rect, blend, crop, c, x0, y0, x1-x0, y1-y0);
-            if (!selected)
+            if (!selected && !c->marked)
                continue;
          }
          rect(ctx, dims, x0, y0, x1-x0, 1, color);
          rect(ctx, dims, x0, y1, x1-x0, 1, color);
          rect(ctx, dims, x0, y0, 1, y1-y0, color);
          rect(ctx, dims, x1, y0, 1, y1-y0, color);
-         if (!pass && selected)
+         if (!pass && selected && !frame->multi)
          {
             unsigned grip = MIN((unsigned)bar / 2, (unsigned)MIN(x1-x0,y1-y0));
             rect(ctx, dims, x1-grip, y1-grip, grip, grip, color);
          }
       }
+   }
+   if (frame->marquee)
+   {
+      int x0 = view.x + (int)(frame->box[0] * (w-1));
+      int y0 = view.y + (int)(frame->box[1] * (h-1));
+      int rw = (int)(frame->box[2] * (w-1)) + view.x - x0;
+      int rh = (int)(frame->box[3] * (h-1)) + view.y - y0;
+      rect(ctx, dims, x0, y0, rw+1, 1, 0xff48dacc);
+      rect(ctx, dims, x0, y0+rh, rw+1, 1, 0xff48dacc);
+      rect(ctx, dims, x0, y0, 1, rh+1, 0xff48dacc);
+      rect(ctx, dims, x0+rw, y0, 1, rh+1, 0xff48dacc);
    }
 }
 

@@ -611,6 +611,57 @@ bool overlay_editor_place(unsigned index, float cx, float cy)
    return true;
 }
 
+static bool editor_selection_includes(const bool *selected, unsigned count,
+      unsigned index)
+{
+   const char *group;
+   unsigned i;
+   if (selected[index])
+      return true;
+   group = editor_desc(index, "_group");
+   if (*group)
+      for (i = 0; i < count; i++)
+         if (selected[i] && !strcmp(group, editor_desc(i, "_group")))
+            return true;
+   return false;
+}
+
+bool overlay_editor_move_selection(const bool *selected, unsigned count,
+      float dx, float dy)
+{
+   unsigned i;
+   bool any = false;
+   if (!selected || !editor_doc || editor_saving || count != overlay_editor_count()
+         || dx != dx || dy != dy)
+      return false;
+   /* Clamp the translation against every moving centre before editing any
+    * descriptor. A group can include several explicitly selected members. */
+   for (i = 0; i < count; i++)
+   {
+      float x, y, w, h;
+      if (!editor_selection_includes(selected, count, i))
+         continue;
+      if (!overlay_editor_bounds(i, false, &x, &y, &w, &h))
+         return false;
+      if (dx > 0) dx = MIN(dx, MAX(0.0f, 1.0f - x));
+      if (dx < 0) dx = MAX(dx, MIN(0.0f, -x));
+      if (dy > 0) dy = MIN(dy, MAX(0.0f, 1.0f - y));
+      if (dy < 0) dy = MAX(dy, MIN(0.0f, -y));
+      any = true;
+   }
+   if (!any || (dx == 0 && dy == 0))
+      return any;
+   editor_start_change();
+   for (i = 0; i < count; i++)
+      if (editor_selection_includes(selected, count, i)
+            && !editor_move_one(i, dx, dy))
+      {
+         editor_clear_changes(&editor_previous, true);
+         return false;
+      }
+   return true;
+}
+
 unsigned overlay_editor_group_parent(unsigned index)
 {
    unsigned i, n = overlay_editor_count();
