@@ -28,16 +28,16 @@ static float center_y = 0.5f;
 static float radius = 0.1f;
 static unsigned begins, ends, draws;
 static bool suspended;
-static unsigned copies, pastes;
+static unsigned copies, pastes, clipboard_size;
 static unsigned control_count = 1;
 static bool marquee_fixture;
-static float group_x[3] = {0.20f, 0.47f, 0.84f};
-static float group_y[3] = {0.50f, 0.50f, 0.50f};
-static float large_radius[3] = {0.10f, 0.10f, 0.10f};
+static float group_x[5] = {0.20f, 0.47f, 0.84f};
+static float group_y[5] = {0.50f, 0.50f, 0.50f};
+static float large_radius[5] = {0.10f, 0.10f, 0.10f};
 
 float overlay_editor_aspect(void) { return 600.0f / 367.0f; }
 unsigned overlay_editor_count(void) { return control_count; }
-const char *overlay_editor_art(unsigned i) { static const char *names[] = {"@shape/ring", "@shape/dpad_up", "@shape/hotkey_menu"}; return names[i]; }
+const char *overlay_editor_art(unsigned i) { static const char *names[] = {"@shape/ring", "@shape/dpad_up", "@shape/hotkey_menu"}; return names[i % 3]; }
 unsigned overlay_editor_group_parent(unsigned i) { return i; }
 
 bool overlay_editor_bounds(unsigned i, bool visual, float *x, float *y,
@@ -75,7 +75,7 @@ bool overlay_editor_move_selection(const bool *selected, unsigned count,
       float dx, float dy)
 {
    unsigned i;
-   assert(marquee_fixture && count == 3);
+   assert(marquee_fixture && count == control_count);
    for (i = 0; i < count; i++)
       if (selected[i])
       {
@@ -89,6 +89,15 @@ bool overlay_editor_copy(unsigned i)
 {
    assert(i < control_count);
    copies++;
+   clipboard_size = 1;
+   return true;
+}
+
+bool overlay_editor_copy_selection(const bool *selected, unsigned count)
+{
+   assert(count == 3 && selected[0] && selected[1] && !selected[2]);
+   copies++;
+   clipboard_size = 2;
    return true;
 }
 
@@ -96,8 +105,16 @@ bool overlay_editor_paste(float x, float y, unsigned *index)
 {
    if (!copies)
       return false;
-   assert(control_count < 3);
-   *index = control_count++;
+   assert(control_count + clipboard_size <= 5);
+   *index = control_count;
+   if (clipboard_size == 2)
+   {
+      group_x[control_count] = x;
+      group_x[control_count + 1] = x + 0.1f;
+      group_y[control_count] = group_y[control_count + 1] = y;
+      large_radius[control_count] = large_radius[control_count + 1] = 0.04f;
+   }
+   control_count += clipboard_size;
    center_x = x;
    center_y = y;
    pastes++;
@@ -320,6 +337,18 @@ static void check_marquee_move(bool reverse)
    assert(fabs(group_y[0] - (0.50f + 20.0f / 367)) < 0.002f);
    assert(fabs(group_y[1] - group_y[0]) < 0.002f);
    assert(group_x[2] == 0.84f && group_y[2] == 0.50f);
+   menu.overlay_clip_keys = 1;
+   point(&menu, dims, 180, 90, false, MENU_ACTION_NOOP);
+   menu.overlay_clip_keys = 2;
+   point(&menu, dims, 180, 90, false, MENU_ACTION_NOOP);
+   assert(selected == 3 && control_count == 5 && overlay_canvas.bank->marked_count == 2);
+   assert(overlay_canvas.bank->marked[3] && overlay_canvas.bank->marked[4]);
+   point(&menu, dims, 180, 90, false, MENU_ACTION_NOOP);
+   point(&menu, dims, 180, 90, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 210, 90, true, MENU_ACTION_NOOP);
+   point(&menu, dims, 210, 90, false, MENU_ACTION_NOOP);
+   assert(fabs(group_x[3] - 0.35f) < 0.002f && fabs(group_x[4] - 0.45f) < 0.002f);
+   assert(fabs(group_x[0] - 0.25f) < 0.002f);
    point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
    overlay_canvas_free();
    marquee_fixture = false;

@@ -590,7 +590,12 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    x = (float)((int)VIDEO_POS_X(hw->pos) - view.x) / view.w;
    y = (float)((int)VIDEO_POS_Y(hw->pos) - view.y) / view.h;
    if ((clip & 1) && !overlay_canvas.bank->empty_box)
-      overlay_editor_copy(i);
+   {
+      if (overlay_canvas.bank->marked_count > 1)
+         overlay_editor_copy_selection(overlay_canvas.bank->marked, n);
+      else
+         overlay_editor_copy(i);
+   }
    if (clip & 2)
    {
       unsigned pasted;
@@ -607,7 +612,19 @@ static void overlay_canvas_input(struct menu_state *menu_st,
          {
             unsigned *selection = overlay_canvas.selection;
             *selection = pasted;
-            menu_overlay_canvas_open(selection);
+            if (menu_overlay_canvas_open(selection))
+            {
+               struct canvas_bank *bank = overlay_canvas.bank;
+               if (bank->count - pasted > 1)
+               {
+                  unsigned j;
+                  for (j = pasted; j < bank->count; j++)
+                     bank->marked[j] = true;
+                  bank->marked_count = bank->count - pasted;
+                  bank->refresh = true;
+                  overlay_canvas_publish();
+               }
+            }
             menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
          }
       }
