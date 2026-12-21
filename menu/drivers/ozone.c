@@ -783,6 +783,7 @@ struct ozone_handle
     * VIDEO_SCALE_PACK's layout. */
    unsigned last_dims;
    unsigned entries_height;
+   unsigned pointer_search_size; /* Zero for incomplete layouts */
    unsigned theme_dynamic_cursor_state; /* 0 -> 1 -> 0 -> 1 [...] */
    unsigned selection_core_name_lines;
    unsigned old_list_offset_y;
@@ -6965,6 +6966,7 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
       }
    }
 
+   ozone->pointer_search_size = (unsigned)selection_buf->size;
    if (!selection_buf->size)
       return;
 
@@ -7005,9 +7007,16 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
       ozone_node_t *node       = NULL;
       bool entry_selected      = (menu_st->selection_ptr == i);
 
+      /* Keep the search in the range where float positions retain whole pixels. */
+      if (ozone->entries_height >= (1u << 24))
+         ozone->pointer_search_size = 0;
+
       /* Cache node first - if missing, skip without expensive menu_entry_get */
       if (!(node = (ozone_node_t*)selection_buf->list[i].userdata))
+      {
+         ozone->pointer_search_size = 0;
          continue;
+      }
 
       OZONE_NODE_SET_HEIGHT(node, ozone->dimensions.entry_height);
       OZONE_NODE_SET_WRAP(node, false);
@@ -13826,6 +13835,33 @@ static float ozone_entry_top(const ozone_handle_t *ozone, const ozone_node_t *no
          + node->position_y;
 }
 
+/* Skip rows wholly above the header using the positions from layout.
+ * The pointer scan stops at a missing node, so sparse lists must still
+ * walk from the beginning. */
+static size_t ozone_pointer_start(const ozone_handle_t *ozone,
+      const file_list_t *list, unsigned count)
+{
+   size_t lo = 0, hi = count;
+   /* Scanning a short prefix costs less than probing a long list. */
+   if (ozone->animations.scroll_y >= -32.0f * ozone->dimensions.entry_height
+         || count < 32 || count != ozone->pointer_search_size
+         || (ozone->flags & OZONE_FLAG_NEED_COMPUTE))
+      return 0;
+   while (hi - lo > 8)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      const ozone_node_t *node = (const ozone_node_t*)list->list[mid].userdata;
+      if (!node)
+         return 0;
+      if (ozone_entry_top(ozone, node) + OZONE_NODE_HEIGHT(node)
+            <= ozone->dimensions.header_height)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   return lo;
+}
+
 static void ozone_render(void *data,
       unsigned dims,
       bool is_idle)
@@ -14366,20 +14402,14 @@ static void ozone_render(void *data,
             ozone->animations.scroll_y_sidebar = 0.0f;
       }
 
-      /* Regardless of pointer location, have to process
-       * all entries/categories in order to determine
-       * the indices of the first and last entries/categories
-       * displayed on screen
-       * > Needed so we can determine proper cursor positions
-       *   when mixing pointer + gamepad/keyboard input */
-
-      /* >> Loop over all entries */
+      /* Keep visible ranges current when switching input devices. */
       ozone->first_onscreen_entry   = 0;
       ozone->last_onscreen_entry    = 0;
       if (entries_end > 0)
          ozone->last_onscreen_entry = entries_end - 1;
 
-      for (i = 0; i < entries_end; i++)
+      for (i = ozone_pointer_start(ozone, selection_buf, entries_end);
+            i < entries_end; i++)
       {
          float entry_y;
          ozone_node_t *node = (ozone_node_t*)selection_buf->list[i].userdata;
