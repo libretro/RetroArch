@@ -29,7 +29,6 @@ static HidVibrationValue vibration_stop;
  * the controller answered: a send is an IPC round trip, and the
  * frontend writes a motor every frame a core sets it, mostly to what
  * it already holds. */
-static HidVibrationValue vibration_sent[DEFAULT_MAX_PADS][2];
 static const HidVibrationDeviceHandle *vibration_sent_to[DEFAULT_MAX_PADS];
 static bool vibration_sent_ok[DEFAULT_MAX_PADS];
 static int previous_handheld                         = -1;
@@ -334,6 +333,16 @@ bool switch_joypad_set_rumble(unsigned pad,
    amp  = (float)strength / 65535.0f;
    amp *= 0.5f; /* Max strength is too strong */
 
+   handle = (pad == 0 && !padIsNpadActive(&pad_states[0], HidNpadIdType_No1))
+      ? vibration_handleheld : vibration_handles[pad];
+   /* Both sides carry the same amplitudes. Only the requested
+    * band can differ from the last send. */
+   if (     vibration_sent_to[pad] == handle
+         && amp == (type == RETRO_RUMBLE_STRONG
+               ? vibration_values[pad][0].amp_low
+               : vibration_values[pad][0].amp_high))
+      return vibration_sent_ok[pad];
+
    if (type == RETRO_RUMBLE_STRONG)
    {
       vibration_values[pad][0].amp_low = amp;
@@ -345,17 +354,9 @@ bool switch_joypad_set_rumble(unsigned pad,
       vibration_values[pad][1].amp_high = amp;
    }
 
-   handle = (pad == 0 && !padIsNpadActive(&pad_states[0], HidNpadIdType_No1))
-      ? vibration_handleheld : vibration_handles[pad];
-   if (     vibration_sent_to[pad] == handle
-         && !memcmp(vibration_sent[pad], vibration_values[pad],
-               sizeof(vibration_sent[pad])))
-      return vibration_sent_ok[pad];
    vibration_sent_ok[pad] = R_SUCCEEDED(
          hidSendVibrationValues(handle, vibration_values[pad], 2));
    vibration_sent_to[pad] = handle;
-   memcpy(vibration_sent[pad], vibration_values[pad],
-         sizeof(vibration_sent[pad]));
    return vibration_sent_ok[pad];
 }
 
