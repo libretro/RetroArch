@@ -908,6 +908,7 @@ bool data_transfer_window_grow_keep(data_transfer_t *dt, size_t keep)
 bool data_transfer_window_peek(data_transfer_t *dt, size_t off,
       void *dst, size_t n)
 {
+   size_t readable;
    /* off + n is computed as a subtraction: the sum can wrap, and a
     * wrapped sum reads as comfortably in range. */
    if (!dt || !dt->window || dt->failed
@@ -917,17 +918,21 @@ bool data_transfer_window_peek(data_transfer_t *dt, size_t off,
       return true;
    if (!dst)
       return false;
-   /* The moving window may already have been reclaimed. Only reuse
-    * the permanent head up to its first hole, or the resident file. */
-   if (!dt->map_len || off + n <= dt->readable_head)
+   /* A complete file or the unpunched head is always readable. Extend
+    * that span only when the request starts in the filled window or
+    * the window meets the head without a gap. */
+   readable = dt->map_len ? dt->readable_head : dt->len;
+   if (off + n > readable && !dt->window_punched && dt->whi > readable
+         && (off >= dt->wlo || readable >= dt->wlo))
+      readable = dt->whi;
+   if (off < readable)
    {
-      memcpy(dst, (dt->borrowed ? dt->borrowed : dt->map) + off, n);
-      return true;
-   }
-   if (off < dt->readable_head)
-   {
-      size_t prefix = dt->readable_head - off;
-      memcpy(dst, dt->map + off, prefix);
+      size_t prefix = readable - off;
+      if (prefix > n)
+         prefix = n;
+      memcpy(dst, (dt->borrowed ? dt->borrowed : dt->map) + off, prefix);
+      if (prefix == n)
+         return true;
       dst = (uint8_t*)dst + prefix;
       off += prefix;
       n -= prefix;

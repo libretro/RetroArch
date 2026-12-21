@@ -1057,11 +1057,36 @@ static int callback_window_check(void)
                || source.bytes_read - before != 4
                || base[2 * KEEP + 3] != (uint8_t)((2 * KEEP + 3) * 17 + 3))
             fail("ensure reuses the filled sequential window");
+         before = source.bytes_read;
+         if (!data_transfer_window_peek(dt, KEEP - 2, bytes, 4)
+               || memcmp(bytes, base + KEEP - 2, 4)
+               || !data_transfer_window_peek(dt, KEEP + 1, bytes, 4)
+               || memcmp(bytes, base + KEEP + 1, 4)
+               || source.bytes_read != before
+               || !data_transfer_window_peek(dt, 2 * KEEP - 2, bytes, 4)
+               || memcmp(bytes, base + 2 * KEEP - 2, 4)
+               || source.bytes_read - before != 2)
+            fail("peek reuses intact sequential bytes");
          data_transfer_window_punch(dt, KEEP, 2 * KEEP);
+         before = source.bytes_read;
+         if (!data_transfer_window_peek(dt, KEEP, bytes, 4)
+               || source.bytes_read - before != 4 || bytes[0] != 3)
+            fail("peek reads punched sequential bytes from the source");
          before = source.bytes_read;
          if (!data_transfer_window_ensure(dt, KEEP, KEEP + 4)
                || source.bytes_read - before != 4 || base[KEEP] != 3)
             fail("ensure restores punched sequential bytes");
+         data_transfer_window_skip(dt, 3 * KEEP);
+         if (!data_transfer_window_extend(dt, 4 * KEEP))
+            fail("fill window after gap for peek");
+         before = source.bytes_read;
+         if (!data_transfer_window_peek(dt, KEEP + 1, bytes, 4)
+               || bytes[0] != (uint8_t)((KEEP + 1) * 17 + 3)
+               || source.bytes_read - before != 4
+               || !data_transfer_window_peek(dt, 3 * KEEP + 1, bytes, 4)
+               || memcmp(bytes, base + 3 * KEEP + 1, 4)
+               || source.bytes_read - before != 4)
+            fail("peek distinguishes a skipped gap from the filled window");
          data_transfer_window_rewind(dt);
       }
       data_transfer_window_punch(dt, 0, KEEP);
