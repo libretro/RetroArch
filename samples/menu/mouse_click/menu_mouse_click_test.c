@@ -1441,6 +1441,19 @@ static void check_short_list_wheel(struct menu_state *st, settings_t *settings)
 }
 #endif
 
+static void tiles_flick_to_edge(int direction)
+{
+   touch_at(-11000, -direction * 9000);
+   touch_at(-11000, direction * 9000);
+   held.touch_y = direction * 6000;
+   frames(1);
+   held.touch_y = direction * 3000;
+   frames(1);
+   held.touch_y = 0;
+   frames(1);
+   lift_touch();
+}
+
 /* Run each driver in a fresh process. The null video driver needs a
  * window size, but Pix16 still maps that window to its own framebuffer. */
 static void lane_tiles(const char *driver, const char *fixture)
@@ -2525,17 +2538,25 @@ static void lane_tiles(const char *driver, const char *fixture)
       CHECK(menu_tiles_scroll_position() == edge && stack_depth() == depth,
             "cancelled pull did not settle at edge %u", i);
 
+      /* A delayed frame after release should land at the same edge
+       * as a normally paced flick, with no late rebound. */
+      tiles_flick_to_edge(direction);
+      {
+         menu_media_controls_t media = {0};
+         retro_time_t release = st->current_time_us;
+         CHECK(direction * (menu_tiles_scroll_position() - edge) < 0,
+               "delayed flick started outside edge %u", i);
+         st->current_time_us = release + 700000;
+         menu_tiles_update(&media, VIDEO_SCALE_PACK(720, 960), false, false, NULL, NULL);
+         st->current_time_us = release;
+         CHECK(menu_tiles_scroll_position() == edge,
+               "delayed flick missed edge %u by %d pixels", i,
+               (int)(edge - menu_tiles_scroll_position()));
+      }
+
       /* Reverse into a flick while still inside the grid. Momentum
        * should carry it gently past the boundary before settling. */
-      touch_at(-11000, -direction * 9000);
-      touch_at(-11000, direction * 9000);
-      held.touch_y = direction * 6000;
-      frames(1);
-      held.touch_y = direction * 3000;
-      frames(1);
-      held.touch_y = 0;
-      frames(1);
-      lift_touch();
+      tiles_flick_to_edge(direction);
       CHECK(direction * (menu_tiles_scroll_position() - edge) < 0,
             "flick started outside edge %u", i);
       if (!i)

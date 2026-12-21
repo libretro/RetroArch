@@ -865,7 +865,9 @@ static void menu_tiles_coast(void)
    float t = MIN(1.0f, (float)elapsed / 360000.0f);
    int target = (int)(tiles_flick.distance * t * (2.0f - t));
    int64_t origin = menu_tiles_content_position() - tiles_flick.moved;
-   if (elapsed < 0 || elapsed > 460000)
+   /* A late frame still owes the remaining travel. Both the glide
+    * and the rebound clamp their progress to the end of the curve. */
+   if (elapsed < 0)
    {
       tiles_flick.distance = 0;
       return;
