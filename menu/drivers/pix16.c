@@ -4284,18 +4284,23 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
    if (dw <= 256 && art->w <= 65535)
    {
       uint32_t dx = (((uint32_t)art->w << 16) + dw - 1) / dw;
+      /* Even at width 65535, rounding adds less than dw to the
+       * full span, so the exclusive end fits in 32 bits. */
+      uint32_t stop = right * dx;
       for (y = top; y < bottom; y++)
       {
          unsigned sy = (unsigned)y * art->h / dh;
          size_t base = (size_t)sy * art->w;
+         const uint8_t *mask = art->mask + base;
+         const uint16_t *px = art->px + base;
          uint32_t u = left * dx;
          uint16_t *dst = pix->fb + (size_t)(oy + y - pix->fb_y) * pix->fb_stride
                + (ox + left - pix->fb_x);
-         for (x = left; x < right; x++, dst++, u += dx)
+         for (; u < stop; dst++, u += dx)
          {
-            size_t si = base + (u >> 16);
-            if (art->mask[si])
-               *dst = art->px[si];
+            size_t si = u >> 16;
+            if (mask[si])
+               *dst = px[si];
          }
       }
       return;
