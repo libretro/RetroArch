@@ -15,11 +15,25 @@ static void menu_pointer_layer(uint32_t *out, const double (*v)[2], int n,
    for (y = 90; y < 177; y++)
    {
       double area[60] = {0};
+      /* All twelve subpixel samples lie strictly inside this row.
+       * Keep only edges that can cross it, in original polygon order. */
+      int active[12], count = 0, e;
+      for (i = 0, j = n - 1; i < n; j = i++)
+      {
+         double a = v[i][1] * 3, b = v[j][1] * 3;
+         if ((a > y || b > y) && (a < y + 1 || b < y + 1) && a != b)
+            active[count++] = i;
+      }
+      if (!count)
+         continue;
       for (k = 0; k < 12; k++)
       {
          double h = (y + (k + .5) / 12) / 3, edges[4];
          m = 0;
-         for (i = 0, j = n - 1; i < n; j = i++)
+         for (e = 0; e < count; e++)
+         {
+            i = active[e];
+            j = i ? i - 1 : n - 1;
             if ((v[i][1] > h) != (v[j][1] > h))
             {
                double p = v[i][0] +
@@ -33,6 +47,7 @@ static void menu_pointer_layer(uint32_t *out, const double (*v)[2], int n,
                }
                edges[t] = p;
             }
+         }
          for (i = 0; i < m; i += 2)
          {
             double left = edges[i], right = edges[i + 1];
@@ -117,13 +132,10 @@ static void menu_pointer_render(uint32_t *out)
       {
          uint32_t *p = out + y * 192 + x;
          unsigned a = *p >> 24;
-         if (a < 255)
-         {
-            unsigned sum = weight[9] * (p[-192 * 9] & 255);
-            for (i = 0; i < 9; i++)
-               sum += weight[i] * ((p[-192 * i] & 255) + (p[192 * (i - 18)] & 255));
-            a += ((255 - a) * sum + 130560u) / 261120u;
-         }
+         unsigned sum = weight[9] * (p[-192 * 9] & 255);
+         for (i = 0; i < 9; i++)
+            sum += weight[i] * ((p[-192 * i] & 255) + (p[192 * (i - 18)] & 255));
+         a += ((255 - a) * sum + 130560u) / 261120u;
          *p = (a << 24) | ((*p >> 8) & 255) * 0x010101u;
       }
 }
