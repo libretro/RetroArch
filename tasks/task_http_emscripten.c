@@ -50,6 +50,13 @@
 #include "task_file_transfer.h"
 #include "tasks_internal.h"
 
+enum http_fetch_state
+{
+   HTTP_FETCH_PENDING,
+   HTTP_FETCH_COMPLETE,
+   HTTP_FETCH_START_FAILED
+};
+
 struct http_handle
 {
    /* In-flight fetch, NULL once the transfer has settled or been
@@ -60,7 +67,7 @@ struct http_handle
    char                **req_headers;
    char                 *req_data;
    size_t                req_len;
-   http_transfer_data_t *response;
+   http_transfer_data_t  response;
    /* Destination for task_push_http_download_file().  The browser
     * buffers the whole response either way, so unlike the native
     * backend this is not a memory optimisation -- it exists so the
@@ -199,6 +206,14 @@ static char *http_response_headers(emscripten_fetch_t *fetch)
 /* Task plumbing                                                       */
 /* ------------------------------------------------------------------ */
 
+/* Closing an unfinished fetch can call onerror synchronously.
+ * Detach first so it cannot settle or close the fetch again. */
+static void http_fetch_close(emscripten_fetch_t *fetch)
+{
+   fetch->userData = NULL;
+   emscripten_fetch_close(fetch);
+}
+
 static void http_handle_free(http_handle_t *http)
 {
    if (!http)
@@ -209,9 +224,13 @@ static void http_handle_free(http_handle_t *http)
     * never aborted at all on cancel. */
    if (http->fetch)
    {
-      emscripten_fetch_close(http->fetch);
+      http_fetch_close(http->fetch);
       http->fetch = NULL;
    }
+   /* Cancellation can skip delivery entirely. Release the body and
+    * headers here, after closing any outstanding fetch. */
+   free(http->response.headers);
+   free(http->response.data);
    free(http->req_headers);
    free(http);
 }
@@ -220,86 +239,69 @@ static void task_http_transfer_handler(retro_task_t *task)
 {
    http_handle_t *http = (http_handle_t*)task->state;
    uint8_t        flg  = task_get_flags(task);
+   int            state = retro_atomic_load_acquire_int(&http->settled);
 
-   if ((flg & RETRO_TASK_FLG_CANCELLED) > 0)
-      goto task_finished;
+   if (state == HTTP_FETCH_PENDING && !(flg & RETRO_TASK_FLG_CANCELLED))
+   {
+      task_queue_park(task, HTTP_EMSCRIPTEN_PARK_USEC);
+      return;
+   }
 
-   if (retro_atomic_load_acquire_int(&http->settled))
-      goto task_finished;
-
-   /* The fetch's callbacks wake the task when it settles. */
-   task_queue_park(task, HTTP_EMSCRIPTEN_PARK_USEC);
-   return;
-
-task_finished:
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 
-   if (http->response)
-   {
-      if ((flg & RETRO_TASK_FLG_CANCELLED) > 0)
-      {
-         free(http->response->headers);
-         free(http->response->data);
-         free(http->response);
-         http->response = NULL;
-         task_set_error(task,
-               strldup("Task cancelled.", sizeof("Task cancelled.")));
-      }
-      else
-      {
-         http_transfer_data_t *resp = http->response;
-         bool mute      = ((task_get_flags(task) & RETRO_TASK_FLG_MUTE) > 0);
-         bool failed    = false;
-         int  status;
-         /* Written here, past the cancel check.  Only a whole 2xx body
-          * replaces the file; it is written in place only when there
-          * is no file to lose, or it is the caller's staging file.  An
-          * error response keeps the start of its body for the callback,
-          * as the native backend does. */
-         if (http->sink_path)
-         {
-            if (resp->status >= 200 && resp->status <= 299)
-            {
-               const char *body = resp->data ? resp->data : "";
-               if (     http->sink_in_place
-                     || !filestream_write_file_atomic(http->sink_path, body,
-                        (int64_t)resp->len))
-               {
-                  if (!http->sink_in_place && path_is_valid(http->sink_path))
-                     failed = true;
-                  else if (!filestream_write_file_staged(http->sink_path,
-                           body, (int64_t)resp->len))
-                     failed = true;
-               }
-               free(resp->data);
-               resp->data = NULL;
-               resp->len  = 0;
-            }
-            else if (resp->len > HTTP_EMSCRIPTEN_ERROR_BODY_MAX)
-               resp->len = HTTP_EMSCRIPTEN_ERROR_BODY_MAX;
-            if (failed)
-            {
-               RARCH_ERR("[HTTP] Failed writing %s\n", http->sink_path);
-               resp->status = -1;
-            }
-         }
-         status         = resp->status;
-         task_set_data(task, resp);
-         http->response = NULL;
-         if (failed)
-            task_set_error(task, strldup(HTTP_EMSCRIPTEN_ERR_WRITE,
-                  sizeof(HTTP_EMSCRIPTEN_ERR_WRITE)));
-         else if (!mute && status >= 400)
-            task_set_error(task, strldup("Download failed.",
-               sizeof("Download failed.")));
-      }
-   }
-   else if ((flg & RETRO_TASK_FLG_CANCELLED) > 0)
+   if (flg & RETRO_TASK_FLG_CANCELLED)
       task_set_error(task,
             strldup("Task cancelled.", sizeof("Task cancelled.")));
-   else
+   else if (state == HTTP_FETCH_START_FAILED)
       task_set_error(task,
             strldup("Internal error.", sizeof("Internal error.")));
+   else
+   {
+      http_transfer_data_t *resp = &http->response;
+      bool mute      = ((task_get_flags(task) & RETRO_TASK_FLG_MUTE) > 0);
+      bool failed    = false;
+      int  status;
+      /* Written here, past the cancel check.  Only a whole 2xx body
+       * replaces the file; it is written in place only when there
+       * is no file to lose, or it is the caller's staging file.  An
+       * error response keeps the start of its body for the callback,
+       * as the native backend does. */
+      if (http->sink_path)
+      {
+         if (resp->status >= 200 && resp->status <= 299)
+         {
+            const char *body = resp->data ? resp->data : "";
+            if (     http->sink_in_place
+                  || !filestream_write_file_atomic(http->sink_path, body,
+                     (int64_t)resp->len))
+            {
+               if (!http->sink_in_place && path_is_valid(http->sink_path))
+                  failed = true;
+               else if (!filestream_write_file_staged(http->sink_path,
+                        body, (int64_t)resp->len))
+                  failed = true;
+            }
+            free(resp->data);
+            resp->data = NULL;
+            resp->len  = 0;
+         }
+         else if (resp->len > HTTP_EMSCRIPTEN_ERROR_BODY_MAX)
+            resp->len = HTTP_EMSCRIPTEN_ERROR_BODY_MAX;
+         if (failed)
+         {
+            RARCH_ERR("[HTTP] Failed writing %s\n", http->sink_path);
+            resp->status = -1;
+         }
+      }
+      status         = resp->status;
+      task_set_data(task, resp);
+      if (failed)
+         task_set_error(task, strldup(HTTP_EMSCRIPTEN_ERR_WRITE,
+               sizeof(HTTP_EMSCRIPTEN_ERR_WRITE)));
+      else if (!mute && status >= 400)
+         task_set_error(task, strldup("Download failed.",
+            sizeof("Download failed.")));
+   }
 
    /* Handle freed in task_http_transfer_cleanup(), not here: the task
     * stays findable until the queue retires it, and
@@ -321,16 +323,7 @@ static bool task_http_finder(retro_task_t *task, void *user_data)
 
 static void task_http_transfer_cleanup(retro_task_t *task)
 {
-   http_transfer_data_t* data = (http_transfer_data_t*)task_get_data(task);
-   http_handle_t        *http = (http_handle_t*)task->state;
-
-   if (data)
-   {
-      free(data->headers);
-      if (data->data)
-         free(data->data);
-      free(data);
-   }
+   http_handle_t *http = (http_handle_t*)task->state;
 
    if (http)
    {
@@ -347,40 +340,28 @@ static void http_fetch_settle(emscripten_fetch_t *fetch)
 {
    retro_task_t         *task = (retro_task_t*)fetch->userData;
    http_handle_t        *http = (http_handle_t*)task->state;
-   http_transfer_data_t *resp;
+   http_transfer_data_t *resp = &http->response;
+   uint32_t ident             = task->ident;
 
-   http->fetch = NULL;
+   http->fetch   = NULL;
+   resp->status  = (int)fetch->status;
+   resp->headers = http_response_headers(fetch);
 
-   if ((resp = (http_transfer_data_t*)malloc(sizeof(*resp))))
+   /* fetch->data is malloc()ed in this heap and freed by
+    * emscripten_fetch_close(), which skips a NULL one: the body is
+    * taken over rather than copied out.  A download's body is
+    * written by the handler, which sees a cancel. */
+   if (fetch->numBytes > 0 && fetch->data)
    {
-      resp->data    = NULL;
-      resp->len     = 0;
-      resp->status  = (int)fetch->status;
-      resp->headers = http_response_headers(fetch);
-
-      /* fetch->data is malloc()ed in this heap and freed by
-       * emscripten_fetch_close(), which skips a NULL one: the body is
-       * taken over rather than copied out.  A download's body is
-       * written by the handler, which sees a cancel. */
-      if (fetch->numBytes > 0 && fetch->data)
-      {
-         resp->data      = (char*)fetch->data;
-         resp->len       = (size_t)fetch->numBytes;
-         fetch->data     = NULL;
-         fetch->numBytes = 0;
-      }
-
-      http->response = resp;
+      resp->data      = (char*)fetch->data;
+      resp->len       = (size_t)fetch->numBytes;
+      fetch->data     = NULL;
+      fetch->numBytes = 0;
    }
-   else
-      RARCH_ERR("[HTTP] Out of memory allocating response.\n");
 
-   retro_atomic_store_release_int(&http->settled, 1);
-   task_queue_wake(task->ident);
-
-   /* Unconditional.  The old onload handler returned early on malloc
-    * failure and leaked the entire response buffer. */
-   emscripten_fetch_close(fetch);
+   retro_atomic_store_release_int(&http->settled, HTTP_FETCH_COMPLETE);
+   task_queue_wake(ident);
+   http_fetch_close(fetch);
 }
 
 static void http_fetch_onsuccess(emscripten_fetch_t *fetch)
@@ -390,6 +371,8 @@ static void http_fetch_onsuccess(emscripten_fetch_t *fetch)
 
 static void http_fetch_onerror(emscripten_fetch_t *fetch)
 {
+   if (!fetch->userData)
+      return;
    /* Settle with the real status rather than discarding it.  The old
     * onerror path recorded nothing, so callers that branch on
     * data->status -- webdav's 401 digest challenge, the thumbnail
@@ -444,7 +427,7 @@ static http_handle_t *http_handle_alloc(const char *url,
       return NULL;
 
    memset(http, 0, sizeof(*http));
-   retro_atomic_int_init(&http->settled, 0);
+   retro_atomic_int_init(&http->settled, HTTP_FETCH_PENDING);
    tail = (char*)(http + 1);
    http->connection_url = tail;
    memcpy(tail, url, url_size);
@@ -554,7 +537,7 @@ static void *task_push_http_transfer_internal(
       /* Could not even start.  Mark it settled so the handler
        * finalises the task on its next tick; the task owns `http`
        * from here, so it must not be freed on this path. */
-      retro_atomic_store_release_int(&http->settled, 1);
+      retro_atomic_store_release_int(&http->settled, HTTP_FETCH_START_FAILED);
 
    return t;
 

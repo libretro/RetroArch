@@ -50,6 +50,8 @@ static unsigned failures = 0;
 /* ---- the browser ---- */
 
 static emscripten_fetch_t *in_flight = NULL;
+static bool fail_start;
+static bool abort_on_close;
 
 void emscripten_fetch_attr_init(emscripten_fetch_attr_t *fetch_attr)
 {
@@ -59,7 +61,10 @@ void emscripten_fetch_attr_init(emscripten_fetch_attr_t *fetch_attr)
 emscripten_fetch_t *emscripten_fetch(emscripten_fetch_attr_t *fetch_attr,
       const char *url)
 {
-   emscripten_fetch_t *fetch = (emscripten_fetch_t*)calloc(1,
+   emscripten_fetch_t *fetch;
+   if (fail_start)
+      return NULL;
+   fetch = (emscripten_fetch_t*)calloc(1,
          sizeof(*fetch));
    (void)url;
    if (!fetch)
@@ -74,6 +79,11 @@ emscripten_fetch_t *emscripten_fetch(emscripten_fetch_attr_t *fetch_attr,
  * with it. */
 EMSCRIPTEN_RESULT emscripten_fetch_close(emscripten_fetch_t *fetch)
 {
+   if (abort_on_close)
+   {
+      abort_on_close = false;
+      fetch->__attributes.onerror(fetch);
+   }
    if (fetch == in_flight)
       in_flight = NULL;
    free((void*)fetch->data);
@@ -439,6 +449,31 @@ static void lane_download_staged(void)
       fprintf(stderr, "[pass] a staging file is written straight to\n");
 }
 
+/* Drive both early exits without a worker racing the cancellation. */
+static void lane_early_exit(bool fail)
+{
+   retro_task_t *task;
+   fail_start = fail;
+   retro_atomic_store_release_int(&retired, 0);
+   task = (retro_task_t*)task_push_http_transfer("http://example.invalid/x",
+         true, NULL, on_done, NULL);
+   fail_start = false;
+   CHECK(task != NULL, "the task was not queued");
+   if (!task)
+      return;
+   if (!fail)
+   {
+      abort_on_close = true;
+      task_queue_cancel_task(task);
+   }
+   task_queue_check();
+   CHECK(retro_atomic_load_acquire_int(&retired) && retired_status == -1
+         && !retired_body && !in_flight && !abort_on_close,
+         "unexpected early retirement state (start failure %d)", (int)fail);
+   CHECK(string_is_equal(retired_err, fail ? "Internal error." : "Task cancelled."),
+         "early exit reported %s", retired_err);
+}
+
 int main(void)
 {
    task_queue_init(true, NULL);
@@ -451,6 +486,11 @@ int main(void)
    lane_write_fails_no_file(true);
    lane_download_error_body();
    lane_download_staged();
+   task_queue_deinit();
+   task_queue_unset_threaded();
+   task_queue_init(false, NULL);
+   lane_early_exit(true);
+   lane_early_exit(false);
    task_queue_deinit();
 
    if (failures)
