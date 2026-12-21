@@ -699,6 +699,7 @@ struct ozone_handle
       ozone_footer_label_t resume;
       ozone_footer_label_t page_navigation;
       int primary_width;
+      int key_width;
       float text_offset; /* Last drawn legend and gap, for pointer hits. */
    } footer_labels;
 
@@ -12987,6 +12988,11 @@ static void ozone_cache_footer_labels(ozone_handle_t *ozone)
          &ozone->footer_labels.page_navigation,
          MSG_OZONE_PAGE_NAVIGATION);
 
+   /* Size the keyboard column once per font, using a common five-letter
+    * key. Longer bindings still use the legend renderer's scale limit. */
+   ozone->footer_labels.key_width = font_driver_get_message_width(
+         ozone->fonts.footer.font, "Right", 5, 1.0f);
+
    /* Record current language setting */
    ozone->footer_labels_language = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
    ozone->footer_labels_font_generation = font_generation;
@@ -15381,8 +15387,7 @@ static bool ozone_footer_pages_fit(ozone_handle_t *ozone,
 }
 
 static void ozone_draw_footer_primary(ozone_handle_t *ozone,
-      const ozone_footer_label_t *label, unsigned dims, float icon_size,
-      float icon_padding, float baseline)
+      const ozone_footer_label_t *label, unsigned dims, float baseline)
 {
    const char *str = label->str;
    int text_width = label->width;
@@ -15413,7 +15418,7 @@ static void ozone_draw_footer_primary(ozone_handle_t *ozone,
       str = text;
    }
    gfx_display_draw_text(ozone->fonts.footer.font, str,
-         label->x + icon_size + icon_padding, baseline, dims,
+         label->x + ozone->footer_labels.text_offset, baseline, dims,
          ozone->theme->text_rgba, TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 }
 
@@ -15446,12 +15451,13 @@ static void ozone_draw_footer(
          + ozone->fonts.footer.line_centre_offset;
    float icon_size                        = 35 * scale_factor;
    float icon_padding                     = 8 * scale_factor;
-   /* Key names fill the icon cell. Keep a wider gap before their
-    * labels without reducing the separation between actions. */
-   float key_gap                          = menu_button_uses_keyboard(menu_st)
-         && !menu_st->legend_pointer ? 0.6f * icon_padding : 0.0f;
+   bool keyboard                          = menu_button_uses_keyboard(menu_st)
+         && !menu_st->legend_pointer;
+   float legend_width                     = keyboard
+         ? MAX(icon_size, (float)ozone->footer_labels.key_width) : icon_size;
+   float key_gap                          = keyboard ? 0.6f * icon_padding : 0.0f;
    float icon_padding_small               = icon_padding / 5 + key_gap;
-   float icon_spacer                      = icon_size + (2.0f * icon_padding) + key_gap;
+   float icon_spacer                      = legend_width + (2.0f * icon_padding) + key_gap;
    float icon_y                           = (float)video_height
          - (ozone->dimensions.footer_height / 2.0f)
          - (icon_size / 2.0f);
@@ -15470,7 +15476,7 @@ static void ozone_draw_footer(
 
    if (ozone->media.artwork && (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS))
    {
-      ozone_layout_footer(ozone, video_width, footer_margin, icon_size,
+      ozone_layout_footer(ozone, video_width, footer_margin, legend_width,
             icon_padding_small, icon_spacer, input_menu_swap_ok_cancel_buttons, empty_browser);
       more_right = false;
       goto draw_footer;
@@ -15585,7 +15591,7 @@ static void ozone_draw_footer(
             !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)
          && (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_CORE_RUNNING);
 
-   ozone_layout_footer(ozone, video_width, footer_margin, icon_size,
+   ozone_layout_footer(ozone, video_width, footer_margin, legend_width,
          icon_padding_small, icon_spacer, input_menu_swap_ok_cancel_buttons, empty_browser);
 
    /* > Press to find: the one test a frame it costs */
@@ -15597,7 +15603,7 @@ static void ozone_draw_footer(
    /* A combination consumes both directions even when its controls
     * overflow. Measure after Press to Find has taken its space. */
    ozone->footer_labels.page_navigation.show = !empty_browser && !combo
-         && ozone_footer_pages_fit(ozone, footer_margin, icon_size,
+         && ozone_footer_pages_fit(ozone, footer_margin, legend_width,
                icon_padding_small, icon_padding)
          && !(check_reset ? is_setting : ozone_is_current_entry_settings(selection));
    more_right = ozone->footer_labels.more.show && ozone->depth == 1
@@ -15656,7 +15662,7 @@ draw_footer:
          /* Use the same actions as the overflow list. */
 #define OZONE_FOOTER_CONTROL(control, at) do { \
    unsigned icon = ozone_button_icon(ozone, &batch, p_disp, userdata, icon_y, \
-         (control), video_dims, icon_size, (at), footer_text_y); \
+         (control), video_dims, legend_width, (at), footer_text_y); \
    if (icon != OZONE_ENTRIES_ICONS_TEXTURE_LAST) \
       ozone_draw_icon(p_disp, userdata, video_dims, icon_size, icon_size, \
             icons_tex[icon], (at), icon_y, 0.0f, 1.0f, col, mymat); \
@@ -15687,7 +15693,7 @@ draw_footer:
          {
             OZONE_FOOTER_CONTROL(MENU_ACTION_LEFT, footer_margin);
             OZONE_FOOTER_CONTROL(MENU_ACTION_RIGHT,
-                  footer_margin + icon_size + icon_padding_small);
+                  footer_margin + legend_width + icon_padding_small);
          }
          if (more_right)
             OZONE_FOOTER_CONTROL(MENU_ACTION_RIGHT, ozone->footer_labels.more.x);
@@ -15705,7 +15711,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.resume.str,
-            ozone->footer_labels.resume.x + icon_size + icon_padding_small,
+            ozone->footer_labels.resume.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15716,19 +15722,17 @@ draw_footer:
             false);
 
    /* > Ok */
-   ozone_draw_footer_primary(ozone, &ozone->footer_labels.ok, video_dims,
-         icon_size, icon_padding_small, footer_text_y);
+   ozone_draw_footer_primary(ozone, &ozone->footer_labels.ok, video_dims, footer_text_y);
 
    /* > Back */
-   ozone_draw_footer_primary(ozone, &ozone->footer_labels.back, video_dims,
-         icon_size, icon_padding_small, footer_text_y);
+   ozone_draw_footer_primary(ozone, &ozone->footer_labels.back, video_dims, footer_text_y);
 
    /* > Search */
    if (ozone->footer_labels.search.show)
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.search.str,
-            ozone->footer_labels.search.x + icon_size + icon_padding_small,
+            ozone->footer_labels.search.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15743,7 +15747,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.cycle_thumbnails.str,
-            ozone->footer_labels.cycle_thumbnails.x + icon_size + icon_padding_small,
+            ozone->footer_labels.cycle_thumbnails.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15758,7 +15762,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.random_select.str,
-            ozone->footer_labels.random_select.x + icon_size + icon_padding_small,
+            ozone->footer_labels.random_select.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15773,7 +15777,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.fullscreen_thumbnails.str,
-            ozone->footer_labels.fullscreen_thumbnails.x + icon_size + icon_padding_small,
+            ozone->footer_labels.fullscreen_thumbnails.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15788,7 +15792,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.metadata_override.str,
-            ozone->footer_labels.metadata_override.x + icon_size + icon_padding_small,
+            ozone->footer_labels.metadata_override.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15804,7 +15808,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.combo_right.str,
-            ozone->footer_labels.combo_right.x + icon_size + icon_padding_small,
+            ozone->footer_labels.combo_right.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15816,7 +15820,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.combo_left.str,
-            ozone->footer_labels.combo_left.x + icon_size + icon_padding_small,
+            ozone->footer_labels.combo_left.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15833,7 +15837,7 @@ draw_footer:
             ozone->fonts.footer.font,
             ozone->footer_labels.compact_reset ? ozone->footer_labels.reset_short.str
                   : ozone->footer_labels.reset_to_default.str,
-            ozone->footer_labels.reset_to_default.x + icon_size + icon_padding_small,
+            ozone->footer_labels.reset_to_default.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15848,7 +15852,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.help.str,
-            ozone->footer_labels.help.x + icon_size + icon_padding_small,
+            ozone->footer_labels.help.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15863,7 +15867,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.clear_setting.str,
-            ozone->footer_labels.clear_setting.x + icon_size + icon_padding_small,
+            ozone->footer_labels.clear_setting.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15878,7 +15882,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.delete_state.str,
-            ozone->footer_labels.delete_state.x + icon_size + icon_padding_small,
+            ozone->footer_labels.delete_state.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15893,7 +15897,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.scan.str,
-            ozone->footer_labels.scan.x + icon_size + icon_padding_small,
+            ozone->footer_labels.scan.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15908,7 +15912,7 @@ draw_footer:
       gfx_display_draw_text(
             ozone->fonts.footer.font,
             ozone->footer_labels.manage.str,
-            ozone->footer_labels.manage.x + icon_size + icon_padding_small,
+            ozone->footer_labels.manage.x + ozone->footer_labels.text_offset,
             footer_text_y,
             video_dims,
             ozone->theme->text_rgba,
@@ -15928,13 +15932,13 @@ draw_footer:
    {
       gfx_display_draw_text(ozone->fonts.footer.font,
             ozone->footer_labels.more.str,
-            ozone->footer_labels.more.x + icon_size + icon_padding_small,
+            ozone->footer_labels.more.x + ozone->footer_labels.text_offset,
             footer_text_y, video_dims, ozone->theme->text_rgba,
             TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 
       if (!more_right)
          gfx_display_draw_text(ozone->fonts.footer.font, "...",
-               ozone->footer_labels.more.x + icon_size / 2,
+               ozone->footer_labels.more.x + legend_width / 2,
                footer_text_y, video_dims, ozone->theme->text_rgba,
                TEXT_ALIGN_CENTER, 1.0f, false, 1.0f, false);
    }

@@ -861,6 +861,8 @@ static void check_footer_font_refresh(ozone_handle_t *ozone)
    ozone->fonts.footer.font = &font;
    footer_width_unit = 8;
    ozone_cache_footer_labels(ozone);
+   CHECK(ozone->footer_labels.key_width == 5 * footer_width_unit,
+         "keyboard legends use the footer font for their column");
    CHECK(!strstr(ozone->footer_labels.page_navigation.str, "Left/Right"),
          "page caption leaves the controls to the active bindings");
    ozone->depth = 2;
@@ -887,6 +889,8 @@ static void check_footer_font_refresh(ozone_handle_t *ozone)
    footer_width_unit = 16;
    ozone->footer_labels_font_generation = font_driver_get_generation() - 1;
    ozone_refresh_footer_labels(ozone);
+   CHECK(ozone->footer_labels.key_width == 5 * footer_width_unit,
+         "rebuilt footer font retains stale keyboard width");
    CHECK(footer_width_calls && ozone->footer_labels.back.width == original_width * 2,
          "rebuilt footer font retains stale label widths");
    CHECK(ozone->more_open && ozone->more_count == 2 && ozone->more_selection == 1,
