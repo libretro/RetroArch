@@ -270,6 +270,11 @@ unsigned menu_entries_append_dropdown(file_list_t *list,
       const char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected);
 
+/* Nonempty path already belongs to this list's string store. */
+unsigned menu_entries_append_dropdown_stored(file_list_t *list,
+      char *path, const char *label, enum msg_hash_enums id,
+      unsigned type, size_t directory_ptr, size_t entry_idx, bool selected);
+
 /* As menu_entries_append(), but a non-empty heap @path is handed to
  * the list rather than copied; on false it stays the caller's. */
 bool menu_entries_append_owned(file_list_t *list,

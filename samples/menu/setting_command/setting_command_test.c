@@ -2406,6 +2406,57 @@ static void lane_string_dropdown(void)
    }
 }
 
+#ifdef HAVE_LIBRETRODB
+static void lane_manual_scan_names(const char *dir)
+{
+   static const char *files[] = {"Zoo.rdb", "Alpha.extra.rdb", "Ignore.txt"};
+   settings_t *settings = config_get_ptr();
+   char saved[sizeof(settings->paths.path_content_database)];
+   char path[640];
+   size_t selection = menu_state_get_ptr()->selection_ptr;
+   file_list_t list = {0};
+   unsigned i;
+   strlcpy(saved, settings->paths.path_content_database, sizeof(saved));
+   strlcpy(settings->paths.path_content_database, dir,
+         sizeof(settings->paths.path_content_database));
+   for (i = 0; i < ARRAY_SIZE(files); i++)
+   {
+      FILE *fp;
+      snprintf(path, sizeof(path), "%s/%s", dir, files[i]);
+      fp = fopen(path, "wb");
+      CHECK(fp, "create manual scan fixture %s", path);
+      if (fp)
+         fclose(fp);
+   }
+   for (i = 0; i < 2; i++)
+   {
+      unsigned fixed = i ? 3 : 2;
+      menu_displaylist_build_list(&list, settings, i
+            ? DISPLAYLIST_DROPDOWN_LIST_MANUAL_CONTENT_SCAN_SYSTEM_NAME
+            : DISPLAYLIST_DROPDOWN_LIST_SCAN_DB_SELECT, false);
+      CHECK(list.size == fixed + 2, "manual scan choice count");
+      if (list.size == fixed + 2)
+      {
+         CHECK(string_is_equal(list.list[fixed].path, "Alpha.extra") &&
+               string_is_equal(list.list[fixed + 1].path, "Zoo"),
+               "manual scan choices preserve order and remove the final extension");
+         CHECK(file_list_strings_has(list.strings, list.list[fixed].path) &&
+               file_list_strings_has(list.strings, list.list[fixed + 1].path),
+               "manual scan choices live in the menu string store");
+      }
+   }
+   file_list_deinitialize(&list);
+   menu_state_get_ptr()->selection_ptr = selection;
+   strlcpy(settings->paths.path_content_database, saved,
+         sizeof(settings->paths.path_content_database));
+   for (i = 0; i < ARRAY_SIZE(files); i++)
+   {
+      snprintf(path, sizeof(path), "%s/%s", dir, files[i]);
+      remove(path);
+   }
+}
+#endif
+
 static void lane_core_option_dropdown(void)
 {
    runloop_state_t *runloop = runloop_state_get_ptr();
@@ -2794,6 +2845,9 @@ int main(int argc, char *argv[])
 
    lane_numeric_dropdown();
    lane_string_dropdown();
+#ifdef HAVE_LIBRETRODB
+   lane_manual_scan_names(dir);
+#endif
    lane_core_option_dropdown();
    lane_setting_meter();
    lane_settings_search();

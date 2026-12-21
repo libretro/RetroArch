@@ -25,6 +25,7 @@
 #include <file/archive_file.h>
 #include <string/stdstring.h>
 #include <lists/dir_list.h>
+#include <lists/file_list.h>
 #include <retro_miscellaneous.h>
 
 #include <compat/strl.h>
@@ -1670,7 +1671,94 @@ bool manual_content_scan_get_menu_core_name(const char **core_name)
 
 /* Menu utility functions */
 
-const char *manual_content_scan_next_name(manual_scan_names_t *names)
+#ifdef HAVE_LIBRETRODB
+struct manual_scan_database_walk
+{
+   manual_scan_names_t *names;
+   struct file_list_strings *strings;
+   const char *dir;
+   size_t dir_len, max_name, capacity;
+   bool slash;
+};
+
+static bool manual_scan_collect_name(void *ctx, const char *file, int type)
+{
+   struct manual_scan_database_walk *walk = (struct manual_scan_database_walk*)ctx;
+   manual_scan_names_t *names = walk->names;
+   size_t len = strlen(file);
+   size_t prefix = walk->dir_len + walk->slash;
+   char *stored;
+   (void)type;
+   if (len >= walk->max_name)
+      return true;
+   if (names->size == walk->capacity)
+   {
+      size_t cap = walk->capacity ? walk->capacity * 2 : 32;
+      char **files;
+      if (cap <= walk->capacity || cap > SIZE_MAX / sizeof(*files)
+            || !(files = (char**)realloc(names->files, cap * sizeof(*files))))
+         return false;
+      names->files = files;
+      walk->capacity = cap;
+   }
+   /* path_basename() recognizes archive delimiters before separators.
+    * Only an archive-qualified parent needs to survive for that lookup.
+    * Keep one separator otherwise, including for names like .zip#x.rdb. */
+   if (!(stored = file_list_strings_alloc(walk->strings, prefix + len + 1)))
+      return false;
+   if (walk->dir_len)
+      memcpy(stored, walk->dir, walk->dir_len);
+   if (walk->slash)
+      stored[walk->dir_len] = '/';
+   memcpy(stored + prefix, file, len + 1);
+   names->files[names->size++] = stored;
+   return true;
+}
+
+static int manual_scan_compare_names(const void *a, const void *b)
+{
+   return dir_list_compare_paths(*(char *const*)a, *(char *const*)b, false);
+}
+
+static void manual_scan_read_names(manual_scan_names_t *names,
+      struct file_list_strings **strings)
+{
+   settings_t *settings = config_get_ptr();
+   const char *dir = settings->paths.path_content_database;
+   struct manual_scan_database_walk walk = {0};
+   dir_list_iter_t *iter;
+   size_t len = strlen(dir);
+   if (!len || len >= PATH_MAX_LENGTH)
+      return;
+   walk.names = names;
+   walk.slash = dir[len - 1] != '/' && dir[len - 1] != '\\';
+   walk.max_name = PATH_MAX_LENGTH - len - walk.slash;
+   if (path_get_archive_delim(dir) || dir[len - 1] == '\\')
+   {
+      walk.dir = dir;
+      walk.dir_len = len;
+   }
+   else
+      walk.slash = true;
+   if (!*strings && !(*strings = file_list_strings_new(1024)))
+      return;
+   walk.strings = *strings;
+   iter = dir_list_iter_new_sink(dir, "rdb", false, settings->bools.show_hidden_files,
+         false, manual_scan_collect_name, &walk);
+   if (iter)
+   {
+      int result = dir_list_iter_step(iter, NULL, NULL);
+      dir_list_iter_free(iter);
+      if (result < 0)
+         names->size = 0;
+      else if (names->size > 1)
+         qsort(names->files, names->size, sizeof(*names->files), manual_scan_compare_names);
+   }
+}
+#endif
+
+const char *manual_content_scan_next_name(manual_scan_names_t *names,
+      struct file_list_strings **strings)
 {
    static const enum msg_hash_enums db[] = {
       MENU_ENUM_LABEL_VALUE_SCAN_DB_SELECT_AUTO_ANY,
@@ -1693,30 +1781,20 @@ const char *manual_content_scan_next_name(manual_scan_names_t *names)
    /* Only enumerate files when navigation reaches the database rows. */
    if (names->pos == fixed)
    {
-      settings_t *settings = config_get_ptr();
-      names->files = dir_list_new_special(settings->paths.path_content_database,
-            DIR_LIST_DATABASES, NULL, settings->bools.show_hidden_files);
-      if (names->files && names->files->size)
-         dir_list_sort(names->files, true);
+      manual_scan_read_names(names, strings);
+      if (!names->size)
+         names->pos++;
    }
 
-   while (names->files && names->pos - fixed < names->files->size)
+   while (names->pos - fixed < names->size)
    {
-      char *path = names->files->elems[names->pos++ - fixed].data;
-      char *name;
-      char *dot;
-      if (!path || !*path)
-         continue;
-      /* The list owns writable paths. Match fill_pathname's truncation
-       * before removing the extension, retaining the allocation base. */
-      name = (char*)path_basename(path);
-      dot = path_get_extension_mutable(name);
-      names->length = dot ? (size_t)(dot - name) : strlen(name);
-      if (names->length >= NAME_MAX_LENGTH - 1)
+      char *name = (char*)path_basename(names->files[names->pos++ - fixed]);
+      char *dot = path_get_extension_mutable(name);
+      size_t length = dot ? (size_t)(dot - name) : strlen(name);
+      if (length >= NAME_MAX_LENGTH - 1)
       {
          name[NAME_MAX_LENGTH - 1] = '\0';
          dot = path_get_extension_mutable(name);
-         names->length = dot ? (size_t)(dot - name) : NAME_MAX_LENGTH - 1;
       }
       if (dot)
          *dot = '\0';
@@ -1729,7 +1807,8 @@ const char *manual_content_scan_next_name(manual_scan_names_t *names)
 
 void manual_content_scan_step_name(bool database, bool forward, bool wraparound)
 {
-   manual_scan_names_t names = { NULL, 0, 0, false };
+   manual_scan_names_t names = {0};
+   struct file_list_strings *strings = NULL;
    const char *current = NULL;
    const char *previous = NULL;
    const char *name;
@@ -1745,7 +1824,7 @@ void manual_content_scan_step_name(bool database, bool forward, bool wraparound)
    else
       manual_content_scan_get_menu_system_name(&current);
 
-   while ((name = manual_content_scan_next_name(&names)))
+   while ((name = manual_content_scan_next_name(&names, &strings)))
    {
       if (!current)
          break;
@@ -1753,7 +1832,7 @@ void manual_content_scan_step_name(bool database, bool forward, bool wraparound)
       {
          if (forward)
          {
-            const char *following = manual_content_scan_next_name(&names);
+            const char *following = manual_content_scan_next_name(&names, &strings);
             if (following)
             {
                name = following;
@@ -1798,7 +1877,8 @@ void manual_content_scan_step_name(bool database, bool forward, bool wraparound)
    else
       manual_content_scan_set_menu_system_name(
             (enum manual_content_scan_system_name_type)next, name);
-   string_list_free(names.files);
+   free(names.files);
+   file_list_strings_release(strings);
 }
 
 void manual_content_scan_step_core(bool forward, bool wraparound)

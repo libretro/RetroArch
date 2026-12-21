@@ -11674,11 +11674,11 @@ unsigned menu_entries_append_info(file_list_t *list, const char *path,
 
 /* Keep the option ID separate from its row. Skipped options and failed
  * appends can leave the two at different indices. */
-unsigned menu_entries_append_dropdown(file_list_t *list,
+static unsigned menu_entries_append_dropdown_path(file_list_t *list,
       const char *path, const char *label, enum msg_hash_enums id,
-      unsigned type, size_t directory_ptr, size_t entry_idx, bool selected)
+      unsigned type, size_t directory_ptr, size_t entry_idx, bool selected, char *stored)
 {
-   if (!menu_entries_append_internal(list, path, NULL, label,
+   if (!menu_entries_append_internal(list, path, stored, label,
             id, type, directory_ptr, entry_idx, NULL, !selected))
       return 0;
 
@@ -11692,6 +11692,22 @@ unsigned menu_entries_append_dropdown(file_list_t *list,
       menu_driver_state.selection_ptr = index;
    }
    return 1;
+}
+
+unsigned menu_entries_append_dropdown(file_list_t *list,
+      const char *path, const char *label, enum msg_hash_enums id,
+      unsigned type, size_t directory_ptr, size_t entry_idx, bool selected)
+{
+   return menu_entries_append_dropdown_path(list, path, label, id, type, directory_ptr,
+         entry_idx, selected, NULL);
+}
+
+unsigned menu_entries_append_dropdown_stored(file_list_t *list,
+      char *path, const char *label, enum msg_hash_enums id,
+      unsigned type, size_t directory_ptr, size_t entry_idx, bool selected)
+{
+   return menu_entries_append_dropdown_path(list, path, label, id, type, directory_ptr,
+         entry_idx, selected, path);
 }
 
 bool menu_entries_append_owned(

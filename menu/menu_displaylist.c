@@ -13887,7 +13887,7 @@ unsigned menu_displaylist_build_list(
       case DISPLAYLIST_DROPDOWN_LIST_MANUAL_CONTENT_SCAN_SYSTEM_NAME:
          menu_entries_clear(list);
          {
-            manual_scan_names_t names = { NULL, 0, 0, false };
+            manual_scan_names_t names = {0};
             const char *current = NULL;
             const char *name;
             unsigned index = 0;
@@ -13903,22 +13903,22 @@ unsigned menu_displaylist_build_list(
                item = MENU_SETTING_DROPDOWN_ITEM_MANUAL_CONTENT_SCAN_SYSTEM_NAME;
                manual_content_scan_get_menu_system_name(&current);
             }
-            menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
-                  menu_displaylist_lend.setting_rows,
-                  sizeof(menu_displaylist_lend.setting_rows));
-            while ((name = manual_content_scan_next_name(&names)))
+            while (list && (name = manual_content_scan_next_name(&names, &list->strings)))
             {
-               if (names.files && index == (names.database ? 2u : 3u) && list &&
-                     list->capacity < names.files->size + index)
-                  file_list_reserve(list, names.files->size + index);
-               count += menu_entries_append_dropdown(list,
-                     names.files ? menu_displaylist_lend_copy_len(
-                        &menu_displaylist_setting_lend, name, names.length) : name, "",
-                     MENU_ENUM_LABEL_NO_ITEMS, item, index, 0,
-                     string_is_equal(current, name));
+               bool selected = string_is_equal(current, name);
+               if (names.files)
+               {
+                  if (index == (names.database ? 2u : 3u) && list->capacity < names.size + index)
+                     file_list_reserve(list, names.size + index);
+                  count += menu_entries_append_dropdown_stored(list, (char*)name, "",
+                        MENU_ENUM_LABEL_NO_ITEMS, item, index, 0, selected);
+               }
+               else
+                  count += menu_entries_append_dropdown(list, name, "",
+                        MENU_ENUM_LABEL_NO_ITEMS, item, index, 0, selected);
                index++;
             }
-            string_list_free(names.files);
+            free(names.files);
          }
          break;
       case DISPLAYLIST_DROPDOWN_LIST_MANUAL_CONTENT_SCAN_CORE_NAME:
