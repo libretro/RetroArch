@@ -121,11 +121,10 @@ struct udev_joypad
 
    char ident[NAME_MAX_LENGTH];
    char phys[NAME_MAX_LENGTH];
-   /* the pad's HID device, which its other nodes share */
-   char hid_syspath[256];
-   /* the device its lights are under: the HID device, or an Xbox 360
-    * pad's USB device (xpad) */
+   /* The HID parent shared by the lights, sensors and touchpad,
+    * or the USB parent for xpad lights only. */
    char led_scope[256];
+   bool led_scope_is_hid;
    uint8_t led_count;   /* lights found for the writer */
    uint8_t led_tries;   /* looks for them while there are none */
 
@@ -1183,9 +1182,10 @@ static void udev_find_members(struct udev_device *gamepad_dev,
    bool want_reports = pad->vid == 0x054c && pad->pid == 0x0268;
    const char *syspath = hid_parent ? udev_device_get_syspath(hid_parent) : NULL;
 
-   pad->hid_syspath[0] = '\0';
-   if (syspath)
-      strlcpy(pad->hid_syspath, syspath, sizeof(pad->hid_syspath));
+   pad->led_scope[0]     = '\0';
+   pad->led_scope_is_hid = syspath && *syspath;
+   if (pad->led_scope_is_hid)
+      strlcpy(pad->led_scope, syspath, sizeof(pad->led_scope));
    if (hid_parent && (enumerate = udev_enumerate_new(udev_joypad_fd)))
    {
       udev_enumerate_add_match_parent(enumerate, hid_parent);
@@ -1384,12 +1384,9 @@ static int udev_add_pad(struct udev_device *dev, unsigned p, int fd, const char 
 
    /* its lights: under its HID device, or an Xbox 360 pad's under its
     * USB device */
-   pad->led_scope[0] = '\0';
-   pad->led_count    = 0;
-   pad->led_tries    = 0;
-   if (*pad->hid_syspath)
-      strlcpy(pad->led_scope, pad->hid_syspath, sizeof(pad->led_scope));
-   else
+   pad->led_count = 0;
+   pad->led_tries = 0;
+   if (!pad->led_scope_is_hid)
    {
       struct udev_device *usb = udev_device_get_parent_with_subsystem_devtype(
             dev, "usb", "usb_device");
@@ -1575,8 +1572,8 @@ static void udev_hotplug_member(struct udev_device *dev, const char *devnode,
    for (i = 0; i < MAX_USERS; i++)
    {
       struct udev_joypad *pad = &udev_pads[i];
-      if (     pad->fd < 0 || !*pad->hid_syspath
-            || !string_is_equal(pad->hid_syspath, syspath))
+      if (     pad->fd < 0 || !pad->led_scope_is_hid
+            || !string_is_equal(pad->led_scope, syspath))
          continue;
       linux_pad_members_choose(&node, 1, (uint64_t)pad->device, false, &m);
       if (m.touchpad == 0)
