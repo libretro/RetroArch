@@ -53,6 +53,16 @@ static void pix16_test_pause_loan(pix16_t *pix)
    poke.set_texture_frame = pix16_test_submit;
    video->poke = &poke;
    own = pix16_begin_view(pix, disp);
+   /* Clip the panel on the left, leaving both shadow edges visible. */
+   pix16_panel(pix, pix->fb_x - 2, pix->fb_y, 6, 4, 0x1234);
+   CHECK("clipped panel keeps its shadow outside the face",
+         pix16_test_pixels[2][0] == 0x1234
+         && pix16_test_pixels[3][3] == 0x1234
+         && pix16_test_pixels[2][4] == pix->colors[PIX16_C_SHADOW]
+         && pix16_test_pixels[4][0] == pix->colors[PIX16_C_SHADOW]
+         && pix16_test_pixels[5][5] == pix->colors[PIX16_C_SHADOW]
+         && pix16_test_pixels[5][6] == 0xabab);
+   memset(pix16_test_pixels, 0xab, sizeof(pix16_test_pixels));
    pix16_draw_pause(pix, true);
    pix16_mouse_draw(pix);
    pix16_finish_view(pix, disp, own);

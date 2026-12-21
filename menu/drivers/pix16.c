@@ -1195,11 +1195,27 @@ static void pix16_fill(pix16_t *pix, int x, int y, int w, int h,
    int x1 = x + w > pix->clip_x1 ? pix->clip_x1 : x + w;
    int y1 = y + h > pix->clip_y1 ? pix->clip_y1 : y + h;
 
+   if (x0 >= x1)
+      return;
+
+   x0 -= pix->fb_x;
+   x1 -= pix->fb_x;
+   if (x1 - x0 == 2)
+   {
+      for (j = y0; j < y1; j++)
+      {
+         uint16_t *row = pix->fb + (size_t)(j - pix->fb_y) * pix->fb_stride
+               + x0;
+         row[0] = row[1] = color;
+      }
+      return;
+   }
+
    for (j = y0; j < y1; j++)
    {
       uint16_t *row = pix->fb + (size_t)(j - pix->fb_y) * pix->fb_stride;
       for (i = x0; i < x1; i++)
-         row[i - pix->fb_x] = color;
+         row[i] = color;
    }
 }
 
@@ -1207,8 +1223,17 @@ static void pix16_fill(pix16_t *pix, int x, int y, int w, int h,
 static void pix16_panel(pix16_t *pix, int x, int y, int w, int h,
       uint16_t color)
 {
-   pix16_fill(pix, x + PIX16_SHADOW, y + PIX16_SHADOW, w, h,
-         pix->colors[PIX16_C_SHADOW]);
+   uint16_t shadow = pix->colors[PIX16_C_SHADOW];
+
+   /* Only the right and bottom edges survive the opaque panel. */
+   if (w > PIX16_SHADOW && h > PIX16_SHADOW)
+   {
+      pix16_fill(pix, x + w, y + PIX16_SHADOW, PIX16_SHADOW, h, shadow);
+      pix16_fill(pix, x + PIX16_SHADOW, y + h,
+            w - PIX16_SHADOW, PIX16_SHADOW, shadow);
+   }
+   else
+      pix16_fill(pix, x + PIX16_SHADOW, y + PIX16_SHADOW, w, h, shadow);
    pix16_fill(pix, x, y, w, h, color);
 }
 
