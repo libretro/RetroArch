@@ -1659,14 +1659,15 @@ static ssize_t alsa_write_end(void *data, size_t len)
             alsa->stream_info.channels, alsa->stream_info.order,
             alsa->stream_info.has_float ? sizeof(float) : sizeof(int16_t));
    c = snd_pcm_mmap_commit(alsa->pcm, alsa->lend_off, len / fb);
+   if (c == -EAGAIN)
+      return 0;
    if (c < 0)
    {
 #ifndef ALSA_PLAYBACK_DIAGNOSTICS
       if (c == -EPIPE)
          retro_atomic_fetch_add_size(&alsa->underruns, 1);
 #endif
-      alsa_recover(alsa, (int)c);
-      return 0;
+      return alsa_recover(alsa, (int)c) < 0 ? -1 : 0;
    }
    /* A zero-frame commit releases the lend without advancing playback. */
    if (!c)

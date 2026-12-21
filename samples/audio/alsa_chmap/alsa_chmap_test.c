@@ -83,6 +83,7 @@ snd_pcm_sframes_t __wrap_snd_pcm_mmap_writei(snd_pcm_t *pcm, const void *buf,
    }
    return __real_snd_pcm_mmap_writei(pcm, buf, frames);
 }
+static int commit_error;
 static const unsigned char *mapped;
 int __real_snd_pcm_mmap_begin(snd_pcm_t *, const snd_pcm_channel_area_t **,
       snd_pcm_uframes_t *, snd_pcm_uframes_t *);
@@ -105,6 +106,12 @@ snd_pcm_sframes_t __wrap_snd_pcm_mmap_commit(snd_pcm_t *pcm, snd_pcm_uframes_t o
       snd_pcm_uframes_t frames)
 {
    size_t bytes = frames * frame_bytes;
+   if (commit_error)
+   {
+      mapped = NULL;
+      __real_snd_pcm_mmap_commit(pcm, off, 0);
+      return commit_error;
+   }
    if (mapped && bytes <= sizeof(got) - got_bytes)
    {
       memcpy(got + got_bytes, mapped, bytes);
@@ -332,6 +339,22 @@ static void run_lend(void)
             unsigned before = status_queries;
             CHECK(audio_alsa.write_end(h, 0) == 0, "cancel accepted frames");
             CHECK(status_queries == before, "cancel sampled the playback clock");
+         }
+         {
+            static const int errors[] = { -EAGAIN, -EPIPE, -ENODEV };
+            unsigned i;
+            for (i = 0; i < sizeof(errors) / sizeof(errors[0]); i++)
+            {
+               span = audio_alsa.write_begin(h, frame_bytes, &region);
+               CHECK(span >= frame_bytes, "could not borrow frame for commit error");
+               if (!span)
+                  break;
+               fill(region, 1, 6, flt);
+               commit_error = errors[i];
+               CHECK(audio_alsa.write_end(h, frame_bytes) == (commit_error == -ENODEV ? -1 : 0),
+                     "incorrect mmap commit result for error %d", commit_error);
+               commit_error = 0;
+            }
          }
       }
       {
