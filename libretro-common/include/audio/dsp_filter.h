@@ -32,8 +32,18 @@ RETRO_BEGIN_DECLS
 
 typedef struct retro_dsp_filter retro_dsp_filter_t;
 
+/* Takes ownership of the optional string_list of plugin paths. */
 retro_dsp_filter_t *retro_dsp_filter_new(const char *filter_config,
       void *string_data, float sample_rate);
+
+/* The source calls load() synchronously with a borrowed plugin path.
+ * Stop on false and return false if enumeration or loading failed. */
+typedef bool (*retro_dsp_load_path_t)(void *ctx, const char *path);
+typedef bool (*retro_dsp_plugin_source_t)(const void *source,
+      retro_dsp_load_path_t load, void *ctx);
+
+retro_dsp_filter_t *retro_dsp_filter_new_with_source(const char *filter_config,
+      retro_dsp_plugin_source_t enumerate, const void *source, float sample_rate);
 
 void retro_dsp_filter_free(retro_dsp_filter_t *dsp);
 

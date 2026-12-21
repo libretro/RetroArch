@@ -20,6 +20,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <limits.h>
 #include <stdlib.h>
 
 #include <retro_miscellaneous.h>
@@ -185,7 +186,7 @@ static const dspfilter_get_implementation_t dsp_plugs_builtin[] = {
    wsolapitchtempo_dspfilter_get_implementation,
 };
 
-static bool append_plugs(retro_dsp_filter_t *dsp, struct string_list *list)
+static bool append_plugs(retro_dsp_filter_t *dsp)
 {
    unsigned i;
    dspfilter_simd_mask_t mask   = (dspfilter_simd_mask_t)cpu_features_get();
@@ -208,107 +209,99 @@ static bool append_plugs(retro_dsp_filter_t *dsp, struct string_list *list)
    return true;
 }
 #elif defined(HAVE_DYLIB)
-static bool append_plugs(retro_dsp_filter_t *dsp, struct string_list *list)
+struct dsp_plugin_loader
 {
-   unsigned i;
-   dspfilter_simd_mask_t mask = (dspfilter_simd_mask_t)cpu_features_get();
-   unsigned list_size         = list ? (unsigned)list->size : 0;
+   retro_dsp_filter_t *dsp;
+   size_t capacity;
+   dspfilter_simd_mask_t mask;
+};
 
-   for (i = 0; i < list_size; i++)
+static bool load_dsp_plugin(void *ctx, const char *path)
+{
+   struct dsp_plugin_loader *loader = (struct dsp_plugin_loader*)ctx;
+   retro_dsp_filter_t *dsp = loader->dsp;
+   const struct dspfilter_implementation *impl;
+   dspfilter_get_implementation_t cb;
+   dylib_t lib = dylib_load(path);
+   if (!lib)
+      return true;
+
+   /* v1 is float-only. The graph checks the ABI before reading process_i16. */
+   cb = (dspfilter_get_implementation_t)dylib_proc(lib, "dspfilter_get_implementation");
+   if (!cb || !(impl = cb(loader->mask)) || impl->api_version < 1 ||
+         impl->api_version > DSPFILTER_API_VERSION)
    {
-      dspfilter_get_implementation_t cb;
-      const struct dspfilter_implementation *impl = NULL;
-      struct retro_dsp_plug *new_plugs            = NULL;
-      dylib_t lib                                 =
-         dylib_load(list->elems[i].data);
-
-      if (!lib)
-         continue;
-
-      cb = (dspfilter_get_implementation_t)dylib_proc(lib, "dspfilter_get_implementation");
-      if (!cb)
-      {
-         dylib_close(lib);
-         continue;
-      }
-
-      impl = cb(mask);
-      if (!impl)
-      {
-         dylib_close(lib);
-         continue;
-      }
-
-      /* Accept any supported ABI version. v1 plugins are float-only; v2 adds
-       * the optional process_i16 entry point. process_i16 is only ever read
-       * after an api_version >= 2 check, so a v1 plugin's shorter struct is
-       * never over-read. */
-      if (     impl->api_version < 1
-            || impl->api_version > DSPFILTER_API_VERSION)
-      {
-         dylib_close(lib);
-         continue;
-      }
-
-      new_plugs = (struct retro_dsp_plug*)
-         realloc(dsp->plugs, sizeof(*dsp->plugs) * (dsp->num_plugs + 1));
-      if (!new_plugs)
+      dylib_close(lib);
+      return true;
+   }
+   if (dsp->num_plugs == loader->capacity)
+   {
+      size_t capacity = loader->capacity ? loader->capacity * 2 : 4;
+      struct retro_dsp_plug *plugs;
+      if (capacity <= loader->capacity || capacity > UINT_MAX ||
+            capacity > SIZE_MAX / sizeof(*plugs) ||
+            !(plugs = (struct retro_dsp_plug*)realloc(dsp->plugs, capacity * sizeof(*plugs))))
       {
          dylib_close(lib);
          return false;
       }
-
-      /* Found plug. */
-
-      dsp->plugs = new_plugs;
-      dsp->plugs[dsp->num_plugs].lib = lib;
-      dsp->plugs[dsp->num_plugs].impl = impl;
-      dsp->num_plugs++;
+      dsp->plugs = plugs;
+      loader->capacity = capacity;
    }
-
+   dsp->plugs[dsp->num_plugs].lib  = lib;
+   dsp->plugs[dsp->num_plugs].impl = impl;
+   dsp->num_plugs++;
    return true;
 }
 #endif
 
-retro_dsp_filter_t *retro_dsp_filter_new(
-      const char *filter_config,
-      void *string_data,
-      float sample_rate)
+retro_dsp_filter_t *retro_dsp_filter_new_with_source(const char *filter_config,
+      retro_dsp_plugin_source_t enumerate, const void *source, float sample_rate)
 {
-   config_file_t *conf           = NULL;
-   struct string_list *plugs     = NULL;
-   retro_dsp_filter_t *dsp       = (retro_dsp_filter_t*)calloc(1, sizeof(*dsp));
-
+   retro_dsp_filter_t *dsp = (retro_dsp_filter_t*)calloc(1, sizeof(*dsp));
    if (!dsp)
       return NULL;
-
-   if (!(conf = config_file_new_from_path_to_string(filter_config)))
+   if (!(dsp->conf = config_file_new_from_path_to_string(filter_config)))
       goto error;
-
-   dsp->conf = conf;
-
-   if (string_data)
-      plugs = (struct string_list*)string_data;
-
-#if defined(HAVE_DYLIB) || defined(HAVE_FILTERS_BUILTIN)
-   if (!append_plugs(dsp, plugs))
+#if defined(HAVE_FILTERS_BUILTIN)
+   if (!append_plugs(dsp))
       goto error;
+#elif defined(HAVE_DYLIB)
+   if (enumerate)
+   {
+      struct dsp_plugin_loader loader;
+      loader.dsp = dsp;
+      loader.capacity = 0;
+      loader.mask = (dspfilter_simd_mask_t)cpu_features_get();
+      if (!enumerate(source, load_dsp_plugin, &loader))
+         goto error;
+   }
 #endif
-
-   if (plugs)
-      string_list_free(plugs);
-   plugs = NULL;
-
-   if (!create_filter_graph(dsp, sample_rate))
-      goto error;
-
-   return dsp;
+   if (create_filter_graph(dsp, sample_rate))
+      return dsp;
 
 error:
-   if (plugs)
-      string_list_free(plugs);
    retro_dsp_filter_free(dsp);
    return NULL;
+}
+
+static bool dsp_list_source(const void *source, retro_dsp_load_path_t load, void *ctx)
+{
+   const struct string_list *list = (const struct string_list*)source;
+   size_t i;
+   for (i = 0; i < list->size; i++)
+      if (!load(ctx, list->elems[i].data))
+         return false;
+   return true;
+}
+
+retro_dsp_filter_t *retro_dsp_filter_new(const char *filter_config,
+      void *string_data, float sample_rate)
+{
+   retro_dsp_filter_t *dsp = retro_dsp_filter_new_with_source(filter_config,
+         string_data ? dsp_list_source : NULL, string_data, sample_rate);
+   string_list_free((struct string_list*)string_data);
+   return dsp;
 }
 
 void retro_dsp_filter_free(retro_dsp_filter_t *dsp)

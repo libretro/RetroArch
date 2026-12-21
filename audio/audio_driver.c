@@ -15214,21 +15214,58 @@ void audio_driver_dsp_filter_free(void)
    audio_driver_dsp_reap(audio_st);
 }
 
+#if defined(HAVE_DYLIB) && !defined(HAVE_FILTERS_BUILTIN)
+struct audio_dsp_plugin_walk
+{
+   retro_dsp_load_path_t load;
+   void *ctx;
+   size_t prefix;
+   char path[PATH_MAX_LENGTH];
+};
+
+static bool audio_dsp_plugin_name(void *data, const char *name, int type)
+{
+   struct audio_dsp_plugin_walk *walk = (struct audio_dsp_plugin_walk*)data;
+   size_t room = sizeof(walk->path) - walk->prefix;
+   (void)type;
+   if (strlcpy(walk->path + walk->prefix, name, room) >= room)
+      return true;
+   return walk->load(walk->ctx, walk->path);
+}
+
+static bool audio_dsp_plugin_source(const void *data, retro_dsp_load_path_t load, void *ctx)
+{
+   struct audio_dsp_plugin_walk walk;
+   dir_list_iter_t *iter;
+   char ext[16];
+   int result;
+   walk.load = load;
+   walk.ctx = ctx;
+   walk.prefix = fill_pathname_basedir(walk.path, (const char*)data, NAME_MAX_LENGTH);
+   if (!frontend_driver_get_core_extension(ext, sizeof(ext)))
+      return false;
+   iter = dir_list_iter_new_sink(walk.path, ext, false, true, false,
+         audio_dsp_plugin_name, &walk);
+   if (!iter)
+      return false;
+   if (walk.prefix && walk.path[walk.prefix - 1] != '/' &&
+         walk.path[walk.prefix - 1] != '\\')
+      walk.path[walk.prefix++] = '/';
+   result = dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   return result > 0;
+}
+#endif
+
 bool audio_driver_dsp_filter_init(const char *device)
 {
-   retro_dsp_filter_t *audio_driver_dsp = NULL;
-   struct string_list *plugs            = NULL;
+   retro_dsp_filter_t *audio_driver_dsp;
 #if defined(HAVE_DYLIB) && !defined(HAVE_FILTERS_BUILTIN)
-   char ext_name[16];
-   char basedir[NAME_MAX_LENGTH];
-   fill_pathname_basedir(basedir, device, sizeof(basedir));
-   if (!frontend_driver_get_core_extension(ext_name, sizeof(ext_name)))
-      return false;
-   if (!(plugs = dir_list_new(basedir, ext_name, false, true, false, false)))
-      return false;
+   audio_driver_dsp = retro_dsp_filter_new_with_source(device,
+         audio_dsp_plugin_source, device,
+#else
+   audio_driver_dsp = retro_dsp_filter_new(device, NULL,
 #endif
-   audio_driver_dsp = retro_dsp_filter_new(
-         device, plugs,
 #ifdef HAVE_THREADS
          audio_driver_input_rate(&audio_driver_st)
 #else
