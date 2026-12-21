@@ -35,7 +35,7 @@ LDFLAGS += -Wl,--wrap=snd_pcm_get_chmap \
            -Wl,--wrap=snd_pcm_writei \
            -Wl,--wrap=snd_pcm_mmap_writei -Wl,--wrap=snd_pcm_avail_update -Wl,--wrap=snd_pcm_avail \
            -Wl,--wrap=snd_pcm_mmap_begin -Wl,--wrap=snd_pcm_mmap_commit -Wl,--wrap=snd_pcm_status \
-           -Wl,--wrap=snd_pcm_type
+           -Wl,--wrap=snd_pcm_type -Wl,--wrap=snd_pcm_start
 
 ifneq ($(SAN),)
    SANITIZER := $(SAN)

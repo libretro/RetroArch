@@ -987,8 +987,8 @@ static void alsa_mmap_start_if_ready(alsa_t *alsa)
    {
       snd_pcm_sframes_t avail = snd_pcm_avail_update(alsa->pcm);
       if (     avail >= 0
-            && alsa->stream_info.buffer_frames - (snd_pcm_uframes_t)avail
-               >= alsa->stream_info.start_frames)
+            && (snd_pcm_uframes_t)avail <= alsa->stream_info.buffer_frames
+               - alsa->stream_info.start_frames)
          alsa_start_queued_pcm(alsa->pcm);
    }
 }

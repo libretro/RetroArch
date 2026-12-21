@@ -43,10 +43,23 @@ static unsigned      frame_bytes;
 static int one_frame_spans;
 static int refuse_span;
 static int refreshed_room = -1;
+static snd_pcm_sframes_t startup_avail = -1;
+static unsigned startup_calls;
+
+int __real_snd_pcm_start(snd_pcm_t *pcm);
+int __wrap_snd_pcm_start(snd_pcm_t *pcm)
+{
+   if (startup_avail < 0)
+      return __real_snd_pcm_start(pcm);
+   startup_calls++;
+   return 0;
+}
 
 snd_pcm_sframes_t __real_snd_pcm_avail_update(snd_pcm_t *);
 snd_pcm_sframes_t __wrap_snd_pcm_avail_update(snd_pcm_t *pcm)
 {
+   if (startup_avail >= 0)
+      return startup_avail;
    return refreshed_room >= 0 ? 0 : __real_snd_pcm_avail_update(pcm);
 }
 
@@ -301,10 +314,14 @@ static void run_lend(void)
       {
          unsigned char input[3 * 6 * sizeof(float)];
          unsigned f;
+         snd_pcm_sframes_t capacity = audio_alsa.buffer_size(h) / frame_bytes;
          got_bytes = 0;
          fill((unsigned char*)region, 1, 6, flt);
+         startup_avail = capacity + 1;
          CHECK(audio_alsa.write_end(h, frame_bytes) == (ssize_t)frame_bytes,
                "the commit did not take the frame");
+         CHECK(!startup_calls, "out-of-range availability started playback");
+         startup_avail = -1;
          for (k = 0; k < 6; k++)
          {
             float v = sample_at(got, k, flt);
@@ -322,6 +339,19 @@ static void run_lend(void)
             for (k = 0; k < 6; k++)
                CHECK(sample_at(got, f * 6 + k, flt) == (float)(f * 10 + alsa51[k] + 1),
                      "wrong mapped sample at frame %u, channel %u", f, k);
+
+         span = audio_alsa.write_begin(h, frame_bytes, &region);
+         CHECK(span >= frame_bytes, "could not borrow threshold test frame");
+         if (span)
+         {
+            fill(region, 1, 6, flt);
+            startup_calls = 0;
+            startup_avail = capacity - capacity / 2;
+            CHECK(audio_alsa.write_end(h, frame_bytes) == (ssize_t)frame_bytes,
+                  "threshold test commit failed");
+            CHECK(startup_calls == 1, "threshold equality did not start playback");
+            startup_avail = -1;
+         }
 
          /* Replay the same samples through fallback with room for just
           * the first frame, then resume at the unaccepted suffix. */
