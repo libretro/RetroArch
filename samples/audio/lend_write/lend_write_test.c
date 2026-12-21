@@ -1111,7 +1111,7 @@ static void fit_case(void)
 #include "pyrowave_output_test.h"
 #endif
 
-#if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)
+#if (defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)) || defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)
 static void check_widen_clamp(unsigned (*kernel)(float*, const int16_t*, unsigned, float))
 {
    int16_t pcm[257];
@@ -1134,24 +1134,30 @@ static void check_widen_clamp(unsigned (*kernel)(float*, const int16_t*, unsigne
    /* End the input at the allocation boundary so ASan detects overreads. */
    for (i = 0; i <= 128; i += 2)
    {
-      unsigned j;
+      static const float gains[] = { 1.75f, 4.01f, -8.5f, 32768.0f, FLT_MAX };
+      unsigned j, g;
       const int16_t *src = pcm + 257 - i;
       for (j = 0; j < i; j++)
          pcm[257 - i + j] = (int16_t)(j * 13001u + i * 3079u);
-      convert_s16_to_float(ref, src, i, 1.75f);
-      audio_driver_copy_clamp(ref, ref, i);
-      out[0] = out[i + 1] = 9.0f;
-      if (kernel(out + 1, src, i, 1.75f) != i
-            || out[0] != 9.0f || out[i + 1] != 9.0f
-            || memcmp(ref, out + 1, i * sizeof(float)))
+      for (g = 0; g < sizeof(gains) / sizeof(gains[0]); g++)
       {
-         printf("FAIL: amplified stereo span of %u samples\n", i);
-         failures++;
-         break;
+         convert_s16_to_float(ref, src, i, gains[g]);
+         audio_driver_copy_clamp(ref, ref, i);
+         out[0] = out[i + 1] = 9.0f;
+         if (kernel(out + 1, src, i, gains[g]) != i
+               || out[0] != 9.0f || out[i + 1] != 9.0f
+               || memcmp(ref, out + 1, i * sizeof(float)))
+         {
+            printf("FAIL: amplified stereo span of %u samples\n", i);
+            failures++;
+            break;
+         }
       }
    }
 }
+#endif
 
+#if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)
 static void check_unity_clamp(unsigned (*kernel)(float*, const float*, unsigned))
 {
    static const uint32_t bits[] = {
@@ -1209,6 +1215,11 @@ static void check_scale_clamp(unsigned (*kernel)(float*, const float*, unsigned,
 int main(void)
 {
    size_t i;
+#if defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)
+   convert_s16_to_float_init_simd();
+   if (cpu_features_get() & RETRO_SIMD_NEON)
+      check_widen_clamp(audio_driver_widen_clamp_neon);
+#endif
 #if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)
    convert_s16_to_float_init_simd();
    check_widen_clamp(audio_driver_widen_clamp_sse2);
@@ -1427,6 +1438,13 @@ int main(void)
          printf("FAIL: amplified S16 output reached %g, %g\n", pair[0], pair[1]);
          failures++;
       }
+      game_gain = 8.5f;
+      compare_case("high gain S16 across short float lends", true, 48000, 508, true);
+      memcpy(pair, got + last * sizeof(float), sizeof(pair));
+      if (captured_bytes != sizeof(source_f)
+            || pair[0] != 1.0f || pair[1] != -1.0f)
+         failures++;
+      game_gain = 2.0f;
       native_s16 = false;
       check_deferred_gain = true;
       compare_case("S16 boost to float across short lends", true, 48000, 508, true);

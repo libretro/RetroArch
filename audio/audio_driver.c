@@ -6270,6 +6270,37 @@ static unsigned audio_driver_scale_clamp_avx512(float *dst,
 #endif
 
 #if defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)
+static AUDIO_NEON_TARGET unsigned audio_driver_widen_clamp_neon(float *dst,
+      const int16_t *src, unsigned n, float gain)
+{
+   const float scale = gain / 32768.0f;
+   const float32x4_t hi = vdupq_n_f32(1.0f);
+   const float32x4_t lo = vdupq_n_f32(-1.0f);
+   unsigned i = 0;
+   for (; n - i >= 8; i += 8)
+   {
+      int16x8_t pcm = vld1q_s16(src + i);
+      float32x4_t a = vcvtq_f32_s32(vmovl_s16(vget_low_s16(pcm)));
+      float32x4_t b = vcvtq_f32_s32(vmovl_s16(vget_high_s16(pcm)));
+      a = vmulq_n_f32(a, scale);
+      b = vmulq_n_f32(b, scale);
+      vst1q_f32(dst + i, vmaxq_f32(lo, vminq_f32(hi, a)));
+      vst1q_f32(dst + i + 4, vmaxq_f32(lo, vminq_f32(hi, b)));
+   }
+   if (n - i >= 4)
+   {
+      float32x4_t a = vcvtq_f32_s32(vmovl_s16(vld1_s16(src + i)));
+      vst1q_f32(dst + i, vmaxq_f32(lo, vminq_f32(hi, vmulq_n_f32(a, scale))));
+      i += 4;
+   }
+   for (; i < n; i++)
+   {
+      float x = src[i] * scale;
+      dst[i] = x > 1.0f ? 1.0f : (x < -1.0f ? -1.0f : x);
+   }
+   return n;
+}
+
 static AUDIO_NEON_TARGET unsigned audio_driver_clamp_neon(float *buf, const float *input, unsigned total_samples)
 {
    unsigned i = 0;
@@ -6421,11 +6452,26 @@ static AUDIO_SIMD_BASE void audio_driver_copy_clamp(float *buf, const float *inp
 static void audio_driver_widen_amplified(float *dst, const int16_t *src,
       unsigned samples, float gain)
 {
-#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
-   if (audio_driver_widen_clamp && gain <= 4.0f && gain >= -4.0f)
+#if defined(AUDIO_MIX_HAVE_AVX2_TARGET) || defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)
+   /* Normalized PCM has magnitude at most one. Only non-finite gains
+    * need the NaN-aware fallback (including zero times infinity). */
+   uint32_t bits;
+   memcpy(&bits, &gain, sizeof(bits));
+   if ((bits & 0x7fffffffu) < 0x7f800000u)
    {
-      audio_driver_widen_clamp(dst, src, samples, gain);
-      return;
+#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+      if (audio_driver_widen_clamp)
+      {
+         audio_driver_widen_clamp(dst, src, samples, gain);
+         return;
+      }
+#else
+      if (audio_clamp_simd_enabled)
+      {
+         audio_driver_widen_clamp_neon(dst, src, samples, gain);
+         return;
+      }
+#endif
    }
 #endif
    convert_s16_to_float(dst, src, samples, gain);
