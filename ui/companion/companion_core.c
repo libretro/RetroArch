@@ -1936,39 +1936,50 @@ void companion_core_playlist_set_hidden(companion_core_t *core,
       const char *path, bool hidden)
 {
    settings_t *settings = config_get_ptr();
-   struct string_list *list, *out;
-   union string_list_elem_attr attr;
+   char *setting = settings->arrays.desktop_menu_hidden_playlists;
+   size_t capacity = sizeof(settings->arrays.desktop_menu_hidden_playlists);
+   char *write = setting;
+   const char *read = setting;
    const char *name;
-   size_t i;
+   char *saved = NULL;
+   size_t name_len;
    (void)core;
    if (string_is_empty(path))
       return;
    name = path_basename(path);
-   /* string_split drops empty parts, so a stray comma cannot survive a
-    * round trip; an empty setting starts an empty list. */
-   list = string_is_empty(settings->arrays.desktop_menu_hidden_playlists)
-      ? string_list_new()
-      : string_split(settings->arrays.desktop_menu_hidden_playlists, ",");
-   if (!list)
-      return;
-   /* No remove in the list API: build the new list by appending every
-    * name that is not this one, then this one when hiding. */
-   if (!(out = string_list_new()))
+   /* Keep a name borrowed from the setting valid during compaction. */
+   if ((uintptr_t)name - (uintptr_t)setting < capacity)
    {
-      string_list_free(list);
-      return;
+      if (!(saved = strdup(name)))
+         return;
+      name = saved;
    }
-   attr.i = 0;
-   for (i = 0; i < list->size; i++)
-      if (!string_is_equal(list->elems[i].data, name))
-         string_list_append(out, list->elems[i].data, attr);
-   if (hidden)
-      string_list_append(out, name, attr);
-   string_list_free(list);
-   settings->arrays.desktop_menu_hidden_playlists[0] = '\0';
-   string_list_join_concat(settings->arrays.desktop_menu_hidden_playlists,
-         sizeof(settings->arrays.desktop_menu_hidden_playlists), out, ",");
-   string_list_free(out);
+   name_len = strlen(name);
+   while (*read)
+   {
+      size_t len = strcspn(read, ",");
+      const char *next = read + len;
+      if (*next)
+         next++;
+      if (len && (len != name_len || memcmp(read, name, len)))
+      {
+         if (write != setting)
+            *write++ = ',';
+         if (write != read)
+            memmove(write, read, len);
+         write += len;
+      }
+      read = next;
+   }
+   if (hidden && (size_t)(write - setting) < capacity - 1)
+   {
+      if (write != setting)
+         *write++ = ',';
+      strlcpy(write, name, capacity - (size_t)(write - setting));
+   }
+   else
+      *write = '\0';
+   free(saved);
 }
 
 /* --- rename / add files / thumbnail install ------------------------------ */
