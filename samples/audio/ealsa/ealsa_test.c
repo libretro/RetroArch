@@ -98,6 +98,11 @@ int main(void)
 
    printf("embedded alsa:\n");
 
+   CHECK(alsa_ready_timeout_ms(UINT64_MAX, 48000, 20, 200) == 200,
+         "oversized period did not saturate");
+   CHECK(alsa_ready_timeout_ms(768, 0, 20, 200) == 32,
+         "unknown rate did not use 48 kHz");
+
    {
       static const struct { unsigned rate, latency; int timeout; } cases[] = {
          { 192000, 1, 2 }, { 48000, 64, 32 }, { 48000, 256, 100 }

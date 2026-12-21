@@ -60,22 +60,24 @@ static INLINE void alsa_update_consumed(uint64_t written, int64_t delay,
    if (delay >= 0 && (uint64_t)delay <= written - *last)
       *last = written - (uint64_t)delay;
 }
+
+/* Called at setup. Both backends cap the wait below one second. */
+static int alsa_ready_timeout_ms(uint64_t period_frames, unsigned rate,
+      unsigned min_ms, unsigned max_ms)
+{
+   uint64_t ms;
+   if (!rate)
+      rate = 48000;
+   if (period_frames >= rate)
+      return (int)max_ms;
+   ms = period_frames * 2000 / rate;
+   if (ms < min_ms)
+      return (int)min_ms;
+   return (int)(ms > max_ms ? max_ms : ms);
+}
 #endif
 
 #ifdef HAVE_ALSA
-
-/* Bound readiness waits to two periods, clamped to 20-200 ms. */
-static int alsa_ready_timeout_ms(const alsa_stream_info_t *info)
-{
-   int timeout_ms = (int)(((unsigned long)info->period_frames * 2000ul)
-         / (info->rate ? info->rate : 48000u));
-   if (timeout_ms < 20)
-      return 20;
-   if (timeout_ms > 200)
-      return 200;
-   return timeout_ms;
-}
-
 #ifdef HAVE_MICROPHONE
 #include "../microphone_driver.h"
 
@@ -272,7 +274,7 @@ static void *alsa_microphone_open_mic(void *driver_context,
    mic->period_frames = info.period_frames;
    mic->frame_bits    = info.frame_bits;
    mic->has_float     = info.has_float;
-   mic->timeout_ms    = alsa_ready_timeout_ms(&info);
+   mic->timeout_ms    = alsa_ready_timeout_ms(info.period_frames, info.rate, 20, 200);
    return mic;
 
 error:
@@ -891,7 +893,8 @@ static void *alsa_init(const char *device, unsigned rate, unsigned latency,
             &alsa->stream_info, new_rate, SND_PCM_NONBLOCK) < 0)
       goto error;
 
-   alsa->ready_timeout_ms = alsa_ready_timeout_ms(&alsa->stream_info);
+   alsa->ready_timeout_ms = alsa_ready_timeout_ms(alsa->stream_info.period_frames,
+         alsa->stream_info.rate, 20, 200);
    alsa->write_timeout_ms = 100;
    if (alsa->stream_info.buffer_frames && alsa->stream_info.rate)
       alsa->write_timeout_ms = (int)((uint64_t)alsa->stream_info.buffer_frames
@@ -2115,12 +2118,7 @@ static bool ealsa_set_params(ealsa_t *ea, int format, unsigned channels,
    if (!ea->buffer_frames)
       ea->buffer_frames = ea->period_frames * periods;
    /* Bound readiness polls using the period the device accepted. */
-   ea->ready_timeout_ms = (int)((uint64_t)ea->period_frames * 2000
-         / (rate ? rate : 48000));
-   if (ea->ready_timeout_ms < 2)
-      ea->ready_timeout_ms = 2;
-   else if (ea->ready_timeout_ms > 100)
-      ea->ready_timeout_ms = 100;
+   ea->ready_timeout_ms = alsa_ready_timeout_ms(ea->period_frames, rate, 2, 100);
    ea->can_pause     = (hw.info & EALSA_INFO_PAUSE) != 0;
    ea->rate          = rate;
    ea->channels      = channels;
