@@ -20799,7 +20799,7 @@ void menu_button_textures_init(void)
       /* A single 60px level covers the small keyboard legends. */
       unsigned side = 0;
       bool key = id >= MENU_SYMBOL_KEY_SLASH;
-      for (level = key ? 1 : 0; level < (key ? 2 : 3); level++)
+      for (level = key ? 1u : 0u; level < (key ? 2u : 3u); level++)
       {
          unsigned size = MENU_BUTTON_SIZE >> level;
          unsigned i;

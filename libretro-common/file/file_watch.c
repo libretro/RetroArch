@@ -854,19 +854,25 @@ void file_watch_free(file_watch_t *watch)
 
 #endif
 
+/* VC8 warns when converting const struct string_list_elem ** to void *.
+ * Keep the cursor mutable and the list elements read-only. */
+struct file_watch_cursor
+{
+   const struct string_list_elem *entry;
+};
+
 static const char *file_watch_list_next(void *ctx)
 {
-   const struct string_list_elem **entry = (const struct string_list_elem**)ctx;
-   const char *path = (*entry)->data;
-   (*entry)++;
-   return path;
+   struct file_watch_cursor *cursor = (struct file_watch_cursor*)ctx;
+   return (cursor->entry++)->data;
 }
 
 file_watch_t *file_watch_new(struct string_list *paths, int event_mask)
 {
-   const struct string_list_elem *entry;
+   struct file_watch_cursor cursor;
    if (!paths)
       return NULL;
-   entry = paths->elems;
-   return file_watch_new_iter(paths->size, file_watch_list_next, &entry, event_mask);
+   cursor.entry = paths->elems;
+   return file_watch_new_iter(paths->size, file_watch_list_next,
+         &cursor, event_mask);
 }

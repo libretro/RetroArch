@@ -153,6 +153,14 @@ writing the code:
   promotion, const qualifiers at API boundaries, initialization and
   unused helpers in builds where features are off. Fix the cause without
   globally disabling diagnostics or discarding const from read-only data.
+- VC8 Griffin treats C4018 and C4090 as errors. Match both branches of a
+  conditional loop bound to the counter type. For a mutable callback
+  context that walks read-only data, pass a cursor struct instead of
+  converting a pointer to a pointer-to-const to void *. MinGW and Clang
+  can accept both mistakes. Run `python3 tools/msvc2005_types_check.py`
+  on Linux with Clang for file watch or menu button changes. When fixing
+  another VC8-only diagnostic, show the regression check fails before
+  the fix and passes afterwards.
 - For shared headers, identify all consuming translation units and check
   the affected C, C++ (including Qt) and Griffin configurations. Compile
   optimized release objects as well as running syntax checks. Debug and

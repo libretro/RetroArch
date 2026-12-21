@@ -45,6 +45,11 @@ if has "$src"; then
    run "extern C prototypes" tools/check.sh tools/extern_c_prototype_check.c
 fi
 
+if has '^(menu/menu_driver\.c|libretro-common/file/file_watch\.c|tools/msvc2005_types_check\.py)$' \
+      && [ "$(uname -s)" = Linux ] && command -v clang >/dev/null 2>&1; then
+   run "VC8 conversion checks" $PY tools/msvc2005_types_check.py
+fi
+
 if has '^(gfx|libretro-common/vulkan)/'; then
    run "context presentable" tools/check.sh tools/ctx_presentable_check.c
    run "Vulkan idle waits" tools/check.sh tools/vulkan_idle_wait_check.c

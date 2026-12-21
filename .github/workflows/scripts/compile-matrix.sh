@@ -269,7 +269,11 @@ MSVC_OLD_CC=${MSVC_OLD_CC:-i686-w64-mingw32-gcc}
 if command -v "$MSVC_OLD_CC" > /dev/null 2>&1; then
    # Generate x86 code with the VC8 job's Windows targets. Only the
    # native GitLab Griffin build exercises the VC8 optimizer itself.
+   if command -v clang >/dev/null 2>&1; then
+      python3 tools/msvc2005_types_check.py || fail=1
+   fi
    for tu in menu/drivers/materialui.c menu/menu_media_browser.c \
+         menu/menu_driver.c libretro-common/file/file_watch.c \
          gfx/drivers_shader/shader_glsl.c libretro-common/file/config_file.c \
          libretro-common/formats/subtitle/rsubtitle_srt.c; do
       if out=$("$MSVC_OLD_CC" $INC $BASE -Igfx/include -std=gnu89 -O2 \
