@@ -2059,134 +2059,65 @@ static void rgui_fill_rect(
 {
    unsigned fb_width  = VIDEO_SCALE_W(fb_dims);
    unsigned fb_height = VIDEO_SCALE_H(fb_dims);
-   unsigned x_index, y_index;
-   uint16_t scanline_even[RGUI_MAX_FB_WIDTH]; /* Initial values don't matter here */
-   uint16_t scanline_odd[RGUI_MAX_FB_WIDTH];
-   unsigned x_start = (x <= fb_width)  ? x : fb_width;
-   unsigned y_start = (y <= fb_height) ? y : fb_height;
-   unsigned x_end_i = x + width;
-   unsigned y_end_i = y + height;
-   /* Note: unlike rgui_color_rect() and rgui_draw_particle(),
-    * this function is frequently used to fill large areas.
-    * We therefore gain significant performance benefits
-    * from using memcpy() tricks... */
-   unsigned x_end   = (x_end_i <= fb_width)  ? x_end_i : fb_width;
-   unsigned y_end   = (y_end_i <= fb_height) ? y_end_i : fb_height;
-   size_t x_size    = (x_end - x_start) * sizeof(uint16_t);
+   unsigned i, span;
+   unsigned x_end = MIN(x + width, fb_width);
+   unsigned y_end = MIN(y + height, fb_height);
+   unsigned phase = thickness ? 2 : 1;
+   uint16_t scanline[RGUI_MAX_FB_WIDTH + 4];
+   unsigned offset = x & 3;
+   uint16_t c1 = thickness ? dark_color : light_color;
+   uint16_t c2 = thickness ? light_color : dark_color;
 
-   /* Sanity check */
-   if (x_size == 0)
+   if (x >= x_end || y >= y_end)
       return;
 
-   /* If dark_color and light_color are the same,
-    * perform a solid fill */
-   if (dark_color == light_color)
+   span = x_end - x;
+
+   if (dark_color == light_color && span > 5)
    {
-      uint16_t *src = scanline_even + x_start;
-      uint16_t *dst = data + x_start;
-
-      /* Populate source array */
-      for (x_index = x_start; x_index < x_end; x_index++)
-         *(scanline_even + x_index) = dark_color;
-
-      /* Fill destination array */
-      for (y_index = y_start; y_index < y_end; y_index++)
-         memcpy(dst + (y_index * stride), src, x_size);
+      for (i = 0; i < span; i++)
+         scanline[i] = dark_color;
+      for (i = y; i < y_end; i++)
+         memcpy(data + i * stride + x, scanline, span * sizeof(uint16_t));
+      return;
    }
-   else if (thickness)
+
+   /* Both checker sizes repeat every four pixels. The opposite row
+    * starts one or two pixels into the same scanline. */
+   for (i = 0; i < span + 3; i += 4)
    {
-      uint16_t *src_a      = NULL;
-      uint16_t *src_b      = NULL;
-      uint16_t *src_c      = NULL;
-      uint16_t *src_d      = NULL;
-      uint16_t *dst        = data + x_start;
-
-      /* Determine in which order the source arrays
-       * should be copied */
-      switch (y_start & 0x3)
-      {
-         case 0x1:
-            src_a = scanline_even + x_start;
-            src_b = scanline_odd  + x_start;
-            src_c = src_b;
-            src_d = src_a;
-            break;
-         case 0x2:
-            src_a = scanline_odd  + x_start;
-            src_b = src_a;
-            src_c = scanline_even + x_start;
-            src_d = src_c;
-            break;
-         case 0x3:
-            src_a = scanline_odd  + x_start;
-            src_b = scanline_even + x_start;
-            src_c = src_b;
-            src_d = src_a;
-            break;
-         case 0x0:
-         default:
-            src_a = scanline_even + x_start;
-            src_b = src_a;
-            src_c = scanline_odd  + x_start;
-            src_d = src_c;
-            break;
-      }
-
-      /* Populate source arrays */
-      for (x_index = x_start; x_index < x_end; x_index++)
-      {
-         bool x_is_even = (((x_index >> 1) & 1) == 0);
-         *(scanline_even + x_index) = x_is_even ? dark_color  : light_color;
-         *(scanline_odd  + x_index) = x_is_even ? light_color : dark_color;
-      }
-
-      /* Fill destination array */
-      for (y_index = y_start    ; y_index < y_end; y_index += 4)
-         memcpy(dst + (y_index * stride), src_a, x_size);
-
-      for (y_index = y_start + 1; y_index < y_end; y_index += 4)
-         memcpy(dst + (y_index * stride), src_b, x_size);
-
-      for (y_index = y_start + 2; y_index < y_end; y_index += 4)
-         memcpy(dst + (y_index * stride), src_c, x_size);
-
-      for (y_index = y_start + 3; y_index < y_end; y_index += 4)
-         memcpy(dst + (y_index * stride), src_d, x_size);
+      scanline[i]     = dark_color;
+      scanline[i + 1] = c1;
+      scanline[i + 2] = c2;
+      scanline[i + 3] = light_color;
    }
-   else
+
+   if (span == 1)
    {
-      uint16_t *src_a      = NULL;
-      uint16_t *src_b      = NULL;
-      uint16_t *dst        = data + x_start;
-
-      /* Determine in which order the source arrays
-       * should be copied */
-      if ((y_start & 1) == 0)
-      {
-         src_a = scanline_even + x_start;
-         src_b = scanline_odd  + x_start;
-      }
-      else
-      {
-         src_a = scanline_odd  + x_start;
-         src_b = scanline_even + x_start;
-      }
-
-      /* Populate source arrays */
-      for (x_index = x_start; x_index < x_end; x_index++)
-      {
-         bool x_is_even = ((x_index & 1) == 0);
-         *(scanline_even + x_index) = x_is_even ? dark_color  : light_color;
-         *(scanline_odd  + x_index) = x_is_even ? light_color : dark_color;
-      }
-
-      /* Fill destination array */
-      for (y_index = y_start    ; y_index < y_end; y_index += 2)
-         memcpy(dst + (y_index * stride), src_a, x_size);
-
-      for (y_index = y_start + 1; y_index < y_end; y_index += 2)
-         memcpy(dst + (y_index * stride), src_b, x_size);
+      for (i = y; i < y_end; i++)
+         data[i * stride + x] = scanline[offset ^ (i & phase)];
+      return;
    }
+
+   /* Vertical menu borders always span five pixels. */
+   if (span == 5)
+   {
+      for (i = y; i < y_end; i++)
+      {
+         uint16_t *dst = data + i * stride + x;
+         const uint16_t *src = scanline + (offset ^ (i & phase));
+         dst[0] = src[0];
+         dst[1] = src[1];
+         dst[2] = src[2];
+         dst[3] = src[3];
+         dst[4] = src[0];
+      }
+      return;
+   }
+
+   for (i = y; i < y_end; i++)
+      memcpy(data + i * stride + x, scanline + (offset ^ (i & phase)),
+            span * sizeof(uint16_t));
 }
 
 static void rgui_color_rect(

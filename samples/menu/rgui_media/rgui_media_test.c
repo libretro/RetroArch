@@ -268,6 +268,30 @@ static uint32_t media_archive_picture(struct menu_state *menu_st)
    return media_archive_hash(image->data, (size_t)VIDEO_SCALE_W(image->dims) * VIDEO_SCALE_H(image->dims) * 2);
 }
 
+/* Vary the clipped span and the checker origin on a padded surface. */
+static bool media_test_checker_fill(void)
+{
+   uint16_t pixels[7][12];
+   unsigned x, y, left, mask;
+   for (mask = 1; mask <= 2; mask++)
+      for (left = 0; left < 10; left++)
+      {
+         memset(pixels, 0, sizeof(pixels));
+         rgui_fill_rect(&pixels[0][0], 12, VIDEO_SCALE_PACK(10, 7),
+               left, 1, 12, 7, 1, 2, mask == 2);
+         for (y = 0; y < 7; y++)
+            for (x = 0; x < 12; x++)
+            {
+               unsigned expected = 0;
+               if (y && x >= left && x < 10)
+                  expected = ((x ^ y) & mask) ? 2 : 1;
+               if (pixels[y][x] != expected)
+                  return false;
+            }
+      }
+   return true;
+}
+
 int main(int argc, char **argv)
 {
    struct menu_state *menu_st;
@@ -297,6 +321,7 @@ int main(int argc, char **argv)
 #endif
    setvbuf(stdout, NULL, _IONBF, 0);
    if (argc != 3) return 2;
+   MEDIA_CHECK("checker fills preserve phase and padding", media_test_checker_fill());
    native_gpu=getenv("MEDIA_TEST_GPU")!=NULL;
    gpu_surface=getenv("MEDIA_TEST_GPU_SURFACE")!=NULL;
    if (gpu_surface && !native_gpu) return 2;
