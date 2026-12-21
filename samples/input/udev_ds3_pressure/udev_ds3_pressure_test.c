@@ -81,16 +81,52 @@ int main(void)
    memset(pad, 0, sizeof(*pad));
    pad->sensor_fd = -1;
    pad->touch_fd  = -1;
-   pad->axes[0]   = 20000;
+   {
+      struct input_absinfo info = {0};
+      info.minimum = -32767;
+      info.maximum = 32768;
+      info.value   = 20000;
+      udev_joypad_bind_axis(pad, ABS_X, 0, &info);
+   }
    udev_pad_set_fd(0, evdev[0]);
    udev_pressure_attach(pad, sv[0], &axes);
    CHECK(axes == 16 && pad->pressure_axis == 6,
          "the pressures are not axes 6 to 15");
 
-   send_report(0x01, 10, 0, 0);
-   send_report(0x01, 255, 128, 0);
-   send_report(0x01, 200, 0, 64);
-   udev_joypad_poll();
+   /* All three evdev streams are drained in turn. An unbound RX
+    * must not overwrite the stick, but RX on the IMU is valid. */
+   {
+      int touch[2], sensor[2];
+      struct input_event sample = {0};
+      if (pipe(touch) || pipe(sensor))
+         return 2;
+      pad->touch_fd = touch[0];
+      pad->sensor_fd = sensor[0];
+      pad->sensor_accel_enabled = true;
+      pad->sensor_accel_on_rxyz_codes = true;
+      pad->sensor_divisor[0] = 88.0f;
+      sample.type = EV_ABS;
+      sample.code = ABS_RX;
+      sample.value = 44;
+      CHECK(write(evdev[1], &sample, sizeof(sample)) == sizeof(sample),
+            "could not queue the unbound event");
+      CHECK(write(sensor[1], &sample, sizeof(sample)) == sizeof(sample),
+            "could not queue the accelerometer event");
+      sample.code = ABS_MT_TRACKING_ID;
+      CHECK(write(touch[1], &sample, sizeof(sample)) == sizeof(sample),
+            "could not queue the touch event");
+      close(touch[1]);
+      close(sensor[1]);
+      send_report(0x01, 10, 0, 0);
+      send_report(0x01, 255, 128, 0);
+      send_report(0x01, 200, 0, 64);
+      udev_joypad_poll();
+      CHECK(pad->view.touch_down == 1 && pad->sensor_data[0] == 0.5f
+            && pad->view.axes[0] == 20000, "evdev streams interfered");
+      close(touch[0]);
+      close(sensor[0]);
+      pad->touch_fd = pad->sensor_fd = -1;
+   }
    CHECK(pressure(0) == ((200 << 7) | (200 >> 1)),
          "cross is not the newest report's (%d)", pressure(0));
    CHECK(pressure(6) == 0, "up is not the newest report's");

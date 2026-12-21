@@ -22,26 +22,54 @@ int main(void)
       memset(&pad->view.buttons, 0, sizeof(pad->view.buttons));
       pad->view.buttons.data[0] = bv_rand();
       pad->view.buttons.data[1] = bv_rand();
-      for (i = 0; i < NUM_HATS; i++)
+      for (i = 0; i < INPUT_PAD_VIEW_HATS; i++)
       {
-         pad->hats[i][0] = (int8_t)((int)(bv_rand() % 3) - 1);
-         pad->hats[i][1] = (int8_t)((int)(bv_rand() % 3) - 1);
-         /* as an event does */
-         udev_joypad_view_hat(pad, i);
+         int x = (int)(bv_rand() % 3) - 1;
+         int y = (int)(bv_rand() % 3) - 1;
+         udev_joypad_hat_event(pad, 2 * i, x);
+         udev_joypad_hat_event(pad, 2 * i + 1, y);
+         if (udev_joypad_button(n % 3, HAT_MAP(i, HAT_LEFT_MASK)) != (x < 0)
+               || udev_joypad_button(n % 3, HAT_MAP(i, HAT_RIGHT_MASK)) != (x > 0)
+               || udev_joypad_button(n % 3, HAT_MAP(i, HAT_UP_MASK)) != (y < 0)
+               || udev_joypad_button(n % 3, HAT_MAP(i, HAT_DOWN_MASK)) != (y > 0))
+            bad++;
       }
       for (i = 0; i < NUM_AXES; i++)
       {
          unsigned r = bv_rand() % 8;
-         pad->axes[i]        = (r == 0) ? 0
-                             : (r == 1) ? 0x7fff
-                             : (r == 2) ? -0x7fff
-                             : (r == 3) ? (int16_t)-0x8000
-                             : (int16_t)bv_rand();
-         pad->neg_trigger[i] = (bv_rand() & 1) != 0;
-         udev_joypad_view_axis(pad, i);
+         int16_t value = (r == 0) ? 0
+                       : (r == 1) ? 0x7fff
+                       : (r == 2) ? -0x7fff
+                       : (r == 3) ? (int16_t)-0x8000
+                       : (int16_t)bv_rand();
+         udev_joypad_store_axis(pad, i, value);
+         if (udev_joypad_axis(n % 3, AXIS_NEG(i)) != (value < 0 ? value : 0)
+               || udev_joypad_axis(n % 3, AXIS_POS(i)) != (value > 0 ? value : 0))
+            bad++;
       }
       bad += bv_compare(&udev_joypad, n % 3);
       bad += bv_compare_view(&udev_joypad, n % 3);
+   }
+
+   /* Z and RZ start at minimum. Only their first reports decide
+    * whether the initial sample came from a centred stick. */
+   {
+      struct udev_joypad *pad = &udev_pads[0];
+      struct input_absinfo info = {0};
+      info.minimum = info.value = -32767;
+      info.maximum = 32768;
+      udev_joypad_bind_axis(pad, ABS_Z, 15, &info);
+      udev_joypad_bind_axis(pad, ABS_RZ, 16, &info);
+      if (pad->view.axes[15] || udev_joypad_axis(0, AXIS_NEG(16)))
+         bad++;
+      udev_joypad_axis_event(pad, ABS_Z, 0);
+      udev_joypad_axis_event(pad, ABS_RZ, -32767);
+      udev_joypad_axis_event(pad, ABS_Z, -12000);
+      udev_joypad_axis_event(pad, ABS_RZ, 0);
+      if (pad->view.axes[15] != -12000
+            || udev_joypad_axis(0, AXIS_NEG(15)) != -12000
+            || udev_joypad_axis(0, AXIS_POS(16)) != 16383)
+         bad++;
    }
 
    /* A touchpad node's events, as a DualSense's sends them: 0..1919
