@@ -1006,7 +1006,7 @@ static void menu_tiles_bulk_select(file_list_t *list, const char *path,
       count = tiles_marks.count;
    }
    if (count)
-      qsort(names, count, sizeof(*names), menu_media_name_compare);
+      qsort((void*)names, count, sizeof(*names), menu_media_name_compare);
    for (i = 0; i < list->size; i++)
    {
       const char *name = list->list[i].path;
@@ -1027,7 +1027,7 @@ static void menu_tiles_bulk_select(file_list_t *list, const char *path,
    if (!picked.count && !invert)
       goto fail;
    free(lines);
-   free(names);
+   free((void*)names);
    menu_tiles_clear_marks();
    tiles_marks = picked;
    tiles_dirty = true;
@@ -1035,7 +1035,7 @@ static void menu_tiles_bulk_select(file_list_t *list, const char *path,
 
 fail:
    free(lines);
-   free(names);
+   free((void*)names);
    menu_tiles_clear_set(&picked);
    menu_tiles_path_message(paste ? MSG_TILES_PASTE_FAILED : MSG_TILES_TRANSFER_FAILED);
 }

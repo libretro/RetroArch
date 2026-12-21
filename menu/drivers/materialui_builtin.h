@@ -535,6 +535,10 @@ static MUI_ICON_ATTR int mui_icon_coverage(int d, int rise, int unit)
    return (int)((255L * area + rise * unit) / (2 * rise * unit));
 }
 
+#if defined(_MSC_VER) && _MSC_VER == 1400
+/* VC8's /O2 backend crashes on the resume icon in Griffin builds. */
+#pragma optimize("", off)
+#endif
 static MUI_ICON_ATTR void mui_icon_nav(uint32_t *out, int id)
 {
    int i, j;
@@ -621,6 +625,9 @@ static MUI_ICON_ATTR void mui_icon_nav(uint32_t *out, int id)
       }
    }
 }
+#if defined(_MSC_VER) && _MSC_VER == 1400
+#pragma optimize("", on)
+#endif
 
 static MUI_ICON_ATTR unsigned mui_icon_edge(double v)
 {

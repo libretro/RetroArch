@@ -2732,7 +2732,7 @@ static void gl_glsl_viewer_prepare(glsl_shader_data_t *glsl)
       if (!count) continue;
       names = (char (*)[64])calloc((size_t)count, sizeof(*names));
       list = (const char**)calloc((size_t)count, sizeof(*list));
-      if (!names || !list) { free(names); free(list); goto fail; }
+      if (!names || !list) { free(names); free((void*)list); goto fail; }
       num = gl_glsl_viewer_names(glsl, p, names, (unsigned)count);
       for (i = 0; i < num; i++) list[i] = names[i];
       if (num > 0)
@@ -2743,7 +2743,7 @@ static void gl_glsl_viewer_prepare(glsl_shader_data_t *glsl)
                list, (unsigned)num, &fragment_changed);
       }
       free(names);
-      free(list);
+      free((void*)list);
       if (!num) continue;
       if (vertex && fragment)
       {
@@ -2908,7 +2908,7 @@ static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
       }
       if (samplers > (unsigned)fragment_limit) goto done;
       free(vertex); vertex = NULL; free(fragment); fragment = NULL;
-      free(names); names = NULL; free(list); list = NULL;
+      free(names); names = NULL; free((void*)list); list = NULL;
    }
    if (!made) goto done;
 #if !defined(HAVE_OPENGLES) || defined(HAVE_OPENGLES3)
@@ -2927,7 +2927,7 @@ static void gl_glsl_planar_prepare(glsl_shader_data_t *glsl)
    glsl->planar = state; state = NULL;
 done:
    gl_glsl_planar_dispose(state);
-   free(vertex); free(fragment); free(names); free(list);
+   free(vertex); free(fragment); free(names); free((void*)list);
 }
 
 bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)

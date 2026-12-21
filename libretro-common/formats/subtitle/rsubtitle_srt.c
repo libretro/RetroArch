@@ -961,7 +961,7 @@ static int vtt_lines_step(rsubtitle_srt_t *track)
       if (track->line_kind == VTT_SKIP)
          return length <= RSUBTITLE_SRT_MAX_INPUT;
       return length <= ((track->line_kind == VTT_TEXT
-            || track->line_kind >= VTT_STYLE) ? 65536 : 128);
+            || track->line_kind >= VTT_STYLE) ? 65536u : 128u);
    }
    if (end == track->written && end == track->line_begin)
    {
@@ -1066,7 +1066,7 @@ static int srt_lines_step(rsubtitle_srt_t *track)
          track->line_blank = 0;
       track->scan++;
       return track->scan - track->line_begin
-         <= (track->line_kind == 2 ? 65536 : 128);
+         <= (track->line_kind == 2 ? 65536u : 128u);
    }
    if (end == track->written && end == track->line_begin)
    {

@@ -494,14 +494,14 @@ static CONFIG_FILE_NOINLINE void config_file_sort_entries(
 
          /* Merge backwards so the unread left run stays in place.
           * Take the right entry on ties to keep the left one first. */
-         memcpy(b, a + mid, r * sizeof(*b));
+         memcpy((void*)b, (const void*)(a + mid), r * sizeof(*b));
          /* Only spend an extra comparison on large runs. Strict
           * separation lets us move the whole right run before the
           * left without reversing the order of equal keys. */
          if (r >= 64 && strcasecmp(a[i]->key, b[r - 1]->key) > 0)
          {
-            memmove(a + i + r, a + i, width * sizeof(*a));
-            memcpy(a + i, b, r * sizeof(*a));
+            memmove((void*)(a + i + r), (const void*)(a + i), width * sizeof(*a));
+            memcpy((void*)(a + i), (const void*)b, r * sizeof(*a));
             continue;
          }
          while (l > i && r)
@@ -512,7 +512,7 @@ static CONFIG_FILE_NOINLINE void config_file_sort_entries(
                a[--end] = b[--r];
          }
          if (r)
-            memcpy(a + i, b, r * sizeof(*b));
+            memcpy((void*)(a + i), (const void*)b, r * sizeof(*b));
       }
    }
 }
