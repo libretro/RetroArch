@@ -17728,12 +17728,58 @@ static bool menu_http_download_page(const struct item_file *page)
    return index && index->download;
 }
 
-static void menu_http_save_content(const char *url, const char *href)
+struct menu_http_game
+{
+   char url[PATH_MAX_LENGTH];
+   char file[PATH_MAX_LENGTH];
+};
+
+static void menu_http_game_finish(retro_task_t *task, void *data, void *userdata,
+      const char *error)
+{
+   struct menu_http_game *game = (struct menu_http_game*)userdata;
+   http_transfer_data_t *response = (http_transfer_data_t*)data;
+   if (task == menu_content_download)
+   {
+      struct item_file *page = menu_http_directory_page();
+      file_list_t *list = page ? MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0) : NULL;
+      size_t row = menu_content_download_row;
+      menu_content_download = NULL;
+      if (!error && response && response->status >= 200 && response->status < 300
+            && (menu_driver_state.flags & MENU_ST_FLAG_ALIVE)
+            && !menu_input_dialog_get_display_kb()
+            && list && row < list->size && !menu_http_download_page(page))
+      {
+         struct item_file *item = &list->list[row];
+         char url[PATH_MAX_LENGTH];
+         if (net_http_url_join(url, sizeof(url), page->path, item->label) >= 0
+               && string_is_equal(url, game->url))
+            menu_load_content_file(game->file, item->path, item->label,
+                  item->type, row, item->entry_idx, true);
+      }
+   }
+   free(game);
+}
+
+static void menu_http_save_content(const char *url, const char *href,
+      size_t row, bool launch)
 {
    const char *dir = config_get_ptr()->paths.directory_core_assets;
    char name[PATH_MAX_LENGTH], dst[PATH_MAX_LENGTH];
    const char *msg = msg_hash_to_str(MSG_DOWNLOAD_FAILED);
    int len = net_http_urldecode(name, sizeof(name), href);
+   char folder[PATH_MAX_LENGTH];
+   /* Preserve the basename for saves and core detection, without
+    * replacing files explicitly saved by Content Downloader. */
+   if (launch && *dir)
+   {
+      char leaf[32];
+      snprintf(leaf, sizeof(leaf), "remote-%08x", (unsigned)djb2_calculate(url));
+      if (strlen(dir) + strlen(leaf) + 2 > sizeof(folder))
+         goto failure;
+      fill_pathname_join(folder, dir, leaf, sizeof(folder));
+      dir = folder;
+   }
    /* Only a single decoded filename may be joined to Downloads. */
    if (len > 0 && (size_t)len == strlen(name) && !strpbrk(name, "/\\:")
          && !string_is_equal(name, ".") && !string_is_equal(name, "..")
@@ -17741,9 +17787,25 @@ static void menu_http_save_content(const char *url, const char *href)
          && (path_is_directory(dir) || path_mkdir(dir)))
    {
       fill_pathname_join(dst, dir, name, sizeof(dst));
-      if (task_push_http_download_file(url, dst, false, name, NULL, NULL))
+      if (launch)
+      {
+         struct menu_http_game *game = (struct menu_http_game*)malloc(sizeof(*game));
+         if (!game)
+            goto failure;
+         strlcpy(game->file, dst, sizeof(game->file));
+         strlcpy(game->url, url, sizeof(game->url));
+         if ((menu_content_download = (retro_task_t*)task_push_http_download_file(
+                     url, dst, false, name, menu_http_game_finish, game)))
+         {
+            menu_content_download_row = row;
+            return;
+         }
+         free(game);
+      }
+      else if (task_push_http_download_file(url, dst, false, name, NULL, NULL))
          return;
    }
+failure:
    runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
 }
@@ -17757,7 +17819,7 @@ static int menu_http_entry_open(const char *path, const char *label,
       return -1;
    if (menu_http_download_page(page) && type != FILE_TYPE_DIRECTORY)
    {
-      menu_http_save_content(url, label);
+      menu_http_save_content(url, label, idx, false);
       return 0;
    }
    if (type == FILE_TYPE_MOVIE && menu_driver_media_can_open(path))
@@ -17770,7 +17832,10 @@ static int menu_http_entry_open(const char *path, const char *label,
    {
       enum rarch_core_type core = retroarch_builtin_core_type(path);
       if (core == CORE_TYPE_PLAIN)
-         return -1;
+      {
+         menu_http_save_content(url, label, idx, true);
+         return 0;
+      }
       return menu_load_content_path(url, core);
    }
    return 0;
