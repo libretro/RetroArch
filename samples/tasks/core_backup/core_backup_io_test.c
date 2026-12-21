@@ -504,6 +504,31 @@ static void test_shared_window(void)
 
 static char g_last_backup[1024];
 
+static void check_backup_list_growth(void)
+{
+   char dir[sizeof(g_last_backup)], path[sizeof(g_last_backup) + 80];
+   core_backup_list_t *list;
+   unsigned i;
+   fill_pathname_basedir(dir, g_last_backup, sizeof(dir));
+   for (i = 12; i > 0; i--)
+   {
+      snprintf(path, sizeof(path), "%stestcore_libretro.so.19990101T000000.%08x.0.lcbk", dir, i);
+      CHECK(write_file_bytes(path, (const uint8_t*)"x", 1), "could not create backup list fixture");
+   }
+   list = core_backup_list_init(g_core_path, g_assets_dir);
+   for (i = 1; i <= 12; i++)
+   {
+      const core_backup_list_entry_t *entry = NULL;
+      snprintf(path, sizeof(path), "%stestcore_libretro.so.19990101T000000.%08x.0.lcbk", dir, i);
+      CHECK(core_backup_list_get_index(list, i - 1, &entry) &&
+            entry->crc == i && !strcmp(entry->backup_path, path),
+            "sorted backup %u did not retain its path and CRC", i);
+      remove(path);
+   }
+   core_backup_list_free(list);
+}
+
+
 static void test_backup_throughput(size_t core_size, retro_time_t step,
       const char *label, long tick_ceiling, bool keep_backup)
 {
@@ -616,12 +641,12 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
       core_backup_list_t *list = core_backup_list_init(g_core_path, g_assets_dir);
       const core_backup_list_entry_t *entry = NULL;
       uint32_t crc = 0;
-      /* The temporary directory listing has already been freed. */
       CHECK(list && core_backup_get_backup_crc(g_last_backup, &crc)
             && core_backup_list_get_crc(list, crc, CORE_BACKUP_MODE_MANUAL, &entry)
             && !strcmp(entry->backup_path, g_last_backup),
             "backup list did not retain the saved archive path and CRC");
       core_backup_list_free(list);
+      check_backup_list_growth();
       return;
    }
    /* Clear the assets dir between lanes so each starts clean. */

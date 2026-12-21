@@ -18,7 +18,6 @@
 
 #include <ctype.h>
 #include <string/stdstring.h>
-#include <lists/string_list.h>
 #include <file/file_path.h>
 #include <streams/interface_stream.h>
 #include <streams/file_stream.h>
@@ -36,8 +35,8 @@
 struct core_backup_list
 {
    core_backup_list_entry_t *entries;
+   char *paths;
    size_t size;
-   size_t capacity;
 };
 
 /*********************/
@@ -377,18 +376,15 @@ static bool core_backup_date_field(const char *p, unsigned width, unsigned *out)
 }
 
 /* Parse <core>.<YYYYMMDDTHHMMSS>.<crc>.<mode>.<extension> without
- * modifying the directory entry. Take its path only on success. */
-static bool core_backup_add_entry(core_backup_list_t *list,
-      const char *core, size_t core_len, char **path)
+ * modifying the directory entry. */
+static bool core_backup_parse_entry(core_backup_list_entry_t *entry,
+      const char *core, size_t core_len, const char *path)
 {
    const char *name, *p, *ext;
-   core_backup_list_entry_t *entry;
    char *end;
    unsigned long crc, mode;
 
-   if (!*path || list->size >= list->capacity)
-      return false;
-   name = path_basename(*path);
+   name = path_basename(path);
    if (strncmp(name, core, core_len) || name[core_len] != '.')
       return false;
    p = name + core_len + 1;
@@ -403,7 +399,6 @@ static bool core_backup_add_entry(core_backup_list_t *list,
    if (end != ext)
       return false;
 
-   entry = &list->entries[list->size];
    if (!core_backup_date_field(p,      4, &entry->date.year)
        || !core_backup_date_field(p+4,  2, &entry->date.month)
        || !core_backup_date_field(p+6,  2, &entry->date.day)
@@ -414,10 +409,78 @@ static bool core_backup_add_entry(core_backup_list_t *list,
 
    entry->crc         = (uint32_t)crc;
    entry->backup_mode = (enum core_backup_mode)(unsigned)mode;
-   entry->backup_path = *path;
-   *path              = NULL;
-   list->size++;
    return true;
+}
+
+struct core_backup_walk
+{
+   core_backup_list_t *list;
+   const char *core;
+   const char *dir;
+   size_t core_len, dir_len;
+   size_t used, path_capacity, entry_capacity;
+   bool slash;
+};
+
+static bool core_backup_collect(void *ctx, const char *name, int type)
+{
+   struct core_backup_walk *walk = (struct core_backup_walk*)ctx;
+   core_backup_list_t *list = walk->list;
+   core_backup_list_entry_t entry;
+   size_t prefix = walk->dir_len + walk->slash;
+   size_t len = strlen(name);
+   size_t need;
+   char *path;
+   (void)type;
+
+   if (len >= PATH_MAX_LENGTH - prefix)
+      return true;
+   len += prefix + 1;
+   if (len > SIZE_MAX - walk->used)
+      return false;
+   need = walk->used + len;
+   if (need > walk->path_capacity)
+   {
+      size_t cap = walk->path_capacity;
+      if (cap <= SIZE_MAX / 2)
+         cap *= 2;
+      if (cap < need)
+         cap = need;
+      if (!(path = (char*)realloc(list->paths, cap)))
+         return false;
+      list->paths = path;
+      walk->path_capacity = cap;
+   }
+   /* Write into the next free span. Only a valid backup consumes it. */
+   path = list->paths + walk->used;
+   memcpy(path, walk->dir, walk->dir_len);
+   if (walk->slash)
+      path[walk->dir_len] = '/';
+   memcpy(path + prefix, name, len - prefix);
+   if (!core_backup_parse_entry(&entry, walk->core, walk->core_len, path))
+      return true;
+
+   if (list->size == walk->entry_capacity)
+   {
+      size_t cap = walk->entry_capacity ? walk->entry_capacity * 2 : 4;
+      core_backup_list_entry_t *entries;
+      if (cap <= walk->entry_capacity || cap > SIZE_MAX / sizeof(*entries) ||
+            !(entries = (core_backup_list_entry_t*)realloc(list->entries, cap * sizeof(*entries))))
+         return false;
+      list->entries = entries;
+      walk->entry_capacity = cap;
+   }
+   entry.backup_path = NULL;
+   list->entries[list->size++] = entry;
+   walk->used = need;
+   return true;
+}
+
+static int core_backup_compare_entries(const void *a, const void *b)
+{
+   const core_backup_list_entry_t *x = (const core_backup_list_entry_t*)a;
+   const core_backup_list_entry_t *y = (const core_backup_list_entry_t*)b;
+   return dir_list_compare_paths(x->backup_path, y->backup_path, false);
 }
 
 /* Creates a new core backup list containing entries
@@ -427,11 +490,13 @@ static bool core_backup_add_entry(core_backup_list_t *list,
 core_backup_list_t *core_backup_list_init(
       const char *core_path, const char *dir_core_assets)
 {
-   size_t i, core_len;
-   const char *core_filename         = NULL;
-   struct string_list *dir_list      = NULL;
-   core_backup_list_t *backup_list   = NULL;
-   core_backup_list_entry_t *entries = NULL;
+   struct core_backup_walk walk = {0};
+   core_backup_list_t *list;
+   dir_list_iter_t *iter;
+   const char *core_filename;
+   char *path;
+   size_t i;
+   int result;
    char core_dir[DIR_MAX_LENGTH];
    char backup_dir[DIR_MAX_LENGTH];
    core_dir[0]   = '\0';
@@ -450,100 +515,47 @@ core_backup_list_t *core_backup_list_init(
          backup_dir, sizeof(backup_dir)))
       return NULL;
 
-   /* Get backup file list */
-   dir_list = dir_list_new(
-         backup_dir,
-         FILE_PATH_CORE_BACKUP_EXTENSION,
-         false, /* include_dirs */
-         false, /* include_hidden */
-         false, /* include_compressed */
-         false  /* recursive */
-   );
-
-   /* Sanity check */
-   if (!dir_list)
+   if (!(list = (core_backup_list_t*)calloc(1, sizeof(*list))))
       return NULL;
-
-   if (dir_list->size < 1)
+   walk.list = list;
+   walk.core = core_filename;
+   walk.core_len = strlen(core_filename);
+   walk.dir = backup_dir;
+   walk.dir_len = strlen(backup_dir);
+   walk.slash = walk.dir_len && backup_dir[walk.dir_len - 1] != '/' &&
+         backup_dir[walk.dir_len - 1] != '\\';
+   iter = dir_list_iter_new_sink(backup_dir, FILE_PATH_CORE_BACKUP_EXTENSION,
+         false, false, false, core_backup_collect, &walk);
+   if (iter)
    {
-      string_list_free(dir_list);
-      return NULL;
+      result = dir_list_iter_step(iter, NULL, NULL);
+      dir_list_iter_free(iter);
+      if (result > 0 && list->size)
+      {
+         /* The packed paths are stable now. Bind entries before sorting
+          * them into the same filename order as the directory listing. */
+         path = list->paths;
+         for (i = 0; i < list->size; i++)
+         {
+            list->entries[i].backup_path = path;
+            path += strlen(path) + 1;
+         }
+         if (list->size > 1)
+            qsort(list->entries, list->size, sizeof(*list->entries), core_backup_compare_entries);
+         return list;
+      }
    }
-
-   /* Ensure list is sorted in alphabetical order
-    * > This corresponds to 'timestamp' order */
-   dir_list_sort(dir_list, true);
-
-   /* Create entries array
-    * (Note: Set this to the full size of the directory
-    * list - this may be larger than we need, but saves
-    * many inefficiencies later)   */
-   if (!(entries = (core_backup_list_entry_t*)
-      calloc(dir_list->size, sizeof(*entries))))
-   {
-      string_list_free(dir_list);
-      return NULL;
-   }
-
-   /* Create core backup list */
-   if (!(backup_list = (core_backup_list_t*)malloc(sizeof(*backup_list))))
-   {
-      /* entries was allocated by the previous if-block and
-       * would leak if we only freed dir_list here. */
-      free(entries);
-      string_list_free(dir_list);
-      return NULL;
-   }
-
-   backup_list->size     = 0;
-   backup_list->entries  = entries;
-   backup_list->capacity = dir_list->size;
-
-   /* dir_list_new allocates each path separately. Leave rejected
-    * entries in the directory list for string_list_free(). */
-   core_len = strlen(core_filename);
-   for (i = 0; i < dir_list->size; i++)
-      core_backup_add_entry(backup_list, core_filename, core_len,
-            &dir_list->elems[i].data);
-
-   string_list_free(dir_list);
-
-   if (backup_list->size != 0)
-      return backup_list;
-
-   core_backup_list_free(backup_list);
+   core_backup_list_free(list);
    return NULL;
 }
 
-/* Frees specified core backup list */
-void core_backup_list_free(core_backup_list_t *backup_list)
+void core_backup_list_free(core_backup_list_t *list)
 {
-   size_t i;
-
-   if (!backup_list)
+   if (!list)
       return;
-
-   if (backup_list->entries)
-   {
-      for (i = 0; i < backup_list->size; i++)
-      {
-         core_backup_list_entry_t *entry = &backup_list->entries[i];
-
-         if (!entry)
-            continue;
-
-         if (entry->backup_path)
-         {
-            free(entry->backup_path);
-            entry->backup_path = NULL;
-         }
-      }
-
-      free(backup_list->entries);
-      backup_list->entries = NULL;
-   }
-
-   free(backup_list);
+   free(list->paths);
+   free(list->entries);
+   free(list);
 }
 
 /***********/
