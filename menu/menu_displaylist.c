@@ -8529,29 +8529,12 @@ void menu_displaylist_set_playlist_name(file_list_t *list,
 }
 #endif
 
-#if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
-struct menu_core_package_listing
-{
-   struct string_list *list;
-   const char *extensions;
-   bool show_hidden;
-};
-
-static void menu_append_core_package_dir(const char *dir, void *ctx)
-{
-   struct menu_core_package_listing *listing = (struct menu_core_package_listing*)ctx;
-   dir_list_append(listing->list, dir, listing->extensions,
-         true, listing->show_hidden, true, false);
-}
-#endif
-
 static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       bool show_hidden_files, menu_displaylist_info_t *info)
 {
-   size_t i, list_size;
+   size_t i;
    char buf[PATH_MAX_LENGTH];
    struct menu_dirwalk_names cores = {0};
-   struct string_list *str_list = NULL;
    unsigned count               = 0;
    const char *path             = info->path;
    bool walk_pending            = false;
@@ -8570,23 +8553,8 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    exts = frontend_driver_get_core_extension(buf, sizeof(buf)) ? buf : info->exts;
 
 #if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
-   /* UWP joins the optional core packages into the same listing:
-    * keep the one-shot construction (a handful of package
-    * directories) and the local sort below. */
-   {
-      struct menu_core_package_listing listing;
-      str_list = string_list_new();
-      if (str_list)
-      {
-         dir_list_append(str_list, path, exts, true, show_hidden_files,
-               false, false);
-         listing.list        = str_list;
-         listing.extensions  = exts;
-         listing.show_hidden = show_hidden_files;
-         uwp_visit_core_packages(menu_append_core_package_dir, &listing);
-         dir_list_sort(str_list, true);
-      }
-   }
+   menu_dirwalk_read_core_packages(path, exts, show_hidden_files,
+         uwp_visit_core_packages, &info->list->strings, &cores);
 #else
    {
       enum menu_dirwalk_status status;
@@ -8615,7 +8583,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       return count;
    }
 
-   if (!str_list && !cores.strings)
+   if (!cores.strings)
    {
       const char *str = msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND);
@@ -8628,19 +8596,16 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    if (string_is_equal(info->label, MENU_ENUM_LABEL_CORE_LIST_STR))
       info->flags |= MD_FLAG_DOWNLOAD_CORE;
 
-   list_size = str_list ? str_list->size : cores.size;
-   if (str_list && list_size)
-      file_list_set_strings(info->list, list_size * 64);
-   for (i = 0; i < list_size; i++)
+   for (i = 0; i < cores.size; i++)
    {
 #ifndef HAVE_DYNAMIC
       bool is_dir                   = false;
 #endif
-      const char *path              = NULL;
+      char *path                    = cores.rows[i].name;
       enum msg_hash_enums enum_idx  = MSG_UNKNOWN;
       enum msg_file_type file_type  = FILE_TYPE_NONE;
 
-      switch (str_list ? str_list->elems[i].attr.i : cores.rows[i].type)
+      switch (cores.rows[i].type)
       {
          case RARCH_DIRECTORY:
             file_type = FILE_TYPE_DIRECTORY;
@@ -8659,12 +8624,6 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
             enum_idx  = MENU_ENUM_LABEL_FILE_BROWSER_CORE;
             break;
       }
-
-      /* Need to preserve slash first time. */
-      path    = str_list ? str_list->elems[i].data : cores.rows[i].name;
-
-      if (str_list && path && *path)
-         path = path_basename_nocompression(path);
 
 #ifndef HAVE_DYNAMIC
       if (frontend_driver_has_fork())
@@ -8693,10 +8652,8 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
 #endif
 
       count++;
-      /* The completed walk's nonempty names already belong to this list.
-       * UWP package paths and empty names still use the copying API. */
-      if (!(cores.strings && path && *path
-               ? menu_entries_append_owned(info->list, cores.rows[i].name, "",
+      if (!(path && *path
+               ? menu_entries_append_owned(info->list, path, "",
                      enum_idx, file_type, 0, 0, NULL)
                : menu_entries_append(info->list, path, "",
                      enum_idx, file_type, 0, 0, NULL)))
@@ -8714,7 +8671,6 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    }
 
    free(cores.rows);
-   string_list_free(str_list);
    if (count)
       info->flags |= MD_FLAG_NEED_SORT;
    return count;

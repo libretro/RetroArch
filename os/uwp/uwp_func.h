@@ -18,6 +18,8 @@
 
 #include <retro_miscellaneous.h>
 
+#include "../../input/input_keymaps.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif

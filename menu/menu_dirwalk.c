@@ -1191,12 +1191,71 @@ enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
    return status;
 }
 
+/* Append in enumeration order. The caller chooses the sort once all
+ * contributing directories have been visited. */
+static bool menu_dirwalk_append_names(struct menu_dirwalk_names *out,
+      const char *dir, const char *ext, bool hidden, bool compressed)
+{
+   dir_list_iter_t *iter;
+   int result;
+   if (!dir || !*dir || !menu_dirwalk_prefix(out, dir))
+      return false;
+   iter = menu_dirwalk_open(dir, ext, true, hidden, compressed, NULL, out,
+         MENU_DIRWALK_TAG_NONE);
+   if (!iter)
+      return false;
+   result = dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   return result > 0;
+}
+
+struct menu_core_package_listing
+{
+   struct menu_dirwalk_names *names;
+   const char *ext;
+   bool hidden;
+};
+
+static void menu_dirwalk_append_core_package(const char *dir, void *ctx)
+{
+   struct menu_core_package_listing *packages = (struct menu_core_package_listing*)ctx;
+   menu_dirwalk_append_names(packages->names, dir, packages->ext, packages->hidden, true);
+}
+
+static int menu_dirwalk_compare_full_paths(const void *x, const void *y)
+{
+   const struct menu_dirwalk_name *a = (const struct menu_dirwalk_name*)x;
+   const struct menu_dirwalk_name *b = (const struct menu_dirwalk_name*)y;
+   const char *apath = menu_dirwalk_full_path(a);
+   const char *bpath = menu_dirwalk_full_path(b);
+   if (a->type != b->type)
+      return b->type - a->type;
+   if (a->prefix_len == b->prefix_len && !memcmp(apath, bpath, a->prefix_len))
+      return dir_list_compare_paths(a->name, b->name, false);
+   return dir_list_compare_paths(apath, bpath, false);
+}
+
+void menu_dirwalk_read_core_packages(const char *dir, const char *ext, bool hidden,
+      void (*packages)(void (*visit)(const char*, void*), void*),
+      struct file_list_strings **strings, struct menu_dirwalk_names *out)
+{
+   struct menu_core_package_listing listing;
+   if (!*strings && !(*strings = file_list_strings_new(4096)))
+      return;
+   out->strings = *strings;
+   listing.names = out;
+   listing.ext = ext;
+   listing.hidden = hidden;
+   menu_dirwalk_append_names(out, dir, ext, hidden, false);
+   packages(menu_dirwalk_append_core_package, &listing);
+   if (out->size > 1)
+      qsort(out->rows, out->size, sizeof(*out->rows), menu_dirwalk_compare_full_paths);
+}
+
 bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
       bool horizontal_playlists, struct file_list_strings **strings,
       struct menu_dirwalk_names *out)
 {
-   dir_list_iter_t *iter;
-   int result;
    if (!dir || !*dir || !strings || !out)
       return false;
    if (!*strings && !(*strings = file_list_strings_new(4096)))
@@ -1205,14 +1264,7 @@ bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
    out->strings    = *strings;
    out->playlists  = horizontal_playlists;
    out->horizontal = horizontal_playlists;
-   if (!menu_dirwalk_prefix(out, dir))
-      return false;
-   if (!(iter = menu_dirwalk_open(dir, NULL, true, include_hidden,
-               true, NULL, out, MENU_DIRWALK_TAG_NONE)))
-      return false;
-   result = dir_list_iter_step(iter, NULL, NULL);
-   dir_list_iter_free(iter);
-   if (result <= 0)
+   if (!menu_dirwalk_append_names(out, dir, NULL, include_hidden, true))
    {
       free(out->rows);
       memset(out, 0, sizeof(*out));

@@ -800,6 +800,56 @@ done:
    return ok;
 }
 
+static void visit_test_packages(void (*visit)(const char*, void*), void *ctx)
+{
+   char path[512];
+   snprintf(path, sizeof(path), "%s/missing-package", fixture_root);
+   visit(path, ctx);
+   snprintf(path, sizeof(path), "%s/small/d00", fixture_root);
+   visit(path, ctx);
+}
+
+static bool check_core_packages(const char *dir)
+{
+   struct menu_dirwalk_names names = {0};
+   file_list_t menu = {0};
+   struct string_list *ref = dir_list_new(dir, "bin", true, false, false, false);
+   char path[512], package[512];
+   size_t i;
+   bool ok = false;
+   if (!ref)
+      return false;
+   snprintf(package, sizeof(package), "%s/d00", dir);
+   snprintf(path, sizeof(path), "%s/d00/z-core.bin", dir);
+   if (!write_stub_file(path))
+      goto done;
+   snprintf(path, sizeof(path), "%s/d00/archive.zip", dir);
+   if (!write_stub_file(path)
+         || !dir_list_append(ref, package, "bin", true, false, true, false))
+      goto done;
+   dir_list_sort(ref, true);
+   menu_dirwalk_read_core_packages(dir, "bin", false, visit_test_packages,
+         &menu.strings, &names);
+   if (!names.size || names.size != ref->size)
+      goto done;
+   for (i = 0; i < ref->size; i++)
+   {
+      const char *full = ref->elems[i].data;
+      if (names.rows[i].type != ref->elems[i].attr.i
+            || strcmp(menu_dirwalk_full_path(&names.rows[i]), full)
+            || strcmp(names.rows[i].name, path_basename_nocompression(full))
+            || !file_list_append_owned(&menu, names.rows[i].name, "", 0, 0, i)
+            || menu.list[i].path != names.rows[i].name)
+         goto done;
+   }
+   ok = true;
+done:
+   free(names.rows);
+   file_list_deinitialize(&menu);
+   dir_list_free(ref);
+   return ok;
+}
+
 /* Horizontal tabs must not consume or supersede the main menu's walk. */
 static bool check_playlist_rows(const char *root)
 {
@@ -1047,6 +1097,7 @@ int main(int argc, char *argv[])
     * refresh hand-off and full parity of a deferred result are
     * pinned. */
    clock_step = VIRTUAL_CLOCK_STEP;
+   if (!check_core_packages(small_dir)) goto out_queue;
    if (!check_playlist_rows(small_dir))
    {
       fprintf(stderr, "FAIL playlist rows\n");
