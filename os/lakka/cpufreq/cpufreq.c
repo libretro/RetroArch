@@ -69,6 +69,48 @@ static char *read_list_text(const char *path)
    return tmpbuf;
 }
 
+static void read_governors(cpu_scaling_driver_t *driver, const char *path)
+{
+   char *p = driver->available_governors = read_list_text(path);
+   while (p && *p)
+   {
+      p += strspn(p, " ");
+      if (!*p)
+         break;
+      driver->governor_count++;
+      p += strcspn(p, " ");
+      if (*p)
+         *p++ = '\0';
+   }
+}
+
+const char *get_cpu_scaling_adjacent_governor(const cpu_scaling_driver_t *driver,
+      const char *current, bool forward)
+{
+   const char *p = driver->available_governors;
+   const char *previous = NULL;
+   size_t i;
+   if (!current)
+      return NULL;
+   for (i = 0; i < driver->governor_count; i++)
+   {
+      p += strspn(p, " ");
+      if (string_is_equal_case_insensitive(p, current))
+      {
+         if (!forward)
+            return previous;
+         /* Preserve the menu's existing forward selection limit. */
+         if (i + 2 >= driver->governor_count)
+            return NULL;
+         p += strlen(p) + 1;
+         return p + strspn(p, " ");
+      }
+      previous = p;
+      p += strlen(p) + 1;
+   }
+   return NULL;
+}
+
 static uint32_t *read_frequencies(const char *path)
 {
    char *text = read_list_text(path);
@@ -116,7 +158,7 @@ static void free_drivers(cpu_scaling_driver_t **d)
             free(drv->scaling_governor);
          if (drv->available_freqs)
             free(drv->available_freqs);
-         string_list_free(drv->available_governors);
+         free(drv->available_governors);
 
          free(drv);
       }
@@ -146,7 +188,6 @@ cpu_scaling_driver_t **get_cpu_scaling_drivers(bool can_update)
       {
          uint32_t polid;
          cpu_scaling_driver_t *drv;
-         char *governors;
          char fpath[PATH_MAX_LENGTH];
          char *fname = strrchr(policy_dir->elems[i].data, '/');
 
@@ -200,12 +241,7 @@ cpu_scaling_driver_t **get_cpu_scaling_drivers(bool can_update)
 
          fill_pathname_join(fpath, policy_dir->elems[i].data,
             "scaling_available_governors", sizeof(fpath));
-         governors = read_list_text(fpath);
-         if (governors)
-         {
-            drv->available_governors = string_split(governors, " ");
-            free(governors);
-         }
+         read_governors(drv, fpath);
 
          fill_pathname_join(fpath, policy_dir->elems[i].data,
             "affected_cpus", sizeof(fpath));

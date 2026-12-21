@@ -842,8 +842,7 @@ static int cpu_policy_freq_managed_tweak(unsigned type, const char *label,
 static int cpu_policy_freq_managed_gov(unsigned type, const char *label,
       bool wraparound)
 {
-   int pidx;
-   bool refresh = false;
+   const char *governor;
    cpu_scaling_opts_t opts;
    enum cpu_scaling_mode mode     = get_cpu_scaling_mode(&opts);
    cpu_scaling_driver_t **drivers = get_cpu_scaling_drivers(false);
@@ -855,24 +854,20 @@ static int cpu_policy_freq_managed_gov(unsigned type, const char *label,
    switch (atoi(label))
    {
       case 0:
-         pidx = string_list_find_elem(drivers[0]->available_governors,
-               opts.main_policy);
-         if (pidx && pidx + 1 < drivers[0]->available_governors->size)
+         governor = get_cpu_scaling_adjacent_governor(drivers[0],
+               opts.main_policy, true);
+         if (governor)
          {
-            strlcpy(opts.main_policy,
-                  drivers[0]->available_governors->elems[pidx].data,
-                  sizeof(opts.main_policy));
+            strlcpy(opts.main_policy, governor, sizeof(opts.main_policy));
             set_cpu_scaling_mode(mode, &opts);
          }
          break;
       case 1:
-         pidx = string_list_find_elem(drivers[0]->available_governors,
-               opts.menu_policy);
-         if (pidx && pidx + 1 < drivers[0]->available_governors->size)
+         governor = get_cpu_scaling_adjacent_governor(drivers[0],
+               opts.menu_policy, true);
+         if (governor)
          {
-            strlcpy(opts.menu_policy,
-                  drivers[0]->available_governors->elems[pidx].data,
-                  sizeof(opts.menu_policy));
+            strlcpy(opts.menu_policy, governor, sizeof(opts.menu_policy));
             set_cpu_scaling_mode(mode, &opts);
          }
          break;
@@ -904,12 +899,11 @@ static int cpu_policy_freq_tweak(unsigned type, const char *label,
             break;
          case MENU_SETTINGS_CPU_POLICY_SET_GOVERNOR:
             {
-               int pidx = string_list_find_elem(drivers[policyid]->available_governors,
-                     drivers[policyid]->scaling_governor);
-               if (pidx && pidx + 1 < drivers[policyid]->available_governors->size)
+               const char *governor = get_cpu_scaling_adjacent_governor(drivers[policyid],
+                     drivers[policyid]->scaling_governor, true);
+               if (governor)
                {
-                  set_cpu_scaling_governor(drivers[policyid],
-                        drivers[policyid]->available_governors->elems[pidx].data);
+                  set_cpu_scaling_governor(drivers[policyid], governor);
                }
                break;
             }

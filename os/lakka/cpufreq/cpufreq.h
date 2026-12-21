@@ -58,7 +58,8 @@ typedef struct cpu_scaling_driver
    char *affected_cpus;
    /* Governor and available governors */
    char *scaling_governor;
-   struct string_list *available_governors;
+   char *available_governors;
+   size_t governor_count;
    /* Current frequency (value might be slightly old) */
    uint32_t current_frequency;
    /* Max and min frequencies, for the hardware and policy */
@@ -87,6 +88,10 @@ bool set_cpu_scaling_max_frequency(
 uint32_t get_cpu_scaling_next_frequency(cpu_scaling_driver_t *driver,
    uint32_t freq, int step);
 uint32_t get_cpu_scaling_next_frequency_limit(uint32_t freq, int step);
+
+/* Borrow a menu selection until the driver's next refresh. */
+const char *get_cpu_scaling_adjacent_governor(const cpu_scaling_driver_t *driver,
+      const char *current, bool forward);
 
 /* Set the scaling governor for this scaling driver */
 bool set_cpu_scaling_governor(cpu_scaling_driver_t *driver,
