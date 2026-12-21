@@ -17826,10 +17826,11 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_OPTIONS_REMAPPINGS_PORT:
             {
-               unsigned max_users          = settings->uints.input_max_users;
-               const char *menu_driver     = menu_driver_ident();
 #ifdef HAVE_RGUI
-               bool is_rgui                = !strcmp(menu_driver, "rgui");
+               const char *port_label = settings->uints.input_max_users > 1
+                     && !settings->bools.menu_show_sublabels
+                     && !strcmp(menu_driver_ident(), "rgui")
+                     ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT) : NULL;
 #endif
                file_list_t *list           = info->list;
                unsigned port               = string_to_unsigned(info->path);
@@ -17867,7 +17868,6 @@ static bool menu_displaylist_ctl_internal(
 
                {
                   char name[NAME_MAX_LENGTH];
-                  size_t _len      = 0;
                   unsigned j;
                   unsigned device  = (mapped_port < MAX_USERS)
                      ? settings->uints.input_libretro_device[mapped_port]
@@ -17878,7 +17878,17 @@ static bool menu_displaylist_ctl_internal(
                         || device == RETRO_DEVICE_ANALOG
                         || device == RETRO_DEVICE_KEYBOARD)
                   {
-                     const char *val_port = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT);
+                     unsigned base = (device == RETRO_DEVICE_KEYBOARD
+                           ? MENU_SETTINGS_INPUT_DESC_KBD_BEGIN
+                           : MENU_SETTINGS_INPUT_DESC_BEGIN)
+                           + port * RARCH_ANALOG_BIND_LIST_END;
+                     char *suffix = menu_displaylist_write_uint(name + 1, port + 1);
+                     size_t room;
+                     name[0] = 'p';
+                     *suffix++ = '_';
+                     room = sizeof(name) - (suffix - name);
+                     /* Keep bind names and descriptions together across rebuilds. */
+                     file_list_set_strings(list, RARCH_ANALOG_BIND_LIST_END * 48);
 
                      /* press a button, land on its entry below */
                      if (menu_entries_append(list,
@@ -17889,11 +17899,9 @@ static bool menu_displaylist_ctl_internal(
                         count++;
                      for (j = 0; j < RARCH_ANALOG_BIND_LIST_END; j++)
                      {
-                        char descriptor[300];
-                        unsigned retro_id                     =
-                              (j < RARCH_ANALOG_BIND_LIST_END)
-                                 ? input_config_bind_order[j]
-                                 : j;
+                        char bind[300], labeled[sizeof(bind)];
+                        char *descriptor = bind;
+                        unsigned retro_id = input_config_bind_order[j];
                         const struct retro_keybind *keybind   =
                               input_config_bind(port, retro_id);
                         const struct retro_keybind *auto_bind =
@@ -17904,53 +17912,38 @@ static bool menu_displaylist_ctl_internal(
                               keybind, auto_bind,
                               input_config_bind_names(port, retro_id),
                               input_autoconf_bind_names(port, retro_id),
-                              true, sizeof(descriptor));
+                              true, sizeof(bind));
 
                         if (!strstr(descriptor, "Auto"))
                         {
-                           char desc_lbl[400];
-                           _len         = strlcpy(desc_lbl,
+                           size_t len = strlcpy(labeled,
                                  msg_hash_to_str(input_config_bind_label(retro_id)),
-                                 sizeof(desc_lbl));
-                           _len        += strlcpy_lit(desc_lbl + _len, ", ", sizeof(desc_lbl) - _len);
-                           strlcpy(desc_lbl + _len, descriptor, sizeof(desc_lbl) - _len);
-                           desc_len = strlcpy(descriptor, desc_lbl, sizeof(descriptor));
+                                 sizeof(labeled));
+                           if (len < sizeof(labeled) - 1)
+                              labeled[len++] = ',';
+                           if (len < sizeof(labeled) - 1)
+                              labeled[len++] = ' ';
+                           if (len < sizeof(labeled) - 1)
+                           {
+                              if (desc_len >= sizeof(labeled) - len)
+                                 desc_len = sizeof(labeled) - len - 1;
+                              memcpy(labeled + len, bind, desc_len);
+                              len += desc_len;
+                           }
+                           desc_len = len < sizeof(labeled) ? len : sizeof(labeled) - 1;
+                           labeled[desc_len] = '\0';
+                           descriptor = labeled;
                         }
 
 #ifdef HAVE_RGUI
-                        /* Add user index when display driver == rgui and sublabels
-                         * are disabled, but only if there is more than one user */
-                        if (     is_rgui
-                              && max_users > 1
-                              && !settings->bools.menu_show_sublabels)
-                        {
-                           desc_len += strlcpy_lit(descriptor + desc_len, " [", sizeof(descriptor) - desc_len);
-                           snprintf(descriptor + desc_len, sizeof(descriptor) - desc_len," %s %u]",
-                                 val_port, port + 1);
-                        }
+                        if (port_label)
+                           snprintf(descriptor + desc_len, sizeof(bind) - desc_len,
+                                 " [ %s %u]", port_label, port + 1);
 #endif
-
-                        _len = snprintf(name, sizeof(name), "p%u_", port + 1);
-                        strlcpy(name + _len,
-                              input_config_bind_map_get_base(retro_id),
-                              sizeof(name) - _len);
-
-                        if (device == RETRO_DEVICE_JOYPAD || device == RETRO_DEVICE_ANALOG)
-                        {
-                           if (menu_entries_append(list, descriptor, name,
-                                 MSG_UNKNOWN,
-                                 MENU_SETTINGS_INPUT_DESC_BEGIN +
-                                 (port * RARCH_ANALOG_BIND_LIST_END) + retro_id, 0, 0, NULL))
-                              count++;
-                        }
-                        else if (device == RETRO_DEVICE_KEYBOARD)
-                        {
-                           if (menu_entries_append(list, descriptor, name,
-                                    MSG_UNKNOWN,
-                                    MENU_SETTINGS_INPUT_DESC_KBD_BEGIN +
-                                    (port * RARCH_ANALOG_BIND_LIST_END) + retro_id, 0, 0, NULL))
-                              count++;
-                        }
+                        strlcpy(suffix, input_config_bind_map_get_base(retro_id), room);
+                        if (menu_entries_append(list, descriptor, name,
+                              MSG_UNKNOWN, base + retro_id, 0, 0, NULL))
+                           count++;
                      }
                   }
                }
