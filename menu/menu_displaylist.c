@@ -21369,6 +21369,7 @@ static bool menu_displaylist_ctl_internal(
                               bool is_uint       = setting->type == ST_UINT;
                               bool has_repr      = setting->actions->repr != NULL;
                               bool keyboard      = is_uint && menu_displaylist_keyboard_index(setting);
+                              const enum msg_hash_enums setting_id = setting->enum_idx;
                               bool direct;
                               unsigned orig_uint = 0;
                               int32_t orig_value;
@@ -21407,7 +21408,7 @@ static bool menu_displaylist_ctl_internal(
                               }
 
                               val_d_row = menu_displaylist_lend_int(
-                                    val_d + sizeof(val_d), setting->enum_idx);
+                                    val_d + sizeof(val_d), setting_id);
 
                               /* Reserve direct decimal ranges up front
                                * and pool decimal strings that exceed the setting buffer. */
@@ -21452,25 +21453,25 @@ static bool menu_displaylist_ctl_internal(
                                     size_t len = 0;
                                     if (is_uint)
                                     {
-                                       if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
+                                       if (setting_id == MENU_ENUM_LABEL_VIDEO_HW_DECODE
                                              && !video_driver_hw_decode_offered((unsigned)val))
                                           continue;
                                        if (     !special
-                                             && setting->enum_idx == MENU_ENUM_LABEL_STREAMING_MODE
+                                             && setting_id == MENU_ENUM_LABEL_STREAMING_MODE
                                              && !recording_driver_streaming_mode_supported(
                                                 settings->arrays.record_driver, (unsigned)val))
                                           continue;
                                        /* Size and Opacity: Default, then 10 %
                                         * and up */
-                                       if (     setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
-                                             && setting->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST
+                                       if (     setting_id >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
+                                             && setting_id <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST
                                              && val > 0 && val < 10)
                                           continue;
                                        /* Mouse Index: the mice there are,
                                         * and the one chosen now whatever
                                         * it is */
-                                       if (     setting->enum_idx >= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX
-                                             && setting->enum_idx <= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX_LAST
+                                       if (     setting_id >= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX
+                                             && setting_id <= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX_LAST
                                              && val != orig_value
                                              && !input_config_mouse_offered((unsigned)val))
                                           continue;
@@ -21478,7 +21479,7 @@ static bool menu_displaylist_ctl_internal(
                                        /* Menu Follows: the screens listed,
                                         * Separate, and the one chosen now */
                                        if (     !special
-                                             && setting->enum_idx == MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS
+                                             && setting_id == MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS
                                              && val != orig_value
                                              && !menu_setting_video_menu_follows_offered((unsigned)val))
                                           continue;
@@ -21488,7 +21489,7 @@ static bool menu_displaylist_ctl_internal(
                                         * controllers have, and the one
                                         * chosen now whatever it is */
                                        if (     !special
-                                             && setting->enum_idx == MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_BUTTON
+                                             && setting_id == MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_BUTTON
                                              && val != orig_value
                                              && !input_openxr_touch_offered((unsigned)val))
                                           continue;
