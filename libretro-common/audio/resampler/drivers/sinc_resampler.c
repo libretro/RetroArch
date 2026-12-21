@@ -1263,6 +1263,44 @@ static void resampler_sinc_process_c(void *re_, struct resampler_data *data)
    data->output_frames = out_frames;
 }
 
+#if defined(SINC_MONO_SCALAR) || defined(SINC_MONO_SSE) || defined(SINC_MONO_NEON)
+/* A full capture queue drops the remaining output. Keep only the final
+ * history window and advance the same integer clock as the sample loop. */
+static size_t sinc_mono_discard(rarch_sinc_resampler_t *re,
+      const float **input, size_t *frames, unsigned phases, uint32_t step)
+{
+   size_t n = *frames;
+   size_t taps = re->taps;
+   uint32_t time = re->time;
+   float *history = re->buffer_l;
+
+   if (n >= taps)
+      memcpy(history, *input + (n - taps), taps * sizeof(float));
+   else if (n)
+   {
+      memmove(history, history + n, (taps - n) * sizeof(float));
+      memcpy(history + (taps - n), *input, n * sizeof(float));
+   }
+
+   /* Consume count inputs and stop at the first output tick at or
+    * beyond (count + 1) * phases. Bound the product even on 64-bit. */
+   do
+   {
+      uint64_t count = n > UINT32_MAX ? UINT32_MAX : n;
+      uint64_t advance = count * phases;
+      if (time >= advance + phases)
+         time -= (uint32_t)advance;
+      else
+         time = phases + step - 1 - (uint32_t)((advance + phases - 1 - time) % step);
+      n -= (size_t)count;
+   } while (n);
+   re->time = time;
+   *input = NULL;
+   *frames = 0;
+   return 0;
+}
+#endif
+
 #ifdef SINC_MONO_SCALAR
 /* Keep this with the scalar stereo kernels so both use the same local
  * compiler options. Rows and input are chronological. Walk both back
@@ -1287,6 +1325,8 @@ static size_t sinc_mono_scalar(rarch_sinc_resampler_t *re,
       return 0;
    }
    step = phases / ratio;
+   if (!dst)
+      return sinc_mono_discard(re, input, frames, phases, step);
    memcpy(history + taps, in, (n < taps ? n : taps) * sizeof(float));
    while (n || time < phases)
    {
@@ -1298,7 +1338,6 @@ static size_t sinc_mono_scalar(rarch_sinc_resampler_t *re,
       }
       while (time < phases)
       {
-         if (dst)
          {
             const float *w = used < taps ? history + used : in + (used - taps);
             const float *row = re->phase_table + (time >> re->subphase_bits) * stride;
@@ -2414,13 +2453,28 @@ static INLINE int16_t sinc_mono_dot(const float *w, const float *row,
    __m128 sum = _mm_setzero_ps();
    __m128 d   = _mm_set1_ps(fraction);
    unsigned i;
-   for (i = 0; i < taps; i += 4)
+   /* The interleaved non-interpolating kernels use 8 or 16 taps.
+    * Keep their four-lane sum order without a loop backedge at -O2. */
+   if (!planar && !interpolate)
    {
-      unsigned pos = planar ? taps - i - 4 : i;
-      __m128 c = _mm_load_ps(row + pos);
-      if (interpolate)
-         c = _mm_add_ps(c, _mm_mul_ps(_mm_load_ps(row + taps + pos), d));
-      sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(w + pos), c));
+      sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(w), _mm_load_ps(row)));
+      sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(w + 4), _mm_load_ps(row + 4)));
+      if (taps == 16)
+      {
+         sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(w + 8), _mm_load_ps(row + 8)));
+         sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(w + 12), _mm_load_ps(row + 12)));
+      }
+   }
+   else
+   {
+      for (i = 0; i < taps; i += 4)
+      {
+         unsigned pos = planar ? taps - i - 4 : i;
+         __m128 c = _mm_load_ps(row + pos);
+         if (interpolate)
+            c = _mm_add_ps(c, _mm_mul_ps(_mm_load_ps(row + taps + pos), d));
+         sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(w + pos), c));
+      }
    }
    sum = _mm_add_ps(sum, _mm_movehl_ps(sum, sum));
    sum = _mm_add_ss(sum, _mm_shuffle_ps(sum, sum, 1));
@@ -2518,6 +2572,8 @@ static SINC_MONO_TARGET size_t sinc_mono_run(rarch_sinc_resampler_t *re, const f
       return 0;
    }
    step = phases / ratio;
+   if (!dst)
+      return sinc_mono_discard(re, input, frames, phases, step);
    memcpy(history + taps, in, (n < taps ? n : taps) * sizeof(float));
    for (;;)
    {
@@ -2530,14 +2586,13 @@ static SINC_MONO_TARGET size_t sinc_mono_run(rarch_sinc_resampler_t *re, const f
          time -= phases;
          continue;
       }
+      if (out == capacity)
+         break;
       w = used >= taps ? in + (used - taps) : history + used;
-      if (dst)
       {
          unsigned phase = time >> re->subphase_bits;
          const float *row = re->phase_table + phase * taps;
          int16_t sample;
-         if (out == capacity)
-            break;
 #ifdef SINC_MONO_NEON
          if (kaiser)
             sample = sinc_mono_neon_dot(w, row + phase * taps, taps,

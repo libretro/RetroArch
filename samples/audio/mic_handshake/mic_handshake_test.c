@@ -1238,6 +1238,17 @@ static unsigned float_mono_compare(const retro_resampler_t *driver,
       data.output_frames = 0;
       data.ratio = ratio;
       driver->process(ref, &data);
+      /* Drop a complete batch, including downsampling cases with no
+       * output ticks. The next batch must still match stereo history. */
+      if (driver == &sinc_resampler && pass % 7 == 0)
+      {
+         const float *input = mono;
+         size_t frames = data.input_frames;
+         if (sinc_resampler_float_mono_s16(mic.resampler_data, &input,
+                  &frames, ratio, NULL, 0) || input || frames)
+            bad++;
+         continue;
+      }
       direct = MIN(cap, data.output_frames);
       queued = MIN(32, data.output_frames - direct);
       sent = microphone_resample_mono(&mic, mono, data.input_frames, data.ratio, cap ? got : NULL, cap);
