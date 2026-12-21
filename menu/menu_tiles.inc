@@ -3150,11 +3150,27 @@ static unsigned menu_tiles_button_color(enum menu_tile_button button)
    return menu_tiles_mix_color(base, end, level);
 }
 
+static void menu_tiles_button_surface(video_frame_info_t *info, int x, int y,
+      int u, int id, unsigned bg)
+{
+   int inset = 2;
+   int radius = u / 3;
+   if (tiles_view.grid && tiles_theme->draw_highlight && tiles_view.header_focus == id)
+   {
+      int ring = MAX(1, u / 24);
+      menu_tiles_surface(info, x + inset, y + inset, u - 2 * inset,
+            u - 2 * inset, radius, tiles_button_fg);
+      inset += ring;
+      radius = MAX(1, radius - ring);
+   }
+   menu_tiles_surface(info, x + inset, y + inset, u - 2 * inset, u - 2 * inset, radius, bg);
+}
+
 static void menu_tiles_draw_search(video_frame_info_t *info, int x, int u)
 {
    uintptr_t icon = tiles_theme->search_icon;
    unsigned bg = menu_tiles_button_color(TILE_SEARCH);
-   menu_tiles_surface(info,x+2,2,u-4,u-4,u/3,bg);
+   menu_tiles_button_surface(info,x,0,u,MENU_TILES_SEARCH_BUTTON,bg);
    if (icon)
       menu_tile_quad(info,x,0,u,u,tiles_button_fg,1.0f,&icon);
    else
@@ -3188,7 +3204,7 @@ static void menu_tiles_draw_button(video_frame_info_t *info)
    {
       uintptr_t sort = tiles_theme->sort_icon[tiles_view.sort.descending];
       unsigned bg = menu_tiles_button_color(TILE_SORT);
-      menu_tiles_surface(info,x-u+2,y+2,u-4,u-4,u/3,bg);
+      menu_tiles_button_surface(info,x-u,y,u,MENU_TILES_SORT_BUTTON,bg);
       if (sort)
          menu_tile_quad(info,x-u+u/4,y+u/4,u/2,u/2,tiles_button_fg,1.0f,&sort);
       else
@@ -3196,7 +3212,7 @@ static void menu_tiles_draw_button(video_frame_info_t *info)
             menu_tile_rect(info,x-u+u/4,y+u/4+i*d,
                   u/2-(tiles_view.sort.descending ? 2-i : i)*u/6,MAX(2,d/2),tiles_button_fg);
    }
-   menu_tiles_surface(info,x+2,y+2,u-4,u-4,u/3,menu_tiles_button_color(TILE_VIEW));
+   menu_tiles_button_surface(info,x,y,u,-2,menu_tiles_button_color(TILE_VIEW));
    if (view)
       menu_tile_quad(info,x+u/4,y+u/4,u/2,u/2,tiles_button_fg,1.0f,&view);
    else
@@ -4350,7 +4366,9 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
    else
       menu_tiles_draw_tip(info,font,scale,theme->header_text,&file_tip);
    menu_tiles_draw_button(info);
-   if (tiles_view.header_focus && !(tiles_view.header_focus == -3 && theme->draw_highlight))
+   if (tiles_view.header_focus && (!theme->draw_highlight
+         || tiles_view.header_focus == MENU_TILES_CLEAR_BUTTON
+         || tiles_view.header_focus <= TILE_PATH_HIT))
    {
       int id = tiles_view.header_focus;
       int left = 0, width = u, line = MAX(2,u/16);
