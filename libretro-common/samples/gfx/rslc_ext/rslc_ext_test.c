@@ -1715,6 +1715,47 @@ int main(int argc, char **argv)
                }
                rslc_result_free(&r, &o);
             }
+            /* A uniform block that says std430 is laid out so: the float
+             * after an array of three floats is at byte 12, the fourth
+             * component of the block's first register, where std140
+             * (sixteen bytes an element) has it at byte 48, the fourth
+             * register */
+            {
+               static const char fs_std430[] =
+                  "#version 450\n"
+                  "layout(std430, set = 0, binding = 2) uniform U { float t[3]; float d; };\n"
+                  "layout(std140, set = 0, binding = 3) uniform V { float t2[3]; float d2; };\n"
+                  "layout(location = 0) out vec4 col;\n"
+                  "void main() { col = vec4(d, d2, 0.0, 1.0); }\n";
+               cur_stage = RSLC_STAGE_FRAGMENT;
+               memset(&r, 0, sizeof(r));
+               CHECK(compile(fs_std430, RSLC_DST_DXBC, 50, &o, &r, err, sizeof(err)));
+               if (r.blob)
+               {
+                  const uint32_t *t = r.spirv + r.spirv[10] / 4 + 2;
+                  uint32_t words = t[1], k;
+                  unsigned u_first = 0, u_other = 0, v_fourth = 0, v_other = 0;
+                  /* a constant buffer operand: its token, the buffer, the register */
+                  for (k = 2; k + 2 < words; k++)
+                     if (((t[k] >> 12) & 0xffu) == 8 && ((t[k] >> 20) & 3u) == 2 && (t[k + 1] == 2 || t[k + 1] == 3))
+                     {
+                        /* past the declarations, which name the buffer's length */
+                        if ((t[k - 1] & 0x7ffu) == 89)
+                           continue;
+                        if (t[k + 1] == 2)
+                        {
+                           if (t[k + 2] == 0) u_first++; else u_other++;
+                        }
+                        else
+                        {
+                           if (t[k + 2] == 3) v_fourth++; else v_other++;
+                        }
+                     }
+                  CHECK(u_first == 1 && u_other == 0);
+                  CHECK(v_fourth == 1 && v_other == 0);
+               }
+               rslc_result_free(&r, &o);
+            }
             /* a varying past the registers kept for them is refused */
             {
                static const char vs_far[] =

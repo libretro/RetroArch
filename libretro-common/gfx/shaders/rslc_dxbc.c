@@ -980,12 +980,12 @@ static uint32_t dx_cb_slot(struct dx_emit *e, unsigned idx)
    return b->push ? 1 : 0;
 }
 
+/* The layout the block was declared with: a uniform block's is std140
+ * unless it says std430 (RSLC_EXTENDED), which the front end has
+ * settled, and the SPIR-V destination lays it out by the same. */
 static bool dx_block_std140(struct dx_emit *e, unsigned idx)
 {
-   const struct rslc_blockdecl *b = &e->c->prog.blocks[idx];
-   if (b->buffer)
-      return b->std140;
-   return b->push ? b->std140 : true;
+   return e->c->prog.blocks[idx].std140;
 }
 
 /* ------------------------------------------------------------------ */
