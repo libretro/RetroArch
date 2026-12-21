@@ -451,6 +451,25 @@ static void task_queue_report_progress(retro_task_t *task, int flg)
       impl_current->msg_push(task, buf, 1, 60, flush);
 }
 
+#if defined(TASK_QUEUE_LF) || !defined(HAVE_THREADS)
+/* Running tasks without text need only the optional callback. A
+ * published title is a hint. Reload it under the epoch before use. */
+static INLINE bool task_try_report_without_text(retro_task_t *task, int flg)
+{
+   if (flg & RETRO_TASK_FLG_MUTE)
+      return true;
+#ifdef TASK_QUEUE_LF
+   if (impl_current->msg_push && TASK_SHOWN(task, title_shown))
+#else
+   if (impl_current->msg_push && task->title)
+#endif
+      return false;
+   if (task->progress_cb)
+      task->progress_cb(task);
+   return true;
+}
+#endif
+
 static void task_queue_push_progress(retro_task_t *task)
 {
    task_queue_report_progress(task, retro_atomic_load_acquire_int(&task->flags));
@@ -752,6 +771,7 @@ static void retro_task_regular_gather(void)
    start_budget = task_handler_budget_usec && pass.front != pass.back;
    while (pass.front)
    {
+      int flg;
       bool timed = n_ran && task_handler_budget_usec;
       retro_time_t now = 0;
       if (timed || start_budget || pass.front->when)
@@ -797,11 +817,17 @@ static void retro_task_regular_gather(void)
 
       /* This runner is already on the pumping thread. Retirement
        * publishes finished tasks; publish running tasks here. */
-      if (retro_atomic_load_acquire_int(&task->flags) & RETRO_TASK_FLG_FINISHED)
+      flg = retro_atomic_load_acquire_int(&task->flags);
+      if (flg & RETRO_TASK_FLG_FINISHED)
          task_queue_put(&tasks_finished, task);
       else
       {
+#if defined(HAVE_THREADS) && !defined(TASK_QUEUE_LF)
          task_queue_push_progress(task);
+#else
+         if (!task_try_report_without_text(task, flg))
+            task_queue_report_progress(task, flg);
+#endif
          task_queue_put(&ran, task);
       }
    }
@@ -3200,22 +3226,9 @@ static TASK_NOINLINE void task_gather_active(int running)
          if (retro_atomic_load_acquire_int(&task->qstate) == TASK_Q_LIVE)
          {
             int flg = retro_atomic_load_acquire_int(&task->flags);
-            /* Skip the 1 KiB formatting frame for live tasks without
-             * text. A non-null title is only a hint here. The reporter
-             * reloads it under the reader epoch. Finished tasks still
-             * need the frontend notification even without a title. */
-            if (!(flg & RETRO_TASK_FLG_FINISHED))
-            {
-               if (flg & RETRO_TASK_FLG_MUTE)
-                  continue;
-               if (!impl_current->msg_push || !TASK_SHOWN(task, title_shown))
-               {
-                  if (task->progress_cb)
-                     task->progress_cb(task);
-                  continue;
-               }
-            }
-            task_queue_report_progress(task, flg);
+            if ((flg & RETRO_TASK_FLG_FINISHED)
+                  || !task_try_report_without_text(task, flg))
+               task_queue_report_progress(task, flg);
          }
    }
 

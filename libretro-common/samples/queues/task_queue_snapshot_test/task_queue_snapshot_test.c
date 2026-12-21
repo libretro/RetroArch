@@ -241,6 +241,32 @@ static void test_live_untitled_progress(void)
 }
 #endif
 
+static void yield_untitled(retro_task_t *task)
+{
+   task_set_progress(task, 37);
+}
+
+static void test_regular_untitled_progress(void)
+{
+   retro_task_t *t = task_init();
+   assert(t);
+   task_queue_init(false, completion_push);
+   completion_updates = untitled_updates = 0;
+   t->handler = yield_untitled;
+   t->progress_cb = untitled_progress;
+   task_queue_push(t);
+   task_queue_check();
+   assert(untitled_updates == 1 && completion_updates == 0);
+   task_set_flags(t, RETRO_TASK_FLG_MUTE, true);
+   task_queue_check();
+   assert(untitled_updates == 1 && completion_updates == 0);
+   task_set_flags(t, RETRO_TASK_FLG_MUTE, false);
+   t->handler = finish_muted;
+   task_queue_check();
+   assert(untitled_updates == 2 && completion_updates == 1);
+   task_queue_deinit();
+}
+
 static void test_suppressed_completion(bool threaded)
 {
    retro_task_t task;
@@ -1358,6 +1384,7 @@ int main(void)
 #endif
    test_finished_batches();
    test_progress_format();
+   test_regular_untitled_progress();
    test_suppressed_completion(false);
    test_suppressed_completion(true);
    test_report_outside_running_lock();
