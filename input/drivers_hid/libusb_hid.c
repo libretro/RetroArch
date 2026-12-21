@@ -192,24 +192,28 @@ static libusb_command_t *libusb_adapter_next_command(
       struct libusb_adapter *adapter)
 {
    libusb_command_t *cmd;
+   mpsc_stack_node_t *node, *order = NULL;
 
-   if (!adapter->queue)
-   {
-      /* Pushed newest first: reversed into send order. */
-      mpsc_stack_node_t *l     = mpsc_stack_drain(&adapter->pending);
-      mpsc_stack_node_t *order = NULL;
-      while (l)
-      {
-         mpsc_stack_node_t *next = l->next;
-         l->next = order;
-         order   = l;
-         l       = next;
-      }
-      adapter->queue = (libusb_command_t*)order;
-   }
    if ((cmd = adapter->queue))
+   {
       adapter->queue = (libusb_command_t*)cmd->link.next;
-   return cmd;
+      return cmd;
+   }
+   if (mpsc_stack_empty(&adapter->pending))
+      return NULL;
+
+   /* Pushed newest first. Return the oldest directly and reverse
+    * only the commands that will wait behind it. */
+   node = mpsc_stack_drain(&adapter->pending);
+   while (node && node->next)
+   {
+      mpsc_stack_node_t *next = node->next;
+      node->next = order;
+      order      = node;
+      node       = next;
+   }
+   adapter->queue = (libusb_command_t*)order;
+   return (libusb_command_t*)node;
 }
 
 /* The holder of out_busy: sends the next command, or lets go of the
@@ -329,7 +333,8 @@ static void libusb_hid_device_send_control(void *data,
    {
       unsigned i;
       for (i = 0; i < ARRAY_SIZE(adapter->short_busy); i++)
-         if (!retro_atomic_exchange_int(&adapter->short_busy[i], 1))
+         if (     !retro_atomic_load_relaxed_int(&adapter->short_busy[i])
+               && !retro_atomic_exchange_int(&adapter->short_busy[i], 1))
          {
             cmd = libusb_hid_short_command(adapter, i);
             break;
