@@ -119,43 +119,39 @@
 static void ui_companion_cocoatouch_event_command(
       void *data, enum event_command cmd) { }
 
-static struct string_list *ui_companion_cocoatouch_get_app_icons(void)
+/* Built once from the bundle. Settings may borrow these UTF-8 bytes
+ * across autorelease pools, including in the non-ARC build. */
+static NSData *ui_companion_cocoatouch_icon_names(void)
 {
-   static struct string_list *list = NULL;
+   static NSMutableData *names;
    static dispatch_once_t onceToken;
-
    dispatch_once(&onceToken, ^{
-         union string_list_elem_attr attr;
-         attr.i = 0;
          NSDictionary *iconfiles = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleIcons"];
-         NSString *primary;
-         const char *cstr;
 #if TARGET_OS_TV
-         primary = iconfiles[@"CFBundlePrimaryIcon"];
+         NSString *primary = [iconfiles objectForKey:@"CFBundlePrimaryIcon"];
+         NSArray *alts = [iconfiles objectForKey:@"CFBundleAlternateIcons"];
 #else
-         primary = iconfiles[@"CFBundlePrimaryIcon"][@"CFBundleIconName"];
+         NSString *primary = [[iconfiles objectForKey:@"CFBundlePrimaryIcon"] objectForKey:@"CFBundleIconName"];
+         NSArray *alts = [[iconfiles objectForKey:@"CFBundleAlternateIcons"] allKeys];
 #endif
-         list = string_list_new();
-         cstr = [primary cStringUsingEncoding:NSUTF8StringEncoding];
-         if (cstr)
-            string_list_append(list, cstr, attr);
-
-         NSArray<NSString *> *alts;
-#if TARGET_OS_TV
-         alts = iconfiles[@"CFBundleAlternateIcons"];
-#else
-         alts = [iconfiles[@"CFBundleAlternateIcons"] allKeys];
-#endif
-         NSArray<NSString *> *sorted = [alts sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
-         for (NSString *str in sorted)
+         const char *name = [primary UTF8String];
+         names = [[NSMutableData alloc] init];
+         if (name)
+            [names appendBytes:name length:strlen(name) + 1];
+         for (NSString *alt in [alts sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)])
          {
-            cstr = [str cStringUsingEncoding:NSUTF8StringEncoding];
-            if (cstr)
-               string_list_append(list, cstr, attr);
+            name = [alt UTF8String];
+            if (name)
+               [names appendBytes:name length:strlen(name) + 1];
          }
       });
+   return names;
+}
 
-   return list;
+static bool ui_companion_cocoatouch_has_app_icons(void)
+{
+   NSData *names = ui_companion_cocoatouch_icon_names();
+   return names.length && strlen((const char *)names.bytes) + 1 < names.length;
 }
 
 /* nil restores the primary icon, which is what "Default" means here, so
@@ -1239,37 +1235,32 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
    [self processKSCrashReports];
 #endif
 
-   uico_driver_state_t *uico_st     = uico_state_get_ptr();
    rarch_setting_t *appicon_setting = menu_setting_find_enum(MENU_ENUM_LABEL_APPICON_SETTINGS);
-   struct string_list *icons;
-   if (               appicon_setting
-           && uico_st->drv
-           && uico_st->drv->get_app_icons
-           && (icons = uico_st->drv->get_app_icons())
-           && icons->size > 1)
+   uico_driver_state_t *uico_st = uico_state_get_ptr();
+   if (appicon_setting && uico_st->drv && uico_st->drv->has_app_icons
+         && uico_st->drv->has_app_icons())
    {
-      int i;
-      size_t _len    = 0;
-      char *options = NULL;
-      const char *icon_name;
-
-      appicon_setting->default_value.string = icons->elems[0].data;
-      /* need to ask uico_st for this; alternate icons are iOS 10.3 / tvOS 10.2 */
-      icon_name = apple_runtime_available(0, APPLE_RUNTIME_VER(10, 3, 0), APPLE_RUNTIME_VER(10, 2, 0))
-         ? [(NSString *)apple_rt_get_id(application, sel_registerName("alternateIconName"))
-               cStringUsingEncoding:NSUTF8StringEncoding]
+      NSData *names = ui_companion_cocoatouch_icon_names();
+      const char *first = (const char *)names.bytes;
+      const char *end = first + names.length;
+      const char *name;
+      char *options = (char *)malloc(names.length);
+      const char *active = apple_runtime_available(0, APPLE_RUNTIME_VER(10, 3, 0), APPLE_RUNTIME_VER(10, 2, 0))
+         ? [(NSString *)apple_rt_get_id(application, sel_registerName("alternateIconName")) UTF8String]
          : NULL;
-      for (i = 0; i < (int)icons->size; i++)
+
+      appicon_setting->default_value.string = first;
+      if (options)
+         memcpy(options, first, names.length);
+      for (name = first; name < end; name += strlen(name) + 1)
       {
-         _len += strlen(icons->elems[i].data) + 1;
-         if (string_is_equal(icon_name, icons->elems[i].data))
-            appicon_setting->value.target.string = icons->elems[i].data;
+         if (options && name != first)
+            options[name - first - 1] = '|';
+         if (active && string_is_equal(active, name))
+            strlcpy(appicon_setting->value.target.string, name, appicon_setting->size);
       }
-      if ((options = (char*)malloc(_len)))
+      if (options)
       {
-         options[0] = '\0';
-         string_list_join_concat(options, _len, icons, "|");
-         /* The initial empty option string is borrowed. */
          if (appicon_setting->free_flags & SD_FREE_FLAG_VALUES)
             free((void*)appicon_setting->aux.values);
          appicon_setting->aux.values = options;
@@ -1795,7 +1786,7 @@ ui_companion_driver_t ui_companion_cocoatouch = {
    NULL, /* get_main_window */
    NULL, /* log_msg */
    NULL, /* is_active */
-   ui_companion_cocoatouch_get_app_icons,
+   ui_companion_cocoatouch_has_app_icons,
    ui_companion_cocoatouch_set_app_icon,
    ui_companion_cocoatouch_get_app_icon_texture,
    NULL, /* browser_window */

@@ -155,7 +155,7 @@ typedef struct ui_companion_driver
    void *(*get_main_window)(void *data);
    void (*log_msg)(void *data, const char *msg);
    bool (*is_active)(void *data);
-   struct string_list *(*get_app_icons)(void);
+   bool (*has_app_icons)(void);
    void (*set_app_icon)(const char *icon);
    uintptr_t (*get_app_icon_texture)(const char *icon);
    ui_browser_window_t *browser_window;

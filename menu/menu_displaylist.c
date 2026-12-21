@@ -14648,11 +14648,8 @@ unsigned menu_displaylist_build_list(
                switch (build_list[i].enum_idx)
                {
                   case MENU_ENUM_LABEL_APPICON_SETTINGS:
-                     if (uico_st->drv && uico_st->drv->get_app_icons)
-                     {
-                         struct string_list *icons = uico_st->drv->get_app_icons();
-                         build_list[i].checked = icons && icons->size > 1;
-                     }
+                     build_list[i].checked = uico_st->drv && uico_st->drv->has_app_icons
+                           && uico_st->drv->has_app_icons();
                      break;
                   case MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_SETTINGS:
                   case MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS:

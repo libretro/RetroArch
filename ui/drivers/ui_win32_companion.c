@@ -10861,7 +10861,7 @@ ui_companion_driver_t ui_companion_wimp_win32 = {
    ui_companion_win32_wimp_get_main_window,
    ui_companion_win32_wimp_log_msg,
    ui_companion_win32_wimp_is_active,
-   NULL, /* get_app_icons */
+   NULL, /* has_app_icons */
    NULL, /* set_app_icon */
    NULL, /* get_app_icon_texture */
    NULL, /* browser_window: platform driver's */

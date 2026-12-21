@@ -49,7 +49,7 @@ static ui_companion_driver_t ui_companion_null = {
    NULL, /* get_main_window */
    NULL, /* log_msg */
    NULL, /* is_active */
-   NULL, /* get_app_icons */
+   NULL, /* has_app_icons */
    NULL, /* set_app_icon */
    NULL, /* get_app_icon_texture */
    NULL, /* browser_window */
