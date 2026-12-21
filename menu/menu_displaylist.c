@@ -6001,7 +6001,7 @@ static int menu_displaylist_playlist_row(file_list_t *info_list,
        *   > If playlist label is NULL, fallback to playlist entry file name
        * > If required, add currently associated core (if any)
        * > A label shown as it is stands on the playlist's own
-       *   string: the list takes its own copy on append */
+       *   string when the list holds the playlist's load store */
       bool add_core = ctx->show_inline_core_name
             && entry->core_name
             && strcmp(entry->core_name, FILE_PATH_DETECT)
@@ -6576,6 +6576,8 @@ static int menu_displaylist_parse_playlist(
                   playlist, list_size, reserve,
                   dynamic_name ? path_playlist : NULL, search_terms)))
       {
+         playlist_lend_strings(playlist, &rows->list);
+         playlist_lend_strings(playlist, info_list);
          rows->ctx = ctx;
          if (dynamic_name)
             rows->ctx.path_playlist = rows->source_path;
@@ -6598,8 +6600,9 @@ static int menu_displaylist_parse_playlist(
          first_row = MENU_FILEBROWSER_ROW_BATCH;
       }
 
-      /* Rows' strings go into blocks the list owns, not a strdup() each */
+      /* Generated titles and edited strings still need list storage. */
       file_list_set_strings(info_list, reserve * 64);
+      playlist_lend_strings(playlist, info_list);
       if (reserve)
          file_list_reserve(info_list, reserve);
       for (i = first_row; i < list_size; i++)

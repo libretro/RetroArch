@@ -329,6 +329,10 @@ typedef struct playlist_lend
  **/
 playlist_lend_t *playlist_lend(playlist_t *playlist);
 
+struct file_list;
+/* Lend only strings from the immutable load store. */
+void playlist_lend_strings(playlist_t *playlist, struct file_list *list);
+
 void playlist_lend_free(playlist_lend_t *lend);
 
 /**

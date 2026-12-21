@@ -1025,6 +1025,12 @@ static void lane_temporary_playlist_sort(void)
             "playlist rows should share one binding");
       for (i = 1; i < list->size; i++)
          CHECK(list->list[i].actiondata == binding, "unexpected private playlist binding");
+      {
+         const struct playlist_entry *entry = NULL;
+         playlist_get_index(playlist_get_cached(), 0, &entry);
+         CHECK(entry && list->list[0].label == entry->path,
+               "unchanged playlist path should use the load store");
+      }
       selected = menu_displaylist_playlist_view_sort(list, 3, true);
       CHECK(list->list[0].entry_idx == 2 && list->list[1].entry_idx == 1
             && list->list[2].entry_idx == 3 && list->list[3].entry_idx == 0,

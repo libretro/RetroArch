@@ -233,6 +233,11 @@ bool file_list_add_static_strings(const char *s, size_t len);
  */
 bool file_list_set_strings(file_list_t *list, size_t block_size);
 
+/* Let the list borrow strings from a completed, immutable store.
+ * The list's own store holds the reference for as long as its rows
+ * or retained readers need it. Failure leaves normal copying in place. */
+bool file_list_borrow_strings(file_list_t *list, struct file_list_strings *source);
+
 /*
  * The store a list gets from file_list_set_strings(), for any owner of
  * many strings built at once and freed together - a parsed playlist.

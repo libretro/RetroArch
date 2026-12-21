@@ -3043,6 +3043,12 @@ void playlist_free(playlist_t *playlist)
    free(playlist);
 }
 
+void playlist_lend_strings(playlist_t *playlist, struct file_list *list)
+{
+   if (playlist && playlist->strings)
+      file_list_borrow_strings(list, playlist->strings);
+}
+
 playlist_lend_t *playlist_lend(playlist_t *playlist)
 {
    size_t i;

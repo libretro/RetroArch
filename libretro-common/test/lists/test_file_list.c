@@ -1028,6 +1028,40 @@ START_TEST (test_strings_retained_outlive_owner)
 }
 END_TEST
 
+START_TEST (test_borrowed_strings_survive_clear)
+{
+   file_list_t list = {0};
+   struct file_list_strings *source = file_list_strings_new(32);
+   struct file_list_strings *held;
+   char edited[] = "edited";
+   const char *path = file_list_strings_dup(source, "original path");
+   const char *label = file_list_strings_dup(source, "original title in another block");
+   ck_assert_ptr_nonnull(path);
+   ck_assert_ptr_nonnull(label);
+   ck_assert(file_list_borrow_strings(&list, source));
+   ck_assert(file_list_borrow_strings(&list, source));
+   ck_assert(!file_list_borrow_strings(&list, list.strings));
+   ck_assert(file_list_append(&list, label, path, 0, 0, 0));
+   ck_assert(file_list_append(&list, edited, path, 0, 0, 1));
+   edited[0] = 'X';
+   file_list_strings_release(source);
+   ck_assert_ptr_eq(list.list[0].path, label);
+   ck_assert_ptr_eq(list.list[0].label, path);
+   ck_assert_str_eq(list.list[1].path, "edited");
+
+   held = list.strings;
+   file_list_strings_retain(held);
+   file_list_clear(&list);
+   ck_assert(file_list_strings_has(held, path));
+   ck_assert_str_eq(label, "original title in another block");
+   ck_assert(file_list_append(&list, label, path, 0, 0, 2));
+   ck_assert_ptr_ne(list.list[0].label, path);
+   file_list_strings_release(held);
+   ck_assert_str_eq(list.list[0].label, "original path");
+   file_list_deinitialize(&list);
+}
+END_TEST
+
 START_TEST (test_strings_held_store_survives_list_clear)
 {
    file_list_t *list = store_list_new(0);
@@ -1099,6 +1133,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_store_deinitialize_then_reuse);
    tcase_add_test(tc_core, test_strings_public_dup_has_release);
    tcase_add_test(tc_core, test_strings_retained_outlive_owner);
+   tcase_add_test(tc_core, test_borrowed_strings_survive_clear);
    tcase_add_test(tc_core, test_strings_held_store_survives_list_clear);
 
    suite_add_tcase(s, tc_core);
