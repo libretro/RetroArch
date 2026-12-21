@@ -11349,7 +11349,7 @@ static bool setting_append_list_video_screen_settings(
 static uint16_t         settings_lazy_bounds[64];
 static unsigned         settings_lazy_nbuilders;
 static rarch_setting_t *settings_lazy_lists[64];
-static uint8_t         *settings_lazy_enum2b;    /* builder+1 within the learned range */
+static uint8_t         *settings_lazy_enum2b;    /* 1 + builder + 64 * block, zero if absent */
 static uint16_t         settings_lazy_enum_base;
 static uint16_t         settings_lazy_enum_count;
 /* The bucket supplies the low hash byte. Each entry holds the
@@ -11569,11 +11569,13 @@ static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_enum(
       return setting;
    if (slot >= settings_lazy_enum_count || !(b = settings_lazy_enum2b[slot]))
       return NULL;
-   if (!(setting = settings_lazy_get((unsigned)b - 1)))
+   if (!(setting = settings_lazy_get((b - 1) & 63)))
       return NULL;
 
+   /* The builder may just have populated the starting block. */
+   setting += ((settings_lazy_enum2b[slot] - 1) >> 6) * 32;
    for (; setting->type != ST_NONE; setting++)
-      if (setting->type <= ST_GROUP && setting->enum_idx == enum_idx)
+      if (setting->enum_idx == enum_idx && setting->type <= ST_GROUP)
       {
          settings_lazy_recent[bucket] = setting;
          return setting;
@@ -22437,6 +22439,23 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
             li.index * sizeof(*sl));
       if (trimmed)
          sl = trimmed;
+   }
+   /* Learn offsets from the actual rows, which can differ from the
+    * startup list. Walk backwards so the first of any twins wins.
+    * Builder 63 cannot encode block three without wrapping to zero. */
+   if (li.index > 33 && k < 63)
+   {
+      size_t i = li.index - 1;
+      while (i)
+      {
+         unsigned slot;
+         i--;
+         slot = (unsigned)sl[i].enum_idx - settings_lazy_enum_base;
+         if (sl[i].type <= ST_GROUP && slot < settings_lazy_enum_count
+               && ((settings_lazy_enum2b[slot] - 1u) & 63) == k)
+            settings_lazy_enum2b[slot] = (uint8_t)(k + 1 +
+                  ((i < 96 ? i / 32 : 3) << 6));
+      }
    }
    settings_lazy_lists[k] = sl;
    return sl;
