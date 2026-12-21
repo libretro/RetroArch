@@ -4714,9 +4714,12 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const file_list_t *list)
 /* Unknown playlists can still supply their own files. If neither a
  * drawing nor a file exists, use the theme's generic artwork. */
 static void xmb_playlist_file(struct gfx_mono_work *mono, gfx_surface_t **slot,
-      const char *dir, const char *name, const char *fallback, bool rgba)
+      char dir[PATH_MAX_LENGTH], const char *name, const char *fallback, bool rgba)
 {
    char path[PATH_MAX_LENGTH];
+   if (!dir[0])
+      fill_pathname_application_special(dir, PATH_MAX_LENGTH,
+            APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_ICONS);
    fill_pathname_join_special(path, dir, name, sizeof(path));
    if (!path_is_valid(path))
    {
@@ -4734,7 +4737,8 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
    uint32_t *scratch = NULL;
    enum menu_art_style style = xmb_system_style();
    unsigned theme = config_get_ptr()->uints.menu_xmb_theme;
-   bool first_playlist = true;
+   bool need_mono = theme == XMB_ICON_THEME_MONOCHROME
+         || theme == XMB_ICON_THEME_MONOCHROME_INVERTED;
    bool custom = theme == XMB_ICON_THEME_CUSTOM;
    struct gfx_mono_work *mono = NULL;
    char iconpath[PATH_MAX_LENGTH];
@@ -4744,6 +4748,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
    uintptr_t tag                    = (uintptr_t)&xmb->x;
    uintptr_t cat_tag                = (uintptr_t)&xmb->categories_x_pos;
 
+   iconpath[0] = '\0';
    gfx_animation_kill_by_tag(&tag);
    /* Also kill tweens on categories_x_pos: a pending tween would
     * otherwise clobber the direct assignment below on the next
@@ -4777,14 +4782,10 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
          char filename[NAME_MAX_LENGTH + sizeof("-content.png")];
          size_t filename_len;
 
-         if (first_playlist)
+         if (need_mono)
          {
-            first_playlist = false;
-            fill_pathname_application_special(iconpath, sizeof(iconpath),
-                  APPLICATION_SPECIAL_DIRECTORY_ASSETS_XMB_ICONS);
-            if (theme == XMB_ICON_THEME_MONOCHROME
-                  || theme == XMB_ICON_THEME_MONOCHROME_INVERTED)
-               mono = (struct gfx_mono_work*)malloc(sizeof(*mono));
+            mono = (struct gfx_mono_work*)malloc(sizeof(*mono));
+            need_mono = false;
          }
 
          RHMAP_SET_STR(xmb->playlist_db_node_map, path, node);
