@@ -343,6 +343,12 @@ ifneq ($(SANITIZER),)
    LOCAL_CFLAGS   += -g -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
    LOCAL_CPPFLAGS += -g -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
    LOCAL_LDFLAGS  += -fsanitize=$(SANITIZER)
+else ifeq ($(APP_OPTIM),release)
+   # Full debug info for Griffin can exhaust runner memory. Keep source
+   # locations for release crash reports without tracking local variables.
+   ifneq ($(findstring clang,$(TARGET_CC)),)
+      LOCAL_CONLYFLAGS += -gline-tables-only
+   endif
 endif
 
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
