@@ -531,10 +531,11 @@ static double menu_tile_box_distance(double x, double y,
 
 /* Separate masks let selection and hover change the two ink colours
  * without rerasterising the archive. The zipper needs only half the width. */
-static void menu_tile_archive_mask(uint32_t *pixels, unsigned width)
+static void menu_tile_archive_mask(uint32_t *pixels, unsigned width,
+      unsigned first_row, unsigned rows)
 {
    unsigned x, y;
-   for (y = 0; y < 256; y++)
+   for (y = first_row; y < first_row + rows; y++)
       for (x = 0; x < width; x++)
       {
          double u = x + 0.5 - width * 0.5;
@@ -563,21 +564,22 @@ static void menu_tile_archive_mask(uint32_t *pixels, unsigned width)
             double hole = menu_tile_box_distance(u, v - 177, 14, 12, 5);
             d = MAX(pull, -hole);
          }
-         pixels[y * width + x] = 0x00ffffffu |
+         *pixels++ = 0x00ffffffu |
                ((uint32_t)(255.0 * MAX(0.0, MIN(1.0, 0.5 - d)) + 0.5) << 24);
       }
 }
 
 /* White coverage masks for the browser. The toolbar uses a 128-unit
  * grid. Convert distances to output pixels before resolving coverage. */
-static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
+static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size,
+      unsigned first_row, unsigned rows)
 {
    const bool full = icon == MENU_TILE_PARENT || icon == MENU_TILE_LANDSCAPE ||
          icon == MENU_TILE_MUSIC || icon == MENU_TILE_FOLDER ||
          icon == MENU_TILE_FILE || icon == MENU_TILE_MOVIE;
    double scale = size / (full ? 256.0 : 128.0);
    unsigned x, y;
-   for (y = 0; y < size; y++)
+   for (y = first_row; y < first_row + rows; y++)
       for (x = 0; x < size; x++)
       {
          double px = (x + 0.5) / scale;
@@ -716,7 +718,7 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size)
             dx = MAX(0.0f, MAX(left - px, px - right));
             d = sqrt(dx * dx + dy * dy) - 8.0f;
          }
-         pixels[y * size + x] = 0x00ffffffu |
+         *pixels++ = 0x00ffffffu |
                ((uint32_t)(255.0f * MAX(0.0f, MIN(1.0f, 0.5f - d*scale)) + 0.5f) << 24);
       }
 }
@@ -744,7 +746,10 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
 {
    menu_tiles_theme_t *theme = &icons->theme;
    enum texture_filter_type filter = gfx_display_texture_filter();
-   uint32_t *pixels = (uint32_t*)malloc(256 * 256 * sizeof(*pixels));
+   /* Pix16 uploads 64-cell masks. Keep only the four largest source
+    * rows needed to resolve one output row alongside the upload. */
+   size_t pixel_count = pixel_grid ? 64 * 64 + 4 * 256 : 256 * 256;
+   uint32_t *pixels = (uint32_t*)malloc(pixel_count * sizeof(*pixels));
    unsigned i;
    *theme = menu_tiles_default_theme;
    if (!pixels)
@@ -752,34 +757,42 @@ void menu_tile_icons_init(menu_tile_icon_set_t *icons, bool pixel_grid)
    for (i = 0; i < MENU_TILE_ICON_COUNT; i++)
    {
       struct texture_image img = {0};
-      img.width = img.height = pixel_grid ? 128 : 256;
+      bool archive = i == MENU_TILE_ARCHIVE || i == MENU_TILE_ZIPPER;
+      unsigned height = archive || !pixel_grid ? 256 : 128;
+      unsigned width = i == MENU_TILE_ZIPPER ? height / 2 : height;
       img.pixels = pixels;
-      if (i == MENU_TILE_ARCHIVE || i == MENU_TILE_ZIPPER)
-      {
-         img.width  = i == MENU_TILE_ARCHIVE ? 256 : 128;
-         img.height = 256;
-         menu_tile_archive_mask(pixels, img.width);
-      }
-      else
-         menu_tile_mask(pixels, i, img.width);
       if (pixel_grid)
       {
-         /* Pix16 uses hard pixel edges. Resolve coverage in place onto
-          * a 64-cell grid, preserving the half-width zipper's aspect. */
-         unsigned x, y, step = img.height / 64;
-         unsigned width = img.width / step;
-         for (y = 0; y < 64; y++)
-            for (x = 0; x < width; x++)
+         unsigned step = height / 64;
+         uint32_t *band = pixels + 64 * 64;
+         unsigned x, y;
+         img.width = width / step;
+         img.height = 64;
+         for (y = 0; y < img.height; y++)
+         {
+            if (archive)
+               menu_tile_archive_mask(band, width, y * step, step);
+            else
+               menu_tile_mask(band, i, width, y * step, step);
+            for (x = 0; x < img.width; x++)
             {
                unsigned a, b, coverage = 0;
                for (b = 0; b < step; b++)
                   for (a = 0; a < step; a++)
-                     coverage += pixels[(y*step+b)*img.width+x*step+a] >> 24;
-               pixels[y*width+x] = coverage >= 127*step*step
+                     coverage += band[b * width + x * step + a] >> 24;
+               pixels[y * img.width + x] = coverage >= 127 * step * step
                      ? 0xffffffffu : 0x00ffffffu;
             }
+         }
+      }
+      else
+      {
          img.width = width;
-         img.height = 64;
+         img.height = height;
+         if (archive)
+            menu_tile_archive_mask(pixels, width, 0, height);
+         else
+            menu_tile_mask(pixels, i, width, 0, height);
       }
       gfx_surface_submit_image_now_borrowed(
             gfx_surface_still(&icons->surfaces[i],
