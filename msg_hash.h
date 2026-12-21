@@ -29521,6 +29521,8 @@ enum msg_hash_enums
 #undef S_FLOAT_NS_H
 #undef SETTINGS_DEF_STRINGS_PASS
 #undef SETTINGS_DEF_ENUM_PASS
+   /* Older packed translations still reference the combined label. */
+   MENU_LABEL(CLOUD_SYNC_SYNC_SAVES),
    /* GENERATED REGION: cloud sync general group enum rows (see settings/settings_def_cloud_sync_general.h). */
 #define SETTINGS_DEF_ENUM_PASS
 #define SETTINGS_DEF_STRINGS_PASS

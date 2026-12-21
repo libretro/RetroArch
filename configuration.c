@@ -7046,6 +7046,19 @@ static void config_set_message_color(settings_t *settings, unsigned color)
    settings->floats.video_msg_color_b = ((color >>  0) & 0xff) / 255.0f;
 }
 
+#ifdef HAVE_CLOUDSYNC
+static void config_migrate_cloud_sync_saves(config_file_t *conf, settings_t *settings)
+{
+   bool enabled;
+   if (!config_get_bool(conf, "cloud_sync_sync_saves", &enabled))
+      return;
+   if (!config_get_entry(conf, "cloud_sync_sync_save_files"))
+      settings->bools.cloud_sync_sync_save_files = enabled;
+   if (!config_get_entry(conf, "cloud_sync_sync_save_states"))
+      settings->bools.cloud_sync_sync_save_states = enabled;
+}
+#endif
+
 static void config_migrate_favorites_size(config_file_t *conf, settings_t *settings)
 {
    if (config_get_entry(conf, "content_history_size")
@@ -7679,6 +7692,9 @@ static bool config_baseline_build(config_baseline_t *baseline,
    if (conf)
    {
       config_migrate_favorites_size(conf, scratch);
+#ifdef HAVE_CLOUDSYNC
+      config_migrate_cloud_sync_saves(conf, scratch);
+#endif
       config_migrate_confirm_quit(conf, scratch);
    }
 #ifdef HAVE_CHEEVOS
@@ -9597,6 +9613,9 @@ static bool config_load_conf(config_file_t *conf, const char *path,
     * users with large custom history size limits may lose
     * favourites entries when updating RetroArch...) */
    config_migrate_favorites_size(conf, settings);
+#ifdef HAVE_CLOUDSYNC
+   config_migrate_cloud_sync_saves(conf, settings);
+#endif
 
    /* Migrate "quit_press_twice" to "confirm_quit" */
    {

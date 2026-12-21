@@ -5456,7 +5456,8 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_SWAP;
       case MENU_ENUM_LABEL_CLOUD_SYNC_DESTRUCTIVE:
          return MUI_TEXTURE_REMOVE;
-      case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_SAVES:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_SAVE_FILES:
+      case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_SAVE_STATES:
          return MUI_TEXTURE_SAVE_STATE;
       case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_CONFIGS:
          return MUI_TEXTURE_CONFIGURATIONS;

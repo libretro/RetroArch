@@ -1225,7 +1225,8 @@ typedef struct settings
       /* Cloud Sync */
       bool cloud_sync_enable;
       bool cloud_sync_destructive;
-      bool cloud_sync_sync_saves;
+      bool cloud_sync_sync_save_files;
+      bool cloud_sync_sync_save_states;
       bool cloud_sync_sync_configs;
       bool cloud_sync_sync_thumbs;
       bool cloud_sync_sync_system;

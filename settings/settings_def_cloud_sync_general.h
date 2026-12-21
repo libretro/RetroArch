@@ -25,11 +25,16 @@ S_BOOL(cloud_sync_destructive, CLOUD_SYNC_DESTRUCTIVE,
 /* Descriptor and configuration rows are #ifdef HAVE_CLOUDSYNC; the string
  * tables always carry this row via the strings pass. */
 #if defined(HAVE_CLOUDSYNC) || defined(SETTINGS_DEF_STRINGS_PASS)
-S_BOOL(cloud_sync_sync_saves, CLOUD_SYNC_SYNC_SAVES,
-      "cloud_sync_sync_saves",
+S_BOOL(cloud_sync_sync_save_files, CLOUD_SYNC_SYNC_SAVE_FILES,
+      "cloud_sync_sync_save_files",
       true, SD_FLAG_NONE, 0, 0,
-      "Sync: Saves/States",
-      "When enabled, saves/states will be synced to cloud.")
+      "Sync: Save Files",
+      "When enabled, save files will be synced to cloud.")
+S_BOOL(cloud_sync_sync_save_states, CLOUD_SYNC_SYNC_SAVE_STATES,
+      "cloud_sync_sync_save_states",
+      true, SD_FLAG_NONE, 0, 0,
+      "Sync: Save States",
+      "When enabled, save states will be synced to cloud.")
 #endif
 /* Descriptor and configuration rows are #ifdef HAVE_CLOUDSYNC; the string
  * tables always carry this row via the strings pass. */

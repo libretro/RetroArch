@@ -683,12 +683,16 @@ static struct string_list *task_cloud_sync_directory_map_new(settings_t *setting
          goto error;
    }
 
-   if (settings->bools.cloud_sync_sync_saves)
+   if (settings->bools.cloud_sync_sync_save_files)
    {
       if (!task_cloud_sync_directory_map_add(list,
                "saves", STRLEN_CONST("saves"),
                dir_get_ptr(RARCH_DIR_SAVEFILE)))
          goto error;
+   }
+
+   if (settings->bools.cloud_sync_sync_save_states)
+   {
       if (!task_cloud_sync_directory_map_add(list,
                "states", STRLEN_CONST("states"),
                dir_get_ptr(RARCH_DIR_SAVESTATE)))
