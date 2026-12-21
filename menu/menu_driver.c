@@ -55,6 +55,7 @@
 
 #include "../audio/audio_driver.h"
 #include "../configuration_baseline.h"
+#include "../ui/ui_companion_driver.h"
 #ifdef HAVE_AUDIOMIXER
 #include "../gfx/gfx_music_player.h"
 #endif
@@ -4527,17 +4528,20 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_INPUT_ASSIGN_PORTS_ON_BUTTON_PRESS:
       case MENU_ENUM_LABEL_INPUT_ASSIGN_PORTS_KEYBOARD:
       case MENU_ENUM_LABEL_MENU_SAVESTATE_RESUME:
+         return 16;
       case MENU_ENUM_LABEL_MENU_AUTO_INSERT_DISK:
       case MENU_ENUM_LABEL_MENU_INSERT_DISK_RESUME:
+         return 300;
       case MENU_ENUM_LABEL_QUIT_ON_CLOSE_CONTENT:
-         return 16;
+         return 301;
       case MENU_ENUM_LABEL_MENU_REMEMBER_SELECTION:
       case MENU_ENUM_LABEL_MENU_STARTUP_PAGE:
+      case MENU_ENUM_LABEL_NAVIGATION_WRAPAROUND:
+         return 17;
       case MENU_ENUM_LABEL_CONFIRM_QUIT:
       case MENU_ENUM_LABEL_CONFIRM_CLOSE:
       case MENU_ENUM_LABEL_CONFIRM_RESET:
-      case MENU_ENUM_LABEL_NAVIGATION_WRAPAROUND:
-         return 17;
+         return 302;
       case MENU_ENUM_LABEL_SHOW_ADVANCED_SETTINGS:
       case MENU_ENUM_LABEL_MENU_ENABLE_KIOSK_MODE:
       case MENU_ENUM_LABEL_MENU_KIOSK_MODE_PASSWORD:
@@ -4546,6 +4550,35 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION:
       case MENU_ENUM_LABEL_MENU_SCREENSAVER_ANIMATION_SPEED:
          return 19;
+#ifdef HAVE_COMPANION_WIMP
+      /* Desktop companion launch, presentation and library limits. */
+      case MENU_ENUM_LABEL_UI_COMPANION_ENABLE:
+      case MENU_ENUM_LABEL_UI_COMPANION_START_ON_BOOT:
+      case MENU_ENUM_LABEL_UI_COMPANION_TOGGLE:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_ENABLE:
+         return 303;
+      case MENU_ENUM_LABEL_DESKTOP_MENU_VIEW_TYPE:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_THUMBNAIL_TYPE:
+         return 304;
+      case MENU_ENUM_LABEL_DESKTOP_MENU_SUGGEST_LOADED_CORE_FIRST:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_SAVE_LAST_TAB:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_TOGGLE_CYCLE:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_QUICK_MENU_OPACITY:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_SAVE_GEOMETRY:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_SHOW_WELCOME_SCREEN:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_SCAN_FINISH_CONFIRM:
+         return 305;
+      case MENU_ENUM_LABEL_DESKTOP_MENU_THUMBNAIL_CACHE_LIMIT:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_THUMBNAIL_MAX_SIZE:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_THUMBNAIL_QUALITY:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_ICON_VIEW_ZOOM:
+         return 306;
+      case MENU_ENUM_LABEL_DESKTOP_MENU_ALL_PLAYLISTS_LIST_MAX_COUNT:
+      case MENU_ENUM_LABEL_DESKTOP_MENU_ALL_PLAYLISTS_GRID_MAX_COUNT:
+         return 307;
+      case MENU_ENUM_LABEL_DESKTOP_MENU_THEME:
+         return 308;
+#endif
 
       /* Video > Synchronization and Latency */
       case MENU_ENUM_LABEL_VIDEO_VSYNC:
