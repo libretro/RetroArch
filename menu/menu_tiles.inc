@@ -1053,9 +1053,12 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    span = sqrtf(dx*dx + dy*dy);
    if (!tiles_pinch_span)
    {
-      /* Simultaneous contacts bypass pointer down. Respect the same
-       * enlarged thumb target as a single touch, in either order. */
-      if (span < tiles.header/2.0f ||
+      /* A held contact without a grid press was canceled, e.g. by
+       * rotation. Do not revive it when the second finger lands.
+       * Simultaneous contacts have no prior press to check. */
+      if ((tiles_press == -1 && (menu_state_get_ptr()->input_state.pointer.flags
+                  & MENU_INP_PTR_FLG_PRESSED)) ||
+            span < tiles.header/2.0f ||
             menu_tiles_hit(x1*width/w, y1*height/h) == MENU_TILES_SCROLLBAR ||
             menu_tiles_hit(x2*width/w, y2*height/h) == MENU_TILES_SCROLLBAR)
          tiles_pinch_span = -1;

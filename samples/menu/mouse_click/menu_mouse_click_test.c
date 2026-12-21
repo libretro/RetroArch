@@ -1368,6 +1368,22 @@ static void tiles_drag_edges(const char *fixture, unsigned ok)
 
    touch_at(16000, 22000);
    frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   touch_at(12000, 0);
+   tiles_resize(VIDEO_SCALE_PACK(960, 720));
+   frames(3);
+   tiles_pair(12000, 0, -12000, 0);
+   tiles_pair(4000, 0, -4000, 0);
+   tiles_pair_lift();
+   CHECK(config_get_ptr()->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
+         !path_is_valid(dest) && !menu_tiles_sort_action(MENU_ACTION_CANCEL),
+         "rotated file drag became a pinch or drop");
+   tiles_resize(VIDEO_SCALE_PACK(720, 960));
+   frames(3);
+   menu_tiles_action(MENU_ACTION_SCROLL_DOWN);
+   frames(3);
+
+   touch_at(16000, 22000);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
    touch_at(16000, -26400);
    for (i = 0; i < 60 && !menu_tiles_activation_visible(0, false); i++)
       frames(1);
@@ -1744,6 +1760,21 @@ static void lane_tiles(const char *driver, const char *fixture)
             !menu_tiles_scroll_position() && stack_depth() == depth,
             "thumb margin contact %u changed the grid", i);
    }
+   /* The first contact still belongs to the old orientation even if
+    * a second finger only arrives after the new layout is ready. */
+   touch_at(32400, -24500);
+   touch_at(12000, -21500);
+   tiles_resize(VIDEO_SCALE_PACK(1080, 2400));
+   frames(3);
+   tiles_pair(12000, 0, -12000, 0);
+   tiles_pair(4000, 0, -4000, 0);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_AUTO &&
+         stack_depth() == depth, "rotated thumb drag became a pinch");
+   tiles_resize(VIDEO_SCALE_PACK(2400, 1080));
+   frames(3);
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(3);
    touch_at(32400, -24500);
    touch_at(12000, -21500);
    CHECK(menu_tiles_scroll_position() > 0, "landscape thumb did not move");
