@@ -915,17 +915,20 @@ static void gfx_anim_preview_audio_win_release(void *owner)
 static size_t gfx_anim_preview_audio_meta_end(struct data_transfer *dt,
       const uint8_t *head, size_t keep, size_t blen, size_t *lo_out)
 {
+   uint8_t tmp[16];
+   const uint8_t *next = NULL;
    size_t pos = 0;
    int    n   = 0;
    while (blen - pos >= 8 && n++ < 64)
    {
-      uint8_t tmp[16];
       const uint8_t *h, *ext = NULL;
       uint64_t sz;
       size_t   hs = 8;
       /* The initial head is intact until the caller punches holes. */
       if (pos + 8 <= keep)
          h = head + pos;
+      else if (next)
+         h = next;
       else
       {
          /* An extended-size header needs the following eight bytes too.
@@ -968,6 +971,8 @@ static size_t gfx_anim_preview_audio_meta_end(struct data_transfer *dt,
             *lo_out = pos;
          return (size_t)((uint64_t)pos + sz);
       }
+      /* An empty box leaves the next basic header in the lookahead. */
+      next = (sz == 8) ? ext : NULL;
       pos += (size_t)sz;
    }
    return 0;
