@@ -11366,8 +11366,18 @@ static uint32_t settings_lazy_hash(const char *s)
 {
    uint32_t h = 5381;
    while (*s)
-      h = ((h << 5) + h) ^ (uint8_t)*s++;
-   return h;
+   {
+      uint32_t pair = (uint8_t)*s++;
+      if (!*s)
+      {
+         h = h * 2654435761u + pair;
+         break;
+      }
+      pair = (pair << 8) | (uint8_t)*s++;
+      h = h * 2654435761u + pair;
+   }
+   /* Fold both bytes of each pair into the low bucket bits. */
+   return h ^ (h >> 16);
 }
 
 static void settings_lazy_free(void)
