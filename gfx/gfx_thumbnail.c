@@ -2986,8 +2986,33 @@ void gfx_spread_close(struct gfx_spread_reader *r)
    free(r);
 }
 
+static bool gfx_spread_scan_active(void *data)
+{
+   return !gfx_spread_cancelled(data);
+}
+
+static struct string_list *gfx_spread_list(const char *dir, bool hidden,
+      struct gfx_spread_load *load)
+{
+   const char *ext = "png|jpg|jpeg|bmp|tga|webp|dds|gif";
+   struct string_list *files;
+   dir_list_iter_t *iter;
+   int result;
+   if (!load)
+      return dir_list_new(dir, ext, false, hidden, false, false);
+   if (gfx_spread_cancelled(load) || !(files = string_list_new()))
+      return NULL;
+   iter = dir_list_iter_new(dir, ext, false, hidden, false, false, files);
+   result = dir_list_iter_step(iter, gfx_spread_scan_active, load);
+   dir_list_iter_free(iter);
+   if (result > 0 && !gfx_spread_cancelled(load))
+      return files;
+   dir_list_free(files);
+   return NULL;
+}
+
 static struct gfx_spread_reader *gfx_spread_open_internal(struct rpdf *pdf,
-      unsigned page,const char *path,bool rgba,bool hidden)
+      unsigned page,const char *path,bool rgba,bool hidden,struct gfx_spread_load *load)
 {
    struct gfx_spread_reader *r=(struct gfx_spread_reader*)calloc(1,sizeof(*r));
    if (!r) return NULL;
@@ -2997,15 +3022,15 @@ static struct gfx_spread_reader *gfx_spread_open_internal(struct rpdf *pdf,
    else if (path)
    {
       char dir[PATH_MAX_LENGTH];
+      const char *name = path_basename(path);
       fill_pathname_basedir(dir,path,sizeof(dir));
-      r->files=dir_list_new(dir,"png|jpg|jpeg|bmp|tga|webp|dds|gif",false,
-            hidden,false,false);
+      r->files = gfx_spread_list(dir, hidden, load);
       if (r->files)
       {
          dir_list_sort(r->files,false);
          r->count=r->files->size;
          for (page=0;page<r->count;page++)
-            if (string_is_equal(path_basename(path),path_basename(r->files->elems[page].data))) break;
+            if (string_is_equal(name,path_basename(r->files->elems[page].data))) break;
       }
    }
    if (page>=r->count) { gfx_spread_close(r); return NULL; }
@@ -3016,7 +3041,7 @@ static struct gfx_spread_reader *gfx_spread_open_internal(struct rpdf *pdf,
 
 struct gfx_spread_reader *gfx_spread_open(struct rpdf *pdf,unsigned page,const char *path,bool rgba)
 {
-   return gfx_spread_open_internal(pdf,page,path,rgba,config_get_ptr()->bools.show_hidden_files);
+   return gfx_spread_open_internal(pdf,page,path,rgba,config_get_ptr()->bools.show_hidden_files,NULL);
 }
 
 static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned row)
@@ -3147,7 +3172,7 @@ static void gfx_spread_load_task(retro_task_t *task)
       {
          if (!job->moving)
             job->reader = gfx_spread_open_internal(NULL,0,job->path,
-                  job->image.supports_rgba,job->load.hidden);
+                  job->image.supports_rgba,job->load.hidden,&job->load);
          if (job->reader)
          {
             job->reader->load = &job->load;
