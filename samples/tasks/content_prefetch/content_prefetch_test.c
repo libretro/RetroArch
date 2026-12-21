@@ -425,6 +425,19 @@ static void lane_cancel_midstream(void)
    release_deposits();
 }
 
+static void borrowed_deposit(void *ud, const char *path, uint8_t *data,
+      size_t size)
+{
+   CHECK(path == ud, "borrowed path was copied");
+   on_deposit(ud, path, data, size);
+}
+
+static void borrowed_done(void *ud, bool all_ok)
+{
+   free(ud);
+   on_done(NULL, all_ok);
+}
+
 /* The lanes above drive the unthreaded queue, which is the
  * configuration the pacing matters for - but it runs the handler on
  * the calling thread, so a TSan run over them proves nothing about
@@ -436,20 +449,21 @@ static void lane_threaded_queue(void)
 {
    unsigned had = failures;
    char path[512];
-   const char *paths[1];
+   char *snapshot;
    unsigned ticks = 0;
 
    snprintf(path, sizeof(path), "%s/big.bin", fixture_dir);
    CHECK(write_fixture(path, BIG_FILE_SIZE), "fixture write failed");
-   paths[0] = path;
+   snapshot = strdup(path);
 
    task_queue_set_threaded();
    task_queue_init(true, NULL);
    reset_observations();
 
-   if (!task_push_content_prefetch(paths, 1, on_deposit, on_done,
-         NULL))
+   if (!task_push_content_prefetch_borrowed(snapshot, borrowed_deposit,
+         borrowed_done, NULL, snapshot))
    {
+      free(snapshot);
       CHECK(false, "threaded prefetch push failed");
       task_queue_deinit();
       return;

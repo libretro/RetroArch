@@ -369,7 +369,7 @@ static struct content_prefetch_state *content_prefetch_alloc(
 
    if (!(st = (struct content_prefetch_state*)malloc(total)))
       return NULL;
-   memset(st, 0, records);
+   memset((char*)st + offset, 0, records - offset);
    st->items = (struct content_prefetch_item*)((char*)st + offset);
    st->count = count;
    dst       = (char*)st + records;
@@ -385,26 +385,12 @@ static struct content_prefetch_state *content_prefetch_alloc(
    return st;
 }
 
-bool task_push_content_prefetch(const char **paths, size_t count,
+static bool content_prefetch_submit(struct content_prefetch_state *st,
       content_prefetch_deposit_t deposit, content_prefetch_done_t done,
-      void *ud)
-{
-   return task_push_content_prefetch_progress(paths, count, deposit,
-         done, NULL, ud);
-}
-
-bool task_push_content_prefetch_progress(const char **paths,
-      size_t count, content_prefetch_deposit_t deposit,
-      content_prefetch_done_t done,
       content_prefetch_progress_t progress, void *ud)
 {
-   struct content_prefetch_state *st;
    retro_task_t *t;
 
-   if (!paths || !count || !deposit)
-      return false;
-   if (!(st = content_prefetch_alloc(paths, count)))
-      return false;
    if (!(t = task_init()))
    {
       free(st);
@@ -412,6 +398,9 @@ bool task_push_content_prefetch_progress(const char **paths,
    }
    /* -1 so the first real value - including a 0%% at the start of a
     * large read - is reported rather than matching the initial. */
+   st->cursor      = 0;
+   st->bytes_total = 0;
+   st->bytes_done  = 0;
    st->progress    = -1;
    st->reported    = -1;
    st->deposit     = deposit;
@@ -430,4 +419,43 @@ bool task_push_content_prefetch_progress(const char **paths,
       t->progress_cb = content_prefetch_task_progress;
    task_queue_push(t);
    return true;
+}
+
+bool task_push_content_prefetch(const char **paths, size_t count,
+      content_prefetch_deposit_t deposit, content_prefetch_done_t done,
+      void *ud)
+{
+   return task_push_content_prefetch_progress(paths, count, deposit,
+         done, NULL, ud);
+}
+
+bool task_push_content_prefetch_progress(const char **paths,
+      size_t count, content_prefetch_deposit_t deposit,
+      content_prefetch_done_t done,
+      content_prefetch_progress_t progress, void *ud)
+{
+   struct content_prefetch_state *st;
+
+   if (!paths || !count || !deposit)
+      return false;
+   if (!(st = content_prefetch_alloc(paths, count)))
+      return false;
+   return content_prefetch_submit(st, deposit, done, progress, ud);
+}
+
+bool task_push_content_prefetch_borrowed(const char *path,
+      content_prefetch_deposit_t deposit, content_prefetch_done_t done,
+      content_prefetch_progress_t progress, void *ud)
+{
+   struct content_prefetch_layout *load;
+
+   if (!path || !deposit || !done)
+      return false;
+   if (!(load = (struct content_prefetch_layout*)malloc(sizeof(*load))))
+      return false;
+   memset(&load->first, 0, sizeof(load->first));
+   load->first.path  = path;
+   load->state.items = &load->first;
+   load->state.count = 1;
+   return content_prefetch_submit(&load->state, deposit, done, progress, ud);
 }

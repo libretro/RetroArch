@@ -58,7 +58,7 @@ typedef void (*content_prefetch_done_t)(void *ud, bool all_ok);
  * means nobody is watching and nothing is reported. */
 typedef void (*content_prefetch_progress_t)(void *ud, int8_t progress);
 
-/* Both push functions snapshot all paths before returning. The path
+/* The two APIs below snapshot paths before returning. The path
  * passed to deposit is borrowed for the call, while the data buffer
  * transfers to the recipient. */
 bool task_push_content_prefetch(const char **paths, size_t count,
@@ -69,6 +69,13 @@ bool task_push_content_prefetch(const char **paths, size_t count,
 bool task_push_content_prefetch_progress(const char **paths,
       size_t count, content_prefetch_deposit_t deposit,
       content_prefetch_done_t done,
+      content_prefetch_progress_t progress, void *ud);
+
+/* For a single path owned by the continuation. Keep it immutable until
+ * done, which is required and may free it after the last deposit.
+ * A false return leaves no outstanding borrow. */
+bool task_push_content_prefetch_borrowed(const char *path,
+      content_prefetch_deposit_t deposit, content_prefetch_done_t done,
       content_prefetch_progress_t progress, void *ud);
 
 RETRO_END_DECLS

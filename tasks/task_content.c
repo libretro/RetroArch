@@ -5338,7 +5338,6 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
       content_ctx_info_t *content_info)
 {
    struct content_deferred_menu_load *d = NULL;
-   const char *paths[1];
    const char *core_path;
    size_t path_size, core_size;
 
@@ -5401,8 +5400,6 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
    d->type = type;
    d->info = *content_info;        /* argv-free: shallow is whole   */
 
-   paths[0] = d->fullpath;
-
 #if defined(HAVE_GFX_WIDGETS)
    /* Start the launch notification here rather than after the load,
     * so it can carry the read percentage while the content streams
@@ -5425,7 +5422,8 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
    }
 #endif
 
-   if (!task_push_content_prefetch_progress(paths, 1,
+   /* The continuation owns this snapshot through the last deposit. */
+   if (!task_push_content_prefetch_borrowed(d->fullpath,
          content_file_prefetch_deposit,
          task_content_deferred_menu_load_done,
 #if defined(HAVE_GFX_WIDGETS)
