@@ -1040,6 +1040,100 @@ static void capture_slice_case(void)
    memalign_free(st.arena_float);
 }
 
+struct capture_loan
+{
+   void *data;
+   size_t bytes;
+};
+
+static const void *capture_borrow(void *ctx, size_t len)
+{
+   struct capture_loan *loan = (struct capture_loan*)ctx;
+   return len <= loan->bytes ? loan->data : NULL;
+}
+
+static void capture_release(void *ctx, size_t len)
+{
+   struct capture_loan *loan = (struct capture_loan*)ctx;
+   if (!len || len != loan->bytes)
+      abort();
+   memset(loan->data, 0, len);
+   loan->bytes = 0;
+}
+
+static void capture_loan_case(void)
+{
+   microphone_driver_t driver = clocked_mic;
+   microphone_driver_state_t st = {0};
+   retro_microphone_t mic = {0};
+   float scratch[32], samples[16];
+   int16_t mono[24], stereo[48], ref_out[128], got[64];
+   struct capture_loan loan = {samples, sizeof(samples)};
+   void *ref = sinc_resampler_int16_init(2.0, SINC_INT16_QUALITY_NORMAL);
+   unsigned i, pass;
+   driver.borrow_read = capture_borrow;
+   driver.release_read = capture_release;
+   st.driver = &driver;
+   st.driver_context = mic.microphone_context = &loan;
+   st.input_frames = scratch;
+   st.input_frames_length = sizeof(scratch);
+   mic.worker_sample_size = sizeof(float);
+   mic.actual_params.rate = mic.effective_params.rate = 48000;
+   mic.outgoing_size = 64;
+   if (!ref || !retro_spsc_init(&mic.outgoing_samples, 64))
+      abort();
+
+   last_read_buf = NULL;
+   for (i = 0; i < 16; i++)
+      samples[i] = 0.5f;
+   if (microphone_driver_flush(&st, &mic, 16, got) != 16
+         || last_read_buf || loan.bytes || got[0] != 16384 || got[15] != 16384)
+      failures++;
+   /* A short loan leaves the normal partial read in charge. */
+   loan.bytes = sizeof(float);
+   mdev_float = true;
+   retro_atomic_store_release_size(&dev_avail, 4 * sizeof(float));
+   if (microphone_driver_flush(&st, &mic, 16, got) != 4
+         || last_read_buf != scratch || loan.bytes != sizeof(float))
+      failures++;
+   mdev_float = false;
+
+   mic.worker_sample_size = sizeof(int16_t);
+   mic.actual_params.rate = 24000;
+   mic.resampler_int16_process = sinc_resampler_int16_process;
+   mic.resampler_data_int16 = sinc_resampler_int16_init_capture(
+         2.0, SINC_INT16_QUALITY_NORMAL, 0);
+   if (!mic.resampler_data_int16)
+      abort();
+   for (pass = 0; pass < 12; pass++)
+   {
+      struct resampler_data_int16 data = {0};
+      size_t direct = pass & 1 ? 24 : 0;
+      size_t queued;
+      for (i = 0; i < 24; i++)
+         mono[i] = stereo[2*i] = stereo[2*i+1] = (int16_t)((pass*24+i)*7919);
+      data.input_frames = 24;
+      data.ratio = 2.0;
+      data.data_in = stereo;
+      data.data_out = ref_out;
+      sinc_resampler_int16_process(ref, &data);
+      queued = MIN(32, data.output_frames - direct);
+      loan.data = mono;
+      loan.bytes = sizeof(mono);
+      if (microphone_driver_flush(&st, &mic, 24, direct ? got : NULL)
+               != (direct ? direct : queued) || loan.bytes
+            || retro_spsc_read(&mic.outgoing_samples, got + direct,
+                  queued * sizeof(*got)) != queued * sizeof(*got))
+         abort();
+      for (i = 0; i < direct + queued; i++)
+         if (got[i] != ref_out[2*i])
+            failures++;
+   }
+   sinc_resampler_int16_free(ref);
+   sinc_resampler_int16_free(mic.resampler_data_int16);
+   retro_spsc_free(&mic.outgoing_samples);
+}
+
 static unsigned int16_mono_compare(double ratio, void *ref, void *state,
       void (*process)(void*, struct resampler_data_int16*), void (*release)(void*))
 {
@@ -1382,6 +1476,7 @@ int main(int argc, char **argv)
    enqueue_case();
    direct_read_case();
    capture_slice_case();
+   capture_loan_case();
 
    printf("threaded microphone capture against a clocked device,"
          " %.0f s per setting, %g fps core\n", seconds, FPS);

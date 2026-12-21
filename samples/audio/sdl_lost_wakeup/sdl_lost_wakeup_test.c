@@ -319,6 +319,27 @@ int main(int argc, char **argv)
    static const unsigned sweep[] = { 8, 16, 32, 64 };
    size_t i;
 
+   {
+      sdl2_microphone_handle_t mic = {0};
+      float silence[14] = {0};
+      float input[4] = {1, 2, 3, 4}, output[4];
+      const void *loan;
+      mic.device_spec.format = AUDIO_F32SYS;
+      if (!retro_spsc_init(&mic.ring, 64))
+         return 1;
+      sdl2_prime_ring(&mic.ring, sizeof(silence));
+      loan = microphone_sdl.borrow_read(&mic, sizeof(silence));
+      if (!loan || memcmp(loan, silence, sizeof(silence)))
+         return 1;
+      microphone_sdl.release_read(&mic, sizeof(silence));
+      retro_spsc_write(&mic.ring, input, sizeof(input));
+      if (microphone_sdl.borrow_read(&mic, sizeof(input))
+            || microphone_sdl.read(&mic, &mic, output, sizeof(output)) != sizeof(output)
+            || memcmp(input, output, sizeof(input)))
+         return 1;
+      retro_spsc_free(&mic.ring);
+   }
+
    /* Before SDL_Init anywhere: a box with no sound card would otherwise
     * fail to open a device and the run would say nothing. */
    setenv("SDL_AUDIODRIVER", "dummy", 0);

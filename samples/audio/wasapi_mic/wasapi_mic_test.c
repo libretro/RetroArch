@@ -98,7 +98,7 @@ static void open_shared(wasapi_microphone_handle_t *mic, unsigned sh_frames)
    mic->capture            = &g_capture;
    mic->frame_size         = FRAME_BYTES;
    mic->engine_buffer_size = ENGINE_FRAMES * FRAME_BYTES;
-   fifo_initialize(&mic->fifo, wasapi_microphone_fifo_bytes(
+   wasapi_microphone_fifo_init(mic, wasapi_microphone_fifo_bytes(
             sh_frames, mic->frame_size, mic->engine_buffer_size));
 }
 
@@ -107,6 +107,25 @@ int main(void)
    static uint8_t out[ENGINE_FRAMES * FRAME_BYTES * 4];
    wasapi_microphone_handle_t mic;
    int got;
+
+   open_shared(&mic, 64);
+   fifo_write(&mic.fifo, g_packet, 16);
+   CHECK(microphone_wasapi.borrow_read(&mic, 16) == mic.fifo.buffer,
+         "lend the complete packet", 0, 0);
+   CHECK(FIFO_READ_AVAIL(&mic.fifo) == 16, "loan keeps cursor", 0, 0);
+   microphone_wasapi.release_read(&mic, 16);
+   CHECK(!FIFO_READ_AVAIL(&mic.fifo), "release consumes packet", 0, 0);
+   mic.fifo.first = mic.fifo.end = mic.fifo.size - FRAME_BYTES;
+   fifo_write(&mic.fifo, g_packet, 16);
+   CHECK(!microphone_wasapi.borrow_read(&mic, 16), "wrapped packet", 0, 0);
+   fifo_read(&mic.fifo, out, FRAME_BYTES);
+   CHECK(microphone_wasapi.borrow_read(&mic, FRAME_BYTES) == mic.fifo.buffer,
+         "whole frames stay aligned after wrap", 0, 0);
+   microphone_wasapi.release_read(&mic, FRAME_BYTES);
+   fifo_read(&mic.fifo, out, 1);
+   CHECK(!microphone_wasapi.borrow_read(&mic, FRAME_BYTES),
+         "unaligned packet", 0, 0);
+   fifo_deinitialize(&mic.fifo);
 
    /* A shared-buffer setting of 64 frames, shorter than one packet:
     * the packet still goes in, and keeps going in. */

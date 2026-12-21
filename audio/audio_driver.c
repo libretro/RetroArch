@@ -18200,12 +18200,123 @@ static size_t microphone_resample_mono(retro_microphone_t *mic,
    return dst ? direct : queued;
 }
 
+static size_t microphone_process_input(microphone_driver_state_t *mic_st,
+      retro_microphone_t *microphone, const void *input, size_t input_frames,
+      unsigned sample_size, size_t num_frames, int16_t *dst)
+{
+   struct resampler_data resampler_data;
+   size_t frames_to_enqueue;
+   resampler_data.input_frames = input_frames;
+   /* This is in frames, not samples or bytes;
+    * we're up-channeling the audio to stereo,
+    * so this number still applies. */
+
+   resampler_data.output_frames = 0;
+   /* The resampler sets the value of output_frames */
+
+   resampler_data.data_in  = mic_st->dual_mono_frames;
+   resampler_data.data_out = mic_st->resampled_frames;
+   /* The buffers that will be used for the resampler's input and output */
+
+   resampler_data.ratio    = (double)microphone->effective_params.rate / (double)microphone->actual_params.rate;
+
+   if (fabs(resampler_data.ratio - 1.0f) < 1e-8)
+   { /* If the mic's native rate is practically the same as the requested one... */
+
+      if (dst)
+      {
+         convert_float_to_s16(dst, (const float*)input, resampler_data.input_frames);
+         return resampler_data.input_frames;
+      }
+      if (sample_size == sizeof(float))
+         return microphone_enqueue(microphone, input,
+               resampler_data.input_frames, MIC_FILL_FLOAT);
+      frames_to_enqueue = MIN(microphone_outgoing_room(microphone) / sizeof(int16_t),
+            resampler_data.input_frames);
+      retro_spsc_write(&microphone->outgoing_samples, input,
+            frames_to_enqueue * sizeof(int16_t));
+      return frames_to_enqueue;
+   }
+   /* Couldn't take the fast path, so let's resample the mic input */
+
+   if (microphone_uses_mono_resampler(microphone, sample_size))
+      return microphone_resample_mono(microphone,
+            input, resampler_data.input_frames,
+            resampler_data.ratio, dst, num_frames);
+
+   /* Deterministic integer path: the device gave us int16 and the selected
+    * resampler has an integer implementation, so the whole flush stays in
+    * the integer domain. Structurally identical to the float path below --
+    * duplicate mono into interleaved stereo, resample, take the left
+    * channel -- but without the s16->float->s16 round-trip, which is pure
+    * requantisation on a signal that starts and ends as int16. */
+   if (     !(sample_size == sizeof(float))
+         &&   microphone->resampler_data_int16
+         &&   microphone->resampler_int16_process)
+   {
+      struct resampler_data_int16 s16;
+      const int16_t *src = (const int16_t*)input;
+      int16_t       *stereo = mic_st->dual_mono_frames_int16;
+      size_t         n;
+
+      for (n = 0; n < resampler_data.input_frames; n++)
+      {
+         stereo[(n << 1)    ] = src[n];
+         stereo[(n << 1) + 1] = src[n];
+      }
+
+      s16.data_in       = stereo;
+      s16.data_out      = mic_st->resampled_frames_int16;
+      s16.input_frames  = resampler_data.input_frames;
+      s16.output_frames = 0;
+      /* Same unbounded-output contract as the game path: the driver emits
+       * until its input runs out, with no reference to the destination
+       * size. */
+      s16.ratio         = audio_driver_bound_ratio(resampler_data.ratio,
+            resampler_data.input_frames,
+            mic_st->resampled_frames_int16_length
+                     / (2 * sizeof(int16_t)));
+      microphone->resampler_int16_process(
+            microphone->resampler_data_int16, &s16);
+
+      return microphone_resampled_output(microphone, mic_st->resampled_frames_int16,
+            s16.output_frames, MIC_FILL_LEFT_S16, dst, num_frames);
+   }
+
+   /* First we need to format the input for the resampler. */
+   /* If this mic provides floating-point samples... */
+   if (sample_size == sizeof(float))
+      /* Samples are already in floating-point, so we just need to up-channel them. */
+      convert_to_dual_mono_float(mic_st->dual_mono_frames,
+            (const float*)input, resampler_data.input_frames);
+   else
+   {
+      /* Samples are 16-bit, so we need to convert them first. */
+      const int16_t *in = (const int16_t*)input;
+      size_t k;
+      for (k = 0; k < resampler_data.input_frames; k++)
+         mic_st->dual_mono_frames[2 * k] = mic_st->dual_mono_frames[2 * k + 1]
+               = in[k] * (1.0f / 32768.0f);
+   }
+
+   resampler_data.ratio = audio_driver_bound_ratio(resampler_data.ratio,
+         resampler_data.input_frames,
+         mic_st->resampled_frames_length / (2 * sizeof(float)));
+
+   if (microphone->resampler_data)
+      microphone->resampler->process(microphone->resampler_data, &resampler_data);
+   else
+      resampler_data.output_frames = 0;
+
+   return microphone_resampled_output(microphone, mic_st->resampled_frames,
+         resampler_data.output_frames, MIC_FILL_LEFT_FLOAT, dst, num_frames);
+}
+
 static size_t microphone_driver_flush(
       microphone_driver_state_t *mic_st,
       retro_microphone_t *microphone,
       size_t num_frames, int16_t *dst)
 {
-   struct resampler_data resampler_data;
    /* The worker's snapshot when it is running, so the capture path does
     * not read ::flags on a thread that does not own it; the
     * frame-synchronous path derives it as before. The sample size and
@@ -18221,7 +18332,6 @@ static size_t microphone_driver_flush(
    unsigned sample_size = mic_driver_get_sample_size(microphone);
 #endif
    size_t bytes_to_read = MIN(num_frames, AUDIO_CHUNK_SIZE_NONBLOCKING) * sample_size;
-   size_t frames_to_enqueue;
    int bytes_read;
 
    /* 16-bit at the requested rate has nothing to change: the device
@@ -18263,7 +18373,21 @@ static size_t microphone_driver_flush(
 
    retro_assert(mic_st->input_frames != NULL);
    bytes_to_read = MIN(bytes_to_read, mic_st->input_frames_length);
-   /* First, get the most recent mic data */
+   /* Keep a device queue loan local to this flush. A short or wrapped
+    * batch uses read() so its wait policy and batch boundaries stand. */
+   if (bytes_to_read && mic_st->driver->borrow_read && mic_st->driver->release_read)
+   {
+      const void *input = mic_st->driver->borrow_read(
+            microphone->microphone_context, bytes_to_read);
+      if (input)
+      {
+         size_t result = microphone_process_input(mic_st, microphone,
+               input, bytes_to_read / sample_size, sample_size, num_frames, dst);
+         mic_st->driver->release_read(microphone->microphone_context, bytes_to_read);
+         return result;
+      }
+   }
+
    bytes_read = mic_st->driver->read(
          mic_st->driver_context,
          microphone->microphone_context,
@@ -18280,110 +18404,8 @@ static size_t microphone_driver_flush(
    if ((size_t)bytes_read > bytes_to_read)
       bytes_read = (int)bytes_to_read;
 
-   resampler_data.input_frames = bytes_read / sample_size;
-   /* This is in frames, not samples or bytes;
-    * we're up-channeling the audio to stereo,
-    * so this number still applies. */
-
-   resampler_data.output_frames = 0;
-   /* The resampler sets the value of output_frames */
-
-   resampler_data.data_in  = mic_st->dual_mono_frames;
-   resampler_data.data_out = mic_st->resampled_frames;
-   /* The buffers that will be used for the resampler's input and output */
-
-   resampler_data.ratio    = (double)microphone->effective_params.rate / (double)microphone->actual_params.rate;
-
-   if (fabs(resampler_data.ratio - 1.0f) < 1e-8)
-   { /* If the mic's native rate is practically the same as the requested one... */
-
-      if (dst)
-      {
-         convert_float_to_s16(dst, (const float*)mic_st->input_frames, resampler_data.input_frames);
-         return resampler_data.input_frames;
-      }
-      if (sample_size == sizeof(float))
-         return microphone_enqueue(microphone, mic_st->input_frames,
-               resampler_data.input_frames, MIC_FILL_FLOAT);
-      frames_to_enqueue = MIN(microphone_outgoing_room(microphone) / sizeof(int16_t),
-            resampler_data.input_frames);
-      retro_spsc_write(&microphone->outgoing_samples, mic_st->input_frames,
-            frames_to_enqueue * sizeof(int16_t));
-      return frames_to_enqueue;
-   }
-   /* Couldn't take the fast path, so let's resample the mic input */
-
-   if (microphone_uses_mono_resampler(microphone, sample_size))
-      return microphone_resample_mono(microphone,
-            mic_st->input_frames, resampler_data.input_frames,
-            resampler_data.ratio, dst, num_frames);
-
-   /* Deterministic integer path: the device gave us int16 and the selected
-    * resampler has an integer implementation, so the whole flush stays in
-    * the integer domain. Structurally identical to the float path below --
-    * duplicate mono into interleaved stereo, resample, take the left
-    * channel -- but without the s16->float->s16 round-trip, which is pure
-    * requantisation on a signal that starts and ends as int16. */
-   if (     !(sample_size == sizeof(float))
-         &&   microphone->resampler_data_int16
-         &&   microphone->resampler_int16_process)
-   {
-      struct resampler_data_int16 s16;
-      const int16_t *src = (const int16_t*)mic_st->input_frames;
-      int16_t       *stereo = mic_st->dual_mono_frames_int16;
-      size_t         n;
-
-      for (n = 0; n < resampler_data.input_frames; n++)
-      {
-         stereo[(n << 1)    ] = src[n];
-         stereo[(n << 1) + 1] = src[n];
-      }
-
-      s16.data_in       = stereo;
-      s16.data_out      = mic_st->resampled_frames_int16;
-      s16.input_frames  = resampler_data.input_frames;
-      s16.output_frames = 0;
-      /* Same unbounded-output contract as the game path: the driver emits
-       * until its input runs out, with no reference to the destination
-       * size. */
-      s16.ratio         = audio_driver_bound_ratio(resampler_data.ratio,
-            resampler_data.input_frames,
-            mic_st->resampled_frames_int16_length
-                     / (2 * sizeof(int16_t)));
-      microphone->resampler_int16_process(
-            microphone->resampler_data_int16, &s16);
-
-      return microphone_resampled_output(microphone, mic_st->resampled_frames_int16,
-            s16.output_frames, MIC_FILL_LEFT_S16, dst, num_frames);
-   }
-
-   /* First we need to format the input for the resampler. */
-   /* If this mic provides floating-point samples... */
-   if (sample_size == sizeof(float))
-      /* Samples are already in floating-point, so we just need to up-channel them. */
-      convert_to_dual_mono_float(mic_st->dual_mono_frames,
-            (const float*)mic_st->input_frames, resampler_data.input_frames);
-   else
-   {
-      /* Samples are 16-bit, so we need to convert them first. */
-      const int16_t *in = (const int16_t*)mic_st->input_frames;
-      size_t k;
-      for (k = 0; k < resampler_data.input_frames; k++)
-         mic_st->dual_mono_frames[2 * k] = mic_st->dual_mono_frames[2 * k + 1]
-               = in[k] * (1.0f / 32768.0f);
-   }
-
-   resampler_data.ratio = audio_driver_bound_ratio(resampler_data.ratio,
-         resampler_data.input_frames,
-         mic_st->resampled_frames_length / (2 * sizeof(float)));
-
-   if (microphone->resampler_data)
-      microphone->resampler->process(microphone->resampler_data, &resampler_data);
-   else
-      resampler_data.output_frames = 0;
-
-   return microphone_resampled_output(microphone, mic_st->resampled_frames,
-         resampler_data.output_frames, MIC_FILL_LEFT_FLOAT, dst, num_frames);
+   return microphone_process_input(mic_st, microphone, mic_st->input_frames,
+         bytes_read / sample_size, sample_size, num_frames, dst);
 }
 
 #ifdef HAVE_THREADS

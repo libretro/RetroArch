@@ -494,6 +494,14 @@ typedef struct microphone_driver
     * @return Bytes available now, or 0 if none are coming from this call.
     */
    size_t (*wait_readable)(void *driver_context, void *mic_context, size_t len);
+
+   /* Optional pair for the sole capture reader. Lend exactly len bytes
+    * of naturally aligned, contiguous mono samples, or return NULL without
+    * consuming anything. The samples must stay valid through conversion
+    * or resampling until release_read consumes len bytes. No other read
+    * or wait occurs during a loan. */
+   const void *(*borrow_read)(void *mic_context, size_t len);
+   void (*release_read)(void *mic_context, size_t len);
 } microphone_driver_t;
 
 typedef struct microphone_driver_state
