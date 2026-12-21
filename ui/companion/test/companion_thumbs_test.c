@@ -182,6 +182,7 @@ struct got
 };
 static struct got gots[4096];
 static size_t ngot;
+static char last_path[512];
 
 static void on_done(void *ud, const char *path, unsigned dims, uintptr_t tag,
       const uint32_t *bits)
@@ -189,7 +190,8 @@ static void on_done(void *ud, const char *path, unsigned dims, uintptr_t tag,
    struct got *g;
    int w = (int)VIDEO_SCALE_W(dims);
    int h = (int)VIDEO_SCALE_H(dims);
-   (void)ud; (void)path;
+   (void)ud;
+   snprintf(last_path, sizeof(last_path), "%s", path);
    if (ngot >= sizeof(gots) / sizeof(gots[0]))
       return;
    g         = &gots[ngot++];
@@ -597,16 +599,19 @@ static void test_animation_long_frames(void)
    ngot = 0;
    companion_thumbs_animate(t, slow, VIDEO_SCALE_PACK(16, 16), 11, 0);
    CHECK(drain_tag(t, 11, 3000), "the slow animation shows its first frame");
+   CHECK(!strcmp(last_path, slow), "frame path matches the active clip");
 
    /* now inside a 5 s hold */
    t0 = mono_ms();
    companion_thumbs_animate(t, fast, VIDEO_SCALE_PACK(16, 16), 12, 0);
    CHECK(drain_tag(t, 12, 3000), "the next animation shows");
+   CHECK(!strcmp(last_path, fast), "frame path matches the active clip");
    took = mono_ms() - t0;
    CHECK(took < 1000, "switching does not wait out the frame (%lld ms)", took);
 
    companion_thumbs_animate(t, slow, VIDEO_SCALE_PACK(16, 16), 14, 0);
    CHECK(drain_tag(t, 14, 3000), "slow again, in its hold");
+   CHECK(!strcmp(last_path, slow), "frame path matches the active clip");
    t0 = mono_ms();
    companion_thumbs_free(t);
    took = mono_ms() - t0;

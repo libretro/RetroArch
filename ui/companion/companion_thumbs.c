@@ -168,14 +168,8 @@ struct companion_thumbs
     * delivered, oldest first. */
    struct ct_job *done_head, *done_tail;
 
-   /* The one animation, as the UI thread last asked for it. */
-   struct
-   {
-      char *path;
-      unsigned gen;           /* the animation that should be playing */
-   } anim;
-
 #ifdef HAVE_THREADS
+   unsigned anim_gen;     /* the animation the UI thread last requested */
    sthread_t *workers[4];
    unsigned nworkers;
 
@@ -193,7 +187,7 @@ struct companion_thumbs
    retro_atomic_int_t jobs_queued;   /* jobs in the lanes */
    retro_atomic_int_t inflight;      /* jobs a worker holds */
    retro_atomic_int_t done_n;        /* finished, not yet delivered */
-   retro_atomic_int_t anim_gen_now;  /* anim.gen */
+   retro_atomic_int_t anim_gen_now;  /* published anim_gen */
    retro_atomic_int_t anim_asked;    /* an animate() has ever been made */
 
    /* The request the animation thread has yet to take. */
@@ -1284,6 +1278,7 @@ struct ct_play
    companion_thumbs_t *t;
    gfx_anim_preview_t *sess;
    const char *path;
+   unsigned initialized_slots;
    uintptr_t tag;
    unsigned *col;         /* the scale's column taps, made once a clip */
    /* A clip larger than the cell, from a stream that gives its 8-bit
@@ -1353,9 +1348,18 @@ static enum video_player_present ct_play_present(void *user,
    else if (!ct_scale_into(fr->bits, &pl->col, frame->pixels,
             pl->sess->dims, pl->dims, pl->bg, !frame->native))
       return VIDEO_PLAYER_PRESENT_FAILED;
-   fr->gen  = pl->gen;
-   fr->tag  = pl->tag;
-   strlcpy(fr->path, pl->path, sizeof(fr->path));
+   /* The path, generation and tag stay fixed for this clip. Initialize
+    * each slot while the producer owns it, before publishing it. */
+   {
+      unsigned slot = 1u << (fr - pl->t->anim_frames);
+      if (!(pl->initialized_slots & slot))
+      {
+         strlcpy(fr->path, pl->path, sizeof(fr->path));
+         fr->gen = pl->gen;
+         fr->tag = pl->tag;
+         pl->initialized_slots |= slot;
+      }
+   }
    retro_triple_buffer_publish(&pl->t->anim_tb);
    return VIDEO_PLAYER_PRESENT_DONE;
 }
@@ -1497,6 +1501,7 @@ static void ct_anim_thread(void *ud)
       pl.t            = t;
       pl.sess         = sess;
       pl.path         = path;
+      pl.initialized_slots = 0;
       pl.tag          = tag;
       pl.dims         = dims;
       pl.gen          = gen;
@@ -1628,13 +1633,11 @@ void companion_thumbs_animate(companion_thumbs_t *t, const char *path,
    ct_sess_audio_stop(t); /* the previous one, now */
    /* A session parked for the previous path is nobody's now. */
    ct_parked_drop(t, path);
-   free(t->anim.path);
-   t->anim.path = strldup(path, strlen(path) + 1);
-   t->anim.gen++;
+   t->anim_gen++;
    req->dims    = dims;
    req->tag     = tag;
    req->bg      = bg;
-   req->gen     = t->anim.gen;
+   req->gen     = t->anim_gen;
    /* Its still, if one is on its way: the animation waits for it. */
    if ((e = ct_find(t, path, dims)) && e->queued && e->job)
    {
@@ -1642,7 +1645,7 @@ void companion_thumbs_animate(companion_thumbs_t *t, const char *path,
       retro_atomic_fetch_add_int(&req->still->refs, 1);
       retro_atomic_fetch_add_int(&req->still->anim, 1);
    }
-   retro_atomic_store_release_int(&t->anim_gen_now, (int)t->anim.gen);
+   retro_atomic_store_release_int(&t->anim_gen_now, (int)t->anim_gen);
    retro_atomic_store_release_int(&t->anim_asked, 1);
    ct_anim_req_free((struct ct_anim_req*)
          retro_atomic_exchange_ptr(&t->anim_req, req));
@@ -1661,8 +1664,8 @@ void companion_thumbs_animate_stop(companion_thumbs_t *t)
 #ifdef HAVE_THREADS
    if (!t->ecs_inited)
       return;
-   t->anim.gen++;
-   retro_atomic_store_release_int(&t->anim_gen_now, (int)t->anim.gen);
+   t->anim_gen++;
+   retro_atomic_store_release_int(&t->anim_gen_now, (int)t->anim_gen);
    ct_anim_req_free((struct ct_anim_req*)
          retro_atomic_exchange_ptr(&t->anim_req, NULL));
    ct_parked_drop(t, NULL);
@@ -1790,7 +1793,6 @@ void companion_thumbs_free(companion_thumbs_t *t)
       retro_eventcount_free(&t->work_ec);
    }
 #endif
-   free(t->anim.path);
    for (i = 0; i < t->ht_size; i++)
    {
       struct ct_entry *e = t->ht[i];
