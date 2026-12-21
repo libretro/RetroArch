@@ -738,12 +738,15 @@ static void retro_task_regular_gather(void)
    while (pass.front)
    {
       bool timed = n_ran && task_handler_budget_usec;
-      retro_time_t now = (start_budget || timed || pass.front->when)
-            ? cpu_features_get_time_usec() : 0;
-      if (start_budget)
+      retro_time_t now = 0;
+      if (timed || start_budget || pass.front->when)
       {
-         started = now;
-         start_budget = false;
+         now = cpu_features_get_time_usec();
+         if (start_budget)
+         {
+            started = now;
+            start_budget = false;
+         }
       }
 
       /* Always run at least one due handler. Merge the untouched
