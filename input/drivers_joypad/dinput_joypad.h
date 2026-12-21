@@ -234,6 +234,30 @@ static INLINE void dinput_pad_release_state(struct dinput_joypad_data *pad)
    memset(&pad->view, 0, sizeof(pad->view));
 }
 
+/* False only when GetDeviceState reports a lost device. A failed
+ * reacquire (for example on focus loss) leaves the pad available
+ * for another poll with no controls held. */
+static INLINE bool dinput_pad_poll(struct dinput_joypad_data *pad)
+{
+   HRESULT ret;
+   if (FAILED(IDirectInputDevice8_Poll(pad->joypad))
+         && (FAILED(IDirectInputDevice8_Acquire(pad->joypad))
+            || FAILED(IDirectInputDevice8_Poll(pad->joypad))))
+   {
+      dinput_pad_release_state(pad);
+      return true;
+   }
+
+   /* A successful read replaces the full report. */
+   ret = IDirectInputDevice8_GetDeviceState(pad->joypad,
+         sizeof(DIJOYSTATE2), &pad->joy_state);
+   if (SUCCEEDED(ret))
+      dinput_pad_make_view(pad);
+   else
+      dinput_pad_release_state(pad);
+   return ret != DIERR_INPUTLOST && ret != DIERR_NOTACQUIRED;
+}
+
 RETRO_END_DECLS
 
 /* A DualShock 4's or DualSense's Bluetooth address, from the HID path

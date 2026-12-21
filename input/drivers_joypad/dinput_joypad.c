@@ -484,41 +484,12 @@ static void dinput_joypad_poll(void)
     * by the existing NULL check below. */
    for (i = 0; i < g_joypad_cnt; i++)
    {
-      HRESULT ret;
       struct dinput_joypad_data *pad = &g_pads[i];
-
-      if (!pad->joypad)
-         continue;
-
-      /* If Poll() fails, attempt to re-acquire and poll again.
-       * If that also fails, skip this pad for this frame.
-       * Zero the cached state first: DirectInput devices lose
-       * acquisition on focus loss (alt-tab, UAC prompt, screen
-       * saver), and 'joy_state' would otherwise keep reporting
-       * whatever was held at that moment - including rgdwPOV[],
-       * so a D-pad direction held when focus was lost is seen as
-       * still held for the whole unfocused period and beyond. */
-      if (FAILED(IDirectInputDevice8_Poll(pad->joypad)))
-         if (  FAILED(IDirectInputDevice8_Acquire(pad->joypad))
-            || FAILED(IDirectInputDevice8_Poll(pad->joypad)))
-         {
-            dinput_pad_release_state(pad);
-            continue;
-         }
-
-      ret = IDirectInputDevice8_GetDeviceState(pad->joypad,
-            sizeof(DIJOYSTATE2), &pad->joy_state);
-
-      if (ret == DIERR_INPUTLOST || ret == DIERR_NOTACQUIRED)
+      if (pad->joypad && !dinput_pad_poll(pad))
       {
-         input_autoconfigure_disconnect(i, g_pads[i].joy_friendly_name);
+         input_autoconfigure_disconnect(i, pad->joy_friendly_name);
          dinput_joypad_cleanup_pad(i);
       }
-      else
-         dinput_pad_make_view(pad);
-      /* GetDeviceState writes the full DIJOYSTATE2 on success, so no
-       * pre-zeroing is needed.  On failure the pad is cleaned up above,
-       * which zeroes the entire slot including joy_state. */
    }
 }
 

@@ -1059,35 +1059,11 @@ static void xinput_joypad_poll(void)
       }
    }
 
-   for (i = 0; i < MAX_USERS; i++)
+   for (i = 0; i < g_joypad_cnt; i++)
    {
-      HRESULT ret;
-      struct dinput_joypad_data *pad  = &g_pads[i];
-      bool                    polled  = g_xinput_pad_indexes[i] < 0;
-      if (!polled || !pad || !pad->joypad)
-         continue;
-
-      /* nothing held, hats centred, unless the pad reads */
-      dinput_pad_release_state(pad);
-
-      /* If this fails, something *really* bad must have happened. */
-      if (FAILED(IDirectInputDevice8_Poll(pad->joypad)))
-         if (
-                  FAILED(IDirectInputDevice8_Acquire(pad->joypad))
-               || FAILED(IDirectInputDevice8_Poll(pad->joypad))
-            )
-            continue;
-
-      ret = IDirectInputDevice8_GetDeviceState(pad->joypad,
-            sizeof(DIJOYSTATE2), &pad->joy_state);
-
-      if (ret == DIERR_INPUTLOST || ret == DIERR_NOTACQUIRED)
-      {
-         dinput_pad_release_state(pad);
-         input_autoconfigure_disconnect(i, g_pads[i].joy_friendly_name);
-      }
-      else
-         dinput_pad_make_view(pad);
+      struct dinput_joypad_data *pad = &g_pads[i];
+      if (g_xinput_pad_indexes[i] < 0 && pad->joypad && !dinput_pad_poll(pad))
+         input_autoconfigure_disconnect(i, pad->joy_friendly_name);
    }
 }
 
