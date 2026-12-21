@@ -3989,6 +3989,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       int top = y + (stacked ? pad : (rh-size)/2);
       int tx = x + (stacked ? pad : size+2*pad);
       int tw = cw - (stacked ? 2*pad : size+3*pad);
+      int badge = tile->marked ? MIN(u, stacked ? size : tw/3) : 0;
       /* The logical selection follows visible rows. Do not flash a
        * new highlight under the finger each time a row enters. */
       bool scrolling = tiles_view.scrolling || tiles_view.bar_drag;
@@ -4174,6 +4175,8 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
          const menu_tile_lines_t *line = &lines[slot];
          if (stacked)
             tx += tw/2;
+         else if (badge > 0)
+            tw -= badge + badge/6;
          if (measure)
             menu_tile_measure(&lines[slot],tile,font,tw,scale);
          if (line->wrapped)
@@ -4203,16 +4206,28 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
             gfx_display_draw_text(font,line->detail,tx,baseline+2*pad,info->dims,
                   selected ? theme->selected_hint : theme->hint,align,scale*0.82f,false,0.0f,false);
       }
-      if (tile->marked)
+      if (badge > 0)
       {
-         int d = MAX(1, u / 12);
-         int left = (i % tiles_view.columns + 1) * cw - 14*d;
-         int top_mark = origin_y + (int)(i / tiles_view.columns) * rh + 2*d;
-         int j;
-         menu_tiles_surface(info, left, top_mark, 12*d, 12*d, 6*d, theme->selection);
-         for (j = 0; j < 8; j++)
-            menu_tile_rect(info, left+(2+j)*d, top_mark+(7-abs(j-2))*d,
-                  d, 2*d, theme->selected_text >> 8);
+         int left = (i % tiles_view.columns + 1) * cw - badge - badge/6;
+         int top_mark = y + badge/6;
+         uintptr_t check = theme->check_icon;
+         unsigned ink = theme->selected_text >> 8;
+         menu_tiles_surface(info, left, top_mark, badge, badge, badge/2, theme->selection);
+         if (check)
+         {
+            /* The procedural mask includes transparent margins. */
+            int bleed = badge/8;
+            menu_tile_quad(info, left-bleed, top_mark-bleed, badge+2*bleed,
+                  badge+2*bleed, ink, 1.0f, &check);
+         }
+         else
+         {
+            /* Trace both diagonals at display resolution without a texture. */
+            int j, stroke = MAX(1, badge/8);
+            for (j = 0; j < badge*2/3; j++)
+               menu_tile_rect(info, left+badge/6+j,
+                     top_mark+badge*2/3-abs(j-badge/5), 1, stroke, ink);
+         }
       }
    }
    /* Paint the fixed header last so partially visible tiles stay behind
