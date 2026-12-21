@@ -61,6 +61,13 @@ bool overlay_editor_place(unsigned i, float x, float y)
    return true;
 }
 
+bool overlay_editor_remove(unsigned i)
+{
+   assert(i < control_count);
+   control_count--;
+   return true;
+}
+
 bool overlay_editor_resize(unsigned i, float w, float h)
 {
    if (control_count == 1)
@@ -296,6 +303,17 @@ int main(void)
          else
             assert(widths[1] > widths[0]);
       }
+      selected = 2;
+      menu.legend_keys = 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SCAN);
+      assert(control_count == 2 && selected == 1 && overlay_canvas.selection);
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SCAN);
+      assert(control_count == 2);
+      menu.legend_keys = 0;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_NOOP);
+      menu.legend_keys = 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+      point(&menu, dims, 0, 0, false, MENU_ACTION_SCAN);
+      assert(control_count == 1 && selected == 0);
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       overlay_canvas_free();
    }

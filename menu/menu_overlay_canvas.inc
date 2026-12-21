@@ -69,7 +69,7 @@ static struct
    uint32_t last_pos;
    float origin_x, origin_y;
    float cx, cy, w, h;
-   bool pressed, dragging, resizing, test_press, tap_parent, light;
+   bool pressed, dragging, resizing, test_press, tap_parent, light, delete_held;
 } overlay_canvas;
 
 static struct canvas_frame canvas_frames[3];
@@ -350,6 +350,7 @@ bool menu_overlay_canvas_open(unsigned *selection)
    input_overlay_editor_suspend(true);
    overlay_canvas.bank = bank;
    overlay_canvas.selection = selection;
+   overlay_canvas.delete_held = true;
    overlay_canvas.test_press = false;
    overlay_canvas.dragging = false;
    overlay_canvas.pressed = true;
@@ -471,11 +472,33 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    int bar;
    int pointer_x = (int)VIDEO_POS_X(hw->pos);
    bool toolbar_down;
+   bool delete_down = (menu_st->legend_keys & (1u << RETRO_DEVICE_ID_JOYPAD_Y)) != 0;
    overlay_canvas_view(dims, overlay_editor_aspect(), &view);
    bar = view.bar;
    if (w == 0 || (int)h <= bar)
       action = MENU_ACTION_CANCEL;
    toolbar_down = down && !overlay_canvas.pressed && VIDEO_POS_Y(hw->pos) < bar;
+   /* The menu keyboard poll maps physical Delete to the Y bit. Latch it
+    * across canvas rebuilds so holding the key removes one control. */
+   if (delete_down && !overlay_canvas.delete_held && action != MENU_ACTION_CANCEL)
+   {
+      unsigned *selection = overlay_canvas.selection;
+      overlay_canvas.delete_held = true;
+      if (overlay_canvas.dragging)
+      {
+         overlay_editor_end_gesture();
+         overlay_canvas.dragging = false;
+      }
+      if (overlay_editor_remove(i))
+      {
+         n = overlay_editor_count();
+         *selection = n ? MIN(i, n - 1) : 0;
+         menu_overlay_canvas_open(selection);
+         menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      }
+      return;
+   }
+   overlay_canvas.delete_held = delete_down;
    if (action == MENU_ACTION_INFO || (toolbar_down
             && pointer_x >= (int)w / 3 && pointer_x < (int)w * 2 / 3))
    {
