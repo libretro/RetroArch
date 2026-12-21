@@ -2242,31 +2242,43 @@ bool core_info_list_get_info(core_info_list_t *core_info_list,
 }
 
 #ifdef HAVE_COMPRESSION
-static bool core_info_does_support_any_file(const core_info_t *core,
-      const struct string_list *list)
+struct core_archive_matches
 {
-   size_t i;
-   if (!list || !core || !core->supported_extensions)
-      return false;
+   const core_info_t *cores;
+   size_t count;
+   size_t remaining;
+   uint8_t *supported;
+};
 
-   for (i = 0; i < list->size; i++)
+static void core_info_match_member(const char *name, void *ctx)
+{
+   struct core_archive_matches *matches = (struct core_archive_matches*)ctx;
+   const char *ext;
+   size_t i, ext_len;
+   if (!matches->remaining)
+      return;
+   ext = path_get_extension(name);
+   ext_len = strlen(ext);
+   for (i = 0; i < matches->count; i++)
    {
-      const char *ext = path_get_extension(list->elems[i].data);
-      const char *cursor = core->supported_extensions;
+      const char *cursor = matches->cores[i].supported_extensions;
       const char *token;
       size_t len;
-      size_t ext_len = strlen(ext);
+      if (matches->supported[i])
+         continue;
       while ((token = core_info_next_token(&cursor, &len)))
       {
-         if (core_info_equal_token(token, len, ext, ext_len))
-            return true;
          /* The dotted lookup historically used a 255-byte buffer. */
-         if (*token == '.' && core_info_equal_token(token + 1, len - 1,
-                  ext, ext_len > 253 ? 253 : ext_len))
-            return true;
+         if (core_info_equal_token(token, len, ext, ext_len)
+               || (*token == '.' && core_info_equal_token(token + 1, len - 1,
+                        ext, ext_len > 253 ? 253 : ext_len)))
+         {
+            matches->supported[i] = 1;
+            matches->remaining--;
+            break;
+         }
       }
    }
-   return false;
 }
 #endif
 
@@ -2587,7 +2599,7 @@ void core_info_list_get_supported_cores(core_info_list_t *core_info_list,
    size_t i, count;
    size_t supported              = 0;
 #ifdef HAVE_COMPRESSION
-   struct string_list *list      = NULL;
+   struct core_archive_matches matches = {0};
 #endif
    core_info_t *cores;
    char dir_path[PATH_MAX_LENGTH];
@@ -2603,21 +2615,29 @@ void core_info_list_get_supported_cores(core_info_list_t *core_info_list,
       path = dir_path;
    }
 
-#ifdef HAVE_COMPRESSION
-   if (path_is_compressed_file(path))
-      list                       = file_archive_get_file_list(path, NULL);
-#endif
-
-   /* Supported cores move to the front so a pointer to the list
-    * returns them; each core is tested once, archive members
-    * included, and each half is then ordered by display name. */
    cores = core_info_list->list;
    count = core_info_list->count;
+#ifdef HAVE_COMPRESSION
+   if (count && path_is_compressed_file(path))
+   {
+      matches.cores     = cores;
+      matches.count     = count;
+      matches.remaining = count;
+      matches.supported = (uint8_t*)calloc(count, sizeof(uint8_t));
+      if (matches.supported && !file_archive_visit_names(path,
+               core_info_match_member, &matches))
+      {
+         free(matches.supported);
+         matches.supported = NULL;
+      }
+   }
+#endif
+
    for (i = 0; i < count; i++)
    {
       if (     !core_info_does_support_file(&cores[i], path)
 #ifdef HAVE_COMPRESSION
-            && !core_info_does_support_any_file(&cores[i], list)
+            && !(matches.supported && matches.supported[i])
 #endif
          )
          continue;
@@ -2631,8 +2651,7 @@ void core_info_list_get_supported_cores(core_info_list_t *core_info_list,
    }
 
 #ifdef HAVE_COMPRESSION
-   if (list)
-      string_list_free(list);
+   free(matches.supported);
 #endif
 
    if (supported > 1)

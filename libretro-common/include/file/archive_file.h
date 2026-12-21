@@ -230,6 +230,11 @@ bool file_archive_extract_file(const char *archive_path,
       const char *valid_exts, const char *extraction_dir,
       char *out_path, size_t len);
 
+/* The callback borrows the name until it returns. A later archive error
+ * invalidates the walk, even after names were delivered. */
+typedef void (*file_archive_name_cb)(const char *name, void *ctx);
+bool file_archive_visit_names(const char *path, file_archive_name_cb visit, void *ctx);
+
 bool file_archive_has_member(const char *path, const char *member);
 
 /* Warning: 'list' must zero initialised before
