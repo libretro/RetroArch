@@ -1912,6 +1912,10 @@ void gfx_thumbnail_flush_requests(void)
    }
 }
 
+static void gfx_thumbnail_folder_scan(retro_task_t *task);
+static void gfx_thumbnail_poster_done(retro_task_t *task,
+      void *data, void *userdata, const char *err);
+
 /* Core interface */
 
 /* When called, prevents the handling of any pending
@@ -1939,10 +1943,11 @@ static bool gfx_thumbnail_cancel_finder(retro_task_t *task, void *userdata)
          task_set_flags(task, RETRO_TASK_FLG_CANCELLED, true);
       return false;
    }
-   /* Thumbnail loads are the ones that come back through our own
-    * upload handler; other image loads (menu icons, savestate shots
-    * pushed elsewhere) are not ours to cancel. */
-   if (!task || task->callback != gfx_thumbnail_handle_upload)
+   /* Uploads, tile posters and folder scans carry thumbnail tags.
+    * Other image tasks can have unrelated user data. */
+   if (!task || (task->callback != gfx_thumbnail_handle_upload
+         && task->handler != gfx_thumbnail_folder_scan
+         && task->callback != gfx_thumbnail_poster_done))
       return false;
    if (!(tag = (gfx_thumbnail_tag_t*)task->user_data))
       return false;
@@ -2485,7 +2490,8 @@ static void gfx_thumbnail_poster_done(retro_task_t *task,
 {
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)userdata;
    /* Scrolling can reuse this stable slot before the previous task lands. */
-   if (!gfx_thumbnail_has_file(tag->thumbnail, tag->path))
+   if (tag->list_id != gfx_thumb_st.list_id
+         || !gfx_thumbnail_has_file(tag->thumbnail, tag->path))
       tag->thumbnail = NULL;
    else
    {
@@ -2513,10 +2519,13 @@ static void gfx_thumbnail_poster_done(retro_task_t *task,
 static void gfx_thumbnail_folder_scan(retro_task_t *task)
 {
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)task->user_data;
-   struct RDIR *dir = retro_opendir(tag->path);
+   struct RDIR *dir = NULL;
    unsigned remaining = 32, best = 0;
    char *child = NULL;
-   while (dir && remaining-- && retro_readdir(dir))
+   if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+      dir = retro_opendir(tag->path);
+   while (dir && remaining-- && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+         && retro_readdir(dir))
    {
       const char *name = retro_dirent_get_name(dir);
       enum image_type_enum type;
@@ -2555,7 +2564,8 @@ static void gfx_thumbnail_folder_done(retro_task_t *task,
    if (tag->list_id == gfx_thumb_st.list_id &&
          gfx_thumbnail_has_file(tag->thumbnail,tag->path))
    {
-      if (data && !err && task_push_image_load_ex((const char*)data,
+      if (data && !err && !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+            && task_push_image_load_ex((const char*)data,
                GFX_THUMBNAIL_LOAD_FLAGS,0,192,gfx_thumbnail_poster_done,tag))
       {
          free(data);
