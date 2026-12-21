@@ -1391,8 +1391,9 @@ static size_t alsa_wait_writable(void *data, size_t len)
          rc = snd_pcm_start(alsa->pcm);
          if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
          {
-            if (alsa_recover(alsa, rc) < 0)
+            if (alsa_recover(alsa, rc) < 0 || --laps < 0)
                return 0;
+            continue;
          }
          else if (rc < 0)
             return 0;

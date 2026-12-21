@@ -171,7 +171,7 @@ int __wrap_snd_pcm_wait(snd_pcm_t *pcm, int timeout)
       case WRAP_EPIPE_STORM:
          return -EPIPE;
       case WRAP_PREPARED_RECOVER:
-         return 1;
+         return 0; /* The prepared stream has room but no wake pending. */
       default:
          break;
    }
@@ -328,6 +328,7 @@ int main(void)
    CHECK(got > 0, "recovered prepared: expected space, got 0");
    CHECK(n_start >= 1, "recovered prepared: start never attempted");
    CHECK(n_recover >= 1, "recovered prepared: recover never ran");
+   CHECK(n_wait == 0, "polled before checking the recovered PCM");
 
 #ifdef ALSA_PLAYBACK_DIAGNOSTICS
    CHECK(audio_alsa.underruns(ctx) == xruns + 1,
