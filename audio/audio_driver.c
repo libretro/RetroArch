@@ -18021,8 +18021,24 @@ static size_t microphone_outgoing_room(const retro_microphone_t *microphone)
    return room > excess ? room - excess : 0;
 }
 
+/* write_begin already bounds the span by free space. Only a rounded-up
+ * ring needs a second limit to honor the requested queue size. */
+static size_t microphone_write_span(retro_microphone_t *mic, void **span)
+{
+   size_t bytes = retro_spsc_write_begin(&mic->outgoing_samples, span);
+   if (mic->outgoing_samples.capacity != mic->outgoing_size)
+   {
+      size_t room = microphone_outgoing_room(mic);
+      if (bytes > room)
+         bytes = room;
+   }
+   return bytes;
+}
+
+/* A fill is bounded by one capture slice times AUDIO_MAX_RATIO.
+ * Keeping that count narrow lets Clang vectorize both strided copies. */
 static void microphone_fill(int16_t *dst, const void *src,
-      size_t done, size_t n, enum mic_fill fill)
+      size_t done, unsigned n, enum mic_fill fill)
 {
    if (fill == MIC_FILL_FLOAT)
       convert_float_to_s16(dst, (const float*)src + done, n);
@@ -18049,24 +18065,35 @@ static void microphone_fill(int16_t *dst, const void *src,
 static size_t microphone_enqueue(retro_microphone_t *microphone,
       const void *src, size_t frames, enum mic_fill fill)
 {
-   size_t done = 0;
-   while (done < frames)
+   retro_spsc_t *q = &microphone->outgoing_samples;
+   void *first, *second;
+   size_t bytes, span;
+   if (!frames)
+      return 0;
+   /* Try the cached producer reservation first. On a short queue,
+    * reserve just the prefix that fits. Only the consumer can free room. */
+   if (q->capacity != microphone->outgoing_size
+         || frames > q->capacity / sizeof(int16_t)
+         || !(span = retro_spsc_write_reserve_pair(q, &first, &second,
+               frames * sizeof(int16_t))))
    {
-      void    *p    = NULL;
-      size_t   span = retro_spsc_write_begin(&microphone->outgoing_samples,
-            &p) / sizeof(int16_t);
-      size_t   n    = MIN(span, frames - done);
-      int16_t *dst  = (int16_t*)p;
-      if (!n)
-      {
-         retro_spsc_write_end(&microphone->outgoing_samples, 0);
-         break;
-      }
-      microphone_fill(dst, src, done, n, fill);
-      retro_spsc_write_end(&microphone->outgoing_samples, n * sizeof(int16_t));
-      done += n;
+      size_t room = microphone_outgoing_room(microphone) / sizeof(int16_t);
+      if (frames > room)
+         frames = room;
+      if (!frames)
+         return 0;
+      span = retro_spsc_write_reserve_pair(q, &first, &second,
+            frames * sizeof(int16_t));
+      if (!span)
+         return 0;
    }
-   return done;
+   bytes = frames * sizeof(int16_t);
+   span /= sizeof(int16_t);
+   microphone_fill((int16_t*)first, src, 0, span, fill);
+   if (second)
+      microphone_fill((int16_t*)second, src, span, frames - span, fill);
+   retro_spsc_write_end(q, bytes);
+   return frames;
 }
 
 /* Only synchronous reads lend a destination. Once it is full, queue
@@ -18084,8 +18111,7 @@ static size_t microphone_resampled_output(retro_microphone_t *microphone,
       src = (const uint8_t*)src + direct * 2 *
             (fill == MIC_FILL_LEFT_FLOAT ? sizeof(float) : sizeof(int16_t));
    }
-   frames = MIN(frames - direct, microphone_outgoing_room(microphone) / sizeof(int16_t));
-   frames = microphone_enqueue(microphone, src, frames, fill);
+   frames = microphone_enqueue(microphone, src, frames - direct, fill);
    return dst ? direct : frames;
 }
 
@@ -18170,9 +18196,7 @@ static size_t microphone_resample_mono(retro_microphone_t *mic,
    while (input)
    {
       void *span = NULL;
-      size_t bytes = retro_spsc_write_begin(&mic->outgoing_samples, &span);
-      size_t room = microphone_outgoing_room(mic);
-      size_t count = MIN(bytes, room) / sizeof(int16_t);
+      size_t count = microphone_write_span(mic, &span) / sizeof(int16_t);
       size_t n = microphone_mono_span(mic, &input, &frames,
             ratio, count ? (int16_t*)span : NULL, count);
       retro_spsc_write_end(&mic->outgoing_samples, n * sizeof(int16_t));
@@ -18213,17 +18237,14 @@ static size_t microphone_driver_flush(
             / (double)microphone->actual_params.rate - 1.0) < 1e-8)
    {
       void  *span = NULL;
-      size_t want, room;
+      size_t want;
       if (dst)
       {
          bytes_read = mic_st->driver->read(mic_st->driver_context,
                microphone->microphone_context, dst, bytes_to_read);
          return bytes_read > 0 ? MIN((size_t)bytes_read, bytes_to_read) / sizeof(*dst) : 0;
       }
-      want = retro_spsc_write_begin(&microphone->outgoing_samples, &span);
-      room = microphone_outgoing_room(microphone);
-      if (want > room)
-         want = room;
+      want = microphone_write_span(microphone, &span);
       if (want > bytes_to_read)
          want = bytes_to_read;
       want &= ~(size_t)1;
@@ -18286,17 +18307,13 @@ static size_t microphone_driver_flush(
          convert_float_to_s16(dst, (const float*)mic_st->input_frames, resampler_data.input_frames);
          return resampler_data.input_frames;
       }
-      /* ...then skip the resampler, since it'll produce (more or less) identical results. */
-      frames_to_enqueue = MIN(microphone_outgoing_room(microphone) / sizeof(int16_t), resampler_data.input_frames);
-
-      /* If this mic provides floating-point samples... */
       if (sample_size == sizeof(float))
-         /* narrowed straight into the ring */
-         frames_to_enqueue = microphone_enqueue(microphone,
-               mic_st->input_frames, frames_to_enqueue, MIC_FILL_FLOAT);
-      else
-         retro_spsc_write(&microphone->outgoing_samples, mic_st->input_frames, frames_to_enqueue * sizeof(int16_t));
-
+         return microphone_enqueue(microphone, mic_st->input_frames,
+               resampler_data.input_frames, MIC_FILL_FLOAT);
+      frames_to_enqueue = MIN(microphone_outgoing_room(microphone) / sizeof(int16_t),
+            resampler_data.input_frames);
+      retro_spsc_write(&microphone->outgoing_samples, mic_st->input_frames,
+            frames_to_enqueue * sizeof(int16_t));
       return frames_to_enqueue;
    }
    /* Couldn't take the fast path, so let's resample the mic input */

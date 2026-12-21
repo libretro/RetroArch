@@ -924,6 +924,7 @@ static void enqueue_case(void)
             memset(&mic, 0, sizeof(mic));
             if (!retro_spsc_init(&mic.outgoing_samples, 64))
                abort();
+            mic.outgoing_size = 64;
             /* the head moved round to @at, the ring empty again */
             retro_spsc_write(&mic.outgoing_samples, junk, at);
             retro_spsc_read(&mic.outgoing_samples, junk, at);
@@ -959,6 +960,22 @@ static void enqueue_case(void)
                      bad++;
                }
             }
+            if (microphone_enqueue(&mic, sin_, 25, MIC_FILL_LEFT_S16) != 25
+                  || microphone_enqueue(&mic, sin_, 12, MIC_FILL_LEFT_S16) != 7
+                  || microphone_enqueue(&mic, sin_, 1, MIC_FILL_LEFT_S16)
+                  || retro_spsc_read(&mic.outgoing_samples, got, 64) != 64)
+               bad++;
+            /* Limit a 64-byte ring to 46 bytes, leaving seven frames
+             * after a 16-frame prefix. Exercise partial and full writes. */
+            mic.outgoing_size = 46;
+            if (retro_spsc_write(&mic.outgoing_samples, junk, 32) != 32
+                  || microphone_enqueue(&mic, sin_, 12, MIC_FILL_LEFT_S16) != 7
+                  || microphone_enqueue(&mic, sin_, 1, MIC_FILL_LEFT_S16)
+                  || retro_spsc_read(&mic.outgoing_samples, got, 46) != 46)
+               bad++;
+            for (k = 0; k < 7; k++)
+               if (got[16 + k] != sin_[2 * k])
+                  bad++;
             retro_spsc_free(&mic.outgoing_samples);
          }
       }
