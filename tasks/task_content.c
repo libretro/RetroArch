@@ -5276,8 +5276,6 @@ static void task_content_deferred_menu_load_done(void *ud, bool all_ok)
       RARCH_LOG("[Content] Dropping a deferred load superseded by "
             "another: \"%s\".\n", d->fullpath);
       content_file_prefetch_free(p_content);
-      free(d->core_path);
-      free(d->fullpath);
       free(d);
       return;
    }
@@ -5294,8 +5292,6 @@ static void task_content_deferred_menu_load_done(void *ud, bool all_ok)
       content_file_prefetch_free(p_content);
       retroarch_menu_running();
    }
-   free(d->core_path);
-   free(d->fullpath);
    free(d);
 }
 
@@ -5343,6 +5339,8 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
 {
    struct content_deferred_menu_load *d = NULL;
    const char *paths[1];
+   const char *core_path;
+   size_t path_size, core_size;
 
    if (type != CORE_TYPE_PLAIN)
       return false;
@@ -5384,22 +5382,22 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
        && !path_contains_compressed_file(fullpath))
       return false;                /* bare archive: load picks entry */
 
-   if (!(d = (struct content_deferred_menu_load*)calloc(1, sizeof(*d))))
+   /* Keep both snapshots until the continuation checks for a
+    * competing load. They always retire with the continuation. */
+   core_path = path_get(RARCH_PATH_CORE);
+   path_size = strlen(fullpath) + 1;
+   core_size = strlen(core_path) + 1;
+   if (   path_size > SIZE_MAX - sizeof(*d)
+       || core_size > SIZE_MAX - sizeof(*d) - path_size)
       return false;
-   if (!(d->fullpath = strdup(fullpath)))
-   {
-      free(d);
+   if (!(d = (struct content_deferred_menu_load*)malloc(
+               sizeof(*d) + path_size + core_size)))
       return false;
-   }
-   /* Stamp the world this continuation belongs to: a competing load
-    * leaves the prefetch in flight, so the continuation can fire
-    * after the user has loaded something else. */
-   if (!(d->core_path = strdup(path_get(RARCH_PATH_CORE))))
-   {
-      free(d->fullpath);
-      free(d);
-      return false;
-   }
+   d->fullpath  = (char*)(d + 1);
+   d->core_path = d->fullpath + path_size;
+   memcpy(d->fullpath, fullpath, path_size);
+   memcpy(d->core_path, core_path, core_size);
+   d->showed_animation = false;
    d->type = type;
    d->info = *content_info;        /* argv-free: shallow is whole   */
 
@@ -5437,8 +5435,6 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
 #endif
          d))
    {
-      free(d->core_path);
-      free(d->fullpath);
       free(d);
       return false;
    }
