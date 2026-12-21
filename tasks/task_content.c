@@ -425,8 +425,6 @@ static void content_file_list_free(
          content_file_info_t *file_info = &file_list->entries[i];
          content_file_list_free_entry(file_info);
       }
-
-      free(file_list->entries);
    }
 
    if (file_list->temporary_files)
@@ -458,11 +456,12 @@ static void content_file_list_free(
       string_list_free(file_list->temporary_files);
    }
 
-   if (file_list->game_info)
+   if (file_list->size != 1)
+   {
+      free(file_list->entries);
       free(file_list->game_info);
-
-   if (file_list->game_info_ext)
       free(file_list->game_info_ext);
+   }
 
    free(file_list);
 }
@@ -474,7 +473,34 @@ void content_console_list_free(content_file_list_t *list)
 
 static content_file_list_t *content_file_list_init(size_t len)
 {
-   content_file_list_t *file_list = NULL;
+   content_file_list_t *file_list;
+
+   /* The count is fixed until unload. Single-file loads, including
+    * each extra console, keep all three descriptors with the list. */
+   if (len == 1)
+   {
+      struct content_single_file
+      {
+         content_file_list_t list;
+         content_file_info_t entry;
+         struct retro_game_info info;
+         struct retro_game_info_ext ext;
+      } *single = (struct content_single_file*)calloc(1, sizeof(*single));
+      if (!single)
+         return NULL;
+      file_list                  = &single->list;
+      file_list->entries         = &single->entry;
+      file_list->game_info       = &single->info;
+      file_list->game_info_ext   = &single->ext;
+      file_list->size            = 1;
+      file_list->temporary_files = string_list_new();
+      if (!file_list->temporary_files)
+      {
+         free(single);
+         return NULL;
+      }
+      return file_list;
+   }
 
    if ((file_list = (content_file_list_t *)malloc(sizeof(*file_list))))
    {
