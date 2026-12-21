@@ -292,9 +292,9 @@ static void capture(retro_task_t *task, void *task_data, void *user_data,
    got_state = run_state.state;
    string_list_deinitialize(&got_paths);
    string_list_initialize(&got_paths);
-   if (got_state & STATE_MASK)
-      for (i = 0; i < data->content_paths.size; i++)
-         string_list_append(&got_paths, data->content_paths.elems[i].data,
+   if ((got_state & STATE_MASK) && !(got_state & STATE_RELOAD))
+      for (i = 0; i < data->match_count; i++)
+         string_list_append(&got_paths, data->matches[i].path,
                attr);
 }
 
