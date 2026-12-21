@@ -52,6 +52,11 @@ unsigned gfx_thumbnail_result_type_of(const char *dir);
 size_t gfx_thumbnail_scrub_name(char *s, size_t len, const char *src);
 /* Replace characters in a writable NUL-terminated name without resizing it. */
 void gfx_thumbnail_scrub_name_in_place(char *s);
+/* A filename span of at most capacity - 1 bytes (capacity > 0).
+ * Borrows src if the span needs no edits. Consume it by length. */
+const char *gfx_thumbnail_name_span(const char *src, char *scratch,
+      size_t capacity, size_t *length);
+
 /* The thumbnails/<system> folder for a db_name: "MAME" for any
  * "MAME...", else the first of "A|B" without its extension. */
 size_t gfx_thumbnail_system_name(char *s, size_t len, const char *db_name);

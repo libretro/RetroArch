@@ -109,10 +109,12 @@ unsigned gfx_thumbnail_result_type_of(const char *dir)
    return GFX_THUMBNAIL_RESULT_TYPES;
 }
 
+#define GFX_THUMB_INVALID_CHARS "&*/:`\"<>?\\|"
+
 void gfx_thumbnail_scrub_name_in_place(char *s)
 {
    char *p;
-   for (p = s; (p = strpbrk(p, "&*/:`\"<>?\\|")); p++)
+   for (p = s; (p = strpbrk(p, GFX_THUMB_INVALID_CHARS)); p++)
       *p = '_';
 }
 
@@ -124,6 +126,19 @@ size_t gfx_thumbnail_scrub_name(char *s, size_t len, const char *src)
    n = strlcpy(s, src ? src : "", len);
    gfx_thumbnail_scrub_name_in_place(s);
    return n < len ? n : len - 1;
+}
+
+const char *gfx_thumbnail_name_span(const char *src, char *scratch,
+      size_t capacity, size_t *length)
+{
+   size_t clean = strcspn(src, GFX_THUMB_INVALID_CHARS);
+   if (clean >= capacity - 1 || !src[clean])
+   {
+      *length = clean < capacity ? clean : capacity - 1;
+      return src;
+   }
+   *length = gfx_thumbnail_scrub_name(scratch, capacity, src);
+   return scratch;
 }
 
 size_t gfx_thumbnail_system_name(char *s, size_t len, const char *db_name)

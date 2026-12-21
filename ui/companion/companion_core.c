@@ -3248,10 +3248,10 @@ size_t companion_core_thumbnail_save_path(companion_core_t *core,
    if (key == name)
       gfx_thumbnail_scrub_name_in_place(name);
    else
-      name_len = gfx_thumbnail_scrub_name(name, sizeof(name), key);
+      key = gfx_thumbnail_name_span(key, name, sizeof(name), &name_len);
    companion_core_thumbnail_dir(core, db_name, subdir, s, len);
    dir_len = *s ? fill_pathname_slash(s, len) : 0;
-   return companion_core_thumbnail_png(s, len, dir_len, name, name_len);
+   return companion_core_thumbnail_png(s, len, dir_len, key, name_len);
 }
 
 size_t companion_core_entry_thumbnail_system(companion_core_t *core,
@@ -3299,6 +3299,7 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
    char name[NAME_MAX_LENGTH];
    char stem[NAME_MAX_LENGTH];
    const char *key;
+   const char *filename;
    const char *match;
    const char *fallback;
    size_t _len, dir_len, name_len;
@@ -3326,15 +3327,15 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
       dir_len = fill_pathname_slash(s, len);
    key = companion_core_thumbnail_key(label, content_path,
          stem, sizeof(stem), NULL, &fallback);
-   name_len = gfx_thumbnail_scrub_name(name, sizeof(name), key);
-   if ((_len = companion_core_thumbnail_probe(s, len, dir_len, name, name_len)))
+   filename = gfx_thumbnail_name_span(key, name, sizeof(name), &name_len);
+   if ((_len = companion_core_thumbnail_probe(s, len, dir_len, filename, name_len)))
       return _len;
    if (fallback)
    {
       size_t stem_len = fill_pathname(stem, fallback, "", sizeof(stem));
       gfx_thumbnail_scrub_name_in_place(stem);
       if (     stem_len
-            && (stem_len != name_len || memcmp(stem, name, name_len))
+            && (stem_len != name_len || memcmp(stem, filename, name_len))
             && (_len = companion_core_thumbnail_probe(s, len, dir_len,
                   stem, stem_len)))
          return _len;
@@ -3358,7 +3359,7 @@ size_t companion_core_thumbnail_path(companion_core_t *core,
          return _len;
    }
 
-   return companion_core_thumbnail_png(s, len, dir_len, name, name_len);
+   return companion_core_thumbnail_png(s, len, dir_len, filename, name_len);
 }
 
 /* --- Running core ------------------------------------------------------ */
