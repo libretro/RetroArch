@@ -469,6 +469,7 @@ typedef struct
    bool     xinput;     /* an XInput pad; the rest is a Sony pad's    */
    int      xuser;      /* which of XInput's, or -1: not known yet    */
    HANDLE   handle;
+   HANDLE   io_event;   /* the writer has one request at a time */
    uint8_t  model;      /* enum sony_pad_model                        */
    bool     bluetooth;
    bool     v2;         /* DualSense: the newer way of the motors     */
@@ -657,16 +658,23 @@ static bool winraw_xinput_write(unsigned slot, winraw_joypad_out_dev_t *dev,
 
 /* One request to the device, given up after a while: the length
  * moved, or -1. */
-static int winraw_joypad_out_io(HANDLE handle, DWORD ioctl,
+static int winraw_joypad_out_io(winraw_joypad_out_dev_t *dev, DWORD ioctl,
       uint8_t *buf, DWORD len)
 {
    OVERLAPPED ov;
-   DWORD moved = 0;
-   BOOL ok     = FALSE;
+   DWORD moved   = 0;
+   BOOL ok       = FALSE;
+   HANDLE handle = dev->handle;
 
-   memset(&ov, 0, sizeof(ov));
-   if (!(ov.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL)))
+   if (!dev->io_event)
+   {
+      if (!(dev->io_event = CreateEventA(NULL, TRUE, FALSE, NULL)))
+         return -1;
+   }
+   else if (!ResetEvent(dev->io_event))
       return -1;
+   memset(&ov, 0, sizeof(ov));
+   ov.hEvent = dev->io_event;
    ok = ioctl
       ? DeviceIoControl(handle, ioctl, buf, len, buf, len, &moved, &ov)
       : WriteFile(handle, buf, len, &moved, &ov);
@@ -677,7 +685,6 @@ static int winraw_joypad_out_io(HANDLE handle, DWORD ioctl,
          CancelIo(handle);
       ok = GetOverlappedResult(handle, &ov, &moved, TRUE);
    }
-   CloseHandle(ov.hEvent);
    return ok ? (int)moved : -1;
 }
 
@@ -700,7 +707,7 @@ static void winraw_joypad_sixaxis_read(winraw_joypad_out_t *out,
       return;
    }
    memset(buf, 0, dev->feature_len);
-   if (winraw_joypad_out_io(dev->handle, WINRAW_IOCTL_HID_GET_FEATURE,
+   if (winraw_joypad_out_io(dev, WINRAW_IOCTL_HID_GET_FEATURE,
             buf, dev->feature_len) < 0 || buf[0] != 0)
    {
       if (dev->sixaxis_state == WINRAW_SIXAXIS_TRYING)
@@ -725,7 +732,7 @@ static void winraw_joypad_sixaxis_read(winraw_joypad_out_t *out,
 
 /* That driver's command in output report 0: 1 the lights, 2 the
  * motors. */
-static bool winraw_joypad_sixaxis_write(const winraw_joypad_out_dev_t *dev,
+static bool winraw_joypad_sixaxis_write(winraw_joypad_out_dev_t *dev,
       uint8_t command, const uint8_t *args, size_t n)
 {
    uint8_t buf[WINRAW_SIXAXIS_LEN];
@@ -735,12 +742,12 @@ static bool winraw_joypad_sixaxis_write(const winraw_joypad_out_dev_t *dev,
    memset(buf, 0, sizeof(buf));
    buf[1] = command;
    memcpy(buf + 5, args, n);
-   return winraw_joypad_out_io(dev->handle, 0, buf, len) >= 0;
+   return winraw_joypad_out_io(dev, 0, buf, len) >= 0;
 }
 
 /* The motors, from 0 to 255 the large one and on or off the small;
  * and the lights: the player's from 1, or all out for none. */
-static bool winraw_joypad_sixaxis_out(const winraw_joypad_out_dev_t *dev,
+static bool winraw_joypad_sixaxis_out(winraw_joypad_out_dev_t *dev,
       int want, int sent, int player, int sent_player)
 {
    bool ok = true;
@@ -764,7 +771,7 @@ static bool winraw_joypad_sixaxis_out(const winraw_joypad_out_dev_t *dev,
    return ok;
 }
 
-static bool winraw_joypad_out_write(const winraw_joypad_out_dev_t *dev,
+static bool winraw_joypad_out_write(winraw_joypad_out_dev_t *dev,
       int want, int player)
 {
    uint8_t buf[1024];
@@ -802,7 +809,7 @@ static bool winraw_joypad_out_write(const winraw_joypad_out_dev_t *dev,
     * up after a while and not waited on for as long as Windows
     * would: the other pads' writes, and the driver stopping, wait
     * behind it. */
-   ok = winraw_joypad_out_io(dev->handle, 0, buf, (DWORD)len) >= 0;
+   ok = winraw_joypad_out_io(dev, 0, buf, (DWORD)len) >= 0;
    if (ok)
       return true;
    /* some links take an output report only as a control request, and
@@ -816,6 +823,8 @@ static void winraw_joypad_out_dev_free(winraw_joypad_out_dev_t *dev)
 {
    if (!dev)
       return;
+   if (dev->io_event)
+      CloseHandle(dev->io_event);
    if (!dev->xinput)
       CloseHandle(dev->handle);
    if (dev->sjoy_pp)
