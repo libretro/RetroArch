@@ -1973,6 +1973,36 @@ static void lane_tiles(const char *driver, const char *fixture)
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(3);
 
+   /* Pull either edge by 240 pixels. List resistance leaves about
+    * 84 pixels of visible travel, followed by a smooth return. */
+   for (i = 0; i < 2; i++)
+   {
+      int direction = i ? 1 : -1;
+      int64_t edge, pulled, returning;
+      if (i)
+      {
+         unsigned page;
+         for (page = 0; page < 11; page++)
+            menu_tiles_action(MENU_ACTION_SCROLL_DOWN);
+         frames(3);
+      }
+      edge = menu_tiles_scroll_position();
+      touch_at(-11000, direction * 8000);
+      touch_at(-11000, -direction * 8400);
+      pulled = direction * (menu_tiles_scroll_position() - edge);
+      CHECK(pulled >= 80 && pulled <= 88, "unexpected resistance at edge %u", i);
+      lift_touch();
+      frames(4);
+      returning = direction * (menu_tiles_scroll_position() - edge);
+      CHECK(returning > 0 && returning < pulled, "edge %u snapped back", i);
+      frames(30);
+      CHECK(menu_tiles_scroll_position() == edge && stack_depth() == depth,
+            "edge %u did not settle in place", i);
+   }
+   for (i = 0; i < 11; i++)
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(3);
+
    /* A slow drag can be shorter than half a tall portrait cell. */
    touch_at(-11000, 19000);
    for (i = 1; i <= 18; i++)
@@ -2304,9 +2334,14 @@ static void lane_tiles(const char *driver, const char *fixture)
     * A click opens one folder and lifting the finger cannot open another. */
    touch_at(0, -5000);
    touch_at(0, 9500);
-   touch_at(19000, 1000);
-   CHECK(menu_tiles_scroll_position() >= 90 && menu_tiles_scroll_position() <= 96,
-         "drag stuck at top");
+   {
+      int64_t stretched = menu_tiles_scroll_position();
+      int64_t travel;
+      touch_at(19000, 1000);
+      travel = menu_tiles_scroll_position() - stretched;
+      CHECK(travel >= 90 && travel <= 96 && menu_tiles_scroll_position() > 0,
+            "drag stuck at top");
+   }
    held.x = 390;
    held.y = 150;
    held.left = true;

@@ -43,7 +43,7 @@ typedef struct menu_tile_page
    unsigned dims, columns, rows, header, unit, height, count;
    size_t start, total, selected;
    int hover, header_focus;
-   int offset, bar_width, bar_margin;
+   int offset, pull, bar_width, bar_margin;
    bool bar_drag, scrolling;
    unsigned pressed_entry;
    int drag_x, drag_y;
@@ -88,6 +88,11 @@ static struct
    bool sustained;
    retro_time_t last_move, start;
 } tiles_flick;
+static struct
+{
+   int raw, released;
+   retro_time_t start;
+} tiles_edge;
 static char tiles_press_name[PATH_MAX_LENGTH];
 static unsigned tiles_press_type;
 static size_t tiles_drag_index;
@@ -299,6 +304,7 @@ static unsigned menu_tile_slot(const menu_tile_page_t *page, unsigned i)
 static void menu_tiles_copy_input(menu_tile_page_t *dst, const menu_tile_page_t *src)
 {
    dst->offset = src->offset;
+   dst->pull = src->pull;
    dst->bar_width = src->bar_width;
    dst->bar_margin = src->bar_margin;
    dst->bar_drag = src->bar_drag;
@@ -412,7 +418,7 @@ static void menu_tiles_release_page(const file_list_t *list, const char *path)
          gfx_thumbnail_reset(&tiles_art[i]);
          tiles.items[i].index = SIZE_MAX;
       }
-   tiles_flick.distance = 0;
+   tiles_flick.distance = tiles.pull = 0;
    tiles_pinch_span = 0;
    tiles_select_start = 0;
    tiles_initialized = kept;
@@ -585,7 +591,10 @@ static int menu_tiles_hit(int x, int y)
    column = x / (w / tiles.columns);
    if (column >= tiles.columns)
       return -1;
-   index = (y-h+tiles.offset) / tiles.height * tiles.columns + column;
+   y += tiles.offset + tiles.pull;
+   if (y < h)
+      return -1;
+   index = (y-h) / tiles.height * tiles.columns + column;
    return index < tiles.count ? (int)index : -1;
 }
 
@@ -741,7 +750,7 @@ bool menu_tiles_scroll(int rows)
 {
    if (rows)
    {
-      tiles.offset = 0;
+      tiles.offset = tiles.pull = 0;
       tiles_flick.distance = 0;
    }
    return menu_tiles_scroll_rows(rows);
@@ -775,9 +784,14 @@ static void menu_tiles_drag_scroll(int x, int y)
    }
 }
 
-int64_t menu_tiles_scroll_position(void)
+static int64_t menu_tiles_content_position(void)
 {
    return (int64_t)tiles_first_row * tiles.height + tiles.offset;
+}
+
+int64_t menu_tiles_scroll_position(void)
+{
+   return menu_tiles_content_position() + tiles.pull;
 }
 
 /* The first row owns the thumbnail slots. Keep the fractional row in
@@ -785,7 +799,7 @@ int64_t menu_tiles_scroll_position(void)
 static bool menu_tiles_scroll_pixels(int64_t delta)
 {
    int64_t height = tiles.height;
-   int64_t pos = menu_tiles_scroll_position() + delta;
+   int64_t pos = menu_tiles_content_position() + delta;
    int64_t limit = menu_tiles_last_start(&tiles) * height;
    int64_t row;
    pos = MAX(0, MIN(limit, pos));
@@ -834,7 +848,7 @@ static void menu_tiles_drag_thumb(int y, bool down)
    int top = menu_tiles_thumb(&tiles, &height, &travel);
    int64_t last = (int64_t)menu_tiles_last_start(&tiles) * tiles.height;
    int64_t position;
-   int64_t current = menu_tiles_scroll_position();
+   int64_t current = menu_tiles_content_position();
    if (travel <= 0)
       return;
    if (down)
@@ -1569,7 +1583,7 @@ bool menu_tiles_action(enum menu_action action)
             && action != MENU_ACTION_RIGHT)
          || !menu_tiles_context(&list, &path) || i >= list->size)
       return false;
-   tiles_flick.distance = 0;
+   tiles_flick.distance = tiles.pull = 0;
    if (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN ||
          action == MENU_ACTION_UP || action == MENU_ACTION_DOWN ||
          action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
@@ -1811,8 +1825,23 @@ static int menu_tiles_header_action(struct menu_state *st, const char *path, int
    return menu_entry_action(&entry, st->selection_ptr, MENU_ACTION_CANCEL);
 }
 
-/* Track each sample, including the distance before crossing the drag
- * threshold. Discard excess movement at either end for immediate reversal. */
+/* Match MaterialUI list resistance without moving thumbnail slots,
+ * the scrollbar or saved folder positions beyond the content. */
+#define MENU_TILES_RESISTANCE 0.35f
+static void menu_tiles_return_edge(void)
+{
+   retro_time_t now = menu_driver_get_current_time();
+   float t;
+   if (!tiles_edge.start)
+   {
+      tiles_edge.start = now;
+      tiles_edge.released = tiles.pull;
+   }
+   t = 1.0f - MIN(1.0f, (now - tiles_edge.start) / 320000.0f);
+   tiles.pull = (int)(tiles_edge.released * t * t * (3.0f - 2.0f * t));
+}
+
+/* Include the distance travelled before crossing the drag threshold. */
 static void menu_tiles_drag(int y)
 {
    retro_time_t now = menu_driver_get_current_time();
@@ -1834,7 +1863,34 @@ static void menu_tiles_drag(int y)
    else
       tiles_flick.velocity = 0;
    tiles_flick.last_move = now;
-   if (!menu_tiles_scroll_pixels(delta))
+   if (menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
+         menu_tiles_last_start(&tiles))
+   {
+      int limit = (VIDEO_SCALE_H(tiles.dims) - tiles.header) / 4;
+      int64_t target;
+      /* Resist outward motion only. On reversal, unwind the visible
+       * stretch one pixel per pixel, including across the boundary. */
+      if ((delta > 0 && tiles_edge.raw < 0) || (delta < 0 && tiles_edge.raw > 0))
+      {
+         delta += tiles.pull;
+         if ((tiles.pull < 0 && delta < 0) || (tiles.pull > 0 && delta > 0))
+         {
+            tiles.pull = delta;
+            tiles_edge.raw = (int)(delta / MENU_TILES_RESISTANCE);
+            tiles_flick.velocity = 0;
+            return;
+         }
+         tiles_edge.raw = 0;
+      }
+      target = menu_tiles_content_position() + tiles_edge.raw + delta;
+      if (!menu_tiles_scroll_pixels(tiles_edge.raw + delta))
+         tiles_flick.velocity = 0;
+      /* Accumulate outward motion before rounding to whole pixels. */
+      tiles_edge.raw = (int)(target - menu_tiles_content_position());
+      tiles.pull = (int)(tiles_edge.raw * MENU_TILES_RESISTANCE);
+      tiles.pull = MAX(-limit, MIN(limit, tiles.pull));
+   }
+   else if (!menu_tiles_scroll_pixels(delta))
       tiles_flick.velocity = 0;
 }
 
@@ -1877,9 +1933,13 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       tiles_select_start = 0;
       /* A press on a moving cell brakes the grid. It may start a
        * new drag, but releasing it cannot open the cell underneath. */
-      if (tiles_flick.distance && hit >= 0 &&
+      if ((tiles_flick.distance || tiles.pull) && hit >= 0 &&
             st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
          hit = -1;
+      if (hit != -1 || st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN)
+         tiles.pull = 0;
+      tiles_edge.raw = (int)(tiles.pull / MENU_TILES_RESISTANCE);
+      tiles_edge.start = 0;
       tiles_flick.distance = 0;
       tiles_flick.velocity = 0;
       tiles_flick.sustained = false;
@@ -2331,7 +2391,9 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    tiles.bar_margin = string_is_equal(st->driver_ctx->ident, "glui") && tiles_list_bar_margin
          ? MIN(tiles_list_bar_margin, (int)header/2) : (int)header/4;
    if (changed || tiles.sort.open || st->input_state.select_inhibit)
-      tiles_flick.distance = 0;
+      tiles_flick.distance = tiles.pull = 0;
+   else if (tiles.pull && tiles_press == -1)
+      menu_tiles_return_edge();
    else if (tiles_flick.distance)
       menu_tiles_coast();
    if (tiles_press != -1)
@@ -2455,7 +2517,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    if (tiles_first_row == menu_tiles_last_start(&tiles))
       tiles.offset = 0;
    tiles.bar_drag = tiles_press == MENU_TILES_SCROLLBAR;
-   tiles.scrolling = tiles_flick.distance || (tiles_press == MENU_TILES_EMPTY_PRESS && tiles_scrolled);
+   tiles.scrolling = tiles.pull || tiles_flick.distance || (tiles_press == MENU_TILES_EMPTY_PRESS && tiles_scrolled);
    start = tiles_first_row * tiles.columns;
    if (changed || start != tiles.start)
    {
@@ -3513,7 +3575,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
    u = tiles_view.header;
    cw = w / tiles_view.columns;
    rh = tiles_view.height;
-   origin_y = u - tiles_view.offset;
+   origin_y = u - tiles_view.offset - tiles_view.pull;
    pad = u/4;
    header_scale = u * ((h >= w && w >= 7*u && w < 10*u) ? 0.35f : 0.39f) / font->size;
    scale = tiles_view.unit * (tiles_view.stacked ? 0.35f : 0.39f) / font->size;
