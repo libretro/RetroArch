@@ -1794,6 +1794,44 @@ static void lane_tiles(const char *driver, const char *fixture)
             stack_depth() == depth, "first rotated thumb drag %u moved %d pixels", i, (int)moved);
    }
 
+   /* A track click on the first frame after rotation must publish
+    * the destination cells together with the new scroll position. */
+   for (i = 0; i < 2; i++)
+   {
+      unsigned cancel = settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+      menu_tiles_action(MENU_ACTION_SCROLL_UP);
+      st->selection_ptr = 0;
+      tiles_resize(VIDEO_SCALE_PACK(1080, 2400));
+      frames(3);
+      tiles_resize(VIDEO_SCALE_PACK(2400, 1080));
+      if (i)
+      {
+         held.x = 2399;
+         held.y = 1070;
+         held.left = true;
+         frames(1);
+      }
+      else
+      {
+         touch_at(32400, 32000);
+         held.touch = false;
+         frames(1);
+      }
+      CHECK(menu_tiles_activation_visible(64, false) && !menu_tiles_activation_visible(0, false),
+            "rotated track %u left the previous cells active", i);
+      held.left = false;
+      frames(2);
+      touch_at(-8000, -18000);
+      lift_touch();
+      CHECK(stack_depth() == depth + 1, "tap after rotated track %u missed", i);
+      if (stack_depth() == depth + 1)
+         tiles_pad(cancel);
+      CHECK(st->selection_ptr == 53, "tap after track %u selected %zu", i, st->selection_ptr);
+   }
+   st->selection_ptr = 0;
+   frames(3);
+
    /* The thumb stays captured away from the track. A second touch
     * must cancel that drag without turning it into a density pinch. */
    menu_tiles_action(MENU_ACTION_SCROLL_UP);

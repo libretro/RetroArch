@@ -2274,6 +2274,20 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
    return true;
 }
 
+static void menu_tiles_set_range(void)
+{
+   unsigned count;
+   tiles_first_row = MIN(tiles_first_row, menu_tiles_last_start(&tiles));
+   if (tiles_first_row == menu_tiles_last_start(&tiles))
+      tiles.offset = 0;
+   tiles.start = tiles_first_row * tiles.columns;
+   count = (unsigned)MIN(tiles.total - tiles.start,
+         (tiles.rows + (tiles.offset != 0)) * tiles.columns);
+   if (count != tiles.count)
+      tiles_dirty = true;
+   tiles.count = count;
+}
+
 bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fullscreen, bool blocked,
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary)
 {
@@ -2295,7 +2309,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    bool changed, restore, resized, grid, reuse_posters;
    const menu_search_terms_t *search;
    unsigned search_depth;
-   bool search_button, keep_header_press, remote;
+   bool search_button, keep_press, remote;
    tiles_pinch_target = -1;
    tiles_new_press_dims = 0;
    /* The pair detector resets when either finger lifts. After rotation
@@ -2440,7 +2454,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    }
    /* Replacing rows invalidates cell hits, but a press on an unchanged
     * header or its sort panel can still finish on the same control. */
-   keep_header_press = tiles.grid && tiles.dims == dims && tiles_path == (uintptr_t)path &&
+   keep_press = tiles.grid && tiles.dims == dims && tiles_path == (uintptr_t)path &&
          tiles.search_depth == search_depth && tiles.search_button == search_button &&
          tiles_press < -1 && tiles_press != MENU_TILES_EMPTY_PRESS &&
          tiles_press != MENU_TILES_SCROLLBAR;
@@ -2653,6 +2667,19 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       }
       restore = true;
    }
+   /* Hit-test against the new geometry before preparing previews.
+    * A mouse track press can immediately change the visible range. */
+   if (resized && new_press_dims == dims && !st->input_state.select_inhibit &&
+         (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+   {
+      unsigned pos = st->input_state.pointer.pos;
+      unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
+      int result = 0;
+      menu_tiles_set_range();
+      menu_tiles_pointer(VIDEO_POS_X(pos), VIDEO_POS_Y(pos), pd, true,
+            MENU_INPUT_GESTURE_NONE, &result);
+      keep_press = true;
+   }
    tiles.selected = MIN(st->selection_ptr, list->size-1);
    /* Grid mode skips the normal viewer teardown. Drop the old
     * controls and file queue while the tile keeps its decoder. */
@@ -2694,16 +2721,14 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       tiles_first_row = tiles.selected / tiles.columns;
    else if (tiles.selected / tiles.columns >= tiles_first_row + tiles.rows + (tiles.offset != 0))
       tiles_first_row = tiles.selected / tiles.columns + 1 - tiles.rows;
-   tiles_first_row = MIN(tiles_first_row, menu_tiles_last_start(&tiles));
-   if (tiles_first_row == menu_tiles_last_start(&tiles))
-      tiles.offset = 0;
+   start = tiles.start;
+   menu_tiles_set_range();
    tiles.scrolling = tiles.pull || tiles_flick.distance || (tiles_press == MENU_TILES_EMPTY_PRESS && tiles_scrolled);
-   start = tiles_first_row * tiles.columns;
    if (changed || start != tiles.start)
    {
       tiles_folder_ready = menu_driver_get_current_time() + 250000;
       tiles_dirty = true;
-      if (!keep_header_press && (changed || (!tiles_scrolled && !tiles.dragging_file)))
+      if (!keep_press && (changed || (!tiles_scrolled && !tiles.dragging_file)))
          tiles_press = -1;
       tiles.feedback[TILE_ENTRY] = 0;
       tiles_focus.start = 0;
@@ -2723,14 +2748,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          tiles.focus_dy = tiles_focus.dy * remaining * remaining;
       }
    }
-   tiles.start = start;
-   {
-      unsigned count = (unsigned)MIN(list->size-start,
-            tiles.offset ? capacity : capacity - tiles.columns);
-      if (count != tiles.count)
-         tiles_dirty = true;
-      tiles.count = count;
-   }
+   start = tiles.start;
    tiles_path = (uintptr_t)path;
    if (!tiles_initialized)
    {
@@ -2892,15 +2910,6 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          gfx_thumbnail_request_poster(full,&tiles_art[slot],192,NULL,NULL);
          requests++;
       }
-   }
-   if (resized && new_press_dims == dims && !st->input_state.select_inhibit &&
-         (st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
-   {
-      unsigned pos = st->input_state.pointer.pos;
-      unsigned pd = st->driver_ctx->set_texture ? disp_get_ptr()->framebuf_dims : dims;
-      int result = 0;
-      menu_tiles_pointer(VIDEO_POS_X(pos), VIDEO_POS_Y(pos), pd, true,
-            MENU_INPUT_GESTURE_NONE, &result);
    }
    tiles.bar_drag = tiles_press == MENU_TILES_SCROLLBAR;
    menu_tiles_update_buttons(st, dims, settings);
