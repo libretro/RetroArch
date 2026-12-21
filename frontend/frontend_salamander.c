@@ -37,87 +37,90 @@
 
 struct defaults g_defaults;
 
-/*We need to set libretro to the first entry in the cores
- * directory so that it will be saved to the config file
- */
-static void find_first_libretro_core(char *first_file,
-   size_t size_of_first_file, const char *dir,
-   const char * ext, const char *skip)
+struct salamander_core_search
 {
-   size_t i;
-   bool                 ret = false;
-   struct string_list *list = dir_list_new(dir, ext, false, true, false, false);
+   const char *skip;
+   const char *selected;
+   size_t prefix;
+   bool found;
+   char launcher[NAME_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH];
+};
 
-   if (!list)
+static bool salamander_check_core(void *ctx, const char *entry, int type)
+{
+   struct salamander_core_search *search = (struct salamander_core_search*)ctx;
+   size_t len = strlen(entry);
+   char *name;
+   (void)type;
+
+   if (len >= sizeof(search->path) - search->prefix)
+      return true;
+   memcpy(search->path + search->prefix, entry, len + 1);
+   RARCH_LOG("Checking library: \"%s\".\n", search->path);
+
+   name = (char*)path_basename(search->path);
+   if (strlen(name) >= NAME_MAX_LENGTH)
+      name[NAME_MAX_LENGTH - 1] = '\0';
+   if (search->skip && string_is_equal(name, search->skip))
+      return true;
+
+   if (string_is_equal(name, search->launcher))
    {
-      RARCH_ERR("Couldn't read directory."
-            " Cannot infer default libretro core.\n");
-      return;
+      /* Without a failed core to skip, the launcher is the last resort. */
+      if (!search->skip)
+         search->selected = search->launcher;
    }
-
-   RARCH_LOG("Searching for valid libretro implementation in: \"%s\".\n",
-         dir);
-
-   for (i = 0; i < list->size && !ret; i++)
+   else
    {
-      char salamander_name[NAME_MAX_LENGTH] = {0};
-      char fname[NAME_MAX_LENGTH]           = {0};
-      const char *libretro_elem             = (const char*)list->elems[i].data;
-
-      RARCH_LOG("Checking library: \"%s\".\n", libretro_elem);
-
-      if (!libretro_elem)
-         continue;
-
-      fill_pathname_base(fname, libretro_elem, sizeof(fname));
-
-      if (skip && string_is_equal(fname, skip))
-         continue;
-
-      if (!frontend_driver_get_salamander_basename(
-               salamander_name, sizeof(salamander_name)))
-         break;
-
-      if (!strncmp(fname, salamander_name, sizeof(fname)))
-      {
-         /* Not when a core was passed over: launching salamander
-          * itself would only come back here. */
-         if (!skip && list->size == (i + 1))
-         {
-            RARCH_WARN("Entry is RetroArch Salamander itself, "
-                  "but is last entry. No choice but to set it.\n");
-            strlcpy(first_file, fname, size_of_first_file);
-         }
-
-         continue;
-      }
-
-      strlcpy(first_file, fname, size_of_first_file);
-      RARCH_LOG("First found libretro core is: \"%s\".\n", first_file);
-      ret = true;
+      search->selected = name;
+      search->found    = true;
    }
-
-   dir_list_free(list);
+   return true;
 }
 
-/* Last fallback - we'll need to start the first executable file
- * we can find in the RetroArch cores directory.
- */
+static bool salamander_keep_searching(void *ctx)
+{
+   return !((struct salamander_core_search*)ctx)->found;
+}
+
 static void find_and_set_first_file(char *s, size_t len,
       const char *ext, const char *skip)
 {
-
-   char first_file[PATH_MAX_LENGTH] = {0};
-   find_first_libretro_core(first_file, sizeof(first_file),
-         g_defaults.dirs[DEFAULT_DIR_CORE], ext, skip);
-
-   if (!*first_file)
+   struct salamander_core_search search;
+   const char *dir = g_defaults.dirs[DEFAULT_DIR_CORE];
+   dir_list_iter_t *iter;
+   search.prefix   = strlcpy(search.path, dir, sizeof(search.path));
+   search.selected = NULL;
+   search.found    = false;
+   search.skip     = skip;
+   iter = search.prefix < sizeof(search.path)
+      ? dir_list_iter_new_sink(dir, ext, false, true, false, salamander_check_core, &search)
+      : NULL;
+   if (!iter)
+      RARCH_ERR("Couldn't read directory. Cannot infer default libretro core.\n");
+   else
+   {
+      RARCH_LOG("Searching for valid libretro implementation in: \"%s\".\n", dir);
+      if (search.prefix && search.path[search.prefix - 1] != '/' &&
+            search.path[search.prefix - 1] != '\\')
+         search.path[search.prefix++] = '/';
+      if (frontend_driver_get_salamander_basename(search.launcher, sizeof(search.launcher)))
+         dir_list_iter_step(iter, salamander_keep_searching, &search);
+      dir_list_iter_free(iter);
+   }
+   if (string_is_empty(search.selected))
    {
       RARCH_ERR("Failed last fallback - RetroArch Salamander will exit.\n");
       return;
    }
+   if (!search.found)
+      RARCH_WARN("Entry is RetroArch Salamander itself, "
+            "but is last entry. No choice but to set it.\n");
+   else
+      RARCH_LOG("First found libretro core is: \"%s\".\n", search.selected);
 
-   fill_pathname_join(s, g_defaults.dirs[DEFAULT_DIR_CORE], first_file, len);
+   fill_pathname_join(s, dir, search.selected, len);
    RARCH_LOG("libretro_path now set to: \"%s\".\n", s);
 }
 

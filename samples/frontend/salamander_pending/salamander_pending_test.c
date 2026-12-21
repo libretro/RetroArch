@@ -232,6 +232,14 @@ int main(void)
 
    unlink_core("a_libretro.rpx");
    unlink_core("b_libretro.rpx");
+   /* With only the launcher left, use it once, then skip the pending
+    * launch on the next boot. */
+   remove(cfg);
+   boot();
+   CHECK(string_is_equal(base(launched), "retroarch.rpx"));
+   boot();
+   CHECK(!*launched);
+
    unlink_core("retroarch.rpx");
    remove(cfg);
    rmdir(cores);
