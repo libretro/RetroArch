@@ -4244,10 +4244,10 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
          unsigned slot = menu_tile_slot(&tiles_view,hovered_file);
          int left = hovered_file%tiles_view.columns*cw;
          int top = origin_y+hovered_file/(int)tiles_view.columns*rh;
-         int gap = u/6;
+         int gap = tiles_view.unit/6;
          int below = top+rh+gap;
-         menu_tiles_layout_tip(info,font,header_scale,&file_tip,
-               tiles_view.items[slot].name,left,u+gap,u,gap);
+         menu_tiles_layout_tip(info,font,scale,&file_tip,
+               tiles_view.items[slot].name,left,u+gap,tiles_view.unit,gap);
          if (below+file_tip.rows*file_tip.line+3*gap <= h)
             file_tip.y = below;
          else
@@ -4291,7 +4291,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
             (theme->header << 8) | 255, TEXT_ALIGN_LEFT, header_scale, false, 0.0f, false);
    }
    else
-      menu_tiles_draw_tip(info,font,header_scale,theme->header_text,&file_tip);
+      menu_tiles_draw_tip(info,font,scale,theme->header_text,&file_tip);
    menu_tiles_draw_button(info);
    if (tiles_view.header_focus)
    {
