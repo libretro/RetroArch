@@ -252,6 +252,8 @@ struct file_list_strings *file_list_strings_new(size_t block_size);
 /* Reserve @size bytes including the terminator. Fill once before sharing.
  * The store owns the result. Returns NULL on allocation failure. */
 char *file_list_strings_alloc(struct file_list_strings *strings, size_t size);
+const char *file_list_shared_label(file_list_t *list, const char *label);
+
 char *file_list_strings_dup(struct file_list_strings *strings,
       const char *s);
 char *file_list_strings_dup_len(struct file_list_strings *strings,

@@ -6085,7 +6085,7 @@ static int menu_displaylist_database_row(file_list_t *list,
    const char *name = db_list->list[i].name;
    if (!name || !*name)
       return 0;
-   return menu_entries_append(list, name, rdb_path,
+   return menu_entries_append(list, name, file_list_shared_label(list, rdb_path),
          MENU_ENUM_LABEL_RDB_ENTRY, FILE_TYPE_RDB_ENTRY, 0, 0, NULL)
       ? 1 : -1;
 }

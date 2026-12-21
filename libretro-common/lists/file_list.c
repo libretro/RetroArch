@@ -97,6 +97,7 @@ typedef struct file_list_strings_block
 struct file_list_strings
 {
    file_list_strings_block_t *head;
+   char *shared_label;
    size_t block_size;   /* of the next block: doubles up to the max */
    /* Holders: the owner's one, plus one per file_list_strings_retain() */
    retro_atomic_int_t refs;
@@ -186,6 +187,7 @@ static void file_list_strings_rewind(struct file_list_strings *strings)
          free(block);
       block = next;
    }
+   strings->shared_label = NULL;
    strings->head = keep;
    if (keep)
    {
@@ -204,6 +206,7 @@ struct file_list_strings *file_list_strings_new(size_t block_size)
       block_size = FILE_LIST_STRINGS_BLOCK_DEFAULT;
    else if (block_size > FILE_LIST_STRINGS_BLOCK_MAX)
       block_size = FILE_LIST_STRINGS_BLOCK_MAX;
+   strings->shared_label = NULL;
    strings->head       = NULL;
    strings->block_size = block_size;
    retro_atomic_int_init(&strings->refs, 1);
@@ -279,6 +282,18 @@ bool file_list_set_strings(file_list_t *list, size_t block_size)
    if (!list->strings)
       list->strings = file_list_strings_new(block_size);
    return list->strings != NULL;
+}
+
+/* Keep one commonly repeated label in the destination list's store. */
+const char *file_list_shared_label(file_list_t *list, const char *label)
+{
+   struct file_list_strings *strings;
+   if (!label || !*label || !file_list_set_strings(list, 256))
+      return label;
+   strings = list->strings;
+   if (!strings->shared_label || strcmp(strings->shared_label, label))
+      strings->shared_label = file_list_strings_dup(strings, label);
+   return strings->shared_label ? strings->shared_label : label;
 }
 
 static char *file_list_strdup(const file_list_t *list, const char *s)
@@ -376,7 +391,8 @@ static INLINE bool init_item_file(const file_list_t *list,
      * msg_hash_to_str returns NULL for an enum that no active
      * language handler recognises. */
     item->path          = file_list_strdup(list, path);
-    item->label         = file_list_strdup(list, label);
+    item->label         = list->strings && label == list->strings->shared_label
+       ? list->strings->shared_label : file_list_strdup(list, label);
     if ((path && !item->path) || (label && !item->label))
     {
        file_list_strfree(list, item->path);
