@@ -120,7 +120,6 @@ struct udev_joypad
    unsigned rumble_gain;
 
    char ident[NAME_MAX_LENGTH];
-   char phys[NAME_MAX_LENGTH];
    /* The HID parent shared by the lights, sensors and touchpad,
     * or the USB parent for xpad lights only. */
    char led_scope[256];
@@ -1281,17 +1280,11 @@ static int udev_add_pad(struct udev_device *dev, unsigned p, int fd, const char 
    unsigned long keybit[NBITS(KEY_MAX)] = {0};
    unsigned long absbit[NBITS(ABS_MAX)] = {0};
    unsigned long ffbit[NBITS(FF_MAX)]   = {0};
-   const char *device_name              = input_config_get_device_name(p);
-   size_t physlen                       = 0;
 
-   if (!device_name || !*device_name)
-      pad->ident[0] = '\0';
-   else
-      strlcpy(pad->ident, device_name, sizeof(pad->ident));
-
-   /* Failed to get pad name */
+   pad->ident[0] = '\0';
    if (ioctl(fd, EVIOCGNAME(sizeof(pad->ident)), pad->ident) < 0)
       return -1;
+   pad->ident[sizeof(pad->ident) - 1] = '\0';
 
    pad->vid = pad->pid = 0;
 
@@ -1322,16 +1315,6 @@ static int udev_add_pad(struct udev_device *dev, unsigned p, int fd, const char 
       pad->vid      = pad->pid = 0;
       return -2;
    }
-   if (ioctl(fd, EVIOCGPHYS(sizeof(pad->phys)), pad->phys) < 0)
-      pad->phys[0] = '\0';  /* Clear if unavailable */
-   else
-      physlen = strlen(pad->phys);
-
-   if (ioctl(fd, EVIOCGUNIQ(sizeof(pad->phys)-physlen), pad->phys+physlen) < 0)
-       pad->phys[physlen] = '\0';  /* Clear if unavailable */
-   /* a string cut short comes back unterminated */
-   pad->phys[sizeof(pad->phys) - 1] = '\0';
-
    if (fstat(fd, &st) < 0)
       return -1;
 
@@ -1398,12 +1381,26 @@ static int udev_add_pad(struct udev_device *dev, unsigned p, int fd, const char 
 
    if (*pad->ident)
    {
+      char phys[NAME_MAX_LENGTH];
+      size_t physlen = 0;
+
+      /* A string cut short by evdev comes back unterminated. */
+      phys[0] = '\0';
+      if (ioctl(fd, EVIOCGPHYS(sizeof(phys)), phys) >= 0)
+      {
+         phys[sizeof(phys) - 1] = '\0';
+         physlen = strlen(phys);
+      }
+      if (ioctl(fd, EVIOCGUNIQ(sizeof(phys) - physlen), phys + physlen) < 0)
+         phys[physlen] = '\0';
+      phys[sizeof(phys) - 1] = '\0';
+
       /* its own serial or Bluetooth address is what follows the port */
       input_autoconfigure_connect_uniq(
                pad->ident,
                NULL,
-               pad->phys,
-               pad->phys + physlen,
+               phys,
+               phys + physlen,
                udev_joypad.ident,
                p,
                pad->vid,
