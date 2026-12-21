@@ -42,11 +42,6 @@ bool core_info_core_file_id_is_equal(const char *a, const char *b)
 { (void)a; (void)b; return false; }
 bool core_info_find(const char *p, core_info_t **c) { (void)p; if (c) *c = NULL; return false; }
 bool core_info_get_list(core_info_list_t **c) { if (c) *c = NULL; return false; }
-struct string_list *dir_list_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive)
-{ (void)dir; (void)ext; (void)include_dirs; (void)include_hidden;
-  (void)include_compressed; (void)recursive; return NULL; }
 const char *msg_hash_to_str(enum msg_hash_enums msg) { (void)msg; return "msg"; }
 uint32_t netplay_content_crc(void) { return 0; }
 bool netplay_driver_ctl(enum rarch_netplay_ctl_state s, void *d)
@@ -303,13 +298,12 @@ static unsigned run_search(const struct string_list *playlists,
    retro_task_t *task = task_init();
    struct netplay_crc_scan_data *data = (struct netplay_crc_scan_data*)
       calloc(1, sizeof(*data));
-   union string_list_elem_attr attr;
+   struct netplay_playlist_walk walk = {data, 0};
    size_t i;
-   attr.i = 0;
 
-   data->playlists  = string_list_new();
    for (i = 0; i < playlists->size; i++)
-      string_list_append(data->playlists, playlists->elems[i].data, attr);
+      netplay_store_playlist_name(&walk, playlists->elems[i].data,
+            strlen(playlists->elems[i].data) + 1);
    if (extensions)
    {
       size_t bytes = 1;
@@ -445,6 +439,33 @@ static void lane_matches_old(void)
             sub_hits, most_ticks);
 }
 
+static void lane_playlist_snapshot(void)
+{
+   struct netplay_crc_scan_data data = {0};
+   char dir[sizeof(fixture_dir) + 2], history[] = "outside/history.lpl";
+   struct string_list *files;
+   size_t i;
+   snprintf(dir, sizeof(dir), "%s/", fixture_dir);
+   files = dir_list_new(dir, "lpl", false, true, false, false);
+   netplay_collect_playlists(&data, dir, history);
+   dir[0] = history[0] = '\0';
+   CHECK(files && files->size, "expected playlist discovery fixtures");
+   for (i = 0; files && i < files->size && data.find_playlist < data.history_offset; i++)
+   {
+      netplay_set_next_playlist(&data);
+      CHECK(!strcmp(data.playlist_config.path, files->elems[i].data),
+            "playlist path or discovery order changed");
+   }
+   CHECK(files && i == files->size && data.find_playlist == data.history_offset,
+         "did not consume exactly the discovered playlists");
+   if (data.find_playlist < data.playlist_bytes)
+      netplay_set_next_playlist(&data);
+   CHECK(!strcmp(data.playlist_config.path, "outside/history.lpl") &&
+         data.find_playlist == data.playlist_bytes, "expected independent history path last");
+   string_list_free(files);
+   free(data.playlist_names);
+}
+
 int main(void)
 {
    char cmd[600];
@@ -454,6 +475,7 @@ int main(void)
    if (system(cmd) != 0)
       return 1;
    lane_matches_old();
+   lane_playlist_snapshot();
    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", fixture_dir);
    if (system(cmd) != 0) { }
    if (failures)

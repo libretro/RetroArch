@@ -98,7 +98,12 @@ struct netplay_crc_scan_data
    bool find_subsystem;
    bool find_with_extension;
    playlist_config_t playlist_config;
-   struct string_list *playlists;
+   /* NUL-terminated playlist names in discovery order, then the history
+    * path. The directory prefix lives in playlist_config.path. */
+   char *playlist_names;
+   size_t playlist_bytes;
+   size_t playlist_prefix;
+   size_t history_offset;
    char *extensions;
    uint32_t crc;
    char content[NETPLAY_HOST_LONGSTR_LEN];
@@ -128,6 +133,80 @@ static struct string_list *netplay_copy_subsystem_paths(
       list->elems[i].attr.i = 0;
    }
    return list;
+}
+
+struct netplay_playlist_walk
+{
+   struct netplay_crc_scan_data *data;
+   size_t capacity;
+};
+
+static bool netplay_store_playlist_name(struct netplay_playlist_walk *walk,
+      const char *name, size_t len)
+{
+   struct netplay_crc_scan_data *data = walk->data;
+   size_t need;
+   if (len > SIZE_MAX - data->playlist_bytes)
+      return false;
+   need = data->playlist_bytes + len;
+   if (need > walk->capacity)
+   {
+      size_t cap = walk->capacity <= SIZE_MAX / 2 ? walk->capacity * 2 : need;
+      char *names;
+      if (cap < need)
+         cap = need;
+      if (!(names = (char*)realloc(data->playlist_names, cap)))
+         return false;
+      data->playlist_names = names;
+      walk->capacity = cap;
+   }
+   memcpy(data->playlist_names + data->playlist_bytes, name, len);
+   data->playlist_bytes = need;
+   return true;
+}
+
+static bool netplay_collect_playlist_name(void *ctx, const char *name, int type)
+{
+   struct netplay_playlist_walk *walk = (struct netplay_playlist_walk*)ctx;
+   size_t len = strlen(name) + 1;
+   (void)type;
+   return len > PATH_MAX_LENGTH - walk->data->playlist_prefix ||
+         netplay_store_playlist_name(walk, name, len);
+}
+
+static void netplay_collect_playlists(struct netplay_crc_scan_data *data,
+      const char *dir, const char *history)
+{
+   struct netplay_playlist_walk walk = {data, 0};
+   size_t len = strlen(dir);
+   if (len < sizeof(data->playlist_config.path))
+   {
+      dir_list_iter_t *iter = dir_list_iter_new_sink(dir, "lpl", false, true,
+            false, netplay_collect_playlist_name, &walk);
+      if (iter)
+      {
+         memcpy(data->playlist_config.path, dir, len);
+         if (len && dir[len - 1] != '/' && dir[len - 1] != '\\')
+            data->playlist_config.path[len++] = '/';
+         data->playlist_prefix = len;
+         if (dir_list_iter_step(iter, NULL, NULL) < 0)
+            data->playlist_bytes = 0;
+         dir_list_iter_free(iter);
+      }
+   }
+
+   /* The history setting is a complete path and may be outside dir. */
+   data->history_offset = data->playlist_bytes;
+   netplay_store_playlist_name(&walk, history, strlen(history) + 1);
+}
+
+static void netplay_set_next_playlist(struct netplay_crc_scan_data *data)
+{
+   const char *name = data->playlist_names + data->find_playlist;
+   size_t prefix = data->find_playlist == data->history_offset
+         ? 0 : data->playlist_prefix;
+   data->find_playlist += strlcpy(data->playlist_config.path + prefix, name,
+         sizeof(data->playlist_config.path) - prefix) + 1;
 }
 
 static bool netplay_find_within_budget(void *ud)
@@ -182,7 +261,7 @@ static void netplay_find_entry(struct netplay_crc_scan_data *data,
 static int netplay_find_step(struct netplay_crc_scan_data *data,
       nbio_budget_t *b)
 {
-   while (data->find_playlist < data->playlists->size)
+   while (data->find_parse || data->find_playlist < data->playlist_bytes)
    {
       int r;
       size_t i;
@@ -195,14 +274,10 @@ static int netplay_find_step(struct netplay_crc_scan_data *data,
 
       if (!data->find_parse)
       {
-         playlist_config_set_path(&data->playlist_config,
-               data->playlists->elems[data->find_playlist].data);
+         netplay_set_next_playlist(data);
          if (!(data->find_parse = playlist_parse_begin(
                &data->playlist_config)))
-         {
-            data->find_playlist++;
             continue;
-         }
       }
       if (!(r = playlist_parse_step(data->find_parse,
             netplay_find_within_budget, b)))
@@ -211,12 +286,10 @@ static int netplay_find_step(struct netplay_crc_scan_data *data,
       {
          playlist_parse_abort(data->find_parse);
          data->find_parse = NULL;
-         data->find_playlist++;
          continue;
       }
       playlist         = playlist_parse_end(data->find_parse);
       data->find_parse = NULL;
-      data->find_playlist++;
       for (i = 0; i < playlist_get_size(playlist); i++)
       {
          const struct playlist_entry *entry = NULL;
@@ -347,7 +420,7 @@ static void task_netplay_crc_scan_handler(retro_task_t *task)
          }
       }
 
-      if (!data->playlists || !data->playlists->size)
+      if (!data->playlist_bytes)
       {
          title = msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_NETPLAY_COMPAT_CONTENT_NO_PLAYLISTS);
@@ -415,7 +488,7 @@ static void task_netplay_crc_scan_handler(retro_task_t *task)
          }
       }
 
-      if (!data->playlists || !data->playlists->size)
+      if (!data->playlist_bytes)
       {
          title = msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_NETPLAY_COMPAT_CONTENT_NO_PLAYLISTS);
@@ -851,7 +924,7 @@ static void task_netplay_crc_scan_cleanup(retro_task_t *task)
    netplay_find_free(data);
 
    string_list_free(data->current.subsystem_content);
-   string_list_free(data->playlists);
+   free(data->playlist_names);
    free(data->extensions);
 
    free(data);
@@ -919,18 +992,8 @@ bool task_push_netplay_crc_scan(uint32_t crc, const char *content,
       settings->bools.playlist_portable_paths ?
          settings->paths.directory_menu_content : NULL);
 
-   data->playlists = dir_list_new(settings->paths.directory_playlist, "lpl",
-      false, true, false, false);
-   if (!data->playlists)
-      data->playlists = string_list_new();
-   if (data->playlists)
-   {
-      union string_list_elem_attr attr;
-
-      attr.i = RARCH_PLAIN_FILE;
-      string_list_append(data->playlists,
-         settings->paths.path_content_history, attr);
-   }
+   netplay_collect_playlists(data, settings->paths.directory_playlist,
+         settings->paths.path_content_history);
 
    data->current.crc = netplay_content_crc();
 
