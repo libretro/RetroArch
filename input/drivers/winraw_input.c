@@ -170,7 +170,7 @@ enum winraw_input_flags
 /* a raw input keyboard that is part of no listed keyboard */
 #define WINRAW_KB_NONE       0xFF
 
-/* One keyboard's own keys: a bit a scancode. The scancodes the driver
+/* Combined and individual keyboards: a bit a scancode. The scancodes the driver
  * takes are a make code alone, one with the E0 or the E1 prefix, and
  * SC_PAUSE; that is three runs of 256 and one more. */
 #define WINRAW_KB_BITS  (3 * 256 + 1)
@@ -217,7 +217,7 @@ typedef struct
    RECT prev_rect;   /* Needed for checking for a windows size change */
    int rect_delay;   /* Needed to delay resize of window */
    unsigned mouse_cnt;
-   uint8_t kb_keys[SC_LAST];
+   uint8_t kb_keys[WINRAW_KB_BYTES];
    uint8_t flags;
    bool last_focus;
    /* the window's focus, read once a poll: what the poll and the reads
@@ -329,14 +329,6 @@ static bool winraw_sync_mouse_to_cursor(winraw_input_t *wr)
 
    return true;
 }
-
-#define WINRAW_KEYBOARD_PRESSED(wr, key) (wr->kb_keys[rarch_keysym_lut[(enum retro_key)(key)]])
-
-/* A key as a port sees it: on the one keyboard the port was given
- * (@own, from winraw_port_keys()), or with no such keyboard on any. */
-#define WINRAW_PORT_KEY_PRESSED(wr, own, key) ((own) \
-      ? winraw_kb_own_pressed((own), rarch_keysym_lut[(enum retro_key)(key)]) \
-      : WINRAW_KEYBOARD_PRESSED(wr, key))
 
 static HWND winraw_create_window(WNDPROC wnd_proc)
 {
@@ -1181,9 +1173,9 @@ done:
          if (k < wr->kb_cnt)
             continue;
          mcode = winraw_kb_mcode(bit);
-         if (!wr->kb_keys[mcode])
+         if (!(wr->kb_keys[bit >> 3] & (1 << (bit & 7))))
             continue;
-         wr->kb_keys[mcode] = 0;
+         wr->kb_keys[bit >> 3] &= (uint8_t)~(1 << (bit & 7));
          if (wr->kev_n < WINRAW_KEV_SIZE)
             wr->kev[wr->kev_n++] =
                WINRAW_KEV_PACK(mcode, 0, winraw_held_mods(wr));
@@ -1232,7 +1224,7 @@ static bool winraw_list_devices(winraw_input_t *keyboards,
    return ok;
 }
 
-/* Whether a key is down on one keyboard's own state. */
+/* Test a scan code in a combined or per-keyboard map. */
 static INLINE bool winraw_kb_own_pressed(const uint8_t *own, unsigned mcode)
 {
    unsigned bit = winraw_kb_bit(mcode);
@@ -1240,13 +1232,13 @@ static INLINE bool winraw_kb_own_pressed(const uint8_t *own, unsigned mcode)
 }
 
 /* The keyboard a port reads its key binds and its keyboard from: the
- * one the port's Keyboard Index names, or NULL for all of them as one
+ * one the port's Keyboard Index names, or the combined map
  * - the setting's default, and what a port falls back to while the
  * keyboard it names is not there and no other port has its own (the
  * frontend says which, from the keyboard each port is pinned to:
- * input_keyboard_port_choice()). NULL as well while the menu is
- * open: the menu is worked with the first port's binds and has to
- * answer to every keyboard. Hotkeys never go through this. */
+ * input_keyboard_port_choice()). The menu uses the first port's
+ * binds and answers to every keyboard. Hotkeys always read the
+ * combined map directly. */
 static const uint8_t *winraw_port_keys(const winraw_input_t *wr,
       unsigned port)
 {
@@ -1255,10 +1247,10 @@ static const uint8_t *winraw_port_keys(const winraw_input_t *wr,
    static const uint8_t none[WINRAW_KB_BYTES];
    int idx = input_keyboard_port_choice(port);
    if (!idx)
-      return NULL;
+      return wr->kb_keys;
 #ifdef HAVE_MENU
    if (menu_driver_alive())
-      return NULL;
+      return wr->kb_keys;
 #endif
    if (idx < 0 || (unsigned)idx > wr->kg_cnt)
       return none;
@@ -1351,9 +1343,10 @@ static void winraw_update_mouse_state(winraw_input_t *wr,
          unsigned now  = VIDEO_POS_PACK(
                (LONG)(wr->view_abs_ratio_x * state->lLastX),
                (LONG)(wr->view_abs_ratio_y * state->lLastY));
-         winraw_dlt_add(&mouse->dlt,
-               VIDEO_POS_X(now) - VIDEO_POS_X(last),
-               VIDEO_POS_Y(now) - VIDEO_POS_Y(last));
+         if (now != last)
+            winraw_dlt_add(&mouse->dlt,
+                  VIDEO_POS_X(now) - VIDEO_POS_X(last),
+                  VIDEO_POS_Y(now) - VIDEO_POS_Y(last));
          retro_atomic_store_release_int(&mouse->abs_pos, (int)now);
          retro_atomic_store_release_int(&mouse->abs_pending, 1);
       }
@@ -1487,13 +1480,17 @@ static uint16_t winraw_held_mods(const winraw_input_t *wr)
    uint16_t mod = win32_get_keyboard_mods()
       & (RETROKMOD_CAPSLOCK | RETROKMOD_NUMLOCK | RETROKMOD_SCROLLOCK);
 
-   if (wr->kb_keys[SC_LSHIFT] || wr->kb_keys[SC_RSHIFT])
+   if (winraw_kb_own_pressed(wr->kb_keys, SC_LSHIFT)
+         || winraw_kb_own_pressed(wr->kb_keys, SC_RSHIFT))
       mod |= RETROKMOD_SHIFT;
-   if (wr->kb_keys[SC_LCTRL]  || wr->kb_keys[SC_RCTRL])
+   if (winraw_kb_own_pressed(wr->kb_keys, SC_LCTRL)
+         || winraw_kb_own_pressed(wr->kb_keys, SC_RCTRL))
       mod |= RETROKMOD_CTRL;
-   if (wr->kb_keys[SC_LALT]   || wr->kb_keys[SC_RALT])
+   if (winraw_kb_own_pressed(wr->kb_keys, SC_LALT)
+         || winraw_kb_own_pressed(wr->kb_keys, SC_RALT))
       mod |= RETROKMOD_ALT;
-   if (wr->kb_keys[SC_LSUPER] || wr->kb_keys[SC_RSUPER])
+   if (winraw_kb_own_pressed(wr->kb_keys, SC_LSUPER)
+         || winraw_kb_own_pressed(wr->kb_keys, SC_RSUPER))
       mod |= RETROKMOD_META;
    return mod;
 }
@@ -1558,6 +1555,7 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
    {
       case RIM_TYPEKEYBOARD:
          {
+            unsigned bit;
             RAWKEYBOARD *kb = (RAWKEYBOARD*)payload;
             mcode = kb->MakeCode;
             flags = kb->Flags;
@@ -1592,6 +1590,8 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
                   return false;
             }
 
+            bit = winraw_kb_bit(mcode);
+
             /* From a keyboard the list does not have: one plugged in
              * since the list was made. (No handle at all is a key
              * something injected, not a device.) */
@@ -1604,7 +1604,6 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
                {
                   /* the keyboard's own keys, beside the one state
                    * below that every keyboard feeds */
-                  unsigned bit = winraw_kb_bit(mcode);
                   if (bit < WINRAW_KB_BITS)
                   {
                      unsigned g   = wr->kb_grp[i];
@@ -1619,26 +1618,23 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
                      else
                      {
                         unsigned k;
+                        bool held_elsewhere = false;
                         own[bit >> 3] &= (uint8_t)~mask;
-                        /* the listed keyboard this is part of lets go
-                         * when no part of it holds the key */
-                        if (g != WINRAW_KB_NONE)
-                        {
-                           for (k = 0; k < wr->kb_cnt; k++)
-                              if (     wr->kb_grp[k] == g
-                                    && (wr->kb_down[wr->kb_row[k]][bit >> 3] & mask))
-                                 break;
-                           if (k == wr->kb_cnt)
-                              wr->kg_down[g][bit >> 3] &= (uint8_t)~mask;
-                        }
-                        /* Let go on this keyboard and still held on
-                         * another: for the one state every keyboard
-                         * feeds, the key is still down, and there is
-                         * no key-up to tell of. (It used to go up
-                         * with the first keyboard to let go.) */
+                        /* One pass answers both the group and combined
+                         * release. A sibling still holding the key
+                         * keeps both maps down. */
                         for (k = 0; k < wr->kb_cnt; k++)
-                           if (wr->kb_down[wr->kb_row[k]][bit >> 3] & mask)
+                        {
+                           if (!(wr->kb_down[wr->kb_row[k]][bit >> 3] & mask))
+                              continue;
+                           if (g == WINRAW_KB_NONE || wr->kb_grp[k] == g)
                               return true;
+                           held_elsewhere = true;
+                        }
+                        if (g != WINRAW_KB_NONE)
+                           wr->kg_down[g][bit >> 3] &= (uint8_t)~mask;
+                        if (held_elsewhere)
+                           return true;
                      }
                   }
                }
@@ -1650,7 +1646,14 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
                }
             }
 
-            wr->kb_keys[mcode] = down;
+            if (bit < WINRAW_KB_BITS)
+            {
+               uint8_t mask = (uint8_t)(1 << (bit & 7));
+               if (down)
+                  wr->kb_keys[bit >> 3] |= mask;
+               else
+                  wr->kb_keys[bit >> 3] &= (uint8_t)~mask;
+            }
             /* held until the end of the poll */
             if (wr->kev_n < WINRAW_KEV_SIZE)
                wr->kev[wr->kev_n++] =
@@ -2274,12 +2277,12 @@ static void winraw_poll(void *data)
       /* LAlt is released through input_keyboard_event() rather
        * than just zeroed, so the keyboard layer observes the
        * transition and does not treat Alt as held afterwards. */
-      if (wr->kb_keys[SC_LALT])
+      if (winraw_kb_own_pressed(wr->kb_keys, SC_LALT))
          input_keyboard_event(0,
                input_keymaps_translate_keysym_to_rk(SC_LALT),
                0, 0, RETRO_DEVICE_KEYBOARD);
 
-      memset(wr->kb_keys, 0, SC_LAST);
+      memset(wr->kb_keys, 0, sizeof(wr->kb_keys));
       memset(wr->kb_down, 0, sizeof(wr->kb_down));
       memset(wr->kg_down, 0, sizeof(wr->kg_down));
       wr->kb_clear_pending = false;
@@ -2339,10 +2342,9 @@ static void winraw_keys_down(void *data, unsigned port,
 
    for (i = 0; i < count; i++)
    {
-      bool pressed = (bind[i] >= RARCH_FIRST_META_KEY)
-         ? (meta_ok && WINRAW_KEYBOARD_PRESSED(wr, keys[i]))
-         : (keys_ok && WINRAW_PORT_KEY_PRESSED(wr, own, keys[i]));
-      if (pressed)
+      bool meta = bind[i] >= RARCH_FIRST_META_KEY;
+      if ((meta ? meta_ok : keys_ok) && winraw_kb_own_pressed(
+               meta ? wr->kb_keys : own, rarch_keysym_lut[keys[i]]))
          down[i >> 5] |= (1u << (i & 31));
    }
 }
@@ -2360,11 +2362,6 @@ static int16_t winraw_input_state(
    if (port < MAX_USERS)
    {
       winraw_input_t *wr    = (winraw_input_t*)data;
-      /* the one keyboard this port was given, if it was given one */
-      const uint8_t *own    = winraw_port_keys(wr, port);
-      /* In the background, keys play the game only: they work no
-       * hotkey, and nothing while the menu is up. */
-      bool keys_ok          = wr->kb_focus;
       bool process_mouse    =
          (device == RETRO_DEVICE_MOUSE)
          || (device == RARCH_DEVICE_MOUSE_SCREEN)
@@ -2379,26 +2376,17 @@ static int16_t winraw_input_state(
             retro_atomic_store_relaxed_int(&g_mice[i].device, (int)device);
       }
 
-#ifdef HAVE_MENU
-      if (!keys_ok && wr->kb_background)
-         keys_ok = !menu_driver_alive();
-#else
-      if (wr->kb_background)
-         keys_ok = true;
-#endif
-
-      switch (device)
+      if (device == RETRO_DEVICE_KEYBOARD && id && id < RETROK_LAST)
       {
-         /* The RetroPad's buttons and the hotkeys, where they are bound
-          * to keys or mouse buttons, are the frontend's to answer: it
-          * asks winraw_keys_down() for the keys once a poll. */
-         /* ... and a stick's axes, where they are bound to keys. */
-         case RETRO_DEVICE_KEYBOARD:
-            return keys_ok && (id && id < RETROK_LAST) && WINRAW_PORT_KEY_PRESSED(wr, own, id);
-         /* The mouse, the pointer and the lightgun's aim are the
-          * frontend's to answer: winraw_poll() publishes each mouse
-          * and the touches. */
-         /* ... and the lightgun's buttons, from what they are bound to. */
+         /* In the background, keys play the game only. */
+         if (!wr->kb_focus && (!wr->kb_background
+#ifdef HAVE_MENU
+                  || menu_driver_alive()
+#endif
+                  ))
+            return 0;
+         return winraw_kb_own_pressed(winraw_port_keys(wr, port),
+               rarch_keysym_lut[id]);
       }
    }
 

@@ -502,11 +502,11 @@ int main(void)
    key(K(1), 0x1E, true);
    key(K(2), 0x30, true);
    winraw_poll(wr);
-   CHECK(wr->kb_keys[0x1E] && wr->kb_keys[0x30], "the two keyboards' keys are not both down");
+   CHECK(winraw_kb_own_pressed(wr->kb_keys, 0x1E) && winraw_kb_own_pressed(wr->kb_keys, 0x30), "the two keyboards' keys are not both down");
    key(K(1), 0x1E, false);
    key(K(2), 0x30, false);
    winraw_poll(wr);
-   CHECK(!wr->kb_keys[0x1E] && !wr->kb_keys[0x30], "the two keyboards' keys are not both up");
+   CHECK(!winraw_kb_own_pressed(wr->kb_keys, 0x1E) && !winraw_kb_own_pressed(wr->kb_keys, 0x30), "the two keyboards' keys are not both up");
    printf("   ok   both feed the one key state\n");
 
    /* ---- a third keyboard is plugged in --------------------------- */
@@ -521,7 +521,7 @@ int main(void)
          "a key from a new keyboard: %u listed, want 3 with the new one last", wr->kb_cnt);
    CHECK(names() == 3 && kb_clears == clears + 1,
          "the frontend has %u keyboard names after it, want 3", names());
-   CHECK(wr->kb_keys[0x20], "the new keyboard's first key was lost");
+   CHECK(winraw_kb_own_pressed(wr->kb_keys, 0x20), "the new keyboard's first key was lost");
    key(K(3), 0x20, false);
    winraw_poll(wr);
    printf("   ok   a keyboard plugged in: in the list after the poll its first key came in, and that key was not lost\n");
@@ -728,18 +728,18 @@ int main(void)
    CHECK(held_row < WINRAW_KB_RAW_MAX
          && winraw_kb_own_pressed(wr->kb_down[held_row], SC_KEY_B)
          && port_key(1, RETROK_b), "the surviving keyboard kept its key row");
-   CHECK(!wr->kb_keys[SC_KEY_A] && key_ups[SC_KEY_A] == 1,
+   CHECK(!winraw_kb_own_pressed(wr->kb_keys, SC_KEY_A) && key_ups[SC_KEY_A] == 1,
          "the key held on the unplugged keyboard: down %d, key-up events %u, want 0 and 1",
-         wr->kb_keys[SC_KEY_A], key_ups[SC_KEY_A]);
-   CHECK(wr->kb_keys[SC_KEY_F] && key_ups[SC_KEY_F] == 0,
+         winraw_kb_own_pressed(wr->kb_keys, SC_KEY_A), key_ups[SC_KEY_A]);
+   CHECK(winraw_kb_own_pressed(wr->kb_keys, SC_KEY_F) && key_ups[SC_KEY_F] == 0,
          "the key another keyboard still holds: down %d, key-up events %u, want 1 and 0",
-         wr->kb_keys[SC_KEY_F], key_ups[SC_KEY_F]);
+         winraw_kb_own_pressed(wr->kb_keys, SC_KEY_F), key_ups[SC_KEY_F]);
    /* the second port's keyboard is now K(6); the first port's is as it was */
    CHECK(!pad_b(1) && !pad_b(2), "a port still reads the key that went with the keyboard");
    key(K(1), SC_KEY_F, false);
    key(K(6), SC_KEY_B, false);
    winraw_poll(wr);
-   CHECK(!wr->kb_keys[SC_KEY_B] && !port_key(1, RETROK_b),
+   CHECK(!winraw_kb_own_pressed(wr->kb_keys, SC_KEY_B) && !port_key(1, RETROK_b),
          "the renumbered keyboard released its key");
    printf("   ok   a key held on a keyboard when it is unplugged is let go, with a key-up, unless another keyboard holds it\n");
 
@@ -852,7 +852,7 @@ int main(void)
    CHECK(pad_b(0), "let go on one part and held on the other: the port given the keyboard read it up");
    key(K(20), SC_KEY_A, false);
    winraw_poll(wr);
-   CHECK(!pad_b(0) && !wr->kb_keys[SC_KEY_A], "let go on both parts: still down");
+   CHECK(!pad_b(0) && !winraw_kb_own_pressed(wr->kb_keys, SC_KEY_A), "let go on both parts: still down");
    /* the mouse's keys: no listed keyboard's, and still every keyboard's */
    key(K(40), SC_KEY_A, true);
    winraw_poll(wr);
@@ -985,7 +985,7 @@ int main(void)
       stub_settings.bools.input_keyboard_background = false;
       winraw_poll(wr); /* the setting is taken at the end of a poll */
       winraw_poll(wr);
-      CHECK(!wr->kb_keys[SC_KEY_A],
+      CHECK(!winraw_kb_own_pressed(wr->kb_keys, SC_KEY_A),
             "turning the setting off with another window active left a key held");
       retro_atomic_store_release_int(&winraw_focus_flag, 1);
       winraw_poll(wr);
@@ -1011,7 +1011,7 @@ int main(void)
       winraw_keyboards_list(wr, raw, ARRAY_SIZE(raw));
       CHECK(wr->kb_cnt == ARRAY_SIZE(raw) && wr->kb_row[0] == row
             && !winraw_kb_own_pressed(wr->kb_down[row], SC_KEY_A)
-            && !wr->kb_keys[SC_KEY_A], "replacement inherited a held key");
+            && !winraw_kb_own_pressed(wr->kb_keys, SC_KEY_A), "replacement inherited a held key");
    }
 
    /* Keep all the mouse handles, but format only the pins the
