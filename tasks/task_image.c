@@ -453,9 +453,13 @@ int task_image_png_probe(retro_task_t *task)
 
 typedef struct
 {
-   const char *path;
+   /* The worker consumes the path before publishing its result. */
+   union
+   {
+      const char *path;
+      struct texture_image *img;
+   } data;
    void *ud;
-   struct texture_image *img;
    int png_probe;
 } task_image_set_item_t;
 
@@ -470,7 +474,7 @@ typedef struct
    uint8_t flags;
 } task_image_set_t;
 
-/* The zeroed items immediately follow the header in the same allocation. */
+/* The items immediately follow the header in the same allocation. */
 static INLINE task_image_set_item_t *task_image_set_items(task_image_set_t *set)
 {
    return (task_image_set_item_t*)(set + 1);
@@ -490,18 +494,20 @@ static void task_image_set_one(unsigned i, void *ud)
    retro_task_t          *task = (retro_task_t*)ud;
    task_image_set_t      *set  = (task_image_set_t*)task->state;
    task_image_set_item_t *item = task_image_set_items(set) + i;
-   enum image_type_enum type   = image_texture_get_type(item->path);
+   const char *path            = item->data.path;
+   enum image_type_enum type   = image_texture_get_type(path);
    struct data_transfer *dt;
    task_image_art_t art;
    const uint8_t *ptr;
    size_t len = 0;
    bool kept  = false;
-   bool artwork = type == IMAGE_TYPE_NONE && task_image_art_path(item->path);
+   bool artwork = type == IMAGE_TYPE_NONE && task_image_art_path(path);
 
+   item->data.img  = NULL;
    item->png_probe = -1;
    if (     (type == IMAGE_TYPE_NONE && !artwork)
          || task_image_set_cancelled(task)
-         || !(dt = task_image_transfer_open(item->path)))
+         || !(dt = task_image_transfer_open(path)))
       return;
    if (artwork)
    {
@@ -538,18 +544,18 @@ static void task_image_set_one(unsigned i, void *ud)
       ptr = data_transfer_ptr(dt, &len);
    }
    if (     (artwork || data_transfer_complete(dt)) && ptr && len
-         && (item->img = (struct texture_image*)malloc(sizeof(*item->img))))
+         && (item->data.img = (struct texture_image*)malloc(sizeof(*item->data.img))))
    {
-      if (image_texture_load_buffer_sink_probe(dt, &kept, item->img,
+      if (image_texture_load_buffer_sink_probe(dt, &kept, item->data.img,
                type, ptr, len, &set->req, task_image_set_cancelled,
                task, &item->png_probe, set->downscale_cap,
                &image_texture_downscale_sink))
-         image_texture_scale(item->img,
+         image_texture_scale(item->data.img,
                set->upscale_threshold, set->downscale_cap);
       else
       {
-         free(item->img);
-         item->img = NULL;
+         free(item->data.img);
+         item->data.img = NULL;
       }
    }
    if (artwork)
@@ -575,6 +581,9 @@ static void task_image_set_handler(retro_task_t *task)
    set->req.jpeg_thumbnail = true;
    image_texture_set_run_ex(set->n, task_image_set_one, task,
          data_transfer_pool_flush);
+   /* All indices have run and joined, including cancelled items.
+    * Until then cleanup must never interpret a path as an image. */
+   set->flags |= IMAGE_FLAG_IS_FINISHED;
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
@@ -592,7 +601,10 @@ static void task_image_set_done(retro_task_t *task, void *task_data,
    for (i = 0; i < set->n; i++)
    {
       task_image_set_item_t *item = task_image_set_items(set) + i;
-      set->cb(item->img, item->png_probe, item->ud);
+      if (set->flags & IMAGE_FLAG_IS_FINISHED)
+         set->cb(item->data.img, item->png_probe, item->ud);
+      else
+         set->cb(NULL, 0, item->ud);
    }
    /* Every image now belongs to its callback. Cleanup only needs
     * to walk the items when retirement skipped delivery. */
@@ -602,13 +614,14 @@ static void task_image_set_done(retro_task_t *task, void *task_data,
 static void task_image_set_free(task_image_set_t *set)
 {
    unsigned i;
-   for (i = 0; i < set->n; i++)
+   unsigned n = (set->flags & IMAGE_FLAG_IS_FINISHED) ? set->n : 0;
+   for (i = 0; i < n; i++)
    {
       task_image_set_item_t *item = task_image_set_items(set) + i;
-      if (item->img)
+      if (item->data.img)
       {
-         image_texture_free(item->img);
-         free(item->img);
+         image_texture_free(item->data.img);
+         free(item->data.img);
       }
    }
    free(set);
@@ -647,7 +660,7 @@ bool task_push_image_load_set(const char *const *paths,
             return false;
          bytes += len + 1;
       }
-   if (!(set = (task_image_set_t*)calloc(1, bytes)))
+   if (!(set = (task_image_set_t*)malloc(bytes)))
       return false;
    set->n = n;
    if (!borrow)
@@ -656,14 +669,14 @@ bool task_push_image_load_set(const char *const *paths,
    {
       task_image_set_item_t *item = task_image_set_items(set) + i;
       const char *path = paths[i] ? paths[i] : "";
-      item->path = path;
       if (dst)
       {
          size_t len = strlen(path) + 1;
          memcpy(dst, path, len);
-         item->path = dst;
+         path = dst;
          dst += len;
       }
+      item->data.path = path;
       item->ud = item_uds ? item_uds[i] : NULL;
    }
    set->cb                = cb;
