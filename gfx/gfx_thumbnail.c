@@ -2331,30 +2331,11 @@ void gfx_thumbnail_request(
    else if (network_on_demand_thumbnails)
    {
       enum playlist_thumbnail_name_flags curr_flag;
-      static char last_img_name[PATH_MAX_LENGTH] = {0};
-      bool playlist_use_filename                 = config_get_ptr()->bools.playlist_use_filename;
-      if (!playlist)
-         goto end;
-      /* Only trigger a thumbnail download if image
-       * name has changed since the last call of
-       * gfx_thumbnail_request()
-       * > Allows gfx_thumbnail_request() to be used
-       *   for successive right/left thumbnail requests
-       *   with minimal duplication of effort
-       *   (i.e. task_push_pl_entry_thumbnail_download()
-       *   will automatically cancel if a download for the
-       *   existing playlist entry is pending, but the
-       *   checks required for this involve significant
-       *   overheads. We can avoid this entirely with
-       *   a simple string comparison) */
-      if (*path_data->content_img)
-         if (string_is_equal(path_data->content_img, last_img_name))
-            goto end;
-
-      strlcpy(last_img_name, path_data->content_img, sizeof(last_img_name));
-
-      /* Get system name */
-      if (!*path_data->system)
+      bool playlist_use_filename = config_get_ptr()->bools.playlist_use_filename;
+      /* The task finder coalesces pending requests by playlist and row.
+       * Remembering a bare filename here also suppressed unrelated systems
+       * and retries after a server pause. */
+      if (!playlist || !*path_data->system)
          goto end;
 
       /* Since task_push_pl_entry_download will shift the flag, do not attempt if it is already

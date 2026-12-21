@@ -474,6 +474,10 @@ static void lane_automatic(void)
    strlcpy(pd.content_img, "Test.png", sizeof(pd.content_img));
    pl_thumb_result(&handle, 404, now);
    CHECK(pl_thumb_uncached(&handle, now) == (1u << 3), "404 affected another type");
+   pd.system[0] = 'B';
+   CHECK(pl_thumb_uncached(&handle, now) == handle.requested_types,
+         "same filename on another system suppressed");
+   pd.system[0] = 'A';
    CHECK(pl_thumb_uncached(&handle, now + PL_THUMB_DAY_US) == handle.requested_types,
          "cached miss did not expire");
    pl_thumb_result(&handle, 200, now);
