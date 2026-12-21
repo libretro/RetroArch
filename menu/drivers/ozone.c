@@ -14037,6 +14037,10 @@ static void ozone_render(void *data,
          ozone->flags &= ~(OZONE_FLAG_WANT_THUMBNAIL_BAR | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE);
          ozone->flags2 &= ~OZONE_FLAG2_SELECTION_CORE_IS_VIEWER;
       }
+      /* HTTP rows skip ozone_update_thumbnail_image(). Recompute the
+       * list geometry when returning to or leaving a live preview. */
+      if (ozone->show_thumbnail_bar != ozone_thumbnail_bar_wanted(ozone))
+         ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
    }
 
    if (!menu_media_controls_settings_active(&ozone->media)
