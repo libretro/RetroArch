@@ -4588,6 +4588,9 @@ static struct config_uint_setting *populate_settings_uint_into(
    if (!tmp)
       return NULL;
 
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+   SETTING_UINT("network_content_cache_size",    &settings->uints.network_content_cache_size, true, DEFAULT_NETWORK_CONTENT_CACHE_SIZE, false);
+#endif
 #ifdef HAVE_NFSCLIENT
    SETTING_UINT("nfs_timeout",                   &settings->uints.nfs_timeout, true, DEFAULT_NFS_TIMEOUT, false);
    SETTING_UINT("nfs_num_contexts",              &settings->uints.nfs_num_contexts, true, DEFAULT_NFS_NUM_CONTEXTS, false);
