@@ -1912,21 +1912,24 @@ bool companion_core_shader_preset_load(companion_core_t *core,
 bool companion_core_playlist_is_hidden(companion_core_t *core, const char *path)
 {
    settings_t *settings = config_get_ptr();
-   struct string_list *list;
+   const char *entry = settings->arrays.desktop_menu_hidden_playlists;
    const char *name;
-   size_t i;
-   bool found = false;
+   size_t name_len;
    (void)core;
-   if (string_is_empty(path)
-         || string_is_empty(settings->arrays.desktop_menu_hidden_playlists))
+   if (string_is_empty(path) || !*entry)
       return false;
-   name = path_basename(path);
-   if (!(list = string_split(settings->arrays.desktop_menu_hidden_playlists, ",")))
-      return false;
-   for (i = 0; i < list->size && !found; i++)
-      found = string_is_equal(list->elems[i].data, name);
-   string_list_free(list);
-   return found;
+   name     = path_basename(path);
+   name_len = strlen(name);
+   while (*entry)
+   {
+      size_t len = strcspn(entry, ",");
+      if (len && len == name_len && !memcmp(entry, name, len))
+         return true;
+      entry += len;
+      if (*entry)
+         entry++;
+   }
+   return false;
 }
 
 void companion_core_playlist_set_hidden(companion_core_t *core,
