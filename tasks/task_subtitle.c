@@ -669,8 +669,14 @@ static int subtitle_tx3g_text(struct subtitle_mp4 *mp4, size_t offset,
    }
    else used = n;
    if (used > 65536) return -1;
-   n = used; used = 0;
-   for (i = 0; i < n; i++)
+   n = used;
+   used = 0;
+   if (n > 16)
+   {
+      const char *cr = (const char*)memchr(out, '\r', n);
+      used = cr ? (size_t)(cr - out) : n;
+   }
+   for (i = used; i < n; i++)
    {
       if (out[i] == '\r')
       {
