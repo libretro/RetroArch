@@ -10429,7 +10429,7 @@ bool menu_path_clipboard_shortcut(bool paste)
    return true;
 }
 
-static struct item_file *menu_load_content_row(size_t i)
+static struct item_file *menu_content_target(size_t i, enum msg_hash_enums target)
 {
    struct menu_state *menu = &menu_driver_state;
    file_list_t *list;
@@ -10441,8 +10441,12 @@ static struct item_file *menu_load_content_row(size_t i)
    if (!list || i >= list->size)
       return NULL;
    cbs = (menu_file_list_cbs_t*)list->list[i].actiondata;
-   return cbs && cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST
-         ? &list->list[i] : NULL;
+   return cbs && cbs->enum_idx == target ? &list->list[i] : NULL;
+}
+
+static struct item_file *menu_load_content_row(size_t i)
+{
+   return menu_content_target(i, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
 }
 
 static struct item_file *menu_selected_load_content(void)
@@ -10691,6 +10695,16 @@ bool menu_driver_paste_load_content(void)
       free(file);
       return true;
    }
+#ifdef HAVE_NETWORKING
+   idx = menu_driver_state.selection_ptr;
+   if (!viewer && menu_content_target(idx, MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
+   {
+      if (menu_driver_read_clipboard_path(path) && menu_content_url(path, strlen(path))
+            && menu_content_target(idx, MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
+         menu_request_content_url(path, false, idx);
+      return true;
+   }
+#endif
    if (!viewer && !menu_selected_load_content())
       return false;
    {
@@ -17569,6 +17583,7 @@ static VIDEO_NOINLINE void menu_driver_frame_work(struct menu_state *menu_st,
 struct menu_http_directory
 {
    menu_search_terms_t search;
+   bool download;
    char html[1];
 };
 
@@ -17706,6 +17721,33 @@ static void menu_http_movie_deinit(void)
    menu_cached_movie = NULL;
 }
 
+static bool menu_http_download_page(const struct item_file *page)
+{
+   const menu_file_list_cbs_t *cbs = page ? (const menu_file_list_cbs_t*)page->actiondata : NULL;
+   const struct menu_http_directory *index = cbs ? (const struct menu_http_directory*)cbs->data.search : NULL;
+   return index && index->download;
+}
+
+static void menu_http_save_content(const char *url, const char *href)
+{
+   const char *dir = config_get_ptr()->paths.directory_core_assets;
+   char name[PATH_MAX_LENGTH], dst[PATH_MAX_LENGTH];
+   const char *msg = msg_hash_to_str(MSG_DOWNLOAD_FAILED);
+   int len = net_http_urldecode(name, sizeof(name), href);
+   /* Only a single decoded filename may be joined to Downloads. */
+   if (len > 0 && (size_t)len == strlen(name) && !strpbrk(name, "/\\:")
+         && !string_is_equal(name, ".") && !string_is_equal(name, "..")
+         && *dir && strlen(dir) + len + 2 <= sizeof(dst)
+         && (path_is_directory(dir) || path_mkdir(dir)))
+   {
+      fill_pathname_join(dst, dir, name, sizeof(dst));
+      if (task_push_http_download_file(url, dst, false, name, NULL, NULL))
+         return;
+   }
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+}
+
 static int menu_http_entry_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
@@ -17713,6 +17755,11 @@ static int menu_http_entry_open(const char *path, const char *label,
    char url[PATH_MAX_LENGTH];
    if (!page || net_http_url_join(url, sizeof(url), page->path, label) < 0)
       return -1;
+   if (menu_http_download_page(page) && type != FILE_TYPE_DIRECTORY)
+   {
+      menu_http_save_content(url, label);
+      return 0;
+   }
    if (type == FILE_TYPE_MOVIE && menu_driver_media_can_open(path))
    {
       return menu_http_movie_open(url, path, idx, false);
@@ -17789,7 +17836,7 @@ unsigned menu_http_directory_rows(file_list_t *list)
    return count;
 }
 
-static bool menu_open_http_directory(const char *url, const char *data, size_t len)
+static bool menu_open_http_directory(const char *url, const char *data, size_t len, bool download)
 {
    struct menu_http_directory *index;
    struct item_file *page;
@@ -17801,6 +17848,7 @@ static bool menu_open_http_directory(const char *url, const char *data, size_t l
    index = (struct menu_http_directory*)calloc(1, sizeof(*index) + len);
    if (!index)
       return false;
+   index->download = download;
    memcpy(index->html, data, len);
    if (!compat_strcasestr(index->html, "<title>Index of ")
          && !compat_strcasestr(index->html, "<h1>Index of "))
@@ -17823,6 +17871,7 @@ failure:
 static void menu_url_result(retro_task_t *task, void *task_data,
       void *userdata, const char *error)
 {
+   bool download = false;
    struct menu_state *menu = &menu_driver_state;
    http_transfer_data_t *response = (http_transfer_data_t*)task_data;
    struct texture_image image = {0};
@@ -17848,11 +17897,14 @@ static void menu_url_result(retro_task_t *task, void *task_data,
       {
          struct item_file *page = menu_http_directory_page();
          char expected[PATH_MAX_LENGTH];
+         download = menu_http_download_page(page);
          if (!page || net_http_url_join(expected, sizeof(expected), page->path,
                   list->list[menu_content_download_row].label) < 0
                || !string_is_equal(expected, (const char*)userdata))
             return;
       }
+      else if (cbs->enum_idx == MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS)
+         download = true;
       else if (cbs->enum_idx != MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
          return;
    }
@@ -17874,9 +17926,9 @@ static void menu_url_result(retro_task_t *task, void *task_data,
    {
       enum image_type_enum type = menu_drop_image_type(response->data, response->len);
       if (type == IMAGE_TYPE_NONE && !menu_content_download_viewer
-            && menu_open_http_directory((const char*)userdata, response->data, response->len))
+            && menu_open_http_directory((const char*)userdata, response->data, response->len, download))
          return;
-      if (type != IMAGE_TYPE_NONE)
+      if (!download && type != IMAGE_TYPE_NONE)
          image_texture_load_buffer_request(&image, type, response->data,
                response->len, &request, NULL, NULL);
    }
@@ -17897,7 +17949,8 @@ static void menu_request_content_url(const char *url, bool viewer, size_t row)
    size_t n = strcspn(url, "?#");
    char *copy;
    retro_task_t *task;
-   if (!viewer && n < sizeof(name))
+   if (!viewer && n < sizeof(name)
+         && !menu_content_target(row, MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
    {
       memcpy(name, url, n);
       name[n] = 0;
@@ -17977,7 +18030,8 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
             menu_entry_drop(menu->selection_ptr, &drop->files);
          else
 #endif
-         if (menu_selected_load_content())
+         if (menu_selected_load_content() || menu_content_target(menu->selection_ptr,
+                  MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
             menu_request_content_url(drop->files.elems[0].data, false, menu->selection_ptr);
          return;
       }
@@ -17994,7 +18048,8 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
    for (row.index = 0; list && row.index < list->size; row.index++)
    {
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[row.index].actiondata;
-      if (!cbs || !cbs->action_drop)
+      if (!cbs || (!cbs->action_drop && !(drop->url
+               && cbs->enum_idx == MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS)))
          continue;
       row.node = list->list[row.index].userdata;
       if (menu->driver_ctx->environ_cb(MENU_ENVIRON_DROP_HIT_ENTRY, &row, menu->userdata) == 0)
@@ -18022,7 +18077,8 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
                menu_entry_drop(row.index, &drop->files);
             else
 #endif
-            if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
+            if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST
+                  || cbs->enum_idx == MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS)
                menu_request_content_url(drop->files.elems[0].data, false, row.index);
             return;
          }
