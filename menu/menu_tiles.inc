@@ -79,6 +79,7 @@ static unsigned tiles_new_touch_dims;
 static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
 static float tiles_pinch_span;
+static bool tiles_wait_for_lift;
 static int tiles_pinch_target = -1;
 static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled, tiles_drag_active, tiles_file_armed;
@@ -1031,7 +1032,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
       tiles_pinch_span = 0;
       return;
    }
-   if (tiles_pinch_span < 0)
+   if (tiles_wait_for_lift || tiles_pinch_span < 0)
       return;
    tiles_flick.distance = 0;
    /* The first contact may have left its original control. Consume
@@ -2297,6 +2298,14 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    bool search_button, keep_header_press, remote;
    tiles_pinch_target = -1;
    tiles_new_touch_dims = 0;
+   /* The pair detector resets when either finger lifts. After rotation
+    * keep ignoring replacement contacts until the old touch ends. */
+   if (!st->input_state.select_inhibit &&
+         !(st->input_state.pointer.flags & MENU_INP_PTR_FLG_PRESSED))
+      tiles_wait_for_lift = false;
+   else if (tiles.grid && tiles.dims != dims && !new_touch_dims &&
+         st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
+      tiles_wait_for_lift = true;
    blocked = blocked || fullscreen;
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {

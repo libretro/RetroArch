@@ -1649,7 +1649,22 @@ static void lane_tiles(const char *driver, const char *fixture)
    tiles_resize(VIDEO_SCALE_PACK(960, 720));
    frames(3);
    tiles_pair(-24000, 0, 24000, 0);
+   /* One finger stays on the screen through rotation. Replacing the
+    * other must not revive the canceled pinch. */
+   held.second = false;
+   frames(3);
+   tiles_pair(-24000, 0, 24000, 0);
+   tiles_pair(-24000, 0, -4000, 0);
    tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD,
+         "replacing one finger revived a rotated pinch");
+   /* With both fingers released, a fresh pinch works normally. */
+   tiles_pair(-5000, -19000, 5000, -19000);
+   tiles_pair(-16000, -19000, 16000, -19000);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_LARGE,
+         "fresh pinch blocked after rotation");
+   settings->uints.menu_file_browser_tile_density = MENU_TILE_DENSITY_STANDARD;
    tiles_resize(VIDEO_SCALE_PACK(720, 960));
    frames(3);
    CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
