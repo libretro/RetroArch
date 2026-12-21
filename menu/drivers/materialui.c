@@ -3252,6 +3252,8 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
    enum { scale = 8, size = 24 * scale };
    unsigned icon, i;
    float coord[size];
+   uint32_t *pixels = NULL;
+   bool threaded = video_driver_thread_wrapper_active();
    for (i = 0; i < size; i++)
       coord[i] = (i + 0.5f) / scale;
    for (icon = 0; icon < MUI_BROWSER_ICON_COUNT; icon++)
@@ -3265,11 +3267,12 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
             || icon >= MUI_MEDIA_CAPTIONS;
 #endif
       unsigned x, y;
+      gfx_surface_t *surface;
       struct texture_image img = {0};
       img.width = img.height = size;
-      img.pixels = (uint32_t*)malloc(size * size * sizeof(uint32_t));
-      if (!img.pixels)
+      if (!pixels && !(pixels = (uint32_t*)malloc(size * size * sizeof(*pixels))))
          return;
+      img.pixels = pixels;
       for (y = 0; y < (unsigned)(mirror ? size / 2 : size); y++)
          for (x = 0; x < size; x++)
          {
@@ -3347,10 +3350,19 @@ static void materialui_init_browser_icons(materialui_handle_t *mui)
             if (mirror)
                img.pixels[(size - 1 - y) * size + x] = img.pixels[y * size + x];
          }
-      if (!gfx_surface_take_image(gfx_surface_still(&mui->textures.browser_icons[icon],
-               gfx_display_texture_filter()), &img))
-         image_texture_free(&img);
+      surface = gfx_surface_still(&mui->textures.browser_icons[icon],
+            gfx_display_texture_filter());
+      if (!threaded && surface && !surface->inflight)
+         gfx_surface_submit_image_now_borrowed(surface, &img);
+      else
+      {
+         /* A queued upload or replacement needs its own pixels. */
+         if (!gfx_surface_take_image(surface, &img))
+            image_texture_free(&img);
+         pixels = NULL;
+      }
    }
+   free(pixels);
 }
 
 /* Borrow only within the current viewport. Keep the historical zero
