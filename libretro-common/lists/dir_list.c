@@ -114,14 +114,13 @@ static bool dir_list_extension_tail(const char *s)
    return true;
 }
 
-static int qstrcmp_plain_noext(const void *a_, const void *b_)
+int dir_list_compare_paths(const char *x, const char *y, bool ignore_ext)
 {
-   const struct string_list_elem *a = (const struct string_list_elem*)a_;
-   const struct string_list_elem *b = (const struct string_list_elem*)b_;
-   const char *x = a->data;
-   const char *y = b->data;
    size_t i = 0, start = 0;
    int rv;
+
+   if (!ignore_ext)
+      return dir_list_casecmp(x, y, (size_t)-1);
 
    /* A mismatch before the first dot in a component decides the
     * order immediately. Otherwise the last shared dot might end
@@ -166,6 +165,13 @@ static int qstrcmp_plain_noext(const void *a_, const void *b_)
    if (*y == '.' && dir_list_extension_tail(y + 1))
       return *x ? 1 : 0;
    return tolower((unsigned char)*x) - tolower((unsigned char)*y);
+}
+
+static int qstrcmp_plain_noext(const void *a_, const void *b_)
+{
+   const struct string_list_elem *a = (const struct string_list_elem*)a_;
+   const struct string_list_elem *b = (const struct string_list_elem*)b_;
+   return dir_list_compare_paths(a->data, b->data, true);
 }
 
 static int qstrcmp_dir(const void *a_, const void *b_)

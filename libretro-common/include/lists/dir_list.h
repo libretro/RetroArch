@@ -197,8 +197,10 @@ bool dir_list_initialize(struct string_list *list,
  * signature over struct string_list_elem). */
 typedef int (*dir_list_sort_cmp_t)(const void *a, const void *b);
 
-/* Compare two string_list_elem names case-insensitively, including
- * extensions and ignoring file types. */
+/* Compare borrowed paths in directory-list order. */
+int dir_list_compare_paths(const char *a, const char *b, bool ignore_ext);
+
+/* Compare two string_list_elem names including their extensions. */
 int dir_list_compare_name(const void *a, const void *b);
 
 /**

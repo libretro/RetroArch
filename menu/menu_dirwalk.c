@@ -357,7 +357,7 @@ static bool menu_dirwalk_prefix(struct menu_dirwalk_names *names,
 static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
 {
    struct menu_dirwalk_names *names = (struct menu_dirwalk_names*)ctx;
-   struct string_list_elem *row;
+   struct menu_dirwalk_name *row;
    size_t len = strlen(path);
    size_t off = names->prefix_len;
    char *stored;
@@ -394,23 +394,42 @@ static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
       size_t cap = names->capacity ? names->capacity * 2 : 32;
       if (cap <= names->capacity || cap > (size_t)-1 / sizeof(*row))
          return false;
-      if (!(row = (struct string_list_elem*)realloc(names->rows,
+      if (!(row = (struct menu_dirwalk_name*)realloc(names->rows,
                   cap * sizeof(*row))))
          return false;
       names->rows     = row;
       names->capacity = cap;
    }
    row = &names->rows[names->size];
-   row->attr.i   = type;
+   row->type   = type;
    if (!(stored = file_list_strings_alloc(names->strings, off + len + 1)))
       return false;
    if (off)
       memcpy(stored, names->prefix, off);
-   row->userdata = off ? stored : NULL;
-   row->data     = stored + off;
-   memcpy(row->data, path, len + 1);
+   row->prefix_len = (unsigned)off;
+   row->name     = stored + off;
+   memcpy(row->name, path, len + 1);
    names->size++;
    return true;
+}
+
+static int menu_dirwalk_compare_rows(const void *x, const void *y, bool ignore_ext)
+{
+   const struct menu_dirwalk_name *a = (const struct menu_dirwalk_name*)x;
+   const struct menu_dirwalk_name *b = (const struct menu_dirwalk_name*)y;
+   if (a->type != b->type)
+      return b->type - a->type;
+   return dir_list_compare_paths(a->name, b->name, ignore_ext);
+}
+
+static int menu_dirwalk_compare_names(const void *x, const void *y)
+{
+   return menu_dirwalk_compare_rows(x, y, false);
+}
+
+static int menu_dirwalk_compare_stems(const void *x, const void *y)
+{
+   return menu_dirwalk_compare_rows(x, y, true);
 }
 
 static void menu_dirwalk_sort_result(struct string_list *list,
@@ -420,7 +439,7 @@ static void menu_dirwalk_sort_result(struct string_list *list,
       menu_dirwalk_sort(list, mode);
    else if (names->size > 1)
       qsort(names->rows, names->size, sizeof(*names->rows),
-            dir_list_sort_cmp(true, mode == MENU_DIRWALK_SORT_IGNORE_EXT));
+            mode == MENU_DIRWALK_SORT_IGNORE_EXT ? menu_dirwalk_compare_stems : menu_dirwalk_compare_names);
 }
 
 static dir_list_iter_t *menu_dirwalk_open(const char *dir, const char *ext,
@@ -442,8 +461,8 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
 {
    unsigned key_mode = state->sort_mode;
    size_t n = state->names ? state->names->size : state->list->size;
-   struct string_list_elem *rows = state->names
-         ? state->names->rows : state->list->elems;
+   void *rows = state->names ? (void*)state->names->rows : (void*)state->list->elems;
+   size_t width = state->names ? sizeof(*state->names->rows) : sizeof(*state->list->elems);
 
    if (!state->cmp || n <= 1)
       return true;   /* nothing to do */
@@ -485,7 +504,7 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
    }
 
    if (!(state->sort = retro_msort_new(rows, n,
-         sizeof(*rows), state->sort_keys
+         width, state->sort_keys
          ? menu_dirwalk_keys_cmp(key_mode) : state->cmp,
          MENU_DIRWALK_SORT_RUN, MENU_DIRWALK_SORT_BATCH)))
    {
@@ -521,13 +540,19 @@ static bool menu_dirwalk_sort_step(menu_dirwalk_task_state_t *state,
          return false;
       state->sort_keyed = true;
    }
-   if (state->iter && state->list && state->list->cap)
+   if (state->names || (state->iter && state->list && state->list->cap))
    {
       void *rows;
       if (!retro_msort_step_take(&state->sort, &rows,
                b ? menu_dirwalk_within_budget : NULL, b))
          return false;
-      if (rows)
+      if (rows && state->names)
+      {
+         free(state->names->rows);
+         state->names->rows = (struct menu_dirwalk_name*)rows;
+         state->names->capacity = state->names->size;
+      }
+      else if (rows)
       {
          free(state->list->elems);
          state->list->elems = (struct string_list_elem*)rows;
@@ -869,7 +894,9 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
 #endif
    state->names      = names;
    state->list       = list;
-   state->cmp        = menu_dirwalk_cmp(sort_mode);
+   state->cmp        = names ? (sort_mode == MENU_DIRWALK_SORT_IGNORE_EXT
+         ? menu_dirwalk_compare_stems : menu_dirwalk_compare_names)
+         : menu_dirwalk_cmp(sort_mode);
    state->sort_mode  = sort_mode;
    state->tag        = tag;
    state->generation = dirwalk_st.generation;

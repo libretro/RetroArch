@@ -101,14 +101,24 @@ enum menu_dirwalk_sort
  * destination takes the name store on DONE and frees the rows array.
  * Pass the string store of a cleared menu list for reuse. */
 struct file_list_strings;
+struct menu_dirwalk_name
+{
+   char *name;
+   unsigned prefix_len;
+   int type;
+};
+
+static INLINE char *menu_dirwalk_full_path(const struct menu_dirwalk_name *row)
+{
+   return row->prefix_len ? row->name - row->prefix_len : NULL;
+}
+
 struct menu_dirwalk_names
 {
-   struct string_list_elem *rows;
+   struct menu_dirwalk_name *rows;
    size_t size;
    size_t capacity;
    struct file_list_strings *strings;
-   /* Rows sort by basename (data). When an action needs the whole
-    * path, userdata points to the start of the same string. */
    const char *prefix;
    size_t prefix_len;
    bool playlists;

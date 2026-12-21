@@ -8382,7 +8382,7 @@ static unsigned menu_displaylist_parse_playlists(
       /* List any custom explore views above playlists */
       for (i = 0; i < names.size; i++)
       {
-         const char *path = (const char*)names.rows[i].userdata;
+         const char *path = menu_dirwalk_full_path(&names.rows[i]);
          const char *fname;
          const char *dot;
          char *title;
@@ -8390,13 +8390,13 @@ static unsigned menu_displaylist_parse_playlists(
          bool added;
          if (!path)
             continue;
-         dot = strrchr(names.rows[i].data, '.');
+         dot = strrchr(names.rows[i].name, '.');
          if (!dot || !string_is_equal_noncase(dot + 1, "lvw"))
             continue;
 
          /* An archive delimiter can also occur in the directory. */
          fname = path_get_archive_delim(path);
-         fname = fname ? fname + 1 : names.rows[i].data;
+         fname = fname ? fname + 1 : names.rows[i].name;
          len = (size_t)(dot - fname);
          if (len >= sizeof(lbl) - _len)
             len = sizeof(lbl) - _len - 1;
@@ -8430,10 +8430,10 @@ static unsigned menu_displaylist_parse_playlists(
 
    for (i = 0; i < names.size; i++)
    {
-      char *row = horizontal ? names.rows[i].data
-            : (char*)names.rows[i].userdata;
+      char *row = horizontal ? names.rows[i].name
+            : menu_dirwalk_full_path(&names.rows[i]);
       if (type_default == FILE_TYPE_DIRECTORY
-            || !menu_playlist_file(names.rows[i].data, NULL, false))
+            || !menu_playlist_file(names.rows[i].name, NULL, false))
          continue;
 
       if (menu_entries_append_owned(info_list, row, "",
@@ -8551,7 +8551,6 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    char buf[PATH_MAX_LENGTH];
    struct menu_dirwalk_names cores = {0};
    struct string_list *str_list = NULL;
-   struct string_list_elem *rows;
    unsigned count               = 0;
    const char *path             = info->path;
    bool walk_pending            = false;
@@ -8628,7 +8627,6 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    if (string_is_equal(info->label, MENU_ENUM_LABEL_CORE_LIST_STR))
       info->flags |= MD_FLAG_DOWNLOAD_CORE;
 
-   rows      = str_list ? str_list->elems : cores.rows;
    list_size = str_list ? str_list->size : cores.size;
    if (str_list && list_size)
       file_list_set_strings(info->list, list_size * 64);
@@ -8641,7 +8639,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       enum msg_hash_enums enum_idx  = MSG_UNKNOWN;
       enum msg_file_type file_type  = FILE_TYPE_NONE;
 
-      switch (rows[i].attr.i)
+      switch (str_list ? str_list->elems[i].attr.i : cores.rows[i].type)
       {
          case RARCH_DIRECTORY:
             file_type = FILE_TYPE_DIRECTORY;
@@ -8662,7 +8660,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       }
 
       /* Need to preserve slash first time. */
-      path    = rows[i].data;
+      path    = str_list ? str_list->elems[i].data : cores.rows[i].name;
 
       if (str_list && path && *path)
          path = path_basename_nocompression(path);
@@ -8697,7 +8695,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       /* The completed walk's nonempty names already belong to this list.
        * UWP package paths and empty names still use the copying API. */
       if (!(cores.strings && path && *path
-               ? menu_entries_append_owned(info->list, rows[i].data, "",
+               ? menu_entries_append_owned(info->list, cores.rows[i].name, "",
                      enum_idx, file_type, 0, 0, NULL)
                : menu_entries_append(info->list, path, "",
                      enum_idx, file_type, 0, 0, NULL)))
@@ -8770,9 +8768,9 @@ static unsigned menu_displaylist_parse_playlist_files(file_list_t *list,
    {
       size_t stem;
       char *display = NULL;
-      char *full = (char*)names.rows[i].userdata;
+      char *full = menu_dirwalk_full_path(&names.rows[i]);
       const char *label;
-      const char *file = menu_playlist_file(names.rows[i].data,
+      const char *file = menu_playlist_file(names.rows[i].name,
             &stem, thumbnails);
       if (!file)
          continue;

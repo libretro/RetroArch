@@ -723,12 +723,12 @@ static bool check_core_rows(const char *dir)
       ok = cores.size == ref->size && list.strings == cores.strings;
       for (i = 0; ok && i < cores.size; i++)
       {
-         struct string_list_elem *row = &cores.rows[i];
-         ok = row->attr.i == ref->elems[i].attr.i
-               && !strcmp(row->data, path_basename_nocompression(ref->elems[i].data))
-               && file_list_strings_has(list.strings, row->data)
-               && file_list_append_owned(&list, row->data, "", 0, 0, i)
-               && list.list[i].path == row->data;
+         struct menu_dirwalk_name *row = &cores.rows[i];
+         ok = row->type == ref->elems[i].attr.i
+               && !strcmp(row->name, path_basename_nocompression(ref->elems[i].data))
+               && file_list_strings_has(list.strings, row->name)
+               && file_list_append_owned(&list, row->name, "", 0, 0, i)
+               && list.list[i].path == row->name;
       }
       free(cores.rows);
       if (!ok)
@@ -765,8 +765,8 @@ static bool check_core_rows(const char *dir)
       ok = status == MENU_DIRWALK_DONE && files.size == ref->size;
       for (i = 0; ok && i < files.size; i++)
       {
-         const char *name = files.rows[i].data;
-         char *full = (char*)files.rows[i].userdata;
+         const char *name = files.rows[i].name;
+         char *full = menu_dirwalk_full_path(&files.rows[i]);
          const char *label = pass ? full : name;
          const char *dot = strrchr(name, '.');
          ok = !strcmp(name, path_basename_nocompression(ref->elems[i].data))
@@ -839,17 +839,17 @@ static bool check_playlist_rows(const char *root)
       if (!view && strcmp(ext, "LPL"))
          continue;
       if (n >= menu.size || n >= tabs.size
-            || strcmp(menu.rows[n].data, file) || strcmp(tabs.rows[n].data, file)
-            || !menu.rows[n].userdata || strcmp((const char*)menu.rows[n].userdata, full)
-            || !file_list_strings_has(regular.strings, menu.rows[n].data)
-            || !file_list_strings_has(horizontal.strings, tabs.rows[n].data))
+            || strcmp(menu.rows[n].name, file) || strcmp(tabs.rows[n].name, file)
+            || !menu_dirwalk_full_path(&menu.rows[n]) || strcmp(menu_dirwalk_full_path(&menu.rows[n]), full)
+            || !file_list_strings_has(regular.strings, menu.rows[n].name)
+            || !file_list_strings_has(horizontal.strings, tabs.rows[n].name))
          goto done;
       if (view)
       {
-         if (!tabs.rows[n].userdata || strcmp((const char*)tabs.rows[n].userdata, full))
+         if (!menu_dirwalk_full_path(&tabs.rows[n]) || strcmp(menu_dirwalk_full_path(&tabs.rows[n]), full))
             goto done;
       }
-      else if (tabs.rows[n].userdata)
+      else if (menu_dirwalk_full_path(&tabs.rows[n]))
          goto done;
       n++;
    }
