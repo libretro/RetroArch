@@ -611,7 +611,6 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
     * snapshot the job took at init; the main thread sees none of it
     * until the job's callback moves it over. */
    struct dinput_enum_job *job    = (struct dinput_enum_job*)p;
-   bool is_xinput_pad;
    LPDIRECTINPUTDEVICE8 dev       = NULL;
    struct dinput_joypad_data *pad = NULL;
    unsigned idx;
@@ -619,11 +618,24 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
    if (retro_atomic_load_acquire_int(&job->abandoned) || job->cnt == MAX_USERS)
       return DIENUM_STOP;
 
-   while (!job->xinput_connected[job->next_xuser] && job->next_xuser < 3)
-      job->next_xuser++;
-
    idx = job->cnt;
    pad = &job->pads[idx];
+   pad->vid = inst->guidProduct.Data1 & 0xFFFF;
+   pad->pid = inst->guidProduct.Data1 >> 16;
+
+   /* XInput supplies both state and rumble. Only the identity from
+    * DirectInput enumeration is needed for a mapped controller. */
+   if (job->block_xinput && guid_is_xinput_device(job, &inst->guidProduct))
+   {
+      while (job->next_xuser < ARRAY_SIZE(job->xinput_connected)
+            && !job->xinput_connected[job->next_xuser])
+         job->next_xuser++;
+      if (job->next_xuser < ARRAY_SIZE(job->xinput_connected))
+      {
+         job->xuser[idx] = (int)job->next_xuser++;
+         goto enum_iteration_done;
+      }
+   }
 
 #ifdef __cplusplus
    if (FAILED(IDirectInput8_CreateDevice(
@@ -633,19 +645,6 @@ static BOOL CALLBACK enum_joypad_cb_hybrid(
                job->ctx, &inst->guidInstance, &dev, NULL)))
 #endif
       return DIENUM_CONTINUE;
-
-   pad->vid = inst->guidProduct.Data1 & 0xFFFF;
-   pad->pid = inst->guidProduct.Data1 >> 16;
-
-   is_xinput_pad            =    job->block_xinput
-                              && guid_is_xinput_device(job, &inst->guidProduct);
-
-   if (is_xinput_pad)
-   {
-      if (job->next_xuser < 4)
-         job->xuser[idx] = (int)job->next_xuser++;
-      goto enum_iteration_done;
-   }
 
    /* Another program reads it and stands in for it (Steam Input), or
     * a pad already listed, on its other link */
@@ -705,7 +704,7 @@ static void dinput_enum_hybrid_autoconf_flush(void)
    {
       int xuser = g_xinput_pad_indexes[i];
 
-      if (!g_pads[i].joypad)
+      if (xuser < 0 && !g_pads[i].joypad)
          continue;
 
       if (xuser > -1)
