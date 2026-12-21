@@ -374,6 +374,9 @@ static void lane_multiple_files(void)
    release_deposits();
    run_prefetch(paths, 2, 3);
    CHECK(done_called && !done_all_ok, "second transfer was not cancelled");
+   CHECK(progress_last == 100 * (6 + 4) / (6 + 5),
+         "partial second file reported %d percent, expected 90",
+         (int)progress_last);
    CHECK(deposit_count == 1 && deposit_matches(0, 6u * 1024u * 1024u),
          "cancellation lost the completed file or deposited a partial file");
 

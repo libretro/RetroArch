@@ -62,13 +62,12 @@ struct content_prefetch_state
 #ifdef HAVE_COMPRESSION
    file_archive_entry_source_t *src;   /* archive-entry source     */
 #endif
-   size_t item_done;
    content_prefetch_deposit_t deposit;
    content_prefetch_done_t done;
    content_prefetch_progress_t progress_cb;
    void *ud;
    size_t bytes_total;                 /* across items, once opened  */
-   size_t bytes_done;
+   size_t bytes_done;                  /* bytes from prior items   */
    int8_t progress;                    /* last value computed        */
    int8_t reported;                    /* last delivered; pump-thread
                                         * only                       */
@@ -89,14 +88,14 @@ struct content_prefetch_state
  * tick against a large ROM would otherwise report the same number
  * many times over. */
 static void content_prefetch_update_progress(retro_task_t *task,
-      struct content_prefetch_state *st)
+      struct content_prefetch_state *st, size_t done)
 {
    int8_t pct;
 
    if (!st->bytes_total)
       return;
 
-   pct = (int8_t)((st->bytes_done * 100) / st->bytes_total);
+   pct = (int8_t)((done * 100) / st->bytes_total);
 
    if (pct == st->progress)
       return;
@@ -175,7 +174,6 @@ static bool content_prefetch_item_open(struct content_prefetch_state *st)
    const char *path = st->items[st->cursor].path;
    /* Only items before cursor can reach deposit or cleanup. */
    st->items[st->cursor].out = NULL;
-   st->item_done = 0;
 
 #ifdef HAVE_COMPRESSION
    if (path_contains_compressed_file(path))
@@ -216,7 +214,7 @@ static void content_prefetch_handler(retro_task_t *task)
 {
    struct content_prefetch_state *st =
          (struct content_prefetch_state*)task->state;
-   struct content_prefetch_item *it;
+   size_t done;
 
    if ((task_get_flags(task) & RETRO_TASK_FLG_CANCELLED) > 0)
    {
@@ -231,8 +229,6 @@ static void content_prefetch_handler(retro_task_t *task)
       return;
    }
 
-   it = &st->items[st->cursor];
-
    if (!st->dt && !content_prefetch_item_open(st))
    {
       /* The ordinary load covers a skipped or unopened item. */
@@ -242,38 +238,26 @@ static void content_prefetch_handler(retro_task_t *task)
       return;
    }
 
-   data_transfer_iterate(st->dt, CONTENT_PREFETCH_TICK_BYTES);
-
-   {
-      /* Charge the delta rather than the absolute, so the running
-       * total stays right across several items. */
-      size_t avail = data_transfer_avail(st->dt);
-      if (avail > st->item_done)
-      {
-         st->bytes_done += avail - st->item_done;
-         st->item_done   = avail;
-      }
-      content_prefetch_update_progress(task, st);
-   }
+   /* iterate returns the cumulative bytes for this source, including
+    * any partial read on failure. Fold it into the batch just once. */
+   done = st->bytes_done + data_transfer_iterate(st->dt,
+         CONTENT_PREFETCH_TICK_BYTES);
+   content_prefetch_update_progress(task, st, done);
 
    if (data_transfer_failed(st->dt))
       st->all_ok = 0;
    else if (data_transfer_complete(st->dt))
    {
-      size_t len   = 0;
-      uint8_t *out = data_transfer_source_detach(st->dt, &len);
-      st->dt       = NULL;
-      if (out)
-      {
-         it->out     = out;
-         it->out_len = len;
-      }
-      else
+      struct content_prefetch_item *it = &st->items[st->cursor];
+      it->out = data_transfer_source_detach(st->dt, &it->out_len);
+      st->dt  = NULL;
+      if (!it->out)
          st->all_ok = 0;
    }
    else
       return;
 
+   st->bytes_done = done;
    content_prefetch_item_close(st);
    st->cursor++;
 }
