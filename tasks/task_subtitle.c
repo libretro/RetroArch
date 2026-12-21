@@ -600,7 +600,7 @@ static int subtitle_mp4_open(struct subtitle_mp4 *mp4, const char *path)
 static int subtitle_tx3g_text(struct subtitle_mp4 *mp4, size_t offset,
       size_t length, size_t *written)
 {
-   unsigned char prefix[2], *encoded = NULL;
+   unsigned char prefix[2];
    char *out;
    size_t i, n, used = 0, room;
    bool little;
@@ -625,9 +625,10 @@ static int subtitle_tx3g_text(struct subtitle_mp4 *mp4, size_t offset,
    little = n >= 2 && (unsigned char)out[0] == 0xff && (unsigned char)out[1] == 0xfe;
    if (little || (n >= 2 && (unsigned char)out[0] == 0xfe && (unsigned char)out[1] == 0xff))
    {
+      /* Each input pair emits at most three bytes. Starting the source
+       * n bytes ahead keeps unread pairs beyond the growing output. */
+      unsigned char *encoded = (unsigned char*)out + n;
       if (n & 1) return -1;
-      encoded = (unsigned char*)malloc(n);
-      if (!encoded) return -1;
       memcpy(encoded, out, n);
       for (i = 2; i < n; i += 2)
       {
@@ -636,15 +637,15 @@ static int subtitle_tx3g_text(struct subtitle_mp4 *mp4, size_t offset,
          if (scalar >= 0xd800 && scalar <= 0xdbff)
          {
             unsigned low;
-            if (n - i < 4) { free(encoded); return -1; }
+            if (n - i < 4) return -1;
             i += 2;
             low = little ? encoded[i] | (encoded[i + 1] << 8)
                : (encoded[i] << 8) | encoded[i + 1];
-            if (low < 0xdc00 || low > 0xdfff) { free(encoded); return -1; }
+            if (low < 0xdc00 || low > 0xdfff) return -1;
             scalar = 0x10000 + ((scalar - 0xd800) << 10) + low - 0xdc00;
          }
          else if (scalar >= 0xdc00 && scalar <= 0xdfff)
-         { free(encoded); return -1; }
+            return -1;
          if (scalar < 0x80) out[used++] = (char)scalar;
          else if (scalar < 0x800)
          {
@@ -665,7 +666,6 @@ static int subtitle_tx3g_text(struct subtitle_mp4 *mp4, size_t offset,
             out[used++] = (char)(0x80 | (scalar & 63));
          }
       }
-      free(encoded);
    }
    else used = n;
    if (used > 65536) return -1;
