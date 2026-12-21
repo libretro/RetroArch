@@ -906,13 +906,13 @@ static void btpad_queue_hci_remote_name_request(
 
 static void btpad_queue_hci_pin_code_request_reply(
       struct btpad_queue_command *cmd,
-      bd_addr_t bd_addr, bd_addr_t pin)
+      bd_addr_t pin)
 {
    if (!cmd)
       return;
 
    cmd->command = hci_pin_code_request_reply_ptr;
-   memcpy(cmd->hci_pin_code_request_reply.bd_addr, bd_addr, sizeof(bd_addr_t));
+   bt_flip_addr_ptr(cmd->hci_pin_code_request_reply.bd_addr, pin);
    memcpy(cmd->hci_pin_code_request_reply.pin, pin, sizeof(bd_addr_t));
 
    btpad_increment_position(&insert_position);
@@ -1010,12 +1010,16 @@ static void btpad_packet_handler(uint8_t packet_type,
          {
             struct btstack_hid_adapter *connection = &g_connections[i];
 
-            if (!connection || connection->state != BTPAD_CONNECTED)
+            if (connection->state != BTPAD_CONNECTED)
                continue;
 
             if (     connection->channels[0] == channel
                   || connection->channels[1] == channel)
-               pad_connection_packet(&slots[connection->slot], connection->slot, packet, size);
+            {
+               pad_connection_packet(&slots[connection->slot],
+                     connection->slot, packet, size);
+               break;
+            }
          }
          break;
       case HCI_EVENT_PACKET:
@@ -1069,8 +1073,6 @@ static void btpad_packet_handler(uint8_t packet_type,
                {
                   struct btstack_hid_adapter* connection = NULL;
 
-                  bt_flip_addr_ptr(event_addr, &packet[3]);
-
                   connection = btpad_find_empty_connection();
 
                   if (!connection)
@@ -1079,7 +1081,7 @@ static void btpad_packet_handler(uint8_t packet_type,
                   RARCH_LOG("[BTpad] Inquiry found device\n");
                   memset(connection, 0, sizeof(struct btstack_hid_adapter));
 
-                  memcpy(connection->address, event_addr, sizeof(bd_addr_t));
+                  bt_flip_addr_ptr(connection->address, &packet[3]);
                   connection->has_address = true;
                   connection->state       = BTPAD_CONNECTING;
 
@@ -1197,17 +1199,21 @@ static void btpad_packet_handler(uint8_t packet_type,
 
                   RARCH_LOG("[BTpad] Got %.200s.\n", (char*)&packet[9]);
 
-                  connection->slot  = pad_connection_pad_init(&slots[connection->slot],
+                  if (connection->state != BTPAD_CONNECTING)
+                     break;
+                  connection->slot = pad_connection_pad_init(slots,
                         (char*)packet + 9, 0, 0, connection, &btstack_hid);
-                  connection->state = BTPAD_CONNECTED;
+                  if (connection->slot < 0)
+                     btpad_close_connection(connection);
+                  else
+                     connection->state = BTPAD_CONNECTED;
                }
                break;
 
             case HCI_EVENT_PIN_CODE_REQUEST:
                RARCH_LOG("[BTpad] Sending Wiimote PIN.\n");
 
-               bt_flip_addr_ptr(event_addr, &packet[2]);
-               btpad_queue_hci_pin_code_request_reply(cmd, event_addr, &packet[2]);
+               btpad_queue_hci_pin_code_request_reply(cmd, &packet[2]);
                break;
 
             case HCI_EVENT_DISCONNECTION_COMPLETE:
@@ -1222,7 +1228,9 @@ static void btpad_packet_handler(uint8_t packet_type,
                      {
                         connection->handle = 0;
 
-                        pad_connection_pad_deinit(&slots[connection->slot], connection->slot);
+                        if (connection->state == BTPAD_CONNECTED)
+                           pad_connection_pad_deinit(&slots[connection->slot],
+                                 connection->slot);
                         btpad_close_connection(connection);
                      }
                   }
