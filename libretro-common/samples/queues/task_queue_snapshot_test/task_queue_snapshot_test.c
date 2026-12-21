@@ -124,6 +124,41 @@ static void untitled_progress(retro_task_t *task)
 }
 
 #ifdef TASK_QUEUE_LF
+static bool match_live_or_deferred(retro_task_t *task, void *ud)
+{
+   assert(ud);
+   if (retro_atomic_load_acquire_ptr(&task_live))
+      assert(retro_atomic_load_acquire_int(&task_ep_readers[0])
+            || retro_atomic_load_acquire_int(&task_ep_readers[1]));
+   return task == ud;
+}
+
+static void test_empty_live_search(void)
+{
+   retro_task_t *t = task_init();
+   task_finder_data_t find;
+   assert(t);
+   t->handler = finish_muted;
+   task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+   find.func = match_live_or_deferred;
+   find.userdata = t;
+   task_queue_init(true, NULL);
+   assert(!task_queue_find(&find));
+#ifdef TASK_PUSH_DEFER
+   /* The main thread must still search held pushes with no live head. */
+   task_queue_defer(t);
+   assert(task_queue_find(&find));
+   task_queue_push_deferred();
+#else
+   task_queue_push(t);
+#endif
+   assert(task_queue_find(&find));
+   task_queue_check();
+   find.userdata = NULL;
+   assert(!task_queue_find(&find));
+   task_queue_deinit();
+}
+
 static void test_live_untitled_progress(void)
 {
    retro_task_t *t = task_init();
@@ -1195,6 +1230,7 @@ int main(void)
    test_cancel_batch(true);
    test_cancel_slot();
    test_concurrent_cancels();
+   test_empty_live_search();
    test_live_untitled_progress();
    test_live_unlink();
    test_finished_runs();

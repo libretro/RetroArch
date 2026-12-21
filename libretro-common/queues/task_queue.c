@@ -2674,13 +2674,19 @@ static void retro_task_threaded_push_running(retro_task_t *task)
 
 /* Calls @fn on each task still to be retired that @match accepts,
  * until it returns true. */
-static bool task_live_each(bool done_too,
+static INLINE bool task_live_each(bool done_too,
       bool (*match)(retro_task_t *task, void *data), void *data)
 {
-   int  e     = task_ep_enter();
    bool found = false;
-   retro_task_t *task = (retro_task_t*)
-      retro_atomic_load_acquire_ptr(&task_live);
+   retro_task_t *task;
+   int e;
+
+   /* An empty list needs no reader epoch. A nonempty observation does
+    * not pin the head, so fetch it again after entering the epoch. */
+   if (!retro_atomic_load_acquire_ptr(&task_live))
+      return false;
+   e = task_ep_enter();
+   task = (retro_task_t*)retro_atomic_load_acquire_ptr(&task_live);
    for (; task; task = TASK_LIVE_NEXT(task))
    {
       if (     !done_too
