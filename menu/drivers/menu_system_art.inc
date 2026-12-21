@@ -2120,7 +2120,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
  * parity across each row preserves holes without a second image buffer. */
 static bool menu_system_outline(uint32_t *p, unsigned id)
 {
-   unsigned count, i, first = 0, y;
+   unsigned count, i, first = 0, y, end;
    const uint32_t *points = menu_system_contour(id, &count);
    const int unit = 4096 / (MENU_ART_SIZE * 8);
    if (!points)
@@ -2146,12 +2146,33 @@ static bool menu_system_outline(uint32_t *p, unsigned id)
       y = (y0 + unit/2 - 1)/unit;
       dx = x1 - x0;
       span = y1 - y0;
-      /* Step the rounded intersection numerator by one subrow.
-       * Vertical edges have a constant sample column. */
-      numerator = (x0 + unit) * span + ((int)y * unit + unit/2 - y0) * dx;
-      for (; y < (unsigned)((y1 + unit/2 - 1)/unit); y++, numerator += unit * dx)
+      end = (y1 + unit/2 - 1)/unit;
+      if (y >= end)
+         continue;
+      /* If both ends round to the same column, so does every crossing.
+       * Combine consecutive nibbles into one XOR per pixel. */
+      if ((x0 + unit) / (2 * unit) == (x1 + unit) / (2 * unit))
       {
-         unsigned x = dx ? numerator / (2 * unit * span) : (x0 + unit) / (2 * unit);
+         unsigned x = (x0 + unit) / (2 * unit);
+         uint32_t mask = (15u << (x & 3) & 15u) * 0x11111111u;
+         if (x >= MENU_ART_SIZE * 4)
+            continue;
+         while (y < end)
+         {
+            unsigned next = (y | 7) + 1;
+            uint32_t bits = mask << (4 * (y & 7));
+            if (next > end)
+               bits &= (1u << (4 * (end & 7))) - 1;
+            p[(y >> 3) * MENU_ART_SIZE + (x >> 2)] ^= bits;
+            y = next;
+         }
+         continue;
+      }
+      /* Step the rounded intersection numerator by one subrow. */
+      numerator = (x0 + unit) * span + ((int)y * unit + unit/2 - y0) * dx;
+      for (; y < end; y++, numerator += unit * dx)
+      {
+         unsigned x = numerator / (2 * unit * span);
          if (x < MENU_ART_SIZE * 4)
             p[(y >> 3) * MENU_ART_SIZE + (x >> 2)] ^=
                   (15u << (x & 3) & 15u) << (4 * (y & 7));
