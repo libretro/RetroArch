@@ -8578,6 +8578,21 @@ const char *menu_setting_meter_sample(enum msg_hash_enums id)
          return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TURBO_DUTY_CYCLE_HALF);
       case MENU_ENUM_LABEL_INPUT_TURBO_PERIOD:
          return "100";
+      case MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN:
+         return "512";
+#ifdef HAVE_XMB
+      case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN:
+      case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN_HORIZONTAL_OFFSET:
+         return "-12";
+#endif
+#ifdef HAVE_OVERLAY
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_MSEC:
+         return "1000";
+      case MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_MSEC:
+         return "500";
+#endif
+      case MENU_ENUM_LABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD:
+         return "1024";
       case MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE:
 #ifdef HAVE_MICROPHONE
       case MENU_ENUM_LABEL_MICROPHONE_INPUT_RATE:
