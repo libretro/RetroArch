@@ -1354,6 +1354,18 @@ static void tiles_drag_edges(const char *fixture, unsigned ok)
    CHECK(menu_tiles_activation_visible(9, false) && !path_is_valid(dest),
          "cancelled drag kept scrolling or copied a file");
 
+   /* A second contact cancels a held file drag without zooming or
+    * offering a drop. The next drag must still work. */
+   touch_at(16000, 22000);
+   frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
+   touch_at(12000, 0);
+   tiles_pair(12000, 0, -12000, 0);
+   tiles_pair(4000, 0, -4000, 0);
+   tiles_pair_lift();
+   CHECK(config_get_ptr()->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
+         !path_is_valid(dest) && !menu_tiles_sort_action(MENU_ACTION_CANCEL),
+         "file drag became a pinch or drop");
+
    touch_at(16000, 22000);
    frames(MENU_INPUT_PRESS_TIME_LONG / FRAME_US + 5);
    touch_at(16000, -26400);
@@ -1602,6 +1614,15 @@ static void lane_tiles(const char *driver, const char *fixture)
 
    /* Never reinterpret a header press, scrollbar grab or a change
     * in output dimensions as a request to scale the grid. */
+   /* A View press can slide into the grid before a second finger
+    * lands. It must neither switch views nor start a pinch. */
+   touch_at(31000, -31000);
+   touch_at(12000, 0);
+   tiles_pair(12000, 0, -12000, 0);
+   tiles_pair(4000, 0, -4000, 0);
+   tiles_pair_lift();
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_STANDARD &&
+         menu_tiles_grid_active(), "header drag became a pinch");
    tiles_pair(31000, -31000, 0, 0);
    tiles_pair(6000, 0, -6000, 0);
    tiles_pair_lift();

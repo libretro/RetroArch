@@ -1034,10 +1034,12 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    if (tiles_pinch_span < 0)
       return;
    tiles_flick.distance = 0;
-   /* The thumb retains the first contact even after it moves off
-    * the track. Consume the pair before cancellation drops capture. */
+   /* The first contact may have left its original control. Consume
+    * the pair before cancellation clears the press or file drag.
+    * Empty grid space still accepts a pinch. */
    if (!tiles.grid || tiles.sort.open || !w || !h ||
-         tiles_press == MENU_TILES_SCROLLBAR ||
+         (tiles_press < -1 && tiles_press != MENU_TILES_EMPTY_PRESS) ||
+         tiles.dragging_file || (tiles_press >= 0 && tiles_file_armed) ||
          tiles.dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU) ||
          x1 < 0 || x2 < 0 || y1 >= h || y2 >= h ||
          x1*width >= right*w || x2*width >= right*w ||
