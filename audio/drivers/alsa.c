@@ -1681,16 +1681,31 @@ static size_t alsa_write_begin(void *data, size_t len, void **region)
       frames = (snd_pcm_uframes_t)avail;
    if (!frames || snd_pcm_mmap_begin(alsa->pcm, &areas, &off, &frames) < 0)
       return 0;
-   if (     !frames || areas[0].first
-         || areas[0].step != alsa->stream_info.frame_bits)
-   {
-      snd_pcm_mmap_commit(alsa->pcm, off, 0);
-      return 0;
-   }
-   alsa->lend_off    = off;
+   if (!frames || areas[0].step != alsa->stream_info.frame_bits)
+      goto refuse;
    alsa->lend_region = (uint8_t*)areas[0].addr + off * fb;
+   if (areas[0].first)
+   {
+      unsigned ch;
+      unsigned sample_bits = alsa->stream_info.has_float ? 32 : 16;
+      if (areas[0].first % 8)
+         goto refuse;
+      alsa->lend_region = (uint8_t*)alsa->lend_region + areas[0].first / 8;
+      if ((uintptr_t)alsa->lend_region % (sample_bits / 8))
+         goto refuse;
+      for (ch = 1; ch < alsa->stream_info.channels; ch++)
+         if (areas[ch].addr != areas[0].addr || areas[ch].step != areas[0].step
+               || areas[ch].first < areas[0].first
+               || areas[ch].first - areas[0].first != ch * sample_bits)
+            goto refuse;
+   }
+   alsa->lend_off = off;
    *region           = alsa->lend_region;
    return frames * fb;
+
+refuse:
+   snd_pcm_mmap_commit(alsa->pcm, off, 0);
+   return 0;
 }
 
 static ssize_t alsa_write_end(void *data, size_t len)

@@ -97,6 +97,8 @@ snd_pcm_sframes_t __wrap_snd_pcm_mmap_writei(snd_pcm_t *pcm, const void *buf,
    }
    return __real_snd_pcm_mmap_writei(pcm, buf, frames);
 }
+static int prefixed_span;
+static uint32_t prefixed_samples[7];
 static int commit_error;
 static const unsigned char *mapped;
 int __real_snd_pcm_mmap_begin(snd_pcm_t *, const snd_pcm_channel_area_t **,
@@ -110,8 +112,23 @@ int __wrap_snd_pcm_mmap_begin(snd_pcm_t *pcm, const snd_pcm_channel_area_t **are
    if (one_frame_spans && *frames > 1)
       *frames = 1;
    rc = __real_snd_pcm_mmap_begin(pcm, areas, off, frames);
+   if (!rc && *frames && prefixed_span)
+   {
+      static snd_pcm_channel_area_t shifted[6];
+      unsigned i;
+      for (i = 0; i < 6; i++)
+      {
+         shifted[i] = (*areas)[i];
+         shifted[i].addr = prefixed_samples;
+         shifted[i].first += prefixed_span == 3 ? 8 : 32;
+      }
+      if (prefixed_span == 2)
+         shifted[1].first = shifted[0].first;
+      *areas = shifted;
+      CHECK(*off == 0, "prefixed span fixture requires the initial ring offset");
+   }
    if (!rc && *frames)
-      mapped = (const unsigned char*)(*areas)[0].addr + *off * frame_bytes;
+      mapped = (const unsigned char*)(*areas)[0].addr + (*areas)[0].first / 8 + *off * frame_bytes;
    return rc;
 }
 
@@ -307,6 +324,34 @@ static void run_lend(void)
    {
       flt         = audio_alsa.use_float(h);
       frame_bytes = 6 * (flt ? 4 : 2);
+      prefixed_span = 2;
+      span = audio_alsa.write_begin(h, frame_bytes, &region);
+      CHECK(!span && !region, "lent a prefixed area with overlapping channels");
+      if (span)
+         audio_alsa.write_end(h, 0);
+      prefixed_span = 3;
+      span = audio_alsa.write_begin(h, frame_bytes, &region);
+      CHECK(!span && !region, "lent misaligned prefixed samples");
+      if (span)
+         audio_alsa.write_end(h, 0);
+      prefixed_samples[0] = 0x55aa55aa;
+      prefixed_span = 1;
+      span = audio_alsa.write_begin(h, frame_bytes, &region);
+      CHECK(span == frame_bytes && region == prefixed_samples + 1,
+            "did not lend the packed samples after a byte-aligned prefix");
+      if (span)
+      {
+         got_bytes = 0;
+         fill(region, 1, 6, flt);
+         CHECK(audio_alsa.write_end(h, frame_bytes) == (ssize_t)frame_bytes,
+               "prefixed commit failed");
+         CHECK(prefixed_samples[0] == 0x55aa55aa && got_bytes == frame_bytes,
+               "prefixed commit changed padding or size");
+         for (k = 0; k < 6; k++)
+            CHECK(sample_at(got, k, flt) == (float)(alsa51[k] + 1),
+                  "prefixed channel %u out of order", k);
+      }
+      prefixed_span = 0;
       span = audio_alsa.write_begin(h, frame_bytes, &region);
       if (!span)
          printf("      [skip] the null PCM lends no span here\n");
