@@ -4324,6 +4324,21 @@ static void pix16_art_draw(pix16_t *pix, const struct pix16_art *art,
          uint32_t u = left * dx;
          uint16_t *dst = pix->fb + (size_t)(oy + y - pix->fb_y) * pix->fb_stride
                + (ox + left - pix->fb_x);
+         /* Enlarged sprites can sample the same source row twice.
+          * Test its mask once while preserving each row's background. */
+         if (dh > art->h && y + 1 < bottom &&
+               (unsigned)(y + 1) * art->h / dh == sy)
+         {
+            uint16_t *next = dst + pix->fb_stride;
+            for (; u < stop; dst++, next++, u += dx)
+            {
+               size_t si = u >> 16;
+               if (mask[si])
+                  *next = *dst = px[si];
+            }
+            y++;
+            continue;
+         }
          for (; u < stop; dst++, u += dx)
          {
             size_t si = u >> 16;
