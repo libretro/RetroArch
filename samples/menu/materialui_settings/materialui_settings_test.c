@@ -179,6 +179,26 @@ int main(void)
       nodes[i].y = i * 100;
    }
 
+   {
+      static const enum msg_hash_enums empty[] = {
+         MENU_ENUM_LABEL_NO_FAVORITES_AVAILABLE, MENU_ENUM_LABEL_NO_IMAGES_AVAILABLE,
+         MENU_ENUM_LABEL_NO_VIDEOS_AVAILABLE, MENU_ENUM_LABEL_NO_MUSIC_AVAILABLE,
+         MENU_ENUM_LABEL_NO_SHADER_PARAMETERS
+      };
+      for (i = 0; i < ARRAY_SIZE(empty); i++)
+      {
+         cbs.enum_idx = empty[i];
+         results.size = 1;
+         if (materialui_empty_message_icon(&results) == MUI_TEXTURE_LAST
+               || materialui_pointer_on_row(0, &results, 0, 20, 20, 0))
+            return 1;
+         results.size = 2;
+         if (materialui_empty_message_icon(&results) != MUI_TEXTURE_LAST)
+            return 1;
+      }
+      cbs.enum_idx = MSG_UNKNOWN;
+   }
+
    /* A pending rebuild may leave the selected row at its old position.
     * Keep the same centre after layout and clamp a stale selection. */
    mui.last_dims = VIDEO_SCALE_PACK(1280, 100);

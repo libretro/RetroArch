@@ -8575,6 +8575,8 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    {
       const char *str = msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND);
+      if (string_is_equal(menu_driver_ident(), "glui"))
+         return 0;
       menu_entries_append(info->list, str, "",
             MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND, 0, 0, 0, NULL);
       count++;
@@ -21183,11 +21185,16 @@ static bool menu_displaylist_ctl_internal(
                   settings->bools.show_hidden_files, info);
 
             if (count == 0)
-               menu_entries_append(info->list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS),
-                     MENU_ENUM_LABEL_NO_ITEMS_STR,
-                     MENU_ENUM_LABEL_NO_ITEMS,
-                     MENU_SETTING_NO_ITEM, 0, 0, NULL);
+            {
+               if (string_is_equal(menu_driver_ident(), "glui"))
+                  info->list->browser_status = MENU_ENUM_LABEL_VALUE_NO_CORES_AVAILABLE;
+               else
+                  menu_entries_append(info->list,
+                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS),
+                        MENU_ENUM_LABEL_NO_ITEMS_STR,
+                        MENU_ENUM_LABEL_NO_ITEMS,
+                        MENU_SETTING_NO_ITEM, 0, 0, NULL);
+            }
             if (string_is_equal(info->label, MENU_ENUM_LABEL_CORE_LIST_STR))
                info->flags |= MD_FLAG_PUSH_BUILTIN_CORES;
             info->flags    |= MD_FLAG_NEED_REFRESH
