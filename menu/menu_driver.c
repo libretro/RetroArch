@@ -10466,6 +10466,25 @@ static bool menu_content_url(const char *text, size_t len)
        || (len > 8 && string_starts_with_case_insensitive(text, "https://"));
 }
 
+static bool menu_file_uri_path(char *out, const char *uri)
+{
+   const char *path = uri + STRLEN_CONST("file://");
+   int len;
+   if (string_starts_with_case_insensitive(path, "localhost/"))
+      path += STRLEN_CONST("localhost");
+   if (*path != '/' || strpbrk(path, "?#"))
+      return false;
+   len = string_percent_decode(out, PATH_MAX_LENGTH, path);
+   if (len <= 0 || (size_t)len != strlen(out))
+      return false;
+   /* file:///C:/... has an extra slash before the drive. */
+   if (len >= 4 && out[2] == ':' && out[3] == '/' && path_is_absolute(out + 1))
+      memmove(out, out + 1, len);
+   return true;
+}
+
+static void menu_downloader_source(const char *source, size_t row);
+
 static void menu_request_content_url(const char *url, bool viewer, size_t row);
 #endif
 
@@ -10699,9 +10718,12 @@ bool menu_driver_paste_load_content(void)
    idx = menu_driver_state.selection_ptr;
    if (!viewer && menu_content_target(idx, MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
    {
-      if (menu_driver_read_clipboard_path(path) && menu_content_url(path, strlen(path))
+      char *file = frontend_clipboard_get_file();
+      if ((file || menu_driver_read_clipboard_path(path))
+            && idx == menu_driver_state.selection_ptr
             && menu_content_target(idx, MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
-         menu_request_content_url(path, false, idx);
+         menu_downloader_source(file ? file : path, idx);
+      free(file);
       return true;
    }
 #endif
@@ -11202,7 +11224,8 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
    if (!len)
       return false;
 #ifdef HAVE_NETWORKING
-   if (!osk && menu_content_url(text, len))
+   if (!osk && (menu_content_url(text, len)
+         || (len >= STRLEN_CONST("file://") && string_starts_with_case_insensitive(text, "file://"))))
    {
       while (len && (text[len - 1] == '\n' || text[len - 1] == '\r'))
          len--;
@@ -11230,6 +11253,18 @@ bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
    }
    ((struct menu_file_drop*)list)->text = osk;
    ((struct menu_file_drop*)list)->url = !osk;
+#ifdef HAVE_NETWORKING
+   if (!osk && string_starts_with_case_insensitive(list->elems[0].data, "file://"))
+   {
+      char *uri = list->elems[0].data;
+      if (!menu_file_uri_path(uri, uri))
+      {
+         string_list_free(list);
+         return false;
+      }
+      ((struct menu_file_drop*)list)->url = false;
+   }
+#endif
    return menu_driver_drop(list);
 }
 
@@ -17587,12 +17622,18 @@ struct menu_http_directory
    char html[1];
 };
 
-static struct item_file *menu_http_directory_page(void)
+static struct item_file *menu_browser_directory_page(void)
 {
    file_list_t *stack = menu_driver_state.entries.list
       ? MENU_LIST_GET(menu_driver_state.entries.list, 0) : NULL;
    struct item_file *page = stack && stack->size ? &stack->list[stack->size - 1] : NULL;
    return page && page->type == FILE_TYPE_HTTP_DIRECTORY_PAGE ? page : NULL;
+}
+
+static struct item_file *menu_http_directory_page(void)
+{
+   struct item_file *page = menu_browser_directory_page();
+   return page && menu_content_url(page->path, strlen(page->path)) ? page : NULL;
 }
 
 struct menu_http_movie
@@ -17841,13 +17882,119 @@ static int menu_http_entry_open(const char *path, const char *label,
    return 0;
 }
 
+static bool menu_download_folder(const char *dir)
+{
+   return path_is_directory(dir)
+      && generic_action_ok_displaylist_push(dir, NULL, NULL, FILE_TYPE_HTTP_DIRECTORY_PAGE,
+            menu_driver_state.selection_ptr, 0, ACTION_OK_DL_BROWSE_URL_START) == 0;
+}
+
+static void menu_downloader_source(const char *source, size_t row)
+{
+   char path[PATH_MAX_LENGTH];
+   if (menu_content_url(source, strlen(source)))
+      menu_request_content_url(source, false, row);
+   else if (string_starts_with_case_insensitive(source, "file://"))
+   {
+      if (menu_file_uri_path(path, source))
+         menu_download_folder(path);
+   }
+   else
+      menu_download_folder(source);
+}
+
+static void menu_download_copy_step(retro_task_t *task)
+{
+   struct retro_vfs_copy_handle *copy = (struct retro_vfs_copy_handle*)task->state;
+   int64_t done = 0, total = 0;
+   int status = RETRO_VFS_COPY_FAILED;
+   if (!(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+      status = filestream_copy_step(copy, 256 * 1024, &done, &total);
+   if (status == RETRO_VFS_COPY_RUNNING)
+   {
+      if (total > 0)
+         task_set_progress(task, (int8_t)(100.0 * done / total));
+      return;
+   }
+   if (filestream_copy_close(copy) != 0 || status != RETRO_VFS_COPY_DONE)
+      task_set_error(task, strdup(msg_hash_to_str(MSG_TILES_TRANSFER_FAILED)));
+   task->state = NULL;
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static int menu_download_local_open(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   const char *dir = config_get_ptr()->paths.directory_core_assets;
+   const char *msg = msg_hash_to_str(MSG_TILES_TRANSFER_FAILED);
+   char dst[PATH_MAX_LENGTH];
+   if (type == FILE_TYPE_DIRECTORY)
+      return menu_download_folder(label) ? 0 : -1;
+   if (*dir && strlen(dir) + strlen(path) + 2 <= sizeof(dst)
+         && (path_is_directory(dir) || path_mkdir(dir)))
+   {
+      fill_pathname_join(dst, dir, path, sizeof(dst));
+      if (path_is_valid(dst))
+         msg = msg_hash_to_str(MSG_TILES_FILE_EXISTS);
+      else
+      {
+         struct retro_vfs_copy_handle *copy = filestream_copy_begin(label, dst, 0);
+         if (copy)
+         {
+            retro_task_t *task = task_init();
+            if (task)
+            {
+               task->state = copy;
+               task->handler = menu_download_copy_step;
+               task->title = strdup(path);
+               task_queue_push(task);
+               return 0;
+            }
+            filestream_copy_close(copy);
+         }
+      }
+   }
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+   return 0;
+}
+
+static unsigned menu_download_local_rows(file_list_t *list, const char *dir)
+{
+   unsigned count = 0;
+   size_t i;
+   struct string_list *files = dir_list_new(dir, NULL, true,
+         config_get_ptr()->bools.show_hidden_files, true, false);
+   if (!files)
+      return 0;
+   dir_list_sort(files, true);
+   for (i = 0; i < files->size; i++)
+   {
+      menu_file_list_cbs_t *cbs;
+      const char *file = files->elems[i].data;
+      unsigned type = files->elems[i].attr.i == RARCH_DIRECTORY
+            ? FILE_TYPE_DIRECTORY : FILE_TYPE_PLAIN;
+      if (!menu_entries_append(list, path_basename(file), file, MSG_UNKNOWN, type, 0, 0, NULL))
+         break;
+      cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
+      cbs->action_ok = menu_download_local_open;
+      cbs->action_ok_full_path = true;
+      count++;
+   }
+   dir_list_free(files);
+   return count;
+}
+
 unsigned menu_http_directory_rows(file_list_t *list)
 {
-   struct item_file *page = menu_http_directory_page();
+   struct item_file *page = menu_browser_directory_page();
    menu_file_list_cbs_t *cbs = page ? (menu_file_list_cbs_t*)page->actiondata : NULL;
    struct menu_http_directory *index = cbs ? (struct menu_http_directory*)cbs->data.search : NULL;
-   const char *p = index ? index->html : NULL;
+   const char *p;
    unsigned count = 0;
+   if (page && !menu_content_url(page->path, strlen(page->path)))
+      return menu_download_local_rows(list, page->path);
+   p = index ? index->html : NULL;
    while (p && (p = compat_strcasestr(p, "<a href=")) != NULL)
    {
       char href[PATH_MAX_LENGTH], name[PATH_MAX_LENGTH];
@@ -18088,6 +18235,12 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
    if (drop->x < 0 || drop->y < 0 || !menu->driver_ctx || !menu->driver_ctx->environ_cb)
    {
 #ifdef HAVE_NETWORKING
+      if (!drop->image_size && drop->files.size == 1 && menu_content_target(
+               menu->selection_ptr, MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
+      {
+         menu_downloader_source(drop->files.elems[0].data, menu->selection_ptr);
+         return;
+      }
       if (drop->url)
       {
 #ifdef HAVE_AUDIOMIXER
@@ -18095,8 +18248,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
             menu_entry_drop(menu->selection_ptr, &drop->files);
          else
 #endif
-         if (menu_selected_load_content() || menu_content_target(menu->selection_ptr,
-                  MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS))
+         if (menu_selected_load_content())
             menu_request_content_url(drop->files.elems[0].data, false, menu->selection_ptr);
          return;
       }
@@ -18113,7 +18265,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
    for (row.index = 0; list && row.index < list->size; row.index++)
    {
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[row.index].actiondata;
-      if (!cbs || (!cbs->action_drop && !(drop->url
+      if (!cbs || (!cbs->action_drop && !(drop->files.size == 1 && !drop->image_size
                && cbs->enum_idx == MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS)))
          continue;
       row.node = list->list[row.index].userdata;
@@ -18134,6 +18286,11 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
          }
 #endif
 #ifdef HAVE_NETWORKING
+         if (cbs->enum_idx == MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS)
+         {
+            menu_downloader_source(drop->files.elems[0].data, row.index);
+            return;
+         }
          if (drop->url)
          {
 #ifdef HAVE_AUDIOMIXER
@@ -18142,8 +18299,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
                menu_entry_drop(row.index, &drop->files);
             else
 #endif
-            if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST
-                  || cbs->enum_idx == MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS)
+            if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
                menu_request_content_url(drop->files.elems[0].data, false, row.index);
             return;
          }
