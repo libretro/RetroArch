@@ -703,7 +703,20 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size,
          {
             double dx = px-64;
             double dy = py-64;
-            d = sqrt(dx*dx + dy*dy) - 63;
+            double radius_sq = dx*dx + dy*dy;
+            /* Both source resolutions have at most half a design unit
+             * of antialiasing on either side of the 63-unit radius. */
+            if (radius_sq <= 62.5 * 62.5)
+            {
+               *pixels++ = 0xffffffffu;
+               continue;
+            }
+            if (radius_sq >= 63.5 * 63.5)
+            {
+               *pixels++ = 0x00ffffffu;
+               continue;
+            }
+            d = sqrt(radius_sq) - 63;
          }
          else if (icon == MENU_TILE_PLAY)
             d = menu_media_wedge(px-47, fabs(py-64), 47, 3, 1.35);
