@@ -418,7 +418,7 @@ static void ct_row_bilinear(uint32_t *row, const uint32_t *ra,
    }
 }
 
-bool companion_thumbs_scale_into(uint32_t *buf, unsigned *col,
+static bool ct_scale_into(uint32_t *buf, unsigned **columns,
       const uint32_t *src, unsigned src_dims, unsigned dst_dims,
       uint32_t bg, bool src_rgba_order)
 {
@@ -430,7 +430,7 @@ bool companion_thumbs_scale_into(uint32_t *buf, unsigned *col,
    int dw      = (int)VIDEO_SCALE_W(dst_dims);
    int dh      = (int)VIDEO_SCALE_H(dst_dims);
 
-   if (!buf || !col || !src || !sw || !sh || !dw || !dh)
+   if (!buf || !src || !sw || !sh || !dw || !dh)
       return false;
 
    /* Fit: the relatively larger dimension fills the box. */
@@ -456,7 +456,15 @@ bool companion_thumbs_scale_into(uint32_t *buf, unsigned *col,
       /* Bilinear column taps (xa, xb, fx per output column), built
        * once a frame: they depend only on x, and a 64-bit divide per
        * output pixel was the bulk of the scale time. */
+      unsigned *col = *columns;
       int i;
+      if (!col)
+      {
+         col = (unsigned*)malloc((size_t)dw * 3 * sizeof(*col));
+         if (!col)
+            return false;
+         *columns = col;
+      }
       for (i = 0; i < fw; i++)
       {
          /* This column's centre in the source, in 1/256 px. */
@@ -513,7 +521,7 @@ bool companion_thumbs_scale_into(uint32_t *buf, unsigned *col,
             rb = (y0 + 1 < sh) ? ra + sw : ra;
             for (x = 0; x < ox; x++)
                row[x] = bg;
-            ct_row_bilinear(row + ox, ra, rb, col, fw, fy, opaque, bg,
+            ct_row_bilinear(row + ox, ra, rb, *columns, fw, fy, opaque, bg,
                   src_rgba_order);
             for (x = ox + fw; x < dw; x++)
                row[x] = bg;
@@ -555,6 +563,14 @@ bool companion_thumbs_scale_into(uint32_t *buf, unsigned *col,
    return true;
 }
 
+bool companion_thumbs_scale_into(uint32_t *buf, unsigned *col,
+      const uint32_t *src, unsigned src_dims, unsigned dst_dims,
+      uint32_t bg, bool src_rgba_order)
+{
+   return col && ct_scale_into(buf, &col, src, src_dims, dst_dims,
+         bg, src_rgba_order);
+}
+
 uint32_t *companion_thumbs_scale_ex(const uint32_t *src,
       unsigned src_dims, unsigned dst_dims, uint32_t bg,
       bool src_rgba_order)
@@ -562,10 +578,8 @@ uint32_t *companion_thumbs_scale_ex(const uint32_t *src,
    size_t    dw  = VIDEO_SCALE_W(dst_dims);
    uint32_t *buf = (uint32_t*)malloc(dw * VIDEO_SCALE_H(dst_dims)
          * sizeof(uint32_t));
-   unsigned *col = (unsigned*)malloc(dw * 3 * sizeof(unsigned));
-   if (     !buf || !col
-         || !companion_thumbs_scale_into(buf, col, src, src_dims,
-               dst_dims, bg, src_rgba_order))
+   unsigned *col = NULL;
+   if (!ct_scale_into(buf, &col, src, src_dims, dst_dims, bg, src_rgba_order))
    {
       free(buf);
       buf = NULL;
@@ -1317,8 +1331,7 @@ static enum video_player_present ct_play_present(void *user,
    struct ct_anim_frame *fr = (struct ct_anim_frame*)
       retro_triple_buffer_back(&pl->t->anim_tb);
 
-   if (     !pl->col
-         || (!pl->ct_downscale_src_dims && (!pl->sess->dims || !frame->pixels)))
+   if (!pl->ct_downscale_src_dims && (!pl->sess->dims || !frame->pixels))
       return VIDEO_PLAYER_PRESENT_FAILED;
    /* Scaled into the slot's own buffer: a slot keeps its buffer from
     * frame to frame and clip to clip, and gets a new one only when the
@@ -1337,7 +1350,7 @@ static enum video_player_present ct_play_present(void *user,
       ct_scale_planes_into(fr->bits, pl->dims, pl->bg, frame->planar,
             pl->ct_downscale_yuv, pl->ct_downscale_src_dims, frame->yuv,
             pl->ct_downscale_scratch);
-   else if (!companion_thumbs_scale_into(fr->bits, pl->col, frame->pixels,
+   else if (!ct_scale_into(fr->bits, &pl->col, frame->pixels,
             pl->sess->dims, pl->dims, pl->bg, !frame->native))
       return VIDEO_PLAYER_PRESENT_FAILED;
    fr->gen  = pl->gen;
@@ -1488,8 +1501,7 @@ static void ct_anim_thread(void *ud)
       pl.dims         = dims;
       pl.gen          = gen;
       pl.bg           = bg;
-      pl.col          = (unsigned*)malloc((size_t)VIDEO_SCALE_W(dims)
-            * 3 * sizeof(unsigned));
+      pl.col          = NULL;
       pl.ct_downscale_yuv      = NULL;
       pl.ct_downscale_scratch  = NULL;
       pl.ct_downscale_src_dims = 0;
