@@ -945,6 +945,46 @@ static void test_cancel_pair(void)
    task_queue_deinit();
 }
 
+static void test_small_cancels(bool threaded)
+{
+   retro_task_t *tasks[8];
+   unsigned i;
+   task_queue_init(threaded, NULL);
+   for (i = 0; i < 8; i++)
+   {
+      retro_task_t *t = tasks[i] = task_init();
+      assert(t);
+      t->handler = reset_handler;
+      task_set_flags(t, RETRO_TASK_FLG_MAIN_THREAD, true);
+      if (i < 6)
+         task_queue_push(t);
+      else
+         task_queue_defer(t);
+   }
+
+   /* Three distinct IDs, including one held across a switch. */
+   assert(task_queue_defer_cancel(tasks[6]->ident));
+   assert(task_queue_defer_cancel(tasks[1]->ident));
+   assert(task_queue_defer_cancel(tasks[5]->ident));
+   task_queue_cancel_deferred();
+   for (i = 0; i < 8; i++)
+      assert(!!(task_get_flags(tasks[i]) & RETRO_TASK_FLG_CANCELLED)
+            == (i == 1 || i == 5 || i == 6));
+
+   /* A repeated ID, a missing ID and a held push. */
+   assert(task_queue_defer_cancel(tasks[0]->ident));
+   assert(task_queue_defer_cancel(tasks[7]->ident + 1));
+   assert(task_queue_defer_cancel(tasks[0]->ident));
+   assert(task_queue_defer_cancel(tasks[7]->ident));
+   task_queue_cancel_deferred();
+   for (i = 0; i < 8; i++)
+      assert(!!(task_get_flags(tasks[i]) & RETRO_TASK_FLG_CANCELLED)
+            == (i < 2 || i >= 5));
+   task_queue_reset();
+   task_queue_wait(NULL, NULL);
+   task_queue_deinit();
+}
+
 static void test_cancel_batch(bool threaded)
 {
    retro_task_t *tasks[TASK_CANCEL_BUCKETS + 1];
@@ -1464,6 +1504,8 @@ int main(void)
    test_nested_reschedule();
    test_reset_wakes();
    test_cancel_pair();
+   test_small_cancels(false);
+   test_small_cancels(true);
    test_cancel_batch(false);
    test_cancel_batch(true);
    test_cancel_slot();

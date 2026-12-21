@@ -4885,6 +4885,83 @@ static void task_cancel_two(struct task_cancel_node *node)
    task_cancel_free(next);
 }
 
+/* For three or four requests, keep one pending bit per ID. A match
+ * clears all copies, including the repeated last ID in a triple. */
+struct task_cancel_small
+{
+   uint32_t ids[4];
+   unsigned pending;
+   struct task_cancel_wakes wakes;
+};
+
+static INLINE bool task_cancel_small_match(struct task_cancel_small *batch,
+      retro_task_t *task, bool live)
+{
+   uint32_t id = task->ident;
+   uint32_t *ids = batch->ids;
+   unsigned matches;
+   if (id != ids[0] && id != ids[1] && id != ids[2] && id != ids[3])
+      return false;
+   matches = (unsigned)(id == ids[0])
+         | ((unsigned)(id == ids[1]) << 1)
+         | ((unsigned)(id == ids[2]) << 2)
+         | ((unsigned)(id == ids[3]) << 3);
+   if (!(batch->pending & matches))
+      return false;
+   if (live)
+      task_match_reset(task, &batch->wakes);
+   else
+      task_flags_set(task, RETRO_TASK_FLG_CANCELLED);
+   batch->pending &= ~matches;
+   return !batch->pending;
+}
+
+static bool task_cancel_small_visit(retro_task_t *task, void *data)
+{
+   return task_cancel_small_match((struct task_cancel_small*)data, task, true);
+}
+
+static TASK_NOINLINE void task_cancel_small_list(struct task_cancel_small *batch,
+      retro_task_t *task)
+{
+   for (; task; task = task->next)
+      if (task_cancel_small_match(batch, task, false))
+         break;
+}
+
+static TASK_NOINLINE void task_cancel_few(struct task_cancel_node *node)
+{
+   struct task_cancel_node *p;
+   struct task_cancel_small batch;
+   batch.wakes.main_thread = false;
+   batch.wakes.worker = false;
+   batch.ids[0] = node->ident;
+   batch.ids[1] = node->next->ident;
+   p = node->next->next;
+   batch.ids[2] = p->ident;
+   batch.ids[3] = p->next ? p->next->ident : p->ident;
+   batch.pending = 0xf;
+   if (impl_current == &impl_threaded)
+   {
+      task_live_each(false, task_cancel_small_visit, &batch);
+      if (batch.wakes.main_thread || batch.wakes.worker)
+         task_notify_wakes(batch.wakes.main_thread, batch.wakes.worker);
+   }
+   else
+      task_cancel_small_list(&batch, tasks_running.front);
+   if (batch.pending)
+      task_cancel_small_list(&batch, (retro_task_t*)
+            retro_atomic_load_acquire_ptr(&task_deferred));
+
+   /* No links were changed during the scan. */
+   while (node)
+   {
+      p = node->next;
+      task_cancel_free(node);
+      node = p;
+   }
+}
+
 static void task_cancel_many(struct task_cancel_node *node)
 {
    struct task_cancel_batch batch;
@@ -4957,7 +5034,11 @@ static TASK_NOINLINE void task_queue_cancel_batch(void)
    {
       if (node->next->next)
       {
-         task_cancel_many(node);
+         struct task_cancel_node *fourth = node->next->next->next;
+         if (!fourth || !fourth->next)
+            task_cancel_few(node);
+         else
+            task_cancel_many(node);
          return;
       }
       if (impl_current == &impl_threaded)
