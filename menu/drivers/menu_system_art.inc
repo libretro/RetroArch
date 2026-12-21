@@ -11,6 +11,58 @@ void menu_settings_icon_render(uint32_t *p, unsigned glyph)
    memset(p, 0, MENU_ART_SIZE * MENU_ART_SIZE * sizeof(*p));
    switch (glyph)
    {
+      case MENU_GLYPH_PALETTE:
+         {
+            static const ozone_point_t body[] = {
+               {32,10}, {45,10},{55,19},{55,31},
+               {55,40},{49,43},{42,42},
+               {36,41},{34,44},{36,49},
+               {38,54},{33,56},{26,54},
+               {15,51},{9,43},{9,32},
+               {9,20},{19,10},{32,10}
+            };
+            OZ_CONTOUR(body,false,false);
+            OZ_DISC(19,34,3.8,true);
+            OZ_DISC(24,22,3.8,true);
+            OZ_DISC(37,20,3.8,true);
+            OZ_DISC(46,30,3.8,true);
+         }
+         break;
+      case MENU_GLYPH_VISIBILITY:
+         {
+            static const ozone_point_t lid[] = {
+               {7,32}, {19,9},{45,9},{57,32},
+               {45,55},{19,55},{7,32}
+            };
+            OZ_CONTOUR(lid,false,false);
+            OZ_DISC(32,32,12,true);
+            OZ_DISC(32,32,6.5,false);
+         }
+         break;
+#ifdef HAVE_XMB
+      case MENU_GLYPH_SPARKLES:
+         {
+            static const ozone_point_t star[] = {
+               {25,15},{30,30},{43,35},{30,40},
+               {25,55},{20,40},{7,35},{20,30}
+            };
+            OZ_POLY(star,false);
+            ozone_icon_stroke(p,45,10,45,24,1.8);
+            ozone_icon_stroke(p,38,17,52,17,1.8);
+            OZ_DISC(47,48,3.5,false);
+         }
+         break;
+      case MENU_GLYPH_OPACITY:
+         OZ_DISC(32,32,21,false);
+         {
+            static const ozone_point_t half[] = {
+               {32,15}, {54.5,15},{54.5,49},{32,49},
+               {32,38},{32,26},{32,15}
+            };
+            OZ_CONTOUR(half,false,true);
+         }
+         break;
+#endif
       case MENU_GLYPH_SPEAKER:
          {
             static const ozone_point_t cone[] = {

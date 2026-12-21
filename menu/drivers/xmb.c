@@ -5601,6 +5601,26 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_MIC;
          break;
 #endif
+      case MENU_ENUM_LABEL_XMB_RIBBON_PARTICLES_ENABLE:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_SPARKLES;
+         break;
+      case MENU_ENUM_LABEL_MENU_XMB_VERTICAL_FADE_FACTOR:
+      case MENU_ENUM_LABEL_XMB_ALPHA_FACTOR:
+      case MENU_ENUM_LABEL_XMB_RIBBON_OPACITY:
+      case MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY:
+      case MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_OPACITY;
+         break;
+      case MENU_ENUM_LABEL_MENU_SETTINGS:
+      case MENU_ENUM_LABEL_XMB_MENU_COLOR_THEME:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_PALETTE;
+         break;
+      case MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS:
+         extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_VISIBILITY;
+         break;
+      case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN:
+      case MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN_HORIZONTAL_OFFSET:
+      case MENU_ENUM_LABEL_MENU_SCALE_FACTOR:
       case MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS:
          extra = XMB_TEXTURE_GLYPH_FIRST + MENU_GLYPH_RESIZE;
          break;
@@ -5650,6 +5670,8 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_MAIN_MENU:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_MAIN_MENU]);
       case MENU_ENUM_LABEL_SETTINGS_TAB:
+      case MENU_ENUM_LABEL_SETTINGS_VIEWS_SETTINGS:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SETTINGS]);
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_OPTIONS:
@@ -5690,6 +5712,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_INPUT_PLAYS_AS_ADD:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_MENU_ADD]);
       case MENU_ENUM_LABEL_SHADER_OPTIONS:
+      case MENU_ENUM_LABEL_XMB_RIBBON_ENABLE:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SHADERS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SHADER_OPTIONS]);
       case MENU_ENUM_LABEL_ACHIEVEMENT_LIST:
@@ -5709,6 +5732,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SAVESTATE]);
       case MENU_ENUM_LABEL_LOAD_STATE:
       case MENU_ENUM_LABEL_STATE_SLOT_RUN:
+      case MENU_ENUM_LABEL_MENU_SHOW_CONFIGURATIONS:
       case MENU_ENUM_LABEL_CONFIGURATIONS:
       case MENU_ENUM_LABEL_GAME_SPECIFIC_OPTIONS:
       case MENU_ENUM_LABEL_REMAP_FILE_LOAD:
@@ -5736,6 +5760,10 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_CHEAT_COPY_AFTER:
       case MENU_ENUM_LABEL_CHEAT_COPY_BEFORE:
       case MENU_ENUM_LABEL_CHEAT_RELOAD_CHEATS:
+#if !TARGET_OS_IPHONE
+      case MENU_ENUM_LABEL_MENU_SHOW_RESTART_RETROARCH:
+#endif
+      case MENU_ENUM_LABEL_MENU_SHOW_REBOOT:
       case MENU_ENUM_LABEL_RESTART_RETROARCH:
       case MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_NOW:
       case MENU_ENUM_LABEL_FRAME_TIME_COUNTER_SETTINGS:
@@ -5772,28 +5800,51 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RDB]);
 
       /* Menu collection submenus */
+      case MENU_ENUM_LABEL_MENU_XMB_SHOW_HORIZONTAL_LIST:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLISTS:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLIST_TABS:
       case MENU_ENUM_LABEL_PLAYLISTS_TAB:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_PLAYLIST]);
+      case MENU_ENUM_LABEL_CONTENT_SHOW_HISTORY:
       case MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_HISTORY]);
+      case MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES:
+      case MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES_FIRST:
       case MENU_ENUM_LABEL_GOTO_FAVORITES:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FAVORITES]);
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
+      case MENU_ENUM_LABEL_CONTENT_SHOW_IMAGES:
+      case MENU_ENUM_LABEL_MENU_WALLPAPER:
+      case MENU_ENUM_LABEL_DYNAMIC_WALLPAPER:
       case MENU_ENUM_LABEL_GOTO_IMAGES:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_IMAGES]);
 #endif
+      case MENU_ENUM_LABEL_CONTENT_SHOW_MUSIC:
       case MENU_ENUM_LABEL_GOTO_MUSIC:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_MUSICS]);
 #if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+      case MENU_ENUM_LABEL_CONTENT_SHOW_VIDEO:
       case MENU_ENUM_LABEL_GOTO_VIDEO:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_MOVIES]);
 #endif
+      case MENU_ENUM_LABEL_CONTENT_SHOW_EXPLORE:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CURSOR]);
       case MENU_ENUM_LABEL_GOTO_EXPLORE:
          if (xmb->depth > 1 && !string_is_equal(enum_path, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_GOTO_EXPLORE)))
             return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CURSOR]);
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RDB]);
+#if defined(HAVE_DYNAMIC)
+      case MENU_ENUM_LABEL_CONTENT_SHOW_CONTENTLESS_CORES:
+#endif
       case MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CORE]);
+      case MENU_ENUM_LABEL_CONTENT_SHOW_ADD_ENTRY:
+         return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_ADD]);
+#if defined(HAVE_CDROM) && defined(HAVE_LAKKA)
+      case MENU_ENUM_LABEL_MENU_SHOW_EJECT_DISC:
+#endif
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC:
+      case MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC:
       case MENU_ENUM_LABEL_LOAD_DISC:
       case MENU_ENUM_LABEL_DUMP_DISC:
 #ifdef HAVE_LAKKA
@@ -5801,6 +5852,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
 #endif
       case MENU_ENUM_LABEL_DISC_INFORMATION:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_DISC]);
+      case MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS:
       case MENU_ENUM_LABEL_CONTENT_SETTINGS:
       case MENU_ENUM_LABEL_UPDATE_ASSETS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_QUICKMENU]);
@@ -5809,6 +5861,8 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_SESSION_START:
       case MENU_ENUM_LABEL_SESSION_START_WITH_CONTENT:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RUN]);
+      case MENU_ENUM_LABEL_CORE_ENABLE:
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CORE:
       case MENU_ENUM_LABEL_CORE_LIST:
       case MENU_ENUM_LABEL_CORE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_CORE:
@@ -5831,6 +5885,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
                   || strstr(enum_path, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PRESENT_OPTIONAL)))
                return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CHECKMARK]);
          break;
+      case MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT:
       case MENU_ENUM_LABEL_LOAD_CONTENT_LIST:
       case MENU_ENUM_LABEL_SUBSYSTEM_SETTINGS:
       case MENU_ENUM_LABEL_SCAN_FILE:
@@ -5838,6 +5893,10 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_SESSION_SETUP:
       case MENU_ENUM_LABEL_SESSION_ADD_ROM:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_FILE]);
+#ifdef HAVE_ONLINE_UPDATER
+      case MENU_ENUM_LABEL_MENU_SHOW_ONLINE_UPDATER:
+      case MENU_ENUM_LABEL_MENU_SHOW_CORE_UPDATER:
+#endif
       case MENU_ENUM_LABEL_ONLINE_UPDATER:
       case MENU_ENUM_LABEL_UPDATER_SETTINGS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_UPDATER]);
@@ -5865,6 +5924,8 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SHADER_OPTIONS]);
       case MENU_ENUM_LABEL_INFORMATION:
+      case MENU_ENUM_LABEL_RGUI_SHOW_START_SCREEN:
+      case MENU_ENUM_LABEL_MENU_SHOW_INFORMATION:
       case MENU_ENUM_LABEL_INFORMATION_LIST:
       case MENU_ENUM_LABEL_SYSTEM_INFORMATION:
       case MENU_ENUM_LABEL_UPDATE_CORE_INFO_FILES:
@@ -5877,12 +5938,17 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_RDB]);
       case MENU_ENUM_LABEL_CURSOR_MANAGER_LIST:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_CURSOR]);
+#if !TARGET_OS_IPHONE
+      case MENU_ENUM_LABEL_MENU_SHOW_QUIT_RETROARCH:
+#endif
       case MENU_ENUM_LABEL_QUIT_RETROARCH:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_EXIT]);
 
       /* Settings icons */
       case MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_IMAGE]);
+      case MENU_ENUM_LABEL_MENU_HDR_BRIGHTNESS_NITS:
+      case MENU_ENUM_LABEL_XMB_RIBBON_BLOOM_ENABLE:
       case MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS:
       case MENU_ENUM_LABEL_INPUT_SENSOR_SETTINGS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_BRIGHTNESS]);
@@ -5894,6 +5960,8 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_NOTIFICATIONS]);
       case MENU_ENUM_LABEL_INPUT_HOTKEY_BINDS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_INPUT_BIND_ALL]);
+      case MENU_ENUM_LABEL_XMB_CONTROLS:
+      case MENU_ENUM_LABEL_XMB_CONTROLS_AUTO:
       case MENU_ENUM_LABEL_INPUT_MENU_SETTINGS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_INPUT_DPAD_U]);
 #ifdef HAVE_THREADS
@@ -5998,6 +6066,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE:
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SAVING]);
+      case MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS:
       case MENU_ENUM_LABEL_LOGGING_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_LOGGING:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_LOG]);
@@ -6062,6 +6131,10 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_OSD]);
       case MENU_ENUM_LABEL_SHOW_WIMP:
       case MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS:
+      case MENU_ENUM_LABEL_MENU_SETTINGS:
+      case MENU_ENUM_LABEL_XMB_LAYOUT:
+      case MENU_ENUM_LABEL_MENU_XMB_SHOW_TITLE_HEADER:
+      case MENU_ENUM_LABEL_XMB_THEME:
       case MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_UI]);
@@ -6081,6 +6154,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_USER_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_USER:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_USER]);
+      case MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS_PASSWORD:
       case MENU_ENUM_LABEL_PRIVACY_SETTINGS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_PRIVACY]);
       case MENU_ENUM_LABEL_REWIND_SETTINGS:
@@ -6099,6 +6173,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
       case MENU_ENUM_LABEL_CHEEVOS_APPEARANCE_SETTINGS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_NOTIFICATIONS]);
 #ifdef HAVE_NETWORKING
+      case MENU_ENUM_LABEL_CONTENT_SHOW_NETPLAY:
       case MENU_ENUM_LABEL_NETPLAY:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_NETPLAY]);
       case MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST:
@@ -6130,6 +6205,7 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
 #endif
       case MENU_ENUM_LABEL_BLUETOOTH_SETTINGS:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_BLUETOOTH]);
+      case MENU_ENUM_LABEL_MENU_SHOW_SHUTDOWN:
       case MENU_ENUM_LABEL_SHUTDOWN:
          return GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SHUTDOWN]);
       case MENU_ENUM_LABEL_CHEAT_APPLY_CHANGES:
