@@ -153,7 +153,11 @@ int main(void)
    {
       gfx_thumbnail_t thumb = {true, "https://example.org/a%20b.mp4"};
       assert(!menu_driver_http_movie_selected(&thumb));
+      assert(!menu_driver_http_movie_row(NULL));
       browsing = true;
+      assert(menu_driver_http_movie_row(NULL));
+      assert(menu_driver_http_movie_row(thumb.url));
+      assert(!menu_driver_http_movie_row("https://example.org/a b.mp4"));
       assert(menu_driver_http_movie_selected(&thumb));
       menu_driver_state.selection_ptr++;
       assert(!menu_driver_http_movie_selected(&thumb));

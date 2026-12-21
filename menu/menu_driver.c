@@ -17887,6 +17887,24 @@ static void menu_http_movie_deinit(void)
    menu_cached_movie = NULL;
 }
 
+/* Let the HTTP row action apply the download/stream policy and resolve
+ * the original href. A display name is not a local movie path. */
+bool menu_driver_http_movie_row(const char *url)
+{
+   struct item_file *page = menu_http_directory_page();
+   file_list_t *list;
+   size_t row = menu_driver_state.selection_ptr;
+   char resolved[PATH_MAX_LENGTH];
+   if (!page)
+      return false;
+   list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
+   if (!list || row >= list->size || list->list[row].type != FILE_TYPE_MOVIE)
+      return false;
+   return !url || (list->list[row].label
+         && net_http_url_join(resolved, sizeof(resolved), page->path, list->list[row].label) >= 0
+         && string_is_equal(resolved, url));
+}
+
 /* Compare the encoded href, since the visible filename is URL-decoded.
  * A pasted URL without a matching directory row has no inline preview. */
 bool menu_driver_http_movie_selected(const gfx_thumbnail_t *thumbnail)

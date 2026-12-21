@@ -9696,6 +9696,11 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
                                        | RGUI_FLAG_ENTRY_HAS_LEFT_THUMBNAIL
                                         );
 
+   /* Back rescans the row. Preserve the resolved stream URL while
+    * the same movie remains selected for inline playback. */
+   if (*rgui->media_requested_path
+         && menu_driver_http_movie_row(rgui->media_requested_path))
+      return;
    rgui->media_requested_path[0] = '\0';
 
    /* Reset savestate thumbnails always */
@@ -9776,7 +9781,8 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
             rgui->fs_thumbnail.path[0] = '\0';
          return;
       }
-      if (stack && stack->size && (item->type == FILE_TYPE_IMAGEVIEWER
+      if (stack && stack->size && !menu_driver_http_movie_row(NULL)
+            && (item->type == FILE_TYPE_IMAGEVIEWER
                || item->type == FILE_TYPE_IMAGE || image_type_is_movie(type)
                || menu_media_music_supported(item->path))
             && gfx_thumbnail_set_content_image(menu_st->thumbnail_path_data,
@@ -9858,9 +9864,10 @@ static void rgui_toggle_fs_thumbnail(rgui_t *rgui,
    }
 
    if (!(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
-         && (!menu_rgui_inline_thumbnails || !menu_driver_http_movie_selected(&rgui->media_gpu))
          && (string_starts_with_case_insensitive(rgui->media_requested_path, "http://")
-            || string_starts_with_case_insensitive(rgui->media_requested_path, "https://")))
+            || string_starts_with_case_insensitive(rgui->media_requested_path, "https://"))
+         && (!menu_rgui_inline_thumbnails
+            || !menu_driver_http_movie_row(rgui->media_requested_path)))
       rgui->media_requested_path[0] = 0;
    rgui->opening_file_image = (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
          && !*rgui->media_requested_path

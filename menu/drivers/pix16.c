@@ -12588,6 +12588,8 @@ static void pix16_media_back(pix16_t *pix)
 static bool pix16_media_open(pix16_t *pix)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
+   if (menu_driver_http_movie_row(NULL))
+      return false;
    if (pix->media_active && menu_media_selected_is_image(menu_st))
       gfx_thumbnail_take_still(&pix->previous_picture, &pix->media_image);
    else if (pix->previous_picture.texture)
