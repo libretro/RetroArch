@@ -2349,6 +2349,14 @@ static void lane_tiles(const char *driver, const char *fixture)
    frames(2);
    held.y = 710;
    frames(2);
+   {
+      int64_t bottom = menu_tiles_scroll_position();
+      held.y = 704;
+      frames(2);
+      CHECK(menu_tiles_scroll_position() < bottom, "thumb stuck after mouse overshoot");
+      held.y = 710;
+      frames(2);
+   }
    held.left = false;
    frames(2);
    CHECK(st->selection_ptr >= 48, "mouse thumb drag did not reach the last page");
@@ -2357,6 +2365,11 @@ static void lane_tiles(const char *driver, const char *fixture)
    touch_at(18000, 28500);
    touch_at(-20000, 25000);
    touch_at(-20000, -26200);
+   touch_at(-20000, -31000);
+   CHECK(!menu_tiles_scroll_position(), "touch thumb missed the top");
+   touch_at(-20000, -30460);
+   CHECK(menu_tiles_scroll_position() > 0 && menu_tiles_scroll_position() < 100,
+         "thumb stuck after touch overshoot");
    lift_touch();
    CHECK(stack_depth() == depth && st->selection_ptr < 18,
          "touch lost the scrollbar when moving away from the edge");

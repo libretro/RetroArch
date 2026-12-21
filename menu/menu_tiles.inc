@@ -928,7 +928,14 @@ static void menu_tiles_drag_thumb(int y, bool down)
          return;
    }
    position = tiles_thumb_origin + (y - tiles_y) * last;
-   position = MAX(0, MIN(position, last * travel));
+   if (position < 0 || position > last * travel)
+   {
+      /* Discard travel beyond either end so the first pixel back
+       * moves the thumb, even when the pointer left the track. */
+      position = MAX(0, MIN(position, last * travel));
+      tiles_thumb_origin = position;
+      tiles_y = y;
+   }
    menu_tiles_scroll_pixels((position + travel/2) / travel - current);
 }
 
