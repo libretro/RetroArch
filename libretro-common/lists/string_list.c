@@ -466,9 +466,16 @@ int string_list_find_elem(const struct string_list *list, const char *elem)
       {
          const unsigned char *p1 = (const unsigned char*)list->elems[i].data;
          const unsigned char *p2 = (const unsigned char*)elem;
-         while ((*p1 | 32) == (*p2 | 32) || (*p1 == *p2))
+         for (;;)
          {
-            if (*p1 == '\0')
+            unsigned c1 = *p1, c2 = *p2;
+            if (c1 != c2)
+            {
+               unsigned lower = c1 | 32;
+               if ((c1 ^ c2) != 32 || lower < 'a' || lower > 'z')
+                  break;
+            }
+            else if (!c1)
                return (int)(i + 1);
             p1++;
             p2++;

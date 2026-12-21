@@ -64,6 +64,14 @@ int main(void)
    same_as_split("a b,c;;d", " ,;");
    same_as_split("Fran\xc3\xa7ois|\xe6\x97\xa5\xe6\x9c\xac", "|");
 
+   packed = string_split_packed("pad[1].png|pad{1}.png|pad|pad extra", "|");
+   check("image names fold ASCII letters only", packed
+         && string_list_find_elem(packed, "PAD[1].PNG") == 1
+         && string_list_find_elem(packed, "PAD{1}.PNG") == 2
+         && string_list_find_elem(packed, "PAD EXTRA") == 4
+         && !string_list_find_elem(packed, "pad "));
+   string_list_free(packed);
+
    packed = string_split_packed("cue|chd|iso", "|");
    check("packed split allocates", packed != NULL);
    if (!packed)
