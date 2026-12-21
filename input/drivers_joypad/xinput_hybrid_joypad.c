@@ -472,26 +472,34 @@ static void dinput_hid_dev_cache_build(struct dinput_enum_job *job,
       goto done;
    if (num_raw_devs > DINPUT_LOCAL_DEVICES)
    {
-      if (num_raw_devs > (size_t)-1 / sizeof(*hid))
-         goto done;
-      if (!(hid = (dinput_hid_dev_cache_entry_t*)
-               malloc(num_raw_devs * sizeof(*hid))))
-         goto done;
+      /* Compact the heap list in place when each output fits in one
+       * consumed record. The snapshot then owns it until cache_free. */
+      if (raw_devs != local_raw && sizeof(*hid) <= sizeof(*raw_devs))
+         hid = (dinput_hid_dev_cache_entry_t*)raw_devs;
+      else
+      {
+         if (num_raw_devs > (size_t)-1 / sizeof(*hid))
+            goto done;
+         if (!(hid = (dinput_hid_dev_cache_entry_t*)
+                  malloc(num_raw_devs * sizeof(*hid))))
+            goto done;
+      }
    }
 
    for (i = 0; i < num_raw_devs; i++)
    {
+      HANDLE raw_handle = raw_devs[i].hDevice;
       RID_DEVICE_INFO rdi;
       UINT rdi_size = sizeof(rdi);
 
       rdi.cbSize    = rdi_size;
 
       if (   (raw_devs[i].dwType == RIM_TYPEHID)
-          && (GetRawInputDeviceInfoA(raw_devs[i].hDevice,
+          && (GetRawInputDeviceInfoA(raw_handle,
               RIDI_DEVICEINFO, &rdi, &rdi_size) != ((UINT)-1)))
       {
          dinput_hid_dev_cache_entry_t *e = &hid[job->hid_cache_cnt++];
-         e->hDevice = raw_devs[i].hDevice;
+         e->hDevice = raw_handle;
          e->vidpid  = MAKELONG(rdi.hid.dwVendorId, rdi.hid.dwProductId);
          e->is_ig   = -1;
       }
@@ -499,7 +507,7 @@ static void dinput_hid_dev_cache_build(struct dinput_enum_job *job,
 
    job->hid_cache = hid;
 done:
-   if (raw_devs != local_raw)
+   if (raw_devs != local_raw && (void*)raw_devs != job->hid_cache)
       free(raw_devs);
 }
 
