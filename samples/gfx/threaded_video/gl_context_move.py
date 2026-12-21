@@ -39,12 +39,13 @@ def function(source, name):
 # The gl driver reports the context once it is settled: after the context
 # driver kept (or made) it, and after a context that cannot share took the
 # shared one away again.
-get_context = function(gl2, "gl2_get_context")
-note = get_context.find("video_driver_hw_context_shared_note(")
-assert note != -1, "gl2_get_context() does not report the core's context"
-assert get_context.index("video_context_driver_init_first(") < note
-assert get_context.index("GFX_CTX_FLAGS_NO_SHARED_CONTEXT") < note
-assert note < get_context.rindex("return gfx_ctx;")
+init = function(gl2, "gl2_init")
+window = init.index("->set_video_mode(")
+fallback = init.index("GFX_CTX_FLAGS_NO_SHARED_CONTEXT", window)
+clear_shared = init.index("gl->flags &= ~GL2_FLAG_SHARED_CONTEXT_USE;", fallback)
+note = init.index("video_driver_hw_context_shared_note(")
+assert init.index("gl2_get_context(gl)") < window
+assert clear_shared < note, "gl2_init() reports sharing before the window fallback"
 
 # A core whose context is destroyed renders in none: the next core's first
 # context is not a move.

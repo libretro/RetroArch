@@ -61,7 +61,11 @@ typedef int *HWND;
 typedef int *HDC;
 typedef int *HGLRC;
 typedef void (*gfx_ctx_proc_t)(void);
-struct retro_hw_render_callback { bool debug_context; };
+enum retro_hw_context_type { RETRO_HW_CONTEXT_NONE, RETRO_HW_CONTEXT_OPENGL };
+struct retro_hw_render_callback {
+   enum retro_hw_context_type context_type;
+   bool debug_context;
+};
 typedef struct { unsigned mode; } video_hdr_values_t;
 HDR_STATES
 HDR_HELPERS
@@ -202,12 +206,14 @@ static void check_outcome(int line, unsigned got, unsigned want)
 int main(void)
 {
    unsigned w;
+   hwr.context_type = RETRO_HW_CONTEXT_OPENGL;
    session(2, 0, "compatibility");
    session(3, 2, "core profile");
    hwr.debug_context = true;
    session(2, 0, "debug");
    puts("PASS a kept WGL context is kept, core profile and debug included");
 
+   hwr.context_type = RETRO_HW_CONTEXT_NONE;
    /* Off asked: the reason is the display flags the context just set */
    OUTCOME(0, true, VIDEO_HDR_DISPLAY_HDR, false, 0, VIDEO_HDR_REASON_NONE);
    OUTCOME(0, false, VIDEO_HDR_DISPLAY_SDR, false, 0,

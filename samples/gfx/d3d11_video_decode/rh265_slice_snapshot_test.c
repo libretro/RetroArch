@@ -25,7 +25,7 @@ static void test_snapshots(void)
    d->slice_seq = 0; d->sh.slice_type = RH265_SLICE_B;
    v->nal_scratch = (uint8_t*)calloc(1, 16); v->nal_scratch_cap = 16;
    if (!v->nal_scratch) { CHECK(v->nal_scratch); goto done; }
-   first = rh265_ctx_queue_slice(v, d, v->nal_scratch, 16, 0, NULL, 0);
+   first = rh265_ctx_queue_slice(v, d, v->nal_scratch, 16, 0, 1);
    if (!first) { CHECK(first); goto done; }
    d->ref_list[0][0] = &refs[2]; d->ref_poc[0][0] = 10;
    d->ref_list[1][0] = NULL; d->ref_poc[1][0] = 0;
@@ -35,7 +35,7 @@ static void test_snapshots(void)
    d->slice_seq = 1; d->sh.slice_type = RH265_SLICE_P;
    v->nal_scratch = (uint8_t*)calloc(1, 16); v->nal_scratch_cap = 16;
    if (!v->nal_scratch) { CHECK(v->nal_scratch); goto done; }
-   second = rh265_ctx_queue_slice(v, d, v->nal_scratch, 16, 0, NULL, 0);
+   second = rh265_ctx_queue_slice(v, d, v->nal_scratch, 16, 0, 1);
    if (!second) { CHECK(second); goto done; }
    CHECK(first->next == second && d->jobs == first && d->jobs_tail == second);
    rh265_ctx_restore_slice(d, first);

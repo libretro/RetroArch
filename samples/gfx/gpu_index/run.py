@@ -2,6 +2,7 @@
 """Run the production GPU resolver without creating graphics devices."""
 
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -21,7 +22,9 @@ def block(source, start):
 
 
 def function(source, signature):
-    return block(source, source.index("\n" + signature) + 1) + "\n\n"
+    match = re.search("^" + re.escape(signature) + r"[^;{]*\)\s*\{", source, re.M)
+    assert match, "missing definition of " + signature
+    return block(source, match.start()) + "\n\n"
 
 
 def case(source, label):
