@@ -730,43 +730,35 @@ static void winraw_joypad_sixaxis_read(winraw_joypad_out_t *out,
    out->feat_write = old & 3;
 }
 
-/* That driver's command in output report 0: 1 the lights, 2 the
- * motors. */
-static bool winraw_joypad_sixaxis_write(winraw_joypad_out_dev_t *dev,
-      uint8_t command, const uint8_t *args, size_t n)
+/* Output report 0: command 2 for the motors, 1 for the lights. */
+static bool winraw_joypad_sixaxis_out(winraw_joypad_out_dev_t *dev,
+      int want, int sent, int player, int sent_player)
 {
    uint8_t buf[WINRAW_SIXAXIS_LEN];
    DWORD len = dev->report_len >= 9 && dev->report_len <= sizeof(buf)
       ? dev->report_len : 49;
-
-   memset(buf, 0, sizeof(buf));
-   buf[1] = command;
-   memcpy(buf + 5, args, n);
-   return winraw_joypad_out_io(dev, 0, buf, len) >= 0;
-}
-
-/* The motors, from 0 to 255 the large one and on or off the small;
- * and the lights: the player's from 1, or all out for none. */
-static bool winraw_joypad_sixaxis_out(winraw_joypad_out_dev_t *dev,
-      int want, int sent, int player, int sent_player)
-{
    bool ok = true;
+
+   memset(buf, 0, len);
    if (want != sent)
    {
-      uint8_t motors[4];
-      motors[0] = 0xff;   /* how long the small one runs: until told */
-      motors[1] = (((unsigned)want >> 16) & 0xFFFF) ? 1 : 0;
-      motors[2] = 0xff;
-      motors[3] = (uint8_t)(((unsigned)want & 0xFFFF) >> 8);
-      ok = winraw_joypad_sixaxis_write(dev, 2, motors, sizeof(motors));
+      buf[1] = 2;
+      buf[5] = 0xff;   /* run until told otherwise */
+      buf[6] = (uint8_t)((unsigned)want >> 16);
+      buf[7] = 0xff;
+      buf[8] = (uint8_t)((unsigned)want >> 8);
+      ok = winraw_joypad_out_io(dev, 0, buf, len) >= 0;
    }
    if (player && player != sent_player)
    {
       /* LED 4 first: 0 off, 1 on */
-      uint8_t lights[4] = { 0, 0, 0, 0 };
+      buf[1] = 1;
+      if (want != sent)
+         memset(buf + 5, 0, 4);
       if (player > 0)
-         lights[3 - ((player - 1) % 4)] = 1;
-      ok = winraw_joypad_sixaxis_write(dev, 1, lights, sizeof(lights)) && ok;
+         buf[8 - ((player - 1) % 4)] = 1;
+      if (winraw_joypad_out_io(dev, 0, buf, len) < 0)
+         ok = false;
    }
    return ok;
 }
@@ -1189,7 +1181,8 @@ static void winraw_joypad_out_stop(void)
 static bool winraw_joypad_joypad_set_rumble(unsigned port,
       enum retro_rumble_effect effect, uint16_t strength)
 {
-   int want;
+   int want, previous;
+   bool sixaxis;
    winraw_joypad_out_t *out;
 
    if (port >= MAX_USERS)
@@ -1199,11 +1192,19 @@ static bool winraw_joypad_joypad_set_rumble(unsigned port,
       return false;
 
    /* one writer - the frontend's thread - so load, change, store */
-   want = retro_atomic_load_relaxed_int(&out->want);
+   previous = retro_atomic_load_relaxed_int(&out->want);
+   want     = previous;
+   /* Sixaxis has eight bits of force and an on/off motor. */
+   sixaxis = out->sixaxis && !out->xinput;
+   if (sixaxis)
+      strength = effect == RETRO_RUMBLE_STRONG
+         ? (strength & 0xff00) : (strength ? 1 : 0);
    if (effect == RETRO_RUMBLE_STRONG)
       want = (int)(((unsigned)want & 0xFFFF0000u) | (unsigned)strength);
    else
       want = (int)(((unsigned)want & 0xFFFFu) | ((unsigned)strength << 16));
+   if (sixaxis && want == previous)
+      return true;
    retro_atomic_store_release_int(&out->want, want);
    input_output_writer_wake(winraw_joypad_out_writer);
    return true;
