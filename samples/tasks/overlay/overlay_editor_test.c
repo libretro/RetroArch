@@ -59,6 +59,12 @@ bool overlay_editor_test(const char *dir)
    REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_BINDING, 1));
    REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING,
                value, sizeof(value)), "b"));
+   REQUIRE(overlay_editor_copy(added));
+   REQUIRE(overlay_editor_adjust(added, OVERLAY_EDIT_BINDING, 1));
+   REQUIRE(overlay_editor_paste(0.2f, 0.8f, &added) && added == n + 1);
+   REQUIRE(!strcmp(overlay_editor_value(added, OVERLAY_EDIT_BINDING, value, sizeof(value)), "b"));
+   REQUIRE(overlay_editor_bounds(added, true, &x, &y, &w, &h) && x == 0.2f && y == 0.8f);
+   REQUIRE(overlay_editor_undo() && overlay_editor_count() == n + 1);
    REQUIRE(overlay_editor_remove(0) && overlay_editor_count() == n);
    REQUIRE(overlay_editor_undo() && overlay_editor_count() == n + 1);
    REQUIRE(overlay_editor_discard() && overlay_editor_count() == n);

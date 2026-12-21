@@ -626,6 +626,9 @@ struct menu_state
    uint32_t legend_held[MAX_USERS]; /* pad below, mapped keys above */
    uint16_t legend_keys;
    uint16_t legend_sticks[MAX_USERS];
+#ifdef HAVE_OVERLAY
+   uint8_t overlay_clip_keys, overlay_clip_held;
+#endif
    bool legend_keyboard;
    bool legend_pointer;
    menu_input_t input_state;               /* retro_time_t alignment */
@@ -953,6 +956,7 @@ void menu_picker_track(const menu_entry_t *entry, int x, int y,
 bool menu_picker_set_channel(unsigned row, unsigned value);
 #ifdef HAVE_OVERLAY
 bool menu_overlay_canvas_open(unsigned *selection);
+bool menu_overlay_canvas_clip_key(bool down, bool paste, bool command);
 #endif
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style, menu_grid_rect_t rect, menu_grid_label_t label, menu_grid_span_t blend);
 void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims, enum menu_grid_style style, font_data_t *font);

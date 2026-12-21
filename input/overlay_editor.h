@@ -40,6 +40,8 @@ void overlay_editor_begin_gesture(void);
 void overlay_editor_end_gesture(void);
 bool overlay_editor_undo(void);
 bool overlay_editor_discard(void);
+bool overlay_editor_copy(unsigned index);
+bool overlay_editor_paste(float x, float y, unsigned *new_index);
 bool overlay_editor_add(unsigned *new_index);
 bool overlay_editor_remove(unsigned index);
 bool overlay_editor_save(void);

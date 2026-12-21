@@ -28,6 +28,7 @@ static float center_y = 0.5f;
 static float radius = 0.1f;
 static unsigned begins, ends, draws;
 static bool suspended;
+static unsigned copies, pastes;
 static unsigned control_count = 1;
 static float large_radius[3] = {0.10f, 0.10f, 0.10f};
 
@@ -58,6 +59,25 @@ bool overlay_editor_place(unsigned i, float x, float y)
 {
    center_x = x;
    center_y = y;
+   return true;
+}
+
+bool overlay_editor_copy(unsigned i)
+{
+   assert(i < control_count);
+   copies++;
+   return true;
+}
+
+bool overlay_editor_paste(float x, float y, unsigned *index)
+{
+   if (!copies)
+      return false;
+   assert(control_count < 3);
+   *index = control_count++;
+   center_x = x;
+   center_y = y;
+   pastes++;
    return true;
 }
 
@@ -219,9 +239,12 @@ static void point(struct menu_state *menu, unsigned dims, int x, int y,
    overlay_canvas_input(menu, action, dims);
 }
 
+static struct menu_state menu;
+
+struct menu_state *menu_state_get_ptr(void) { return &menu; }
+
 int main(void)
 {
-   struct menu_state menu = {0};
    menu_ctx_driver_t driver = {0};
    unsigned selected = 0;
    unsigned dims = VIDEO_SCALE_PACK(600, 400);
@@ -314,6 +337,21 @@ int main(void)
       menu.legend_keys = 1u << RETRO_DEVICE_ID_JOYPAD_Y;
       point(&menu, dims, 0, 0, false, MENU_ACTION_SCAN);
       assert(control_count == 1 && selected == 0);
+      dims = VIDEO_SCALE_PACK(600,400);
+      menu.legend_keys = 0;
+      point(&menu, dims, 150, 216, false, MENU_ACTION_NOOP);
+      menu.overlay_clip_keys = 2;
+      point(&menu, dims, 150, 216, false, MENU_ACTION_NOOP);
+      assert(control_count == 1 && selected == 0 && !pastes);
+      menu.overlay_clip_keys = 1;
+      point(&menu, dims, 150, 216, false, MENU_ACTION_NOOP);
+      point(&menu, dims, 150, 216, false, MENU_ACTION_NOOP);
+      assert(copies == 1);
+      menu.overlay_clip_keys = 2;
+      point(&menu, dims, 150, 216, false, MENU_ACTION_NOOP);
+      point(&menu, dims, 150, 216, false, MENU_ACTION_NOOP);
+      assert(pastes == 1 && selected == 1 && control_count == 2);
+      assert(fabs(center_x - 0.25f) < 0.002 && fabs(center_y - 0.5f) < 0.002);
       point(&menu, dims, 0, 0, false, MENU_ACTION_CANCEL);
       overlay_canvas_free();
    }

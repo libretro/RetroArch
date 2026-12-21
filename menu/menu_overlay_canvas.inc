@@ -326,6 +326,7 @@ bool menu_overlay_canvas_open(unsigned *selection)
 {
    unsigned count = overlay_editor_count();
    struct canvas_bank *bank;
+   menu_state_get_ptr()->overlay_clip_keys = 0;
    overlay_canvas_close();
    if (!count || SIZE_MAX / count < sizeof(struct canvas_control))
       return false;
@@ -471,9 +472,11 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    struct canvas_view view;
    int bar;
    int pointer_x = (int)VIDEO_POS_X(hw->pos);
+   unsigned clip = menu_st->overlay_clip_keys;
    bool toolbar_down;
    bool delete_down = (menu_st->legend_keys & (1u << RETRO_DEVICE_ID_JOYPAD_Y)) != 0;
    overlay_canvas_view(dims, overlay_editor_aspect(), &view);
+   menu_st->overlay_clip_keys = 0;
    bar = view.bar;
    if (w == 0 || (int)h <= bar)
       action = MENU_ACTION_CANCEL;
@@ -524,6 +527,30 @@ static void overlay_canvas_input(struct menu_state *menu_st,
    overlay_canvas_prepare(menu_st->driver_ctx->set_texture != NULL);
    x = (float)((int)VIDEO_POS_X(hw->pos) - view.x) / view.w;
    y = (float)((int)VIDEO_POS_Y(hw->pos) - view.y) / view.h;
+   if (clip & 1)
+      overlay_editor_copy(i);
+   if (clip & 2)
+   {
+      unsigned pasted;
+      if (menu_st->input_state.pointer.type == MENU_POINTER_DISABLED)
+         x = y = 0.5f;
+      if (x >= 0.0f && x <= 1.0f && y >= 0.0f && y <= 1.0f)
+      {
+         if (overlay_canvas.dragging)
+         {
+            overlay_editor_end_gesture();
+            overlay_canvas.dragging = false;
+         }
+         if (overlay_editor_paste(x, y, &pasted))
+         {
+            unsigned *selection = overlay_canvas.selection;
+            *selection = pasted;
+            menu_overlay_canvas_open(selection);
+            menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+         }
+      }
+      return;
+   }
    if (down && !overlay_canvas.pressed)
    {
       unsigned j, pass;

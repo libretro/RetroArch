@@ -6334,6 +6334,23 @@ struct grid_gpu_ctx
 
 #ifdef HAVE_OVERLAY
 #include "menu_overlay_canvas.inc"
+
+bool menu_overlay_canvas_clip_key(bool down, bool paste, bool command)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   unsigned bit = paste ? 2 : 1;
+   if (!down)
+   {
+      menu->overlay_clip_held &= ~bit;
+      return false;
+   }
+   if (!command || !overlay_canvas.selection)
+      return false;
+   if (!(menu->overlay_clip_held & bit))
+      menu->overlay_clip_keys |= bit;
+   menu->overlay_clip_held |= bit;
+   return true;
+}
 #endif
 
 void menu_grid_draw(void *ctx, unsigned dims, enum menu_grid_style style,
