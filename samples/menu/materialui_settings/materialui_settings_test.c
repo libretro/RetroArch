@@ -379,6 +379,56 @@ int main(void)
          return 1;
       mui.popup.rows = NULL;
    }
+   /* Drive the shared input path with real mouse and touchscreen samples.
+    * A release inside the option list still belongs to the captured slider. */
+   {
+      materialui_popup_row_t parent = {0};
+      struct item_file values[101] = {{0}};
+      char id[16];
+      rarch_setting_t *opacity;
+      menu->entries.list_settings = menu_setting_new();
+      opacity = menu_setting_find_enum(MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY);
+      if (!opacity)
+         return 1;
+      snprintf(id, sizeof(id), "%u", (unsigned)opacity->enum_idx);
+      for (i = 0; i < ARRAY_SIZE(values); i++)
+      {
+         values[i].path = i == 50 ? "0.500" : "value";
+         values[i].type = MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM;
+         values[i].label = id;
+      }
+      results.list = values;
+      results.size = ARRAY_SIZE(values);
+      parent.entry.enum_idx = opacity->enum_idx;
+      mui.popup.rows = &parent;
+      mui.popup.slots = 4;
+      for (device = MENU_POINTER_MOUSE; device <= MENU_POINTER_TOUCHSCREEN; device++)
+      {
+         *opacity->value.target.fraction = 0.9f;
+         menu->selection_ptr = 90;
+         menu->input_state.pointer.type = (enum menu_pointer_type)device;
+         menu->input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_SELECT;
+         menu->input_pointer_hw_state.pos = VIDEO_POS_PACK(98, 20);
+         menu_slider_track(&parent.entry, 10, 20, 101, 6, 0.9f);
+         menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), config_get_ptr(), MENU_ACTION_NOOP, 0);
+         menu->input_pointer_hw_state.pos = VIDEO_POS_PACK(60, 60);
+         menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), config_get_ptr(), MENU_ACTION_NOOP, 1);
+         menu->input_pointer_hw_state.flags = 0;
+         if (device == MENU_POINTER_TOUCHSCREEN)
+            menu->input_pointer_hw_state.pos = 0;
+         menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), config_get_ptr(), MENU_ACTION_NOOP, 2);
+         if (fabsf(*opacity->value.target.fraction - 0.5f) > 0.011f
+               || !mui.popup.rows || mui.popup.slider_choice != menu->selection_ptr + 1
+               || strcmp(parent.entry.value, values[menu->selection_ptr].path))
+         {
+            fprintf(stderr, "slider device %u: value %.3f, focus %u, checked %u\n",
+                  device, *opacity->value.target.fraction, (unsigned)menu->selection_ptr,
+                  (unsigned)mui.popup.slider_choice);
+            return 1;
+         }
+      }
+      mui.popup.rows = NULL;
+   }
    if (!test_builtin_icons())
       return 1;
    puts("MaterialUI Settings input and icon tests passed");

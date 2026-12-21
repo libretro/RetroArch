@@ -2057,6 +2057,11 @@ extern menu_ctx_driver_t menu_ctx_ozone;
 extern menu_ctx_driver_t menu_ctx_rgui;
 extern menu_ctx_driver_t menu_ctx_pix16;
 extern menu_ctx_driver_t menu_ctx_mui;
+#ifdef HAVE_MATERIALUI
+rarch_setting_t *materialui_popup_slider(void *data, enum msg_hash_enums id,
+      const file_list_t *choices);
+void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t *setting);
+#endif
 extern menu_ctx_driver_t menu_ctx_xmb;
 
 /* The camera preview. A menu driver shows it in a thumbnail of its own

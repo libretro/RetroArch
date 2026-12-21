@@ -15909,6 +15909,12 @@ int menu_slider_track(const menu_entry_t *entry, int x, int y,
    int thumb, marker;
    switch (entry->enum_idx)
    {
+#ifdef HAVE_MATERIALUI
+      case MENU_ENUM_LABEL_MENU_SCALE_FACTOR:
+         if (menu_state_get_ptr()->driver_ctx != &menu_ctx_mui)
+            return -1;
+         break;
+#endif
 #ifdef HAVE_REWIND
       case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE:
       case MENU_ENUM_LABEL_REWIND_BUFFER_SIZE_STEP:
@@ -15967,10 +15973,17 @@ static rarch_setting_t *menu_slider_setting(struct menu_state *menu_st,
    if (!list || menu_st->selection_ptr >= list->size)
       return NULL;
    cbs = (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata;
-   if (!cbs || !cbs->setting || cbs->setting->enum_idx != id
-         || !(cbs->setting->flags & SD_FLAG_HAS_RANGE) || !(cbs->setting->step > 0))
-      return NULL;
-   return cbs->setting;
+   {
+      rarch_setting_t *setting = cbs ? cbs->setting : NULL;
+#ifdef HAVE_MATERIALUI
+      if ((!setting || setting->enum_idx != id) && menu_st->driver_ctx == &menu_ctx_mui)
+         setting = materialui_popup_slider(menu_st->userdata, id, list);
+#endif
+      if (!setting || setting->enum_idx != id
+            || !(setting->flags & SD_FLAG_HAS_RANGE) || !(setting->step > 0))
+         return NULL;
+      return setting;
+   }
 }
 
 static float menu_gain_from_fraction(float fraction, float low, float high)
@@ -16067,6 +16080,13 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
    }
    else
       return;
+#ifdef HAVE_MATERIALUI
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      if (menu_st->driver_ctx == &menu_ctx_mui)
+         materialui_popup_slider_changed(menu_st, s);
+   }
+#endif
    menu_setting_generic(s, 0, false);
    settings_redraw = true;
 }

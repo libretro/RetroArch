@@ -629,7 +629,8 @@ typedef struct
    materialui_popup_row_t *rows;
    size_t count, anchor, first, pressed_row;
    unsigned dims, slots, row_height;
-   int x, y, width, press_y;
+   int x, y, width, max_width, press_y;
+   size_t slider_choice; /* One-based, zero until the anchor slider changes. */
    bool opens_above;
    size_t press_first;
    float parent_scroll;
@@ -7856,6 +7857,63 @@ static void materialui_popup_close(materialui_handle_t *mui)
    memset(&mui->popup, 0, sizeof(mui->popup));
 }
 
+/* Only the captured anchor can lend its slider to the choice list. */
+rarch_setting_t *materialui_popup_slider(void *data, enum msg_hash_enums id,
+      const file_list_t *choices)
+{
+   materialui_handle_t *mui = (materialui_handle_t*)data;
+   unsigned type;
+   if (!mui || !mui->popup.rows || !choices || !choices->size
+         || mui->popup.rows[mui->popup.anchor].entry.enum_idx != id
+         || !choices->list[0].label || (unsigned)atoi(choices->list[0].label) != (unsigned)id)
+      return NULL;
+   type = choices->list[0].type;
+   if (type != MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM
+         && type != MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM
+         && type != MENU_SETTING_DROPDOWN_SETTING_INT_ITEM)
+      return NULL;
+   return menu_setting_find_enum(id);
+}
+
+void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t *setting)
+{
+   materialui_handle_t *mui = (materialui_handle_t*)menu_st->userdata;
+   file_list_t *list;
+   size_t i;
+   int index;
+   float value;
+   menu_entry_t *entry;
+   if (!mui || !mui->popup.rows || !menu_st->entries.list)
+      return;
+   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   if (!materialui_popup_slider(mui, setting->enum_idx, list))
+      return;
+   if (setting->type == ST_UINT)
+   {
+      unsigned current = setting_uint_get(setting);
+      for (i = 0; i < list->size; i++)
+         if (list->list[i].entry_idx == current)
+            break;
+   }
+   else
+   {
+      value = setting->type == ST_FLOAT ? *setting->value.target.fraction : (float)setting_int_get(setting);
+      index = (int)floorf((value - ((setting->flags & SD_FLAG_ENFORCE_MINRANGE)
+               ? setting->min : 0.0f)) / setting->step + 0.5f);
+      if (index < 0)
+         return;
+      i = (size_t)index;
+   }
+   if (i >= list->size || !list->list[i].path)
+      return;
+   entry = &mui->popup.rows[mui->popup.anchor].entry;
+   strlcpy(entry->value, list->list[i].path, sizeof(entry->value));
+   mui->popup.slider_choice = i + 1;
+   menu_st->selection_ptr = i;
+   if (i < mui->popup.first || i >= mui->popup.first + mui->popup.slots)
+      mui->popup.first = MIN(i, list->size - mui->popup.slots);
+}
+
 static void materialui_popup_scroll(materialui_popup_t *popup,
       struct menu_state *menu_st, int first, size_t count)
 {
@@ -13233,9 +13291,10 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
       size_t idx = popup->first + i;
       const struct item_file *item = &choices->list[idx];
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
+      bool checked = popup->slider_choice ? idx + 1 == popup->slider_choice : cbs && cbs->checked;
       int top = popup->y + i * popup->row_height;
       int mid = top + popup->row_height / 2;
-      if (cbs && cbs->checked)
+      if (checked)
          materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad, top,
                popup->width - 2 * pad, popup->row_height, pad,
                mui->colors.popup_selected);
@@ -13243,7 +13302,7 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
          materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad,
                top + pad, MAX(2U, pad / 2), popup->row_height - 2 * pad,
                pad / 4, mui->colors.popup_ink);
-      if (cbs && cbs->checked)
+      if (checked)
          materialui_draw_icon(userdata, disp, dims, icon,
                GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]),
                check_x, mid - icon / 2, 0, 1, mui->colors.popup_ink,
@@ -13259,7 +13318,33 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
       }
       if (item->path && label_end > label_x)
       {
-         gfx_display_draw_text(mui->font_data.list.font, item->path, label_x,
+         const char *name = item->path;
+         char ticker_buf[NAME_MAX_LENGTH];
+         int text_x = label_x;
+         if (idx == focus && popup->width == popup->max_width)
+         {
+            if (mui->flags & MUI_FLAG_USE_SMOOTH_TICKER)
+            {
+               mui->ticker_smooth.font = mui->font_data.list.font;
+               mui->ticker_smooth.selected = true;
+               mui->ticker_smooth.field_width = label_end - label_x;
+               mui->ticker_smooth.src_str = name;
+               mui->ticker_smooth.dst_str = ticker_buf;
+               mui->ticker_smooth.dst_str_len = sizeof(ticker_buf);
+               gfx_animation_ticker_smooth_view(&mui->ticker_smooth, &name);
+               text_x += (int)mui->ticker_x_offset;
+            }
+            else
+            {
+               mui->ticker.selected = true;
+               mui->ticker.str = name;
+               mui->ticker.s = ticker_buf;
+               mui->ticker.s_len = sizeof(ticker_buf);
+               mui->ticker.len = (label_end - label_x) / MAX(1U, mui->font_data.list.glyph_width);
+               gfx_animation_ticker_view(&mui->ticker, &name);
+            }
+         }
+         gfx_display_draw_text(mui->font_data.list.font, name, text_x,
                mid + mui->font_data.list.line_centre_offset, dims,
                mui->colors.list_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0, false);
@@ -15525,6 +15610,23 @@ static void materialui_populate_entries(void *data, const char *path,
       else
       {
          unsigned slots = MIN(mui->popup.slots, choices->size);
+         materialui_popup_t *popup = &mui->popup;
+         int right = popup->x + popup->width;
+         int reserve = 2 * mui->margin + popup->row_height * 3 / 4 + MAX(1U, mui->margin / 3);
+         size_t i;
+         if (popup->rows[popup->anchor].entry.enum_idx == MENU_ENUM_LABEL_MATERIALUI_MENU_COLOR_THEME)
+            reserve += popup->row_height + MAX(1U, mui->margin / 3);
+         for (i = 0; i < choices->size && popup->width < popup->max_width; i++)
+         {
+            const char *name = choices->list[i].path;
+            if (name)
+            {
+               int measured = font_driver_get_message_width(mui->font_data.list.font,
+                     name, strlen(name), 1.0f);
+               popup->width = MAX(popup->width, MIN(popup->max_width, measured + reserve));
+            }
+         }
+         popup->x = right - popup->width;
          if (mui->popup.opens_above)
             mui->popup.y += (mui->popup.slots - slots) * mui->popup.row_height;
          mui->popup.slots = slots;
@@ -16892,6 +16994,7 @@ static int materialui_list_push(void *data, void *userdata,
    popup->parent_scroll = mui->scroll_y;
    popup->row_height = row;
    popup->slots = MIN(8U, (unsigned)MAX(above, below) / row);
+   popup->max_width = right - left;
    popup->width = MIN(right - left, (int)(mui->font_data.list.glyph_width * 32));
    popup->x = right - popup->width;
    popup->opens_above = above > below;
