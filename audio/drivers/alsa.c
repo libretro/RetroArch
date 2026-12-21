@@ -1904,6 +1904,7 @@ typedef struct ealsa
    size_t   period_frames;
    size_t   buffer_frames;
    uint64_t frames_written;   /* handed to the device since it opened */
+   uint64_t last_consumed;    /* last usable device position */
    /* Xruns the device reported on the write path: EPIPE is the device
     * having run out of audio, which the ESTRPIPE beside it - a resume
     * after a suspend - is not. */
@@ -2135,16 +2136,7 @@ static bool ealsa_set_params(ealsa_t *ea, int format, unsigned channels,
 
 /* Frames the device still holds. DELAY rather than STATUS: the status
  * struct carries timespecs whose layout has moved between kernel
- * versions, and the delay is the only figure this driver wants. */
-static ealsa_sframes_t ealsa_delay(ealsa_t *ea)
-{
-   ealsa_sframes_t d = 0;
-   if (ealsa_ioctl(ea->fd, EALSA_IOCTL_DELAY, &d) < 0)
-      return 0;
-   return d;
-}
-
-/* Frames the device could take now: its buffer less what it holds. */
+ * versions. Writable frames are the buffer less what the device holds. */
 static ealsa_sframes_t ealsa_avail(ealsa_t *ea)
 {
    ealsa_sframes_t d = 0;
@@ -2513,11 +2505,14 @@ error:
 static size_t tinyalsa_frames_consumed(void *data)
 {
    ealsa_t        *ea = (ealsa_t*)data;
-   ealsa_sframes_t d  = ealsa_delay(ea);
-   uint64_t queued    = (d > 0) ? (uint64_t)d : 0;
-   if (queued > ea->frames_written)
-      return (size_t)ea->frames_written;
-   return (size_t)(ea->frames_written - queued);
+   ealsa_sframes_t delay = 0;
+   if (ealsa_ioctl(ea->fd, EALSA_IOCTL_DELAY, &delay) == 0)
+   {
+      uint64_t queued = delay > 0 ? (uint64_t)delay : 0;
+      if (queued <= ea->frames_written - ea->last_consumed)
+         ea->last_consumed = ea->frames_written - queued;
+   }
+   return (size_t)ea->last_consumed;
 }
 
 static size_t tinyalsa_write_avail(void *data)

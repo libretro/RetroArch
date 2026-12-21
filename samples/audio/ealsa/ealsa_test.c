@@ -335,6 +335,13 @@ int main(void)
                "frames_consumed %u, device played %u",
                (unsigned)played, (unsigned)(ealsa_mock_written() - ealsa_mock_queued()));
          CHECK(played <= ealsa_mock_written(), "frames_consumed is ahead of what was written");
+
+         CHECK(drv->write(h, frame, chunk) == (ssize_t)chunk, "queue position test frames");
+         ealsa_mock_delay_error(EINTR);
+         CHECK(drv->frames_consumed(h) == played, "failed delay advanced playback position");
+         ealsa_mock_drain(32);
+         ealsa_mock_delay_error(0);
+         CHECK(drv->frames_consumed(h) == played + 32, "position did not resume at the device");
       }
 
       printf("   a full device: non-blocking comes back short, blocking waits\n");
