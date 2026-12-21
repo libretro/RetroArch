@@ -5,6 +5,7 @@ Pillow is only needed when rebuilding the contours.
 """
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from PIL import Image, ImageOps
 
@@ -2928,6 +2929,50 @@ static INLINE const char *PREFIX_name(size_t i)
             print("};", file=out)
 
 
+def split_contours(points, start, count):
+    cuts = [i for i in range(start, start + count) if points[i][2]]
+    assert cuts and cuts[0] == start
+    cuts.append(start + count)
+    return [tuple(points[i:j]) for i, j in zip(cuts, cuts[1:])]
+
+
+def pair_drawings(drawings, fixed):
+    """Place common contours at the boundary between two drawings."""
+    # The rasterisers use even-odd fill. Whole contours may be reordered,
+    # but retain their direction and multiplicity, including repeated holes.
+    contours = {}
+    uses = {}
+    savings = Counter()
+    for _, start, count in drawings:
+        if start in fixed:
+            continue
+        parts = split_contours(paths, start, count)
+        contours[start] = parts
+        for part, copies in Counter(parts).items():
+            matches = uses.setdefault(part, [])
+            for other, n in matches:
+                savings[other, start] += len(part) * min(n, copies)
+            matches.append((start, copies))
+
+    # Prefer the largest savings. Pair each drawing at most once so
+    # every icon still occupies one contiguous range in the C table.
+    paired = {}
+    used = set()
+    for (a, b), size in savings.most_common():
+        if a in used or b in used:
+            continue
+        common = Counter(contours[a]) & Counter(contours[b])
+        paired[a] = (b, common, size)
+        used.update((a, b))
+    return contours, paired
+
+
+def ordered_points(parts):
+    # Feed leftmost contours to the scanline insertion sort first.
+    for part in sorted(parts, key=lambda p: min(x for x, _, _ in p)):
+        yield from part
+
+
 def shared_ranges(drawings):
     """Point smaller icons at complete runs of contours in larger drawings."""
     # Longest first so every shared range points to a retained drawing.
@@ -2948,17 +2993,41 @@ def shared_ranges(drawings):
                 if point[2]:
                     starts.setdefault(point, []).append((start, offset, count - offset))
 
-    # Emit the retained drawings in their original order.
+    # Keep drawings with aliases in their original contour order.
+    retained = [row for row in drawings if row[1] not in owners]
+    fixed = {owner for owner, _ in owners.values()}
+    contours, paired = pair_drawings(retained, fixed)
+    names = {start: name for name, start, _ in retained}
     offsets = {}
     kept = []
     size = 0
-    for name, start, count in drawings:
-        if start not in owners:
-            offsets[start] = size
-            kept.append((name, start, count))
-            size += count
+    for name, start, count in retained:
+        if start in offsets:
+            continue
+        offsets[start] = size
+        if start in paired:
+            other, common, shared = paired[start]
+            offsets[other] = size + count - shared
+            left = Counter(contours[start]) - common
+            right = Counter(contours[other]) - common
+            points = list(ordered_points(left.elements()))
+            points.extend(ordered_points(common.elements()))
+            points.extend(ordered_points(right.elements()))
+            name += " / " + names[other]
+        elif start in contours:
+            points = list(ordered_points(contours[start]))
+        else:
+            points = paths[start:start+count]
+        kept.append((name, points))
+        size += len(points)
     for start, (owner, offset) in owners.items():
         offsets[start] = offsets[owner] + offset
+    # Verify the packed ranges, including aliases, before emitting C.
+    packed = [point for _, points in kept for point in points]
+    for name, start, count in index:
+        original = split_contours(paths, start, count)
+        stored = split_contours(packed, offsets[start], count)
+        assert Counter(original) == Counter(stored), name
     return kept, [(name, offsets[start], count) for name, start, count in index]
 
 
@@ -2970,15 +3039,15 @@ def write_table(filename, prefix, drawings):
  * by RetroArch assets contributors. CC BY 4.0
  * https://creativecommons.org/licenses/by/4.0/ */
 static const uint32_t PREFIX_points[] = {""".replace("PREFIX", prefix), file=out)
-        for name, start, count in drawings:
+        for name, points in drawings:
             print("   /* %s */" % name, file=out)
             words = [x | y << 13 | int(first) << 26
-                     for x, y, first in paths[start:start+count]]
-            for i in range(0, count, 6):
+                     for x, y, first in points]
+            for i in range(0, len(words), 6):
                 print("   " + ", ".join("0x%07xu" % v for v in words[i:i+6]) + ",", file=out)
         print("};\n", file=out)
         write_index(out, prefix, rows)
-    print(len(index), "icons,", sum(count for _, _, count in drawings), "vertices")
+    print(len(index), "icons,", sum(len(points) for _, points in drawings), "vertices")
 
 write_table(root / "xmb_monochrome.inc", "xmb_mono", drawings)
 
