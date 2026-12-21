@@ -6019,12 +6019,27 @@ void menu_settings_group_span(const file_list_t *list, size_t begin,
 bool menu_entry_is_settings_link(const menu_entry_t *entry)
 {
    const char *label;
-   if (entry->setting_type != ST_ACTION || entry->enum_idx == MSG_UNKNOWN
-         || (entry->flags & MENU_ENTRY_FLAG_CHECKED)
+   bool action = entry->setting_type == ST_ACTION;
+   /* Manager links are appended directly, without a setting descriptor. */
+   if (!action && (entry->type != MENU_SETTING_ACTION
+         || (entry->enum_idx != MENU_ENUM_LABEL_CORE_MANAGER_LIST
+          && entry->enum_idx != MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST)))
+      return false;
+   if (entry->enum_idx == MSG_UNKNOWN || (entry->flags & MENU_ENTRY_FLAG_CHECKED)
          || !string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE)))
       return false;
    switch (entry->enum_idx)
    {
+      case MENU_ENUM_LABEL_CORE_MANAGER_LIST:
+      case MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST:
+      case MENU_ENUM_LABEL_ACCOUNTS_LIST:
+      case MENU_ENUM_LABEL_ACCOUNTS_RETRO_ACHIEVEMENTS:
+      case MENU_ENUM_LABEL_ACCOUNTS_YOUTUBE:
+      case MENU_ENUM_LABEL_ACCOUNTS_TWITCH:
+      case MENU_ENUM_LABEL_ACCOUNTS_FACEBOOK:
+      case MENU_ENUM_LABEL_ACCOUNTS_KICK:
+      case MENU_ENUM_LABEL_CPU_PERFPOWER:
+      case MENU_ENUM_LABEL_LAKKA_SERVICES:
       case MENU_ENUM_LABEL_MENU_SOUNDS:
       case MENU_ENUM_LABEL_INPUT_RETROPAD_BINDS:
       case MENU_ENUM_LABEL_INPUT_CONTROLLERS:

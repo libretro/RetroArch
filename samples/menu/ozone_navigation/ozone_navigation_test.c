@@ -2611,6 +2611,30 @@ static void check_settings_spans(ozone_handle_t *ozone)
          "a standalone row has no rail");
 }
 
+static void check_settings_links(void)
+{
+   menu_entry_t entry = {0};
+   entry.type = MENU_SETTING_ACTION;
+   strlcpy(entry.value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE),
+         sizeof(entry.value));
+   entry.enum_idx = MENU_ENUM_LABEL_CORE_MANAGER_LIST;
+   CHECK(menu_entry_is_settings_link(&entry), "Manage Cores has no descriptor");
+   entry.enum_idx = MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST;
+   CHECK(menu_entry_is_settings_link(&entry), "Manage Playlists opens a list");
+   entry.enum_idx = MENU_ENUM_LABEL_START_CORE;
+   CHECK(!menu_entry_is_settings_link(&entry), "a command is not a submenu");
+   entry.setting_type = ST_ACTION;
+   entry.enum_idx = MENU_ENUM_LABEL_ACCOUNTS_LIST;
+   CHECK(menu_entry_is_settings_link(&entry), "Accounts opens a list");
+   entry.enum_idx = MENU_ENUM_LABEL_ACCOUNTS_TWITCH;
+   CHECK(menu_entry_is_settings_link(&entry), "account provider opens a page");
+   entry.flags |= MENU_ENTRY_FLAG_CHECKED;
+   CHECK(!menu_entry_is_settings_link(&entry), "retain the checkmark");
+   entry.flags = 0;
+   entry.value[0] = '\0';
+   CHECK(!menu_entry_is_settings_link(&entry), "only replace the More marker");
+}
+
 static void check_settings_groups(void)
 {
    unsigned group = settings_row_group(MENU_ENUM_LABEL_NETPLAY_TCP_UDP_PORT);
@@ -2664,6 +2688,7 @@ int main(void)
    size_t i;
    if (!ozone)
       return 1;
+   check_settings_links();
    check_settings_groups();
    check_settings_spans(ozone);
    check_compact_reset(ozone);
