@@ -29,6 +29,7 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <retro_dirent.h>
+#include <array/rbuf.h>
 #include <file/file_watch.h>
 #include <lrc_hash.h>
 #include <string/stdstring.h>
@@ -3435,6 +3436,57 @@ static bool video_shader_dir_has_preset(const char *dir,
    return ret;
 }
 
+/* Only directories participate in pack navigation. The VFS lends each
+ * basename until its next read; keep those needed for the sorted walk. */
+static bool video_shader_subdir_emit(void *ctx, const char *name, int type)
+{
+   char ***names = (char***)ctx;
+   char *copy;
+   if (type != RARCH_DIRECTORY)
+      return true;
+   if (!RBUF_TRYFIT(*names, RBUF_LEN(*names) + 1))
+      return false;
+   if (!(copy = strdup(name)))
+      return false;
+   RBUF_PUSH(*names, copy);
+   return true;
+}
+
+static int video_shader_subdir_compare(const void *a, const void *b)
+{
+   return dir_list_compare_paths(*(char *const*)a, *(char *const*)b, false);
+}
+
+static void video_shader_subdirs_free(char **names)
+{
+   size_t i;
+   for (i = 0; i < RBUF_LEN(names); i++)
+      free(names[i]);
+   RBUF_FREE(names);
+}
+
+static char **video_shader_subdirs_read(const char *dir, bool hidden)
+{
+   char **names = NULL;
+   dir_list_iter_t *iter;
+   int result;
+   iter = dir_list_iter_new_sink(dir, NULL, true, hidden, false,
+         video_shader_subdir_emit, &names);
+   if (!iter)
+      return NULL;
+   result = dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   if (result < 0)
+   {
+      video_shader_subdirs_free(names);
+      return NULL;
+   }
+   if (RBUF_LEN(names) > 1)
+      qsort(names, RBUF_LEN(names), sizeof(*names),
+            video_shader_subdir_compare);
+   return names;
+}
+
 static bool video_shader_dir_init_sibling(
       struct rarch_dir_shader_list *dir_list,
       const char *anchor_path,
@@ -3446,7 +3498,8 @@ static bool video_shader_dir_init_sibling(
    char parent_dir[DIR_MAX_LENGTH];
    char current_name[NAME_MAX_LENGTH];
    struct rarch_dir_shader_list sibling;
-   struct string_list *dirs = NULL;
+   char **dirs;
+   size_t prefix;
    size_t current           = 0;
    bool found               = false;
    bool ret                 = false;
@@ -3474,17 +3527,13 @@ static bool video_shader_dir_init_sibling(
          return false;
    }
 
-   if (!(dirs = dir_list_new(parent_dir, NULL, true,
-               show_hidden_files, false, false)))
+   prefix = fill_pathname_slash(parent_dir, sizeof(parent_dir));
+   if (!(dirs = video_shader_subdirs_read(parent_dir, show_hidden_files)))
       return false;
 
-   dir_list_sort(dirs, false);
-
-   for (i = 0; i < dirs->size; i++)
+   for (i = 0; i < RBUF_LEN(dirs); i++)
    {
-      if (   dirs->elems[i].attr.i == RARCH_DIRECTORY
-          && string_is_equal(path_basename_nocompression(
-               dirs->elems[i].data), current_name))
+      if (string_is_equal(dirs[i], current_name))
       {
          current = i;
          found   = true;
@@ -3492,25 +3541,23 @@ static bool video_shader_dir_init_sibling(
       }
    }
 
-   for (i = 1; found && i < dirs->size; i++)
+   for (i = 1; found && i < RBUF_LEN(dirs); i++)
    {
-      char sibling_dir[DIR_MAX_LENGTH];
       size_t j = next
-            ? (current + i) % dirs->size
-            : (current + dirs->size - i) % dirs->size;
+            ? (current + i) % RBUF_LEN(dirs)
+            : (current + RBUF_LEN(dirs) - i) % RBUF_LEN(dirs);
 
-      if (dirs->elems[j].attr.i != RARCH_DIRECTORY)
+      if (strlcpy(parent_dir + prefix, dirs[j], sizeof(parent_dir) - prefix)
+            >= sizeof(parent_dir) - prefix)
          continue;
+      fill_pathname_slash(parent_dir, sizeof(parent_dir));
 
-      strlcpy(sibling_dir, dirs->elems[j].data, sizeof(sibling_dir));
-      fill_pathname_slash(sibling_dir, sizeof(sibling_dir));
-
-      if (!video_shader_dir_has_preset(sibling_dir, show_hidden_files))
+      if (!video_shader_dir_has_preset(parent_dir, show_hidden_files))
          continue;
 
       if (video_shader_dir_init_shader_internal(
                dir_list->remember_last_preset_dir, &sibling,
-               sibling_dir, NULL, show_hidden_files))
+               parent_dir, NULL, show_hidden_files))
       {
          video_shader_dir_free_shader(dir_list,
                dir_list->remember_last_preset_dir);
@@ -3521,7 +3568,7 @@ static bool video_shader_dir_init_sibling(
       }
    }
 
-   dir_list_free(dirs);
+   video_shader_subdirs_free(dirs);
    return ret;
 }
 
@@ -3535,43 +3582,35 @@ static bool video_shader_dir_init_sibling(
  * has somewhere to start from. */
 static bool video_shader_dir_init_descend(
       struct rarch_dir_shader_list *dir_list,
-      const char *dir,
+      char *dir, size_t capacity,
       bool remember_last_dir,
       bool show_hidden_files,
       unsigned depth)
 {
    size_t i;
-   char slashed[DIR_MAX_LENGTH];
-   struct string_list *subdirs = NULL;
+   char **subdirs;
+   size_t prefix;
    bool ret                    = false;
 
-   if (!dir || !*dir)
-      return false;
+   prefix = fill_pathname_slash(dir, capacity);
 
-   strlcpy(slashed, dir, sizeof(slashed));
-   fill_pathname_slash(slashed, sizeof(slashed));
-
-   if (   video_shader_dir_has_preset(slashed, show_hidden_files)
+   if (   video_shader_dir_has_preset(dir, show_hidden_files)
        && video_shader_dir_init_shader_internal(remember_last_dir,
-            dir_list, slashed, NULL, show_hidden_files))
+            dir_list, dir, NULL, show_hidden_files))
       return true;
 
    if (depth == 0)
       return false;
 
-   if (!(subdirs = dir_list_new(slashed, NULL, true,
-               show_hidden_files, false, false)))
+   if (!(subdirs = video_shader_subdirs_read(dir, show_hidden_files)))
       return false;
 
-   dir_list_sort(subdirs, false);
-
-   for (i = 0; i < subdirs->size; i++)
+   for (i = 0; i < RBUF_LEN(subdirs); i++)
    {
-      if (subdirs->elems[i].attr.i != RARCH_DIRECTORY)
+      if (strlcpy(dir + prefix, subdirs[i], capacity - prefix) >= capacity - prefix)
          continue;
-
       if (video_shader_dir_init_descend(dir_list,
-               subdirs->elems[i].data, remember_last_dir,
+               dir, capacity, remember_last_dir,
                show_hidden_files, depth - 1))
       {
          ret = true;
@@ -3579,7 +3618,7 @@ static bool video_shader_dir_init_descend(
       }
    }
 
-   dir_list_free(subdirs);
+   video_shader_subdirs_free(subdirs);
    return ret;
 }
 
@@ -3737,9 +3776,10 @@ void video_shader_dir_check_shader(
 
    /* Neither the anchor nor the configured roots turned up a
     * preset: go looking for one below the Video Shaders directory */
-   if (!anchored && !dir_list->shader_list)
-      video_shader_dir_init_descend(dir_list,
-            settings->paths.directory_video_shader,
+   if (!anchored && !dir_list->shader_list && *settings->paths.directory_video_shader
+         && strlcpy(anchor_path, settings->paths.directory_video_shader,
+               sizeof(anchor_path)) < sizeof(anchor_path))
+      video_shader_dir_init_descend(dir_list, anchor_path, sizeof(anchor_path),
             video_shader_remember_last_dir,
             settings->bools.show_hidden_files,
             VIDEO_SHADER_DIR_DESCEND_MAX);

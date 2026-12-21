@@ -303,6 +303,42 @@ static void run_toggle_case(const char *name, const char *runtime_preset,
    video_shader_dir_free_shader(&dir_list, true);
 }
 
+/* With no root presets, descend in name order. Then step forward and
+ * backward across sibling folders, passing a folder with no preset. */
+static void run_pack_case(void)
+{
+   struct rarch_dir_shader_list list = {0};
+   settings_t *settings = configure(false);
+   char pack[PATH_MAX_LENGTH], first[PATH_MAX_LENGTH], empty[PATH_MAX_LENGTH];
+   char last[PATH_MAX_LENGTH], a[PATH_MAX_LENGTH], z[PATH_MAX_LENGTH];
+   bool ok;
+   make_dir(pack, sizeof(pack), fixture, "pack");
+   make_dir(last, sizeof(last), pack, "Z-last");
+   make_dir(empty, sizeof(empty), pack, "Middle");
+   make_dir(first, sizeof(first), pack, "a-first");
+   make_full_preset(a, sizeof(a), first, "first.slangp");
+   make_full_preset(z, sizeof(z), last, "last.slangp");
+   strlcpy(settings->paths.directory_video_shader, pack,
+         sizeof(settings->paths.directory_video_shader));
+   stub_reset();
+   stub_set_runtime_preset("");
+   video_shader_dir_check_shader(NULL, settings, &list, true, false);
+   video_shader_dir_check_shader(NULL, settings, &list, true, false);
+   video_shader_dir_check_shader(NULL, settings, &list, false, true);
+   ok = stub_applied_count() == 3 && string_is_equal(stub_applied(0), a)
+         && string_is_equal(stub_applied(1), z) && string_is_equal(stub_applied(2), a);
+   printf("%-58s %s\n", "pack descent and forward/back sibling navigation", ok ? "ok" : "FAILED");
+   if (!ok)
+      failures++;
+   video_shader_dir_free_shader(&list, false);
+   remove(a);
+   remove(z);
+   remove(first);
+   remove(empty);
+   remove(last);
+   remove(pack);
+}
+
 int main(int argc, char **argv)
 {
    char auto_preset[PATH_MAX_LENGTH];
@@ -400,6 +436,8 @@ int main(int argc, char **argv)
       run_toggle_case("remember turned on onto a plain root preset",
             auto_preset, 1, stay_in_root, 2);
    }
+
+   run_pack_case();
 
    if (failures)
       printf("%d case(s) failed\n", failures);
