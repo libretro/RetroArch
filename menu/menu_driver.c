@@ -3170,9 +3170,12 @@ static menu_file_list_cbs_t *menu_cbs_shared_dropdown(
    if (!prev || !prev->shared_dropdown)
       return NULL;
    parent = stack->list[stack->size - 1].label;
+   /* NO_ITEMS is a placeholder for option rows, never a setting.
+    * Real settings still run their read callbacks on each lookup. */
    if (!parent || strcmp(menu_cbs_last.menu_lbl, parent)
          || !menu_cbs_match(menu_st->driver_ctx, list, enum_idx,
-               enum_idx == MSG_UNKNOWN ? NULL : menu_setting_find_enum(enum_idx),
+               enum_idx == MSG_UNKNOWN || enum_idx == MENU_ENUM_LABEL_NO_ITEMS
+                  ? NULL : menu_setting_find_enum(enum_idx),
                label, type, list->size))
       return NULL;
    return prev;
@@ -11742,7 +11745,8 @@ static bool menu_entries_append_internal(
 
    if (!cbs->setting && enum_idx != MSG_UNKNOWN)
    {
-      if (     enum_idx != MENU_ENUM_LABEL_PLAYLIST_ENTRY
+      if (     enum_idx != MENU_ENUM_LABEL_NO_ITEMS
+            && enum_idx != MENU_ENUM_LABEL_PLAYLIST_ENTRY
             && enum_idx != MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY
             && enum_idx != MENU_ENUM_LABEL_EXPLORE_ITEM
             && enum_idx != MENU_ENUM_LABEL_CONTENTLESS_CORE

@@ -2338,6 +2338,9 @@ static void lane_numeric_dropdown(void)
       last     = (menu_file_list_cbs_t*)list.list[5].actiondata;
       CHECK(first && first == list.list[1].actiondata,
             "matching options share callbacks");
+      CHECK(!menu_setting_find_enum(MENU_ENUM_LABEL_NO_ITEMS) &&
+            first && !first->setting && selected && !selected->setting,
+            "the option placeholder has no backing setting");
       CHECK(selected && selected != first && selected != last,
             "checked option has private callbacks");
       if (selected)
