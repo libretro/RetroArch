@@ -4094,6 +4094,311 @@ def classic_paths(system, content):
         raise ValueError(model)
 
 
+def pc_badge(system):
+    """Draw the screen mark about (128, 100), also used on file labels."""
+    if system.endswith("(Adult)"):
+        for dx in (-32, 0, 32):
+            yield [(x+dx, y) for x, y in (
+                (114, 85), (122, 85), (128, 95), (135, 85), (142, 85),
+                (132, 100), (143, 115), (135, 115), (128, 105),
+                (121, 115), (113, 115), (124, 100))]
+    elif system.endswith("(Flash Media)"):
+        for path in classic_media("Flash Media"):
+            yield [(128+(x-128)*.38, 100+(y-128)*.38) for x, y in path]
+    elif system.startswith("Source Code"):
+        yield from source_mark_paths(100, 1)
+    elif system.endswith("(Non Game)"):
+        yield box(78, 70, 100, 60)
+        yield box(84, 76, 88, 48)
+        yield box(88, 104, 80, 16)
+        for y in (82, 95, 108):
+            yield box(94, y, 6, 6)
+    elif system.endswith("(Updates and DLC)"):
+        yield [(107, 69), (128, 69), (128, 90), (139, 90),
+               (117.5, 120), (96, 90), (107, 90)]
+        yield box(96, 122, 42, 9, 4.5)
+        yield rounded_cross(154, 105, 11, 5, False)
+    elif system.endswith("(Groupees)"):
+        yield box(94, 66, 68, 68, 8)
+        yield (arc(130, 100, 24, 0.41, 3.46, 60)
+               + arc(130, 100, 15, 3.46, .52, 48)
+               + [(140, 105), (130, 105), (130, 98), (148, 98), (148, 116)])
+    elif system.endswith("(JAST USA)"):
+        yield arc(128, 100, 36, 0, 4, 80)[:-1]
+        yield outline((108, 116), (111, 110), (132, 116, 128, 77, 146, 81),
+                      (139, 100), (134, 115, 123, 122, 108, 116))
+    elif system.endswith("(Desura)"):
+        yield outline((94, 87), (98, 80, 108, 78, 115, 79), (108, 74),
+                      (120, 71, 133, 76, 136, 79), (132, 72), (151, 81),
+                      (168, 93), (162, 94), (168, 106), (165, 115), (161, 112),
+                      (159, 131, 109, 136, 101, 111), (96, 115), (96, 105),
+                      (90, 106), (90, 96, 97, 91, 103, 87))
+        yield [(105, 73), (108, 54), (116, 69), (111, 68), (112, 74)]
+        yield [(144, 73), (158, 59), (155, 83)]
+        yield arc(128, 103, 17, 0, 4, 48)[:-1]
+        yield outline((128, 93), (142, 102, 130, 115, 122, 105),
+                      (127, 104), (124, 96))
+    elif system.endswith("(Hentai)"):
+        for x in (94, 162):
+            yield arc(x, 100, 15, 0, 4, 40)[:-1]
+            yield [(x, 92), (x, 104), (x+8, 104)] + arc(x, 100, 9, .3, 3, 28)
+        yield outline((114, 115), (107, 76, 149, 76, 142, 115), (128, 112))
+        yield outline((119, 106), (119, 86, 137, 86, 137, 106), (128, 104))
+    elif "(Discs)" not in system:
+        unknown = system.endswith("(Unknown)")
+        x = 86 if unknown else 98
+        yield [(x, 84), (x+23, 98), (x+23, 104), (x, 118), (x, 111),
+               (x+16, 101), (x, 91)]
+        if system.endswith("(Misc)"):
+            for x in (128, 140, 152):
+                yield box(x, 112, 6, 6, 1)
+        elif unknown:
+            yield outline((114, 88), (129, 78, 145, 90, 131, 101),
+                          (128, 103), (128, 107), (121, 107),
+                          (119, 99, 130, 98, 128, 93), (127, 90, 122, 91, 117, 94))
+            yield arc(124, 114, 4, 0, 4, 24)[:-1]
+            yield box(140, 112, 30, 6)
+        else:
+            yield box(128, 112, 30, 6)
+
+
+def ibm_paths(system, content):
+    if content:
+        if "(Flash Media)" in system:
+            yield from classic_media("Flash Media")
+            return
+        if "(Discs)" in system and "(Non Game)" not in system:
+            yield from browser_paths("disc.png")
+            if system.endswith("(Adult)"):
+                for path in pc_badge(system):
+                    yield [(x, y-32) for x, y in path]
+            return
+        yield from folded_page_paths(72, 56, 112, 144)
+        if system != "IBM - PC and Compatibles":
+            for path in pc_badge(system):
+                yield [(128+(x-128)*.84, 150+(y-100)*.84) for x, y in path]
+        return
+
+    # Slightly bowed CRT casing, swivel neck and pedestal.
+    side = (curve((128, 20), (96, 20), (65, 21), (44, 22))
+            + arc(44, 30, 8, 3, 2)
+            + curve((36, 30), (33, 75), (33, 137), (36, 184))
+            + arc(44, 184, 8, 2, 1)
+            + curve((44, 192), (67, 193), (98, 194), (128, 194)))
+    yield side + mirrored(side)
+    yield box(60, 41, 136, 120, 9)
+    yield box(184, 172, 12, 12, 2)
+    yield curve((98, 197), (103, 207), (153, 207), (158, 197))
+    yield [(51, 215), (71, 197)] + curve(
+        (93, 197), (99, 212), (157, 212), (163, 197)) + [(185, 197), (205, 215)]
+    yield box(51, 219, 154, 17, 1)
+    yield from pc_badge(system)
+
+
+def pc_family_paths(system, content):
+    model = system.split(" - ")[-1]
+    if "IBM - " in system:
+        yield from ibm_paths(system, content)
+    elif content:
+        if model == "FM Towns":
+            yield from browser_paths("disc.png")
+        elif model in ("MZ-2200", "MZ-700", "Pasopia"):
+            yield from classic_media("BBC Micro" if model == "Pasopia" else "Atom")
+        elif model == "Loopy":
+            yield (curve((20, 52), (20, 30), (236, 30), (236, 52))
+                   + [(236, 204), (220, 204), (220, 220), (36, 220), (36, 204), (20, 204)])
+            for d in (0, 4):
+                side = (curve((128, 48+d), (84, 48+d), (36+d, 48+d), (36+d, 58+d))
+                        + curve((36+d, 122-d), (36+d, 131-d), (73, 132-d), (128, 132-d)))
+                yield side + mirrored(side)
+            for x in (60, 168):
+                yield box(x, 160, 32, 8, 4)
+            for x in (108, 152):
+                yield [(x-4, 156), (x+4, 156), (x, 164)]
+        elif model == "PV-1000":
+            yield box(20, 60, 216, 136)
+            yield [(32, 60), (36, 60), (36, 184), (220, 184),
+                   (220, 60), (224, 60), (224, 188), (32, 188)]
+            for x in (20, 232):
+                for y in range(72, 92, 8):
+                    yield box(x, y, 4, 4)
+        elif model == "Visicom":
+            yield box(34, 57, 188, 38, 4)
+            yield [(34, 99), (126, 99), (80, 136), (34, 136)]
+            yield [(34, 140), (74, 140), (34, 174)]
+            yield [(43, 177), (133, 99), (216, 99), (118, 177)]
+            yield [(130, 177), (177, 140), (222, 140), (222, 177),
+                   (195, 177), (195, 152), (185, 152), (185, 177)]
+            yield [(182, 136), (222, 103), (222, 136)]
+            yield box(58, 183, 140, 16, 3)
+        else:
+            yield from computer_media("C64" if model == "VirtualXT" else "128")
+    elif model == "Loopy":
+        side = (curve((128, 72), (64, 72), (20, 78), (20, 110))
+                + curve((20, 110), (18, 152), (34, 195), (80, 177))
+                + curve((80, 177), (95, 171), (110, 168), (128, 168)))
+        yield side + mirrored(side)
+        yield rounded_cross(70, 118, 16, 6, False)
+        for x, y in ((158, 146), (174, 126), (190, 110), (214, 102), (167, 107)):
+            yield arc(x, y, 10 if x != 167 else 7, 0, 4, 32)[:-1]
+    elif model == "PV-1000":
+        yield (arc(72, 28, 8, 2, 3) + arc(184, 28, 8, 3, 4)
+               + arc(128, 172, 64, 0, 2, 64))
+        for x in (64, 184):
+            for y in range(40, 140, 8):
+                yield box(x, y, 8, 4)
+        yield box(76, 52, 104, 24)
+        for x in (100, 154):
+            yield arc(x, 104, 16, 0, 4, 40)[:-1]
+        yield arc(128, 176, 48, 0, 4, 64)[:-1]
+        yield box(108, 140, 40, 68, 20)
+        yield arc(128, 176, 16, 0, 4, 40)[:-1]
+    elif model == "DOS":
+        side = (curve((128, 19), (34, 19), (20, 32), (20, 128))
+                + curve((20, 128), (20, 224), (34, 237), (128, 237)))
+        yield side + mirrored(side)
+        # Interlocking DOS letters, with clear gaps through the O.
+        yield outline((43, 78), (55, 74, 79, 74, 95, 78), (82, 94), (62, 95),
+                      (62, 163), (101, 173, 114, 147, 112, 121),
+                      (112, 108, 117, 101, 125, 99), (145, 169, 110, 191, 45, 181),
+                      (40, 165, 40, 96, 43, 78))
+        yield outline((135, 75), (99, 67, 68, 101, 86, 157),
+                      (111, 152, 83, 96, 123, 92))
+        yield outline((162, 131), (137, 134, 128, 85, 165, 76),
+                      (190, 68, 212, 85, 216, 105), (195, 109),
+                      (177, 69, 144, 102, 162, 131))
+        yield outline((136, 151), (153, 151), (163, 183, 220, 165, 193, 139),
+                      (193, 124), (222, 122, 228, 177, 192, 182),
+                      (163, 188, 134, 177, 136, 151))
+        yield outline((166, 105), (183, 99), (195, 116, 188, 143, 180, 157),
+                      (169, 156), (160, 150), (173, 137, 169, 113, 166, 103))
+        yield outline((116, 182), (123, 178, 128, 172, 131, 165),
+                      (134, 173, 139, 179, 144, 182), (136, 185, 125, 185, 116, 182))
+    elif model == "VirtualXT":
+        yield box(50, 29, 156, 114, 7)
+        yield box(67, 43, 122, 87, 5)
+        yield box(77, 53, 87, 68, 3)
+        yield box(173, 53, 8, 8)
+        for y in (95, 108):
+            yield arc(177, y, 3, 0, 4, 20)[:-1]
+        for x in (74, 164):
+            yield box(x, 147, 18, 7, 2)
+        yield box(20, 158, 216, 70, 8)
+        for x in range(34, 104, 7):
+            yield box(x, 194, 4, 24, 2)
+        yield box(115, 171, 106, 44, 4)
+        for x in (122, 174):
+            yield box(x, 189, 40, 6, 2)
+            yield box(x+13, 184, 14, 5, 1)
+            yield box(x+13, 195, 14, 6, 1)
+    elif model == "MZ-2200":
+        yield [(9, 10), (247, 10), (247, 124), (242, 144), (247, 160),
+               (247, 246), (9, 246), (9, 160), (14, 144), (9, 124)]
+        yield [(16, 10), (20, 10), (20, 136), (236, 136), (236, 10),
+               (240, 10), (240, 140), (16, 140)]
+        for x in range(32, 224, 22):
+            for y in range(22, 65, 6):
+                yield box(x, y, 13, 3, 1)
+        yield box(20, 99, 216, 3)
+        yield box(138, 116, 92, 20)
+        for y in (121, 127, 133):
+            yield box(143, y, 82, 2)
+        yield box(17, 158, 222, 76, 4)
+        yield from keyboard_rows(24, 167, 15, 4, 10, 12)
+        for x in range(188, 232, 11):
+            for y in range(177, 221, 11):
+                yield box(x, y, 8, 8)
+    elif model == "MZ-700":
+        yield box(8, 36, 240, 173)
+        yield box(17, 40, 220, 83)
+        yield box(17, 81, 220, 3)
+        yield box(17, 103, 220, 3)
+        for x in (70, 161):
+            yield box(x, 40, 3, 41)
+        yield box(82, 51, 68, 20)
+        yield box(86, 54, 60, 3)
+        yield box(175, 51, 38, 20)
+        for x in (182, 206):
+            yield arc(x, 61, 3, 0, 4, 20)[:-1]
+        yield box(144, 87, 12, 12)
+        yield box(147, 90, 6, 6)
+        yield box(161, 85, 49, 18)
+        for x in range(164, 208, 9):
+            yield box(x, 89, 6, 10, 1)
+        yield from keyboard_rows(20, 134, 15, 5, 11, 11)
+        yield rounded_cross(218, 172, 11, 4, False)
+    elif model == "Visicom":
+        yield box(16, 64, 224, 16, 4)
+        yield box(92, 67, 72, 10, 1)
+        yield box(16, 83, 224, 30, 4)
+        yield box(78, 87, 100, 21, 2)
+        yield box(16, 117, 224, 75, 4)
+        yield box(22, 126, 212, 50)
+        for x in (24, 197):
+            for row in range(4):
+                for col in range(3 if row < 3 else 1):
+                    yield box(x+12*col, 129+row*11, 10, 9, 1)
+        yield box(61, 133, 134, 3)
+        for x in (141, 157, 173):
+            yield box(x, 168, 13, 4, 2)
+    elif model == "Pasopia":
+        yield box(8, 53, 240, 38, 2)
+        yield box(14, 58, 18, 26, 2)
+        for y in (64, 76):
+            yield box(20, y, 6, 5, 2)
+        for x in range(39, 161, 8):
+            yield box(x, 53, 2, 38)
+        yield box(170, 62, 70, 19, 3)
+        yield box(8, 97, 240, 106)
+        yield box(13, 101, 230, 94, 4)
+        yield box(16, 104, 224, 88, 2)
+        yield from keyboard_rows(23, 110, 10, 4, 16, 16)
+        for x in (200, 213, 226):
+            for y in range(110, 190, 16):
+                yield box(x, y, 10, 10, 2)
+    elif model in ("FM Towns", "FM-7", "FMR50", "X1", "X68000"):
+        if model == "FM-7":
+            yield box(12, 48, 232, 159, 2)
+            for y in range(53, 78, 5):
+                yield box(16, y, 178, 2)
+                yield box(230, y, 10, 2)
+            yield box(196, 53, 32, 27)
+            yield box(200, 55, 24, 18)
+            yield box(206, 65, 12, 5)
+            top = 115
+        elif model == "FM Towns":
+            yield box(8, 56, 240, 144, 6)
+            yield box(15, 63, 226, 130, 8)
+            yield box(18, 66, 220, 124, 6)
+            top = 84
+        elif model == "FMR50":
+            yield box(8, 64, 240, 124, 5)
+            yield box(13, 70, 230, 108, 5)
+            yield box(16, 73, 224, 102, 3)
+            yield box(47, 76, 187, 12, 1)
+            yield box(49, 78, 183, 8)
+            top = 92
+        else:
+            top = 94
+            yield box(20, 84, 216, 89, 4)
+        pitch = 14 if model in ("FM Towns", "FM-7") else 11
+        left = 24 if model != "FM Towns" else 26
+        for col in range(13):
+            if col < 5 or model not in ("X1", "X68000"):
+                yield box(left+col*13, top, 10, 7, 1)
+        yield from keyboard_rows(left, top+pitch, 13, 4, 13, pitch)
+        for x in (197, 208, 219):
+            for row in range(6):
+                if model == "FM Towns" and row == 3:
+                    continue
+                yield box(x, top+row*pitch, 8, pitch-4, 1)
+        if model == "X68000":
+            for x in range(94, 187, 12):
+                yield box(x, 96, 8, 5, 1)
+    else:
+        raise ValueError(model)
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
@@ -4101,7 +4406,10 @@ def asset_paths(name):
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
     content = name.endswith("-content.png")
-    if re.match(r"(?:(?:Source Code|Non[- ]Redump) - )?"
+    if (system.startswith(("Casio - ", "Fujitsu - ", "Sharp - ", "Toshiba - "))
+            or "IBM - " in system or system in ("DOS", "VirtualXT")):
+        paths = pc_family_paths(system, content)
+    elif re.match(r"(?:(?:Source Code|Non[- ]Redump) - )?"
                 r"(?:Acorn(?: RISC OS)?|Amstrad|Apple(?:-Bandai)?|BBC|Sinclair|Tangerine Computer Systems) - ", system):
         paths = classic_paths(system, content)
     elif (system.startswith(("MAME", "Capcom - CP System "))
@@ -4127,7 +4435,7 @@ def asset_paths(name):
     elif system in ("Nintendo - Kiosk Video Compact Flash", "Nintendo - Switch",
                     "Nintendo - Wallpapers", "Nintendo - Misc"):
         paths = nintendo_other_paths(system, content)
-    elif content and system in ("IBM - PC and Compatibles", "Mobile - J2ME", "Mobile - Palm OS"):
+    elif content and system in ("Mobile - J2ME", "Mobile - Palm OS"):
         paths = folded_page_paths(72, 56, 112, 144)
     elif system in ("Nintendo - Family BASIC", "Nintendo - Family BASIC (Cartridge)",
                   "Nintendo - Family BASIC (Tapes)"):
