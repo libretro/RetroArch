@@ -53,15 +53,8 @@ static const char *image_for(const char *system_id, const char *databases,
    core_info_t info;
    memset(&info, 0, sizeof(info));
    info.system_id      = (char*)system_id;
-   info.databases_list = databases
-      ? string_split(databases, "|") : NULL;
-   {
-      const char *r = discord_game_image(&discord_state_st, &info,
-            db_name, path);
-      if (info.databases_list)
-         string_list_free(info.databases_list);
-      return r;
-   }
+   info.databases = (char*)databases;
+   return discord_game_image(&discord_state_st, &info, db_name, path);
 }
 
 static void test_catalog(void)

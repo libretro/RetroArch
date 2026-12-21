@@ -1786,17 +1786,13 @@ static void handle_discord_join_request(const DiscordUser *request)
 
 /* Only static catalog entries are returned: a custom playlist name
  * may be private. */
-static const struct discord_icon *discord_playlist_icon(const char *name)
+static const struct discord_icon *discord_playlist_icon_n(const char *name, size_t len)
 {
    size_t lo = 0;
    size_t hi = ARRAY_SIZE(discord_icons);
-   size_t len;
-
-   if (!name || !*name)
+   if (!len)
       return NULL;
-
-   len = strlen(name);
-   if (len >= 4 && string_is_equal_case_insensitive(name + len - 4, ".lpl"))
+   if (len >= 4 && core_info_equal_token(name + len - 4, 4, ".lpl", 4))
       len -= 4;
 
    while (lo < hi)
@@ -1822,6 +1818,11 @@ static const struct discord_icon *discord_playlist_icon(const char *name)
          hi = mid;
    }
    return NULL;
+}
+
+static const struct discord_icon *discord_playlist_icon(const char *name)
+{
+   return discord_playlist_icon_n(name, name ? strlen(name) : 0);
 }
 
 static const struct discord_icon *discord_content_icon(
@@ -1857,17 +1858,21 @@ static const struct discord_icon *discord_content_icon(
    const char *ext;
    size_t i;
 
-   if (icon || !info->databases_list)
+   size_t len;
+   const char *name;
+
+   if (icon || !info->databases)
       return icon;
-   if (info->databases_list->size == 1)
-      return discord_playlist_icon(info->databases_list->elems[0].data);
+   name = core_info_first_database(info, true, &len);
+   if (name)
+      return discord_playlist_icon_n(name, len);
 
    /* Without a recognized playlist, only infer a cartridge format
     * that the core actually claims. */
    ext = path_get_extension(path);
    for (i = 0; i < ARRAY_SIZE(formats); i++)
       if (string_is_equal_case_insensitive(ext, formats[i].ext)
-            && string_list_find_elem(info->databases_list, formats[i].database))
+            && core_info_has_token(info->databases, formats[i].database))
          return discord_playlist_icon(formats[i].database);
 
    return NULL;

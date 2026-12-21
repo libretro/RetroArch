@@ -85,7 +85,6 @@ typedef struct
    core_info_t *core_info;
    core_info_cache_list_t *core_info_cache_list;
    char **current_string_val;
-   struct string_list **current_string_list_val;
    uint32_t *current_entry_uint_val;
    size_t firmware_capacity;
    uint8_t current_entry_flag_mask; /* which CORE_INFO_FLAG_* to set */
@@ -199,7 +198,6 @@ static bool CCJSONObjectMemberHandler(void *context,
             if (pCtx->object_depth == 2)
             {
                pCtx->current_string_val      = NULL;
-               pCtx->current_string_list_val = NULL;
                pCtx->current_entry_uint_val  = NULL;
                pCtx->current_entry_flag_mask = 0;
                pCtx->current_entry_bool_val  = NULL;
@@ -235,7 +233,6 @@ static bool CCJSONObjectMemberHandler(void *context,
                            && !memcmp(pValue, "databases", sizeof("databases") - 1))
                      {
                         pCtx->current_string_val      = &pCtx->core_info->databases;
-                        pCtx->current_string_list_val = &pCtx->core_info->databases_list;
                      }
                      else if (len == sizeof("description") - 1
                            && !memcmp(pValue, "description", sizeof("description") - 1))
@@ -371,19 +368,10 @@ static bool CCJSONStringHandler(void *context,
       if (pCtx->core_info && pCtx->current_string_val == &pCtx->core_info->notes)
          core_info_split_notes(pCtx->core_info);
 
-      /* No list for a value strdup could not hold; readers
-       * tolerate a missing one */
-      if (pCtx->current_string_list_val && *pCtx->current_string_val)
-      {
-         if (*pCtx->current_string_list_val)
-            string_list_free(*pCtx->current_string_list_val);
-         *pCtx->current_string_list_val =
-            string_split_packed(*pCtx->current_string_val, "|");
-      }
+
    }
 
    pCtx->current_string_val      = NULL;
-   pCtx->current_string_list_val = NULL;
 
    return true;
 }
@@ -601,8 +589,6 @@ static void core_info_transfer(core_info_t *src, core_info_t *dst)
    dst->description               = src->description;
    src->description               = NULL;
 
-   dst->databases_list            = src->databases_list;
-   src->databases_list            = NULL;
 
    dst->notes_size                = src->notes_size;
    src->notes_size                = 0;
@@ -1679,13 +1665,6 @@ static void core_info_parse_config_file(
 
    info->databases = config_take_string(conf, "database");
 
-   if (info->databases)
-   {
-
-      info->databases_list =
-            string_split_packed(info->databases, "|");
-   }
-
    info->notes = config_take_string(conf, "notes");
 
    core_info_split_notes(info);
@@ -1984,7 +1963,6 @@ static void core_info_free(core_info_t* info)
    free(info->notes);
    free(info->required_hw_api);
    free(info->description);
-   string_list_free(info->databases_list);
 
    for (i = 0; i < info->firmware_count; i++)
    {
@@ -2740,7 +2718,7 @@ char *core_info_database_claim(
          const char *token;
          size_t len;
 
-         if (!string_list_find_elem(info->databases_list, database))
+         if (!core_info_has_token(info->databases, database))
             continue;
 
          if (info->flags & CORE_INFO_FLAG_DATABASE_MATCH_ARCHIVE_MEMBER)

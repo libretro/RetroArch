@@ -14929,11 +14929,16 @@ static const char *input_overlay_path(bool want_osk)
    core_info_get_current_core(&core_info);
    if (core_info)
    {
-      if (core_info->databases_list && core_info->databases_list->size == 1)
+      size_t name_len;
+      const char *name = core_info_first_database(core_info, true, &name_len);
+      if (name)
       {
-         fill_pathname_join_special_ext(system_overlay_path,
-               overlay_directory, SYSTEM_OVERLAY_DIR, core_info->databases_list->elems[0].data, ".cfg",
+         size_t used = fill_pathname_join_special_ext(system_overlay_path,
+               overlay_directory, SYSTEM_OVERLAY_DIR, "", "",
                sizeof(system_overlay_path));
+         core_info_copy_token(system_overlay_path + used,
+               sizeof(system_overlay_path) - used, name, name_len);
+         strlcat(system_overlay_path, ".cfg", sizeof(system_overlay_path));
          if (path_is_valid(system_overlay_path))
             return system_overlay_path;
       }

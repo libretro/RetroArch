@@ -21,7 +21,8 @@
 #include <stddef.h>
 #include <string.h>
 
-#include <lists/string_list.h>
+#include <boolean.h>
+#include <stdint.h>
 #include <retro_common_api.h>
 #include <retro_inline.h>
 
@@ -103,7 +104,6 @@ typedef struct
    char *notes;
    char *required_hw_api;
    char *description;
-   struct string_list *databases_list;
    size_t notes_size; /* notes with the pipe separators replaced by NUL */
    core_info_firmware_t *firmware;
    core_file_id_t core_file_id; /* ptr alignment */
@@ -310,6 +310,29 @@ static INLINE const char *core_info_next_token(const char **cursor, size_t *len)
    *len = strcspn(start, "|");
    *cursor = start + *len;
    return start;
+}
+
+static INLINE const char *core_info_first_database(const core_info_t *info,
+      bool require_single, size_t *len)
+{
+   const char *cursor = info->databases;
+   const char *name = core_info_next_token(&cursor, len);
+   if (name && require_single && cursor[strspn(cursor, "|")])
+      return NULL;
+   return name;
+}
+
+/* Write a borrowed token directly to its destination. */
+static INLINE void core_info_copy_token(char *dst, size_t size,
+      const char *token, size_t len)
+{
+   if (size)
+   {
+      if (len >= size)
+         len = size - 1;
+      memcpy(dst, token, len);
+      dst[len] = '\0';
+   }
 }
 
 static INLINE bool core_info_equal_token(const char *token, size_t len,

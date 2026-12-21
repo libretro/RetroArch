@@ -198,23 +198,17 @@ int main(void)
    char root[] = "load_content_icon_test.dir";
    char png[PATH_MAX_LENGTH];
    char want[PATH_MAX_LENGTH];
-   struct string_list *dbs = string_list_new();
-   union string_list_elem_attr attr;
    gfx_widget_load_content_animation_state_t *state =
          &p_w_load_content_animation_st;
 
-   if (!dbs)
-      return 1;
    fill_pathname_join_special(png, root, "png", sizeof(png));
    MKDIR(root);
    MKDIR(png);
 
-   attr.i = 0;
-   string_list_append(dbs, "Sony - PlayStation 2", attr);
    test_core.path              = test_core_path;
    test_core.display_name      = test_core_name;
    test_core.core_file_id.str  = test_core_id;
-   test_core.databases_list    = dbs;
+   test_core.databases         = (char*)"||Sony - PlayStation 2|";
 
    /* The widgets' init: the directory, then the widget's reset */
    strlcpy(test_dispwidget.monochrome_png_path, png,
@@ -384,7 +378,6 @@ int main(void)
    gfx_widget_set_load_content_progress(42);
    gfx_widget_load_content_animation.free();
    CHECK(!state->current, "teardown releases the active start");
-   string_list_free(dbs);
    RMDIR(png);
    RMDIR(root);
 

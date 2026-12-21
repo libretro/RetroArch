@@ -567,21 +567,15 @@ static bool gfx_widget_start_load_content_animation_resolve(
     *   itself */
    if (!state->has_icon)
    {
-      const char *core_db_name           = NULL;
-      struct string_list *databases_list =
-            core_info->databases_list;
-
-      /* We can only use the core db_name if the
-       * core is associated with exactly one database */
-      if (    databases_list
-          && (databases_list->size == 1))
-         core_db_name = databases_list->elems[0].data;
-
-      if (   (core_db_name && *core_db_name)
-          && !string_is_equal(core_db_name, system_name))
+      size_t len;
+      const char *name = core_info_first_database(core_info, true, &len);
+      if (name && (!system_name || strlen(system_name) != len ||
+               memcmp(name, system_name, len)))
       {
-         state->has_icon = fill_pathname(icon_file, core_db_name, ".png", icon_room)
-               < icon_room && load_content_icon_available(state);
+         core_info_copy_token(icon_file, icon_room, name, len);
+         path_remove_extension(icon_file);
+         state->has_icon = strlcat(icon_file, ".png", icon_room) < icon_room
+               && load_content_icon_available(state);
       }
    }
 

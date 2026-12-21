@@ -11002,19 +11002,20 @@ static bool pix16_wiz_build(pix16_t *pix)
       case PIX16_WIZ_SYSTEM:
       {
          core_info_t *ci = pix16_wiz_core(pix);
-         size_t i;
-         if (ci && ci->databases_list)
-            for (i = 0; i < ci->databases_list->size; i++)
-            {
-               char name[NAME_MAX_LENGTH];
-               strlcpy(name, ci->databases_list->elems[i].data, sizeof(name));
-               if (string_is_equal_noncase(path_get_extension(name), "rdb"))
-                  path_remove_extension(name);
-               pix16_safe_name(name);
-               if (*name && pix16_wiz_find(pix, PIX16_WR_SYS, name,
-                        (size_t)-1) == (size_t)-1)
-                  pix16_wiz_row(pix, name, PIX16_WR_SYS, name);
-            }
+         const char *cursor = ci ? ci->databases : NULL;
+         const char *db;
+         size_t len;
+         while ((db = core_info_next_token(&cursor, &len)))
+         {
+            char name[NAME_MAX_LENGTH];
+            core_info_copy_token(name, sizeof(name), db, len);
+            if (string_is_equal_noncase(path_get_extension(name), "rdb"))
+               path_remove_extension(name);
+            pix16_safe_name(name);
+            if (*name && pix16_wiz_find(pix, PIX16_WR_SYS, name,
+                     (size_t)-1) == (size_t)-1)
+               pix16_wiz_row(pix, name, PIX16_WR_SYS, name);
+         }
          if (w->rows->size == 0 && ci && ci->systemname && *ci->systemname)
          {
             char name[NAME_MAX_LENGTH];

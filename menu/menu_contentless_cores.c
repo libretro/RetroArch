@@ -308,16 +308,19 @@ static void contentless_cores_load_icons(contentless_cores_state_t *state)
    {
       core_info_t *core_info = core_info_get(core_info_list, i);
 
-      if (    core_info
-          && (core_info->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME)
-          &&  core_info->databases_list
-          && (core_info->databases_list->size > 0))
+      size_t name_len = 0;
+      const char *icon_name = core_info
+            ? core_info_first_database(core_info, false, &name_len) : NULL;
+
+      if (icon_name && (core_info->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME))
       {
-         const char *icon_name   =
-               core_info->databases_list->elems[0].data;
-         size_t _len             = fill_pathname_join_special(
-               icon_path, icon_directory,
-               icon_name, sizeof(icon_path));
+         size_t _len = fill_pathname_join_special(icon_path, icon_directory,
+               "", sizeof(icon_path));
+         if (_len >= sizeof(icon_path) || name_len >= sizeof(icon_path) - _len)
+            continue;
+         core_info_copy_token(icon_path + _len, sizeof(icon_path) - _len,
+               icon_name, name_len);
+         _len += name_len;
          /* The join returns the length it wanted, not what fit: a
           * database name too long for the buffer and ".png" would be
           * written past its end. No such file can be opened anyway. */
