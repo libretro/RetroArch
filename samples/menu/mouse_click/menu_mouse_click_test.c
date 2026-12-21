@@ -2818,6 +2818,19 @@ static void lane_tiles(const char *driver, const char *fixture)
    lift_touch();
    CHECK(stack_depth() == depth, "horizontal drag opened a folder");
 
+   /* Turn a sideways swipe upward without lifting. Only the vertical
+    * leg should move the grid, even after a long horizontal lead-in. */
+   touch_at(-20000, 19000);
+   touch_at(12000, 15000);
+   CHECK(!menu_tiles_scroll_position(), "sideways lead-in moved the grid");
+   touch_at(12000, 5000);
+   CHECK(abs((int)menu_tiles_scroll_position() - 110) <= 1,
+         "swipe turning upward moved %d pixels", (int)menu_tiles_scroll_position());
+   lift_touch();
+   CHECK(stack_depth() == depth, "turning swipe opened a folder");
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
+   frames(3);
+
    /* A hold with a little finger movement is still not a tap. */
    touch_at(31600, -31400);
    touch_at(31700, -31300);

@@ -87,7 +87,7 @@ static struct
 static bool tiles_wait_for_lift;
 static int tiles_pinch_target = -1;
 static int tiles_press = -1, tiles_y;
-static bool tiles_scrolled, tiles_drag_active, tiles_file_armed;
+static bool tiles_scrolled, tiles_drag_active, tiles_sideways, tiles_file_armed;
 static struct
 {
    int distance, moved;
@@ -1072,7 +1072,8 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
     * Empty grid space accepts a pinch until the first contact starts
     * scrolling or catches a glide. */
    if (!tiles.grid || tiles.sort.open || !w || !h ||
-         (tiles_press < -1 && (tiles_press != MENU_TILES_EMPTY_PRESS || tiles_scrolled)) ||
+         (tiles_press < -1 && (tiles_press != MENU_TILES_EMPTY_PRESS ||
+               tiles_scrolled || tiles_sideways)) ||
          tiles.dragging_file || (tiles_press >= 0 && tiles_file_armed) ||
          tiles.dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU) ||
          x1 < 0 || x2 < 0 || y1 >= h || y2 >= h ||
@@ -2151,6 +2152,7 @@ static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
       tiles_file_armed = false;
       /* A caught grid already owns the touch. Follow fine adjustments
        * immediately without waiting for another tap-to-drag threshold. */
+      tiles_sideways = false;
       tiles_scrolled = caught;
       tiles_drag_active = caught || st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN;
    }
@@ -2660,13 +2662,26 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
                menu_tiles_drag_scroll(x, y);
             }
          }
-         /* Choose the touch axis once, before the first row moves.
-          * A vertical drag can then drift sideways without losing it. */
+         /* Sideways motion cancels the tap. On the grid, keep tracking
+          * from the turn so a later vertical drag starts without a jump.
+          * An inward swipe from the scrollbar stays cancelled. */
          if (!tiles.dragging_file && !tiles_drag_active && dragged)
          {
-            if (abs(x - tiles_press_x) > abs(y - tiles_y))
-               tiles_press = -1;
-            else
+            int dy = abs(y - tiles_y);
+            if (abs(x - tiles_press_x) > dy)
+            {
+               if (tiles_press == MENU_TILES_SCROLLBAR)
+                  tiles_press = -1;
+               else
+               {
+                  tiles_press = MENU_TILES_EMPTY_PRESS;
+                  tiles_sideways = true;
+                  tiles_press_x = x;
+                  tiles_y = y;
+                  tiles_flick.last_move = menu_driver_get_current_time();
+               }
+            }
+            else if (!tiles_sideways || dy >= (int)tiles.header / 8)
                tiles_drag_active = true;
          }
          if (!tiles.dragging_file && tiles_drag_active)
