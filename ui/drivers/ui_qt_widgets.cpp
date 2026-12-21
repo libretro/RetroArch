@@ -3280,21 +3280,22 @@ QIcon qt_monochrome_icon(const QString &path)
    QLabel dummyColor;
    QColor color;
 
-   /* Keep the same fixed artwork inset for Settings and dock shortcuts. */
-   if (!pixmap.isNull() && pixmap.width() > 48 && pixmap.height() > 48)
-      pixmap = pixmap.copy(24, 24, pixmap.width() - 48, pixmap.height() - 48);
    if (pixmap.isNull())
       return QIcon();
+
+   QRect source = pixmap.rect();
+   if (source.width() > 48 && source.height() > 48)
+      source.adjust(24, 24, -24, -24);
 
    dummyColor.setObjectName("iconColor");
    dummyColor.ensurePolished();
    color = dummyColor.palette().color(QPalette::WindowText);
 
    {
-      QPixmap colored(pixmap.size());
+      QPixmap colored(source.size());
       colored.fill(Qt::transparent);
       QPainter painter(&colored);
-      painter.drawPixmap(0, 0, pixmap);
+      painter.drawPixmap(QPoint(0, 0), pixmap, source);
       painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
       painter.fillRect(colored.rect(), color);
       painter.end();
@@ -10632,10 +10633,16 @@ QPixmap *PlaylistModel::pixmapFor(const QString &path, unsigned dims) const
    if (!bits)
       return NULL;
    {
-      /* copy(): the engine pointer is only valid until its next call */
+      /* Paint while the engine pixels are borrowed. The cache owns the result. */
       QImage img((const uchar*)bits, w, h, w * 4, QImage::Format_ARGB32);
       int cost;
-      pm   = new QPixmap(QPixmap::fromImage(img.copy()));
+      pm = new QPixmap(w, h);
+      pm->fill(Qt::transparent);
+      {
+         QPainter painter(pm);
+         painter.setCompositionMode(QPainter::CompositionMode_Source);
+         painter.drawImage(0, 0, img);
+      }
       cost = pm->width() * pm->height() * pm->depth() / (8 * 1024);
       if (m_cache.maxCost() > 0 && cost > m_cache.maxCost())
          cost = m_cache.maxCost();

@@ -7,9 +7,10 @@
 #define OZONE_ICON_X_SCALE (OZONE_ICON_SIZE * 4 / 64)
 #define OZONE_ICON_Y_SCALE (OZONE_ICON_SIZE * 8 / 64)
 
-#include "../../gfx/retroarch_invader.h"
-
-typedef retroarch_icon_point_t ozone_point_t;
+typedef struct ozone_point
+{
+   double x, y;
+} ozone_point_t;
 
 /* Quantise before sorting. Equal sample positions have zero width. */
 static int ozone_icon_sample(double x)
@@ -211,6 +212,22 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
    }
 }
 
+
+/* Draw the main-menu invader into an empty coverage mask. */
+static INLINE void ozone_icon_invader(uint32_t *pixels)
+{
+   static const ozone_point_t body[] = {
+      {6,34},{8.5,23},{12,23},{10.5,29},{16,29},{17.5,22.5},
+      {25,22.5},{22,18},{25.5,18},{29,22.5},{35,22.5},{38.5,18},
+      {42,18},{39,22.5},{46.5,22.5},{48,29},{53.5,29},{52,23},
+      {55.5,23},{58,34},{49.5,34},{50.5,38.5},{42.5,38.5},
+      {48,45.5},{43,45.5},{37.5,38.5},{26.5,38.5},{21,45.5},
+      {16,45.5},{21.5,38.5},{13.5,38.5},{14.5,34}
+   };
+   ozone_icon_polygon(pixels, body, ARRAY_SIZE(body), false);
+   ozone_icon_box(pixels, 23, 28.5, 3, 2.9, 0.5, 0.5, true);
+   ozone_icon_box(pixels, 41, 28.5, 3, 2.9, 0.5, 0.5, true);
+}
 
 static void ozone_icon_segment(uint32_t *p, double x, double y,
       double u, double v, double radius, bool start_cap)

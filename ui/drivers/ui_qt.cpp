@@ -17,8 +17,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <QApplication>
 #include <QAbstractEventDispatcher>
-#include "../../gfx/retroarch_invader.h"
-#include <QPainterPath>
 #include <QtWidgets>
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QMessageBox>
@@ -991,26 +989,31 @@ static const quint32 retroarch_qt_icon_data[] = {
 
 static ui_window_qt_t ui_window = {0};
 
+/* Use the menu rasterizer even in Qt builds without the Ozone driver. */
+#define MENU_ART_SIZE 256
+#include "../../menu/drivers/menu_icon_raster.h"
+
 QPixmap getInvader(void)
 {
+   QImage mask(MENU_ART_SIZE, MENU_ART_SIZE, QImage::Format_ARGB32);
    QPixmap pix(125, 68);
    pix.fill(Qt::transparent);
+   if (!mask.isNull())
    {
+      uint32_t *pixels = reinterpret_cast<uint32_t *>(mask.bits());
+      mask.fill(0);
+      ozone_icon_invader(pixels);
+      ozone_icon_resolve(pixels);
       QPainter painter(&pix);
-      QPainterPath path;
-      painter.setRenderHint(QPainter::Antialiasing);
-      painter.scale(125.0 / 52.0, 68.0 / 27.5);
-      painter.translate(-6, -18);
-      path.moveTo(retroarch_invader_outline[0].x, retroarch_invader_outline[0].y);
-      for (size_t i = 1; i < ARRAY_SIZE(retroarch_invader_outline); i++)
-         path.lineTo(retroarch_invader_outline[i].x, retroarch_invader_outline[i].y);
-      path.closeSubpath();
-      path.addRoundedRect(QRectF(20, 25.6, 6, 5.8), 0.5, 0.5);
-      path.addRoundedRect(QRectF(38, 25.6, 6, 5.8), 0.5, 0.5);
-      painter.fillPath(path, QApplication::palette().color(QPalette::WindowText));
+      painter.setRenderHint(QPainter::SmoothPixmapTransform);
+      /* The silhouette occupies (6,18)-(58,45.5) on the 64-unit canvas. */
+      painter.drawImage(pix.rect(), mask, QRect(24, 72, 208, 110));
+      painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+      painter.fillRect(pix.rect(), QApplication::palette().color(QPalette::WindowText));
    }
    return pix;
 }
+#undef MENU_ART_SIZE
 
 /* companion_core on_scan_finished: the menu reset already happened in
  * the core; only the "scan finished" confirmation is Qt's. */

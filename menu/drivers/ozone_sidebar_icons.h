@@ -1149,11 +1149,7 @@ static MENU_ICON_GCC_SIZE void ozone_sidebar_mask(uint32_t *p, unsigned icon)
          OZ_DISC(32,32,3,true);
          break;
       case OZONE_TAB_TEXTURE_MAIN_MENU:
-         {
-            OZ_POLY(retroarch_invader_outline,false);
-            OZ_BOX(23,28.5,3,2.9,0.5,true);
-            OZ_BOX(41,28.5,3,2.9,0.5,true);
-         }
+         ozone_icon_invader(p);
          break;
       case OZONE_TAB_TEXTURE_SETTINGS:
          {
