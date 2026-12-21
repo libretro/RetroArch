@@ -21,6 +21,10 @@ static int ozone_icon_sample(double x)
 static void ozone_icon_span(uint32_t *pixels, int y, int x, int end,
       bool erase, uint32_t mask)
 {
+   /* Each nibble covers four horizontal samples. */
+   static const uint32_t suffix[5] = {
+      0xffffffffu, 0xeeeeeeeeu, 0xccccccccu, 0x88888888u, 0
+   };
    uint32_t *row = pixels + (y >> 3) * OZONE_ICON_SIZE;
    int first, last;
    uint32_t left, right;
@@ -37,8 +41,8 @@ static void ozone_icon_span(uint32_t *pixels, int y, int x, int end,
       return;
    }
    /* Clip the first and last pixels in each active four-bit subrow. */
-   left = mask & (0x11111111u * ((15u << (x & 3)) & 15u));
-   right = mask & (0x11111111u * (15u >> (3 - ((end - 1) & 3))));
+   left = mask & suffix[x & 3];
+   right = mask & ~suffix[((end - 1) & 3) + 1];
    if (first == last)
       left &= right;
    if (erase)
@@ -161,8 +165,8 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
       unsigned count, bool erase)
 {
    unsigned i, j, n = 0;
-   uint8_t active[96] = {0};
-   int edges[96];
+   uint8_t active[96];
+   uint16_t edges[96];
    double lo = 64, hi = 0, next = 0;
    int y, end;
    if (count > ARRAY_SIZE(active))
@@ -239,12 +243,14 @@ static void ozone_icon_polygon(uint32_t *pixels, const ozone_point_t *v,
          unsigned a = active[i];
          unsigned b = a ? a - 1 : count - 1;
          int sample = ozone_icon_crossing(v + a, v + b, h);
+         /* Clipping preserves the order and pairing of crossings. */
+         sample = MAX(0, MIN(sample, OZONE_ICON_SIZE * 4));
          while (k && edges[k - 1] > sample)
          {
             edges[k] = edges[k - 1];
             k--;
          }
-         edges[k] = sample;
+         edges[k] = (uint16_t)sample;
       }
       for (i = 0; i < n; i += 2)
          ozone_icon_span(pixels, y, edges[i], edges[i + 1], erase,
