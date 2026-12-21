@@ -199,6 +199,9 @@ int main(void)
    assert(d->wait_writable(h, sizeof(input) + 24) == 0 && waits == 1);
    wait_result = 0;
    assert(d->wait_writable(h, sizeof(input) + 24) == sizeof(input) && waits == 2);
+   carrier_room = -ENODEV;
+   assert(d->wait_writable(h, 24) == 0 && waits == 2);
+   carrier_room = 0;
    d->set_nonblock_state(h, true);
    assert(d->write(h, input, 24) == 24);
    carrier_room = 1535;

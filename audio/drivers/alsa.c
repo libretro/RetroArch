@@ -766,7 +766,7 @@ static ssize_t alsa_ac3_write(alsa_t *alsa, const void *buf, size_t len)
    return !done && rc < 0 ? -1 : (ssize_t)done;
 }
 
-static size_t alsa_ac3_avail(alsa_t *alsa)
+static size_t alsa_ac3_avail(alsa_t *alsa, bool *can_wait)
 {
    alsa_ac3_t *a = alsa->ac3;
    snd_pcm_sframes_t n;
@@ -781,7 +781,11 @@ static size_t alsa_ac3_avail(alsa_t *alsa)
          buffered = -ALSA_AC3_FRAMES; /* recovery restarts at the preamble */
    }
    else if (n < 0)
+   {
+      if (can_wait)
+         *can_wait = n == -EAGAIN || n == -EINTR;
       return 0;
+   }
    else if ((snd_pcm_uframes_t)n > a->capacity)
       n = a->capacity;
    if (buffered < 0)
@@ -798,6 +802,7 @@ static size_t alsa_ac3_wait(alsa_t *alsa, size_t len)
 {
    alsa_ac3_t *a = alsa->ac3;
    size_t avail;
+   bool can_wait = true;
    if (alsa->is_paused)
       return 0;
    /* The device writer also drives a short carrier transfer to completion
@@ -809,15 +814,15 @@ static size_t alsa_ac3_wait(alsa_t *alsa, size_t len)
       if (rc <= 0)
          return 0;
    }
-   avail = alsa_ac3_avail(alsa);
-   if (avail < len && !alsa->nonblock)
+   avail = alsa_ac3_avail(alsa, &can_wait);
+   if (avail < len && !alsa->nonblock && can_wait)
    {
       int rc = snd_pcm_wait(alsa->pcm, 100);
       /* An xrun can be recovered by the writer. A disconnected device
        * cannot accept input even if the gather buffer still has room. */
       if (rc < 0 && rc != -EPIPE && rc != -ESTRPIPE && rc != -EINTR)
          return 0;
-      avail = alsa_ac3_avail(alsa);
+      avail = alsa_ac3_avail(alsa, NULL);
    }
    return avail;
 }
@@ -1266,7 +1271,7 @@ static size_t alsa_write_avail(void *data)
    unsigned retries = 0;
 #ifdef HAVE_RAC3
    if (alsa->ac3)
-      return alsa_ac3_avail(alsa);
+      return alsa_ac3_avail(alsa, NULL);
 #endif
    do
       avail = snd_pcm_avail(alsa->pcm);
