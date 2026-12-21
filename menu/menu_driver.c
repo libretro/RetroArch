@@ -4360,6 +4360,9 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
 #if defined(HAVE_THREADS) && !defined(__PSL1GHT__) && !defined(__PS3__)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_THREADING_SETTINGS_LIST_STR)
 #endif
+              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_HDR_SETTINGS_LIST_STR)
+              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST_STR)
+              || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_CRT_SWITCHRES_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_WINDOWED_MODE_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_FULLSCREEN_MODE_SETTINGS_LIST_STR)
               || string_is_equal(child, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCALING_SETTINGS_LIST_STR)
@@ -5842,6 +5845,55 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_VIDEO_FILTER_THREADS:
          return 289;
 #endif
+#endif
+
+      /* Game Screens: leave the indexed display rows together. */
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT:
+         return 290;
+      case MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS:
+      case MENU_ENUM_LABEL_VIDEO_SPLIT_GAP:
+         return 291;
+#ifdef HAVE_VIDEO_WINDOWS
+      case MENU_ENUM_LABEL_VIDEO_WINDOWS_ENABLE:
+         return 292;
+#ifdef VIDEO_WINDOWS_PLACED
+      case MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS:
+      case MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY:
+      case MENU_ENUM_LABEL_VIDEO_NOTIFICATIONS_WINDOW:
+#else
+      case MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOWS_RESTORE:
+#endif
+         return 293;
+#endif
+
+      /* HDR output, luminance and image processing. */
+      case MENU_ENUM_LABEL_VIDEO_HDR_ENABLE:
+         return 294;
+      case MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_MAX_NITS:
+      case MENU_ENUM_LABEL_VIDEO_HDR_USE_DISPLAY_PEAK:
+#ifdef HAVE_WAYLAND
+      case MENU_ENUM_LABEL_VIDEO_HDR_SEND_LUMINANCE:
+#endif
+         return 295;
+      case MENU_ENUM_LABEL_VIDEO_HDR_EXPAND_GAMUT:
+      case MENU_ENUM_LABEL_VIDEO_HDR_SCANLINES:
+      case MENU_ENUM_LABEL_VIDEO_HDR_SUBPIXEL_LAYOUT:
+         return 296;
+
+      /* CRT SwitchRes: separate mode selection, geometry and EDID. */
+      case MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION:
+      case MENU_ENUM_LABEL_CRT_SWITCH_HIRES_MENU:
+      case MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION_USE_CUSTOM_REFRESH_RATE:
+      case MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION_SUPER:
+         return 297;
+      case MENU_ENUM_LABEL_CRT_SWITCH_PORCH_ADJUST:
+      case MENU_ENUM_LABEL_CRT_SWITCH_X_AXIS_CENTERING:
+      case MENU_ENUM_LABEL_CRT_SWITCH_VERTICAL_ADJUST:
+         return 298;
+#ifdef HAVE_MODELINE
+      case MENU_ENUM_LABEL_CRT_SWITCH_WRITE_EDID:
+         return 299;
 #endif
       default:
          return 7;
