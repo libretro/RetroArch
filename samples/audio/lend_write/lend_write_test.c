@@ -846,7 +846,7 @@ static void run_stream(bool dev_float, bool with_lend, unsigned in_rate,
       st->fade_in_frames = AUDIO_PAUSE_TAIL_FRAMES;
       st->output_samples_buf[0] = 1234.0f;
    }
-#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+#ifdef AUDIO_DRIVER_HAVE_SCALE_CLAMP
    if (core_float && check_scratch)
       check_scratch = with_lend && audio_driver_scale_clamp;
 #else
@@ -1185,6 +1185,9 @@ static void check_unity_clamp(unsigned (*kernel)(float*, const float*, unsigned)
       }
 }
 
+#endif
+
+#ifdef AUDIO_DRIVER_HAVE_SCALE_CLAMP
 static void check_scale_clamp(unsigned (*kernel)(float*, const float*, unsigned, float))
 {
    static const uint32_t special[] = { 0x7fc00001u, 0x7f800000u, 0xff800000u };
@@ -1218,7 +1221,10 @@ int main(void)
 #if defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)
    convert_s16_to_float_init_simd();
    if (cpu_features_get() & RETRO_SIMD_NEON)
+   {
       check_widen_clamp(audio_driver_widen_clamp_neon);
+      check_scale_clamp(audio_driver_scale_clamp_neon);
+   }
 #endif
 #if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)
    convert_s16_to_float_init_simd();

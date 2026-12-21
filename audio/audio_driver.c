@@ -5869,9 +5869,13 @@ static INLINE void audio_driver_retain_output(audio_driver_state_t *audio_st,
    }
 }
 
+#if defined(AUDIO_MIX_HAVE_AVX2_TARGET) || defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)
+#define AUDIO_DRIVER_HAVE_SCALE_CLAMP
+static unsigned (*audio_driver_scale_clamp)(float *, const float *, unsigned, float);
+#endif
+
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
 static unsigned (*audio_driver_widen_clamp)(float *, const int16_t *, unsigned, float);
-static unsigned (*audio_driver_scale_clamp)(float *, const float *, unsigned, float);
 static bool audio_driver_gather_avx2;
 static unsigned (*audio_driver_wide_clamp)(float *, const float *, unsigned);
 
@@ -6301,44 +6305,63 @@ static AUDIO_NEON_TARGET unsigned audio_driver_widen_clamp_neon(float *dst,
    return n;
 }
 
-static AUDIO_NEON_TARGET unsigned audio_driver_clamp_neon(float *buf, const float *input, unsigned total_samples)
+/* Test the bits so finite-math optimizations cannot discard the
+ * NaN-to-silence rule before min/max. */
+static AUDIO_NEON_TARGET INLINE float32x4_t audio_driver_clip_neon(float32x4_t v)
+{
+   uint32x4_t bits = vreinterpretq_u32_f32(v);
+   uint32x4_t mag = vandq_u32(bits, vdupq_n_u32(0x7fffffffu));
+   v = vreinterpretq_f32_u32(vandq_u32(bits,
+            vcleq_u32(mag, vdupq_n_u32(0x7f800000u))));
+   return vmaxq_f32(vdupq_n_f32(-1.0f), vminq_f32(vdupq_n_f32(1.0f), v));
+}
+
+static AUDIO_NEON_TARGET INLINE unsigned audio_driver_clip_span_neon(
+      float *dst, const float *src, unsigned n, float gain, bool scale)
 {
    unsigned i = 0;
-   float32x4_t vpos1 = vdupq_n_f32( 1.0f);
-   float32x4_t vneg1 = vdupq_n_f32(-1.0f);
-   uint32x4_t  vabsm = vdupq_n_u32(0x7FFFFFFFu);
-   uint32x4_t  vinfb = vdupq_n_u32(0x7F800000u);
-   for (; i + 8 <= total_samples; i += 8)
+   for (; n - i >= 8; i += 8)
    {
-      float32x4_t v0 = vld1q_f32(input + i);
-      float32x4_t v1 = vld1q_f32(input + i + 4);
-      /* Squash NaN to silence first: vmin/vmax propagate a NaN
-       * rather than clamping it, so without this it would reach
-       * the driver untouched.
-       *
-       * The test is on the bit pattern (NaN iff the exponent is
-       * all ones and the mantissa is non-zero, i.e. the value
-       * masked of its sign exceeds the +inf encoding) rather
-       * than vceqq_f32(v, v): -Ofast (HAVE_C_A7A7) implies
-       * -ffinite-math-only, under which GCC folds the float
-       * compare to all-ones and drops the mask entirely.
-       * Integer compares are immune to that. */
+      float32x4_t a = vld1q_f32(src + i);
+      float32x4_t b = vld1q_f32(src + i + 4);
+      if (scale)
       {
-         uint32x4_t b0 = vreinterpretq_u32_f32(v0);
-         uint32x4_t b1 = vreinterpretq_u32_f32(v1);
-         v0 = vreinterpretq_f32_u32(vandq_u32(b0,
-               vcleq_u32(vandq_u32(b0, vabsm), vinfb)));
-         v1 = vreinterpretq_f32_u32(vandq_u32(b1,
-               vcleq_u32(vandq_u32(b1, vabsm), vinfb)));
+         a = vmulq_n_f32(a, gain);
+         b = vmulq_n_f32(b, gain);
       }
-      v0             = vminq_f32(v0, vpos1);
-      v0             = vmaxq_f32(v0, vneg1);
-      v1             = vminq_f32(v1, vpos1);
-      v1             = vmaxq_f32(v1, vneg1);
-      vst1q_f32(buf + i,     v0);
-      vst1q_f32(buf + i + 4, v1);
+      vst1q_f32(dst + i, audio_driver_clip_neon(a));
+      vst1q_f32(dst + i + 4, audio_driver_clip_neon(b));
+   }
+   if (n - i >= 4)
+   {
+      float32x4_t a = vld1q_f32(src + i);
+      if (scale)
+         a = vmulq_n_f32(a, gain);
+      vst1q_f32(dst + i, audio_driver_clip_neon(a));
+      i += 4;
+   }
+   if (n - i >= 2)
+   {
+      float32x2_t pair = vld1_f32(src + i);
+      float32x4_t a = vcombine_f32(pair, pair);
+      if (scale)
+         a = vmulq_n_f32(a, gain);
+      vst1_f32(dst + i, vget_low_f32(audio_driver_clip_neon(a)));
+      i += 2;
    }
    return i;
+}
+
+static AUDIO_NEON_TARGET unsigned audio_driver_clamp_neon(float *dst,
+      const float *src, unsigned n)
+{
+   return audio_driver_clip_span_neon(dst, src, n, 1.0f, false);
+}
+
+static AUDIO_NEON_TARGET unsigned audio_driver_scale_clamp_neon(float *dst,
+      const float *src, unsigned n, float gain)
+{
+   return audio_driver_clip_span_neon(dst, src, n, gain, true);
 }
 #endif
 
@@ -6519,6 +6542,10 @@ static void audio_driver_widen_output(const audio_driver_state_t *audio_st,
  * when filling the table than when applying the ramp. */
 #if !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
 #define AUDIO_PAUSE_CACHE_COSINE
+#endif
+
+#if defined(AUDIO_PAUSE_CACHE_COSINE) || defined(__aarch64__)
+#define AUDIO_RESUME_CACHE_COSINE
 /* Both directions use the same cosine. Keep the final add or subtract
  * separate: deriving one gain from the other would round it twice.
  * Initialise before starting the audio worker, then only read it. */
@@ -6528,10 +6555,18 @@ static bool audio_pause_cosine_ready;
 static void audio_driver_init_pause_cosine(void)
 {
    unsigned i;
+#ifndef AUDIO_PAUSE_CACHE_COSINE
+   /* AArch64 vector cosf can differ from scalar cosf for the same
+    * frame. Force scalar evaluation once so splitting a fade across
+    * driver spans cannot change which cosine a frame receives. */
+   volatile float *table = audio_pause_cosine;
+#else
+   float *table = audio_pause_cosine;
+#endif
    if (audio_pause_cosine_ready)
       return;
    for (i = 0; i < AUDIO_PAUSE_TAIL_FRAMES; i++)
-      audio_pause_cosine[i] = cosf((float)M_PI * (float)(i + 1)
+      table[i] = cosf((float)M_PI * (float)(i + 1)
             / (float)AUDIO_PAUSE_TAIL_FRAMES);
    audio_pause_cosine_ready = true;
 }
@@ -6642,7 +6677,7 @@ static void audio_driver_pause_track_from(audio_driver_state_t *audio_st,
           * restart the gain near zero at the head of every buffer. */
          unsigned done  = AUDIO_PAUSE_TAIL_FRAMES
                - audio_st->fade_in_frames + (unsigned)j + 1;
-#ifdef AUDIO_PAUSE_CACHE_COSINE
+#ifdef AUDIO_RESUME_CACHE_COSINE
          float cosine = audio_pause_cosine_ready ? audio_pause_cosine[done - 1]
                : cosf((float)M_PI * (float)done / (float)AUDIO_PAUSE_TAIL_FRAMES);
          float g = 0.5f * (1.0f - cosine);
@@ -7099,7 +7134,7 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
          unsigned n = (unsigned)(in_now - skip) * 2;
          const float *input = src_data->data_in + skip * 2;
          out_f += skip * 2;
-#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+#ifdef AUDIO_DRIVER_HAVE_SCALE_CLAMP
          if (gain != 1.0f)
          {
             /* Stereo spans always contain complete pairs. */
@@ -7997,7 +8032,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                && (!audio_driver_wide_clamp || samples < 2 * 64)
 #endif
                )
-#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+#ifdef AUDIO_DRIVER_HAVE_SCALE_CLAMP
                || (!view && audio_volume_gain != 1.0f && audio_driver_scale_clamp)
 #endif
                ))
@@ -8255,7 +8290,7 @@ static void audio_driver_flush_view(audio_driver_state_t *audio_st,
                src_data.input_frames * 2, audio_volume_gain, view);
          src_data.data_in = audio_st->input_data;
       }
-#ifdef AUDIO_MIX_HAVE_AVX2_TARGET
+#ifdef AUDIO_DRIVER_HAVE_SCALE_CLAMP
       else if (output_gain != 1.0f)
       {
          audio_driver_scale_input(audio_st->input_data, src_data.data_in,
@@ -9066,7 +9101,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
    audio_driver_st.away         = false;
    audio_driver_st.away_stopped = false;
 
-#ifdef AUDIO_PAUSE_CACHE_COSINE
+#ifdef AUDIO_RESUME_CACHE_COSINE
    audio_driver_init_pause_cosine();
 #endif
    convert_s16_to_float_init_simd();
@@ -9121,6 +9156,10 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       }
 #endif
 #endif
+#endif
+#if defined(AUDIO_HAVE_NEON) || defined(HAVE_NEON)
+      audio_driver_scale_clamp = (features & RETRO_SIMD_NEON)
+            ? audio_driver_scale_clamp_neon : NULL;
 #endif
       audio_upmix_init_simd(features);
    }
