@@ -824,6 +824,20 @@ static uint32_t *ct_decode(companion_thumbs_t *t, struct ct_job *job,
       if (!image_texture_load_request_sink_ex(&img, path, &req,
                should_abort, ud, cap, &image_texture_downscale_sink))
          return NULL;
+      if (img.pixels && img.width == VIDEO_SCALE_W(dims)
+            && img.height == VIDEO_SCALE_H(dims))
+      {
+         /* At 1:1 the bilinear weights are zero. Keep the scaler's
+          * straight-alpha rounding and background blend in place. */
+         size_t i, count = (size_t)img.width * img.height;
+         bits = img.pixels;
+         img.pixels = NULL;
+         for (i = 0; i < count; i++)
+            if ((bits[i] >> 24) != 0xff)
+               bits[i] = ct_over(ct_unpremul(ct_premul(bits[i])), bg);
+         image_texture_free(&img);
+         return bits;
+      }
       image_texture_scale(&img, 0, cap);
    }
    {

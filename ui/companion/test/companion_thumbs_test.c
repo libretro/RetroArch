@@ -324,6 +324,28 @@ static void test_decode_and_scale(void)
    CHECK(companion_thumbs_cached_count(t) == 4, "four cached");
    CHECK(companion_thumbs_cached_bytes(t) == 32u * 32 * 4 + 40u * 40 * 4 + 60u * 30 * 4 + 50u * 50 * 4, "cached bytes");
 
+   /* A native-size decode can supply the cache allocation directly.
+    * Low alpha makes the scaler's premultiply rounding observable. */
+   {
+      uint32_t px = 0x170b5bafu;
+      unsigned dims = VIDEO_SCALE_PACK(1, 1);
+      unsigned i;
+      write_tga(tall, 1, 1, px);
+      for (i = 0; i < 2; i++)
+      {
+         uint32_t bg = i ? 0xff123456u : 0;
+         uint32_t *expected = companion_thumbs_scale(&px, dims, dims, bg);
+         companion_thumbs_forget(t, tall);
+         ngot = 0;
+         companion_thumbs_request(t, tall, dims, 7, true, bg);
+         CHECK(drain(t, 1, 2000) == 1, "native-size still delivered");
+         bits = companion_thumbs_get(t, tall, dims);
+         CHECK(bits && expected && bits[0] == expected[0],
+               "native-size still matches scaler with background %08x", bg);
+         free(expected);
+      }
+   }
+
    companion_thumbs_free(t);
 }
 
