@@ -2675,10 +2675,18 @@ def family_basic_paths(system):
         for x in (26, 230):
             for y in (66, 190):
                 yield arc(x, y, 2, 0, 4, 16)[:-1]
-        yield box(32, 72, 192, 80, 8)
-        yield box(36, 76, 184, 72, 4)
-        yield box(64, 96, 128, 40)
-        yield box(68, 100, 120, 32)
+        if system == "BBC Micro (Tapes)":
+            for inset in (0, 4):
+                side = ([(48+inset, 72+inset), (32+inset, 88+inset)]
+                        + arc(40, 144, 8-inset, 2, 1))
+                yield side + mirrored(side)
+            yield box(64, 96, 128, 40, 20)
+            yield box(68, 100, 120, 32, 16)
+        else:
+            yield box(32, 72, 192, 80, 8)
+            yield box(36, 76, 184, 72, 4)
+            yield box(64, 96, 128, 40)
+            yield box(68, 100, 120, 32)
         yield box(104, 104, 48, 24, 4)
         for x in (84, 172):
             yield arc(x, 116, 12, 0, 4, 48)[:-1]
@@ -3812,6 +3820,280 @@ def arcade_paths(system, content):
                (132, 84), (124, 84), (124, 81), (126, 81), (126, 71), (124, 71)]
 
 
+def mac_beta(y):
+    yield [(x, y+dy) for x, dy in outline(
+        (109, 76), (109, 15), (109, -5, 147, -5, 147, 15),
+        (147, 22, 143, 25, 138, 28), (154, 34, 149, 62, 118, 54),
+        (118, 76))]
+    yield [(x, y+dy) for x, dy in outline(
+        (118, 38), (118, 16), (118, 2, 139, 5, 139, 16),
+        (139, 21, 135, 24, 129, 25), (129, 31),
+        (148, 35, 136, 56, 121, 47), (118, 43))]
+
+
+def classic_media(model):
+    if model in ("Archimedes", "Risc PC", "Macintosh", "Macintosh (BETA)"):
+        yield (arc(25, 25, 5, 2, 3) + arc(231, 25, 5, 3, 4)
+               + arc(231, 231, 5, 0, 1) + [(40, 236), (20, 212)])
+        yield arc(50, 122, 10, 2, 1) + arc(206, 122, 10, 1, 0) + [(216, 20), (40, 20)]
+        yield arc(50, 122, 6, 2, 1) + arc(206, 122, 6, 1, 0) + [(212, 20), (44, 20)]
+        yield box(220, 40, 12, 8, 1)
+        yield [(72, 236)] + arc(82, 170, 10, 2, 3) + arc(178, 170, 10, 3, 4) + [(188, 236)]
+        yield [(76, 236)] + arc(82, 170, 6, 2, 3) + arc(178, 170, 6, 3, 4) + [(184, 236)]
+        yield box(84, 172, 36, 56, 1)
+        yield box(88, 176, 28, 48, 1)
+        if model.endswith("(BETA)"):
+            yield from mac_beta(36)
+    elif model in ("IIGS", "IIe", "Macintosh II"):
+        yield from computer_media("C64" if model == "Macintosh II" else "128")
+    elif model == "GX4000":
+        yield box(20, 20, 216, 216, 4)
+        yield [(40, 20)] + arc(50, 140, 10, 2, 1) + arc(206, 140, 10, 1, 0) + [(216, 20)]
+        yield [(44, 20)] + arc(50, 140, 6, 2, 1) + arc(206, 140, 6, 1, 0) + [(212, 20)]
+        for x in (52, 168):
+            yield [(x, 200), (x+40, 200), (x+20, 216)]
+    elif model == "Bridge Companion":
+        yield box(56, 12, 144, 232, 6)
+        for x in (56, 195):
+            for y in (28, 40):
+                yield box(x, y, 5, 5)
+        yield box(68, 48, 120, 92, 1)
+    elif model in ("Pippin", "Macintosh (Discs) (Non Game)"):
+        yield from browser_paths("disc.png")
+    elif model == "Flash Media":
+        yield box(103, 12, 50, 46)
+        for x in (114, 134):
+            yield box(x, 31, 8, 8)
+        side = (curve((128, 63), (110, 63), (98, 65), (86, 67))
+                + curve((86, 224), (86, 250), (114, 244), (128, 244)))
+        yield side + mirrored(side)
+        for inset in (0, 4):
+            side = (arc(106, 88, 12-inset, 3, 2)
+                    + curve((94+inset, 200), (94+inset, 214-inset),
+                            (114, 216-inset), (128, 216-inset)))
+            yield side + mirrored(side)
+        yield box(111, 227, 34, 9, 4)
+    else:
+        yield from family_basic_paths("BBC Micro (Tapes)" if model == "BBC Micro"
+                                      else "Atari - ST (Tapes)")
+
+
+def classic_paths(system, content):
+    source = system.startswith("Source Code - ")
+    model = system.rsplit(" - ", 1)[-1]
+    if source and not content and model == "IIGS":
+        yield from source_mark_paths(46, 1.28)
+        yield from classic_paths("Apple - IIGS", False)
+        return
+    if content:
+        if source:
+            yield from source_mark_paths(52, 1.28)
+            for path in classic_media("I" if model == "I" else "IIGS"):
+                yield [(128+(x-128)*.84, 155+(y-128)*.84) for x, y in path]
+        else:
+            yield from classic_media(model)
+        return
+    if model in ("Archimedes", "Atom", "BBC Micro"):
+        if model == "Archimedes":
+            yield [(20, 112), (28, 56), (228, 56), (236, 112), (236, 200), (20, 200)]
+            yield box(24, 120, 208, 8, 2)
+            yield from keyboard_rows(32, 132, 13, 4, 12, 12)
+            yield box(192, 132, 32, 8, 1)
+            for x in (192, 204, 216):
+                for y in range(144, 192, 12):
+                    yield box(x, y, 9, 9, 1)
+        elif model == "Atom":
+            yield [(20, 128), (28, 64), (228, 64), (236, 128), (236, 192), (20, 192)]
+            yield [(40, 120), (216, 120), (220, 184), (36, 184)]
+            yield from keyboard_rows(44, 124, 13, 4, 12, 12)
+        else:
+            yield [(20, 112), (25, 36), (231, 36), (236, 112)]
+            yield box(20, 116, 216, 104, 3)
+            yield box(30, 124, 196, 88, 2)
+            yield box(30, 140, 196, 4)
+            for x in range(36, 65, 4):
+                yield box(x, 127, 2, 10)
+            yield box(35, 155, 11, 32)
+            yield box(37, 157, 7, 28)
+            yield from keyboard_rows(52, 148, 15, 5, 11, 10)
+    elif model in ("Risc PC", "Flash Media", "IIGS", "Macintosh II"):
+        if model == "Flash Media":
+            yield box(83, 39, 18, 22)
+            for y in (43, 52):
+                yield box(90, y, 4, 4)
+            yield box(105, 32, 68, 36, 7)
+            yield box(112, 38, 48, 24, 4)
+            yield box(115, 41, 42, 18, 2)
+            yield box(166, 44, 3, 12, 1.5)
+        if model in ("IIGS", "Macintosh II"):
+            # The IIGS has a wider keyboard and a shorter case behind it.
+            gs = model == "IIGS"
+            top = 108 if gs else 98
+            yield box(56 if gs else 50, top-20 if gs else top-16,
+                      144 if gs else 156, 17 if gs else 13, 3)
+            yield box(88 if gs else 76, top-16 if gs else top-14, 20, 8, 1)
+            yield arc(92 if gs else 80, top-12 if gs else top-10, 1.5, 0, 4)[:-1]
+            yield box(12 if gs else 20, top, 232 if gs else 216, 61 if gs else 67, 3)
+            yield from keyboard_rows(18 if gs else 26, top+5, 15, 4,
+                                     11 if gs else 10, 11 if gs else 12)
+            for x in range(188 if gs else 183, 230, 12):
+                for row in range(5):
+                    yield box(x, top+5+row*(11 if gs else 12), 9, 8, 1)
+        else:
+            yield box(8, 83, 240, 90, 4)
+            for x in (16, 60, 104, 148):
+                for i in range(3):
+                    yield box(x+11*i, 97, 8, 8, 1)
+            yield box(201, 97, 30, 7, 1)
+            yield from keyboard_rows(15, 113, 13, 4, 11, 10)
+            for x in (162, 173, 184, 201, 212, 223):
+                for y in range(113, 163, 11):
+                    if x != 173 and 134 <= y < 157 and x < 200:
+                        continue
+                    yield box(x, y, 8, 8, 1)
+    elif model == "I":
+        yield [(20, 72), (152, 72), (152, 88), (196, 88), (196, 72),
+               (204, 72), (204, 64), (236, 64), (236, 96), (232, 96),
+               (232, 124), (224, 124), (224, 132), (232, 132), (232, 184),
+               (224, 184), (224, 188), (20, 188)]
+        yield box(156, 72, 36, 12)
+        for x in range(28, 184, 12):
+            for y in (88, 116, 140, 168):
+                if y == 88 and x >= 148:
+                    continue
+                yield box(x, y, 4, 11)
+        yield box(188, 100, 32, 36)
+        for y in (104, 120):
+            yield box(192, y, 24, 12)
+        yield arc(220, 80, 10, 0, 4, 40)[:-1]
+        yield arc(220, 80, 7, 0, 4, 32)[:-1]
+        for x in (208, 220):
+            for y in (140, 168):
+                yield box(x, y, 4, 11)
+        if source:
+            yield from source_mark_paths(40, 1.14)
+    elif model in ("II", "II Plus"):
+        if model == "II Plus":
+            yield (curve((40, 28), (80, 17), (176, 17), (216, 28))
+                   + arc(206, 226, 10, 0, 1) + arc(50, 226, 10, 1, 2))
+            yield [(60, 54), (68, 40), (84, 40), (92, 54), (84, 68), (68, 68)]
+            yield arc(76, 54, 7, 0, 4, 32)[:-1]
+            yield box(104, 40, 96, 28, 2)
+            for r in (56, 44):
+                yield arc(128, 128, r, 0, 4, 80)[:-1]
+        else:
+            yield [(32, 170), (32, 28), (224, 28), (224, 170), (220, 236), (36, 236)]
+            yield box(40, 34, 176, 82, 7)
+            yield box(44, 38, 168, 74, 4)
+            yield box(104, 136, 48, 16, 2)
+            yield box(44, 180, 168, 50, 2)
+            yield from keyboard_rows(60, 184, 11, 3, 12, 11)
+            if source:
+                yield from source_mark_paths(75, 1.28)
+    elif model == "IIe":
+        yield (arc(74, 30, 10, 2, 3) + arc(170, 30, 10, 3, 4)
+               + [(180, 104), (190, 104), (190, 100), (192, 100),
+                  (192, 116), (188, 116), (188, 112), (180, 120), (176, 230),
+                  (172, 236), (72, 236), (68, 230), (64, 120)])
+        for r in (38, 26):
+            yield arc(122, 66, r, 0, 4, 64)[:-1]
+        yield [(64, 120), (98, 120), (98, 224), (146, 224), (146, 120), (180, 120),
+               (180, 124), (150, 124), (150, 228), (94, 228), (94, 124), (64, 124)]
+    elif model.startswith("Macintosh"):
+        side = [(40, 20), (36, 144), (42, 226), (48, 236)]
+        yield side + mirrored(side)
+        yield [(96, 20), (98, 24), (158, 24), (160, 20)]
+        yield [(60, 144), (196, 144), (192, 188), (128, 192), (64, 188)]
+        yield [(128, 212), (172, 212), (172, 208), (200, 208), (200, 216), (128, 216)]
+        if model.endswith("(BETA)"):
+            yield from mac_beta(46)
+    elif model == "Pippin":
+        side = (curve((128, 52), (86, 54), (4, 108), (18, 184))
+                + curve((18, 184), (27, 245), (55, 190), (85, 168))
+                + curve((85, 168), (96, 157), (110, 156), (128, 156)))
+        yield side + mirrored(side)
+        for x, y, r in ((70, 118, 26), (128, 104, 24), (128, 104, 20),
+                        (128, 104, 12), (186, 94, 6), (170, 106, 6),
+                        (194, 114, 6), (178, 126, 6)):
+            yield arc(x, y, r, 0, 4, 48)[:-1]
+    elif model == "Bridge Companion":
+        yield [(16, 66), (240, 66), (244, 140), (236, 190), (94, 190),
+               (74, 150), (16, 150), (12, 140)]
+        yield box(28, 76, 28, 4)
+        for x in (128, 160, 176, 192, 208):
+            for y in (80, 92):
+                yield box(x, y, 12, 7, 3.5)
+        for x in (160, 208):
+            yield box(x, 112, 12, 7, 3.5)
+        yield box(128, 115, 4, 4, 2)
+    elif model == "CPC":
+        yield box(20, 96, 216, 64)
+        yield from keyboard_rows(28, 112, 10, 3, 12, 11)
+        yield rounded_cross(164, 116, 8, 4, False)
+        yield box(184, 112, 44, 28)
+        yield box(188, 116, 36, 12)
+        for x in (192, 216):
+            yield box(x, 120, 4, 4)
+        yield box(188, 132, 36, 4)
+        for x in range(148, 228, 12):
+            yield box(x, 148, 8, 8)
+    elif model == "GX4000":
+        yield (arc(28, 92, 8, 2, 3) + [(68, 84), (68, 118), (116, 132),
+               (164, 118), (164, 84)] + arc(228, 92, 8, 3, 4)
+               + arc(216, 156, 20, 0, 1) + arc(40, 156, 20, 1, 2))
+        yield [(72, 80), (160, 80), (160, 114), (116, 128), (72, 114)]
+        yield from split_pad(56, 141, 23, 6)
+        for x in (172, 204):
+            yield arc(x, 148, 12, 0, 4, 40)[:-1]
+    elif model == "ZX 81":
+        yield box(23, 28, 212, 202, 3)
+        yield box(35, 40, 90, 13, 1)
+        yield box(35, 137, 186, 85, 2)
+        for row, x in enumerate((58, 68, 73, 68)):
+            for col in range(7):
+                yield box(x+19*col, 143+row*19, 16, 14, 3)
+    elif model == "ZX Spectrum +3":
+        yield box(8, 69, 240, 28, 4)
+        yield box(8, 103, 240, 94, 5)
+        for y in range(116, 175, 14):
+            yield box(8, y, 24, 4)
+        for row in range(4):
+            for col in range(9):
+                if row == 3 and col in (2, 3, 4):
+                    continue
+                yield box(40+17*col, 116+19*row, 15, 14, 3)
+        yield box(74, 173, 49, 14, 3)
+        yield box(200, 116, 42, 40, 2)
+        yield box(200, 178, 42, 9, 1)
+    elif model == "ZX Spectrum":
+        yield box(27, 62, 203, 30, 5)
+        yield box(36, 71, 55, 11, 1)
+        yield [(28, 101), (229, 101), (229, 132), (160, 201), (28, 201)]
+        yield [(190, 201), (229, 162), (229, 201)]
+        for row, x in enumerate((48, 58, 65, 50)):
+            for col in range(7):
+                left = x+21*col
+                top = 109+22*row
+                # Clip the last keys to the diagonal opening.
+                if left+top < 358:
+                    key = box(left, top, 18, 17, 4)
+                    yield [(min(u, 358-v), v) for u, v in key]
+    elif model == "Oric":
+        yield box(8, 51, 240, 150, 5)
+        yield box(194, 57, 38, 10, 2)
+        for y in (81, 87):
+            yield box(12, y, 232, 3)
+        yield box(12, 94, 232, 91)
+        for row, cols in enumerate((13, 14, 15, 12, 9)):
+            for col in range(cols):
+                if row == 4 and 2 <= col <= 6:
+                    continue
+                yield box(128-7*cols+14*col, 106+16*row, 10, 5, 1)
+        yield box(93, 170, 66, 5)
+    else:
+        raise ValueError(model)
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
@@ -3819,7 +4101,10 @@ def asset_paths(name):
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
     content = name.endswith("-content.png")
-    if (system.startswith(("MAME", "Capcom - CP System "))
+    if re.match(r"(?:(?:Source Code|Non[- ]Redump) - )?"
+                r"(?:Acorn(?: RISC OS)?|Amstrad|Apple(?:-Bandai)?|BBC|Sinclair|Tangerine Computer Systems) - ", system):
+        paths = classic_paths(system, content)
+    elif (system.startswith(("MAME", "Capcom - CP System "))
             or system in ("Arcade Controller", "FBNeo - Arcade Games",
                           "Non Redump - Konami - Python 2", "SAMMY - Atomiswave")):
         paths = arcade_paths(system, content)
