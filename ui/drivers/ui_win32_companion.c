@@ -1993,34 +1993,48 @@ static void cw_playlists_rebuild(ui_companion_win32_wimp_t *w)
 
 /* --- Icon view thumbnails ---------------------------------------------- */
 
-/* A 32-bit BGRA DIB of @dims from @bits (ARGB8888 as image_texture
- * decodes when supports_rgba is false - the Windows byte order). */
-static HBITMAP cw_dib_from_argb(const uint32_t *bits, unsigned dims)
+/* Top-down BGRA storage owned by the returned bitmap. */
+static HBITMAP cw_dib_create(unsigned width, unsigned height, uint32_t **pixels)
 {
-   BITMAPINFO bmi;
+   BITMAPINFO bmi = {0};
    void *dst = NULL;
    HBITMAP bmp;
-
-   bmi.bmiHeader.biSize          = sizeof(BITMAPINFOHEADER);
-   bmi.bmiHeader.biWidth         = (LONG)VIDEO_SCALE_W(dims);
-   bmi.bmiHeader.biHeight        = -(LONG)VIDEO_SCALE_H(dims); /* top-down */
-   bmi.bmiHeader.biPlanes      = 1;
-   bmi.bmiHeader.biBitCount      = 32;
-   bmi.bmiHeader.biCompression   = BI_RGB;
-   bmi.bmiHeader.biSizeImage     = 0;
-   bmi.bmiHeader.biXPelsPerMeter = 0;
-   bmi.bmiHeader.biYPelsPerMeter = 0;
-   bmi.bmiHeader.biClrUsed       = 0;
-   bmi.bmiHeader.biClrImportant  = 0;
-   bmi.bmiColors[0].rgbBlue      = 0;
-   bmi.bmiColors[0].rgbGreen     = 0;
-   bmi.bmiColors[0].rgbRed       = 0;
-   bmi.bmiColors[0].rgbReserved  = 0;
-
+   bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+   bmi.bmiHeader.biWidth = (LONG)width;
+   bmi.bmiHeader.biHeight = -(LONG)height;
+   bmi.bmiHeader.biPlanes = 1;
+   bmi.bmiHeader.biBitCount = 32;
+   bmi.bmiHeader.biCompression = BI_RGB;
    bmp = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, &dst, NULL, 0);
-   if (bmp && dst)
-      memcpy(dst, bits,
-            (size_t)VIDEO_SCALE_W(dims) * VIDEO_SCALE_H(dims) * 4);
+   if (bmp && !dst)
+   {
+      DeleteObject(bmp);
+      bmp = NULL;
+   }
+   *pixels = (uint32_t*)dst;
+   return bmp;
+}
+
+static HBITMAP cw_dib_solid(unsigned side, uint32_t color)
+{
+   uint32_t *pixels;
+   HBITMAP bmp = cw_dib_create(side, side, &pixels);
+   if (bmp)
+   {
+      size_t i;
+      for (i = 0; i < (size_t)side * side; i++)
+         pixels[i] = color;
+   }
+   return bmp;
+}
+
+static HBITMAP cw_dib_from_argb(const uint32_t *bits, unsigned dims)
+{
+   uint32_t *pixels;
+   unsigned width = VIDEO_SCALE_W(dims), height = VIDEO_SCALE_H(dims);
+   HBITMAP bmp = cw_dib_create(width, height, &pixels);
+   if (bmp)
+      memcpy(pixels, bits, (size_t)width * height * sizeof(*pixels));
    return bmp;
 }
 
@@ -2108,7 +2122,6 @@ static uint32_t cw_sys_color_argb(int index)
 static void cw_thumbs_reset(ui_companion_win32_wimp_t *w, size_t count)
 {
    HBITMAP placeholder;
-   uint32_t *bits;
    const int T = cw_thumb_edge(w);
 
    w->thumb_px = T;
@@ -2155,20 +2168,11 @@ static void cw_thumbs_reset(ui_companion_win32_wimp_t *w, size_t count)
    if (!w->thumbs)
       return;
 
-   bits = (uint32_t*)malloc((size_t)T * T * sizeof(uint32_t));
-   if (bits)
+   placeholder = cw_dib_solid(T, cw_sys_color_argb(COLOR_BTNFACE));
+   if (placeholder)
    {
-      int i;
-      uint32_t bg = cw_sys_color_argb(COLOR_BTNFACE);
-      for (i = 0; i < T * T; i++)
-         bits[i] = bg;
-      placeholder = cw_dib_from_argb(bits, VIDEO_SCALE_PACK(T, T));
-      free(bits);
-      if (placeholder)
-      {
-         ImageList_Add(w->thumbs, placeholder, NULL);
-         DeleteObject(placeholder);
-      }
+      ImageList_Add(w->thumbs, placeholder, NULL);
+      DeleteObject(placeholder);
    }
    SendMessageA(w->entries, LVM_SETIMAGELIST, LVSIL_NORMAL, (LPARAM)w->thumbs);
 }
@@ -2555,16 +2559,7 @@ static HIMAGELIST cw_header_arrows(ui_companion_win32_wimp_t *w)
       return NULL;
    for (k = 0; k < 2; k++)
    {
-      uint32_t *bits = (uint32_t*)malloc((size_t)S * S * 4);
-      HBITMAP bmp;
-      int i;
-      uint32_t bg = cw_sys_color_argb(COLOR_BTNFACE);
-      if (!bits)
-         break;
-      for (i = 0; i < S * S; i++)
-         bits[i] = bg;
-      bmp = cw_dib_from_argb(bits, VIDEO_SCALE_PACK(S, S));
-      free(bits);
+      HBITMAP bmp = cw_dib_solid(S, cw_sys_color_argb(COLOR_BTNFACE));
       if (!bmp)
          break;
       {
@@ -3859,8 +3854,8 @@ static HBITMAP cw_boxart_scale(const struct texture_image *img,
    if (dw < 1) dw = 1;
    if (dh < 1) dh = 1;
 
-   buf = (uint32_t*)malloc((size_t)dw * dh * sizeof(uint32_t));
-   if (!buf)
+   bmp = cw_dib_create(dw, dh, &buf);
+   if (!bmp)
       return NULL;
    for (y = 0; y < dh; y++)
    {
@@ -3886,8 +3881,6 @@ static HBITMAP cw_boxart_scale(const struct texture_image *img,
          }
       }
    }
-   bmp = cw_dib_from_argb(buf, VIDEO_SCALE_PACK(dw, dh));
-   free(buf);
    return bmp;
 }
 
@@ -3902,31 +3895,10 @@ static void cw_boxart_show(ui_companion_win32_wimp_t *w, int t,
    if (!w->thumb_pane[t].bmp || !w->thumb_pane[t].bits
          || w->thumb_pane[t].dims != dims)
    {
-      BITMAPINFO bmi;
-      void *dst = NULL;
-      HBITMAP bmp;
-      bmi.bmiHeader.biSize          = sizeof(BITMAPINFOHEADER);
-      bmi.bmiHeader.biWidth         = (LONG)VIDEO_SCALE_W(dims);
-      bmi.bmiHeader.biHeight        = -(LONG)VIDEO_SCALE_H(dims); /* top-down */
-      bmi.bmiHeader.biPlanes      = 1;
-      bmi.bmiHeader.biBitCount      = 32;
-      bmi.bmiHeader.biCompression   = BI_RGB;
-      bmi.bmiHeader.biSizeImage     = 0;
-      bmi.bmiHeader.biXPelsPerMeter = 0;
-      bmi.bmiHeader.biYPelsPerMeter = 0;
-      bmi.bmiHeader.biClrUsed       = 0;
-      bmi.bmiHeader.biClrImportant  = 0;
-      bmi.bmiColors[0].rgbBlue      = 0;
-      bmi.bmiColors[0].rgbGreen     = 0;
-      bmi.bmiColors[0].rgbRed       = 0;
-      bmi.bmiColors[0].rgbReserved  = 0;
-      bmp = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, &dst, NULL, 0);
-      if (!bmp || !dst)
-      {
-         if (bmp)
-            DeleteObject(bmp);
+      uint32_t *dst;
+      HBITMAP bmp = cw_dib_create(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), &dst);
+      if (!bmp)
          return;
-      }
       SendMessageA(w->thumb_pane[t].ctl, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)bmp);
       if (w->thumb_pane[t].bmp)
          DeleteObject(w->thumb_pane[t].bmp);
@@ -10407,25 +10379,16 @@ static bool cw_create_window(ui_companion_win32_wimp_t *w)
                      SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES)
                   && sfi.hIcon)
             {
-               uint32_t *bits = (uint32_t*)malloc((size_t)T * T * 4);
-               if (bits)
+               bmp = cw_dib_solid(T, cw_sys_color_argb(COLOR_WINDOW));
+               if (bmp)
                {
-                  int k;
-                  uint32_t bg = cw_sys_color_argb(COLOR_WINDOW);
-                  for (k = 0; k < T * T; k++)
-                     bits[k] = bg;
-                  bmp = cw_dib_from_argb(bits, VIDEO_SCALE_PACK(T, T));
-                  free(bits);
-                  if (bmp)
+                  HDC hdc = CreateCompatibleDC(NULL);
+                  if (hdc)
                   {
-                     HDC hdc = CreateCompatibleDC(NULL);
-                     if (hdc)
-                     {
-                        HGDIOBJ old = SelectObject(hdc, bmp);
-                        DrawIconEx(hdc, 0, 0, sfi.hIcon, T, T, 0, NULL, DI_NORMAL);
-                        SelectObject(hdc, old);
-                        DeleteDC(hdc);
-                     }
+                     HGDIOBJ old = SelectObject(hdc, bmp);
+                     DrawIconEx(hdc, 0, 0, sfi.hIcon, T, T, 0, NULL, DI_NORMAL);
+                     SelectObject(hdc, old);
+                     DeleteDC(hdc);
                   }
                }
                DestroyIcon(sfi.hIcon);
