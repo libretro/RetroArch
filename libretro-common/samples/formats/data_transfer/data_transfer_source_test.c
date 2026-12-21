@@ -154,11 +154,51 @@ static int one(size_t len, int mode, const char *label, int expect_ok)
    return bad;
 }
 
+/* A decoder may finish a block beyond the hint, within the output. */
+static int64_t block_read(void *ud, uint8_t *dst, size_t hint)
+{
+   struct prod *p = (struct prod*)ud;
+   size_t n = p->len - p->pos;
+   (void)hint;
+   if (n > 65537)
+      n = 65537;
+   memset(dst, 0x5a, n);
+   p->pos += n;
+   p->calls++;
+   return (int64_t)n;
+}
+
+static bool before_second_block(void *ud, size_t avail, size_t len)
+{
+   (void)ud;
+   (void)len;
+   return avail == 0;
+}
+
+static int check_source_pause(void)
+{
+   struct prod p = { 3 * 65537, 0, 0, 0 };
+   data_transfer_t *dt = data_transfer_open_source(p.len, block_read, &p);
+   int bad;
+   if (!dt)
+      return 1;
+   bad = data_transfer_iterate_while(dt, 0, before_second_block, NULL) != 65537
+      || p.calls != 1 || data_transfer_complete(dt) || data_transfer_failed(dt)
+      || data_transfer_iterate(dt, 1) != 2 * 65537 || p.calls != 2
+      || data_transfer_iterate(dt, 0) != p.len || !data_transfer_complete(dt)
+      || data_transfer_iterate(dt, 0) != p.len || p.calls != 3;
+   data_transfer_free(dt);
+   if (bad)
+      printf("[FAIL] source pause, budget or resume at a block boundary\n");
+   return bad;
+}
+
 int main(void)
 {
    int bad = 0, i;
    size_t sizes[] = {1, 4095, 4096, 4097, 65536, 1u<<20};
    bad |= check_ownership();
+   bad |= check_source_pause();
    for (i = 0; i < 6; i++)
    {
       char lbl[64];

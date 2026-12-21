@@ -1231,6 +1231,25 @@ static size_t data_transfer_prefix_iterate(data_transfer_t *dt,
       /* A caller out of time must not seek across an inert range
        * either. With no inert ranges this is the ordinary read hook. */
       if (cb && !cb(ud, dt->avail, dt->len)) break;
+      /* A source owns its entire destination. It needs no commit
+       * checks or inert range lookup. A chunked decoder can exceed
+       * the hint, but must fit in the remaining room. */
+      if (dt->src_cb)
+      {
+         size_t room = dt->len - dt->avail;
+         int64_t r   = dt->src_cb(dt->read_ud, dt->map + dt->avail,
+               room < chunk ? room : chunk);
+         if (r <= 0 || (uint64_t)r > room)
+         {
+            dt->done = dt->failed = 1;
+            break;
+         }
+         dt->avail += (size_t)r;
+         spent     += (size_t)r;
+         if (max_bytes && spent >= max_bytes)
+            break;
+         continue;
+      }
       if (dt->inert_count)
       {
          size_t lo = 0, hi = dt->inert_count;
@@ -1271,34 +1290,6 @@ static size_t data_transfer_prefix_iterate(data_transfer_t *dt,
       {
          dt->capped = 1;   /* commit refused: treat as the ceiling */
          break;
-      }
-      if (dt->src_cb)
-      {
-         /* producer: n is a pacing hint; production up to the room
-          * remaining is legitimate (chunk-granular decoders) */
-         int64_t r = dt->src_cb(dt->read_ud, dt->map + dt->avail,
-               chunk);
-         if (r < 0 || (uint64_t)r > dt->len - dt->avail)
-         {
-            dt->done   = 1;
-            dt->failed = 1;
-            break;
-         }
-         got = (size_t)r;
-         dt->avail += got;
-         spent += got;
-         if (got == 0)
-         {
-            if (dt->avail < dt->len)
-            {
-               dt->done   = 1;
-               dt->failed = 1;   /* ended short: frozen honestly */
-            }
-            break;
-         }
-         if (max_bytes && spent >= max_bytes)
-            break;
-         continue;
       }
       {
          int64_t r = dt->read_at(dt->read_ud, dt->avail,
