@@ -2394,7 +2394,12 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    else if (tiles.grid && tiles.dims != dims && !new_press_dims && !new_pair &&
          st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
       tiles_wait_for_lift = true;
-   blocked = blocked || fullscreen;
+   /* A nested settings picker can use Tiles. At the viewer's original
+    * depth the driver must run settings_iterate() to restore the viewer
+    * before its browser can take over the frame. */
+   blocked = blocked || fullscreen || (media->settings_open &&
+         (!MENU_LIST_GET(st->entries.list, 0) || MENU_LIST_GET_STACK_SIZE(st->entries.list, 0)
+          <= media->settings_depth));
    if (blocked || w < 160 || h < 120 || !menu_tiles_context(&list, &path))
    {
       tiles_switch_start = 0;
@@ -2801,7 +2806,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    tiles.selected = MIN(st->selection_ptr, list->size-1);
    /* Grid mode skips the normal viewer teardown. Drop the old
     * controls and file queue while the tile keeps its decoder. */
-   if (media->fullscreen)
+   if (media->fullscreen && !media->settings_open)
    {
       gfx_thumbnail_leave_spread(primary);
       gfx_thumbnail_leave_spread(secondary);

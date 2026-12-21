@@ -10719,8 +10719,7 @@ static void xmb_render(void *data,
    if (!xmb)
       return;
 
-   if (menu_tiles_update(&xmb->media, dims, xmb->show_fullscreen_thumbnails, xmb->show_screensaver
-            || xmb->media.settings_open,
+   if (menu_tiles_update(&xmb->media, dims, xmb->show_fullscreen_thumbnails, xmb->show_screensaver,
             &xmb->thumbnails.left, &xmb->thumbnails.right))
       return;
    menu_media_controls_settings_iterate(&xmb->media);

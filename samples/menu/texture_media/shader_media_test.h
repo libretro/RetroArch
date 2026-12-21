@@ -183,6 +183,7 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
             && thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE);
       {
          menu_file_list_cbs_t cbs = {0};
+         unsigned view = config_get_ptr()->uints.menu_file_browser_view;
          char folder[PATH_MAX_LENGTH];
          const char *name = path_basename(reload);
          const char *label = MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR;
@@ -209,11 +210,17 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
             file_list_t rows = {0};
             file_list_t *saved = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
             size_t selection = menu_st->selection_ptr;
+            CHECK("create picker parent", file_list_append(&rows, "..", "",
+                     FILE_TYPE_PARENT_DIRECTORY, 0, 0));
             CHECK("create preset row", file_list_append(&rows, name, "",
                      FILE_TYPE_SHADER_PRESET, 0, 0));
             menu_st->entries.list->selection_buf[0] = &rows;
-            menu_st->selection_ptr = 0;
+            menu_st->selection_ptr = 1;
             test_prepare(viewer);
+            config_get_ptr()->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_TILES;
+            render(menu_st);
+            CHECK("preset picker uses Tiles and retains the viewer",
+                  menu_tiles_grid_active() && viewer->media.settings_open && MEDIA_SAME());
             CHECK("preset OK reaches the picker without reopening the picture",
                   test_action(viewer, MENU_ACTION_OK) == MENU_ACTION_OK
                   && !test_showing(viewer));
@@ -239,6 +246,7 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
                && (movie || thumbnail->spread)
                && !viewer->media.settings_open && !viewer->media.controls.settings_preview
                && viewer->media.controls.target.user);
+         config_get_ptr()->uints.menu_file_browser_view = view;
       }
       {
          menu_input_pointer_t saved = menu_st->input_state.pointer;

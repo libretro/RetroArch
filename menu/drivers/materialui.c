@@ -8087,8 +8087,7 @@ static void materialui_render(void *data,
          - 2*(int)mui->icon_size, mui->title_bar_height,
          VIDEO_PX(mui->dip_base_unit_size / 36), mui->margin);
    if (menu_tiles_update(&mui->media, dims, (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS),
-            (mui->flags & MUI_FLAG_SHOW_SCREENSAVER)
-            || mui->media.settings_open,
+            (mui->flags & MUI_FLAG_SHOW_SCREENSAVER),
             mui->browser_thumbnail, NULL))
       return;
    mui->mouse_hover_row = 0;
