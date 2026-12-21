@@ -2153,7 +2153,7 @@ static size_t setting_get_string_representation_st_path(rarch_setting_t *setting
    return 0;
 }
 
-static size_t setting_get_string_representation_st_string(rarch_setting_t *setting,
+size_t menu_setting_string_repr(rarch_setting_t *setting,
       char *s, size_t len)
 {
    if (setting && setting->value.target.string)
@@ -2371,7 +2371,7 @@ static void setting_init_string(rarch_setting_t *row, enum setting_type type,
    static const setting_actions_t string_actions = {
       NULL, setting_string_action_start_generic, NULL, NULL, NULL,
       general_write_handler, general_read_handler,
-      setting_get_string_representation_st_string
+      menu_setting_string_repr
    };
    static const setting_actions_t path_actions = {
       NULL, setting_string_action_start_generic, NULL, NULL, NULL,
@@ -2381,7 +2381,7 @@ static void setting_init_string(rarch_setting_t *row, enum setting_type type,
    static const setting_actions_t option_actions = {
       NULL, setting_generic_action_start_default, NULL, NULL, NULL,
       general_write_handler, general_read_handler,
-      setting_get_string_representation_st_string
+      menu_setting_string_repr
    };
    const setting_actions_t *defaults = &string_actions;
 

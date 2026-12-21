@@ -21109,17 +21109,27 @@ static bool menu_displaylist_ctl_internal(
                               const char *cur     = setting->value.target.string;
                               size_t cur_len      = cur ? strlen(cur) : 0;
 
-                              /* A formatter reads the live target. Save its full value
-                               * before lending any rows. The target size is uint16_t,
-                               * so even the largest target fits in setting_rows. */
                               if (has_repr)
                               {
                                  if (!cur || cur_len >= setting->size)
                                     break;
-                                 memcpy(menu_displaylist_lend.setting_rows, cur, cur_len + 1);
-                                 cur = menu_displaylist_lend.setting_rows;
-                                 if (menu_displaylist_setting_lend.size)
-                                    menu_displaylist_setting_lend.used = cur_len + 1;
+                                 /* The plain string formatter echoes the target.
+                                  * Apply its size limit without writing the setting. */
+                                 if (setting->actions->repr == menu_setting_string_repr)
+                                 {
+                                    if (capacity > setting->size)
+                                       capacity = setting->size;
+                                    has_repr = false;
+                                 }
+                                 else
+                                 {
+                                    /* Custom formatters read the live value. Save it
+                                     * before lending rows so it can be restored. */
+                                    memcpy(menu_displaylist_lend.setting_rows, cur, cur_len + 1);
+                                    cur = menu_displaylist_lend.setting_rows;
+                                    if (menu_displaylist_setting_lend.size)
+                                       menu_displaylist_setting_lend.used = cur_len + 1;
+                                 }
                               }
 
                               val_d_row = menu_displaylist_lend_int(
