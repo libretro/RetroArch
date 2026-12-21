@@ -311,7 +311,8 @@ void win32_menubar_rebuild(void);
 #define SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(a, b, c) \
 { \
    (*a)[b->index - 1].flags |= c; \
-   setting_add_special_callbacks(a, b, c); \
+   if ((c) & SD_FLAG_ALLOW_INPUT) \
+      setting_allow_input(&(*a)[b->index - 1]); \
 }
 
 /* Mark the row just appended as one half of a packed word. Reads and
@@ -329,9 +330,8 @@ void win32_menubar_rebuild(void);
 
 /* Action-tuple interning: entries share pointers into this pool
  * instead of carrying five handlers each. Content-addressed, so
- * repeated builds reuse blocks; sized over three times the 150
- * full combinations measured live, failing loud if a config ever
- * outgrows it. */
+ * repeated builds reuse blocks. Keep spare capacity for builds
+ * with additional drivers and platform settings. */
 static const setting_actions_t settings_actions_none;
 static setting_actions_t settings_actions_pool[512];
 static unsigned settings_actions_pool_n;
@@ -449,7 +449,6 @@ static VIDEO_NOINLINE void settings_action_set_##field(rarch_setting_t *s, type 
 }
 SETTINGS_ACTION_SETTER(ok, action_ok_handler_t)
 SETTINGS_ACTION_SETTER(start, action_start_handler_t)
-SETTINGS_ACTION_SETTER(sel, action_select_handler_t)
 SETTINGS_ACTION_SETTER(change, change_handler_t)
 #ifdef ANDROID
 SETTINGS_ACTION_SETTER(read, change_handler_t)
@@ -1181,32 +1180,14 @@ uint32_t menu_setting_entries_refresh(void)
    return present;
 }
 
-static void setting_add_special_callbacks(
-      rarch_setting_t **list,
-      rarch_setting_info_t *list_info,
-      unsigned values)
+static VIDEO_NOINLINE void setting_allow_input(rarch_setting_t *setting)
 {
-   unsigned idx = list_info->index - 1;
-
-   if (values & SD_FLAG_ALLOW_INPUT)
-   {
-      SETTINGS_ACTION_SET(ok, &(*list)[idx], setting_generic_action_ok_linefeed)
-      SETTINGS_ACTION_SET(sel, &(*list)[idx], setting_generic_action_ok_linefeed)
-
-      switch ((*list)[idx].type)
-      {
-         case ST_STRING:
-            SETTINGS_ACTION_SET(start, &(*list)[idx], setting_string_action_start_generic)
-            /* fall-through */
-         case ST_SIZE:
-         case ST_UINT:
-         case ST_INT:
-         case ST_FLOAT:
-            break;
-         default:
-            break;
-      }
-   }
+   setting_actions_t actions = *setting->actions;
+   actions.ok  = setting_generic_action_ok_linefeed;
+   actions.sel = setting_generic_action_ok_linefeed;
+   if (setting->type == ST_STRING)
+      actions.start = setting_string_action_start_generic;
+   setting->actions = settings_actions_intern(&actions);
 }
 
 static bool SETTINGS_LIST_APPEND_internal(
@@ -2364,6 +2345,19 @@ static int setting_bool_action_ok_default(
    return 0;
 }
 
+static void setting_init_string_value(rarch_setting_t *row,
+      enum setting_type type, const char *name, const char *short_description,
+      char *target, unsigned size, const char *default_value)
+{
+   memset(row, 0, sizeof(*row));
+   row->type                 = type;
+   row->size                 = (uint16_t)size;
+   row->name                 = name;
+   row->short_description    = short_description;
+   row->value.target.string  = target;
+   row->default_value.string = default_value;
+}
+
 static void setting_init_string(rarch_setting_t *row, enum setting_type type,
       const char *name, const char *short_description, char *target,
       unsigned size, const char *default_value,
@@ -2387,13 +2381,8 @@ static void setting_init_string(rarch_setting_t *row, enum setting_type type,
    };
    const setting_actions_t *defaults = &string_actions;
 
-   memset(row, 0, sizeof(*row));
-   row->type                 = type;
-   row->size                 = (uint16_t)size;
-   row->name                 = name;
-   row->short_description    = short_description;
-   row->value.target.string  = target;
-   row->default_value.string = default_value;
+   setting_init_string_value(row, type, name, short_description, target,
+         size, default_value);
 
    /* Keep raw strings intact. Path formatting would strip the last
     * component of an address such as "192.168.1.76". */
@@ -18829,10 +18818,15 @@ static void settings_build_video(
                   parent_group,
                   general_write_handler,
                   general_read_handler);
-               SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], &setting_action_start_video_refresh_rate_polled)
-               SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_video_refresh_rate_polled)
-               SETTINGS_ACTION_SET(sel, &(*list)[list_info->index - 1], &setting_action_ok_video_refresh_rate_polled)
-               SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_st_float_video_refresh_rate_polled)
+               {
+                  rarch_setting_t *row = &(*list)[list_info->index - 1];
+                  setting_actions_t actions = *row->actions;
+                  actions.start = setting_action_start_video_refresh_rate_polled;
+                  actions.ok    = setting_action_ok_video_refresh_rate_polled;
+                  actions.sel   = setting_action_ok_video_refresh_rate_polled;
+                  actions.repr  = setting_get_string_representation_st_float_video_refresh_rate_polled;
+                  row->actions  = settings_actions_intern(&actions);
+               }
                SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_LAKKA_ADVANCED);
             }
          }
@@ -19731,27 +19725,28 @@ static void settings_build_input_hotkey(
             unsigned k;
             for (k = 0; k < 2; k++)
             {
-               config_string_alt(
-                     list, list_info,
+               static const setting_actions_t callbacks[2] = {
+                  { setting_generic_action_ok_linefeed, setting_entry_text_start,
+                    setting_generic_action_ok_linefeed,
+                    setting_entry_text_left, setting_entry_text_right,
+                    setting_entry_text_change, NULL, setting_entry_text_repr },
+                  { setting_generic_action_ok_linefeed, setting_entry_text_start,
+                    setting_generic_action_ok_linefeed, NULL, NULL,
+                    setting_macro_text_change, NULL, setting_macro_text_repr }
+               };
+               rarch_setting_t *row;
+               if (!SETTINGS_LIST_APPEND(list, list_info))
+                  break;
+               row = &(*list)[list_info->index++];
+               setting_init_string_value(row, ST_STRING, input_entry_keys[k][i],
+                     k ? menu_entry_labels[i].macro : menu_entry_labels[i].combination,
                      k ? menu_macro_text[i] : menu_entry_text[i],
-                     k ? sizeof(menu_macro_text[i]) : sizeof(menu_entry_text[i]),
-                     input_entry_keys[k][i],
-                     k ? menu_entry_labels[i].macro : menu_entry_labels[i].combination, "",
-                     &group_info, &subgroup_info, parent_group,
-                     k ? setting_macro_text_change : setting_entry_text_change,
-                     NULL, false, NULL);
-               (*list)[list_info->index - 1].index_offset = i + 1;
-               (*list)[list_info->index - 1].ui_type      = ST_UI_TYPE_STRING_LINE_EDIT;
-               SETTINGS_DATA_LIST_CURRENT_ADD_FLAGS(list, list_info, SD_FLAG_ALLOW_INPUT);
-               SETTINGS_ACTION_SET(start, &(*list)[list_info->index - 1], setting_entry_text_start)
-               SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1],
-                     k ? setting_macro_text_repr : setting_entry_text_repr)
-               if (!k)
-               {
-                  setting_direction_actions(&(*list)[list_info->index - 1],
-                        setting_entry_text_left, setting_entry_text_right,
-                        NULL, NULL);
-               }
+                     k ? sizeof(menu_macro_text[i]) : sizeof(menu_entry_text[i]), "");
+               row->index_offset         = i + 1;
+               row->ui_type              = ST_UI_TYPE_STRING_LINE_EDIT;
+               row->flags                = SD_FLAG_ALLOW_INPUT
+                     | SD_FLAG_DONT_USE_ENUM_IDX_REPRESENTATION;
+               row->actions              = &callbacks[k];
             }
          }
 
