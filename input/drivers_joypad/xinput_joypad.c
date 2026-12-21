@@ -458,9 +458,18 @@ static void xinput_joypad_poll(void)
    /* Fold the rotating hotplug probe into the normal read. */
    if (++xinput_poll_counter >= 15)
    {
-      xinput_poll_counter  = 0;
-      probe_port           = xinput_hotplug_index;
-      xinput_hotplug_index = (xinput_hotplug_index + 1) % 4;
+      xinput_poll_counter = 0;
+      /* Spend the probe on an idle slot. Live pads already get a read. */
+      for (i = 0; i < 4; i++)
+      {
+         unsigned slot = xinput_hotplug_index;
+         xinput_hotplug_index = (slot + 1) % 4;
+         if (!g_xinput_states[slot].connected)
+         {
+            probe_port = slot;
+            break;
+         }
+      }
    }
 
    for (i = 0; i < 4; i++)

@@ -748,8 +748,6 @@ static void dinput_joypad_init_hybrid(void *data)
    int i;
    struct dinput_enum_job *job = NULL;
 
-   for (i = 0; i < MAX_USERS; ++i)
-      g_xinput_pad_indexes[i] = -1;
    memset(g_pads, 0, sizeof(g_pads));
    g_joypad_cnt = 0;
 
@@ -773,6 +771,8 @@ static const char *xinput_joypad_name(unsigned pad)
 {
    /* On platforms with dinput support, we are able
     * to get a name from the device itself */
+   if (pad >= g_joypad_cnt && pad < MAX_USERS && g_xinput_pad_indexes[pad] >= 0)
+      return "XInput Controller";
    return dinput_joypad_name(pad);
 }
 
@@ -847,6 +847,8 @@ static void *xinput_joypad_init(void *data)
          !(g_XInputGetStateEx(i, &dummy_state) == ERROR_DEVICE_NOT_CONNECTED);
    }
 
+   for (i = 0; i < MAX_USERS; ++i)
+      g_xinput_pad_indexes[i] = -1;
    for (i = 0; i < 4; ++i)
       xinput_active_port[i] = false;
 
@@ -951,124 +953,99 @@ static int16_t xinput_joypad_state_func(
    return v ? input_pad_view_state(v, joypad_info, joykeys, joyaxes) : 0;
 }
 
+/* DirectInput enumerates all pads, so its port can differ from the
+ * XInput user when both kinds of controller are attached. */
+static unsigned xinput_hybrid_port(unsigned xuser)
+{
+   unsigned port;
+   for (port = 0; port < MAX_USERS; port++)
+      if (g_xinput_pad_indexes[port] == (int)xuser)
+         return port;
+   return MAX_USERS;
+}
+
 static void xinput_joypad_poll(void)
 {
-   int i;
+   unsigned i;
+   unsigned probe_port = 4;
+   bool scan_all = false;
+
+   dinput_enum_job_poll();
+
 #ifdef __WINRT__
-   bool has_active_ports = false;
+   scan_all = !g_dinput_enum_inflight;
+   for (i = 0; i < 4; i++)
+      if (xinput_active_port[i])
+         scan_all = false;
 #endif
 
-   /* Publishes the pads of a walk that has ended since last frame. */
-   dinput_enum_job_poll();
-   
-   /* Hotplugging detection: scanning one port at a time every few frames,
-    * to avoid polling overload and framerate drops. */
-   xinput_poll_counter++;
-   if (xinput_poll_counter >= 15)
+   /* Wait for enumeration to publish the initial port assignments. */
+   if (!g_dinput_enum_inflight && ++xinput_poll_counter >= 15)
    {
       xinput_poll_counter = 0;
-      /* Defer hotplug detection while the initial enumeration task
-       * is still running: active-port marking happens when it is
-       * published, and probing before that would autoconfigure the
-       * same port twice. */
-      if (g_dinput_enum_inflight)
-         return;
-      if (!xinput_active_port[xinput_hotplug_index])
+      /* Spend the probe on an idle slot. Live pads already get a read. */
+      for (i = 0; i < 4; i++)
       {
-         XINPUT_STATE tmp_state;
-         DWORD result = g_XInputGetStateEx(xinput_hotplug_index, &tmp_state);
-         if (result == ERROR_SUCCESS)
+         unsigned slot = xinput_hotplug_index;
+         xinput_hotplug_index = (slot + 1) % 4;
+         if (!xinput_active_port[slot])
          {
-            /* Recover the identity from the DirectInput cross-reference
-             * the way dinput_enum_hybrid_autoconf_flush() does, rather
-             * than reporting 0/0.
-             *
-             * g_pads[] is indexed by enumeration order and
-             * g_xinput_pad_indexes[] maps that to the XInput user
-             * index, so the two are only interchangeable when every
-             * enumerated pad is an XInput pad. Search for the entry
-             * that maps to this user rather than indexing g_pads[] by
-             * it, which would pull another device's name as soon as a
-             * DirectInput-only pad is enumerated alongside. */
-            const char *name = NULL;
-            int32_t vid      = 0;
-            int32_t pid      = 0;
-            unsigned p;
-
-            for (p = 0; p < g_joypad_cnt; p++)
-            {
-               if (     g_pads[p].joypad
-                     && g_xinput_pad_indexes[p]
-                           == (int)xinput_hotplug_index)
-               {
-                  name = g_pads[p].joy_name;
-                  vid  = g_pads[p].vid;
-                  pid  = g_pads[p].pid;
-                  break;
-               }
-            }
-
-            /* No entry: the pad appeared after the last enumeration and
-             * DirectInput has not seen it, so there is nothing to
-             * recover. Fall back to what XInput alone can report. */
-            if (!name)
-               name = xinput_joypad_name(xinput_hotplug_index);
-
-            input_autoconfigure_connect(
-               name,
-               NULL, NULL,
-               xinput_joypad.ident,
-               xinput_hotplug_index,
-               vid,
-               pid);
-
-            xinput_active_port[xinput_hotplug_index] = true;
+            probe_port = slot;
+            break;
          }
       }
-         xinput_hotplug_index = (xinput_hotplug_index + 1) % 4;
    }
 
-#ifdef __WINRT__
-   for (i = 0; i < 4; ++i)
-   {
-      if (xinput_active_port[i])
-         has_active_ports = true;
-   }
-#endif
-
-   for (i = 0; i < 4; ++i)
+   for (i = 0; i < 4; i++)
    {
       DWORD status;
       XINPUT_STATE tmp_xstate;
-      bool success, new_connected;
-      xinput_joypad_state *state;
-       /* On UWP, controllers may become available after initialization.
-       * If no ports are currently active, we need to poll all ports
-       * to catch any late arriving controllers. */
-#ifdef __WINRT__
-      if (!xinput_active_port[i] && has_active_ports)
+      xinput_joypad_state *state = &g_xinput_states[i];
+
+      if (!xinput_active_port[i] && i != probe_port && !scan_all)
          continue;
-#else
-      if (!xinput_active_port[i])
-         continue;
-#endif
 
-      state         = &g_xinput_states[i];
-      status        = g_XInputGetStateEx(i, &tmp_xstate);
-      success       = (status == ERROR_SUCCESS);
-      new_connected = (status != ERROR_DEVICE_NOT_CONNECTED);
-
-      if (success)
-         xinput_joypad_make_view(&state->view, &tmp_xstate.Gamepad);
-      else
-         /* A transient error leaves the pad connected but unreadable. */
-         memset(&state->view, 0, sizeof(state->view));
-
-      if (new_connected != state->connected)
+      status = g_XInputGetStateEx(i, &tmp_xstate);
+      if (status == ERROR_SUCCESS)
       {
-         state->connected = new_connected;
-         if (!success)
-            input_autoconfigure_disconnect(i, xinput_joypad_name(i));
+         xinput_joypad_make_view(&state->view, &tmp_xstate.Gamepad);
+         state->connected = true;
+         if (!xinput_active_port[i])
+         {
+            unsigned port = xinput_hybrid_port(i);
+            /* A pad first seen after enumeration needs its own free port. */
+            if (port == MAX_USERS)
+            {
+               for (port = g_joypad_cnt; port < MAX_USERS; port++)
+                  if (g_xinput_pad_indexes[port] < 0)
+                     break;
+               if (port == MAX_USERS)
+                  continue;
+               g_xinput_pad_indexes[port] = (int)i;
+            }
+            xinput_active_port[i] = true;
+            input_autoconfigure_connect(xinput_joypad_name(port),
+                  NULL, NULL, xinput_joypad.ident, port,
+                  port < g_joypad_cnt ? g_pads[port].vid : 0,
+                  port < g_joypad_cnt ? g_pads[port].pid : 0);
+         }
+      }
+      else if (xinput_active_port[i])
+      {
+         /* A transient error releases controls without removing the pad. */
+         memset(&state->view, 0, sizeof(state->view));
+         if (status == ERROR_DEVICE_NOT_CONNECTED)
+         {
+            unsigned port = xinput_hybrid_port(i);
+            state->connected = false;
+            xinput_active_port[i] = false;
+            if (port < MAX_USERS)
+            {
+               input_autoconfigure_disconnect(port, xinput_joypad_name(port));
+               if (port >= g_joypad_cnt)
+                  g_xinput_pad_indexes[port] = -1;
+            }
+         }
       }
    }
 
