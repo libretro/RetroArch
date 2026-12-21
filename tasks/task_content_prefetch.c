@@ -299,11 +299,10 @@ static void content_prefetch_cleanup(retro_task_t *task)
       content_prefetch_item_close(st);
    for (i = 0; i < st->cursor; i++)
       free(st->items[i].out);          /* not handed off, if any */
-   free(st);
 }
 
 /* Use the compiler's item alignment without a flexible array member.
- * Only the state, item records and path snapshots share the allocation.
+ * The task, state, item records and owned path snapshots share storage.
  * The deposit callback takes ownership of each completed buffer. */
 struct content_prefetch_layout
 {
@@ -311,9 +310,10 @@ struct content_prefetch_layout
    struct content_prefetch_item first;
 };
 
-static struct content_prefetch_state *content_prefetch_alloc(
+static retro_task_t *content_prefetch_alloc(
       const char **paths, size_t count)
 {
+   retro_task_t *t;
    struct content_prefetch_state *st;
    size_t offset = offsetof(struct content_prefetch_layout, first);
    size_t records, total, i;
@@ -334,8 +334,9 @@ static struct content_prefetch_state *content_prefetch_alloc(
       total += len + 1;
    }
 
-   if (!(st = (struct content_prefetch_state*)malloc(total)))
+   if (!(t = task_init_with_state(total)))
       return NULL;
+   st = (struct content_prefetch_state*)t->state;
    st->items = (struct content_prefetch_item*)((char*)st + offset);
    st->count = count;
    dst       = (char*)st + records;
@@ -348,20 +349,15 @@ static struct content_prefetch_state *content_prefetch_alloc(
       dst     += bytes;
       records += bytes;
    }
-   return st;
+   return t;
 }
 
-static bool content_prefetch_submit(struct content_prefetch_state *st,
+static bool content_prefetch_submit(retro_task_t *t,
       content_prefetch_deposit_t deposit, content_prefetch_done_t done,
       content_prefetch_progress_t progress, void *ud)
 {
-   retro_task_t *t;
-
-   if (!(t = task_init()))
-   {
-      free(st);
-      return false;
-   }
+   struct content_prefetch_state *st =
+         (struct content_prefetch_state*)t->state;
    /* -1 so the first real value - including a 0%% at the start of a
     * large read - is reported rather than matching the initial. */
    st->dt          = NULL;
@@ -380,7 +376,6 @@ static bool content_prefetch_submit(struct content_prefetch_state *st,
    st->ud      = ud;
    st->all_ok  = 1;
 
-   t->state    = st;
    t->handler  = content_prefetch_handler;
    t->callback = content_prefetch_task_callback;
    t->cleanup  = content_prefetch_cleanup;
@@ -405,27 +400,29 @@ bool task_push_content_prefetch_progress(const char **paths,
       content_prefetch_done_t done,
       content_prefetch_progress_t progress, void *ud)
 {
-   struct content_prefetch_state *st;
+   retro_task_t *t;
 
    if (!paths || !count || !deposit)
       return false;
-   if (!(st = content_prefetch_alloc(paths, count)))
+   if (!(t = content_prefetch_alloc(paths, count)))
       return false;
-   return content_prefetch_submit(st, deposit, done, progress, ud);
+   return content_prefetch_submit(t, deposit, done, progress, ud);
 }
 
 bool task_push_content_prefetch_borrowed(const char *path,
       content_prefetch_deposit_t deposit, content_prefetch_done_t done,
       content_prefetch_progress_t progress, void *ud)
 {
+   retro_task_t *t;
    struct content_prefetch_layout *load;
 
    if (!path || !deposit || !done)
       return false;
-   if (!(load = (struct content_prefetch_layout*)malloc(sizeof(*load))))
+   if (!(t = task_init_with_state(sizeof(*load))))
       return false;
+   load = (struct content_prefetch_layout*)t->state;
    load->first.path  = path;
    load->state.items = &load->first;
    load->state.count = 1;
-   return content_prefetch_submit(&load->state, deposit, done, progress, ud);
+   return content_prefetch_submit(t, deposit, done, progress, ud);
 }

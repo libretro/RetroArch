@@ -35,6 +35,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
 
 #include <boolean.h>
 #include <queues/task_queue.h>
@@ -731,14 +736,19 @@ static void lane_null_progress_callback(void)
 
 int main(void)
 {
-   char cmd[600];
+   static const char *files[] = { "a.bin", "b.bin", "big.bin", "huge.bin" };
+   char path[512];
+   size_t i;
 
    pump_thread_id = sthread_get_current_thread_id();
 
    snprintf(fixture_dir, sizeof(fixture_dir),
-         "/tmp/prefetch_fixture_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+         "prefetch_fixture_%ld", (long)getpid());
+#ifdef _WIN32
+   if (_mkdir(fixture_dir) != 0)
+#else
+   if (mkdir(fixture_dir, 0700) != 0)
+#endif
    {
       fprintf(stderr, "fixture mkdir failed\n");
       return 1;
@@ -767,8 +777,12 @@ int main(void)
    lane_threaded_queue();
    lane_threaded_progress_callback();
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   for (i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+   {
+      snprintf(path, sizeof(path), "%s/%s", fixture_dir, files[i]);
+      remove(path);
+   }
+   CHECK(rmdir(fixture_dir) == 0, "fixture cleanup failed");
 
    if (failures)
    {
