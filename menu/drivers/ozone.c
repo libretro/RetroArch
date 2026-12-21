@@ -15445,6 +15445,24 @@ static void ozone_draw_footer_primary(ozone_handle_t *ozone,
          ozone->theme->text_rgba, TEXT_ALIGN_LEFT, 1.0f, false, 1.0f, false);
 }
 
+/* Keep one stable column as actions appear and disappear. Only unified
+ * bindings can introduce a text legend in place of a square keycap. */
+static bool ozone_footer_needs_key_text(void)
+{
+   static const enum menu_action actions[] = {
+      MENU_ACTION_OK, MENU_ACTION_CANCEL, MENU_ACTION_LEFT, MENU_ACTION_RIGHT,
+      MENU_ACTION_SEARCH, MENU_ACTION_SCAN, MENU_ACTION_START, MENU_ACTION_INFO
+   };
+   size_t i;
+   for (i = 0; i < ARRAY_SIZE(actions); i++)
+   {
+      const char *key = menu_button_label(actions[i]);
+      if (!string_is_empty(key) && !menu_key_symbol_id(key))
+         return true;
+   }
+   return false;
+}
+
 static void ozone_draw_footer(
       ozone_handle_t *ozone,
       const uintptr_t *icons_tex,
@@ -15476,9 +15494,11 @@ static void ozone_draw_footer(
    float icon_padding                     = 8 * scale_factor;
    bool keyboard                          = menu_button_uses_keyboard(menu_st)
          && !menu_st->legend_pointer;
-   /* Only unified bindings can need a wider text column. */
-   float legend_width                     = keyboard && config_get_ptr()->bools.menu_unified_controls
-         ? MAX(icon_size, (float)ozone->footer_labels.key_width) : icon_size;
+   float legend_width                     = keyboard
+         && ozone->footer_labels.key_width > icon_size
+         && config_get_ptr()->bools.menu_unified_controls
+         && ozone_footer_needs_key_text()
+         ? (float)ozone->footer_labels.key_width : icon_size;
    float key_gap                          = keyboard ? 0.6f * icon_padding : 0.0f;
    float icon_padding_small               = icon_padding / 5 + key_gap;
    float icon_spacer                      = legend_width + (2.0f * icon_padding) + key_gap;

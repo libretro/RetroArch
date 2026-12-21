@@ -891,6 +891,11 @@ static void check_button_icons(ozone_handle_t *ozone)
       RETRO_KEYBIND_SET_KEY(direction, RETROK_d);
       CHECK(string_is_equal(menu_button_label(MENU_ACTION_RIGHT), "D"),
             "a unified directional binding follows its key");
+      CHECK(!ozone_footer_needs_key_text(),
+            "procedural letter keycaps retain compact footer spacing");
+      RETRO_KEYBIND_SET_KEY(direction, RETROK_F1);
+      CHECK(ozone_footer_needs_key_text(),
+            "a remapped text key reserves the wider footer column");
       RETRO_KEYBIND_SET_KEY(direction, key);
       direction->joykey = saved;
       config_get_ptr()->bools.menu_unified_controls = unified;
