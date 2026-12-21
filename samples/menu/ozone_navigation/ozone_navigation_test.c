@@ -1905,6 +1905,11 @@ static void check_primary_fit(ozone_handle_t *ozone)
       CHECK(ozone_footer_action(ozone, (unsigned)((swap ? back_x : ok_x) - 1))
             == MENU_ACTION_NOOP, "truncated text extends into gap beside next control");
       ozone->footer_labels.search.show = true;
+      ozone_layout_footer(ozone, 640, 40, 35, 6.4f, 55.8f, swap != 0, false);
+      CHECK(ozone_footer_action(ozone, (unsigned)(ozone->footer_labels.ok.x
+               + ozone->footer_labels.primary_width + 41)) == MENU_ACTION_OK,
+            "keyboard spacing leaves the end of confirm text unclickable");
+      ozone->footer_labels.search.show = true;
       ozone_layout_footer(ozone, 4000, 40, 35, 1.6f, 51, swap != 0, false);
       CHECK(ozone->footer_labels.primary_width >= 1000
             && ozone->footer_labels.search.show && !ozone->footer_labels.more.show,

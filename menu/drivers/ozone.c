@@ -699,6 +699,7 @@ struct ozone_handle
       ozone_footer_label_t resume;
       ozone_footer_label_t page_navigation;
       int primary_width;
+      float text_offset; /* Last drawn legend and gap, for pointer hits. */
    } footer_labels;
 
    struct
@@ -15229,6 +15230,7 @@ static void ozone_layout_footer(ozone_handle_t *ozone,
    labels[12] = &ozone->footer_labels.manage;
    labels[13] = &ozone->footer_labels.metadata_override;
 
+   ozone->footer_labels.text_offset = icon_size + icon_padding_small;
    /* Keep cached label widths intact; constrain only their visible text. */
    ozone->footer_labels.primary_width = show_ok && left->width > right->width
          ? left->width : right->width;
@@ -15444,8 +15446,12 @@ static void ozone_draw_footer(
          + ozone->fonts.footer.line_centre_offset;
    float icon_size                        = 35 * scale_factor;
    float icon_padding                     = 8 * scale_factor;
-   float icon_padding_small               = icon_padding / 5;
-   float icon_spacer                      = icon_size + (2.0f * icon_padding);
+   /* Key names fill the icon cell. Keep a wider gap before their
+    * labels without reducing the separation between actions. */
+   float key_gap                          = menu_button_uses_keyboard(menu_st)
+         && !menu_st->legend_pointer ? 0.6f * icon_padding : 0.0f;
+   float icon_padding_small               = icon_padding / 5 + key_gap;
+   float icon_spacer                      = icon_size + (2.0f * icon_padding) + key_gap;
    float icon_y                           = (float)video_height
          - (ozone->dimensions.footer_height / 2.0f)
          - (icon_size / 2.0f);
@@ -17995,8 +18001,6 @@ static enum menu_action ozone_footer_action(
       ozone_handle_t *ozone, unsigned x)
 {
    ozone_footer_label_t *labels[16];
-   float icon_size    = 35 * ozone->last_scale_factor;
-   float text_padding = 8 * ozone->last_scale_factor / 5;
    size_t i;
 
    labels[0]  = &ozone->footer_labels.ok;
@@ -18027,7 +18031,7 @@ static enum menu_action ozone_footer_action(
       if (label == &ozone->footer_labels.ok || label == &ozone->footer_labels.back)
          text_width = MIN(text_width, ozone->footer_labels.primary_width);
       if (label->show && x >= label->x
-            && x <= label->x + icon_size + text_padding + text_width)
+            && x <= label->x + ozone->footer_labels.text_offset + text_width)
          return (enum menu_action)label->action;
    }
    return MENU_ACTION_NOOP;
@@ -18172,8 +18176,8 @@ static int ozone_pointer_up(void *userdata,
          && (int)y > (int)height - ozone->dimensions.footer_height
          && ozone->footer_labels.more.show
          && x >= ozone->footer_labels.more.x
-         && x <= ozone->footer_labels.more.x + 35 * ozone->last_scale_factor
-               + 1.6f * ozone->last_scale_factor + ozone->footer_labels.more.width)
+         && x <= ozone->footer_labels.more.x + ozone->footer_labels.text_offset
+               + ozone->footer_labels.more.width)
    {
       ozone_open_more(ozone, menu_st);
       return 0;
