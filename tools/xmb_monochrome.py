@@ -4399,6 +4399,447 @@ def pc_family_paths(system, content):
         raise ValueError(model)
 
 
+def portable_buttons(*buttons):
+    for x, y, r in buttons:
+        yield arc(x, y, r, 0, 4, 40 if r >= 7 else 24)[:-1]
+
+
+def portable_download(cx, cy, scale):
+    for path in ([(-23, -32), (5, -32), (5, 4), (17, 4),
+                  (-9, 36), (-35, 4), (-23, 4)],
+                 box(-35, 42, 52, 5, 2.5), rounded_cross(20, 28, 9, 4, False)):
+        yield [(cx+x*scale, cy+y*scale) for x, y in path]
+
+
+def android_mark(system, content):
+    if system.endswith("(Misc)"):
+        if content:
+            yield [(128, 117), (155, 130), (128, 144), (101, 130)]
+            side = [(98, 134), (126, 148), (126, 183), (98, 169)]
+            yield side
+            yield mirrored(side)
+        else:
+            yield ([(94, 95)] + arc(128, 104, 35, 2.17, 2.62)
+                   + [(104, 64), (108, 62)] + arc(128, 104, 35, 2.72, 3.28)
+                   + [(148, 62), (152, 64)] + arc(128, 104, 35, 3.38, 3.83))
+            yield from portable_buttons((113, 84, 3.5), (143, 84, 3.5))
+        return
+    cy = 150 if content else 101
+    if system.endswith("(Amazon Appstore)"):
+        a = outline((110, -15), (110, -32, 144, -36, 144, -16),
+                    (144, 5), (148, 10), (141, 16), (136, 11),
+                    (108, 31, 94, -9, 133, -10), (133, -16),
+                    (133, -23, 122, -23, 121, -15))
+        counter = outline((133, -3), (133, 13, 118, 10, 120, 3), (121, -1, 126, -3, 133, -3))
+        smile = outline((98, 16), (114, 28, 139, 29, 152, 18),
+                        (147, 17), (159, 12, 161, 17, 154, 26),
+                        (155, 20), (141, 37, 112, 33, 98, 16))
+        for path in (a, counter, smile):
+            yield [(x, y+cy) for x, y in path]
+    else:
+        yield box(98, cy-30, 60, 60, 20)
+        yield ([(111, cy-8)] + arc(128, cy-8, 10, 2, 4, 24)
+               + [(145, cy-8), (143, cy+12), (139, cy+17), (117, cy+17), (113, cy+12)])
+        yield arc(128, cy-8, 6, 2, 4)
+
+
+def mobile_device_paths(system, content):
+    digital = "(Digital)" in system
+    source = system.startswith("Source Code")
+    if system.startswith("Google - Android"):
+        if content:
+            yield from folded_page_paths(72, 56, 112, 144)
+        else:
+            yield arc(88, 39, 18, 2, 3) + arc(168, 39, 18, 3, 4) + [(186, 174), (70, 174)]
+            yield box(117, 32, 22, 5, 2.5)
+            yield box(80, 44, 96, 116, 5)
+            yield ([(70, 182), (111, 182), (113, 193), (143, 193), (145, 182), (186, 182)]
+                   + arc(168, 217, 18, 0, 1) + arc(88, 217, 18, 1, 2))
+            for x in range(86, 171, 21):
+                yield from portable_buttons((x, 208, 6))
+        yield from android_mark(system, content)
+        return
+    if content:
+        if system == "Mobile - Symbian":
+            yield (arc(82, 57, 18, 2, 3) + arc(158, 57, 18, 3, 4)
+                   + [(176, 88), (192, 104), (192, 118), (183, 118), (183, 134),
+                      (192, 142), (192, 192)] + curve((192, 192), (152, 184), (104, 184), (64, 192)))
+            yield (curve((64, 200), (104, 192), (152, 192), (192, 200))
+                   + arc(184, 207, 8, 0, 1) + arc(72, 207, 8, 1, 2))
+        elif system == "Mobile - Pocket PC":
+            yield from browser_paths("disc.png")
+        elif system == "Palm Inc - PalmPilot":
+            yield from classic_media("Macintosh")
+        else:
+            yield from folded_page_paths(72, 56, 112, 144)
+            if source:
+                yield from source_mark_paths(151, .86)
+        return
+
+    if "Pocket PC" in system:
+        yield from platform_paths("Microsoft - Pocket PC", False)
+    elif system == "Mobile - J2ME":
+        side = (curve((128, 12), (86, 12), (76, 15), (76, 25))
+                + curve((76, 231), (76, 241), (86, 244), (128, 244)))
+        yield side + mirrored(side)
+        yield box(117, 24, 22, 8, 4)
+        yield box(95, 50, 66, 68, 1)
+        yield box(88, 132, 22, 24, 4)
+        yield box(146, 132, 22, 24, 4)
+        yield from portable_buttons((128, 144, 12))
+        for x in (88, 116, 144):
+            for y in range(166, 216, 16):
+                yield box(x, y, 24, 11, 4)
+        return
+    elif system == "Mobile - Symbian":
+        yield (curve((82, 14), (92, 8), (164, 8), (174, 14))
+               + curve((174, 176), (163, 183), (93, 183), (82, 176)))
+        yield box(92, 32, 72, 94, 4)
+        yield box(120, 17, 16, 5, 2)
+        yield box(147, 15, 11, 13, 3)
+        yield box(92, 138, 72, 34, 6)
+        for x in (100, 140):
+            yield box(x, 144, 16, 22, 3)
+        yield box(119, 144, 18, 22, 3)
+        yield box(124, 150, 8, 10, 2)
+        yield ([(86, 184), (91, 184), (91, 237), (165, 237), (165, 184), (170, 184)]
+               + curve((170, 244), (152, 248), (104, 248), (86, 244)))
+        for x in (96, 120, 144):
+            for y in range(190, 234, 13):
+                yield box(x, y, 16, 6, 1)
+        return
+    else:
+        side = (arc(70, 32, 12, 3, 2)
+                + curve((58, 210), (58, 242), (114, 236), (128, 236)))
+        yield side + mirrored(side)
+        yield box(73, 40, 110, 143, 7)
+        for x in (82, 105, 151, 174):
+            yield from portable_buttons((x, 205, 8))
+        for y in (196, 208):
+            yield box(120, y, 16, 7, 3)
+    if digital:
+        yield from portable_download(128, 109, .83)
+    elif source:
+        yield from source_mark_paths(108, 1.1)
+
+
+def portable_media(model):
+    if model == "Analogue Pocket":
+        yield [(44, 32), (196, 32), (196, 40), (212, 40), (212, 128),
+               (208, 128), (208, 224), (48, 224), (48, 128), (44, 128)]
+        yield box(64, 44, 128, 32, 16)
+        yield box(72, 52, 112, 16, 8)
+        yield box(64, 88, 128, 112, 4)
+        yield box(72, 96, 112, 96, 3)
+        yield [(116, 204), (140, 204), (128, 220)]
+    elif model == "Arduboy":
+        yield box(36, 82, 184, 92, 1)
+        yield [(107, 157), (107, 120), (128, 98), (149, 120),
+               (149, 157), (143, 157), (143, 132), (113, 132), (113, 157)]
+        yield [(113, 125), (128, 109), (143, 125)]
+    elif model == "Tamagotchi P1":
+        # The LCD character uses a fixed grid of square cells.
+        rows = (".....#####....", "....#.....#...", ".###.#...#.#..", "#...........#.",
+                ".###........#.", "#...........#.", ".###........#.", "...#....#.#..#",
+                "...#....#.#..#", "...#.....#...#", "....#.......#.", ".....#.###.#..",
+                ".....#.#.#.#..", "......#...#...")
+        for y, row in enumerate(rows):
+            for run in re.finditer("#+", row):
+                yield box(16+16*run.start(), 16+16*y, 16*len(run.group()), 16)
+    elif model.startswith("WonderSwan"):
+        side = (arc(32, 65, 5, 3, 2) + [(27, 154), (31, 158), (31, 169),
+                (36, 173), (36, 180)] + arc(36, 190, 8, 2, 1))
+        yield side + mirrored(side)
+        yield box(72, 73, 112, 8, 4)
+        yield box(32, 89, 192, 72, 4)
+        yield box(40, 97, 176, 56, 3)
+        yield box(40, 168, 176, 4)
+        for x in range(44, 216, 8):
+            yield box(x, 172, 4, 16)
+    elif model == "Pocket Challenge V2":
+        yield box(20, 64, 216, 136, 3)
+        for y in (71, 79, 87):
+            yield box(84, y, 88, 4, 2)
+        yield box(44, 96, 168, 68, 4)
+        yield box(48, 100, 160, 60, 2)
+        for x in range(28, 228, 8):
+            yield box(x, 180, 4, 14)
+    elif model == "Pocket Challenge W":
+        yield box(13, 16, 230, 224, 5)
+        yield box(42, 68, 172, 36, 18)
+        yield box(42, 112, 172, 100, 4)
+        yield box(46, 116, 164, 92, 2)
+    elif model == "Gamate":
+        yield box(52, 12, 152, 232)
+        yield box(60, 36, 136, 128)
+        yield arc(128, 32, 16, 2, 4)
+        for x in (74, 182):
+            yield [(x-6, 16), (x+6, 16), (x+6, 24), (x+11, 24),
+                   (x, 32), (x-11, 24), (x-6, 24)]
+        for x in range(62, 196, 8):
+            for y in (216, 228):
+                yield box(x, y, 4, 8, 2)
+    elif model == "Game Pocket Computer":
+        yield box(24, 16, 208, 40)
+        yield box(24, 64, 208, 176)
+        yield box(44, 88, 168, 116)
+        yield box(48, 92, 160, 108)
+    elif model.startswith("GP2X"):
+        yield from sd_card_paths()
+        if "(Digital)" in model:
+            yield from portable_download(130, 120, .97)
+    elif model == "GP32":
+        yield [(40, 20), (216, 20), (216, 236), (64, 236), (40, 210)]
+        yield [(64, 20)] + arc(74, 70, 10, 2, 1) + arc(182, 70, 10, 1, 0) + [(192, 20)]
+        yield [(68, 20)] + arc(74, 70, 6, 2, 1) + arc(182, 70, 6, 1, 0) + [(188, 20)]
+        yield box(64, 128, 128, 84, 4)
+        # Split each contact at the same smooth wave.
+        def wave(x):
+            u = (x-68)/116
+            return 157+18*u*u*(3-2*u)
+
+        for x in range(68, 188, 12):
+            edge = [(u, wave(u)) for u in range(x, x+9, 2)]
+            yield [(x, 132), (x+8, 132)] + edge[::-1]
+            yield [(u, v+8) for u, v in edge] + [(x+8, 208), (x, 208)]
+    elif model == "Game Master":
+        yield [(20, 22), (236, 22), (236, 205), (220, 205), (220, 214),
+               (228, 214), (228, 234), (28, 234), (28, 214), (36, 214), (36, 205), (20, 205)]
+        yield box(44, 62, 168, 128, 6)
+        yield box(48, 66, 160, 120, 3)
+    elif model in ("Mega Duck", "Mega-Duck"):
+        yield (curve((44, 32), (57, 28), (199, 28), (212, 32))
+               + [(212, 200), (204, 200), (204, 226), (52, 226), (52, 200), (44, 200)])
+        yield box(60, 58, 136, 134, 5)
+        yield box(68, 66, 120, 118, 2)
+        for x in range(58, 200, 8):
+            yield box(x, 200, 4, 20, 1)
+    elif model.startswith(("N-Gage", "N Gage")):
+        yield arc(56, 32, 6, 2, 3) + [(180, 26), (206, 52)] + arc(
+            200, 228, 6, 0, 1) + arc(56, 228, 6, 1, 2)
+        yield [(80, 53), (87, 32), (94, 53)]
+        yield box(63, 59, 130, 163, 8)
+        yield box(71, 67, 114, 147, 4)
+        if "WIP" in model:
+            yield from traffic_cone(128, 140, 1)
+    elif model == "Game.com":
+        side = curve((128, 22), (78, 22), (34, 26), (20, 30)) + [(20, 220), (28, 238)]
+        yield side + mirrored(side)
+        yield box(32, 54, 192, 104, 4)
+        yield box(36, 58, 184, 96, 2)
+        yield [(106, 198), (150, 198), (128, 218)]
+    elif model == "Supervision":
+        yield [(20, 22), (236, 22), (236, 210), (228, 210), (228, 238),
+               (28, 238), (28, 218), (36, 218), (36, 210), (20, 210)]
+        yield box(36, 74, 184, 112, 3)
+        yield box(40, 78, 176, 104, 2)
+    else:
+        raise ValueError(model)
+
+
+def traffic_cone(cx, cy, scale):
+    for path in ([(-10, -15), (-5, -36), (5, -36), (10, -15)],
+                 outline((-14, -4), (0, -2), (14, -4), (21, 12),
+                         (11, 19, -11, 19, -21, 12)),
+                 outline((-22, 8), (-25, 16), (-14, 24, 14, 24, 25, 16),
+                         (22, 8), (31, 8), (38, 27), (35, 32), (-35, 32), (-38, 27), (-31, 8))):
+        yield [(cx+x*scale, cy+y*scale) for x, y in path]
+
+
+def portable_paths(system, content):
+    model = system.split(" - ")[-1]
+    if system == "Handheld Electronic Game":
+        yield from game_watch_paths(content)
+    elif system.startswith(("Mobile - ", "Source Code - Mobile", "Palm Inc", "Google - Android")):
+        yield from mobile_device_paths(system, content)
+    elif content:
+        yield from portable_media(model)
+    elif model == "Analogue Pocket":
+        yield box(62, 18, 132, 220, 7)
+        yield box(67, 23, 122, 113, 2)
+        yield rounded_cross(88, 166, 10, 4, False)
+        yield from portable_buttons((162, 152, 6), (176, 166, 6), (148, 166, 6), (162, 180, 6))
+        for x in (116, 128, 140):
+            yield from portable_buttons((x, 215, 3.5))
+    elif model == "Arduboy":
+        yield box(60, 20, 136, 216, 8)
+        yield box(86, 39, 87, 49, 2)
+        yield [(86, 91), (173, 91), (154, 99), (105, 99)]
+        yield box(116, 102, 27, 4)
+        for x in (74, 182):
+            for y in (32, 224):
+                yield from portable_buttons((x, y, 4.5))
+        yield from portable_buttons((153, 164, 10), (176, 153, 10))
+        for i in range(4):
+            path = [(-10, -27), (-7, -30), (7, -30), (10, -27), (10, -15),
+                    (3, -7), (-3, -7), (-10, -15)]
+            for _ in range(i):
+                path = [(-y, x) for x, y in path]
+            yield [(97+x, 154+y) for x, y in path]
+    elif model == "Tamagotchi P1":
+        side = (arc(128, 34, 14, 3, 2)
+                + curve((114, 37), (25, 65), (10, 236), (128, 236)))
+        yield side + mirrored(side)
+        yield box(79, 84, 98, 92, 12)
+        yield from portable_buttons((128, 35, 5))
+        for x, y in ((98, 202), (128, 208), (158, 202)):
+            yield box(x-7, y-9, 14, 18, 7)
+    elif model.startswith("WonderSwan"):
+        color = model.endswith("Color")
+        if color:
+            yield outline((16, 86), (18, 60, 44, 69, 68, 61),
+                          (89, 56, 103, 68, 128, 68), (154, 68, 170, 55, 193, 62),
+                          (220, 68), (240, 70, 241, 76, 240, 94), (240, 171),
+                          (241, 193, 209, 189, 193, 194), (171, 201, 144, 192, 119, 192),
+                          (94, 192, 83, 196, 48, 196), (12, 196, 17, 162, 16, 86))
+            yield box(84, 96, 100, 64)
+            yield from portable_buttons((214, 168, 7), (225, 157, 7))
+        else:
+            side = (curve((128, 68), (24, 68), (20, 65), (20, 103))
+                    + curve((20, 103), (15, 186), (21, 188), (70, 188)))
+            yield side + mirrored(side)
+            yield box(84, 92, 100, 64)
+            yield from split_pad(212, 156, 16, 2.5)
+        for y in (96, 159):
+            for x, dy in ((33, 0), (59, 0), (46, -13), (46, 13)):
+                yield from portable_buttons((x, y+dy, 8))
+        for x in ((88, 108, 128) if color else (88, 108)):
+            yield box(x, 176 if color else 172, 12, 4, 2)
+    elif model.startswith("Pocket Challenge"):
+        v2 = model.endswith("V2")
+        if v2:
+            side = (arc(40, 74, 14, 3, 2)
+                    + curve((20, 162), (19, 183), (33, 196), (52, 196)))
+            yield side + mirrored(side)
+            yield (arc(79, 82, 11, 3, 2) + [(71, 145)]
+                   + curve((71, 145), (71, 165), (185, 165), (185, 145))
+                   + arc(177, 82, 11, 4, 3))
+            yield from portable_buttons((44, 126, 8), (44, 157, 8), (56, 112, 4),
+                                        (200, 112, 4), (198, 159, 9), (210, 142, 9), (222, 125, 9))
+            yield box(27, 136, 34, 11, 5)
+        else:
+            side = (arc(28, 76, 12, 3, 2) + arc(40, 168, 28, 2, 1))
+            yield side + mirrored(side)
+            yield box(36, 68, 184, 56, 18)
+            yield from portable_buttons((59, 160, 24), (212, 172, 8))
+            yield rounded_cross(59, 160, 17, 2, True)
+            yield box(20, 128, 12, 8, 4)
+            yield outline((146, 166), (162, 139, 211, 121, 218, 139),
+                          (221, 148, 215, 150, 203, 150), (181, 151, 174, 166, 160, 180),
+                          (150, 185, 140, 176, 146, 166))
+    elif model == "Gamate":
+        side = (curve((128, 56), (33, 56), (12, 62), (12, 111))
+                + curve((12, 111), (8, 187), (15, 196), (59, 196)) + [(128, 200)])
+        yield side + mirrored(side)
+        yield box(80, 68, 96, 102, 4)
+        yield from portable_buttons((48, 144, 20), (200, 152, 8), (216, 136, 8))
+        for x in (194, 214):
+            yield [(x, 100), (x+7, 93), (x+10, 96), (x+3, 103)]
+    elif model == "Game Pocket Computer":
+        yield box(12, 53, 232, 150, 2)
+        yield box(20, 55, 216, 97)
+        yield box(80, 76, 84, 68)
+        yield box(192, 80, 28, 40)
+        yield box(228, 64, 8, 68)
+        yield from portable_buttons((44, 176, 16))
+        for y in (120, 132):
+            yield box(36, y, 16, 7)
+        for x in (200, 220):
+            for y in (136, 160, 180):
+                yield box(x, y, 12, 8)
+    elif model.startswith("GP"):
+        if model == "GP32":
+            side = (curve((128, 62), (27, 62), (20, 71), (20, 132))
+                    + curve((20, 132), (20, 202), (57, 196), (128, 190)))
+            yield side + mirrored(side)
+            yield box(76, 82, 104, 80)
+            yield rounded_cross(44, 106, 7, 6, False)
+            yield from portable_buttons((54, 132, 6), (217, 104, 6), (206, 114, 6), (202, 134, 6))
+        else:
+            yield box(12, 60, 232, 136, 28)
+            for inset in (0, 4):
+                yield box(16+inset, 63+inset, 224-2*inset, 116-2*inset, 22-inset)
+            yield box(70, 76, 116, 88, 2)
+            yield box(70, 183, 116, 8, 4)
+            yield from split_pad(42, 106, 18, 2.5)
+            yield box(28, 140, 28, 8, 4)
+            yield from portable_buttons((214, 94, 6), (202, 106, 6), (226, 106, 6), (214, 118, 6))
+            for x in (202, 218):
+                yield [(x, 145), (x+8, 137), (x+12, 141), (x+4, 149)]
+            if "(Digital)" in model:
+                yield from portable_download(130, 116, .55)
+    elif model == "Game Master":
+        yield outline((38, 72), (218, 72), (225, 77), (236, 158),
+                      (237, 174, 223, 184, 209, 184), (47, 184),
+                      (30, 184, 18, 171, 20, 156), (30, 80))
+        yield box(104, 96, 48, 56)
+        yield [(53+.95*x-.31*y, 159+.31*x+.95*y) for x, y in rounded_cross(0, 0, 8, 3, False)]
+        yield from portable_buttons((200, 164, 8), (220, 148, 8), (204, 120, 4), (216, 116, 4))
+    elif model in ("Mega-Duck", "Mega Duck"):
+        side = (curve((128, 12), (58, 12), (54, 15), (54, 36))
+                + [(54, 74), (60, 109), (54, 138)]
+                + curve((54, 209), (54, 245), (75, 244), (128, 244)))
+        yield side + mirrored(side)
+        for x in (49, 202):
+            yield box(x, 86, 5, 39, 2.5)
+        yield outline((70, 42), (72, 32, 80, 32, 128, 32), (176, 32, 184, 32, 186, 42),
+                      (188, 130, 185, 133, 128, 133), (71, 133, 68, 130, 70, 42))
+        yield rounded_cross(91, 170, 18, 8, False)
+        yield from portable_buttons((91, 155, 5), (91, 185, 5), (76, 170, 5), (106, 170, 5),
+                                    (145, 161, 10), (174, 157, 10))
+        for x in (132, 160):
+            yield [(x, 190), (x+23, 186), (x+24, 191), (x+1, 195)]
+    elif model.startswith(("N-Gage", "N Gage")):
+        second = model.endswith("2.0")
+        side = (curve((128, 64 if second else 71), (32, 71), (20, 75), (20, 128))
+                + curve((20, 128), (20, 161), (76, 185), (128, 185)))
+        yield side + mirrored(side)
+        if second:
+            yield box(95, 83, 66, 85, 3)
+            yield rounded_cross(62, 112, 8, 6, False)
+            yield from portable_buttons((78, 134, 5))
+        else:
+            yield box(90, 77, 76, 85, 23)
+            yield from split_pad(54, 105, 14, 2)
+        # Curved keypad rows follow the shell, narrowing at the ends.
+        for row in range(6):
+            for col in range(3):
+                if col == 2 and row in (0, 5):
+                    continue
+                x = 174+col*15-(row-2)**2*.65
+                y = 84+14*row
+                tilt = (row-2.5)*.11
+                key = [(x+u-tilt*v, y+v+tilt*(u+col*8))
+                       for u, v in box(0, 0, 11, 10, 2)]
+                yield key
+                if (row >= 3 and not second) or (row >= 4 and second):
+                    yield mirrored(key)
+        if "WIP" in model:
+            yield from traffic_cone(128, 35, .68)
+    elif model == "Game.com":
+        yield box(20, 70, 216, 80, 10)
+        yield box(76, 84, 100, 64)
+        yield box(88, 88, 76, 56)
+        yield from portable_buttons((54, 126, 16), (188, 88, 4), (190, 110, 6),
+                                    (210, 106, 6), (194, 126, 6), (214, 122, 6))
+        yield rounded_cross(54, 126, 11, 4, False)
+        yield box(20, 154, 216, 32, 5)
+        yield outline((62, 168), (96, 160, 160, 160, 194, 168), (160, 177, 96, 177, 62, 168))
+        yield box(116, 165, 24, 6, 3)
+    elif model == "Supervision":
+        yield box(60, 20, 136, 108, 6)
+        yield box(92, 36, 72, 68)
+        yield box(80, 128, 96, 16)
+        yield (arc(76, 151, 7, 2, 3) + arc(180, 151, 7, 3, 4)
+               + arc(147, 196, 40, 0, 1) + arc(109, 196, 40, 1, 2))
+        yield rounded_cross(96, 176, 12, 4, False)
+        yield from portable_buttons((140, 180, 8), (160, 172, 8))
+        for x in (124, 144):
+            yield box(x, 153, 14, 4, 2)
+    else:
+        raise ValueError(system)
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
@@ -4406,7 +4847,16 @@ def asset_paths(name):
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
     content = name.endswith("-content.png")
-    if (system.startswith(("Casio - ", "Fujitsu - ", "Sharp - ", "Toshiba - "))
+    if (system.startswith(("Bandai - WonderSwan", "Benesse - Pocket Challenge",
+                           "GamePark - ", "Google - Android", "Mobile - ", "Nokia - "))
+            or system in ("Analogue - Analogue Pocket", "Arduboy Inc - Arduboy",
+                          "Bandai - Tamagotchi P1", "Bit Corporation - Gamate",
+                          "Epoch - Game Pocket Computer", "Handheld Electronic Game",
+                          "Hartung - Game Master", "Mega Duck", "Palm Inc - PalmPilot",
+                          "Source Code - Mobile - Palm OS", "Tiger - Game.com",
+                          "Watara - Supervision", "Welback - Mega-Duck")):
+        paths = portable_paths(system, content)
+    elif (system.startswith(("Casio - ", "Fujitsu - ", "Sharp - ", "Toshiba - "))
             or "IBM - " in system or system in ("DOS", "VirtualXT")):
         paths = pc_family_paths(system, content)
     elif re.match(r"(?:(?:Source Code|Non[- ]Redump) - )?"
@@ -4435,8 +4885,6 @@ def asset_paths(name):
     elif system in ("Nintendo - Kiosk Video Compact Flash", "Nintendo - Switch",
                     "Nintendo - Wallpapers", "Nintendo - Misc"):
         paths = nintendo_other_paths(system, content)
-    elif content and system in ("Mobile - J2ME", "Mobile - Palm OS"):
-        paths = folded_page_paths(72, 56, 112, 144)
     elif system in ("Nintendo - Family BASIC", "Nintendo - Family BASIC (Cartridge)",
                   "Nintendo - Family BASIC (Tapes)"):
         paths = family_basic_paths(system)
