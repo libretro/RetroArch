@@ -185,6 +185,7 @@ extern const struct menu_system_icon menu_system_icons[];
 extern const size_t menu_system_icon_count;
 
 unsigned menu_system_platform(const char *name);
+unsigned menu_system_platform_span(const char *name, size_t len);
 unsigned menu_core_platform(const char *display);
 unsigned menu_core_art_platform(const char *display);
 

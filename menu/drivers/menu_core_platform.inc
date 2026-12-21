@@ -162,115 +162,125 @@ const char *const menu_platform_names[MENU_PLATFORM_COUNT] = {
 #undef MENU_PLATFORM_NAME
 };
 
+#define MENU_PLAYLIST_ALIASES(X) \
+   X(ARCADE, "MAME") \
+   X(ARCADE, "Arcade") \
+   X(ARCADE, "FB Alpha - Arcade Games") \
+   X(POCKETSTATION, "Sony - PlayStation (PocketStation)") \
+   X(ST, "Atari - ST (Tapes)") \
+   X(C64, "Commodore - 64 (PP)") \
+   X(C64, "Commodore - 64 (Tapes)") \
+   X(GP2X, "GamePark - GP2X (Digital)") \
+   X(XBOX, "Microsoft - Xbox (Development Kit Hard Drives)") \
+   X(X360, "Microsoft - Xbox 360 (Development Kit Hard Drives)") \
+   X(X360, "Microsoft - Xbox 360 (Digital) (CDN)") \
+   X(ONE, "Microsoft - Xbox One (Digital)") \
+   X(GBA, "Nintendo - Game Boy Advance (e-Reader)") \
+   X(GBA, "Nintendo - Game Boy Advance (Multiboot)") \
+   X(GBA, "Nintendo - Game Boy Advance (Play-Yan)") \
+   X(GBA, "Nintendo - Game Boy Advance (Video)") \
+   X(NEW3DS, "Nintendo - New Nintendo 3DS (Digital) (Deprecated)") \
+   X(N3DS, "Nintendo - Nintendo 3DS (Digital) (CDN)") \
+   X(N3DS, "Nintendo - Nintendo 3DS (Digital) (Deprecated)") \
+   X(N3DS, "Nintendo - Nintendo 3DS (Digital) (Dev ROMs)") \
+   X(N3DS, "Nintendo - Nintendo 3DS (Digital) (Pre Install)") \
+   X(N3DS, "Nintendo - Nintendo 3DS (Digital)") \
+   X(N3DS, "Nintendo - Nintendo 3DS (DLC)") \
+   X(N64, "Nintendo - Nintendo 64 (Mario no Photopi SmartMedia)") \
+   X(DS, "Nintendo - Nintendo DS (Download Play) (BETA)") \
+   X(DS, "Nintendo - Nintendo DS (Download Play)") \
+   X(DSI, "Nintendo - Nintendo DSi (Digital) (CDN)") \
+   X(DSI, "Nintendo - Nintendo DSi (Digital)") \
+   X(DSI, "Nintendo - Nintendo DSi (DLC)") \
+   X(WII, "Nintendo - Wii (Digital) (CDN)") \
+   X(WII, "Nintendo - Wii (Digital)") \
+   X(WIIU, "Nintendo - Wii U (Digital) (CDN) (Dev)") \
+   X(WIIU, "Nintendo - Wii U (Digital) (CDN) (Lotcheck)") \
+   X(WIIU, "Nintendo - Wii U (Digital) (CDN)") \
+   X(WIIU, "Nintendo - Wii U (Digital)") \
+   X(PSP, "Non Redump - Sony - PlayStation Portable") \
+   X(ONE, "Non-Redump - Microsoft - Xbox One") \
+   X(WIIU, "Non-Redump - Nintendo - Wii U") \
+   X(WII, "Non-Redump - Nintendo - Wii") \
+   X(DC, "Non-Redump - Sega - Dreamcast") \
+   X(PS2, "Non-Redump - Sony - PlayStation 2") \
+   X(PS3, "Non-Redump - Sony - PlayStation 3") \
+   X(PSX, "Non-Redump - Sony - PlayStation") \
+   X(VMU, "Sega - Dreamcast (Visual Memory Unit)") \
+   X(PSX, "Sony - PlayStation (PS one Classics) (PSN)") \
+   X(PS3, "Sony - PlayStation 3 (Development Kit Hard Drives) (Decrypted)") \
+   X(PS3, "Sony - PlayStation 3 (DLC)") \
+   X(PS3, "Sony - PlayStation 3 (Downloadable)") \
+   X(PS3, "Sony - PlayStation 3 (PSN) (Content)") \
+   X(PS3, "Sony - PlayStation 3 (PSN) (Updates)") \
+   X(PS3, "Sony - PlayStation 3 (PSN)") \
+   X(PSP, "Sony - PlayStation Portable (DLC)") \
+   X(PSP_PSN, "Sony - PlayStation Portable (PSN) (Encrypted)") \
+   X(PSP, "Sony - PlayStation Portable (PSX2PSP)") \
+   X(PSP, "Sony - PlayStation Portable (UMD Music)") \
+   X(PSP, "Sony - PlayStation Portable (UMD Video)") \
+   X(VITA, "Sony - PlayStation Vita (DLC)") \
+   X(VITA, "Sony - PlayStation Vita (PSN) (Content)") \
+   X(VITA, "Sony - PlayStation Vita (PSN) (Updates)") \
+   X(VITA, "Sony - PlayStation Vita (PSN)") \
+   X(X360, "Unofficial - Microsoft - Xbox 360 (Title Updates)") \
+   X(N3DS, "Unofficial - Nintendo - Nintendo 3DS (Digital) (Updates and DLC)") \
+   X(WII, "Unofficial - Nintendo - Wii (Digital) (Deprecated)") \
+   X(WII, "Unofficial - Nintendo - Wii (Digital) (Split DLC) (Deprecated)") \
+   X(WIIU, "Unofficial - Nintendo - Wii U (Digital) (Deprecated)") \
+   X(PS3, "Unofficial - Sony - PlayStation 3 (PSN) (Decrypted)") \
+   X(PS4, "Unofficial - Sony - PlayStation 4 (PSN)") \
+   X(PSP_PSN, "Unofficial - Sony - PlayStation Portable (PSN) (Decrypted)") \
+   X(PSP, "Unofficial - Sony - PlayStation Portable (PSX2PSP)") \
+   X(PSP, "Unofficial - Sony - PlayStation Portable (UMD Music)") \
+   X(PSP, "Unofficial - Sony - PlayStation Portable (UMD Video)") \
+   X(PSP, "Unofficial - Sony - PlayStation Portable") \
+   X(VITA, "Unofficial - Sony - PlayStation Vita (PSN) (Decrypted)") \
+   X(VITA, "Unofficial - Sony - PlayStation Vita") \
+   X(A800, "Atari - 800") \
+   X(C64, "Commodore - C64") \
+   X(GENESIS, "Sega - Genesis") \
+   X(GENESIS, "Sega - Mega Drive") \
+   X(THREE_DO, "Panasonic - 3DO Interactive Multiplayer")
+
 const struct menu_system_icon menu_system_icons[] = {
 #define MENU_SYSTEM_ENTRY(key, name) { name, MENU_PLATFORM_##key },
    MENU_CORE_PLATFORMS(MENU_SYSTEM_ENTRY)
+   MENU_PLAYLIST_ALIASES(MENU_SYSTEM_ENTRY)
 #undef MENU_SYSTEM_ENTRY
-   { "MAME", MENU_PLATFORM_ARCADE },
-   { "Arcade", MENU_PLATFORM_ARCADE },
-   { "FB Alpha - Arcade Games", MENU_PLATFORM_ARCADE },
-   { "Sony - PlayStation (PocketStation)", MENU_PLATFORM_POCKETSTATION },
-   { "Atari - ST (Tapes)", MENU_PLATFORM_ST },
-   { "Commodore - 64 (PP)", MENU_PLATFORM_C64 },
-   { "Commodore - 64 (Tapes)", MENU_PLATFORM_C64 },
-   { "GamePark - GP2X (Digital)", MENU_PLATFORM_GP2X },
-   { "Microsoft - Xbox (Development Kit Hard Drives)", MENU_PLATFORM_XBOX },
-   { "Microsoft - Xbox 360 (Development Kit Hard Drives)", MENU_PLATFORM_X360 },
-   { "Microsoft - Xbox 360 (Digital) (CDN)", MENU_PLATFORM_X360 },
-   { "Microsoft - Xbox One (Digital)", MENU_PLATFORM_ONE },
-   { "Nintendo - Game Boy Advance (e-Reader)", MENU_PLATFORM_GBA },
-   { "Nintendo - Game Boy Advance (Multiboot)", MENU_PLATFORM_GBA },
-   { "Nintendo - Game Boy Advance (Play-Yan)", MENU_PLATFORM_GBA },
-   { "Nintendo - Game Boy Advance (Video)", MENU_PLATFORM_GBA },
-   { "Nintendo - New Nintendo 3DS (Digital) (Deprecated)", MENU_PLATFORM_NEW3DS },
-   { "Nintendo - Nintendo 3DS (Digital) (CDN)", MENU_PLATFORM_N3DS },
-   { "Nintendo - Nintendo 3DS (Digital) (Deprecated)", MENU_PLATFORM_N3DS },
-   { "Nintendo - Nintendo 3DS (Digital) (Dev ROMs)", MENU_PLATFORM_N3DS },
-   { "Nintendo - Nintendo 3DS (Digital) (Pre Install)", MENU_PLATFORM_N3DS },
-   { "Nintendo - Nintendo 3DS (Digital)", MENU_PLATFORM_N3DS },
-   { "Nintendo - Nintendo 3DS (DLC)", MENU_PLATFORM_N3DS },
-   { "Nintendo - Nintendo 64 (Mario no Photopi SmartMedia)", MENU_PLATFORM_N64 },
-   { "Nintendo - Nintendo DS (Download Play) (BETA)", MENU_PLATFORM_DS },
-   { "Nintendo - Nintendo DS (Download Play)", MENU_PLATFORM_DS },
-   { "Nintendo - Nintendo DSi (Digital) (CDN)", MENU_PLATFORM_DSI },
-   { "Nintendo - Nintendo DSi (Digital)", MENU_PLATFORM_DSI },
-   { "Nintendo - Nintendo DSi (DLC)", MENU_PLATFORM_DSI },
-   { "Nintendo - Wii (Digital) (CDN)", MENU_PLATFORM_WII },
-   { "Nintendo - Wii (Digital)", MENU_PLATFORM_WII },
-   { "Nintendo - Wii U (Digital) (CDN) (Dev)", MENU_PLATFORM_WIIU },
-   { "Nintendo - Wii U (Digital) (CDN) (Lotcheck)", MENU_PLATFORM_WIIU },
-   { "Nintendo - Wii U (Digital) (CDN)", MENU_PLATFORM_WIIU },
-   { "Nintendo - Wii U (Digital)", MENU_PLATFORM_WIIU },
-   { "Non Redump - Sony - PlayStation Portable", MENU_PLATFORM_PSP },
-   { "Non-Redump - Microsoft - Xbox One", MENU_PLATFORM_ONE },
-   { "Non-Redump - Nintendo - Wii U", MENU_PLATFORM_WIIU },
-   { "Non-Redump - Nintendo - Wii", MENU_PLATFORM_WII },
-   { "Non-Redump - Sega - Dreamcast", MENU_PLATFORM_DC },
-   { "Non-Redump - Sony - PlayStation 2", MENU_PLATFORM_PS2 },
-   { "Non-Redump - Sony - PlayStation 3", MENU_PLATFORM_PS3 },
-   { "Non-Redump - Sony - PlayStation", MENU_PLATFORM_PSX },
-   { "Sega - Dreamcast (Visual Memory Unit)", MENU_PLATFORM_VMU },
-   { "Sony - PlayStation (PS one Classics) (PSN)", MENU_PLATFORM_PSX },
-   { "Sony - PlayStation 3 (Development Kit Hard Drives) (Decrypted)", MENU_PLATFORM_PS3 },
-   { "Sony - PlayStation 3 (DLC)", MENU_PLATFORM_PS3 },
-   { "Sony - PlayStation 3 (Downloadable)", MENU_PLATFORM_PS3 },
-   { "Sony - PlayStation 3 (PSN) (Content)", MENU_PLATFORM_PS3 },
-   { "Sony - PlayStation 3 (PSN) (Updates)", MENU_PLATFORM_PS3 },
-   { "Sony - PlayStation 3 (PSN)", MENU_PLATFORM_PS3 },
-   { "Sony - PlayStation Portable (DLC)", MENU_PLATFORM_PSP },
-   { "Sony - PlayStation Portable (PSN) (Encrypted)", MENU_PLATFORM_PSP_PSN },
-   { "Sony - PlayStation Portable (PSX2PSP)", MENU_PLATFORM_PSP },
-   { "Sony - PlayStation Portable (UMD Music)", MENU_PLATFORM_PSP },
-   { "Sony - PlayStation Portable (UMD Video)", MENU_PLATFORM_PSP },
-   { "Sony - PlayStation Vita (DLC)", MENU_PLATFORM_VITA },
-   { "Sony - PlayStation Vita (PSN) (Content)", MENU_PLATFORM_VITA },
-   { "Sony - PlayStation Vita (PSN) (Updates)", MENU_PLATFORM_VITA },
-   { "Sony - PlayStation Vita (PSN)", MENU_PLATFORM_VITA },
-   { "Unofficial - Microsoft - Xbox 360 (Title Updates)", MENU_PLATFORM_X360 },
-   { "Unofficial - Nintendo - Nintendo 3DS (Digital) (Updates and DLC)", MENU_PLATFORM_N3DS },
-   { "Unofficial - Nintendo - Wii (Digital) (Deprecated)", MENU_PLATFORM_WII },
-   { "Unofficial - Nintendo - Wii (Digital) (Split DLC) (Deprecated)", MENU_PLATFORM_WII },
-   { "Unofficial - Nintendo - Wii U (Digital) (Deprecated)", MENU_PLATFORM_WIIU },
-   { "Unofficial - Sony - PlayStation 3 (PSN) (Decrypted)", MENU_PLATFORM_PS3 },
-   { "Unofficial - Sony - PlayStation 4 (PSN)", MENU_PLATFORM_PS4 },
-   { "Unofficial - Sony - PlayStation Portable (PSN) (Decrypted)", MENU_PLATFORM_PSP_PSN },
-   { "Unofficial - Sony - PlayStation Portable (PSX2PSP)", MENU_PLATFORM_PSP },
-   { "Unofficial - Sony - PlayStation Portable (UMD Music)", MENU_PLATFORM_PSP },
-   { "Unofficial - Sony - PlayStation Portable (UMD Video)", MENU_PLATFORM_PSP },
-   { "Unofficial - Sony - PlayStation Portable", MENU_PLATFORM_PSP },
-   { "Unofficial - Sony - PlayStation Vita (PSN) (Decrypted)", MENU_PLATFORM_VITA },
-   { "Unofficial - Sony - PlayStation Vita", MENU_PLATFORM_VITA },
-   { "Atari - 800", MENU_PLATFORM_A800 },
-   { "Commodore - C64", MENU_PLATFORM_C64 },
-   { "Sega - Genesis", MENU_PLATFORM_GENESIS },
-   { "Sega - Mega Drive", MENU_PLATFORM_GENESIS },
-   { "Panasonic - 3DO Interactive Multiplayer", MENU_PLATFORM_THREE_DO }
 };
+
+/* Keep lengths in the same order as the canonical names and aliases. */
+static const uint8_t menu_system_lengths[] = {
+#define MENU_SYSTEM_LENGTH(key, name) sizeof(name) - 1,
+   MENU_CORE_PLATFORMS(MENU_SYSTEM_LENGTH)
+   MENU_PLAYLIST_ALIASES(MENU_SYSTEM_LENGTH)
+#undef MENU_SYSTEM_LENGTH
+};
+#undef MENU_PLAYLIST_ALIASES
 
 const size_t menu_system_icon_count = ARRAY_SIZE(menu_system_icons);
 
-/* Compare a whole playlist name or just the platform span of a core
- * display name. Reject different initials before comparing the rest. */
-static unsigned menu_system_platform_span(const char *name, size_t len)
+/* Search the compact length table before touching the name strings. */
+unsigned menu_system_platform_span(const char *name, size_t len)
 {
-   size_t i;
-   int first;
-   if (!name || !*name || !len)
+   const uint8_t *p = menu_system_lengths;
+   const uint8_t *end = p + sizeof(menu_system_lengths);
+   if (!name || !len || len > UINT8_MAX)
       return MENU_PLATFORM_NONE;
-   first = tolower((unsigned char)*name);
-   for (i = 0; i < ARRAY_SIZE(menu_system_icons); i++)
+   while ((p = (const uint8_t*)memchr(p, (int)len, end - p)) != NULL)
    {
-      const char *key = menu_system_icons[i].name;
-      if (first == tolower((unsigned char)*key)
-            && !menu_art_name_compare(name + 1, len - 1, key + 1))
-         return menu_system_icons[i].shape;
+      const struct menu_system_icon *icon = &menu_system_icons[p - menu_system_lengths];
+      if (!menu_art_name_compare(name, len, icon->name))
+         return icon->shape;
+      p++;
    }
    return MENU_PLATFORM_NONE;
 }
 
 unsigned menu_system_platform(const char *name)
 {
-   return menu_system_platform_span(name, (size_t)-1);
+   return name ? menu_system_platform_span(name, strlen(name)) : MENU_PLATFORM_NONE;
 }
 
 /* Both installed and downloadable cores keep the info display name

@@ -67,10 +67,10 @@ unsigned menu_playlist_icon_id(const char *name)
    size_t len, index;
    if (string_is_empty(name))
       return MENU_PLATFORM_NONE;
-   platform = menu_system_platform(name);
+   len = strlen(name);
+   platform = menu_system_platform_span(name, len);
    if (platform && string_is_equal_noncase(name, menu_platform_names[platform]))
       return platform;
-   len = strlen(name);
    index = xmb_mono_find_png(name, len, true);
    /* Keep the platform for theme colours and console views. */
    return index < ARRAY_SIZE(xmb_mono_icons)
