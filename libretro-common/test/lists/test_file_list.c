@@ -79,6 +79,35 @@ static void *set_actiondata(file_list_t *list, size_t idx, int tag)
    return p;
 }
 
+START_TEST (test_clear_with_actiondata)
+{
+   file_list_t list;
+   int userdata = 0;
+   reset_dtor();
+   list_init(&list);
+   list.actiondata_free = test_dtor;
+   ck_assert(file_list_set_strings(&list, 256));
+   ck_assert(file_list_append(&list, "one", "first", 0, 0, 0));
+   ck_assert(file_list_append(&list, "two", "second", 0, 0, 0));
+   set_actiondata(&list, 1, 42);
+   list.list[0].userdata = &userdata;
+
+   file_list_clear_with_actiondata(&list);
+   ck_assert_uint_eq(list.size, 0);
+   ck_assert_int_eq(dtor_calls, 1);
+   ck_assert_ptr_eq(list.list[0].userdata, &userdata);
+   ck_assert_ptr_null(list.list[1].actiondata);
+   ck_assert_ptr_null(list.list[1].path);
+   ck_assert_ptr_null(list.list[1].label);
+   list.list[0].userdata = NULL;
+
+   ck_assert(file_list_append(&list, "again", "", 0, 0, 0));
+   set_actiondata(&list, 0, 43);
+   file_list_deinitialize(&list);
+   ck_assert_int_eq(dtor_calls, 2);
+}
+END_TEST
+
 START_TEST (test_actiondata_free_uses_hook)
 {
    file_list_t list;
@@ -1026,6 +1055,7 @@ Suite *create_suite(void)
    Suite *s       = suite_create(SUITE_NAME);
    TCase *tc_core = tcase_create("Core");
 
+   tcase_add_test(tc_core, test_clear_with_actiondata);
    tcase_add_test(tc_core, test_actiondata_free_uses_hook);
    tcase_add_test(tc_core, test_actiondata_free_without_hook);
    tcase_add_test(tc_core, test_actiondata_free_skips_null);

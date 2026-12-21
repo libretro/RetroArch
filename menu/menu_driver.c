@@ -11878,10 +11878,16 @@ bool menu_entries_clear(file_list_t *list)
 
    menu_displaylist_filebrowser_capture(list);
 
-   for (i = 0; i < list->size; i++)
-      file_list_free_actiondata(list, i);
-
-   file_list_clear(list);
+   /* Menu callbacks own no row strings. Other destructors may
+    * inspect earlier rows, so preserve their two-pass cleanup. */
+   if (list->actiondata_free == menu_entries_cbs_free)
+      file_list_clear_with_actiondata(list);
+   else
+   {
+      for (i = 0; i < list->size; i++)
+         file_list_free_actiondata(list, i);
+      file_list_clear(list);
+   }
    return true;
 }
 

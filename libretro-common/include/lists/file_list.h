@@ -153,6 +153,10 @@ void file_list_pop(file_list_t *list, size_t *directory_ptr);
 
 void file_list_clear(file_list_t *list);
 
+/* Release each row's actiondata immediately before its strings.
+ * Destructors must not depend on earlier rows. Userdata is untouched. */
+void file_list_clear_with_actiondata(file_list_t *list);
+
 void file_list_free_userdata(const file_list_t *list, size_t index);
 
 void file_list_free_actiondata(const file_list_t *list, size_t idx);

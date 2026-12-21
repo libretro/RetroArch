@@ -572,7 +572,7 @@ bool file_list_deinitialize(file_list_t *list)
    return true;
 }
 
-void file_list_clear(file_list_t *list)
+static void file_list_clear_internal(file_list_t *list, bool actions)
 {
    size_t i;
 
@@ -581,6 +581,8 @@ void file_list_clear(file_list_t *list)
 
    for (i = 0; i < list->size; i++)
    {
+      if (actions)
+         file_list_free_actiondata(list, i);
       file_list_strfree(list, list->list[i].path);
       list->list[i].path  = NULL;
 
@@ -607,6 +609,16 @@ void file_list_clear(file_list_t *list)
          list->strings = file_list_strings_new(0);
       }
    }
+}
+
+void file_list_clear(file_list_t *list)
+{
+   file_list_clear_internal(list, false);
+}
+
+void file_list_clear_with_actiondata(file_list_t *list)
+{
+   file_list_clear_internal(list, true);
 }
 
 static void file_list_get_label_at_offset(const file_list_t *list, size_t idx,
