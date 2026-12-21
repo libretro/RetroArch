@@ -331,7 +331,6 @@ static void task_decompress_cleanup(retro_task_t *task)
    free(dec->callback_error);
    decompress_manifest_free(
          (decompress_manifest_t*)dec->userdata->cb_data);
-   free(dec);
 }
 
 /* Steps the archive under the shared per-frame I/O window: as many
@@ -437,10 +436,11 @@ bool task_check_decompress(const char *source_file)
    return task_queue_find(&find_data);
 }
 
-static decompress_state_t *task_decompress_alloc(const char *source,
+static retro_task_t *task_decompress_alloc(const char *source,
       const char *dir, const char *filter, const char *subdir,
       const char *target)
 {
+   retro_task_t *task;
    struct task_decompress_storage *storage;
    decompress_state_t *dec;
    const char *args[4];
@@ -463,8 +463,9 @@ static decompress_state_t *task_decompress_alloc(const char *source,
       bytes += len;
    }
 
-   if (!(storage = (struct task_decompress_storage*)malloc(bytes)))
+   if (!(task = task_init_with_state(bytes)))
       return NULL;
+   storage = (struct task_decompress_storage*)task->state;
    memset(storage, 0, sizeof(*storage));
    dec = &storage->state;
    dec->userdata = &storage->userdata;
@@ -491,7 +492,7 @@ static decompress_state_t *task_decompress_alloc(const char *source,
       dec->target_file = copies[3];
    storage->member_cb = subdir ? file_decompressed_subdir
          : target ? file_decompressed_target_file : file_decompressed;
-   return dec;
+   return task;
 }
 
 static void *task_push_decompress_internal(
@@ -506,12 +507,11 @@ static void *task_push_decompress_internal(
       bool mute,
       bool skip_unchanged)
 {
-   size_t _len;
-   char tmp[PATH_MAX_LENGTH];
+   const char *label, *base;
+   size_t label_len, base_len;
    const char *ext            = NULL;
    decompress_state_t *s      = NULL;
    retro_task_t *t            = NULL;
-   tmp[0] = '\0';
    if (!target_dir || !*target_dir || !source_file || !*source_file)
       return NULL;
    ext = path_get_extension(source_file);
@@ -540,15 +540,11 @@ static void *task_push_decompress_internal(
       valid_ext   = NULL;
    if (task_check_decompress(source_file))
       return NULL;
-   if (!(s = task_decompress_alloc(source_file, target_dir, valid_ext,
+   if (!(t = task_decompress_alloc(source_file, target_dir, valid_ext,
             subdir && *subdir ? subdir : NULL,
             target_file && *target_file ? target_file : NULL)))
       return NULL;
-   if (!(t = task_init()))
-   {
-      free(s);
-      return NULL;
-   }
+   s = (decompress_state_t*)t->state;
    /* Only ZIP members are sure to come with a CRC */
    if (     skip_unchanged
          && (!target_file || !*target_file)
@@ -557,24 +553,27 @@ static void *task_push_decompress_internal(
       s->userdata->cb_data = decompress_manifest_new(target_dir,
             source_file);
    t->frontend_userdata= frontend_userdata;
-   t->state            = s;
    t->handler          = task_decompress_handler;
-   /* Releases t->state; must run at retirement, not at FINISHED
+   /* Releases resources in t->state; must run at retirement, not at FINISHED
     * time - see the note in task_decompress_handler_finished(). */
    t->cleanup          = task_decompress_cleanup;
    t->callback         = cb;
    t->user_data        = user_data;
-   _len                = strlcpy(tmp,
-		   msg_hash_to_str(MSG_EXTRACTING), sizeof(tmp));
-   tmp[  _len]         = ':';
-   tmp[++_len]         = ' ';
-   tmp[++_len]         = '\0';
-   strlcpy(tmp + _len,
-         path_basename(source_file),
-                         sizeof(tmp) - _len);
-   t->title            = strdup(tmp);
-   if (!t->title)
+   /* Build the separately owned title once, retaining the old limit. */
+   label     = msg_hash_to_str(MSG_EXTRACTING);
+   base      = path_basename(source_file);
+   label_len = strlen(label);
+   base_len  = strlen(base);
+   if (label_len > PATH_MAX_LENGTH - 3)
+      label_len = PATH_MAX_LENGTH - 3;
+   if (base_len > PATH_MAX_LENGTH - 3 - label_len)
+      base_len = PATH_MAX_LENGTH - 3 - label_len;
+   if (!(t->title = (char*)malloc(label_len + base_len + 3)))
       goto error;
+   memcpy(t->title, label, label_len);
+   memcpy(t->title + label_len, ": ", 2);
+   memcpy(t->title + label_len + 2, base, base_len);
+   t->title[label_len + 2 + base_len] = '\0';
    t->flags           |=  RETRO_TASK_FLG_ALTERNATIVE_LOOK;
    if (mute)
       t->flags        |=  RETRO_TASK_FLG_MUTE;
