@@ -15106,6 +15106,8 @@ static void lane_session_geometry(void)
    unsigned *grow_rate = (unsigned*)lane_session_sym(2, "harness_grow_rate");
    unsigned *rate0  = (unsigned*)lane_session_sym(0, "harness_grow_rate");
    unsigned *rate1  = (unsigned*)lane_session_sym(1, "harness_grow_rate");
+   const float *mix_storage;
+   size_t mix_capacity;
    unsigned had     = failures;
    unsigned left;
    unsigned i;
@@ -15199,6 +15201,10 @@ static void lane_session_geometry(void)
             && audio_st->session_cursor[1] == queued,
             "session geometry: console 1's frames at 96 kHz ran past the"
             " mix, or console 2's queued frames were lost");
+      /* session_mix advances as frames drain. Track the allocation
+       * across both rate changes, including the shrink. */
+      mix_storage  = audio_st->session_mix_storage;
+      mix_capacity = audio_st->session_mix_capacity;
       *rate0 = 44100;
       *rate1 = 44100;
       lane_session_geometry_step(15);
@@ -15216,24 +15222,27 @@ static void lane_session_geometry(void)
     * back at 96 kHz reuses the mix it grew for */
    {
       audio_driver_state_t *audio_st = audio_state_get_ptr();
-      const float *mix;
       *grow_rate = 44100;
       for (i = 17; i < 19; i++)
          lane_session_geometry_step(i);
       CHECK(!(audio_st->session_left_out & (1u << 2)),
             "session geometry: console 3 back at console 0's rate stayed"
             " out of the mix");
-      mix        = audio_st->session_mix;
+      CHECK(   audio_st->session_mix_storage == mix_storage
+            && audio_st->session_mix_capacity == mix_capacity,
+            "session geometry: 44.1 kHz discarded the 96 kHz allocation");
       *rate0     = 96000;
       *rate1     = 96000;
       *grow_rate = 96000;
       for (i = 19; i < 21; i++)
          lane_session_geometry_step(i);
-      CHECK(   audio_st->session_mix == mix
-            && audio_st->session_mix_frames == 3200
-            && !(audio_st->session_left_out & (1u << 2)),
-            "session geometry: 96 kHz again allocated the mix anew, or"
-            " left console 3 out");
+      CHECK(   audio_st->session_mix_storage == mix_storage
+            && audio_st->session_mix_capacity == mix_capacity,
+            "session geometry: returning to 96 kHz replaced the mix allocation");
+      CHECK(audio_st->session_mix_frames == 3200,
+            "session geometry: returning to 96 kHz did not restore 3200 frames");
+      CHECK(!(audio_st->session_left_out & (1u << 2)),
+            "session geometry: returning to 96 kHz left console 3 out");
       *rate0     = 44100;
       *rate1     = 44100;
       *grow_rate = 44100;
