@@ -1951,20 +1951,43 @@ static void lane_tiles(const char *driver, const char *fixture)
    /* A slow drag can be shorter than half a tall portrait cell. */
    touch_at(-11000, 19000);
    for (i = 1; i <= 18; i++)
+   {
+      /* Pix16 rounds through its own pointer framebuffer. Compare the
+       * displacement from touch-down to avoid adding two rounding errors. */
+      int expected = (int)i * 520 * 960 / 65535;
       touch_at(-11000, 19000 - (int)i * 520);
+      if (i > 8)
+         CHECK(abs((int)menu_tiles_scroll_position() - expected) <= 4,
+               "sub-row drag missed the finger at sample %u", i);
+   }
    lift_touch();
-   CHECK(st->selection_ptr == 2 && stack_depth() == depth,
-         "slow portrait drag selected %u", (unsigned)st->selection_ptr);
+   CHECK(menu_tiles_scroll_position() >= 134 && menu_tiles_scroll_position() <= 140 &&
+         menu_tiles_activation_visible(0, false) && menu_tiles_activation_visible(6, false) &&
+         stack_depth() == depth, "slow drag did not leave two partial rows");
 
-   /* Reverse mid-drag. Selection can stay in the second visible row,
-    * so check the viewport itself before and after the return trip. */
+   /* The exposed strip at the bottom belongs to the fourth row. */
+   {
+      int64_t before = menu_tiles_scroll_position();
+      unsigned cancel = settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+      touch_at(15000, 28500);
+      lift_touch();
+      CHECK(stack_depth() == depth + 1, "partial bottom tile did not open");
+      tiles_pad(cancel);
+      frames(5);
+      CHECK(stack_depth() == depth && st->selection_ptr == 7 &&
+            menu_tiles_scroll_position() == before,
+            "return from partial tile lost the hit target or scroll offset");
+   }
+   /* Check the viewport itself before and after a reversal. */
    touch_at(-11000, 19000);
    touch_at(-11000, -800);
-   CHECK(!menu_tiles_activation_visible(2, false), "touch did not scroll");
+   CHECK(menu_tiles_scroll_position() >= 424 && menu_tiles_scroll_position() <= 431 &&
+         !menu_tiles_activation_visible(1, false), "touch did not cross the row boundary");
    touch_at(-11000, 19000);
    lift_touch();
-   CHECK(menu_tiles_activation_visible(2, false) &&
-         !menu_tiles_activation_visible(1, false) && stack_depth() == depth,
+   CHECK(menu_tiles_scroll_position() >= 134 && menu_tiles_scroll_position() <= 140 &&
+         menu_tiles_activation_visible(1, false) && stack_depth() == depth,
          "reversing a touch drag did not restore the viewport");
    held.x = 230;
    held.y = 620;
@@ -1973,13 +1996,14 @@ static void lane_tiles(const char *driver, const char *fixture)
    frames(2);
    held.y = 330;
    frames(3);
-   CHECK(!menu_tiles_activation_visible(2, false), "mouse did not scroll");
+   CHECK(menu_tiles_scroll_position() >= 424 && menu_tiles_scroll_position() <= 431 &&
+         !menu_tiles_activation_visible(1, false), "mouse did not cross the row boundary");
    held.y = 620;
    frames(3);
    held.left = false;
    frames(3);
-   CHECK(menu_tiles_activation_visible(2, false) &&
-         !menu_tiles_activation_visible(1, false) && stack_depth() == depth,
+   CHECK(menu_tiles_scroll_position() >= 134 && menu_tiles_scroll_position() <= 140 &&
+         menu_tiles_activation_visible(1, false) && stack_depth() == depth,
          "reversing a mouse drag did not restore the viewport");
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(2);
@@ -2036,7 +2060,7 @@ static void lane_tiles(const char *driver, const char *fixture)
    /* A second finger cancels a live drag. Removing just one finger
     * must not resume it, even if the remaining contact moves. */
    touch_at(-11000, 19000);
-   touch_at(-11000, -1000);
+   touch_at(-11000, -2500);
    CHECK(!menu_tiles_activation_visible(1, false), "drag did not start");
    held.second = true;
    touch_at(-11000, 30000);
@@ -2198,6 +2222,15 @@ static void lane_tiles(const char *driver, const char *fixture)
    CHECK(stack_depth() == depth && !st->selection_ptr, "scrollbar click reached a tile");
    held.left = true;
    frames(2);
+   held.y = 97;
+   frames(2);
+   {
+      int64_t first = menu_tiles_scroll_position();
+      held.y = 99;
+      frames(2);
+      CHECK(first > 0 && menu_tiles_scroll_position() > first &&
+            menu_tiles_scroll_position() < 132, "thumb rounded a small drag to a row");
+   }
    held.y = 360;
    frames(2);
    held.y = 710;
@@ -2205,8 +2238,9 @@ static void lane_tiles(const char *driver, const char *fixture)
    held.left = false;
    frames(2);
    CHECK(st->selection_ptr >= 48, "mouse thumb drag did not reach the last page");
+   /* Capture the thumb even when the first move is mostly sideways. */
    touch_at(32400, 29000);
-   touch_at(32400, 25000);
+   touch_at(18000, 28500);
    touch_at(-20000, 25000);
    touch_at(-20000, -26200);
    lift_touch();
@@ -2246,7 +2280,8 @@ static void lane_tiles(const char *driver, const char *fixture)
    touch_at(0, -5000);
    touch_at(0, 9500);
    touch_at(19000, 1000);
-   CHECK(st->selection_ptr > 0, "drag stuck at top");
+   CHECK(menu_tiles_scroll_position() >= 90 && menu_tiles_scroll_position() <= 96,
+         "drag stuck at top");
    held.x = 390;
    held.y = 150;
    held.left = true;

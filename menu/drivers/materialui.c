@@ -4295,7 +4295,6 @@ static void materialui_scrollbar_init(
 {
    int view_height = (int)materialui_list_view_height(mui,
          VIDEO_SCALE_H(dims), header_height);
-   int scrollbar_height;
    int track_height;
 
    /* Set initial defaults */
@@ -4319,11 +4318,8 @@ static void materialui_scrollbar_init(
       goto disabled;
 
    mui->flags |= MUI_FLAG_SCROLLBAR_ACTIVE;
-   scrollbar_height = (int)(track_height * ((float)view_height / mui->content_height));
-
-   /* Keep a visible grip on long lists without filling a short track. */
-   mui->scrollbar.height = MIN(track_height - 1,
-         MAX(scrollbar_height, MIN(track_height / 2, (int)mui->scrollbar.width * 6)));
+   mui->scrollbar.height = menu_browser_scrollbar_height(track_height,
+         mui->scrollbar.width, (float)view_height / mui->content_height);
 
    if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
    {
@@ -7836,7 +7832,8 @@ static void materialui_render(void *data,
 
    menu_tiles_list_header(mui->icon_size, mui->sys_bar_height,
          (int)VIDEO_SCALE_W(dims) - (int)VIDEO_SCALE_W(materialui_visible_nav_dims(mui))
-         - 2*(int)mui->icon_size, mui->title_bar_height);
+         - 2*(int)mui->icon_size, mui->title_bar_height,
+         VIDEO_PX(mui->dip_base_unit_size / 36), mui->margin);
    if (menu_tiles_update(&mui->media, dims, (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS),
             (mui->flags & MUI_FLAG_SHOW_SCREENSAVER)
             || mui->media.settings_open,
@@ -10632,6 +10629,24 @@ static void materialui_render_browser_pane(materialui_handle_t *mui,
    }
 }
 
+static void materialui_scroll_indicator(materialui_handle_t *mui, gfx_display_t *disp,
+      void *userdata, unsigned dims, int right, int y, unsigned width,
+      unsigned height, bool dragging, bool moving)
+{
+   unsigned side = dragging ? width + width / 2
+         : moving ? width : MAX(1U, width * 2 / 3);
+   materialui_draw_indicator(mui, disp, userdata, dims, right - (int)side, y,
+         side, height, MIN(side, height) * MUI_CORNER / MUI_MASK_SIZE,
+         dragging ? mui->colors.nav_bar_icon_active : mui->colors.scrollbar);
+}
+
+static void materialui_tile_scrollbar(void *userdata, video_frame_info_t *info,
+      int right, int y, unsigned width, unsigned height, bool dragging, bool moving)
+{
+   materialui_scroll_indicator((materialui_handle_t*)userdata, disp_get_ptr(),
+         info->userdata, info->dims, right, y, width, height, dragging, moving);
+}
+
 MUI_NOINLINE static void materialui_render_menu_list(
       materialui_handle_t *mui, gfx_display_t *p_disp,
       void *userdata, size_t selection,
@@ -10753,15 +10768,9 @@ MUI_NOINLINE static void materialui_render_menu_list(
       bool moving = (mui->flags & (MUI_FLAG_SCROLL_ANIMATION_ACTIVE |
             MUI_FLAG_OVERSCROLL_ACTIVE)) || mui->pointer.y_accel != 0.0f ||
             (!mui->pointer_outside_list && (mui->pointer.flags & MENU_INP_PTR_FLG_DRAGGED));
-      unsigned width = mui->scrollbar.width;
-      unsigned side = dragging ? width + width / 2
-            : moving ? width : MAX(1U, width * 2 / 3);
-      int x = mui->scrollbar.x + (int)width - (int)side;
-
-      materialui_draw_indicator(mui, p_disp, userdata, video_dims,
-            x, mui->scrollbar.y, side, mui->scrollbar.height,
-            MIN(side, mui->scrollbar.height) * MUI_CORNER / MUI_MASK_SIZE,
-            dragging ? mui->colors.nav_bar_icon_active : mui->colors.scrollbar);
+      materialui_scroll_indicator(mui, p_disp, userdata, video_dims,
+            mui->scrollbar.x + mui->scrollbar.width, mui->scrollbar.y,
+            mui->scrollbar.width, mui->scrollbar.height, dragging, moving);
    }
 }
 
@@ -14544,6 +14553,7 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    materialui_prepare_colors(mui, (enum materialui_color_theme)mui->color_theme);
    mui->tile_theme.userdata = mui;
    mui->tile_theme.draw_highlight = materialui_tile_highlight;
+   mui->tile_theme.draw_scrollbar = materialui_tile_scrollbar;
    mui->tile_theme.icon_texture = materialui_tile_icon;
 
    /* Initialise screensaver */

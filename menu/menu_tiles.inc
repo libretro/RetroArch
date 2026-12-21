@@ -1,6 +1,8 @@
 /* One active browser. The render thread only reads the published page,
  * never the directory list, which can be replaced during navigation. */
-#define MENU_TILES_MAX 32
+/* Allow a partially visible row at each end of the viewport. */
+#define MENU_TILES_MAX_ROWS 8
+#define MENU_TILES_MAX ((MENU_TILES_MAX_ROWS + 1) * 4)
 #define MENU_TILES_FADE_US 150000
 typedef struct menu_tile
 {
@@ -41,6 +43,8 @@ typedef struct menu_tile_page
    unsigned dims, columns, rows, header, unit, height, count;
    size_t start, total, selected;
    int hover, header_focus;
+   int offset, bar_width, bar_margin;
+   bool bar_drag, scrolling;
    unsigned pressed_entry;
    int drag_x, drag_y;
    char drag_name[256];
@@ -69,6 +73,8 @@ static bool tiles_initialized, tiles_in_archive;
 #define MENU_TILES_SCROLLBAR (-18)
 #define MENU_TILES_CONTROL_REPEAT (-19)
 static int64_t tiles_thumb_origin;
+static int tiles_list_bar_width, tiles_list_bar_margin;
+static bool tiles_thumb_grabbed;
 static int tiles_press_x;
 static retro_time_t tiles_select_start;
 static bool tiles_header_mouse;
@@ -77,7 +83,8 @@ static int tiles_press = -1, tiles_y;
 static bool tiles_scrolled, tiles_drag_active, tiles_file_armed;
 static struct
 {
-   int origin, last_y, rows, moved;
+   int distance, moved;
+   float velocity;
    retro_time_t last_move, start;
 } tiles_flick;
 static char tiles_press_name[PATH_MAX_LENGTH];
@@ -136,8 +143,11 @@ static bool tile_bar_measure;
 static size_t tile_bar_skip, tile_bar_next;
 static int tile_bar_x, tile_bar_y, tile_bar_w, tile_bar_h;
 
-void menu_tiles_list_header(int x, int y, int width, int height)
+void menu_tiles_list_header(int x, int y, int width, int height,
+      int bar_width, int bar_margin)
 {
+   tiles_list_bar_width = bar_width;
+   tiles_list_bar_margin = bar_margin;
    tile_bar_x = x;
    tile_bar_y = y;
    tile_bar_w = width;
@@ -274,6 +284,7 @@ static struct menu_tile_position
 {
    uintptr_t path;
    size_t first_row, total;
+   int offset;
    unsigned dims;
 } tiles_history[MENU_TILES_HISTORY];
 
@@ -281,11 +292,16 @@ static struct menu_tile_position
  * Thumbnail callbacks retain their original addresses while scrolling. */
 static unsigned menu_tile_slot(const menu_tile_page_t *page, unsigned i)
 {
-   return (unsigned)((page->start + i) % (page->columns * page->rows));
+   return (unsigned)((page->start + i) % (page->columns * (page->rows + 1)));
 }
 
 static void menu_tiles_copy_input(menu_tile_page_t *dst, const menu_tile_page_t *src)
 {
+   dst->offset = src->offset;
+   dst->bar_width = src->bar_width;
+   dst->bar_margin = src->bar_margin;
+   dst->bar_drag = src->bar_drag;
+   dst->scrolling = src->scrolling;
    dst->live = src->live;
    dst->selected = src->selected;
    dst->focus_dx = src->focus_dx;
@@ -395,7 +411,7 @@ static void menu_tiles_release_page(const file_list_t *list, const char *path)
          gfx_thumbnail_reset(&tiles_art[i]);
          tiles.items[i].index = SIZE_MAX;
       }
-   tiles_flick.rows = 0;
+   tiles_flick.distance = 0;
    tiles_pinch_span = 0;
    tiles_select_start = 0;
    tiles_initialized = kept;
@@ -491,6 +507,13 @@ static menu_sort_box_t menu_tiles_sort_box(const menu_tile_page_t *page)
    return box;
 }
 
+static int menu_tiles_thumb(const menu_tile_page_t *page, int *height, int *travel);
+
+static int menu_tiles_bar_target(void)
+{
+   return MAX(tiles.bar_width * 3, (int)tiles.header / 3);
+}
+
 static int menu_tiles_hit(int x, int y)
 {
    int w = VIDEO_SCALE_W(tiles.dims);
@@ -541,15 +564,27 @@ static int menu_tiles_hit(int x, int y)
       if (tiles.search_depth && x < 2*h) return MENU_TILES_CLEAR_BUTTON;
       return -1;
    }
-   /* Give the narrow scrollbar a wider target inside the right edge. */
-   if (tiles.total > tiles.count && x >= w - MAX(6, h/4))
-      return MENU_TILES_SCROLLBAR;
+   if (tiles.total > tiles.rows * tiles.columns)
+   {
+      /* Enlarge only the grip for touch. Keep track jumps at the edge,
+       * leaving the rest of the rightmost tile available for taps. */
+      if (x >= w - menu_tiles_bar_target())
+         return MENU_TILES_SCROLLBAR;
+      if (x >= w - tiles.bar_width - 2*tiles.bar_margin &&
+            menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
+      {
+         int height, travel;
+         int top = menu_tiles_thumb(&tiles, &height, &travel);
+         if (y >= top - 2*tiles.bar_margin && y < top + height + 2*tiles.bar_margin)
+            return MENU_TILES_SCROLLBAR;
+      }
+   }
    /* Match the integer cell width used by menu_tiles_draw_frame. Ignore
     * leftover pixels instead of wrapping them onto the next row. */
    column = x / (w / tiles.columns);
    if (column >= tiles.columns)
       return -1;
-   index = (y-h) / tiles.height * tiles.columns + column;
+   index = (y-h+tiles.offset) / tiles.height * tiles.columns + column;
    return index < tiles.count ? (int)index : -1;
 }
 
@@ -587,6 +622,8 @@ static void menu_tiles_update_buttons(struct menu_state *st, unsigned dims,
    }
    tiles.hover = mouse && (!tiles.header_focus || tiles_header_mouse)
          ? hit : (tiles.header_focus ? tiles.header_focus : -1);
+   if (tiles_press == MENU_TILES_SCROLLBAR)
+      tiles.hover = -1;
    if (tiles.dragging_file)
    {
       int target = menu_tiles_hit(tiles.drag_x, tiles.drag_y);
@@ -702,7 +739,10 @@ static bool menu_tiles_scroll_rows(int rows)
 bool menu_tiles_scroll(int rows)
 {
    if (rows)
-      tiles_flick.rows = 0;
+   {
+      tiles.offset = 0;
+      tiles_flick.distance = 0;
+   }
    return menu_tiles_scroll_rows(rows);
 }
 
@@ -734,77 +774,83 @@ static void menu_tiles_drag_scroll(int x, int y)
    }
 }
 
-/* Only coast after a full row of fast, uninterrupted touch travel.
- * A short swipe already finishes one row in menu_tiles_drag(). */
-static void menu_tiles_start_flick(int y, int direction, retro_time_t duration)
+int64_t menu_tiles_scroll_position(void)
 {
-   retro_time_t now = menu_driver_get_current_time();
-   int distance = (tiles_flick.origin - y) * direction;
-   if (!tiles.height || distance < (int)tiles.height || duration <= 0 ||
-         now - tiles_flick.last_move > 80000 ||
-         (direction < 0 ? !tiles_first_row : tiles_first_row == menu_tiles_last_start(&tiles)))
-      return;
-   tiles_flick.rows = direction * (int)MIN(4,
-         (int64_t)distance * 160000 / (duration * tiles.height));
-   tiles_flick.moved = 0;
-   tiles_flick.start = now;
+   return (int64_t)tiles_first_row * tiles.height + tiles.offset;
 }
 
-/* Integrate a linearly decreasing speed in whole rows. Use elapsed
- * time so a high refresh rate does not extend the fling. */
+/* The first row owns the thumbnail slots. Keep the fractional row in
+ * pixels so a change of slot never changes the motion of the content. */
+static bool menu_tiles_scroll_pixels(int64_t delta)
+{
+   int64_t height = tiles.height;
+   int64_t pos = menu_tiles_scroll_position() + delta;
+   int64_t limit = menu_tiles_last_start(&tiles) * height;
+   int64_t row;
+   pos = MAX(0, MIN(limit, pos));
+   row = pos / height;
+   if (row != (int64_t)tiles_first_row &&
+         !menu_tiles_scroll_rows((int)(row - (int64_t)tiles_first_row)))
+      return false;
+   tiles.offset = (int)(pos % height);
+   return pos > 0 && pos < limit;
+}
+
+/* Integrate the release speed over time, independent of frame rate. */
 static void menu_tiles_coast(void)
 {
    retro_time_t elapsed = menu_driver_get_current_time() - tiles_flick.start;
-   int rows = tiles_flick.rows;
-   int duration = 80000 + 70000 * abs(rows);
-   float t = (float)elapsed / duration;
-   int target;
-   if (elapsed < 0 || elapsed > duration + 100000)
-   {
-      tiles_flick.rows = 0;
-      return;
-   }
-   target = t >= 1.0f ? rows : (int)(rows * t * (2.0f - t));
-   if (target != tiles_flick.moved)
-   {
-      if (!menu_tiles_scroll_rows(target - tiles_flick.moved) || target == rows ||
-            (rows < 0 ? !tiles_first_row : tiles_first_row == menu_tiles_last_start(&tiles)))
-         tiles_flick.rows = 0;
-      tiles_flick.moved = target;
-   }
+   float t = MIN(1.0f, (float)elapsed / 360000.0f);
+   int target = (int)(tiles_flick.distance * t * (2.0f - t));
+   if (elapsed < 0 || elapsed > 460000 ||
+         !menu_tiles_scroll_pixels(target - tiles_flick.moved) || t >= 1.0f)
+      tiles_flick.distance = 0;
+   tiles_flick.moved = target;
 }
 
-/* Share thumb geometry between rendering and pointer input. */
+/* The same minimum grip and end insets as the MaterialUI list. */
+int menu_browser_scrollbar_height(int track, int width, float fraction)
+{
+   int proportional = (int)(track * fraction);
+   return MIN(track - 1, MAX(proportional, MIN(track / 2, width * 6)));
+}
+
 static int menu_tiles_thumb(const menu_tile_page_t *page, int *height, int *travel)
 {
    size_t last = menu_tiles_last_start(page);
-   int track = VIDEO_SCALE_H(page->dims) - page->header;
-   *height = MAX((int)page->header/2, (int)(track * page->rows / (last + page->rows)));
+   int track = VIDEO_SCALE_H(page->dims) - page->header - 2 * page->bar_width;
+   int64_t pos = (int64_t)(page->start / page->columns) * page->height + page->offset;
+   *height = menu_browser_scrollbar_height(track, page->bar_width,
+         (float)page->rows / (last + page->rows));
    *travel = track - *height;
-   return page->header + (int)((uint64_t)*travel * (page->start / page->columns) / last);
+   return page->header + page->bar_width +
+         (int)(pos * *travel / ((int64_t)last * page->height));
 }
 
 static void menu_tiles_drag_thumb(int y, bool down)
 {
    int height, travel;
    int top = menu_tiles_thumb(&tiles, &height, &travel);
-   int64_t last = (int64_t)menu_tiles_last_start(&tiles);
+   int64_t last = (int64_t)menu_tiles_last_start(&tiles) * tiles.height;
    int64_t position;
-   size_t target;
+   int64_t current = menu_tiles_scroll_position();
    if (travel <= 0)
       return;
    if (down)
    {
       /* Several rows can share a pixel. Anchor a thumb drag to the
        * actual starting row, and center a track press on the pointer. */
+      int margin = menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN
+            ? 2 * tiles.bar_margin : tiles.bar_width / 2;
       tiles_y = y;
-      if (y >= top && y < top + height)
-         tiles_thumb_origin = (int64_t)tiles_first_row * travel;
+      tiles_thumb_grabbed = y >= top - margin && y < top + height + margin;
+      if (tiles_thumb_grabbed)
+         tiles_thumb_origin = current * travel;
       else
       {
          /* At either end the thumb cannot center under the pointer.
           * Start dragging from the clamped position without overshoot. */
-         int offset = y - (int)tiles.header - height / 2;
+         int offset = y - (int)tiles.header - tiles.bar_width - height / 2;
          tiles_thumb_origin = MAX(0, MIN(offset, travel)) * last;
       }
       /* A second finger can still cancel a touch. Wait for a drag
@@ -814,9 +860,7 @@ static void menu_tiles_drag_thumb(int y, bool down)
    }
    position = tiles_thumb_origin + (y - tiles_y) * last;
    position = MAX(0, MIN(position, last * travel));
-   target = (size_t)((position + travel/2) / travel);
-   if (target != tiles_first_row)
-      menu_tiles_scroll((int)target - (int)tiles_first_row);
+   menu_tiles_scroll_pixels((position + travel/2) / travel - current);
 }
 
 /* Main-thread activation only. Native list geometry is frozen while
@@ -855,7 +899,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    int x1 = VIDEO_POS_X(first), y1 = VIDEO_POS_Y(first);
    int x2 = VIDEO_POS_X(second), y2 = VIDEO_POS_Y(second);
    int width = VIDEO_SCALE_W(tiles.dims), height = VIDEO_SCALE_H(tiles.dims);
-   int right = width - MAX(6, (int)tiles.header/4);
+   int right = width - menu_tiles_bar_target();
    float dx, dy, span, threshold;
    unsigned density = tiles.sort.density;
    if (!dims)
@@ -865,7 +909,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    }
    if (tiles_pinch_span < 0)
       return;
-   tiles_flick.rows = 0;
+   tiles_flick.distance = 0;
    if (!tiles.grid || tiles.sort.open || !w || !h ||
          tiles.dims != video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU) ||
          x1 < 0 || x2 < 0 || y1 >= h || y2 >= h ||
@@ -1236,7 +1280,7 @@ bool menu_tiles_hold_select(bool down)
       return false;
    if (down)
    {
-      tiles_flick.rows = 0;
+      tiles_flick.distance = 0;
       if (menu_tiles_record_item(list, path, menu_state_get_ptr()->selection_ptr))
          tiles_select_start = now;
       return false;
@@ -1430,7 +1474,7 @@ bool menu_tiles_sort_action(enum menu_action action)
    settings_t *settings;
    struct menu_state *st;
    if (action != MENU_ACTION_NOOP)
-      tiles_flick.rows = 0;
+      tiles_flick.distance = 0;
    if (sort->open && sort->actions)
    {
       menu_tiles_item_action(action);
@@ -1524,7 +1568,11 @@ bool menu_tiles_action(enum menu_action action)
             && action != MENU_ACTION_RIGHT)
          || !menu_tiles_context(&list, &path) || i >= list->size)
       return false;
-   tiles_flick.rows = 0;
+   tiles_flick.distance = 0;
+   if (action == MENU_ACTION_SCROLL_UP || action == MENU_ACTION_SCROLL_DOWN ||
+         action == MENU_ACTION_UP || action == MENU_ACTION_DOWN ||
+         action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+      tiles.offset = 0;
    tiles_header_mouse = false;
    /* MaterialUI places Sort and View to the right of the file list.
     * Keep the file selected while the D-pad moves between them. */
@@ -1762,32 +1810,29 @@ static int menu_tiles_header_action(struct menu_state *st, const char *path, int
    return menu_entry_action(&entry, st->selection_ptr, MENU_ACTION_CANCEL);
 }
 
-/* Keep the fractional row between updates. After the first half-row
- * step, require two thirds of a row to avoid jitter at the midpoint. */
-static void menu_tiles_drag(int y, int release_step)
+/* Track each sample, including the distance before crossing the drag
+ * threshold. Discard excess movement at either end for immediate reversal. */
+static void menu_tiles_drag(int y)
 {
-   int height = (int)tiles.height;
+   retro_time_t now = menu_driver_get_current_time();
+   retro_time_t elapsed = now - tiles_flick.last_move;
    int delta = tiles_y - y;
-   size_t first = tiles_first_row;
-   int bias = tiles_scrolled ? height/3 : height/2;
-   int rows;
-   if (!height)
+   if (!delta || !tiles.height)
       return;
-   rows = (delta + (delta < 0 ? -bias : bias)) / height;
-   if (!rows && !tiles_scrolled)
-      rows = release_step;
-   if (rows && menu_tiles_scroll(rows))
+   tiles_y = y;
+   tiles_scrolled = true;
+   tiles.header_focus = 0;
+   if (elapsed > 0 && elapsed < 100000)
    {
-      int moved = tiles_first_row >= first ? (int)(tiles_first_row - first)
-            : -(int)(first - tiles_first_row);
-      tiles_y -= moved * height;
-      tiles_scrolled = true;
+      float speed = (float)delta * 1000000.0f / elapsed;
+      float old = tiles_flick.velocity;
+      tiles_flick.velocity = old * speed > 0 ? 0.6f * speed + 0.4f * old : speed;
    }
-   /* Discard travel beyond either edge, even for sub-row movements.
-    * Reversing should scroll from the finger's furthest position. */
-   if ((!tiles_first_row && y > tiles_y) ||
-         (tiles_first_row == menu_tiles_last_start(&tiles) && y < tiles_y))
-      tiles_y = y;
+   else
+      tiles_flick.velocity = 0;
+   tiles_flick.last_move = now;
+   if (!menu_tiles_scroll_pixels(delta))
+      tiles_flick.velocity = 0;
 }
 
 static void menu_tiles_remember_open(const char *path, int x, int y,
@@ -1829,12 +1874,12 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       tiles_select_start = 0;
       /* A press on a moving cell brakes the grid. It may start a
        * new drag, but releasing it cannot open the cell underneath. */
-      if (tiles_flick.rows && hit >= 0 &&
+      if (tiles_flick.distance && hit >= 0 &&
             st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
          hit = -1;
-      tiles_flick.rows = 0;
-      tiles_flick.origin = tiles_flick.last_y = y;
-      tiles_flick.last_move = 0;
+      tiles_flick.distance = 0;
+      tiles_flick.velocity = 0;
+      tiles_flick.last_move = menu_driver_get_current_time();
    }
    /* A double click or tap on a folder should only open it once.
     * Treat the second press as empty space so it can still scroll. */
@@ -1887,24 +1932,23 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          && (tiles_scrolled || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
             || abs(y-tiles_y) > (int)tiles.height/2))
    {
-      int release_step = 0;
+      retro_time_t now = menu_driver_get_current_time();
       *result = 0;
-      if (gesture == MENU_INPUT_GESTURE_SWIPE_UP)
-         release_step = 1;
-      else if (gesture == MENU_INPUT_GESTURE_SWIPE_DOWN)
-         release_step = -1;
-      /* Tall portrait cells can exceed half the viewport. Let a slow
-       * vertical drag of one header height finish a single row on lift. */
-      else if (gesture == MENU_INPUT_GESTURE_NONE &&
-            abs(y - tiles_y) >= (int)tiles.header &&
-            abs(y - tiles_y) >= abs(x - tiles_press_x))
-         release_step = y < tiles_y ? 1 : -1;
-      /* Without DPI data the driver releases at the original position. */
-      if (!tiles_scrolled || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
-         menu_tiles_drag(y, release_step);
-      if (tiles_drag_active && st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
+      if (tiles_drag_active && !tiles_scrolled && abs(y-tiles_y) >= abs(x-tiles_press_x))
+         menu_tiles_drag(y);
+      /* Some drivers report the press coordinates on release. Use the
+       * final tracked motion, never an artificial jump back to origin. */
+      if (tiles_drag_active && tiles_scrolled &&
+            st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
+            now - tiles_flick.last_move < 80000 &&
+            fabsf(tiles_flick.velocity) > tiles.height &&
             (gesture == MENU_INPUT_GESTURE_SWIPE_UP || gesture == MENU_INPUT_GESTURE_SWIPE_DOWN))
-         menu_tiles_start_flick(y, release_step, st->input_state.pointer.press_duration);
+      {
+         int limit = 4 * (int)tiles.height;
+         tiles_flick.distance = (int)MAX(-limit, MIN(limit, tiles_flick.velocity * 0.18f));
+         tiles_flick.moved = 0;
+         tiles_flick.start = now;
+      }
       return true;
    }
    /* Long presses show actions for entries only. A hold over a
@@ -2046,6 +2090,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
    size_t start;
    settings_t *settings;
+   int restored_offset = 0;
    bool changed, restore, resized, grid, reuse_posters;
    const menu_search_terms_t *search;
    unsigned search_depth;
@@ -2218,12 +2263,14 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          struct menu_tile_position *parent = &tiles_history[(depth-1) % MENU_TILES_HISTORY];
          parent->path = previous_path;
          parent->first_row = tiles_first_row;
+         parent->offset = tiles.offset;
          parent->total = tiles.total;
          parent->dims = tiles.dims;
       }
       if (pos->path == (uintptr_t)path && pos->dims == dims && pos->total == list->size)
       {
          tiles_first_row = pos->first_row;
+         restored_offset = pos->offset;
          tiles.total = pos->total;
          restore = true;
       }
@@ -2263,15 +2310,21 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    tiles.stacked = tiles.columns == 1 && w >= 7*unit && h >= w;
    if (tiles.stacked)
       tiles.columns = 2;
-   tiles.rows = MAX(1, MIN(MENU_TILES_MAX/4, (h-header)/((tiles.stacked ? 4 : 2)*unit)));
+   tiles.rows = MAX(1, MIN(MENU_TILES_MAX_ROWS, (h-header)/((tiles.stacked ? 4 : 2)*unit)));
    tiles.height = (h-header)/tiles.rows;
    if (tiles.browser_status && tiles.rows == 1 && tiles.columns == 1
          && tiles.height >= 2*header)
       tiles.height -= header;
    tiles.total = list->size;
+   if (changed)
+      tiles.offset = restored_offset < (int)tiles.height ? restored_offset : 0;
+   tiles.bar_width = MIN((int)header/4, MAX(3, string_is_equal(st->driver_ctx->ident, "glui")
+         && tiles_list_bar_width ? tiles_list_bar_width : (int)header / 14));
+   tiles.bar_margin = string_is_equal(st->driver_ctx->ident, "glui") && tiles_list_bar_margin
+         ? MIN(tiles_list_bar_margin, (int)header/2) : (int)header/4;
    if (changed || tiles.sort.open || st->input_state.select_inhibit)
-      tiles_flick.rows = 0;
-   else if (tiles_flick.rows)
+      tiles_flick.distance = 0;
+   else if (tiles_flick.distance)
       menu_tiles_coast();
    if (tiles_press != -1)
    {
@@ -2321,7 +2374,8 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
           * A vertical drag can then drift sideways without losing it. */
          if (!tiles.dragging_file && !tiles_drag_active && dragged)
          {
-            if (abs(x - tiles_press_x) > abs(y - tiles_y))
+            if (abs(x - tiles_press_x) > abs(y - tiles_y) &&
+                  !(tiles_press == MENU_TILES_SCROLLBAR && tiles_thumb_grabbed))
                tiles_press = -1;
             else
                tiles_drag_active = true;
@@ -2333,18 +2387,9 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
                tiles_scrolled = true;
                menu_tiles_drag_thumb(y, false);
             }
-            else
+            else if (dragged)
             {
-               if (y != tiles_flick.last_y)
-               {
-                  /* Do not coast in the original direction after a reversal. */
-                  if ((y > tiles_flick.last_y && tiles_flick.last_y < tiles_flick.origin) ||
-                        (y < tiles_flick.last_y && tiles_flick.last_y > tiles_flick.origin))
-                     tiles_flick.origin = tiles_flick.last_y;
-                  tiles_flick.last_y = y;
-                  tiles_flick.last_move = menu_driver_get_current_time();
-               }
-               menu_tiles_drag(y, 0);
+               menu_tiles_drag(y);
                if (tiles_scrolled)
                   tiles_press = MENU_TILES_EMPTY_PRESS;
             }
@@ -2383,7 +2428,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       if (!(thumb->flags & GFX_THUMB_FLAG_MEDIA_ENDED))
          tiles.live = thumb;
    }
-   capacity = tiles.rows * tiles.columns;
+   capacity = (tiles.rows + 1) * tiles.columns;
    /* Keep the selection at the same relative height across reflow. */
    if (resized)
    {
@@ -2396,9 +2441,13 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    }
    if ((changed && !restore) || tiles.selected / tiles.columns < tiles_first_row)
       tiles_first_row = tiles.selected / tiles.columns;
-   else if (tiles.selected / tiles.columns >= tiles_first_row + tiles.rows)
+   else if (tiles.selected / tiles.columns >= tiles_first_row + tiles.rows + (tiles.offset != 0))
       tiles_first_row = tiles.selected / tiles.columns + 1 - tiles.rows;
    tiles_first_row = MIN(tiles_first_row, menu_tiles_last_start(&tiles));
+   if (tiles_first_row == menu_tiles_last_start(&tiles))
+      tiles.offset = 0;
+   tiles.bar_drag = tiles_press == MENU_TILES_SCROLLBAR;
+   tiles.scrolling = tiles_flick.distance || (tiles_press == MENU_TILES_EMPTY_PRESS && tiles_scrolled);
    start = tiles_first_row * tiles.columns;
    if (changed || start != tiles.start)
    {
@@ -2425,7 +2474,13 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       }
    }
    tiles.start = start;
-   tiles.count = (unsigned)MIN(list->size-start, capacity);
+   {
+      unsigned count = (unsigned)MIN(list->size-start,
+            tiles.offset ? capacity : capacity - tiles.columns);
+      if (count != tiles.count)
+         tiles_dirty = true;
+      tiles.count = count;
+   }
    tiles_path = (uintptr_t)path;
    if (!tiles_initialized)
    {
@@ -2648,7 +2703,7 @@ const menu_tiles_theme_t menu_tiles_default_theme = {
    0x181A1E, 0x252A31, 0x284C60, 0x31383E, 0x79E1DB, 0x79E1DB,
    0x304655, 0x226E76, 0xFFFFFF,
    0xFFFFFFFF, 0xBFD5E6FF, 0xFFFFFFFF, 0xFFFFFFFF, 0xBFD5E6FF, 0xBFD5E6FF,
-   NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, 0, NULL
+   NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, {0, 0}, {0, 0}, 0, 0, 0, 0, NULL, NULL
 };
 
 /* The list button is drawn later in the same render pass. */
@@ -3392,6 +3447,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
    int w = VIDEO_SCALE_W(info->dims), h = VIDEO_SCALE_H(info->dims);
    int u, cw, rh, pad;
    int hovered_file = -1;
+   int origin_y;
    bool moving;
    float scale, header_scale;
    static char position[64], title[sizeof(tiles_view.title)+3];
@@ -3449,6 +3505,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
    u = tiles_view.header;
    cw = w / tiles_view.columns;
    rh = tiles_view.height;
+   origin_y = u - tiles_view.offset;
    pad = u/4;
    header_scale = u * ((h >= w && w >= 7*u && w < 10*u) ? 0.35f : 0.39f) / font->size;
    scale = tiles_view.unit * (tiles_view.stacked ? 0.35f : 0.39f) / font->size;
@@ -3468,9 +3525,6 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
    }
    menu_tiles_viewport(info, true);
    menu_tile_rect(info,0,0,w,h,theme->background);
-   menu_tile_rect(info,0,0,w,u,theme->header);
-   if (tiles_view.feedback[TILE_BACK])
-      menu_tile_rect(info,0,0,u,u,menu_tiles_button_color(TILE_BACK));
    if (measure)
    {
       if (tiles_view.marked_count)
@@ -3498,36 +3552,6 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       last_total = tiles_view.total;
       last_unit = u;
    }
-   if (theme->back_icon)
-   {
-      uintptr_t back = theme->back_icon;
-      menu_tile_quad(info,0,0,u,u,
-            tiles_view.feedback[TILE_BACK] >= 50 ? theme->button_icon : theme->header_text >> 8,1.0f,&back);
-   }
-   else
-      gfx_display_draw_text(font,"<",pad,u*7/10,info->dims,
-            tiles_view.feedback[TILE_BACK] >= 50 ? (theme->button_icon << 8) | 255 : theme->header_text,TEXT_ALIGN_LEFT,
-            header_scale,false,0.0f,false);
-   {
-      bool trail = menu_tiles_draw_path(font,info,u*7/10,header_scale,theme->header_text,-1);
-      if (tiles_view.search_depth)
-      {
-         uintptr_t icon = theme->clear_icon;
-         unsigned bg = menu_tiles_button_color(TILE_CLEAR);
-         menu_tiles_surface(info,u+2,2,u-4,u-4,u/3,bg);
-         if (icon)
-            menu_tile_quad(info,u+u/6,u/6,u*2/3,u*2/3,tiles_button_fg,1.0f,&icon);
-         else
-            gfx_display_draw_text(font,"X",u+u/2,u*7/10,info->dims,
-                  (tiles_button_fg << 8) | 255,TEXT_ALIGN_CENTER,header_scale,false,0.0f,false);
-      }
-      if (!trail && menu_tiles_title_width(&tiles_view) > 0)
-         gfx_display_draw_text(font,title,tiles_view.search_depth ? 2*u+u/6 : u,
-               u*7/10,info->dims,theme->header_text,TEXT_ALIGN_LEFT,header_scale,false,0.0f,false);
-      if (w >= 10*u && !tiles_view.browser_status)
-         gfx_display_draw_text(font,position,w-(3+tiles_view.sort.available+tiles_view.search_button)*u,u*7/10,
-               info->dims,theme->counter,TEXT_ALIGN_LEFT,header_scale*0.8f,false,0.0f,false);
-   }
    /* Parent Directory remains a normal tile. Keep status text outside
     * its hit target, even on a short, single-row display. */
    if (tiles_view.browser_status && tiles_view.total == 1)
@@ -3550,16 +3574,16 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       if ((unsigned)tiles_view.hover < tiles_view.count && (unsigned)tiles_view.hover != target)
       {
          unsigned hover = (unsigned)tiles_view.hover;
-         menu_tiles_highlight(info,hover%tiles_view.columns*cw,u+hover/tiles_view.columns*rh,
+         menu_tiles_highlight(info,hover%tiles_view.columns*cw,origin_y+(int)(hover/tiles_view.columns)*rh,
                cw,rh,theme->hover,false);
       }
-      menu_tiles_highlight(info,x,u+y,cw,rh,theme->selection,true);
+      menu_tiles_highlight(info,x,origin_y+y,cw,rh,theme->selection,true);
    }
    for (i = 0; i < tiles_view.count; i++)
    {
       unsigned slot = menu_tile_slot(&tiles_view, i);
       const menu_tile_t *tile = &tiles_view.items[slot];
-      int x = i%tiles_view.columns*cw, y = u+i/tiles_view.columns*rh;
+      int x = i%tiles_view.columns*cw, y = origin_y+(int)(i/tiles_view.columns)*rh;
       bool stacked = tiles_view.stacked;
       int unit = tiles_view.unit;
       int size = stacked ? MIN(rh-2*unit-pad,cw-2*pad) : MIN(rh-2*pad, unit*3/2);
@@ -3781,7 +3805,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       {
          int d = MAX(1, u / 12);
          int left = (i % tiles_view.columns + 1) * cw - 14*d;
-         int top_mark = u + i / tiles_view.columns * rh + 2*d;
+         int top_mark = origin_y + (int)(i / tiles_view.columns) * rh + 2*d;
          int j;
          menu_tiles_surface(info, left, top_mark, 12*d, 12*d, 6*d, theme->selection);
          for (j = 0; j < 8; j++)
@@ -3789,7 +3813,43 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
                   d, 2*d, theme->selected_text >> 8);
       }
    }
-   if (measure || file_tip.part != hovered_file)
+   /* Paint the fixed header last so partially visible tiles stay behind
+    * it even on drivers without a hardware scissor. */
+   pad = u/4;
+   menu_tile_rect(info,0,0,w,u,theme->header);
+   if (tiles_view.feedback[TILE_BACK])
+      menu_tile_rect(info,0,0,u,u,menu_tiles_button_color(TILE_BACK));
+   if (theme->back_icon)
+   {
+      uintptr_t back = theme->back_icon;
+      menu_tile_quad(info,0,0,u,u,
+            tiles_view.feedback[TILE_BACK] >= 50 ? theme->button_icon : theme->header_text >> 8,1.0f,&back);
+   }
+   else
+      gfx_display_draw_text(font,"<",pad,u*7/10,info->dims,
+            tiles_view.feedback[TILE_BACK] >= 50 ? (theme->button_icon << 8) | 255 : theme->header_text,TEXT_ALIGN_LEFT,
+            header_scale,false,0.0f,false);
+   {
+      bool trail = menu_tiles_draw_path(font,info,u*7/10,header_scale,theme->header_text,-1);
+      if (tiles_view.search_depth)
+      {
+         uintptr_t icon = theme->clear_icon;
+         unsigned bg = menu_tiles_button_color(TILE_CLEAR);
+         menu_tiles_surface(info,u+2,2,u-4,u-4,u/3,bg);
+         if (icon)
+            menu_tile_quad(info,u+u/6,u/6,u*2/3,u*2/3,tiles_button_fg,1.0f,&icon);
+         else
+            gfx_display_draw_text(font,"X",u+u/2,u*7/10,info->dims,
+                  (tiles_button_fg << 8) | 255,TEXT_ALIGN_CENTER,header_scale,false,0.0f,false);
+      }
+      if (!trail && menu_tiles_title_width(&tiles_view) > 0)
+         gfx_display_draw_text(font,title,tiles_view.search_depth ? 2*u+u/6 : u,
+               u*7/10,info->dims,theme->header_text,TEXT_ALIGN_LEFT,header_scale,false,0.0f,false);
+      if (w >= 10*u && !tiles_view.browser_status)
+         gfx_display_draw_text(font,position,w-(3+tiles_view.sort.available+tiles_view.search_button)*u,u*7/10,
+               info->dims,theme->counter,TEXT_ALIGN_LEFT,header_scale*0.8f,false,0.0f,false);
+   }
+   if (measure || file_tip.part != hovered_file || (hovered_file >= 0 && tiles_view.scrolling))
    {
       file_tip.part = hovered_file;
       file_tip.rows = 0;
@@ -3797,7 +3857,7 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
       {
          unsigned slot = menu_tile_slot(&tiles_view,hovered_file);
          int left = hovered_file%tiles_view.columns*cw;
-         int top = u+hovered_file/tiles_view.columns*rh;
+         int top = origin_y+hovered_file/(int)tiles_view.columns*rh;
          int gap = u/6;
          int below = top+rh+gap;
          menu_tiles_layout_tip(info,font,header_scale,&file_tip,
@@ -3812,11 +3872,21 @@ bool menu_tiles_draw_frame(video_frame_info_t *info, const font_data_t *font,
    last_font = font;
    last_scale = scale;
    last_header_scale = header_scale;
-   if (tiles_view.total > tiles_view.count)
+   if (tiles_view.total > tiles_view.rows * tiles_view.columns)
    {
       int height, travel;
       int top = menu_tiles_thumb(&tiles_view, &height, &travel);
-      menu_tile_rect(info,w-3,top,3,height,theme->scrollbar);
+      int width = tiles_view.bar_width;
+      if (theme->draw_scrollbar)
+         theme->draw_scrollbar(theme->userdata, info, w, top, width, height,
+               tiles_view.bar_drag, tiles_view.scrolling);
+      else
+      {
+         int side = tiles_view.bar_drag ? width + width/2 :
+               tiles_view.scrolling ? width : MAX(1, width*2/3);
+         menu_tiles_surface(info,w-side,top,side,height,side/2,
+               tiles_view.bar_drag ? theme->accent : theme->scrollbar);
+      }
    }
    menu_tiles_draw_transition(info,theme->background);
    menu_tiles_draw_tip(info,font,header_scale,theme->header_text,&tile_tip);

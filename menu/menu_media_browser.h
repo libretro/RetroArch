@@ -27,7 +27,11 @@ typedef struct menu_tiles_theme
    uintptr_t landscape_icon;
    void (*draw_switch)(void *userdata, video_frame_info_t *info,
          int x, int y, unsigned size, bool on, float *progress);
+   void (*draw_scrollbar)(void *userdata, video_frame_info_t *info,
+         int right, int y, unsigned width, unsigned height, bool dragging, bool moving);
 } menu_tiles_theme_t;
+
+int menu_browser_scrollbar_height(int track, int width, float fraction);
 
 extern const menu_tiles_theme_t menu_tiles_default_theme;
 
@@ -56,7 +60,8 @@ void menu_tile_icons_free(menu_tile_icon_set_t *icons);
 #endif
 
 bool menu_browser_archive_label(const char *label);
-void menu_tiles_list_header(int x, int y, int width, int height);
+void menu_tiles_list_header(int x, int y, int width, int height,
+      int bar_width, int bar_margin);
 bool menu_tiles_draw_path(const font_data_t *font, video_frame_info_t *info,
       int baseline, float scale, unsigned color, int search_hover_x);
 struct menu_media_controls;
@@ -77,6 +82,8 @@ bool menu_tiles_grid_active(void);
 bool menu_tiles_hold_select(bool down);
 bool menu_tiles_in_browser(void);
 bool menu_tiles_scroll(int rows);
+/* Main-thread displacement from the top of the grid in UI pixels. */
+int64_t menu_tiles_scroll_position(void);
 void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims);
 bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       enum menu_input_pointer_gesture gesture, int *result);
