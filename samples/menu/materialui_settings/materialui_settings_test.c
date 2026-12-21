@@ -429,6 +429,11 @@ int main(void)
       }
       mui.popup.rows = NULL;
    }
+   if (materialui_category_icon(MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS)
+            != MUI_TEXTURE_FILE_BROWSER_SETTINGS
+         || materialui_category_icon(MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER)
+            != MUI_TEXTURE_FILE_BROWSER_SETTINGS)
+      return 1;
    if (!test_builtin_icons())
       return 1;
    puts("MaterialUI Settings input and icon tests passed");

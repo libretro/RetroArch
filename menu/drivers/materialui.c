@@ -406,6 +406,7 @@ enum
    MUI_TEXTURE_PODIUM,
    MUI_TEXTURE_ACHIEVEMENTS,
 #endif
+   MUI_TEXTURE_FILE_BROWSER_SETTINGS,
    MUI_TEXTURE_LAST
 };
 
@@ -2507,6 +2508,8 @@ static const char *materialui_texture_path(unsigned id)
          return "key.png";
       case MUI_TEXTURE_KEY_HOVER:
          return "key-hover.png";
+      case MUI_TEXTURE_FILE_BROWSER_SETTINGS:
+         return "file_browser_settings.png";
       case MUI_TEXTURE_FOLDER:
          return "folder.png";
       case MUI_TEXTURE_PARENT_DIRECTORY:
@@ -5288,8 +5291,9 @@ static unsigned materialui_category_icon(enum msg_hash_enums id)
          return MUI_TEXTURE_USER_INTERFACE;
       case MENU_ENUM_LABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY:
          return MUI_TEXTURE_ONSCREEN_DISPLAY;
+      case MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER:
-         return MUI_TEXTURE_FOLDER;
+         return MUI_TEXTURE_FILE_BROWSER_SETTINGS;
       case MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_STREAMING:
       case MENU_ENUM_LABEL_VIDEO_SETTINGS:
       case MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO:
@@ -18830,9 +18834,13 @@ static void materialui_list_insert(void *userdata,
                node->icon_texture_index = MUI_TEXTURE_DIRECTORY;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
+            else if (string_is_equal(label, MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS_STR))
+            {
+               node->icon_texture_index = MUI_TEXTURE_FILE_BROWSER_SETTINGS;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_DOWNLOADED_FILE_DETECT_CORE_LIST_STR)
                   )
             {
