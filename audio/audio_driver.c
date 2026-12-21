@@ -5881,14 +5881,43 @@ static unsigned (*audio_driver_wide_clamp)(float *, const float *, unsigned);
 #define AUDIO_CLAMP_TARGET(isa) __attribute__((target(isa)))
 #endif
 
+/* Only complete stereo frames reach the output. Load the final
+ * one to three pairs without reading into the next ring span. */
+static INLINE void audio_widen_clamp_tail(float *dst, const int16_t *src,
+      unsigned n, float gain)
+{
+   __m128 scale = _mm_set1_ps(gain / 2147483648.0f);
+   if (n & 4)
+   {
+      __m128i pcm = _mm_loadl_epi64((const __m128i*)src);
+      __m128i lo = _mm_unpacklo_epi16(_mm_setzero_si128(), pcm);
+      __m128 x = _mm_mul_ps(_mm_cvtepi32_ps(lo), scale);
+      x = _mm_min_ps(x, _mm_set1_ps(1.0f));
+      _mm_storeu_ps(dst, _mm_max_ps(x, _mm_set1_ps(-1.0f)));
+      src += 4;
+      dst += 4;
+   }
+   if (n & 2)
+   {
+      int32_t pair;
+      __m128i lo;
+      __m128 x;
+      memcpy(&pair, src, sizeof(pair));
+      lo = _mm_unpacklo_epi16(_mm_setzero_si128(), _mm_cvtsi32_si128(pair));
+      x = _mm_mul_ps(_mm_cvtepi32_ps(lo), scale);
+      x = _mm_min_ps(x, _mm_set1_ps(1.0f));
+      _mm_storel_pi((__m64*)dst, _mm_max_ps(x, _mm_set1_ps(-1.0f)));
+   }
+}
+
 /* Put each signed sample in the high half of a 32-bit lane, as in
  * convert_s16_to_float. The scale absorbs the extra 16 bits. */
 static unsigned audio_driver_widen_clamp_sse2(float *dst,
       const int16_t *src, unsigned n, float gain)
 {
-   unsigned i = 0;
+   size_t i = 0;
    __m128 scale = _mm_set1_ps(gain / 2147483648.0f);
-   for (; n - i >= 8; i += 8)
+   for (; i != (n & ~7u); i += 8)
    {
       __m128i pcm = _mm_loadu_si128((const __m128i*)(src + i));
       __m128i lo = _mm_unpacklo_epi16(_mm_setzero_si128(), pcm);
@@ -5900,16 +5929,18 @@ static unsigned audio_driver_widen_clamp_sse2(float *dst,
       _mm_storeu_ps(dst + i, _mm_max_ps(a, _mm_set1_ps(-1.0f)));
       _mm_storeu_ps(dst + i + 4, _mm_max_ps(b, _mm_set1_ps(-1.0f)));
    }
-   return i;
+   if (n & 6u)
+      audio_widen_clamp_tail(dst + i, src + i, n, gain);
+   return n & ~1u;
 }
 
 AUDIO_CLAMP_TARGET("avx")
 static unsigned audio_driver_widen_clamp_avx(float *dst,
       const int16_t *src, unsigned n, float gain)
 {
-   unsigned i = 0;
+   size_t i = 0;
    __m256 scale = _mm256_set1_ps(gain / 2147483648.0f);
-   for (; n - i >= 8; i += 8)
+   for (; i != (n & ~7u); i += 8)
    {
       __m128i pcm = _mm_loadu_si128((const __m128i*)(src + i));
       __m128i lo = _mm_unpacklo_epi16(_mm_setzero_si128(), pcm);
@@ -5919,7 +5950,9 @@ static unsigned audio_driver_widen_clamp_avx(float *dst,
       x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
       _mm256_storeu_ps(dst + i, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
    }
-   return i;
+   if (n & 6u)
+      audio_widen_clamp_tail(dst + i, src + i, n, gain);
+   return n & ~1u;
 }
 
 AUDIO_CLAMP_TARGET("avx2")
@@ -5975,9 +6008,9 @@ AUDIO_CLAMP_TARGET("avx2")
 static unsigned audio_driver_widen_clamp_avx2(float *dst,
       const int16_t *src, unsigned n, float gain)
 {
-   unsigned i = 0;
+   size_t i = 0;
    __m256 scale = _mm256_set1_ps(gain / 32768.0f);
-   for (; n - i >= 8; i += 8)
+   for (; i != (n & ~7u); i += 8)
    {
       __m256i pcm = _mm256_cvtepi16_epi32(
             _mm_loadu_si128((const __m128i*)(src + i)));
@@ -5985,7 +6018,9 @@ static unsigned audio_driver_widen_clamp_avx2(float *dst,
       x = _mm256_min_ps(x, _mm256_set1_ps(1.0f));
       _mm256_storeu_ps(dst + i, _mm256_max_ps(x, _mm256_set1_ps(-1.0f)));
    }
-   return i;
+   if (n & 6u)
+      audio_widen_clamp_tail(dst + i, src + i, n, gain);
+   return n & ~1u;
 }
 
 /* Slide an eight-lane window over the sign bits to select the
@@ -6148,9 +6183,9 @@ AUDIO_CLAMP_TARGET("avx512f")
 static unsigned audio_driver_widen_clamp_avx512f(float *dst,
       const int16_t *src, unsigned n, float gain)
 {
-   unsigned i = 0;
+   size_t i = 0;
    __m512 scale = _mm512_set1_ps(gain / 32768.0f);
-   for (; n - i >= 16; i += 16)
+   for (; i != (n & ~15u); i += 16)
    {
       __m512i pcm = _mm512_cvtepi16_epi32(
             _mm256_loadu_si256((const __m256i*)(src + i)));
@@ -6158,7 +6193,19 @@ static unsigned audio_driver_widen_clamp_avx512f(float *dst,
       x = _mm512_min_ps(x, _mm512_set1_ps(1.0f));
       _mm512_storeu_ps(dst + i, _mm512_max_ps(x, _mm512_set1_ps(-1.0f)));
    }
-   return i;
+   if (n & 14u)
+   {
+      /* AVX-512F can mask 32-bit stereo pairs without BW or VL. */
+      unsigned count = n & 14u;
+      __mmask16 pairs = (__mmask16)((1u << (count >> 1)) - 1u);
+      __mmask16 mask = (__mmask16)((1u << count) - 1u);
+      __m512i packed = _mm512_maskz_loadu_epi32(pairs, src + i);
+      __m512i pcm = _mm512_cvtepi16_epi32(_mm512_castsi512_si256(packed));
+      __m512 x = _mm512_mul_ps(_mm512_cvtepi32_ps(pcm), scale);
+      x = _mm512_min_ps(x, _mm512_set1_ps(1.0f));
+      _mm512_mask_storeu_ps(dst + i, mask, _mm512_max_ps(x, _mm512_set1_ps(-1.0f)));
+   }
+   return n & ~1u;
 }
 
 #if !defined(_MSC_VER) || defined(__clang__)
@@ -6377,13 +6424,7 @@ static void audio_driver_widen_amplified(float *dst, const int16_t *src,
 #ifdef AUDIO_MIX_HAVE_AVX2_TARGET
    if (audio_driver_widen_clamp && gain <= 4.0f && gain >= -4.0f)
    {
-      float scale = gain / 32768.0f;
-      unsigned i = audio_driver_widen_clamp(dst, src, samples, gain);
-      for (; i < samples; i++)
-      {
-         float x = src[i] * scale;
-         dst[i] = x > 1.0f ? 1.0f : (x < -1.0f ? -1.0f : x);
-      }
+      audio_driver_widen_clamp(dst, src, samples, gain);
       return;
    }
 #endif

@@ -1115,7 +1115,7 @@ static void fit_case(void)
 static void check_widen_clamp(unsigned (*kernel)(float*, const int16_t*, unsigned, float))
 {
    int16_t pcm[257];
-   float ref[256], out[257];
+   float ref[256], out[258];
    unsigned base, i;
    for (base = 0; base < 65536; base += 256)
    {
@@ -1127,6 +1127,25 @@ static void check_widen_clamp(unsigned (*kernel)(float*, const int16_t*, unsigne
             || memcmp(ref, out + 1, sizeof(ref)))
       {
          printf("FAIL: amplified S16 conversion at block %u\n", base);
+         failures++;
+         break;
+      }
+   }
+   /* End the input at the allocation boundary so ASan detects overreads. */
+   for (i = 0; i <= 128; i += 2)
+   {
+      unsigned j;
+      const int16_t *src = pcm + 257 - i;
+      for (j = 0; j < i; j++)
+         pcm[257 - i + j] = (int16_t)(j * 13001u + i * 3079u);
+      convert_s16_to_float(ref, src, i, 1.75f);
+      audio_driver_copy_clamp(ref, ref, i);
+      out[0] = out[i + 1] = 9.0f;
+      if (kernel(out + 1, src, i, 1.75f) != i
+            || out[0] != 9.0f || out[i + 1] != 9.0f
+            || memcmp(ref, out + 1, i * sizeof(float)))
+      {
+         printf("FAIL: amplified stereo span of %u samples\n", i);
          failures++;
          break;
       }
@@ -1193,6 +1212,12 @@ int main(void)
 #if defined(AUDIO_MIX_HAVE_AVX2_TARGET) && defined(__SSE2__)
    convert_s16_to_float_init_simd();
    check_widen_clamp(audio_driver_widen_clamp_sse2);
+   if (cpu_features_get() & RETRO_SIMD_AVX2)
+      check_widen_clamp(audio_driver_widen_clamp_avx2);
+#ifdef AUDIO_MIX_HAVE_AVX512_GAIN
+   if (cpu_features_get() & RETRO_SIMD_AVX512)
+      check_widen_clamp(audio_driver_widen_clamp_avx512f);
+#endif
    if (cpu_features_get() & RETRO_SIMD_AVX)
       check_widen_clamp(audio_driver_widen_clamp_avx);
    if (cpu_features_get() & RETRO_SIMD_AVX2)
