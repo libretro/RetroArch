@@ -351,7 +351,8 @@ bool menu_media_selected_is_viewable(struct menu_state *menu_st)
    if (!list || menu_st->selection_ptr >= list->size)
       return false;
    type = list->list[menu_st->selection_ptr].type;
-   return type != FILE_TYPE_DIRECTORY && type != FILE_TYPE_IMAGE;
+   return type != FILE_TYPE_DIRECTORY && type != FILE_TYPE_IMAGE
+      && type != FILE_TYPE_SHADER_PRESET && type != FILE_TYPE_SHADER;
 }
 
 const char *menu_media_selected_history_image(struct menu_state *menu_st)

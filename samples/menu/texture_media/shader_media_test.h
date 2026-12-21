@@ -205,6 +205,22 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
                command_event(CMD_EVENT_MENU_TOGGLE, NULL)
                && viewer->media.settings_open
                && file_list_append(stack, folder, label, 0, 0, 0));
+         {
+            file_list_t rows = {0};
+            file_list_t *saved = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+            size_t selection = menu_st->selection_ptr;
+            CHECK("create preset row", file_list_append(&rows, name, "",
+                     FILE_TYPE_SHADER_PRESET, 0, 0));
+            menu_st->entries.list->selection_buf[0] = &rows;
+            menu_st->selection_ptr = 0;
+            test_prepare(viewer);
+            CHECK("preset OK reaches the picker without reopening the picture",
+                  test_action(viewer, MENU_ACTION_OK) == MENU_ACTION_OK
+                  && !test_showing(viewer));
+            menu_st->entries.list->selection_buf[0] = saved;
+            menu_st->selection_ptr = selection;
+            file_list_deinitialize(&rows);
+         }
          menu_cbs_init_bind_ok(&cbs, name, "", FILE_TYPE_SHADER_PRESET,
                0, label, strlen(label));
          CHECK("selecting a preset unwinds the entire picker",
@@ -223,6 +239,27 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
                && (movie || thumbnail->spread)
                && !viewer->media.settings_open && !viewer->media.controls.settings_preview
                && viewer->media.controls.target.user);
+      }
+      {
+         menu_input_pointer_t saved = menu_st->input_state.pointer;
+         settings_t *settings = config_get_ptr();
+         unsigned mode = settings->uints.media_player_statusbars;
+         bool hide = settings->bools.media_player_statusbars_windowed_hide;
+         settings->uints.media_player_statusbars = 0;
+         settings->bools.media_player_statusbars_windowed_hide = false;
+         menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+         menu_st->input_state.pointer.flags = 0;
+         render(menu_st);
+         viewer->media.statusbars_activity = menu_st->current_time_us - 3000000;
+         render(menu_st);
+         CHECK("status bars hide after preset selection", viewer->media.statusbars_auto_hidden);
+         menu_st->input_state.pointer.pos ^= 1;
+         render(menu_st);
+         CHECK("pointer motion reveals status bars after preset selection",
+               !viewer->media.controls.statusbars_hidden);
+         menu_st->input_state.pointer = saved;
+         settings->uints.media_player_statusbars = mode;
+         settings->bools.media_player_statusbars_windowed_hide = hide;
       }
       CHECK("Back then leaves the viewer", test_action(viewer, MENU_ACTION_CANCEL)
             == MENU_ACTION_NOOP && !test_showing(viewer));

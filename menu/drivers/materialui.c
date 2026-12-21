@@ -16511,7 +16511,10 @@ static enum menu_action materialui_parse_menu_entry_action(
          && (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT))
       return MENU_ACTION_NOOP;
 
+   /* Settings pickers retain the viewer's browser_path for the inset.
+    * It cannot identify the row being activated in the picker. */
    if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && !menu_media_controls_settings_active(&mui->media)
          && (((mui->flags & MUI_FLAG_IS_FILE_LIST)
                && (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT || action == MENU_ACTION_START)
                && menu_media_selected_is_viewable(menu_st))
@@ -17796,7 +17799,8 @@ static int materialui_pointer_up(void *userdata,
                }
                return 0;
             }
-            else if (mui->browser_pane_width && x >= width
+            else if (!menu_media_controls_settings_active(&mui->media)
+                  && mui->browser_pane_width && x >= width
                   - VIDEO_SCALE_W(mui->nav_bar_layout_dims) - mui->browser_pane_width)
             {
                if (gesture == MENU_INPUT_GESTURE_TAP && mui->browser_preview)
