@@ -24,7 +24,11 @@ static PadState pad_states[DEFAULT_MAX_PADS];
 static HidVibrationDeviceHandle vibration_handles[DEFAULT_MAX_PADS][2];
 static HidVibrationDeviceHandle vibration_handleheld[2];
 static HidVibrationValue vibration_values[DEFAULT_MAX_PADS][2];
-static HidVibrationValue vibration_stop;
+/* Both motors stop at the default low and high frequencies. */
+static const HidVibrationValue vibration_stop[2] = {
+   { 0.0f, 160.0f, 0.0f, 320.0f },
+   { 0.0f, 160.0f, 0.0f, 320.0f }
+};
 /* What each pad's motors were last sent, on which handles, and what
  * the controller answered: a send is an IPC round trip, and the
  * frontend writes a motor every frame a core sets it, mostly to what
@@ -57,13 +61,6 @@ static void *switch_joypad_init(void *data)
    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
    padConfigureInput(DEFAULT_MAX_PADS, HidNpadStyleSet_NpadStandard);
 
-   /* Switch like stop behavior with muted band channels
-    * and frequencies set to default. */
-   vibration_stop.amp_low   = 0.0f;
-   vibration_stop.freq_low  = 160.0f;
-   vibration_stop.amp_high  = 0.0f;
-   vibration_stop.freq_high = 320.0f;
-
    for (i = 0; i < DEFAULT_MAX_PADS; i++)
    {
       if (i == 0)
@@ -76,10 +73,7 @@ static void *switch_joypad_init(void *data)
       hidInitializeVibrationDevices(
             vibration_handles[i], 2, i,
             HidNpadStyleTag_NpadHandheld | HidNpadStyleTag_NpadJoyDual);
-      memcpy(&vibration_values[i][0],
-            &vibration_stop, sizeof(HidVibrationValue));
-      memcpy(&vibration_values[i][1],
-            &vibration_stop, sizeof(HidVibrationValue));
+      memcpy(vibration_values[i], vibration_stop, sizeof(vibration_stop));
    }
    hidInitializeVibrationDevices(vibration_handleheld,
          2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld | HidNpadStyleTag_NpadJoyDual);
@@ -144,14 +138,8 @@ static void switch_joypad_destroy(void)
       previous_split_joycon_setting[i] = 0;
 
    for (i = 0; i < DEFAULT_MAX_PADS; i++)
-   {
-      memcpy(&vibration_values[i][0],
-            &vibration_stop, sizeof(HidVibrationValue));
-      memcpy(&vibration_values[i][1],
-            &vibration_stop, sizeof(HidVibrationValue));
-      hidSendVibrationValues(vibration_handles[i], vibration_values[i], 2);
-   }
-   hidSendVibrationValues(vibration_handleheld, vibration_values[0], 2);
+      hidSendVibrationValues(vibration_handles[i], vibration_stop, 2);
+   hidSendVibrationValues(vibration_handleheld, vibration_stop, 2);
    memset(vibration_sent_to, 0, sizeof(vibration_sent_to));
 }
 
