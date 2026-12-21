@@ -1637,14 +1637,21 @@ static void winraw_drain(winraw_input_t *wr)
          {
             RAWHID *hid = (RAWHID*)payload;
             const RAWHID *following = NULL;
-            /* Lend only the next record in this read, and only for
-             * the same controller. Neither pointer survives the call. */
-            if (i + 1 < n)
+            const BYTE *next_record = p;
+            UINT ahead;
+            /* One unrelated record can separate updates from the same
+             * pad. Lend only its first successor in this buffer. */
+            for (ahead = 1; ahead <= 2 && ahead < n - i; ahead++)
             {
-               const RAWINPUT *other = (const RAWINPUT*)p;
+               const RAWINPUT *other = (const RAWINPUT*)next_record;
                if (other->header.dwType == RIM_TYPEHID
                      && other->header.hDevice == ri->header.hDevice)
+               {
                   following = (const RAWHID*)((const BYTE*)&other->data + shift);
+                  break;
+               }
+               if (ahead == 1 && n - i > 2)
+                  next_record += (other->header.dwSize + align - 1) & ~(align - 1);
             }
             if (wr)
                wr->drained_hid++;
