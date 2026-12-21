@@ -111,15 +111,31 @@ static void ozone_icon_box(uint32_t *pixels, double cx, double cy,
             ozone_icon_span(pixels, end, left, right, erase, reflected);
          ozone_icon_span(pixels, y, left, right, erase, mask);
       }
-      else if (!(y & 7) && y + 8 <= end &&
-            (ry <= 0 || (y + 7.5) / OZONE_ICON_Y_SCALE - cy <= h - ry))
-      {
-         ozone_icon_span(pixels, y, start, stop, erase, 0xffffffffu);
-         y += 7;
-      }
       else
-         ozone_icon_span(pixels, y, start, stop, erase,
-               15u << (4 * (y & 7)));
+      {
+         /* Straight sides have identical coverage until the next corner. */
+         int limit = end;
+         if (ry > 0)
+         {
+            limit = (int)((cy + (h - ry)) * OZONE_ICON_Y_SCALE + 0.5);
+            limit = MIN(limit, end);
+            /* Check the last sample with the same rounding as dy above. */
+            while (limit > y + 1 &&
+                  (limit - 0.5) / OZONE_ICON_Y_SCALE - cy > h - ry)
+               limit--;
+            limit = MAX(limit, y + 1);
+         }
+         while (y < limit)
+         {
+            int next = MIN((y | 7) + 1, limit);
+            uint32_t mask = 0xffffffffu << (4 * (y & 7));
+            if (next & 7)
+               mask &= (1u << (4 * (next & 7))) - 1;
+            ozone_icon_span(pixels, y, start, stop, erase, mask);
+            y = next;
+         }
+         y--;
+      }
    }
 }
 
