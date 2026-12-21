@@ -93,7 +93,7 @@
 #ifdef HAVE_RMP3
 #include <formats/rmp3.h>
 #endif
-#ifdef HAVE_RWAV
+#if defined(HAVE_RWAV) || (defined(HAVE_RLPCM) && defined(HAVE_RMP4))
 #include <formats/rwav.h>
 #endif
 #ifdef HAVE_RMODTRACKER
@@ -883,6 +883,8 @@ struct audio_transfer_lpcm
    unsigned        track_plus_one;
    uint32_t        sample;
    rqdm2          *qd;
+   uint32_t        alaw_chunks, alaw_index;
+   size_t          alaw_end;
 #endif
    const uint8_t  *buf;
    size_t          buf_size;
@@ -907,6 +909,28 @@ static bool audio_transfer_pcm_position(struct audio_transfer_lpcm *l,
       uint32_t sample)
 {
    size_t begin, end;
+   if (l->alaw_chunks)
+   {
+      uint32_t chunk, skip = sample;
+      for (chunk = 0; chunk < l->alaw_chunks; chunk++)
+      {
+         size_t n;
+         if (!rmp4_track_sample_span(l->demux, (int)l->track_plus_one - 1,
+                  chunk, &begin, &end))
+            return false;
+         n = (end - begin) / l->fmt.channels;
+         if (skip < n)
+         {
+            l->sample = sample;
+            l->alaw_index = chunk;
+            l->alaw_end = end;
+            l->pos = begin + skip * l->fmt.channels;
+            return true;
+         }
+         skip -= (uint32_t)n;
+      }
+      if (skip) return false;
+   }
    if (l->qd)
    {
       qd_reset(l->qd, sample / 2048);
@@ -975,6 +999,31 @@ static int audio_transfer_pcm_read(struct audio_transfer_lpcm *l,
    size_t bytes = rlpcm_frame_bits(&l->fmt) / 8;
    if (l->qd)
       return audio_transfer_qdm2_read(l, f, i, frames, written);
+   if (l->alaw_chunks)
+   {
+      while (done < frames && l->sample < l->total_frames)
+      {
+         size_t n, k, end;
+         if (l->pos == l->alaw_end &&
+               !rmp4_track_sample_span(l->demux, (int)l->track_plus_one - 1,
+                  ++l->alaw_index, &l->pos, &l->alaw_end))
+            return AUDIO_PROCESS_ERROR;
+         end = l->alaw_end < avail ? l->alaw_end : avail;
+         if (end <= l->pos || (n = (end - l->pos) / channels) == 0)
+            break;
+         if (n > frames - done) n = frames - done;
+         for (k = 0; k < n * channels; k++)
+         {
+            int16_t value = rwav_alaw_to_s16(l->buf[l->pos++]);
+            if (f) f[done * channels + k] = value * (1.0f / 32768.0f);
+            else i[done * channels + k] = value;
+         }
+         done += n;
+         l->sample += (uint32_t)n;
+      }
+      if (written) *written = done;
+      return done || l->sample < l->total_frames ? AUDIO_PROCESS_NEXT : AUDIO_PROCESS_END;
+   }
    while (done < frames && l->sample < l->total_frames)
    {
       size_t count = 1, n;
@@ -6066,6 +6115,26 @@ bool audio_transfer_start(void *data, enum audio_type_enum type)
                l->fmt.channels = 1;
                l->fmt.sample_rate = t->sample_rate;
                l->total_frames = samples * 2048;
+               l->ready = audio_transfer_pcm_position(l, 0);
+               return l->ready;
+            }
+            if (t->pcm_alaw)
+            {
+               uint32_t k;
+               l->alaw_chunks = samples;
+               l->fmt.bits = 16;
+               l->fmt.channels = t->channels;
+               l->fmt.sample_rate = t->sample_rate;
+               l->total_frames = 0;
+               for (k = 0; k < samples; k++)
+               {
+                  size_t begin, end;
+                  if (!t->channels || !rmp4_track_sample_span(l->demux, track,
+                           k, &begin, &end) || (end - begin) % t->channels ||
+                        (end - begin) / t->channels > UINT32_MAX - l->total_frames)
+                     return false;
+                  l->total_frames += (end - begin) / t->channels;
+               }
                l->ready = audio_transfer_pcm_position(l, 0);
                return l->ready;
             }

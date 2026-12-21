@@ -584,6 +584,10 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
          case RMP4_FOURCC('S','V','Q','1'):
             t->pub.codec = RMP4_CODEC_SVQ1;
             break;
+         case RMP4_FOURCC('r','l','e',' '):
+            if (e.size >= 78 && rmp4_be16(e.body + 74) == 16)
+               t->pub.codec = RMP4_CODEC_QTRLE16;
+            break;
          case RMP4_FOURCC('r','a','w',' '):
             /* QuickTime raw video uses the ImageDescription depth
              * to distinguish packed RGB from indexed pixels. */
@@ -717,6 +721,15 @@ static RMP4_NOINLINE void rmp4_parse_stsd(rmp4_itrack *t, const uint8_t *p, uint
             t->pub.codec_private = fmt.body;
             t->pub.codec_private_size = fmt.size;
          }
+         return;
+      }
+      if (e.type == RMP4_FOURCC('a','l','a','w') && e.size >= 28
+            && !rmp4_be16(e.body + 8) && t->pub.channels
+            && t->pub.channels <= 2 && t->pub.sample_rate)
+      {
+         t->pub.codec = RMP4_CODEC_PCM;
+         t->pub.pcm_bits = 8;
+         t->pub.pcm_alaw = 1;
          return;
       }
       if (e.type == RMP4_FOURCC('s','o','w','t') && e.size >= 28
@@ -877,7 +890,7 @@ static int rmp4_track_append(rmp4_itrack *t, uint64_t off, uint32_t size,
 static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
       uint64_t file_len)
 {
-   uint32_t count, uniform, i;
+   uint32_t count, uniform, i, remaining = 0;
    uint32_t nchunks;
 
    /* --- sizes (stsz) give the authoritative sample count --- */
@@ -899,6 +912,19 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
    }
    if (!count)
       return 1;
+   /* A-law stores one byte per channel per frame. Index contiguous
+    * chunks instead of allocating a sample record for every byte. */
+   if (t->pub.pcm_alaw)
+   {
+      if (uniform != t->pub.channels || !s->stco || s->stco_size < 8 ||
+            !s->stts || s->stts_size < 16 || rmp4_be32(s->stts + 4) != 1 ||
+            rmp4_be32(s->stts + 8) != count || rmp4_be32(s->stts + 12) != 1)
+         return 0;
+      remaining = count;
+      count = rmp4_be32(s->stco + 4);
+      if (!count || count > remaining)
+         return 0;
+   }
    if (count > RMP4_MAX_SAMPLES)
       return 0;
    if (!uniform && s->stsz_size < 12 + (uint64_t)count * 4)
@@ -956,6 +982,15 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
                   ? rmp4_be64(s->stco + 8 + (uint64_t)(c - 1) * 8)
                   : rmp4_be32(s->stco + 8 + (uint64_t)(c - 1) * 4);
             uint32_t k;
+            if (t->pub.pcm_alaw)
+            {
+               if (per > remaining || per > UINT32_MAX / uniform || c != sample + 1)
+                  return 0;
+               remaining -= per;
+               t->off[sample] = off;
+               t->size[sample++] = per * uniform;
+               continue;
+            }
             for (k = 0; k < per && sample < count; k++)
             {
                t->off[sample] = off;
@@ -964,6 +999,7 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
             }
          }
       }
+      if (remaining) return 0;
       /* Every stored sample must have received an offset and must lie
        * inside the file; drop the tail past the first bad one. */
       for (i = 0; i < sample; i++)
@@ -998,6 +1034,8 @@ static int rmp4_build_samples(rmp4_itrack *t, const rmp4_stbl *s,
          {
             if (t->duration)
                t->duration[filled] = sd;
+            if (t->pub.pcm_alaw)
+               sd = t->size[filled] / uniform;
             t->pts[filled++] = (int64_t)dts;
             dts             += sd;
          }

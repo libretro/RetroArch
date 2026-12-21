@@ -56,7 +56,8 @@ CFLAGS += -DHAVE_RDTS_DECODER
 SOURCES += $(COMMON)/formats/dts/rdts.c $(COMMON)/formats/dts/rdts_decode.c
 endif
 ifeq ($(AUDIO),1)
-CFLAGS += -DHAVE_RAAC -DHAVE_ROPUS -DHAVE_RVORBIS
+CFLAGS += -DHAVE_RAAC -DHAVE_ROPUS -DHAVE_RVORBIS -DHAVE_RLPCM
+SOURCES += $(COMMON)/formats/lpcm/rlpcm.c
 SOURCES += $(COMMON)/formats/aac/raac.c \
  $(COMMON)/formats/opus/ropus.c $(COMMON)/formats/vorbis/rvorbis.c
 ifeq ($(WMA),1)

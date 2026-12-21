@@ -76,7 +76,8 @@ enum rmp4_codec
    RMP4_CODEC_SVQ1,
    RMP4_CODEC_QDM2,
    RMP4_CODEC_SPARK,
-   RMP4_CODEC_MJPA
+   RMP4_CODEC_MJPA,
+   RMP4_CODEC_QTRLE16
 };
 
 typedef struct
@@ -99,6 +100,7 @@ typedef struct
    /* Audio */
    unsigned               sample_rate;
    unsigned               pcm_bits, pcm_big_endian;
+   unsigned               pcm_alaw; /* G.711, indexed by MOV chunk */
    unsigned               channels;
    /* Media-timescale units the track's edit list trims from the
     * start (the usual encoder-delay edit; sample count for audio).

@@ -925,6 +925,7 @@ static bool rmp4_video_stream_open_decoder(rmp4_video_stream_t *s)
       case RMP4_CODEC_SVQ1:
          s->svq1 = svq1_open(s->width, s->height);
          return s->svq1 != NULL;
+      case RMP4_CODEC_QTRLE16:
       case RMP4_CODEC_RGB555BE:
          return true;
       case RMP4_CODEC_UYVY:
@@ -1183,6 +1184,7 @@ static rmp4_video_stream_t *rmp4_video_stream_open_begin(
           && t->codec != RMP4_CODEC_MJPA
 #endif
           && t->codec != RMP4_CODEC_SVQ1
+          && t->codec != RMP4_CODEC_QTRLE16
           && t->codec != RMP4_CODEC_RGB555BE
           && t->codec != RMP4_CODEC_UYVY
           && t->codec != RMP4_CODEC_H264
@@ -1822,6 +1824,74 @@ static int rmp4_video_vp9_hw_packet(rmp4_video_stream_t *s,
 }
 #endif
 
+/* QuickTime Animation, 16-bit big-endian RGB555. Skips preserve the
+ * previous picture, including while decoding forward to a seek target. */
+static int rmp4_qtrle16(uint8_t *frame, unsigned w, unsigned h,
+      const uint8_t *p, size_t size)
+{
+   unsigned y = 0, lines = h;
+   const uint8_t *end = p + size;
+   if (size < 6)
+      return size == 4;
+   if (p[5] & 8)
+   {
+      if (size < 14)
+         return 0;
+      y = (p[6] << 8) | p[7];
+      lines = (p[10] << 8) | p[11];
+      if (y > h || lines > h - y)
+         return 0;
+      p += 8;
+   }
+   p += 6;
+   for (; lines; lines--, y++)
+   {
+      unsigned x = 0;
+      uint8_t *row = frame + (size_t)y * w * 2;
+      unsigned code = 0;
+      do
+      {
+         unsigned n;
+         if (p == end)
+            return 0;
+         if (!code)
+         {
+            if (!*p)
+               return 1;
+            n = *p++ - 1;
+            if (n > w - x)
+               return 0;
+         }
+         else if (code < 128)
+         {
+            n = code;
+            if (n > w - x || (size_t)(end - p) < n * 2)
+               return 0;
+            memcpy(row + x * 2, p, n * 2);
+            p += n * 2;
+         }
+         else
+         {
+            unsigned i;
+            n = 256 - code;
+            if (n > w - x || end - p < 2)
+               return 0;
+            for (i = 0; i < n; i++)
+            {
+               row[(x+i)*2] = p[0];
+               row[(x+i)*2+1] = p[1];
+            }
+            p += 2;
+         }
+         x += n;
+         if (p == end)
+            return 0;
+         code = *p++;
+      } while (code != 255);
+   }
+   return 1;
+}
+
 static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
       const rmp4_packet *pkt, int discard)
 {
@@ -1887,6 +1957,17 @@ static int rmp4_video_decode_packet(rmp4_video_stream_t *s,
       if (!svq1_decode(s->svq1, pkt->data, pkt->size))
          return -1;
       s->rndr_kind = 10;
+      return 1;
+   }
+   if (s->codec == RMP4_CODEC_QTRLE16)
+   {
+      if (!s->packed16 && !(s->packed16 = (uint8_t*)calloc(
+                  (size_t)s->width * s->height, 2)))
+         return -1;
+      if (!rmp4_qtrle16(s->packed16, s->width, s->height, pkt->data, pkt->size))
+         return -1;
+      if (!discard)
+         s->rndr_kind = 7;
       return 1;
    }
    if (s->codec == RMP4_CODEC_UYVY || s->codec == RMP4_CODEC_RGB555BE)
@@ -3000,7 +3081,7 @@ const uint32_t *rmp4_video_stream_render(rmp4_video_stream_t *s)
          for (y = 0; y < s->height; y++)
          {
             uint32_t *row = dst + y * stride;
-            if (s->codec == RMP4_CODEC_RGB555BE)
+            if (s->codec != RMP4_CODEC_UYVY)
             {
                /* Skip the high bit and replicate the top three
                 * bits of each channel to fill the low bits. */

@@ -113,6 +113,59 @@ static void test_quicktime_fields(void)
          && t.pub.sample_rate == 48000, "QuickTime little-endian PCM");
 }
 
+static void test_quicktime_animation(void)
+{
+   rmp4_t *m = (rmp4_t*)calloc(1, sizeof(*m));
+   rmp4_itrack *t;
+   rmp4_stbl tables;
+   buf_t w = {{0},0};
+   size_t entry;
+   CHECK(m != NULL, "Animation fixture allocation");
+   if (!m) return;
+   m->num_tracks = 1;
+   t = &m->trk[0];
+   t->pub.type = RMP4_TRACK_VIDEO;
+   put32(&w, 0); put32(&w, 1);
+   entry = box(&w, "rle ");
+   putz(&w, 24); put32(&w, (640u << 16) | 480);
+   putz(&w, 46); put32(&w, 0x0010ffff);
+   box_end(&w, entry);
+   rmp4_parse_stsd(t, w.b, w.n);
+   CHECK(t->pub.codec == RMP4_CODEC_QTRLE16, "16-bit QuickTime Animation");
+
+   memset(t, 0, sizeof(*t));
+   t->pub.type = RMP4_TRACK_AUDIO;
+   t->timescale = 11025;
+   w.n = 0;
+   put32(&w, 0); put32(&w, 1);
+   entry = box(&w, "alaw");
+   putz(&w, 16); put32(&w, (1u << 16) | 16);
+   put32(&w, 0); put32(&w, 11025u << 16);
+   box_end(&w, entry);
+   rmp4_parse_stsd(t, w.b, w.n);
+   CHECK(t->pub.codec == RMP4_CODEC_PCM && t->pub.pcm_alaw &&
+         t->pub.pcm_bits == 8, "A-law stores one byte per channel");
+
+   /* More decoded frames than the sample-record limit, two chunks. */
+   memset(&tables, 0, sizeof(tables));
+   w.n = 0;
+   tables.stsz = w.b; tables.stsz_size = 12;
+   put32(&w, 0); put32(&w, 1); put32(&w, 8000003);
+   tables.stts = w.b + w.n; tables.stts_size = 16;
+   put32(&w, 0); put32(&w, 1); put32(&w, 8000003); put32(&w, 1);
+   tables.stsc = w.b + w.n; tables.stsc_size = 32;
+   put32(&w, 0); put32(&w, 2);
+   put32(&w, 1); put32(&w, 8000000); put32(&w, 1);
+   put32(&w, 2); put32(&w, 3); put32(&w, 1);
+   tables.stco = w.b + w.n; tables.stco_size = 16;
+   put32(&w, 0); put32(&w, 2); put32(&w, 16); put32(&w, 8000050);
+   CHECK(rmp4_build_samples(t, &tables, 8000053) && t->count == 2 &&
+         t->size[0] == 8000000 && t->size[1] == 3 &&
+         t->pts[1] == rmp4_ticks_to_ns(8000000, 11025) &&
+         t->sample_ticks == 8000003, "A-law chunk sizes and timestamps");
+   rmp4_close(m);
+}
+
 static void test_wmv3_strf(void)
 {
    unsigned extra;
@@ -1130,6 +1183,7 @@ int main(void)
 #ifdef RMP4_TEST_ALLOCATOR
    test_quicktime_fields();
    test_mpeg_entries();
+   test_quicktime_animation();
    test_wmv3_strf();
    test_quicktime_aac();
    test_long_track();

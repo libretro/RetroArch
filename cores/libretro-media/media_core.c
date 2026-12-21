@@ -3955,6 +3955,7 @@ bool MEDIA_CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
          && (   !memcmp(p->file_buf, "FLV\1", 4)
              || !memcmp(p->file_buf + 4, "ftyp", 4)
              || !memcmp(p->file_buf + 4, "udta", 4)
+             || !memcmp(p->file_buf + 4, "wide", 4)
              || !memcmp(p->file_buf + 4, "moov", 4)
              || !memcmp(p->file_buf + 4, "styp", 4)))
    {
