@@ -138,7 +138,8 @@ static void rwebpad_joypad_make_view(unsigned port)
       &rwebpad_joypad_data->pads[port];
    input_pad_view_t *v = &rwebpad_joypad_data->views[port];
 
-   memset(v, 0, sizeof(*v));
+   /* Every axis is overwritten below. Hats and touch stay zero from calloc. */
+   BIT256_CLEAR_ALL(v->buttons);
    /* one of the first numButtons the pad has, no more than the event
     * holds */
    buttons = (unsigned)gamepad_state->numButtons;
