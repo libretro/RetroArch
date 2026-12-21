@@ -663,6 +663,15 @@ bool microphone_driver_set_mic_state(retro_microphone_t *microphone, bool state)
 bool microphone_driver_get_mic_state(const retro_microphone_t *microphone);
 
 /**
+ * The microphone interface's version 2 \c get_mic_status: the state of
+ * \c microphone, or with \c NULL of microphone support.
+ *
+ * @see retro_microphone_interface::get_mic_status
+ */
+enum retro_capture_status microphone_driver_get_mic_status(
+      const retro_microphone_t *microphone);
+
+/**
  * Reads a particular number of samples from a microphone
  * and stores it in a buffer.
  * This should be called by the core each frame if there's an active microphone.

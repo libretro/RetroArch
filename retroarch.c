@@ -2147,6 +2147,7 @@ void drivers_init(
                         ? VIDEO_SCALE_H(settings->uints.camera_dims)
                         : camera_st->cb.height));
 
+               camera_st->init_failed = !camera_st->data;
                if (!camera_st->data)
                {
                   RARCH_ERR("Failed to initialize camera driver. Will continue without camera.\n");
@@ -2419,7 +2420,9 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
             camera_st->driver->free(camera_st->data);
       }
 
-      camera_st->data = NULL;
+      camera_st->data         = NULL;
+      camera_st->running      = false;
+      camera_st->start_failed = false;
       camera_driver_preview_release();
       runloop_frame_work_set(RUNLOOP_WORK_CAMERA, false);
    }

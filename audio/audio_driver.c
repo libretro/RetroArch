@@ -18526,6 +18526,31 @@ bool microphone_driver_get_mic_state(const retro_microphone_t *microphone)
    return microphone->flags & MICROPHONE_FLAG_ENABLED;
 }
 
+enum retro_capture_status microphone_driver_get_mic_status(
+      const retro_microphone_t *microphone)
+{
+   const microphone_driver_state_t *mic_st = &mic_driver_st;
+   const settings_t *settings              = config_get_ptr();
+
+   if (!settings->bools.microphone_enable)
+      return RETRO_CAPTURE_STATUS_DENIED;
+   /* (open_mic's refusals, in its order) */
+   if (     mic_st->driver == &microphone_null
+         || (!mic_st->driver
+            && (  string_is_equal(settings->arrays.microphone_driver, "null")
+               || !*settings->arrays.microphone_driver)))
+      return RETRO_CAPTURE_STATUS_NO_DEVICE;
+   if (!microphone)
+      return RETRO_CAPTURE_STATUS_STOPPED;
+   /* Closed, or its device would not open */
+   if (!(microphone->flags & MICROPHONE_FLAG_ACTIVE))
+      return RETRO_CAPTURE_STATUS_FAILED;
+   if (     (microphone->flags & MICROPHONE_FLAG_PENDING)
+         || !(microphone->flags & MICROPHONE_FLAG_ENABLED))
+      return RETRO_CAPTURE_STATUS_STOPPED;
+   return RETRO_CAPTURE_STATUS_ACTIVE;
+}
+
 /**
  * Pull queued microphone samples from the driver
  * and copy them to the provided buffer(s).

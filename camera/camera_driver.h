@@ -106,6 +106,15 @@ typedef struct
    bool preview_failed;
    bool core_polled;    /* the runloop polled since the preview did */
    bool forward_core;   /* the poll in progress delivers to the core */
+   /* The core asked for the v2 interface: its frames go through the
+    * dispatchers, which say what each one is (camera_driver_get_frame_info) */
+   bool v2;
+   bool running;        /* started, and not stopped since */
+   bool start_failed;   /* the last start the core asked for failed */
+   bool init_failed;    /* the driver gave no camera for the core */
+   bool in_core_frame;  /* a frame callback of the core's is running */
+   uint64_t frame_sequence;
+   struct retro_camera_frame_info frame_info;
 } camera_driver_state_t;
 
 extern const camera_driver_t *camera_drivers[];
@@ -130,6 +139,10 @@ extern camera_driver_t camera_ffmpeg;
 const char* config_get_camera_driver_options(void);
 
 bool driver_camera_start(void);
+
+/* The v2 interface's (RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE_V2) */
+enum retro_capture_status camera_driver_get_status(void);
+bool camera_driver_get_frame_info(struct retro_camera_frame_info *info);
 
 /* The runloop's per-frame poll of the core's camera; an open preview
  * is handed the same frames. */

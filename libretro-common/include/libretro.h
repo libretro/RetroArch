@@ -4528,6 +4528,26 @@ struct retro_memory_status
 #define RETRO_ENVIRONMENT_GET_LINK_INTERFACE (109 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 
 /**
+ * Gets version 2 of the camera interface: everything
+ * #RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE gives, and the camera's status
+ * (why it gives no frames, when it does not) and each frame's time and
+ * sequence number.
+ *
+ * A frontend that does not know this call returns \c false; the core can
+ * then ask for #RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE as before. The two
+ * are alternatives: a core uses one of them.
+ *
+ * @param[in,out] data <tt>struct retro_camera_callback_v2 *</tt>.
+ * The core sets \c interface_version and the fields it owns, as in
+ * \c retro_camera_callback; the frontend fills in the rest.
+ * Behavior is undefined if \c NULL.
+ * @returns \c true if the frontend provides this interface, even if no
+ * camera is available or allowed: \c get_status says which.
+ * @see retro_camera_callback_v2
+ */
+#define RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE_V2 (110 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+
+/**
  * The version of the link interface that this header describes. A core sets
  * the \c interface_version member of \c retro_link_interface to it. A later
  * version only appends members to \c retro_link_interface,
@@ -8180,6 +8200,140 @@ struct retro_camera_callback
    retro_camera_frame_planar_t frame_planar;
 };
 
+/**
+ * The state of a capture device, a camera or a microphone, and so why it
+ * delivers nothing when it does not.
+ */
+enum retro_capture_status
+{
+   /** The frontend cannot tell. */
+   RETRO_CAPTURE_STATUS_UNKNOWN = 0,
+
+   /** Capturing: frames or samples are coming. */
+   RETRO_CAPTURE_STATUS_ACTIVE,
+
+   /** Available, and not capturing: not started yet, stopped, or paused. */
+   RETRO_CAPTURE_STATUS_STOPPED,
+
+   /**
+    * The user has not allowed it: a setting of the frontend's, or the
+    * system's permission for the device. Worth telling the player.
+    */
+   RETRO_CAPTURE_STATUS_DENIED,
+
+   /** There is no such device, or no driver for one. */
+   RETRO_CAPTURE_STATUS_NO_DEVICE,
+
+   /** The device is there, and could not be opened or started. */
+   RETRO_CAPTURE_STATUS_FAILED,
+
+   /** @private Defined to ensure <tt>sizeof(enum retro_capture_status) == sizeof(int)</tt>. Do not use. */
+   RETRO_CAPTURE_STATUS_DUMMY = INT_MAX
+};
+
+/** The version of \c retro_camera_callback_v2 this header describes. */
+#define RETRO_CAMERA_INTERFACE_VERSION 2
+
+/**
+ * The frame being delivered.
+ * @see retro_camera_callback_v2::get_frame_info
+ */
+struct retro_camera_frame_info
+{
+   /**
+    * When the frame was captured, in microseconds, on the clock of
+    * \c retro_perf_callback::get_time_usec. Where the driver cannot tell
+    * capture time, when the frontend received the frame. 0 if unknown.
+    */
+   int64_t timestamp_usec;
+
+   /**
+    * Increases by at least one with every frame. A step of more than one
+    * means frames were dropped between the two, where the driver can tell.
+    */
+   uint64_t sequence;
+};
+
+/**
+ * The camera's state.
+ * @return Its \c retro_capture_status.
+ * @see retro_camera_callback_v2
+ */
+typedef enum retro_capture_status (RETRO_CALLCONV *retro_camera_get_status_t)(void);
+
+/**
+ * Describes the frame being delivered. Valid only inside one of the
+ * frame callbacks, about that frame.
+ * @param[out] info Filled in. Behavior is undefined if \c NULL.
+ * @return \c true if \c info was filled in; \c false outside a frame
+ * callback.
+ * @see retro_camera_callback_v2
+ */
+typedef bool (RETRO_CALLCONV *retro_camera_get_frame_info_t)(struct retro_camera_frame_info *info);
+
+/**
+ * Version 2 of the camera interface: \c retro_camera_callback's members,
+ * the same in meaning, and the status and per-frame information.
+ *
+ * @see RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE_V2
+ */
+struct retro_camera_callback_v2
+{
+   /**
+    * Set by the core to #RETRO_CAMERA_INTERFACE_VERSION, the version it
+    * was built for; set by the frontend to the version it filled in, which
+    * is never more than the core's. A frontend fills in no field a version
+    * above the one it returns adds. Fields marked with a version need at
+    * least that.
+    */
+   unsigned interface_version;
+
+   /** @copydoc retro_camera_callback::caps */
+   uint64_t caps;
+
+   /** @copydoc retro_camera_callback::width */
+   unsigned width;
+
+   /** @copydoc retro_camera_callback::height */
+   unsigned height;
+
+   /** @copydoc retro_camera_callback::frame_raw_framebuffer */
+   retro_camera_frame_raw_framebuffer_t frame_raw_framebuffer;
+
+   /** @copydoc retro_camera_callback::frame_opengl_texture */
+   retro_camera_frame_opengl_texture_t frame_opengl_texture;
+
+   /**
+    * @copydoc retro_camera_callback::frame_planar
+    * Read whatever \c caps says.
+    */
+   retro_camera_frame_planar_t frame_planar;
+
+   /** @copydoc retro_camera_callback::initialized */
+   retro_camera_lifetime_status_t initialized;
+
+   /** @copydoc retro_camera_callback::deinitialized */
+   retro_camera_lifetime_status_t deinitialized;
+
+   /** @copydoc retro_camera_callback::start */
+   retro_camera_start_t start;
+
+   /** @copydoc retro_camera_callback::stop */
+   retro_camera_stop_t stop;
+
+   /**
+    * Version 2. Set by the frontend.
+    * @copydoc retro_camera_get_status_t
+    */
+   retro_camera_get_status_t get_status;
+
+   /**
+    * Version 2. Set by the frontend.
+    * @copydoc retro_camera_get_frame_info_t
+    */
+   retro_camera_get_frame_info_t get_frame_info;
+};
+
 /** @} */
 
 /** @defgroup GET_LOCATION_INTERFACE Location Interface
@@ -10727,6 +10881,11 @@ typedef bool (RETRO_CALLCONV *retro_get_mic_state_t)(const retro_microphone_t *m
 typedef int (RETRO_CALLCONV *retro_read_mic_t)(retro_microphone_t *microphone, int16_t* samples, size_t num_samples);
 
 /**
+ * @copydoc retro_microphone_interface::get_mic_status
+ */
+typedef enum retro_capture_status (RETRO_CALLCONV *retro_get_mic_status_t)(const retro_microphone_t *microphone);
+
+/**
  * The current version of the microphone interface.
  * Will be incremented whenever \c retro_microphone_interface or \c retro_microphone_params_t
  * receive new fields.
@@ -10735,6 +10894,21 @@ typedef int (RETRO_CALLCONV *retro_read_mic_t)(retro_microphone_t *microphone, i
  * should not access fields introduced in newer versions.
  */
 #define RETRO_MICROPHONE_INTERFACE_VERSION 1
+
+/**
+ * Version 2 of the microphone interface: \c get_mic_status, and the
+ * interface given even when the frontend will not capture, so the core can
+ * learn why.
+ *
+ * A core asks for it by setting \c interface_version to this. A frontend
+ * that only knows version 1 refuses that request; the core can ask again
+ * with #RETRO_MICROPHONE_INTERFACE_VERSION. A frontend answering a
+ * version 1 request writes no field past \c read_mic, so a core built
+ * against an older header, whose struct ends there, is never written past.
+ * \c RETRO_MICROPHONE_INTERFACE_VERSION stays 1, so that a core rebuilt
+ * against this header keeps asking for what it asked for before.
+ */
+#define RETRO_MICROPHONE_INTERFACE_VERSION_2 2
 
 /**
  * An interface for querying the microphone and accessing data read from it.
@@ -10871,6 +11045,26 @@ struct retro_microphone_interface
     * or there was an error.
     */
    retro_read_mic_t read_mic;
+
+   /**
+    * Version 2 and later: the state of a microphone, or with \c NULL of
+    * microphone support itself, so a core can tell the player why it
+    * hears nothing.
+    *
+    * Answering a version 2 request, the frontend fills this in even when
+    * it will not capture (support turned off, no driver); the functions
+    * above are then \c NULL, and this says why.
+    *
+    * @param microphone An open microphone, or \c NULL.
+    * @return \c RETRO_CAPTURE_STATUS_ACTIVE for a microphone that is
+    * capturing, \c RETRO_CAPTURE_STATUS_STOPPED for one that is open and
+    * off or waiting for the driver (or, with \c NULL, support that is
+    * there), \c RETRO_CAPTURE_STATUS_DENIED when the user has turned it off,
+    * \c RETRO_CAPTURE_STATUS_NO_DEVICE without a driver or device,
+    * \c RETRO_CAPTURE_STATUS_FAILED for one that could not be opened.
+    * @see retro_capture_status
+    */
+   retro_get_mic_status_t get_mic_status;
 };
 
 /** @} */

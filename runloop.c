@@ -2626,6 +2626,17 @@ bool runloop_set_system_av_info(const struct retro_system_av_info *info)
    return false;
 }
 
+#ifndef HAVE_MICROPHONE
+/* The microphone interface's version 2 get_mic_status, in a build
+ * without microphone support */
+static enum retro_capture_status RETRO_CALLCONV runloop_mic_status_none(
+      const retro_microphone_t *microphone)
+{
+   (void)microphone;
+   return RETRO_CAPTURE_STATUS_NO_DEVICE;
+}
+#endif
+
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
 {
    unsigned p;
@@ -3940,6 +3951,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          RARCH_LOG("[Environ] GET_CAMERA_INTERFACE.\n");
          cb->start                        = driver_camera_start;
          cb->stop                         = driver_camera_stop;
+         camera_st->v2                    = false;
 
          /* The planar callback sits past the end of the struct an
           * older core allocated; its caps bit says the field exists */
@@ -3949,6 +3961,40 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             (cb->caps & (UINT64_C(1) << RETRO_CAMERA_BUFFER_PLANAR))
             ? cb->frame_planar : NULL;
          camera_st->active                = (cb->caps != 0);
+         break;
+      }
+
+      case RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE_V2:
+      {
+         struct retro_camera_callback_v2 *cb =
+            (struct retro_camera_callback_v2*)data;
+         camera_driver_state_t *camera_st = camera_state_get_ptr();
+
+         /* Frames go to instance 0's callbacks */
+         if (slot != CORE_INSTANCE_MAIN_SLOT || !cb
+               || cb->interface_version < 2)
+            return false;
+
+         RARCH_LOG("[Environ] GET_CAMERA_INTERFACE_V2.\n");
+         cb->interface_version            = 2;
+         cb->start                        = driver_camera_start;
+         cb->stop                         = driver_camera_stop;
+         cb->get_status                   = camera_driver_get_status;
+         cb->get_frame_info               = camera_driver_get_frame_info;
+
+         memset(&camera_st->cb, 0, sizeof(camera_st->cb));
+         camera_st->cb.caps                  = cb->caps;
+         camera_st->cb.width                 = cb->width;
+         camera_st->cb.height                = cb->height;
+         camera_st->cb.start                 = driver_camera_start;
+         camera_st->cb.stop                  = driver_camera_stop;
+         camera_st->cb.frame_raw_framebuffer = cb->frame_raw_framebuffer;
+         camera_st->cb.frame_opengl_texture  = cb->frame_opengl_texture;
+         camera_st->cb.frame_planar          = cb->frame_planar;
+         camera_st->cb.initialized           = cb->initialized;
+         camera_st->cb.deinitialized         = cb->deinitialized;
+         camera_st->v2                       = true;
+         camera_st->active                   = (cb->caps != 0);
          break;
       }
 
@@ -4990,6 +5036,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             struct retro_microphone_interface* microphone = (struct retro_microphone_interface *)data;
             microphone_driver_state_t *mic_st             = microphone_state_get_ptr();
             const microphone_driver_t *driver             = mic_st->driver;
+            unsigned version;
 
             RARCH_LOG("[Environ] GET_MICROPHONE_INTERFACE.\n");
 
@@ -4997,17 +5044,35 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                return false;
             /* User didn't provide a pointer for a response, what can we do? */
 
-            if (microphone->interface_version != RETRO_MICROPHONE_INTERFACE_VERSION)
+            version = microphone->interface_version;
+            if (     version != RETRO_MICROPHONE_INTERFACE_VERSION
+                  && version != RETRO_MICROPHONE_INTERFACE_VERSION_2)
             {
-               RARCH_ERR("[Environ] Core requested unexpected microphone interface version %u, only %u is available.\n",
-                  microphone->interface_version,
-                  RETRO_MICROPHONE_INTERFACE_VERSION);
+               RARCH_ERR("[Environ] Core requested unexpected microphone interface version %u, only %u and %u are available.\n",
+                  version,
+                  RETRO_MICROPHONE_INTERFACE_VERSION,
+                  RETRO_MICROPHONE_INTERFACE_VERSION_2);
 
                return false;
             }
 
-            /* Initialize the interface... */
-            memset(microphone, 0, sizeof(*microphone));
+            /* Initialize the interface... no further than the version
+             * asked for reaches: a version 1 core's struct ends at
+             * read_mic. */
+            memset(microphone, 0,
+                  (version >= RETRO_MICROPHONE_INTERFACE_VERSION_2)
+                  ? sizeof(*microphone)
+                  : offsetof(struct retro_microphone_interface, get_mic_status));
+
+            /* Version 2 answers even when it will not capture, with the
+             * reason in get_mic_status and the rest left NULL. */
+            if (version >= RETRO_MICROPHONE_INTERFACE_VERSION_2)
+            {
+               microphone->interface_version = RETRO_MICROPHONE_INTERFACE_VERSION_2;
+               microphone->get_mic_status    = microphone_driver_get_mic_status;
+               if (microphone_driver_get_mic_status(NULL) != RETRO_CAPTURE_STATUS_STOPPED)
+                  break;
+            }
 
             /* If the null driver is active... */
             if (driver == &microphone_null)
@@ -5033,7 +5098,8 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                return false;
             }
 
-            microphone->interface_version = RETRO_MICROPHONE_INTERFACE_VERSION;
+            if (version < RETRO_MICROPHONE_INTERFACE_VERSION_2)
+               microphone->interface_version = RETRO_MICROPHONE_INTERFACE_VERSION;
             microphone->open_mic          = microphone_driver_open_mic;
             microphone->close_mic         = microphone_driver_close_mic;
             microphone->get_params        = microphone_driver_get_effective_params;
@@ -5045,6 +5111,15 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          {
             struct retro_microphone_interface* microphone = (struct retro_microphone_interface *)data;
             RARCH_LOG("[Environ] GET_MICROPHONE_INTERFACE.\n");
+
+            /* Version 2 says why: this build has no microphone support */
+            if (microphone && microphone->interface_version == RETRO_MICROPHONE_INTERFACE_VERSION_2)
+            {
+               memset(microphone, 0, sizeof(*microphone));
+               microphone->interface_version = RETRO_MICROPHONE_INTERFACE_VERSION_2;
+               microphone->get_mic_status    = runloop_mic_status_none;
+               break;
+            }
 
             if (microphone)
                microphone->interface_version = 0;
@@ -6121,6 +6196,9 @@ static void uninit_libretro_symbols(
    audio_st->callback.set_state             = NULL;
    runloop_state_free(runloop_st);
    camera_st->active                        = false;
+   camera_st->v2                            = false;
+   camera_st->init_failed                   = false;
+   camera_st->frame_sequence                = 0;
    loc_st->active                           = false;
 
    /* Core has finished utilising the input driver;

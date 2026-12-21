@@ -19,6 +19,7 @@
 #include <libretro.h>
 #include <string/stdstring.h>
 #include <compat/strl.h>
+#include <features/features_cpu.h>
 
 #include "../configuration.h"
 #include "../driver.h"
@@ -114,6 +115,8 @@ bool driver_camera_start(void)
       if (camera_allow)
       {
          bool ok = camera_st->driver->start(camera_st->data);
+         camera_st->running      = ok;
+         camera_st->start_failed = !ok;
          /* The bit means "poll this every frame": up only when the
           * driver can be polled and the core gave it somewhere to
           * deliver. Everything the iterate used to re-test lives
@@ -134,6 +137,42 @@ bool driver_camera_start(void)
    return true;
 }
 
+enum retro_capture_status camera_driver_get_status(void)
+{
+   camera_driver_state_t *st = &camera_driver_st;
+   settings_t *settings      = config_get_ptr();
+   if (!settings->bools.camera_allow)
+      return RETRO_CAPTURE_STATUS_DENIED;
+   if (     st->driver == &camera_null
+         || string_is_equal(settings->arrays.camera_driver, "null")
+         || st->init_failed)
+      return RETRO_CAPTURE_STATUS_NO_DEVICE;
+   if (st->start_failed)
+      return RETRO_CAPTURE_STATUS_FAILED;
+   if (st->running && st->data)
+      return RETRO_CAPTURE_STATUS_ACTIVE;
+   return RETRO_CAPTURE_STATUS_STOPPED;
+}
+
+bool camera_driver_get_frame_info(struct retro_camera_frame_info *info)
+{
+   camera_driver_state_t *st = &camera_driver_st;
+   if (!st->in_core_frame || !info)
+      return false;
+   *info = st->frame_info;
+   return true;
+}
+
+/* A frame about to go to the core: what camera_driver_get_frame_info
+ * says of it. The drivers hand frames over as they take them from the
+ * device, so the time they arrive here stands for the capture time. */
+static void camera_frame_begin(camera_driver_state_t *st)
+{
+   st->frame_info.timestamp_usec = cpu_features_get_time_usec();
+   st->frame_info.sequence       = ++st->frame_sequence;
+   st->in_core_frame             = true;
+}
+
 /* The camera's frames, to the core when this poll is the core's and to
  * an open preview. */
 static void RETRO_CALLCONV camera_dispatch_raw(const uint32_t *buf,
@@ -141,9 +180,22 @@ static void RETRO_CALLCONV camera_dispatch_raw(const uint32_t *buf,
 {
    camera_driver_state_t *st = &camera_driver_st;
    if (st->forward_core && st->cb.frame_raw_framebuffer)
+   {
+      camera_frame_begin(st);
       st->cb.frame_raw_framebuffer(buf, width, height, pitch);
+      st->in_core_frame = false;
+   }
    if (st->preview_on && st->preview.raw)
       st->preview.raw(st->preview.user, buf, width, height, pitch);
+}
+
+static void RETRO_CALLCONV camera_dispatch_gl(unsigned texture_id,
+      unsigned texture_target, const float *affine)
+{
+   camera_driver_state_t *st = &camera_driver_st;
+   camera_frame_begin(st);
+   st->cb.frame_opengl_texture(texture_id, texture_target, affine);
+   st->in_core_frame = false;
 }
 
 static void RETRO_CALLCONV camera_dispatch_planar(
@@ -151,7 +203,11 @@ static void RETRO_CALLCONV camera_dispatch_planar(
 {
    camera_driver_state_t *st = &camera_driver_st;
    if (st->forward_core && st->cb.frame_planar)
+   {
+      camera_frame_begin(st);
       st->cb.frame_planar(f);
+      st->in_core_frame = false;
+   }
    /* As it came: the sink turns it upright where it is drawn */
    if (st->preview_on && st->preview.planar)
       st->preview.planar(st->preview.user, f);
@@ -164,7 +220,9 @@ static void camera_driver_poll_with(camera_driver_state_t *st,
    drv->poll(data,
            ((forward && st->cb.frame_raw_framebuffer) || st->preview.raw)
          ? camera_dispatch_raw : NULL,
-         forward ? st->cb.frame_opengl_texture : NULL,
+           (forward && st->cb.frame_opengl_texture)
+         ? (st->v2 ? camera_dispatch_gl : st->cb.frame_opengl_texture)
+         : NULL,
            ((forward && st->cb.frame_planar) || st->preview.planar)
          ? camera_dispatch_planar : NULL);
    st->forward_core = false;
@@ -173,7 +231,9 @@ static void camera_driver_poll_with(camera_driver_state_t *st,
 void camera_driver_poll(void)
 {
    camera_driver_state_t *st = &camera_driver_st;
-   if (!st->preview_on)
+   /* A v1 core's frames go straight to it; a v2 core's through the
+    * dispatchers, which say what each one is */
+   if (!st->preview_on && !st->v2)
    {
       st->driver->poll(st->data,
             st->cb.frame_raw_framebuffer,
@@ -301,6 +361,8 @@ void driver_camera_stop(void)
          && camera_st->driver->stop
          && camera_st->data)
       camera_st->driver->stop(camera_st->data);
+   camera_st->running      = false;
+   camera_st->start_failed = false;
    runloop_frame_work_set(RUNLOOP_WORK_CAMERA, false);
 }
 
