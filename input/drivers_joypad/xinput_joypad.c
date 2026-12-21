@@ -111,11 +111,10 @@ typedef struct
 
 typedef struct
 {
-   /* xstate as the poll left it, lent to the readers (input_pad_view.h):
+   /* The pad as the poll left it, lent to the readers (input_pad_view.h):
     * the buttons by their index, the d-pad as hat 0, axes 0-3 the
     * sticks and 4 and 5 the triggers */
    input_pad_view_t view;
-   XINPUT_STATE xstate;
    bool         connected;
 } xinput_joypad_state;
 
@@ -207,14 +206,11 @@ static bool load_xinput_dll(void)
 }
 #endif
 
-/* The view of what the poll read into @st->xstate */
-static void xinput_joypad_make_view(xinput_joypad_state *st)
+static void xinput_joypad_make_view(input_pad_view_t *v,
+      const XINPUT_GAMEPAD *pad)
 {
    unsigned i;
-   const XINPUT_GAMEPAD *pad = &st->xstate.Gamepad;
-   input_pad_view_t *v       = &st->view;
-   uint32_t bits             = 0;
-   int16_t sticks[4];
+   uint32_t bits = 0;
 
    for (i = 0; i < g_xinput_num_buttons; i++)
       if (pad->wButtons & button_index_to_bitmap_code[i])
@@ -225,12 +221,10 @@ static void xinput_joypad_make_view(xinput_joypad_state *st)
          | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)  ? 2 : 0)
          | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_LEFT)  ? 4 : 0)
          | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) ? 8 : 0));
-   sticks[0]          = pad->sThumbLX;
-   sticks[1]          = pad->sThumbLY;
-   sticks[2]          = pad->sThumbRX;
-   sticks[3]          = pad->sThumbRY;
-   for (i = 0; i < 4; i++)
-      v->axes[i]      = (sticks[i] == -32768) ? -32767 : sticks[i];
+   v->axes[0]         = (pad->sThumbLX == -32768) ? -32767 : pad->sThumbLX;
+   v->axes[1]         = (pad->sThumbLY == -32768) ? -32767 : pad->sThumbLY;
+   v->axes[2]         = (pad->sThumbRX == -32768) ? -32767 : pad->sThumbRX;
+   v->axes[3]         = (pad->sThumbRY == -32768) ? -32767 : pad->sThumbRY;
    /* a trigger, 0 to 255, as 0 to 32767 */
    v->axes[4]         = (int16_t)(pad->bLeftTrigger  * 32767 / 255);
    v->axes[5]         = (int16_t)(pad->bRightTrigger * 32767 / 255);
@@ -325,14 +319,6 @@ static void *xinput_joypad_init(void *data)
    /* Zero out the states. */
    for (i = 0; i < 4; ++i)
    {
-      g_xinput_states[i].xstate.dwPacketNumber        = 0;
-      g_xinput_states[i].xstate.Gamepad.wButtons      = 0;
-      g_xinput_states[i].xstate.Gamepad.bLeftTrigger  = 0;
-      g_xinput_states[i].xstate.Gamepad.bRightTrigger = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbLX      = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbLY      = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbRX      = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbRY      = 0;
       memset(&g_xinput_states[i].view, 0, sizeof(g_xinput_states[i].view));
       g_xinput_states[i].connected                    =
          !(g_XInputGetStateEx(i, &dummy_state) == ERROR_DEVICE_NOT_CONNECTED);
@@ -415,14 +401,6 @@ static void xinput_joypad_destroy(void)
 
    for (i = 0; i < 4; ++i)
    {
-      g_xinput_states[i].xstate.dwPacketNumber = 0;
-      g_xinput_states[i].xstate.Gamepad.wButtons = 0;
-      g_xinput_states[i].xstate.Gamepad.bLeftTrigger = 0;
-      g_xinput_states[i].xstate.Gamepad.bRightTrigger = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbLX = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbLY = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbRX = 0;
-      g_xinput_states[i].xstate.Gamepad.sThumbRY = 0;
       memset(&g_xinput_states[i].view, 0, sizeof(g_xinput_states[i].view));
       g_xinput_states[i].connected = false;
    }
@@ -537,36 +515,15 @@ static void xinput_joypad_poll(void)
 #endif
 
       state          = &g_xinput_states[i];
-      /* Read into a temporary: XInputGetStateEx() writing directly
-       * into the cached state would leave it indeterminate if the
-       * call fails partway. */
       status         = g_XInputGetStateEx(i, &tmp_xstate);
       success        = status == ERROR_SUCCESS;
       new_connected  = status != ERROR_DEVICE_NOT_CONNECTED;
 
       if (success)
-         state->xstate = tmp_xstate;
+         xinput_joypad_make_view(&state->view, &tmp_xstate.Gamepad);
       else
-      {
-         /* The pad is still considered connected for any status
-          * other than ERROR_DEVICE_NOT_CONNECTED (access denied,
-          * busy, transient failures during device arbitration),
-          * so the cached state would otherwise keep reporting
-          * whatever was held at the time of the last good read -
-          * including the Gamepad.wButtons D-pad bits, which
-          * xinput_joypad_button() consumes with no staleness
-          * check. Treat an unreadable pad as having nothing
-          * pressed. */
-         state->xstate.dwPacketNumber        = 0;
-         state->xstate.Gamepad.wButtons      = 0;
-         state->xstate.Gamepad.bLeftTrigger  = 0;
-         state->xstate.Gamepad.bRightTrigger = 0;
-         state->xstate.Gamepad.sThumbLX      = 0;
-         state->xstate.Gamepad.sThumbLY      = 0;
-         state->xstate.Gamepad.sThumbRX      = 0;
-         state->xstate.Gamepad.sThumbRY      = 0;
-      }
-      xinput_joypad_make_view(state);
+         /* A transient error leaves the pad connected but unreadable. */
+         memset(&state->view, 0, sizeof(state->view));
 
       if (new_connected != state->connected)
       {

@@ -1,7 +1,7 @@
 /* The XInput-only joypad driver (UWP, Xbox, builds without
  * DirectInput), held to what the snapshot bridge assumes of a driver
  * it serves (see bridge_view.h). The driver source is included for its
- * state table: each pad's XINPUT_STATE is filled here by hand and made
+ * state table: each pad's XINPUT_GAMEPAD is filled here by hand and made
  * its view as the poll makes it, and the view held to what XInput's
  * state says. XInput itself is not called, so it runs under Wine with
  * no controller. */
@@ -18,7 +18,8 @@ int main(void)
    for (n = 0; n < 4000; n++)
    {
       unsigned port            = n % 4;
-      XINPUT_GAMEPAD *pad      = &g_xinput_states[port].xstate.Gamepad;
+      XINPUT_GAMEPAD test_gamepad;
+      XINPUT_GAMEPAD *pad      = &test_gamepad;
       unsigned r               = bv_rand() % 8;
 
       g_xinput_states[port].connected = true;
@@ -31,7 +32,7 @@ int main(void)
       pad->sThumbRX            = (SHORT)bv_rand();
       pad->sThumbRY            = (SHORT)bv_rand();
       /* as the poll makes it */
-      xinput_joypad_make_view(&g_xinput_states[port]);
+      xinput_joypad_make_view(&g_xinput_states[port].view, pad);
       for (i = 0; i < g_xinput_num_buttons; i++)
          if (     (xinput_joypad.button(port, (uint16_t)i) != 0)
                != ((pad->wButtons & button_index_to_bitmap_code[i]) != 0))

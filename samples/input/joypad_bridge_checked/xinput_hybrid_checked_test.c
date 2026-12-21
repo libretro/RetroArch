@@ -157,7 +157,8 @@ int main(void)
 
       if (port < 2)
       {
-         XINPUT_GAMEPAD *pad = &g_xinput_states[port].xstate.Gamepad;
+         XINPUT_GAMEPAD test_gamepad;
+         XINPUT_GAMEPAD *pad = &test_gamepad;
          g_xinput_states[port].connected = true;
          pad->wButtons      = (WORD)bv_rand();
          pad->bLeftTrigger  = (BYTE)bv_rand();
@@ -166,7 +167,7 @@ int main(void)
          pad->sThumbLY      = (SHORT)bv_rand_axis();
          pad->sThumbRX      = (SHORT)bv_rand_axis();
          pad->sThumbRY      = (SHORT)bv_rand_axis();
-         xinput_joypad_make_view(&g_xinput_states[port]);
+         xinput_joypad_make_view(&g_xinput_states[port].view, pad);
          for (i = 0; i < g_xinput_num_buttons; i++)
             if (     (xinput_joypad.button(port, (uint16_t)i) != 0)
                   != ((pad->wButtons & button_index_to_bitmap_code[i]) != 0))
