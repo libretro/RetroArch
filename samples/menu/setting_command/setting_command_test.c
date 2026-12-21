@@ -2319,6 +2319,42 @@ static void lane_media_statusbar_settings(void)
    settings->uints.media_player_statusbars = saved;
 }
 
+/* Numeric options share only identical, unchecked bindings. */
+static void lane_numeric_dropdown(void)
+{
+   file_list_t list = {0};
+   menu_file_list_cbs_t *first, *selected, *last;
+   unsigned i;
+   for (i = 0; i < 6; i++)
+      if (!menu_entries_append_numeric(&list, "value", "1",
+               MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM, i, i, i == 2))
+         break;
+
+   CHECK(list.size == 6, "append numeric options");
+   if (list.size == 6)
+   {
+      first    = (menu_file_list_cbs_t*)list.list[0].actiondata;
+      selected = (menu_file_list_cbs_t*)list.list[2].actiondata;
+      last     = (menu_file_list_cbs_t*)list.list[5].actiondata;
+      CHECK(first && first == list.list[1].actiondata,
+            "matching options share callbacks");
+      CHECK(selected && selected != first && selected != last,
+            "checked option has private callbacks");
+      if (selected)
+         selected->checked = true;
+      CHECK(first && last && !first->checked && !last->checked,
+            "checkmark stays on the selected option");
+      CHECK(last && last == list.list[3].actiondata && last->shared_dropdown,
+            "sharing resumes after the checked option");
+      file_list_free_actiondata(&list, 4);
+      file_list_free_actiondata(&list, 3);
+      if (last && last->shared_dropdown)
+         CHECK(last->data.dropdown_refs == 1 && last->action_ok,
+               "last reference survives out-of-order release");
+   }
+   file_list_deinitialize(&list);
+}
+
 static void lane_setting_meter(void)
 {
    menu_entry_t entry = {0};
@@ -2555,6 +2591,7 @@ int main(int argc, char *argv[])
    retroarch_menu_running();
    CHECK(inits > 0, "fixture: the counting init never ran");
 
+   lane_numeric_dropdown();
    lane_setting_meter();
    lane_settings_search();
    if (argc > 1 && !strcmp(argv[1], "--settings-search"))

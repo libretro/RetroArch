@@ -21582,9 +21582,9 @@ static bool menu_displaylist_ctl_internal(
                                        file_list_set_strings(info->list, 0);
                                  }
 
-                                 if (menu_entries_append(info->list, label, val_d_row,
-                                          MENU_ENUM_LABEL_NO_ITEMS, setting_type, val,
-                                          is_uint && !special ? val : 0, NULL))
+                                 if (menu_entries_append_numeric(info->list, label, val_d_row,
+                                          setting_type, val, is_uint && !special ? val : 0,
+                                          val == orig_value))
                                  {
                                     if (val == orig_value)
                                        checked = count;
@@ -21627,6 +21627,8 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  char val_s[NAME_MAX_LENGTH];
                                  char *row;
+                                 bool selected = checked == UINT_MAX
+                                       && fabs(i - orig_value) < half_step;
                                  float next;
 
                                  if (has_repr)
@@ -21654,10 +21656,10 @@ static bool menu_displaylist_ctl_internal(
                                  else
                                     row = menu_displaylist_lend_float(val_s, i);
 
-                                 if (menu_entries_append(info->list, row, val_d_row,
-                                          MENU_ENUM_LABEL_NO_ITEMS, setting_type, 0, 0, NULL))
+                                 if (menu_entries_append_numeric(info->list, row, val_d_row,
+                                          setting_type, 0, 0, selected))
                                  {
-                                    if (checked == UINT_MAX && fabs(i - orig_value) < half_step)
+                                    if (selected)
                                        checked = count;
                                     count++;
                                  }

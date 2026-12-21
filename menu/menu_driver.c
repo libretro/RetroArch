@@ -476,6 +476,7 @@ static menu_file_list_cbs_t *menu_cbs_alloc(void)
       /* Pool blocks retain their previous contents. */
       if (cbs)
       {
+         cbs->shared_dropdown = false;
          cbs->file_unit = 0;
          cbs->file_stem_len = 0;
          cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
@@ -1024,7 +1025,12 @@ void menu_entries_cbs_free(void *actiondata)
    if (!cbs)
       return;
 
-   if (!cbs->file_unit && cbs->data.search)
+   if (cbs->shared_dropdown)
+   {
+      if (--cbs->data.dropdown_refs)
+         return;
+   }
+   else if (!cbs->file_unit && cbs->data.search)
       free(cbs->data.search);
    cbs->data.search = NULL;
 
@@ -3114,7 +3120,7 @@ static struct
    uint8_t state;
 } menu_cbs_last;
 
-static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
+static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
       const file_list_t *list, menu_file_list_cbs_t *cbs,
       const char *label, unsigned type, size_t idx)
 {
@@ -3130,6 +3136,13 @@ static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
              && (   !list->list[idx - 1].label
                  || strcmp(list->list[idx - 1].label, label))))
       return false;
+   menu_cbs_last.idx = idx;
+   return true;
+}
+
+static void menu_cbs_copy_binding(menu_file_list_cbs_t *cbs)
+{
+   const menu_file_list_cbs_t *b = &menu_cbs_last.bound;
    cbs->action_iterate       = b->action_iterate;
    cbs->action_deferred_push = b->action_deferred_push;
    cbs->action_select        = b->action_select;
@@ -3150,8 +3163,6 @@ static bool menu_cbs_reuse(const menu_ctx_driver_t *menu_driver_ctx,
    cbs->sublabel_enum        = b->sublabel_enum;
    cbs->title_enum           = b->title_enum;
    cbs->title_variant        = b->title_variant;
-   menu_cbs_last.idx         = idx;
-   return true;
 }
 
 static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
@@ -3188,14 +3199,15 @@ static enum menu_cbs_parent menu_cbs_parent_type(const char *label, size_t len)
    return MENU_CBS_PARENT_OTHER;
 }
 
-static void menu_cbs_init(
+/* Return true if the row took a reference to the previous binding. */
+static bool menu_cbs_init(
       struct menu_state *menu_st,
       const menu_ctx_driver_t *menu_driver_ctx,
       file_list_t *list,
       menu_file_list_cbs_t *cbs,
       const char *path,
       const char *label,
-      unsigned type, size_t idx)
+      unsigned type, size_t idx, bool share_dropdown)
 {
    size_t menu_lbl_len;
    enum menu_cbs_parent parent;
@@ -3218,8 +3230,23 @@ static void menu_cbs_init(
    same_parent = label && menu_lbl
          && menu_cbs_last.state == MENU_CBS_CACHE_READY
          && !strcmp(menu_cbs_last.menu_lbl, menu_lbl);
-   if (same_parent && menu_cbs_reuse(menu_driver_ctx, list, cbs, label, type, idx))
-      return;
+   if (same_parent && menu_cbs_match(menu_driver_ctx, list, cbs, label, type, idx))
+   {
+      if (share_dropdown)
+      {
+         menu_file_list_cbs_t *prev = (menu_file_list_cbs_t*)
+               list->list[idx - 1].actiondata;
+         if (prev && prev->shared_dropdown)
+         {
+            prev->data.dropdown_refs++;
+            list->list[idx].actiondata = prev;
+            mempool_free(&menu_cbs_pool, cbs);
+            return true;
+         }
+      }
+      menu_cbs_copy_binding(cbs);
+      return false;
+   }
 
    /* A cache hit already filled every action. Clear recycled pool
     * entries only on a miss, including rows without a menu label. */
@@ -3241,7 +3268,7 @@ static void menu_cbs_init(
    cbs->action_get_value           = NULL;
 
    if (!label || !menu_lbl)
-      return;
+      return false;
 
    /* Keep the parent snapshot across rows, but do not expose the old
     * actions while binding a new row. */
@@ -3353,6 +3380,7 @@ static void menu_cbs_init(
       menu_driver_ctx->bind_init(cbs, path, label, type, idx);
 
    menu_cbs_remember(menu_driver_ctx, list, cbs, type, idx);
+   return false;
 }
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -11508,7 +11536,15 @@ static bool menu_entries_append_internal(
       unsigned type,
       size_t directory_ptr,
       size_t entry_idx,
-      rarch_setting_t *setting);
+      rarch_setting_t *setting, bool share_dropdown);
+
+bool menu_entries_append_numeric(file_list_t *list,
+      const char *path, const char *label, unsigned type,
+      size_t directory_ptr, size_t entry_idx, bool selected)
+{
+   return menu_entries_append_internal(list, path, NULL, label,
+         MENU_ENUM_LABEL_NO_ITEMS, type, directory_ptr, entry_idx, NULL, !selected);
+}
 
 bool menu_entries_append(
       file_list_t *list,
@@ -11521,21 +11557,21 @@ bool menu_entries_append(
       rarch_setting_t *setting)
 {
    return menu_entries_append_internal(list, path, NULL, label, enum_idx,
-         type, directory_ptr, entry_idx, setting);
+         type, directory_ptr, entry_idx, setting, false);
 }
 
 unsigned menu_entries_append_action(file_list_t *list,
       enum msg_hash_enums value, const char *label, enum msg_hash_enums id)
 {
    return menu_entries_append_internal(list, msg_hash_to_str(value), NULL,
-         label, id, MENU_SETTING_ACTION, 0, 0, NULL);
+         label, id, MENU_SETTING_ACTION, 0, 0, NULL, false);
 }
 
 unsigned menu_entries_append_info(file_list_t *list, const char *path,
       enum msg_hash_enums id, size_t entry_idx)
 {
    return menu_entries_append_internal(list, path, NULL, "", id,
-         MENU_SETTINGS_CORE_INFO_NONE, 0, entry_idx, NULL);
+         MENU_SETTINGS_CORE_INFO_NONE, 0, entry_idx, NULL, false);
 }
 
 /* Keep the option ID separate from its row. Skipped options and failed
@@ -11545,7 +11581,7 @@ unsigned menu_entries_append_dropdown(file_list_t *list,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected)
 {
    if (!menu_entries_append_internal(list, path, NULL, label,
-            id, type, directory_ptr, entry_idx, NULL))
+            id, type, directory_ptr, entry_idx, NULL, false))
       return 0;
 
    if (selected)
@@ -11571,7 +11607,7 @@ bool menu_entries_append_owned(
       rarch_setting_t *setting)
 {
    return menu_entries_append_internal(list, path, path, label, enum_idx,
-         type, directory_ptr, entry_idx, setting);
+         type, directory_ptr, entry_idx, setting, false);
 }
 
 static bool menu_entries_append_internal(
@@ -11583,7 +11619,7 @@ static bool menu_entries_append_internal(
       unsigned type,
       size_t directory_ptr,
       size_t entry_idx,
-      rarch_setting_t *setting)
+      rarch_setting_t *setting, bool share_dropdown)
 {
    menu_ctx_list_t list_info;
    size_t idx;
@@ -11676,9 +11712,17 @@ static bool menu_entries_append_internal(
    }
 
    list->list[idx].actiondata      = cbs;
-   menu_cbs_init(menu_st,
-         menu_st->driver_ctx,
-         list, cbs, path, label, type, idx);
+   if (menu_cbs_init(menu_st, menu_st->driver_ctx,
+            list, cbs, path, label, type, idx, share_dropdown))
+      return true;
+
+   /* Numeric rows keep their value in the list entry. Only the
+    * selected row needs a private checkmark after the build. */
+   if (share_dropdown && !cbs->file_unit && !cbs->data.search && !cbs->checked)
+   {
+      cbs->shared_dropdown = true;
+      cbs->data.dropdown_refs = 1;
+   }
 
    return true;
 }
@@ -11739,7 +11783,7 @@ void menu_entries_prepend(file_list_t *list,
 
    menu_cbs_init(menu_st,
          menu_st->driver_ctx,
-         list, cbs, path, label, type, idx);
+         list, cbs, path, label, type, idx, false);
 }
 
 void menu_entries_flush_stack(const char *needle, unsigned final_type)

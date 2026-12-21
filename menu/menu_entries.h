@@ -200,6 +200,7 @@ typedef struct menu_file_list_cbs
    {
       menu_search_terms_t *search;
       uint32_t file_value;
+      size_t dropdown_refs; /* shared, unchecked numeric rows only */
    } data;
    enum msg_hash_enums enum_idx;
    /* When the generic sublabel handler is bound from the data map,
@@ -208,7 +209,8 @@ typedef struct menu_file_list_cbs
    /* When the generic title handler is bound from the data map,
     * these carry the title enum and formatting variant. */
    enum msg_hash_enums title_enum;
-   unsigned title_variant : 8;
+   unsigned title_variant : 7;
+   unsigned shared_dropdown : 1;
    unsigned checked : 1;
    unsigned action_ok_full_path : 1;
    unsigned file_unit : 4; /* 0 = stack/ordinary, 1 = date, 2..8 = B..EiB */
@@ -238,6 +240,12 @@ void menu_entries_prepend(file_list_t *list,
       const char *path, const char *label,
       enum msg_hash_enums enum_idx,
       unsigned type, size_t directory_ptr, size_t entry_idx);
+
+/* Numeric dropdowns only. Pass selected for any row that will be
+ * checked. Other rows may share callbacks and must not mutate them. */
+bool menu_entries_append_numeric(file_list_t *list,
+      const char *path, const char *label, unsigned type,
+      size_t directory_ptr, size_t entry_idx, bool selected);
 
 bool menu_entries_append(file_list_t *list,
       const char *path, const char *label,
