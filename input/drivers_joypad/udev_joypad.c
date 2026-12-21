@@ -40,6 +40,7 @@
 
 #include <retro_inline.h>
 #include <retro_atomic.h>
+#include <compat/intrinsics.h>
 #include <compat/strl.h>
 #include <string/stdstring.h>
 
@@ -1690,7 +1691,7 @@ static void udev_joypad_hotplug(void)
 
 static void udev_joypad_poll(void)
 {
-   unsigned p;
+   uint32_t active;
    static unsigned led_tick;
    /* Pads whose event node is read this poll */
    uint32_t ready = udev_pads_active;
@@ -1699,10 +1700,12 @@ static void udev_joypad_poll(void)
 
    /* lights a driver adds just after a pad's input nodes */
    if (!(++led_tick & 63))
-      for (p = 0; p < MAX_USERS; p++)
-         if (     (udev_pads_active & (1u << p))
-               && !udev_pads[p].led_count && udev_pads[p].led_tries < 4)
+      for (active = udev_pads_active; active; active &= active - 1)
+      {
+         unsigned p = (unsigned)compat_ctz(active);
+         if (!udev_pads[p].led_count && udev_pads[p].led_tries < 4)
             udev_led_attach(p);
+      }
 
 #if defined(__linux__)
    if (udev_joypad_ep >= 0)
@@ -1721,8 +1724,6 @@ static void udev_joypad_poll(void)
       }
       if (hotplug || (udev_joypad_mon && !udev_joypad_mon_watched))
          udev_joypad_hotplug();
-      /* A slot the hotplug emptied is not read */
-      ready &= udev_pads_active;
    }
    else
 #endif
@@ -1732,15 +1733,14 @@ static void udev_joypad_poll(void)
       ready = udev_pads_active;
    }
 
-   for (p = 0; p < MAX_USERS; p++)
+   /* Hotplug may have replaced the set of active pads. */
+   for (active = udev_pads_active; active; active &= active - 1)
    {
       int i;
       ssize_t _len;
       struct input_event events[32];
+      unsigned p = (unsigned)compat_ctz(active);
       struct udev_joypad *pad = &udev_pads[p];
-
-      if (!(udev_pads_active & (1u << p)))
-         continue;
 
       while (     (ready & (1u << p))
                && (_len = read(pad->fd, events, sizeof(events))) > 0)
