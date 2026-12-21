@@ -337,7 +337,9 @@ static bool task_queue_msg_format(char *buf, const char *title,
    char *out = buf;
    char *end = buf + TASK_PROGRESS_MSG_SIZE - 1;
    bool percent = progress >= 0 && progress <= 100;
-   size_t len = strlen(title);
+   const char *nul = (const char*)memchr(title, 0,
+         TASK_PROGRESS_MSG_SIZE - 1);
+   size_t room;
 
    if (failed)
    {
@@ -347,30 +349,35 @@ static bool task_queue_msg_format(char *buf, const char *title,
    else if (percent)
    {
       if (progress == 100)
-         *out++ = '1';
-      if (progress >= 10)
-         *out++ = (char)('0' + progress / 10 % 10);
-      *out++ = (char)('0' + progress % 10);
-      *out++ = '%';
-      *out++ = ':';
-      *out++ = ' ';
+      {
+         memcpy(out, "100%: ", 6);
+         out += 6;
+      }
+      else
+      {
+         if (progress >= 10)
+            *out++ = (char)('0' + progress / 10);
+         *out++ = (char)('0' + progress % 10);
+         memcpy(out, "%: ", 3);
+         out += 3;
+      }
    }
-   if (len > (size_t)(end - out))
-      len = (size_t)(end - out);
+   room = (size_t)(end - out);
+   if (!nul || (size_t)(nul - title) >= room)
+   {
+      memcpy(out, title, room);
+      *end = '\0';
+   }
    else if (failed || percent)
+      memcpy(out, title, (size_t)(nul - title) + 1);
+   else
    {
-      memcpy(out, title, len + 1);
-      return percent;
+      size_t len = (size_t)(nul - title);
+      size_t dots = room - len < 3 ? room - len : 3;
+      memcpy(out, title, len);
+      memcpy(out + len, "...", dots);
+      out[len + dots] = '\0';
    }
-   memcpy(out, title, len);
-   out += len;
-   if (!failed && !percent)
-   {
-      unsigned i;
-      for (i = 0; i < 3 && out < end; i++)
-         *out++ = '.';
-   }
-   *out = '\0';
    return percent;
 }
 
