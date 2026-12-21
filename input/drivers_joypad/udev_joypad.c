@@ -154,6 +154,7 @@ struct udev_joypad
    int32_t touch_min[2];
    int32_t touch_span[2];
    uint8_t touch_slot;
+   bool touch_watched;
 };
 
 struct joypad_udev_entry
@@ -173,10 +174,21 @@ static uint32_t udev_pads_active;
 /* Active pads the event set could not take */
 static uint32_t udev_pads_unwatched;
 #if defined(__linux__)
-/* The pads' event nodes and the monitor, which is entry MAX_USERS: a
- * poll reads only the pads with something to read */
+/* Main nodes use the slot index, the monitor uses MAX_USERS,
+ * and touch nodes follow the monitor in slot order. */
+#define UDEV_TOUCH_BASE (MAX_USERS + 1)
+#define UDEV_EPOLL_CAPACITY (UDEV_TOUCH_BASE + MAX_USERS)
 static int udev_joypad_ep = -1;
 static bool udev_joypad_mon_watched;
+
+static bool udev_joypad_watch(int fd, unsigned tag)
+{
+   struct epoll_event event;
+   event.events   = EPOLLIN;
+   event.data.u64 = 0;
+   event.data.u32 = tag;
+   return epoll_ctl(udev_joypad_ep, EPOLL_CTL_ADD, fd, &event) == 0;
+}
 #endif
 
 static void udev_pad_set_fd(unsigned p, int fd)
@@ -185,16 +197,8 @@ static void udev_pad_set_fd(unsigned p, int fd)
    if (fd >= 0)
    {
 #if defined(__linux__)
-      if (udev_joypad_ep >= 0)
-      {
-         struct epoll_event event;
-         event.events   = EPOLLIN;
-         event.data.u64 = 0;
-         event.data.u32 = p;
-         /* Unwatched, it is read every poll */
-         if (epoll_ctl(udev_joypad_ep, EPOLL_CTL_ADD, fd, &event) < 0)
-            udev_pads_unwatched |= (1u << p);
-      }
+      if (udev_joypad_ep >= 0 && !udev_joypad_watch(fd, p))
+         udev_pads_unwatched |= (1u << p);
 #endif
       udev_pads_active |=  (1u << p);
    }
@@ -1058,6 +1062,15 @@ static void udev_touch_event(struct udev_joypad *pad,
    }
 }
 
+static void udev_touch_set_fd(unsigned p, int fd)
+{
+   udev_pads[p].touch_fd = fd;
+#if defined(__linux__)
+   udev_pads[p].touch_watched = udev_joypad_ep >= 0
+         && udev_joypad_watch(fd, UDEV_TOUCH_BASE + p);
+#endif
+}
+
 static void udev_open_touch_node(struct udev_joypad *pad, const char *path,
       dev_t device, unsigned p)
 {
@@ -1078,7 +1091,7 @@ static void udev_open_touch_node(struct udev_joypad *pad, const char *path,
       pad->touch_min[a]  = info.minimum;
       pad->touch_span[a] = info.maximum - info.minimum;
    }
-   pad->touch_fd          = fd;
+   udev_touch_set_fd(p, fd);
    pad->touch_device      = device;
    pad->touch_slot        = 0;
    pad->view.touch_down   = 0;
@@ -1091,6 +1104,7 @@ static void udev_close_touch_node(struct udev_joypad *pad)
    if (pad->touch_fd >= 0)
       close(pad->touch_fd);
    pad->touch_fd        = -1;
+   pad->touch_watched   = false;
    pad->touch_device    = 0;
    pad->view.touchpad   = false;
    pad->view.touch_down = 0;
@@ -1695,6 +1709,7 @@ static void udev_joypad_poll(void)
    static unsigned led_tick;
    /* Pads whose event node is read this poll */
    uint32_t ready = udev_pads_active;
+   uint32_t touch_ready = ~0u;
 
    udev_rumble_poll();
 
@@ -1712,18 +1727,26 @@ static void udev_joypad_poll(void)
    {
       int i, n;
       bool hotplug = false;
-      struct epoll_event events[MAX_USERS + 1];
+      struct epoll_event events[UDEV_EPOLL_CAPACITY];
       ready = udev_pads_unwatched;
-      n     = epoll_wait(udev_joypad_ep, events, MAX_USERS + 1, 0);
+      n     = epoll_wait(udev_joypad_ep, events, UDEV_EPOLL_CAPACITY, 0);
+      if (n >= 0)
+         touch_ready = 0;
       for (i = 0; i < n; i++)
       {
          if (events[i].data.u32 < MAX_USERS)
             ready  |= 1u << events[i].data.u32;
-         else
+         else if (events[i].data.u32 == MAX_USERS)
             hotplug = true;
+         else
+            touch_ready |= 1u << (events[i].data.u32 - UDEV_TOUCH_BASE);
       }
       if (hotplug || (udev_joypad_mon && !udev_joypad_mon_watched))
+      {
          udev_joypad_hotplug();
+         /* A touch node opened after the wait may already have events. */
+         touch_ready = ~0u;
+      }
    }
    else
 #endif
@@ -1783,7 +1806,7 @@ static void udev_joypad_poll(void)
       if (pad->pressure)
          udev_pressure_read(pad);
 
-      if (pad->touch_fd >= 0)
+      if (pad->touch_fd >= 0 && (!pad->touch_watched || (touch_ready & (1u << p))))
       {
          ssize_t tlen;
          while ((tlen = read(pad->touch_fd, events, sizeof(events))) > 0)
@@ -1862,15 +1885,9 @@ static void *udev_joypad_init(void *data)
    }
 
 #if defined(__linux__)
-   if ((udev_joypad_ep = epoll_create(MAX_USERS + 1)) >= 0 && udev_joypad_mon)
-   {
-      struct epoll_event event;
-      event.events            = EPOLLIN;
-      event.data.u64          = 0;
-      event.data.u32          = MAX_USERS;
-      udev_joypad_mon_watched = epoll_ctl(udev_joypad_ep, EPOLL_CTL_ADD,
-            udev_monitor_get_fd(udev_joypad_mon), &event) == 0;
-   }
+   if ((udev_joypad_ep = epoll_create(UDEV_EPOLL_CAPACITY)) >= 0 && udev_joypad_mon)
+      udev_joypad_mon_watched = udev_joypad_watch(
+            udev_monitor_get_fd(udev_joypad_mon), MAX_USERS);
 #endif
 
    if (!(enumerate = udev_enumerate_new(udev_joypad_fd)))

@@ -13,6 +13,7 @@
  *
  * - an idle poll with four pads is one epoll_wait, no read, no poll();
  * - an event on one pad reads that pad alone;
+ * - touch events wake their own node without waking the main pad;
  * - a pad unplugged is out of the set, even with its node still open
  *   elsewhere, and is not read;
  * - a hotplug is noticed through the set. */
@@ -130,6 +131,43 @@ static void send_event(int p)
       abort();
 }
 
+static void test_touch_poll(void)
+{
+   int touch[2];
+   struct input_event press;
+   struct udev_joypad *pad = &udev_pads[3];
+
+   if (pipe2(touch, O_NONBLOCK))
+      abort();
+   udev_touch_set_fd(3, touch[0]);
+   frame();
+   CHECK(waits == 1 && !total_reads(), "an idle touchpad needs no read");
+
+   memset(&press, 0, sizeof(press));
+   press.type  = EV_KEY;
+   press.code  = BTN_LEFT;
+   press.value = 1;
+   if (write(touch[1], &press, sizeof(press)) != (ssize_t)sizeof(press))
+      abort();
+   frame();
+   CHECK(reads[MAX_USERS] == 2 && total_reads() == 2
+         && (pad->view.touch_down & INPUT_PAD_TOUCH_PRESS),
+         "a touch press reads only the touch node");
+   frame();
+   CHECK(!total_reads(), "the drained touchpad is idle again");
+
+   /* A descriptor the set cannot take is still read. */
+   udev_close_touch_node(pad);
+   close(touch[1]);
+   touch[0] = open("/dev/null", O_RDONLY | O_NONBLOCK);
+   if (touch[0] < 0)
+      abort();
+   udev_touch_set_fd(3, touch[0]);
+   frame();
+   CHECK(total_reads() == 1, "an unwatched touchpad is polled directly");
+   udev_close_touch_node(pad);
+}
+
 int main(void)
 {
    struct epoll_event event;
@@ -168,6 +206,8 @@ int main(void)
    frame();
    CHECK(reads[2] == 2 && total_reads() == 2,
          "an event on one pad reads that pad alone (%d reads)", total_reads());
+
+   test_touch_poll();
 
    /* the node stays open elsewhere, as the rumble writer's copy keeps it */
    kept = dup(pad_pipe[1][0]);
