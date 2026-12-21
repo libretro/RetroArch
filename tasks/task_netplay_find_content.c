@@ -89,7 +89,6 @@ struct netplay_crc_scan_data
     * CRC ("" when there is none to match), the playlist being read
     * and the next one */
    struct string_list find_names;
-   char **find_name_paths;
    char *find_crc_path;
    playlist_parse_t *find_parse;
    size_t find_playlist;
@@ -167,10 +166,10 @@ static void netplay_find_entry(struct netplay_crc_scan_data *data,
    else
       strlcpy(buf, path_basename(entry->path), sizeof(buf));
    for (i = 0; i < data->find_names.size; i++)
-      if (     !data->find_name_paths[i]
+      if (     !data->find_names.elems[i].userdata
             && string_is_equal_case_insensitive(buf,
                data->find_names.elems[i].data)
-            && (data->find_name_paths[i] = strdup(entry->path)))
+            && (data->find_names.elems[i].userdata = strdup(entry->path)))
          data->find_names_found++;
 }
 
@@ -234,17 +233,9 @@ static int netplay_find_step(struct netplay_crc_scan_data *data,
 
 static void netplay_find_free(struct netplay_crc_scan_data *data)
 {
-   size_t i;
    if (data->find_parse)
       playlist_parse_abort(data->find_parse);
    data->find_parse = NULL;
-   if (data->find_name_paths)
-   {
-      for (i = 0; i < data->find_names.size; i++)
-         free(data->find_name_paths[i]);
-      free(data->find_name_paths);
-   }
-   data->find_name_paths = NULL;
    free(data->find_crc_path);
    data->find_crc_path = NULL;
    string_list_deinitialize(&data->find_names);
@@ -266,10 +257,6 @@ static bool netplay_find_begin(struct netplay_crc_scan_data *data,
             "%08lX|crc", (unsigned long)data->crc);
    else
       data->find_crc_ident[0] = '\0';
-   if (     data->find_names.size
-         && !(data->find_name_paths = (char**)calloc(data->find_names.size,
-               sizeof(*data->find_name_paths))))
-      return false;
    return true;
 }
 
@@ -367,9 +354,6 @@ static void task_netplay_crc_scan_handler(retro_task_t *task)
          goto finished;
       }
 
-      if (!string_list_initialize(&data->content_paths))
-         goto finished;
-
       {
          union string_list_elem_attr attr;
 
@@ -438,9 +422,6 @@ static void task_netplay_crc_scan_handler(retro_task_t *task)
          goto finished;
       }
 
-      if (!string_list_initialize(&data->content_paths))
-         goto finished;
-
       /* Subsystems won't have a CRC.
          Must always match by filename(s). */
       if (!netplay_find_begin(data, &content_list, false, true))
@@ -468,39 +449,36 @@ find:
       return;
    }
    task_nbio_slice_close(&b);
+   if (data->find_crc_path || (data->find_names.size &&
+            data->find_names_found == data->find_names.size))
    {
-      union string_list_elem_attr attr;
-      attr.i = 0;
-      if (data->find_crc_path)
+      size_t i;
+      bool crc_match = data->find_crc_path != NULL;
+      /* The callback takes the search slots and their owned matches. */
+      data->content_paths = data->find_names;
+      memset(&data->find_names, 0, sizeof(data->find_names));
+      for (i = 0; i < data->content_paths.size; i++)
       {
-         if (string_list_append(&data->content_paths, data->find_crc_path,
-               attr))
+         struct string_list_elem *slot = &data->content_paths.elems[i];
+         free(slot->data);
+         if (crc_match)
          {
-            RARCH_LOG("[Lobby] Playlist CRC match.\n");
-            title        = msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_NETPLAY_COMPAT_CONTENT_FOUND);
-            state->state = STATE_LOAD;
+            free(slot->userdata);
+            slot->data = data->find_crc_path;
+            data->find_crc_path = NULL;
          }
+         else
+            slot->data = (char*)slot->userdata;
+         slot->userdata = NULL;
       }
-      else if (   data->find_names.size
-               && data->find_names_found == data->find_names.size)
-      {
-         size_t i;
-         for (i = 0; i < data->find_names.size; i++)
-            if (!string_list_append(&data->content_paths,
-                  data->find_name_paths[i], attr))
-               break;
-         if (i == data->find_names.size)
-         {
-            RARCH_LOG(data->find_subsystem
-                  ? "[Lobby] Playlist subsystem match.\n"
-                  : "[Lobby] Playlist filename match.\n");
-            title        = msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_NETPLAY_COMPAT_CONTENT_FOUND);
-            state->state = data->find_subsystem
-               ? STATE_LOAD_SUBSYSTEM : STATE_LOAD;
-         }
-      }
+      if (crc_match)
+         RARCH_LOG("[Lobby] Playlist CRC match.\n");
+      else
+         RARCH_LOG(data->find_subsystem
+               ? "[Lobby] Playlist subsystem match.\n"
+               : "[Lobby] Playlist filename match.\n");
+      title = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NETPLAY_COMPAT_CONTENT_FOUND);
+      state->state = data->find_subsystem ? STATE_LOAD_SUBSYSTEM : STATE_LOAD;
    }
    netplay_find_free(data);
    if (!title)
