@@ -16153,11 +16153,11 @@ void audio_driver_load_system_sounds(void)
    const char *path_up                   = NULL;
    const char *path_down                 = NULL;
    struct string_list *list              = NULL;
-   struct string_list *list_fallback     = NULL;
-   unsigned i                            = 0;
+   size_t primary_count                  = 0;
+   size_t count, i;
 
    if (!audio_enable_menu && !audio_enable_cheevo_unlock)
-      goto end;
+      return;
 
    sounds_path[0] = basename_noext[0] ='\0';
 
@@ -16172,62 +16172,69 @@ void audio_driver_load_system_sounds(void)
          sizeof(sounds_path),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_SOUNDS);
 
-   list          = dir_list_new(sounds_path, MENU_SOUND_FORMATS, false, false, false, false);
-   list_fallback = dir_list_new(sounds_fallback_path, MENU_SOUND_FORMATS, false, false, false, false);
-
-   /* If primary list is NULL or empty, try to use fallback */
-   if ((!list || list->size == 0) && list_fallback && list_fallback->size > 0)
+   list = dir_list_new(sounds_path, MENU_SOUND_FORMATS, false, false, false, false);
+   if (list)
    {
-      if (list)
-         string_list_free(list);
-      list          = list_fallback;
-      list_fallback = NULL;
+      count = primary_count = list->size;
+      /* Append directly so the fallback names have just one owner. On
+       * failure, ignore any partial append but still free it with list. */
+      if (!string_is_equal(sounds_path, sounds_fallback_path) &&
+            dir_list_append(list, sounds_fallback_path, MENU_SOUND_FORMATS,
+               false, false, false, false))
+         count = list->size;
+   }
+   else
+   {
+      list = dir_list_new(sounds_fallback_path, MENU_SOUND_FORMATS, false, false, false, false);
+      if (!list)
+         return;
+      count = list->size;
    }
 
-   if (!list || list->size == 0)
-      goto end;
-
-   if (list_fallback && list_fallback->size > 0)
-   {
-      for (i = 0; i < list_fallback->size; i++)
-      {
-         if (list->size == 0 || !string_list_find_elem(list, list_fallback->elems[i].data))
-         {
-            union string_list_elem_attr attr = {0};
-            string_list_append(list, list_fallback->elems[i].data, attr);
-         }
-      }
-   }
-
-   for (i = 0; i < list->size; i++)
+   for (i = 0; i < count; i++)
    {
       const char *path = list->elems[i].data;
       const char *ext  = path_get_extension(path);
 
       if (audio_driver_mixer_extension_supported(ext))
       {
+         const char **slot;
          basename_noext[0] = '\0';
          fill_pathname(basename_noext, path_basename(path), "",
                sizeof(basename_noext));
 
          if (string_is_equal_noncase(basename_noext, "ok"))
-            path_ok = path;
+            slot = &path_ok;
          else if (string_is_equal_noncase(basename_noext, "cancel"))
-            path_cancel = path;
+            slot = &path_cancel;
          else if (string_is_equal_noncase(basename_noext, "notice"))
-            path_notice = path;
+            slot = &path_notice;
          else if (string_is_equal_noncase(basename_noext, "notice_back"))
-            path_notice_back = path;
+            slot = &path_notice_back;
 #if defined(HAVE_MENU)
          else if (string_is_equal_noncase(basename_noext, "bgm"))
-            path_bgm = path;
+            slot = &path_bgm;
 #endif
          else if (string_is_equal_noncase(basename_noext, "unlock"))
-            path_cheevo_unlock = path;
+            slot = &path_cheevo_unlock;
          else if (string_is_equal_noncase(basename_noext, "up"))
-            path_up = path;
+            slot = &path_up;
          else if (string_is_equal_noncase(basename_noext, "down"))
-            path_down = path;
+            slot = &path_down;
+         else
+            continue;
+
+         /* A supplemented listing keeps only the first occurrence of
+          * each fallback path, including case-only filename variants. */
+         if (primary_count && i >= primary_count)
+         {
+            struct string_list preceding = {0};
+            preceding.elems = list->elems;
+            preceding.size  = i;
+            if (string_list_find_elem(&preceding, path))
+               continue;
+         }
+         *slot = path;
       }
    }
 
@@ -16259,11 +16266,7 @@ void audio_driver_load_system_sounds(void)
          audio_driver_load_system_sound(path_down, NULL, AUDIO_MIXER_SYSTEM_SLOT_DOWN);
    }
 
-end:
-   if (list)
-      string_list_free(list);
-   if (list_fallback)
-      string_list_free(list_fallback);
+   string_list_free(list);
 }
 
 void audio_driver_mixer_play_stream(unsigned i)
