@@ -3657,20 +3657,21 @@ static void content_load_parked_run(void *ud)
    }
 }
 
-/* Copies s behind the struct at *tail; NULL or "" gives "" */
-static const char *content_load_parked_put(char **tail, const char *s)
+/* Empty fields share a literal. Only a missing content path is NULL. */
+static size_t content_load_parked_size(const char *s)
 {
-   char *r  = *tail;
-   size_t n = (s ? strlen(s) : 0) + 1;
-   if (n > 1)
-      memcpy(r, s, n);
-   else
-      *r = '\0';
-   *tail   += n;
-   return r;
+   return s && *s ? strlen(s) + 1 : 0;
 }
 
-#define CONTENT_LOAD_PARKED_LEN(s) (((s) ? strlen(s) : 0) + 1)
+static const char *content_load_parked_put(char **tail, const char *s, size_t n)
+{
+   char *r = *tail;
+   if (!n)
+      return "";
+   memcpy(r, s, n);
+   *tail += n;
+   return r;
+}
 
 /* The struct and its strings in one block; content NULL or "" for none */
 static struct content_load_parked *content_load_parked_alloc(
@@ -3679,24 +3680,24 @@ static struct content_load_parked *content_load_parked_alloc(
 {
    struct content_load_parked *d = NULL;
    char *tail                    = NULL;
-   bool has_content              = content && *content;
-   size_t len                    = sizeof(*d)
-      + CONTENT_LOAD_PARKED_LEN(core)
-      + (has_content ? strlen(content) + 1 : 0)
-      + CONTENT_LOAD_PARKED_LEN(label)
-      + CONTENT_LOAD_PARKED_LEN(db_name)
-      + CONTENT_LOAD_PARKED_LEN(crc32)
-      + CONTENT_LOAD_PARKED_LEN(ident);
+   size_t core_len     = content_load_parked_size(core);
+   size_t content_len  = content_load_parked_size(content);
+   size_t label_len    = content_load_parked_size(label);
+   size_t db_name_len  = content_load_parked_size(db_name);
+   size_t crc32_len    = content_load_parked_size(crc32);
+   size_t ident_len    = content_load_parked_size(ident);
+   size_t len = sizeof(*d) + core_len + content_len + label_len
+         + db_name_len + crc32_len + ident_len;
    if (!(d = (struct content_load_parked*)calloc(1, len)))
       return NULL;
    tail               = (char*)(d + 1);
-   d->core_path       = content_load_parked_put(&tail, core);
-   d->content_path    = has_content
-      ? content_load_parked_put(&tail, content) : NULL;
-   d->label           = content_load_parked_put(&tail, label);
-   d->db_name         = content_load_parked_put(&tail, db_name);
-   d->crc32           = content_load_parked_put(&tail, crc32);
-   d->subsystem_ident = content_load_parked_put(&tail, ident);
+   d->core_path       = content_load_parked_put(&tail, core, core_len);
+   d->content_path    = content_len
+      ? content_load_parked_put(&tail, content, content_len) : NULL;
+   d->label           = content_load_parked_put(&tail, label, label_len);
+   d->db_name         = content_load_parked_put(&tail, db_name, db_name_len);
+   d->crc32           = content_load_parked_put(&tail, crc32, crc32_len);
+   d->subsystem_ident = content_load_parked_put(&tail, ident, ident_len);
    return d;
 }
 
@@ -6115,7 +6116,7 @@ size_t content_get_subsystem_friendly_name(const char* subsystem_name, char *s, 
 void content_add_subsystem(const char* path)
 {
    content_state_t *p_content = content_state_get_ptr();
-   size_t pending_size        = PATH_MAX_LENGTH * sizeof(char);
+   size_t len;
    char *rom_buf              = NULL;
 
    if (p_content->pending_subsystem_rom_id >= RARCH_MAX_SUBSYSTEM_ROMS)
@@ -6124,17 +6125,18 @@ void content_add_subsystem(const char* path)
       return;
    }
 
-   if (!(rom_buf = (char*)malloc(pending_size)))
+   len = strlen(path);
+   if (len >= PATH_MAX_LENGTH)
+      len = PATH_MAX_LENGTH - 1;
+   if (!(rom_buf = (char*)malloc(len + 1)))
    {
       RARCH_ERR("[Subsystem] Failed to allocate memory for subsystem ROM path.\n");
       return;
    }
 
+   memcpy(rom_buf, path, len);
+   rom_buf[len] = '\0';
    p_content->pending_subsystem_roms[p_content->pending_subsystem_rom_id] = rom_buf;
-
-   strlcpy(p_content->pending_subsystem_roms[
-         p_content->pending_subsystem_rom_id],
-         path, pending_size);
    RARCH_LOG("[Subsystem] Subsystem id: %d Subsystem ident:"
          " %s Content ID: %d, Content Path: \"%s\".\n",
          p_content->pending_subsystem_id,
