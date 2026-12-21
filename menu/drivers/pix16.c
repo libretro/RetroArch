@@ -471,7 +471,7 @@ typedef struct pix16_media_view
    uintptr_t texture;
    unsigned dims;
    uint8_t flags;
-   bool active, available, missing, missing_image;
+   bool active, available, missing, missing_image, retained_picture;
    pix16_rect_t preview;
    unsigned preview_dims, aspect;
    char title[NAME_MAX_LENGTH];
@@ -12502,6 +12502,7 @@ static void pix16_media_publish(pix16_t *pix)
       else
       {
          view.available = true;
+         view.retained_picture = true;
          view.texture = pix->previous_picture.texture;
          view.dims = pix->previous_picture.dims;
          view.flags = pix->previous_picture.flags;
@@ -12837,7 +12838,7 @@ static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info,
       pix16_preview_frame(view, info, fullscreen);
       return false;
    }
-   menu_media_controls_frame(&pix->media);
+   menu_media_controls_frame(&pix->media, view->retained_picture);
    if (view->missing) menu_driver_media_startup_ready(menu_driver_media_startup_token());
    if (!display->dispctx) return true;
    if (video->current_video && video->current_video->set_viewport)

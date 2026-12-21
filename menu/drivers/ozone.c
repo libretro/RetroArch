@@ -16501,7 +16501,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    if (draw_osk || video_info->menu.msgbox)
       ozone->more_open = false;
    if (!ozone->more_open)
-      menu_media_controls_frame(&ozone->media);
+      menu_media_controls_frame(&ozone->media, ozone->thumbnails.previous_picture.texture != 0);
 
    /* Guard: bail if context was destroyed after we started */
    if (ctx_gen != ozone->context_generation)

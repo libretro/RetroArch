@@ -1085,8 +1085,13 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
    }
 }
 
-void menu_media_controls_frame(menu_media_controls_t *media)
+void menu_media_controls_frame(menu_media_controls_t *media, bool retained_picture)
 {
+   /* Keep the toolbar and zoom with the outgoing texture. The mailbox
+    * replaces pending snapshots, so the first replacement frame gets
+    * the latest layout without retaining any input callbacks. */
+   if (retained_picture && media->view.image)
+      return;
    gfx_media_controls_consume(&media->mailbox, &media->view);
 }
 

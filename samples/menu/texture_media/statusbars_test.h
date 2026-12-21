@@ -19,7 +19,7 @@ static bool media_statusbars_state(menu_media_controls_t *media, bool hidden)
     * native threaded video's snapshot on the main thread. */
    if (!native_gpu)
    {
-      menu_media_controls_frame(media);
+      menu_media_controls_frame(media, false);
       return media->view.statusbars_hidden == hidden;
    }
    return true;

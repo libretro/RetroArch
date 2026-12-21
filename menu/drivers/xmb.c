@@ -12273,7 +12273,7 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    else
       thumbnail_shadow.type                = GFX_THUMBNAIL_SHADOW_NONE;
 
-   menu_media_controls_frame(&xmb->media);
+   menu_media_controls_frame(&xmb->media, xmb->thumbnails.previous_picture.texture != 0);
 
    /* Guard: bail if context was destroyed after we started */
    if (ctx_gen != xmb->context_generation)

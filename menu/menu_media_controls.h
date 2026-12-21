@@ -115,7 +115,7 @@ bool menu_media_timeline_thumb(const gfx_media_view_t *view, int progress,
 void menu_media_controls_time(char *out, size_t size, int64_t us,
       int64_t duration_us);
 /* Render-thread snapshot only: no session queries or commands. */
-void menu_media_controls_frame(menu_media_controls_t *media);
+void menu_media_controls_frame(menu_media_controls_t *media, bool retained_picture);
 /* Return true when the driver supplied the icon in place of the label. */
 typedef bool (*menu_media_button_t)(void *driver, gfx_display_t *display,
       void *userdata, unsigned dims, const gfx_media_rect_t *button,

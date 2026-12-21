@@ -1419,7 +1419,7 @@ static void render_subtitles(struct menu_state *menu_st)
    if (!native_gpu)
    {
       test_viewer_t *viewer = (test_viewer_t*)menu_st->userdata;
-      menu_media_controls_frame(&viewer->media);
+      menu_media_controls_frame(&viewer->media, false);
       menu_media_controls_draw(&viewer->media, disp_get_ptr(), NULL,
             VIDEO_SCALE_PACK(640, 480), NULL);
    }

@@ -13143,7 +13143,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       video_st->current_video->set_viewport(
             video_st->data, video_info->dims, true, false);
 
-   menu_media_controls_frame(&mui->media);
+   menu_media_controls_frame(&mui->media, mui->previous_picture != NULL);
 
    /* Guard: bail if context was destroyed after we started */
    if (ctx_gen != mui->context_generation)

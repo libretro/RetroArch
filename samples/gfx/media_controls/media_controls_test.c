@@ -687,7 +687,7 @@ static void menu_transport(void)
    menu_media_controls_update(m, &target, 640, 480, &pointer, 1012);
    quads = captions = 0;
    drawing = true;
-   menu_media_controls_frame(m);
+   menu_media_controls_frame(m, false);
    menu_media_controls_draw(m, &test_display, NULL, VIDEO_SCALE_PACK(640,480), &font);
    drawing = false;
    /* Seven text buttons, playback time and the timeline hover time. */
@@ -696,7 +696,7 @@ static void menu_transport(void)
    menu_media_controls_cancel(m);
    CHECK(!menu_media_controls_release(m, (unsigned)x, (unsigned)y, 1013));
    drawing = true;
-   menu_media_controls_frame(m);
+   menu_media_controls_frame(m, false);
    menu_media_controls_draw(m, &test_display, NULL, VIDEO_SCALE_PACK(640,480), &font);
    drawing = false;
    CHECK(quads == old_quads);
@@ -1087,7 +1087,7 @@ static void menu_preferences(void)
    CHECK(menu_media_controls_action(m, MENU_ACTION_RIGHT, 2));
    CHECK(f.last_seek == 12000000);
    drawing = true;
-   menu_media_controls_frame(m);
+   menu_media_controls_frame(m, false);
    menu_media_controls_draw(m, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(seek_captions == 3);
@@ -1768,7 +1768,7 @@ static void audio_toolbar(bool shaders)
       memset(&font, 0, sizeof(font));
       font.size = 20.0f;
       drawing = true;
-      menu_media_controls_frame(menu);
+      menu_media_controls_frame(menu, false);
       menu_media_controls_draw(menu, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
       drawing = false;
       CHECK(audio_captions == 3);
@@ -2009,7 +2009,7 @@ static void subtitles_without_transport(void)
    gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
    before = captions;
    drawing = true;
-   menu_media_controls_frame(media);
+   menu_media_controls_frame(media, false);
    menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(!media->view.visible && captions == before + 2);
@@ -2045,7 +2045,7 @@ static void subtitles_without_transport(void)
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
    before = captions;
    drawing = true;
-   menu_media_controls_frame(media);
+   menu_media_controls_frame(media, false);
    menu_media_controls_draw(media, &test_display, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(captions == before);
@@ -2726,7 +2726,7 @@ static void picture_shaders(void)
          CHECK(media->controls.mouse_tip);
          menu_media_controls_thumbnail(media, primary, secondary, true,
                640, 480, &mouse, 5500000);
-         menu_media_controls_frame(media);
+         menu_media_controls_frame(media, false);
          CHECK(media->view.visible && media->view.mouse_tip && media->view.hover == 2);
          CHECK(menu_media_tip_label(&media->view, 2) == MENU_ENUM_LABEL_VALUE_MEDIA_MULTI_VIEW);
          mouse.pos = VIDEO_POS_PACK(0, 0);
@@ -2810,7 +2810,7 @@ static void statusbars(void)
    CHECK(!m->controls.statusbars_hidden);
    CHECK(!menu_media_controls_update(m, &target, 640, 480, NULL, 3000099));
    CHECK(menu_media_controls_update(m, &target, 640, 480, NULL, 3000100));
-   menu_media_controls_frame(m);
+   menu_media_controls_frame(m, false);
    CHECK(m->view.statusbars_hidden && !m->view.visible);
    /* Image navigation must not wake hidden bars, with or without a
     * shader toolbar target. These keys still belong to file navigation. */
@@ -2880,6 +2880,21 @@ static void statusbars(void)
    CHECK(m->controls.statusbars_hidden);
    menu_media_controls_cancel(m);
    memset(&target, 0, sizeof(target));
+   /* The old picture stays on screen across a gap in input targets. */
+   m->controls.target.user = &player;
+   m->controls.target.image = true;
+   m->controls.visible = true;
+   m->controls.layout.button_count = 4;
+   gfx_media_controls_publish(&m->controls, &m->mailbox);
+   menu_media_controls_frame(m, false);
+   gfx_media_controls_publish(NULL, &m->mailbox);
+   menu_media_controls_frame(m, true);
+   CHECK(m->view.image && m->view.visible && m->view.layout.button_count == 4);
+   m->controls.layout.button_count = 3;
+   gfx_media_controls_publish(&m->controls, &m->mailbox);
+   menu_media_controls_frame(m, false);
+   CHECK(m->view.image && m->view.layout.button_count == 3);
+   menu_media_controls_cancel(m);
    /* Movies and music use the same policy even while paused. */
    for (kind = 0; kind < 2; kind++)
    {
@@ -2897,7 +2912,7 @@ static void statusbars(void)
       CHECK(!m->controls.statusbars_hidden);
       menu_media_controls_update(m, &target, 640, 480, NULL, 103000000);
       CHECK(m->controls.statusbars_hidden && m->controls.visible);
-      menu_media_controls_frame(m);
+      menu_media_controls_frame(m, false);
       CHECK(m->view.statusbars_hidden && m->view.playback.paused);
       /* Movie/music transport navigation keeps its normal wake behavior. */
       menu_media_controls_action(m, MENU_ACTION_RIGHT, 103000001);

@@ -44,7 +44,7 @@ static void render(struct menu_state *menu_st)
       video_driver_frame(background, 320, 240, 320 * sizeof(uint32_t));
    }
    else
-      menu_media_controls_frame(&((pix16_t*)menu_st->userdata)->media);
+      menu_media_controls_frame(&((pix16_t*)menu_st->userdata)->media, false);
    if (config_get_ptr()->bools.audio_enable) audio_driver_menu_sample(false);
 }
 
