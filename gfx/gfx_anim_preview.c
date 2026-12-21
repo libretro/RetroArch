@@ -153,11 +153,18 @@ static int gfx_anim_png_probe(RFILE *fp, const uint8_t *head, size_t len)
    size = filestream_get_size(fp);
    while (size >= 12 && at <= size - 12)
    {
-      uint8_t h[8];
+      uint8_t header[8];
+      const uint8_t *h;
       uint32_t n;
-      if (filestream_seek(fp, at, RETRO_VFS_SEEK_POSITION_START) < 0
-            || filestream_read(fp, h, sizeof(h)) != sizeof(h))
-         return -1;
+      if ((uint64_t)at <= len - sizeof(header))
+         h = head + (size_t)at;
+      else
+      {
+         if (filestream_seek(fp, at, RETRO_VFS_SEEK_POSITION_START) < 0
+               || filestream_read(fp, header, sizeof(header)) != sizeof(header))
+            return -1;
+         h = header;
+      }
       n = (uint32_t)h[0] << 24 | (uint32_t)h[1] << 16
             | (uint32_t)h[2] << 8 | h[3];
       if (n > size - at - 12) return 0;
