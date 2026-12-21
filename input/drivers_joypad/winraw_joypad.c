@@ -1315,16 +1315,14 @@ static void winraw_joypad_xinput_rescan(void)
    {
       winraw_xinput_state_t st;
       winraw_joypad_joypad_data_t *pad = NULL;
-      bool there;
+      DWORD status = winraw_joypad_xi_get_state(u, &st);
 
-      memset(&st, 0, sizeof(st));
-      there = winraw_joypad_xi_get_state(u, &st) == ERROR_SUCCESS;
       for (i = 0; i < winraw_joypad_pad_count; i++)
          if (     winraw_joypad_pads[i].connected
                && winraw_joypad_pads[i].xuser == (int8_t)u)
             pad = &winraw_joypad_pads[i];
 
-      if (there && !pad)
+      if (status == ERROR_SUCCESS && !pad)
       {
          int slot = winraw_joypad_find_free_slot();
          if (slot < 0)
@@ -1345,7 +1343,7 @@ static void winraw_joypad_xinput_rescan(void)
                (unsigned)slot, 0, 0);
          winraw_joypad_out_open_xinput((unsigned)slot, (int)u);
       }
-      else if (!there && pad)
+      else if (status == ERROR_DEVICE_NOT_CONNECTED && pad)
       {
          unsigned slot = (unsigned)(pad - winraw_joypad_pads);
          RARCH_LOG("[RawInput Joypad] XInput pad %u removed from slot %u.\n",
@@ -1354,6 +1352,13 @@ static void winraw_joypad_xinput_rescan(void)
          winraw_joypad_out_close(slot);
          memset(pad, 0, sizeof(*pad));
          winraw_joypad_recount();
+      }
+      else if (pad)
+      {
+         if (status == ERROR_SUCCESS)
+            winraw_joypad_xinput_fill(pad, &st);
+         else
+            memset(&pad->view, 0, sizeof(pad->view));
       }
    }
 }
@@ -1370,12 +1375,17 @@ static void winraw_joypad_xinput_poll(void)
    {
       winraw_xinput_state_t st;
       winraw_joypad_joypad_data_t *pad = &winraw_joypad_pads[i];
+      DWORD status;
       if (!pad->connected || pad->xuser < 0)
          continue;
-      if (winraw_joypad_xi_get_state((DWORD)pad->xuser, &st) == ERROR_SUCCESS)
+      status = winraw_joypad_xi_get_state((DWORD)pad->xuser, &st);
+      if (status == ERROR_SUCCESS)
          winraw_joypad_xinput_fill(pad, &st);
-      else
+      else if (status == ERROR_DEVICE_NOT_CONNECTED)
          gone = true;
+      else
+         /* A transient read error is not a hotplug event. */
+         memset(&pad->view, 0, sizeof(pad->view));
    }
    if (gone)
       winraw_joypad_xinput_rescan();
