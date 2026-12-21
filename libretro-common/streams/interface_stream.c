@@ -959,7 +959,7 @@ void intfstream_putc(intfstream_internal_t *intf, int c)
          filestream_putc(intf->u.file, c);
          break;
       case INTFSTREAM_MEMORY:
-         memstream_putc(&intf->u.memory, c);
+         memstream_putc_internal(&intf->u.memory, c);
          break;
       case INTFSTREAM_CHD:
          break;

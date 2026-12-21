@@ -95,6 +95,15 @@ static INLINE int memstream_getc_internal(memstream_t *stream)
    return stream->buf[pos];
 }
 
+static INLINE void memstream_putc_internal(memstream_t *stream, int c)
+{
+   if (stream->ptr < stream->size)
+      stream->buf[stream->ptr++] = c;
+
+   if (stream->ptr > stream->max_ptr)
+      stream->max_ptr = stream->ptr;
+}
+
 static INLINE int64_t memstream_view_internal(memstream_t *stream, uint64_t len,
       const uint8_t **ptr)
 {

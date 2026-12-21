@@ -186,9 +186,5 @@ int memstream_getc(memstream_t *stream)
 
 void memstream_putc(memstream_t *stream, int c)
 {
-   if (stream->ptr < stream->size)
-      stream->buf[stream->ptr++] = c;
-
-   if (stream->ptr > stream->max_ptr)
-      stream->max_ptr = stream->ptr;
+   memstream_putc_internal(stream, c);
 }
