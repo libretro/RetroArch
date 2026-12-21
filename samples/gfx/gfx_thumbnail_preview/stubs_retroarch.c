@@ -564,6 +564,7 @@ bool playlist_thumbnail_match_with_filename(void *playlist)
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 rpdf_t *rpdf_open(const char *path) { (void)path; return NULL; }
 void rpdf_close(rpdf_t *pdf) { (void)pdf; }
+uint64_t rpdf_file_size(const rpdf_t *pdf) { (void)pdf; return 0; }
 unsigned rpdf_pages(const rpdf_t *pdf) { (void)pdf; return 0; }
 unsigned rpdf_chapter_step(const rpdf_t *p, unsigned page, int next)
 { (void)p; (void)next; return page; }

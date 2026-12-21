@@ -12,6 +12,7 @@ typedef struct rpdf rpdf_t;
 #if HAVE_RPDF
 rpdf_t *rpdf_open(const char *path);
 void rpdf_close(rpdf_t *pdf);
+uint64_t rpdf_file_size(const rpdf_t *pdf);
 unsigned rpdf_pages(const rpdf_t *pdf);
 unsigned rpdf_chapters(const rpdf_t *p);
 unsigned rpdf_chapter_step(const rpdf_t *p, unsigned page, int next);
@@ -25,6 +26,7 @@ uint32_t *rpdf_render_view(const rpdf_t *pdf, unsigned page, unsigned zoom,
 /* Shared image and spread controls can operate without a document. */
 #define rpdf_open(path) ((rpdf_t*)0)
 #define rpdf_close(pdf) ((void)0)
+#define rpdf_file_size(pdf) 0u
 #define rpdf_pages(pdf) 0u
 #define rpdf_chapters(pdf) 0u
 #define rpdf_chapter_step(pdf, page, next) (page)

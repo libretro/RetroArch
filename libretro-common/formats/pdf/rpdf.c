@@ -744,6 +744,11 @@ unsigned rpdf_chapter_step(const rpdf_t *p, unsigned page, int next)
    return page;
 }
 
+uint64_t rpdf_file_size(const rpdf_t *p)
+{
+   return p->size;
+}
+
 unsigned rpdf_pages(const rpdf_t *p)
 {
    return p->pages;

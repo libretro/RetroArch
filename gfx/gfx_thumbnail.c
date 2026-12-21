@@ -2383,8 +2383,6 @@ static void gfx_file_poster_load(retro_task_t *task)
    gfx_thumbnail_tag_t *tag = (gfx_thumbnail_tag_t*)task->user_data;
    gfx_file_poster_t *poster = (gfx_file_poster_t*)task->task_data;
    struct texture_image *image = &poster->image;
-   int64_t size = path_get_size(tag->path);
-   poster->bytes = size > 0 ? (uint64_t)size : 0;
 #ifdef HAVE_MENU
    if (image_texture_get_type(tag->path) == IMAGE_TYPE_PDF)
    {
@@ -2392,6 +2390,7 @@ static void gfx_file_poster_load(retro_task_t *task)
       if (pdf)
       {
          int w, h;
+         poster->bytes = rpdf_file_size(pdf);
          image->pixels = rpdf_render(pdf, 0, &w, &h);
          if (image->pixels)
          {
@@ -2432,6 +2431,11 @@ static void gfx_file_poster_load(retro_task_t *task)
       }
    }
 #endif
+   if (tag->poster_bytes && !poster->bytes)
+   {
+      int64_t size = path_get_size(tag->path);
+      poster->bytes = size > 0 ? (uint64_t)size : 0;
+   }
    if (image->pixels)
       image_texture_scale(image, 0, 192);
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
