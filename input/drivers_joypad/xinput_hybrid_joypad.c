@@ -153,7 +153,6 @@ typedef uint32_t (__stdcall *XInputGetStateEx_t)(uint32_t, XINPUT_STATE*);
 typedef uint32_t (__stdcall *XInputSetState_t)(uint32_t, XINPUT_VIBRATION*);
 /* Guide button may or may not be available */
 static bool g_xinput_guide_button_supported = false;
-static unsigned g_xinput_num_buttons        = 0;
 static XInputSetState_t g_XInputSetState;
 static XInputGetStateEx_t g_XInputGetStateEx;
 #ifdef _XBOX1
@@ -169,27 +168,6 @@ static bool xinput_active_port[4] = {0};
 
 static unsigned xinput_hotplug_index = 0;
 static unsigned xinput_poll_counter = 0;
-
-/* Buttons are provided by XInput as bits of a uint16.
- * Map from rarch button index (0..10) to a mask to
- * bitwise-& the buttons against.
- * dpad is handled separately. */
-static const uint16_t button_index_to_bitmap_code[] =  {
-   XINPUT_GAMEPAD_A,
-   XINPUT_GAMEPAD_B,
-   XINPUT_GAMEPAD_X,
-   XINPUT_GAMEPAD_Y,
-   XINPUT_GAMEPAD_LEFT_SHOULDER,
-   XINPUT_GAMEPAD_RIGHT_SHOULDER,
-   XINPUT_GAMEPAD_START,
-   XINPUT_GAMEPAD_BACK,
-   XINPUT_GAMEPAD_LEFT_THUMB,
-   XINPUT_GAMEPAD_RIGHT_THUMB
-#ifndef _XBOX
-   ,
-   XINPUT_GAMEPAD_GUIDE
-#endif
-};
 
 #ifndef __DINPUT_JOYPAD_INL_H
 #define __DINPUT_JOYPAD_INL_H
@@ -417,18 +395,19 @@ static bool load_xinput_dll(void)
 static void xinput_joypad_make_view(input_pad_view_t *v,
       const XINPUT_GAMEPAD *pad)
 {
-   unsigned i;
-   uint32_t bits = 0;
+   unsigned buttons = pad->wButtons;
+   unsigned mapped;
 
-   for (i = 0; i < g_xinput_num_buttons; i++)
-      if (pad->wButtons & button_index_to_bitmap_code[i])
-         bits |= (1u << i);
-   v->buttons.data[0] = bits;
-   v->hats            = (uint16_t)(
-           ((pad->wButtons & XINPUT_GAMEPAD_DPAD_UP)    ? 1 : 0)
-         | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)  ? 2 : 0)
-         | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_LEFT)  ? 4 : 0)
-         | ((pad->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) ? 8 : 0));
+   /* A B X Y, shoulders, Start Back L3 R3. Guide already occupies
+    * bit 10 when the extended state function is available. */
+   mapped = ((buttons & 0xf000) >> 12)
+         | ((buttons & 0x0300) >> 4) | ((buttons & 0x00f0) << 2);
+#ifndef _XBOX
+   if (g_xinput_guide_button_supported)
+      mapped |= buttons & XINPUT_GAMEPAD_GUIDE;
+#endif
+   v->buttons.data[0] = mapped;
+   v->hats            = (uint16_t)(buttons & 0x000f);
    v->axes[0]         = (pad->sThumbLX == -32768) ? -32767 : pad->sThumbLX;
    v->axes[1]         = (pad->sThumbLY == -32768) ? -32767 : pad->sThumbLY;
    v->axes[2]         = (pad->sThumbRX == -32768) ? -32767 : pad->sThumbRX;
@@ -894,9 +873,6 @@ static void *xinput_joypad_init(void *data)
 #ifdef __WINRT__
 succeeded:
 #endif
-   /* non-hat button. */
-   g_xinput_num_buttons = g_xinput_guide_button_supported ? 11 : 10;
-
 #ifdef XINPUT_RUMBLE_THREAD
    xinput_rumble_start();
 #endif
@@ -904,9 +880,6 @@ succeeded:
    return (void*)-1;
 
 error:
-   /* non-hat button. */
-   g_xinput_num_buttons = g_xinput_guide_button_supported ? 11 : 10;
-
    return NULL;
 }
 

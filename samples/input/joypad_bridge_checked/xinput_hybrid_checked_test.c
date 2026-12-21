@@ -135,12 +135,17 @@ static unsigned check_hid_paths(void)
 
 int main(void)
 {
+   static const uint16_t expected_buttons[] = {
+      XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y,
+      XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER,
+      XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_LEFT_THUMB,
+      XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_GUIDE
+   };
    static const DWORD povs[] = {
       0xFFFFFFFF, 0, 4500, 9000, 13500, 18000, 22500, 27000, 31500,
       100, 36000 };
    unsigned n, i, bad = check_hid_paths();
 
-   g_xinput_num_buttons   = 11;
    g_xinput_pad_indexes[0] = 0;
    g_xinput_pad_indexes[1] = 1;
    for (i = 2; i < MAX_USERS; i++)
@@ -167,10 +172,12 @@ int main(void)
          pad->sThumbLY      = (SHORT)bv_rand_axis();
          pad->sThumbRX      = (SHORT)bv_rand_axis();
          pad->sThumbRY      = (SHORT)bv_rand_axis();
+         g_xinput_guide_button_supported = (n & 4) != 0;
          xinput_joypad_make_view(&g_xinput_states[port].view, pad);
-         for (i = 0; i < g_xinput_num_buttons; i++)
+         for (i = 0; i < ARRAY_SIZE(expected_buttons); i++)
             if (     (xinput_joypad.button(port, (uint16_t)i) != 0)
-                  != ((pad->wButtons & button_index_to_bitmap_code[i]) != 0))
+                  != ((pad->wButtons & expected_buttons[i]) != 0
+                        && (i != 10 || g_xinput_guide_button_supported)))
                bad++;
          if (     (xinput_joypad.button(port, HAT_MAP(0, HAT_LEFT_MASK)) != 0)
                != ((pad->wButtons & XINPUT_GAMEPAD_DPAD_LEFT) != 0))
