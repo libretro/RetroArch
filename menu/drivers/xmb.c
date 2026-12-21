@@ -877,37 +877,37 @@ static INLINE bool xmb_row_contains_y(const xmb_handle_t *xmb,
        && y < (int)(centre + height * 0.5f + 0.5f);
 }
 
+/* Keep the list edge as the fallback when even the nearest neighbour
+ * is clipped. List caching and page swipes need only one boundary. */
 static void xmb_calculate_visible_range(const xmb_handle_t *xmb,
       unsigned height, size_t list_size, unsigned current,
       unsigned *first, unsigned *last)
 {
    unsigned j;
-   float base_y    = xmb->margins_screen_top;
 
-   *first          = 0;
-   *last           = (unsigned)(list_size ? list_size - 1 : 0);
-
-   if (current)
+   if (first)
    {
+      *first = 0;
       for (j = current; j-- > 0;)
       {
-         float bottom = xmb_item_y(xmb, j, current) + base_y + xmb->icon_size;
-
+         float bottom = xmb_item_y(xmb, j, current)
+               + xmb->margins_screen_top + xmb->icon_size;
          if (bottom < 0)
             break;
-
          *first = j;
       }
    }
 
-   for (j = current + 1; j < list_size; j++)
+   if (last)
    {
-      float top = xmb_item_y(xmb, j, current) + base_y;
-
-      if (top > height)
-         break;
-
-      *last = j;
+      *last = (unsigned)(list_size ? list_size - 1 : 0);
+      for (j = current + 1; j < list_size; j++)
+      {
+         float top = xmb_item_y(xmb, j, current) + xmb->margins_screen_top;
+         if (top > height)
+            break;
+         *last = j;
+      }
    }
 }
 
@@ -7847,10 +7847,6 @@ static void xmb_draw_items(
       return;
 
    end                   = list->size;
-   i                     = menu_st->entries.begin;
-
-   first                 = (unsigned)i;
-   last                  = (unsigned)(end - 1);
    xmb_calculate_visible_range(xmb, video_height, end, (unsigned)current, &first, &last);
 
    ctx.menu_st           = menu_st;
@@ -13774,21 +13770,15 @@ static void xmb_list_cache(void *data, enum menu_list_type type,
    /* Check whether to enable the horizontal animation. */
    if (xmb->allow_horizontal_animation)
    {
-      unsigned first  = 0, last = 0;
-      unsigned height = VIDEO_SCALE_H(xmb->last_dims);
+      unsigned first;
 
       /* FIXME: this shouldn't be happening at all */
       if (selection >= selection_buf->size)
          selection = selection_buf->size ? selection_buf->size - 1 : 0;
 
-      xmb->selection_ptr_old = selection;
-
-      xmb_calculate_visible_range(xmb, height, selection_buf->size,
-            (unsigned)xmb->selection_ptr_old, &first, &last);
-
-      xmb->selection_ptr_old -= first;
-      last                   -= first;
-      first                   = 0;
+      xmb_calculate_visible_range(xmb, 0, selection_buf->size,
+            (unsigned)selection, &first, NULL);
+      xmb->selection_ptr_old = selection - first;
    }
    else
       xmb->selection_ptr_old = selection;
@@ -14434,12 +14424,10 @@ static int xmb_pointer_up(void *userdata,
          {
             /* Swipe up between left and right margins:
              * move selection pointer down by 1 'page' */
-            unsigned first = 0;
-            unsigned last  = end;
-
+            unsigned last = (unsigned)end;
             if (height)
                xmb_calculate_visible_range(xmb, height, end,
-                     (unsigned)selection, &first, &last);
+                     (unsigned)selection, NULL, &last);
 
             if (last < end)
             {

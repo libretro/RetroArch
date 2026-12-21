@@ -1601,6 +1601,16 @@ static void xmb_test_selection_motion(void)
    xmb->active_item_factor = 1;
    xmb->under_item_offset = 3;
    xmb->above_subitem_offset = -1;
+   {
+      unsigned first, last;
+      xmb_calculate_visible_range(xmb, 700, 40, 10, &first, &last);
+      CHECK(first == 7 && last == 22, "visible range includes the bottom boundary");
+      xmb_calculate_visible_range(xmb, 0, 40, 10, &first, NULL);
+      xmb_calculate_visible_range(xmb, 699, 40, 10, NULL, &last);
+      CHECK(first == 7 && last == 21, "independent cache and swipe bounds");
+      xmb_calculate_visible_range(xmb, 200, 40, 10, NULL, &last);
+      CHECK(last == 39, "keep list end when the next row is clipped");
+   }
    xmb->items_active_zoom = xmb->items_active_alpha = 1;
    xmb->items_passive_zoom = xmb->items_passive_alpha = 0.5f;
    xmb->skip_thumbnail_reset = true;
