@@ -62,6 +62,13 @@ bool file_watch_supported(void);
  **/
 file_watch_t *file_watch_new(struct string_list *paths, int event_mask);
 
+/* Calls next(ctx) in order, at most count times, during setup only.
+ * Each returned NUL-terminated path must remain valid until the next
+ * call or until setup returns. */
+typedef const char *(*file_watch_next_path_t)(void *ctx);
+file_watch_t *file_watch_new_iter(size_t count, file_watch_next_path_t next,
+      void *ctx, int event_mask);
+
 /**
  * file_watch_poll:
  * @watch      : watch handle from file_watch_new.

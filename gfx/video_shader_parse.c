@@ -36,7 +36,6 @@
 #include <streams/file_stream.h>
 #include <vfs/vfs.h>
 #include <lists/dir_list.h>
-#include <lists/string_list.h>
 
 #ifdef HAVE_MENU
 #include "../menu/menu_driver.h"
@@ -2369,6 +2368,38 @@ end:
    return ret;
 }
 
+struct video_shader_watch_paths
+{
+   const char *preset;
+   const char *original;
+   const struct path_linked_list *chain;
+   const struct video_shader_pass *pass;
+};
+
+static const char *video_shader_watch_next(void *ctx)
+{
+   struct video_shader_watch_paths *paths = (struct video_shader_watch_paths*)ctx;
+   const char *path = paths->preset;
+   if (path)
+   {
+      paths->preset = NULL;
+      return path;
+   }
+   if ((path = paths->original))
+   {
+      paths->original = NULL;
+      return path;
+   }
+   while (paths->chain)
+   {
+      path = paths->chain->path;
+      paths->chain = paths->chain->next;
+      if (!string_is_empty(path))
+         return path;
+   }
+   return (paths->pass++)->source.path;
+}
+
 /**
  * video_shader_watch_preset_files:
  * @param shader
@@ -2387,38 +2418,26 @@ end:
 static void video_shader_watch_preset_files(struct video_shader *shader,
       const char *original_path, struct path_linked_list *chain)
 {
-   union string_list_elem_attr attr;
-   int event_mask                   =
-        FILE_WATCH_EVENT_MODIFIED
-      | FILE_WATCH_EVENT_WRITE_FILE_CLOSED
-      | FILE_WATCH_EVENT_FILE_MOVED
-      | FILE_WATCH_EVENT_FILE_DELETED;
-   struct string_list file_list     = {0};
-   size_t i;
+   struct video_shader_watch_paths paths;
+   int event_mask = FILE_WATCH_EVENT_MODIFIED
+         | FILE_WATCH_EVENT_WRITE_FILE_CLOSED | FILE_WATCH_EVENT_FILE_MOVED
+         | FILE_WATCH_EVENT_FILE_DELETED;
+   size_t count = 1 + (size_t)shader->passes;
 
-   attr.i = 0;
+   paths.preset   = shader->path;
+   paths.original = original_path && !string_is_equal(original_path, shader->path)
+         ? original_path : NULL;
+   paths.chain    = chain;
+   paths.pass     = shader->pass;
+   if (paths.original)
+      count++;
+   for (; chain; chain = chain->next)
+      if (!string_is_empty(chain->path))
+         count++;
 
    file_watch_free(file_change_data);
-   file_change_data = NULL;
-
-   string_list_initialize(&file_list);
-   string_list_append(&file_list, shader->path, attr);
-
-   if (original_path && !string_is_equal(original_path, shader->path))
-      string_list_append(&file_list, original_path, attr);
-
-   while (chain)
-   {
-      if (!string_is_empty(chain->path))
-         string_list_append(&file_list, chain->path, attr);
-      chain = chain->next;
-   }
-
-   for (i = 0; i < shader->passes; i++)
-      string_list_append(&file_list, shader->pass[i].source.path, attr);
-
-   file_change_data = file_watch_new(&file_list, event_mask);
-   string_list_deinitialize(&file_list);
+   file_change_data = file_watch_new_iter(count, video_shader_watch_next,
+         &paths, event_mask);
 }
 
 /**

@@ -27,7 +27,6 @@
 #include <retro_miscellaneous.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
 
 #include "../configuration.h"
 

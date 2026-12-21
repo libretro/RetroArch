@@ -245,6 +245,42 @@ static void check_limit(const char *first_path, const char *second_path)
    free(a);
 }
 
+#ifdef __linux__
+/* inotify delivers writes synchronously. Reopen the watch for each file
+ * so a pending event from an earlier edit cannot satisfy the check. */
+static void check_reference_watch(void)
+{
+   static const char *const names[] = {
+      "outer.slangp", "middle.slangp", "first.slangp", "pa.slang", "pa2.slang"
+   };
+   char path[PATH_MAX_LENGTH], outer[PATH_MAX_LENGTH];
+   size_t i;
+   if (!file_watch_supported())
+      return;
+   write_file("middle.slangp", "#reference \"first.slangp\"\n", path, sizeof(path));
+   write_file("outer.slangp", "#reference \"middle.slangp\"\n", outer, sizeof(outer));
+   config_get_ptr()->bools.video_shader_watch_files = true;
+   for (i = 0; i < ARRAY_SIZE(names); i++)
+   {
+      struct video_shader *shader = load(outer);
+      FILE *file;
+      free(shader);
+      fill_pathname_join(path, fixture, names[i], sizeof(path));
+      if ((file = fopen(path, "ab")))
+      {
+         fputc('\n', file);
+         fclose(file);
+         CHECK(video_shader_check_for_changes(), names[i]);
+      }
+      else
+         CHECK(false, names[i]);
+   }
+   config_get_ptr()->bools.video_shader_watch_files = false;
+   file_watch_free(file_change_data);
+   file_change_data = NULL;
+}
+#endif
+
 int main(int argc, char **argv)
 {
    char first[PATH_MAX_LENGTH];
@@ -303,6 +339,9 @@ int main(int argc, char **argv)
 
    check_append(first, second);
    check_limit(first, second);
+#ifdef __linux__
+   check_reference_watch();
+#endif
 
    if (failures)
    {
