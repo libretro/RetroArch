@@ -594,10 +594,19 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size,
    double scale = size / (full ? 256.0 : 128.0);
    unsigned x, y;
    for (y = first_row; y < first_row + rows; y++)
+   {
+      double py = (y + 0.5) / scale;
+      /* Leave room for edge coverage at both source resolutions. */
+      if ((icon == MENU_TILE_IMAGE && (py < 14 || py > 114))
+            || (icon == MENU_TILE_LANDSCAPE && (py < 65 || py > 181)))
+      {
+         for (x = 0; x < size; x++)
+            *pixels++ = 0x00ffffffu;
+         continue;
+      }
       for (x = 0; x < size; x++)
       {
          double px = (x + 0.5) / scale;
-         double py = (y + 0.5) / scale;
          double d;
          if (icon == MENU_TILE_PARENT)
          {
@@ -665,11 +674,15 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size,
              * both slopes to a common baseline inside the frame. */
             double dx = px - 60;
             double dy = py - 84;
-            double sun = sqrt(dx * dx + dy * dy) - 18;
             double left = fabs(px - 86) + 134 - py;
             double right = fabs(px - 152) + 106 - py;
             double hills = MAX(MIN(left, right) * 0.707107, py - 180);
-            d = MIN(sun, hills);
+            d = hills;
+            if (fabs(dx) < 19 && fabs(dy) < 19)
+            {
+               double sun = sqrt(dx * dx + dy * dy) - 18;
+               d = MIN(sun, hills);
+            }
          }
          else if (icon == MENU_TILE_CHECK)
          {
@@ -735,6 +748,7 @@ static void menu_tile_mask(uint32_t *pixels, unsigned icon, unsigned size,
          *pixels++ = 0x00ffffffu |
                ((uint32_t)(255.0f * MAX(0.0f, MIN(1.0f, 0.5f - d*scale)) + 0.5f) << 24);
       }
+   }
 }
 
 static uintptr_t menu_tile_texture(void *data, unsigned type)
