@@ -579,7 +579,9 @@ static int menu_tiles_hit(int x, int y)
        * leaving the rest of the rightmost tile available for taps. */
       if (x >= w - menu_tiles_bar_target())
          return MENU_TILES_SCROLLBAR;
-      if (x >= w - tiles.bar_width - 2*tiles.bar_margin &&
+      /* A small list margin can otherwise leave no extra grip area
+       * on a landscape display with missing DPI information. */
+      if (x >= w - MAX(h/2, tiles.bar_width + 2*tiles.bar_margin) &&
             menu_state_get_ptr()->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
       {
          int height, travel;
@@ -1047,7 +1049,14 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
    span = sqrtf(dx*dx + dy*dy);
    if (!tiles_pinch_span)
    {
-      tiles_pinch_span = span < tiles.header/2.0f ? -1 : span;
+      /* Simultaneous contacts bypass pointer down. Respect the same
+       * enlarged thumb target as a single touch, in either order. */
+      if (span < tiles.header/2.0f ||
+            menu_tiles_hit(x1*width/w, y1*height/h) == MENU_TILES_SCROLLBAR ||
+            menu_tiles_hit(x2*width/w, y2*height/h) == MENU_TILES_SCROLLBAR)
+         tiles_pinch_span = -1;
+      else
+         tiles_pinch_span = span;
       return;
    }
    if (density == MENU_TILE_DENSITY_AUTO)

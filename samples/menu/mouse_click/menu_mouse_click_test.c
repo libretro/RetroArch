@@ -1712,6 +1712,17 @@ static void lane_tiles(const char *driver, const char *fixture)
     * must cancel that drag without turning it into a density pinch. */
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    frames(3);
+   /* Both contacts arrive together, with one on the thumb's wider
+    * touch target. There is no earlier single press to own the drag. */
+   for (i = 0; i < 2; i++)
+   {
+      tiles_pair(i ? 31850 : 0, -24500, i ? 0 : 31850, -24500);
+      tiles_pair(i ? 16000 : 0, -24500, i ? 0 : 16000, -24500);
+      tiles_pair_lift();
+      CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_AUTO &&
+            !menu_tiles_scroll_position() && stack_depth() == depth,
+            "thumb margin contact %u changed the grid", i);
+   }
    touch_at(32400, -24500);
    touch_at(12000, -21500);
    CHECK(menu_tiles_scroll_position() > 0, "landscape thumb did not move");
