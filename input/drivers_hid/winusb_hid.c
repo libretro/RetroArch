@@ -273,6 +273,7 @@ typedef struct winusb_device
    bool out_busy;
    bool out_failed;     /* a write refused, said once */
    bool out_waiting;
+   uint8_t out_active;  /* Windows owns this slot while out_busy */
    uint8_t out[2][WINUSB_OUT_MAX];
    ULONG out_n[2];      /* each one's length, as it goes on WinUSB */
    sthread_t *reader;
@@ -1832,18 +1833,19 @@ static bool winusb_hidclass_in_flight(winusb_device_t *dev)
 
 static void winusb_hidclass_start_write(winusb_device_t *dev)
 {
+   unsigned slot = dev->out_active;
    if (     (dev->hidclass
-               ? winusb_hidclass_api.Write(dev->file, dev->out[0],
+               ? winusb_hidclass_api.Write(dev->file, dev->out[slot],
                   dev->out_len, NULL, &dev->out_ov)
-               : winusb_api.WritePipe(dev->usb, dev->ep_out, dev->out[0],
-                  dev->out_n[0], NULL, &dev->out_ov))
+               : winusb_api.WritePipe(dev->usb, dev->ep_out, dev->out[slot],
+                  dev->out_n[slot], NULL, &dev->out_ov))
          || GetLastError() == ERROR_IO_PENDING)
       dev->out_busy = true;
    else if (!dev->out_failed)
    {
       dev->out_failed = true;
       RARCH_DBG("%s \"%s\": output report 0x%02x refused (error %lu).\n",
-            dev->tag, dev->name, dev->out[0][0],
+            dev->tag, dev->name, dev->out[slot][0],
             (unsigned long)GetLastError());
    }
 }
@@ -1852,8 +1854,7 @@ static void winusb_hidclass_flush(winusb_device_t *dev)
 {
    if (winusb_hidclass_in_flight(dev))
       return;
-   memmove(dev->out[0], dev->out[1], dev->out_len);
-   dev->out_n[0]    = dev->out_n[1];
+   dev->out_active ^= 1;
    dev->out_waiting = false;
    winusb_hidclass_start_write(dev);
 }
@@ -1861,6 +1862,8 @@ static void winusb_hidclass_flush(winusb_device_t *dev)
 static void winusb_hidclass_write(winusb_device_t *dev,
       const uint8_t *s, size_t len)
 {
+   unsigned slot;
+
    /* longer than the device's reports only by noughts - a handler's
     * fixed-size buffer - it goes at the device's length */
    while (len > dev->out_len && !s[len - 1])
@@ -1875,19 +1878,14 @@ static void winusb_hidclass_write(winusb_device_t *dev,
       }
       return;
    }
-   if (winusb_hidclass_in_flight(dev))
-   {
-      memcpy(dev->out[1], s, len);
-      memset(dev->out[1] + len, 0, dev->out_len - len);
-      dev->out_n[1]    = (ULONG)len;
-      dev->out_waiting = true;
-      return;
-   }
-   memcpy(dev->out[0], s, len);
-   memset(dev->out[0] + len, 0, dev->out_len - len);
-   dev->out_n[0]    = (ULONG)len;
-   dev->out_waiting = false;
-   winusb_hidclass_start_write(dev);
+   dev->out_waiting = winusb_hidclass_in_flight(dev);
+   slot = dev->out_active ^ (dev->out_waiting ? 1 : 0);
+   memcpy(dev->out[slot], s, len);
+   if (dev->hidclass && len < dev->out_len)
+      memset(dev->out[slot] + len, 0, dev->out_len - len);
+   dev->out_n[slot] = (ULONG)len;
+   if (!dev->out_waiting)
+      winusb_hidclass_start_write(dev);
 }
 
 /* An Xbox pad's gamepad in Windows.Gaming.Input: looked for while it
