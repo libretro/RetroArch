@@ -10635,6 +10635,24 @@ static unsigned menu_selected_mixer_slot(void)
 }
 #endif
 
+static unsigned menu_selected_session_target(void)
+{
+   struct menu_state *menu = &menu_driver_state;
+   file_list_t *list;
+   unsigned type;
+   if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list
+         || menu_input_dialog_get_display_kb())
+      return 0;
+   list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   if (!list || menu->selection_ptr >= list->size)
+      return 0;
+   type = list->list[menu->selection_ptr].type;
+   if (type == MENU_SETTINGS_SESSION_CORE
+         || (type >= MENU_SETTINGS_SESSION_SLOT_BASE && type <= MENU_SETTINGS_SESSION_SLOT_LAST))
+      return type;
+   return 0;
+}
+
 bool menu_driver_paste_load_content(void)
 {
    char path[PATH_MAX_LENGTH];
@@ -10655,6 +10673,24 @@ bool menu_driver_paste_load_content(void)
       return true;
    }
 #endif
+   if (!viewer && menu_selected_session_target())
+   {
+      unsigned target = menu_selected_session_target();
+      char *file = frontend_clipboard_get_file();
+      /* Clipboard reads can pump native events and change the selection. */
+      if ((file || menu_driver_read_clipboard_path(path))
+            && target == menu_selected_session_target())
+      {
+         struct string_list_elem elem = {0};
+         struct string_list payload = {0};
+         elem.data = file ? file : path;
+         payload.elems = &elem;
+         payload.size = 1;
+         menu_entry_drop(menu_driver_state.selection_ptr, &payload);
+      }
+      free(file);
+      return true;
+   }
    if (!viewer && !menu_selected_load_content())
       return false;
    {

@@ -18,6 +18,7 @@
 #include <string/stdstring.h>
 
 #include "../menu_driver.h"
+#include "../menu_displaylist.h"
 #include "../menu_cbs.h"
 #include "../menu_setting.h"
 #include "../../manual_content_scan.h"
@@ -74,20 +75,45 @@ static int action_drop_content_scan(const char *path, const char *label,
    return started ? 0 : -1;
 }
 
+static bool menu_drop_is_core(const char *file)
+{
+   char extensions[32], ext[16];
+   size_t ext_len = strlcpy(ext, path_get_extension(file), sizeof(ext));
+   size_t len = frontend_driver_get_core_extension(extensions, sizeof(extensions));
+   return len && len < sizeof(extensions) && ext_len && ext_len < sizeof(ext)
+         && string_ext_list_find(extensions, len, string_to_lower(ext), ext_len);
+}
+
 static int action_drop_load_core(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
       const struct string_list *payload)
 {
-   char extensions[32], ext[16];
    const char *file = payload->elems[0].data;
-   size_t ext_len = strlcpy(ext, path_get_extension(file), sizeof(ext));
-   size_t len = frontend_driver_get_core_extension(extensions, sizeof(extensions));
-   if (payload->size != 1 || !len || len >= sizeof(extensions)
-         || !ext_len || ext_len >= sizeof(ext)
-         || !string_ext_list_find(extensions, len, string_to_lower(ext), ext_len)
+   if (payload->size != 1 || !menu_drop_is_core(file)
          || !path_is_valid(file) || path_is_directory(file))
       return -1;
    return menu_load_core_path(file);
+}
+
+static int action_drop_session(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx,
+      const struct string_list *payload)
+{
+   struct menu_state *menu = menu_state_get_ptr();
+   const char *file = payload->elems[0].data;
+   if (payload->size != 1 || strlen(file) >= PATH_MAX_LENGTH
+         || !path_is_valid(file) || path_is_directory(file)
+         || menu_drop_is_core(file) != (type == MENU_SETTINGS_SESSION_CORE))
+      return -1;
+
+   if (type == MENU_SETTINGS_SESSION_CORE)
+      menu_session_setup_set_core(file, NULL);
+   else if (!menu_session_setup_set_rom(type - MENU_SETTINGS_SESSION_SLOT_BASE, file))
+      return -1;
+
+   menu->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+   menu->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   return 0;
 }
 
 int menu_load_content_file(const char *file, const char *path,
@@ -149,6 +175,13 @@ int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,
 {
    if (!cbs)
       return -1;
+
+   if (type == MENU_SETTINGS_SESSION_CORE
+         || (type >= MENU_SETTINGS_SESSION_SLOT_BASE && type <= MENU_SETTINGS_SESSION_SLOT_LAST))
+   {
+      BIND_ACTION_DROP(cbs, action_drop_session);
+      return 0;
+   }
 
 #ifdef HAVE_AUDIOMIXER
    if (type - MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN < AUDIO_MIXER_MAX_STREAMS)
