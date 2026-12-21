@@ -240,7 +240,7 @@ static void float_to_s16_avx(int16_t *dst, const float *in, size_t count,
 
 /* Convert two vectors and pack them in sample order. */
 FLOAT_TO_S16_TARGET_AVX2
-static __m256i float_to_s16_pair(const float *in)
+static INLINE __m256i float_to_s16_pair(const float *in)
 {
    const __m256 factor   = _mm256_set1_ps((float)0x8000);
    const __m256 half     = _mm256_set1_ps(0.5f);
@@ -251,6 +251,10 @@ static __m256i float_to_s16_pair(const float *in)
 
    __m256 a = _mm256_mul_ps(_mm256_loadu_ps(in), factor);
    __m256 b = _mm256_mul_ps(_mm256_loadu_ps(in + 8), factor);
+   /* Form the bias independently of NaN masking. Either sign of
+    * half truncates to zero after an unordered lane is cleared. */
+   __m256 bias_a = _mm256_or_ps(_mm256_and_ps(a, signmask), half);
+   __m256 bias_b = _mm256_or_ps(_mm256_and_ps(b, signmask), half);
    __m256i packed;
 #if defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__
    /* Clang can fold ordered comparisons to true under fast-math. */
@@ -264,10 +268,8 @@ static __m256i float_to_s16_pair(const float *in)
    a = _mm256_and_ps(a, _mm256_cmp_ps(a, a, _CMP_ORD_Q));
    b = _mm256_and_ps(b, _mm256_cmp_ps(b, b, _CMP_ORD_Q));
 #endif
-   a = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(a, _mm256_or_ps(
-               _mm256_and_ps(a, signmask), half)), vmax), vmin);
-   b = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(b, _mm256_or_ps(
-               _mm256_and_ps(b, signmask), half)), vmax), vmin);
+   a = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(a, bias_a), vmax), vmin);
+   b = _mm256_max_ps(_mm256_min_ps(_mm256_add_ps(b, bias_b), vmax), vmin);
    /* packs works per 128-bit lane: a0-3 b0-3 a4-7 b4-7; the
     * permute restores sample order. */
    packed = _mm256_packs_epi32(_mm256_cvttps_epi32(a),
@@ -276,13 +278,17 @@ static __m256i float_to_s16_pair(const float *in)
 }
 
 FLOAT_TO_S16_TARGET_AVX2
-static size_t float_to_s16_avx2(int16_t *s, const float *in, size_t len)
+static void float_to_s16_avx2(int16_t *s, const float *in, size_t len)
 {
    size_t i;
-   for (i = 0; len - i >= 16; i += 16)
+   /* The last vector ends exactly at the span boundary. Read it
+    * before any overlapping store, including in-place narrowing. */
+   size_t last = len - 16;
+   __m256i tail = float_to_s16_pair(in + last);
+   for (i = 0; i < last; i += 16)
       _mm256_storeu_si256((__m256i*)(s + i), float_to_s16_pair(in + i));
+   _mm256_storeu_si256((__m256i*)(s + last), tail);
    FLOAT_TO_S16_ZEROUPPER();
-   return i;
 }
 
 FLOAT_TO_S16_TARGET_AVX2
@@ -566,12 +572,10 @@ AUDIO_SIMD_BASE void convert_float_to_s16(int16_t *s, const float *in, size_t le
       len -= done;
    }
 #endif
-   if (tier == 2)
+   if (tier == 2 && len >= 16)
    {
-      size_t done = float_to_s16_avx2(s, in, len);
-      s          += done;
-      in         += done;
-      len        -= done;
+      float_to_s16_avx2(s, in, len);
+      return;
    }
 #endif
    convert_float_to_s16_base(s, in, len);

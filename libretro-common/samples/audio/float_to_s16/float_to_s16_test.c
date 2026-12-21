@@ -47,6 +47,29 @@ static float from_bits(uint32_t b)
    return f;
 }
 
+/* When the last vector overlaps the preceding one, the first store
+ * must not destroy floats the final conversion still needs. Allocate
+ * exactly n floats so sanitizers also catch loads past the span. */
+static void check_in_place(const float *in, size_t n, int tier)
+{
+   size_t i;
+   float *buf = (float*)malloc(n * sizeof(*buf));
+   int16_t *out = (int16_t*)buf;
+   if (!buf)
+      abort();
+   memcpy(buf, in, n * sizeof(*buf));
+   convert_float_to_s16(out, buf, n);
+   for (i = 0; i < n; i++)
+      if (out[i] != reference(in[i]))
+      {
+         printf("in-place conversion failed at tier %d, length %u, sample %u\n",
+               tier, (unsigned)n, (unsigned)i);
+         failures++;
+         break;
+      }
+   free(buf);
+}
+
 static void check(const float *in, size_t n, size_t out_off,
       const char *what, int tier)
 {
@@ -150,6 +173,8 @@ int main(void)
       for (n = 0; n <= 100; n++)
       {
          check(in, n, 0, "length", tier);
+         if (n >= 16)
+            check_in_place(in + 128, n, tier);
          check(in + 1 + (n % 7), n, 0, "offset", tier);
       }
       /* Every output and input placement within 16 bytes, at every
