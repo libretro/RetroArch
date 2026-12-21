@@ -8069,22 +8069,11 @@ static unsigned menu_displaylist_parse_information_list(file_list_t *info_list)
             MENU_ENUM_LABEL_CORE_INFORMATION);
 
 #ifdef HAVE_CDROM
-   {
-      struct string_list *drive_list = cdrom_get_available_drives();
-
-      if (drive_list)
-      {
-         if (drive_list->size)
-         {
-            count += menu_entries_append_action(info_list,
-                  MENU_ENUM_LABEL_VALUE_DISC_INFORMATION,
-                  MENU_ENUM_LABEL_DISC_INFORMATION_STR,
-                  MENU_ENUM_LABEL_DISC_INFORMATION);
-         }
-
-         string_list_free(drive_list);
-      }
-   }
+   if (cdrom_visit_available_drives(NULL, NULL))
+      count += menu_entries_append_action(info_list,
+            MENU_ENUM_LABEL_VALUE_DISC_INFORMATION,
+            MENU_ENUM_LABEL_DISC_INFORMATION_STR,
+            MENU_ENUM_LABEL_DISC_INFORMATION);
 #endif
 
    count += menu_entries_append_action(info_list,
@@ -10473,48 +10462,53 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
 }
 
 #ifdef HAVE_CDROM
-static int menu_displaylist_parse_disc_info(file_list_t *info_list,
-      unsigned type)
+struct menu_disc_rows
 {
-   unsigned i;
-   unsigned count = 0;
-   struct string_list *list     = cdrom_get_available_drives();
-   const char *msg_drive_number = msg_hash_to_str(MSG_DRIVE_NUMBER);
+   file_list_t *list;
+   const char *format;
+   unsigned type;
+   unsigned index;
+   unsigned count;
+};
 
-   for (i = 0; list && i < list->size; i++)
-   {
-      char drive[2];
-      char drive_string[NAME_MAX_LENGTH] = {0};
-      /* snprintf() reports the length it would have written, which a
-       * long enough translation of msg_drive_number can carry past the
-       * buffer, so take the length that landed. */
-      int    _ret = snprintf(drive_string, sizeof(drive_string),
-            msg_drive_number, i + 1);
-      size_t _len = (_ret < 0 || (size_t)_ret >= sizeof(drive_string))
-            ? sizeof(drive_string) - 1
-            : (size_t)_ret;
+static void menu_append_disc_row(void *ctx, int id, const char *model)
+{
+   struct menu_disc_rows *rows = (struct menu_disc_rows*)ctx;
+   unsigned i = rows->index++;
+   char drive[2];
+   char drive_string[NAME_MAX_LENGTH] = {0};
+   /* snprintf() reports the length it would have written, which a
+    * long enough translation of msg_drive_number can carry past the
+    * buffer, so take the length that landed. */
+   int    _ret = snprintf(drive_string, sizeof(drive_string),
+         rows->format, i + 1);
+   size_t _len = (_ret < 0 || (size_t)_ret >= sizeof(drive_string))
+         ? sizeof(drive_string) - 1
+         : (size_t)_ret;
 
-      _len += strlcpy_lit(drive_string + _len, ": ",
-              sizeof(drive_string) - _len);
+   _len += strlcpy_lit(drive_string + _len, ": ",
+           sizeof(drive_string) - _len);
 
-      if (_len < sizeof(drive_string))
-         strlcpy(     drive_string + _len,
-               list->elems[i].data,
-                 sizeof(drive_string) - _len);
+   if (_len < sizeof(drive_string))
+      strlcpy(drive_string + _len, model, sizeof(drive_string) - _len);
 
-      drive[0]   = list->elems[i].attr.i;
-      drive[1]   = '\0';
+   drive[0]   = id;
+   drive[1]   = '\0';
 
-      if (menu_entries_append(info_list,
-               drive_string, drive, MSG_UNKNOWN,
-               type, 0, i, NULL))
-         count++;
-   }
+   if (menu_entries_append(rows->list,
+            drive_string, drive, MSG_UNKNOWN,
+            rows->type, 0, i, NULL))
+      rows->count++;
+}
 
-   if (list)
-      string_list_free(list);
-
-   return count;
+static int menu_displaylist_parse_disc_info(file_list_t *info_list, unsigned type)
+{
+   struct menu_disc_rows rows = {0};
+   rows.list = info_list;
+   rows.format = msg_hash_to_str(MSG_DRIVE_NUMBER);
+   rows.type = type;
+   cdrom_visit_available_drives(menu_append_disc_row, &rows);
+   return rows.count;
 }
 #endif
 

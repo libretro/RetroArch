@@ -39,7 +39,7 @@
 #include <vfs/vfs_implementation.h>
 #include <vfs/vfs_implementation_file.h>
 #include <lists/string_list.h>
-#include <lists/dir_list.h>
+#include <retro_dirent.h>
 #include <string/stdstring.h>
 #include <memalign.h>
 
@@ -2236,122 +2236,90 @@ int cdrom_close_tray(libretro_vfs_implementation_file *stream)
    return 0;
 }
 
-struct string_list* cdrom_get_available_drives(void)
+#if (defined(__linux__) && !defined(ANDROID)) || (defined(_WIN32) && !defined(_XBOX))
+static bool cdrom_drive_model(const char *path, char *model, size_t size)
 {
-   struct string_list *list = string_list_new();
-#if defined(__linux__) && !defined(ANDROID)
-   struct string_list *dir_list = dir_list_new("/dev", NULL, false, false, false, false);
-   int i;
+   bool is_cdrom = false;
+   RFILE *file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+   if (!file)
+   {
+#ifdef CDROM_DEBUG
+      printf("[CDROM] Could not open %s, please check permissions.\n", path);
+      fflush(stdout);
+#endif
+      return false;
+   }
+   cdrom_get_inquiry(filestream_get_vfs_handle(file), model, size, &is_cdrom);
+   filestream_close(file);
+   return is_cdrom;
+}
+#endif
+
+bool cdrom_visit_available_drives(cdrom_drive_visit_t visit, void *ctx)
+{
    bool found = false;
-
-   if (!dir_list)
-      return list;
-
-   for (i = 0; i < (int)dir_list->size; i++)
-   {
-      if (string_starts_with_size(dir_list->elems[i].data, "/dev/sg",
-               STRLEN_CONST("/dev/sg")))
-      {
-         char drive_string[33];
-         libretro_vfs_implementation_file *stream;
-         char drive_model[32]             = {0};
-         union string_list_elem_attr attr = {0};
-         int dev_index                    = 0;
-         RFILE *file                      = filestream_open(
-               dir_list->elems[i].data, RETRO_VFS_FILE_ACCESS_READ, 0);
-         bool is_cdrom                    = false;
-
-         found = true;
-
-         if (!file)
-         {
+#if defined(__linux__) && !defined(ANDROID)
+   struct RDIR *dir = retro_opendir_include_hidden("/dev", false);
+   char *path = NULL;
+   char model[32];
 #ifdef CDROM_DEBUG
-            printf("[CDROM] Could not open %s, please check permissions.\n", dir_list->elems[i].data);
-            fflush(stdout);
+   bool saw_sg = false;
 #endif
-            continue;
-         }
-
-         stream = filestream_get_vfs_handle(file);
-         cdrom_get_inquiry(stream, drive_model, sizeof(drive_model), &is_cdrom);
-         filestream_close(file);
-
-         if (!is_cdrom)
-            continue;
-
-         dev_index = (int)strtol(
-               dir_list->elems[i].data + STRLEN_CONST("/dev/sg"),
-               NULL, 10);
-
-         dev_index = '0' + dev_index;
-         attr.i    = dev_index;
-
-         if (*drive_model)
-            strlcpy(drive_string, drive_model, sizeof(drive_string));
-         else
-            strlcpy_lit(drive_string, "Unknown Drive", sizeof(drive_string));
-
-         string_list_append(list, drive_string, attr);
-      }
-   }
-
-   if (!found)
+   if (!dir)
+      return false;
+   if (retro_dirent_error(dir))
    {
-      char *buf   = NULL;
+      retro_closedir(dir);
+      return false;
+   }
+   while (retro_readdir(dir))
+   {
+      const char *name = retro_dirent_get_name(dir);
+      if (!name || !string_starts_with_size(name, "sg", STRLEN_CONST("sg"))
+            || retro_dirent_is_dir(dir, NULL))
+         continue;
+      if (!path)
+      {
+         if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
+            break;
+         memcpy(path, "/dev/", STRLEN_CONST("/dev/"));
+      }
+      if (strlcpy(path + STRLEN_CONST("/dev/"), name, PATH_MAX_LENGTH - STRLEN_CONST("/dev/"))
+            >= PATH_MAX_LENGTH - STRLEN_CONST("/dev/"))
+         continue;
+#ifdef CDROM_DEBUG
+      saw_sg = true;
+#endif
+      if (!cdrom_drive_model(path, model, sizeof(model)))
+         continue;
+      found = true;
+      if (!visit)
+         break;
+      visit(ctx, '0' + (int)strtol(name + 2, NULL, 10), *model ? model : "Unknown Drive");
+   }
+   free(path);
+   retro_closedir(dir);
+#ifdef CDROM_DEBUG
+   if (!saw_sg)
+   {
+      char *modules = NULL;
       int64_t len = 0;
-
-      if (filestream_read_file("/proc/modules", (void**)&buf, &len))
+      if (filestream_read_file("/proc/modules", (void**)&modules, &len))
       {
-#ifdef CDROM_DEBUG
-         bool found              = false;
-#endif
-         struct string_list mods = {0};
-
-         string_list_initialize(&mods);
-
-         if (string_split_noalloc(&mods, buf, "\n"))
-         {
-            for (i = 0; i < (int)mods.size; i++)
-            {
-               if (compat_strcasestr(mods.elems[i].data, "sg "))
-               {
-#ifdef CDROM_DEBUG
-                  found = true;
-#endif
-                  break;
-               }
-            }
-         }
-         string_list_deinitialize(&mods);
-         free(buf);
-
-#ifdef CDROM_DEBUG
-         if (found)
-         {
-            printf("[CDROM] No sg devices found but kernel module is loaded.\n");
-            fflush(stdout);
-         }
-         else
-         {
-            printf("[CDROM] No sg devices found and sg kernel module is not loaded.\n");
-            fflush(stdout);
-         }
-#endif
+         printf("[CDROM] No sg devices found and sg kernel module is %sloaded.\n",
+               compat_strcasestr(modules, "sg ") ? "" : "not ");
+         free(modules);
       }
-#ifdef CDROM_DEBUG
       else
-      {
          printf("[CDROM] No sg devices found, could not check if sg kernel module is loaded.\n");
-         fflush(stdout);
-      }
-#endif
+      fflush(stdout);
    }
-
-   string_list_free(dir_list);
+#endif
 #endif
 #if defined(_WIN32) && !defined(_XBOX)
    DWORD drive_mask = GetLogicalDrives();
    int i;
+   char model[32];
 
    for (i = 0; i < (int)(sizeof(DWORD) * 8); i++)
    {
@@ -2361,7 +2329,7 @@ struct string_list* cdrom_get_available_drives(void)
       path[0]          += i;
 
       /* this drive letter doesn't exist */
-      if (!(drive_mask & (1 << i)))
+      if (!(drive_mask & ((DWORD)1 << i)))
          continue;
 
       if (GetDriveTypeA(path) != DRIVE_CDROM)
@@ -2373,31 +2341,12 @@ struct string_list* cdrom_get_available_drives(void)
                (char)('A' + i)))
          continue;
 
+      if (cdrom_drive_model(cdrom_path, model, sizeof(model)))
       {
-         char drive_string[33];
-         libretro_vfs_implementation_file *stream;
-         bool is_cdrom                    = false;
-         char drive_model[32]             = {0};
-         union string_list_elem_attr attr = {0};
-         RFILE *file = filestream_open(cdrom_path, RETRO_VFS_FILE_ACCESS_READ, 0);
-         if (!file)
-            continue;
-
-         stream = filestream_get_vfs_handle(file);
-         cdrom_get_inquiry(stream, drive_model, sizeof(drive_model), &is_cdrom);
-         filestream_close(file);
-
-         if (!is_cdrom)
-            continue;
-
-         attr.i = path[0];
-
-         if (*drive_model)
-            strlcpy(drive_string, drive_model, sizeof(drive_string));
-         else
-            strlcpy_lit(drive_string, "Unknown Drive", sizeof(drive_string));
-
-         string_list_append(list, drive_string, attr);
+         found = true;
+         if (!visit)
+            break;
+         visit(ctx, path[0], *model ? model : "Unknown Drive");
       }
    }
 #endif
@@ -2412,8 +2361,6 @@ struct string_list* cdrom_get_available_drives(void)
          void                            *mmc        = NULL;
          bool                             is_cdrom   = false;
          char                             drive_model[32] = {0};
-         char                             drive_string[33];
-         union string_list_elem_attr      attr       = {0};
 
          /* MMC only (no /dev/rdiskN): INQUIRY works without media and
           * without the raw device, so enumeration never needs the fd. */
@@ -2431,17 +2378,28 @@ struct string_list* cdrom_get_available_drives(void)
          if (!is_cdrom)
             continue;
 
-         attr.i = '0' + idx;
-
-         if (*drive_model)
-            strlcpy(drive_string, drive_model, sizeof(drive_string));
-         else
-            strlcpy_lit(drive_string, "Unknown Drive", sizeof(drive_string));
-
-         string_list_append(list, drive_string, attr);
+         found = true;
+         if (!visit)
+            break;
+         visit(ctx, '0' + idx, *drive_model ? drive_model : "Unknown Drive");
       }
    }
 #endif
+   return found;
+}
+
+static void cdrom_append_drive(void *ctx, int drive, const char *model)
+{
+   union string_list_elem_attr attr;
+   attr.i = drive;
+   string_list_append((struct string_list*)ctx, model, attr);
+}
+
+struct string_list* cdrom_get_available_drives(void)
+{
+   struct string_list *list = string_list_new();
+   if (list)
+      cdrom_visit_available_drives(cdrom_append_drive, list);
    return list;
 }
 

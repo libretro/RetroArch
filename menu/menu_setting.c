@@ -17369,18 +17369,9 @@ static void settings_build_main_menu(
 #ifdef HAVE_CDROM
       /* TODO/FIXME - add check seeing if CDROM is inserted into tray
        */
+      if (cdrom_visit_available_drives(NULL, NULL))
       {
-         struct string_list *drive_list = cdrom_get_available_drives();
-
-         if (drive_list)
-         {
-            if (drive_list->size)
-            {
             ADD_DESC(mm_desc_4);
-            }
-
-            string_list_free(drive_list);
-         }
       }
 #endif
 

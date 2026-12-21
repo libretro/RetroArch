@@ -236,11 +236,9 @@ static UINT WINAPI mock_drive_type(LPCSTR root)
    return (root[0] == 'd' || root[0] == 'e') ? DRIVE_CDROM : DRIVE_FIXED;
 }
 #define GetLogicalDrives mock_logical_drives
-#undef GetDriveType
-#define GetDriveType mock_drive_type
+#define GetDriveTypeA mock_drive_type
 #define DeviceIoControl drive_ioctl
-#undef CreateFile
-#define CreateFile drive_open
+#define CreateFileA drive_open
 #define CloseHandle drive_close
 #define IMAGE_PATH "D:/drive.iso"
 #define BIN_A "cdrom://D:/drive-track01.bin"
@@ -618,6 +616,9 @@ static void test_enumeration(void)
    CHECK(inquiries == before_inquiry + 2);
    CHECK(toc_reads == before_toc);
    string_list_free(list);
+   CHECK(cdrom_visit_available_drives(NULL, NULL));
+   CHECK(opens == before_opens + 3 && inquiries == before_inquiry + 3);
+   CHECK(toc_reads == before_toc);
 }
 #endif
 

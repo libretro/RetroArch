@@ -129,7 +129,12 @@ int cdrom_open_tray(libretro_vfs_implementation_file *stream);
 
 int cdrom_close_tray(libretro_vfs_implementation_file *stream);
 
-/* must be freed by the caller */
+/* Model names are borrowed during visit. A NULL visitor tests availability
+ * and stops after the first drive. Returns true if any drive was found. */
+typedef void (*cdrom_drive_visit_t)(void *ctx, int drive, const char *model);
+bool cdrom_visit_available_drives(cdrom_drive_visit_t visit, void *ctx);
+
+/* The caller owns the returned list. */
 struct string_list* cdrom_get_available_drives(void);
 
 bool cdrom_is_media_inserted(libretro_vfs_implementation_file *stream);
