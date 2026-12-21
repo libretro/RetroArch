@@ -4604,6 +4604,19 @@ static bool xmb_mono_upload(struct gfx_mono_work *work,
          xmb_mono_render(work, name, len), rgba);
 }
 
+/* System art uploads finish before the next monochrome rasterization.
+ * Keep the separately owned scratch for callers without a fitting canvas. */
+static bool xmb_upload_system_art(struct gfx_mono_work *mono, gfx_surface_t **slot,
+      unsigned id, enum menu_art_style style, uint32_t **scratch)
+{
+   if (mono && MENU_ART_SIZE <= GFX_MONO_SIDE)
+   {
+      uint32_t *pixels = mono->pixels;
+      return menu_core_art_upload(slot, id, style, &pixels);
+   }
+   return menu_core_art_upload(slot, id, style, scratch);
+}
+
 /* Keep exact variants ahead of their parent system. Only match the
  * playlist part of a core label, never a partial name or a menu action. */
 static size_t xmb_core_mono_index(const char *display, unsigned platform)
@@ -4691,7 +4704,7 @@ static void xmb_bind_core_art(xmb_handle_t *xmb, const file_list_t *list)
       }
       node->core_platform = platform;
       if (platform && !GFX_SURFACE_HANDLE(xmb->core_art.icons[platform]))
-         menu_core_art_upload(&xmb->core_art.icons[platform],
+         xmb_upload_system_art(work, &xmb->core_art.icons[platform],
                platform, MENU_ART_SILVER, &scratch);
    }
    free(scratch);
@@ -4777,7 +4790,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
                "png", '.', sizeof(filename));
          if (!xmb_mono_upload(mono, &node->icon, filename,
                   filename_len, supports_rgba)
-               && (custom || !menu_core_art_upload(&node->icon,
+               && (custom || !xmb_upload_system_art(mono, &node->icon,
                      menu_playlist_icon_id(sysname), style, &scratch)))
             xmb_playlist_file(mono, &node->icon, iconpath, filename,
                   "default.png", supports_rgba);
