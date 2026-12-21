@@ -398,8 +398,8 @@ static INLINE bool init_item_file(const file_list_t *list,
        ? list->strings->shared_label : file_list_strdup(list, label);
     if ((path && !item->path) || (label && !item->label))
     {
-       file_list_strfree(list, item->path);
-       file_list_strfree(list, item->label);
+       /* At least one pointer is NULL on failure. */
+       file_list_strfree(list, item->path ? item->path : item->label);
        return false;
     }
     item->alt           = NULL;
