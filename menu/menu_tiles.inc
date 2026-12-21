@@ -880,6 +880,13 @@ int menu_browser_scrollbar_height(int track, int width, float fraction)
    return MIN(track - 1, MAX(proportional, MIN(track / 2, width * 6)));
 }
 
+int menu_browser_scrollbar_offset(int64_t position, int64_t range, int travel)
+{
+   /* Match the nearest-pixel rounding used by List and by the
+    * inverse mapping in menu_tiles_drag_thumb(). */
+   return range > 0 ? (int)((position * travel + range / 2) / range) : 0;
+}
+
 static int menu_tiles_thumb(const menu_tile_page_t *page, int *height, int *travel)
 {
    size_t last = menu_tiles_last_start(page);
@@ -889,7 +896,7 @@ static int menu_tiles_thumb(const menu_tile_page_t *page, int *height, int *trav
          (float)page->rows / (last + page->rows));
    *travel = track - *height;
    return page->header + page->bar_width +
-         (int)(pos * *travel / ((int64_t)last * page->height));
+         menu_browser_scrollbar_offset(pos, (int64_t)last * page->height, *travel);
 }
 
 static void menu_tiles_drag_thumb(int y, bool down)

@@ -32,6 +32,7 @@ typedef struct menu_tiles_theme
 } menu_tiles_theme_t;
 
 int menu_browser_scrollbar_height(int track, int width, float fraction);
+int menu_browser_scrollbar_offset(int64_t position, int64_t range, int travel);
 
 extern const menu_tiles_theme_t menu_tiles_default_theme;
 

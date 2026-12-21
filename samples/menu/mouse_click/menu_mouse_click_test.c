@@ -2498,6 +2498,23 @@ int main(int argc, char *argv[])
 
    no_metrics = argc > 2 && string_is_equal(argv[2], "--no-dpi");
 
+   /* Drag one pixel at a time through a large folder. Converting
+    * the rounded content position back to a thumb must not skip
+    * pixels or repeat the previous one. */
+   {
+      int64_t range = (int64_t)100003 * 295;
+      int travel = 731;
+      int y;
+      for (y = 0; y <= travel; y++)
+      {
+         int64_t pos = (y * range + travel / 2) / travel;
+         int thumb = menu_browser_scrollbar_offset(pos, range, travel);
+         CHECK(thumb == y, "thumb at %d after dragging to %d", thumb, y);
+         if (thumb != y)
+            break;
+      }
+   }
+
    snprintf(fixture_dir, sizeof(fixture_dir),
          "/tmp/menu_mouse_%ld", (long)getpid());
    snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
