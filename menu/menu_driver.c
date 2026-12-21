@@ -4526,8 +4526,6 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_PAUSE_LIBRETRO:
       case MENU_ENUM_LABEL_PAUSE_NONACTIVE:
       case MENU_ENUM_LABEL_PAUSE_ON_DISCONNECT:
-      case MENU_ENUM_LABEL_INPUT_ASSIGN_PORTS_ON_BUTTON_PRESS:
-      case MENU_ENUM_LABEL_INPUT_ASSIGN_PORTS_KEYBOARD:
       case MENU_ENUM_LABEL_MENU_SAVESTATE_RESUME:
          return 16;
       case MENU_ENUM_LABEL_MENU_AUTO_INSERT_DISK:
@@ -5793,10 +5791,15 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
       case MENU_ENUM_LABEL_INPUT_AUTO_GAME_FOCUS:
          return 269;
       case MENU_ENUM_LABEL_INPUT_AUTODETECT_ENABLE:
+         return 309;
       case MENU_ENUM_LABEL_INPUT_REMAP_BINDS_ENABLE:
       case MENU_ENUM_LABEL_INPUT_REMAP_SORT_BY_CONTROLLER_ENABLE:
          return 270;
+      case MENU_ENUM_LABEL_INPUT_ASSIGN_PORTS_ON_BUTTON_PRESS:
+      case MENU_ENUM_LABEL_INPUT_ASSIGN_PORTS_KEYBOARD:
+         return 310;
       case MENU_ENUM_LABEL_INPUT_ROTATION:
+         return 311;
       case MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL:
       case MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL:
          return 271;
