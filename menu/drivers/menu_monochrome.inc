@@ -5,18 +5,23 @@
 static size_t xmb_mono_find_png(const char *name, size_t len, bool paired)
 {
    size_t i, end, bucket;
+   unsigned tag, mask;
    if (!len || len >= ARRAY_SIZE(xmb_mono_png_offsets) / 4)
       return ARRAY_SIZE(xmb_mono_icons);
-   /* Split equal lengths by the low bits of the middle byte. */
-   bucket = 4 * len + (name[len / 2] & 3);
+   /* Split equal lengths using the middle byte and both ends. */
+   tag = (unsigned)(*name ^ name[len-1]);
+   bucket = 4 * len + ((name[len / 2] ^ tag) & 3);
+   /* The tag is only a filter. Always verify the full basename. */
+   tag = (tag << 11) & XMB_MONO_PNG_TAG_MASK;
+   mask = XMB_MONO_PNG_TAG_MASK | (paired ? 0x8000u : 0);
+   tag |= paired ? 0x8000u : 0;
    end = xmb_mono_png_offsets[bucket + 1];
    for (i = xmb_mono_png_offsets[bucket]; i < end; i++)
    {
       unsigned entry = xmb_mono_png_ids[i];
-      unsigned index = entry & 0x7fff;
-      const char *key = xmb_mono_name(index);
-      if (*key == *name && (!paired || (entry & 0x8000))
-            && !memcmp(name, key, len))
+      unsigned index = entry & (0x7fff ^ XMB_MONO_PNG_TAG_MASK);
+      if ((entry & mask) == tag
+            && !memcmp(name, xmb_mono_name(index), len))
          return index;
    }
    return ARRAY_SIZE(xmb_mono_icons);

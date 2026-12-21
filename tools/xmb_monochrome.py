@@ -3608,13 +3608,18 @@ static INLINE const char *PREFIX_name(size_t i)
         if any(not name.startswith("~core-") for name, _, _ in index[len(png):]):
             raise ValueError("Expected PNGs followed by core symbols")
         buckets = [[] for _ in range(4 * (max(len(base) for base, _ in png) + 1))]
+        # Use spare index bits for a quick rejection before reading names.
+        # Release those bits as the table grows, keeping bit 15 for pairing.
+        tag_mask = 0x7800 & ~((1 << (len(png) - 1).bit_length()) - 1)
+        print("\n#define XMB_MONO_PNG_TAG_MASK 0x%04xu" % tag_mask, file=out)
         for base, i in png:
             if not base or base.startswith("~"):
                 raise ValueError("Invalid Monochrome PNG basename: " + base)
             length = len(base)
-            bucket = 4 * length + (ord(base[length // 2]) & 3)
+            bucket = 4 * length + ((ord(base[length // 2]) ^ ord(base[0]) ^ ord(base[-1])) & 3)
             paired = base + "-content.png" in names
-            buckets[bucket].append(i | (0x8000 if paired else 0))
+            tag = ((ord(base[0]) ^ ord(base[-1])) << 11) & tag_mask
+            buckets[bucket].append(i | tag | (0x8000 if paired else 0))
         offsets, ids = [0], []
         for bucket in buckets:
             ids.extend(bucket)
