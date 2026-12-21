@@ -1080,6 +1080,49 @@ static bool dx_pack(struct dx_emit *e, struct dx_packer *pk, unsigned n, unsigne
    return true;
 }
 
+/* Where a stage's interface registers are when they are placed by
+ * location (opts->dx_link_by_location): a varying in the register its
+ * location is, and each system value in a register of its own above
+ * them, so that two stages agree on every register whatever each of
+ * them declares and reads. */
+#define DX_LINK_VARYINGS 20u
+#define DX_LINK_POSITION 20u
+#define DX_LINK_CLIP     21u   /* and 22 */
+#define DX_LINK_CULL     23u   /* and 24 */
+#define DX_LINK_RTINDEX  25u
+#define DX_LINK_SGV      26u   /* a pixel stage's own: front face, sample index */
+
+/* The place of an interface element: packed as fxc packs, or, placed by
+ * location, the register its location (a varying's) or its system value
+ * says.  loc is RSLC_UNSET for a system value; which is 0 or 1 for the
+ * second register of clip or cull distances. */
+static bool dx_place_io(struct dx_emit *e, struct dx_packer *pk, uint32_t loc, uint8_t sv,
+      uint32_t which, unsigned n, unsigned rows, uint8_t group, uint32_t *reg, uint8_t *comp)
+{
+   if (!e->c->opts->dx_link_by_location)
+      return dx_pack(e, pk, n, rows, group, reg, comp);
+   *comp = 0;
+   if (loc != RSLC_UNSET)
+   {
+      if (loc + rows > DX_LINK_VARYINGS)
+         return dx_fail(e, "a varying past location 19, with registers by location", 0);
+      *reg = loc;
+   }
+   else switch (sv)
+   {
+      case DX_SV_POSITION: *reg = DX_LINK_POSITION; break;
+      case DX_SV_CLIP:     *reg = DX_LINK_CLIP + which; break;
+      case DX_SV_CULL:     *reg = DX_LINK_CULL + which; break;
+      case DX_SV_RTINDEX:  *reg = DX_LINK_RTINDEX; break;
+      default:
+         /* a system-generated value: no stage before this one writes it */
+         if (pk->nreg < DX_LINK_SGV)
+            pk->nreg = DX_LINK_SGV;
+         return dx_pack(e, pk, n, rows, group, reg, comp);
+   }
+   return true;
+}
+
 /* One signature element. */
 static struct dx_sig *dx_sig_add(struct dx_emit *e, bool in, const char *name, uint32_t index,
       uint32_t reg, uint8_t comp, uint8_t sv, uint8_t ct, unsigned n, uint8_t interp)
@@ -1160,7 +1203,7 @@ static bool dx_in_var(struct dx_emit *e, struct dx_packer *pk, bool pack, uint32
       comp = 0;
       pk->nreg += rows;
    }
-   else if (!dx_pack(e, pk, n, rows, interp, &reg, &comp))
+   else if (!dx_place_io(e, pk, loc, DX_SV_NONE, 0, n, rows, interp, &reg, &comp))
       return false;
    *home = dx_place_of(DXO_INPUT, reg);
    home->comp = comp;
@@ -1221,7 +1264,7 @@ static bool dx_gs_inputs(struct dx_emit *e)
             unsigned w = dx_width(f->type);
             if (dx_slots(f->type) != 1)
                return dx_fail(e, "an in block member of more than one location", v->line);
-            if (!dx_pack(e, &pk, w, 1, dx_interp(v, f->interp, f->quals, f->type), &reg, &comp)
+            if (!dx_place_io(e, &pk, loc + k, DX_SV_NONE, 0, w, 1, dx_interp(v, f->interp, f->quals, f->type), &reg, &comp)
                   || !dx_sig_add(e, true, dx_texcoord, loc + k, reg, comp, DX_SV_NONE,
                      dx_ct_of(f->type), w, 0))
                return false;
@@ -1237,7 +1280,7 @@ static bool dx_gs_inputs(struct dx_emit *e)
          unsigned w = dx_width(et);
          if (et->kind == RSLC_TY_STRUCT)
             return dx_fail(e, "a struct geometry stage input", v->line);
-         if (!dx_pack(e, &pk, w, rows, dx_interp(v, v->interp, v->quals, et), &reg, &comp))
+         if (!dx_place_io(e, &pk, loc, DX_SV_NONE, 0, w, rows, dx_interp(v, v->interp, v->quals, et), &reg, &comp))
             return false;
          for (k = 0; k < rows; k++)
          {
@@ -1272,7 +1315,7 @@ static bool dx_gs_inputs(struct dx_emit *e)
          bool clip = !strcmp(nm, "gl_ClipDistance"), cull = !strcmp(nm, "gl_CullDistance");
          if (!strcmp(nm, "gl_Position"))
          {
-            if (!dx_pack(e, &pk, 4, 1, DX_GROUP_ALONE, &reg, &comp)
+            if (!dx_place_io(e, &pk, RSLC_UNSET, DX_SV_POSITION, 0, 4, 1, DX_GROUP_ALONE, &reg, &comp)
                   || !dx_sig_add(e, true, "SV_Position", 0, reg, 0, DX_SV_POSITION, DX_CT_FLOAT,
                      4, 0))
                return false;
@@ -1288,7 +1331,7 @@ static bool dx_gs_inputs(struct dx_emit *e)
             continue;
          if (n > 4)
             return dx_fail(e, "more than four clip or cull distances", v->line);
-         if (!dx_pack(e, &pk, n, 1, DX_GROUP_ALONE, &reg, &comp)
+         if (!dx_place_io(e, &pk, RSLC_UNSET, clip ? DX_SV_CLIP : DX_SV_CULL, 0, n, 1, DX_GROUP_ALONE, &reg, &comp)
                || !dx_sig_add(e, true, clip ? "SV_ClipDistance" : "SV_CullDistance", 0, reg, 0,
                   clip ? DX_SV_CLIP : DX_SV_CULL, DX_CT_FLOAT, n, 0))
             return false;
@@ -1422,7 +1465,7 @@ static bool dx_interface(struct dx_emit *e)
                && v->builtin == RSLC_BI_FRAGCOORD)
             break;
       }
-      if (!dx_pack(e, &pk, 4, 1, DX_GROUP_ALONE, &reg, &comp)
+      if (!dx_place_io(e, &pk, RSLC_UNSET, DX_SV_POSITION, 0, 4, 1, DX_GROUP_ALONE, &reg, &comp)
             || !dx_sig_add(e, true, "SV_Position", 0, reg, 0, DX_SV_POSITION, DX_CT_FLOAT, 4,
                DX_INTERP_NOPERSPECTIVE))
          return false;
@@ -1431,7 +1474,7 @@ static bool dx_interface(struct dx_emit *e)
          e->vars[i].home     = dx_place_of(DXO_INPUT, reg);
          e->vars[i].has_home = true;
       }
-      if (!dx_pack(e, &pk, 1, 1, DX_GROUP_ALONE, &reg, &comp)
+      if (!dx_place_io(e, &pk, RSLC_UNSET, DX_SV_RTINDEX, 0, 1, 1, DX_GROUP_ALONE, &reg, &comp)
             || !dx_sig_add(e, true, "SV_RenderTargetArrayIndex", 0, reg, 0, DX_SV_RTINDEX,
                DX_CT_UINT, 1, DX_INTERP_CONSTANT))
          return false;
@@ -1473,7 +1516,7 @@ static bool dx_interface(struct dx_emit *e)
          reg  = pk.nreg++;
          comp = 0;
       }
-      else if (!dx_pack(e, &pk, n, 1, group, &reg, &comp))
+      else if (!dx_place_io(e, &pk, RSLC_UNSET, sv, 0, n, 1, group, &reg, &comp))
          return false;
       dv->home = dx_place_of(DXO_INPUT, reg);
       dv->home.comp = comp;
@@ -1505,7 +1548,7 @@ static bool dx_interface(struct dx_emit *e)
             unsigned w = dx_width(f->type);
             if (dx_slots(f->type) != 1)
                return dx_fail(e, "an out block member of more than one location", v->line);
-            if (!dx_pack(e, &pk, w, 1, dx_interp(v, f->interp, f->quals, f->type), &reg, &comp))
+            if (!dx_place_io(e, &pk, loc + k, DX_SV_NONE, 0, w, 1, dx_interp(v, f->interp, f->quals, f->type), &reg, &comp))
                return false;
             h.reg += k;
             if (!dx_out_add(e, dx_texcoord, loc + k, reg, comp, DX_SV_NONE, f->type, w, h, 0))
@@ -1530,8 +1573,8 @@ static bool dx_interface(struct dx_emit *e)
          }
          continue;
       }
-      if (!dx_pack(e, &pk, dx_width(v->type), n, dx_interp(v, v->interp, v->quals, v->type),
-               &reg, &comp))
+      if (!dx_place_io(e, &pk, loc, DX_SV_NONE, 0, dx_width(v->type), n,
+               dx_interp(v, v->interp, v->quals, v->type), &reg, &comp))
          return false;
       for (k = 0; k < n; k++)
       {
@@ -1560,7 +1603,7 @@ static bool dx_interface(struct dx_emit *e)
          case RSLC_BI_POSITION:
             dv->home = dx_place_of(DXO_TEMP, dx_temp(e, 1));
             dv->has_home = true;
-            if (!dx_pack(e, &pk, 4, 1, DX_GROUP_ALONE, &reg, &comp)
+            if (!dx_place_io(e, &pk, RSLC_UNSET, DX_SV_POSITION, 0, 4, 1, DX_GROUP_ALONE, &reg, &comp)
                   || !dx_out_add(e, "SV_Position", 0, reg, 0, DX_SV_POSITION, v->type, 4,
                      dv->home, 0))
                return false;
@@ -1599,7 +1642,8 @@ static bool dx_interface(struct dx_emit *e)
                   uint32_t part = n - first > 4 ? 4 : n - first;
                   struct dx_place h = dv->home;
                   h.reg += first;
-                  if (!dx_pack(e, &pk, part, 1, DX_GROUP_ALONE, &reg, &comp)
+                  if (!dx_place_io(e, &pk, RSLC_UNSET, v->builtin == RSLC_BI_CLIPDISTANCE ? DX_SV_CLIP : DX_SV_CULL,
+                           first / 4, part, 1, DX_GROUP_ALONE, &reg, &comp)
                         || !dx_out_add(e, v->builtin == RSLC_BI_CLIPDISTANCE ? "SV_ClipDistance"
                            : "SV_CullDistance", first / 4, reg, 0, v->builtin == RSLC_BI_CLIPDISTANCE
                            ? DX_SV_CLIP : DX_SV_CULL, v->type->elem, part, h, (uint8_t)part))
@@ -1610,7 +1654,7 @@ static bool dx_interface(struct dx_emit *e)
          case RSLC_BI_LAYER:
             dv->home = dx_place_of(DXO_TEMP, dx_temp(e, 1));
             dv->has_home = true;
-            if (!dx_pack(e, &pk, 1, 1, DX_GROUP_ALONE, &reg, &comp)
+            if (!dx_place_io(e, &pk, RSLC_UNSET, DX_SV_RTINDEX, 0, 1, 1, DX_GROUP_ALONE, &reg, &comp)
                   || !dx_out_add(e, "SV_RenderTargetArrayIndex", 0, reg, 0, DX_SV_RTINDEX,
                      rslc_type_basic(e->c, RSLC_TY_SCALAR, RSLC_BASE_UINT, 1, 1), 1, dv->home, 0))
                return false;

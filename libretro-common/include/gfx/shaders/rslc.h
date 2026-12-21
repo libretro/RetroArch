@@ -381,6 +381,17 @@ struct rslc_opts
    /* RSLC_EXTENDED, GLSL: early fragment tests as conservative depth's
     * depth_unchanged, for a context without image load / store */
    bool early_z_depth_unchanged;
+   /* RSLC_EXTENDED, Direct3D bytecode: the registers of a stage's
+    * interface by location, not packed in the order of declaration.  A
+    * varying is in the register its location is (below 20), and the
+    * position, the clip and cull distances and the layer are each in a
+    * register of their own above them.  Direct3D joins two stages
+    * register to register, so stages that do not declare the same
+    * varyings in the same order - a vertex program writing sixteen, a
+    * fragment program reading two of them - only meet when both are
+    * compiled with this.  Without it the registers are those the HLSL
+    * printer's stage structs get from fxc. */
+   bool dx_link_by_location;
 };
 
 #define RSLC_ARENA_CHUNK        (64u * 1024u)

@@ -1627,6 +1627,113 @@ int main(int argc, char **argv)
          CHECK(strstr(err, "shader model 4.1") != NULL);
          CHECK(!compile(fs_dx_more, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));
          CHECK(strstr(err, "shader model 4.1") != NULL);
+
+         /* Registers by location: a vertex stage writing three varyings
+          * (declared 15, 0, 3), its position and five clip distances, and
+          * a fragment stage that reads one of the varyings, its position
+          * and its facing, meet register for register */
+         {
+            static const char vs_link[] =
+               "#version 450\n"
+               "layout(location = 0) in vec4 pos;\n"
+               "layout(location = 15) out vec4 v15;\n"
+               "layout(location = 0) out vec2 v0;\n"
+               "layout(location = 3) flat out ivec3 v3;\n"
+               "void main()\n"
+               "{\n"
+               "   gl_Position = pos;\n"
+               "   v15 = pos; v0 = pos.xy; v3 = ivec3(pos.xyz);\n"
+               "   gl_ClipDistance[0] = pos.x; gl_ClipDistance[1] = pos.y; gl_ClipDistance[2] = pos.z;\n"
+               "   gl_ClipDistance[3] = pos.w; gl_ClipDistance[4] = pos.x;\n"
+               "}\n";
+            static const char fs_link[] =
+               "#version 450\n"
+               "layout(location = 3) flat in ivec3 v3;\n"
+               "layout(location = 0) out vec4 col;\n"
+               "void main()\n"
+               "{\n"
+               "   col = vec4(v3, 1.0) + gl_FragCoord + (gl_FrontFacing ? 1.0 : 0.0);\n"
+               "}\n";
+            unsigned pass;
+            for (pass = 0; pass < 2; pass++)
+            {
+               unsigned found = 0;
+               cur_stage = pass ? RSLC_STAGE_FRAGMENT : RSLC_STAGE_VERTEX;
+               memset(&r, 0, sizeof(r));
+               memset(&o, 0, sizeof(o));
+               o.dst     = RSLC_DST_DXBC;
+               o.version = 50;
+               o.err     = err;
+               o.err_cap = sizeof(err);
+               o.dx_link_by_location = true;
+               err[0]    = 0;
+               CHECK(rslc_compile(pass ? fs_link : vs_link, strlen(pass ? fs_link : vs_link), cur_stage, &o, &r));
+               if (err[0])
+                  fprintf(stderr, "link %u: %s\n", pass, err);
+               if (r.blob)
+               {
+                  const uint8_t *b  = (const uint8_t*)r.spirv;
+                  /* the vertex stage's outputs, the fragment stage's inputs */
+                  const uint32_t *sg = r.spirv + r.spirv[pass ? 8 : 9] / 4 + 2;
+                  uint32_t ne = sg[0], q;
+                  for (q = 0; q < ne; q++)
+                  {
+                     const uint32_t *el = sg + 2 + q * 6;
+                     const char *nm = (const char*)sg + el[0];
+                     uint32_t reg = el[4];
+                     if (!strcmp(nm, "TEXCOORD"))
+                     {
+                        CHECK(reg == el[1]);
+                        found++;
+                     }
+                     else if (!strcmp(nm, "SV_Position"))
+                     {
+                        CHECK(reg == 20);
+                        found += 16;
+                     }
+                     else if (!strcmp(nm, "SV_ClipDistance"))
+                     {
+                        CHECK(reg == 21 + el[1]);
+                        found += 64;
+                     }
+                     else if (!strcmp(nm, "SV_IsFrontFace"))
+                     {
+                        CHECK(reg >= 26);
+                        found += 256;
+                     }
+                  }
+                  CHECK(found == (pass ? 1u + 16u + 256u : 3u + 16u + 128u));
+                  (void)b;
+                  {
+                     FILE *f = fopen(pass ? "obj/link_fs.dxbc" : "obj/link_vs.dxbc", "wb");
+                     if (f)
+                     {
+                        fwrite(r.spirv, 4, r.spirv_len, f);
+                        fclose(f);
+                     }
+                  }
+               }
+               rslc_result_free(&r, &o);
+            }
+            /* a varying past the registers kept for them is refused */
+            {
+               static const char vs_far[] =
+                  "#version 450\n"
+                  "layout(location = 20) out vec4 far;\n"
+                  "void main() { gl_Position = vec4(0.0); far = vec4(1.0); }\n";
+               cur_stage = RSLC_STAGE_VERTEX;
+               memset(&r, 0, sizeof(r));
+               memset(&o, 0, sizeof(o));
+               o.dst     = RSLC_DST_DXBC;
+               o.version = 50;
+               o.err     = err;
+               o.err_cap = sizeof(err);
+               o.dx_link_by_location = true;
+               err[0]    = 0;
+               CHECK(!rslc_compile(vs_far, strlen(vs_far), cur_stage, &o, &r));
+               CHECK(strstr(err, "past location 19") != NULL);
+            }
+         }
          cur_stage = RSLC_STAGE_COMPUTE;
          CHECK(!compile(cs_decode, RSLC_DST_DXBC, 40, &o, &r, err, sizeof(err)));
          CHECK(strstr(err, "shader model 5") != NULL);
