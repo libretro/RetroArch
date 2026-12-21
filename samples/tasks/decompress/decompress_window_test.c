@@ -725,6 +725,8 @@ static void extract_cb(retro_task_t *task, void *task_data,
 
    if (dec)
    {
+      CHECK(!strcmp(dec->source_file, fixture_src),
+            "callback received a changed source path");
       free(dec->source_file);
       free(dec);
    }
@@ -740,6 +742,7 @@ static unsigned run_extract(retro_time_t step, const char *subdir,
 {
    unsigned checks = 0;
    void *task;
+   char source[128];
 
    clock_step = step;
    /* A fresh window period: the window's state outlives a run. */
@@ -752,11 +755,12 @@ static unsigned run_extract(retro_time_t step, const char *subdir,
 
    task_queue_init(false, NULL);
 
+   strlcpy(source, fixture_src, sizeof(source));
    if (opt_in)
-      task = task_push_decompress_skip_unchanged(fixture_src, FIXTURE_OUT,
+      task = task_push_decompress_skip_unchanged(source, FIXTURE_OUT,
             NULL, subdir, NULL, extract_cb, NULL, NULL, true);
    else
-      task = task_push_decompress(fixture_src, FIXTURE_OUT, NULL,
+      task = task_push_decompress(source, FIXTURE_OUT, NULL,
             subdir, NULL, extract_cb, NULL, NULL, true);
    if (!task)
    {
@@ -764,6 +768,9 @@ static unsigned run_extract(retro_time_t step, const char *subdir,
       return 0;
    }
 
+   /* The caller can reuse its path as soon as the push returns. */
+   source[0] = 0;
+   CHECK(task_check_decompress(fixture_src), "queued source path was lost");
    while (!done && checks < max_checks)
    {
       if (cancel_after && checks == cancel_after)
