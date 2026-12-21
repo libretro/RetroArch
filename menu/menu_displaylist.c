@@ -12877,7 +12877,11 @@ unsigned menu_displaylist_build_list(
                   MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS_STR,
                   MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS);
 
-            for (p = 0; p < max_users && p < MAX_USERS; p++)
+            if (max_users > MAX_USERS)
+               max_users = MAX_USERS;
+            if (max_users >= 4)
+               file_list_set_strings(list, max_users * 32);
+            for (p = 0; p < max_users; p++)
             {
                char val_s[NAME_MAX_LENGTH];
                snprintf(val_s, sizeof(val_s), format, p + 1);
@@ -20731,6 +20735,8 @@ static bool menu_displaylist_ctl_internal(
                val = atoi(info->path);
                temp_val = msg_hash_to_str(
                      (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + (val-1)));
+               /* Keep the per-player setting names together across rebuilds. */
+               file_list_set_strings(info->list, 1024);
                /* Controllers, carrying N */
                if (val >= 1 && val <= MAX_USERS)
                   menu_entries_append(info->list,
