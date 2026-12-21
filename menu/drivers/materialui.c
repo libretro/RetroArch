@@ -15674,11 +15674,11 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
       case MENU_ENVIRON_DROP_THUMBNAIL:
          return materialui_drop_playlist_image(mui, (const struct menu_file_drop*)data);
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
-#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+#ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
 #endif
          materialui_hide_fullscreen_thumbnails(mui, false);
-#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+#ifdef HAVE_NETWORKING
          if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
          {
             if (!gfx_thumbnail_request_http_movie((const char*)data, mui->browser_thumbnail))

@@ -3577,7 +3577,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
          {
             if (gpu)
             {
-#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+#ifdef HAVE_NETWORKING
                if (string_starts_with_case_insensitive(rgui->media_path, "http://")
                      || string_starts_with_case_insensitive(rgui->media_path, "https://"))
                   gfx_thumbnail_request_http_movie(rgui->media_path, &rgui->media_gpu);
@@ -3586,7 +3586,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
                   gfx_thumbnail_request_file(rgui->media_path, &rgui->media_gpu, 0);
             }
             session = NULL;
-            if (!rgui->media_gpu.anim_sess && !rgui->media_gpu.music_player)
+            if (!GFX_WEB_MOVIE(&rgui->media_gpu) && !rgui->media_gpu.anim_sess && !rgui->media_gpu.music_player)
             {
                bool audio_only;
                session = gfx_anim_preview_open_viewer(rgui->media_path, -1, false, &audio_only);
@@ -3627,7 +3627,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
          }
       }
    }
-   if (rgui->media_gpu.anim_sess || rgui->media_gpu.music_player)
+   if (GFX_WEB_MOVIE(&rgui->media_gpu) || rgui->media_gpu.anim_sess || rgui->media_gpu.music_player)
    {
       gfx_thumbnail_set_repeat(&rgui->media_gpu, !once);
       gfx_thumbnail_animate(&rgui->media_gpu, now);
@@ -3638,7 +3638,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
             && !menu_input_dialog_get_display_kb())
       {
          target.user = rgui;
-         target.identity = rgui->media_gpu.music_player
+         target.identity = GFX_WEB_MOVIE(&rgui->media_gpu) ? (void*)GFX_WEB_MOVIE(&rgui->media_gpu) : rgui->media_gpu.music_player
             ? rgui->media_gpu.music_player : rgui->media_gpu.anim_sess;
          target.state = rgui_media_state; target.pause = rgui_media_pause;
          target.seek = rgui_media_seek;
@@ -3758,7 +3758,7 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
    {
       rgui_media_gpu_view_t draw;
       memset(&draw, 0, sizeof(draw));
-      draw.visible = wanted && (rgui->media_gpu.anim_sess || rgui->media_gpu.music_player)
+      draw.visible = wanted && (GFX_WEB_MOVIE(&rgui->media_gpu) || rgui->media_gpu.anim_sess || rgui->media_gpu.music_player)
          && !(rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER)
          && !menu_input_dialog_get_display_kb()
          && retro_atomic_load_acquire_int(&rgui->media_gpu.status)
@@ -10478,7 +10478,7 @@ static int rgui_environ(
             }
             return -1;
          }
-#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+#ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
          if (strlcpy(rgui->media_requested_path, (const char*)data,
                   sizeof(rgui->media_requested_path)) >= sizeof(rgui->media_requested_path))
@@ -10488,7 +10488,7 @@ static int rgui_environ(
          }
          rgui_media_settings_show(rgui);
          rgui_media_update(rgui, disp_get_ptr()->framebuf_dims);
-         if (rgui->media_gpu.anim_sess || rgui->media_player)
+         if (GFX_WEB_MOVIE(&rgui->media_gpu) || rgui->media_gpu.anim_sess || rgui->media_player)
             return 0;
          rgui->media_requested_path[0] = 0;
          rgui_media_settings_hide(rgui);

@@ -17812,7 +17812,6 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
    retro_task_t *task;
    int n;
 
-#ifndef __EMSCRIPTEN__
    if (config_get_ptr()->uints.menu_file_browser_remote_video)
    {
       struct menu_state *menu = &menu_driver_state;
@@ -17823,7 +17822,6 @@ static int menu_http_movie_open(const char *url, const char *name, size_t row, b
       return menu->driver_ctx->environ_cb(MENU_ENVIRON_OPEN_HTTP_MOVIE,
             (void*)url, menu->userdata) == 0 ? 0 : -1;
    }
-#endif
 
    /* Opening a remote movie inline can block the menu on network reads
     * for both video and audio. Queue one transfer to disk and let both

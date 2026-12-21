@@ -5129,7 +5129,7 @@ static int xmb_environ(enum menu_environ_cb type, void *data, void *userdata)
             return 0;
          return xmb_drop_side_image(xmb, (const struct menu_file_drop*)data, true);
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
-#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+#ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
          if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
          {

@@ -13974,7 +13974,7 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
    {
       if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
       {
-#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+#ifdef HAVE_NETWORKING
          if (!gfx_thumbnail_request_http_movie((const char*)data, &pix->media_image))
 #endif
             return -1;

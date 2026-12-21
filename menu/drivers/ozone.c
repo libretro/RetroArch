@@ -17869,7 +17869,7 @@ static int ozone_environ_cb(enum menu_environ_cb type, void *data, void *userdat
             return 0;
          return ozone_sidebar_image(ozone, (const struct menu_file_drop*)data, false);
       case MENU_ENVIRON_OPEN_CLIPBOARD_IMAGE:
-#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+#ifdef HAVE_NETWORKING
       case MENU_ENVIRON_OPEN_HTTP_MOVIE:
          if (type == MENU_ENVIRON_OPEN_HTTP_MOVIE)
          {

@@ -1235,6 +1235,10 @@ static uint64_t gfx_thumbnail_file_hash(const char *path, size_t *len)
    return h ? h : 1;
 }
 
+#if defined(__EMSCRIPTEN__) && defined(HAVE_NETWORKING)
+#include "gfx_web_movie.inc"
+#endif
+
 /* Whether @thumbnail already holds @path, shown or on its way.
  *
  * Asking only the animation session left out every still - and every
@@ -1275,6 +1279,13 @@ bool gfx_thumbnail_has_file(const gfx_thumbnail_t *thumbnail, const char *path)
 bool gfx_thumbnail_set_repeat(gfx_thumbnail_t *thumbnail, bool repeat)
 {
    gfx_surface_player_t *player;
+#if defined(__EMSCRIPTEN__) && defined(HAVE_NETWORKING)
+   if (thumbnail && thumbnail->web_movie)
+   {
+      thumbnail->web_movie->repeat = repeat;
+      return true;
+   }
+#endif
    if (!thumbnail || !(thumbnail->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
          || !(player = (gfx_surface_player_t *)thumbnail->anim_player))
       return false;
@@ -1294,6 +1305,12 @@ bool gfx_thumbnail_set_paused(gfx_thumbnail_t *thumbnail, bool paused,
       retro_time_t current_time)
 {
    gfx_surface_player_t *player;
+#if defined(__EMSCRIPTEN__) && defined(HAVE_NETWORKING)
+   if (thumbnail && thumbnail->web_movie)
+   {
+      return gfx_web_movie_command(thumbnail->web_movie, paused ? 1 : 2, 0);
+   }
+#endif
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    if (thumbnail && thumbnail->music_player)
       return gfx_music_player_pause((gfx_music_player_t*)thumbnail->music_player, paused);
@@ -1313,6 +1330,14 @@ bool gfx_thumbnail_get_playback_state(gfx_thumbnail_t *thumbnail,
 {
    gfx_anim_preview_t *session = NULL;
    gfx_surface_player_t *player = NULL;
+#if defined(__EMSCRIPTEN__) && defined(HAVE_NETWORKING)
+   if (thumbnail && thumbnail->web_movie)
+   {
+      if (!state) return false;
+      *state = thumbnail->web_movie->state;
+      return true;
+   }
+#endif
 #ifdef HAVE_MENU_DVD
    if (thumbnail && thumbnail->dvd_player)
    {
@@ -1372,6 +1397,12 @@ bool gfx_thumbnail_seek(gfx_thumbnail_t *thumbnail, int64_t target_us,
    unsigned rate = 0;
    bool s16 = false;
    bool result;
+#if defined(__EMSCRIPTEN__) && defined(HAVE_NETWORKING)
+   if (thumbnail && thumbnail->web_movie)
+   {
+      return gfx_web_movie_command(thumbnail->web_movie, 3, (double)target_us / 1000000.0);
+   }
+#endif
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
    if (thumbnail && thumbnail->music_player)
       return gfx_music_player_seek((gfx_music_player_t*)thumbnail->music_player, target_us);
@@ -1429,6 +1460,13 @@ void gfx_thumbnail_advance(gfx_thumbnail_t *thumbnail,
 {
    int64_t now = (int64_t)current_time;
    enum image_type_enum type;
+#if defined(__EMSCRIPTEN__) && defined(HAVE_NETWORKING)
+   if (thumbnail && thumbnail->web_movie)
+   {
+      gfx_web_movie_poll(thumbnail);
+      return;
+   }
+#endif
 
 #ifdef HAVE_MENU
    if (thumbnail && thumbnail->reader)
@@ -3414,12 +3452,16 @@ static void gfx_thumbnail_open_document(gfx_thumbnail_t *thumbnail,const char *p
 }
 #endif
 
-#if defined(HAVE_NETWORKING) && !defined(__EMSCRIPTEN__)
+#ifdef HAVE_NETWORKING
 bool gfx_thumbnail_request_http_movie(const char *url, gfx_thumbnail_t *thumbnail)
 {
    gfx_thumbnail_reset(thumbnail);
    thumbnail->file_hash = gfx_thumbnail_file_hash(url, NULL);
+#ifdef __EMSCRIPTEN__
+   return gfx_web_movie_open(thumbnail, url);
+#else
    return gfx_thumbnail_try_video_open(thumbnail, url, gfx_anim_preview_path_type(url), NULL);
+#endif
 }
 #endif
 
@@ -3536,7 +3578,7 @@ void gfx_thumbnail_take_still(gfx_thumbnail_t *dest, gfx_thumbnail_t *source)
 {
    if (dest == source || GFX_THUMB_STATUS_LOAD(&source->status) != GFX_THUMBNAIL_STATUS_AVAILABLE
          || !source->texture || !source->anim_surface || source == gfx_thumb_live
-         || source->anim || source->anim_player || source->music_player || source->dvd_player)
+         || GFX_WEB_MOVIE(source) || source->anim || source->anim_player || source->music_player || source->dvd_player)
       return;
 
    /* Only the completed surface changes owners. Requests and animation
@@ -3561,6 +3603,12 @@ void gfx_thumbnail_take_still(gfx_thumbnail_t *dest, gfx_thumbnail_t *source)
  * specified thumbnail */
 void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
 {
+#if defined(__EMSCRIPTEN__) && defined(HAVE_NETWORKING)
+   if (thumbnail && thumbnail->web_movie)
+   {
+      gfx_web_movie_close(thumbnail);
+   }
+#endif
    if (!thumbnail)
       return;
 

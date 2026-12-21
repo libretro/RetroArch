@@ -953,7 +953,7 @@ void gfx_media_controls_thumbnail_target(gfx_thumbnail_t *thumbnail, gfx_media_t
    }
 #endif
    out->user = thumbnail;
-   out->identity = thumbnail->anim_sess;
+   out->identity = GFX_WEB_MOVIE(thumbnail) ? (void*)GFX_WEB_MOVIE(thumbnail) : thumbnail->anim_sess;
    out->source_path = thumbnail->anim_sess
       ? ((const gfx_anim_preview_t*)thumbnail->anim_sess)->path : NULL;
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
