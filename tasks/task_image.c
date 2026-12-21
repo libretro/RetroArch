@@ -147,10 +147,7 @@ static void task_image_load_free(retro_task_t *task)
    nbio_handle_t *nbio  = task ? (nbio_handle_t*)task->state : NULL;
 
    if (nbio)
-   {
       task_image_cleanup(nbio);
-      free(nbio);
-   }
 }
 
 /* Open the loader over the nbio buffer and start the decode.  Called
@@ -611,7 +608,7 @@ static void task_image_set_done(retro_task_t *task, void *task_data,
    set->n = 0;
 }
 
-static void task_image_set_free(task_image_set_t *set)
+static void task_image_set_release_images(task_image_set_t *set)
 {
    unsigned i;
    unsigned n = (set->flags & IMAGE_FLAG_IS_FINISHED) ? set->n : 0;
@@ -624,13 +621,12 @@ static void task_image_set_free(task_image_set_t *set)
          free(item->data.img);
       }
    }
-   free(set);
 }
 
 static void task_image_set_cleanup(retro_task_t *task)
 {
    if (task && task->state)
-      task_image_set_free((task_image_set_t*)task->state);
+      task_image_set_release_images((task_image_set_t*)task->state);
 }
 
 bool task_push_image_load_set(const char *const *paths,
@@ -660,8 +656,9 @@ bool task_push_image_load_set(const char *const *paths,
             return false;
          bytes += len + 1;
       }
-   if (!(set = (task_image_set_t*)malloc(bytes)))
+   if (!(t = task_init_with_state(bytes)))
       return false;
+   set = (task_image_set_t*)t->state;
    set->n = n;
    if (!borrow)
       dst = (char*)(task_image_set_items(set) + count);
@@ -685,12 +682,6 @@ bool task_push_image_load_set(const char *const *paths,
    set->downscale_cap     = downscale_cap;
    set->flags             = (load_flags & TASK_IMAGE_LOAD_HDR)
       ? IMAGE_FLAG_WANT_HDR : 0;
-   if (!(t = task_init()))
-   {
-      free(set);
-      return false;
-   }
-   t->state    = set;
    t->handler  = task_image_set_handler;
    t->cleanup  = task_image_set_cleanup;
    t->callback = task_image_set_done;
@@ -740,16 +731,9 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
       if (path_size > (size_t)-1 - state_size)
          return false;
    }
-   t = task_init();
-   if (!t)
+   if (!(t = task_init_with_state(state_size + path_size)))
       return false;
-
-   if (!(state = (struct task_image_state*)malloc(state_size + path_size)))
-   {
-      free(t);
-      return false;
-   }
-
+   state = (struct task_image_state*)t->state;
    nbio  = &state->nbio;
    image = &state->image;
    if (path_size)
@@ -824,7 +808,6 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
    }
    nbio->data          = (struct nbio_image_handle*)image;
 
-   t->state           = nbio;
    t->handler         = task_file_load_handler;
    t->cleanup         = task_image_load_free;
    t->callback        = cb;

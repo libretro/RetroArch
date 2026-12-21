@@ -5387,7 +5387,7 @@ char* task_get_title(retro_task_t *task)
    return title;
 }
 
-retro_task_t *task_init(void)
+retro_task_t *task_init_with_state(size_t state_size)
 {
    /* TODO/FIXME - static local global
     *
@@ -5404,7 +5404,11 @@ retro_task_t *task_init(void)
     * back to uint32_t is well defined for the non-negative values
     * this can produce before then. */
    static retro_atomic_int_t task_count;
-   retro_task_t *task         = (retro_task_t*)malloc(sizeof(*task));
+   retro_task_t *task;
+
+   if (state_size > (size_t)-1 - sizeof(*task))
+      return NULL;
+   task = (retro_task_t*)malloc(sizeof(*task) + state_size);
 
    if (!task)
       return NULL;
@@ -5415,7 +5419,7 @@ retro_task_t *task_init(void)
    retro_atomic_int_init(&task->flags, 0);
    task->task_data         = NULL;
    task->user_data         = NULL;
-   task->state             = NULL;
+   task->state             = state_size ? task + 1 : NULL;
    task->error             = NULL;
    retro_atomic_int_init(&task->progress, 0);
    task->progress_cb       = NULL;
@@ -5451,4 +5455,9 @@ retro_task_t *task_init(void)
    task->parallel_workers  = 0;
 
    return task;
+}
+
+retro_task_t *task_init(void)
+{
+   return task_init_with_state(0);
 }

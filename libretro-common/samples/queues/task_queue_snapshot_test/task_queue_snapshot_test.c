@@ -39,6 +39,31 @@ static retro_time_t snapshot_clock(void)
 #undef malloc
 #undef cpu_features_get_time_usec
 
+static void test_task_state_storage(void)
+{
+   retro_task_t *t;
+   unsigned char *state;
+
+   fail_allocation = 1;
+   assert(!task_init_with_state((size_t)-1));
+   assert(fail_allocation == 1);
+   assert(!task_init_with_state(17));
+   assert(!fail_allocation);
+
+   fail_allocation = 2;
+   t = task_init_with_state(17);
+   assert(t && t->state == (void*)(t + 1) && fail_allocation == 1);
+   fail_allocation = 0;
+   state = (unsigned char*)t->state;
+   memset(state, 0x5a, 17);
+   assert(!t->next && !t->handler && !task_get_flags(t));
+   free(t);
+
+   t = task_init_with_state(0);
+   assert(t && !t->state);
+   free(t);
+}
+
 static unsigned timed_visits;
 static void timed_handler(retro_task_t *task)
 {
@@ -1408,6 +1433,7 @@ int main(void)
    sthread_t *thread;
    unsigned i;
 
+   test_task_state_storage();
    test_regular_deadlines();
    task_queue_init(true, NULL);
    assert(task_queue_is_threaded());
