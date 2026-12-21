@@ -1138,7 +1138,7 @@ static unsigned int16_mono_compare(double ratio, void *ref, void *state,
       void (*process)(void*, struct resampler_data_int16*), void (*release)(void*))
 {
    retro_microphone_t mic = {0};
-   int16_t mono[31], stereo[62], out[256], got[64];
+   int16_t mono[257], stereo[514], out[2100], got[64];
    unsigned i, pass, bad = 0;
 
    mic.resampler_int16_process = process;
@@ -1151,14 +1151,24 @@ static unsigned int16_mono_compare(double ratio, void *ref, void *state,
       struct resampler_data_int16 data;
       size_t cap = pass % 17;
       size_t direct, queued, sent;
-      for (i = 0; i < 31; i++)
+      bool discard = process == sinc_resampler_int16_process && pass % 7 == 0;
+      data.input_frames = discard && (pass & 1) ? 257 : 1 + pass % 31;
+      for (i = 0; i < data.input_frames; i++)
          mono[i] = stereo[2*i] = stereo[2*i+1] = (int16_t)((pass * 31 + i) * 7919);
       data.data_in = stereo;
       data.data_out = out;
-      data.input_frames = 1 + pass % 31;
       data.output_frames = 0;
       data.ratio = ratio;
       process(ref, &data);
+      if (discard)
+      {
+         const int16_t *input = mono;
+         size_t frames = data.input_frames;
+         if (sinc_resampler_int16_mono(state, &input, &frames, ratio, NULL, 0)
+               || input || frames)
+            bad++;
+         continue;
+      }
       direct = MIN(cap, data.output_frames);
       queued = MIN(32, data.output_frames - direct);
       sent = microphone_resample_mono(&mic, mono, data.input_frames, data.ratio, cap ? got : NULL, cap);

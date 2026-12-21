@@ -19,4 +19,24 @@ static INLINE int sinc_resampler_ratio_valid(double ratio,
       ratio >= (double)phases / (UINT32_MAX - phases);
 }
 
+/* After dropping a capture batch, keep the same residual phase as
+ * the sample loop, including pending output when n is zero. */
+static INLINE uint32_t sinc_mono_discard_time(uint32_t time, size_t n,
+      unsigned phases, uint32_t step)
+{
+   /* Consume count inputs and stop at the first output tick at or
+    * beyond (count + 1) * phases. Bound the product even on 64-bit. */
+   do
+   {
+      uint64_t count = n > UINT32_MAX ? UINT32_MAX : n;
+      uint64_t advance = count * phases;
+      if (time >= advance + phases)
+         time -= (uint32_t)advance;
+      else
+         time = phases + step - 1 - (uint32_t)((advance + phases - 1 - time) % step);
+      n -= (size_t)count;
+   } while (n);
+   return time;
+}
+
 #endif

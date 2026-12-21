@@ -1282,19 +1282,7 @@ static size_t sinc_mono_discard(rarch_sinc_resampler_t *re,
       memcpy(history + (taps - n), *input, n * sizeof(float));
    }
 
-   /* Consume count inputs and stop at the first output tick at or
-    * beyond (count + 1) * phases. Bound the product even on 64-bit. */
-   do
-   {
-      uint64_t count = n > UINT32_MAX ? UINT32_MAX : n;
-      uint64_t advance = count * phases;
-      if (time >= advance + phases)
-         time -= (uint32_t)advance;
-      else
-         time = phases + step - 1 - (uint32_t)((advance + phases - 1 - time) % step);
-      n -= (size_t)count;
-   } while (n);
-   re->time = time;
+   re->time = sinc_mono_discard_time(time, n, phases, step);
    *input = NULL;
    *frames = 0;
    return 0;

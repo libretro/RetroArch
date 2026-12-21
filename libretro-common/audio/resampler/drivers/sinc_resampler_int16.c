@@ -437,11 +437,6 @@ static void sinc_i16_init_table_lanczos(rarch_sinc_resampler_int16_t *re,
  * last output. Keep a non-NULL input cursor until the clock catches up. */
 #define SINC_I16_CHECK_OUTPUT() \
    if (mono) { \
-      if (!output) \
-      { \
-         re->time += ratio; \
-         continue; \
-      } \
       if (out_frames == data->output_frames) \
       { \
          data->data_in = in; \
@@ -1497,6 +1492,42 @@ void sinc_resampler_int16_process(void *re_, struct resampler_data_int16 *data)
       sinc_i16_process_decimated(re, data);
 }
 
+/* Keep the discard path out of the regular dispatch stack frame. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static void sinc_i16_discard(rarch_sinc_resampler_int16_t *re,
+      const int16_t *in, size_t n, double ratio)
+{
+   unsigned phases = 1u << (re->phase_bits + re->subphase_bits);
+   uint32_t step = sinc_i16_time_step(re, phases, ratio);
+   unsigned taps = re->taps;
+   unsigned ptr = re->ptr;
+   int16_t *history = re->buffer_l;
+   size_t i;
+   re->time = sinc_mono_discard_time(re->time, n, phases, step);
+
+   /* Rebuild both mirrors newest-first when no old samples survive.
+    * Shorter batches only overwrite the consumed slots. */
+   if (n >= taps)
+   {
+      for (i = 0; i < taps; i++)
+         history[i + taps] = history[i] = in[n - 1 - i];
+      ptr = 0;
+   }
+   else
+      for (i = 0; i < n; i++)
+      {
+         if (!ptr)
+            ptr = taps;
+         ptr--;
+         history[ptr + taps] = history[ptr] = in[i];
+      }
+   re->ptr = ptr;
+}
+
 size_t sinc_resampler_int16_mono(void *state, const int16_t **input,
       size_t *frames, double ratio, int16_t *dst, size_t capacity)
 {
@@ -1509,6 +1540,13 @@ size_t sinc_resampler_int16_mono(void *state, const int16_t **input,
     * crossfade is needed. Match the runtime-selected stereo kernel. */
    if (!sinc_resampler_ratio_valid(ratio, re->phase_bits, re->subphase_bits))
    {
+      *input = NULL;
+      *frames = 0;
+      return 0;
+   }
+   if (!dst)
+   {
+      sinc_i16_discard(re, *input, *frames, ratio);
       *input = NULL;
       *frames = 0;
       return 0;
