@@ -11,6 +11,8 @@ start = source.index("struct menu_http_movie\n{")
 end = source.index("static void menu_http_movie_deinit(", start)
 paste = source.index("static void menu_request_content_url(", end)
 code = source[start:end] + source[paste:source.index("\n}", paste) + 2]
+selected = source.index("bool menu_driver_http_movie_selected(")
+code += "\n" + source[selected:source.index("\n}", selected) + 2]
 common = here.parents[2] / "libretro-common"
 image = (common / "formats/image_texture.c").read_text(encoding="utf-8")
 first = image.index("enum image_type_enum image_texture_get_type(")

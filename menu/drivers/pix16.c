@@ -8846,7 +8846,7 @@ static int pix16_browser_panel(pix16_t *pix, int x, int y,
       return 0;
    archive = menu_browser_archive_label(stack->list[stack->size - 1].label);
    dir = stack->list[stack->size - 1].path;
-   if (string_is_empty(dir) || (!archive &&
+   if (string_is_empty(dir) || (!archive && !pix->media_image.http_movie &&
          ((list->list[0].type != FILE_TYPE_PARENT_DIRECTORY && !list->browser_sortable)
             || path_extension_is_compressed(path_get_extension(dir)))))
       return 0;
@@ -12532,15 +12532,16 @@ static void pix16_media_back(pix16_t *pix)
    bool tiles = settings->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES;
    gfx_thumbnail_t *image = &pix->media_image;
 
-   bool playing = image->anim_player
-         && (image->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+   bool remote = image->http_movie && menu_driver_http_movie_selected(image);
+   bool playing = (GFX_WEB_MOVIE(image) || (image->anim_player
+         && (image->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)))
          && !(image->flags & GFX_THUMB_FLAG_MEDIA_ENDED);
 
    if (stack && stack->size > 1 && list && sel < list->size
          && disp_get_ptr()->dispctx && disp_get_ptr()->dispctx->draw
          && !pix->fmt_565 && image->texture
          && ((tiles && playing) || (!tiles
-               && (list->browser_sortable || list->list[0].type == FILE_TYPE_PARENT_DIRECTORY)
+               && (remote || list->browser_sortable || list->list[0].type == FILE_TYPE_PARENT_DIRECTORY)
                && (playing ? settings->bools.menu_file_browser_list_autoplay
                            : menu_media_selected_is_image(menu_state_get_ptr())))))
    {
@@ -12551,7 +12552,7 @@ static void pix16_media_back(pix16_t *pix)
          pix16_preview_drop(pix);
          pix16_preview_select(pix, top->path, &list->list[sel], false);
          p = pix->preview;
-         if (p && gfx_thumbnail_has_file(image, p->path))
+         if (p && (remote || gfx_thumbnail_has_file(image, p->path)))
          {
             /* A completed still can move straight to the list poster.
              * Leave the normal scroll delay in place if it cannot move. */
@@ -12685,6 +12686,11 @@ static void pix16_preview_update(pix16_t *pix)
       return;
    if (p->live)
    {
+      if (pix->media_image.http_movie && !menu_driver_http_movie_selected(&pix->media_image))
+      {
+         pix16_preview_drop(pix);
+         return;
+      }
       gfx_thumbnail_animate(&pix->media_image, now);
       if (p->box.w)
          pix16_media_publish(pix);

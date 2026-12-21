@@ -10682,6 +10682,22 @@ static void xmb_render(void *data,
          && xmb->thumbnails.right.status != GFX_THUMBNAIL_STATUS_AVAILABLE)
       menu_driver_media_startup_ready(startup_token);
 
+   if (xmb->thumbnails.left.http_movie && !xmb->show_fullscreen_thumbnails
+         && !menu_media_controls_settings_active(&xmb->media))
+   {
+      if (menu_driver_http_movie_selected(&xmb->thumbnails.left)
+            && (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
+               || gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT)))
+      {
+         xmb->fullscreen_thumbnails_available = true;
+      }
+      else
+      {
+         gfx_thumbnail_reset(&xmb->thumbnails.left);
+         xmb->fullscreen_thumbnails_available = false;
+      }
+   }
+
    if (!menu_media_controls_settings_active(&xmb->media)
          && xmb->is_file_list && !xmb->show_fullscreen_thumbnails
          && !gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
@@ -12722,7 +12738,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                   && xmb->thumbnails_right_status_prev <= GFX_THUMBNAIL_STATUS_AVAILABLE
                   && xmb->thumbnails_right_status_prev != GFX_THUMBNAIL_STATUS_UNKNOWN));
       bool show_left_thumbnail  =
-               (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT))
+               (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT)
+                || xmb->thumbnails.left.http_movie)
             && (  (xmb->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE)
                || (  xmb->thumbnails.left.status       < GFX_THUMBNAIL_STATUS_AVAILABLE
                   && xmb->thumbnails_left_status_prev <= GFX_THUMBNAIL_STATUS_AVAILABLE

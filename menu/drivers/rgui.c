@@ -3533,6 +3533,10 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
    int old_hover = controls->hover;
    bool wanted, once;
    menu_media_controls_settings_iterate(&rgui->media);
+   if (rgui->media_gpu.http_movie && !(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+         && !menu_media_controls_settings_active(&rgui->media)
+         && !menu_driver_http_movie_selected(&rgui->media_gpu))
+      rgui->media_requested_path[0] = 0;
    wanted = *rgui->media_requested_path
       && ((rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
             || settings->bools.menu_rgui_inline_thumbnails
@@ -9854,6 +9858,7 @@ static void rgui_toggle_fs_thumbnail(rgui_t *rgui,
    }
 
    if (!(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+         && (!menu_rgui_inline_thumbnails || !menu_driver_http_movie_selected(&rgui->media_gpu))
          && (string_starts_with_case_insensitive(rgui->media_requested_path, "http://")
             || string_starts_with_case_insensitive(rgui->media_requested_path, "https://")))
       rgui->media_requested_path[0] = 0;

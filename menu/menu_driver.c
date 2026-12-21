@@ -17887,6 +17887,23 @@ static void menu_http_movie_deinit(void)
    menu_cached_movie = NULL;
 }
 
+/* Compare the encoded href, since the visible filename is URL-decoded.
+ * A pasted URL without a matching directory row has no inline preview. */
+bool menu_driver_http_movie_selected(const gfx_thumbnail_t *thumbnail)
+{
+   struct item_file *page = menu_http_directory_page();
+   file_list_t *list;
+   size_t row = menu_driver_state.selection_ptr;
+   char url[PATH_MAX_LENGTH];
+   if (!page || !thumbnail->http_movie)
+      return false;
+   list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
+   return list && row < list->size && list->list[row].type == FILE_TYPE_MOVIE
+      && list->list[row].label
+      && net_http_url_join(url, sizeof(url), page->path, list->list[row].label) >= 0
+      && gfx_thumbnail_has_file(thumbnail, url);
+}
+
 static bool menu_http_download_page(const struct item_file *page)
 {
    const menu_file_list_cbs_t *cbs = page ? (const menu_file_list_cbs_t*)page->actiondata : NULL;

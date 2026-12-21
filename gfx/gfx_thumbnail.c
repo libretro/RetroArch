@@ -3455,13 +3455,18 @@ static void gfx_thumbnail_open_document(gfx_thumbnail_t *thumbnail,const char *p
 #ifdef HAVE_NETWORKING
 bool gfx_thumbnail_request_http_movie(const char *url, gfx_thumbnail_t *thumbnail)
 {
+   /* Expanding a live browser preview must keep its decoder and clock. */
+   if (thumbnail->http_movie && gfx_thumbnail_has_file(thumbnail, url))
+      return true;
    gfx_thumbnail_reset(thumbnail);
    thumbnail->file_hash = gfx_thumbnail_file_hash(url, NULL);
 #ifdef __EMSCRIPTEN__
-   return gfx_web_movie_open(thumbnail, url);
+   thumbnail->http_movie = gfx_web_movie_open(thumbnail, url);
 #else
-   return gfx_thumbnail_try_video_open(thumbnail, url, gfx_anim_preview_path_type(url), NULL);
+   thumbnail->http_movie = gfx_thumbnail_try_video_open(thumbnail, url,
+         gfx_anim_preview_path_type(url), NULL);
 #endif
+   return thumbnail->http_movie;
 }
 #endif
 
@@ -3670,6 +3675,7 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
       thumbnail->music_gpu = NULL;
    }
 #endif
+   thumbnail->http_movie  = false;
    thumbnail->file_hash   = 0;
    retro_atomic_store_release_int(&thumbnail->display_aspect, 0);
    thumbnail->dims        = 0;

@@ -18,9 +18,6 @@
 #define menu_paste_viewer_active() false
 #define menu_content_target(row,label) false
 #define menu_load_content_row(i) ((i) == 7)
-#define menu_http_directory_page() NULL
-#define MENU_LIST_GET_SELECTION(a,b) NULL
-#define net_http_url_join(...) (-1)
 #define path_is_empty(a) true
 #define fill_pathname_basedir(...) abort()
 #define path_is_directory(a) true
@@ -36,10 +33,10 @@
 
 typedef int retro_task_t;
 typedef struct { int status; } http_transfer_data_t;
-struct item_file { const char *path, *label; };
+struct item_file { const char *path, *label; unsigned type; };
 typedef struct { size_t size; struct item_file *list; } file_list_t;
 struct driver { int (*environ_cb)(int, void *, void *); };
-struct menu_state { struct driver *driver_ctx; void *userdata; };
+struct menu_state { struct driver *driver_ctx; void *userdata; size_t selection_ptr; };
 static struct { struct { const char *directory_cache; } paths;
    struct { unsigned menu_file_browser_remote_video; } uints;
 } settings = {{"cache"}, {0}};
@@ -62,7 +59,7 @@ static int open_now(int type, void *url, void *user)
    return stream_result;
 }
 static struct driver driver = {open_now};
-static struct menu_state menu_driver_state = {&driver, NULL};
+static struct menu_state menu_driver_state = {&driver, NULL, 0};
 
 static bool menu_driver_media_open(const char *file)
 {
@@ -83,6 +80,17 @@ static void *task_push_http_download_file(const char *url, const char *file,
    pending = user;
    return &task_id;
 }
+
+#define FILE_TYPE_MOVIE 1
+typedef struct { bool http_movie; const char *url; } gfx_thumbnail_t;
+static struct item_file test_page = {"https://example.org/", NULL, 0};
+static struct item_file movie = {"a b.mp4", "a%20b.mp4", FILE_TYPE_MOVIE};
+static file_list_t browser = {1, &movie};
+static bool browsing;
+#define menu_http_directory_page() (browsing ? &test_page : NULL)
+#define MENU_LIST_GET_SELECTION(a,b) (&browser)
+#define net_http_url_join(dst,n,base,href) snprintf(dst,n,"%s%s",base,href)
+#define gfx_thumbnail_has_file(t,path) (!strcmp((t)->url,path))
 
 #include "movie.inc"
 
@@ -141,6 +149,17 @@ int main(void)
          finish(&task_id, &response, pending, NULL);
          assert(opened == 4 + i && !menu_content_download);
       }
+   }
+   {
+      gfx_thumbnail_t thumb = {true, "https://example.org/a%20b.mp4"};
+      assert(!menu_driver_http_movie_selected(&thumb));
+      browsing = true;
+      assert(menu_driver_http_movie_selected(&thumb));
+      menu_driver_state.selection_ptr++;
+      assert(!menu_driver_http_movie_selected(&thumb));
+      menu_driver_state.selection_ptr = 0;
+      test_page.path = "https://example.org/other/";
+      assert(!menu_driver_http_movie_selected(&thumb));
    }
    menu_http_movie_free(menu_cached_movie);
    puts("PASS: remote movie dispatch, streaming, cache reuse and stale completion");

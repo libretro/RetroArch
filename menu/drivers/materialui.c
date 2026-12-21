@@ -7486,6 +7486,18 @@ static void materialui_browser_update(materialui_handle_t *mui,
    enum materialui_directory_kind kind = MUI_DIRECTORY_NORMAL;
    bool music_placeholder = false;
    mui->browser_preview = false;
+   if (mui->browser_thumbnail->http_movie && !viewing
+         && !menu_media_controls_settings_active(&mui->media))
+   {
+      if (mui->browser_thumbnails_enabled
+            && menu_driver_http_movie_selected(mui->browser_thumbnail))
+      {
+         mui->browser_preview = true;
+         gfx_thumbnail_animate(mui->browser_thumbnail, menu_driver_get_current_time());
+         return;
+      }
+      gfx_thumbnail_reset(mui->browser_thumbnail);
+   }
    if (mui->clipboard_image_open)
    {
       gfx_thumbnail_animate(mui->browser_thumbnail, menu_driver_get_current_time());
@@ -11997,7 +12009,9 @@ static void materialui_hide_fullscreen_thumbnails(
 
    if (mui->clipboard_image_open)
    {
-      gfx_thumbnail_reset(mui->browser_thumbnail);
+      if (!mui->browser_thumbnail->http_movie || !mui->browser_thumbnails_enabled
+            || !menu_driver_http_movie_selected(mui->browser_thumbnail))
+         gfx_thumbnail_reset(mui->browser_thumbnail);
       mui->clipboard_image_open = false;
    }
 

@@ -1582,6 +1582,11 @@ bool menu_driver_media_open(const char *path);
 bool menu_driver_open_external_image(const char *path);
 /* Whether menu_driver_media_open() would take path; queues nothing. */
 bool menu_driver_media_can_open(const char *path);
+#ifdef HAVE_NETWORKING
+bool menu_driver_http_movie_selected(const gfx_thumbnail_t *thumbnail);
+#else
+#define menu_driver_http_movie_selected(t) false
+#endif
 /* Queue content no single core claims: the menu opens on it in the file
  * browser and offers the cores that support it. */
 bool menu_driver_detect_core_open(const char *path);

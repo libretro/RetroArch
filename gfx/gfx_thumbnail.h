@@ -272,6 +272,7 @@ typedef struct
    unsigned document_page;
    bool spread;
    bool clipboard_image;
+   bool http_movie;
    struct gfx_spread_reader *reader;
    struct gfx_spread_job *spread_job;
    void *music_player; /* explicit fullscreen music only; never a preview */
@@ -349,6 +350,7 @@ static INLINE void gfx_thumbnail_init_blank(gfx_thumbnail_t *t)
    t->document_page = 0;
    t->spread = false;
    t->clipboard_image = false;
+   t->http_movie = false;
    t->reader = NULL;
    t->spread_job = NULL;
    t->music_player    = NULL;

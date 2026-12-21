@@ -8591,7 +8591,7 @@ static void ozone_draw_thumbnail_bar(
       right_thumbnail_alignment  = GFX_THUMBNAIL_ALIGN_CENTRE;
       /* Direct launch opens the left slot before the browser has
        * populated the right one. Keep drawing that same player. */
-      if ((ozone->flags & OZONE_FLAG_IS_FILE_LIST)
+      if (((ozone->flags & OZONE_FLAG_IS_FILE_LIST) || ozone->thumbnails.left.http_movie)
             && ozone->thumbnails.left.status == GFX_THUMBNAIL_STATUS_AVAILABLE
             && ozone->thumbnails.right.status != GFX_THUMBNAIL_STATUS_AVAILABLE)
       {
@@ -14020,6 +14020,24 @@ static void ozone_render(void *data,
    if (     ozone->header_icon
          && ozone->header_retired != gfx_surface_retired())
       ozone_set_header_icon(ozone, settings->uints.menu_ozone_header_icon);
+
+   if (ozone->thumbnails.left.http_movie && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+         && !menu_media_controls_settings_active(&ozone->media))
+   {
+      if (menu_driver_http_movie_selected(&ozone->thumbnails.left)
+            && (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT)
+               || gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_LEFT)))
+      {
+         ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
+         ozone->flags2 |= OZONE_FLAG2_SELECTION_CORE_IS_VIEWER;
+      }
+      else
+      {
+         gfx_thumbnail_reset(&ozone->thumbnails.left);
+         ozone->flags &= ~(OZONE_FLAG_WANT_THUMBNAIL_BAR | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE);
+         ozone->flags2 &= ~OZONE_FLAG2_SELECTION_CORE_IS_VIEWER;
+      }
+   }
 
    if (!menu_media_controls_settings_active(&ozone->media)
          && (ozone->flags & OZONE_FLAG_IS_FILE_LIST) && !(ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
