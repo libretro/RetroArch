@@ -1968,6 +1968,17 @@ static void lane_tiles(const char *driver, const char *fixture)
       frames(5);
       CHECK(menu_tiles_scroll_position() > released + 20,
             "flick after a slow start stopped on release");
+      touch_at(-11000, 0);
+      released = menu_tiles_scroll_position();
+      touch_at(-11000, 410);
+      CHECK(released - menu_tiles_scroll_position() >= 3 &&
+            released - menu_tiles_scroll_position() <= 9,
+            "caught glide ignored fine movement");
+      released = menu_tiles_scroll_position();
+      lift_touch();
+      frames(5);
+      CHECK(menu_tiles_scroll_position() == released && stack_depth() == depth,
+            "fine adjustment restarted the glide or opened a tile");
    }
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
    menu_tiles_action(MENU_ACTION_SCROLL_UP);
@@ -1995,6 +2006,18 @@ static void lane_tiles(const char *driver, const char *fixture)
       frames(4);
       returning = direction * (menu_tiles_scroll_position() - edge);
       CHECK(returning > 0 && returning < pulled, "edge %u snapped back", i);
+      /* Catch the return and move less than the normal tap threshold.
+       * The grid should stay put until the finger moves, then follow. */
+      touch_at(-11000, 0);
+      pulled = direction * (menu_tiles_scroll_position() - edge);
+      frames(3);
+      CHECK(pulled > 0 && direction * (menu_tiles_scroll_position() - edge) == pulled,
+            "edge %u kept moving under a stationary finger", i);
+      touch_at(-11000, direction * 410);
+      returning = direction * (menu_tiles_scroll_position() - edge);
+      CHECK(pulled - returning >= 3 && pulled - returning <= 9,
+            "caught edge %u ignored fine movement", i);
+      lift_touch();
       frames(30);
       CHECK(menu_tiles_scroll_position() == edge && stack_depth() == depth,
             "edge %u did not settle in place", i);

@@ -1945,6 +1945,7 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
 {
    struct menu_state *st = menu_state_get_ptr();
    int hit, pressed = tiles_press;
+   bool caught = false;
    file_list_t *list;
    const char *path;
    menu_entry_t entry;
@@ -1968,8 +1969,10 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       tiles_select_start = 0;
       /* A press on a moving cell brakes the grid. It may start a
        * new drag, but releasing it cannot open the cell underneath. */
-      if ((tiles_flick.distance || tiles.pull) && hit >= 0 &&
-            st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN)
+      caught = (tiles_flick.distance || tiles.pull) && hit >= -1 &&
+            y >= (int)tiles.header &&
+            st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN;
+      if (caught)
          hit = -1;
       if (hit != -1 || st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN)
          tiles.pull = 0;
@@ -2024,8 +2027,10 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
       tiles_press_x = x;
       tiles.dragging_file = false;
       tiles_file_armed = false;
-      tiles_scrolled = false;
-      tiles_drag_active = st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN;
+      /* A caught grid already owns the touch. Follow fine adjustments
+       * immediately without waiting for another tap-to-drag threshold. */
+      tiles_scrolled = caught;
+      tiles_drag_active = caught || st->input_state.pointer.type != MENU_POINTER_TOUCHSCREEN;
    }
    else if (tiles.grid && (pressed >= 0 || pressed == MENU_TILES_EMPTY_PRESS)
          && (tiles_scrolled || (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED)
@@ -2037,7 +2042,9 @@ bool menu_tiles_pointer(int x, int y, unsigned dims, bool down,
          menu_tiles_drag(y);
       /* Some drivers report the press coordinates on release. Use the
        * final tracked motion, never an artificial jump back to origin. */
+      /* A small correction alone must not launch another flick. */
       if (tiles_drag_active && tiles_scrolled &&
+            (st->input_state.pointer.flags & MENU_INP_PTR_FLG_DRAGGED) &&
             st->input_state.pointer.type == MENU_POINTER_TOUCHSCREEN &&
             now - tiles_flick.last_move < 80000 &&
             fabsf(tiles_flick.velocity) > tiles.height &&
@@ -2492,7 +2499,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
                tiles_scrolled = true;
                menu_tiles_drag_thumb(y, false);
             }
-            else if (dragged)
+            else if (dragged || tiles_scrolled)
             {
                menu_tiles_drag(y);
                if (tiles_scrolled)
