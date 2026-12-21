@@ -218,6 +218,41 @@ static void resume_pcm_case(void)
    }
 }
 
+#ifdef __SSE2__
+static void pause_search_case(void)
+{
+   static audio_driver_state_t st;
+   float mono[AUDIO_PAUSE_SEARCH_SAMPLES];
+   uint32_t seed = 1;
+   unsigned pass, i;
+   bool saved = audio_upmix_simd_enabled;
+   if (!(cpu_features_get() & RETRO_SIMD_SSE2))
+      return;
+   for (pass = 0; pass < 128; pass++)
+   {
+      unsigned ref;
+      st.pause_hist_pos = (pass * 97) % AUDIO_PAUSE_HIST_FRAMES;
+      st.pause_hist_fill = AUDIO_PAUSE_TAIL_MIN_PERIOD
+            + AUDIO_PAUSE_TAIL_CORR_FRAMES + pass * 9;
+      for (i = 0; i < AUDIO_PAUSE_HIST_FRAMES * 2; i++)
+      {
+         seed = seed * 1664525u + 1013904223u;
+         st.pause_hist[i] = (int16_t)(seed >> 16) / 32768.0f;
+      }
+      audio_upmix_simd_enabled = false;
+      ref = audio_driver_pause_tail_period(&st, mono);
+      audio_upmix_simd_enabled = true;
+      if (audio_driver_pause_tail_period(&st, mono) != ref)
+      {
+         puts("FAIL: pause period changed under SIMD");
+         failures++;
+         break;
+      }
+   }
+   audio_upmix_simd_enabled = saved;
+}
+#endif
+
 static void pause_tail_case(bool use_float)
 {
    static audio_driver_state_t st;
@@ -590,15 +625,15 @@ static void muted_narrow_commit_case(void)
 {
    const float input[8] = { 1, -1, 0.5f, -0.5f, 0.4f, -0.5f, -0.6f, 1.0f };
    audio_resume_mix_t block = { input, 2, NULL, 0 };
-   int16_t expected[8], scratch[8];
+   int16_t expected[8] = {0}, scratch[8];
    audio_driver_t driver = audio_null;
    size_t pass;
    driver.write_begin = test_begin;
    driver.write_end = test_end;
    driver.lend_complete = false;
    driver.lend_tail_readable = false;
-   convert_float_to_s16(expected, input, 8);
-   memset(expected, 0, 4 * sizeof(int16_t));
+   /* The first two stereo frames stay silent. */
+   convert_float_to_s16(expected + 4, input + 4, 4);
    for (pass = 0; pass < 4; pass++)
    {
       ssize_t n;
@@ -1075,6 +1110,7 @@ int main(void)
    resume_silence_case();
 #ifdef __SSE2__
    pause_history_case();
+   pause_search_case();
 #endif
    resume_pcm_case();
    pause_tail_case(true);

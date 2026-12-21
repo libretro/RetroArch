@@ -9809,7 +9809,45 @@ static unsigned audio_driver_pause_tail_period(
    if (best_diff == 0.0f)
       return best;
 
-   for (p = AUDIO_PAUSE_TAIL_MIN_PERIOD + 1; p <= max_p; p++)
+   p = AUDIO_PAUSE_TAIL_MIN_PERIOD + 1;
+#if defined(__SSE2__) && !defined(__FAST_MATH__) && !defined(_M_FP_FAST) \
+      && !defined(__FMA__) && !defined(__FMA4__) \
+      && (!defined(__i386__) || defined(__SSE_MATH__))
+   /* Score eight consecutive lags in parallel. Each lane still adds
+    * the squared differences in frame order. Visit the scores in lag
+    * order too, so tied periods keep the shortest match. */
+   if (audio_upmix_simd_enabled)
+      for (; p + 7 <= max_p; p += 8)
+      {
+         float scores[8];
+         __m128 lo = _mm_setzero_ps(), hi = _mm_setzero_ps();
+         for (k = 0; k < 8; k++)
+         {
+            unsigned age = p + k + AUDIO_PAUSE_TAIL_CORR_FRAMES;
+            const float *f = audio_driver_pause_hist_at(audio_st, age);
+            mono[age - 1] = f[0] + f[1];
+         }
+         for (k = 0; k < AUDIO_PAUSE_TAIL_CORR_FRAMES; k++)
+         {
+            __m128 v = _mm_set1_ps(mono[k]);
+            __m128 a = _mm_sub_ps(v, _mm_loadu_ps(mono + p + k));
+            __m128 b = _mm_sub_ps(v, _mm_loadu_ps(mono + p + k + 4));
+            lo = _mm_add_ps(lo, _mm_mul_ps(a, a));
+            hi = _mm_add_ps(hi, _mm_mul_ps(b, b));
+         }
+         _mm_storeu_ps(scores, lo);
+         _mm_storeu_ps(scores + 4, hi);
+         for (k = 0; k < 8; k++)
+            if (scores[k] < best_diff)
+            {
+               best = p + k;
+               best_diff = scores[k];
+               if (best_diff == 0.0f)
+                  return best;
+            }
+      }
+#endif
+   for (; p <= max_p; p++)
    {
       float diff = 0.0f;
       const float *f = audio_driver_pause_hist_at(audio_st,
