@@ -48,12 +48,10 @@ struct mempool_chunk
 /* Offset of the first block within a chunk. */
 #define MEMPOOL_CHUNK_HDR offsetof(struct mempool_chunk, blocks)
 
-/* Chunks double until they hold this many blocks.  At 64 KiB blocks a
- * chunk of the largest menu structure in tree is a few MiB, which is
- * the point past which growing further buys nothing: the calls into
- * libc are already amortised to nothing and a bigger chunk only makes
- * the tail waste worse for a list that stops just over a boundary. */
-#define MEMPOOL_MAX_BLOCKS ((size_t)1 << 16)
+/* Growing a chunk writes every block into the free list, including
+ * unused blocks that stay resident until teardown. Stop doubling at
+ * 4096 blocks for the menu pools to bound that cost on large lists. */
+#define MEMPOOL_MAX_BLOCKS ((size_t)1 << 12)
 
 #define MEMPOOL_DEFAULT_BLOCKS 64
 
