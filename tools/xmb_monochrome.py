@@ -2080,6 +2080,12 @@ def neo_geo_paths(system, content):
             yield circle(x, y, 8)
 
 
+def source_mark_paths(cy, scale):
+    bracket = [(88, -2), (114, -14), (114, -8), (94, 0), (114, 8), (114, 14), (88, 2)]
+    for shape in (bracket, mirrored(bracket), [(118, 20), (132, -20), (138, -20), (124, 20)]):
+        yield [(128+(x-128)*scale, cy+y*scale) for x, y in shape]
+
+
 def game_boy_paths(system, content):
     def dot(x, y, r):
         return arc(x, y, r, 0, 4, 48)[:-1]
@@ -2189,9 +2195,7 @@ def game_boy_paths(system, content):
     if source:
         cy = 136 if content else (128 if advance else 76)
         scale = (1.28 if advance or color else 1.07) if content else (1.14 if advance else 1)
-        bracket = [(88, -2), (114, -14), (114, -8), (94, 0), (114, 8), (114, 14), (88, 2)]
-        for shape in (bracket, mirrored(bracket), [(118, 20), (132, -20), (138, -20), (124, 20)]):
-            yield [(128+(x-128)*scale, cy+y*scale) for x, y in shape]
+        yield from source_mark_paths(cy, scale)
     elif system.endswith("(Multiboot)"):
         for shape in (box(100, 119, 38, 38), box(106, 125, 26, 26),
                       [(118, 102), (156, 102), (156, 140), (144, 140),
@@ -2653,9 +2657,194 @@ def nintendo_controller_paths(system, content):
 
     if system.startswith("Source Code"):
         y, size = (66, 1) if content else (211, 1.28)
-        bracket = [(88, -2), (114, -14), (114, -8), (94, 0), (114, 8), (114, 14), (88, 2)]
-        for shape in (bracket, mirrored(bracket), [(118, 20), (132, -20), (138, -20), (124, 20)]):
-            yield [(128+(a-128)*size, y+b*size) for a, b in shape]
+        yield from source_mark_paths(y, size)
+
+
+def family_basic_paths(system):
+    if system.endswith("(Cartridge)"):
+        side = arc(20, 17, 8, 3, 2) + [(12, 221), (30, 221), (30, 248)]
+        yield side + mirrored(side)
+        yield box(65, 48, 44, 20)
+        yield box(72, 53, 19, 10)
+        yield box(29, 77, 198, 95, 7)
+        yield box(36, 84, 184, 81, 7)
+    elif system.endswith("(Tapes)"):
+        side = (arc(28, 68, 8, 3, 2) + arc(28, 188, 8, 2, 1)
+                + [(52, 196)] + arc(64, 176, 8, 2.12, 3))
+        yield side + mirrored(side)
+        side = [(56, 196)] + arc(64, 176, 4, 2.12, 3)
+        yield side + mirrored(side)
+        for x in (26, 230):
+            for y in (66, 190):
+                yield arc(x, y, 2, 0, 4, 16)[:-1]
+        yield box(32, 72, 192, 80, 8)
+        yield box(36, 76, 184, 72, 4)
+        yield box(64, 96, 128, 40)
+        yield box(68, 100, 120, 32)
+        yield box(104, 104, 48, 24, 4)
+        for x in (84, 172):
+            yield arc(x, 116, 12, 0, 4, 48)[:-1]
+        for x, y in ((76, 188), (96, 184), (128, 180), (160, 184), (180, 188)):
+            yield arc(x, y, 4, 0, 4, 24)[:-1]
+    else:
+        # Vent slots bridge the rim and the recessed keyboard.
+        yield box(8, 65, 240, 126, 4)
+        yield box(15, 72, 226, 94, 4)
+        yield box(79, 172, 98, 10)
+        for start in (49, 167):
+            for i in range(10):
+                yield box(start+4*i, 65, 2, 7)
+        for row, (x, count, width) in enumerate(((31, 6, 21), (37, 11, 9),
+                (31, 10, 9), (34, 11, 9), (51, 8, 9))):
+            for col in range(count):
+                yield box(x+(width+3.5)*col, 87+12*row, width, 8.5, 0.8)
+        for x, y in ((153, 111), (27, 135), (150, 135), (195, 117),
+                     (183, 129), (208, 129), (195, 141)):
+            yield box(x, y, 21, 8.5, 0.8)
+        for x in (190, 202, 214):
+            yield box(x, 105, 9, 8.5, 0.8)
+        yield box(52, 147, 9, 9)
+        yield box(64, 147, 70, 9)
+
+
+def famicom_media_paths(system):
+    if system.endswith("Disk System"):
+        side = (arc(48, 28, 4, 3, 2) + arc(48, 220, 4, 2, 1))
+        yield ([(112, 24), (108, 28), (68, 28), (64, 24)] + side
+               + mirrored(side) + [(192, 24), (188, 28), (148, 28), (144, 24)])
+        yield box(120, 32, 16, 60)
+        for r in (20, 16, 8):
+            yield arc(128, 116, r, 0, 4, 56)[:-1]
+        yield box(68, 148, 120, 52, 4)
+        yield box(76, 156, 104, 36, 4)
+    elif system.endswith("Network System"):
+        yield box(59, 28, 138, 201, 7)
+        for inset in (0, 4):
+            side = (curve((128, 36+inset), (123, 36+inset), (120, 37+inset), (116, 39+inset))
+                    + arc(96+inset, 53, 4-inset*0.8, 2.25, 1))
+            yield side + mirrored(side)[:-1]
+        yield (curve((70, 205), (145, 205), (155, 208), (174, 195))
+               + [(176, 198), (168, 204), (180, 200), (181, 203), (177, 206),
+                  (186, 204), (186, 207), (173, 211), (172, 208), (176, 205),
+                  (164, 211), (163, 208), (166, 205)]
+               + curve((166, 205), (155, 210), (147, 209), (70, 209))[1:])
+    elif system.endswith("Family Computer"):
+        side = arc(48, 76, 4, 3, 2) + arc(48, 168, 4, 2, 1) + [(56, 172)] + arc(60, 180, 4, 2, 1)
+        yield side + mirrored(side)
+        yield box(56, 86, 144, 70, 6)
+        yield box(64, 94, 128, 54, 4)
+    elif system.endswith("Satellaview"):
+        side = arc(42, 38, 2, 3, 2)
+        for y in range(48, 73, 8):
+            side += [(40, y-2)] + arc(42, y, 2, 3, 5, 8) + [(40, y+2)]
+        side += arc(42, 218, 2, 2, 1) + arc(68, 216, 4, 1, 0) + arc(76, 216, 4, 2, 1)
+        side += [(84, 220)] + arc(90, 178, 6, 2, 3)
+        yield side + mirrored(side)
+        yield box(88, 176, 80, 44, 2)
+        yield box(56, 96, 144, 60, 6)
+        yield box(64, 104, 128, 44, 4)
+        for x in (52, 204):
+            for y in (84, 208):
+                yield arc(x, y, 4, 0, 4, 24)[:-1]
+        # Cut the two sides of the upper label out of the shell.
+        side = [(84, 36)] + curve((84, 69), (99, 75), (112, 79), (128, 79))
+        yield side + mirrored(side)[1:]
+        side = [(88, 36)] + curve((88, 66), (102, 72), (114, 75), (128, 75))
+        yield side + mirrored(side)[1:]
+    elif system.endswith("Sufami Turbo"):
+        for x in (46, 136):
+            yield arc(x+4, 43, 4, 2, 3) + arc(x+70, 43, 4, 3, 4) + [(x+74, 99), (x, 99)]
+            yield box(x+7, 50, 60, 44, 3)
+            yield box(x+10, 54, 54, 36, 3)
+        side = ([(128, 80), (123, 80), (123, 102), (46, 102)]
+                + curve((46, 102), (46, 108), (90, 113), (128, 113))[1:])
+        yield side + mirrored(side)[1:-1]
+        side = ([(43, 76)] + curve((43, 103), (43, 111), (90, 116), (128, 116)))
+        side = ([(29, 156)] + curve((29, 156), (29, 146), (13, 135), (17, 124))[1:]
+                + [(31, 76)] + side)
+        yield side + mirrored(side)[1:]
+        yield box(80, 126, 96, 24, 5)
+        yield box(46, 159, 164, 58, 2)
+        yield box(75, 174, 31, 11, 3)
+        yield box(111, 174, 37, 11)
+        yield box(153, 174, 31, 11, 3)
+    elif "Super Nintendo" in system:
+        side = arc(27, 59, 3, 3, 2)
+        for y in range(72, 97, 8):
+            side += [(24, y-2)] + arc(26, y, 2, 3, 5, 8) + [(24, y+2)]
+        side += arc(27, 197, 3, 2, 1) + arc(56, 196, 4, 1, 0) + arc(64, 196, 4, 2, 1)
+        yield ([(64, 56)] + arc(64, 60, 4, 3, 2) + arc(56, 60, 4, 0, -1)
+               + side + mirrored(side) + arc(200, 60, 4, 3, 2) + arc(192, 60, 4, 0, -1))
+        yield box(44, 64, 168, 60, 6)
+        yield box(52, 72, 152, 44, 4)
+        yield box(72, 144, 112, 8, 3)
+        for x in (40, 216):
+            yield arc(x, 188, 4, 0, 4, 24)[:-1]
+    else:
+        side = ([(60, 32), (60, 36), (52, 36), (52, 32)] + arc(48, 36, 4, 3, 2)
+                + arc(48, 184, 4, 2, 1) + [(56, 188)] + arc(60, 220, 4, 2, 1))
+        yield side + mirrored(side)
+        yield box(112, 40, 76, 120, 8)
+        yield box(120, 48, 60, 104, 4)
+        yield [(116, 172), (140, 172), (128, 192)]
+
+
+def nes_paths(system, content):
+    source = system.startswith("Source Code")
+    snes = "Super Nintendo" in system or system.endswith(("Satellaview", "Sufami Turbo"))
+    family = "Family Computer" in system
+    if content:
+        for path in famicom_media_paths(system):
+            if source and not snes:
+                path = [(128+(x-128)*0.8, 224+(y-224)*0.8) for x, y in path]
+            yield path
+    elif snes:
+        side = ([(94, 72)] + arc(90, 72, 4, 4, 3) + [(56, 68), (30, 81), (29, 86)]
+                + curve((29, 86), (13, 97), (4, 113), (4, 132))[1:]
+                + curve((4, 132), (4, 179), (57, 204), (95, 176))[1:])
+        yield side + mirrored(side)
+        cross = []
+        for _ in range(4):
+            cross = [(b, -a) for a, b in cross] + [(8, -8)] + arc(16, -4, 4, 3, 4) + arc(16, 4, 4, 0, 1)
+        yield [(52+x, 132+y) for x, y in cross]
+        for x in (110, 134):
+            yield arc(x, 144, 4, 0.625, 2.625) + arc(x+12, 136, 4, 2.625, 4.625)
+        for x, y in ((174, 130), (198, 110), (198, 150), (222, 130)):
+            yield arc(x, y, 10, 0, 4, 40)[:-1]
+    else:
+        if family:
+            yield (arc(20, 84, 8, 3, 2) + [(12, 88), (16, 92), (16, 116), (12, 120)]
+                   + arc(20, 172, 8, 2, 1) + arc(236, 172, 8, 1, 0) + arc(236, 84, 8, 0, -1))
+            yield (arc(24, 88, 4, 2, 3) + arc(100, 88, 4, 3, 4) + arc(108, 120, 4, 2, 1)
+                   + arc(232, 128, 4, 3, 4) + arc(232, 168, 4, 0, 1) + arc(24, 168, 4, 1, 2))
+            yield box(88, 140, 60, 24, 12)
+        else:
+            yield box(12, 76, 232, 104, 4)
+            side = (arc(100, 84, 4, 1, 2) + arc(24, 88, 4, 3, 2)
+                    + arc(24, 168, 4, 2, 1) + [(96, 172)] + arc(100, 164, 4, 2, 3))
+            yield (side + arc(152, 164, 4, 3, 4) + [(156, 172)] + arc(232, 168, 4, 1, 0)
+                   + arc(232, 88, 4, 0, -1) + arc(152, 84, 4, 0, 1))
+            for y, h in ((92, 16), (112, 16), (132, 24)):
+                yield box(96, y, 60, h, 4)
+        for x in (176, 208):
+            if family:
+                yield arc(x, 152, 12, 0, 4, 40)[:-1]
+            else:
+                yield box(x-12, 132, 24, 24, 4)
+            yield arc(x, 152 if family else 144, 8, 0, 4, 32)[:-1]
+        for x in (96, 124) if family else (104, 128):
+            yield box(x, 148 if family else 140, 16 if family else 20, 8, 4 if family else 2)
+        for inset in (0, 4):
+            cross = []
+            for _ in range(4):
+                cross = [(b, -a) for a, b in cross] + [(10-inset, inset-10)]
+                cross += (arc(18, -6, 4, 3, 4) + arc(18, 6, 4, 0, 1)
+                          if not inset else [(18, -6), (18, 6)])
+            yield [(50+x, (142 if family else 136)+y) for x, y in cross]
+    if source:
+        cy = 94 if content and snes else (34 if content else 38)
+        scale = 0.85 if content and snes else 1.28
+        yield from source_mark_paths(cy, scale)
 
 
 def asset_paths(name):
@@ -2664,7 +2853,18 @@ def asset_paths(name):
                         r"Sega Mega CD [+] Sega CD|Sega Saturn|Saturn|Master System - Mark III|SG-1000)"
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
-    if system in ("Nintendo - GameCube", "Nintendo - Nintendo GameCube (NPDP Carts)",
+    if system in ("Nintendo - Family BASIC", "Nintendo - Family BASIC (Cartridge)",
+                  "Nintendo - Family BASIC (Tapes)"):
+        paths = family_basic_paths(system)
+    elif system in ("Nintendo - Satellaview", "Nintendo - Sufami Turbo",
+                    "Nintendo - Family Computer", "Nintendo - Family Computer Disk System",
+                    "Nintendo - Family Computer Network System",
+                    "Nintendo - Nintendo Entertainment System",
+                    "Nintendo - Super Nintendo Entertainment System",
+                    "Source Code - Nintendo - Nintendo Entertainment System",
+                    "Source Code - Nintendo - Super Nintendo Entertainment System"):
+        paths = nes_paths(system, name.endswith("-content.png"))
+    elif system in ("Nintendo - GameCube", "Nintendo - Nintendo GameCube (NPDP Carts)",
                   "Non-Redump - Nintendo - Nintendo GameCube", "Source Code - Nintendo - GameCube",
                   "Nintendo - Nintendo 64", "Nintendo - Nintendo 64DD",
                   "Nintendo - Nintendo 64 (Mario no Photopi SmartMedia)"):
