@@ -878,7 +878,32 @@ bool gfx_animation_push_widget(gfx_animation_ctx_entry_t *entry)
    return gfx_animation_push_in(anim_widgets, entry, true);
 }
 
-static INLINE bool gfx_animation_update_in(
+/* Keep tween order: multiple animations may write the same subject.
+ * A NULL tag collects deferred deletions after the update callbacks. */
+static void gfx_animation_compact(struct tween **buffer, const uintptr_t *tag)
+{
+   struct tween *list = *buffer;
+   size_t i, kept = 0, count = RBUF_LEN(list);
+   if (tag)
+   {
+      while (kept < count && list[kept].tag != *tag)
+         kept++;
+   }
+   else
+   {
+      while (kept < count && !list[kept].deleted)
+         kept++;
+   }
+   if (kept == count)
+      return;
+
+   for (i = kept + 1; i < count; i++)
+      if (tag ? list[i].tag != *tag : !list[i].deleted)
+         list[kept++] = list[i];
+   RBUF_RESIZE(*buffer, kept);
+}
+
+static bool gfx_animation_update_in(
       gfx_animation_t *p_anim,
       retro_time_t current_time,
       bool timedate_enable,
@@ -1043,15 +1068,7 @@ static INLINE bool gfx_animation_update_in(
     * (both from completion above and from kill_by_tag callbacks) */
    if (p_anim->flags & GFX_ANIM_FLAG_PENDING_DELETES)
    {
-      for (i = 0; i < RBUF_LEN(p_anim->list); i++)
-      {
-         struct tween *tween = &p_anim->list[i];
-         if (tween->deleted)
-         {
-            RBUF_REMOVE(p_anim->list, i);
-            i--;
-         }
-      }
+      gfx_animation_compact(&p_anim->list, NULL);
       p_anim->flags &= ~GFX_ANIM_FLAG_PENDING_DELETES;
    }
 
@@ -1097,24 +1114,28 @@ void gfx_animation_update_widgets(retro_time_t current_time,
 static void gfx_animation_move_widgets(gfx_animation_t *from,
       gfx_animation_t *to)
 {
-   size_t i;
-
-   for (i = 0; i < RBUF_LEN(from->list); i++)
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
    {
-      if (!from->list[i].widget)
-         continue;
-      if (!from->list[i].deleted)
-         RBUF_PUSH(to->list, from->list[i]);
-      RBUF_REMOVE(from->list, i);
-      i--;
-   }
-   for (i = 0; i < RBUF_LEN(from->pending); i++)
-   {
-      if (!from->pending[i].widget)
-         continue;
-      RBUF_PUSH(to->list, from->pending[i]);
-      RBUF_REMOVE(from->pending, i);
-      i--;
+      struct tween **buffer = pass ? &from->pending : &from->list;
+      struct tween *list = *buffer;
+      size_t i, kept = 0, count = RBUF_LEN(list);
+      for (i = 0; i < count; i++)
+      {
+         if (list[i].widget)
+         {
+            if (pass || !list[i].deleted)
+               RBUF_PUSH(to->list, list[i]);
+         }
+         else
+         {
+            if (kept != i)
+               list[kept] = list[i];
+            kept++;
+         }
+      }
+      if (kept != count)
+         RBUF_RESIZE(*buffer, kept);
    }
 }
 
@@ -2609,49 +2630,23 @@ static bool gfx_animation_kill_by_tag_in(gfx_animation_t *p_anim,
    if (!tag || *tag == (uintptr_t)-1)
       return false;
 
-   /* Scan animation list */
-   for (i = 0; i < RBUF_LEN(p_anim->list); ++i)
-   {
-      struct tween *t = &p_anim->list[i];
-
-      if (t->tag != *tag)
-         continue;
-
-      /* If we are currently inside gfx_animation_update(),
-       * we are already looping over p_anim->list entries
-       * > Cannot modify p_anim->list now, so schedule a
-       *   delete for when the gfx_animation_update() loop
-       *   is complete */
-      if (p_anim->flags & GFX_ANIM_FLAG_IN_UPDATE)
-      {
-         t->deleted              = true;
-         p_anim->flags          |= GFX_ANIM_FLAG_PENDING_DELETES;
-      }
-      else
-      {
-         RBUF_REMOVE(p_anim->list, i);
-         --i;
-      }
-   }
-
-   /* If we are currently inside gfx_animation_update(),
-    * also have to scan *pending* animation list
-    * (otherwise any entries that are simultaneously added
-    * and deleted inside gfx_animation_update() won't get
-    * deleted at all, producing utter chaos) */
    if (p_anim->flags & GFX_ANIM_FLAG_IN_UPDATE)
    {
-      for (i = 0; i < RBUF_LEN(p_anim->pending); ++i)
+      /* Callbacks can cancel both active and newly queued tweens.
+       * Keep active entries in place until the update loop ends. */
+      for (i = 0; i < RBUF_LEN(p_anim->list); i++)
       {
-         struct tween *t = &p_anim->pending[i];
-
-         if (t->tag != *tag)
-            continue;
-
-         RBUF_REMOVE(p_anim->pending, i);
-         --i;
+         struct tween *t = &p_anim->list[i];
+         if (t->tag == *tag)
+         {
+            t->deleted     = true;
+            p_anim->flags |= GFX_ANIM_FLAG_PENDING_DELETES;
+         }
       }
+      gfx_animation_compact(&p_anim->pending, tag);
    }
+   else
+      gfx_animation_compact(&p_anim->list, tag);
 
    return true;
 }
