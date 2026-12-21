@@ -2984,15 +2984,6 @@ def game_watch_paths(content):
             + curve((31, 130), (31, 214), (46, 229), (130, 229))[1:])
     yield side + [(260-x, y) for x, y in reversed(side)][1:-1]
     # The figure divides the dial into separate openings.
-    def outline(start, *segments):
-        path = [start]
-        for segment in segments:
-            if len(segment) == 2:
-                path.append(segment)
-            else:
-                path += curve(path[-1], segment[:2], segment[2:4], segment[4:])[1:]
-        return path
-
     yield outline((75, 77), (124, 26, 226, 64, 204, 148), (201, 153),
                   (196, 159, 181, 149, 179, 147), (177, 139),
                   (184, 141, 197, 149, 200, 139), (201, 124, 181, 117, 171, 132), (135, 130), (132, 128),
@@ -3651,6 +3642,176 @@ def platform_paths(system, content):
         yield from computer_paths(model)
 
 
+def outline(start, *segments):
+    path = [start]
+    for segment in segments:
+        if len(segment) == 2:
+            path.append(segment)
+        else:
+            path += curve(path[-1], segment[:2], segment[2:4], segment[4:])[1:]
+    return path
+
+
+def mame_digit(digit):
+    """Year lettering on a 19 by 24 grid, before the forward slant."""
+    if digit == "0":
+        yield box(0, 0, 19, 24, 9.5)
+        yield box(5.5, 4, 8, 16, 4)
+    elif digit == "1":
+        yield [(2, 4), (9, 0), (13, 0), (13, 20), (19, 20),
+               (19, 24), (1, 24), (1, 20), (7, 20), (7, 7), (2, 9)]
+    elif digit == "2":
+        yield outline((0, 3), (6, -2, 19, -1, 19, 7), (19, 12, 14, 15, 8, 20),
+                      (19, 20), (19, 24), (0, 24), (0, 20), (10, 11),
+                      (18, 4, 9, 2, 3, 7))
+    elif digit == "3":
+        yield outline((0, 2), (10, -3, 25, 2, 15, 11), (24, 17, 16, 28, 0, 23),
+                      (1, 18), (13, 23, 18, 14, 9, 14), (6, 14), (6, 10),
+                      (9, 10), (17, 10, 13, 1, 1, 7))
+    elif digit == "5":
+        yield outline((2, 0), (18, 0), (18, 4.5), (7, 4.5), (6, 9),
+                      (25, 6, 23, 30, 0, 23), (1, 18),
+                      (14, 24, 19, 10, 1, 14))
+    elif digit == "6":
+        yield outline((17, 5), (11, 3, 6, 5, 6, 11), (12, 7, 19, 9, 19, 16),
+                      (19, 27, 0, 28, 0, 15), (0, 4, 6, -2, 18, 1))
+        yield arc(9.5, 16.5, 4, 0, 4, 32)[:-1]
+    elif digit == "+":
+        yield rounded_cross(9, 12, 7, 2.5, False)
+    else:
+        raise ValueError(digit)
+
+
+def mame_paths(system):
+    yield [(3, 145), (55, 93), (55, 115), (78, 93), (78, 129),
+           (115, 93), (115, 133), (156, 93), (156, 115), (180, 93),
+           (180, 128), (214, 93), (254, 93), (241, 106), (221, 106),
+           (215, 112), (225, 112), (212, 125), (202, 125), (196, 132),
+           (230, 132), (217, 145), (163, 145), (166, 142), (166, 126),
+           (146, 146), (146, 125), (126, 145), (101, 145), (101, 128),
+           (66, 163), (45, 163), (64, 144), (64, 125), (44, 145),
+           (44, 125), (24, 145)]
+    if system == "MAME":
+        return
+    midway = system.endswith(" Midway")
+    label = system.split()[1].replace("-Plus", "+")
+    start = 96 if midway else 138 if label.endswith("+") else 161
+    for i, digit in enumerate(label):
+        for path in mame_digit(digit):
+            yield [(start+23*i+x+(24-y)*.19, 149+y)
+                   for x, y in path]
+    if midway:
+        # Keep the lightning-shaped M clear of the two ring segments.
+        yield [(205, 164), (220, 148), (219, 158), (243, 140),
+               (236, 165), (229, 171), (233, 155), (214, 179),
+               (215, 162), (209, 169)]
+        yield outline((205, 170), (181, 160, 205, 145, 226, 148),
+                      (222, 151), (207, 151, 196, 159, 207, 165))
+        yield outline((243, 150), (261, 156, 253, 171, 232, 173),
+                      (237, 167), (249, 165, 254, 158, 242, 154))
+
+
+def cp_system_paths(version):
+    if version:
+        yield box(8, 80, 240, 96, 48)
+        yield box(16, 88, 224, 80, 40)
+        yield box(160, 96, 56, 8)
+        yield box(160, 152, 56, 8)
+        for i in range(version):
+            yield box(184+16*i-8*(version-1), 104, 8, 48)
+    dx = 0 if version else 32
+    # Open C and P bowl, shared by cabinet and token.
+    yield [(dx+68+1.23*(x-68), y)
+           for x, y in arc(68, 119, 23, .22, 3.78, 56)
+           + arc(68, 119, 13, 3.74, .26, 40)]
+    yield [(104+dx, 96)] + arc(136+dx, 111, 15, 3, 5, 32) + [
+        (119+dx, 126), (119+dx, 142), (104+dx, 142)]
+    yield [(119+dx, 105)] + arc(132+dx, 111, 6, 3, 5, 24) + [(119+dx, 117)]
+    for offset in (40, 77):
+        yield [(dx+offset+x, 144+y) for x, y in outline(
+            (16, 1), (6, -2, 0, 1, 0, 5), (0, 11, 12, 9, 12, 12),
+            (12, 14, 5, 13, 0, 11), (0, 15), (9, 18, 17, 16, 17, 11),
+            (17, 5, 5, 7, 5, 4), (5, 3, 13, 4, 16, 5))]
+    for glyph in (
+            [(57, 0), (63, 0), (67, 6), (71, 0), (77, 0), (70, 10), (70, 16), (64, 16), (64, 10)],
+            [(96, 0), (112, 0), (112, 4), (107, 4), (107, 16), (101, 16), (101, 4), (96, 4)],
+            [(114, 0), (129, 0), (129, 4), (119, 4), (119, 6), (128, 6), (128, 10),
+             (119, 10), (119, 12), (129, 12), (129, 16), (114, 16)],
+            [(131, 0), (138, 0), (142, 9), (146, 0), (152, 0), (152, 16), (147, 16),
+             (147, 7), (144, 16), (140, 16), (136, 7), (136, 16), (131, 16)]):
+        yield [(dx+x, 144+y) for x, y in glyph]
+
+
+def arcade_paths(system, content):
+    cp = system.startswith("Capcom - CP System ")
+    if system == "Non Redump - Konami - Python 2":
+        if content:
+            yield from browser_paths("disc.png")
+            return
+        yield box(80, 28, 96, 76)
+        yield box(93, 39, 70, 54)
+        yield [(80, 109), (176, 109), (164, 116), (92, 116)]
+        yield [(98, 122), (158, 122), (155, 132), (101, 132)]
+        yield box(101, 137, 54, 72)
+        yield box(116, 144, 24, 24, 5)
+        yield box(119, 147, 18, 18, 3)
+        for x in (123, 133):
+            for y in (151, 161):
+                yield arc(x, y, 1.6, 0, 4, 16)[:-1]
+        side = ([(8, 228), (8, 217), (28, 217)]
+                + arc(48, 136, 20, 2, 3) + arc(76, 136, 20, 3, 4) + [(96, 217)])
+        yield side + mirrored(side)
+        for path in (arc(48, 136, 10, 2, 3) + arc(76, 136, 10, 3, 4)
+                     + [(86, 217), (38, 217)], box(50, 138, 30, 72),
+                     arc(80, 154, 11, 1, 3, 24), arc(80, 154, 8, 1, 3, 24),
+                     arc(80, 187, 19, 1, 3, 32), arc(80, 187, 16, 1, 3, 32)):
+            yield path
+            yield mirrored(path)
+    elif system == "SAMMY - Atomiswave":
+        if content:
+            yield box(20, 32, 216, 192, 5)
+            yield [(144, 32), (152, 36), (192, 36), (200, 32)]
+            yield box(30, 44, 196, 168, 4)
+            yield box(36, 50, 184, 156, 3)
+            yield [(144, 224), (154, 220), (190, 220), (200, 224)]
+            yield box(154, 220, 36, 10)
+        else:
+            yield [(19, 216), (58, 38), (79, 128), (59, 216)]
+            yield [(64, 36), (104, 36), (138, 185), (98, 185)]
+            yield [(123, 96), (134, 54), (154, 142), (144, 178)]
+            yield [(140, 54), (178, 54), (205, 168), (166, 168)]
+            yield [(191, 84), (194, 72), (235, 72), (211, 166)]
+    elif content:
+        for r in (96, 88, 80):
+            yield arc(128, 128, r, 0, 4, 128)[:-1]
+        if cp:
+            yield from cp_system_paths(0)
+        else:
+            yield [(80, 96), (104, 96), (104, 148), (116, 148),
+                   (116, 160), (80, 160), (80, 148), (92, 148), (92, 108), (80, 108)]
+            yield box(124, 96, 56, 64, 21)
+            yield box(136, 108, 32, 40, 11)
+    elif cp:
+        yield from cp_system_paths(len(system.split()[-1]))
+    elif system.startswith("MAME"):
+        yield from mame_paths(system)
+    elif system == "FBNeo - Arcade Games":
+        yield [(7, 30)] + arc(201, 78, 48, 3, 4, 28) + [(249, 106), (170, 106), (7, 55)]
+        yield [(87, 85), (152, 105), (152, 168), (173, 168), (173, 224),
+               (59, 224), (59, 195), (87, 181)]
+        yield box(160, 113, 89, 48)
+    elif system == "Arcade Controller":
+        yield (arc(38, 70, 18, 2, 3) + arc(218, 70, 18, 3, 4)
+               + arc(218, 186, 18, 0, 1) + arc(56, 186, 18, 1, 1.56)
+               + arc(38, 164, 18, 1.56, 2))
+        for x, y, r in ((68, 153, 24), (68, 153, 16), (128, 76, 14),
+                        (128, 135, 14), (128, 170, 14), (162, 124, 14),
+                        (162, 160, 14), (196, 120, 14), (196, 155, 14)):
+            yield arc(x, y, r, 0, 4, 48)[:-1]
+        yield [(124, 68), (132, 68), (132, 71), (130, 71), (130, 81), (132, 81),
+               (132, 84), (124, 84), (124, 81), (126, 81), (126, 71), (124, 71)]
+
+
 def asset_paths(name):
     console = re.fullmatch(r"(?:Non-Redump - )?Sony - PlayStation(?: ([2-5]))?(-content)?[.]png", name)
     sega = re.fullmatch(r"(?:Non-Redump - )?Sega - (Mega Drive - Genesis|32X|Mega-CD - Sega CD|"
@@ -3658,7 +3819,11 @@ def asset_paths(name):
                         r"(-content)?[.]png", name)
     system = re.sub(r"(?:-content)?[.]png$", "", name)
     content = name.endswith("-content.png")
-    if re.match(r"(?:(?:Non[- ]Redump|Source Code|Unofficial) - )?(?:Microsoft|NEC|Commodore) - ", system):
+    if (system.startswith(("MAME", "Capcom - CP System "))
+            or system in ("Arcade Controller", "FBNeo - Arcade Games",
+                          "Non Redump - Konami - Python 2", "SAMMY - Atomiswave")):
+        paths = arcade_paths(system, content)
+    elif re.match(r"(?:(?:Non[- ]Redump|Source Code|Unofficial) - )?(?:Microsoft|NEC|Commodore) - ", system):
         paths = platform_paths(re.sub(r"^Non[- ]Redump - ", "", system), content)
     elif system.startswith("Atari - ") or system in ("Non-Redump - Atari - Atari Jaguar CD", "Source Code - Atari - 8-bit Family"):
         paths = atari_paths(system, content)
@@ -3869,7 +4034,7 @@ def add_asset(name):
     contours = tuple((x, y, i == 0) for path in asset_paths(name)
                      for i, (x, y) in enumerate(compact_path(path)))
     assert contours and len(contours) < 65536, name
-    assert all(0 <= x <= 4096 and 0 <= y <= 4096 for x, y, _ in contours)
+    assert all(0 <= x <= 4096 and 0 <= y <= 4096 for x, y, _ in contours), name
     if contours not in unique:
         unique[contours] = (name, len(paths), len(contours))
         paths.extend(contours)
