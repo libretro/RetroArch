@@ -5858,6 +5858,7 @@ struct picker_track
 {
    int x, y, width, radius;
    int marker, thumb;
+   unsigned stream_type;
 };
 
 static struct
@@ -15270,6 +15271,7 @@ void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, int marker, int thumb)
 {
    struct picker_track *track = &picker_tracks.slider;
+   track->stream_type = menu_setting_is_stream_gain(entry) ? entry->type : 0;
    picker_tracks.slider_id = entry->enum_idx;
    picker_tracks.slider_visible = true;
    track->x = x;
@@ -15337,7 +15339,9 @@ int menu_slider_track(const menu_entry_t *entry, int x, int y,
 #endif
          break;
       default:
-         return -1;
+         if (!menu_setting_is_stream_gain(entry))
+            return -1;
+         break;
    }
    if (width < 2 || !(fraction >= 0.0f && fraction <= 1.0f))
       return -1;
@@ -15362,6 +15366,12 @@ static rarch_setting_t *menu_slider_setting(struct menu_state *menu_st,
          || !(cbs->setting->flags & SD_FLAG_HAS_RANGE) || !(cbs->setting->step > 0))
       return NULL;
    return cbs->setting;
+}
+
+static float menu_gain_from_fraction(float fraction, float low, float high)
+{
+   return fraction <= 0.75f ? low * (1.0f - fraction / 0.75f)
+                            : high * (fraction - 0.75f) * 4.0f;
 }
 
 static void menu_slider_apply(rarch_setting_t *s, float fraction)
@@ -15411,8 +15421,7 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
       value = fraction * 100.0f;
    else if (s->enum_idx == MENU_ENUM_LABEL_AUDIO_VOLUME
          || s->enum_idx == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME)
-      value = fraction <= 0.75f ? s->min * (1.0f - fraction / 0.75f)
-                                : s->max * (fraction - 0.75f) * 4.0f;
+      value = menu_gain_from_fraction(fraction, s->min, s->max);
 #ifdef HAVE_REWIND
    /* Snap to whole buffer increments in bytes. Starting the grid at
     * the 1 MB minimum would turn the default 10 MB steps into 11, 21...
@@ -15467,15 +15476,39 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
    int y = VIDEO_POS_Y(hw->pos);
    int dx, span;
    bool vertical = false;
+   bool valid = false;
+#ifdef HAVE_AUDIOMIXER
+   unsigned slot = AUDIO_MIXER_MAX_STREAMS;
+#endif
    rarch_setting_t *setting = NULL;
 
    if (!picker)
    {
       if (!picker_tracks.sliding && (!pressed || !picker_tracks.slider_visible))
          return false;
-      setting = menu_slider_setting(menu_st, picker_tracks.sliding
-            ? picker_tracks.drag_id : picker_tracks.slider_id);
-      if (!setting && !picker_tracks.sliding)
+#ifdef HAVE_AUDIOMIXER
+      /* Stream actions have no setting descriptor. Keep the captured
+       * slot tied to its row even if the menu changes during a drag. */
+      if (picker_tracks.sliding ? picker_tracks.drag.stream_type
+                                : picker_tracks.slider.stream_type)
+      {
+         unsigned type = picker_tracks.sliding ? picker_tracks.drag.stream_type
+                                               : picker_tracks.slider.stream_type;
+         file_list_t *list = menu_st->entries.list
+               ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+         slot = type - MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_BEGIN;
+         valid = slot < AUDIO_MIXER_MAX_STREAMS && list
+               && menu_st->selection_ptr < list->size
+               && list->list[menu_st->selection_ptr].type == type;
+      }
+      else
+#endif
+      {
+         setting = menu_slider_setting(menu_st, picker_tracks.sliding
+               ? picker_tracks.drag_id : picker_tracks.slider_id);
+         valid = setting != NULL;
+      }
+      if (!valid && !picker_tracks.sliding)
          return false;
       /* Project both the initial hit and the captured drag onto the
        * drawn axis. Keep the perpendicular coordinate for hit testing. */
@@ -15542,13 +15575,13 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
    input->pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
    input->pointer.y_accel = 0.0f;
    input->pointer.delta = 0;
-   if (!picker && (!pressed || device != picker_tracks.device || !setting))
+   if (!picker && (!pressed || device != picker_tracks.device || !valid))
    {
       picker_tracks.sliding = false;
       picker_tracks.released = true;
    }
    if (device != picker_tracks.device || (!pressed && device != MENU_POINTER_MOUSE)
-         || (!picker && !setting))
+         || (!picker && !valid))
    {
       picker_tracks.row = 0;
       return true;
@@ -15593,7 +15626,20 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       else if (span > 0)
       {
          int pos = MAX(0, MIN(span, dx - inset));
-         menu_slider_apply(setting, (float)(vertical ? span - pos : pos) / span);
+         float fraction = (float)(vertical ? span - pos : pos) / span;
+#ifdef HAVE_AUDIOMIXER
+         if (slot < AUDIO_MIXER_MAX_STREAMS)
+         {
+            float gain = floorf(menu_gain_from_fraction(fraction, -80.0f, 12.0f) + 0.5f);
+            if (gain != audio_driver_mixer_get_stream_volume(slot))
+            {
+               audio_driver_mixer_set_stream_volume(slot, gain);
+               settings_redraw = true;
+            }
+         }
+         else
+#endif
+            menu_slider_apply(setting, fraction);
       }
    }
    else if (menu_picker_set_channel(picker_tracks.row, (dx * 255 + span / 2) / span))
