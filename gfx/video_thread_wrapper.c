@@ -4547,7 +4547,22 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
             && (pace_flags & VIDEO_THREAD_STAT_F_PRESENT_IMMEDIATE)
             && video_thread_hold_vblank(thr, info, now, content, period))
          return;
-      if (thr->content_due <= 0 || thr->content_due < now - content)
+      /* At one frame per refresh an immediate present need not wait for
+       * the next scanout. Clamping the accumulated deadline to it on
+       * every miss permanently loses that time and drains audio. Start
+       * on the display grid, then keep the content clock, allowing one
+       * late frame to catch up. Longer stalls still restart the clock.
+       * Explicit vblank pacing has its own hold above. */
+      limit = content;
+      if (     thr->nonblock && thr->core_running && fps > 1.0
+            && (pace_flags & VIDEO_THREAD_STAT_F_PRESENT_IMMEDIATE)
+            && content >= period - period / 100
+            && content <= period + period / 100)
+      {
+         pace_flags &= ~VIDEO_THREAD_STAT_F_PHASE_DISPLAY;
+         limit += content;
+      }
+      if (thr->content_due <= 0 || thr->content_due < now - limit)
          thr->content_due = next;
       else
          thr->content_due += runloop_content_step_us(
