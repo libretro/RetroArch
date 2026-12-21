@@ -75,7 +75,7 @@ struct netplay_crc_scan_data
 {
    struct
    {
-      struct string_list *subsystem_content;
+      struct subsystem_paths *subsystem_content;
       uint32_t crc;
       char content[NETPLAY_HOST_LONGSTR_LEN];
       char content_path[PATH_MAX_LENGTH];
@@ -114,25 +114,12 @@ struct netplay_crc_scan_data
 
 static struct netplay_crc_scan_state scan_state = {0};
 
-static struct string_list *netplay_copy_subsystem_paths(
-      const struct subsystem_paths *paths)
+/* The runloop can unload while the task is searching. Keep the packed
+ * snapshot alive until the main-thread load callback has consumed it. */
+static struct subsystem_paths *netplay_snapshot_subsystem(void)
 {
-   char *storage;
-   struct string_list *list = string_list_new_packed(paths->size,
-         paths->bytes, &storage);
-   unsigned i;
-   if (!list)
-      return NULL;
-   if (paths->size)
-      memcpy(storage, subsystem_path_at(paths, 0), paths->bytes);
-   for (i = 0; i < paths->size; i++)
-   {
-      list->elems[i].data = storage +
-            (subsystem_path_at(paths, i) - subsystem_path_at(paths, 0));
-      list->elems[i].userdata = NULL;
-      list->elems[i].attr.i = 0;
-   }
-   return list;
+   const struct subsystem_paths *paths = path_get_subsystem_list();
+   return paths ? subsystem_paths_copy(paths) : NULL;
 }
 
 struct netplay_playlist_walk
@@ -465,7 +452,7 @@ static void task_netplay_crc_scan_handler(retro_task_t *task)
             for (i = 0; i < content_list.size; i++)
             {
                const char *local_content  = path_basename(
-                  data->current.subsystem_content->elems[i].data);
+                  subsystem_path_at(data->current.subsystem_content, i));
                const char *remote_content = content_list.elems[i].data;
 
                if (!string_is_equal_case_insensitive(local_content,
@@ -572,14 +559,38 @@ finished:
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
+static bool netplay_add_subsystem_paths(const struct netplay_crc_scan_data *data,
+      bool reload)
+{
+   const struct subsystem_paths *snapshot = data->current.subsystem_content;
+   size_t count = reload ? (snapshot ? snapshot->size : 0) : data->content_paths.size;
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      const char *path = reload ? subsystem_path_at(snapshot, i)
+            : data->content_paths.elems[i].data;
+#ifdef HAVE_DYNAMIC
+      content_add_subsystem(path);
+#else
+      if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, (void*)path))
+         return false;
+#endif
+   }
+#if !defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+   if (!count)
+      return netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, (void*)"--menu");
+#endif
+   return true;
+}
+
 #ifndef HAVE_DYNAMIC
-static bool static_load(const char *core, const char *subsystem,
-      const void *content, const char *hostname)
+static bool static_load(const struct netplay_crc_scan_data *data, const char *subsystem,
+      const char *content, bool reload)
 {
 #define ARG(arg) (void*)(arg)
    netplay_driver_ctl(RARCH_NETPLAY_CTL_CLEAR_FORK_ARGS, NULL);
 
-   if (!hostname || !*hostname)
+   if (!*data->hostname)
    {
       if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, ARG("-H")))
          goto failure;
@@ -587,37 +598,16 @@ static bool static_load(const char *core, const char *subsystem,
    else
    {
       if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, ARG("-C")) ||
-            !netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, ARG(hostname)))
+            !netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, ARG(data->hostname)))
          goto failure;
    }
 
    if (subsystem && *subsystem)
    {
-      const struct string_list *subsystem_content =
-         (const struct string_list*)content;
-
       if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, ARG("--subsystem")) ||
-            !netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, ARG(subsystem)))
+            !netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, ARG(subsystem)) ||
+            !netplay_add_subsystem_paths(data, reload))
          goto failure;
-
-      if (subsystem_content && subsystem_content->size > 0)
-      {
-         size_t i;
-
-         for (i = 0; i < subsystem_content->size; i++)
-         {
-            if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG,
-                  ARG(subsystem_content->elems[i].data)))
-               goto failure;
-         }
-      }
-#ifdef HAVE_MENU
-      else
-      {
-         if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ADD_FORK_ARG, ARG("--menu")))
-            goto failure;
-      }
-#endif
    }
    else
    {
@@ -638,7 +628,7 @@ static bool static_load(const char *core, const char *subsystem,
    if (!frontend_driver_set_fork(FRONTEND_FORK_CORE_WITH_ARGS))
       goto failure;
 
-   path_set(RARCH_PATH_CORE, core);
+   path_set(RARCH_PATH_CORE, data->core);
 
    retroarch_ctl(RARCH_CTL_SET_SHUTDOWN, NULL);
 
@@ -745,26 +735,15 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
             task_netplay_join_no_park();
 #else
 
-            static_load(data->core, NULL, content_path, data->hostname);
+            static_load(data, NULL, content_path, false);
 #endif
          }
          break;
 
       case STATE_LOAD_SUBSYSTEM:
          {
-            const char *subsystem;
-            struct string_list *subsystem_content;
-
-            if (state->state & STATE_RELOAD)
-            {
-               subsystem         = data->current.subsystem;
-               subsystem_content = data->current.subsystem_content;
-            }
-            else
-            {
-               subsystem         = data->subsystem;
-               subsystem_content = &data->content_paths;
-            }
+            bool reload = (state->state & STATE_RELOAD) != 0;
+            const char *subsystem = reload ? data->current.subsystem : data->subsystem;
 
 #ifdef HAVE_DYNAMIC
             if (data->current.core_loaded)
@@ -787,11 +766,9 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
 
             if (content_set_subsystem_by_name(subsystem))
             {
-               size_t i;
                content_ctx_info_t content_info = {0};
 
-               for (i = 0; i < subsystem_content->size; i++)
-                  content_add_subsystem(subsystem_content->elems[i].data);
+               netplay_add_subsystem_paths(data, reload);
 
                if (*data->hostname)
                   command_event(CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED,
@@ -820,8 +797,7 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
                command_event(CMD_EVENT_UNLOAD_CORE, NULL);
             }
 #else
-            static_load(data->core, subsystem, subsystem_content,
-               data->hostname);
+            static_load(data, subsystem, NULL, reload);
 #endif
          }
          break;
@@ -856,7 +832,7 @@ static void task_netplay_crc_scan_callback(retro_task_t *task,
             task_push_start_current_core(&content_info);
             task_netplay_join_no_park();
 #else
-            static_load(data->core, NULL, NULL, data->hostname);
+            static_load(data, NULL, NULL, false);
 #endif
          }
          break;
@@ -923,7 +899,7 @@ static void task_netplay_crc_scan_cleanup(retro_task_t *task)
    /* A task cancelled mid-search */
    netplay_find_free(data);
 
-   string_list_free(data->current.subsystem_content);
+   free(data->current.subsystem_content);
    free(data->playlist_names);
    free(data->extensions);
 
@@ -1016,9 +992,7 @@ bool task_push_netplay_crc_scan(uint32_t crc, const char *content,
       strlcpy(data->current.subsystem, psubsystem,
          sizeof(data->current.subsystem));
 
-   if (path_get_subsystem_list())
-      data->current.subsystem_content =
-         netplay_copy_subsystem_paths(path_get_subsystem_list());
+   data->current.subsystem_content = netplay_snapshot_subsystem();
 
    data->current.core_loaded =
       string_is_equal_case_insensitive(sysinfo->library_name, core);
@@ -1082,15 +1056,9 @@ bool task_push_netplay_content_reload(const char *hostname)
          strlcpy(data->current.subsystem, psubsystem,
             sizeof(data->current.subsystem));
 
-         if (path_get_subsystem_list())
-         {
-            data->current.subsystem_content =
-               netplay_copy_subsystem_paths(path_get_subsystem_list());
-
-            if (data->current.subsystem_content &&
-                  data->current.subsystem_content->size > 0)
-               scan_state.state |= STATE_LOAD_SUBSYSTEM;
-         }
+         data->current.subsystem_content = netplay_snapshot_subsystem();
+         if (data->current.subsystem_content && data->current.subsystem_content->size)
+            scan_state.state |= STATE_LOAD_SUBSYSTEM;
       }
       else if (!path_is_empty(RARCH_PATH_BASENAME))
       {

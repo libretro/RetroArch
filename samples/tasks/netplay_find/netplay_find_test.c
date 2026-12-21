@@ -34,7 +34,14 @@ static settings_t stub_settings;
 settings_t *config_get_ptr(void) { return &stub_settings; }
 bool command_event(enum event_command action, void *data)
 { (void)action; (void)data; return false; }
-void content_add_subsystem(const char *path) { (void)path; }
+static const char *added_paths[3];
+static size_t added_count;
+void content_add_subsystem(const char *path)
+{
+   if (added_count < ARRAY_SIZE(added_paths))
+      added_paths[added_count] = path;
+   added_count++;
+}
 void content_clear_subsystem(void) { }
 uint8_t content_get_flags(void) { return 0; }
 bool content_set_subsystem_by_name(const char *name) { (void)name; return false; }
@@ -47,7 +54,8 @@ uint32_t netplay_content_crc(void) { return 0; }
 bool netplay_driver_ctl(enum rarch_netplay_ctl_state s, void *d)
 { (void)s; (void)d; return false; }
 const char *path_get(enum rarch_path_type type) { (void)type; return ""; }
-struct subsystem_paths *path_get_subsystem_list(void) { return NULL; }
+static struct subsystem_paths *current_paths;
+struct subsystem_paths *path_get_subsystem_list(void) { return current_paths; }
 bool path_is_empty(enum rarch_path_type type) { (void)type; return true; }
 void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio,
       unsigned duration, bool flush, char *title,
@@ -466,6 +474,23 @@ static void lane_playlist_snapshot(void)
    free(data.playlist_names);
 }
 
+static void lane_subsystem_snapshot(void)
+{
+   struct netplay_crc_scan_data data = {0};
+   static const char *const paths[] = { "first.rom", "", "third.rom" };
+   size_t i;
+   for (i = 0; i < ARRAY_SIZE(paths); i++)
+      CHECK(subsystem_paths_append(&current_paths, paths[i]), "append subsystem path");
+   data.current.subsystem_content = netplay_snapshot_subsystem();
+   free(current_paths);
+   current_paths = NULL;
+   netplay_add_subsystem_paths(&data, true);
+   CHECK(added_count == ARRAY_SIZE(paths), "reload path count changed");
+   for (i = 0; i < ARRAY_SIZE(paths); i++)
+      CHECK(added_paths[i] && !strcmp(added_paths[i], paths[i]), "reload slot %u", (unsigned)i);
+   free(data.current.subsystem_content);
+}
+
 int main(void)
 {
    char cmd[600];
@@ -476,6 +501,7 @@ int main(void)
       return 1;
    lane_matches_old();
    lane_playlist_snapshot();
+   lane_subsystem_snapshot();
    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", fixture_dir);
    if (system(cmd) != 0) { }
    if (failures)
