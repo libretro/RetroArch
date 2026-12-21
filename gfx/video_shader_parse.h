@@ -176,7 +176,7 @@ static INLINE void video_shader_param_set(
 
 struct rarch_dir_shader_list
 {
-   struct string_list *shader_list;
+   char **shader_list;
    char *directory;
    char *failed_apply_loaded_path;
    size_t selection;

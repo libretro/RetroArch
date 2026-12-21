@@ -16,13 +16,11 @@
 
 #include <boolean.h>
 #include <file/file_path.h>
-#include <lists/dir_list.h>
 #include <string/stdstring.h>
 
 #include "../../../configuration.h"
 #include "../../../runloop.h"
 #include "../../../command.h"
-#include "../../../list_special.h"
 #include "../../../file_path_special.h"
 #include "../../../paths.h"
 #include "../../../retroarch.h"
@@ -34,6 +32,7 @@
 
 static char applied[STUB_MAX_APPLIED][PATH_MAX_LENGTH];
 static unsigned applied_count;
+static bool fail_next_apply;
 static char last_preset_dir[DIR_MAX_LENGTH];
 static char last_preset_file[NAME_MAX_LENGTH];
 
@@ -101,6 +100,7 @@ struct menu_state *menu_state_get_ptr(void) { return &menu_st; }
 void stub_reset(void)
 {
    applied_count        = 0;
+   fail_next_apply      = false;
    last_preset_dir[0]   = '\0';
    last_preset_file[0]  = '\0';
    memset(&runloop_st, 0, sizeof(runloop_st));
@@ -112,6 +112,8 @@ void stub_set_runtime_preset(const char *path)
          sizeof(runloop_st.runtime_shader_preset_path));
    runloop_st.system.info.library_name = "FCEUmm";
 }
+
+void stub_fail_next_apply(void) { fail_next_apply = true; }
 
 unsigned stub_applied_count(void) { return applied_count; }
 
@@ -129,6 +131,12 @@ bool command_set_shader(command_t *cmd, const char *arg)
    if (!arg || !*arg)
       return false;
 
+   if (fail_next_apply)
+   {
+      fail_next_apply = false;
+      return false;
+   }
+
    if (applied_count < STUB_MAX_APPLIED)
       strlcpy(applied[applied_count++], arg, PATH_MAX_LENGTH);
 
@@ -142,21 +150,6 @@ bool command_event(enum event_command action, void *data)
    (void)action;
    (void)data;
    return true;
-}
-
-/* DIR_LIST_SHADERS as retroarch.c builds it, for a context that takes
- * slang and GLSL presets */
-struct string_list *dir_list_new_special(const char *input_dir,
-      enum dir_list_type type, const char *filter,
-      bool show_hidden_files)
-{
-   (void)filter;
-
-   if (type != DIR_LIST_SHADERS)
-      return NULL;
-
-   return dir_list_new(input_dir, "glslp|slangp", false,
-         show_hidden_files, false, false);
 }
 
 bool video_context_driver_get_flags(gfx_ctx_flags_t *flags)

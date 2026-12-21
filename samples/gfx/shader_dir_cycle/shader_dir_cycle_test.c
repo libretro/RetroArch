@@ -68,6 +68,7 @@
 
 /* stubs_retroarch.c */
 void stub_reset(void);
+void stub_fail_next_apply(void);
 void stub_set_runtime_preset(const char *path);
 unsigned stub_applied_count(void);
 const char *stub_applied(unsigned i);
@@ -327,6 +328,12 @@ static void run_pack_case(void)
    video_shader_dir_check_shader(NULL, settings, &list, false, true);
    ok = stub_applied_count() == 3 && string_is_equal(stub_applied(0), a)
          && string_is_equal(stub_applied(1), z) && string_is_equal(stub_applied(2), a);
+   stub_fail_next_apply();
+   video_shader_dir_check_shader(NULL, settings, &list, true, false);
+   ok = ok && list.failed_apply_loaded_path && string_is_equal(list.failed_apply_loaded_path, a);
+   video_shader_dir_check_shader(NULL, settings, &list, true, false);
+   ok = ok && stub_applied_count() == 4 && string_is_equal(stub_applied(3), a)
+         && !list.failed_apply_loaded_path;
    printf("%-58s %s\n", "pack descent and forward/back sibling navigation", ok ? "ok" : "FAILED");
    if (!ok)
       failures++;

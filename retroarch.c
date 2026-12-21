@@ -2770,9 +2770,6 @@ struct string_list *dir_list_new_special(const char *input_dir,
       enum dir_list_type type, const char *filter,
       bool show_hidden_files)
 {
-#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
-   char ext_shaders[NAME_MAX_LENGTH];
-#endif
    char ext_name[16];
    const char *exts    = NULL;
    bool recursive      = false;
@@ -2799,39 +2796,6 @@ struct string_list *dir_list_new_special(const char *input_dir,
                exts = list->all_ext;
          }
          break;
-      case DIR_LIST_SHADERS:
-#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
-         {
-            gfx_ctx_flags_t flags;
-            size_t _len          = 0;
-            flags.flags          = 0;
-            ext_shaders[0]       = '\0';
-
-            video_context_driver_get_flags(&flags);
-
-            if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG))
-               _len    += strlcpy_lit(ext_shaders + _len, "cgp", sizeof(ext_shaders) - _len);
-
-            if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL))
-            {
-               if (_len > 0)
-                  _len += strlcpy_lit(ext_shaders + _len, "|",     sizeof(ext_shaders) - _len);
-               _len    += strlcpy_lit(ext_shaders + _len, "glslp", sizeof(ext_shaders) - _len);
-            }
-
-            if (BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG))
-            {
-               if (_len > 0)
-                  _len += strlcpy_lit(ext_shaders + _len, "|",      sizeof(ext_shaders) - _len);
-               strlcpy_lit(ext_shaders + _len, "slangp", sizeof(ext_shaders) - _len);
-            }
-
-            exts = ext_shaders;
-         }
-         break;
-#else
-         return NULL;
-#endif
       case DIR_LIST_COLLECTIONS:
          exts = "lpl";
          break;
