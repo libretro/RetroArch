@@ -508,6 +508,7 @@ public:
 
    MainWindow(QWidget *parent = NULL);
    ~MainWindow();
+   void buildThumbnailDocks();
    TreeView* dirTreeView();
    PlaylistModel* playlistModel();
    ListWidget* playlistListWidget();
@@ -809,6 +810,7 @@ private:
    bool m_pendingRun;
    /* Sidebar (four thumbnail widgets) and file-browser preview: the
     * path each widget is waiting on from the model's engine. */
+   QPointer<ThumbnailWidget> m_sidebarWidgets[4];
    QString m_sidebarPending[4];
    bool m_sidebarAcceptDrop = false;
    ViewOptionsDialog *m_viewOptionsDialog;

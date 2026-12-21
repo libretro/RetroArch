@@ -4583,7 +4583,7 @@ void MainWindow::onCurrentItemChanged(const PlaylistEntry &entry)
        * the pane: frames at the first widget's size, shown in every
        * widget waiting on this path. */
       {
-         ThumbnailWidget *tw = findChild<ThumbnailWidget*>(qt_thumbnail_widget_names[0]);
+         ThumbnailWidget *tw = m_sidebarWidgets[0];
          m_playlistModel->animateImage(path, VIDEO_SCALE_PACK(
                (tw && tw->width()  > 32) ? tw->width()  : 256,
                (tw && tw->height() > 32) ? tw->height() : 256));
@@ -4647,7 +4647,7 @@ void MainWindow::onThumbnailDockShown(int idx)
  * onThumbnailReady(). Never decodes on the UI thread. */
 void MainWindow::showSidebarImage(int idx, const QString &path, bool acceptDrop)
 {
-   ThumbnailWidget *tw = findChild<ThumbnailWidget*>(qt_thumbnail_widget_names[idx]);
+   ThumbnailWidget *tw = m_sidebarWidgets[idx];
    QPixmap pm;
    unsigned dims;
    m_sidebarPending[idx] = path;
@@ -4658,25 +4658,24 @@ void MainWindow::showSidebarImage(int idx, const QString &path, bool acceptDrop)
                            tw->height() > 32 ? tw->height() : 256);
    if (path.isEmpty() || !m_playlistModel)
    {
-      setThumbnail(qt_thumbnail_widget_names[idx], pm, acceptDrop);
+      tw->setPixmap(pm, acceptDrop);
       return;
    }
    if (m_playlistModel->imageAt(path, dims, &pm))
    {
-      setThumbnail(qt_thumbnail_widget_names[idx], pm, acceptDrop);
+      tw->setPixmap(pm, acceptDrop);
       return;
    }
-   setThumbnail(qt_thumbnail_widget_names[idx], pm, acceptDrop); /* blank */
+   tw->setPixmap(pm, acceptDrop); /* blank */
    m_playlistModel->requestImage(path, dims);
 }
 
 void MainWindow::onFrameReady(const QString &path, const QPixmap &frame)
 {
    int i;
-   QPixmap pm = frame;
    for (i = 0; i < 4; i++)
-      if (m_sidebarPending[i] == path)
-         setThumbnail(qt_thumbnail_widget_names[i], pm, m_sidebarAcceptDrop);
+      if (m_sidebarWidgets[i] && m_sidebarPending[i] == path)
+         m_sidebarWidgets[i]->setPixmap(frame, m_sidebarAcceptDrop);
 }
 
 void MainWindow::onThumbnailReady(const QString &path)
@@ -4688,13 +4687,13 @@ void MainWindow::onThumbnailReady(const QString &path)
       QPixmap pm;
       if (m_sidebarPending[i] != path)
          continue;
-      tw = findChild<ThumbnailWidget*>(qt_thumbnail_widget_names[i]);
+      tw = m_sidebarWidgets[i];
       if (!tw)
          continue;
       if (m_playlistModel->imageAt(path, VIDEO_SCALE_PACK(
                   tw->width()  > 32 ? tw->width()  : 256,
                   tw->height() > 32 ? tw->height() : 256), &pm))
-         setThumbnail(qt_thumbnail_widget_names[i], pm, m_sidebarAcceptDrop);
+         tw->setPixmap(pm, m_sidebarAcceptDrop);
    }
 }
 
@@ -7159,7 +7158,7 @@ static QDockWidget *qt_companion_build_browser_dock(MainWindow *mainwindow)
 
 /* Build the four boxart/title/screenshot/logo thumbnail docks.
  * The four docks are tabbed against the first one. */
-static void qt_companion_build_thumbnail_docks(MainWindow *mainwindow)
+void MainWindow::buildThumbnailDocks()
 {
    /* Maps widget index -> ThumbnailType + display label hash + dock obj name. */
    static const ThumbnailType types[4] = {
@@ -7178,23 +7177,24 @@ static void qt_companion_build_thumbnail_docks(MainWindow *mainwindow)
    for (i = 0; i < 4; i++)
    {
       ThumbnailWidget *tw = new ThumbnailWidget(types[i]);
+      m_sidebarWidgets[i] = tw;
       tw->setObjectName(qt_thumbnail_widget_names[i]);
 
       QObject::connect(tw, SIGNAL(filesDropped(const QImage&,
-                  ThumbnailType)), mainwindow,
+                  ThumbnailType)), this,
                   SLOT(onThumbnailDropped(const QImage&, ThumbnailType)));
 
-      docks[i] = new QDockWidget(msg_hash_to_str(labels[i]), mainwindow);
+      docks[i] = new QDockWidget(msg_hash_to_str(labels[i]), this);
       qt_dock_configure(docks[i], qt_thumbnail_dock_names[i],
             Qt::RightDockWidgetArea, labels[i], tw);
 
-      qt_dock_add_to(mainwindow, docks[i]);
+      qt_dock_add_to(this, docks[i]);
       QObject::connect(docks[i], SIGNAL(visibilityChanged(bool)),
-            mainwindow, SLOT(onThumbnailDockVisibilityChanged(bool)));
+            this, SLOT(onThumbnailDockVisibilityChanged(bool)));
    }
 
    for (i = 1; i < 4; i++)
-      mainwindow->tabifyDockWidget(docks[0], docks[i]);
+      tabifyDockWidget(docks[0], docks[i]);
 
    /* When tabifying the dock widgets, the last tab added is selected
     * by default, so we re-select the first tab here. */
@@ -7473,7 +7473,7 @@ static void* ui_companion_qt_init(void)
 
    qt_companion_build_menubar(mainwindow);
    browserAndPlaylistTabDock = qt_companion_build_browser_dock(mainwindow);
-   qt_companion_build_thumbnail_docks(mainwindow);
+   mainwindow->buildThumbnailDocks();
    qt_companion_build_core_selection_dock(mainwindow,
          browserAndPlaylistTabDock);
    qt_companion_restore_settings(mainwindow);
