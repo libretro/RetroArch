@@ -929,6 +929,26 @@ static void hold_batch(unsigned count)
    task_ep_leave(e);
 }
 
+/* No live or finished tasks, only a title pinned by a reader. */
+static void test_idle_title_cleanup(void)
+{
+   char *title = strdup("held title");
+   int e;
+   assert(title);
+   task_queue_init(true, NULL);
+   e = task_ep_enter();
+   task_str_retire(title);
+   task_queue_check();
+   task_queue_check();
+   assert(!retro_atomic_load_acquire_ptr(&task_str_retired));
+   assert(task_str_limbo[e & 1]);
+   assert(!strcmp(title, "held title"));
+   task_ep_leave(e);
+   task_queue_check();
+   assert(!task_str_limbo[0] && !task_str_limbo[1]);
+   task_queue_deinit();
+}
+
 static void test_delayed_cleanup(void)
 {
    task_queue_init(true, NULL);
@@ -1234,6 +1254,7 @@ int main(void)
    test_live_untitled_progress();
    test_live_unlink();
    test_finished_runs();
+   test_idle_title_cleanup();
    test_delayed_cleanup();
 #endif
    test_finished_batches();

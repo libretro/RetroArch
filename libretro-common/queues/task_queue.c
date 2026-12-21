@@ -680,8 +680,38 @@ void task_queue_set_slow_handler_cb(retro_task_slow_handler_t cb,
    task_slow_handler_budget = (budget_usec < 1) ? 1 : budget_usec;
 }
 
-static void task_queue_push_deferred(void);
-static void task_queue_cancel_deferred(void);
+#if defined(__GNUC__) || defined(__clang__)
+#define TASK_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define TASK_NOINLINE __declspec(noinline)
+#else
+#define TASK_NOINLINE
+#endif
+
+#ifdef TASK_PUSH_DEFER
+static TASK_NOINLINE void task_queue_push_batch(retro_task_t *snap);
+static TASK_NOINLINE void task_queue_cancel_batch(void);
+#endif
+
+/* Most gathers have neither held pushes nor cancellations. Keep the
+ * empty checks inline and leave the batch processing out of line. */
+static INLINE void task_queue_push_deferred(void)
+{
+#ifdef TASK_PUSH_DEFER
+   retro_task_t *snap = (retro_task_t*)
+      retro_atomic_load_acquire_ptr(&task_deferred);
+   if (snap)
+      task_queue_push_batch(snap);
+#endif
+}
+
+static INLINE void task_queue_cancel_deferred(void)
+{
+#ifdef TASK_PUSH_DEFER
+   if (retro_atomic_load_acquire_ptr(&task_cancels))
+      task_queue_cancel_batch();
+#endif
+}
 
 static void retro_task_regular_gather(void)
 {
@@ -2124,12 +2154,12 @@ static void task_ep_retire(retro_task_t *task)
 
 /* Checking thread only. Move the entire eligible batch in constant
  * time, retaining the existing order within each epoch. */
-static void task_ep_advance(void)
+static TASK_NOINLINE void task_ep_advance_pending(bool strings)
 {
    int e   = retro_atomic_load_relaxed_int(&task_ep_epoch);
    int old = (e + 1) & 1;
    task_queue_t *batch = &task_ep_limbo[old];
-   if (retro_atomic_load_acquire_ptr(&task_str_retired))
+   if (strings)
    {
       struct task_str_node *node = (struct task_str_node*)
             retro_atomic_exchange_ptr(&task_str_retired, NULL);
@@ -2141,9 +2171,6 @@ static void task_ep_advance(void)
          node                = next;
       }
    }
-   if (     !task_ep_limbo[0].front && !task_ep_limbo[1].front
-         && !task_str_limbo[0]   && !task_str_limbo[1])
-      return;
    if (retro_atomic_load_seq_cst_int(&task_ep_readers[old]))
       return;
    if (batch->front)
@@ -2158,6 +2185,14 @@ static void task_ep_advance(void)
    task_str_free_list(task_str_limbo[old]);
    task_str_limbo[old] = NULL;
    retro_atomic_fetch_add_seq_cst_int(&task_ep_epoch, 1);
+}
+
+static INLINE void task_ep_advance(void)
+{
+   bool strings = retro_atomic_load_acquire_ptr(&task_str_retired) != NULL;
+   if (strings || task_ep_limbo[0].front || task_ep_limbo[1].front
+         || task_str_limbo[0] || task_str_limbo[1])
+      task_ep_advance_pending(strings);
 }
 
 /* A frame gets a separate retirement allowance for deferred cleanup.
@@ -2981,12 +3016,7 @@ static void retro_task_threaded_run_main(void)
  * slot per unsigned bit suffices. No recursion or heap storage. */
 #define TASK_FINISH_GROUP 8
 /* Keep the run array off the ordinary gather stack. */
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#elif defined(_MSC_VER)
-__declspec(noinline)
-#endif
-static task_queue_t task_sort_finished(task_queue_t batch)
+static TASK_NOINLINE task_queue_t task_sort_finished(task_queue_t batch)
 {
    task_queue_t runs[sizeof(unsigned) * CHAR_BIT];
    unsigned n = 0;
@@ -3065,25 +3095,9 @@ static void task_collect_finished(void)
 }
 
 /* --- the gather --- */
-static void retro_task_threaded_gather(void)
+/* Keep the handler and retirement stack frame off idle checks. */
+static TASK_NOINLINE void task_gather_active(int running)
 {
-   int running;
-
-   task_queue_push_deferred();
-   task_queue_cancel_deferred();
-   if (retro_atomic_load_acquire_ptr(&task_orphans))
-      task_orphans_reclaim();
-   task_ep_advance();
-   if (task_ep_ready.front)
-      task_ep_drain(true);
-
-   /* Nothing running and nothing finished, as on nearly every frame. */
-   running = retro_atomic_load_acquire_int(&tasks_running_count);
-   if (   !running
-       && !retro_atomic_load_acquire_int(&tasks_finished_count)
-       && !task_retire.front)
-      return;
-
    retro_atomic_fetch_add_int(&task_gather_seq, 1);
 
    /* A retirement backlog stays on the live list for finders. When
@@ -3158,6 +3172,28 @@ static void retro_task_threaded_gather(void)
 
       in_gather = false;
    }
+}
+
+static void retro_task_threaded_gather(void)
+{
+   int running;
+
+   task_queue_push_deferred();
+   task_queue_cancel_deferred();
+   if (retro_atomic_load_acquire_ptr(&task_orphans))
+      task_orphans_reclaim();
+   task_ep_advance();
+   if (task_ep_ready.front)
+      task_ep_drain(true);
+
+   /* Nothing running and nothing finished, as on nearly every frame. */
+   running = retro_atomic_load_acquire_int(&tasks_running_count);
+   if (   !running
+       && !retro_atomic_load_acquire_int(&tasks_finished_count)
+       && !task_retire.front)
+      return;
+
+   task_gather_active(running);
 }
 
 /* Whether a task_queue_wait() has something to wait for: a task due,
@@ -4394,18 +4430,14 @@ static void task_queue_defer(retro_task_t *task)
  * it never meets a switch.  The tasks stay on the list until they are
  * pushed: a push from another thread is held while it is not empty, so
  * it cannot pass one its own thread made earlier. */
-static void task_queue_push_deferred(void)
-{
 #ifdef TASK_PUSH_DEFER
-   retro_task_t  *snap;
+static TASK_NOINLINE void task_queue_push_batch(retro_task_t *snap)
+{
    retro_task_t  *task;
    retro_task_t  *fifo        = NULL;
    retro_task_t  *refused     = NULL;
    retro_task_t **refused_end = &refused;
 
-   snap = (retro_task_t*)retro_atomic_load_acquire_ptr(&task_deferred);
-   if (!snap)
-      return;
    task = snap;
    while (task)
    {
@@ -4449,8 +4481,8 @@ static void task_queue_push_deferred(void)
       free(refused);
       refused = next;
    }
-#endif
 }
+#endif
 
 bool task_queue_push(retro_task_t *task)
 {
@@ -4797,13 +4829,11 @@ static void task_cancel_many(struct task_cancel_node *node)
 
 /* After the pushes in each gather, so that a cancel finds a push its
  * own thread made first. */
-static void task_queue_cancel_deferred(void)
-{
 #ifdef TASK_PUSH_DEFER
+static TASK_NOINLINE void task_queue_cancel_batch(void)
+{
    struct task_cancel_node *node;
 
-   if (!retro_atomic_load_acquire_ptr(&task_cancels))
-      return;
    node = (struct task_cancel_node*)
       retro_atomic_exchange_ptr(&task_cancels, NULL);
 #ifdef TASK_QUEUE_LF
@@ -4820,8 +4850,10 @@ static void task_queue_cancel_deferred(void)
       task_cancel_free(node);
       node = next;
    }
-#endif
 }
+#endif
+
+#undef TASK_NOINLINE
 
 bool task_queue_cancel_ident(uint32_t ident)
 {
