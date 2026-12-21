@@ -2259,7 +2259,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    unsigned folders[2], folder_count = 0;
    bool attempted = false;
    unsigned new_touch_dims = tiles_new_touch_dims;
-   unsigned old_rows = tiles.rows;
+   unsigned old_rows = tiles.rows, old_height = tiles.height;
    unsigned old_row = 0;
    uintptr_t previous_path = tiles.grid ? tiles_path : tiles_return_path;
    size_t start;
@@ -2498,7 +2498,12 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
          && tiles.height >= 2*header)
       tiles.height -= header;
    tiles.total = list->size;
-   if (changed)
+   /* Keep the same fraction of the first row above the viewport.
+    * Round to the nearest pixel without skipping the entire row. */
+   if (resized && old_height)
+      tiles.offset = (int)MIN(tiles.height - 1,
+            ((int64_t)tiles.offset * tiles.height + old_height / 2) / old_height);
+   else if (changed)
       tiles.offset = restored_offset < (int)tiles.height ? restored_offset : 0;
    tiles.bar_width = MIN((int)header/4, MAX(3, string_is_equal(st->driver_ctx->ident, "glui")
          && tiles_list_bar_width ? tiles_list_bar_width : (int)header / 14));

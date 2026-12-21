@@ -87,6 +87,7 @@ bool __wrap_frontend_clipboard_read_text(frontend_clipboard_reader_t read_path,
 static unsigned failures = 0;
 static unsigned tiles_dims;
 static bool no_metrics;
+static float scripted_dpi = 96.0f;
 
 #define CHECK(cond, ...) \
    do { \
@@ -200,7 +201,7 @@ static bool scripted_metrics(void *data, enum display_metric_types type,
    (void)data;
    if (no_metrics || type != DISPLAY_METRIC_DPI)
       return false;
-   *value = 96.0f;
+   *value = scripted_dpi;
    return true;
 }
 
@@ -1426,6 +1427,9 @@ static void lane_tiles(const char *driver, const char *fixture)
    tiles_resize(VIDEO_SCALE_PACK(960, 720));
    settings->bools.menu_pointer_enable = true;
    settings->uints.menu_file_browser_view = MENU_FILE_BROWSER_VIEW_TILES;
+   CHECK(settings->uints.menu_file_browser_tile_density == MENU_TILE_DENSITY_DEFAULT,
+         "unexpected initial tile density");
+   settings->uints.menu_file_browser_tile_density = MENU_TILE_DENSITY_STANDARD;
 
    /* Every folder has another folder under the same point. */
    snprintf(root, sizeof(root), "%s/tiles", fixture);
@@ -1650,6 +1654,41 @@ static void lane_tiles(const char *driver, const char *fixture)
    tiles_pad(RETRO_DEVICE_ID_JOYPAD_DOWN);
    CHECK(st->selection_ptr == (no_metrics ? 2 : 4),
          "Auto landscape columns %zu did not match DPI", st->selection_ptr);
+   st->selection_ptr = 0;
+   tiles_resize(VIDEO_SCALE_PACK(720, 960));
+   frames(3);
+
+   /* Rotate a phone with a partially scrolled first row. Keep the
+    * visible fraction, cancel the old touch and hit the exposed row. */
+   scripted_dpi = 420.0f;
+   tiles_resize(VIDEO_SCALE_PACK(1080, 2400));
+   frames(3);
+   touch_at(-11000, 12000);
+   touch_at(-11000, 5446);
+   {
+      int64_t before = menu_tiles_scroll_position();
+      unsigned cancel = settings->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+      CHECK(before > 230 && before < 250, "phone drag missed");
+      tiles_resize(VIDEO_SCALE_PACK(2400, 1080));
+      frames(3);
+      lift_touch();
+      CHECK(stack_depth() == depth && menu_tiles_scroll_position() > 99 &&
+            menu_tiles_scroll_position() < 112, "landscape lost partial row");
+      tiles_resize(VIDEO_SCALE_PACK(1080, 2400));
+      frames(3);
+      CHECK(abs((int)(menu_tiles_scroll_position() - before)) <= 2,
+            "returning to portrait lost partial row");
+      tiles_resize(VIDEO_SCALE_PACK(2400, 1080));
+      touch_at(-8000, -17000);
+      lift_touch();
+      CHECK(stack_depth() == depth + 1, "landscape row tap missed");
+      if (stack_depth() == depth + 1)
+         tiles_pad(cancel);
+      CHECK(st->selection_ptr == 5, "landscape tap hit tile %zu instead of 5", st->selection_ptr);
+   }
+   scripted_dpi = 96.0f;
+   menu_tiles_action(MENU_ACTION_SCROLL_UP);
    st->selection_ptr = 0;
    tiles_resize(VIDEO_SCALE_PACK(720, 960));
    frames(3);
