@@ -1859,7 +1859,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
    const unsigned step = style == MENU_ART_SPRITE ? side/48 : side/96;
    uint32_t accent = menu_art_accent(id);
    uint32_t shell = 0xd5dce5;
-   unsigned i;
+   unsigned i, first = 0, limit;
    if (style == MENU_ART_SILVER)
    {
       /* Keep the XMB theme tint and give inset controls a satin lip. */
@@ -1929,7 +1929,17 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
       p[i] &= 0xff000000u;
    for (; i < count; i++)
       p[i] = (p[i] & 0xff000000u) | ((p[i] & p[i-step*side]) >> 31);
-   for (i = 0; i < count; i++)
+   /* Leave one empty row on each side so the exterior stays connected
+    * across the full width of the icon. */
+   while (first < count && !p[first])
+      first++;
+   first /= side;
+   if (first)
+      first--;
+   for (i = count; i > (first+1)*side && !p[i-1]; i--)
+      ;
+   limit = MIN(side, (i+side-1)/side+1);
+   for (i = first*side; i < limit*side; i++)
    {
       unsigned pending = i, region = count;
       unsigned left = i%side, right = left, top = i/side, bottom = top;
@@ -1949,7 +1959,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
          pending = p[pos] & 0xffffffu;
          /* Mark the run as we expand it. Only a component that might
           * still be enclosed needs a list of pixels to recolour. */
-         if (!left || !top || right+1 == side || bottom+1 == side)
+         if (!left || top == first || right+1 == side || bottom+1 == limit)
          {
             p[pos] = (p[pos] & 0xff000000u) | 1;
             while (start > y*side && !(p[start-1] & 0x80ffffffu))
@@ -1980,7 +1990,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
          for (dir = 0; dir < 2; dir++)
          {
             unsigned stop;
-            if ((dir && y+1 == side) || (!dir && !y))
+            if (dir ? y+1 == limit : y == first)
                continue;
             stop = dir ? end + side : end - side;
             for (pos = dir ? start + side : start - side; pos < stop; pos++)
@@ -1994,7 +2004,7 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
             }
          }
       }
-      if (!left || !top || right+1 == side || bottom+1 == side)
+      if (!left || top == first || right+1 == side || bottom+1 == limit)
          ink = 1;
       else if (right-left > side/4 && bottom-top > side/5)
          ink = id == MENU_PLATFORM_GB ? 0x788e47 : 0x244456;
@@ -2049,6 +2059,12 @@ static void menu_art_hardware(uint32_t *p, unsigned id, enum menu_art_style styl
             body = menu_art_mix(body,0x12182c,shade);
             light = menu_art_mix(body,0xffffff,110);
             dark = menu_art_mix(body,0x101426,116);
+         }
+         if (y < first || y >= limit)
+         {
+            for (; x < end; x++)
+               p[i+x] = body;
+            continue;
          }
          for (; x < end; x++)
          {
