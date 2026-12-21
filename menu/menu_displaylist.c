@@ -3615,7 +3615,6 @@ typedef struct menu_displaylist_lend_cursor
    size_t used;
 } menu_displaylist_lend_cursor_t;
 
-static menu_displaylist_lend_cursor_t menu_displaylist_slot_lend;
 static menu_displaylist_lend_cursor_t menu_displaylist_setting_lend;
 
 static void menu_displaylist_register_strings(void)
@@ -19553,6 +19552,7 @@ static bool menu_displaylist_ctl_internal(
                   int i;
                   int i_max = count = SETTINGS_SAVESTATE_SLOT_SIZE(settings);
                   size_t found;
+                  menu_displaylist_lend_cursor_t slots;
                   /* Every slot's time from one walk of the state
                    * folder, kept until a state changes and lent rather
                    * than copied; each date is written straight into
@@ -19561,7 +19561,7 @@ static bool menu_displaylist_ctl_internal(
                         runloop_st->name.savestate, i_max, &found);
 
                   /* Row text is lent, not strdup()ed per row */
-                  menu_displaylist_lend_begin(&menu_displaylist_slot_lend,
+                  menu_displaylist_lend_begin(&slots,
                         menu_displaylist_lend.slot_rows,
                         sizeof(menu_displaylist_lend.slot_rows));
                   file_list_reserve(info->list,
@@ -19572,17 +19572,22 @@ static bool menu_displaylist_ctl_internal(
                      size_t _len;
                      char val[80];
                      char *row = menu_displaylist_lend_room(
-                           &menu_displaylist_slot_lend, val, sizeof(val));
+                           &slots, val, sizeof(val));
 
                      if (i < 0)
                         _len = strlcpy_lit(row, "Auto", sizeof(val));
                      else
                      {
-                        char *end;
                         row[0] = '#';
-                        end = menu_displaylist_write_uint(row + 1, (unsigned)i);
-                        *end = '\0';
-                        _len = end - row;
+#if SAVESTATE_SLOT_COUNT_MAX <= 1000
+                        /* The slot number is 0..999. Write its digits in
+                         * place immediately before the date suffix. */
+                        _len = 2 + (i >= 10) + (i >= 100);
+                        menu_displaylist_prepend_uint(row + _len, (unsigned)i);
+#else
+                        _len = menu_displaylist_write_uint(row + 1, (unsigned)i) - row;
+#endif
+                        row[_len] = '\0';
                      }
 
                      if (found && slot_mtimes[i + 1])
@@ -19591,7 +19596,7 @@ static bool menu_displaylist_ctl_internal(
                               slot_mtimes[i + 1], settings);
 
                      menu_displaylist_lend_commit(
-                           &menu_displaylist_slot_lend, row, _len);
+                           &slots, row, _len);
 
                      menu_entries_append(info->list,
                            row,
