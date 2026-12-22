@@ -483,15 +483,8 @@ task_finished:
    if (state && state->userbuf)
       free(state->userbuf);
 
-   /* With a callback, state is freed there */
    if (state && !task->callback)
-   {
-      free(state);
-      /* Must explicitly set task->state to NULL here,
-       * to avoid potential heap-use-after-free errors */
-      state       = NULL;
       task->state = NULL;
-   }
 }
 
 /* Screenshots taken while one is encoding: held, in order, and pushed
@@ -572,10 +565,6 @@ static void task_screenshot_callback(retro_task_t *task,
    }
 
    free(state->image_b64);
-   free(state);
-   /* Must explicitly set task->state to NULL here,
-    * to avoid potential heap-use-after-free errors */
-   state       = NULL;
    task->state = NULL;
 }
 
@@ -693,11 +682,24 @@ static bool screenshot_dump(
    settings_t *settings           = config_get_ptr();
    bool history_list_enable       = settings->bools.history_list_enable
       && !frame_max;
-   screenshot_task_state_t *state = (screenshot_task_state_t*)
-         calloc(1, sizeof(*state));
+   retro_task_t *task = NULL;
+   screenshot_task_state_t *state;
+   void *allocation;
 
-   if (!state)
-      return false;
+   if (use_thread)
+   {
+      if (!(task = task_init_with_state(sizeof(*state))))
+         return false;
+      allocation = task;
+      state = (screenshot_task_state_t*)task->state;
+      memset(state, 0, sizeof(*state));
+   }
+   else
+   {
+      if (!(state = (screenshot_task_state_t*)calloc(1, sizeof(*state))))
+         return false;
+      allocation = state;
+   }
 
    /* If fullpath is true, name_base already contains a
     * static path + filename to save the screenshot to. */
@@ -826,7 +828,7 @@ static bool screenshot_dump(
                struct retro_system_info sysinfo;
                if (!core_get_system_info(&sysinfo))
                {
-                  free(state);
+                  free(allocation);
                   return false;
                }
 
@@ -863,7 +865,7 @@ static bool screenshot_dump(
          if (!path_is_directory(new_screenshot_dir))
             if (!path_mkdir(new_screenshot_dir))
             {
-               free(state);
+               free(allocation);
                return false;
             }
       }
@@ -882,26 +884,14 @@ static bool screenshot_dump(
       if (!(state->out_buffer = (uint8_t*)malloc(
             VIDEO_SCALE_AREA(state->out_dims) * 3)))
       {
-         free(state);
+         free(allocation);
          return false;
       }
    }
 #endif
 
-   if (use_thread)
+   if (task)
    {
-      retro_task_t *task = task_init();
-
-      if (!task)
-      {
-         if (state->out_buffer)
-            free(state->out_buffer);
-         free(state);
-         return false;
-      }
-
-      task->type         = TASK_TYPE_NONE;
-      task->state        = state;
       task->handler      = task_screenshot_handler;
       if (savestate || frame_max)
          task->flags    |=  RETRO_TASK_FLG_MUTE;
@@ -954,12 +944,8 @@ static bool screenshot_dump(
       if (task->title)
          task_free_title(task);
 
+      free(state->out_buffer);
       free(task);
-
-      if (state->out_buffer)
-         free(state->out_buffer);
-
-      free(state);
 
       return false;
    }
