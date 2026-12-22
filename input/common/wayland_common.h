@@ -146,7 +146,6 @@ static INLINE void wayland_seat_release(struct wl_seat *s)
 #include "../../gfx/common/wayland_color.h"
 #include "../../gfx/common/wayland_present.h"
 
-struct string_list;
 #include "../../gfx/common/wayland/viewporter.h"
 #include "../../gfx/common/wayland/xdg-decoration-unstable-v1.h"
 #include "../../gfx/common/wayland/xdg-shell.h"
