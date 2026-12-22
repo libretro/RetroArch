@@ -168,6 +168,7 @@ struct dl_mod
    struct rslc_pbuf insts;      /* struct dl_inst */
    struct rslc_pbuf ops;        /* uint32_t */
    struct rslc_pbuf mds;        /* struct dl_md */
+   struct rslc_pbuf named;      /* struct dl_md: the named ones, which are written last */
    struct rslc_pbuf md_ops;     /* uint32_t */
    struct rslc_pbuf labels;     /* uint32_t: a label's place among the blocks */
    struct rslc_pbuf out;        /* the bitstream's words */
@@ -459,6 +460,9 @@ static uint32_t dl_call(struct dl_mod *d, const char *name, uint32_t ret, const 
 
 /* --- metadata --- */
 
+/* Metadata is numbered as it comes, and a name and its list take no
+ * number: they are written after everything that does, as LLVM's own
+ * writer has them, so that a reader that numbers by place is right too. */
 static uint32_t dl_md(struct dl_mod *d, unsigned code, const uint32_t *ops, unsigned n, bool numbered)
 {
    struct dl_md m;
@@ -467,7 +471,7 @@ static uint32_t dl_md(struct dl_mod *d, unsigned code, const uint32_t *ops, unsi
    m.ops  = DL_COUNT(d->md_ops, uint32_t);
    if (n)
       dl_put(d, &d->md_ops, ops, n * sizeof(uint32_t));
-   dl_put(d, &d->mds, &m, sizeof(m));
+   dl_put(d, numbered ? &d->mds : &d->named, &m, sizeof(m));
    return numbered ? d->nmd++ : DL_NONE;
 }
 
@@ -762,9 +766,9 @@ static void dl_write_metadata(struct dl_mod *d)
    uint32_t i, n = DL_COUNT(d->mds, struct dl_md);
    uint32_t at = dl_enter(d, 15 /* METADATA */, &outer);
 
-   for (i = 0; i < n && !d->failed; i++)
+   for (i = 0; i < n + DL_COUNT(d->named, struct dl_md) && !d->failed; i++)
    {
-      const struct dl_md *m = DL_AT(d->mds, struct dl_md, i);
+      const struct dl_md *m = i < n ? DL_AT(d->mds, struct dl_md, i) : DL_AT(d->named, struct dl_md, i - n);
       const uint32_t *ops   = DL_AT(d->md_ops, uint32_t, m->ops);
       if (m->code == 2)
       {
@@ -3088,7 +3092,7 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
    ok = rslc_pbuf_init(c, &d->types, 0, 1024) && rslc_pbuf_init(c, &d->type_ops, 0, 1024)
       && rslc_pbuf_init(c, &d->consts, 0, 4096) && rslc_pbuf_init(c, &d->fns, 0, 1024)
       && rslc_pbuf_init(c, &d->insts, 0, 16384) && rslc_pbuf_init(c, &d->ops, 0, 16384)
-      && rslc_pbuf_init(c, &d->mds, 0, 2048) && rslc_pbuf_init(c, &d->md_ops, 0, 4096)
+      && rslc_pbuf_init(c, &d->mds, 0, 2048) && rslc_pbuf_init(c, &d->named, 0, 256) && rslc_pbuf_init(c, &d->md_ops, 0, 4096)
       && rslc_pbuf_init(c, &d->labels, 0, 1024) && rslc_pbuf_init(c, &d->out, 0, 16384)
       && rslc_pbuf_init(c, &v->case_labels, 0, 256);
    for (i = 0; ok && i < 5; i++)
@@ -3295,6 +3299,7 @@ done:
    rslc_pbuf_free(c, &d->insts);
    rslc_pbuf_free(c, &d->ops);
    rslc_pbuf_free(c, &d->mds);
+   rslc_pbuf_free(c, &d->named);
    rslc_pbuf_free(c, &d->md_ops);
    rslc_pbuf_free(c, &d->labels);
    rslc_pbuf_free(c, &d->out);
