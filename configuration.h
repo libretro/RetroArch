@@ -1956,6 +1956,12 @@ void retroarch_config_init(void);
 
 void retroarch_config_deinit(void);
 
+#ifdef HAVE_OVERLAY
+const char *config_overlay_path(void);
+const char *config_overlay_directory(void);
+void config_set_overlay_path(const char *path);
+#endif
+
 settings_t *config_get_ptr(void);
 
 #ifdef HAVE_LAKKA

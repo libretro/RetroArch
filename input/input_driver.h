@@ -1703,6 +1703,10 @@ typedef struct input_pointer_view
    uint16_t flags;              /* enum input_pointer_view_flags */
 } input_pointer_view_t;
 
+#ifdef HAVE_OVERLAY
+input_overlay_t *input_driver_editor_overlay(const char *path);
+#endif
+bool input_driver_additional_touch(unsigned device, uint32_t *pos, bool *has_pos);
 const input_pointer_view_t *input_driver_pointer_view(void);
 
 /* NULL for an unnamed slot. Otherwise writes the folded buttons and hats

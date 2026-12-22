@@ -204,10 +204,7 @@ void overlay_editor_close(void)
       return;
    if (editor_doc)
    {
-      input_driver_state_t *st = input_state_get_ptr();
-      input_overlay_t *ol = st->overlay_ptr;
-      if (!ol || !ol->path || strcmp(editor_origin, ol->path))
-         ol = st->overlay_cache_ptr;
+      input_overlay_t *ol = input_driver_editor_overlay(editor_origin);
       overlay_editor_discard();
       if (ol && ol->path && strcmp(editor_origin, OVERLAY_V2_BUILTIN_PATH)
             && !strcmp(editor_origin, ol->path) && !ol->editable_conf)
@@ -346,7 +343,7 @@ static void editor_read_done(retro_task_t *task, void *data, void *userdata, con
       editor_failed_path = read->path;
    }
 #ifdef HAVE_MENU
-   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_driver_request_entries_refresh();
 #endif
    free(read);
 }
@@ -372,12 +369,11 @@ static void editor_queue_open(const char *path)
 
 bool overlay_editor_open(void)
 {
-   input_driver_state_t *st = input_state_get_ptr();
-   input_overlay_t *ol = st->overlay_ptr ? st->overlay_ptr : st->overlay_cache_ptr;
+   input_overlay_t *ol = input_driver_editor_overlay(NULL);
    const char *path;
    if (ol && (ol->flags & INPUT_OVERLAY_IS_OSK))
       ol = NULL;
-   path = ol && ol->path ? ol->path : config_get_ptr()->paths.path_overlay;
+   path = ol && ol->path ? ol->path : config_overlay_path();
    if (!path || !*path)
       path = OVERLAY_V2_BUILTIN_PATH;
    if (editor_saving || editor_reading || (editor_failed_path && !strcmp(editor_failed_path, path)))
@@ -1493,8 +1489,7 @@ bool overlay_editor_adjust(unsigned index, enum overlay_editor_property prop, in
 
 static void editor_activate(const char *path)
 {
-   settings_t *settings = config_get_ptr();
-   configuration_set_string(settings, settings->paths.path_overlay, path);
+   config_set_overlay_path(path);
    retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_OVERLAY_PRESET, NULL);
    input_overlay_reload_preset();
 }
@@ -1559,11 +1554,11 @@ static void editor_written(retro_task_t *task, void *data, void *user_data,
       editor_clear_changes(&editor_previous, false);
       editor_clear_changes(&editor_original, false);
       strlcpy(editor_origin, save->path, sizeof(editor_origin));
-      if (!strcmp(config_get_ptr()->paths.path_overlay, save->selection))
+      if (!strcmp(config_overlay_path(), save->selection))
          editor_activate(editor_origin);
    }
 #ifdef HAVE_MENU
-   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_driver_request_entries_refresh();
 #endif
    free(save->selection);
    free(save);
@@ -1573,13 +1568,12 @@ static bool editor_queue_save(bool copy)
 {
    struct overlay_editor_write *save;
    retro_task_t *task;
-   settings_t *settings = config_get_ptr();
    if (!editor_doc || editor_saving
          || !(save = (struct overlay_editor_write*)calloc(1, sizeof(*save))))
       return false;
    if (!strcmp(editor_origin, OVERLAY_V2_BUILTIN_PATH))
    {
-      const char *dir = settings->paths.directory_overlay;
+      const char *dir = config_overlay_directory();
       if (!*dir)
          fill_pathname_resolve_relative(save->path,
                path_get(RARCH_PATH_CONFIG), "Neo-Retropad-custom.cfg", sizeof(save->path));
@@ -1597,7 +1591,7 @@ static bool editor_queue_save(bool copy)
    }
    else
       strlcpy(save->path, editor_origin, sizeof(save->path));
-   save->selection = strdup(settings->paths.path_overlay);
+   save->selection = strdup(config_overlay_path());
    if (!save->selection || !*save->path || !(task = task_init()))
    {
       free(save->selection);

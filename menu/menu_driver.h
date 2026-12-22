@@ -1507,6 +1507,7 @@ void menu_driver_get_last_shader_pass_path(
 
 void menu_driver_set_pending_selection(const char *pending_selection);
 
+void menu_driver_request_entries_refresh(void);
 struct menu_state *menu_state_get_ptr(void);
 
 /* The file list is first so its normal ownership/free API also owns

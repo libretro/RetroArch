@@ -18938,6 +18938,30 @@ void input_driver_set_platform_menu_button(bool held)
 /* The pointer view is compiled once per poll. */
 static unsigned input_poll_generation = 1;   /* declared above, for the keys */
 
+#ifdef HAVE_OVERLAY
+input_overlay_t *input_driver_editor_overlay(const char *path)
+{
+   input_driver_state_t *st = input_state_get_ptr();
+   input_overlay_t *ol = st->overlay_ptr;
+   if (ol && (!path || (ol->path && !strcmp(path, ol->path))))
+      return ol;
+   return st->overlay_cache_ptr;
+}
+#endif
+
+/* Return whether additional contacts should cancel a Tiles tap. Only an
+ * unambiguous second press supplies a position for the two-finger gesture. */
+bool input_driver_additional_touch(unsigned device, uint32_t *pos, bool *has_pos)
+{
+   int count = input_driver_device_state(0, device, 0,
+         RETRO_DEVICE_ID_POINTER_COUNT);
+   *has_pos = count == 2 && input_driver_device_state(0, device, 1,
+         RETRO_DEVICE_ID_POINTER_PRESSED);
+   if (*has_pos)
+      *pos = input_driver_device_pos(0, device, 1);
+   return count >= 2;
+}
+
 const input_pointer_view_t *input_driver_pointer_view(void)
 {
    static input_pointer_view_t view;

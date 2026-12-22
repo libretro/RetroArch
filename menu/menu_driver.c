@@ -492,6 +492,11 @@ static void menu_cbs_pool_deinit(void)
    menu_cbs_pool_ready = false;
 }
 
+void menu_driver_request_entries_refresh(void)
+{
+   menu_driver_state.flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
 struct menu_state *menu_state_get_ptr(void)
 {
    return &menu_driver_state;
@@ -2619,14 +2624,11 @@ MENU_NOINLINE static bool menu_input_get_touchscreen_hw_state(
       else
 #endif
       {
-         int count = input_driver_device_state(0, pointer_device, 0,
-               RETRO_DEVICE_ID_POINTER_COUNT);
-         if (count < 2)
+         bool has_pos;
+         if (!input_driver_additional_touch(pointer_device, &pos, &has_pos))
             return false;
-         if (count != 2 || !input_driver_device_state(0, pointer_device, 1,
-                  RETRO_DEVICE_ID_POINTER_PRESSED))
+         if (!has_pos)
             return true;
-         pos = input_driver_device_pos(0, pointer_device, 1);
       }
       *second = menu_input_touch_point(p_disp, layout, menu_has_fb, window,
             fb_width, fb_height, input_touch_scale, pos);

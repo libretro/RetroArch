@@ -1408,6 +1408,23 @@ struct defaults g_defaults;
 
 static settings_t *config_st = NULL;
 
+#ifdef HAVE_OVERLAY
+const char *config_overlay_path(void)
+{
+   return config_st->paths.path_overlay;
+}
+
+const char *config_overlay_directory(void)
+{
+   return config_st->paths.directory_overlay;
+}
+
+void config_set_overlay_path(const char *path)
+{
+   configuration_set_string(config_st, config_st->paths.path_overlay, path);
+}
+#endif
+
 settings_t *config_get_ptr(void)
 {
    return config_st;
