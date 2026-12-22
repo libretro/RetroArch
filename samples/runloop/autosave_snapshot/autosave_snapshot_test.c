@@ -181,6 +181,29 @@ static void remove_save_files(void)
    filestream_delete(T);
 }
 
+static void test_savefile_slot_growth(void)
+{
+   unsigned i;
+   char path[64];
+   path_init_savefile_rtc("dir.with.dot/game");
+   assert(strcmp(savefile_list_path(task_save_files, 1),
+         "dir.with.dot/game.rtc") == 0);
+   for (i = 0; i < 32; i++)
+   {
+      snprintf(path, sizeof(path), "dir.with.dot/game.%u", i);
+      savefile_add(path, i);
+   }
+   for (i = 0; i < 32; i++)
+   {
+      snprintf(path, sizeof(path), "dir.with.dot/game.%u", i);
+      assert(strcmp(savefile_list_path(task_save_files, i + 2), path) == 0);
+      assert(savefile_memory_type(0, i + 2) == i);
+   }
+   assert(strcmp(savefile_list_path(task_save_files, 0), "dir.with.dot/game") == 0);
+   assert(strcmp(savefile_list_path(task_save_files, 1), "dir.with.dot/game.rtc") == 0);
+   path_deinit_savefile();
+}
+
 static void test_save_consoles(void)
 {
    size_t size0;
@@ -190,7 +213,6 @@ static void test_save_consoles(void)
    assert(path_mkdir(T));
    memset(mem0, 0x11, sizeof(mem0));
    memset(mem1, 0x22, sizeof(mem1));
-   path_init_savefile_new();
    path_init_savefile_rtc(T "/a.srm");
    size0 = savefile_count_console(0);
    assert(size0 == 2 && savefile_memory_type(0, 0) == RETRO_MEMORY_SAVE_RAM
@@ -200,7 +222,6 @@ static void test_save_consoles(void)
          && "console 1's save list is not task_save_files itself");
    test_runloop.consoles[1].save = save_console_new();
    assert(test_runloop.consoles[1].save);
-   path_init_savefile_new_console(1);
    path_init_savefile_rtc_console(1, T "/b (P2).srm");
    assert(content_savefile_is_live(T "/B (P2).SRM")
          && content_savefile_is_live(T "/b (P2).rtc")
@@ -330,6 +351,7 @@ int main(void)
    /* Shutdown is also safe before the first snapshot is published. */
    start_save(false);
    stop_save();
+   test_savefile_slot_growth();
    test_save_consoles();
    scond_free(io_cond);
    slock_free(io_lock);

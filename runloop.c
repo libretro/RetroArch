@@ -6657,6 +6657,8 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
    if (!sys_info || subsystem_path_empty)
       return false;
 
+   path_init_savefile_new();
+
    /* For subsystems, we know exactly which RAM types are supported. */
    /* We'll handle this error gracefully later. */
    if ((info = libretro_find_subsystem_info(
@@ -6735,7 +6737,6 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
 static void runloop_path_init_savefile_internal(runloop_state_t *runloop_st)
 {
    path_deinit_savefile();
-   path_init_savefile_new();
    if (!runloop_path_init_subsystem(runloop_st))
       path_init_savefile_rtc(runloop_st->name.savefile);
 }

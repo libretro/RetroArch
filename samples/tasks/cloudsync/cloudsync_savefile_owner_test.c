@@ -94,7 +94,7 @@ static bool content_savefile_is_live(const char *path)
 
    for (console = 0; console < save_console_end(); console++)
       if ((files = save_console_files(console)) && *files)
-         for (i = 0; i < (*files)->slots_size.count; i++)
+         for (i = 0; i < (*files)->count; i++)
             if (string_is_equal_noncase(savefile_list_path(*files, i), path))
                return true;
 
@@ -127,8 +127,8 @@ static void test_ownership_window(void)
    check(!content_savefile_is_live("/home/u/saves/foo.srm"),
          "nothing is owned while the list is empty");
 
-   savefile_list_append(task_save_files, "/home/u/saves/foo.srm", 0);
-   savefile_list_append(task_save_files, "/home/u/saves/foo.srm.rtc", 0);
+   savefile_list_append(&task_save_files, "/home/u/saves/foo.srm", 0);
+   savefile_list_append(&task_save_files, "/home/u/saves/foo.srm.rtc", 0);
 
    check(content_savefile_is_live("/home/u/saves/foo.srm"),
          "save RAM of the running content is owned");
@@ -148,7 +148,7 @@ static void test_ownership_window(void)
 
    /* The deinit chain writes save RAM out and then frees the list, which
     * is what releases the files to the next sync. */
-   savefile_list_free(task_save_files);
+   free(task_save_files);
    task_save_files = NULL;
 
    check(!content_savefile_is_live("/home/u/saves/foo.srm"),
@@ -160,10 +160,10 @@ static void test_console_saves(void)
    printf("session consoles\n");
 
    task_save_files = (struct savefile_list*)calloc(1, sizeof(struct savefile_list));
-   savefile_list_append(task_save_files, "/home/u/saves/a.srm", 0);
+   savefile_list_append(&task_save_files, "/home/u/saves/a.srm", 0);
    console_save_files[1] = (struct savefile_list*)calloc(1, sizeof(struct savefile_list));
    save_console_records  = 1;
-   savefile_list_append(console_save_files[1],
+   savefile_list_append(&console_save_files[1],
          "/home/u/saves/a (P2).srm", 0);
 
    check(content_savefile_is_live("/home/u/saves/A (P2).SRM"),
@@ -171,14 +171,14 @@ static void test_console_saves(void)
    check(content_savefile_is_live("/home/u/saves/a.srm"),
          "console 0's is owned beside it");
 
-   savefile_list_free(console_save_files[1]);
+   free(console_save_files[1]);
    console_save_files[1] = NULL;
    save_console_records  = 0;
 
    check(!content_savefile_is_live("/home/u/saves/a (P2).srm"),
          "console 1's ownership is released once its list is torn down");
 
-   savefile_list_free(task_save_files);
+   free(task_save_files);
    task_save_files = NULL;
 }
 

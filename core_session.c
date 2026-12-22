@@ -321,7 +321,6 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    /* as content init does console 0's */
    if (!(rec->save = save_console_new()))
       return false;
-   path_init_savefile_new_console(k);
    path_init_savefile_rtc_console(k, rec->savefile);
    event_load_save_files_console(k,
          runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED);
