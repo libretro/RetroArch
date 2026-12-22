@@ -2891,7 +2891,7 @@ int task_database_wua_get_serial(const char *name, char *s, size_t len,
    zar_dirent_t            ent;
    char                    path[64];
    char                    code[5];
-   char                   *xml = NULL;
+   char                    xml[WIIU_META_HEAD + 1];
    const char             *v;
    size_t                  n;
    int                     err;
@@ -2963,8 +2963,7 @@ int task_database_wua_get_serial(const char *name, char *s, size_t len,
    while ((err = zar_lookup_step(z, &req, &zs.file)) == ZAR_PENDING)
       zar_feed(z, task_database_pull(&zs.src, req.offset, req.dst,
                req.length));
-   if (     err != ZAR_OK || zs.file.dir
-         || !(xml = (char*)malloc(WIIU_META_HEAD + 1)))
+   if (err != ZAR_OK || zs.file.dir)
       goto end;
    n      = task_database_zar_pull(&zs, 0, (uint8_t*)xml, WIIU_META_HEAD);
    xml[n] = '\0';
@@ -2984,7 +2983,6 @@ int task_database_wua_get_serial(const char *name, char *s, size_t len,
    rv = strlcpy(s, code, len) < len;
 
 end:
-   free(xml);
    zar_free(z);
    intfstream_close(fd);
    free(fd);

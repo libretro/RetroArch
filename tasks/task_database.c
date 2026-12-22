@@ -6001,6 +6001,30 @@ static bool manual_scan_smb_refused(manual_scan_handle_t *manual_scan)
 }
 #endif
 
+#ifdef HAVE_LIBRETRODB
+/* Group names are playlist stems; a specific selection replaces its
+ * existing extension. Build each result in the scan list's path block. */
+static bool manual_scan_append_database(struct scan_paths *list,
+      const char *dir, const char *name, bool replace_extension)
+{
+   const char *dot = replace_extension ? path_get_extension_mutable(name) : NULL;
+   size_t stem = dot ? (size_t)(dot - name) : strlen(name);
+   size_t cap = MIN(PATH_MAX_LENGTH, MIN(strlen(dir), PATH_MAX_LENGTH)
+         + MIN(stem, PATH_MAX_LENGTH) + sizeof("/.rdb"));
+   char *path = scan_paths_reserve(list, cap, 0);
+   size_t used;
+
+   if (!path)
+      return false;
+   used = fill_pathname_join(path, dir, "", cap);
+   stem = MIN(stem, cap - used - 1);
+   memcpy(path + used, name, stem);
+   used += stem;
+   strlcpy(path + used, ".rdb", cap - used);
+   return true;
+}
+#endif
+
 static bool manual_scan_begin_setup(retro_task_t *task,
       manual_scan_handle_t *manual_scan)
 {
@@ -6076,69 +6100,22 @@ static bool manual_scan_begin_setup(retro_task_t *task,
       {
          if (manual_scan->content_database_path && *manual_scan->content_database_path)
          {
-            if (manual_scan->group)
+            if (manual_scan->group || manual_scan->task_config->db_selection
+                  == MANUAL_CONTENT_SCAN_SELECT_DB_SPECIFIC)
             {
                size_t i;
-               size_t str_len     = PATH_MAX_LENGTH * sizeof(char);
-               char* rdb_fullpath = (char*)malloc(str_len);
-
-               if (!rdb_fullpath || !(dbstate->list = scan_paths_new()))
-               {
-                  free(rdb_fullpath);
+               size_t count = manual_scan->group ? manual_scan->group->size : 1;
+               if (!(dbstate->list = scan_paths_new()))
                   return true;
-               }
-               for (i = 0; i < manual_scan->group->size; i++)
+               for (i = 0; i < count; i++)
                {
-                  fill_pathname_join_special(rdb_fullpath,
-                        manual_scan->content_database_path,
-                        manual_scan->group->rows[i].path, str_len);
-                  strlcat(rdb_fullpath, ".rdb", str_len);
-                  scan_paths_append(dbstate->list, rdb_fullpath, 0);
+                  const char *name = manual_scan->group
+                        ? manual_scan->group->rows[i].path
+                        : manual_scan->task_config->database_name;
+                  if (!manual_scan_append_database(dbstate->list,
+                           manual_scan->content_database_path, name, !manual_scan->group))
+                     return true;
                }
-               free(rdb_fullpath);
-            }
-            else if (manual_scan->task_config->db_selection == MANUAL_CONTENT_SCAN_SELECT_DB_SPECIFIC)
-            {
-               size_t str_len     = PATH_MAX_LENGTH * sizeof(char);
-               char* rdb_name     = (char*)malloc(str_len);
-               char* rdb_fullpath = (char*)malloc(str_len);
-
-               /* Bail out if either heap allocation failed.
-                * fill_pathname and fill_pathname_join_special
-                * both call strlcpy on their destination buffer
-                * with no NULL guard, so proceeding with a NULL
-                * rdb_name / rdb_fullpath would segfault.  Free
-                * the one that did succeed (free(NULL) is a
-                * no-op so no conditional needed) before taking
-                * the task-finished exit. */
-               if (!rdb_name || !rdb_fullpath)
-               {
-                  free(rdb_name);
-                  free(rdb_fullpath);
-                  return true;
-               }
-
-               fill_pathname(rdb_name,
-                     manual_scan->task_config->database_name,
-                     ".rdb", str_len);
-
-               fill_pathname_join_special(rdb_fullpath,
-                     manual_scan->content_database_path,
-                     rdb_name, str_len);
-
-               dbstate->list = scan_paths_new();
-               if (!dbstate->list)
-               {
-                  /* Earlier code goto'd here without freeing
-                   * the two buffers above, leaking ~8 KiB on
-                   * this OOM path.  Free them explicitly. */
-                  free(rdb_name);
-                  free(rdb_fullpath);
-                  return true;
-               }
-               scan_paths_append(dbstate->list, rdb_fullpath, 0);
-               free(rdb_name);
-               free(rdb_fullpath);
             }
             else
             {
