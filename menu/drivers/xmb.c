@@ -4591,9 +4591,6 @@ static void xmb_list_open_horizontal_list(xmb_handle_t *xmb, bool animate)
          ia                   = xmb->categories_active_alpha;
       else if (xmb->depth <= 1 || xmb->context_active)
          ia                   = xmb->categories_passive_alpha;
-      else if (xmb->use_ps3_layout && xmb_get_system_tab(xmb,
-               (unsigned)xmb->categories_selection_ptr) == XMB_SYSTEM_TAB_SETTINGS)
-         ia                   = xmb->categories_passive_alpha * 0.22f;
 
       if (animate)
       {
@@ -7035,26 +7032,6 @@ XMB_NOINLINE static int xmb_draw_item(
          row_bottom = MAX(row_bottom, icon_y + half_size * node->zoom);
       if (row_bottom > ctx->content_height)
          return -1;
-   }
-
-   /* Keep the retained category strip legible as preceding Settings
-    * rows scroll past it. Fade the whole row, without moving its tween. */
-   if (i != current && ctx->settings_page && xmb->use_ps3_layout
-         && xmb->depth > 1 && xmb->show_horizontal_list && !xmb->assets_missing
-         && !video_info->menu.xmb_hide_submenu_background_icons)
-   {
-      float top = xmb->margins_screen_top - xmb->font_size * 0.25f;
-      float bottom = xmb->margins_screen_top + xmb->icon_size
-            + xmb->font_size * 1.5f;
-      float row_half = MAX(half_size * node->zoom, xmb->font_size);
-      float gap = MAX(top - (icon_y + row_half),
-            icon_y - row_half - bottom);
-      float opacity = MAX(0.0f, MIN(1.0f,
-               gap / MAX(1.0f, xmb->font_size * 0.5f)));
-      if (opacity <= 0)
-         return 0;
-      draw_alpha *= opacity;
-      label_alpha *= opacity;
    }
 
    icon_x = node->x + xmb->margins_screen_left + xmb->icon_spacing_horizontal - half_size;

@@ -58,7 +58,7 @@ S_BOOL(menu_xmb_submenu_background_icons, XMB_SUBMENU_BACKGROUND_ICONS,
       "xmb_submenu_background_icons",
       DEFAULT_XMB_SUBMENU_BACKGROUND_ICONS, SD_FLAG_NONE, 0, 0,
       "Show Submenu Background Icons",
-      "Show dimmed category and parent-list icons behind PS3-style Settings submenus. Disable to keep only the active category, selected parent and back arrow.")
+      "Show dimmed parent-list icons behind PS3-style Settings submenus. Disable to keep only the active category, selected parent and back arrow.")
 #endif
 #endif
 /* Descriptor and configuration rows are #ifdef HAVE_XMB; the string

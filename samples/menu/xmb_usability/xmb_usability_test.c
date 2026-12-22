@@ -838,8 +838,8 @@ static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
    node.y = 0;
    label_borrowed = false;
    xmb_draw_item(&ctx, 1, 0);
-   CHECK(!label_borrowed,
-         "passive Settings rows do not cross the retained category strip");
+   CHECK(label_borrowed,
+         "preceding PS3 Settings rows remain visible above the selection");
    {
       gfx_display_ctx_driver_t backend = {0};
       gfx_display_t *display = disp_get_ptr();
@@ -863,14 +863,15 @@ static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
       video.menu.flags |= VIDEO_MENU_FLAG_XMB_ENTRY_ICONS;
       node.zoom = 0.5f;
       cbs.enum_idx = MENU_ENUM_LABEL_CONFIGURATION_SETTINGS;
-      video.menu.xmb_hide_submenu_background_icons = true;
-      for (step = 0; step < 82; step++)
+      for (step = 0; step < 164; step++)
       {
-         node.y = -10 + (int)(step <= 40 ? step : 81 - step) * 4;
+         unsigned sample = step % 82;
+         video.menu.xmb_hide_submenu_background_icons = step >= 82;
+         node.y = -10 + (int)(sample <= 40 ? sample : 81 - sample) * 4;
          scrolling_icon_draws = 0;
          xmb_draw_item(&ctx, 1, 0);
          CHECK(scrolling_icon_draws == 1 && scrolling_icon_alpha > 0,
-               "disabling background icons releases the Settings icon track in both scroll directions");
+               "preceding Settings icons scroll continuously with either background preference");
          CHECK(node.alpha == 0.6f && node.label_alpha == 0.75f,
                "scrolling visibility leaves tween subjects unchanged");
       }
@@ -3209,8 +3210,49 @@ static void xmb_test_settings_parent(void)
    handle.categories_active_zoom = 1;
    handle.categories_passive_zoom = 0.5f;
    xmb_list_open_horizontal_list(&handle, false);
-   CHECK(fabsf(handle.main_menu_node.alpha - 0.11f) < 0.0001f,
-         "passive PS3 Settings categories remain dimly visible");
+   CHECK(handle.main_menu_node.alpha == 0 && handle.settings_tab_node.alpha == 1,
+         "PS3 Settings hides inactive categories while retaining the selected category");
+   handle.depth = 3;
+   xmb_list_open_horizontal_list(&handle, false);
+   CHECK(handle.main_menu_node.alpha == 0, "nested Settings keeps inactive categories hidden");
+   handle.depth = 1;
+   xmb_list_open_horizontal_list(&handle, false);
+   CHECK(handle.main_menu_node.alpha == 0.5f, "returning to the root restores inactive categories");
+   handle.depth = 2;
+   handle.context_active = true;
+   xmb_list_open_horizontal_list(&handle, false);
+   CHECK(handle.main_menu_node.alpha == 0.5f, "Options retains its separate category presentation");
+   handle.context_active = false;
+   xmb_list_open_horizontal_list(&handle, false);
+   {
+      retro_time_t saved_now = anim_get_ptr()->cur_time;
+      retro_time_t saved_old = anim_get_ptr()->old_time;
+      retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
+      float partial;
+      handle.depth = 1;
+      xmb_list_open_horizontal_list(&handle, false);
+      gfx_animation_update(now, false, 1, video.dims);
+      handle.depth = 2;
+      xmb_list_open_horizontal_list(&handle, true);
+      gfx_animation_update(now += 30000, false, 1, video.dims);
+      partial = handle.main_menu_node.alpha;
+      CHECK(partial > 0 && partial < 0.5f,
+            "inactive categories fade continuously on submenu entry");
+      handle.depth = 1;
+      xmb_list_open_horizontal_list(&handle, true);
+      CHECK(handle.main_menu_node.alpha == partial,
+            "reversing submenu entry preserves the visible category opacity");
+      gfx_animation_update(now += 1000000, false, 1, video.dims);
+      CHECK(handle.main_menu_node.alpha == 0.5f,
+            "reversed category fade settles at the root opacity");
+      handle.depth = 2;
+      xmb_list_open_horizontal_list(&handle, true);
+      gfx_animation_update(now += 1000000, false, 1, video.dims);
+      CHECK(handle.main_menu_node.alpha == 0 && handle.settings_tab_node.alpha == 1,
+            "settled Settings keeps only its selected category visible");
+      anim_get_ptr()->cur_time = saved_now;
+      anim_get_ptr()->old_time = saved_old;
+   }
    for (step = 1; step <= 4; step++)
    {
       float progress = step * 0.25f;
