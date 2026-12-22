@@ -8103,8 +8103,12 @@ static int action_ok_push_downloads_dir(const char *path,
 int action_ok_push_filebrowser_list_dir_select(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   menu_entry_t entry;
-   char current_value[PATH_MAX_LENGTH];
+   union
+   {
+      menu_entry_t entry;
+      char path[PATH_MAX_LENGTH];
+   } source;
+   const char *current_value;
 #if TARGET_OS_IPHONE
    char tmp[PATH_MAX_LENGTH];
 #endif
@@ -8116,24 +8120,25 @@ int action_ok_push_filebrowser_list_dir_select(const char *path,
       return -1;
 
    /* Start browsing from current directory */
-   current_value[0] = '\0';
    if (setting && setting->value.target.string)
-      strlcpy(current_value, setting->value.target.string, sizeof(current_value));
+   {
+      strlcpy(source.path, setting->value.target.string, sizeof(source.path));
+      current_value = source.path;
+   }
    else
    {
-      MENU_ENTRY_INITIALIZE(entry);
-      entry.flags    |= MENU_ENTRY_FLAG_VALUE_ENABLED;
-      menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-      strlcpy(current_value, entry.value, sizeof(current_value));
+      MENU_ENTRY_INITIALIZE(source.entry);
+      source.entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+      menu_entry_get(&source.entry, 0, menu_st->selection_ptr, NULL, true);
+      current_value = source.entry.value;
    }
 #if TARGET_OS_IPHONE
    fill_pathname_expand_special(tmp, current_value, sizeof(tmp));
    if (!path_is_directory(tmp))
-      current_value[0] = '\0';
 #else
    if (!path_is_directory(current_value))
-      current_value[0] = '\0';
 #endif
+      current_value = "";
    filebrowser_set_type(FILEBROWSER_SELECT_DIR);
    strlcpy(menu->filebrowser_label, label, sizeof(menu->filebrowser_label));
    return generic_action_ok_displaylist_push(
