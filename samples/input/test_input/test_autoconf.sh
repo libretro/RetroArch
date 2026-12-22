@@ -211,6 +211,19 @@ mv "$WORK/tie.index" "$INDEX"
 run
 assert_seen "$first configured in port 1" "P6 sparse alternate tie uses the first indexed profile"
 
+# The parent file has no alternate keys of its own.
+setup test_input_autoconf_unknown.ratst
+cat > "$AUTOCONF/inherited.inc" <<CFG
+input_device_alt9 = "Completely Unknown Pad"
+input_device_display_name_alt9 = "Included alternate"
+CFG
+printf '#include "inherited.inc"\n' > "$AUTOCONF/inherited.cfg"
+touch -t 202001011200 "$AUTOCONF"/*.cfg
+run
+assert_seen 'Included alternate configured in port 1' "P6 cold scan honors an included alternate"
+run
+assert_seen 'Included alternate configured in port 1' "P6 warm verification honors an included alternate"
+
 # ---------------------------------------------------------------
 say "-- P7: input_phys ranking - matching phys outranks a bogus one"
 # TestpadP_phys and TestpadQ_physbogus carry identical vendor/product

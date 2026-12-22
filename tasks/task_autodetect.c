@@ -262,9 +262,27 @@ static void input_autoconfigure_index_collect(
       uint16_t config_vid, uint16_t config_pid,
       const char *config_device, const char *config_phys, int i);
 
+/* A literal _altN must occur in the source for that slot to have a key.
+ * Values and comments can only enable extra probes. Directives may pull
+ * in another file; keep the full lookup there and on large inputs. */
+static unsigned input_autoconfigure_profile_slots(const char *buf, int64_t len)
+{
+   unsigned slots = 1;
+   if (len > 4096 || strchr(buf, '#'))
+      return 0x3ff;
+   while ((buf = strstr(buf, "_alt")) != NULL)
+   {
+      buf += 4;
+      if (*buf >= '1' && *buf <= '9')
+         slots |= 1u << (*buf - '0');
+   }
+   return slots;
+}
+
 static unsigned input_autoconfigure_get_config_file_affinity(
       autoconfig_handle_t *autoconfig_handle,
-      config_file_t *config, const char *match_name, bool collect)
+      config_file_t *config, const char *match_name, bool collect,
+      unsigned slots)
 {
 #define AUTOCONFIG_PROFILE_KEYS(suffix) { "input_vendor_id" suffix, \
       "input_product_id" suffix, "input_device" suffix, "input_phys" suffix }
@@ -290,7 +308,7 @@ static unsigned input_autoconfigure_get_config_file_affinity(
    unsigned i;
    unsigned max_affinity = 0;
 
-   for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+   for (i = 0; slots; i++, slots >>= 1)
    {
       struct config_entry_list *entry = NULL;
       uint16_t config_vid = 0;
@@ -300,6 +318,8 @@ static unsigned input_autoconfigure_get_config_file_affinity(
       const char *config_device = "";
       const char *config_phys   = "";
 
+      if (!(slots & 1))
+         continue;
       if (config_get_int(config, keys[i].vid, &tmp_int))
          config_vid = (uint16_t)tmp_int;
       if (config_get_int(config, keys[i].pid, &tmp_int))
@@ -820,6 +840,7 @@ static config_file_t *input_autoconfigure_index_try(
       int64_t f_len     = 0;
       char *f_buf       = NULL;
       unsigned real_affinity;
+      unsigned slots;
 
       snprintf(index_key, sizeof(index_key), "f%d", best_file);
       if (     !(entry = config_get_entry(index_conf, index_key))
@@ -852,13 +873,14 @@ static config_file_t *input_autoconfigure_index_try(
          return NULL;
       }
 
+      slots = input_autoconfigure_profile_slots(f_buf, f_len);
       if (!(winner = config_file_new_take_string(f_buf, (size_t)f_len,
             path)))
          return NULL;
 
       real_affinity = input_autoconfigure_get_config_file_affinity(
             autoconfig_handle, winner,
-            autoconfig_handle->device_info.name, false);
+            autoconfig_handle->device_info.name, false, slots);
       if (real_affinity < best_affinity)
       {
          /* The index lied (in-place edit): scan in full instead */
@@ -996,6 +1018,7 @@ static bool input_autoconfigure_scan_config_files_external(
        * false-negative encodings. */
       {
          bool     collect;
+         unsigned slots;
          int64_t  buf_len = 0;
          char    *buf     = NULL;
 
@@ -1003,6 +1026,7 @@ static bool input_autoconfigure_scan_config_files_external(
                   (void**)&buf, &buf_len) || !buf)
             continue;
 
+         slots = input_autoconfigure_profile_slots(buf, buf_len);
          if (!(config = config_file_new_take_string(buf, (size_t)buf_len,
                config_file_path)))
             continue;
@@ -1011,7 +1035,7 @@ static bool input_autoconfigure_scan_config_files_external(
                entry_name, buf_len);
          affinity = input_autoconfigure_get_config_file_affinity(
                autoconfig_handle, config, autoconfig_handle->device_info.name,
-               collect);
+               collect, slots);
       }
 
       if (affinity > autoconfig_handle->scan_max_affinity)
