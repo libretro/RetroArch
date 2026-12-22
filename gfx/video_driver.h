@@ -3408,6 +3408,10 @@ void video_driver_cache_context_ack_clear(void);
 
 void video_driver_reinit(int flags);
 
+/* The next video_driver_reinit() is to recover from a lost GPU device: no
+ * context is kept over it (hw_render.cache_context). Main thread. */
+void video_driver_hw_device_lost_note(void);
+
 /* Lends the window title published since the last call, or with
  * @held the one lent last when none is new; NULL when there is none.
  * Called by the thread that draws only. The string stays valid until

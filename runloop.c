@@ -11256,6 +11256,7 @@ static void runloop_gpu_device_lost(runloop_state_t *runloop_st)
       RARCH_ERR("[Video] The GPU device was lost; reinitialising the video driver.\n");
    }
 
+   video_driver_hw_device_lost_note();
    command_event(CMD_EVENT_REINIT, &reinit_flags);
 }
 

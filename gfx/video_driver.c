@@ -15182,6 +15182,15 @@ static void video_driver_reinit_context(settings_t *settings, int flags)
    drivers_init(settings, flags, DRIVER_LIFETIME_RESET, verbosity_is_enabled());
 }
 
+/* Set when the reinit to come is because the GPU device was lost.  Main
+ * thread. */
+static bool video_hw_device_lost;
+
+void video_driver_hw_device_lost_note(void)
+{
+   video_hw_device_lost = true;
+}
+
 void video_driver_reinit(int flags)
 {
    settings_t *settings                    = config_get_ptr();
@@ -15195,10 +15204,19 @@ void video_driver_reinit(int flags)
       && string_is_equal(settings->arrays.video_driver, "vulkan");
 #endif
 
+   /* A device that was lost is not kept, whatever the core asked for: the
+    * driver would come back up on it and lose it again, until the recovery
+    * gives up. The core's context is destroyed and reset instead, its
+    * objects freed while the lost device is still there to free them on. */
+   bool device_lost                        = video_hw_device_lost
+      || ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags)
+            & VIDEO_FLAG_GPU_DEVICE_LOST);
+
+   video_hw_device_lost = false;
 #ifdef HAVE_OPENXR
-   if (hwr->cache_context || cache_openxr_context)
+   if (!device_lost && (hwr->cache_context || cache_openxr_context))
 #else
-   if (hwr->cache_context != false)
+   if (!device_lost && hwr->cache_context)
 #endif
       video_driver_modify_disp_flags(VIDEO_FLAG_CACHE_CONTEXT, 0);
    else
