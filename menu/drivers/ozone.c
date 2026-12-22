@@ -4044,11 +4044,13 @@ static void ozone_draw_cursor_slice(
    unsigned slice_w                = 80;
    unsigned slice_h                = 80;
    unsigned offset                 = 20;
+   bool own_blend                  = !p_disp->blend_on;
 
    gfx_display_set_alpha(ozone->theme_dynamic.cursor_alpha, alpha);
    gfx_display_set_alpha(ozone->theme_dynamic.cursor_border, alpha);
 
-   gfx_display_blend_begin(dispctx, userdata);
+   if (own_blend)
+      gfx_display_blend_begin(dispctx, userdata);
 
    /* Cursor without border */
    gfx_display_draw_texture_slice(
@@ -4084,7 +4086,8 @@ static void ozone_draw_cursor_slice(
          mymat
          );
 
-   gfx_display_blend_end(dispctx, userdata);
+   if (own_blend)
+      gfx_display_blend_end(dispctx, userdata);
 }
 
 static void ozone_draw_cursor_fallback(
@@ -6556,9 +6559,11 @@ static void ozone_draw_checkmark(ozone_handle_t *ozone, gfx_display_t *p_disp,
          ? GFX_SURFACE_HANDLE(ozone->theme->textures[OZONE_THEME_TEXTURE_CHECK])
          : 0;
    float *col = ozone->theme_dynamic.entries_checkmark;
+   bool own_blend = !p_disp->blend_on;
    if (!check_texture)
       check_texture = GFX_SURFACE_HANDLE(ozone->icons_textures[OZONE_ENTRIES_ICONS_TEXTURE_CHECKMARK]);
-   gfx_display_blend_begin(dispctx, userdata);
+   if (own_blend)
+      gfx_display_blend_begin(dispctx, userdata);
    ozone_draw_icon(
          p_disp,
          userdata,
@@ -6572,7 +6577,8 @@ static void ozone_draw_checkmark(ozone_handle_t *ozone, gfx_display_t *p_disp,
          1.0f,
          col,
          mymat);
-   gfx_display_blend_end(dispctx, userdata);
+   if (own_blend)
+      gfx_display_blend_end(dispctx, userdata);
 }
 
 typedef struct ozone_value_labels
@@ -7594,6 +7600,7 @@ static void ozone_draw_entries(
    size_t old_selection_y            = 0;
    size_t hover_y                    = 0;
    bool pointer_hover                = false;
+   bool own_blend;
    int entry_padding                 = old_list
          ? ozone_get_entries_padding_old_list(ozone)
          : ozone_get_entries_padding(ozone);
@@ -7853,7 +7860,11 @@ border_iterate:
    if (old_list)
       y += ozone->old_list_offset_y;
 
-   /* Icons + text */
+   /* Keep one blend group for visible icons, including dropdown previews.
+    * The queued labels are flushed after the icon pass. */
+   own_blend = dispctx && !p_disp->blend_on && first_entry < entries_end;
+   if (own_blend)
+      gfx_display_blend_begin(dispctx, userdata);
    for (i = first_entry; i < entries_end; i++)
    {
       char *rich_label             = ozone->draw_entry.rich_label;
@@ -7995,11 +8006,9 @@ border_iterate:
                {
                   float *tint = ozone->theme_dynamic.entries_icon;
                   gfx_display_set_alpha(tint, alpha);
-                  gfx_display_blend_begin(dispctx, userdata);
                   ozone_draw_icon(p_disp, userdata, video_dims, size, size, texture,
                         left + (int)(w - size) / 2, mid - (int)size / 2,
                         0.0f, 1.0f, tint, mymat);
-                  gfx_display_blend_end(dispctx, userdata);
                }
             }
             else if (current || (e->dropdown_id == MENU_ENUM_LABEL_OZONE_MENU_COLOR_THEME
@@ -8308,7 +8317,6 @@ border_iterate:
 
          if (dispctx)
          {
-            gfx_display_blend_begin(dispctx, userdata);
             if (dispctx->draw)
                ozone_draw_icon(
                      p_disp,
@@ -8329,7 +8337,6 @@ border_iterate:
                      1.0f,
                      icon_color,
                      mymat);
-            gfx_display_blend_end(dispctx, userdata);
          }
 
          if (icon_color == ozone->pure_white)
@@ -8486,6 +8493,9 @@ border_iterate:
 
       y += OZONE_NODE_HEIGHT(node);
    }
+
+   if (own_blend)
+      gfx_display_blend_end(dispctx, userdata);
 
    /* Text layer */
    font_flush(video_dims, &ozone->fonts.entries_label);
@@ -9890,6 +9900,7 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
       int cursor_h       = (int)(icon_size + icon_padding * 2);
       float label_y      = row_y + icon_padding + (icon_size / 2.0f)
             + ozone->fonts.footer.line_centre_offset;
+      bool own_blend     = !p_disp->blend_on;
       int hover          = -1;
       unsigned b;
 
@@ -9905,6 +9916,8 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
                longest_width, button_x);
 
       gfx_display_set_alpha(col, 0.25f);
+      if (own_blend)
+         gfx_display_blend_begin(dispctx, userdata);
 
       for (b = 0; b < buttons.count; b++)
       {
@@ -9948,8 +9961,6 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
                         : ozone->animations.cursor_alpha * 0.5f,
                   mymat);
 
-         gfx_display_blend_begin(dispctx, userdata);
-
          if (buttons.icon[b] && !text_only
                && (icon = ozone_button_icon(ozone, NULL, p_disp, userdata,
                      row_y + dy + icon_padding, menu_dialog_button_action(buttons.icon[b]),
@@ -9989,10 +10000,10 @@ OZONE_NOINLINE static void ozone_draw_messagebox(
                false,
                1.0f,
                false);
-
-         gfx_display_blend_end(dispctx, userdata);
       }
 
+      if (own_blend)
+         gfx_display_blend_end(dispctx, userdata);
       menu_dialog_set_hover(menu_st, hover);
    }
 }
@@ -14872,6 +14883,7 @@ OZONE_NOINLINE static void ozone_draw_header(
    float title_x;
    bool show_context;
    bool clip_title;
+   bool own_blend;
    unsigned separator_margin;
    unsigned separator;
    enum gfx_animation_ticker_type menu_ticker_type;
@@ -14948,10 +14960,15 @@ OZONE_NOINLINE static void ozone_draw_header(
             ozone->theme->header_footer_separator,
             NULL);
 
+   /* The logo, battery and clock share the header viewport. */
+   own_blend = dispctx && !p_disp->blend_on
+         && (logo_icon_size || battery_level_enable || timedate_enable);
+   if (own_blend)
+      gfx_display_blend_begin(dispctx, userdata);
+
    /* Icon */
    if (dispctx && logo_icon_size)
    {
-      gfx_display_blend_begin(dispctx, userdata);
       if (dispctx->draw)
       {
          ozone_draw_icon(
@@ -14968,7 +14985,6 @@ OZONE_NOINLINE static void ozone_draw_header(
                col,
                mymat);
       }
-      gfx_display_blend_end(dispctx, userdata);
    }
 
    /* Battery */
@@ -15015,7 +15031,6 @@ OZONE_NOINLINE static void ozone_draw_header(
 
          if (dispctx)
          {
-            gfx_display_blend_begin(dispctx, userdata);
             if (dispctx->draw)
                ozone_draw_icon(
                      p_disp,
@@ -15036,7 +15051,6 @@ OZONE_NOINLINE static void ozone_draw_header(
                      1.0f,
                      col,
                      mymat);
-            gfx_display_blend_end(dispctx, userdata);
          }
       }
    }
@@ -15075,7 +15089,6 @@ OZONE_NOINLINE static void ozone_draw_header(
 
       if (dispctx)
       {
-         gfx_display_blend_begin(dispctx, userdata);
          if (dispctx->draw)
             ozone_draw_icon(
                   p_disp,
@@ -15090,7 +15103,6 @@ OZONE_NOINLINE static void ozone_draw_header(
                   1.0f,
                   col,
                   mymat);
-         gfx_display_blend_end(dispctx, userdata);
       }
 
       /* Reserve the left edge of the clock text or icon, plus a gap. */
@@ -15101,6 +15113,9 @@ OZONE_NOINLINE static void ozone_draw_header(
       else
          status_row_size += 240 * scale_factor;
    }
+
+   if (own_blend)
+      gfx_display_blend_end(dispctx, userdata);
 
    title_x = header_margin + (logo_icon_size
          ? logo_icon_size + ozone->dimensions.entry_icon_padding : 0);

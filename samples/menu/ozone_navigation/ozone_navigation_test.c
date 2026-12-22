@@ -671,6 +671,51 @@ static void check_glyph_quad(gfx_display_ctx_draw_t *draw, void *data, unsigned 
    (*quads)++;
 }
 
+static void check_control_blending(ozone_handle_t *ozone)
+{
+   gfx_display_t *disp = disp_get_ptr();
+   gfx_display_ctx_driver_t *saved = disp->dispctx;
+   gfx_display_ctx_driver_t ctx = {0};
+   gfx_surface_t mask = {0};
+   ozone_theme_t *saved_theme = ozone->theme;
+   ozone_theme_t theme = *saved_theme;
+   float scale = ozone->last_scale_factor;
+   math_matrix_4x4 mat = {0};
+   unsigned dims = VIDEO_SCALE_PACK(640, 480);
+   unsigned i, quads = 0;
+
+   ctx.draw = check_glyph_quad;
+   ctx.blend_begin = ctx.blend_end = check_glyph_blend;
+   disp->dispctx = &ctx;
+   mask.handle = 1;
+   theme.textures[OZONE_THEME_TEXTURE_CURSOR_NO_BORDER] = &mask;
+   theme.textures[OZONE_THEME_TEXTURE_CHECK] = &mask;
+   ozone->theme = &theme;
+   ozone->last_scale_factor = 1.0f;
+   for (i = 0; i < 2; i++)
+   {
+      unsigned changes = i ? 0 : 2;
+      if (i)
+         gfx_display_blend_begin(&ctx, &quads);
+      glyph_blend_changes = quads = 0;
+      ozone_draw_cursor_slice(ozone, disp, &quads, dims,
+            40, 120, 52, 40, 1.0f, &mat);
+      CHECK(quads && disp->blend_on == (i != 0)
+            && glyph_blend_changes == changes,
+            "cursor preserves the caller's blend state");
+      glyph_blend_changes = quads = 0;
+      ozone_draw_checkmark(ozone, disp, &quads, dims, 80, 80, &mat);
+      CHECK(quads && disp->blend_on == (i != 0)
+            && glyph_blend_changes == changes,
+            "checkmark preserves the caller's blend state");
+      if (i)
+         gfx_display_blend_end(&ctx, &quads);
+   }
+   ozone->last_scale_factor = scale;
+   ozone->theme = saved_theme;
+   disp->dispctx = saved;
+}
+
 static void check_thumbnail_blending(void)
 {
    gfx_display_t *display = disp_get_ptr();
@@ -942,6 +987,7 @@ static void check_button_icons(ozone_handle_t *ozone)
    menu->legend_keyboard = menu->legend_pointer = false;
    menu->legend_family = MENU_BUTTONS_PLAYSTATION;
    footer_width_calls = 0;
+   check_control_blending(ozone);
    check_thumbnail_blending();
    check_face_glyphs(ozone);
    input_autoconf_bind_edit(0, left)->joykey = 42;
