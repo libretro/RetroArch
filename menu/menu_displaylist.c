@@ -11956,6 +11956,18 @@ static unsigned menu_displaylist_parse_input_port_links(
    return count;
 }
 
+/* These settings have per-port enums, but the remap menu binds each
+ * row by its menu entry type. */
+static unsigned menu_displaylist_append_remap_setting(menu_rows_t *list,
+      enum msg_hash_enums base, unsigned port, unsigned type, settings_t *settings)
+{
+   if (port >= MAX_USERS)
+      return 0;
+   return menu_displaylist_parse_settings_enum(list, PARSE_ONLY_UINT, true,
+         menu_setting_find_enum((enum msg_hash_enums)(base + port)),
+         type, false, settings->bools.menu_show_advanced_settings) == 0;
+}
+
 /* The type of the row the cursor (@selection) is on when @list is
  * Quick Menu Port N Controls (@port = N - 1) as last made, as a hotplug
  * makes it again; 0 for another list. Every row type on it is its own. */
@@ -18094,26 +18106,15 @@ static bool menu_displaylist_ctl_internal(
                      settings, port, true);
                count += links;
 
-               {
-                  char key[64];
-                  key[0]   = '\0';
-
-                  snprintf(key, sizeof(key),
-                        MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE_STR, mapped_port + 1);
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS(list,
-                        key, PARSE_ONLY_UINT, true, MENU_SETTINGS_INPUT_LIBRETRO_DEVICE) == 0)
-                     count++;
-                  snprintf(key, sizeof(key),
-                        MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE_STR, port + 1);
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS(list,
-                        key, PARSE_ONLY_UINT, true, MENU_SETTINGS_INPUT_ANALOG_DPAD_MODE) == 0)
-                     count++;
-                  snprintf(key, sizeof(key),
-                        MENU_ENUM_LABEL_INPUT_REMAP_PORT_STR, port + 1);
-                  if (MENU_DISPLAYLIST_PARSE_SETTINGS(list,
-                        key, PARSE_ONLY_UINT, true, MENU_SETTINGS_INPUT_INPUT_REMAP_PORT) == 0)
-                     count++;
-               }
+               count += menu_displaylist_append_remap_setting(list,
+                     MENU_ENUM_LABEL_INPUT_LIBRETRO_DEVICE, mapped_port,
+                     MENU_SETTINGS_INPUT_LIBRETRO_DEVICE, settings);
+               count += menu_displaylist_append_remap_setting(list,
+                     MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE, port,
+                     MENU_SETTINGS_INPUT_ANALOG_DPAD_MODE, settings);
+               count += menu_displaylist_append_remap_setting(list,
+                     MENU_ENUM_LABEL_INPUT_REMAP_PORT, port,
+                     MENU_SETTINGS_INPUT_INPUT_REMAP_PORT, settings);
 
                {
                   char name[NAME_MAX_LENGTH];
