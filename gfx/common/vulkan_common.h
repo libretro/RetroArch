@@ -20,7 +20,7 @@
 #include "../../config.h"
 #endif
 
-#include <lists/string_list.h>
+#include "../gpu_names.h"
 #include <retro_inline.h>
 
 #define VULKAN_DESCRIPTOR_MANAGER_BLOCK_SETS    16
@@ -554,7 +554,7 @@ typedef struct vulkan_low_latency
 
 typedef struct gfx_ctx_vulkan_data
 {
-   struct string_list *gpu_list;
+   struct gfx_gpu_names *gpu_list;
    vulkan_context_t context;
    vulkan_low_latency_t low_latency;
    VkSurfaceKHR vk_surface;      /* ptr alignment */

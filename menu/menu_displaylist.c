@@ -544,7 +544,7 @@ static VIDEO_NOINLINE char *overlay_editor_pair(file_list_t *list,
    if (v)
       memcpy(pair + 4 + n, value, v);
    pair[len - 1] = '\0';
-   memcpy(pair + len, pair, len);
+   memmove(pair + len, pair, len);
    pair[len] = '+';
    *stride = len;
    return pair;
@@ -14923,7 +14923,7 @@ unsigned menu_displaylist_build_list(
                {
                   rarch_setting_t *gpu_setting    = menu_setting_find_enum(
                         MENU_ENUM_LABEL_VIDEO_GPU_INDEX);
-                  struct string_list *gpu_devices =
+                  const struct gfx_gpu_names *gpu_devices =
                      video_driver_get_gpu_api_devices(
                            video_context_driver_get_api());
                   if (gpu_setting && gpu_devices && gpu_devices->size > 0)

@@ -1026,7 +1026,7 @@ static bool vulkan_context_openxr_gpu(gfx_ctx_vulkan_data_t *vk,
          break;
       }
       RARCH_LOG("[Vulkan] Using the headset's GPU #%u: \"%s\".\n",
-            (unsigned)i, vk->gpu_list->elems[i].data);
+            (unsigned)i, gfx_gpu_name_at(vk->gpu_list, i));
       vk->context.gpu       = gpu;
       /* The runtime's pick, not GPU Index's: no index to set back. */
       vk->context.gpu_index = 0;
@@ -1075,7 +1075,7 @@ static bool vulkan_context_init_gpu(gfx_ctx_vulkan_data_t *vk)
    unsigned i;
    uint32_t gpu_count               = 0;
    VkPhysicalDevice *gpus           = NULL;
-   union string_list_elem_attr attr = {0};
+
    settings_t *settings             = config_get_ptr();
    int gpu_index                    = settings->ints.vulkan_gpu_index;
 
@@ -1108,9 +1108,9 @@ static bool vulkan_context_init_gpu(gfx_ctx_vulkan_data_t *vk)
    }
 
    if (vk->gpu_list)
-      string_list_free(vk->gpu_list);
+      free(vk->gpu_list);
 
-   vk->gpu_list = string_list_new();
+   vk->gpu_list = gfx_gpu_names_new();
 
    for (i = 0; i < gpu_count; i++)
    {
@@ -1121,7 +1121,7 @@ static bool vulkan_context_init_gpu(gfx_ctx_vulkan_data_t *vk)
 
       RARCH_LOG("[Vulkan] Found GPU #%d: \"%s\".\n", i, gpu_properties.deviceName);
 
-      string_list_append(vk->gpu_list, gpu_properties.deviceName, attr);
+      gfx_gpu_names_append(&vk->gpu_list, gpu_properties.deviceName);
    }
 
    video_driver_set_gpu_api_devices(GFX_CTX_VULKAN_API, vk->gpu_list);
@@ -1149,7 +1149,7 @@ static bool vulkan_context_init_gpu(gfx_ctx_vulkan_data_t *vk)
 
    if (0 <= gpu_index && gpu_index < (int)gpu_count)
    {
-      RARCH_LOG("[Vulkan] Using GPU #%d: \"%s\".\n", gpu_index, vk->gpu_list->elems[gpu_index].data);
+      RARCH_LOG("[Vulkan] Using GPU #%d: \"%s\".\n", gpu_index, gfx_gpu_name_at(vk->gpu_list, gpu_index));
       vk->context.gpu       = gpus[gpu_index];
       vk->context.gpu_index = gpu_index;
    }
@@ -7137,7 +7137,7 @@ void vulkan_context_destroy(gfx_ctx_vulkan_data_t *vk,
    video_driver_set_gpu_api_devices(GFX_CTX_VULKAN_API, NULL);
    if (vk->gpu_list)
    {
-      string_list_free(vk->gpu_list);
+      free(vk->gpu_list);
       vk->gpu_list = NULL;
    }
 
@@ -8069,14 +8069,14 @@ void vulkan_present(gfx_ctx_vulkan_data_t *vk, unsigned index)
        * answered when asked. Say so once rather than loop in silence. */
       if (++vk->context.swapchain_never_presented == 8)
       {
-         struct string_list *gpus = video_driver_get_gpu_api_devices(
+         const struct gfx_gpu_names *gpus = video_driver_get_gpu_api_devices(
                GFX_CTX_VULKAN_API);
          int idx                  = vk->context.gpu_index;
          RARCH_ERR("[Vulkan] Nothing has reached the display through %u swapchains.\n",
                vk->context.swapchain_never_presented);
          if (gpus && idx > 0 && idx < (int)gpus->size)
             RARCH_ERR("[Vulkan] GPU #%d (\"%s\") cannot present here; set GPU Index back to 0 in Video -> Output.\n",
-                  idx, gpus->elems[idx].data);
+                  idx, gfx_gpu_name_at(gpus, idx));
          else
             RARCH_ERR("[Vulkan] The GPU in use cannot present to this display.\n");
       }

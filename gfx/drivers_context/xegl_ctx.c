@@ -27,7 +27,7 @@
 #endif
 
 #include "../../frontend/frontend_driver.h"
-#include <lists/string_list.h>
+#include "../gpu_names.h"
 #include "../../configuration.h"
 #include "../../input/input_driver.h"
 #include "../../verbosity.h"
@@ -56,7 +56,7 @@ typedef struct
    bool should_reset_mode;
 #endif
    /* The GPUs the GL GPU index chooses from, as published to the menu */
-   struct string_list *gl_gpu_list;
+   struct gfx_gpu_names *gl_gpu_list;
    /* Whether a swap goes past a compositor
     * (gfx_ctx_xegl_present_immediate) */
    bool uncomposed;
@@ -227,7 +227,7 @@ static void gfx_ctx_xegl_destroy(void *data)
    if (xegl->gl_gpu_list)
    {
       video_driver_set_gpu_api_devices(xegl_api, NULL);
-      string_list_free(xegl->gl_gpu_list);
+      free(xegl->gl_gpu_list);
       xegl->gl_gpu_list = NULL;
    }
 
@@ -353,7 +353,7 @@ static void *gfx_ctx_xegl_init(void *video_driver)
          if ((device = egl_gpu_device_at(settings->ints.gl_gpu_index)))
             RARCH_LOG("[X/EGL] Using GPU #%d: \"%s\".\n",
                   settings->ints.gl_gpu_index,
-                  xegl->gl_gpu_list->elems[settings->ints.gl_gpu_index].data);
+                  gfx_gpu_name_at(xegl->gl_gpu_list, settings->ints.gl_gpu_index));
          else
             RARCH_WARN("[X/EGL] GPU #%d not found; using the default.\n",
                   settings->ints.gl_gpu_index);

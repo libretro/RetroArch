@@ -19,7 +19,6 @@
 #include <memalign.h>
 
 #include <encodings/utf.h>
-#include <lists/string_list.h>
 #include <retro_miscellaneous.h>
 #include <formats/image.h>
 #include <string/stdstring.h>

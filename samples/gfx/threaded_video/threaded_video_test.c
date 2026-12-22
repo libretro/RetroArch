@@ -2181,8 +2181,8 @@ static void lane_context_api_behind_wrapper(void)
    unsigned had = failures;
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t *thr;
-   struct string_list *names;
-   union string_list_elem_attr attr;
+   struct gfx_gpu_names *names;
+
    enum gfx_ctx_api api;
 
    set_threaded_via_setting(true);
@@ -2210,14 +2210,14 @@ static void lane_context_api_behind_wrapper(void)
             (int)api, (int)GFX_CTX_DIRECT3D11_API);
 
       /* and the GPU names the driver published are found by it */
-      attr.i = 0;
-      names  = string_list_new();
-      string_list_append(names, "harness adapter", attr);
+
+      names  = gfx_gpu_names_new();
+      gfx_gpu_names_append(&names, "harness adapter");
       video_driver_set_gpu_api_devices(GFX_CTX_DIRECT3D11_API, names);
       CHECK(video_driver_get_gpu_api_devices(video_context_driver_get_api()) == names,
             "the GPU names are not found by the api the wrapper reports");
       video_driver_set_gpu_api_devices(GFX_CTX_DIRECT3D11_API, NULL);
-      string_list_free(names);
+      free(names);
    }
 
    video_thread_wait_idle();

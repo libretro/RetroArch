@@ -40,7 +40,7 @@
 #include <retro_miscellaneous.h>
 #include <file/file_path.h>
 #include <encodings/utf.h>
-#include <lists/string_list.h>
+#include "../gpu_names.h"
 #include <formats/image.h>
 #include <streams/image_texture_file.h>
 #include <formats/image_yuv_blit.h>
@@ -989,7 +989,7 @@ typedef struct
    bool media_shader_attempted;
    const video_frame_info_t *media_shader_info;
    uint64_t media_shader_frame;
-   struct string_list *gpu_list;
+   struct gfx_gpu_names *gpu_list;
    IDXGIAdapter1 *current_adapter;
    IDXGIAdapter1 *adapters[D3D11_MAX_GPU_COUNT];
 
@@ -5452,6 +5452,9 @@ static void d3d11_gfx_free(void* data)
       win32_destroy_window();
 #endif
    }
+   if (video_driver_get_gpu_api_devices(GFX_CTX_DIRECT3D11_API) == d3d11->gpu_list)
+      video_driver_set_gpu_api_devices(GFX_CTX_DIRECT3D11_API, NULL);
+   free(d3d11->gpu_list);
    free(d3d11);
 }
 
@@ -6469,17 +6472,16 @@ static void *d3d11_gfx_init(const video_info_t* video)
       int gpu_index = settings->ints.d3d11_gpu_index;
 
       if (d3d11->gpu_list)
-         string_list_free(d3d11->gpu_list);
+         free(d3d11->gpu_list);
 
-      d3d11->gpu_list = string_list_new();
+      d3d11->gpu_list = gfx_gpu_names_new();
 
       for (;;)
       {
          char str[128];
-         union string_list_elem_attr attr;
+
          DXGI_ADAPTER_DESC desc = {0};
 
-         attr.i = 0;
          str[0] = '\0';
 
 #ifdef __WINRT__
@@ -6497,7 +6499,7 @@ static void *d3d11_gfx_init(const video_info_t* video)
 
          RARCH_LOG("[D3D11] Found GPU #%d: \"%s\".\n", i, str);
 
-         string_list_append(d3d11->gpu_list, str, attr);
+         gfx_gpu_names_append(&d3d11->gpu_list, str);
 
          if (i < D3D11_MAX_GPU_COUNT)
             d3d11->adapters[i] = d3d11->adapter;
@@ -6512,9 +6514,9 @@ static void *d3d11_gfx_init(const video_info_t* video)
       gpu_index = video_driver_gpu_index_resolve(GFX_CTX_DIRECT3D11_API,
             gpu_index, d3d11->gpu_list);
 
-      if (0 <= gpu_index && gpu_index <= i && gpu_index < D3D11_MAX_GPU_COUNT)
+      if (0 <= gpu_index && gpu_index < i && gpu_index < D3D11_MAX_GPU_COUNT)
       {
-         RARCH_LOG("[D3D11] Using GPU #%d: \"%s\".\n", gpu_index, d3d11->gpu_list->elems[gpu_index].data);
+         RARCH_LOG("[D3D11] Using GPU #%d: \"%s\".\n", gpu_index, gfx_gpu_name_at(d3d11->gpu_list, gpu_index));
          d3d11->current_adapter = d3d11->adapters[gpu_index];
          d3d11->adapter         = d3d11->current_adapter;
       }

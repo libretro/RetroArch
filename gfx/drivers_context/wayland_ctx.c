@@ -24,7 +24,7 @@
 #include <wayland-cursor.h>
 
 #include <string/stdstring.h>
-#include <lists/string_list.h>
+#include "../gpu_names.h"
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -99,7 +99,7 @@ static void gfx_ctx_wl_destroy_resources(gfx_ctx_wayland_data_t *wl)
    if (wl->gl_gpu_list)
    {
       video_driver_set_gpu_api_devices(wl_api, NULL);
-      string_list_free(wl->gl_gpu_list);
+      free(wl->gl_gpu_list);
       wl->gl_gpu_list = NULL;
    }
 
@@ -221,7 +221,7 @@ static bool gfx_ctx_wl_egl_init_context(gfx_ctx_wayland_data_t *wl)
       void *device         = NULL;
       settings_t *settings = config_get_ptr();
       if (wl->gl_gpu_list)
-         string_list_free(wl->gl_gpu_list);
+         free(wl->gl_gpu_list);
       wl->gl_gpu_list = egl_gpu_list_new();
       /* The device the index was chosen as, wherever the list now
        * puts it */
@@ -233,7 +233,7 @@ static bool gfx_ctx_wl_egl_init_context(gfx_ctx_wayland_data_t *wl)
          if ((device = egl_gpu_device_at(settings->ints.gl_gpu_index)))
             RARCH_LOG("[Wayland] Using GPU #%d: \"%s\".\n",
                   settings->ints.gl_gpu_index,
-                  wl->gl_gpu_list->elems[settings->ints.gl_gpu_index].data);
+                  gfx_gpu_name_at(wl->gl_gpu_list, settings->ints.gl_gpu_index));
          else
             RARCH_WARN("[Wayland] GPU #%d not found; using the default.\n",
                   settings->ints.gl_gpu_index);

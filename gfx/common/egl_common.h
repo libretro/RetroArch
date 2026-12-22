@@ -171,12 +171,12 @@ bool egl_has_config(egl_ctx_data_t *egl);
  * becomes the context's config. */
 bool egl_choose_scrgb_config(egl_ctx_data_t *egl, bool apply);
 
-struct string_list;
+struct gfx_gpu_names;
 
 /* The GPUs a GL GPU index can choose, as menu labels: entry 0 is the
  * implementation's own choice, the rest EGL's hardware devices.
  * NULL where EGL cannot enumerate devices or make a display on one. */
-struct string_list *egl_gpu_list_new(void);
+struct gfx_gpu_names *egl_gpu_list_new(void);
 
 /* The device behind entry 'index' of the last list, NULL for entry 0. */
 void *egl_gpu_device_at(int index);

@@ -37,7 +37,7 @@
 
 #include <compat/strl.h>
 #include <retro_dirent.h>
-#include <lists/string_list.h>
+#include "../gpu_names.h"
 #include <string/stdstring.h>
 
 #ifdef HAVE_CONFIG_H
@@ -112,7 +112,7 @@ typedef struct gfx_ctx_drm_data
    /* The vsync setting, latched where the main thread waits */
    bool video_vsync;
    /* The GPUs the GL GPU index chooses from, as published to the menu */
-   struct string_list *gl_gpu_list;
+   struct gfx_gpu_names *gl_gpu_list;
    /* HDR10: what the sink takes, and the connector properties changed
     * for it with the values they had, put back on the way out */
    drm_hdr_sink_t hdr_sink;
@@ -967,7 +967,7 @@ static void gfx_ctx_drm_destroy_resources(gfx_ctx_drm_data_t *drm)
    if (drm->gl_gpu_list)
    {
       video_driver_set_gpu_api_devices(drm_api, NULL);
-      string_list_free(drm->gl_gpu_list);
+      free(drm->gl_gpu_list);
       drm->gl_gpu_list = NULL;
    }
 }
@@ -1053,7 +1053,7 @@ static void *gfx_ctx_drm_init(void *video_driver)
       if ((preferred = egl_gpu_device_file(settings->ints.gl_gpu_index)))
          RARCH_LOG("[KMS] Using GPU #%d: \"%s\".\n",
                settings->ints.gl_gpu_index,
-               drm->gl_gpu_list->elems[settings->ints.gl_gpu_index].data);
+               gfx_gpu_name_at(drm->gl_gpu_list, settings->ints.gl_gpu_index));
       else
          RARCH_WARN("[KMS] GPU #%d not found; using the first suitable card.\n",
                settings->ints.gl_gpu_index);

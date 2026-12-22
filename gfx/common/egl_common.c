@@ -22,7 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <lists/string_list.h>
+#include "../gpu_names.h"
 #include <compat/strl.h>
 
 #ifdef HAVE_CONFIG_H
@@ -1118,7 +1118,7 @@ static void    *egl_gpu_devices[EGL_GPU_MAX];
 static char     egl_gpu_files[EGL_GPU_MAX][64];
 static unsigned egl_gpu_count;
 
-struct string_list *egl_gpu_list_new(void)
+struct gfx_gpu_names *egl_gpu_list_new(void)
 {
 #if defined(EGL_VERSION_1_5)
    typedef EGLBoolean (EGLAPIENTRY *pfn_query_devices)(EGLint max,
@@ -1126,14 +1126,14 @@ struct string_list *egl_gpu_list_new(void)
    typedef const char *(EGLAPIENTRY *pfn_query_device_string)(
          void *device, EGLint name);
    void *found[EGL_GPU_MAX];
-   union string_list_elem_attr attr;
+
    EGLint i, n                  = 0;
-   struct string_list *list     = NULL;
+   struct gfx_gpu_names *list     = NULL;
    pfn_query_devices query      = NULL;
    pfn_query_device_string qstr = NULL;
 
    egl_gpu_count = 0;
-   attr.i        = 0;
+
    if (     !check_egl_client_extension("EGL_EXT_device_enumeration",
                (sizeof("EGL_EXT_device_enumeration")-1))
          || !check_egl_client_extension("EGL_EXT_explicit_device",
@@ -1144,13 +1144,13 @@ struct string_list *egl_gpu_list_new(void)
          "eglQueryDeviceStringEXT");
    if (     !query || !qstr
          || !query(EGL_GPU_MAX, found, &n) || n <= 0
-         || !(list = string_list_new()))
+         || !(list = gfx_gpu_names_new()))
       return NULL;
 
    egl_gpu_devices[0]  = NULL;
    egl_gpu_files[0][0] = '\0';
    egl_gpu_count       = 1;
-   string_list_append(list, "System default", attr);
+   gfx_gpu_names_append(&list, "System default");
 
    for (i = 0; i < n && egl_gpu_count < EGL_GPU_MAX; i++)
    {
@@ -1193,7 +1193,7 @@ struct string_list *egl_gpu_list_new(void)
       else
          egl_gpu_files[egl_gpu_count][0] = '\0';
       egl_gpu_devices[egl_gpu_count++] = found[i];
-      string_list_append(list, label, attr);
+      gfx_gpu_names_append(&list, label);
    }
    return list;
 #else

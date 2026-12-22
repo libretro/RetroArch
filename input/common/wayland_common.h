@@ -350,7 +350,7 @@ typedef struct gfx_ctx_wayland_data
    wl_present_t present;
    wl_frame_t frame;
    /* The GPUs the GL GPU index chooses from, as published to the menu */
-   struct string_list *gl_gpu_list;
+   struct gfx_gpu_names *gl_gpu_list;
    struct wl_keyboard *wl_keyboard;
    struct wl_pointer  *wl_pointer;
    struct zwp_relative_pointer_v1 *wl_relative_pointer;

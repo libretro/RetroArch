@@ -30,7 +30,7 @@
 
 #include <encodings/utf.h>
 #include <compat/strl.h>
-#include <lists/string_list.h>
+#include "../gpu_names.h"
 #include <gfx/scaler/scaler.h>
 #include <gfx/video_frame.h>
 #include <formats/image.h>
@@ -7008,7 +7008,7 @@ static void metal_views_render(metal_views_t *vs,
     * also clear the frontend pointer).  On iOS/tvOS this is always a
     * 1-element list containing the system default device, since
     * MTLCopyAllDevices() is macOS-only. */
-   struct string_list *_gpu_list;
+   struct gfx_gpu_names *_gpu_list;
 }
 
 - (instancetype)initWithVideo:(const video_info_t *)video
@@ -7031,12 +7031,12 @@ static void metal_views_render(metal_views_t *vs,
        * behaviour of every other RetroArch driver that exposes this
        * setting — see d3d10.c:2725 for the reference pattern).
        *
-       * The list is stored as a plain C struct string_list, so it's
+       * The list is stored as a plain C struct gfx_gpu_names, so it's
        * safe to cross the ARC/MRC TU boundary; ownership is tracked
        * explicitly and cleared in dealloc. */
       {
-         union string_list_elem_attr attr = {0};
-         _gpu_list                        = string_list_new();
+
+         _gpu_list                        = gfx_gpu_names_new();
 
 #if defined(HAVE_COCOATOUCH)
          _device                          = MTLCreateSystemDefaultDevice();
@@ -7044,7 +7044,7 @@ static void metal_views_render(metal_views_t *vs,
          if (_gpu_list && _device)
          {
             const char *name              = [[_device name] UTF8String];
-            string_list_append(_gpu_list, name ? name : "Default", attr);
+            gfx_gpu_names_append(&_gpu_list, name ? name : "Default");
          }
 #else
          {
@@ -7063,8 +7063,8 @@ static void metal_views_render(metal_views_t *vs,
                   const char   *name         = [[d name] UTF8String];
                   RARCH_LOG("[Metal] Found GPU #%u: \"%s\".\n",
                         (unsigned)i, name ? name : "Unknown");
-                  string_list_append(_gpu_list,
-                        name ? name : "Unknown", attr);
+                  gfx_gpu_names_append(&_gpu_list,
+                        name ? name : "Unknown");
                }
             }
 
@@ -7142,7 +7142,7 @@ static void metal_views_render(metal_views_t *vs,
        * Return nil to fail the init - matches the pattern
        * used by the _initMetal bailout just above.  Returning through
        * RARCH_RETURN_INIT_FAILURE tears down the partial instance
-       * (Metal library/queue ref-counts, string_list _gpu_list) via
+       * (Metal library/queue ref-counts, GPU names) via
        * dealloc in both modes. */
       if (!_viewport)
          RARCH_RETURN_INIT_FAILURE();
@@ -7284,7 +7284,7 @@ static void metal_views_render(metal_views_t *vs,
    if (_gpu_list)
    {
       video_driver_set_gpu_api_devices(GFX_CTX_METAL_API, NULL);
-      string_list_free(_gpu_list);
+      free(_gpu_list);
       _gpu_list = NULL;
    }
 

@@ -35,7 +35,7 @@
 #include <string/stdstring.h>
 #include <file/file_path.h>
 #include <encodings/utf.h>
-#include <lists/string_list.h>
+#include "../gpu_names.h"
 #include <formats/image.h>
 #include <streams/image_texture_file.h>
 
@@ -513,7 +513,7 @@ typedef struct
       DXGI_FORMAT     format;
       bool            enable;
    } record;
-   struct string_list *gpu_list;
+   struct gfx_gpu_names *gpu_list;
    IDXGIAdapter1 *adapters[D3D10_MAX_GPU_COUNT];
    IDXGIAdapter1 *current_adapter;
    /* The chain's passes reading sensors, counted */
@@ -3877,6 +3877,9 @@ static void d3d10_gfx_free(void* data)
       win32_destroy_window();
 #endif
    }
+   if (video_driver_get_gpu_api_devices(GFX_CTX_DIRECT3D10_API) == d3d10->gpu_list)
+      video_driver_set_gpu_api_devices(GFX_CTX_DIRECT3D10_API, NULL);
+   free(d3d10->gpu_list);
    free(d3d10);
 }
 
@@ -4327,14 +4330,14 @@ static void *d3d10_gfx_init(const video_info_t* video)
       int gpu_index = settings->ints.d3d10_gpu_index;
 
       if (d3d10->gpu_list)
-         string_list_free(d3d10->gpu_list);
+         free(d3d10->gpu_list);
 
-      d3d10->gpu_list = string_list_new();
+      d3d10->gpu_list = gfx_gpu_names_new();
 
       for (;;)
       {
          DXGI_ADAPTER_DESC desc = {0};
-         union string_list_elem_attr attr = {0};
+
          char str[128];
 
          str[0] = '\0';
@@ -4354,7 +4357,7 @@ static void *d3d10_gfx_init(const video_info_t* video)
 
          RARCH_LOG("[D3D10] Found GPU #%d: \"%s\".\n", i, str);
 
-         string_list_append(d3d10->gpu_list, str, attr);
+         gfx_gpu_names_append(&d3d10->gpu_list, str);
 
          if (i < D3D10_MAX_GPU_COUNT)
             d3d10->adapters[i] = d3d10->adapter;
@@ -4369,9 +4372,9 @@ static void *d3d10_gfx_init(const video_info_t* video)
       gpu_index = video_driver_gpu_index_resolve(GFX_CTX_DIRECT3D10_API,
             gpu_index, d3d10->gpu_list);
 
-      if (0 <= gpu_index && gpu_index <= i && (gpu_index < D3D10_MAX_GPU_COUNT))
+      if (0 <= gpu_index && gpu_index < i && (gpu_index < D3D10_MAX_GPU_COUNT))
       {
-         RARCH_LOG("[D3D10] Using GPU #%d: \"%s\".\n", gpu_index, d3d10->gpu_list->elems[gpu_index].data);
+         RARCH_LOG("[D3D10] Using GPU #%d: \"%s\".\n", gpu_index, gfx_gpu_name_at(d3d10->gpu_list, gpu_index));
          d3d10->current_adapter = d3d10->adapters[gpu_index];
          d3d10->adapter         = d3d10->current_adapter;
       }

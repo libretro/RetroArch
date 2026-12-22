@@ -813,7 +813,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
 #ifdef HAVE_VULKAN
       case GFX_CTX_VULKAN_API:
       {
-         struct string_list *list = video_driver_get_gpu_api_devices(api);
+         const struct gfx_gpu_names *list = video_driver_get_gpu_api_devices(api);
 
          if (list && list->size)
          {
@@ -843,7 +843,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
       case GFX_CTX_OPENGL_API:
       case GFX_CTX_OPENGL_ES_API:
       {
-         struct string_list *list = video_driver_get_gpu_api_devices(api);
+         const struct gfx_gpu_names *list = video_driver_get_gpu_api_devices(api);
 
          if (list && list->size)
          {
@@ -862,7 +862,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
 #ifdef HAVE_D3D10
       case GFX_CTX_DIRECT3D10_API:
       {
-         struct string_list *list = video_driver_get_gpu_api_devices(api);
+         const struct gfx_gpu_names *list = video_driver_get_gpu_api_devices(api);
 
          if (list && list->size)
          {
@@ -890,7 +890,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
 #ifdef HAVE_D3D11
       case GFX_CTX_DIRECT3D11_API:
       {
-         struct string_list *list = video_driver_get_gpu_api_devices(api);
+         const struct gfx_gpu_names *list = video_driver_get_gpu_api_devices(api);
 
          if (list && list->size)
          {
@@ -918,7 +918,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
 #ifdef HAVE_D3D12
       case GFX_CTX_DIRECT3D12_API:
       {
-         struct string_list *list = video_driver_get_gpu_api_devices(api);
+         const struct gfx_gpu_names *list = video_driver_get_gpu_api_devices(api);
 
          if (list && list->size)
          {
@@ -946,7 +946,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
 #ifdef HAVE_METAL
       case GFX_CTX_METAL_API:
       {
-         struct string_list *list = video_driver_get_gpu_api_devices(api);
+         const struct gfx_gpu_names *list = video_driver_get_gpu_api_devices(api);
 
          if (list && list->size)
          {
