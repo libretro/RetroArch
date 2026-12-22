@@ -98,7 +98,7 @@ static void wl_color_description_ready(void *data,
          desc, WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
    color->flags |= WL_COLOR_TAGGED;
    if (color->flags & WL_COLOR_TAGGED_PARAMETRIC)
-      RARCH_LOG("[Wayland] Surface tagged with the frame's own luminances for HDR output.\n");
+      RARCH_LOG("[Wayland] Surface tagged with parametric luminances for HDR output.\n");
    else
       RARCH_LOG("[Wayland] Surface tagged as scRGB for HDR output.\n");
 }

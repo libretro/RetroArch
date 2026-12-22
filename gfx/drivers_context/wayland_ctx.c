@@ -269,7 +269,8 @@ static bool gfx_ctx_wl_egl_init_context(gfx_ctx_wayland_data_t *wl)
    /* HDR: an FP16 framebuffer the compositor is told is scRGB, as
     * OpenGL HDR is on Windows, and only where all of it is there. */
    if (     wl_api == GFX_CTX_OPENGL_API
-         && wl_color_scrgb_supported(&wl->color))
+         && (wl_color_scrgb_supported(&wl->color)
+             || wl_color_parametric_supported(&wl->color)))
    {
       unsigned hdr_mode = video_driver_hdr_main()->mode;
       if (hdr_mode > 0)
@@ -314,7 +315,8 @@ static void *gfx_ctx_wl_init(void *data)
          | VIDEO_FLAG_HDR10_SUPPORT
          | VIDEO_FLAG_SCRGB_SUPPORT);
    if (     wl_api == GFX_CTX_OPENGL_API
-         && wl_color_scrgb_supported(&wl->color)
+         && (wl_color_scrgb_supported(&wl->color)
+             || wl_color_parametric_supported(&wl->color))
          && egl_choose_scrgb_config(&wl->egl, false))
    {
       video_driver_modify_disp_flags(
@@ -336,16 +338,20 @@ static void *gfx_ctx_wl_init(void *data)
       {
          settings_t *settings = config_get_ptr();
          bool tagged          = false;
-         /* The frame's own luminances where the user asked for them and
-          * the compositor takes them; otherwise Windows-scRGB, as
-          * before */
-         if (     settings
-               && settings->bools.video_hdr_send_luminance
+         bool send_luminances = settings && settings->bools.video_hdr_send_luminance;
+         bool named_scrgb     = wl_color_scrgb_supported(&wl->color);
+         if ((send_luminances || !named_scrgb)
                && wl_color_parametric_supported(&wl->color))
+         {
+            /* With frame metadata disabled, describe the fixed scRGB
+             * scale: 1.0 is 80 nits and 125.0 is 10000 nits. */
             tagged = wl_color_attach_luminances(&wl->color, wl->surface,
-                  video_driver_hdr_main()->paper_white_nits,
-                  video_driver_get_hdr_max_nits());
-         if (!tagged && !wl_color_attach_scrgb(&wl->color, wl->surface))
+                  send_luminances ? video_driver_hdr_main()->paper_white_nits : 80.0f,
+                  send_luminances ? video_driver_get_hdr_max_nits() : 10000.0f);
+         }
+         if (!tagged && named_scrgb)
+            tagged = wl_color_attach_scrgb(&wl->color, wl->surface);
+         if (!tagged)
             RARCH_WARN("[Wayland] Could not tag the surface for HDR output.\n");
       }
    }
