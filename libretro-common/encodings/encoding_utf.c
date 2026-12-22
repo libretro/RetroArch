@@ -803,16 +803,56 @@ bool utf16_to_char_string(const uint16_t *in, char *s, size_t len)
       if (units > (((size_t)-1) - 1) / 3
             || !utf16_conv_utf8(NULL, &bytes, in, units))
          return false;
+      if (!len)
+         return true;
       if (bytes >= sizeof(scratch))
       {
-         /* Write straight to a sufficiently large, disjoint destination.
-          * Keep staging for overlap and byte-wise truncation. */
-         if (bytes < len && ((uintptr_t)s > (uintptr_t)end
-                  || ((uintptr_t)s < (uintptr_t)in
-                     && bytes < (uintptr_t)in - (uintptr_t)s)))
+         size_t keep = bytes < len ? bytes : len - 1;
+         bool disjoint = (uintptr_t)s >= (uintptr_t)end
+               || ((uintptr_t)s < (uintptr_t)in
+                  && keep < (uintptr_t)in - (uintptr_t)s);
+         if (keep == bytes && disjoint)
             buf = (uint8_t*)s;
-         else if (!(buf = (uint8_t*)malloc(bytes + 1)))
-            return false;
+         else
+         {
+            uint8_t *dst = (uint8_t*)s;
+            uint8_t chunk[256];
+            size_t copied = 0;
+
+            /* Validate the entire input above, then encode only the
+             * requested prefix. Stage overlapping writes until done. */
+            if (!disjoint)
+            {
+               dst = scratch;
+               if (keep >= sizeof(scratch) &&
+                     !(dst = (uint8_t*)malloc(keep + 1)))
+                  return false;
+            }
+            while (copied < keep)
+            {
+               size_t count = sizeof(chunk) / 3;
+               size_t produced;
+               if (count > units)
+                  count = units;
+               if (in[count - 1] >= 0xD800 && in[count - 1] < 0xDC00)
+                  count--;
+               utf16_conv_utf8(chunk, &produced, in, count);
+               if (produced > keep - copied)
+                  produced = keep - copied;
+               memcpy(dst + copied, chunk, produced);
+               copied += produced;
+               in     += count;
+               units  -= count;
+            }
+            dst[keep] = 0;
+            if (!disjoint)
+            {
+               memcpy(s, dst, keep + 1);
+               if (dst != scratch)
+                  free(dst);
+            }
+            return true;
+         }
       }
    }
 
@@ -826,6 +866,18 @@ bool utf16_to_char_string(const uint16_t *in, char *s, size_t len)
    if (buf != scratch && buf != (uint8_t*)s)
       free(buf);
    return ok;
+}
+
+/* Copy the complete string, including when input and output overlap. */
+static char *copy_string_buf_or_alloc(const char *str, char *buf, size_t len)
+{
+   if (buf)
+   {
+      size_t bytes = strlen(str) + 1;
+      if (bytes <= len)
+         return (char*)memmove(buf, str, bytes);
+   }
+   return strdup(str);
 }
 
 #if defined(_WIN32) && !defined(_XBOX) && !defined(UNICODE)
@@ -845,7 +897,7 @@ static char *mb_to_mb_string(const char *str, enum CodePage cp_in,
       int units = MultiByteToWideChar(cp_in, 0, str, -1, NULL, 0);
       /* Older Windows versions may lack UTF-8 code page support. */
       if (!units)
-         return strdup(str);
+         return copy_string_buf_or_alloc(str, dst, capacity);
       if (!(wide = (wchar_t*)calloc(units, sizeof(*wide))))
          return NULL;
       if (!MultiByteToWideChar(cp_in, 0, str, -1, wide, units))
@@ -857,7 +909,7 @@ static char *mb_to_mb_string(const char *str, enum CodePage cp_in,
 
    bytes = WideCharToMultiByte(cp_out, 0, wide, -1, NULL, 0, NULL, NULL);
    if (!bytes)
-      result = strdup(str);
+      result = copy_string_buf_or_alloc(str, dst, capacity);
    else
    {
       result = (size_t)bytes <= capacity ? dst : (char*)calloc(bytes, 1);
@@ -894,13 +946,7 @@ char *utf8_to_local_string_buf_or_alloc(const char *str, char *buf, size_t len)
 #if defined(_WIN32) && !defined(_XBOX) && !defined(UNICODE)
    return mb_to_mb_string(str, CODEPAGE_UTF8, CODEPAGE_LOCAL, buf, buf ? len : 0);
 #else
-   if (buf)
-   {
-      size_t bytes = strlen(str) + 1;
-      if (bytes <= len)
-         return (char*)memmove(buf, str, bytes);
-   }
-   return strdup(str);
+   return copy_string_buf_or_alloc(str, buf, len);
 #endif
 }
 
