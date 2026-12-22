@@ -1366,21 +1366,7 @@ cm_flush
 echo "== tree headers under Qt's keyword macros =="
 QTKW_CXX=${CXX:-g++}
 if command -v "$QTKW_CXX" > /dev/null 2>&1; then
-   if out=$(printf '%s\n' 'extern "C" {' \
-         '#include <retro_common_api.h>' \
-         '#include <queues/task_queue.h>' \
-         '#include "setting_list.h"' \
-         '#include "menu/menu_setting.h"' \
-         '#include "menu/menu_cbs.h"' \
-         '#include "gfx/video_shader_parse.h"' \
-         '#include "configuration.h"' \
-         '#include "ui/ui_companion_driver.h"' \
-         '#include "ui/companion/companion_core.h"' \
-         '#include "ui/companion/companion_thumbs.h"' \
-         '#include "retroarch.h"' \
-         '#include <formats/image.h>' '}' \
-         | "$QTKW_CXX" -x c++ -std=c++11 $INC $BASE -DHAVE_RGUI \
-            -Dslots= -Dsignals=public -Demit= -fsyntax-only - 2>&1); then
+   if out=$(sh tools/qt_keyword_check.sh 2>&1); then
       echo "ok    Qt companion headers"
    else
       echo "FAIL  Qt companion headers"

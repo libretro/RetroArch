@@ -8545,19 +8545,19 @@ void core_options_flush(void)
 bool runloop_notices_init(struct runloop_notices *notices)
 {
    unsigned i;
-   if (!notices->slots)
-      notices->slots = (struct runloop_notice*)malloc(
-            RUNLOOP_NOTICE_CAPACITY * sizeof(*notices->slots));
+   if (!notices->entries)
+      notices->entries = (struct runloop_notice*)malloc(
+            RUNLOOP_NOTICE_CAPACITY * sizeof(*notices->entries));
    notices->count = 0;
    for (i = 0; i < RUNLOOP_NOTICE_CAPACITY; i++)
       notices->order[i] = (uint8_t)i;
-   return notices->slots != NULL;
+   return notices->entries != NULL;
 }
 
 void runloop_notices_deinit(struct runloop_notices *notices)
 {
-   free(notices->slots);
-   notices->slots = NULL;
+   free(notices->entries);
+   notices->entries = NULL;
    notices->count = 0;
 }
 
@@ -8570,11 +8570,11 @@ static void runloop_notice_push(struct runloop_notices *notices,
    struct runloop_notice *notice;
    if (flush)
       notices->count = 0;
-   if (!notices->slots || notices->count == RUNLOOP_NOTICE_CAPACITY)
+   if (!notices->entries || notices->count == RUNLOOP_NOTICE_CAPACITY)
       return;
    pos = notices->count++;
    slot = notices->order[pos];
-   notice = &notices->slots[slot];
+   notice = &notices->entries[slot];
    notice->len = strlcpy(notice->msg, msg ? msg : "", sizeof(notice->msg));
    if (notice->len >= sizeof(notice->msg))
       notice->len = sizeof(notice->msg) - 1;
@@ -8584,7 +8584,7 @@ static void runloop_notice_push(struct runloop_notices *notices,
    while (pos)
    {
       parent = (pos - 1) / 2;
-      if (notices->slots[notices->order[parent]].priority >= priority)
+      if (notices->entries[notices->order[parent]].priority >= priority)
          break;
       notices->order[pos] = notices->order[parent];
       pos = parent;
@@ -8600,26 +8600,26 @@ const struct runloop_notice *runloop_notice_take(struct runloop_notices *notices
    if (!notices->count)
       return NULL;
    front = notices->order[0];
-   if (!whole && notices->slots[front].duration > 1)
+   if (!whole && notices->entries[front].duration > 1)
    {
-      notices->slots[front].duration--;
-      return &notices->slots[front];
+      notices->entries[front].duration--;
+      return &notices->entries[front];
    }
    last = notices->order[--notices->count];
    while ((child = 2 * pos + 1) < notices->count)
    {
       if (child + 1 < notices->count
-            && notices->slots[notices->order[child + 1]].priority
-             > notices->slots[notices->order[child]].priority)
+            && notices->entries[notices->order[child + 1]].priority
+             > notices->entries[notices->order[child]].priority)
          child++;
-      if (notices->slots[last].priority >= notices->slots[notices->order[child]].priority)
+      if (notices->entries[last].priority >= notices->entries[notices->order[child]].priority)
          break;
       notices->order[pos] = notices->order[child];
       pos = child;
    }
    notices->order[pos] = last;
    notices->order[notices->count] = front;
-   return &notices->slots[front];
+   return &notices->entries[front];
 }
 
 const char *runloop_notice_frame(struct runloop_notices *notices)

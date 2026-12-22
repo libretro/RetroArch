@@ -120,6 +120,15 @@ writing the code:
   no proof. `tools/win_macro_names_check.py` covers `small`, `hyper`,
   `near` and `far`. To check a file by hand, compile it with
   `-Dsmall=char -Dhyper=__int64 -Dnear= -Dfar=`.
+- Reserve Qt's `slots`, `signals` and `emit` in headers reachable from
+  the Qt companion, including transitive C headers. Macros expand even
+  after `.` and `->`. Use descriptive names such as `notice_entries`
+  and update every consumer, including test harnesses. Never undefine
+  Qt keywords or change include order to hide a collision.
+  Before pushing shared header changes, run `sh tools/qt_keyword_check.sh`
+  from the repository root with a C++ compiler. This checks the companion
+  include chain without Qt. Also compile `ui_qt.cpp` and `ui_qt_widgets.cpp`
+  in a Qt-enabled build when available. Report any skipped checks.
 - The griffin builds (MSVC, UWP and most consoles) compile almost every
   .c file as one translation unit through `griffin/griffin.c`. So
   file-scope `static` names must be unique across all the files griffin

@@ -276,7 +276,7 @@ struct runloop_notice
 
 struct runloop_notices
 {
-   struct runloop_notice *slots;
+   struct runloop_notice *entries;
    /* Active indices form a max-heap. The unused tail holds free indices. */
    uint8_t order[RUNLOOP_NOTICE_CAPACITY];
    unsigned count;

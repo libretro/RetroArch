@@ -39,6 +39,10 @@ run() {
 
 src='\.(c|h|m|mm|cpp|cc|cxx|hpp|inl)$'
 
+if has '\.(h|hpp|inl)$|^tools/qt_keyword_check\.sh$' && command -v "${CXX:-g++}" >/dev/null 2>&1; then
+   run "Qt companion header keywords" sh tools/qt_keyword_check.sh
+fi
+
 if has "$src"; then
    run "Windows SDK macro names" $PY tools/win_macro_names_check.py
    run "overlapping copies" tools/check.sh tools/overlap_copy_check.c

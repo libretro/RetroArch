@@ -991,7 +991,7 @@ static void lane_plays_as_reconnect(void)
    {
       runloop_state_t *runloop_st = runloop_state_get_ptr();
       struct runloop_notices *queue          = &runloop_st->notices;
-      bool started                = !queue->slots
+      bool started                = !queue->entries
             && runloop_notices_init(queue);
       queue->count = 0;
       input_autoconfigure_reconnect(1);
@@ -1053,7 +1053,7 @@ static void lane_superseded_connect_toast(void)
    {
       runloop_state_t *runloop_st = runloop_state_get_ptr();
       struct runloop_notices *queue          = &runloop_st->notices;
-      bool started                = !queue->slots
+      bool started                = !queue->entries
             && runloop_notices_init(queue);
       const struct runloop_notice *entry;
       char want[128];
@@ -9821,7 +9821,7 @@ static void lane_single_cheevos_hardcore(void)
    runloop_state_t *runloop_st         = runloop_state_get_ptr();
    rcheevos_locals_t *locals           = get_rcheevos_locals();
    struct runloop_notices *queue                  = &runloop_st->notices;
-   bool queue_started                  = !queue->slots
+   bool queue_started                  = !queue->entries
          && runloop_notices_init(queue);
    rc_client_t *saved_client           = locals->client;
    bool saved_allowed                  = locals->hardcore_allowed;
@@ -13693,7 +13693,7 @@ static void lane_session_start(void)
     * was asked for, and no request left behind */
    {
       struct runloop_notices *queue = &runloop_st->notices;
-      bool started       = !queue->slots && runloop_notices_init(queue);
+      bool started       = !queue->entries && runloop_notices_init(queue);
       bool refused;
 
       /* what every content load sends */
@@ -14546,7 +14546,7 @@ static void lane_session_link(void)
       settings_t *settings = config_get_ptr();
       struct runloop_notices *queue   = &runloop_state_get_ptr()->notices;
       bool saved_rewind    = settings->bools.rewind_enable;
-      bool queue_started   = !queue->slots && runloop_notices_init(queue);
+      bool queue_started   = !queue->entries && runloop_notices_init(queue);
       const char *linked   = msg_hash_to_str(MSG_SESSION_LINKED);
       unsigned toasts      = 0;
       const struct runloop_notice *entry;
@@ -14729,7 +14729,7 @@ static void lane_session_cheevos(void)
    runloop_state_t *runloop_st         = runloop_state_get_ptr();
    rcheevos_locals_t *locals           = get_rcheevos_locals();
    struct runloop_notices *queue                  = &runloop_st->notices;
-   bool queue_started                  = !queue->slots
+   bool queue_started                  = !queue->entries
          && runloop_notices_init(queue);
    rc_client_t *saved_client           = locals->client;
    bool saved_allowed                  = locals->hardcore_allowed;
@@ -15721,7 +15721,7 @@ static void lane_session_fail(unsigned shown)
 #else
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    struct runloop_notices *queue          = &runloop_st->notices;
-   bool started                = !queue->slots
+   bool started                = !queue->entries
          && runloop_notices_init(queue);
    unsigned had                = failures;
    unsigned seen               = 0;
@@ -16043,7 +16043,7 @@ static void lane_session_guard(void)
 #else
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    struct runloop_notices *queue          = &runloop_st->notices;
-   bool started                = !queue->slots
+   bool started                = !queue->entries
          && runloop_notices_init(queue);
    unsigned had                = failures;
    unsigned seen               = 0;
@@ -16525,7 +16525,7 @@ static void lane_session_npwait_guard(void)
 #else
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    struct runloop_notices *queue          = &runloop_st->notices;
-   bool started                = !queue->slots
+   bool started                = !queue->entries
          && runloop_notices_init(queue);
    struct lane_link l[2];
    const int *in_run[2];
