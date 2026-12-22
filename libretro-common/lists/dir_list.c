@@ -1152,6 +1152,90 @@ dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
          include_compressed, false, NULL, emit, ctx, false);
 }
 
+struct dir_list_children
+{
+   char *rows;
+   size_t size;
+   size_t capacity;
+   size_t prefix;
+   size_t longest;
+};
+
+static bool dir_list_save_child(void *ctx, const char *name, int type)
+{
+   struct dir_list_children *children = (struct dir_list_children*)ctx;
+   size_t len = strlen(name) + 1;
+   size_t need, scratch;
+   if (len > PATH_MAX_LENGTH - children->prefix)
+      return true;
+   if (children->longest < len)
+      children->longest = len;
+   scratch = children->prefix + children->longest;
+   if (children->size > (size_t)-1 - len - 1)
+      return false;
+   need = children->size + 1 + len;
+   /* Leave room after the snapshot for one mutable full path. */
+   if (need > (size_t)-1 - scratch)
+      return false;
+   if (need + scratch > children->capacity)
+   {
+      size_t cap = children->capacity;
+      char *rows;
+      if (!cap)
+         cap = 256;
+      else if (cap <= (size_t)-1 / 2)
+         cap *= 2;
+      if (cap < need + scratch)
+         cap = need + scratch;
+      if (!(rows = (char*)realloc(children->rows, cap)))
+         return false;
+      children->rows = rows;
+      children->capacity = cap;
+   }
+   children->rows[children->size] = (type == RARCH_DIRECTORY);
+   memcpy(children->rows + children->size + 1, name, len);
+   children->size = need;
+   return true;
+}
+
+bool dir_list_visit_children(const char *dir, bool include_hidden,
+      dir_list_child_cb visit, void *ctx)
+{
+   struct dir_list_children children = {0};
+   dir_list_iter_t *iter;
+   size_t len, i;
+   bool ok, slash;
+   if (!dir || !visit || (len = strlen(dir)) >= PATH_MAX_LENGTH)
+      return false;
+   slash = len && dir[len - 1] != '/' && dir[len - 1] != '\\';
+   children.prefix = len + slash;
+   iter = dir_list_iter_new_sink(dir, NULL, true, include_hidden, false,
+         dir_list_save_child, &children);
+   if (!iter)
+      return false;
+   ok = dir_list_iter_step(iter, NULL, NULL) > 0;
+   dir_list_iter_free(iter);
+   if (ok && children.size)
+   {
+      char *path = children.rows + children.size;
+      memcpy(path, dir, len);
+      if (slash)
+         path[len] = '/';
+      for (i = 0; i < children.size;)
+      {
+         bool is_dir = children.rows[i++] != 0;
+         const char *name = children.rows + i;
+         size_t bytes = strlen(name) + 1;
+         memcpy(path + children.prefix, name, bytes);
+         if (!(ok = visit(ctx, path, is_dir)))
+            break;
+         i += bytes;
+      }
+   }
+   free(children.rows);
+   return ok;
+}
+
 static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t len,
       union string_list_elem_attr attr)
 {

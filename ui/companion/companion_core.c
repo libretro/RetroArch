@@ -2026,69 +2026,72 @@ static bool companion_core_push_entry(playlist_t *playlist,
       playlist_dedup_t *dedup, const char *content_path, const char *label,
       const char *core_path, const char *core_name, const char *db_name);
 
-static size_t companion_core_add_one(companion_core_t *core,
-      playlist_t *pl, playlist_dedup_t *dedup, const char *path,
-      const char *db_name, const char *core_path, const char *core_name,
-      int depth)
+struct companion_playlist_import
 {
-   size_t added = 0;
+   playlist_t *pl;
+   playlist_dedup_t *dedup;
+   const char *db_name;
+   const char *core_path;
+   const char *core_name;
+   size_t added;
+   unsigned depth;
+};
+
+static bool companion_core_add_path(void *ctx, const char *path, bool is_dir)
+{
+   struct companion_playlist_import *scan = (struct companion_playlist_import*)ctx;
+   /* Import follows filesystem directories, including Apple frameworks
+    * which the directory listing presents as files. */
+   (void)is_dir;
    if (path_is_directory(path))
    {
-      struct string_list *list;
-      size_t i;
-      if (depth > 32)
-         return 0;
-      list = dir_list_new(path, NULL, true, false, false, false);
-      if (!list)
-         return 0;
-      for (i = 0; i < list->size; i++)
-         added += companion_core_add_one(core, pl, dedup,
-               list->elems[i].data, db_name, core_path, core_name,
-               depth + 1);
-      string_list_free(list);
-      return added;
+      if (scan->depth <= 32)
+      {
+         scan->depth++;
+         dir_list_visit_children(path, false, companion_core_add_path, scan);
+         scan->depth--;
+      }
    }
-   if (!path_is_valid(path))
-      return 0;
+   else if (path_is_valid(path))
    {
       char label[NAME_MAX_LENGTH];
       fill_pathname(label, path_basename(path), "", sizeof(label));
-      if (companion_core_push_entry(pl, dedup, path, label,
-               core_path ? core_path : "DETECT",
-               core_name ? core_name : "DETECT", db_name))
-         added++;
+      if (companion_core_push_entry(scan->pl, scan->dedup, path, label,
+               scan->core_path, scan->core_name, scan->db_name))
+         scan->added++;
    }
-   return added;
+   return true;
 }
 
 size_t companion_core_playlist_add_files(companion_core_t *core,
       const char *playlist_path, const char *const *paths, size_t n,
       const char *core_path, const char *core_name)
 {
-   playlist_t *pl;
-   playlist_dedup_t *dedup;
+   struct companion_playlist_import scan = {0};
    char db_name[NAME_MAX_LENGTH];
-   size_t i, added = 0;
+   size_t i;
    if (!core || string_is_empty(playlist_path) || !paths || !n)
       return 0;
    if (string_is_equal(playlist_path, COMPANION_ALL_PLAYLISTS_TOKEN))
       return 0;
-   pl = companion_core_playlist_open_private(core, playlist_path);
-   if (!pl)
+   scan.pl = companion_core_playlist_open_private(core, playlist_path);
+   if (!scan.pl)
       return 0;
    strlcpy(db_name, path_basename(playlist_path), sizeof(db_name));
+   scan.db_name = db_name;
+   scan.core_path = core_path ? core_path : "DETECT";
+   scan.core_name = core_name ? core_name : "DETECT";
    /* NULL on failure: every add then takes the full push */
-   if ((dedup = playlist_dedup_init()))
-      playlist_dedup_seed_step(dedup, pl, NULL, NULL);
+   if ((scan.dedup = playlist_dedup_init()))
+      playlist_dedup_seed_step(scan.dedup, scan.pl, NULL, NULL);
    for (i = 0; i < n; i++)
       if (paths[i] && *paths[i])
-         added += companion_core_add_one(core, pl, dedup, paths[i],
-               db_name, core_path, core_name, 0);
-   playlist_dedup_free(dedup);
-   companion_core_playlist_release(core, pl, true, added > 0);
-   if (added && string_is_equal(companion_core_selected_playlist_path(core), playlist_path))
+         companion_core_add_path(&scan, paths[i], false);
+   playlist_dedup_free(scan.dedup);
+   companion_core_playlist_release(core, scan.pl, true, scan.added > 0);
+   if (scan.added && string_is_equal(companion_core_selected_playlist_path(core), playlist_path))
       companion_core_select_playlist_path(core, playlist_path); /* reload */
-   return added;
+   return scan.added;
 }
 
 bool companion_core_thumbnail_install(companion_core_t *core,

@@ -222,38 +222,38 @@ static bool ps3_copy_file(const char *src, const char *dst)
    return ret;
 }
 
+struct ps3_copy_dir
+{
+   const char *dst;
+   char *child;
+   unsigned depth;
+};
+
+static bool ps3_copy_tree(const char *src, const char *dst, unsigned depth);
+
+static bool ps3_copy_child(void *ctx, const char *entry, bool is_dir)
+{
+   struct ps3_copy_dir *dir = (struct ps3_copy_dir*)ctx;
+   fill_pathname_join(dir->child, dir->dst, path_basename(entry), PATH_MAX_LENGTH);
+   if (is_dir)
+      return ps3_copy_tree(entry, dir->child, dir->depth + 1);
+   return ps3_copy_file(entry, dir->child);
+}
+
 static bool ps3_copy_tree(const char *src, const char *dst, unsigned depth)
 {
-   struct string_list *list;
-   char *path;
-   size_t i;
-   bool ret = true;
-
+   struct ps3_copy_dir dir;
+   bool ok;
    if (!path_is_directory(src))
       return true;
-   if (   depth > PS3_COPY_DEPTH
-       || !path_mkdir(dst)
-       || !(list = dir_list_new(src, NULL, true, true, false, false)))
+   if (depth > PS3_COPY_DEPTH || !path_mkdir(dst)
+         || !(dir.child = (char*)malloc(PATH_MAX_LENGTH)))
       return false;
-   if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
-   {
-      string_list_free(list);
-      return false;
-   }
-
-   for (i = 0; ret && i < list->size; i++)
-   {
-      const char *entry = list->elems[i].data;
-      fill_pathname_join(path, dst, path_basename(entry), PATH_MAX_LENGTH);
-      if (list->elems[i].attr.i == RARCH_DIRECTORY)
-         ret = ps3_copy_tree(entry, path, depth + 1);
-      else
-         ret = ps3_copy_file(entry, path);
-   }
-
-   free(path);
-   string_list_free(list);
-   return ret;
+   dir.dst = dst;
+   dir.depth = depth;
+   ok = dir_list_visit_children(src, true, ps3_copy_child, &dir);
+   free(dir.child);
+   return ok;
 }
 
 bool ps3_user_data_migrate(const char *root)

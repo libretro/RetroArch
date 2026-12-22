@@ -121,6 +121,14 @@ dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       dir_list_emit_t emit, void *ctx);
 
+/* Visit one directory's files and subdirectories in enumeration order.
+ * Close the VFS directory before invoking any callback, so visitors may
+ * recurse without holding parent directory handles. The full path is
+ * borrowed until the callback returns. False stops the visit. */
+typedef bool (*dir_list_child_cb)(void *ctx, const char *path, bool is_dir);
+bool dir_list_visit_children(const char *dir, bool include_hidden,
+      dir_list_child_cb visit, void *ctx);
+
 /* Optionally attach an owned int64_t to each entry's userdata during
  * enumeration. Missing metadata leaves userdata NULL. */
 void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime);
