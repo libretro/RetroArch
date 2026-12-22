@@ -60,6 +60,24 @@ settings_t *config_get_ptr(void)                 { return &stub_settings; }
 video_driver_state_t *video_state_get_ptr(void)  { return &stub_video_st; }
 uint32_t input_driver_get_flags(void)            { return stub_input_st.flags; }
 struct menu_state *menu_state_get_ptr(void)      { return &stub_menu_st; }
+
+/* No drop target is active in the window message trace. */
+bool menu_driver_accepts_drop_text(void) { return false; }
+bool menu_driver_drop_text(const char *text, size_t len, int x, int y)
+{
+   return false;
+}
+struct menu_file_drop *menu_driver_drop_image_new(size_t size, int x, int y,
+      char **bytes)
+{
+   *bytes = NULL;
+   return NULL;
+}
+bool menu_driver_drop_files(struct menu_file_drop *drop)
+{
+   return false;
+}
+
 runloop_state_t *runloop_state_get_ptr(void)     { return &stub_runloop_st; }
 frontend_ctx_driver_t *frontend_get_ptr(void)    { return NULL; }
 unsigned *msg_hash_get_uint(enum msg_hash_action type) { return &stub_language; }
