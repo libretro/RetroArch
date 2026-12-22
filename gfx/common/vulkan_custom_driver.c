@@ -505,31 +505,35 @@ size_t vulkan_custom_driver_icd_folder(const char *json_path,
    return _len;
 }
 
-const char *vulkan_custom_driver_check_members(
-      const struct string_list *members, const char *library_name)
+void vulkan_custom_driver_visit_member(const char *name, void *ctx)
 {
-   size_t i;
-   unsigned so    = 0;
-   bool has_meta  = false;
-   bool has_lib   = false;
-   for (i = 0; i < members->size; i++)
+   struct vulkan_custom_driver_members *members = (struct vulkan_custom_driver_members*)ctx;
+   if (string_is_equal(name, "meta.json"))
+      members->has_meta = true;
+   else if (string_ends_with(name, ".so"))
    {
-      const char *e = members->elems[i].data;
-      if (string_is_equal(e, "meta.json"))
-         has_meta = true;
-      else if (string_ends_with(e, ".so"))
-      {
-         so++;
-         if (string_is_equal(e, library_name))
-            has_lib = true;
-      }
+      if (members->so_count < 2)
+         members->so_count++;
+      if (members->library_name && string_is_equal(name, members->library_name))
+         members->has_library = true;
    }
-   if (!has_meta)
+   /* Extraction compares names ignoring case, including the suffix. */
+   if (members->library_name && members->library_matches < 2
+         && string_is_equal_noncase(name, members->library_name))
+      members->library_matches++;
+}
+
+const char *vulkan_custom_driver_check_members(
+      const struct vulkan_custom_driver_members *members)
+{
+   if (!members->has_meta)
       return "no meta.json at the zip root";
-   if (so != 1)
+   if (members->so_count != 1)
       return "the zip does not hold exactly one .so";
-   if (!has_lib)
+   if (!members->has_library)
       return "the .so is not libraryName at the zip root";
+   if (members->library_matches != 1)
+      return "libraryName matches more than one member";
    return NULL;
 }
 

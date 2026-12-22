@@ -4,7 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <lists/string_list.h>
 
 #include "../../../gfx/common/vulkan_custom_driver.h"
 
@@ -252,28 +251,19 @@ static void test_meta_policy(void)
    CHECK(!strcmp(meta.version, "26.3.0-T30-1.4.359"));
 }
 
-static struct string_list *list_of(const char *a, const char *b,
-      const char *c)
-{
-   union string_list_elem_attr attr;
-   struct string_list *list = string_list_new();
-   attr.i = 0;
-   string_list_append(list, a, attr);
-   if (b)
-      string_list_append(list, b, attr);
-   if (c)
-      string_list_append(list, c, attr);
-   return list;
-}
-
 static void check_members(const char *a, const char *b, const char *c,
       bool pass)
 {
-   struct string_list *list = list_of(a, b, c);
-   const char *err = vulkan_custom_driver_check_members(list,
-         "vulkan.purple.so");
+   struct vulkan_custom_driver_members members = {0};
+   const char *err;
+   members.library_name = "vulkan.purple.so";
+   vulkan_custom_driver_visit_member(a, &members);
+   if (b)
+      vulkan_custom_driver_visit_member(b, &members);
+   if (c)
+      vulkan_custom_driver_visit_member(c, &members);
+   err = vulkan_custom_driver_check_members(&members);
    CHECK(pass ? !err : err != NULL);
-   string_list_free(list);
 }
 
 static void test_members(void)
@@ -281,6 +271,7 @@ static void test_members(void)
    check_members("meta.json", "vulkan.purple.so", NULL, true);
    check_members("vulkan.purple.so", "meta.json", "README.txt", true);
    check_members("meta.json", "vulkan.purple.so", "libextra.so", false);
+   check_members("meta.json", "vulkan.purple.so", "VULKAN.PURPLE.SO", false);
    check_members("meta.json", "lib/vulkan.purple.so", NULL, false);
    check_members("meta.json", "vulkan.other.so", NULL, false);
    check_members("vulkan.purple.so", NULL, NULL, false);

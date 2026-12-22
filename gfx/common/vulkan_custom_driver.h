@@ -9,7 +9,6 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <retro_miscellaneous.h>
-#include <lists/string_list.h>
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
 #include <dynamic/dylib.h>
 #endif
@@ -36,8 +35,20 @@ struct vulkan_custom_driver_meta
  * reason, for the log. */
 const char *vulkan_custom_driver_parse_meta(const char *buf, size_t len,
       int api_level, struct vulkan_custom_driver_meta *meta);
+/* Zero-initialize before visiting the package. library_name borrows the
+ * parsed manifest's name through the synchronous archive walk. */
+struct vulkan_custom_driver_members
+{
+   const char *library_name;
+   unsigned so_count;
+   unsigned library_matches;
+   bool has_meta;
+   bool has_library;
+};
+
+void vulkan_custom_driver_visit_member(const char *name, void *ctx);
 const char *vulkan_custom_driver_check_members(
-      const struct string_list *members, const char *library_name);
+      const struct vulkan_custom_driver_members *members);
 const char *vulkan_custom_driver_check_elf(const unsigned char *head,
       size_t len, int64_t size);
 

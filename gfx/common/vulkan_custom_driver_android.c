@@ -11,7 +11,6 @@
 #include <dynamic/dylib.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
 #include <retro_dirent.h>
@@ -213,19 +212,6 @@ static void custom_driver_seed(struct custom_driver_work *w)
    free(trust);
 }
 
-/* Extraction matches the member name ignoring case, so only one member
- * may match, or it could write one other than the one checked. */
-static bool custom_driver_one_member(const struct string_list *members,
-      const char *name)
-{
-   size_t i;
-   unsigned n = 0;
-   for (i = 0; i < members->size; i++)
-      if (string_is_equal_noncase(members->elems[i].data, name))
-         n++;
-   return n == 1;
-}
-
 /* Checks the package at path and extracts it into w->dir, through
  * w->tmp. Returns NULL, or the reason it is not usable. Any thread: the
  * pick's task and a context init may extract one version at once, each
@@ -241,23 +227,23 @@ static const char *custom_driver_extract(struct custom_driver_work *w,
    void *buf                  = NULL;
    RFILE *file                = NULL;
    const char *reason         = NULL;
-   struct string_list *members;
+   struct vulkan_custom_driver_members members = {0};
 
-   if (!(members = file_archive_get_file_list(path, NULL)))
-      return "not a readable zip";
    snprintf(w->member, sizeof(w->member), "%s#meta.json", path);
    file_archive_get_file_crc32_and_size(w->member, &size);
    if (size > VULKAN_CUSTOM_DRIVER_META_MAX)
       reason = "meta.json over 4 KiB";
    else if (!file_archive_compressed_read(w->member, &buf, NULL, &len))
       reason = "no readable meta.json";
-   else if (!(reason = vulkan_custom_driver_parse_meta((const char*)buf,
-               (size_t)len, api_level, meta))
-         && !(reason = vulkan_custom_driver_check_members(members,
-               meta->library_name))
-         && !custom_driver_one_member(members, meta->library_name))
-      reason = "libraryName matches more than one member";
-   string_list_free(members);
+   else
+      reason = vulkan_custom_driver_parse_meta((const char*)buf,
+            (size_t)len, api_level, meta);
+   if (!reason)
+      members.library_name = meta->library_name;
+   if (!file_archive_visit_names(path, vulkan_custom_driver_visit_member, &members))
+      reason = "not a readable zip";
+   else if (!reason)
+      reason = vulkan_custom_driver_check_members(&members);
 
    if (!reason)
    {

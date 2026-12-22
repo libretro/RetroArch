@@ -18,7 +18,6 @@ SOURCES := vulkan_custom_driver_test.c \
            $(LIBRETRO_COMM_DIR)/string/rstrtod.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
            $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
-           $(LIBRETRO_COMM_DIR)/lists/string_list.c \
            $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
            $(LIBRETRO_COMM_DIR)/time/rtime.c
 
@@ -33,7 +32,6 @@ DSOURCES := vulkan_custom_driver_desktop_test.c \
             $(LIBRETRO_COMM_DIR)/string/stdstring.c \
             $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
             $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
-            $(LIBRETRO_COMM_DIR)/lists/string_list.c \
             $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
             $(LIBRETRO_COMM_DIR)/compat/compat_strcasestr.c \
             $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
