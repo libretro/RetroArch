@@ -959,6 +959,10 @@ static void dx_scan(struct dx_emit *e, uint32_t node)
          for (i = 0; i < cnt; i++)
             dx_scan(e, rslc_list_item(e->c, n->b, i));
          return;
+      case RSLC_OP_MEMBER: case RSLC_OP_SWIZZLE: case RSLC_OP_CONVERT:
+         /* a member's field and a swizzle's components are not nodes */
+         dx_scan(e, n->a);
+         return;
       default:
          dx_scan(e, n->a);
          dx_scan(e, n->b);
@@ -2612,6 +2616,9 @@ static bool dx_pure(struct dx_emit *e, uint32_t node)
       case RSLC_OP_UNARY:
          if (n->aux >= RSLC_UN_PREINC)
             return false;
+         return dx_pure(e, n->a);
+      case RSLC_OP_MEMBER: case RSLC_OP_SWIZZLE: case RSLC_OP_CONVERT:
+         /* a member's field and a swizzle's components are not nodes */
          return dx_pure(e, n->a);
       case RSLC_OP_BUILTIN:
          if (n->a >= RSLC_BFN_ATOMICADD && n->a <= RSLC_BFN_IMAGESTORE)
