@@ -502,6 +502,9 @@ typedef struct microphone_driver
     * or wait occurs during a loan. */
    const void *(*borrow_read)(void *mic_context, size_t len);
    void (*release_read)(void *mic_context, size_t len);
+   /* read() queries the device or waits for a bounded interval and
+    * accepts a short transfer directly into the caller's buffer. */
+   bool bounded_device_read;
 } microphone_driver_t;
 
 typedef struct microphone_driver_state

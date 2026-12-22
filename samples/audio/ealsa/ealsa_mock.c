@@ -370,6 +370,12 @@ int ealsa_mock_ioctl(int fd, unsigned long req, void *arg)
       {
          struct m_xferi *x = (struct m_xferi*)arg;
          size_t i;
+         if (xrun_pending && fd == M_CAPTURE_FD)
+         {
+            xrun_pending--;
+            errno = EPIPE;
+            return -1;
+         }
          if (fd != M_CAPTURE_FD || !started || x->frames > queued)
          {
             errno = EAGAIN;
@@ -451,6 +457,11 @@ int ealsa_mock_poll(void *fds_, unsigned n, int timeout)
       }
       pfd->revents = (short)poll_result;
       return 1;
+   }
+   if (pfd->fd == M_CAPTURE_FD)
+   {
+      pfd->revents = started && queued ? POLLIN : 0;
+      return pfd->revents ? 1 : 0;
    }
    if (!paused && !frozen && queued < took_buffer)
    {

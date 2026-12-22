@@ -2844,27 +2844,25 @@ audio_driver_t audio_tinyalsa = {
 
 #ifdef HAVE_MICROPHONE
 #include "../microphone_driver.h"
-#ifdef HAVE_THREADS
-#include <rthreads/rthreads.h>
-#endif
 
 #define EALSA_IOCTL_READI_FRAMES _IOR('A', 0x51, struct ealsa_xferi)
+
+/* Control owns PREPARE, START and DROP. The reader only transfers
+ * samples and reports an error for the take that encountered it.
+ * The descriptor stays open until the capture worker has joined. */
+enum ealsa_capture_state
+{
+   EALSA_MIC_STOPPED,
+   EALSA_MIC_RUNNING,
+   EALSA_MIC_XRUN,
+   EALSA_MIC_LOST
+};
 
 typedef struct
 {
    ealsa_t pcm;
-#ifdef HAVE_THREADS
-   slock_t *lock;
-#endif
+   retro_atomic_int_t take; /* upper bits generation, low two state */
 } ealsa_mic_t;
-
-#ifdef HAVE_THREADS
-#define EALSA_MIC_LOCK(m) slock_lock((m)->lock)
-#define EALSA_MIC_UNLOCK(m) slock_unlock((m)->lock)
-#else
-#define EALSA_MIC_LOCK(m) ((void)0)
-#define EALSA_MIC_UNLOCK(m) ((void)0)
-#endif
 
 static void *ealsa_mic_init(void) { return &microphone_tinyalsa; }
 static void ealsa_mic_free(void *driver_context) {}
@@ -2874,10 +2872,6 @@ static void ealsa_mic_close(void *driver_context, void *handle)
    ealsa_mic_t *mic = (ealsa_mic_t*)handle;
    if (!mic)
       return;
-#ifdef HAVE_THREADS
-   if (mic->lock)
-      slock_free(mic->lock);
-#endif
    tinyalsa_free(mic);
 }
 
@@ -2897,10 +2891,7 @@ static void *ealsa_mic_open(void *context, const char *device, unsigned rate,
    mic->pcm.fd = ealsa_open_dev(path, O_RDONLY | O_NONBLOCK);
    if (mic->pcm.fd < 0)
       goto error;
-#ifdef HAVE_THREADS
-   if (!(mic->lock = slock_new()))
-      goto error;
-#endif
+   retro_atomic_int_init(&mic->take, EALSA_MIC_STOPPED);
    if (!ealsa_choose_format(mic->pcm.fd, 1, rate, &format))
    {
       rate = 48000;
@@ -2920,126 +2911,90 @@ error:
    return NULL;
 }
 
-static bool ealsa_mic_begin(ealsa_t *pcm)
-{
-   pcm->running = ealsa_ioctl(pcm->fd, EALSA_IOCTL_PREPARE, NULL) == 0
-         && ealsa_ioctl(pcm->fd, EALSA_IOCTL_START, NULL) == 0;
-   return pcm->running;
-}
-
 static bool ealsa_mic_start(void *context, void *handle)
 {
    ealsa_mic_t *mic = (ealsa_mic_t*)handle;
-   bool ok;
+   int take, next;
    if (!mic)
       return false;
-   EALSA_MIC_LOCK(mic);
-   ok = mic->pcm.running || ealsa_mic_begin(&mic->pcm);
-   EALSA_MIC_UNLOCK(mic);
-   return ok;
+   take = retro_atomic_load_acquire_int(&mic->take);
+   if ((take & 3) == EALSA_MIC_RUNNING)
+      return true;
+   if (ealsa_ioctl(mic->pcm.fd, EALSA_IOCTL_PREPARE, NULL) < 0 ||
+         ealsa_ioctl(mic->pcm.fd, EALSA_IOCTL_START, NULL) < 0)
+      return false;
+   next = (int)(((unsigned)take + 4) & (unsigned)(INT_MAX - 3));
+   retro_atomic_store_release_int(&mic->take, next | EALSA_MIC_RUNNING);
+   return true;
 }
 
 static bool ealsa_mic_stop(void *context, void *handle)
 {
    ealsa_mic_t *mic = (ealsa_mic_t*)handle;
-   bool ok;
+   int take;
    if (!mic)
       return false;
-   EALSA_MIC_LOCK(mic);
-   ok = !mic->pcm.running || ealsa_ioctl(mic->pcm.fd, EALSA_IOCTL_DROP, NULL) == 0;
-   if (ok)
-      mic->pcm.running = false;
-   EALSA_MIC_UNLOCK(mic);
-   return ok;
+   take = retro_atomic_load_acquire_int(&mic->take);
+   if ((take & 3) == EALSA_MIC_STOPPED)
+      return true;
+   if ((take & 3) != EALSA_MIC_LOST &&
+         ealsa_ioctl(mic->pcm.fd, EALSA_IOCTL_DROP, NULL) < 0)
+      return false;
+   retro_atomic_store_release_int(&mic->take, take & ~3);
+   return true;
 }
 
 static bool ealsa_mic_alive(const void *context, const void *handle)
 {
-   ealsa_mic_t *mic = (ealsa_mic_t*)handle;
-   bool active;
+   const ealsa_mic_t *mic = (const ealsa_mic_t*)handle;
+   int state;
    if (!mic)
       return false;
-   EALSA_MIC_LOCK(mic);
-   active = mic->pcm.running;
-   EALSA_MIC_UNLOCK(mic);
-   return active;
-}
-
-/* Capture DELAY counts unread frames. Poll once, with the negotiated
- * period bound, if the caller's batch is not available yet. */
-static size_t ealsa_mic_available(ealsa_t *pcm, size_t want)
-{
-   ealsa_sframes_t frames = 0;
-   bool waited = false;
-   while (pcm->running)
-   {
-      struct pollfd pfd;
-      size_t bytes;
-      if (ealsa_ioctl(pcm->fd, EALSA_IOCTL_DELAY, &frames) < 0)
-      {
-         if (errno == EPIPE || errno == ESTRPIPE)
-            ealsa_mic_begin(pcm);
-         else if (errno == ENODEV)
-            pcm->running = false;
-         break;
-      }
-      bytes = frames > 0 ? MIN((size_t)frames, pcm->buffer_frames) * pcm->frame_bytes : 0;
-      if (bytes >= want || waited)
-         return bytes;
-      pfd.fd = pcm->fd;
-      pfd.events = POLLIN;
-      pfd.revents = 0;
-      if (ealsa_poll(&pfd, 1, pcm->ready_timeout_ms) <= 0)
-         return bytes;
-      if (pfd.revents & (POLLHUP | POLLNVAL))
-      {
-         pcm->running = false;
-         break;
-      }
-      waited = true;
-   }
-   return 0;
-}
-
-static size_t ealsa_mic_wait(void *context, void *handle, size_t len)
-{
-   ealsa_mic_t *mic = (ealsa_mic_t*)handle;
-   size_t bytes;
-   if (!mic)
-      return 0;
-   EALSA_MIC_LOCK(mic);
-   bytes = ealsa_mic_available(&mic->pcm, len);
-   EALSA_MIC_UNLOCK(mic);
-   return bytes;
+   state = retro_atomic_load_acquire_int(&mic->take) & 3;
+   if (state == EALSA_MIC_XRUN)
+      return ealsa_mic_start(NULL, (void*)handle);
+   return state == EALSA_MIC_RUNNING;
 }
 
 static int ealsa_mic_read(void *context, void *handle, void *dst, size_t len)
 {
    ealsa_mic_t *mic = (ealsa_mic_t*)handle;
    struct ealsa_xferi x;
-   size_t bytes;
-   int result = 0;
+   struct pollfd pfd;
+   int take, rc, err;
    if (!mic || !dst)
       return -1;
-   EALSA_MIC_LOCK(mic);
-   len = MIN(len, (size_t)INT_MAX);
-   bytes = ealsa_mic_available(&mic->pcm, len);
-   x.frames = MIN(bytes, len) / mic->pcm.frame_bytes;
+   take = retro_atomic_load_acquire_int(&mic->take);
+   if ((take & 3) != EALSA_MIC_RUNNING)
+      return 0;
+   x.frames = MIN(MIN(len, (size_t)INT_MAX) / mic->pcm.frame_bytes,
+         mic->pcm.buffer_frames);
+   if (!x.frames)
+      return 0;
+   pfd.fd = mic->pcm.fd;
+   pfd.events = POLLIN;
+   pfd.revents = 0;
+   rc = ealsa_poll(&pfd, 1, mic->pcm.ready_timeout_ms);
+   if (rc <= 0 || retro_atomic_load_acquire_int(&mic->take) != take)
+      return 0;
    x.buf = dst;
    x.result = 0;
-   if (x.frames)
+   if (pfd.revents & (POLLHUP | POLLNVAL))
+      err = ENODEV;
+   else
    {
-      int rc = ealsa_ioctl(mic->pcm.fd, EALSA_IOCTL_READI_FRAMES, &x);
-      int err = rc < 0 ? errno : (x.result < 0 ? (int)-x.result : 0);
-      if (err == EPIPE || err == ESTRPIPE)
-         result = ealsa_mic_begin(&mic->pcm) ? 0 : -1;
-      else if (err && err != EINTR && err != EAGAIN)
-         result = -1;
-      else if (!err && (ealsa_uframes_t)x.result <= x.frames)
-         result = (int)(x.result * mic->pcm.frame_bytes);
+      rc = ealsa_ioctl(mic->pcm.fd, EALSA_IOCTL_READI_FRAMES, &x);
+      err = rc < 0 ? errno : (x.result < 0 ? (int)-x.result : 0);
    }
-   EALSA_MIC_UNLOCK(mic);
-   return result;
+   if (err == EPIPE || err == ESTRPIPE || err == ENODEV)
+      retro_atomic_cas_int(&mic->take, take, (take & ~3) |
+            (err == ENODEV ? EALSA_MIC_LOST : EALSA_MIC_XRUN));
+   if (retro_atomic_load_acquire_int(&mic->take) != take)
+      return 0;
+   if (err)
+      return err == EAGAIN || err == EINTR ? 0 : -1;
+   return (ealsa_uframes_t)x.result <= x.frames ?
+         (int)(x.result * mic->pcm.frame_bytes) : -1;
 }
 
 static bool ealsa_mic_float(const void *context, const void *handle)
@@ -3061,7 +3016,7 @@ static void ealsa_mic_devices_free(const void *context, struct audio_device_list
 microphone_driver_t microphone_tinyalsa = {
    ealsa_mic_init, ealsa_mic_free, ealsa_mic_read, "tinyalsa",
    ealsa_mic_devices, ealsa_mic_devices_free, ealsa_mic_open, ealsa_mic_close,
-   ealsa_mic_alive, ealsa_mic_start, ealsa_mic_stop, ealsa_mic_float, ealsa_mic_wait
+   ealsa_mic_alive, ealsa_mic_start, ealsa_mic_stop, ealsa_mic_float, NULL, NULL, NULL, true
 };
 #endif
 

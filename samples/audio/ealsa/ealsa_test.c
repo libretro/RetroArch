@@ -114,10 +114,16 @@ int main(void)
          for (pass = 0; pass < 2; pass++)
          {
             CHECK(capture->start_mic(context, h), "capture start");
-            CHECK(capture->wait_readable(context, h, sizeof(samples)) >= sizeof(samples),
-                  "capture readiness");
+            CHECK(capture->bounded_device_read, "worker uses bounded PCM read");
             CHECK(capture->read(context, h, samples, sizeof(samples)) == sizeof(samples)
                   && samples[0] == 0 && samples[31] == 31, "capture PCM transfer");
+            ealsa_mock_inject_xruns(1, 0);
+            CHECK(!capture->read(context, h, samples, sizeof(samples)),
+                  "xrun returned without restarting on the reader");
+            if (!pass)
+               CHECK(capture->mic_alive(context, h) &&
+                     capture->read(context, h, samples, sizeof(samples)) == sizeof(samples),
+                     "control recovered capture after xrun");
             CHECK(capture->stop_mic(context, h) && !capture->mic_alive(context, h),
                   "capture stopped");
          }

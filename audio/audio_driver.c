@@ -18560,11 +18560,11 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
     * while this function was still filling them in. */
    /* Threaded capture, on the same setting as the playback pipeline and
     * the same condition: the driver must be able to wait on its device,
-    * or the worker would poll. A driver without wait_readable() keeps
+    * or offer a bounded read directly into the destination. Other drivers keep
     * the frame-synchronous path, exactly as a playback driver without
     * wait_writable() does. */
    if (     settings->bools.audio_threaded_pipeline
-         && mic_driver->wait_readable)
+         && (mic_driver->wait_readable || mic_driver->bounded_device_read))
    {
       /* Before the thread exists, so it never reads ::flags itself. */
       microphone->worker_sample_size = mic_driver_get_sample_size(microphone);
@@ -18588,7 +18588,7 @@ static bool mic_driver_open_mic_internal(retro_microphone_t* microphone)
    }
    else if (settings->bools.audio_threaded_pipeline)
       RARCH_LOG("[Microphone] Threaded capture requested, but driver \"%s\""
-            " has no wait_readable(); reading on the frame.\n",
+            " has no bounded capture operation; reading on the frame.\n",
             mic_driver->ident);
 #endif
    return true;
@@ -19147,7 +19147,6 @@ static void microphone_driver_capture_thread(void *data)
       size_t room;
 
       if (     !mic_st->driver
-            || !mic_st->driver->wait_readable
             || !microphone->outgoing_init)
          break;
 
@@ -19179,7 +19178,8 @@ static void microphone_driver_capture_thread(void *data)
        * slice spans several. read() blocks until it has everything it
        * was asked for, so reading the whole slice on a short count
        * parks the worker inside the driver - and teardown joins this
-       * thread unconditionally. Read what is there. */
+       * thread unconditionally. A bounded direct read needs no probe. */
+      if (mic_st->driver->wait_readable)
       {
          size_t want = slice * sample_size;
          size_t got  = mic_st->driver->wait_readable(mic_st->driver_context,
@@ -19194,7 +19194,18 @@ static void microphone_driver_capture_thread(void *data)
       /* The flush - device read, up-channel, resample, ring write -
        * runs without the lock: SPSC, this thread is the producer.  The
        * core's read no longer waits behind the resampler. */
-      microphone_driver_flush(mic_st, microphone, slice, NULL);
+      if (!microphone_driver_flush(mic_st, microphone, slice, NULL)
+            && mic_st->driver->bounded_device_read)
+      {
+         /* No samples. The next core read asks for another transfer;
+          * teardown also wakes us. No timer paces an idle device. */
+         int key = retro_eventcount_prepare_wait(&microphone->capture_park);
+         if (retro_atomic_load_acquire_int(&microphone->capture_running))
+            retro_eventcount_commit_wait(&microphone->capture_park, key);
+         else
+            retro_eventcount_cancel_wait(&microphone->capture_park);
+         continue;
+      }
       retro_eventcount_notify(&microphone->capture_park);
    }
 }
@@ -19283,7 +19294,8 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
       size_t want = num_frames * sizeof(int16_t);
       size_t got;
 
-      if (retro_spsc_read_avail(&microphone->outgoing_samples) < want)
+      if (!driver->bounded_device_read &&
+            retro_spsc_read_avail(&microphone->outgoing_samples) < want)
       {
          int key = retro_eventcount_prepare_wait(&microphone->capture_park);
          /* One bounded wait, not a loop: a frame does not get held for
@@ -19317,6 +19329,12 @@ int microphone_driver_read(retro_microphone_t *microphone, int16_t* frames, size
                frames_remaining, frames + (num_frames - frames_remaining));
          if (frames_read == 0)
          {
+            if (driver->bounded_device_read)
+            {
+               memset(frames + (num_frames - frames_remaining), 0,
+                     frames_remaining * sizeof(*frames));
+               return (int)num_frames;
+            }
             if (++stall_count > 512)
             { /* Driver isn't providing data; return silence */
                /* Preserve a partial direct read just as the queued path does. */

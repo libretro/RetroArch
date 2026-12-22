@@ -315,8 +315,6 @@ struct audio_device_list *frontend_android_audio_inputs_new(void)
    return audio_device_list_new();
 }
 static int64_t mic_cursor;
-static int64_t mk_frames_written(mock_stream_t *s) { return mic_cursor + 64; }
-static int64_t mk_frames_read(mock_stream_t *s) { return mic_cursor; }
 static int32_t mk_read(mock_stream_t *s, void *dst, int32_t n, int64_t timeout)
 {
    int32_t i;
@@ -342,8 +340,7 @@ static void case_microphone(void)
    for (pass = 0; pass < 2; pass++)
    {
       CHECK(driver->start_mic(context, mic), "microphone start");
-      CHECK(driver->wait_readable(context, mic, sizeof(samples)) >= sizeof(samples),
-            "capture frames ready");
+      CHECK(driver->bounded_device_read, "worker uses bounded native read");
       CHECK(driver->read(context, mic, samples, sizeof(samples)) == sizeof(samples)
             && samples[0] == pass * 32 && samples[31] == pass * 32 + 31, "capture PCM");
       if (!pass)
@@ -363,8 +360,6 @@ static void case_microphone(void)
 #define SYM(n, f) { n, (function_t)f, 0 }
 static const struct { const char *name; function_t fn; int api; } syms[] = {
    SYM("AAudioStream_read", mk_read),
-   SYM("AAudioStream_getFramesWritten", mk_frames_written),
-   SYM("AAudioStream_getFramesRead", mk_frames_read),
    SYM("AAudio_createStreamBuilder",             mk_create),
    SYM("AAudioStreamBuilder_delete",             mk_delete),
    SYM("AAudioStreamBuilder_openStream",         mk_open),
