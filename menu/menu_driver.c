@@ -16050,8 +16050,9 @@ static rarch_setting_t *menu_slider_setting(struct menu_state *menu_st,
    {
       rarch_setting_t *setting = cbs ? cbs->setting : NULL;
 #ifdef HAVE_MATERIALUI
-      if ((!setting || setting->enum_idx != id) && menu_st->driver_ctx == &menu_ctx_mui)
-         setting = materialui_popup_slider(menu_st->userdata, id, list);
+      if ((!setting || setting->enum_idx != id) && menu_st->driver_ctx == &menu_ctx_mui
+            && materialui_popup_slider_matches(menu_st->userdata, id, list))
+         setting = menu_setting_find_enum(id);
 #endif
       if (!setting || setting->enum_idx != id
             || !(setting->flags & SD_FLAG_HAS_RANGE) || !(setting->step > 0))

@@ -7903,7 +7903,7 @@ static void materialui_popup_close(materialui_handle_t *mui)
 }
 
 /* Only the captured anchor can lend its slider to the choice list. */
-rarch_setting_t *materialui_popup_slider(void *data, enum msg_hash_enums id,
+bool materialui_popup_slider_matches(void *data, enum msg_hash_enums id,
       const menu_rows_t *choices)
 {
    materialui_handle_t *mui = (materialui_handle_t*)data;
@@ -7911,13 +7911,11 @@ rarch_setting_t *materialui_popup_slider(void *data, enum msg_hash_enums id,
    if (!mui || !mui->popup.rows || !choices || !choices->size
          || mui->popup.rows[mui->popup.anchor].entry.enum_idx != id
          || !choices->list[0].label || (unsigned)atoi(choices->list[0].label) != (unsigned)id)
-      return NULL;
+      return false;
    type = choices->list[0].type;
-   if (type != MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM
-         && type != MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM
-         && type != MENU_SETTING_DROPDOWN_SETTING_INT_ITEM)
-      return NULL;
-   return menu_setting_find_enum(id);
+   return type == MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM
+         || type == MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM
+         || type == MENU_SETTING_DROPDOWN_SETTING_INT_ITEM;
 }
 
 void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t *setting)
@@ -7931,8 +7929,11 @@ void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t
    if (!mui || !mui->popup.rows || !menu_st->entries.list)
       return;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-   if (!materialui_popup_slider(mui, setting->enum_idx, list))
+   if (!materialui_popup_slider_matches(mui, setting->enum_idx, list)
+         || !setting->short_description || !*setting->short_description)
       return;
+   if (setting->actions->read)
+      setting->actions->read(setting);
    if (setting->type == ST_UINT)
    {
       unsigned current = setting_uint_get(setting);

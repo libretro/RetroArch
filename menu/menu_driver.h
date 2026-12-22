@@ -2069,7 +2069,7 @@ extern menu_ctx_driver_t menu_ctx_rgui;
 extern menu_ctx_driver_t menu_ctx_pix16;
 extern menu_ctx_driver_t menu_ctx_mui;
 #ifdef HAVE_MATERIALUI
-rarch_setting_t *materialui_popup_slider(void *data, enum msg_hash_enums id,
+bool materialui_popup_slider_matches(void *data, enum msg_hash_enums id,
       const menu_rows_t *choices);
 void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t *setting);
 #endif
