@@ -540,6 +540,7 @@ typedef struct rarch_setting_info
    int size;
    struct screen_setting_labels *screen_labels;
    struct player_index_span *players;
+   struct screen_index *screens;
 } rarch_setting_info_t;
 
 /* SETTINGS LIST */
@@ -18317,6 +18318,47 @@ static VIDEO_NOINLINE void setting_format_screen_labels(
    setting_format_numbered_label(pair, msg_hash_to_str(title), screen + 1);
 }
 
+struct screen_setting_desc
+{
+   const char *name;
+   enum msg_hash_enums row;
+   enum msg_hash_enums label;
+};
+
+/* The video builder emits up to three numbered runs in list order:
+ * HDR displays, screen controls and desktop windows. */
+struct screen_index_run
+{
+   const struct screen_setting_desc *rows;
+   unsigned count;
+   unsigned screens;
+   int at;
+};
+
+struct screen_index
+{
+   struct screen_index_run runs[3];
+   unsigned count;
+   unsigned total;
+};
+
+/* Return the number of screens that still require materialized rows. */
+static unsigned settings_screen_count(rarch_setting_info_t *info,
+      const struct screen_setting_desc *rows, unsigned count, unsigned screens)
+{
+   struct screen_index *index = info->screens;
+   struct screen_index_run *run;
+   if (!index || index->count == ARRAY_SIZE(index->runs))
+      return screens;
+   run = &index->runs[index->count++];
+   run->rows = rows;
+   run->count = count;
+   run->screens = screens;
+   run->at = info->index;
+   index->total += count * screens;
+   return 0;
+}
+
 /* Each screen's Display, then its Corner, Size and Opacity, then its
  * Shader, Filter and Integer Scale */
 static void setting_append_list_video_screen_display(
@@ -18325,12 +18367,7 @@ static void setting_append_list_video_screen_display(
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group)
 {
-   static const struct
-   {
-      const char *name;
-      enum msg_hash_enums row;
-      enum msg_hash_enums label;
-   } rows[] = {
+   static const struct screen_setting_desc rows[] = {
       { MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_STR,
         MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_DISPLAY },
@@ -18360,7 +18397,9 @@ static void setting_append_list_video_screen_display(
    const setting_actions_t *draw    = NULL;
    const setting_actions_t *shader  = NULL;
    unsigned screen;
-   for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
+   unsigned count = settings_screen_count(list_info, rows,
+         ARRAY_SIZE(rows), RETRO_VIDEO_VIEWS_MAX);
+   for (screen = 0; screen < count; screen++)
    {
       char number[16];
       struct screen_setting_labels *pair = list_info->screen_labels;
@@ -18478,12 +18517,7 @@ static void setting_append_list_video_screen_windows(
       const char *parent_group)
 {
 #ifndef VIDEO_WINDOWS_PLACED
-   static const struct
-   {
-      const char *name;
-      enum msg_hash_enums row;
-      enum msg_hash_enums label;
-   } rows[] = {
+   static const struct screen_setting_desc rows[] = {
       { MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_STR,
         MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS,
         MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SETTINGS },
@@ -18507,7 +18541,9 @@ static void setting_append_list_video_screen_windows(
    const setting_actions_t *size       = NULL;
    const setting_actions_t *position   = NULL;
    unsigned screen;
-   for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
+   unsigned count = settings_screen_count(list_info, rows,
+         ARRAY_SIZE(rows), RETRO_VIDEO_VIEWS_MAX);
+   for (screen = 0; screen < count; screen++)
    {
       unsigned r;
       char number[16];
@@ -18605,6 +18641,12 @@ static void setting_append_list_video_hdr_displays(
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group)
 {
+   static const struct screen_setting_desc hdr = {
+      MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_STR,
+      MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS,
+      MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS
+   };
+   unsigned count;
    unsigned i;
    CONFIG_UINT(
          list, list_info,
@@ -18654,20 +18696,18 @@ static void setting_append_list_video_hdr_displays(
          0, 1000, 10, true, true);
    SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_hdr_display_nits)
 
-   for (i = 0; i < VIDEO_HDR_DISPLAYS_MAX; i++)
+   count = settings_screen_count(list_info, &hdr, 1, VIDEO_HDR_DISPLAYS_MAX);
+   for (i = 0; i < count; i++)
    {
       struct screen_setting_labels *pair = list_info->screen_labels;
       char number[16];
       setting_number_digits(number, sizeof(number), i + 1);
-      setting_format_screen_labels(pair,
-            MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_STR,
-            MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS, number, i);
+      setting_format_screen_labels(pair, hdr.name, hdr.label, number, i);
       CONFIG_ACTION_ALT(list, list_info, pair->name, pair->label,
             group_info, subgroup_info, parent_group);
       (*list)[list_info->index - 1].index_offset = i;
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
-            (enum msg_hash_enums)
-            (MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS + i));
+            (enum msg_hash_enums)(hdr.row + i));
    }
 }
 #endif
@@ -23069,10 +23109,10 @@ static INLINE void settings_lazy_key_init(settings_lazy_key_t *key,
 }
 
 #ifndef RETROARCH_VALIDATION_DUMPS
-/* Player key formats have one %u and fit the 64-byte label slot.
+/* Player and screen key formats have one %u and fit the 64-byte label slot.
  * Once the number is consumed, resume the ordinary hash at the next
  * pair boundary. */
-static uint32_t settings_player_hash(const char *format, const char *number)
+static uint32_t settings_numbered_hash(const char *format, const char *number)
 {
    uint32_t h = 5381;
    while (*number)
@@ -23099,6 +23139,26 @@ static uint32_t settings_player_hash(const char *format, const char *number)
       h = h * 2654435761u + pair;
    }
    return settings_lazy_hash_tail(h, format);
+}
+
+static unsigned settings_index_screens(settings_lazy_key_t *keys,
+      unsigned k, const struct screen_index_run *run)
+{
+   unsigned screen, r, count = 0;
+   for (screen = 0; screen < run->screens; screen++)
+   {
+      char number[16];
+      setting_number_digits(number, sizeof(number), screen + 1);
+      for (r = 0; r < run->count; r++)
+      {
+         settings_lazy_key_t *key = &keys[count++];
+         key->id = run->rows[r].row + screen;
+         key->builder = (uint8_t)k;
+         key->named = true;
+         key->hash = settings_numbered_hash(run->rows[r].name, number);
+      }
+   }
+   return count;
 }
 
 /* Hash pN_ and the map's static base as a single name. The hash consumes
@@ -23169,7 +23229,7 @@ static unsigned settings_index_players(settings_lazy_key_t *keys, unsigned k,
          key->builder = (uint8_t)k;
          key->named = item->name != NULL;
          if (key->named)
-            key->hash = settings_player_hash(item->name, number);
+            key->hash = settings_numbered_hash(item->name, number);
       }
       added = settings_index_binds(keys + count, k, user, number, hide);
       count += added;
@@ -23181,7 +23241,7 @@ static unsigned settings_index_players(settings_lazy_key_t *keys, unsigned k,
 
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
-   rarch_setting_info_t info = {0, 32, NULL, NULL};
+   rarch_setting_info_t info = {0, 32, NULL, NULL, NULL};
    settings_t *settings = config_get_ptr();
    settings_lazy_key_t *keys = NULL;
    unsigned capacity = 0, count = 0, total = 0;
@@ -23189,6 +23249,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
    rarch_setting_t *token = NULL;
 #ifndef RETROARCH_VALIDATION_DUMPS
    struct player_index_span players;
+   struct screen_index screens = {0};
 #endif
 
    /* Bounds include the deferred bindings. Size scratch rows from
@@ -23218,6 +23279,8 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       unsigned rows;
 #ifndef RETROARCH_VALIDATION_DUMPS
       const settings_build_entry_t *group = &settings_build_registry[k];
+      unsigned run = 0;
+      info.screens = group->build == settings_build_video ? &screens : NULL;
       info.players = group->build == settings_build_main_menu ? &players : NULL;
 
       /* settings_build_desc_group emits one group and one subgroup,
@@ -23233,6 +23296,8 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
          if (rows > peak)
             peak = rows;
 #ifndef RETROARCH_VALIDATION_DUMPS
+         if (info.screens)
+            rows += screens.total;
          if (info.players)
             rows += (MAX_USERS - 1) * (players.end - players.start)
                   + MAX_USERS * RARCH_FIRST_META_KEY;
@@ -23271,6 +23336,9 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       {
          const rarch_setting_t *row = *list + i;
 #ifndef RETROARCH_VALIDATION_DUMPS
+         /* Display and window runs can share an insertion point. */
+         while (info.screens && run < screens.count && i == screens.runs[run].at)
+            count += settings_index_screens(keys + count, k, &screens.runs[run++]);
          if (info.players && i == players.start)
          {
             count += settings_index_players(keys + count, k, settings, row,
