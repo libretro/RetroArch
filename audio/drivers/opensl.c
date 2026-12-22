@@ -998,7 +998,7 @@ static const void *sl_mic_borrow(void *handle, size_t *len)
 {
    sl_mic_t *m = (sl_mic_t*)handle;
    size_t avail = m ? sl_mic_available(m) : 0;
-   *len = MIN(*len, avail);
+   *len = MIN(*len, avail) & ~(sizeof(int16_t) - 1);
    return *len ?
          sl_mic_slot(m, m->first) + m->offset : NULL;
 }

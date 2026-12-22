@@ -71,7 +71,7 @@ static INLINE const void *mic_blocks_borrow(void *handle, size_t *len)
 {
    mic_blocks_t *q = (mic_blocks_t*)handle;
    size_t avail = q ? mic_blocks_available(q) : 0;
-   *len = MIN(*len, avail);
+   *len = MIN(*len, avail) & ~(sizeof(float) - 1);
    if (!*len)
       return NULL;
    return q->block[retro_atomic_load_relaxed_int(&q->tail)].data + q->offset;

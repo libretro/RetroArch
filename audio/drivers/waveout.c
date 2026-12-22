@@ -584,7 +584,7 @@ static const void *wavein_mic_borrow(void *handle, size_t *len)
 {
    wavein_mic_t *m = (wavein_mic_t*)handle;
    size_t avail = m ? wavein_mic_available(m) : 0;
-   *len = MIN(*len, avail);
+   *len = MIN(*len, avail) & ~(sizeof(int16_t) - 1);
    if (!*len)
       return NULL;
    return m->header[m->first].lpData + m->offset;

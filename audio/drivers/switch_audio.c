@@ -568,7 +568,7 @@ static const void *nx_mic_borrow(void *handle, size_t *len)
    nx_mic_t *m = (nx_mic_t*)handle;
    int16_t *src;
    size_t avail = m ? nx_mic_available(m, false) : 0;
-   *len = MIN(*len, avail);
+   *len = MIN(*len, avail) & ~(sizeof(int16_t) - 1);
    if (!*len)
       return NULL;
    src = (int16_t*)m->released->buffer + 2 * m->offset;

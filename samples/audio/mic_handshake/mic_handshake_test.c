@@ -74,6 +74,7 @@
 
 #include <audio/conversion/simd.h>
 #include "../../../audio/audio_driver.c"
+#include "../../../audio/common/mic_blocks.h"
 
 #define DEV_RATE      48000
 #define CORE_RATE     48000
@@ -517,6 +518,39 @@ static void teardown_case(void)
 
    mdev_blocking = false;
    printf("mic teardown: the worker leaves the device read and joins\n");
+}
+
+/* ASIO and WebAudio share this queue. A sub-sample request must
+ * leave the reader position unchanged. */
+static void float_block_loan_case(void)
+{
+   static mic_blocks_t q;
+   size_t len = sizeof(float) - 1;
+   const float *pcm;
+   retro_atomic_int_init(&q.take, 1);
+   retro_atomic_int_init(&q.head, 1);
+   retro_atomic_int_init(&q.tail, 0);
+   q.block[0].take = 1;
+   q.block[0].frames = 2;
+   q.block[0].data[0] = 0.25f;
+   q.block[0].data[1] = -0.5f;
+   if (mic_blocks_borrow(&q, &len) || len)
+      goto fail;
+   len = sizeof(float) + 1;
+   pcm = (const float*)mic_blocks_borrow(&q, &len);
+   if (!pcm || len != sizeof(float) || *pcm != 0.25f)
+      goto fail;
+   mic_blocks_release(&q, len);
+   len = sizeof(float);
+   pcm = (const float*)mic_blocks_borrow(&q, &len);
+   if (pcm && len == sizeof(float) && *pcm == -0.5f)
+   {
+      mic_blocks_release(&q, len);
+      return;
+   }
+fail:
+   printf("FAIL partial float sample loan\n");
+   failures++;
 }
 
 /* Inject one core notification inside a probe that returns empty. The
@@ -1556,6 +1590,7 @@ int main(int argc, char **argv)
    free(lat_us);
    teardown_case();
    empty_probe_case();
+   float_block_loan_case();
    resume_case();
    away_case();
    resampler_choice_case();
