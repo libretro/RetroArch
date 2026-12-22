@@ -539,7 +539,9 @@ static bool content_file_list_set_info(
       const char *ext   = path_get_extension(path);
       const char *base  = path;
       size_t path_len   = strlen(path) + 1;
-      size_t ext_len    = strlen(ext) + 1;
+      size_t ext_offset = *ext ? (size_t)(ext - path) : path_len - 1;
+      size_t ext_len    = 0;
+      const unsigned char *ch;
       size_t archive_len = 0;
       size_t dir_len, name_len, extra;
       char *p;
@@ -564,6 +566,14 @@ static bool content_file_list_set_info(
       if (dir_len)
          dir_len++;
       name_len = *name ? strlen(name) + 1 : 0;
+      /* An ASCII extension already in lowercase can borrow the suffix of
+       * full_path. Non-ASCII bytes still go through string_to_lower(). */
+      for (ch = (const unsigned char*)ext; *ch; ch++)
+         if ((*ch >= 'A' && *ch <= 'Z') || *ch >= 0x80)
+         {
+            ext_len = path_len - ext_offset;
+            break;
+         }
       extra    = archive_len + dir_len + name_len;
       if (   path_len > SIZE_MAX - extra
           || ext_len > SIZE_MAX - extra - path_len)
@@ -598,9 +608,13 @@ static bool content_file_list_set_info(
          p += name_len;
       }
       /* The core expects a lowercase extension, even for mixed-case paths. */
-      file_info->ext = p;
-      memcpy(p, ext, ext_len);
-      string_to_lower(p);
+      if (ext_len)
+      {
+         memcpy(p, ext, ext_len);
+         file_info->ext = string_to_lower(p);
+      }
+      else
+         file_info->ext = file_info->full_path + ext_offset;
    }
 
    /* Take ownership only after all fallible work has succeeded. */
