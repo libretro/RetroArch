@@ -39,9 +39,12 @@
 void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
 void RARCH_ERR(const char *fmt, ...)  { (void)fmt; }
-bool string_list_append(struct string_list *list, const char *elem,
-      union string_list_elem_attr attr)
-{ (void)list; (void)elem; (void)attr; return true; }
+bool midi_device_names_append(struct midi_device_names *names, const char *name)
+{
+   (void)names;
+   (void)name;
+   return true;
+}
 size_t midi_driver_get_event_size(uint8_t status)
 {
    if (status < 0x80)

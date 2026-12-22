@@ -29,9 +29,12 @@
 
 static int warnings;
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; warnings++; }
-bool string_list_append(struct string_list *list, const char *elem,
-      union string_list_elem_attr attr)
-{ (void)list; (void)elem; (void)attr; return true; }
+bool midi_device_names_append(struct midi_device_names *names, const char *name)
+{
+   (void)names;
+   (void)name;
+   return true;
+}
 
 static unsigned failures;
 #define CHECK(cond, ...) \
