@@ -18,7 +18,7 @@ static void switch_draw(gfx_display_ctx_draw_t *draw, void *data, unsigned dims)
       switch_unblended = true;
 }
 
-static bool test_switch_blending(materialui_handle_t *mui)
+static bool test_control_blending(materialui_handle_t *mui)
 {
    gfx_display_t *disp = disp_get_ptr();
    gfx_display_ctx_driver_t *saved = disp->dispctx;
@@ -47,6 +47,31 @@ static bool test_switch_blending(materialui_handle_t *mui)
             || switch_changes != (nested ? 0 : 2))
          ok = false;
       if (nested)
+         gfx_display_blend_end(&ctx, NULL);
+   }
+   for (i = 0; i < 2; i++)
+   {
+      unsigned dims = VIDEO_SCALE_PACK(640, 480);
+      menu_entry_t entry = {0};
+      entry.enum_idx = MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY;
+      entry.setting_type = ST_FLOAT;
+      if (i)
+         gfx_display_blend_begin(&ctx, NULL);
+      switch_draws = switch_changes = 0;
+      materialui_draw_setting_meter(mui, disp, NULL, dims, &entry,
+            20, 200, 200, 0xffffffff, MENU_METER_THUMB, 150, 100);
+      if (!switch_draws || switch_unblended || disp->blend_on != (i != 0)
+            || switch_changes != (i ? 0 : 2))
+         ok = false;
+      switch_draws = switch_changes = 0;
+      materialui_draw_indicator(mui, disp, NULL, dims, 20, 40, 100, 52, 12,
+            mui->colors.list_icon);
+      materialui_draw_icon(NULL, disp, dims, 32, 1, 24, 50, 0, 1,
+            mui->colors.list_icon, &mat);
+      if (switch_draws < 2 || switch_unblended || disp->blend_on != (i != 0)
+            || switch_changes != (i ? 0 : 4))
+         ok = false;
+      if (i)
          gfx_display_blend_end(&ctx, NULL);
    }
    mui->textures.selection = selection;
@@ -587,7 +612,7 @@ int main(void)
          || materialui_category_icon(MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER)
             != MUI_TEXTURE_FILE_BROWSER_SETTINGS)
       return 1;
-   if (!test_switch_blending(&mui))
+   if (!test_control_blending(&mui))
       return 1;
    if (!test_builtin_icons())
       return 1;

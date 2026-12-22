@@ -3444,7 +3444,7 @@ static INLINE math_matrix_4x4 *materialui_icon_mvp(
    return &zero;
 }
 
-static void materialui_draw_icon(
+static MUI_NOINLINE void materialui_draw_icon(
       void *userdata,
       gfx_display_t *p_disp,
       unsigned video_dims,
@@ -3459,13 +3459,14 @@ static void materialui_draw_icon(
    gfx_display_ctx_draw_t draw;
    struct video_coords coords;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
+   bool own_blend = !p_disp->blend_on;
 
-   /* Skip drawing when the texture hasn't loaded yet
-    * (async loads start at 0 and are written on completion) */
-   if (!texture)
+   /* Async loads start at zero and are written on completion. */
+   if (!texture || !dispctx || !dispctx->draw || !icon_size)
       return;
 
-   gfx_display_blend_begin(dispctx, userdata);
+   if (own_blend)
+      gfx_display_blend_begin(dispctx, userdata);
 
    coords.vertices      = 4;
    coords.vertex        = NULL;
@@ -3484,14 +3485,9 @@ static void materialui_draw_icon(
    draw.pipeline_id     = 0;
    draw.effect          = NULL;
 
-   if (dispctx)
-   {
-      if (dispctx->draw)
-         if (VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0)
-            gfx_display_draw(dispctx, &draw, userdata,
-                  video_dims);
+   gfx_display_draw(dispctx, &draw, userdata, video_dims);
+   if (own_blend)
       gfx_display_blend_end(dispctx, userdata);
-   }
 }
 
 static void materialui_draw_indicator_internal(materialui_handle_t *mui,
@@ -4146,6 +4142,7 @@ static void materialui_render_messagebox(
       const char *ok_key = !text_only && buttons.count > 1
             ? menu_dialog_legend(buttons.icon[1]) : NULL;
       int hover          = -1;
+      bool own_blend     = !p_disp->blend_on;
       unsigned b;
 
       if (stacked)
@@ -4184,14 +4181,15 @@ static void materialui_render_messagebox(
                && VIDEO_POS_Y(mui->pointer.pos) <= row_y + dy + row_h)
             hover = (int)b;
 
+         if (own_blend)
+            gfx_display_blend_begin(dispctx, userdata);
+
          /* Round only the visual state layer, keeping the full hit area. */
          if (lit || (int)b == hover)
             materialui_draw_indicator(mui, p_disp, userdata, video_dims,
                   button_x[b], row_y + dy, button_w[b], row_h,
                   MIN(button_w[b], row_h) * MUI_CORNER / MUI_MASK_SIZE,
                   lit ? mui->colors.list_highlighted_background : frame_color);
-
-         gfx_display_blend_begin(dispctx, userdata);
 
          if (buttons.icon[b] && !text_only
                && !menu_button_draw(NULL, p_disp, userdata, mui->font_data.list.font,
@@ -4234,7 +4232,8 @@ static void materialui_render_messagebox(
                1.0f,
                false);
 
-         gfx_display_blend_end(dispctx, userdata);
+         if (own_blend)
+            gfx_display_blend_end(dispctx, userdata);
       }
 
       gfx_display_set_alpha(mui->colors.list_icon, mui->transition_alpha);
@@ -6197,6 +6196,9 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
       mark = menu_slider_track(entry, x, y, width, radius, menu_setting_meter_fraction(entry));
       if (mark >= 0)
       {
+         bool own_blend = !disp->blend_on;
+         if (own_blend)
+            gfx_display_blend_begin(disp->dispctx, userdata);
          active = mark - gap;
          rest = mark + (int)thumb + gap;
          hex32_to_rgba_normalized(color >> 8, ink, alpha);
@@ -6211,6 +6213,8 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
             materialui_draw_indicator(mui, disp, userdata, dims, x + rest, y - (int)track / 2,
                   width - rest, track, MIN(width - rest, track) / 2, ink);
          }
+         if (own_blend)
+            gfx_display_blend_end(disp->dispctx, userdata);
          return;
       }
    }
@@ -11270,6 +11274,7 @@ static void materialui_draw_indicator_internal(materialui_handle_t *mui,
    }
    if (!mat)
       mat = materialui_icon_mvp(disp, userdata);
+   manage_blend = manage_blend && !disp->blend_on;
    if (manage_blend)
       gfx_display_blend_begin(disp->dispctx, userdata);
    gfx_display_draw_texture_slice(disp, userdata, dims, x, y + (int)radius,
