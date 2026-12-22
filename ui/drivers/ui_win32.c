@@ -1044,48 +1044,21 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
          {
             char win32_file[PATH_MAX_LENGTH] = {0};
             settings_t *settings    = config_get_ptr();
-            char    *title_cp       = NULL;
             const char *extensions  = "Libretro core (.dll)\0*.dll\0All Files\0*.*\0\0";
             const char *title       = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_LIST);
             const char *initial_dir = settings->paths.directory_libretro;
-
-            wchar_t *title_wide     = utf8_to_utf16_string_alloc(title);
-
-            if (title_wide)
-               title_cp             = utf16_to_utf8_string_alloc(title_wide);
 
 #ifdef HAVE_THREADS
             /* Fire-and-forget: the dialog runs on a worker thread.
              * The actual core-load happens in WM_BROWSER_OPEN_RESULT. */
             win32_browser(owner, win32_file, sizeof(win32_file),
-                     extensions, title_cp, initial_dir,
+                     extensions, title, initial_dir,
                      WIN32_BROWSER_MODE_LOAD_CORE);
-
-            if (title_wide)
-               free(title_wide);
-            if (title_cp)
-               free(title_cp);
 #else
-            /* Convert UTF8 to UTF16, then back to the
-             * local code page.
-             * This is needed for proper multi-byte
-             * string display until Unicode is
-             * fully supported.
-             */
             if (!win32_browser(owner, win32_file, sizeof(win32_file),
-                     extensions, title_cp, initial_dir))
-            {
-               if (title_wide)
-                  free(title_wide);
-               if (title_cp)
-                  free(title_cp);
+                     extensions, title, initial_dir))
                break;
-            }
 
-            if (title_wide)
-               free(title_wide);
-            if (title_cp)
-               free(title_cp);
             win32_load_core_from_gui(win32_file);
 #endif
          }
@@ -1094,16 +1067,11 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
          {
             char win32_file[PATH_MAX_LENGTH] = {0};
             char win32_root[4]      = {0};
-            char *title_cp          = NULL;
-            wchar_t *title_wide     = NULL;
             const char *extensions  = "All Files (*.*)\0*.*\0\0";
             const char *title       = msg_hash_to_str(
                   MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST);
             settings_t *settings    = config_get_ptr();
             const char *initial_dir = settings->paths.directory_menu_content;
-#ifndef HAVE_THREADS
-            bool browser            = true;
-#endif
 
             /* If the user hasn't configured a content directory, deliberately
              * open the dialog at the system drive's root rather than leaving
@@ -1140,38 +1108,15 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
                break;
             }
 
-            /* Convert UTF8 to UTF16, then back to the
-             * local code page.
-             * This is needed for proper multi-byte
-             * string display until Unicode is
-             * fully supported.
-             */
-            title_wide = utf8_to_utf16_string_alloc(title);
-
-            if (title_wide)
-               title_cp = utf16_to_utf8_string_alloc(title_wide);
-
 #ifdef HAVE_THREADS
             /* Fire-and-forget: the dialog runs on a worker thread.
              * The actual content-load happens in WM_BROWSER_OPEN_RESULT. */
             win32_browser(owner, win32_file, sizeof(win32_file),
-                  extensions, title_cp, initial_dir,
+                  extensions, title, initial_dir,
                   WIN32_BROWSER_MODE_LOAD_CONTENT);
-
-            if (title_wide)
-               free(title_wide);
-            if (title_cp)
-               free(title_cp);
 #else
-            browser = win32_browser(owner, win32_file, sizeof(win32_file),
-                  extensions, title_cp, initial_dir);
-
-            if (title_wide)
-               free(title_wide);
-            if (title_cp)
-               free(title_cp);
-
-            if (browser)
+            if (win32_browser(owner, win32_file, sizeof(win32_file),
+                     extensions, title, initial_dir))
                win32_load_content_from_gui(win32_file);
 #endif
          }
