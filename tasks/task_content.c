@@ -532,7 +532,8 @@ static bool content_file_list_set_info(
 
    if (path && *path)
    {
-      char dir[DIR_MAX_LENGTH];
+      char dir_buf[DIR_MAX_LENGTH];
+      const char *dir;
       const char *name;
       bool borrow_name;
       char archive[PATH_MAX_LENGTH];
@@ -559,10 +560,25 @@ static bool content_file_list_set_info(
          base = archive;
       }
 
-      dir_len = fill_pathname_parent_dir(dir, base, sizeof(dir));
+      name = path_basename(base);
+      if (name > base && *name
+            && (delim ? archive_len : path_len) <= sizeof(dir_buf))
+      {
+         /* The basename starts just after the final directory separator. */
+         dir = base;
+         dir_len = (size_t)(name - base) - 1;
+      }
+      else
+      {
+         /* Preserve parent handling for roots, bare names, trailing
+          * separators and paths truncated at the directory limit. */
+         dir = dir_buf;
+         dir_len = fill_pathname_parent_dir(dir_buf, base, sizeof(dir_buf));
+         if (dir_len && PATH_CHAR_IS_SLASH(dir_buf[dir_len - 1]))
+            dir_len--;
+      }
       /* The core name is the basename truncated to NAME_MAX_LENGTH
        * before removing its last extension. */
-      name = path_basename(base);
       {
          size_t i;
          size_t dot = SIZE_MAX;
@@ -572,10 +588,6 @@ static bool content_file_list_set_info(
          name_len    = dot == SIZE_MAX ? i : dot;
          borrow_name = !name[i] && dot == SIZE_MAX;
       }
-      if (dir_len && PATH_CHAR_IS_SLASH(dir[dir_len - 1]))
-         dir[--dir_len] = '\0';
-      if (dir_len)
-         dir_len++;
       /* An ASCII extension already in lowercase can borrow the suffix of
        * full_path. Non-ASCII bytes still go through string_to_lower(). */
       for (ch = (const unsigned char*)ext; *ch; ch++)
@@ -584,7 +596,7 @@ static bool content_file_list_set_info(
             ext_len = path_len - ext_offset;
             break;
          }
-      extra = archive_len + dir_len;
+      extra = archive_len + (dir_len ? dir_len + 1 : 0);
       if (name_len && !borrow_name)
          extra += name_len + 1;
       if (   path_len > SIZE_MAX - extra
@@ -611,7 +623,8 @@ static bool content_file_list_set_info(
       {
          file_info->dir = p;
          memcpy(p, dir, dir_len);
-         p += dir_len;
+         p[dir_len] = '\0';
+         p += dir_len + 1;
       }
       if (name_len)
       {
