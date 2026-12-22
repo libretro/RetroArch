@@ -16715,7 +16715,36 @@ bool audio_driver_take_reinit_request(void)
     * would do, but is not on every backend of retro_atomic.h - the
     * volatile fallback, which the PS2 and older ARM toolchains take,
     * has no CAS-class operations; fetch-and is on all of them. */
-   return retro_atomic_fetch_and_int(&audio_driver_st.reinit_request, 0) != 0;
+   bool requested = retro_atomic_fetch_and_int(&audio_driver_st.reinit_request, 0) != 0;
+   settings_t *settings;
+   retro_time_t now;
+
+   if (!requested && !audio_driver_st.pipewire_retry_at)
+      return false;
+
+   settings = config_get_ptr();
+   if (!settings->bools.audio_enable
+         || !string_is_equal(settings->arrays.audio_driver, "pipewire"))
+   {
+      audio_driver_st.pipewire_retry_at = 0;
+      return requested;
+   }
+
+   /* A failed open leaves no core listener to request another attempt.
+    * A successful open, including a manual reinit, ends the retry. */
+   if (audio_driver_st.context_audio_data
+         && (AUDIO_FLAGS_GET(&audio_driver_st) & AUDIO_FLAG_ACTIVE))
+   {
+      audio_driver_st.pipewire_retry_at = 0;
+      if (!requested)
+         return false;
+   }
+
+   now = cpu_features_get_time_usec();
+   if (now < audio_driver_st.pipewire_retry_at)
+      return false;
+   audio_driver_st.pipewire_retry_at = now + 1000000;
+   return true;
 }
 
 void audio_driver_set_float_gate(audio_driver_float_gate_t gate)

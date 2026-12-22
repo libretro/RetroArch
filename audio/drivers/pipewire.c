@@ -844,15 +844,24 @@ static void *pwire_init(const char *device, unsigned rate,
    const struct spa_pod *params[1];
    uint8_t             buffer[1024];
    struct pw_properties     *props = NULL;
-   pipewire_audio_t         *audio = (pipewire_audio_t*)calloc(1, sizeof(*audio));
+   pipewire_core_t             *pw = NULL;
+   pipewire_audio_t         *audio = NULL;
    struct spa_pod_builder        b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
 
-   if (!audio)
-      return NULL;
-
-   if (!pipewire_core_init(&audio->pw, "audio_driver", &pwire_registry_events))
+   /* An offline daemon needs no playback ring on each retry. */
+   if (!pipewire_core_init(&pw, "audio_driver", &pwire_registry_events))
+   {
+      pipewire_core_deinit(pw);
       goto error;
-
+   }
+   audio = (pipewire_audio_t*)calloc(1, sizeof(*audio));
+   if (!audio)
+   {
+      pw_thread_loop_unlock(pw->thread_loop);
+      pipewire_core_deinit(pw);
+      goto error;
+   }
+   audio->pw = pw;
    audio->pw->reinit_request = &audio_state_get_ptr()->reinit_request;
 
    /* unlock, run the loop and wait, this will trigger the callbacks */
