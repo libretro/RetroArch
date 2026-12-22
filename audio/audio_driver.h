@@ -988,7 +988,7 @@ typedef struct
    retro_time_t last_flush_time;
    /* Exponential moving averages of the flush interval and of the
     * interval its audio takes at 1.0x */
-   retro_time_t avg_flush_delta;
+   double avg_flush_delta;
    double avg_expected_delta;
 
    /* The menu's silence at Menu Frame Rate 'Display Rate' is measured

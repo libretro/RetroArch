@@ -4386,7 +4386,7 @@ static double audio_driver_fastforward_ratio_mult(
    {
       const retro_time_t n      = AUDIO_FF_EXP_AVG_SAMPLES;
       audio_st->avg_flush_delta = audio_st->avg_flush_delta * (n - 1) / n +
-            (flush_time - audio_st->last_flush_time) / n;
+            (double)(flush_time - audio_st->last_flush_time) / n;
       audio_st->avg_expected_delta = audio_st->avg_expected_delta * (n - 1) / n
             + expected_flush_delta / n;
 
@@ -4407,7 +4407,7 @@ static double audio_driver_fastforward_ratio_mult(
          mult = 1.0 / ratio;
       else
          ratio = 1.0;
-      audio_st->avg_flush_delta    = (retro_time_t)(expected_flush_delta / ratio);
+      audio_st->avg_flush_delta    = expected_flush_delta / ratio;
       audio_st->avg_expected_delta = expected_flush_delta;
    }
 
@@ -8797,8 +8797,8 @@ static bool audio_driver_inline_process(audio_driver_state_t *audio_st,
    size_t left = frames;
    size_t frame;
    const uint8_t *source = (const uint8_t*)data;
-   retro_time_t old_time, old_delta, source_time;
-   double old_expected;
+   retro_time_t old_time, source_time;
+   double old_delta, old_expected;
    double duration = slowmotion ? slowmotion_ratio : 1.0;
    uint64_t bits;
    uint32_t tempo, cutoff;
