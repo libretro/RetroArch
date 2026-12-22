@@ -293,7 +293,7 @@ void win32_menubar_rebuild(void);
    END_GROUP(list, list_info, parent_group)
 
 #define CONFIG_STRING_OPTIONS(a, b, c, d, e, f, g, h, i, j, k, l, m) \
-   config_string_options(a, b, c, d, e, f, g, h, i, j, k, l, m, true)
+   config_string_options(a, b, c, d, e, f, g, (b)->indexing ? NULL : (h), i, j, k, l, m, true)
 
 #define CONFIG_STRING_OPTIONS_BORROWED(a, b, c, d, e, f, g, h, i, j, k, l, m) \
    config_string_options(a, b, c, d, e, f, g, h, i, j, k, l, m, false)
@@ -543,6 +543,7 @@ typedef struct rarch_setting_info
    unsigned instance; /* One-based player or screen, zero for shared rows. */
    struct setting_index *deferred;
    unsigned reserved; /* Trailing slots holding lookup keys during indexing. */
+   bool indexing; /* Scratch rows need keys only, never option lists. */
    unsigned label_bytes; /* Nonmoving label storage after the terminator. */
 } rarch_setting_info_t;
 
@@ -2597,7 +2598,6 @@ struct bind_label_block
    size_t block_size;
 };
 
-#ifndef RETROARCH_VALIDATION_DUMPS
 /* The list owns the initial storage. A longer translation or a core
  * description can still spill into a separately owned block. */
 static void setting_label_pool_init(struct bind_label_block *pool,
@@ -2607,7 +2607,6 @@ static void setting_label_pool_init(struct bind_label_block *pool,
    pool->remaining  = info->label_bytes;
    pool->block_size = 512;
 }
-#endif
 
 /* Reserve writable name storage and copy the description if needed.
  * Only a new block sets the name ownership flag. A zero size borrows
@@ -17667,7 +17666,6 @@ static void settings_build_drivers(
    {
       const struct driver_row *row = &rows[i];
       const char *default_value    = row->get_default();
-      const char *values           = row->get_options();
 
       CONFIG_STRING_OPTIONS(
             list, list_info,
@@ -17676,7 +17674,7 @@ static void settings_build_drivers(
             (enum msg_hash_enums)row->name,
             (enum msg_hash_enums)row->value,
             default_value,
-            values,
+            row->get_options(),
             &group_info,
             &subgroup_info,
             parent_group,
@@ -19877,12 +19875,19 @@ static void settings_build_input(
 
             ADD_DESC(inp_desc_13);
 
+         if (settings_numbered_count(list_info, NULL,
+                  MENU_ENUM_LABEL_INPUT_USER_1_BINDS, MAX_USERS))
          {
             unsigned user;
+            struct screen_setting_labels pair;
             char binds_label[NAME_MAX_LENGTH];
             const char *val_input_user_binds =
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_USER_BINDS);
 
+            pair.name = NULL;
+            pair.label = NULL;
+            setting_label_pool_init(&pair.block, *list, list_info);
+            list_info->screen_labels = &pair;
             for (user = 0; user < MAX_USERS; user++)
             {
                snprintf(binds_label, sizeof(binds_label),
@@ -19903,6 +19908,7 @@ static void settings_build_input(
                MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info,
                      (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + user));
             }
+            list_info->screen_labels = NULL;
          }
 
          GROUP_END();
@@ -22846,6 +22852,8 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
          builder -= MAX_USERS - 1;
       if (settings_build_registry[builder].build == settings_build_ports)
          li.label_bytes = 784;
+      else if (settings_build_registry[builder].build == settings_build_input)
+         li.label_bytes = MAX_USERS * 48;
    }
 #endif
    sl = (rarch_setting_t*)malloc(li.size * sizeof(*sl) + li.label_bytes);
@@ -23569,6 +23577,14 @@ static settings_lazy_key_t *settings_index_run(settings_lazy_key_t *keys,
          format = remote;
       }
 #endif
+      /* Input bind keys have consecutive enums with individual names. */
+      if (!format)
+      {
+         for (r = 0; r < run->count; r++)
+            settings_lazy_key_init(--keys, run->base + r,
+                  msg_hash_to_str(run->base + r));
+         return keys;
+      }
       for (r = 0; r < run->count; r++)
       {
          char number[16];
@@ -23678,7 +23694,7 @@ static settings_lazy_key_t *settings_index_players(settings_lazy_key_t *keys,
 
 static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
-   rarch_setting_info_t info = {0, 80, NULL, 0, NULL, 0, 0};
+   rarch_setting_info_t info = {0, 80, NULL, 0, NULL, 0, false, 0};
    settings_t *settings = config_get_ptr();
    settings_lazy_key_t *keys = NULL;
    unsigned count = 0, total = 0;
@@ -23689,6 +23705,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
    rarch_setting_t *token = NULL;
 #ifndef RETROARCH_VALIDATION_DUMPS
    struct setting_index deferred;
+   info.indexing = true;
 #endif
 
    /* Rows grow from the front and compact keys from the back. Reuse
