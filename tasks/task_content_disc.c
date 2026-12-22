@@ -589,25 +589,19 @@ static void task_cdrom_dump_callback(retro_task_t *task,
 {
    task_cdrom_dump_state_t *state = (task_cdrom_dump_state_t*)task->state;
 
-   if (state)
-   {
-      if (state->data)
-         memalign_free(state->data);
-      free(state);
-   }
+   if (state->data)
+      memalign_free(state->data);
 }
 
 void task_push_cdrom_dump(const char *drive)
 {
-   retro_task_t *task             = task_init();
-   task_cdrom_dump_state_t *state = (task_cdrom_dump_state_t*)calloc(1, sizeof(*state));
+   retro_task_t *task;
+   task_cdrom_dump_state_t *state;
 
-   if (!task || !state || !drive || !*drive)
-   {
-      free(task);
-      free(state);
+   if (!drive || !*drive || !(task = task_init_with_state(sizeof(*state))))
       return;
-   }
+   state = (task_cdrom_dump_state_t*)task->state;
+   memset(state, 0, sizeof(*state));
    state->drive_letter[0]         = drive[0];
    state->next                    = true;
    state->cur_track               = 0;
@@ -618,7 +612,6 @@ void task_push_cdrom_dump(const char *drive)
 
    fill_str_dated_filename(state->title, "cdrom", NULL, sizeof(state->title));
 
-   task->state                    = state;
    task->handler                  = task_cdrom_dump_handler;
    task->callback                 = task_cdrom_dump_callback;
    task->title                    = strdup(msg_hash_to_str(MSG_DUMPING_DISC));

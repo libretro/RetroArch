@@ -412,7 +412,6 @@ static void task_moviectl_playback_handler(retro_task_t *task)
 
    task_set_data(task, task->state);
    task->state = NULL;
-   /* no need to free state here since I'm recycling it as data */
 }
 
 static void moviectl_start_playback_cb(retro_task_t *task,
@@ -432,7 +431,6 @@ static void moviectl_start_playback_cb(retro_task_t *task,
   if (state->cb)
      state->cb(task, id_str, user_data, error ? error
            : id ? NULL : msg_hash_to_str(MSG_FAILED_TO_LOAD_MOVIE_FILE));
-  free(state);
 }
 
 static void task_moviectl_record_handler(retro_task_t *task)
@@ -450,7 +448,6 @@ static void task_moviectl_record_handler(retro_task_t *task)
 
    task_set_data(task, task->state);
    task->state = NULL;
-   /* no need to free state here since I'm recycling it as data */
 }
 
 static void moviectl_start_record_cb(retro_task_t *task,
@@ -465,7 +462,6 @@ static void moviectl_start_record_cb(retro_task_t *task,
   if (state->cb)
      state->cb(task, state->bsv.movie_start_path, user_data, error ? error
            : started ? NULL : msg_hash_to_str(MSG_FAILED_TO_START_MOVIE_RECORD));
-  free(state);
 }
 
 /* Public functions */
@@ -566,17 +562,16 @@ bool movie_start_playback(input_driver_state_t *input_st, char *path)
 bool movie_start_playback_notify(input_driver_state_t *input_st, char *path,
       retro_task_callback_t cb, void *user_data)
 {
-  retro_task_t       *task      = task_init();
-  moviectl_task_state_t *state  = (moviectl_task_state_t *)calloc(1, sizeof(*state));
-  bool file_exists              = filestream_exists(path);
+  retro_task_t *task;
+  moviectl_task_state_t *state;
 
-  if (task && state && file_exists)
+  if (filestream_exists(path) && (task = task_init_with_state(sizeof(*state))))
   {
+     state = (moviectl_task_state_t*)task->state;
      state->bsv                    = input_st->bsv_movie_state;
      state->cb                     = cb;
      strlcpy(state->bsv.movie_start_path, path, sizeof(state->bsv.movie_start_path));
      task->type                    = TASK_TYPE_NONE;
-     task->state                   = state;
      task->handler                 = task_moviectl_playback_handler;
      task->callback                = moviectl_start_playback_cb;
      task->user_data               = user_data;
@@ -589,12 +584,9 @@ bool movie_start_playback_notify(input_driver_state_t *input_st, char *path,
 
      /* Refused: no callback will run for this task. */
      movie_playback_start_pending  = false;
+     task_free_title(task);
+     free(task);
   }
-
-   if (state)
-      free(state);
-   if (task)
-      free(task);
 
    return false;
 }
@@ -608,22 +600,19 @@ bool movie_start_record_notify(input_driver_state_t *input_st, char *path,
       retro_task_callback_t cb, void *user_data)
 {
    const char *_msg              = msg_hash_to_str(MSG_STARTING_MOVIE_RECORD_TO);
-   retro_task_t       *task      = task_init();
-   moviectl_task_state_t *state  = (moviectl_task_state_t *)calloc(1, sizeof(*state));
+   retro_task_t *task = task_init_with_state(sizeof(moviectl_task_state_t));
 
-   if (task && state)
+   if (task)
    {
-      size_t _len;
+      moviectl_task_state_t *state = (moviectl_task_state_t*)task->state;
       char msg[128];
       state->bsv                 = input_st->bsv_movie_state;
       state->cb                  = cb;
       strlcpy(state->bsv.movie_start_path, path, sizeof(state->bsv.movie_start_path));
 
-      _len                       = strlcpy(msg, _msg, sizeof(msg));
-      snprintf(msg + _len, sizeof(msg) - _len, " \"%s\".", path);
+      snprintf(msg, sizeof(msg), "%s \"%s\".", _msg, path);
 
       task->type                 = TASK_TYPE_NONE;
-      task->state                = state;
       task->handler              = task_moviectl_record_handler;
       /* It waits for a state load to retire, which happens on the main
        * thread, so it looks from there, once per check. */
@@ -635,12 +624,9 @@ bool movie_start_record_notify(input_driver_state_t *input_st, char *path,
 
       if (task_queue_push(task))
          return true;
-   }
-
-   if (state)
-      free(state);
-   if (task)
+      task_free_title(task);
       free(task);
+   }
 
    return false;
 }
