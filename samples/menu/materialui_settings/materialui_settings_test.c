@@ -481,6 +481,47 @@ int main(void)
          }
       }
       mui.popup.rows = NULL;
+      results.list = row;
+      results.size = 2;
+      cbs.setting = opacity;
+      row[1].actiondata = &cbs;
+      parent.entry.idx = 1;
+      for (device = MENU_POINTER_MOUSE; device <= MENU_POINTER_TOUCHSCREEN; device++)
+      {
+         menu_entry_t scale = {0};
+         scale.enum_idx = MENU_ENUM_LABEL_MENU_SCALE_FACTOR;
+         menu_picker_tracks_clear();
+         menu_slider_track(&parent.entry, 10, 70, 101, 6, 0.9f);
+         menu_slider_track(&scale, 10, 20, 101, 6, 0.2f);
+         *opacity->value.target.fraction = 0.9f;
+         menu->selection_ptr = 0;
+         menu->input_state.pointer.type = (enum menu_pointer_type)device;
+         menu->input_pointer_hw_state.pos = VIDEO_POS_PACK(98, 70);
+         menu->input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_SELECT;
+         menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), config_get_ptr(), MENU_ACTION_NOOP, 3);
+         menu->input_pointer_hw_state.pos = VIDEO_POS_PACK(60, 70);
+         menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), config_get_ptr(), MENU_ACTION_NOOP, 4);
+         menu->input_pointer_hw_state.flags = 0;
+         menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), config_get_ptr(), MENU_ACTION_NOOP, 5);
+         if (menu->selection_ptr != 1 || fabsf(*opacity->value.target.fraction - 0.5f) > 0.011f)
+         {
+            fprintf(stderr, "First press missed opacity with pointer %u\n", device);
+            return 1;
+         }
+      }
+      menu->selection_ptr = 0;
+      menu->input_pointer_hw_state.pos = VIDEO_POS_PACK(35, 70);
+      menu->input_pointer_hw_state.flags = MENU_INP_PTR_FLG_PRESS_SELECT;
+      menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), config_get_ptr(), MENU_ACTION_NOOP, 6);
+      menu->input_pointer_hw_state.pos = VIDEO_POS_PACK(35, 40);
+      menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), config_get_ptr(), MENU_ACTION_NOOP, 7);
+      menu->input_pointer_hw_state.flags = 0;
+      menu_driver_iterate(menu, disp_get_ptr(), anim_get_ptr(), config_get_ptr(), MENU_ACTION_NOOP, 8);
+      if (fabsf(*opacity->value.target.fraction - 0.5f) > 0.011f)
+      {
+         fprintf(stderr, "Vertical swipe changed opacity\n");
+         return 1;
+      }
    }
    if (materialui_category_icon(MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS)
             != MUI_TEXTURE_FILE_BROWSER_SETTINGS

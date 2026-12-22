@@ -6121,6 +6121,14 @@ static struct
     * a frame, and the slot is checked against the active list on each move. */
    struct picker_track shader[64];
    unsigned shader_count;
+#ifdef HAVE_MATERIALUI
+   struct picker_track appearance[2];
+   unsigned appearance_rows[2];
+   size_t pending_row;
+   unsigned appearance_visible;
+   bool touch_pending;
+   int grab_y;
+#endif
    struct picker_track slider;
    enum msg_hash_enums slider_id;
    enum msg_hash_enums drag_id;
@@ -6139,6 +6147,10 @@ static struct
 
 void menu_picker_tracks_clear(void)
 {
+#ifdef HAVE_MATERIALUI
+   picker_tracks.appearance_visible = 0;
+   picker_tracks.slider.width = 0;
+#endif
    picker_tracks.shader_count = 0;
    picker_tracks.visible = 0;
    picker_tracks.slider_visible = false;
@@ -15942,6 +15954,18 @@ void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
       int width, int radius, int marker, int thumb)
 {
    struct picker_track *track = &picker_tracks.slider;
+#ifdef HAVE_MATERIALUI
+   if (menu_state_get_ptr()->driver_ctx == &menu_ctx_mui
+         && (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
+            || entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY))
+   {
+      unsigned i = entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY;
+      track = &picker_tracks.appearance[i];
+      picker_tracks.appearance_visible |= 1u << i;
+      picker_tracks.appearance_rows[i] = entry->idx;
+   }
+   else
+#endif
    if (menu_shader_slider(entry))
    {
       if (picker_tracks.shader_count >= ARRAY_SIZE(picker_tracks.shader))
@@ -15951,7 +15975,8 @@ void menu_input_meter_track(const menu_entry_t *entry, int x, int y,
       track->shader_row = entry->idx;
    }
    track->stream_type = menu_setting_is_stream_gain(entry) ? entry->type : 0;
-   picker_tracks.slider_id = entry->enum_idx;
+   if (track == &picker_tracks.slider || menu_shader_slider(entry))
+      picker_tracks.slider_id = entry->enum_idx;
    picker_tracks.slider_visible = true;
    track->x = x;
    track->y = y;
@@ -16039,14 +16064,14 @@ int menu_slider_track(const menu_entry_t *entry, int x, int y,
 /* Resolve the selected row each time. A list refresh must never leave
  * the pointer holding a borrowed setting or editing a different row. */
 static rarch_setting_t *menu_slider_setting(struct menu_state *menu_st,
-      enum msg_hash_enums id)
+      enum msg_hash_enums id, size_t row)
 {
    menu_rows_t *list = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
    menu_file_list_cbs_t *cbs;
-   if (!list || menu_st->selection_ptr >= list->size)
+   if (!list || row >= list->size)
       return NULL;
-   cbs = (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata;
+   cbs = (menu_file_list_cbs_t*)list->list[row].actiondata;
    {
       rarch_setting_t *setting = cbs ? cbs->setting : NULL;
 #ifdef HAVE_MATERIALUI
@@ -16210,12 +16235,25 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
    rarch_setting_t *setting = NULL;
    const struct picker_track *slider = &picker_tracks.slider;
 
+   size_t target_row = menu_st->selection_ptr;
+   enum msg_hash_enums id = picker_tracks.slider_id;
+#ifdef HAVE_MATERIALUI
+   bool appearance = false;
+#endif
+   bool touch_tap = false;
+
    if (!picker)
    {
       if (!picker_tracks.sliding && (!pressed || !picker_tracks.slider_visible))
          return false;
       if (picker_tracks.sliding)
+      {
          slider = &picker_tracks.drag;
+#ifdef HAVE_MATERIALUI
+         if (picker_tracks.touch_pending)
+            target_row = picker_tracks.pending_row;
+#endif
+      }
       else if (picker_tracks.shader_count)
       {
          unsigned i;
@@ -16229,6 +16267,31 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
          if (i == picker_tracks.shader_count)
             return false;
       }
+#ifdef HAVE_MATERIALUI
+      else if (picker_tracks.appearance_visible)
+      {
+         unsigned i;
+         for (i = 0; i < 2; i++)
+         {
+            const struct picker_track *t = &picker_tracks.appearance[i];
+            if ((picker_tracks.appearance_visible & (1u << i))
+                  && x >= t->x && x < t->x + t->width && abs(y - t->y) <= t->radius)
+            {
+               slider = t;
+               appearance = true;
+               id = i ? MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY : MENU_ENUM_LABEL_MENU_SCALE_FACTOR;
+               if (menu_st->entries.list && materialui_popup_slider_matches(menu_st->userdata,
+                        id, MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)))
+                  appearance = false;
+               else
+                  target_row = picker_tracks.appearance_rows[i];
+               break;
+            }
+         }
+         if (!slider->width)
+            return false;
+      }
+#endif
       if (slider->shader_type)
       {
          menu_rows_t *list = menu_st->entries.list
@@ -16255,7 +16318,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
 #endif
       {
          setting = menu_slider_setting(menu_st, picker_tracks.sliding
-               ? picker_tracks.drag_id : picker_tracks.slider_id);
+               ? picker_tracks.drag_id : id, target_row);
          valid = setting != NULL;
       }
       if (!valid && !picker_tracks.sliding)
@@ -16305,7 +16368,15 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
                   menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
             }
             picker_tracks.sliding = true;
-            picker_tracks.drag_id = picker_tracks.slider_id;
+            picker_tracks.drag_id = id;
+#ifdef HAVE_MATERIALUI
+            picker_tracks.touch_pending = appearance && device == MENU_POINTER_TOUCHSCREEN;
+            picker_tracks.grab_y = y;
+            if (picker_tracks.touch_pending)
+               picker_tracks.pending_row = target_row;
+            else if (appearance)
+               menu_st->selection_ptr = target_row;
+#endif
             if (menu_setting_is_overlay_separation(picker_tracks.drag_id)
                   || menu_overlay_frame(picker_tracks.drag_id))
                picker_tracks.overlay_start = *setting->value.target.fraction;
@@ -16326,6 +16397,35 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
          return false;
    }
 
+#ifdef HAVE_MATERIALUI
+   if (!picker && picker_tracks.touch_pending)
+   {
+      int mx = abs(x - picker_tracks.grab_x);
+      int my = abs(y - picker_tracks.grab_y);
+      int threshold = MAX(2, picker_tracks.drag.radius / 4);
+      if (pressed && valid && device == picker_tracks.device && mx < threshold && my < threshold)
+         return true;
+      picker_tracks.touch_pending = false;
+      if (pressed && valid && device == picker_tracks.device && my > mx)
+      {
+         uint32_t pos = hw->pos;
+         /* Give normal list input the original down before the current move. */
+         menu_st->input_pointer_hw_state.pos = VIDEO_POS_PACK(picker_tracks.grab_x, picker_tracks.grab_y);
+         picker_tracks.sliding = false;
+         menu_input_post_iterate(disp_get_ptr(), menu_st, MENU_ACTION_NOOP, menu_driver_get_current_time());
+         menu_st->input_pointer_hw_state.pos = pos;
+         return false;
+      }
+      if (valid && device == picker_tracks.device)
+         menu_st->selection_ptr = target_row;
+      if (!pressed && valid && device == picker_tracks.device)
+      {
+         /* A lifted touch has no coordinates. Apply the original tap. */
+         x = picker_tracks.grab_x;
+         touch_tap = true;
+      }
+   }
+#endif
    /* Consume the release as well. Touch coordinates may be invalid
     * once the finger lifts, so retain the last pressed sample. */
    input->pointer.flags &= ~(MENU_INP_PTR_FLG_PRESSED | MENU_INP_PTR_FLG_DRAGGED);
@@ -16336,7 +16436,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       picker_tracks.sliding = false;
       picker_tracks.released = true;
    }
-   if (device != picker_tracks.device || (!pressed && device != MENU_POINTER_MOUSE)
+   if (device != picker_tracks.device || (!pressed && device != MENU_POINTER_MOUSE && !touch_tap)
          || (!picker && !valid))
    {
       picker_tracks.row = 0;

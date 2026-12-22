@@ -612,6 +612,7 @@ typedef struct
    enum materialui_node_icon_type icon_type;
    float switch_progress; /* Negative until the first draw. */
    bool choice_list;
+   bool stacked_slider;
    bool reserve_file_icon;
    bool switch_changed[2]; /* Last observed baseline tint for off and on. */
 } materialui_node_t;
@@ -6212,6 +6213,10 @@ static void materialui_draw_setting_meter(materialui_handle_t *mui,
             MIN(y, row_top + row_height - 1 - (int)height / 2));
       radius = MIN((int)mui->icon_size / 2,
             MIN(y - row_top, row_top + row_height - 1 - y));
+      if (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
+            || entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY)
+         radius = MIN(radius, MIN(y - (int)disp->header_height,
+                  (int)VIDEO_SCALE_H(dims) - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - 1 - y));
       mark = menu_slider_track(entry, x, y, width, radius, menu_setting_meter_fraction(entry));
       if (mark >= 0)
       {
@@ -6457,11 +6462,15 @@ static void materialui_compute_entries_box_default(
        * The rendered entry may only contain a display label. */
       node->reserve_file_icon = has_icon && (mui->flags & MUI_FLAG_IS_FILE_LIST);
 
+      node->stacked_slider = false;
       node->choice_list = false;
       if (mui->settings_page && !mui->settings_results)
       {
          const menu_file_list_cbs_t *item = (const menu_file_list_cbs_t*)list->list[i].actiondata;
          node->choice_list = item && menu_setting_opens_choice_list(item->setting);
+         node->stacked_slider = item && (item->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
+               || item->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY)
+               && usable_width < (int)mui->font_data.list.glyph_width * 44;
       }
 
       num_sublabel_lines = materialui_count_sublabel_lines(
@@ -6473,6 +6482,8 @@ static void materialui_compute_entries_box_default(
       node->entry_height = node->text_height +
             mui->dip_base_unit_size / 10;
 
+      if (node->stacked_slider)
+         node->entry_height += mui->icon_size;
       node->entry_height      += mui->dip_base_unit_size / 13;
       node->y                  = sum;
 
@@ -9316,7 +9327,7 @@ static void materialui_render_menu_entry_default(
        * of the entry gives the illusion of misalignment
        * > Have to offset the label downwards by half a pixel
        *   (rounded up) */
-      int vertical_margin = ((node->entry_height - node->text_height) / 2.0f) - (float)mui->sublabel_gap + 1.0f;
+      int vertical_margin = ((node->entry_height - (node->stacked_slider ? mui->icon_size : 0) - node->text_height) / 2.0f) - (float)mui->sublabel_gap + 1.0f;
       int sublabel_width = usable_width - (int)mui->sublabel_padding;
       int sublabel_y;
       const char *sublabel;
@@ -9399,7 +9410,7 @@ static void materialui_render_menu_entry_default(
    {
       /* If we don't have a sublabel, entry label is drawn
        * at the vertical centre of the current node */
-      label_y      = entry_y + (node->entry_height / 2.0f) + mui->font_data.list.line_centre_offset;
+      label_y      = entry_y + ((node->entry_height - (node->stacked_slider ? mui->icon_size : 0)) / 2.0f) + mui->font_data.list.line_centre_offset;
       value_icon_y = entry_y + (node->entry_height / 2.0f) - (mui->icon_size / 2.0f);
    }
 
@@ -9511,7 +9522,11 @@ static void materialui_render_menu_entry_default(
                      1.0f, false, 0.0f, draw_text_outside);
             }
 
-            if ((entry_selected || menu_shader_slider(entry)) && menu_setting_has_diagram(entry) && usable_width > 0)
+            if ((entry_selected || menu_shader_slider(entry)
+                     || (mui->settings_page && !mui->popup.rows &&
+                         (entry->enum_idx == MENU_ENUM_LABEL_MENU_SCALE_FACTOR
+                          || entry->enum_idx == MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY)))
+                  && menu_setting_has_diagram(entry) && usable_width > 0)
             {
                unsigned columns = menu_shader_slider(entry) ? 16 : menu_setting_has_fixed_diagram(entry) ? 6 : 9;
                unsigned w = MIN((unsigned)usable_width / 5, mui->font_data.list.glyph_width * columns);
@@ -9532,7 +9547,15 @@ static void materialui_render_menu_entry_default(
                   entry_value_width = MAX(entry_value_width, 7 * mui->font_data.list.glyph_width);
                else if (entry->enum_idx == MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN)
                   entry_value_width = MAX(entry_value_width, 5 * mui->font_data.list.glyph_width);
-               if (w >= menu_setting_meter_min_width(entry) && entry_value_width + mui->margin + w
+               if (node->stacked_slider)
+               {
+                  int top = entry_y + (int)node->entry_height - (int)mui->icon_size;
+                  meter_drawn = true;
+                  materialui_draw_setting_meter(mui, p_disp, userdata, video_dims, entry,
+                        entry_x + entry_margin, top + mui->icon_size / 2, usable_width,
+                        entry_value_color, MENU_METER_THUMB, top, mui->icon_size);
+               }
+               else if (w >= menu_setting_meter_min_width(entry) && entry_value_width + mui->margin + w
                      < (unsigned)(usable_width - usable_width / 3))
                {
                   meter_drawn = true;
@@ -17174,6 +17197,7 @@ static int materialui_list_push(void *data, void *userdata,
          r->node.icon_type = node->icon_type;
          r->node.icon_texture_index = node->icon_texture_index;
          r->node.choice_list = node->choice_list;
+         r->node.stacked_slider = node->stacked_slider;
          r->node.switch_progress = -1.0f;
       }
       MENU_ENTRY_INITIALIZE(r->entry);
