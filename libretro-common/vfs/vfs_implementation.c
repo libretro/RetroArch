@@ -6878,6 +6878,7 @@ static int vfs_copy_step_portable(struct retro_vfs_copy_handle *h, int64_t budge
    /* A read may populate native read-ahead for the next step.
     * Within a step, stop probing once the source declines. */
    bool lend = true;
+   char local[512];
    while (budget > 0)
    {
       size_t  want = h->buf_len;
@@ -6889,16 +6890,30 @@ static int vfs_copy_step_portable(struct retro_vfs_copy_handle *h, int64_t budge
       n = lend ? retro_vfs_file_view_impl(h->in, want, &span) : -1;
       if (n < 0)
       {
-         if (lend && !h->buf)
-         {
-            if (!vfs_copy_alloc_buffer(h))
-               return RETRO_VFS_COPY_FAILED;
-            if (want > h->buf_len)
-               want = h->buf_len;
-         }
+         char *buf = h->buf;
          lend = false;
-         n = retro_vfs_file_read_impl(h->in, h->buf, want);
-         span = (const uint8_t*)h->buf;
+         if (!buf)
+         {
+            /* For a small step or final read, borrow this frame until
+             * the destination consumes it. Always read to confirm EOF. */
+            if (want <= sizeof(local) || (h->total >= h->done
+                     && h->total - h->done <= (int64_t)sizeof(local)))
+            {
+               buf = local;
+               if (want > sizeof(local))
+                  want = sizeof(local);
+            }
+            else
+            {
+               if (!vfs_copy_alloc_buffer(h))
+                  return RETRO_VFS_COPY_FAILED;
+               buf = h->buf;
+               if (want > h->buf_len)
+                  want = h->buf_len;
+            }
+         }
+         n = retro_vfs_file_read_impl(h->in, buf, want);
+         span = (const uint8_t*)buf;
       }
       VFS_COPY_DBG("portable: want %lu -> read %lld (done %lld budget %lld)\n",
             (unsigned long)want, (long long)n, (long long)h->done, (long long)budget);
