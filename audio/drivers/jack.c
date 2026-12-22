@@ -1064,7 +1064,7 @@ static size_t ja_wait_writable(void *data, size_t len)
 /* The device string is "left_port,right_port": physical input ports the
  * stream connects to. List every physical input port from a throwaway
  * client, without starting a server that is not already running. */
-static void *ja_device_list_new(void *data)
+static struct audio_device_list *ja_enumerate_ports(unsigned long flags, const char *type)
 {
    int i;
    jack_status_t status;
@@ -1073,7 +1073,6 @@ static void *ja_device_list_new(void *data)
    const ja_api_t *jk      = ja_api_get();
    struct audio_device_list *sl  = NULL;
 
-   (void)data;
    if (!jk || !(sl = audio_device_list_new()))
       return NULL;
 
@@ -1084,7 +1083,7 @@ static void *ja_device_list_new(void *data)
       return NULL;
    }
 
-   ports = jk->get_ports(client, NULL, NULL, JackPortIsPhysical | JackPortIsInput);
+   ports = jk->get_ports(client, NULL, type, flags);
    if (ports)
    {
       for (i = 0; ports[i]; i++)
@@ -1094,6 +1093,11 @@ static void *ja_device_list_new(void *data)
 
    jk->client_close(client);
    return sl;
+}
+
+static void *ja_device_list_new(void *data)
+{
+   return ja_enumerate_ports(JackPortIsPhysical | JackPortIsInput, NULL);
 }
 
 static void ja_device_list_free(void *data, void *array_list_data)
@@ -1148,3 +1152,239 @@ audio_driver_t audio_jack = {
    NULL, /* set_pass_bytes */
    true  /* lend_complete */
 };
+
+#ifdef HAVE_MICROPHONE
+#include "../microphone_driver.h"
+#include <retro_spsc.h>
+
+typedef struct
+{
+   const ja_api_t *jk;
+   jack_client_t *client;
+   jack_port_t *port;
+   char *source;
+   retro_spsc_t ring;
+   retro_eventcount_t park;
+   slock_t *reader;
+   retro_atomic_int_t offline;
+   bool active;
+} ja_mic_t;
+
+static int ja_mic_process(jack_nframes_t frames, void *data)
+{
+   ja_mic_t *mic = (ja_mic_t*)data;
+   const void *input = mic->jk->port_get_buffer(mic->port, frames);
+   if (input && retro_spsc_write(&mic->ring, input, (size_t)frames * sizeof(float)))
+      retro_eventcount_notify(&mic->park);
+   return 0;
+}
+
+static void ja_mic_shutdown(void *data)
+{
+   ja_mic_t *mic = (ja_mic_t*)data;
+   retro_atomic_store_release_int(&mic->offline, 1);
+   retro_eventcount_notify(&mic->park);
+}
+
+static void *ja_mic_init(void)
+{
+   return ja_api_get() ? &microphone_jack : NULL;
+}
+
+static void ja_mic_free(void *driver_context) {}
+
+static void ja_mic_close(void *driver_context, void *context)
+{
+   ja_mic_t *mic = (ja_mic_t*)context;
+   if (!mic)
+      return;
+   if (mic->client)
+      mic->jk->client_close(mic->client);
+   retro_eventcount_free(&mic->park);
+   retro_spsc_free(&mic->ring);
+   if (mic->reader)
+      slock_free(mic->reader);
+   free(mic->source);
+   free(mic);
+}
+
+static void *ja_mic_open(void *driver_context, const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   jack_status_t status;
+   unsigned native_rate;
+   uint64_t frames;
+   ja_mic_t *mic;
+   if (!driver_context || !new_rate || !(mic = (ja_mic_t*)calloc(1, sizeof(*mic))))
+      return NULL;
+   mic->jk = ja_api_get();
+   if (!retro_eventcount_init(&mic->park))
+   {
+      free(mic);
+      return NULL;
+   }
+   retro_atomic_int_init(&mic->offline, 0);
+   mic->reader = slock_new();
+   mic->client = mic->jk->client_open("RetroArch-mic", JackNoStartServer, &status);
+   if (!mic->reader || !mic->client)
+      goto error;
+   if (device && *device && !(mic->source = strdup(device)))
+      goto error;
+   native_rate = mic->jk->get_sample_rate(mic->client);
+   frames = MAX((uint64_t)native_rate * latency / 1000,
+         (uint64_t)mic->jk->get_buffer_size(mic->client) * 2);
+   if (!native_rate || !frames || frames > INT_MAX / sizeof(float)
+         || !retro_spsc_init(&mic->ring, (size_t)frames * sizeof(float)))
+      goto error;
+   mic->port = mic->jk->port_register(mic->client, "input", JACK_DEFAULT_AUDIO_TYPE,
+         JackPortIsInput, 0);
+   if (!mic->port || mic->jk->set_process_callback(mic->client, ja_mic_process, mic))
+      goto error;
+   mic->jk->on_shutdown(mic->client, ja_mic_shutdown, mic);
+   *new_rate = native_rate;
+   return mic;
+error:
+   ja_mic_close(driver_context, mic);
+   return NULL;
+}
+
+static bool ja_mic_start(void *driver_context, void *context)
+{
+   ja_mic_t *mic = (ja_mic_t*)context;
+   const char **physical = NULL;
+   const char *source;
+   bool ok = false;
+   slock_lock(mic->reader);
+   if (retro_atomic_load_acquire_int(&mic->offline))
+      goto done;
+   if (mic->active)
+   {
+      ok = true;
+      goto done;
+   }
+   retro_spsc_skip(&mic->ring, mic->ring.capacity);
+   if (mic->jk->activate(mic->client))
+      goto done;
+   source = mic->source;
+   if (!source)
+   {
+      physical = mic->jk->get_ports(mic->client, NULL, JACK_DEFAULT_AUDIO_TYPE,
+            JackPortIsOutput | JackPortIsPhysical);
+      if (physical)
+         source = physical[0];
+   }
+   /* With no physical source, leave the input available for manual routing. */
+   if (source && mic->jk->connect(mic->client, source, mic->jk->port_name(mic->port)))
+      mic->jk->deactivate(mic->client);
+   else
+      ok = mic->active = true;
+   if (physical)
+      mic->jk->free((void*)physical);
+done:
+   slock_unlock(mic->reader);
+   return ok;
+}
+
+static bool ja_mic_stop(void *driver_context, void *context)
+{
+   ja_mic_t *mic = (ja_mic_t*)context;
+   bool ok;
+   slock_lock(mic->reader);
+   ok = !mic->active || !mic->jk->deactivate(mic->client);
+   if (ok)
+      mic->active = false;
+   slock_unlock(mic->reader);
+   return ok;
+}
+
+static bool ja_mic_alive(const void *driver_context, const void *context)
+{
+   ja_mic_t *mic = (ja_mic_t*)context;
+   bool alive;
+   slock_lock(mic->reader);
+   alive = mic->active && !retro_atomic_load_acquire_int(&mic->offline);
+   slock_unlock(mic->reader);
+   return alive;
+}
+
+static size_t ja_mic_available(ja_mic_t *mic, size_t want)
+{
+   size_t avail;
+   if (!mic->active || retro_atomic_load_acquire_int(&mic->offline))
+      return 0;
+   avail = retro_spsc_read_avail(&mic->ring);
+   if (avail < want)
+   {
+      int key = retro_eventcount_prepare_wait(&mic->park);
+      if (retro_spsc_read_avail(&mic->ring) != avail ||
+            retro_atomic_load_acquire_int(&mic->offline))
+         retro_eventcount_cancel_wait(&mic->park);
+      else
+         retro_eventcount_commit_wait_timeout(&mic->park, key, 10000);
+      avail = retro_spsc_read_avail(&mic->ring);
+   }
+   return avail;
+}
+
+static size_t ja_mic_wait(void *driver_context, void *context, size_t len)
+{
+   ja_mic_t *mic = (ja_mic_t*)context;
+   size_t avail;
+   slock_lock(mic->reader);
+   avail = ja_mic_available(mic, len);
+   slock_unlock(mic->reader);
+   return avail;
+}
+
+static int ja_mic_read(void *driver_context, void *context, void *dst, size_t len)
+{
+   ja_mic_t *mic = (ja_mic_t*)context;
+   size_t avail;
+   len = MIN(len, (size_t)INT_MAX) & ~(sizeof(float) - 1);
+   slock_lock(mic->reader);
+   avail = ja_mic_available(mic, len);
+   len = retro_spsc_read(&mic->ring, dst, MIN(len, avail));
+   slock_unlock(mic->reader);
+   return (int)len;
+}
+
+static const void *ja_mic_borrow(void *context, size_t len)
+{
+   ja_mic_t *mic = (ja_mic_t*)context;
+   const void *span;
+   slock_lock(mic->reader);
+   if (mic->active && !retro_atomic_load_acquire_int(&mic->offline) && len
+         && !(len % sizeof(float)) && retro_spsc_peek_span(&mic->ring, &span) >= len)
+      return span;
+   slock_unlock(mic->reader);
+   return NULL;
+}
+
+static void ja_mic_release(void *context, size_t len)
+{
+   ja_mic_t *mic = (ja_mic_t*)context;
+   retro_spsc_read_end(&mic->ring, len);
+   slock_unlock(mic->reader);
+}
+
+static bool ja_mic_float(const void *driver_context, const void *context)
+{
+   return true;
+}
+
+static struct audio_device_list *ja_mic_devices(const void *driver_context)
+{
+   return ja_enumerate_ports(JackPortIsOutput, JACK_DEFAULT_AUDIO_TYPE);
+}
+
+static void ja_mic_devices_free(const void *driver_context, struct audio_device_list *devices)
+{
+   audio_device_list_free(devices);
+}
+
+microphone_driver_t microphone_jack = {
+   ja_mic_init, ja_mic_free, ja_mic_read, "jack", ja_mic_devices, ja_mic_devices_free,
+   ja_mic_open, ja_mic_close, ja_mic_alive, ja_mic_start, ja_mic_stop, ja_mic_float,
+   ja_mic_wait, ja_mic_borrow, ja_mic_release
+};
+#endif

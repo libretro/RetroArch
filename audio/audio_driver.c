@@ -330,6 +330,9 @@ microphone_driver_t *microphone_drivers[] = {
 #ifdef HAVE_PULSE
       &microphone_pulse,
 #endif
+#ifdef HAVE_JACK
+      &microphone_jack,
+#endif
 #if defined(HAVE_COREAUDIO)
       &microphone_coreaudio,
 #endif
