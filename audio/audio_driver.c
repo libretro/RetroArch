@@ -5212,7 +5212,9 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
 /* A non-blocking write the ring cannot take is cut short. The discard
  * path means to lose that; the pitch-preserving stream is continuous, and
  * its first output after a press meets the ring the 1x blocking writes
- * left full. Wait for the room instead: the ring frees it within a period. */
+ * left full. Wait for the room instead: the ring frees it within a period.
+ * Never for the menu, whose clocked feed would owe the wait on its next
+ * frame and stay held to it. */
 static ssize_t audio_driver_dev_write(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, const void *buf, size_t bytes,
       bool wait_room)
@@ -5225,7 +5227,10 @@ static ssize_t audio_driver_dev_write(audio_driver_state_t *audio_st,
          && audio_st->inline_transport
          && !audio_st->inline_transport->bypassed
          && !audio_st->transport_lpf_only
-         && audio->set_nonblock_state)
+         && audio->set_nonblock_state
+         && (retro_atomic_load_acquire_int(&audio_st->runloop_snapshot)
+            & (AUDIO_SNAP_FASTMOTION | AUDIO_SNAP_MENU_ALIVE))
+               == AUDIO_SNAP_FASTMOTION)
    {
       ssize_t rest;
       audio->set_nonblock_state(audio_st->context_audio_data, false);
