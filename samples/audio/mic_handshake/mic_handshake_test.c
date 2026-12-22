@@ -519,6 +519,37 @@ static void teardown_case(void)
    printf("mic teardown: the worker leaves the device read and joins\n");
 }
 
+/* Inject one core notification inside a probe that returns empty. The
+ * worker must retry once without requiring another core notification. */
+static size_t empty_probe(void *d, void *m, size_t len)
+{
+   if (!retro_atomic_fetch_add_size(&cnt_waits, 1))
+      retro_eventcount_notify(&mic_driver_st.microphone.capture_park);
+   return 0;
+}
+
+static void empty_probe_case(void)
+{
+   unsigned i;
+   clocked_mic.wait_readable = empty_probe;
+   clocked_mic.bounded_device_read = true;
+   if (mic_up(32))
+   {
+      for (i = 0; i < 1000 && retro_atomic_load_acquire_size(&cnt_waits) < 2; i++)
+         usleep(1000);
+      if (retro_atomic_load_acquire_size(&cnt_waits) != 2)
+      {
+         printf("FAIL mic demand during an empty probe\n");
+         failures++;
+      }
+      mic_down();
+   }
+   else
+      failures++;
+   clocked_mic.wait_readable = mdev_wait_readable;
+   clocked_mic.bounded_device_read = false;
+}
+
 /* A menu round trip - microphone_driver_stop(), then _start() - must
  * leave the microphone as the core set it. start() used to turn on one
  * the core had off (melonds-ds#252). */
@@ -1524,6 +1555,7 @@ int main(int argc, char **argv)
 
    free(lat_us);
    teardown_case();
+   empty_probe_case();
    resume_case();
    away_case();
    resampler_choice_case();

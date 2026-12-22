@@ -19173,6 +19173,7 @@ static void microphone_driver_capture_thread(void *data)
       size_t slice = AUDIO_CHUNK_SIZE_NONBLOCKING;
       unsigned sample_size;
       size_t room;
+      int demand_key = 0;
 
       if (     !mic_st->driver
             || !microphone->outgoing_init)
@@ -19199,6 +19200,11 @@ static void microphone_driver_capture_thread(void *data)
                   key, 20000);
          continue;
       }
+
+      /* Register before probing the device. A core read may request
+       * more samples while the probe or the transfer is in progress. */
+      if (mic_st->driver->bounded_device_read)
+         demand_key = retro_eventcount_prepare_wait(&microphone->capture_park);
 
       /* What the device has now, which can be less than was asked for:
        * a driver returns short whenever its bounded wait expires with
@@ -19227,13 +19233,14 @@ static void microphone_driver_capture_thread(void *data)
       {
          /* No samples. The next core read asks for another transfer;
           * teardown also wakes us. No timer paces an idle device. */
-         int key = retro_eventcount_prepare_wait(&microphone->capture_park);
          if (retro_atomic_load_acquire_int(&microphone->capture_running))
-            retro_eventcount_commit_wait(&microphone->capture_park, key);
+            retro_eventcount_commit_wait(&microphone->capture_park, demand_key);
          else
             retro_eventcount_cancel_wait(&microphone->capture_park);
          continue;
       }
+      if (mic_st->driver->bounded_device_read)
+         retro_eventcount_cancel_wait(&microphone->capture_park);
       retro_eventcount_notify(&microphone->capture_park);
    }
 }
