@@ -6775,6 +6775,7 @@ typedef struct
    bool                      settings_page;
    size_t                    group_begin;
    size_t                    group_end;
+   rarch_setting_t          *dropdown_setting;
 } xmb_draw_ctx_t;
 
 /* Keep the fade buffers and line tickers off the stack for unselected rows. */
@@ -6927,7 +6928,7 @@ static const char *xmb_content_entry_path(menu_entry_t *entry)
 }
 
 XMB_NOINLINE static int xmb_draw_item(
-      const xmb_draw_ctx_t *ctx,
+      xmb_draw_ctx_t *ctx,
       size_t i,
       size_t current)
 {
@@ -7188,12 +7189,12 @@ XMB_NOINLINE static int xmb_draw_item(
                         : entry->dropdown_value), NULL);
          }
          else
-            menu_dropdown_gpu(ctx->p_disp, ctx->userdata, video_dims, entry, left,
+            menu_dropdown_gpu_row(ctx->p_disp, ctx->userdata, video_dims, entry, left,
                (int)(xmb->margins_screen_top + node->y + xmb->margins_label_top
                   - xmb->font_size * 0.4f), w,
                FONT_COLOR_RGBA(video_info->menu.font_color_red,
                   video_info->menu.font_color_green, video_info->menu.font_color_blue,
-                  (uint8_t)(255 * MAX(0.0f, MIN(1.0f, opacity)))));
+                  (uint8_t)(255 * MAX(0.0f, MIN(1.0f, opacity)))), &ctx->dropdown_setting);
          if (current)
             theme_width = value_x - left;
          else
@@ -7874,6 +7875,7 @@ static void xmb_draw_items(
    ctx.video_info        = video_info;
    ctx.mymat             = mymat;
    ctx.xmb               = xmb;
+   ctx.dropdown_setting  = NULL;
    ctx.core_node         = NULL;
    ctx.list              = list;
    ctx.color             = color;
