@@ -2782,6 +2782,7 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
 
 #ifdef HAVE_MENU
 #include "../verbosity.h"
+#include <array/rbuf.h>
 #include <lists/dir_list.h>
 #include <streams/image_texture_file.h>
 
@@ -2940,7 +2941,8 @@ struct gfx_spread_animation
 struct gfx_spread_reader
 {
    struct rpdf *pdf;
-   struct string_list *files;
+   char *file_paths;
+   const char **files;
    unsigned count,start,width,height,first[2];
    double position;
    bool rgba;
@@ -3015,7 +3017,8 @@ void gfx_spread_close(struct gfx_spread_reader *r)
    if (!r) return;
    gfx_spread_clear_animations(r,0);
    gfx_spread_clear_animations(r,1);
-   if (r->files) dir_list_free(r->files);
+   free(r->files);
+   RBUF_FREE(r->file_paths);
    image_texture_free(&r->rows[0]);
    image_texture_free(&r->rows[1]);
    image_texture_free(&r->view);
@@ -3027,24 +3030,63 @@ static bool gfx_spread_scan_active(void *data)
    return !gfx_spread_cancelled(data);
 }
 
-static struct string_list *gfx_spread_list(const char *dir, bool hidden,
-      struct gfx_spread_load *load)
+static bool gfx_spread_add_file(void *ctx, const char *path, int type)
 {
-   const char *ext = "png|jpg|jpeg|bmp|tga|webp|dds|gif";
-   struct string_list *files;
+   struct gfx_spread_reader *r = (struct gfx_spread_reader*)ctx;
+   size_t start = RBUF_LEN(r->file_paths);
+   size_t bytes = strlen(path) + 1;
+   (void)type;
+   if (r->count == UINT_MAX || bytes > SIZE_MAX / 4 - start ||
+         RBUF_RESIZE(r->file_paths, start + bytes) != start + bytes)
+      return false;
+   memcpy(r->file_paths + start, path, bytes);
+   r->count++;
+   return true;
+}
+
+static int gfx_spread_compare_files(const void *a, const void *b)
+{
+   return dir_list_compare_paths(*(const char *const*)a, *(const char *const*)b, false);
+}
+
+static bool gfx_spread_list(struct gfx_spread_reader *r, const char *dir,
+      bool hidden, struct gfx_spread_load *load)
+{
    dir_list_iter_t *iter;
    int result;
-   if (!load)
-      return dir_list_new(dir, ext, false, hidden, false, false);
-   if (gfx_spread_cancelled(load) || !(files = string_list_new()))
-      return NULL;
-   iter = dir_list_iter_new(dir, ext, false, hidden, false, false, files);
-   result = dir_list_iter_step(iter, gfx_spread_scan_active, load);
+   unsigned i;
+   size_t prefix;
+   const char *path;
+   if (load && gfx_spread_cancelled(load))
+      return false;
+   iter = dir_list_iter_new_path_sink(dir, "png|jpg|jpeg|bmp|tga|webp|dds|gif",
+         false, hidden, false, gfx_spread_add_file, r);
+   if (!iter)
+      return false;
+   result = dir_list_iter_step(iter, load ? gfx_spread_scan_active : NULL, load);
    dir_list_iter_free(iter);
-   if (result > 0 && !gfx_spread_cancelled(load))
-      return files;
-   dir_list_free(files);
-   return NULL;
+   if (result <= 0 || !r->count || (load && gfx_spread_cancelled(load)))
+      return false;
+
+   /* Build the index after enumeration. Both pages of a spread can now
+    * borrow their paths at once, until the reader closes. */
+   r->files = (const char**)calloc(r->count, sizeof(*r->files));
+   if (!r->files)
+      return false;
+   /* Every path has the same directory prefix. Sort the names alone. */
+   prefix = strlen(dir);
+   if (prefix && dir[prefix - 1] != '/' && dir[prefix - 1] != '\\')
+      prefix++;
+   path = r->file_paths;
+   for (i = 0; i < r->count; i++)
+   {
+      r->files[i] = path + prefix;
+      path += strlen(path) + 1;
+   }
+   qsort(r->files, r->count, sizeof(*r->files), gfx_spread_compare_files);
+   for (i = 0; i < r->count; i++)
+      r->files[i] -= prefix;
+   return true;
 }
 
 static struct gfx_spread_reader *gfx_spread_open_internal(struct rpdf *pdf,
@@ -3060,14 +3102,14 @@ static struct gfx_spread_reader *gfx_spread_open_internal(struct rpdf *pdf,
       char dir[PATH_MAX_LENGTH];
       const char *name = path_basename(path);
       fill_pathname_basedir(dir,path,sizeof(dir));
-      r->files = gfx_spread_list(dir, hidden, load);
-      if (r->files)
+      if (!gfx_spread_list(r, dir, hidden, load))
       {
-         dir_list_sort(r->files,false);
-         r->count=r->files->size;
-         for (page=0;page<r->count;page++)
-            if (string_is_equal(name,path_basename(r->files->elems[page].data))) break;
+         gfx_spread_close(r);
+         return NULL;
       }
+      for (page = 0; page < r->count; page++)
+         if (string_is_equal(name, path_basename(r->files[page])))
+            break;
    }
    if (page>=r->count) { gfx_spread_close(r); return NULL; }
    r->start=page%2;
@@ -3089,8 +3131,8 @@ static struct texture_image *gfx_spread_row(struct gfx_spread_reader *r,unsigned
    image.supports_rgba=r->rgba;
    if (r->first[slot]==first) return &r->rows[slot];
    if (!r->load) gfx_spread_load_init(&local);
-   if (!gfx_thumbnail_compose_view(&image,r->pdf,first,r->files ? r->files->elems[first].data : NULL,
-         r->files && first+1<r->count ? r->files->elems[first+1].data : NULL,true,&split,r->files ? sessions : NULL,r->load ? r->load : &local))
+   if (!gfx_thumbnail_compose_view(&image,r->pdf,first,r->files ? r->files[first] : NULL,
+         r->files && first+1<r->count ? r->files[first+1] : NULL,true,&split,r->files ? sessions : NULL,r->load ? r->load : &local))
    { image_texture_free(&image); return NULL; }
    if (!split) gfx_anim_preview_close(sessions[1]);
    gfx_spread_clear_animations(r,slot);
