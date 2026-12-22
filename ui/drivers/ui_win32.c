@@ -46,6 +46,7 @@
 #include <retro_inline.h>
 #include <retro_miscellaneous.h>
 #include <file/file_path.h>
+#include <lists/string_list.h>
 #include <encodings/utf.h>
 #include <string/stdstring.h>
 #include <compat/strl.h>

@@ -21,7 +21,6 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <retro_miscellaneous.h>
-#include <lists/string_list.h>
 /* task_image_detach_video_stream takes enum image_type_enum: the enum
  * must be a complete type here or a TU that includes this header first
  * (griffin concatenates via runloop.h) declares it with prototype

@@ -31,6 +31,7 @@
 #include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
 #include <compat/apple_compat.h>
+#include <lists/string_list.h>
 #include <string/stdstring.h>
 #include <defines/cocoa_defines.h>
 

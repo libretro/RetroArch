@@ -24,7 +24,6 @@
 #include <boolean.h>
 
 #include <string/stdstring.h>
-#include <lists/string_list.h>
 #include <file/file_path.h>
 #include <retro_dirent.h>
 #include <net/net_http.h>

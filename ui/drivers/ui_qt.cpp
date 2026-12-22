@@ -67,6 +67,7 @@ extern "C" {
 
 #include <file/file_path.h>
 #include <file/archive_file.h>
+#include <lists/string_list.h>
 #include <streams/file_stream.h>
 #include <retro_timers.h>
 #include <string/stdstring.h>
