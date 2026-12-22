@@ -1002,6 +1002,9 @@ static void rslc_layout_of(const struct rslc_type *t, bool std140,
             uint32_t fa, fs, fst;
             rslc_layout_of(t->fields[i].type, std140, &fa, &fs, &fst);
             off  = (off + fa - 1) / fa * fa;
+            /* a member at a stated offset, which the rest follow */
+            if (t->fields[i].offset_p1)
+               off = t->fields[i].offset_p1 - 1;
             off += fs;
             if (fa > maxa)
                maxa = fa;

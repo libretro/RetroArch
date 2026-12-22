@@ -358,6 +358,38 @@ static const char fs_shapes[] =
    "   col = a + b + e + f + vec4(u) + vec4(l, float(c.x), float(w + d.z));\n"
    "}\n";
 
+/* The same shapes as Direct3D has them: an integer texture is loaded,
+ * not sampled. */
+static const char fs_shapes_d3d[] =
+   "#version 450\n"
+   "layout(set = 1, binding = 0) uniform sampler1D s1;\n"
+   "layout(set = 1, binding = 1) uniform sampler3D s3;\n"
+   "layout(set = 1, binding = 2) uniform samplerCube sc;\n"
+   "layout(set = 1, binding = 3) uniform samplerCubeArray sca;\n"
+   "layout(set = 1, binding = 4) uniform usampler1D u1;\n"
+   "layout(set = 1, binding = 5) uniform sampler2DArray sa;\n"
+   "layout(location = 0) in vec4 uv;\n"
+   "layout(location = 0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   int  w  = textureSize(s1, 0) + textureQueryLevels(s1) + textureQueryLevels(sa);\n"
+   "   ivec3 d = textureSize(s3, 1) + textureSize(sca, 0);\n"
+   "   ivec2 c = textureSize(sc, 0);\n"
+   "   vec4 a  = texture(s1, uv.x) + texture(s1, uv.x, 0.5) + textureLod(s1, uv.x, 1.0)\n"
+   "           + textureOffset(s1, uv.x, 1) + textureLodOffset(s1, uv.x, 0.0, -1)\n"
+   "           + textureGrad(s1, uv.x, 0.1, 0.2) + texelFetch(s1, w - 1, 0);\n"
+   "   vec4 b  = texture(s3, uv.xyz) + textureLod(s3, uv.xyz, 2.0) + textureOffset(s3, uv.xyz, ivec3(1, 0, -1))\n"
+   "           + textureGrad(s3, uv.xyz, vec3(0.1), vec3(0.2)) + texelFetch(s3, d - 1, 0);\n"
+   "   vec4 e  = texture(sc, uv.xyz) + textureLod(sc, uv.xyz, 1.0) + textureGather(sc, uv.xyz, 2)\n"
+   "           + texture(sca, uv) + textureLod(sca, uv, 0.5) + textureGather(sca, uv)\n"
+   "           + textureGrad(sca, uv, vec3(0.1), vec3(0.2));\n"
+   "   vec4 f  = textureOffset(sa, uv.xyz, ivec2(1, 1)) + textureLodOffset(sa, uv.xyz, 1.0, ivec2(-1, 0))\n"
+   "           + textureGrad(sa, uv.xyz, vec2(0.1), vec2(0.2)) + textureGather(sa, uv.xyz, 1);\n"
+   "   vec2 l  = textureQueryLod(s1, uv.x) + textureQueryLod(s3, uv.xyz) + textureQueryLod(sa, uv.xy);\n"
+   "   uvec4 u = texelFetch(u1, 1, 0) + texelFetch(u1, 0, 0);\n"
+   "   col = a + b + e + f + vec4(u) + vec4(l, float(c.x), float(w + d.z));\n"
+   "}\n";
+
 static const char fs_shadow[] =
    "#version 450\n"
    "layout(set = 1, binding = 0) uniform sampler1DShadow h1;\n"
@@ -820,6 +852,13 @@ static const char fs_old_version[] =
    "void main() { col = vec4(1.0); }\n";
 
 static enum rslc_stage cur_stage = RSLC_STAGE_FRAGMENT;
+
+/* A little-endian word at any byte offset. */
+static uint32_t le32(const uint8_t *p)
+{
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16)
+      | ((uint32_t)p[3] << 24);
+}
 
 static bool compile(const char *src, enum rslc_dst dst, unsigned version,
       struct rslc_opts *opts, struct rslc_result *res, char *err, size_t err_cap)
@@ -1503,6 +1542,7 @@ int main(int argc, char **argv)
           * multisampled texture read a sample at a time, a block member
           * at its stated offset and the stencil reference */
          { "shapes", fs_shapes, RSLC_STAGE_FRAGMENT, 0 },
+         { "shapes_d3d", fs_shapes_d3d, RSLC_STAGE_FRAGMENT, 0 },
          { "shadow_dx", fs_shadow_dx, RSLC_STAGE_FRAGMENT, 0 },
          { "fs_resolve_ms", fs_resolve_ms, RSLC_STAGE_FRAGMENT, 0 },
          { "member_offset", fs_member_offset, RSLC_STAGE_FRAGMENT, 0 },
@@ -1610,17 +1650,20 @@ int main(int argc, char **argv)
          {
             memset(&r, 0, sizeof(r));
             /* all of them but what writes to a buffer or an image,
-             * which it says it has not got yet */
+             * which it says it has not got yet, and an integer texture
+             * sampled through a sampler, which Direct3D does not do */
             CHECK(compile(dx[i].src, RSLC_DST_DXIL, 60, &o, &r, err, sizeof(err))
-                  || strstr(err, "written to is not there yet"));
-            if (err[0] && !strstr(err, "written to is not there yet"))
+                  || strstr(err, "written to is not there yet")
+                  || (dx[i].src == fs_shapes && strstr(err, "texture of integers")));
+            if (err[0] && !strstr(err, "written to is not there yet")
+                  && !strstr(err, "texture of integers"))
                fprintf(stderr, "%s dxil: %s\n", dx[i].name, err);
             if (r.blob)
             {
                static const char *const tags[5] = { "SFI0", "ISG1", "OSG1", "PSV0", "DXIL" };
                const uint8_t *b = (const uint8_t*)r.spirv;
                uint32_t total = r.spirv[6], k, at;
-               CHECK(!memcmp(b, "DXBC", 4) && r.spirv[5] == 1 && total == r.spirv_len * 4);
+               CHECK(!memcmp(b, "DXBC", 4) && r.spirv[5] == 1 && (total + 3) / 4 == r.spirv_len);
                CHECK(r.spirv[7] == 5);
                for (k = 0; k < 5 && r.spirv[7] == 5; k++)
                   CHECK(r.spirv[8 + k] + 8 <= total && !memcmp(b + r.spirv[8 + k], tags[k], 4));
@@ -1628,12 +1671,13 @@ int main(int argc, char **argv)
                {
                   /* the program: its stage and model, its length, the
                    * bitcode where it says, of the length it says */
-                  at = r.spirv[12] / 4 + 2;
-                  CHECK(r.spirv[at] == ((dx[i].prog << 16) | 0x60u));
-                  CHECK(r.spirv[at + 1] * 4 == r.spirv[at - 1]);
-                  CHECK(r.spirv[at + 2] == 0x4C495844u && r.spirv[at + 3] == 0x100);
-                  CHECK(r.spirv[at + 4] == 16 && r.spirv[at + 5] + 24 == r.spirv[at - 1]);
-                  CHECK(r.spirv[at + 6] == 0xDEC04342u);
+                  /* the parts are not padded: read at byte offsets */
+                  at = r.spirv[12] + 8;
+                  CHECK(le32(b + at) == ((dx[i].prog << 16) | 0x60u));
+                  CHECK(le32(b + at + 4) * 4 == le32(b + at - 4));
+                  CHECK(le32(b + at + 8) == 0x4C495844u && le32(b + at + 12) == 0x100);
+                  CHECK(le32(b + at + 16) == 16 && le32(b + at + 20) + 24 == le32(b + at - 4));
+                  CHECK(le32(b + at + 24) == 0xDEC04342u);
                }
                rslc_result_free(&r, &o);
             }

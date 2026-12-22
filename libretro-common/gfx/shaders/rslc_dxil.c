@@ -1482,6 +1482,25 @@ static unsigned dl_semantic_kind(const char *name)
    return 0;
 }
 
+/* The system value a signature part names for a semantic kind. */
+static uint32_t dl_kind_sysval(unsigned kind)
+{
+   static const uint8_t sv[21] = {
+      0, 6, 8, 1, 4, 5, 2, 3, 0, 0, 7, 0, 10, 9, 66, 70, 64, 65, 68, 67, 69
+   };
+   return kind < 21 ? sv[kind] : 0;
+}
+
+/* Whether an element of this kind takes no register of the signature. */
+static bool dl_not_packed(unsigned stage, bool input, unsigned kind)
+{
+   if (stage != 0)
+      return false;
+   if (input)
+      return kind == 12 || kind == 14 || kind == 15;
+   return kind == 14 || (kind >= 17 && kind <= 20);
+}
+
 /* --- operands --- */
 
 static uint32_t dl_unary_f(struct dl_cv *v, unsigned code, uint32_t x)
@@ -1824,6 +1843,12 @@ static void dl_sample(struct dl_cv *v, unsigned op, const struct dl_opnd *o, con
 
    if (!t || !s)
       return;
+   if (t->ret)
+   {
+      /* Direct3D filters only what reads as float */
+      dl_fail(d, "a texture of integers sampled through a sampler");
+      return;
+   }
    switch (op)
    {
       case 69: code = 60; name = "dx.op.sample.f32"; break;
@@ -1939,10 +1964,18 @@ static void dl_dimensions(struct dl_cv *v, unsigned op, uint32_t tok, const stru
    ret = dl_call(d, "dx.op.getDimensions", d->t_dims, &a, 3);
    for (i = 0; i < 4; i++)
    {
+      /* the components a shape has, as the bytecode's dimension codes
+       * number them; the others read 0 */
+      static const uint8_t has[12] = { 0, 1, 9, 11, 11, 15, 11, 11, 15, 15, 15, 1 };
       unsigned f;
       if (!((o[0].mask >> i) & 1))
          continue;
-      f    = dl_src_comp(to, i);
+      f = dl_src_comp(to, i);
+      if (!(((t->dim < 12 ? has[t->dim] : 15u) >> f) & 1))
+      {
+         x[i] = how != 2 ? dl_cf(d, 0) : dl_ci(d, 0);
+         continue;
+      }
       x[i] = dl_extract(d, ret, f);
       if (how != 2)
       {
@@ -2819,7 +2852,7 @@ static uint32_t dl_md_sig(struct dl_cv *v, const struct dl_sig *sig, unsigned n,
       unsigned cols = 0, start = 0, c;
       unsigned interp;
       uint32_t f[11], idx;
-      bool nowhere = e->reg == 0xFFFFFFFFu;
+      bool nowhere = e->reg == 0xFFFFFFFFu || dl_not_packed(v->stage, input, kind);
 
       for (c = 0; c < 4; c++)
          if ((e->mask >> c) & 1)
@@ -2829,7 +2862,12 @@ static uint32_t dl_md_sig(struct dl_cv *v, const struct dl_sig *sig, unsigned n,
             cols++;
          }
       if (input)
+      {
          interp = v->stage == 0 ? e->interp : 0;
+         /* a value the bytecode declares with no mode of its own */
+         if (v->stage == 0 && !interp)
+            interp = kind == 3 ? 4 : 1;
+      }
       else if (v->stage == 0)
          interp = 0;
       else
@@ -2975,37 +3013,54 @@ static void dl_out32(struct dl_mod *d, struct rslc_pbuf *pb, uint32_t x)
 }
 
 /* ISG1 / OSG1: the signature as the runtime links stages by. */
-static void dl_sig_part(struct dl_cv *v, struct rslc_pbuf *pb, const struct dl_sig *sig, unsigned n)
+static void dl_sig_part(struct dl_cv *v, struct rslc_pbuf *pb, const struct dl_sig *sig, unsigned n,
+      bool input)
 {
    struct dl_mod *d = &v->d;
-   uint32_t names = 8 + 32 * n;
-   unsigned i;
+   uint32_t names = 8 + 32 * n, at[DL_MAX_SIG];
+   unsigned kinds[DL_MAX_SIG];
+   unsigned i, j;
 
+   /* a system value's name is stored once, any other name each time */
+   for (i = 0; i < n; i++)
+   {
+      kinds[i] = dl_semantic_kind(sig[i].name);
+      for (j = 0; kinds[i] && j < i && kinds[j] != kinds[i]; j++) { }
+      if (kinds[i] && j < i)
+         at[i] = at[j];
+      else
+      {
+         at[i]  = names;
+         names += (uint32_t)strlen(sig[i].name) + 1;
+      }
+   }
    dl_out32(d, pb, n);
    dl_out32(d, pb, 8);
    for (i = 0; i < n; i++)
    {
+      unsigned kind = kinds[i];
+      bool unpacked = sig[i].reg == 0xFFFFFFFFu || dl_not_packed(v->stage, input, kind);
       uint8_t tail[4];
       dl_out32(d, pb, 0);
-      dl_out32(d, pb, names);
+      dl_out32(d, pb, at[i]);
       dl_out32(d, pb, sig[i].index);
-      dl_out32(d, pb, sig[i].sysval);
+      dl_out32(d, pb, dl_kind_sysval(kind));
       dl_out32(d, pb, sig[i].comptype);
-      dl_out32(d, pb, sig[i].reg);
-      tail[0] = sig[i].mask;
-      tail[1] = sig[i].rw;
+      dl_out32(d, pb, unpacked ? 0xFFFFFFFFu : sig[i].reg);
+      tail[0] = unpacked ? (uint8_t)1 : sig[i].mask;
+      /* validator 1.0's: an output is never written outside its mask */
+      tail[1] = (uint8_t)(input ? 0 : ~tail[0]);
       tail[2] = tail[3] = 0;
       dl_put(d, pb, tail, 4);
       dl_out32(d, pb, 0);
-      names += (uint32_t)strlen(sig[i].name) + 1;
    }
    for (i = 0; i < n; i++)
-      dl_put(d, pb, sig[i].name, strlen(sig[i].name) + 1);
-   while (pb->len & 3)
-   {
-      uint8_t z = 0;
-      dl_put(d, pb, &z, 1);
-   }
+      if (i == 0 || at[i] > at[i - 1])
+      {
+         for (j = 0; j < i && at[j] != at[i]; j++) { }
+         if (j == i)
+            dl_put(d, pb, sig[i].name, strlen(sig[i].name) + 1);
+      }
 }
 
 /* PSV0: what a pipeline is checked against. */
@@ -3017,7 +3072,14 @@ static void dl_psv_part(struct dl_cv *v, struct rslc_pbuf *pb)
 
    memset(info, 0, sizeof(info));
    if (v->stage == 0)
+   {
       info[0] = v->writes_depth ? 1 : 0;
+      /* run per sample: the sample's index, or a value taken at it */
+      for (i = 0; i < v->nisig; i++)
+         if (dl_semantic_kind(v->isig[i].name) == 12
+               || v->isig[i].interp == 6 || v->isig[i].interp == 7)
+            info[1] = 1;
+   }
    else
    {
       for (i = 0; i < v->nosig; i++)
@@ -3257,8 +3319,8 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
    /* the container's parts */
    dl_out32(d, &part[0], v->writes_stencil ? 0x200u : 0);   /* the features asked of the device */
    dl_out32(d, &part[0], 0);
-   dl_sig_part(v, &part[1], v->isig, v->nisig);
-   dl_sig_part(v, &part[2], v->osig, v->nosig);
+   dl_sig_part(v, &part[1], v->isig, v->nisig, true);
+   dl_sig_part(v, &part[2], v->osig, v->nosig, false);
    dl_psv_part(v, &part[3]);
    dl_out32(d, &part[4], (v->stage << 16) | (6u << 4));
    dl_out32(d, &part[4], (uint32_t)((24 + d->out.len) / 4));
@@ -3289,6 +3351,13 @@ bool rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len, st
          dl_part(d, out, tags[i], &part[i]);
       if (!d->failed)
          rslc_dx_checksum(out->data + start, total);
+      /* the parts are not padded, so the container is a byte count of
+       * its own; the words it is handed back in are padded after it */
+      while ((out->len - start) & 3)
+      {
+         uint8_t z = 0;
+         dl_put(d, out, &z, 1);
+      }
    }
 
 done:

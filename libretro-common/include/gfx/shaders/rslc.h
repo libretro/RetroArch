@@ -108,7 +108,9 @@ enum rslc_dst
                             6.0, for Direct3D 12) of the stage the
                             bytecode of shader model 5.0 is: the same
                             registers and signatures.  Vertex and
-                            fragment stages.  In spirv / spirv_len */
+                            fragment stages.  In spirv / spirv_len;
+                            the container's own byte count, spirv[6],
+                            is the length to hand Direct3D */
 };
 
 /* Scalar base of a reflected member or I/O slot. */
