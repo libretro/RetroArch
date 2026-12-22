@@ -668,7 +668,7 @@ static config_file_t *input_autoconfigure_index_try(
    int best_file             = -1;
    size_t name_len;
    unsigned best_affinity    = 0;
-   unsigned fi;
+   struct config_entry_list *entry;
 
    fill_pathname_join_special(path, dir,
          AUTOCONFIG_INDEX_NAME, path_size);
@@ -743,65 +743,61 @@ static config_file_t *input_autoconfigure_index_try(
       }
    }
 
-   /* Rank every recorded tuple with the real affinity function */
+   /* Walk the recorded identities directly. Many profiles have only
+    * a primary identity, and alternate slots need not be contiguous. */
    name_len = strlen(autoconfig_handle->device_info.name);
-   for (fi = 0; fi < (unsigned)file_count; fi++)
+   for (entry = index_conf->entries; entry; entry = entry->next)
    {
-      int i;
-      char index_key[32];
-      int key_len = snprintf(index_key, sizeof(index_key), "i%u_0", fi);
+      const char *key = entry->key;
+      const char *p;
+      const char *tab;
+      const char *config_phys;
+      char *end;
+      char *endp;
+      unsigned long fi;
+      unsigned config_vid, config_pid, a;
+      size_t device_len;
 
-      if (key_len <= 0 || (size_t)key_len >= sizeof(index_key))
+      /* Accept exactly the writer's i<file>_<slot> spelling. */
+      if (!key || key[0] != 'i' || key[1] < '0' || key[1] > '9'
+            || (key[1] == '0' && key[2] != '_') || !entry->value)
+         continue;
+      fi = strtoul(key + 1, &end, 10);
+      if (fi >= (unsigned)file_count || end[0] != '_'
+            || end[1] < '0' || end[1] > '9' || end[2])
+         continue;
+
+      /* vid \t pid \t device \t phys */
+      p          = entry->value;
+      config_vid = (unsigned)strtoul(p, &endp, 10);
+      if (*endp != '\t')
+         continue;
+      p          = endp + 1;
+      config_pid = (unsigned)strtoul(p, &endp, 10);
+      if (*endp != '\t')
+         continue;
+      p          = endp + 1;
+      if (!(tab = strchr(p, '\t')))
+         continue;
+      device_len = (size_t)(tab - p);
+      /* Preserve the old name limit while borrowing the index field. */
+      if (device_len >= NAME_MAX_LENGTH)
+         device_len = NAME_MAX_LENGTH - 1;
+      config_phys = tab + 1;
+
+      a = input_autoconfigure_tuple_affinity(autoconfig_handle,
+            (uint16_t)config_vid, (uint16_t)config_pid,
+            name_len && device_len == name_len &&
+            !memcmp(p, autoconfig_handle->device_info.name, name_len),
+            config_phys, end[1] - '0');
+      /* The old numbered walk preferred the lowest file on a tie.
+       * For duplicate keys, only the config reader's winner counts. */
+      if (a && (a > best_affinity ||
+               (a == best_affinity && (int)fi < best_file))
+            && config_get_entry_len(index_conf, key, (size_t)(end - key) + 2) == entry)
       {
-         config_file_free(index_conf);
-         return NULL;
-      }
-
-      /* Only the last digit changes across a profile's ten slots. */
-      for (i = 0; i < 10; i++)
-      {
-         struct config_entry_list *entry;
-         const char *p;
-         const char *tab;
-         char *endp;
-         unsigned config_vid, config_pid, a;
-         const char *config_phys;
-         size_t device_len;
-
-         index_key[key_len - 1] = (char)('0' + i);
-         if (     !(entry = config_get_entry_len(index_conf, index_key,
-                        (size_t)key_len))
-               || !entry->value)
-            continue;
-
-         /* vid \t pid \t device \t phys */
-         p          = entry->value;
-         config_vid = (unsigned)strtoul(p, &endp, 10);
-         if (*endp != '\t')
-            continue;
-         p          = endp + 1;
-         config_pid = (unsigned)strtoul(p, &endp, 10);
-         if (*endp != '\t')
-            continue;
-         p          = endp + 1;
-         if (!(tab = strchr(p, '\t')))
-            continue;
-         device_len = (size_t)(tab - p);
-         /* Preserve the old name limit while borrowing the index field. */
-         if (device_len >= NAME_MAX_LENGTH)
-            device_len = NAME_MAX_LENGTH - 1;
-         config_phys = tab + 1;
-
-         a = input_autoconfigure_tuple_affinity(autoconfig_handle,
-               (uint16_t)config_vid, (uint16_t)config_pid,
-               name_len && device_len == name_len &&
-               !memcmp(p, autoconfig_handle->device_info.name, name_len),
-               config_phys, i);
-         if (a > best_affinity)
-         {
-            best_affinity = a;
-            best_file     = (int)fi;
-         }
+         best_affinity = a;
+         best_file     = (int)fi;
       }
    }
 
