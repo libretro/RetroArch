@@ -176,6 +176,39 @@ static INLINE void asio_store_u64(uint8_t *p, uint64_t v, bool big_endian)
    }
 }
 
+/* ASIO's narrow integers in a 32-bit container are right aligned.
+ * MSB and LSB variants carry the same sample in opposite byte order. */
+static INLINE float asio_capture_sample(const unsigned char *src, ASIOSampleType type, size_t width)
+{
+   bool big = type < ASIOSTInt16LSB;
+   unsigned format = (unsigned)type & 15;
+   uint64_t word = 0;
+   size_t i;
+   for (i = 0; i < width; i++)
+      word = (word << 8) | src[big ? i : width - 1 - i];
+   if (format == ASIOSTFloat64MSB)
+   {
+      double f;
+      memcpy(&f, &word, sizeof(f));
+      return (float)f;
+   }
+   if (format == ASIOSTFloat32MSB)
+   {
+      uint32_t bits = (uint32_t)word;
+      float f;
+      memcpy(&f, &bits, sizeof(f));
+      return f;
+   }
+   {
+      static const unsigned narrow_bits[] = {16, 18, 20, 24};
+      unsigned bits = format >= ASIOSTInt32MSB16 ?
+            narrow_bits[format - ASIOSTInt32MSB16] : (unsigned)width * 8;
+      uint32_t sign = (uint32_t)1 << (bits - 1);
+      uint32_t value = (uint32_t)word & (sign | (sign - 1));
+      return (float)((int64_t)(value ^ sign) - sign) / (float)sign;
+   }
+}
+
 /* Frames over which audio is faded to silence when it runs out mid
  * period, and up from silence when it returns: a step at either edge
  * is a click. Under a millisecond at 48 kHz, so an underrun is not

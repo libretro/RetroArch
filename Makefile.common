@@ -732,6 +732,9 @@ ifeq ($(HAVE_STDIN_CMD), 1)
 endif
 
 ifeq ($(HAVE_EMSCRIPTEN), 1)
+   ifeq ($(HAVE_MICROPHONE), 1)
+      OBJ += audio/drivers/web_microphone.o
+   endif
    OBJ += frontend/drivers/platform_emscripten.o \
           input/drivers/rwebinput_input.o \
           input/drivers_joypad/rwebpad_joypad.o \

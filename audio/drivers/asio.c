@@ -744,7 +744,13 @@ typedef struct ra_asio
     * buffer switch notifies only once it is there, so a writer waiting
     * for a pass is not woken at every period to find too little. */
    retro_atomic_size_t park_want;
-   ASIOBufferInfo     buf_info[8];  /* one per output channel played */
+#ifdef HAVE_MICROPHONE
+   ASIOSampleType     capture_type;
+   long               capture_channel;
+   ASIOBufferInfo     buf_info[9];  /* outputs followed by the mono input */
+#else
+   ASIOBufferInfo     buf_info[8];
+#endif
    unsigned           channels;     /* how many of them: the layout's */
    uint32_t           layout;       /* the frontend's mask across them */
    /* Deinterleave scratch, owned by the consumer (ASIO callback).
@@ -1019,6 +1025,66 @@ static void asio_deinterleave_to_buffers(ra_asio_t *ad,
  *  ASIO callbacks
  * ═══════════════════════════════════════════════════════════════════ */
 
+#ifdef HAVE_MICROPHONE
+#include "../common/mic_blocks.h"
+static mic_blocks_t asio_mic_queue;
+static retro_atomic_int_t asio_mic_rate;
+
+static long asio_mic_channel(const char *device)
+{
+   char *end;
+   long channel;
+   if (!device || !*device || !strcmp(device, "default"))
+      return 0;
+   channel = strtol(device, &end, 10);
+   return end == device || *end || channel < 0 ? -1 : channel;
+}
+
+static long asio_configured_mic_channel(void)
+{
+   settings_t *settings = config_get_ptr();
+   return !settings->bools.microphone_enable || strcmp(settings->arrays.microphone_driver, "asio") ? -1 :
+         asio_mic_channel(settings->arrays.microphone_device);
+}
+
+/* The driver reuses this input half on the next buffer switch. Convert
+ * directly into the slot the microphone reader will borrow. */
+static void asio_mic_publish(ra_asio_t *ad, long index)
+{
+   mic_blocks_t *q = &asio_mic_queue;
+   int take = retro_atomic_load_acquire_int(&q->take);
+   const unsigned char *src;
+   size_t width;
+   long remaining = ad->buffer_frames;
+   if (!(take & 1) || ad->capture_type < 0 ||
+         (unsigned)retro_atomic_load_acquire_int(&asio_mic_rate) != ad->sample_rate)
+      return;
+   src = (const unsigned char*)ad->buf_info[ad->channels].buffers[index];
+   if (!src)
+      return;
+   width = asio_bytes_per_sample(ad->capture_type);
+   while (remaining > 0)
+   {
+      int head = retro_atomic_load_relaxed_int(&q->head);
+      int next = (head + 1) % MIC_BLOCK_COUNT;
+      int i, n = (int)MIN(remaining, MIC_BLOCK_FRAMES);
+      mic_block_t *b = &q->block[head];
+      if (next == retro_atomic_load_acquire_int(&q->tail))
+         return;
+      if (ad->capture_type == ASIOSTFloat32LSB)
+         memcpy(b->data, src, n * sizeof(float));
+      else
+         for (i = 0; i < n; i++)
+            b->data[i] = asio_capture_sample(src + i * width, ad->capture_type, width);
+      b->take = take;
+      b->frames = n;
+      retro_atomic_store_release_int(&q->head, next);
+      remaining -= n;
+      src += n * width;
+   }
+}
+#endif
+
 static void asio_cb_buffer_switch(long index,
       ASIOBool direct_process)
 {
@@ -1026,6 +1092,10 @@ static void asio_cb_buffer_switch(long index,
 
    retro_atomic_fetch_add_int(&g_asio_in_callback, 1);
    ad = g_asio;
+#ifdef HAVE_MICROPHONE
+   if (ad && !retro_atomic_load_acquire_int(&ad->shutdown))
+      asio_mic_publish(ad, index);
+#endif
 
    if (     !ad || !ad->ring_initialized || !ad->scratch
          || retro_atomic_load_acquire_int(&ad->is_paused)
@@ -1557,7 +1627,30 @@ static bool asio_create_buffers(ra_asio_t *ad, unsigned latency)
       return false;
    }
 
-   if (ASIO_CALL_CREATE_BUFFERS(ad->iasio,
+#ifdef HAVE_MICROPHONE
+   ad->capture_type = -1;
+   ad->capture_channel = asio_configured_mic_channel();
+   if (ad->capture_channel >= 0)
+   {
+      ASIOChannelInfo input;
+      memset(&input, 0, sizeof(input));
+      input.isInput = ASIOTrue;
+      input.channel = ad->capture_channel;
+      if (ASIO_CALL_GET_CHANNEL_INFO(ad->iasio, &input) == ASE_OK &&
+            asio_convert_known(input.type))
+      {
+         ad->buf_info[ad->channels].isInput = ASIOTrue;
+         ad->buf_info[ad->channels].channelNum = input.channel;
+         if (ASIO_CALL_CREATE_BUFFERS(ad->iasio, ad->buf_info, (long)ad->channels + 1,
+                  ad->buffer_frames, &g_asio_callbacks) == ASE_OK)
+            ad->capture_type = input.type;
+      }
+   }
+   if (ad->capture_type < 0 &&
+#else
+   if (
+#endif
+         ASIO_CALL_CREATE_BUFFERS(ad->iasio,
             ad->buf_info, (long)ad->channels, ad->buffer_frames,
             &g_asio_callbacks) != ASE_OK)
    {
@@ -1701,6 +1794,9 @@ static void *ra_asio_init(const char *device, unsigned rate,
        * place of ending audio for the session. */
       if (     retro_atomic_load_acquire_int(&ad->rebuild_pending)
             || rate_moved
+#ifdef HAVE_MICROPHONE
+            || ad->capture_channel != asio_configured_mic_channel()
+#endif
             || (long)config_get_ptr()->uints.audio_asio_output_channel != ad->out_left)
       {
          RARCH_LOG("[ASIO] Rebuilding buffers: %s.\n",
@@ -2437,3 +2533,33 @@ unsigned audio_asio_output_channel_count(void)
 }
 
 #endif /* HAVE_ASIO */
+
+#ifdef HAVE_MICROPHONE
+static void *asio_mic_init(void) { return &microphone_asio; }
+static void asio_mic_free(void *ctx) {}
+
+static void *asio_mic_open(void *ctx, const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   if (!ctx || !new_rate || !g_asio || g_asio->capture_type < 0 ||
+         asio_mic_channel(device) != g_asio->capture_channel)
+      return NULL;
+   *new_rate = g_asio->sample_rate;
+   retro_atomic_store_release_int(&asio_mic_rate, (int)*new_rate);
+   return &asio_mic_queue;
+}
+
+static bool asio_mic_alive(const void *ctx, const void *handle)
+{
+   return handle && (retro_atomic_load_acquire_int(&asio_mic_queue.take) & 1);
+}
+static bool asio_mic_start(void *ctx, void *m) { return mic_blocks_state(m, true); }
+static bool asio_mic_stop(void *ctx, void *m) { return mic_blocks_state(m, false); }
+static void asio_mic_close(void *ctx, void *m) { mic_blocks_state(m, false); }
+
+microphone_driver_t microphone_asio = {
+   asio_mic_init, asio_mic_free, mic_blocks_read, "asio", NULL, NULL,
+   asio_mic_open, asio_mic_close, asio_mic_alive, asio_mic_start, asio_mic_stop,
+   mic_blocks_float, NULL, NULL, mic_blocks_release, true, mic_blocks_borrow
+};
+#endif

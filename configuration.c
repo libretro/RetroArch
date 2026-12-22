@@ -235,6 +235,13 @@ enum microphone_driver_enum
    MICROPHONE_TINYALSA,
    MICROPHONE_AAUDIO,
    MICROPHONE_COREAUDIO,
+   MICROPHONE_OPENSL,
+   MICROPHONE_OSS,
+   MICROPHONE_AUDIOIO,
+   MICROPHONE_WAVEIN,
+   MICROPHONE_VITA,
+   MICROPHONE_SWITCH,
+   MICROPHONE_WEBAUDIO,
    MICROPHONE_NULL
 };
 
@@ -682,6 +689,20 @@ static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_
 static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_TINYALSA;
 #elif defined(HAVE_AAUDIO)
 static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_AAUDIO;
+#elif defined(HAVE_SL) && defined(ANDROID)
+static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_OPENSL;
+#elif defined(HAVE_OSS) || defined(HAVE_OSS_BSD)
+static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_OSS;
+#elif defined(HAVE_AUDIOIO)
+static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_AUDIOIO;
+#elif defined(HAVE_WAVEOUT)
+static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_WAVEIN;
+#elif defined(VITA)
+static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_VITA;
+#elif defined(SWITCH) && defined(HAVE_LIBNX)
+static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_SWITCH;
+#elif defined(__EMSCRIPTEN__)
+static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_WEBAUDIO;
 #else
 static const enum microphone_driver_enum MICROPHONE_DEFAULT_DRIVER = MICROPHONE_NULL;
 #endif
@@ -1556,6 +1577,20 @@ const char *config_get_default_microphone(void)
          return "alsa";
       case MICROPHONE_AAUDIO:
          return "aaudio";
+      case MICROPHONE_OPENSL:
+         return "opensl";
+      case MICROPHONE_OSS:
+         return "oss";
+      case MICROPHONE_AUDIOIO:
+         return "audioio";
+      case MICROPHONE_WAVEIN:
+         return "wavein";
+      case MICROPHONE_VITA:
+         return "vita";
+      case MICROPHONE_SWITCH:
+         return "switch";
+      case MICROPHONE_WEBAUDIO:
+         return "webaudio";
       case MICROPHONE_TINYALSA:
          return "tinyalsa";
       case MICROPHONE_OPENAL:

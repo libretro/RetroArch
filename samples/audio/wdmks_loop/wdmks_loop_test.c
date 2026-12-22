@@ -1644,6 +1644,16 @@ static void run_capture_position_wait(void)
             && out == loop[7] && ioctl_calls == calls + 1,
             "reading the buffered frame needs no second position query");
       capture_ring_write(&m.fifo, &loop[7], sizeof(out));
+      {
+         const int16_t *loan = (const int16_t*)wdmks_mic_borrow(&m, sizeof(out));
+         check(loan && *loan == loop[7] && m.fifo.used == sizeof(out),
+               "borrow preserves the queued frame");
+         check(!wdmks_mic_borrow(&m, 2 * sizeof(out)), "short FIFO declines loan");
+         if (loan)
+            wdmks_mic_release(&m, sizeof(out));
+         check(!m.fifo.used, "release consumes the borrowed frame");
+         capture_ring_write(&m.fifo, &loop[7], sizeof(out));
+      }
       position_error = ERROR_BUSY;
       check(wdmks_mic_wait_readable(&d, &m, 2 * sizeof(out)) == sizeof(out)
             && wdmks_mic_alive(&d, &m), "temporary position error keeps capture available");
@@ -1916,6 +1926,7 @@ static void run_capture_start_retry(void)
 static void run_capture_requeue_retry(bool restart)
 {
    wdmks_mic_t m = {0};
+   const int16_t *loan = NULL;
    int16_t samples[2] = {321, -456};
    int16_t captured[2] = {0};
    m.frame_bytes = m.out_bytes = m.packet_bytes = sizeof(int16_t);
@@ -1936,13 +1947,24 @@ static void run_capture_requeue_retry(bool restart)
    submission_error = ERROR_DEVICE_NOT_CONNECTED;
    completed_packet = &m.packets[1].overlapped;
    if (restart)
+   {
+      loan = (const int16_t*)wdmks_mic_borrow(&m, sizeof(int16_t));
+      check(loan && *loan == samples[0], "completed packet lent from FIFO");
       check(wdmks_mic_stop(NULL, &m) && wdmks_mic_start(NULL, &m),
             "paused stream restores the missing capture packet");
+   }
    check(wdmks_mic_packets_drain(&m) && m.fifo.used == sizeof(captured),
          "capture continues with the next older pending packet");
    if (m.fifo.used == sizeof(captured))
    {
-      capture_ring_read(&m.fifo, captured, sizeof(captured));
+      if (loan)
+      {
+         captured[0] = *loan;
+         wdmks_mic_release(&m, sizeof(int16_t));
+         capture_ring_read(&m.fifo, captured + 1, sizeof(int16_t));
+      }
+      else
+         capture_ring_read(&m.fifo, captured, sizeof(captured));
       check(!memcmp(captured, samples, sizeof(samples)), "capture retry preserves sample order");
    }
    completed_packet = NULL;

@@ -4487,21 +4487,19 @@ static size_t wdmks_mic_fold(wdmks_mic_t *m, const unsigned char *src,
 
    for (at = 0; at < frames; )
    {
-      union {
-         float f32[64];
-         int16_t s16[64];
-      } batch;
-      size_t count = frames - at;
+      size_t tail = m->fifo.size - m->fifo.first;
+      size_t pos  = m->fifo.used < tail ? m->fifo.first + m->fifo.used :
+            m->fifo.used - tail;
+      unsigned char *dst = m->fifo.buffer + pos;
+      size_t count = MIN(frames - at, (m->fifo.size - pos) / m->out_bytes);
       size_t i;
-      if (count > ARRAY_SIZE(batch.f32))
-         count = ARRAY_SIZE(batch.f32);
       if (m->pin_s32 && m->frame_bytes == sizeof(int32_t))
       {
          for (i = 0; i < count; i++, src += sizeof(int32_t))
          {
             int32_t sample;
             memcpy(&sample, src, sizeof(sample));
-            batch.f32[i] = (float)sample * (1.0f / 2147483648.0f);
+            ((float*)dst)[i] = (float)sample * (1.0f / 2147483648.0f);
          }
       }
       else if (m->pin_s32)
@@ -4510,7 +4508,7 @@ static size_t wdmks_mic_fold(wdmks_mic_t *m, const unsigned char *src,
          {
             int32_t pair[2];
             memcpy(pair, src, sizeof(pair));
-            batch.f32[i] = ((float)pair[0] + (float)pair[1]) * (0.5f / 2147483648.0f);
+            ((float*)dst)[i] = ((float)pair[0] + (float)pair[1]) * (0.5f / 2147483648.0f);
          }
       }
       else if (m->is_float)
@@ -4519,7 +4517,7 @@ static size_t wdmks_mic_fold(wdmks_mic_t *m, const unsigned char *src,
          {
             float pair[2];
             memcpy(pair, src, sizeof(pair));
-            batch.f32[i] = (pair[0] + pair[1]) * 0.5f;
+            ((float*)dst)[i] = (pair[0] + pair[1]) * 0.5f;
          }
       }
       else
@@ -4528,10 +4526,10 @@ static size_t wdmks_mic_fold(wdmks_mic_t *m, const unsigned char *src,
          {
             int16_t pair[2];
             memcpy(pair, src, sizeof(pair));
-            batch.s16[i] = (int16_t)(((int)pair[0] + (int)pair[1]) / 2);
+            ((int16_t*)dst)[i] = (int16_t)(((int)pair[0] + (int)pair[1]) / 2);
          }
       }
-      capture_ring_write(&m->fifo, &batch, count * m->out_bytes);
+      m->fifo.used += count * m->out_bytes;
       at += count;
    }
    return frames * m->frame_bytes;
@@ -4823,6 +4821,23 @@ static int wdmks_mic_read(void *driver_context, void *mic_context,
       wdmks_mic_wait(m);
    }
    return (int)done;
+}
+
+/* Only the capture reader drains the pin and advances this FIFO.
+ * Pausing the pin leaves queued samples intact. Its packet and WaveRT
+ * buffers can therefore be reused independently of a FIFO loan. */
+static const void *wdmks_mic_borrow(void *context, size_t len)
+{
+   wdmks_mic_t *m = (wdmks_mic_t*)context;
+   if (!m || !len || len > m->fifo.used || len > m->fifo.size - m->fifo.first)
+      return NULL;
+   return m->fifo.buffer + m->fifo.first;
+}
+
+static void wdmks_mic_release(void *context, size_t len)
+{
+   wdmks_mic_t *m = (wdmks_mic_t*)context;
+   capture_ring_consume(&m->fifo, len);
 }
 
 static bool wdmks_mic_start(void *driver_context, void *mic_context)
@@ -5119,5 +5134,7 @@ microphone_driver_t microphone_wdmks = {
    wdmks_mic_start,
    wdmks_mic_stop,
    wdmks_mic_use_float,
-   wdmks_mic_wait_readable
+   wdmks_mic_wait_readable,
+   wdmks_mic_borrow,
+   wdmks_mic_release
 };

@@ -566,3 +566,57 @@ audio_driver_t audio_oss = {
    NULL, /* underruns */
    oss_layout
 };
+
+#if defined(HAVE_MICROPHONE) && defined(SNDCTL_DSP_SETTRIGGER)
+#include "../common/fd_microphone.h"
+
+static unsigned oss_mic_configure(int fd, unsigned requested)
+{
+   int native = is_little_endian() ? AFMT_S16_LE : AFMT_S16_BE;
+   int format = native, channels = 1, rate = (int)requested;
+   if (ioctl(fd, SNDCTL_DSP_SETFMT, &format) < 0 || format != native ||
+         ioctl(fd, SNDCTL_DSP_CHANNELS, &channels) < 0 || channels != 1 ||
+         ioctl(fd, SNDCTL_DSP_SPEED, &rate) < 0 || rate <= 0)
+      return 0;
+   return (unsigned)rate;
+}
+
+static bool oss_mic_active(int fd, bool active)
+{
+   int trigger = active ? PCM_ENABLE_INPUT : 0;
+   if (!active && ioctl(fd, SNDCTL_DSP_RESET, NULL) < 0)
+      return false;
+   return ioctl(fd, SNDCTL_DSP_SETTRIGGER, &trigger) == 0;
+}
+#endif
+
+#ifdef HAVE_MICROPHONE
+#include "../microphone_driver.h"
+static void *oss_mic_init(void)
+{
+#ifdef SNDCTL_DSP_SETTRIGGER
+   return &microphone_oss;
+#else
+   return NULL;
+#endif
+}
+
+#ifdef SNDCTL_DSP_SETTRIGGER
+static void *oss_mic_open(void *ctx, const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   return fd_mic_open(device, DEFAULT_OSS_DEV, rate, new_rate,
+         oss_mic_configure, oss_mic_active);
+}
+#endif
+
+microphone_driver_t microphone_oss = {
+#ifdef SNDCTL_DSP_SETTRIGGER
+   oss_mic_init, fd_mic_free, fd_mic_read, "oss", NULL, NULL,
+   oss_mic_open, fd_mic_close, fd_mic_alive, fd_mic_start, fd_mic_stop,
+   NULL, NULL, NULL, NULL, true
+#else
+   oss_mic_init, NULL, NULL, "oss"
+#endif
+};
+#endif

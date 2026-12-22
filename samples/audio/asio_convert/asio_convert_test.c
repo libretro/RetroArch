@@ -243,6 +243,26 @@ int main(void)
       printf("   six channels: each in its own buffer, faded together\n");
    }
 
+   {
+      ASIOSampleType type;
+      for (type = ASIOSTInt16MSB; type <= ASIOSTInt32LSB24; type++)
+      {
+         float input[3] = { -0.5f, 0.0f, 0.25f };
+         uint8_t bytes[24];
+         void *buffers[1];
+         size_t width;
+         unsigned i;
+         if (!asio_convert_known(type))
+            continue;
+         width = asio_bytes_per_sample(type);
+         buffers[0] = bytes;
+         asio_convert_frames(type, input, 3, 3, 1, buffers, false);
+         for (i = 0; i < 3; i++)
+            CHECK(asio_capture_sample(bytes + width * i, type, width) == input[i],
+                  "capture type %ld changed sample %u", type, i);
+      }
+   }
+
    if (failures)
    {
       printf("%u failure(s)\n", failures);

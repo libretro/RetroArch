@@ -505,6 +505,9 @@ typedef struct microphone_driver
    /* read() queries the device or waits for a bounded interval and
     * accepts a short transfer directly into the caller's buffer. */
    bool bounded_device_read;
+   /* Same lifetime as borrow_read. A successful loan may shorten *len
+    * to the contiguous whole samples available in this device block. */
+   const void *(*borrow_read_some)(void *mic_context, size_t *len);
 } microphone_driver_t;
 
 typedef struct microphone_driver_state
@@ -706,6 +709,14 @@ extern microphone_driver_t microphone_pulse;
 extern microphone_driver_t microphone_jack;
 extern microphone_driver_t microphone_openal;
 extern microphone_driver_t microphone_tinyalsa;
+extern microphone_driver_t microphone_wavein;
+extern microphone_driver_t microphone_oss;
+extern microphone_driver_t microphone_audioio;
+extern microphone_driver_t microphone_asio;
+extern microphone_driver_t microphone_vita;
+extern microphone_driver_t microphone_switch;
+extern microphone_driver_t microphone_web;
+extern microphone_driver_t microphone_opensl;
 extern microphone_driver_t microphone_aaudio;
 
 /**

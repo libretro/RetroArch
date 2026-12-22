@@ -1052,6 +1052,13 @@ static const void *capture_borrow(void *ctx, size_t len)
    return len <= loan->bytes ? loan->data : NULL;
 }
 
+static const void *capture_borrow_some(void *ctx, size_t *len)
+{
+   struct capture_loan *loan = (struct capture_loan*)ctx;
+   *len = MIN(*len, loan->bytes);
+   return *len ? loan->data : NULL;
+}
+
 static void capture_release(void *ctx, size_t len)
 {
    struct capture_loan *loan = (struct capture_loan*)ctx;
@@ -1097,6 +1104,13 @@ static void capture_loan_case(void)
          || last_read_buf != scratch || loan.bytes != sizeof(float))
       failures++;
    mdev_float = false;
+   last_read_buf = NULL;
+   driver.borrow_read_some = capture_borrow_some;
+   samples[0] = 0.25f;
+   if (microphone_driver_flush(&st, &mic, 16, got) != 1
+         || last_read_buf || loan.bytes || got[0] != 8192)
+      failures++;
+   driver.borrow_read_some = NULL;
 
    mic.worker_sample_size = sizeof(int16_t);
    mic.actual_params.rate = 24000;

@@ -61,6 +61,7 @@ HAVE_NETPLAYDISCOVERY ?= 0
 
 # enables pthreads, requires special headers on the web server:
 # see https://web.dev/articles/coop-coep
+HAVE_MICROPHONE ?= 1
 HAVE_THREADS ?= 0
 
 # requires HAVE_THREADS
@@ -224,6 +225,10 @@ endif
 
 ifeq ($(FS_DEBUG), 1)
    LDFLAGS += -s FS_DEBUG=1
+endif
+
+ifeq ($(HAVE_MICROPHONE), 1)
+   LDFLAGS += --js-library os/emscripten/library_microphone.js
 endif
 
 ifeq ($(HAVE_RWEBAUDIO), 1)

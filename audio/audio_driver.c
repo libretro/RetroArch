@@ -342,8 +342,32 @@ microphone_driver_t *microphone_drivers[] = {
 #ifdef HAVE_AAUDIO
       &microphone_aaudio,
 #endif
+#if defined(HAVE_SL) && defined(ANDROID)
+      &microphone_opensl,
+#endif
 #if defined(HAVE_COREAUDIO)
       &microphone_coreaudio,
+#endif
+#if defined(HAVE_WAVEOUT)
+      &microphone_wavein,
+#endif
+#if defined(HAVE_OSS) || defined(HAVE_OSS_BSD)
+      &microphone_oss,
+#endif
+#if defined(HAVE_AUDIOIO)
+      &microphone_audioio,
+#endif
+#if defined(HAVE_ASIO)
+      &microphone_asio,
+#endif
+#if defined(VITA)
+      &microphone_vita,
+#endif
+#if defined(SWITCH) && defined(HAVE_LIBNX)
+      &microphone_switch,
+#endif
+#if defined(__EMSCRIPTEN__)
+      &microphone_web,
 #endif
       &microphone_null,
       NULL,
@@ -19090,15 +19114,19 @@ static size_t microphone_driver_flush(
    bytes_to_read = MIN(bytes_to_read, mic_st->input_frames_length);
    /* Keep a device queue loan local to this flush. A short or wrapped
     * batch uses read() so its wait policy and batch boundaries stand. */
-   if (bytes_to_read && mic_st->driver->borrow_read && mic_st->driver->release_read)
+   if (bytes_to_read && mic_st->driver->release_read)
    {
-      const void *input = mic_st->driver->borrow_read(
-            microphone->microphone_context, bytes_to_read);
+      size_t loan = bytes_to_read;
+      const void *input = NULL;
+      if (mic_st->driver->borrow_read_some)
+         input = mic_st->driver->borrow_read_some(microphone->microphone_context, &loan);
+      else if (mic_st->driver->borrow_read)
+         input = mic_st->driver->borrow_read(microphone->microphone_context, loan);
       if (input)
       {
          size_t result = microphone_process_input(mic_st, microphone,
-               input, bytes_to_read / sample_size, sample_size, num_frames, dst);
-         mic_st->driver->release_read(microphone->microphone_context, bytes_to_read);
+               input, loan / sample_size, sample_size, num_frames, dst);
+         mic_st->driver->release_read(microphone->microphone_context, loan);
          return result;
       }
    }
@@ -19185,7 +19213,7 @@ static void microphone_driver_capture_thread(void *data)
          size_t got  = mic_st->driver->wait_readable(mic_st->driver_context,
                microphone->microphone_context, want);
 
-         if (got < sample_size)
+         if (got < sample_size && !mic_st->driver->bounded_device_read)
             continue;
          if (got < want)
             slice = got / sample_size;
@@ -19194,7 +19222,7 @@ static void microphone_driver_capture_thread(void *data)
       /* The flush - device read, up-channel, resample, ring write -
        * runs without the lock: SPSC, this thread is the producer.  The
        * core's read no longer waits behind the resampler. */
-      if (!microphone_driver_flush(mic_st, microphone, slice, NULL)
+      if ((!slice || !microphone_driver_flush(mic_st, microphone, slice, NULL))
             && mic_st->driver->bounded_device_read)
       {
          /* No samples. The next core read asks for another transfer;

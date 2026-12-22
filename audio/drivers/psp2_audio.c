@@ -565,3 +565,129 @@ audio_driver_t audio_psp2 = {
    NULL, /* set_pass_bytes */
    true  /* lend_complete */
 };
+
+#ifdef HAVE_MICROPHONE
+#include <psp2/audioin.h>
+#include "../microphone_driver.h"
+
+/* Voice input supplies exactly 256 mono samples at 16 kHz per call.
+ * The reader only stages a grain when the destination is shorter. */
+#define VITA_MIC_GRAIN 256
+#define VITA_MIC_STOPPED (-1)
+#define VITA_MIC_BORROWED (-2)
+
+typedef struct vita_mic
+{
+   retro_atomic_int_t port;
+   retro_atomic_int_t generation;
+   int staged_generation;
+   size_t remaining;
+   int16_t grain[VITA_MIC_GRAIN];
+} vita_mic_t;
+
+static void *vita_mic_init(void) { return &microphone_vita; }
+static void vita_mic_free(void *ctx) {}
+
+static void *vita_mic_open(void *ctx, const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   vita_mic_t *m;
+   if (!ctx || !new_rate || (device && *device && strcmp(device, "default")))
+      return NULL;
+   m = (vita_mic_t*)calloc(1, sizeof(*m));
+   if (m)
+   {
+      retro_atomic_int_init(&m->port, VITA_MIC_STOPPED);
+      retro_atomic_int_init(&m->generation, 0);
+      *new_rate = 16000;
+   }
+   return m;
+}
+
+static bool vita_mic_start(void *ctx, void *handle)
+{
+   vita_mic_t *m = (vita_mic_t*)handle;
+   int port;
+   if (!m)
+      return false;
+   if (retro_atomic_load_acquire_int(&m->port) != VITA_MIC_STOPPED)
+      return true;
+   port = sceAudioInOpenPort(SCE_AUDIO_IN_PORT_TYPE_VOICE, VITA_MIC_GRAIN,
+         16000, SCE_AUDIO_IN_PARAM_FORMAT_S16_MONO);
+   if (port < 0)
+      return false;
+   retro_atomic_fetch_add_int(&m->generation, 1);
+   retro_atomic_store_release_int(&m->port, port);
+   return true;
+}
+
+static bool vita_mic_stop(void *ctx, void *handle)
+{
+   vita_mic_t *m = (vita_mic_t*)handle;
+   int port;
+   if (!m)
+      return false;
+   port = retro_atomic_exchange_int(&m->port, VITA_MIC_STOPPED);
+   return port < 0 || sceAudioInReleasePort(port) >= 0;
+}
+
+static void vita_mic_close(void *ctx, void *handle)
+{
+   vita_mic_stop(ctx, handle);
+   free(handle);
+}
+
+static bool vita_mic_alive(const void *ctx, const void *handle)
+{
+   const vita_mic_t *m = (const vita_mic_t*)handle;
+   return m && retro_atomic_load_acquire_int(&m->port) != VITA_MIC_STOPPED;
+}
+
+static int vita_mic_read(void *ctx, void *handle, void *dst, size_t len)
+{
+   vita_mic_t *m = (vita_mic_t*)handle;
+   size_t bytes = 0;
+   int port, generation, result = 0;
+   if (!m || !dst)
+      return -1;
+   len &= ~(size_t)1;
+   port = retro_atomic_load_acquire_int(&m->port);
+   if (!len || port < 0 || !retro_atomic_cas_int(&m->port, port, VITA_MIC_BORROWED))
+      return 0;
+   generation = retro_atomic_load_acquire_int(&m->generation);
+   if (m->staged_generation != generation)
+      m->remaining = 0;
+   if (!m->remaining && len >= sizeof(m->grain))
+   {
+      result = sceAudioInInput(port, dst);
+      bytes = sizeof(m->grain);
+   }
+   else
+   {
+      if (!m->remaining)
+      {
+         result = sceAudioInInput(port, m->grain);
+         if (result >= 0)
+         {
+            m->remaining = sizeof(m->grain);
+            m->staged_generation = generation;
+         }
+      }
+      bytes = MIN(len, m->remaining);
+      memcpy(dst, (uint8_t*)m->grain + sizeof(m->grain) - m->remaining, bytes);
+      m->remaining -= bytes;
+   }
+   if (!retro_atomic_cas_int(&m->port, VITA_MIC_BORROWED, port))
+   {
+      sceAudioInReleasePort(port);
+      return 0;
+   }
+   return result < 0 ? -1 : (int)bytes;
+}
+
+microphone_driver_t microphone_vita = {
+   vita_mic_init, vita_mic_free, vita_mic_read, "vita", NULL, NULL,
+   vita_mic_open, vita_mic_close, vita_mic_alive, vita_mic_start, vita_mic_stop,
+   NULL, NULL, NULL, NULL, true
+};
+#endif

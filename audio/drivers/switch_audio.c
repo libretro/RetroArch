@@ -411,3 +411,195 @@ audio_driver_t audio_switch = {
    switch_audio_write_begin,
    switch_audio_write_end
 };
+
+#ifdef HAVE_MICROPHONE
+#include "../microphone_driver.h"
+#include <retro_atomic.h>
+#include <limits.h>
+
+#define NX_MIC_SLOTS 4
+#define NX_MIC_PAGE 4096
+
+typedef struct nx_mic
+{
+   AudioInBuffer slot[NX_MIC_SLOTS];
+   int submitted[NX_MIC_SLOTS];
+   AudioInBuffer *released;
+   size_t offset;
+   retro_atomic_int_t take;
+   retro_atomic_int_t failed;
+} nx_mic_t;
+
+static void *nx_mic_init(void) { return &microphone_switch; }
+static void nx_mic_free(void *ctx) {}
+
+static void nx_mic_close(void *ctx, void *handle)
+{
+   nx_mic_t *m = (nx_mic_t*)handle;
+   if (m)
+   {
+      audinStopAudioIn();
+      audinExit();
+      free(m);
+   }
+}
+
+static void *nx_mic_open(void *ctx, const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   size_t frames = MAX((size_t)1, 48 * MIN(latency ? latency : 32, 256u) / NX_MIC_SLOTS);
+   size_t stride = (frames * 4 + NX_MIC_PAGE - 1) & ~(size_t)(NX_MIC_PAGE - 1);
+   size_t header = (sizeof(nx_mic_t) + NX_MIC_PAGE - 1) & ~(size_t)(NX_MIC_PAGE - 1);
+   nx_mic_t *m;
+   unsigned i;
+   if (!ctx || !new_rate || (device && *device && strcmp(device, "default")) ||
+         R_FAILED(audinInitialize()))
+      return NULL;
+   if (audinGetChannelCount() != 2 || audinGetPcmFormat() != PcmFormat_Int16 ||
+         !audinGetSampleRate() ||
+         !(m = (nx_mic_t*)memalign(NX_MIC_PAGE, header + NX_MIC_SLOTS * stride)))
+   {
+      audinExit();
+      return NULL;
+   }
+   memset(m, 0, sizeof(*m));
+   retro_atomic_int_init(&m->take, 0);
+   retro_atomic_int_init(&m->failed, 0);
+   for (i = 0; i < NX_MIC_SLOTS; i++)
+   {
+      AudioInBuffer *b = &m->slot[i];
+      b->buffer = (uint8_t*)m + header + i * stride;
+      b->buffer_size = stride;
+      b->data_size = frames * 4;
+      m->submitted[i] = 1;
+      if (R_FAILED(audinAppendAudioInBuffer(b)))
+      {
+         nx_mic_close(ctx, m);
+         return NULL;
+      }
+   }
+   *new_rate = audinGetSampleRate();
+   return m;
+}
+
+static bool nx_mic_alive(const void *ctx, const void *handle)
+{
+   const nx_mic_t *m = (const nx_mic_t*)handle;
+   return m && (retro_atomic_load_acquire_int(&m->take) & 1) &&
+         !retro_atomic_load_acquire_int(&m->failed);
+}
+
+static bool nx_mic_state(void *handle, bool active)
+{
+   nx_mic_t *m = (nx_mic_t*)handle;
+   int take;
+   if (!m || retro_atomic_load_acquire_int(&m->failed))
+      return false;
+   take = retro_atomic_load_acquire_int(&m->take);
+   if ((bool)(take & 1) == active)
+      return true;
+   if (R_FAILED(active ? audinStartAudioIn() : audinStopAudioIn()))
+      return false;
+   retro_atomic_store_release_int(&m->take, (take + 1u) & INT_MAX);
+   return true;
+}
+
+static bool nx_mic_start(void *ctx, void *m) { return nx_mic_state(m, true); }
+static bool nx_mic_stop(void *ctx, void *m) { return nx_mic_state(m, false); }
+
+static void nx_mic_release(void *handle, size_t len)
+{
+   nx_mic_t *m = (nx_mic_t*)handle;
+   AudioInBuffer *b = m->released;
+   m->offset += len / sizeof(int16_t);
+   if (m->offset < b->data_size / 4)
+      return;
+   m->submitted[b - m->slot] = retro_atomic_load_acquire_int(&m->take);
+   if (R_FAILED(audinAppendAudioInBuffer(b)))
+      retro_atomic_store_release_int(&m->failed, 1);
+   m->released = NULL;
+   m->offset = 0;
+}
+
+static size_t nx_mic_available(nx_mic_t *m, bool wait)
+{
+   unsigned i;
+   int take = retro_atomic_load_acquire_int(&m->take);
+   if (!(take & 1) || retro_atomic_load_acquire_int(&m->failed))
+      return 0;
+   for (i = 0; i < NX_MIC_SLOTS; i++)
+   {
+      AudioInBuffer *b = m->released;
+      size_t avail;
+      if (!b)
+      {
+         u32 count = 0;
+         if (R_FAILED(audinGetReleasedAudioInBuffer(&b, &count)))
+            return 0;
+         if (!count && wait)
+         {
+            wait = false;
+            if (R_FAILED(audinWaitCaptureFinish(&b, &count, 10000000)))
+               return 0;
+         }
+         if (!count || !b)
+            return 0;
+         m->released = b;
+      }
+      avail = (b->data_size / 4 - m->offset) * sizeof(int16_t);
+      if (m->submitted[b - m->slot] == take && avail)
+         return avail;
+      nx_mic_release(m, avail);
+   }
+   return 0;
+}
+
+static void nx_mic_fold(int16_t *dst, const int16_t *src, size_t bytes)
+{
+   size_t i;
+   for (i = 0; i < bytes / sizeof(*dst); i++)
+      dst[i] = (int16_t)(((int)src[2 * i] + src[2 * i + 1]) / 2);
+}
+
+/* Once audin releases a slot, its stereo frames can be folded in
+ * place. The service only sees the slot again after its final release. */
+static const void *nx_mic_borrow(void *handle, size_t *len)
+{
+   nx_mic_t *m = (nx_mic_t*)handle;
+   int16_t *src;
+   size_t avail = m ? nx_mic_available(m, false) : 0;
+   *len = MIN(*len, avail);
+   if (!*len)
+      return NULL;
+   src = (int16_t*)m->released->buffer + 2 * m->offset;
+   nx_mic_fold(src, src, *len);
+   return src;
+}
+
+static size_t nx_mic_wait(void *ctx, void *handle, size_t len)
+{
+   return handle ? nx_mic_available((nx_mic_t*)handle, true) : 0;
+}
+
+static int nx_mic_read(void *ctx, void *handle, void *dst, size_t len)
+{
+   nx_mic_t *m = (nx_mic_t*)handle;
+   size_t avail;
+   if (!m || !dst)
+      return -1;
+   avail = nx_mic_available(m, false);
+   len = MIN(len, avail) & ~(size_t)1;
+   if (len)
+   {
+      nx_mic_fold((int16_t*)dst, (int16_t*)m->released->buffer + 2 * m->offset, len);
+      nx_mic_release(m, len);
+   }
+   return (int)len;
+}
+
+microphone_driver_t microphone_switch = {
+   nx_mic_init, nx_mic_free, nx_mic_read, "switch", NULL, NULL,
+   nx_mic_open, nx_mic_close, nx_mic_alive, nx_mic_start, nx_mic_stop,
+   NULL, nx_mic_wait, NULL, nx_mic_release, true, nx_mic_borrow
+};
+#endif

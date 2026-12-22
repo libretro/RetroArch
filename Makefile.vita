@@ -2,6 +2,7 @@ TARGET		    := retroarch_vita
 DEBUG               ?= 0
 HAVE_FILE_LOGGER	= 1
 GRIFFIN_BUILD        = 0
+HAVE_MICROPHONE ?= 1
 WHOLE_ARCHIVE_LINK   = 0
 HAVE_STATIC_DUMMY ?= 0
 
@@ -19,6 +20,9 @@ DEFINES := -DHAVE_ONLINE_UPDATER -DHAVE_UPDATE_ASSETS
 INCDIRS :=
 
 ifeq ($(GRIFFIN_BUILD), 1)
+	ifeq ($(HAVE_MICROPHONE), 1)
+		DEFINES += -DHAVE_MICROPHONE
+	endif
 	OBJ += griffin/griffin.o
 	DEFINES += -DHAVE_GRIFFIN=1 \
 		   -DHAVE_REWIND \
@@ -188,7 +192,7 @@ CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 # static-init guards, EH pool and std::locale reach gthreads. Static archive, so
 # a link that references none of it pulls in nothing.
 VITA_LIBS := -lSceDisplay_stub -lSceGxm_stub -lSceNet_stub -lSceNetCtl_stub -lSceAppUtil_stub \
-	-lSceSysmodule_stub -lSceCtrl_stub -lSceHid_stub -lSceTouch_stub -lSceAudio_stub \
+	-lSceSysmodule_stub -lSceCtrl_stub -lSceHid_stub -lSceTouch_stub -lSceAudio_stub -lSceAudioIn_stub \
 	-lScePower_stub -lSceRtc_stub -lSceCommonDialog_stub -lSceMotion_stub \
 	-lSceFiber_stub -lSceMotion_stub -lSceAppMgr_stub -lpthread -lSceShaccCg_stub
 

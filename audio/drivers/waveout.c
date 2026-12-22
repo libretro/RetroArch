@@ -417,3 +417,213 @@ audio_driver_t audio_waveout = {
    waveout_write_begin,
    waveout_write_end
 };
+
+#ifdef HAVE_MICROPHONE
+#include "../microphone_driver.h"
+#include <retro_atomic.h>
+#include <limits.h>
+
+#define WAVEIN_BLOCKS 4
+
+typedef struct wavein_mic
+{
+   HWAVEIN input;
+   HANDLE ready;
+   WAVEHDR header[WAVEIN_BLOCKS];
+   unsigned first;
+   DWORD offset;
+   int submitted[WAVEIN_BLOCKS];
+   retro_atomic_int_t take;
+   retro_atomic_int_t failed;
+} wavein_mic_t;
+
+static void *wavein_mic_init(void) { return &microphone_wavein; }
+static void wavein_mic_free(void *ctx) {}
+
+static void wavein_mic_close(void *ctx, void *handle)
+{
+   wavein_mic_t *m = (wavein_mic_t*)handle;
+   unsigned i;
+   if (!m)
+      return;
+   if (m->input)
+   {
+      waveInReset(m->input);
+      for (i = 0; i < WAVEIN_BLOCKS; i++)
+         if (m->header[i].dwFlags & WHDR_PREPARED)
+            waveInUnprepareHeader(m->input, &m->header[i], sizeof(WAVEHDR));
+      /* Keep the buffers alive if the driver still owns a header. */
+      if (waveInClose(m->input) != MMSYSERR_NOERROR)
+         return;
+   }
+   if (m->ready)
+      CloseHandle(m->ready);
+   free(m);
+}
+
+static void *wavein_mic_open(void *ctx, const char *device, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   WAVEFORMATEX fmt;
+   wavein_mic_t *m;
+   unsigned i;
+   UINT id = WAVE_MAPPER;
+   size_t bytes;
+   if (!ctx || !new_rate || !rate || rate > 192000)
+      return NULL;
+   if (device && *device && strcmp(device, "default"))
+   {
+      char *end;
+      unsigned long index = strtoul(device, &end, 10);
+      if (end == device || (*end && *end != ' ') || index >= waveInGetNumDevs())
+         return NULL;
+      id = (UINT)index;
+   }
+   bytes = sizeof(int16_t) * MAX((size_t)1, (size_t)rate *
+         MIN(latency ? latency : 32, 256u) / (1000 * WAVEIN_BLOCKS));
+   m = (wavein_mic_t*)calloc(1, sizeof(*m) + bytes * WAVEIN_BLOCKS);
+   if (!m)
+      return NULL;
+   retro_atomic_int_init(&m->take, 0);
+   retro_atomic_int_init(&m->failed, 0);
+   memset(&fmt, 0, sizeof(fmt));
+   fmt.wFormatTag = WAVE_FORMAT_PCM;
+   fmt.nChannels = 1;
+   fmt.wBitsPerSample = 16;
+   fmt.nBlockAlign = 2;
+   fmt.nSamplesPerSec = rate;
+   fmt.nAvgBytesPerSec = 2 * rate;
+   m->ready = CreateEvent(NULL, FALSE, FALSE, NULL);
+   if (!m->ready || waveInOpen(&m->input, id, &fmt, (DWORD_PTR)m->ready,
+            0, CALLBACK_EVENT) != MMSYSERR_NOERROR)
+      goto error;
+   for (i = 0; i < WAVEIN_BLOCKS; i++)
+   {
+      WAVEHDR *h = &m->header[i];
+      h->lpData = (LPSTR)(m + 1) + i * bytes;
+      h->dwBufferLength = (DWORD)bytes;
+      m->submitted[i] = 1;
+      if (waveInPrepareHeader(m->input, h, sizeof(*h)) != MMSYSERR_NOERROR ||
+            waveInAddBuffer(m->input, h, sizeof(*h)) != MMSYSERR_NOERROR)
+         goto error;
+   }
+   *new_rate = rate;
+   return m;
+error:
+   wavein_mic_close(ctx, m);
+   return NULL;
+}
+
+static bool wavein_mic_alive(const void *ctx, const void *handle)
+{
+   const wavein_mic_t *m = (const wavein_mic_t*)handle;
+   return m && (retro_atomic_load_acquire_int(&m->take) & 1) &&
+         !retro_atomic_load_acquire_int(&m->failed);
+}
+
+static bool wavein_mic_state(void *handle, bool active)
+{
+   wavein_mic_t *m = (wavein_mic_t*)handle;
+   int take;
+   if (!m || retro_atomic_load_acquire_int(&m->failed))
+      return false;
+   take = retro_atomic_load_acquire_int(&m->take);
+   if ((bool)(take & 1) == active)
+      return true;
+   if ((active ? waveInStart(m->input) : waveInStop(m->input)) != MMSYSERR_NOERROR)
+      return false;
+   retro_atomic_store_release_int(&m->take, (take + 1u) & INT_MAX);
+   SetEvent(m->ready);
+   return true;
+}
+
+static bool wavein_mic_start(void *ctx, void *m) { return wavein_mic_state(m, true); }
+static bool wavein_mic_stop(void *ctx, void *m) { return wavein_mic_state(m, false); }
+
+/* Only the reader requeues completed headers. A loan remains valid
+ * through stop/start, which changes the take without touching its bytes. */
+static void wavein_mic_release(void *handle, size_t len)
+{
+   wavein_mic_t *m = (wavein_mic_t*)handle;
+   WAVEHDR *h = &m->header[m->first];
+   m->offset += (DWORD)len;
+   if (m->offset != h->dwBytesRecorded)
+      return;
+   m->submitted[m->first] = retro_atomic_load_acquire_int(&m->take);
+   h->dwBytesRecorded = 0;
+   if (waveInAddBuffer(m->input, h, sizeof(*h)) != MMSYSERR_NOERROR)
+      retro_atomic_store_release_int(&m->failed, 1);
+   m->first = (m->first + 1) % WAVEIN_BLOCKS;
+   m->offset = 0;
+}
+
+static size_t wavein_mic_available(wavein_mic_t *m)
+{
+   unsigned i;
+   int take = retro_atomic_load_acquire_int(&m->take);
+   if (!(take & 1) || retro_atomic_load_acquire_int(&m->failed))
+      return 0;
+   for (i = 0; i < WAVEIN_BLOCKS; i++)
+   {
+      WAVEHDR *h = &m->header[m->first];
+      if (!(h->dwFlags & WHDR_DONE))
+         break;
+      if (h->dwBytesRecorded > h->dwBufferLength || (h->dwBytesRecorded & 1))
+      {
+         retro_atomic_store_release_int(&m->failed, 1);
+         break;
+      }
+      if (m->submitted[m->first] == take && h->dwBytesRecorded > m->offset)
+         return h->dwBytesRecorded - m->offset;
+      wavein_mic_release(m, h->dwBytesRecorded - m->offset);
+   }
+   return 0;
+}
+
+static const void *wavein_mic_borrow(void *handle, size_t *len)
+{
+   wavein_mic_t *m = (wavein_mic_t*)handle;
+   size_t avail = m ? wavein_mic_available(m) : 0;
+   *len = MIN(*len, avail);
+   if (!*len)
+      return NULL;
+   return m->header[m->first].lpData + m->offset;
+}
+
+static size_t wavein_mic_wait(void *ctx, void *handle, size_t len)
+{
+   wavein_mic_t *m = (wavein_mic_t*)handle;
+   size_t avail;
+   if (!m)
+      return 0;
+   avail = wavein_mic_available(m);
+   if (!avail && wavein_mic_alive(ctx, m))
+   {
+      WaitForSingleObject(m->ready, 10);
+      avail = wavein_mic_available(m);
+   }
+   return avail;
+}
+
+static int wavein_mic_read(void *ctx, void *handle, void *dst, size_t len)
+{
+   wavein_mic_t *m = (wavein_mic_t*)handle;
+   size_t avail;
+   if (!m || !dst)
+      return -1;
+   avail = wavein_mic_available(m);
+   len = MIN(avail, len) & ~(size_t)1;
+   if (len)
+   {
+      memcpy(dst, m->header[m->first].lpData + m->offset, len);
+      wavein_mic_release(m, len);
+   }
+   return (int)len;
+}
+
+microphone_driver_t microphone_wavein = {
+   wavein_mic_init, wavein_mic_free, wavein_mic_read, "wavein", NULL, NULL,
+   wavein_mic_open, wavein_mic_close, wavein_mic_alive, wavein_mic_start,
+   wavein_mic_stop, NULL, wavein_mic_wait, NULL, wavein_mic_release, true, wavein_mic_borrow
+};
+#endif
