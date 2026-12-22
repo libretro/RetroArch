@@ -6575,7 +6575,13 @@ static void ozone_draw_checkmark(ozone_handle_t *ozone, gfx_display_t *p_disp,
    gfx_display_blend_end(dispctx, userdata);
 }
 
+typedef struct ozone_value_labels
+{
+   const char *disabled, *off, *enabled, *on, *more;
+} ozone_value_labels_t;
+
 OZONE_NOINLINE static void ozone_draw_entry_value(
+      ozone_value_labels_t *labels,
       ozone_handle_t *ozone,
       gfx_display_t *p_disp,
       void *userdata,
@@ -6611,17 +6617,28 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
    if (!value || !*value)
       return;
 
+   /* Borrow the catalog strings for this draw pass. Lists without text
+    * values never need to resolve them. */
+   if (!labels->disabled)
+   {
+      labels->disabled = msg_hash_to_str(MENU_ENUM_LABEL_DISABLED);
+      labels->off = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF);
+      labels->enabled = msg_hash_to_str(MENU_ENUM_LABEL_ENABLED);
+      labels->on = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON);
+      labels->more = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE);
+   }
+
    /* Text value */
-   if (     string_is_equal(value, msg_hash_to_str(MENU_ENUM_LABEL_DISABLED))
-         || string_is_equal(value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
+   if (     string_is_equal(value, labels->disabled)
+         || string_is_equal(value, labels->off))
       switch_is_on = false;
-   else if (string_is_equal(value, msg_hash_to_str(MENU_ENUM_LABEL_ENABLED))
-         || string_is_equal(value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON))) { }
+   else if (string_is_equal(value, labels->enabled)
+         || string_is_equal(value, labels->on)) { }
    else
    {
       if (*entry->value)
       {
-         if (string_is_equal(entry->value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MORE)))
+         if (string_is_equal(entry->value, labels->more))
          {
             if (!menu_entry_is_settings_link(entry))
                return;
@@ -7555,6 +7572,7 @@ static void ozone_draw_entries(
       bool old_list,
       math_matrix_4x4 *mymat)
 {
+   ozone_value_labels_t labels = { NULL };
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    size_t i;
    uint32_t alpha_uint32;
@@ -8429,7 +8447,7 @@ border_iterate:
                w, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
                centered ? MENU_METER_PALETTE : MENU_METER_LINE, choice_row);
       }
-      ozone_draw_entry_value(ozone,
+      ozone_draw_entry_value(&labels, ozone,
             p_disp,
             userdata,
             video_dims,
