@@ -4654,11 +4654,6 @@ static void xmb_set_view_name(menu_rows_t *list, size_t i)
       menu_rows_set_alt_at_offset(list, i, sep + 2);
 }
 
-#if defined(_MSC_VER) && _MSC_VER == 1400
-/* VC8's P2 optimizer crashes here in /O2 Griffin builds. Keep this
- * cold playlist setup out of that optimizer, as for dialog setup. */
-#pragma optimize("", off)
-#endif
 static void xmb_prepare_horizontal_nodes(void *data)
 {
    xmb_handle_t *xmb = (xmb_handle_t*)data;
@@ -4667,6 +4662,11 @@ static void xmb_prepare_horizontal_nodes(void *data)
       xmb_node_allocate_userdata(xmb, (unsigned)i);
 }
 
+#if defined(_MSC_VER) && _MSC_VER == 1400
+/* VC8's P2 optimizer crashes here in /O2 Griffin builds. Keep this
+ * cold playlist setup out of that optimizer, as for dialog setup. */
+#pragma optimize("", off)
+#endif
 static void xmb_init_horizontal_list(xmb_handle_t *xmb)
 {
    settings_t *settings = config_get_ptr();
