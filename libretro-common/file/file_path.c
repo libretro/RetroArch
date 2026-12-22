@@ -1606,6 +1606,7 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    size_t _len;
    const char *relative = NULL;
    const char *trimmed_path, *trimmed_base;
+   char local[512];
    char *paths, *abs_path, *ref_path;
 
    /* Nearby absolute paths need no working buffers. Check
@@ -1713,7 +1714,7 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
          n = PATH_MAX_LENGTH - 1;
       if (m >= PATH_MAX_LENGTH)
          m = PATH_MAX_LENGTH - 1;
-      paths = (char*)malloc(n + m + 2);
+      paths = n + m + 2 <= sizeof(local) ? local : (char*)malloc(n + m + 2);
       if (!paths)
          goto error;
       abs_path = paths;
@@ -1768,7 +1769,8 @@ size_t fill_pathname_abbreviated_or_relative(char *s,
    }
 
    _len = path_choose_reference(s, len, abs_path, ref_path);
-   free(paths);
+   if (paths != local)
+      free(paths);
    return _len;
 
 error:
