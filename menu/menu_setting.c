@@ -540,7 +540,7 @@ typedef struct rarch_setting_info
    int index;
    int size;
    struct screen_setting_labels *screen_labels;
-   unsigned player; /* One-based for a lazy player list, zero for indexing. */
+   unsigned instance; /* One-based player or screen, zero for shared rows. */
    struct setting_index *deferred;
    unsigned reserved; /* Trailing slots holding lookup keys during indexing. */
 } rarch_setting_info_t;
@@ -11339,19 +11339,20 @@ static bool setting_append_list_video_screen_settings(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group);
 
-/* A player builder expands to MAX_USERS consecutive lists. Reserve
+/* Players and screens each get independent lookup lists. Reserve
  * room for three scan blocks per list in the one-byte enum index. */
-#define SETTINGS_LIST_CAPACITY 80
+#define SETTINGS_LIST_CAPACITY 85
 static uint16_t         settings_lazy_bounds[SETTINGS_LIST_CAPACITY];
 static uint8_t          settings_lazy_shift[SETTINGS_LIST_CAPACITY];
 #ifndef RETROARCH_VALIDATION_DUMPS
 static unsigned         settings_lazy_player_base;
+static unsigned         settings_lazy_screen_base;
 #endif
 static unsigned         settings_lazy_nbuilders;
 static unsigned         settings_lazy_peak;
 static rarch_setting_t *settings_lazy_lists[SETTINGS_LIST_CAPACITY];
 static uint16_t        *settings_lazy_pages;
-static uint8_t         *settings_lazy_enum2b;    /* 1 + builder + 80 * block, zero if absent */
+static uint8_t         *settings_lazy_enum2b;    /* 1 + list + capacity * block, zero if absent */
 static uint16_t         settings_lazy_enum_base;
 static uint16_t         settings_lazy_enum_count;
 /* Each name uses one tag byte and one aligned 16-bit slot. The
@@ -14847,28 +14848,33 @@ static const setting_desc_fn_t setting_desc_handlers[] = {
 enum setting_run_type
 {
    SETTING_RUN_DESC,
-   SETTING_RUN_SCREENS,
    SETTING_RUN_HOTKEYS
 };
 
 struct setting_index_run
 {
-   union
-   {
-      const struct screen_setting_desc *rows;
-      const setting_desc_t *desc;
-   } data;
+   const setting_desc_t *desc;
    unsigned count;
-   unsigned screens;
    int at;
    enum setting_run_type type;
+};
+
+struct screen_index_run
+{
+   const struct screen_setting_desc *rows;
+   unsigned count;
+   unsigned screens;
 };
 
 struct setting_index
 {
    struct setting_index_run runs[16];
+   /* HDR displays, screen controls and desktop windows. */
+   struct screen_index_run numbered[3];
    unsigned count;
    unsigned total;
+   unsigned numbered_count;
+   unsigned numbered_total;
 };
 
 static void settings_list_add_desc(
@@ -14883,15 +14889,14 @@ static void settings_list_add_desc(
 {
    unsigned i;
 
-   /* Leave three slots for HDR, screen controls and desktop windows.
-    * Small tables and overflow use the normal row builder. */
+   /* Small tables and overflow use the normal row builder. */
    if (list_info->deferred && count >= 3)
    {
       struct setting_index *index = list_info->deferred;
-      if (index->count < ARRAY_SIZE(index->runs) - 3)
+      if (index->count < ARRAY_SIZE(index->runs))
       {
          struct setting_index_run *run = &index->runs[index->count++];
-         run->data.desc = desc;
+         run->desc = desc;
          run->count     = count;
          run->type      = SETTING_RUN_DESC;
          run->at        = list_info->index;
@@ -17384,7 +17389,7 @@ static void settings_build_players(
             parent_group, user, &block, &labels);
    settings_append_ports(list, list_info, parent_group, &block);
 #else
-   unsigned player = list_info->player;
+   unsigned player = list_info->instance;
    (void)settings;
    /* Fit the usual generated keys in one block. Two-digit player
     * numbers add one byte per key. Longer labels grow on demand. */
@@ -18515,22 +18520,28 @@ struct screen_setting_desc
    enum msg_hash_enums label;
 };
 
-/* Return the number of screens that still require materialized rows. */
+/* Return the exclusive screen limit. The full dump walks every
+ * screen, the index borrows descriptors and a lazy list builds one. */
 static unsigned settings_screen_count(rarch_setting_info_t *info,
       const struct screen_setting_desc *rows, unsigned count, unsigned screens)
 {
+#ifdef RETROARCH_VALIDATION_DUMPS
+   (void)info;
+   (void)rows;
+   (void)count;
+   return screens;
+#else
    struct setting_index *index = info->deferred;
-   struct setting_index_run *run;
-   if (!index || index->count == ARRAY_SIZE(index->runs))
-      return screens;
-   run = &index->runs[index->count++];
-   run->type = SETTING_RUN_SCREENS;
-   run->data.rows = rows;
+   struct screen_index_run *run;
+   if (!index)
+      return info->instance <= screens ? info->instance : 0;
+   run = &index->numbered[index->numbered_count++];
+   run->rows = rows;
    run->count = count;
    run->screens = screens;
-   run->at = info->index;
-   index->total += count * screens;
+   index->numbered_total += count * screens;
    return 0;
+#endif
 }
 
 /* Each screen's Display, then its Corner, Size and Opacity, then its
@@ -18573,7 +18584,8 @@ static void setting_append_list_video_screen_display(
    unsigned screen;
    unsigned count = settings_screen_count(list_info, rows,
          ARRAY_SIZE(rows), RETRO_VIDEO_VIEWS_MAX);
-   for (screen = 0; screen < count; screen++)
+   for (screen = list_info->instance ? list_info->instance - 1 : 0;
+         screen < count; screen++)
    {
       char number[16];
       struct screen_setting_labels *pair = list_info->screen_labels;
@@ -18717,7 +18729,8 @@ static void setting_append_list_video_screen_windows(
    unsigned screen;
    unsigned count = settings_screen_count(list_info, rows,
          ARRAY_SIZE(rows), RETRO_VIDEO_VIEWS_MAX);
-   for (screen = 0; screen < count; screen++)
+   for (screen = list_info->instance ? list_info->instance - 1 : 0;
+         screen < count; screen++)
    {
       unsigned r;
       char number[16];
@@ -18787,6 +18800,8 @@ static void setting_append_list_video_screen_windows(
    }
 #endif
 
+   if (list_info->instance)
+      return;
    CONFIG_STRING(
          list, list_info,
          settings->arrays.video_menu_display,
@@ -18807,21 +18822,12 @@ static void setting_append_list_video_screen_windows(
          setting_string_action_ok_video_screen_display, setting_get_string_representation_video_screen_display);
 }
 
-/* A display's page rows, on the display its page was opened for, then
- * Video > HDR's row for each display */
-static void setting_append_list_video_hdr_displays(
+static void setting_append_video_hdr_controls(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       rarch_setting_group_info_t *group_info,
       rarch_setting_group_info_t *subgroup_info,
       const char *parent_group)
 {
-   static const struct screen_setting_desc hdr = {
-      MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_STR,
-      MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS,
-      MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS
-   };
-   unsigned count;
-   unsigned i;
    CONFIG_UINT(
          list, list_info,
          &setting_video_hdr_display_values[0],
@@ -18869,9 +18875,28 @@ static void setting_append_list_video_hdr_displays(
    menu_settings_list_current_add_range(list, list_info,
          0, 1000, 10, true, true);
    SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_video_hdr_display_nits)
+}
 
+/* A display's page rows, on the display its page was opened for, then
+ * Video > HDR's row for each display */
+static void setting_append_list_video_hdr_displays(
+      rarch_setting_t **list, rarch_setting_info_t *list_info,
+      rarch_setting_group_info_t *group_info,
+      rarch_setting_group_info_t *subgroup_info,
+      const char *parent_group)
+{
+   static const struct screen_setting_desc hdr = {
+      MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_STR,
+      MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS,
+      MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS
+   };
+   unsigned count;
+   unsigned i;
+   if (!list_info->instance)
+      setting_append_video_hdr_controls(list, list_info,
+            group_info, subgroup_info, parent_group);
    count = settings_screen_count(list_info, &hdr, 1, VIDEO_HDR_DISPLAYS_MAX);
-   for (i = 0; i < count; i++)
+   for (i = list_info->instance ? list_info->instance - 1 : 0; i < count; i++)
    {
       struct screen_setting_labels *pair = list_info->screen_labels;
       char number[16];
@@ -18886,12 +18911,41 @@ static void setting_append_list_video_hdr_displays(
 }
 #endif
 
+#ifndef RETROARCH_VALIDATION_DUMPS
+static void settings_build_screen(rarch_setting_t **list,
+      rarch_setting_info_t *info)
+{
+   struct screen_setting_labels labels = {0};
+   rarch_setting_group_info_t group = { NULL };
+   rarch_setting_group_info_t subgroup = { NULL };
+   const char *parent = MENU_ENUM_LABEL_SETTINGS_STR;
+   /* Fit the usual generated keys and translations in one block. */
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
+   labels.block.block_size = 704;
+#else
+   labels.block.block_size = 384;
+#endif
+   info->screen_labels = &labels;
+#ifdef HAVE_VIDEO_WINDOWS
+   setting_append_list_video_hdr_displays(list, info, &group, &subgroup, parent);
+#endif
+   setting_append_list_video_screen_display(list, info, &group, &subgroup, parent);
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
+   setting_append_list_video_screen_windows(config_get_ptr(), list, info,
+         &group, &subgroup, parent);
+#endif
+   info->screen_labels = NULL;
+}
+#endif
+
 static void settings_build_video(
       settings_t *settings,
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group)
 {
+#ifdef RETROARCH_VALIDATION_DUMPS
    struct screen_setting_labels screen_labels;
+#endif
    rarch_setting_group_info_t group_info;
    rarch_setting_group_info_t subgroup_info;
    group_info.name    = NULL;
@@ -19153,13 +19207,15 @@ static void settings_build_video(
 
          END_SUB_GROUP(list, list_info, parent_group);
 
-         /* Generated HDR and screen rows share the lifetime of the video list. */
+#ifdef RETROARCH_VALIDATION_DUMPS
+         /* Full validation lists share one label pool across displays. */
          screen_labels.block.next = NULL;
          screen_labels.block.remaining = 0;
          screen_labels.block.block_size = 512;
          screen_labels.name = NULL;
          screen_labels.label = NULL;
          list_info->screen_labels = &screen_labels;
+#endif
          if ((video_driver_get_disp_flags() & VIDEO_FLAG_HDR_SUPPORT))
          {
             START_SUB_GROUP(list, list_info, "HDR", &group_info, &subgroup_info, parent_group);
@@ -22588,9 +22644,10 @@ static const settings_build_entry_t settings_build_registry[] = {
 };
 #undef SETTINGS_BUILDER
 
-/* The player builder contributes one lookup list per user. */
+/* The video list is followed by one list per numbered screen. */
 typedef char settings_builder_count_check[
-      ARRAY_SIZE(settings_build_registry) + MAX_USERS - 1 <= SETTINGS_LIST_CAPACITY
+      ARRAY_SIZE(settings_build_registry) + MAX_USERS - 1
+      + RETRO_VIDEO_VIEWS_MAX <= SETTINGS_LIST_CAPACITY
       && SETTINGS_LIST_CAPACITY * 3 <= UINT8_MAX ? 1 : -1];
 
 static void setting_append_list(settings_t *settings, unsigned index,
@@ -22686,15 +22743,26 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
    if (!(sl = (rarch_setting_t*)malloc(li.size * sizeof(*sl))))
       return NULL;
 
+#ifndef RETROARCH_VALIDATION_DUMPS
+   if (k >= settings_lazy_screen_base
+         && k < settings_lazy_screen_base + RETRO_VIDEO_VIEWS_MAX)
+   {
+      li.instance = k - settings_lazy_screen_base + 1;
+      settings_build_screen(&sl, &li);
+   }
+   else
+#endif
    {
       unsigned builder = k;
 #ifndef RETROARCH_VALIDATION_DUMPS
+      if (k >= settings_lazy_screen_base)
+         builder -= RETRO_VIDEO_VIEWS_MAX;
       if (k >= settings_lazy_player_base)
       {
          if (k < settings_lazy_player_base + MAX_USERS)
          {
             builder   = settings_lazy_player_base;
-            li.player = k - builder + 1;
+            li.instance = k - builder + 1;
          }
          else
             builder -= MAX_USERS - 1;
@@ -23378,7 +23446,7 @@ static settings_lazy_key_t *settings_index_desc(settings_lazy_key_t *keys,
 static settings_lazy_key_t *settings_index_run(settings_lazy_key_t *keys,
       const struct setting_index_run *run)
 {
-   unsigned screen, r;
+   unsigned r;
    if (run->type == SETTING_RUN_HOTKEYS)
    {
       for (r = RARCH_FIRST_META_KEY; r < RARCH_BIND_LIST_END; r++)
@@ -23393,17 +23461,25 @@ static settings_lazy_key_t *settings_index_run(settings_lazy_key_t *keys,
       }
       return keys;
    }
-   if (run->type == SETTING_RUN_DESC)
-      return settings_index_desc(keys, run->data.desc, run->count);
-   for (screen = 0; screen < run->screens; screen++)
+   return settings_index_desc(keys, run->desc, run->count);
+}
+
+/* Index each screen in the same order used to build its list. */
+static settings_lazy_key_t *settings_index_screen(settings_lazy_key_t *keys,
+      const struct setting_index *index, unsigned screen)
+{
+   unsigned i;
+   char number[16];
+   setting_number_digits(number, sizeof(number), screen + 1);
+   for (i = 0; i < index->numbered_count; i++)
    {
-      char number[16];
-      setting_number_digits(number, sizeof(number), screen + 1);
+      const struct screen_index_run *run = &index->numbered[i];
+      unsigned r;
+      if (screen >= run->screens)
+         continue;
       for (r = 0; r < run->count; r++)
-      {
-         settings_lazy_key_hash(--keys, run->data.rows[r].row + screen,
-               settings_numbered_hash(run->data.rows[r].name, number));
-      }
+         settings_lazy_key_hash(--keys, run->rows[r].row + screen,
+               settings_numbered_hash(run->rows[r].name, number));
    }
    return keys;
 }
@@ -23521,6 +23597,7 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       const settings_build_entry_t *group = &settings_build_registry[k];
       unsigned run = 0;
       deferred.count = deferred.total = 0;
+      deferred.numbered_count = deferred.numbered_total = 0;
       info.deferred = (group->build == settings_build_video
             || group->build == settings_build_main_menu
             || group->build == settings_build_input
@@ -23548,10 +23625,15 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       /* Leave the active builder intact until all its names have been
        * hashed. Reserve one key per possible row, including deferred ones. */
       {
-         unsigned slots = ((count + rows) * sizeof(*keys) + sizeof(**list) - 1)
+         unsigned slots, needed;
+         unsigned capacity = count + rows;
+#ifndef RETROARCH_VALIDATION_DUMPS
+         capacity += deferred.numbered_total;
+#endif
+         slots = (capacity * sizeof(*keys) + sizeof(**list) - 1)
                / sizeof(**list);
          /* Leave one row for the validation list terminator. */
-         unsigned needed = info.index + slots + 1;
+         needed = info.index + slots + 1;
          if (needed > peak)
             peak = needed;
          while (needed > info.size + info.reserved)
@@ -23612,6 +23694,22 @@ static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
       count = (unsigned)(end - keys);
       bounds[lists] = count;
       settings_lazy_bounds[lists++] = (uint16_t)total;
+#ifndef RETROARCH_VALIDATION_DUMPS
+      if (group->build == settings_build_video)
+      {
+         unsigned screen;
+         settings_lazy_screen_base = lists;
+         for (screen = 0; screen < RETRO_VIDEO_VIEWS_MAX; screen++)
+         {
+            const settings_lazy_key_t *start = keys;
+            keys = settings_index_screen(keys, &deferred, screen);
+            total += (unsigned)(start - keys);
+            count = (unsigned)(end - keys);
+            bounds[lists] = count;
+            settings_lazy_bounds[lists++] = (uint16_t)total;
+         }
+      }
+#endif
    }
    settings_lazy_nbuilders = lists;
    settings_lazy_peak = peak;
