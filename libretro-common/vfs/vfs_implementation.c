@@ -3091,9 +3091,9 @@ end:
          strlcpy(joined + _len, tail, PATH_MAX_LENGTH - _len);
       }
    }
-   if (!path_resolve_lexical(joined, PATH_MAX_LENGTH))
+   if (!path_resolve_lexical_into(joined, head))
       goto end;
-   strlcpy(s, joined, len);
+   strlcpy(s, head, len);
    ret = s;
 end:
    free(head);

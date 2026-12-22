@@ -257,6 +257,9 @@ char *path_resolve_realpath_weak(char *s, size_t len);
  * climb above the root.
  **/
 char *path_resolve_lexical(char *s, size_t len);
+
+/* Output must be a separate PATH_MAX_LENGTH buffer, valid on success. */
+bool path_resolve_lexical_into(const char *s, char *out);
 #endif
 
 /**

@@ -976,7 +976,7 @@ bool path_is_absolute(const char *path)
  * rebasing a relative path on the current working directory; no
  * component needs to exist. The caller supplies a separate
  * PATH_MAX_LENGTH buffer whose contents are valid only on success. */
-static bool path_resolve_lexical_into(const char *s, char *tmp)
+bool path_resolve_lexical_into(const char *s, char *tmp)
 {
    size_t t = 0;
    const char *p;
