@@ -299,6 +299,10 @@ public class RetroActivityCamera extends RetroActivityCommon
   /** The newest preview buffer, or null; its owner until {@link #onCameraRawDone}. */
   public byte[] onCameraPollRaw()
   {
+    // Leave an empty slot untouched. A callback can replace a pending
+    // buffer after the read, so only the exchange grants ownership.
+    if (rawPending.get() == null)
+      return null;
     return rawPending.getAndSet(null);
   }
 
