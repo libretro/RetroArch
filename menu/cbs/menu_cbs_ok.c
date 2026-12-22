@@ -3336,7 +3336,6 @@ static bool playlist_entry_path_is_valid(const char *entry_path)
 static int action_ok_playlist_entry_collection(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   playlist_config_t playlist_config;
    char content_path[PATH_MAX_LENGTH];
    char content_label[NAME_MAX_LENGTH];
    char core_path[PATH_MAX_LENGTH];
@@ -3355,12 +3354,6 @@ static int action_ok_playlist_entry_collection(const char *path,
    const char *path_content_music_history = settings->paths.path_content_music_history;
    const char *path_content_video_history = settings->paths.path_content_video_history;
 
-   playlist_config.capacity               = COLLECTION_SIZE;
-   playlist_config.old_format             = settings->bools.playlist_use_old_format;
-   playlist_config.compress               = settings->bools.playlist_compression;
-   playlist_config.fuzzy_archive_match    = settings->bools.playlist_fuzzy_archive_match;
-   playlist_config_set_base_content_directory(&playlist_config, settings->bools.playlist_portable_paths ? settings->paths.directory_menu_content : NULL);
-
    content_path[0]  = '\0';
    content_label[0] = '\0';
    core_path[0]     = '\0';
@@ -3371,6 +3364,7 @@ static int action_ok_playlist_entry_collection(const char *path,
    /* Get playlist */
    if (!(tmp_playlist = playlist_get_cached()))
    {
+      playlist_config_t playlist_config;
       enum playlist_sort_mode current_sort_mode;
       /* If playlist is not cached, have to load
        * it here
@@ -3383,6 +3377,11 @@ static int action_ok_playlist_entry_collection(const char *path,
                                 || string_is_equal(menu->db_playlist_file, path_content_music_history)
                                 || string_is_equal(menu->db_playlist_file, path_content_video_history);
 
+      playlist_config.capacity               = COLLECTION_SIZE;
+      playlist_config.old_format             = settings->bools.playlist_use_old_format;
+      playlist_config.compress               = settings->bools.playlist_compression;
+      playlist_config.fuzzy_archive_match    = settings->bools.playlist_fuzzy_archive_match;
+      playlist_config_set_base_content_directory(&playlist_config, settings->bools.playlist_portable_paths ? settings->paths.directory_menu_content : NULL);
       playlist_config_set_path(&playlist_config, menu->db_playlist_file);
 
       if (!(tmp_playlist = playlist_init(&playlist_config)))
