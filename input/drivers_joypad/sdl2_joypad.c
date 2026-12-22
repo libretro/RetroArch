@@ -38,6 +38,7 @@ typedef struct _sdl2_joypad
    SDL_Joystick *joypad;
    SDL_GameController *controller;
    SDL_Haptic *haptic;
+   SDL_JoystickID instance_id;
    int rumble_effect; /* -1 = not initialized, -2 = error/unsupported, -3 = use SDL_JoystickRumble instead of haptic */
    unsigned num_axes;
    unsigned num_buttons;
@@ -56,8 +57,8 @@ static const char *sdl2_joypad_name(unsigned pad)
       return NULL;
 
    if (sdl2_pads[pad].controller)
-      return SDL_GameControllerNameForIndex(pad);
-   return SDL_JoystickNameForIndex(pad);
+      return SDL_GameControllerName(sdl2_pads[pad].controller);
+   return sdl2_pads[pad].joypad ? SDL_JoystickName(sdl2_pads[pad].joypad) : NULL;
 }
 
 static uint8_t sdl2_pad_get_button(sdl2_joypad_t *pad, unsigned button)
@@ -104,48 +105,66 @@ static unsigned sdl2_pad_mapped_axis_count(sdl2_joypad_t *pad,
 }
 #endif
 
-static void sdl2_pad_connect(unsigned id)
+/* SDL adds by device index (which shifts on removal), but removes by
+ * instance ID. Keep the frontend port stable while the handle is open. */
+static unsigned sdl2_pad_find_instance(SDL_JoystickID instance_id)
 {
-   sdl2_joypad_t *pad         = (sdl2_joypad_t*)&sdl2_pads[id];
-   bool success               = false;
+   unsigned i;
+   for (i = 0; i < MAX_USERS; i++)
+      if (sdl2_pads[i].joypad && sdl2_pads[i].instance_id == instance_id)
+         return i;
+   return MAX_USERS;
+}
+
+static void sdl2_pad_connect(int device_index)
+{
+   unsigned id;
+   sdl2_joypad_t *pad;
    int32_t product            = 0;
    int32_t vendor             = 0;
    SDL_JoystickGUID guid;
    uint16_t *guid_ptr         = NULL;
+   SDL_JoystickID instance_id;
+   SDL_JoystickID expected_id = -1;
 
-   if (SDL_IsGameController(id))
+   if (device_index < 0)
+      return;
+#if SDL_VERSION_ATLEAST(2, 0, 6)
+   /* Startup enumeration and queued add events can name the same pad. */
+   expected_id = SDL_JoystickGetDeviceInstanceID(device_index);
+   if (expected_id < 0 || sdl2_pad_find_instance(expected_id) < MAX_USERS)
+      return;
+#endif
+   for (id = 0; id < MAX_USERS; id++)
+      if (!sdl2_pads[id].joypad)
+         break;
+   if (id == MAX_USERS)
+      return;
+   pad = &sdl2_pads[id];
+
+   pad->instance_id = -1;
+   if (SDL_IsGameController(device_index))
    {
-      pad->controller = SDL_GameControllerOpen(id);
-      pad->joypad     = SDL_GameControllerGetJoystick(pad->controller);
-
-      success = pad->joypad != NULL && pad->controller != NULL;
+      pad->controller = SDL_GameControllerOpen(device_index);
+      if (pad->controller)
+         pad->joypad = SDL_GameControllerGetJoystick(pad->controller);
    }
    else
+      pad->joypad = SDL_JoystickOpen(device_index);
+
+   if (!pad->joypad)
    {
-      pad->joypad = SDL_JoystickOpen(id);
-      success = pad->joypad != NULL;
+      RARCH_ERR("[SDL] Couldn't open joystick #%d: %s.\n", device_index, SDL_GetError());
+      goto reject;
    }
 
-   if (!success)
-   {
-      RARCH_ERR("[SDL] Couldn't open joystick #%u: %s.\n", id, SDL_GetError());
-
-      /* SDL_GameControllerOpen() may have returned a valid controller
-       * even though the overall open failed (e.g. the backing joystick
-       * could not be retrieved). Close it here, otherwise the handle is
-       * leaked and pad->controller is left dangling - which matters when
-       * a misbehaving device triggers a rapid connect/disconnect storm. */
-      if (pad->controller)
-         SDL_GameControllerClose(pad->controller);
-      else if (pad->joypad)
-         SDL_JoystickClose(pad->joypad);
-
-      /* Reset the whole slot so no stale handles survive, mirroring
-       * sdl2_pad_disconnect(). */
-      memset(pad, 0, sizeof(*pad));
-
-      return;
-   }
+   /* Older SDL can only identify an open device. Also handle an index
+    * changing between the lookup above and the open. */
+   instance_id = SDL_JoystickInstanceID(pad->joypad);
+   if (instance_id < 0 || (instance_id != expected_id
+         && sdl2_pad_find_instance(instance_id) < MAX_USERS))
+      goto reject;
+   pad->instance_id = instance_id;
 
    guid       = SDL_JoystickGetGUID(pad->joypad);
    guid_ptr   = (uint16_t*)guid.data;
@@ -155,11 +174,7 @@ static void sdl2_pad_connect(unsigned id)
    if (vendor == 0x9999 && product == 0x9999)
    {
       RARCH_WARN("[SDL] Ignoring pad #%d (vendor: %d; product: %d).\n", id, vendor, product);
-      if (pad->joypad)
-         SDL_JoystickClose(pad->joypad);
-
-      pad->joypad = NULL;
-      return;
+      goto reject;
    }
 #endif
 
@@ -262,6 +277,14 @@ static void sdl2_pad_connect(unsigned id)
             ? INPUT_PAD_VIEW_TOUCHES : fingers > 0 ? fingers : 0);
    }
 #endif
+   return;
+
+reject:
+   if (pad->controller)
+      SDL_GameControllerClose(pad->controller);
+   else if (pad->joypad)
+      SDL_JoystickClose(pad->joypad);
+   memset(pad, 0, sizeof(*pad));
 }
 
 static void sdl2_pad_disconnect(unsigned id)
@@ -499,13 +522,19 @@ static void sdl2_joypad_poll(void)
                sdl2_pad_connect(events[i].jdevice.which);
                break;
             case SDL_JOYDEVICEREMOVED:
-               sdl2_pad_disconnect(events[i].jdevice.which);
+            {
+               unsigned id = sdl2_pad_find_instance(events[i].jdevice.which);
+               if (id < MAX_USERS)
+                  sdl2_pad_disconnect(id);
+            }
                break;
          }
       }
    }
 
-   SDL_FlushEvents(SDL_JOYAXISMOTION, SDL_CONTROLLERDEVICEREMAPPED);
+   /* Leave hotplug events queued after the last peep for the next poll. */
+   SDL_FlushEvents(SDL_JOYAXISMOTION, SDL_JOYBUTTONUP);
+   SDL_FlushEvents(SDL_JOYDEVICEREMOVED + 1, SDL_CONTROLLERDEVICEREMAPPED);
 }
 
 static bool sdl2_joypad_set_rumble(unsigned pad, enum retro_rumble_effect effect, uint16_t strength)
