@@ -6678,7 +6678,6 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
          for (j = 0; j < info->roms[i].num_memory; j++)
          {
             char ext[32];
-            union string_list_elem_attr attr;
             char savename[NAME_MAX_LENGTH];
             char path[PATH_MAX_LENGTH];
             size_t _len = 0;
@@ -6706,9 +6705,7 @@ static bool runloop_path_init_subsystem(runloop_state_t *runloop_st)
                msg_hash_to_str(MSG_REDIRECTING_SAVEFILE_TO),
                path);
 
-            attr.i = mem->type;
-            string_list_append((struct string_list*)savefile_ptr_get(),
-                  path, attr);
+            savefile_add(path, mem->type);
          }
       }
    }

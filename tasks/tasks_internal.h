@@ -620,8 +620,6 @@ bool event_save_files(bool sram_used, bool compress_files,
 
 void path_init_savefile_rtc(const char *savefile_path);
 
-void *savefile_ptr_get(void);
-
 void path_init_savefile_new(void);
 
 /* Autoconfigure tasks */

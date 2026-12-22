@@ -290,6 +290,11 @@ bool core_serialize(retro_ctx_serialize_info_t *info)
    return true;
 }
 
+/* A state load can replace both the address and the size of SRAM. */
+static bool sram_fixture;
+static unsigned sram_bank;
+static uint8_t sram_bytes[2][2][8];
+
 bool core_unserialize(retro_ctx_serialize_info_t *info)
 {
    const uint8_t   *src;
@@ -318,6 +323,8 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
 
    if (info->size != core_len)
       return false;
+   if (sram_fixture)
+      sram_bank = 1;
    memcpy(core_mem, src, core_len);
    core0_unser++;
    return true;
@@ -332,7 +339,12 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
 bool core_get_memory_console(unsigned console,
       retro_ctx_memory_info_t *info)
 {
-   (void)console;
+   if (sram_fixture && console < 2 && info->id == 16 + console)
+   {
+      info->data = sram_bytes[sram_bank][console];
+      info->size = sram_bank ? 4 : 8;
+      return true;
+   }
    return core_get_memory(info);
 }
 
@@ -401,10 +413,14 @@ settings_t *config_get_ptr(void) { return &stub_settings; }
 runloop_state_t *runloop_state_get_ptr(void) { return &stub_runloop; }
 video_driver_state_t *video_state_get_ptr(void) { return &stub_video; }
 bool video_driver_cached_frame_is_hw_render(void) { return false; }
-void *savefile_ptr_get(void) { return NULL; }
-void *savefile_ptr_get_console(unsigned console)
+size_t savefile_count_console(unsigned console)
 {
-   return console ? NULL : savefile_ptr_get();
+   return sram_fixture && console < 2 ? 1 : 0;
+}
+unsigned savefile_memory_type(unsigned console, size_t index)
+{
+   (void)index;
+   return 16 + console;
 }
 bool audio_driver_jump_fade_begin(void) { return false; }
 void audio_driver_jump_fade_end(bool ramped) { (void)ramped; }
@@ -1124,7 +1140,18 @@ static void test_undo_snapshot_grows(void)
    okf(content_save_state("RAM", false), "snapshot after the state grew");
 
    memset(core_mem, 0x3C, big);
+   sram_fixture = true;
+   sram_bank = 0;
+   memset(sram_bytes[0][0], 0x11, 8);
+   memset(sram_bytes[0][1], 0x22, 8);
+   memset(sram_bytes[1], 0x33, sizeof(sram_bytes[1]));
+   stub_settings.bools.block_sram_overwrite = true;
    okf(content_undo_load_state(), "undo of the grown snapshot succeeds");
+   okf(sram_bank == 1
+         && !memcmp(sram_bytes[1][0], "\x11\x11\x11\x11\x33\x33\x33\x33", 8)
+         && !memcmp(sram_bytes[1][1], "\x22\x22\x22\x22\x33\x33\x33\x33", 8),
+         "undo restores each console into its resized SRAM region");
+   sram_fixture = false;
    okf(memcmp(expect, core_mem, big) == 0,
        "a grown snapshot restores byte-exactly");
 

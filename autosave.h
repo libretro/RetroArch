@@ -47,7 +47,10 @@ void path_init_savefile_new_console(unsigned console);
 void path_init_savefile_rtc_console(unsigned console,
       const char *savefile_path);
 void path_deinit_savefile_console(unsigned console);
-void *savefile_ptr_get_console(unsigned console);
+void savefile_add(const char *path, unsigned type);
+size_t savefile_count_console(unsigned console);
+/* index must be below savefile_count_console(console). */
+unsigned savefile_memory_type(unsigned console, size_t index);
 
 RETRO_END_DECLS
 

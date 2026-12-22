@@ -34,7 +34,7 @@ endif
 
 all: $(TARGET)
 
-$(TARGET): $(SOURCES) $(ROOT)/save.c $(ROOT)/autosave.h
+$(TARGET): $(SOURCES) $(ROOT)/save.c $(ROOT)/autosave.h $(ROOT)/savefile_list.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 
 check: $(TARGET)

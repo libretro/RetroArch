@@ -192,7 +192,9 @@ static void test_save_consoles(void)
    memset(mem1, 0x22, sizeof(mem1));
    path_init_savefile_new();
    path_init_savefile_rtc(T "/a.srm");
-   size0 = task_save_files->size;
+   size0 = savefile_count_console(0);
+   assert(size0 == 2 && savefile_memory_type(0, 0) == RETRO_MEMORY_SAVE_RAM
+         && savefile_memory_type(0, 1) == RETRO_MEMORY_RTC);
 
    assert(save_console_files(0) == &task_save_files
          && "console 1's save list is not task_save_files itself");
@@ -203,7 +205,7 @@ static void test_save_consoles(void)
    assert(content_savefile_is_live(T "/B (P2).SRM")
          && content_savefile_is_live(T "/b (P2).rtc")
          && "a console's saves are not live");
-   assert(task_save_files->size == size0
+   assert(savefile_count_console(0) == size0
          && "console 2's saves went into console 1's list");
    event_save_files(true, false, NULL, NULL);
    assert(file_is(T "/b (P2).srm", 0x22) && file_is(T "/a.srm", 0x11)

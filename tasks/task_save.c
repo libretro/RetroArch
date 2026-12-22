@@ -20,7 +20,6 @@
 #include <time.h>
 
 #include <compat/strl.h>
-#include <lists/string_list.h>
 #include <streams/interface_stream.h>
 #include <streams/file_stream.h>
 #include <streams/rzip_stream.h>
@@ -143,6 +142,57 @@ struct sram_block
    unsigned type;
    unsigned console;
 };
+
+/* Keep private bytes across unserialize, which may replace core memory. */
+static struct sram_block *content_backup_sram(size_t *num_blocks)
+{
+   struct sram_block *blocks;
+   unsigned console;
+   size_t count = 0, used = 0;
+   if (!savefile_count_console(0) || !config_get_ptr()->bools.block_sram_overwrite)
+      return NULL;
+
+   RARCH_LOG("[SRAM] %s.\n", msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
+   for (console = 0; console < RUNLOOP_CONSOLES; console++)
+      count += savefile_count_console(console);
+   if (!(blocks = (struct sram_block*)calloc(count, sizeof(*blocks))))
+      return NULL;
+   for (console = 0; console < RUNLOOP_CONSOLES; console++)
+   {
+      size_t i, n = savefile_count_console(console);
+      for (i = 0; i < n; i++)
+      {
+         retro_ctx_memory_info_t mem = {0};
+         mem.id = savefile_memory_type(console, i);
+         core_get_memory_console(console, &mem);
+         if (mem.data && mem.size && (blocks[used].data = malloc(mem.size)))
+         {
+            memcpy(blocks[used].data, mem.data, mem.size);
+            blocks[used].type    = mem.id;
+            blocks[used].console = console;
+            blocks[used].size    = mem.size;
+            used++;
+         }
+      }
+   }
+   *num_blocks = used;
+   return blocks;
+}
+
+static void content_restore_sram(struct sram_block *blocks, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      retro_ctx_memory_info_t mem = {0};
+      mem.id = blocks[i].type;
+      core_get_memory_console(blocks[i].console, &mem);
+      if (mem.data)
+         memcpy(mem.data, blocks[i].data, MIN(mem.size, blocks[i].size));
+      free(blocks[i].data);
+   }
+   free(blocks);
+}
 
 enum save_task_state_flags
 {
@@ -466,16 +516,14 @@ typedef struct rastate_size_info
  **/
 bool content_undo_load_state(void)
 {
-   unsigned i;
    bool ret                  = false;
    bool captured             = false;
    bool ramped               = false;
-   unsigned num_blocks       = 0;
+   size_t num_blocks       = 0;
    void *restore_data        = NULL;
    size_t restore_size       = 0;
    size_t restore_cap        = 0;
    struct sram_block *blocks = NULL;
-   struct string_list *savefile_list = (struct string_list*)savefile_ptr_get();
 
    /* The undo buffer holds a state this core produced during this
     * session - its existence outranks (possibly stale) metadata. */
@@ -493,70 +541,7 @@ bool content_undo_load_state(void)
          (unsigned)undo_load_buf.size,
          msg_hash_to_str(MSG_BYTES));
 
-   /* TODO/FIXME - This checking of SRAM overwrite,
-    * the backing up of it and
-    * its flushing could all be in their
-    * own functions... */
-   if (     savefile_list
-         && savefile_list->size
-         && config_get_ptr()->bools.block_sram_overwrite)
-   {
-      unsigned console;
-      struct string_list *list;
-      size_t count = 0;
-
-      RARCH_LOG("[SRAM] %s.\n",
-            msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
-
-      /* every console's */
-      for (console = 0; console < RUNLOOP_CONSOLES; console++)
-         if ((list = (struct string_list*)
-               savefile_ptr_get_console(console)))
-            count += list->size;
-      if ((blocks = (struct sram_block*)
-         calloc(count, sizeof(*blocks))))
-      {
-         for (console = 0; console < RUNLOOP_CONSOLES; console++)
-            if ((list = (struct string_list*)
-                  savefile_ptr_get_console(console)))
-               for (i = 0; i < list->size; i++, num_blocks++)
-               {
-                  blocks[num_blocks].type    = list->elems[i].attr.i;
-                  blocks[num_blocks].console = console;
-               }
-      }
-   }
-
-   for (i = 0; i < num_blocks; i++)
-   {
-      retro_ctx_memory_info_t    mem_info;
-
-      mem_info.id = blocks[i].type;
-      core_get_memory_console(blocks[i].console, &mem_info);
-
-      blocks[i].size = mem_info.size;
-   }
-
-   for (i = 0; i < num_blocks; i++)
-      if (blocks[i].size)
-         blocks[i].data = malloc(blocks[i].size);
-
-   /* Backup current SRAM which is overwritten by unserialize. */
-   for (i = 0; i < num_blocks; i++)
-   {
-      if (blocks[i].data)
-      {
-         retro_ctx_memory_info_t    mem_info;
-         const void *ptr = NULL;
-
-         mem_info.id = blocks[i].type;
-
-         core_get_memory_console(blocks[i].console, &mem_info);
-
-         if ((ptr = mem_info.data))
-            memcpy(blocks[i].data, ptr, blocks[i].size);
-      }
-   }
+   blocks = content_backup_sram(&num_blocks);
 
    /* The state about to be restored lives in undo_load_buf, and the
     * capture below overwrites undo_load_buf - so the bytes being
@@ -609,29 +594,7 @@ bool content_undo_load_state(void)
       undo_load_buf.capacity = restore_cap;
    }
 
-    /* Flush back. */
-   for (i = 0; i < num_blocks; i++)
-   {
-      if (blocks[i].data)
-      {
-         retro_ctx_memory_info_t    mem_info;
-         void *ptr   = NULL;
-
-         mem_info.id = blocks[i].type;
-
-         core_get_memory_console(blocks[i].console, &mem_info);
-
-         if ((ptr = mem_info.data))
-            memcpy(ptr, blocks[i].data, blocks[i].size);
-      }
-   }
-
-   for (i = 0; i < num_blocks; i++)
-   {
-      free(blocks[i].data);
-      blocks[i].data = NULL;
-   }
-   free(blocks);
+   content_restore_sram(blocks, num_blocks);
 
    if (!ret)
    {
@@ -1916,14 +1879,12 @@ static void content_load_state_apply(retro_task_t *task,
       void *task_data,
       void *user_data, const char *error)
 {
-   unsigned i;
    bool ret;
    load_task_data_t *load_data = (load_task_data_t*)task_data;
    ssize_t _len;
-   unsigned num_blocks         = 0;
+   size_t num_blocks         = 0;
    void *buf;
    struct sram_block *blocks   = NULL;
-   struct string_list *savefile_list = (struct string_list*)savefile_ptr_get();
 
    /* The state is applied below; the load is no longer pending
     * whichever way this callback exits. */
@@ -1969,67 +1930,7 @@ static void content_load_state_apply(retro_task_t *task,
       return;
    }
 
-   if (     savefile_list
-         && savefile_list->size
-         && config_get_ptr()->bools.block_sram_overwrite
-      )
-   {
-      unsigned console;
-      struct string_list *list;
-      size_t count = 0;
-
-      RARCH_LOG("[SRAM] %s.\n",
-            msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
-
-      /* every console's */
-      for (console = 0; console < RUNLOOP_CONSOLES; console++)
-         if ((list = (struct string_list*)
-               savefile_ptr_get_console(console)))
-            count += list->size;
-      if ((blocks = (struct sram_block*)
-         calloc(count, sizeof(*blocks))))
-      {
-         for (console = 0; console < RUNLOOP_CONSOLES; console++)
-            if ((list = (struct string_list*)
-                  savefile_ptr_get_console(console)))
-               for (i = 0; i < list->size; i++, num_blocks++)
-               {
-                  blocks[num_blocks].type    = list->elems[i].attr.i;
-                  blocks[num_blocks].console = console;
-               }
-      }
-   }
-
-   for (i = 0; i < num_blocks; i++)
-   {
-      retro_ctx_memory_info_t mem_info;
-
-      mem_info.id    = blocks[i].type;
-      core_get_memory_console(blocks[i].console, &mem_info);
-
-      blocks[i].size = mem_info.size;
-   }
-
-   for (i = 0; i < num_blocks; i++)
-      if (blocks[i].size)
-         blocks[i].data = malloc(blocks[i].size);
-
-   /* Backup current SRAM which is overwritten by unserialize. */
-   for (i = 0; i < num_blocks; i++)
-   {
-      if (blocks[i].data)
-      {
-         retro_ctx_memory_info_t mem_info;
-         const void *ptr = NULL;
-
-         mem_info.id     = blocks[i].type;
-
-         core_get_memory_console(blocks[i].console, &mem_info);
-
-         if ((ptr = mem_info.data))
-            memcpy(blocks[i].data, ptr, blocks[i].size);
-      }
-   }
+   blocks = content_backup_sram(&num_blocks);
 
    /* A state load is a discontinuity in the game's own audio, and the work
     * below blocks this thread long enough for the device to run dry. End the
@@ -2046,26 +1947,7 @@ static void content_load_state_apply(retro_task_t *task,
       audio_driver_jump_fade_end(ramped);
    }
 
-   /* Flush back. */
-   for (i = 0; i < num_blocks; i++)
-   {
-      if (blocks[i].data)
-      {
-         retro_ctx_memory_info_t    mem_info;
-         void *ptr   = NULL;
-
-         mem_info.id = blocks[i].type;
-
-         core_get_memory_console(blocks[i].console, &mem_info);
-
-         if ((ptr = mem_info.data))
-            memcpy(ptr, blocks[i].data, blocks[i].size);
-      }
-   }
-
-   for (i = 0; i < num_blocks; i++)
-      free(blocks[i].data);
-   free(blocks);
+   content_restore_sram(blocks, num_blocks);
 
    if (!ret)
       goto error;
