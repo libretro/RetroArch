@@ -628,6 +628,16 @@ bool menu_media_controls_action(
          || media->controls.target.image)
       && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
          || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT);
+   /* Home belongs to the spread reader. Browser row zero may be "..".
+    * Documents already have their own page boundary handler. */
+   if (action == MENU_ACTION_SCROLL_HOME && media->fullscreen
+         && !media->settings_open && media->controls.target.spread_active
+         && media->controls.target.scroll_spread && !media->controls.target.document_boundary
+         && !menu_input_dialog_get_display_kb())
+   {
+      media->controls.target.scroll_spread(media->controls.target.user, GFX_SPREAD_HOME);
+      return true;
+   }
    if (media->fullscreen && !media->settings_open && !media->controls.row_focus &&
        media->controls.target.spread_active && media->controls.target.scroll_spread &&
        !menu_input_dialog_get_display_kb() && (action==MENU_ACTION_UP || action==MENU_ACTION_DOWN ||

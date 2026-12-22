@@ -3161,6 +3161,17 @@ bool gfx_spread_move(struct gfx_spread_reader *r,float rows,struct texture_image
    double position;
    struct texture_image *top,*bottom=NULL;
    if (!r) return false;
+   /* Opening on an odd index anchors pairs there. Re-pair from file
+    * zero on Home, restoring the old alignment if decoding fails. */
+   if (rows == GFX_SPREAD_HOME && r->start)
+   {
+      r->start = 0;
+      if (!gfx_spread_row(r, 0))
+      {
+         r->start = 1;
+         return false;
+      }
+   }
    last=(r->count-1-r->start)/2;
    position=r->position+rows;
    if (position<0) position=0;
@@ -3216,7 +3227,7 @@ struct gfx_spread_job
    struct texture_image image;
    unsigned page;
    float rows;
-   bool moving, spread, ready;
+   bool moving, spread, ready, pending_home;
    char path[PATH_MAX_LENGTH];
 };
 
@@ -3279,6 +3290,9 @@ static void gfx_spread_loaded(retro_task_t *task, void *data,
          gfx_spread_close(*job->current);
          *job->current = job->reader;
          job->reader = NULL;
+         if (job->pending_home && shown)
+            gfx_spread_request(job->slot, job->current, job->owner,
+                  job->present, NULL, true, false, GFX_SPREAD_HOME);
       }
    }
    if (!job->spread) image_texture_free(&job->image);
@@ -3295,6 +3309,8 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
    retro_task_t *task;
    if (*slot)
    {
+      if (rows == GFX_SPREAD_HOME && (*slot)->moving)
+         (*slot)->pending_home = true;
       if (path && !(*slot)->moving) gfx_spread_cancel(slot);
       return true;
    }
@@ -3304,6 +3320,8 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
       double pos;
       unsigned row, last;
       if (!r || !rows) return false;
+      if (rows == GFX_SPREAD_HOME)
+         goto queue_move;
       /* A cache hit needs no file I/O. Keep wheel repeats immediate. */
       last = (r->count - 1 - r->start) / 2;
       pos = r->position + rows;
@@ -3314,6 +3332,7 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
             (pos == row || r->first[(row+1)%2] == r->start + 2*(row+1)))
          return false;
    }
+queue_move:
    if (!(task = task_init_with_state(sizeof(*job))))
       return false;
    job = (struct gfx_spread_job*)task->state;

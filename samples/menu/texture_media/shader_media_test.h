@@ -200,6 +200,18 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
                render(menu_st);
             }
             CHECK("dual view ready", thumbnail->spread);
+            render(menu_st);
+            CHECK("spread starts on the second file", thumbnail->document_page == 1);
+            CHECK("dual view consumes Home", test_action(viewer, MENU_ACTION_SCROLL_HOME)
+                  == MENU_ACTION_NOOP);
+            for (tick = 0; tick < 300 && thumbnail->document_page; tick++)
+            {
+               task_queue_check();
+               render(menu_st);
+            }
+            CHECK("Home displays the first pair", thumbnail->spread
+                  && thumbnail->document_page == 0 && test_showing(viewer)
+                  && thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE);
             texture = thumbnail->texture;
          }
          CHECK("open the viewer shader picker",

@@ -574,6 +574,8 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
       bool rgba,float rows);
 bool gfx_spread_animate(struct gfx_spread_reader *reader,int64_t now);
 const struct texture_image *gfx_spread_view(const struct gfx_spread_reader *reader);
+/* Absolute Home through the scroll callback, outside any relative row delta. */
+#define GFX_SPREAD_HOME (-4294967296.0f)
 bool gfx_spread_move(struct gfx_spread_reader *reader,float rows,struct texture_image *view,unsigned *page);
 bool gfx_thumbnail_scroll_spread(void *user,float rows);
 bool gfx_thumbnail_toggle_spread(void *user,const char *path);
