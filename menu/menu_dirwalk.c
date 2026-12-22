@@ -1118,21 +1118,23 @@ static int menu_dirwalk_compare_full_paths(const void *x, const void *y)
    return dir_list_compare_paths(apath, bpath, false);
 }
 
-void menu_dirwalk_read_core_packages(const char *dir, const char *ext, bool hidden,
+bool menu_dirwalk_read_core_packages(const char *dir, const char *ext, bool hidden,
       void (*packages)(void (*visit)(const char*, void*), void*),
       struct menu_string_store **strings, struct menu_dirwalk_names *out)
 {
+   bool ok;
    struct menu_core_package_listing listing;
    out->strings = *strings;
    listing.names = out;
    listing.ext = ext;
    listing.hidden = hidden;
-   menu_dirwalk_append_names(out, dir, ext, hidden, false);
+   ok = menu_dirwalk_append_names(out, dir, ext, hidden, false);
    packages(menu_dirwalk_append_core_package, &listing);
    *strings = out->strings;
    out->prefix = NULL;
    if (out->size > 1)
       qsort(out->rows, out->size, sizeof(*out->rows), menu_dirwalk_compare_full_paths);
+   return ok || out->size > 0;
 }
 
 bool menu_dirwalk_read_names(const char *dir, bool include_hidden,

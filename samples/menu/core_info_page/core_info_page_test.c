@@ -255,6 +255,43 @@ int main(int argc, char *argv[])
       command_event(CMD_EVENT_MENU_TOGGLE, NULL);
    pump(2);
 
+   {
+      char empty[512];
+      unsigned attempt;
+      bool complete = false;
+      snprintf(empty, sizeof(empty), "%s/empty", dir);
+      CHECK(path_mkdir(empty), "could not create empty core directory");
+      for (attempt = 0; attempt < 1000 && !complete; attempt++)
+      {
+         menu_displaylist_info_t info;
+         size_t i;
+         menu_displaylist_info_init(&info);
+         info.list = (menu_rows_t*)calloc(1, sizeof(*info.list));
+         info.path = strdup(empty);
+         info.label = strdup(msg_hash_to_str(MENU_ENUM_LABEL_CORE_LIST));
+         menu_displaylist_ctl(DISPLAYLIST_CORES, &info, config_get_ptr());
+         complete = true;
+         for (i = 0; i < info.list->size; i++)
+         {
+            const char *row = info.list->list[i].path;
+            if (string_is_equal(row, msg_hash_to_str(MSG_LOADING)))
+               complete = false;
+            CHECK(!string_is_equal(row, msg_hash_to_str(
+                        MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND)),
+                  "Load Core reported an existing empty directory as missing");
+         }
+         if (complete)
+            CHECK(info.flags & MD_FLAG_DOWNLOAD_CORE,
+                  "Load Core omitted the downloader for an empty directory");
+         menu_rows_free(info.list);
+         menu_displaylist_info_free(&info);
+         if (!complete)
+            pump(1);
+      }
+      CHECK(complete, "empty core directory scan did not finish");
+      path_rmdir(empty);
+   }
+
    check_page("the core up");
 
    /* The drivers set up again under the running core */

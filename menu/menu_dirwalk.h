@@ -132,7 +132,7 @@ enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
 
 /* Merge the core directory and optional package directories into a
  * zero-initialized result. Sort by type and full path across packages. */
-void menu_dirwalk_read_core_packages(const char *dir, const char *ext, bool hidden,
+bool menu_dirwalk_read_core_packages(const char *dir, const char *ext, bool hidden,
       void (*packages)(void (*visit)(const char*, void*), void*),
       struct menu_string_store **strings, struct menu_dirwalk_names *out);
 

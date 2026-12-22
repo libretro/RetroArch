@@ -8606,6 +8606,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    unsigned count               = 0;
    const char *path             = info->path;
    bool walk_pending            = false;
+   bool walk_ok;
    const char *exts;
 
    if (!path || !*path)
@@ -8621,7 +8622,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    exts = frontend_driver_get_core_extension(buf, sizeof(buf)) ? buf : info->exts;
 
 #if defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
-   menu_dirwalk_read_core_packages(path, exts, show_hidden_files,
+   walk_ok = menu_dirwalk_read_core_packages(path, exts, show_hidden_files,
          uwp_visit_core_packages, &info->list->strings, &cores);
 #else
    {
@@ -8630,6 +8631,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       status = menu_dirwalk_request_names(path, exts, true, show_hidden_files,
             MENU_DIRWALK_TAG_CORES, &info->list->strings, &cores);
       walk_pending = status == MENU_DIRWALK_PENDING;
+      walk_ok = status == MENU_DIRWALK_DONE;
    }
 #endif
 
@@ -8651,7 +8653,10 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       return count;
    }
 
-   if (!cores.strings)
+   if (string_is_equal(info->label, MENU_ENUM_LABEL_CORE_LIST_STR))
+      info->flags |= MD_FLAG_DOWNLOAD_CORE;
+
+   if (!walk_ok)
    {
       const char *str = msg_hash_to_str(
             MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND);
@@ -8662,9 +8667,6 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
       count++;
       return count;
    }
-
-   if (string_is_equal(info->label, MENU_ENUM_LABEL_CORE_LIST_STR))
-      info->flags |= MD_FLAG_DOWNLOAD_CORE;
 
    for (i = 0; i < cores.size; i++)
    {
