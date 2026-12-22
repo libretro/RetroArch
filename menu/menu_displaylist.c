@@ -563,6 +563,16 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
       MSG_OVERLAY_EDIT_LAYOUT, MSG_OVERLAY_EDIT_ADD, MSG_OVERLAY_EDIT_REMOVE,
       MSG_OVERLAY_EDIT_UNDO, MSG_OVERLAY_EDIT_DISCARD, MSG_OVERLAY_EDIT_SAVE_COPY
    };
+   /* Keep the common actions together regardless of advanced settings.
+    * Row IDs also identify callbacks and must stay in property order. */
+   static const uint8_t display_order[] = {
+      EDIT_LAYOUT, EDIT_PAGE, EDIT_CONTROL, EDIT_BINDING, EDIT_ADD, EDIT_REMOVE,
+      EDIT_X, EDIT_Y, EDIT_WIDTH, EDIT_HEIGHT,
+      EDIT_SHAPE, EDIT_DISPLAY, EDIT_FILL, EDIT_STROKE, EDIT_STROKE_WIDTH,
+      EDIT_ANIM_TRIGGER, EDIT_ANIM_MS, EDIT_ANIM_SCALE, EDIT_ANIM_OPACITY,
+      EDIT_HIT_WIDTH, EDIT_HIT_HEIGHT,
+      EDIT_UNDO, EDIT_SAVE, EDIT_SAVE_COPY, EDIT_DISCARD, EDIT_RESET
+   };
    unsigned seq, count = 0;
    bool opened = overlay_editor_open();
    if (!opened)
@@ -579,9 +589,9 @@ static unsigned overlay_editor_list(menu_rows_t *list, bool show_advanced)
       menu_rows_set_strings(list, 1024);
    if (overlay_editor_selection >= overlay_editor_count())
       overlay_editor_selection = 0;
-   for (seq = 0; seq <= EDIT_SAVE_COPY; seq++)
+   for (seq = 0; seq < ARRAY_SIZE(display_order); seq++)
    {
-      unsigned row = seq == 0 ? EDIT_LAYOUT : seq <= EDIT_LAYOUT ? seq - 1 : seq;
+      unsigned row = display_order[seq];
       unsigned side;
       char value[64], text[256];
       size_t len = 0;
