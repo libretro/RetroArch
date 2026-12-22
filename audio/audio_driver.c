@@ -17894,7 +17894,6 @@ void audio_driver_menu_sample(retro_time_t now)
    settings_t *settings                   = config_get_ptr();
    float slowmotion_ratio                 = settings->floats.slowmotion_ratio;
    video_driver_state_t *video_st         = video_state_get_ptr();
-   uint32_t runloop_flags                 = runloop_get_flags();
    recording_state_t *recording_st        = recording_state_get_ptr();
    struct retro_system_av_info *av_info   = &video_st->av_info;
    const struct retro_system_timing *info =
@@ -18029,9 +18028,7 @@ void audio_driver_menu_sample(retro_time_t now)
                slowmotion_ratio,
                samples_buf,
                dev, false,
-               (runloop_flags & AUDIO_SNAP_SLOWMOTION) ? true : false,
-               (runloop_flags & AUDIO_SNAP_FASTMOTION) ? true : false,
-               false);
+               false, false, false);
       sample_count -= 1024;
       device_count -= dev;
    }
@@ -18049,9 +18046,7 @@ void audio_driver_menu_sample(retro_time_t now)
 
    if (device_count || (check_flush && !capped))
       audio_driver_submit(audio_st, slowmotion_ratio, samples_buf, device_count, false,
-            (runloop_flags & AUDIO_SNAP_SLOWMOTION) ? true : false,
-            (runloop_flags & AUDIO_SNAP_FASTMOTION) ? true : false,
-            false);
+            false, false, false);
 
    /* This is the menu's frame; no frame end follows it. */
 #ifdef HAVE_THREADS

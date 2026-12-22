@@ -140,6 +140,41 @@ static void expect(const char *what, bool ok)
    }
 }
 
+/* What a 10 ms menu frame feeds a drained device with @flags left in
+ * the runloop */
+static size_t fed_with(settings_t *settings, uint32_t flags)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   size_t fed;
+
+   st->callback.callback            = NULL;
+   st->input                        = 44100;
+   if (!audio_driver_init_internal(settings, false))
+      abort();
+   runloop_state_get_ptr()->flags  |= flags;
+   dev_fill                         = 0;
+   menu_frame(10000);
+   fed                              = dev_fill;
+   runloop_state_get_ptr()->flags  &= ~flags;
+   audio_driver_deinit();
+   return fed;
+}
+
+/* The menu's silence goes out at the content's rate: the core's own
+ * runloop flags are not a speed. */
+static void test_inline_rate(settings_t *settings)
+{
+   size_t plain;
+
+   settings->floats.slowmotion_ratio = 3.0f;
+   printf("menu silence and the runloop flags a core leaves set:\n");
+   plain = fed_with(settings, 0);
+   expect("a menu frame feeds the device", plain > 0);
+   expect("an explicitly set core feeds the same",
+         fed_with(settings, RUNLOOP_FLAG_HAS_SET_CORE) == plain);
+   settings->floats.slowmotion_ratio = 1.0f;
+}
+
 /* The inline path with pitch-preserving speed changes on */
 static void test_inline_stretch(settings_t *settings)
 {
@@ -302,6 +337,7 @@ int main(void)
          dev_writes > writes && dev_fill <= dev_capacity / 2 + ms_bytes(1));
    audio_driver_deinit();
 
+   test_inline_rate(settings);
    test_inline_stretch(settings);
 
    if (failures)
