@@ -593,37 +593,37 @@ static void input_autoconfigure_index_collect(
 /* Write the accumulated index beside the profiles.  Failure (read
  * only directory, out of space) is ignored: the index is an
  * optimisation, and without one every connect scans as before. */
-static void input_autoconfigure_index_write(
+static bool input_autoconfigure_index_write(
       autoconfig_handle_t *autoconfig_handle, const char *dir,
       char *index_path, size_t path_size)
 {
    char index_val[32];
    config_file_t *index_build = autoconfig_handle->index_build;
-   autoconfig_fingerprint_t fp = {0};
-   struct RDIR *rdir;
+   /* Lookup is over before collection starts. Reuse its cursor and
+    * accumulator, both owned by the task until completion or cleanup. */
+   autoconfig_index_lookup_t *lookup = &autoconfig_handle->lookup;
+   autoconfig_fingerprint_t *fp = &lookup->fingerprint;
+   unsigned budget = 256;
 
    if (!index_build)
-      return;
-
-   /* Fingerprint the directory as it stands now, after the walk that
-    * produced these tuples.  Taking it here rather than per file
-    * during the walk keeps the two sides symmetric: the reader
-    * recomputes it the same way, from the same filter, in one pass.
-    * A directory whose metadata cannot be read gets no index at all -
-    * an index that cannot be checked for staleness is worse than
-    * none, because the check is the only thing standing between a
-    * stale entry and a mis-selected profile. */
-   if (!(rdir = retro_opendir(dir)))
-      goto done;
-   while (retro_readdir(rdir))
+      return true;
+   if (!lookup->dir)
    {
-      if (!input_autoconfigure_fingerprint_entry(rdir, &fp))
-      {
-         retro_closedir(rdir);
+      memset(fp, 0, sizeof(*fp));
+      if (!(lookup->dir = retro_opendir(dir)))
          goto done;
-      }
    }
-   retro_closedir(rdir);
+   while (budget && retro_readdir(lookup->dir))
+   {
+      budget--;
+      if (!input_autoconfigure_fingerprint_entry(lookup->dir, fp))
+         goto done;
+   }
+   if (!budget)
+      return false;
+   /* The reader would reject a partial index or a changed count. */
+   if (fp->count != (int)autoconfig_handle->index_build_count)
+      goto done;
 
    snprintf(index_val, sizeof(index_val), "%d",
          AUTOCONFIG_INDEX_VERSION);
@@ -631,13 +631,13 @@ static void input_autoconfigure_index_write(
    snprintf(index_val, sizeof(index_val), "%u",
          autoconfig_handle->index_build_count);
    config_set_string(index_build, "__file_count", index_val);
-   snprintf(index_val, sizeof(index_val), "%d", fp.count);
+   snprintf(index_val, sizeof(index_val), "%d", fp->count);
    config_set_string(index_build, "__dir_count", index_val);
    snprintf(index_val, sizeof(index_val), "%lld",
-         (long long)fp.total);
+         (long long)fp->total);
    config_set_string(index_build, "__total_size", index_val);
    snprintf(index_val, sizeof(index_val), "%lld",
-         (long long)fp.newest);
+         (long long)fp->newest);
    config_set_string(index_build, "__newest_mtime", index_val);
 
    fill_pathname_join_special(index_path, dir,
@@ -651,9 +651,15 @@ static void input_autoconfigure_index_write(
             index_path);
 
 done:
+   if (lookup->dir)
+   {
+      retro_closedir(lookup->dir);
+      lookup->dir = NULL;
+   }
    config_file_free(index_build);
    autoconfig_handle->index_build       = NULL;
    autoconfig_handle->index_build_count = 0;
+   return true;
 }
 
 /* Try to resolve the connect from the directory's index.  On a
@@ -894,7 +900,7 @@ static bool input_autoconfigure_scan_config_files_external(
       config_file_t *config = NULL;
       unsigned    affinity  = 0;
 
-      if (!autoconfig_handle->scan_rdir)
+      if (!autoconfig_handle->scan_rdir && !autoconfig_handle->index_build)
       {
          if (!dir || !*dir || (!autoconfig_handle->lookup.config
                   && !path_is_directory(dir)))
@@ -934,29 +940,16 @@ static bool input_autoconfigure_scan_config_files_external(
          }
       }
 
-      if (!retro_readdir(autoconfig_handle->scan_rdir))
+      if (!autoconfig_handle->scan_rdir || !retro_readdir(autoconfig_handle->scan_rdir))
       {
-         retro_closedir(autoconfig_handle->scan_rdir);
-         autoconfig_handle->scan_rdir = NULL;
-         /* The walk read and parsed every profile: write the
-          * rebuilt index beside them (silently a no-op on a read
-          * only directory) - unless a fresh index already said,
-          * correctly, that nothing here matches this device, in
-          * which case the rebuilt one is identical and the write
-          * is skipped.  A scan that *contradicts* a fresh index
-          * (a profile was hand-edited in place to match) does
-          * write, healing the staleness the header cannot see. */
-         if (autoconfig_handle->index_fresh_no_candidate
-               && autoconfig_handle->scan_max_affinity >= 20)
+         if (autoconfig_handle->scan_rdir)
          {
-            /* The full scan contradicted the index. Walk again to collect
-             * every tuple, keeping the already selected winner on ties. */
-            autoconfig_handle->index_fresh_no_candidate = 0;
-            if ((autoconfig_handle->scan_rdir = retro_opendir(dir)))
-               continue;
+            retro_closedir(autoconfig_handle->scan_rdir);
+            autoconfig_handle->scan_rdir = NULL;
          }
-         input_autoconfigure_index_write(autoconfig_handle, dir,
-               config_file_path, sizeof(config_file_path));
+         if (!input_autoconfigure_index_write(autoconfig_handle, dir,
+                  config_file_path, sizeof(config_file_path)))
+            return false;
          autoconfig_handle->scan_dir_idx++;
          /* A directory that produced a match ends the search; the
           * later directory is only a fallback. */
@@ -1035,6 +1028,18 @@ static bool input_autoconfigure_scan_config_files_external(
             }
             autoconfig_handle->scan_dir_idx = num_dirs;
             break;
+         }
+         if (autoconfig_handle->index_fresh_no_candidate && affinity >= 20)
+         {
+            /* Restart collection at the first contradiction. Retain the
+             * winner on ties and finish the original walk if reopen fails. */
+            struct RDIR *restart = retro_opendir(dir);
+            if (restart)
+            {
+               retro_closedir(autoconfig_handle->scan_rdir);
+               autoconfig_handle->scan_rdir = restart;
+               autoconfig_handle->index_fresh_no_candidate = 0;
+            }
          }
       }
       else
