@@ -7851,6 +7851,7 @@ border_iterate:
       ozone_node_t *node           = NULL;
       unsigned measured_value_width = 0;
       unsigned diagram_width = 0;
+      rarch_setting_t *choice_row = NULL;
       unsigned gutter = ozone->dimensions.entry_icon_padding * 6;
       unsigned label_width = entry_width > gutter ? entry_width - gutter : 0;
       unsigned value_field_width = 0;
@@ -8000,7 +8001,7 @@ border_iterate:
          }
       }
 
-      if ((entry_selected || menu_shader_slider(e)) && !old_list && !cursor_in_sidebar && menu_setting_has_diagram(e))
+      if ((entry_selected || menu_shader_slider(e)) && !old_list && !cursor_in_sidebar && menu_setting_has_diagram_row(e, &choice_row))
       {
          unsigned gap = ozone->dimensions.entry_icon_padding;
          unsigned columns = menu_setting_has_fixed_diagram(e) ? 6 : 9;
@@ -8401,13 +8402,13 @@ border_iterate:
       }
 
       if (diagram_width)
-         menu_setting_meter_draw(p_disp, userdata, video_dims, e,
+         menu_setting_meter_draw_row(p_disp, userdata, video_dims, e,
                (int)(ozone->dimensions_sidebar_width + entry_padding + entry_width)
                   + (int)x_offset - (int)(2 * ozone->dimensions.entry_icon_padding
                      + measured_value_width + diagram_width),
                (int)((float)y + scroll_y + button_height * 0.5f),
                diagram_width, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
-               MENU_METER_LINE);
+               MENU_METER_LINE, choice_row);
       else if (!old_list && (entry_selected || menu_picker_channel(e) || menu_shader_slider(e))
             && !menu_setting_has_fixed_diagram(e) && menu_setting_has_scale(e)
             && !(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
@@ -8418,13 +8419,13 @@ border_iterate:
          unsigned w = channel && centered
                ? MIN(entry_width * 2 / 5, (unsigned)button_height * 15 / 4)
                : MIN(entry_width / 4, ozone->fonts.entries_label.glyph_width * 7);
-         menu_setting_meter_draw(p_disp, userdata, video_dims, e,
+         menu_setting_meter_draw_row(p_disp, userdata, video_dims, e,
                (int)ozone->dimensions_sidebar_width + (int)entry_padding
                + (int)x_offset + (centered ? (int)(entry_width - w) / 2 :
                   (int)entry_width - (int)w - (int)ozone->dimensions.entry_icon_padding),
                (int)((float)y + scroll_y + button_height * (centered ? 0.5f : 0.87f)),
                w, COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
-               centered ? MENU_METER_PALETTE : MENU_METER_LINE);
+               centered ? MENU_METER_PALETTE : MENU_METER_LINE, choice_row);
       }
       ozone_draw_entry_value(ozone,
             p_disp,

@@ -6510,15 +6510,29 @@ void menu_grid_gpu(gfx_display_t *disp, void *userdata, unsigned dims,
 
 /* Read contiguous numeric choices directly. String options can have
  * custom storage, so match their borrowed display value instead. */
-unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
+static unsigned menu_setting_choice_count_row(const menu_entry_t *entry,
+      unsigned *index, rarch_setting_t **row)
 {
-   const rarch_setting_t *s;
+   rarch_setting_t *s;
    const char *p;
    size_t value_len;
    unsigned count = 0, match = 0;
    if (!menu_setting_is_choice(entry) || !*entry->value)
       return 0;
-   s = menu_setting_find_enum(entry->enum_idx);
+   if (row && (s = *row) && s->enum_idx == entry->enum_idx)
+   {
+      /* Drawing reads the setting again after layout. */
+      if (!s->short_description || !*s->short_description)
+         return 0;
+      if (s->actions->read)
+         s->actions->read(s);
+   }
+   else
+   {
+      s = menu_setting_find_enum(entry->enum_idx);
+      if (row)
+         *row = s;
+   }
    if (entry->setting_type == ST_UINT)
    {
       unsigned value;
@@ -6556,6 +6570,11 @@ unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
       return 0;
    *index = match - 1;
    return count;
+}
+
+unsigned menu_setting_choice_count(const menu_entry_t *entry, unsigned *index)
+{
+   return menu_setting_choice_count_row(entry, index, NULL);
 }
 
 /* Only continuous settings belong here. Numeric device identifiers and
@@ -8913,13 +8932,18 @@ const char *menu_setting_meter_sample(enum msg_hash_enums id)
    }
 }
 
-bool menu_setting_has_diagram(const menu_entry_t *entry)
+bool menu_setting_has_diagram_row(const menu_entry_t *entry, rarch_setting_t **row)
 {
    unsigned index;
    /* Reserve label space only when the current value maps to a mark. */
    return menu_setting_has_fixed_diagram(entry) || menu_setting_is_range(entry)
-         || menu_setting_choice_count(entry, &index)
+         || menu_setting_choice_count_row(entry, &index, row)
          || menu_setting_is_stream_gain(entry) || menu_shader_slider(entry);
+}
+
+bool menu_setting_has_diagram(const menu_entry_t *entry)
+{
+   return menu_setting_has_diagram_row(entry, NULL);
 }
 
 bool menu_setting_has_scale(const menu_entry_t *entry)
@@ -9330,9 +9354,10 @@ float menu_setting_meter_fraction(const menu_entry_t *entry)
    return menu_setting_meter_preview(entry, NULL);
 }
 
-void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
+void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
       unsigned dims, const menu_entry_t *entry, int x, int y,
-      unsigned width, uint32_t color, enum menu_meter_style style)
+      unsigned width, uint32_t color, enum menu_meter_style style,
+      rarch_setting_t *row)
 {
    float rgba[16];
    float fraction;
@@ -9403,7 +9428,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
                dims, rgba, NULL);
       return;
    }
-   choices = menu_setting_choice_count(entry, &index);
+   choices = menu_setting_choice_count_row(entry, &index, &row);
    h = MAX(1u, width / 48);
    thumb = style == MENU_METER_THUMB ? 2 * h : h;
    input_travel = menu_setting_input_travel(entry, width, thumb, &travel);
@@ -9583,6 +9608,14 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
    if (handle >= 0)
       gfx_display_draw_quad(disp, userdata, dims, x + handle, y - (int)(2 * h),
             VIDEO_SCALE_PACK(menu_slider_thumb_width(width), 6 * h), dims, rgba, NULL);
+}
+
+void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
+      unsigned dims, const menu_entry_t *entry, int x, int y,
+      unsigned width, uint32_t color, enum menu_meter_style style)
+{
+   menu_setting_meter_draw_row(disp, userdata, dims, entry, x, y, width, color,
+         style, NULL);
 }
 
 #include "menu_settings_search.inc"

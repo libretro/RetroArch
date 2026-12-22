@@ -1345,6 +1345,8 @@ static INLINE bool menu_setting_is_deadzone(enum msg_hash_enums id)
          || id == MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE;
 }
 
+/* Pass an empty slot during layout; lend it to the same row's draw only. */
+bool menu_setting_has_diagram_row(const menu_entry_t *entry, rarch_setting_t **row);
 bool menu_setting_has_diagram(const menu_entry_t *entry);
 
 static INLINE unsigned menu_slider_thumb_width(unsigned width)
@@ -1466,6 +1468,10 @@ float menu_setting_meter_preview(const menu_entry_t *entry, uint32_t *preview);
 void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
       unsigned dims, const menu_entry_t *entry, int x, int y,
       unsigned width, uint32_t color, enum menu_meter_style style);
+void menu_setting_meter_draw_row(gfx_display_t *disp, void *userdata,
+      unsigned dims, const menu_entry_t *entry, int x, int y,
+      unsigned width, uint32_t color, enum menu_meter_style style,
+      rarch_setting_t *row);
 
 bool menu_settings_search_enabled(const char *label);
 bool menu_settings_search_active(void);
