@@ -24,6 +24,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 #include <time.h>
 #include <locale.h>
@@ -975,8 +976,8 @@ bool path_is_absolute(const char *path)
 /* Resolves ".", ".." and repeated slashes in @s by its text alone,
  * rebasing a relative path on the current working directory; no
  * component needs to exist. The caller supplies a separate
- * PATH_MAX_LENGTH buffer whose contents are valid only on success. */
-bool path_resolve_lexical_into(const char *s, char *tmp)
+ * buffer. Return 1 on success, -1 if more space is needed, else 0. */
+static int path_resolve_lexical_buf(const char *s, char *tmp, size_t cap)
 {
    size_t t = 0;
    const char *p;
@@ -986,8 +987,8 @@ bool path_resolve_lexical_into(const char *s, char *tmp)
    {
       size_t _len;
       size_t s_len;
-      if (!getcwd(tmp, PATH_MAX_LENGTH - 1))
-         return false;
+      if (!getcwd(tmp, cap - 1))
+         return errno == ERANGE ? -1 : 0;
       _len  = strlen(tmp);
       t    += _len;
       if (tmp[_len - 1] != '/')
@@ -995,21 +996,21 @@ bool path_resolve_lexical_into(const char *s, char *tmp)
       if (!s || *s == '\0')
       {
          tmp[t] = '\0';
-         return true;
+         return 1;
       }
       s_len = strlen(s);
-      if (t + s_len >= PATH_MAX_LENGTH)
-         return false;
+      if (s_len >= cap - t)
+         return -1;
       buf_end = s + s_len;
       p = s;
    }
    else
    {
       /* Leave one byte for the eventual '\0' terminator. */
-      for (p = s; *p == '/' && t < PATH_MAX_LENGTH - 1; p++)
+      for (p = s; *p == '/' && t < cap - 1; p++)
          tmp[t++] = '/';
-      if (*p == '/')           /* still more slashes -> input too long */
-         return false;
+      if (*p == '/')           /* leading slashes exceed the buffer */
+         return -1;
       buf_end = p + strlen(p);
    }
    do
@@ -1020,7 +1021,7 @@ bool path_resolve_lexical_into(const char *s, char *tmp)
       {
          p = next + 1;
          if (t == 1 || tmp[t - 2] == '/')
-            return false;
+            return 0;
          t -= 2;
          while (tmp[t] != '/')
             t--;
@@ -1034,29 +1035,38 @@ bool path_resolve_lexical_into(const char *s, char *tmp)
       {
          /* Include the separator or the final terminator. */
          size_t bytes = (size_t)(next - p) + 1;
-         if (bytes > PATH_MAX_LENGTH - 1 - t)
-            return false;
+         if (bytes > cap - 1 - t)
+            return -1;
          memcpy(tmp + t, p, bytes);
          t += bytes;
          p  = next + 1;
       }
    } while (next < buf_end);
    tmp[t] = '\0';
-   return true;
+   return 1;
+}
+
+bool path_resolve_lexical_into(const char *s, char *tmp)
+{
+   return path_resolve_lexical_buf(s, tmp, PATH_MAX_LENGTH) == 1;
 }
 
 char *path_resolve_lexical(char *s, size_t len)
 {
-   /* Keep the input intact on failure without a path-sized stack buffer. */
-   char *tmp = (char*)malloc(PATH_MAX_LENGTH);
-   bool resolved;
-   if (!tmp)
-      return NULL;
-   resolved = path_resolve_lexical_into(s, tmp);
-   if (resolved)
+   char local[256];
+   char *tmp = local;
+   int resolved = path_resolve_lexical_buf(s, tmp, sizeof(local));
+   if (resolved < 0)
+   {
+      if (!(tmp = (char*)malloc(PATH_MAX_LENGTH)))
+         return NULL;
+      resolved = path_resolve_lexical_buf(s, tmp, PATH_MAX_LENGTH);
+   }
+   if (resolved == 1)
       strlcpy(s, tmp, len);
-   free(tmp);
-   return resolved ? s : NULL;
+   if (tmp != local)
+      free(tmp);
+   return resolved == 1 ? s : NULL;
 }
 #endif
 
