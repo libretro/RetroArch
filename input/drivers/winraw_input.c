@@ -217,6 +217,7 @@ typedef struct
    RECT prev_rect;   /* Needed for checking for a windows size change */
    int rect_delay;   /* Needed to delay resize of window */
    unsigned mouse_cnt;
+   unsigned last_mouse_index;
    uint8_t kb_keys[WINRAW_KB_BYTES];
    uint8_t flags;
    bool last_focus;
@@ -249,6 +250,7 @@ typedef struct
     * state above. */
    HANDLE   kbs[WINRAW_KB_RAW_MAX];
    unsigned kb_cnt;
+   unsigned last_kb_index;
    /* kb_row maps the current handle order to stable key state rows.
     * Unassigned rows are empty, ready for a new keyboard. */
    uint8_t  kb_row[WINRAW_KB_RAW_MAX];
@@ -1509,11 +1511,16 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
              * something injected, not a device.) */
             if (device)
             {
-               for (i = 0; i < wr->kb_cnt; i++)
-                  if (wr->kbs[i] == device)
-                     break;
+               /* A refresh can reorder the list. Validate the index
+                * against the current handle before reusing it. */
+               i = wr->last_kb_index;
+               if (i >= wr->kb_cnt || wr->kbs[i] != device)
+                  for (i = 0; i < wr->kb_cnt; i++)
+                     if (wr->kbs[i] == device)
+                        break;
                if (i < wr->kb_cnt)
                {
+                  wr->last_kb_index = i;
                   /* the keyboard's own keys, beside the one state
                    * below that every keyboard feeds */
                   if (bit < WINRAW_KB_BITS)
@@ -1575,14 +1582,16 @@ static bool winraw_take(winraw_input_t *wr, DWORD type, HANDLE device,
          }
          break;
       case RIM_TYPEMOUSE:
-         for (i = 0; i < wr->mouse_cnt; ++i)
+         /* Keep only an index, never a pointer into the replaceable list. */
+         i = wr->last_mouse_index;
+         if (i >= wr->mouse_cnt || g_mice[i].hnd != device)
+            for (i = 0; i < wr->mouse_cnt; ++i)
+               if (g_mice[i].hnd == device)
+                  break;
+         if (i < wr->mouse_cnt)
          {
-            if (g_mice[i].hnd == device)
-            {
-               winraw_update_mouse_state(wr,
-                     &g_mice[i], (RAWMOUSE*)payload);
-               break;
-            }
+            wr->last_mouse_index = i;
+            winraw_update_mouse_state(wr, &g_mice[i], (RAWMOUSE*)payload);
          }
          /* From a mouse the list does not have: one plugged in since
           * the list was made. (No handle at all is input something

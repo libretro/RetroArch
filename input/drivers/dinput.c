@@ -340,8 +340,6 @@ static void dinput_poll(void *data)
    if (!di)
       return;
 
-   memset(di->state, 0, sizeof(di->state));
-
 #ifdef HAVE_VIDEO_WINDOWS
    /* With the screens' windows on, the keyboard is read through the
     * background device, so a key held across a switch between the
@@ -373,24 +371,19 @@ static void dinput_poll(void *data)
          di->flags &= ~DINP_FLAG_KB_BACKGROUND;
       }
 #endif
-      if (     kb_focus
-            && FAILED(IDirectInputDevice8_GetDeviceState(
+      /* A successful c_dfDIKeyboard read supplies all 256 bytes. */
+      if (!kb_focus)
+         memset(di->state, 0, sizeof(di->state));
+      else if (FAILED(IDirectInputDevice8_GetDeviceState(
                   keyboard, sizeof(di->state), di->state)))
       {
          IDirectInputDevice8_Acquire(keyboard);
-         /* Clear again: GetDeviceState() does not promise to leave the
-          * buffer untouched when it fails, and a partial write would
-          * otherwise be read as live key state. dinput_joypad_poll()
-          * does the same for its own device state. */
          if (FAILED(IDirectInputDevice8_GetDeviceState(
                      keyboard, sizeof(di->state), di->state)))
             memset(di->state, 0, sizeof(di->state));
       }
-      else
-      {
-         /* Ignore 'unknown/undefined' key */
-         di->state[RETROK_UNKNOWN] = 0;
-      }
+      /* Ignore the undefined key even after reacquiring. */
+      di->state[RETROK_UNKNOWN] = 0;
 
       /* If both shift keys are pressed simultaneously, the OS will not issue
        * a WM_KEYUP for the first one. That up event will be issued here. */
@@ -452,7 +445,6 @@ static void dinput_poll(void *data)
    {
       POINT point;
       DIMOUSESTATE2 mouse_state;
-      BYTE *rgb_buttons_ptr     = &mouse_state.rgbButtons[0];
       bool swap_mouse_buttons   = (g_win32_flags & WIN32_CMN_FLAG_SWAP_MOUSE_BTNS) ? true : false;
       bool acquired             = true;
       LPDIRECTINPUTDEVICE8 mouse = di->mouse;
@@ -472,15 +464,6 @@ static void dinput_poll(void *data)
       point.x                   = 0;
       point.y                   = 0;
 
-      mouse_state.lX            = 0;
-      mouse_state.lY            = 0;
-      mouse_state.lZ            = 0;
-
-      for (
-            ; rgb_buttons_ptr < mouse_state.rgbButtons + 8
-            ; rgb_buttons_ptr++)
-         *rgb_buttons_ptr = 0;
-
       if (FAILED(IDirectInputDevice8_GetDeviceState(
                   mouse, sizeof(mouse_state), &mouse_state)))
       {
@@ -488,13 +471,8 @@ static void dinput_poll(void *data)
          if (FAILED(IDirectInputDevice8_GetDeviceState(
                      mouse, sizeof(mouse_state), &mouse_state)))
          {
-            mouse_state.lX = 0;
-            mouse_state.lY = 0;
-            mouse_state.lZ = 0;
-            for (
-                  ; rgb_buttons_ptr < mouse_state.rgbButtons + 8
-                  ; rgb_buttons_ptr++)
-               *rgb_buttons_ptr = 0;
+            /* Either failed read may have written a partial report. */
+            memset(&mouse_state, 0, sizeof(mouse_state));
             acquired = false;
          }
       }

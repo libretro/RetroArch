@@ -18,11 +18,8 @@
  * them can read. Up to six axes, thirty-two buttons and one hat a
  * controller; no rumble.
  *
- * A controller is asked for its position once a poll. One that is not
- * there is not asked every poll - on these systems the question is
- * slow when the answer is no - but looked for again once a second or
- * so, by the clock, which is how one plugged in later is found and one
- * pulled out is let go. */
+ * Read connected controllers every poll. Spread the slower checks for
+ * absent controllers across polls, one slot every other poll. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -46,9 +43,6 @@
 /* The library numbers its controllers from 0 to 15. */
 #define WINMM_JOYPAD_MAX   ((MAX_USERS < 16) ? MAX_USERS : 16)
 #define WINMM_JOYPAD_AXES  6
-/* how long between looks for controllers that are not there */
-#define WINMM_JOYPAD_RESCAN_MS 1000
-
 typedef struct winmm_joypad
 {
    /* the pad as its poll left it, lent to the readers (input_pad_view.h):
@@ -64,8 +58,8 @@ typedef struct winmm_joypad
 } winmm_joypad_t;
 
 static winmm_joypad_t winmm_pads[MAX_USERS];
-static DWORD          winmm_last_scan;
-static bool           winmm_scanned;
+static unsigned winmm_probe_phase;
+static unsigned winmm_device_count;
 
 /* An axis as the library reports it, between the two ends the
  * controller gave, as a stick's value: -0x7fff to 0x7fff. */
@@ -106,8 +100,6 @@ static uint16_t winmm_joypad_hat(DWORD pov)
 static bool winmm_joypad_read(unsigned id, winmm_joypad_t *pad)
 {
    JOYINFOEX info;
-   DWORD v[WINMM_JOYPAD_AXES];
-   unsigned i;
 
    info.dwSize      = sizeof(info);
    info.dwFlags     = JOY_RETURNALL;
@@ -116,16 +108,22 @@ static bool winmm_joypad_read(unsigned id, winmm_joypad_t *pad)
    if (joyGetPosEx(id, &info) != JOYERR_NOERROR)
       return false;
 
-   v[0] = info.dwXpos;
-   v[1] = info.dwYpos;
-   v[2] = info.dwZpos;
-   v[3] = info.dwRpos;
-   v[4] = info.dwUpos;
-   v[5] = info.dwVpos;
-   for (i = 0; i < WINMM_JOYPAD_AXES; i++)
-      pad->view.axes[i] = (i < pad->num_axes)
-         ? winmm_joypad_scale(v[i], pad->axis_min[i], pad->axis_max[i])
-         : 0;
+   pad->view.axes[0] = winmm_joypad_scale(info.dwXpos,
+         pad->axis_min[0], pad->axis_max[0]);
+   pad->view.axes[1] = winmm_joypad_scale(info.dwYpos,
+         pad->axis_min[1], pad->axis_max[1]);
+   if (pad->num_axes > 2)
+      pad->view.axes[2] = winmm_joypad_scale(info.dwZpos,
+            pad->axis_min[2], pad->axis_max[2]);
+   if (pad->num_axes > 3)
+      pad->view.axes[3] = winmm_joypad_scale(info.dwRpos,
+            pad->axis_min[3], pad->axis_max[3]);
+   if (pad->num_axes > 4)
+      pad->view.axes[4] = winmm_joypad_scale(info.dwUpos,
+            pad->axis_min[4], pad->axis_max[4]);
+   if (pad->num_axes > 5)
+      pad->view.axes[5] = winmm_joypad_scale(info.dwVpos,
+            pad->axis_min[5], pad->axis_max[5]);
    pad->view.buttons.data[0] = (uint32_t)info.dwButtons;
    pad->view.hats            = pad->has_pov
       ? winmm_joypad_hat(info.dwPOV) : 0;
@@ -136,20 +134,11 @@ static bool winmm_joypad_read(unsigned id, winmm_joypad_t *pad)
 static bool winmm_joypad_open(unsigned id, winmm_joypad_t *pad)
 {
    JOYCAPSA caps;
-   JOYINFOEX info;
 
    if (joyGetDevCapsA(id, &caps, sizeof(caps)) != JOYERR_NOERROR)
       return false;
-   /* the driver answers for a controller that is not plugged in, too:
-    * only its position says whether it is */
-   info.dwSize      = sizeof(info);
-   info.dwFlags     = JOY_RETURNBUTTONS;
-   info.dwReserved1 = 0;
-   info.dwReserved2 = 0;
-   if (joyGetPosEx(id, &info) != JOYERR_NOERROR)
-      return false;
 
-   memset(pad, 0, sizeof(*pad));
+   /* Empty slots start cleared and are cleared again on disconnect. */
    pad->axis_min[0] = caps.wXmin; pad->axis_max[0] = caps.wXmax;
    pad->axis_min[1] = caps.wYmin; pad->axis_max[1] = caps.wYmax;
    pad->axis_min[2] = caps.wZmin; pad->axis_max[2] = caps.wZmax;
@@ -167,6 +156,10 @@ static bool winmm_joypad_open(unsigned id, winmm_joypad_t *pad)
    if (caps.wCaps & JOYCAPS_HASV)
       pad->num_axes = 6;
    pad->has_pov     = (caps.wCaps & JOYCAPS_HASPOV) != 0;
+   /* Capabilities alone do not prove presence. Keep the first report
+    * so the controller already has live state when announced. */
+   if (!winmm_joypad_read(id, pad))
+      return false;
    strlcpy(pad->name, caps.szPname[0] ? caps.szPname : "Joystick",
          sizeof(pad->name));
    pad->present     = true;
@@ -176,58 +169,50 @@ static bool winmm_joypad_open(unsigned id, winmm_joypad_t *pad)
    return true;
 }
 
-/* Look for the controllers that are not there, and read the ones that
- * are; one that no longer answers is let go. */
-static void winmm_joypad_scan(void)
-{
-   unsigned id;
-   unsigned n = joyGetNumDevs();
-   if (n > WINMM_JOYPAD_MAX)
-      n = WINMM_JOYPAD_MAX;
-   for (id = 0; id < n; id++)
-      if (!winmm_pads[id].present)
-         winmm_joypad_open(id, &winmm_pads[id]);
-}
-
 static void winmm_joypad_poll(void)
 {
    unsigned id;
-   DWORD now = GetTickCount();
+   unsigned probe = WINMM_JOYPAD_MAX;
+
+   if (++winmm_probe_phase >= 2 * WINMM_JOYPAD_MAX)
+      winmm_probe_phase = 0;
+   if (!(winmm_probe_phase & 1))
+   {
+      probe = winmm_probe_phase >> 1;
+      if (!probe)
+         winmm_device_count = joyGetNumDevs();
+   }
 
    for (id = 0; id < WINMM_JOYPAD_MAX; id++)
    {
       winmm_joypad_t *pad = &winmm_pads[id];
       if (!pad->present)
-         continue;
-      if (!winmm_joypad_read(id, pad))
+      {
+         if (id == probe && id < winmm_device_count)
+            winmm_joypad_open(id, pad);
+      }
+      else if (!winmm_joypad_read(id, pad))
       {
          input_autoconfigure_disconnect(id, pad->name);
          memset(pad, 0, sizeof(*pad));
       }
    }
-
-   /* by the clock: the difference is right across the counter's wrap */
-   if (!winmm_scanned || (DWORD)(now - winmm_last_scan) >= WINMM_JOYPAD_RESCAN_MS)
-   {
-      winmm_joypad_scan();
-      winmm_last_scan = now;
-      winmm_scanned   = true;
-   }
 }
 
 static void *winmm_joypad_init(void *data)
 {
+   unsigned id;
    memset(winmm_pads, 0, sizeof(winmm_pads));
-   winmm_joypad_scan();
-   winmm_last_scan = GetTickCount();
-   winmm_scanned   = true;
+   winmm_probe_phase  = 2 * WINMM_JOYPAD_MAX - 2;
+   winmm_device_count = joyGetNumDevs();
+   for (id = 0; id < WINMM_JOYPAD_MAX && id < winmm_device_count; id++)
+      winmm_joypad_open(id, &winmm_pads[id]);
    return (void*)-1;
 }
 
 static void winmm_joypad_destroy(void)
 {
    memset(winmm_pads, 0, sizeof(winmm_pads));
-   winmm_scanned = false;
 }
 
 static bool winmm_joypad_query_pad(unsigned pad)

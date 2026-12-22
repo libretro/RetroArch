@@ -1,5 +1,5 @@
 /* The winmm joypad driver (input/drivers_joypad/winmm_joypad.c), with
- * the multimedia library's joystick calls and the clock replaced by
+ * the multimedia library's joystick calls replaced by
  * ones the test controls - no controller is needed, and none could be
  * scripted. Held to:
  *
@@ -13,10 +13,8 @@
  * - the hat: the eight ways and centred;
  * - the RetroPad mask from binds: the port's own button, the
  *   profile's axis;
- * - a controller pulled out is let go at that poll and is not asked
- *   again until the next look, a second later by the clock, when one
- *   plugged in is found; the fifteen that are not there are not asked
- *   at every poll. */
+ * - unplugging clears the controller immediately. Empty slots are
+ *   checked one at a time and rediscovered within 32 polls. */
 
 #include <stdio.h>
 #include <string.h>
@@ -30,11 +28,12 @@ static bool      t_plugged[16];
 static bool      t_caps_only[16];   /* its driver answers; it is not there */
 static JOYINFOEX t_info[16];
 static unsigned  t_pos_calls[16];
-static DWORD     t_clock;
+static unsigned  t_caps_calls;
 
 static UINT test_joyGetNumDevs(void) { return 16; }
 static MMRESULT test_joyGetDevCapsA(UINT_PTR id, LPJOYCAPSA caps, UINT size)
 {
+   t_caps_calls++;
    if (id >= 16 || !(t_plugged[id] || t_caps_only[id]))
       return JOYERR_PARMS;
    memset(caps, 0, size);
@@ -57,14 +56,11 @@ static MMRESULT test_joyGetPosEx(UINT id, LPJOYINFOEX info)
    *info = t_info[id];
    return JOYERR_NOERROR;
 }
-static DWORD test_GetTickCount(void) { return t_clock; }
 
 #define joyGetNumDevs  test_joyGetNumDevs
 #define joyGetDevCapsA test_joyGetDevCapsA
 #define joyGetPosEx    test_joyGetPosEx
-#define GetTickCount   test_GetTickCount
 #include "../../../input/drivers_joypad/winmm_joypad.c"
-#undef GetTickCount
 
 /* ---- what the driver calls ---- */
 static unsigned t_connects, t_disconnects, t_last_port, t_last_vid, t_last_pid;
@@ -130,7 +126,7 @@ int main(void)
    t_plugged[0]   = true;
    t_caps_only[3] = true;
    pad0_centre();
-   t_clock        = 5000;
+   t_info[0].dwButtons = 4;
    CHECK(winmm_joypad.init(NULL) != NULL, "the driver did not start");
    CHECK(t_connects == 1 && t_last_port == 0, "%u controller(s) announced, the last at %u", t_connects, t_last_port);
    CHECK(!strcmp(t_last_name, "Test Pad") && !strcmp(t_last_driver, "winmm"),
@@ -139,6 +135,9 @@ int main(void)
    CHECK(winmm_joypad.query_pad(0) && !winmm_joypad.query_pad(1) && !winmm_joypad.query_pad(3),
          "which controllers are there: 0 %d, 1 %d, 3 %d", winmm_joypad.query_pad(0), winmm_joypad.query_pad(1), winmm_joypad.query_pad(3));
    CHECK(winmm_joypad.name(0) && !strcmp(winmm_joypad.name(0), "Test Pad") && !winmm_joypad.name(1), "the names");
+
+   CHECK(winmm_joypad.button(0, 2), "initial buttons missing before the first poll");
+   pad0_centre();
 
    /* axes */
    winmm_joypad.poll();
@@ -213,59 +212,44 @@ int main(void)
    CHECK(winmm_joypad.state(&info, t_keys, t_axes, 0) == ((1 << RETRO_DEVICE_ID_JOYPAD_B) | (1 << RETRO_DEVICE_ID_JOYPAD_LEFT)),
          "the mask with B and Left held is %04x", (unsigned)winmm_joypad.state(&info, t_keys, t_axes, 0));
 
-   /* ten polls inside one second: the controllers that are not there
-    * are not asked */
-   pad0_centre();
-   before = 0;
-   for (i = 1; i < 16; i++)
-      before += t_pos_calls[i];
-   for (i = 0; i < 10; i++)
+   /* Each sweep covers all empty slots, including a driver that
+    * answers the capabilities query without a connected device. */
+   before = t_pos_calls[3];
+   for (i = 0; i < 32; i++)
    {
-      t_clock += 16;
+      unsigned calls = t_caps_calls;
       winmm_joypad.poll();
+      CHECK(t_caps_calls - calls <= 1, "multiple probes on poll %u", i);
    }
-   d = 0;
-   for (i = 1; i < 16; i++)
-      d += t_pos_calls[i];
-   CHECK(d == before, "controllers that are not there were asked %u time(s) in ten polls within a second", d - before);
+   CHECK(t_pos_calls[3] == before + 1, "empty slot probed %u times", t_pos_calls[3] - before);
 
-   /* pulled out: let go at that poll, not asked again until the look */
    t_plugged[0] = false;
    before       = t_pos_calls[0];
-   t_clock     += 16;
    winmm_joypad.poll();
-   CHECK(t_disconnects == 1 && !winmm_joypad.query_pad(0), "pulled out: %u let go, still there %d", t_disconnects, winmm_joypad.query_pad(0));
+   CHECK(t_disconnects == 1 && !winmm_joypad.query_pad(0), "unplug did not release pad 0");
    CHECK(!winmm_joypad.button(0, 2) && winmm_joypad.axis(0, AXIS_NEG(0)) == 0, "a controller pulled out still holds something");
-   for (i = 0; i < 5; i++)
-   {
-      t_clock += 16;
-      winmm_joypad.poll();
-   }
-   CHECK(t_pos_calls[0] == before + 1, "a controller pulled out was asked %u time(s) after the poll that lost it", t_pos_calls[0] - before - 1);
+   CHECK(t_pos_calls[0] == before + 1, "reprobed the pad on the poll that lost it");
 
-   /* plugged in again, and another beside it: found at the next look */
-   t_plugged[0] = true;
-   t_plugged[2] = true;
    pad0_centre();
-   t_info[2]    = t_info[0];
-   t_connects   = 0;
-   t_clock     += 16;
-   winmm_joypad.poll();
-   CHECK(t_connects == 0, "found before a second had passed");
-   t_clock     += 1100;
-   winmm_joypad.poll();
-   CHECK(t_connects == 2 && winmm_joypad.query_pad(0) && winmm_joypad.query_pad(2), "after a second: %u found", t_connects);
-
-   /* the clock's counter wrapping does not stop the looking */
-   t_plugged[5] = true;
-   t_info[5]    = t_info[0];
-   t_clock      = 0xFFFFFF00u;
-   winmm_joypad.poll();                 /* a look, at the new time */
-   t_plugged[6] = true;
-   t_info[6]    = t_info[0];
-   t_clock      = 0x00000400u;          /* 1280 ms later, past the wrap */
-   winmm_joypad.poll();
-   CHECK(winmm_joypad.query_pad(6), "a controller plugged in across the wrap of the clock was not found");
+   t_info[0].dwButtons = 4;
+   t_connects = 0;
+   for (i = 0; i < 16; i++)
+   {
+      t_plugged[i] = true;
+      t_info[i] = t_info[0];
+   }
+   for (i = 0; i < 32; i++)
+   {
+      unsigned calls = t_caps_calls;
+      unsigned found = t_connects;
+      winmm_joypad.poll();
+      CHECK(t_caps_calls - calls <= 1, "multiple probes on poll %u", i);
+      if (t_connects != found)
+         CHECK(winmm_joypad.button(t_last_port, 2), "missing first report on %u", t_last_port);
+   }
+   CHECK(t_connects == 16, "found %u of 16 controllers", t_connects);
+   for (i = 0; i < 16; i++)
+      CHECK(winmm_joypad.query_pad(i), "missing pad %u", i);
 
    winmm_joypad.destroy();
    CHECK(!winmm_joypad.query_pad(0), "a controller is there after the driver was taken down");
