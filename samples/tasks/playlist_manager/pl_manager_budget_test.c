@@ -593,6 +593,57 @@ static void lane_reset_cores(void)
       fprintf(stderr, "[pass] reset cores lane\n");
 }
 
+/* Processing the first M3U deletes the playlist entry for the second
+ * one. Its pending path must still be usable on the next task tick. */
+static void lane_nested_m3u(void)
+{
+   const char *names[] = { "outer.m3u", "inner.m3u", "game00000.bin" };
+   char path[512];
+   playlist_config_t config;
+   playlist_t *pl;
+   FILE *f;
+   unsigned i, ticks = 0;
+   for (i = 0; i < 2; i++)
+   {
+      snprintf(path, sizeof(path), "%s/%s", fixture_dir, names[i]);
+      if (!(f = fopen(path, "wb")))
+      {
+         CHECK(false, "nested M3U fixture");
+         return;
+      }
+      fprintf(f, "%s\n", names[i + 1]);
+      fclose(f);
+   }
+   snprintf(path, sizeof(path), "%s/nested.lpl", fixture_dir);
+   if (!(f = fopen(path, "wb")))
+   {
+      CHECK(false, "nested playlist fixture");
+      return;
+   }
+   fprintf(f, "{\"version\":\"1.5\",\"items\":[");
+   for (i = 0; i < 3; i++)
+      fprintf(f, "%s{\"path\":\"%s/%s\",\"core_path\":\"DETECT\","
+            "\"core_name\":\"DETECT\"}", i ? "," : "", fixture_dir, names[i]);
+   fputs("]}", f);
+   fclose(f);
+   config_for(&config, path);
+   task_queue_init(false, NULL);
+   CHECK(task_push_pl_manager_clean_playlist(&config), "nested M3U push");
+   while (queue_busy() && ticks++ < 100000)
+      task_queue_check();
+   task_queue_deinit();
+   pl = playlist_init(&config);
+   CHECK(pl && playlist_size(pl) == 1, "both pending M3Us processed");
+   if (pl && playlist_size(pl) == 1)
+   {
+      const struct playlist_entry *entry = NULL;
+      playlist_get_index(pl, 0, &entry);
+      snprintf(path, sizeof(path), "%s/outer.m3u", fixture_dir);
+      CHECK(entry && string_is_equal(entry->path, path), "outer M3U retained");
+   }
+   playlist_free(pl);
+}
+
 int main(void)
 {
    char cmd[600];
@@ -618,6 +669,7 @@ int main(void)
    lane_adopt();
    lane_duplicates();
    lane_reset_cores();
+   lane_nested_m3u();
 
    snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
    if (system(cmd) != 0) { }

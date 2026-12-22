@@ -22,7 +22,7 @@
 #include <ctype.h>
 
 #include <string/stdstring.h>
-#include <lists/string_list.h>
+#include <array/rbuf.h>
 #include <file/file_path.h>
 #include <formats/rm3u.h>
 #include <formats/rm3u_stream.h>
@@ -51,7 +51,8 @@ enum pl_manager_status
 
 typedef struct pl_manager_handle
 {
-   struct string_list *m3u_list;
+   char *m3u_paths; /* NUL-terminated paths consumed in discovery order. */
+   size_t m3u_count, m3u_pos;
    char *playlist_name;
    playlist_t *playlist;
    size_t list_size;
@@ -160,11 +161,7 @@ static void free_pl_manager_handle(pl_manager_handle_t *pl_manager)
    if (!pl_manager)
       return;
 
-   if (pl_manager->m3u_list)
-   {
-      string_list_free(pl_manager->m3u_list);
-      pl_manager->m3u_list = NULL;
-   }
+   RBUF_FREE(pl_manager->m3u_paths);
 
    /* A parse abandoned part way - the task was cancelled while the
     * playlist was still being read - owns both the handle and the
@@ -745,13 +742,15 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
                 * M3U list for later processing */
                if (entry && rm3u_is_m3u_filestream(entry->path))
                {
-                  union string_list_elem_attr attr;
-                  attr.i = 0;
-                  /* Note: If string_list_append() fails, there is
-                   * really nothing we can do. The M3U file will
-                   * just be ignored... */
-                  string_list_append(
-                        pl_manager->m3u_list, entry->path, attr);
+                  size_t used = RBUF_LEN(pl_manager->m3u_paths);
+                  size_t len  = strlen(entry->path) + 1;
+                  /* Deleting playlist entries later can invalidate their paths. */
+                  if (len <= SIZE_MAX / 4 - used &&
+                        RBUF_RESIZE(pl_manager->m3u_paths, used + len) == used + len)
+                  {
+                     memcpy(pl_manager->m3u_paths + used, entry->path, len);
+                     pl_manager->m3u_count++;
+                  }
                }
 
                /* Increment entry index */
@@ -766,7 +765,7 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
             {
                /* Check whether we have any M3U files
                 * to process */
-               if (pl_manager->m3u_list->size > 0)
+               if (pl_manager->m3u_count > 0)
                   pl_manager->status = PL_MANAGER_ITERATE_CLEAN_M3U;
                else
                   pl_manager->status = PL_MANAGER_END;
@@ -776,14 +775,14 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
       case PL_MANAGER_ITERATE_CLEAN_M3U:
          {
             const char *m3u_path =
-                  pl_manager->m3u_list->elems[pl_manager->m3u_index].data;
+                  pl_manager->m3u_paths + pl_manager->m3u_pos;
 
             if (m3u_path && *m3u_path)
             {
                rm3u_t *m3u = NULL;
 
                /* Update progress display */
-               task_set_progress(task, (pl_manager->m3u_index * 100) / pl_manager->m3u_list->size);
+               task_set_progress(task, (pl_manager->m3u_index * 100) / pl_manager->m3u_count);
 
                /* Load M3U file */
                m3u = rm3u_load_filestream(m3u_path);
@@ -809,8 +808,9 @@ static void task_pl_manager_clean_playlist_handler(retro_task_t *task)
             }
 
             /* Increment M3U file index */
+            pl_manager->m3u_pos += strlen(m3u_path) + 1;
             pl_manager->m3u_index++;
-            if (pl_manager->m3u_index >= pl_manager->m3u_list->size)
+            if (pl_manager->m3u_index >= pl_manager->m3u_count)
                pl_manager->status = PL_MANAGER_END;
          }
          break;
@@ -891,8 +891,6 @@ bool task_push_pl_manager_clean_playlist(
 
    if (!pl_manager)
       return false;
-   if (!(pl_manager->m3u_list = string_list_new()))
-      goto error;
    if (!(task = task_init()))
       goto error;
 
