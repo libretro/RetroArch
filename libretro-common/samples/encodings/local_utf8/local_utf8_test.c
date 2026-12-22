@@ -98,6 +98,20 @@ int main(void)
    CHECK(local_to_utf8_string(buf, out, sizeof(out))
          && !strcmp(out, want), "long");
 
+   /* The allocating API owns only the result for a short input. The
+    * caller-buffer API needs only wide scratch for a long input that fits. */
+   {
+      char *owned;
+      callocs = 0;
+      owned = local_to_utf8_string_alloc("x\x82\x41");
+      CHECK(owned && !strcmp(owned, "x\xE3\x85\x81") && callocs == 1,
+            "short owned conversion");
+      free(owned);
+      callocs = 0;
+      CHECK(local_to_utf8_string(buf, out, sizeof(out))
+            && !strcmp(out, want) && callocs == 1, "long conversion into caller storage");
+   }
+
    /* A failure leaves @s as it was in place, empty otherwise */
    fail_heap = 1;
    strcpy(out, buf);

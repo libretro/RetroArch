@@ -816,75 +816,51 @@ bool utf16_to_char_string(const uint16_t *in, char *s, size_t len)
 }
 
 #if defined(_WIN32) && !defined(_XBOX) && !defined(UNICODE)
-/**
- * mb_to_mb_string_alloc:
- *
- * @return Returned pointer MUST be freed by the caller if non-NULL.
- **/
-static char *mb_to_mb_string_alloc(const char *str,
-      enum CodePage cp_in, enum CodePage cp_out)
+/* Return dst when the complete conversion fits, otherwise an owned
+ * string. Input and destination may alias: decode fully before writing. */
+static char *mb_to_mb_string(const char *str, enum CodePage cp_in,
+      enum CodePage cp_out, char *dst, size_t capacity)
 {
-   wchar_t *path_buf_wide = NULL;
-   int path_buf_wide_len  = MultiByteToWideChar(cp_in, 0, str, -1, NULL, 0);
+   wchar_t local[260];
+   wchar_t *wide = local;
+   char *result = NULL;
+   int bytes;
 
-   /* Windows 95 will return 0 from these functions with
-    * a UTF8 codepage set without MSLU.
-    *
-    * From an unknown MSDN version (others omit this info):
-    *   - CP_UTF8 Windows 98/Me, Windows NT 4.0 and later:
-    *   Translate using UTF-8. When this is set, dwFlags must be zero.
-    *   - Windows 95: Under the Microsoft Layer for Unicode,
-    *   MultiByteToWideChar also supports CP_UTF7 and CP_UTF8.
-    */
-
-   if (!path_buf_wide_len)
-      return strdup(str);
-
-   /* +1 element for the terminator; the old expression added
-    * sizeof(wchar_t) ELEMENTS (a byte count used as an element
-    * count), harmlessly over-allocating. */
-   if ((path_buf_wide = (wchar_t*)
-      calloc((size_t)path_buf_wide_len + 1, sizeof(wchar_t))))
+   if (!MultiByteToWideChar(cp_in, 0, str, -1, local,
+            sizeof(local) / sizeof(local[0])))
    {
-      MultiByteToWideChar(cp_in, 0,
-            str, -1, path_buf_wide, path_buf_wide_len);
-
-      if (*path_buf_wide)
-      {
-         int path_buf_len = WideCharToMultiByte(cp_out, 0,
-               path_buf_wide, -1, NULL, 0, NULL, NULL);
-
-         if (path_buf_len)
-         {
-            char *path_buf = (char*)
-               calloc((size_t)path_buf_len + 1, sizeof(char));
-
-            if (path_buf)
-            {
-               WideCharToMultiByte(cp_out, 0,
-                     path_buf_wide, -1, path_buf,
-                     path_buf_len, NULL, NULL);
-
-               free(path_buf_wide);
-
-               if (*path_buf)
-                  return path_buf;
-
-               free(path_buf);
-               return NULL;
-            }
-         }
-         else
-         {
-            free(path_buf_wide);
-            return strdup(str);
-         }
-      }
-
-      free(path_buf_wide);
+      int units = MultiByteToWideChar(cp_in, 0, str, -1, NULL, 0);
+      /* Older Windows versions may lack UTF-8 code page support. */
+      if (!units)
+         return strdup(str);
+      if (!(wide = (wchar_t*)calloc(units, sizeof(*wide))))
+         return NULL;
+      if (!MultiByteToWideChar(cp_in, 0, str, -1, wide, units))
+         goto done;
    }
 
-   return NULL;
+   if (!*wide && !dst)
+      goto done;
+
+   bytes = WideCharToMultiByte(cp_out, 0, wide, -1, NULL, 0, NULL, NULL);
+   if (!bytes)
+      result = strdup(str);
+   else
+   {
+      result = (size_t)bytes <= capacity ? dst : (char*)calloc(bytes, 1);
+      if (result && (!WideCharToMultiByte(cp_out, 0, wide, -1, result,
+               bytes, NULL, NULL) || (result != dst && !*result)))
+      {
+         if (result != dst)
+            free(result);
+         result = NULL;
+      }
+   }
+
+done:
+   if (wide != local)
+      free(wide);
+   return result;
 }
 #endif
 
@@ -897,7 +873,7 @@ char* utf8_to_local_string_alloc(const char *str)
 {
    if (str && *str)
 #if defined(_WIN32) && !defined(_XBOX) && !defined(UNICODE)
-      return mb_to_mb_string_alloc(str, CODEPAGE_UTF8, CODEPAGE_LOCAL);
+      return mb_to_mb_string(str, CODEPAGE_UTF8, CODEPAGE_LOCAL, NULL, 0);
 #else
       return strdup(str); /* Assume string needs no modification if not on Windows */
 #endif
@@ -922,30 +898,18 @@ bool local_to_utf8_string(const char *in, char *s, size_t len)
    }
 #if defined(_WIN32) && !defined(_XBOX) && !defined(UNICODE)
    {
-      /* Nothing is written to @s until the whole result fits, so @in
-       * may be @s; a name too long for the stack takes the heap */
-      wchar_t wide[260];
-      char *tmp;
-      if (MultiByteToWideChar(CODEPAGE_LOCAL, 0, in, -1, wide,
-               (int)(sizeof(wide) / sizeof(wide[0]))) > 0)
-      {
-         int _len = WideCharToMultiByte(CODEPAGE_UTF8, 0, wide, -1,
-               NULL, 0, NULL, NULL);
-         if (_len > 0 && (size_t)_len <= len)
-         {
-            WideCharToMultiByte(CODEPAGE_UTF8, 0, wide, -1, s, _len,
-                  NULL, NULL);
-            return true;
-         }
-      }
-      if (!(tmp = mb_to_mb_string_alloc(in, CODEPAGE_LOCAL, CODEPAGE_UTF8)))
+      char *tmp = mb_to_mb_string(in, CODEPAGE_LOCAL, CODEPAGE_UTF8, s, len);
+      if (!tmp)
       {
          if (in != s)
             *s = '\0';
          return false;
       }
-      strlcpy(s, tmp, len);
-      free(tmp);
+      if (tmp != s)
+      {
+         strlcpy(s, tmp, len);
+         free(tmp);
+      }
    }
 #else
    if (in != s)
@@ -965,7 +929,7 @@ char *local_to_utf8_string_alloc(const char *str)
 {
 	if (str && *str)
 #if defined(_WIN32) && !defined(_XBOX) && !defined(UNICODE)
-		return mb_to_mb_string_alloc(str, CODEPAGE_LOCAL, CODEPAGE_UTF8);
+		return mb_to_mb_string(str, CODEPAGE_LOCAL, CODEPAGE_UTF8, NULL, 0);
 #else
       return strdup(str); /* Assume string needs no modification if not on Windows */
 #endif
