@@ -23,6 +23,57 @@ int64_t filestream_read_file(const char *path, void **data, int64_t *len)
 bool path_is_valid(const char *path) { (void)path; return true; }
 void RARCH_ERR(const char *fmt, ...) { (void)fmt; errors++; }
 
+static core_info_t core;
+static bool core_found;
+
+bool core_info_find(const char *core_path, core_info_t **core_info)
+{
+   (void)core_path;
+   if (core_found)
+      *core_info = &core;
+   return core_found;
+}
+
+static bool log_path_is(const char *content, const char *core_path,
+      bool per_core, const char *expected)
+{
+   bool ret           = false;
+   runtime_log_t *log = runtime_log_init(content, core_path,
+         "logs", NULL, per_core);
+   if (log)
+   {
+      if (!(ret = !strcmp(log->path, expected)))
+         fprintf(stderr, "got %s\n", log->path);
+      free(log);
+   }
+   return ret;
+}
+
+static void test_log_path(void)
+{
+   const char *game = "roms/game.gb";
+   const char *path = "cores/gambatte_libretro.so";
+
+   fixture          = "{}";
+
+   core_found       = true;
+   core.core_name   = (char*)"Gambatte";
+   CHECK_SLOT(log_path_is(game, path, true,  "logs/Gambatte/game.lrtl"));
+   CHECK_SLOT(log_path_is(game, path, false, "logs/game.lrtl"));
+
+   /* A core with an empty info file, then one without any */
+   core.core_name   = NULL;
+   CHECK_SLOT(log_path_is(game, path, true,  "logs/gambatte_libretro/game.lrtl"));
+   CHECK_SLOT(log_path_is(game, path, false, "logs/game.lrtl"));
+   core_found       = false;
+   CHECK_SLOT(log_path_is(game, path, true,  "logs/gambatte_libretro/game.lrtl"));
+   CHECK_SLOT(log_path_is(game, path, false, "logs/game.lrtl"));
+
+   CHECK_SLOT(!runtime_log_init(game, "",        "logs", NULL, false));
+   CHECK_SLOT(!runtime_log_init(game, "builtin", "logs", NULL, false));
+   CHECK_SLOT(!runtime_log_init(game, "DETECT",  "logs", NULL, false));
+}
+
 int main(void)
 {
    runtime_log_t log;
@@ -94,6 +145,10 @@ int main(void)
          "\"2026-11-26 13:38:05 and a great deal more text after it\"}";
    runtime_log_read_file(&log);
    CHECK_SLOT(errors > 0 && log.runtime.hours == 12);
+
+   errors = 0;
+   test_log_path();
+   CHECK_SLOT(errors == 0);
 
    puts(failures ? "runtime state-slot failures" : "runtime state-slot tests passed");
    return failures ? 1 : 0;

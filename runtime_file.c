@@ -391,6 +391,14 @@ runtime_log_t *runtime_log_init(
          strlcpy(core_name, core_info->core_name, sizeof(core_name));
    }
 
+   /* A core without an info file goes by its file name */
+   if (!*core_name)
+   {
+      strlcpy(core_name, path_basename_nocompression(core_path),
+            sizeof(core_name));
+      path_remove_extension(core_name);
+   }
+
    if (!*core_name)
       return NULL;
 
