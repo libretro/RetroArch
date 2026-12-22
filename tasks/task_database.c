@@ -7580,15 +7580,13 @@ enum dbscan_load_status
 typedef struct
 {
    playlist_config_t config; /* LOAD: the playlist */
-   char *dir;                /* DBS, LIST; a --scan-refresh's LOAD */
-   char *name;               /* LOAD: the name its lines give */
-   /* PATH, and a --scan-refresh's LOAD: the item as typed; that LOAD's
-    * playlist folder as configured.  Copies, as are the overrides'
-    * core and DAT: the worker reads nothing of the chain. */
-   char *arg;
-   char *pl_dir;
-   char *ov_core;
-   char *ov_dat;
+   char *dir;                /* LOAD: owned folder for case resolution */
+   char *name;               /* LOAD: transferable playlist name */
+   const char *directory;    /* settings snapshot in the task allocation */
+   /* Chain items stay alive and immutable until after the worker finishes. */
+   const char *arg;
+   const char *ov_core;
+   const char *ov_dat;
    char *path;               /* PATH: resolved, NULL when not there */
    char *detail;             /* LOAD: OUTSIDE's folder, for its line */
    manual_content_scan_fs_t *fs; /* PATH, LOAD: what the file system said */
@@ -8145,8 +8143,8 @@ static void dbscan_prep_handler(retro_task_t *task)
    if (!prep->begun)
    {
       prep->begun = true;
-      if (prep->dir && (prep->list = scan_paths_new()))
-         prep->iter = scan_paths_walk(prep->dir,
+      if (prep->directory && (prep->list = scan_paths_new()))
+         prep->iter = scan_paths_walk(prep->directory,
                prep->kind == DBSCAN_PREP_LIST ? "lpl" : "rdb",
                prep->include_hidden, false, false, prep->list);
    }
@@ -8165,7 +8163,7 @@ static void dbscan_prep_handler(retro_task_t *task)
             return;
       }
    }
-   prep->failed = r < 0 || (prep->dir && !prep->list);
+   prep->failed = r < 0 || (prep->directory && !prep->list);
    /* No listing, as dir_list_new() gives none. */
    if ((!prep->iter || r < 0) && prep->list)
    {
@@ -8216,7 +8214,7 @@ static void dbscan_prep_cb(retro_task_t *task, void *task_data,
    {
       if (chain->cli_output)
          fprintf(stderr, "out of memory\n");
-      dbscan_chain_fold(chain, prep->dir, TASK_DBSCAN_FAILED, NULL);
+      dbscan_chain_fold(chain, prep->directory, TASK_DBSCAN_FAILED, NULL);
    }
    dbscan_chain_next(chain);
 }
@@ -8290,7 +8288,7 @@ static void dbscan_prep_set_playlist(dbscan_prep_t *prep,
    playlist_config_set_path(&prep->config, path);
 }
 
-/* The playlist a --scan-refresh's @prep->arg names in @prep->pl_dir:
+/* The playlist a --scan-refresh's @prep->arg names in @prep->directory:
  * false, with the status set, when it names none there.  On the
  * load's worker, as the realpaths ask the file system. */
 static bool dbscan_prep_refresh_resolve(dbscan_prep_t *prep)
@@ -8307,7 +8305,7 @@ static bool dbscan_prep_refresh_resolve(dbscan_prep_t *prep)
    {
       if ((path = (char*)malloc(PATH_MAX_LENGTH)))
       {
-         fill_pathname_join_special(path, prep->pl_dir, arg,
+         fill_pathname_join_special(path, prep->directory, arg,
                PATH_MAX_LENGTH);
          if (!(   _len >= STRLEN_CONST(".lpl")
                && string_is_equal_case_insensitive(
@@ -8322,7 +8320,7 @@ static bool dbscan_prep_refresh_resolve(dbscan_prep_t *prep)
       return ok;
    }
    path = dbscan_chain_expand(arg);
-   dir  = dbscan_chain_expand(prep->pl_dir);
+   dir  = dbscan_chain_expand(prep->directory);
    want = (char*)malloc(PATH_MAX_LENGTH);
    if (path && dir && want)
    {
@@ -8807,10 +8805,9 @@ static void dbscan_load_cb(retro_task_t *task, void *task_data,
    dbscan_chain_next(chain);
 }
 
-static void dbscan_prep_state_free(dbscan_prep_t *prep)
+static void dbscan_prep_free(retro_task_t *task)
 {
-   if (!prep)
-      return;
+   dbscan_prep_t *prep = (dbscan_prep_t*)task->state;
    dir_list_iter_free(prep->iter);
    if (prep->list)
       scan_paths_free(prep->list);
@@ -8819,46 +8816,36 @@ static void dbscan_prep_state_free(dbscan_prep_t *prep)
    manual_content_scan_fs_free(prep->fs);
    free(prep->name);
    free(prep->dir);
-   free(prep->arg);
-   free(prep->pl_dir);
-   free(prep->ov_core);
-   free(prep->ov_dat);
    free(prep->path);
    free(prep->detail);
-   free(prep);
 }
 
-static void dbscan_prep_free(retro_task_t *task)
+static retro_task_t *dbscan_prep_new(enum dbscan_prep_kind kind,
+      const char *directory, const task_dbscan_item_t *item)
 {
-   dbscan_prep_state_free((dbscan_prep_t*)task->state);
-}
-
-/* Copies @item's core and DAT overrides into @prep, for its worker;
- * false out of memory. */
-static bool dbscan_prep_take_overrides(dbscan_prep_t *prep,
-      const task_dbscan_item_t *item)
-{
-   const manual_content_scan_overrides_t *ov = item->overrides;
-
-   if (!ov)
-      return true;
-   if (ov->core && !(prep->ov_core = strdup(ov->core)))
-      return false;
-   if (ov->dat && !(prep->ov_dat = strdup(ov->dat)))
-      return false;
-   return true;
-}
-
-/* Pushes a prep task for @prep; false, @prep freed, if it cannot. */
-static bool dbscan_chain_push_prep(dbscan_chain_t *chain,
-      dbscan_prep_t *prep, retro_task_callback_t cb)
-{
-   retro_task_t *task = prep ? task_init() : NULL;
-
+   size_t bytes = directory ? strlen(directory) + 1 : 0;
+   retro_task_t *task = task_init_with_state(sizeof(dbscan_prep_t) + bytes);
+   dbscan_prep_t *prep;
    if (!task)
+      return NULL;
+   prep = (dbscan_prep_t*)task->state;
+   memset(prep, 0, sizeof(*prep));
+   prep->kind = kind;
+   if (directory)
    {
-      dbscan_prep_state_free(prep);
-      return false;
+      char *copy = (char*)(prep + 1);
+      memcpy(copy, directory, bytes);
+      prep->directory = copy;
+   }
+   if (item)
+   {
+      if (kind == DBSCAN_PREP_PATH || directory)
+         prep->arg = item->arg;
+      if (item->overrides)
+      {
+         prep->ov_core = item->overrides->core;
+         prep->ov_dat = item->overrides->dat;
+      }
    }
    /* Silent: no title, no notifications.  Each handler by name, so the
     * thread-read audit takes them all as worker entries. */
@@ -8874,32 +8861,40 @@ static bool dbscan_chain_push_prep(dbscan_chain_t *chain,
          task->handler = dbscan_prep_handler;
          break;
    }
-   task->state     = prep;
-   task->user_data = chain;
-   task->callback  = cb;
-   task->cleanup   = dbscan_prep_free;
-   task_queue_push(task);
-   return true;
+   task->cleanup = dbscan_prep_free;
+   return task;
 }
 
-/* A load prep for the current item, its playlist not yet set: NULL
- * out of memory. */
-static dbscan_prep_t *dbscan_prep_load_new(dbscan_chain_t *chain)
+static bool dbscan_chain_push_prep(dbscan_chain_t *chain,
+      retro_task_t *task, retro_task_callback_t cb)
+{
+   if (!task)
+      return false;
+   task->user_data = chain;
+   task->callback  = cb;
+   if (task_queue_push(task))
+      return true;
+   dbscan_prep_free(task);
+   free(task);
+   return false;
+}
+
+/* The callback may transfer the playlist name to the chain. */
+static retro_task_t *dbscan_prep_load_new(dbscan_chain_t *chain, const char *directory)
 {
    settings_t *settings = config_get_ptr();
-   dbscan_prep_t *prep  = (dbscan_prep_t*)calloc(1, sizeof(*prep));
-
-   if (!prep)
+   retro_task_t *task = dbscan_prep_new(DBSCAN_PREP_LOAD, directory,
+         &chain->items[chain->next - 1]);
+   dbscan_prep_t *prep;
+   if (!task)
       return NULL;
-   prep->kind = DBSCAN_PREP_LOAD;
+   prep = (dbscan_prep_t*)task->state;
 #ifdef HAVE_SMBCLIENT
    prep->smb_down = chain->smb_down;
 #endif
-   if (   !(prep->name = (char*)malloc(NAME_MAX_LENGTH))
-       || !dbscan_prep_take_overrides(prep,
-            &chain->items[chain->next - 1]))
+   if (!(prep->name = (char*)malloc(NAME_MAX_LENGTH)))
    {
-      dbscan_prep_state_free(prep);
+      free(task);
       return NULL;
    }
    *prep->name = '\0';
@@ -8917,7 +8912,7 @@ static dbscan_prep_t *dbscan_prep_load_new(dbscan_chain_t *chain)
       prep->smb_root = chain->all_running && !chain->all_loaded;
 #endif
    }
-   return prep;
+   return task;
 }
 
 /* Loads a refresh-all's playlist at @path off the main thread;
@@ -8927,11 +8922,11 @@ static bool dbscan_chain_push_load(dbscan_chain_t *chain,
       const char *path, const char *label)
 {
    char name[NAME_MAX_LENGTH];
-   dbscan_prep_t *prep = dbscan_prep_load_new(chain);
+   retro_task_t *task = dbscan_prep_load_new(chain, NULL);
 
-   if (prep)
-      dbscan_prep_set_playlist(prep, path, false);
-   if (dbscan_chain_push_prep(chain, prep, dbscan_load_cb))
+   if (task)
+      dbscan_prep_set_playlist((dbscan_prep_t*)task->state, path, false);
+   if (dbscan_chain_push_prep(chain, task, dbscan_load_cb))
       return true;
    fill_pathname(name, path_basename(path), "", sizeof(name));
    if (!label)
@@ -8947,19 +8942,8 @@ static bool dbscan_chain_push_load(dbscan_chain_t *chain,
 static bool dbscan_chain_push_refresh(dbscan_chain_t *chain,
       const task_dbscan_item_t *item)
 {
-   dbscan_prep_t *prep = dbscan_prep_load_new(chain);
-
-   /* The worker finds the playlist: the realpaths ask the file
-    * system. */
-   if (   prep
-       && (   !(prep->arg    = strdup(item->arg))
-           || !(prep->pl_dir = strdup(
-                 config_get_ptr()->paths.directory_playlist))))
-   {
-      dbscan_prep_state_free(prep);
-      prep = NULL;
-   }
-   if (dbscan_chain_push_prep(chain, prep, dbscan_load_cb))
+   retro_task_t *task = dbscan_prep_load_new(chain, config_get_ptr()->paths.directory_playlist);
+   if (dbscan_chain_push_prep(chain, task, dbscan_load_cb))
       return true;
    dbscan_chain_refresh_error(chain, item->arg, "the scan could not start",
          NULL);
@@ -8988,22 +8972,12 @@ static void dbscan_path_cb(retro_task_t *task, void *task_data,
 static bool dbscan_chain_push_path(dbscan_chain_t *chain,
       const task_dbscan_item_t *item)
 {
-   dbscan_prep_t *prep = (dbscan_prep_t*)calloc(1, sizeof(*prep));
-
-   if (prep)
-   {
-      prep->kind = DBSCAN_PREP_PATH;
+   retro_task_t *task = dbscan_prep_new(DBSCAN_PREP_PATH, NULL, item);
 #ifdef HAVE_SMBCLIENT
-      prep->smb_down = chain->smb_down;
+   if (task)
+      ((dbscan_prep_t*)task->state)->smb_down = chain->smb_down;
 #endif
-      if (   !(prep->arg = strdup(item->arg))
-          || !dbscan_prep_take_overrides(prep, item))
-      {
-         dbscan_prep_state_free(prep);
-         prep = NULL;
-      }
-   }
-   if (dbscan_chain_push_prep(chain, prep, dbscan_path_cb))
+   if (dbscan_chain_push_prep(chain, task, dbscan_path_cb))
       return true;
    fprintf(stderr, "out of memory\n");
    dbscan_chain_fold(chain, item->arg, TASK_DBSCAN_FAILED, NULL);
@@ -9015,20 +8989,11 @@ static bool dbscan_chain_push_path(dbscan_chain_t *chain,
 static bool dbscan_chain_push_list(dbscan_chain_t *chain)
 {
    settings_t *settings = config_get_ptr();
-   dbscan_prep_t *prep  = (dbscan_prep_t*)calloc(1, sizeof(*prep));
-
-   if (prep)
-   {
-      prep->kind           = DBSCAN_PREP_LIST;
-      prep->include_hidden = settings->bools.show_hidden_files;
-      if (   *settings->paths.directory_playlist
-          && !(prep->dir = strdup(settings->paths.directory_playlist)))
-      {
-         free(prep);
-         prep = NULL;
-      }
-   }
-   return dbscan_chain_push_prep(chain, prep, dbscan_prep_cb);
+   const char *directory = settings->paths.directory_playlist;
+   retro_task_t *task = dbscan_prep_new(DBSCAN_PREP_LIST, *directory ? directory : NULL, NULL);
+   if (task)
+      ((dbscan_prep_t*)task->state)->include_hidden = settings->bools.show_hidden_files;
+   return dbscan_chain_push_prep(chain, task, dbscan_prep_cb);
 }
 
 /* Runs the refresh-all's playlist @i, in one scan with the later ones
@@ -9188,21 +9153,20 @@ bool task_push_dbscan_chain(task_dbscan_item_t *items, size_t count,
       void *user_data)
 {
    dbscan_chain_t *chain = NULL;
-   dbscan_prep_t *prep   = NULL;
-   settings_t *settings  = config_get_ptr();
+   retro_task_t *task = NULL;
+   const char *directory = NULL;
+   settings_t *settings = config_get_ptr();
 
    if (!task_dbscan_chain_can_start())
       goto error;
-   if (   !(chain = (dbscan_chain_t*)calloc(1, sizeof(*chain)))
-       || !(prep  = (dbscan_prep_t*)calloc(1, sizeof(*prep))))
-      goto error;
 #ifdef HAVE_LIBRETRODB
-   if (   *settings->paths.path_content_database
-       && !(prep->dir = strdup(settings->paths.path_content_database)))
-      goto error;
+   if (*settings->paths.path_content_database)
+      directory = settings->paths.path_content_database;
 #endif
-   prep->kind           = DBSCAN_PREP_DBS;
-   prep->include_hidden = settings->bools.show_hidden_files;
+   if (   !(chain = (dbscan_chain_t*)calloc(1, sizeof(*chain)))
+       || !(task = dbscan_prep_new(DBSCAN_PREP_DBS, directory, NULL)))
+      goto error;
+   ((dbscan_prep_t*)task->state)->include_hidden = settings->bools.show_hidden_files;
 
    chain->items      = items;
    chain->count      = count;
@@ -9215,13 +9179,13 @@ bool task_push_dbscan_chain(task_dbscan_item_t *items, size_t count,
       goto error;
 
    dbscan_chain_running = chain;
-   if (dbscan_chain_push_prep(chain, prep, dbscan_prep_cb))
+   if (dbscan_chain_push_prep(chain, task, dbscan_prep_cb))
       return true;
    dbscan_chain_running = NULL;
-   prep                 = NULL;
+   task = NULL;
 
 error:
-   dbscan_prep_state_free(prep);
+   free(task);
    if (chain)
       free(chain->saved);
    free(chain);

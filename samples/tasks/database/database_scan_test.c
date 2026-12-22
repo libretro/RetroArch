@@ -1160,6 +1160,7 @@ static retro_atomic_int_t pushes_ok;
 /* The chain's untitled steps: the prep_cancel_at'th pushed (from 1) is
  * cancelled once its playlist-folder walk or playlist load begins.
  * Set only between runs. */
+static retro_atomic_int_t prep_refuse_in;
 static unsigned      prep_cancel_at;
 static unsigned      prep_pushes;
 static retro_task_t *prep_cancel_task;
@@ -1191,6 +1192,9 @@ bool __wrap_task_queue_push(retro_task_t *task)
 #endif
    if (!(task_get_flags(task) & RETRO_TASK_FLG_PARALLEL))
    {
+      if (!task->title && retro_atomic_load_acquire_int(&prep_refuse_in) > 0
+            && retro_atomic_fetch_add_int(&prep_refuse_in, -1) == 1)
+         return false;
       if (task->title)
          strlcpy(pushed_title, task->title, sizeof(pushed_title));
       if (   prep_cancel_at && !task->title
@@ -13418,6 +13422,18 @@ static void refresh_lane(const char *root, const char *pl_dir,
    check(   ran && chain_saw(0, none_pl, TASK_DBSCAN_FAILED, -1)
          && chain_totals.failed == 1 && !chain_totals.ran
          && file_contains(err, "out of memory"), what, err);
+
+   /* Reject the listing after the database prep has started the chain. */
+   if (!(items = (task_dbscan_item_t*)calloc(1, sizeof(*items))))
+      goto fixture;
+   refresh_item(&items[0], TASK_DBSCAN_ITEM_REFRESH_ALL, NULL);
+   retro_atomic_store_release_int(&prep_refuse_in, 2);
+   ran = refresh_run(items, 1, out, err, true);
+   retro_atomic_store_release_int(&prep_refuse_in, 0);
+   sprintf(what, "refresh %s: queue refuses the listing", q);
+   check(ran && chain_saw(0, none_pl, TASK_DBSCAN_FAILED, -1)
+         && chain_totals.failed == 1 && !task_dbscan_chain_is_running(),
+         what, err);
 
    /* The listing fails part way. */
    if (!(items = (task_dbscan_item_t*)calloc(1, sizeof(*items))))
