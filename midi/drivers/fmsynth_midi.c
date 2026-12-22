@@ -39,7 +39,6 @@
 #include <math.h>
 
 #include <boolean.h>
-#include <lists/string_list.h>
 
 #include "../../verbosity.h"
 #ifdef HAVE_THREADS
@@ -1029,20 +1028,19 @@ static bool fmsynth_render(void *p, float *out, size_t frames, unsigned rate)
 
 /* ---- midi_driver_t vtable implementation ------------------------------- */
 
-static bool fmsynth_midi_get_avail_inputs(struct string_list *inputs)
+static bool fmsynth_midi_get_avail_inputs(struct midi_device_names *inputs)
 {
    /* Output-only synth: no MIDI inputs. The "Off" entry is already present. */
    (void)inputs;
    return true;
 }
 
-static bool fmsynth_midi_get_avail_outputs(struct string_list *outputs)
+static bool fmsynth_midi_get_avail_outputs(struct midi_device_names *outputs)
 {
-   union string_list_elem_attr attr;
-   attr.i = 0;
+
    if (!outputs)
       return false;
-   return string_list_append(outputs, "FM Synth", attr);
+   return midi_device_names_append(outputs, "FM Synth");
 }
 
 static void *fmsynth_midi_init(const char *input, const char *output)

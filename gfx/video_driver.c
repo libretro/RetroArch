@@ -3694,6 +3694,13 @@ static char *video_driver_gpu_name_setting(enum gfx_ctx_api api)
    return NULL;
 }
 
+const char *video_driver_gpu_device_name(enum gfx_ctx_api api, int index)
+{
+   const struct string_list *devices = video_driver_get_gpu_api_devices(api);
+   return devices && index >= 0 && (size_t)index < devices->size
+      ? devices->elems[index].data : NULL;
+}
+
 void video_driver_gpu_index_select(enum gfx_ctx_api api, int index)
 {
    char *saved = video_driver_gpu_name_setting(api);

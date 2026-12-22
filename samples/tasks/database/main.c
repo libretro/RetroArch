@@ -110,25 +110,6 @@ void task_window_progress_cb(retro_task_t *task)
    (void)task;
 }
 
-/* dir_list_new_special lives in retroarch.c, which we cannot link
- * without dragging in the world.
- *
- * Returning NULL here meant the scan never enumerated its databases,
- * so it could not finish, and everything downstream of a completed
- * scan - notably the task teardown - went unexercised.  The scanner
- * only asks for DIR_LIST_DATABASES, which retroarch.c answers with a
- * plain "rdb" listing, so that much is worth providing. */
-struct string_list *dir_list_new_special(const char *input_dir,
-      enum dir_list_type type, const char *filter, bool show_hidden_files)
-{
-   (void)filter;
-
-   if (type == DIR_LIST_DATABASES)
-      return dir_list_new(input_dir, "rdb", false, show_hidden_files,
-            false, false);
-
-   return NULL;
-}
 
 static void main_msg_queue_push(retro_task_t *task,
       const char *msg,

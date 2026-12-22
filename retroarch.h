@@ -31,7 +31,6 @@
 #include "config.h"
 #endif
 
-#include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <queues/message_queue.h>
 #include "gfx/video_driver.h"

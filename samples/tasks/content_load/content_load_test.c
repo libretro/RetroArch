@@ -72,7 +72,6 @@
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <vfs/vfs_implementation.h>
-#include <lists/string_list.h>
 #include <streams/file_stream.h>
 #include <time/rtime.h>
 #include <retro_timers.h>
@@ -791,11 +790,9 @@ static void lane_menu_sound_close(void)
  * note-offs the harness core plays through its interface. */
 static unsigned midi_opens, midi_frees, midi_note_ons, midi_note_offs;
 static int      midi_token;
-static bool count_midi_avail(struct string_list *list)
+static bool count_midi_avail(struct midi_device_names *list)
 {
-   union string_list_elem_attr attr;
-   attr.i = 0;
-   return string_list_append(list, "Null", attr);
+   return midi_device_names_append(list, "Null");
 }
 static void *count_midi_init(const char *input, const char *output)
 {

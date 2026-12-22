@@ -1376,6 +1376,7 @@ unsigned audio_driver_device_block_frames(void);
 void audio_driver_set_device_latency(size_t frames);
 void audio_driver_set_device_period(size_t frames);
 
+const char *audio_driver_step_device(const char *current, bool next);
 bool audio_driver_get_devices_list(void **ptr);
 
 void audio_driver_setup_rewind(void);

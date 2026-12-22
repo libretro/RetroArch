@@ -1871,7 +1871,7 @@ int main(int argc, char *argv[])
 #ifdef HAVE_SMBCLIENT
    {
       char root[64];
-      struct string_list *discovered = NULL;
+      struct menu_dirwalk_list *discovered = NULL;
       retro_time_t started;
       enum menu_dirwalk_status status;
       settings_t *settings = config_get_ptr();
@@ -1907,7 +1907,7 @@ int main(int argc, char *argv[])
       if (getenv("MENU_NETWORK_REQUIRE_DISCOVERY"))
          CHECK(discovered && discovered->size > 0,
                "scheduled menu discovery returns the responder's server");
-      if (discovered) string_list_free(discovered);
+      if (discovered) menu_dirwalk_list_free(discovered);
       menu_dirwalk_cancel();
 #ifdef HAVE_THREADS
       {

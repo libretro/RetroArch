@@ -21,24 +21,11 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include <lists/string_list.h>
-#include <retro_environment.h>
+#include <retro_common_api.h>
 
 RETRO_BEGIN_DECLS
 
-enum dir_list_type
-{
-   DIR_LIST_NONE = 0,
-   DIR_LIST_CORES,
-   DIR_LIST_CORE_INFO,
-   DIR_LIST_DATABASES,
-   DIR_LIST_COLLECTIONS,
-   DIR_LIST_PLAIN,
-   DIR_LIST_AUTOCONFIG,
-   DIR_LIST_RECURSIVE
-};
-
-enum string_list_type
+enum driver_option_type
 {
    STRING_LIST_NONE = 0,
    STRING_LIST_MENU_DRIVERS,
@@ -64,11 +51,7 @@ enum string_list_type
    STRING_LIST_MIDI_DRIVERS
 };
 
-struct string_list *dir_list_new_special(const char *input_dir,
-      enum dir_list_type type, const char *filter,
-      bool show_hidden_files);
-
-const char *char_list_new_special(enum string_list_type type, void *data);
+const char *char_list_new_special(enum driver_option_type type, void *data);
 
 RETRO_END_DECLS
 

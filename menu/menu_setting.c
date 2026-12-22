@@ -29,7 +29,6 @@
 #include <file/file_path.h>
 #include <string/stdstring.h>
 #include <string/rstrtod.h>
-#include <lists/string_list.h>
 #include <streams/file_stream.h>
 #include <audio/audio_resampler.h>
 
@@ -1884,17 +1883,15 @@ static size_t setting_get_string_representation_int_gpu_index(
       rarch_setting_t *setting,
       char *s, size_t len)
 {
-   struct string_list *list;
+   const char *name;
    int index;
    if (!setting)
       return 0;
-   list = video_driver_get_gpu_api_devices(video_context_driver_get_api());
    index = *setting->value.target.integer;
-   if (list && index >= 0 && (size_t)index < list->size
-         && list->elems[index].data && *list->elems[index].data)
+   name = video_driver_gpu_device_name(video_context_driver_get_api(), index);
+   if (name && *name)
    {
       size_t n = setting_format_unit(s, len, (unsigned)index, " - ", false);
-      const char *name = list->elems[index].data;
       return n + (n < len ? strlcpy(s + n, name, len - n) : strlen(name));
    }
    return setting_format_int(s, len, index);
@@ -9120,31 +9117,10 @@ static int setting_uint_action_left_custom_vp_height(
 static int setting_string_action_left_audio_device(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
-   int audio_device_index;
-   struct string_list *ptr  = NULL;
-
-   if (!audio_driver_get_devices_list((void**)&ptr))
+   const char *name = audio_driver_step_device(setting->value.target.string, false);
+   if (!name)
       return -1;
-
-   if (!ptr)
-      return -1;
-
-   /* Get index in the string list */
-   audio_device_index = string_list_find_elem(
-         ptr, setting->value.target.string) - 1;
-   audio_device_index--;
-
-   /* Reset index if needed */
-   if (audio_device_index < -1)
-      audio_device_index = (int)(ptr->size - 1);
-
-   if (audio_device_index < 0)
-      strlcpy_lit(setting->value.target.string,
-            "", setting->size);
-   else
-      strlcpy(setting->value.target.string,
-            ptr->elems[audio_device_index].data, setting->size);
-
+   strlcpy(setting->value.target.string, name, setting->size);
    command_event(CMD_EVENT_AUDIO_REINIT, NULL);
    return 0;
 }
@@ -9153,31 +9129,10 @@ static int setting_string_action_left_audio_device(
 static int setting_string_action_left_microphone_device(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
-   int mic_device_index;
-   struct string_list *ptr  = NULL;
-
-   if (!microphone_driver_get_devices_list((void**)&ptr))
+   const char *name = microphone_driver_step_device(setting->value.target.string, false);
+   if (!name)
       return -1;
-
-   if (!ptr)
-      return -1;
-
-   /* Get index in the string list */
-   mic_device_index = string_list_find_elem(
-         ptr, setting->value.target.string) - 1;
-   mic_device_index--;
-
-   /* Reset index if needed */
-   if (mic_device_index < -1)
-      mic_device_index = (int)(ptr->size - 1);
-
-   if (mic_device_index < 0)
-      strlcpy_lit(setting->value.target.string,
-            "", setting->size);
-   else
-      strlcpy(setting->value.target.string,
-            ptr->elems[mic_device_index].data, setting->size);
-
+   strlcpy(setting->value.target.string, name, setting->size);
    command_event(CMD_EVENT_MICROPHONE_REINIT, NULL);
    return 0;
 }
@@ -9445,30 +9400,10 @@ static int setting_uint_action_right_custom_vp_height(
 static int setting_string_action_right_audio_device(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
-   int audio_device_index;
-   struct string_list *ptr  = NULL;
-
-   if (!audio_driver_get_devices_list((void**)&ptr))
+   const char *name = audio_driver_step_device(setting->value.target.string, true);
+   if (!name)
       return -1;
-
-   if (!ptr)
-      return -1;
-
-   /* Get index in the string list */
-   audio_device_index = string_list_find_elem(ptr,setting->value.target.string) - 1;
-   audio_device_index++;
-
-   /* Reset index if needed */
-   if (audio_device_index == (signed)ptr->size)
-      audio_device_index = -1;
-
-   if (audio_device_index < 0)
-      strlcpy_lit(setting->value.target.string,
-            "", setting->size);
-   else
-      strlcpy(setting->value.target.string,
-            ptr->elems[audio_device_index].data, setting->size);
-
+   strlcpy(setting->value.target.string, name, setting->size);
    command_event(CMD_EVENT_AUDIO_REINIT, NULL);
    return 0;
 }
@@ -9477,30 +9412,10 @@ static int setting_string_action_right_audio_device(
 static int setting_string_action_right_microphone_device(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
-   int mic_device_index;
-   struct string_list *ptr  = NULL;
-
-   if (!microphone_driver_get_devices_list((void**)&ptr))
+   const char *name = microphone_driver_step_device(setting->value.target.string, true);
+   if (!name)
       return -1;
-
-   if (!ptr)
-      return -1;
-
-   /* Get index in the string list */
-   mic_device_index = string_list_find_elem(ptr,setting->value.target.string) - 1;
-   mic_device_index++;
-
-   /* Reset index if needed */
-   if (mic_device_index == (signed)ptr->size)
-      mic_device_index = -1;
-
-   if (mic_device_index < 0)
-      strlcpy_lit(setting->value.target.string,
-            "", setting->size);
-   else
-      strlcpy(setting->value.target.string,
-            ptr->elems[mic_device_index].data, setting->size);
-
+   strlcpy(setting->value.target.string, name, setting->size);
    command_event(CMD_EVENT_MICROPHONE_REINIT, NULL);
    return 0;
 }
@@ -9571,97 +9486,51 @@ static int setting_string_action_right_driver(
 }
 
 #if !defined(RARCH_CONSOLE)
-static int setting_string_action_left_midi_input(
-      rarch_setting_t *setting, size_t idx, bool wraparound)
+static int setting_step_midi_device(rarch_setting_t *setting,
+      const struct midi_device_names *names, bool next)
 {
-   struct string_list *list = midi_driver_get_avail_inputs();
-
-   if (list && list->size > 1)
+   if (names && names->count > 1)
    {
-      int i = string_list_find_elem(list, setting->value.target.string) - 2;
-
+      int i = midi_device_names_find(names, setting->value.target.string) + (next ? 1 : -1);
+      const char *name;
       if (i == -1)
-         i = (int)list->size - 1;
-      if (i >= 0)
+         i = (int)names->count - 1;
+      else if (i == (int)names->count)
+         i = 0;
+      if (i >= 0 && (name = midi_device_name_at(names, i)))
       {
-         strlcpy(setting->value.target.string,
-               list->elems[i].data, setting->size);
+         strlcpy(setting->value.target.string, name, setting->size);
          return 0;
       }
    }
-
    command_event(CMD_EVENT_AUDIO_REINIT, NULL);
    return -1;
+}
+
+static int setting_string_action_left_midi_input(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   return setting_step_midi_device(setting, midi_driver_get_avail_inputs(), false);
 }
 
 static int setting_string_action_right_midi_input(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
-   struct string_list *list = midi_driver_get_avail_inputs();
-
-   if (list && list->size > 1)
-   {
-      int i = string_list_find_elem(list, setting->value.target.string);
-
-      if (i == (int)list->size)
-         i = 0;
-      if (i >= 0 && i < (int)list->size)
-      {
-         strlcpy(setting->value.target.string,
-               list->elems[i].data, setting->size);
-         return 0;
-      }
-   }
-
-   command_event(CMD_EVENT_AUDIO_REINIT, NULL);
-   return -1;
+   return setting_step_midi_device(setting, midi_driver_get_avail_inputs(), true);
 }
 
 static int setting_string_action_left_midi_output(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
-   struct string_list *list = midi_driver_get_avail_outputs();
-
-   if (list && list->size > 1)
-   {
-      int i = string_list_find_elem(list, setting->value.target.string) - 2;
-
-      if (i == -1)
-         i = (int)list->size - 1;
-      if (i >= 0)
-      {
-         strlcpy(setting->value.target.string,
-               list->elems[i].data, setting->size);
-         return 0;
-      }
-   }
-
-   command_event(CMD_EVENT_AUDIO_REINIT, NULL);
-   return -1;
+   return setting_step_midi_device(setting, midi_driver_get_avail_outputs(), false);
 }
 
 static int setting_string_action_right_midi_output(
       rarch_setting_t *setting, size_t idx, bool wraparound)
 {
-   struct string_list *list = midi_driver_get_avail_outputs();
-
-   if (list && list->size > 1)
-   {
-      int i = string_list_find_elem(list, setting->value.target.string);
-
-      if (i == (int)list->size)
-         i = 0;
-      if (i >= 0 && i < (int)list->size)
-      {
-         strlcpy(setting->value.target.string,
-               list->elems[i].data, setting->size);
-         return 0;
-      }
-   }
-
-   command_event(CMD_EVENT_AUDIO_REINIT, NULL);
-   return -1;
+   return setting_step_midi_device(setting, midi_driver_get_avail_outputs(), true);
 }
+
 #endif
 
 #ifdef HAVE_CHEATS

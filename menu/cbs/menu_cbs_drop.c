@@ -33,21 +33,21 @@
 
 static int action_drop_setting_path(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx,
-      const struct string_list *payload)
+      const char *first_path, size_t count)
 {
    rarch_setting_t *setting = menu_setting_find(label);
-   if (payload->size != 1 || !menu_path_setting_store(setting, payload->elems[0].data))
+   if (count != 1 || !menu_path_setting_store(setting, first_path))
       return -1;
    return menu_path_setting_apply(setting);
 }
 
 static int action_drop_content_location(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx,
-      const struct string_list *payload)
+      const char *first_path, size_t count)
 {
-   const char *location = payload->elems[0].data;
+   const char *location = first_path;
    int stat;
-   if (payload->size != 1 || strlen(location) >= PATH_MAX_LENGTH)
+   if (count != 1 || strlen(location) >= PATH_MAX_LENGTH)
       return -1;
    stat = path_stat(location);
    if (!(stat & RETRO_VFS_STAT_IS_VALID))
@@ -59,7 +59,7 @@ static int action_drop_content_location(const char *path, const char *label,
 
 static int action_drop_content_scan(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx,
-      const struct string_list *payload)
+      const char *first_path, size_t count)
 {
    manual_content_scan_saved_t *saved;
    bool started;
@@ -70,7 +70,7 @@ static int action_drop_content_scan(const char *path, const char *label,
       return -1;
    manual_content_scan_reset_settings();
    started = action_drop_content_location(path, label, type, idx, entry_idx,
-         payload) == 0 && task_push_manual_content_scan(true, NULL, NULL);
+         first_path, count) == 0 && task_push_manual_content_scan(true, NULL, NULL);
    manual_content_scan_restore_settings(saved);
    return started ? 0 : -1;
 }
@@ -86,10 +86,10 @@ static bool menu_drop_is_core(const char *file)
 
 static int action_drop_load_core(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
-      const struct string_list *payload)
+      const char *first_path, size_t count)
 {
-   const char *file = payload->elems[0].data;
-   if (payload->size != 1 || !menu_drop_is_core(file)
+   const char *file = first_path;
+   if (count != 1 || !menu_drop_is_core(file)
          || !path_is_valid(file) || path_is_directory(file))
       return -1;
    return menu_load_core_path(file);
@@ -97,11 +97,11 @@ static int action_drop_load_core(const char *path,
 
 static int action_drop_session(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx,
-      const struct string_list *payload)
+      const char *first_path, size_t count)
 {
    struct menu_state *menu = menu_state_get_ptr();
-   const char *file = payload->elems[0].data;
-   if (payload->size != 1 || strlen(file) >= PATH_MAX_LENGTH
+   const char *file = first_path;
+   if (count != 1 || strlen(file) >= PATH_MAX_LENGTH
          || !path_is_valid(file) || path_is_directory(file)
          || menu_drop_is_core(file) != (type == MENU_SETTINGS_SESSION_CORE))
       return -1;
@@ -158,19 +158,19 @@ int menu_load_content_file(const char *file, const char *path,
 
 static int action_drop_load_content(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx,
-      const struct string_list *payload)
+      const char *first_path, size_t count)
 {
-   return menu_load_content_file(payload->elems[0].data, path,
+   return menu_load_content_file(first_path, path,
          label, type, idx, entry_idx, true);
 }
 
 #ifdef HAVE_AUDIOMIXER
 static int action_drop_mixer_slot(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx,
-      const struct string_list *payload)
+      const char *first_path, size_t count)
 {
-   return payload->size == 1 && menu_mixer_load_slot(
-         type - MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN, payload->elems[0].data)
+   return count == 1 && menu_mixer_load_slot(
+         type - MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN, first_path)
          ? 0 : -1;
 }
 #endif

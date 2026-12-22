@@ -55,7 +55,7 @@ int driver_find_index(const char *label, const char *drv)
    return -1;
 }
 
-const char *char_list_new_special(enum string_list_type type, void *data)
+const char *char_list_new_special(enum driver_option_type type, void *data)
 {
    (void)type; (void)data;
    return "";

@@ -10505,7 +10505,7 @@ int menu_entry_action(menu_entry_t *entry, size_t i, enum menu_action action)
 }
 
 static struct item_file *menu_entry_drag_drop_item(size_t i,
-      const struct string_list *payload)
+      const char *first_path, size_t count)
 {
    menu_list_t *menu_list     = menu_driver_state.entries.list;
    file_list_t *selection_buf = menu_list
@@ -10513,8 +10513,8 @@ static struct item_file *menu_entry_drag_drop_item(size_t i,
 
    if (     !selection_buf
          || i >= selection_buf->size
-         || !payload
-         || !payload->size
+         || !first_path
+         || !count
          || !selection_buf->list[i].actiondata)
       return NULL;
    return &selection_buf->list[i];
@@ -10982,12 +10982,7 @@ bool menu_driver_paste_load_content(void)
       if ((file || menu_driver_read_clipboard_path(path))
             && target == menu_selected_session_target())
       {
-         struct string_list_elem elem = {0};
-         struct string_list payload = {0};
-         elem.data = file ? file : path;
-         payload.elems = &elem;
-         payload.size = 1;
-         menu_entry_drop(menu_driver_state.selection_ptr, &payload);
+         menu_entry_drop(menu_driver_state.selection_ptr, file ? file : path, 1);
       }
       free(file);
       return true;
@@ -11074,28 +11069,28 @@ bool menu_driver_paste_load_content(void)
    return true;
 }
 
-int menu_entry_drag(size_t i, const struct string_list *payload)
+int menu_entry_drag(size_t i, const char *first_path, size_t count)
 {
-   struct item_file *item    = menu_entry_drag_drop_item(i, payload);
+   struct item_file *item    = menu_entry_drag_drop_item(i, first_path, count);
    menu_file_list_cbs_t *cbs = item
          ? (menu_file_list_cbs_t*)item->actiondata : NULL;
 
    if (!cbs || !cbs->action_drag)
       return -1;
    return cbs->action_drag(item->path, item->label, item->type,
-         i, item->entry_idx, payload);
+         i, item->entry_idx, first_path, count);
 }
 
-int menu_entry_drop(size_t i, const struct string_list *payload)
+int menu_entry_drop(size_t i, const char *first_path, size_t count)
 {
-   struct item_file *item    = menu_entry_drag_drop_item(i, payload);
+   struct item_file *item    = menu_entry_drag_drop_item(i, first_path, count);
    menu_file_list_cbs_t *cbs = item
          ? (menu_file_list_cbs_t*)item->actiondata : NULL;
 
    if (!cbs || !cbs->action_drop)
       return -1;
    return cbs->action_drop(item->path, item->label, item->type,
-         i, item->entry_idx, payload);
+         i, item->entry_idx, first_path, count);
 }
 
 #ifdef RETRO_ATOMIC_HAS_PTR
@@ -18979,6 +18974,7 @@ static void menu_open_dropped_image(struct menu_state *menu, const struct menu_f
 
 static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_file_drop *drop)
 {
+   const char *first_path = drop->files.size ? drop->files.elems[0].data : NULL;
    file_list_t *list;
    struct menu_drop_row row;
    if (drop->x < 0 || drop->y < 0 || !menu->driver_ctx || !menu->driver_ctx->environ_cb)
@@ -18994,7 +18990,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
       {
 #ifdef HAVE_AUDIOMIXER
          if (menu_selected_mixer_slot() < AUDIO_MIXER_MAX_STREAMS)
-            menu_entry_drop(menu->selection_ptr, &drop->files);
+            menu_entry_drop(menu->selection_ptr, first_path, drop->files.size);
          else
 #endif
          if (menu_selected_load_content())
@@ -19003,7 +18999,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
       }
 #endif
       if (!drop->image_size)
-         menu_entry_drop(menu->selection_ptr, &drop->files);
+         menu_entry_drop(menu->selection_ptr, first_path, drop->files.size);
       return;
    }
    if (!menu->entries.list || menu_input_dialog_get_display_kb())
@@ -19045,7 +19041,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
 #ifdef HAVE_AUDIOMIXER
             if (list->list[row.index].type - MENU_SETTINGS_AUDIO_MIXER_STREAM_BEGIN
                   < AUDIO_MIXER_MAX_STREAMS)
-               menu_entry_drop(row.index, &drop->files);
+               menu_entry_drop(row.index, first_path, drop->files.size);
             else
 #endif
             if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
@@ -19054,7 +19050,7 @@ static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_
          }
 #endif
          if (!drop->image_size)
-            menu_entry_drop(row.index, &drop->files);
+            menu_entry_drop(row.index, first_path, drop->files.size);
 #ifdef HAVE_IMAGEVIEWER
          else if (cbs->enum_idx == MENU_ENUM_LABEL_LOAD_CONTENT_LIST)
             menu_open_dropped_image(menu, drop);

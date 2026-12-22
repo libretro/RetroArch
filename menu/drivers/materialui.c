@@ -29,7 +29,8 @@
 #include <formats/image.h>
 #include <gfx/math/matrix_4x4.h>
 #include <string/stdstring.h>
-#include <lists/string_list.h>
+#include <lists/dir_list.h>
+#include <array/rbuf.h>
 #include <encodings/utf.h>
 #include <retro_inline.h>
 #include <math.h>
@@ -60,7 +61,6 @@
 #include "../../file_path_special.h"
 #include "menu_core_art.h"
 #include "../../input/input_osk.h"
-#include "../../list_special.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../tasks/task_image_art_path.h"
 
@@ -750,6 +750,7 @@ typedef struct
 typedef struct
 {
    materialui_playlist_icon_t *icons;
+   char *names;
    size_t size;
 } materialui_playlist_icons_t;
 
@@ -2913,6 +2914,7 @@ static void materialui_context_reset_playlist_icons(materialui_handle_t *mui)
 static void materialui_free_playlist_icon_list(materialui_handle_t *mui)
 {
    materialui_context_destroy_playlist_icons(mui);
+   RBUF_FREE(mui->textures.playlist.names);
    free(mui->textures.playlist.icons);
    mui->textures.playlist.icons = NULL;
    mui->textures.playlist.size  = 0;
@@ -2925,100 +2927,56 @@ static int materialui_compare_playlist_icons(const void *a, const void *b)
    return strcmp(left->playlist_file, right->playlist_file);
 }
 
-static const char *materialui_playlist_icon_filename(const char *path, size_t *len)
+static bool materialui_collect_playlist_name(void *ctx, const char *name, int type)
 {
-   const char *name = path && *path ? path_basename_nocompression(path) : NULL;
-   if (!name || !*name)
-      return NULL;
-   *len = strlen(name);
-   if (string_ends_with_size(name, "_history.lpl",
-            *len, STRLEN_CONST("_history.lpl"))
+   materialui_playlist_icons_t *cache = (materialui_playlist_icons_t*)ctx;
+   size_t len = strlen(name);
+   size_t pos = RBUF_LEN(cache->names);
+   if (!len || string_ends_with_size(name, "_history.lpl", len, STRLEN_CONST("_history.lpl"))
          || string_is_equal(name, FILE_PATH_CONTENT_FAVORITES))
-      return NULL;
-   return name;
+      return true;
+   if (len >= SIZE_MAX - pos || !RBUF_TRYFIT(cache->names, pos + len + 1))
+      return false;
+   RBUF_RESIZE(cache->names, pos + len + 1);
+   memcpy(cache->names + pos, name, len + 1);
+   cache->size++;
+   return true;
 }
 
 static void materialui_refresh_playlist_icon_list(
-      materialui_handle_t *mui,
-      const char *dir_playlist,
-      bool icons_enabled,
-      bool playlist_icons_enabled)
+      materialui_handle_t *mui, const char *dir_playlist,
+      bool icons_enabled, bool playlist_icons_enabled)
 {
-   size_t i, count = 0, bytes = 0;
-   char *names;
    materialui_playlist_icons_t *cache = &mui->textures.playlist;
-   struct string_list *file_list = NULL;
+   dir_list_iter_t *iter;
+   size_t i;
+   char *name;
+   int done;
 
-   /* Free existing icon list */
    materialui_free_playlist_icon_list(mui);
-
-   /* If playlist icons are disabled, no further
-    * action is required */
-   if (!icons_enabled || !playlist_icons_enabled)
-      goto end;
-
-   /* Get list of .lpl files in playlists directory */
-   if (!dir_playlist || !*dir_playlist)
-      goto end;
-
-   /* This walk stays synchronous deliberately (see menu_dirwalk,
-    * which the interactive displaylist walks route through): it
-    * runs only at driver init and on RESET_HORIZONTAL_LIST, over
-    * the playlist directory, and the icon array it feeds has no
-    * refresh channel a deferred completion could use - while a
-    * pending walk here would share (and be superseded out of)
-    * menu_dirwalk's single slot by the first displaylist build. */
-   file_list = dir_list_new_special(dir_playlist,
-         DIR_LIST_COLLECTIONS, NULL, false);
-
-   if (!file_list || (file_list->size < 1))
-      goto end;
-
-   /* The names share the lifetime of the icon array. Store them after
-    * the records so sorting moves only the records and their pointers. */
-   for (i = 0; i < file_list->size; i++)
+   if (!icons_enabled || !playlist_icons_enabled || !dir_playlist || !*dir_playlist)
+      return;
+   iter = dir_list_iter_new_sink(dir_playlist, "lpl", false, false, false,
+         materialui_collect_playlist_name, cache);
+   if (!iter)
+      return;
+   done = dir_list_iter_step(iter, NULL, NULL);
+   dir_list_iter_free(iter);
+   if (done < 0 || !cache->size ||
+         !(cache->icons = (materialui_playlist_icon_t*)calloc(cache->size, sizeof(*cache->icons))))
    {
-      size_t len;
-      const char *name = materialui_playlist_icon_filename(
-            file_list->elems[i].data, &len);
-      if (!name)
-         continue;
-      if (len >= (size_t)-1 - bytes)
-         goto end;
-      bytes += len + 1;
-      /* The temporary list no longer needs its file type attributes.
-       * Keep accepted basenames there until the packed copy is ready.
-       * The list still owns every original path. */
-      file_list->elems[count++].attr.p = (void*)name;
+      RBUF_FREE(cache->names);
+      cache->size = 0;
+      return;
    }
-
-   if (!count || count > ((size_t)-1 - bytes) / sizeof(*cache->icons))
-      goto end;
-   cache->icons = (materialui_playlist_icon_t*)malloc(
-         count * sizeof(*cache->icons) + bytes);
-   if (!cache->icons)
-      goto end;
-
-   names = (char*)(cache->icons + count);
-   for (i = 0; i < count; i++)
+   name = cache->names;
+   for (i = 0; i < cache->size; i++)
    {
-      const char *name = (const char*)file_list->elems[i].attr.p;
-      size_t len = strlen(name) + 1;
-      memcpy(names, name, len);
-      cache->icons[i].playlist_file = names;
-      cache->icons[i].image         = NULL;
-      cache->icons[i].generated     = false;
-      names += len;
+      cache->icons[i].playlist_file = name;
+      name += strlen(name) + 1;
    }
-   cache->size = count;
-
-   if (cache->size > 1)
-      qsort(cache->icons, cache->size, sizeof(*cache->icons),
-            materialui_compare_playlist_icons);
-
-end:
-   if (file_list)
-      string_list_free(file_list);
+   qsort(cache->icons, cache->size, sizeof(*cache->icons),
+         materialui_compare_playlist_icons);
 }
 
 static void materialui_set_playlist_icon_by_name(

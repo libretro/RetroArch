@@ -131,6 +131,14 @@ dir_list_iter_t *dir_list_iter_new_path_walk(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed, bool recursive,
       dir_list_emit_t emit, void *ctx);
 
+/* Borrow an entry and, when available, its requested size or modification
+ * time. Basenames obey the same full path limit as full-path results. */
+typedef bool (*dir_list_entry_cb)(void *ctx, const char *path, int type,
+      const int64_t *key);
+dir_list_iter_t *dir_list_iter_new_entries(const char *dir, const char *ext,
+      bool dirs, bool hidden, bool compressed, bool names_only,
+      dir_list_entry_cb emit, void *ctx);
+
 /* Visit one directory's files and subdirectories in enumeration order.
  * Close the VFS directory before invoking any callback, so visitors may
  * recurse without holding parent directory handles. The full path is

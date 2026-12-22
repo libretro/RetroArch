@@ -981,6 +981,7 @@ enum { DIR_LIST_INLINE_FRAMES = 4 };
 
 struct dir_list_iter
 {
+   dir_list_entry_cb entry_cb;
    dir_list_emit_t emit;
    void *emit_ctx;
    char *ext;
@@ -1036,17 +1037,17 @@ static bool dir_list_iter_push(dir_list_iter_t *iter,
 static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       bool recursive, struct string_list *list, dir_list_emit_t emit, void *ctx,
-      bool names_only)
+      bool names_only, dir_list_entry_cb entry_cb)
 {
    dir_list_iter_t *iter;
    struct RDIR *entry;
    size_t dir_len, ext_bytes, count, base;
-   bool prefix_only = !emit && !names_only && ext
+   bool prefix_only = !entry_cb && !emit && !names_only && ext
          && !recursive && !include_compressed;
    size_t frames = recursive ? DIR_LIST_INLINE_FRAMES : 1;
    char *storage;
 
-   if (!dir || (!list && !emit))
+   if (!dir || (!list && !emit && !entry_cb))
       return NULL;
 
    /* Filtered flat walks never inspect a joined path. Keep just the
@@ -1085,6 +1086,7 @@ static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       }
    }
 
+   iter->entry_cb           = entry_cb;
    iter->emit               = emit;
    iter->emit_ctx           = ctx;
    iter->list               = list;
@@ -1133,7 +1135,7 @@ dir_list_iter_t *dir_list_iter_new(const char *dir, const char *ext,
       bool recursive, struct string_list *list)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, recursive, list, NULL, NULL, false);
+         include_compressed, recursive, list, NULL, NULL, false, NULL);
 }
 
 dir_list_iter_t *dir_list_iter_new_names(const char *dir, const char *ext,
@@ -1141,7 +1143,7 @@ dir_list_iter_t *dir_list_iter_new_names(const char *dir, const char *ext,
       struct string_list *list)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, list, NULL, NULL, true);
+         include_compressed, false, list, NULL, NULL, true, NULL);
 }
 
 dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
@@ -1149,7 +1151,7 @@ dir_list_iter_t *dir_list_iter_new_sink(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, NULL, emit, ctx, true);
+         include_compressed, false, NULL, emit, ctx, true, NULL);
 }
 
 dir_list_iter_t *dir_list_iter_new_path_sink(const char *dir, const char *ext,
@@ -1157,7 +1159,7 @@ dir_list_iter_t *dir_list_iter_new_path_sink(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, false, NULL, emit, ctx, false);
+         include_compressed, false, NULL, emit, ctx, false, NULL);
 }
 
 /* Full-path sink with optional recursive descent. */
@@ -1166,7 +1168,15 @@ dir_list_iter_t *dir_list_iter_new_path_walk(const char *dir, const char *ext,
       dir_list_emit_t emit, void *ctx)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
-         include_compressed, recursive, NULL, emit, ctx, false);
+         include_compressed, recursive, NULL, emit, ctx, false, NULL);
+}
+
+dir_list_iter_t *dir_list_iter_new_entries(const char *dir, const char *ext,
+      bool dirs, bool hidden, bool compressed, bool names_only,
+      dir_list_entry_cb emit, void *ctx)
+{
+   return dir_list_iter_init(dir, ext, dirs, hidden, compressed, false,
+         NULL, NULL, ctx, names_only, emit);
 }
 
 struct dir_list_children
@@ -1336,6 +1346,8 @@ void dir_list_sorted_paths_free(dir_list_sorted_paths_t *paths)
 static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t len,
       union string_list_elem_attr attr)
 {
+   if (iter->entry_cb)
+      return iter->entry_cb(iter->emit_ctx, path, attr.i, NULL);
    if (iter->emit)
       return iter->emit(iter->emit_ctx, path, attr.i);
    if (iter->prefix_only)
@@ -1353,7 +1365,7 @@ static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t l
 
 void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime)
 {
-   if (!iter->list)
+   if (!iter->list && !iter->entry_cb)
       return;
    iter->collect_stat = true;
    iter->collect_mtime = mtime;
@@ -1478,7 +1490,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
             continue;
          candidate = path;
       }
-      else if (iter->list)
+      else if (iter->list || iter->entry_cb)
       {
          _len = strlen(name);
          if (_len >= PATH_MAX_LENGTH - dir_len)
@@ -1560,6 +1572,12 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          if (retro_dirent_stat(entry, iter->collect_mtime ? NULL : &key,
                   iter->collect_mtime ? &key : NULL))
          {
+            if (iter->entry_cb)
+            {
+               if (!iter->entry_cb(iter->emit_ctx, candidate, attr.i, &key))
+                  goto fail;
+               continue;
+            }
             /* Three low bits hold the file type. Fall back to the
              * ordinary owned key if the offset or type cannot fit. */
             if (iter->name_stat && _len < (INT_MAX >> 3) && (unsigned)attr.i < 8)

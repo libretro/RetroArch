@@ -15,7 +15,6 @@
 
 #include <CoreMIDI/CoreMIDI.h>
 #include <libretro.h>
-#include <lists/string_list.h>
 #include <string/stdstring.h>
 #include <retro_atomic.h>
 
@@ -209,10 +208,10 @@ static void *coremidi_init(const char *input, const char *output)
 }
 
 /* Get available input devices */
-static bool coremidi_get_avail_inputs(struct string_list *inputs)
+static bool coremidi_get_avail_inputs(struct midi_device_names *inputs)
 {
     ItemCount count = MIDIGetNumberOfSources();
-    union string_list_elem_attr attr = {0};
+
 
     for (ItemCount i = 0; i < count; i++)
     {
@@ -225,7 +224,7 @@ static bool coremidi_get_avail_inputs(struct string_list *inputs)
         {
             if (CFStringGetCString(name, buf, sizeof(buf), kCFStringEncodingUTF8))
             {
-                if (!string_list_append(inputs, buf, attr))
+                if (!midi_device_names_append(inputs, buf))
                 {
                     RARCH_ERR("[MIDI] Failed to append input device to list: %s.\n", buf);
                     CFRelease(name);
@@ -245,10 +244,10 @@ static bool coremidi_get_avail_inputs(struct string_list *inputs)
 }
 
 /* Get available output devices */
-static bool coremidi_get_avail_outputs(struct string_list *outputs)
+static bool coremidi_get_avail_outputs(struct midi_device_names *outputs)
 {
     ItemCount count = MIDIGetNumberOfDestinations();
-    union string_list_elem_attr attr = {0};
+
 
     for (ItemCount i = 0; i < count; i++)
     {
@@ -260,7 +259,7 @@ static bool coremidi_get_avail_outputs(struct string_list *outputs)
         {
             if (CFStringGetCString(name, buf, sizeof(buf), kCFStringEncodingUTF8))
             {
-                if (!string_list_append(outputs, buf, attr))
+                if (!midi_device_names_append(outputs, buf))
                 {
                     RARCH_ERR("[MIDI] Failed to append output device to list: %s.\n", buf);
                     CFRelease(name);

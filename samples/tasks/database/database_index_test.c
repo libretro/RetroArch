@@ -142,16 +142,6 @@ void task_window_progress_cb(retro_task_t *task)
    (void)task;
 }
 
-/* dir_list_new_special lives in retroarch.c, which we cannot link
- * without dragging in the world.  manual_content_scan calls this to
- * walk the scan directory; returning NULL causes the scan to bail
- * without producing results, which is fine for a standalone demo. */
-void *dir_list_new_special(const char *input_dir, unsigned type,
-      const char *filter, bool show_hidden_files)
-{
-   (void)input_dir; (void)type; (void)filter; (void)show_hidden_files;
-   return NULL;
-}
 
 static int failures = 0;
 static int checks   = 0;

@@ -250,7 +250,7 @@ void *task_push_audio_mixer_load(const char *path,
 #include "../../../msg_hash.h"
 #include "../../../audio/audio_thread_wrapper.h"
 
-const char *char_list_new_special(enum string_list_type type, void *data)
+const char *char_list_new_special(enum driver_option_type type, void *data)
 {
    (void)type; (void)data;
    return NULL;

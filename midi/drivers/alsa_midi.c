@@ -16,7 +16,6 @@
 #include <alsa/asoundlib.h>
 
 #include <libretro.h>
-#include <lists/string_list.h>
 #include <string/stdstring.h>
 
 #include "../midi_driver.h"
@@ -45,13 +44,13 @@ static const snd_seq_event_type_t alsa_midi_ev_map[8] =
    SND_SEQ_EVENT_SYSEX
 };
 
-static bool alsa_midi_get_avail_ports(struct string_list *ports, unsigned caps)
+static bool alsa_midi_get_avail_ports(struct midi_device_names *ports, unsigned caps)
 {
    int r;
    snd_seq_t *seq;
    snd_seq_client_info_t *client_info;
    snd_seq_port_info_t *port_info;
-   union string_list_elem_attr attr = {0};
+
 
    snd_seq_client_info_alloca(&client_info);
    snd_seq_port_info_alloca(&port_info);
@@ -82,9 +81,9 @@ static bool alsa_midi_get_avail_ports(struct string_list *ports, unsigned caps)
          {
             const char *port_name = snd_seq_port_info_get_name(port_info);
 
-            if (!string_list_append(ports, port_name, attr))
+            if (!midi_device_names_append(ports, port_name))
             {
-               RARCH_ERR("[MIDI] string_list_append failed.\n");
+               RARCH_ERR("[MIDI] Adding MIDI device name failed.\n");
                snd_seq_close(seq);
 
                return false;
@@ -138,13 +137,13 @@ static bool alsa_midi_get_port(snd_seq_t *seq, const char *name, unsigned caps,
    return false;
 }
 
-static bool alsa_midi_get_avail_inputs(struct string_list *inputs)
+static bool alsa_midi_get_avail_inputs(struct midi_device_names *inputs)
 {
    return alsa_midi_get_avail_ports(inputs, SND_SEQ_PORT_CAP_READ |
          SND_SEQ_PORT_CAP_SUBS_READ);
 }
 
-static bool alsa_midi_get_avail_outputs(struct string_list *outputs)
+static bool alsa_midi_get_avail_outputs(struct midi_device_names *outputs)
 {
    return alsa_midi_get_avail_ports(outputs, SND_SEQ_PORT_CAP_WRITE |
          SND_SEQ_PORT_CAP_SUBS_WRITE);

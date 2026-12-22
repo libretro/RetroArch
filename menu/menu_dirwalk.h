@@ -19,7 +19,7 @@
 #include <stdlib.h>
 #include <boolean.h>
 
-#include <lists/string_list.h>
+#include <stdint.h>
 
 #include <retro_common_api.h>
 
@@ -63,7 +63,7 @@ enum menu_dirwalk_status
                                    callback fires on completion */
    MENU_DIRWALK_DONE    =  1,   /* *out_list holds the completed,
                                    sorted list; ownership transfers
-                                   to the caller (string_list_free) */
+                                   to the caller (menu_dirwalk_list_free) */
    MENU_DIRWALK_PREVIEW =  2    /* borrowed initial sorted batch; valid
                                    until cancel or task_queue_check,
                                    never freed by the caller */
@@ -142,6 +142,32 @@ bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
       bool horizontal_playlists, struct file_list_strings **strings,
       struct menu_dirwalk_names *out);
 
+/* Each name can be detached by the final consumer. Preview rows borrow
+ * the same immutable name bytes as the worker's rows. */
+struct menu_dirwalk_entry
+{
+   char *name;
+   union
+   {
+      int64_t stat;
+      size_t extension;
+   } key;
+   unsigned prefix : 31;
+   unsigned has_stat : 1;
+   int type;
+};
+
+struct menu_dirwalk_list
+{
+   struct menu_dirwalk_entry *rows;
+   size_t size, capacity;
+   unsigned prefix;
+   bool by_extension;
+};
+
+void menu_dirwalk_list_free(struct menu_dirwalk_list *list);
+bool menu_dirwalk_list_add(struct menu_dirwalk_list *list, const char *name, int type);
+
 /**
  * menu_dirwalk_request:
  * @dir                : directory to enumerate (must be non-NULL).
@@ -164,8 +190,7 @@ bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
  * consumes the result.  A request with any other identity cancels
  * whatever was pending first.
  * FILEBROWSER_PROGRESSIVE returns basenames for direct row adoption
- * on both DONE and PREVIEW. Decode file types with dir_list_name_type()
- * and size/date keys with dir_list_name_stat() before adopting the name.
+ * on both DONE and PREVIEW. Types and optional size/date keys live in the rows.
  * It permits a PREVIEW while a threaded task
  * continues; the same batch can be borrowed again on refresh.
  * Its strings belong to that task: consume them before
@@ -175,7 +200,7 @@ enum menu_dirwalk_status menu_dirwalk_request(
       const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
-      struct string_list **out_list);
+      struct menu_dirwalk_list **out_list);
 
 /* Read an archive listing into the caller's empty header. Larger
  * sorts move to a task. Repeating a pending request polls or consumes
@@ -184,8 +209,8 @@ enum menu_dirwalk_status menu_dirwalk_request(
 enum menu_dirwalk_status menu_dirwalk_request_listing(
       const char *dir, const char *ext,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
-      bool (*read_list)(struct string_list*, const char*, const char*),
-      struct string_list *out);
+      bool (*read_list)(struct menu_dirwalk_list*, const char*, const char*),
+      struct menu_dirwalk_list *out);
 
 /**
  * menu_dirwalk_cancel:

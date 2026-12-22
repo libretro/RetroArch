@@ -143,15 +143,6 @@ bool retroarch_override_setting_is_set(unsigned enum_idx, void *data)
    return false;
 }
 
-struct string_list *dir_list_new_special(const char *input_dir,
-      enum dir_list_type type, const char *filter, bool show_hidden_files)
-{
-   (void)filter;
-   if (type == DIR_LIST_DATABASES)
-      return dir_list_new(input_dir, "rdb", false, show_hidden_files,
-            false, false);
-   return NULL;
-}
 
 static void msgq_push(retro_task_t *task, const char *msg,
       unsigned prio, unsigned duration, bool flush)

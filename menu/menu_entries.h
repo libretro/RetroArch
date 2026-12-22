@@ -26,7 +26,6 @@
 #include <encodings/utf.h>
 #include <retro_inline.h>
 #include <lists/file_list.h>
-#include <lists/string_list.h>
 
 #include "menu_setting.h"
 #include "menu_input.h"
@@ -171,9 +170,9 @@ typedef struct menu_file_list_cbs
     * -1 refuses. action_drag only reports a hover; it must not act
     * on @payload. */
    int (*action_drag)(const char *path, const char *label, unsigned type,
-         size_t idx, size_t entry_idx, const struct string_list *payload);
+         size_t idx, size_t entry_idx, const char *first_path, size_t count);
    int (*action_drop)(const char *path, const char *label, unsigned type,
-         size_t idx, size_t entry_idx, const struct string_list *payload);
+         size_t idx, size_t entry_idx, const char *first_path, size_t count);
    int (*action_info)(unsigned type,  const char *label);
    int (*action_left)(unsigned type, const char *label, bool wraparound);
    int (*action_right)(unsigned type, const char *label, bool wraparound);
@@ -355,9 +354,9 @@ int menu_entry_action(
 
 /* Main thread only, outside platform event dispatch:
  * a drop may reinitialise the drivers. */
-int menu_entry_drag(size_t i, const struct string_list *payload);
+int menu_entry_drag(size_t i, const char *first_path, size_t count);
 
-int menu_entry_drop(size_t i, const struct string_list *payload);
+int menu_entry_drop(size_t i, const char *first_path, size_t count);
 
 RETRO_END_DECLS
 

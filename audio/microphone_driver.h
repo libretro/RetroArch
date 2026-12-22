@@ -755,6 +755,7 @@ bool microphone_driver_find_driver(
       const char *prefix,
       bool verbosity_enabled);
 
+const char *microphone_driver_step_device(const char *current, bool next);
 bool microphone_driver_get_devices_list(void **ptr);
 
 /* Rebuilds the microphone device list from the configured driver:

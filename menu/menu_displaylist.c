@@ -281,7 +281,7 @@ static VIDEO_NOINLINE bool menu_row_matches(const char *text, const void *terms,
 typedef struct menu_filebrowser_rows
 {
    struct menu_filebrowser_rows *next;
-   struct string_list_elem *source;
+   struct menu_dirwalk_entry *source;
    size_t source_size;
    file_list_t list;
    uint32_t *stems;
@@ -912,22 +912,14 @@ static bool menu_file_browser_entry_is_file(
 
 /* An adopted name has already been detached. Release only the parts
  * of the source row that did not transfer to the menu. */
-static void menu_filebrowser_release_source_row(struct string_list_elem *elem)
+static void menu_filebrowser_release_source_row(struct menu_dirwalk_entry *elem)
 {
-   if (elem->data)
-   {
-      free(elem->data);
-      elem->data = NULL;
-   }
-   if (elem->userdata)
-   {
-      free(elem->userdata);
-      elem->userdata = NULL;
-   }
+   free(elem->name);
+   elem->name = NULL;
 }
 
 static void menu_file_browser_prepare_extensions(
-      file_list_t *list, unsigned mode, struct string_list_elem **scratch,
+      file_list_t *list, unsigned mode, struct menu_dirwalk_entry **scratch,
       size_t scratch_bytes)
 {
    uint32_t local[MENU_FILE_BROWSER_SMALL_ROWS * 2];
@@ -1366,8 +1358,7 @@ static void menu_filebrowser_rows_reap(void)
          free(rows->cached_paths[--rows->cached_count]);
       else if (rows->index < rows->source_size)
       {
-         free(rows->source[rows->index].userdata);
-         free(rows->source[rows->index++].data);
+         free(rows->source[rows->index++].name);
       }
       else if (rows->list.size)
          file_list_pop(&rows->list, NULL);
@@ -2225,6 +2216,28 @@ typedef struct menu_filebrowser_date
    uint32_t value;
 } menu_filebrowser_date_t;
 
+struct menu_archive_listing
+{
+   struct menu_dirwalk_list *list;
+   bool failed;
+};
+
+static void menu_archive_add_member(const char *name, void *ctx)
+{
+   struct menu_archive_listing *listing = (struct menu_archive_listing*)ctx;
+   if (!listing->failed && !menu_dirwalk_list_add(listing->list, name,
+            RARCH_COMPRESSED_FILE_IN_ARCHIVE))
+      listing->failed = true;
+}
+
+static bool menu_archive_read_listing(struct menu_dirwalk_list *list,
+      const char *path, const char *exts)
+{
+   struct menu_archive_listing listing = {list, false};
+   return file_archive_visit_filtered_names(path, exts, menu_archive_add_member, &listing)
+         && !listing.failed;
+}
+
 static bool menu_filebrowser_has_metadata(enum menu_dirwalk_sort mode)
 {
    return mode == MENU_DIRWALK_SORT_DATE || mode == MENU_DIRWALK_SORT_DATE_DESC
@@ -2301,14 +2314,14 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
       int appended;
       int64_t key;
       bool have_key;
-      struct string_list_elem *elem = &rows->source[rows->index];
+      struct menu_dirwalk_entry *elem = &rows->source[rows->index];
       if (n && !(n & 15)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
-      /* Adoption clears elem->data. Read the key while its name is live. */
-      have_key = metadata && dir_list_name_stat(elem, &key);
-      appended = filebrowser_append_row(&rows->list, elem->data, &elem->data,
-            dir_list_name_type(elem->attr.i),
+      have_key = metadata && elem->has_stat;
+      key = have_key ? elem->key.stat : 0;
+      appended = filebrowser_append_row(&rows->list, elem->name, &elem->name,
+            elem->type,
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, rows->media, rows->images,
             rows + 1, rows->search_count, true);
@@ -2371,10 +2384,10 @@ static int filebrowser_parse(
    bool cache_failed                            = false;
    menu_filebrowser_rows_t *cached               = NULL;
    menu_filebrowser_rows_t *staged               = NULL;
-   struct string_list *walk_list                = NULL;
-   struct string_list archive_members           = {0};
+   struct menu_dirwalk_list *walk_list                = NULL;
+   struct menu_dirwalk_list archive_members           = {0};
    enum menu_dirwalk_status walk_status         = MENU_DIRWALK_FAILED;
-   struct string_list_elem *entries             = NULL;
+   struct menu_dirwalk_entry *entries             = NULL;
    size_t scratch_bytes                         = 0;
    settings_t *settings                         = config_get_ptr();
    unsigned count                               = 0;
@@ -2488,7 +2501,7 @@ static int filebrowser_parse(
             menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
             walk_status = menu_dirwalk_request_listing(path, archive_exts,
                   archive_sort, MENU_DIRWALK_TAG_FILEBROWSER,
-                  file_archive_get_file_list_noalloc, &archive_members);
+                  menu_archive_read_listing, &archive_members);
             if (walk_status == MENU_DIRWALK_DONE)
             {
                walk_list = &archive_members;
@@ -2629,11 +2642,11 @@ static int filebrowser_parse(
    list_size = 0;
    if (walk_list)
    {
-      entries = walk_list->elems;
+      entries = walk_list->rows;
       list_size = walk_list->size;
       if (!walk_preview)
       {
-         scratch_bytes = walk_list->cap * sizeof(*entries);
+         scratch_bytes = walk_list->capacity * sizeof(*entries);
          if (walk_list != &archive_members)
             free(walk_list);
       }
@@ -2790,11 +2803,12 @@ static int filebrowser_parse(
          }
          continue;
       }
-      name = entries[i].data;
-      attr = dir_list_name_type(entries[i].attr.i);
-      have_key = metadata && dir_list_name_stat(&entries[i], &key);
+      name = entries[i].name;
+      attr = entries[i].type;
+      have_key = metadata && entries[i].has_stat;
+      key = have_key ? entries[i].key.stat : 0;
       if (!walk_preview)
-         adopt = &entries[i].data;
+         adopt = &entries[i].name;
       if (filebrowser_append_row(info_list, name, adopt, attr,
                type_default, type, filebrowser_type,
                builtin_mediaplayer_enable,
@@ -9422,7 +9436,10 @@ static int menu_displaylist_parse_midi_device_list(file_list_t *info_list,
 {
    enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting = menu_setting_find_enum(enum_idx);
-   struct string_list *ptr      = NULL;
+   const struct midi_device_names *ptr;
+   const char *name;
+   size_t i;
+   int selected, count = 0;
 
    if (!setting)
       return 0;
@@ -9436,9 +9453,17 @@ static int menu_displaylist_parse_midi_device_list(file_list_t *info_list,
       return 0;
 
    /* MIDI uses the audio device callback for reinitialisation. */
-   return menu_displaylist_append_devices(info_list, ptr,
-         setting->value.target.string, MENU_ENUM_LABEL_AUDIO_DEVICE_LIST,
-         MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE, false);
+   selected = midi_device_names_find(ptr, setting->value.target.string);
+   menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+         menu_displaylist_lend.setting_rows, sizeof(menu_displaylist_lend.setting_rows));
+   name = ptr->text;
+   for (i = 0; i < ptr->count; i++, name += strlen(name) + 1)
+   {
+      const char *row = *name ? menu_displaylist_lend_copy(&menu_displaylist_setting_lend, name) : "";
+      count += menu_entries_append_dropdown(info_list, row, row, MENU_ENUM_LABEL_AUDIO_DEVICE_LIST,
+            MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE, 0, i, (int)i == selected);
+   }
+   return count;
 }
 
 #ifdef HAVE_MICROPHONE

@@ -1019,6 +1019,7 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
             && !materialui_playlist_artwork_name(artwork, 4, "A.lpl")
             && string_is_equal(artwork, "Middle.Dot.png"));
    }
+   cache->names = NULL;
    cache->icons = NULL;
    cache->size  = 0;
    for (pass = 0; pass < 2; pass++)

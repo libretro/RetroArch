@@ -36,13 +36,13 @@
 #include <boolean.h>
 #include <encodings/utf.h>
 #include <string/stdstring.h>
-#include <lists/string_list.h>
 #include <queues/task_queue.h>
 #include <retro_timers.h>
 #include <retro_atomic.h>
 #include <sstream>
 #include <iomanip>
 
+#include "command.h"
 #include "configuration.h"
 #include "paths.h"
 
@@ -1167,28 +1167,35 @@ extern "C" {
 
    enum retro_language uwp_get_language(void)
    {
-      size_t _len;
-      char lang_iso[16];
-      auto lang                 = winrt::Windows::System::UserProfile::GlobalizationPreferences::Languages().GetAt(0);
-      struct string_list  split = {0};
-      char lang_bcp[16]         = {0};
-
-      wcstombs(lang_bcp, lang.c_str(), sizeof(lang_bcp));
-
-      /* Trying to convert BCP 47 language codes to ISO 639 ones */
-      string_list_initialize(&split);
-      string_split_noalloc(&split, lang_bcp, "-");
-
-      _len = strlcpy(lang_iso, split.elems[0].data, sizeof(lang_iso));
-
-      if (split.size >= 2)
+      char lang_iso[16] = {};
+      auto lang = winrt::Windows::System::UserProfile::GlobalizationPreferences::Languages().GetAt(0);
+      const wchar_t *part = lang.c_str();
+      size_t used = 0;
+      for (unsigned i = 0; i < 3; i++)
       {
-         _len += strlcpy_lit(lang_iso + _len, "_", sizeof(lang_iso) - _len);
-         strlcpy(lang_iso       + _len,
-               split.elems[split.size >= 3 ? 2 : 1].data,
-               sizeof(lang_iso) - _len);
+         while (*part == L'-')
+            part++;
+         if (!*part)
+            break;
+         const wchar_t *end = part;
+         while (*end && *end != L'-')
+            end++;
+         const wchar_t *next = end;
+         while (*next == L'-')
+            next++;
+         if (i != 1 || !*next)
+         {
+            if (i && used < sizeof(lang_iso) - 1)
+               lang_iso[used++] = '_';
+            while (part < end && used < sizeof(lang_iso) - 1)
+            {
+               if (*part > 127)
+                  return retroarch_get_language_from_iso("");
+               lang_iso[used++] = (char)*part++;
+            }
+         }
+         part = next;
       }
-      string_list_deinitialize(&split);
       return retroarch_get_language_from_iso(lang_iso);
    }
 

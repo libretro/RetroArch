@@ -15376,6 +15376,25 @@ void audio_driver_setup_rewind(void)
 }
 #endif
 
+static const char *audio_device_step(const struct string_list *devices,
+      const char *current, bool next)
+{
+   int index;
+   if (!devices)
+      return NULL;
+   index = string_list_find_elem(devices, current) - 1 + (next ? 1 : -1);
+   if (index < -1)
+      index = (int)devices->size - 1;
+   if (index < 0 || (size_t)index >= devices->size)
+      return "";
+   return devices->elems[index].data;
+}
+
+const char *audio_driver_step_device(const char *current, bool next)
+{
+   return audio_device_step(audio_driver_st.devices_list, current, next);
+}
+
 bool audio_driver_get_devices_list(void **data)
 {
    struct string_list**ptr     = (struct string_list**)data;
@@ -19435,6 +19454,11 @@ bool microphone_driver_deinit(bool is_reset)
    memset(mic_st->resampler_ident, '\0', sizeof(mic_st->resampler_ident));
 
    return true;
+}
+
+const char *microphone_driver_step_device(const char *current, bool next)
+{
+   return audio_device_step(mic_driver_st.devices_list, current, next);
 }
 
 bool microphone_driver_get_devices_list(void **data)

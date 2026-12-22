@@ -67,12 +67,6 @@ bool retroarch_override_setting_is_set(unsigned enum_idx, void *data)
    return false;
 }
 
-struct string_list *dir_list_new_special(const char *input_dir,
-      enum dir_list_type type, const char *filter, bool show_hidden_files)
-{
-   (void)input_dir; (void)type; (void)filter; (void)show_hidden_files;
-   return NULL;
-}
 
 void ui_companion_driver_notify_refresh(void) { }
 

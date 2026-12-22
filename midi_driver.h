@@ -23,7 +23,16 @@
 
 RETRO_BEGIN_DECLS
 
-struct string_list;
+/* Consecutive NUL-terminated device names in enumeration order. */
+struct midi_device_names
+{
+   char *text;
+   size_t count;
+};
+
+bool midi_device_names_append(struct midi_device_names *names, const char *name);
+int midi_device_names_find(const struct midi_device_names *names, const char *name);
+const char *midi_device_name_at(const struct midi_device_names *names, size_t index);
 
 typedef struct
 {
@@ -57,7 +66,7 @@ typedef struct midi_driver
     *          list, driver should/must provide some "fake" name(s) here,
     *          otherwise user will only see "Off" option in the menu.
     **/
-   bool (*get_avail_inputs)(struct string_list *inputs);
+   bool (*get_avail_inputs)(struct midi_device_names *inputs);
 
    /**
     * get_avail_outputs:
@@ -76,7 +85,7 @@ typedef struct midi_driver
     *          list, driver should/must provide some "fake" name(s) here,
     *          otherwise user will only see "Off" option in the menu.
     **/
-   bool (*get_avail_outputs)(struct string_list *outputs);
+   bool (*get_avail_outputs)(struct midi_device_names *outputs);
 
    /**
     * init:
@@ -222,8 +231,8 @@ typedef struct midi_driver
    bool (*render)(void *p, float *out, size_t frames, unsigned rate);
 } midi_driver_t;
 
-struct string_list *midi_driver_get_avail_inputs(void);
-struct string_list *midi_driver_get_avail_outputs(void);
+const struct midi_device_names *midi_driver_get_avail_inputs(void);
+const struct midi_device_names *midi_driver_get_avail_outputs(void);
 
 bool midi_driver_set_volume(unsigned volume);
 

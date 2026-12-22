@@ -21,7 +21,6 @@
 #include <retro_common_api.h>
 #include "subsystem_paths.h"
 
-#include <lists/string_list.h>
 
 RETRO_BEGIN_DECLS
 

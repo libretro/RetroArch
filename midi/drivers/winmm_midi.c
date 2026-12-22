@@ -17,7 +17,6 @@
 #include <mmsystem.h>
 
 #include <libretro.h>
-#include <lists/string_list.h>
 #include <string/stdstring.h>
 
 #include "../../verbosity.h"
@@ -360,10 +359,10 @@ static bool winmm_midi_write_long_event(winmm_midi_buffer_t *buf,
    return true;
 }
 
-static bool winmm_midi_get_avail_inputs(struct string_list *inputs)
+static bool winmm_midi_get_avail_inputs(struct midi_device_names *inputs)
 {
    unsigned i;
-   union string_list_elem_attr attr = {0};
+
    UINT dev_count                   = midiInGetNumDevs();
 
    for (i = 0; i < dev_count; ++i)
@@ -376,9 +375,9 @@ static bool winmm_midi_get_avail_inputs(struct string_list *inputs)
          return false;
       }
 
-      if (!string_list_append(inputs, caps.szPname, attr))
+      if (!midi_device_names_append(inputs, caps.szPname))
       {
-         RARCH_ERR("[MIDI] string_list_append failed.\n");
+         RARCH_ERR("[MIDI] Adding MIDI device name failed.\n");
          return false;
       }
    }
@@ -386,10 +385,10 @@ static bool winmm_midi_get_avail_inputs(struct string_list *inputs)
    return true;
 }
 
-static bool winmm_midi_get_avail_outputs(struct string_list *outputs)
+static bool winmm_midi_get_avail_outputs(struct midi_device_names *outputs)
 {
    unsigned i;
-   union string_list_elem_attr attr = {0};
+
    UINT dev_count                   = midiOutGetNumDevs();
 
    for (i = 0; i < dev_count; ++i)
@@ -402,9 +401,9 @@ static bool winmm_midi_get_avail_outputs(struct string_list *outputs)
          return false;
       }
 
-      if (!string_list_append(outputs, caps.szPname, attr))
+      if (!midi_device_names_append(outputs, caps.szPname))
       {
-         RARCH_ERR("[MIDI] string_list_append failed.\n");
+         RARCH_ERR("[MIDI] Adding MIDI device name failed.\n");
          return false;
       }
    }
