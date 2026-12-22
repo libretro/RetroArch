@@ -141,16 +141,6 @@ typedef CW_AW(LVITEMA, LVITEMW)                 cw_lvitem_t;
 
 #define cw_t_buf_or_alloc CW_AW(utf8_to_local_string_buf_or_alloc, utf8_to_utf16_string_buf_or_alloc)
 
-/* A malloc'd copy of @utf8 in the native string type */
-static cw_tchar *cw_t(const char *utf8)
-{
-#ifdef LEGACY_WIN32
-   return utf8_to_local_string_alloc(utf8 ? utf8 : "");
-#else
-   return utf8_to_utf16_string_alloc(utf8 ? utf8 : "");
-#endif
-}
-
 /* @utf8 into a native buffer of @cap characters, cut short to fit */
 static void cw_t_into(cw_tchar *dst, int cap, const char *utf8)
 {
@@ -1453,12 +1443,14 @@ static int cw_draw_text(HDC hdc, const char *utf8, int len, RECT *rc,
       UINT format)
 {
    int       r;
+   char      short_text[CW_TEXT_STACK];
    char     *cut = NULL;
    cw_tchar t_buf[CW_TEXT_STACK];
    cw_tchar *t;
    if (len >= 0)
    {
-      if ((cut = (char*)malloc((size_t)len + 1)))
+      cut = len < CW_TEXT_STACK ? short_text : (char*)malloc((size_t)len + 1);
+      if (cut)
       {
          memcpy(cut, utf8, (size_t)len);
          cut[len] = '\0';
@@ -1469,7 +1461,8 @@ static int cw_draw_text(HDC hdc, const char *utf8, int len, RECT *rc,
    r = CW_AW(DrawTextA, DrawTextW)(hdc, t, -1, rc, format);
    if (t != t_buf)
       free(t);
-   free(cut);
+   if (cut != short_text)
+      free(cut);
    return r;
 }
 
@@ -4328,7 +4321,7 @@ static void cw_drop_files(ui_companion_win32_wimp_t *w, HDROP drop)
                && GetWindowRect(w->thumb_pane[t].ctl, &rc) && PtInRect(&rc, pt))
             over_pane = t;
    }
-   paths = (char**)calloc(n, sizeof(char*));
+   paths = (char**)calloc(n, sizeof(*paths) + PATH_MAX_LENGTH);
    if (!paths)
    {
       DragFinish(drop);
@@ -4336,9 +4329,8 @@ static void cw_drop_files(ui_companion_win32_wimp_t *w, HDROP drop)
    }
    for (i = 0; i < n; i++)
    {
-      paths[i] = (char*)malloc(PATH_MAX_LENGTH);
-      if (paths[i])
-         cw_drop_path(drop, i, paths[i], PATH_MAX_LENGTH);
+      paths[i] = (char*)(paths + n) + (size_t)i * PATH_MAX_LENGTH;
+      cw_drop_path(drop, i, paths[i], PATH_MAX_LENGTH);
    }
    DragFinish(drop);
 
@@ -4379,21 +4371,16 @@ static void cw_drop_files(ui_companion_win32_wimp_t *w, HDROP drop)
       snprintf(msg, sizeof(msg), "%u file(s) added", (unsigned)added);
       cw_status_set(w, added ? msg : "Nothing added (select a playlist first)");
    }
-   for (i = 0; i < n; i++)
-      free(paths[i]);
    free(paths);
 }
 
 /* Qt's "Add Files...": a multi-select picker into the selected playlist. */
 static void cw_add_files_dialog(ui_companion_win32_wimp_t *w)
 {
-   char *buf = (char*)calloc(1, 65536);
+   char *buf;
    const char *pl = companion_core_selected_playlist_path(w->core);
-   if (!buf || !pl || w->browse_mode)
-   {
-      free(buf);
+   if (!pl || w->browse_mode || !(buf = (char*)calloc(1, 65536)))
       return;
-   }
    if (cw_open_file(w->hwnd, "All files\0*.*\0",
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_ADD_FILES), NULL, false,
             OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY
@@ -4402,40 +4389,43 @@ static void cw_add_files_dialog(ui_companion_win32_wimp_t *w)
       /* dir\0file1\0file2\0\0 (the first string is the directory), or
        * a single full path */
       const char *p = buf + strlen(buf) + 1;
-      const char **paths = NULL;
-      size_t n = 0, cap = 0;
-      char *full = (char*)malloc(PATH_MAX_LENGTH);
-      if (!*p)
+      const char *single = buf;
+      const char **paths = &single;
+      size_t n = 1;
+      if (*p)
       {
-         if ((paths = (const char**)malloc(sizeof(char*))))
+         const char *file;
+         size_t bytes = 0;
+         size_t dir_len = strlen(buf);
+         n = 0;
+         /* The picker bounds the directory and all names to 64 KiB.
+          * Reserve one separator and terminator for each joined path. */
+         for (file = p; *file; n++)
          {
-            paths[0] = buf;
-            n = 1;
+            size_t len = strlen(file);
+            size_t cap = dir_len + len + 2;
+            bytes += cap < PATH_MAX_LENGTH ? cap : PATH_MAX_LENGTH;
+            file += len + 1;
          }
-      }
-      else if (full)
-      {
-         while (*p)
+         paths = (const char**)malloc(n * sizeof(*paths) + bytes);
+         if (paths)
          {
-            char *fp;
-            fill_pathname_join_special(full, buf, p, PATH_MAX_LENGTH);
-            fp = strldup(full, strlen(full) + 1);
-            if (n == cap)
+            char *out = (char*)(paths + n);
+            size_t i;
+            for (i = 0; i < n; i++)
             {
-               /* Keep the old array on failure: add what was gathered. */
-               const char **tmp = (const char**)realloc((void*)paths,
-                     (cap ? cap * 2 : 8) * sizeof(char*));
-               if (!tmp)
-               {
-                  free(fp);
-                  break;
-               }
-               paths = tmp;
-               cap   = cap ? cap * 2 : 8;
+               size_t len = strlen(p);
+               size_t cap = dir_len + len + 2;
+               if (cap > PATH_MAX_LENGTH)
+                  cap = PATH_MAX_LENGTH;
+               fill_pathname_join_special(out, buf, p, cap);
+               paths[i] = out;
+               out += cap;
+               p += len + 1;
             }
-            paths[n++] = fp;
-            p += strlen(p) + 1;
          }
+         else
+            n = 0;
       }
       {
          size_t added = companion_core_playlist_add_files(w->core, pl, paths, n, NULL, NULL);
@@ -4443,14 +4433,8 @@ static void cw_add_files_dialog(ui_companion_win32_wimp_t *w)
          snprintf(msg, sizeof(msg), "%u file(s) added", (unsigned)added);
          cw_status_set(w, msg);
       }
-      if (n > 1 || (n == 1 && paths[0] != buf))
-      {
-         size_t i;
-         for (i = 0; i < n; i++)
-            free((void*)paths[i]);
-      }
-      free((void*)paths);
-      free(full);
+      if (paths != &single)
+         free(paths);
    }
    free(buf);
 }
@@ -4613,10 +4597,11 @@ static bool cw_file_text(const char *label, const char *file,
 static void cw_body_tip(HWND tips, HWND body, HWND ctl, const char *info)
 {
    CW_AW(TOOLINFOA, TOOLINFOW) ti;
+   cw_tchar buf[CW_TEXT_STACK];
    cw_tchar *t;
    if (!tips || !ctl || !info || !*info)
       return;
-   t = cw_t(info);
+   t = cw_t_buf_or_alloc(info, buf, CW_TEXT_STACK);
    memset(&ti, 0, sizeof(ti));
    /* The v1 size: every comctl32 back to Windows 95 takes it. */
 #ifdef TTTOOLINFOA_V1_SIZE
@@ -4630,7 +4615,8 @@ static void cw_body_tip(HWND tips, HWND body, HWND ctl, const char *info)
    ti.lpszText = t;
    SendMessageA(tips, CW_AW(TTM_ADDTOOLA, TTM_ADDTOOLW), 0,
          (LPARAM)&ti);
-   free(t);
+   if (t != buf)
+      free(t);
 }
 
 static void cw_opts_tip(ui_companion_win32_wimp_t *w, HWND ctl,
