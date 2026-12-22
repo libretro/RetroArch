@@ -11699,8 +11699,17 @@ static bool menu_entries_append_internal(
       return false;
 
    if (list == &settings_scan)
-      return (enum_idx != MSG_UNKNOWN || setting) &&
-            menu_rows_append(list, path, label, type, 0, (size_t)enum_idx);
+   {
+      /* The search scan consumes only type, enum and (for unnamed
+       * enum slots) the lookup label. Honor owned-path transfers. */
+      const char *scan_label = enum_idx == MSG_UNKNOWN ? label : NULL;
+      if (enum_idx == MSG_UNKNOWN && !setting)
+         return false;
+      if (owned_path)
+         return menu_rows_append_owned(list, owned_path, scan_label, type,
+               0, (size_t)enum_idx);
+      return menu_rows_append(list, NULL, scan_label, type, 0, (size_t)enum_idx);
+   }
 
    if (share_binding)
       shared = menu_cbs_shared_row(menu_st, mlist, list, label, enum_idx, type);
