@@ -1084,6 +1084,34 @@ wchar_t *utf8_to_utf16_string_alloc(const char *str)
    return buf;
 }
 
+#ifndef _WIN32
+/* Accept surrogate pairs even on platforms with 32-bit wchar_t, as the
+ * previous conversion through a UTF-16 intermediate did. */
+static bool wide_to_utf8(const wchar_t *src, char *out, size_t *len)
+{
+   size_t bytes = 0;
+   while (*src)
+   {
+      uint32_t cp = (uint32_t)*src++;
+      char tmp[4];
+      size_t n;
+      if (cp >= 0xD800 && cp <= 0xDBFF)
+      {
+         uint32_t low = (uint32_t)*src++;
+         if (low < 0xDC00 || low > 0xDFFF)
+            return false;
+         cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+      }
+      n = utf8_put(out ? out + bytes : tmp, cp);
+      if (!n || bytes > (size_t)-1 - 1 - n)
+         return false;
+      bytes += n;
+   }
+   *len = bytes;
+   return true;
+}
+#endif
+
 /**
  * utf16_to_utf8_string_alloc:
  *
@@ -1125,72 +1153,12 @@ char *utf16_to_utf8_string_alloc(const wchar_t *str)
       }
    }
 #else
-   /* Locale-independent conversion; see utf8_to_utf16_string_alloc.
-    * wcstombs had the same C/POSIX-locale failure on non-ASCII.
-    * 32-bit wchar_t is re-expressed as UTF-16 (exact for valid
-    * scalars) so the existing count-then-encode converter can do the
-    * encoding; unpaired surrogates or out-of-range values make it
-    * bail, and NULL is returned as the old code did for input
-    * wcstombs could not represent. */
+   if (!wide_to_utf8(str, NULL, &_len))
+      return NULL;
+   if ((buf = (char*)malloc(_len + 1)))
    {
-      size_t in_len = 0;
-      const wchar_t *p = str;
-      uint16_t *u16;
-
-      while (*p++)
-         in_len++;
-
-      /* Worst case two units per wchar */
-      if (!(u16 = (uint16_t*)malloc((2 * in_len) * sizeof(uint16_t))))
-         return NULL;
-
-      {
-         size_t n16 = 0;
-         size_t i;
-         bool ok = true;
-
-         if (sizeof(wchar_t) == 2)
-         {
-            for (i = 0; i < in_len; i++)
-               u16[n16++] = (uint16_t)str[i];
-         }
-         else
-         {
-            for (i = 0; i < in_len; i++)
-            {
-               uint32_t cp = (uint32_t)str[i];
-               if (cp < 0x10000)
-                  u16[n16++] = (uint16_t)cp;
-               else if (cp <= 0x10FFFF)
-               {
-                  cp          -= 0x10000;
-                  u16[n16++]   = (uint16_t)(0xD800 | (cp >> 10));
-                  u16[n16++]   = (uint16_t)(0xDC00 | (cp & 0x3FF));
-               }
-               else
-               {
-                  ok = false;
-                  break;
-               }
-            }
-         }
-
-         if (ok && utf16_conv_utf8(NULL, &_len, u16, n16))
-         {
-            if ((buf = (char*)malloc(_len + 1)))
-            {
-               if (utf16_conv_utf8((uint8_t*)buf, &_len, u16, n16))
-                  buf[_len] = '\0';
-               else
-               {
-                  free(buf);
-                  buf = NULL;
-               }
-            }
-         }
-      }
-
-      free(u16);
+      wide_to_utf8(str, buf, &_len);
+      buf[_len] = 0;
    }
 #endif
 
