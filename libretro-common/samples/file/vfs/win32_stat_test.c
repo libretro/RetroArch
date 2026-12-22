@@ -93,20 +93,6 @@ char *utf8_to_local_string_buf_or_alloc(const char *path, char *buf, size_t cap)
    memcpy(native + 5, path + 6, suffix + 1);
    return native;
 }
-wchar_t *utf8_to_utf16_string_alloc(const char *path)
-{
-   size_t i, length = strlen(path);
-   wchar_t *native;
-   assert(path == original && !dbcs);
-   conversions++;
-   if (fail_conversion)
-      return NULL;
-   native = (wchar_t*)malloc((length + 1) * sizeof(*native));
-   assert(native);
-   for (i = 0; i <= length; i++)
-      native[i] = (unsigned char)path[i];
-   return native;
-}
 /* Into the caller's stack buffer, where the path fits */
 int mock_to_wide(unsigned page, mock_dword flags, const char *path, int len,
       wchar_t *buf, int n)
@@ -119,6 +105,23 @@ int mock_to_wide(unsigned page, mock_dword flags, const char *path, int len,
    for (i = 0; i <= length; i++)
       buf[i] = (unsigned char)path[i];
    return (int)length + 1;
+}
+
+wchar_t *utf8_to_utf16_string_buf_or_alloc(const char *path, wchar_t *buf, int n)
+{
+   size_t i, length = strlen(path);
+   wchar_t *native;
+   assert(path == original && !dbcs);
+   if (mock_to_wide(CP_UTF8, 0, path, -1, buf, n))
+      return buf;
+   conversions++;
+   if (fail_conversion)
+      return NULL;
+   native = (wchar_t*)malloc((length + 1) * sizeof(*native));
+   assert(native);
+   for (i = 0; i <= length; i++)
+      native[i] = (unsigned char)path[i];
+   return native;
 }
 void mock_free(void *memory)
 {

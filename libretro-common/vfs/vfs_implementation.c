@@ -911,20 +911,6 @@ static int64_t vfs_win32_io(HANDLE h, HANDLE ev, void *s, uint64_t len,
  * takes little of a thread's stack, and every path but a long one fits */
 #define VFS_WIDE_STACK MAX_PATH
 
-/* @path in UTF-16 for the wide Win32 calls: in @buf (@n characters)
- * where it fits, else in an allocation, so that opening, deleting or
- * renaming a file allocates nothing for its name. As
- * utf8_to_utf16_string_alloc: NULL for an empty path. Freed with
- * vfs_wide_free. */
-static wchar_t *vfs_wide(const char *path, wchar_t *buf, int n)
-{
-   if (!path || !*path)
-      return NULL;
-   if (MultiByteToWideChar(CP_UTF8, 0, path, -1, buf, n))
-      return buf;
-   return utf8_to_utf16_string_alloc(path);
-}
-
 static void vfs_wide_free(wchar_t *wide, const wchar_t *buf)
 {
    if (wide && wide != buf)
@@ -962,7 +948,7 @@ static enum vfs_native_result vfs_native_open(
          || !write) ? OPEN_EXISTING : CREATE_ALWAYS;
    /* NT only: 9x's ReadFile takes no offset on a file */
    if (     (GetVersion() & 0x80000000u)
-         || !(wide = vfs_wide(path, wide_buf, VFS_WIDE_STACK)))
+         || !(wide = utf8_to_utf16_string_buf_or_alloc(path, wide_buf, VFS_WIDE_STACK)))
       return VFS_NATIVE_RETRY;
    h = CreateFileW(wide, access, share, NULL, create, FILE_ATTRIBUTE_NORMAL,
          NULL);
@@ -1959,7 +1945,7 @@ static libretro_vfs_implementation_file *vfs_file_open(
                else
                {
                   wchar_t   path_buf[VFS_WIDE_STACK];
-                  wchar_t * path_wide = vfs_wide(path, path_buf,
+                  wchar_t * path_wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf,
                         VFS_WIDE_STACK);
                   if (stable)
                      stream->fd       = path_wide
@@ -1983,7 +1969,7 @@ static libretro_vfs_implementation_file *vfs_file_open(
                   free(path_local);
 #else
                wchar_t   path_buf[VFS_WIDE_STACK];
-               wchar_t * path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
+               wchar_t * path_wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK);
                /* A file this creates is writable afterwards, as one
                 * fopen() makes is: without _S_IWRITE it would be made
                 * read-only */
@@ -4073,7 +4059,7 @@ static HANDLE vfs_positional_reopen_path(HANDLE base, const char *path,
    HANDLE   made;
    wchar_t  wide_buf[VFS_WIDE_STACK];
    wchar_t *wide;
-   if (!(wide = vfs_wide(path, wide_buf, VFS_WIDE_STACK)))
+   if (!(wide = utf8_to_utf16_string_buf_or_alloc(path, wide_buf, VFS_WIDE_STACK)))
       return INVALID_HANDLE_VALUE;
    made = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE,
          FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
@@ -4453,7 +4439,7 @@ int retro_vfs_file_remove_impl(const char *path)
       {
          wchar_t  path_buf[VFS_WIDE_STACK];
          wchar_t *path_wide = NULL;
-         if ((path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK)))
+         if ((path_wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK)))
          {
             /* We need to check if path is a directory */
             if ((retro_vfs_stat_impl(path, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0)
@@ -4480,7 +4466,7 @@ int retro_vfs_file_remove_impl(const char *path)
 #else
       wchar_t  path_buf[VFS_WIDE_STACK];
       wchar_t *path_wide = NULL;
-      if ((path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK)))
+      if ((path_wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK)))
       {
          /* We need to check if path is a directory */
          if ((retro_vfs_stat_impl(path, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0)
@@ -4636,11 +4622,11 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
    {
       wchar_t  old_buf[VFS_WIDE_STACK];
       wchar_t  new_buf[VFS_WIDE_STACK];
-      wchar_t *old_path_wide = vfs_wide(old_path, old_buf, VFS_WIDE_STACK);
+      wchar_t *old_path_wide = utf8_to_utf16_string_buf_or_alloc(old_path, old_buf, VFS_WIDE_STACK);
 
       if (old_path_wide)
       {
-         wchar_t *new_path_wide = vfs_wide(new_path, new_buf,
+         wchar_t *new_path_wide = utf8_to_utf16_string_buf_or_alloc(new_path, new_buf,
                VFS_WIDE_STACK);
 
          if (new_path_wide)
@@ -4681,11 +4667,11 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
    {
       wchar_t  old_buf[VFS_WIDE_STACK];
       wchar_t  new_buf[VFS_WIDE_STACK];
-      wchar_t *old_path_wide = vfs_wide(old_path, old_buf, VFS_WIDE_STACK);
+      wchar_t *old_path_wide = utf8_to_utf16_string_buf_or_alloc(old_path, old_buf, VFS_WIDE_STACK);
 
       if (old_path_wide)
       {
-         wchar_t *new_path_wide = vfs_wide(new_path, new_buf,
+         wchar_t *new_path_wide = utf8_to_utf16_string_buf_or_alloc(new_path, new_buf,
                VFS_WIDE_STACK);
 
          if (new_path_wide)
@@ -5242,7 +5228,7 @@ int retro_vfs_stat_identity_impl(const char *path,
    h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 #else
-   if (!(wpath = vfs_wide(path, path_buf, VFS_WIDE_STACK)))
+   if (!(wpath = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK)))
       return -1;
    h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
@@ -5587,7 +5573,7 @@ int retro_vfs_stat_volume_impl(const char *path, unsigned want,
    h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
 #else
-   if (!(wpath = vfs_wide(path, path_buf, VFS_WIDE_STACK)))
+   if (!(wpath = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK)))
       return -1;
    h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
@@ -5913,7 +5899,7 @@ static int vfs_stat_win32_wide(const char *path, size_t trim,
    /* The wide path on the stack where it fits - every path but a long
     * one - instead of an allocation for each stat */
    wchar_t  path_buf[VFS_WIDE_STACK];
-   wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
+   wchar_t *path_wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK);
    int      ok        = 1;
 
    if (!path_wide)
@@ -6250,31 +6236,24 @@ int retro_vfs_mkdir_impl(const char *dir)
 #endif
    {
 #if defined(_WIN32)
+      int ret = -1;
 #if defined(LEGACY_WIN32_RUNTIME)
-      int ret        = -1;
-
       if (win32_needs_local_encoding())
-         ret         = _mkdir(dir);
+         ret = _mkdir(dir);
       else
-      {
-         wchar_t *dir_w = utf8_to_utf16_string_alloc(dir);
-
-         if (dir_w)
-         {
-            ret = _wmkdir(dir_w);
-            free(dir_w);
-         }
-      }
-#elif defined(LEGACY_WIN32)
-      int ret        = _mkdir(dir);
+#endif
+#if defined(LEGACY_WIN32) && !defined(LEGACY_WIN32_RUNTIME)
+      ret = _mkdir(dir);
 #else
-      wchar_t *dir_w = utf8_to_utf16_string_alloc(dir);
-      int       ret  = -1;
-
-      if (dir_w)
       {
-         ret = _wmkdir(dir_w);
-         free(dir_w);
+         wchar_t buf[MAX_PATH];
+         wchar_t *wide = utf8_to_utf16_string_buf_or_alloc(dir, buf, MAX_PATH);
+         if (wide)
+         {
+            ret = _wmkdir(wide);
+            if (wide != buf)
+               free(wide);
+         }
       }
 #endif
 #elif TARGET_OS_IPHONE
@@ -6287,21 +6266,22 @@ int retro_vfs_mkdir_impl(const char *dir)
       /* On GEKKO platforms, mkdir() fails if
        * the path has a trailing slash. We must
        * therefore remove it. */
-      int ret       = -1;
-      char *dir_buf = strdup(dir);
-
-      if (dir_buf)
+      size_t len = strlen(dir);
+      int ret;
+      if (len && dir[len - 1] == '/')
       {
-         size_t _len = strlen(dir_buf);
-
-         if (_len > 0)
-            if (dir_buf[_len - 1] == '/')
-               dir_buf[_len - 1] = '\0';
-
-         ret = mkdir(dir_buf, 0750);
-
-         free(dir_buf);
+         char local[256];
+         char *path = len <= sizeof(local) ? local : (char*)malloc(len);
+         if (!path)
+            return -1;
+         memcpy(path, dir, len - 1);
+         path[len - 1] = '\0';
+         ret = mkdir(path, 0750);
+         if (path != local)
+            free(path);
       }
+      else
+         ret = mkdir(dir, 0750);
 #else
       int ret = mkdir(dir, 0750);
 #endif
@@ -6342,7 +6322,7 @@ int retro_vfs_rmdir_impl(const char *dir)
       else
       {
          wchar_t path_buf[VFS_WIDE_STACK];
-         wchar_t *dir_w = vfs_wide(dir, path_buf, VFS_WIDE_STACK);
+         wchar_t *dir_w = utf8_to_utf16_string_buf_or_alloc(dir, path_buf, VFS_WIDE_STACK);
          if (dir_w)
          {
             ret = _wrmdir(dir_w);
@@ -6354,7 +6334,7 @@ int retro_vfs_rmdir_impl(const char *dir)
 #else
       int ret        = -1;
       wchar_t path_buf[VFS_WIDE_STACK];
-      wchar_t *dir_w = vfs_wide(dir, path_buf, VFS_WIDE_STACK);
+      wchar_t *dir_w = utf8_to_utf16_string_buf_or_alloc(dir, path_buf, VFS_WIDE_STACK);
 
       if (dir_w)
       {
@@ -6540,7 +6520,7 @@ int retro_vfs_set_readonly_impl(const char *path, int readonly)
 #if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
       {
          wchar_t path_buf[VFS_WIDE_STACK];
-         wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
+         wchar_t *path_wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK);
          if (!path_wide)
             return -1;
          attrs = GetFileAttributesW(path_wide);
@@ -6627,7 +6607,7 @@ int retro_vfs_set_mtime_impl(const char *path, int64_t mtime)
 #if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
       {
          wchar_t path_buf[VFS_WIDE_STACK];
-         wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
+         wchar_t *path_wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK);
          if (!path_wide)
             return -1;
          h = CreateFileW(path_wide, FILE_WRITE_ATTRIBUTES,
@@ -7396,17 +7376,14 @@ int retro_vfs_copy_close_impl(struct retro_vfs_copy_handle *h)
 static HANDLE vfs_find_first_wide(libretro_vfs_implementation_dir *rdir,
       const char *path, WIN32_FIND_DATAW *entry)
 {
-   wchar_t *pattern = rdir->scratch.pattern;
+   wchar_t *pattern = utf8_to_utf16_string_buf_or_alloc(path,
+         rdir->scratch.pattern, sizeof(rdir->scratch.pattern) / sizeof(*pattern));
    HANDLE result;
-   if (MultiByteToWideChar(CP_UTF8, 0, path, -1, pattern,
-            sizeof(rdir->scratch.pattern) / sizeof(*pattern)))
-      return FindFirstFileW(pattern, entry);
-
-   /* Preserve long paths and the converter's codepage fallback. */
-   if (!(pattern = utf8_to_utf16_string_alloc(path)))
+   if (!pattern)
       return INVALID_HANDLE_VALUE;
    result = FindFirstFileW(pattern, entry);
-   free(pattern);
+   if (pattern != rdir->scratch.pattern)
+      free(pattern);
    return result;
 }
 #endif
@@ -8052,7 +8029,7 @@ bool retro_vfs_path_is_link_impl(const char *path)
       {
          WIN32_FIND_DATAW fd;
          wchar_t path_buf[VFS_WIDE_STACK];
-         wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
+         wchar_t *path_wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK);
          if (path_wide)
          {
             if ((h = FindFirstFileW(path_wide, &fd)) != INVALID_HANDLE_VALUE)
@@ -8078,7 +8055,7 @@ bool retro_vfs_path_is_link_impl(const char *path)
       {
          WIN32_FIND_DATAW fd;
          wchar_t path_buf[VFS_WIDE_STACK];
-         wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
+         wchar_t *path_wide = utf8_to_utf16_string_buf_or_alloc(path, path_buf, VFS_WIDE_STACK);
          if (path_wide)
          {
             if ((h = FindFirstFileW(path_wide, &fd)) != INVALID_HANDLE_VALUE)
