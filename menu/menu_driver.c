@@ -15364,13 +15364,8 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
              * dispatches each driver's list_free hook, and those reach
              * gfx_animation_kill_by_tag() -- directly in
              * xmb_list_clear(), and again through gfx_thumbnail_reset()
-             * when a node owns an icon.  Freeing the animation state
-             * first left those calls reading a list that had already
-             * gone; they did no damage only because RBUF_FREE() leaves
-             * the pointer NULL and RBUF_LEN() reads NULL as zero, so
-             * the scan found nothing to kill.  That is the tween
-             * surviving by accident rather than by having been
-             * cancelled.  The same ordering puts gfx_display_free()
+             * when a node owns an icon.  The hooks must finish cancelling
+             * their tweens before the animation state is released.  The same ordering puts gfx_display_free()
              * after the texture unloads those hooks perform. */
             gfx_animation_deinit();
             gfx_display_free();

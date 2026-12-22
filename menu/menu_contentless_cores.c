@@ -17,7 +17,8 @@
 #include <stddef.h>
 #include <compat/strcasestr.h>
 #include <compat/strl.h>
-#include <array/rhmap.h>
+#include <stdlib.h>
+#include <string.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
 
@@ -30,20 +31,99 @@
 
 #define CONTENTLESS_CORE_ICON_DEFAULT "default.png"
 
-typedef struct
+struct contentless_record
 {
-   gfx_surface_t **system;
-   gfx_surface_t *fallback;
-} contentless_core_icons_t;
+   const char *id;
+   union
+   {
+      contentless_core_info_entry_t info;
+      gfx_surface_t *icon;
+   } data;
+};
+
+struct contentless_table
+{
+   struct contentless_record *rows;
+   size_t count;
+};
 
 typedef struct
 {
-   contentless_core_info_entry_t **info_entries;
-   contentless_core_icons_t *icons;
+   struct contentless_table info_entries;
+   struct contentless_table icons;
+   gfx_surface_t *fallback;
    bool icons_enabled;
 } contentless_cores_state_t;
 
 static contentless_cores_state_t *contentless_cores_state = NULL;
+
+static int contentless_compare_id(const void *a, const void *b)
+{
+   return strcmp(((const struct contentless_record*)a)->id,
+         ((const struct contentless_record*)b)->id);
+}
+
+/* Core info can be reloaded independently. Keep the keys in the same
+ * allocation as the records, in each table's own lifetime. */
+static bool contentless_table_init(struct contentless_table *table,
+      core_info_list_t *list)
+{
+   size_t i, n = 0, bytes = 0;
+   char *text;
+   if (!list)
+      return false;
+   for (i = 0; i < list->count; i++)
+   {
+      core_info_t *core = core_info_get(list, i);
+      if (core && (core->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME) && core->core_file_id.str)
+      {
+         size_t len = strlen(core->core_file_id.str) + 1;
+         if (len > SIZE_MAX - bytes)
+            return false;
+         bytes += len;
+         n++;
+      }
+   }
+   if (!n || n > (SIZE_MAX - bytes) / sizeof(*table->rows))
+      return false;
+   table->rows = (struct contentless_record*)calloc(1, n * sizeof(*table->rows) + bytes);
+   if (!table->rows)
+      return false;
+   text = (char*)(table->rows + n);
+   for (i = 0; i < list->count; i++)
+   {
+      core_info_t *core = core_info_get(list, i);
+      if (core && (core->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME) && core->core_file_id.str)
+      {
+         size_t len = strlen(core->core_file_id.str) + 1;
+         table->rows[table->count++].id = text;
+         memcpy(text, core->core_file_id.str, len);
+         text += len;
+      }
+   }
+   qsort(table->rows, n, sizeof(*table->rows), contentless_compare_id);
+   return true;
+}
+
+static struct contentless_record *contentless_lookup(struct contentless_table *table,
+      const char *id)
+{
+   size_t lo = 0, hi = table->count;
+   if (!id)
+      return NULL;
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      int cmp = strcmp(id, table->rows[mid].id);
+      if (!cmp)
+         return &table->rows[mid];
+      if (cmp < 0)
+         hi = mid;
+      else
+         lo = mid + 1;
+   }
+   return NULL;
+}
 
 static void contentless_cores_free_runtime_info(
       contentless_core_runtime_info_t *runtime_info)
@@ -69,31 +149,16 @@ static void contentless_cores_free_runtime_info(
 static void contentless_cores_free_info_entries(
       contentless_cores_state_t *state)
 {
-   size_t i, cap;
-
-   if (!state || !state->info_entries)
-      return;
-
-   for (i = 0, cap = RHMAP_CAP(state->info_entries); i != cap; i++)
+   size_t i;
+   for (i = 0; i < state->info_entries.count; i++)
    {
-      if (RHMAP_KEY(state->info_entries, i))
-      {
-         contentless_core_info_entry_t *entry = state->info_entries[i];
-
-         if (!entry)
-            continue;
-
-         if (entry->licenses_str)
-            free(entry->licenses_str);
-         entry->licenses_str = NULL;
-
-         contentless_cores_free_runtime_info(&entry->runtime);
-
-         free(entry);
-      }
+      contentless_core_info_entry_t *entry = &state->info_entries.rows[i].data.info;
+      free(entry->licenses_str);
+      contentless_cores_free_runtime_info(&entry->runtime);
    }
-
-   RHMAP_FREE(state->info_entries);
+   free(state->info_entries.rows);
+   state->info_entries.rows = NULL;
+   state->info_entries.count = 0;
 }
 
 static void contentless_cores_init_info_entries(
@@ -111,7 +176,7 @@ static void contentless_cores_init_info_entries(
    /* Create an entry for each contentless core */
    core_info_get_list(&core_info_list);
 
-   if (!core_info_list)
+   if (!contentless_table_init(&state->info_entries, core_info_list))
       return;
 
    for (i = 0; i < core_info_list->count; i++)
@@ -122,18 +187,14 @@ static void contentless_cores_init_info_entries(
           && (core_info->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME))
       {
          char licenses_str[MENU_LABEL_MAX_LENGTH];
-         contentless_core_info_entry_t *entry =
-               (contentless_core_info_entry_t*)malloc(sizeof(*entry));
+         struct contentless_record *row = contentless_lookup(&state->info_entries,
+               core_info->core_file_id.str);
+         contentless_core_info_entry_t *entry;
          size_t _len;
-
-         /* NULL-check entry: the field writes below (licenses_str
-          * strdup, runtime.* init, hashmap insert) NULL-deref on
-          * OOM.  Void-returning function, void caller; skip this
-          * core's info entry and continue the enumeration loop -
-          * the core just won't appear in the contentless-cores
-          * list until next scan. */
-         if (!entry)
+         if (!row)
             continue;
+         entry = &row->data.info;
+         free(entry->licenses_str);
 
          _len                 = strlcpy(licenses_str,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES),
@@ -160,9 +221,6 @@ static void contentless_cores_init_info_entries(
          entry->runtime.runtime_str     = NULL;
          entry->runtime.last_played_str = NULL;
          entry->runtime.status          = CONTENTLESS_CORE_RUNTIME_UNKNOWN;
-
-         /* Add entry to hash map */
-         RHMAP_SET_STR(state->info_entries, core_info->core_file_id.str, entry);
       }
    }
 }
@@ -170,18 +228,18 @@ static void contentless_cores_init_info_entries(
 void menu_contentless_cores_set_runtime(const char *core_id,
       const contentless_core_runtime_info_t *runtime_info)
 {
-   contentless_core_info_entry_t *info_entry = NULL;
+   struct contentless_record *row;
+   contentless_core_info_entry_t *info_entry;
 
    if (   !contentless_cores_state
-       || !contentless_cores_state->info_entries
        || !runtime_info
        || (!core_id || !*core_id))
       return;
 
-   info_entry = RHMAP_GET_STR(contentless_cores_state->info_entries, core_id);
-
-   if (!info_entry)
+   row = contentless_lookup(&contentless_cores_state->info_entries, core_id);
+   if (!row)
       return;
+   info_entry = &row->data.info;
 
    if (runtime_info->runtime_str && *runtime_info->runtime_str)
    {
@@ -205,56 +263,35 @@ void menu_contentless_cores_set_runtime(const char *core_id,
 void menu_contentless_cores_get_info(const char *core_id,
       const contentless_core_info_entry_t **info)
 {
+   struct contentless_record *row;
    if (!info)
       return;
-
-   if (   !contentless_cores_state
-       || !contentless_cores_state->info_entries
-       || (!core_id || !*core_id))
-      *info = NULL;
-
-   *info = RHMAP_GET_STR(contentless_cores_state->info_entries, core_id);
+   row = contentless_cores_state ? contentless_lookup(
+         &contentless_cores_state->info_entries, core_id) : NULL;
+   *info = row ? &row->data.info : NULL;
 }
 
 void menu_contentless_cores_flush_runtime(void)
 {
-   size_t i, cap;
+   size_t i;
    contentless_cores_state_t *state = contentless_cores_state;
-
-   if (!state || !state->info_entries)
-      return;
-
-   for (i = 0, cap = RHMAP_CAP(state->info_entries); i != cap; i++)
-   {
-      if (RHMAP_KEY(state->info_entries, i))
-      {
-         contentless_core_info_entry_t *entry = state->info_entries[i];
-
-         if (!entry)
-            continue;
-
-         contentless_cores_free_runtime_info(&entry->runtime);
-      }
-   }
+   if (state)
+      for (i = 0; i < state->info_entries.count; i++)
+         contentless_cores_free_runtime_info(&state->info_entries.rows[i].data.info.runtime);
 }
 
 static void contentless_cores_unload_icons(contentless_cores_state_t *state)
 {
-   size_t i, cap;
-
-   if (!state || !state->icons)
+   size_t i;
+   if (!state)
       return;
-
-   gfx_surface_free(state->icons->fallback);
-   state->icons->fallback = NULL;
-
-   for (i = 0, cap = RHMAP_CAP(state->icons->system); i != cap; i++)
-      if (RHMAP_KEY(state->icons->system, i))
-         gfx_surface_free(state->icons->system[i]);
-
-   RHMAP_FREE(state->icons->system);
-   free(state->icons);
-   state->icons = NULL;
+   gfx_surface_free(state->fallback);
+   state->fallback = NULL;
+   for (i = 0; i < state->icons.count; i++)
+      gfx_surface_free(state->icons.rows[i].data.icon);
+   free(state->icons.rows);
+   state->icons.rows = NULL;
+   state->icons.count = 0;
 }
 
 static void contentless_cores_load_icons(contentless_cores_state_t *state)
@@ -274,10 +311,6 @@ static void contentless_cores_load_icons(contentless_cores_state_t *state)
    if (!state->icons_enabled)
       return;
 
-   /* Create new icon container */
-   state->icons = (contentless_core_icons_t*)calloc(
-         1, sizeof(*state->icons));
-
    /* Get icon directory */
    fill_pathname_application_special(icon_directory,
          sizeof(icon_directory),
@@ -292,16 +325,16 @@ static void contentless_cores_load_icons(contentless_cores_state_t *state)
 
    if (path_is_valid(icon_path))
    {
-      state->icons->fallback = gfx_surface_new_still(
+      state->fallback = gfx_surface_new_still(
             gfx_display_texture_filter());
-      gfx_surface_submit_path(state->icons->fallback, icon_path,
+      gfx_surface_submit_path(state->fallback, icon_path,
             rgba_supported);
    }
 
    /* Get icons for all contentless cores */
    core_info_get_list(&core_info_list);
 
-   if (!core_info_list)
+   if (!contentless_table_init(&state->icons, core_info_list))
       return;
 
    for (i = 0; i < core_info_list->count; i++)
@@ -336,13 +369,18 @@ static void contentless_cores_load_icons(contentless_cores_state_t *state)
             continue;
 
          {
-            gfx_surface_t *icon = gfx_surface_new_still(
+            struct contentless_record *row = contentless_lookup(&state->icons,
+                  core_info->core_file_id.str);
+            gfx_surface_t *icon;
+            if (!row)
+               continue;
+            icon = gfx_surface_new_still(
                   gfx_display_texture_filter());
             if (!icon)
                continue;
 
-            RHMAP_SET_STR(state->icons->system,
-                  core_info->core_file_id.str, icon);
+            gfx_surface_free(row->data.icon);
+            row->data.icon = icon;
             gfx_surface_submit_path(icon, icon_path, rgba_supported);
          }
       }
@@ -352,15 +390,15 @@ static void contentless_cores_load_icons(contentless_cores_state_t *state)
 uintptr_t menu_contentless_cores_get_entry_icon(const char *core_id)
 {
    contentless_cores_state_t *state = contentless_cores_state;
-   gfx_surface_t *icon              = NULL;
+   struct contentless_record *row;
    if (   !state
        || !state->icons_enabled
-       || !state->icons
        || (!core_id || !*core_id))
       return 0;
-   if ((icon = RHMAP_GET_STR(state->icons->system, core_id)))
-      return GFX_SURFACE_HANDLE(icon);
-   return GFX_SURFACE_HANDLE(state->icons->fallback);
+   row = contentless_lookup(&state->icons, core_id);
+   if (row && row->data.icon)
+      return GFX_SURFACE_HANDLE(row->data.icon);
+   return GFX_SURFACE_HANDLE(state->fallback);
 }
 
 void menu_contentless_cores_context_init(void)
@@ -453,6 +491,9 @@ unsigned menu_displaylist_contentless_cores(menu_rows_t *list,
    {
       contentless_cores_state = (contentless_cores_state_t*)calloc(1,
             sizeof(*contentless_cores_state));
+
+      if (!contentless_cores_state)
+         return count;
 
       /* Disable icons when using menu drivers without
        * icon support */

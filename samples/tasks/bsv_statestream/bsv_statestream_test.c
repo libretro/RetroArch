@@ -80,7 +80,6 @@
 #include "../../../input/bsv/uint32s_index.h"
 #include "../../../libretro-db/rmsgpack.h"
 #include <encodings/rzstd.h>
-#include <array/rbuf.h>
 
 /* Production values from input/bsv/bsvmovie.c. */
 #define BSV_IFRAME_START_TOKEN          0x00
@@ -882,14 +881,14 @@ static void lane_slots(void)
                && !memcmp(got, obj, sizes[s] * sizeof(uint32_t));
          }
          if (!round)
-            slabs = RBUF_LEN(idx->slabs);
+            slabs = idx->slabs_size.count;
          uint32s_index_remove_after(idx, 0);
       }
       memset(obj, 0, sizeof(obj));
       CHECK(intact, "slots %u: an object lost its contents", s);
-      CHECK(slabs > 1 && RBUF_LEN(idx->slabs) == slabs,
+      CHECK(slabs > 1 && idx->slabs_size.count == slabs,
             "slots %u: %u slabs after the first round, %u after the last",
-            s, (unsigned)slabs, (unsigned)RBUF_LEN(idx->slabs));
+            s, (unsigned)slabs, (unsigned)idx->slabs_size.count);
       CHECK(uint32s_index_count(idx) == 1 && uint32s_index_get(idx, 0)
             && !memcmp(uint32s_index_get(idx, 0), obj,
                sizes[s] * sizeof(uint32_t)), "slots %u: the zero object", s);

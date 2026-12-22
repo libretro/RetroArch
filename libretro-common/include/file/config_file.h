@@ -104,10 +104,23 @@ struct config_file_owned_buf
 
 struct config_file_entry_pool;
 
+struct config_index_slot
+{
+   struct config_entry_list *entry;
+   uint32_t hash;
+};
+
+struct config_index
+{
+   size_t count;
+   size_t capacity;
+   struct config_index_slot buckets[1];
+};
+
 struct config_file
 {
    char *path;
-   struct config_entry_list **entries_map;
+   struct config_index *entries_map;
    /* Chain of adopted text buffers entries borrow from (see
     * CONF_ENTRY_FLG_*); released at deinitialize, spliced to the
     * parent on include/append pilfering. */

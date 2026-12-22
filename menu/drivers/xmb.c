@@ -32,7 +32,7 @@
 #include <streams/file_stream.h>
 #include <encodings/utf.h>
 #include <features/features_cpu.h>
-#include <array/rhmap.h>
+#include "../menu_playlist_index.h"
 #include <math.h>
 #include <retro_math.h>
 
@@ -497,7 +497,7 @@ typedef struct xmb_handle
    int submenu_from_depth;
    menu_rows_t horizontal_list;   /* ptr alignment */
    /* Maps console tabs to playlist database names */
-   xmb_node_t **playlist_db_node_map;
+   struct menu_playlist_index playlist_node_index;
 
    xmb_node_t main_menu_node;
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
@@ -3944,7 +3944,8 @@ static void xmb_set_title(xmb_handle_t *xmb)
 
             if (     pl_entry
                   && (pl_entry->db_name && *pl_entry->db_name)
-                  && (db_node = RHMAP_GET_STR(xmb->playlist_db_node_map, pl_entry->db_name)))
+                  && (db_node = (xmb_node_t*)menu_playlist_index_get(&xmb->playlist_node_index,
+                        &xmb->horizontal_list, pl_entry->db_name)))
             {
                /* Sidebar / content icons load asynchronously via
                 * xmb_context_reset_horizontal_list(). A context reset
@@ -4923,7 +4924,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
 
    xmb->x                          = xmb->icon_size * (xmb->use_ps3_layout ? 1.1f : 0.7f) * -(depth * 2 - 2);
 
-   RHMAP_FREE(xmb->playlist_db_node_map);
+   menu_playlist_index_begin(&xmb->playlist_node_index, list_size);
 
    for (i = 0; i < list_size; i++)
    {
@@ -4949,7 +4950,7 @@ static void xmb_context_reset_horizontal_list(xmb_handle_t *xmb)
             need_mono = false;
          }
 
-         RHMAP_SET_STR(xmb->playlist_db_node_map, path, node);
+         menu_playlist_index_add(&xmb->playlist_node_index, &xmb->horizontal_list, i);
 
          fill_pathname(sysname, path_basename(path), "", sizeof(sysname));
          filename_len = fill_pathname_join_delim(filename, sysname,
@@ -4981,12 +4982,8 @@ static void xmb_refresh_horizontal_list(xmb_handle_t *xmb)
 
    xmb_context_destroy_horizontal_list(xmb);
 
-   /* Free the db_node_map BEFORE the nodes it borrows from.
-    * The map's values are non-owning pointers into the
-    * horizontal_list's userdata slots, so once those slots are
-    * free()d the map's stored pointers are dangling.  Reverse
-    * the order to keep the dangling-pointer window closed. */
-   RHMAP_FREE(xmb->playlist_db_node_map);
+   /* Invalidate row indices before replacing the horizontal list. */
+   xmb->playlist_node_index.count = 0;
    xmb_free_list_nodes(&xmb->horizontal_list, false);
    menu_rows_deinitialize(&xmb->horizontal_list);
 
@@ -5766,7 +5763,8 @@ static uintptr_t xmb_database_icon(xmb_handle_t *xmb, const char *db_name,
       unsigned mode, uintptr_t fallback)
 {
    xmb_node_t *node = !string_is_empty(db_name)
-         ? RHMAP_GET_STR(xmb->playlist_db_node_map, db_name) : NULL;
+         ? (xmb_node_t*)menu_playlist_index_get(&xmb->playlist_node_index,
+                        &xmb->horizontal_list, db_name) : NULL;
    if (node)
    {
       if (mode == PLAYLIST_SHOW_HISTORY_ICONS_MAIN)
@@ -6477,7 +6475,8 @@ static uintptr_t xmb_icon_get_id(xmb_handle_t *xmb,
 
                   if (      pl_entry
                         && (pl_entry->db_name && *pl_entry->db_name)
-                        && (db_node = RHMAP_GET_STR(xmb->playlist_db_node_map, pl_entry->db_name)))
+                        && (db_node = (xmb_node_t*)menu_playlist_index_get(&xmb->playlist_node_index,
+                        &xmb->horizontal_list, pl_entry->db_name)))
                   {
                      switch (type)
                      {
@@ -13493,10 +13492,7 @@ static void *xmb_init(void **userdata, bool video_is_threaded)
 error:
    free(menu);
 
-   /* See comment in xmb_refresh_horizontal_list: the map's
-    * values are non-owning pointers into the horizontal_list,
-    * so it must be freed before the nodes are. */
-   RHMAP_FREE(xmb->playlist_db_node_map);
+   menu_playlist_index_free(&xmb->playlist_node_index);
    xmb_free_list_nodes(&xmb->horizontal_list, false);
    menu_rows_deinitialize(&xmb->horizontal_list);
    return NULL;
@@ -13551,9 +13547,7 @@ static void xmb_free(void *data)
       xmb_free_textures(xmb);
       xmb_context_bg_destroy(xmb);
 
-      /* See comment in xmb_refresh_horizontal_list: free the
-       * db_node_map before the nodes its values point into. */
-      RHMAP_FREE(xmb->playlist_db_node_map);
+      menu_playlist_index_free(&xmb->playlist_node_index);
       xmb_free_list_nodes(&xmb->horizontal_list, false);
       menu_rows_deinitialize(&xmb->horizontal_list);
 

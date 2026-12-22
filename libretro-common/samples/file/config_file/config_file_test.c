@@ -428,8 +428,8 @@ static void test_config_duplicate_at_capacity(void)
    config_file_t *cfg = config_file_new_from_string(text, NULL);
    struct config_entry_list *entry;
    /* The initial 16 slots hold eight keys without growing. */
-   if (!cfg || RHMAP_CAP(cfg->entries_map) != 16
-         || RHMAP_LEN(cfg->entries_map) != 8
+   if (!cfg || cfg->entries_map->capacity != 16
+         || cfg->entries_map->count != 8
          || !(entry = config_get_entry(cfg, "a"))
          || strcmp(entry->value, "first")
          || !cfg->tail || strcmp(cfg->tail->value, "duplicate"))
@@ -448,7 +448,7 @@ static void test_config_lookup_collision(void)
       "option_77876 = duplicate\n";
    config_file_t *cfg = config_file_new_from_string(text, NULL);
    struct config_entry_list *entry;
-   if (!cfg || RHMAP_LEN(cfg->entries_map) != 2
+   if (!cfg || cfg->entries_map->count != 2
          || !(entry = config_get_entry(cfg, first))
          || strcmp(entry->value, "first")
          || !(entry = config_get_entry(cfg, second))
@@ -1572,7 +1572,7 @@ static void test_config_merge_maps(void)
 {
    config_file_t *dst = cfg_from("shared = parent\nlocal = kept\n");
    config_file_t *src = cfg_from("shared = donor\na = one\nb = two\n");
-   struct config_entry_list **map;
+   struct config_index *map;
    struct config_entry_list *entry;
    unsigned i;
    char key[16];
@@ -1596,7 +1596,7 @@ static void test_config_merge_maps(void)
    if (!dst || !src)
       abort();
    map = dst->entries_map;
-   for (i = 0; i < RHMAP_CAP(map) / 2; i++)
+   for (i = 0; i < map->capacity / 2; i++)
    {
       sprintf(key, "key_%u", i);
       config_set_string(dst, key, "old");
@@ -1622,20 +1622,20 @@ static void test_config_merge_maps(void)
       if (i)
          config_set_string(dst, "local", "kept");
       map = src->entries_map;
-      cap = RHMAP_CAP(map);
+      cap = map->capacity;
       for (j = 0; j < cap / 2; j++)
       {
          sprintf(key, "key_%u", j);
          config_set_string(src, key, "new");
       }
       if (!config_file_append_conf(dst, src)
-            || RHMAP_LEN(dst->entries_map) != cap / 2 + i
+            || dst->entries_map->count != cap / 2 + i
             || !(entry = config_get_entry(dst, "key_0"))
             || strcmp(entry->value, "new"))
          abort();
       if (!i && dst->entries_map != map)
          abort();
-      if (i && (RHMAP_CAP(dst->entries_map) <= cap
+      if (i && (dst->entries_map->capacity <= cap
                || !(entry = config_get_entry(dst, "local"))
                || strcmp(entry->value, "kept")))
          abort();
@@ -2930,7 +2930,7 @@ static void test_stream_small_batches(void)
    if (!config_file_stream_push(stream, text, sizeof(text)))
       abort();
    cfg = config_file_stream_finish(stream);
-   if (!cfg || RHMAP_LEN(cfg->entries_map) != 3
+   if (!cfg || cfg->entries_map->count != 3
          || !(entry = config_get_entry(cfg, "b"))
          || strcmp(entry->value, "2")
          || !(entry = config_get_entry(cfg, "third"))
@@ -3010,7 +3010,7 @@ static void test_stream_entry_scratch(void)
          abort();
    }
    cfg = config_file_stream_finish(stream);
-   if (!cfg || RHMAP_LEN(cfg->entries_map) != 17
+   if (!cfg || cfg->entries_map->count != 17
          || !(entry = config_get_entry(cfg, "q"))
          || strcmp(entry->value, "x"))
       abort();
@@ -3065,8 +3065,8 @@ static void test_stream_repeated_batch(void)
    if (!config_file_stream_push(stream, text, len))
       abort();
    cfg = config_file_stream_finish(stream);
-   if (!cfg || RHMAP_LEN(cfg->entries_map) != 48
-         || RHMAP_CAP(cfg->entries_map) != 128
+   if (!cfg || cfg->entries_map->count != 48
+         || cfg->entries_map->capacity != 128
          || !(entry = config_get_entry(cfg, "controller_key_000"))
          || strcmp(entry->value, "value_000"))
       abort();
@@ -3091,7 +3091,7 @@ static void test_stream_string_reservation(void)
    memset(text, 0, sizeof(text));
    cfg = config_file_stream_finish(stream);
    if (!cfg || !cfg->owned_bufs || cfg->owned_bufs->next
-         || RHMAP_LEN(cfg->entries_map) != 64)
+         || cfg->entries_map->count != 64)
       abort();
    taken = config_take_string(cfg, "setting_063");
    config_file_free(cfg);
@@ -3349,10 +3349,10 @@ static void test_config_file_annotated_hint(void)
       cfg = config_file_new_take_string(text, len, NULL);
       /* A regular sample should fit in one modest block. When
        * comments stop early the pool and map must grow normally. */
-      if (!cfg || !cfg->entry_pool || RHMAP_LEN(cfg->entries_map) != 128
+      if (!cfg || !cfg->entry_pool || cfg->entries_map->count != 128
             || !config_get_entry(cfg, "k127")
             || (!pass && (cfg->entry_pool->next || cfg->entry_pool->cap > 192
-                  || RHMAP_CAP(cfg->entries_map) > 512)))
+                  || cfg->entries_map->capacity > 512)))
          abort();
       config_file_free(cfg);
    }
@@ -3385,8 +3385,8 @@ static void test_config_file_dense_suffix(void)
       cfg = config_file_new_take_string(text, pass ? len * 2 : len, NULL);
       if (!cfg || !cfg->entry_pool
             || (cfg->entry_pool->next && cfg->entry_pool->next->next)
-            || RHMAP_CAP(cfg->entries_map) > 2048
-            || RHMAP_LEN(cfg->entries_map) != 1024
+            || cfg->entries_map->capacity > 2048
+            || cfg->entries_map->count != 1024
             || !config_get_entry(cfg, "k1023"))
          abort();
       config_file_free(cfg);
@@ -3423,7 +3423,7 @@ static void test_config_file_sparse_hint(void)
    text[1024] = '\0';
    cfg = config_file_new_take_string(text, 1024, NULL);
    if (!cfg || !cfg->entry_pool || cfg->entry_pool->cap > 16
-         || RHMAP_CAP(cfg->entries_map) > 32
+         || cfg->entries_map->capacity > 32
          || !(entry = config_get_entry(cfg, "key"))
          || entry->value != text + 6 || strlen(entry->value) != 1018)
       abort();
@@ -3486,8 +3486,8 @@ static void test_config_copied_suffix(void)
       else
          cfg = config_file_new_from_string(text, NULL);
       memset(text, 0, sizeof(text));
-      if (!cfg || RHMAP_LEN(cfg->entries_map) != (repeated ? 32 : 256)
-            || RHMAP_CAP(cfg->entries_map) > (repeated ? 64 : 512)
+      if (!cfg || cfg->entries_map->count != (repeated ? 32 : 256)
+            || cfg->entries_map->capacity > (repeated ? 64 : 512)
             || !cfg->tail || strcmp(cfg->tail->value, "value_255"))
          abort();
       taken = config_take_string(cfg, repeated ? "setting_000" : "setting_255");

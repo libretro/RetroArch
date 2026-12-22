@@ -144,8 +144,6 @@
 #include "../../../input/bsv/bsvmovie.h"
 #ifdef HAVE_STATESTREAM
 #include "../../../input/bsv/uint32s_index.h"
-#include <array/rbuf.h>
-#include <array/rhmap.h>
 #endif
 
 /* The checkpoint lane asks for more memory than exists and expects
@@ -934,8 +932,8 @@ static void lane_index_gc(void)
       obj = (uint32_t)frame;
       uint32s_index_insert(idx, &obj, frame);
       uint32s_index_commit(idx);
-      if (idx->objects[1] == NULL
-            && RBUF_LEN(idx->additions) == RBUF_CAP(idx->additions))
+      if (idx->objects[1].data == NULL
+            && idx->additions_size.count == idx->additions_size.capacity)
          break;
    }
    CHECK(frame < 1000, "additions log never filled with block 1 collected");
@@ -959,7 +957,7 @@ static void lane_index_interval1(void)
       obj = (uint32_t)frame;
       uint32s_index_insert(idx, &obj, frame);
       uint32s_index_commit(idx);
-      if (RBUF_LEN(idx->additions) == RBUF_CAP(idx->additions))
+      if (idx->additions_size.count == idx->additions_size.capacity)
          break;
    }
    CHECK(uint32s_index_get(idx, 1) != NULL, "interval 1 collected block 1");
@@ -1161,16 +1159,12 @@ static void lane_decode_fail_invalid(void)
    lane_done("decode_fail_invalid", NULL);
 }
 
-/* Collecting an object whose hash its map no longer names (a hashes[]
- * entry out of step with the map, here the hash of an object whose key
- * was deleted): the lookup must not add the key back.  A deleted key's
- * slot keeps its old bucket, naming the other object, so a re-added key
- * would come back with a bucket the collection cannot empty. */
+/* Collecting an already unlinked object must not recreate its chain link. */
 static void lane_index_hash_missing(void)
 {
    uint32s_index_t *idx = uint32s_index_new(1, 2, 2);
    uint32_t obj;
-   uint32_t stale;
+   uint32_t *link;
    size_t keys;
 
    reset_counters();
@@ -1179,17 +1173,19 @@ static void lane_index_hash_missing(void)
    obj = 0x11; uint32s_index_insert(idx, &obj, 1);
    obj = 0x22; uint32s_index_insert(idx, &obj, 2);
    obj = 0x33; uint32s_index_insert(idx, &obj, 3);
-   stale = idx->hashes[1];
-   CHECK(RHMAP_DEL(idx->index, stale), "fixture key was not in the map");
-   idx->hashes[2] = stale;
-   keys = RHMAP_LEN(idx->index);
+   link = &idx->heads[idx->objects[2].hash & (idx->head_count - 1)];
+   while (*link && *link != 3)
+      link = &idx->objects[*link - 1].next;
+   CHECK(*link == 3, "object missing before fixture removal");
+   if (*link)
+   {
+      *link = idx->objects[2].next;
+      idx->live--;
+   }
+   keys = idx->live;
    uint32s_index_commit(idx);
-   CHECK(idx->objects[2] == NULL, "object 2 was not collected");
-   CHECK(!RHMAP_HAS(idx->index, stale),
-         "collecting it added its missing hash back to the map");
-   CHECK(RHMAP_LEN(idx->index) == keys,
-         "collecting it changed the map from %u keys to %u",
-         (unsigned)keys, (unsigned)RHMAP_LEN(idx->index));
+   CHECK(idx->objects[2].data == NULL, "object 2 was not collected");
+   CHECK(idx->live == keys, "collecting an unlinked object changed the index size");
    uint32s_index_free(idx);
    lane_done("index_hash_missing", NULL);
 }

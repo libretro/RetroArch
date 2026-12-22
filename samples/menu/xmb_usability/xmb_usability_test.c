@@ -1261,6 +1261,8 @@ static void xmb_test_sparkle_mesh(void)
 static void xmb_test_context_icons(xmb_handle_t *xmb)
 {
    static gfx_surface_t file_surface, disc_surface, console_surface;
+   struct menu_row row = {0};
+   menu_rows_t saved_rows = xmb->horizontal_list;
    xmb_node_t db_node;
    video_frame_info_t video;
    xmb_context_row_t disc, file;
@@ -1275,7 +1277,12 @@ static void xmb_test_context_icons(xmb_handle_t *xmb)
    xmb->textures.list[XMB_TEXTURE_FILE] = &file_surface;
    db_node.content_icon = &disc_surface;
    db_node.icon = &console_surface;
-   RHMAP_SET_STR(xmb->playlist_db_node_map, "Sega - Dreamcast.lpl", &db_node);
+   row.path = "Sega - Dreamcast.lpl";
+   row.userdata = &db_node;
+   xmb->horizontal_list.list = &row;
+   xmb->horizontal_list.size = 1;
+   menu_playlist_index_begin(&xmb->playlist_node_index, 1);
+   menu_playlist_index_add(&xmb->playlist_node_index, &xmb->horizontal_list, 0);
    disc.type = file.type = FILE_TYPE_RPL_ENTRY;
    disc.enum_idx = file.enum_idx = MSG_UNKNOWN;
    disc.db_name = "Sega - Dreamcast.lpl";
@@ -1296,7 +1303,8 @@ static void xmb_test_context_icons(xmb_handle_t *xmb)
    disc_surface.handle = 104;
    CHECK(xmb_context_row_icon(xmb, &video, &disc, true) == 104,
          "Favorites resolve the current surface after graphics recreation");
-   RHMAP_FREE(xmb->playlist_db_node_map);
+   menu_playlist_index_free(&xmb->playlist_node_index);
+   xmb->horizontal_list = saved_rows;
    CHECK(xmb_context_row_icon(xmb, &video, &disc, true) == 101,
          "retired database nodes are never borrowed by the snapshot");
    xmb->textures.list[XMB_TEXTURE_FILE] = NULL;

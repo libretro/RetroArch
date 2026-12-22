@@ -1819,9 +1819,7 @@ bool replay_set_serialized_data(input_driver_state_t *input_st, void *buf,
    else
    {
       int64_t ident;
-      /* TODO: should factor the next few lines away, magic numbers ahoy */
-      uint32_t *header         = (uint32_t *)(buffer + sizeof(uint32_t));
-      int64_t *ident_spot      = (int64_t *)(header + REPLAY_HEADER_IDENTIFIER_INDEX);
+      uint8_t *header;
       /* @len is the savestate block's size, which the state loader has
        * bounded; the length word and header must fit inside it. */
       if (len < sizeof(uint32_t) + REPLAY_HEADER_LEN_BYTES)
@@ -1830,14 +1828,18 @@ bool replay_set_serialized_data(input_driver_state_t *input_st, void *buf,
          return false;
       }
       /* avoid unaligned 8-byte read */
-      memcpy(&ident, ident_spot, sizeof(int64_t));
+      header = buffer + sizeof(uint32_t);
+      memcpy(&ident, header + REPLAY_HEADER_IDENTIFIER_INDEX * sizeof(uint32_t), sizeof(ident));
       ident = swap_if_big64(ident);
 
       if (ident == handle->identifier) /* is compatible? */
       {
-         int32_t loaded_len    = swap_if_big32(((int32_t *)buffer)[0]);
+         int32_t loaded_len;
          int64_t handle_idx;
          bool same_timeline;
+
+         memcpy(&loaded_len, buffer, sizeof(loaded_len));
+         loaded_len = swap_if_big32(loaded_len);
 
          /* loaded_len is the byte length of the entire embedded replay
           * (header + body) as recorded by replay_get_serialized_data.
@@ -1855,7 +1857,7 @@ bool replay_set_serialized_data(input_driver_state_t *input_st, void *buf,
          }
 
          handle_idx            = intfstream_tell(handle->file);
-         same_timeline         = replay_check_same_timeline(handle, (uint8_t *)header, loaded_len);
+         same_timeline         = replay_check_same_timeline(handle, header, loaded_len);
          /* If the state is part of this replay, go back to that state
             and fast forward/rewind the replay.
 
@@ -2025,7 +2027,7 @@ int64_t bsv_movie_write_deduped_state(bsv_movie_t *movie, uint8_t *state,
    size_t superblock_buf_bytes = ((superblock_size * sizeof(uint32_t)) + 63) & ~(size_t)63;
    uint32_t *superblock_buf    = (uint32_t*)bsv_movie_scratch(movie, 2,
          superblock_buf_bytes + block_byte_size);
-   uint8_t *padded_block       = (uint8_t*)superblock_buf + superblock_buf_bytes;
+   uint8_t *padded_block;
    intfstream_t *out_stream    = bsv_movie_mem_stream(movie, 0, output,
          output_capacity, true);
    bool can_compare_saves = movie->last_save_valid && movie->last_save
@@ -2048,6 +2050,7 @@ int64_t bsv_movie_write_deduped_state(bsv_movie_t *movie, uint8_t *state,
    }
    if (!superblock_buf || !out_stream || !movie->superblock_seq)
       goto fail;
+   padded_block = (uint8_t*)superblock_buf + superblock_buf_bytes;
    rmsgpack_write_int(out_stream, BSV_IFRAME_START_TOKEN);
    rmsgpack_write_int(out_stream, movie->frame_counter);
    for (superblock = 0; superblock < superblock_count; superblock++)

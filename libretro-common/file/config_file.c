@@ -36,7 +36,7 @@
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
-#include <array/rhmap.h>
+#include <retro_math.h>
 #include <string/rstrtod.h>
 
 #define MAX_INCLUDE_DEPTH 16
@@ -99,22 +99,7 @@ static INLINE uint32_t config_hash_word(uint32_t h, const char *s)
    return h * 5 + 0xe6546b64u;
 }
 
-/* Internal key hash for the entries map (murmur3-32 over 4-byte
- * words).  rhmap's default rhmap_hash_string is FNV-1a, whose
- * one-multiply-per-byte dependency chain was the largest single
- * cost left in the parse profile after the fused scan; mixing four
- * bytes per step cuts that chain ~4x on typical 10-30 byte keys.
- * The hash is purely module-internal: every insert, lookup and
- * delete on entries_map goes through the _FULL rhmap macros with
- * this value (the three direct RHMAP_*_STR pokes configuration.c
- * used to make were converted to config_get_entry), it is never
- * serialized, and stored hashes travel verbatim through the
- * pilfer/merge paths, so insert- and lookup-side agreement is the
- * only requirement - pinned by the hash-agreement test in
- * samples/file/config_file and by the differential fuzzer.
- * Word loads go through memcpy (alignment-safe) and stay strictly
- * inside [s, s+len), so no over-read at buffer ends; the result is
- * endian-dependent, which is fine for a per-process table. */
+/* In-process hash over bounded, alignment-safe word loads. */
 static uint32_t config_hash_span(const char *s, size_t _len)
 {
    uint32_t k;
@@ -289,18 +274,19 @@ static void config_file_free_owned(config_file_t *conf)
 struct config_parse_scratch
 {
    char *path;
-   struct config_entry_list **map;
+   struct config_index *map;
    struct path_linked_list **reference_link;
    char *window; /* transferable storage for one final stream line */
 };
 
 static void config_file_initialize_with_map(config_file_t *conf,
-      struct config_entry_list **map);
+      struct config_index *map);
 
 static void config_parse_scratch_free(struct config_parse_scratch *scratch)
 {
    free(scratch->path);
-   RHMAP_FREE(scratch->map);
+   free(scratch->map);
+   scratch->map = NULL;
 }
 
 /* Forward declaration */
@@ -724,6 +710,108 @@ static INLINE char *config_file_extract_value(char *line, size_t *len,
    return n ? line : config_file_empty_value;
 }
 
+/* Each index allocation holds its slots and dimensions. Key text belongs
+ * to the indexed entry and survives table growth and include merges. */
+static size_t config_index_slot(const struct config_index *map, uint32_t hash,
+      const char *key)
+{
+   size_t i = hash & (map->capacity - 1);
+   while (map->buckets[i].hash)
+   {
+      if (map->buckets[i].hash == hash &&
+            (!key || !strcmp(map->buckets[i].entry->key, key)))
+         break;
+      i = (i + 1) & (map->capacity - 1);
+   }
+   return i;
+}
+
+static bool config_index_reserve(struct config_index **owner, size_t needed)
+{
+   struct config_index *old = *owner, *map;
+   size_t i, cap = old ? old->capacity : 16;
+   if (old && needed <= (cap - 1) / 2)
+      return true;
+   while ((cap - 1) / 2 <= needed)
+   {
+      if (cap > UINT32_MAX / 2 || cap > SIZE_MAX / sizeof(*map->buckets) / 2)
+         return false;
+      cap *= 2;
+   }
+   if (cap > (SIZE_MAX - sizeof(*map)) / sizeof(*map->buckets))
+      return false;
+   map = (struct config_index*)calloc(1, sizeof(*map) + (cap - 1) * sizeof(*map->buckets));
+   if (!map)
+      return false;
+   map->capacity = cap;
+   if (old)
+   {
+      map->count = old->count;
+      for (i = 0; i < old->capacity; i++)
+         if (old->buckets[i].hash)
+         {
+            size_t pos = old->buckets[i].hash & (cap - 1);
+            while (map->buckets[pos].hash)
+               pos = (pos + 1) & (cap - 1);
+            map->buckets[pos] = old->buckets[i];
+         }
+      free(old);
+   }
+   *owner = map;
+   return true;
+}
+
+/* Return true for a new key. Replacing an existing entry never grows the index. */
+static bool config_index_put(struct config_index **owner, uint32_t hash,
+      struct config_entry_list *entry, bool replace)
+{
+   struct config_index *map = *owner;
+   size_t i;
+   if (!map && !config_index_reserve(owner, 1))
+      return false;
+   map = *owner;
+   i = config_index_slot(map, hash, entry->key);
+   if (map->buckets[i].hash)
+   {
+      if (replace)
+         map->buckets[i].entry = entry;
+      return false;
+   }
+   if (map->count >= map->capacity / 2)
+   {
+      if (config_index_reserve(owner, map->count))
+      {
+         map = *owner;
+         i = config_index_slot(map, hash, entry->key);
+      }
+      else if (map->count + 1 >= map->capacity)
+         return false;
+   }
+   map->buckets[i].hash = hash;
+   map->buckets[i].entry = entry;
+   map->count++;
+   return true;
+}
+
+static void config_index_remove(struct config_index *map, size_t hole)
+{
+   size_t mask = map->capacity - 1;
+   size_t i = (hole + 1) & mask;
+   while (map->buckets[i].hash)
+   {
+      size_t home = map->buckets[i].hash & mask;
+      if (((i - home) & mask) > ((hole - home) & mask))
+      {
+         map->buckets[hole] = map->buckets[i];
+         hole = i;
+      }
+      i = (i + 1) & mask;
+   }
+   map->buckets[hole].hash = 0;
+   map->buckets[hole].entry = NULL;
+   map->count--;
+}
+
 /* Merge the smaller map into the larger one when possible. Keep
  * one empty slot for probe termination even if growth fails. Reverse
  * the overwrite rule on swap to preserve duplicate precedence. */
@@ -731,14 +819,14 @@ static void config_file_merge_map(config_file_t *dst, config_file_t *src,
       bool overwrite)
 {
    size_t i, cap;
-   struct config_entry_list **from = src->entries_map;
-   struct config_entry_list **to   = dst->entries_map;
-   size_t count = RHMAP_LEN(to);
-   size_t incoming = RHMAP_LEN(from);
+   struct config_index *from = src->entries_map;
+   struct config_index *to   = dst->entries_map;
+   size_t count = (to ? to->count : 0);
+   size_t incoming = (from ? from->count : 0);
    if (!incoming)
       return;
-   if (incoming > count && RHMAP_CAP(from) >= RHMAP_CAP(to)
-         && count + incoming < RHMAP_CAP(from))
+   if (incoming > count && (!to || from->capacity >= to->capacity)
+         && count < from->capacity - incoming)
    {
       src->entries_map = to;
       to               = from;
@@ -751,33 +839,9 @@ static void config_file_merge_map(config_file_t *dst, config_file_t *src,
       }
    }
 
-   for (i = 0, cap = RHMAP_CAP(from); i < cap; i++)
-   {
-      uint32_t hash = RHMAP_KEY(from, i);
-      const char *key;
-      if (!hash)
-         continue;
-      key = RHMAP_KEY_STR(from, i);
-      if (key && from[i])
-      {
-         struct config_entry_list **slot;
-         size_t before = RHMAP_LEN(to);
-         /* At the growth threshold, avoid resizing for duplicates. */
-         if (before * 2 > RHMAP_MAX(to))
-         {
-            ptrdiff_t index = RHMAP_IDX_FULL(to, hash, key);
-            if (index >= 0)
-            {
-               if (overwrite)
-                  to[index] = from[i];
-               continue;
-            }
-         }
-         slot = RHMAP_PTR_FULL(to, hash, key);
-         if (overwrite || RHMAP_LEN(to) != before)
-            *slot = from[i];
-      }
-   }
+   for (i = 0, cap = from->capacity; i < cap; i++)
+      if (from->buckets[i].hash)
+         config_index_put(&to, from->buckets[i].hash, from->buckets[i].entry, overwrite);
    dst->entries_map = to;
 }
 
@@ -1145,32 +1209,7 @@ static CONFIG_FILE_NOINLINE size_t config_file_sample_entries(
 static INLINE bool config_file_index_entry(config_file_t *conf,
       struct config_entry_list *entry, uint32_t hash)
 {
-   struct rhmap__hdr *hdr = RHMAP__HDR(conf->entries_map);
-   uint32_t i;
-   /* Probe before growing. A duplicate at half capacity needs no
-    * new slot, even when the remaining input repeats that key. */
-   for (i = hash & hdr->maxlen; hdr->keys[i]; i = (i + 1) & hdr->maxlen)
-      if (hdr->keys[i] == hash && (!hdr->key_strs[i]
-               || !strcmp(hdr->key_strs[i], entry->key)))
-         return false;
-   /* Growth may change the slot. Keep using rhmap for owned keys. */
-   if (hdr->len * 2 > hdr->maxlen || !hdr->borrow_keys)
-   {
-      RHMAP__FIT1(conf->entries_map);
-      hdr = RHMAP__HDR(conf->entries_map);
-      /* Keep a terminating empty slot if growth failed. */
-      if (hdr->len >= hdr->maxlen)
-         return false;
-      i = (uint32_t)rhmap__idx(hdr, hash, entry->key, 1, 0);
-   }
-   else
-   {
-      hdr->keys[i]     = hash;
-      hdr->key_strs[i] = entry->key;
-      hdr->len++;
-   }
-   conf->entries_map[i] = entry;
-   return true;
+   return config_index_put(&conf->entries_map, hash, entry, false);
 }
 
 /**
@@ -1218,7 +1257,7 @@ static int config_file_parse_buffer(config_file_t *conf,
    if (hint >= 32)
       hint = config_file_sample_entries(buf, len);
    if (hint >= 2)
-      RHMAP_FIT(conf->entries_map, hint);
+      config_index_reserve(&conf->entries_map, hint);
 
    /* Small overrides and controller profiles tend to have shorter
     * lines. Round up without increasing the map reservation. */
@@ -1434,9 +1473,13 @@ static void config_file_load_include(config_file_t *conf,
    /* After a merge the child may hold the old parent map. Both
     * borrow keys, so clearing the hashes suffices. Bound retention
     * and the cost of clearing after a large include. */
-   if (!ret && RHMAP_CAP(child.entries_map) <= 64)
+   if (!ret && (child.entries_map ? child.entries_map->capacity : 0) <= 64)
    {
-      RHMAP_CLEAR(child.entries_map);
+      if (child.entries_map)
+      {
+         memset(child.entries_map->buckets, 0, child.entries_map->capacity * sizeof(*child.entries_map->buckets));
+         child.entries_map->count = 0;
+      }
       scratch->map = child.entries_map;
       child.entries_map = NULL;
    }
@@ -1662,7 +1705,8 @@ bool config_file_deinitialize(config_file_t *conf)
    if (conf->path)
       free(conf->path);
 
-   RHMAP_FREE(conf->entries_map);
+   free(conf->entries_map);
+   conf->entries_map = NULL;
 
    /* Borrowed key/value pointers into these buffers were all
     * dropped above, so the backing text and the entry pool can go
@@ -1685,7 +1729,6 @@ bool config_file_deinitialize(config_file_t *conf)
    conf->includes_tail = NULL;
    conf->references  = NULL;
    conf->path        = NULL;
-   /* entries_map is cleared by RHMAP_FREE */
 
    return true;
 }
@@ -2061,7 +2104,7 @@ bool config_file_stream_push(config_file_stream_t *stream,
                && *stream->win != '#')
          {
             config_file_t *conf = stream->conf;
-            if (!conf->entries || RHMAP_CAP(conf->entries_map) <= 128)
+            if (!conf->entries || (conf->entries_map ? conf->entries_map->capacity : 0) <= 128)
                config_file_reserve_suffix(conf, stream->win, stream->len,
                      0, cut == len);
          }
@@ -2143,7 +2186,7 @@ void config_file_stream_free(config_file_stream_t *stream)
 }
 
 static void config_file_initialize_with_map(config_file_t *conf,
-      struct config_entry_list **map)
+      struct config_index *map)
 {
    conf->path                     = NULL;
    conf->owned_bufs               = NULL;
@@ -2170,9 +2213,7 @@ static void config_file_initialize_with_map(config_file_t *conf,
     * before freeing the donor). Storing a second private copy of
     * every key therefore buys nothing but an allocation per entry
     * on load and a free() per entry on teardown. */
-   /* Check allocation before RHMAP_BORROW_KEYS writes the header. */
-   if (RHMAP_TRYFIT(conf->entries_map, 1))
-      RHMAP_BORROW_KEYS(conf->entries_map);
+   config_index_reserve(&conf->entries_map, 1);
 }
 
 void config_file_initialize(struct config_file *conf)
@@ -2199,7 +2240,7 @@ void config_file_reserve(config_file_t *conf, size_t entries)
 {
    /* Leave room for power-of-two rounding and the map's load factor. */
    if (conf && conf->entries_map && entries <= (size_t)-1 / 8 / sizeof(void*))
-      RHMAP_FIT(conf->entries_map, entries);
+      config_index_reserve(&conf->entries_map, entries);
 }
 
 /* A lookup needs no spare insertion slot. In particular, crossing the
@@ -2207,35 +2248,20 @@ void config_file_reserve(config_file_t *conf, size_t entries)
 static INLINE struct config_entry_list *config_find_entry(
       const config_file_t *conf, const char *key, uint32_t hash, uint32_t *slot)
 {
-   struct config_entry_list **map = conf->entries_map;
-   uint32_t mask;
-   uint32_t i;
+   struct config_index *map = conf->entries_map;
+   size_t i;
    if (!map)
       return NULL;
-   /* Follow rhmap's linear probe without the insert/delete paths.
-    * A zero hash ends the chain. Equal hashes still require a key
-    * comparison, and a mismatch must continue to the next slot. */
-   mask = (uint32_t)RHMAP_MAX(map);
-   for (i = hash & mask; RHMAP_KEY(map, i); i = (i + 1) & mask)
-   {
-      if (RHMAP_KEY(map, i) == hash)
-      {
-         const char *stored = RHMAP_KEY_STR(map, i);
-         if (!stored || !strcmp(stored, key))
-         {
-            if (slot)
-               *slot = i;
-            return map[i];
-         }
-      }
-   }
-   return NULL;
+   i = config_index_slot(map, hash, key);
+   if (slot)
+      *slot = (uint32_t)i;
+   return map->buckets[i].entry;
 }
 
 struct config_entry_list *config_get_entry_len(
       const config_file_t *conf, const char *key, size_t key_len)
 {
-   if (!RHMAP_LEN(conf->entries_map))
+   if (!conf->entries_map || !conf->entries_map->count)
       return NULL;
    return config_find_entry(conf, key, config_hash_span(key, key_len), NULL);
 }
@@ -2243,7 +2269,7 @@ struct config_entry_list *config_get_entry_len(
 CONFIG_FILE_NOINLINE struct config_entry_list *config_get_entry(
       const config_file_t *conf, const char *key)
 {
-   if (!RHMAP_LEN(conf->entries_map))
+   if (!conf->entries_map || !conf->entries_map->count)
       return NULL;
    return config_find_entry(conf, key, config_hash_span(key, strlen(key)), NULL);
 }
@@ -2825,14 +2851,15 @@ static void config_file_reserve_suffix(config_file_t *conf,
    {
       /* A later stream batch can move one resize ahead of entry
        * allocation. A matching hash suppresses only this hint. */
-      size_t used = RHMAP_LEN(conf->entries_map);
-      size_t limit = RHMAP_CAP(conf->entries_map) / 2;
+      size_t used = (conf->entries_map ? conf->entries_map->count : 0);
+      size_t limit = (conf->entries_map ? conf->entries_map->capacity : 0) / 2;
       size_t n;
       if (used < limit / 2 || used >= limit)
          return;
       n = strcspn(tail, " =\t\r\n");
       if (!n || n > 128
-            || RHMAP_HAS(conf->entries_map, config_hash_span(tail, n))
+            || conf->entries_map->buckets[config_index_slot(conf->entries_map,
+                  config_hash_span(tail, n), NULL)].hash
             || config_file_suffix_entries(tail, left) <= limit - used)
          return;
       reserve = limit + 1;
@@ -2848,7 +2875,7 @@ static void config_file_reserve_suffix(config_file_t *conf,
          return;
       reserve = count + hint;
    }
-   RHMAP_FIT(conf->entries_map, reserve);
+   config_index_reserve(&conf->entries_map, reserve);
    /* A complete stream packet trades at least an equals sign
     * and a newline per setting for two terminators. Skip partial
     * packets and comments, which give a poor size estimate.
@@ -2873,7 +2900,7 @@ static INLINE size_t config_string_capacity(
       if (cap > 512 && (!head || !head->next))
       {
          size_t left = strlen(tail);
-         size_t count = RHMAP_LEN(conf->entries_map);
+         size_t count = (conf->entries_map ? conf->entries_map->count : 0);
          /* Only speculate after seeing enough distinct keys. */
          if (count >= 16 && left >= 1024)
             config_file_reserve_suffix(conf, tail, left, count, false);
@@ -3028,7 +3055,7 @@ static void config_set_string_len(config_file_t *conf, const char *key,
       conf->entries    = entry;
    conf->tail       = entry;
    /* Reuse the full key hash from the lookup, even for long keys. */
-   RHMAP_SET_FULL(conf->entries_map, hash, entry->key, entry);
+   config_index_put(&conf->entries_map, hash, entry, true);
 }
 
 void config_set_string(config_file_t *conf, const char *key, const char *val)
@@ -3041,14 +3068,14 @@ void config_unset(config_file_t *conf, const char *key)
    uint32_t hash, slot;
    struct config_entry_list *entry;
 
-   if (!conf || !key || !RHMAP_LEN(conf->entries_map))
+   if (!conf || !key || !conf->entries_map || !conf->entries_map->count)
       return;
 
    hash = config_hash_span(key, strlen(key));
    if (!(entry = config_find_entry(conf, key, hash, &slot)))
       return;
 
-   RHMAP_DEL_IDX(conf->entries_map, slot);
+   config_index_remove(conf->entries_map, slot);
 
    if (entry->key && !(entry->flags & CONF_ENTRY_FLG_KEY_BORROWED))
       free(entry->key);

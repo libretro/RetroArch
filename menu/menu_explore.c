@@ -18,8 +18,8 @@
 
 #include <compat/strcasestr.h>
 #include <compat/strl.h>
-#include <array/rbuf.h>
-#include <array/rhmap.h>
+#include <array/array_storage.h>
+#include <retro_math.h>
 #include <formats/rjson.h>
 #include <formats/rjson_stream.h>
 #include <formats/rjson_helpers.h>
@@ -98,7 +98,7 @@ typedef struct ex_arena
 {
    char *ptr;
    char *end;
-   char **blocks;
+   void *blocks;
 } ex_arena;
 
 typedef struct
@@ -121,6 +121,10 @@ struct explore_state
 {
    ex_arena arena;
    explore_string_t **by[EXPLORE_CAT_COUNT];
+   struct retro_array_size entries_size, playlists_size, icons_size;
+   struct retro_array_size by_size[EXPLORE_CAT_COUNT];
+   uint8_t *seen;
+   struct retro_array_size seen_size;
    explore_entry_t *entries;
    playlist_t **playlists;
    uint8_t *thumb_pushed; /* per playlist: its matches are held */
@@ -197,35 +201,30 @@ static explore_state_t* explore_state;
 
 static void ex_arena_grow(ex_arena *arena, size_t min_size)
 {
-   size_t _len = EX_ARENA_ALIGN_UP(
-         MAX(min_size, EX_ARENA_BLOCK_SIZE), EX_ARENA_ALIGNMENT);
-   char *new_block = (char *)malloc(_len);
-   /* NULL-check: on OOM leave arena->ptr and arena->end
-    * pointing at the current (exhausted) block if there is one,
-    * or both NULL on first grow.  ex_arena_alloc returns the
-    * current arena->ptr as the caller's 'ptr' and the caller
-    * dereferences it, so we need ex_arena_alloc itself to
-    * signal the failure - that's handled by the 'end - ptr'
-    * pointer-subtraction which is defined to be 0 when both
-    * are NULL.  The second check in ex_arena_alloc below
-    * catches the remaining OOM path. */
-   if (!new_block)
+   size_t bytes = MAX(min_size, EX_ARENA_BLOCK_SIZE);
+   size_t header = EX_ARENA_ALIGN_UP(sizeof(void*), EX_ARENA_ALIGNMENT);
+   char *block;
+   if (bytes > SIZE_MAX - header - EX_ARENA_ALIGNMENT)
       return;
-   arena->ptr  = new_block;
-   arena->end  = arena->ptr + _len;
-   RBUF_PUSH(arena->blocks, arena->ptr);
+   bytes = EX_ARENA_ALIGN_UP(bytes, EX_ARENA_ALIGNMENT);
+   if (!(block = (char*)malloc(header + bytes)))
+      return;
+   memcpy(block, &arena->blocks, sizeof(arena->blocks));
+   arena->blocks = block;
+   arena->ptr = block + header;
+   arena->end = arena->ptr + bytes;
 }
 
 static void *ex_arena_alloc(ex_arena *arena, size_t len)
 {
    void *ptr  = NULL;
-   if (len > (size_t)(arena->end - arena->ptr))
+   if (!arena->ptr || len > (size_t)(arena->end - arena->ptr))
       ex_arena_grow(arena, len);
    /* Re-check after grow: on OOM the grow function leaves
     * arena->ptr and arena->end unchanged, so the capacity
     * check still fails.  Return NULL so callers can bail
     * rather than dereference stale or NULL storage. */
-   if (len > (size_t)(arena->end - arena->ptr))
+   if (!arena->ptr || len > (size_t)(arena->end - arena->ptr))
       return NULL;
    ptr        = arena->ptr;
    arena->ptr = (char *)
@@ -235,12 +234,12 @@ static void *ex_arena_alloc(ex_arena *arena, size_t len)
 
 static void ex_arena_free(ex_arena *arena)
 {
-   char **it;
-
-   for (it = arena->blocks; it != RBUF_END(arena->blocks); it++)
-      free(*it);
-
-   RBUF_FREE(arena->blocks);
+   while (arena->blocks)
+   {
+      void *block = arena->blocks;
+      memcpy(&arena->blocks, block, sizeof(arena->blocks));
+      free(block);
+   }
    arena->ptr    = NULL;
    arena->end    = NULL;
    arena->blocks = NULL;
@@ -325,11 +324,96 @@ static int explore_check_company_suffix(const char* p, bool search_reverse)
    return 0;
 }
 
+struct explore_source
+{
+   const struct playlist_entry *source;
+   uint32_t entry_index, meta_count;
+};
+
+/* Slot values are one-based indices. Name matches borrow their playlist
+ * label; numerical category and CRC keys use the full hash directly. */
+struct explore_slot
+{
+   uint32_t hash;
+   uint32_t value;
+};
+
+struct explore_index
+{
+   struct explore_slot *slots;
+   size_t capacity, count;
+};
+
+static size_t explore_probe(const struct explore_index *index, uint32_t hash,
+      const struct explore_source *sources, const char *label)
+{
+   size_t i = hash & (index->capacity - 1);
+   while (index->slots[i].value)
+   {
+      if (index->slots[i].hash == hash && (!label ||
+               !strcmp(label, sources[index->slots[i].value - 1].source->label)))
+         break;
+      i = (i + 1) & (index->capacity - 1);
+   }
+   return i;
+}
+
+static struct explore_slot *explore_slot(struct explore_index *index,
+      uint32_t hash, const struct explore_source *sources, const char *label,
+      bool insert)
+{
+   size_t i;
+   if (index->capacity)
+   {
+      i = explore_probe(index, hash, sources, label);
+      if (index->slots[i].value)
+         return &index->slots[i];
+   }
+   if (!insert)
+      return NULL;
+   if (index->count >= index->capacity / 2)
+   {
+      size_t cap = index->capacity ? index->capacity * 2 : 16;
+      struct explore_slot *slots;
+      if (cap <= index->capacity || cap > SIZE_MAX / sizeof(*slots) ||
+            !(slots = (struct explore_slot*)calloc(cap, sizeof(*slots))))
+         return NULL;
+      for (i = 0; i < index->capacity; i++)
+         if (index->slots[i].value)
+         {
+            size_t pos = index->slots[i].hash & (cap - 1);
+            while (slots[pos].value)
+               pos = (pos + 1) & (cap - 1);
+            slots[pos] = index->slots[i];
+         }
+      free(index->slots);
+      index->slots = slots;
+      index->capacity = cap;
+   }
+   i = explore_probe(index, hash, sources, label);
+   index->slots[i].hash = hash;
+   return &index->slots[i];
+}
+
+static void explore_index_free(struct explore_index *index)
+{
+   free(index->slots);
+   memset(index, 0, sizeof(*index));
+}
+
+static uint32_t explore_label_hash(const char *s)
+{
+   uint32_t hash = 2166136261U;
+   while (*s)
+      hash = (hash ^ (unsigned char)*s++) * 16777619U;
+   return hash;
+}
+
 static void explore_add_unique_string(
       explore_state_t *state,
-      explore_string_t** maps[EXPLORE_CAT_COUNT], explore_entry_t *e,
+      struct explore_index maps[EXPLORE_CAT_COUNT], explore_entry_t *e,
       unsigned cat, const char *str,
-      explore_string_t ***split_buf)
+      explore_string_t ***split_buf, struct retro_array_size *split_size)
 {
    bool is_company;
    if (!str || !*str)
@@ -365,21 +449,30 @@ static void explore_add_unique_string(
 
       if (p > str)
       {
+         struct explore_slot *slot;
          _len                 = p - str;
          hash                 = ex_hash32_nocase_filtered(
                (unsigned char*)str, _len, '0', 255);
-         entry                = RHMAP_GET(maps[cat], hash);
+         slot = explore_slot(&maps[cat], hash, NULL, NULL, true);
+         if (!slot)
+            return;
+         if (slot->value)
+            entry = state->by[cat][slot->value - 1];
 
          if (!entry)
          {
             /* On OOM this value goes unindexed until the next scan. */
-            if ((entry = (explore_string_t*)ex_arena_alloc(&state->arena,
+            if (state->by_size[cat].count < UINT32_MAX &&
+                  RETRO_ARRAY_RESERVE(explore_string_t*, state->by[cat],
+                     state->by_size[cat], state->by_size[cat].count + 1) &&
+                  (entry = (explore_string_t*)ex_arena_alloc(&state->arena,
                         sizeof(explore_string_t) + _len)))
             {
                memcpy(entry->str, str, _len);
                entry->str[_len] = '\0';
-               RBUF_PUSH(state->by[cat], entry);
-               RHMAP_SET(maps[cat], hash, entry);
+               state->by[cat][state->by_size[cat].count++] = entry;
+               slot->value = (uint32_t)state->by_size[cat].count;
+               maps[cat].count++;
             }
          }
 
@@ -388,7 +481,7 @@ static void explore_add_unique_string(
             if (!e->by[cat])
                e->by[cat] = entry;
             else
-               RBUF_PUSH(*split_buf, entry);
+               RETRO_ARRAY_APPEND(explore_string_t*, (*split_buf), (*split_size), entry);
          }
       }
 
@@ -403,7 +496,7 @@ static void explore_unload_icons(explore_state_t *state)
    unsigned i;
    if (!state)
       return;
-   for (i = 0; i != RBUF_LEN(state->icons); i++)
+   for (i = 0; i != state->icons_size.count; i++)
    {
       gfx_surface_free(state->icons[i]);
       state->icons[i] = NULL;
@@ -418,16 +511,16 @@ static void explore_load_icons(explore_state_t *state)
    if (!state)
       return;
 
-   if ((system_count = RBUF_LEN(state->by[EXPLORE_BY_SYSTEM])) <= 0)
+   if ((system_count = state->by_size[EXPLORE_BY_SYSTEM].count) <= 0)
       return;
 
    /* unload any icons that could exist from a previous call to this */
    explore_unload_icons(state);
 
-   /* RBUF_RESIZE leaves memory uninitialised,
-      have to zero it 'manually' */
-   RBUF_RESIZE(state->icons, system_count);
-   memset(state->icons, 0, RBUF_SIZEOF(state->icons));
+   if (RETRO_ARRAY_RESIZE(gfx_surface_t*, state->icons, state->icons_size,
+            system_count) != system_count)
+      return;
+   memset(state->icons, 0, (state->icons_size.count * sizeof(*state->icons)));
 
    fill_pathname_application_special(path, sizeof(path),
          APPLICATION_SPECIAL_DIRECTORY_ASSETS_SYSICONS);
@@ -462,17 +555,12 @@ static void explore_load_icons(explore_state_t *state)
  * begin + one unbudgeted step + end, so the blocking and the sliced
  * builds cannot drift apart. */
 
-struct explore_source
-{
-   const struct playlist_entry *source;
-   uint32_t entry_index, meta_count;
-};
-
 struct explore_rdb
 {
    libretrodb_t *handle;
-   struct explore_source *playlist_crcs;
-   struct explore_source *playlist_names;
+   struct explore_index playlist_crcs, playlist_names;
+   struct explore_source *sources;
+   struct retro_array_size sources_size;
    size_t count;
    char systemname[NAME_MAX_LENGTH];
 };
@@ -488,10 +576,10 @@ enum explore_build_phase
 struct explore_build
 {
    explore_state_t *state;
-   struct explore_rdb *rdbs;                       /* RBUF  */
-   int *rdb_indices;                               /* RHMAP */
-   explore_string_t **cat_maps[EXPLORE_CAT_COUNT]; /* RHMAP */
-   explore_string_t **split_buf;                   /* RBUF  */
+   struct explore_rdb *rdbs;
+   struct retro_array_size rdbs_size, split_size;
+   struct explore_index rdb_indices, cat_maps[EXPLORE_CAT_COUNT];
+   explore_string_t **split_buf;
    libretro_vfs_implementation_dir *dir;
    playlist_parse_t *parse;     /* the playlist being read     */
    playlist_t *playlist;        /* the playlist being indexed  */
@@ -524,9 +612,9 @@ static void explore_build_index_entry(struct explore_build *b,
    char *tmp                      = b->tmp;
    size_t used_entries            = 0;
    struct explore_rdb *rdbs       = b->rdbs;
-   int *rdb_indices               = b->rdb_indices;
+   struct explore_slot *rdb_slot;
    {
-         int rdb_num;
+         uint32_t rdb_num;
          uint32_t entry_crc32;
          struct explore_source src = { NULL, (uint32_t)-1, 0 };
          struct explore_rdb* rdb             = NULL;
@@ -551,17 +639,20 @@ static void explore_build_index_entry(struct explore_build *b,
                (unsigned char*)db_name, db_ext - db_name, '0', 255);
          }
 
-         rdb_num = RHMAP_GET(rdb_indices, rdb_hash);
+         rdb_slot = explore_slot(&b->rdb_indices, rdb_hash, NULL, NULL, true);
+         if (!rdb_slot)
+            goto end;
+         rdb_num = rdb_slot->value;
          if (!rdb_num)
          {
             size_t _len;
-            struct explore_rdb newrdb;
+            struct explore_rdb newrdb = {0};
             char *ext_path          = NULL;
 
             newrdb.handle           = libretrodb_new();
-            newrdb.count            = 0;
-            newrdb.playlist_crcs    = NULL;
-            newrdb.playlist_names   = NULL;
+            if (!newrdb.handle)
+               goto end;
+
 
             _len                    = db_ext - db_name;
             if (_len >= sizeof(newrdb.systemname))
@@ -588,39 +679,56 @@ static void explore_build_index_entry(struct explore_build *b,
             {
                /* Invalid RDB file */
                libretrodb_free(newrdb.handle);
-               RHMAP_SET(rdb_indices, rdb_hash, -1);
+               rdb_slot->value = UINT32_MAX;
+               b->rdb_indices.count++;
                goto end;
             }
 
-            RBUF_PUSH(rdbs, newrdb);
-            rdb_num = (int)RBUF_LEN(rdbs);
-            RHMAP_SET(rdb_indices, rdb_hash, rdb_num);
+            if (b->rdbs_size.count >= UINT32_MAX - 1 ||
+                  !RETRO_ARRAY_RESERVE(struct explore_rdb, rdbs, b->rdbs_size,
+                     b->rdbs_size.count + 1))
+            {
+               libretrodb_close(newrdb.handle);
+               libretrodb_free(newrdb.handle);
+               goto end;
+            }
+            rdbs[b->rdbs_size.count++] = newrdb;
+            rdb_slot->value = rdb_num = (uint32_t)b->rdbs_size.count;
+            b->rdb_indices.count++;
          }
 
-         if ((uintptr_t)rdb_num == (uintptr_t)-1)
+         if (rdb_num == UINT32_MAX)
             goto end;
 
          rdb = &rdbs[rdb_num - 1];
          if (rdb)
          {
+            struct explore_slot *slot;
+            struct explore_index *index;
             rdb->count++;
             entry_crc32 = (uint32_t)strtoul(
                   (entry->crc32 ? entry->crc32 : ""), NULL, 16);
             src.source = entry;
-            if (entry_crc32)
+            index = entry_crc32 ? &rdb->playlist_crcs : &rdb->playlist_names;
+            slot = explore_slot(index, entry_crc32 ? entry_crc32 : explore_label_hash(entry->label),
+                  rdb->sources, entry_crc32 ? NULL : entry->label, true);
+            if (!slot)
+               goto end;
+            if (!slot->value)
             {
-               RHMAP_SET(rdb->playlist_crcs, entry_crc32, src);
+               if (rdb->sources_size.count >= UINT32_MAX ||
+                     !RETRO_ARRAY_RESERVE(struct explore_source, rdb->sources,
+                        rdb->sources_size, rdb->sources_size.count + 1))
+                  goto end;
+               slot->value = (uint32_t)++rdb->sources_size.count;
+               index->count++;
             }
-            else
-            {
-               RHMAP_SET_STR(rdb->playlist_names, entry->label, src);
-            }
+            rdb->sources[slot->value - 1] = src;
          }
          used_entries++;
    }
 end:
    b->rdbs        = rdbs;
-   b->rdb_indices = rdb_indices;
    b->used_entries += used_entries;
 }
 
@@ -629,7 +737,7 @@ static void explore_build_take_item(struct explore_build *b,
       struct explore_rdb *rdb, struct rmsgpack_dom_value *itemp)
 {
    explore_state_t *state             = b->state;
-   explore_string_t ***cat_maps       = b->cat_maps;
+   struct explore_index *cat_maps = b->cat_maps;
    explore_string_t **split_buf       = b->split_buf;
    struct rmsgpack_dom_value item     = *itemp;
    {
@@ -726,13 +834,17 @@ static void explore_build_take_item(struct explore_build *b,
 
          if (crc32)
          {
-            ptrdiff_t idx = RHMAP_IDX(rdb->playlist_crcs, crc32);
-            src = (idx != -1 ? &rdb->playlist_crcs[idx] : NULL);
+            struct explore_slot *slot = explore_slot(&rdb->playlist_crcs, crc32,
+                  NULL, NULL, false);
+            if (slot)
+               src = &rdb->sources[slot->value - 1];
          }
          if (!src && name)
          {
-            ptrdiff_t idx = RHMAP_IDX_STR(rdb->playlist_names, name);
-            src = (idx != -1 ? &rdb->playlist_names[idx] : NULL);
+            struct explore_slot *slot = explore_slot(&rdb->playlist_names,
+                  explore_label_hash(name), rdb->sources, name, false);
+            if (slot)
+               src = &rdb->sources[slot->value - 1];
          }
          if (!src)
             goto end;
@@ -741,8 +853,11 @@ static void explore_build_take_item(struct explore_build *b,
 
          if (src->entry_index == (uint32_t)-1)
          {
-            src->entry_index = (uint32_t)RBUF_LEN(state->entries);
-            RBUF_RESIZE(state->entries, src->entry_index + 1);
+            if (state->entries_size.count >= UINT32_MAX ||
+                  !RETRO_ARRAY_RESERVE(explore_entry_t, state->entries, state->entries_size,
+                     state->entries_size.count + 1))
+               goto end;
+            src->entry_index = (uint32_t)state->entries_size.count++;
          }
          e = &state->entries[src->entry_index];
          src->meta_count = meta_count;
@@ -760,7 +875,7 @@ static void explore_build_take_item(struct explore_build *b,
          {
             explore_add_unique_string(state,
                   cat_maps, e, cat,
-                  fields[cat], &split_buf);
+                  fields[cat], &split_buf, &b->split_size);
          }
 
 #ifdef EXPLORE_SHOW_ORIGINAL_TITLE
@@ -780,21 +895,23 @@ static void explore_build_take_item(struct explore_build *b,
          }
 #endif
 
-         if (RBUF_LEN(split_buf))
+         if (b->split_size.count)
          {
             size_t _len;
 
-            RBUF_PUSH(split_buf, NULL); /* terminator */
-            _len       = RBUF_SIZEOF(split_buf);
+            _len = b->split_size.count * sizeof(*split_buf);
             e->split   = (explore_string_t **)
-               ex_arena_alloc(&state->arena, _len);
+               ex_arena_alloc(&state->arena, _len + sizeof(*split_buf));
             /* NULL-check: arena alloc returns NULL on OOM.  Skip
              * the memcpy; e->split stays NULL.  Downstream
              * iteration in the Explore menu checks 'e->split'
              * before walking the pointer array. */
             if (e->split)
+            {
                memcpy(e->split, split_buf, _len);
-            RBUF_CLEAR(split_buf);
+               e->split[b->split_size.count] = NULL;
+            }
+            b->split_size.count = 0;
          }
 
    }
@@ -822,6 +939,9 @@ static int explore_build_step_playlists(struct explore_build *b,
          b->used_entries = 0;
          if (!b->playlist)
             continue;
+         if (!RETRO_ARRAY_RESERVE(playlist_t*, b->state->playlists,
+                  b->state->playlists_size, b->state->playlists_size.count + 1))
+            return -1;
       }
       if (b->playlist)
       {
@@ -835,7 +955,7 @@ static int explore_build_step_playlists(struct explore_build *b,
             explore_build_index_entry(b, entry);
          }
          if (b->used_entries)
-            RBUF_PUSH(b->state->playlists, b->playlist);
+            b->state->playlists[b->state->playlists_size.count++] = b->playlist;
          else
             playlist_free(b->playlist);
          b->playlist = NULL;
@@ -890,7 +1010,7 @@ static int explore_build_step_rdbs(struct explore_build *b,
    for (;;)
    {
       struct explore_rdb *rdb;
-      if (b->rdb_pos == RBUF_LEN(b->rdbs))
+      if (b->rdb_pos == b->rdbs_size.count)
       {
          b->phase = EXPLORE_BUILD_SORT;
          return 0;
@@ -924,8 +1044,9 @@ next_rdb:
       libretrodb_close(rdb->handle);
       libretrodb_free(rdb->handle);
       rdb->handle = NULL;
-      RHMAP_FREE(rdb->playlist_crcs);
-      RHMAP_FREE(rdb->playlist_names);
+      explore_index_free(&rdb->playlist_crcs);
+      explore_index_free(&rdb->playlist_names);
+      RETRO_ARRAY_FREE(rdb->sources, rdb->sources_size);
       b->rdb_pos++;
    }
 }
@@ -943,7 +1064,7 @@ static int explore_build_step_sort(struct explore_build *b,
       if (i < EXPLORE_CAT_COUNT)
       {
          uint32_t idx;
-         size_t _len = RBUF_LEN(state->by[i]);
+         size_t _len = state->by_size[i].count;
 
          if (state->by[i])
             qsort(state->by[i], _len, sizeof(*state->by[i]),
@@ -953,12 +1074,12 @@ static int explore_build_step_sort(struct explore_build *b,
          for (idx = 0; idx != _len; idx++)
             state->by[i][idx]->idx = idx;
 
-         RHMAP_FREE(b->cat_maps[i]);
+         explore_index_free(&b->cat_maps[i]);
       }
       /* NULL is not a valid value as a first argument for qsort */
       else if (state->entries)
          qsort(state->entries,
-            RBUF_LEN(state->entries),
+            state->entries_size.count,
             sizeof(*state->entries), explore_qsort_func_entries);
       b->sort_pos++;
    }
@@ -1061,7 +1182,7 @@ static void explore_build_release(struct explore_build *b)
    }
    if (b->dir)
       retro_vfs_closedir_impl(b->dir);
-   for (i = 0; i != RBUF_LEN(b->rdbs); i++)
+   for (i = 0; i != b->rdbs_size.count; i++)
    {
       struct explore_rdb *rdb = &b->rdbs[i];
       if (rdb->handle)
@@ -1069,14 +1190,15 @@ static void explore_build_release(struct explore_build *b)
          libretrodb_close(rdb->handle);
          libretrodb_free(rdb->handle);
       }
-      RHMAP_FREE(rdb->playlist_crcs);
-      RHMAP_FREE(rdb->playlist_names);
+      explore_index_free(&rdb->playlist_crcs);
+      explore_index_free(&rdb->playlist_names);
+      RETRO_ARRAY_FREE(rdb->sources, rdb->sources_size);
    }
-   RBUF_FREE(b->rdbs);
-   RHMAP_FREE(b->rdb_indices);
-   RBUF_FREE(b->split_buf);
+   RETRO_ARRAY_FREE(b->rdbs, b->rdbs_size);
+   explore_index_free(&b->rdb_indices);
+   RETRO_ARRAY_FREE(b->split_buf, b->split_size);
    for (i = 0; i != EXPLORE_CAT_COUNT; i++)
-      RHMAP_FREE(b->cat_maps[i]);
+      explore_index_free(&b->cat_maps[i]);
 }
 
 explore_state_t *menu_explore_build_end(explore_build_t *b)
@@ -1119,7 +1241,7 @@ uint32_t menu_explore_state_hash(const explore_state_t *state)
       state = explore_state;   /* the installed index */
    if (!state)
       return 0;
-   for (i = 0; i != RBUF_LEN(state->entries); i++)
+   for (i = 0; i != state->entries_size.count; i++)
    {
       const explore_entry_t *e = &state->entries[i];
       const char *label        = e->playlist_entry->label;
@@ -1137,7 +1259,7 @@ uint32_t menu_explore_state_hash(const explore_state_t *state)
       }
    }
    for (c = 0; c != EXPLORE_CAT_COUNT; c++)
-      for (i = 0; i != RBUF_LEN(state->by[c]); i++)
+      for (i = 0; i != state->by_size[c].count; i++)
       {
          const explore_string_t *str = state->by[c][i];
          h = encoding_crc32(h, (const uint8_t*)str->str, strlen(str->str) + 1);
@@ -1150,7 +1272,7 @@ size_t menu_explore_state_entry_count(const explore_state_t *state)
 {
    if (!state)
       state = explore_state;   /* the installed index */
-   return state ? RBUF_LEN(state->entries) : 0;
+   return state ? state->entries_size.count : 0;
 }
 
 explore_state_t *menu_explore_build_list(const char *directory_playlist,
@@ -1615,7 +1737,7 @@ static void explore_load_view(explore_state_t *state, const char* path)
                /* use existing qsort function for binary search */
                explore_string_t *evalue     = (explore_string_t *)
                      (value - offsetof(explore_string_t, str));
-               uint32_t i, ifrom, ito, imax = (uint32_t)RBUF_LEN(entries);
+               uint32_t i, ifrom, ito, imax = (uint32_t)state->by_size[cat].count;
                int (*compare_func)(const void *, const void *) =
                      (explore_by_info[cat].is_numeric
                         ? explore_qsort_func_nums
@@ -1750,7 +1872,7 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
          case EXPLORE_OP_MIN:
             explore_append_title(state->title, sizeof(state->title), "%s - %s",
                   entries[state->view_idx_min[i]]->str,
-                  entries[RBUF_LEN(entries)-1]->str);
+                  entries[state->by_size[cat].count-1]->str);
             break;
          case EXPLORE_OP_MAX:
             explore_append_title(state->title, sizeof(state->title), "%s - %s",
@@ -1810,7 +1932,7 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
       for (cat = 0; cat < EXPLORE_CAT_COUNT; cat++)
       {
          explore_string_t **entries = state->by[cat];
-         if (!RBUF_LEN(entries))
+         if (!state->by_size[cat].count)
             continue;
 
          /* don't list already filtered categories unless it can be filtered by range */
@@ -1821,7 +1943,7 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
          if (i == state->view_levels || (i == state->view_levels - 1
                   && state->view_op[i] == EXPLORE_OP_EQUAL
                   && !explore_by_info[cat].is_boolean
-                  && RBUF_LEN(state->by[cat]) > 1))
+                  && state->by_size[cat].count > 1))
          {
             size_t _len = 0;
             strlcpy_append(tmp, sizeof(tmp), &_len,
@@ -1834,13 +1956,13 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
                            sizeof(tmp) - _len,
                            " (%s - %s)",
                            entries[0]->str,
-                           entries[RBUF_LEN(entries) - 1]->str);
+                           entries[state->by_size[cat].count - 1]->str);
                else if (!explore_by_info[cat].is_boolean)
                {
                   strlcpy_append(tmp, sizeof(tmp), &_len, " (");
                   _len += snprintf(tmp + _len, sizeof(tmp) - _len,
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_EXPLORE_ITEMS_COUNT),
-                        (unsigned)RBUF_LEN(entries));
+                        (unsigned)state->by_size[cat].count);
                   if (_len >= sizeof(tmp))
                      _len = sizeof(tmp) - 1;
                   strlcpy_append(tmp, sizeof(tmp), &_len, ")");
@@ -1874,8 +1996,8 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
    {
       /* Unfiltered list of all items in a selected explore by category */
       explore_string_t **entries = state->by[current_cat];
-      size_t i_last              = RBUF_LEN(entries) - 1;
-      for (i = 0; i <= i_last; i++)
+      size_t count = state->by_size[current_cat].count;
+      for (i = 0; i < count; i++)
          explore_menu_entry(list, state,
                entries[i]->str, EXPLORE_TYPE_FIRSTITEM + i, explore_action_ok);
 
@@ -1906,7 +2028,7 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
       uint32_t*          view_idx_min     = state->view_idx_min;
       uint32_t*          view_idx_max     = state->view_idx_max;
       explore_entry_t*   entries          = state->entries, *e, *eend;
-      bool* map_filtered_category         = NULL;
+
       size_t search_len                   = *view_search ? strlen(view_search) : 0;
       bool is_show_all                    = (!view_levels && !search_len);
       bool is_filtered_category           = (current_cat < EXPLORE_CAT_COUNT);
@@ -1918,6 +2040,10 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
 
       if (is_filtered_category)
       {
+         size_t bytes = state->by_size[current_cat].count / 8 + 1;
+         if (!RETRO_ARRAY_RESERVE(uint8_t, state->seen, state->seen_size, bytes))
+            return (unsigned)list->size;
+         memset(state->seen, 0, bytes);
          /* List filtered items in a selected explore by category */
          if (!view_levels || view_cats[view_levels - 1] != current_cat)
             explore_append_title(state->title, sizeof(state->title), " / %s",
@@ -1965,7 +2091,7 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
       }
 
       first_list_entry = list->size;
-      for (e = entries, eend = RBUF_END(entries); e != eend; e++)
+      for (e = entries, eend = (entries ? entries + state->entries_size.count : NULL); e != eend; e++)
       {
          for (i = 0; i != view_levels; i++)
          {
@@ -2015,9 +2141,9 @@ unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
                filtered_category_have_unknown = true;
                continue;
             }
-            if (RHMAP_HAS(map_filtered_category, str->idx + 1))
+            if (state->seen[str->idx / 8] & (1u << (str->idx % 8)))
                continue;
-            RHMAP_SET(map_filtered_category, str->idx + 1, true);
+            state->seen[str->idx / 8] |= (1u << (str->idx % 8));
             explore_menu_entry(list, state, str->str,
                   EXPLORE_TYPE_FIRSTITEM + str->idx, explore_action_ok);
          }
@@ -2049,7 +2175,7 @@ SKIP_ENTRY:;
                EXPLORE_TYPE_FILTERNULL, explore_action_ok);
       }
 
-      RHMAP_FREE(map_filtered_category);
+
    }
    else
    {
@@ -2060,7 +2186,7 @@ SKIP_ENTRY:;
 
       strlcpy(state->title, pl_entry->label, sizeof(state->title));
 
-      for (pl_idx = 0; pl_idx != (int)RBUF_LEN(state->playlists); pl_idx++)
+      for (pl_idx = 0; pl_idx != (int)state->playlists_size.count; pl_idx++)
       {
          menu_displaylist_info_t          info;
          const struct playlist_entry *pl_first = NULL;
@@ -2101,13 +2227,16 @@ uintptr_t menu_explore_get_entry_icon(unsigned type)
    i = (type - EXPLORE_TYPE_FIRSTITEM);
    if (explore_state->show_icons == EXPLORE_ICONS_CONTENT)
    {
-      explore_entry_t* e = &explore_state->entries[i];
-      if (e < RBUF_END(explore_state->entries))
-         return GFX_SURFACE_HANDLE(explore_state->icons[e->by[EXPLORE_BY_SYSTEM]->idx]);
+      if (i < explore_state->entries_size.count)
+      {
+         explore_string_t *system = explore_state->entries[i].by[EXPLORE_BY_SYSTEM];
+         if (system && system->idx < explore_state->icons_size.count)
+            return GFX_SURFACE_HANDLE(explore_state->icons[system->idx]);
+      }
    }
    else if (explore_state->show_icons == EXPLORE_ICONS_SYSTEM_CATEGORY)
    {
-      if (i < RBUF_LEN(explore_state->icons))
+      if (i < explore_state->icons_size.count)
          return GFX_SURFACE_HANDLE(explore_state->icons[i]);
    }
    return 0;
@@ -2125,12 +2254,13 @@ ssize_t menu_explore_get_entry_playlist_index(unsigned type,
          || (explore_state->show_icons != EXPLORE_ICONS_CONTENT))
       return -1;
 
+   if (type - EXPLORE_TYPE_FIRSTITEM >= explore_state->entries_size.count)
+      return -1;
    entry = &explore_state->entries[type - EXPLORE_TYPE_FIRSTITEM];
-   if (     (entry >= RBUF_END(explore_state->entries))
-         || !entry->playlist_entry)
+   if (!entry->playlist_entry)
       return -1;
 
-   for (pl_idx = 0; pl_idx != (int)RBUF_LEN(explore_state->playlists); pl_idx++)
+   for (pl_idx = 0; pl_idx != (int)explore_state->playlists_size.count; pl_idx++)
    {
       const struct playlist_entry* pl_first = NULL;
       playlist_t *pl  = explore_state->playlists[pl_idx];
@@ -2165,7 +2295,7 @@ void menu_explore_push_thumbnail_match(playlist_t *playlist)
    size_t i;
    settings_t *settings;
    playlist_config_t *cfg;
-   size_t count = explore_state ? RBUF_LEN(explore_state->playlists) : 0;
+   size_t count = explore_state ? explore_state->playlists_size.count : 0;
 
    /* Mostly the one its entry was just found in */
    if (     count && explore_state->thumb_last < count
@@ -2217,8 +2347,10 @@ ssize_t menu_explore_set_playlist_thumbnail(unsigned type,
          || (explore_state->show_icons != EXPLORE_ICONS_CONTENT))
       return -1;
 
+   if (type - EXPLORE_TYPE_FIRSTITEM >= explore_state->entries_size.count)
+      return -1;
    entry = &explore_state->entries[type - EXPLORE_TYPE_FIRSTITEM];
-   if (entry >= RBUF_END(explore_state->entries))
+   if (!entry->by[EXPLORE_BY_SYSTEM])
       return -1;
 
    db_name = entry->by[EXPLORE_BY_SYSTEM]->str;
@@ -2267,17 +2399,18 @@ void menu_explore_free_state(explore_state_t *state)
    if (!state)
       return;
    for (i = 0; i != EXPLORE_CAT_COUNT; i++)
-      RBUF_FREE(state->by[i]);
+      RETRO_ARRAY_FREE(state->by[i], state->by_size[i]);
 
-   RBUF_FREE(state->entries);
+   RETRO_ARRAY_FREE(state->entries, state->entries_size);
 
-   for (i = 0; i != RBUF_LEN(state->playlists); i++)
+   for (i = 0; i != state->playlists_size.count; i++)
       playlist_free(state->playlists[i]);
-   RBUF_FREE(state->playlists);
+   RETRO_ARRAY_FREE(state->playlists, state->playlists_size);
    free(state->thumb_pushed);
 
    explore_unload_icons(state);
-   RBUF_FREE(state->icons);
+   free(state->seen);
+   RETRO_ARRAY_FREE(state->icons, state->icons_size);
 
    ex_arena_free(&state->arena);
 }

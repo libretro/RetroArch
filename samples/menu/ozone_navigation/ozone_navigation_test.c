@@ -459,6 +459,7 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
    ozone->categories_selection_ptr = OZONE_SYSTEM_TAB_MAIN;
    ozone->horizontal_list.list = categories;
    ozone->horizontal_list.size = ARRAY_SIZE(categories);
+   menu_playlist_index_begin(&ozone->playlist_node_index, ARRAY_SIZE(categories));
    categories[0].path = "NES.lpl";
    categories[1].path = "Super NES.lpl";
    for (i = 0; i < ARRAY_SIZE(nodes); i++)
@@ -466,7 +467,7 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
       surfaces[i].handle = i + 1;
       nodes[i].icon = &surfaces[i];
       categories[i].userdata = &nodes[i];
-      RHMAP_SET_STR(ozone->playlist_db_node_map, categories[i].path, &nodes[i]);
+      menu_playlist_index_add(&ozone->playlist_node_index, &ozone->horizontal_list, i);
    }
    surfaces[2].handle = 3;
    ozone->textures[OZONE_TEXTURE_RETROARCH] = &surfaces[2];
@@ -483,10 +484,10 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
    ozone->header_icon = 0;
    ozone_set_header_icon(ozone, OZONE_HEADER_ICON_DYNAMIC);
    CHECK(ozone->header_icon == 3, "missing playlist texture loses fallback");
-   RHMAP_FREE(ozone->playlist_db_node_map);
+   menu_playlist_index_free(&ozone->playlist_node_index);
    ozone->header_icon = 0;
    ozone_set_header_icon(ozone, OZONE_HEADER_ICON_DYNAMIC);
-   CHECK(ozone->header_icon == 3 && !ozone->playlist_db_node_map,
+   CHECK(ozone->header_icon == 3 && !ozone->playlist_node_index.count,
          "empty sidebar lookup loses fallback or allocates a map");
    cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
    CHECK(cbs != NULL, "cannot allocate playlist snapshot fixture");
@@ -546,7 +547,7 @@ static void check_sidebar_name_borrow(ozone_handle_t *ozone)
    CHECK(node.console_name == item.path, "sidebar path fallback is copied");
    if (node.console_name != item.path && node.console_name != item.alt)
       free(node.console_name);
-   RHMAP_FREE(ozone->playlist_db_node_map);
+   menu_playlist_index_free(&ozone->playlist_node_index);
    ozone_free_context_textures(ozone);
    task_queue_deinit();
    if (init)

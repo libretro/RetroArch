@@ -20,22 +20,19 @@
 
 #ifdef HAVE_STATESTREAM
 #include <stdint.h>
+#include <array/array_storage.h>
 #include <stdlib.h>
 #include <stddef.h>
 #include <sys/types.h>
 #include <boolean.h>
 #include <retro_common_api.h>
 
-struct uint32s_bucket
+struct uint32s_object
 {
-   uint32_t len; /* if < 4, contents is idxs. */
-   union {
-     uint32_t idxs[3];
-     struct {
-       uint32_t cap;
-       uint32_t *idxs;
-     } vec;
-   } contents;
+   uint32_t *data;
+   uint32_t uses;
+   uint32_t hash;
+   uint32_t next; /* one-based index of the next object in this chain */
 };
 
 struct uint32s_frame_addition
@@ -47,19 +44,21 @@ struct uint32s_frame_addition
 struct uint32s_index
 {
    size_t object_size; /* measured in ints */
-   struct uint32s_bucket *index; /* an rhmap of buckets for value->index lookup */
-   uint32_t **objects;   /* an rbuf of the actual buffers */
+   struct uint32s_object *objects;
+   struct retro_array_size objects_size;
+   uint32_t *heads;
+   size_t head_count, live;
    /* The objects lie in slabs of equal slots, so a new one costs no
     * allocation and a collected one's slot goes to the next */
-   uint32_t **slabs;      /* an rbuf of the slabs */
+   uint32_t **slabs;
    uint32_t *slab_next;   /* the newest slab's first unused slot */
    uint32_t *free_slots;  /* released slots, each holding the next's address */
    uint32_t *spare;       /* the slot uint32s_index_slot() lent */
    size_t slab_left;      /* unused slots in the newest slab */
    size_t slot_bytes;
-   uint32_t *counts;   /* an rbuf of the times each object was used */
-   uint32_t *hashes;   /* an rbuf of each object's hash code */
-   struct uint32s_frame_addition *additions; /* an rbuf of addition info */
+   struct retro_array_size slabs_size;
+   struct retro_array_size additions_size;
+   struct uint32s_frame_addition *additions;
    uint8_t commit_interval, commit_threshold;
 };
 

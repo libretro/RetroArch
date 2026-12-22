@@ -34,7 +34,7 @@
 #include <features/features_cpu.h>
 #include <formats/image.h>
 #include <math/float_minmax.h>
-#include <array/rhmap.h>
+#include "../menu_playlist_index.h"
 #include <queues/task_queue.h>
 #include <retro_math.h>
 #include <math.h>
@@ -648,7 +648,7 @@ struct ozone_handle
    size_t entries_old_size;
    menu_rows_t horizontal_list; /* console tabs */ /* ptr alignment */
    /* Maps console tabs to playlist database names */
-   ozone_node_t **playlist_db_node_map;
+   struct menu_playlist_index playlist_node_index;
    menu_screensaver_t *screensaver;
 
    struct
@@ -6331,7 +6331,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone,
    bool default_content_submitted = false;
    size_t list_size = ozone_list_get_size(ozone, MENU_LIST_HORIZONTAL);
 
-   RHMAP_FREE(ozone->playlist_db_node_map);
+   menu_playlist_index_begin(&ozone->playlist_node_index, list_size);
 
    for (i = 0; i < list_size; i++)
    {
@@ -6342,9 +6342,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone,
       {
          if (!(node = ozone_alloc_node()))
             continue;
-         /* Store the new node in the list, which owns and frees it.
-          * Otherwise it is only reachable from playlist_db_node_map,
-          * which does not free its values, or from nothing at all. */
+         /* The horizontal list owns the node and its artwork. */
          ozone->horizontal_list.userdata_free    = ozone_free_node_cb;
          ozone->horizontal_list.list[i].userdata = node;
       }
@@ -6360,7 +6358,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone,
          char texturepath[PATH_MAX_LENGTH];
 
          /* Add current node to playlist database name map */
-         RHMAP_SET_STR(ozone->playlist_db_node_map, path, node);
+         menu_playlist_index_add(&ozone->playlist_node_index, &ozone->horizontal_list, i);
 
          /* Context rebuild may already have retired borrowed surfaces.
           * Drop the aliases before creating or replacing node artwork. */
@@ -6457,11 +6455,8 @@ static void ozone_refresh_horizontal_list(ozone_handle_t *ozone,
    struct menu_state *menu_st = menu_state_get_ptr();
 
    ozone_context_destroy_horizontal_list(ozone);
-   /* Free the db_node_map BEFORE the nodes it borrows from.
-    * The map's values are non-owning pointers into the
-    * horizontal_list's userdata slots, so once those slots are
-    * free()d the map's stored pointers are dangling. */
-   RHMAP_FREE(ozone->playlist_db_node_map);
+   /* Invalidate row indices before replacing the horizontal list. */
+   ozone->playlist_node_index.count = 0;
    ozone_free_list_nodes(&ozone->horizontal_list, false);
    menu_rows_deinitialize(&ozone->horizontal_list);
 
@@ -8181,9 +8176,9 @@ border_iterate:
             {
                ozone_node_t *sidebar_node = NULL;
 
-               if (ozone->playlist_db_node_map && !string_is_empty(playlist_file))
-                  sidebar_node = RHMAP_GET_STR(ozone->playlist_db_node_map,
-                        playlist_file);
+               if (ozone->playlist_node_index.count && !string_is_empty(playlist_file))
+                  sidebar_node = (ozone_node_t*)menu_playlist_index_get(&ozone->playlist_node_index,
+                        &ozone->horizontal_list, playlist_file);
 
                if (sidebar_node && GFX_SURFACE_HANDLE(sidebar_node->icon))
                   texture = GFX_SURFACE_HANDLE(sidebar_node->icon);
@@ -8200,9 +8195,10 @@ border_iterate:
                playlist_get_index(playlist_get_cached(),
                      e->entry_idx, &pl_entry);
 
-               if (ozone->playlist_db_node_map && pl_entry
+               if (ozone->playlist_node_index.count && pl_entry
                      && (pl_entry->db_name && *pl_entry->db_name)
-                     && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, pl_entry->db_name)))
+                     && (db_node = (ozone_node_t*)menu_playlist_index_get(&ozone->playlist_node_index,
+                        &ozone->horizontal_list, pl_entry->db_name)))
                {
                   if (     string_is_equal(ozone->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB))
                         || string_is_equal(ozone->title, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB)))
@@ -8231,9 +8227,9 @@ border_iterate:
                const char *playlist_path = old_list
                      ? e->path : selection_buf->list[i].path;
 
-               if (ozone->playlist_db_node_map && !string_is_empty(playlist_path))
-                  sidebar_node = RHMAP_GET_STR(ozone->playlist_db_node_map,
-                        path_basename_nocompression(playlist_path));
+               if (ozone->playlist_node_index.count && !string_is_empty(playlist_path))
+                  sidebar_node = (ozone_node_t*)menu_playlist_index_get(&ozone->playlist_node_index,
+                        &ozone->horizontal_list, path_basename_nocompression(playlist_path));
 
                if (sidebar_node && GFX_SURFACE_HANDLE(sidebar_node->icon))
                   texture = GFX_SURFACE_HANDLE(sidebar_node->icon);
@@ -8255,9 +8251,10 @@ border_iterate:
                      playlist_get_index(playlist_get_cached(),
                            e->entry_idx, &pl_entry);
 
-                     if (ozone->playlist_db_node_map && pl_entry
+                     if (ozone->playlist_node_index.count && pl_entry
                            && (pl_entry->db_name && *pl_entry->db_name)
-                           && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, pl_entry->db_name)))
+                           && (db_node = (ozone_node_t*)menu_playlist_index_get(&ozone->playlist_node_index,
+                        &ozone->horizontal_list, pl_entry->db_name)))
                      {
                         switch (show_history_icons)
                         {
@@ -12630,9 +12627,8 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
 error:
    if (ozone)
    {
-      /* See comment in ozone_refresh_horizontal_list: free
-       * db_node_map before the nodes its values point into. */
-      RHMAP_FREE(ozone->playlist_db_node_map);
+
+      menu_playlist_index_free(&ozone->playlist_node_index);
       ozone_free_list_nodes(&ozone->horizontal_list, false);
       menu_rows_deinitialize(&ozone->horizontal_list);
       ozone_release_old_covers(ozone);
@@ -12667,9 +12663,7 @@ static void ozone_free(void *data)
       video_coord_array_free(&ozone->fonts.entries_sublabel.raster_block.carr);
       video_coord_array_free(&ozone->fonts.sidebar.raster_block.carr);
 
-      /* See comment in ozone_refresh_horizontal_list: free
-       * db_node_map before the nodes its values point into. */
-      RHMAP_FREE(ozone->playlist_db_node_map);
+      menu_playlist_index_free(&ozone->playlist_node_index);
       ozone_free_list_nodes(&ozone->horizontal_list, false);
       menu_rows_deinitialize(&ozone->horizontal_list);
       ozone_release_old_covers(ozone);
@@ -15562,7 +15556,7 @@ static void ozone_draw_footer(
             && ozone->horizontal_list.size
                   > ((tab_selection > ozone->system_tab_end) ? 1u : 0u);
       /* Saved Explore views share the sidebar but have no playlist map entry. */
-      if (RHMAP_LEN(ozone->playlist_db_node_map) == ozone->horizontal_list.size)
+      if (ozone->playlist_node_index.count == ozone->horizontal_list.size)
          random_label = &ozone->footer_labels.random_playlist;
    }
    else
@@ -16991,9 +16985,10 @@ static void ozone_get_playlist_index_header_icon(ozone_handle_t *ozone)
 
    playlist_get_index(playlist_get_cached(), ozone->playlist_index, &pl_entry);
 
-   if (     ozone->playlist_db_node_map && pl_entry
+   if (     ozone->playlist_node_index.count && pl_entry
          && (pl_entry->db_name && *pl_entry->db_name)
-         && (db_node = RHMAP_GET_STR(ozone->playlist_db_node_map, pl_entry->db_name))
+         && (db_node = (ozone_node_t*)menu_playlist_index_get(&ozone->playlist_node_index,
+                        &ozone->horizontal_list, pl_entry->db_name))
          && GFX_SURFACE_HANDLE(db_node->icon))
       ozone->header_icon = GFX_SURFACE_HANDLE(db_node->icon);
 }
@@ -17136,9 +17131,9 @@ static void ozone_set_header_icon(ozone_handle_t *ozone, uint8_t header_icon)
 
             /* The sidebar map owns basename keys. Hidden playlists and
              * Explore views have no node and use the default icon. */
-            if (ozone->playlist_db_node_map && !string_is_empty(path))
-               node = RHMAP_GET_STR(ozone->playlist_db_node_map,
-                     path_basename_nocompression(path));
+            if (ozone->playlist_node_index.count && !string_is_empty(path))
+               node = (ozone_node_t*)menu_playlist_index_get(&ozone->playlist_node_index,
+                        &ozone->horizontal_list, path_basename_nocompression(path));
 
             if (node && GFX_SURFACE_HANDLE(node->icon))
                ozone->header_icon = GFX_SURFACE_HANDLE(node->icon);
