@@ -143,7 +143,7 @@ struct config_file
    /* Last node of 'includes', so adding one is O(1) instead of a
     * walk per '#include'. */
    struct config_include_list *includes_tail;
-   struct path_linked_list *references;
+   struct config_reference_paths *references;
    unsigned include_depth;
    uint8_t flags;
 };
@@ -364,7 +364,12 @@ int config_file_load_file(config_file_t *conf, const char *path,
  **/
 void config_file_free(config_file_t *conf);
 
-size_t config_file_add_reference(config_file_t *conf, char *path);
+/* Pass NULL for the first path. Paths are borrowed until the next
+ * reference append or config deinitialization. */
+const char *config_file_next_reference(const config_file_t *conf,
+      const char *previous);
+
+size_t config_file_add_reference(config_file_t *conf, const char *path);
 
 bool config_file_deinitialize(config_file_t *conf);
 

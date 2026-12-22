@@ -79,7 +79,6 @@ char *dir_get_ptr(enum rarch_dir_type type)
 const char *path_get(enum rarch_path_type type) { (void)type; return ""; }
 bool path_get_mtime(const char *path, int64_t *mtime)
 { (void)path; (void)mtime; return false; }
-void path_linked_list_free(struct path_linked_list *l) { (void)l; }
 size_t fill_pathname_join_delim(char *s, const char *dir, const char *path,
       const char delim, size_t len)
 { (void)delim; return fill_pathname_join(s, dir, path, len); }

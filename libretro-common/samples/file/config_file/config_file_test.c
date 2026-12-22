@@ -690,18 +690,24 @@ static void test_config_file_pathless_reference_no_crash(void)
    char *copy         = strdup("#reference \"some/other.cfg\"\nfoo = \"bar\"\n");
    config_file_t *cfg = config_file_new_from_string(copy, NULL);
 
+   const char *path;
    free(copy);
    if (!cfg)
       abort();
-   if (     !cfg->references
-         || !cfg->references->path
-         || strcmp(cfg->references->path, "some/other.cfg"))
+   path = config_file_next_reference(cfg, NULL);
+   if (!path || strcmp(path, "some/other.cfg"))
    {
       printf("[FAILED] pathless #reference not recorded verbatim (got %s)\n",
-            (cfg->references && cfg->references->path)
-                  ? cfg->references->path : "(none)");
+            path ? path : "(none)");
       abort();
    }
+   /* Appending a borrowed path grows the same storage it came from. */
+   if (config_file_add_reference(cfg, path) != strlen("some/other.cfg"))
+      abort();
+   path = config_file_next_reference(cfg, NULL);
+   if (!path || !(path = config_file_next_reference(cfg, path))
+         || strcmp(path, "some/other.cfg") || config_file_next_reference(cfg, path))
+      abort();
    printf("[SUCCESS] pathless '#reference' recorded verbatim without UB\n");
    config_file_free(cfg);
 }
@@ -714,19 +720,20 @@ static void test_config_file_stream_reference(void)
       "plain = first\ntabs\t=\tsecond#comment\r\n"
       "quoted = \"a#b\"\nempty = \nlast =#tail";
    config_file_stream_t *stream = config_file_stream_new(NULL);
+   const char *path;
    config_file_t *cfg;
    if (!stream || !config_file_stream_push(stream, text, sizeof(text) - 1)
          || !config_file_stream_push(stream, more, sizeof(more) - 1))
       abort();
    cfg = config_file_stream_finish(stream);
-   if (!cfg || !cfg->references || !cfg->references->path
-         || strcmp(cfg->references->path, "dir/one two.cfg")
-         || config_file_add_reference(cfg, "third.cfg") != 9
-         || !cfg->references->next
-         || strcmp(cfg->references->next->path, "second.cfg")
-         || !cfg->references->next->next
-         || strcmp(cfg->references->next->next->path, "third.cfg")
-         || cfg->references->next->next->next
+   if (!cfg || config_file_add_reference(cfg, "third.cfg") != 9
+         || !(path = config_file_next_reference(cfg, NULL))
+         || strcmp(path, "dir/one two.cfg")
+         || !(path = config_file_next_reference(cfg, path))
+         || strcmp(path, "second.cfg")
+         || !(path = config_file_next_reference(cfg, path))
+         || strcmp(path, "third.cfg")
+         || config_file_next_reference(cfg, path)
          || !cfg->entries || cfg->entries->key || cfg->entries->value
          || cfg->entries->key_len || cfg->entries->value_len
          || !config_get_entry(cfg, "quoted")
@@ -766,14 +773,13 @@ static void test_config_file_long_reference_kept(void)
 
    if (!(cfg = config_file_new(tmp)))
       abort();
-   actual = cfg->references ? cfg->references->path : NULL;
+   actual = config_file_next_reference(cfg, NULL);
    if (actual && actual[0] == '.' && (actual[1] == '/' || actual[1] == '\\'))
       actual += 2;
    if (!actual || strcmp(actual, ref))
    {
       printf("[FAILED] long #reference recorded as %zu bytes, wanted %zu: %s\n",
-            (cfg->references && cfg->references->path)
-                  ? strlen(cfg->references->path) : (size_t)0,
+            actual ? strlen(actual) : (size_t)0,
             strlen(ref), actual ? actual : "(none)");
       abort();
    }
@@ -1353,6 +1359,7 @@ static void test_config_file_per_config_io(void)
     * and is silently dropped; with a caller-supplied io it resolves
     * through that io, and the process-wide default is not disturbed,
     * which is what lets a task thread do this safely. */
+   const char *path;
    static const config_file_io_t io =
    { test_io_read_file, test_io_free_file, NULL };
    const config_file_io_t *before = config_file_get_io_default();
@@ -1402,10 +1409,11 @@ static void test_config_file_per_config_io(void)
 
    /* The include and both references share a temporary path buffer. */
    if (!(conf = config_file_new_with_io("refs.cfg", &io))
-         || !conf->references || !conf->references->next
-         || !strstr(conf->references->path, "one.cfg")
-         || !strstr(conf->references->next->path, "two.cfg")
-         || conf->references->next->next)
+         || !(path = config_file_next_reference(conf, NULL))
+         || !strstr(path, "one.cfg")
+         || !(path = config_file_next_reference(conf, path))
+         || !strstr(path, "two.cfg")
+         || config_file_next_reference(conf, path))
       abort();
    config_file_free(conf);
 
@@ -2897,7 +2905,7 @@ static void test_stream_ignored_packets(void)
          || !config_file_stream_push(stream, mixed, sizeof(mixed) - 1))
       abort();
    cfg = config_file_stream_finish(stream);
-   if (!cfg || !cfg->references || strcmp(cfg->references->path, "base.cfg")
+   if (!cfg || !cfg->references || strcmp(config_file_next_reference(cfg, NULL), "base.cfg")
          || !(entry = config_get_entry(cfg, "key"))
          || strcmp(entry->value, "value"))
       abort();
@@ -3242,7 +3250,7 @@ static void test_config_file_comment_blocks(void)
    config_file_free(cfg);
 
    cfg = config_file_new_from_string(directives, NULL);
-   if (!cfg || !cfg->references || strcmp(cfg->references->path, "base.cfg")
+   if (!cfg || !cfg->references || strcmp(config_file_next_reference(cfg, NULL), "base.cfg")
          || !config_get_entry(cfg, "b")
          || strcmp(config_get_entry(cfg, "b")->value, "in#side"))
       abort();

@@ -16,9 +16,6 @@ void input_remapping_deinit(bool save) { (void)save; }
 void input_remapping_set_defaults(bool clear) { (void)clear; }
 retro_atomic_int_t input_binds_generation;
 void input_binds_kept_invalidate(void) { }
-void path_linked_list_free(struct path_linked_list *l) { (void)l; }
-void path_linked_list_add_path(struct path_linked_list *l, char *p)
-{ (void)l; (void)p; }
 void fill_pathname_resolve_relative(char *s, const char *ref,
       const char *in, size_t len) { (void)ref; strlcpy(s, in, len); }
 size_t fill_pathname_abbreviated_or_relative(char *s, const char *ref,

@@ -269,13 +269,19 @@ static void config_file_free_owned(config_file_t *conf)
    conf->owned_bufs = NULL;
 }
 
+/* NUL-terminated paths follow the header in directive order. */
+struct config_reference_paths
+{
+   size_t used;
+   size_t capacity;
+};
+
 /* A parse owns its scratch storage. Nested includes get their own
  * storage so they cannot overwrite a live parent path or map. */
 struct config_parse_scratch
 {
    char *path;
    struct config_index *map;
-   struct path_linked_list **reference_link;
    char *window; /* transferable storage for one final stream line */
 };
 
@@ -1008,12 +1014,26 @@ static void config_file_add_sub_conf(config_file_t *conf, const char *path,
    }
 }
 
+const char *config_file_next_reference(const config_file_t *conf,
+      const char *previous)
+{
+   const struct config_reference_paths *refs = conf->references;
+   const char *first;
+   if (!refs)
+      return NULL;
+   first = (const char*)(refs + 1);
+   if (!previous)
+      return first;
+   previous += strlen(previous) + 1;
+   return previous < first + refs->used ? previous : NULL;
+}
+
 static CONFIG_FILE_NOINLINE size_t config_file_add_reference_len(config_file_t *conf,
       const char *path, size_t len, struct config_parse_scratch *scratch)
 {
-   struct path_linked_list **link = scratch->reference_link
-         ? scratch->reference_link : &conf->references;
-   char *copy;
+   struct config_reference_paths *refs = conf->references;
+   size_t used = refs ? refs->used : 0;
+   size_t needed;
    size_t result = len;
 
    /* Pathless configs keep the spelling from the input. Otherwise
@@ -1029,35 +1049,35 @@ static CONFIG_FILE_NOINLINE size_t config_file_add_reference_len(config_file_t *
       len  = result < PATH_MAX_LENGTH ? result : strlen(path);
    }
 
-   if (!(copy = (char*)malloc(len + 1)))
+   if (len >= (size_t)-1 - sizeof(*refs) - used)
       return 0;
-   memcpy(copy, path, len + 1);
-
-   /* Resume at the last link. A previous load or an entry callback
-    * may already have appended references here. Also accept an empty
-    * head supplied by path_linked_list_new(). */
-   while (*link && (*link)->path)
-      link = &(*link)->next;
-   if (!*link)
+   needed = used + len + 1;
+   if (!refs || needed > refs->capacity)
    {
-      struct path_linked_list *node =
-            (struct path_linked_list*)malloc(sizeof(*node));
-      if (!node)
-      {
-         free(copy);
+      size_t capacity = needed;
+      struct config_reference_paths *grown;
+      if (refs && refs->capacity <= ((size_t)-1 - sizeof(*refs)) / 2
+            && refs->capacity * 2 > needed)
+         capacity = refs->capacity * 2;
+      if (!(grown = (struct config_reference_paths*)malloc(sizeof(*refs) + capacity)))
          return 0;
-      }
-      node->next = NULL;
-      *link = node;
+      if (used)
+         memcpy(grown + 1, refs + 1, used);
+      /* The appended path may itself be borrowed from this config. */
+      memcpy((char*)(grown + 1) + used, path, len + 1);
+      grown->capacity = capacity;
+      free(refs);
+      conf->references = refs = grown;
    }
-   (*link)->path = copy;
-   scratch->reference_link = &(*link)->next;
+   else
+      memcpy((char*)(refs + 1) + used, path, len + 1);
+   refs->used = needed;
    return result;
 }
 
-size_t config_file_add_reference(config_file_t *conf, char *path)
+size_t config_file_add_reference(config_file_t *conf, const char *path)
 {
-   struct config_parse_scratch scratch = {NULL, NULL, NULL, NULL};
+   struct config_parse_scratch scratch = {0};
    size_t len = config_file_add_reference_len(conf, path,
          conf->path ? 0 : strlen(path), &scratch);
    free(scratch.path);
@@ -1236,7 +1256,7 @@ static int config_file_parse_buffer(config_file_t *conf,
    size_t hint;
    /* Mark included entries once, even through nested includes. */
    bool readonly = conf->include_depth != 0;
-   struct config_parse_scratch scratch = {NULL, NULL, NULL, NULL};
+   struct config_parse_scratch scratch = {0};
 
    if (p_opts & CONFIG_FILE_PARSE_FINAL)
       scratch.window = buf;
@@ -1700,7 +1720,7 @@ bool config_file_deinitialize(config_file_t *conf)
       inc_tmp = next;
    }
 
-   path_linked_list_free(conf->references);
+   free(conf->references);
 
    if (conf->path)
       free(conf->path);
@@ -3427,7 +3447,7 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
    const struct config_entry_list **ents = NULL;
    size_t n = 0;
    struct config_include_list *includes = conf->includes;
-   struct path_linked_list *ref_tmp = conf->references;
+   size_t ref_offset = 0;
 
    if (sort)
    {
@@ -3484,14 +3504,16 @@ bool config_file_dump(config_file_t *conf, FILE *file, bool sort)
    buf->file = file;
    buf->fill = 0;
 
-   while (ref_tmp)
+   while (conf->references && ref_offset < conf->references->used)
    {
-      pathname_make_slashes_portable(ref_tmp->path);
+      char *path = (char*)(conf->references + 1) + ref_offset;
+      size_t len = strlen(path);
+      pathname_make_slashes_portable(path);
       config_file_dump_line(buf,
             "#reference \"", STRLEN_CONST("#reference \""),
-            ref_tmp->path, strlen(ref_tmp->path),
+            path, len,
             "\"\n", STRLEN_CONST("\"\n"));
-      ref_tmp = ref_tmp->next;
+      ref_offset += len + 1;
    }
 
    if (ents)

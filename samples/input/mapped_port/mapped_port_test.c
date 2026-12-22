@@ -84,9 +84,6 @@ bool core_set_controller_port_device(retro_ctx_controller_info_t *pad)
 bool retroarch_ctl(enum rarch_ctl_state state, void *data)
 { (void)state; (void)data; return false; }
 /* config_file.c's #include and #reference, which no test reaches */
-void path_linked_list_free(struct path_linked_list *l) { (void)l; }
-void path_linked_list_add_path(struct path_linked_list *l, char *path)
-{ (void)l; (void)path; }
 void fill_pathname_resolve_relative(char *s, const char *ref,
       const char *in, size_t len)
 { (void)ref; strlcpy(s, in, len); }

@@ -1746,7 +1746,7 @@ static config_file_t *video_shader_get_root_preset_config(const char *path)
       }
       /* Get the absolute path and replace wildcards in the path */
       fill_pathname_expanded_and_absolute(nested_reference_path,
-            PATH_MAX_LENGTH, conf->path, conf->references->path);
+            PATH_MAX_LENGTH, conf->path, config_file_next_reference(conf, NULL));
       video_shader_replace_wildcards(nested_reference_path,
             PATH_MAX_LENGTH, conf->path);
       /* Create a new config from the referenced path */
@@ -1841,7 +1841,7 @@ static bool video_shader_check_reference_chain_for_save(
 
       /* Get the absolute path and replace wildcards in the path */
       fill_pathname_expanded_and_absolute(nested_ref_path,
-            PATH_MAX_LENGTH, conf->path, conf->references->path);
+            PATH_MAX_LENGTH, conf->path, config_file_next_reference(conf, NULL));
       video_shader_replace_wildcards(nested_ref_path,
             PATH_MAX_LENGTH, conf->path);
 
@@ -1972,7 +1972,7 @@ static bool video_shader_write_referenced_preset(
       char *abs_tmp_ref_path = buf + 2 * PATH_MAX_LENGTH + DIR_MAX_LENGTH;
       abs_tmp_ref_path[0] = '\0';
       fill_pathname_expanded_and_absolute(abs_tmp_ref_path, PATH_MAX_LENGTH,
-            ref_conf->path, ref_conf->references->path);
+            ref_conf->path, config_file_next_reference(ref_conf, NULL));
       video_shader_replace_wildcards(abs_tmp_ref_path,
             PATH_MAX_LENGTH, ref_conf->path);
       pathname_conform_slashes_to_os(abs_tmp_ref_path);
@@ -1991,7 +1991,7 @@ static bool video_shader_write_referenced_preset(
       if (ref_conf->references)
       {
          fill_pathname_expanded_and_absolute(path_to_ref, PATH_MAX_LENGTH,
-               ref_conf->path, ref_conf->references->path);
+               ref_conf->path, config_file_next_reference(ref_conf, NULL));
          video_shader_replace_wildcards(path_to_ref,
                PATH_MAX_LENGTH, ref_conf->path);
 
@@ -2003,7 +2003,7 @@ static bool video_shader_write_referenced_preset(
             if (ref_conf && ref_conf->references)
             {
                fill_pathname_expanded_and_absolute(path_to_ref, PATH_MAX_LENGTH,
-                     ref_conf->path, ref_conf->references->path);
+                     ref_conf->path, config_file_next_reference(ref_conf, NULL));
                video_shader_replace_wildcards(path_to_ref,
                      PATH_MAX_LENGTH, ref_conf->path);
             }
@@ -2714,13 +2714,13 @@ static void video_shader_apply_references(config_file_t *conf,
       struct video_shader *shader, struct video_shader_watch_chain *watch_paths,
       unsigned depth, char *scratch)
 {
-   const struct path_linked_list *ref = conf->references;
+   const char *ref = NULL;
    if (depth < SHADER_MAX_REFERENCE_DEPTH)
-      for (; ref; ref = ref->next)
+      while ((ref = config_file_next_reference(conf, ref)))
       {
          config_file_t *child;
          fill_pathname_expanded_and_absolute(scratch, PATH_MAX_LENGTH,
-               conf->path, ref->path);
+               conf->path, ref);
          video_shader_replace_wildcards(scratch, PATH_MAX_LENGTH, conf->path);
          if ((child = config_file_new_from_path_to_string(scratch)))
          {
@@ -2744,7 +2744,7 @@ static bool video_shader_load_preset_internal(const char *path,
    bool ret                                     = true;
    config_file_t *conf                          = NULL;
    struct video_shader_watch_chain watch_chain = {0};
-   struct path_linked_list* path_list_tmp       = NULL;
+   const char *ref_path;
    config_file_t *root_conf                     = video_shader_get_root_preset_config(path);
 
    if (!root_conf)
@@ -2802,14 +2802,14 @@ static bool video_shader_load_preset_internal(const char *path,
     * Check references starting with the second to make sure
     * they do not have a shader chains in them
    **/
-   path_list_tmp = (struct path_linked_list*)conf->references->next;
-   while (path_list_tmp)
+   ref_path = config_file_next_reference(conf, NULL);
+   while ((ref_path = config_file_next_reference(conf, ref_path)))
    {
       config_file_t *tmp_conf = NULL;
 
       /* Get the absolute path and replace wildcards in the path */
       fill_pathname_expanded_and_absolute(path_to_ref, PATH_MAX_LENGTH,
-            conf->path, path_list_tmp->path);
+            conf->path, ref_path);
       /* TODO/FIXME - dehardcode PATH_MAX_LENGTH */
       video_shader_replace_wildcards(path_to_ref, PATH_MAX_LENGTH, conf->path);
 
@@ -2834,7 +2834,6 @@ static bool video_shader_load_preset_internal(const char *path,
          ret = false;
          goto end;
       }
-      path_list_tmp = path_list_tmp->next;
    }
 
    /* Load the config from the shader chain from the first reference into the shader */
@@ -3334,7 +3333,7 @@ static bool video_shader_dir_follow_reference(char *s, size_t len)
       if (conf->references)
       {
          fill_pathname_expanded_and_absolute(s, len,
-               conf->path, conf->references->path);
+               conf->path, config_file_next_reference(conf, NULL));
          video_shader_replace_wildcards(s, len, conf->path);
          resolved = true;
       }
