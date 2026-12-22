@@ -539,10 +539,10 @@ static VIDEO_NOINLINE char *overlay_editor_pair(menu_rows_t *list,
    if (!(pair = menu_string_store_alloc(list->strings, len * 2)))
       return NULL;
    memcpy(pair, "- ", 2);
-   memcpy(pair + 2, name, n);
+   memmove(pair + 2, name, n);
    memcpy(pair + 2 + n, "  ", spaces);
    if (v)
-      memcpy(pair + 4 + n, value, v);
+      memmove(pair + 4 + n, value, v);
    pair[len - 1] = '\0';
    memmove(pair + len, pair, len);
    pair[len] = '+';
