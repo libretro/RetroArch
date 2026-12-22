@@ -826,8 +826,9 @@ static struct audio_device_list *pwire_enumerate_sinks(void)
    /* A daemon that does not answer has enumerated nothing; the list
     * is whatever the registry delivered before the deadline. */
    pipewire_core_wait_resync(pw);
-   if (pw->devicelist)
-      sl = audio_device_list_snapshot(pw->devicelist);
+   /* Transfer the list while registry callbacks are excluded. */
+   sl = pw->devicelist;
+   pw->devicelist = NULL;
    pw_thread_loop_unlock(pw->thread_loop);
 
    pipewire_core_deinit(pw);
