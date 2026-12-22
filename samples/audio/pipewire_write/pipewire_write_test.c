@@ -57,7 +57,7 @@ void RARCH_ERR(const char *fmt, ...)  { (void)fmt; log_lines++; }
 void RARCH_DBG(const char *fmt, ...)  { (void)fmt; }
 
 /* The graph: a wait plays one quantum out of the ring. */
-bool pipewire_loop_wait_ms(struct pw_thread_loop *loop, unsigned ms)
+bool pipewire_loop_wait_ms(pipewire_core_t *loop, unsigned ms)
 {
    uint32_t idx;
    int32_t  avail;

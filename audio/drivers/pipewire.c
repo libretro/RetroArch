@@ -366,7 +366,7 @@ static size_t pwire_microphone_wait_readable(void *driver_context,
       readable = pwire_microphone_readable(mic, &idx);
       if (readable >= (int32_t)len)
          break;
-      if (!pipewire_loop_wait_ms(pw->thread_loop, PIPEWIRE_STREAM_WAIT_MS))
+      if (!pipewire_loop_wait_ms(pw, PIPEWIRE_STREAM_WAIT_MS))
          break;
       if (pw_stream_get_state(mic->stream, &error) != PW_STREAM_STATE_STREAMING)
       {
@@ -405,7 +405,7 @@ static int pwire_microphone_read(void *driver_context, void *mic_context, void *
             break;
          }
 
-         if (!pipewire_loop_wait_ms(pw->thread_loop, PIPEWIRE_STREAM_WAIT_MS))
+         if (!pipewire_loop_wait_ms(pw, PIPEWIRE_STREAM_WAIT_MS))
          {
             /* No capture cycle within the bound: read nothing this
              * call rather than hold the caller. */
@@ -984,7 +984,7 @@ static ssize_t pwire_write(void *data, const void *buf_, size_t len)
           * streaming signals nothing; the bound turns that into a
           * write of what went rather than a thread held inside the
           * driver. */
-         if (!pipewire_loop_wait_ms(audio->pw->thread_loop, PIPEWIRE_STREAM_WAIT_MS))
+         if (!pipewire_loop_wait_ms(audio->pw, PIPEWIRE_STREAM_WAIT_MS))
             break;
          if (pw_stream_get_state(audio->stream, &error) != PW_STREAM_STATE_STREAMING)
          {
@@ -1303,7 +1303,7 @@ static size_t pwire_wait_writable(void *data, size_t len)
       /* As in pwire_write(): no cycle within the bound means no space
        * is coming from this call, which the pipeline treats as a pass
        * to skip, not a device gone. */
-      if (!pipewire_loop_wait_ms(audio->pw->thread_loop, PIPEWIRE_STREAM_WAIT_MS))
+      if (!pipewire_loop_wait_ms(audio->pw, PIPEWIRE_STREAM_WAIT_MS))
       {
          pw_thread_loop_unlock(audio->pw->thread_loop);
          return 0;

@@ -38,10 +38,19 @@
 #define PW_RARCH_MEDIA_CATEGORY_RECORD     "Capture"
 #define PW_RARCH_MEDIA_ROLE                "Game"
 
+struct pipewire_wait_timer
+{
+   struct pw_thread_loop *loop;
+   struct spa_source *source;
+   bool expired;
+};
+
 typedef struct pipewire_core
 {
    struct pw_thread_loop *thread_loop;
    struct pw_context *ctx;
+   struct pipewire_wait_timer io_timer;
+   bool io_timer_busy;
 
    struct pw_core *core;
    struct spa_hook core_listener;
@@ -65,16 +74,12 @@ bool pipewire_core_init(pipewire_core_t **pw, const char *loop_name, const struc
 
 void pipewire_core_deinit(pipewire_core_t *pw);
 
-/* Granularity of every bounded wait on the thread loop, and the
- * bounds themselves. A loop that is running answers in milliseconds;
- * the bounds are for one that is not. */
-#define PIPEWIRE_LOOP_WAIT_STEP_MS 100
 #define PIPEWIRE_SYNC_WAIT_MS      3000
 #define PIPEWIRE_STREAM_WAIT_MS    1000
 
 /* Sleep on the loop until it is signalled or ms have passed. Caller
  * holds the loop lock. Returns false on the deadline. */
-bool pipewire_loop_wait_ms(struct pw_thread_loop *loop, unsigned ms);
+bool pipewire_loop_wait_ms(pipewire_core_t *pw, unsigned ms);
 
 /* Round-trips a sync to the daemon. Returns false when it did not
  * answer within PIPEWIRE_SYNC_WAIT_MS. */

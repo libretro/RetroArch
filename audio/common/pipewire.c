@@ -63,37 +63,75 @@ static const struct pw_core_events core_events = {
       core_error_cb
 };
 
-bool pipewire_loop_wait_ms(struct pw_thread_loop *loop, unsigned ms)
+static void wait_timer_cb(void *data, uint64_t expirations)
 {
-   struct timespec abstime;
-   pw_thread_loop_get_time(loop, &abstime, (int64_t)ms * 1000000);
-   /* Zero on a signal; -ETIMEDOUT (or ETIMEDOUT, depending on the
-    * library's sign convention) on the deadline. Anything nonzero is
-    * "no signal came". */
-   return pw_thread_loop_timed_wait_full(loop, &abstime) == 0;
-}
-
-struct pipewire_startup_timer
-{
-   struct pw_thread_loop *loop;
-   bool expired;
-};
-
-static void startup_timer_cb(void *data, uint64_t expirations)
-{
-   struct pipewire_startup_timer *timer = (struct pipewire_startup_timer*)data;
+   struct pipewire_wait_timer *timer = (struct pipewire_wait_timer*)data;
    timer->expired = true;
    pw_thread_loop_signal(timer->loop, false);
+}
+
+/* Caller holds the thread-loop lock across timer setup and cleanup. */
+static bool wait_for_signal(struct pipewire_wait_timer *timer, unsigned ms)
+{
+   if (timer->expired)
+      return false;
+   if (!timer->source)
+   {
+      struct pw_loop *loop = pw_thread_loop_get_loop(timer->loop);
+      struct timespec delay = { ms / 1000, (ms % 1000) * 1000000L };
+      timer->source = pw_loop_add_timer(loop, wait_timer_cb, timer);
+      if (!timer->source || pw_loop_update_timer(loop, timer->source, &delay, NULL, false) < 0)
+         return false;
+   }
+   pw_thread_loop_wait(timer->loop);
+   return !timer->expired;
+}
+
+static void wait_timer_clear(struct pipewire_wait_timer *timer)
+{
+   if (timer->source)
+      pw_loop_destroy_source(pw_thread_loop_get_loop(timer->loop), timer->source);
+}
+
+bool pipewire_loop_wait_ms(pipewire_core_t *pw, unsigned ms)
+{
+   struct pipewire_wait_timer local = { pw->thread_loop, NULL, false };
+   struct pipewire_wait_timer *timer = &pw->io_timer;
+   struct pw_loop *loop = pw_thread_loop_get_loop(pw->thread_loop);
+   struct timespec delay = { ms / 1000, (ms % 1000) * 1000000L };
+   bool signalled = false;
+   if (!ms)
+      return false;
+   /* The wait releases the loop lock. Overlapping readers need separate
+    * deadlines, while the usual single waiter can reuse its timer. */
+   if (pw->io_timer_busy)
+      timer = &local;
+   else
+      pw->io_timer_busy = true;
+   timer->loop = pw->thread_loop;
+   timer->expired = false;
+   if (!timer->source)
+      timer->source = pw_loop_add_timer(loop, wait_timer_cb, timer);
+   if (timer->source && pw_loop_update_timer(loop, timer->source, &delay, NULL, false) >= 0)
+   {
+      pw_thread_loop_wait(timer->loop);
+      signalled = !timer->expired;
+   }
+   if (timer == &local)
+      wait_timer_clear(timer);
+   else
+   {
+      if (timer->source)
+         pw_loop_update_timer(loop, timer->source, NULL, NULL, false);
+      pw->io_timer_busy = false;
+   }
+   return signalled;
 }
 
 /* Caller holds the thread-loop lock. A NULL stream waits for core sync. */
 bool pipewire_wait_ready(pipewire_core_t *pw, struct pw_stream *stream)
 {
-   struct pipewire_startup_timer timer = { pw->thread_loop, false };
-   struct pw_loop *loop = pw_thread_loop_get_loop(timer.loop);
-   struct spa_source *source = NULL;
-   struct timespec delay = { PIPEWIRE_SYNC_WAIT_MS / 1000,
-         (PIPEWIRE_SYNC_WAIT_MS % 1000) * 1000000L };
+   struct pipewire_wait_timer timer = { pw->thread_loop, NULL, false };
    bool ready = false;
    while (!pw->error)
    {
@@ -112,22 +150,14 @@ bool pipewire_wait_ready(pipewire_core_t *pw, struct pw_stream *stream)
          ready = pw->pending_seq == pw->last_seq;
       if (ready)
          break;
-      if (timer.expired)
+      if (!wait_for_signal(&timer, PIPEWIRE_SYNC_WAIT_MS))
       {
          RARCH_WARN("[PipeWire] Timed out waiting for %s after %u ms.\n",
                stream ? "stream connection" : "core sync", PIPEWIRE_SYNC_WAIT_MS);
          break;
       }
-      if (!source)
-      {
-         source = pw_loop_add_timer(loop, startup_timer_cb, &timer);
-         if (!source || pw_loop_update_timer(loop, source, &delay, NULL, false) < 0)
-            break;
-      }
-      pw_thread_loop_wait(timer.loop);
    }
-   if (source)
-      pw_loop_destroy_source(loop, source);
+   wait_timer_clear(&timer);
    return ready;
 }
 
@@ -150,7 +180,7 @@ bool pipewire_stream_set_active(struct pw_thread_loop *loop, struct pw_stream *s
    enum pw_stream_state want = active ? PW_STREAM_STATE_STREAMING
                                       : PW_STREAM_STATE_PAUSED;
    const char       *error   = NULL;
-   int               laps;
+   struct pipewire_wait_timer timer = { loop, NULL, false };
 
    retro_assert(loop);
    retro_assert(stream);
@@ -163,14 +193,15 @@ bool pipewire_stream_set_active(struct pw_thread_loop *loop, struct pw_stream *s
     * state raises no further event, an error is final, and a stream
     * the graph never runs is given up on at the bound rather than
     * holding the calling thread. */
-   for (laps = 0; laps < PIPEWIRE_SET_ACTIVE_WAIT_SEC * 1000
-         / PIPEWIRE_LOOP_WAIT_STEP_MS; laps++)
+   for (;;)
    {
       st = pw_stream_get_state(stream, &error);
       if (st == want || st == PW_STREAM_STATE_ERROR)
          break;
-      pipewire_loop_wait_ms(loop, PIPEWIRE_LOOP_WAIT_STEP_MS);
+      if (!wait_for_signal(&timer, PIPEWIRE_SET_ACTIVE_WAIT_SEC * 1000))
+         break;
    }
+   wait_timer_clear(&timer);
    st = pw_stream_get_state(stream, &error);
    pw_thread_loop_unlock(loop);
 
@@ -247,6 +278,8 @@ void pipewire_core_deinit(pipewire_core_t *pw)
 
    if (pw->thread_loop)
       pw_thread_loop_stop(pw->thread_loop);
+
+   wait_timer_clear(&pw->io_timer);
 
    if (pw->registry)
    {
