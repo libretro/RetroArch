@@ -3046,7 +3046,13 @@ end:
    char *ret       = NULL;
    size_t cut;
    char *real_path = NULL;
-   if (!s || !*s || !(head = (char*)malloc(2 * PATH_MAX_LENGTH)))
+   size_t joined_cap = PATH_MAX_LENGTH;
+#if defined(PATH_MAX) && PATH_MAX > 0
+   /* realpath requires a PATH_MAX destination even for a short path. */
+   if (joined_cap < PATH_MAX)
+      joined_cap = PATH_MAX;
+#endif
+   if (!s || !*s || !(head = (char*)malloc(PATH_MAX_LENGTH + joined_cap)))
       return NULL;
    joined = head + PATH_MAX_LENGTH;
    if (strlcpy(head, s, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
@@ -3056,7 +3062,12 @@ end:
    {
       /* realpath() fails on a path that does not exist (yet): back
        * one component at a time until a leading part does */
-      if ((real_path = realpath(head, NULL)))
+#if defined(PATH_MAX) && PATH_MAX > 0
+      real_path = realpath(head, joined);
+#else
+      real_path = realpath(head, NULL);
+#endif
+      if (real_path)
          break;
       while (cut > 0 && s[cut - 1] == '/')
          cut--;
@@ -3076,8 +3087,12 @@ end:
    else
    {
       const char *tail = s + cut;
-      size_t _len      = strlcpy(joined, real_path, PATH_MAX_LENGTH);
+#if defined(PATH_MAX) && PATH_MAX > 0
+      size_t _len = strlen(joined);
+#else
+      size_t _len = strlcpy(joined, real_path, PATH_MAX_LENGTH);
       free(real_path);
+#endif
       if (_len >= PATH_MAX_LENGTH)
          goto end;
       if (*tail)
@@ -3148,16 +3163,20 @@ int retro_vfs_file_get_real_path_impl(libretro_vfs_implementation_file *stream,
       /* the name the kernel has for the open file */
       if (fd >= 0)
       {
-         char *buf = (char*)malloc(PATH_MAX > 1024 ? PATH_MAX : 1024);
+#if PATH_MAX <= 1024
+         char buf[1024];
+         if (fcntl(fd, F_GETPATH, buf) != -1 && strlcpy(s, buf, len) < len)
+            return 0;
+#else
+         char *buf = (char*)malloc(PATH_MAX);
          if (buf)
          {
-            if (fcntl(fd, F_GETPATH, buf) != -1 && strlcpy(s, buf, len) < len)
-            {
-               free(buf);
-               return 0;
-            }
+            bool ok = fcntl(fd, F_GETPATH, buf) != -1 && strlcpy(s, buf, len) < len;
             free(buf);
+            if (ok)
+               return 0;
          }
+#endif
       }
 #endif
 #if defined(__linux__)
