@@ -2146,7 +2146,7 @@ static void content_load_and_save_state_cb(retro_task_t *task,
       void *user_data, const char *error)
 {
    load_task_data_t *load_data = (load_task_data_t*)task_data;
-   const char            *path;
+   char                  *path;
    void                  *data;
    size_t                 size;
    int                    slot;
