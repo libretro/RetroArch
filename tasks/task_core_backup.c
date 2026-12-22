@@ -258,7 +258,7 @@ static int core_backup_copy_run(core_backup_handle_t *backup_handle)
 static retro_task_t *core_backup_task_new(const char *core_path,
       const char *core_name, const char *assets, const char *staged)
 {
-   const char *inputs[4] = {core_path, core_name, assets, staged};
+   const char *inputs[4];
    char *stored[4] = {NULL};
    size_t lengths[4];
    size_t size = sizeof(core_backup_handle_t);
@@ -267,6 +267,10 @@ static retro_task_t *core_backup_task_new(const char *core_path,
    char *tail;
    unsigned i;
 
+   inputs[0] = core_path;
+   inputs[1] = core_name;
+   inputs[2] = assets;
+   inputs[3] = staged;
    for (i = 0; i < 4; i++)
    {
       lengths[i] = inputs[i] ? strlen(inputs[i]) + 1 : 0;
