@@ -39,7 +39,6 @@
  * loading is faked - what matters here is how many items each
  * invocation takes on, not what an item does. */
 
-#include <array/rbuf.h>
 #include "../../../input/overlay_v2_art.h"
 #include "../../../input/overlay_v2_builtin.h"
 #include <stdio.h>
@@ -422,9 +421,9 @@ static void overlay_cb(retro_task_t *task, void *task_data,
 
    if (strcmp(data->overlay_path, OVERLAY_V2_BUILTIN_PATH) == 0)
    {
-      CHECK(data->size == 12 && RBUF_LEN(data->image_list) == 31,
+      CHECK(data->size == 12 && data->image_count == 31,
             "built-in pages or shared shape textures missing");
-      for (i = 0; i < RBUF_LEN(data->image_list); i++)
+      for (i = 0; i < data->image_count; i++)
       {
          struct texture_image *img = (struct texture_image*)
                data->image_list[i].image;
@@ -462,7 +461,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    {
       unsigned flags = OVERLAY_DESC_TARGET_PORTRAIT | OVERLAY_DESC_TARGET_LANDSCAPE;
       CHECK(data->active == data->overlays, "wrong initial page");
-      CHECK(RBUF_LEN(data->image_list) == 1
+      CHECK(data->image_count == 1
             && data->image_list[0].image == data->overlays[0].load_images,
             "shared background must use the first page slot");
       for (i = 0; i < 3; i++)
@@ -483,7 +482,7 @@ static void overlay_cb(retro_task_t *task, void *task_data,
    {
       const struct overlay *ol = &data->overlays[0];
       CHECK(!(ol->flags & OVERLAY_HAS_BASE_IMAGE)
-            && ol->load_images_size == 2 && RBUF_LEN(data->image_list) == 1
+            && ol->load_images_size == 2 && data->image_count == 1
             && data->image_list[0].image == &ol->load_images[0]
             && ol->load_images[0].pixels == ol->load_images[1].pixels
             && (ol->descs[0].flags & OVERLAY_DESC_HAS_IMAGE)
@@ -530,11 +529,12 @@ static void overlay_cb(retro_task_t *task, void *task_data,
     * path above.  The stub used to leave it alone, which is why
     * this oracle could not see a second release of the same list
     * in the loader's cleanup. */
-   for (i = 0; i < RBUF_LEN(data->image_list); i++)
+   for (i = 0; i < data->image_count; i++)
    {
       free(data->image_list[i].anim.data);
    }
-   RBUF_FREE(data->image_list);
+   free(data->image_list);
+   data->image_list = NULL;
    free(data);
 }
 
@@ -601,7 +601,7 @@ static void anim_cb(retro_task_t *task, void *task_data,
    overlay_task_data_t *data = (overlay_task_data_t*)task_data;
    unsigned i;
    if (data && data->image_list)
-      for (i = 0; i < RBUF_LEN(data->image_list); i++)
+      for (i = 0; i < data->image_count; i++)
       {
          const overlay_anim_src_t *src = &data->image_list[i].anim;
          if (i == 1 && src->data && src->len == 8 &&

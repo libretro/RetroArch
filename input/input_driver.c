@@ -18,7 +18,6 @@
  *  with RetroArch. If not, see <http://www.gnu.org/licenses/>.
  **/
 
-#include <array/rbuf.h>
 #include <memory/mem_stats.h>
 #include "libretro.h"
 #include <queues/message_queue.h>
@@ -14594,6 +14593,7 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
 {
    size_t i;
 #ifdef HAVE_RPNG
+   size_t image_count = ol->num_images;
    bool animated = false;
 #endif
 
@@ -14722,7 +14722,7 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
    }
 
    /* Allocation failed before the file bytes could transfer. */
-   for (i = 0; i < RBUF_LEN(image_list); i++)
+   for (i = 0; i < image_count; i++)
    {
       free(image_list[i].anim.data);
    }
@@ -14738,12 +14738,13 @@ static void input_overlay_discard_load(overlay_task_data_t *data)
    size_t i;
    if (data->image_list)
    {
-      for (i = 0; i < RBUF_LEN(data->image_list); i++)
+      for (i = 0; i < data->image_count; i++)
       {
          image_texture_free(data->image_list[i].image);
          free(data->image_list[i].anim.data);
       }
-      RBUF_FREE(data->image_list);
+      free(data->image_list);
+      data->image_list = NULL;
    }
    for (i = 0; i < data->size; i++)
       input_overlay_free_overlay(&data->overlays[i]);
@@ -14780,7 +14781,7 @@ static void input_overlay_loaded(retro_task_t *task,
    ol->active      = data->active;
    ol->path        = data->overlay_path;
    ol->editable_conf = data->editable_conf;
-   ol->num_images  = RBUF_LEN(data->image_list);
+   ol->num_images  = data->image_count;
    ol->next_index  = (unsigned)((ol->index + 1) % ol->size);
    ol->flags      |= INPUT_OVERLAY_ALIVE;
    if (data->flags & OVERLAY_LOADER_IS_OSK)
@@ -14812,7 +14813,8 @@ static void input_overlay_loaded(retro_task_t *task,
 
    if (ol->num_images > 0)
       input_overlay_loaded_move_images(ol, data->image_list);
-   RBUF_FREE(data->image_list);
+   free(data->image_list);
+   data->image_list = NULL;
 
    free(data);
 

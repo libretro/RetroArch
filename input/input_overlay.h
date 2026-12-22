@@ -553,6 +553,7 @@ typedef struct
    struct overlay *active;
    /* One row per unique image. Animation bytes transfer with the texture. */
    struct overlay_loaded_image *image_list;
+   size_t image_count;
    size_t size;
    uint16_t overlay_types;
    uint8_t flags;

@@ -21,7 +21,6 @@
 
 #include <math.h>
 #include <compat/strl.h>
-#include <array/rbuf.h>
 #include <file/file_path.h>
 #include <file/archive_mount.h>
 #include <encodings/crc32.h>
@@ -3967,11 +3966,10 @@ static void menu_input_wifi_cb(void *userdata, const char *passphrase)
    struct menu_state *menu_st   = menu_state_get_ptr();
    unsigned idx                 = menu_st->input_dialog_kb_idx;
    wifi_network_scan_t *scan    = driver_wifi_get_ssids();
-   wifi_network_info_t *netinfo = &scan->net_list[idx];
 
-   if (     (idx < RBUF_LEN(scan->net_list))
-         && passphrase)
+   if (scan && idx < scan->count && passphrase)
    {
+      wifi_network_info_t *netinfo = &scan->net_list[idx];
       /* Need to fill in the passphrase that we got from the user! */
       strlcpy(netinfo->passphrase, passphrase, sizeof(netinfo->passphrase));
       task_push_wifi_connect(NULL, netinfo);
@@ -3985,7 +3983,7 @@ static int action_ok_wifi(const char *path, const char *label_setting,
 {
    menu_input_ctx_line_t line = {0};
    wifi_network_scan_t* scan = driver_wifi_get_ssids();
-   if (idx >= RBUF_LEN(scan->net_list))
+   if (!scan || idx >= scan->count)
       return -1;
 
    /* No need to ask for a password, should be stored */

@@ -2781,7 +2781,7 @@ void gfx_thumbnail_request_poster(const char *path, gfx_thumbnail_t *thumbnail,
 
 #ifdef HAVE_MENU
 #include "../verbosity.h"
-#include <array/rbuf.h>
+#include <array/array_storage.h>
 #include <lists/dir_list.h>
 #include <streams/image_texture_file.h>
 
@@ -2941,6 +2941,7 @@ struct gfx_spread_reader
 {
    struct rpdf *pdf;
    char *file_paths;
+   struct retro_array_size file_paths_size;
    const char **files;
    unsigned count,start,width,height,first[2];
    double position;
@@ -3017,7 +3018,7 @@ void gfx_spread_close(struct gfx_spread_reader *r)
    gfx_spread_clear_animations(r,0);
    gfx_spread_clear_animations(r,1);
    free(r->files);
-   RBUF_FREE(r->file_paths);
+   RETRO_ARRAY_FREE(r->file_paths, r->file_paths_size);
    image_texture_free(&r->rows[0]);
    image_texture_free(&r->rows[1]);
    image_texture_free(&r->view);
@@ -3032,11 +3033,11 @@ static bool gfx_spread_scan_active(void *data)
 static bool gfx_spread_add_file(void *ctx, const char *path, int type)
 {
    struct gfx_spread_reader *r = (struct gfx_spread_reader*)ctx;
-   size_t start = RBUF_LEN(r->file_paths);
+   size_t start = r->file_paths_size.count;
    size_t bytes = strlen(path) + 1;
    (void)type;
-   if (r->count == UINT_MAX || bytes > SIZE_MAX / 4 - start ||
-         RBUF_RESIZE(r->file_paths, start + bytes) != start + bytes)
+   if (r->count == UINT_MAX || bytes > SIZE_MAX - start ||
+         RETRO_ARRAY_RESIZE(char, r->file_paths, r->file_paths_size, start + bytes) != start + bytes)
       return false;
    memcpy(r->file_paths + start, path, bytes);
    r->count++;

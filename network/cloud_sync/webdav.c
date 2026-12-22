@@ -15,7 +15,7 @@
 #include <compat/strl.h>
 #include <encodings/base64.h>
 #include <features/features_cpu.h>
-#include <array/rbuf.h>
+#include <array/array_storage.h>
 #include <lrc_hash.h>
 #include <net/net_http.h>
 #include <time/rtime.h>
@@ -61,6 +61,8 @@ typedef struct
    char url[PATH_MAX_LENGTH];
 
    /* Collections this sync has already created on the server. */
+   struct retro_array_size urls_size;
+   struct retro_array_size offsets_size;
    char *dir_urls;
    uint32_t *dir_offsets; /* Sorted by URL, bytewise and case-sensitive. */
 
@@ -777,8 +779,8 @@ static void webdav_stat_cb(retro_task_t *task, void *task_data, void *user_data,
 
 static void webdav_dirs_free(webdav_state_t *webdav_st)
 {
-   RBUF_FREE(webdav_st->dir_urls);
-   RBUF_FREE(webdav_st->dir_offsets);
+   RETRO_ARRAY_FREE(webdav_st->dir_urls, webdav_st->urls_size);
+   RETRO_ARRAY_FREE(webdav_st->dir_offsets, webdav_st->offsets_size);
 }
 
 static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
@@ -959,7 +961,7 @@ static bool webdav_read(const char *path, const char *file,
 static bool webdav_dir_find(const webdav_state_t *st, const char *url,
       size_t *position)
 {
-   size_t lo = 0, hi = RBUF_LEN(st->dir_offsets);
+   size_t lo = 0, hi = st->offsets_size.count;
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
@@ -979,25 +981,23 @@ static bool webdav_dir_find(const webdav_state_t *st, const char *url,
 static void webdav_dir_remember(const char *url)
 {
    webdav_state_t *st = webdav_state_get_ptr();
-   size_t pos, bytes = RBUF_LEN(st->dir_urls);
-   size_t count = RBUF_LEN(st->dir_offsets);
-   size_t limit = MIN(SIZE_MAX / 4, UINT32_MAX);
+   size_t pos, bytes = st->urls_size.count;
+   size_t count = st->offsets_size.count;
    size_t len;
 
    if (webdav_dir_find(st, url, &pos))
       return;
 
    len = strlen(url) + 1;
-   /* Leave room for the growable buffers to double on 32-bit hosts. */
-   if (len > limit - bytes ||
-       count >= SIZE_MAX / 4 / sizeof(*st->dir_offsets))
+   if (len > UINT32_MAX - bytes || len > SIZE_MAX - bytes ||
+       count >= SIZE_MAX / sizeof(*st->dir_offsets))
       return;
-   if (!RBUF_TRYFIT(st->dir_offsets, count + 1) ||
-       !RBUF_TRYFIT(st->dir_urls, bytes + len))
+   if (!RETRO_ARRAY_RESERVE(uint32_t, st->dir_offsets, st->offsets_size, count + 1) ||
+       !RETRO_ARRAY_RESERVE(char, st->dir_urls, st->urls_size, bytes + len))
       return;
-   RBUF_RESIZE(st->dir_urls, bytes + len);
+   st->urls_size.count = bytes + len;
    memcpy(st->dir_urls + bytes, url, len);
-   RBUF_RESIZE(st->dir_offsets, count + 1);
+   st->offsets_size.count = count + 1;
    memmove(st->dir_offsets + pos + 1, st->dir_offsets + pos,
          (count - pos) * sizeof(*st->dir_offsets));
    st->dir_offsets[pos] = (uint32_t)bytes;

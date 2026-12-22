@@ -24,7 +24,6 @@
 
 #include <boolean.h>
 #include <compat/strl.h>
-#include <array/rhmap.h>
 #include <file/file_path.h>
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
@@ -61,7 +60,8 @@ struct decompress_manifest
    char    *text;            /* the file as read, its names cut in place */
    decompress_manifest_chunk_t *chunks;   /* names of lines added */
    decompress_manifest_line_t *lines;     /* in file order */
-   uint32_t *map;            /* name to index in lines; borrows the names */
+   uint32_t *map;            /* one-based line indices; zero is empty */
+   size_t   map_capacity;
    size_t   count;
    size_t   cap;
    size_t   cursor;          /* the line after the last hit */
@@ -271,36 +271,61 @@ static void decompress_manifest_load(decompress_manifest_t *m)
    m->text = (char*)buf;
 }
 
-/* Of two lines with one name the first stays */
-static bool decompress_manifest_map_build(decompress_manifest_t *m)
+/* Probe by the line's existing name. Only its index lives in the table. */
+static size_t decompress_manifest_slot(const decompress_manifest_t *m,
+      const char *name)
 {
-   size_t i;
-   size_t kept    = 0;
-   size_t cursor  = m->cursor;
-   uint32_t *map  = NULL;
+   const unsigned char *p = (const unsigned char*)name;
+   uint32_t hash = 2166136261U;
+   size_t slot;
+   while (*p)
+      hash = (hash ^ *p++) * 16777619U;
+   slot = hash & (m->map_capacity - 1);
+   while (m->map[slot] && strcmp(m->lines[m->map[slot] - 1].name, name))
+      slot = (slot + 1) & (m->map_capacity - 1);
+   return slot;
+}
 
-   if (m->map)
+/* Rebuild at half load. The first occurrence of a duplicate name stays. */
+static bool decompress_manifest_map_reserve(decompress_manifest_t *m,
+      size_t needed)
+{
+   size_t i, kept = 0, cursor = m->cursor;
+   size_t capacity = m->map_capacity;
+   uint32_t *map;
+
+   if (needed <= capacity / 2 && capacity)
       return true;
-   if (!RHMAP_TRYFIT(map, m->count + 1))
+   if (needed > UINT32_MAX)
       return false;
-   RHMAP_BORROW_KEYS(map);
-
+   if (!capacity)
+      capacity = 16;
+   while (needed > capacity / 2)
+   {
+      if (capacity > SIZE_MAX / sizeof(*map) / 2)
+         return false;
+      capacity *= 2;
+   }
+   if (!(map = (uint32_t*)calloc(capacity, sizeof(*map))))
+      return false;
+   free(m->map);
+   m->map          = map;
+   m->map_capacity = capacity;
    for (i = 0; i < m->count; i++)
    {
-      if (RHMAP_HAS_STR(map, m->lines[i].name))
+      size_t slot = decompress_manifest_slot(m, m->lines[i].name);
+      if (map[slot])
       {
          if (i < m->cursor)
             cursor--;
          continue;
       }
-      m->lines[kept] = m->lines[i];
-      RHMAP_SET_STR(map, m->lines[kept].name, (uint32_t)kept);
-      kept++;
+      if (i != kept)
+         m->lines[kept] = m->lines[i];
+      map[slot] = (uint32_t)++kept;
    }
-
    m->count  = kept;
    m->cursor = cursor;
-   m->map    = map;
    return true;
 }
 
@@ -308,19 +333,20 @@ static bool decompress_manifest_map_build(decompress_manifest_t *m)
 static ptrdiff_t decompress_manifest_find(decompress_manifest_t *m,
       const char *name)
 {
-   ptrdiff_t slot;
+   uint32_t index;
 
    /* Members keep their order from one archive to the next */
    if (     m->cursor < m->count
          && !strcmp(m->lines[m->cursor].name, name))
       return (ptrdiff_t)m->cursor++;
 
-   if (!decompress_manifest_map_build(m))
+   if (!decompress_manifest_map_reserve(m, m->count))
       return -1;
-   if ((slot = RHMAP_IDX_STR(m->map, name)) < 0)
+   index = m->map[decompress_manifest_slot(m, name)];
+   if (!index)
       return -1;
-   m->cursor = (size_t)m->map[slot] + 1;
-   return (ptrdiff_t)m->map[slot];
+   m->cursor = index;
+   return (ptrdiff_t)(index - 1);
 }
 
 /* An mtime of 0 is none: some platforms' stat leaves it 0 (the 3DS's) */
@@ -360,14 +386,14 @@ static void decompress_manifest_commit(decompress_manifest_t *m)
       }
       /* Without the map a second line of this name could be added */
       else if (m->map
-            && RHMAP_TRYFIT(m->map, m->count + 1)
+            && decompress_manifest_map_reserve(m, m->count + 1)
             && (name = decompress_manifest_keep(m, name,
                   m->pending_name_len))
             && decompress_manifest_append(m, name, m->pending_name_len,
                m->pending_size, mtime, m->pending_crc))
       {
          m->lines[m->count - 1].seen = true;
-         RHMAP_SET_STR(m->map, name, (uint32_t)(m->count - 1));
+         m->map[decompress_manifest_slot(m, name)] = (uint32_t)m->count;
          m->cursor = m->count;
          m->dirty  = true;
       }
@@ -407,7 +433,7 @@ void decompress_manifest_free(decompress_manifest_t *m)
 {
    if (!m)
       return;
-   RHMAP_FREE(m->map);
+   free(m->map);
    while (m->chunks)
    {
       decompress_manifest_chunk_t *next = m->chunks->next;
@@ -584,7 +610,9 @@ bool decompress_manifest_save(decompress_manifest_t *m, bool clean)
       }
       if (kept != m->count)
       {
-         RHMAP_FREE(m->map);
+         free(m->map);
+         m->map = NULL;
+         m->map_capacity = 0;
          m->count  = kept;
          m->cursor = 0;
          m->dirty  = true;

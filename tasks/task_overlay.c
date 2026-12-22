@@ -14,7 +14,7 @@
  */
 
 #include <float.h>
-#include <array/rbuf.h>
+#include <array/array_storage.h>
 #include <stdlib.h>
 
 #include <compat/strl.h>
@@ -61,6 +61,8 @@ typedef struct overlay_loader overlay_loader_t;
 /* Paths stay with the loader. Workers read them only after collection. */
 struct overlay_paths
 {
+   struct retro_array_size offsets_size;
+   struct retro_array_size text_size;
    uint32_t *offsets;
    char *text;
 };
@@ -69,7 +71,7 @@ static size_t task_overlay_path_find(const struct overlay_paths *paths,
       const char *path)
 {
    size_t i;
-   for (i = 0; i < RBUF_LEN(paths->offsets); i++)
+   for (i = 0; i < paths->offsets_size.count; i++)
    {
       const char *a = paths->text + paths->offsets[i];
       const char *b = path;
@@ -87,22 +89,22 @@ static size_t task_overlay_path_find(const struct overlay_paths *paths,
 
 static bool task_overlay_path_add(struct overlay_paths *paths, const char *path)
 {
-   size_t used = RBUF_LEN(paths->text), count = RBUF_LEN(paths->offsets);
+   size_t used = paths->text_size.count, count = paths->offsets_size.count;
    size_t len = strlen(path) + 1;
-   if (len > MIN(SIZE_MAX / 4, UINT32_MAX) - used ||
-         count >= SIZE_MAX / 4 / sizeof(*paths->offsets) ||
-         !RBUF_TRYFIT(paths->offsets, count + 1) ||
-         RBUF_RESIZE(paths->text, used + len) != used + len)
+   if (len > UINT32_MAX - used || len > SIZE_MAX - used ||
+         count >= SIZE_MAX / sizeof(*paths->offsets) ||
+         !RETRO_ARRAY_RESERVE(uint32_t, paths->offsets, paths->offsets_size, count + 1) ||
+         RETRO_ARRAY_RESIZE(char, paths->text, paths->text_size, used + len) != used + len)
       return false;
    memcpy(paths->text + used, path, len);
-   RBUF_PUSH(paths->offsets, (uint32_t)used);
+   paths->offsets[paths->offsets_size.count++] = (uint32_t)used;
    return true;
 }
 
 static void task_overlay_paths_free(struct overlay_paths *paths)
 {
-   RBUF_FREE(paths->text);
-   RBUF_FREE(paths->offsets);
+   RETRO_ARRAY_FREE(paths->text, paths->text_size);
+   RETRO_ARRAY_FREE(paths->offsets, paths->offsets_size);
 }
 
 struct overlay_loader
@@ -118,6 +120,7 @@ struct overlay_loader
    struct overlay *overlays;
    struct overlay *active;
    struct overlay_loaded_image *image_list;
+   struct retro_array_size images_size;
    struct overlay_paths image_paths;
    /* One result per relative path, indexed in the same order. */
    struct overlay_paths predecoded;
@@ -481,7 +484,7 @@ static void task_overlay_predecode(overlay_loader_t *loader)
       }
    }
 
-   n = (unsigned)RBUF_LEN(rel->offsets);
+   n = (unsigned)rel->offsets_size.count;
    if (n < 2 || !(loader->results = (overlay_predecoded_t*)calloc(n,
                sizeof(*loader->results))))
    {
@@ -501,7 +504,7 @@ static void task_overlay_predecoded_free(overlay_loader_t *loader)
    size_t i;
    if (!loader->results)
       return;
-   for (i = 0; loader->remaining && i < RBUF_LEN(loader->predecoded.offsets); i++)
+   for (i = 0; loader->remaining && i < loader->predecoded.offsets_size.count; i++)
    {
       overlay_predecoded_t *item = &loader->results[i];
       if (!item->taken)
@@ -561,8 +564,7 @@ static bool task_overlay_load_image_texture(
    /* Load image if unique. Copy existing texture_image if not */
    if (img_idx == SIZE_MAX)
    {
-      struct overlay_loaded_image row;
-      size_t count = RBUF_LEN(loader->image_list);
+      size_t count = loader->images_size.count;
       overlay_anim_src_t anim;
       char full_path[PATH_MAX_LENGTH];
       int png_probe = -1;
@@ -646,17 +648,18 @@ static bool task_overlay_load_image_texture(
                (loader->flags & OVERLAY_LOADER_NO_ANIM) ? NULL : &anim))
          return false;
 
-      if (count >= SIZE_MAX / 4 / sizeof(row) ||
-            !RBUF_TRYFIT(loader->image_list, count + 1) ||
+      if (count >= UINT_MAX ||
+            !RETRO_ARRAY_RESERVE(struct overlay_loaded_image, loader->image_list,
+                  loader->images_size, count + 1) ||
             !task_overlay_path_add(&loader->image_paths, rel_path))
       {
          image_texture_free(image);
          free(anim.data);
          return false;
       }
-      row.image = image;
-      row.anim  = anim;
-      RBUF_PUSH(loader->image_list, row);
+      loader->image_list[count].image = image;
+      loader->image_list[count].anim  = anim;
+      loader->images_size.count++;
       if (pack_idx)
          *pack_idx = (unsigned)count;
    }
@@ -1587,12 +1590,12 @@ static void task_overlay_free(retro_task_t *task)
     * flag missed: a load that completes but cannot allocate its
     * payload used to leak the lot. */
    task_overlay_paths_free(&loader->image_paths);
-   for (i = 0; i < RBUF_LEN(loader->image_list); i++)
+   for (i = 0; i < loader->images_size.count; i++)
    {
       image_texture_free(loader->image_list[i].image);
       free(loader->image_list[i].anim.data);
    }
-   RBUF_FREE(loader->image_list);
+   free(loader->image_list);
 
    if (loader->overlays)
    {
@@ -1669,6 +1672,7 @@ static void task_overlay_handler(retro_task_t *task)
       data->overlay_types               = loader->overlay_types;
       data->overlay_path                = loader->overlay_path;
       data->image_list                  = loader->image_list;
+      data->image_count                 = loader->images_size.count;
 #ifdef HAVE_MENU
       /* The editor may adopt the parsed document from a loose v2 preset.
        * Archive configs have an IO context owned by this loader. */
@@ -1693,6 +1697,8 @@ static void task_overlay_handler(retro_task_t *task)
       loader->active                    = NULL;
       loader->overlay_path              = NULL;
       loader->image_list                = NULL;
+      loader->images_size.count         = 0;
+      loader->images_size.capacity      = 0;
 
       task_set_data(task, data);
    }

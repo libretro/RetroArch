@@ -283,7 +283,7 @@ static void test_collection_cache(void)
       webdav_dir_remember(url);
       webdav_dir_remember(url);
    }
-   CHECK(RBUF_LEN(st->dir_offsets) == 64, "remember each collection once");
+   CHECK(st->offsets_size.count == 64, "remember each collection once");
    for (i = 1; i <= 64; i++)
    {
       snprintf(url, sizeof(url), BASE "saves/%02u/", i);

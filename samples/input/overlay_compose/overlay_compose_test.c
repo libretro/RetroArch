@@ -19,7 +19,6 @@
 #include <string.h>
 
 #include <formats/rpng.h>
-#include <array/rbuf.h>
 #include <streams/file_stream.h>
 
 #include "input/input_overlay.h"
@@ -80,9 +79,8 @@ static void pack_free(input_overlay_t *ol)
    free(ol);
 }
 
-static void add_animation(struct overlay_loaded_image **images, const char *path)
+static void add_animation(struct overlay_loaded_image *row, const char *path)
 {
-   struct overlay_loaded_image row;
    struct texture_image *img  = (struct texture_image*)calloc(1, sizeof(*img));
    int64_t len                = 0;
    void *buf                  = NULL;
@@ -98,32 +96,28 @@ static void add_animation(struct overlay_loaded_image **images, const char *path
    img->height        = H;
    img->supports_rgba = true;
    img->pixels        = (uint32_t*)calloc(W * H, sizeof(uint32_t));
-   row.image     = img;
-   row.anim.data = buf;
-   row.anim.len  = (size_t)len;
-   RBUF_PUSH(*images, row);
+   row->image     = img;
+   row->anim.data = buf;
+   row->anim.len  = (size_t)len;
 }
 
 static input_overlay_t *load(const char *path, const char *extra)
 {
-   struct overlay_loaded_image still = {0};
-   struct overlay_loaded_image *images = NULL;
+   struct overlay_loaded_image images[3] = {0};
    input_overlay_t *ol = (input_overlay_t*)calloc(1, sizeof(*ol));
    if (!ol)
       exit(1);
-   add_animation(&images, path);
+   add_animation(&images[0], path);
 
    /* Include a still so a one-element stride cannot pass unnoticed. */
-   still.image = (struct texture_image*)calloc(1, sizeof(*still.image));
-   if (!still.image)
+   images[1].image = (struct texture_image*)calloc(1, sizeof(*images[1].image));
+   if (!images[1].image)
       exit(1);
-   RBUF_PUSH(images, still);
    if (extra)
-      add_animation(&images, extra);
-   ol->num_images = RBUF_LEN(images);
+      add_animation(&images[2], extra);
+   ol->num_images = extra ? 3 : 2;
    frame_copies   = 0;
    input_overlay_loaded_move_images(ol, images);
-   RBUF_FREE(images);
    CHECK(ol->anim_data && !ol->anim_data[1] && !ol->anim_stream[1]
          && !ol->anim_player[1] && !ol->anim_2frame_pix[1]
          && !ol->anim_resend[1] && !ol->anim_2frame[1]
