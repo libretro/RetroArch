@@ -309,6 +309,19 @@ public class RetroActivityCamera extends RetroActivityCommon
       mCamera.addCallbackBuffer(buf);
   }
 
+  /** Rotation in the high word, then 16-bit width and height. Zero on failure. */
+  public long onCameraRawInitInfo(int width, int height)
+  {
+    if (!onCameraRawInit(width, height))
+      return 0;
+    if (rawWidth <= 0 || rawWidth > 0xffff || rawHeight <= 0 || rawHeight > 0xffff)
+    {
+      onCameraFree();
+      return 0;
+    }
+    return ((long)rawRotation << 32) | ((long)rawWidth << 16) | rawHeight;
+  }
+
   public int onCameraRawWidth()
   {
     return rawWidth;

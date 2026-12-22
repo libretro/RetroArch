@@ -465,6 +465,61 @@ drop:
 
 /* ---- legacy Camera, through Java --------------------------------- */
 
+/* Preview geometry stays fixed until free. Older activities expose it
+ * through three getters instead of returning it from initialization. */
+static bool android_java_raw_init(androidcamera_t *cam, JNIEnv *env,
+      jobject activity, jclass activity_class)
+{
+   jint width  = (jint)VIDEO_SCALE_W(cam->dims);
+   jint height = (jint)VIDEO_SCALE_H(cam->dims);
+   jmethodID init = (*env)->GetMethodID(env, activity_class,
+         "onCameraRawInitInfo", "(II)J");
+   if (init)
+   {
+      jlong info = (*env)->CallLongMethod(env, activity, init, width, height);
+      if ((*env)->ExceptionCheck(env))
+      {
+         (*env)->ExceptionDescribe(env);
+         (*env)->ExceptionClear(env);
+         return false;
+      }
+      if (!info)
+         return false;
+      cam->dims     = (unsigned)info;
+      cam->rotation = (unsigned)((uint64_t)info >> 32);
+   }
+   else
+   {
+      jmethodID width_method, height_method, rotation_method;
+      jboolean ok = JNI_FALSE;
+      jint w, h, rot;
+
+      if ((*env)->ExceptionCheck(env))
+         (*env)->ExceptionClear(env);
+      GET_METHOD_ID(env, init,            activity_class, "onCameraRawInit",     "(II)Z");
+      GET_METHOD_ID(env, width_method,    activity_class, "onCameraRawWidth",    "()I");
+      GET_METHOD_ID(env, height_method,   activity_class, "onCameraRawHeight",   "()I");
+      GET_METHOD_ID(env, rotation_method, activity_class, "onCameraRawRotation", "()I");
+      if (!init || !width_method || !height_method || !rotation_method)
+         return false;
+
+      CALL_BOOLEAN_METHOD_PARAM(env, ok, activity, init, width, height);
+      if (!ok)
+         return false;
+      CALL_INT_METHOD(env, w,   activity, width_method);
+      CALL_INT_METHOD(env, h,   activity, height_method);
+      CALL_INT_METHOD(env, rot, activity, rotation_method);
+      if (w <= 0 || h <= 0 || !VIDEO_SCALE_FITS(w, h))
+      {
+         CALL_VOID_METHOD(env, activity, cam->onCameraFree);
+         return false;
+      }
+      cam->dims     = VIDEO_SCALE_PACK(w, h);
+      cam->rotation = (unsigned)rot;
+   }
+   return true;
+}
+
 /* The newest NV21 preview buffer, pinned; @arr and @base come back
  * for android_java_frame_done once the core has read it. */
 static bool android_java_frame(androidcamera_t *cam, JNIEnv *env,
@@ -620,35 +675,11 @@ static void *android_camera_init(const char *device, uint64_t caps,
    }
    else
    {
-      jmethodID width_method, height_method, rotation_method;
-      jint w, h, rot;
-
-      GET_METHOD_ID(env, init_method,          class, "onCameraRawInit",     "(II)Z");
-      GET_METHOD_ID(env, cam->onCameraPollRaw, class, "onCameraPollRaw",     "()[B");
-      GET_METHOD_ID(env, cam->onCameraRawDone, class, "onCameraRawDone",     "([B)V");
-      GET_METHOD_ID(env, width_method,         class, "onCameraRawWidth",    "()I");
-      GET_METHOD_ID(env, height_method,        class, "onCameraRawHeight",   "()I");
-      GET_METHOD_ID(env, rotation_method,      class, "onCameraRawRotation", "()I");
-      if (!init_method || !cam->onCameraPollRaw || !cam->onCameraRawDone
-            || !width_method || !height_method || !rotation_method)
+      GET_METHOD_ID(env, cam->onCameraPollRaw, class, "onCameraPollRaw", "()[B");
+      GET_METHOD_ID(env, cam->onCameraRawDone, class, "onCameraRawDone", "([B)V");
+      if (!cam->onCameraPollRaw || !cam->onCameraRawDone
+            || !android_java_raw_init(cam, env, android_app->activity->clazz, class))
          goto dealloc;
-
-      CALL_BOOLEAN_METHOD_PARAM(env, ok, android_app->activity->clazz,
-            init_method, (jint)VIDEO_SCALE_W(dims), (jint)VIDEO_SCALE_H(dims));
-      if (!ok)
-         goto dealloc;
-
-      /* The preview size and sensor orientation stay fixed until free. */
-      CALL_INT_METHOD(env, w,   android_app->activity->clazz, width_method);
-      CALL_INT_METHOD(env, h,   android_app->activity->clazz, height_method);
-      CALL_INT_METHOD(env, rot, android_app->activity->clazz, rotation_method);
-      if (w <= 0 || h <= 0 || !VIDEO_SCALE_FITS(w, h))
-      {
-         CALL_VOID_METHOD(env, android_app->activity->clazz, cam->onCameraFree);
-         goto dealloc;
-      }
-      cam->dims     = VIDEO_SCALE_PACK(w, h);
-      cam->rotation = (unsigned)rot;
    }
 
 ready:
