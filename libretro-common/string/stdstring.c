@@ -83,56 +83,6 @@ char *string_ucwords(char *s)
    return s;
 }
 
-char *string_replace_substring(
-      const char *in,          size_t in_len,
-      const char *pattern,     size_t pattern_len,
-      const char *replacement, size_t replacement_len)
-{
-   size_t _len;
-   size_t numhits     = 0;
-   const char *inat   = NULL;
-   const char *inprev = NULL;
-   char          *out = NULL;
-   char        *outat = NULL;
-
-   /* if either pattern or replacement is NULL,
-    * duplicate in and let caller handle it. */
-   if (!pattern || !replacement)
-      return strdup(in);
-
-   inat            = in;
-
-   while ((inat = strstr(inat, pattern)))
-   {
-      inat += pattern_len;
-      numhits++;
-   }
-
-   _len = in_len - pattern_len * numhits + replacement_len*numhits;
-
-   if (!(out = (char *)malloc(_len + 1)))
-      return NULL;
-
-   outat           = out;
-   inat            = in;
-   inprev          = in;
-
-   while ((inat = strstr(inat, pattern)))
-   {
-      memcpy(outat, inprev, inat-inprev);
-      outat += inat-inprev;
-      memcpy(outat, replacement, replacement_len);
-      outat += replacement_len;
-      inat  += pattern_len;
-      inprev = inat;
-   }
-
-   _len = (in + in_len) - inprev;
-   strlcpy(outat, inprev, _len + 1);
-
-   return out;
-}
-
 /**
  * string_trim_whitespace_left:
  *
@@ -601,70 +551,6 @@ size_t word_wrap_offset(const char *src, size_t at,
       while (d < wrapped_len && (wrapped[d] == '\0' || wrapped[d] == '\n'))
          d++;
    return d;
-}
-
-/**
- * string_tokenize:
- *
- * Splits string into tokens separated by @delim
- * > Returned token string must be free()'d
- * > Returns NULL if token is not found
- * > After each call, @str is set to the position after the
- *   last found token
- * > Tokens *include* empty strings
- * Usage example:
- *    char *str      = "1,2,3,4,5,6,7,,,10,";
- *    char **str_ptr = &str;
- *    char *token    = NULL;
- *    while ((token = string_tokenize(str_ptr, ",")))
- *    {
- *        printf("%s\n", token);
- *        free(token);
- *        token = NULL;
- *    }
- **/
-char* string_tokenize(char **str, const char *delim)
-{
-   /* Taken from https://codereview.stackexchange.com/questions/216956/strtok-function-thread-safe-supports-empty-tokens-doesnt-change-string# */
-   char *str_ptr    = NULL;
-   char *delim_ptr  = NULL;
-   char *token      = NULL;
-   size_t _len      = 0;
-   size_t delim_len = 0;
-
-   /* Sanity checks */
-   if (!str || !delim || !*delim)
-      return NULL;
-
-   /* Note: we don't check if string is empty here,
-    * empty strings are valid */
-   if (!(str_ptr = *str))
-      return NULL;
-
-   delim_len = strlen(delim);
-
-   /* Search for delimiter */
-   if ((delim_ptr = strstr(str_ptr, delim)))
-      _len = delim_ptr - str_ptr;
-   else
-      _len = strlen(str_ptr);
-
-   /* Allocate token string */
-   if (!(token = (char *)malloc((_len + 1) * sizeof(char))))
-      return NULL;
-
-   /* Copy token.  strlcpy already NUL-terminates within the
-    * `_len + 1` byte limit -- _len is bounded above by
-    * strlen(str_ptr) (computed at lines 489-492), so the
-    * terminator lands exactly at token[_len] without needing
-    * a separate write here.  The redundant token[_len] = '\0'
-    * also tripped -Wstringop-overflow under some gcc
-    * configurations (the analyser couldn't constrain _len
-    * relative to the malloc'd size). */
-   strlcpy(token, str_ptr, (_len + 1) * sizeof(char));
-   /* Update input string pointer */
-   *str = delim_ptr ? delim_ptr + delim_len : NULL;
-   return token;
 }
 
 /**

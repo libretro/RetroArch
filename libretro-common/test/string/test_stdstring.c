@@ -100,59 +100,6 @@ START_TEST (test_string_num_conv)
 }
 END_TEST
 
-START_TEST (test_string_tokenizer)
-{
-   char *testinput = "@@1@@2@@3@@@@9@@@";
-   char **ptr = &testinput;
-   char *token = NULL;
-   token = string_tokenize(ptr, "@@");
-   ck_assert(token != NULL);
-   ck_assert(!strcmp(token, ""));
-   free(token);
-   token = string_tokenize(ptr, "@@");
-   ck_assert(token != NULL);
-   ck_assert(!strcmp(token, "1"));
-   free(token);
-   token = string_tokenize(ptr, "@@");
-   ck_assert(token != NULL);
-   ck_assert(!strcmp(token, "2"));
-   free(token);
-   token = string_tokenize(ptr, "@@");
-   ck_assert(token != NULL);
-   ck_assert(!strcmp(token, "3"));
-   free(token);
-   token = string_tokenize(ptr, "@@");
-   ck_assert(token != NULL);
-   ck_assert(!strcmp(token, ""));
-   free(token);
-   token = string_tokenize(ptr, "@@");
-   ck_assert(token != NULL);
-   ck_assert(!strcmp(token, "9"));
-   free(token);
-   token = string_tokenize(ptr, "@@");
-   ck_assert(token != NULL);
-   ck_assert(!strcmp(token, "@"));
-   free(token);
-   token = string_tokenize(ptr, "@@");
-   ck_assert(token == NULL);
-}
-END_TEST
-
-START_TEST (test_string_replacesubstr)
-{
-   /* string_replace_substring() gained explicit lengths for all three
-    * arguments; this call was never updated, so the suite has not
-    * compiled since. */
-   char *res = string_replace_substring(
-         "foobaarhellowooorldtest", STRLEN_CONST("foobaarhellowooorldtest"),
-         "oo",                      STRLEN_CONST("oo"),
-         "ooo",                     STRLEN_CONST("ooo"));
-   ck_assert(res != NULL);
-   ck_assert(!strcmp(res, "fooobaarhellowoooorldtest"));
-   free(res);
-}
-END_TEST
-
 START_TEST (test_string_trim)
 {
    char test1[] = "\t \t\nhey there \n \n";
@@ -435,9 +382,7 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_string_case);
    tcase_add_test(tc_core, test_string_filter);
    tcase_add_test(tc_core, test_string_replace);
-   tcase_add_test(tc_core, test_string_tokenizer);
    tcase_add_test(tc_core, test_string_trim);
-   tcase_add_test(tc_core, test_string_replacesubstr);
    tcase_add_test(tc_core, test_word_wrap);
    tcase_add_test(tc_core, test_word_wrap_bounds);
    tcase_add_test(tc_core, test_strlcpy);

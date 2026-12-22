@@ -158,11 +158,6 @@ char *string_to_lower(char *s);
 
 char *string_ucwords(char *s);
 
-char *string_replace_substring(
-      const char *in,          size_t in_len,
-      const char *pattern,     size_t pattern_len,
-      const char *replacement, size_t replacement_len);
-
 /**
  * string_trim_whitespace_left:
  *
@@ -273,28 +268,6 @@ size_t word_wrap_wideglyph(
  **/
 size_t word_wrap_offset(const char *src, size_t at,
       const char *wrapped, size_t wrapped_len);
-
-/**
- * string_tokenize:
- *
- * Splits string into tokens separated by @delim
- * > Returned token string must be free()'d
- * > Returns NULL if token is not found
- * > After each call, @str is set to the position after the
- *   last found token
- * > Tokens *include* empty strings
- * Usage example:
- *    char *str      = "1,2,3,4,5,6,7,,,10,";
- *    char **str_ptr = &str;
- *    char *token    = NULL;
- *    while ((token = string_tokenize(str_ptr, ",")))
- *    {
- *        printf("%s\n", token);
- *        free(token);
- *        token = NULL;
- *    }
- **/
-char *string_tokenize(char **str, const char *delim);
 
 /**
  * string_remove_all_chars:
