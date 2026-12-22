@@ -51,15 +51,16 @@ static INLINE char *audio_device_list_append_alloc(struct audio_device_list *lis
    if (list->size == list->capacity)
    {
       struct audio_device_entry *entries;
+      bool inline_entries = list->entries == list->first;
       if (list->capacity > (size_t)-1 / sizeof(*entries) / 2)
          return NULL;
-      entries = (struct audio_device_entry*)malloc(
+      entries = (struct audio_device_entry*)realloc(
+            inline_entries ? NULL : list->entries,
             list->capacity * 2 * sizeof(*entries));
       if (!entries)
          return NULL;
-      memcpy(entries, list->entries, list->size * sizeof(*entries));
-      if (list->entries != list->first)
-         free(list->entries);
+      if (inline_entries)
+         memcpy(entries, list->first, list->size * sizeof(*entries));
       list->entries = entries;
       list->capacity *= 2;
    }
