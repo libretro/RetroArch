@@ -58,7 +58,6 @@
 #include <formats/data_transfer.h>
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
-#include <lists/string_list.h>
 #include <lists/dir_list.h>
 #include <vfs/vfs_implementation.h>
 #include <array/rbuf.h>
@@ -1344,7 +1343,6 @@ struct content_archive_choice
    char *joined;
    size_t prefix;
    size_t capacity;
-   bool tied;
    bool failed;
 };
 
@@ -1358,12 +1356,9 @@ static void content_archive_choose_name(const char *name, void *ctx)
    {
       const char *best = choice->joined + choice->prefix;
       int order = dir_list_compare_paths(name, best, false);
+      /* Archive order breaks ties between case-equivalent names. */
       if (order >= 0)
-      {
-         if (!order && strcmp(name, best))
-            choice->tied = true;
          return;
-      }
    }
    len = strlen(name) + 1;
    if (len > choice->capacity)
@@ -1379,7 +1374,6 @@ static void content_archive_choose_name(const char *name, void *ctx)
       choice->capacity = len;
    }
    memcpy(choice->joined + choice->prefix, name, len);
-   choice->tied = false;
 }
 
 static char *content_archive_first_path(const char *archive, const char *exts)
@@ -1393,27 +1387,6 @@ static char *content_archive_first_path(const char *archive, const char *exts)
             content_archive_choose_name, &choice)
          || choice.failed || !choice.joined || !choice.joined[choice.prefix])
       goto error;
-   if (choice.tied)
-   {
-      /* qsort's choice between distinct case-equivalent names depends
-       * on the platform. Keep its exact spelling on this uncommon path. */
-      struct string_list *list = file_archive_get_file_list(archive, exts);
-      size_t len;
-      if (!list || !list->size)
-      {
-         string_list_free(list);
-         goto error;
-      }
-      dir_list_sort(list, true);
-      len = strlen(list->elems[0].data) + 1;
-      if (len > choice.capacity || !*list->elems[0].data)
-      {
-         string_list_free(list);
-         goto error;
-      }
-      memcpy(choice.joined + choice.prefix, list->elems[0].data, len);
-      string_list_free(list);
-   }
    memcpy(choice.joined, archive, base_len);
    choice.joined[base_len] = '#';
    if (choice.capacity > PATH_MAX_LENGTH - choice.prefix)

@@ -1296,7 +1296,7 @@ static void lane_block_extract_archive(void)
    harness_sibling(bx,   sizeof(bx),   "harness_core_bx.so");
    harness_sibling(nohw, sizeof(nohw), "harness_core_nohw.so");
    snprintf(game, sizeof(game), "%s/game.zip", harness_dir);
-   zip_size = zip_write_stored(game, "game.bin", member);
+   zip_size = zip_write_stored_two(game, "game.bin", member, "GAME.bin", "second");
    CHECK(zip_size > 0, "the archive could not be written");
    open_menu();
 
