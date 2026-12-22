@@ -24,7 +24,10 @@ public final class MediaCodecList
       {
          MediaCodecInfo wrong =
              new MediaCodecInfo("wrong.mime", false, false, true, false);
-         return new MediaCodecInfo[] {wrong, wrong, wrong, good};
+         MediaCodecInfo[] entries = new MediaCodecInfo[4096];
+         java.util.Arrays.fill(entries, wrong);
+         entries[entries.length - 1] = good;
+         return entries;
       }
       return new MediaCodecInfo[] {
           new MediaCodecInfo("software", encode, false, false, true),

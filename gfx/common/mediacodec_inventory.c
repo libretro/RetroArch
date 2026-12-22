@@ -33,7 +33,7 @@ static int mediacodec_inventory_select_internal(JNIEnv *env, const char *mime,
    jobjectArray codecs;
    jstring media, key;
    jsize i, count;
-   int result = 0, inner = 0;
+   int result = 0;
    if (name && capacity)
       name[0] = 0;
    if (!env || !name || capacity < 2 || capacity > 4096 || !mime || profile <= 0
@@ -181,13 +181,10 @@ static int mediacodec_inventory_select_internal(JNIEnv *env, const char *mime,
    }
    for (i = 0; i < count; i++)
    {
-      jobject info, capability;
-      jstring codec_name;
+      jobject info, capability = NULL;
+      jstring codec_name = NULL;
       jsize length, offset;
       jboolean value;
-      if ((*env)->PushLocalFrame(env, 8) < 0)
-         goto failed;
-      inner = 1;
       info = (*env)->GetObjectArrayElement(env, codecs, i);
       MC_CHECK(info);
       value = (*env)->CallBooleanMethod(env, info, is_encoder);
@@ -214,23 +211,19 @@ static int mediacodec_inventory_select_internal(JNIEnv *env, const char *mime,
       if ((*env)->ExceptionCheck(env))
       {
          jthrowable exception = (*env)->ExceptionOccurred(env);
-         jclass type = unsupported;
          (*env)->ExceptionClear(env);
-         if (!type)
+         if (!unsupported)
          {
-            type = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
-            MC_CHECK(type);
+            unsupported
+                  = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+            MC_CHECK(unsupported);
          }
          /* Android throws this for an unsupported MIME on an otherwise
           * valid codec. Do not convert allocation/vendor failures to BUSY. */
-         if (!exception || !(*env)->IsInstanceOf(env, exception, type))
+         if (!exception || !(*env)->IsInstanceOf(env, exception, unsupported))
             goto failed;
-         if (unsupported)
-            goto next;
-         /* Keep the class in the outer frame for later MIME misses. */
-         unsupported = (jclass)(*env)->PopLocalFrame(env, type);
-         inner = 0;
-         MC_CHECK(unsupported);
+         (*env)->DeleteLocalRef(env, exception);
+         (*env)->DeleteLocalRef(env, info);
          continue;
       }
       if (!capability)
@@ -272,8 +265,12 @@ static int mediacodec_inventory_select_internal(JNIEnv *env, const char *mime,
       result = 1;
       goto done;
    next:
-      (*env)->PopLocalFrame(env, NULL);
-      inner = 0;
+      /* Bound references across the scan. Early rejects own only info. */
+      if (codec_name)
+         (*env)->DeleteLocalRef(env, codec_name);
+      if (capability)
+         (*env)->DeleteLocalRef(env, capability);
+      (*env)->DeleteLocalRef(env, info);
    }
    goto done;
 failed:
@@ -281,8 +278,6 @@ failed:
    result = -1;
    name[0] = 0;
 done:
-   if (inner)
-      (*env)->PopLocalFrame(env, NULL);
    (*env)->PopLocalFrame(env, NULL);
    return result;
 }
