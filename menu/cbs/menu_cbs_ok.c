@@ -7189,7 +7189,7 @@ static int action_ok_add_running_content(enum event_command event,
    if (content_path && *content_path)
    {
       struct playlist_entry incoming = {0};
-      struct command_playlist_add add = { &incoming, destination };
+      struct command_playlist_add add;
       char core_name[NAME_MAX_LENGTH];
       char content_label[NAME_MAX_LENGTH];
       char core_path[PATH_MAX_LENGTH];
@@ -7272,6 +7272,8 @@ static int action_ok_add_running_content(enum event_command event,
       incoming.crc32     = (char*)crc32;
       incoming.db_name   = (char*)db_name;
 
+      add.entry         = &incoming;
+      add.playlist_path = destination;
       if (!command_event(event, &add))
          ret = -1;
    }
@@ -7317,7 +7319,7 @@ static int action_ok_add_selected_content(enum event_command event,
    if (entry->path && *entry->path)
    {
       struct playlist_entry incoming = {0};
-      struct command_playlist_add add = { &incoming, destination };
+      struct command_playlist_add add;
       char fallback_content_label[PATH_MAX_LENGTH];
       char core_display_name[NAME_MAX_LENGTH];
       char core_name[NAME_MAX_LENGTH];
@@ -7395,6 +7397,8 @@ static int action_ok_add_selected_content(enum event_command event,
       incoming.crc32   = entry->crc32;
       incoming.db_name = entry->db_name;
 
+      add.entry         = &incoming;
+      add.playlist_path = destination;
       if (!command_event(event, &add))
          ret = -1;
    }

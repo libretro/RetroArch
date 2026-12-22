@@ -2233,7 +2233,8 @@ static void menu_archive_add_member(const char *name, void *ctx)
 static bool menu_archive_read_listing(struct menu_dirwalk_list *list,
       const char *path, const char *exts)
 {
-   struct menu_archive_listing listing = {list, false};
+   struct menu_archive_listing listing = {0};
+   listing.list = list;
    return file_archive_visit_filtered_names(path, exts, menu_archive_add_member, &listing)
          && !listing.failed;
 }

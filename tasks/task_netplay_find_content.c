@@ -166,8 +166,9 @@ static bool netplay_collect_playlist_name(void *ctx, const char *name, int type)
 static void netplay_collect_playlists(struct netplay_crc_scan_data *data,
       const char *dir, const char *history)
 {
-   struct netplay_playlist_walk walk = {data, 0};
+   struct netplay_playlist_walk walk = {0};
    size_t len = strlen(dir);
+   walk.data = data;
    if (len < sizeof(data->playlist_config.path))
    {
       dir_list_iter_t *iter = dir_list_iter_new_sink(dir, "lpl", false, true,
