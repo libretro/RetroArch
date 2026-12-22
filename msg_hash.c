@@ -311,233 +311,56 @@ const char *get_user_language_iso639_1(bool limit)
 #include "intl/msg_hash_ga.h"
 #include "intl/msg_hash_th.h"
 
-static const msg_hash_strtab_t msg_hash_strtab_he =
-{ msg_hash_he_ids,
-  (uint32_t)(sizeof(msg_hash_he_ids) / sizeof(msg_hash_he_ids[0])),
-  (const char*)&msg_hash_he_blob };
-static const msg_hash_strtab_t msg_hash_strtab_sk =
-{ msg_hash_sk_ids,
-  (uint32_t)(sizeof(msg_hash_sk_ids) / sizeof(msg_hash_sk_ids[0])),
-  (const char*)&msg_hash_sk_blob };
-static const msg_hash_strtab_t msg_hash_strtab_uk =
-{ msg_hash_uk_ids,
-  (uint32_t)(sizeof(msg_hash_uk_ids) / sizeof(msg_hash_uk_ids[0])),
-  (const char*)&msg_hash_uk_blob };
-static const msg_hash_strtab_t msg_hash_strtab_eo =
-{ msg_hash_eo_ids,
-  (uint32_t)(sizeof(msg_hash_eo_ids) / sizeof(msg_hash_eo_ids[0])),
-  (const char*)&msg_hash_eo_blob };
-static const msg_hash_strtab_t msg_hash_strtab_pl =
-{ msg_hash_pl_ids,
-  (uint32_t)(sizeof(msg_hash_pl_ids) / sizeof(msg_hash_pl_ids[0])),
-  (const char*)&msg_hash_pl_blob };
-static const msg_hash_strtab_t msg_hash_strtab_fi =
-{ msg_hash_fi_ids,
-  (uint32_t)(sizeof(msg_hash_fi_ids) / sizeof(msg_hash_fi_ids[0])),
-  (const char*)&msg_hash_fi_blob };
-static const msg_hash_strtab_t msg_hash_strtab_hu =
-{ msg_hash_hu_ids,
-  (uint32_t)(sizeof(msg_hash_hu_ids) / sizeof(msg_hash_hu_ids[0])),
-  (const char*)&msg_hash_hu_blob };
-static const msg_hash_strtab_t msg_hash_strtab_be =
-{ msg_hash_be_ids,
-  (uint32_t)(sizeof(msg_hash_be_ids) / sizeof(msg_hash_be_ids[0])),
-  (const char*)&msg_hash_be_blob };
-static const msg_hash_strtab_t msg_hash_strtab_en =
-{ msg_hash_en_ids,
-  (uint32_t)(sizeof(msg_hash_en_ids) / sizeof(msg_hash_en_ids[0])),
-  (const char*)&msg_hash_en_blob };
-static const msg_hash_strtab_t msg_hash_strtab_it =
-{ msg_hash_it_ids,
-  (uint32_t)(sizeof(msg_hash_it_ids) / sizeof(msg_hash_it_ids[0])),
-  (const char*)&msg_hash_it_blob };
-static const msg_hash_strtab_t msg_hash_strtab_fa =
-{ msg_hash_fa_ids,
-  (uint32_t)(sizeof(msg_hash_fa_ids) / sizeof(msg_hash_fa_ids[0])),
-  (const char*)&msg_hash_fa_blob };
-static const msg_hash_strtab_t msg_hash_strtab_ast =
-{ msg_hash_ast_ids,
-  (uint32_t)(sizeof(msg_hash_ast_ids) / sizeof(msg_hash_ast_ids[0])),
-  (const char*)&msg_hash_ast_blob };
-static const msg_hash_strtab_t msg_hash_strtab_nl =
-{ msg_hash_nl_ids,
-  (uint32_t)(sizeof(msg_hash_nl_ids) / sizeof(msg_hash_nl_ids[0])),
-  (const char*)&msg_hash_nl_blob };
-static const msg_hash_strtab_t msg_hash_strtab_sv =
-{ msg_hash_sv_ids,
-  (uint32_t)(sizeof(msg_hash_sv_ids) / sizeof(msg_hash_sv_ids[0])),
-  (const char*)&msg_hash_sv_blob };
-static const msg_hash_strtab_t msg_hash_strtab_id =
-{ msg_hash_id_ids,
-  (uint32_t)(sizeof(msg_hash_id_ids) / sizeof(msg_hash_id_ids[0])),
-  (const char*)&msg_hash_id_blob };
-static const msg_hash_strtab_t msg_hash_strtab_cs =
-{ msg_hash_cs_ids,
-  (uint32_t)(sizeof(msg_hash_cs_ids) / sizeof(msg_hash_cs_ids[0])),
-  (const char*)&msg_hash_cs_blob };
-static const msg_hash_strtab_t msg_hash_strtab_ar =
-{ msg_hash_ar_ids,
-  (uint32_t)(sizeof(msg_hash_ar_ids) / sizeof(msg_hash_ar_ids[0])),
-  (const char*)&msg_hash_ar_blob };
-static const msg_hash_strtab_t msg_hash_strtab_fr =
-{ msg_hash_fr_ids,
-  (uint32_t)(sizeof(msg_hash_fr_ids) / sizeof(msg_hash_fr_ids[0])),
-  (const char*)&msg_hash_fr_blob };
-static const msg_hash_strtab_t msg_hash_strtab_cht =
-{ msg_hash_cht_ids,
-  (uint32_t)(sizeof(msg_hash_cht_ids) / sizeof(msg_hash_cht_ids[0])),
-  (const char*)&msg_hash_cht_blob };
-static const msg_hash_strtab_t msg_hash_strtab_de =
-{ msg_hash_de_ids,
-  (uint32_t)(sizeof(msg_hash_de_ids) / sizeof(msg_hash_de_ids[0])),
-  (const char*)&msg_hash_de_blob };
-static const msg_hash_strtab_t msg_hash_strtab_es =
-{ msg_hash_es_ids,
-  (uint32_t)(sizeof(msg_hash_es_ids) / sizeof(msg_hash_es_ids[0])),
-  (const char*)&msg_hash_es_blob };
-static const msg_hash_strtab_t msg_hash_strtab_ca =
-{ msg_hash_ca_ids,
-  (uint32_t)(sizeof(msg_hash_ca_ids) / sizeof(msg_hash_ca_ids[0])),
-  (const char*)&msg_hash_ca_blob };
-static const msg_hash_strtab_t msg_hash_strtab_el =
-{ msg_hash_el_ids,
-  (uint32_t)(sizeof(msg_hash_el_ids) / sizeof(msg_hash_el_ids[0])),
-  (const char*)&msg_hash_el_blob };
-static const msg_hash_strtab_t msg_hash_strtab_jp =
-{ msg_hash_ja_ids,
-  (uint32_t)(sizeof(msg_hash_ja_ids) / sizeof(msg_hash_ja_ids[0])),
-  (const char*)&msg_hash_ja_blob };
-static const msg_hash_strtab_t msg_hash_strtab_ko =
-{ msg_hash_ko_ids,
-  (uint32_t)(sizeof(msg_hash_ko_ids) / sizeof(msg_hash_ko_ids[0])),
-  (const char*)&msg_hash_ko_blob };
-static const msg_hash_strtab_t msg_hash_strtab_pt_pt =
-{ msg_hash_pt_pt_ids,
-  (uint32_t)(sizeof(msg_hash_pt_pt_ids) / sizeof(msg_hash_pt_pt_ids[0])),
-  (const char*)&msg_hash_pt_pt_blob };
-static const msg_hash_strtab_t msg_hash_strtab_ru =
-{ msg_hash_ru_ids,
-  (uint32_t)(sizeof(msg_hash_ru_ids) / sizeof(msg_hash_ru_ids[0])),
-  (const char*)&msg_hash_ru_blob };
-static const msg_hash_strtab_t msg_hash_strtab_tr =
-{ msg_hash_tr_ids,
-  (uint32_t)(sizeof(msg_hash_tr_ids) / sizeof(msg_hash_tr_ids[0])),
-  (const char*)&msg_hash_tr_blob };
-static const msg_hash_strtab_t msg_hash_strtab_val =
-{ msg_hash_val_ids,
-  (uint32_t)(sizeof(msg_hash_val_ids) / sizeof(msg_hash_val_ids[0])),
-  (const char*)&msg_hash_val_blob };
-static const msg_hash_strtab_t msg_hash_strtab_vn =
-{ msg_hash_vn_ids,
-  (uint32_t)(sizeof(msg_hash_vn_ids) / sizeof(msg_hash_vn_ids[0])),
-  (const char*)&msg_hash_vn_blob };
-static const msg_hash_strtab_t msg_hash_strtab_chs =
-{ msg_hash_chs_ids,
-  (uint32_t)(sizeof(msg_hash_chs_ids) / sizeof(msg_hash_chs_ids[0])),
-  (const char*)&msg_hash_chs_blob };
-static const msg_hash_strtab_t msg_hash_strtab_pt_br =
-{ msg_hash_pt_br_ids,
-  (uint32_t)(sizeof(msg_hash_pt_br_ids) / sizeof(msg_hash_pt_br_ids[0])),
-  (const char*)&msg_hash_pt_br_blob };
-static const msg_hash_strtab_t msg_hash_strtab_gl =
-{ msg_hash_gl_ids,
-  (uint32_t)(sizeof(msg_hash_gl_ids) / sizeof(msg_hash_gl_ids[0])),
-  (const char*)&msg_hash_gl_blob };
-static const msg_hash_strtab_t msg_hash_strtab_no =
-{ msg_hash_no_ids,
-  (uint32_t)(sizeof(msg_hash_no_ids) / sizeof(msg_hash_no_ids[0])),
-  (const char*)&msg_hash_no_blob };
-static const msg_hash_strtab_t msg_hash_strtab_ga =
-{ msg_hash_ga_ids,
-  (uint32_t)(sizeof(msg_hash_ga_ids) / sizeof(msg_hash_ga_ids[0])),
-  (const char*)&msg_hash_ga_blob };
-static const msg_hash_strtab_t msg_hash_strtab_th =
-{ msg_hash_th_ids,
-  (uint32_t)(sizeof(msg_hash_th_ids) / sizeof(msg_hash_th_ids[0])),
-  (const char*)&msg_hash_th_blob };
+/* Indexed by the language numbers in the libretro ABI, starting at
+ * Japanese (1). English (0) uses the base table. */
+#define LANG_TABLE(code) { msg_hash_##code##_ids, \
+      ARRAY_SIZE(msg_hash_##code##_ids), (const char*)&msg_hash_##code##_blob }
+static const msg_hash_strtab_t msg_hash_lang_tables[] = {
+   LANG_TABLE(ja),
+   LANG_TABLE(fr),
+   LANG_TABLE(es),
+   LANG_TABLE(de),
+   LANG_TABLE(it),
+   LANG_TABLE(nl),
+   LANG_TABLE(pt_br),
+   LANG_TABLE(pt_pt),
+   LANG_TABLE(ru),
+   LANG_TABLE(ko),
+   LANG_TABLE(cht),
+   LANG_TABLE(chs),
+   LANG_TABLE(eo),
+   LANG_TABLE(pl),
+   LANG_TABLE(vn),
+   LANG_TABLE(ar),
+   LANG_TABLE(el),
+   LANG_TABLE(tr),
+   LANG_TABLE(sk),
+   LANG_TABLE(fa),
+   LANG_TABLE(he),
+   LANG_TABLE(ast),
+   LANG_TABLE(fi),
+   LANG_TABLE(id),
+   LANG_TABLE(sv),
+   LANG_TABLE(uk),
+   LANG_TABLE(cs),
+   LANG_TABLE(val),
+   LANG_TABLE(ca),
+   LANG_TABLE(en),
+   LANG_TABLE(hu),
+   LANG_TABLE(be),
+   LANG_TABLE(gl),
+   LANG_TABLE(no),
+   LANG_TABLE(ga),
+   LANG_TABLE(th),
+};
+#undef LANG_TABLE
 
 static msg_hash_strtab_index_t msg_hash_lang_index;
 
 static const msg_hash_strtab_t *msg_hash_lang_strtab(unsigned lang)
 {
-   switch (lang)
-   {
-      case RETRO_LANGUAGE_FRENCH:
-         return &msg_hash_strtab_fr;
-      case RETRO_LANGUAGE_GERMAN:
-         return &msg_hash_strtab_de;
-      case RETRO_LANGUAGE_SPANISH:
-         return &msg_hash_strtab_es;
-      case RETRO_LANGUAGE_ITALIAN:
-         return &msg_hash_strtab_it;
-      case RETRO_LANGUAGE_PORTUGUESE_BRAZIL:
-         return &msg_hash_strtab_pt_br;
-      case RETRO_LANGUAGE_PORTUGUESE_PORTUGAL:
-         return &msg_hash_strtab_pt_pt;
-      case RETRO_LANGUAGE_DUTCH:
-         return &msg_hash_strtab_nl;
-      case RETRO_LANGUAGE_ESPERANTO:
-         return &msg_hash_strtab_eo;
-      case RETRO_LANGUAGE_POLISH:
-         return &msg_hash_strtab_pl;
-      case RETRO_LANGUAGE_RUSSIAN:
-         return &msg_hash_strtab_ru;
-      case RETRO_LANGUAGE_JAPANESE:
-         return &msg_hash_strtab_jp;
-      case RETRO_LANGUAGE_KOREAN:
-         return &msg_hash_strtab_ko;
-      case RETRO_LANGUAGE_VIETNAMESE:
-         return &msg_hash_strtab_vn;
-      case RETRO_LANGUAGE_CHINESE_SIMPLIFIED:
-         return &msg_hash_strtab_chs;
-      case RETRO_LANGUAGE_CHINESE_TRADITIONAL:
-         return &msg_hash_strtab_cht;
-      case RETRO_LANGUAGE_ARABIC:
-         return &msg_hash_strtab_ar;
-      case RETRO_LANGUAGE_GREEK:
-         return &msg_hash_strtab_el;
-      case RETRO_LANGUAGE_TURKISH:
-         return &msg_hash_strtab_tr;
-      case RETRO_LANGUAGE_SLOVAK:
-         return &msg_hash_strtab_sk;
-      case RETRO_LANGUAGE_PERSIAN:
-         return &msg_hash_strtab_fa;
-      case RETRO_LANGUAGE_HEBREW:
-         return &msg_hash_strtab_he;
-      case RETRO_LANGUAGE_ASTURIAN:
-         return &msg_hash_strtab_ast;
-      case RETRO_LANGUAGE_FINNISH:
-         return &msg_hash_strtab_fi;
-      case RETRO_LANGUAGE_INDONESIAN:
-         return &msg_hash_strtab_id;
-      case RETRO_LANGUAGE_SWEDISH:
-         return &msg_hash_strtab_sv;
-      case RETRO_LANGUAGE_UKRAINIAN:
-         return &msg_hash_strtab_uk;
-      case RETRO_LANGUAGE_CZECH:
-         return &msg_hash_strtab_cs;
-      case RETRO_LANGUAGE_CATALAN_VALENCIA:
-         return &msg_hash_strtab_val;
-      case RETRO_LANGUAGE_CATALAN:
-         return &msg_hash_strtab_ca;
-      case RETRO_LANGUAGE_BRITISH_ENGLISH:
-         return &msg_hash_strtab_en;
-      case RETRO_LANGUAGE_HUNGARIAN:
-         return &msg_hash_strtab_hu;
-      case RETRO_LANGUAGE_BELARUSIAN:
-         return &msg_hash_strtab_be;
-      case RETRO_LANGUAGE_GALICIAN:
-         return &msg_hash_strtab_gl;
-      case RETRO_LANGUAGE_NORWEGIAN:
-         return &msg_hash_strtab_no;
-      case RETRO_LANGUAGE_IRISH:
-         return &msg_hash_strtab_ga;
-      case RETRO_LANGUAGE_THAI:
-         return &msg_hash_strtab_th;
-      default:
-         break;
-   }
-   return NULL;
+   unsigned i = lang - RETRO_LANGUAGE_JAPANESE;
+   return i < ARRAY_SIZE(msg_hash_lang_tables) ? &msg_hash_lang_tables[i] : NULL;
 }
 #endif
 
