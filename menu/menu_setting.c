@@ -11339,9 +11339,11 @@ static bool setting_append_list_video_screen_settings(
 /* Index one builder at a time. Lookups materialize its settings on
  * demand and keep the rows stable until menu deinit. */
 static uint16_t         settings_lazy_bounds[64];
+static uint8_t          settings_lazy_shift[64];
 static unsigned         settings_lazy_nbuilders;
 static unsigned         settings_lazy_peak;
 static rarch_setting_t *settings_lazy_lists[64];
+static uint16_t        *settings_lazy_pages;
 static uint8_t         *settings_lazy_enum2b;    /* 1 + builder + 64 * block, zero if absent */
 static uint16_t         settings_lazy_enum_base;
 static uint16_t         settings_lazy_enum_count;
@@ -11399,6 +11401,7 @@ static void settings_lazy_free(void)
    }
    /* The caller frees the token and its trailing lookup tables. */
    settings_lazy_enum_count = 0;
+   settings_lazy_pages      = NULL;
    settings_lazy_enum2b     = NULL;
    settings_lazy_names      = NULL;
    settings_lazy_offsets    = NULL;
@@ -11425,6 +11428,12 @@ static INLINE void settings_lazy_key_hash(settings_lazy_key_t *key,
    key->id = (uint16_t)id;
 }
 
+/* Empty 32-ID ranges share the first, all-zero page. */
+static INLINE unsigned settings_lazy_slot(unsigned slot)
+{
+   return settings_lazy_pages[slot >> 5] + (slot & 31);
+}
+
 static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
       unsigned count, const unsigned *bounds)
 {
@@ -11433,6 +11442,10 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
    unsigned i, k;
    const settings_lazy_key_t *cursor;
    size_t names = 0;
+   /* One byte per page in the 15-bit key space. Store its byte
+    * cost directly so repeated IDs in a page need no special case. */
+   uint8_t used[SETTINGS_KEY_UNNAMED / 32] = {0};
+   unsigned pages, bytes = 32;
    unsigned first = MSG_LAST;
    unsigned end   = 0;
 
@@ -11440,10 +11453,14 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
    for (i = count; i-- > 0; )
    {
       unsigned id = keys[i].id & ~SETTINGS_KEY_UNNAMED;
-      if (id && id < first)
-         first = id;
-      if (id > end)
-         end = id;
+      if (id)
+      {
+         used[id >> 5] = 32;
+         if (id < first)
+            first = id;
+         if (id > end)
+            end = id;
+      }
       if (!(keys[i].id & SETTINGS_KEY_UNNAMED))
       {
          uint32_t h;
@@ -11460,12 +11477,18 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
    if (!end)
       first = 0;
    else
+   {
+      first &= ~31u;
       end++;
+   }
+   pages = (end - first + 31) >> 5;
+   for (i = 0; i < pages; i++)
+      bytes += used[(first >> 5) + i];
 
    /* Count first so each bucket can be filled in list order without
     * moving earlier entries. Only the enum map needs zeroing. */
    token = (rarch_setting_t*)malloc(sizeof(*token) +
-         names * sizeof(uint32_t) + 257 * sizeof(uint16_t) + (end - first));
+         names * sizeof(uint32_t) + (257 + pages) * sizeof(uint16_t) + bytes);
    if (!token)
       return NULL;
    memset(token, 0, sizeof(*token));
@@ -11473,10 +11496,22 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
    token->actions      = &settings_actions_none;
    settings_lazy_names = (uint32_t*)(token + 1);
    settings_lazy_offsets = (uint16_t*)(settings_lazy_names + names);
-   settings_lazy_enum2b  = (uint8_t*)(settings_lazy_offsets + 257);
+   settings_lazy_pages   = settings_lazy_offsets + 257;
+   settings_lazy_enum2b  = (uint8_t*)(settings_lazy_pages + pages);
    settings_lazy_enum_base  = (uint16_t)first;
    settings_lazy_enum_count = (uint16_t)(end - first);
-   memset(settings_lazy_enum2b, 0, end - first);
+   memset(settings_lazy_enum2b, 0, bytes);
+   bytes = 32;
+   for (i = 0; i < pages; i++)
+   {
+      unsigned page = (first >> 5) + i;
+      settings_lazy_pages[i] = 0;
+      if (used[page])
+      {
+         settings_lazy_pages[i] = (uint16_t)bytes;
+         bytes += 32;
+      }
+   }
    settings_lazy_offsets[0] = 0;
    for (i = 0; i < 256; i++)
    {
@@ -11495,8 +11530,12 @@ static rarch_setting_t *settings_lazy_learn(settings_lazy_key_t *keys,
          const settings_lazy_key_t *key = --cursor;
          unsigned id = key->id & ~SETTINGS_KEY_UNNAMED;
          unsigned slot = id - first;
-         if (slot < settings_lazy_enum_count && !settings_lazy_enum2b[slot])
-            settings_lazy_enum2b[slot] = (uint8_t)(k + 1);
+         if (id)
+         {
+            slot = settings_lazy_slot(slot);
+            if (!settings_lazy_enum2b[slot])
+               settings_lazy_enum2b[slot] = (uint8_t)(k + 1);
+         }
          if (!(key->id & SETTINGS_KEY_UNNAMED))
          {
             uint32_t h;
@@ -11588,6 +11627,25 @@ rarch_setting_t *menu_setting_find(const char *label)
    return NULL;
 }
 
+static VIDEO_NOINLINE rarch_setting_t *settings_lazy_scan_enum(
+      enum msg_hash_enums enum_idx, unsigned slot, uint8_t b)
+{
+   rarch_setting_t *setting;
+   if (!(setting = settings_lazy_get((b - 1) & 63)))
+      return NULL;
+
+   /* The builder may just have populated the starting block. */
+   b = (uint8_t)(settings_lazy_enum2b[slot] - 1);
+   setting += (b >> 6) << settings_lazy_shift[b & 63];
+   for (; setting->type != ST_NONE; setting++)
+      if (setting->enum_idx == enum_idx && setting->type <= ST_GROUP)
+      {
+         settings_lazy_recent[(unsigned)enum_idx % ARRAY_SIZE(settings_lazy_recent)] = setting;
+         return setting;
+      }
+   return NULL;
+}
+
 static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_enum(
       enum msg_hash_enums enum_idx)
 {
@@ -11598,20 +11656,12 @@ static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_enum(
 
    if (setting && setting->enum_idx == enum_idx)
       return setting;
-   if (slot >= settings_lazy_enum_count || !(b = settings_lazy_enum2b[slot]))
+   if (slot >= settings_lazy_enum_count)
       return NULL;
-   if (!(setting = settings_lazy_get((b - 1) & 63)))
+   slot = settings_lazy_slot(slot);
+   if (!(b = settings_lazy_enum2b[slot]))
       return NULL;
-
-   /* The builder may just have populated the starting block. */
-   setting += ((settings_lazy_enum2b[slot] - 1) >> 6) * 32;
-   for (; setting->type != ST_NONE; setting++)
-      if (setting->enum_idx == enum_idx && setting->type <= ST_GROUP)
-      {
-         settings_lazy_recent[bucket] = setting;
-         return setting;
-      }
-   return NULL;
+   return settings_lazy_scan_enum(enum_idx, slot, b);
 }
 
 rarch_setting_t *menu_setting_cached_enum(enum msg_hash_enums id)
@@ -22586,18 +22636,26 @@ static rarch_setting_t *settings_lazy_get(unsigned k)
    /* Learn offsets from the actual rows, which can differ from the
     * startup list. Walk backwards so the first of any twins wins.
     * Builder 63 cannot encode block three without wrapping to zero. */
-   if (li.index > 33 && k < 63)
+   if (li.index > 5 && k < 63)
    {
       size_t i = li.index - 1;
+      unsigned shift = 2;
+      /* Four blocks cover the actual list, including large player lists.
+       * Keep block selection a shift while learning row offsets. */
+      while (((i - 1) >> shift) >= 4)
+         shift++;
+      settings_lazy_shift[k] = (uint8_t)shift;
       while (i)
       {
          unsigned slot;
          i--;
          slot = (unsigned)sl[i].enum_idx - settings_lazy_enum_base;
-         if (sl[i].type <= ST_GROUP && slot < settings_lazy_enum_count
-               && ((settings_lazy_enum2b[slot] - 1u) & 63) == k)
+         if (sl[i].type > ST_GROUP || slot >= settings_lazy_enum_count)
+            continue;
+         slot = settings_lazy_slot(slot);
+         if (((settings_lazy_enum2b[slot] - 1u) & 63) == k)
             settings_lazy_enum2b[slot] = (uint8_t)(k + 1 +
-                  ((i < 96 ? i / 32 : 3) << 6));
+                  ((i >> shift) << 6));
       }
    }
    settings_lazy_lists[k] = sl;
