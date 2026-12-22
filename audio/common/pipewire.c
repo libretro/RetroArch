@@ -13,6 +13,8 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <errno.h>
+
 #include "pipewire.h"
 
 #include <spa/utils/result.h>
@@ -36,6 +38,8 @@ static void core_error_cb(void *data, uint32_t id, int seq, int res, const char 
     * Record the error and wake whoever is waiting on the loop instead;
     * the owner stops it at teardown. */
    pw->error = true;
+   if (id == PW_ID_CORE && res == -EPIPE && pw->reinit_request)
+      retro_atomic_store_release_int(pw->reinit_request, 1);
    pw_thread_loop_signal(pw->thread_loop, false);
 }
 

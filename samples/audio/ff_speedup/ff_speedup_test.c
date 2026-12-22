@@ -132,6 +132,64 @@ static void test_inline_uneven_batches(void)
    CHECK(steady, "uneven batches at 4x hold a 0.25 multiplier, not one per batch size");
 }
 
+/* The averages keep their fractions: a truncated one reads the core as
+ * faster than it is, and playback falls short by as much. */
+static void test_inline_average_is_unbiased(void)
+{
+   static const size_t sizes[] = { 32, 64, 368, 800 };
+   unsigned i;
+
+   for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+   {
+      char   what[80];
+      int    j;
+      double sum = 0.0;
+      double at  = 1000000.0;
+
+      fresh();
+      for (j = 0; j < 4096; j++)
+      {
+         double m = audio_driver_fastforward_ratio_mult(&audio_driver_st, sizes[i]);
+         if (j >= 1024)
+            sum  += m;
+         at      += sizes[i] * 1000000.0 / RATE / 10.0;
+         fake_now = (retro_time_t)at;
+      }
+      snprintf(what, sizeof(what), "%u-frame batches at 10x average 0.1 (%.5f)",
+            (unsigned)sizes[i], sum / 3072.0);
+      CHECK(fabs(sum / 3072.0 - 0.1) < 0.0002, what);
+   }
+}
+
+/* The overlay's figures for buffers too large for 32-bit sums. */
+static void test_buffer_statistics_width(void)
+{
+   static const size_t sizes[] = { 12288, 196608, 1572864 };
+   unsigned i;
+
+   for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+   {
+      char what[80];
+      int  j;
+      audio_statistics_t stats;
+
+      fresh();
+      memset(&stats, 0, sizeof(stats));
+      AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_CONTROL);
+      audio_driver_st.buffer_size        = sizes[i];
+      audio_driver_st.free_samples_count = AUDIO_BUFFER_FREE_SAMPLES_COUNT;
+      for (j = 0; j < AUDIO_BUFFER_FREE_SAMPLES_COUNT; j++)
+         audio_driver_st.free_samples_buf[j] =
+            (unsigned)(sizes[i] / 8 * ((j & 1) ? 7 : 1));
+      audio_compute_buffer_statistics(&stats);
+      snprintf(what, sizeof(what), "a %u-byte buffer reads 50%% +- 37.5%% (%.1f, %.1f)",
+            (unsigned)sizes[i], stats.average_buffer_saturation,
+            stats.std_deviation_percentage);
+      CHECK(fabs(stats.average_buffer_saturation - 50.0) < 0.5
+            && fabs(stats.std_deviation_percentage - 37.5) < 0.5, what);
+   }
+}
+
 /* The first flush of a hold starts at the configured ratio, not at 1.0:
  * the limiter has the core there within a frame, and the average would
  * otherwise spend the whole of a short hold catching up while the
@@ -537,7 +595,7 @@ static void test_producer_publishes_at_its_cadence(void)
 
    /* Then fast-forward at 4x, with nobody draining the ring: every
     * block past the first is dropped, and still counts. */
-   for (i = 0; i < 64; i++)
+   for (i = 0; i < 128; i++)
    {
       fake_now += ONE_X / 4;
       audio_driver_submit(&audio_driver_st, 1.0f, block, FRAMES * 2, false, false, true, true);
@@ -1315,11 +1373,38 @@ static void test_threaded_core_thread(void)
    fresh();
 }
 
+static void test_pipewire_reconnect(void)
+{
+   settings_t *settings = config_get_ptr();
+   fresh();
+   settings->bools.audio_enable = true;
+   strlcpy(settings->arrays.audio_driver, "pipewire", sizeof(settings->arrays.audio_driver));
+   audio_driver_st.context_audio_data = &audio_driver_st;
+   AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_ACTIVE);
+   retro_atomic_store_release_int(&audio_driver_st.reinit_request, 1);
+   CHECK(audio_driver_take_reinit_request(), "daemon loss requests an immediate reopen");
+   audio_driver_st.context_audio_data = NULL;
+   AUDIO_FLAGS_CLEAR(&audio_driver_st, AUDIO_FLAG_ACTIVE);
+   fake_now += 999999;
+   CHECK(!audio_driver_take_reinit_request(), "failed open waits before retrying");
+   fake_now++;
+   CHECK(audio_driver_take_reinit_request(), "offline daemon gets a second open attempt");
+   audio_driver_st.context_audio_data = &audio_driver_st;
+   AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_ACTIVE);
+   CHECK(!audio_driver_take_reinit_request(), "successful reopen ends recovery");
+   fake_now += 2000000;
+   CHECK(!audio_driver_take_reinit_request(), "recovered playback stays open");
+   fresh();
+}
+
 int main(void)
 {
    printf("fast-forward audio speedup:\n");
+   test_pipewire_reconnect();
    test_inline_measures_speed();
    test_inline_uneven_batches();
+   test_inline_average_is_unbiased();
+   test_buffer_statistics_width();
    test_inline_seeds_at_ratio();
    test_threaded_seed_publishes_ratio();
    test_pause_tail_continues_the_waveform();

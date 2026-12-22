@@ -23,7 +23,7 @@ $(TARGET): $(OBJS)
 
 # The driver is #included by the test; its stand-ins for libpipewire
 # live there too, so nothing links against the library.
-pipewire_write_test.o: pipewire_write_test.c ../../../audio/drivers/pipewire.c
+pipewire_write_test.o: pipewire_write_test.c ../../../audio/drivers/pipewire.c ../../../audio/common/pipewire.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 %.o: %.c

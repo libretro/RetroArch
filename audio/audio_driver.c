@@ -4386,7 +4386,7 @@ static double audio_driver_fastforward_ratio_mult(
    {
       const retro_time_t n      = AUDIO_FF_EXP_AVG_SAMPLES;
       audio_st->avg_flush_delta = audio_st->avg_flush_delta * (n - 1) / n +
-            (flush_time - audio_st->last_flush_time) / n;
+            (double)(flush_time - audio_st->last_flush_time) / n;
       audio_st->avg_expected_delta = audio_st->avg_expected_delta * (n - 1) / n
             + expected_flush_delta / n;
 
@@ -4407,7 +4407,7 @@ static double audio_driver_fastforward_ratio_mult(
          mult = 1.0 / ratio;
       else
          ratio = 1.0;
-      audio_st->avg_flush_delta    = (retro_time_t)(expected_flush_delta / ratio);
+      audio_st->avg_flush_delta    = expected_flush_delta / ratio;
       audio_st->avg_expected_delta = expected_flush_delta;
    }
 
@@ -8797,8 +8797,8 @@ static bool audio_driver_inline_process(audio_driver_state_t *audio_st,
    size_t left = frames;
    size_t frame;
    const uint8_t *source = (const uint8_t*)data;
-   retro_time_t old_time, old_delta, source_time;
-   double old_expected;
+   retro_time_t old_time, source_time;
+   double old_delta, old_expected;
    double duration = slowmotion ? slowmotion_ratio : 1.0;
    uint64_t bits;
    uint32_t tempo, cutoff;
@@ -16715,7 +16715,36 @@ bool audio_driver_take_reinit_request(void)
     * would do, but is not on every backend of retro_atomic.h - the
     * volatile fallback, which the PS2 and older ARM toolchains take,
     * has no CAS-class operations; fetch-and is on all of them. */
-   return retro_atomic_fetch_and_int(&audio_driver_st.reinit_request, 0) != 0;
+   bool requested = retro_atomic_fetch_and_int(&audio_driver_st.reinit_request, 0) != 0;
+   settings_t *settings;
+   retro_time_t now;
+
+   if (!requested && !audio_driver_st.pipewire_retry_at)
+      return false;
+
+   settings = config_get_ptr();
+   if (!settings->bools.audio_enable
+         || !string_is_equal(settings->arrays.audio_driver, "pipewire"))
+   {
+      audio_driver_st.pipewire_retry_at = 0;
+      return requested;
+   }
+
+   /* A failed open leaves no core listener to request another attempt.
+    * A successful open, including a manual reinit, ends the retry. */
+   if (audio_driver_st.context_audio_data
+         && (AUDIO_FLAGS_GET(&audio_driver_st) & AUDIO_FLAG_ACTIVE))
+   {
+      audio_driver_st.pipewire_retry_at = 0;
+      if (!requested)
+         return false;
+   }
+
+   now = cpu_features_get_time_usec();
+   if (now < audio_driver_st.pipewire_retry_at)
+      return false;
+   audio_driver_st.pipewire_retry_at = now + 1000000;
+   return true;
 }
 
 void audio_driver_set_float_gate(audio_driver_float_gate_t gate)
@@ -17821,12 +17850,12 @@ bool audio_compute_buffer_statistics(audio_statistics_t *stats)
    for (i = 1; i < samples; i++)
       accum += audio_st->free_samples_buf[i];
 
-   avg = (unsigned)accum / (samples - 1);
+   avg = (unsigned)(accum / (samples - 1));
 
    for (i = 1; i < samples; i++)
    {
-      int diff     = avg - audio_st->free_samples_buf[i];
-      accum_var   += diff * diff;
+      int64_t diff = (int64_t)avg - audio_st->free_samples_buf[i];
+      accum_var   += (uint64_t)(diff * diff);
    }
 
    stddev                                = (unsigned)

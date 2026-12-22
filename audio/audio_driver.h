@@ -951,6 +951,8 @@ typedef struct
     * once a frame on the main thread with no audio lock held; see
     * audio_driver_take_reinit_request(). */
    retro_atomic_int_t reinit_request;
+   /* Main-thread deadline while reconnecting a lost PipeWire daemon. */
+   retro_time_t pipewire_retry_at;
    /* Odd while a holder of the state lock - a pass - runs. */
    retro_atomic_int_t pass_seq;
    /* The last flush's core format, for the mixer off the flush's thread. */
@@ -988,7 +990,7 @@ typedef struct
    retro_time_t last_flush_time;
    /* Exponential moving averages of the flush interval and of the
     * interval its audio takes at 1.0x */
-   retro_time_t avg_flush_delta;
+   double avg_flush_delta;
    double avg_expected_delta;
 
    /* The menu's silence at Menu Frame Rate 'Display Rate' is measured
