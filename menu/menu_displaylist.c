@@ -9534,6 +9534,8 @@ static int menu_displaylist_parse_input_retropad_bind_list(
    if (!setting)
       return 0;
    selected = turbo_bind ? setting_int_get(setting) : (int)setting_uint_get(setting);
+   if (info_list && end + turbo_bind > info_list->capacity)
+      menu_rows_reserve(info_list, end + turbo_bind);
 
    menu_displaylist_register_strings();
 
