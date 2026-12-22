@@ -276,6 +276,12 @@ static void pulse_stream_state_cb(pa_stream *s, void *data)
    }
 }
 
+static size_t pulse_stream_writable(pa_stream *stream)
+{
+   size_t bytes = pa_stream_writable_size(stream);
+   return bytes == (size_t)-1 ? 0 : bytes;
+}
+
 /* On the server's thread, the mainloop lock held: moves whole frames
  * from the ring into the stream while both have them, then publishes
  * what the stream can still take and wakes a parked writer. */
@@ -288,7 +294,7 @@ static void pulse_drain(pa_t *pa)
 
    for (;;)
    {
-      size_t writable = pa_stream_writable_size(pa->stream);
+      size_t writable = pulse_stream_writable(pa->stream);
       size_t queued   = retro_spsc_read_avail(&pa->ring);
       size_t want     = MIN(writable, queued);
       size_t n;
@@ -309,14 +315,16 @@ static void pulse_drain(pa_t *pa)
             pa_stream_cancel_write(pa->stream);
             break;
          }
-         /* Room the writer sees is the writable size less the ring's
-          * fill: lowering the first before the second keeps it short. */
-         retro_atomic_store_release_size(&pa->writable_cached,
-               writable - n);
-         retro_spsc_read(&pa->ring, dst, n);
+         retro_spsc_peek(&pa->ring, dst, n);
          if (pa_stream_write(pa->stream, dst, n, NULL, 0,
                   PA_SEEK_RELATIVE) < 0)
+         {
+            retro_atomic_store_release_size(&pa->writable_cached, 0);
             break;
+         }
+         /* Publish the reduced server room before freeing the ring space. */
+         retro_atomic_store_release_size(&pa->writable_cached, writable - n);
+         retro_spsc_skip(&pa->ring, n);
          pa->frames_written += n / fb;
          continue;
       }
@@ -627,7 +635,7 @@ static void *pulse_init(const char *device, unsigned rate,
 
    /* Seeded here, under the lock; every drain keeps it. */
    retro_atomic_store_release_size(&pa->writable_cached,
-         pa_stream_writable_size(pa->stream));
+         pulse_stream_writable(pa->stream));
    retro_atomic_store_release_size(&pa->sink_frames_cached, 0);
    retro_atomic_store_release_int(&pa->ready, 1);
    pa_threaded_mainloop_unlock(pa->mainloop);
