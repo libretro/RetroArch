@@ -224,6 +224,31 @@ assert_seen 'Included alternate configured in port 1' "P6 cold scan honors an in
 run
 assert_seen 'Included alternate configured in port 1' "P6 warm verification honors an included alternate"
 
+# Cross both the directory and tuple budgets. Make the index understate
+# the only matching profile without changing the directory fingerprint.
+setup test_input_autoconf_unknown.ratst
+awk -v dir="$AUTOCONF" 'BEGIN {
+   for (i = 0; i < 720; i++) {
+      path = dir "/filler" i ".cfg"
+      print "input_device = \"Filler " i "\"" > path
+      close(path)
+   }
+}'
+cat > "$AUTOCONF/target.cfg" <<CFG
+input_device = "Completely Unknown Pad"
+input_device_display_name = "Large directory winner"
+CFG
+touch -t 202001011200 "$AUTOCONF"/*.cfg
+run
+run
+assert_seen 'Large directory winner configured' "P6 multi-slice warm lookup finds the winner"
+sed -i 's/Completely Unknown Pad/Stale pad/g' "$INDEX"
+run
+assert_seen 'Large directory winner configured' "P6 full scan recovers an understated index"
+grep -q 'Completely Unknown Pad' "$INDEX" \
+   && pass "P6 contradicted miss rebuilds the complete index" \
+   || fail "P6 contradicted miss left a stale index"
+
 # ---------------------------------------------------------------
 say "-- P7: input_phys ranking - matching phys outranks a bogus one"
 # TestpadP_phys and TestpadQ_physbogus carry identical vendor/product

@@ -67,6 +67,26 @@ typedef struct
 
 typedef struct
 {
+   int64_t total;
+   int64_t newest;
+   int64_t self;
+   int count;
+} autoconfig_fingerprint_t;
+
+typedef struct
+{
+   autoconfig_fingerprint_t fingerprint;
+   struct RDIR *dir;
+   config_file_t *config;
+   /* Borrowed from config until the ranking pass completes. */
+   struct config_entry_list *entry;
+   int file_count;
+   int best_file;
+   unsigned best_affinity;
+} autoconfig_index_lookup_t;
+
+typedef struct
+{
    autoconfig_port_event_t event;
    const char *scan_dirs[2]; /* Base directory, then driver fallback. */
    config_file_t *autoconfig_file;
@@ -83,9 +103,7 @@ typedef struct
     * the walk completes; index_build_count numbers its entries. */
    config_file_t *index_build;
    unsigned       index_build_count;
-   /* Affinity high-water mark when the current directory's walk
-    * began, to tell whether THIS directory produced a match. */
-   unsigned       scan_dir_start_affinity;
+   autoconfig_index_lookup_t lookup;
    unsigned       scan_max_affinity;
    unsigned       scan_dir_idx;
    uint32_t       name_hash;
@@ -150,6 +168,11 @@ static void free_autoconfig_handle(autoconfig_handle_t *autoconfig_handle)
 {
    if (!autoconfig_handle)
       return;
+
+   if (autoconfig_handle->lookup.dir)
+      retro_closedir(autoconfig_handle->lookup.dir);
+   if (autoconfig_handle->lookup.config)
+      config_file_free(autoconfig_handle->lookup.config);
 
    if (autoconfig_handle->index_build)
    {
@@ -465,70 +488,31 @@ static void input_autoconfigure_set_config_file(
  * (see above); bumping the version discards them on sight. */
 #define AUTOCONFIG_INDEX_VERSION 2
 
-/* Fingerprint the *.cfg entries in a directory: the same two getdents
- * syscalls the count took, plus one fstatat per entry (free on
- * Windows, where the find data already carries both fields).  No
- * per-file opens.  Must apply the same filter as the scan walk so the
- * result is comparable.
- *
- * Returns the entry count, or -1 if the directory cannot be walked or
- * any entry's metadata is unavailable - the caller treats -1 as "no
- * usable fingerprint" and neither writes nor trusts an index. */
-static int input_autoconfigure_index_dir_fingerprint(const char *dir,
-      int64_t *total_size, int64_t *newest_mtime, int64_t *index_mtime)
+/* Both reader and writer use the same filter. An unavailable profile
+ * stat makes the whole fingerprint unusable. */
+static bool input_autoconfigure_fingerprint_entry(struct RDIR *dir,
+      autoconfig_fingerprint_t *fp)
 {
-   struct RDIR *rdir;
-   int     count  = 0;
-   int64_t sum    = 0;
-   int64_t newest = 0;
-   int64_t self   = 0;
-
-   if (!(rdir = retro_opendir(dir)))
-      return -1;
-
-   while (retro_readdir(rdir))
+   const char *name = retro_dirent_get_name(dir);
+   int64_t size = 0;
+   int64_t mtime = 0;
+   if (!name || !*name)
+      return true;
+   if (string_is_equal(name, AUTOCONFIG_INDEX_NAME))
    {
-      int64_t size           = 0;
-      int64_t mtime          = 0;
-      const char *entry_name = retro_dirent_get_name(rdir);
-
-      if (!entry_name || !*entry_name)
-         continue;
-
-      /* The index lives in the directory it describes, so its own
-       * mtime comes out of this same walk at no extra cost. */
-      if (string_is_equal(entry_name, AUTOCONFIG_INDEX_NAME))
-      {
-         if (retro_dirent_stat(rdir, NULL, &mtime))
-            self = mtime;
-         continue;
-      }
-
-      if (!string_is_equal_noncase(
-               path_get_extension(entry_name), "cfg"))
-         continue;
-
-      if (!retro_dirent_stat(rdir, &size, &mtime))
-      {
-         retro_closedir(rdir);
-         return -1;
-      }
-
-      count++;
-      sum += size;
-      if (mtime > newest)
-         newest = mtime;
+      if (retro_dirent_stat(dir, NULL, &mtime))
+         fp->self = mtime;
+      return true;
    }
-
-   retro_closedir(rdir);
-
-   if (total_size)
-      *total_size = sum;
-   if (newest_mtime)
-      *newest_mtime = newest;
-   if (index_mtime)
-      *index_mtime = self;
-   return count;
+   if (!string_is_equal_noncase(path_get_extension(name), "cfg"))
+      return true;
+   if (!retro_dirent_stat(dir, &size, &mtime))
+      return false;
+   fp->count++;
+   fp->total += size;
+   if (mtime > fp->newest)
+      fp->newest = mtime;
+   return true;
 }
 
 static bool input_autoconfigure_index_begin(
@@ -615,9 +599,8 @@ static void input_autoconfigure_index_write(
 {
    char index_val[32];
    config_file_t *index_build = autoconfig_handle->index_build;
-   int64_t total_size         = 0;
-   int64_t newest_mtime       = 0;
-   int     dir_count;
+   autoconfig_fingerprint_t fp = {0};
+   struct RDIR *rdir;
 
    if (!index_build)
       return;
@@ -630,14 +613,17 @@ static void input_autoconfigure_index_write(
     * an index that cannot be checked for staleness is worse than
     * none, because the check is the only thing standing between a
     * stale entry and a mis-selected profile. */
-   if ((dir_count = input_autoconfigure_index_dir_fingerprint(
-         dir, &total_size, &newest_mtime, NULL)) < 0)
+   if (!(rdir = retro_opendir(dir)))
+      goto done;
+   while (retro_readdir(rdir))
    {
-      config_file_free(index_build);
-      autoconfig_handle->index_build       = NULL;
-      autoconfig_handle->index_build_count = 0;
-      return;
+      if (!input_autoconfigure_fingerprint_entry(rdir, &fp))
+      {
+         retro_closedir(rdir);
+         goto done;
+      }
    }
+   retro_closedir(rdir);
 
    snprintf(index_val, sizeof(index_val), "%d",
          AUTOCONFIG_INDEX_VERSION);
@@ -645,13 +631,13 @@ static void input_autoconfigure_index_write(
    snprintf(index_val, sizeof(index_val), "%u",
          autoconfig_handle->index_build_count);
    config_set_string(index_build, "__file_count", index_val);
-   snprintf(index_val, sizeof(index_val), "%d", dir_count);
+   snprintf(index_val, sizeof(index_val), "%d", fp.count);
    config_set_string(index_build, "__dir_count", index_val);
    snprintf(index_val, sizeof(index_val), "%lld",
-         (long long)total_size);
+         (long long)fp.total);
    config_set_string(index_build, "__total_size", index_val);
    snprintf(index_val, sizeof(index_val), "%lld",
-         (long long)newest_mtime);
+         (long long)fp.newest);
    config_set_string(index_build, "__newest_mtime", index_val);
 
    fill_pathname_join_special(index_path, dir,
@@ -664,6 +650,7 @@ static void input_autoconfigure_index_write(
       RARCH_WARN("[Autoconf] Failed to write controller profile index to \"%s\".\n",
             index_path);
 
+done:
    config_file_free(index_build);
    autoconfig_handle->index_build       = NULL;
    autoconfig_handle->index_build_count = 0;
@@ -672,101 +659,71 @@ static void input_autoconfigure_index_write(
 /* Try to resolve the connect from the directory's index.  On a
  * verified hit, returns the winning profile's parsed config with
  * *affinity set to its (re-verified) affinity.  Returns NULL on any
- * miss or doubt, and the caller performs the full scan. */
+ * yield or miss; lookup.config stays live only across a yield. */
 static config_file_t *input_autoconfigure_index_try(
       autoconfig_handle_t *autoconfig_handle, const char *dir,
       unsigned *affinity, char *path, size_t path_size)
 {
-   config_file_t *index_conf = NULL;
-   config_file_t *winner     = NULL;
+   autoconfig_index_lookup_t *lookup = &autoconfig_handle->lookup;
+   autoconfig_fingerprint_t *fp = &lookup->fingerprint;
+   config_file_t *index_conf = lookup->config;
+   config_file_t *winner = NULL;
    struct config_entry_list *fp_entry;
-   int64_t total_size        = 0;
-   int64_t newest_mtime      = 0;
-   int file_count            = 0;
-   int dir_count             = 0;
-   int version               = 0;
-   int best_file             = -1;
-   size_t name_len;
-   unsigned best_affinity    = 0;
    struct config_entry_list *entry;
+   size_t name_len;
+   /* Charge a metadata read as eight in-memory entries. A large
+    * directory yields after 256 stats, while cheap tuple ranking can
+    * use the rest of the slice without adding a tick per 256 keys. */
+   unsigned budget = 2048;
 
-   fill_pathname_join_special(path, dir,
-         AUTOCONFIG_INDEX_NAME, path_size);
-   if (!(index_conf = config_file_new(path)))
-      return NULL;
-
-   /* Header */
-   if (     !config_get_int(index_conf, "__version", &version)
-         || (version != AUTOCONFIG_INDEX_VERSION)
-         || !config_get_int(index_conf, "__file_count", &file_count)
-         || (file_count <= 0)
-         || !config_get_int(index_conf, "__dir_count", &dir_count))
+   if (!index_conf)
    {
-      config_file_free(index_conf);
-      return NULL;
+      int version = 0;
+      int dir_count = 0;
+      memset(lookup, 0, sizeof(*lookup));
+      lookup->best_file = -1;
+      fill_pathname_join_special(path, dir, AUTOCONFIG_INDEX_NAME, path_size);
+      if (!(index_conf = config_file_new(path)))
+         return NULL;
+      if (!config_get_int(index_conf, "__version", &version)
+            || version != AUTOCONFIG_INDEX_VERSION
+            || !config_get_int(index_conf, "__file_count", &lookup->file_count)
+            || lookup->file_count <= 0
+            || !config_get_int(index_conf, "__dir_count", &dir_count)
+            || dir_count != lookup->file_count
+            || !(lookup->dir = retro_opendir(dir)))
+         goto miss;
+      lookup->config = index_conf;
    }
 
-   /* Freshness: the directory must fingerprint exactly as it did when
-    * the index was written.  The count catches additions and removals,
-    * the total size and the newest modification time catch in-place
-    * edits - including an edit to a profile the index ranks low, which
-    * nothing downstream can catch, because only the winner is ever
-    * re-scored against its real contents. */
+   if (lookup->dir)
    {
-      int64_t cur_total  = 0;
-      int64_t cur_newest = 0;
-      int64_t self_mtime = 0;
-      int     cur_count  = input_autoconfigure_index_dir_fingerprint(
-            dir, &cur_total, &cur_newest, &self_mtime);
-
-      if (     (cur_count < 0)
-            || (cur_count != dir_count)
-            || (file_count != dir_count))
+      while (budget && retro_readdir(lookup->dir))
       {
-         config_file_free(index_conf);
-         return NULL;
+         budget -= 8;
+         if (!input_autoconfigure_fingerprint_entry(lookup->dir, fp))
+            goto miss;
       }
+      if (!budget)
+         return NULL;
+      retro_closedir(lookup->dir);
+      lookup->dir = NULL;
 
-      /* Modification times are whole seconds, so a size-preserving
-       * edit made in the same second the index was written would
-       * fingerprint identically.  The index is written after the
-       * profiles it describes were read, so in a fresh directory
-       * every profile is strictly older than it; requiring that
-       * closes the sub-second window at the cost of one rescan for a
-       * directory whose profiles happen to share the index's second,
-       * which the rescan itself then resolves by rewriting the index
-       * with a later timestamp. */
-      if ((self_mtime <= 0) || (cur_newest >= self_mtime))
-      {
-         config_file_free(index_conf);
-         return NULL;
-      }
-
-      if (     !(fp_entry = config_get_entry(index_conf,
-                  "__total_size"))
-            || !fp_entry->value
-            || ((total_size = (int64_t)strtoll(fp_entry->value,
-                     NULL, 10)) != cur_total))
-      {
-         config_file_free(index_conf);
-         return NULL;
-      }
-
-      if (     !(fp_entry = config_get_entry(index_conf,
-                  "__newest_mtime"))
-            || !fp_entry->value
-            || ((newest_mtime = (int64_t)strtoll(fp_entry->value,
-                     NULL, 10)) != cur_newest))
-      {
-         config_file_free(index_conf);
-         return NULL;
-      }
+      /* A size-preserving edit in the index's second is ambiguous. */
+      if (fp->count != lookup->file_count || fp->self <= 0
+            || fp->newest >= fp->self
+            || !(fp_entry = config_get_entry(index_conf, "__total_size"))
+            || !fp_entry->value || strtoll(fp_entry->value, NULL, 10) != fp->total
+            || !(fp_entry = config_get_entry(index_conf, "__newest_mtime"))
+            || !fp_entry->value || strtoll(fp_entry->value, NULL, 10) != fp->newest)
+         goto miss;
+      lookup->entry = index_conf->entries;
    }
 
    /* Walk the recorded identities directly. Many profiles have only
     * a primary identity, and alternate slots need not be contiguous. */
    name_len = strlen(autoconfig_handle->device_info.name);
-   for (entry = index_conf->entries; entry; entry = entry->next)
+   while (budget && (entry = lookup->entry))
    {
       const char *key = entry->key;
       const char *p;
@@ -778,12 +735,15 @@ static config_file_t *input_autoconfigure_index_try(
       unsigned config_vid, config_pid, a;
       size_t device_len;
 
+      lookup->entry = entry->next;
+      budget--;
+
       /* Accept exactly the writer's i<file>_<slot> spelling. */
       if (!key || key[0] != 'i' || key[1] < '0' || key[1] > '9'
             || (key[1] == '0' && key[2] != '_') || !entry->value)
          continue;
       fi = strtoul(key + 1, &end, 10);
-      if (fi >= (unsigned)file_count || end[0] != '_'
+      if (fi >= (unsigned)lookup->file_count || end[0] != '_'
             || end[1] < '0' || end[1] > '9' || end[2])
          continue;
 
@@ -812,20 +772,24 @@ static config_file_t *input_autoconfigure_index_try(
             config_phys, end[1] - '0');
       /* The old numbered walk preferred the lowest file on a tie.
        * For duplicate keys, only the config reader's winner counts. */
-      if (a && (a > best_affinity ||
-               (a == best_affinity && (int)fi < best_file))
+      if (a && (a > lookup->best_affinity ||
+               (a == lookup->best_affinity && (int)fi < lookup->best_file))
             && config_get_entry_len(index_conf, key, (size_t)(end - key) + 2) == entry)
       {
-         best_affinity = a;
-         best_file     = (int)fi;
+         lookup->best_affinity = a;
+         lookup->best_file     = (int)fi;
       }
    }
+
+   if (lookup->entry)
+      return NULL;
+   lookup->config = NULL;
 
    /* The same bar a scan match needs; below it, scan in full (this
     * is also what finds a profile hand-edited to newly match).
     * The header was valid and current, so flag it: if the scan
     * agrees nothing matches, the index needs no rewrite. */
-   if ((best_affinity < 20) || (best_file < 0))
+   if ((lookup->best_affinity < 20) || (lookup->best_file < 0))
    {
       autoconfig_handle->index_fresh_no_candidate = 1;
       config_file_free(index_conf);
@@ -842,7 +806,7 @@ static config_file_t *input_autoconfigure_index_try(
       unsigned real_affinity;
       unsigned slots;
 
-      snprintf(index_key, sizeof(index_key), "f%d", best_file);
+      snprintf(index_key, sizeof(index_key), "f%d", lookup->best_file);
       if (     !(entry = config_get_entry(index_conf, index_key))
             || !entry->value
             || !*entry->value)
@@ -881,7 +845,7 @@ static config_file_t *input_autoconfigure_index_try(
       real_affinity = input_autoconfigure_get_config_file_affinity(
             autoconfig_handle, winner,
             autoconfig_handle->device_info.name, false, slots);
-      if (real_affinity < best_affinity)
+      if (real_affinity < lookup->best_affinity)
       {
          /* The index lied (in-place edit): scan in full instead */
          config_file_free(winner);
@@ -891,6 +855,13 @@ static config_file_t *input_autoconfigure_index_try(
       *affinity = real_affinity;
       return winner;
    }
+miss:
+   if (lookup->dir)
+      retro_closedir(lookup->dir);
+   lookup->dir = NULL;
+   lookup->config = NULL;
+   config_file_free(index_conf);
+   return NULL;
 }
 
 /* How many directory entries one tick will look at.
@@ -925,7 +896,8 @@ static bool input_autoconfigure_scan_config_files_external(
 
       if (!autoconfig_handle->scan_rdir)
       {
-         if (!dir || !*dir || !path_is_directory(dir))
+         if (!dir || !*dir || (!autoconfig_handle->lookup.config
+                  && !path_is_directory(dir)))
          {
             autoconfig_handle->scan_dir_idx++;
             continue;
@@ -939,8 +911,6 @@ static bool input_autoconfigure_scan_config_files_external(
          budget--;
          autoconfig_handle->index_fresh_no_candidate = 0;
          autoconfig_handle->index_build_abandoned    = 0;
-         autoconfig_handle->scan_dir_start_affinity  =
-               autoconfig_handle->scan_max_affinity;
          if ((config = input_autoconfigure_index_try(
                autoconfig_handle, dir, &affinity, config_file_path,
                sizeof(config_file_path))))
@@ -955,6 +925,8 @@ static bool input_autoconfigure_scan_config_files_external(
             break;
          }
 
+         if (autoconfig_handle->lookup.config)
+            return false; /* Resume the open index on the next tick. */
          if (!(autoconfig_handle->scan_rdir = retro_opendir(dir)))
          {
             autoconfig_handle->scan_dir_idx++;
@@ -974,20 +946,17 @@ static bool input_autoconfigure_scan_config_files_external(
           * is skipped.  A scan that *contradicts* a fresh index
           * (a profile was hand-edited in place to match) does
           * write, healing the staleness the header cannot see. */
-         if (     !autoconfig_handle->index_fresh_no_candidate
-               || (     (autoconfig_handle->scan_max_affinity >=
-                          20)
-                     && (autoconfig_handle->scan_max_affinity >
-                          autoconfig_handle->scan_dir_start_affinity)))
-            input_autoconfigure_index_write(autoconfig_handle,
-                  dir,
-                  config_file_path, sizeof(config_file_path));
-         else if (autoconfig_handle->index_build)
+         if (autoconfig_handle->index_fresh_no_candidate
+               && autoconfig_handle->scan_max_affinity >= 20)
          {
-            config_file_free(autoconfig_handle->index_build);
-            autoconfig_handle->index_build       = NULL;
-            autoconfig_handle->index_build_count = 0;
+            /* The full scan contradicted the index. Walk again to collect
+             * every tuple, keeping the already selected winner on ties. */
+            autoconfig_handle->index_fresh_no_candidate = 0;
+            if ((autoconfig_handle->scan_rdir = retro_opendir(dir)))
+               continue;
          }
+         input_autoconfigure_index_write(autoconfig_handle, dir,
+               config_file_path, sizeof(config_file_path));
          autoconfig_handle->scan_dir_idx++;
          /* A directory that produced a match ends the search; the
           * later directory is only a fallback. */
@@ -1031,7 +1000,8 @@ static bool input_autoconfigure_scan_config_files_external(
                config_file_path)))
             continue;
 
-         collect = input_autoconfigure_index_begin(autoconfig_handle,
+         collect = !autoconfig_handle->index_fresh_no_candidate
+               && input_autoconfigure_index_begin(autoconfig_handle,
                entry_name, buf_len);
          affinity = input_autoconfigure_get_config_file_affinity(
                autoconfig_handle, config, autoconfig_handle->device_info.name,
