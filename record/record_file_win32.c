@@ -21,21 +21,23 @@ struct record_file_win32
 record_file_win32_t *record_file_win32_new(const char *path)
 {
    record_file_win32_t *f;
-   wchar_t *wide;
+   wchar_t path_buf[MAX_PATH];
+   wchar_t *wide = path_buf;
    if (!path || !*path)
       return NULL;
    f = (record_file_win32_t*)calloc(1, sizeof(*f));
    if (!f)
       return NULL;
-   wide = utf8_to_utf16_string_alloc(path);
-   if (!wide)
+   if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, path_buf, MAX_PATH)
+         && !(wide = utf8_to_utf16_string_alloc(path)))
    {
       free(f);
       return NULL;
    }
    f->handle = CreateFileW(wide, GENERIC_WRITE, FILE_SHARE_READ,
          NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
-   free(wide);
+   if (wide != path_buf)
+      free(wide);
    if (f->handle == INVALID_HANDLE_VALUE)
    {
       free(f);
