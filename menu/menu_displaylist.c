@@ -3936,14 +3936,19 @@ static char *menu_displaylist_prepend_uint(char *p, uint32_t value)
 }
 
 /* Append up to ten digits without a terminator. */
-static char *menu_displaylist_write_uint(char *dst, uint32_t value)
+static VIDEO_NOINLINE char *menu_displaylist_write_uint(char *dst, uint32_t value)
 {
-   char digits[10];
-   char *end = digits + sizeof(digits);
-   char *p   = menu_displaylist_prepend_uint(end, value);
-   size_t n  = end - p;
-   memcpy(dst, p, n);
-   return dst + n;
+   char *end = dst + 1;
+   uint32_t n = value;
+   while (n >= 100)
+   {
+      n /= 100;
+      end += 2;
+   }
+   if (n >= 10)
+      end++;
+   menu_displaylist_prepend_uint(end, value);
+   return end;
 }
 
 /* Input rows, netplay clients and shader pass counts share decimal labels.
