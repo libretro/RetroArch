@@ -1690,6 +1690,7 @@ bool dir_paths_append(struct dir_listing *list,
       bool recursive)
 {
    struct dir_list_ctx ctx;
+   unsigned char local_lengths[64];
    char *storage = NULL;
    size_t ext_bytes;
    size_t count = dir_list_filter_size(ext, &ext_bytes);
@@ -1701,14 +1702,15 @@ bool dir_paths_append(struct dir_listing *list,
          recursive, include_compressed) ? 0 : PATH_MAX_LENGTH;
    if (count > (size_t)-1 - path_size)
       return false;
-   if (path_size + count && !(storage = (char*)malloc(path_size + count)))
+   if ((path_size || count > sizeof(local_lengths))
+         && !(storage = (char*)malloc(path_size + count)))
       return false;
    ctx.path               = path_size ? storage + count : NULL;
    ctx.ext                = ext;
    ctx.lengths            = NULL;
    if (count)
    {
-      ctx.lengths = (unsigned char*)storage;
+      ctx.lengths = storage ? (unsigned char*)storage : local_lengths;
       dir_list_filter_index(ext, ctx.lengths);
    }
    ctx.list               = list;
