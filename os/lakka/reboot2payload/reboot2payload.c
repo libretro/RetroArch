@@ -23,7 +23,6 @@
 #include <compat/posix_string.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
-#include <lists/string_list.h>
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 
@@ -227,17 +226,13 @@ static void r2p_refresh_payloads(void)
 
    if (path_is_directory(R2P_HEKATE_INIDIR))
    {
-      struct string_list *ini_files = dir_list_new(R2P_HEKATE_INIDIR,
-            "ini", false, false, false, false);
-      if (ini_files)
-      {
-         size_t i;
-         dir_list_sort(ini_files, true);
-         for (i = 0; i < ini_files->size; i++)
-            r2p_parse_ini_file(ini_files->elems[i].data,
-                  R2P_KIND_INI_CONFIG, &cfg_index);
-         string_list_free(ini_files);
-      }
+      size_t count, i;
+      dir_list_sorted_paths_t *files = dir_list_sorted_paths_new(
+            R2P_HEKATE_INIDIR, "ini", false, false, &count);
+      for (i = 0; i < count; i++)
+         r2p_parse_ini_file(dir_list_sorted_path_at(files, i),
+               R2P_KIND_INI_CONFIG, &cfg_index);
+      dir_list_sorted_paths_free(files);
    }
 
    r2p_selected         = r2p_index_for_self();

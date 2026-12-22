@@ -129,6 +129,15 @@ typedef bool (*dir_list_child_cb)(void *ctx, const char *path, bool is_dir);
 bool dir_list_visit_children(const char *dir, bool include_hidden,
       dir_list_child_cb visit, void *ctx);
 
+/* Flat, case-insensitively sorted paths without directory grouping.
+ * Each lookup borrows the same full-path buffer until the next lookup.
+ * A successful empty listing has count zero. */
+typedef struct dir_list_sorted_paths dir_list_sorted_paths_t;
+dir_list_sorted_paths_t *dir_list_sorted_paths_new(const char *dir,
+      const char *ext, bool include_dirs, bool include_hidden, size_t *count);
+const char *dir_list_sorted_path_at(dir_list_sorted_paths_t *paths, size_t index);
+void dir_list_sorted_paths_free(dir_list_sorted_paths_t *paths);
+
 /* Optionally attach an owned int64_t to each entry's userdata during
  * enumeration. Missing metadata leaves userdata NULL. */
 void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime);

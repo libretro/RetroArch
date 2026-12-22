@@ -1159,6 +1159,7 @@ struct dir_list_children
    size_t capacity;
    size_t prefix;
    size_t longest;
+   size_t count;
 };
 
 static bool dir_list_save_child(void *ctx, const char *name, int type)
@@ -1195,32 +1196,46 @@ static bool dir_list_save_child(void *ctx, const char *name, int type)
    children->rows[children->size] = (type == RARCH_DIRECTORY);
    memcpy(children->rows + children->size + 1, name, len);
    children->size = need;
+   children->count++;
    return true;
+}
+
+static bool dir_list_collect_children(struct dir_list_children *children,
+      const char *dir, const char *ext, bool include_dirs, bool include_hidden)
+{
+   dir_list_iter_t *iter;
+   size_t len;
+   bool slash, ok;
+   if (!dir || (len = strlen(dir)) >= PATH_MAX_LENGTH)
+      return false;
+   slash = len && dir[len - 1] != '/' && dir[len - 1] != '\\';
+   children->prefix = len + slash;
+   iter = dir_list_iter_new_sink(dir, ext, include_dirs, include_hidden, false,
+         dir_list_save_child, children);
+   if (!iter)
+      return false;
+   ok = dir_list_iter_step(iter, NULL, NULL) > 0;
+   dir_list_iter_free(iter);
+   if (ok && children->size)
+   {
+      char *path = children->rows + children->size;
+      memcpy(path, dir, len);
+      if (slash)
+         path[len] = '/';
+   }
+   return ok;
 }
 
 bool dir_list_visit_children(const char *dir, bool include_hidden,
       dir_list_child_cb visit, void *ctx)
 {
    struct dir_list_children children = {0};
-   dir_list_iter_t *iter;
-   size_t len, i;
-   bool ok, slash;
-   if (!dir || !visit || (len = strlen(dir)) >= PATH_MAX_LENGTH)
-      return false;
-   slash = len && dir[len - 1] != '/' && dir[len - 1] != '\\';
-   children.prefix = len + slash;
-   iter = dir_list_iter_new_sink(dir, NULL, true, include_hidden, false,
-         dir_list_save_child, &children);
-   if (!iter)
-      return false;
-   ok = dir_list_iter_step(iter, NULL, NULL) > 0;
-   dir_list_iter_free(iter);
+   size_t i;
+   bool ok = visit && dir_list_collect_children(&children, dir, NULL,
+         true, include_hidden);
    if (ok && children.size)
    {
       char *path = children.rows + children.size;
-      memcpy(path, dir, len);
-      if (slash)
-         path[len] = '/';
       for (i = 0; i < children.size;)
       {
          bool is_dir = children.rows[i++] != 0;
@@ -1234,6 +1249,71 @@ bool dir_list_visit_children(const char *dir, bool include_hidden,
    }
    free(children.rows);
    return ok;
+}
+
+struct dir_list_sorted_paths
+{
+   char *rows;
+   char *path;
+   size_t prefix;
+   size_t count;
+};
+
+static int dir_list_compare_basenames(const void *a, const void *b)
+{
+   return dir_list_compare_paths(*(const char *const*)a, *(const char *const*)b, false);
+}
+
+dir_list_sorted_paths_t *dir_list_sorted_paths_new(const char *dir,
+      const char *ext, bool include_dirs, bool include_hidden, size_t *count)
+{
+   struct dir_list_children children = {0};
+   dir_list_sorted_paths_t *paths = NULL;
+   if (!count)
+      return NULL;
+   *count = 0;
+   if (dir_list_collect_children(&children, dir, ext, include_dirs, include_hidden)
+         && children.count <= ((size_t)-1 - sizeof(*paths)) / sizeof(char*))
+      paths = (dir_list_sorted_paths_t*)malloc(sizeof(*paths) + children.count * sizeof(char*));
+   if (paths)
+   {
+      char **names = (char**)(paths + 1);
+      size_t i, n = 0;
+      paths->rows = children.rows;
+      paths->path = children.rows ? children.rows + children.size : NULL;
+      paths->prefix = children.prefix;
+      paths->count = *count = children.count;
+      for (i = 0; i < children.size;)
+      {
+         char *name = children.rows + i + 1;
+         names[n++] = name;
+         i += strlen(name) + 2;
+      }
+      if (n > 1)
+         qsort(names, n, sizeof(*names), dir_list_compare_basenames);
+   }
+   else
+      free(children.rows);
+   return paths;
+}
+
+const char *dir_list_sorted_path_at(dir_list_sorted_paths_t *paths, size_t index)
+{
+   const char *name;
+   if (!paths || index >= paths->count)
+      return NULL;
+   name = ((char**)(paths + 1))[index];
+   memcpy(paths->path + paths->prefix, name, strlen(name) + 1);
+   return paths->path;
+}
+
+void dir_list_sorted_paths_free(dir_list_sorted_paths_t *paths)
+{
+   if (paths)
+   {
+      free(paths->rows);
+      free(paths);
+   }
 }
 
 static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t len,
