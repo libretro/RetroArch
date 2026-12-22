@@ -1049,3 +1049,257 @@ audio_driver_t audio_openal = {
    NULL, /* set_pass_bytes */
    true  /* lend_complete */
 };
+
+#ifdef HAVE_MICROPHONE
+#include "../microphone_driver.h"
+#include <limits.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#endif
+
+#ifndef ALC_CAPTURE_DEVICE_SPECIFIER
+#define ALC_CAPTURE_DEVICE_SPECIFIER 0x310
+#endif
+#ifndef ALC_CAPTURE_SAMPLES
+#define ALC_CAPTURE_SAMPLES 0x312
+#endif
+
+/* Resolve capture separately from playback: some OpenAL installations
+ * expose only output. No playback context is required for capture. */
+typedef struct
+{
+   ALCdevice *(ALC_APIENTRY *open)(const ALCchar*, ALCuint, ALCenum, ALCsizei);
+   ALCboolean (ALC_APIENTRY *close)(ALCdevice*);
+   void (ALC_APIENTRY *start)(ALCdevice*);
+   void (ALC_APIENTRY *stop)(ALCdevice*);
+   void (ALC_APIENTRY *samples)(ALCdevice*, ALCvoid*, ALCsizei);
+} al_capture_api_t;
+
+typedef struct
+{
+   al_capture_api_t *api;
+   ALCdevice *device;
+   unsigned rate;
+   bool active;
+#ifdef HAVE_THREADS
+   slock_t *lock;
+#endif
+} al_capture_mic_t;
+
+#ifdef HAVE_THREADS
+#define AL_MIC_LOCK(m) slock_lock((m)->lock)
+#define AL_MIC_UNLOCK(m) slock_unlock((m)->lock)
+#else
+#define AL_MIC_LOCK(m) ((void)0)
+#define AL_MIC_UNLOCK(m) ((void)0)
+#endif
+
+static void *al_mic_init(void)
+{
+   al_capture_api_t *api;
+   if (!alcIsExtensionPresent(NULL, "ALC_EXT_CAPTURE"))
+      return NULL;
+   api = (al_capture_api_t*)malloc(sizeof(*api));
+   if (!api)
+      return NULL;
+   api->open = (ALCdevice *(ALC_APIENTRY *)(const ALCchar*, ALCuint, ALCenum, ALCsizei))alcGetProcAddress(NULL, "alcCaptureOpenDevice");
+   api->close = (ALCboolean (ALC_APIENTRY *)(ALCdevice*))alcGetProcAddress(NULL, "alcCaptureCloseDevice");
+   api->start = (void (ALC_APIENTRY *)(ALCdevice*))alcGetProcAddress(NULL, "alcCaptureStart");
+   api->stop = (void (ALC_APIENTRY *)(ALCdevice*))alcGetProcAddress(NULL, "alcCaptureStop");
+   api->samples = (void (ALC_APIENTRY *)(ALCdevice*, ALCvoid*, ALCsizei))alcGetProcAddress(NULL, "alcCaptureSamples");
+   if (api->open && api->close && api->start && api->stop && api->samples)
+      return api;
+   free(api);
+   return NULL;
+}
+
+static struct audio_device_list *al_mic_devices(const void *driver_context)
+{
+   const char *names;
+   struct audio_device_list *list;
+   if (!alcIsExtensionPresent(NULL, "ALC_EXT_CAPTURE"))
+      return NULL;
+   list = audio_device_list_new();
+   if (!list)
+      return NULL;
+   names = alcGetString(NULL, ALC_CAPTURE_DEVICE_SPECIFIER);
+   while (names && *names)
+   {
+      if (!audio_device_list_append(list, names, 0))
+      {
+         audio_device_list_free(list);
+         return NULL;
+      }
+      names += strlen(names) + 1;
+   }
+   return list;
+}
+
+static void al_mic_devices_free(const void *driver_context, struct audio_device_list *list)
+{
+   audio_device_list_free(list);
+}
+
+static void *al_mic_open(void *context, const char *name, unsigned rate,
+      unsigned latency, unsigned *new_rate)
+{
+   al_capture_mic_t *mic;
+   uint64_t frames = MAX((uint64_t)rate * latency / 1000, (uint64_t)2048);
+   if (!context || !rate || !new_rate || frames > INT_MAX)
+      return NULL;
+   mic = (al_capture_mic_t*)calloc(1, sizeof(*mic));
+   if (!mic)
+      return NULL;
+   mic->api = (al_capture_api_t*)context;
+   mic->device = mic->api->open(name && *name ? name : NULL, rate, AL_FORMAT_MONO16, (ALCsizei)frames);
+   if (!mic->device)
+   {
+      free(mic);
+      return NULL;
+   }
+#ifdef HAVE_THREADS
+   if (!(mic->lock = slock_new()))
+   {
+      mic->api->close(mic->device);
+      free(mic);
+      return NULL;
+   }
+#endif
+   *new_rate = mic->rate = rate;
+   return mic;
+}
+
+static void al_mic_close(void *context, void *handle)
+{
+   al_capture_mic_t *mic = (al_capture_mic_t*)handle;
+   if (!mic)
+      return;
+   mic->api->close(mic->device);
+#ifdef HAVE_THREADS
+   slock_free(mic->lock);
+#endif
+   free(mic);
+}
+
+static int al_mic_frames(al_capture_mic_t *mic)
+{
+   ALCint frames = 0;
+   alcGetIntegerv(mic->device, ALC_CAPTURE_SAMPLES, 1, &frames);
+   return alcGetError(mic->device) == ALC_NO_ERROR && frames > 0 ? frames : 0;
+}
+
+static bool al_mic_alive(const void *context, const void *handle)
+{
+   al_capture_mic_t *mic = (al_capture_mic_t*)handle;
+   bool active;
+   if (!mic)
+      return false;
+   AL_MIC_LOCK(mic);
+   active = mic->active;
+   AL_MIC_UNLOCK(mic);
+   return active;
+}
+
+static bool al_mic_start(void *context, void *handle)
+{
+   al_capture_mic_t *mic = (al_capture_mic_t*)handle;
+   bool ok;
+   if (!mic)
+      return false;
+   AL_MIC_LOCK(mic);
+   if (!mic->active)
+   {
+      /* Stop keeps unread samples. Drain them before starting a new take. */
+      int16_t stale[256];
+      int frames = al_mic_frames(mic);
+      while (frames > 0)
+      {
+         int n = MIN(frames, 256);
+         mic->api->samples(mic->device, stale, n);
+         if (alcGetError(mic->device) != ALC_NO_ERROR)
+         {
+            AL_MIC_UNLOCK(mic);
+            return false;
+         }
+         frames -= n;
+      }
+      mic->api->start(mic->device);
+      mic->active = alcGetError(mic->device) == ALC_NO_ERROR;
+   }
+   ok = mic->active;
+   AL_MIC_UNLOCK(mic);
+   return ok;
+}
+
+static bool al_mic_stop(void *context, void *handle)
+{
+   al_capture_mic_t *mic = (al_capture_mic_t*)handle;
+   bool ok;
+   if (!mic)
+      return false;
+   AL_MIC_LOCK(mic);
+   if (mic->active)
+   {
+      mic->api->stop(mic->device);
+      if (alcGetError(mic->device) == ALC_NO_ERROR)
+         mic->active = false;
+   }
+   ok = !mic->active;
+   AL_MIC_UNLOCK(mic);
+   return ok;
+}
+
+/* OpenAL capture has no data-ready callback. Consult its sample count
+ * and sleep once for the missing samples, capped at ten milliseconds. */
+static size_t al_mic_available(al_capture_mic_t *mic, size_t frames)
+{
+   size_t avail;
+   if (!mic->active)
+      return 0;
+   avail = (size_t)al_mic_frames(mic);
+   if (avail < frames)
+   {
+      uint64_t us = MIN(frames - avail, (size_t)INT_MAX) * (uint64_t)1000000 / mic->rate;
+      retro_sleep_us((unsigned)MIN(us + 1, (uint64_t)10000));
+      avail = (size_t)al_mic_frames(mic);
+   }
+   return avail;
+}
+
+static size_t al_mic_wait(void *context, void *handle, size_t len)
+{
+   al_capture_mic_t *mic = (al_capture_mic_t*)handle;
+   size_t avail;
+   if (!mic)
+      return 0;
+   AL_MIC_LOCK(mic);
+   avail = al_mic_available(mic, len / sizeof(int16_t));
+   AL_MIC_UNLOCK(mic);
+   return avail * sizeof(int16_t);
+}
+
+static int al_mic_read(void *context, void *handle, void *dst, size_t len)
+{
+   al_capture_mic_t *mic = (al_capture_mic_t*)handle;
+   size_t want = MIN(len, (size_t)INT_MAX) / sizeof(int16_t);
+   size_t frames;
+   int result = 0;
+   if (!mic || !dst)
+      return -1;
+   AL_MIC_LOCK(mic);
+   frames = al_mic_available(mic, want);
+   frames = MIN(want, frames);
+   if (frames)
+   {
+      mic->api->samples(mic->device, dst, (ALCsizei)frames);
+      result = alcGetError(mic->device) == ALC_NO_ERROR ? (int)(frames * sizeof(int16_t)) : -1;
+   }
+   AL_MIC_UNLOCK(mic);
+   return result;
+}
+
+microphone_driver_t microphone_openal = {
+   al_mic_init, free, al_mic_read, "openal", al_mic_devices, al_mic_devices_free,
+   al_mic_open, al_mic_close, al_mic_alive, al_mic_start, al_mic_stop, NULL, al_mic_wait
+};
+#endif
