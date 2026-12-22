@@ -7640,15 +7640,10 @@ static const char *vfs_win32_name_local(
 #endif
 
 #if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
-/* utf16_conv_utf8() writes without an output bound and does not
- * terminate; VFS_WIN32_NAME_UTF8_MAX is what makes the first safe and
- * the store below covers the second.  Taking it directly is what drops
- * the per-entry allocation - utf16_to_utf8_string_alloc() and
- * utf16_to_char_string() both malloc internally. */
+/* The scratch buffer fits three UTF-8 bytes per filename code unit and a NUL. */
 static const char *vfs_win32_name_utf16(
       libretro_vfs_implementation_dir *rdir, const wchar_t *src)
 {
-   char *name;
    size_t out_len = 0;
    size_t in_len  = 0;
 
@@ -7662,15 +7657,13 @@ static const char *vfs_win32_name_utf16(
       return rdir->scratch.name_utf8;
    }
 
-   /* Unpaired surrogate: utf16_conv_utf8() stops at one, and NTFS
-    * permits them in names.  WideCharToMultiByte() substitutes U+FFFD
-    * and carries on, so fall back to it rather than hand back a name
-    * truncated at the bad unit.  Rare enough that the allocation this
-    * costs does not matter. */
-   if (!(name = utf16_to_utf8_string_alloc(src)))
+   /* Let Windows substitute for unpaired surrogates in NTFS names.
+    * Retain the local code page fallback for older Windows versions. */
+   if (!WideCharToMultiByte(CP_UTF8, 0, src, -1, rdir->scratch.name_utf8,
+            sizeof(rdir->scratch.name_utf8), NULL, NULL)
+         && !WideCharToMultiByte(CP_ACP, 0, src, -1, rdir->scratch.name_utf8,
+            sizeof(rdir->scratch.name_utf8), NULL, NULL))
       return NULL;
-   strlcpy(rdir->scratch.name_utf8, name, sizeof(rdir->scratch.name_utf8));
-   free(name);
    return rdir->scratch.name_utf8;
 }
 #endif
