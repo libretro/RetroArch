@@ -8034,11 +8034,15 @@ static void xmb_status_round_rect(gfx_display_t *display, void *userdata,
    }
 }
 
+static float xmb_context_visibility(const xmb_handle_t *xmb)
+{
+   return xmb->use_ps3_layout && (xmb->context_active || xmb->context_closing)
+         ? 1.0f - MAX(0.0f, MIN(1.0f, xmb->context_progress)) : 1.0f;
+}
+
 static float xmb_status_alpha(const xmb_handle_t *xmb)
 {
-   float visibility = xmb->use_ps3_layout && (xmb->context_active || xmb->context_closing)
-         ? 1.0f - MAX(0.0f, MIN(1.0f, xmb->context_progress)) : 1.0f;
-   return xmb->alpha * visibility;
+   return xmb->alpha * xmb_context_visibility(xmb);
 }
 
 static void xmb_status_icon(xmb_handle_t *xmb, const video_frame_info_t *video_info,
@@ -8176,6 +8180,16 @@ static void xmb_draw_category_caption(xmb_handle_t *xmb,
 {
    float field, left;
    if (!xmb->show_horizontal_list || index != xmb->categories_active_idx)
+      return;
+   alpha *= xmb_context_visibility(xmb);
+   /* The Settings icon remains as an anchor; its caption leaves with
+    * the root list. Use the visible slide so reversals stay continuous. */
+   if (xmb->use_ps3_layout && xmb->icon_size > 0
+         && xmb_get_system_tab(xmb, (unsigned)xmb->categories_selection_ptr)
+               == XMB_SYSTEM_TAB_SETTINGS)
+      alpha *= 1.0f - MAX(0.0f, MIN(1.0f,
+            -xmb->x / (xmb->icon_size * 2.2f)));
+   if (alpha <= 0.0f)
       return;
    field = MIN(xmb->icon_spacing_horizontal * 2.0f,
          VIDEO_SCALE_W(video_info->dims) - 16.0f);

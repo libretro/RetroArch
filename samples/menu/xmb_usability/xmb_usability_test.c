@@ -88,7 +88,7 @@ static float sublabel_x, parent_x, parent_y, parent_alpha;
 static unsigned caption_draws;
 static const char *expected_caption;
 static bool caption_borrowed;
-static float caption_x, caption_y;
+static float caption_x, caption_y, caption_alpha;
 static unsigned caption_field, caption_characters;
 static uint64_t caption_ticker_index;
 static unsigned label_pixels;
@@ -419,6 +419,7 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
    {
       caption_draws++;
       caption_borrowed = text == expected_caption;
+      caption_alpha = rgba[3];
       caption_x = x;
       caption_y = y;
    }
@@ -1500,6 +1501,49 @@ static void xmb_test_options_proportions(void)
    xmb_context_layout(&handle, VIDEO_SCALE_PACK(320,240), 0, &layout);
    CHECK(handle.font_size * layout.font_scale >= 12 && layout.row_height >= 20,
          "forced PS3 on compact screens retains readable captions and bounded touch rows");
+}
+
+static void xmb_test_category_caption_visibility(void)
+{
+   static xmb_handle_t state;
+   video_frame_info_t video;
+   unsigned mode, step;
+   memset(&state, 0, sizeof(state));
+   memset(&video, 0, sizeof(video));
+   video.dims = VIDEO_SCALE_PACK(1280, 720);
+   state.alpha = 1;
+   state.show_horizontal_list = true;
+   state.font_size = 24;
+   state.icon_size = 100;
+   state.icon_spacing_horizontal = 200;
+   expected_caption = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB);
+   for (mode = 0; mode < 6; mode++)
+   {
+      state.use_ps3_layout = mode != 5;
+      state.tabs[0] = mode == 4 ? XMB_SYSTEM_TAB_MAIN : XMB_SYSTEM_TAB_SETTINGS;
+      state.context_active = mode == 1 || mode == 5;
+      state.context_closing = mode == 2;
+      for (step = 0; step <= 20; step++)
+      {
+         float progress = (step <= 10 ? step : 20 - step) * 0.1f;
+         float expected = mode < 3 ? 0.8f * (1.0f - progress) : 0.8f;
+         state.depth = step <= 10 ? 2 : 1;
+         state.context_progress = progress;
+         state.x = mode == 1 || mode == 2 ? 0 : -220 * progress;
+         if (mode == 3)
+         {
+            state.context_active = true;
+            state.x = -220;
+            expected = 0;
+         }
+         caption_draws = 0;
+         xmb_draw_category_caption(&state, &video, false, 0, 200, 80, 0.8f);
+         CHECK(expected > 0 ? caption_draws == 1u
+               && fabsf(caption_alpha - expected) < 0.0001f : caption_draws == 0,
+               "category captions follow PS3 submenu and Options transitions, including reversal");
+      }
+   }
+   expected_caption = NULL;
 }
 
 static void xmb_test_context(xmb_handle_t *xmb)
@@ -4883,6 +4927,7 @@ int main(int argc, char **argv)
    xmb_test_status_ink();
    xmb_test_status_options();
    xmb_test_options_proportions();
+   xmb_test_category_caption_visibility();
    xmb_test_context_icons(xmb);
    xmb_test_context(xmb);
    xmb_test_selection_motion();
