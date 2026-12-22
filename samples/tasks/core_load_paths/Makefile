@@ -9,7 +9,7 @@ MODES  := startup startup-always startup-outside startup-cached \
           cli-session-auto cli-session-explicit \
           cli-session-auto-once cli-session-explicit-once cli-session-auto-cancel \
           null-seed null-refused staged staged-threaded staged-moved \
-          staged-verbatim-dot playlist subsystem \
+          staged-verbatim-dot playlist subsystem subsystem-cancel \
           playlist-sub netplay-sub netplay-join netplay-join-cached \
           probe load-core-start \
           load-core-moved load-core-broken null-load-core seed \

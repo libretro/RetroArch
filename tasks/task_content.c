@@ -444,13 +444,6 @@ static void content_file_list_free(
       }
    }
 
-   if (file_list->size != 1)
-   {
-      free(file_list->entries);
-      free(file_list->game_info);
-      free(file_list->game_info_ext);
-   }
-
    free(file_list);
 }
 
@@ -463,56 +456,22 @@ static content_file_list_t *content_file_list_init(size_t len)
 {
    content_file_list_t *file_list;
 
-   /* The count is fixed until unload. Single-file loads, including
-    * each extra console, keep all three descriptors with the list. */
-   if (len == 1)
-   {
-      struct content_single_file
-      {
-         content_file_list_t list;
-         content_file_info_t entry;
-         struct retro_game_info info;
-         struct retro_game_info_ext ext;
-      } *single = (struct content_single_file*)calloc(1, sizeof(*single));
-      if (!single)
-         return NULL;
-      file_list                  = &single->list;
-      file_list->entries         = &single->entry;
-      file_list->game_info       = &single->info;
-      file_list->game_info_ext   = &single->ext;
-      file_list->size            = 1;
-      return file_list;
-   }
+   size_t per_file = sizeof(*file_list->entries)
+                   + sizeof(*file_list->game_info)
+                   + sizeof(*file_list->game_info_ext);
 
-   if ((file_list = (content_file_list_t *)malloc(sizeof(*file_list))))
-   {
-      /* Set initial 'values' */
-      file_list->entries         = NULL;
-      file_list->size            = 0;
-      file_list->game_info       = NULL;
-      file_list->game_info_ext   = NULL;
-      file_list->temporary_files = NULL;
-
-      /* Create entries list */
-      if ((file_list->entries             = (content_file_info_t *)
-            calloc(len, sizeof(content_file_info_t))))
-      {
-         file_list->size                  = len;
-         /* Create retro_game_info object */
-         if ((file_list->game_info        = (struct retro_game_info *)
-                  calloc(len, sizeof(struct retro_game_info))))
-         {
-            /* Create retro_game_info_ext object */
-            if ((file_list->game_info_ext =
-                     (struct retro_game_info_ext *)
-                     calloc(len, sizeof(struct retro_game_info_ext))))
-               return file_list;
-         }
-      }
-   }
-
-   content_file_list_free(file_list);
-   return NULL;
+   /* All three descriptors have pointer/size_t alignment. Their count
+    * and addresses stay fixed for the lifetime of the core's content. */
+   if (len > ((size_t)-1 - sizeof(*file_list)) / per_file)
+      return NULL;
+   file_list = (content_file_list_t*)calloc(1, sizeof(*file_list) + len * per_file);
+   if (!file_list)
+      return NULL;
+   file_list->size          = len;
+   file_list->entries       = (content_file_info_t*)(file_list + 1);
+   file_list->game_info     = (struct retro_game_info*)(file_list->entries + len);
+   file_list->game_info_ext = (struct retro_game_info_ext*)(file_list->game_info + len);
+   return file_list;
 }
 
 static struct content_temporary_file *content_temporary_new(
@@ -2442,6 +2401,8 @@ static bool content_load_job_result;
 #ifdef HAVE_CORE_LOAD_CHECK
 /* Borrowed from the core check until it retires or re-runs the park. */
 static struct content_load_parked *content_load_session_park;
+/* Main-thread pending slots can outlive the rerun callback. */
+static struct content_load_parked *content_pending_subsystem_park;
 static void content_load_parked_free(void *ud);
 #ifdef HAVE_MENU
 static void content_load_prev_park_end(enum core_load_park_end end);
@@ -3592,6 +3553,7 @@ struct content_load_parked
    char *subsystem_roms[RARCH_MAX_SUBSYSTEM_ROMS];
    char *session_roms[CORE_SESSION_MAX]; /* borrowed from session_block */
    char *session_block;
+   unsigned owners; /* park callback and pending subsystem */
    unsigned after;
    unsigned session_count;
    unsigned subsystem_rom_id;
@@ -3600,10 +3562,15 @@ struct content_load_parked
    bool subsystem_init;
 };
 
+static void content_load_parked_release(struct content_load_parked *d)
+{
+   if (--d->owners == 0)
+      free(d);
+}
+
 static void content_load_parked_free(void *ud)
 {
    struct content_load_parked *d = (struct content_load_parked*)ud;
-   int i;
    if (!d)
       return;
    if (content_load_session_park == d)
@@ -3613,10 +3580,8 @@ static void content_load_parked_free(void *ud)
    }
    if (d->cb)
       d->cb(NULL, NULL, d->user_data, "failed");
-   for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
-      free(d->subsystem_roms[i]);
    free(d->session_block);
-   free(d);
+   content_load_parked_release(d);
 }
 
 static void content_load_parked_run(void *ud)
@@ -3684,11 +3649,10 @@ static void content_load_parked_run(void *ud)
       p_content->pending_subsystem_id      = d->subsystem_id;
       p_content->pending_subsystem_rom_num = d->subsystem_rom_num;
       p_content->pending_subsystem_rom_id  = d->subsystem_rom_id;
+      d->owners++;
+      content_pending_subsystem_park = d;
       for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
-      {
          p_content->pending_subsystem_roms[i] = d->subsystem_roms[i];
-         d->subsystem_roms[i]                 = NULL;
-      }
       p_content->flags |= CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT;
    }
    runloop_set_current_core_type(CORE_TYPE_PLAIN, true);
@@ -3722,7 +3686,8 @@ static const char *content_load_parked_put(char **tail, const char *s, size_t n)
 /* The struct and its strings in one block; content NULL or "" for none */
 static struct content_load_parked *content_load_parked_alloc(
       const char *core, const char *content, const char *label,
-      const char *db_name, const char *crc32, const char *ident)
+      const char *db_name, const char *crc32, const char *ident,
+      char *const *roms)
 {
    struct content_load_parked *d = NULL;
    char *tail                    = NULL;
@@ -3734,8 +3699,19 @@ static struct content_load_parked *content_load_parked_alloc(
    size_t ident_len    = content_load_parked_size(ident);
    size_t len = sizeof(*d) + core_len + content_len + label_len
          + db_name_len + crc32_len + ident_len;
+   unsigned i;
+   size_t rom_size[RARCH_MAX_SUBSYSTEM_ROMS];
+   if (roms)
+      for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
+      {
+         rom_size[i] = roms[i] ? strlen(roms[i]) + 1 : 0;
+         if (rom_size[i] > (size_t)-1 - len)
+            return NULL;
+         len += rom_size[i];
+      }
    if (!(d = (struct content_load_parked*)calloc(1, len)))
       return NULL;
+   d->owners          = 1;
    tail               = (char*)(d + 1);
    d->core_path       = content_load_parked_put(&tail, core, core_len);
    d->content_path    = content_len
@@ -3744,6 +3720,14 @@ static struct content_load_parked *content_load_parked_alloc(
    d->db_name         = content_load_parked_put(&tail, db_name, db_name_len);
    d->crc32           = content_load_parked_put(&tail, crc32, crc32_len);
    d->subsystem_ident = content_load_parked_put(&tail, ident, ident_len);
+   if (roms)
+      for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
+         if (rom_size[i])
+         {
+            d->subsystem_roms[i] = tail;
+            memcpy(tail, roms[i], rom_size[i]);
+            tail += rom_size[i];
+         }
    return d;
 }
 
@@ -3755,13 +3739,14 @@ static struct content_load_parked *content_load_parked_new(
    struct content_load_parked *d = NULL;
    runloop_state_t *runloop_st   = runloop_state_get_ptr();
    content_state_t *p_content    = content_state_get_ptr();
-   int i;
    if (!(d = content_load_parked_alloc(path_get(RARCH_PATH_CORE),
                job->session_count ? NULL : path_get(RARCH_PATH_CONTENT),
                runloop_st->name.label,
                p_content->companion_ui_db_name,
                p_content->companion_ui_crc32,
-               p_content->pending_subsystem_ident)))
+               p_content->pending_subsystem_ident,
+               (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
+                     ? p_content->pending_subsystem_roms : NULL)))
       return NULL;
    /* A menu load again: no startup argv */
    d->info.environ_get   = job->info.environ_get;
@@ -3776,9 +3761,6 @@ static struct content_load_parked *content_load_parked_new(
    d->subsystem_id       = p_content->pending_subsystem_id;
    d->subsystem_rom_num  = p_content->pending_subsystem_rom_num;
    d->subsystem_rom_id   = p_content->pending_subsystem_rom_id;
-   for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
-      if (p_content->pending_subsystem_roms[i])
-         d->subsystem_roms[i] = strdup(p_content->pending_subsystem_roms[i]);
    return d;
 }
 
@@ -4078,7 +4060,7 @@ bool task_content_park_startup(const char *core_path,
    if (     !core_path || !*core_path
           || !core_load_check_refused(core_path)
           || !(d = content_load_parked_alloc(core_path, count ? NULL : content_path,
-                NULL, NULL, NULL, NULL)))
+                NULL, NULL, NULL, NULL, NULL)))
       goto release;
    /* Dummy fallback unloads the request; the park owns what Load Once
     * will give back to the staged session launcher. */
@@ -6041,10 +6023,21 @@ void content_clear_subsystem(void)
    {
       if (p_content->pending_subsystem_roms[i])
       {
-         free(p_content->pending_subsystem_roms[i]);
+#ifdef HAVE_CORE_LOAD_CHECK
+         if (!content_pending_subsystem_park ||
+               p_content->pending_subsystem_roms[i] != content_pending_subsystem_park->subsystem_roms[i])
+#endif
+            free(p_content->pending_subsystem_roms[i]);
          p_content->pending_subsystem_roms[i] = NULL;
       }
    }
+#ifdef HAVE_CORE_LOAD_CHECK
+   if (content_pending_subsystem_park)
+   {
+      content_load_parked_release(content_pending_subsystem_park);
+      content_pending_subsystem_park = NULL;
+   }
+#endif
 }
 
 /* Set the current subsystem*/

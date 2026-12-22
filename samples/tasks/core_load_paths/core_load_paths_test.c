@@ -744,18 +744,29 @@ static void mode_netplay_join(bool cached)
 static bool sub_restored(void)
 {
    content_state_t *p_content = content_state_get_ptr();
-   return ((p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
-         && string_is_equal(p_content->pending_subsystem_ident, "harness_sub")
-         && p_content->pending_subsystem_rom_num == 1
-         && p_content->pending_subsystem_roms[0]
-         && same_path(p_content->pending_subsystem_roms[0], sub_game))
-      || string_is_equal(path_get(RARCH_PATH_SUBSYSTEM), "harness_sub");
+   const struct subsystem_paths *paths = path_get_subsystem_list();
+   if ((p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
+         && string_is_equal(p_content->pending_subsystem_ident, "harness_sub"))
+      return p_content->pending_subsystem_rom_num == 3
+            && p_content->pending_subsystem_rom_id == 3
+            && p_content->pending_subsystem_roms[0]
+            && same_path(p_content->pending_subsystem_roms[0], sub_game)
+            && p_content->pending_subsystem_roms[1]
+            && !*p_content->pending_subsystem_roms[1]
+            && p_content->pending_subsystem_roms[2]
+            && same_path(p_content->pending_subsystem_roms[2], game)
+            && !p_content->pending_subsystem_roms[3];
+   return string_is_equal(path_get(RARCH_PATH_SUBSYSTEM), "harness_sub")
+         && paths && paths->size == 3
+         && same_path(subsystem_path_at(paths, 0), sub_game)
+         && !*subsystem_path_at(paths, 1)
+         && same_path(subsystem_path_at(paths, 2), game);
 }
 
 /* The re-run restores the subsystem state it parked, not the one
  * current then. The harness core loads no subsystem, so the re-run's
  * load fails; what it restored is checked. */
-static void mode_subsystem(void)
+static void mode_subsystem(bool cancel)
 {
    content_state_t *p_content = content_state_get_ptr();
    content_ctx_info_t info;
@@ -767,9 +778,10 @@ static void mode_subsystem(void)
    strlcpy(p_content->pending_subsystem_ident, "harness_sub",
          sizeof(p_content->pending_subsystem_ident));
    p_content->pending_subsystem_id      = 0;
-   p_content->pending_subsystem_rom_num = 1;
-   p_content->pending_subsystem_rom_id  = 1;
-   p_content->pending_subsystem_roms[0] = strdup(sub_game);
+   p_content->pending_subsystem_rom_num = 3;
+   content_add_subsystem(sub_game);
+   content_add_subsystem("");
+   content_add_subsystem(game);
    CHECK(task_push_load_subsystem_with_core(NULL, "sub", &info,
             CORE_TYPE_PLAIN, NULL, NULL), "the subsystem load was not started");
    CHECK(wait_for(warning_up, 600), "no Security Warning for the subsystem load");
@@ -778,8 +790,19 @@ static void mode_subsystem(void)
    content_clear_subsystem();
    path_clear(RARCH_PATH_SUBSYSTEM);
    CHECK(!sub_restored(), "the subsystem state outlived its clear");
+   if (cancel)
+   {
+      CHECK(answer(CORE_WARNING_CANCEL), "subsystem Cancel not taken");
+      CHECK(!sub_restored(), "Cancel restored the parked subsystem");
+      return;
+   }
    CHECK(core_warning_choose(CORE_WARNING_LOAD_ONCE), "Load Once not taken");
    CHECK(wait_for(sub_restored, 600), "the re-run lost the parked subsystem state");
+   content_add_subsystem(game);
+   content_clear_subsystem();
+   content_clear_subsystem();
+   CHECK(!content_get_subsystem_rom_id() && !content_get_subsystem_rom(0),
+         "clearing restored and appended paths retained a pending slot");
 }
 
 /* A probe is quiet; Load Core's park asks, through a tab switch's flush
@@ -3858,7 +3881,9 @@ int main(int argc, char *argv[])
       else if (string_is_equal(mode, "playlist"))
          mode_playlist();
       else if (string_is_equal(mode, "subsystem"))
-         mode_subsystem();
+         mode_subsystem(false);
+      else if (string_is_equal(mode, "subsystem-cancel"))
+         mode_subsystem(true);
       else if (string_is_equal(mode, "playlist-sub"))
          mode_playlist_sub();
       else if (string_is_equal(mode, "netplay-sub"))
