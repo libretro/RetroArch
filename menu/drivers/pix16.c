@@ -14805,6 +14805,11 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
       }
       if (menu_media_controls_action(&pix->media, action, menu_driver_get_current_time()))
          return MENU_ACTION_NOOP;
+      if (action == MENU_ACTION_SCROLL_HOME)
+      {
+         menu_media_step_viewer(&pix->media, menu_state_get_ptr(), action, false);
+         return MENU_ACTION_NOOP;
+      }
       if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
             || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
       {

@@ -124,6 +124,25 @@ static bool media_startup_wheel_check(struct menu_state *menu_st,
       if (arrived) printf("startup wheel selected: %s\n", name);
       MIXED_CHECK("image startup wheel selects and displays adjacent file", arrived);
    }
+   /* The fixture opens 02.png between 01.png and 03.png. Home must
+    * skip the parent directory even after End moved to the last row. */
+   for (direction = 0; direction < 3; direction++)
+   {
+      unsigned tick;
+      size_t expected = direction ? initial - 1 : initial + 1;
+      const char *name = direction ? "01.png" : "03.png";
+      media_history_pump(menu_st, draw, direction
+            ? MENU_ACTION_SCROLL_HOME : MENU_ACTION_SCROLL_END, 1);
+      for (tick = 0; tick < 300; tick++)
+      {
+         media_history_pump(menu_st, draw, MENU_ACTION_NOOP, 1);
+         if (showing(menu_st->userdata) && menu_st->selection_ptr == expected
+               && string_is_equal(path_basename(path(menu_st->userdata)), name))
+            break;
+         retro_sleep(1);
+      }
+      MIXED_CHECK("End, Home and repeated Home stay on images", tick < 300);
+   }
    return ok;
 }
 

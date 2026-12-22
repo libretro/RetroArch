@@ -283,7 +283,8 @@ bool menu_media_step_viewer(struct menu_media_controls *media,
 {
    menu_rows_t *list;
    size_t next;
-   if ((action != MENU_ACTION_DOWN && action != MENU_ACTION_UP)
+   bool home = action == MENU_ACTION_SCROLL_HOME;
+   if ((!home && action != MENU_ACTION_DOWN && action != MENU_ACTION_UP)
          || !menu_st || !menu_st->entries.list)
       return false;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
@@ -293,14 +294,25 @@ bool menu_media_step_viewer(struct menu_media_controls *media,
    if (!list || next >= list->size || !menu_media_viewer_row(&list->list[next], media->viewer_opened_on_movie))
       return false;
 
-   for (;;)
+   /* Browser row zero may be the parent directory. Scan forward
+    * for a picture and stop at the current image at the latest. */
+   if (home)
+   {
+      if (!menu_media_selected_is_image(menu_st))
+         return false;
+      next = 0;
+      while (next < menu_st->selection_ptr && !menu_media_viewer_row(&list->list[next], false))
+         next++;
+   }
+
+   while (!home)
    {
       if (action == MENU_ACTION_DOWN)
       {
          if (++next == list->size)
          {
             if (!wrap)
-               break;
+               return true;
             next = 0;
          }
       }
@@ -309,21 +321,22 @@ bool menu_media_step_viewer(struct menu_media_controls *media,
       else if (wrap)
          next = list->size - 1;
       else
-         break;
+         return true;
 
       if (next == menu_st->selection_ptr)
-         break;
+         return true;
       if (menu_media_viewer_row(&list->list[next], media->viewer_opened_on_movie))
-      {
-         /* Manual browsing can skip between pictures and movies outside
-          * the playback queue. Rebuild it for the new selection. */
-         menu_media_queue_free(media->queue);
-         media->queue = NULL;
-         menu_st->selection_ptr = next;
-         if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
-            menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
          break;
-      }
+   }
+   if (next != menu_st->selection_ptr)
+   {
+      /* Manual browsing can skip between pictures and movies outside
+       * the playback queue. Rebuild it for the new selection. */
+      menu_media_queue_free(media->queue);
+      media->queue = NULL;
+      menu_st->selection_ptr = next;
+      if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+         menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
    }
    return true;
 }
