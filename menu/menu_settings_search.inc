@@ -244,6 +244,10 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       unsigned parent;
       enum menu_displaylist_ctl_state screen;
    } queue[ARRAY_SIZE(settings_pages) + MAX_USERS + 1];
+   /* A clear bit rules out every row appended by this search. Shared enum
+    * IDs and bit collisions still go through descriptor identity checks. */
+   uint32_t result_ids[64] = {0};
+   size_t initial_size = out->size;
    bool seen[ARRAY_SIZE(settings_pages)] = {false};
    unsigned head = 0, tail = 1;
    settings_search_query_t query;
@@ -285,7 +289,9 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       query.section_checked = 0;
       for (i = 0; i < settings_scan.size; i++)
       {
-         size_t j;
+         size_t j, limit;
+         unsigned slot;
+         uint32_t bit;
          enum msg_hash_enums id = (enum msg_hash_enums)
                settings_scan.list[i].entry_idx;
          rarch_setting_t *setting = (rarch_setting_t*)settings_scan.list[i].userdata;
@@ -328,16 +334,29 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
                || !settings_search_match(&query, setting, section,
                      id, settings_scan.list[i].type))
             continue;
-         for (j = 0; j < out->size; j++)
+         slot = ((unsigned)setting->enum_idx >> 5) % ARRAY_SIZE(result_ids);
+         bit = (uint32_t)1 << ((unsigned)setting->enum_idx & 31);
+         limit = result_ids[slot] & bit ? out->size : initial_size;
+         for (j = 0; j < limit; j++)
          {
             const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
                   out->list[j].actiondata;
             if (cbs && cbs->setting == setting)
                break;
          }
-         if (j == out->size && menu_entries_append(out, setting->short_description,
+         if (j != limit)
+            continue;
+         j = out->size;
+         /* Broader queries can return hundreds of rows. Pool their strings
+          * once the list grows; small result sets need no separate store. */
+         if (j == 32 && !out->strings)
+            menu_rows_set_strings(out, 1024);
+         if (menu_entries_append(out, setting->short_description,
                   setting->name, id, settings_scan.list[i].type, 0, 0, setting))
+         {
+            result_ids[slot] |= bit;
             menu_rows_set_alt_at_offset(out, j, section);
+         }
       }
       menu_rows_clear(&settings_scan);
    }
