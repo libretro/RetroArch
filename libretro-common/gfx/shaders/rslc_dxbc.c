@@ -3333,17 +3333,17 @@ static bool dx_offset_token(struct dx_emit *e, uint32_t node, uint32_t *ext)
    return true;
 }
 
-/* An integer address for ld: the coordinates, the layer, then the mip
- * level in the last component the dimension reads. */
+/* An integer address for ld: the coordinates and the layer from x on, and
+ * the mip level in w, wherever the coordinates end. */
 static struct dx_opnd dx_ld_addr(struct dx_emit *e, struct dx_opnd coord, unsigned cn,
-      struct dx_opnd lod, unsigned lod_comp)
+      struct dx_opnd lod)
 {
    struct dx_opnd a = dx_tmp(e, 4), d;
    d = a;
    d.n = (uint8_t)cn;
    dx_mov(e, d, coord);
-   d = dx_comp(a, lod_comp);
-   d.swz[0] = (uint8_t)lod_comp;
+   d = dx_comp(a, 3);
+   d.swz[0] = 3;
    dx_mov(e, d, dx_comp(lod, 0));
    return a;
 }
@@ -3514,7 +3514,7 @@ static bool dx_texture(struct dx_emit *e, const struct rslc_node *n, unsigned bf
          }
          if (tx.sx & RSLC_SX_MS)
          {
-            addr = dx_ld_addr(e, args[1], tx.cn, dx_immu(0), tx.cn);
+            addr = dx_ld_addr(e, args[1], tx.cn, dx_immu(0));
             src[0] = addr;
             src[1] = dx_tex_res(&tx);
             src[2] = dx_comp(args[2], 0);
@@ -3524,7 +3524,7 @@ static bool dx_texture(struct dx_emit *e, const struct rslc_node *n, unsigned bf
          }
          if (tx.sdim == RSLC_SDIM_CUBE)
             return dx_fail(e, "a texel fetched from a cube map", n->line);
-         addr = dx_ld_addr(e, args[1], tx.cn, args[2], tx.cn);
+         addr = dx_ld_addr(e, args[1], tx.cn, args[2]);
          src[0] = addr;
          src[1] = dx_tex_res(&tx);
          if (!dx_inst_ext(e, DX_LD, 0, ext, &r, 1, src, 2))

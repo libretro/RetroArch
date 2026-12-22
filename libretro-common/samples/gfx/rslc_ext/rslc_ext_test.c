@@ -435,6 +435,23 @@ static const char fs_shadow_dx[] =
    "   col = vec4(a, b, c, d) + vec4(s, 0.0);\n"
    "}\n";
 
+/* texels of a texture of each number of dimensions, at a level that is not
+ * zero: Direct3D reads the level from the address's last component whatever
+ * comes before it */
+static const char *const fs_fetch_level =
+   "#version 450\n"
+   "layout(set=1, binding=0) uniform sampler1D f1;\n"
+   "layout(set=1, binding=1) uniform sampler2D f2;\n"
+   "layout(set=1, binding=2) uniform sampler2DArray f2a;\n"
+   "layout(set=1, binding=3) uniform sampler3D f3;\n"
+   "layout(location=0) out vec4 col;\n"
+   "void main()\n"
+   "{\n"
+   "   ivec3 at = ivec3(gl_FragCoord.xyx);\n"
+   "   col = texelFetch(f1, at.x, 1) + texelFetch(f2, at.xy, 2)\n"
+   "       + texelFetch(f2a, at, 1) + texelFetch(f3, at, 2);\n"
+   "}\n";
+
 /* What a renderer's generated stages ask of Direct3D bytecode beyond
  * the samplers: the signed packs, a multisampled texture's count, and an
  * input array indexed with a value */
@@ -1670,7 +1687,8 @@ int main(int argc, char **argv)
          { "unsized_uniform", vs_unsized_uniform, RSLC_STAGE_VERTEX, 1 },
          { "dx_more", fs_dx_more, RSLC_STAGE_FRAGMENT, 0 },
          { "dx_clip6", vs_dx_clip6, RSLC_STAGE_VERTEX, 1 },
-         { "members", fs_members, RSLC_STAGE_FRAGMENT, 0 }
+         { "members", fs_members, RSLC_STAGE_FRAGMENT, 0 },
+         { "fetch_level", fs_fetch_level, RSLC_STAGE_FRAGMENT, 0 }
       };
       unsigned i;
       for (i = 0; i < sizeof(dx) / sizeof(dx[0]); i++)
@@ -1700,7 +1718,8 @@ int main(int argc, char **argv)
             {
                const uint32_t *t = r.spirv + shex / 4 + 2;
                uint32_t words = t[1], k = 2;
-               unsigned big_cb = 0, flags_seen = 0;
+               unsigned big_cb = 0, flags_seen = 0, fetches = 0;
+               uint32_t before = 0;
                while (k < words)
                {
                   uint32_t op = t[k] & 0x7ffu;
@@ -1717,10 +1736,19 @@ int main(int argc, char **argv)
                      flags_seen++;
                      CHECK(!(t[k] & (1u << 11)) == (dx[i].src == vs_dx_clip6));
                   }
+                  /* ld: what goes before it is the level's move, into the
+                   * address's w and nothing else */
+                  if (op == 45 && dx[i].src == fs_fetch_level)
+                  {
+                     fetches++;
+                     CHECK(before && (t[before] & 0x7ffu) == 54 && ((t[before + 1] >> 4) & 15u) == 8u);
+                  }
+                  before = k;
                   if (!len)
                      break;
                   k += len;
                }
+               CHECK(fetches == (dx[i].src == fs_fetch_level ? 4u : 0u));
                CHECK(flags_seen == 1);
                CHECK(big_cb == (dx[i].src == vs_unsized_uniform ? 2u : 0u));
             }
