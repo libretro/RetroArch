@@ -322,16 +322,27 @@ static void *xa_device_list_with_rate(const char *name, int index)
       XAUDIO2_DEVICE_DETAILS dev_detail;
       if (IXAudio2_GetDeviceDetails(ixa2, i, &dev_detail) == S_OK)
       {
-         char *str = utf16_to_utf8_string_alloc(dev_detail.DisplayName);
+         /* Up to three UTF-8 bytes per UTF-16 code unit, plus NUL. */
+         char str[3 * (ARRAY_SIZE(dev_detail.DisplayName) - 1) + 1];
+         int bytes;
+         char *dest;
 
-         if (str)
-         {
-            sample_rate = name && (string_is_equal(name, str) ||
-                  (index >= 0 && sl->size == (size_t)index))
-                  ? (int)dev_detail.OutputFormat.Format.nSamplesPerSec : 0;
-            audio_device_list_append(sl, str, sample_rate);
-            free(str);
-         }
+         if (!dev_detail.DisplayName[0])
+            continue;
+         bytes = WideCharToMultiByte(CP_UTF8, 0, dev_detail.DisplayName,
+               -1, str, sizeof(str), NULL, NULL);
+         if (!bytes)
+            bytes = WideCharToMultiByte(CP_ACP, 0, dev_detail.DisplayName,
+                  -1, str, sizeof(str), NULL, NULL);
+         if (!bytes)
+            continue;
+
+         sample_rate = name && (string_is_equal(name, str) ||
+               (index >= 0 && sl->size == (size_t)index))
+               ? (int)dev_detail.OutputFormat.Format.nSamplesPerSec : 0;
+         dest = audio_device_list_append_alloc(sl, (size_t)bytes - 1, sample_rate);
+         if (dest)
+            memcpy(dest, str, bytes);
       }
    }
 
