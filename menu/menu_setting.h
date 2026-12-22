@@ -104,6 +104,10 @@ bool menu_setting_bind_draw(rarch_setting_t *setting, char *s, size_t len, uint3
 size_t menu_setting_string_repr(rarch_setting_t *setting, char *s, size_t len);
 
 bool menu_setting_opens_choice_list(const rarch_setting_t *setting);
+/* Borrow the last enum hit without building or running a read callback.
+ * A Settings search page replays the read when consuming its scratch row. */
+rarch_setting_t *menu_setting_cached_enum(enum msg_hash_enums id);
+
 rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx);
 
 int menu_action_handle_setting(rarch_setting_t *setting,

@@ -7283,9 +7283,8 @@ VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
          if (entry_type == 0)
             entry_type = type_flags;
 
-         menu_entries_append(info_list, short_description,
-               name, MSG_UNKNOWN, entry_type, 0, 0,
-               resolved ? resolved : menu_setting_find(name));
+         menu_entries_append_named_setting(info_list, short_description,
+               name, entry_type, resolved);
       }
       count++;
 

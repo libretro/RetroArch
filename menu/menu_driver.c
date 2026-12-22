@@ -11610,6 +11610,25 @@ bool menu_entries_append(
          type, directory_ptr, entry_idx, setting, false);
 }
 
+/* Only a canonical name lookup can be reused by Settings search:
+ * a row passed directly by a caller may share another row's name. */
+bool menu_entries_append_named_setting(menu_rows_t *list, const char *path,
+      const char *name, unsigned type, rarch_setting_t *resolved)
+{
+   if (!resolved)
+   {
+      resolved = menu_setting_find(name);
+      if (list == &settings_scan)
+      {
+         if (!resolved || !menu_rows_append(list, NULL, NULL, type, 0, MSG_UNKNOWN))
+            return false;
+         list->list[list->size - 1].userdata = resolved;
+         return true;
+      }
+   }
+   return menu_entries_append(list, path, name, MSG_UNKNOWN, type, 0, 0, resolved);
+}
+
 unsigned menu_entries_append_action(menu_rows_t *list,
       enum msg_hash_enums value, const char *label, enum msg_hash_enums id)
 {
@@ -11708,7 +11727,11 @@ static bool menu_entries_append_internal(
       if (owned_path)
          return menu_rows_append_owned(list, owned_path, scan_label, type,
                0, (size_t)enum_idx);
-      return menu_rows_append(list, NULL, scan_label, type, 0, (size_t)enum_idx);
+      if (!menu_rows_append(list, NULL, scan_label, type, 0, (size_t)enum_idx))
+         return false;
+      if (enum_idx != MSG_UNKNOWN)
+         list->list[list->size - 1].userdata = menu_setting_cached_enum(enum_idx);
+      return true;
    }
 
    if (share_binding)

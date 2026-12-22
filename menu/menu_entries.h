@@ -253,6 +253,9 @@ bool menu_entries_append_option(menu_rows_t *list,
       const char *path, const char *label, unsigned type,
       size_t directory_ptr, size_t entry_idx, bool selected);
 
+bool menu_entries_append_named_setting(menu_rows_t *list, const char *path,
+      const char *name, unsigned type, rarch_setting_t *resolved);
+
 bool menu_entries_append(menu_rows_t *list,
       const char *path, const char *label,
       enum msg_hash_enums enum_idx,

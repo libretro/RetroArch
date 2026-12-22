@@ -27,7 +27,8 @@ program = r'''
 typedef int menu_ctx_list_t;
 typedef int menu_file_list_cbs_t;
 typedef int rarch_setting_t;
-typedef struct { unsigned size; } menu_rows_t;
+struct scan_row { void *userdata; };
+typedef struct { unsigned size; struct scan_row *list; } menu_rows_t;
 enum msg_hash_enums { MSG_UNKNOWN };
 struct menu_state { struct { void *list; } entries; };
 static struct menu_state menu_driver_state;
@@ -35,6 +36,8 @@ static menu_rows_t settings_scan;
 #define MENU_LIST_GET(a,b) NULL
 static int menu_cbs_pool, value;
 static unsigned live, fail_cbs, fail_list, continued, owned_calls;
+static rarch_setting_t *menu_setting_cached_enum(enum msg_hash_enums id)
+{ return id == 1 ? &value : NULL; }
 static char *expected_owned;
 static const char *last_path, *last_label;
 static menu_file_list_cbs_t *menu_cbs_shared_row(
@@ -69,6 +72,7 @@ static bool menu_rows_append_owned(menu_rows_t *list, char *p, const char *l,
 ''' + '\n'.join(functions) + r'''
 int main(void)
 {
+   struct scan_row scan_rows[4] = {{0}};
    menu_rows_t list;
    char path[] = "p";
    unsigned operation, failure, initial;
@@ -112,8 +116,9 @@ int main(void)
    assert(menu_entries_append_internal(&list,path,NULL,"l",MSG_UNKNOWN,0,0,0,NULL,true));
    assert(continued == 1 && !live && list.size == 2);
    /* Search keeps a lookup label only for rows without an enum. */
+   settings_scan.list = scan_rows;
    assert(menu_entries_append(&settings_scan,path,"key",1,0,0,0,NULL));
-   assert(!last_path && !last_label);
+   assert(!last_path && !last_label && scan_rows[0].userdata == &value);
    assert(menu_entries_append(&settings_scan,path,"key",MSG_UNKNOWN,0,0,0,&value));
    assert(!last_path && last_label && last_label[0] == 'k');
    assert(!menu_entries_append(&settings_scan,path,"key",MSG_UNKNOWN,0,0,0,NULL));

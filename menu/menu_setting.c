@@ -11586,6 +11586,12 @@ static VIDEO_NOINLINE rarch_setting_t *settings_lazy_find_enum(
    return NULL;
 }
 
+rarch_setting_t *menu_setting_cached_enum(enum msg_hash_enums id)
+{
+   return settings_lazy_last && settings_lazy_last->enum_idx == id
+         ? settings_lazy_last : NULL;
+}
+
 VIDEO_NOINLINE rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
 {
    rarch_setting_t *setting = settings_lazy_last;

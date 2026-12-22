@@ -110,6 +110,12 @@ bool menu_settings_search_active(void)
  * entry_idx holds the enum for the duration of a screen scan only. */
 static menu_rows_t settings_scan;
 
+/* Settings owns the descriptors borrowed for one synchronous page scan. */
+static void settings_search_release_borrow(void *setting)
+{
+   (void)setting;
+}
+
 /* Split once for the entire settings scan. Each word needs at least
  * one byte and a separator or terminator in the original terms. */
 typedef struct settings_search_query
@@ -230,6 +236,7 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
    bool seen[ARRAY_SIZE(settings_pages)] = {false};
    size_t head = 0, tail = 1;
    settings_search_query_t query;
+   settings_scan.userdata_free = settings_search_release_borrow;
    settings_search_prepare(&query, terms);
    queue[0].screen = DISPLAYLIST_SETTINGS_ALL;
    queue[0].link   = MENU_ENUM_LABEL_SETTINGS;
@@ -267,9 +274,18 @@ unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
          size_t j;
          enum msg_hash_enums id = (enum msg_hash_enums)
                settings_scan.list[i].entry_idx;
-         rarch_setting_t *setting = id == MSG_UNKNOWN
-               ? menu_setting_find(settings_scan.list[i].label)
-               : menu_setting_find_enum(id);
+         rarch_setting_t *setting = (rarch_setting_t*)settings_scan.list[i].userdata;
+         if (setting)
+         {
+            if (!setting->short_description || !*setting->short_description)
+               continue;
+            if (setting->actions->read)
+               setting->actions->read(setting);
+         }
+         else
+            setting = id == MSG_UNKNOWN
+                  ? menu_setting_find(settings_scan.list[i].label)
+                  : menu_setting_find_enum(id);
          if (!setting)
             continue;
          if (setting->type == ST_ACTION)
