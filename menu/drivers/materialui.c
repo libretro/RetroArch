@@ -9266,11 +9266,19 @@ static void materialui_render_menu_entry_default(
    {
       /* Centre the icon between the row edge and the label. */
       unsigned side = mui->icon_size * 5 / 6;
-      float system_color[16];
+      float tint[16];
+      const float *icon_color = mui->colors.list_icon;
       if (system_art)
       {
-         memcpy(system_color, color_white, sizeof(system_color));
-         gfx_display_set_alpha(system_color, mui->transition_alpha);
+         hex32_to_rgba_normalized(0xFFFFFF, tint, mui->transition_alpha);
+         icon_color = tint;
+      }
+      else if (entry_selected && MATERIALUI_THEME_IS_CUTIE(mui->color_theme)
+            && mui->cutie_highlight <= 0xFFFFFFu)
+      {
+         hex32_to_rgba_normalized(mui->colors.list_text_highlighted >> 8,
+               tint, mui->colors.list_icon[3]);
+         icon_color = tint;
       }
       materialui_draw_icon(
             userdata, p_disp,
@@ -9282,7 +9290,7 @@ static void materialui_render_menu_entry_default(
             entry_y + (node->entry_height - side) / 2.0f,
             0,
             1,
-            system_art ? system_color : mui->colors.list_icon,
+            icon_color,
             mymat);
 
       entry_margin += mui->icon_size;
