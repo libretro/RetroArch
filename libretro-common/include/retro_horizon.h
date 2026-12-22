@@ -70,4 +70,21 @@
       (out) = retro_hz_x1_; \
    } while (0)
 
+/* The calling thread's own pseudo-handle */
+#define RETRO_HORIZON_CUR_THREAD 0xFFFF8000u
+
+/* Sets thread @handle's ideal core and the cores it may run on (svc
+ * 0x0F, SetThreadCoreMask); @rc is the kernel's result, 0 on success.
+ * The ideal core must be one of @mask. */
+#define RETRO_HORIZON_SET_CORE_MASK(rc, handle, ideal, mask) \
+   do { \
+      register uint64_t retro_hz_x0_ __asm__ ("x0") = (uint32_t)(handle); \
+      register uint64_t retro_hz_x1_ __asm__ ("x1") = (uint32_t)(int32_t)(ideal); \
+      register uint64_t retro_hz_x2_ __asm__ ("x2") = (uint64_t)(mask); \
+      __asm__ __volatile__ ("svc 0x0F" \
+            : "+r" (retro_hz_x0_), "+r" (retro_hz_x1_), "+r" (retro_hz_x2_) \
+            : : "x3", RETRO_HORIZON_SVC_CLOBBERS); \
+      (rc) = (uint32_t)retro_hz_x0_; \
+   } while (0)
+
 #endif
