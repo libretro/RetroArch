@@ -524,6 +524,20 @@ int msg_hash_get_help_us_enum(enum msg_hash_enums msg, char *s, size_t len)
 }
 #endif
 
+#if defined(MSG_HASH_HAVE_STRTAB)
+static const char *msg_hash_us_lookup(const msg_hash_strtab_t *tab,
+      msg_hash_strtab_index_t *index, unsigned id)
+{
+   /* Each US index always describes the same immutable table. */
+   if (index->id_slots)
+   {
+      uint32_t slot = id < MSG_LAST ? index->id_slots[id] : 0;
+      return slot ? tab->blob + (slot - 1) : NULL;
+   }
+   return msg_hash_strtab_lookup(tab, index, id);
+}
+#endif
+
 #ifdef HAVE_MENU
 #if defined(MSG_HASH_HAVE_STRTAB)
 /* The label rows are expanded three times, as the value rows are
@@ -570,7 +584,7 @@ static const char *menu_hash_to_str_us_label_enum(enum msg_hash_enums msg)
 
 #if defined(MSG_HASH_HAVE_STRTAB)
    {
-      const char *ret = msg_hash_strtab_lookup(&msg_hash_us_lbl_strtab,
+      const char *ret = msg_hash_us_lookup(&msg_hash_us_lbl_strtab,
             &msg_hash_us_lbl_index, (uint32_t)msg);
       if (ret)
          return ret;
@@ -587,7 +601,7 @@ static const char *menu_hash_to_str_us_label_enum(enum msg_hash_enums msg)
    }
 #endif
 
-   return "null";
+   return NULL;
 }
 #endif
 
@@ -662,7 +676,7 @@ const char *msg_hash_to_str_us(enum msg_hash_enums msg)
 
 #if defined(MSG_HASH_HAVE_STRTAB)
     {
-       const char *s = msg_hash_strtab_lookup(&msg_hash_us_strtab,
+       const char *s = msg_hash_us_lookup(&msg_hash_us_strtab,
              &msg_hash_us_index, (uint32_t)msg);
        if (s)
           return s;
