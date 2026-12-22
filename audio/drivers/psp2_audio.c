@@ -643,6 +643,25 @@ static bool vita_mic_alive(const void *ctx, const void *handle)
    return m && retro_atomic_load_acquire_int(&m->port) != VITA_MIC_STOPPED;
 }
 
+/* Only the reader writes the staged grain. Stop and restart can make
+ * its samples stale but cannot overwrite a span being consumed. */
+static const void *vita_mic_borrow(void *handle, size_t *len)
+{
+   vita_mic_t *m = (vita_mic_t*)handle;
+   size_t avail = 0;
+   if (m && vita_mic_alive(NULL, m) && m->staged_generation ==
+         retro_atomic_load_acquire_int(&m->generation))
+      avail = m->remaining;
+   *len = MIN(*len, avail) & ~(size_t)1;
+   return *len ? (uint8_t*)m->grain + sizeof(m->grain) - m->remaining : NULL;
+}
+
+static void vita_mic_release(void *handle, size_t len)
+{
+   vita_mic_t *m = (vita_mic_t*)handle;
+   m->remaining -= len;
+}
+
 static int vita_mic_read(void *ctx, void *handle, void *dst, size_t len)
 {
    vita_mic_t *m = (vita_mic_t*)handle;
@@ -679,6 +698,7 @@ static int vita_mic_read(void *ctx, void *handle, void *dst, size_t len)
    }
    if (!retro_atomic_cas_int(&m->port, VITA_MIC_BORROWED, port))
    {
+      m->remaining = 0;
       sceAudioInReleasePort(port);
       return 0;
    }
@@ -688,6 +708,6 @@ static int vita_mic_read(void *ctx, void *handle, void *dst, size_t len)
 microphone_driver_t microphone_vita = {
    vita_mic_init, vita_mic_free, vita_mic_read, "vita", NULL, NULL,
    vita_mic_open, vita_mic_close, vita_mic_alive, vita_mic_start, vita_mic_stop,
-   NULL, NULL, NULL, NULL, true
+   NULL, NULL, NULL, vita_mic_release, true, vita_mic_borrow
 };
 #endif
