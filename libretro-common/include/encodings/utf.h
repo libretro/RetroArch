@@ -193,6 +193,10 @@ char *utf8_to_local_string_buf_or_alloc(const char *str, char *buf, size_t len);
  **/
 char *local_to_utf8_string_alloc(const char *str);
 
+/* Return buf if the complete result fits. Free a non-NULL result only
+ * when it differs from buf. */
+char *local_to_utf8_string_buf_or_alloc(const char *str, char *buf, size_t len);
+
 /**
  * local_to_utf8_string:
  *

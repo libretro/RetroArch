@@ -103,6 +103,15 @@ int main(void)
    {
       char *owned;
       callocs = 0;
+      owned = local_to_utf8_string_buf_or_alloc("x\x82\x41", out, 5);
+      CHECK(owned == out && !strcmp(out, "x\xE3\x85\x81") && !callocs,
+            "exact fit returns caller buffer");
+      owned = local_to_utf8_string_buf_or_alloc("x\x82\x41", out, 4);
+      CHECK(owned && owned != out && !strcmp(owned, "x\xE3\x85\x81"),
+            "short destination returns full owned result");
+      if (owned != out)
+         free(owned);
+      callocs = 0;
       owned = local_to_utf8_string_alloc("x\x82\x41");
       CHECK(owned && !strcmp(owned, "x\xE3\x85\x81") && callocs == 1,
             "short owned conversion");

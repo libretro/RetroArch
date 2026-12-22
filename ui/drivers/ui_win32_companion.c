@@ -208,15 +208,17 @@ static void cw_t_into(cw_tchar *dst, int cap, const char *utf8)
 static const cw_tchar *cw_t_lend(const char *utf8, cw_tchar *buf, int cap,
       cw_tchar **heap)
 {
+   cw_tchar *text;
    *heap = NULL;
-   if (!utf8)
-      utf8 = "";
-   if (strlen(utf8) < (size_t)cap)
+   if (!utf8 || !*utf8)
    {
-      cw_t_into(buf, cap, utf8);
+      buf[0] = 0;
       return buf;
    }
-   return *heap = cw_t(utf8);
+   text = cw_t_buf_or_alloc(utf8, buf, cap);
+   if (text != buf)
+      *heap = text;
+   return text;
 }
 
 /* Native @src into a UTF-8 buffer of @cap bytes */
@@ -245,17 +247,7 @@ static void cw_u8_into(char *dst, size_t cap, const cw_tchar *src)
 #endif
 }
 
-/* A malloc'd UTF-8 copy of native @src */
-static char *cw_u8(const cw_tchar *src)
-{
-   if (!src)
-      return NULL;
-#ifdef LEGACY_WIN32
-   return local_to_utf8_string_alloc(src);
-#else
-   return utf16_to_utf8_string_alloc(src);
-#endif
-}
+#define cw_u8_buf_or_alloc CW_AW(local_to_utf8_string_buf_or_alloc, utf16_to_utf8_string_buf_or_alloc)
 
 /* The message carrying a native string for the ANSI one named */
 static UINT cw_msg(UINT msg)
@@ -302,7 +294,8 @@ static ATOM cw_register_class(const WNDCLASSA *wc)
 #else
    ATOM      atom;
    WNDCLASSW w;
-   wchar_t  *name = utf8_to_utf16_string_alloc(wc->lpszClassName);
+   wchar_t name_buf[CW_TEXT_STACK];
+   wchar_t *name = cw_t_buf_or_alloc(wc->lpszClassName, name_buf, CW_TEXT_STACK);
    w.style         = wc->style;
    w.lpfnWndProc   = wc->lpfnWndProc;
    w.cbClsExtra    = wc->cbClsExtra;
@@ -314,7 +307,8 @@ static ATOM cw_register_class(const WNDCLASSA *wc)
    w.lpszMenuName  = NULL;
    w.lpszClassName = name;
    atom            = RegisterClassW(&w);
-   free(name);
+   if (name != name_buf)
+      free(name);
    return atom;
 #endif
 }
@@ -1487,165 +1481,117 @@ static int cw_draw_text(HDC hdc, const char *utf8, int len, RECT *rc,
 static bool cw_open_file(HWND owner, const char *filter, const char *title,
       const char *dir, bool save, DWORD flags, char *out, size_t cap)
 {
-#ifdef LEGACY_WIN32
-   OPENFILENAMEA ofn;
-   bool          ok;
-   char         *t = utf8_to_local_string_alloc(title ? title : "");
-   char         *d = (dir && *dir) ? utf8_to_local_string_alloc(dir) : NULL;
+   CW_AW(OPENFILENAMEA, OPENFILENAMEW) ofn;
+   cw_tchar title_buf[CW_TEXT_STACK], dir_buf[MAX_PATH];
+   cw_tchar native_buf[CW_TEXT_STACK];
+   cw_tchar *native = native_buf, *t, *d;
+   bool ok;
+#ifndef LEGACY_WIN32
+   wchar_t filter_buf[CW_TEXT_STACK], *wf = filter_buf;
+   size_t flen = 0;
+#endif
+
+   if (!cap || cap > (DWORD)-1)
+      return false;
+   if (cap <= CW_TEXT_STACK)
+      memset(native, 0, cap * sizeof(*native));
+   else if (!(native = (cw_tchar*)calloc(cap, sizeof(*native))))
+      return false;
+   t = cw_t_buf_or_alloc(title, title_buf, CW_TEXT_STACK);
+   d = cw_t_buf_or_alloc(dir, dir_buf, MAX_PATH);
    memset(&ofn, 0, sizeof(ofn));
+#ifdef LEGACY_WIN32
+   ofn.lpstrFilter = filter;
+#else
+   /* Include both trailing NULs in the filter's string pairs. */
+   while (filter[flen] || filter[flen + 1])
+      flen++;
+   flen += 2;
+   if (flen > CW_TEXT_STACK)
+      wf = (wchar_t*)calloc(flen, sizeof(*wf));
+   if (wf && flen <= INT_MAX &&
+         MultiByteToWideChar(CP_UTF8, 0, filter, (int)flen, wf, (int)flen))
+      ofn.lpstrFilter = wf;
+#endif
    ofn.lStructSize     = sizeof(ofn);
    ofn.hwndOwner       = owner;
-   ofn.lpstrFilter     = filter;
-   ofn.lpstrFile       = out;
+   ofn.lpstrFile       = native;
    ofn.nMaxFile        = (DWORD)cap;
    ofn.lpstrTitle      = t;
    ofn.lpstrInitialDir = d;
    ofn.Flags           = flags;
-   out[0]              = '\0';
-   ok                  = (save ? GetSaveFileNameA(&ofn)
-         : GetOpenFileNameA(&ofn)) && out[0];
-   free(t);
-   free(d);
+   out[0]              = 0;
+   ok = save ? CW_AW(GetSaveFileNameA, GetSaveFileNameW)(&ofn)
+             : CW_AW(GetOpenFileNameA, GetOpenFileNameW)(&ofn);
    if (ok)
    {
-      /* The names are in the local code page; the core wants UTF-8 */
-      char  *conv = (char*)calloc(1, cap);
-      size_t o    = 0;
-      const char *p = out;
-      if (!conv)
-         return false;
-      while (*p && o + 1 < cap)
+      const cw_tchar *p = native;
+      size_t used = 0;
+      while (p < native + cap && *p && used + 1 < cap)
       {
-         char *u = local_to_utf8_string_alloc(p);
-         if (u)
-         {
-            size_t n = strlen(u);
-            if (o + n + 2 > cap)
-            {
-               free(u);
-               break;
-            }
-            memcpy(conv + o, u, n + 1);
-            o += n + 1;
-            free(u);
-         }
-         p += strlen(p) + 1;
-      }
-      memcpy(out, conv, cap);
-      free(conv);
-   }
-   return ok;
-#else
-   OPENFILENAMEW ofn;
-   bool          ok;
-   size_t        flen = 0;
-   wchar_t      *wf   = NULL;
-   wchar_t      *wt   = utf8_to_utf16_string_alloc(title ? title : "");
-   wchar_t      *wd   = (dir && *dir) ? utf8_to_utf16_string_alloc(dir) : NULL;
-   wchar_t      *buf  = (wchar_t*)calloc(cap, sizeof(wchar_t));
-   if (!buf)
-   {
-      free(wt);
-      free(wd);
-      return false;
-   }
-   /* The filter's length, both NULs at its end included */
-   while (filter[flen] || filter[flen + 1])
-      flen++;
-   flen += 2;
-   if ((wf = (wchar_t*)calloc(flen, sizeof(wchar_t))))
-      MultiByteToWideChar(CP_UTF8, 0, filter, (int)flen, wf, (int)flen);
-   memset(&ofn, 0, sizeof(ofn));
-   ofn.lStructSize = sizeof(ofn);
-   ofn.hwndOwner   = owner;
-   ofn.lpstrFilter = wf;
-   ofn.lpstrFile   = buf;
-   ofn.nMaxFile    = (DWORD)cap;
-   ofn.lpstrTitle      = wt;
-   ofn.lpstrInitialDir = wd;
-   ofn.Flags           = flags;
-   out[0]              = '\0';
-   ok                  = (save ? GetSaveFileNameW(&ofn)
-         : GetOpenFileNameW(&ofn)) && buf[0];
-   if (ok)
-   {
-      size_t o = 0;
-      const wchar_t *p = buf;
-      while (*p)
-      {
-         int n = WideCharToMultiByte(CP_UTF8, 0, p, -1, out + o,
-               (int)(cap - o - 1), NULL, NULL);
-         if (n <= 0)
+         char *dst = out + used;
+         char *text = cw_u8_buf_or_alloc(p, dst, cap - used - 1);
+         size_t bytes;
+         if (!text)
             break;
-         o += (size_t)n;
-         p += wcslen(p) + 1;
+         bytes = strlen(text) + 1;
+         if (text != dst)
+         {
+            if (bytes <= cap - used - 1)
+               memcpy(dst, text, bytes);
+            free(text);
+            if (bytes > cap - used - 1)
+               break;
+         }
+         used += bytes;
+         if (!(flags & OFN_ALLOWMULTISELECT))
+            break;
+         p += CW_AW(strlen, wcslen)(p) + 1;
       }
-      out[o < cap ? o : cap - 1] = '\0';
+      out[used] = 0;
+      ok = used != 0;
    }
-   free(buf);
-   free(wf);
-   free(wt);
-   free(wd);
-   return ok && out[0];
+#ifndef LEGACY_WIN32
+   if (wf != filter_buf)
+      free(wf);
 #endif
+   if (d != dir_buf)
+      free(d);
+   if (t != title_buf)
+      free(t);
+   if (native != native_buf)
+      free(native);
+   return ok;
 }
 
 /* The folder picker; the chosen directory as UTF-8 in @out */
 static bool cw_pick_folder(HWND owner, const char *title, char *out,
       size_t cap)
 {
-   bool         ok = false;
+   bool ok = false;
    LPITEMIDLIST pidl;
-#ifdef LEGACY_WIN32
-   BROWSEINFOA bi;
-   char        dir[MAX_PATH];
-   char       *t = utf8_to_local_string_alloc(title ? title : "");
-   bi.hwndOwner      = owner;
-   bi.lpszTitle      = t;
-   bi.ulFlags        = BIF_RETURNONLYFSDIRS;
-   bi.pidlRoot       = NULL;
-   bi.pszDisplayName = NULL;
-   bi.lpfn           = NULL;
-   bi.lParam         = 0;
-   bi.iImage         = 0;
-   pidl         = SHBrowseForFolderA(&bi);
-   free(t);
-   if (!pidl)
-      return false;
-   dir[0] = '\0';
-   if (SHGetPathFromIDListA(pidl, dir) && dir[0])
-   {
-      char *u = local_to_utf8_string_alloc(dir);
-      if (u)
-      {
-         strlcpy(out, u, cap);
-         free(u);
-         ok = true;
-      }
-   }
-#else
-   BROWSEINFOW bi;
-   wchar_t     dir[MAX_PATH];
-   wchar_t    *t = utf8_to_utf16_string_alloc(title ? title : "");
-   bi.hwndOwner      = owner;
-   bi.lpszTitle      = t;
-   bi.ulFlags        = BIF_RETURNONLYFSDIRS;
-   bi.pidlRoot       = NULL;
-   bi.pszDisplayName = NULL;
-   bi.lpfn           = NULL;
-   bi.lParam         = 0;
-   bi.iImage         = 0;
-   pidl         = SHBrowseForFolderW(&bi);
-   free(t);
+   CW_AW(BROWSEINFOA, BROWSEINFOW) bi;
+   cw_tchar dir[MAX_PATH], title_buf[CW_TEXT_STACK];
+   cw_tchar *t = cw_t_buf_or_alloc(title, title_buf, CW_TEXT_STACK);
+   memset(&bi, 0, sizeof(bi));
+   bi.hwndOwner = owner;
+   bi.lpszTitle = t;
+   bi.ulFlags   = BIF_RETURNONLYFSDIRS;
+   pidl = CW_AW(SHBrowseForFolderA, SHBrowseForFolderW)(&bi);
+   if (t != title_buf)
+      free(t);
    if (!pidl)
       return false;
    dir[0] = 0;
-   if (SHGetPathFromIDListW(pidl, dir) && dir[0])
+   if (CW_AW(SHGetPathFromIDListA, SHGetPathFromIDListW)(pidl, dir) && dir[0] && cap)
    {
+#ifdef LEGACY_WIN32
+      ok = local_to_utf8_string(dir, out, cap);
+#else
       cw_u8_into(out, cap, dir);
-      ok = out[0] != '\0';
-   }
+      ok = out[0] != 0;
 #endif
+   }
    CoTaskMemFree(pidl);
    return ok;
 }
@@ -1659,13 +1605,16 @@ static UINT cw_drop_count(HDROP drop)
 static void cw_drop_path(HDROP drop, UINT i, char *out, size_t cap)
 {
    UINT      n = CW_AW(DragQueryFileA, DragQueryFileW)(drop, i, NULL, 0);
-   cw_tchar *t = (cw_tchar*)calloc((size_t)n + 1, sizeof(cw_tchar));
+   cw_tchar local[CW_TEXT_STACK];
+   cw_tchar *t = n < CW_TEXT_STACK ? local
+      : (cw_tchar*)calloc((size_t)n + 1, sizeof(cw_tchar));
    out[0] = '\0';
    if (!t)
       return;
-   CW_AW(DragQueryFileA, DragQueryFileW)(drop, i, t, n + 1);
-   cw_u8_into(out, cap, t);
-   free(t);
+   if (CW_AW(DragQueryFileA, DragQueryFileW)(drop, i, t, n + 1))
+      cw_u8_into(out, cap, t);
+   if (t != local)
+      free(t);
 }
 
 /* The system image list index for @path's icon, or 0 */
@@ -9335,6 +9284,7 @@ static void cw_playlist_watch_stop(ui_companion_win32_wimp_t *w, HWND hwnd)
 
 static void cw_playlist_watch_start(ui_companion_win32_wimp_t *w, HWND hwnd)
 {
+   wchar_t dir_buf[MAX_PATH];
    wchar_t *dir;
    wchar_t full[MAX_PATH];
    DWORD length;
@@ -9342,12 +9292,14 @@ static void cw_playlist_watch_start(ui_companion_win32_wimp_t *w, HWND hwnd)
    SHChangeNotifyEntry entry;
    if (!w || w->playlist_watch)
       return;
-   dir = utf8_to_utf16_string_alloc(config_get_ptr()->paths.directory_playlist);
+   dir = utf8_to_utf16_string_buf_or_alloc(config_get_ptr()->paths.directory_playlist,
+         dir_buf, MAX_PATH);
    if (!dir)
       return;
    length = GetFullPathNameW(dir, MAX_PATH, full, NULL);
    pidl = length && length < MAX_PATH ? ILCreateFromPathW(full) : NULL;
-   free(dir);
+   if (dir != dir_buf)
+      free(dir);
    if (!pidl)
       return;
    entry.pidl = pidl;
@@ -10000,16 +9952,18 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
                    * text when it is refused. */
                   cw_nmlvdispinfo_t *di = (cw_nmlvdispinfo_t*)lparam;
                   const char *path;
+                  char name_buf[CW_TEXT_STACK];
                   char *name;
                   BOOL renamed = FALSE;
                   if (!di->item.pszText || !*di->item.pszText)
                      return FALSE;
                   path = companion_core_playlist_path(w->core, (size_t)di->item.iItem);
-                  name = cw_u8(di->item.pszText);
+                  name = cw_u8_buf_or_alloc(di->item.pszText, name_buf, sizeof(name_buf));
                   if (path && name && companion_core_playlist_rename(w->core,
                            path, name, NULL, 0))
                      renamed = TRUE;
-                  free(name);
+                  if (name != name_buf)
+                     free(name);
                   return renamed;
                }
                else if (hdr->code == CW_LVN_BEGINLABELEDIT)

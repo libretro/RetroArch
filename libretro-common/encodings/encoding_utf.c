@@ -938,13 +938,19 @@ bool local_to_utf8_string(const char *in, char *s, size_t len)
  **/
 char *local_to_utf8_string_alloc(const char *str)
 {
-	if (str && *str)
+   return local_to_utf8_string_buf_or_alloc(str, NULL, 0);
+}
+
+char *local_to_utf8_string_buf_or_alloc(const char *str, char *buf, size_t len)
+{
 #if defined(_WIN32) && !defined(_XBOX) && !defined(UNICODE)
-		return mb_to_mb_string(str, CODEPAGE_LOCAL, CODEPAGE_UTF8, NULL, 0);
+   if (!str || !*str)
+      return NULL;
+   return mb_to_mb_string(str, CODEPAGE_LOCAL, CODEPAGE_UTF8, buf, buf ? len : 0);
 #else
-      return strdup(str); /* Assume string needs no modification if not on Windows */
+   /* Both directions are a byte copy on these targets. */
+   return utf8_to_local_string_buf_or_alloc(str, buf, len);
 #endif
-	return NULL;
 }
 
 /**
