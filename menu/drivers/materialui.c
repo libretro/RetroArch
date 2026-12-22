@@ -9049,7 +9049,7 @@ static void materialui_render_menu_entry_default(
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
-      int x_offset)
+      int x_offset, rarch_setting_t **dropdown_setting)
 {
    math_matrix_4x4 *mymat;
    const char *entry_value                           = NULL;
@@ -9654,9 +9654,10 @@ static void materialui_render_menu_entry_default(
                   materialui_highlight_color(theme, t, mui->cutie_highlight), t->list_text);
          }
          else
-            menu_dropdown_gpu(p_disp, userdata, video_dims, entry, left, mid, w,
+            menu_dropdown_gpu_row(p_disp, userdata, video_dims, entry, left, mid, w,
                   entry_selected || touch_feedback_active
-                     ? mui->colors.list_text_highlighted : mui->colors.list_text);
+                     ? mui->colors.list_text_highlighted : mui->colors.list_text,
+                  dropdown_setting);
       }
    }
 
@@ -9731,7 +9732,7 @@ static void materialui_render_menu_entry_playlist_list(
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
-      int x_offset)
+      int x_offset, rarch_setting_t **dropdown_setting)
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    bool draw_divider;
@@ -9923,7 +9924,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
-      int x_offset)
+      int x_offset, rarch_setting_t **dropdown_setting)
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    math_matrix_4x4 *mymat;
@@ -10067,7 +10068,7 @@ static void materialui_render_menu_entry_playlist_desktop(
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
-      int x_offset)
+      int x_offset, rarch_setting_t **dropdown_setting)
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    gfx_display_t *p_disp   = disp_get_ptr();
@@ -10156,7 +10157,7 @@ static void materialui_render_menu_entry_savestate_list(
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
-      int x_offset)
+      int x_offset, rarch_setting_t **dropdown_setting)
 {
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    math_matrix_4x4 *mymat;
@@ -10437,7 +10438,7 @@ static void (*materialui_render_menu_entry)(
       bool entry_selected,
       bool touch_feedback_active,
       unsigned header_height,
-      int x_offset) = materialui_render_menu_entry_default;
+      int x_offset, rarch_setting_t **dropdown_setting) = materialui_render_menu_entry_default;
 
 /* ==============================
  * materialui_render_menu_entry() END
@@ -10987,6 +10988,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
       int x_offset)
 {
    menu_entry_t entry;
+   rarch_setting_t *dropdown_setting = NULL;
    size_t i;
    struct menu_state *menu_st  = menu_state_get_ptr();
    menu_list_t *menu_list      = menu_st->entries.list;
@@ -11060,7 +11062,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
             entry_selected,
             touch_feedback_active,
             header_height,
-            x_offset);
+            x_offset, &dropdown_setting);
    }
 
    /* Both panes can reuse the label once all rows have been drawn. */
@@ -13683,6 +13685,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    {
       size_t j;
       float tint[16];
+      rarch_setting_t *dropdown_setting = NULL;
       float scroll = mui->scroll_y;
       int inset = (int)mui->margin / 4;
       hex32_to_rgba_normalized(mui->colors.list_text >> 8, tint, 0.085f);
@@ -13703,7 +13706,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          materialui_render_menu_entry_default(mui, userdata, video_info->dims,
                &row->node, &row->entry, *row->entry.rich_label
                   ? row->entry.rich_label : row->entry.path,
-               j == mui->popup.anchor, false, header_height, 0);
+               j == mui->popup.anchor, false, header_height, 0, &dropdown_setting);
       }
       mui->scroll_y = scroll;
       goto flush_list;

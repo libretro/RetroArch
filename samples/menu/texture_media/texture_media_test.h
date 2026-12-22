@@ -236,7 +236,8 @@ static int test_row_sublabel(menu_rows_t *list, unsigned type, unsigned i,
 
 static void test_render_row(materialui_handle_t *mui, void *userdata,
       unsigned dims, materialui_node_t *node, menu_entry_t *entry,
-      bool selected, bool feedback, unsigned header, int offset)
+      const char *entry_label, bool selected, bool feedback, unsigned header,
+      int offset, rarch_setting_t **dropdown_setting)
 {
    unsigned *count = (unsigned*)userdata;
    (void)mui;
@@ -246,6 +247,8 @@ static void test_render_row(materialui_handle_t *mui, void *userdata,
    (void)feedback;
    (void)header;
    (void)offset;
+   (void)entry_label;
+   (void)dropdown_setting;
    if (*count == 0)
       CHECK("render row skips unused internal label",
             !*entry->label && (entry->flags & MENU_ENTRY_FLAG_RICH_LABEL_ENABLED));
@@ -502,7 +505,8 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
       }
       {
          void (*render)(materialui_handle_t*, void*, unsigned, materialui_node_t*,
-               menu_entry_t*, bool, bool, unsigned, int) = materialui_render_menu_entry;
+               menu_entry_t*, const char*, bool, bool, unsigned, int,
+               rarch_setting_t**) = materialui_render_menu_entry;
          unsigned count = 0;
          menu_file_list_cbs_t cbs = {0};
          enum materialui_list_view_type layout = mui->list_view_type;
