@@ -86,7 +86,6 @@ struct autosave
    retro_atomic_int_t snapshot_requested;
    retro_atomic_int_t quit;
    bool compress;
-   bool ec_inited;
 };
 
 static struct autosave_st autosave_state;
@@ -205,7 +204,10 @@ static void autosave_thread(void *data)
             free(file);
             if (written)
             {
-               memcpy(save->buffer, save->snapshot, save->bufsize);
+               /* The next request lends the old image back for capture. */
+               void *previous = save->buffer;
+               save->buffer   = save->snapshot;
+               save->snapshot = previous;
                retry_write = false;
             }
          }
@@ -246,58 +248,31 @@ static autosave_t *autosave_new(const char *path,
       const void *data, size_t len,
       unsigned interval, bool compress)
 {
-   void       *buf               = NULL;
-   autosave_t *handle            = (autosave_t*)malloc(sizeof(*handle));
+   size_t path_bytes = strlen(path) + 1;
+   autosave_t *handle;
+   if (path_bytes > SIZE_MAX - sizeof(*handle) ||
+         len > (SIZE_MAX - sizeof(*handle) - path_bytes) / 2)
+      return NULL;
+   handle = (autosave_t*)malloc(sizeof(*handle) + 2 * len + path_bytes);
    if (!handle)
       return NULL;
 
-   handle->compress              = compress;
-   handle->ec_inited             = false;
+   handle->compress     = compress;
+   handle->bufsize      = len;
+   handle->interval     = interval;
+   handle->retro_buffer = data;
+   handle->buffer       = handle + 1;
+   handle->snapshot     = (char*)handle->buffer + len;
+   /* The worker can outlive the savefile list that supplied this path. */
+   handle->path         = (char*)handle->snapshot + len;
+   memcpy(handle->path, path, path_bytes);
+   memcpy(handle->buffer, data, len);
    retro_atomic_int_init(&handle->quit, 0);
    retro_atomic_int_init(&handle->snapshot_requested, 0);
-   handle->bufsize               = len;
-   handle->interval              = interval;
-   handle->buffer                = NULL;
-   handle->snapshot              = NULL;
-   handle->thread                = NULL;
 
-   handle->retro_buffer          = data;
-   /* Own the path string rather than borrowing it. The caller's
-    * path comes from the savefile list, freed by
-    * path_deinit_savefile() during the deinit chain. The worker
-    * thread reads handle->path via intfstream_open_*(). Owning
-    * the string keeps the lifetime contract local to
-    * autosave_new/autosave_free rather than depending on top-
-    * level deinit ordering at every call site. */
-   if (!(handle->path = strdup(path)))
-   {
-      free(handle);
-      return NULL;
-   }
-
-   if (!(buf = malloc(len)))
-   {
-      free(handle->path);
-      free(handle);
-      return NULL;
-   }
-
-   handle->buffer                = buf;
-
-   memcpy(handle->buffer, handle->retro_buffer, handle->bufsize);
-
-   handle->snapshot              = malloc(len);
-   if (handle->snapshot)
-      handle->ec_inited          = retro_eventcount_init(&handle->ec);
-
-   if (!handle->snapshot || !handle->ec_inited)
+   if (!retro_eventcount_init(&handle->ec))
    {
       RARCH_ERR("[SRAM] Failed to initialize autosave synchronization primitives.\n");
-      free(handle->snapshot);
-      if (handle->ec_inited)
-         retro_eventcount_free(&handle->ec);
-      free(handle->path);
-      free(handle->buffer);
       free(handle);
       return NULL;
    }
@@ -307,10 +282,7 @@ static autosave_t *autosave_new(const char *path,
    if (!handle->thread)
    {
       RARCH_ERR("[SRAM] Failed to create autosave thread.\n");
-      free(handle->snapshot);
       retro_eventcount_free(&handle->ec);
-      free(handle->path);
-      free(handle->buffer);
       free(handle);
       return NULL;
    }
@@ -330,17 +302,7 @@ static void autosave_free(autosave_t *handle)
    retro_eventcount_notify(&handle->ec);
    sthread_join(handle->thread);
 
-   free(handle->snapshot);
    retro_eventcount_free(&handle->ec);
-
-   if (handle->buffer)
-      free(handle->buffer);
-   handle->buffer = NULL;
-
-   if (handle->path)
-      free(handle->path);
-   handle->path = NULL;
-
    free(handle);
 }
 

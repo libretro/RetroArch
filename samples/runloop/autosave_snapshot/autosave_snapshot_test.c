@@ -253,6 +253,7 @@ int main(void)
    io_lock = slock_new();
    io_cond = scond_new();
    assert(io_lock && io_cond);
+   assert(!autosave_new("unused.srm", ram, SIZE_MAX / 2, 0, false));
    start_save(false);
 
    /* Netplay may nest an SRAM scope inside the runloop's frame. */
