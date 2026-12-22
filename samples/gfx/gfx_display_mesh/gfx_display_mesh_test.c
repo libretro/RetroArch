@@ -132,6 +132,8 @@ static const float *rec_effect_vertex;
 static unsigned     rec_effect_vertices;
 static float        rec_effect_time;
 static unsigned rec_dust_draws;
+static unsigned rec_dust_soft_lights;
+static unsigned rec_dust_airborne;
 static const float *rec_dust_source;
 static float rec_dust_x;
 static unsigned rec_distinct_dust;
@@ -150,6 +152,22 @@ static void rec_pipeline(gfx_display_ctx_draw_t *d, gfx_display_t *p,
    if (ec && ec->vertices == GFX_DISPLAY_RIBBON_STAR_VERTICES)
    {
       const float *light = gfx_display_ribbon_data(p);
+      unsigned i;
+      for (i = 0; light && i < MENU_RIBBON_PARTICLES; i++)
+      {
+         const menu_ribbon_particle_t *particle = &p->ribbon->particles[i];
+         float z = particle->z0 + particle->vz * particle->age;
+         float x = particle->x0 + particle->vx * particle->age
+               + sinf(particle->age * (0.24f + 0.18f * particle->depth)
+                     + particle->phase) * 0.018f * (0.4f + particle->depth);
+         float sheet = menu_ribbon_height(x, z, light[0]) / (1.0f + 0.10f * z);
+         if (light[(1 + i) * 4 + 2] > 3.3f * MAX(0.5f, MIN(2.0f,
+                     (float)VIDEO_SCALE_H(gfx_display_output_dims(p, vd)) / 1080.0f)))
+            rec_dust_soft_lights++;
+         if (particle->depth >= 0.12f && particle->depth < 0.35f
+               && fabsf(light[(1 + i) * 4 + 1] - sheet) > 0.05f)
+            rec_dust_airborne++;
+      }
       rec_dust_draws++;
       rec_dust_source = ec->vertex;
       if (light && fabsf(light[0] - rec_sheet_phase) > 0.0001f)
@@ -1257,6 +1275,7 @@ int main(void)
             md.bloom = true;
             md.time = test_time;
             rec_dust_draws = rec_distinct_dust = 0;
+            rec_dust_soft_lights = rec_dust_airborne = 0;
             rec_dust_phase_matches = true;
             gfx_display_mesh_draw(p_disp, NULL, vd, stars, &md);
             CHECK(rec_bloom_vertices == 4,
@@ -1265,6 +1284,8 @@ int main(void)
                   && rec_dust_draws == 7 && rec_distinct_dust == 7,
                   "seven distinct fine-light cohorts follow the main ribbon");
             CHECK(rec_dust_phase_matches, "every fine-light draw shares the sheet phase");
+            CHECK(rec_dust_soft_lights > 0, "fine dust retains soft foreground lights");
+            CHECK(rec_dust_airborne > 0, "fine dust has depth beyond the fold band");
             CHECK(rec_dust_source == stars->positions + 8,
                   "fine lights borrow the existing strip without copying geometry");
             CHECK(gfx_display_ribbon_data(p_disp)[49 * 4 + 2] == md.color[3],

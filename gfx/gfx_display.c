@@ -1073,7 +1073,14 @@ static void gfx_display_ribbon_draw_dust(gfx_display_t *p_disp,
       {
          /* Keep the narrow bright core sampled at 720p/1080p. The shader's
           * dim outer halo stays small, even at the 2x viewport scale cap. */
-         dust->data[1 + i][2] = (2.0f + 1.2f * dust->particles[i].depth) * scale;
+         const menu_ribbon_particle_t *particle = &dust->particles[i];
+         float radius = (2.0f + 1.2f * particle->depth) * scale;
+         /* Retain soft near lights and breathing glints among the fine dust. */
+         if (i % 8 == 3 || !(i % 4))
+            radius = MAX(radius, dust->data[1 + i][2]);
+         dust->data[1 + i][2] = radius;
+         if (particle->depth < 0.35f)
+            dust->data[1 + i][1] += (particle->phase * 0.15915494f - 0.35f) * 1.1f;
          dust->data[1 + i][3] *= 0.5f + 0.3f * dust->particles[i].depth;
       }
       p_disp->ribbon = dust;
