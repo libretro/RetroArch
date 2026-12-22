@@ -2099,80 +2099,110 @@ static bool content_file_init(
  * Generates an @argc and @argv pair based on @args
  * of type rarch_main_wrap.
  **/
-static void content_load_init_wrap(
+static char *content_load_init_wrap(
       const struct rarch_main_wrap *args,
-      int *argc, char **argv)
+      int *argc, char **argv, bool lend_session)
 {
+   const char *source[MAX_ARGS];
+   char *block, *tail;
+   size_t bytes = 0;
+   int i, owned;
    bool has_session = args->session_count >= 2
       && args->session_count <= RARCH_MAIN_WRAP_SESSION_MAX;
 
    *argc = 0;
-   argv[(*argc)++] = strldup("retroarch", sizeof("retroarch"));
+   source[(*argc)++] = "retroarch";
 
    if (has_session)
    {
       if (*argc < MAX_ARGS)
-         argv[(*argc)++] = strldup("--session", sizeof("--session"));
+         source[(*argc)++] = "--session";
    }
    else if (args->content_path)
    {
       RARCH_LOG("[Core] Using content: \"%s\".\n", args->content_path);
-      argv[(*argc)++] = strdup(args->content_path);
+      source[(*argc)++] = args->content_path;
    }
 #ifdef HAVE_MENU
    else
    {
       RARCH_LOG("[Core] %s\n",
             msg_hash_to_str(MSG_NO_CONTENT_STARTING_DUMMY_CORE));
-      argv[(*argc)++] = strldup("--menu", sizeof("--menu"));
+      source[(*argc)++] = "--menu";
    }
 #endif
 
    if (args->sram_path && *argc + 1 < MAX_ARGS)
    {
-      argv[(*argc)++] = strldup("-s", sizeof("-s"));
-      argv[(*argc)++] = strdup(args->sram_path);
+      source[(*argc)++] = "-s";
+      source[(*argc)++] = args->sram_path;
    }
 
    if (args->state_path && *argc + 1 < MAX_ARGS)
    {
-      argv[(*argc)++] = strldup("-S", sizeof("-S"));
-      argv[(*argc)++] = strdup(args->state_path);
+      source[(*argc)++] = "-S";
+      source[(*argc)++] = args->state_path;
    }
 
    if (args->config_path && *argc + 1 < MAX_ARGS)
    {
-      argv[(*argc)++] = strldup("-c", sizeof("-c"));
-      argv[(*argc)++] = strdup(args->config_path);
+      source[(*argc)++] = "-c";
+      source[(*argc)++] = args->config_path;
    }
 
 #ifdef HAVE_DYNAMIC
    if (args->libretro_path && *argc + 1 < MAX_ARGS)
    {
-      argv[(*argc)++] = strldup("-L", sizeof("-L"));
-      argv[(*argc)++] = strdup(args->libretro_path);
+      source[(*argc)++] = "-L";
+      source[(*argc)++] = args->libretro_path;
    }
 #endif
 
    if ((args->flags & RARCH_MAIN_WRAP_FLAG_VERBOSE) && *argc < MAX_ARGS)
-      argv[(*argc)++] = strldup("-v", sizeof("-v"));
+      source[(*argc)++] = "-v";
 
+   owned = *argc;
    if (has_session)
    {
-      unsigned i;
+      unsigned r;
       if (*argc < MAX_ARGS)
-         argv[(*argc)++] = strldup("--", sizeof("--"));
-      /* Lent by the job, which owns them past the parse */
-      for (i = 0; i < args->session_count && *argc < MAX_ARGS; i++)
+         source[(*argc)++] = "--";
+      owned = *argc;
+      for (r = 0; r < args->session_count && *argc < MAX_ARGS; r++)
       {
-         if (args->session_roms[i])
+         if (args->session_roms[r])
          {
             RARCH_LOG("[Core] Using session content %u: \"%s\".\n",
-                  i, args->session_roms[i]);
-            argv[(*argc)++] = (char*)args->session_roms[i];
+                  r, args->session_roms[r]);
+            source[(*argc)++] = args->session_roms[r];
          }
       }
    }
+
+   /* Frontends receive writable argv. Only the job's session ROMs are
+    * already owned for the entire parse and frontend argument pass. */
+   if (!lend_session)
+      owned = *argc;
+   for (i = 0; i < owned; i++)
+   {
+      size_t n = strlen(source[i]) + 1;
+      if (n > SIZE_MAX - bytes)
+         return NULL;
+      bytes += n;
+   }
+   if (!(block = (char*)malloc(bytes)))
+      return NULL;
+   tail = block;
+   for (i = 0; i < owned; i++)
+   {
+      size_t n = strlen(source[i]) + 1;
+      argv[i] = tail;
+      memcpy(tail, source[i], n);
+      tail += n;
+   }
+   for (; i < *argc; i++)
+      argv[i] = (char*)source[i];
+   return block;
 }
 
 /* ---- the content load: a job the frame loop advances in stages ---- */
@@ -2322,11 +2352,11 @@ struct content_load_job
 #ifdef HAVE_MENU
    struct content_firmware *firmware;
 #endif
-   struct rarch_main_wrap *wrap_args;
+   struct rarch_main_wrap wrap_args;
    char **argv_ptr;
    int   *argc_ptr;
    char *rarch_argv[MAX_ARGS];
-   char *argv_copy [MAX_ARGS];
+   char *argv_storage;
    char *session_roms[CORE_SESSION_MAX]; /* borrowed from session_block */
    char *session_block;
    content_ctx_info_t info;
@@ -2798,16 +2828,12 @@ static void content_load_job_clear_session(struct content_load_job *job)
 
 static void content_load_job_free(struct content_load_job *job)
 {
-   size_t i;
 #ifdef HAVE_IMAGEVIEWER
    free(job->image.pixels);
    job->image.pixels = NULL;
 #endif
-   for (i = 0; i < ARRAY_SIZE(job->argv_copy); i++)
-   {
-      free(job->argv_copy[i]);
-      job->argv_copy[i] = NULL;
-   }
+   free(job->argv_storage);
+   job->argv_storage = NULL;
    content_load_job_clear_session(job);
 #ifdef HAVE_MENU
    if (job->firmware)
@@ -2820,8 +2846,6 @@ static void content_load_job_free(struct content_load_job *job)
       job->firmware = NULL;
    }
 #endif
-   free(job->wrap_args);
-   job->wrap_args = NULL;
 #ifdef HAVE_CORE_LOAD_CHECK
    content_load_parked_free(job->parked);
    job->parked    = NULL;
@@ -2834,7 +2858,7 @@ static void content_load_job_free(struct content_load_job *job)
 /* The arguments the core stage parses, from the job's content info. */
 static void content_load_job_args(struct content_load_job *job)
 {
-   struct rarch_main_wrap *wrap_args = job->wrap_args;
+   struct rarch_main_wrap *wrap_args = &job->wrap_args;
 
    /* The following snippet breaks command-line arguments on Haiku which in turn
       prevents from using RA without a menu or to start it from a front-end like ES-DE.
@@ -2854,20 +2878,11 @@ static void content_load_job_args(struct content_load_job *job)
    }
    if (wrap_args->flags & RARCH_MAIN_WRAP_FLAG_TOUCHED)
    {
-      content_load_init_wrap(wrap_args, &job->rarch_argc, job->rarch_argv);
-      memcpy(job->argv_copy, job->rarch_argv, sizeof(job->rarch_argv));
-      /* The lent session ROMs are freed with the job, not the argv */
-      if (wrap_args->session_count)
-      {
-         int a;
-         for (a = 0; a < job->rarch_argc; a++)
-         {
-            unsigned r;
-            for (r = 0; r < job->session_count; r++)
-               if (job->argv_copy[a] == job->session_roms[r])
-                  job->argv_copy[a] = NULL;
-         }
-      }
+      job->argv_storage = content_load_init_wrap(wrap_args, &job->rarch_argc,
+            job->rarch_argv, job->session_count >= 2 &&
+                  job->session_count <= CORE_SESSION_MAX);
+      if (!job->argv_storage)
+         job->rarch_argc = 0;
       job->argv_ptr = job->rarch_argv;
       job->argc_ptr = &job->rarch_argc;
    }
@@ -2885,27 +2900,14 @@ void menu_content_environment_get(int *argc, char *argv[],
  * the drivers come back and the menu has something to run against. */
 static void content_load_job_fall_back(struct content_load_job *job)
 {
-   struct rarch_main_wrap *wrap_args = job->wrap_args;
-   size_t i;
+   struct rarch_main_wrap *wrap_args = &job->wrap_args;
 
-   for (i = 0; i < ARRAY_SIZE(job->argv_copy); i++)
-   {
-      free(job->argv_copy[i]);
-      job->argv_copy[i] = NULL;
-   }
+   free(job->argv_storage);
+   job->argv_storage = NULL;
    memset(job->rarch_argv, 0, sizeof(job->rarch_argv));
    job->rarch_argc          = 0;
    content_load_job_clear_session(job);
-   wrap_args->argv          = NULL;
-   wrap_args->content_path  = NULL;
-   wrap_args->sram_path     = NULL;
-   wrap_args->state_path    = NULL;
-   wrap_args->config_path   = NULL;
-   wrap_args->libretro_path = NULL;
-   memset((void*)wrap_args->session_roms, 0, sizeof(wrap_args->session_roms));
-   wrap_args->session_count = 0;
-   wrap_args->flags         = 0;
-   wrap_args->argc          = 0;
+   memset(wrap_args, 0, sizeof(*wrap_args));
 
    job->info.argc           = 0;
    job->info.argv           = NULL;
@@ -2944,8 +2946,10 @@ static bool content_load_stage_core(struct content_load_job *job)
 {
    /* Staged, the previous session's drivers are still up: they are
     * found once freed, in the driver stage. */
-   return retroarch_main_init_core(job->wrap_args->argc,
-         job->wrap_args->argv, !job->staged, &job->verbosity);
+   if ((job->wrap_args.flags & RARCH_MAIN_WRAP_FLAG_TOUCHED) && !job->argv_storage)
+      return false;
+   return retroarch_main_init_core(job->wrap_args.argc,
+         job->wrap_args.argv, !job->staged, &job->verbosity);
 }
 
 static bool content_load_stage_drivers(struct content_load_job *job)
@@ -4400,27 +4404,10 @@ static bool content_load_session(content_ctx_info_t *info,
       char **session_block, retro_task_callback_t cb, void *user_data)
 {
    struct content_load_job *job      = &content_load_job;
-   struct rarch_main_wrap *wrap_args = NULL;
-
    if (content_load_in_flight())
       return false;
-   if (!(wrap_args = (struct rarch_main_wrap*)
-      malloc(sizeof(*wrap_args))))
-      return false;
-
-   wrap_args->argv           = NULL;
-   wrap_args->content_path   = NULL;
-   wrap_args->sram_path      = NULL;
-   wrap_args->state_path     = NULL;
-   wrap_args->config_path    = NULL;
-   wrap_args->libretro_path  = NULL;
-   memset((void*)wrap_args->session_roms, 0, sizeof(wrap_args->session_roms));
-   wrap_args->session_count  = 0;
-   wrap_args->flags          = 0;
-   wrap_args->argc           = 0;
 
    memset(job, 0, sizeof(*job));
-   job->wrap_args = wrap_args;
    job->info      = *info;
    job->cb        = cb;
    job->user_data = user_data;
