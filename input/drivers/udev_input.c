@@ -738,8 +738,6 @@ static udev_input_mouse_t *udev_get_mouse(
 
 static void udev_mouse_set_x(udev_input_mouse_t *mouse, int32_t x, bool abs)
 {
-   const video_viewport_t vp = udev_vp;
-
    if (abs)
    {
       VIDEO_POS_ADD(mouse->rel, x - mouse->x_abs, 0);
@@ -752,37 +750,34 @@ static void udev_mouse_set_x(udev_input_mouse_t *mouse, int32_t x, bool abs)
       {
          mouse->x_abs += x;
 
-         if (mouse->x_abs < VIDEO_POS_X(vp.pos))
-            mouse->x_abs = VIDEO_POS_X(vp.pos);
-         else if (mouse->x_abs >= (VIDEO_POS_X(vp.pos) + (int)VIDEO_SCALE_W(vp.full_dims)))
-            mouse->x_abs = VIDEO_POS_X(vp.pos) + VIDEO_SCALE_W(vp.full_dims) - 1;
+         if (mouse->x_abs < VIDEO_POS_X(udev_vp.pos))
+            mouse->x_abs = VIDEO_POS_X(udev_vp.pos);
+         else if (mouse->x_abs >= (VIDEO_POS_X(udev_vp.pos) + (int)VIDEO_SCALE_W(udev_vp.full_dims)))
+            mouse->x_abs = VIDEO_POS_X(udev_vp.pos) + VIDEO_SCALE_W(udev_vp.full_dims) - 1;
       }
    }
 }
 
 static int16_t udev_mouse_get_x(const udev_input_mouse_t *mouse)
 {
-   const video_viewport_t vp = udev_vp;
    double src_width;
    double x;
 
-   if (!udev_vp_ok)
+   if (!udev_vp_ok || !VIDEO_POS_X(mouse->rel))
       return 0;
 
    if (mouse->abs) /* mouse coords are absolute */
       src_width = mouse->x_max - mouse->x_min + 1;
    else
-      src_width = VIDEO_SCALE_W(vp.full_dims);
+      src_width = VIDEO_SCALE_W(udev_vp.full_dims);
 
-   x = (double)VIDEO_SCALE_W(vp.dims) / src_width * VIDEO_POS_X(mouse->rel);
+   x = (double)VIDEO_SCALE_W(udev_vp.dims) / src_width * VIDEO_POS_X(mouse->rel);
 
    return x + (x < 0 ? -0.5 : 0.5);
 }
 
 static void udev_mouse_set_y(udev_input_mouse_t *mouse, int32_t y, bool abs)
 {
-   const video_viewport_t vp = udev_vp;
-
    if (abs)
    {
       VIDEO_POS_ADD(mouse->rel, 0, y - mouse->y_abs);
@@ -795,29 +790,28 @@ static void udev_mouse_set_y(udev_input_mouse_t *mouse, int32_t y, bool abs)
       {
          mouse->y_abs += y;
 
-         if (mouse->y_abs < VIDEO_POS_Y(vp.pos))
-            mouse->y_abs = VIDEO_POS_Y(vp.pos);
-         else if (mouse->y_abs >= (VIDEO_POS_Y(vp.pos) + (int)VIDEO_SCALE_H(vp.full_dims)))
-            mouse->y_abs = VIDEO_POS_Y(vp.pos) + VIDEO_SCALE_H(vp.full_dims) - 1;
+         if (mouse->y_abs < VIDEO_POS_Y(udev_vp.pos))
+            mouse->y_abs = VIDEO_POS_Y(udev_vp.pos);
+         else if (mouse->y_abs >= (VIDEO_POS_Y(udev_vp.pos) + (int)VIDEO_SCALE_H(udev_vp.full_dims)))
+            mouse->y_abs = VIDEO_POS_Y(udev_vp.pos) + VIDEO_SCALE_H(udev_vp.full_dims) - 1;
       }
    }
 }
 
 static int16_t udev_mouse_get_y(const udev_input_mouse_t *mouse)
 {
-   const video_viewport_t vp = udev_vp;
    double src_height;
    double y;
 
-   if (!udev_vp_ok)
+   if (!udev_vp_ok || !VIDEO_POS_Y(mouse->rel))
       return 0;
 
    if (mouse->abs) /* mouse coords are absolute */
       src_height = mouse->y_max - mouse->y_min + 1;
    else
-      src_height = VIDEO_SCALE_H(vp.full_dims);
+      src_height = VIDEO_SCALE_H(udev_vp.full_dims);
 
-   y = (double)VIDEO_SCALE_H(vp.dims) / src_height * VIDEO_POS_Y(mouse->rel);
+   y = (double)VIDEO_SCALE_H(udev_vp.dims) / src_height * VIDEO_POS_Y(mouse->rel);
 
    return y + (y < 0 ? -0.5 : 0.5);
 }
@@ -825,7 +819,6 @@ static int16_t udev_mouse_get_y(const udev_input_mouse_t *mouse)
 static bool udev_mouse_get_pointer(const udev_input_mouse_t *mouse,
             bool screen, bool confined, uint32_t *ret_pos)
 {
-   struct video_viewport vp    = udev_vp;
    int16_t scaled_x;
    int16_t scaled_y;
    uint32_t res_pos               = 0;
@@ -839,8 +832,8 @@ static bool udev_mouse_get_pointer(const udev_input_mouse_t *mouse,
    {
       /* mouse coordinates are relative to the full screen; convert them
        * to be relative to the viewport */
-      scaled_x = VIDEO_SCALE_W(vp.full_dims)  * (mouse->x_abs - mouse->x_min) / (mouse->x_max - mouse->x_min + 1);
-      scaled_y = VIDEO_SCALE_H(vp.full_dims) * (mouse->y_abs - mouse->y_min) / (mouse->y_max - mouse->y_min + 1);
+      scaled_x = VIDEO_SCALE_W(udev_vp.full_dims)  * (mouse->x_abs - mouse->x_min) / (mouse->x_max - mouse->x_min + 1);
+      scaled_y = VIDEO_SCALE_H(udev_vp.full_dims) * (mouse->y_abs - mouse->y_min) / (mouse->y_max - mouse->y_min + 1);
    }
    else /* mouse coords are viewport relative */
    {
@@ -849,7 +842,7 @@ static bool udev_mouse_get_pointer(const udev_input_mouse_t *mouse,
    }
 
    /* held to the viewport's edge, or -0x8000 outside it */
-   if (!video_driver_translate_coord_viewport(&vp, scaled_x, scaled_y,
+   if (!video_driver_translate_coord_viewport(&udev_vp, scaled_x, scaled_y,
             &res_pos, &res_screen_pos, !confined))
       return false;
 
@@ -2254,12 +2247,9 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
    int32_t last_mouse_pos_x;
    int32_t last_mouse_pos_y;
    enum udev_input_touch_dir tp_diff_dir;
-   video_viewport_t vp;
    udev_touch_ts_t now;
    udev_slot_state_t *slot_curr;
 
-   /* Main panel information for coordinate translation: the poll's */
-   vp = udev_vp;
    /* Get current time for measurements */
    udev_touch_ts_now(&now);
 
@@ -2291,7 +2281,7 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
                /* Use position of the primary touch point */
                touch->pointer_pos = slot_curr->pos;
                udev_translate_touch_pos(
-                  touch, &vp,
+                  touch, &udev_vp,
                   VIDEO_POS_X(touch->pointer_pos), VIDEO_POS_Y(touch->pointer_pos),
                   &touch->pointer_ma_pos, &touch->pointer_ma_rel,
                   &touch->pointer_scr_pos, &touch->pointer_vp_pos
@@ -2453,7 +2443,7 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
                touch->pointer_ma_rel = 0;
 
                udev_translate_touch_pos(
-                  touch, &vp,
+                  touch, &udev_vp,
                   VIDEO_POS_X(touch->pointer_pos), VIDEO_POS_Y(touch->pointer_pos),
                   &touch->pointer_ma_pos, &touch->pointer_ma_rel,
                   &touch->pointer_scr_pos, &touch->pointer_vp_pos
@@ -2479,13 +2469,13 @@ static void udev_report_touch(udev_input_t *udev, udev_input_device_t *dev)
                   touch->touchpad_pos_x   += VIDEO_POS_X(touch->pointer_ma_rel) * touch->touchpad_sensitivity;
                   if (touch->touchpad_pos_x < 0.0f)
                      touch->touchpad_pos_x = 0.0f;
-                  else if (touch->touchpad_pos_x > VIDEO_SCALE_W(vp.full_dims))
-                     touch->touchpad_pos_x = VIDEO_SCALE_W(vp.full_dims);
+                  else if (touch->touchpad_pos_x > VIDEO_SCALE_W(udev_vp.full_dims))
+                     touch->touchpad_pos_x = VIDEO_SCALE_W(udev_vp.full_dims);
                   touch->touchpad_pos_y += VIDEO_POS_Y(touch->pointer_ma_rel) * touch->touchpad_sensitivity;
                   if (touch->touchpad_pos_y < 0.0f)
                      touch->touchpad_pos_y = 0.0f;
-                  else if (touch->touchpad_pos_y > VIDEO_SCALE_H(vp.full_dims))
-                     touch->touchpad_pos_y = VIDEO_SCALE_H(vp.full_dims);
+                  else if (touch->touchpad_pos_y > VIDEO_SCALE_H(udev_vp.full_dims))
+                     touch->touchpad_pos_y = VIDEO_SCALE_H(udev_vp.full_dims);
 
                   /* Backup last values for delta. */
                   last_mouse_pos_x   = VIDEO_POS_X(touch->mouse_pos);
@@ -3662,7 +3652,6 @@ static void udev_input_adopt_rel_pointer_position_from_mouse(
    static int noX11DispX = 0;
    static int noX11DispY = 0;
 
-   const struct video_viewport view = udev_vp;
    bool r = udev_vp_ok;
    int dx = udev_mouse_get_x(mouse);
    int dy = udev_mouse_get_y(mouse);
@@ -3670,10 +3659,10 @@ static void udev_input_adopt_rel_pointer_position_from_mouse(
          && (dx || dy)
          && video_driver_display_type_get() != RARCH_DISPLAY_X11)
    {
-      int minX      = VIDEO_POS_X(view.pos);
-      int maxX      = VIDEO_POS_X(view.pos) + VIDEO_SCALE_W(view.dims);
-      int minY      = VIDEO_POS_Y(view.pos);
-      int maxY      = VIDEO_POS_Y(view.pos) + VIDEO_SCALE_H(view.dims);
+      int minX      = VIDEO_POS_X(udev_vp.pos);
+      int maxX      = VIDEO_POS_X(udev_vp.pos) + VIDEO_SCALE_W(udev_vp.dims);
+      int minY      = VIDEO_POS_Y(udev_vp.pos);
+      int maxY      = VIDEO_POS_Y(udev_vp.pos) + VIDEO_SCALE_H(udev_vp.dims);
       /* Not running in a window. */
       noX11DispX    = noX11DispX + dx;
       if (noX11DispX < minX)
@@ -3826,13 +3815,12 @@ rewait:
 static bool udev_pointer_is_off_window(const udev_input_t *udev)
 {
 #ifdef HAVE_X11
-   const struct video_viewport view = udev_vp;
    bool r = udev_vp_ok;
    if (r)
       return (VIDEO_POS_X(udev->os_pointer_pos) < 0
-           || VIDEO_POS_X(udev->os_pointer_pos) >= (int)VIDEO_SCALE_W(view.full_dims)
+           || VIDEO_POS_X(udev->os_pointer_pos) >= (int)VIDEO_SCALE_W(udev_vp.full_dims)
            || VIDEO_POS_Y(udev->os_pointer_pos) < 0
-           || VIDEO_POS_Y(udev->os_pointer_pos) >= (int)VIDEO_SCALE_H(view.full_dims));
+           || VIDEO_POS_Y(udev->os_pointer_pos) >= (int)VIDEO_SCALE_H(udev_vp.full_dims));
 #endif
    return false;
 }
@@ -3941,10 +3929,12 @@ static bool udev_port_key_pressed(udev_input_t *udev,
 {
    unsigned i;
    int bit = rarch_keysym_lut[key];
-   if (!key || own == -2)
+   /* The merged state includes every keyboard part. Only held keys
+    * need a search for the part that belongs to this port. */
+   if (!key || own == -2 || !BIT_GET(udev->state, bit))
       return false;
    if (own < 0)
-      return BIT_GET(udev->state, bit);
+      return true;
    for (i = 0; i < udev->num_devices; i++)
       if (     udev->devices[i]->kbdev.group == (uint8_t)own
             && udev->devices[i]->type == UDEV_INPUT_KEYBOARD

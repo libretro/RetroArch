@@ -35,6 +35,7 @@
 typedef struct linuxraw_input
 {
    bool state[0x80];
+   uint8_t extended_left;
    linux_illuminance_sensor_t *illuminance_sensor;
 } linuxraw_input_t;
 
@@ -178,27 +179,39 @@ static float linuxraw_input_get_sensor_input(void *data, unsigned port, unsigned
 
 static void linuxraw_input_poll(void *data)
 {
-   uint8_t c;
+   uint8_t codes[64];
+   ssize_t bytes;
    linuxraw_input_t *linuxraw = (linuxraw_input_t*)data;
 
-   while (read(STDIN_FILENO, &c, 1) > 0)
+   while ((bytes = read(STDIN_FILENO, codes, sizeof(codes))) > 0)
    {
-      bool pressed;
-      uint16_t t;
-
-      if (c == KEY_C && (linuxraw->state[KEY_LEFTCTRL] || linuxraw->state[KEY_RIGHTCTRL]))
-         kill(getpid(), SIGINT);
-
-      pressed  = !(c & 0x80);
-      c       &= ~0x80;
-
-      /* ignore extended scancodes */
-      if (!c)
-         read(STDIN_FILENO, &t, 2);
-      else
+      ssize_t i;
+      for (i = 0; i < bytes; i++)
       {
-         unsigned keyboardcode = input_keymaps_translate_keysym_to_rk(c);
+         uint8_t c = codes[i];
+         bool pressed;
+         unsigned keyboardcode;
          uint16_t mod          = 0;
+
+         /* K_MEDIUMRAW prefixes extended codes with 0 or 0x80.
+          * Ignore both payload bytes even across reads and polls. */
+         if (linuxraw->extended_left)
+         {
+            linuxraw->extended_left--;
+            continue;
+         }
+         if (!(c & 0x7f))
+         {
+            linuxraw->extended_left = 2;
+            continue;
+         }
+
+         if (c == KEY_C && (linuxraw->state[KEY_LEFTCTRL] || linuxraw->state[KEY_RIGHTCTRL]))
+            kill(getpid(), SIGINT);
+
+         pressed      = !(c & 0x80);
+         c           &= 0x7f;
+         keyboardcode = input_keymaps_translate_keysym_to_rk(c);
 
          if (linuxraw->state[KEY_LEFTCTRL]  || linuxraw->state[KEY_RIGHTCTRL])
             mod |= RETROKMOD_CTRL;

@@ -1849,31 +1849,30 @@ static void udev_joypad_poll(void)
          ssize_t slen;
          while ((slen = read(pad->sensor_fd, events, sizeof(events))) > 0)
          {
-            int si;
-            slen /= sizeof(*events);
-            for (si = 0; si < slen; si++)
+            /* Only the last value of each axis is visible after the
+             * drain. Walk each batch backwards, keeping newer batches
+             * last so a partial report still updates just its axes. */
+            unsigned pending = pad->sensor_accel_on_rxyz_codes
+                  ? 7u : (1u << SENSOR_AXES) - 1;
+            int si = (int)(slen / sizeof(*events));
+            while (si > 0 && pending)
             {
-               uint16_t code;
+               const struct input_event *sample = &events[--si];
+               unsigned code = sample->code;
 
-               if (events[si].type != EV_ABS)
+               if (sample->type != EV_ABS)
                   continue;
-
-               code = events[si].code;
-
-               /* Wiimote / rotational-axis accel:
-                * ABS_RX(3)->ACCEL_X(0), ABS_RY(4)->ACCEL_Y(1), ABS_RZ(5)->ACCEL_Z(2).
-                * Remap so sensor_data is indexed by RETRO_SENSOR_* IDs. */
+               /* Wiimote acceleration uses ABS_RX through ABS_RZ. */
                if (pad->sensor_accel_on_rxyz_codes)
                {
-                  if (code == ABS_RX)      code = 0;
-                  else if (code == ABS_RY) code = 1;
-                  else if (code == ABS_RZ) code = 2;
-                  else continue; /* no other axes expected on this node */
+                  if (code < ABS_RX || code > ABS_RZ)
+                     continue;
+                  code -= ABS_RX;
                }
-               else if (code >= SENSOR_AXES)
+               if (code >= SENSOR_AXES || !(pending & (1u << code)))
                   continue;
-
-               pad->sensor_data[code] = (float)events[si].value
+               pending &= ~(1u << code);
+               pad->sensor_data[code] = (float)sample->value
                      / pad->sensor_divisor[code];
             }
          }
