@@ -654,22 +654,27 @@ file_watch_t *file_watch_new_iter(size_t count, file_watch_next_path_t next,
          memcpy(d->names + used, base, len);
    }
 
-   free(dir_scratch);
-
-   /* Open and arm each directory. */
+   /* Reuse the grouping buffer for each wide directory path. */
    for (j = 0; j < watch->dir_count; j++)
    {
       file_watch_dir_t *d = &watch->dirs[j];
-      wchar_t *dir_w      = utf8_to_utf16_string_alloc(d->dir_path);
+      wchar_t *dir_w      = (wchar_t*)dir_scratch;
 
-      if (!dir_w)
+      if (!*d->dir_path)
          continue;
+      if (!MultiByteToWideChar(CP_UTF8, 0, d->dir_path, -1,
+               dir_w, PATH_MAX_LENGTH / sizeof(*dir_w)))
+      {
+         if (!(dir_w = utf8_to_utf16_string_alloc(d->dir_path)))
+            continue;
+      }
 
       d->dir = CreateFileW(dir_w, FILE_LIST_DIRECTORY,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             NULL, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
-      free(dir_w);
+      if (dir_w != (wchar_t*)dir_scratch)
+         free(dir_w);
 
       if (d->dir == INVALID_HANDLE_VALUE)
          continue;
@@ -703,6 +708,8 @@ file_watch_t *file_watch_new_iter(size_t count, file_watch_next_path_t next,
 
       armed++;
    }
+
+   free(dir_scratch);
 
    if (!armed)
    {
