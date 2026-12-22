@@ -68,20 +68,6 @@ static uint8_t sdl2_pad_get_button(sdl2_joypad_t *pad, unsigned button)
    return SDL_JoystickGetButton(pad->joypad, button);
 }
 
-static uint8_t sdl2_pad_get_hat(sdl2_joypad_t *pad, unsigned hat)
-{
-   if (pad->controller)
-   {
-      /* Stock code called get_button(hat) here, which is wrong for a hat
-       * index. Read the real joystick hat so h0* autoconfigs work (webOS
-       * Switch Pro reports the D-pad as hat 0). */
-      if (hat != 0 || !pad->joypad || SDL_JoystickNumHats(pad->joypad) <= 0)
-         return 0;
-      return SDL_JoystickGetHat(pad->joypad, 0);
-   }
-   return SDL_JoystickGetHat(pad->joypad, hat);
-}
-
 static int16_t sdl2_pad_get_axis(sdl2_joypad_t *pad, unsigned axis)
 {
    /* TODO: see if a rarch <-> sdl translation is needed. */
@@ -102,14 +88,19 @@ static int16_t sdl2_pad_get_axis(sdl2_joypad_t *pad, unsigned axis)
 }
 
 #if SDL_SUPPORTS_HIDAPI_PS3
-static bool sdl2_pad_has_pressure_axes(sdl2_joypad_t *pad,
+static unsigned sdl2_pad_mapped_axis_count(sdl2_joypad_t *pad,
       int32_t vendor, int32_t product)
 {
    /* 0x054c/0x0268 is a PS3 controller. */
-   return vendor  == 0x054c
+   if (vendor  == 0x054c
        && product == 0x0268
-       && SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI_PS3, SDL_FALSE)
-       && SDL_JoystickNumAxes(pad->joypad) > SDL_CONTROLLER_AXIS_MAX;
+       && SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI_PS3, SDL_FALSE))
+   {
+      int num_axes = SDL_JoystickNumAxes(pad->joypad);
+      if (num_axes > SDL_CONTROLLER_AXIS_MAX)
+         return (unsigned)num_axes;
+   }
+   return SDL_CONTROLLER_AXIS_MAX;
 }
 #endif
 
@@ -188,22 +179,23 @@ static void sdl2_pad_connect(unsigned id)
        * So, we can claim to support all axes/buttons, and when we try to poll
        * an unbound ID, SDL simply returns the correct unpressed value.
        *
-       * Expose one hat so autoconfigs / remap that bind h0up/... work when
+       * Expose hat 0 if present so autoconfigs / remap that bind h0up/... work when
        * the platform reports the D-pad as a joystick hat (webOS uhid).
        *
        * -flibit (num_hats note updated for hat fallback)
        */
-      pad->num_axes    = SDL_CONTROLLER_AXIS_MAX;
       pad->num_buttons = SDL_CONTROLLER_BUTTON_MAX;
-      pad->num_hats    = 1;
+      pad->num_hats    = SDL_JoystickNumHats(pad->joypad) > 0 ? 1 : 0;
       pad->num_balls   = 0;
 #if SDL_SUPPORTS_HIDAPI_PS3
-      if (sdl2_pad_has_pressure_axes(pad, vendor, product))
+      pad->num_axes = sdl2_pad_mapped_axis_count(pad, vendor, product);
+      if (pad->num_axes > SDL_CONTROLLER_AXIS_MAX)
       {
-         pad->num_axes = SDL_JoystickNumAxes(pad->joypad);
          RARCH_LOG("[SDL] Pad #%u: reading %u pressure-sensitive button axes.\n",
                id, pad->num_axes - SDL_CONTROLLER_AXIS_MAX);
       }
+#else
+      pad->num_axes = SDL_CONTROLLER_AXIS_MAX;
 #endif
 
       /* SDL Device supports Game Controller API. */
@@ -367,7 +359,7 @@ static int32_t sdl2_joypad_button_state(
       if (hat >= pad->num_hats)
          return 0;
 
-      dir = sdl2_pad_get_hat(pad, hat);
+      dir = SDL_JoystickGetHat(pad->joypad, hat);
 
       switch (hat_dir)
       {
