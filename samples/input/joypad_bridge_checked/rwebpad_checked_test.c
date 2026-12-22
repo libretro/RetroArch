@@ -4,6 +4,11 @@
 
 static EmscriptenGamepadEvent web_events[3];
 static int web_missing = -1;
+static int web_count;
+static void *web_token;
+static em_gamepad_callback_func web_connect_cb;
+static em_gamepad_callback_func web_disconnect_cb;
+static int web_fail_disconnect;
 static unsigned web_rumble_calls;
 static unsigned web_syncs;
 static unsigned web_samples;
@@ -21,8 +26,12 @@ static EMSCRIPTEN_RESULT web_status(int port, EmscriptenGamepadEvent *ev)
 
 #undef emscripten_set_gamepadconnected_callback
 #undef emscripten_set_gamepaddisconnected_callback
-#define emscripten_set_gamepadconnected_callback(a,b,c) EMSCRIPTEN_RESULT_SUCCESS
-#define emscripten_set_gamepaddisconnected_callback(a,b,c) EMSCRIPTEN_RESULT_SUCCESS
+#define emscripten_set_gamepadconnected_callback(a,b,c) \
+   (web_token = (a), web_connect_cb = (c), EMSCRIPTEN_RESULT_SUCCESS)
+#define emscripten_set_gamepaddisconnected_callback(a,b,c) \
+   (web_fail_disconnect ? EMSCRIPTEN_RESULT_NOT_SUPPORTED : \
+   (web_disconnect_cb = (c), EMSCRIPTEN_RESULT_SUCCESS))
+#define emscripten_get_num_gamepads() web_count
 #define emscripten_sample_gamepad_data() (web_samples++, EMSCRIPTEN_RESULT_SUCCESS)
 #define emscripten_get_gamepad_status web_status
 #undef EM_ASM
@@ -67,7 +76,7 @@ int main(void)
       strcpy(event.id, "Web pad");
       event.numButtons = 1;
       event.digitalButton[0] = EM_TRUE;
-      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &event, NULL);
+      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &event, web_token);
       event.id[0] = 0;
       if (strcmp(rwebpad_joypad_name(i), "Web pad") || !rwebpad_joypad_button(i, 0))
          bad++;
@@ -126,7 +135,7 @@ int main(void)
             || rwebpad_joypad_axis(1, AXIS_NEG(63)) != -32767)
          bad++;
       rwebpad_joypad_set_rumble(1, RETRO_RUMBLE_STRONG, 123);
-      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &web_events[1], NULL);
+      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &web_events[1], web_token);
       memset(&bits, 0xff, sizeof(bits));
       rwebpad_joypad_get_buttons(1, &bits);
       for (i = 0; i < 256; i++)
@@ -141,7 +150,7 @@ int main(void)
 
    web_events[1].numAxes = 0;
    web_events[1].numButtons = 0;
-   rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &web_events[1], NULL);
+   rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &web_events[1], web_token);
    if (rwebpad_joypad_button(1, 0) || rwebpad_joypad_axis(1, AXIS_NEG(63)))
       bad++;
 
@@ -158,7 +167,7 @@ int main(void)
       bad++;
 
    for (i = 0; i < 3; i++)
-      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &web_events[i], NULL);
+      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &web_events[i], web_token);
    web_syncs = web_samples = 0;
    memset(web_reads, 0, sizeof(web_reads));
    rwebpad_joypad_poll();
@@ -167,15 +176,40 @@ int main(void)
 
    /* Repeated notifications for a sparse slot must not leave a phantom pad. */
    for (i = 0; i < 2; i++)
-      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &web_events[2], NULL);
+      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &web_events[2], web_token);
    rwebpad_joypad_poll();
    if (web_syncs != 1 || web_samples != 1 || web_reads[0] || web_reads[1]
          || web_reads[2] != 1 || !rwebpad_joypad_query_pad(2))
       bad++;
-   rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &web_events[2], NULL);
+   rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &web_events[2], web_token);
    rwebpad_joypad_poll();
    if (web_syncs != 1 || web_samples != 1 || rwebpad_joypad_query_pad(2))
       bad++;
+
+   {
+      void *old_token = web_token;
+      em_gamepad_callback_func old_cb = web_connect_cb;
+      web_events[2].connected = true;
+      web_events[2].numButtons = 1;
+      web_events[2].digitalButton[0] = EM_TRUE;
+      web_count = 3;
+      old_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &web_events[2], old_token);
+      rwebpad_joypad_set_rumble(2, RETRO_RUMBLE_STRONG, 100);
+      rwebpad_joypad_destroy();
+      if (web_connect_cb || web_disconnect_cb || rwebpad_joypad_query_pad(2))
+         bad++;
+      web_fail_disconnect = 1;
+      if (rwebpad_joypad_init(NULL) || web_connect_cb || web_disconnect_cb)
+         bad++;
+      web_fail_disconnect = 0;
+      if (!rwebpad_joypad_init(NULL) || !rwebpad_joypad_button(2, 0))
+         bad++;
+      old_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &web_events[0], old_token);
+      rwebpad_joypad_poll();
+      if (rwebpad_joypad_query_pad(0) || web_rumble_calls != 2)
+         bad++;
+      rwebpad_joypad_destroy();
+   }
 
    if (bad)
    {

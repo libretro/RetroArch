@@ -51,6 +51,9 @@ struct rwebpad_slot
 
 static struct rwebpad_slot rwebpad_slots[DEFAULT_MAX_PADS];
 static uint32_t rwebpad_live;
+/* Odd while registered. A browser event already queued to the program
+ * thread can outlive the callbacks it was sent to. */
+static uintptr_t rwebpad_generation;
 
 static bool rwebpad_joypad_query_pad(unsigned port)
 {
@@ -92,7 +95,8 @@ static EM_BOOL rwebpad_gamepad_cb(int event_type,
    unsigned port = (unsigned)gamepad_event->index;
    struct rwebpad_slot *slot;
 
-   if (port >= DEFAULT_MAX_PADS)
+   if (port >= DEFAULT_MAX_PADS || !(rwebpad_generation & 1)
+         || (uintptr_t)user_data != rwebpad_generation)
       return EM_FALSE;
    slot = &rwebpad_slots[port];
 
@@ -120,18 +124,37 @@ static EM_BOOL rwebpad_gamepad_cb(int event_type,
 
 static void *rwebpad_joypad_init(void *data)
 {
-   EMSCRIPTEN_RESULT r = emscripten_sample_gamepad_data();
-   if (r == EMSCRIPTEN_RESULT_NOT_SUPPORTED)
-      return NULL;
+   int i, count;
+   EmscriptenGamepadEvent event;
+   void *token;
 
-   /* callbacks need to be registered for gamepads to connect */
-   r = emscripten_set_gamepadconnected_callback(NULL, false,
-      rwebpad_gamepad_cb);
+   if (rwebpad_generation & 1)
+      return (void*)(-1);
+   token = (void*)(++rwebpad_generation);
+   if (emscripten_set_gamepadconnected_callback(token, false,
+            rwebpad_gamepad_cb) != EMSCRIPTEN_RESULT_SUCCESS)
+      goto error;
+   if (emscripten_set_gamepaddisconnected_callback(token, false,
+            rwebpad_gamepad_cb) != EMSCRIPTEN_RESULT_SUCCESS)
+   {
+      emscripten_set_gamepadconnected_callback(NULL, false, NULL);
+      goto error;
+   }
 
-   r = emscripten_set_gamepaddisconnected_callback(NULL, false,
-      rwebpad_gamepad_cb);
-
+   /* A controller held across a driver restart need not connect again. */
+   if (emscripten_sample_gamepad_data() == EMSCRIPTEN_RESULT_SUCCESS)
+   {
+      count = emscripten_get_num_gamepads();
+      for (i = 0; i < count && i < DEFAULT_MAX_PADS; i++)
+         if (emscripten_get_gamepad_status(i, &event) == EMSCRIPTEN_RESULT_SUCCESS
+               && event.connected)
+            rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &event, token);
+   }
    return (void*)(-1);
+
+error:
+   rwebpad_generation++;
+   return NULL;
 }
 
 static const char *rwebpad_joypad_name(unsigned port)
@@ -277,7 +300,16 @@ static bool rwebpad_joypad_set_rumble(unsigned port, enum retro_rumble_effect ef
    return true;
 }
 
-static void rwebpad_joypad_destroy(void) { }
+static void rwebpad_joypad_destroy(void)
+{
+   if (!(rwebpad_generation & 1))
+      return;
+   rwebpad_generation++;
+   emscripten_set_gamepadconnected_callback(NULL, false, NULL);
+   emscripten_set_gamepaddisconnected_callback(NULL, false, NULL);
+   rwebpad_live = 0;
+   memset(rwebpad_slots, 0, sizeof(rwebpad_slots));
+}
 
 input_device_driver_t rwebpad_joypad = {
    rwebpad_joypad_init,
