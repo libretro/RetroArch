@@ -729,10 +729,9 @@ static void test_copy_size_hints(void)
       shim_iface.size = copy_size_hint == -2 ? NULL : copy_size;
       filestream_vfs_init(&info);
       CHECK(!filestream_copy(FIXTURE, copy), "copy reads beyond the size hint");
-      if (copy_size_hint >= 0)
-         CHECK(first_request == (copy_size_hint <= 1024
-                  ? 1024 : (uint64_t)copy_size_hint),
-               "initial read uses the stack window or reported size");
+      CHECK(first_request == (copy_size_hint <= 1024
+               ? 1024 : (uint64_t)copy_size_hint),
+            "initial read uses the stack window or reported size");
       CHECK(largest_request > 4096, "underreported size returns to bulk reads");
       shim_iface.size = retro_vfs_file_size_impl;
       filestream_vfs_init(&info);
