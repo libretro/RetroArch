@@ -3283,34 +3283,27 @@ static int action_ok_file_load(const char *path,
    if (setting && setting->type == ST_PATH)
       return action_ok_set_path(path, label, type, idx, entry_idx);
 
-   if (menu_path && *menu_path)
-      strlcpy(menu_path_new, menu_path, sizeof(menu_path_new));
-
-   if (menu_label && *menu_label)
-   {
-      if (
-               string_is_equal(menu_label,
+   if (menu_label && (string_is_equal(menu_label,
                MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE_STR)
-            || string_is_equal(menu_label,
-               MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR)
-         )
-      {
-         if (!menu)
-            return -1;
-         fill_pathname_join_special(menu_path_new,
-               menu->scratch2_buf, menu->scratch_buf,
-               sizeof(menu_path_new));
-      }
+            || string_is_equal(menu_label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR)))
+   {
+      if (!menu)
+         return -1;
+      fill_pathname_join_special(menu_path_new,
+            menu->scratch2_buf, menu->scratch_buf, sizeof(menu_path_new));
+      menu_path = menu_path_new;
    }
+   else if (!menu_path)
+      menu_path = "";
 
    switch (type)
    {
       case FILE_TYPE_IN_CARCHIVE:
-         fill_pathname_join_delim(full_path_new, menu_path_new, path,
-               '#',sizeof(full_path_new));
+         fill_pathname_join_delim(full_path_new, menu_path, path,
+               '#', sizeof(full_path_new));
          break;
       default:
-         fill_pathname_join_special(full_path_new, menu_path_new, path,
+         fill_pathname_join_special(full_path_new, menu_path, path,
                sizeof(full_path_new));
          break;
    }
