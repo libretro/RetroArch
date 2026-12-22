@@ -21420,10 +21420,14 @@ void menu_bind_key_draw(gfx_display_t *display, void *userdata, unsigned dims,
    unsigned id = binding & 0xff;
    unsigned mouse = (binding >> 8) & 0xff;
    unsigned axis = binding >> 16;
+   bool own_blend;
    if (!binding || !display || !display->dispctx || height <= 0)
       return;
    batch.count = batch.vertices = 0;
-   gfx_display_blend_begin(display->dispctx, userdata);
+   /* XMB keeps blending active across the entire list. */
+   own_blend = !disp_get_ptr()->blend_on;
+   if (own_blend)
+      gfx_display_blend_begin(display->dispctx, userdata);
    if (axis)
    {
       menu_bind_append(&batch, display, userdata, dims, axis, x, center_y, height, color);
@@ -21442,7 +21446,8 @@ void menu_bind_key_draw(gfx_display_t *display, void *userdata, unsigned dims,
       menu_bind_append(&batch, display, userdata, dims, id, x, center_y, height, color);
    }
    menu_button_batch_flush(&batch, display, userdata, dims);
-   gfx_display_blend_end(display->dispctx, userdata);
+   if (own_blend)
+      gfx_display_blend_end(display->dispctx, userdata);
 }
 
 bool menu_button_draw(menu_button_batch_t *batch,

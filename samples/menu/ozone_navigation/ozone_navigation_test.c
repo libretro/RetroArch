@@ -632,6 +632,13 @@ static void check_playlist_category_icons(ozone_handle_t *ozone)
 static unsigned glyph_draws, glyph_count;
 static gfx_display_mesh_vertex_t glyph_vertices[256 * MENU_BUTTON_STROKE_VERTICES + 1];
 
+static unsigned glyph_blend_changes;
+
+static void check_glyph_blend(void *data)
+{
+   glyph_blend_changes++;
+}
+
 static bool check_glyph_mesh(void *data, unsigned dims,
       const struct gfx_display_mesh *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
@@ -833,10 +840,24 @@ static void check_face_glyphs(ozone_handle_t *ozone)
          uint64_t rows[10];
          CHECK(menu_bind_key_pixels(MENU_SYMBOL_INSTALLED, rows) == 10
                && (rows[6] & 0x20), "installed check fits the software value column");
+         /* XMB draws the whole list in one blend group. */
+         ctx.blend_begin = ctx.blend_end = check_glyph_blend;
+         gfx_display_blend_begin(&ctx, NULL);
+         glyph_blend_changes = 0;
          menu_bind_key_draw(&display, NULL, dims, MENU_SYMBOL_INSTALLED,
                20, 40, 30, 0x11ffffcc);
          draws++;
          CHECK(glyph_draws == draws, "installed check and ring share one draw");
+         CHECK(!glyph_blend_changes && disp_get_ptr()->blend_on,
+               "installed badge preserves blending for subsequent core icons");
+         gfx_display_blend_end(&ctx, NULL);
+         glyph_blend_changes = 0;
+         menu_bind_key_draw(&display, NULL, dims, MENU_SYMBOL_INSTALLED,
+               20, 40, 30, 0x11ffffcc);
+         draws++;
+         CHECK(glyph_blend_changes == 2 && !disp_get_ptr()->blend_on,
+               "standalone badge opens and closes its own blend group");
+         ctx.blend_begin = ctx.blend_end = NULL;
       }
       for (i = MENU_SYMBOL_AXIS_L_RIGHT; i <= MENU_SYMBOL_AXIS_GENERIC; i++)
       {
