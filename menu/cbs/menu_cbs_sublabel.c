@@ -23,7 +23,6 @@
 #include <string.h>
 #include <string/stdstring.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
 
 #include "../menu_driver.h"
 #include "../menu_cbs.h"
