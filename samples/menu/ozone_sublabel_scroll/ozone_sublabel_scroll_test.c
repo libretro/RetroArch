@@ -562,6 +562,13 @@ int main(int argc, char *argv[])
             ozone_populate_entries(ozone, "", "", 0);
             CHECK(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR,
                   "clearing a search enters a list that is still empty", 0, 0);
+            ozone->flags &= ~(OZONE_FLAG_IS_PLAYLIST | OZONE_FLAG_NEED_COMPUTE);
+            ozone->selection = 0;
+            menu_st->selection_ptr = 0;
+            menu_st->flags |= MENU_ST_FLAG_PREVENT_POPULATE;
+            ozone_populate_entries(ozone, "", "", 0);
+            CHECK(ozone->flags & OZONE_FLAG_NEED_COMPUTE,
+                  "staged replacement leaves rows unmeasured", 0, 0);
             entries()->list[0].type = saved_type;
             ozone->show_sidebar = saved_sidebar;
             ozone->flags = saved_flags | OZONE_FLAG_NEED_COMPUTE;
