@@ -48,6 +48,8 @@ RETRO_BEGIN_DECLS
 /* The named transfer function and primaries the parametric path needs */
 #define WL_COLOR_TF_EXT_LINEAR       (1u << 10)
 #define WL_COLOR_PRIMARIES_SRGB      (1u << 11)
+#define WL_COLOR_EXTENDED_TARGET     (1u << 12)
+#define WL_COLOR_MASTERING           (1u << 13)
 
 struct wp_color_manager_v1;
 struct wp_color_management_surface_v1;

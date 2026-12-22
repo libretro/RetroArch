@@ -344,10 +344,10 @@ static void *gfx_ctx_wl_init(void *data)
                && wl_color_parametric_supported(&wl->color))
          {
             /* With frame metadata disabled, describe the fixed scRGB
-             * scale: 1.0 is 80 nits and 125.0 is 10000 nits. */
+             * scale with reference white at 80 nits. */
             tagged = wl_color_attach_luminances(&wl->color, wl->surface,
                   send_luminances ? video_driver_hdr_main()->paper_white_nits : 80.0f,
-                  send_luminances ? video_driver_get_hdr_max_nits() : 10000.0f);
+                  send_luminances ? video_driver_get_hdr_max_nits() : 0.0f);
          }
          if (!tagged && named_scrgb)
             tagged = wl_color_attach_scrgb(&wl->color, wl->surface);

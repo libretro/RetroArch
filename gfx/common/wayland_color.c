@@ -40,6 +40,10 @@ static void wl_color_supported_feature(void *data,
       color->flags |= WL_COLOR_FEATURE_PARAMETRIC;
    else if (feature == WP_COLOR_MANAGER_V1_FEATURE_SET_LUMINANCES)
       color->flags |= WL_COLOR_FEATURE_LUMINANCES;
+   else if (feature == WP_COLOR_MANAGER_V1_FEATURE_EXTENDED_TARGET_VOLUME)
+      color->flags |= WL_COLOR_EXTENDED_TARGET;
+   else if (feature == WP_COLOR_MANAGER_V1_FEATURE_SET_MASTERING_DISPLAY_PRIMARIES)
+      color->flags |= WL_COLOR_MASTERING;
 }
 
 static void wl_color_supported_tf_named(void *data,
@@ -282,12 +286,12 @@ bool wl_color_attach_luminances(wl_color_t *color,
    if (     !surface || color->surface
          || !wl_color_parametric_supported(color))
       return false;
-   if (paper_white_nits <= 0.0f || peak_nits <= 0.0f)
+   if (paper_white_nits <= 0.0f || peak_nits < 0.0f)
       return false;
    reference = (uint32_t)(paper_white_nits + 0.5f);
    peak      = (uint32_t)(peak_nits + 0.5f);
    /* The reference white is inside the range the frame can reach */
-   if (peak < reference)
+   if (peak && peak < reference)
       peak = reference;
 
    if (!(color->surface = wp_color_manager_v1_get_surface(color->manager,
@@ -297,17 +301,20 @@ bool wl_color_attach_luminances(wl_color_t *color,
                color->manager)))
       return false;
 
-   /* The same frame Windows-scRGB describes - extended-linear sRGB at
-    * BT.709 primaries, 1.0 being the reference white - said with the
-    * luminances it actually carries, so the compositor maps it to the
-    * display from what is in it rather than from an assumption. */
    wp_image_description_creator_params_v1_set_tf_named(params,
          WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_EXT_LINEAR);
    wp_image_description_creator_params_v1_set_primaries_named(params,
          WP_COLOR_MANAGER_V1_PRIMARIES_SRGB);
-   /* min: the darkest the frame asks for; 0.0001 cd/m² units */
+   /* The shader encodes 80 nits as 1.0. For an extended-linear TF
+    * max_lum is the luminance at 1.0, even when pixels exceed 1.0. */
+   if (reference > 80 && !(color->flags & WL_COLOR_EXTENDED_TARGET))
+      reference = 80;
    wp_image_description_creator_params_v1_set_luminances(params,
-         50, peak, reference);
+         0, 80, reference);
+   if (peak && (color->flags & WL_COLOR_MASTERING)
+         && (peak <= 80 || (color->flags & WL_COLOR_EXTENDED_TARGET)))
+      wp_image_description_creator_params_v1_set_mastering_luminance(params,
+            0, peak);
    if (!(color->scrgb = wp_image_description_creator_params_v1_create(
                params)))
       return false;
