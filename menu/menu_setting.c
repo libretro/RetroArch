@@ -3570,8 +3570,8 @@ static void setting_action_ok_menu_changed_setting_color_cb(
    if (line && *line)
    {
       struct menu_state *menu_st = menu_state_get_ptr();
-      const char *label          = menu_st->input_dialog_kb_label_setting;
-      rarch_setting_t *setting   = menu_setting_find(label);
+      rarch_setting_t *setting = menu_setting_find_enum(
+            (enum msg_hash_enums)menu_st->input_dialog_kb_idx);
 
       if (setting)
       {
@@ -3613,7 +3613,7 @@ static int setting_action_ok_menu_changed_setting_color(
    line.label         = setting->short_description;
    line.label_setting = setting->name;
    line.type          = 0;
-   line.idx           = 0;
+   line.idx           = setting->enum_idx;
    line.text_type     = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
    line.cb            = setting_action_ok_menu_changed_setting_color_cb;
 
@@ -3630,8 +3630,8 @@ static void setting_action_ok_color_rgb_cb(void *userdata, const char *line)
    if (line && *line)
    {
       struct menu_state *menu_st  = menu_state_get_ptr();
-      const char *label           = menu_st->input_dialog_kb_label_setting;
-      rarch_setting_t *setting    = menu_setting_find(label);
+      rarch_setting_t *setting = menu_setting_find_enum(
+            (enum msg_hash_enums)menu_st->input_dialog_kb_idx);
 
       if (setting)
       {
@@ -3662,7 +3662,7 @@ static int setting_action_ok_color_rgb(rarch_setting_t *setting, size_t idx,
    line.label         = setting->short_description;
    line.label_setting = setting->name;
    line.type          = 0;
-   line.idx           = 0;
+   line.idx           = setting->enum_idx;
    line.text_type     = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
    line.cb            = setting_action_ok_color_rgb_cb;
 
