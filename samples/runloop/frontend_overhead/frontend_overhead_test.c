@@ -990,21 +990,18 @@ static void lane_plays_as_reconnect(void)
    if (!task_queue_is_threaded())
    {
       runloop_state_t *runloop_st = runloop_state_get_ptr();
-      msg_queue_t *queue          = &runloop_st->msg_queue;
-      bool started                = !queue->size
-            && msg_queue_initialize(queue, 8);
-      msg_queue_clear(queue);
+      struct runloop_notices *queue          = &runloop_st->notices;
+      bool started                = !queue->slots
+            && runloop_notices_init(queue);
+      queue->count = 0;
       input_autoconfigure_reconnect(1);
       input_autoconfigure_connect("Twin pad", NULL, NULL, "test", 1, 0x2222, 0x0001);
       for (i = 0; i < 30; i++)
          task_queue_check();
-      CHECK(msg_queue_size(queue) == 1,
+      CHECK(queue->count == 1,
             "plays as: a profile update the driver's report superseded did not show one toast");
       if (started)
-      {
-         msg_queue_deinitialize(queue);
-         runloop_st->msg_queue_size = 0;
-      }
+         runloop_notices_deinit(queue);
    }
 
    /* a restart, a profile update queued before the driver's report */
@@ -1055,10 +1052,10 @@ static void lane_superseded_connect_toast(void)
    if (!task_queue_is_threaded())
    {
       runloop_state_t *runloop_st = runloop_state_get_ptr();
-      msg_queue_t *queue          = &runloop_st->msg_queue;
-      bool started                = !queue->size
-            && msg_queue_initialize(queue, 8);
-      msg_queue_entry_t entry;
+      struct runloop_notices *queue          = &runloop_st->notices;
+      bool started                = !queue->slots
+            && runloop_notices_init(queue);
+      const struct runloop_notice *entry;
       char want[128];
       unsigned i;
       unsigned seen               = 0;
@@ -1066,7 +1063,7 @@ static void lane_superseded_connect_toast(void)
       input_autoconfigure_disconnect(7, "Harness pad");
       for (i = 0; i < 30; i++)
          task_queue_check();
-      msg_queue_clear(queue);
+      queue->count = 0;
       input_autoconfigure_connect("Harness pad", NULL, NULL,
             "test", 7, 0x045e, 0x028e);
       input_autoconfigure_disconnect(7, "Harness pad");
@@ -1075,16 +1072,13 @@ static void lane_superseded_connect_toast(void)
       snprintf(want, sizeof(want),
             msg_hash_to_str(MSG_DEVICE_CONFIGURED_IN_PORT_NR),
             "Harness pad", 8);
-      while (msg_queue_extract(queue, &entry))
-         if (strstr(entry.msg, want))
+      while ((entry = runloop_notice_take(queue, true)))
+         if (strstr(entry->msg, want))
             seen++;
       CHECK(seen == 1,
             "autoconfig: a connect a disconnect superseded did not show its \"configured\" toast");
       if (started)
-      {
-         msg_queue_deinitialize(queue);
-         runloop_st->msg_queue_size = 0;
-      }
+         runloop_notices_deinit(queue);
    }
 
    /* back to the pads the other lanes expect */
@@ -9826,9 +9820,9 @@ static void lane_single_cheevos_hardcore(void)
    settings_t *settings                = config_get_ptr();
    runloop_state_t *runloop_st         = runloop_state_get_ptr();
    rcheevos_locals_t *locals           = get_rcheevos_locals();
-   msg_queue_t *queue                  = &runloop_st->msg_queue;
-   bool queue_started                  = !queue->size
-         && msg_queue_initialize(queue, 8);
+   struct runloop_notices *queue                  = &runloop_st->notices;
+   bool queue_started                  = !queue->slots
+         && runloop_notices_init(queue);
    rc_client_t *saved_client           = locals->client;
    bool saved_allowed                  = locals->hardcore_allowed;
    bool saved_requires_reload          = locals->hardcore_requires_reload;
@@ -9918,11 +9912,10 @@ static void lane_single_cheevos_hardcore(void)
          sizeof(settings->arrays.cheevos_token));
    strlcpy(settings->arrays.cheevos_password, saved_password,
          sizeof(settings->arrays.cheevos_password));
-   msg_queue_clear(queue);
+   queue->count = 0;
    if (queue_started)
    {
-      msg_queue_deinitialize(queue);
-      runloop_st->msg_queue_size = 0;
+      runloop_notices_deinit(queue);
    }
    if (failures == had)
       printf("[pass] single cheevos: validate and reload keep hardcore active\n");
@@ -13248,12 +13241,12 @@ static void lane_session_none(void)
 
 #ifdef HAVE_NETWORKING
 /* Drains the queue: how many of its messages were the netplay refusal. */
-static unsigned lane_session_netplay_toasts(msg_queue_t *queue)
+static unsigned lane_session_netplay_toasts(struct runloop_notices *queue)
 {
    unsigned seen = 0;
-   msg_queue_entry_t entry;
-   while (msg_queue_extract(queue, &entry))
-      if (!strcmp(entry.msg, msg_hash_to_str(MSG_SESSION_NETPLAY)))
+   const struct runloop_notice *entry;
+   while ((entry = runloop_notice_take(queue, true)))
+      if (!strcmp(entry->msg, msg_hash_to_str(MSG_SESSION_NETPLAY)))
          seen++;
    return seen;
 }
@@ -13699,12 +13692,12 @@ static void lane_session_start(void)
    /* each way netplay starts: refused, with the message only when it
     * was asked for, and no request left behind */
    {
-      msg_queue_t *queue = &runloop_st->msg_queue;
-      bool started       = !queue->size && msg_queue_initialize(queue, 8);
+      struct runloop_notices *queue = &runloop_st->notices;
+      bool started       = !queue->slots && runloop_notices_init(queue);
       bool refused;
 
       /* what every content load sends */
-      msg_queue_clear(queue);
+      queue->count = 0;
       refused = !command_event(CMD_EVENT_NETPLAY_INIT, NULL);
       CHECK(refused && !lane_session_netplay_toasts(queue),
             "session start: a load that asked for no netplay showed the"
@@ -13727,12 +13720,9 @@ static void lane_session_start(void)
             && !netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL),
             "session start: hosting began beside a session");
       netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
-      msg_queue_clear(queue);
+      queue->count = 0;
       if (started)
-      {
-         msg_queue_deinitialize(queue);
-         runloop_st->msg_queue_size = 0;
-      }
+         runloop_notices_deinit(queue);
    }
 #else
    CHECK(!command_event(CMD_EVENT_NETPLAY_INIT, NULL),
@@ -14554,32 +14544,32 @@ static void lane_session_link(void)
     * the user's toggle says why */
    {
       settings_t *settings = config_get_ptr();
-      msg_queue_t *queue   = &runloop_state_get_ptr()->msg_queue;
+      struct runloop_notices *queue   = &runloop_state_get_ptr()->notices;
       bool saved_rewind    = settings->bools.rewind_enable;
-      bool queue_started   = !queue->size && msg_queue_initialize(queue, 8);
+      bool queue_started   = !queue->slots && runloop_notices_init(queue);
       const char *linked   = msg_hash_to_str(MSG_SESSION_LINKED);
       unsigned toasts      = 0;
-      msg_queue_entry_t entry;
+      const struct runloop_notice *entry;
 
       settings->bools.rewind_enable = true;
-      msg_queue_clear(queue);
+      queue->count = 0;
       CHECK(!command_event(CMD_EVENT_REWIND_INIT, NULL),
             "session link: rewind initialised while linked");
-      while (msg_queue_extract(queue, &entry))
-         if (!strcmp(entry.msg, linked))
+      while ((entry = runloop_notice_take(queue, true)))
+         if (!strcmp(entry->msg, linked))
             toasts++;
       CHECK(toasts == 0,
             "session link: an internal rewind init raised the linked toast");
       CHECK(!command_event(CMD_EVENT_REWIND_TOGGLE, NULL),
             "session link: rewind toggled on while linked");
-      while (msg_queue_extract(queue, &entry))
-         if (!strcmp(entry.msg, linked))
+      while ((entry = runloop_notice_take(queue, true)))
+         if (!strcmp(entry->msg, linked))
             toasts++;
       CHECK(toasts == 1,
             "session link: the rewind toggle lost the linked toast");
       settings->bools.rewind_enable = saved_rewind;
       if (queue_started)
-         msg_queue_deinitialize(queue);
+         runloop_notices_deinit(queue);
    }
 #endif
    CHECK(*l[0].recv_count == 1 && *l[0].recv_from == 2,
@@ -14717,14 +14707,14 @@ static void lane_session_link(void)
 }
 
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && defined(HAVE_CHEEVOS) && !defined(_WIN32)
-static unsigned lane_cheevos_count_toast(msg_queue_t *queue,
+static unsigned lane_cheevos_count_toast(struct runloop_notices *queue,
       const char *needle)
 {
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
    unsigned count = 0;
 
-   while (msg_queue_extract(queue, &entry))
-      if (!strcmp(entry.msg, needle))
+   while ((entry = runloop_notice_take(queue, true)))
+      if (!strcmp(entry->msg, needle))
          count++;
    return count;
 }
@@ -14738,9 +14728,9 @@ static void lane_session_cheevos(void)
    settings_t *settings                = config_get_ptr();
    runloop_state_t *runloop_st         = runloop_state_get_ptr();
    rcheevos_locals_t *locals           = get_rcheevos_locals();
-   msg_queue_t *queue                  = &runloop_st->msg_queue;
-   bool queue_started                  = !queue->size
-         && msg_queue_initialize(queue, 8);
+   struct runloop_notices *queue                  = &runloop_st->notices;
+   bool queue_started                  = !queue->slots
+         && runloop_notices_init(queue);
    rc_client_t *saved_client           = locals->client;
    bool saved_allowed                  = locals->hardcore_allowed;
    bool saved_requires_reload          = locals->hardcore_requires_reload;
@@ -14775,7 +14765,7 @@ static void lane_session_cheevos(void)
    locals->core_supports                        = true;
    rc_client_set_hardcore_enabled(locals->client, 1);
 
-   msg_queue_clear(queue);
+   queue->count = 0;
    rcheevos_validate_config_settings();
    CHECK(!rcheevos_hardcore_active(),
          "session cheevos: validate did not pause hardcore");
@@ -14797,7 +14787,7 @@ static void lane_session_cheevos(void)
    CHECK(core_session_linked(), "session cheevos rewind: session not linked");
    settings->bools.rewind_enable = true;
    rc_client_set_hardcore_enabled(locals->client, 1);
-   msg_queue_clear(queue);
+   queue->count = 0;
    rcheevos_pause_hardcore();
    CHECK(!rcheevos_hardcore_active(),
          "session cheevos rewind: pause did not disable hardcore");
@@ -14808,7 +14798,7 @@ static void lane_session_cheevos(void)
 
 #ifdef HAVE_THREADS
    /* Worker-queued CMD_EVENT_REWIND_INIT drained after link */
-   msg_queue_clear(queue);
+   queue->count = 0;
    retro_atomic_store_release_int(&locals->queued_command,
          CMD_EVENT_REWIND_INIT);
    rcheevos_test();
@@ -14832,7 +14822,7 @@ static void lane_session_cheevos(void)
          runloop_st->rewind_st.state = stub_rewind_state;
       }
 #endif
-      msg_queue_clear(queue);
+      queue->count = 0;
       retro_atomic_store_release_int(&locals->queued_command,
             CMD_CHEEVOS_FINALIZE_LOAD);
       rcheevos_test();
@@ -14923,11 +14913,10 @@ static void lane_session_cheevos(void)
    settings->bools.cheevos_enable               = saved_cheevos_enable;
    settings->bools.cheevos_hardcore_mode_enable = saved_hardcore_enable;
    settings->bools.rewind_enable                = saved_rewind_enable;
-   msg_queue_clear(queue);
+   queue->count = 0;
    if (queue_started)
    {
-      msg_queue_deinitialize(queue);
-      runloop_st->msg_queue_size = 0;
+      runloop_notices_deinit(queue);
    }
    if (failures == had)
       printf("[pass] session cheevos: hardcore paused in softcore mode,"
@@ -15731,14 +15720,14 @@ static void lane_session_fail(unsigned shown)
    printf("[skip] session fail: no sessions in this build\n");
 #else
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   msg_queue_t *queue          = &runloop_st->msg_queue;
-   bool started                = !queue->size
-         && msg_queue_initialize(queue, 8);
+   struct runloop_notices *queue          = &runloop_st->notices;
+   bool started                = !queue->slots
+         && runloop_notices_init(queue);
    unsigned had                = failures;
    unsigned seen               = 0;
    unsigned i;
    char want[128];
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
 #ifdef HAVE_THREADS
    bool autosave_on            = (runloop_st->flags & RUNLOOP_FLAG_AUTOSAVE)
          != 0;
@@ -15751,7 +15740,7 @@ static void lane_session_fail(unsigned shown)
    lane_session_entry_fmts(runloop_st->lib_handle, &unload0, NULL);
 #endif
 
-   msg_queue_clear(queue);
+   queue->count = 0;
    for (i = 0; i < 600 && core_session_pending(); i++)
    {
 #ifdef HARNESS_INSTANCE_LANE
@@ -15782,8 +15771,8 @@ static void lane_session_fail(unsigned shown)
 #endif
    snprintf(want, sizeof(want),
          msg_hash_to_str(MSG_SESSION_CONSOLE_FAILED), shown);
-   while (msg_queue_extract(queue, &entry))
-      if (!strcmp(entry.msg, want))
+   while ((entry = runloop_notice_take(queue, true)))
+      if (!strcmp(entry->msg, want))
          seen++;
    CHECK(seen == 1, "session fail: the failed console was not shown once");
    CHECK(   lane_session_record_zero(&runloop_st->consoles[1])
@@ -15799,11 +15788,10 @@ static void lane_session_fail(unsigned shown)
 #else
    printf("[skip] session fail: the order part needs DEBUG\n");
 #endif
-   msg_queue_clear(queue);
+   queue->count = 0;
    if (started)
    {
-      msg_queue_deinitialize(queue);
-      runloop_st->msg_queue_size = 0;
+      runloop_notices_deinit(queue);
    }
 #ifdef HAVE_THREADS
    /* a close inside core_run's autosave lock left it held */
@@ -16020,16 +16008,16 @@ static void lane_session_gpu(void)
    printf("[skip] session gpu: no sessions in this build\n");
 #else
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   msg_queue_t *queue          = &runloop_st->msg_queue;
+   struct runloop_notices *queue          = &runloop_st->notices;
    unsigned had                = failures;
    unsigned seen               = 0;
    char want[256];
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
 
    snprintf(want, sizeof(want), msg_hash_to_str(MSG_SESSION_HW_RENDER),
          "frontend_overhead_harness");
-   while (msg_queue_extract(queue, &entry))
-      if (!strcmp(entry.msg, want))
+   while ((entry = runloop_notice_take(queue, true)))
+      if (!strcmp(entry->msg, want))
          seen++;
    CHECK(seen == 1,
          "session gpu: the refusal naming the core was not shown once");
@@ -16054,9 +16042,9 @@ static void lane_session_guard(void)
    printf("[skip] session guard: no sessions in this build\n");
 #else
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   msg_queue_t *queue          = &runloop_st->msg_queue;
-   bool started                = !queue->size
-         && msg_queue_initialize(queue, 8);
+   struct runloop_notices *queue          = &runloop_st->notices;
+   bool started                = !queue->slots
+         && runloop_notices_init(queue);
    unsigned had                = failures;
    unsigned seen               = 0;
    const unsigned *recv0;
@@ -16064,7 +16052,7 @@ static void lane_session_guard(void)
    unsigned before;
    unsigned i;
    char want[256];
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
 #ifdef HAVE_THREADS
    int *thread_send_to1;
 #else
@@ -16087,7 +16075,7 @@ static void lane_session_guard(void)
       return;
    }
    before = *recv0;
-   msg_queue_clear(queue);
+   queue->count = 0;
 
 #ifdef HAVE_THREADS
    /* console 1 is inside its run: only the thread test drops it */
@@ -16114,16 +16102,15 @@ static void lane_session_guard(void)
    CHECK(i <= 2, "session guard: the close waited past the next iteration");
    snprintf(want, sizeof(want), msg_hash_to_str(MSG_SESSION_LINK_THREAD),
          "frontend_overhead_harness");
-   while (msg_queue_extract(queue, &entry))
-      if (!strcmp(entry.msg, want))
+   while ((entry = runloop_notice_take(queue, true)))
+      if (!strcmp(entry->msg, want))
          seen++;
    CHECK(seen == 1,
          "session guard: the message naming the core was not shown once");
-   msg_queue_clear(queue);
+   queue->count = 0;
    if (started)
    {
-      msg_queue_deinitialize(queue);
-      runloop_st->msg_queue_size = 0;
+      runloop_notices_deinit(queue);
    }
    if (failures == had)
       printf("[pass] session guard: a send outside console 1's own call"
@@ -16537,9 +16524,9 @@ static void lane_session_npwait_guard(void)
    printf("[skip] session npwait guard: no cothread link in this build\n");
 #else
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   msg_queue_t *queue          = &runloop_st->msg_queue;
-   bool started                = !queue->size
-         && msg_queue_initialize(queue, 8);
+   struct runloop_notices *queue          = &runloop_st->notices;
+   bool started                = !queue->slots
+         && runloop_notices_init(queue);
    struct lane_link l[2];
    const int *in_run[2];
    unsigned had                = failures;
@@ -16551,7 +16538,7 @@ static void lane_session_npwait_guard(void)
    unsigned i                  = 0;
    unsigned k;
    char want[256];
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
 #ifdef HAVE_THREADS
    int *thread_send_to0;
 #else
@@ -16602,7 +16589,7 @@ static void lane_session_npwait_guard(void)
    before      = *l[1].recv_count;
    prev_to1    = *l[1].wait_timed_out;
    prev_polls1 = *l[1].wait_polls;
-   msg_queue_clear(queue);
+   queue->count = 0;
 
 #ifdef HAVE_THREADS
    /* console 0 is inside its cothread run: the worker thread's send
@@ -16645,18 +16632,17 @@ static void lane_session_npwait_guard(void)
 
    snprintf(want, sizeof(want), msg_hash_to_str(MSG_SESSION_LINK_THREAD),
          "frontend_overhead_harness");
-   while (msg_queue_extract(queue, &entry))
-      if (!strcmp(entry.msg, want))
+   while ((entry = runloop_notice_take(queue, true)))
+      if (!strcmp(entry->msg, want))
          seen++;
    CHECK(seen == 1,
          "session npwait guard: the message naming the core was not shown once");
 
 done:
-   msg_queue_clear(queue);
+   queue->count = 0;
    if (started)
    {
-      msg_queue_deinitialize(queue);
-      runloop_st->msg_queue_size = 0;
+      runloop_notices_deinit(queue);
    }
 #ifdef HARNESS_LEAK_CHECK
    if (core_session_pending() == 0)
@@ -16768,12 +16754,12 @@ static bool lane_link_clean(void)
 static void lane_link_queued(const char *const *want, unsigned n,
       unsigned *seen)
 {
-   msg_queue_t *queue = &runloop_state_get_ptr()->msg_queue;
-   msg_queue_entry_t entry;
+   struct runloop_notices *queue = &runloop_state_get_ptr()->notices;
+   const struct runloop_notice *entry;
    unsigned i;
-   while (msg_queue_extract(queue, &entry))
+   while ((entry = runloop_notice_take(queue, true)))
       for (i = 0; i < n; i++)
-         if (!strcmp(entry.msg, want[i]))
+         if (!strcmp(entry->msg, want[i]))
             seen[i]++;
 }
 

@@ -13643,14 +13643,6 @@ VIDEO_NOINLINE static void video_driver_frame_statistics(
    }
 }
 
-#if defined(HAVE_GFX_WIDGETS)
-static void video_driver_msg_to_widgets(const char *msg, size_t len,
-      unsigned duration, enum message_queue_category category)
-{
-   gfx_widgets_push_notification(msg, len,
-         roundf((float)duration / 60.0f * 1000.0f), category);
-}
-#endif
 
 /* Write decimal digits directly into the status line. If a long
  * translated label leaves little space, retain the leading digits. */
@@ -14431,7 +14423,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
 
    if (runloop_st->msg_queue_delay > 0)
       runloop_st->msg_queue_delay--;
-   else if (runloop_st->msg_queue_size > 0)
+   else if (runloop_st->notices.count)
    {
       /* If widgets are currently enabled, then
        * messages were pushed to the queue before
@@ -14442,8 +14434,9 @@ static bool video_driver_frame_present(const void *data, unsigned width,
 #if defined(HAVE_GFX_WIDGETS)
       if (widgets_active)
       {
-         msg_queue_consume(&runloop_st->msg_queue, video_driver_msg_to_widgets);
-         runloop_st->msg_queue_size = msg_queue_size(&runloop_st->msg_queue);
+         const struct runloop_notice *notice = runloop_notice_take(&runloop_st->notices, true);
+         gfx_widgets_push_notification(notice->msg, notice->len,
+               roundf((float)notice->duration / 60.0f * 1000.0f), notice->category);
       }
       /* ...otherwise, just output message via
        * regular OSD notification text (if enabled) */
@@ -14452,6 +14445,7 @@ static bool video_driver_frame_present(const void *data, unsigned width,
       if (video_info.font_enable)
 #endif
       {
+         const struct runloop_notice *notice = runloop_notice_take(&runloop_st->notices, false);
          /* Hidden and skipped frames still count towards duration. */
          if (render_frame && !video_info.notifications_hidden
 #if HAVE_MENU
@@ -14459,13 +14453,11 @@ static bool video_driver_frame_present(const void *data, unsigned width,
 #endif
             )
          {
-            msg_queue_pull_copy(&runloop_st->msg_queue,
-                  video_driver_msg, sizeof(video_driver_msg));
+            size_t len = MIN(notice->len, sizeof(video_driver_msg) - 1);
+            memcpy(video_driver_msg, notice->msg, len);
+            video_driver_msg[len] = '\0';
             frame_msg = video_driver_msg;
          }
-         else
-            msg_queue_pull_copy(&runloop_st->msg_queue, NULL, 0);
-         runloop_st->msg_queue_size = msg_queue_size(&runloop_st->msg_queue);
       }
    }
 

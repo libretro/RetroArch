@@ -1699,12 +1699,11 @@ static bool osd_queued(enum msg_hash_enums msg)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    const char *want            = msg_hash_to_str(msg);
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
    bool found                  = false;
-   while (msg_queue_extract(&runloop_st->msg_queue, &entry))
-      if (string_is_equal(entry.msg, want))
+   while ((entry = runloop_notice_take(&runloop_st->notices, true)))
+      if (string_is_equal(entry->msg, want))
          found = true;
-   runloop_st->msg_queue_size = 0;
    return found;
 }
 
@@ -1952,9 +1951,9 @@ static const char *trust_row_press(enum menu_action action, bool *changed)
    core_trust_set_t *before    = core_trust_runtime_get();
    core_trust_set_t *after;
    const char *msg;
-   msg_queue_clear(&runloop_st->msg_queue);
+   runloop_st->notices.count = 0;
    act_on(row_type(MENU_SETTING_ACTION_CORE_TRUST), action);
-   msg      = msg_queue_pull(&runloop_st->msg_queue);
+   msg      = runloop_notice_frame(&runloop_st->notices);
    after    = core_trust_runtime_get();
    *changed = after != before;
    core_trust_set_put(after);
@@ -2236,9 +2235,9 @@ static void lane_store_trouble(const char *dir)
          "store trouble: the box doesn't say a newer RetroArch saved the list");
    answer(MENU_ACTION_CANCEL);
    push_core_settings();
-   msg_queue_clear(&runloop_st->msg_queue);
+   runloop_st->notices.count = 0;
    ok_on(row(MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK));
-   msg = msg_queue_pull(&runloop_st->msg_queue);
+   msg = runloop_notice_frame(&runloop_st->notices);
    CHECK(msg && string_is_equal(msg, msg_hash_to_str(MSG_CORE_TRUST_NEWER)),
          "store trouble: Check Core Signatures didn't name the newer one");
    core_trust_runtime_deinit();
@@ -2336,21 +2335,21 @@ static void lane_saves_fail(const char *dir)
       memcpy(n.folder, folder, sizeof(folder));
       n.rec.build_time = 5;
       n.raise_newest   = true;
-      msg_queue_clear(&runloop_st->msg_queue);
+      runloop_st->notices.count = 0;
       CHECK(core_trust_runtime_apply(&n),
             "fixture: can't raise the newest build");
       task_queue_wait(NULL, NULL);
       CHECK(   !core_trust_runtime_can_save()
-            && !msg_queue_pull(&runloop_st->msg_queue),
+            && !runloop_notice_frame(&runloop_st->notices),
             "fixture: the save didn't fail quietly");
       push_core_page(core);
       msg = trust_row_press(MENU_ACTION_OK, &changed);
       CHECK(msg && string_is_equal(msg,
                msg_hash_to_str(MSG_CORE_TRUST_FORGOTTEN_CANT_SAVE)),
             "saves fail: Untrust didn't say it lasts for this session");
-      msg_queue_clear(&runloop_st->msg_queue);
+      runloop_st->notices.count = 0;
       task_queue_wait(NULL, NULL);
-      CHECK(!msg_queue_pull(&runloop_st->msg_queue),
+      CHECK(!runloop_notice_frame(&runloop_st->notices),
             "saves fail: Untrust's own failed save said more");
       saves_fail(false);
    }

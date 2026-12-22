@@ -7418,7 +7418,7 @@ static bool queued_message(const char *want)
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    bool found                  = false;
    const char *m;
-   while ((m = msg_queue_pull(&runloop_st->msg_queue)))
+   while ((m = runloop_notice_frame(&runloop_st->notices)))
       if (strstr(m, want))
          found = true;
    return found;

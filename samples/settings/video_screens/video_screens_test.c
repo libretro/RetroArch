@@ -1327,7 +1327,7 @@ static void test_xr_edit_rows(void)
    menu_action("video_screen_xr_edit", MENU_ACTION_OK);
    CHECK(!video_state_get_ptr()->headset_editing);
    {
-      const char *msg = msg_queue_pull(&runloop_state_get_ptr()->msg_queue);
+      const char *msg = runloop_notice_frame(&runloop_state_get_ptr()->notices);
       CHECK(msg && !strcmp(msg,
                msg_hash_to_str(MSG_OPENXR_EDIT_UNAVAILABLE)));
    }
@@ -16983,10 +16983,10 @@ static int screens_own_gen(const video_views_map_t *map, unsigned s)
 /* Takes the next queued notification: @expected, or with NULL none */
 static bool screens_test_msg(const char *expected)
 {
-   static msg_queue_entry_t entry;
-   if (!msg_queue_extract(&runloop_state_get_ptr()->msg_queue, &entry))
+   const struct runloop_notice *entry;
+   if (!(entry = runloop_notice_take(&runloop_state_get_ptr()->notices, true)))
       return !expected;
-   return expected && string_is_equal(entry.msg, expected);
+   return expected && string_is_equal(entry->msg, expected);
 }
 
 /* Each frame's None screens, and every screen's resolved Filter */

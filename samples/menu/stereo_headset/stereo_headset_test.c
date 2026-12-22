@@ -2111,9 +2111,9 @@ static void lane_port_controls_add_full(void)
    open_port_controllers(1);
    add = row(MENU_ENUM_LABEL_INPUT_PLAYS_AS_ADD_STR);
    press_ok(add);
-   msg_queue_clear(&runloop_st->msg_queue);
+   runloop_st->notices.count = 0;
    press_ok(0);
-   msg = msg_queue_pull(&runloop_st->msg_queue);
+   msg = runloop_notice_frame(&runloop_st->notices);
    CHECK(input_config_plays_as_player(2) == 0
          && msg && string_is_equal(msg,
                msg_hash_to_str(MSG_INPUT_PLAYS_AS_FULL)),

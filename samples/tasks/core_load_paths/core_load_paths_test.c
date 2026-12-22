@@ -139,12 +139,11 @@ static bool answer(enum core_warning_choice choice)
 static bool error_queued(void)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
    bool found = false;
-   while (msg_queue_extract(&runloop_st->msg_queue, &entry))
-      if (entry.category == MESSAGE_QUEUE_CATEGORY_ERROR)
+   while ((entry = runloop_notice_take(&runloop_st->notices, true)))
+      if (entry->category == MESSAGE_QUEUE_CATEGORY_ERROR)
          found = true;
-   runloop_st->msg_queue_size = 0;
    return found;
 }
 
@@ -153,12 +152,11 @@ static bool open_failed_queued(void)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    const char *msg = msg_hash_to_str(MSG_FAILED_TO_OPEN_LIBRETRO_CORE);
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
    bool found      = false;
-   while (msg_queue_extract(&runloop_st->msg_queue, &entry))
-      if (string_is_equal(entry.msg, msg))
+   while ((entry = runloop_notice_take(&runloop_st->notices, true)))
+      if (string_is_equal(entry->msg, msg))
          found = true;
-   runloop_st->msg_queue_size = 0;
    return found;
 }
 
@@ -170,16 +168,15 @@ static bool no_menu_refusal_queued(bool *open_failed)
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    const char *refused = msg_hash_to_str(MSG_CORE_LOAD_REFUSED_NO_MENU);
    const char *failed  = msg_hash_to_str(MSG_FAILED_TO_OPEN_LIBRETRO_CORE);
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
    bool found          = false;
-   while (msg_queue_extract(&runloop_st->msg_queue, &entry))
+   while ((entry = runloop_notice_take(&runloop_st->notices, true)))
    {
-      if (string_is_equal(entry.msg, refused))
+      if (string_is_equal(entry->msg, refused))
          found = true;
-      else if (string_is_equal(entry.msg, failed))
+      else if (string_is_equal(entry->msg, failed))
          *open_failed = true;
    }
-   runloop_st->msg_queue_size = 0;
    return found;
 }
 #endif
@@ -189,7 +186,7 @@ static bool no_menu_refusal_queued(bool *open_failed)
 static bool refusal_queued(const char *core, bool seed, bool *error)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
    char want[NAME_MAX_LENGTH + 128];
    bool found = false;
    if (seed)
@@ -199,16 +196,15 @@ static bool refusal_queued(const char *core, bool seed, bool *error)
       snprintf(want, sizeof(want),
             msg_hash_to_str(MSG_CORE_LOAD_REFUSED_LOAD_CORE),
             path_basename_nocompression(core));
-   while (msg_queue_extract(&runloop_st->msg_queue, &entry))
+   while ((entry = runloop_notice_take(&runloop_st->notices, true)))
    {
-      if (string_is_equal(entry.msg, want))
+      if (string_is_equal(entry->msg, want))
          found = true;
-      else if (entry.category == MESSAGE_QUEUE_CATEGORY_ERROR
-            || string_is_equal(entry.msg,
+      else if (entry->category == MESSAGE_QUEUE_CATEGORY_ERROR
+            || string_is_equal(entry->msg,
                msg_hash_to_str(MSG_FAILED_TO_OPEN_LIBRETRO_CORE)))
          *error = true;
    }
-   runloop_st->msg_queue_size = 0;
    return found;
 }
 
@@ -1267,13 +1263,12 @@ static bool fw_told(void)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    const char *missing         = msg_hash_to_str(MSG_CORE_FIRMWARE_MISSING);
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
    bool found                  = false;
-   while (msg_queue_extract(&runloop_st->msg_queue, &entry))
-      if (     string_starts_with(entry.msg, missing)
-            && strstr(entry.msg, "harness/fw.bin"))
+   while ((entry = runloop_notice_take(&runloop_st->notices, true)))
+      if (     string_starts_with(entry->msg, missing)
+            && strstr(entry->msg, "harness/fw.bin"))
          found = true;
-   runloop_st->msg_queue_size = 0;
    return found;
 }
 
@@ -1929,15 +1924,14 @@ static bool pad_runs(void) { return core_is(CORE_TYPE_NETRETROPAD); }
 static bool checking_queued(const char *core)
 {
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   msg_queue_entry_t entry;
+   const struct runloop_notice *entry;
    char want[NAME_MAX_LENGTH + 64];
    bool found = false;
    snprintf(want, sizeof(want), "%s%s", msg_hash_to_str(MSG_CHECKING_CORE),
          path_basename_nocompression(core));
-   while (msg_queue_extract(&runloop_st->msg_queue, &entry))
-      if (string_is_equal(entry.msg, want))
+   while ((entry = runloop_notice_take(&runloop_st->notices, true)))
+      if (string_is_equal(entry->msg, want))
          found = true;
-   runloop_st->msg_queue_size = 0;
    return found;
 }
 

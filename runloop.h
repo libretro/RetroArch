@@ -263,6 +263,25 @@ typedef struct runloop_console_save
    char save_root[DIR_MAX_LENGTH];
 } runloop_console_save_t;
 
+/* The legacy OSD shows 255 bytes; promotion to a widget accepts 1023. */
+#define RUNLOOP_NOTICE_CAPACITY 8
+struct runloop_notice
+{
+   char msg[1024];
+   size_t len;
+   unsigned duration;
+   unsigned priority;
+   enum message_queue_category category;
+};
+
+struct runloop_notices
+{
+   struct runloop_notice *slots;
+   /* Active indices form a max-heap. The unused tail holds free indices. */
+   uint8_t order[RUNLOOP_NOTICE_CAPACITY];
+   unsigned count;
+};
+
 struct runloop
 {
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -371,7 +390,7 @@ struct runloop
    struct subsystem_paths *subsystem_fullpaths;
    struct retro_subsystem_info subsystem_data[SUBSYSTEM_MAX_SUBSYSTEMS];
    struct retro_callbacks retro_ctx;                     /* ptr alignment */
-   msg_queue_t msg_queue;                                /* ptr alignment */
+   struct runloop_notices notices;
    /* Messages pushed off the main thread wait here until the main
     * thread's iterate drains them: the push itself renders widgets and
     * reads settings, which are the main thread's. A lock-free stack -
@@ -415,7 +434,6 @@ struct runloop
    dylib_t secondary_lib_handle;                         /* ptr alignment */
 #endif
 #endif
-   size_t msg_queue_size;
    /* The thread runloop_msg_queue_init() ran on: everything else is a
     * worker to the message push. */
    uintptr_t msg_queue_main_id;
@@ -1143,6 +1161,15 @@ void runloop_frame_work_set(unsigned bit, bool on);
 void runloop_msg_queue_drain_deferred(void);
 
 RETRO_BEGIN_DECLS
+
+bool runloop_notices_init(struct runloop_notices *notices);
+void runloop_notices_deinit(struct runloop_notices *notices);
+/* Borrowed until the next push or teardown. A frame consumes one unit
+ * of duration; a widget takes the whole notice in a single call. */
+const struct runloop_notice *runloop_notice_take(struct runloop_notices *notices,
+      bool whole);
+const char *runloop_notice_frame(struct runloop_notices *notices);
+
 
 void runloop_path_fill_names(void);
 

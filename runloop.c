@@ -8542,6 +8542,92 @@ void core_options_flush(void)
          MESSAGE_QUEUE_ICON_DEFAULT, category);
 }
 
+bool runloop_notices_init(struct runloop_notices *notices)
+{
+   unsigned i;
+   if (!notices->slots)
+      notices->slots = (struct runloop_notice*)malloc(
+            RUNLOOP_NOTICE_CAPACITY * sizeof(*notices->slots));
+   notices->count = 0;
+   for (i = 0; i < RUNLOOP_NOTICE_CAPACITY; i++)
+      notices->order[i] = (uint8_t)i;
+   return notices->slots != NULL;
+}
+
+void runloop_notices_deinit(struct runloop_notices *notices)
+{
+   free(notices->slots);
+   notices->slots = NULL;
+   notices->count = 0;
+}
+
+static void runloop_notice_push(struct runloop_notices *notices,
+      const char *msg, unsigned priority, unsigned duration, bool flush,
+      enum message_queue_category category)
+{
+   unsigned pos, parent;
+   uint8_t slot;
+   struct runloop_notice *notice;
+   if (flush)
+      notices->count = 0;
+   if (!notices->slots || notices->count == RUNLOOP_NOTICE_CAPACITY)
+      return;
+   pos = notices->count++;
+   slot = notices->order[pos];
+   notice = &notices->slots[slot];
+   notice->len = strlcpy(notice->msg, msg ? msg : "", sizeof(notice->msg));
+   if (notice->len >= sizeof(notice->msg))
+      notice->len = sizeof(notice->msg) - 1;
+   notice->priority = priority;
+   notice->duration = duration ? duration : 1;
+   notice->category = category;
+   while (pos)
+   {
+      parent = (pos - 1) / 2;
+      if (notices->slots[notices->order[parent]].priority >= priority)
+         break;
+      notices->order[pos] = notices->order[parent];
+      pos = parent;
+   }
+   notices->order[pos] = slot;
+}
+
+const struct runloop_notice *runloop_notice_take(struct runloop_notices *notices,
+      bool whole)
+{
+   unsigned pos = 0, child;
+   uint8_t front, last;
+   if (!notices->count)
+      return NULL;
+   front = notices->order[0];
+   if (!whole && notices->slots[front].duration > 1)
+   {
+      notices->slots[front].duration--;
+      return &notices->slots[front];
+   }
+   last = notices->order[--notices->count];
+   while ((child = 2 * pos + 1) < notices->count)
+   {
+      if (child + 1 < notices->count
+            && notices->slots[notices->order[child + 1]].priority
+             > notices->slots[notices->order[child]].priority)
+         child++;
+      if (notices->slots[last].priority >= notices->slots[notices->order[child]].priority)
+         break;
+      notices->order[pos] = notices->order[child];
+      pos = child;
+   }
+   notices->order[pos] = last;
+   notices->order[notices->count] = front;
+   return &notices->slots[front];
+}
+
+const char *runloop_notice_frame(struct runloop_notices *notices)
+{
+   const struct runloop_notice *notice = runloop_notice_take(notices, false);
+   return notice ? notice->msg : NULL;
+}
+
 void runloop_msg_queue_push(
       const char *msg,
       size_t len,
@@ -8607,15 +8693,7 @@ void runloop_msg_queue_push(
    else
 #endif
    {
-      if (flush)
-         msg_queue_replace(&runloop_st->msg_queue, msg,
-               prio, duration, title, icon, category);
-      else
-         msg_queue_push(&runloop_st->msg_queue, msg,
-               prio, duration, title, icon, category);
-
-      runloop_st->msg_queue_size = msg_queue_size(
-            &runloop_st->msg_queue);
+      runloop_notice_push(&runloop_st->notices, msg, prio, duration, flush, category);
    }
 
    ui_companion_driver_msg_queue_push(
@@ -12020,9 +12098,8 @@ void runloop_msg_queue_deinit(void)
    }
 #endif
 
-   msg_queue_deinitialize(&runloop_st->msg_queue);
+   runloop_notices_deinit(&runloop_st->notices);
 
-   runloop_st->msg_queue_size = 0;
 }
 
 void runloop_msg_queue_drain_deferred(void)
@@ -12081,7 +12158,7 @@ void runloop_msg_queue_init(void)
    runloop_state_t *runloop_st = &runloop_state;
 
    runloop_msg_queue_deinit();
-   msg_queue_initialize(&runloop_st->msg_queue, 8);
+   runloop_notices_init(&runloop_st->notices);
 #ifdef HAVE_THREADS
    mpsc_stack_init(&runloop_st->msg_queue_deferred);
    runloop_st->msg_queue_main_id = sthread_get_current_thread_id();
