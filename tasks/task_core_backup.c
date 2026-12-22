@@ -1270,13 +1270,13 @@ void *task_push_core_backup_install(
 /****************/
 
 #ifdef HAVE_CORE_SIGNATURES
-/* What Install and Trust needs to run the restore again */
+/* What Install and Trust needs to run the restore again. The display
+ * name follows the request; the two paths transfer from the finished task. */
 typedef struct
 {
    struct core_check warned;
    char *backup_path;
    char *dir_libretro;
-   char *core_name;
    enum core_backup_type backup_type;
    bool own_backup;
 } core_restore_request_t;
@@ -1285,7 +1285,6 @@ static void core_restore_request_free(core_restore_request_t *req)
 {
    free(req->backup_path);
    free(req->dir_libretro);
-   free(req->core_name);
    free(req);
 }
 
@@ -1317,28 +1316,28 @@ static void core_restore_warning_cb(enum core_warning_choice choice,
       /* Unflushed: a refusal may have put its reason up already */
       if (!task_push_core_restore(req->backup_path, req->dir_libretro,
                &core_loaded, req->own_backup, &req->warned))
-         core_restore_failed_msg(req->backup_type, req->core_name, false);
+         core_restore_failed_msg(req->backup_type, (const char*)(req + 1), false);
    }
    core_restore_request_free(req);
 }
 
 static void core_restore_warn(core_backup_handle_t *backup_handle)
 {
-   core_restore_request_t *req = (core_restore_request_t*)
-      calloc(1, sizeof(*req));
+   size_t name_size = strlen(backup_handle->core_name) + 1;
+   core_restore_request_t *req = name_size <= SIZE_MAX - sizeof(*req)
+         ? (core_restore_request_t*)malloc(sizeof(*req) + name_size) : NULL;
    if (req)
    {
       req->warned       = backup_handle->check.c;
       req->own_backup   = backup_handle->own_backup;
       req->backup_type  = backup_handle->backup_type;
-      req->backup_path  = strdup(backup_handle->backup_path);
-      req->dir_libretro = strdup(backup_handle->dir_libretro);
-      req->core_name    = strdup(backup_handle->core_name);
-      if (     req->backup_path
-            && req->dir_libretro
-            && req->core_name
-            && core_warning_push(&req->warned, CORE_WARNING_INSTALL,
-                  backup_handle->core_path, core_restore_warning_cb, req))
+      req->backup_path  = backup_handle->backup_path;
+      req->dir_libretro = backup_handle->dir_libretro;
+      backup_handle->backup_path  = NULL;
+      backup_handle->dir_libretro = NULL;
+      memcpy(req + 1, backup_handle->core_name, name_size);
+      if (core_warning_push(&req->warned, CORE_WARNING_INSTALL,
+               backup_handle->core_path, core_restore_warning_cb, req))
          return;
       core_restore_request_free(req);
    }
