@@ -72,10 +72,9 @@ void  *nbio_xfer_ptr(void *n, size_t *len) { (void)n; if (len) *len = 0; return 
 void   nbio_xfer_close(void *n) { (void)n; }
 bool   task_file_load_handler(retro_task_t *task) { (void)task; return true; }
 
-/* Only the classic load test accepts a task. */
+/* Only the request lifetime tests accept tasks. */
 bool stub_load_enabled;
 retro_task_t *stub_load;
-retro_task_t *task_init(void) { return NULL; }
 retro_task_t *task_init_with_state(size_t size)
 {
    retro_task_t *task;
@@ -105,8 +104,7 @@ void task_queue_park(retro_task_t *task, retro_time_t horizon_usec)
    stub_park_horizon = horizon_usec;
 }
 
-/* task_queue.c is not linked - it owns task_init() too - so the two
- * flag helpers the feeder uses come from here, on the task's own word. */
+/* The feeder uses the flags on the task itself. */
 void task_set_flags(retro_task_t *task, uint8_t flags, bool set)
 {
    if (!task)

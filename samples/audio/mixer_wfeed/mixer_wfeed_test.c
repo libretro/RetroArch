@@ -43,15 +43,12 @@ extern retro_time_t stub_park_horizon;
 static int lane_steady_state_parks(void)
 {
    struct audio_mixer_wfeed    w;
-   struct audio_mixer_userdata user;
    retro_task_t                task;
    int                         bad = 0;
    unsigned                    parks;
 
    memset(&w, 0, sizeof(w));
-   memset(&user, 0, sizeof(user));
    memset(&task, 0, sizeof(task));
-   w.user     = &user;
    w.added    = true;
    w.keep_set = true;
    w.dt       = (struct data_transfer*)&w;   /* stands in for a window */
@@ -133,6 +130,38 @@ static void reader_thread(void *unused)
 extern bool stub_load_enabled;
 extern retro_task_t *stub_load;
 
+static void viewer_retain(void *data) { ++*(int*)data; }
+static void viewer_release(void *data) { --*(int*)data; }
+static bool viewer_inactive(void *data) { (void)data; return false; }
+
+static int lane_windowed_request(void)
+{
+   char path[] = "viewer.ogg";
+   int refs = 0, bad;
+   task_audio_mixer_viewer_t viewer;
+   retro_task_t *task;
+   struct audio_mixer_wfeed *w;
+   memset(&viewer, 0, sizeof(viewer));
+   viewer.observer.user = &refs;
+   viewer.observer.retain = viewer_retain;
+   viewer.observer.release = viewer_release;
+   viewer.active = viewer_inactive;
+   stub_load_enabled = true;
+   if (!task_push_audio_mixer_viewer(path, &viewer) || !stub_load)
+      return 1;
+   task = stub_load;
+   stub_load = NULL;
+   w = (struct audio_mixer_wfeed*)task->state;
+   path[0] = 'X';
+   bad = refs != 1 || strcmp(w->path, "viewer.ogg");
+   task->handler(task);
+   bad |= !(task_get_flags(task) & RETRO_TASK_FLG_FINISHED);
+   task->cleanup(task);
+   free(task);
+   stub_load_enabled = false;
+   return bad || refs != 0;
+}
+
 static int lane_classic_load(void)
 {
    unsigned i;
@@ -179,7 +208,6 @@ static int lane_classic_load(void)
 int main(void)
 {
    struct audio_mixer_wfeed  w;
-   struct audio_mixer_userdata user;
    sthread_t *reader;
    unsigned   round;
    int        bad = 0;
@@ -190,8 +218,6 @@ int main(void)
    for (round = 0; round < ROUNDS; round++)
    {
       memset(&w, 0, sizeof(w));
-      memset(&user, 0, sizeof(user));
-      w.user = &user;
       w.path = NULL;
       retro_atomic_int_init(&w.dead, 0);
       shared_w = &w;
@@ -228,6 +254,8 @@ int main(void)
       bad = lane_steady_state_parks();
    if (!bad)
       bad = lane_classic_load();
+   if (!bad)
+      bad = lane_windowed_request();
    printf(bad ? "mixer wfeed: FAILED\n" : "mixer wfeed: ok\n");
    return bad;
 }

@@ -52,14 +52,13 @@ struct audio_mixer_userdata
    enum audio_mixer_slot_selection_type slot_selection_type;
 };
 
-static void task_audio_mixer_user_free(retro_task_t *task, void *data)
+static void task_audio_mixer_user_release(retro_task_t *task, void *data)
 {
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)data;
    if (!user) return;
    if (task && task->user_data == user) task->user_data = NULL;
    if (user->viewer.observer.release)
       user->viewer.observer.release(user->viewer.observer.user);
-   free(user);
 }
 
 static void task_audio_mixer_user_viewer(struct audio_mixer_userdata *user,
@@ -120,33 +119,44 @@ static void task_audio_mixer_release_xfer(void *owner)
 struct audio_mixer_handle
 {
    nbio_handle_t nbio;
-   struct audio_mixer_task_data *pending;
+   struct audio_mixer_task_data upload;
+   struct audio_mixer_userdata user;
    retro_task_callback_t cb;
 };
+
+/* The task owns one filename snapshot through its final callback. */
+static retro_task_t *task_audio_mixer_new(size_t state_size, const char *path)
+{
+   size_t path_size;
+   retro_task_t *task;
+   if (!path)
+      return NULL;
+   path_size = strlen(path) + 1;
+   if (path_size > (size_t)-1 - state_size
+         || !(task = task_init_with_state(state_size + path_size)))
+      return NULL;
+   memset(task->state, 0, state_size);
+   memcpy((char*)task->state + state_size, path, path_size);
+   return task;
+}
 
 static void task_audio_mixer_load_free(retro_task_t *task)
 {
    struct audio_mixer_handle *mixer = (struct audio_mixer_handle*)task->state;
 
-   task_audio_mixer_user_free(task, task->user_data);
-   free(mixer->pending);
+   task_audio_mixer_user_release(task, task->user_data);
    if (mixer->cb)
       mixer->cb(task, NULL, NULL, NULL);
-   free(mixer->nbio.path);
    nbio_xfer_close(&mixer->nbio);
 }
 
 static int cb_nbio_audio_mixer_load(void *data, size_t len)
 {
    struct audio_mixer_handle *mixer = (struct audio_mixer_handle*)data;
-   struct audio_mixer_task_data *upload = (struct audio_mixer_task_data*)
-         malloc(sizeof(*upload));
-   if (!upload)
-      return -1;
+   struct audio_mixer_task_data *upload = &mixer->upload;
 
    upload->b.buf     = (void*)nbio_xfer_ptr(&mixer->nbio, &len);
    upload->b.bufsize = (unsigned)len;
-   mixer->pending    = upload;
    mixer->nbio.is_finished = true;
    return 0;
 }
@@ -161,15 +171,9 @@ static void task_audio_mixer_handle_upload_ogg(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -191,10 +195,7 @@ static void task_audio_mixer_handle_upload_ogg(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_ogg_and_play(retro_task_t *task,
@@ -207,15 +208,9 @@ static void task_audio_mixer_handle_upload_ogg_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -237,10 +232,7 @@ static void task_audio_mixer_handle_upload_ogg_and_play(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_flac(retro_task_t *task,
@@ -253,15 +245,9 @@ static void task_audio_mixer_handle_upload_flac(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -283,10 +269,7 @@ static void task_audio_mixer_handle_upload_flac(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_flac_and_play(retro_task_t *task,
@@ -299,15 +282,9 @@ static void task_audio_mixer_handle_upload_flac_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -329,10 +306,7 @@ static void task_audio_mixer_handle_upload_flac_and_play(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_mp3(retro_task_t *task,
@@ -345,15 +319,9 @@ static void task_audio_mixer_handle_upload_mp3(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -375,10 +343,7 @@ static void task_audio_mixer_handle_upload_mp3(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_mp3_and_play(retro_task_t *task,
@@ -391,15 +356,9 @@ static void task_audio_mixer_handle_upload_mp3_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -421,10 +380,7 @@ static void task_audio_mixer_handle_upload_mp3_and_play(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_m4a(retro_task_t *task,
@@ -437,15 +393,9 @@ static void task_audio_mixer_handle_upload_m4a(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -467,10 +417,7 @@ static void task_audio_mixer_handle_upload_m4a(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 #if defined(HAVE_RAAC) && defined(HAVE_RMP4)
@@ -523,15 +470,9 @@ static void task_audio_mixer_handle_upload_m4a_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -558,10 +499,7 @@ static void task_audio_mixer_handle_upload_m4a_and_play(retro_task_t *task,
 #endif
       task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_framed(retro_task_t *task,
@@ -574,15 +512,9 @@ static void task_audio_mixer_handle_upload_framed(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -608,10 +540,7 @@ static void task_audio_mixer_handle_upload_framed(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_lpcm(retro_task_t *task,
@@ -624,15 +553,9 @@ static void task_audio_mixer_handle_upload_lpcm(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -654,10 +577,7 @@ static void task_audio_mixer_handle_upload_lpcm(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_framed_and_play(retro_task_t *task,
@@ -670,15 +590,9 @@ static void task_audio_mixer_handle_upload_framed_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -704,10 +618,7 @@ static void task_audio_mixer_handle_upload_framed_and_play(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_lpcm_and_play(retro_task_t *task,
@@ -720,15 +631,9 @@ static void task_audio_mixer_handle_upload_lpcm_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -750,10 +655,7 @@ static void task_audio_mixer_handle_upload_lpcm_and_play(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_opus(retro_task_t *task,
@@ -766,15 +668,9 @@ static void task_audio_mixer_handle_upload_opus(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -796,10 +692,7 @@ static void task_audio_mixer_handle_upload_opus(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_opus_and_play(retro_task_t *task,
@@ -812,15 +705,9 @@ static void task_audio_mixer_handle_upload_opus_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -842,10 +729,7 @@ static void task_audio_mixer_handle_upload_opus_and_play(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_weba(retro_task_t *task,
@@ -858,15 +742,9 @@ static void task_audio_mixer_handle_upload_weba(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -888,10 +766,7 @@ static void task_audio_mixer_handle_upload_weba(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_weba_and_play(retro_task_t *task,
@@ -904,15 +779,9 @@ static void task_audio_mixer_handle_upload_weba_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -934,10 +803,7 @@ static void task_audio_mixer_handle_upload_weba_and_play(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_mod(retro_task_t *task,
@@ -950,15 +816,9 @@ static void task_audio_mixer_handle_upload_mod(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -980,10 +840,7 @@ static void task_audio_mixer_handle_upload_mod(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_mod_and_play(retro_task_t *task,
@@ -996,15 +853,9 @@ static void task_audio_mixer_handle_upload_mod_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -1026,10 +877,7 @@ static void task_audio_mixer_handle_upload_mod_and_play(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 #ifdef HAVE_RWAV
@@ -1043,15 +891,9 @@ static void task_audio_mixer_handle_upload_wav(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -1073,10 +915,7 @@ static void task_audio_mixer_handle_upload_wav(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 
 static void task_audio_mixer_handle_upload_wav_and_play(retro_task_t *task,
@@ -1089,15 +928,9 @@ static void task_audio_mixer_handle_upload_wav_and_play(retro_task_t *task,
    struct audio_mixer_userdata *user = (struct audio_mixer_userdata*)user_data;
    if (!img || !user)
    {
-      if (img)
-      {
-         if (img->xfer)
-            task_audio_mixer_release_xfer(img->xfer);
-         if (img->b.path)
-            free(img->b.path);
-         free(img);
-      }
-      task_audio_mixer_user_free(task, user_data);
+      if (img && img->xfer)
+         task_audio_mixer_release_xfer(img->xfer);
+      task_audio_mixer_user_release(task, user_data);
       return;
    }
 
@@ -1119,28 +952,25 @@ static void task_audio_mixer_handle_upload_wav_and_play(retro_task_t *task,
 
    task_audio_mixer_add_stream(&params, user);
 
-   if (img->b.path)
-      free(img->b.path);
-   free(img);
-   task_audio_mixer_user_free(task, user_data);
+   task_audio_mixer_user_release(task, user_data);
 }
 #endif
 
 bool task_audio_mixer_load_handler(retro_task_t *task)
 {
    struct audio_mixer_handle *mixer = (struct audio_mixer_handle*)task->state;
-   struct audio_mixer_task_data *upload = mixer->pending;
+   struct audio_mixer_task_data *upload = &mixer->upload;
 
-   if (!upload || (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
+   if (!mixer->nbio.is_finished || !mixer->nbio.path
+         || (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
       return true;
 
-   /* Until this handoff cleanup owns all three. The upload callback
-    * frees the path and passes the transfer on to the mixer. */
+   /* The callback borrows the path and descriptor through completion.
+    * Only the encoded data transfer passes on to the mixer. */
    upload->b.path   = mixer->nbio.path;
    upload->xfer     = mixer->nbio.xfer;
    mixer->nbio.path = NULL;
    mixer->nbio.xfer = NULL;
-   mixer->pending   = NULL;
    task_set_data(task, upload);
    return false;
 }
@@ -1189,7 +1019,7 @@ struct audio_mixer_wfeed
 {
    char *path;
    struct data_transfer *dt;
-   struct audio_mixer_userdata *user;
+   struct audio_mixer_userdata user;
    void *seek_transfer;
    audio_mixer_sound_t *prepared;
    int   slot;
@@ -1350,11 +1180,7 @@ static void task_audio_mixer_wfeed_free(retro_task_t *task)
    if (w->seek_transfer) audio_transfer_free(w->seek_transfer, AUDIO_TYPE_FLAC);
    if (!w->added && w->dt)
       data_transfer_free(w->dt);   /* never handed over */
-   if (w->path)
-      free(w->path);
-   if (w->user)
-      task_audio_mixer_user_free(NULL, w->user);
-   free(w);
+   task_audio_mixer_user_release(NULL, &w->user);
 }
 
 /* Exclusive preparation: the voice is not visible until seek is complete.
@@ -1363,7 +1189,7 @@ static int task_audio_mixer_prepare_seek(struct audio_mixer_wfeed *w,
       const uint8_t *base, size_t length)
 {
 #ifdef HAVE_RFLAC
-   task_audio_mixer_viewer_t *v = &w->user->viewer;
+   task_audio_mixer_viewer_t *v = &w->user.viewer;
    size_t anchor, hi;
    unsigned rate;
    int result;
@@ -1457,7 +1283,7 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
       size_t flen           = 0;
       const uint8_t *base   = NULL;
 
-      if (w->user->viewer.active && !w->user->viewer.active(w->user->viewer.observer.user))
+      if (w->user.viewer.active && !w->user.viewer.active(w->user.viewer.observer.user))
       { task_set_flags(task, RETRO_TASK_FLG_FINISHED, true); return; }
       if (!w->dt)
       {
@@ -1633,7 +1459,7 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
 
       }
       base = data_transfer_window_base(w->dt, &flen);
-      if (w->user->viewer.seek)
+      if (w->user.viewer.seek)
       {
          unsigned budget = 16;
          int ready;
@@ -1644,9 +1470,9 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
       }
       memset(&params, 0, sizeof(params));
       params.volume               = 1.0f;
-      params.slot_selection_type  = w->user->slot_selection_type;
-      params.slot_selection_idx   = w->user->slot_selection_idx;
-      params.stream_type          = w->user->stream_type;
+      params.slot_selection_type  = w->user.slot_selection_type;
+      params.slot_selection_idx   = w->user.slot_selection_idx;
+      params.stream_type          = w->user.stream_type;
       params.type                 = w->mtype;
       params.state                = w->play
             ? AUDIO_STREAM_STATE_PLAYING : AUDIO_STREAM_STATE_STOPPED;
@@ -1663,7 +1489,7 @@ static void task_audio_mixer_handle_wfeed(retro_task_t *task)
 
       w->added = true;   /* ownership transfers on the call in every
                           * outcome: from here the release runs */
-      if (!task_audio_mixer_add_prepared(&params, w->user, w->prepared))
+      if (!task_audio_mixer_add_prepared(&params, &w->user, w->prepared))
       {
          /* release already ran synchronously: dead is set and the
           * next tick frees the window */
@@ -1764,17 +1590,17 @@ bail:
    }
 #endif
    /* A failed seek must never restart the song from its beginning. */
-   if (w->user->viewer.seek)
+   if (w->user.viewer.seek)
    { task_set_flags(task, RETRO_TASK_FLG_FINISHED, true); return; }
    /* fall back to the classic full-load path */
    if (w->play)
       task_push_audio_mixer_load_and_play(w->path, NULL, NULL,
-            w->user->stream_type == AUDIO_STREAM_TYPE_SYSTEM,
-            w->user->slot_selection_type, w->user->slot_selection_idx);
+            w->user.stream_type == AUDIO_STREAM_TYPE_SYSTEM,
+            w->user.slot_selection_type, w->user.slot_selection_idx);
    else
       task_push_audio_mixer_load(w->path, NULL, NULL,
-            w->user->stream_type == AUDIO_STREAM_TYPE_SYSTEM,
-            w->user->slot_selection_type, w->user->slot_selection_idx);
+            w->user.stream_type == AUDIO_STREAM_TYPE_SYSTEM,
+            w->user.slot_selection_type, w->user.slot_selection_idx);
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
@@ -1881,43 +1707,25 @@ static bool task_audio_mixer_try_windowed(const char *fullpath,
    if (!viewer && mtype != AUDIO_MIXER_TYPE_WMA && sz < task_audio_mixer_threshold(mtype))
       return false;
 
-   if (!(t = task_init()))
+   if (!(t = task_audio_mixer_new(sizeof(*w), fullpath)))
       return false;
-   if (!(w = (struct audio_mixer_wfeed*)calloc(1, sizeof(*w))))
-      goto error;
+   w = (struct audio_mixer_wfeed*)t->state;
+   w->path = (char*)(w + 1);
    retro_atomic_int_init(&w->dead, 0);
-   if (!(w->user = (struct audio_mixer_userdata*)
-         calloc(1, sizeof(*w->user))))
-      goto error;
-   if (!(w->path = strdup(fullpath)))
-      goto error;
-   task_audio_mixer_user_viewer(w->user, viewer);
+   task_audio_mixer_user_viewer(&w->user, viewer);
    w->mtype                     = mtype;
    w->play                      = play;
    w->slot                      = -1;
-   w->user->stream_type         = system
+   w->user.stream_type         = system
          ? AUDIO_STREAM_TYPE_SYSTEM : AUDIO_STREAM_TYPE_USER;
-   w->user->slot_selection_type = slot_selection_type;
-   w->user->slot_selection_idx  = slot_selection_idx;
+   w->user.slot_selection_type = slot_selection_type;
+   w->user.slot_selection_idx  = slot_selection_idx;
 
-   t->state   = w;
    t->handler = task_audio_mixer_handle_wfeed;
    t->cleanup = task_audio_mixer_wfeed_free;
    t->flags  |= RETRO_TASK_FLG_MUTE;
    task_queue_push(t);
    return true;
-
-error:
-   if (w)
-   {
-      if (w->user)
-         task_audio_mixer_user_free(NULL, w->user);
-      if (w->path)
-         free(w->path);
-      free(w);
-   }
-   free(t);
-   return false;
 }
 #endif /* windowed streaming */
 
@@ -1936,8 +1744,8 @@ static bool task_audio_mixer_load_and_play(
    {
    nbio_handle_t             *nbio    = NULL;
    struct audio_mixer_handle   *mixer = NULL;
-   retro_task_t *t = task_init_with_state(sizeof(*mixer));
-   struct audio_mixer_userdata *user  = (struct audio_mixer_userdata*)calloc(1, sizeof(*user));
+   retro_task_t *t = task_audio_mixer_new(sizeof(*mixer), fullpath);
+   struct audio_mixer_userdata *user = NULL;
    /* We are comparing against a fixed list of file
     * extensions, the longest (jpeg) being 4 characters
     * in length. We therefore only need to extract the first
@@ -1946,15 +1754,14 @@ static bool task_audio_mixer_load_and_play(
    const char *ext                    = NULL;
    char ext_lower[6];
 
-   task_audio_mixer_user_viewer(user, viewer);
-   if (!t || !user)
+   if (!t)
       goto error;
 
    mixer = (struct audio_mixer_handle*)t->state;
-   memset(mixer, 0, sizeof(*mixer));
+   user = &mixer->user;
+   task_audio_mixer_user_viewer(user, viewer);
    nbio = &mixer->nbio;
-   if (!(nbio->path = strdup(fullpath)))
-      goto error;
+   nbio->path = (char*)(mixer + 1);
 
    nbio->type = NBIO_TYPE_NONE;
 
@@ -2064,10 +1871,8 @@ static bool task_audio_mixer_load_and_play(
    return true;
 
 error:
-   if (nbio)
-      free(nbio->path);
    if (user)
-      task_audio_mixer_user_free(t, user);
+      task_audio_mixer_user_release(t, user);
    if (t)
       free(t);
 
@@ -2110,8 +1915,8 @@ bool task_push_audio_mixer_load(
    {
    nbio_handle_t             *nbio    = NULL;
    struct audio_mixer_handle   *mixer = NULL;
-   retro_task_t *t = task_init_with_state(sizeof(*mixer));
-   struct audio_mixer_userdata *user  = (struct audio_mixer_userdata*)calloc(1, sizeof(*user));
+   retro_task_t *t = task_audio_mixer_new(sizeof(*mixer), fullpath);
+   struct audio_mixer_userdata *user = NULL;
    /* We are comparing against a fixed list of file
     * extensions, the longest (jpeg) being 4 characters
     * in length. We therefore only need to extract the first
@@ -2120,14 +1925,13 @@ bool task_push_audio_mixer_load(
    const char *ext                    = NULL;
    char ext_lower[6];
 
-   if (!t || !user)
+   if (!t)
       goto error;
 
    mixer = (struct audio_mixer_handle*)t->state;
-   memset(mixer, 0, sizeof(*mixer));
+   user = &mixer->user;
    nbio = &mixer->nbio;
-   if (!(nbio->path = strdup(fullpath)))
-      goto error;
+   nbio->path = (char*)(mixer + 1);
    mixer->cb = cb;
 
    nbio->type = NBIO_TYPE_NONE;
@@ -2236,10 +2040,8 @@ bool task_push_audio_mixer_load(
    return true;
 
 error:
-   if (nbio)
-      free(nbio->path);
    if (user)
-      task_audio_mixer_user_free(t, user);
+      task_audio_mixer_user_release(t, user);
    if (t)
       free(t);
 
