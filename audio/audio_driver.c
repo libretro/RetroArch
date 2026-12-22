@@ -17821,12 +17821,12 @@ bool audio_compute_buffer_statistics(audio_statistics_t *stats)
    for (i = 1; i < samples; i++)
       accum += audio_st->free_samples_buf[i];
 
-   avg = (unsigned)accum / (samples - 1);
+   avg = (unsigned)(accum / (samples - 1));
 
    for (i = 1; i < samples; i++)
    {
-      int diff     = avg - audio_st->free_samples_buf[i];
-      accum_var   += diff * diff;
+      int64_t diff = (int64_t)avg - audio_st->free_samples_buf[i];
+      accum_var   += (uint64_t)(diff * diff);
    }
 
    stddev                                = (unsigned)

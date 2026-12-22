@@ -161,6 +161,35 @@ static void test_inline_average_is_unbiased(void)
    }
 }
 
+/* The overlay's figures for buffers too large for 32-bit sums. */
+static void test_buffer_statistics_width(void)
+{
+   static const size_t sizes[] = { 12288, 196608, 1572864 };
+   unsigned i;
+
+   for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++)
+   {
+      char what[80];
+      int  j;
+      audio_statistics_t stats;
+
+      fresh();
+      memset(&stats, 0, sizeof(stats));
+      AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_CONTROL);
+      audio_driver_st.buffer_size        = sizes[i];
+      audio_driver_st.free_samples_count = AUDIO_BUFFER_FREE_SAMPLES_COUNT;
+      for (j = 0; j < AUDIO_BUFFER_FREE_SAMPLES_COUNT; j++)
+         audio_driver_st.free_samples_buf[j] =
+            (unsigned)(sizes[i] / 8 * ((j & 1) ? 7 : 1));
+      audio_compute_buffer_statistics(&stats);
+      snprintf(what, sizeof(what), "a %u-byte buffer reads 50%% +- 37.5%% (%.1f, %.1f)",
+            (unsigned)sizes[i], stats.average_buffer_saturation,
+            stats.std_deviation_percentage);
+      CHECK(fabs(stats.average_buffer_saturation - 50.0) < 0.5
+            && fabs(stats.std_deviation_percentage - 37.5) < 0.5, what);
+   }
+}
+
 /* The first flush of a hold starts at the configured ratio, not at 1.0:
  * the limiter has the core there within a frame, and the average would
  * otherwise spend the whole of a short hold catching up while the
@@ -1350,6 +1379,7 @@ int main(void)
    test_inline_measures_speed();
    test_inline_uneven_batches();
    test_inline_average_is_unbiased();
+   test_buffer_statistics_width();
    test_inline_seeds_at_ratio();
    test_threaded_seed_publishes_ratio();
    test_pause_tail_continues_the_waveform();
