@@ -9452,7 +9452,8 @@ static int menu_displaylist_parse_midi_device_list(menu_rows_t *info_list,
    const struct midi_device_names *ptr;
    const char *name;
    size_t i;
-   int selected, count = 0;
+   const char *current;
+   int count = 0;
 
    if (!setting)
       return 0;
@@ -9466,7 +9467,7 @@ static int menu_displaylist_parse_midi_device_list(menu_rows_t *info_list,
       return 0;
 
    /* MIDI uses the audio device callback for reinitialisation. */
-   selected = midi_device_names_find(ptr, setting->value.target.string);
+   current = setting->value.target.string;
    menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
          menu_displaylist_lend.setting_rows, sizeof(menu_displaylist_lend.setting_rows));
    name = ptr->text;
@@ -9475,8 +9476,11 @@ static int menu_displaylist_parse_midi_device_list(menu_rows_t *info_list,
       size_t len = strlen(name);
       const char *row = len ? menu_displaylist_lend_copy_len(
             &menu_displaylist_setting_lend, name, len) : "";
+      bool selected = current && string_is_equal_case_insensitive(name, current);
+      if (selected)
+         current = NULL;
       count += menu_entries_append_dropdown(info_list, row, row, MENU_ENUM_LABEL_AUDIO_DEVICE_LIST,
-            MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE, 0, i, (int)i == selected);
+            MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE, 0, i, selected);
       name += len + 1;
    }
    return count;
