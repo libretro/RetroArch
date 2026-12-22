@@ -431,27 +431,24 @@ struct string_list *dir_list_new_special(const char *input_dir,
  * is 1, in reverse while it is -1.  Set only between scans. */
 static int db_order;
 
-struct string_list *__real_dir_list_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive);
-struct string_list *__wrap_dir_list_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive)
+struct scan_paths *__real_scan_paths_list_dir(const char *dir, const char *ext,
+      bool include_hidden);
+struct scan_paths *__wrap_scan_paths_list_dir(const char *dir, const char *ext,
+      bool include_hidden)
 {
-   struct string_list *list = __real_dir_list_new(dir, ext, include_dirs,
-         include_hidden, include_compressed, recursive);
+   struct scan_paths *list = __real_scan_paths_list_dir(dir, ext, include_hidden);
    size_t              i;
 
    if (!list || !db_order || !ext || strcmp(ext, "rdb"))
       return list;
-   dir_list_sort(list, false);
+   scan_paths_sort(list);
    for (i = 0; db_order < 0 && i < list->size / 2; i++)
    {
-      struct string_list_elem e;
+      struct scan_path_row e;
 
-      e                               = list->elems[i];
-      list->elems[i]                  = list->elems[list->size - 1 - i];
-      list->elems[list->size - 1 - i] = e;
+      e                               = list->rows[i];
+      list->rows[i]                  = list->rows[list->size - 1 - i];
+      list->rows[list->size - 1 - i] = e;
    }
    return list;
 }
@@ -463,22 +460,25 @@ static bool               content_sorted;
 static const char *const *share_paths;
 static size_t             share_count;
 
-void __real_manual_content_scan_sort_disc_first(struct string_list *list);
-void __wrap_manual_content_scan_sort_disc_first(struct string_list *list)
+static int test_path_compare(const void *a, const void *b)
+{
+   return dir_list_compare_paths(((const struct scan_path_row*)a)->path,
+         ((const struct scan_path_row*)b)->path, false);
+}
+
+void __real_manual_content_scan_sort_disc_first(struct scan_paths *list);
+void __wrap_manual_content_scan_sort_disc_first(struct scan_paths *list)
 {
    size_t                  i;
 
    for (i = 0; share_paths && list && i < share_count; i++)
    {
-      union string_list_elem_attr attr;
-
-      attr.i = 0;
-      string_list_append(list, share_paths[i], attr);
+      scan_paths_append(list, share_paths[i], 0);
    }
    __real_manual_content_scan_sort_disc_first(list);
 
    if (content_sorted)
-      dir_list_sort(list, false);
+      qsort(list->rows, list->size, sizeof(*list->rows), test_path_compare);
 }
 
 static int failures = 0;
@@ -2188,7 +2188,7 @@ static void msgq_push(retro_task_t *task, const char *msg,
 
 /* While set, run_scan() pushes a group scan of these playlists, its
  * --scan lines labelled group_label, in place of a scan of its dir. */
-static const struct string_list *group_names;
+static const struct scan_paths *group_names;
 static const char               *group_label;
 
 /* Returns false if the scan could not be started; otherwise waits for
@@ -11120,7 +11120,7 @@ static const char *ovr_pl;
  * lands in ovr_cfg, and ovr_cfg_ok says whether it could be built. */
 static enum manual_content_scan_override_status ovr_run(
       const manual_content_scan_overrides_t *ov,
-      const struct string_list *rdb, unsigned *count)
+      const struct scan_paths *rdb, unsigned *count)
 {
    enum manual_content_scan_override_status st;
 
@@ -11222,8 +11222,7 @@ static void reset_lane(const char *root, const char *pl_dir)
 static void overrides_lane(const char *root, const char *pl_dir)
 {
    manual_content_scan_overrides_t *ov  = NULL;
-   struct string_list              *rdb = string_list_new();
-   union string_list_elem_attr      attr;
+   struct scan_paths               *rdb = scan_paths_new();
    char     dir[512], dat[1024], txt[1024], empty[1024], missing[1024];
    char     p[1024];
    unsigned count = 0;
@@ -11236,9 +11235,8 @@ static void overrides_lane(const char *root, const char *pl_dir)
       check(0, "overrides lane", "out of memory");
       goto end;
    }
-   attr.i = 0;
-   string_list_append(rdb, "/db/Test Alpha.rdb", attr);
-   string_list_append(rdb, "/db/Test Beta.rdb",  attr);
+   scan_paths_append(rdb, "/db/Test Alpha.rdb", 0);
+   scan_paths_append(rdb, "/db/Test Beta.rdb",  0);
 
    sprintf(dir,     "%s/scan_ovr",             root);
    sprintf(dat,     "%s/scan_ovr/ovr.dat",     root);
@@ -11506,7 +11504,7 @@ fixture:
 end:
    manual_content_scan_overrides_free(ov);
    manual_content_scan_reset_settings();
-   string_list_free(rdb);
+   scan_paths_free(rdb);
    free(ovr_cfg);
    ovr_cfg = NULL;
 }
@@ -12280,12 +12278,12 @@ int __wrap_retro_vfs_stat_64_impl(const char *path, int64_t *size)
 static retro_atomic_int_t lpl_walk_fail;
 static dir_list_iter_t   *lpl_fail_iter;
 
-dir_list_iter_t *__real_dir_list_iter_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive, struct string_list *list);
-dir_list_iter_t *__wrap_dir_list_iter_new(const char *dir, const char *ext,
-      bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive, struct string_list *list)
+dir_list_iter_t *__real_scan_paths_walk(const char *dir, const char *ext,
+      bool include_hidden, bool include_compressed,
+      bool recursive, struct scan_paths *list);
+dir_list_iter_t *__wrap_scan_paths_walk(const char *dir, const char *ext,
+      bool include_hidden, bool include_compressed,
+      bool recursive, struct scan_paths *list)
 {
    dir_list_iter_t *iter;
    if (ext && !strcmp(ext, "rdb"))
@@ -12295,7 +12293,7 @@ dir_list_iter_t *__wrap_dir_list_iter_new(const char *dir, const char *ext,
       refresh_began_one(REFRESH_LPL);
       prep_cancel_begun();
    }
-   iter = __real_dir_list_iter_new(dir, ext, include_dirs, include_hidden,
+   iter = __real_scan_paths_walk(dir, ext, include_hidden,
          include_compressed, recursive, list);
    if (   ext && !strcmp(ext, "lpl")
        && retro_atomic_load_acquire_int(&lpl_walk_fail))
@@ -14177,8 +14175,7 @@ static void group_scan_lane(const char *root, const char *pl_dir,
    char              (*lpl)[1024] = (char(*)[1024])malloc(3 * sizeof(*lpl));
    char                what[128], detail[128];
    db_rec_t            rec;
-   union string_list_elem_attr attr;
-   struct string_list *group = string_list_new();
+   struct scan_paths *group = scan_paths_new();
    const char         *q     = threaded ? "(threaded)" : "(regular)";
    unsigned            k, qq, opens;
    int                 sorts;
@@ -14222,11 +14219,10 @@ static void group_scan_lane(const char *root, const char *pl_dir,
       if (!refresh_write(lpl[k], dir, NULL, p))
          goto fixture;
    }
-   attr.i = 0;
    if (   !write_content(keep, 0x6E0A00FFu, 1024)
        || !group
-       || !string_list_append(group, names[0], attr)
-       || !string_list_append(group, names[1], attr))
+       || !scan_paths_append(group, names[0], 0)
+       || !scan_paths_append(group, names[1], 0))
       goto fixture;
    sprintf(label, "%s (%s, %s)", dir, names[0], names[1]);
    use_db(db);
@@ -14427,7 +14423,7 @@ restore:
    strlcpy(config_get_ptr()->paths.directory_playlist, pl_dir,
          sizeof(config_get_ptr()->paths.directory_playlist));
 end:
-   string_list_free(group);
+   scan_paths_free(group);
    free(db);
    free(pl);
    free(dir);
@@ -14891,8 +14887,7 @@ static void unmatched_lines_run(const char *root, const char *db_dir,
    static char         dat[512], db[512], gdir[512], pl[512], label[640];
    static char         out[1024], err[1024], lpl[2][1024], p[1024];
    db_rec_t            rec;
-   union string_list_elem_attr attr;
-   struct string_list *group = string_list_new();
+   struct scan_paths *group = scan_paths_new();
    const char         *q     = threaded ? "(threaded)" : "(regular)";
    unsigned            k;
 
@@ -14966,10 +14961,9 @@ static void unmatched_lines_run(const char *root, const char *db_dir,
    sprintf(p, "%s/x.lutro", gdir);
    if (!write_content(p, 0x6E0C00FFu, 1024))
       goto fixture;
-   attr.i = 0;
    if (   !group
-       || !string_list_append(group, names[0], attr)
-       || !string_list_append(group, names[1], attr))
+       || !scan_paths_append(group, names[0], 0)
+       || !scan_paths_append(group, names[1], 0))
       goto fixture;
    sprintf(label, "%s (%s, %s)", gdir, names[0], names[1]);
    use_db(db);
@@ -14989,7 +14983,7 @@ fixture:
 restore:
    group_names = NULL;
    group_label = NULL;
-   string_list_free(group);
+   scan_paths_free(group);
    manual_content_scan_reset_settings();
    use_db(db_dir);
 }

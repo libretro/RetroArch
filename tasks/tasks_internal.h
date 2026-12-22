@@ -478,7 +478,8 @@ bool task_push_manual_content_scan(
  * strict database scan.  @group is copied; @cli_name labels the --scan
  * lines, NULL for the folder.  @user_cb gets the whole group's counts.
  * Main thread only. */
-bool task_push_manual_content_scan_group(const struct string_list *group,
+struct scan_paths;
+bool task_push_manual_content_scan_group(const struct scan_paths *group,
       const char *cli_name, retro_task_callback_t user_cb, void *user_data);
 #endif
 

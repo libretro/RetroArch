@@ -823,6 +823,150 @@ error:
    return false;
 }
 
+struct scan_path_block
+{
+   struct scan_path_block *prev;
+   size_t used;
+   size_t capacity;
+};
+
+struct scan_paths *scan_paths_new(void)
+{
+   return (struct scan_paths*)calloc(1, sizeof(struct scan_paths));
+}
+
+void scan_paths_free(struct scan_paths *paths)
+{
+   if (paths)
+   {
+      while (paths->block)
+      {
+         struct scan_path_block *prev = paths->block->prev;
+         free(paths->block);
+         paths->block = prev;
+      }
+      free(paths->rows);
+      free(paths);
+   }
+}
+
+char *scan_paths_reserve(struct scan_paths *paths, size_t bytes, int type)
+{
+   struct scan_path_block *block = paths->block;
+   char *path;
+   if (paths->size == paths->capacity)
+   {
+      size_t cap;
+      struct scan_path_row *rows;
+      if (paths->capacity > SIZE_MAX / sizeof(*rows) / 2)
+         return NULL;
+      cap = paths->capacity ? paths->capacity * 2 : 8;
+      if (!(rows = (struct scan_path_row*)realloc(paths->rows, cap * sizeof(*rows))))
+         return NULL;
+      paths->rows = rows;
+      paths->capacity = cap;
+   }
+   if (!block || bytes > block->capacity - block->used)
+   {
+      size_t cap = block ? 4096 : 256;
+      if (cap < bytes)
+         cap = bytes;
+      if (cap > SIZE_MAX - sizeof(*block) ||
+          !(block = (struct scan_path_block*)malloc(sizeof(*block) + cap)))
+         return NULL;
+      block->prev = paths->block;
+      block->capacity = cap;
+      block->used = 0;
+      paths->block = block;
+   }
+   path = (char*)(block + 1) + block->used;
+   block->used += bytes;
+   paths->rows[paths->size].path = path;
+   paths->rows[paths->size++].type = type;
+   return path;
+}
+
+/* Only uncommitted appends, in insertion order, may be discarded. */
+void scan_paths_discard_tail(struct scan_paths *paths, size_t start)
+{
+   while (paths->size > start)
+   {
+      struct scan_path_block *block = paths->block;
+      char *path = paths->rows[--paths->size].path;
+      block->used = (size_t)(path - (char*)(block + 1));
+      if (!block->used)
+      {
+         paths->block = block->prev;
+         free(block);
+      }
+   }
+}
+
+bool scan_paths_append(struct scan_paths *paths, const char *path, int type)
+{
+   size_t bytes = strlen(path) + 1;
+   char *dest = scan_paths_reserve(paths, bytes, type);
+   if (!dest)
+      return false;
+   memcpy(dest, path, bytes);
+   return true;
+}
+
+struct scan_paths *scan_paths_clone(const struct scan_paths *paths)
+{
+   size_t i;
+   struct scan_paths *copy = scan_paths_new();
+   for (i = 0; copy && i < paths->size; i++)
+      if (!scan_paths_append(copy, paths->rows[i].path, paths->rows[i].type))
+      {
+         scan_paths_free(copy);
+         return NULL;
+      }
+   return copy;
+}
+
+static int scan_paths_compare(const void *a, const void *b)
+{
+   const struct scan_path_row *left = (const struct scan_path_row*)a;
+   const struct scan_path_row *right = (const struct scan_path_row*)b;
+   if (left->type != right->type)
+      return right->type - left->type;
+   return dir_list_compare_paths(left->path, right->path, false);
+}
+
+void scan_paths_sort(struct scan_paths *paths)
+{
+   if (paths->size > 1)
+      qsort(paths->rows, paths->size, sizeof(*paths->rows), scan_paths_compare);
+}
+
+static bool scan_paths_emit(void *ctx, const char *path, int type)
+{
+   return scan_paths_append((struct scan_paths*)ctx, path, type);
+}
+
+dir_list_iter_t *scan_paths_walk(const char *dir, const char *ext,
+      bool hidden, bool compressed, bool recursive, struct scan_paths *paths)
+{
+   return dir_list_iter_new_path_walk(dir, ext, false, hidden, compressed,
+         recursive, scan_paths_emit, paths);
+}
+
+struct scan_paths *scan_paths_list_dir(const char *dir, const char *ext,
+      bool hidden)
+{
+   struct scan_paths *paths = scan_paths_new();
+   dir_list_iter_t *iter = paths ? scan_paths_walk(dir, ext, hidden, false, false, paths) : NULL;
+   int done = iter ? dir_list_iter_step(iter, NULL, NULL) : -1;
+   dir_list_iter_free(iter);
+   if (done <= 0)
+   {
+      scan_paths_free(paths);
+      return NULL;
+   }
+   return paths;
+}
+
 /* Sets all parameters for the next manual scan
  * operation according the to recorded values in
  * the specified playlist.
@@ -830,7 +974,7 @@ error:
  * if playlist contains a valid scan record. */
 enum manual_content_scan_playlist_refresh_status
       manual_content_scan_set_menu_from_playlist_list(playlist_t *playlist,
-            const struct string_list *rdb_list)
+            const struct scan_paths *rdb_list)
 {
    return manual_content_scan_set_menu_from_playlist_list_fs(playlist,
          rdb_list, NULL);
@@ -838,7 +982,7 @@ enum manual_content_scan_playlist_refresh_status
 
 enum manual_content_scan_playlist_refresh_status
       manual_content_scan_set_menu_from_playlist_list_fs(
-            playlist_t *playlist, const struct string_list *rdb_list,
+            playlist_t *playlist, const struct scan_paths *rdb_list,
             const manual_content_scan_fs_t *fs)
 {
    const char *playlist_path    = NULL;
@@ -917,7 +1061,7 @@ enum manual_content_scan_playlist_refresh_status
       for (i = 0; i < rdb_list->size; i++)
       {
          char rdb_name[NAME_MAX_LENGTH];
-         const char *rdb_path = rdb_list->elems[i].data;
+         const char *rdb_path = rdb_list->rows[i].path;
          /* Sanity check */
          if (!rdb_path || !*rdb_path)
             continue;
@@ -1040,24 +1184,22 @@ enum manual_content_scan_playlist_refresh_status
             const char *path_content_database, bool show_hidden_files)
 {
    enum manual_content_scan_playlist_refresh_status status;
-   struct string_list *rdb_list = NULL;
+   struct scan_paths *rdb_list = NULL;
 #ifdef HAVE_LIBRETRODB
    /* > If platform has database support, get names
     *   of all installed database files */
-   rdb_list = dir_list_new_special(
-         path_content_database,
-         DIR_LIST_DATABASES, NULL, show_hidden_files);
+   rdb_list = scan_paths_list_dir(path_content_database, "rdb", show_hidden_files);
 #endif
    status   = manual_content_scan_set_menu_from_playlist_list(playlist,
          rdb_list);
-   string_list_free(rdb_list);
+   scan_paths_free(rdb_list);
    return status;
 }
 
 /* Whether @name is an installed database: the basename,
  * without extension, of a path in @rdb_list */
 static bool manual_content_scan_rdb_list_has(
-      const struct string_list *rdb_list, const char *name)
+      const struct scan_paths *rdb_list, const char *name)
 {
    size_t i;
 
@@ -1067,7 +1209,7 @@ static bool manual_content_scan_rdb_list_has(
    for (i = 0; i < rdb_list->size; i++)
    {
       char rdb_name[NAME_MAX_LENGTH];
-      const char *rdb_path = rdb_list->elems[i].data;
+      const char *rdb_path = rdb_list->rows[i].path;
       if (!rdb_path || !*rdb_path)
          continue;
       fill_pathname(rdb_name, path_basename(rdb_path), "",
@@ -1349,7 +1491,7 @@ void manual_content_scan_fs_free(manual_content_scan_fs_t *fs)
 enum manual_content_scan_override_status
       manual_content_scan_apply_overrides(
             const manual_content_scan_overrides_t *ov,
-            const struct string_list *rdb_list, unsigned *count)
+            const struct scan_paths *rdb_list, unsigned *count)
 {
    return manual_content_scan_apply_overrides_fs(ov, rdb_list, count,
          NULL);
@@ -1358,7 +1500,7 @@ enum manual_content_scan_override_status
 enum manual_content_scan_override_status
       manual_content_scan_apply_overrides_fs(
             const manual_content_scan_overrides_t *ov,
-            const struct string_list *rdb_list, unsigned *count,
+            const struct scan_paths *rdb_list, unsigned *count,
             const manual_content_scan_fs_t *fs)
 {
    if (count)
@@ -2255,7 +2397,7 @@ static void manual_content_scan_content_list_policy(
 
 bool manual_content_scan_content_list_iter_new(
       manual_content_scan_task_config_t *task_config,
-      struct string_list **list, dir_list_iter_t **iter)
+      struct scan_paths **list, dir_list_iter_t **iter)
 {
    bool filter_exts;
    bool include_compressed;
@@ -2278,16 +2420,15 @@ bool manual_content_scan_content_list_iter_new(
       if (task_config->content_is_file)
          return false;
 
-      if (!(*list = string_list_new()))
+      if (!(*list = scan_paths_new()))
          return false;
 
       /* Same parameters as the blocking getter's
        * dir_list_new() call: exclude directories and
        * hidden files */
-      *iter = dir_list_iter_new(
+      *iter = scan_paths_walk(
             task_config->content_dir,
             filter_exts ? task_config->file_exts : NULL,
-            false, /* include_dirs */
             false, /* include_hidden */ /* todo: obey global settings? */
             include_compressed,
             task_config->search_recursively,
@@ -2295,7 +2436,7 @@ bool manual_content_scan_content_list_iter_new(
 
       if (!*iter)
       {
-         string_list_free(*list);
+         scan_paths_free(*list);
          *list = NULL;
          return false;
       }
@@ -2307,14 +2448,12 @@ bool manual_content_scan_content_list_iter_new(
 
    /* A plain-file content dir needs no walk: the list
     * is complete here and *iter stays NULL. */
-   if (!(*list = string_list_new()))
+   if (!(*list = scan_paths_new()))
       return false;
    {
-      union string_list_elem_attr attr;
-      attr.i = 0;
-      if (!string_list_append(*list, task_config->content_dir, attr))
+      if (!scan_paths_append(*list, task_config->content_dir, 0))
       {
-         string_list_free(*list);
+         scan_paths_free(*list);
          *list = NULL;
          return false;
       }
@@ -2350,18 +2489,19 @@ static bool manual_scan_disc_descriptor(const char *path)
 
 static int manual_scan_compare_disc_priority(const void *left, const void *right)
 {
-   const struct string_list_elem *le = (const struct string_list_elem*)left;
-   const struct string_list_elem *re = (const struct string_list_elem*)right;
-   bool                            l = manual_scan_disc_descriptor(le->data);
-   bool                            r = manual_scan_disc_descriptor(re->data);
+   const struct scan_path_row *le = (const struct scan_path_row*)left;
+   const struct scan_path_row *re = (const struct scan_path_row*)right;
+   bool                            l = manual_scan_disc_descriptor(le->path);
+   bool                            r = manual_scan_disc_descriptor(re->path);
 
    return (int) r - (int) l;
 }
 
-void manual_content_scan_sort_disc_first(struct string_list *list)
+void manual_content_scan_sort_disc_first(struct scan_paths *list)
 {
-   qsort(list->elems, list->size, sizeof(*list->elems),
-         manual_scan_compare_disc_priority);
+   if (list->size > 1)
+      qsort(list->rows, list->size, sizeof(*list->rows),
+            manual_scan_compare_disc_priority);
 }
 
 struct string_list *manual_content_scan_get_content_list(

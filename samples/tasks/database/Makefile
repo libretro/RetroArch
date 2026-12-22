@@ -288,7 +288,7 @@ SCAN_TEST_WRAPS := -Wl,--wrap=libretrodb_open -Wl,--wrap=task_queue_park \
 	-Wl,--wrap=task_queue_push \
 	-Wl,--wrap=file_archive_get_file_crc32_and_size \
 	-Wl,--wrap=file_archive_parse_file_iterate \
-	-Wl,--wrap=bin_to_hex_alloc -Wl,--wrap=dir_list_new \
+	-Wl,--wrap=bin_to_hex_alloc -Wl,--wrap=scan_paths_list_dir \
 	-Wl,--wrap=task_queue_is_threaded \
 	-Wl,--wrap=database_info_list_new_crc \
 	-Wl,--wrap=database_info_list_lookup_crc \
@@ -297,7 +297,7 @@ SCAN_TEST_WRAPS := -Wl,--wrap=libretrodb_open -Wl,--wrap=task_queue_park \
 	-Wl,--wrap=database_info_index_job_step \
 	-Wl,--wrap=task_nbio_slice_within_budget \
 	-Wl,--wrap=fill_pathname_join_delim \
-	-Wl,--wrap=dir_list_iter_new -Wl,--wrap=dir_list_iter_step \
+	-Wl,--wrap=scan_paths_walk -Wl,--wrap=dir_list_iter_step \
 	-Wl,--wrap=playlist_parse_begin_header -Wl,--wrap=task_init \
 	-Wl,--wrap=path_stat -Wl,--wrap=path_is_valid \
 	-Wl,--wrap=path_is_directory -Wl,--wrap=path_get_size \

@@ -126,6 +126,11 @@ dir_list_iter_t *dir_list_iter_new_path_sink(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
       dir_list_emit_t emit, void *ctx);
 
+/* Full-path sink with optional recursive descent. */
+dir_list_iter_t *dir_list_iter_new_path_walk(const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed, bool recursive,
+      dir_list_emit_t emit, void *ctx);
+
 /* Visit one directory's files and subdirectories in enumeration order.
  * Close the VFS directory before invoking any callback, so visitors may
  * recurse without holding parent directory handles. The full path is

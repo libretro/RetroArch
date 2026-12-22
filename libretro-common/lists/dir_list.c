@@ -1160,6 +1160,15 @@ dir_list_iter_t *dir_list_iter_new_path_sink(const char *dir, const char *ext,
          include_compressed, false, NULL, emit, ctx, false);
 }
 
+/* Full-path sink with optional recursive descent. */
+dir_list_iter_t *dir_list_iter_new_path_walk(const char *dir, const char *ext,
+      bool include_dirs, bool include_hidden, bool include_compressed, bool recursive,
+      dir_list_emit_t emit, void *ctx)
+{
+   return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
+         include_compressed, recursive, NULL, emit, ctx, false);
+}
+
 struct dir_list_children
 {
    char *rows;
@@ -1407,7 +1416,7 @@ int dir_list_iter_step(dir_list_iter_t *iter,
          {
             path[dir_len] = '\0';
             attr.i         = RARCH_DIRECTORY;
-            if (!string_list_append_n(iter->list, path, dir_len, attr))
+            if (!dir_list_iter_emit(iter, path, dir_len, attr))
                goto fail;
          }
          continue;
