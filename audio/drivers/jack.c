@@ -1162,12 +1162,13 @@ typedef struct
    const ja_api_t *jk;
    jack_client_t *client;
    jack_port_t *port;
-   char *source;
+
    retro_spsc_t ring;
    retro_eventcount_t park;
-   slock_t *reader;
+   retro_atomic_size_t discard_until;
+   retro_atomic_int_t discard_pending;
    retro_atomic_int_t offline;
-   bool active;
+   retro_atomic_int_t active;
 } ja_mic_t;
 
 static int ja_mic_process(jack_nframes_t frames, void *data)
@@ -1202,9 +1203,6 @@ static void ja_mic_close(void *driver_context, void *context)
       mic->jk->client_close(mic->client);
    retro_eventcount_free(&mic->park);
    retro_spsc_free(&mic->ring);
-   if (mic->reader)
-      slock_free(mic->reader);
-   free(mic->source);
    free(mic);
 }
 
@@ -1215,7 +1213,10 @@ static void *ja_mic_open(void *driver_context, const char *device, unsigned rate
    unsigned native_rate;
    uint64_t frames;
    ja_mic_t *mic;
-   if (!driver_context || !new_rate || !(mic = (ja_mic_t*)calloc(1, sizeof(*mic))))
+   size_t name_len = device ? strlen(device) : 0;
+   if (name_len >= SIZE_MAX - sizeof(*mic))
+      return NULL;
+   if (!driver_context || !new_rate || !(mic = (ja_mic_t*)calloc(1, sizeof(*mic) + name_len + 1)))
       return NULL;
    mic->jk = ja_api_get();
    if (!retro_eventcount_init(&mic->park))
@@ -1224,12 +1225,14 @@ static void *ja_mic_open(void *driver_context, const char *device, unsigned rate
       return NULL;
    }
    retro_atomic_int_init(&mic->offline, 0);
-   mic->reader = slock_new();
+   retro_atomic_size_init(&mic->discard_until, 0);
+   retro_atomic_int_init(&mic->discard_pending, 0);
+   retro_atomic_int_init(&mic->active, 0);
    mic->client = mic->jk->client_open("RetroArch-mic", JackNoStartServer, &status);
-   if (!mic->reader || !mic->client)
+   if (!mic->client)
       goto error;
-   if (device && *device && !(mic->source = strdup(device)))
-      goto error;
+   if (name_len)
+      memcpy(mic + 1, device, name_len + 1);
    native_rate = mic->jk->get_sample_rate(mic->client);
    frames = MAX((uint64_t)native_rate * latency / 1000,
          (uint64_t)mic->jk->get_buffer_size(mic->client) * 2);
@@ -1254,20 +1257,24 @@ static bool ja_mic_start(void *driver_context, void *context)
    const char **physical = NULL;
    const char *source;
    bool ok = false;
-   slock_lock(mic->reader);
    if (retro_atomic_load_acquire_int(&mic->offline))
       goto done;
-   if (mic->active)
+   if (retro_atomic_load_acquire_int(&mic->active))
    {
       ok = true;
       goto done;
    }
-   retro_spsc_skip(&mic->ring, mic->ring.capacity);
+   /* The producer is stopped. Only the reader can retire these bytes,
+    * since it may still be converting a borrowed span. */
+   retro_atomic_store_release_size(&mic->discard_until,
+         retro_atomic_load_acquire_size(&mic->ring.head));
+   retro_atomic_store_release_int(&mic->discard_pending, 1);
    if (mic->jk->activate(mic->client))
       goto done;
-   source = mic->source;
-   if (!source)
+   source = (const char*)(mic + 1);
+   if (!*source)
    {
+      source = NULL;
       physical = mic->jk->get_ports(mic->client, NULL, JACK_DEFAULT_AUDIO_TYPE,
             JackPortIsOutput | JackPortIsPhysical);
       if (physical)
@@ -1277,11 +1284,13 @@ static bool ja_mic_start(void *driver_context, void *context)
    if (source && mic->jk->connect(mic->client, source, mic->jk->port_name(mic->port)))
       mic->jk->deactivate(mic->client);
    else
-      ok = mic->active = true;
+   {
+      retro_atomic_store_release_int(&mic->active, 1);
+      ok = true;
+   }
    if (physical)
       mic->jk->free((void*)physical);
 done:
-   slock_unlock(mic->reader);
    return ok;
 }
 
@@ -1289,11 +1298,9 @@ static bool ja_mic_stop(void *driver_context, void *context)
 {
    ja_mic_t *mic = (ja_mic_t*)context;
    bool ok;
-   slock_lock(mic->reader);
-   ok = !mic->active || !mic->jk->deactivate(mic->client);
+   ok = !retro_atomic_load_acquire_int(&mic->active) || !mic->jk->deactivate(mic->client);
    if (ok)
-      mic->active = false;
-   slock_unlock(mic->reader);
+      retro_atomic_store_release_int(&mic->active, 0);
    return ok;
 }
 
@@ -1301,16 +1308,29 @@ static bool ja_mic_alive(const void *driver_context, const void *context)
 {
    ja_mic_t *mic = (ja_mic_t*)context;
    bool alive;
-   slock_lock(mic->reader);
-   alive = mic->active && !retro_atomic_load_acquire_int(&mic->offline);
-   slock_unlock(mic->reader);
+   alive = retro_atomic_load_acquire_int(&mic->active) && !retro_atomic_load_acquire_int(&mic->offline);
    return alive;
+}
+
+static bool ja_mic_reader_ready(ja_mic_t *mic)
+{
+   if (!ja_mic_alive(NULL, mic))
+      return false;
+   if (retro_atomic_load_acquire_int(&mic->discard_pending) &&
+         retro_atomic_exchange_int(&mic->discard_pending, 0))
+   {
+      size_t stale = retro_atomic_load_acquire_size(&mic->discard_until)
+                   - retro_atomic_load_relaxed_size(&mic->ring.tail);
+      if (stale <= mic->ring.capacity)
+         retro_spsc_skip(&mic->ring, stale);
+   }
+   return true;
 }
 
 static size_t ja_mic_available(ja_mic_t *mic, size_t want)
 {
    size_t avail;
-   if (!mic->active || retro_atomic_load_acquire_int(&mic->offline))
+   if (!ja_mic_reader_ready(mic))
       return 0;
    avail = retro_spsc_read_avail(&mic->ring);
    if (avail < want)
@@ -1321,7 +1341,7 @@ static size_t ja_mic_available(ja_mic_t *mic, size_t want)
          retro_eventcount_cancel_wait(&mic->park);
       else
          retro_eventcount_commit_wait_timeout(&mic->park, key, 10000);
-      avail = retro_spsc_read_avail(&mic->ring);
+      avail = ja_mic_reader_ready(mic) ? retro_spsc_read_avail(&mic->ring) : 0;
    }
    return avail;
 }
@@ -1330,9 +1350,7 @@ static size_t ja_mic_wait(void *driver_context, void *context, size_t len)
 {
    ja_mic_t *mic = (ja_mic_t*)context;
    size_t avail;
-   slock_lock(mic->reader);
    avail = ja_mic_available(mic, len);
-   slock_unlock(mic->reader);
    return avail;
 }
 
@@ -1341,10 +1359,8 @@ static int ja_mic_read(void *driver_context, void *context, void *dst, size_t le
    ja_mic_t *mic = (ja_mic_t*)context;
    size_t avail;
    len = MIN(len, (size_t)INT_MAX) & ~(sizeof(float) - 1);
-   slock_lock(mic->reader);
    avail = ja_mic_available(mic, len);
    len = retro_spsc_read(&mic->ring, dst, MIN(len, avail));
-   slock_unlock(mic->reader);
    return (int)len;
 }
 
@@ -1352,11 +1368,9 @@ static const void *ja_mic_borrow(void *context, size_t len)
 {
    ja_mic_t *mic = (ja_mic_t*)context;
    const void *span;
-   slock_lock(mic->reader);
-   if (mic->active && !retro_atomic_load_acquire_int(&mic->offline) && len
+   if (ja_mic_reader_ready(mic) && len
          && !(len % sizeof(float)) && retro_spsc_peek_span(&mic->ring, &span) >= len)
       return span;
-   slock_unlock(mic->reader);
    return NULL;
 }
 
@@ -1364,7 +1378,6 @@ static void ja_mic_release(void *context, size_t len)
 {
    ja_mic_t *mic = (ja_mic_t*)context;
    retro_spsc_read_end(&mic->ring, len);
-   slock_unlock(mic->reader);
 }
 
 static bool ja_mic_float(const void *driver_context, const void *context)
