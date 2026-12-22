@@ -363,15 +363,25 @@ static bool path_copy_tree_file(const char *src, const char *dst)
    return retro_vfs_copy_close_impl(copy) == 0;
 }
 
+static bool path_mkdir_one(const char *dir)
+{
+   int ret = path_mkdir_cb(dir);
+   return ret == 0 || (ret == -2 && path_is_directory(dir));
+}
+
 /* Copies the directory in the first @src_len characters of @src into
  * the one in the first @dst_len of @dst; both grow in place. */
 static bool path_copy_tree_dir(char *src, size_t src_len,
-      char *dst, size_t dst_len)
+      char *dst, size_t dst_len, bool parent_ready)
 {
    bool ok = true;
    libretro_vfs_implementation_dir *dir;
 
-   if (!path_is_directory(dst) && !path_mkdir(dst))
+   /* Inside the walk we already created or found the parent. Recover
+    * through path_mkdir if it disappeared between entries. */
+   if (!path_is_directory(dst)
+         && !(parent_ready && path_mkdir_one(dst))
+         && !path_mkdir(dst))
       return false;
    if (!(dir = retro_vfs_opendir_impl(src, true)))
       return false;
@@ -388,7 +398,7 @@ static bool path_copy_tree_dir(char *src, size_t src_len,
          ok = false;
       else if (retro_vfs_dirent_is_dir_impl(dir))
       {
-         if (!path_copy_tree_dir(src, src_entry, dst, dst_entry))
+         if (!path_copy_tree_dir(src, src_entry, dst, dst_entry, true))
             ok = false;
       }
       else if (!path_copy_tree_file(src, dst))
@@ -417,7 +427,7 @@ bool path_copy_tree(const char *src, const char *dst)
    strlcpy(src_buf, src, PATH_MAX_LENGTH);
    strlcpy(dst_buf, dst, PATH_MAX_LENGTH);
    ok = path_copy_tree_dir(src_buf, path_tree_trim(src_buf),
-         dst_buf, path_tree_trim(dst_buf));
+         dst_buf, path_tree_trim(dst_buf), false);
    free(src_buf);
    return ok;
 }
@@ -468,12 +478,6 @@ static bool path_mkdir_exists(const char *dir)
       return retro_vfs_is_native_directory(dir);
 #endif
    return path_is_directory(dir);
-}
-
-static bool path_mkdir_one(const char *dir)
-{
-   int ret = path_mkdir_cb(dir);
-   return ret == 0 || (ret == -2 && path_is_directory(dir));
 }
 
 /* On entry, path holds the first len bytes of dir, NUL-terminated. */
