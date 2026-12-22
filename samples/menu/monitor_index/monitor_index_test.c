@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 #include <boolean.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <string/stdstring.h>
 #include <time/rtime.h>
 #include <file/config_file.h>
@@ -63,7 +63,7 @@ int __wrap_video_display_server_list_outputs(video_output_info_t *out,
    return i;
 }
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -75,8 +75,8 @@ static void push_list(enum menu_displaylist_ctl_state type,
 {
    menu_displaylist_info_t info;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
 
    if (!buf || !menu_stack)
       return;
@@ -100,7 +100,7 @@ static void push_list(enum menu_displaylist_ctl_state type,
 static size_t dropdown_rows(int outputs, unsigned value)
 {
    char enum_s[16];
-   file_list_t *buf;
+   menu_rows_t *buf;
    scripted_outputs = outputs;
    configuration_set_uint(config_get_ptr(),
          config_get_ptr()->uints.video_monitor_index, value);
@@ -116,7 +116,7 @@ static size_t dropdown_rows(int outputs, unsigned value)
 
 static bool row_listed(const char *prefix)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
       if (string_starts_with(buf->list[i].path, prefix))

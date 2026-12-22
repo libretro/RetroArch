@@ -803,7 +803,7 @@ int generic_action_ok_displaylist_push(
    menu_list_t *menu_list                  = menu_st->entries.list;
    settings_t            *settings         = config_get_ptr();
    const char *menu_ident                  = (menu_st->driver_ctx && menu_st->driver_ctx->ident) ? menu_st->driver_ctx->ident : NULL;
-   file_list_t           *menu_stack       = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t           *menu_stack       = MENU_LIST_GET(menu_list, 0);
 #ifdef HAVE_AUDIOMIXER
    bool audio_enable_menu                  = settings->bools.audio_enable_menu;
    bool audio_enable_menu_ok               = settings->bools.audio_enable_menu_ok;
@@ -1861,7 +1861,7 @@ int generic_action_ok_displaylist_push(
           * cursor and avoids adding the same folder to the stack twice. */
          if (parent_dir[0] && menu_stack && menu_stack->size >= 2)
          {
-            const struct item_file *previous = &menu_stack->list[menu_stack->size - 2];
+            const struct menu_row *previous = &menu_stack->list[menu_stack->size - 2];
             if (previous->path && *previous->path
                   && string_is_equal(previous->label, menu_label))
             {
@@ -2390,11 +2390,11 @@ static int action_ok_dl_from_map(const char *path,
     * and falls through to the archive/file browser. */
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *selection_buf = menu_list
+   menu_rows_t *selection_buf = menu_list
          ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    menu_file_list_cbs_t *cbs  = selection_buf
          ? (menu_file_list_cbs_t*)
-           file_list_get_actiondata_at_offset(selection_buf, idx) : NULL;
+           menu_rows_get_actiondata_at_offset(selection_buf, idx) : NULL;
 
    if (cbs && cbs->enum_idx != MSG_UNKNOWN)
    {
@@ -2747,7 +2747,7 @@ int generic_action_ok_command(enum event_command cmd)
  * directory the row's list went through */
 static const char *action_ok_video_screen_shader_row_list(void)
 {
-   file_list_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0);
+   menu_rows_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0);
    size_t i           = stack ? stack->size : 0;
    while (i-- > 0)
       if (!string_is_equal(stack->list[i].label,
@@ -3224,7 +3224,7 @@ static int action_ok_file_load(const char *path,
    struct menu_state *menu_st          = menu_state_get_ptr();
    menu_handle_t *menu                 = menu_st->driver_data;
    menu_list_t *menu_list              = menu_st->entries.list;
-   file_list_t *menu_stack             = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t *menu_stack             = MENU_LIST_GET(menu_list, 0);
 
    if (     filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SUBSYSTEM
          || filebrowser_get_type() == FILEBROWSER_SELECT_FILE_SESSION)
@@ -5187,7 +5187,7 @@ static int action_ok_file_load_ffmpeg(const char *path,
    const char *menu_path           = NULL;
    struct menu_state *menu_st      = menu_state_get_ptr();
    menu_list_t *menu_list          = menu_st->entries.list;
-   file_list_t *menu_stack         = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t *menu_stack         = MENU_LIST_GET(menu_list, 0);
 
    if (menu_stack && menu_stack->size)
       menu_path = menu_stack->list[menu_stack->size - 1].path;
@@ -5701,7 +5701,7 @@ static int action_ok_file_load_imageviewer(const char *path,
    const char *menu_path           = NULL;
    struct menu_state *menu_st      = menu_state_get_ptr();
    menu_list_t *menu_list          = menu_st->entries.list;
-   file_list_t *menu_stack         = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t *menu_stack         = MENU_LIST_GET(menu_list, 0);
 
    if (menu_stack && menu_stack->size)
       menu_path = menu_stack->list[menu_stack->size - 1].path;
@@ -6578,7 +6578,7 @@ finish:
          if (string_is_equal(menu_label, MENU_ENUM_LABEL_DEFERRED_CORE_CONTENT_LIST_STR))
          {
             menu_list_t *menu_list     = menu_st->entries.list;
-            file_list_t *selection_buf = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+            menu_rows_t *selection_buf = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
             const char *filename       = path_basename(transf->path);
 
             if (selection_buf && filename && *filename)
@@ -6589,7 +6589,7 @@ finish:
                   const char *entry_path = selection_buf->list[i].path;
                   if (entry_path && string_is_equal(entry_path, filename))
                   {
-                     file_list_set_label_at_offset(selection_buf, i, "[#]");
+                     menu_rows_set_label_at_offset(selection_buf, i, "[#]");
                      break;
                   }
                }
@@ -7020,7 +7020,7 @@ static int action_ok_dialog_init(struct menu_state *menu_st)
 {
    menu_displaylist_info_t info;
    menu_list_t *menu_list        = menu_st->entries.list;
-   file_list_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
    size_t selection              = menu_st->selection_ptr;
    settings_t *settings          = config_get_ptr();
 #ifdef HAVE_AUDIOMIXER
@@ -7719,7 +7719,7 @@ static int action_ok_push_video_hdr_display_settings_list(const char *path,
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *selection_buf = menu_list
+   menu_rows_t *selection_buf = menu_list
          ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    const char *key            = (selection_buf && idx < selection_buf->size)
          ? selection_buf->list[idx].alt : NULL;

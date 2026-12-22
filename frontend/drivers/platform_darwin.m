@@ -699,7 +699,7 @@ static int frontend_darwin_parse_drive_list(void *data, bool load_content)
    int ret = -1;
 #if TARGET_OS_IPHONE || defined(HAVE_APPLE_STORE)
 #ifdef HAVE_MENU
-   file_list_t *list                     = (file_list_t*)data;
+   menu_rows_t *list                     = (menu_rows_t*)data;
    enum msg_hash_enums enum_idx          = load_content
       ? MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR
       : MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY;

@@ -4442,7 +4442,7 @@ static const char *materialui_sublabel_view(const materialui_handle_t *mui,
  *   the sublabel of entry 'entry_idx' */
 static uint8_t materialui_count_sublabel_lines(
       materialui_handle_t* mui, int usable_width,
-      file_list_t *list, size_t entry_idx, bool has_icon, bool entry_selected)
+      menu_rows_t *list, size_t entry_idx, bool has_icon, bool entry_selected)
 {
    const menu_file_list_cbs_t *cbs;
    menu_entry_t entry;
@@ -6242,11 +6242,11 @@ static void materialui_compute_entries_box_default(
       unsigned dims, unsigned header_height)
 {
    size_t i;
-   const file_list_t *stack;
+   const menu_rows_t *stack;
    bool categories, latency, drivers;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    float node_entry_width     = (float)VIDEO_SCALE_W(dims) -
          (float)mui->browser_pane_width -
          (float)(mui->landscape_optimization.border_width * 2) -
@@ -6501,7 +6501,7 @@ static void materialui_compute_entries_box_playlist_list(
    size_t i;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t entries_end         = list ? list->size : 0;
    float node_entry_width     = (float)VIDEO_SCALE_W(dims) -
          (float)(mui->landscape_optimization.border_width * 2) -
@@ -6578,7 +6578,7 @@ static void materialui_compute_entries_box_playlist_dual_icon(
    size_t i;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t entries_end         = list ? list->size : 0;
    float node_entry_width     = (float)VIDEO_SCALE_W(dims) -
          (float)(mui->landscape_optimization.border_width * 2) -
@@ -6626,7 +6626,7 @@ static void materialui_compute_entries_box_playlist_desktop(
    size_t i;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t entries_end         = list ? list->size : 0;
    /* Entry width is available screen width minus
     * thumbnail sidebar
@@ -6694,7 +6694,7 @@ static void materialui_compute_entries_box_savestate_list(
    size_t i;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t entries_end         = list ? list->size : 0;
    /* Entry width is available screen width minus
     * thumbnail sidebar
@@ -6755,7 +6755,7 @@ static void (*materialui_compute_entries_box)(
 
 /* Each layout records the running height before adding the current row.
  * During a rebuild the old positions may no longer match the list. */
-static float materialui_get_entry_top(const file_list_t *list, size_t index,
+static float materialui_get_entry_top(const menu_rows_t *list, size_t index,
       bool layout_valid)
 {
    size_t i;
@@ -6792,7 +6792,7 @@ static float materialui_get_scroll(materialui_handle_t *mui,
    materialui_node_t *node    = NULL;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *list          = MENU_LIST_GET_SELECTION(menu_list, 0);
+   menu_rows_t *list          = MENU_LIST_GET_SELECTION(menu_list, 0);
    size_t selection           = menu_st->selection_ptr;
    unsigned header_height     = p_disp->header_height;
    float view_centre          = 0.0f;
@@ -7457,7 +7457,7 @@ static void materialui_media_settings_show(void *user)
    /* A refreshed directory may have inserted rows before the file. */
    if ((mui->flags & MUI_FLAG_IS_FILE_LIST) && *materialui_browser_name(mui))
    {
-      file_list_t *list = menu_st->entries.list
+      menu_rows_t *list = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
       size_t i = menu_st->selection_ptr;
       if (list && (i >= list->size
@@ -7565,9 +7565,9 @@ static void materialui_reset_browser_selection(materialui_handle_t *mui)
 static void materialui_browser_update(materialui_handle_t *mui,
       struct menu_state *menu_st, bool opening)
 {
-   file_list_t *list = menu_st->entries.list
+   menu_rows_t *list = menu_st->entries.list
       ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
-   file_list_t *stack = menu_st->entries.list
+   menu_rows_t *stack = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    const char *directory = NULL, *name = NULL;
    size_t history_prefix = 0;
@@ -7615,7 +7615,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
    if ((mui->flags & MUI_FLAG_IS_FILE_LIST) && list && stack && stack->size
          && menu_st->selection_ptr < list->size)
    {
-      const struct item_file *item = &list->list[menu_st->selection_ptr];
+      const struct menu_row *item = &list->list[menu_st->selection_ptr];
       bool music;
       /* Reuse positive format checks only. The player can be
        * disabled while the same track remains selected. */
@@ -7859,7 +7859,7 @@ static uint32_t materialui_pointer_target(const materialui_handle_t *mui)
 /* Playlist rows have ordered top and bottom edges. Use their stored
  * coordinates to match the render loop's pixel rounding even after
  * many fractional row heights have accumulated. */
-static size_t materialui_playlist_row_bound(const file_list_t *list,
+static size_t materialui_playlist_row_bound(const menu_rows_t *list,
       float origin, int edge, bool use_bottom)
 {
    size_t lo = 0;
@@ -7887,7 +7887,7 @@ static size_t materialui_playlist_row_bound(const file_list_t *list,
  * - Handle dynamic pointer input
  * - Handle streaming thumbnails */
 static MUI_NOINLINE void materialui_popup_cancel(materialui_handle_t *mui,
-      file_list_t *list, size_t selection)
+      menu_rows_t *list, size_t selection)
 {
    menu_entry_t choice;
    MENU_ENTRY_INITIALIZE(choice);
@@ -7904,7 +7904,7 @@ static void materialui_popup_close(materialui_handle_t *mui)
 
 /* Only the captured anchor can lend its slider to the choice list. */
 rarch_setting_t *materialui_popup_slider(void *data, enum msg_hash_enums id,
-      const file_list_t *choices)
+      const menu_rows_t *choices)
 {
    materialui_handle_t *mui = (materialui_handle_t*)data;
    unsigned type;
@@ -7923,7 +7923,7 @@ rarch_setting_t *materialui_popup_slider(void *data, enum msg_hash_enums id,
 void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t *setting)
 {
    materialui_handle_t *mui = (materialui_handle_t*)menu_st->userdata;
-   file_list_t *list;
+   menu_rows_t *list;
    size_t i;
    int index;
    float value;
@@ -8006,7 +8006,7 @@ static void materialui_render(void *data,
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
    menu_input_t *menu_input   = &menu_st->input_state;
-   file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t entries_end         = list ? list->size : 0;
    size_t selection           = menu_st->selection_ptr;
    unsigned header_height     = p_disp->header_height;
@@ -10450,7 +10450,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
       materialui_handle_t *mui, void *userdata,
       unsigned video_dims,
       unsigned header_height, int x_offset,
-      file_list_t *list, size_t selection, char *metadata_buf)
+      menu_rows_t *list, size_t selection, char *metadata_buf)
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
@@ -10710,7 +10710,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
       materialui_handle_t *mui, void *userdata,
       unsigned video_dims,
       unsigned header_height, int x_offset,
-      file_list_t *list, size_t selection, char *metadata_buf)
+      menu_rows_t *list, size_t selection, char *metadata_buf)
 {
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
@@ -10821,7 +10821,7 @@ static void (*materialui_render_selected_entry_aux)(
       materialui_handle_t *mui, void *userdata,
       unsigned video_dims,
       unsigned header_height, int x_offset,
-      file_list_t *list, size_t selection, char *metadata_buf) = NULL;
+      menu_rows_t *list, size_t selection, char *metadata_buf) = NULL;
 
 /* ==============================
  * materialui_render_selected_entry_aux() END
@@ -10830,7 +10830,7 @@ static void (*materialui_render_selected_entry_aux)(
 /* Draws current menu list */
 static void materialui_render_browser_pane(materialui_handle_t *mui,
       void *userdata, unsigned dims, unsigned header, int offset,
-      const struct item_file *item, char *label)
+      const struct menu_row *item, char *label)
 {
    unsigned width = mui->browser_pane_width;
    unsigned bottom = VIDEO_SCALE_H(dims) - VIDEO_SCALE_H(mui->nav_bar_layout_dims);
@@ -10917,7 +10917,7 @@ static void materialui_tile_scrollbar(void *userdata, video_frame_info_t *info,
          info->userdata, info->dims, right, y, width, height, dragging, moving);
 }
 
-static unsigned materialui_empty_message_icon(const file_list_t *list)
+static unsigned materialui_empty_message_icon(const menu_rows_t *list)
 {
    const menu_file_list_cbs_t *cbs;
    if (!list || list->size != 1 || !list->list)
@@ -10983,7 +10983,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
    struct menu_state *menu_st  = menu_state_get_ptr();
    menu_list_t *menu_list      = menu_st->entries.list;
    menu_input_t *menu_input    = &menu_st->input_state;
-   file_list_t *list           = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *list           = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t entries_end          = list ? list->size : 0;
    unsigned header_height      = p_disp->header_height;
    bool touch_feedback_enabled =
@@ -11302,7 +11302,7 @@ static void materialui_tile_highlight(void *data, video_frame_info_t *info,
 
 static void materialui_settings_surfaces(materialui_handle_t *mui,
       gfx_display_t *disp, void *userdata, unsigned dims,
-      const file_list_t *list, int x_offset)
+      const menu_rows_t *list, int x_offset)
 {
    size_t i = mui->first_onscreen_entry;
    size_t limit = mui->last_onscreen_entry < list->size
@@ -11352,7 +11352,7 @@ static void materialui_render_selection_highlight(
       materialui_node_t *node    = NULL;
       struct menu_state *menu_st = menu_state_get_ptr();
       menu_list_t *menu_list     = menu_st->entries.list;
-      file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+      menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
       if (!list || selection >= list->size)
          return;
 
@@ -11430,7 +11430,7 @@ static void materialui_render_selection_highlight(
 MUI_NOINLINE static void materialui_render_entry_touch_feedback(
       materialui_handle_t *mui,
       gfx_display_t *p_disp, void *userdata,
-      menu_input_t *menu_input, const file_list_t *list,
+      menu_input_t *menu_input, const menu_rows_t *list,
       unsigned video_dims,
       unsigned header_height, int x_offset,
       size_t current_selection, bool grouped)
@@ -12214,7 +12214,7 @@ static bool materialui_get_selected_thumbnails(
       gfx_thumbnail_t **primary_thumbnail,
       gfx_thumbnail_t **secondary_thumbnail)
 {
-   file_list_t *list            = NULL;
+   menu_rows_t *list            = NULL;
    materialui_node_t *node      = NULL;
    struct menu_state   *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list       = menu_st->entries.list;
@@ -13356,7 +13356,7 @@ static bool materialui_draw_media_button(void *driver, gfx_display_t *disp,
 /* Main function of the menu driver
  * Draws all menu elements */
 static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
-      void *userdata, unsigned dims, const file_list_t *choices, size_t focus)
+      void *userdata, unsigned dims, const menu_rows_t *choices, size_t focus)
 {
    materialui_popup_t *popup = &mui->popup;
    unsigned pad = MAX(1U, mui->margin / 3);
@@ -13386,7 +13386,7 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
    for (i = 0; i < popup->slots && popup->first + i < choices->size; i++)
    {
       size_t idx = popup->first + i;
-      const struct item_file *item = &choices->list[idx];
+      const struct menu_row *item = &choices->list[idx];
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
       bool checked = popup->slider_choice ? idx + 1 == popup->slider_choice : cbs && cbs->checked;
       int top = popup->y + i * popup->row_height;
@@ -13466,7 +13466,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    video_driver_state_t *video_st = video_state_get_ptr();
    struct menu_state *menu_st     = menu_state_get_ptr();
    menu_list_t *menu_list         = menu_st->entries.list;
-   file_list_t *list              = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
+   menu_rows_t *list              = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
    menu_input_t *menu_input       = &menu_st->input_state;
    size_t selection               = menu_st->selection_ptr;
    unsigned header_height         = p_disp->header_height;
@@ -14598,7 +14598,7 @@ static unsigned materialui_browser_pane_width(materialui_handle_t *mui,
       struct menu_state *menu_st)
 {
    size_t i;
-   file_list_t *list, *stack;
+   menu_rows_t *list, *stack;
    const char *parent;
    unsigned width = VIDEO_SCALE_W(mui->last_dims);
    unsigned rail = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
@@ -15134,7 +15134,7 @@ static void materialui_reset_thumbnails(materialui_handle_t *mui)
    int i;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
 
    if (!list)
       return;
@@ -15294,7 +15294,7 @@ static bool materialui_wheel_scroll(void *data, int notches)
 
    if (mui->popup.rows)
    {
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
       int first = (int)mui->popup.first + notches;
       materialui_popup_scroll(&mui->popup, menu_state_get_ptr(), first, list->size);
       return true;
@@ -15445,7 +15445,7 @@ static void materialui_navigation_set(void *data, bool scroll)
          (scroll) ? MUI_ANIM_DURATION_SCROLL : 0, MUI_SCROLL_SELECTION);
 }
 
-static void materialui_list_set_selection(void *data, file_list_t *list)
+static void materialui_list_set_selection(void *data, menu_rows_t *list)
 {
    /* This is called upon MENU_ACTION_CANCEL
     * Have to set 'scroll' to false, otherwise
@@ -15655,7 +15655,7 @@ static void materialui_init_transition_animation(materialui_handle_t *mui,
 }
 
 #if defined(HAVE_LIBRETRODB)
-static bool materialui_is_explore_list(const char *label, const struct item_file *first)
+static bool materialui_is_explore_list(const char *label, const struct menu_row *first)
 {
    if (!string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_EXPLORE_LIST_STR)
          && !string_is_equal(label, MENU_ENUM_LABEL_EXPLORE_TAB_STR))
@@ -15677,8 +15677,8 @@ static void materialui_populate_entries(void *data, const char *path,
    materialui_handle_t *mui   = (materialui_handle_t*)data;
    struct menu_state *menu_st = menu_state_get_ptr();
    settings_t *settings       = config_get_ptr();
-   const file_list_t *rows;
-   const struct item_file *first;
+   const menu_rows_t *rows;
+   const struct menu_row *first;
    unsigned first_type;
    uint8_t remember_selection = settings->uints.menu_remember_selection;
 
@@ -15699,7 +15699,7 @@ static void materialui_populate_entries(void *data, const char *path,
    menu_entries_get_title(mui->menu_title, sizeof(mui->menu_title));
    if (mui->popup.rows)
    {
-      file_list_t *choices = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      menu_rows_t *choices = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       bool dropdown = string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_STR)
             || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_SPECIAL_STR);
       bool shader = string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PARAMETER_STR)
@@ -16082,7 +16082,7 @@ static int materialui_drop_playlist_image(materialui_handle_t *mui,
       const struct menu_file_drop *drop)
 {
    struct menu_state *menu = menu_state_get_ptr();
-   file_list_t *list = menu->entries.list ? MENU_LIST_GET_SELECTION(menu->entries.list, 0) : NULL;
+   menu_rows_t *list = menu->entries.list ? MENU_LIST_GET_SELECTION(menu->entries.list, 0) : NULL;
    unsigned header = disp_get_ptr()->header_height;
    bool desktop = mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_DESKTOP;
    bool dual = mui->list_view_type == MUI_LIST_VIEW_PLAYLIST_THUMB_DUAL_ICON;
@@ -16245,7 +16245,7 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
          {
             settings_t *settings        = config_get_ptr();
             struct menu_state *menu_st  = menu_state_get_ptr();
-            const file_list_t *stack    = menu_st->entries.list
+            const menu_rows_t *stack    = menu_st->entries.list
                   ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
 
             /* Reset playlist icon list */
@@ -16290,7 +16290,7 @@ static bool materialui_preswitch_tabs(materialui_handle_t *mui,
       materialui_nav_bar_menu_tab_t *target_tab)
 {
    size_t stack_size              = 0;
-   file_list_t *menu_stack        = NULL;
+   menu_rows_t *menu_stack        = NULL;
    bool stack_flushed             = false;
    struct menu_state   *menu_st   = menu_state_get_ptr();
    menu_list_t *menu_list         = menu_st->entries.list;
@@ -16337,20 +16337,20 @@ static bool materialui_preswitch_tabs(materialui_handle_t *mui,
    switch (target_tab->type)
    {
       case MUI_NAV_BAR_MENU_TAB_PLAYLISTS:
-         file_list_set_label_at_offset(menu_stack, stack_size - 1,
+         menu_rows_set_label_at_offset(menu_stack, stack_size - 1,
             MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
          menu_stack->list[stack_size - 1].type =
             MENU_PLAYLISTS_TAB;
          break;
       case MUI_NAV_BAR_MENU_TAB_SETTINGS:
-         file_list_set_label_at_offset(menu_stack, stack_size - 1,
+         menu_rows_set_label_at_offset(menu_stack, stack_size - 1,
             MENU_ENUM_LABEL_SETTINGS_TAB_STR);
          menu_stack->list[stack_size - 1].type =
             MENU_SETTINGS;
          break;
       case MUI_NAV_BAR_MENU_TAB_MAIN:
       default:
-         file_list_set_label_at_offset(menu_stack, stack_size - 1,
+         menu_rows_set_label_at_offset(menu_stack, stack_size - 1,
             MENU_ENUM_LABEL_MAIN_MENU_STR);
          menu_stack->list[stack_size - 1].type =
             MENU_SETTINGS;
@@ -16418,7 +16418,7 @@ static int materialui_switch_tabs(materialui_handle_t *mui,
    {
       struct menu_state   *menu_st = menu_state_get_ptr();
       menu_list_t *menu_list       = menu_st->entries.list;
-      file_list_t *selection_buf   = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+      menu_rows_t *selection_buf   = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
       bool stack_flushed           = false;
       int ret                      = 0;
 
@@ -16624,7 +16624,7 @@ static enum menu_action materialui_parse_menu_entry_action(
        !materialui_entry_onscreen(mui, menu_st->selection_ptr))
    {
       menu_list_t *list = menu_st->entries.list;
-      file_list_t *rows = list ? MENU_LIST_GET_SELECTION(list, 0) : NULL;
+      menu_rows_t *rows = list ? MENU_LIST_GET_SELECTION(list, 0) : NULL;
       if (rows && mui->first_onscreen_entry <= mui->last_onscreen_entry &&
           mui->last_onscreen_entry < rows->size)
          materialui_auto_select_onscreen_entry(mui, MUI_ONSCREEN_ENTRY_CENTRE);
@@ -16905,7 +16905,7 @@ static enum menu_action materialui_parse_menu_entry_action(
             if (mui->flags & MUI_FLAG_IS_EXPLORE_LIST)
             {
 #if defined(HAVE_LIBRETRODB)
-               const file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+               const menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
                size_t selection = menu_st->selection_ptr;
                unsigned type;
                /* The visible range can outlive a shortened Explore list. */
@@ -17005,7 +17005,7 @@ static int materialui_menu_entry_action(
    if (mui->popup.rows)
    {
       materialui_popup_t *popup = &mui->popup;
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       int step = 0;
       switch (action)
       {
@@ -17067,7 +17067,7 @@ static int materialui_list_push(void *data, void *userdata,
       menu_displaylist_info_t *info, unsigned type)
 {
    materialui_handle_t *mui = (materialui_handle_t*)userdata;
-   file_list_t *list = info->list;
+   menu_rows_t *list = info->list;
    size_t i, begin, end, anchor;
    enum msg_hash_enums setting_id;
    int top, bottom, above, below, left, right, gap;
@@ -17267,8 +17267,8 @@ static bool materialui_preview_matches_selection(const materialui_handle_t *mui,
       const struct menu_state *menu_st)
 {
    menu_list_t *lists = menu_st->entries.list;
-   const file_list_t *rows = lists ? MENU_LIST_GET_SELECTION(lists, 0) : NULL;
-   const file_list_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
+   const menu_rows_t *rows = lists ? MENU_LIST_GET_SELECTION(lists, 0) : NULL;
+   const menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
    size_t selection = menu_st->selection_ptr;
 
    return rows && selection < rows->size && stack && stack->size
@@ -17589,7 +17589,7 @@ static int materialui_pointer_up_nav_bar(
 
 /* Check the row at the scroll position associated with the gesture. */
 static bool materialui_pointer_on_row(float scroll_y,
-      const file_list_t *list, unsigned ptr, unsigned x, unsigned y,
+      const menu_rows_t *list, unsigned ptr, unsigned x, unsigned y,
       unsigned header_height)
 {
    const materialui_node_t *node;
@@ -17608,7 +17608,7 @@ static bool materialui_pointer_on_row(float scroll_y,
 /* The hover index at release may belong to a different row. Use the
  * scroll offset from each end of the gesture to check the same entry. */
 static bool materialui_press_on_row(const materialui_handle_t *mui,
-      const file_list_t *rows, unsigned ptr, unsigned x, unsigned y,
+      const menu_rows_t *rows, unsigned ptr, unsigned x, unsigned y,
       unsigned header_height, bool had_press)
 {
    if (!materialui_pointer_on_row(mui->scroll_y, rows, ptr, x, y, header_height))
@@ -17637,7 +17637,7 @@ static int materialui_pointer_up(void *userdata,
    menu_input_t *menu_input   = &menu_st->input_state;
    size_t selection           = menu_st->selection_ptr;
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *rows          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *rows          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t entries_end         = rows ? rows->size : 0;
    materialui_handle_t *mui   = (materialui_handle_t*)userdata;
    float scroll_y_max;
@@ -17994,7 +17994,7 @@ static int materialui_pointer_up(void *userdata,
 }
 
 static void materialui_update_press_on_insert(materialui_handle_t *mui,
-      const file_list_t *list, size_t index)
+      const menu_rows_t *list, size_t index)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *lists = menu_st->entries.list;
@@ -18056,7 +18056,7 @@ static void materialui_update_press_on_insert(materialui_handle_t *mui,
  * This function allocates the materialui_node_t
  * for the new entry. */
 static void materialui_list_insert(void *userdata,
-      file_list_t *list,
+      menu_rows_t *list,
       const char *path, const char *fullpath,
       const char *label, size_t list_size, unsigned type)
 {
@@ -19001,7 +19001,7 @@ static void materialui_list_insert(void *userdata,
 }
 
 /* Clears the current menu list */
-static void materialui_list_clear(file_list_t *list)
+static void materialui_list_clear(menu_rows_t *list)
 {
    size_t i;
    size_t _len = list ? list->size : 0;
@@ -19019,7 +19019,7 @@ static void materialui_list_clear(file_list_t *list)
 
       gfx_thumbnail_reset(&node->thumbnails.primary);
       gfx_thumbnail_reset(&node->thumbnails.secondary);
-      file_list_free_userdata(list, i);
+      menu_rows_free_userdata(list, i);
    }
 }
 
@@ -19056,7 +19056,7 @@ static void materialui_refresh_thumbnail_image(void *userdata, size_t i,
       size_t j                = (mui->first_onscreen_entry) ? mui->first_onscreen_entry - 1 : 0;
       size_t j_max;
       materialui_node_t *node = NULL;
-      file_list_t *list       = MENU_LIST_GET_SELECTION(menu_list, 0);
+      menu_rows_t *list       = MENU_LIST_GET_SELECTION(menu_list, 0);
       float stream_delay      = gfx_thumb_get_ptr()->stream_delay;
 
       /* A download may finish after the list shrinks but before the

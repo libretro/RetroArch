@@ -68,7 +68,7 @@
 #include <boolean.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <time/rtime.h>
 #include <queues/task_queue.h>
 #include <streams/file_stream.h>
@@ -189,7 +189,7 @@ static void push_core_settings(void)
    pump(3);
 }
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -199,7 +199,7 @@ static file_list_t *selection_buf(void)
 /* The row a choice is on, in the list as it is now */
 static size_t row(enum msg_hash_enums label)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    const char *want = msg_hash_to_str(label);
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
@@ -1863,7 +1863,7 @@ static void lane_outside_load(const char *dir)
 /* The first row of an entry type, NO_ROW if none */
 static size_t row_type(unsigned type)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
       if (buf->list[i].type == type)

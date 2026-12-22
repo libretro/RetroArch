@@ -2,7 +2,7 @@
 #define COMPANION_ROWS_H
 
 #include <lists/dir_list.h>
-#include <lists/file_list.h>
+#include "../../menu/menu_rows.h"
 #include <retro_inline.h>
 
 struct companion_row
@@ -15,7 +15,7 @@ struct companion_rows
 {
    struct companion_row *rows;
    size_t size, capacity;
-   struct file_list_strings *strings;
+   struct menu_string_store *strings;
 };
 
 static INLINE struct companion_rows *companion_rows_new(void)
@@ -27,7 +27,7 @@ static INLINE void companion_rows_free(struct companion_rows *list)
 {
    if (list)
    {
-      file_list_strings_release(list->strings);
+      menu_string_store_release(list->strings);
       free(list->rows);
       free(list);
    }
@@ -50,10 +50,10 @@ static INLINE bool companion_rows_append(struct companion_rows *list,
       list->rows = row;
       list->capacity = capacity;
    }
-   if (!list->strings && !(list->strings = file_list_strings_new(256)))
+   if (!list->strings && !(list->strings = menu_string_store_new(256)))
       return false;
    row = &list->rows[list->size];
-   if (!(row->text = file_list_strings_dup(list->strings, text)))
+   if (!(row->text = menu_string_store_dup(list->strings, text)))
       return false;
    row->type = type;
    list->size++;

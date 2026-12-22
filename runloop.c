@@ -9928,7 +9928,7 @@ static enum runloop_state_enum runloop_check_state(
                && !runloop_st->content_switching)
       {
          menu_list_t *menu_list    = menu_st->entries.list;
-         file_list_t *menu_stack   = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
+         menu_rows_t *menu_stack   = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
          const char *deferred_path = menu ? menu->deferred_path : NULL;
          const char *flush_target  = MENU_ENUM_LABEL_MAIN_MENU_STR;
          size_t stack_offset       = 1;

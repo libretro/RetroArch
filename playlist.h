@@ -308,8 +308,8 @@ typedef struct playlist_lend
 {
    playlist_lend_row_t *rows; /* One per entry, in playlist order */
    size_t count;
-   struct file_list_strings *held; /* The playlist's store, held */
-   struct file_list_strings *own;  /* Strings set after load, copied */
+   struct menu_string_store *held; /* The playlist's store, held */
+   struct menu_string_store *own;  /* Strings set after load, copied */
 } playlist_lend_t;
 
 /**
@@ -328,9 +328,9 @@ typedef struct playlist_lend
  **/
 playlist_lend_t *playlist_lend(playlist_t *playlist);
 
-struct file_list;
+struct menu_rows;
 /* Lend only strings from the immutable load store. */
-void playlist_lend_strings(playlist_t *playlist, struct file_list *list);
+void playlist_lend_strings(playlist_t *playlist, struct menu_rows *list);
 
 void playlist_lend_free(playlist_lend_t *lend);
 

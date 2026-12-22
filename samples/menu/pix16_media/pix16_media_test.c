@@ -154,7 +154,7 @@ int main(int argc, char **argv)
    video_driver_state_t *video;
    const video_poke_interface_t *old_poke = NULL;
    video_poke_interface_t poke;
-   file_list_t *list, *stack;
+   menu_rows_t *list, *stack;
    menu_entry_t entry;
    gfx_media_playback_state_t state;
    char directory[DIR_MAX_LENGTH];
@@ -220,7 +220,7 @@ int main(int argc, char **argv)
       list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       stack = MENU_LIST_GET(menu_st->entries.list, 0);
       menu_dirwalk_cancel();
-      file_list_clear(list); file_list_clear(stack);
+      menu_rows_clear(list); menu_rows_clear(stack);
       fill_pathname_basedir(directory, argv[1], sizeof(directory));
       CHECK("bitmap menu defers the display font and icons",
             !retro_atomic_load_acquire_int(&pix->media_resources_tried)
@@ -235,10 +235,10 @@ int main(int argc, char **argv)
       }
       CHECK("browser stack", menu_entries_append(stack, directory, MENU_ENUM_LABEL_FAVORITES_STR,
                MENU_ENUM_LABEL_FAVORITES, FILE_TYPE_DIRECTORY, 0, 0, NULL));
-      CHECK("media row", file_list_append(list, path_basename(argv[1]), "",
+      CHECK("media row", menu_rows_append(list, path_basename(argv[1]), "",
                image ? FILE_TYPE_IMAGEVIEWER : music ? FILE_TYPE_MUSIC : FILE_TYPE_MOVIE, 0, 0));
       if (getenv("MEDIA_TEST_NEXT"))
-         CHECK("next media row", file_list_append(list, path_basename(getenv("MEDIA_TEST_NEXT")), "",
+         CHECK("next media row", menu_rows_append(list, path_basename(getenv("MEDIA_TEST_NEXT")), "",
                   music ? FILE_TYPE_MUSIC : image ? FILE_TYPE_IMAGEVIEWER : FILE_TYPE_MOVIE, 0, 0));
       menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
       menu_st->selection_ptr = 0; MENU_ENTRY_INITIALIZE(entry);

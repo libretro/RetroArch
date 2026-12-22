@@ -31,7 +31,7 @@ static bool test_fade_ready(test_viewer_t *v) { return v->fullscreen_thumbnail_a
 static gfx_thumbnail_t *test_thumbnail(test_viewer_t *v) { return v->browser_thumbnail; }
 static void test_prepare(test_viewer_t *v)
 {
-   file_list_t *list = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
    v->flags &= ~(MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_EXPLORE_LIST);
    v->flags |= MUI_FLAG_IS_FILE_LIST;
    v->list_view_type = MUI_LIST_VIEW_DEFAULT;
@@ -222,7 +222,7 @@ static int test_stale_row_ok(const char *path, const char *label, unsigned type,
 
 static unsigned sublabel_calls[2];
 
-static int test_row_sublabel(file_list_t *list, unsigned type, unsigned i,
+static int test_row_sublabel(menu_rows_t *list, unsigned type, unsigned i,
       const char *label, const char *path, char *s, size_t len)
 {
    (void)list;
@@ -370,15 +370,15 @@ static int test_materialui_measure(void *data, const char *msg, size_t len, floa
 static void test_idle_playlist_stream(materialui_handle_t *mui)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-   file_list_t saved = *rows;
+   menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_rows_t saved = *rows;
    size_t begin = menu_st->entries.begin;
    playlist_t *playlist = mui->playlist;
    size_t first = mui->first_onscreen_entry, last = mui->last_onscreen_entry;
    float scroll = mui->scroll_y, height = mui->content_height;
    uint32_t flags = mui->flags;
    size_t i;
-   struct item_file *items = (struct item_file*)calloc(64, sizeof(*items));
+   struct menu_row *items = (struct menu_row*)calloc(64, sizeof(*items));
    materialui_node_t *nodes = (materialui_node_t*)calloc(64, sizeof(*nodes));
    bool (*process)(materialui_handle_t*, struct menu_state*, materialui_node_t*,
          size_t, size_t, size_t, bool, bool, unsigned, bool) = materialui_render_process_entry;
@@ -508,7 +508,7 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
          enum materialui_list_view_type layout = mui->list_view_type;
          unsigned pane = mui->browser_pane_width;
          void (*aux)(materialui_handle_t*, void*, unsigned, unsigned, int,
-               file_list_t*, size_t) = materialui_render_selected_entry_aux;
+               menu_rows_t*, size_t) = materialui_render_selected_entry_aux;
          /* Keep a third allocated row as a sentinel outside the live list. */
          rows->size = 2;
          {
@@ -898,9 +898,9 @@ static void test_idle_playlist_stream(materialui_handle_t *mui)
 
 static void test_shortened_playlist_refresh(materialui_handle_t *mui)
 {
-   file_list_t *rows = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
-   file_list_t saved = *rows;
-   struct item_file items[2] = {{0}};
+   menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+   menu_rows_t saved = *rows;
+   struct menu_row items[2] = {{0}};
    materialui_node_t *nodes = (materialui_node_t*)calloc(2, sizeof(*nodes));
    size_t first = mui->first_onscreen_entry, last = mui->last_onscreen_entry;
    enum materialui_list_view_type view = mui->list_view_type;
@@ -1220,14 +1220,14 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
          MUI_TEXTURE_IMAGE, MUI_TEXTURE_MUSIC, MUI_TEXTURE_VIDEO,
          MUI_TEXTURE_HISTORY, MUI_TEXTURE_VIDEO, MUI_TEXTURE_PLAYLIST, MUI_TEXTURE_PLAYLIST
       };
-      file_list_t rows = {0};
+      menu_rows_t rows = {0};
       settings_t *settings = config_get_ptr();
       bool icons = settings->bools.menu_materialui_icons_enable;
       settings->bools.menu_materialui_icons_enable = true;
       for (i = 0; i < ARRAY_SIZE(paths); i++)
       {
          materialui_node_t *item;
-         if (!file_list_append(&rows, paths[i], "", MENU_SETTING_ACTION, 0, 0))
+         if (!menu_rows_append(&rows, paths[i], "", MENU_SETTING_ACTION, 0, 0))
             break;
          materialui_list_insert(mui, &rows, paths[i],
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LIST),
@@ -1259,12 +1259,12 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
                && item->icon_texture_index == 2);
          materialui_free_playlist_icon_list(mui);
       }
-      file_list_deinitialize(&rows);
+      menu_rows_deinitialize(&rows);
       settings->bools.menu_materialui_icons_enable = icons;
    }
    {
       struct menu_state *menu_st = menu_state_get_ptr();
-      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       settings_t *settings = config_get_ptr();
       bool enabled = settings->bools.menu_materialui_playlist_icons_enable;
       unsigned refresh = MENU_ST_FLAG_PREVENT_POPULATE | MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
@@ -1287,14 +1287,14 @@ static void test_playlist_icon_cache(materialui_handle_t *mui, const char *dir)
          mui->flags = saved_flags;
          menu_st->flags &= ~refresh;
       }
-      if (file_list_append(stack, "",
+      if (menu_rows_append(stack, "",
                msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_PLAYLIST_MANAGER_LIST),
                MENU_SETTING_ACTION, 0, 0))
       {
          materialui_environ(MENU_ENVIRON_RESET_HORIZONTAL_LIST, NULL, mui);
          CHECK("icon reset refreshes visible Playlist Manager rows",
                (menu_st->flags & refresh) == refresh);
-         file_list_pop(stack, NULL);
+         menu_rows_pop(stack, NULL);
       }
       else
          CHECK("install Playlist Manager stack entry", false);
@@ -1463,7 +1463,7 @@ static bool test_current_visible(struct menu_state *menu_st)
    test_viewer_t *viewer = (test_viewer_t*)menu_st->userdata;
    if (!test_showing(viewer) || !test_thumbnail(viewer)->texture)
    {
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       fprintf(stderr, "modal image unavailable: shown=%u selection=%lu path=%s texture=%lu status=%u\n",
             test_showing(viewer), (unsigned long)menu_st->selection_ptr,
             menu_st->selection_ptr < list->size ? list->list[menu_st->selection_ptr].path : "none",
@@ -1551,8 +1551,8 @@ static bool test_history_tab(void *data)
 static bool test_pad_icon(test_viewer_t *v, enum msg_hash_enums enum_idx,
       const char *label, unsigned type)
 {
-   struct item_file item;
-   file_list_t list;
+   struct menu_row item;
+   menu_rows_t list;
    materialui_node_t *node;
    bool pad;
    test_viewer_t *mui = (test_viewer_t*)calloc(1, sizeof(*mui));
@@ -1613,7 +1613,7 @@ int main(int argc,char **argv)
    video_driver_state_t *video;
    const video_poke_interface_t *old_poke;
    static video_poke_interface_t poke;
-   file_list_t *list,*stack;
+   menu_rows_t *list,*stack;
    char *rarch_argv[6];
    static char directory[PATH_MAX_LENGTH];
    gfx_media_playback_state_t state;
@@ -1864,8 +1864,8 @@ int main(int argc,char **argv)
       }
       if (tick == 4000)
       {
-         file_list_t *items = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-         file_list_t *frames = MENU_LIST_GET(menu_st->entries.list, 0);
+         menu_rows_t *items = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+         menu_rows_t *frames = MENU_LIST_GET(menu_st->entries.list, 0);
          size_t row;
          printf("launch state: flags=%x selection=%lu shown=%u texture=%lu\n",
                menu_st->flags, (unsigned long)menu_st->selection_ptr,
@@ -2250,13 +2250,13 @@ int main(int argc,char **argv)
       return failures ? 1 : 0;
    }
    list=MENU_LIST_GET_SELECTION(menu_st->entries.list,0);stack=MENU_LIST_GET(menu_st->entries.list,0);
-   file_list_clear(list);file_list_clear(stack);fill_pathname_basedir(directory,argv[1],sizeof(directory));
+   menu_rows_clear(list);menu_rows_clear(stack);fill_pathname_basedir(directory,argv[1],sizeof(directory));
    CHECK("file-browser directory installed",menu_entries_append(stack,directory,MENU_ENUM_LABEL_FAVORITES_STR,MENU_ENUM_LABEL_FAVORITES,FILE_TYPE_DIRECTORY,0,0,NULL));
    if (folder)
       CHECK("folder movies installed", media_folder_install(menu_st, list, directory, argv[1]));
    else
    {
-      CHECK("movie entry installed",file_list_append(list,path_basename(argv[1]),"",FILE_TYPE_MOVIE,0,0));
+      CHECK("movie entry installed",menu_rows_append(list,path_basename(argv[1]),"",FILE_TYPE_MOVIE,0,0));
       menu_st->driver_ctx->list_insert(viewer,list,path_basename(argv[1]),directory,"",0,FILE_TYPE_MOVIE);
    }
    menu_st->selection_ptr=folder ? 1 : 0;menu_st->current_time_us=native_gpu?cpu_features_get_time_usec():1000000;
@@ -2440,7 +2440,7 @@ int main(int argc,char **argv)
             if (edge == 0)
             {
                CHECK("append movie during scrollbar drag",
-                     file_list_append(list, "later.mp4", "", FILE_TYPE_MOVIE, 0, 0));
+                     menu_rows_append(list, "later.mp4", "", FILE_TYPE_MOVIE, 0, 0));
                if (failures)
                {
                   main_exit(NULL);
@@ -2490,7 +2490,7 @@ int main(int argc,char **argv)
                      && menu_st->selection_ptr == selection && !viewer->transition_alpha_lock
                      && menu_st->input_state.pointer.y_accel == 0.0f
                      && gfx_thumb_get_ptr()->stream_delay == viewer->thumbnail_stream_delay);
-               file_list_pop(list, NULL);
+               menu_rows_pop(list, NULL);
                materialui_pointer_down(viewer, viewer->scrollbar.x, grab_y, 0, NULL, NULL, 0);
                CHECK("scrollbar can be grabbed again", viewer->flags & MUI_FLAG_SCROLLBAR_DRAGGED);
                /* Simulate a lost release followed by a fresh list press. */
@@ -2828,10 +2828,10 @@ int main(int argc,char **argv)
       float delta = anim_get_ptr()->delta_time;
       viewer->browser_thumbnails_enabled = true;
       {
-         file_list_t *parents = MENU_LIST_GET(menu_st->entries.list, 0);
-         struct item_file *parent = &parents->list[parents->size - 1];
+         menu_rows_t *parents = MENU_LIST_GET(menu_st->entries.list, 0);
+         struct menu_row *parent = &parents->list[parents->size - 1];
          char *directory = parent->path;
-         struct item_file saved = list->list[0];
+         struct menu_row saved = list->list[0];
          size_t count = list->size;
          unsigned dims = viewer->last_dims;
          unsigned icon = viewer->icon_size;
@@ -3010,7 +3010,7 @@ int main(int argc,char **argv)
                && viewer->browser_thumbnail->status == GFX_THUMBNAIL_STATUS_UNKNOWN);
          viewer->browser_path[viewer->browser_name_offset] = initial;
          {
-            struct item_file *item = &list->list[menu_st->selection_ptr];
+            struct menu_row *item = &list->list[menu_st->selection_ptr];
             char *path = item->path;
             materialui_pointer_down(viewer, 1000, 360, 0, NULL, NULL, 0);
             item->path = (char*)"replacement.mp4";
@@ -3076,7 +3076,7 @@ int main(int argc,char **argv)
                && menu_st->selection_ptr == selected);
          viewer->browser_path[viewer->browser_name_offset] = initial;
          {
-            struct item_file *item = &list->list[selected];
+            struct menu_row *item = &list->list[selected];
             unsigned type = item->type;
             item->type = FILE_TYPE_DIRECTORY;
             viewer->media.settings_returning = true;
@@ -3463,7 +3463,7 @@ int main(int argc,char **argv)
          gfx_thumbnail_get_playback_state(test_thumbnail(viewer),menu_st->current_time_us,&state)&&state.paused);
 #endif
 #if defined(TEST_MATERIALUI)
-   CHECK("ordinary file installed",file_list_append(list,"notes.txt","",FILE_TYPE_PLAIN,0,0));
+   CHECK("ordinary file installed",menu_rows_append(list,"notes.txt","",FILE_TYPE_PLAIN,0,0));
    menu_st->driver_ctx->list_insert(viewer,list,"notes.txt",directory,"",1,FILE_TYPE_PLAIN);
    menu_st->selection_ptr=1;render(menu_st);
    CHECK("ordinary file retires browser movie and controls",!*viewer->browser_path&&!viewer->media.controls.target.user);
@@ -3472,7 +3472,7 @@ int main(int argc,char **argv)
    {
       float fade = gfx_thumb_get_ptr()->fade_duration;
       size_t next = list->size;
-      CHECK("second movie installed", file_list_append(list, "next.mp4", "", FILE_TYPE_MOVIE, 0, 0));
+      CHECK("second movie installed", menu_rows_append(list, "next.mp4", "", FILE_TYPE_MOVIE, 0, 0));
       menu_st->driver_ctx->list_insert(viewer, list, "next.mp4", directory, "", next, FILE_TYPE_MOVIE);
       gfx_thumbnail_set_fade_duration(150.0f);
       menu_st->selection_ptr = 0;

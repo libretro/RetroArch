@@ -8,7 +8,7 @@ static double media_folder_core_fps;
 static float media_folder_core_hz;
 
 
-static bool media_folder_install(struct menu_state *menu_st, file_list_t *list,
+static bool media_folder_install(struct menu_state *menu_st, menu_rows_t *list,
       const char *directory, const char *fixture)
 {
    static const unsigned episodes[] = {10, 2, 1, 11};
@@ -21,7 +21,7 @@ static bool media_folder_install(struct menu_state *menu_st, file_list_t *list,
    for (i = 0; i < count; i++)
    {
       snprintf(name, sizeof(name), "episode%u.%s", episodes[i], extension);
-      if (!file_list_append(list, name, "", FILE_TYPE_MOVIE, 0, 0))
+      if (!menu_rows_append(list, name, "", FILE_TYPE_MOVIE, 0, 0))
          return false;
       if (menu_st->driver_ctx->list_insert)
          menu_st->driver_ctx->list_insert(menu_st->userdata, list, name,
@@ -255,10 +255,10 @@ static bool media_folder_drive(struct menu_state *menu_st,
    puts("folder controls: previous works after EOF; Stop does not advance");
    if (getenv("MEDIA_TEST_SETTINGS"))
    {
-      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       size_t depth = stack->size;
       size_t selected = menu_st->selection_ptr;
-      file_list_t *entries;
+      menu_rows_t *entries;
       size_t row;
       bool found = false, valid;
       gfx_media_target_t playing = media->controls.target;

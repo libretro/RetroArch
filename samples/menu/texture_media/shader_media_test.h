@@ -122,7 +122,7 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
    CHECK("disabling the preset keeps the existing image texture",
          test_showing(viewer) && MEDIA_SAME());
    {
-      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       char *label = stack->list[stack->size - 1].label;
       /* Exercise refresh bookkeeping without leaving the image browser. */
       stack->list[stack->size - 1].label = (char*)MENU_ENUM_LABEL_SHADER_OPTIONS_STR;
@@ -134,7 +134,7 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
       menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    }
    {
-      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       size_t depth = stack->size;
       unsigned tick;
       CHECK("the viewer offers its Shaders toolbar action",
@@ -205,14 +205,14 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
          CHECK("open the viewer shader picker",
                command_event(CMD_EVENT_MENU_TOGGLE, NULL)
                && viewer->media.settings_open
-               && file_list_append(stack, folder, label, 0, 0, 0));
+               && menu_rows_append(stack, folder, label, 0, 0, 0));
          {
-            file_list_t rows = {0};
-            file_list_t *saved = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+            menu_rows_t rows = {0};
+            menu_rows_t *saved = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
             size_t selection = menu_st->selection_ptr;
-            CHECK("create picker parent", file_list_append(&rows, "..", "",
+            CHECK("create picker parent", menu_rows_append(&rows, "..", "",
                      FILE_TYPE_PARENT_DIRECTORY, 0, 0));
-            CHECK("create preset row", file_list_append(&rows, name, "",
+            CHECK("create preset row", menu_rows_append(&rows, name, "",
                      FILE_TYPE_SHADER_PRESET, 0, 0));
             menu_st->entries.list->selection_buf[0] = &rows;
             menu_st->selection_ptr = 1;
@@ -226,7 +226,7 @@ static void media_shader_check(struct menu_state *menu_st, test_viewer_t *viewer
                   && !test_showing(viewer));
             menu_st->entries.list->selection_buf[0] = saved;
             menu_st->selection_ptr = selection;
-            file_list_deinitialize(&rows);
+            menu_rows_deinitialize(&rows);
          }
          menu_cbs_init_bind_ok(&cbs, name, "", FILE_TYPE_SHADER_PRESET,
                0, label, strlen(label));

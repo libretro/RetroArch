@@ -2190,7 +2190,7 @@ MainWindow::~MainWindow()
    if (m_playlistSearchCancel)
       m_playlistSearchCancel->storeRelease(1);
 #ifdef QT_ONLINE_UPDATER
-   file_list_free(m_updaterList);
+   menu_rows_free(m_updaterList);
 #endif
    /* the Quick Menu windows are top-level windows of their own */
    delete m_coreOptionsDialog;
@@ -5084,16 +5084,16 @@ static const enum msg_hash_enums qt_updater_entries[] = {
    MENU_ENUM_LABEL_UPDATE_SLANG_SHADERS
 };
 
-static file_list_t *qt_updater_list_build(void)
+static menu_rows_t *qt_updater_list_build(void)
 {
    settings_t *settings = config_get_ptr();
-   file_list_t *list    = (file_list_t*)calloc(1, sizeof(*list));
+   menu_rows_t *list    = (menu_rows_t*)calloc(1, sizeof(*list));
    if (list && menu_displaylist_online_updater_shown(settings))
       menu_displaylist_parse_online_updater(list, settings);
    return list;
 }
 
-static enum msg_hash_enums qt_updater_entry_at(const file_list_t *list,
+static enum msg_hash_enums qt_updater_entry_at(const menu_rows_t *list,
       size_t i)
 {
    size_t j;
@@ -5126,10 +5126,10 @@ void MainWindow::rebuildUpdaterButtons()
    }
 
    /* kept: a button runs its entry from this list */
-   file_list_free(m_updaterList);
+   menu_rows_free(m_updaterList);
    if ((m_updaterList = qt_updater_list_build()))
    {
-      file_list_t *list = m_updaterList;
+      menu_rows_t *list = m_updaterList;
       for (i = 0; i < list->size; i++)
       {
          enum msg_hash_enums entry = qt_updater_entry_at(list, i);

@@ -2940,7 +2940,7 @@ static bool core_list_shown(void)
  * comes up on the content's supported-cores list with both on it */
 static void mode_cli_detect_many(void)
 {
-   file_list_t *list;
+   menu_rows_t *list;
    bool good = false;
    bool bad  = false;
    size_t k;
@@ -3083,7 +3083,7 @@ static const char *session_park_top_label(void)
 
 static size_t session_park_find_start(void)
 {
-   file_list_t *buf = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+   menu_rows_t *buf = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
    size_t i;
    if (!buf)
       return (size_t)-1;

@@ -29,13 +29,13 @@
 #endif
 
 #define FILL_LABEL_MACRO(func, lbl) \
-static int (func)(file_list_t *list, unsigned type, unsigned i, const char *label, const char *path, char *s, size_t len) \
+static int (func)(menu_rows_t *list, unsigned type, unsigned i, const char *label, const char *path, char *s, size_t len) \
 { \
    strlcpy(s, msg_hash_to_str(lbl), len); \
    return 0; \
 }
 
-const char *menu_cbs_get_file_caption(const struct item_file *item)
+const char *menu_cbs_get_file_caption(const struct menu_row *item)
 {
    const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
    if (!cbs || cbs->setting || cbs->action_sublabel
@@ -56,7 +56,7 @@ FILL_LABEL_MACRO(action_bind_label_video_windows_enable_android, MENU_ENUM_LABEL
 #endif
 
 static int action_bind_label_playlist_collection_entry(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -95,7 +95,7 @@ static int action_bind_label_playlist_collection_entry(
 
 #ifdef HAVE_CHEATS
 static int action_bind_label_cheat_browse_address(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -108,7 +108,7 @@ static int action_bind_label_cheat_browse_address(
 /* A screen's Display: "Display" on its page, the screen itself in Game
  * Screens */
 static int action_bind_label_video_screen_display(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -133,7 +133,7 @@ static int action_bind_label_video_screen_display(
 
 /* A screen's rows after its Display row, without "Game Screen N" */
 static int action_bind_label_video_screen_page(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -180,7 +180,7 @@ static int action_bind_label_video_screen_page(
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 /* Game Screens' row for a screen, as the core names it */
 static int action_bind_label_video_screen_settings(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -200,7 +200,7 @@ static int action_bind_label_video_screen_settings(
  * it, kept in its path when the list was built; the label is drawn on
  * the video thread under threaded video, where the list is not read */
 static int action_bind_label_video_hdr_display(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)

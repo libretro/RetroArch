@@ -19,7 +19,7 @@
 #include <stddef.h>
 
 #include <compat/strl.h>
-#include <lists/file_list.h>
+#include "../menu/menu_rows.h"
 #include <string/stdstring.h>
 
 #include "../msg_hash.h"
@@ -636,7 +636,7 @@ void msg_hash_us_index_init(void)
    {
       msg_hash_strtab_index_build(&msg_hash_us_index,
             &msg_hash_us_strtab);
-      file_list_add_static_strings((const char*)&msg_hash_us_blob,
+      menu_rows_add_static_strings((const char*)&msg_hash_us_blob,
             sizeof(msg_hash_us_blob));
    }
 #ifdef HAVE_MENU
@@ -644,7 +644,7 @@ void msg_hash_us_index_init(void)
    {
       msg_hash_strtab_index_build(&msg_hash_us_lbl_index,
             &msg_hash_us_lbl_strtab);
-      file_list_add_static_strings((const char*)&msg_hash_us_lbl_blob,
+      menu_rows_add_static_strings((const char*)&msg_hash_us_lbl_blob,
             sizeof(msg_hash_us_lbl_blob));
    }
 #endif

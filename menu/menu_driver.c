@@ -447,7 +447,7 @@ static retro_atomic_int_t menu_media_startup = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 /* menu_file_list_cbs_t is fixed-size and allocated once per appended
  * entry, so a playlist of any size used to cost one malloc() and one
- * free() per row on top of the two strdup()s file_list_append() already
+ * free() per row on top of the two strdup()s menu_rows_append() already
  * does.  A pool turns that into a free-list pop, and turns a rebuild of
  * a list of the same size into no calls into libc at all.
  *
@@ -580,7 +580,7 @@ static void menu_file_browser_format_display_name(const char *path,
    strlcpy_lit(s + _len, ")", len - _len);
 }
 
-size_t menu_entries_restorable_selection(const file_list_t *list,
+size_t menu_entries_restorable_selection(const menu_rows_t *list,
       size_t selection)
 {
    size_t      i;
@@ -666,14 +666,14 @@ static unsigned menu_file_browser_write_value(char *dst,
  * path or invoking value callbacks during Explore navigation. */
 unsigned menu_entries_get_type(size_t index)
 {
-   const file_list_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
+   const menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
    return list && index < list->size ? list->list[index].type : 0;
 }
 
 #ifdef HAVE_LIBRETRODB
 bool menu_entries_explore_is_quick_menu(void)
 {
-   const file_list_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
+   const menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0);
    const char *label = list && list->size ? list->list[0].label : NULL;
    return label && (string_is_equal(label, MENU_ENUM_LABEL_RUN_STR)
          || string_is_equal(label, MENU_ENUM_LABEL_RESUME_CONTENT_STR)
@@ -721,8 +721,8 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
    const char *entry_label     = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
    struct menu_state *menu_st  = &menu_driver_state;
-   file_list_t *selection_buf  = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, stack_idx);
-   file_list_t *list           = (userdata) ? (file_list_t*)userdata : selection_buf;
+   menu_rows_t *selection_buf  = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, stack_idx);
+   menu_rows_t *list           = (userdata) ? (menu_rows_t*)userdata : selection_buf;
    uint8_t entry_flags         = entry->flags;
 
    /* i is usually selection_ptr, which can run past a list rebuilt
@@ -755,7 +755,7 @@ static const char *menu_entry_resolve(menu_entry_t *entry, size_t stack_idx,
    if (cbs)
    {
       const char *label             = NULL;
-      file_list_t *menu_stack       = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_t *menu_stack       = MENU_LIST_GET(menu_st->entries.list, 0);
 
       entry->enum_idx               = cbs->enum_idx;
 
@@ -997,7 +997,7 @@ static unsigned menu_resampler_shape_for(const char *name)
    return MENU_KERNEL_BYPASS;
 }
 
-void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const file_list_t *list)
+void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const menu_rows_t *list)
 {
    entry->dropdown_id = MSG_UNKNOWN;
    if (list && i < list->size
@@ -1020,14 +1020,14 @@ void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const file_l
    }
 }
 
-const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list)
+const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, menu_rows_t *list)
 {
    const char *path = menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_DRAW);
    menu_entry_get_dropdown_preview(entry, i, list);
    return path;
 }
 
-const char *menu_entry_get_caption(menu_entry_t *entry, size_t i, file_list_t *list)
+const char *menu_entry_get_caption(menu_entry_t *entry, size_t i, menu_rows_t *list)
 {
    return menu_entry_resolve(entry, 0, i, list, true, MENU_ENTRY_RESOLVE_CAPTION);
 }
@@ -1035,7 +1035,7 @@ const char *menu_entry_get_caption(menu_entry_t *entry, size_t i, file_list_t *l
 static menu_search_terms_t *menu_entries_search_get_terms_internal(void)
 {
    struct menu_state *menu_st   = &menu_driver_state;
-   file_list_t *list            = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *list            = MENU_LIST_GET(menu_st->entries.list, 0);
    if (list && (list->size >= 1))
    {
       menu_file_list_cbs_t *cbs = NULL;
@@ -1059,7 +1059,7 @@ static menu_search_terms_t *menu_entries_search_get_terms_internal(void)
 static menu_search_terms_t *menu_entries_search_get_terms_alloc(void)
 {
    struct menu_state *menu_st   = &menu_driver_state;
-   file_list_t *list            = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *list            = MENU_LIST_GET(menu_st->entries.list, 0);
    if (list && (list->size >= 1))
    {
       menu_file_list_cbs_t *cbs = NULL;
@@ -1074,7 +1074,7 @@ static menu_search_terms_t *menu_entries_search_get_terms_alloc(void)
    return NULL;
 }
 
-/* file_list_t::actiondata_free hook for every list the menu owns.
+/* menu_rows_t::actiondata_free hook for every list the menu owns.
  * menu_file_list_cbs_t owns a further allocation now, so it can no
  * longer be torn down with a plain free(); routing it through the
  * hook means the seven call sites that can destroy a menu list --
@@ -1108,7 +1108,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
    size_t i, needle_len;
    struct menu_state *menu_st  = &menu_driver_state;
    menu_list_t *menu_list      = menu_st->entries.list;
-   file_list_t *list           = MENU_LIST_GET_SELECTION(menu_list, (unsigned)0);
+   menu_rows_t *list           = MENU_LIST_GET_SELECTION(menu_list, (unsigned)0);
    bool match_found            = false;
    bool char_search            = false;
    char needle_char            = 0;
@@ -1340,7 +1340,7 @@ size_t menu_entries_get_title(char *s, size_t len)
 {
    struct menu_state *menu_st = &menu_driver_state;
    menu_handle_t *menu        = menu_st->driver_data;
-   const file_list_t *list    = menu_st->entries.list
+   const menu_rows_t *list    = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0)
       : NULL;
    /* The stack is there but empty until the first list is pushed: a
@@ -1408,7 +1408,7 @@ size_t menu_entries_get_title(char *s, size_t len)
  * behaviour... */
 static void menu_input_pointer_close_messagebox(struct menu_state *menu_st)
 {
-   const file_list_t *list          = MENU_LIST_GET(menu_st->entries.list, 0);
+   const menu_rows_t *list          = MENU_LIST_GET(menu_st->entries.list, 0);
    const char *label                = (list && list->size)
       ? list->list[list->size - 1].label : NULL;
 
@@ -1561,14 +1561,14 @@ static void menu_driver_list_free(
 
    if (list->list)
    {
-      file_list_free_userdata  (list->list, list->idx);
-      file_list_free_actiondata(list->list, list->idx);
+      menu_rows_free_userdata  (list->list, list->idx);
+      menu_rows_free_actiondata(list->list, list->idx);
    }
 }
 
 static void menu_list_free_list(
       const menu_ctx_driver_t *menu_driver_ctx,
-      file_list_t *list)
+      menu_rows_t *list)
 {
    unsigned i;
 
@@ -1583,14 +1583,14 @@ static void menu_list_free_list(
       menu_driver_list_free(menu_driver_ctx, &list_info);
    }
 
-   file_list_free(list);
+   menu_rows_deinitialize(list);
 }
 
 static void menu_list_pop_stack(const menu_ctx_driver_t *menu_driver_ctx,
       void *menu_userdata, menu_list_t *list,
       size_t idx, size_t *directory_ptr)
 {
-   file_list_t *menu_list = MENU_LIST_GET(list, (unsigned)idx);
+   menu_rows_t *menu_list = MENU_LIST_GET(list, (unsigned)idx);
 
    if (menu_list)
    {
@@ -1612,7 +1612,7 @@ static void menu_list_pop_stack(const menu_ctx_driver_t *menu_driver_ctx,
          menu_driver_list_free(menu_driver_ctx, &list_info);
       }
 
-      file_list_pop(menu_list, directory_ptr);
+      menu_rows_pop(menu_list, directory_ptr);
       if (leaving_session_picker)
          filebrowser_clear_type();
       if (  menu_driver_ctx &&
@@ -1636,7 +1636,7 @@ static void menu_list_flush_stack(
 {
    const char *label           = NULL;
    unsigned type               = 0;
-   file_list_t *menu_list      = MENU_LIST_GET(list, (unsigned)idx);
+   menu_rows_t *menu_list      = MENU_LIST_GET(list, (unsigned)idx);
 
    menu_st->flags             |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    menu_contentless_cores_flush_runtime();
@@ -1682,117 +1682,36 @@ static void menu_list_free(const menu_ctx_driver_t *menu_driver_ctx,
    if (!menu_list)
       return;
 
-   if (menu_list->menu_stack)
-   {
-      unsigned i;
-
-      for (i = 0; i < menu_list->menu_stack_size; i++)
-      {
-         if (!menu_list->menu_stack[i])
-            continue;
-
-         menu_list_free_list(menu_driver_ctx,
-               menu_list->menu_stack[i]);
-         menu_list->menu_stack[i]    = NULL;
-      }
-
-      free(menu_list->menu_stack);
-   }
-
-   if (menu_list->selection_buf)
-   {
-      unsigned i;
-
-      for (i = 0; i < menu_list->selection_buf_size; i++)
-      {
-         if (!menu_list->selection_buf[i])
-            continue;
-
-         menu_list_free_list(menu_driver_ctx,
-               menu_list->selection_buf[i]);
-         menu_list->selection_buf[i] = NULL;
-      }
-
-      free(menu_list->selection_buf);
-   }
-
+   menu_list_free_list(menu_driver_ctx, menu_list->menu_stack[0]);
+   menu_list_free_list(menu_driver_ctx, menu_list->selection_buf[0]);
    free(menu_list);
 }
 
-static menu_list_t *menu_list_new(const menu_ctx_driver_t *menu_driver_ctx)
+static menu_list_t *menu_list_new(void)
 {
-   unsigned i;
-   menu_list_t           *list = (menu_list_t*)malloc(sizeof(*list));
-
-   if (!list)
+   /* The frontend has one stack and one selection buffer. Keep the
+    * indexed views used by drivers alongside the rows they reference. */
+   struct menu_list_storage
+   {
+      menu_list_t view;
+      menu_rows_t *stack_ptr;
+      menu_rows_t *selection_ptr;
+      menu_rows_t stack;
+      menu_rows_t selection;
+   };
+   struct menu_list_storage *storage = (struct menu_list_storage*)
+         calloc(1, sizeof(*storage));
+   if (!storage)
       return NULL;
-
-   list->menu_stack_size       = 1;
-   list->selection_buf_size    = 1;
-   list->selection_buf         = NULL;
-   list->menu_stack            = (file_list_t**)
-      calloc(list->menu_stack_size, sizeof(*list->menu_stack));
-
-   if (!list->menu_stack)
-      goto error;
-
-   list->selection_buf         = (file_list_t**)
-      calloc(list->selection_buf_size, sizeof(*list->selection_buf));
-
-   if (!list->selection_buf)
-      goto error;
-
-   for (i = 0; i < list->menu_stack_size; i++)
-   {
-      list->menu_stack[i]           = (file_list_t*)
-         malloc(sizeof(*list->menu_stack[i]));
-      /* NULL-check before the three field writes below NULL-deref
-       * on OOM.  menu_list_free tolerates a partially-populated
-       * menu_stack (has 'if (!menu_list->menu_stack[i]) continue'
-       * guards), and the array itself was calloc'd above so
-       * unallocated slots past 'i' are already NULL. */
-      if (!list->menu_stack[i])
-         goto error;
-      /* Every field, named.  file_list_t gains one now and again --
-       * userdata_free was the last -- and anything left out here holds
-       * whatever malloc() returned, which for a destructor hook is an
-       * uninitialised function pointer called on the first teardown
-       * that reaches it.  Add new fields to both loops. */
-      list->menu_stack[i]->list           = NULL;
-      list->menu_stack[i]->capacity       = 0;
-      list->menu_stack[i]->size           = 0;
-      list->menu_stack[i]->userdata_free  = NULL;
-      list->menu_stack[i]->strings        = NULL;
-      list->menu_stack[i]->browser_status  = 0;
-      list->menu_stack[i]->actiondata_free = menu_entries_cbs_free;
-   }
-
-   for (i = 0; i < list->selection_buf_size; i++)
-   {
-      list->selection_buf[i]           = (file_list_t*)
-         malloc(sizeof(*list->selection_buf[i]));
-      /* Same pattern as the menu_stack loop above. */
-      if (!list->selection_buf[i])
-         goto error;
-      /* Every field, named.  file_list_t gains one now and again --
-       * userdata_free was the last -- and anything left out here holds
-       * whatever malloc() returned, which for a destructor hook is an
-       * uninitialised function pointer called on the first teardown
-       * that reaches it.  Add new fields to both loops. */
-      list->selection_buf[i]->list           = NULL;
-      list->selection_buf[i]->capacity       = 0;
-      list->selection_buf[i]->size           = 0;
-      list->selection_buf[i]->userdata_free  = NULL;
-      list->selection_buf[i]->strings        = NULL;
-      list->selection_buf[i]->browser_status  = 0;
-      list->selection_buf[i]->actiondata_free = menu_entries_cbs_free;
-   }
-
-   return list;
-
-error:
-   menu_list_free(menu_driver_ctx, list);
-   return NULL;
+   storage->stack.actiondata_free     = menu_entries_cbs_free;
+   storage->selection.actiondata_free = menu_entries_cbs_free;
+   storage->stack_ptr                 = &storage->stack;
+   storage->selection_ptr             = &storage->selection;
+   storage->view.menu_stack           = &storage->stack_ptr;
+   storage->view.selection_buf        = &storage->selection_ptr;
+   storage->view.menu_stack_size      = 1;
+   storage->view.selection_buf_size   = 1;
+   return &storage->view;
 }
 
 static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
@@ -1806,7 +1725,7 @@ static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
             unsigned bind_type;
             menu_displaylist_info_t info;
             menu_list_t *menu_list   = menu_st->entries.list;
-            file_list_t *menu_stack  = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
+            menu_rows_t *menu_stack  = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
             size_t selection         = menu_st->selection_ptr;
 
             menu_displaylist_info_init(&info);
@@ -1836,7 +1755,7 @@ static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
          {
             menu_displaylist_info_t info;
             menu_list_t *menu_list   = menu_st->entries.list;
-            file_list_t *menu_stack  = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
+            menu_rows_t *menu_stack  = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
             size_t selection         = menu_st->selection_ptr;
 
             menu_displaylist_info_init(&info);
@@ -2946,8 +2865,8 @@ static bool menu_playlist_within_budget(void *ud)
 static bool menu_driver_displaylist_push(
       struct menu_state *menu_st,
       settings_t *settings,
-      file_list_t *entry_list,
-      file_list_t *entry_stack)
+      menu_rows_t *entry_list,
+      menu_rows_t *entry_stack)
 {
    menu_displaylist_info_t info;
    const char *path               = NULL;
@@ -2956,7 +2875,7 @@ static bool menu_driver_displaylist_push(
    bool ret                       = false;
    enum msg_hash_enums enum_idx   = MSG_UNKNOWN;
    menu_list_t *menu_list         = menu_st->entries.list;
-   file_list_t *list              = menu_list
+   menu_rows_t *list              = menu_list
       ? MENU_LIST_GET(menu_list, 0) : NULL;
    menu_file_list_cbs_t *cbs      = NULL;
 
@@ -3172,7 +3091,7 @@ enum menu_cbs_cache_state
  * is. */
 static struct
 {
-   const file_list_t *list;
+   const menu_rows_t *list;
    const menu_ctx_driver_t *driver;
    menu_file_list_cbs_t bound;
    size_t idx;
@@ -3184,7 +3103,7 @@ static struct
 } menu_cbs_last;
 
 static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
-      const file_list_t *list, enum msg_hash_enums enum_idx,
+      const menu_rows_t *list, enum msg_hash_enums enum_idx,
       const rarch_setting_t *setting,
       const char *label, unsigned type, size_t idx)
 {
@@ -3207,8 +3126,8 @@ static bool menu_cbs_match(const menu_ctx_driver_t *menu_driver_ctx,
  * Check before taking a pool block, without advancing the cache on
  * allocation failure. Callers pass no explicit setting. */
 static menu_file_list_cbs_t *menu_cbs_shared_row(
-      const struct menu_state *menu_st, const file_list_t *stack,
-      const file_list_t *list, const char *label,
+      const struct menu_state *menu_st, const menu_rows_t *stack,
+      const menu_rows_t *list, const char *label,
       enum msg_hash_enums enum_idx, unsigned type)
 {
    menu_file_list_cbs_t *prev;
@@ -3259,7 +3178,7 @@ static void menu_cbs_copy_binding(menu_file_list_cbs_t *cbs)
 }
 
 static void menu_cbs_remember(const menu_ctx_driver_t *menu_driver_ctx,
-      const file_list_t *list, const menu_file_list_cbs_t *cbs,
+      const menu_rows_t *list, const menu_file_list_cbs_t *cbs,
       unsigned type, size_t idx)
 {
    /* A nested bind may already have consumed the pending snapshot. */
@@ -3295,7 +3214,7 @@ static enum menu_cbs_parent menu_cbs_parent_type(const char *label, size_t len)
 static void menu_cbs_init(
       struct menu_state *menu_st,
       const menu_ctx_driver_t *menu_driver_ctx,
-      file_list_t *list,
+      menu_rows_t *list,
       menu_file_list_cbs_t *cbs,
       const char *path,
       const char *label,
@@ -3306,7 +3225,7 @@ static void menu_cbs_init(
    enum menu_cbs_navigation nav;
    bool same_parent;
    const char *menu_lbl           = NULL;
-   file_list_t *menu_list         = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *menu_list         = MENU_LIST_GET(menu_st->entries.list, 0);
 #ifdef DEBUG_LOG
    menu_file_list_cbs_t *menu_cbs = (menu_list && menu_list->size)
       ? (menu_file_list_cbs_t*)menu_list->list[menu_list->size - 1].actiondata
@@ -4234,7 +4153,7 @@ void menu_input_remap_find_begin(unsigned port)
    menu_displaylist_info_t info;
    struct menu_state *menu_st = &menu_driver_state;
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
+   menu_rows_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
 
    if (!menu_stack)
       return;
@@ -4368,7 +4287,7 @@ bool menu_driver_disk_index_selectable(void)
    return false;
 }
 
-bool menu_has_settings_groups(const file_list_t *stack, unsigned root_type)
+bool menu_has_settings_groups(const menu_rows_t *stack, unsigned root_type)
 {
    return stack && stack->size && stack->list[0].type == root_type
        && menu_settings_groups_at_root(stack, 0);
@@ -4390,7 +4309,7 @@ static bool menu_share_settings_groups(const char *label)
 #endif
 
 /* RGUI keeps Main Menu below Settings on its stack. */
-bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
+bool menu_settings_groups_at_root(const menu_rows_t *stack, size_t root)
 {
    const char *page;
    if (!stack || root >= stack->size)
@@ -4532,7 +4451,7 @@ bool menu_settings_groups_at_root(const file_list_t *stack, size_t root)
 
 /* Group adjacent Settings categories by identity so hiding a category
  * never moves an unrelated row into its group. */
-unsigned menu_settings_group(const file_list_t *list, size_t i)
+unsigned menu_settings_group(const menu_rows_t *list, size_t i)
 {
    const menu_file_list_cbs_t *cbs =
          (const menu_file_list_cbs_t*)list->list[i].actiondata;
@@ -6118,7 +6037,7 @@ unsigned menu_settings_group(const file_list_t *list, size_t i)
 
 /* [begin, limit) is the visible part of the list. Read at most one
  * neighbour past either edge to distinguish clipping from a real gap. */
-void menu_settings_group_span(const file_list_t *list, size_t begin,
+void menu_settings_group_span(const menu_rows_t *list, size_t begin,
       size_t limit, size_t row, menu_settings_span_t *span)
 {
    bool advance = span->end && row == span->end;
@@ -6329,7 +6248,7 @@ bool menu_grid_open(unsigned *draft)
 bool menu_picker_active(void)
 {
    struct menu_state *menu = &menu_driver_state;
-   file_list_t *stack;
+   menu_rows_t *stack;
    if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list)
       return false;
    stack = MENU_LIST_GET(menu->entries.list, 0);
@@ -6344,7 +6263,7 @@ bool menu_picker_clipboard_shortcut(bool paste)
    struct menu_state *menu = &menu_driver_state;
    enum msg_hash_enums target = paste ? MENU_ENUM_LABEL_VALUE_PICKER_PASTE
                                      : MENU_ENUM_LABEL_VALUE_PICKER_COPY;
-   file_list_t *list;
+   menu_rows_t *list;
    size_t i;
    if (!menu_picker_active() || color_grid.draft || picker_tracks.row ||
          menu_input_dialog_get_display_kb())
@@ -6352,7 +6271,7 @@ bool menu_picker_clipboard_shortcut(bool paste)
    list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
    for (i = 0; list && i < list->size; i++)
    {
-      struct item_file *item = &list->list[i];
+      struct menu_row *item = &list->list[i];
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
       if (cbs && cbs->enum_idx == target && cbs->action_ok)
       {
@@ -9837,7 +9756,7 @@ static bool menu_entries_init(
       struct menu_state *menu_st,
       const menu_ctx_driver_t *menu_driver_ctx)
 {
-   if (!(menu_st->entries.list = (menu_list_t*)menu_list_new(menu_driver_ctx)))
+   if (!(menu_st->entries.list = menu_list_new()))
       return false;
    if (!(menu_st->entries.list_settings = menu_setting_new()))
       return false;
@@ -9849,8 +9768,8 @@ static void generic_menu_init_list(struct menu_state *menu_st,
 {
    menu_displaylist_info_t info;
    menu_list_t *menu_list       = menu_st->entries.list;
-   file_list_t *menu_stack      = NULL;
-   file_list_t *selection_buf   = NULL;
+   menu_rows_t *menu_stack      = NULL;
+   menu_rows_t *selection_buf   = NULL;
 
    if (menu_list)
    {
@@ -10168,7 +10087,7 @@ MENU_NOINLINE static void menu_input_set_pointer_visibility(
 
 void menu_entries_build_scroll_indices(
       struct menu_state *menu_st,
-      file_list_t *list)
+      menu_rows_t *list)
 {
    bool current_is_dir             = false;
    size_t i                        = 0;
@@ -10360,7 +10279,7 @@ static size_t menu_driver_get_current_menu_sublabel(
 void menu_entries_get_last_stack(const char **path, const char **label,
       unsigned *file_type, enum msg_hash_enums *enum_idx, size_t *entry_idx)
 {
-   file_list_t *list              = NULL;
+   menu_rows_t *list              = NULL;
    struct menu_state    *menu_st  = &menu_driver_state;
    if (!menu_st->entries.list)
       return;
@@ -10389,12 +10308,12 @@ void menu_entries_get_last_stack(const char **path, const char **label,
    }
 }
 
-int menu_driver_deferred_push_content_list(file_list_t *list)
+int menu_driver_deferred_push_content_list(menu_rows_t *list)
 {
    settings_t *settings           = config_get_ptr();
    struct menu_state    *menu_st  = &menu_driver_state;
    menu_list_t *menu_list         = menu_st->entries.list;
-   file_list_t *selection_buf     = MENU_LIST_GET_SELECTION(menu_list, (unsigned)0);
+   menu_rows_t *selection_buf     = MENU_LIST_GET_SELECTION(menu_list, (unsigned)0);
 
    menu_st->selection_ptr         = 0;
    menu_st->contentless_core_ptr  = 0;
@@ -10433,7 +10352,7 @@ static void menu_input_search_cb(void *userdata, const char *str)
    const char *label           = NULL;
    unsigned type               = MENU_SETTINGS_NONE;
    struct menu_state *menu_st  = &menu_driver_state;
-   const file_list_t *list     = MENU_LIST_GET(menu_st->entries.list, 0);
+   const menu_rows_t *list     = MENU_LIST_GET(menu_st->entries.list, 0);
 
    if (!str || !*str)
       goto end;
@@ -10493,7 +10412,7 @@ int menu_entry_action(menu_entry_t *entry, size_t i, enum menu_action action)
     * to the browser even when there is no entry callback to invoke. */
    if (action == MENU_ACTION_CANCEL)
    {
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       if (list && list->browser_status && !list->size)
          return generic_menu_entry_action(menu_st->userdata, entry, i, action);
    }
@@ -10504,11 +10423,11 @@ int menu_entry_action(menu_entry_t *entry, size_t i, enum menu_action action)
    return -1;
 }
 
-static struct item_file *menu_entry_drag_drop_item(size_t i,
+static struct menu_row *menu_entry_drag_drop_item(size_t i,
       const char *first_path, size_t count)
 {
    menu_list_t *menu_list     = menu_driver_state.entries.list;
-   file_list_t *selection_buf = menu_list
+   menu_rows_t *selection_buf = menu_list
          ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
 
    if (     !selection_buf
@@ -10549,7 +10468,7 @@ bool menu_driver_read_clipboard_path(char *path)
 bool menu_directory_settings_active(void)
 {
    struct menu_state *menu = &menu_driver_state;
-   file_list_t *stack = menu->entries.list ? MENU_LIST_GET(menu->entries.list, 0) : NULL;
+   menu_rows_t *stack = menu->entries.list ? MENU_LIST_GET(menu->entries.list, 0) : NULL;
    const char *label;
    if (!stack || !stack->size)
       return false;
@@ -10596,7 +10515,7 @@ int menu_path_setting_apply(rarch_setting_t *setting)
 static rarch_setting_t *menu_selected_path_setting(void)
 {
    struct menu_state *menu = &menu_driver_state;
-   file_list_t *list;
+   menu_rows_t *list;
    menu_file_list_cbs_t *cbs;
    if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list
          || menu_input_dialog_get_display_kb())
@@ -10695,10 +10614,10 @@ bool menu_path_clipboard_shortcut(bool paste)
    return true;
 }
 
-static struct item_file *menu_content_target(size_t i, enum msg_hash_enums target)
+static struct menu_row *menu_content_target(size_t i, enum msg_hash_enums target)
 {
    struct menu_state *menu = &menu_driver_state;
-   file_list_t *list;
+   menu_rows_t *list;
    menu_file_list_cbs_t *cbs;
    if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list ||
          menu_input_dialog_get_display_kb())
@@ -10710,12 +10629,12 @@ static struct item_file *menu_content_target(size_t i, enum msg_hash_enums targe
    return cbs && cbs->enum_idx == target ? &list->list[i] : NULL;
 }
 
-static struct item_file *menu_load_content_row(size_t i)
+static struct menu_row *menu_load_content_row(size_t i)
 {
    return menu_content_target(i, MENU_ENUM_LABEL_LOAD_CONTENT_LIST);
 }
 
-static struct item_file *menu_selected_load_content(void)
+static struct menu_row *menu_selected_load_content(void)
 {
    return menu_load_content_row(menu_driver_state.selection_ptr);
 }
@@ -10913,7 +10832,7 @@ failed:
 static unsigned menu_selected_mixer_slot(void)
 {
    struct menu_state *menu = &menu_driver_state;
-   file_list_t *list;
+   menu_rows_t *list;
    if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list
          || menu_input_dialog_get_display_kb())
       return AUDIO_MIXER_MAX_STREAMS;
@@ -10927,7 +10846,7 @@ static unsigned menu_selected_mixer_slot(void)
 static unsigned menu_selected_session_target(void)
 {
    struct menu_state *menu = &menu_driver_state;
-   file_list_t *list;
+   menu_rows_t *list;
    unsigned type;
    if (!(menu->flags & MENU_ST_FLAG_ALIVE) || !menu->entries.list
          || menu_input_dialog_get_display_kb())
@@ -10957,7 +10876,7 @@ static bool menu_viewer_open_music(const char *path)
 bool menu_driver_paste_load_content(void)
 {
    char path[PATH_MAX_LENGTH];
-   struct item_file *item;
+   struct menu_row *item;
    size_t idx;
    bool file_reference = false;
    bool viewer = menu_paste_viewer_active();
@@ -11071,7 +10990,7 @@ bool menu_driver_paste_load_content(void)
 
 int menu_entry_drag(size_t i, const char *first_path, size_t count)
 {
-   struct item_file *item    = menu_entry_drag_drop_item(i, first_path, count);
+   struct menu_row *item    = menu_entry_drag_drop_item(i, first_path, count);
    menu_file_list_cbs_t *cbs = item
          ? (menu_file_list_cbs_t*)item->actiondata : NULL;
 
@@ -11083,7 +11002,7 @@ int menu_entry_drag(size_t i, const char *first_path, size_t count)
 
 int menu_entry_drop(size_t i, const char *first_path, size_t count)
 {
-   struct item_file *item    = menu_entry_drag_drop_item(i, first_path, count);
+   struct menu_row *item    = menu_entry_drag_drop_item(i, first_path, count);
    menu_file_list_cbs_t *cbs = item
          ? (menu_file_list_cbs_t*)item->actiondata : NULL;
 
@@ -11651,7 +11570,7 @@ static void menu_driver_drop_accept(bool accept)
 }
 
 static bool menu_entries_append_internal(
-      file_list_t *list,
+      menu_rows_t *list,
       const char *path,
       char *owned_path,
       const char *label,
@@ -11661,7 +11580,7 @@ static bool menu_entries_append_internal(
       size_t entry_idx,
       rarch_setting_t *setting, bool share_binding);
 
-bool menu_entries_append_playlist(file_list_t *list,
+bool menu_entries_append_playlist(menu_rows_t *list,
       const char *title, const char *content_path, size_t entry_idx)
 {
    return menu_entries_append_internal(list, title, NULL, content_path,
@@ -11669,7 +11588,7 @@ bool menu_entries_append_playlist(file_list_t *list,
          NULL, true);
 }
 
-bool menu_entries_append_option(file_list_t *list,
+bool menu_entries_append_option(menu_rows_t *list,
       const char *path, const char *label, unsigned type,
       size_t directory_ptr, size_t entry_idx, bool selected)
 {
@@ -11678,7 +11597,7 @@ bool menu_entries_append_option(file_list_t *list,
 }
 
 bool menu_entries_append(
-      file_list_t *list,
+      menu_rows_t *list,
       const char *path,
       const char *label,
       enum msg_hash_enums enum_idx,
@@ -11691,14 +11610,14 @@ bool menu_entries_append(
          type, directory_ptr, entry_idx, setting, false);
 }
 
-unsigned menu_entries_append_action(file_list_t *list,
+unsigned menu_entries_append_action(menu_rows_t *list,
       enum msg_hash_enums value, const char *label, enum msg_hash_enums id)
 {
    return menu_entries_append_internal(list, msg_hash_to_str(value), NULL,
          label, id, MENU_SETTING_ACTION, 0, 0, NULL, false);
 }
 
-unsigned menu_entries_append_info(file_list_t *list, const char *path,
+unsigned menu_entries_append_info(menu_rows_t *list, const char *path,
       enum msg_hash_enums id, size_t entry_idx)
 {
    return menu_entries_append_internal(list, path, NULL, "", id,
@@ -11707,7 +11626,7 @@ unsigned menu_entries_append_info(file_list_t *list, const char *path,
 
 /* Keep the option ID separate from its row. Skipped options and failed
  * appends can leave the two at different indices. */
-static unsigned menu_entries_append_dropdown_path(file_list_t *list,
+static unsigned menu_entries_append_dropdown_path(menu_rows_t *list,
       const char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected, char *stored)
 {
@@ -11727,7 +11646,7 @@ static unsigned menu_entries_append_dropdown_path(file_list_t *list,
    return 1;
 }
 
-unsigned menu_entries_append_dropdown(file_list_t *list,
+unsigned menu_entries_append_dropdown(menu_rows_t *list,
       const char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected)
 {
@@ -11735,7 +11654,7 @@ unsigned menu_entries_append_dropdown(file_list_t *list,
          entry_idx, selected, NULL);
 }
 
-unsigned menu_entries_append_dropdown_stored(file_list_t *list,
+unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
       char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected)
 {
@@ -11744,7 +11663,7 @@ unsigned menu_entries_append_dropdown_stored(file_list_t *list,
 }
 
 bool menu_entries_append_owned(
-      file_list_t *list,
+      menu_rows_t *list,
       char *path,
       const char *label,
       enum msg_hash_enums enum_idx,
@@ -11758,7 +11677,7 @@ bool menu_entries_append_owned(
 }
 
 static bool menu_entries_append_internal(
-      file_list_t *list,
+      menu_rows_t *list,
       const char *path,
       char *owned_path,
       const char *label,
@@ -11774,14 +11693,14 @@ static bool menu_entries_append_internal(
    const char *menu_path       = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
    struct menu_state  *menu_st = &menu_driver_state;
-   const file_list_t *mlist    = MENU_LIST_GET(menu_st->entries.list, 0);
+   const menu_rows_t *mlist    = MENU_LIST_GET(menu_st->entries.list, 0);
 
    if (!list || !label)
       return false;
 
    if (list == &settings_scan)
       return (enum_idx != MSG_UNKNOWN || setting) &&
-            file_list_append(list, path, label, type, 0, (size_t)enum_idx);
+            menu_rows_append(list, path, label, type, 0, (size_t)enum_idx);
 
    if (share_binding)
       shared = menu_cbs_shared_row(menu_st, mlist, list, label, enum_idx, type);
@@ -11792,9 +11711,9 @@ static bool menu_entries_append_internal(
     * idx = list->size - 1, which underflows to SIZE_MAX when the
     * list is still empty. */
    if (!(owned_path
-            ? file_list_append_owned(list, owned_path, label, type,
+            ? menu_rows_append_owned(list, owned_path, label, type,
                directory_ptr, entry_idx)
-            : file_list_append(list, path, label, type, directory_ptr,
+            : menu_rows_append(list, path, label, type, directory_ptr,
                entry_idx)))
    {
       if (cbs)
@@ -11838,14 +11757,14 @@ static bool menu_entries_append_internal(
             list_info.idx,
             list_info.entry_type);
 
-   file_list_free_actiondata(list, idx);
+   menu_rows_free_actiondata(list, idx);
 
    /* The cbs comes from a pool, so it cannot be released with the bare
-    * free() that file_list_free_actiondata() falls back to.  Installing
+    * free() that menu_rows_free_actiondata() falls back to.  Installing
     * the destructor here rather than at each list's construction is
     * what makes that impossible to get wrong: any list that receives a
     * cbs learns how to release one in the same statement, including a
-    * stack-local file_list_t that menu_displaylist_build_list() is
+    * stack-local menu_rows_t that menu_displaylist_build_list() is
     * handed directly. */
    list->actiondata_free           = menu_entries_cbs_free;
 
@@ -11887,7 +11806,7 @@ static bool menu_entries_append_internal(
    return true;
 }
 
-void menu_entries_prepend(file_list_t *list,
+void menu_entries_prepend(menu_rows_t *list,
       const char *path, const char *label,
       enum msg_hash_enums enum_idx,
       unsigned type, size_t directory_ptr, size_t entry_idx)
@@ -11897,13 +11816,13 @@ void menu_entries_prepend(file_list_t *list,
    const char *menu_path       = NULL;
    menu_file_list_cbs_t *cbs   = NULL;
    struct menu_state  *menu_st = &menu_driver_state;
-   const file_list_t *mlist    = MENU_LIST_GET(menu_st->entries.list, 0);
+   const menu_rows_t *mlist    = MENU_LIST_GET(menu_st->entries.list, 0);
    if (!list || !label)
       return;
 
    if (!(cbs = menu_cbs_alloc()))
       return;
-   if (!file_list_insert(list, path, label, type, directory_ptr, entry_idx, 0))
+   if (!menu_rows_insert(list, path, label, type, directory_ptr, entry_idx, 0))
    {
       mempool_free(&menu_cbs_pool, cbs);
       return;
@@ -11930,7 +11849,7 @@ void menu_entries_prepend(file_list_t *list,
             list_info.idx,
             list_info.entry_type);
 
-   file_list_free_actiondata(list, idx);
+   menu_rows_free_actiondata(list, idx);
 
    /* See the matching comment in menu_entries_append(). */
    list->actiondata_free           = menu_entries_cbs_free;
@@ -11982,7 +11901,7 @@ void menu_entries_pop_stack(size_t *ptr, size_t idx, bool animate)
    }
 }
 
-bool menu_entries_clear(file_list_t *list)
+bool menu_entries_clear(menu_rows_t *list)
 {
    size_t i;
    struct menu_state    *menu_st  = &menu_driver_state;
@@ -11999,12 +11918,12 @@ bool menu_entries_clear(file_list_t *list)
    /* Menu callbacks own no row strings. Other destructors may
     * inspect earlier rows, so preserve their two-pass cleanup. */
    if (list->actiondata_free == menu_entries_cbs_free)
-      file_list_clear_with_actiondata(list);
+      menu_rows_clear_with_actiondata(list);
    else
    {
       for (i = 0; i < list->size; i++)
-         file_list_free_actiondata(list, i);
-      file_list_clear(list);
+         menu_rows_free_actiondata(list, i);
+      menu_rows_clear(list);
    }
    return true;
 }
@@ -14136,7 +14055,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
    menu_input_t *menu_input                        = &menu_st->input_state;
    menu_handle_t *menu                             = menu_st->driver_data;
    menu_list_t *menu_list                          = menu_st->entries.list;
-   file_list_t *selection_buf                      = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
+   menu_rows_t *selection_buf                      = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
    size_t selection                                = menu_st->selection_ptr;
    menu_file_list_cbs_t *cbs                       = selection_buf && selection_buf->size
       ? (menu_file_list_cbs_t*)selection_buf->list[selection].actiondata
@@ -14818,7 +14737,7 @@ static void menu_camera_preview_end(void *user)
 bool menu_camera_preview_selected(void)
 {
    struct menu_state *menu_st = &menu_driver_state;
-   file_list_t *list          = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(
+   menu_rows_t *list          = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(
          menu_st, 0);
    menu_file_list_cbs_t *cbs;
    if (!list || menu_st->selection_ptr >= list->size)
@@ -16024,7 +15943,7 @@ int menu_slider_track(const menu_entry_t *entry, int x, int y,
 static rarch_setting_t *menu_slider_setting(struct menu_state *menu_st,
       enum msg_hash_enums id)
 {
-   file_list_t *list = menu_st->entries.list
+   menu_rows_t *list = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
    menu_file_list_cbs_t *cbs;
    if (!list || menu_st->selection_ptr >= list->size)
@@ -16213,7 +16132,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       }
       if (slider->shader_type)
       {
-         file_list_t *list = menu_st->entries.list
+         menu_rows_t *list = menu_st->entries.list
                ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
          valid = list && slider->shader_row < list->size
                && list->list[slider->shader_row].type == slider->shader_type
@@ -16226,7 +16145,7 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
       if (slider->stream_type)
       {
          unsigned type = slider->stream_type;
-         file_list_t *list = menu_st->entries.list
+         menu_rows_t *list = menu_st->entries.list
                ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
          slot = type - MENU_SETTINGS_AUDIO_MIXER_STREAM_ACTIONS_VOLUME_BEGIN;
          valid = slot < AUDIO_MIXER_MAX_STREAMS && list
@@ -16423,7 +16342,7 @@ static int generic_menu_iterate(
    enum action_iterate_type iterate_type;
    int ret                         = 0;
    const char *label               = NULL;
-   file_list_t *list               = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *list               = MENU_LIST_GET(menu_st->entries.list, 0);
 
    if (list && list->size)
       label                        = list->list[list->size - 1].label;
@@ -16640,7 +16559,7 @@ static int generic_menu_iterate(
          {
             size_t selection         = menu_st->selection_ptr;
             menu_list_t *menu_list   = menu_st->entries.list;
-            file_list_t *entries;
+            menu_rows_t *entries;
 
             menu_entries_pop_stack(&selection, 0, 0);
             menu_st->selection_ptr   = selection;
@@ -16677,7 +16596,7 @@ static int generic_menu_iterate(
       case ITERATE_TYPE_INFO:
          {
             menu_list_t *menu_list     = menu_st->entries.list;
-            file_list_t *selection_buf = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
+            menu_rows_t *selection_buf = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
             size_t selection           = menu_st->selection_ptr;
             menu_file_list_cbs_t *cbs  = selection_buf ?
                (menu_file_list_cbs_t*)selection_buf->list[selection].actiondata
@@ -17051,7 +16970,7 @@ bool menu_driver_dismiss_fullscreen(void)
 
 /* A preview refresh often leaves the selected name in the same slot.
  * Require the full path and type even there, since sorting can move it. */
-static size_t menu_preview_find_row(const file_list_t *list, size_t previous,
+static size_t menu_preview_find_row(const menu_rows_t *list, size_t previous,
       unsigned type, const char *path)
 {
    size_t i;
@@ -17073,7 +16992,7 @@ static size_t menu_preview_find_row(const file_list_t *list, size_t previous,
          while (lo < hi)
          {
             size_t mid = lo + (hi - lo) / 2;
-            const struct item_file *item = &list->list[mid];
+            const struct menu_row *item = &list->list[mid];
             int order;
             if (!item->path)
                break;
@@ -17123,11 +17042,11 @@ int generic_menu_entry_action(
    bool scroll_mode               = menu_st->scroll.mode;
    size_t scroll_accel            = menu_st->scroll.acceleration;
    menu_list_t *menu_list         = menu_st->entries.list;
-   file_list_t *selection_buf     = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
-   file_list_t *menu_stack        = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
+   menu_rows_t *selection_buf     = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
+   menu_rows_t *menu_stack        = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
    size_t selection_buf_size      = selection_buf ? selection_buf->size : 0;
    bool empty_browser             = selection_buf && selection_buf->browser_status;
-   const struct item_file *row    = i < selection_buf_size
+   const struct menu_row *row    = i < selection_buf_size
       ? &selection_buf->list[i] : NULL;
    menu_file_list_cbs_t *cbs      = row ? (menu_file_list_cbs_t*)row->actiondata : NULL;
 #ifdef HAVE_ACCESSIBILITY
@@ -17471,11 +17390,11 @@ int generic_menu_entry_action(
                ? selection_buf->list[old_selection].entry_idx : 0;
          const char *preview_path = NULL;
          char *preview_copy = NULL;
-         struct file_list_strings *preview_strings = NULL;
+         struct menu_string_store *preview_strings = NULL;
 
          if (old_selection < old_size && selection_buf->list[old_selection].path)
          {
-            const struct item_file *selected = &selection_buf->list[old_selection];
+            const struct menu_row *selected = &selection_buf->list[old_selection];
             old_type = selected->type;
             if (menu_dirwalk_preview_active() || menu_displaylist_filebrowser_pending())
             {
@@ -17484,10 +17403,10 @@ int generic_menu_entry_action(
                if (entry == &menu_st->iterate_entry && i == old_selection
                      && string_is_equal(entry->path, selected->path))
                   preview_path = entry->path;
-               else if (file_list_strings_has(selection_buf->strings, selected->path))
+               else if (menu_string_store_has(selection_buf->strings, selected->path))
                {
                   preview_strings = selection_buf->strings;
-                  file_list_strings_retain(preview_strings);
+                  menu_string_store_retain(preview_strings);
                   preview_path = selected->path;
                }
                else
@@ -17511,9 +17430,9 @@ int generic_menu_entry_action(
 
          if (preview_path)
          {
-            const file_list_t *new_buf = menu_st->entries.list
+            const menu_rows_t *new_buf = menu_st->entries.list
                   ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
-            const file_list_t *new_stack = menu_st->entries.list
+            const menu_rows_t *new_stack = menu_st->entries.list
                   ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
             if (new_buf && new_stack && new_stack->size == old_depth)
             {
@@ -17527,15 +17446,15 @@ int generic_menu_entry_action(
                }
             }
             if (preview_strings)
-               file_list_strings_release(preview_strings);
+               menu_string_store_release(preview_strings);
             else if (preview_copy)
                free(preview_copy);
          }
          else if (keep_sorted_game)
          {
             const menu_list_t *lists = menu_st->entries.list;
-            const file_list_t *games = lists ? MENU_LIST_GET_SELECTION(lists, 0) : NULL;
-            const file_list_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
+            const menu_rows_t *games = lists ? MENU_LIST_GET_SELECTION(lists, 0) : NULL;
+            const menu_rows_t *stack = lists ? MENU_LIST_GET(lists, 0) : NULL;
             size_t index;
             for (index = 0; games && stack && stack->size == old_depth && index < games->size; index++)
                if (games->list[index].type == FILE_TYPE_RPL_ENTRY
@@ -17549,10 +17468,10 @@ int generic_menu_entry_action(
          }
          else if (keep_cursor && menu_st->selection_ptr != old_selection)
          {
-            const file_list_t *new_buf   = menu_st->entries.list
+            const menu_rows_t *new_buf   = menu_st->entries.list
                ? MENU_LIST_GET_SELECTION(menu_st->entries.list, (unsigned)0)
                : NULL;
-            const file_list_t *new_stack = menu_st->entries.list
+            const menu_rows_t *new_stack = menu_st->entries.list
                ? MENU_LIST_GET(menu_st->entries.list, (unsigned)0)
                : NULL;
 
@@ -17689,8 +17608,8 @@ static void menu_driver_pump_pending(struct menu_state *menu_st,
 {
    nbio_budget_t b;
    menu_list_t *menu_list;
-   file_list_t *selection_buf;
-   file_list_t *menu_stack;
+   menu_rows_t *selection_buf;
+   menu_rows_t *menu_stack;
    int r;
 
    if (!playlist_init_cached_pending())
@@ -17726,7 +17645,7 @@ static void menu_driver_pump_pending(struct menu_state *menu_st,
 static void menu_driver_pyrowave_refresh(struct menu_state *menu_st,
       settings_t *settings)
 {
-   file_list_t *stack, *entries;
+   menu_rows_t *stack, *entries;
    menu_st->frame_work &= ~MENU_FRAME_WORK_PYROWAVE;
    if (!menu_st->entries.list) return;
    stack = MENU_LIST_GET(menu_st->entries.list, 0);
@@ -17873,7 +17792,7 @@ bool menu_driver_detect_core_open(const char *path)
 static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,
       enum menu_action action)
 {
-   file_list_t *list;
+   menu_rows_t *list;
    size_t i;
    const char *selected;
    if (action != MENU_ACTION_NOOP && menu_driver_media_startup_token())
@@ -17930,10 +17849,10 @@ static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,
       return action;
    if (menu_st->driver_ctx->populate_entries)
    {
-      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       if (stack && stack->size)
       {
-         struct item_file *entry = &stack->list[stack->size - 1];
+         struct menu_row *entry = &stack->list[stack->size - 1];
          /* The asynchronous refresh may have retained the previous page. */
          menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
          menu_st->driver_ctx->populate_entries(menu_st->userdata,
@@ -18137,17 +18056,17 @@ struct menu_http_directory
    char html[1];
 };
 
-static struct item_file *menu_browser_directory_page(void)
+static struct menu_row *menu_browser_directory_page(void)
 {
-   file_list_t *stack = menu_driver_state.entries.list
+   menu_rows_t *stack = menu_driver_state.entries.list
       ? MENU_LIST_GET(menu_driver_state.entries.list, 0) : NULL;
-   struct item_file *page = stack && stack->size ? &stack->list[stack->size - 1] : NULL;
+   struct menu_row *page = stack && stack->size ? &stack->list[stack->size - 1] : NULL;
    return page && page->type == FILE_TYPE_HTTP_DIRECTORY_PAGE ? page : NULL;
 }
 
-static struct item_file *menu_http_directory_page(void)
+static struct menu_row *menu_http_directory_page(void)
 {
-   struct item_file *page = menu_browser_directory_page();
+   struct menu_row *page = menu_browser_directory_page();
    return page && menu_content_url(page->path, strlen(page->path)) ? page : NULL;
 }
 
@@ -18334,9 +18253,9 @@ static void menu_http_movie_finish(retro_task_t *task, void *data, void *userdat
       const char *error)
 {
    struct menu_http_movie *movie = (struct menu_http_movie*)userdata;
-   struct item_file *page = menu_http_directory_page();
+   struct menu_row *page = menu_http_directory_page();
    http_transfer_data_t *response = (http_transfer_data_t*)data;
-   file_list_t *list = page ? MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0) : NULL;
+   menu_rows_t *list = page ? MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0) : NULL;
    char url[PATH_MAX_LENGTH];
    if (task == menu_content_download)
    {
@@ -18466,8 +18385,8 @@ static void menu_http_movie_deinit(void)
  * the original href. A display name is not a local movie path. */
 bool menu_driver_http_movie_row(const char *url)
 {
-   struct item_file *page = menu_http_directory_page();
-   file_list_t *list;
+   struct menu_row *page = menu_http_directory_page();
+   menu_rows_t *list;
    size_t row = menu_driver_state.selection_ptr;
    char resolved[PATH_MAX_LENGTH];
    if (!page)
@@ -18484,8 +18403,8 @@ bool menu_driver_http_movie_row(const char *url)
  * A pasted URL without a matching directory row has no inline preview. */
 bool menu_driver_http_movie_selected(const gfx_thumbnail_t *thumbnail)
 {
-   struct item_file *page = menu_http_directory_page();
-   file_list_t *list;
+   struct menu_row *page = menu_http_directory_page();
+   menu_rows_t *list;
    size_t row = menu_driver_state.selection_ptr;
    char url[PATH_MAX_LENGTH];
    if (!page || !thumbnail->http_movie)
@@ -18497,7 +18416,7 @@ bool menu_driver_http_movie_selected(const gfx_thumbnail_t *thumbnail)
       && gfx_thumbnail_has_file(thumbnail, url);
 }
 
-static bool menu_http_download_page(const struct item_file *page)
+static bool menu_http_download_page(const struct menu_row *page)
 {
    const menu_file_list_cbs_t *cbs = page ? (const menu_file_list_cbs_t*)page->actiondata : NULL;
    const struct menu_http_directory *index = cbs ? (const struct menu_http_directory*)cbs->data.search : NULL;
@@ -18517,8 +18436,8 @@ static void menu_http_game_finish(retro_task_t *task, void *data, void *userdata
    http_transfer_data_t *response = (http_transfer_data_t*)data;
    if (task == menu_content_download)
    {
-      struct item_file *page = menu_http_directory_page();
-      file_list_t *list = page ? MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0) : NULL;
+      struct menu_row *page = menu_http_directory_page();
+      menu_rows_t *list = page ? MENU_LIST_GET_SELECTION(menu_driver_state.entries.list, 0) : NULL;
       size_t row = menu_content_download_row;
       menu_content_download = NULL;
       if (!error && response && response->status >= 200 && response->status < 300
@@ -18526,7 +18445,7 @@ static void menu_http_game_finish(retro_task_t *task, void *data, void *userdata
             && !menu_input_dialog_get_display_kb()
             && list && row < list->size && !menu_http_download_page(page))
       {
-         struct item_file *item = &list->list[row];
+         struct menu_row *item = &list->list[row];
          char url[PATH_MAX_LENGTH];
          if (net_http_url_join(url, sizeof(url), page->path, item->label) >= 0
                && string_is_equal(url, game->url))
@@ -18589,7 +18508,7 @@ failure:
 static int menu_http_entry_open(const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
-   struct item_file *page = menu_http_directory_page();
+   struct menu_row *page = menu_http_directory_page();
    char url[PATH_MAX_LENGTH];
    if (!page || net_http_url_join(url, sizeof(url), page->path, label) < 0)
       return -1;
@@ -18699,7 +18618,7 @@ static int menu_download_local_open(const char *path, const char *label,
    return 0;
 }
 
-static unsigned menu_download_local_rows(file_list_t *list, const char *dir)
+static unsigned menu_download_local_rows(menu_rows_t *list, const char *dir)
 {
    unsigned count = 0;
    size_t i;
@@ -18728,9 +18647,9 @@ static unsigned menu_download_local_rows(file_list_t *list, const char *dir)
    return count;
 }
 
-unsigned menu_http_directory_rows(file_list_t *list)
+unsigned menu_http_directory_rows(menu_rows_t *list)
 {
-   struct item_file *page = menu_browser_directory_page();
+   struct menu_row *page = menu_browser_directory_page();
    menu_file_list_cbs_t *cbs = page ? (menu_file_list_cbs_t*)page->actiondata : NULL;
    struct menu_http_directory *index = cbs ? (struct menu_http_directory*)cbs->data.search : NULL;
    const char *p;
@@ -18794,7 +18713,7 @@ unsigned menu_http_directory_rows(file_list_t *list)
 static bool menu_open_http_directory(const char *url, const char *data, size_t len, bool download)
 {
    struct menu_http_directory *index;
-   struct item_file *page;
+   struct menu_row *page;
    char base[PATH_MAX_LENGTH];
    size_t n = strcspn(url, "?#");
    if (len > 8 * 1024 * 1024 || n + 2 > sizeof(base) || !n
@@ -18843,14 +18762,14 @@ static void menu_url_result(retro_task_t *task, void *task_data,
    }
    else
    {
-      file_list_t *list = menu->entries.list ? MENU_LIST_GET_SELECTION(menu->entries.list, 0) : NULL;
+      menu_rows_t *list = menu->entries.list ? MENU_LIST_GET_SELECTION(menu->entries.list, 0) : NULL;
       menu_file_list_cbs_t *cbs = list && menu_content_download_row < list->size
          ? (menu_file_list_cbs_t*)list->list[menu_content_download_row].actiondata : NULL;
       if (!cbs || menu_paste_viewer_active())
          return;
       if (cbs->action_ok == menu_http_entry_open)
       {
-         struct item_file *page = menu_http_directory_page();
+         struct menu_row *page = menu_http_directory_page();
          char expected[PATH_MAX_LENGTH];
          download = menu_http_download_page(page);
          if (!page || net_http_url_join(expected, sizeof(expected), page->path,
@@ -18977,7 +18896,7 @@ static void menu_open_dropped_image(struct menu_state *menu, const struct menu_f
 static void menu_dispatch_entry_drop(struct menu_state *menu, const struct menu_file_drop *drop)
 {
    const char *first_path = drop->count ? drop->data : NULL;
-   file_list_t *list;
+   menu_rows_t *list;
    struct menu_drop_row row;
    if (drop->x < 0 || drop->y < 0 || !menu->driver_ctx || !menu->driver_ctx->environ_cb)
    {
@@ -19270,7 +19189,7 @@ bool menu_input_dialog_start(menu_input_ctx_line_t *line)
 const char *menu_entries_selection_label(size_t i)
 {
    struct menu_state *menu_st = &menu_driver_state;
-   file_list_t *selection_buf = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, 0);
+   menu_rows_t *selection_buf = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, 0);
    if (!selection_buf || i >= selection_buf->size)
       return NULL;
    return selection_buf->list[i].label;
@@ -19479,7 +19398,7 @@ size_t menu_playlist_random_selection(size_t selection, bool is_explore_list)
 size_t menu_playlists_tab_random_selection(size_t selection)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_rows_t *selection_buf = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    size_t selection_total     = selection_buf ? selection_buf->size : 0;
    size_t candidates          = 0;
    size_t pick;

@@ -5322,7 +5322,7 @@ static bool menu_stick_bit(unsigned type, unsigned bit)
    input_bits_t bits;
    input_driver_state_t *input_st = input_state_get_ptr();
    struct menu_state *menu_st     = menu_state_get_ptr();
-   file_list_t *list              = menu_st->entries.list
+   menu_rows_t *list              = menu_st->entries.list
       ? menu_st->entries.list->selection_buf[0] : NULL;
    unsigned had;
    if (!list || !list->size)
@@ -8580,7 +8580,7 @@ static void lane_menu_entry_rows(void)
 
    /* the hotkey list: each there is, and one empty row for the next */
    {
-      file_list_t list = {0};
+      menu_rows_t list = {0};
       unsigned i, combos = 0, macros = 0;
       bool has_c3 = false, has_c4 = false, has_c5 = false, has_m1 = false, has_m2 = false;
       input_entries_clear();
@@ -8621,7 +8621,7 @@ static void lane_menu_entry_rows(void)
                combos, macros);
          CHECK(combos == 3 && macros == 2 && has_c3 && has_c4 && has_c5 && has_m1 && has_m2, why);
       }
-      file_list_clear(&list);
+      menu_rows_clear(&list);
    }
 
    input_entries_clear();
@@ -8710,7 +8710,7 @@ static void lane_entry_capture(void)
    run_loop_frames(3);
    {
       size_t sel = menu_state_get_ptr()->selection_ptr;
-      file_list_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_state_get_ptr()->entries.list, 0);
       size_t depth = stack ? stack->size : 0;
       /* nothing pushed onto the menu's stack: the list stays, faded
        * behind the message, and the menu is in its binding state */
@@ -8845,7 +8845,7 @@ static void lane_entry_target_pick(void)
    struct retro_keybind saved[4];
    rarch_setting_t *row5 = menu_setting_find("input_combo_5");
    unsigned had = failures;
-   file_list_t *stack;
+   menu_rows_t *stack;
    size_t depth;
    int idx;
    char spec[256];
@@ -8908,7 +8908,7 @@ static void lane_entry_target_pick(void)
    syn_buttons = 0;
    run_loop_frames(4);
    {
-      file_list_t *sel = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+      menu_rows_t *sel = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
       char why[200];
       snprintf(why, sizeof(why), "target pick: after the buttons the list is not up"
             " (stack %u, was %u)", stack ? (unsigned)stack->size : 0, (unsigned)depth);
@@ -8954,7 +8954,7 @@ static void lane_entry_target_pick(void)
          && !strcmp(stack->list[depth].label, msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST)),
          "target pick: after the target the response time's list is not up");
    {
-      file_list_t *sel = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+      menu_rows_t *sel = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
       CHECK(   sel && sel->size == 3 && sel->list[0].path && sel->list[1].path
             && sel->list[2].path
             && !strcmp(sel->list[0].path, msg_hash_to_str(MSG_INPUT_COMBO_INSTANT))
@@ -8969,7 +8969,7 @@ static void lane_entry_target_pick(void)
    CHECK(stack && stack->size == depth + 1,
          "target pick: after Hold For the list of how long is not up");
    {
-      file_list_t *sel = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+      menu_rows_t *sel = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
       char why[200];
       snprintf(why, sizeof(why), "target pick: the list of how long has %u items, first \"%s\", last \"%s\"",
             sel ? (unsigned)sel->size : 0,
@@ -9023,7 +9023,7 @@ static void lane_entry_target_pick(void)
    tp_press(ok_b);
    run_loop_frames(2);
    {
-      file_list_t *sel = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+      menu_rows_t *sel = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
       CHECK(   stack && stack->size == depth + 1 && sel && sel->size == 10
             && sel->list[0].path && strstr(sel->list[0].path, "10%")
             && sel->list[9].path && strstr(sel->list[9].path, "100%"),
@@ -9764,7 +9764,7 @@ static void lane_cheevos_check_menu(bool expect_notice, bool expect_pause,
    size_t j;
 
    menu_displaylist_info_init(&info);
-   info.list = (file_list_t*)calloc(1, sizeof(file_list_t));
+   info.list = (menu_rows_t*)calloc(1, sizeof(menu_rows_t));
    CHECK(info.list != NULL, "cheevos menu: file_list allocation failed");
    if (!info.list)
       return;
@@ -9810,7 +9810,7 @@ static void lane_cheevos_check_menu(bool expect_notice, bool expect_pause,
       locals->menuitem_count    = 0;
       locals->menuitem_capacity = 0;
    }
-   file_list_free(info.list);
+   menu_rows_free(info.list);
    info.list = NULL;
    menu_displaylist_info_free(&info);
    locals->badges_loaded  = saved_badges_loaded;

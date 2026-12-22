@@ -27,7 +27,7 @@
 
 #include <string/stdstring.h>
 #include <memalign.h>
-#include <lists/file_list.h>
+#include "../menu_rows.h"
 #include <compat/intrinsics.h>
 #include <compat/strl.h>
 #include <compat/posix_string.h>
@@ -7211,8 +7211,8 @@ static void rgui_grid_label(void *ctx, unsigned dims, int x, int y, int height,
 
 /* Use the gutter between the cursor and the title. Keep the ends open
  * when only part of a group is visible. */
-static void rgui_settings_brackets(rgui_t *rgui, const file_list_t *stack,
-      const file_list_t *rows, size_t begin, size_t end, size_t selection,
+static void rgui_settings_brackets(rgui_t *rgui, const menu_rows_t *stack,
+      const menu_rows_t *rows, size_t begin, size_t end, size_t selection,
       unsigned dims)
 {
    size_t i = begin;
@@ -7288,7 +7288,7 @@ static void rgui_render(void *data, unsigned dims,
    struct menu_state *menu_st     = menu_state_get_ptr();
    menu_input_t *menu_input       = &menu_st->input_state;
    menu_list_t *menu_list         = menu_st->entries.list;
-   file_list_t *rows;
+   menu_rows_t *rows;
    rgui_t *rgui                   = (rgui_t*)data;
    enum gfx_animation_ticker_type
          menu_ticker_type         = (enum gfx_animation_ticker_type)settings->uints.menu_ticker_type;
@@ -9754,7 +9754,7 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
    struct menu_state *menu_st        = menu_state_get_ptr();
    menu_list_t *menu_list            = menu_st->entries.list;
    size_t selection                  = menu_st->selection_ptr;
-   file_list_t *list                 = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *list                 = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t list_size                  = list ? list->size : 0;
    unsigned menu_rgui_thumbnail_delay= settings->uints.menu_rgui_thumbnail_delay;
    bool network_on_demand_thumbnails = settings->bools.network_on_demand_thumbnails;
@@ -9835,9 +9835,9 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
    if (!(rgui->flags & (RGUI_FLAG_IS_PLAYLIST | RGUI_FLAG_IS_EXPLORE_LIST
                | RGUI_FLAG_IS_QUICK_MENU)) && list && selection < list_size)
    {
-      const struct item_file *item = &list->list[selection];
+      const struct menu_row *item = &list->list[selection];
       enum image_type_enum type = image_texture_get_type(item->path);
-      file_list_t *stack = MENU_LIST_GET(menu_list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_list, 0);
       /* Do not decode an invisible preview on selection or Back. */
       if (!(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
             && !settings->bools.menu_rgui_inline_thumbnails
@@ -10081,7 +10081,7 @@ static void rgui_action_switch_thumbnail(rgui_t *rgui)
    rgui_refresh_thumbnail_image(rgui, 0, MENU_THUMBNAIL_REFRESH_TYPE);
 }
 
-static void rgui_update_menu_sublabel(rgui_t *rgui, file_list_t *list,
+static void rgui_update_menu_sublabel(rgui_t *rgui, menu_rows_t *list,
       size_t selection)
 {
    const menu_file_list_cbs_t *cbs;
@@ -11190,7 +11190,7 @@ static enum menu_action rgui_parse_menu_entry_action(
    if (!(rgui->flags & (RGUI_FLAG_IS_PLAYLIST | RGUI_FLAG_IS_EXPLORE_LIST
                | RGUI_FLAG_IS_QUICK_MENU)) && menu_st->entries.list)
    {
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       if (list && menu_st->selection_ptr < list->size
             && (list->list[menu_st->selection_ptr].type == FILE_TYPE_IMAGE
                || list->list[menu_st->selection_ptr].type == FILE_TYPE_IMAGEVIEWER

@@ -328,10 +328,10 @@ static void check_unicode_headers(ozone_handle_t *ozone)
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
    menu_search_terms_t *search = (menu_search_terms_t*)calloc(1, sizeof(*search));
    menu_list_t lists;
-   file_list_t stack;
-   file_list_t *stack_ptr = &stack;
-   struct item_file stack_item;
-   struct item_file category_item;
+   menu_rows_t stack;
+   menu_rows_t *stack_ptr = &stack;
+   struct menu_row stack_item;
+   struct menu_row category_item;
    ozone_node_t node;
    char source[NAME_MAX_LENGTH * 2];
    char title[32];
@@ -357,12 +357,12 @@ static void check_unicode_headers(ozone_handle_t *ozone)
    }
    source[i] = '\0';
    {
-      file_list_t names = {0};
+      menu_rows_t names = {0};
       char clipped[NAME_MAX_LENGTH + 4];
-      CHECK(file_list_set_strings(&names, 0), "playlist string store");
-      file_list_append(&names, source, "", 0, 0, 0);
-      file_list_append(&names, "Vendor.System.lpl", "", 0, 0, 0);
-      file_list_append(&names, "Vendor - System - Model.lpl", "", 0, 0, 0);
+      CHECK(menu_rows_set_strings(&names, 0), "playlist string store");
+      menu_rows_append(&names, source, "", 0, 0, 0);
+      menu_rows_append(&names, "Vendor.System.lpl", "", 0, 0, 0);
+      menu_rows_append(&names, "Vendor - System - Model.lpl", "", 0, 0, 0);
       menu_displaylist_set_playlist_name(&names, 0, false, true);
       menu_displaylist_set_playlist_name(&names, 1, false, true);
       menu_displaylist_set_playlist_name(&names, 2, true, true);
@@ -371,17 +371,17 @@ static void check_unicode_headers(ozone_handle_t *ozone)
       CHECK(string_is_equal(names.list[1].alt, "Vendor.System"),
             "playlist stem removes an internal dot");
       CHECK(string_is_equal(names.list[2].alt, "System - Model")
-            && file_list_strings_has(names.strings, names.list[2].alt),
+            && menu_string_store_has(names.strings, names.list[2].alt),
             "truncated playlist name keeps the second separator in list storage");
       /* XMB clips first, hiding the final dot at the buffer boundary. */
       memset(clipped, 'x', NAME_MAX_LENGTH - 1);
       clipped[1] = '.';
       memcpy(clipped + NAME_MAX_LENGTH - 1, ".lpl", sizeof(".lpl"));
-      file_list_append(&names, clipped, "", 0, 0, 0);
+      menu_rows_append(&names, clipped, "", 0, 0, 0);
       menu_displaylist_set_playlist_name(&names, 3, false, false);
       CHECK(string_is_equal(names.list[3].alt, "x"),
             "XMB strips the last visible extension after clipping");
-      file_list_deinitialize(&names);
+      menu_rows_deinitialize(&names);
    }
    lists.menu_stack = &stack_ptr;
    lists.menu_stack_size = 1;
@@ -434,10 +434,10 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *saved_list = menu_st->entries.list;
    menu_list_t lists;
-   file_list_t stack;
-   file_list_t *stack_ptr = &stack;
-   struct item_file item;
-   struct item_file categories[2];
+   menu_rows_t stack;
+   menu_rows_t *stack_ptr = &stack;
+   struct menu_row item;
+   struct menu_row categories[2];
    menu_file_list_cbs_t *cbs;
    ozone_node_t nodes[2];
    gfx_surface_t surfaces[3];
@@ -519,7 +519,7 @@ static void check_playlist_header_icon(ozone_handle_t *ozone)
 static void check_sidebar_name_borrow(ozone_handle_t *ozone)
 {
    uint32_t *scratch = NULL;
-   struct item_file item;
+   struct menu_row item;
    ozone_node_t node;
    bool init = !config_get_ptr();
    if (init)
@@ -558,8 +558,8 @@ static void check_sidebar_name_borrow(ozone_handle_t *ozone)
 static void check_core_icons(ozone_handle_t *ozone)
 {
    uint32_t *scratch = NULL;
-   file_list_t list;
-   struct item_file rows[5];
+   menu_rows_t list;
+   struct menu_row rows[5];
    ozone_node_t nodes[5];
    gfx_surface_t snes, psx;
    unsigned i;
@@ -1325,8 +1325,8 @@ static void check_motion(ozone_handle_t *ozone)
 
 static void check_confirmation(ozone_handle_t *ozone)
 {
-   file_list_t list;
-   struct item_file item;
+   menu_rows_t list;
+   struct menu_row item;
    menu_file_list_cbs_t cbs;
    unsigned swap, kind;
    float ok_x, back_x;
@@ -1701,9 +1701,9 @@ static void check_header_ticker(ozone_handle_t *ozone)
 
 static void check_sidebar_label_collision(void)
 {
-   struct item_file entries[2] = {{0}};
+   struct menu_row entries[2] = {{0}};
    ozone_node_t nodes[2] = {{0}};
-   file_list_t list = {0};
+   menu_rows_t list = {0};
    char text[64] = "PlayStation Por...";
    list.list = entries;
    list.size = 2;
@@ -2108,7 +2108,7 @@ static void check_sidebar_index(ozone_handle_t *ozone)
    {
       snprintf(name, sizeof(name), "%c Collection %03u", i < 260 ? 'A' : 'B',
             (unsigned)i);
-      if (!file_list_append(&ozone->horizontal_list, name, NULL, 0, 0, i))
+      if (!menu_rows_append(&ozone->horizontal_list, name, NULL, 0, 0, i))
          break;
    }
    CHECK(ozone->horizontal_list.size == 300, "sidebar index fixture allocation failed");
@@ -2125,7 +2125,7 @@ static void check_sidebar_index(ozone_handle_t *ozone)
             "single-letter sidebar group ends inside the playlist list");
       ozone->horizontal_list.size = 300;
    }
-   file_list_deinitialize(&ozone->horizontal_list);
+   menu_rows_deinitialize(&ozone->horizontal_list);
 }
 
 static void check_sidebar_artwork(ozone_handle_t *ozone)
@@ -2137,9 +2137,9 @@ static void check_sidebar_artwork(ozone_handle_t *ozone)
    settings_t *saved_settings = config_get_ptr();
    gfx_thumbnail_path_data_t *path = (gfx_thumbnail_path_data_t*)calloc(1, sizeof(*path));
    menu_list_t lists = {0};
-   file_list_t list = {0};
-   file_list_t *ptr = &list;
-   struct item_file items[2] = {{0}};
+   menu_rows_t list = {0};
+   menu_rows_t *ptr = &list;
+   struct menu_row items[2] = {{0}};
    unsigned i;
    CHECK(path != NULL, "artwork paths");
    if (!path)
@@ -2323,7 +2323,7 @@ static int record_settings_tap(const char *path, const char *label,
 }
 
 static void check_settings_search_pointer(ozone_handle_t *ozone,
-      struct item_file *row)
+      struct menu_row *row)
 {
    struct menu_state *menu = menu_state_get_ptr();
    static menu_file_list_cbs_t cbs;
@@ -2399,9 +2399,9 @@ static void check_settings_search_right(ozone_handle_t *ozone)
    static gfx_thumbnail_path_data_t paths;
    gfx_thumbnail_path_data_t *saved_paths = menu->thumbnail_path_data;
    unsigned remember;
-   struct item_file tab = {0}, row[2] = {{0}};
-   file_list_t stack = {0}, results = {0};
-   file_list_t *top = &stack, *rows = &results;
+   struct menu_row tab = {0}, row[2] = {{0}};
+   menu_rows_t stack = {0}, results = {0};
+   menu_rows_t *top = &stack, *rows = &results;
    menu_list_t lists = {0};
    enum menu_action action;
 
@@ -2495,7 +2495,7 @@ static void check_settings_search_right(ozone_handle_t *ozone)
 
 static unsigned browser_sublabel_calls;
 
-static int browser_sublabel(file_list_t *list, unsigned type, unsigned i,
+static int browser_sublabel(menu_rows_t *list, unsigned type, unsigned i,
       const char *label, const char *path, char *s, size_t len)
 {
    (void)list; (void)type; (void)i; (void)label; (void)path;
@@ -2504,7 +2504,7 @@ static int browser_sublabel(file_list_t *list, unsigned type, unsigned i,
    return 0;
 }
 
-static size_t preview_copy_path(file_list_t *list, unsigned *width,
+static size_t preview_copy_path(menu_rows_t *list, unsigned *width,
       unsigned type, unsigned i, const char *label, char *value,
       size_t len, const char *path, char *out, size_t capacity)
 {
@@ -2552,9 +2552,9 @@ static void check_browser_preview(void)
    menu_list_t *saved_lists = menu->entries.list;
    size_t selection = menu->selection_ptr;
    menu_list_t lists = {0};
-   file_list_t list = {0}, stack = {0};
-   file_list_t *rows = &list, *top = &stack;
-   struct item_file row = {0};
+   menu_rows_t list = {0}, stack = {0};
+   menu_rows_t *rows = &list, *top = &stack;
+   struct menu_row row = {0};
    ozone_node_t node = {0};
    menu_file_list_cbs_t cbs = {0};
    bool init = !config_get_ptr();
@@ -2612,9 +2612,9 @@ static void check_browser_values(void)
    struct menu_state *menu = menu_state_get_ptr();
    menu_list_t *saved = menu->entries.list;
    menu_list_t lists = {0};
-   file_list_t list = {0}, stack = {0};
-   file_list_t *rows = &list, *top = &stack;
-   struct item_file item = {0};
+   menu_rows_t list = {0}, stack = {0};
+   menu_rows_t *rows = &list, *top = &stack;
+   struct menu_row item = {0};
    menu_file_list_cbs_t cbs = {0};
    menu_entry_t entry;
    bool init = !config_get_ptr();
@@ -2719,8 +2719,8 @@ static void check_browser_values(void)
 static unsigned settings_row_group(enum msg_hash_enums id)
 {
    menu_file_list_cbs_t cbs = {0};
-   struct item_file row     = {0};
-   file_list_t list         = {0};
+   struct menu_row row     = {0};
+   menu_rows_t list         = {0};
 
    cbs.enum_idx   = id;
    row.actiondata = &cbs;
@@ -2732,8 +2732,8 @@ static unsigned settings_row_group(enum msg_hash_enums id)
 static void check_settings_spans(ozone_handle_t *ozone)
 {
    menu_file_list_cbs_t confirm = {0}, clock = {0};
-   struct item_file rows[5] = {0};
-   file_list_t list = {0};
+   struct menu_row rows[5] = {0};
+   menu_rows_t list = {0};
    menu_settings_span_t span = {0};
    menu_settings_span_t clipped = {0};
    ozone_node_t node = {0};

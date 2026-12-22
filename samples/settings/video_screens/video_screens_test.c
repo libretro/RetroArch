@@ -807,7 +807,7 @@ static void set_menu_map(unsigned screens)
 static bool menu_has_setting(const char *name)
 {
    settings_t *settings = config_get_ptr();
-   file_list_t *list = (file_list_t*)calloc(1, sizeof(*list));
+   menu_rows_t *list = (menu_rows_t*)calloc(1, sizeof(*list));
    bool found = false;
    size_t i;
    CHECK(list != NULL);
@@ -818,7 +818,7 @@ static bool menu_has_setting(const char *name)
    for (i = 0; i < list->size; i++)
       if (list->list[i].label && !strcmp(list->list[i].label, name))
          found = true;
-   file_list_free(list);
+   menu_rows_free(list);
    return found;
 }
 
@@ -826,7 +826,7 @@ static bool menu_has_setting(const char *name)
 static bool menu_setting_follows(const char *name, const char *prev)
 {
    settings_t *settings = config_get_ptr();
-   file_list_t *list = (file_list_t*)calloc(1, sizeof(*list));
+   menu_rows_t *list = (menu_rows_t*)calloc(1, sizeof(*list));
    bool follows = false;
    size_t i;
    CHECK(list != NULL);
@@ -839,7 +839,7 @@ static bool menu_setting_follows(const char *name, const char *prev)
             && !strcmp(list->list[i].label, name)
             && !strcmp(list->list[i - 1].label, prev))
          follows = true;
-   file_list_free(list);
+   menu_rows_free(list);
    return follows;
 }
 
@@ -2487,7 +2487,7 @@ static void test_hdr_display_override(void)
 static bool hdr_list_has(enum menu_displaylist_ctl_state type,
       const char *name)
 {
-   file_list_t list;
+   menu_rows_t list;
    size_t i;
    bool found = false;
    memset(&list, 0, sizeof(list));
@@ -2495,7 +2495,7 @@ static bool hdr_list_has(enum menu_displaylist_ctl_state type,
    for (i = 0; i < list.size; i++)
       if (!name || string_is_equal(list.list[i].label, name))
          found = true;
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    return found;
 }
 
@@ -3555,11 +3555,11 @@ static void test_window_menu_touch_window(void)
    static menu_ctx_driver_t rgui_ctx;
    static menu_handle_t rgui;
    static menu_file_list_cbs_t resume_cbs;
-   static struct item_file resume_item;
-   static file_list_t resume_rows;
-   static file_list_t no_rows;
-   static file_list_t *resume_selection[1];
-   static file_list_t *resume_stack[1];
+   static struct menu_row resume_item;
+   static menu_rows_t resume_rows;
+   static menu_rows_t no_rows;
+   static menu_rows_t *resume_selection[1];
+   static menu_rows_t *resume_stack[1];
    static menu_list_t resume_list;
    video_views_layout_t ui_only;
    video_views_map_t no_map;
@@ -10910,7 +10910,7 @@ static int window_display_ok(rarch_setting_t *row)
 
 /* The list OK opens, which the menu builds from the path OK pushes:
  * the row's enum */
-static size_t window_display_dropdown(file_list_t *list,
+static size_t window_display_dropdown(menu_rows_t *list,
       const rarch_setting_t *row)
 {
    menu_displaylist_info_t info;
@@ -10927,7 +10927,7 @@ static size_t window_display_dropdown(file_list_t *list,
 
 /* A dropdown entry pressed, bound as under the menu's dropdown, which
  * this harness has no stack for */
-static void window_display_pick(file_list_t *list, size_t i)
+static void window_display_pick(menu_rows_t *list, size_t i)
 {
    const char *dropdown      = msg_hash_to_str(
          MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST);
@@ -10956,7 +10956,7 @@ static void test_window_menu_display_dropdown(void)
    menu_file_list_cbs_t *cbs;
    rarch_setting_t *row;
    rarch_setting_t *menu;
-   file_list_t list;
+   menu_rows_t list;
    unsigned i;
    load_fixture("");
    row  = menu_setting_find_enum((enum msg_hash_enums)
@@ -10993,11 +10993,11 @@ static void test_window_menu_display_dropdown(void)
       CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_MAIN));
       picked[0] = '\0';
    }
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    /* The menu's row never offers Main Window */
    CHECK(window_display_ok(menu) == 1);
    CHECK(window_display_dropdown(&list, menu) == 1);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 
    /* Published since the Game Screens list was built */
    window_test_named(&displays[0], 1, true, "Built-in Screen", "",
@@ -11032,7 +11032,7 @@ static void test_window_menu_display_dropdown(void)
       window_display_pick(&list, 2);
       CHECK(string_is_equal(picked, "Screen-2"));
    }
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 
    /* Menu Display: the same displays, no Off */
    CHECK(window_display_ok(menu) == 1);
@@ -11046,7 +11046,7 @@ static void test_window_menu_display_dropdown(void)
       CHECK(string_is_equal(settings->arrays.video_menu_display,
                "Screen-2"));
    }
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    menu_st->driver_ctx = NULL;
    picked[0] = '\0';
    settings->arrays.video_menu_display[0] = '\0';
@@ -11172,7 +11172,7 @@ static void test_window_menu_follows_screens(void)
    unsigned *follows          = &settings->uints.video_menu_follows;
    menu_file_list_cbs_t *cbs;
    rarch_setting_t *row;
-   file_list_t list;
+   menu_rows_t list;
    char s[128];
    unsigned i;
    load_fixture("");
@@ -11202,7 +11202,7 @@ static void test_window_menu_follows_screens(void)
       window_display_pick(&list, 1);
       CHECK(*follows == 1);
    }
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    *follows = 1;
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(*follows == VIDEO_MENU_FOLLOWS_SEPARATE);
@@ -11216,7 +11216,7 @@ static void test_window_menu_follows_screens(void)
    /* A DS game: the same */
    set_menu_map(2);
    CHECK(window_display_dropdown(&list, row) == 3);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 
    /* Game Screen 4, from a 4-screen core: listed and kept, gone once left */
    *follows = 3;
@@ -11235,7 +11235,7 @@ static void test_window_menu_follows_screens(void)
       window_display_pick(&list, 3);
       CHECK(*follows == VIDEO_MENU_FOLLOWS_SEPARATE);
    }
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    *follows = 3;
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(*follows == VIDEO_MENU_FOLLOWS_SEPARATE);
@@ -11243,7 +11243,7 @@ static void test_window_menu_follows_screens(void)
    CHECK(row->actions->left(row, 0, false) == 0);
    CHECK(*follows == 1);
    CHECK(window_display_dropdown(&list, row) == 3);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    *follows = 3;
    CHECK(row->actions->start(row) == 0);
    CHECK(*follows == 0);
@@ -11257,7 +11257,7 @@ static void test_window_menu_follows_screens(void)
       window_display_pick(&list, 4);
       CHECK(*follows == VIDEO_MENU_FOLLOWS_SEPARATE);
    }
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    *follows = 2;
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(*follows == 3);
@@ -11273,7 +11273,7 @@ static void test_window_menu_follows_screens(void)
    load_fixture("");
 }
 
-static bool window_menu_has(const file_list_t *list, const char *label)
+static bool window_menu_has(const menu_rows_t *list, const char *label)
 {
    size_t i;
    for (i = 0; i < list->size; i++)
@@ -11283,7 +11283,7 @@ static bool window_menu_has(const file_list_t *list, const char *label)
 }
 
 /* Where @label is listed, or the list's size */
-static size_t window_menu_index(const file_list_t *list, const char *label)
+static size_t window_menu_index(const menu_rows_t *list, const char *label)
 {
    size_t i;
    for (i = 0; i < list->size; i++)
@@ -11293,7 +11293,7 @@ static size_t window_menu_index(const file_list_t *list, const char *label)
 }
 
 /* Screen @screen + 1's page, built as its deferred push builds it */
-static void window_menu_page_build(file_list_t *list, unsigned screen)
+static void window_menu_page_build(menu_rows_t *list, unsigned screen)
 {
    static menu_ctx_driver_t page_ctx;
    struct menu_state *menu_st   = menu_state_get_ptr();
@@ -11317,7 +11317,7 @@ static void window_menu_page_build(file_list_t *list, unsigned screen)
 }
 
 /* Whether @label is listed right after Game Screen @screen's rows */
-static bool window_menu_after_screen(const file_list_t *list,
+static bool window_menu_after_screen(const menu_rows_t *list,
       const char *label, unsigned screen)
 {
    char prefix[32];
@@ -11338,7 +11338,7 @@ static bool window_menu_after_screen(const file_list_t *list,
 static void test_window_menu_list(void)
 {
    settings_t *settings = config_get_ptr();
-   file_list_t list;
+   menu_rows_t list;
    size_t gs, hs;
    char s[256];
    load_fixture("");
@@ -11348,7 +11348,7 @@ static void test_window_menu_list(void)
    CHECK(!window_menu_has(&list, "video_windows_enable"));
    CHECK(!window_menu_has(&list, "video_screen2_window_mode"));
    CHECK(!window_menu_has(&list, "video_screen_windows_restore"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 
    window_test_begin();
    window_test_run();
@@ -11382,7 +11382,7 @@ static void test_window_menu_list(void)
    CHECK(window_menu_after_screen(&list, "video_screen_windows_restore",
             2));
 #endif
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    /* Stereo 3D keeps only the eyes' rows; Video lists Game Screens,
     * Headset when it is listed, then Stereo 3D */
    memset(&list, 0, sizeof(list));
@@ -11392,7 +11392,7 @@ static void test_window_menu_list(void)
    CHECK(!window_menu_has(&list, "video_screen_layout"));
    CHECK(!window_menu_has(&list, "video_windows_enable"));
    CHECK(!window_menu_has(&list, "video_screen2_display"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    memset(&list, 0, sizeof(list));
    menu_displaylist_build_list(&list, settings,
          DISPLAYLIST_VIDEO_SETTINGS_LIST, false);
@@ -11402,7 +11402,7 @@ static void test_window_menu_list(void)
    CHECK(hs == list.size || hs == gs + 1);
    CHECK(window_menu_index(&list, "video_stereo_settings")
          == (hs < list.size ? hs : gs) + 1);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    /* With the screens' windows a Display row says where its screen
     * goes */
 #ifdef ANDROID
@@ -11432,7 +11432,7 @@ static void test_window_menu_list(void)
    CHECK(!window_menu_has(&list, "video_screen2_settings"));
    CHECK(!window_menu_has(&list, "video_screen_windows_restore"));
    CHECK(!window_menu_has(&list, "video_blank_unused_screens"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    window_test_end();
 
    menu_cbs_sublabel_for_enum(MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS,
@@ -11474,7 +11474,7 @@ static void test_window_menu_window_rows(void)
    settings_t *settings           = config_get_ptr();
    struct menu_state *menu_st     = menu_state_get_ptr();
    video_driver_state_t *video_st = video_state_get_ptr();
-   file_list_t list;
+   menu_rows_t list;
    rarch_setting_t *width, *x, *y, *fullscreen, *display;
    unsigned restore, edit, edit2;
    char s[64];
@@ -11506,7 +11506,7 @@ static void test_window_menu_window_rows(void)
    window_menu_page_build(&list, 0);
    CHECK(window_menu_has(&list, "video_screen1_display"));
    CHECK(!window_menu_has(&list, "video_screen1_window_fullscreen"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    memset(&list, 0, sizeof(list));
    window_menu_page_build(&list, 1);
    CHECK(window_menu_has(&list, "video_screen2_window_fullscreen"));
@@ -11514,7 +11514,7 @@ static void test_window_menu_window_rows(void)
    CHECK(window_menu_has(&list, "video_screen2_window_height"));
    CHECK(!window_menu_has(&list, "video_screen2_window_x"));
    CHECK(!window_menu_has(&list, "video_screen2_window_y"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 
    /* Game Screen 1 on a monitor: rows while it is listed; one that is
     * not leaves it in the main window */
@@ -11529,7 +11529,7 @@ static void test_window_menu_window_rows(void)
       window_menu_page_build(&list, 0);
       CHECK(window_menu_has(&list, "video_screen1_window_fullscreen"));
       CHECK(window_menu_has(&list, "video_screen1_window_width"));
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       strlcpy(settings->arrays.video_screen_display[0], "DP-2",
             sizeof(settings->arrays.video_screen_display[0]));
       strlcpy(settings->arrays.video_screen_display[1], "DP-2",
@@ -11539,18 +11539,18 @@ static void test_window_menu_window_rows(void)
       CHECK(window_menu_has(&list, "video_screen1_display"));
       CHECK(!window_menu_has(&list, "video_screen1_window_fullscreen"));
       CHECK(!window_menu_has(&list, "video_screen1_window_width"));
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       /* Game Screen 2 on it: its own window, on Auto's monitor */
       memset(&list, 0, sizeof(list));
       window_menu_page_build(&list, 1);
       CHECK(window_menu_has(&list, "video_screen2_window_fullscreen"));
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       settings->arrays.video_screen_display[1][0] = '\0';
       video_driver_publish_window_displays(NULL, 0);
       memset(&list, 0, sizeof(list));
       window_menu_page_build(&list, 0);
       CHECK(!window_menu_has(&list, "video_screen1_window_fullscreen"));
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       settings->arrays.video_screen_display[0][0] = '\0';
    }
 
@@ -11710,7 +11710,7 @@ static void test_window_menu_window_rows(void)
       window_menu_page_build(&list, 1);
       CHECK(window_menu_has(&list, "video_screen2_window_x"));
       CHECK(window_menu_has(&list, "video_screen2_window_y"));
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
 
       /* Start on X or Y: placed automatically again, as the menu runs
        * it (the change handler twice) */
@@ -11750,7 +11750,7 @@ static void test_window_menu_window_rows(void)
    CHECK(window_menu_has(&list, "video_screen2_display"));
    CHECK(!window_menu_has(&list, "video_screen2_window_fullscreen"));
    CHECK(!window_menu_has(&list, "video_screen2_window_width"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    settings->arrays.video_screen_display[1][0] = '\0';
    settings->uints.video_screen_window_dims[1] = 0;
    settings->uints.video_screen_window_pos[1]  = 0;
@@ -11861,10 +11861,10 @@ static void test_window_menu_rows_moved(void)
  * the null one, so lists can be pushed, and a stack of its own */
 static menu_ctx_driver_t window_menu_ctx;
 static menu_handle_t window_menu_handle;
-static file_list_t window_menu_stack;
-static file_list_t window_menu_shown;
-static file_list_t *window_menu_stacks[1];
-static file_list_t *window_menu_selections[1];
+static menu_rows_t window_menu_stack;
+static menu_rows_t window_menu_shown;
+static menu_rows_t *window_menu_stacks[1];
+static menu_rows_t *window_menu_selections[1];
 static menu_list_t window_menu_list;
 
 /* One press as the menu iterates it: the action on the row under the
@@ -11935,7 +11935,7 @@ static void window_menu_open(enum msg_hash_enums label)
    menu_entries_append(&window_menu_stack, "", msg_hash_to_str(label),
          label, 0, 0, 0, NULL);
    /* A refresh wants a list shown */
-   file_list_append(&window_menu_shown, "", "", 0, 0, 0);
+   menu_rows_append(&window_menu_shown, "", "", 0, 0, 0);
    menu_st->selection_ptr              = 0;
    menu_st->flags                     |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    window_menu_press(MENU_ACTION_NOOP);
@@ -11983,7 +11983,7 @@ static void test_window_menu_game_screens_route(void)
    uint32_t saved_runloop_flags = runloop_st->flags;
    enum rarch_core_type saved_core = runloop_st->current_core_type;
    char saved_content[PATH_MAX_LENGTH];
-   file_list_t *shown = &window_menu_shown;
+   menu_rows_t *shown = &window_menu_shown;
    size_t i, count;
 
    load_fixture("video_split_screens = \"0\"\n");
@@ -12056,8 +12056,8 @@ static void test_window_menu_game_screens_route(void)
    menu_st->thumbnail_path_data = saved_paths;
    path_set(RARCH_PATH_CONTENT, saved_content);
 
-   file_list_deinitialize(&window_menu_stack);
-   file_list_deinitialize(shown);
+   menu_rows_deinitialize(&window_menu_stack);
+   menu_rows_deinitialize(shown);
    memset(&window_menu_stack, 0, sizeof(window_menu_stack));
    memset(shown, 0, sizeof(*shown));
    menu_st->driver_ctx = saved_ctx;
@@ -12144,7 +12144,7 @@ static void test_window_menu_rows_redraw(void)
    uint16_t saved_menu_flags     = menu_st->flags;
    uint8_t saved_disp_flags      = p_disp->flags;
    const char *screen_row        = "video_screen2_settings";
-   file_list_t *shown            = &window_menu_shown;
+   menu_rows_t *shown            = &window_menu_shown;
    size_t display, height;
    bool redraw, refresh;
    load_fixture("");
@@ -12378,8 +12378,8 @@ static void test_window_menu_rows_redraw(void)
       settings->bools.video_screen_window_pos_set[0] = false;
    }
 
-   file_list_deinitialize(&window_menu_stack);
-   file_list_deinitialize(&window_menu_shown);
+   menu_rows_deinitialize(&window_menu_stack);
+   menu_rows_deinitialize(&window_menu_shown);
    memset(&window_menu_stack, 0, sizeof(window_menu_stack));
    memset(&window_menu_shown, 0, sizeof(window_menu_shown));
    window_test_end();
@@ -12407,7 +12407,7 @@ static void test_window_menu_rows_core(void)
    uint16_t saved_menu_flags          = menu_st->flags;
    uint8_t saved_disp_flags           = p_disp->flags;
    const video_screen_prefs_t *prefs  = &video_state_get_ptr()->screen_prefs;
-   file_list_t *shown                 = &window_menu_shown;
+   menu_rows_t *shown                 = &window_menu_shown;
    bool redraw, refresh;
    load_fixture("");
    screens_test_core();
@@ -12433,8 +12433,8 @@ static void test_window_menu_rows_core(void)
    CHECK(prefs->values[1].window_dims == VIDEO_SCALE_PACK(640, 481));
    CHECK(window_menu_has(shown, "video_screen2_window_x"));
 
-   file_list_deinitialize(&window_menu_stack);
-   file_list_deinitialize(&window_menu_shown);
+   menu_rows_deinitialize(&window_menu_stack);
+   menu_rows_deinitialize(&window_menu_shown);
    memset(&window_menu_stack, 0, sizeof(window_menu_stack));
    memset(&window_menu_shown, 0, sizeof(window_menu_shown));
    window_test_end();
@@ -12462,7 +12462,7 @@ static void test_window_menu_screen_page(void)
    menu_list_t *saved_list            = menu_st->entries.list;
    size_t saved_selection             = menu_st->selection_ptr;
    uint16_t saved_menu_flags          = menu_st->flags;
-   file_list_t *shown                 = &window_menu_shown;
+   menu_rows_t *shown                 = &window_menu_shown;
    menu_entry_t entry;
    char s[64];
    unsigned tries;
@@ -12599,8 +12599,8 @@ static void test_window_menu_screen_page(void)
 
    video_driver_publish_window_displays(NULL, 0);
    settings->arrays.video_screen_display[0][0] = '\0';
-   file_list_deinitialize(&window_menu_stack);
-   file_list_deinitialize(&window_menu_shown);
+   menu_rows_deinitialize(&window_menu_stack);
+   menu_rows_deinitialize(&window_menu_shown);
    memset(&window_menu_stack, 0, sizeof(window_menu_stack));
    memset(&window_menu_shown, 0, sizeof(window_menu_shown));
    window_test_end();
@@ -12621,8 +12621,8 @@ static void window_menu_screen_row(unsigned screen, char *s, size_t len)
    enum msg_hash_enums row = MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS;
 #endif
    menu_file_list_cbs_t cbs;
-   struct item_file item;
-   file_list_t list;
+   struct menu_row item;
+   menu_rows_t list;
    memset(&cbs, 0, sizeof(cbs));
    memset(&item, 0, sizeof(item));
    memset(&list, 0, sizeof(list));
@@ -12704,8 +12704,8 @@ static void screen_menu_row_label(enum msg_hash_enums first, unsigned screen,
       char *s, size_t len)
 {
    menu_file_list_cbs_t cbs;
-   struct item_file item;
-   file_list_t list;
+   struct menu_row item;
+   menu_rows_t list;
    memset(&cbs, 0, sizeof(cbs));
    memset(&item, 0, sizeof(item));
    memset(&list, 0, sizeof(list));
@@ -12733,8 +12733,8 @@ static void screen_menu_display_label(unsigned screen, char *s, size_t len)
 static void screen_menu_row_value(rarch_setting_t *row, char *s, size_t len)
 {
    menu_file_list_cbs_t cbs;
-   struct item_file item;
-   file_list_t list;
+   struct menu_row item;
+   menu_rows_t list;
    char s2[64];
    unsigned w = 0;
    memset(&cbs, 0, sizeof(cbs));
@@ -12755,7 +12755,7 @@ static void screen_menu_row_value(rarch_setting_t *row, char *s, size_t len)
 }
 
 /* Game Screens, as the menu lists it */
-static void screen_menu_list(file_list_t *list)
+static void screen_menu_list(menu_rows_t *list)
 {
    memset(list, 0, sizeof(*list));
    menu_displaylist_build_list(list, config_get_ptr(),
@@ -12792,7 +12792,7 @@ static void test_screen_menu_basic_rows(void)
    static struct retro_video_view views[2];
    static struct retro_video_screen screens[3];
    struct retro_video_views map;
-   file_list_t list;
+   menu_rows_t list;
    rarch_setting_t *row;
    char s[256];
    settings_t *settings              = config_get_ptr();
@@ -12807,7 +12807,7 @@ static void test_screen_menu_basic_rows(void)
    CHECK(window_menu_has(&list, "video_screen2_display"));
    CHECK(!window_menu_has(&list, "video_screen3_display"));
    CHECK(!window_menu_has(&list, "video_screen1_settings"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    screen_menu_display_label(0, s, sizeof(s));
    CHECK(string_is_equal(s, "Top"));
    screen_menu_display_label(1, s, sizeof(s));
@@ -12894,7 +12894,7 @@ static void test_screen_menu_dropdown(void)
    static struct retro_video_screen screens[3];
    struct retro_video_views map;
    video_screen_values_t values;
-   file_list_t list;
+   menu_rows_t list;
    menu_file_list_cbs_t *cbs;
    rarch_setting_t *row;
    unsigned i;
@@ -12926,7 +12926,7 @@ static void test_screen_menu_dropdown(void)
          window_display_pick(&list, 0);
          CHECK(prefs->set[1] == display && !prefs->values[1].display[0]);
       }
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       CHECK(window_display_dropdown(&list, row) == 3);
       if (list.size == 3)
       {
@@ -12938,7 +12938,7 @@ static void test_screen_menu_dropdown(void)
          CHECK(string_is_equal(prefs->values[1].display,
                   VIDEO_WINDOW_DISPLAY_OFF));
       }
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       menu_value("video_screen2_display", "OFF");
       CHECK(!settings->arrays.video_screen_display[1][0]);
       /* A value changed since the row was drawn: OK lists from it */
@@ -12953,7 +12953,7 @@ static void test_screen_menu_dropdown(void)
          cbs = (menu_file_list_cbs_t*)list.list[0].actiondata;
          CHECK(cbs && cbs->checked);
       }
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       menu_value("video_screen2_display", "Auto");
    }
    menu_st->driver_ctx = NULL;
@@ -13016,7 +13016,7 @@ static void test_screen_menu_row_follows(void)
 /* With no content the rows are listed too, and edit the global values */
 static void test_screen_menu_no_content_rows(void)
 {
-   file_list_t list;
+   menu_rows_t list;
    rarch_setting_t *row;
    settings_t *settings              = config_get_ptr();
    const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
@@ -13026,7 +13026,7 @@ static void test_screen_menu_no_content_rows(void)
    CHECK(window_menu_has(&list, "video_screen1_display"));
    CHECK(window_menu_has(&list, "video_screen2_display"));
    CHECK(!window_menu_has(&list, "video_screen3_display"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    row = menu_setting_find("video_screen2_display");
    CHECK(row != NULL);
    if (row)
@@ -13059,14 +13059,14 @@ static void test_screen_menu_no_content_rows(void)
 /* A core that sends no views has no screens to list */
 static void test_screen_menu_no_views_core(void)
 {
-   file_list_t list;
+   menu_rows_t list;
    load_fixture("");
    screens_test_core();
    screen_menu_list(&list);
    CHECK(window_menu_has(&list, "video_screen_layout"));
    CHECK(!window_menu_has(&list, "video_screen1_display"));
    CHECK(!window_menu_has(&list, "video_screen2_display"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    screens_test_core_done();
 }
 
@@ -13075,7 +13075,7 @@ static void test_screen_menu_no_views_core(void)
 static void test_screen_menu_window_rows_per_core(void)
 {
 #ifndef ANDROID
-   file_list_t list;
+   menu_rows_t list;
    unsigned tries;
    settings_t *settings              = config_get_ptr();
    const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
@@ -13097,7 +13097,7 @@ static void test_screen_menu_window_rows_per_core(void)
    memset(&list, 0, sizeof(list));
    window_menu_page_build(&list, 1);
    CHECK(window_menu_has(&list, "video_screen2_window_width"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    settings->flags &= ~SETTINGS_FLG_MODIFIED;
 
    menu_action("video_screen2_window_width", MENU_ACTION_RIGHT);
@@ -13109,7 +13109,7 @@ static void test_screen_menu_window_rows_per_core(void)
    memset(&list, 0, sizeof(list));
    window_menu_page_build(&list, 1);
    CHECK(window_menu_has(&list, "video_screen2_window_x"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 
    menu_action("video_screen2_window_x", MENU_ACTION_RIGHT);
    CHECK(prefs->set[1] == (size | place));
@@ -13147,7 +13147,7 @@ static void test_screen_menu_window_rows_per_core(void)
    window_menu_page_build(&list, 1);
    CHECK(window_menu_has(&list, "video_screen2_display"));
    CHECK(!window_menu_has(&list, "video_screen2_window_fullscreen"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
    window_test_end();
    screens_test_core_done();
@@ -13310,7 +13310,7 @@ static void test_screen_menu_over_no_content(void)
 
 /* How many of Corner, Size and Opacity follow Game Screen @screen + 1's
  * Display row in @list, in that order; -1 for one listed elsewhere */
-static int screen_menu_inset_rows(const file_list_t *list, unsigned screen)
+static int screen_menu_inset_rows(const menu_rows_t *list, unsigned screen)
 {
    static const char *const rows[] = { "corner", "size", "opacity" };
    char name[64];
@@ -13356,7 +13356,7 @@ static void test_screen_menu_inset_rows(void)
    static struct retro_video_view views[2];
    static struct retro_video_screen screens[3];
    struct retro_video_views map;
-   file_list_t list;
+   menu_rows_t list;
    settings_t *settings              = config_get_ptr();
    const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    load_fixture("");
@@ -13374,7 +13374,7 @@ static void test_screen_menu_inset_rows(void)
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 3);
    CHECK(screen_menu_inset_rows(&list, 0) == 0);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    menu_value("video_screen2_corner", "Bottom Right (core default)");
    menu_value("video_screen2_size", "25% (core default)");
    menu_value("video_screen2_opacity", "Default (100%)");
@@ -13403,7 +13403,7 @@ static void test_screen_menu_image_rows(void)
    static struct retro_video_screen_image image;
    video_driver_state_t *video_st = video_state_get_ptr();
    struct retro_video_views map;
-   file_list_t list;
+   menu_rows_t list;
    rarch_setting_t *row;
    char s[256];
    load_fixture("");
@@ -13426,7 +13426,7 @@ static void test_screen_menu_image_rows(void)
    screen_menu_list(&list);
    CHECK(window_menu_has(&list, "video_screen3_display"));
    CHECK(screen_menu_inset_rows(&list, 2) == 3);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    window_test_run();
    CHECK(screens_test_image_placed(2, VIDEO_VIEWS_PLACEMENT_INSET) == 1);
 
@@ -13436,7 +13436,7 @@ static void test_screen_menu_image_rows(void)
    screen_menu_list(&list);
    CHECK(window_menu_has(&list, "video_screen3_display"));
    CHECK(screen_menu_inset_rows(&list, 2) == 3);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    screen_menu_end();
 }
 
@@ -13486,7 +13486,7 @@ static void test_screen_menu_layer_rows(void)
    const unsigned display         =
       VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
    config_file_t *conf;
-   file_list_t list;
+   menu_rows_t list;
    video_screen_values_t values;
    char path[PATH_MAX_LENGTH];
    char text[64];
@@ -13525,7 +13525,7 @@ static void test_screen_menu_layer_rows(void)
       CHECK(screen_menu_inset_rows(&list, 3) == 0);
       CHECK(!window_menu_has(&list, "video_screen4_window_fullscreen"));
       CHECK(!window_menu_has(&list, "video_screen4_window_width"));
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
    }
    CHECK(prefs->set[3] == display && !prefs->dirty);
    CHECK(string_is_equal(prefs->values[3].display, "over:1"));
@@ -13581,7 +13581,7 @@ static void test_screen_menu_layer_rows(void)
 #endif
    CHECK(!window_menu_has(&list, "video_screen4_window_fullscreen"));
    CHECK(!window_menu_has(&list, "video_screen4_window_width"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 
    /* SHOWN again: the usual values and rows */
    CHECK(screen_menu_layer_set(false));
@@ -13591,7 +13591,7 @@ static void test_screen_menu_layer_rows(void)
    menu_displaylist_build_list(&list, settings,
          DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
    CHECK(window_menu_has(&list, "video_screen4_window_width"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 #endif
    settings->bools.video_windows_enable = false;
    window_test_run();
@@ -13608,7 +13608,7 @@ static void test_screen_menu_inset_rows_shown(void)
    static struct retro_video_view views[2];
    static struct retro_video_screen screens[3];
    struct retro_video_views map;
-   file_list_t list;
+   menu_rows_t list;
    load_fixture("");
    screens_test_core();
    window_test_begin();
@@ -13621,7 +13621,7 @@ static void test_screen_menu_inset_rows_shown(void)
    CHECK(window_menu_has(&list, "video_screen2_display"));
    CHECK(screen_menu_inset_rows(&list, 0) == 0);
    CHECK(screen_menu_inset_rows(&list, 1) == 0);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    screen_menu_end();
 }
 
@@ -13632,7 +13632,7 @@ static void test_screen_menu_inset_rows_follow_display(void)
    static struct retro_video_view views[2];
    static struct retro_video_screen screens[3];
    struct retro_video_views map;
-   file_list_t list;
+   menu_rows_t list;
    struct menu_state *menu_st        = menu_state_get_ptr();
    const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    load_fixture("");
@@ -13646,7 +13646,7 @@ static void test_screen_menu_inset_rows_follow_display(void)
    window_test_run();
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 0);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    menu_action("video_screen2_display", MENU_ACTION_RIGHT);
    CHECK(string_is_equal(prefs->values[1].display, "over:1"));
@@ -13654,7 +13654,7 @@ static void test_screen_menu_inset_rows_follow_display(void)
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 3);
    CHECK(screen_menu_inset_rows(&list, 0) == 0);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    menu_value("video_screen2_corner", "Default (Bottom Right)");
    menu_value("video_screen2_size", "Default (25%)");
    menu_value("video_screen2_opacity", "Default (100%)");
@@ -13666,7 +13666,7 @@ static void test_screen_menu_inset_rows_follow_display(void)
                      | MENU_ST_FLAG_PREVENT_POPULATE);
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 0);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    screen_menu_end();
 }
 
@@ -13680,7 +13680,7 @@ static void test_screen_menu_inset_window_rows(void)
    static struct retro_video_screen screens[3];
    struct retro_video_views map;
    video_screen_values_t values;
-   file_list_t list;
+   menu_rows_t list;
    char s[64];
    const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
    const unsigned size               =
@@ -13707,14 +13707,14 @@ static void test_screen_menu_inset_window_rows(void)
    CHECK(!window_menu_has(&list, "video_screen2_window_fullscreen"));
    CHECK(!window_menu_has(&list, "video_screen2_window_width"));
    CHECK(!window_menu_has(&list, "video_screen2_window_x"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    memset(&list, 0, sizeof(list));
    menu_displaylist_build_list(&list, config_get_ptr(),
          DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
    CHECK(screen_menu_inset_rows(&list, 1) == 3);
    CHECK(screen_menu_inset_rows(&list, 0) == 0);
    CHECK(!window_menu_has(&list, "video_screen2_window_width"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    /* Short labels after the Display row */
    screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER, 1, s, sizeof(s));
    CHECK(string_is_equal(s, "Corner"));
@@ -13734,7 +13734,7 @@ static void test_screen_menu_inset_window_rows(void)
  * rows, and they edit and reset the global values */
 static void test_screen_menu_inset_rows_no_content(void)
 {
-   file_list_t list;
+   menu_rows_t list;
    video_screen_values_t values;
    settings_t *settings              = config_get_ptr();
    const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
@@ -13743,7 +13743,7 @@ static void test_screen_menu_inset_rows_no_content(void)
    video_driver_clear_views();
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 0);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    memset(&values, 0, sizeof(values));
    strlcpy(values.display, "over:1", sizeof(values.display));
    video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
@@ -13751,7 +13751,7 @@ static void test_screen_menu_inset_rows_no_content(void)
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 3);
    CHECK(screen_menu_inset_rows(&list, 0) == 0);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    settings->flags &= ~SETTINGS_FLG_MODIFIED;
    menu_value("video_screen2_corner", "Default (Bottom Right)");
    menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
@@ -13997,7 +13997,7 @@ static void screen_menu_shader_text(unsigned s, char *text, size_t len)
 /* How many of Shader, Filter and Integer Scale follow Game Screen
  * @screen + 1's Display and inset rows in @list, in that order; -1 for
  * one listed elsewhere */
-static int screen_menu_shader_rows(const file_list_t *list, unsigned screen)
+static int screen_menu_shader_rows(const menu_rows_t *list, unsigned screen)
 {
    static const char *const rows[] = { "shader", "filter", "integer" };
    char name[64];
@@ -14033,7 +14033,7 @@ static void test_screen_menu_shader_rows(void)
    static struct retro_video_view views[2];
    static struct retro_video_screen screens[3];
    struct retro_video_views map;
-   file_list_t list;
+   menu_rows_t list;
    char s[512];
    settings_t *settings           = config_get_ptr();
    video_driver_state_t *video_st = video_state_get_ptr();
@@ -14047,13 +14047,13 @@ static void test_screen_menu_shader_rows(void)
    CHECK(!window_menu_has(&list, "video_screen1_shader"));
    CHECK(!window_menu_has(&list, "video_screen1_filter"));
    CHECK(!window_menu_has(&list, "video_screen1_integer"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    screens_test_core();
    screen_menu_list(&list);
    CHECK(!window_menu_has(&list, "video_screen1_shader"));
    CHECK(!window_menu_has(&list, "video_screen1_filter"));
    CHECK(!window_menu_has(&list, "video_screen1_integer"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 
    /* Top takes the globals, VMU A1 its NO_SHADER, SHARP and INTEGER */
    screen_menu_begin(&map, views, screens);
@@ -14065,7 +14065,7 @@ static void test_screen_menu_shader_rows(void)
    screen_menu_list(&list);
    CHECK(screen_menu_shader_rows(&list, 0) == 3);
    CHECK(screen_menu_shader_rows(&list, 1) == 3);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    menu_value("video_screen1_shader", "Same as Game");
    menu_value("video_screen2_shader", "None (core default)");
    menu_value("video_screen1_filter", "Smooth");
@@ -14105,13 +14105,13 @@ static void test_screen_menu_shader_rows(void)
          DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
    CHECK(screen_menu_shader_rows(&list, 0) == 3);
    CHECK(screen_menu_shader_rows(&list, 1) == 3);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    memset(&list, 0, sizeof(list));
    window_menu_page_build(&list, 1);
    CHECK(window_menu_index(&list, "video_screen2_display") == 0);
    CHECK(screen_menu_shader_rows(&list, 1) == 3);
    CHECK(window_menu_index(&list, "video_screen2_window_fullscreen") == 4);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    settings->bools.video_windows_enable = false;
 #endif
    screen_menu_end();
@@ -14128,7 +14128,7 @@ static void test_screen_menu_shader_rows(void)
    screen_menu_list(&list);
    CHECK(screen_menu_inset_rows(&list, 1) == 3);
    CHECK(screen_menu_shader_rows(&list, 1) == 3);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    screen_menu_end();
 
    /* A LAYER, Gel: Shader and Filter, no Integer Scale */
@@ -14146,7 +14146,7 @@ static void test_screen_menu_shader_rows(void)
    CHECK(window_menu_has(&list, "video_screen4_filter"));
    CHECK(!window_menu_has(&list, "video_screen4_integer"));
    CHECK(screen_menu_shader_rows(&list, 0) == 3);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    video_st->views_images = false;
    screen_menu_end();
 
@@ -14342,7 +14342,7 @@ static void test_screen_menu_shader_steps(void)
 }
 
 /* The preset files @list offers, '|' joined in order */
-static void screen_menu_shader_files(const file_list_t *list, char *s,
+static void screen_menu_shader_files(const menu_rows_t *list, char *s,
       size_t len)
 {
    size_t i;
@@ -14358,7 +14358,7 @@ static void screen_menu_shader_files(const file_list_t *list, char *s,
 }
 
 /* The cursor put on @list's entry @name */
-static bool screen_menu_shader_go(const file_list_t *list, const char *name)
+static bool screen_menu_shader_go(const menu_rows_t *list, const char *name)
 {
    size_t i;
    for (i = 0; i < list->size; i++)
@@ -14390,7 +14390,7 @@ static void test_screen_menu_shader_list(void)
       &video_state_get_ptr()->screen_prefs;
    const unsigned shader              =
       VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
-   file_list_t *shown                 = &window_menu_shown;
+   menu_rows_t *shown                 = &window_menu_shown;
    menu_file_list_cbs_t *cbs;
    char s[64];
    char files[256];
@@ -14541,8 +14541,8 @@ static void test_screen_menu_shader_list(void)
    CHECK(window_menu_top(
             MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
 
-   file_list_deinitialize(&window_menu_stack);
-   file_list_deinitialize(&window_menu_shown);
+   menu_rows_deinitialize(&window_menu_stack);
+   menu_rows_deinitialize(&window_menu_shown);
    memset(&window_menu_stack, 0, sizeof(window_menu_stack));
    memset(&window_menu_shown, 0, sizeof(window_menu_shown));
    menu_st->driver_ctx    = saved_ctx;
@@ -15052,7 +15052,7 @@ static void test_screen_menu_rows_offer_values(void)
    video_screen_values_t values;
    rarch_setting_t *row[6];
    menu_file_list_cbs_t *cbs;
-   file_list_t list;
+   menu_rows_t list;
    char s[64];
    unsigned i;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -15123,7 +15123,7 @@ static void test_screen_menu_rows_offer_values(void)
                   == (unsigned)list.list[c + 1].entry_idx);
          }
       }
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
    }
    video_driver_screen_get(1, &values);
    CHECK(values.corner == RETRO_VIDEO_SCREEN_ANCHOR_LEFT);
@@ -15266,8 +15266,8 @@ static void hdr_menu_open(void)
 static void hdr_menu_close(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_deinitialize(&window_menu_stack);
-   file_list_deinitialize(&window_menu_shown);
+   menu_rows_deinitialize(&window_menu_stack);
+   menu_rows_deinitialize(&window_menu_shown);
    memset(&window_menu_stack, 0, sizeof(window_menu_stack));
    memset(&window_menu_shown, 0, sizeof(window_menu_shown));
    menu_st->driver_ctx    = hdr_menu_saved_ctx;
@@ -15315,8 +15315,8 @@ static void hdr_menu_displays(video_window_display_t *displays)
 static void test_hdr_menu_list(void)
 {
    static video_window_display_t displays[2];
-   file_list_t *shown = &window_menu_shown;
-   file_list_t list;
+   menu_rows_t *shown = &window_menu_shown;
+   menu_rows_t list;
    load_fixture("");
    video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
    hdr_menu_displays(displays);
@@ -15341,7 +15341,7 @@ static void test_hdr_menu_list(void)
    CHECK(window_menu_has(&list,
             msg_hash_to_str(MENU_ENUM_LABEL_VIDEO_HDR_ENABLE)));
    CHECK(!window_menu_has(&list, "video_hdr_display1_settings"));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 
    /* One display alone: listed once it has a slot */
    video_driver_publish_window_displays(displays, 1);
@@ -15365,9 +15365,9 @@ static void test_hdr_menu_list(void)
 static void test_hdr_menu_page(void)
 {
    static video_window_display_t displays[2];
-   file_list_t *shown = &window_menu_shown;
+   menu_rows_t *shown = &window_menu_shown;
    menu_displaylist_info_t info;
-   file_list_t page;
+   menu_rows_t page;
    char s[64];
    load_fixture("");
    video_driver_modify_disp_flags(VIDEO_FLAG_HDR_SUPPORT, 0);
@@ -15410,7 +15410,7 @@ static void test_hdr_menu_page(void)
    menu_displaylist_info_free(&info);
    CHECK(page.size == 1 && window_menu_has(&page,
             msg_hash_to_str(MENU_ENUM_LABEL_NO_SETTINGS_FOUND)));
-   file_list_deinitialize(&page);
+   menu_rows_deinitialize(&page);
 
    /* Gone before Video > HDR was built again */
    video_driver_publish_window_displays(displays, 2);
@@ -15436,7 +15436,7 @@ static void test_hdr_menu_row_record(void)
 {
    static video_window_display_t displays[2];
    static video_window_display_t newer[2];
-   file_list_t *shown             = &window_menu_shown;
+   menu_rows_t *shown             = &window_menu_shown;
    video_driver_state_t *video_st = video_state_get_ptr();
    size_t row;
    load_fixture("");
@@ -15536,7 +15536,7 @@ static void test_hdr_menu_row_ok(void)
 static void test_hdr_menu_sdr_main(void)
 {
    static video_window_display_t displays[2];
-   file_list_t *shown = &window_menu_shown;
+   menu_rows_t *shown = &window_menu_shown;
    const char *hdr    = msg_hash_to_str(MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS);
    char name[64];
    unsigned i;
@@ -15619,7 +15619,7 @@ static void test_window_menu_one_place(void)
    };
    settings_t *settings = config_get_ptr();
    unsigned seen[ARRAY_SIZE(names)];
-   file_list_t list;
+   menu_rows_t list;
    unsigned l, n, s;
 #ifdef HAVE_OPENXR
    char driver[sizeof(settings->arrays.video_driver)];
@@ -15647,7 +15647,7 @@ static void test_window_menu_one_place(void)
          for (n = 0; n < ARRAY_SIZE(names); n++)
             if (string_is_equal(list.list[s].label, names[n]))
                seen[n]++;
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
    }
    for (n = 0; n < ARRAY_SIZE(names); n++)
       if (seen[n] != 1)
@@ -15697,7 +15697,7 @@ static void test_blank_unused_hotkey(void)
          (MENU_ENUM_LABEL_INPUT_HOTKEY_BIND_BEGIN + RARCH_FULLSCREEN_TOGGLE_KEY));
    const rarch_setting_t *blank = menu_setting_find_enum((enum msg_hash_enums)
          (MENU_ENUM_LABEL_INPUT_HOTKEY_BIND_BEGIN + RARCH_BLANK_UNUSED_TOGGLE));
-   file_list_t list;
+   menu_rows_t list;
    CHECK(string_is_equal(input_config_bind_map_get_base(
             RARCH_BLANK_UNUSED_TOGGLE), "blank_unused_toggle"));
    CHECK(string_is_equal(input_config_bind_map_get_desc(
@@ -15713,7 +15713,7 @@ static void test_blank_unused_hotkey(void)
          DISPLAYLIST_INPUT_HOTKEY_BINDS_LIST, false);
    CHECK(full && window_menu_has(&list, full->name));
    CHECK(blank && !window_menu_has(&list, blank->name));
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 }
 
 #ifdef HAVE_THREADS

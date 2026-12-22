@@ -358,7 +358,7 @@ static int stub_action_ok(const char *path, const char *label,
    stub_action_ok_idx = idx;
    return 0;
 }
-static size_t stub_action_get_value(file_list_t *list, unsigned *w,
+static size_t stub_action_get_value(menu_rows_t *list, unsigned *w,
       unsigned type, unsigned i, const char *label, char *s, size_t len,
       const char *path, char *s2, size_t len2)
 {
@@ -366,18 +366,18 @@ static size_t stub_action_get_value(file_list_t *list, unsigned *w,
    strlcpy(s2, "in use", len2);
    return strlcpy(s, "in_use.cfg", len);
 }
-static int stub_action_sublabel(file_list_t *list, unsigned type,
+static int stub_action_sublabel(menu_rows_t *list, unsigned type,
       unsigned i, const char *label, const char *path, char *s, size_t len)
 {
    (void)list; (void)type; (void)label; (void)path;
    snprintf(s, len, "help %u", i);
    return 0;
 }
-static void stub_list_add(file_list_t *list, const char *text,
+static void stub_list_add(menu_rows_t *list, const char *text,
       enum msg_hash_enums id)
 {
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
-   file_list_append(list, text, "", 0, 0, 0);
+   menu_rows_append(list, text, "", 0, 0, 0);
    cbs->enum_idx         = id;
    cbs->action_ok        = stub_action_ok;
    cbs->action_get_value = stub_action_get_value;
@@ -386,7 +386,7 @@ static void stub_list_add(file_list_t *list, const char *text,
 }
 /* menu lists built, for the tests that count them */
 int stub_list_builds;
-unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
+unsigned menu_displaylist_parse_core_option_override_list(menu_rows_t *list,
       bool show_core_options_flush)
 {
    stub_list_builds++;
@@ -397,7 +397,7 @@ unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
    stub_list_add(list, "Reset", MENU_ENUM_LABEL_CORE_OPTIONS_RESET);
    return (unsigned)list->size;
 }
-unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
+unsigned menu_displaylist_parse_remap_file_manager_list(menu_rows_t *list,
       bool remap_save_on_exit)
 {
    stub_list_builds++;
@@ -408,7 +408,7 @@ unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
    stub_list_add(list, "Save Game", MENU_ENUM_LABEL_REMAP_FILE_SAVE_GAME);
    return (unsigned)list->size;
 }
-unsigned menu_displaylist_build_list(file_list_t *list, settings_t *settings,
+unsigned menu_displaylist_build_list(menu_rows_t *list, settings_t *settings,
       enum menu_displaylist_ctl_state type, bool include_everything)
 {
    stub_list_builds++;

@@ -21875,7 +21875,7 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                   {
                      /* the list's first entry says what list it is */
                      struct menu_state *menu_st = menu_state_get_ptr();
-                     file_list_t *list          =
+                     menu_rows_t *list          =
                         MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, 0);
 
                      switch ((list && list->size) ? list->list[0].type : 0)

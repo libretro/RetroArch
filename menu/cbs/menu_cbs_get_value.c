@@ -93,7 +93,7 @@ static VIDEO_NOINLINE void menu_value_copy_path(char *dst, size_t len,
 
 #ifdef HAVE_AUDIOMIXER
 static size_t menu_action_setting_audio_mixer_stream_name(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -109,7 +109,7 @@ static size_t menu_action_setting_audio_mixer_stream_name(
 }
 
 static size_t menu_action_setting_audio_mixer_stream_volume(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -127,7 +127,7 @@ static size_t menu_action_setting_audio_mixer_stream_volume(
 
 #ifdef HAVE_CHEEVOS
 static size_t menu_action_setting_disp_set_label_cheevos_entry(
-   file_list_t* list,
+   menu_rows_t* list,
    unsigned *w, unsigned type, unsigned i,
    const char *label,
    char *s, size_t len,
@@ -141,7 +141,7 @@ static size_t menu_action_setting_disp_set_label_cheevos_entry(
 #endif
 
 static size_t menu_action_setting_disp_set_label_remap_file_info(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -158,7 +158,7 @@ static size_t menu_action_setting_disp_set_label_remap_file_info(
 }
 
 static size_t menu_action_setting_disp_set_label_override_file_info(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -174,7 +174,7 @@ static size_t menu_action_setting_disp_set_label_override_file_info(
 }
 
 static size_t menu_action_setting_disp_set_label_shader_preset_file_info(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -192,7 +192,7 @@ static size_t menu_action_setting_disp_set_label_shader_preset_file_info(
 }
 
 static size_t menu_action_setting_disp_set_label_configurations(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -209,7 +209,7 @@ static size_t menu_action_setting_disp_set_label_configurations(
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
 static size_t menu_action_setting_disp_set_label_shader_filter_pass(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -241,7 +241,7 @@ static size_t menu_action_setting_disp_set_label_shader_filter_pass(
 }
 
 static size_t menu_action_setting_disp_set_label_shader_num_passes(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -256,7 +256,7 @@ static size_t menu_action_setting_disp_set_label_shader_num_passes(
 }
 
 static size_t menu_action_setting_disp_set_label_shader_pass(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -274,7 +274,7 @@ static size_t menu_action_setting_disp_set_label_shader_pass(
 }
 
 static size_t menu_action_setting_disp_set_label_shader_default_filter(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -290,7 +290,7 @@ static size_t menu_action_setting_disp_set_label_shader_default_filter(
 }
 
 static size_t menu_action_setting_disp_set_label_shader_parameter_internal(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -311,7 +311,7 @@ static size_t menu_action_setting_disp_set_label_shader_parameter_internal(
 }
 
 static size_t menu_action_setting_disp_set_label_shader_parameter(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -325,7 +325,7 @@ static size_t menu_action_setting_disp_set_label_shader_parameter(
 }
 
 static size_t menu_action_setting_disp_set_label_shader_preset_parameter(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -339,7 +339,7 @@ static size_t menu_action_setting_disp_set_label_shader_preset_parameter(
 }
 
 static size_t menu_action_setting_disp_set_label_shader_scale_pass(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -361,7 +361,7 @@ static size_t menu_action_setting_disp_set_label_shader_scale_pass(
 
 #ifdef HAVE_SLANG
 static size_t menu_action_setting_disp_set_label_shader_simulated_res_pass(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -385,7 +385,7 @@ static size_t menu_action_setting_disp_set_label_shader_simulated_res_pass(
 
 #ifdef HAVE_NETWORKING
 static size_t menu_action_setting_disp_set_label_netplay_mitm_server(
-      file_list_t *list, unsigned *w, unsigned type, unsigned i,
+      menu_rows_t *list, unsigned *w, unsigned type, unsigned i,
       const char *label, char *s, size_t len,
       const char *path, char *s2, size_t len2)
 {
@@ -412,12 +412,12 @@ static size_t menu_action_setting_disp_set_label_netplay_mitm_server(
 #endif
 
 /* An empty alternate label is intentional. Only NULL uses the path. */
-static VIDEO_NOINLINE void menu_value_copy_alt(const file_list_t *list,
+static VIDEO_NOINLINE void menu_value_copy_alt(const menu_rows_t *list,
       unsigned i, char *dst, size_t len)
 {
    if (len)
    {
-      const struct item_file *item = &list->list[i];
+      const struct menu_row *item = &list->list[i];
       const char *text = item->alt ? item->alt : item->path;
       if (text)
          strlcpy(dst, text, len);
@@ -425,7 +425,7 @@ static VIDEO_NOINLINE void menu_value_copy_alt(const file_list_t *list,
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_core(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -439,7 +439,7 @@ static size_t menu_action_setting_disp_set_label_menu_file_core(
 
 #ifdef HAVE_NETWORKING
 static size_t menu_action_setting_disp_set_label_core_updater_entry(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -481,7 +481,7 @@ static size_t menu_action_setting_disp_set_label_core_updater_entry(
 #endif
 
 static size_t menu_action_setting_disp_set_label_core_manager_entry(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -509,7 +509,7 @@ static size_t menu_action_setting_disp_set_label_core_manager_entry(
 
 #ifdef HAVE_MIST
 static size_t menu_action_setting_disp_set_label_core_manager_steam_entry(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -551,7 +551,7 @@ static size_t menu_action_setting_disp_set_label_core_manager_steam_entry(
 #endif
 
 static size_t menu_action_setting_disp_set_label_contentless_core(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -566,7 +566,7 @@ static size_t menu_action_setting_disp_set_label_contentless_core(
 
 #ifdef HAVE_LAKKA
 static size_t menu_action_setting_disp_cpu_gov_mode(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -580,7 +580,7 @@ static size_t menu_action_setting_disp_cpu_gov_mode(
 }
 
 static size_t menu_action_setting_disp_cpu_gov_choose(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -599,7 +599,7 @@ static size_t menu_action_setting_disp_cpu_gov_choose(
 }
 
 static size_t menu_action_setting_disp_set_label_cpu_policy(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -626,7 +626,7 @@ static size_t menu_action_setting_disp_set_label_cpu_policy(
 }
 
 static size_t menu_action_cpu_managed_freq_label(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -659,7 +659,7 @@ static size_t menu_action_cpu_managed_freq_label(
 }
 
 static size_t menu_action_cpu_freq_label(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -689,7 +689,7 @@ static size_t menu_action_cpu_freq_label(
 }
 
 static size_t menu_action_cpu_governor_label(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -711,7 +711,7 @@ static size_t menu_action_cpu_governor_label(
  * otherwise shows the selected reboot payload (and an update only
  * wins when reboot_force_self_on_update is set). Empty otherwise. */
 static size_t menu_action_setting_disp_reboot(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -740,7 +740,7 @@ static size_t menu_action_setting_disp_reboot(
 
 #ifdef HAVE_LAKKA_SWITCH
 static size_t menu_action_setting_disp_reboot_payload(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -755,7 +755,7 @@ static size_t menu_action_setting_disp_reboot_payload(
 #endif
 
 static size_t menu_action_setting_disp_set_label_core_lock(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -781,7 +781,7 @@ static size_t menu_action_setting_disp_set_label_core_lock(
 }
 
 static size_t menu_action_setting_disp_set_label_core_set_standalone_exempt(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -809,7 +809,7 @@ static size_t menu_action_setting_disp_set_label_core_set_standalone_exempt(
 
 #ifdef HAVE_CORE_SIGNATURES
 static size_t menu_action_setting_disp_set_label_core_signature_check(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -825,7 +825,7 @@ static size_t menu_action_setting_disp_set_label_core_signature_check(
 }
 
 static size_t menu_action_setting_disp_set_label_core_trust(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -855,7 +855,7 @@ static size_t menu_action_setting_disp_set_label_core_trust(
 #endif
 
 static size_t menu_action_setting_disp_set_label_input_desc(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -899,7 +899,7 @@ static size_t menu_action_setting_disp_set_label_input_desc(
 /* Settings > Input > Controllers: a controller's player, or the one
  * Auto gave it. */
 static size_t menu_action_setting_disp_set_label_input_plays_as(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -932,7 +932,7 @@ static size_t menu_action_setting_disp_set_label_input_plays_as(
 /* As menu_action_setting_disp_set_label_input_plays_as(), and "Pressed"
  * while a press marks the controller */
 static size_t menu_action_setting_disp_set_label_input_plays_as_marked(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -952,7 +952,7 @@ static size_t menu_action_setting_disp_set_label_input_plays_as_marked(
 }
 
 static size_t menu_action_setting_disp_set_label_input_desc_kbd(
-   file_list_t* list,
+   menu_rows_t* list,
    unsigned *w, unsigned type, unsigned i,
    const char *label,
    char *s, size_t len,
@@ -999,7 +999,7 @@ static size_t menu_action_setting_disp_set_label_input_desc_kbd(
 
 #ifdef HAVE_CHEATS
 static size_t menu_action_setting_disp_set_label_cheat(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1023,7 +1023,7 @@ static size_t menu_action_setting_disp_set_label_cheat(
 }
 
 static size_t menu_action_setting_disp_set_label_cheat_match(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1080,7 +1080,7 @@ static size_t general_disp_set_label_perf_counters(
 }
 
 static size_t menu_action_setting_disp_set_label_perf_counters(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1094,7 +1094,7 @@ static size_t menu_action_setting_disp_set_label_perf_counters(
 }
 
 static size_t menu_action_setting_disp_set_label_libretro_perf_counters(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1108,7 +1108,7 @@ static size_t menu_action_setting_disp_set_label_libretro_perf_counters(
 }
 
 static size_t menu_action_setting_disp_set_label_menu_more(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1124,7 +1124,7 @@ static size_t menu_action_setting_disp_set_label_menu_more(
 #ifdef HAVE_NETWORKING
 /* The player slots asked for, as "1, 3", or "None". */
 static size_t menu_action_setting_disp_set_label_netplay_request_devices(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1147,7 +1147,7 @@ static size_t menu_action_setting_disp_set_label_netplay_request_devices(
 
 /* The users with a Network RetroPad, as "1, 2", or "None". */
 static size_t menu_action_setting_disp_set_label_network_remote_users(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1176,7 +1176,7 @@ static size_t menu_playlist_value(unsigned *width, char *value, size_t len)
 }
 
 static size_t menu_action_setting_disp_set_label_db_entry(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1200,7 +1200,7 @@ bool menu_cbs_plain_playlist_value(const menu_file_list_cbs_t *cbs,
 }
 
 static size_t menu_action_setting_disp_set_label_entry_url(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1222,7 +1222,7 @@ static size_t menu_action_setting_disp_set_label_entry_url(
 
 #ifdef HAVE_NETWORKING
 static size_t menu_action_setting_disp_set_label_core_content_entry(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1245,7 +1245,7 @@ static size_t menu_action_setting_disp_set_label_core_content_entry(
 #endif
 
 static size_t menu_action_setting_disp_set_label_entry(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1260,7 +1260,7 @@ static size_t menu_action_setting_disp_set_label_entry(
 
 #ifdef HAVE_BLUETOOTH
 static size_t menu_action_setting_disp_set_label_bluetooth_is_connected(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1277,7 +1277,7 @@ static size_t menu_action_setting_disp_set_label_bluetooth_is_connected(
 
 #if defined(HAVE_NETWORKING) && defined(HAVE_WIFI)
 static size_t menu_action_setting_disp_set_label_wifi_is_online(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1293,7 +1293,7 @@ static size_t menu_action_setting_disp_set_label_wifi_is_online(
 #endif
 
 static size_t menu_action_setting_disp_set_label_menu_disk_index(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1357,7 +1357,7 @@ static size_t menu_action_setting_disp_set_label_menu_disk_index(
 }
 
 static size_t menu_action_setting_disp_set_label_menu_video_resolution(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1431,7 +1431,7 @@ static const char *menu_file_badge(unsigned type, unsigned *width)
    return NULL;
 }
 
-static size_t menu_action_file_badge(file_list_t *list,
+static size_t menu_action_file_badge(menu_rows_t *list,
       unsigned *w, unsigned type, unsigned i, const char *label,
       char *s, size_t len, const char *path, char *s2, size_t len2)
 {
@@ -1450,7 +1450,7 @@ static size_t menu_action_file_badge(file_list_t *list,
 }
 
 static size_t menu_action_setting_disp_set_label_generic(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1463,7 +1463,7 @@ static size_t menu_action_setting_disp_set_label_generic(
    return 0;
 }
 
-const char *menu_cbs_get_file_badge(const struct item_file *item, unsigned *width)
+const char *menu_cbs_get_file_badge(const struct menu_row *item, unsigned *width)
 {
    const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)item->actiondata;
    if (!cbs || cbs->file_unit || cbs->setting)
@@ -1482,7 +1482,7 @@ const char *menu_cbs_get_file_badge(const struct item_file *item, unsigned *widt
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_shader(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1494,7 +1494,7 @@ static size_t menu_action_setting_disp_set_label_menu_file_shader(
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_shader_preset(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1506,7 +1506,7 @@ static size_t menu_action_setting_disp_set_label_menu_file_shader_preset(
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_overlay(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1518,7 +1518,7 @@ static size_t menu_action_setting_disp_set_label_menu_file_overlay(
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_config(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1530,7 +1530,7 @@ static size_t menu_action_setting_disp_set_label_menu_file_config(
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_font(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1542,7 +1542,7 @@ static size_t menu_action_setting_disp_set_label_menu_file_font(
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_filter(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1554,7 +1554,7 @@ static size_t menu_action_setting_disp_set_label_menu_file_filter(
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_rdb(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1566,7 +1566,7 @@ static size_t menu_action_setting_disp_set_label_menu_file_rdb(
 }
 
 static size_t menu_action_setting_disp_set_label_menu_file_cheat(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1578,7 +1578,7 @@ static size_t menu_action_setting_disp_set_label_menu_file_cheat(
 }
 
 static size_t menu_action_setting_disp_set_label_core_option_override_info(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1610,7 +1610,7 @@ static size_t menu_action_setting_disp_set_label_core_option_override_info(
    return _len;
 }
 
-static size_t menu_action_setting_disp_set_label_playlist_associations(file_list_t* list,
+static size_t menu_action_setting_disp_set_label_playlist_associations(menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1635,7 +1635,7 @@ static size_t menu_action_setting_disp_set_label_playlist_associations(file_list
 }
 
 static size_t menu_action_setting_disp_set_label_playlist_label_display_mode(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1700,7 +1700,7 @@ static const char *get_playlist_thumbnail_mode_value(playlist_t *playlist, enum 
 }
 
 static size_t menu_action_setting_disp_set_label_playlist_right_thumbnail_mode(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1723,7 +1723,7 @@ static size_t menu_action_setting_disp_set_label_playlist_right_thumbnail_mode(
 }
 
 static size_t menu_action_setting_disp_set_label_playlist_left_thumbnail_mode(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1746,7 +1746,7 @@ static size_t menu_action_setting_disp_set_label_playlist_left_thumbnail_mode(
 }
 
 static size_t menu_action_setting_disp_set_label_playlist_sort_mode(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1778,7 +1778,7 @@ static size_t menu_action_setting_disp_set_label_playlist_sort_mode(
 }
 
 static size_t menu_action_setting_disp_set_label_core_options(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1813,7 +1813,7 @@ static size_t menu_action_setting_disp_set_label_core_options(
 }
 
 static size_t menu_action_setting_disp_set_label_core_option(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1838,7 +1838,7 @@ static size_t menu_action_setting_disp_set_label_core_option(
 }
 
 static size_t menu_action_setting_disp_set_label_achievement_information(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1861,7 +1861,7 @@ static size_t menu_action_setting_disp_set_label_achievement_information(
 }
 
 static size_t menu_action_setting_disp_set_label_manual_content_scan_dir(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1878,7 +1878,7 @@ static size_t menu_action_setting_disp_set_label_manual_content_scan_dir(
 }
 
 static size_t menu_action_setting_disp_set_label_scan_method(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1897,7 +1897,7 @@ static size_t menu_action_setting_disp_set_label_scan_method(
 }
 
 static size_t menu_action_setting_disp_set_label_scan_use_db(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1917,7 +1917,7 @@ static size_t menu_action_setting_disp_set_label_scan_use_db(
 }
 
 static size_t menu_action_setting_disp_set_label_scan_db_select(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1936,7 +1936,7 @@ static size_t menu_action_setting_disp_set_label_scan_db_select(
 }
 
 static size_t menu_action_setting_disp_set_label_manual_content_scan_system_name(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1952,7 +1952,7 @@ static size_t menu_action_setting_disp_set_label_manual_content_scan_system_name
    return 0;
 }
 
-static size_t menu_action_setting_disp_set_label_manual_content_scan_core_name(file_list_t* list,
+static size_t menu_action_setting_disp_set_label_manual_content_scan_core_name(menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1970,7 +1970,7 @@ static size_t menu_action_setting_disp_set_label_manual_content_scan_core_name(f
 }
 
 static size_t menu_action_setting_disp_set_label_no_items(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -1983,7 +1983,7 @@ static size_t menu_action_setting_disp_set_label_no_items(
    return 0;
 }
 
-static size_t menu_action_setting_disp_set_label(file_list_t* list,
+static size_t menu_action_setting_disp_set_label(menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2007,7 +2007,7 @@ static size_t menu_action_setting_disp_set_label(file_list_t* list,
 
 /* Device Index: "Pressed" while a press marks the controller it names */
 static size_t menu_action_setting_disp_set_label_input_device_index(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2033,7 +2033,7 @@ static size_t menu_action_setting_disp_set_label_input_device_index(
 /* An entry of Device Index's dropdown or Add Controller: "Pressed" while
  * a press marks its controller (entry_idx), else nothing beside its name */
 static size_t menu_action_setting_disp_set_label_input_pad_item(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2049,7 +2049,7 @@ static size_t menu_action_setting_disp_set_label_input_pad_item(
 }
 
 static size_t menu_action_setting_disp_set_label_session_core(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2066,7 +2066,7 @@ static size_t menu_action_setting_disp_set_label_session_core(
 }
 
 static size_t menu_action_setting_disp_set_label_session_rom(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2087,7 +2087,7 @@ static size_t menu_action_setting_disp_set_label_session_rom(
 
 /* A screen's Display, as published: a list can draw on another thread */
 static size_t menu_action_setting_disp_set_label_video_screen_settings(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2113,7 +2113,7 @@ static size_t menu_action_setting_disp_set_label_video_screen_settings(
  * there, or "..." with none; from the row's record, never the display
  * list */
 static size_t menu_action_setting_disp_set_label_video_hdr_display(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2156,7 +2156,7 @@ static size_t menu_action_setting_disp_set_label_video_hdr_display(
 /* Video > HDR's Mode, then the main window's output where no display
  * row shows it and it is not what the setting names */
 static size_t menu_action_setting_disp_set_label_video_hdr_mode(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2210,7 +2210,7 @@ static size_t menu_action_setting_disp_set_label_video_hdr_mode(
 
 /* A screen's Corner to Integer Scale row, as published */
 static size_t menu_action_setting_disp_set_label_video_screen_row(
-      file_list_t* list,
+      menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2224,7 +2224,7 @@ static size_t menu_action_setting_disp_set_label_video_screen_row(
    return menu_setting_video_screen_row_repr(cbs->setting, s, len);
 }
 
-static size_t menu_action_setting_disp_set_label_setting_bool(file_list_t* list,
+static size_t menu_action_setting_disp_set_label_setting_bool(menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2251,7 +2251,7 @@ static size_t menu_action_setting_disp_set_label_setting_bool(file_list_t* list,
    return _len;
 }
 
-static size_t menu_action_setting_disp_set_label_setting_string(file_list_t* list,
+static size_t menu_action_setting_disp_set_label_setting_string(menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2269,7 +2269,7 @@ static size_t menu_action_setting_disp_set_label_setting_string(file_list_t* lis
    return _len;
 }
 
-static size_t menu_action_setting_disp_set_label_setting_path(file_list_t* list,
+static size_t menu_action_setting_disp_set_label_setting_path(menu_rows_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
       char *s, size_t len,
@@ -2597,7 +2597,7 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
    {
       unsigned min;
       unsigned max;
-      size_t (*cb)(file_list_t* list,
+      size_t (*cb)(menu_rows_t* list,
             unsigned *w, unsigned type, unsigned i,
             const char *label,
             char *s, size_t len,

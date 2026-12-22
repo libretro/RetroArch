@@ -365,8 +365,8 @@ static void lane_labels(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
-   file_list_t *buf           = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
+   menu_rows_t *buf           = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    unsigned had               = failures;
    unsigned rows              = 0;
    size_t i;
@@ -420,8 +420,8 @@ static void lane_reopen(void)
    settings_t *settings       = config_get_ptr();
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
-   file_list_t *buf           = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
+   menu_rows_t *buf           = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    char playlists[sizeof(settings->paths.directory_playlist)];
    char database[sizeof(settings->paths.path_content_database)];
    unsigned had               = failures;
@@ -518,8 +518,8 @@ static void lane_database_query(bool leave)
    settings_t *settings       = config_get_ptr();
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
-   file_list_t *buf;
+   menu_rows_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
+   menu_rows_t *buf;
    char database[sizeof(settings->paths.path_content_database)];
    char path[600], at17[64];
    size_t depth;
@@ -572,7 +572,7 @@ static void lane_database_query(bool leave)
          if (leave)
          {
             while (menu_stack->size > depth)
-               file_list_pop(menu_stack, NULL);
+               menu_rows_pop(menu_stack, NULL);
             menu_displaylist_staged_poll();
             CHECK(!menu_displaylist_staged_pending(),
                   "leaving a large database view cancels its unfinished rows");
@@ -597,7 +597,7 @@ static void lane_database_query(bool leave)
          "the database view keeps the cursor on its row when complete");
 finish:
    while (menu_stack->size > depth)
-      file_list_pop(menu_stack, NULL);
+      menu_rows_pop(menu_stack, NULL);
    menu_displaylist_staged_deinit();
    menu_dbinfo_cache_free();
    strlcpy(settings->paths.path_content_database, database,
@@ -757,8 +757,8 @@ static void lane_thumbnail_holds(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
-   file_list_t *buf           = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
+   menu_rows_t *buf           = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    settings_t *settings       = config_get_ptr();
    unsigned types[HOLD_SYSTEMS][HOLD_GAMES];
    unsigned found[HOLD_SYSTEMS];

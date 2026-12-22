@@ -40,7 +40,7 @@ static int reset_result(const char *path, const char *label, unsigned type,
    return 0;
 }
 
-static int browser_details(file_list_t *list, unsigned type, unsigned i,
+static int browser_details(menu_rows_t *list, unsigned type, unsigned i,
       const char *label, const char *path, char *s, size_t len)
 {
    strlcpy(s, "Details", len);
@@ -107,9 +107,9 @@ int main(void)
    static menu_handle_t handle;
    struct menu_state *menu = menu_state_get_ptr();
    menu_list_t lists = {0};
-   file_list_t stack = {0}, results = {0};
-   file_list_t *top = &stack, *rows = &results;
-   struct item_file tab = {0}, row[2] = {0};
+   menu_rows_t stack = {0}, results = {0};
+   menu_rows_t *top = &stack, *rows = &results;
+   struct menu_row tab = {0}, row[2] = {0};
    menu_file_list_cbs_t frame = {0}, cbs = {0};
    menu_search_terms_t search = {0};
    menu_entry_t entry = {0};
@@ -250,8 +250,8 @@ int main(void)
       bool icons = settings->bools.menu_materialui_icons_enable;
       menu_file_list_cbs_t file = {0};
       materialui_node_t node = {0};
-      struct item_file item = {0};
-      file_list_t picker = {0};
+      struct menu_row item = {0};
+      menu_rows_t picker = {0};
       picker.size = 1;
       picker.list = &item;
       item.userdata = &node;
@@ -436,7 +436,7 @@ int main(void)
     * A release inside the option list still belongs to the captured slider. */
    {
       materialui_popup_row_t parent = {0};
-      struct item_file values[101] = {{0}};
+      struct menu_row values[101] = {{0}};
       char id[16];
       rarch_setting_t *opacity;
       menu->entries.list_settings = menu_setting_new();

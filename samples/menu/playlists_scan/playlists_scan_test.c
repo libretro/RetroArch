@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #include <boolean.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <string/stdstring.h>
 
 #include "../../../msg_hash_lbl_str.h"
@@ -86,7 +86,7 @@ static bool write_playlist(const char *dir, const char *name)
    return true;
 }
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -99,8 +99,8 @@ static size_t open_playlists_tab(const char *dir)
 {
    menu_displaylist_info_t info;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
    settings_t *settings       = config_get_ptr();
 
    if (!buf || !menu_stack)
@@ -134,7 +134,7 @@ static size_t open_playlists_tab(const char *dir)
    return buf->size;
 }
 
-static size_t count_collections(file_list_t *buf, size_t *first)
+static size_t count_collections(menu_rows_t *buf, size_t *first)
 {
    size_t i;
    size_t n = 0;
@@ -260,8 +260,8 @@ static void lane_two_playlists_alternate(void)
 static void open_tab(char *s, size_t len)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
-   file_list_t *buf           = selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = selection_buf();
    const char *top            = "";
    const char *row            = "";
 

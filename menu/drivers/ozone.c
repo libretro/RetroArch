@@ -552,7 +552,7 @@ typedef struct ozone_node
 /* One visible entry of the outgoing list, captured when the list is
  * cached rather than re-derived every frame of the transition.
  *
- * This replaces the file_list_t + deep copy that used to stand in for
+ * This replaces the menu_rows_t + deep copy that used to stand in for
  * the old list.  That copy had to carry a shallow memcpy of the
  * entry's menu_file_list_cbs_t so that menu_entry_get() could keep
  * running action_label/action_get_value/action_sublabel against it
@@ -646,7 +646,7 @@ struct ozone_handle
    struct menu_value_tint_cache changed_tint;
    ozone_old_entry_t *entries_old;                 /* ptr alignment */
    size_t entries_old_size;
-   file_list_t horizontal_list; /* console tabs */ /* ptr alignment */
+   menu_rows_t horizontal_list; /* console tabs */ /* ptr alignment */
    /* Maps console tabs to playlist database names */
    ozone_node_t **playlist_db_node_map;
    menu_screensaver_t *screensaver;
@@ -947,7 +947,7 @@ struct ozone_handle
    size_t more_first;
    size_t more_target_selection;
    size_t more_target_category;
-   file_list_t *more_target_list;
+   menu_rows_t *more_target_list;
    int more_target_depth;
    int more_x, more_y, more_width, more_height;
    int more_label_width;
@@ -3811,7 +3811,7 @@ static bool ozone_bind_system_icon(ozone_handle_t *ozone, ozone_node_t *node,
  * replaced while this list is visible, so only use the row's own text.
  * One surface per platform lives until context teardown, including
  * while a snapshot of the previous list fades out. */
-static void ozone_bind_core_icons(ozone_handle_t *ozone, file_list_t *list,
+static void ozone_bind_core_icons(ozone_handle_t *ozone, menu_rows_t *list,
       uint32_t **scratch)
 {
    size_t i;
@@ -4278,7 +4278,7 @@ static uint64_t ozone_sidebar_ticker_index(ozone_handle_t *ozone,
 
 /* Keep the end of a clipped playlist name when its visible beginning also
  * describes a neighbour. Once a selected ticker moves, show it normally. */
-static void ozone_sidebar_distinguish_name(const file_list_t *list, size_t i,
+static void ozone_sidebar_distinguish_name(const menu_rows_t *list, size_t i,
       char *text, size_t capacity, font_data_t *font, unsigned width)
 {
    const ozone_node_t *node = (const ozone_node_t*)list->list[i].userdata;
@@ -5381,7 +5381,7 @@ static void ozone_update_content_metadata(ozone_handle_t *ozone,
       const struct playlist_entry *entry = NULL;
       ssize_t playlist_index             = selection;
       size_t list_size                   = MENU_LIST_GET_SELECTION(menu_list, 0)->size;
-      file_list_t *list                  = MENU_LIST_GET_SELECTION(menu_list, 0);
+      menu_rows_t *list                  = MENU_LIST_GET_SELECTION(menu_list, 0);
 
       if (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU)
       {
@@ -5565,7 +5565,7 @@ static void ozone_tab_set_selection(void *data)
       if (tab_selection)
       {
          struct menu_state *menu_st = menu_state_get_ptr();
-         file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+         menu_rows_t *selection_buf = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
          /* a selection remembered from a longer list lands on its last
           * entry, but not on a placeholder the finished read replaces */
          if (!selection_buf || !selection_buf->size)
@@ -5708,27 +5708,27 @@ static void ozone_free_node(ozone_node_t *node, bool *requests_cancelled)
    ozone_node_pool_release_if_idle();
 }
 
-/* file_list_t::userdata_free hook; see the matching comment on
+/* menu_rows_t::userdata_free hook; see the matching comment on
  * xmb_free_node_cb(). */
 static void ozone_free_node_cb(void *userdata)
 {
    ozone_free_node((ozone_node_t*)userdata, NULL);
 }
 
-static void ozone_free_list_nodes(file_list_t *list, bool actiondata)
+static void ozone_free_list_nodes(menu_rows_t *list, bool actiondata)
 {
    unsigned i, size = list ? (unsigned)list->size : 0;
    bool requests_cancelled = false;
 
    for (i = 0; i < size; ++i)
    {
-      ozone_free_node((ozone_node_t*)file_list_get_userdata_at_offset(list, i),
+      ozone_free_node((ozone_node_t*)menu_rows_get_userdata_at_offset(list, i),
             &requests_cancelled);
 
       list->list[i].userdata = NULL;
 
       if (actiondata)
-         file_list_free_actiondata(list, i);
+         menu_rows_free_actiondata(list, i);
    }
 }
 
@@ -5746,7 +5746,7 @@ static void ozone_release_old_covers(ozone_handle_t *ozone)
 
 /* Capture the visible range of the outgoing list.
  *
- * This used to be ozone_list_deep_copy(): a second file_list_t with
+ * This used to be ozone_list_deep_copy(): a second menu_rows_t with
  * strdup()ed path/label/alt, a heap-copied ozone_node_t and a shallow
  * memcpy of each entry's menu_file_list_cbs_t, kept alive so that
  * ozone_draw_entries() could call menu_entry_get() against it on every
@@ -5765,7 +5765,7 @@ static void ozone_release_old_covers(ozone_handle_t *ozone)
  * live.  The snapshot is then pure data: no callbacks, no borrowed
  * pointers, nothing to keep in sync and nothing to alias. */
 static void ozone_snapshot_visible(ozone_handle_t *ozone,
-      const file_list_t *src, size_t first, size_t last)
+      const menu_rows_t *src, size_t first, size_t last)
 {
    size_t i, j     = 0;
    size_t count    = (last + 1) - first;
@@ -5807,7 +5807,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       if (cbs && cbs->setting && cbs->setting->type == ST_BIND)
-         menu_entry_get_draw(&e->entry, i, (file_list_t*)src);
+         menu_entry_get_draw(&e->entry, i, (menu_rows_t*)src);
       else
       {
          menu_entry_get(&e->entry, 0, i, (void*)src, true);
@@ -5852,7 +5852,7 @@ static void ozone_list_cache(void *data,
    unsigned last              = 0;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *selection_buf = NULL;
+   menu_rows_t *selection_buf = NULL;
    ozone_handle_t *ozone      = (ozone_handle_t*)data;
 
    if (!ozone)
@@ -5946,8 +5946,8 @@ static void ozone_change_tab(ozone_handle_t *ozone,
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_list, 0);
-   file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
    size_t stack_size          = menu_stack ? menu_stack->size : 0;
 
    /* The tab label lives on the entry the stack is currently sitting
@@ -5956,7 +5956,7 @@ static void ozone_change_tab(ozone_handle_t *ozone,
    if (stack_size < 1)
       return;
 
-   file_list_set_label_at_offset(menu_stack, stack_size - 1,
+   menu_rows_set_label_at_offset(menu_stack, stack_size - 1,
          msg_hash_to_str(tab));
    menu_stack->list[stack_size - 1].type  = type;
 
@@ -6253,7 +6253,7 @@ static size_t ozone_list_get_size(void *data, enum menu_list_type type)
 
 static void ozone_init_horizontal_list(ozone_handle_t *ozone, settings_t *settings)
 {
-   file_list_t *list = &ozone->horizontal_list;
+   menu_rows_t *list = &ozone->horizontal_list;
    bool truncate     = settings->bools.ozone_truncate_playlist_name;
    size_t i;
 
@@ -6263,7 +6263,7 @@ static void ozone_init_horizontal_list(ozone_handle_t *ozone, settings_t *settin
 
    if (truncate && settings->bools.ozone_sort_after_truncate_playlist_name
          && list->size)
-      file_list_sort_on_alt(list);
+      menu_rows_sort_on_alt(list);
 }
 
 static void ozone_context_destroy_horizontal_list(ozone_handle_t *ozone)
@@ -6463,7 +6463,7 @@ static void ozone_refresh_horizontal_list(ozone_handle_t *ozone,
     * free()d the map's stored pointers are dangling. */
    RHMAP_FREE(ozone->playlist_db_node_map);
    ozone_free_list_nodes(&ozone->horizontal_list, false);
-   file_list_deinitialize(&ozone->horizontal_list);
+   menu_rows_deinitialize(&ozone->horizontal_list);
 
    menu_st->flags                 |=  MENU_ST_FLAG_PREVENT_POPULATE;
 
@@ -6830,7 +6830,7 @@ static void ozone_update_scroll(ozone_handle_t *ozone,
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_input_t *menu_input   = &menu_st->input_state;
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
+   menu_rows_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
    uintptr_t tag              = (uintptr_t)selection_buf;
 
    allow_animation = allow_animation && !ozone->reduce_motion;
@@ -6938,7 +6938,7 @@ static void ozone_compute_entries_position(ozone_handle_t *ozone,
    unsigned video_info_width     = VIDEO_SCALE_W(ozone->last_dims);
    struct menu_state *menu_st    = menu_state_get_ptr();
    menu_list_t *menu_list        = menu_st->entries.list;
-   file_list_t *selection_buf    = NULL;
+   menu_rows_t *selection_buf    = NULL;
    int entry_padding             = ozone_get_entries_padding(ozone);
    int sublabel_max_width        = 0;
    bool menu_current_sel_only    = menu_show_sublabels_current_selection_only;
@@ -7212,7 +7212,7 @@ static uint64_t ozone_cover_ticker_index(ozone_cover_t *cover,
    return index > delay ? index - delay : 0;
 }
 
-static size_t ozone_cover_selection(const ozone_handle_t *ozone, const file_list_t *list)
+static size_t ozone_cover_selection(const ozone_handle_t *ozone, const menu_rows_t *list)
 {
    if ((ozone->flags & OZONE_FLAG_CURSOR_MODE)
          && ozone->pointer.type == MENU_POINTER_MOUSE
@@ -7225,7 +7225,7 @@ static size_t ozone_cover_selection(const ozone_handle_t *ozone, const file_list
 /* Consume the live playlist caption in the ticker before the next row.
  * Transition snapshots keep their own strings. */
 static const char *ozone_cover_title(menu_entry_t *entry,
-      file_list_t *list, size_t i)
+      menu_rows_t *list, size_t i)
 {
    const menu_file_list_cbs_t *cbs =
          (const menu_file_list_cbs_t*)list->list[i].actiondata;
@@ -7246,7 +7246,7 @@ static const char *ozone_cover_title(menu_entry_t *entry,
 static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
       const uintptr_t *icons_tex, gfx_display_t *p_disp,
       gfx_animation_t *p_anim, const video_frame_info_t *video_info,
-      void *userdata, unsigned video_dims, file_list_t *list,
+      void *userdata, unsigned video_dims, menu_rows_t *list,
       float alpha, float scroll_y, bool old_list, int x_offset,
       int entry_padding, math_matrix_4x4 *mymat)
 {
@@ -7458,7 +7458,7 @@ static OZONE_NOINLINE void ozone_draw_cover_list(ozone_handle_t *ozone,
 }
 
 static const char *ozone_resolve_draw_entry(menu_entry_t *entry,
-      size_t i, file_list_t *list, bool show_sublabel)
+      size_t i, menu_rows_t *list, bool show_sublabel)
 {
    MENU_ENTRY_INITIALIZE((*entry));
    entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
@@ -7483,7 +7483,7 @@ static float ozone_entry_top(const ozone_handle_t *ozone, const ozone_node_t *no
  * The pointer scan stops at a missing node, so sparse lists must still
  * walk from the beginning. */
 static size_t ozone_entry_start(const ozone_handle_t *ozone,
-      const file_list_t *list, size_t count, bool borders)
+      const menu_rows_t *list, size_t count, bool borders)
 {
    size_t lo = 0, hi = count;
    size_t top = ozone->dimensions.header_height
@@ -7516,7 +7516,7 @@ static size_t ozone_entry_start(const ozone_handle_t *ozone,
 /* Use the cached row positions so the divider pass need not classify
  * every row. A clipped group can have just one visible member. */
 static bool ozone_settings_rail(const ozone_handle_t *ozone,
-      const file_list_t *list, size_t begin, size_t limit, size_t focus,
+      const menu_rows_t *list, size_t begin, size_t limit, size_t focus,
       float scroll_y, unsigned height, int *top, int *bottom)
 {
    menu_settings_span_t span = {0};
@@ -7553,7 +7553,7 @@ static void ozone_draw_entries(
       unsigned video_dims,
       unsigned selection,
       unsigned selection_old,
-      file_list_t *selection_buf,
+      menu_rows_t *selection_buf,
       float alpha,
       float scroll_y,
       bool is_playlist,
@@ -8148,7 +8148,7 @@ border_iterate:
                   (ozone->categories_selection_ptr - ozone->system_tab_end - 1
                         < ozone->horizontal_list.size)
                   ? (ozone_node_t*)
-                        file_list_get_userdata_at_offset(&ozone->horizontal_list,
+                        menu_rows_get_userdata_at_offset(&ozone->horizontal_list,
                               ozone->categories_selection_ptr - ozone->system_tab_end - 1)
                   : NULL;
 
@@ -10081,7 +10081,7 @@ static void ozone_show_fullscreen_thumbnails(ozone_handle_t *ozone)
    struct menu_state *menu_st         = menu_state_get_ptr();
    menu_input_t *menu_input           = &menu_st->input_state;
    menu_list_t *menu_list             = menu_st->entries.list;
-   file_list_t *selection_buf         = MENU_LIST_GET_SELECTION(menu_list, 0);
+   menu_rows_t *selection_buf         = MENU_LIST_GET_SELECTION(menu_list, 0);
    uintptr_t alpha_tag                = (uintptr_t)&ozone->animations.fullscreen_thumbnail_alpha;
    uintptr_t scroll_tag               = (uintptr_t)selection_buf;
 
@@ -10138,7 +10138,7 @@ static gfx_thumbnail_t *ozone_fullscreen_primary_thumbnail(ozone_handle_t *ozone
       struct menu_state *menu_st, unsigned right_thumbnails)
 {
    gfx_thumbnail_path_data_t *path = menu_st->thumbnail_path_data;
-   file_list_t *list;
+   menu_rows_t *list;
    ozone_node_t *node;
    size_t selection = menu_st->selection_ptr;
    if ((ozone->thumbnails.right.status == GFX_THUMBNAIL_STATUS_AVAILABLE
@@ -10597,7 +10597,7 @@ static void ozone_set_thumbnail_content(void *data, const char *s)
       {
          size_t selection      = menu_st->selection_ptr;
          size_t list_size      = MENU_LIST_GET_SELECTION(menu_list, 0)->size;
-         file_list_t *list     = MENU_LIST_GET_SELECTION(menu_list, 0);
+         menu_rows_t *list     = MENU_LIST_GET_SELECTION(menu_list, 0);
          playlist_t *pl        = NULL;
 
          /* Get playlist index corresponding
@@ -10669,7 +10669,7 @@ static void ozone_set_thumbnail_content(void *data, const char *s)
 #endif
    else if (s && string_is_equal(s, "imageviewer"))
    {
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
       size_t selection = menu_st->selection_ptr;
       const ozone_node_t *node = list && selection < list->size
             ? (const ozone_node_t*)list->list[selection].userdata : NULL;
@@ -10907,7 +10907,7 @@ static OZONE_NOINLINE bool ozone_manage_available(ozone_handle_t *ozone,
       size_t current_selection, bool kiosk_mode_enable)
 {
    const struct menu_state *menu_st = menu_state_get_ptr();
-   const file_list_t *list;
+   const menu_rows_t *list;
    const menu_file_list_cbs_t *cbs;
 
    if (kiosk_mode_enable)
@@ -10963,7 +10963,7 @@ static OZONE_NOINLINE bool ozone_manage_available(ozone_handle_t *ozone,
 static bool ozone_combo_row_selected(size_t selection)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *list          = menu_st->entries.list
+   menu_rows_t *list          = menu_st->entries.list
       ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
    const char *label;
    if (!list || selection >= list->size || !(label = list->list[selection].label))
@@ -11048,7 +11048,7 @@ static bool ozone_entry_is_settings(const menu_entry_t *last_entry)
 
 /* File badges, dates and sizes describe the row. Formatting them
  * for the setting heuristic can make metadata look editable. */
-static bool ozone_browser_value_is_readonly(const file_list_t *list, size_t i)
+static bool ozone_browser_value_is_readonly(const menu_rows_t *list, size_t i)
 {
    const menu_file_list_cbs_t *cbs;
    if (!list || i >= list->size)
@@ -11061,7 +11061,7 @@ static bool ozone_browser_value_is_readonly(const file_list_t *list, size_t i)
 static OZONE_NOINLINE bool ozone_is_current_entry_settings(size_t current_selection)
 {
    const struct menu_state *menu_st = menu_state_get_ptr();
-   const file_list_t *list = menu_st->entries.list
+   const menu_rows_t *list = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
    menu_entry_t entry;
    if (ozone_browser_value_is_readonly(list, current_selection))
@@ -11299,7 +11299,7 @@ static bool ozone_open_more(ozone_handle_t *ozone, struct menu_state *menu_st)
 }
 
 static bool ozone_can_sort_playlist_view(const ozone_handle_t *ozone,
-      const file_list_t *list)
+      const menu_rows_t *list)
 {
    return ozone->depth == 1 && (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
          && !(ozone->flags & (OZONE_FLAG_CURSOR_IN_SIDEBAR | OZONE_FLAG_IS_EXPLORE_LIST))
@@ -11314,7 +11314,7 @@ static bool ozone_can_sort_playlist_view(const ozone_handle_t *ozone,
 
 static void ozone_sort_playlist_view(ozone_handle_t *ozone, struct menu_state *menu_st)
 {
-   file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    bool by_title;
    if (!ozone_can_sort_playlist_view(ozone, list) || menu_st->selection_ptr >= list->size)
       return;
@@ -11444,7 +11444,7 @@ static enum menu_action ozone_parse_menu_entry_action(
    size_t menu_stack_size         = MENU_LIST_GET_STACK_SIZE(menu_list, 0);
    settings_t *settings           = config_get_ptr();
    enum menu_action new_action    = action;
-   file_list_t *selection_buf     = NULL;
+   menu_rows_t *selection_buf     = NULL;
    unsigned horizontal_list_size  = 0;
 
    if (((ozone->flags & OZONE_FLAG_IS_FILE_LIST)
@@ -12011,7 +12011,7 @@ static enum menu_action ozone_parse_menu_entry_action(
          /* Configuration load must reset depth according to new menu
           * location, otherwise sidebar gets stuck in wrong position */
          {
-            const file_list_t *list = menu_st->entries.list ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+            const menu_rows_t *list = menu_st->entries.list ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
             if (list->size)
             {
                if (!strcmp(list->list[list->size - 1].label,
@@ -12634,7 +12634,7 @@ error:
        * db_node_map before the nodes its values point into. */
       RHMAP_FREE(ozone->playlist_db_node_map);
       ozone_free_list_nodes(&ozone->horizontal_list, false);
-      file_list_deinitialize(&ozone->horizontal_list);
+      menu_rows_deinitialize(&ozone->horizontal_list);
       ozone_release_old_covers(ozone);
       free(ozone->entries_old);
       ozone->entries_old      = NULL;
@@ -12671,7 +12671,7 @@ static void ozone_free(void *data)
        * db_node_map before the nodes its values point into. */
       RHMAP_FREE(ozone->playlist_db_node_map);
       ozone_free_list_nodes(&ozone->horizontal_list, false);
-      file_list_deinitialize(&ozone->horizontal_list);
+      menu_rows_deinitialize(&ozone->horizontal_list);
       ozone_release_old_covers(ozone);
       free(ozone->entries_old);
       ozone->entries_old      = NULL;
@@ -12753,7 +12753,7 @@ static void ozone_refresh_thumbnail_image(void *data, size_t i,
    /* Type changes are reconciled by ozone_update_covers(). */
    if (reason == MENU_THUMBNAIL_REFRESH_CONTENT)
    {
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       size_t j;
       for (j = ozone->cover_first; j < ozone->cover_end && j < list->size; j++)
       {
@@ -13527,7 +13527,7 @@ static void ozone_context_destroy(void *data)
 
    {
       struct menu_state *menu_st = menu_state_get_ptr();
-      file_list_t *list = menu_st->entries.list
+      menu_rows_t *list = menu_st->entries.list
             ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
       size_t i;
       for (i = ozone->cover_first; list && i < ozone->cover_end && i < list->size; i++)
@@ -13574,7 +13574,7 @@ static void *ozone_list_get_entry(void *data,
          {
             struct menu_state   *menu_st = menu_state_get_ptr();
             menu_list_t *menu_list       = menu_st->entries.list;
-            file_list_t *menu_stack      = MENU_LIST_GET(menu_list, 0);
+            menu_rows_t *menu_stack      = MENU_LIST_GET(menu_list, 0);
             size_t list_size             = MENU_LIST_GET_STACK_SIZE(menu_list, 0);
             if (i < list_size)
                return (void*)&menu_stack->list[i];
@@ -13609,7 +13609,7 @@ static size_t ozone_list_get_selection(void *data)
    return 0;
 }
 
-static void ozone_list_clear(file_list_t *list)
+static void ozone_list_clear(menu_rows_t *list)
 {
    uintptr_t tag = (uintptr_t)list;
    gfx_animation_kill_by_tag(&tag);
@@ -13617,7 +13617,7 @@ static void ozone_list_clear(file_list_t *list)
    ozone_free_list_nodes(list, false);
 }
 
-static void ozone_list_free(file_list_t *list, size_t a, size_t b)
+static void ozone_list_free(menu_rows_t *list, size_t a, size_t b)
 {
    ozone_list_clear(list);
 }
@@ -13773,7 +13773,7 @@ static bool ozone_cover_is_current(const struct playlist_entry *entry,
 }
 
 static void ozone_update_covers(ozone_handle_t *ozone,
-      file_list_t *list, struct menu_state *menu_st, settings_t *settings)
+      menu_rows_t *list, struct menu_state *menu_st, settings_t *settings)
 {
    size_t i;
    size_t selection;
@@ -13881,11 +13881,11 @@ static enum ozone_confirm_action ozone_playlist_confirm_action(
 }
 
 static enum ozone_confirm_action ozone_confirm_for_selection(
-      const ozone_handle_t *ozone, const file_list_t *list,
+      const ozone_handle_t *ozone, const menu_rows_t *list,
       size_t selection, enum ozone_confirm_action playlist_action,
       bool media_preview)
 {
-   const struct item_file *item;
+   const struct menu_row *item;
    const menu_file_list_cbs_t *cbs;
    if (ozone->flags2 & (OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS
          | OZONE_FLAG2_WANT_FULLSCREEN_THUMBNAILS))
@@ -14310,7 +14310,7 @@ static void ozone_render(void *data,
       bool pointer_in_body = VIDEO_POS_Y(ozone->pointer.pos) > ozone->dimensions.header_height
             && VIDEO_POS_Y(ozone->pointer.pos) < (int)VIDEO_SCALE_H(dims)
                   - ozone->dimensions.footer_height;
-      file_list_t *selection_buf    = MENU_LIST_GET_SELECTION(menu_list, 0);
+      menu_rows_t *selection_buf    = MENU_LIST_GET_SELECTION(menu_list, 0);
       uintptr_t     animation_tag   = (uintptr_t)selection_buf;
 
       int entry_padding             = (ozone->depth == 1)
@@ -14724,7 +14724,7 @@ static void ozone_render(void *data,
             : 0;
       else if (ozone->flags & OZONE_FLAG_IS_PLAYLIST)
       {
-         const file_list_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
+         const menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
          if (selection < list->size && list->list[selection].type == FILE_TYPE_RPL_ENTRY)
             selection = list->list[selection].entry_idx;
       }
@@ -15489,7 +15489,7 @@ static void ozone_draw_footer(
    bool menu_core_enable                  = ((video_info->menu.flags & VIDEO_MENU_FLAG_CORE_ENABLE) ? true : false);
    bool input_menu_swap_ok_cancel_buttons = video_info->input_menu_swap_ok_cancel_buttons;
    size_t selection                       = ozone->selection;
-   file_list_t *list                      = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_rows_t *list                      = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    size_t entries_end                     = list->size;
    bool empty_browser                     = !entries_end && list->browser_status;
    float *col                             = ozone->theme_dynamic.entries_icon;
@@ -16139,7 +16139,7 @@ static void ozone_selection_changed(ozone_handle_t *ozone, bool allow_animation)
    settings_t *settings       = config_get_ptr();
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
+   menu_rows_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
    size_t new_selection       = menu_st->selection_ptr;
    /* selection_ptr can exceed the list size: a selection remembered
     * per tab is restored after the playlist shrank (cf. #18797). */
@@ -16485,7 +16485,7 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
        * them inline now so the very first frame renders correctly. */
       if (ozone->flags & OZONE_FLAG_NEED_COMPUTE)
       {
-         file_list_t *fl_compute = MENU_LIST_GET_SELECTION(menu_list, 0);
+         menu_rows_t *fl_compute = MENU_LIST_GET_SELECTION(menu_list, 0);
          ozone_compute_entries_position(ozone,
                ((video_info->menu.flags & VIDEO_MENU_FLAG_SAVESTATE_THUMBNAIL_ENABLE) ? true : false),
                ((video_info->menu.flags & VIDEO_MENU_FLAG_SHOW_SUBLABELS) ? true : false),
@@ -17053,7 +17053,7 @@ static void ozone_set_header(ozone_handle_t *ozone)
    else if (ozone->categories_selection_ptr - ozone->system_tab_end - 1
          < ozone->horizontal_list.size)
    {
-      ozone_node_t *node = (ozone_node_t*)file_list_get_userdata_at_offset(
+      ozone_node_t *node = (ozone_node_t*)menu_rows_get_userdata_at_offset(
             &ozone->horizontal_list,
             ozone->categories_selection_ptr - ozone->system_tab_end - 1);
 
@@ -17076,7 +17076,7 @@ static void ozone_set_header(ozone_handle_t *ozone)
       else if (ozone->categories_selection_ptr - ozone->system_tab_end - 1
             < ozone->horizontal_list.size)
       {
-         ozone_node_t *node = (ozone_node_t*)file_list_get_userdata_at_offset(
+         ozone_node_t *node = (ozone_node_t*)menu_rows_get_userdata_at_offset(
                &ozone->horizontal_list,
                ozone->categories_selection_ptr - ozone->system_tab_end - 1);
          if (node)
@@ -17384,7 +17384,7 @@ static void ozone_populate_entries(
                   && (ozone->flags & OZONE_FLAG_EMPTY_PLAYLIST)
                   && (ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
             {
-               file_list_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
+               menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
                if (list && list->size && list->list[0].type == FILE_TYPE_RPL_ENTRY)
                {
                   ozone->flags &= ~OZONE_FLAG_EMPTY_PLAYLIST;
@@ -17399,7 +17399,7 @@ static void ozone_populate_entries(
              * playlist, return to the sidebar */
             if (!(ozone->flags & OZONE_FLAG_CURSOR_IN_SIDEBAR))
             {
-               file_list_t *list       = MENU_LIST_GET_SELECTION(menu_list, 0);
+               menu_rows_t *list       = MENU_LIST_GET_SELECTION(menu_list, 0);
                uintptr_t animation_tag = (uintptr_t)&ozone->animations.cursor_alpha;
                bool goto_sidebar       = false;
 
@@ -17604,7 +17604,7 @@ static void ozone_populate_entries(
          }
          else if (ozone->flags & OZONE_FLAG_IS_FILE_LIST)
          {
-            file_list_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
+            menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_list, 0);
             size_t selection = menu_st->selection_ptr;
             /* An archive has no parent row. Its initial selection may
              * already be an image, before any navigation callback. */
@@ -17723,8 +17723,8 @@ static bool ozone_menu_init_list(void *data)
    settings_t *settings         = config_get_ptr();
    struct menu_state *menu_st   = menu_state_get_ptr();
    menu_list_t *menu_list       = menu_st->entries.list;
-   file_list_t *menu_stack      = MENU_LIST_GET(menu_list, 0);
-   file_list_t *selection_buf   = MENU_LIST_GET_SELECTION(menu_list, 0);
+   menu_rows_t *menu_stack      = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t *selection_buf   = MENU_LIST_GET_SELECTION(menu_list, 0);
 
    menu_displaylist_info_init(&info);
 
@@ -17760,7 +17760,7 @@ error:
 }
 
 static void ozone_list_insert(void *userdata,
-      file_list_t *list,
+      menu_rows_t *list,
       const char *path,
       const char *fullpath,
       const char *label,
@@ -17872,7 +17872,7 @@ static int ozone_sidebar_image(ozone_handle_t *ozone,
    return -1;
 }
 
-static bool ozone_hits_row_cover(ozone_handle_t *ozone, file_list_t *list,
+static bool ozone_hits_row_cover(ozone_handle_t *ozone, menu_rows_t *list,
       size_t idx, unsigned x, unsigned y, bool drop)
 {
    struct menu_file_drop point = {0};
@@ -17906,7 +17906,7 @@ static int ozone_drop_row_cover(ozone_handle_t *ozone,
       const struct menu_file_drop *drop)
 {
    struct menu_state *menu = menu_state_get_ptr();
-   file_list_t *list;
+   menu_rows_t *list;
    playlist_t *playlist = playlist_get_cached();
    size_t i;
    if (!ozone->cover_list || !ozone->cover_path || !playlist || !menu->entries.list
@@ -18120,7 +18120,7 @@ static enum menu_action ozone_footer_action(
 /* The pointer index survives a miss. Recheck the release against the
  * scrolled row before acting on the cached index. */
 static bool ozone_entry_hit(const ozone_handle_t *ozone,
-      const file_list_t *list, unsigned ptr, unsigned x, unsigned y)
+      const menu_rows_t *list, unsigned ptr, unsigned x, unsigned y)
 {
    const ozone_node_t *node = (const ozone_node_t*)list->list[ptr].userdata;
    int padding = ozone->depth == 1
@@ -18139,7 +18139,7 @@ static int ozone_pointer_down(void *userdata, unsigned x, unsigned y,
 {
    ozone_handle_t *ozone = (ozone_handle_t*)userdata;
    menu_list_t *list = menu_state_get_ptr()->entries.list;
-   file_list_t *rows;
+   menu_rows_t *rows;
    size_t i;
 
    if (!ozone)
@@ -18192,7 +18192,7 @@ static int ozone_pointer_up(void *userdata,
    struct menu_state *menu_st        = menu_state_get_ptr();
    menu_input_t *menu_input          = &menu_st->input_state;
    menu_list_t *menu_list            = menu_st->entries.list;
-   file_list_t *selection_buf        = MENU_LIST_GET_SELECTION(menu_list, 0);
+   menu_rows_t *selection_buf        = MENU_LIST_GET_SELECTION(menu_list, 0);
    uintptr_t sidebar_tag             = (uintptr_t)selection_buf;
    size_t selection                  = menu_st->selection_ptr;
    size_t entries_end                = MENU_LIST_GET_SELECTION(menu_list, 0)->size;

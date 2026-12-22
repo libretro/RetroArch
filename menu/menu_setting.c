@@ -25,7 +25,7 @@
 #include <string.h>
 
 #include <libretro.h>
-#include <lists/file_list.h>
+#include "menu_rows.h"
 #include <file/file_path.h>
 #include <string/stdstring.h>
 #include <string/rstrtod.h>
@@ -4510,7 +4510,7 @@ unsigned menu_setting_video_screen_page(const char *label)
 
 /* In @rows how many window rows each screen has in @list, from its
  * Fullscreen row on; returns the screens listed, a bit each */
-static unsigned setting_video_screen_rows_find(const file_list_t *list,
+static unsigned setting_video_screen_rows_find(const menu_rows_t *list,
       unsigned char *rows)
 {
    static const char *const names[] = {
@@ -4551,7 +4551,7 @@ void menu_setting_video_screen_windows_moved(void)
    unsigned char rows[RETRO_VIDEO_VIEWS_MAX];
    unsigned sized, listed, s;
    struct menu_state *menu_st     = menu_state_get_ptr();
-   file_list_t *list              = NULL;
+   menu_rows_t *list              = NULL;
    if (!video_driver_window_rows_changed(&sized))
       return;
    disp_get_ptr()->flags         |= GFX_DISP_FLAG_FB_DIRTY;
@@ -9715,7 +9715,7 @@ static size_t setting_get_string_representation_video_frame_delay(
    if (automatic)
    {
       struct menu_state *menu_st = menu_state_get_ptr();
-      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       if (!stack || !stack->size || !string_is_equal(
                stack->list[stack->size - 1].label,
                MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_STR))
@@ -11211,7 +11211,7 @@ int menu_action_handle_setting(rarch_setting_t *setting,
             settings_t *settings          = config_get_ptr();
             struct menu_state *menu_st    = menu_state_get_ptr();
             menu_list_t *menu_list        = menu_st->entries.list;
-            file_list_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
+            menu_rows_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
             const char *name              = setting->name;
             size_t selection              = menu_st->selection_ptr;
 
@@ -11605,10 +11605,10 @@ int menu_setting_set(unsigned type, unsigned action, bool wraparound)
    int ret                    = 0;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *selection_buf = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *selection_buf = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t selection           = menu_st->selection_ptr;
    menu_file_list_cbs_t *cbs  = selection_buf ?
-      (menu_file_list_cbs_t*)file_list_get_actiondata_at_offset(selection_buf, selection) : NULL;
+      (menu_file_list_cbs_t*)menu_rows_get_actiondata_at_offset(selection_buf, selection) : NULL;
 
    if (!cbs)
       return 0;
@@ -12907,7 +12907,7 @@ static void general_write_handler(rarch_setting_t *setting)
             menu_displaylist_info_t info;
             struct menu_state *menu_st   = menu_state_get_ptr();
             menu_list_t *menu_list       = menu_st->entries.list;
-            file_list_t *menu_stack      = MENU_LIST_GET(menu_list, 0);
+            menu_rows_t *menu_stack      = MENU_LIST_GET(menu_list, 0);
 
             menu_displaylist_info_init(&info);
 

@@ -217,9 +217,9 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    int x = 0, y = 0;
    char playlist[512];
    FILE *playlist_file;
-   file_list_t *list;
-   file_list_t *stack = pix16_menu_stack();
-   file_list_clear(stack);
+   menu_rows_t *list;
+   menu_rows_t *stack = pix16_menu_stack();
+   menu_rows_clear(stack);
    menu_entries_append(stack, "", MENU_ENUM_LABEL_PLAYLISTS_TAB_STR,
          MENU_ENUM_LABEL_PLAYLISTS_TAB, MENU_PLAYLISTS_TAB, 0, 0, NULL);
    menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
@@ -550,7 +550,7 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       CHECK("preview decoded without opening media", pix->preview
             && pix->preview->image && !pix->media_active);
       menu_entries_clear(list);
-      file_list_pop(stack, NULL);
+      menu_rows_pop(stack, NULL);
       menu_st->selection_ptr = 0;
       pix16_populate_entries(pix, NULL, NULL, 0);
       CHECK("preview reset on leaving directory", !pix->preview && !pix->preview_available);

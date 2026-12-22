@@ -39,7 +39,7 @@
 #include <sys/stat.h>
 
 #include <boolean.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <streams/file_stream.h>
 #include <string/stdstring.h>
 #include <vfs/vfs_implementation.h>
@@ -209,7 +209,7 @@ static bool write_view(const char *path)
 }
 /* ------------------------------------------------------------------ */
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -222,8 +222,8 @@ static size_t open_playlists_screen(void)
 {
    menu_displaylist_info_t info;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
    settings_t *settings       = config_get_ptr();
 
    if (!buf || !menu_stack)
@@ -258,7 +258,7 @@ static size_t open_playlists_screen(void)
 static bool press_ok_on_match(const char *needle, bool match_label)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
+   menu_rows_t *buf           = selection_buf();
    size_t i;
 
    if (!buf)
@@ -327,7 +327,7 @@ static unsigned run_until_loaded(void)
  * titles identify it. */
 static const char *first_label(void)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    if (!buf || !buf->size)
       return NULL;
    return buf->list[0].label ? buf->list[0].label : "";
@@ -366,7 +366,7 @@ static void lane_never_empty(void)
 static void lane_entry_past_end(void)
 {
    unsigned had     = failures;
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    menu_entry_t entry;
 
    CHECK(buf && buf->size > 0, "no entry list to read past");
@@ -389,8 +389,8 @@ static size_t open_screen(enum menu_displaylist_ctl_state type,
 {
    menu_displaylist_info_t info;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
 
    if (!buf || !menu_stack)
       return 0;
@@ -503,7 +503,7 @@ static void press_back(void)
 /* The row of @leaf in the list on screen. */
 static size_t row_of(const char *leaf)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
       if (buf->list[i].path && strstr(buf->list[i].path, leaf))
@@ -758,8 +758,8 @@ static void lane_saved_view_opens_explore(void)
 #ifdef HAVE_LIBRETRODB
    unsigned had               = failures;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
-   struct item_file *top      = NULL;
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   struct menu_row *top      = NULL;
 
    CHECK(open_playlists_screen() > 0, "the Playlists screen was empty");
    CHECK(press_ok_on_match(".lvw", true),
@@ -829,7 +829,7 @@ static bool search_for(const char *term)
 static const char *selected_title(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
+   menu_rows_t *buf           = selection_buf();
    if (!buf || menu_st->selection_ptr >= buf->size)
       return "";
    return buf->list[menu_st->selection_ptr].path
@@ -936,7 +936,7 @@ static bool write_core_playlist(const char *path, unsigned mode,
  * is sorted, so the rows are not in the order it was written in. */
 static const char *title_for(const char *path)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
    {
@@ -956,7 +956,7 @@ static void lane_staged_title_order(void)
    size_t preview_row = 7;
    size_t index = 0;
    char path[700];
-   file_list_t *list;
+   menu_rows_t *list;
    snprintf(path, sizeof(path), "%s/staged_title.lpl", fixture_dir);
    config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_ALWAYS;
    CHECK(write_playlist_order(path, "/games/reverse", (unsigned)count, true),
@@ -996,7 +996,7 @@ static void lane_temporary_playlist_sort(void)
 {
    const char *titles[] = { "Zulu", "Beta", "Alpha", "beta" };
    char path[700];
-   file_list_t *list;
+   menu_rows_t *list;
    size_t i, selected;
    FILE *f;
    snprintf(path, sizeof(path), "%s/view_order.lpl", fixture_dir);
@@ -1113,7 +1113,7 @@ static void lane_info_entry_without_path(void)
 {
    unsigned had               = failures;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf;
+   menu_rows_t *buf;
    playlist_config_t cfg;
    char lpl[700];
    char want[256];

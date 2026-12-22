@@ -25,7 +25,7 @@
 #include <file/archive_file.h>
 #include <string/stdstring.h>
 #include <lists/dir_list.h>
-#include <lists/file_list.h>
+#include "menu/menu_rows.h"
 #include <retro_miscellaneous.h>
 
 #include <compat/strl.h>
@@ -1816,7 +1816,7 @@ bool manual_content_scan_get_menu_core_name(const char **core_name)
 struct manual_scan_database_walk
 {
    manual_scan_names_t *names;
-   struct file_list_strings *strings;
+   struct menu_string_store *strings;
    const char *dir;
    size_t dir_len, max_name, capacity;
    bool slash;
@@ -1845,7 +1845,7 @@ static bool manual_scan_collect_name(void *ctx, const char *file, int type)
    /* path_basename() recognizes archive delimiters before separators.
     * Only an archive-qualified parent needs to survive for that lookup.
     * Keep one separator otherwise, including for names like .zip#x.rdb. */
-   if (!(stored = file_list_strings_alloc(walk->strings, prefix + len + 1)))
+   if (!(stored = menu_string_store_alloc(walk->strings, prefix + len + 1)))
       return false;
    if (walk->dir_len)
       memcpy(stored, walk->dir, walk->dir_len);
@@ -1862,7 +1862,7 @@ static int manual_scan_compare_names(const void *a, const void *b)
 }
 
 static void manual_scan_read_names(manual_scan_names_t *names,
-      struct file_list_strings **strings)
+      struct menu_string_store **strings)
 {
    settings_t *settings = config_get_ptr();
    const char *dir = settings->paths.path_content_database;
@@ -1881,7 +1881,7 @@ static void manual_scan_read_names(manual_scan_names_t *names,
    }
    else
       walk.slash = true;
-   if (!*strings && !(*strings = file_list_strings_new(1024)))
+   if (!*strings && !(*strings = menu_string_store_new(1024)))
       return;
    walk.strings = *strings;
    iter = dir_list_iter_new_sink(dir, "rdb", false, settings->bools.show_hidden_files,
@@ -1899,7 +1899,7 @@ static void manual_scan_read_names(manual_scan_names_t *names,
 #endif
 
 const char *manual_content_scan_next_name(manual_scan_names_t *names,
-      struct file_list_strings **strings)
+      struct menu_string_store **strings)
 {
    static const enum msg_hash_enums db[] = {
       MENU_ENUM_LABEL_VALUE_SCAN_DB_SELECT_AUTO_ANY,
@@ -1949,7 +1949,7 @@ const char *manual_content_scan_next_name(manual_scan_names_t *names,
 void manual_content_scan_step_name(bool database, bool forward, bool wraparound)
 {
    manual_scan_names_t names = {0};
-   struct file_list_strings *strings = NULL;
+   struct menu_string_store *strings = NULL;
    const char *current = NULL;
    const char *previous = NULL;
    const char *name;
@@ -2019,7 +2019,7 @@ void manual_content_scan_step_name(bool database, bool forward, bool wraparound)
       manual_content_scan_set_menu_system_name(
             (enum manual_content_scan_system_name_type)next, name);
    free(names.files);
-   file_list_strings_release(strings);
+   menu_string_store_release(strings);
 }
 
 void manual_content_scan_step_core(bool forward, bool wraparound)

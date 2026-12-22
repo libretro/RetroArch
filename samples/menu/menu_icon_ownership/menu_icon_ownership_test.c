@@ -87,7 +87,7 @@ static unsigned failures = 0;
  * when the setter used its fallback. A store can own several rows. */
 #define WATCH_MAX 64
 
-void __real_menu_displaylist_set_playlist_name(file_list_t *list,
+void __real_menu_displaylist_set_playlist_name(menu_rows_t *list,
       size_t index, bool truncate, bool utf8);
 void  __real_free(void *p);
 
@@ -97,7 +97,7 @@ static unsigned    watched_count;
 static unsigned    watched_overflow;
 static unsigned    watched_seen;
 
-void __wrap_menu_displaylist_set_playlist_name(file_list_t *list,
+void __wrap_menu_displaylist_set_playlist_name(menu_rows_t *list,
       size_t index, bool truncate, bool utf8)
 {
    char *caption;
@@ -108,7 +108,7 @@ void __wrap_menu_displaylist_set_playlist_name(file_list_t *list,
    if (!watch_text || !caption || strcmp(caption, watch_text))
       return;
    watched_seen++;
-   owner = file_list_strings_has(list->strings, caption)
+   owner = menu_string_store_has(list->strings, caption)
          ? (void*)list->strings : (void*)caption;
    for (i = 0; i < watched_count; i++)
       if (watched[i] == owner)
@@ -699,7 +699,7 @@ int main(int argc, char *argv[])
    if (string_is_equal(menu_driver, "contentless"))
    {
       /* Building the list makes the icon state and queues its decodes */
-      file_list_t list;
+      menu_rows_t list;
       unsigned count;
       unsigned had = loads;
       memset(&list, 0, sizeof(list));
@@ -707,7 +707,7 @@ int main(int argc, char *argv[])
             MENU_CONTENTLESS_CORES_DISPLAY_ALL);
       CHECK(count == 1, "fixture: %u contentless core(s) listed, want 1",
             count);
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       run_tasks();
       CHECK(menu_contentless_cores_get_entry_icon("harness_libretro") != 0,
             "the core's icon did not land");

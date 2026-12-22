@@ -95,7 +95,7 @@ class QFileSystemModel;
 class QListWidgetItem;
 class QTableWidgetItem;
 class QTreeWidgetItem;
-struct file_list;
+struct menu_rows;
 class QResizeEvent;
 class QComboBox;
 class QPushButton;
@@ -806,7 +806,7 @@ private:
    /* the words the file browser was last searched for */
    QString m_browseSearchText;
    /* the menu's Online Updater list the buttons were made from */
-   struct file_list *m_updaterList = NULL;
+   struct menu_rows *m_updaterList = NULL;
    bool m_pendingRun;
    /* Sidebar (four thumbnail widgets) and file-browser preview: the
     * path each widget is waiting on from the model's engine. */

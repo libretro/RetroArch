@@ -28,7 +28,7 @@
 #include <streams/file_stream.h>
 #include <file/file_path.h>
 #include <file/archive_file.h>
-#include <lists/file_list.h>
+#include "menu/menu_rows.h"
 #include <formats/rjson.h>
 #include <formats/rjson_stream.h>
 #include <retro_atomic.h>
@@ -104,7 +104,7 @@ struct content_playlist
     * does not grow it; one replaced is left in its block. Released
     * with the playlist, or by the last playlist_lend() still holding
     * it. NULL until the first is read. */
-   struct file_list_strings *strings;
+   struct menu_string_store *strings;
 
    playlist_manual_scan_record_t scan_record; /* ptr alignment */
    playlist_config_t config;                  /* size_t alignment */
@@ -676,7 +676,7 @@ static bool playlist_entries_fit(playlist_t *playlist, size_t n)
  * and goes with it; any other is the entry's own allocation */
 static void playlist_str_free(const playlist_t *playlist, char *s)
 {
-   if (s && !(playlist && file_list_strings_has(playlist->strings, s)))
+   if (s && !(playlist && menu_string_store_has(playlist->strings, s)))
       free(s);
 }
 
@@ -688,10 +688,10 @@ static char *playlist_str_read_len(playlist_t *playlist, const char *s,
 {
    char *out;
    if (!playlist->strings)
-      playlist->strings = file_list_strings_new((size_t)(
+      playlist->strings = menu_string_store_new((size_t)(
             playlist->file_size > 0 && playlist->file_size < (1 << 20)
             ? playlist->file_size : (1 << 20)));
-   if ((out = file_list_strings_dup_len(playlist->strings, s, len)))
+   if ((out = menu_string_store_dup_len(playlist->strings, s, len)))
       return out;
    playlist->flags |= CNT_PLAYLIST_FLG_STRINGS_SET;
    return strdup(s);
@@ -3039,20 +3039,20 @@ void playlist_free(playlist_t *playlist)
 
    /* A task borrowing the entry strings may hold the store on: the
     * last one out frees it */
-   file_list_strings_release(playlist->strings);
+   menu_string_store_release(playlist->strings);
    free(playlist);
 }
 
-void playlist_lend_strings(playlist_t *playlist, struct file_list *list)
+void playlist_lend_strings(playlist_t *playlist, struct menu_rows *list)
 {
    if (playlist && playlist->strings)
-      file_list_borrow_strings(list, playlist->strings);
+      menu_rows_borrow_strings(list, playlist->strings);
 }
 
 playlist_lend_t *playlist_lend(playlist_t *playlist)
 {
    size_t i;
-   const struct file_list_strings *store;
+   const struct menu_string_store *store;
    playlist_lend_t *lend;
    bool all_stored;
 
@@ -3071,7 +3071,7 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
    all_stored = store && !(playlist->flags & CNT_PLAYLIST_FLG_STRINGS_SET);
    if (store)
    {
-      file_list_strings_retain(playlist->strings);
+      menu_string_store_retain(playlist->strings);
       lend->held = playlist->strings;
    }
    for (i = 0; i < playlist->entries_len; i++)
@@ -3093,12 +3093,12 @@ playlist_lend_t *playlist_lend(playlist_t *playlist)
          /* Lent as they are, unless set after load: those may be
           * freed by the next update, so they are copied */
          if (     s && *s && !all_stored
-               && !file_list_strings_has(store, s))
+               && !menu_string_store_has(store, s))
          {
             if (     !lend->own
-                  && !(lend->own = file_list_strings_new(0)))
+                  && !(lend->own = menu_string_store_new(0)))
                goto error;
-            if (!(s = file_list_strings_dup(lend->own, s)))
+            if (!(s = menu_string_store_dup(lend->own, s)))
                goto error;
          }
          *dst[j] = s;
@@ -3116,8 +3116,8 @@ void playlist_lend_free(playlist_lend_t *lend)
 {
    if (!lend)
       return;
-   file_list_strings_release(lend->held);
-   file_list_strings_release(lend->own);
+   menu_string_store_release(lend->held);
+   menu_string_store_release(lend->own);
    free(lend->rows);
    free(lend);
 }
@@ -3143,7 +3143,7 @@ void playlist_clear(playlist_t *playlist)
    }
    playlist->entries_len = 0;
    /* No entry is left to point into the store */
-   file_list_strings_release(playlist->strings);
+   menu_string_store_release(playlist->strings);
    playlist->strings     = NULL;
    playlist->flags      &= ~CNT_PLAYLIST_FLG_STRINGS_SET;
 }

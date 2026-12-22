@@ -83,7 +83,7 @@ static float recalc_step_based_on_length_of_action(rarch_setting_t *setting)
 #undef MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM
 #define MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,label,type,empty) \
    ((void)(list),(void)(type),(void)(empty),add_row(label))
-static bool picker_row(file_list_t *list, enum msg_hash_enums id)
+static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
 {
    assert(0 && "unexpected color picker on recording page");
    return false;

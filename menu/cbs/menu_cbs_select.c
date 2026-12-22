@@ -42,11 +42,11 @@ static int action_select_default(
    menu_file_list_cbs_t *cbs  = NULL;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *selection_buf = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *selection_buf = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
 
    if (selection_buf)
       if (!(cbs = (menu_file_list_cbs_t*)
-         file_list_get_actiondata_at_offset(selection_buf, idx)))
+         menu_rows_get_actiondata_at_offset(selection_buf, idx)))
          return -1;
 
    if (cbs)

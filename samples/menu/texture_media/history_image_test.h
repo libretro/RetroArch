@@ -31,7 +31,7 @@ static void media_history_push(const char *path)
 /* The history list's rows, once the list is up: -1 until then */
 static int media_history_rows(struct menu_state *menu_st)
 {
-   file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    size_t i;
    if (!list || menu_dirwalk_pending() || MENU_ENTRIES_NEEDS_REFRESH(menu_st))
       return -1;
@@ -68,7 +68,7 @@ static bool media_history_image_check(struct menu_state *menu_st,
    static char first[PATH_MAX_LENGTH];
    void *png         = NULL;
    int64_t len       = 0;
-   file_list_t *stack;
+   menu_rows_t *stack;
    size_t depth;
    bool ok           = true;
    bool tab          = false;

@@ -35,7 +35,7 @@
 
 #include <boolean.h>
 #include <compat/strl.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <queues/task_queue.h>
 #include <time/rtime.h>
 #include <file/config_file.h>
@@ -267,7 +267,7 @@ static void check_gone(unsigned slot, const char *when)
 #define DEVICE_INDEX_1 "input_player1_joypad_index"
 #define DEVICE_INDEX_2 "input_player2_joypad_index"
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -278,7 +278,7 @@ static file_list_t *selection_buf(void)
 static int row(const char *label)
 {
    size_t i;
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    for (i = 0; buf && i < buf->size; i++)
       if (buf->list[i].label && string_is_equal(buf->list[i].label, label))
          return (int)i;
@@ -289,7 +289,7 @@ static int row(const char *label)
 static int row_of_type(unsigned type)
 {
    size_t i;
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    for (i = 0; buf && i < buf->size; i++)
       if (buf->list[i].type == type)
          return (int)i;
@@ -300,7 +300,7 @@ static int row_of_type(unsigned type)
 static int dropdown_item(unsigned slot)
 {
    size_t i;
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    for (i = 0; buf && i < buf->size; i++)
       if (     buf->list[i].type == MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM
             && buf->list[i].entry_idx == slot)
@@ -312,7 +312,7 @@ static int dropdown_item(unsigned slot)
 static int add_item(unsigned slot)
 {
    size_t i;
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    for (i = 0; buf && i < buf->size; i++)
       if (     buf->list[i].type == MENU_SETTING_DROPDOWN_ITEM_INPUT_PLAYS_AS_ADD
             && buf->list[i].entry_idx == slot)
@@ -322,7 +322,7 @@ static int add_item(unsigned slot)
 
 static const char *row_path(int i)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    if (!buf || i < 0 || (size_t)i >= buf->size || !buf->list[i].path)
       return "";
    return buf->list[i].path;
@@ -357,7 +357,7 @@ static void row_sublabel(int i, char *s, size_t len)
 static int info_row(unsigned slot)
 {
    size_t i;
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    for (i = 0; buf && i < buf->size; i++)
    {
       menu_file_list_cbs_t *cbs =
@@ -428,7 +428,7 @@ static void open_remap_port(unsigned n)
 static void press_ok(int i)
 {
    menu_file_list_cbs_t *cbs = NULL;
-   file_list_t *buf          = selection_buf();
+   menu_rows_t *buf          = selection_buf();
    if (buf && i >= 0 && (size_t)i < buf->size)
       cbs = (menu_file_list_cbs_t*)buf->list[i].actiondata;
    check(cbs && cbs->action_ok, "fixture: row %d has no OK", i);
@@ -548,7 +548,7 @@ static void check_clash_places(void)
    char shared[64];
    const char *want;
    const char *link = NULL;
-   file_list_t *buf;
+   menu_rows_t *buf;
 
    open_device_index_dropdown();
    want = with_tag("#1: Harness Pad [%s #2]", ID_SER22);

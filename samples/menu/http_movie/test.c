@@ -33,14 +33,14 @@
 
 typedef int retro_task_t;
 typedef struct { int status; } http_transfer_data_t;
-struct item_file { const char *path, *label; unsigned type; };
-typedef struct { size_t size; struct item_file *list; } file_list_t;
+struct menu_row { const char *path, *label; unsigned type; };
+typedef struct { size_t size; struct menu_row *list; } menu_rows_t;
 struct driver { int (*environ_cb)(int, void *, void *); };
 struct menu_state {
    struct driver *driver_ctx;
    void *userdata;
    size_t selection_ptr;
-   struct { file_list_t *list; } entries;
+   struct { menu_rows_t *list; } entries;
 };
 typedef struct { struct { const char *directory_cache; } paths;
    struct { unsigned menu_file_browser_remote_video, video_hw_decode; } uints;
@@ -127,10 +127,10 @@ typedef struct { bool http_movie; const char *url; } gfx_thumbnail_t;
 #define menu_state_get_ptr() (&menu_driver_state)
 #define menu_input_dialog_get_display_kb() false
 #define MENU_LIST_GET(a,b) (a)
-static struct item_file test_page = {"https://example.org/", "url", FILE_TYPE_HTTP_DIRECTORY_PAGE};
-static file_list_t stack = {1, &test_page};
-static struct item_file movie = {"a b.mp4", "a%20b.mp4", FILE_TYPE_MOVIE};
-static file_list_t browser = {1, &movie};
+static struct menu_row test_page = {"https://example.org/", "url", FILE_TYPE_HTTP_DIRECTORY_PAGE};
+static menu_rows_t stack = {1, &test_page};
+static struct menu_row movie = {"a b.mp4", "a%20b.mp4", FILE_TYPE_MOVIE};
+static menu_rows_t browser = {1, &movie};
 static bool browsing;
 #define menu_http_directory_page() (browsing ? &test_page : NULL)
 #define MENU_LIST_GET_SELECTION(a,b) (&browser)
@@ -216,7 +216,7 @@ int main(void)
       assert(!menu_driver_http_movie_selected(&thumb));
       assert(!menu_driver_http_movie_row(NULL));
       {
-         file_list_t *rows;
+         menu_rows_t *rows;
          const char *path;
          menu_driver_state.entries.list = &stack;
          /* Remote listings start with a file, without a parent row. */

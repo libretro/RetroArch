@@ -337,7 +337,7 @@ static int action_right_mainmenu(unsigned type, const char *label,
          || menu_nav_wraparound_enable)
       {
          menu_list_t *menu_list        = menu_st->entries.list;
-         file_list_t *selection_buf    = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+         menu_rows_t *selection_buf    = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
          if (menu_st->driver_ctx && menu_st->driver_ctx->list_cache)
             menu_st->driver_ctx->list_cache(menu_st->userdata,
                   MENU_LIST_HORIZONTAL, MENU_ACTION_RIGHT);

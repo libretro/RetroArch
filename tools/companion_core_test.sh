@@ -77,7 +77,7 @@ SRCS="ui/companion/companion_core.c \
       $LC/file/retro_dirent.c \
       $LC/lists/dir_list.c \
       $LC/lists/string_list.c \
-      $LC/lists/file_list.c \
+      menu/menu_rows.c \
       $LC/string/stdstring.c \
       $LC/string/rstrtod.c \
       $LC/compat/compat_strl.c \

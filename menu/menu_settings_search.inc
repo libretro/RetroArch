@@ -108,7 +108,7 @@ bool menu_settings_search_active(void)
 
 /* Transient rows have no driver nodes, pooled callbacks or stack state.
  * entry_idx holds the enum for the duration of a screen scan only. */
-static file_list_t settings_scan;
+static menu_rows_t settings_scan;
 
 /* Split once for the entire settings scan. Each word needs at least
  * one byte and a separator or terminator in the original terms. */
@@ -216,7 +216,7 @@ static bool settings_search_match(settings_search_query_t *query,
    return true;
 }
 
-unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
+unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       const menu_search_terms_t *terms)
 {
    /* Queue entries point back to their parent, so only the current
@@ -309,11 +309,11 @@ unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
          }
          if (j == out->size && menu_entries_append(out, setting->short_description,
                   setting->name, id, settings_scan.list[i].type, 0, 0, setting))
-            file_list_set_alt_at_offset(out, j, section);
+            menu_rows_set_alt_at_offset(out, j, section);
       }
-      file_list_clear(&settings_scan);
+      menu_rows_clear(&settings_scan);
    }
-   file_list_deinitialize(&settings_scan);
+   menu_rows_deinitialize(&settings_scan);
    memset(&settings_scan, 0, sizeof(settings_scan));
    if (!out->size)
       menu_entries_append(out, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_SETTINGS_FOUND),

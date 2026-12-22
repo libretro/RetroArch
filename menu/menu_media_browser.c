@@ -133,7 +133,7 @@ static int menu_media_name_compare(const void *left, const void *right)
    return strcmp(a, b);
 }
 
-static bool menu_media_queue_item(const struct item_file *item, bool music)
+static bool menu_media_queue_item(const struct menu_row *item, bool music)
 {
    enum image_type_enum type;
    if (!item->path || item->type == FILE_TYPE_DIRECTORY)
@@ -159,7 +159,7 @@ void menu_media_queue_free(menu_media_queue_t *queue)
 menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
 {
    menu_media_queue_t *queue;
-   file_list_t *list, *stack;
+   menu_rows_t *list, *stack;
    const char *selected, *directory;
    size_t i;
    bool music;
@@ -216,7 +216,7 @@ unsigned menu_media_queue_directions(const menu_media_queue_t *queue)
 bool menu_media_queue_step(
       menu_media_queue_t *queue, struct menu_state *menu_st, int direction)
 {
-   file_list_t *list, *stack;
+   menu_rows_t *list, *stack;
    size_t next, i;
    if (!queue || !menu_st || !menu_st->entries.list || !direction)
       return false;
@@ -253,7 +253,7 @@ bool menu_media_queue_step(
    return false;
 }
 
-static bool menu_media_movie_row(const struct item_file *item)
+static bool menu_media_movie_row(const struct menu_row *item)
 {
    enum image_type_enum type;
    if (item->type != FILE_TYPE_MOVIE || !item->path)
@@ -265,14 +265,14 @@ static bool menu_media_movie_row(const struct item_file *item)
 void menu_media_viewer_begin(struct menu_media_controls *media,
       struct menu_state *menu_st)
 {
-   file_list_t *list = menu_st && menu_st->entries.list
+   menu_rows_t *list = menu_st && menu_st->entries.list
       ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
    media->viewer_opened_on_movie = list && menu_st->selection_ptr < list->size
       && menu_media_movie_row(&list->list[menu_st->selection_ptr]);
    media->viewer_origin_known = true;
 }
 
-static bool menu_media_viewer_row(const struct item_file *item, bool include_movies)
+static bool menu_media_viewer_row(const struct menu_row *item, bool include_movies)
 {
    return item->type == FILE_TYPE_IMAGEVIEWER || item->type == FILE_TYPE_IMAGE
       || (include_movies && menu_media_movie_row(item));
@@ -281,7 +281,7 @@ static bool menu_media_viewer_row(const struct item_file *item, bool include_mov
 bool menu_media_step_viewer(struct menu_media_controls *media,
       struct menu_state *menu_st, enum menu_action action, bool wrap)
 {
-   file_list_t *list;
+   menu_rows_t *list;
    size_t next;
    if ((action != MENU_ACTION_DOWN && action != MENU_ACTION_UP)
          || !menu_st || !menu_st->entries.list)
@@ -330,7 +330,7 @@ bool menu_media_step_viewer(struct menu_media_controls *media,
 
 bool menu_media_selected_is_image(const struct menu_state *menu_st)
 {
-   const file_list_t *list;
+   const menu_rows_t *list;
    unsigned type;
    if (!menu_st || !menu_st->entries.list)
       return false;
@@ -343,7 +343,7 @@ bool menu_media_selected_is_image(const struct menu_state *menu_st)
 
 bool menu_media_selected_is_viewable(struct menu_state *menu_st)
 {
-   file_list_t *list;
+   menu_rows_t *list;
    unsigned type;
    if (!menu_st || !menu_st->entries.list)
       return false;
@@ -360,8 +360,8 @@ const char *menu_media_selected_history_image(struct menu_state *menu_st)
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
    const struct playlist_entry *entry = NULL;
    playlist_t *playlist = playlist_get_cached();
-   const struct item_file *item;
-   file_list_t *list;
+   const struct menu_row *item;
+   menu_rows_t *list;
    enum image_type_enum type;
    bool images, music;
    if (!menu_st || !menu_st->entries.list || !playlist)
@@ -414,7 +414,7 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
 #if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
    char history_dir[DIR_MAX_LENGTH];
 #endif
-   file_list_t *list, *stack;
+   menu_rows_t *list, *stack;
    const char *name, *directory;
    enum image_type_enum type;
    bool music = false;

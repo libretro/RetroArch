@@ -22,7 +22,7 @@
 #include <unistd.h>
 #include <file/file_path.h>
 #include <boolean.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <string/stdstring.h>
 #include <time/rtime.h>
 #include <file/config_file.h>
@@ -51,7 +51,7 @@
 #define BENCH_ENTRIES 30000
 #endif
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    return menu_st->entries.list
@@ -60,7 +60,7 @@ static file_list_t *selection_buf(void)
 
 static bool list_loading(void)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    if (menu_dirwalk_pending() || menu_displaylist_filebrowser_pending()
          || menu_displaylist_staged_pending() || menu_dbinfo_load_in_progress(NULL)
@@ -107,11 +107,11 @@ static void drive(const char *what, retro_time_t first)
 static void back_to_main(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
    menu_displaylist_filebrowser_deinit();
    menu_dirwalk_cancel();
    while (stack && stack->size > 1)
-      file_list_pop(stack, NULL);
+      menu_rows_pop(stack, NULL);
    task_queue_wait_timeout(NULL, NULL, 5000000);
 }
 
@@ -223,7 +223,7 @@ static int bench_write_rdb(const char *path)
 static void bench_database(const char *rdb_name)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
+   menu_rows_t *buf           = selection_buf();
    retro_time_t t;
    printf("opening database\n");
    menu_dbinfo_cache_free();
@@ -262,7 +262,7 @@ static void check_settle(void)
 
 static const char *check_path(size_t i)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    if (!buf || i >= buf->size)
       return "";
    return buf->list[i].path ? buf->list[i].path : "";
@@ -273,7 +273,7 @@ static const char *check_path(size_t i)
 static unsigned check_back_keeps_row(const char *what, size_t at)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
    size_t depth;
    bool kept;
    char want[512];

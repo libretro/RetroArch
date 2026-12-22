@@ -177,7 +177,7 @@ static bool menu_media_controls_open_settings(void *user, bool shaders)
    struct menu_state *menu_st = menu_state_get_ptr();
    void (*hide)(void *) = media->settings_hide;
    void *hide_user = media->settings_user;
-   file_list_t *stack = menu_st->entries.list
+   menu_rows_t *stack = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    if (!stack || !stack->size || !media->settings_show)
       return false;
@@ -260,7 +260,7 @@ bool menu_media_controls_settings_active(const menu_media_controls_t *media)
 void menu_media_controls_settings_iterate(menu_media_controls_t *media)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *stack;
+   menu_rows_t *stack;
    if (!media->settings_open) return;
    stack = menu_st->entries.list ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    if (!stack || stack->size < media->settings_depth)
@@ -780,7 +780,7 @@ bool menu_media_controls_toggle_shaders(menu_media_controls_t *media)
    if (media->settings_open)
    {
       struct menu_state *menu_st = menu_state_get_ptr();
-      file_list_t *stack         = menu_st->entries.list
+      menu_rows_t *stack         = menu_st->entries.list
          ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
       if (!stack || stack->size <= media->settings_depth)
          return false;

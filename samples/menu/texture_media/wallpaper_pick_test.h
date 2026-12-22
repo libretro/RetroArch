@@ -17,7 +17,7 @@
 static int media_wallpaper_row(struct menu_state *menu_st,
       const char *label, const char *path)
 {
-   file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    size_t i;
    if (!list || menu_dirwalk_pending() || MENU_ENTRIES_NEEDS_REFRESH(menu_st))
       return -1;
@@ -65,7 +65,7 @@ static bool media_wallpaper_pick_check(struct menu_state *menu_st,
    static char expected[PATH_MAX_LENGTH];
    settings_t *settings = config_get_ptr();
    const char *name     = path_basename(fixture);
-   file_list_t *list;
+   menu_rows_t *list;
    bool ok              = true;
    int row;
 

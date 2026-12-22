@@ -251,7 +251,7 @@ static bool media_music_browser_art(struct menu_state *menu_st, const char *path
       void (*draw)(struct menu_state*), bool (*ready)(struct menu_state*))
 {
    char *directory = strdup(path);
-   file_list_t *list;
+   menu_rows_t *list;
    unsigned tick;
    size_t row;
    bool selected = false;
@@ -270,10 +270,10 @@ static bool media_music_browser_art(struct menu_state *menu_st, const char *path
       if (menu_dirwalk_pending() || MENU_ENTRIES_NEEDS_REFRESH(menu_st)) continue;
       if (!selected)
       {
-         file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+         menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
          if (stack && stack->size && menu_st->driver_ctx->populate_entries)
          {
-            struct item_file *entry = &stack->list[stack->size - 1];
+            struct menu_row *entry = &stack->list[stack->size - 1];
             menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
             menu_st->driver_ctx->populate_entries(menu_st->userdata,
                   entry->path, entry->label, entry->type);
@@ -582,7 +582,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
          y = (disp_get_ptr()->header_height + 720 - VIDEO_SCALE_H(mui->nav_bar_layout_dims)) / 2;
          /* A hold that starts outside the list cannot activate the selected row. */
          {
-            file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+            menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
             void *saved = rows->list[selected].userdata;
             materialui_node_t row = {0};
             materialui_node_t *replacement;
@@ -646,7 +646,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             menu_st->selection_ptr = selected ? 0 : 1;
             rows->list[selected].userdata = &row;
             materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
-            MUSIC_REQUIRE(file_list_append(rows, "later.wav", "", FILE_TYPE_MUSIC, 0, 0));
+            MUSIC_REQUIRE(menu_rows_append(rows, "later.wav", "", FILE_TYPE_MUSIC, 0, 0));
             materialui_list_insert(mui, rows, "later.wav", "", "",
                   rows->size - 1, FILE_TYPE_MUSIC);
             materialui_pointer_up(mui, edge / 2, row_y, selected,
@@ -665,7 +665,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             materialui_pointer_up(mui, edge / 2, row_y, selected,
                   MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
             rows->list[selected].userdata = saved;
-            file_list_pop(rows, NULL);
+            menu_rows_pop(rows, NULL);
             MUSIC_REQUIRE(menu_st->selection_ptr == selected && mui->touch_feedback_alpha == 0.5f);
             puts("PASS: refreshing another row preserves the press and highlight");
 
@@ -694,7 +694,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                   MUSIC_REQUIRE(mui->touch_feedback_alpha == 0.0f);
                   puts("PASS: pressing empty space does not highlight the first row");
                }
-               MUSIC_REQUIRE(file_list_append(rows, "new.wav", "", FILE_TYPE_MUSIC, 0, 0));
+               MUSIC_REQUIRE(menu_rows_append(rows, "new.wav", "", FILE_TYPE_MUSIC, 0, 0));
                materialui_list_insert(mui, rows, "new.wav", "", "", added, FILE_TYPE_MUSIC);
                replacement = (materialui_node_t*)rows->list[added].userdata;
                MUSIC_REQUIRE(replacement);
@@ -709,14 +709,14 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                      MENU_INPUT_GESTURE_SHORT_PRESS, NULL, &entry, 0);
                MUSIC_REQUIRE(menu_st->selection_ptr == added);
                menu_st->selection_ptr = selected;
-               file_list_pop(rows, NULL);
+               menu_rows_pop(rows, NULL);
                puts("PASS: a file appearing in empty space requires a fresh press");
             }
 
             /* Sorting the appended item into the tap target invalidates it. */
             rows->list[selected].userdata = &row;
             materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
-            MUSIC_REQUIRE(file_list_append(rows, "another.wav", "", FILE_TYPE_MUSIC, 0, 0));
+            MUSIC_REQUIRE(menu_rows_append(rows, "another.wav", "", FILE_TYPE_MUSIC, 0, 0));
             materialui_list_insert(mui, rows, "another.wav", "", "",
                   rows->size - 1, FILE_TYPE_MUSIC);
             replacement = (materialui_node_t*)rows->list[rows->size - 1].userdata;
@@ -728,7 +728,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             materialui_pointer_up(mui, edge / 2, row_y, selected,
                   MENU_INPUT_GESTURE_TAP, NULL, &entry, 0);
             rows->list[selected].userdata = saved;
-            file_list_pop(rows, NULL);
+            menu_rows_pop(rows, NULL);
             MUSIC_REQUIRE(!test_showing(mui) && art_ready(menu_st));
             puts("PASS: an appended row moved under a press cannot inherit it");
 
@@ -750,7 +750,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                      menu_st->selection_ptr = selected ? 0 : 1;
                   rows->list[selected].userdata = &row;
                   materialui_pointer_down(mui, edge / 2, row_y, 0, NULL, NULL, 0);
-                  MUSIC_REQUIRE(file_list_append(rows, "held.wav", "", FILE_TYPE_MUSIC, 0, 0));
+                  MUSIC_REQUIRE(menu_rows_append(rows, "held.wav", "", FILE_TYPE_MUSIC, 0, 0));
                   materialui_list_insert(mui, rows, "held.wav", "", "", added, FILE_TYPE_MUSIC);
                   replacement = (materialui_node_t*)rows->list[added].userdata;
                   MUSIC_REQUIRE(replacement);
@@ -792,7 +792,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                      puts("PASS: fading feedback stays with the original row");
                   }
                   rows->list[selected].userdata = saved;
-                  file_list_pop(rows, NULL);
+                  menu_rows_pop(rows, NULL);
                   mui->first_onscreen_entry = first;
                   mui->last_onscreen_entry = last;
                   menu_st->entries.begin = begin;
@@ -916,7 +916,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
 
          /* This track shares the pane but has no embedded artwork. */
          {
-            file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+            menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
             for (selected = 0; selected < rows->size; selected++)
                if (string_is_equal(rows->list[selected].path, "uncovered.wav")) break;
             MUSIC_REQUIRE(selected < rows->size);
@@ -928,7 +928,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
                && !mui->browser_thumbnail->music_player && !mui->browser_preview_due);
          /* A later file can arrive while the user taps the WAV icon. */
          {
-            file_list_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+            menu_rows_t *rows = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
             menu_input_pointer_t saved_pointer = menu_st->input_state.pointer;
             menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
             menu_st->input_state.pointer.pos = VIDEO_POS_PACK(x, y);
@@ -947,7 +947,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             puts("PASS: refreshing the original preview cancels a tap across selection changes");
 
             materialui_pointer_down(mui, x, y, 0, NULL, NULL, 0);
-            MUSIC_REQUIRE(file_list_append(rows, "z-last.wav", "", FILE_TYPE_MUSIC, 0, 0));
+            MUSIC_REQUIRE(menu_rows_append(rows, "z-last.wav", "", FILE_TYPE_MUSIC, 0, 0));
             materialui_list_insert(mui, rows, "z-last.wav", "", "",
                   rows->size - 1, FILE_TYPE_MUSIC);
             /* Refresh the appended row without changing the preview. */
@@ -957,7 +957,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             materialui_render(mui, VIDEO_SCALE_PACK(1280, 720), false);
             menu_st->input_state.pointer = saved_pointer;
             test_release(mui, x, y);
-            file_list_pop(rows, NULL);
+            menu_rows_pop(rows, NULL);
             MUSIC_REQUIRE(test_showing(mui) && menu_st->selection_ptr == selected);
          }
          for (i = 0; i < 4000; i++)

@@ -25,7 +25,7 @@
 #include "../libretro-common/vfs/vfs_implementation_smb.h"
 #endif
 #include <lists/dir_list.h>
-#include <lists/file_list.h>
+#include "menu_rows.h"
 #include <retro_miscellaneous.h>
 #include <lists/retro_msort.h>
 #include <queues/task_queue.h>
@@ -304,7 +304,7 @@ static void menu_dirwalk_names_free(struct menu_dirwalk_names *names)
 {
    if (names)
    {
-      file_list_strings_release(names->strings);
+      menu_string_store_release(names->strings);
       free(names->rows);
       free(names);
    }
@@ -371,9 +371,9 @@ static bool menu_dirwalk_name_emit(void *ctx, const char *path, int type)
    }
    row = &names->rows[names->size];
    row->type   = type;
-   if (!names->strings && !(names->strings = file_list_strings_new(4096)))
+   if (!names->strings && !(names->strings = menu_string_store_new(4096)))
       return false;
-   if (!(stored = file_list_strings_alloc(names->strings, off + len + 1)))
+   if (!(stored = menu_string_store_alloc(names->strings, off + len + 1)))
       return false;
    if (off)
    {
@@ -876,7 +876,7 @@ static enum menu_dirwalk_status menu_dirwalk_request_internal(
       bool include_dirs, bool include_hidden, bool include_compressed,
       enum menu_dirwalk_sort sort_mode, unsigned tag,
       struct menu_dirwalk_list **out_list, struct menu_dirwalk_names **out_names,
-      struct file_list_strings **strings)
+      struct menu_string_store **strings)
 {
    dir_list_iter_t *iter    = NULL;
    struct menu_dirwalk_list *list = NULL;
@@ -1053,7 +1053,7 @@ enum menu_dirwalk_status menu_dirwalk_request(
 
 enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
       const char *ext, bool include_dirs, bool include_hidden, unsigned tag,
-      struct file_list_strings **strings, struct menu_dirwalk_names *out)
+      struct menu_string_store **strings, struct menu_dirwalk_names *out)
 {
    struct menu_dirwalk_names *names = NULL;
    enum menu_dirwalk_status status;
@@ -1065,7 +1065,7 @@ enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
          tag, NULL, &names, strings);
    if (status == MENU_DIRWALK_DONE)
    {
-      file_list_strings_release(*strings);
+      menu_string_store_release(*strings);
       *strings = names->strings;
       names->prefix = NULL;
       *out = *names;
@@ -1120,7 +1120,7 @@ static int menu_dirwalk_compare_full_paths(const void *x, const void *y)
 
 void menu_dirwalk_read_core_packages(const char *dir, const char *ext, bool hidden,
       void (*packages)(void (*visit)(const char*, void*), void*),
-      struct file_list_strings **strings, struct menu_dirwalk_names *out)
+      struct menu_string_store **strings, struct menu_dirwalk_names *out)
 {
    struct menu_core_package_listing listing;
    out->strings = *strings;
@@ -1136,7 +1136,7 @@ void menu_dirwalk_read_core_packages(const char *dir, const char *ext, bool hidd
 }
 
 bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
-      bool horizontal_playlists, struct file_list_strings **strings,
+      bool horizontal_playlists, struct menu_string_store **strings,
       struct menu_dirwalk_names *out)
 {
    bool ok;

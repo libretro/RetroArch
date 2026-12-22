@@ -538,7 +538,7 @@ static int xmb_test_reset(const char *path, const char *label,
    return 0;
 }
 
-static size_t xmb_test_value(file_list_t *list, unsigned *spacing,
+static size_t xmb_test_value(menu_rows_t *list, unsigned *spacing,
       unsigned type, unsigned index, const char *label, char *value,
       size_t value_length, const char *path, char *newpath, size_t path_length)
 {
@@ -552,10 +552,10 @@ static size_t xmb_test_value(file_list_t *list, unsigned *spacing,
    return strlcpy(value, test_value, value_length);
 }
 
-static void xmb_test_memory(xmb_handle_t *xmb, file_list_t *list)
+static void xmb_test_memory(xmb_handle_t *xmb, menu_rows_t *list)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   struct item_file moved;
+   struct menu_row moved;
 
    xmb_tab_remember_selection(xmb, list, 0);
    moved = list->list[0];
@@ -574,8 +574,8 @@ static void xmb_test_memory(xmb_handle_t *xmb, file_list_t *list)
    CHECK(menu_st->selection_ptr == 1, "system tab identity must survive reordering");
 
    xmb->categories_selection_ptr = 2;
-   file_list_append(&xmb->horizontal_list, "a.lpl", "", 0, 0, 0);
-   file_list_append(&xmb->horizontal_list, "b.lpl", "", 0, 0, 0);
+   menu_rows_append(&xmb->horizontal_list, "a.lpl", "", 0, 0, 0);
+   menu_rows_append(&xmb->horizontal_list, "b.lpl", "", 0, 0, 0);
    xmb_tab_remember_selection(xmb, list, 0);
    moved = xmb->horizontal_list.list[0];
    xmb->horizontal_list.list[0] = xmb->horizontal_list.list[1];
@@ -596,10 +596,10 @@ static void xmb_test_browser_preview(xmb_handle_t *xmb, menu_list_t *lists)
 {
    struct menu_state *menu = menu_state_get_ptr();
    gfx_thumbnail_path_data_t *saved = menu->thumbnail_path_data;
-   file_list_t *old = lists->selection_buf[0];
+   menu_rows_t *old = lists->selection_buf[0];
    size_t selection = menu->selection_ptr;
-   file_list_t list = {0};
-   struct item_file row = {0};
+   menu_rows_t list = {0};
+   struct menu_row row = {0};
    xmb_node_t node = {0};
    menu_file_list_cbs_t cbs = {0};
    menu->thumbnail_path_data = gfx_thumbnail_path_init();
@@ -637,28 +637,28 @@ static void xmb_test_browser_preview(xmb_handle_t *xmb, menu_list_t *lists)
 
 static void xmb_test_horizontal_names(void)
 {
-   file_list_t list = {0};
-   CHECK(file_list_set_strings(&list, 0), "horizontal string store");
-   file_list_append(&list, "Vue: Test", "Test.lvw",
+   menu_rows_t list = {0};
+   CHECK(menu_rows_set_strings(&list, 0), "horizontal string store");
+   menu_rows_append(&list, "Vue: Test", "Test.lvw",
          MENU_EXPLORE_TAB, 0, 0);
    xmb_set_view_name(&list, 0);
    CHECK(list.list[0].alt == list.list[0].path + 5,
          "saved view borrows the title from list storage");
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    memset(&list, 0, sizeof(list));
-   file_list_append(&list, "Vue: Games: Vol. 2", "Games: Vol. 2.lvw",
+   menu_rows_append(&list, "Vue: Games: Vol. 2", "Games: Vol. 2.lvw",
          MENU_EXPLORE_TAB, 0, 0);
-   file_list_append(&list, "Vendor - System.lpl", "",
+   menu_rows_append(&list, "Vendor - System.lpl", "",
          FILE_TYPE_PLAYLIST_COLLECTION, 0, 0);
-   file_list_set_alt_at_offset(&list, 0, "Vue: Games: Vol");
-   file_list_set_alt_at_offset(&list, 1, "System");
-   file_list_sort_on_alt(&list);
+   menu_rows_set_alt_at_offset(&list, 0, "Vue: Games: Vol");
+   menu_rows_set_alt_at_offset(&list, 1, "System");
+   menu_rows_sort_on_alt(&list);
    xmb_set_view_name(&list, 1);
    CHECK(string_is_equal(list.list[1].alt, "Games: Vol. 2"),
          "saved view keeps dots and separators after sorting");
    CHECK(string_is_equal(list.list[0].alt, "System"),
          "saved view caption leaves playlist truncation intact");
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 }
 
 static void xmb_test_borrowed_paths(void)
@@ -689,18 +689,18 @@ static void xmb_test_borrowed_paths(void)
 
 static void xmb_test_snapshot_storage(xmb_handle_t *xmb)
 {
-   file_list_t list;
+   menu_rows_t list;
    xmb_tab_selection_t *saved;
    char *unchanged;
    memset(&list, 0, sizeof(list));
-   file_list_append(&list, "game-a", "title-a", FILE_TYPE_PLAIN, 0, 0);
+   menu_rows_append(&list, "game-a", "title-a", FILE_TYPE_PLAIN, 0, 0);
    xmb_tab_remember_selection(xmb, &list, 0);
    saved = xmb_tab_selection_get(xmb, false);
    CHECK(saved != NULL, "selection snapshot exists");
    if (saved)
    {
       unchanged = saved->path;
-      file_list_set_label_at_offset(&list, 0, "title-b");
+      menu_rows_set_label_at_offset(&list, 0, "title-b");
       CHECK(string_is_equal(saved->label, "title-a"), "snapshot must outlive a replaced list label");
       xmb_tab_remember_selection(xmb, &list, 0);
       CHECK(saved->path == unchanged && string_is_equal(saved->label, "title-b"),
@@ -712,19 +712,19 @@ static void xmb_test_snapshot_storage(xmb_handle_t *xmb)
       xmb_tab_remember_selection(xmb, &list, 0);
       CHECK(saved->label == unchanged && string_is_equal(saved->path, "game-b"),
             "path-only updates must keep the owned label allocation");
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       CHECK(string_is_equal(saved->path, "game-b") && string_is_equal(saved->label, "title-b"),
             "selection snapshot must retain ownership after list destruction");
    }
    else
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
 }
 
-static int xmb_test_parent_sublabel(file_list_t *list,
+static int xmb_test_parent_sublabel(menu_rows_t *list,
       unsigned type, unsigned i, const char *label, const char *path,
       char *s, size_t len);
 
-static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
+static void xmb_test_render(xmb_handle_t *xmb, menu_rows_t *list)
 {
    xmb_node_t node;
    xmb_draw_ctx_t ctx;
@@ -744,7 +744,7 @@ static void xmb_test_render(xmb_handle_t *xmb, file_list_t *list)
    list->list[1].userdata = &node;
    list->list[1].actiondata = &cbs;
    cbs.action_get_value = xmb_test_value;
-   file_list_set_label_at_offset(list, 1, "internal-render-label");
+   menu_rows_set_label_at_offset(list, 1, "internal-render-label");
    expected_label_source = xmb->draw_entry.path;
    expected_value_source = xmb->draw_entry.value;
    ctx.xmb = xmb;
@@ -1049,7 +1049,7 @@ static void xmb_test_controls_setting(const char *path)
    menu_setting_free(settings);
 }
 
-static void xmb_test_actions(xmb_handle_t *xmb, file_list_t *list)
+static void xmb_test_actions(xmb_handle_t *xmb, menu_rows_t *list)
 {
    xmb_action_bar_t bar;
    static menu_entry_t entry;
@@ -1303,7 +1303,7 @@ static void xmb_test_context_icons(xmb_handle_t *xmb)
    xmb->tabs[0] = saved_tab;
 }
 
-static int xmb_test_parent_sublabel(file_list_t *list,
+static int xmb_test_parent_sublabel(menu_rows_t *list,
       unsigned type, unsigned i, const char *label, const char *path,
       char *s, size_t len)
 {
@@ -1324,8 +1324,8 @@ static void xmb_test_context(xmb_handle_t *xmb)
    struct menu_state *menu_st = menu_state_get_ptr();
    const menu_ctx_driver_t *saved_driver = menu_st->driver_ctx;
    menu_ctx_driver_t driver;
-   file_list_t source;
-   file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t source;
+   menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
    video_frame_info_t video;
    xmb_context_layout_t layout;
    math_matrix_4x4 matrix;
@@ -1396,7 +1396,7 @@ static void xmb_test_context(xmb_handle_t *xmb)
       playlist_entry.db_name = i == 99 - 47 ? "Sega - Dreamcast.lpl" : "unmapped.lpl";
       CHECK(playlist_push_unchecked(playlist_get_cached(), &playlist_entry),
             "append context playlist fixture entry");
-      file_list_append(&source, "parent-title", "", FILE_TYPE_RPL_ENTRY, 0, i);
+      menu_rows_append(&source, "parent-title", "", FILE_TYPE_RPL_ENTRY, 0, i);
    }
    source.list[47].actiondata = calloc(1, sizeof(menu_file_list_cbs_t));
    CHECK(source.list[47].actiondata != NULL, "allocate selected sublabel callback");
@@ -1418,7 +1418,7 @@ static void xmb_test_context(xmb_handle_t *xmb)
    CHECK(value_requests == 1, "playlist snapshots skip redundant copies while other rows keep path representation");
    CHECK(xmb->context_count <= 32 && xmb->context_selection < xmb->context_count,
          "parent snapshot is bounded and retains the selected row");
-   file_list_deinitialize(&source);
+   menu_rows_deinitialize(&source);
    playlist_free_cached();
    CHECK(xmb->context_selection > 0
          && string_is_equal(xmb->context_rows[xmb->context_selection - 1].label, long_title),
@@ -1431,8 +1431,8 @@ static void xmb_test_context(xmb_handle_t *xmb)
    CHECK(strstr(xmb->context_rows[xmb->context_selection].sublabel, "Runtime: 05:56:11")
          && strstr(xmb->context_rows[xmb->context_selection].sublabel, "Last Played:"),
          "snapshot owns the full selected sublabel after source destruction");
-   file_list_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, MENU_SETTINGS, 0, 0);
-   file_list_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 47, 0);
+   menu_rows_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, MENU_SETTINGS, 0, 0);
+   menu_rows_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 47, 0);
    xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
    CHECK(xmb->context_active && xmb->x == 0, "options preserve the category cross position");
    expected_caption = xmb->context_rows[xmb->context_selection].label;
@@ -1503,11 +1503,11 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb->alpha_list = 1.0f;
    CHECK(xmb_parse_menu_entry_action(xmb, MENU_ACTION_RIGHT) == MENU_ACTION_NOOP,
          "Right cannot switch categories behind the panel");
-   file_list_append(stack, "", "chooser", 0, 3, 0);
+   menu_rows_append(stack, "", "chooser", 0, 3, 0);
    xmb_context_sync(xmb, "chooser", 3);
    CHECK(!xmb->context_active && xmb->context_rows,
          "nested action screens retain their parent snapshot");
-   file_list_pop(stack, NULL);
+   menu_rows_pop(stack, NULL);
    xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
    strlcpy(xmb->title_name, "chooser", sizeof(xmb->title_name));
    xmb_set_title(xmb);
@@ -1538,13 +1538,13 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb_context_sync(xmb, MENU_ENUM_LABEL_MAIN_MENU_STR, 1);
    CHECK(!xmb->context_active && !xmb->context_rows && !xmb->context_title,
          "dismissing the panel retires all parent snapshot ownership");
-   file_list_pop(stack, NULL);
+   menu_rows_pop(stack, NULL);
    menu_st->selection_ptr = 0;
-   file_list_append(&source, "pending-parent", "", FILE_TYPE_RPL_ENTRY, 0, 0);
+   menu_rows_append(&source, "pending-parent", "", FILE_TYPE_RPL_ENTRY, 0, 0);
    xmb->depth = 1;
    CHECK(xmb_context_capture(xmb, &source, 0), "capture pending context action");
-   file_list_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, MENU_SETTINGS, 0, 0);
-   file_list_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 0, 0);
+   menu_rows_append(stack, "", MENU_ENUM_LABEL_MAIN_MENU_STR, MENU_SETTINGS, 0, 0);
+   menu_rows_append(stack, "", MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 0, 0, 0);
    xmb->allow_horizontal_animation = true;
    config_get_ptr()->bools.menu_horizontal_animation = true;
    xmb_context_sync(xmb, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR, 2);
@@ -1556,14 +1556,14 @@ static void xmb_test_context(xmb_handle_t *xmb)
    xmb_context_clear(xmb);
    gfx_animation_update(2000000, false, 1, video.dims);
    CHECK(xmb->context_progress == 0, "retired context state has no surviving animation writer");
-   file_list_pop(stack, NULL);
-   file_list_pop(stack, NULL);
+   menu_rows_pop(stack, NULL);
+   menu_rows_pop(stack, NULL);
    xmb->allow_horizontal_animation = false;
    CHECK(xmb_context_capture(xmb, &source, 0), "recapture pending action after animation cancellation");
    MENU_ENTRY_INITIALIZE(xmb->render_entry);
    xmb_menu_entry_action(xmb, &xmb->render_entry, 0, MENU_ACTION_NOOP);
    CHECK(!xmb->context_rows, "an action that opens no menu retires its pending snapshot");
-   file_list_deinitialize(&source);
+   menu_rows_deinitialize(&source);
    menu_st->driver_ctx = saved_driver;
    menu_st->selection_ptr = 0;
    xmb->depth = 1;
@@ -1575,8 +1575,8 @@ static void xmb_test_selection_motion(void)
    static xmb_node_t nodes[2];
    xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
    struct menu_state *menu = menu_state_get_ptr();
-   file_list_t *saved = menu->entries.list->selection_buf[0];
-   file_list_t list = {0};
+   menu_rows_t *saved = menu->entries.list->selection_buf[0];
+   menu_rows_t list = {0};
    size_t saved_selection = menu->selection_ptr;
    unsigned saved_mode = config_get_ptr()->uints.menu_xmb_animation_move_up_down;
    unsigned dims = VIDEO_SCALE_PACK(1280,720);
@@ -1588,8 +1588,8 @@ static void xmb_test_selection_motion(void)
    if (!xmb)
       return;
    memset(nodes, 0, sizeof(nodes));
-   file_list_append(&list, "first", "", FILE_TYPE_PLAIN, 0, 0);
-   file_list_append(&list, "second", "", FILE_TYPE_PLAIN, 0, 1);
+   menu_rows_append(&list, "first", "", FILE_TYPE_PLAIN, 0, 0);
+   menu_rows_append(&list, "second", "", FILE_TYPE_PLAIN, 0, 1);
    list.list[0].userdata = &nodes[0];
    list.list[1].userdata = &nodes[1];
    menu->entries.list->selection_buf[0] = &list;
@@ -1664,7 +1664,7 @@ static void xmb_test_selection_motion(void)
       xmb_node_t far_node = {0};
       unsigned i;
       for (i = 2; i <= 256; i++)
-         file_list_append(&list, "row", "", FILE_TYPE_PLAIN, 0, i);
+         menu_rows_append(&list, "row", "", FILE_TYPE_PLAIN, 0, i);
       if (list.size == 257)
       {
          list.list[256].userdata = &far_node;
@@ -1685,7 +1685,7 @@ static void xmb_test_selection_motion(void)
    }
    gfx_animation_kill_by_tag(&tag);
    list.list[0].userdata = list.list[1].userdata = NULL;
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    menu->entries.list->selection_buf[0] = saved;
    menu->selection_ptr = saved_selection;
    config_get_ptr()->uints.menu_xmb_animation_move_up_down = saved_mode;
@@ -1718,7 +1718,7 @@ static void xmb_test_category_motion(void)
       free(xmb);
       return;
    }
-   file_list_append(&xmb->horizontal_list, "fixture.lpl", "", FILE_TYPE_PLAIN, 0, 0);
+   menu_rows_append(&xmb->horizontal_list, "fixture.lpl", "", FILE_TYPE_PLAIN, 0, 0);
    xmb->horizontal_list.list[0].userdata = playlist;
    xmb->horizontal_list.userdata_free = xmb_free_node_cb;
    gfx_animation_update(now, false, 1, dims);
@@ -1930,8 +1930,8 @@ static int xmb_test_context_action(const char *path, const char *label,
 static void xmb_test_context_touch(xmb_handle_t *xmb)
 {
    struct menu_state *menu = menu_state_get_ptr();
-   file_list_t options = {0};
-   file_list_t *saved = menu->entries.list->selection_buf[0];
+   menu_rows_t options = {0};
+   menu_rows_t *saved = menu->entries.list->selection_buf[0];
    xmb_context_layout_t layout;
    menu_entry_t entry;
    size_t selection = menu->selection_ptr;
@@ -1946,7 +1946,7 @@ static void xmb_test_context_touch(xmb_handle_t *xmb)
       if (!cbs)
          break;
       cbs->action_ok = xmb_test_context_action;
-      file_list_append(&options, "fixture-option", "", FILE_TYPE_PLAIN, 0, i);
+      menu_rows_append(&options, "fixture-option", "", FILE_TYPE_PLAIN, 0, i);
       options.list[i].actiondata = cbs;
    }
    menu->entries.list->selection_buf[0] = &options;
@@ -2010,7 +2010,7 @@ static void xmb_test_context_touch(xmb_handle_t *xmb)
          && menu->input_state.select_inhibit,
          "pointer activation cannot change selection while dismissal owns the panel");
    xmb_context_clear(xmb);
-   file_list_deinitialize(&options);
+   menu_rows_deinitialize(&options);
    menu->entries.list->selection_buf[0] = saved;
    menu->selection_ptr = saved_selection;
    menu->input_state.select_inhibit = saved_inhibit;
@@ -2560,7 +2560,7 @@ static void xmb_test_context_artwork(xmb_handle_t *xmb)
 }
 
 static float xmb_test_options_hint_alpha(const xmb_handle_t *xmb,
-      const file_list_t *list, size_t selection, retro_time_t now)
+      const menu_rows_t *list, size_t selection, retro_time_t now)
 {
    struct menu_state *menu = menu_state_get_ptr();
    retro_time_t saved = menu->current_time_us;
@@ -2571,7 +2571,7 @@ static float xmb_test_options_hint_alpha(const xmb_handle_t *xmb,
    return alpha;
 }
 
-static void xmb_test_options_hint(xmb_handle_t *xmb, file_list_t *list)
+static void xmb_test_options_hint(xmb_handle_t *xmb, menu_rows_t *list)
 {
    gfx_display_mesh_vertex_t vertices[7 + 3 * MENU_BUTTON_STROKE_VERTICES];
    xmb_options_hint_mesh_t triangle;
@@ -2754,7 +2754,7 @@ static void xmb_test_context_ticker(xmb_handle_t *xmb)
    xmb_context_clear(xmb);
 }
 
-static int xmb_test_context_caption_label(file_list_t *list,
+static int xmb_test_context_caption_label(menu_rows_t *list,
       unsigned type, unsigned i, const char *label, const char *path,
       char *text, size_t length)
 {
@@ -2770,8 +2770,8 @@ static int xmb_test_context_caption_label(file_list_t *list,
 static void xmb_test_context_captions(xmb_handle_t *xmb)
 {
    video_frame_info_t video = {0};
-   file_list_t list = {0};
-   struct item_file row = {0};
+   menu_rows_t list = {0};
+   struct menu_row row = {0};
    menu_file_list_cbs_t cbs = {0};
    xmb_context_clear(xmb);
    video.dims = VIDEO_SCALE_PACK(1280,720);
@@ -3010,8 +3010,8 @@ static void xmb_test_settings_parent(void)
 {
    static xmb_handle_t handle;
    static menu_file_list_cbs_t cbs[2];
-   static struct item_file rows[2];
-   file_list_t list = {0};
+   static struct menu_row rows[2];
+   menu_rows_t list = {0};
    video_frame_info_t video = {0};
    gfx_display_ctx_driver_t backend = {0};
    gfx_display_t *display = disp_get_ptr();
@@ -3230,8 +3230,8 @@ static void xmb_test_submenu_motion(void)
    struct menu_state *menu = menu_state_get_ptr();
    menu_list_t *saved_list = menu->entries.list;
    size_t saved_selection = menu->selection_ptr, saved_begin = menu->entries.begin;
-   file_list_t stack = {0}, list = {0};
-   file_list_t *stacks[] = {&stack}, *selections[] = {&list};
+   menu_rows_t stack = {0}, list = {0};
+   menu_rows_t *stacks[] = {&stack}, *selections[] = {&list};
    menu_list_t lists = {0};
    retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
    uintptr_t tag;
@@ -3329,8 +3329,8 @@ static void xmb_test_submenu_reversal(void)
    struct menu_state *menu = menu_state_get_ptr();
    menu_list_t *saved_list = menu->entries.list;
    size_t saved_selection = menu->selection_ptr, saved_begin = menu->entries.begin;
-   file_list_t stack = {0}, list = {0};
-   file_list_t *stacks[] = {&stack}, *selections[] = {&list};
+   menu_rows_t stack = {0}, list = {0};
+   menu_rows_t *stacks[] = {&stack}, *selections[] = {&list};
    menu_list_t lists = {0};
    video_frame_info_t video = {0};
    gfx_display_ctx_driver_t backend = {0};
@@ -3432,8 +3432,8 @@ static void xmb_test_root_parent_reversal(void)
    struct menu_state *menu = menu_state_get_ptr();
    menu_list_t *saved_list = menu->entries.list;
    size_t saved_selection = menu->selection_ptr, saved_begin = menu->entries.begin;
-   file_list_t stack = {0}, list = {0};
-   file_list_t *stacks[] = {&stack}, *selections[] = {&list};
+   menu_rows_t stack = {0}, list = {0};
+   menu_rows_t *stacks[] = {&stack}, *selections[] = {&list};
    menu_list_t lists = {0};
    gfx_display_ctx_driver_t backend = {0};
    gfx_display_t *display = disp_get_ptr();
@@ -3518,12 +3518,12 @@ static void xmb_test_root_parent_reversal(void)
 static void xmb_test_context_parent_retirement(void)
 {
    static xmb_handle_t handle;
-   static struct item_file rows[4];
+   static struct menu_row rows[4];
    struct menu_state *menu = menu_state_get_ptr();
    menu_list_t *saved_list = menu->entries.list;
    menu_list_t lists = {0};
-   file_list_t stack = {0};
-   file_list_t *stacks[] = {&stack};
+   menu_rows_t stack = {0};
+   menu_rows_t *stacks[] = {&stack};
    gfx_animation_ctx_entry_t entry = {0};
    retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
    bool saved_animation = config_get_ptr()->bools.menu_horizontal_animation;
@@ -3603,8 +3603,8 @@ static void xmb_test_parent_chain(void)
    struct menu_state *menu = menu_state_get_ptr();
    menu_list_t *saved_list = menu->entries.list;
    size_t saved_selection = menu->selection_ptr, saved_begin = menu->entries.begin;
-   file_list_t stack = {0}, list = {0};
-   file_list_t *stacks[] = {&stack}, *selections[] = {&list};
+   menu_rows_t stack = {0}, list = {0};
+   menu_rows_t *stacks[] = {&stack}, *selections[] = {&list};
    menu_list_t lists = {0};
    video_frame_info_t video = {0};
    gfx_display_ctx_driver_t backend = {0};
@@ -3744,9 +3744,9 @@ static void xmb_test_parent_reflow(void)
 {
    static xmb_handle_t handle;
    static gfx_surface_t surfaces[3];
-   static struct item_file rows[3];
+   static struct menu_row rows[3];
    static menu_file_list_cbs_t cbs;
-   file_list_t list = {0};
+   menu_rows_t list = {0};
    gfx_display_ctx_driver_t backend = {0};
    gfx_display_t *display = disp_get_ptr();
    gfx_display_ctx_driver_t *saved = display->dispctx;
@@ -3808,8 +3808,8 @@ static void xmb_test_parent_invalidation(void)
    struct menu_state *menu = menu_state_get_ptr();
    menu_list_t *saved_list = menu->entries.list;
    size_t saved_selection = menu->selection_ptr;
-   file_list_t stack = {0}, list = {0};
-   file_list_t *stacks[] = {&stack}, *selections[] = {&list};
+   menu_rows_t stack = {0}, list = {0};
+   menu_rows_t *stacks[] = {&stack}, *selections[] = {&list};
    menu_list_t lists = {0};
    gfx_animation_ctx_entry_t animation = {0};
    retro_time_t now = MAX((retro_time_t)1000000, anim_get_ptr()->cur_time);
@@ -4134,8 +4134,8 @@ static int xmb_test_edit(unsigned type, const char *label, bool wrap)
    return 0;
 }
 
-static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
-      file_list_t *stack)
+static void xmb_test_settings_pointer(xmb_handle_t *xmb, menu_rows_t *list,
+      menu_rows_t *stack)
 {
    struct menu_state *menu = menu_state_get_ptr();
    const menu_ctx_driver_t *saved = menu->driver_ctx;
@@ -4145,7 +4145,7 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
 
    menu->driver_ctx = &menu_ctx_xmb;
    menu->selection_ptr = 0;
-   file_list_append(stack, "Settings", MENU_ENUM_LABEL_SETTINGS_TAB_STR, 0, 0, 0);
+   menu_rows_append(stack, "Settings", MENU_ENUM_LABEL_SETTINGS_TAB_STR, 0, 0, 0);
    stack->list[0].actiondata = &frame;
    frame.data.search = &search;
    search.settings_scope = true;
@@ -4217,7 +4217,7 @@ static void xmb_test_settings_pointer(xmb_handle_t *xmb, file_list_t *list,
    list->list[1].actiondata = NULL;
    list->list[0].actiondata = NULL;
    stack->list[0].actiondata = NULL;
-   file_list_deinitialize(stack);
+   menu_rows_deinitialize(stack);
    menu->driver_ctx = saved;
 }
 
@@ -4232,7 +4232,7 @@ static void xmb_test_hint_quad(gfx_display_ctx_draw_t *draw,
    (*runs)++;
 }
 
-static void xmb_test_hint_remaps(xmb_handle_t *xmb, file_list_t *list)
+static void xmb_test_hint_remaps(xmb_handle_t *xmb, menu_rows_t *list)
 {
    static const unsigned faces[] = {
       RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y,
@@ -4515,10 +4515,10 @@ int main(int argc, char **argv)
 {
    static menu_handle_t driver;
    static menu_list_t lists;
-   static file_list_t list;
-   static file_list_t stack;
-   static file_list_t *selection[] = {&list};
-   static file_list_t *stacks[] = {&stack};
+   static menu_rows_t list;
+   static menu_rows_t stack;
+   static menu_rows_t *selection[] = {&list};
+   static menu_rows_t *stacks[] = {&stack};
    xmb_handle_t *xmb = (xmb_handle_t*)calloc(1, sizeof(*xmb));
    struct menu_state *menu_st = menu_state_get_ptr();
 
@@ -4538,8 +4538,8 @@ int main(int argc, char **argv)
    xmb->system_tab_end = 1;
    xmb->tabs[0] = XMB_SYSTEM_TAB_MAIN;
    xmb->tabs[1] = XMB_SYSTEM_TAB_SETTINGS;
-   file_list_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
-   file_list_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
+   menu_rows_append(&list, "selected-title", "", FILE_TYPE_PLAIN, 0, 0);
+   menu_rows_append(&list, "other-title", "", FILE_TYPE_PLAIN, 0, 0);
    xmb_test_description_spacing();
    xmb_test_browser_preview(xmb, &lists);
    xmb_test_settings_parent();
@@ -4619,7 +4619,7 @@ int main(int argc, char **argv)
    xmb_test_parent_invalidation();
    xmb_free(xmb);
    free(xmb);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    menu_st->entries.list = NULL;
    menu_st->driver_data = NULL;
    menu_st->userdata = NULL;

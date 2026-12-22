@@ -24,7 +24,7 @@
 #include <unistd.h>
 
 #include <boolean.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <time/rtime.h>
 #include <file/config_file.h>
 #include <streams/file_stream.h>
@@ -68,7 +68,7 @@ static void press_right(rarch_setting_t *s)
       s->actions->right(s, 0, false);
 }
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -78,7 +78,7 @@ static file_list_t *selection_buf(void)
 /* Index of the dropdown entry whose path is exactly @path. */
 static int find_entry(const char *path)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    if (!buf)
       return -1;

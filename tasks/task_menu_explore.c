@@ -116,9 +116,9 @@ static void cb_task_menu_explore_init(
          size_t _len      = driver_ctx->list_get_size      ? driver_ctx->list_get_size(menu_st->userdata, MENU_LIST_TABS) : 0;
          if (selection > 0 && _len > 0)
          {
-            struct item_file *item        = NULL;
+            struct menu_row *item        = NULL;
             /* Label contains the path and path contains the label */
-            if ((item = (struct item_file*)driver_ctx->list_get_entry(menu_st->userdata, MENU_LIST_HORIZONTAL,
+            if ((item = (struct menu_row*)driver_ctx->list_get_entry(menu_st->userdata, MENU_LIST_HORIZONTAL,
                         (unsigned)(selection - (_len +1)))))
                menu_type = item->type;
          }

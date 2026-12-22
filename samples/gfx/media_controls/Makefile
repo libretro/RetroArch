@@ -13,7 +13,7 @@ LRC := ../../../libretro-common
 # The display and controls pieces of gfx_media.c
 CFLAGS += -DGFX_MEDIA_ONLY -DGFX_MEDIA_WITH_DISPLAY -DGFX_MEDIA_WITH_CONTROLS
 SOURCES := media_controls_test.c ../../../gfx/gfx_media.c ../../../menu/menu_media_controls.c \
- ../../../menu/menu_media_browser.c ../../../libretro-common/lists/file_list.c \
+ ../../../menu/menu_media_browser.c ../../../menu/menu_rows.c \
  ../../../libretro-common/compat/compat_strldup.c ../../../libretro-common/compat/compat_strl.c \
  ../../../libretro-common/compat/compat_strcasestr.c
 SOURCES += $(LRC)/formats/subtitle/rsubtitle_ass.c $(LRC)/gfx/font/rtt.c

@@ -386,7 +386,7 @@ void menu_contentless_cores_free(void)
    contentless_cores_state = NULL;
 }
 
-unsigned menu_displaylist_contentless_cores(file_list_t *list,
+unsigned menu_displaylist_contentless_cores(menu_rows_t *list,
       enum menu_contentless_cores_display_type core_display_type)
 {
    unsigned count                   = 0;
@@ -438,7 +438,7 @@ unsigned menu_displaylist_contentless_cores(file_list_t *list,
                      MENU_SETTING_ACTION_CONTENTLESS_CORE_RUN,
                      0, 0, NULL))
             {
-               file_list_set_alt_at_offset(
+               menu_rows_set_alt_at_offset(
                      list, menu_index, core_info->display_name);
 
                menu_index++;

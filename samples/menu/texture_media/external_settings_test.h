@@ -7,7 +7,7 @@ static bool media_external_settings_check(struct menu_state *menu_st,
 {
    gfx_thumbnail_t *thumbnail = test_thumbnail(viewer);
    menu_media_controls_t *media = &viewer->media;
-   file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
    size_t depth = stack->size;
    size_t selected = menu_st->selection_ptr;
    void *session = thumbnail->anim_sess;

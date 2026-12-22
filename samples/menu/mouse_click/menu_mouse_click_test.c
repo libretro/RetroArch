@@ -36,7 +36,7 @@
 
 #include <boolean.h>
 #include <libretro.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <queues/task_queue.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
@@ -261,7 +261,7 @@ static void frames(unsigned n)
    }
 }
 
-static file_list_t *entries(void)
+static menu_rows_t *entries(void)
 {
    menu_list_t *menu_list = menu_state_get_ptr()->entries.list;
    return menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
@@ -281,7 +281,7 @@ static unsigned pointed_entry(void)
 
 static int entry_index(const char *label)
 {
-   file_list_t *buf = entries();
+   menu_rows_t *buf = entries();
    size_t i;
 
    for (i = 0; buf && i < buf->size; i++)
@@ -336,7 +336,7 @@ static void click(bool right, unsigned held_frames)
 static void lane_pointer_moves(void)
 {
    unsigned had     = failures;
-   file_list_t *buf = entries();
+   menu_rows_t *buf = entries();
    unsigned last    = buf ? (unsigned)buf->size - 1 : 0;
 
    CHECK(buf && buf->size >= 3, "the main menu has fewer than 3 entries");

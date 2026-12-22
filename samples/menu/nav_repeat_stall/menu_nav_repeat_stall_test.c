@@ -26,7 +26,7 @@
 
 #include <boolean.h>
 #include <libretro.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <file/config_file.h>
 #include <time/rtime.h>
 #include <features/features_cpu.h>

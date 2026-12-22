@@ -74,7 +74,7 @@
 #include "../../tasks/task_file_transfer.h"
 #include "../../gfx/gfx_thumbnail_results.h"
 #ifdef HAVE_MENU
-#include <lists/file_list.h>
+#include "../../menu/menu_rows.h"
 #include "../../menu/menu_driver.h"
 #include "../../menu/menu_cbs.h"
 #include "../../menu/menu_displaylist.h"
@@ -217,7 +217,7 @@ struct companion_core
    /* Each menu action list as last built and which of its entries show;
     * the entries' calls go to the one built last. An INFO entry's value
     * is written here and lent out (companion_core_actions_file). */
-   file_list_t *actions[COMPANION_ACTIONS_COUNT];
+   menu_rows_t *actions[COMPANION_ACTIONS_COUNT];
    uint8_t action_idx[COMPANION_ACTIONS_COUNT][32];
    uint8_t action_count[COMPANION_ACTIONS_COUNT];
    uint8_t action_list;
@@ -477,7 +477,7 @@ void companion_core_free(companion_core_t *core)
    {
       unsigned l;
       for (l = 0; l < COMPANION_ACTIONS_COUNT; l++)
-         file_list_free(core->actions[l]);
+         menu_rows_free(core->actions[l]);
    }
 #endif
    free(core);
@@ -1080,15 +1080,15 @@ size_t companion_core_actions_build(companion_core_t *core,
 {
 #ifdef HAVE_MENU
    size_t i;
-   file_list_t *list;
+   menu_rows_t *list;
    uint8_t *count, *idx;
    settings_t *settings = config_get_ptr();
    if (!core || (unsigned)which >= COMPANION_ACTIONS_COUNT)
       return 0;
    if (core->actions[which])
-      file_list_deinitialize(core->actions[which]);
-   else if (!(core->actions[which] = (file_list_t*)calloc(1,
-               sizeof(file_list_t))))
+      menu_rows_deinitialize(core->actions[which]);
+   else if (!(core->actions[which] = (menu_rows_t*)calloc(1,
+               sizeof(menu_rows_t))))
       return 0;
    list              = core->actions[which];
    count             = &core->action_count[which];
@@ -1166,7 +1166,7 @@ size_t companion_core_actions_file(companion_core_t *core,
 static const menu_file_list_cbs_t *companion_core_action_cbs(
       companion_core_t *core, size_t i, size_t *idx)
 {
-   const file_list_t *list = core ? core->actions[core->action_list] : NULL;
+   const menu_rows_t *list = core ? core->actions[core->action_list] : NULL;
    if (!list || i >= core->action_count[core->action_list])
       return NULL;
    *idx = core->action_idx[core->action_list][i];
@@ -1206,7 +1206,7 @@ const char *companion_core_action(companion_core_t *core, size_t i,
    size_t idx;
    enum companion_action_kind k;
    const menu_file_list_cbs_t *cbs = companion_core_action_cbs(core, i, &idx);
-   const struct item_file *item;
+   const struct menu_row *item;
    if (s && len)
       *s = '\0';
    if (!cbs)
@@ -1286,7 +1286,7 @@ bool companion_core_action_run(companion_core_t *core, size_t i,
 {
 #ifdef HAVE_MENU
    size_t idx;
-   const struct item_file *item;
+   const struct menu_row *item;
    rarch_setting_t *setting;
    const menu_file_list_cbs_t *cbs = companion_core_action_cbs(core, i, &idx);
    if (!cbs)

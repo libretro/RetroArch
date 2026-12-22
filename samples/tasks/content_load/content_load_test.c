@@ -298,7 +298,7 @@ static void open_menu(void)
 static unsigned playlists_tab_size(const char *dir_playlist)
 {
    menu_displaylist_info_t info;
-   file_list_t list = {0};
+   menu_rows_t list = {0};
    unsigned size;
    menu_displaylist_info_init(&info);
    info.list         = &list;
@@ -311,7 +311,7 @@ static unsigned playlists_tab_size(const char *dir_playlist)
          &info, config_get_ptr());
    size = (unsigned)list.size;
    menu_displaylist_info_free(&info);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    return size;
 }
 #endif
@@ -2488,8 +2488,8 @@ static void lane_session_setup_staging(void)
    char *saved_dir = NULL;
    const char *packed[CORE_SESSION_MAX];
    menu_displaylist_info_t info;
-   file_list_t list = {0};
-   file_list_t core_list = {0};
+   menu_rows_t list = {0};
+   menu_rows_t core_list = {0};
    content_ctx_info_t ci = {0};
    FILE *file;
    unsigned had = failures;
@@ -2786,8 +2786,8 @@ static void lane_session_setup_staging(void)
    /* 8. Duplicate core_file_id exact-path metadata resolution. */
    session_setup_dup_id(core_path);
 
-   file_list_deinitialize(&list);
-   file_list_deinitialize(&core_list);
+   menu_rows_deinitialize(&list);
+   menu_rows_deinitialize(&core_list);
    if (saved_dir)
    {
       strlcpy(settings->paths.directory_menu_content, saved_dir,
@@ -2803,7 +2803,7 @@ static void lane_session_setup_staging(void)
       fprintf(stderr, "[pass] session-setup-staging lane\n");
 }
 
-static file_list_t *session_menu_selection_buf(void)
+static menu_rows_t *session_menu_selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -2821,7 +2821,7 @@ static void session_menu_press(size_t i, enum menu_action action, bool wait_idle
 
 static void session_menu_press_path(size_t row, const char *path)
 {
-   struct item_file *item = &session_menu_selection_buf()->list[row];
+   struct menu_row *item = &session_menu_selection_buf()->list[row];
    char *replacement = strdup(path);
    CHECK(replacement, "session picker limit: could not replace fixture row path");
    if (!replacement)
@@ -2908,8 +2908,8 @@ static size_t session_menu_open(enum menu_displaylist_ctl_state type,
 {
    menu_displaylist_info_t info;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = session_menu_selection_buf();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = session_menu_selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
 
    if (!buf || !menu_stack)
       return 0;
@@ -2933,7 +2933,7 @@ static size_t session_menu_open(enum menu_displaylist_ctl_state type,
 static size_t session_menu_find_enum(enum msg_hash_enums enum_idx,
       unsigned want_type)
 {
-   file_list_t *buf = session_menu_selection_buf();
+   menu_rows_t *buf = session_menu_selection_buf();
    size_t i;
    if (!buf)
       return (size_t)-1;
@@ -2950,7 +2950,7 @@ static size_t session_menu_find_enum(enum msg_hash_enums enum_idx,
 
 static size_t session_menu_find_path(const char *needle, unsigned want_type)
 {
-   file_list_t *buf = session_menu_selection_buf();
+   menu_rows_t *buf = session_menu_selection_buf();
    size_t i;
    if (!buf)
       return (size_t)-1;
@@ -2968,7 +2968,7 @@ static void session_menu_read_row(size_t i,
       char *value_out, size_t value_len,
       char *sublabel_out, size_t sublabel_len)
 {
-   file_list_t *buf = session_menu_selection_buf();
+   menu_rows_t *buf = session_menu_selection_buf();
    menu_entry_t *entry;
    if (!buf || i >= buf->size)
    {
@@ -2996,7 +2996,7 @@ static void session_menu_read_row(size_t i,
 
 static void session_menu_press(size_t i, enum menu_action action, bool wait_idle)
 {
-   file_list_t *buf           = session_menu_selection_buf();
+   menu_rows_t *buf           = session_menu_selection_buf();
    menu_entry_t *entry;
    struct menu_state *menu_st = menu_state_get_ptr();
    if (!buf || i >= buf->size)
@@ -3121,7 +3121,7 @@ static void session_menu_check_archive_entry_limit(size_t row)
    CHECK(top && path, "session archive entry limit: missing fixture");
    if (top && path)
    {
-      struct item_file *item = &session_menu_selection_buf()->list[row];
+      struct menu_row *item = &session_menu_selection_buf()->list[row];
       char *saved = item->path;
       memset(path, 'a', PATH_MAX_LENGTH);
       path[0] = '/';
@@ -3245,7 +3245,7 @@ static void session_menu_media_probe(settings_t *settings, bool saved_media_play
             "session menu: ignored.png missing when filter_ext is false");
       if (r_img != (size_t)-1)
       {
-         file_list_t *buf = session_menu_selection_buf();
+         menu_rows_t *buf = session_menu_selection_buf();
          menu_file_list_cbs_t *cbs = buf
             ? (menu_file_list_cbs_t*)buf->list[r_img].actiondata : NULL;
          CHECK(buf && buf->list[r_img].type == FILE_TYPE_PLAIN,
@@ -3291,7 +3291,7 @@ static void session_menu_media_probe(settings_t *settings, bool saved_media_play
                (unsigned long)r_art, (unsigned long)r_bgm);
          if (r_art != (size_t)-1 && r_bgm != (size_t)-1)
          {
-            file_list_t *buf = session_menu_selection_buf();
+            menu_rows_t *buf = session_menu_selection_buf();
             menu_file_list_cbs_t *art_cbs = buf
                ? (menu_file_list_cbs_t*)buf->list[r_art].actiondata : NULL;
             menu_file_list_cbs_t *bgm_cbs = buf
@@ -3924,7 +3924,7 @@ static void lane_session_menu_flow(void)
          CHECK(r_rom1 != (size_t)-1, "session menu: rom1.bin not listed in archive");
          if (r_rom1 != (size_t)-1)
          {
-            file_list_t *buf = session_menu_selection_buf();
+            menu_rows_t *buf = session_menu_selection_buf();
             menu_file_list_cbs_t *cbs = buf
                ? (menu_file_list_cbs_t*)buf->list[r_rom1].actiondata : NULL;
             CHECK(cbs && cbs->action_ok && cbs->action_ok != detect_ok,
@@ -5141,7 +5141,7 @@ static bool menu_list_has_label(const char *label)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
-   file_list_t *buf           = menu_list
+   menu_rows_t *buf           = menu_list
       ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t i;
    if (!buf)
@@ -5510,7 +5510,7 @@ static unsigned accept_settle(unsigned cap)
    return n;
 }
 
-static file_list_t *accept_selection_buf(void)
+static menu_rows_t *accept_selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -5523,8 +5523,8 @@ static size_t accept_open_screen(enum menu_displaylist_ctl_state type,
 {
    menu_displaylist_info_t info;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = accept_selection_buf();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = accept_selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
 
    if (!buf || !menu_stack)
       return 0;
@@ -5548,7 +5548,7 @@ static size_t accept_open_screen(enum menu_displaylist_ctl_state type,
 static bool accept_press_ok(const char *needle)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = accept_selection_buf();
+   menu_rows_t *buf           = accept_selection_buf();
    size_t i;
    if (!buf)
       return false;
@@ -7681,7 +7681,7 @@ static void lane_close_unlabelled_stack(void)
    unsigned had                = failures;
    struct menu_state *menu_st  = menu_state_get_ptr();
    runloop_state_t *runloop_st = runloop_state_get_ptr();
-   file_list_t *stack;
+   menu_rows_t *stack;
 
    open_menu();
    stack = MENU_LIST_GET(menu_st->entries.list, 0);
@@ -7689,7 +7689,7 @@ static void lane_close_unlabelled_stack(void)
    if (!stack || !stack->size)
       return;
    /* The label may be lent from a read-only table: relabel, not free. */
-   file_list_set_label_at_offset(stack, stack->size - 1, "");
+   menu_rows_set_label_at_offset(stack, stack->size - 1, "");
    path_set(RARCH_PATH_CORE_LAST, core_path);
 
    menu_st->flags |= MENU_ST_FLAG_PENDING_CLOSE_CONTENT;

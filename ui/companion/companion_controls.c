@@ -18,7 +18,7 @@
 #include <string.h>
 
 #include <compat/strl.h>
-#include <lists/file_list.h>
+#include "../../menu/menu_rows.h"
 
 #include "companion_controls.h"
 #include "../../configuration.h"
@@ -529,7 +529,7 @@ static size_t controls_settings_of(enum menu_displaylist_ctl_state state,
       rarch_setting_t **out, size_t max)
 {
    size_t i, n = 0;
-   file_list_t list;
+   menu_rows_t list;
 
    memset(&list, 0, sizeof(list));
    menu_displaylist_build_list(&list, config_get_ptr(), state, true);
@@ -545,7 +545,7 @@ static size_t controls_settings_of(enum menu_displaylist_ctl_state state,
             && companion_msetting_kind(setting) != COMPANION_MSETTING_NONE)
          out[n++] = setting;
    }
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    return n;
 }
 #endif

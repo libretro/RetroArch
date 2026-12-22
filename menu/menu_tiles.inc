@@ -383,7 +383,7 @@ static void menu_tiles_clear_clipboard(void);
  * visit. A matching row alone cannot identify a file after a refresh. */
 static struct retro_vfs_file_identity tiles_poster_ids[MENU_TILES_MAX];
 
-static bool menu_tiles_same_poster(unsigned slot, const file_list_t *list,
+static bool menu_tiles_same_poster(unsigned slot, const menu_rows_t *list,
       const char *path, bool returning)
 {
    const menu_tile_t *tile = &tiles.items[slot];
@@ -409,7 +409,7 @@ static bool menu_tiles_same_poster(unsigned slot, const file_list_t *list,
    return true;
 }
 
-static void menu_tiles_release_page(const file_list_t *list, const char *path)
+static void menu_tiles_release_page(const menu_rows_t *list, const char *path)
 {
    unsigned i;
    bool kept = false;
@@ -471,10 +471,10 @@ bool menu_browser_archive_label(const char *label)
        || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE_STR);
 }
 
-static bool menu_tiles_context(file_list_t **out, const char **path)
+static bool menu_tiles_context(menu_rows_t **out, const char **path)
 {
    struct menu_state *st = menu_state_get_ptr();
-   file_list_t *stack, *list;
+   menu_rows_t *stack, *list;
    const char *label;
    if (!st->entries.list || menu_input_dialog_get_display_kb())
       return false;
@@ -494,7 +494,7 @@ static bool menu_tiles_context(file_list_t **out, const char **path)
 
 bool menu_tiles_in_browser(void)
 {
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    return menu_tiles_context(&list, &path);
 }
@@ -743,7 +743,7 @@ bool menu_tiles_take_preview(gfx_thumbnail_t *dest, const char *path)
 
 static bool menu_tiles_scroll_rows(int rows)
 {
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    size_t first, end, selected;
    if (tiles.sort.open)
@@ -980,7 +980,7 @@ static void menu_tiles_drag_thumb(int y, bool down)
  * the grid owns the viewport. Never accept a tile from a previous folder. */
 bool menu_tiles_activation_visible(size_t index, bool list_visible)
 {
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    if (!tiles.grid)
       return list_visible;
@@ -1140,7 +1140,7 @@ void menu_tiles_pinch(uint32_t first, uint32_t second, unsigned dims)
 
 /* Sorting a large folder temporarily replaces its entries with a preview.
  * Keep the existing grid's header controls until the final rows arrive. */
-static bool menu_tiles_can_sort(const file_list_t *list, const char *path)
+static bool menu_tiles_can_sort(const menu_rows_t *list, const char *path)
 {
    return list->browser_sortable || (tiles.grid && tiles.sort.available &&
          tiles_path == (uintptr_t)path && (menu_dirwalk_pending() ||
@@ -1149,19 +1149,19 @@ static bool menu_tiles_can_sort(const file_list_t *list, const char *path)
 
 /* The item menu shares the sort panel's modal input and drawing.
  * Keep the original press identity until the menu is dismissed. */
-static bool menu_tiles_press_valid(file_list_t *list, const char *path, size_t index)
+static bool menu_tiles_press_valid(menu_rows_t *list, const char *path, size_t index)
 {
    return tiles.grid && tiles_path == (uintptr_t)path && index < list->size &&
          list->list[index].type == tiles_press_type &&
          string_is_equal(list->list[index].path, tiles_press_name);
 }
 
-static bool menu_tiles_item_valid(file_list_t *list, const char *path)
+static bool menu_tiles_item_valid(menu_rows_t *list, const char *path)
 {
    return menu_tiles_press_valid(list, path, menu_state_get_ptr()->selection_ptr);
 }
 
-static bool menu_tiles_record_item(const file_list_t *list, const char *path, size_t index)
+static bool menu_tiles_record_item(const menu_rows_t *list, const char *path, size_t index)
 {
    if ((uintptr_t)path != tiles_path || index >= list->size ||
          !list->list[index].path ||
@@ -1197,7 +1197,7 @@ static bool menu_tiles_read_selection(const char *text, size_t length, void *use
 
 /* Replace the marks only after the complete filtered listing has been
  * captured. A directory walk preview may still be missing rows. */
-static void menu_tiles_bulk_select(file_list_t *list, const char *path,
+static void menu_tiles_bulk_select(menu_rows_t *list, const char *path,
       enum msg_hash_enums action)
 {
    bool invert = action == MSG_TILES_INVERT_SELECTION;
@@ -1406,7 +1406,7 @@ static bool tiles_drop_parent;
 
 /* The drop panel is bound to both rows. A refreshed listing can
  * replace either row without changing its size or stack path. */
-static bool menu_tiles_panel_valid(file_list_t *list, const char *path)
+static bool menu_tiles_panel_valid(menu_rows_t *list, const char *path)
 {
    if (tiles.sort.item[0] != MSG_TILES_COPY_TO)
       return menu_tiles_item_valid(list, path);
@@ -1420,7 +1420,7 @@ static bool menu_tiles_panel_valid(file_list_t *list, const char *path)
             path_basename_nocompression(tiles_drop_dir));
 }
 
-static void menu_tiles_drop(file_list_t *list, const char *path, int hit)
+static void menu_tiles_drop(menu_rows_t *list, const char *path, int hit)
 {
    menu_tile_sort_t *panel = &tiles.sort;
    const char *folder;
@@ -1471,7 +1471,7 @@ bool menu_tiles_select_ready(void)
  * hold even if a refresh replaced the tile while Select was down. */
 bool menu_tiles_hold_select(bool down)
 {
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    bool ready = !down && menu_tiles_select_ready();
    tiles_select_start = 0;
@@ -1558,7 +1558,7 @@ static bool menu_tiles_paste_path(void)
 {
    struct menu_state *st = menu_state_get_ptr();
    uintptr_t origin = tiles_path;
-   file_list_t *list, *stack;
+   menu_rows_t *list, *stack;
    const char *path, *label;
    char *name = NULL;
    char *target = frontend_clipboard_get_file();
@@ -1608,7 +1608,7 @@ fail:
 static int menu_tiles_item_action(enum menu_action action)
 {
    menu_tile_sort_t *panel = &tiles.sort;
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    menu_entry_t entry;
    size_t index = menu_state_get_ptr()->selection_ptr;
@@ -1667,7 +1667,7 @@ static int menu_tiles_item_action(enum menu_action action)
 bool menu_tiles_sort_action(enum menu_action action)
 {
    menu_tile_sort_t *sort = &tiles.sort;
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    settings_t *settings;
    struct menu_state *st;
@@ -1743,7 +1743,7 @@ bool menu_tiles_sort_action(enum menu_action action)
    tiles_column_offset = 0;
    if (st->selection_ptr < list->size)
    {
-      const struct item_file *item = &list->list[st->selection_ptr];
+      const struct menu_row *item = &list->list[st->selection_ptr];
       if (item->path && item->type != FILE_TYPE_PARENT_DIRECTORY)
       {
          tiles_sort_name = strdup(item->path);
@@ -1758,7 +1758,7 @@ static int menu_tiles_header_action(struct menu_state *st, const char *path, int
 bool menu_tiles_action(enum menu_action action)
 {
    struct menu_state *st = menu_state_get_ptr();
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    size_t i = st->selection_ptr, step = tiles.columns;
    if (!tiles.available || action == MENU_ACTION_NOOP
@@ -1936,7 +1936,7 @@ bool menu_tiles_action(enum menu_action action)
 
 static int menu_tiles_jump(struct menu_state *st, const char *path, int index)
 {
-   file_list_t *stack = MENU_LIST_GET(st->entries.list,0);
+   menu_rows_t *stack = MENU_LIST_GET(st->entries.list,0);
    const char *label = stack->list[stack->size-1].label;
    size_t i, end = tile_bar.part[index].end;
    char target[PATH_MAX_LENGTH];
@@ -1954,7 +1954,7 @@ static int menu_tiles_jump(struct menu_state *st, const char *path, int index)
     * levels silently and refresh only the final destination. */
    for (i = stack->size-1; i > 1; i--)
    {
-      const struct item_file *item = &stack->list[i-1];
+      const struct menu_row *item = &stack->list[i-1];
       size_t len;
       if (!item->path || !string_is_equal(item->label,label))
          break;
@@ -2087,7 +2087,7 @@ static bool menu_tiles_handle_pointer(int x, int y, unsigned dims, bool down,
    struct menu_state *st = menu_state_get_ptr();
    int hit, pressed = tiles_press;
    bool caught = false;
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    menu_entry_t entry;
    if (!tiles.available || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
@@ -2362,7 +2362,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
       gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary)
 {
    struct menu_state *st = menu_state_get_ptr();
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    unsigned w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
    unsigned i, header, unit, capacity, requests = 0;
@@ -2567,7 +2567,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    /* List can enter or leave a folder while the grid is suspended. */
    if (tiles_path != (uintptr_t)path && !restore)
    {
-      file_list_t *stack = MENU_LIST_GET(st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(st->entries.list, 0);
       size_t depth = stack->size - 1;
       struct menu_tile_position *pos = &tiles_history[depth % MENU_TILES_HISTORY];
       if (previous_path && depth && (uintptr_t)stack->list[depth-1].path == previous_path)
@@ -2593,7 +2593,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    tiles.header = header;
    tiles.grid = grid;
    {
-      file_list_t *stack = MENU_LIST_GET(st->entries.list,0);
+      menu_rows_t *stack = MENU_LIST_GET(st->entries.list,0);
       tiles.marked_count = tiles_marks.count;
       menu_tiles_path_layout(path, tiles.sort.available && !tiles.marked_count && !search_depth &&
             (grid || string_is_equal(st->driver_ctx->ident,"glui")) &&
@@ -2883,7 +2883,7 @@ bool menu_tiles_update(struct menu_media_controls *media, unsigned dims, bool fu
    }
    if (changed)
    {
-      file_list_t *stack = MENU_LIST_GET(st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(st->entries.list, 0);
       tiles_in_archive = menu_browser_archive_label(stack->list[stack->size-1].label);
       tiles_column_offset = 0;
       if (search_depth)

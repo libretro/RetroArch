@@ -42,7 +42,7 @@
 #include <unistd.h>
 
 #include <lists/dir_list.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <lists/path_list.h>
 #include <queues/task_queue.h>
 #include <features/features_cpu.h>
@@ -680,7 +680,7 @@ finish:
  * Clear and refill the same list to exercise the ownership hand-off. */
 static bool check_core_rows(const char *dir)
 {
-   file_list_t list = {0};
+   menu_rows_t list = {0};
    struct path_list *ref = reference_list(dir, "bin", true, false,
          false, MENU_DIRWALK_SORT_DIR_FIRST);
    unsigned pass;
@@ -723,14 +723,14 @@ static bool check_core_rows(const char *dir)
          struct menu_dirwalk_name *row = &cores.rows[i];
          ok = row->type == ref->entries[i].type
                && !strcmp(row->name, path_basename_nocompression(ref->entries[i].name))
-               && file_list_strings_has(list.strings, row->name)
-               && file_list_append_owned(&list, row->name, "", 0, 0, i)
+               && menu_string_store_has(list.strings, row->name)
+               && menu_rows_append_owned(&list, row->name, "", 0, 0, i)
                && list.list[i].path == row->name;
       }
       free(cores.rows);
       if (!ok)
          goto done;
-      file_list_clear(&list);
+      menu_rows_clear(&list);
       ok = false;
    }
    /* Compare full action paths against the original directory walk,
@@ -772,27 +772,27 @@ static bool check_core_rows(const char *dir)
          if (!ok)
             break;
          if (tags[pass] == MENU_DIRWALK_TAG_PLAYLIST_MANAGER)
-            ok = file_list_append_owned(&list, full, "", 0, 0, i)
+            ok = menu_rows_append_owned(&list, full, "", 0, 0, i)
                   && list.list[i].path == full;
          else
          {
-            char *stem = dot ? file_list_strings_dup_len(list.strings,
+            char *stem = dot ? menu_string_store_dup_len(list.strings,
                   name, (size_t)(dot - name)) : NULL;
             ok = stem && !strcmp(dot, ".bin") && strlen(stem) == (size_t)(dot - name)
                   && !strncmp(stem, name, strlen(stem))
-                  && file_list_append_owned(&list, stem, label, 0, 0, i)
+                  && menu_rows_append_owned(&list, stem, label, 0, 0, i)
                   && list.list[i].path == stem && list.list[i].label == label;
          }
       }
       free(files.rows);
       if (!ok)
          goto done;
-      file_list_clear(&list);
+      menu_rows_clear(&list);
       if (pass < 2)
          ok = false;
    }
 done:
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
    path_list_free(ref);
    return ok;
 }
@@ -809,7 +809,7 @@ static void visit_test_packages(void (*visit)(const char*, void*), void *ctx)
 static bool check_core_packages(const char *dir)
 {
    struct menu_dirwalk_names names = {0};
-   file_list_t menu = {0};
+   menu_rows_t menu = {0};
    struct path_list *ref = dir_paths_new(dir, "bin", true, false, false, false);
    char path[512], package[512];
    size_t i;
@@ -835,14 +835,14 @@ static bool check_core_packages(const char *dir)
       if (names.rows[i].type != ref->entries[i].type
             || strcmp(menu_dirwalk_full_path(&names.rows[i]), full)
             || strcmp(names.rows[i].name, path_basename_nocompression(full))
-            || !file_list_append_owned(&menu, names.rows[i].name, "", 0, 0, i)
+            || !menu_rows_append_owned(&menu, names.rows[i].name, "", 0, 0, i)
             || menu.list[i].path != names.rows[i].name)
          goto done;
    }
    ok = true;
 done:
    free(names.rows);
-   file_list_deinitialize(&menu);
+   menu_rows_deinitialize(&menu);
    path_list_free(ref);
    return ok;
 }
@@ -852,7 +852,7 @@ static bool check_playlist_rows(const char *root)
 {
    char dir[512], request[512], path[768];
    struct menu_dirwalk_names tabs = {0}, menu = {0};
-   file_list_t horizontal = {0}, regular = {0};
+   menu_rows_t horizontal = {0}, regular = {0};
    struct path_list *ref;
    unsigned fired = refresh_fired;
    size_t i, n = 0;
@@ -891,8 +891,8 @@ static bool check_playlist_rows(const char *root)
       if (n >= menu.size || n >= tabs.size
             || strcmp(menu.rows[n].name, file) || strcmp(tabs.rows[n].name, file)
             || !menu_dirwalk_full_path(&menu.rows[n]) || strcmp(menu_dirwalk_full_path(&menu.rows[n]), full)
-            || !file_list_strings_has(regular.strings, menu.rows[n].name)
-            || !file_list_strings_has(horizontal.strings, tabs.rows[n].name))
+            || !menu_string_store_has(regular.strings, menu.rows[n].name)
+            || !menu_string_store_has(horizontal.strings, tabs.rows[n].name))
          goto done;
       if (view)
       {
@@ -917,7 +917,7 @@ static bool check_playlist_rows(const char *root)
       char *name = tabs.rows[i].name;
       if (!full || strcmp(full, ref->entries[i].name)
             || tabs.rows[i].type != ref->entries[i].type
-            || !file_list_append_owned(&horizontal, name, full, 0, 0, 0)
+            || !menu_rows_append_owned(&horizontal, name, full, 0, 0, 0)
             || horizontal.list[i].path != name || horizontal.list[i].label != full)
          goto done;
    }
@@ -925,8 +925,8 @@ static bool check_playlist_rows(const char *root)
 done:
    free(menu.rows);
    free(tabs.rows);
-   file_list_deinitialize(&regular);
-   file_list_deinitialize(&horizontal);
+   menu_rows_deinitialize(&regular);
+   menu_rows_deinitialize(&horizontal);
    path_list_free(ref);
    return ok;
 }
@@ -999,14 +999,14 @@ int main(int argc, char *argv[])
     * claim. */
    clock_frozen = true;
    {
-      file_list_t list = {0};
+      menu_rows_t list = {0};
       struct menu_dirwalk_names cores = {0};
       /* No matching files, just the directories, below the sort limit. */
       bool ok = menu_dirwalk_request_names(small_dir, "zzz", true, false,
             MENU_DIRWALK_TAG_CORES, &list.strings, &cores) == MENU_DIRWALK_DONE
             && cores.size == SMALL_DIRS && !menu_dirwalk_pending();
       free(cores.rows);
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
       if (!ok)
       {
          fprintf(stderr, "FAIL inline core rows\n");

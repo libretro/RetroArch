@@ -31,7 +31,7 @@
 
 #include <array/rbuf.h>
 #include <string/stdstring.h>
-#include <lists/file_list.h>
+#include "../menu_rows.h"
 #include <compat/intrinsics.h>
 #include <compat/strl.h>
 #include <file/file_path.h>
@@ -2668,14 +2668,14 @@ static void pix16_checkerboard(pix16_t *pix)
  * Menu state helpers
  * ------------------------------------------------------------------ */
 
-static file_list_t *pix16_menu_stack(void)
+static menu_rows_t *pix16_menu_stack(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
    return menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
 }
 
-static file_list_t *pix16_selection_buf(void)
+static menu_rows_t *pix16_selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -2684,14 +2684,14 @@ static file_list_t *pix16_selection_buf(void)
 
 static size_t pix16_stack_depth(void)
 {
-   file_list_t *stack = pix16_menu_stack();
+   menu_rows_t *stack = pix16_menu_stack();
    return stack ? stack->size : 0;
 }
 
 /* Which tab the bottom of the menu stack belongs to */
 static int pix16_root_tab(void)
 {
-   file_list_t *stack = pix16_menu_stack();
+   menu_rows_t *stack = pix16_menu_stack();
    const char *label;
 
    if (!stack || stack->size < 1)
@@ -2721,8 +2721,8 @@ static bool pix16_content_running(void)
  * then push the new top-level list in place. */
 static int pix16_switch_tab(int target)
 {
-   file_list_t *stack         = pix16_menu_stack();
-   file_list_t *selection_buf = pix16_selection_buf();
+   menu_rows_t *stack         = pix16_menu_stack();
+   menu_rows_t *selection_buf = pix16_selection_buf();
    size_t size;
 
    if (!stack || !selection_buf)
@@ -2741,7 +2741,7 @@ static int pix16_switch_tab(int target)
    if (size < 1)
       return -1;
 
-   file_list_free_label(stack, size - 1);
+   menu_rows_free_label(stack, size - 1);
 
    switch (target)
    {
@@ -2804,7 +2804,7 @@ static bool pix16_same_system(const char *file, const char *db)
 static bool pix16_select_first_system(pix16_t *pix)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *list          = pix16_selection_buf();
+   menu_rows_t *list          = pix16_selection_buf();
    size_t i;
 
    if (!list)
@@ -2989,7 +2989,7 @@ static const char *pix16_entry_label(const menu_entry_t *entry)
  * The view lasts until the next use of pix->entry. */
 static const char *pix16_display_label(pix16_t *pix, size_t idx)
 {
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *list = pix16_selection_buf();
    MENU_ENTRY_INITIALIZE(pix->entry);
    pix->entry.flags = MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
    menu_entry_get(&pix->entry, 0, idx, list, true);
@@ -2998,7 +2998,7 @@ static const char *pix16_display_label(pix16_t *pix, size_t idx)
 
 /* Resolve the selected title once with its description. Both views
  * stay live until the next use of pix->entry. */
-static const char *pix16_help_label(pix16_t *pix, file_list_t *list, size_t i)
+static const char *pix16_help_label(pix16_t *pix, menu_rows_t *list, size_t i)
 {
    const char *path;
    MENU_ENTRY_INITIALIZE(pix->entry);
@@ -3022,10 +3022,10 @@ static const char *pix16_help_label(pix16_t *pix, file_list_t *list, size_t i)
 }
 
 /* Both views are consumed before the next row reuses pix->entry. */
-static const char *pix16_list_row(pix16_t *pix, file_list_t *list,
+static const char *pix16_list_row(pix16_t *pix, menu_rows_t *list,
       size_t i, bool split, const char **value)
 {
-   const struct item_file *item = &list->list[i];
+   const struct menu_row *item = &list->list[i];
    const char *path, *badge = NULL;
    MENU_ENTRY_INITIALIZE(pix->entry);
    pix->entry.flags = MENU_ENTRY_FLAG_PATH_ENABLED
@@ -3666,7 +3666,7 @@ static void pix16_draw_browser_status(pix16_t *pix, enum msg_hash_enums message,
          y + (h - PIX16_GLYPH_H) / 2, msg, color, cols);
 }
 
-static void pix16_group_mark(pix16_t *pix, const file_list_t *list,
+static void pix16_group_mark(pix16_t *pix, const menu_rows_t *list,
       menu_settings_span_t *run, size_t i, size_t limit, size_t selection,
       int x, int y, int h, uint16_t accent, uint16_t dim)
 {
@@ -3743,7 +3743,7 @@ static const char *pix16_core_art_name(const char *display)
    return menu_core_family(display);
 }
 
-static int pix16_core_icon(pix16_t *pix, const struct item_file *row,
+static int pix16_core_icon(pix16_t *pix, const struct menu_row *row,
       int x, int y, int width, int height)
 {
    const char *name;
@@ -3762,7 +3762,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
 {
    size_t i, begin, rows, count;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *list          = pix16_selection_buf();
+   menu_rows_t *list          = pix16_selection_buf();
    menu_settings_span_t group = {0};
    size_t group_limit         = 0;
    size_t selection           = menu_st->selection_ptr;
@@ -5001,7 +5001,7 @@ static const char *pix16_group_host_of(const char *path)
 
 /* Split only members in the current scan. Empty names are never loaded,
  * so they can mark removals without changing the bucket links. */
-static bool pix16_groups_unmerge(const file_list_t *list, const char *member)
+static bool pix16_groups_unmerge(const menu_rows_t *list, const char *member)
 {
    size_t i, kept = 0;
    bool split = false;
@@ -5342,7 +5342,7 @@ static int pix16_order_name_rank(const char *base, size_t len)
    return -1;
 }
 
-static int pix16_order_rank(const file_list_t *list, size_t idx)
+static int pix16_order_rank(const menu_rows_t *list, size_t idx)
 {
    const char *base;
    if (!pix16_order_n || !list || idx >= list->size || !list->list[idx].path)
@@ -5369,7 +5369,7 @@ static void pix16_grid_insert(size_t *map, size_t i, size_t rank,
       end[k]++;
 }
 
-static void pix16_order_apply(pix16_t *pix, const file_list_t *list)
+static void pix16_order_apply(pix16_t *pix, const menu_rows_t *list)
 {
    size_t i, next = 0;
    size_t *dest;
@@ -5415,7 +5415,7 @@ static void pix16_order_apply(pix16_t *pix, const file_list_t *list)
  * every system the window does not show, kept where it was */
 static bool pix16_order_commit(pix16_t *pix)
 {
-   file_list_t *ol = pix16_selection_buf();
+   menu_rows_t *ol = pix16_selection_buf();
    size_t k, kept = 0;
    size_t visible = pix->order_n;
 
@@ -5477,7 +5477,7 @@ static bool pix16_order_commit(pix16_t *pix)
    return false;
 }
 
-static void pix16_grid_sort(pix16_t *pix, const file_list_t *list);
+static void pix16_grid_sort(pix16_t *pix, const menu_rows_t *list);
 static bool pix16_is_grid_view(void);
 
 /* the tile a grouped playlist sits inside, or PIX16_TOP_NONE */
@@ -5501,7 +5501,7 @@ static bool pix16_has_subs(const pix16_t *pix, size_t host)
 
 static void pix16_grid_build(pix16_t *pix)
 {
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *list = pix16_selection_buf();
    size_t i, n = list ? list->size : 0;
    size_t arcade = 0, sub = 0;
 
@@ -5689,7 +5689,7 @@ static int pix16_system_rank(const char *path)
 /* Grid order: the ARCADE tile, then known systems by maker, consoles
  * before handhelds, oldest first; then unknown playlists in RetroArch's
  * (alphabetical) order */
-static void pix16_grid_sort(pix16_t *pix, const file_list_t *list)
+static void pix16_grid_sort(pix16_t *pix, const menu_rows_t *list)
 {
    /* Rank zero is the grouped arcade tile. The table's terminator
     * gives us one extra slot for it. */
@@ -5805,7 +5805,7 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
       {
          /* Actions stores the actual playlist stem. Only probe a
           * second key when the display name differs from it. */
-         const file_list_t *list = pix16_selection_buf();
+         const menu_rows_t *list = pix16_selection_buf();
          const char *path = list && list_idx < list->size ? list->list[list_idx].path : NULL;
          const char *key = path ? path_basename(path) : base;
          size_t len = path ? pix16_order_stem_len(key, NAME_MAX_LENGTH - 1) : strlen(base);
@@ -6594,7 +6594,7 @@ static size_t pix16_mg_rows(pix16_t *pix, int *act)
  * can be seen and acted on from the arrange window */
 static void pix16_order_fill(pix16_t *pix, bool refresh)
 {
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *list = pix16_selection_buf();
    size_t i;
    size_t previous = pix->order_n;
    pix->order_n = 0;
@@ -6705,7 +6705,7 @@ static const char *pix16_mg_label(const pix16_t *pix, int act)
 
 static void pix16_mg_open(pix16_t *pix)
 {
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *list = pix16_selection_buf();
    size_t idx;
    if (!list || (size_t)pix->order_sel >= pix->order_n)
       return;
@@ -6803,7 +6803,7 @@ static void pix16_mg_apply(pix16_t *pix, int action)
 
 static void pix16_mg_pick_apply(pix16_t *pix, size_t row)
 {
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *list = pix16_selection_buf();
    size_t idx;
    char target[NAME_MAX_LENGTH];
 
@@ -7138,7 +7138,7 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
 
 static void pix16_draw_arcade_picker(pix16_t *pix, bool jrpg)
 {
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *list = pix16_selection_buf();
    size_t cursor, count = pix16_picker_count(pix);
    int row_h  = 14;
    int rows   = count > PIX16_PICK_ROWS ? PIX16_PICK_ROWS : (int)count;
@@ -7754,7 +7754,7 @@ static const struct playlist_entry *pix16_fav_target(void)
 /* A game's Start menu (not in a game): put the toggle under "Run" */
 static void pix16_fav_add_entry(void)
 {
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *list = pix16_selection_buf();
    const struct playlist_entry *e;
    size_t k;
    if (     !list || list->size < 1
@@ -7774,11 +7774,11 @@ static void pix16_fav_add_entry(void)
             && string_is_equal(list->list[k].label,
                MENU_ENUM_LABEL_ADD_TO_FAVORITES_PLAYLIST_STR))
       {
-         struct item_file tmp = list->list[k];
+         struct menu_row tmp = list->list[k];
          memmove(&list->list[k], &list->list[k + 1],
-               (list->size - k - 1) * sizeof(struct item_file));
+               (list->size - k - 1) * sizeof(struct menu_row));
          list->list[list->size - 1] = tmp;
-         file_list_pop(list, NULL);
+         menu_rows_pop(list, NULL);
          break;
       }
    if (menu_entries_append(list,
@@ -7788,9 +7788,9 @@ static void pix16_fav_add_entry(void)
          && list->size >= 3)
    {
       /* move it from the end up to row 1 */
-      struct item_file tmp = list->list[list->size - 1];
+      struct menu_row tmp = list->list[list->size - 1];
       memmove(&list->list[2], &list->list[1],
-            (list->size - 2) * sizeof(struct item_file));
+            (list->size - 2) * sizeof(struct menu_row));
       list->list[1] = tmp;
    }
 }
@@ -7845,7 +7845,7 @@ static void pix16_heart(pix16_t *pix, int x, int y)
 static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h, bool split)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *list          = pix16_selection_buf();
+   menu_rows_t *list          = pix16_selection_buf();
    menu_settings_span_t group = {0};
    size_t group_limit         = 0;
    size_t selection           = menu_st->selection_ptr;
@@ -8065,7 +8065,7 @@ static bool pix16_is_grid_view(void);
 static size_t pix16_guide_build(pix16_t *pix, pix16_guide_item_t *g)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *list          = pix16_selection_buf();
+   menu_rows_t *list          = pix16_selection_buf();
    size_t sel                 = menu_st->selection_ptr;
    size_t n                   = 0;
 
@@ -8898,7 +8898,7 @@ static void pix16_preview_done(retro_task_t *task, void *data,
    }
 }
 
-static bool pix16_previewable(const struct item_file *item, bool archive)
+static bool pix16_previewable(const struct menu_row *item, bool archive)
 {
    if (archive)
       return (item->type == FILE_TYPE_IMAGEVIEWER || item->type == FILE_TYPE_IMAGE)
@@ -8911,7 +8911,7 @@ static bool pix16_previewable(const struct item_file *item, bool archive)
 }
 
 static void pix16_preview_select(pix16_t *pix, const char *dir,
-      const struct item_file *item, bool archive)
+      const struct menu_row *item, bool archive)
 {
    struct pix16_preview *p = pix->preview;
    char path[PATH_MAX_LENGTH];
@@ -8975,8 +8975,8 @@ static void pix16_preview_blit(pix16_t *pix, const struct texture_image *img,
 static int pix16_browser_panel(pix16_t *pix, int x, int y,
       int width, int h, bool jrpg)
 {
-   file_list_t *stack = pix16_menu_stack();
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *stack = pix16_menu_stack();
+   menu_rows_t *list = pix16_selection_buf();
    size_t sel = menu_state_get_ptr()->selection_ptr;
    const char *dir;
    struct pix16_preview *p;
@@ -9050,7 +9050,7 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
       int tab, size_t depth)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *list          = pix16_selection_buf();
+   menu_rows_t *list          = pix16_selection_buf();
    size_t sel                 = menu_st->selection_ptr;
    int x                      = PIX16_SAFE;
    int y                      = PIX16_SAFE;
@@ -11269,7 +11269,7 @@ static bool pix16_wiz_build(pix16_t *pix)
       }
       case PIX16_WIZ_PLACE:
       {
-         file_list_t *list = pix16_selection_buf();
+         menu_rows_t *list = pix16_selection_buf();
          size_t k;
          pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_HOME), PIX16_WR_HOME, NULL);
          pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_INSIDE_ARCADE), PIX16_WR_ARCADE, "ARCADE");
@@ -11316,7 +11316,7 @@ static bool pix16_wiz_build(pix16_t *pix)
          if (!*w->dir)
          {
             /* the drives / storage the frontend knows of */
-            file_list_t drives;
+            menu_rows_t drives;
             size_t d;
             memset(&drives, 0, sizeof(drives));
             frontend_driver_parse_drive_list(&drives, false);
@@ -11324,7 +11324,7 @@ static bool pix16_wiz_build(pix16_t *pix)
                if (!string_is_empty(drives.list[d].path))
                   pix16_wiz_row(pix, drives.list[d].path, PIX16_WR_DIR,
                         drives.list[d].path);
-            file_list_deinitialize(&drives);
+            menu_rows_deinitialize(&drives);
             if (!RBUF_LEN(w->rows))
                pix16_wiz_row(pix, "/", PIX16_WR_DIR, "/");
             if (settings && !string_is_empty(settings->paths.directory_menu_content))
@@ -12763,8 +12763,8 @@ static void pix16_media_close(pix16_t *pix, bool reset)
  * texture loans still refer to it after the fullscreen controls close. */
 static void pix16_media_back(pix16_t *pix)
 {
-   file_list_t *stack = pix16_menu_stack();
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *stack = pix16_menu_stack();
+   menu_rows_t *list = pix16_selection_buf();
    size_t sel = menu_state_get_ptr()->selection_ptr;
    settings_t *settings = config_get_ptr();
    bool tiles = settings->uints.menu_file_browser_view == MENU_FILE_BROWSER_VIEW_TILES;
@@ -12783,7 +12783,7 @@ static void pix16_media_back(pix16_t *pix)
                && (playing ? settings->bools.menu_file_browser_list_autoplay
                            : menu_media_selected_is_image(menu_state_get_ptr())))))
    {
-      const struct item_file *top = &stack->list[stack->size - 1];
+      const struct menu_row *top = &stack->list[stack->size - 1];
       if (!string_is_empty(top->path) && !menu_browser_archive_label(top->label))
       {
          struct pix16_preview *p;
@@ -12878,8 +12878,8 @@ static void pix16_media_update(pix16_t *pix, unsigned dims)
    if (pix->media.settings_open && !menu_dirwalk_pending()
          && !MENU_ENTRIES_NEEDS_REFRESH(menu_st))
    {
-      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       if (stack && stack->size == pix->media.settings_depth && list
             && pix->media.settings_selection < list->size
             && (uintptr_t)stack->list[stack->size - 1].path == pix->media.settings_parent)
@@ -13200,7 +13200,7 @@ static bool pix16_media_wheel(void *data, int notches)
    if (!pix->media_active && !pix->opt_back && !MENU_ENTRIES_NEEDS_REFRESH(menu_st)
          && pix->wheel_list)
    {
-      file_list_t *list = pix16_selection_buf();
+      menu_rows_t *list = pix16_selection_buf();
       if (list && list->size == pix->scroll_count)
       {
          menu_st->selection_ptr = pix16_list_wheel(pix, &menu_st->entries.begin,
@@ -13411,7 +13411,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       else if (pix->launch_state == PIX16_LAUNCH_RUNNING && !running
             && !MENU_ENTRIES_NEEDS_REFRESH(menu_st))
       {
-         file_list_t *list = pix16_selection_buf();
+         menu_rows_t *list = pix16_selection_buf();
          pix->launch_state = PIX16_LAUNCH_NONE;
          if (     pix16_stack_depth() == pix->auto_run_depth
                && list && list->size > 0
@@ -13499,7 +13499,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
          pix->flags &= ~PIX16_FLAG_AUTO_RUN;
          if (pix16_stack_depth() == pix->auto_run_depth)
          {
-            file_list_t *list = pix16_selection_buf();
+            menu_rows_t *list = pix16_selection_buf();
             if (list && list->size > 0
                   && list->list[0].type == FILE_TYPE_PLAYLIST_ENTRY)
             {
@@ -13760,7 +13760,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       {
          int desc_y = footer_y - PIX16_GAP - PIX16_DESC_H;
          size_t sel = menu_st->selection_ptr;
-         file_list_t *list = pix16_selection_buf();
+         menu_rows_t *list = pix16_selection_buf();
 
          int h = desc_y - PIX16_GAP - list_y;
          int side = at_root ? 0 : pix16_browser_panel(pix, PIX16_SAFE,
@@ -13794,7 +13794,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
 
    if (pix->game_menu_open)
    {
-      file_list_t *gl = pix16_selection_buf();
+      menu_rows_t *gl = pix16_selection_buf();
       if (     !gl || pix->game_menu_idx >= gl->size
             || gl->list[pix->game_menu_idx].type != FILE_TYPE_RPL_ENTRY)
          pix->game_menu_open = false;   /* list changed under us */
@@ -14515,7 +14515,7 @@ static int pix16_find_last_state(const struct playlist_entry *e)
 /* Opens the window for the game at list index idx */
 static void pix16_game_menu_open(pix16_t *pix, size_t idx)
 {
-   file_list_t *list                  = pix16_selection_buf();
+   menu_rows_t *list                  = pix16_selection_buf();
    playlist_t *playlist               = playlist_get_cached();
    const struct playlist_entry *pe    = NULL;
 
@@ -14691,7 +14691,7 @@ static size_t pix16_letter_jump(pix16_t *pix, size_t sel, size_t n, int dir)
 static bool pix16_fast_scroll(pix16_t *pix, enum menu_action action)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *list          = pix16_selection_buf();
+   menu_rows_t *list          = pix16_selection_buf();
    size_t sel, n, page;
    bool letters;
 
@@ -14856,7 +14856,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
    /* Add to / Remove from Favorites */
    if (pix && action == MENU_ACTION_OK)
    {
-      file_list_t *fl = pix16_selection_buf();
+      menu_rows_t *fl = pix16_selection_buf();
       size_t fs       = menu_state_get_ptr()->selection_ptr;
       if (     fl && fs < fl->size && fl->list[fs].label
             && string_is_equal(fl->list[fs].label, PIX16_FAV_LABEL))
@@ -14874,7 +14874,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
    if (     pix && action == MENU_ACTION_OK && pix->qm_full
          && menu_is_running_quick_menu())
    {
-      file_list_t *ql = pix16_selection_buf();
+      menu_rows_t *ql = pix16_selection_buf();
       size_t qs       = menu_state_get_ptr()->selection_ptr;
       if (     ql && qs < ql->size && ql->list[qs].label
             && string_is_equal(ql->list[qs].label, MENU_ENUM_LABEL_CLOSE_CONTENT_STR))
@@ -14908,7 +14908,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
    if (pix && !menu_is_running_quick_menu()
          && (action == MENU_ACTION_OK || action == MENU_ACTION_START))
    {
-      file_list_t *list = pix16_selection_buf();
+      menu_rows_t *list = pix16_selection_buf();
       if (     !pix->game_menu_open
             && list && i < list->size
             && list->list[i].type == FILE_TYPE_RPL_ENTRY)
@@ -15092,7 +15092,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
                {
                   size_t cursor = pix16_picker_seek(pix, pix->arcade_sel);
                   size_t idx = pix16_picker_next(pix, &cursor);
-                  file_list_t *list = pix16_selection_buf();
+                  menu_rows_t *list = pix16_selection_buf();
                   if (list && idx < list->size)
                   {
                      pix->arcade_open = false;
@@ -15600,7 +15600,7 @@ static void pix16_pointer_focus(pix16_t *pix, const pix16_hit_t *hit)
 static void pix16_scroll_drag_to(pix16_t *pix, int y)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *list = pix16_selection_buf();
+   menu_rows_t *list = pix16_selection_buf();
    int travel = pix->scroll_track - pix->scroll_thumb_h;
    int at = y - pix->scroll_top - pix->scroll_grab;
    size_t begin;

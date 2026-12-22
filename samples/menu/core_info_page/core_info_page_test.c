@@ -27,7 +27,7 @@
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <time/rtime.h>
 #include <queues/task_queue.h>
 #include <string/stdstring.h>
@@ -70,11 +70,11 @@ static void pump(unsigned n)
 }
 
 /* The menu list a displaylist type builds, as the menu builds it */
-static file_list_t *build(enum menu_displaylist_ctl_state type,
+static menu_rows_t *build(enum menu_displaylist_ctl_state type,
       unsigned info_type, const char *label)
 {
    menu_displaylist_info_t info;
-   file_list_t *list = (file_list_t*)calloc(1, sizeof(*list));
+   menu_rows_t *list = (menu_rows_t*)calloc(1, sizeof(*list));
    if (!list)
       return NULL;
    menu_displaylist_info_init(&info);
@@ -117,20 +117,20 @@ static void check_page(const char *when)
 
    /* Information menu: Core Information first */
    {
-      file_list_t *list = build(DISPLAYLIST_INFORMATION_LIST,
+      menu_rows_t *list = build(DISPLAYLIST_INFORMATION_LIST,
             0, msg_hash_to_str(MENU_ENUM_LABEL_INFORMATION_LIST));
       CHECK(list && list->size > 0 && list->list[0].label
             && string_is_equal(list->list[0].label,
                msg_hash_to_str(MENU_ENUM_LABEL_CORE_INFORMATION)),
             what(when, "the Information menu does not list Core Information first"));
-      file_list_free(list);
+      menu_rows_free(list);
    }
 
    /* Core Information page */
    {
       size_t i;
       bool named = false;
-      file_list_t *list = build(DISPLAYLIST_CORE_INFO,
+      menu_rows_t *list = build(DISPLAYLIST_CORE_INFO,
             0, msg_hash_to_str(MENU_ENUM_LABEL_CORE_INFORMATION));
       CHECK(list && list->size > 1,
             what(when, "the Core Information page is empty"));
@@ -144,7 +144,7 @@ static void check_page(const char *when)
             named = true;
       }
       CHECK(named, what(when, "the Core Information page does not name the core"));
-      file_list_free(list);
+      menu_rows_free(list);
    }
 
    if (failures == had)

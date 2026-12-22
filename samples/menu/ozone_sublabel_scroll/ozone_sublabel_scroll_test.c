@@ -147,7 +147,7 @@ static ozone_node_t *pending_cover_node(void)
 
 static void check_cover_retirement(void)
 {
-   file_list_t list;
+   menu_rows_t list;
    ozone_node_t *node = pending_cover_node();
    unsigned i;
    CHECK(node, "individual cover fixture allocation failed", 0, 0);
@@ -165,7 +165,7 @@ static void check_cover_retirement(void)
    list.userdata_free = ozone_free_node_cb;
    for (i = 0; i < 2; i++)
    {
-      if (!file_list_append(&list, "cover", "", FILE_TYPE_RPL_ENTRY, 0, i))
+      if (!menu_rows_append(&list, "cover", "", FILE_TYPE_RPL_ENTRY, 0, i))
       {
          CHECK(false, "cover teardown fixture append failed", 0, 0);
          break;
@@ -182,14 +182,14 @@ static void check_cover_retirement(void)
          "list teardown does not cancel once before freeing covers", 0, 0);
    for (i = 0; i < list.size; i++)
       CHECK(!list.list[i].userdata, "list teardown retains freed userdata", 0, 0);
-   file_list_deinitialize(&list);
+   menu_rows_deinitialize(&list);
 }
 static ozone_handle_t *handle(void)
 {
    return (ozone_handle_t*)menu_state_get_ptr()->userdata;
 }
 
-static file_list_t *entries(void)
+static menu_rows_t *entries(void)
 {
    return MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
 }

@@ -40,7 +40,7 @@ static bool menu_core_art_upload(gfx_surface_t **slot, unsigned id,
          gfx_surface_still(slot, gfx_display_texture_filter()), &img);
 }
 
-static void menu_core_art_bind(menu_core_art_t *art, const file_list_t *list,
+static void menu_core_art_bind(menu_core_art_t *art, const menu_rows_t *list,
       void (*set_platform)(void*, unsigned), enum menu_art_style style)
 {
    size_t i;
@@ -53,7 +53,7 @@ static void menu_core_art_bind(menu_core_art_t *art, const file_list_t *list,
       return;
    for (i = 0; i < list->size; i++)
    {
-      const struct item_file *row = &list->list[i];
+      const struct menu_row *row = &list->list[i];
       unsigned id;
       if (!row->userdata || !menu_core_art_row(row->type))
          continue;

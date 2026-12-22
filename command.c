@@ -1382,7 +1382,7 @@ static struct
 static size_t command_menu_where(char *s, size_t len)
 {
    menu_list_t *list  = menu_state_get_ptr()->entries.list;
-   file_list_t *stack = list ? MENU_LIST_GET(list, 0) : NULL;
+   menu_rows_t *stack = list ? MENU_LIST_GET(list, 0) : NULL;
    s[0] = '\0';
    if (!stack || !stack->size)
       return 0;
@@ -1400,7 +1400,7 @@ static void command_menu_clean(char *s)
 
 /* The title of the list @i deep in @stack. A playlist's tab is titled
  * "Horizontal Menu" there; its playlist's name says which it is. */
-static void command_menu_level_title(const file_list_t *stack, size_t i,
+static void command_menu_level_title(const menu_rows_t *stack, size_t i,
       char *s, size_t len)
 {
    struct menu_state       *menu_st = menu_state_get_ptr();
@@ -1414,8 +1414,8 @@ static void command_menu_level_title(const file_list_t *stack, size_t i,
    {
       size_t sel  = drv->list_get_selection(menu_st->userdata);
       size_t tabs = drv->list_get_size(menu_st->userdata, MENU_LIST_TABS);
-      struct item_file *item = sel > tabs
-         ? (struct item_file*)drv->list_get_entry(menu_st->userdata,
+      struct menu_row *item = sel > tabs
+         ? (struct menu_row*)drv->list_get_entry(menu_st->userdata,
                MENU_LIST_HORIZONTAL, (unsigned)(sel - (tabs + 1)))
          : NULL;
       if (item && item->path && *item->path)
@@ -1441,7 +1441,7 @@ static char *command_menu_answer(bool has_from, unsigned from,
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t       *list    = menu_st->entries.list;
-   file_list_t       *buf     = list
+   menu_rows_t       *buf     = list
       ? MENU_LIST_GET_SELECTION(list, (unsigned)0) : NULL;
    size_t             count   = buf ? buf->size : 0;
    size_t             sel     = menu_st->selection_ptr;
@@ -1465,7 +1465,7 @@ static char *command_menu_answer(bool has_from, unsigned from,
       return NULL;
    }
    {
-      file_list_t *stack = MENU_LIST_GET(list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(list, 0);
       char         title[256];
       title[0] = '\0';
       if (stack && stack->size)
@@ -1665,7 +1665,7 @@ bool command_menu(command_t *cmd, const char *arg)
    };
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t       *list    = menu_st->entries.list;
-   file_list_t       *buf     = list
+   menu_rows_t       *buf     = list
       ? MENU_LIST_GET_SELECTION(list, (unsigned)0) : NULL;
    bool               alive   = (menu_st->flags & MENU_ST_FLAG_ALIVE) && buf;
    const char        *p       = arg ? arg : "";

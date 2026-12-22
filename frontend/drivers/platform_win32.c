@@ -40,7 +40,7 @@
 #include <boolean.h>
 #include <compat/strl.h>
 #include <dynamic/dylib.h>
-#include <lists/file_list.h>
+#include "../../menu/menu_rows.h"
 #include <file/file_path.h>
 #ifdef HAVE_COMPRESSION
 #include <file/archive_file.h>
@@ -1585,7 +1585,7 @@ enum frontend_architecture frontend_win32_get_arch(void)
 static int frontend_win32_parse_drive_list(void *data, bool load_content)
 {
 #ifdef HAVE_MENU
-   file_list_t *list = (file_list_t*)data;
+   menu_rows_t *list = (menu_rows_t*)data;
    enum msg_hash_enums enum_idx = load_content ?
          MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR :
          MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY;

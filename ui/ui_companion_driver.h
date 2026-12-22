@@ -22,7 +22,7 @@
 #include <boolean.h>
 #include <retro_atomic.h>
 #include <retro_common_api.h>
-#include <lists/file_list.h>
+#include "../menu/menu_rows.h"
 
 #ifdef HAVE_CONFIG_H
 #include "../config.h"

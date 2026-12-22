@@ -29,7 +29,7 @@
 #include <compat/strcasestr.h>
 
 #include <array/rbuf.h>
-#include <lists/file_list.h>
+#include "menu_rows.h"
 #include <lists/dir_list.h>
 #include <retro_atomic.h>
 #include <retro_dirent.h>
@@ -284,9 +284,9 @@ typedef struct menu_filebrowser_rows
    struct menu_filebrowser_rows *next;
    struct menu_dirwalk_entry *source;
    size_t source_size;
-   file_list_t list;
+   menu_rows_t list;
    uint32_t *stems;
-   file_list_t *target;
+   menu_rows_t *target;
    size_t stem_cap;
    size_t index;
    size_t depth;
@@ -410,7 +410,7 @@ bool menu_displaylist_build_smb_root(char *s, size_t len)
 #endif
 
 /* Localized rows with no directory offset, item index or setting. */
-static VIDEO_NOINLINE bool menu_displaylist_append_message(file_list_t *list,
+static VIDEO_NOINLINE bool menu_displaylist_append_message(menu_rows_t *list,
       enum msg_hash_enums value, const char *label, enum msg_hash_enums id,
       unsigned type)
 {
@@ -492,7 +492,7 @@ static int overlay_editor_row_ok(const char *path, const char *label,
    return 0;
 }
 
-static unsigned overlay_editor_source_row(file_list_t *list)
+static unsigned overlay_editor_source_row(menu_rows_t *list)
 {
    const char *path = overlay_editor_source();
    const char *label = msg_hash_to_str(MSG_OVERLAY_EDIT_SOURCE);
@@ -504,7 +504,7 @@ static unsigned overlay_editor_source_row(file_list_t *list)
    label_len = strlen(label);
    path_size = strlen(path) + 1;
    size      = label_len + 2 + path_size;
-   text      = file_list_strings_alloc(list->strings, size);
+   text      = menu_string_store_alloc(list->strings, size);
    pooled    = text != NULL;
    if (!text && !(text = (char*)malloc(size)))
       return 0;
@@ -521,7 +521,7 @@ static unsigned overlay_editor_source_row(file_list_t *list)
 
 /* Keep both actions in one block. The byte limit can fall within the
  * translated label, the two spaces after it, or the value. */
-static VIDEO_NOINLINE char *overlay_editor_pair(file_list_t *list,
+static VIDEO_NOINLINE char *overlay_editor_pair(menu_rows_t *list,
       const char *name, const char *value, size_t capacity, size_t *stride)
 {
    size_t n = strlen(name);
@@ -537,7 +537,7 @@ static VIDEO_NOINLINE char *overlay_editor_pair(file_list_t *list,
    if (v > capacity - len)
       v = capacity - len;
    len += v;
-   if (!(pair = file_list_strings_alloc(list->strings, len * 2)))
+   if (!(pair = menu_string_store_alloc(list->strings, len * 2)))
       return NULL;
    memcpy(pair, "- ", 2);
    memcpy(pair + 2, name, n);
@@ -551,7 +551,7 @@ static VIDEO_NOINLINE char *overlay_editor_pair(file_list_t *list,
    return pair;
 }
 
-static unsigned overlay_editor_list(file_list_t *list)
+static unsigned overlay_editor_list(menu_rows_t *list)
 {
    static const enum msg_hash_enums labels[] = {
       MSG_OVERLAY_EDIT_PAGE, MSG_OVERLAY_EDIT_CONTROL, MSG_OVERLAY_EDIT_X,
@@ -577,7 +577,7 @@ static unsigned overlay_editor_list(file_list_t *list)
          return count;
    }
    if (opened)
-      file_list_set_strings(list, 1024);
+      menu_rows_set_strings(list, 1024);
    if (overlay_editor_selection >= overlay_editor_count())
       overlay_editor_selection = 0;
    for (seq = 0; seq <= EDIT_SAVE_COPY; seq++)
@@ -637,7 +637,7 @@ static unsigned overlay_editor_list(file_list_t *list)
 
 /* Return the contribution to the caller's entry count. */
 static VIDEO_NOINLINE unsigned menu_displaylist_add_setting(
-      file_list_t *list, const settings_t *settings,
+      menu_rows_t *list, const settings_t *settings,
       enum msg_hash_enums label, enum menu_displaylist_parse_type type,
       bool add_empty)
 {
@@ -824,7 +824,7 @@ static uint32_t menu_file_browser_stem_mask(uint32_t max_row)
    return mask;
 }
 
-static bool menu_file_browser_stems_equal(const char *a, const struct item_file *other,
+static bool menu_file_browser_stems_equal(const char *a, const struct menu_row *other,
       size_t len)
 {
    const char *b = other->path;
@@ -840,7 +840,7 @@ static bool menu_file_browser_stems_equal(const char *a, const struct item_file 
 /* A fingerprint match is only a filter. Always compare the actual
  * stems, even when a very large list needs all 32 bits for the row. */
 static void menu_file_browser_stem_insert(uint32_t *stems,
-      size_t cap, uint32_t row_mask, const file_list_t *list, size_t idx)
+      size_t cap, uint32_t row_mask, const menu_rows_t *list, size_t idx)
 {
    const char *path = list->list[idx].path;
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
@@ -893,7 +893,7 @@ static size_t menu_file_browser_stem_cap(size_t count)
 }
 
 static bool menu_file_browser_entry_is_file(
-      const file_list_t *list, size_t i)
+      const menu_rows_t *list, size_t i)
 {
    unsigned type = list->list[i].type;
 
@@ -920,7 +920,7 @@ static void menu_filebrowser_release_source_row(struct menu_dirwalk_entry *elem)
 }
 
 static void menu_file_browser_prepare_extensions(
-      file_list_t *list, unsigned mode, struct menu_dirwalk_entry **scratch,
+      menu_rows_t *list, unsigned mode, struct menu_dirwalk_entry **scratch,
       size_t scratch_bytes)
 {
    uint32_t local[MENU_FILE_BROWSER_SMALL_ROWS * 2];
@@ -1044,7 +1044,7 @@ static bool filebrowser_is_apple_root(const char *path)
 #endif
 
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
-static void filebrowser_prepend_vulkan_driver_system(file_list_t *list)
+static void filebrowser_prepend_vulkan_driver_system(menu_rows_t *list)
 {
    menu_entries_prepend(list,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_VULKAN_DRIVER_PATH_USE_SYSTEM),
@@ -1058,7 +1058,7 @@ static void filebrowser_prepend_vulkan_driver_system(file_list_t *list)
  * goes through directories: Same as Game, then None, each carrying the
  * row's enum and its value, the one the row shows checked and, with
  * @set_selection, selected */
-static void filebrowser_prepend_video_screen_shader(file_list_t *list,
+static void filebrowser_prepend_video_screen_shader(menu_rows_t *list,
       bool set_selection)
 {
    video_screen_shown_t shown;
@@ -1124,7 +1124,7 @@ static const char *filebrowser_video_screen_shader_exts(void)
 /* Progressive walks already yield basenames. Archive members must keep
  * their internal paths, including when a staged list replaces a preview.
  * Adopt owned names unchanged and copy only borrowed ones. */
-static bool filebrowser_append_name(file_list_t *info_list,
+static bool filebrowser_append_name(menu_rows_t *info_list,
       const char *file_path, char **adopt, unsigned file_type)
 {
    char *buf = adopt ? *adopt : NULL;
@@ -1163,7 +1163,7 @@ static bool filebrowser_append_name(file_list_t *info_list,
          enum_idx, file_type, 0, 0, NULL);
 }
 
-static VIDEO_NOINLINE int filebrowser_append_row(file_list_t *info_list,
+static VIDEO_NOINLINE int filebrowser_append_row(menu_rows_t *info_list,
       const char *file_path, char **adopt, int attr, unsigned type_default,
       enum menu_displaylist_ctl_state type,
       enum filebrowser_enums filebrowser_type,
@@ -1329,7 +1329,7 @@ static void menu_filebrowser_rows_free(menu_filebrowser_rows_t *rows)
 {
    menu_filebrowser_release_source(rows);
    free(rows->cached_paths);
-   file_list_deinitialize(&rows->list);
+   menu_rows_deinitialize(&rows->list);
    free(rows);
 }
 
@@ -1362,7 +1362,7 @@ static void menu_filebrowser_rows_reap(void)
          free(rows->source[rows->index++].name);
       }
       else if (rows->list.size)
-         file_list_pop(&rows->list, NULL);
+         menu_rows_pop(&rows->list, NULL);
       else
       {
          menu_filebrowser_retired = rows->next;
@@ -1891,7 +1891,7 @@ static bool menu_filebrowser_rows_current(void)
 {
    menu_filebrowser_rows_t *rows = menu_filebrowser_rows;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *stack = menu_st->entries.list
+   menu_rows_t *stack = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    settings_t *settings = config_get_ptr();
    if (!rows)
@@ -2005,12 +2005,12 @@ static menu_cached_file_t *menu_filebrowser_cached_files(
 
 /* The driver has released its nodes. Lend the window's owned filenames
  * to the cache instead of duplicating them just before the UI frees them. */
-void menu_displaylist_filebrowser_capture(file_list_t *list)
+void menu_displaylist_filebrowser_capture(menu_rows_t *list)
 {
    menu_filebrowser_rows_t *view = menu_filebrowser_view;
    menu_filebrowser_rows_t **link;
    struct menu_state *menu_st = menu_state_get_ptr();
-   const file_list_t *stack = menu_st->entries.list
+   const menu_rows_t *stack = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    size_t start, end, selected, i;
    unsigned count = 0;
@@ -2061,7 +2061,7 @@ void menu_displaylist_filebrowser_capture(file_list_t *list)
    view->selection = (size_t)-1;
    for (i = start; i < end; i++)
    {
-      struct item_file *item = &list->list[i];
+      struct menu_row *item = &list->list[i];
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
       menu_cached_file_t *file;
       if (!item->path || !*item->path || !cbs
@@ -2119,7 +2119,7 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
    const char *strings[3];
    menu_filebrowser_rows_t *rows;
    struct menu_state *menu_st = menu_state_get_ptr();
-   const file_list_t *stack = menu_st->entries.list
+   const menu_rows_t *stack = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    if (menu_filebrowser_rows_match(menu_filebrowser_rows, path, exts, label,
             type_default, type_data, hidden, media, images, filter, search))
@@ -2247,10 +2247,10 @@ static bool menu_filebrowser_has_metadata(enum menu_dirwalk_sort mode)
 
 /* Consume the walk's existing sort key before the source is released.
  * Keep dates in local calendar order and sizes in tenths of a binary unit. */
-static void menu_filebrowser_sort_value(file_list_t *list,
+static void menu_filebrowser_sort_value(menu_rows_t *list,
       int64_t key, enum menu_dirwalk_sort mode, menu_filebrowser_date_t *last)
 {
-   struct item_file *item = &list->list[list->size - 1];
+   struct menu_row *item = &list->list[list->size - 1];
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
    if (!cbs || !menu_entry_is_filename(item->type))
       return;
@@ -2365,7 +2365,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
 }
 
 static int filebrowser_parse(
-      file_list_t *info_list,
+      menu_rows_t *info_list,
       const char *path,
       const char *exts,
       const char *label,
@@ -2426,7 +2426,7 @@ static int filebrowser_parse(
       {
          count = rows->count;
          menu_entries_clear(info_list);
-         file_list_deinitialize(info_list);
+         menu_rows_deinitialize(info_list);
          *info_list = rows->list;
          memset(&rows->list, 0, sizeof(rows->list));
          menu_filebrowser_rows = NULL;
@@ -2709,7 +2709,7 @@ static int filebrowser_parse(
       {
          size_t needed = info_list->size + list_size + extra;
          if (needed > info_list->capacity)
-            file_list_reserve(info_list, needed);
+            menu_rows_reserve(info_list, needed);
       }
    }
 
@@ -2721,7 +2721,7 @@ static int filebrowser_parse(
          && (cached || ((!search_terms || !search_terms->size)
                && filebrowser_type != FILEBROWSER_SELECT_DIR
                && filebrowser_type != FILEBROWSER_SCAN_DIR)))
-      file_list_set_strings(info_list, list_size * 16);
+      menu_rows_set_strings(info_list, list_size * 16);
 
    /* Insert the parent before file rows so driver indices stay stable
     * and a full preview never has to move down by one slot. */
@@ -2822,7 +2822,7 @@ static int filebrowser_parse(
           * Start with room for roughly another 16 short filenames. */
          if (walk_preview && count == 16 && content_browser
                && !info_list->strings && i + 1 < list_size)
-            file_list_set_strings(info_list, 16 * 16);
+            menu_rows_set_strings(info_list, 16 * 16);
          if (have_key)
             menu_filebrowser_sort_value(info_list, key, sort_mode, &last_date);
       }
@@ -2892,7 +2892,7 @@ void menu_displaylist_filebrowser_poll(void)
 {
    menu_filebrowser_rows_t *rows;
    struct menu_state *menu_st = menu_state_get_ptr();
-   const file_list_t *stack = menu_st->entries.list
+   const menu_rows_t *stack = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    if (menu_filebrowser_view && stack && stack->size
          && stack->size == menu_filebrowser_view->depth
@@ -2961,7 +2961,7 @@ static VIDEO_NOINLINE size_t menu_info_prefix(char *entry, const char *title)
    return len < NAME_MAX_LENGTH ? len : NAME_MAX_LENGTH - 1;
 }
 
-static VIDEO_NOINLINE unsigned menu_core_info_row(file_list_t *list,
+static VIDEO_NOINLINE unsigned menu_core_info_row(menu_rows_t *list,
       char *tmp, enum msg_hash_enums title, const char *value,
       const char *items)
 {
@@ -2978,7 +2978,7 @@ static VIDEO_NOINLINE unsigned menu_core_info_row(file_list_t *list,
 }
 
 static int menu_displaylist_parse_core_info(
-      file_list_t *list,
+      menu_rows_t *list,
       uint32_t info_type,
       const char *info_path,
       settings_t *settings)
@@ -3356,7 +3356,7 @@ end:
                   MENU_ENUM_LABEL_CORE_SET_STANDALONE_EXEMPT,
                   MENU_SETTING_ACTION_CORE_SET_STANDALONE_EXEMPT, 0, 0, NULL))
          {
-            file_list_set_alt_at_offset(list, count,
+            menu_rows_set_alt_at_offset(list, count,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_SET_STANDALONE_EXEMPT));
             count++;
          }
@@ -3387,7 +3387,7 @@ end:
                      MENU_ENUM_LABEL_CORE_LOCK,
                      MENU_SETTING_ACTION_CORE_LOCK, 0, 0, NULL))
             {
-               file_list_set_alt_at_offset(
+               menu_rows_set_alt_at_offset(
                      list, count, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_LOCK));
                count++;
             }
@@ -3404,7 +3404,7 @@ end:
                      MENU_SETTING_ACTION_CORE_TRUST, 0,
                      (size_t)core_trust_runtime_state(core_path), NULL))
          {
-            file_list_set_alt_at_offset(
+            menu_rows_set_alt_at_offset(
                   list, count, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_TRUST));
             count++;
          }
@@ -3512,7 +3512,7 @@ static size_t core_backup_list_get_entry_timestamp_str(
 }
 
 static unsigned menu_displaylist_parse_core_backup_list(
-      file_list_t *list, const char *core_path,
+      menu_rows_t *list, const char *core_path,
       const char *dir_core_assets,
       enum core_backup_date_separator_type date_separator,
       bool restore)
@@ -3573,7 +3573,7 @@ static unsigned menu_displaylist_parse_core_backup_list(
             {
                /* The backup action reads an eight-digit lowercase CRC
                 * from the alternate text. Keep leading zeroes. */
-               char *crc = file_list_alloc_alt(list, menu_index, 8);
+               char *crc = menu_rows_alloc_alt(list, menu_index, 8);
                if (crc)
                {
                   unsigned j;
@@ -3603,7 +3603,7 @@ static unsigned menu_displaylist_parse_core_backup_list(
 }
 
 static VIDEO_NOINLINE unsigned menu_displaylist_append_installed_cores(
-      file_list_t *list, bool session)
+      menu_rows_t *list, bool session)
 {
    core_info_list_t *cores = NULL;
    menu_search_terms_t *search;
@@ -3627,7 +3627,7 @@ static VIDEO_NOINLINE unsigned menu_displaylist_append_installed_cores(
    {
       size_t rows = cores->count + (session ? 0 : 3);
       if (list && rows > list->capacity)
-         file_list_reserve(list, rows);
+         menu_rows_reserve(list, rows);
    }
 
    for (i = 0; i < cores->count; i++)
@@ -3655,18 +3655,18 @@ static VIDEO_NOINLINE unsigned menu_displaylist_append_installed_cores(
 
       /* Rows must survive core list reloads. Pool their owned strings. */
       if (!count && cores->count >= 8)
-         file_list_set_strings(list, search ? 512 :
+         menu_rows_set_strings(list, search ? 512 :
                (cores->count > 64 ? 4096 : cores->count * 96));
       if (menu_entries_append(list, core->path, label, id, type, 0, 0, NULL))
       {
-         file_list_set_alt_at_offset(list, count, name);
+         menu_rows_set_alt_at_offset(list, count, name);
          count++;
       }
    }
    return count;
 }
 
-static unsigned menu_displaylist_parse_core_manager_list(file_list_t *list,
+static unsigned menu_displaylist_parse_core_manager_list(menu_rows_t *list,
       bool kiosk_mode_enable)
 {
    unsigned count = menu_displaylist_append_installed_cores(list, false);
@@ -3701,7 +3701,7 @@ static unsigned menu_displaylist_parse_core_manager_list(file_list_t *list,
 }
 
 #ifdef HAVE_MIST
-static unsigned menu_displaylist_parse_core_manager_steam_list(file_list_t *list)
+static unsigned menu_displaylist_parse_core_manager_steam_list(menu_rows_t *list)
 {
    size_t i;
    steam_core_dlc_list_t *dlc_list;
@@ -3730,7 +3730,7 @@ static unsigned menu_displaylist_parse_core_manager_steam_list(file_list_t *list
 }
 
 static unsigned menu_displaylist_parse_core_information_steam(
-      file_list_t *info_list, const char *info_path)
+      menu_rows_t *info_list, const char *info_path)
 {
    steam_core_dlc_list_t *dlc_list;
    unsigned count             = 0;
@@ -3853,7 +3853,7 @@ static void menu_displaylist_register_strings(void)
    {
       memcpy(menu_displaylist_lend.no_bind, RARCH_NO_BIND, sizeof(RARCH_NO_BIND));
       memcpy(menu_displaylist_lend.unbound_id, "-1", sizeof("-1"));
-      menu_displaylist_lend_registered = file_list_add_static_strings(
+      menu_displaylist_lend_registered = menu_rows_add_static_strings(
             (const char*)&menu_displaylist_lend,
             sizeof(menu_displaylist_lend));
    }
@@ -3943,7 +3943,7 @@ static VIDEO_NOINLINE void menu_displaylist_lend_repr(const char *row, size_t le
  * Mirror the dropdown's endpoint test, stopping if the step rounds away.
  * Bound the sizing pass independently of the range the caller displays. */
 static VIDEO_NOINLINE void menu_displaylist_reserve_float_range(
-      file_list_t *list, float value, float limit, float step, bool shader)
+      menu_rows_t *list, float value, float limit, float step, bool shader)
 {
    size_t rows = 0;
    /* Allow for a decimal value and, on shader rows, an index label. */
@@ -3967,13 +3967,13 @@ static VIDEO_NOINLINE void menu_displaylist_reserve_float_range(
       value = next;
    }
    if (rows > list->capacity)
-      file_list_reserve(list, rows);
+      menu_rows_reserve(list, rows);
    if (rows > shared_rows)
-      file_list_set_strings(list, rows * bytes);
+      menu_rows_set_strings(list, rows * bytes);
    /* Leave room for wider values and units. The pool allocates
     * its first block only when a label needs copying. */
    else if (rows > pool_rows)
-      file_list_set_strings(list, 4096);
+      menu_rows_set_strings(list, 4096);
 }
 
 static VIDEO_NOINLINE char *menu_displaylist_lend_float(char fallback[16],
@@ -4094,7 +4094,7 @@ static VIDEO_NOINLINE const char *menu_displaylist_lend_int(
 }
 
 static unsigned menu_displaylist_parse_core_option_dropdown_list(
-      file_list_t *info_list, const char *info_path)
+      menu_rows_t *info_list, const char *info_path)
 {
    size_t j;
    char val_d[16];
@@ -4143,7 +4143,7 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
    val_off_str  = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF);
 
    if (option->num_values > info_list->capacity)
-      file_list_reserve(info_list, option->num_values);
+      menu_rows_reserve(info_list, option->num_values);
 
    /* Loop over all option values */
    for (j = 0; j < option->num_values; j++)
@@ -4183,7 +4183,7 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
    return count;
 }
 
-unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
+unsigned menu_displaylist_parse_core_option_override_list(menu_rows_t *list,
       bool show_core_options_flush)
 {
    unsigned count               = 0;
@@ -4276,7 +4276,7 @@ end:
    return count;
 }
 
-unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
+unsigned menu_displaylist_parse_remap_file_manager_list(menu_rows_t *list,
       bool remap_save_on_exit)
 {
    unsigned count                = 0;
@@ -4464,7 +4464,7 @@ static unsigned menu_displaylist_parse_supported_cores(
                msg_hash_to_str(core_enum_label), core_enum_label,
                FILE_TYPE_CORE, 0, 0, NULL))
          {
-            file_list_set_alt_at_offset(info->list, entry_idx, core_name);
+            menu_rows_set_alt_at_offset(info->list, entry_idx, core_name);
             core_available = true;
             entry_idx++;
             count++;
@@ -4473,7 +4473,7 @@ static unsigned menu_displaylist_parse_supported_cores(
 
       /* If cores were found, sort the displaylist now */
       if (core_available)
-         file_list_sort_on_alt(info->list);
+         menu_rows_sort_on_alt(info->list);
 
       /* If we have a 'pending' entry, prepended it
        * to the displaylist */
@@ -4492,7 +4492,7 @@ static unsigned menu_displaylist_parse_supported_cores(
                msg_hash_to_str(current_core_enum_label),
                current_core_enum_label, FILE_TYPE_CORE, 0, 0);
 
-         file_list_set_alt_at_offset(info->list, 0, entry_alt_text);
+         menu_rows_set_alt_at_offset(info->list, 0, entry_alt_text);
 
          core_available = true;
          count++;
@@ -4542,7 +4542,7 @@ static unsigned menu_displaylist_parse_supported_cores(
                   current_core_enum_label, FILE_TYPE_DIRECT_LOAD, 0, 0, NULL))
             {
                if (core_name && *core_name)
-                  file_list_set_alt_at_offset(info->list, 0, core_name);
+                  menu_rows_set_alt_at_offset(info->list, 0, core_name);
                core_available = true;
                count++;
             }
@@ -4590,7 +4590,7 @@ static unsigned menu_displaylist_parse_supported_cores(
 const char *vulkan_get_moltenvk_version(void);
 #endif
 
-static VIDEO_NOINLINE unsigned menu_display_info_row(file_list_t *list,
+static VIDEO_NOINLINE unsigned menu_display_info_row(menu_rows_t *list,
       char *entry, enum msg_hash_enums title, const char *value)
 {
    size_t len = menu_info_prefix(entry, msg_hash_to_str(title));
@@ -4601,7 +4601,7 @@ static VIDEO_NOINLINE unsigned menu_display_info_row(file_list_t *list,
 /* System Information > Display Information: the display in use as
  * the display server sees it. Rebuilt on every entry, so back out and
  * in to refresh. */
-static unsigned menu_displaylist_parse_display_info(file_list_t *list)
+static unsigned menu_displaylist_parse_display_info(menu_rows_t *list)
 {
    char entry[NAME_MAX_LENGTH];
    unsigned count = 0;
@@ -4765,7 +4765,7 @@ static VIDEO_NOINLINE void menu_displaylist_hex_bytes(char *out, size_t size,
 
 #ifdef HAVE_MODELINE
 /* One "Label: value" line */
-static VIDEO_NOINLINE bool menu_displaylist_edid_line(file_list_t *list,
+static VIDEO_NOINLINE bool menu_displaylist_edid_line(menu_rows_t *list,
       enum msg_hash_enums label, const char *value)
 {
    char entry[NAME_MAX_LENGTH];
@@ -4778,7 +4778,7 @@ static VIDEO_NOINLINE bool menu_displaylist_edid_line(file_list_t *list,
 }
 
 /* One "Label n: value" line */
-static VIDEO_NOINLINE bool menu_displaylist_edid_line_n(file_list_t *list,
+static VIDEO_NOINLINE bool menu_displaylist_edid_line_n(menu_rows_t *list,
       enum msg_hash_enums label, unsigned n, const char *value)
 {
    char entry[NAME_MAX_LENGTH];
@@ -4802,7 +4802,7 @@ static VIDEO_NOINLINE size_t menu_displaylist_edid_cat(char *s, size_t _len, siz
 /* System Information > Display Information > EDID: the block the
  * display server read off the display in use, decoded field by field
  * by the reader in gfx/modeline/modeline.c, then the raw bytes. */
-static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
+static unsigned menu_displaylist_parse_display_edid(menu_rows_t *list)
 {
    unsigned count = 0;
    char value[512];
@@ -5244,7 +5244,7 @@ static unsigned menu_displaylist_parse_display_edid(file_list_t *list)
  * and VID/PID; for a controller that connects over Bluetooth to an
  * address it keeps, that address, and a row to pair it with this
  * computer.  Every row carries its port in entry_idx. */
-static unsigned menu_displaylist_parse_input_info(file_list_t *list)
+static unsigned menu_displaylist_parse_input_info(menu_rows_t *list)
 {
    char entry[NAME_MAX_LENGTH];
    char host_str[18];
@@ -5568,7 +5568,7 @@ static unsigned menu_displaylist_parse_input_info(file_list_t *list)
    return count;
 }
 
-static VIDEO_NOINLINE unsigned menu_system_info_row(file_list_t *list,
+static VIDEO_NOINLINE unsigned menu_system_info_row(menu_rows_t *list,
       char *entry, const char *title, const char *value)
 {
    size_t len = menu_info_prefix(entry, title);
@@ -5576,7 +5576,7 @@ static VIDEO_NOINLINE unsigned menu_system_info_row(file_list_t *list,
    return menu_entries_append_info(list, entry, MENU_ENUM_LABEL_SYSTEM_INFO_ENTRY, 0);
 }
 
-static unsigned menu_displaylist_parse_system_info(file_list_t *list)
+static unsigned menu_displaylist_parse_system_info(menu_rows_t *list)
 {
    char entry[NAME_MAX_LENGTH];
    size_t _len;
@@ -6053,7 +6053,7 @@ typedef struct menu_playlist_row_ctx
 
 /* One playlist entry as a menu row: 1 appended, 0 filtered out by the
  * search terms, -1 when the append failed. */
-static int menu_displaylist_playlist_row(file_list_t *info_list,
+static int menu_displaylist_playlist_row(menu_rows_t *info_list,
       playlist_t *playlist, size_t i, const menu_playlist_row_ctx_t *ctx)
 {
    char menu_entry_lbl[NAME_MAX_LENGTH];
@@ -6142,7 +6142,7 @@ static int menu_displaylist_playlist_row(file_list_t *info_list,
       size_t remaining = playlist_size(playlist) - i;
       if (remaining <= info_list->capacity
             && remaining <= (size_t)-1 - info_list->size)
-         file_list_reserve(info_list, info_list->size + remaining);
+         menu_rows_reserve(info_list, info_list->size + remaining);
    }
    return menu_entries_append_playlist(info_list, lbl, entry_path, i)
          ? 1 : -1;
@@ -6165,16 +6165,16 @@ void menu_displaylist_playlist_view_set_title_order(bool enable)
 
 static int playlist_view_index_cmp(const void *a, const void *b)
 {
-   const struct item_file *left  = (const struct item_file*)a;
-   const struct item_file *right = (const struct item_file*)b;
+   const struct menu_row *left  = (const struct menu_row*)a;
+   const struct menu_row *right = (const struct menu_row*)b;
    return (left->entry_idx > right->entry_idx)
         - (left->entry_idx < right->entry_idx);
 }
 
 static int playlist_view_title_cmp(const void *a, const void *b)
 {
-   const struct item_file *left  = (const struct item_file*)a;
-   const struct item_file *right = (const struct item_file*)b;
+   const struct menu_row *left  = (const struct menu_row*)a;
+   const struct menu_row *right = (const struct menu_row*)b;
    int order = strcasecmp(left->path ? left->path : "",
          right->path ? right->path : "");
    return order ? order : playlist_view_index_cmp(a, b);
@@ -6182,7 +6182,7 @@ static int playlist_view_title_cmp(const void *a, const void *b)
 
 /* The display row owns its menu callbacks and driver node. Move the
  * complete row, leaving its underlying playlist index untouched. */
-size_t menu_displaylist_playlist_view_sort(file_list_t *list,
+size_t menu_displaylist_playlist_view_sort(menu_rows_t *list,
       size_t selection, bool by_title)
 {
    size_t start = 0;
@@ -6254,7 +6254,7 @@ enum menu_staged_rows_kind
 
 typedef struct menu_staged_rows
 {
-   file_list_t list;
+   menu_rows_t list;
    menu_playlist_row_ctx_t ctx;   /* playlist rows */
    const void *source;            /* playlist_t, database_info_names_t */
    const char *source_path;       /* playlist: path for rows without content;
@@ -6270,7 +6270,7 @@ typedef struct menu_staged_rows
 } menu_staged_rows_t;
 
 static menu_staged_rows_t *menu_staged_rows;
-static file_list_t *menu_staged_rows_retired;
+static menu_rows_t *menu_staged_rows_retired;
 
 static void menu_staged_rows_retire(void)
 {
@@ -6281,7 +6281,7 @@ static void menu_staged_rows_retire(void)
    /* A list too large to free in a frame goes back a batch a frame. */
    if (!menu_staged_rows_retired && rows->list.size)
    {
-      file_list_t *list = (file_list_t*)malloc(sizeof(*list));
+      menu_rows_t *list = (menu_rows_t*)malloc(sizeof(*list));
       if (list)
       {
          *list = rows->list;
@@ -6289,13 +6289,13 @@ static void menu_staged_rows_retire(void)
          memset(&rows->list, 0, sizeof(rows->list));
       }
    }
-   file_list_deinitialize(&rows->list);
+   menu_rows_deinitialize(&rows->list);
    free(rows);
 }
 
 static void menu_staged_rows_reap(void)
 {
-   file_list_t *list = menu_staged_rows_retired;
+   menu_rows_t *list = menu_staged_rows_retired;
    retro_perf_tick_t mark;
    unsigned n = 0;
    if (!list)
@@ -6305,11 +6305,11 @@ static void menu_staged_rows_reap(void)
    {
       if (!(n & 15) && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 1000)
          return;
-      file_list_pop(list, NULL);
+      menu_rows_pop(list, NULL);
    }
    if (!list->size)
    {
-      file_list_deinitialize(list);
+      menu_rows_deinitialize(list);
       free(list);
       menu_staged_rows_retired = NULL;
    }
@@ -6318,19 +6318,19 @@ static void menu_staged_rows_reap(void)
 #ifdef HAVE_LIBRETRODB
 /* One database record as a menu row: 1 appended, 0 nameless, -1 when
  * the append failed. */
-static int menu_displaylist_database_row(file_list_t *list,
+static int menu_displaylist_database_row(menu_rows_t *list,
       const database_info_names_t *db_list, size_t i, const char *rdb_path)
 {
    const char *name = db_list->list[i].name;
    if (!name || !*name)
       return 0;
-   return menu_entries_append(list, name, file_list_shared_label(list, rdb_path),
+   return menu_entries_append(list, name, menu_rows_shared_label(list, rdb_path),
          MENU_ENUM_LABEL_RDB_ENTRY, FILE_TYPE_RDB_ENTRY, 0, 0, NULL)
       ? 1 : -1;
 }
 #endif
 
-static int menu_staged_rows_row(menu_staged_rows_t *rows, file_list_t *list,
+static int menu_staged_rows_row(menu_staged_rows_t *rows, menu_rows_t *list,
       size_t i)
 {
 #ifdef HAVE_LIBRETRODB
@@ -6346,7 +6346,7 @@ static int menu_staged_rows_row(menu_staged_rows_t *rows, file_list_t *list,
 static bool menu_staged_rows_in_view(const menu_staged_rows_t *rows)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   const file_list_t *stack   = menu_st->entries.list
+   const menu_rows_t *stack   = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    return stack && stack->size && stack->size == rows->depth
       && string_is_equal(stack->list[stack->size - 1].path, rows->stack_path)
@@ -6373,7 +6373,7 @@ static bool menu_staged_rows_current(const menu_staged_rows_t *rows)
 /* Takes completed staged rows of @kind into @info_list, the live list:
  * returns their count, or -1 when there are none for this view.  Any
  * other staging is dropped - this view is being rebuilt. */
-static int menu_staged_rows_take(file_list_t *info_list, uint8_t kind)
+static int menu_staged_rows_take(menu_rows_t *info_list, uint8_t kind)
 {
    menu_staged_rows_t *rows = menu_staged_rows;
    if (   rows && rows->ready && rows->kind == kind
@@ -6381,7 +6381,7 @@ static int menu_staged_rows_take(file_list_t *info_list, uint8_t kind)
    {
       int count = (int)rows->count;
       menu_entries_clear(info_list);
-      file_list_deinitialize(info_list);
+      menu_rows_deinitialize(info_list);
       *info_list = rows->list;
       memset(&rows->list, 0, sizeof(rows->list));
       menu_staged_rows_retire();
@@ -6397,10 +6397,10 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
 {
    menu_staged_rows_t *rows;
    struct menu_state *menu_st = menu_state_get_ptr();
-   const file_list_t *stack   = menu_st->entries.list
+   const menu_rows_t *stack   = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    const char *strings[3];
-   const struct item_file *top;
+   const struct menu_row *top;
    bool same_path;
    if (!stack || !stack->size)
       return NULL;
@@ -6422,7 +6422,7 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
    rows->source_path    = strings[0] ? strings[0] : "";
    rows->stack_path     = same_path ? strings[0] : strings[1];
    rows->stack_label    = strings[2];
-   if (reserve && !file_list_reserve(&rows->list, reserve))
+   if (reserve && !menu_rows_reserve(&rows->list, reserve))
    {
       menu_staged_rows_retire();
       return NULL;
@@ -6430,18 +6430,18 @@ static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
    /* Rows' strings go into blocks the list owns, not a strdup() each
     * (and a free() each when it is cleared or retired): sized from the
     * row count, the store grows past it as needed */
-   file_list_set_strings(&rows->list, reserve * 64);
+   menu_rows_set_strings(&rows->list, reserve * 64);
    return rows;
 }
 
 /* The first batch into @info_list with a loading row after it. */
 static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
-      file_list_t *info_list)
+      menu_rows_t *info_list)
 {
    size_t i;
    unsigned count = 0;
    if (!rows->ctx.term_count)
-      file_list_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
+      menu_rows_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
    for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
       if (menu_staged_rows_row(rows, info_list, i) > 0)
          count++;
@@ -6510,7 +6510,7 @@ void menu_displaylist_staged_deinit(void)
 }
 
 static int menu_displaylist_parse_playlist(
-      file_list_t *info_list,
+      menu_rows_t *info_list,
       const char *info_path, playlist_t *playlist,
       settings_t *settings,
       const char *path_playlist,
@@ -6614,7 +6614,7 @@ static int menu_displaylist_parse_playlist(
       /* Filtered lists grow as matches arrive; the source size can be
        * much larger than the number of rows that will be displayed. */
       size_t reserve = search_terms ? 0 : list_size;
-      const file_list_t *live    = menu_st->entries.list
+      const menu_rows_t *live    = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
       /* Refreshes restore selection separately. Pass (size_t)-1 to skip
        * tracking a row through the title sort. */
@@ -6671,10 +6671,10 @@ static int menu_displaylist_parse_playlist(
       }
 
       /* Generated titles and edited strings still need list storage. */
-      file_list_set_strings(info_list, reserve * 64);
+      menu_rows_set_strings(info_list, reserve * 64);
       playlist_lend_strings(playlist, info_list);
       if (reserve)
-         file_list_reserve(info_list, reserve);
+         menu_rows_reserve(info_list, reserve);
       for (i = first_row; i < list_size; i++)
          if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
             count++;
@@ -6703,7 +6703,7 @@ static VIDEO_NOINLINE void rdb_entry_append_value(
       const char *actual_string,
       size_t actual_len,
       const char *path,
-      file_list_t *list,
+      menu_rows_t *list,
       char *out_lbl, size_t capacity)
 {
    char tmp[128];
@@ -7139,7 +7139,7 @@ static int menu_displaylist_parse_database_entry(menu_handle_t *menu,
 #endif
 
 VIDEO_NOINLINE int menu_displaylist_parse_settings_enum(
-      file_list_t *info_list,
+      menu_rows_t *info_list,
       enum menu_displaylist_parse_type parse_type,
       bool add_empty_entry,
       rarch_setting_t *setting,
@@ -7433,7 +7433,7 @@ static int menu_displaylist_parse_horizontal_list(
       settings_t *settings,
       menu_displaylist_info_t *info)
 {
-   struct item_file *item              = NULL;
+   struct menu_row *item              = NULL;
    const menu_ctx_driver_t *driver_ctx = menu_st->driver_ctx;
    size_t selection                    = driver_ctx->list_get_selection ? driver_ctx->list_get_selection(menu_st->userdata) : 0;
    size_t _len = driver_ctx->list_get_size ? driver_ctx->list_get_size(menu_st->userdata, MENU_LIST_TABS) : 0;
@@ -7441,7 +7441,7 @@ static int menu_displaylist_parse_horizontal_list(
    if (!driver_ctx->list_get_entry)
       return -1;
 
-   if (!(item = (struct item_file*)driver_ctx->list_get_entry(menu_st->userdata, MENU_LIST_HORIZONTAL,
+   if (!(item = (struct menu_row*)driver_ctx->list_get_entry(menu_st->userdata, MENU_LIST_HORIZONTAL,
                (unsigned)(selection - (_len +1)))))
       return -1;
 
@@ -7479,7 +7479,7 @@ static int menu_displaylist_parse_horizontal_list(
 }
 
 static int menu_displaylist_parse_load_content_settings(
-      file_list_t *list, settings_t *settings,
+      menu_rows_t *list, settings_t *settings,
       bool horizontal)
 {
    unsigned count         = 0;
@@ -7861,7 +7861,7 @@ static int menu_displaylist_parse_load_content_settings(
 }
 
 static int menu_displaylist_parse_horizontal_content_actions(
-      menu_handle_t *menu, settings_t *settings, file_list_t *list)
+      menu_handle_t *menu, settings_t *settings, menu_rows_t *list)
 {
    bool content_loaded                 = false;
    playlist_t *playlist                = playlist_get_cached();
@@ -8013,8 +8013,8 @@ static int menu_displaylist_parse_horizontal_content_actions(
          if (remove_entry_enabled)
          {
             menu_list_t *menu_list      = menu_st->entries.list;
-            file_list_t *menu_stack     = MENU_LIST_GET(menu_list, 0);
-            struct item_file *stack_top = menu_stack->list;
+            menu_rows_t *menu_stack     = MENU_LIST_GET(menu_list, 0);
+            struct menu_row *stack_top = menu_stack->list;
             size_t depth                = menu_stack->size;
             unsigned current_type       = (depth > 0 ? stack_top[depth - 1].type : 0);
 
@@ -8116,7 +8116,7 @@ static int menu_displaylist_parse_horizontal_content_actions(
    return 0;
 }
 
-static unsigned menu_displaylist_parse_information_list(file_list_t *info_list)
+static unsigned menu_displaylist_parse_information_list(menu_rows_t *info_list)
 {
    unsigned count                    = 0;
    core_info_t   *core_info          = NULL;
@@ -8260,7 +8260,7 @@ static void menu_playlist_display_name(char *name, const char *file, size_t stem
 }
 
 static unsigned menu_displaylist_parse_playlists(
-      file_list_t *info_list,
+      menu_rows_t *info_list,
       unsigned type_default,
       const char *path,
       settings_t *settings,
@@ -8459,7 +8459,7 @@ static unsigned menu_displaylist_parse_playlists(
          len = (size_t)(dot - fname);
          if (len >= sizeof(lbl) - _len)
             len = sizeof(lbl) - _len - 1;
-         title = file_list_strings_alloc(info_list->strings, _len + len + 1);
+         title = menu_string_store_alloc(info_list->strings, _len + len + 1);
          if (title)
          {
             memcpy(title, lbl, _len);
@@ -8508,7 +8508,7 @@ static unsigned menu_displaylist_parse_playlists(
 #if defined(HAVE_XMB) || defined(HAVE_OZONE)
 /* The horizontal walk and both driver callbacks consume the request
  * synchronously. Its strings are borrowed for this call only. */
-void menu_displaylist_horizontal_playlists(file_list_t *list,
+void menu_displaylist_horizontal_playlists(menu_rows_t *list,
       settings_t *settings, void (*prepare)(void *), void *data)
 {
    menu_displaylist_info_t info;
@@ -8530,18 +8530,18 @@ void menu_displaylist_horizontal_playlists(file_list_t *list,
    }
 }
 
-static VIDEO_NOINLINE void menu_playlist_name_fallback(file_list_t *list,
+static VIDEO_NOINLINE void menu_playlist_name_fallback(menu_rows_t *list,
       size_t index, const char *name, size_t len)
 {
-   char *out = file_list_alloc_alt(list, index, len);
+   char *out = menu_rows_alloc_alt(list, index, len);
    if (out && len)
       memcpy(out, name, len);
 }
 
-void menu_displaylist_set_playlist_name(file_list_t *list,
+void menu_displaylist_set_playlist_name(menu_rows_t *list,
       size_t index, bool truncate, bool utf8)
 {
-   struct item_file *item = &list->list[index];
+   struct menu_row *item = &list->list[index];
    const char *name, *dot;
    size_t len;
    if (!item->path)
@@ -8579,7 +8579,7 @@ void menu_displaylist_set_playlist_name(file_list_t *list,
    }
    if (!item->alt && list->strings && len)
    {
-      item->alt = file_list_strings_dup_len(list->strings, name, len);
+      item->alt = menu_string_store_dup_len(list->strings, name, len);
       if (item->alt)
          return;
    }
@@ -8725,7 +8725,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
          if (     core_info_find(path, &core_info)
                && core_info->display_name
                && *core_info->display_name)
-            file_list_set_alt_at_offset(info->list, info->list->size - 1,
+            menu_rows_set_alt_at_offset(info->list, info->list->size - 1,
                   core_info->display_name);
       }
    }
@@ -8736,7 +8736,7 @@ static unsigned menu_displaylist_parse_cores(menu_handle_t *menu,
    return count;
 }
 
-static unsigned menu_displaylist_parse_playlist_files(file_list_t *list,
+static unsigned menu_displaylist_parse_playlist_files(menu_rows_t *list,
       enum menu_displaylist_ctl_state type, settings_t *settings)
 {
    struct menu_dirwalk_names names = {0};
@@ -8802,7 +8802,7 @@ static unsigned menu_displaylist_parse_playlist_files(file_list_t *list,
 
       label = thumbnails ? file : full;
       if (stem && stem < NAME_MAX_LENGTH - 1)
-         display = file_list_strings_dup_len(list->strings, file, stem);
+         display = menu_string_store_dup_len(list->strings, file, stem);
       if (display)
          menu_entries_append_owned(list, display, label,
                action, item_type, 0, 0, NULL);
@@ -8885,7 +8885,7 @@ static unsigned menu_displaylist_parse_playlist_files(file_list_t *list,
 }
 
 static bool menu_displaylist_parse_playlist_manager_settings(
-      menu_handle_t *menu, settings_t *settings, file_list_t *list,
+      menu_handle_t *menu, settings_t *settings, menu_rows_t *list,
       const char *playlist_path)
 {
    bool is_content_history      = false;
@@ -9037,7 +9037,7 @@ static bool menu_displaylist_parse_playlist_manager_settings(
    return true;
 }
 
-static VIDEO_NOINLINE unsigned menu_content_info_row(file_list_t *list,
+static VIDEO_NOINLINE unsigned menu_content_info_row(menu_rows_t *list,
       char *tmp, const char *title, const char *value, const char *label,
       enum msg_hash_enums id)
 {
@@ -9055,7 +9055,7 @@ static VIDEO_NOINLINE unsigned menu_content_info_row(file_list_t *list,
 }
 
 static unsigned menu_displaylist_parse_content_information(
-      menu_handle_t *menu, settings_t *settings, file_list_t *info_list)
+      menu_handle_t *menu, settings_t *settings, menu_rows_t *info_list)
 {
    char tmp[PATH_MAX_LENGTH];
    char content_label[NAME_MAX_LENGTH];
@@ -9072,7 +9072,7 @@ static unsigned menu_displaylist_parse_content_information(
    bool playlist_valid                 = false;
    const char *origin_label            = NULL;
    struct menu_state *menu_st          = menu_state_get_ptr();
-   file_list_t *list                   = NULL;
+   menu_rows_t *list                   = NULL;
    unsigned count                      = 0;
    bool content_loaded                 = !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)
       && (loaded_content_path && *loaded_content_path)
@@ -9312,7 +9312,7 @@ static unsigned menu_displaylist_parse_content_information(
    return count;
 }
 
-static unsigned menu_displaylist_parse_disk_options(file_list_t *list)
+static unsigned menu_displaylist_parse_disk_options(menu_rows_t *list)
 {
    unsigned count                = 0;
    rarch_system_info_t *sys_info = &runloop_state_get_ptr()->system;
@@ -9382,7 +9382,7 @@ static unsigned menu_displaylist_parse_disk_options(file_list_t *list)
    return count;
 }
 
-static int menu_displaylist_append_devices(file_list_t *list,
+static int menu_displaylist_append_devices(menu_rows_t *list,
       struct audio_device_list *devices, const char *current,
       enum msg_hash_enums id, unsigned type, bool include_default)
 {
@@ -9410,7 +9410,7 @@ static int menu_displaylist_append_devices(file_list_t *list,
    return count;
 }
 
-static int menu_displaylist_parse_audio_device_list(file_list_t *info_list,
+static int menu_displaylist_parse_audio_device_list(menu_rows_t *info_list,
       const char *info_path)
 {
    enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info_path);
@@ -9432,7 +9432,7 @@ static int menu_displaylist_parse_audio_device_list(file_list_t *info_list,
          MENU_SETTING_DROPDOWN_ITEM_AUDIO_DEVICE, true);
 }
 
-static int menu_displaylist_parse_midi_device_list(file_list_t *info_list,
+static int menu_displaylist_parse_midi_device_list(menu_rows_t *info_list,
       const char *info_path)
 {
    enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info_path);
@@ -9469,7 +9469,7 @@ static int menu_displaylist_parse_midi_device_list(file_list_t *info_list,
 
 #ifdef HAVE_MICROPHONE
 static int menu_displaylist_parse_microphone_device_list(
-      file_list_t *info_list, const char *info_path)
+      menu_rows_t *info_list, const char *info_path)
 {
    enum msg_hash_enums enum_idx = (enum msg_hash_enums)atoi(info_path);
    rarch_setting_t     *setting = menu_setting_find_enum(enum_idx);
@@ -9494,7 +9494,7 @@ static int menu_displaylist_parse_microphone_device_list(
 #endif
 
 static int menu_displaylist_parse_input_retropad_bind_list(
-      file_list_t *info_list, const char *info_path)
+      menu_rows_t *info_list, const char *info_path)
 {
    unsigned count                = 0;
    unsigned i                    = 0;
@@ -9538,7 +9538,7 @@ static int menu_displaylist_parse_input_retropad_bind_list(
 }
 
 static int menu_displaylist_parse_input_device_type_list(
-      file_list_t *info_list, const char *info_path)
+      menu_rows_t *info_list, const char *info_path)
 {
    unsigned devices[128];
    unsigned i, port, types, current_device;
@@ -9635,7 +9635,7 @@ static VIDEO_NOINLINE const char *menu_displaylist_device_name(const char *name)
 }
 
 static unsigned menu_displaylist_parse_input_device_names(
-      file_list_t *list, const char *info_path, settings_t *settings,
+      menu_rows_t *list, const char *info_path, settings_t *settings,
       bool keyboard)
 {
    enum msg_hash_enums id = (enum msg_hash_enums)atoi(info_path);
@@ -9719,7 +9719,7 @@ static unsigned menu_displaylist_parse_input_device_names(
          }
       }
 
-      if (!*entry || file_list_search(list, entry, &previous))
+      if (!*entry || menu_rows_search(list, entry, &previous))
          continue;
       if (!menu_entries_append(list, entry, entry, MSG_UNKNOWN,
                type, 0, count, NULL))
@@ -9839,7 +9839,7 @@ static int menu_displaylist_parse_input_description_list(
 
 #ifdef HAVE_NETWORKING
 static unsigned menu_displaylist_parse_netplay_mitm_server_list(
-      file_list_t *info_list, const char *netplay_mitm_server)
+      menu_rows_t *info_list, const char *netplay_mitm_server)
 {
    size_t i;
    unsigned count                  = 0;
@@ -9860,7 +9860,7 @@ static unsigned menu_displaylist_parse_netplay_mitm_server_list(
 #endif
 
 static int menu_displaylist_parse_input_description_kbd_list(
-      file_list_t *info_list, unsigned info_type, settings_t *settings)
+      menu_rows_t *info_list, unsigned info_type, settings_t *settings)
 {
    size_t i;
    char *rows;
@@ -9902,7 +9902,7 @@ static int menu_displaylist_parse_input_description_kbd_list(
       prefix_len = placeholder - format;
 
    if (info_list->capacity < RARCH_MAX_KEYS)
-      file_list_reserve(info_list, RARCH_MAX_KEYS);
+      menu_rows_reserve(info_list, RARCH_MAX_KEYS);
    rows = menu_displaylist_input_rows(RARCH_MAX_KEYS);
 
    /* Loop over keyboard keys */
@@ -9985,7 +9985,7 @@ static int menu_displaylist_parse_playlist_generic(
 #ifdef HAVE_BLUETOOTH
 struct bluetooth_menu_devices
 {
-   file_list_t *list;
+   menu_rows_t *list;
    const char *label;
    unsigned count;
 };
@@ -10000,7 +10000,7 @@ static void bluetooth_append_device(void *userdata, const char *name)
 
 /* The devices the last scan found - their places in the list are the
  * driver's numbers for them - or that none were; then a scan again. */
-static unsigned bluetooth_list_fill(file_list_t *list)
+static unsigned bluetooth_list_fill(menu_rows_t *list)
 {
    struct bluetooth_menu_devices devices;
    devices.list  = list;
@@ -10030,7 +10030,7 @@ static void bluetooth_scan_callback(retro_task_t *task,
    unsigned menu_type                = 0;
    struct menu_state *menu_st        = menu_state_get_ptr();
    menu_list_t *menu_list            = menu_st->entries.list;
-   file_list_t *selection_buf        = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
+   menu_rows_t *selection_buf        = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
 
    menu_entries_get_last_stack(&path, &label, &menu_type, NULL, NULL);
 
@@ -10068,7 +10068,7 @@ static void wifi_scan_callback(retro_task_t *task,
  *
  * Ensure it doesn't overflow.
  **/
-static bool menu_displaylist_refresh(struct menu_state *menu_st, file_list_t *list)
+static bool menu_displaylist_refresh(struct menu_state *menu_st, menu_rows_t *list)
 {
    size_t list_size                = 0;
    if (list->size)
@@ -10108,7 +10108,7 @@ static bool menu_displaylist_refresh(struct menu_state *menu_st, file_list_t *li
  * so its index moves. Once the list is made it is forgotten, so a row
  * that is gone leaves the cursor at its index, or on Add Controller. */
 static void menu_displaylist_restore_plays_as_row(
-      struct menu_state *menu_st, file_list_t *list, unsigned page)
+      struct menu_state *menu_st, menu_rows_t *list, unsigned page)
 {
    size_t i;
    size_t rows         = 0;
@@ -10170,7 +10170,7 @@ static void menu_displaylist_restore_plays_as_row(
  * makes the list again with the cursor at its index: note the row it is
  * on, for the pass above to put it back. */
 static void menu_displaylist_keep_plays_as_row(
-      struct menu_state *menu_st, file_list_t *list)
+      struct menu_state *menu_st, menu_rows_t *list)
 {
    unsigned type;
    menu_handle_t *menu = menu_st->driver_data;
@@ -10194,7 +10194,7 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
 #endif
    struct menu_state *menu_st = menu_state_get_ptr();
    uint32_t info_flags        = info->flags;
-   file_list_t *info_list     = info->list;
+   menu_rows_t *info_list     = info->list;
 
    if (info_flags & MD_FLAG_NEED_NAVIGATION_CLEAR)
    {
@@ -10206,7 +10206,7 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
       menu_st->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
 
    if (info_flags & MD_FLAG_NEED_SORT)
-      file_list_sort_on_alt(info_list);
+      menu_rows_sort_on_alt(info_list);
 
 #ifdef HAVE_NETWORKING
    if (      settings->bools.menu_show_core_updater
@@ -10338,7 +10338,7 @@ typedef struct menu_displaylist_build_info_selective
 } menu_displaylist_build_info_selective_t;
 
 static unsigned populate_playlist_thumbnail_mode_dropdown_list(
-      file_list_t *list, enum playlist_thumbnail_id thumbnail_id)
+      menu_rows_t *list, enum playlist_thumbnail_id thumbnail_id)
 {
    unsigned count             = 0;
    playlist_t *playlist       = playlist_get_cached();
@@ -10400,7 +10400,7 @@ static unsigned populate_playlist_thumbnail_mode_dropdown_list(
 }
 
 static unsigned menu_displaylist_parse_manual_content_scan_list(
-      file_list_t *info_list)
+      menu_rows_t *info_list)
 {
    unsigned count = 0;
    settings_t *settings = config_get_ptr();
@@ -10546,7 +10546,7 @@ static unsigned menu_displaylist_parse_manual_content_scan_list(
 #ifdef HAVE_CDROM
 struct menu_disc_rows
 {
-   file_list_t *list;
+   menu_rows_t *list;
    const char *format;
    unsigned type;
    unsigned index;
@@ -10583,7 +10583,7 @@ static void menu_append_disc_row(void *ctx, int id, const char *model)
       rows->count++;
 }
 
-static int menu_displaylist_parse_disc_info(file_list_t *info_list, unsigned type)
+static int menu_displaylist_parse_disc_info(menu_rows_t *info_list, unsigned type)
 {
    struct menu_disc_rows rows = {0};
    rows.list = info_list;
@@ -10624,7 +10624,7 @@ static int menu_subsystem_appendf(char *s, size_t len, size_t *pos,
 
 static unsigned menu_displaylist_populate_subsystem(
       const struct retro_subsystem_info* subsystem,
-      file_list_t *list, bool menu_show_sublabels)
+      menu_rows_t *list, bool menu_show_sublabels)
 {
    unsigned count           = 0;
    int i;
@@ -10735,7 +10735,7 @@ static unsigned menu_displaylist_populate_subsystem(
    return count;
 }
 
-static unsigned menu_displaylist_parse_session_setup(file_list_t *list)
+static unsigned menu_displaylist_parse_session_setup(menu_rows_t *list)
 {
    unsigned count = 0;
 
@@ -10812,7 +10812,7 @@ static unsigned menu_displaylist_parse_session_setup(file_list_t *list)
    return count;
 }
 
-static unsigned menu_displaylist_parse_session_core_list(file_list_t *list)
+static unsigned menu_displaylist_parse_session_core_list(menu_rows_t *list)
 {
    unsigned count = 0;
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
@@ -10824,7 +10824,7 @@ static unsigned menu_displaylist_parse_session_core_list(file_list_t *list)
 }
 
 #ifdef HAVE_NETWORKING
-static unsigned menu_displaylist_netplay_refresh_rooms(file_list_t *list)
+static unsigned menu_displaylist_netplay_refresh_rooms(menu_rows_t *list)
 {
    int i, j;
    char s[256];
@@ -11016,7 +11016,7 @@ void menu_displaylist_validation_dump(rarch_setting_t *list_settings)
          (unsigned)DISPLAYLIST_PENDING_CLEAR);
    for (t = 0; t <= (unsigned)DISPLAYLIST_PENDING_CLEAR; t++)
    {
-      file_list_t list;
+      menu_rows_t list;
       unsigned count;
       size_t i;
       /* Live values would make the fingerprint flap: the information
@@ -11047,14 +11047,14 @@ void menu_displaylist_validation_dump(rarch_setting_t *list_settings)
                list.list[i].path  ? list.list[i].path  : "",
                list.list[i].label ? list.list[i].label : "",
                list.list[i].type, (unsigned)list.list[i].entry_idx);
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
    }
    /* Same walk with include_everything: conditionally hidden rows
     * appear too, so refactors of the visibility plumbing are gated
     * on the full membership, not just what this environment shows. */
    for (t = 0; t <= (unsigned)DISPLAYLIST_PENDING_CLEAR; t++)
    {
-      file_list_t list;
+      menu_rows_t list;
       unsigned count;
       size_t i;
       /* Live values would make the fingerprint flap: the information
@@ -11085,7 +11085,7 @@ void menu_displaylist_validation_dump(rarch_setting_t *list_settings)
                list.list[i].path  ? list.list[i].path  : "",
                list.list[i].label ? list.list[i].label : "",
                list.list[i].type, (unsigned)list.list[i].entry_idx);
-      file_list_deinitialize(&list);
+      menu_rows_deinitialize(&list);
    }
    /* Second pass: menu_displaylist_ctl itself, the 271-case switch
     * the first pass never reached.  Each type builds in a forked
@@ -11144,7 +11144,7 @@ void menu_displaylist_validation_dump(rarch_setting_t *list_settings)
          break;
       if ((pid = fork()) == 0)
       {
-         file_list_t cl;
+         menu_rows_t cl;
          menu_displaylist_info_t info;
          FILE *w = fdopen(pfd[1], "w");
          size_t i2;
@@ -11215,7 +11215,7 @@ void menu_displaylist_validation_dump(rarch_setting_t *list_settings)
  * if nothing was appended, show the no-entries row. Returns the
  * possibly incremented count so call sites stay one line. */
 static VIDEO_NOINLINE unsigned menu_displaylist_no_entries_fallback(
-      file_list_t *list, unsigned count, unsigned entry_type)
+      menu_rows_t *list, unsigned count, unsigned entry_type)
 {
    if (count == 0)
       if (menu_displaylist_append_message(list,
@@ -11235,7 +11235,7 @@ static VIDEO_NOINLINE unsigned menu_displaylist_no_entries_fallback(
  * false or the cursor is past the new end. Only the first row is
  * probed: a list whose last build was the "no entries" row counts as
  * opened, which costs nothing, as there was no cursor to keep. */
-static bool menu_displaylist_is_refresh(const file_list_t *list,
+static bool menu_displaylist_is_refresh(const menu_rows_t *list,
       unsigned entry_type)
 {
    return list->size && list->list[0].type == entry_type;
@@ -11251,7 +11251,7 @@ typedef struct menu_displaylist_settings_row
 /* One loop for the runs of settings entries the displaylist switch
  * used to spell out call by call; a run is a readable table now. */
 static VIDEO_NOINLINE unsigned menu_displaylist_parse_settings_rows(
-      file_list_t *list, settings_t *settings,
+      menu_rows_t *list, settings_t *settings,
       const menu_displaylist_settings_row_t *rows, unsigned n)
 {
    unsigned i, count = 0;
@@ -11267,7 +11267,7 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_settings_rows(
 }
 
 static VIDEO_NOINLINE unsigned menu_displaylist_parse_build_list(
-      file_list_t *list, settings_t *settings,
+      menu_rows_t *list, settings_t *settings,
       const menu_displaylist_build_info_t *rows, unsigned n)
 {
    unsigned i, count = 0;
@@ -11538,7 +11538,7 @@ static int picker_paste(const char *path, const char *label, unsigned type,
 }
 #endif
 
-static size_t picker_value(file_list_t *list, unsigned *w, unsigned type,
+static size_t picker_value(menu_rows_t *list, unsigned *w, unsigned type,
       unsigned i, const char *label, char *s, size_t len,
       const char *path, char *s2, size_t len2)
 {
@@ -11558,7 +11558,7 @@ static size_t picker_value(file_list_t *list, unsigned *w, unsigned type,
 
 static int picker_open(const char *, const char *, unsigned, size_t, size_t);
 
-static bool picker_row(file_list_t *list, enum msg_hash_enums id)
+static bool picker_row(menu_rows_t *list, enum msg_hash_enums id)
 {
    menu_file_list_cbs_t *cbs;
    if (!menu_entries_append_action(list, id, "", id))
@@ -11625,8 +11625,8 @@ static int picker_open(const char *path, const char *label, unsigned type,
       size_t idx, size_t entry_idx)
 {
    menu_list_t *lists = menu_state_get_ptr()->entries.list;
-   file_list_t *list  = MENU_LIST_GET_SELECTION(lists, 0);
-   file_list_t *stack = MENU_LIST_GET(lists, 0);
+   menu_rows_t *list  = MENU_LIST_GET_SELECTION(lists, 0);
+   menu_rows_t *stack = MENU_LIST_GET(lists, 0);
    menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)list->list[idx].actiondata;
    menu_displaylist_info_t info;
    picker_target = cbs->enum_idx;
@@ -11647,7 +11647,7 @@ static int picker_open(const char *path, const char *label, unsigned type,
 }
 
 static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
-      file_list_t *list, settings_t *settings,
+      menu_rows_t *list, settings_t *settings,
       const menu_displaylist_build_info_selective_t *rows, unsigned n,
       bool include_everything)
 {
@@ -11698,7 +11698,7 @@ static VIDEO_NOINLINE unsigned menu_displaylist_parse_selective_list(
 
 /* The screen page and inline lists share these rows in display order. */
 static VIDEO_NOINLINE unsigned menu_displaylist_screen_rows(
-      file_list_t *list, settings_t *settings, unsigned screen)
+      menu_rows_t *list, settings_t *settings, unsigned screen)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
    static const msg_hash_id_t rows[] = {
@@ -11739,7 +11739,7 @@ static VIDEO_NOINLINE unsigned menu_displaylist_screen_rows(
 /* Game Screen @screen's own window: fullscreen and size, and where it
  * goes once it has a size */
 static unsigned menu_displaylist_video_screen_window_rows(
-      file_list_t *list, settings_t *settings, unsigned screen)
+      menu_rows_t *list, settings_t *settings, unsigned screen)
 {
    static const struct
    {
@@ -11778,7 +11778,7 @@ static unsigned menu_displaylist_video_screen_window_rows(
  * ordinal and own in entry_idx and its name in path: rows are drawn
  * where the list is not read. */
 static unsigned menu_displaylist_video_hdr_display_rows(
-      file_list_t *list, settings_t *settings)
+      menu_rows_t *list, settings_t *settings)
 {
    char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
    char name[NAME_MAX_LENGTH];
@@ -11805,7 +11805,7 @@ static unsigned menu_displaylist_video_hdr_display_rows(
                MENU_SETTING_ACTION, 0, displays[i].ordinal
                | (displays[i].own ? MENU_HDR_DISPLAY_ROW_OWN : 0), NULL))
       {
-         file_list_set_alt_at_offset(list, list->size - 1, key);
+         menu_rows_set_alt_at_offset(list, list->size - 1, key);
          rows++;
       }
    }
@@ -11888,7 +11888,7 @@ static unsigned menu_displaylist_controller_slots(settings_t *settings,
 /* A Plays As row for @row (a slot, or MAX_INPUT_DEVICES and an entry);
  * @page is the N of Port N Controls > Controllers, 0 in
  * Settings > Input > Controllers. */
-static bool menu_displaylist_append_plays_as_row(file_list_t *list,
+static bool menu_displaylist_append_plays_as_row(menu_rows_t *list,
       const char *name, unsigned row, size_t page)
 {
    return menu_entries_append(list, name,
@@ -11902,7 +11902,7 @@ static bool menu_displaylist_append_plays_as_row(file_list_t *list,
  * binds and remaps are port M's. Settings' links (@remaps false) are
  * RetroPad Binds' entries, the Quick Menu's are Controls' entries. */
 static unsigned menu_displaylist_parse_input_port_links(
-      file_list_t *list, settings_t *settings, unsigned user, bool remaps)
+      menu_rows_t *list, settings_t *settings, unsigned user, bool remaps)
 {
    unsigned u;
    unsigned count     = 0;
@@ -11948,7 +11948,7 @@ static unsigned menu_displaylist_parse_input_port_links(
 /* The type of the row the cursor (@selection) is on when @list is
  * Quick Menu Port N Controls (@port = N - 1) as last made, as a hotplug
  * makes it again; 0 for another list. Every row type on it is its own. */
-static unsigned menu_displaylist_remap_port_row(file_list_t *list,
+static unsigned menu_displaylist_remap_port_row(menu_rows_t *list,
       unsigned port, size_t selection)
 {
    size_t i;
@@ -11968,7 +11968,7 @@ static unsigned menu_displaylist_remap_port_row(file_list_t *list,
  * connected controller playing as that player, in port order, then
  * the links to the sharers' own pages. */
 static void menu_displaylist_parse_input_port_controllers(
-      file_list_t *list, settings_t *settings, unsigned user)
+      menu_rows_t *list, settings_t *settings, unsigned user)
 {
    unsigned u;
    unsigned p_user    = input_config_user_player(user);
@@ -12040,7 +12040,7 @@ static unsigned menu_displaylist_parse_input_plays_as_add_list(
  * order, then those past Max Users, then the Plays As entries of the
  * controllers that are gone, then Headset Controls. */
 static unsigned menu_displaylist_parse_input_controllers(
-      file_list_t *list, settings_t *settings)
+      menu_rows_t *list, settings_t *settings)
 {
    char name_buf[NAME_MAX_LENGTH];
    unsigned slots[MAX_INPUT_DEVICES];
@@ -12073,7 +12073,7 @@ static unsigned menu_displaylist_parse_input_controllers(
 }
 
 unsigned menu_displaylist_build_list(
-      file_list_t *list,
+      menu_rows_t *list,
       settings_t *settings,
       enum menu_displaylist_ctl_state type,
       bool include_everything)
@@ -13103,7 +13103,7 @@ unsigned menu_displaylist_build_list(
             if (max_users > MAX_USERS)
                max_users = MAX_USERS;
             if (max_users >= 4)
-               file_list_set_strings(list, max_users * 32);
+               menu_rows_set_strings(list, max_users * 32);
             for (p = 0; p < max_users; p++)
             {
                char val_s[NAME_MAX_LENGTH];
@@ -13738,7 +13738,7 @@ unsigned menu_displaylist_build_list(
                   menu_displaylist_lend.setting_rows,
                   sizeof(menu_displaylist_lend.setting_rows));
                if (list && size > list->capacity)
-                  file_list_reserve(list, size);
+                  menu_rows_reserve(list, size);
                for (i = 0; i < size; i++)
                {
                   const video_display_config_t *mode = &video_list[i];
@@ -13749,7 +13749,7 @@ unsigned menu_displaylist_build_list(
                   char *p;
                   /* Pool overflow only once the shared rows run out. */
                   if (row_s == str && list && !list->strings)
-                     file_list_set_strings(list, 4096);
+                     menu_rows_set_strings(list, 4096);
                   /* Two 16-bit axes, a signed rate and all punctuation
                    * fit in 32 bytes. Bound the floating suffix separately. */
                   p = menu_displaylist_write_uint(row_s, VIDEO_SCALE_W(mode->dims));
@@ -13816,7 +13816,7 @@ unsigned menu_displaylist_build_list(
                   sizeof(menu_displaylist_lend.setting_rows));
 
                if (list && core_info_list->count >= list->capacity)
-                  file_list_reserve(list, core_info_list->count + 1);
+                  menu_rows_reserve(list, core_info_list->count + 1);
 
                /* Add N/A entry */
                count += menu_entries_append_dropdown(list,
@@ -13991,7 +13991,7 @@ unsigned menu_displaylist_build_list(
                if (names.files)
                {
                   if (index == (names.database ? 2u : 3u) && list->capacity < names.size + index)
-                     file_list_reserve(list, names.size + index);
+                     menu_rows_reserve(list, names.size + index);
                   count += menu_entries_append_dropdown_stored(list, (char*)name, "",
                         MENU_ENUM_LABEL_NO_ITEMS, item, index, 0, selected);
                }
@@ -14017,7 +14017,7 @@ unsigned menu_displaylist_build_list(
             {
                core_info_qsort(cores, CORE_INFO_LIST_SORT_DISPLAY_NAME);
                if (list && cores->count >= list->capacity)
-                  file_list_reserve(list, cores->count + 1);
+                  menu_rows_reserve(list, cores->count + 1);
             }
             manual_content_scan_get_menu_core_name(&current);
             menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
@@ -17509,7 +17509,7 @@ static bool history_needs_navigation_clear(
 }
 
 static unsigned menu_displaylist_build_shader_parameter(
-      file_list_t *list, unsigned entry_type, unsigned _offset,
+      menu_rows_t *list, unsigned entry_type, unsigned _offset,
       unsigned setting_type)
 {
    video_shader_ctx_t shader_info;
@@ -17591,10 +17591,10 @@ static unsigned menu_displaylist_build_shader_parameter(
 
 #ifdef HAVE_NETWORKING
 #ifdef HAVE_NETWORKING
-/* The order file_list_sort_on_alt() leaves a list in */
+/* The order menu_rows_sort_on_alt() leaves a list in */
 static int menu_displaylist_downloaded_cmp(const void *key, const void *elem)
 {
-   const struct item_file *e = (const struct item_file*)elem;
+   const struct menu_row *e = (const struct menu_row*)elem;
    return strcasecmp((const char*)key, e->alt ? e->alt : e->path);
 }
 
@@ -17603,7 +17603,7 @@ static int menu_displaylist_downloaded_cmp(const void *key, const void *elem)
  * rather than a stat() of every entry: a category lists hundreds of
  * files and most folders hold none of them, or do not exist at all,
  * and on Android a stat through SAF is a round trip each. */
-static void menu_displaylist_mark_downloaded(file_list_t *list,
+static void menu_displaylist_mark_downloaded(menu_rows_t *list,
       size_t count, const char *dir)
 {
    struct RDIR *rdir;
@@ -17613,11 +17613,11 @@ static void menu_displaylist_mark_downloaded(file_list_t *list,
 
    while (retro_readdir(rdir) > 0)
    {
-      const struct item_file *hit;
+      const struct menu_row *hit;
       size_t i;
       const char *name = retro_dirent_get_name(rdir);
 
-      if (!name || !*name || !(hit = (const struct item_file*)bsearch(
+      if (!name || !*name || !(hit = (const struct menu_row*)bsearch(
                name, list->list, count, sizeof(list->list[0]),
                menu_displaylist_downloaded_cmp)))
          continue;
@@ -17629,14 +17629,14 @@ static void menu_displaylist_mark_downloaded(file_list_t *list,
          i--;
       for (; i < count && !menu_displaylist_downloaded_cmp(name, &list->list[i]); i++)
          if (list->list[i].path && string_is_equal(list->list[i].path, name))
-            file_list_set_label_at_offset(list, i, "[#]");
+            menu_rows_set_label_at_offset(list, i, "[#]");
    }
 
    retro_closedir(rdir);
 }
 #endif
 
-static size_t print_buf_lines(file_list_t *list, const char *label,
+static size_t print_buf_lines(menu_rows_t *list, const char *label,
       char *s, size_t len, enum msg_file_type type, bool append)
 {
    size_t i;
@@ -17674,13 +17674,13 @@ static size_t print_buf_lines(file_list_t *list, const char *label,
    }
 
    if (append && type != FILE_TYPE_DOWNLOAD_LAKKA)
-      file_list_sort_on_alt(list);
+      menu_rows_sort_on_alt(list);
 
    return count;
 }
 
 static VIDEO_NOINLINE unsigned menu_displaylist_netplay_clients(
-      file_list_t *list, bool ban)
+      menu_rows_t *list, bool ban)
 {
    unsigned count = 0;
 
@@ -17728,7 +17728,7 @@ static bool menu_displaylist_keyboard_index(const rarch_setting_t *setting)
 
 /* The Online Updater's entries, as the menu shows them: every build
  * and setting gate in one place, for the menu and the companions. */
-unsigned menu_displaylist_parse_online_updater(file_list_t *list,
+unsigned menu_displaylist_parse_online_updater(menu_rows_t *list,
       settings_t *settings)
 {
    unsigned count = 0;
@@ -17966,7 +17966,7 @@ static bool menu_displaylist_ctl_internal(
 #ifdef HAVE_NETWORKING
             {
                size_t i;
-               file_list_t *list            = info->list;
+               menu_rows_t *list            = info->list;
                bool netplay_allow_slaves    = settings->bools.netplay_allow_slaves;
                bool netplay_use_mitm_server = settings->bools.netplay_use_mitm_server;
 
@@ -18070,7 +18070,7 @@ static bool menu_displaylist_ctl_internal(
                      && !strcmp(menu_driver_ident(), "rgui")
                      ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT) : NULL;
 #endif
-               file_list_t *list           = info->list;
+               menu_rows_t *list           = info->list;
                unsigned port               = string_to_unsigned(info->path);
                unsigned mapped_port        = input_remapping_user_port(port);
                size_t selection            = menu_st->selection_ptr;
@@ -18126,7 +18126,7 @@ static bool menu_displaylist_ctl_internal(
                      *suffix++ = '_';
                      room = sizeof(name) - (suffix - name);
                      /* Keep bind names and descriptions together across rebuilds. */
-                     file_list_set_strings(list, RARCH_ANALOG_BIND_LIST_END * 48);
+                     menu_rows_set_strings(list, RARCH_ANALOG_BIND_LIST_END * 48);
 
                      /* press a button, land on its entry below */
                      if (menu_entries_append(list,
@@ -18709,7 +18709,7 @@ static bool menu_displaylist_ctl_internal(
                 * refreshed by the task callback. The cache owns the
                 * returned list. */
                const database_info_names_t *db_list = menu_dbinfo_cache_names(info->path);
-               const file_list_t *live       = menu_st->entries.list
+               const menu_rows_t *live       = menu_st->entries.list
                   ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
                menu_staged_rows_t *rows      = NULL;
                int taken                     = -1;
@@ -18730,7 +18730,7 @@ static bool menu_displaylist_ctl_internal(
                   count = menu_staged_rows_first_batch(rows, info->list);
                else if (db_list)
                {
-                  file_list_reserve(info->list, db_list->count);
+                  menu_rows_reserve(info->list, db_list->count);
                   for (i = 0; i < db_list->count; i++)
                      if (menu_displaylist_database_row(info->list, db_list,
                               i, info->path) > 0)
@@ -19031,7 +19031,7 @@ static bool menu_displaylist_ctl_internal(
                 * listed; a core with no info file yet stays listed */
                if (menu && menu->detect_content_path[0])
                {
-                  const file_list_t *stack = MENU_LIST_GET(
+                  const menu_rows_t *stack = MENU_LIST_GET(
                         menu_st->entries.list, 0);
                   size_t j;
                   for (j = 0; stack && j < stack->size; j++)
@@ -19062,7 +19062,7 @@ static bool menu_displaylist_ctl_internal(
                   /* The cache can be replaced while these rows are visible.
                    * Keep filenames and display names in the menu's store. */
                   if (list_size)
-                     file_list_set_strings(info->list, 4096);
+                     menu_rows_set_strings(info->list, 4096);
 
                   for (i = 0; i < list_size; i++)
                   {
@@ -19120,7 +19120,7 @@ static bool menu_displaylist_ctl_internal(
                                  MENU_ENUM_LABEL_CORE_UPDATER_ENTRY,
                                  FILE_TYPE_DOWNLOAD_CORE, 0, 0, NULL))
                         {
-                           file_list_set_alt_at_offset(
+                           menu_rows_set_alt_at_offset(
                                  info->list, menu_index, entry->display_name);
 
                            menu_index++;
@@ -19783,7 +19783,7 @@ static bool menu_displaylist_ctl_internal(
                   menu_displaylist_lend_begin(&slots,
                         menu_displaylist_lend.slot_rows,
                         sizeof(menu_displaylist_lend.slot_rows));
-                  file_list_reserve(info->list,
+                  menu_rows_reserve(info->list,
                         info->list->size + (size_t)i_max + 1);
 
                   for (i = -1; i < i_max; i++)
@@ -20976,7 +20976,7 @@ static bool menu_displaylist_ctl_internal(
                temp_val = msg_hash_to_str(
                      (enum msg_hash_enums)(MENU_ENUM_LABEL_INPUT_USER_1_BINDS + (val-1)));
                /* Keep the per-player setting names together across rebuilds. */
-               file_list_set_strings(info->list, 1024);
+               menu_rows_set_strings(info->list, 1024);
                /* Controllers, carrying N */
                if (val >= 1 && val <= MAX_USERS)
                   menu_entries_append(info->list,
@@ -21399,7 +21399,7 @@ static bool menu_displaylist_ctl_internal(
                                     p = NULL;
                                  }
                                  else
-                                    file_list_set_strings(info->list, size);
+                                    menu_rows_set_strings(info->list, size);
                               }
 
                               while (p && *p)
@@ -21504,7 +21504,7 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  uint64_t rows = ((int64_t)i_max - i_min) / i_step + 1;
                                  if (rows > info->list->capacity && rows <= SIZE_MAX)
-                                    file_list_reserve(info->list, (size_t)rows);
+                                    menu_rows_reserve(info->list, (size_t)rows);
 
                                  /* Budget five digits and a terminator for the
                                   * default 0..99999 range. The store caps blocks. */
@@ -21520,7 +21520,7 @@ static bool menu_displaylist_ctl_internal(
                                        bytes -= shared;
                                     else if (i_min >= -999999 && i_max <= 9999999 && rows < shared / 2)
                                        bytes = (size_t)rows * sizeof("-999999") - shared;
-                                    file_list_set_strings(info->list, bytes);
+                                    menu_rows_set_strings(info->list, bytes);
                                  }
                               }
 
@@ -21608,7 +21608,7 @@ static bool menu_displaylist_ctl_internal(
                                     /* Pool overflow copies when a long range
                                      * exhausts the shared dropdown buffer. */
                                     if (row == val_s && !info->list->strings)
-                                       file_list_set_strings(info->list, 0);
+                                       menu_rows_set_strings(info->list, 0);
                                  }
 
                                  if (menu_entries_append_option(info->list, label, val_d_row,

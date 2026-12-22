@@ -18,7 +18,7 @@ static bool media_mixed_navigation_check(struct menu_state *menu_st,
       73,69,78,68,174,66,96,130,
    };
    static char directory[DIR_MAX_LENGTH], image[PATH_MAX_LENGTH];
-   file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    FILE *file;
    bool ok = true;
    unsigned mode, direction;
@@ -29,7 +29,7 @@ static bool media_mixed_navigation_check(struct menu_state *menu_st,
    if (!file) return false;
    MIXED_CHECK("mixed image fixture writes", fwrite(png, 1, sizeof(png), file) == sizeof(png));
    fclose(file);
-   MIXED_CHECK("mixed image entry installed", file_list_append(list,
+   MIXED_CHECK("mixed image entry installed", menu_rows_append(list,
          "mixed-navigation.png", "", FILE_TYPE_IMAGEVIEWER, 0, 0));
    if (menu_st->driver_ctx->list_insert)
       menu_st->driver_ctx->list_insert(menu_st->userdata, list,
@@ -95,7 +95,7 @@ static bool media_startup_wheel_check(struct menu_state *menu_st,
       int tick;
       bool arrived = false;
       const char *name;
-      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
       size_t expected = initial + 1 - direction;
       if (expected >= list->size) return false;
       name = list->list[expected].path;

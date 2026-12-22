@@ -85,12 +85,11 @@ void task_nbio_slice_close(nbio_budget_t *b) { (void)b; }
 bool task_nbio_slice_within_budget(void *ud, size_t avail, size_t len)
 { (void)ud; (void)avail; (void)len; return true; }
 
-static void add(file_list_t *list, const char *path, const char *hash)
+static void add(cloud_manifest_t *list, const char *path, const char *hash)
 {
    size_t at = list->size;
-   file_list_append(list, path, NULL, 0, 0, 0);
-   file_list_set_alt_at_offset(list, at, "saves/save.srm");
-   list->list[at].userdata = hash ? strdup(hash) : NULL;
+   cloud_manifest_append(list, path, "saves/save.srm", NULL);
+   list->list[at].hash = hash ? strdup(hash) : NULL;
 }
 
 static bool holds(const char *path, const char *text)
@@ -114,8 +113,8 @@ static void done(retro_task_t *task, void *data, void *ud, const char *error)
    task_cloud_sync_fold_manifest_adds(st);
    if (expect_old)
    {
-      CHECK(file_list_search(st->updated_local_manifest, "saves/save.srm", &at));
-      if (file_list_search(st->updated_local_manifest, "saves/save.srm", &at))
+      CHECK(cloud_manifest_search(st->updated_local_manifest, "saves/save.srm", &at));
+      if (cloud_manifest_search(st->updated_local_manifest, "saves/save.srm", &at))
          CHECK(string_is_equal(CS_FILE_HASH(&st->updated_local_manifest->list[at]), "old"));
    }
    retired++;
@@ -145,11 +144,11 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    retro_atomic_store_relaxed_int(&off_main, 0);
    retro_atomic_store_relaxed_int(&ownership_checks, 0);
    CHECK(filestream_write_file(local_path, "old", 3));
-   st->server_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
-   st->local_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
-   st->current_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
-   st->updated_server_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
-   st->updated_local_manifest = (file_list_t*)calloc(1, sizeof(file_list_t));
+   st->server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->local_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->current_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_server_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
+   st->updated_local_manifest = (cloud_manifest_t*)calloc(1, sizeof(cloud_manifest_t));
    st->destructive = destructive;
    root.path = directory;
    st->dirlist = task_cloud_sync_copy_roots(&root, 1);

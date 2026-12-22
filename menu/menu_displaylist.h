@@ -21,7 +21,7 @@
 #include <boolean.h>
 #include <retro_miscellaneous.h>
 #include <retro_common_api.h>
-#include <lists/file_list.h>
+#include "menu_rows.h"
 
 #include "../configuration.h"
 #include "../msg_hash.h"
@@ -388,7 +388,7 @@ typedef struct menu_displaylist_info
    char *path;
    char *exts;
    char *label;
-   file_list_t *list;
+   menu_rows_t *list;
    rarch_setting_t *setting;
 
    size_t directory_ptr;
@@ -401,9 +401,9 @@ typedef struct menu_displaylist_info
 } menu_displaylist_info_t;
 
 #if defined(HAVE_XMB) || defined(HAVE_OZONE)
-void menu_displaylist_horizontal_playlists(file_list_t *list,
+void menu_displaylist_horizontal_playlists(menu_rows_t *list,
       settings_t *settings, void (*prepare)(void *), void *data);
-void menu_displaylist_set_playlist_name(file_list_t *list,
+void menu_displaylist_set_playlist_name(menu_rows_t *list,
       size_t index, bool truncate, bool utf8);
 #endif
 
@@ -416,7 +416,7 @@ void menu_displaylist_validation_dump(rarch_setting_t *list_settings);
 #endif
 
 unsigned menu_displaylist_build_list(
-      file_list_t *list,
+      menu_rows_t *list,
       settings_t *settings,
       enum menu_displaylist_ctl_state type,
       bool include_everything);
@@ -433,23 +433,23 @@ bool menu_displaylist_bluetooth_scan(void);
 #endif
 
 #if defined(HAVE_LIBRETRODB)
-unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings);
+unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings);
 #endif
 
-unsigned menu_displaylist_parse_online_updater(file_list_t *list,
+unsigned menu_displaylist_parse_online_updater(menu_rows_t *list,
       settings_t *settings);
 
 bool menu_displaylist_online_updater_shown(settings_t *settings);
 
 /* The Manage Remap Files list for the loaded core: the active file,
  * load, the saves and removals that apply, reset and update. */
-unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
+unsigned menu_displaylist_parse_remap_file_manager_list(menu_rows_t *list,
       bool remap_save_on_exit);
 /* The Manage Core Options list: the options file in use, creating or
  * removing the game and folder files, flush and reset. */
-unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
+unsigned menu_displaylist_parse_core_option_override_list(menu_rows_t *list,
       bool show_core_options_flush);
-unsigned menu_displaylist_contentless_cores(file_list_t *list,
+unsigned menu_displaylist_contentless_cores(menu_rows_t *list,
       enum menu_contentless_cores_display_type core_display_type);
 
 enum filebrowser_enums filebrowser_get_type(void);
@@ -466,7 +466,7 @@ enum filebrowser_enums filebrowser_get_type(void);
 void menu_displaylist_filebrowser_poll(void);
 /* The same for a large playlist or database query in the live menu. */
 void menu_displaylist_staged_poll(void);
-size_t menu_displaylist_playlist_view_sort(file_list_t *list,
+size_t menu_displaylist_playlist_view_sort(menu_rows_t *list,
       size_t selection, bool by_title);
 bool menu_displaylist_playlist_view_title_order(void);
 void menu_displaylist_playlist_view_set_title_order(bool enable);
@@ -477,7 +477,7 @@ bool menu_displaylist_filebrowser_pending(void);
 void menu_displaylist_filebrowser_cancel(void);
 void menu_displaylist_filebrowser_deinit(void);
 /* Called after the driver releases row nodes, before row strings are freed. */
-void menu_displaylist_filebrowser_capture(file_list_t *list);
+void menu_displaylist_filebrowser_capture(menu_rows_t *list);
 
 #ifdef HAVE_SMBCLIENT
 /* Writes smb://<server>[/<share>][/<subdir>] into 's', returning false when
@@ -522,7 +522,7 @@ bool menu_session_setup_seed_from_playlist(const char *content_path, const char 
 const char *menu_session_setup_rom_basename(const char *rom_path);
 
 int menu_displaylist_parse_settings_enum(
-      file_list_t *info_list,
+      menu_rows_t *info_list,
       enum menu_displaylist_parse_type parse_type,
       bool add_empty_entry,
       rarch_setting_t *setting,

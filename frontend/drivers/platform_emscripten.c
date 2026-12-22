@@ -37,10 +37,6 @@
 #include "../../config.h"
 #endif
 
-#ifndef IS_SALAMANDER
-#include <lists/file_list.h>
-#endif
-
 #include "../frontend.h"
 #include "../frontend_driver.h"
 #include "../../configuration.h"

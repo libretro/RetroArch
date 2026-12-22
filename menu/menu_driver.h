@@ -69,9 +69,9 @@ static INLINE bool menu_entry_is_filename(unsigned type)
 
 /* Drivers that hide all browser badges can skip the value request.
  * Size and date metadata use the same callbacks and must stay enabled. */
-static INLINE bool menu_entry_has_browser_badge(const file_list_t *list, size_t i)
+static INLINE bool menu_entry_has_browser_badge(const menu_rows_t *list, size_t i)
 {
-   const struct item_file *item;
+   const struct menu_row *item;
    const menu_file_list_cbs_t *cbs;
    if (!list->browser_sortable && !list->browser_preview)
       return false;
@@ -406,9 +406,9 @@ enum menu_settings_type
 
 struct menu_list
 {
-   file_list_t **menu_stack;
+   menu_rows_t **menu_stack;
    size_t menu_stack_size;
-   file_list_t **selection_buf;
+   menu_rows_t **selection_buf;
    size_t selection_buf_size;
 };
 
@@ -469,18 +469,18 @@ typedef struct menu_ctx_driver
    /* Initializes a new menu list. */
    bool  (*lists_init)(void*);
    void  (*list_insert)(void *userdata,
-         file_list_t *list, const char *, const char *, const char *, size_t,
+         menu_rows_t *list, const char *, const char *, const char *, size_t,
          unsigned);
    int   (*list_prepend)(void *userdata,
-         file_list_t *list, const char *, const char *, size_t);
-   void  (*list_free)(file_list_t *list, size_t, size_t);
-   void  (*list_clear)(file_list_t *list);
+         menu_rows_t *list, const char *, const char *, size_t);
+   void  (*list_free)(menu_rows_t *list, size_t, size_t);
+   void  (*list_clear)(menu_rows_t *list);
    void  (*list_cache)(void *data, enum menu_list_type, unsigned);
    int   (*list_push)(void *data, void *userdata, menu_displaylist_info_t*, unsigned);
    size_t(*list_get_selection)(void *data);
    size_t(*list_get_size)(void *data, enum menu_list_type type);
    void *(*list_get_entry)(void *data, enum menu_list_type type, unsigned i);
-   void  (*list_set_selection)(void *data, file_list_t *list);
+   void  (*list_set_selection)(void *data, menu_rows_t *list);
    int   (*bind_init)(menu_file_list_cbs_t *cbs,
          const char *path, const char *label, unsigned type, size_t idx);
    /* Load an image for use by the menu driver */
@@ -847,7 +847,7 @@ size_t menu_explore_state_entry_count(const explore_state_t *state);
 uintptr_t menu_explore_get_entry_icon(unsigned type);
 ssize_t menu_explore_get_entry_playlist_index(unsigned type,
       playlist_t **playlist, const struct playlist_entry **entry,
-      file_list_t *list, size_t *list_pos, size_t *list_size);
+      menu_rows_t *list, size_t *list_pos, size_t *list_size);
 ssize_t menu_explore_set_playlist_thumbnail(unsigned type,
       gfx_thumbnail_path_data_t *thumbnail_path_data); /* returns list index */
 void menu_explore_push_thumbnail_match(playlist_t *playlist);
@@ -872,7 +872,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data);
 
 void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info);
 
-int menu_driver_deferred_push_content_list(file_list_t *list);
+int menu_driver_deferred_push_content_list(menu_rows_t *list);
 
 bool menu_driver_init(bool video_is_threaded);
 
@@ -1386,9 +1386,9 @@ static INLINE bool menu_setting_has_zero_center(enum msg_hash_enums id)
        || id == MENU_ENUM_LABEL_MENU_XMB_TITLE_MARGIN_HORIZONTAL_OFFSET;
 }
 
-bool menu_settings_groups_at_root(const file_list_t *stack, size_t root);
-bool menu_has_settings_groups(const file_list_t *stack, unsigned root_type);
-unsigned menu_settings_group(const file_list_t *list, size_t i);
+bool menu_settings_groups_at_root(const menu_rows_t *stack, size_t root);
+bool menu_has_settings_groups(const menu_rows_t *stack, unsigned root_type);
+unsigned menu_settings_group(const menu_rows_t *list, size_t i);
 
 /* Zero-initialize for a new viewport. Advance to end for the next group,
  * or start at the focused row to visit only its contiguous neighbours. */
@@ -1399,7 +1399,7 @@ typedef struct menu_settings_span
    bool above, below;
 } menu_settings_span_t;
 
-void menu_settings_group_span(const file_list_t *list, size_t begin,
+void menu_settings_group_span(const menu_rows_t *list, size_t begin,
       size_t limit, size_t row, menu_settings_span_t *span);
 
 bool menu_entry_is_settings_link(const menu_entry_t *entry);
@@ -1469,7 +1469,7 @@ void menu_setting_meter_draw(gfx_display_t *disp, void *userdata,
 
 bool menu_settings_search_enabled(const char *label);
 bool menu_settings_search_active(void);
-unsigned menu_settings_search_build(file_list_t *out, settings_t *settings,
+unsigned menu_settings_search_build(menu_rows_t *out, settings_t *settings,
       const menu_search_terms_t *terms);
 /* Returns true if search filter is enabled for the specified menu list. */
 bool menu_driver_search_filter_enabled(const char *label, unsigned type);
@@ -1539,7 +1539,7 @@ bool menu_path_setting_store(rarch_setting_t *setting, const char *path);
 bool menu_mixer_load_slot(unsigned slot, const char *source);
 #endif
 bool menu_driver_paste_load_content(void);
-unsigned menu_http_directory_rows(file_list_t *list);
+unsigned menu_http_directory_rows(menu_rows_t *list);
 bool menu_driver_copy_viewer_image(void);
 void menu_driver_release_viewer_image(void);
 /* Allocate a writable image payload. Free it on failure or pass it
@@ -1565,7 +1565,7 @@ int generic_menu_entry_action(void *userdata, menu_entry_t *entry, size_t i, enu
 
 void menu_entries_build_scroll_indices(
       struct menu_state *menu_st,
-      file_list_t *list);
+      menu_rows_t *list);
 
 /* Teardown function for the menu driver. */
 void menu_driver_destroy(
@@ -2058,7 +2058,7 @@ extern menu_ctx_driver_t menu_ctx_pix16;
 extern menu_ctx_driver_t menu_ctx_mui;
 #ifdef HAVE_MATERIALUI
 rarch_setting_t *materialui_popup_slider(void *data, enum msg_hash_enums id,
-      const file_list_t *choices);
+      const menu_rows_t *choices);
 void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t *setting);
 #endif
 extern menu_ctx_driver_t menu_ctx_xmb;

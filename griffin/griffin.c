@@ -1589,7 +1589,7 @@ FILE
 #include "../libretro-common/lists/string_list.c"
 #include "../libretro-common/lists/nested_list.c"
 #include "../libretro-common/memory/mempool.c"
-#include "../libretro-common/lists/file_list.c"
+#include "../menu/menu_rows.c"
 #include "../libretro-common/file/retro_dirent.c"
 #include "../libretro-common/file/file_watch.c"
 #include "../libretro-common/streams/file_stream.c"

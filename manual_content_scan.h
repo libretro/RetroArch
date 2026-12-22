@@ -450,7 +450,7 @@ void manual_content_scan_step_choice(bool database, bool forward, bool wraparoun
 
 /* Fixed choices precede database names. The caller owns the sort array
  * (free(files)) and the string store that holds the returned names. */
-struct file_list_strings;
+struct menu_string_store;
 typedef struct manual_scan_names
 {
    char **files;
@@ -460,7 +460,7 @@ typedef struct manual_scan_names
 } manual_scan_names_t;
 
 const char *manual_content_scan_next_name(manual_scan_names_t *names,
-      struct file_list_strings **strings);
+      struct menu_string_store **strings);
 void manual_content_scan_step_name(bool database, bool forward, bool wraparound);
 
 void manual_content_scan_step_core(bool forward, bool wraparound);

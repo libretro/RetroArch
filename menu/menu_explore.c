@@ -293,8 +293,8 @@ static int explore_qsort_func_entries(const void *a_, const void *b_)
 
 static int explore_qsort_func_menulist(const void *a_, const void *b_)
 {
-   const struct item_file *a = (const struct item_file*)a_;
-   const struct item_file *b = (const struct item_file*)b_;
+   const struct menu_row *a = (const struct menu_row*)a_;
+   const struct menu_row *b = (const struct menu_row*)b_;
    if (a->path[0] != b->path[0])
       return (unsigned char)a->path[0] - (unsigned char)b->path[0];
    return strcasecmp(a->path, b->path);
@@ -1184,7 +1184,7 @@ static void explore_append_title(char *s, size_t len,
 }
 
 static int explore_action_sublabel_spacer(
-      file_list_t *list, unsigned type, unsigned i,
+      menu_rows_t *list, unsigned type, unsigned i,
       const char *label, const char *path, char *s, size_t len)
 {
 #ifdef HAVE_OZONE
@@ -1212,7 +1212,7 @@ static int explore_action_ok(const char *path, const char *label,
    {
       struct menu_state   *menu_st  = menu_state_get_ptr();
       menu_list_t *menu_list        = menu_st->entries.list;
-      file_list_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
+      menu_rows_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
       unsigned prev_type            = menu_stack->list[menu_stack->size - 1].type;
       unsigned cat                  = (prev_type - EXPLORE_TYPE_FIRSTCATEGORY);
       if (cat < EXPLORE_CAT_COUNT)
@@ -1253,7 +1253,7 @@ static int explore_cancel(const char *path,
 {
    struct menu_state   *menu_st  = menu_state_get_ptr();
    menu_list_t *menu_list        = menu_st->entries.list;
-   file_list_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
    unsigned closed_type          = menu_stack->list[menu_stack->size - 1].type;
    if (closed_type >= EXPLORE_TYPE_FIRSTITEM ||
        closed_type == EXPLORE_TYPE_FILTERNULL)
@@ -1282,7 +1282,7 @@ static int explore_cancel(const char *path,
    return action_cancel_pop_default(path, label, type, idx);
 }
 
-void explore_menu_entry(file_list_t *list, explore_state_t *state,
+void explore_menu_entry(menu_rows_t *list, explore_state_t *state,
       const char *path, unsigned type, int (*action_ok)(const char *path,
             const char *label, unsigned type, size_t idx, size_t entry_idx))
 {
@@ -1323,9 +1323,9 @@ static int explore_action_ok_find(const char *path, const char *label,
 }
 
 static const char* explore_get_view_path(struct menu_state *menu_st,
-      menu_list_t *menu_list, file_list_t *menu_stack)
+      menu_list_t *menu_list, menu_rows_t *menu_stack)
 {
-   struct item_file *cur = (struct item_file *)&menu_stack->list[menu_stack->size - 1];
+   struct menu_row *cur = (struct menu_row *)&menu_stack->list[menu_stack->size - 1];
 
    /* check if we are opening a saved view from the horizontal/tabs menu */
    if (cur->type == MENU_SETTING_HORIZONTAL_MENU)
@@ -1339,9 +1339,9 @@ static const char* explore_get_view_path(struct menu_state *menu_st,
             ? driver_ctx->list_get_size(menu_st->userdata, MENU_LIST_TABS) : 0;
          if (selection > 0 && _len > 0)
          {
-            struct item_file *item        = NULL;
+            struct menu_row *item        = NULL;
             /* Label contains the path and path contains the label */
-            if ((item = (struct item_file*)driver_ctx->list_get_entry(
+            if ((item = (struct menu_row*)driver_ctx->list_get_entry(
                         menu_st->userdata, MENU_LIST_HORIZONTAL,
                         (unsigned)(selection - (_len +1)))))
                return item->label;
@@ -1377,7 +1377,7 @@ static int explore_action_ok_deleteview(const char *path, const char *label,
 {
    struct menu_state *menu_st    = menu_state_get_ptr();
    menu_list_t *menu_list        = menu_st->entries.list;
-   file_list_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
 
    filestream_delete(explore_get_view_path(menu_st, menu_list, menu_stack));
    explore_on_edit_views(MENU_ENUM_LABEL_EXPLORE_VIEW_DELETED);
@@ -1670,7 +1670,7 @@ static void explore_load_view(explore_state_t *state, const char* path)
    free(file);
 }
 
-unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings)
+unsigned menu_displaylist_explore(menu_rows_t *list, settings_t *settings)
 {
    unsigned i;
    char tmp[1024];
@@ -1678,8 +1678,8 @@ unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings)
    struct menu_state   *menu_st = menu_state_get_ptr();
    menu_handle_t *menu          = menu_st->driver_data;
    menu_list_t *menu_list       = menu_st->entries.list;
-   file_list_t *menu_stack      = MENU_LIST_GET(menu_list, 0);
-   struct item_file *stack_top  = menu_stack->list;
+   menu_rows_t *menu_stack      = MENU_LIST_GET(menu_list, 0);
+   struct menu_row *stack_top  = menu_stack->list;
    size_t depth                 = menu_stack->size;
    unsigned current_type        = (depth > 0 ? stack_top[depth - 1].type : 0);
    unsigned previous_type       = (depth > 1 ? stack_top[depth - 2].type : 0);
@@ -1687,7 +1687,7 @@ unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings)
 
    /* Rows' strings go into blocks the list owns, not a strdup() each:
     * a view lists every game of a category */
-   file_list_set_strings(list, 0);
+   menu_rows_set_strings(list, 0);
 
    /* overwrite the menu title function with our custom one */
    /* depth 1 is never popped so we can only do this on sub menus */
@@ -2115,7 +2115,7 @@ uintptr_t menu_explore_get_entry_icon(unsigned type)
 
 ssize_t menu_explore_get_entry_playlist_index(unsigned type,
       playlist_t **playlist, const struct playlist_entry **playlist_entry,
-      file_list_t *list, size_t *list_pos, size_t *list_size)
+      menu_rows_t *list, size_t *list_pos, size_t *list_size)
 {
    int              pl_idx;
    explore_entry_t* entry;
@@ -2243,7 +2243,7 @@ bool menu_explore_is_content_list(void)
 {
    struct menu_state *menu_st    = menu_state_get_ptr();
    menu_list_t *menu_list        = menu_st->entries.list;
-   file_list_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
+   menu_rows_t *menu_stack       = MENU_LIST_GET(menu_list, 0);
    if (explore_state)
       return (explore_state->show_icons == EXPLORE_ICONS_CONTENT);
    return explore_get_view_path(menu_st, menu_list, menu_stack) != NULL;

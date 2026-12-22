@@ -25,7 +25,7 @@
 
 #include <encodings/utf.h>
 #include <retro_inline.h>
-#include <lists/file_list.h>
+#include "menu_rows.h"
 
 #include "menu_setting.h"
 #include "menu_input.h"
@@ -98,7 +98,7 @@ typedef struct menu_ctx_list
     * menu_entries_append(). */
    const char  *fullpath;
    const char  *label;
-   file_list_t *list;
+   menu_rows_t *list;
    void        *entry;
    size_t idx;
    size_t list_size;
@@ -176,15 +176,15 @@ typedef struct menu_file_list_cbs
    int (*action_info)(unsigned type,  const char *label);
    int (*action_left)(unsigned type, const char *label, bool wraparound);
    int (*action_right)(unsigned type, const char *label, bool wraparound);
-   int (*action_label)(file_list_t *list,
+   int (*action_label)(menu_rows_t *list,
          unsigned type, unsigned i,
          const char *label, const char *path,
          char *s, size_t len);
-   int (*action_sublabel)(file_list_t *list,
+   int (*action_sublabel)(menu_rows_t *list,
          unsigned type, unsigned i,
          const char *label, const char *path,
          char *s, size_t len);
-   size_t (*action_get_value)(file_list_t* list,
+   size_t (*action_get_value)(menu_rows_t* list,
          unsigned *w, unsigned type, unsigned i,
          const char *label, char *s, size_t len,
          const char *path,
@@ -194,7 +194,7 @@ typedef struct menu_file_list_cbs
     * every entry of every list, while only one cbs in the whole menu
     * can ever be asked for it -- menu_entries_search_get_terms_internal()
     * reads it from the top entry of the menu stack and nowhere else.
-    * Freed by menu_entries_cbs_free(), which file_list_t dispatches to
+    * Freed by menu_entries_cbs_free(), which menu_rows_t dispatches to
     * through its actiondata_free hook. */
    /* Stack frames own search terms. File rows instead keep the compact
     * display value of the sort key, never a pointer into a finished walk. */
@@ -238,61 +238,61 @@ void menu_entries_pop_stack(size_t *ptr, size_t idx, bool animate);
 
 void menu_entries_flush_stack(const char *needle, unsigned final_type);
 
-void menu_entries_prepend(file_list_t *list,
+void menu_entries_prepend(menu_rows_t *list,
       const char *path, const char *label,
       enum msg_hash_enums enum_idx,
       unsigned type, size_t directory_ptr, size_t entry_idx);
 
 /* Playlist bindings are shared. Keep per-game data on the list entry. */
-bool menu_entries_append_playlist(file_list_t *list,
+bool menu_entries_append_playlist(menu_rows_t *list,
       const char *title, const char *content_path, size_t entry_idx);
 
 /* Setting dropdowns only. Pass selected for any row that will be
  * checked. Other rows may share callbacks and must not mutate them. */
-bool menu_entries_append_option(file_list_t *list,
+bool menu_entries_append_option(menu_rows_t *list,
       const char *path, const char *label, unsigned type,
       size_t directory_ptr, size_t entry_idx, bool selected);
 
-bool menu_entries_append(file_list_t *list,
+bool menu_entries_append(menu_rows_t *list,
       const char *path, const char *label,
       enum msg_hash_enums enum_idx,
       unsigned type, size_t directory_ptr, size_t entry_idx,
       rarch_setting_t *setting);
 
 /* Return the number of action rows appended (zero or one). */
-unsigned menu_entries_append_action(file_list_t *list,
+unsigned menu_entries_append_action(menu_rows_t *list,
       enum msg_hash_enums value, const char *label, enum msg_hash_enums id);
 
 /* Return the number of information rows appended (zero or one). */
-unsigned menu_entries_append_info(file_list_t *list, const char *path,
+unsigned menu_entries_append_info(menu_rows_t *list, const char *path,
       enum msg_hash_enums id, size_t entry_idx);
 
 /* Select the new row only on success. Unchecked rows may share
  * callbacks and must not mutate them. Return zero or one added row. */
-unsigned menu_entries_append_dropdown(file_list_t *list,
+unsigned menu_entries_append_dropdown(menu_rows_t *list,
       const char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected);
 
 /* Nonempty path already belongs to this list's string store. */
-unsigned menu_entries_append_dropdown_stored(file_list_t *list,
+unsigned menu_entries_append_dropdown_stored(menu_rows_t *list,
       char *path, const char *label, enum msg_hash_enums id,
       unsigned type, size_t directory_ptr, size_t entry_idx, bool selected);
 
 /* As menu_entries_append(), but a non-empty heap @path is handed to
  * the list rather than copied; on false it stays the caller's. */
-bool menu_entries_append_owned(file_list_t *list,
+bool menu_entries_append_owned(menu_rows_t *list,
       char *path, const char *label,
       enum msg_hash_enums enum_idx,
       unsigned type, size_t directory_ptr,
       size_t entry_idx, rarch_setting_t *setting);
 
-bool menu_entries_clear(file_list_t *list);
+bool menu_entries_clear(menu_rows_t *list);
 
 bool menu_entries_search_pop(size_t *selection);
 
 menu_search_terms_t *menu_entries_search_get_terms(void);
 
-/* file_list_t::actiondata_free hook for menu-owned lists. */
+/* menu_rows_t::actiondata_free hook for menu-owned lists. */
 void menu_entries_cbs_free(void *actiondata);
 
 /* Convenience function: Appends list of current
@@ -325,7 +325,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx);
  * list, or while the list is a placeholder ("Loading", Explore
  * initialising) that a finished background read replaces, since it
  * belongs to the full list; otherwise the list's last entry. */
-size_t menu_entries_restorable_selection(const file_list_t *list,
+size_t menu_entries_restorable_selection(const menu_rows_t *list,
       size_t selection);
 
 void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
@@ -333,19 +333,19 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
 
 /* Borrow a standard file badge and its column count. The standard
  * parent row returns an empty badge. NULL requires the value callback. */
-const char *menu_cbs_get_file_badge(const struct item_file *item, unsigned *width);
+const char *menu_cbs_get_file_badge(const struct menu_row *item, unsigned *width);
 
 /* Resolve a live row and return its display path. This may borrow the
  * list's string instead of filling entry->path. Consume before the next
  * entry or list mutation. Actions and snapshots must use menu_entry_get. */
-const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, file_list_t *list);
+const char *menu_entry_get_draw(menu_entry_t *entry, size_t i, menu_rows_t *list);
 
-void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const file_list_t *list);
+void menu_entry_get_dropdown_preview(menu_entry_t *entry, size_t i, const menu_rows_t *list);
 
 /* Caption-only draw of a list whose paths are already display text.
  * Borrows the live path unless PATH_ENABLED requests generated text.
  * Consume before the next entry or list mutation, as with get_draw. */
-const char *menu_entry_get_caption(menu_entry_t *entry, size_t i, file_list_t *list);
+const char *menu_entry_get_caption(menu_entry_t *entry, size_t i, menu_rows_t *list);
 
 size_t menu_file_browser_stem_length(const char *path, menu_file_list_cbs_t *cbs);
 

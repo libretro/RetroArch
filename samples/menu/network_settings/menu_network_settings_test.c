@@ -25,7 +25,7 @@
 #include <file/file_path.h>
 
 #include <boolean.h>
-#include <lists/file_list.h>
+#include "../../../menu/menu_rows.h"
 #include <lists/dir_list.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
@@ -63,7 +63,7 @@ static FILE *test_output;
 #define CHECK(cond, what) do { if (cond) fprintf(TEST_OUTPUT, "ok:   %s\n", what); \
    else { fprintf(TEST_OUTPUT, "FAIL: %s\n", what); failures++; } } while (0)
 
-static file_list_t *selection_buf(void)
+static menu_rows_t *selection_buf(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
@@ -77,8 +77,8 @@ static size_t open_list(enum menu_displaylist_ctl_state type,
 {
    menu_displaylist_info_t info;
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf           = selection_buf();
-   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = selection_buf();
+   menu_rows_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
    settings_t *settings       = config_get_ptr();
 
    if (!buf || !menu_stack)
@@ -101,7 +101,7 @@ static size_t open_list(enum menu_displaylist_ctl_state type,
 
 static bool list_has_label(const char *label)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
       if (string_is_equal(buf->list[i].label, label))
@@ -111,7 +111,7 @@ static bool list_has_label(const char *label)
 
 static menu_file_list_cbs_t *entry_cbs(const char *label)
 {
-   file_list_t *buf = selection_buf();
+   menu_rows_t *buf = selection_buf();
    size_t i;
    for (i = 0; buf && i < buf->size; i++)
       if (string_is_equal(buf->list[i].label, label))
@@ -123,8 +123,8 @@ static menu_file_list_cbs_t *entry_cbs(const char *label)
 static void smb_parent_navigation(const char *server_path)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
-   file_list_t *buf = selection_buf();
+   menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf = selection_buf();
    menu_file_list_cbs_t *cbs;
    const char *parent = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PARENT_DIRECTORY);
    menu_entries_append(stack, server_path, MENU_ENUM_LABEL_FAVORITES_STR,
@@ -146,9 +146,9 @@ static const menu_ctx_driver_t *rows_test_driver;
 static unsigned rows_test_inserts;
 static bool rows_test_parent_first;
 static size_t rows_test_initial_capacity;
-static struct item_file *rows_test_items;
+static struct menu_row *rows_test_items;
 
-static void rows_test_insert(void *userdata, file_list_t *list,
+static void rows_test_insert(void *userdata, menu_rows_t *list,
       const char *path, const char *fullpath, const char *label,
       size_t idx, unsigned type)
 {
@@ -185,7 +185,7 @@ static bool smb_cache_finish_refresh(void)
 
 static bool smb_cache_has(const char *name)
 {
-   file_list_t *list = selection_buf();
+   menu_rows_t *list = selection_buf();
    size_t i;
    for (i = 0; list && i < list->size; i++)
       if (string_is_equal(list->list[i].path, name))
@@ -212,7 +212,7 @@ static void smb_cached_back(unsigned kind)
    bool hidden = settings->bools.show_hidden_files;
    unsigned extension = settings->uints.menu_file_browser_extension_display;
    char *username = strdup(settings->arrays.smb_client_username);
-   file_list_t *list;
+   menu_rows_t *list;
    size_t i, selected = 0;
    const char *folder = kind == 0 ? "z_0255.rom" : "z_0128.rom";
    bool images = settings->bools.multimedia_builtin_imageviewer_enable;
@@ -294,7 +294,7 @@ static void smb_cached_back(unsigned kind)
    /* Invoke the actual directory callback: headless GLUI has no drawn
     * onscreen range and deliberately suppresses OK on offscreen rows. */
    {
-      struct item_file *item = &list->list[selected];
+      struct menu_row *item = &list->list[selected];
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
       if (cbs && cbs->action_ok)
          cbs->action_ok(item->path, item->label, item->type, selected, item->entry_idx);
@@ -344,7 +344,7 @@ static void smb_cached_back(unsigned kind)
       MENU_ENTRY_INITIALIZE(draw);
       draw.flags = MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_VALUE_ENABLED;
       view = menu_entry_get_draw(&draw, menu_st->selection_ptr, list);
-      CHECK(file_list_strings_has(list->strings, list->list[menu_st->selection_ptr].path),
+      CHECK(menu_string_store_has(list->strings, list->list[menu_st->selection_ptr].path),
             "cached Back keeps the restored name in the preview string store");
       CHECK(list->browser_preview && !list->browser_sortable
             && string_is_equal(view, folder) && string_is_equal(draw.value, "(DIR)"),
@@ -488,7 +488,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    size_t preview_size = overflow ? 102 : (narrow || sparse) ? 12 : 258;
    size_t final_size = overflow ? 103 : sparse ? 13 : narrow ? 11
          : PREVIEW_FIXTURE_COUNT + 1 - (search ? 3 : 0); /* README, LICENSE and .bin */
-   file_list_t *buf;
+   menu_rows_t *buf;
    bool threaded = task_queue_is_threaded();
    bool filter_extensions = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
    size_t index, old_index = 0, prior_capacity;
@@ -527,7 +527,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    prior_capacity = selection_buf()->capacity;
    if (search)
    {
-      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
       menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)stack->list[stack->size - 1].actiondata;
       cbs->data.search = (menu_search_terms_t*)calloc(1, sizeof(*cbs->data.search));
       if (!cbs->data.search)
@@ -567,7 +567,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
       size_t pooled = 0;
       for (index = 0; buf && index < buf->size; index++)
          if (buf->list[index].type == FILE_TYPE_PLAIN
-               && file_list_strings_has(buf->strings, buf->list[index].path))
+               && menu_string_store_has(buf->strings, buf->list[index].path))
             pooled++;
       if (!search || string_is_equal(search, ".rom"))
          CHECK(pooled == preview_size - 2, "full preview windows pool all filenames");
@@ -640,8 +640,8 @@ static void smb_progressive_browser(enum menu_action completion_action,
          "completed SMB traversal starts row construction while retaining the preview");
    if (cancel_build)
    {
-      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
-      file_list_pop(stack, NULL);
+      menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      menu_rows_pop(stack, NULL);
       menu_displaylist_filebrowser_poll();
       CHECK(!menu_displaylist_filebrowser_pending(),
             "leaving the SMB folder cancels unfinished row construction");
@@ -663,7 +663,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
    CHECK(max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1 && frames > 1,
          "SMB row construction yields between bounded batches");
    buf = selection_buf();
-   CHECK(buf && buf->size > 1 && !file_list_strings_has(buf->strings, buf->list[1].path),
+   CHECK(buf && buf->size > 1 && !menu_string_store_has(buf->strings, buf->list[1].path),
          "published rows adopt walk names independently of preview storage");
    CHECK(rows_test_parent_first && buf && buf->size
          && buf->list[0].type == FILE_TYPE_PARENT_DIRECTORY,
@@ -823,7 +823,7 @@ static void large_playlist_progressive(const char *fixture_dir, bool leave)
    struct menu_state *menu_st = menu_state_get_ptr();
    settings_t *settings       = config_get_ptr();
    menu_ctx_driver_t *driver  = NULL;
-   file_list_t *buf;
+   menu_rows_t *buf;
    char lpl[600];
    unsigned i, frames, max_inserts = 0;
    bool previewed = false, order = true;
@@ -865,8 +865,8 @@ static void large_playlist_progressive(const char *fixture_dir, bool leave)
          menu_st->selection_ptr = 17;
          if (leave)
          {
-            file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
-            file_list_pop(stack, NULL);
+            menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+            menu_rows_pop(stack, NULL);
             menu_displaylist_staged_poll();
             CHECK(!menu_displaylist_staged_pending(),
                   "leaving a large playlist cancels its unfinished rows");
@@ -907,7 +907,7 @@ finish:
  * its label replaced, and that entry has no path.  With @replace the
  * cached playlist is exchanged while the rows are built, as a finished
  * playlist manager task does. */
-static struct item_file tab_test_item;
+static struct menu_row tab_test_item;
 static void *tab_test_get_entry(void *data, enum menu_list_type type,
       unsigned i)
 {
@@ -923,8 +923,8 @@ static void large_playlist_tab(const char *fixture_dir, bool replace)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    settings_t *settings       = config_get_ptr();
-   file_list_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
-   file_list_t *buf           = NULL;
+   menu_rows_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *buf           = NULL;
    menu_ctx_driver_t *driver  = NULL;
    char lpl[600];
    char old_dir[DIR_MAX_LENGTH];
@@ -948,11 +948,11 @@ static void large_playlist_tab(const char *fixture_dir, bool replace)
    tab_test_item.path         = (char*)"Large.lpl";
 
    while (stack->size > 1)
-      file_list_pop(stack, NULL);
+      menu_rows_pop(stack, NULL);
    CHECK(stack->size == 1 && !stack->list[0].path,
          "a tab's stack entry has no path");
    old_type             = stack->list[0].type;
-   file_list_set_label_at_offset(stack, 0, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR);
+   menu_rows_set_label_at_offset(stack, 0, MENU_ENUM_LABEL_HORIZONTAL_MENU_STR);
    stack->list[0].type  = MENU_SETTING_HORIZONTAL_MENU;
    menu_driver_deferred_push_content_list(selection_buf());
 
@@ -987,7 +987,7 @@ static void large_playlist_tab(const char *fixture_dir, bool replace)
                  : "large playlist tab ends with every entry and no loading row");
 
    menu_displaylist_staged_deinit();
-   file_list_set_label_at_offset(stack, 0, MENU_ENUM_LABEL_MAIN_MENU_STR);
+   menu_rows_set_label_at_offset(stack, 0, MENU_ENUM_LABEL_MAIN_MENU_STR);
    stack->list[0].type = old_type;
    menu_st->driver_ctx = rows_test_driver;
    free(driver);
@@ -1073,9 +1073,9 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    struct menu_state *menu_st = menu_state_get_ptr();
    settings_t *settings       = config_get_ptr();
    menu_ctx_driver_t *driver  = NULL;
-   file_list_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
    struct path_list oracle  = {0};
-   file_list_t *buf;
+   menu_rows_t *buf;
    char zip[600], small[600], at17[32];
    size_t depth               = stack ? stack->size : 0;
    unsigned i, frames, max_inserts = 0;
@@ -1111,7 +1111,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
          threaded ? "a small archive opens complete in its first frame (threaded queue)"
                   : "a small archive opens complete in its first frame (stepped queue)");
    while (stack && stack->size > depth)
-      file_list_pop(stack, NULL);
+      menu_rows_pop(stack, NULL);
 
    driver = (menu_ctx_driver_t*)malloc(sizeof(*driver));
    if (!driver)
@@ -1144,7 +1144,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
       {
          previewed = string_is_equal(buf->list[buf->size - 1].path,
                msg_hash_to_str(MSG_LOADING));
-         CHECK(file_list_strings_has(buf->strings, buf->list[17].path),
+         CHECK(menu_string_store_has(buf->strings, buf->list[17].path),
                "nested archive preview owns a pooled member path");
          menu_st->selection_ptr = 17;
          strlcpy(at17, buf->list[17].path ? buf->list[17].path : "",
@@ -1189,7 +1189,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    free(driver);
 restore:
    while (stack && stack->size > depth)
-      file_list_pop(stack, NULL);
+      menu_rows_pop(stack, NULL);
    menu_displaylist_filebrowser_deinit();
    menu_dirwalk_cancel();
 #ifdef HAVE_THREADS
@@ -1222,8 +1222,8 @@ static long pick_uint(enum msg_hash_enums e, const char *want)
    menu_displaylist_info_t info;
    char                 enum_s[16];
    struct menu_state   *menu_st    = menu_state_get_ptr();
-   file_list_t         *buf        = selection_buf();
-   file_list_t         *menu_stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t         *buf        = selection_buf();
+   menu_rows_t         *menu_stack = MENU_LIST_GET(menu_st->entries.list, 0);
    settings_t          *settings   = config_get_ptr();
    rarch_setting_t     *setting    = menu_setting_find_enum(e);
    size_t               i;
@@ -1262,7 +1262,7 @@ static long pick_uint(enum msg_hash_enums e, const char *want)
 static void media_settings(const char *cfg_path)
 {
    settings_t *settings = config_get_ptr();
-   file_list_t *buf;
+   menu_rows_t *buf;
    menu_file_list_cbs_t *cbs;
    size_t i;
    bool found = false;
@@ -1359,7 +1359,7 @@ static void camera_settings(void)
    settings_t *settings      = config_get_ptr();
    camera_driver_state_t *st = camera_state_get_ptr();
    struct menu_state *menu_st = menu_state_get_ptr();
-   file_list_t *buf;
+   menu_rows_t *buf;
    gfx_thumbnail_t thumb;
    size_t i, preview = (size_t)-1;
    bool allow = settings->bools.camera_allow;
@@ -1488,8 +1488,8 @@ static void check_browser_badges(void)
       {FILE_TYPE_PARENT_DIRECTORY, ""}
    };
    size_t i;
-   file_list_t list = {0};
-   struct item_file item = {0};
+   menu_rows_t list = {0};
+   struct menu_row item = {0};
    list.browser_sortable = true;
    list.list = &item;
    list.size = 1;
@@ -1701,7 +1701,7 @@ int main(int argc, char *argv[])
       settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
       for (pass = 0; pass < 5; pass++)
       {
-         file_list_t *list;
+         menu_rows_t *list;
          size_t i;
          bool found = false;
          unsigned images = 0, image_date = 0, hints = 0;
@@ -1720,7 +1720,7 @@ int main(int argc, char *argv[])
          if (pass == 4)
          {
             struct menu_state *menu = menu_state_get_ptr();
-            file_list_t *stack = MENU_LIST_GET(menu->entries.list, 0);
+            menu_rows_t *stack = MENU_LIST_GET(menu->entries.list, 0);
             menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
                   stack->list[stack->size - 1].actiondata;
             if (!cbs->data.search)

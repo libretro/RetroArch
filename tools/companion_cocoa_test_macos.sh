@@ -42,7 +42,7 @@ CSRCS="ui/companion/companion_core.c \
        $LC/streams/trans_stream_pipe.c $LC/streams/trans_stream_zlib.c $LC/streams/trans_stream_deflate.c \
        $LC/vfs/vfs_implementation.c $LC/file/file_path.c $LC/file/file_path_io.c $LC/file/config_file.c \
        $LC/file/archive_file.c $LC/file/archive_file_zlib.c $LC/file/retro_dirent.c \
-       $LC/lists/dir_list.c $LC/lists/string_list.c $LC/lists/file_list.c \
+       $LC/lists/dir_list.c $LC/lists/string_list.c menu/menu_rows.c \
        $LC/string/stdstring.c $LC/string/rstrtod.c $LC/compat/compat_strl.c $LC/compat/compat_strldup.c \
        $LC/compat/compat_posix_string.c $LC/compat/compat_strcasestr.c $LC/compat/fopen_utf8.c \
        $LC/encodings/encoding_utf.c $LC/encodings/encoding_crc32.c $LC/encodings/encoding_deflate.c \

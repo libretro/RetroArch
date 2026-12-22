@@ -42,8 +42,8 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
       void (*draw)(struct menu_state*), uint32_t (*picture)(struct menu_state*))
 {
    struct path_list *names = file_archive_read_paths(path, "jpg|jpeg|png|bmp|tga|webp|gif");
-   file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
-   file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
    menu_entry_t entry;
    size_t i;
    uint32_t first = 0, second = 0, again = 0;
@@ -67,7 +67,7 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
    if (gfx_thumbnail_set_content_image(menu_st->thumbnail_path_data, path, "movie.mp4")
          || gfx_thumbnail_set_content_image(menu_st->thumbnail_path_data, path, "music.flac"))
    { printf("FAIL: archived streams must retain their content load path\n"); goto done; }
-   menu_dirwalk_cancel(); file_list_clear(list); file_list_clear(stack);
+   menu_dirwalk_cancel(); menu_rows_clear(list); menu_rows_clear(stack);
    if (!menu_entries_append(stack, "", MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR,
             MENU_ENUM_LABEL_LOAD_CONTENT_LIST, FILE_TYPE_DIRECTORY, 0, 0, NULL)
          || !menu_entries_append(stack, path, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR,

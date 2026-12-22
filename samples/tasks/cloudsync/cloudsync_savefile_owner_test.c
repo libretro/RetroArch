@@ -36,7 +36,7 @@
  *      matching ignores case so a path that differs only in case still
  *      reads as owned.  A false negative here is the data loss.
  *
- *   2. file_list_search() resolves a full portable manifest key to its
+ *   2. cloud_manifest_search() resolves a full portable manifest key to its
  *      own entry even where a longer key shares it as a prefix.  The
  *      carry-forward in task_cloudsync.c uses it to recover the hash the
  *      last sync recorded, and settling on a neighbouring entry would
@@ -46,7 +46,7 @@
  * content_savefile_is_live() reads save.c's file-static lists, every
  * session console's, so the predicate is copied verbatim below rather
  * than linked.  If save.c amends it, the copy here must follow.
- * file_list_search() is the real one.
+ * cloud_manifest_search() is the real one.
  */
 
 #include <stdio.h>
@@ -55,7 +55,7 @@
 #include <unistd.h>
 
 #include "../../../savefile_list.h"
-#include <lists/file_list.h>
+#include "../../../tasks/task_cloudsync_manifest.h"
 #include <lists/dir_list.h>
 #include <string/stdstring.h>
 
@@ -182,21 +182,14 @@ static void test_console_saves(void)
    task_save_files = NULL;
 }
 
-static void append_entry(file_list_t *list, size_t idx,
-      const char *path, const char *key)
-{
-   file_list_append(list, path, NULL, 0, 0, 0);
-   file_list_set_alt_at_offset(list, idx, key);
-}
-
 static void test_manifest_key_lookup(void)
 {
-   file_list_t *manifest;
+   cloud_manifest_t *manifest;
    size_t       idx;
 
    printf("manifest key lookup\n");
 
-   manifest = (file_list_t*)calloc(1, sizeof(*manifest));
+   manifest = (cloud_manifest_t*)calloc(1, sizeof(*manifest));
    if (!manifest)
    {
       printf("  [FAIL] out of memory\n");
@@ -205,28 +198,28 @@ static void test_manifest_key_lookup(void)
    }
 
    /* Manifests are sorted by portable key. */
-   append_entry(manifest, 0, "/home/u/saves/foo.srm",     "saves/foo.srm");
-   append_entry(manifest, 1, "/home/u/saves/foo.srm.bak", "saves/foo.srm.bak");
-   append_entry(manifest, 2, "/home/u/states/foo.srm",    "states/foo.srm");
+   cloud_manifest_append(manifest, "/home/u/saves/foo.srm", "saves/foo.srm", NULL);
+   cloud_manifest_append(manifest, "/home/u/saves/foo.srm.bak", "saves/foo.srm.bak", NULL);
+   cloud_manifest_append(manifest, "/home/u/states/foo.srm", "states/foo.srm", NULL);
 
    idx = (size_t)-1;
-   check(file_list_search(manifest, "saves/foo.srm", &idx) && idx == 0,
+   check(cloud_manifest_search(manifest, "saves/foo.srm", &idx) && idx == 0,
          "a key resolves to its own entry, not the longer one sharing its prefix");
 
    idx = (size_t)-1;
-   check(file_list_search(manifest, "saves/foo.srm.bak", &idx) && idx == 1,
+   check(cloud_manifest_search(manifest, "saves/foo.srm.bak", &idx) && idx == 1,
          "the longer key resolves to itself");
 
    idx = (size_t)-1;
-   check(file_list_search(manifest, "states/foo.srm", &idx) && idx == 2,
+   check(cloud_manifest_search(manifest, "states/foo.srm", &idx) && idx == 2,
          "an identical basename under another directory resolves to itself");
 
-   check(!file_list_search(manifest, "saves/absent.srm", &idx),
+   check(!cloud_manifest_search(manifest, "saves/absent.srm", &idx),
          "a key with no entry is not found");
-   check(!file_list_search(NULL, "saves/foo.srm", &idx),
+   check(!cloud_manifest_search(NULL, "saves/foo.srm", &idx),
          "a NULL manifest is handled, so the carry-forward needs no guard");
 
-   file_list_free(manifest);
+   cloud_manifest_free(manifest);
 }
 
 

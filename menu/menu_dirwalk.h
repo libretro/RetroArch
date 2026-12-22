@@ -100,7 +100,7 @@ enum menu_dirwalk_sort
 /* Sorted basenames. Only the sort records are temporary. The
  * destination takes the name store on DONE and frees the rows array.
  * Pass the string store of a cleared menu list for reuse. */
-struct file_list_strings;
+struct menu_string_store;
 struct menu_dirwalk_name
 {
    char *name;
@@ -118,7 +118,7 @@ struct menu_dirwalk_names
    struct menu_dirwalk_name *rows;
    size_t size;
    size_t capacity;
-   struct file_list_strings *strings;
+   struct menu_string_store *strings;
    const char *prefix;
    size_t prefix_len;
    bool prefix_slash;
@@ -128,18 +128,18 @@ struct menu_dirwalk_names
 
 enum menu_dirwalk_status menu_dirwalk_request_names(const char *dir,
       const char *ext, bool include_dirs, bool include_hidden, unsigned tag,
-      struct file_list_strings **strings, struct menu_dirwalk_names *out);
+      struct menu_string_store **strings, struct menu_dirwalk_names *out);
 
 /* Merge the core directory and optional package directories into a
  * zero-initialized result. Sort by type and full path across packages. */
 void menu_dirwalk_read_core_packages(const char *dir, const char *ext, bool hidden,
       void (*packages)(void (*visit)(const char*, void*), void*),
-      struct file_list_strings **strings, struct menu_dirwalk_names *out);
+      struct menu_string_store **strings, struct menu_dirwalk_names *out);
 
 /* Synchronous walk into the destination list's string store. Horizontal
  * tabs keep playlist/view names only. Other listings keep full paths. */
 bool menu_dirwalk_read_names(const char *dir, bool include_hidden,
-      bool horizontal_playlists, struct file_list_strings **strings,
+      bool horizontal_playlists, struct menu_string_store **strings,
       struct menu_dirwalk_names *out);
 
 /* Each name can be detached by the final consumer. Preview rows borrow

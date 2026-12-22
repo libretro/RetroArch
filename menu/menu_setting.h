@@ -23,7 +23,7 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 
-#include <lists/file_list.h>
+#include "menu_rows.h"
 
 #include "../setting_list.h"
 #include "../gfx/video_windows.h"

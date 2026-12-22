@@ -76,13 +76,13 @@
 #endif
 
 #define DEFAULT_SUBLABEL_MACRO(func_name, lbl) \
-  static int (func_name)(file_list_t *list, unsigned type, unsigned i, const char *label, const char *path, char *s, size_t len) \
+  static int (func_name)(menu_rows_t *list, unsigned type, unsigned i, const char *label, const char *path, char *s, size_t len) \
 { \
    strlcpy(s, msg_hash_to_str(lbl), len); \
    return 1; \
 }
 
-static int menu_action_sublabel_file_browser_core(file_list_t *list, unsigned type, unsigned i, const char *label, const char *path, char *s, size_t len)
+static int menu_action_sublabel_file_browser_core(menu_rows_t *list, unsigned type, unsigned i, const char *label, const char *path, char *s, size_t len)
 {
    core_info_t *core_info = NULL;
    /* strlcpy() reports the length of its source, so ask for the length
@@ -112,7 +112,7 @@ static int menu_action_sublabel_file_browser_core(file_list_t *list, unsigned ty
    return 1;
 }
 
-static int menu_action_sublabel_contentless_core(file_list_t *list,
+static int menu_action_sublabel_contentless_core(menu_rows_t *list,
       unsigned type, unsigned i, const char *label, const char *path, char *s, size_t len)
 {
    char tmp[64];
@@ -459,7 +459,7 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_quit_retroarch,                MENU_
 #else
 
 /*DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_quit_retroarch,                MENU_ENUM_SUBLABEL_QUIT_RETROARCH)*/
-static int action_bind_sublabel_quit_retroarch(file_list_t* list,
+static int action_bind_sublabel_quit_retroarch(menu_rows_t* list,
       unsigned type, unsigned i, const char* label, const char* path, char* s, size_t len)
 {
    settings_t *settings = config_get_ptr();
@@ -738,7 +738,7 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_nfs_client_browse,                  
 
 /* The row's port is in its entry_idx. */
 static int action_bind_sublabel_systeminfo_controller_entry(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -764,7 +764,7 @@ static int action_bind_sublabel_systeminfo_controller_entry(
 /* As action_bind_sublabel_systeminfo_controller_entry(), with the tag after a
  * name another connected controller shows too: bound only while one does */
 static int action_bind_sublabel_systeminfo_controller_entry_tagged(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -798,7 +798,7 @@ static int action_bind_sublabel_systeminfo_controller_entry_tagged(
 
 #ifdef HAVE_CORE_SIGNATURES
 static int action_bind_sublabel_core_trust(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -828,7 +828,7 @@ static int action_bind_sublabel_core_trust(
  * be given the controller entry's label, and showed the names and ids
  * of the controller on the first port.) */
 static int action_bind_sublabel_systeminfo_keyboard_entry(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -854,7 +854,7 @@ static int action_bind_sublabel_systeminfo_keyboard_entry(
 /* A mouse's entry in Input Information: its own ids, where the input
  * driver knows them. */
 static int action_bind_sublabel_systeminfo_mouse_entry(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -877,7 +877,7 @@ static int action_bind_sublabel_systeminfo_mouse_entry(
 }
 
 static int action_bind_sublabel_core_info_entry(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -896,7 +896,7 @@ static int action_bind_sublabel_core_info_entry(
 
 #ifdef HAVE_BLUETOOTH
 static int action_bind_sublabel_bluetooth_list(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -907,7 +907,7 @@ static int action_bind_sublabel_bluetooth_list(
 
 /* Why none were found, where the driver can tell */
 static int action_bind_sublabel_bluetooth_none(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -920,7 +920,7 @@ static int action_bind_sublabel_bluetooth_none(
 
 #ifdef HAVE_LAKKA
 static int action_bind_sublabel_cpu_policy_entry_list(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -939,7 +939,7 @@ static int action_bind_sublabel_cpu_policy_entry_list(
    return -1;
 }
 static int action_bind_sublabel_cpu_perf_mode(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -954,7 +954,7 @@ static int action_bind_sublabel_cpu_perf_mode(
 
 #ifdef HAVE_CHEEVOS
 static int action_bind_sublabel_cheevos_entry(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -965,7 +965,7 @@ static int action_bind_sublabel_cheevos_entry(
 #endif
 
 static int action_bind_sublabel_subsystem_add(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -995,7 +995,7 @@ static int action_bind_sublabel_subsystem_add(
 }
 
 static int action_bind_sublabel_subsystem_load(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1030,7 +1030,7 @@ static int action_bind_sublabel_subsystem_load(
 }
 
 static int action_bind_sublabel_session_add_rom(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1051,7 +1051,7 @@ static int action_bind_sublabel_session_add_rom(
 }
 
 static int action_bind_sublabel_session_start(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1101,7 +1101,7 @@ static int action_bind_sublabel_session_start(
 
 #ifdef HAVE_AUDIOMIXER
 static int action_bind_sublabel_audio_mixer_stream(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1152,7 +1152,7 @@ static int action_bind_sublabel_audio_mixer_stream(
 #endif
 
 static int action_bind_sublabel_input_remap_port(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1232,7 +1232,7 @@ static int action_bind_sublabel_input_remap_port(
 /* As action_bind_sublabel_input_remap_port(), with the tag after a
  * name another connected controller shows too: bound only while one does */
 static int action_bind_sublabel_input_remap_port_tagged(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1313,7 +1313,7 @@ static int action_bind_sublabel_input_remap_port_tagged(
 
 #ifdef HAVE_CHEATS
 static int action_bind_sublabel_cheat_desc(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1342,7 +1342,7 @@ static int action_bind_sublabel_cheat_desc(
 #endif
 
 #ifdef HAVE_NETWORKING
-static int action_bind_sublabel_netplay_room(file_list_t *list,
+static int action_bind_sublabel_netplay_room(menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1396,7 +1396,7 @@ static int action_bind_sublabel_netplay_room(file_list_t *list,
    return 0;
 }
 
-static int action_bind_sublabel_netplay_kick_client(file_list_t *list,
+static int action_bind_sublabel_netplay_kick_client(menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1521,7 +1521,7 @@ static int action_bind_sublabel_netplay_kick_client(file_list_t *list,
 #endif
 
 static int action_bind_sublabel_playlist_entry(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1645,7 +1645,7 @@ static int action_bind_sublabel_playlist_entry(
 }
 
 static int action_bind_sublabel_core_options(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1680,7 +1680,7 @@ static int action_bind_sublabel_core_options(
 }
 
 static int action_bind_sublabel_core_option(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1698,7 +1698,7 @@ static int action_bind_sublabel_core_option(
 
 #ifdef HAVE_NETWORKING
 static int action_bind_sublabel_core_updater_entry(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1750,7 +1750,7 @@ static int action_bind_sublabel_core_updater_entry(
 #endif
 
 static int action_bind_sublabel_core_backup_entry(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1785,7 +1785,7 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_video_vulkan_driver_path, MENU_ENUM_
 
 /* The folder: the system's .json can have the same name. */
 static int action_bind_sublabel_video_vulkan_driver_path(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1808,7 +1808,7 @@ static int action_bind_sublabel_video_vulkan_driver_path(
 #endif
 
 static int action_bind_sublabel_video_vulkan_driver_path_crashed(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1823,7 +1823,7 @@ static int action_bind_sublabel_video_vulkan_driver_path_crashed(
 }
 
 static int action_bind_sublabel_video_vulkan_driver_path_not_used(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1844,7 +1844,7 @@ static int action_bind_sublabel_video_vulkan_driver_path_not_used(
 }
 
 static int action_bind_sublabel_video_vulkan_driver_path_safe_mode(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1867,13 +1867,13 @@ static int action_bind_sublabel_video_vulkan_driver_path_safe_mode(
 #endif
 
 static int action_bind_sublabel_from_enum(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
 {
    const menu_file_list_cbs_t *cbs =
-      (const menu_file_list_cbs_t *)file_list_get_actiondata_at_offset(list, i);
+      (const menu_file_list_cbs_t *)menu_rows_get_actiondata_at_offset(list, i);
    if (cbs && cbs->sublabel_enum != MSG_UNKNOWN)
       strlcpy(s, msg_hash_to_str(cbs->sublabel_enum), len);
    return 1;
@@ -1919,7 +1919,7 @@ static void menu_cbs_sublabel_pad_find(char *s, size_t len)
 /* Settings > Input > Controllers and Port N Controls > Controllers:
  * the player it plays as, and where. */
 static int action_bind_sublabel_input_plays_as(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1973,7 +1973,7 @@ static int action_bind_sublabel_input_plays_as(
 
 /* As action_bind_sublabel_input_plays_as(), and a press finds it */
 static int action_bind_sublabel_input_plays_as_find(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -1989,7 +1989,7 @@ static int action_bind_sublabel_input_plays_as_find(
 
 /* Port N Controls' Device Index, and a press finds its controller */
 static int action_bind_sublabel_input_device_index_find(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -2040,7 +2040,7 @@ static bool menu_cbs_init_bind_sublabel_pad_find(menu_file_list_cbs_t *cbs,
 
 /* Add Controller: its player's user is in its entry_idx. */
 static int action_bind_sublabel_input_plays_as_add(
-      file_list_t *list,
+      menu_rows_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
@@ -2062,7 +2062,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
    {
       unsigned min;
       unsigned max;
-      int (*cb)(file_list_t *list,
+      int (*cb)(menu_rows_t *list,
             unsigned type, unsigned i,
             const char *label, const char *path,
             char *s, size_t len);
@@ -2417,7 +2417,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
    typedef struct sublabel_func_map
    {
       uint32_t label;
-      int (*cb)(file_list_t *list,
+      int (*cb)(menu_rows_t *list,
             unsigned type, unsigned i,
             const char *label, const char *path,
             char *s, size_t len);
@@ -4789,7 +4789,7 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       typedef struct info_single_list
       {
          unsigned label_idx;
-         int (*cb)(file_list_t *list,
+         int (*cb)(menu_rows_t *list,
             unsigned type, unsigned i,
             const char *label, const char *path,
             char *s, size_t len);

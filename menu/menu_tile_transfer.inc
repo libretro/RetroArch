@@ -259,7 +259,7 @@ static void menu_tiles_transfer_done(retro_task_t *task, void *data,
       void *userdata, const char *error)
 {
    struct menu_tile_transfer *job = (struct menu_tile_transfer*)task->state;
-   file_list_t *list;
+   menu_rows_t *list;
    const char *path;
    bool cancelled = (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED) != 0;
    bool partial = job->succeeded < job->files.count;

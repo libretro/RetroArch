@@ -30,7 +30,6 @@
 #include <string/stdstring.h>
 #include <file/file_path.h>
 #include <retro_dirent.h>
-#include <lists/file_list.h>
 #include <streams/file_stream.h>
 #include <streams/image_texture_file.h>
 #include <formats/image.h>
