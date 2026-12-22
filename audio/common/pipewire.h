@@ -80,6 +80,8 @@ bool pipewire_loop_wait_ms(struct pw_thread_loop *loop, unsigned ms);
  * answer within PIPEWIRE_SYNC_WAIT_MS. */
 bool pipewire_core_wait_resync(pipewire_core_t *pw);
 
+bool pipewire_wait_ready(pipewire_core_t *pw, struct pw_stream *stream);
+
 bool pipewire_stream_set_active(struct pw_thread_loop *loop, struct pw_stream *stream, bool active);
 
 #endif  /* _RETROARCH_PIPEWIRE */

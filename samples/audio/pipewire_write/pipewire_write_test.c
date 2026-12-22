@@ -126,6 +126,7 @@ void pw_deinit(void) { }
 struct pw_thread_loop *pw_thread_loop_new(const char *n, const struct spa_dict *p) { (void)n; (void)p; return NULL; }
 void pw_thread_loop_destroy(struct pw_thread_loop *l) { (void)l; }
 int pw_thread_loop_start(struct pw_thread_loop *l) { (void)l; return -1; }
+void pw_thread_loop_wait(struct pw_thread_loop *l) { (void)l; }
 void pw_thread_loop_stop(struct pw_thread_loop *l) { (void)l; }
 struct pw_loop *pw_thread_loop_get_loop(struct pw_thread_loop *l) { (void)l; return NULL; }
 int pw_thread_loop_get_time(struct pw_thread_loop *l, struct timespec *t, int64_t n) { (void)l; (void)t; (void)n; return 0; }

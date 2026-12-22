@@ -543,31 +543,8 @@ static void *pwire_microphone_open_mic(void *driver_context,
 
    /* As for playback: wait for the stream to connect or fail, and
     * fail the open at the bound if the daemon never gets it there. */
-   {
-      unsigned waited_ms = 0;
-      enum pw_stream_state st;
-      const char *err = NULL;
-      for (;;)
-      {
-         st = pw_stream_get_state(mic->stream, &err);
-         if (st != PW_STREAM_STATE_CONNECTING && st != PW_STREAM_STATE_UNCONNECTED)
-            break;
-         if (pipewire_loop_wait_ms(mic->pw->thread_loop, PIPEWIRE_LOOP_WAIT_STEP_MS))
-            continue;
-         waited_ms += PIPEWIRE_LOOP_WAIT_STEP_MS;
-         if (waited_ms >= PIPEWIRE_SYNC_WAIT_MS)
-         {
-            RARCH_ERR("[PipeWire] Capture stream did not connect within %u ms.\n",
-                  PIPEWIRE_SYNC_WAIT_MS);
-            goto unlock_error;
-         }
-      }
-      if (st == PW_STREAM_STATE_ERROR)
-      {
-         RARCH_ERR("[PipeWire] Capture stream failed to connect: %s.\n", err ? err : "?");
-         goto unlock_error;
-      }
-   }
+   if (!pipewire_wait_ready(mic->pw, mic->stream))
+      goto unlock_error;
    pw_thread_loop_unlock(mic->pw->thread_loop);
 
    *new_rate = mic->info.rate;
@@ -952,31 +929,8 @@ static void *pwire_init(const char *device, unsigned rate,
    /* The state callback signals once the stream has connected (to
     * paused) or failed. A daemon that never gets it there fails the
     * init at the bound instead of holding the thread that opened it. */
-   {
-      unsigned waited_ms = 0;
-      enum pw_stream_state st;
-      const char *err = NULL;
-      for (;;)
-      {
-         st = pw_stream_get_state(audio->stream, &err);
-         if (st != PW_STREAM_STATE_CONNECTING && st != PW_STREAM_STATE_UNCONNECTED)
-            break;
-         if (pipewire_loop_wait_ms(audio->pw->thread_loop, PIPEWIRE_LOOP_WAIT_STEP_MS))
-            continue;
-         waited_ms += PIPEWIRE_LOOP_WAIT_STEP_MS;
-         if (waited_ms >= PIPEWIRE_SYNC_WAIT_MS)
-         {
-            RARCH_ERR("[PipeWire] Stream did not connect within %u ms.\n",
-                  PIPEWIRE_SYNC_WAIT_MS);
-            goto unlock_error;
-         }
-      }
-      if (st == PW_STREAM_STATE_ERROR)
-      {
-         RARCH_ERR("[PipeWire] Stream failed to connect: %s.\n", err ? err : "?");
-         goto unlock_error;
-      }
-   }
+   if (!pipewire_wait_ready(audio->pw, audio->stream))
+      goto unlock_error;
    pw_thread_loop_unlock(audio->pw->thread_loop);
 
    *new_rate = audio->info.rate;
