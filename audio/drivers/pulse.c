@@ -53,7 +53,7 @@ typedef struct
    /* Cleared from the server's thread when the stream or the context
     * ends; read by the writer without the mainloop lock. */
    retro_atomic_int_t ready;
-   /* Set by the timeout event pulse_wait_ms() arms. */
+   /* Set by the timeout event pulse_wait_until() arms. */
    bool timed_out;
    /* Frames handed to the server since the stream opened, for the sink
     * rate estimate; the device's own count is this less whatever is
@@ -140,13 +140,15 @@ static void pulse_timeout_cb(pa_mainloop_api *a, pa_time_event *e,
  * as pa_threaded_mainloop_wait() does - callers re-check what they
  * were waiting for - or on the deadline, which returns false. Caller
  * holds the mainloop lock. */
-static bool pulse_wait_ms(pa_t *pa, unsigned ms)
+static bool pulse_wait_until(pa_t *pa, pa_usec_t deadline)
 {
    pa_time_event *ev;
 
+   if (pa_rtclock_now() >= deadline)
+      return false;
+
    pa->timed_out = false;
-   ev = pa_context_rttime_new(pa->context,
-         pa_rtclock_now() + (pa_usec_t)ms * PA_USEC_PER_MSEC,
+   ev = pa_context_rttime_new(pa->context, deadline,
          pulse_timeout_cb, pa);
    if (!ev)
       return false;
@@ -489,6 +491,7 @@ static void *pulse_init(const char *device, unsigned rate,
 {
    pa_sample_spec spec;
    pa_operation *op;
+   pa_usec_t deadline;
    pa_channel_map map;
    pa_buffer_attr        buffer_attr = {0};
    const pa_buffer_attr *server_attr = NULL;
@@ -529,12 +532,13 @@ static void *pulse_init(const char *device, unsigned rate,
 
    /* The state callback signals on ready or failure; a server that
     * accepts the connection and then says nothing is given up on. */
+   deadline = pa_rtclock_now() + PULSE_CONNECT_WAIT_MS * PA_USEC_PER_MSEC;
    while (pa_context_get_state(pa->context) != PA_CONTEXT_READY)
    {
       pa_context_state_t st = pa_context_get_state(pa->context);
       if (st == PA_CONTEXT_FAILED || st == PA_CONTEXT_TERMINATED)
          goto unlock_error;
-      if (!pulse_wait_ms(pa, PULSE_CONNECT_WAIT_MS))
+      if (!pulse_wait_until(pa, deadline))
       {
          RARCH_ERR("[PulseAudio] Server did not become ready within %u ms.\n",
                PULSE_CONNECT_WAIT_MS);
@@ -608,12 +612,13 @@ static void *pulse_init(const char *device, unsigned rate,
             &buffer_attr, PA_STREAM_ADJUST_LATENCY, NULL, NULL) < 0)
       goto unlock_error;
 
+   deadline = pa_rtclock_now() + PULSE_CONNECT_WAIT_MS * PA_USEC_PER_MSEC;
    while (pa_stream_get_state(pa->stream) != PA_STREAM_READY)
    {
       pa_stream_state_t st = pa_stream_get_state(pa->stream);
       if (st == PA_STREAM_FAILED || st == PA_STREAM_TERMINATED)
          goto unlock_error;
-      if (!pulse_wait_ms(pa, PULSE_CONNECT_WAIT_MS))
+      if (!pulse_wait_until(pa, deadline))
       {
          RARCH_ERR("[PulseAudio] Stream did not become ready within %u ms.\n",
                PULSE_CONNECT_WAIT_MS);
@@ -671,8 +676,9 @@ static bool pulse_start(void *data, bool is_shutdown)
    {
       /* Wake on the operation's callback, or on the bound: a corked
        * stream raises no write callbacks, so nothing else would. */
+      pa_usec_t deadline = pa_rtclock_now() + PULSE_OP_WAIT_MS * PA_USEC_PER_MSEC;
       while (pa_operation_get_state(op) == PA_OPERATION_RUNNING)
-         if (!pulse_wait_ms(pa, PULSE_OP_WAIT_MS))
+         if (!pulse_wait_until(pa, deadline))
          {
             pa_operation_cancel(op);
             pa->success = false;
@@ -824,8 +830,9 @@ static bool pulse_stop(void *data)
     * reported; it was never being released, one per start or stop. */
    if ((op = pa_stream_cork(pa->stream, true, pulse_stream_success_cb, pa)))
    {
+      pa_usec_t deadline = pa_rtclock_now() + PULSE_OP_WAIT_MS * PA_USEC_PER_MSEC;
       while (pa_operation_get_state(op) == PA_OPERATION_RUNNING)
-         if (!pulse_wait_ms(pa, PULSE_OP_WAIT_MS))
+         if (!pulse_wait_until(pa, deadline))
          {
             pa_operation_cancel(op);
             pa->success = false;
