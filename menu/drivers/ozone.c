@@ -17368,6 +17368,8 @@ static void ozone_populate_entries(
    if ((menu_st->flags & MENU_ST_FLAG_PREVENT_POPULATE) > 0)
    {
       menu_st->flags                 &=  ~MENU_ST_FLAG_PREVENT_POPULATE;
+      /* Staged rows replace the list without per-row insertions. */
+      ozone->flags                   |=   OZONE_FLAG_NEED_COMPUTE;
       ozone_selection_changed(ozone, false);
 
       /* Refresh title for search terms */
