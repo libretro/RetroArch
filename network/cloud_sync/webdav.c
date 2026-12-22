@@ -15,7 +15,7 @@
 #include <compat/strl.h>
 #include <encodings/base64.h>
 #include <features/features_cpu.h>
-#include <lists/string_list.h>
+#include <array/rbuf.h>
 #include <lrc_hash.h>
 #include <net/net_http.h>
 #include <time/rtime.h>
@@ -61,7 +61,8 @@ typedef struct
    char url[PATH_MAX_LENGTH];
 
    /* Collections this sync has already created on the server. */
-   struct string_list *dirs;
+   char *dir_urls;
+   uint32_t *dir_offsets; /* Sorted by URL, bytewise and case-sensitive. */
 
    bool basic;
    char *basic_auth_header;
@@ -774,6 +775,12 @@ static void webdav_stat_cb(retro_task_t *task, void *task_data, void *user_data,
    free(webdav_cb_st);
 }
 
+static void webdav_dirs_free(webdav_state_t *webdav_st)
+{
+   RBUF_FREE(webdav_st->dir_urls);
+   RBUF_FREE(webdav_st->dir_offsets);
+}
+
 static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
 {
    const char *auth_header;
@@ -799,9 +806,7 @@ static bool webdav_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    fill_pathname_slash(webdav_st->url, sizeof(webdav_st->url));
 
    /* A new sync knows nothing about the server's collections yet. */
-   if (webdav_st->dirs)
-      string_list_free(webdav_st->dirs);
-   webdav_st->dirs         = NULL;
+   webdav_dirs_free(webdav_st);
    webdav_st->dav_verified = false;
 
    /* URL/username/password may have changed, redo auth check */
@@ -843,9 +848,7 @@ static bool webdav_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
       free(webdav_st->basic_auth_header);
    webdav_st->basic_auth_header = NULL;
 
-   if (webdav_st->dirs)
-      string_list_free(webdav_st->dirs);
-   webdav_st->dirs = NULL;
+   webdav_dirs_free(webdav_st);
 
    webdav_cleanup_digest();
 
@@ -952,37 +955,52 @@ static bool webdav_read(const char *path, const char *file,
    return (t != NULL);
 }
 
-/* WebDAV paths are case-sensitive, so this cannot use
- * string_list_find_elem(), which folds case. */
-static bool webdav_dir_is_known(const char *url)
+/* On a miss, position is where the new URL belongs in the sorted index. */
+static bool webdav_dir_find(const webdav_state_t *st, const char *url,
+      size_t *position)
 {
-   webdav_state_t *webdav_st = webdav_state_get_ptr();
-   size_t i;
-
-   if (!webdav_st->dirs)
-      return false;
-
-   for (i = 0; i < webdav_st->dirs->size; i++)
-      if (string_is_equal(webdav_st->dirs->elems[i].data, url))
+   size_t lo = 0, hi = RBUF_LEN(st->dir_offsets);
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      int cmp = strcmp(url, st->dir_urls + st->dir_offsets[mid]);
+      if (cmp == 0)
          return true;
-
+      if (cmp < 0)
+         hi = mid;
+      else
+         lo = mid + 1;
+   }
+   if (position)
+      *position = lo;
    return false;
 }
 
 static void webdav_dir_remember(const char *url)
 {
-   union string_list_elem_attr attr;
-   webdav_state_t *webdav_st = webdav_state_get_ptr();
+   webdav_state_t *st = webdav_state_get_ptr();
+   size_t pos, bytes = RBUF_LEN(st->dir_urls);
+   size_t count = RBUF_LEN(st->dir_offsets);
+   size_t limit = MIN(SIZE_MAX / 4, UINT32_MAX);
+   size_t len;
 
-   if (!webdav_st->dirs)
-      if (!(webdav_st->dirs = string_list_new()))
-         return;
-
-   if (webdav_dir_is_known(url))
+   if (webdav_dir_find(st, url, &pos))
       return;
 
-   attr.i = 0;
-   string_list_append(webdav_st->dirs, url, attr);
+   len = strlen(url) + 1;
+   /* Leave room for the growable buffers to double on 32-bit hosts. */
+   if (len > limit - bytes ||
+       count >= SIZE_MAX / 4 / sizeof(*st->dir_offsets))
+      return;
+   if (!RBUF_TRYFIT(st->dir_offsets, count + 1) ||
+       !RBUF_TRYFIT(st->dir_urls, bytes + len))
+      return;
+   RBUF_RESIZE(st->dir_urls, bytes + len);
+   memcpy(st->dir_urls + bytes, url, len);
+   RBUF_RESIZE(st->dir_offsets, count + 1);
+   memmove(st->dir_offsets + pos + 1, st->dir_offsets + pos,
+         (count - pos) * sizeof(*st->dir_offsets));
+   st->dir_offsets[pos] = (uint32_t)bytes;
 }
 
 static void webdav_mkdir_cb(retro_task_t *task, void *task_data,
@@ -999,7 +1017,7 @@ static void webdav_mkdir_push(webdav_mkdir_state_t *webdav_mkdir_st)
    /* Each collection in the walk is a request of its own. */
    webdav_mkdir_st->reauthed = false;
 
-   if (webdav_dir_is_known(webdav_mkdir_st->url))
+   if (webdav_dir_find(webdav_state_get_ptr(), webdav_mkdir_st->url, NULL))
    {
       http_transfer_data_t data;
       memset(&data, 0, sizeof(data));

@@ -30,7 +30,6 @@
 #include <unistd.h>
 
 #include <boolean.h>
-#include <lists/string_list.h>
 #include <streams/file_stream.h>
 
 #include "../../../network/cloud_sync/webdav.c"
@@ -104,9 +103,7 @@ static void run_update(const char *path, bool destructive,
    webdav_cleanup_digest();
    webdav_st->basic = true;
 
-   if (webdav_st->dirs)
-      string_list_free(webdav_st->dirs);
-   webdav_st->dirs = NULL;
+   webdav_dirs_free(webdav_st);
 
    rfile = filestream_open(tmp, RETRO_VFS_FILE_ACCESS_READ,
          RETRO_VFS_FILE_ACCESS_HINT_NONE);
@@ -274,6 +271,29 @@ static void test_each_request_reauths(const char *tmp)
          "one challenge each must still succeed, once");
 }
 
+static void test_collection_cache(void)
+{
+   webdav_state_t *st = webdav_state_get_ptr();
+   char url[64];
+   unsigned i;
+   /* The mkdir walker reuses its URL buffer between requests. */
+   for (i = 64; i > 0; i--)
+   {
+      snprintf(url, sizeof(url), BASE "saves/%02u/", i);
+      webdav_dir_remember(url);
+      webdav_dir_remember(url);
+   }
+   CHECK(RBUF_LEN(st->dir_offsets) == 64, "remember each collection once");
+   for (i = 1; i <= 64; i++)
+   {
+      snprintf(url, sizeof(url), BASE "saves/%02u/", i);
+      CHECK(webdav_dir_find(st, url, NULL), "remembered collection %u", i);
+   }
+   CHECK(!webdav_dir_find(st, BASE "Saves/01/", NULL), "URL case matters");
+   webdav_dirs_free(st);
+   CHECK(!webdav_dir_find(st, BASE "saves/01/", NULL), "reset clears collections");
+}
+
 int main(void)
 {
    settings_t     *settings  = config_get_ptr();
@@ -296,6 +316,7 @@ int main(void)
    webdav_st->dav_verified = true;
 
 
+   test_collection_cache();
    test_backup_then_put(tmp);
    test_nothing_to_back_up(tmp);
    test_backup_fails(tmp);
@@ -303,9 +324,7 @@ int main(void)
    test_manifest(tmp);
    test_each_request_reauths(tmp);
 
-   if (webdav_st->dirs)
-      string_list_free(webdav_st->dirs);
-   webdav_st->dirs = NULL;
+   webdav_dirs_free(webdav_st);
    webdav_cleanup_digest();
    remove(tmp);
 
