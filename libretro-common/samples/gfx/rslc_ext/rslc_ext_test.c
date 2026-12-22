@@ -1604,6 +1604,40 @@ int main(int argc, char **argv)
             }
             rslc_result_free(&r, &o);
          }
+         /* the same stage as DXIL: the container Direct3D 12 takes, of a
+          * vertex or a fragment stage */
+         if (dx[i].prog < 2)
+         {
+            memset(&r, 0, sizeof(r));
+            /* all of them but what writes to a buffer or an image,
+             * which it says it has not got yet */
+            CHECK(compile(dx[i].src, RSLC_DST_DXIL, 60, &o, &r, err, sizeof(err))
+                  || strstr(err, "written to is not there yet"));
+            if (err[0] && !strstr(err, "written to is not there yet"))
+               fprintf(stderr, "%s dxil: %s\n", dx[i].name, err);
+            if (r.blob)
+            {
+               static const char *const tags[5] = { "SFI0", "ISG1", "OSG1", "PSV0", "DXIL" };
+               const uint8_t *b = (const uint8_t*)r.spirv;
+               uint32_t total = r.spirv[6], k, at;
+               CHECK(!memcmp(b, "DXBC", 4) && r.spirv[5] == 1 && total == r.spirv_len * 4);
+               CHECK(r.spirv[7] == 5);
+               for (k = 0; k < 5 && r.spirv[7] == 5; k++)
+                  CHECK(r.spirv[8 + k] + 8 <= total && !memcmp(b + r.spirv[8 + k], tags[k], 4));
+               if (r.spirv[7] == 5 && r.spirv[12] + 32 <= total)
+               {
+                  /* the program: its stage and model, its length, the
+                   * bitcode where it says, of the length it says */
+                  at = r.spirv[12] / 4 + 2;
+                  CHECK(r.spirv[at] == ((dx[i].prog << 16) | 0x60u));
+                  CHECK(r.spirv[at + 1] * 4 == r.spirv[at - 1]);
+                  CHECK(r.spirv[at + 2] == 0x4C495844u && r.spirv[at + 3] == 0x100);
+                  CHECK(r.spirv[at + 4] == 16 && r.spirv[at + 5] + 24 == r.spirv[at - 1]);
+                  CHECK(r.spirv[at + 6] == 0xDEC04342u);
+               }
+               rslc_result_free(&r, &o);
+            }
+         }
       }
       /* what Direct3D bytecode has no form of */
       cur_stage = RSLC_STAGE_FRAGMENT;

@@ -778,7 +778,7 @@ static void dx_put32(uint8_t *p, uint32_t v)
    p[3] = (uint8_t)(v >> 24);
 }
 
-static void dx_checksum(uint8_t *dxbc, uint32_t size)
+void rslc_dx_checksum(uint8_t *dxbc, uint32_t size)
 {
    const uint8_t *d = dxbc + 20;
    uint32_t n    = size - 20;
@@ -5113,6 +5113,8 @@ bool rslc_emit_dxbc(struct rslc_ctx *c, struct rslc_result *result)
    }
    e->c     = c;
    e->sm    = c->opts->version ? c->opts->version : 50;
+   if (c->opts->dst == RSLC_DST_DXIL)
+      e->sm = 50;   /* what the DXIL is made of */
    if (e->sm != 40 && e->sm != 41 && e->sm != 50)
    {
       rslc_err(c, "dxbc: shader model 4.0, 4.1 or 5.0", NULL, 0);
@@ -5282,9 +5284,18 @@ bool rslc_emit_dxbc(struct rslc_ctx *c, struct rslc_result *result)
             &osgn)
          && dx_put_chunk(c, &dxbc, e->sm >= 50 ? "SHEX" : "SHDR", &shex);
       if (ok)
-         dx_checksum(dxbc.data, total);
+         rslc_dx_checksum(dxbc.data, total);
    }
    active[0] = active[1] = NULL;
+   if (ok && c->opts->dst == RSLC_DST_DXIL)
+   {
+      /* the same stage as DXIL: made of the container just made */
+      struct rslc_pbuf dxil;
+      memset(&dxil, 0, sizeof(dxil));
+      ok = rslc_pbuf_init(c, &dxil, 0, dxbc.len * 2) && rslc_dxil_from_dxbc(c, dxbc.data, dxbc.len, &dxil);
+      rslc_pbuf_free(c, &dxbc);
+      dxbc = dxil;
+   }
    ok = ok && rslc_blob_begin(c, &blob, dxbc.len, active, e->used)
       && rslc_pbuf_put(c, &blob, dxbc.data, dxbc.len);
    rslc_pbuf_free(c, &decl);
@@ -5295,7 +5306,7 @@ bool rslc_emit_dxbc(struct rslc_ctx *c, struct rslc_result *result)
    rslc_pbuf_free(c, &e->code);
    if (!ok)
       return false;
-   rslc_blob_end(c, &blob, RSLC_DST_DXBC, result);
+   rslc_blob_end(c, &blob, c->opts->dst, result);
    {
       const struct rslc_blob_hdr *h = (const struct rslc_blob_hdr*)result->blob;
       result->spirv     = (const uint32_t*)((const uint8_t*)result->blob + h->payload_off);

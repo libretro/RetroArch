@@ -101,9 +101,14 @@ enum rslc_dst
                             150, the push block as a second uniform block,
                             a location on every in and out */
    RSLC_DST_REFLECT,     /* tables only */
-   RSLC_DST_DXBC         /* RSLC_EXTENDED: a Direct3D bytecode container of
+   RSLC_DST_DXBC,        /* RSLC_EXTENDED: a Direct3D bytecode container of
                             shader model opts.version = 40 / 41 / 50, in
                             the result's spirv / spirv_len words */
+   RSLC_DST_DXIL         /* RSLC_EXTENDED: a DXIL container (shader model
+                            6.0, for Direct3D 12) of the stage the
+                            bytecode of shader model 5.0 is: the same
+                            registers and signatures.  Vertex and
+                            fragment stages.  In spirv / spirv_len */
 };
 
 /* Scalar base of a reflected member or I/O slot. */

@@ -891,6 +891,10 @@ bool  rslc_emit_dst(struct rslc_ctx *c, struct rslc_result *result);
 bool  rslc_emit_text(struct rslc_ctx *c, struct rslc_result *result);
 #ifdef RSLC_EXTENDED
 bool  rslc_emit_dxbc(struct rslc_ctx *c, struct rslc_result *result);   /* rslc_dxbc.c */
+void  rslc_dx_checksum(uint8_t *dxbc, uint32_t size);                    /* rslc_dxbc.c */
+/* A DXIL container made of a bytecode container, appended to out. */
+bool  rslc_dxil_from_dxbc(struct rslc_ctx *c, const uint8_t *dxbc, size_t len,
+      struct rslc_pbuf *out);                                             /* rslc_dxil.c */
 #endif
 
 /* Shared by the backends (TU 2): which functions main reaches, the
