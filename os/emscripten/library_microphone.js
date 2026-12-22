@@ -63,6 +63,12 @@ mergeInto(LibraryManager.library, {
     if (!(tag & 1)) return;
     var s = {};
     RWebMic.session = s;
+    function fail() {
+      if (RWebMic.session !== s) return;
+      if (shared) Atomics.compareExchange(HEAP32, p.take, tag, (tag + 1) & 0x7fffffff);
+      else if (current()) HEAP32[p.take] = (tag + 1) & 0x7fffffff;
+      RWebMic.close();
+    }
     (async function() {
       if (RWebMic.closing) await RWebMic.closing;
       if (!current() || RWebMic.session !== s) return;
@@ -75,6 +81,12 @@ mergeInto(LibraryManager.library, {
         return;
       }
       s.stream = stream;
+      var track = stream.getAudioTracks()[0];
+      if (!track || track.readyState === 'ended') {
+        fail();
+        return;
+      }
+      track.onended = fail;
       var c = s.context = new AudioContext({sampleRate: rate});
       if (c.sampleRate !== rate) throw new Error('Unsupported microphone rate');
       s.source = c.createMediaStreamSource(stream);
@@ -94,6 +106,7 @@ mergeInto(LibraryManager.library, {
         s.node = new AudioWorkletNode(c, 'retroarch-mic', {numberOfInputs:1,
           numberOfOutputs:1, channelCount:1, channelCountMode:'explicit',
           outputChannelCount:[1], processorOptions:p});
+        s.node.onprocessorerror = fail;
       } else {
         s.node = c.createScriptProcessor(256, 1, 1);
         s.node.onaudioprocess = function(e) {
@@ -103,11 +116,6 @@ mergeInto(LibraryManager.library, {
       s.source.connect(s.node);
       s.node.connect(c.destination);
       await c.resume();
-    })().catch(function() {
-      if (RWebMic.session !== s) return;
-      if (shared) Atomics.compareExchange(HEAP32, p.take, tag, (tag + 1) & 0x7fffffff);
-      else if (current()) HEAP32[p.take] = (tag + 1) & 0x7fffffff;
-      RWebMic.close();
-    });
+    })().catch(fail);
   }
 });
