@@ -117,6 +117,9 @@ static bool blur_available;
 static bool surface_audit, surface_borrowed;
 static float *surface_colors;
 static unsigned surface_calls;
+static bool reflection_audit;
+static unsigned reflection_width;
+static float reflection_samples[5];
 static float surface_bottom, surface_top, surface_left, surface_right;
 static const char *expected_label_source;
 static const char *expected_value_source;
@@ -203,6 +206,23 @@ void xmb_test_draw_quad(gfx_display_t *display, void *data, unsigned video_dims,
                && right > status_x + status_w / 2 && bottom > status_y;
          status_left |= x <= status_x && y <= status_y + status_h / 2
                && right > status_x && bottom > status_y + status_h / 2;
+      }
+   }
+   if (reflection_audit)
+   {
+      static const float positions[5] = {0.02f, 0.10f, 0.40f, 0.625f, 0.80f};
+      unsigned sample;
+      for (sample = 0; sample < ARRAY_SIZE(positions); sample++)
+      {
+         float pixel = reflection_width * positions[sample];
+         if (pixel >= x && pixel < x + VIDEO_SCALE_W(dims))
+         {
+            float u = (pixel - x) / VIDEO_SCALE_W(dims);
+            float a = (color[3] + color[11]) * 0.5f * (1 - u)
+                  + (color[7] + color[15]) * 0.5f * u;
+            reflection_samples[sample] = color[0] * a
+                  + reflection_samples[sample] * (1 - a);
+         }
       }
    }
    if (surface_audit)
@@ -3186,7 +3206,7 @@ static void xmb_test_context_surface(xmb_handle_t *xmb)
    surface_calls = 0;
    xmb_draw_context_surface(xmb, &video, NULL, disp_get_ptr(), 800, 0,
          VIDEO_SCALE_PACK(480,720), 1, true, color);
-   CHECK(surface_calls == 3 && surface_bottom <= 0.42f && surface_top <= 0.34f
+   CHECK(surface_calls == 6 && surface_bottom <= 0.42f && surface_top <= 0.34f
          && surface_bottom > surface_top && surface_left > 0 && surface_right == 0,
          "PS3 panel keeps the background visible with a soft glass boundary even without plastic icons");
    surface_calls = 0;
@@ -3197,6 +3217,44 @@ static void xmb_test_context_surface(xmb_handle_t *xmb)
    CHECK(invalid_quads == 0, "context surfaces use valid bounded geometry");
    surface_audit = false;
    surface_colors = NULL;
+}
+
+static void xmb_test_options_reflection(void)
+{
+   static xmb_handle_t state;
+   static const unsigned widths[] = {40, 100, 400, 600, 1200};
+   video_frame_info_t video;
+   float color[16];
+   unsigned size, step, i;
+   memset(&state, 0, sizeof(state));
+   memset(&video, 0, sizeof(video));
+   video.dims = VIDEO_SCALE_PACK(1280, 720);
+   video.menu.font_color_red = video.menu.font_color_green = video.menu.font_color_blue = 255;
+   state.use_ps3_layout = true;
+   state.font_size = 24;
+   reflection_audit = true;
+   for (size = 0; size < ARRAY_SIZE(widths); size++)
+   for (step = 0; step <= 10; step++)
+   {
+      float alpha = step * 0.1f;
+      reflection_width = widths[size];
+      memset(color, 0, sizeof(color));
+      memset(reflection_samples, 0, sizeof(reflection_samples));
+      xmb_draw_context_surface(&state, &video, NULL, disp_get_ptr(), 0, 0,
+            VIDEO_SCALE_PACK(reflection_width, 720), alpha, true, color);
+      CHECK(reflection_samples[1] >= 0.18f * alpha
+            && reflection_samples[1] <= 0.34f * alpha,
+            "PS3 Options reflection extends beyond the narrow edge lip");
+      CHECK(reflection_samples[2] >= 0.10f * alpha
+            && reflection_samples[2] < reflection_samples[1] + 0.00001f,
+            "PS3 Options reflection has a broad fading shoulder");
+      CHECK(reflection_samples[3] == 0 && reflection_samples[4] == 0,
+            "PS3 Options reflection leaves the far side clear");
+      for (i = 0; i < ARRAY_SIZE(reflection_samples); i++)
+         CHECK(reflection_samples[i] >= 0 && reflection_samples[i] <= 1,
+               "panel reflection remains bounded throughout its fade");
+   }
+   reflection_audit = false;
 }
 
 static bool xmb_test_blur_rect(void *data, unsigned video_dims,
@@ -4996,6 +5054,7 @@ int main(int argc, char **argv)
    xmb_test_wallpaper_requests(xmb, argc > 0 ? argv[0] : NULL);
    xmb_test_text_contrast();
    xmb_test_context_surface(xmb);
+   xmb_test_options_reflection();
    xmb_test_context_blur(xmb);
    xmb_test_controls_setting(argc > 1 ? argv[1] : NULL);
    xmb_test_memory(xmb, &list);

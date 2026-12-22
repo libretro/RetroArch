@@ -8547,6 +8547,9 @@ static void xmb_draw_context_surface(const xmb_handle_t *xmb,
       return;
    if (xmb->use_ps3_layout)
    {
+      static const float reflection[][2] = {
+         {0.0f, 0.0f}, {0.10f, 0.24f}, {0.40f, 0.14f}, {0.625f, 0.0f}
+      };
       unsigned edge = MIN(VIDEO_SCALE_W(dims),
             (unsigned)MAX(4.0f, xmb->font_size * 0.75f));
       if (!panel)
@@ -8565,6 +8568,20 @@ static void xmb_draw_context_surface(const xmb_handle_t *xmb,
          color[i] = video->menu.font_color_red / 255.0f;
          color[i + 1] = video->menu.font_color_green / 255.0f;
          color[i + 2] = video->menu.font_color_blue / 255.0f;
+      }
+      /* A broad reflection rolls away from the narrow glass lip. Reuse
+       * the caller's colors and ordinary quads on every video backend. */
+      for (i = 0; i + 1 < ARRAY_SIZE(reflection); i++)
+      {
+         unsigned left = (unsigned)(VIDEO_SCALE_W(dims) * reflection[i][0]);
+         unsigned right = (unsigned)(VIDEO_SCALE_W(dims) * reflection[i + 1][0]);
+         if (right <= left)
+            continue;
+         gfx_display_set_alpha(color, alpha * reflection[i][1]);
+         color[7] = color[15] = alpha * reflection[i + 1][1];
+         gfx_display_draw_quad(display, userdata, video->dims, x + left, y,
+               VIDEO_SCALE_PACK(right - left, VIDEO_SCALE_H(dims)),
+               video->dims, color, NULL);
       }
       gfx_display_set_alpha(color, alpha * 0.10f);
       color[7] = color[15] = 0;
