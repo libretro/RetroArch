@@ -11314,15 +11314,8 @@ static bool setting_append_list_video_screen_settings(
       rarch_setting_t **list, rarch_setting_info_t *list_info,
       const char *parent_group);
 
-/* Stage three of the menu memory work: the settings list is no
- * longer kept resident.  menu_setting_new() builds the full list
- * once, learns which builder produces each enum and each name, then
- * frees it; builders are rebuilt on demand into a per-session cache
- * when a lookup first needs them.  Standalone builds were proven
- * byte-identical to in-sequence builds for every builder, so the
- * cache serves exactly the rows the flat list held.  Nothing is
- * evicted within a session: pointers handed out live until menu
- * deinit, the same lifetime the flat list gave them. */
+/* Index one builder at a time. Lookups materialize its settings on
+ * demand and keep the rows stable until menu deinit. */
 static uint16_t         settings_lazy_bounds[64];
 static unsigned         settings_lazy_nbuilders;
 static rarch_setting_t *settings_lazy_lists[64];
@@ -11386,30 +11379,31 @@ static void settings_lazy_free(void)
    settings_lazy_token      = NULL;
 }
 
-static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list,
-      const rarch_setting_info_t *info)
+/* Only these lookup keys need to survive the builder that owns the
+ * strings. Preserve builder order so duplicate names and IDs resolve
+ * to the same first row as the full list. */
+typedef struct settings_lazy_key
 {
-   /* Reuse spare capacity after the terminator for the second pass.
-    * A full list still works without any scratch allocation. */
-   uint32_t *hashes = (uint32_t*)(list + info->index);
-   size_t capacity = (info->size - info->index) * sizeof(*list) / sizeof(*hashes);
-   size_t cached = 0;
+   uint32_t hash;
+   uint16_t id;
+   uint8_t builder;
+   bool named;
+} settings_lazy_key_t;
+
+static rarch_setting_t *settings_lazy_learn(const settings_lazy_key_t *keys,
+      unsigned count)
+{
    rarch_setting_t *token;
    uint16_t counts[256] = {0};
-   uint32_t i;
-   unsigned k = 0;
+   unsigned i;
    size_t names = 0;
-   /* Message IDs outside the settings range need no builder slots.
-    * MSG_LAST fits in 16 bits by the check in msg_hash.h. */
    unsigned first = MSG_LAST;
    unsigned end   = 0;
 
    settings_lazy_free();
-   for (i = 0; list[i].type != ST_NONE; i++)
+   for (i = 0; i < count; i++)
    {
-      unsigned id = (unsigned)list[i].enum_idx;
-      if (list[i].type > ST_GROUP)
-         continue;
+      unsigned id = keys[i].id;
       if (id != MSG_UNKNOWN && id < MSG_LAST)
       {
          if (id < first)
@@ -11417,12 +11411,9 @@ static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list,
          if (id >= end)
             end = id + 1;
       }
-      if (list[i].name && names < UINT16_MAX)
+      if (keys[i].named && names < UINT16_MAX)
       {
-         uint32_t h = settings_lazy_hash_shared(list[i].name);
-         if (names < capacity)
-            hashes[names] = h;
-         counts[h & 255]++;
+         counts[keys[i].hash & 255]++;
          names++;
       }
    }
@@ -11451,19 +11442,15 @@ static rarch_setting_t *settings_lazy_learn(rarch_setting_t *list,
       counts[i] = settings_lazy_offsets[i];
    }
 
-   for (i = 0; list[i].type != ST_NONE; i++)
+   for (i = 0; i < count; i++)
    {
-      unsigned slot = (unsigned)list[i].enum_idx - first;
-      while (k + 1 < settings_lazy_nbuilders && i >= settings_lazy_bounds[k])
-         k++;
-      if (list[i].type > ST_GROUP)
-         continue;
+      unsigned slot = keys[i].id - first;
+      unsigned k = keys[i].builder;
       if (slot < settings_lazy_enum_count && !settings_lazy_enum2b[slot])
          settings_lazy_enum2b[slot] = (uint8_t)(k + 1);
-      if (names && list[i].name)
+      if (names && keys[i].named)
       {
-         uint32_t h = cached < capacity
-               ? hashes[cached++] : settings_lazy_hash_shared(list[i].name);
+         uint32_t h = keys[i].hash;
          settings_lazy_names[counts[h & 255]++] = (h & ~255u) | k;
          names--;
       }
@@ -22339,15 +22326,10 @@ static void setting_append_list(settings_t *settings, unsigned index,
       settings_build_desc_group(entry, settings, list, list_info, parent_group);
 }
 
-void menu_setting_free(rarch_setting_t *setting)
+static void menu_setting_free_rows(rarch_setting_t *setting,
+      const rarch_setting_t *end)
 {
-   if (!setting)
-      return;
-
-   if (setting == settings_lazy_token)
-      settings_lazy_free();
-
-   for (; setting->type != ST_NONE; setting++)
+   for (; setting != end && setting->type != ST_NONE; setting++)
    {
       unsigned flags = setting->free_flags;
       if (!(flags & (SD_FREE_FLAG_VALUES | SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT)))
@@ -22369,6 +22351,15 @@ void menu_setting_free(rarch_setting_t *setting)
       if (flags & (SD_FREE_FLAG_NAME | SD_FREE_FLAG_SHORT))
          setting->short_description = NULL;
    }
+}
+
+void menu_setting_free(rarch_setting_t *setting)
+{
+   if (!setting)
+      return;
+   if (setting == settings_lazy_token)
+      settings_lazy_free();
+   menu_setting_free_rows(setting, NULL);
 }
 
 #define MENU_SETTING_INITIALIZE(list, _pos) \
@@ -23029,53 +23020,107 @@ static const setting_desc_t *settings_master_find(enum msg_hash_enums e)
 }
 #endif /* RETROARCH_VALIDATION_DUMPS */
 
-static rarch_setting_t *menu_setting_new_internal(rarch_setting_info_t *list_info)
+static rarch_setting_t *menu_setting_new_internal(rarch_setting_t **list)
 {
-   unsigned i;
-   settings_t *settings                 = config_get_ptr();
-   const char *root                     = NULL;
-   rarch_setting_t **list_ptr           = NULL;
-   rarch_setting_t *list                = NULL;
+   rarch_setting_info_t info = {0, 32, NULL};
+   settings_t *settings = config_get_ptr();
+   settings_lazy_key_t *keys = NULL;
+   unsigned capacity = 0, count = 0, total = 0;
+   unsigned k;
+   rarch_setting_t *token = NULL;
 
-   /* Reserve the previous full build plus its terminator and the name
-    * hashes that settings_lazy_learn() keeps in spare rows. The normal
-    * growth path still handles a change in the available settings. */
+   /* Reuse the last build's bounds as hints. Both buffers can grow. */
    if (settings_lazy_nbuilders)
    {
-      unsigned rows = settings_lazy_bounds[settings_lazy_nbuilders - 1];
-      unsigned size = rows + 1 + (rows * sizeof(uint32_t)
-            + sizeof(*list) - 1) / sizeof(*list);
-      list = (rarch_setting_t*)malloc(size * sizeof(*list));
-      if (list)
-         list_info->size = size;
+      unsigned start = 0;
+      for (k = 0; k < settings_lazy_nbuilders; k++)
+      {
+         unsigned end = settings_lazy_bounds[k];
+         if (end >= start && end - start >= (unsigned)info.size)
+            info.size = end - start + 1;
+         start = end;
+      }
+      capacity = start;
+      if (capacity)
+         keys = (settings_lazy_key_t*)malloc(capacity * sizeof(*keys));
+      if (!keys)
+         capacity = 0;
    }
-
-   if (!list && !(list = (rarch_setting_t*)malloc(list_info->size * sizeof(*list))))
-      return NULL;
-
-   root                                 = MENU_ENUM_LABEL_MAIN_MENU_STR;
-
-   /* Each append writes a complete setting. Only the terminator
-    * needs separate initialization. */
-   for (i = 0; i < ARRAY_SIZE(settings_build_registry); i++)
+   *list = (rarch_setting_t*)malloc(info.size * sizeof(**list));
+   if (!*list && info.size > 32)
    {
-      setting_append_list(settings, i, &list, list_info, root);
-      settings_lazy_bounds[i] = (uint16_t)list_info->index;
+      info.size = 32;
+      *list = (rarch_setting_t*)malloc(info.size * sizeof(**list));
    }
+   if (!*list)
+      goto error;
+
+   for (k = 0; k < ARRAY_SIZE(settings_build_registry); k++)
+   {
+      int i = info.index;
+      setting_append_list(settings, k, list, &info, MENU_ENUM_LABEL_MAIN_MENU_STR);
+      total += info.index - i;
+      settings_lazy_bounds[k] = (uint16_t)total;
+
+      if (count + (info.index - i) > capacity)
+      {
+         settings_lazy_key_t *grown;
+         capacity = total * 2;
+         grown = (settings_lazy_key_t*)realloc(keys, capacity * sizeof(*keys));
+         if (!grown)
+         {
+            menu_setting_free_rows(*list, *list + info.index);
+            goto error;
+         }
+         keys = grown;
+      }
+      for (; i < info.index; i++)
+      {
+         const rarch_setting_t *row = *list + i;
+         settings_lazy_key_t *key;
+         if (row->type > ST_GROUP)
+            continue;
+         key = &keys[count++];
+         key->id = (unsigned)row->enum_idx < MSG_LAST
+               ? (uint16_t)row->enum_idx : MSG_UNKNOWN;
+         key->builder = (uint8_t)k;
+         key->named = row->name != NULL;
+         if (key->named)
+            key->hash = settings_lazy_hash_shared(row->name);
+      }
+#ifndef RETROARCH_VALIDATION_DUMPS
+      /* Names may share a block. Release only after the entire group
+       * has been hashed, then reuse the rows for the next builder. */
+      menu_setting_free_rows(*list, *list + info.index);
+      info.index = 0;
+#endif
+   }
+#ifdef RETROARCH_VALIDATION_DUMPS
+   if (info.index == info.size && !SETTINGS_LIST_APPEND_internal(list, &info))
+   {
+      menu_setting_free_rows(*list, *list + info.index);
+      goto error;
+   }
+#endif
    settings_lazy_nbuilders = (unsigned)ARRAY_SIZE(settings_build_registry);
-
-   list_ptr = &list;
-
-   if (!SETTINGS_LIST_APPEND(list_ptr, list_info))
+   token = settings_lazy_learn(keys, count);
+   free(keys);
+#ifdef RETROARCH_VALIDATION_DUMPS
    {
-      free(list);
-      return NULL;
+      rarch_setting_t *full = *list;
+      MENU_SETTING_INITIALIZE(full, info.index);
    }
+#else
+   free(*list);
+   *list = NULL;
+#endif
+   return token;
 
-   MENU_SETTING_INITIALIZE(list, list_info->index);
-   list_info->index++;
-
-   return list;
+error:
+   free(keys);
+   free(*list);
+   *list = NULL;
+   return NULL;
 }
 
 /**
@@ -23258,20 +23303,14 @@ static void menu_setting_validation_dump(rarch_setting_t *list)
 rarch_setting_t *menu_setting_new(void)
 {
    rarch_setting_t *list           = NULL;
-   rarch_setting_t *token          = NULL;
-   rarch_setting_info_t list_info = {0, 32, NULL};
+   rarch_setting_t *token          = menu_setting_new_internal(&list);
 
-   list = menu_setting_new_internal(&list_info);
-
-   if (!list)
+   if (!token)
+   {
+      menu_setting_free(list);
+      free(list);
       return NULL;
-
-   /* Learn which builder owns each enum and name, then let the full
-    * list go; builders rebuild on demand into the session cache.
-    * The dumps run while the full list is still alive - the
-    * displaylist dump resolves its settings through the cache and so
-    * validates the lazy path against the full build every run. */
-   token = settings_lazy_learn(list, &list_info);
+   }
 
 #if defined(RETROARCH_VALIDATION_DUMPS)
    /* Descriptor-index referee: for every enum-bearing entry the
@@ -23423,10 +23462,9 @@ rarch_setting_t *menu_setting_new(void)
    }
    menu_setting_validation_dump(list);
    menu_displaylist_validation_dump(list);
-#endif
-
    menu_setting_free(list);
    free(list);
+#endif
 
    /* The caller owns this terminator and the tables following it. */
    settings_lazy_token = token;
