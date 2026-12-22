@@ -225,6 +225,12 @@ static unsigned video_driver_read_vp_rotation(bool include_core_request);
 
 #ifdef _WIN32
 #include "common/win32_common.h"
+#if (defined(HAVE_D3D10) || defined(HAVE_D3D11) || defined(HAVE_D3D12)) \
+   && !defined(_XBOX) && !defined(__WINRT__) && !defined(__cplusplus)
+/* common/dxgi_common.h, which brings the Direct3D headers with it */
+unsigned dxgi_any_display_hdr(void);
+#define VIDEO_HAVE_DXGI_ANY_HDR
+#endif
 #endif
 
 #ifdef __WINRT__
@@ -3584,6 +3590,10 @@ bool video_driver_hdr10_source_allowed(void)
 
 static bool video_driver_fp16_source_in(unsigned mode);
 
+/* The driver in front came up taking the core's FP16 scRGB frames as such,
+ * see video_driver_fp16_refused_fallback(). Main thread. */
+static bool video_fp16_source_taken;
+
 bool video_driver_get_display_metadata(unsigned cmd, void *data)
 {
    settings_t *settings = config_get_ptr();
@@ -3601,7 +3611,8 @@ bool video_driver_get_display_metadata(unsigned cmd, void *data)
       ? RETRO_HDR_SOURCE_FORMAT_HDR10_2101010 : 0;
    /* What the running session takes, for its core or a recorder */
    video_driver_hdr_main_now(&values);
-   if (video_driver_fp16_source_in(values.mode))
+   if (     video_driver_fp16_source_in(values.mode)
+         || (video_fp16_source_taken && video_driver_get_ptr()))
       snapshot.source_formats |= RETRO_HDR_SOURCE_FORMAT_SCRGB_RGBA16F;
    snapshot.paper_white_nits = values.paper_white_nits;
    snapshot.max_nits         = video_driver_get_hdr_max_nits();
@@ -11985,7 +11996,20 @@ bool video_driver_supports_fp16_source(void)
    if (!config_get_ptr())
       return false;
    video_driver_hdr_main_wanted(&wanted);
-   return video_driver_fp16_source_in(wanted.mode);
+   if (!video_driver_fp16_source_in(wanted.mode))
+      return false;
+#ifdef VIDEO_HAVE_DXGI_ANY_HDR
+   /* No driver has looked at the display yet - content started with
+    * RetroArch - and the drivers refuse this source on SDR. The core has
+    * a format to fall back to now, and none once it was accepted. */
+   if (     video_driver_hdr_display() == VIDEO_HDR_DISPLAY_UNKNOWN
+         && dxgi_any_display_hdr() == VIDEO_HDR_DISPLAY_SDR)
+   {
+      RARCH_LOG("[Video] No display is in HDR mode, scRGB source refused.\n");
+      return false;
+   }
+#endif
+   return true;
 }
 
 bool video_driver_test_all_flags(enum display_flags testflag)
@@ -12457,6 +12481,31 @@ static bool video_driver_android_gl_fallback(
 }
 #endif
 
+/* The drivers refuse an FP16 scRGB source where the output did not come up
+ * in scRGB: the display is not in HDR mode, or no longer. A hardware core
+ * draws into an image of its own and hands that over, so the driver can
+ * come up without the source format and show the image as it is, if with
+ * the wrong brightness; the core's format is settled when content loads,
+ * and the alternative is to exit. A software core's frame would be read as
+ * another format, so there is nothing to do for it. */
+static bool video_driver_fp16_refused_fallback(video_info_t *video)
+{
+   const char *msg = "The core outputs scRGB but the display is not in HDR mode: its colors may be wrong until HDR is on or its color format is changed.";
+   if (!video->source_fp16 || !video_driver_is_hw_context())
+      return false;
+   video->source_fp16 = false;
+   RARCH_WARN("[Video] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 360, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   /* As before the first attempt */
+   video_driver_views_publish_caps(0);
+   input_driver_video_init_begin();
+   video_driver_set_hdr_main_serves(0);
+   video_driver_hdr_outcomes_clear();
+   retro_atomic_store_release_int(&video_driver_st.hdr_main_read, 0);
+   return true;
+}
+
 bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 {
    video_info_t video;
@@ -12690,7 +12739,8 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
           (strcmp(video_st->current_video->ident, "d3d11") &&
            strcmp(video_st->current_video->ident, "d3d12") &&
            strcmp(video_st->current_video->ident, "vulkan") &&
-           strcmp(video_st->current_video->ident, "glcore"))))
+           strcmp(video_st->current_video->ident, "glcore")))
+         && !video_driver_fp16_refused_fallback(&video))
    {
       RARCH_ERR("[Video] Selected driver/output cannot submit FP16 scRGB.\n");
       return false;
@@ -12745,6 +12795,12 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
             command_event(CMD_EVENT_MENU_SAVE_CURRENT_CONFIG, NULL);
       }
 #endif
+      if (!ret && video_driver_fp16_refused_fallback(&video))
+         ret = video_init_thread(
+               (const video_driver_t**)&video_st->current_video,
+               &video_st->data,
+               video_st->current_video,
+               video);
       if (!ret)
       {
          video_driver_views_publish_caps(0);
@@ -12760,7 +12816,11 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
    }
    else if (!defer_unthreaded_init)
 #endif
+   {
       video_st->data = video_st->current_video->init(&video);
+      if (!video_st->data && video_driver_fp16_refused_fallback(&video))
+         video_st->data = video_st->current_video->init(&video);
+   }
 
 #ifdef HAVE_WAYLAND
    /* A Wayland window kept across the reinit that this driver did not
@@ -12772,7 +12832,11 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
 
    /* Activation must not wait on the retained window's sleeping thread. */
    if (defer_unthreaded_init)
+   {
       video_st->data = video_st->current_video->init(&video);
+      if (!video_st->data && video_driver_fp16_refused_fallback(&video))
+         video_st->data = video_st->current_video->init(&video);
+   }
 
 #if defined(ANDROID) && defined(HAVE_VULKAN) && defined(HAVE_OPENGL)
    if (     !video_st->data
@@ -12797,6 +12861,8 @@ bool video_driver_init_internal(bool *video_is_threaded, bool verbosity_enabled)
       RARCH_ERR("[Video] Cannot open video driver. Exiting...\n");
       return false;
    }
+
+   video_fp16_source_taken = video.source_fp16;
 
    {
       const video_driver_t *driver = video_st->current_video;

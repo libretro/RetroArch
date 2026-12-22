@@ -2580,6 +2580,62 @@ inline static int dxgi_compute_intersection_area(
  * it). Creates a factory via the dynamically-loaded entry point, runs
  * the support check (which also performs the display-flag bookkeeping)
  * and releases it. */
+#if !defined(__WINRT__) && !defined(__cplusplus)
+unsigned dxgi_any_display_hdr(void)
+{
+   DXGIFactory1 factory = NULL;
+   DXGIAdapter adapter  = NULL;
+   DXGIOutput output    = NULL;
+   unsigned known       = 0;
+   bool unsure          = false;
+   bool hdr             = false;
+   UINT i, j;
+   const char *want     = getenv("RETROARCH_DXGI_HDR");
+
+   if (want && want[0] == '1')
+      return VIDEO_HDR_DISPLAY_HDR;
+   if (FAILED(DXGICreateFactory1(&factory)) || !factory)
+      return VIDEO_HDR_DISPLAY_UNKNOWN;
+
+   for (i = 0; !hdr && SUCCEEDED(factory->lpVtbl->EnumAdapters1(
+               factory, i, &adapter)) && adapter; i++)
+   {
+      for (j = 0; !hdr && SUCCEEDED(adapter->lpVtbl->EnumOutputs(
+                  adapter, j, &output)) && output; j++)
+      {
+         DXGI_OUTPUT_DESC1 desc1;
+         DXGIOutput6 output6 = NULL;
+         if (     SUCCEEDED(output->lpVtbl->QueryInterface(output,
+                     &libretro_IID_IDXGIOutput6, (void**)&output6))
+               && output6)
+         {
+            if (SUCCEEDED(output6->lpVtbl->GetDesc1(output6, &desc1)))
+            {
+               known++;
+               hdr = desc1.ColorSpace
+                  == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+            }
+            else
+               unsure = true;
+            Release(output6);
+         }
+         else
+            unsure = true;
+         Release(output);
+         output = NULL;
+      }
+      Release(adapter);
+      adapter = NULL;
+   }
+   Release(factory);
+
+   if (hdr)
+      return VIDEO_HDR_DISPLAY_HDR;
+   return (known && !unsure) ? VIDEO_HDR_DISPLAY_SDR
+      : VIDEO_HDR_DISPLAY_UNKNOWN;
+}
+#endif
+
 bool dxgi_display_hdr_active(HWND hwnd)
 {
 #ifdef __WINRT__

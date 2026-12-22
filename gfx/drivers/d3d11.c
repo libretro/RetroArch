@@ -6003,7 +6003,13 @@ static void *d3d11_gfx_init(const video_info_t* video)
    if (video->source_fp16
          && (!(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
             || d3d11->chain_bit_depth != DXGI_SWAPCHAIN_BIT_DEPTH_16))
-      goto error;
+   {
+      /* The source is refused, not the driver: no reason to write
+       * another one to the config and quit, as below. The frontend may
+       * come back without the source. */
+      d3d11_gfx_free(d3d11);
+      return NULL;
+   }
 
    d3d11->format          = video->source_fp16
       ? DXGI_FORMAT_R16G16B16A16_FLOAT : video->source_10bit

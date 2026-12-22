@@ -534,6 +534,13 @@ bool dxgi_check_display_hdr_support(DXGIFactory2 factory, HWND hwnd);
 bool dxgi_display_hdr_active(HWND hwnd);
 #else
 bool dxgi_check_display_hdr_support(DXGIFactory1 factory, HWND hwnd);
+
+#ifndef __cplusplus
+/* Before there is a window: a VIDEO_HDR_DISPLAY_* state. HDR where any
+ * display is in HDR mode, SDR where every one says it is not, UNKNOWN
+ * where one cannot say. Touches no state of the driver's. */
+unsigned dxgi_any_display_hdr(void);
+#endif
 #endif
 void dxgi_swapchain_color_space(DXGISwapChain handle, DXGI_COLOR_SPACE_TYPE
 *chain_color_space, DXGI_COLOR_SPACE_TYPE color_space);
