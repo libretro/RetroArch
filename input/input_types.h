@@ -66,9 +66,13 @@ struct turbo_buttons
 /* Hold button support. */
 struct hold_buttons
 {
-   int32_t hold_pressed[MAX_USERS];  /* Edge detection for toggle */
-   uint16_t enable[MAX_USERS];       /* Bitmask of held buttons */
-   bool frame_enable[MAX_USERS];     /* Hold modifier pressed this frame */
+   uint16_t hold_pressed[MAX_USERS];   /* Edge detection for toggle */
+   uint16_t button_pressed[MAX_USERS]; /* Edge detection for retrigger */
+   uint16_t enable[MAX_USERS];        /* Bitmask of held buttons */
+   uint16_t release_low[MAX_USERS];   /* Two countdown bits per button */
+   uint16_t release_high[MAX_USERS];
+   uint16_t release_ports;            /* Ports with a countdown running */
+   bool frame_enable[MAX_USERS];      /* Hold modifier pressed this frame */
 };
 
 /* Human-readable names for a bind's joypad button and analog axis, supplied

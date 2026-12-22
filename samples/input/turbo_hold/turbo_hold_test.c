@@ -11,6 +11,7 @@
 
 #include <boolean.h>
 #include <libretro.h>
+#include <compat/intrinsics.h>
 
 #include "../../../configuration.h"
 #include "../../../input/input_defines.h"
@@ -149,6 +150,58 @@ static void t_hold(void)
    CHECK(query(RETRO_DEVICE_ID_JOYPAD_X, false, 0) == 0, "second tap did not release X");
 }
 
+/* Bitmask callers pass the masked bit through the same filter. */
+static void t_retrigger(unsigned mode, bool mask_query)
+{
+   unsigned id = RETRO_DEVICE_ID_JOYPAD_X;
+   uint16_t bit = 1u << id;
+   int16_t down = mask_query ? bit : 1;
+   unsigned frame, poll;
+   reset(mode);
+   settings.uints.input_turbo_button = id;
+   hold.frame_enable[0] = true;
+   query(id, true, down);
+   hold.frame_enable[0] = false;
+   query(id, false, 0);
+   CHECK(turbo.enable[0] & bit, "turbo and hold both active");
+
+   for (frame = 0; frame < 4; frame++)
+   {
+      for (poll = 0; poll < 6; poll++)
+      {
+         int16_t value;
+         turbo.count = poll * 4; /* Turbo is in its on phase. */
+         value = query(id, false, frame == 0 ? down : 0);
+         CHECK(!!value == (frame == 3), "release must last three frames");
+         CHECK(turbo.enable[0] & bit, "pulse disturbed turbo state");
+      }
+      input_hold_frame_advance(&hold);
+   }
+}
+
+static void t_staggered(void)
+{
+   unsigned frame;
+   unsigned x = RETRO_DEVICE_ID_JOYPAD_X;
+   unsigned b = RETRO_DEVICE_ID_JOYPAD_B;
+   reset(INPUT_TURBO_MODE_CLASSIC);
+   input_hold_frame_advance(&hold);
+   CHECK(!hold.release_ports, "idle hold has no ports to visit");
+   hold.enable[0] = (1u << x) | (1u << b);
+   hold.enable[MAX_USERS - 1] = 1u << b;
+   for (frame = 0; frame < 5; frame++)
+   {
+      CHECK(!!query(x, false, frame == 0) == (frame >= 3),
+            "first pulse duration");
+      CHECK(!!query(b, false, frame == 1) == (frame == 0 || frame == 4),
+            "staggered pulse duration");
+      CHECK(!!input_turbo_hold_apply(&turbo, &hold, &settings,
+               MAX_USERS - 1, b, frame == 1) == (frame == 0 || frame == 4),
+            "last port expires independently");
+      input_hold_frame_advance(&hold);
+   }
+}
+
 int main(void)
 {
    printf("turbo_hold:\n");
@@ -157,6 +210,9 @@ int main(void)
    t_classic();
    t_classic_toggle();
    t_hold();
+   t_staggered();
+   t_retrigger(INPUT_TURBO_MODE_CLASSIC, false);
+   t_retrigger(INPUT_TURBO_MODE_SINGLEBUTTON, true);
    if (failures)
    {
       printf("%u failure(s)\n", failures);
