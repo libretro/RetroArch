@@ -46,12 +46,9 @@ static retro_task_t *menu_explore_init_task;
 /* Utility Functions */
 /*********************/
 
-static void free_menu_explore_init_handle(
-      menu_explore_init_handle_t *menu_explore)
+static void task_menu_explore_init_free(retro_task_t *task)
 {
-   if (!menu_explore)
-      return;
-
+   menu_explore_init_handle_t *menu_explore = (menu_explore_init_handle_t*)task->state;
    if (menu_explore->build)
    {
       menu_explore_build_abort(menu_explore->build);
@@ -64,9 +61,6 @@ static void free_menu_explore_init_handle(
       free(menu_explore->state);
       menu_explore->state = NULL;
    }
-
-   free(menu_explore);
-   menu_explore = NULL;
 }
 
 static void cb_task_menu_explore_init(
@@ -128,18 +122,6 @@ static void cb_task_menu_explore_init(
    if (menu_type == MENU_EXPLORE_TAB)
       menu_st->flags            |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                  |  MENU_ST_FLAG_PREVENT_POPULATE;
-}
-
-static void task_menu_explore_init_free(retro_task_t *task)
-{
-   menu_explore_init_handle_t *menu_explore = NULL;
-
-   if (!task)
-      return;
-
-   menu_explore = (menu_explore_init_handle_t*)task->state;
-
-   free_menu_explore_init_handle(menu_explore);
 }
 
 /*******************************/
@@ -244,16 +226,11 @@ bool task_push_menu_explore_init(const char *directory_playlist,
    if (playlists > SIZE_MAX - sizeof(*menu_explore)
          || databases > SIZE_MAX - sizeof(*menu_explore) - playlists)
       return false;
-   menu_explore = (menu_explore_init_handle_t*)calloc(1,
-         sizeof(*menu_explore) + playlists + databases);
-   if (!menu_explore)
+   if (!(task = task_init_with_state(sizeof(*menu_explore) + playlists + databases)))
       return false;
-   if (!(task = task_init()))
-   {
-      free(menu_explore);
-      return false;
-   }
-
+   menu_explore = (menu_explore_init_handle_t*)task->state;
+   menu_explore->state = NULL;
+   menu_explore->build = NULL;
    menu_explore->directory_playlist = (char*)(menu_explore + 1);
    menu_explore->directory_database = menu_explore->directory_playlist + playlists;
    memcpy(menu_explore->directory_playlist, directory_playlist, playlists);
@@ -264,7 +241,6 @@ bool task_push_menu_explore_init(const char *directory_playlist,
     * > Note: This is a silent task, with no user
     *   notification messages */
    task->handler  = task_menu_explore_init_handler;
-   task->state    = menu_explore;
    /* Muted, so never shown: it names the task to the slow-handler
     * watchdog. */
    task->title    = strdup(msg_hash_to_str(

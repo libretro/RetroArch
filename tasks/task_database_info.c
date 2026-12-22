@@ -55,7 +55,7 @@ typedef struct db_info_handle
    bool db_read_done;
    bool db_sort_begun;
    char *path;
-   char *query;   /* NULL = unfiltered */
+   char *query;   /* Points into the path allocation, or NULL if unfiltered. */
    unsigned generation;   /* stale-completion guard */
 } db_info_handle_t;
 
@@ -130,33 +130,16 @@ void menu_dbinfo_cache_free(void)
       free(db_info_cache_list);
       db_info_cache_list = NULL;
    }
-   if (db_info_cache_path)
-   {
-      free(db_info_cache_path);
-      db_info_cache_path = NULL;
-   }
-   if (db_info_cache_query)
-   {
-      free(db_info_cache_query);
-      db_info_cache_query = NULL;
-   }
+   free(db_info_cache_path);
+   db_info_cache_path = NULL;
+   db_info_cache_query = NULL;
    db_info_cache_occupied = false;
 }
 
-static void free_db_info_handle(db_info_handle_t *db)
+static void task_database_info_free(retro_task_t *task)
 {
-   if (!db)
-      return;
-   if (db->path)
-   {
-      free(db->path);
-      db->path = NULL;
-   }
-   if (db->query)
-   {
-      free(db->query);
-      db->query = NULL;
-   }
+   db_info_handle_t *db = (db_info_handle_t*)task->state;
+   free(db->path);
    /* Moves stopped part way: each record back in the list once */
    database_info_list_reorder_abort(db->db_list, &db->db_reorder);
    if (db->db_list)
@@ -170,14 +153,6 @@ static void free_db_info_handle(db_info_handle_t *db)
    retro_msort_free(db->db_sort);
    database_info_names_free(db->names);
    free(db->db_keys);
-   free(db);
-}
-
-static void task_database_info_free(retro_task_t *task)
-{
-   if (!task)
-      return;
-   free_db_info_handle((db_info_handle_t*)task->state);
 }
 
 /* The order the menu's sort on the row label left the list in
@@ -519,31 +494,36 @@ void menu_dbinfo_cancel_task(void)
 
 bool task_push_dbinfo_load(const char *path, const char *query)
 {
-   retro_task_t *task   = NULL;
-   db_info_handle_t *db = NULL;
+   retro_task_t *task;
+   db_info_handle_t *db;
+   size_t path_size, query_size;
 
-   if (!path || !*path)
-      goto error;
+   if (!path || !*path || db_info_task_pending)
+      return false;
 
-   task = task_init();
-   db   = (db_info_handle_t*)calloc(1, sizeof(db_info_handle_t));
-
-   if (!task || !db)
-      goto error;
-
-   /* One database scan at a time - the cache has a single slot,
-    * and a second concurrent scan would just fight over it. */
-   if (db_info_task_pending)
-      goto error;
-
-   db->db_list    = NULL;
-   db->path       = strdup(path);
-   db->query      = (query && *query) ? strdup(query) : NULL;
+   /* The cache takes the key on completion and may outlive this task. */
+   path_size = strlen(path) + 1;
+   query_size = (query && *query) ? strlen(query) + 1 : 0;
+   if (query_size > (size_t)-1 - path_size
+         || !(task = task_init_with_state(sizeof(*db))))
+      return false;
+   db = (db_info_handle_t*)task->state;
+   memset(db, 0, sizeof(*db));
+   if (!(db->path = (char*)malloc(path_size + query_size)))
+   {
+      free(task);
+      return false;
+   }
+   memcpy(db->path, path, path_size);
+   if (query_size)
+   {
+      db->query = db->path + path_size;
+      memcpy(db->query, query, query_size);
+   }
    db->generation = db_info_generation;
 
    /* Silent task: no title, no notifications */
    task->handler  = task_database_info_handler;
-   task->state    = db;
    task->title    = NULL;
    task->progress = 0;
    task->callback = cb_task_database_info;
@@ -555,13 +535,4 @@ bool task_push_dbinfo_load(const char *path, const char *query)
    task_queue_push(task);
 
    return true;
-
-error:
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-   free_db_info_handle(db);
-   return false;
 }
