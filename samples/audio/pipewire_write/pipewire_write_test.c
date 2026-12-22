@@ -230,6 +230,45 @@ int main(void)
       g_core = NULL;
    }
 
+   /* Ten seconds nobody read, then a core that reads a frame at a time:
+    * what it gets is recent, in order from there, and a read within the
+    * mark loses nothing. */
+   {
+      static int16_t in[480], out[800];
+      pipewire_microphone_t *mic = (pipewire_microphone_t*)calloc(1, sizeof(*mic));
+      if (mic)
+      {
+         unsigned k, n, at = 0;
+         uint32_t widx;
+         mic->pw             = &core;
+         mic->stream         = (struct pw_stream*)(uintptr_t)1;
+         mic->frame_size     = 2;
+         mic->highwater_mark = 16800 * 2;        /* 350 ms at 48 kHz */
+         for (k = 0; k < 1000; k++)
+         {
+            for (n = 0; n < 480; n++, at++)
+               in[n] = (int16_t)(at / 480);
+            spa_ringbuffer_get_write_index(&mic->ring, &widx);
+            spa_ringbuffer_write_data(&mic->ring, mic->buffer, RINGBUFFER_SIZE,
+                  widx & RINGBUFFER_MASK, in, sizeof(in));
+            spa_ringbuffer_write_update(&mic->ring, widx + sizeof(in));
+         }
+         CHECK(pwire_microphone_wait_readable(&core, mic, 4096) == 16800,
+               "a backlog goes down to half the mark",
+               pwire_microphone_wait_readable(&core, mic, 4096), 16800);
+         CHECK(pwire_microphone_read(&core, mic, out, sizeof(out)) == (int)sizeof(out),
+               "the read is filled", 0, 0);
+         CHECK(out[0] == 982, "and starts 175 ms back", out[0], 982);
+         k = (unsigned)out[799];
+         pwire_microphone_read(&core, mic, out, sizeof(out));
+         CHECK((unsigned)out[0] - k <= 1, "the next goes on from it", out[0], k);
+         CHECK(pwire_microphone_wait_readable(&core, mic, 2) == 16800 - 2 * sizeof(out),
+               "with nothing more dropped",
+               pwire_microphone_wait_readable(&core, mic, 2), 16800 - 2 * sizeof(out));
+         free(mic);
+      }
+   }
+
    /* The playback callback with no buffer to take: counted too. */
    log_lines = 0;
    pwire_playback_process_cb(g_audio);

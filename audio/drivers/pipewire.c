@@ -41,6 +41,10 @@
 #include "../microphone_driver.h"
 
 #define MIC_DEFAULT_CHANNELS   1
+/* Two of the longest quantum a graph runs, 8192 frames at 48 kHz. */
+#define MIC_BACKLOG_MS         350
+/* Half of this holds the longest read, a 2048-frame slice. */
+#define MIC_BACKLOG_FRAMES     4096
 #endif
 
 typedef struct pipewire_audio
@@ -319,6 +323,22 @@ static void pwire_microphone_close_mic(void *driver_context, void *mic_context)
    }
 }
 
+/* What the capture ring holds. Past the high-water mark the oldest goes,
+ * down to half of it, so a stretch nobody read leaves no lasting lag. */
+static int32_t pwire_microphone_readable(pipewire_microphone_t *mic, uint32_t *idx)
+{
+   int32_t readable = spa_ringbuffer_get_read_index(&mic->ring, idx);
+   if (readable > (int32_t)mic->highwater_mark)
+   {
+      uint32_t stale = (uint32_t)readable - mic->highwater_mark / 2;
+      stale         -= stale % mic->frame_size;
+      *idx          += stale;
+      readable      -= (int32_t)stale;
+      spa_ringbuffer_read_update(&mic->ring, *idx);
+   }
+   return readable;
+}
+
 /* Sleeps until the capture ring holds len bytes, then says how many it
  * holds. The same wait pwire_microphone_read() does, without the copy:
  * one PIPEWIRE_STREAM_WAIT_MS bound on the thread loop, so a graph that
@@ -342,7 +362,7 @@ static size_t pwire_microphone_wait_readable(void *driver_context,
 
    for (;;)
    {
-      readable = spa_ringbuffer_get_read_index(&mic->ring, &idx);
+      readable = pwire_microphone_readable(mic, &idx);
       if (readable >= (int32_t)len)
          break;
       if (!pipewire_loop_wait_ms(pw->thread_loop, PIPEWIRE_STREAM_WAIT_MS))
@@ -374,7 +394,7 @@ static int pwire_microphone_read(void *driver_context, void *mic_context, void *
    for (;;)
    {
       /* get no of available bytes to read data from buffer */
-      readable = spa_ringbuffer_get_read_index(&mic->ring, &idx);
+      readable = pwire_microphone_readable(mic, &idx);
 
       if (readable < (int32_t)len)
       {
@@ -458,7 +478,6 @@ static void *pwire_microphone_open_mic(void *driver_context,
       goto error;
 
    mic->pw = (pipewire_core_t*)driver_context;
-   mic->highwater_mark = 0;
 
    pw_thread_loop_lock(mic->pw->thread_loop);
 
@@ -479,6 +498,9 @@ static void *pwire_microphone_open_mic(void *driver_context,
    pwire_set_position(MIC_DEFAULT_CHANNELS, mic->info.position);
    mic->info.rate     = rate;
    mic->frame_size    = pwire_calc_frame_size(mic->info.format, MIC_DEFAULT_CHANNELS);
+   buf_samples        = MAX(MAX(latency * 2, MIC_BACKLOG_MS) * (uint64_t)rate / 1000,
+         MIC_BACKLOG_FRAMES);
+   mic->highwater_mark = (uint32_t)MIN(RINGBUFFER_SIZE, buf_samples * mic->frame_size);
 
    props = pw_properties_new(PW_KEY_MEDIA_TYPE,          PW_RARCH_MEDIA_TYPE_AUDIO,
                              PW_KEY_MEDIA_CATEGORY,      PW_RARCH_MEDIA_CATEGORY_RECORD,
