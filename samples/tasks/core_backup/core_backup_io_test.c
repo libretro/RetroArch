@@ -534,7 +534,7 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
 {
    uint8_t *payload;
    struct run_stats st;
-   struct path_list *files = NULL;
+   struct dir_listing *files = NULL;
    double bytes_per_tick;
 
    printf("  backup: %s, core=%luKB\n", label,
@@ -625,7 +625,7 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
       }
       CHECK(found, "backup contents do not match the source byte for byte");
       if (files)
-         path_list_free(files);
+         dir_listing_free(files);
    }
 
    if (tick_ceiling > 0)
@@ -651,14 +651,14 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
    }
    /* Clear the assets dir between lanes so each starts clean. */
    {
-      struct path_list *old = dir_paths_new(g_assets_dir, NULL, true,
+      struct dir_listing *old = dir_paths_new(g_assets_dir, NULL, true,
             false, false, true);
       size_t i;
       for (i = 0; old && i < old->size; i++)
          if (!path_is_directory(old->entries[i].name))
             filestream_delete(old->entries[i].name);
       if (old)
-         path_list_free(old);
+         dir_listing_free(old);
    }
 }
 

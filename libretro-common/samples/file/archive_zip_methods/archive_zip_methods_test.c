@@ -34,7 +34,6 @@
 #include <boolean.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/path_list.h>
 #include <encodings/crc32.h>
 #include <streams/file_stream.h>
 #include <vfs/vfs_implementation.h>
@@ -292,7 +291,7 @@ static void test_archive(const char *what, const uint8_t *fx, size_t len,
    const uint8_t *cd   = fx + get32(eocd + 16);
    uint32_t local;
    char     detail[64];
-   struct path_list *list;
+   struct file_archive_paths *list;
 
    /* far.bin is the first member, in the directory and in the file */
    local = get32(cd + 42);
@@ -302,7 +301,7 @@ static void test_archive(const char *what, const uint8_t *fx, size_t len,
    if (     !(list = file_archive_read_paths(ZIP_PATH, NULL))
          || list->size != 2)
       fail(what, "listed");
-   path_list_free(list);
+   free(list);
    if (extract_all(ZIP_PATH) != 2)
       fail(what, "not every member extracted");
    check_member(what, "far.bin", far_data, FAR_LEN);

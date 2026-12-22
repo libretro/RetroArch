@@ -35,7 +35,6 @@
 
 #include <lists/dir_list.h>
 #include <string/stdstring.h>
-#include <lists/path_list.h>
 #include <file/file_path.h>
 
 #include <compat/strl.h>
@@ -76,8 +75,8 @@ static int dir_list_casecmp(const char *s1, const char *s2, size_t n)
 
 int dir_paths_compare_name(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    return dir_list_casecmp(a->name, b->name, (size_t)-1);
 }
 
@@ -169,15 +168,15 @@ int dir_list_compare_paths(const char *x, const char *y, bool ignore_ext)
 
 static int qstrcmp_plain_noext(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    return dir_list_compare_paths(a->name, b->name, true);
 }
 
 static int qstrcmp_dir(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    int a_type = a->type;
    int b_type = b->type;
 
@@ -189,8 +188,8 @@ static int qstrcmp_dir(const void *a_, const void *b_)
 
 static int qstrcmp_dir_noext(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    int a_type = a->type;
    int b_type = b->type;
 
@@ -209,7 +208,7 @@ static int qstrcmp_dir_noext(const void *a_, const void *b_)
  * order a listing with, for callers that need to apply the same
  * ordering through a different sorting strategy (e.g. an
  * incremental sort under a time budget).  Operates on
- * struct path_entry.
+ * struct dir_listing_entry.
  **/
 dir_list_sort_cmp_t dir_paths_sort_cmp(bool dir_first, bool ignore_ext)
 {
@@ -218,7 +217,88 @@ dir_list_sort_cmp_t dir_paths_sort_cmp(bool dir_first, bool ignore_ext)
    return dir_first ? qstrcmp_dir : dir_paths_compare_name;
 }
 
-size_t dir_paths_sort_shift(struct path_list *list)
+struct dir_listing_block
+{
+   struct dir_listing_block *next;
+};
+
+void dir_listing_clear(struct dir_listing *list)
+{
+   free(list->entries);
+   while (list->blocks)
+   {
+      struct dir_listing_block *block = list->blocks;
+      list->blocks = block->next;
+      free(block);
+   }
+   memset(list, 0, sizeof(*list));
+}
+
+void dir_listing_free(struct dir_listing *list)
+{
+   if (list)
+   {
+      dir_listing_clear(list);
+      free(list);
+   }
+}
+
+/* Row descriptors may move during growth and sorting. Slabs keep every
+ * published name at the same address until the listing is cleared. */
+static INLINE char *dir_listing_add_name(struct dir_listing *list,
+      size_t len, int type)
+{
+   struct dir_listing_entry *entry;
+   char *name;
+   if (len >= (size_t)-1 - sizeof(struct dir_listing_block))
+      return NULL;
+   if (list->size == list->capacity)
+   {
+      size_t capacity = list->capacity ? list->capacity * 2 : 8;
+      if (list->capacity > (size_t)-1 / sizeof(*entry) / 2)
+         return NULL;
+      entry = (struct dir_listing_entry*)realloc(list->entries, capacity * sizeof(*entry));
+      if (!entry)
+         return NULL;
+      list->entries = entry;
+      list->capacity = capacity;
+   }
+   if (list->available <= len)
+   {
+      struct dir_listing_block *block;
+      size_t bytes = list->capacity < 64 ? list->capacity * 64 : 4096;
+      if (bytes <= len)
+         bytes = len + 1;
+      if (!(block = (struct dir_listing_block*)malloc(sizeof(*block) + bytes)))
+         return NULL;
+      block->next     = list->blocks;
+      list->blocks    = block;
+      list->next_name = (char*)(block + 1);
+      list->available = bytes;
+   }
+   name              = list->next_name;
+   name[len]         = 0;
+   list->next_name  += len + 1;
+   list->available  -= len + 1;
+   entry             = &list->entries[list->size++];
+   entry->name       = name;
+   entry->type       = type;
+   entry->has_stat   = false;
+   entry->stat_value = 0;
+   return name;
+}
+
+bool dir_listing_add(struct dir_listing *list, const char *path,
+      size_t len, int type)
+{
+   char *name = dir_listing_add_name(list, len, type);
+   if (!name)
+      return false;
+   memcpy(name, path, len);
+   return true;
+}
+
+size_t dir_paths_sort_shift(struct dir_listing *list)
 {
    size_t i, len = 0;
    const char *first;
@@ -252,7 +332,7 @@ size_t dir_paths_sort_shift(struct path_list *list)
    return len;
 }
 
-void dir_paths_sort_unshift(struct path_list *list, size_t shift)
+void dir_paths_sort_unshift(struct dir_listing *list, size_t shift)
 {
    size_t i;
    if (list && shift)
@@ -289,7 +369,7 @@ struct dir_list_sort_keys
 /* Entries keyed between budget checks */
 #define DIR_LIST_SORT_KEY_BATCH 64
 
-static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct path_list *list,
+static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct dir_listing *list,
       enum dir_list_key_mode mode, size_t skip)
 {
    size_t header = sizeof(char*) + (mode == DIR_LIST_KEY_BOTH ? sizeof(size_t) : 0);
@@ -322,19 +402,19 @@ static dir_list_sort_keys_t *dir_list_sort_keys_alloc(struct path_list *list,
    return keys;
 }
 
-dir_list_sort_keys_t *dir_paths_sort_keys_new(struct path_list *list)
+dir_list_sort_keys_t *dir_paths_sort_keys_new(struct dir_listing *list)
 {
    return dir_list_sort_keys_alloc(list, DIR_LIST_KEY_BOTH, 0);
 }
 
-dir_list_sort_keys_t *dir_paths_sort_keys_new_for_sort(struct path_list *list,
+dir_list_sort_keys_t *dir_paths_sort_keys_new_for_sort(struct dir_listing *list,
       bool ignore_ext)
 {
    return dir_list_sort_keys_alloc(list,
          ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, 0);
 }
 
-static bool dir_list_sort_keys_fill_internal(struct path_list *list,
+static bool dir_list_sort_keys_fill_internal(struct dir_listing *list,
       dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud,
       enum dir_list_key_mode mode, size_t skip)
 {
@@ -380,14 +460,14 @@ static bool dir_list_sort_keys_fill_internal(struct path_list *list,
    return true;
 }
 
-bool dir_paths_sort_keys_fill(struct path_list *list,
+bool dir_paths_sort_keys_fill(struct dir_listing *list,
       dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud)
 {
    return dir_list_sort_keys_fill_internal(list, keys, budget_cb, ud,
          keys ? keys->mode : DIR_LIST_KEY_BOTH, 0);
 }
 
-void dir_paths_sort_keys_free(struct path_list *list,
+void dir_paths_sort_keys_free(struct dir_listing *list,
       dir_list_sort_keys_t *keys)
 {
    size_t i;
@@ -420,15 +500,15 @@ static INLINE int dir_list_key_compare(const char *a, const char *b)
 
 static int qstrcmp_key_short(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    return dir_list_key_compare(a->name, b->name);
 }
 
 static int qstrcmp_key_noext(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    size_t la = dir_list_sort_key_stem(a->name);
    size_t lb = dir_list_sort_key_stem(b->name);
    int rv    = memcmp(a->name, b->name, la < lb ? la : lb);
@@ -441,8 +521,8 @@ static int qstrcmp_key_noext(const void *a_, const void *b_)
 
 static int qstrcmp_key_dir_short(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    if (a->type != b->type)
       return b->type - a->type;
    return dir_list_key_compare(a->name, b->name);
@@ -450,8 +530,8 @@ static int qstrcmp_key_dir_short(const void *a_, const void *b_)
 
 static int qstrcmp_key_dir_noext(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    if (a->type != b->type)
       return b->type - a->type;
    return qstrcmp_key_noext(a, b);
@@ -461,15 +541,15 @@ static int qstrcmp_key_dir_noext(const void *a_, const void *b_)
  * title prefix, so let strcmp handle long equal runs directly. */
 static int qstrcmp_key(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    return strcmp(a->name, b->name);
 }
 
 static int qstrcmp_key_dir(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    if (a->type != b->type)
       return b->type - a->type;
    return strcmp(a->name, b->name);
@@ -483,7 +563,7 @@ dir_list_sort_cmp_t dir_paths_sort_keys_cmp(bool dir_first, bool ignore_ext)
 }
 
 /* qsort() through the keys when they can be had, else as before */
-static void dir_list_sort_by(struct path_list *list, bool dir_first,
+static void dir_list_sort_by(struct dir_listing *list, bool dir_first,
       bool ignore_ext)
 {
    size_t shift = dir_paths_sort_shift(list);
@@ -539,7 +619,7 @@ static void dir_list_sort_by(struct path_list *list, bool dir_first,
    dir_list_sort_keys_fill_internal(list, keys, NULL, NULL,
          ignore_ext ? DIR_LIST_KEY_STEM : DIR_LIST_KEY_FULL, skip);
 sort:
-   qsort(list->entries, list->size, sizeof(struct path_entry),
+   qsort(list->entries, list->size, sizeof(struct dir_listing_entry),
          keys ? (dir_first ? qstrcmp_key_dir_short : qstrcmp_key_short)
               : cmp);
    dir_paths_sort_keys_free(list, keys);
@@ -553,7 +633,7 @@ sort:
  *
  * Sorts a directory listing.
  **/
-void dir_paths_sort(struct path_list *list, bool dir_first)
+void dir_paths_sort(struct dir_listing *list, bool dir_first)
 {
    if (list)
       dir_list_sort_by(list, dir_first, false);
@@ -566,7 +646,7 @@ void dir_paths_sort(struct path_list *list, bool dir_first)
  *
  * Sorts a directory listing. File extensions are ignored.
  **/
-void dir_paths_sort_ignore_ext(struct path_list *list, bool dir_first)
+void dir_paths_sort_ignore_ext(struct dir_listing *list, bool dir_first)
 {
    if (list)
       dir_list_sort_by(list, dir_first, true);
@@ -694,7 +774,7 @@ static bool dir_list_filter_matches(const char *ext,
  **/
 struct dir_list_ctx
 {
-   struct path_list *list;
+   struct dir_listing *list;
    const char         *ext; /* borrowed for the synchronous walk */
    unsigned char      *lengths;
    char               *path;  /* single buffer, used as a prefix stack */
@@ -723,7 +803,7 @@ static size_t dir_list_child_path(char *path, size_t len, const char *name)
 
 /* A borrowed prefix may need a separator. Skip overlong paths just as
  * dir_list_child_path does, without publishing a truncated name. */
-static bool dir_list_append_match(struct path_list *list,
+static bool dir_list_append_match(struct dir_listing *list,
       const char *path, size_t prefix, const char *name, bool add_slash)
 {
    int type;
@@ -732,7 +812,7 @@ static bool dir_list_append_match(struct path_list *list,
    if (len + add_slash >= PATH_MAX_LENGTH - prefix)
       return true;
    type = RARCH_PLAIN_FILE;
-   stored = path_list_append_alloc(list, prefix + add_slash + len, type);
+   stored = dir_listing_add_name(list, prefix + add_slash + len, type);
    if (!stored)
       return false;
    memcpy(stored, path, prefix);
@@ -895,7 +975,7 @@ static int dir_list_read_ctx(const char *dir, size_t dir_len,
                   && !memcmp(name + name_len - 10, ".framework", 10))
             {
                type = RARCH_PLAIN_FILE;
-               if (!path_list_append_n(ctx->list, path, _len, type))
+               if (!dir_listing_add(ctx->list, path, _len, type))
                {
                   retro_closedir(entry);
                   return -1;
@@ -921,7 +1001,7 @@ static int dir_list_read_ctx(const char *dir, size_t dir_len,
       else
          type = RARCH_FILETYPE_UNSET;
 
-      if (!path_list_append_n(ctx->list, path, _len, type))
+      if (!dir_listing_add(ctx->list, path, _len, type))
       {
          retro_closedir(entry);
          return -1;
@@ -968,7 +1048,7 @@ struct dir_list_iter
    void *emit_ctx;
    char *ext;
    unsigned char *lengths;
-   struct path_list *list;             /* borrowed                 */
+   struct dir_listing *list;             /* borrowed                 */
    char               *path;             /* shared prefix buffer     */
    struct dir_list_iter_frame *overflow;
    size_t              depth;            /* frames in use            */
@@ -1017,7 +1097,7 @@ static bool dir_list_iter_push(dir_list_iter_t *iter,
 
 static dir_list_iter_t *dir_list_iter_init(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive, struct path_list *list, dir_list_emit_t emit, void *ctx,
+      bool recursive, struct dir_listing *list, dir_list_emit_t emit, void *ctx,
       bool names_only, dir_list_entry_cb entry_cb)
 {
    dir_list_iter_t *iter;
@@ -1113,7 +1193,7 @@ error:
 
 dir_list_iter_t *dir_paths_iter_new(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive, struct path_list *list)
+      bool recursive, struct dir_listing *list)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
          include_compressed, recursive, list, NULL, NULL, false, NULL);
@@ -1121,7 +1201,7 @@ dir_list_iter_t *dir_paths_iter_new(const char *dir, const char *ext,
 
 dir_list_iter_t *dir_paths_iter_new_names(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
-      struct path_list *list)
+      struct dir_listing *list)
 {
    return dir_list_iter_init(dir, ext, include_dirs, include_hidden,
          include_compressed, false, list, NULL, NULL, true, NULL);
@@ -1334,14 +1414,14 @@ static bool dir_list_iter_emit(dir_list_iter_t *iter, const char *path, size_t l
    if (iter->prefix_only)
    {
       size_t prefix = dir_list_iter_frame_at(iter, 0)->dir_len;
-      char *stored = path_list_append_alloc(iter->list, prefix + len, type);
+      char *stored = dir_listing_add_name(iter->list, prefix + len, type);
       if (!stored)
          return false;
       memcpy(stored, iter->path, prefix);
       memcpy(stored + prefix, path, len);
       return true;
    }
-   return path_list_append_n(iter->list, path, len, type);
+   return dir_listing_add(iter->list, path, len, type);
 }
 
 void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime)
@@ -1603,7 +1683,7 @@ void dir_list_iter_free(dir_list_iter_t *iter)
  *
  * @return Returns true on success, otherwise false.
  **/
-bool dir_paths_append(struct path_list *list,
+bool dir_paths_append(struct dir_listing *list,
       const char *dir,
       const char *ext, bool include_dirs,
       bool include_hidden, bool include_compressed,
@@ -1658,23 +1738,26 @@ bool dir_paths_append(struct path_list *list,
  *
  * Create a directory listing.
  *
- * @return pointer to a directory listing of type 'struct path_list *' on success,
+ * @return pointer to a directory listing of type 'struct dir_listing *' on success,
  * NULL in case of error. Has to be freed manually.
  **/
-struct path_list *dir_paths_new(const char *dir,
+struct dir_listing *dir_paths_new(const char *dir,
       const char *ext, bool include_dirs,
       bool include_hidden, bool include_compressed,
       bool recursive)
 {
-   struct path_list *list       = path_list_new();
+   /* Small listings keep their first names with the returned header. */
+   struct dir_listing *list = (struct dir_listing*)calloc(1, sizeof(*list) + 512);
 
    if (!list)
       return NULL;
 
+   list->next_name = (char*)(list + 1);
+   list->available = 512;
    if (!dir_paths_append(list, dir, ext, include_dirs,
             include_hidden, include_compressed, recursive))
    {
-      path_list_free(list);
+      dir_listing_free(list);
       return NULL;
    }
 
@@ -1686,7 +1769,7 @@ struct path_list *dir_paths_new(const char *dir,
  *
  * Initialize a fresh header before filling it.
  **/
-bool dir_paths_initialize(struct path_list *list,
+bool dir_paths_initialize(struct dir_listing *list,
       const char *dir,
       const char *ext, bool include_dirs,
       bool include_hidden, bool include_compressed,

@@ -36,7 +36,6 @@
 #include <boolean.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/path_list.h>
 #include <streams/file_stream.h>
 #include <vfs/vfs_implementation.h>
 #include <libretro.h>
@@ -185,7 +184,7 @@ static void check(const char *path, const uint8_t *fx, size_t fx_len,
 {
    struct archive_extract_userdata userdata;
    file_archive_transfer_t state;
-   struct path_list *list;
+   struct file_archive_paths *list;
    unsigned extracted = 0, i;
    bool     returnerr = true;
    FILE    *f = fopen(path, "wb");
@@ -197,7 +196,7 @@ static void check(const char *path, const uint8_t *fx, size_t fx_len,
 
    if (!(list = file_archive_read_paths(path, NULL)) || list->size != n)
       fail("listed", path);
-   path_list_free(list);
+   free(list);
 
    for (i = 0; i < n; i++)
    {

@@ -25,7 +25,6 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <lists/path_list.h>
 #include <boolean.h>
 
 #ifdef _WIN32
@@ -239,6 +238,14 @@ bool file_archive_visit_names(const char *path, file_archive_name_cb visit, void
 
 bool file_archive_has_member(const char *path, const char *member);
 
+/* Member names are packed in archive order. Advance by strlen(name) + 1
+ * for each of the size members. The result owns every name. */
+struct file_archive_paths
+{
+   size_t size;
+   const char *names;
+};
+
 /**
  * file_archive_read_paths:
  * @path                        : filename path of archive
@@ -246,9 +253,9 @@ bool file_archive_has_member(const char *path, const char *member);
  *                                If NULL, allow all.
  *
  * Returns owned paths in archive order, or NULL on failure. Release
- * the result with path_list_free().
+ * the result with free().
  **/
-struct path_list* file_archive_read_paths(const char *path, const char *valid_exts);
+struct file_archive_paths *file_archive_read_paths(const char *path, const char *valid_exts);
 
 /**
  * file_archive_read_at:

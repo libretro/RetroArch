@@ -69,7 +69,6 @@
 #include <stdint.h>
 
 #include <file/archive_file.h>
-#include <lists/path_list.h>
 #include <encodings/crc32.h>
 #include <encodings/deflate.h>
 #ifdef HAVE_RZSTD
@@ -308,7 +307,7 @@ static bool parse_malformed_zip(const char *label,
       const void *bytes, size_t len)
 {
    const char        *tmp_path = "rarch_zip_regression_test.zip";
-   struct path_list *list    = NULL;
+   struct file_archive_paths *list    = NULL;
 
    write_file(tmp_path, bytes, len);
    /* The success criterion is "did not trigger a memory error".
@@ -320,7 +319,7 @@ static bool parse_malformed_zip(const char *label,
    list = file_archive_read_paths(tmp_path, NULL);
    remove(tmp_path);
    if (list)
-      path_list_free(list);
+      free(list);
    printf("[SUCCESS] %-40s parsed without memory error\n", label);
    return true;
 }
@@ -440,14 +439,14 @@ static void test_empty_filename(void)
     * as long as we don't crash. */
    {
       const char         *tmp_path = "rarch_zip_regression_test.zip";
-      struct path_list *list;
+      struct file_archive_paths *list;
       write_file(tmp_path, buf, len);
       list = file_archive_read_paths(tmp_path, NULL);
       remove(tmp_path);
       /* NULL *or* list are both acceptable; the key point is we
        * reached this line without a SIGSEGV / ASan abort. */
       if (list)
-         path_list_free(list);
+         free(list);
       printf("[SUCCESS] empty-filename entry parsed without OOB read\n");
    }
 }
@@ -528,7 +527,7 @@ static void test_appledouble_exact_member_selection(void)
    const char *member_path            = "rarch_zip_regression_test.zip#game.nes";
    const char *rom_name               = "game.nes";
    const char *rom_payload            = "ROMDATA";
-   struct path_list *list           = NULL;
+   struct file_archive_paths *list           = NULL;
    file_archive_entry_source_t *src   = NULL;
    const struct file_archive_file_backend *zip_backend =
          file_archive_get_zlib_file_backend();
@@ -567,15 +566,15 @@ static void test_appledouble_exact_member_selection(void)
       failures++;
    }
    else if (list->size != 1
-         || strcmp(list->entries[0].name, rom_name) != 0)
+         || strcmp(list->names, rom_name) != 0)
    {
-      const char *selected = list->size ? list->entries[0].name : "<empty>";
+      const char *selected = list->size ? list->names : "<empty>";
       printf("[FAIL] AppleDouble archive selected \"%s\" instead of \"%s\"\n",
             selected, rom_name);
       failures++;
    }
    if (list)
-      path_list_free(list);
+      free(list);
    list = NULL;
 
    list = file_archive_read_paths(tmp_path, NULL);
@@ -585,15 +584,15 @@ static void test_appledouble_exact_member_selection(void)
       failures++;
    }
    else if (list->size != 1
-         || strcmp(list->entries[0].name, rom_name) != 0)
+         || strcmp(list->names, rom_name) != 0)
    {
-      const char *selected = list->size ? list->entries[0].name : "<empty>";
+      const char *selected = list->size ? list->names : "<empty>";
       printf("[FAIL] Unfiltered AppleDouble archive selected \"%s\" instead of \"%s\"\n",
             selected, rom_name);
       failures++;
    }
    if (list)
-      path_list_free(list);
+      free(list);
    list = NULL;
 
    if (!file_archive_compressed_read(member_path, &read_buf, NULL, &read_len)

@@ -1074,7 +1074,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    settings_t *settings       = config_get_ptr();
    menu_ctx_driver_t *driver  = NULL;
    menu_rows_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
-   struct path_list oracle  = {0};
+   struct dir_listing oracle  = {0};
    menu_rows_t *buf;
    char zip[600], small[600], at17[32];
    size_t depth               = stack ? stack->size : 0;
@@ -1172,12 +1172,12 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    {
       char name[32];
       archive_member_name(name, sizeof(name), i, LARGE_ARCHIVE_MEMBERS);
-      path_list_append_n(&oracle, name, strlen(name), RARCH_COMPRESSED_FILE_IN_ARCHIVE);
+      dir_listing_add(&oracle, name, strlen(name), RARCH_COMPRESSED_FILE_IN_ARCHIVE);
    }
    dir_paths_sort(&oracle, true);
    for (i = 0; buf && i < buf->size && order && i < oracle.size; i++)
       order = string_is_equal(buf->list[i].path, oracle.entries[i].name);
-   path_list_clear(&oracle);
+   dir_listing_clear(&oracle);
    CHECK(order, "a large archive keeps nested member paths in sorted order");
    CHECK(buf && buf->list == rows_test_items,
          "a large archive is published by ownership transfer without copying rows");

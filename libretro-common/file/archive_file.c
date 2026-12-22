@@ -31,7 +31,6 @@
 #include <file/file_path.h>
 #include <streams/file_stream.h>
 #include <retro_miscellaneous.h>
-#include <lists/path_list.h>
 #include <string/stdstring.h>
 
 
@@ -615,28 +614,62 @@ bool file_archive_extract_file(
          file_archive_extract_cb, &userdata, s, len) && userdata.found_file;
 }
 
-/* Initializes a fresh list. Release any previous contents before reuse. */
+struct file_archive_path_builder
+{
+   struct file_archive_paths *paths;
+   size_t used;
+   size_t capacity;
+};
+
 static void file_archive_collect_path(const char *name, void *ctx)
 {
-   struct path_list **list = (struct path_list**)ctx;
-   if (*list && !path_list_append_n(*list, name, strlen(name),
-            RARCH_COMPRESSED_FILE_IN_ARCHIVE))
+   struct file_archive_path_builder *b = (struct file_archive_path_builder*)ctx;
+   struct file_archive_paths *paths = b->paths;
+   size_t bytes;
+   if (!paths)
+      return;
+   bytes = strlen(name) + 1;
+   if (bytes > b->capacity - b->used)
    {
-      path_list_free(*list);
-      *list = NULL;
+      size_t max = (size_t)-1 - sizeof(*paths);
+      size_t capacity = b->capacity <= max / 2 ? b->capacity * 2 : max;
+      if (bytes > max - b->used)
+         goto error;
+      if (capacity < b->used + bytes)
+         capacity = b->used + bytes;
+      if (!(paths = (struct file_archive_paths*)realloc(paths,
+                  sizeof(*paths) + capacity)))
+         goto error;
+      b->paths = paths;
+      b->capacity = capacity;
    }
+   memcpy((char*)(paths + 1) + b->used, name, bytes);
+   b->used += bytes;
+   paths->size++;
+   return;
+error:
+   free(b->paths);
+   b->paths = NULL;
 }
 
-struct path_list *file_archive_read_paths(const char *path, const char *valid_exts)
+struct file_archive_paths *file_archive_read_paths(const char *path,
+      const char *valid_exts)
 {
-   struct path_list *list = path_list_new();
-   if (list && !file_archive_visit_filtered_names(path, valid_exts,
-            file_archive_collect_path, &list))
+   struct file_archive_path_builder b;
+   b.used = 0;
+   b.capacity = 256;
+   if (!(b.paths = (struct file_archive_paths*)malloc(sizeof(*b.paths) + b.capacity)))
+      return NULL;
+   b.paths->size = 0;
+   if (!file_archive_visit_filtered_names(path, valid_exts,
+            file_archive_collect_path, &b))
    {
-      path_list_free(list);
+      free(b.paths);
       return NULL;
    }
-   return list;
+   if (b.paths)
+      b.paths->names = (const char*)(b.paths + 1);
+   return b.paths;
 }
 
 /* Copies a complete temporary file over a target it could not be

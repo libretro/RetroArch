@@ -59,7 +59,7 @@ static bool config_value_is(const char *path, const char *key,
 static void remove_tree(const char *dir)
 {
    size_t i;
-   struct path_list *list = dir_paths_new(dir, NULL, true, true,
+   struct dir_listing *list = dir_paths_new(dir, NULL, true, true,
          false, false);
    if (list)
    {
@@ -70,7 +70,7 @@ static void remove_tree(const char *dir)
          else
             filestream_delete(list->entries[i].name);
       }
-      path_list_free(list);
+      dir_listing_free(list);
    }
    path_rmdir(dir);
 }

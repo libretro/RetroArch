@@ -91,11 +91,11 @@ static void choose(unsigned max_keep, int stale, int expected, bool exists)
 
 static size_t file_count(void)
 {
-   struct path_list *files = dir_paths_new(directory, NULL, false, true, false, false);
+   struct dir_listing *files = dir_paths_new(directory, NULL, false, true, false, false);
    size_t count;
    assert(files);
    count = files->size;
-   path_list_free(files);
+   dir_listing_free(files);
    return count;
 }
 

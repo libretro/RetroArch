@@ -34,7 +34,6 @@
 
 #include <queues/task_queue.h>
 #include <lists/dir_list.h>
-#include <lists/path_list.h>
 #include <retro_timers.h>
 #include <streams/file_stream.h>
 #include <file/file_path.h>
@@ -1088,7 +1087,7 @@ int main(int argc, char *argv[])
    char playlist_dir[4352];
    scan_metrics_t m;
    retro_time_t walk_usec, dat_usec, floor_usec;
-   struct path_list *list;
+   struct dir_listing *list;
    int64_t dat_len = 0;
    char *dat_buf   = NULL;
    int rc = 1;
@@ -1156,7 +1155,7 @@ int main(int argc, char *argv[])
             goto out;
          }
          dir_paths_sort(list, true);
-         path_list_free(list);
+         dir_listing_free(list);
          w = cpu_features_get_time_usec() - w0;
          if (w < walk_usec)
             walk_usec = w;

@@ -452,7 +452,7 @@ static void lane_playlist_snapshot(void)
 {
    struct netplay_crc_scan_data data = {0};
    char dir[sizeof(fixture_dir) + 2], history[] = "outside/history.lpl";
-   struct path_list *files;
+   struct dir_listing *files;
    size_t i;
    snprintf(dir, sizeof(dir), "%s/", fixture_dir);
    files = dir_paths_new(dir, "lpl", false, true, false, false);
@@ -471,7 +471,7 @@ static void lane_playlist_snapshot(void)
       netplay_set_next_playlist(&data);
    CHECK(!strcmp(data.playlist_config.path, "outside/history.lpl") &&
          data.find_playlist == data.playlist_bytes, "expected independent history path last");
-   path_list_free(files);
+   dir_listing_free(files);
    free(data.playlist_names);
 }
 

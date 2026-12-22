@@ -225,7 +225,7 @@ static void test_manifest_key_lookup(void)
 
 static void test_unlistable_directory_is_not_empty(void)
 {
-   struct path_list *list;
+   struct dir_listing *list;
    char                empty_dir[] = "/tmp/cs_empty_XXXXXX";
 
    printf("directory listing\n");
@@ -241,7 +241,7 @@ static void test_unlistable_directory_is_not_empty(void)
    check(list == NULL,
          "a root that cannot be opened is reported as failure, not as empty");
    if (list)
-      path_list_free(list);
+      dir_listing_free(list);
 
    if (!mkdtemp(empty_dir))
    {
@@ -255,7 +255,7 @@ static void test_unlistable_directory_is_not_empty(void)
    if (list)
    {
       check(list->size == 0, "an empty directory lists no entries");
-      path_list_free(list);
+      dir_listing_free(list);
    }
 
    rmdir(empty_dir);

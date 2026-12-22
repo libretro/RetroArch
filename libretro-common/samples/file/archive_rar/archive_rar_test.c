@@ -36,7 +36,6 @@
 #include <compat/strl.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/path_list.h>
 #include <encodings/crc32.h>
 #include <streams/file_stream.h>
 #include <vfs/vfs_implementation.h>
@@ -157,11 +156,13 @@ static void check_paths(void)
       fail("file_archive_get_file_backend", "not the RAR backend");
 }
 
-static bool list_has(const struct path_list *list, const char *name)
+static bool list_has(const struct file_archive_paths *list, const char *name)
 {
+   const char *member;
    size_t i;
-   for (i = 0; list && i < list->size; i++)
-      if (string_is_equal(list->entries[i].name, name))
+   for (i = 0, member = list ? list->names : NULL; list && i < list->size;
+        i++, member += strlen(member) + 1)
+      if (string_is_equal(member, name))
          return true;
    return false;
 }
@@ -169,7 +170,7 @@ static bool list_has(const struct path_list *list, const char *name)
 static void check_list(const char *dir)
 {
    char path[2048];
-   struct path_list *list;
+   struct file_archive_paths *list;
 
    archive_path(path, sizeof(path), dir, "compress_best.rar", NULL);
    if (!(list = file_archive_read_paths(path, NULL)))
@@ -182,7 +183,7 @@ static void check_list(const char *dir)
             || !list_has(list, "testdir/test.txt")
             || !list_has(list, "testdir/LibarchiveAddingTest.html"))
          fail("list compress_best.rar", "not its four members");
-      path_list_free(list);
+      free(list);
    }
 
    /* Solid: only the first member stands alone, the rest are passed
@@ -194,7 +195,7 @@ static void check_list(const char *dir)
    {
       if (list->size != 1 || !list_has(list, "test1.bin"))
          fail("list rar5_multiple_files_solid.rar", "not its first member alone");
-      path_list_free(list);
+      free(list);
    }
 }
 
@@ -331,7 +332,7 @@ static void check_refused(const char *dir)
    void *buf   = NULL;
    int64_t len = 0;
    RFILE *f;
-   struct path_list *list;
+   struct file_archive_paths *list;
    const char *junk = "archive_rar_test_junk.rar";
 
    archive_path(path, sizeof(path), dir, "rar5_multiple_files_solid.rar", "test2.bin");
@@ -350,7 +351,7 @@ static void check_refused(const char *dir)
    list = file_archive_read_paths(junk, NULL);
    if (list && list->size)
       fail("junk.rar", "listed members");
-   path_list_free(list);
+   free(list);
    filestream_delete(junk);
 }
 

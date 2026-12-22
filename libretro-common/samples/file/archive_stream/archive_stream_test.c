@@ -40,7 +40,6 @@
 #include <libretro.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/path_list.h>
 #include <streams/file_stream.h>
 #include <encodings/crc32.h>
 #include <string/stdstring.h>
@@ -214,7 +213,8 @@ static bool write_fixture(void)
 static void check_list(const char *what, const char *path,
       const char *want, unsigned want_count, uint64_t max_read)
 {
-   struct path_list *list;
+   const char *member;
+   struct file_archive_paths *list;
    char detail[256];
    unsigned i;
    unsigned before = failures;
@@ -227,8 +227,8 @@ static void check_list(const char *what, const char *path,
       fail(what, "no list");
       return;
    }
-   for (i = 0; i < list->size; i++)
-      if (string_is_equal(list->entries[i].name, want))
+   for (i = 0, member = list->names; i < list->size; i++, member += strlen(member) + 1)
+      if (string_is_equal(member, want))
          found = true;
    if (list->size != want_count || !found)
    {
@@ -236,7 +236,7 @@ static void check_list(const char *what, const char *path,
             (unsigned)list->size, want, found ? "listed" : "missing");
       fail(what, detail);
    }
-   path_list_free(list);
+   free(list);
    if (opens != 1)
    {
       snprintf(detail, sizeof(detail), "opened %u times", opens);
@@ -292,14 +292,14 @@ static void check_crc(const char *what, const char *path,
  * is sparse and not a real archive; only the open matters. */
 static void check_map_hint(void)
 {
-   struct path_list *list;
+   struct file_archive_paths *list;
    FILE *f;
    unsigned want;
 
    opens      = 0;
    last_hints = 0;
    list       = file_archive_read_paths(FIXTURE, NULL);
-   path_list_free(list);
+   free(list);
    if (!opens || !(last_hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
       fail("map hint", "a small archive is not mapped");
 
@@ -319,7 +319,7 @@ static void check_map_hint(void)
    opens      = 0;
    last_hints = 0;
    list       = file_archive_read_paths(BIG_ZIP, NULL);
-   path_list_free(list);
+   free(list);
    remove(BIG_ZIP);
    want = sizeof(size_t) >= 8 ? RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS : 0;
    if (!opens)

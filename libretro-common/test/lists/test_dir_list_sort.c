@@ -35,7 +35,6 @@
 #include <string.h>
 
 #include <lists/dir_list.h>
-#include <lists/path_list.h>
 
 #define SUITE_NAME "dir_paths_sort"
 
@@ -63,14 +62,14 @@ static const char *ref_ext_dot(const char *path)
    return dot ? dot : path + strlen(path);
 }
 
-static int ref_cmp_plain(const struct path_entry *a,
-      const struct path_entry *b)
+static int ref_cmp_plain(const struct dir_listing_entry *a,
+      const struct dir_listing_entry *b)
 {
    return ref_casecmp(a->name, b->name, (size_t)-1);
 }
 
-static int ref_cmp_noext(const struct path_entry *a,
-      const struct path_entry *b)
+static int ref_cmp_noext(const struct dir_listing_entry *a,
+      const struct dir_listing_entry *b)
 {
    const char *ea = ref_ext_dot(a->name);
    const char *eb = ref_ext_dot(b->name);
@@ -86,8 +85,8 @@ static int ref_cmp_noext(const struct path_entry *a,
 
 static int ref_dir(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    if (a->type != b->type)
       return b->type - a->type;
    return ref_cmp_plain(a, b);
@@ -95,8 +94,8 @@ static int ref_dir(const void *a_, const void *b_)
 
 static int ref_dir_noext(const void *a_, const void *b_)
 {
-   const struct path_entry *a = (const struct path_entry*)a_;
-   const struct path_entry *b = (const struct path_entry*)b_;
+   const struct dir_listing_entry *a = (const struct dir_listing_entry*)a_;
+   const struct dir_listing_entry *b = (const struct dir_listing_entry*)b_;
    if (a->type != b->type)
       return b->type - a->type;
    return ref_cmp_noext(a, b);
@@ -104,14 +103,14 @@ static int ref_dir_noext(const void *a_, const void *b_)
 
 static int ref_plain(const void *a, const void *b)
 {
-   return ref_cmp_plain((const struct path_entry*)a,
-         (const struct path_entry*)b);
+   return ref_cmp_plain((const struct dir_listing_entry*)a,
+         (const struct dir_listing_entry*)b);
 }
 
 static int ref_noext_plain(const void *a, const void *b)
 {
-   return ref_cmp_noext((const struct path_entry*)a,
-         (const struct path_entry*)b);
+   return ref_cmp_noext((const struct dir_listing_entry*)a,
+         (const struct dir_listing_entry*)b);
 }
 
 static uint32_t rng;
@@ -124,7 +123,7 @@ static unsigned rnd(unsigned n)
 /* Folders that are shared whole, shared in part, by a name prefix
  * only (a dot in it, so the extension rule is tested), or not at all;
  * names with case-only differences, dots, repeats and no name */
-static void fill(struct path_list *list, unsigned kind, unsigned n)
+static void fill(struct dir_listing *list, unsigned kind, unsigned n)
 {
    static const char *dirs[] = { "/mnt/roms/", "/mnt/roms/sub/",
       "/mnt/Roms/", "/mnt/roms.old/" };
@@ -152,12 +151,12 @@ static void fill(struct path_list *list, unsigned kind, unsigned n)
             names[rnd(sizeof(names) / sizeof(names[0]))],
             rnd(3) ? "" : " ", rnd(4), rnd(2) ? ".zip" : (rnd(2) ? ".Bin" : ""));
       type = rnd(3) ? 2 : 1;
-      path_list_append_n(list, path, strlen(path), type);
+      dir_listing_add(list, path, strlen(path), type);
    }
 }
 
-static void check_same(const struct path_list *got,
-      const struct path_list *want, const char *what, unsigned kind)
+static void check_same(const struct dir_listing *got,
+      const struct dir_listing *want, const char *what, unsigned kind)
 {
    size_t i;
    ck_assert_uint_eq(got->size, want->size);
@@ -172,14 +171,14 @@ static void check_same(const struct path_list *got,
 /* The same strings in both lists, so the order compares by pointer */
 static void run(unsigned kind, unsigned n)
 {
-   struct path_list got, want;
+   struct dir_listing got, want;
    size_t i;
    unsigned mode;
    for (mode = 0; mode < 3; mode++)
    {
       memset(&got, 0, sizeof(got));
       fill(&got, kind, n);
-      want.entries = (struct path_entry*)malloc(
+      want.entries = (struct dir_listing_entry*)malloc(
             got.size * sizeof(*want.entries));
       ck_assert_ptr_nonnull(want.entries);
       memcpy(want.entries, got.entries, got.size * sizeof(*want.entries));
@@ -206,14 +205,14 @@ static void run(unsigned kind, unsigned n)
          ck_assert_ptr_nonnull(strstr(got.entries[i].name,
                kind == 0 ? "/mnt/roms/" : ""));
       free(want.entries);
-      path_list_clear(&got);
+      dir_listing_clear(&got);
    }
 }
 
 START_TEST(test_sort_matches_plain)
 {
    unsigned kind, round;
-   struct path_list empty = { 0 };
+   struct dir_listing empty = { 0 };
    dir_paths_sort(&empty, false);
    dir_paths_sort_ignore_ext(&empty, true);
    ck_assert_uint_eq(empty.size, 0);
@@ -241,8 +240,8 @@ START_TEST(test_keys_match_plain)
    for (kind = 0; kind < 7; kind++)
       for (round = 0; round < 10; round++)
       {
-         struct path_list list;
-         struct path_entry *names;
+         struct dir_listing list;
+         struct dir_listing_entry *names;
          dir_list_sort_keys_t *keys;
          size_t i, j, n, shift;
          unsigned mode;
@@ -250,7 +249,7 @@ START_TEST(test_keys_match_plain)
          memset(&list, 0, sizeof(list));
          fill(&list, kind, 2 + rnd(120));
          n     = list.size;
-         names = (struct path_entry*)malloc(n * sizeof(*names));
+         names = (struct dir_listing_entry*)malloc(n * sizeof(*names));
          ck_assert_ptr_nonnull(names);
          shift = dir_paths_sort_shift(&list);
          memcpy(names, list.entries, n * sizeof(*names));
@@ -288,7 +287,7 @@ START_TEST(test_keys_match_plain)
          /* Shuffled while keyed, as a stopped sort leaves them */
          for (i = n - 1; i > 0; i--)
          {
-            struct path_entry t;
+            struct dir_listing_entry t;
             j = rnd((unsigned)i + 1);
             t             = list.entries[i];
             list.entries[i] = list.entries[j];
@@ -302,11 +301,11 @@ START_TEST(test_keys_match_plain)
             ck_assert_ptr_eq(list.entries[i].name, names[i].name);
          dir_paths_sort_unshift(&list, shift);
          free(names);
-         path_list_clear(&list);
+         dir_listing_clear(&list);
       }
    /* Freed part way through making them: the names come back */
    {
-      struct path_list list;
+      struct dir_listing list;
       dir_list_sort_keys_t *keys;
       char **names;
       size_t i;
@@ -325,7 +324,7 @@ START_TEST(test_keys_match_plain)
       for (i = 0; i < list.size; i++)
          ck_assert_ptr_eq(list.entries[i].name, names[i]);
       free(names);
-      path_list_clear(&list);
+      dir_listing_clear(&list);
    }
    ck_assert_ptr_null(dir_paths_sort_keys_new(NULL));
    dir_paths_sort_keys_free(NULL, NULL);
@@ -334,14 +333,14 @@ END_TEST
 
 START_TEST(test_shift_round_trip)
 {
-   struct path_list list;
+   struct dir_listing list;
    int type;
    size_t shift;
    type = 0;
    memset(&list, 0, sizeof(list));
-   path_list_append_n(&list, "/a/b/one", strlen("/a/b/one"), type);
-   path_list_append_n(&list, "/a/b/two", strlen("/a/b/two"), type);
-   path_list_append_n(&list, "/a/bc/three", strlen("/a/bc/three"), type);
+   dir_listing_add(&list, "/a/b/one", strlen("/a/b/one"), type);
+   dir_listing_add(&list, "/a/b/two", strlen("/a/b/two"), type);
+   dir_listing_add(&list, "/a/bc/three", strlen("/a/bc/three"), type);
    /* The folder both share ends at the separator before "b" */
    shift = dir_paths_sort_shift(&list);
    ck_assert_uint_eq(shift, 3);
@@ -349,18 +348,18 @@ START_TEST(test_shift_round_trip)
    ck_assert_str_eq(list.entries[2].name, "bc/three");
    dir_paths_sort_unshift(&list, shift);
    ck_assert_str_eq(list.entries[2].name, "/a/bc/three");
-   path_list_clear(&list);
+   dir_listing_clear(&list);
 
    /* Nothing shared, one entry, none: nothing moves */
    memset(&list, 0, sizeof(list));
-   path_list_append_n(&list, "x/one", strlen("x/one"), type);
-   path_list_append_n(&list, "y/two", strlen("y/two"), type);
+   dir_listing_add(&list, "x/one", strlen("x/one"), type);
+   dir_listing_add(&list, "y/two", strlen("y/two"), type);
    ck_assert_uint_eq(dir_paths_sort_shift(&list), 0);
-   path_list_clear(&list);
+   dir_listing_clear(&list);
    memset(&list, 0, sizeof(list));
-   path_list_append_n(&list, "/only/one", strlen("/only/one"), type);
+   dir_listing_add(&list, "/only/one", strlen("/only/one"), type);
    ck_assert_uint_eq(dir_paths_sort_shift(&list), 0);
-   path_list_clear(&list);
+   dir_listing_clear(&list);
    ck_assert_uint_eq(dir_paths_sort_shift(NULL), 0);
 }
 END_TEST

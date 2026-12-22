@@ -38,7 +38,6 @@
 #include <boolean.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/path_list.h>
 #include <encodings/crc32.h>
 #include <streams/file_stream.h>
 #include <vfs/vfs_implementation.h>
@@ -370,7 +369,7 @@ static void test_bz2(const char *what, size_t n, unsigned level)
    size_t   c    = n + n / 2 + 4096, plen;
    uint8_t *data = (uint8_t*)malloc(n);
    uint8_t *bz   = (uint8_t*)malloc(c);
-   struct path_list *list;
+   struct file_archive_paths *list;
    void    *buf = NULL;
    int64_t  len = 0;
 
@@ -380,9 +379,9 @@ static void test_bz2(const char *what, size_t n, unsigned level)
       fail(what, "cannot write");
    if (     !(list = file_archive_read_paths(BZ2_PATH, NULL))
          || list->size != 1
-         || strcmp(list->entries[0].name, "archive_bz2_test.bin"))
+         || strcmp(list->names, "archive_bz2_test.bin"))
       fail(what, "listed as its name without the extension");
-   path_list_free(list);
+   free(list);
    check_member(what, BZ2_PATH, "archive_bz2_test.bin", data, n,
          encoding_crc32(0, data, n));
    if (extract_all(BZ2_PATH) != 1)

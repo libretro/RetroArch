@@ -488,7 +488,7 @@ static size_t reference_keys(const char *root, const char *name,
       char **keys, size_t at)
 {
    char slash[256], rel[256], alt[256];
-   struct path_list *l;
+   struct dir_listing *l;
    size_t i;
    strlcpy(slash, root, sizeof(slash));
    fill_pathname_slash(slash, sizeof(slash));
@@ -503,7 +503,7 @@ static size_t reference_keys(const char *root, const char *name,
       pathname_make_slashes_portable(alt);
       keys[at++] = strdup(alt);
    }
-   path_list_free(l);
+   dir_listing_free(l);
    return at;
 }
 

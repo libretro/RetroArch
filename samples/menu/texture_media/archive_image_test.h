@@ -41,7 +41,8 @@ static bool media_archive_wait(struct menu_state *menu_st,
 static bool media_archive_images(struct menu_state *menu_st, const char *path,
       void (*draw)(struct menu_state*), uint32_t (*picture)(struct menu_state*))
 {
-   struct path_list *names = file_archive_read_paths(path, "jpg|jpeg|png|bmp|tga|webp|gif");
+   const char *member;
+   struct file_archive_paths *names = file_archive_read_paths(path, "jpg|jpeg|png|bmp|tga|webp|gif");
    menu_rows_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    menu_rows_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
    menu_entry_t entry;
@@ -73,9 +74,9 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
          || !menu_entries_append(stack, path, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR,
             MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN, FILE_TYPE_DIRECTORY, 0, 0, NULL)) goto done;
    /* Model a mixed browser list around two real, decodable members. */
-   for (i = 0; i < 2; i++)
+   for (i = 0, member = names->names; i < 2; i++, member += strlen(member) + 1)
    {
-      if (!menu_entries_append(list, names->entries[i].name, "", MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_OPEN_WITH_VIEWER,
+      if (!menu_entries_append(list, member, "", MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_OPEN_WITH_VIEWER,
                FILE_TYPE_IMAGEVIEWER, 0, 0, NULL)) goto done;
       if (!menu_entries_append(list, i ? "broken.jpg" : "clip.webm", "",
                MSG_UNKNOWN, i ? FILE_TYPE_PLAIN : FILE_TYPE_MOVIE, 0, 0, NULL)) goto done;
@@ -188,7 +189,7 @@ static bool media_archive_images(struct menu_state *menu_st, const char *path,
    ok = true;
 done:
    config_get_ptr()->bools.menu_navigation_wraparound_enable = old_wrap;
-   path_list_free(names);
+   free(names);
    return ok;
 }
 #endif

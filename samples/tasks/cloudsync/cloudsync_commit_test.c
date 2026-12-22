@@ -135,7 +135,7 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    unsigned i;
    char manifest[160], backup_dir[160];
-   struct path_list *backups;
+   struct dir_listing *backups;
    struct tcs_root root = { "saves", NULL };
    retired = 0;
    live = 0;
@@ -210,7 +210,7 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    {
       for (i = 0; i < backups->size; i++)
          filestream_delete(backups->entries[i].name);
-      path_list_free(backups);
+      dir_listing_free(backups);
    }
    task_queue_deinit();
    filestream_delete(local_path);
