@@ -52,6 +52,8 @@
 #if defined(__linux__) && !defined(ANDROID)
 #include <sys/ioctl.h>
 #include <scsi/sg.h>
+#include <fcntl.h>
+#include <linux/limits.h>
 #endif
 
 #if defined(_WIN32) && !defined(_XBOX)
@@ -392,7 +394,7 @@ static int cdrom_send_command_win32(const libretro_vfs_implementation_file *stre
 #endif
 
 #if defined(__linux__) && !defined(ANDROID)
-static int cdrom_send_command_linux(const libretro_vfs_implementation_file *stream, CDROM_CMD_Direction dir, void *buf, size_t len, unsigned char *cmd, size_t cmd_len, unsigned char *sense, size_t sense_len)
+static int cdrom_send_command_linux(int fd, CDROM_CMD_Direction dir, void *buf, size_t len, unsigned char *cmd, size_t cmd_len, unsigned char *sense, size_t sense_len)
 {
    int rv;
    sg_io_hdr_t sgio = {0};
@@ -420,7 +422,7 @@ static int cdrom_send_command_linux(const libretro_vfs_implementation_file *stre
    sgio.mx_sb_len    = sense_len;
    sgio.timeout      = 5000;
 
-   rv = ioctl(fileno(stream->fp), SG_IO, &sgio);
+   rv = ioctl(fd, SG_IO, &sgio);
 
    if (rv == -1 || (sgio.info & SG_INFO_CHECK) || (sgio.resid != 0
             && (cmd[0] == 0x28 || cmd[0] == 0xB9 || cmd[0] == 0xBE
@@ -959,7 +961,7 @@ static int cdrom_send_command(libretro_vfs_implementation_file *stream, CDROM_CM
 
 retry:
 #if defined(__linux__) && !defined(ANDROID)
-      if (!cdrom_send_command_linux(stream, dir, xfer_buf_pos, request_len, cmd, cmd_len, sense, sizeof(sense)))
+      if (!cdrom_send_command_linux(fileno(stream->fp), dir, xfer_buf_pos, request_len, cmd, cmd_len, sense, sizeof(sense)))
 #elif defined(_WIN32) && !defined(_XBOX)
       if (!cdrom_send_command_win32(stream, dir, xfer_buf_pos, request_len, cmd, cmd_len, sense, sizeof(sense)))
 #elif defined(__APPLE__)
@@ -1684,17 +1686,8 @@ error:
 }
 
 /* needs 32 bytes for full vendor, product and version */
-int cdrom_get_inquiry(libretro_vfs_implementation_file *stream, char *s, size_t len, bool *is_cdrom)
+static void cdrom_inquiry_model(const unsigned char *buf, char *s, size_t len)
 {
-   /* MMC Command: INQUIRY */
-   unsigned char cdb[CDROM_MIN_BUFSIZE] = {0x12, 0, 0, 0, 0xff, 0};
-   unsigned char buf[256] = {0};
-   int rv = cdrom_send_command(stream, DIRECTION_IN, buf, sizeof(buf), cdb, sizeof(cdb), 0);
-   bool cdrom = false;
-
-   if (rv)
-      return 1;
-
    if (s && len >= 32)
    {
       memset(s, 0, len);
@@ -1707,7 +1700,20 @@ int cdrom_get_inquiry(libretro_vfs_implementation_file *stream, char *s, size_t 
       /* version */
       memcpy(s + 26, buf + 32, 4);
    }
+}
 
+int cdrom_get_inquiry(libretro_vfs_implementation_file *stream, char *s, size_t len, bool *is_cdrom)
+{
+   /* MMC Command: INQUIRY */
+   unsigned char cdb[CDROM_MIN_BUFSIZE] = {0x12, 0, 0, 0, 0xff, 0};
+   unsigned char buf[256] = {0};
+   int rv = cdrom_send_command(stream, DIRECTION_IN, buf, sizeof(buf), cdb, sizeof(cdb), 0);
+   bool cdrom = false;
+
+   if (rv)
+      return 1;
+
+   cdrom_inquiry_model(buf, s, len);
    cdrom = (buf[0] == 5);
 
    if (is_cdrom && cdrom)
@@ -1733,7 +1739,7 @@ static int cdrom_transfer_blocks(libretro_vfs_implementation_file *stream,
 #if defined(__linux__) && !defined(ANDROID)
    if (!stream->fp)
       return 1;
-   rv = cdrom_send_command_linux(stream, DIRECTION_IN,
+   rv = cdrom_send_command_linux(fileno(stream->fp), DIRECTION_IN,
          s, len, cdb, cdb_len, sense, sizeof(sense));
 #elif defined(_WIN32) && !defined(_XBOX)
    if (!stream->fh || stream->fh == INVALID_HANDLE_VALUE)
@@ -1973,7 +1979,7 @@ int cdrom_dvd_command(libretro_vfs_implementation_file *stream,
    memcpy(cdb, command, sizeof(cdb));
 #if defined(__linux__) && !defined(ANDROID)
    if (stream->fp)
-      rv = cdrom_send_command_linux(stream, dir, aligned, bytes, cdb, sizeof(cdb), sense, sizeof(sense));
+      rv = cdrom_send_command_linux(fileno(stream->fp), dir, aligned, bytes, cdb, sizeof(cdb), sense, sizeof(sense));
 #elif defined(_WIN32) && !defined(_XBOX)
    if (stream->fh && stream->fh != INVALID_HANDLE_VALUE)
       rv = cdrom_send_command_win32(stream, dir, aligned, bytes, cdb, sizeof(cdb), sense, sizeof(sense));
@@ -2239,7 +2245,29 @@ int cdrom_close_tray(libretro_vfs_implementation_file *stream)
 static bool cdrom_drive_model(const char *path, char *model, size_t size)
 {
    bool is_cdrom = false;
-   RFILE *file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
+   RFILE *file;
+#if defined(__linux__) && !defined(ANDROID) && !defined(CDROM_DEBUG)
+   /* A raw probe has no sector cache or retries. Buffered SG_IO
+    * accepts the response directly without a page-aligned bounce. */
+   if (filestream_uses_builtin_open())
+   {
+      unsigned char cdb[CDROM_MIN_BUFSIZE] = {0x12, 0, 0, 0, 0xff, 0};
+      unsigned char sense[CDROM_MAX_SENSE_BYTES] = {0};
+      unsigned char buf[256] = {0};
+      int fd = open(path, O_RDONLY);
+      int rv;
+      if (fd < 0)
+         return false;
+      rv = cdrom_send_command_linux(fd, DIRECTION_IN, buf, sizeof(buf),
+            cdb, sizeof(cdb), sense, sizeof(sense));
+      close(fd);
+      if (rv || buf[0] != 5)
+         return false;
+      cdrom_inquiry_model(buf, model, size);
+      return true;
+   }
+#endif
+   file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ, 0);
    if (!file)
    {
 #ifdef CDROM_DEBUG
@@ -2259,7 +2287,7 @@ bool cdrom_visit_available_drives(cdrom_drive_visit_t visit, void *ctx)
    bool found = false;
 #if defined(__linux__) && !defined(ANDROID)
    struct RDIR *dir = retro_opendir_include_hidden("/dev", false);
-   char *path = NULL;
+   char path[sizeof("/dev/") + NAME_MAX] = "/dev/";
    char model[32];
 #ifdef CDROM_DEBUG
    bool saw_sg = false;
@@ -2277,14 +2305,8 @@ bool cdrom_visit_available_drives(cdrom_drive_visit_t visit, void *ctx)
       if (!name || !string_starts_with_size(name, "sg", STRLEN_CONST("sg"))
             || retro_dirent_is_dir(dir, NULL))
          continue;
-      if (!path)
-      {
-         if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
-            break;
-         memcpy(path, "/dev/", STRLEN_CONST("/dev/"));
-      }
-      if (strlcpy(path + STRLEN_CONST("/dev/"), name, PATH_MAX_LENGTH - STRLEN_CONST("/dev/"))
-            >= PATH_MAX_LENGTH - STRLEN_CONST("/dev/"))
+      if (strlcpy(path + STRLEN_CONST("/dev/"), name, sizeof(path) - STRLEN_CONST("/dev/"))
+            >= sizeof(path) - STRLEN_CONST("/dev/"))
          continue;
 #ifdef CDROM_DEBUG
       saw_sg = true;
@@ -2296,7 +2318,6 @@ bool cdrom_visit_available_drives(cdrom_drive_visit_t visit, void *ctx)
          break;
       visit(ctx, '0' + (int)strtol(name + 2, NULL, 10), *model ? model : "Unknown Drive");
    }
-   free(path);
    retro_closedir(dir);
 #ifdef CDROM_DEBUG
    if (!saw_sg)

@@ -745,6 +745,9 @@ bool filestream_matches_buf(const char *path, const void *data, size_t len);
  */
 bool filestream_exists(const char *path);
 
+/* Native device probes must respect a frontend-supplied open callback. */
+bool filestream_uses_builtin_open(void);
+
 /**
  * Reads a line from the given file into a newly-allocated buffer.
  *

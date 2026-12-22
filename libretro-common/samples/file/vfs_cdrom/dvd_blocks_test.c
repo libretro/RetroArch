@@ -32,6 +32,7 @@ static unsigned drive_map[128];
 #endif
 static void *direct_buffer;
 static int saw_direct;
+static int raw_probe;
 #define CHECK(x) do { if (!(x)) { \
    fprintf(stderr, "line %d: %s\n", __LINE__, #x); failures++; } } while (0)
 
@@ -43,7 +44,9 @@ static int drive_command(unsigned char *cmd, void *buf, size_t len)
    calls++;
    if (cmd[0] == 0x25 || cmd[0] == 0x28 || cmd[0] == 0x46)
       CHECK(cmd[1] == 0 && cmd[6] == 0 && cmd[9] == 0);
-   if (cmd[0] != 0xB9)
+   if (raw_probe)
+      CHECK(cmd[0] == 0x12 && len == 256 && cmd[4] == 0xff);
+   else if (cmd[0] != 0xB9)
       CHECK(((uintptr_t)buf & 4095) == 0);
    if (fail_at && (int)calls == fail_at)
       return 1;
@@ -265,6 +268,8 @@ static int drive_ioctl(int fd, unsigned long request, ...)
          || (s->cmdp[0] == 0xa4 && (s->cmdp[10] & 0x3f) == 0x3f));
    if (s->cmdp[0] == 0xa3) CHECK(s->dxfer_direction == SG_DXFER_TO_DEV);
    if (s->cmdp[0] == 0xad) CHECK(s->dxfer_direction == SG_DXFER_FROM_DEV);
+   if (raw_probe)
+      CHECK(s->flags == 0 && s->timeout == 5000);
    rv = drive_command(s->cmdp, s->dxferp, s->dxfer_len);
    s->info = rv ? SG_INFO_CHECK : 0;
    if (rv) drive_sense(s->sbp);
@@ -623,6 +628,24 @@ static void test_enumeration(void)
 }
 #endif
 
+#if defined(__linux__) && !defined(ANDROID) && !defined(CDROM_DEBUG)
+static void test_linux_probe(void)
+{
+   char model[32];
+   unsigned before = inquiries;
+   raw_probe = 1;
+   CHECK(cdrom_drive_model("/dev/null", model, sizeof(model)));
+   CHECK(!strcmp(model, "LIBRETRO VIRTUAL DRIVE    1.00"));
+   CHECK(inquiries == before + 1);
+   fail_at = calls + 1;
+   CHECK(!cdrom_drive_model("/dev/null", model, sizeof(model)));
+   fail_at = 0;
+   raw_probe = 0;
+   CHECK(!cdrom_drive_model("/dev/null/missing", model, sizeof(model)));
+   CHECK(inquiries == before + 1);
+}
+#endif
+
 int main(void)
 {
    libretro_vfs_implementation_file stream;
@@ -813,6 +836,9 @@ int main(void)
    sector_size = 2352;
    CHECK(retro_vfs_file_open_impl("cdrom://" IMAGE_PATH,
          RETRO_VFS_FILE_ACCESS_READ, 0) == NULL);
+#if defined(__linux__) && !defined(ANDROID) && !defined(CDROM_DEBUG)
+   test_linux_probe();
+#endif
    test_handle_geometry(buf);
    test_bounded_staging(buf);
    {
