@@ -495,19 +495,26 @@ static unsigned overlay_editor_source_row(file_list_t *list)
 {
    const char *path = overlay_editor_source();
    const char *label = msg_hash_to_str(MSG_OVERLAY_EDIT_SOURCE);
-   size_t size;
+   size_t label_len, path_size, size;
    char *text;
+   bool pooled;
    if (!path || !*path)
       return 0;
-   size = strlen(label) + strlen(path) + 3;
-   text = (char*)malloc(size);
-   if (!text)
+   label_len = strlen(label);
+   path_size = strlen(path) + 1;
+   size      = label_len + 2 + path_size;
+   text      = file_list_strings_alloc(list->strings, size);
+   pooled    = text != NULL;
+   if (!text && !(text = (char*)malloc(size)))
       return 0;
-   snprintf(text, size, "%s  %s", label, path);
+   memcpy(text, label, label_len);
+   memcpy(text + label_len, "  ", 2);
+   memcpy(text + label_len + 2, path, path_size);
    if (menu_entries_append_owned(list, text, "", MSG_UNKNOWN,
             MENU_SETTINGS_CORE_INFO_NONE, 0, 0, NULL))
       return 1;
-   free(text);
+   if (!pooled)
+      free(text);
    return 0;
 }
 
@@ -536,13 +543,16 @@ static unsigned overlay_editor_list(file_list_t *list)
       if (status != MSG_OVERLAY_EDIT_EMPTY)
          return count;
    }
+   if (opened)
+      file_list_set_strings(list, 1024);
    if (overlay_editor_selection >= overlay_editor_count())
       overlay_editor_selection = 0;
    for (seq = 0; seq <= EDIT_SAVE_COPY; seq++)
    {
       unsigned row = seq == 0 ? EDIT_LAYOUT : seq <= EDIT_LAYOUT ? seq - 1 : seq;
       unsigned side;
-      char value[64];
+      char value[64], text[256];
+      size_t len = 0;
       const char *name = msg_hash_to_str(labels[row]);
       const char *formatted = "";
       if (!opened && row != EDIT_RESET)
@@ -558,15 +568,27 @@ static unsigned overlay_editor_list(file_list_t *list)
             continue;
          formatted = overlay_editor_value(overlay_editor_selection, prop, value, sizeof(value));
       }
+      /* The two actions differ only in their first byte. */
+      if (row < EDIT_SAVE)
+      {
+         int written = snprintf(text, sizeof(text), "- %s  %s", name,
+               formatted ? formatted : "");
+         if (written > 0)
+            len = (size_t)written < sizeof(text) ? (size_t)written : sizeof(text) - 1;
+         name = text;
+      }
       for (side = 0; side < (row < EDIT_SAVE ? 2u : 1u); side++)
       {
-         char text[256];
          menu_file_list_cbs_t *cbs;
-         if (row < EDIT_SAVE)
-            snprintf(text, sizeof(text), "%s %s  %s", side ? "+" : "-",
-                  name, formatted ? formatted : "");
-         if (!menu_entries_append(list, row < EDIT_SAVE ? text : name,
-                  "", MSG_UNKNOWN, MENU_SETTING_ACTION, 0, row * 2 + side, NULL))
+         char *stored;
+         if (side)
+            text[0] = '+';
+         stored = len ? file_list_strings_dup_len(list->strings, text, len) : NULL;
+         if (!(stored
+                  ? menu_entries_append_owned(list, stored, "", MSG_UNKNOWN,
+                     MENU_SETTING_ACTION, 0, row * 2 + side, NULL)
+                  : menu_entries_append(list, name, "", MSG_UNKNOWN,
+                     MENU_SETTING_ACTION, 0, row * 2 + side, NULL)))
             continue;
          cbs = (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata;
          if (cbs)
