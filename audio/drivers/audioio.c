@@ -362,6 +362,6 @@ static void *audioio_mic_open(void *ctx, const char *device, unsigned rate,
 microphone_driver_t microphone_audioio = {
    audioio_mic_init, fd_mic_free, fd_mic_read, "audioio", NULL, NULL,
    audioio_mic_open, fd_mic_close, fd_mic_alive, fd_mic_start, fd_mic_stop,
-   NULL, NULL, NULL, NULL, true
+   NULL, fd_mic_wait, NULL, NULL, true
 };
 #endif

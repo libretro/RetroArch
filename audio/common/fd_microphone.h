@@ -86,25 +86,37 @@ static bool fd_mic_alive(const void *ctx, const void *handle)
    return m && (retro_atomic_load_acquire_int(&m->take) & 1);
 }
 
-static int fd_mic_read(void *ctx, void *handle, void *dst, size_t len)
+static size_t fd_mic_wait(void *ctx, void *handle, size_t len)
 {
    fd_mic_t *m = (fd_mic_t*)handle;
    struct pollfd pfd;
+   int take;
+   if (!m || len < sizeof(int16_t))
+      return 0;
+   take = retro_atomic_load_acquire_int(&m->take);
+   if (!(take & 1))
+      return 0;
+   pfd.fd = m->fd;
+   pfd.events = POLLIN;
+   pfd.revents = 0;
+   if (poll(&pfd, 1, 10) <= 0 || !(pfd.revents & POLLIN)
+         || retro_atomic_load_acquire_int(&m->take) != take)
+      return 0;
+   /* Readiness permits a nonblocking transfer up to len. Only read()
+    * knows how many samples the device actually delivered. */
+   return len;
+}
+
+static int fd_mic_read(void *ctx, void *handle, void *dst, size_t len)
+{
+   fd_mic_t *m = (fd_mic_t*)handle;
    ssize_t got;
-   int take, ready;
+   int take;
    if (!m || !dst)
       return -1;
    len = MIN(len, (size_t)INT_MAX) & ~(size_t)1;
    take = retro_atomic_load_acquire_int(&m->take);
    if (!(take & 1) || !len)
-      return 0;
-   pfd.fd = m->fd;
-   pfd.events = POLLIN;
-   pfd.revents = 0;
-   ready = poll(&pfd, 1, 10);
-   if (ready <= 0)
-      return ready < 0 && errno != EINTR ? -1 : 0;
-   if (retro_atomic_load_acquire_int(&m->take) != take)
       return 0;
    got = read(m->fd, dst, len);
    if (retro_atomic_load_acquire_int(&m->take) != take)

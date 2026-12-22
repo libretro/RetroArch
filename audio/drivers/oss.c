@@ -614,7 +614,7 @@ microphone_driver_t microphone_oss = {
 #ifdef SNDCTL_DSP_SETTRIGGER
    oss_mic_init, fd_mic_free, fd_mic_read, "oss", NULL, NULL,
    oss_mic_open, fd_mic_close, fd_mic_alive, fd_mic_start, fd_mic_stop,
-   NULL, NULL, NULL, NULL, true
+   NULL, fd_mic_wait, NULL, NULL, true
 #else
    oss_mic_init, NULL, NULL, "oss"
 #endif
