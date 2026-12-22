@@ -1,32 +1,75 @@
-/* The Emscripten (web) joypad driver, held to what the snapshot bridge
- * assumes of a driver it serves (see bridge_view.h). Built with emcc
- * and run under node: the driver source is included for its pad table,
- * whose gamepad events are filled here by hand and made each pad's
- * view as the poll makes it; the view, and the axes past it read from
- * the event, are held to what the event says. */
+/* Drive the browser callbacks and synchronous poll under node. */
+#include <emscripten/html5.h>
+#include <string.h>
+
+static EmscriptenGamepadEvent web_events[3];
+static int web_missing = -1;
+static unsigned web_rumble_calls;
+
+static EMSCRIPTEN_RESULT web_status(int port, EmscriptenGamepadEvent *ev)
+{
+   if (port == web_missing || port < 0 || port >= 3)
+      return EMSCRIPTEN_RESULT_NO_DATA;
+   *ev = web_events[port];
+   return EMSCRIPTEN_RESULT_SUCCESS;
+}
+
+#undef emscripten_set_gamepadconnected_callback
+#undef emscripten_set_gamepaddisconnected_callback
+#define emscripten_set_gamepadconnected_callback(a,b,c) EMSCRIPTEN_RESULT_SUCCESS
+#define emscripten_set_gamepaddisconnected_callback(a,b,c) EMSCRIPTEN_RESULT_SUCCESS
+#define emscripten_sample_gamepad_data() EMSCRIPTEN_RESULT_SUCCESS
+#define emscripten_get_gamepad_status web_status
+#undef EM_ASM
+#define EM_ASM(...) ((void)web_rumble_calls++)
+#define input_autoconfigure_connect web_test_connect
+#define input_autoconfigure_disconnect web_test_disconnect
 #include "../../../input/drivers_joypad/rwebpad_joypad.c"
+#undef input_autoconfigure_connect
+#undef input_autoconfigure_disconnect
+
+bool web_test_connect(const char *name, const char *display_name,
+      const char *phys, const char *driver, unsigned port,
+      unsigned vid, unsigned pid)
+{ return true; }
+
+bool web_test_disconnect(unsigned port, const char *name)
+{ return true; }
 
 #include "bridge_view.h"
 
-/* the frontend platform's; the poll is never run here */
+/* The frontend's browser thread runs inline here. */
 void platform_emscripten_run_on_browser_thread_sync(void (*func)(void*),
       void *data)
 { func(data); }
 
 int main(void)
 {
-   static rwebpad_joypad_data_t data;
    static const double values[] = { 0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0,
       0.000015, -0.000015, 0.99999 };
    unsigned n, i, bad = 0;
 
-   rwebpad_joypad_data = &data;
+   if (!rwebpad_joypad_init(NULL))
+      return 1;
+   for (i = 0; i < 3; i++)
+   {
+      EmscriptenGamepadEvent event = {0};
+      event.index = i;
+      strcpy(event.id, "Web pad");
+      event.numButtons = 1;
+      event.digitalButton[0] = EM_TRUE;
+      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &event, NULL);
+      event.id[0] = 0;
+      if (strcmp(rwebpad_joypad_name(i), "Web pad") || !rwebpad_joypad_button(i, 0))
+         bad++;
+      web_events[i].index = i;
+      strcpy(web_events[i].id, "Web pad");
+   }
    for (n = 0; n < 4000; n++)
    {
       unsigned pad                 = n % 3;
-      EmscriptenGamepadEvent *ev   = &data.pads[pad];
+      EmscriptenGamepadEvent *ev   = &web_events[pad];
 
-      data.live_pads[pad] = true;
       /* as many as a pad may say it has, and past what the event holds */
       ev->numButtons      = (int)(bv_rand() % 80);
       ev->numAxes         = (int)(bv_rand() % 80);
@@ -37,8 +80,7 @@ int main(void)
             ? values[bv_rand() % (sizeof(values) / sizeof(values[0]))]
             : ((double)(int)(bv_rand() % 20001) - 10000.0) / 10000.0;
       }
-      /* as the poll makes it */
-      rwebpad_joypad_make_view(pad);
+      rwebpad_joypad_poll();
       for (i = 0; i < 80; i++)
       {
          int want = (i < (unsigned)ev->numButtons && i < 64
@@ -62,7 +104,20 @@ int main(void)
     * buttons, whatever the copy handed in held */
    {
       input_bits_t bits;
-      data.live_pads[1] = false;
+      web_events[1].numAxes = 64;
+      web_events[1].axis[63] = -1.0;
+      web_events[1].numButtons = 1;
+      web_events[1].digitalButton[0] = EM_TRUE;
+      rwebpad_joypad_poll();
+      web_missing = 1;
+      web_events[0].numAxes = 0;
+      web_events[0].numButtons = 0;
+      rwebpad_joypad_poll();
+      if (!rwebpad_joypad_button(1, 0)
+            || rwebpad_joypad_axis(1, AXIS_NEG(63)) != -32767)
+         bad++;
+      rwebpad_joypad_set_rumble(1, RETRO_RUMBLE_STRONG, 123);
+      rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADDISCONNECTED, &web_events[1], NULL);
       memset(&bits, 0xff, sizeof(bits));
       rwebpad_joypad_get_buttons(1, &bits);
       for (i = 0; i < 256; i++)
@@ -74,6 +129,24 @@ int main(void)
          if (BIT256_GET(bits, i))
             bad++;
    }
+
+   web_events[1].numAxes = 0;
+   web_events[1].numButtons = 0;
+   rwebpad_gamepad_cb(EMSCRIPTEN_EVENT_GAMEPADCONNECTED, &web_events[1], NULL);
+   if (rwebpad_joypad_button(1, 0) || rwebpad_joypad_axis(1, AXIS_NEG(63)))
+      bad++;
+
+   web_missing = -1;
+   rwebpad_joypad_poll();
+   if (web_rumble_calls)
+      bad++;
+   rwebpad_joypad_set_rumble(1, RETRO_RUMBLE_WEAK, 123);
+   rwebpad_joypad_poll();
+   rwebpad_joypad_set_rumble(1, RETRO_RUMBLE_WEAK, 0);
+   rwebpad_joypad_poll();
+   rwebpad_joypad_poll();
+   if (web_rumble_calls != 2)
+      bad++;
 
    if (bad)
    {
