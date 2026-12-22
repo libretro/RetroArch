@@ -598,7 +598,6 @@ static void bounded_render_case(bool headphones)
       span_cap = commit_limit = 0;
    }
    free(st.upmix_buf);
-   free(st.upmix_i16);
 }
 
 static void borrowed_quad_commit_case(bool readable, bool floating)

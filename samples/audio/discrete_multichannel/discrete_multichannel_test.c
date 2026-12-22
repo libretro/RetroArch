@@ -295,9 +295,9 @@ static audio_driver_t scripted = {
  * The fold staging and the recorder remap staging are arena regions
  * too, carved at init to their fixed sizes - the batch callback no
  * longer grows them - so the stand-up carves them as init does.  The
- * buffers the frontend really does free - upmix_buf, upmix_i16 -
- * are not here, and must not be: deinit frees them and this would
- * double it. */
+ * buffer the frontend really does free - upmix_buf, whose block
+ * upmix_i16 points into - is not here, and must not be: deinit frees
+ * it and this would double it. */
 static void *owned[7];
 
 /* The staging sizes init uses, from audio_driver.c */
