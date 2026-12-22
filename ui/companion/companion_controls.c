@@ -616,16 +616,16 @@ void companion_msetting_range(const rarch_setting_t *setting,
 
    if (setting->ui_type == ST_UI_TYPE_UINT_COMBOBOX)
       hi = 999.0;
-   if ((setting->flags & SD_FLAG_ENFORCE_MINRANGE) && setting->min == setting->min)
-      lo = setting->min;
-   if ((setting->flags & SD_FLAG_ENFORCE_MAXRANGE) && setting->max == setting->max)
-      hi = setting->max;
+   if ((setting->flags & SD_FLAG_ENFORCE_MINRANGE) && setting->aux.range.min == setting->aux.range.min)
+      lo = setting->aux.range.min;
+   if ((setting->flags & SD_FLAG_ENFORCE_MAXRANGE) && setting->aux.range.max == setting->aux.range.max)
+      hi = setting->aux.range.max;
    *min  = lo;
    *max  = hi;
    *step = setting->data.number.step;
    /* "%.2f" gives two */
    *decimals = is_float ? 3 : 0;
-   if (is_float && (fmt = setting->aux.rounding_fraction))
+   if (is_float && (fmt = setting_float_format(setting)))
    {
       const char *dot = strchr(fmt, '.');
       if (dot && dot[1] >= '0' && dot[1] <= '9')

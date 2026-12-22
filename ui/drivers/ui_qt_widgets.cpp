@@ -488,10 +488,10 @@ void FormLayout::addUIntSpinBox(rarch_setting_t *setting)
             && setting->data.number.step == 1.0f
             && (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
             && (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
-            && setting->max >= setting->min
-            && (setting->max - setting->min) <= 32.0f)
+            && setting->aux.range.max >= setting->aux.range.min
+            && (setting->aux.range.max - setting->aux.range.min) <= 32.0f)
          addRow(form_label(setting), new UIntComboBox(setting,
-                  setting->min, setting->max));
+                  setting->aux.range.min, setting->aux.range.max));
       else
       {
          UIntSpinBox *spinBox = new UIntSpinBox(setting);
@@ -903,8 +903,8 @@ UIntComboBox::UIntComboBox(rarch_setting_t *setting, QWidget *parent) :
    QComboBox(parent)
    ,m_setting(setting)
 {
-   float min = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
-   float max = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 999.00f;
+   float min = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->aux.range.min : 0.00f;
+   float max = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->aux.range.max : 999.00f;
 
    populate(min, max);
 
@@ -990,8 +990,8 @@ UIntSpinBox::UIntSpinBox(rarch_setting_t *setting, QWidget *parent) :
    ,m_setting(setting)
 {
    setRange(
-         qt_setting_bound(setting, SD_FLAG_ENFORCE_MINRANGE, setting->min, 0),
-         qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE, setting->max, INT_MAX));
+         qt_setting_bound(setting, SD_FLAG_ENFORCE_MINRANGE, setting->aux.range.min, 0),
+         qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE, setting->aux.range.max, INT_MAX));
 
    setSingleStep(setting->data.number.step);
    /* a setting that runs its command on change takes the typed number
@@ -1036,9 +1036,9 @@ SizeSpinBox::SizeSpinBox(rarch_setting_t *setting, unsigned scale, QWidget *pare
 {
    setRange(
          qt_setting_bound(setting, SD_FLAG_ENFORCE_MINRANGE,
-            (double)setting->min / m_scale, 0),
+            (double)setting->aux.range.min / m_scale, 0),
          qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE,
-            (double)setting->max / m_scale, INT_MAX));
+            (double)setting->aux.range.max / m_scale, INT_MAX));
 
    setSingleStep(setting->data.number.step / m_scale);
 
@@ -1142,9 +1142,9 @@ UIntRadioButtons::UIntRadioButtons(rarch_setting_t *setting, QWidget *parent) :
     * maximum. */
    unsigned orig_value = setting_uint_get(setting);
    unsigned        min = (unsigned)qt_setting_bound(setting,
-         SD_FLAG_ENFORCE_MINRANGE, setting->min < 0.0f ? 0.0 : setting->min, 0);
+         SD_FLAG_ENFORCE_MINRANGE, setting->aux.range.min < 0.0f ? 0.0 : setting->aux.range.min, 0);
    unsigned        max = (unsigned)qt_setting_bound(setting,
-         SD_FLAG_ENFORCE_MAXRANGE, setting->max < 0.0f ? 0.0 : setting->max,
+         SD_FLAG_ENFORCE_MAXRANGE, setting->aux.range.max < 0.0f ? 0.0 : setting->aux.range.max,
          INT_MAX);
    unsigned       step = 1;
    bool  checked_found = false;
@@ -1217,8 +1217,8 @@ IntSpinBox::IntSpinBox(rarch_setting_t *setting, QWidget *parent) :
    ,m_setting(setting)
 {
    setRange(
-         qt_setting_bound(setting, SD_FLAG_ENFORCE_MINRANGE, setting->min, INT_MIN),
-         qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE, setting->max, INT_MAX));
+         qt_setting_bound(setting, SD_FLAG_ENFORCE_MINRANGE, setting->aux.range.min, INT_MIN),
+         qt_setting_bound(setting, SD_FLAG_ENFORCE_MAXRANGE, setting->aux.range.max, INT_MAX));
 
    setSingleStep(setting->data.number.step);
    setKeyboardTracking(!(setting->flags & SD_FLAG_CMD_APPLY_AUTO));
@@ -1261,7 +1261,7 @@ RefreshRateControl::RefreshRateControl(rarch_setting_t *setting, QWidget *parent
    int i;
    m_slider->setObjectName("refreshRateSlider");
    QPushButton *setButton = new QPushButton(QObject::tr("Set"), this);
-   const char *fmt        = setting->aux.rounding_fraction;
+   const char *fmt        = setting_float_format(setting);
    /* "%.Nf" - read N directly instead of compiling a regex per widget. */
    int decimals           = (fmt && fmt[0] == '%' && fmt[1] == '.'
          && fmt[2] >= '0' && fmt[2] <= '9' && fmt[3] == 'f')
@@ -1271,8 +1271,8 @@ RefreshRateControl::RefreshRateControl(rarch_setting_t *setting, QWidget *parent
       m_scale *= 10;
    m_spinBox->setDecimals(decimals);
    m_spinBox->setRange(
-         (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.0,
-         (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 999.0);
+         (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->aux.range.min : 0.0,
+         (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->aux.range.max : 999.0);
    m_spinBox->setSingleStep(setting->data.number.step > 0.0f ? setting->data.number.step : 0.001f);
    m_spinBox->setValue(*setting->value.target.fraction);
 
@@ -1372,13 +1372,13 @@ FloatSpinBox::FloatSpinBox(rarch_setting_t *setting, QWidget *parent) :
    ,m_setting(setting)
    ,m_value(setting->value.target.fraction)
 {
-   QRegularExpressionMatch match = DECIMALS_REGEX.match(setting->aux.rounding_fraction);
+   QRegularExpressionMatch match = DECIMALS_REGEX.match(setting_float_format(setting));
 
    if (match.hasMatch())
       setDecimals(match.captured(1).toInt());
 
-   setMinimum((setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f);
-   setMaximum((setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max :
+   setMinimum((setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->aux.range.min : 0.00f);
+   setMaximum((setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->aux.range.max :
          999.00f);
 
    setValue(*m_value);
@@ -1522,16 +1522,16 @@ FloatSlider::FloatSlider(rarch_setting_t *setting, QWidget *parent) :
    ,m_value(setting->value.target.fraction)
    ,m_decimalsRegEx("%.(\\d)f")
 {
-   QRegularExpressionMatch match = m_decimalsRegEx.match(setting->aux.rounding_fraction);
+   QRegularExpressionMatch match = m_decimalsRegEx.match(setting_float_format(setting));
 
    if (match.hasMatch())
       m_precision = pow(10, match.captured(1).toInt());
    else
       m_precision = 10 * 10 * 10;
 
-   setMinimum((setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min *
+   setMinimum((setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->aux.range.min *
          m_precision : 0.00f * m_precision);
-   setMaximum((setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max *
+   setMaximum((setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->aux.range.max *
          m_precision : 999.00f * m_precision);
 
    setSingleStep(setting->data.number.step * m_precision);
@@ -7887,8 +7887,8 @@ QWidget *AudioPage::widget()
          QHBoxLayout *midiVolumeLayout = new QHBoxLayout;
          QSlider *slider = new QSlider(Qt::Horizontal);
          QSpinBox *spinBox = new QSpinBox;
-         slider->setRange((int)midiVolume->min, (int)midiVolume->max);
-         spinBox->setRange((int)midiVolume->min, (int)midiVolume->max);
+         slider->setRange((int)midiVolume->aux.range.min, (int)midiVolume->aux.range.max);
+         spinBox->setRange((int)midiVolume->aux.range.min, (int)midiVolume->aux.range.max);
          slider->setValue((int)*midiVolume->value.target.unsigned_integer);
          spinBox->setValue((int)*midiVolume->value.target.unsigned_integer);
          {

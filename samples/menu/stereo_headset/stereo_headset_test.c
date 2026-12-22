@@ -602,8 +602,8 @@ static void lane_screen_layout(void)
    CHECK(setting != NULL, "fixture: no Screen Layout setting");
    if (!setting)
       return;
-   CHECK(setting->max == VIDEO_SCREEN_LAYOUT_AUTO,
-         "Screen Layout stops at %g, want Auto", setting->max);
+   CHECK(setting->aux.range.max == VIDEO_SCREEN_LAYOUT_AUTO,
+         "Screen Layout stops at %g, want Auto", setting->aux.range.max);
    CHECK(settings->uints.video_screen_layout
          == VIDEO_SCREEN_LAYOUT_VERTICAL,
          "Screen Layout is %u by default, want Vertical",

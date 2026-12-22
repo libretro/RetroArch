@@ -569,8 +569,8 @@ static int setting_set_with_string_representation(rarch_setting_t* setting,
             int      v     = (int)strtol(value, &ptr, 10);
             if (flags & SD_FLAG_HAS_RANGE)
             {
-               float min   = setting->min;
-               float max   = setting->max;
+               float min   = setting->aux.range.min;
+               float max   = setting->aux.range.max;
                if (flags & SD_FLAG_ENFORCE_MINRANGE && v < min)
                   v = min;
                if (flags & SD_FLAG_ENFORCE_MAXRANGE && v > max)
@@ -592,8 +592,8 @@ static int setting_set_with_string_representation(rarch_setting_t* setting,
             unsigned v     = (unsigned int)strtoul(value, &ptr, 0);
             if (flags & SD_FLAG_HAS_RANGE)
             {
-               float min   = setting->min;
-               float max   = setting->max;
+               float min   = setting->aux.range.min;
+               float max   = setting->aux.range.max;
                if (flags & SD_FLAG_ENFORCE_MINRANGE && v < min)
                   v = min;
                if (flags & SD_FLAG_ENFORCE_MAXRANGE && v > max)
@@ -617,8 +617,8 @@ static int setting_set_with_string_representation(rarch_setting_t* setting,
                *setting->value.target.sizet = (size_t)parsed;
             if (flags & SD_FLAG_HAS_RANGE)
             {
-               float min = setting->min;
-               float max = setting->max;
+               float min = setting->aux.range.min;
+               float max = setting->aux.range.max;
                if (flags & SD_FLAG_ENFORCE_MINRANGE && *setting->value.target.sizet < (size_t)min)
                   *setting->value.target.sizet = (size_t)min;
                if (flags & SD_FLAG_ENFORCE_MAXRANGE && *setting->value.target.sizet > (size_t)max)
@@ -639,8 +639,8 @@ static int setting_set_with_string_representation(rarch_setting_t* setting,
             *setting->value.target.fraction = rstrtof(value, &ptr);
             if (flags & SD_FLAG_HAS_RANGE)
             {
-               float min   = setting->min;
-               float max   = setting->max;
+               float min   = setting->aux.range.min;
+               float max   = setting->aux.range.max;
                if (flags & SD_FLAG_ENFORCE_MINRANGE && *setting->value.target.fraction < min)
                   *setting->value.target.fraction = min;
                if (flags & SD_FLAG_ENFORCE_MAXRANGE && *setting->value.target.fraction > max)
@@ -1249,11 +1249,11 @@ static int setting_int_action_right_default(
 
       if (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
       {
-         float max = setting->max;
+         float max = setting->aux.range.max;
          if (v > max)
          {
             settings_t *settings = config_get_ptr();
-            float          min   = setting->min;
+            float          min   = setting->aux.range.min;
 
             if (settings
                   && settings->bools.menu_navigation_wraparound_enable)
@@ -1598,7 +1598,7 @@ static int setting_uint_action_left_default(
 
       if (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
       {
-         float min = setting->min;
+         float min = setting->aux.range.min;
          if (overflowed || v < min)
          {
             settings_t *settings = config_get_ptr();
@@ -1606,7 +1606,7 @@ static int setting_uint_action_left_default(
             if (settings &&
                 settings->bools.menu_navigation_wraparound_enable)
             {
-               float max = setting->max;
+               float max = setting->aux.range.max;
                v = (unsigned)max;
             }
             else
@@ -1634,11 +1634,11 @@ static int setting_uint_action_right_default(
 
       if (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
       {
-         float max = setting->max;
+         float max = setting->aux.range.max;
          if (v > max)
          {
             settings_t *settings = config_get_ptr();
-            float           min  = setting->min;
+            float           min  = setting->aux.range.min;
 
             if (settings
                   && settings->bools.menu_navigation_wraparound_enable)
@@ -1677,7 +1677,7 @@ static int setting_uint_action_right_menu_changed_setting_color(
    {
       settings = config_get_ptr();
       if (settings && settings->bools.menu_navigation_wraparound_enable)
-         setting_uint_set(setting, (unsigned)setting->min);
+         setting_uint_set(setting, (unsigned)setting->aux.range.min);
       return 0;
    }
 
@@ -1812,11 +1812,11 @@ static int setting_size_action_left_default(
 
    if (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
    {
-      float min = setting->min;
+      float min = setting->aux.range.min;
       if (overflowed || *setting->value.target.sizet < min)
       {
          settings_t *settings = config_get_ptr();
-         float           max  = setting->max;
+         float           max  = setting->aux.range.max;
 
          if (settings && settings->bools.menu_navigation_wraparound_enable)
             *setting->value.target.sizet = max;
@@ -1843,11 +1843,11 @@ static int setting_size_action_right_default(
 
    if (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
    {
-      float max = setting->max;
+      float max = setting->aux.range.max;
       if (*setting->value.target.sizet > max)
       {
          settings_t *settings = config_get_ptr();
-         float           min  = setting->min;
+         float           min  = setting->aux.range.min;
 
          if (settings && settings->bools.menu_navigation_wraparound_enable)
             *setting->value.target.sizet = min;
@@ -1945,12 +1945,12 @@ static int setting_fraction_action_left_default(
 
    if (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
    {
-      float min       = setting->min;
+      float min       = setting->aux.range.min;
       float half_step = setting->data.number.step * 0.5f;
       if (*setting->value.target.fraction < min - half_step)
       {
          settings_t *settings = config_get_ptr();
-         float           max  = setting->max;
+         float           max  = setting->aux.range.max;
 
          if (settings && settings->bools.menu_navigation_wraparound_enable)
             *setting->value.target.fraction = max;
@@ -1978,12 +1978,12 @@ static int setting_fraction_action_right_default(
 
    if (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
    {
-      float max       = setting->max;
+      float max       = setting->aux.range.max;
       float half_step = setting->data.number.step * 0.5f;
       if (*setting->value.target.fraction > max + half_step)
       {
          settings_t *settings = config_get_ptr();
-         float          min   = setting->min;
+         float          min   = setting->aux.range.min;
 
          if (settings && settings->bools.menu_navigation_wraparound_enable)
             *setting->value.target.fraction = min;
@@ -2158,7 +2158,7 @@ size_t menu_setting_float_repr(rarch_setting_t *setting,
       char *s, size_t len)
 {
    if (setting)
-      return snprintf(s, len, setting->aux.rounding_fraction,
+      return snprintf(s, len, setting_float_format(setting),
             *setting->value.target.fraction);
    return 0;
 }
@@ -2348,6 +2348,31 @@ static VIDEO_NOINLINE const setting_actions_t *setting_default_actions(
    return settings_actions_intern(&actions);
 }
 
+/* Float descriptors and runtime rows supply static format literals.
+ * Share them across lists and rebuilds, even without literal merging. */
+const char *setting_float_formats[128];
+
+static uint16_t setting_float_format_id(const char *format)
+{
+   unsigned i;
+   if (!format)
+      return 0;
+   for (i = 1; i < ARRAY_SIZE(setting_float_formats); i++)
+   {
+      const char *known = setting_float_formats[i];
+      if (!known)
+      {
+         setting_float_formats[i] = format;
+         return (uint16_t)i;
+      }
+      if (known == format || string_is_equal(known, format))
+         return (uint16_t)i;
+   }
+   /* Keep a valid printf format even if future descriptors exhaust
+    * the table. Current builds use fewer than a dozen formats. */
+   return UINT16_MAX;
+}
+
 static void setting_init_float(rarch_setting_t *row, const char *name,
       const char *short_description, float *target, float default_value,
       const char *rounding,
@@ -2372,7 +2397,7 @@ static void setting_init_float(rarch_setting_t *row, const char *name,
    row->name                            = name;
    row->short_description               = short_description;
 
-   row->aux.rounding_fraction           = rounding;
+   row->detail.format                   = setting_float_format_id(rounding);
 
    row->value.target.fraction           = target;
    row->data.number.initial.fraction          = default_value;
@@ -2427,11 +2452,11 @@ static int setting_int_action_left_default(
 
       if (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
       {
-         float min = setting->min;
+         float min = setting->aux.range.min;
          if (v < min)
          {
             settings_t *settings = config_get_ptr();
-            float           max  = setting->max;
+            float           max  = setting->aux.range.max;
 
             if (   settings
                 && settings->bools.menu_navigation_wraparound_enable)
@@ -2986,7 +3011,7 @@ static VIDEO_NOINLINE void config_float(
    setting_init_float(&(*list)[list_info->index++],
          msg_hash_to_str(name_enum_idx),
          msg_hash_to_str(SHORT_enum_idx),
-         target, default_value, rounding,
+         target, default_value, list_info->indexing ? NULL : rounding,
          change_handler, read_handler, false);
    (*list)[list_info->index - 1].ui_type   = ST_UI_TYPE_FLOAT_SPINBOX;
 
@@ -3517,7 +3542,7 @@ static int setting_action_left_retropad_bind(
       return -1;
 
    value = *setting->value.target.integer;
-   max   = (int)setting->max;
+   max   = (int)setting->aux.range.max;
 
    /* input_config_bind_order holds every ID from 0 to max, so a
     * value outside that range (e.g. from a hand-edited config) is
@@ -3534,7 +3559,7 @@ static int setting_action_left_retropad_bind(
        * whose range has one; the others stop or wrap below. */
       if (i > 0)
          *setting->value.target.integer = input_config_bind_order[i - 1];
-      else if (setting->min < 0)
+      else if (setting->aux.range.min < 0)
          *setting->value.target.integer = -1;
    }
 
@@ -3542,7 +3567,7 @@ static int setting_action_left_retropad_bind(
 
    if (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
    {
-      if (overflowed || i < setting->min)
+      if (overflowed || i < setting->aux.range.min)
       {
          settings_t *settings = config_get_ptr();
 
@@ -3566,7 +3591,7 @@ static int setting_action_right_retropad_bind(
       return -1;
 
    value = *setting->value.target.integer;
-   max   = (int)setting->max;
+   max   = (int)setting->aux.range.max;
 
    /* The empty bind and any value outside the range move to the
     * first entry. */
@@ -3590,7 +3615,7 @@ static int setting_action_right_retropad_bind(
       if (i > max)
       {
          settings_t *settings = config_get_ptr();
-         int min              = (int)setting->min;
+         int min              = (int)setting->aux.range.min;
          if (settings && settings->bools.menu_navigation_wraparound_enable)
          {
             if (min < 0)
@@ -9072,8 +9097,8 @@ static int setting_uint_action_left_custom_vp_width(
    if (!settings || !av_info)
       return -1;
 
-   if (width <= setting->min)
-      width = setting->min;
+   if (width <= setting->aux.range.min)
+      width = setting->aux.range.min;
    else if (settings->bools.video_scale_integer)
    {
       struct retro_game_geometry *geom = (struct retro_game_geometry*)
@@ -9119,8 +9144,8 @@ static int setting_uint_action_left_custom_vp_height(
    if (!settings || !av_info)
       return -1;
 
-   if (height <= setting->min)
-      height = setting->min;
+   if (height <= setting->aux.range.min)
+      height = setting->aux.range.min;
    else if (settings->bools.video_scale_integer)
    {
       struct retro_game_geometry *geom =
@@ -9379,8 +9404,8 @@ static int setting_uint_action_right_custom_vp_width(
    if (!settings || !av_info)
       return -1;
 
-   if (width >= setting->max)
-      width = setting->max;
+   if (width >= setting->aux.range.max)
+      width = setting->aux.range.max;
    else if (settings->bools.video_scale_integer)
    {
       struct retro_game_geometry *geom = (struct retro_game_geometry*)
@@ -9414,8 +9439,8 @@ static int setting_uint_action_right_custom_vp_height(
    if (!av_info)
       return -1;
 
-   if (height >= setting->max)
-      height = setting->max;
+   if (height >= setting->aux.range.max)
+      height = setting->aux.range.max;
    else if (settings->bools.video_scale_integer)
    {
       struct retro_game_geometry *geom = (struct retro_game_geometry*)
@@ -11185,9 +11210,9 @@ static VIDEO_NOINLINE void menu_settings_list_current_add_range(
    if ((*list)[idx].type == ST_FLOAT)
       (*list)[idx].ui_type        = ST_UI_TYPE_FLOAT_SLIDER_AND_SPINBOX;
 
-   (*list)[idx].min               = min;
+   (*list)[idx].aux.range.min               = min;
    (*list)[idx].data.number.step              = step;
-   (*list)[idx].max               = max;
+   (*list)[idx].aux.range.max               = max;
    if (enforce_minrange_enable)
       (*list)[idx].flags         |= SD_FLAG_ENFORCE_MINRANGE;
    if (enforce_maxrange_enable)
@@ -12661,7 +12686,7 @@ static size_t setting_video_screen_repr(rarch_setting_t *setting,
    member = setting_video_screen_xr_member(setting->enum_idx,
          &shown.values.xr, &pref);
    if (member && setting->type == ST_FLOAT)
-      return snprintf(s, len, setting->aux.rounding_fraction,
+      return snprintf(s, len, setting_float_format(setting),
             *(float*)member);
    if (member && setting->type == ST_BOOL)
       return strlcpy(s, msg_hash_to_str(*(bool*)member
@@ -13736,19 +13761,19 @@ static void general_write_handler(rarch_setting_t *setting)
             if (setting)
             {
                *(setting->value.target.unsigned_integer) = 0;
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.working_cheat.memory_search_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.working_cheat.memory_search_size);
             }
             if ((setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_RUMBLE_VALUE)))
             {
                *setting->value.target.unsigned_integer = 0;
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.working_cheat.memory_search_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.working_cheat.memory_search_size);
             }
             if ((setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_ADDRESS_BIT_POSITION)))
             {
                int max_bit_position;
                *setting->value.target.unsigned_integer = 0;
                max_bit_position = cheat_manager_state.working_cheat.memory_search_size<3 ? 255 : 0;
-               setting->max     = max_bit_position;
+               setting->aux.range.max     = max_bit_position;
             }
          }
 #endif
@@ -13760,17 +13785,17 @@ static void general_write_handler(rarch_setting_t *setting)
             if (setting)
             {
                *setting->value.target.unsigned_integer = 0;
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
             }
             if ((setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_SEARCH_EQPLUS)))
             {
                *setting->value.target.unsigned_integer = 0;
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
             }
             if ((setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_SEARCH_EQMINUS)))
             {
                *setting->value.target.unsigned_integer = 0;
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
             }
          }
 #endif
@@ -14069,7 +14094,7 @@ static void savestate_slot_size_change_handler(rarch_setting_t *setting)
 
    slot_last = SETTINGS_SAVESTATE_SLOT_SIZE(settings) - 1;
    if ((slot_setting = menu_setting_find_enum(MENU_ENUM_LABEL_STATE_SLOT)))
-      slot_setting->max = (float)slot_last;
+      slot_setting->aux.range.max = (float)slot_last;
 
    if (     !settings->bools.savestate_auto_index
          && settings->ints.state_slot > slot_last)
@@ -14269,18 +14294,18 @@ static void setting_record_buffer_range(rarch_setting_t *setting)
    driver = recording_driver_find(settings->arrays.record_driver);
    if (recording_is_native_gpu(driver))
    {
-      setting->min = recording_native_buffer_min(driver->ident);
-      setting->max = RECORD_GPU_QUEUE_SLOTS;
+      setting->aux.range.min = recording_native_buffer_min(driver->ident);
+      setting->aux.range.max = RECORD_GPU_QUEUE_SLOTS;
       setting->data.number.step = 1;
-      setting->detail.offset_by = (unsigned)setting->min;
+      setting->detail.offset_by = (unsigned)setting->aux.range.min;
       setting->data.number.initial.unsigned_integer = 4;
       setting_uint_set(setting, recording_native_buffer_count(driver->ident,
                setting_uint_get(setting)));
    }
    else
    {
-      setting->min = MIN_VIDEO_RECORD_FIFO_FRAMES;
-      setting->max = MAX_VIDEO_RECORD_FIFO_FRAMES;
+      setting->aux.range.min = MIN_VIDEO_RECORD_FIFO_FRAMES;
+      setting->aux.range.max = MAX_VIDEO_RECORD_FIFO_FRAMES;
       setting->data.number.step = 4;
       setting->detail.offset_by = MIN_VIDEO_RECORD_FIFO_FRAMES;
       setting->data.number.initial.unsigned_integer = DEFAULT_VIDEO_RECORD_FIFO_FRAMES;
@@ -17535,7 +17560,7 @@ static void settings_build_main_menu(
                {
                   if ((*list)[mm_row].enum_idx == MENU_ENUM_LABEL_STATE_SLOT)
                   {
-                     (*list)[mm_row].max = (float)
+                     (*list)[mm_row].aux.range.max = (float)
                         (SETTINGS_SAVESTATE_SLOT_SIZE(settings) - 1);
                      break;
                   }
@@ -22829,9 +22854,9 @@ void menu_setting_free(rarch_setting_t *setting)
    (*&list)[pos].data.number.step                             = 0.0f; \
    (*&list)[pos].flags                            = 0; \
    (*&list)[pos].free_flags                       = 0; \
-   (*&list)[pos].min                              = 0.0; \
-   (*&list)[pos].max                              = 0.0; \
-   (*&list)[pos].aux.rounding_fraction                = NULL; \
+   (*&list)[pos].aux.range.min                              = 0.0; \
+   (*&list)[pos].aux.range.max                              = 0.0; \
+   (*&list)[pos].aux.values                       = NULL; \
    (*&list)[pos].name                             = NULL; \
    (*&list)[pos].short_description                = NULL; \
    (*&list)[pos].actions                          = &settings_actions_none; \
@@ -24079,20 +24104,20 @@ static void menu_setting_validation_dump(rarch_setting_t *list)
             (int)s->enum_value_idx,
             (unsigned)s->flags,
             (unsigned)s->free_flags,
-            (double)s->min,
-            (double)s->max,
+            (double)((s->type >= ST_BOOL && s->type <= ST_FLOAT) ? s->aux.range.min : 0.0f),
+            (double)((s->type >= ST_BOOL && s->type <= ST_FLOAT) ? s->aux.range.max : 0.0f),
             (double)((s->flags & SD_FLAG_HAS_RANGE) ? s->data.number.step : 0.0f),
-            (int)(s->type == ST_BIND ? 0 : s->detail.offset_by),
+            (int)(s->type == ST_BIND || s->type == ST_FLOAT ? 0 : s->detail.offset_by),
             (int)s->ui_type,
             (int)s->browser_selection_type,
             (int)s->cmd_trigger_idx,
             (unsigned)s->size,
             dflt,
-            (s->type == ST_FLOAT && s->aux.rounding_fraction)
-                  ? s->aux.rounding_fraction : "",
+            (s->type == ST_FLOAT && setting_float_format(s))
+                  ? setting_float_format(s) : "",
             ok_tag, left_tag, rght_tag, strt_tag, sel_tag,
             s->short_description ? s->short_description : "",
-            (s->type != ST_FLOAT && s->aux.values)
+            ((s->type == ST_ACTION || (s->type >= ST_PATH && s->type <= ST_STRING_OPTIONS)) && s->aux.values)
                   ? s->aux.values : "",
             repr);
    }
@@ -24197,7 +24222,9 @@ rarch_setting_t *menu_setting_new(void)
             if (mm_def <= 3)
                fprintf(stderr, "REFEREE default: %s\n", e->name);
          }
-         if (one->min != e->min || one->max != e->max
+         if (((one->type >= ST_BOOL && one->type <= ST_FLOAT)
+               && (one->aux.range.min != e->aux.range.min
+               || one->aux.range.max != e->aux.range.max))
                || ((one->flags & SD_FLAG_HAS_RANGE) && one->data.number.step != e->data.number.step))
          {
             mm_rng++; diff = true;

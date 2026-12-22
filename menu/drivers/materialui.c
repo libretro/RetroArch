@@ -7932,7 +7932,7 @@ void materialui_popup_slider_changed(struct menu_state *menu_st, rarch_setting_t
    {
       value = setting->type == ST_FLOAT ? *setting->value.target.fraction : (float)setting_int_get(setting);
       index = (int)floorf((value - ((setting->flags & SD_FLAG_ENFORCE_MINRANGE)
-               ? setting->min : 0.0f)) / setting->data.number.step + 0.5f);
+               ? setting->aux.range.min : 0.0f)) / setting->data.number.step + 0.5f);
       if (index < 0)
          return;
       i = (size_t)index;

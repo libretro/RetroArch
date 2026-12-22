@@ -11080,7 +11080,7 @@ static void test_window_menu_rows(void)
    CHECK(string_is_equal(follows->short_description, "Menu Follows"));
    CHECK(follows->value.target.unsigned_integer
          == &settings->uints.video_menu_follows);
-   CHECK(follows->max == (float)VIDEO_MENU_FOLLOWS_SEPARATE);
+   CHECK(follows->aux.range.max == (float)VIDEO_MENU_FOLLOWS_SEPARATE);
    follows->actions->repr(follows, s, sizeof(s));
    CHECK(string_is_equal(s, "Game Screen 1"));
    /* The list shows or hides Menu Display */
@@ -11098,7 +11098,7 @@ static void test_window_menu_rows(void)
 
    CHECK(string_is_equal(notes->name, "video_notifications_window"));
    CHECK(string_is_equal(notes->short_description, "Notifications"));
-   CHECK(notes->max == 1.0f);
+   CHECK(notes->aux.range.max == 1.0f);
    notes->actions->repr(notes, s, sizeof(s));
    CHECK(string_is_equal(s, "With the Game"));
    settings->uints.video_notifications_window = VIDEO_NOTIFICATIONS_WITH_MENU;
@@ -15076,8 +15076,8 @@ static void test_screen_menu_rows_offer_values(void)
       }
       CHECK(row[i]->flags & SD_FLAG_ENFORCE_MINRANGE);
       CHECK(row[i]->flags & SD_FLAG_ENFORCE_MAXRANGE);
-      CHECK(row[i]->min == 0.0f);
-      CHECK(row[i]->max == rows[i].max);
+      CHECK(row[i]->aux.range.min == 0.0f);
+      CHECK(row[i]->aux.range.max == rows[i].max);
       CHECK(row[i]->data.number.step == rows[i].step);
       *row[i]->value.target.unsigned_integer = 77;
       screen_menu_row_value(row[i], s, sizeof(s));

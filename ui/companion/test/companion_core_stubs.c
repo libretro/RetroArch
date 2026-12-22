@@ -443,6 +443,7 @@ unsigned menu_displaylist_build_list(menu_rows_t *list, settings_t *settings,
 }
 /* As in the menu's table: Watch is a value, the Save Game override an
  * action setting */
+const char *setting_float_formats[128] = {NULL, "%.2f"};
 static rarch_setting_t stub_watch_setting;
 /* The shader settings of the Shader Options window, in its order:
  * enable, save reference, watch, remember folder, simulated input
@@ -491,25 +492,25 @@ static rarch_setting_t *stub_controls_setting(enum msg_hash_enums enum_idx)
    stub_period_setting.type = ST_UINT;
    stub_period_setting.ui_type = ST_UI_TYPE_UINT_SPINBOX;
    stub_period_setting.flags = SD_FLAG_ENFORCE_MINRANGE | SD_FLAG_ENFORCE_MAXRANGE;
-   stub_period_setting.min = 1;
-   stub_period_setting.max = 100;
+   stub_period_setting.aux.range.min = 1;
+   stub_period_setting.aux.range.max = 100;
    stub_period_setting.data.number.step = 1;
    stub_period_setting.value.target.unsigned_integer = &stub_period;
    stub_gain_setting.type = ST_UINT;
    stub_gain_setting.ui_type = ST_UI_TYPE_UINT_COMBOBOX;
    stub_gain_setting.flags = SD_FLAG_ENFORCE_MINRANGE | SD_FLAG_ENFORCE_MAXRANGE;
-   stub_gain_setting.min = 0;
-   stub_gain_setting.max = 100;
+   stub_gain_setting.aux.range.min = 0;
+   stub_gain_setting.aux.range.max = 100;
    stub_gain_setting.data.number.step = 25;
    stub_gain_setting.actions = &stub_gain_actions;
    stub_gain_setting.value.target.unsigned_integer = &stub_gain;
    stub_deadzone_setting.type = ST_FLOAT;
    stub_deadzone_setting.ui_type = ST_UI_TYPE_FLOAT_SLIDER_AND_SPINBOX;
    stub_deadzone_setting.flags = SD_FLAG_ENFORCE_MINRANGE | SD_FLAG_ENFORCE_MAXRANGE;
-   stub_deadzone_setting.min = 0.0f;
-   stub_deadzone_setting.max = 1.0f;
+   stub_deadzone_setting.aux.range.min = 0.0f;
+   stub_deadzone_setting.aux.range.max = 1.0f;
    stub_deadzone_setting.data.number.step = 0.01f;
-   stub_deadzone_setting.aux.rounding_fraction = "%.2f";
+   stub_deadzone_setting.detail.format = 1;
    stub_deadzone_setting.value.target.fraction = &stub_deadzone;
    switch (enum_idx)
    {
@@ -530,12 +531,12 @@ rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
    stub_watch_setting.value.target.boolean = &stub_shader_flags[2];
    stub_save_game_setting.type = ST_ACTION;
    stub_sim_w_setting.type     = ST_UINT;
-   stub_sim_w_setting.min      = 16;
-   stub_sim_w_setting.max      = 1920;
+   stub_sim_w_setting.aux.range.min      = 16;
+   stub_sim_w_setting.aux.range.max      = 1920;
    stub_sim_w_setting.data.number.initial.unsigned_integer = 320;
    stub_sim_h_setting.type     = ST_UINT;
-   stub_sim_h_setting.min      = 16;
-   stub_sim_h_setting.max      = 1080;
+   stub_sim_h_setting.aux.range.min      = 16;
+   stub_sim_h_setting.aux.range.max      = 1080;
    stub_sim_h_setting.data.number.initial.unsigned_integer = 240;
    if (enum_idx == MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES)
       return &stub_watch_setting;

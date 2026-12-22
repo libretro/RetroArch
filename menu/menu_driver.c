@@ -6575,14 +6575,14 @@ static unsigned menu_setting_choice_count_row(const menu_entry_t *entry,
       unsigned value;
       if (!s || s->type != ST_UINT || !s->value.target.unsigned_integer
             || !(s->flags & SD_FLAG_HAS_RANGE) || s->data.number.step != 1
-            || !(s->min >= 0 && s->max > s->min && s->max <= 6)
-            || s->max - s->min > 5)
+            || !(s->aux.range.min >= 0 && s->aux.range.max > s->aux.range.min && s->aux.range.max <= 6)
+            || s->aux.range.max - s->aux.range.min > 5)
          return 0;
       value = setting_uint_get(s);
-      if (value < (unsigned)s->min || value > (unsigned)s->max)
+      if (value < (unsigned)s->aux.range.min || value > (unsigned)s->aux.range.max)
          return 0;
-      *index = value - (unsigned)s->min;
-      return (unsigned)(s->max - s->min) + 1;
+      *index = value - (unsigned)s->aux.range.min;
+      return (unsigned)(s->aux.range.max - s->aux.range.min) + 1;
    }
    if (!s || s->type != ST_STRING_OPTIONS || !(p = s->aux.values))
       return 0;
@@ -7169,7 +7169,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       rect(ctx, dims, x - u, y - u, 2 * u, 3 * u, color);
       if (entry)
          menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
-               (value - s->min) / (s->max - s->min));
+               (value - s->aux.range.min) / (s->aux.range.max - s->aux.range.min));
       return;
    }
    if (id == MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY
@@ -7257,9 +7257,9 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       for (i = 0; i < count; i++, left += step)
          rect(ctx, dims, left, y - 2 * u, step - u, 5 * u, color);
 
-      if (entry && s->max > s->min)
+      if (entry && s->aux.range.max > s->aux.range.min)
          menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
-               (count - s->min) / (s->max - s->min));
+               (count - s->aux.range.min) / (s->aux.range.max - s->aux.range.min));
       return;
    }
 #endif
@@ -7396,9 +7396,9 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       /* Draw type samples without loading fonts at each candidate size.
        * Changing the actual setting can reinitialise the video driver. */
       int height, stroke, top;
-      if (!(scalar >= s->min && scalar <= s->max && s->max > s->min))
+      if (!(scalar >= s->aux.range.min && scalar <= s->aux.range.max && s->aux.range.max > s->aux.range.min))
          return;
-      height = 5 * u + (int)(6 * u * (scalar - s->min) / (s->max - s->min) + 0.5f);
+      height = 5 * u + (int)(6 * u * (scalar - s->aux.range.min) / (s->aux.range.max - s->aux.range.min) + 0.5f);
       stroke = (height + 2) / 5;
       top    = y + 5 * u - height;
       rect(ctx, dims, x - 9 * u - height / 2, top, height, stroke, color);
@@ -7412,9 +7412,9 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       /* Separate the first few frames or seconds, then widen the gap
        * once per doubling. Only frame intervals have a slider range. */
       unsigned gap = 2 + MIN(value, 4u);
-      if (entry && s->max > s->min && value >= s->min && value <= s->max)
+      if (entry && s->aux.range.max > s->aux.range.min && value >= s->aux.range.min && value <= s->aux.range.max)
          menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
-               (value - s->min) / (s->max - s->min));
+               (value - s->aux.range.min) / (s->aux.range.max - s->aux.range.min));
       rect(ctx, dims, x - 15 * u, y, 31 * u, u, idle);
       if (!value)
          return;
@@ -7796,13 +7796,13 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       /* Both tolerances extend either side of the nominal rate.
        * Keep zero distinct even at the smallest bitmap scale. */
       int reach;
-      if (!(scalar >= 0.0f && scalar <= s->max && s->max > 0.0f))
+      if (!(scalar >= 0.0f && scalar <= s->aux.range.max && s->aux.range.max > 0.0f))
          return;
 
       rect(ctx, dims, x - 14 * u, y, 29 * u, u, idle);
       if (scalar > 0.0f)
       {
-         reach = 2 * u + (int)(12 * u * scalar / s->max + 0.5f);
+         reach = 2 * u + (int)(12 * u * scalar / s->aux.range.max + 0.5f);
          rect(ctx, dims, x - reach, y, 2 * reach + u, u, color);
          rect(ctx, dims, x - reach, y - 2 * u, u, 5 * u, color);
          rect(ctx, dims, x + reach, y - 2 * u, u, 5 * u, color);
@@ -7818,13 +7818,13 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       int normal = 30 * u, speed = normal;
       if (!(ratio >= 0.0f))
          return;
-      if (entry && ratio >= s->min && ratio <= s->max)
+      if (entry && ratio >= s->aux.range.min && ratio <= s->aux.range.max)
       {
          /* Reserve 20 of 28 units for 0-10x, leaving eight for
           * higher caps. Zero retains the unlimited setting. */
-         float fraction = slow ? (ratio - s->min) / (s->max - s->min)
+         float fraction = slow ? (ratio - s->aux.range.min) / (s->aux.range.max - s->aux.range.min)
                : ratio <= 10.0f ? ratio * 2.0f / 28.0f
-               : (20.0f + 8.0f * (ratio - 10.0f) / (s->max - 10.0f)) / 28.0f;
+               : (20.0f + 8.0f * (ratio - 10.0f) / (s->aux.range.max - 10.0f)) / 28.0f;
          menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
                fraction);
       }
@@ -7877,7 +7877,7 @@ static void menu_diagram_draw(const menu_entry_t *entry,
    {
       /* Schematic display and usable area. Keep a gap around any
        * nonzero margin, even at the bitmap drivers' smallest scale. */
-      float fraction = MIN((float)value, s->max) / s->max;
+      float fraction = MIN((float)value, s->aux.range.max) / s->aux.range.max;
       int inset = value ? MAX(u, (int)(3 * u * fraction + 0.5f)) : 0;
       menu_diagram_frame(ctx, dims, x - 12 * u, y - 4 * u,
             24 * u, 9 * u, u, idle, rect);
@@ -8630,10 +8630,10 @@ static void menu_diagram_draw(const menu_entry_t *entry,
       int span = 28 * u;
       float fraction;
       int mark;
-      if (value > s->max)
+      if (value > s->aux.range.max)
          return;
       fraction = frames ? (value <= 10 ? value / 20.0f
-            : 0.5f + 0.5f * (value - 10) / (s->max - 10.0f)) : value / s->max;
+            : 0.5f + 0.5f * (value - 10) / (s->aux.range.max - 10.0f)) : value / s->aux.range.max;
       mark = (int)(span * fraction + 0.5f);
       if (entry)
          menu_input_meter_track(entry, left - view_x, y - view_y,
@@ -8810,10 +8810,10 @@ static void menu_diagram_draw(const menu_entry_t *entry,
    {
       /* Give short cycles half the travel. Zero duty follows half
        * the current period and remains a separate stop. */
-      if (entry && value >= s->min && value <= s->max)
+      if (entry && value >= s->aux.range.min && value <= s->aux.range.max)
       {
-         float fraction = value <= 10 ? (value - s->min) / (10.0f - s->min)
-               : 1.0f + (value - 10.0f) / (s->max - 10.0f);
+         float fraction = value <= 10 ? (value - s->aux.range.min) / (10.0f - s->aux.range.min)
+               : 1.0f + (value - 10.0f) / (s->aux.range.max - 10.0f);
          menu_frame_track(entry, ctx, dims, x, y, view_x, view_y, u, color, idle, rect,
                fraction * 0.5f);
       }
@@ -9166,12 +9166,12 @@ void menu_dropdown_draw_row(const menu_entry_t *entry, void *ctx, unsigned dims,
    if (!s || !u)
       return;
    if (s->type == ST_FLOAT)
-      scalar = ((s->flags & SD_FLAG_ENFORCE_MINRANGE) ? s->min : 0.0f)
+      scalar = ((s->flags & SD_FLAG_ENFORCE_MINRANGE) ? s->aux.range.min : 0.0f)
             + entry->idx * s->data.number.step;
    else if (s->type == ST_INT)
       scalar = (float)(int)value;
    if (s->type == ST_FLOAT && (s->flags & SD_FLAG_ENFORCE_MAXRANGE))
-      scalar = MIN(scalar, s->max);
+      scalar = MIN(scalar, s->aux.range.max);
    if (menu_setting_has_fixed_diagram_for(id, s->type))
       menu_diagram_draw(NULL, s, value, scalar, ctx, dims, x, y,
             0, 0, unit, color, idle, rect);
@@ -9212,17 +9212,17 @@ void menu_dropdown_draw_row(const menu_entry_t *entry, void *ctx, unsigned dims,
                3 * u, menu_response_stroke(level, previous, unit), color);
          previous = level;
       }
-      if (s->max > s->min && scalar >= s->min && scalar <= s->max)
+      if (s->aux.range.max > s->aux.range.min && scalar >= s->aux.range.min && scalar <= s->aux.range.max)
       {
-         float fraction = (scalar - s->min) / (s->max - s->min);
+         float fraction = (scalar - s->aux.range.min) / (s->aux.range.max - s->aux.range.min);
          rect(ctx, dims, left + (int)(27 * u * fraction + 0.5f),
                y + 4 * u, 3 * u, u, color);
       }
    }
-   else if (s->max > s->min)
+   else if (s->aux.range.max > s->aux.range.min)
    {
       float v = s->type == ST_UINT ? (float)value : scalar;
-      float f = (v - s->min) / (s->max - s->min);
+      float f = (v - s->aux.range.min) / (s->aux.range.max - s->aux.range.min);
       menu_input_travel_t travel;
       unsigned mark;
       int left = x - 15 * u;
@@ -9269,7 +9269,7 @@ void menu_dropdown_draw_row(const menu_entry_t *entry, void *ctx, unsigned dims,
       else
       {
          if (gain)
-            f = menu_gain_fraction(v, s->min, s->max);
+            f = menu_gain_fraction(v, s->aux.range.min, s->aux.range.max);
          else if (id == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY)
             f = v / 100.0f;
          mark = (unsigned)(MAX(0.0f, MIN(f, 1.0f)) * span + 0.5f);
@@ -9362,7 +9362,7 @@ float menu_setting_meter_preview(const menu_entry_t *entry, uint32_t *preview)
       return -1.0f;
    s = menu_setting_find_enum(entry->enum_idx);
    if (!s || s->type != entry->setting_type || !(s->flags & SD_FLAG_HAS_RANGE)
-         || !(s->max > s->min))
+         || !(s->aux.range.max > s->aux.range.min))
       return -1.0f;
    if (s->type == ST_UINT)
    {
@@ -9393,11 +9393,11 @@ float menu_setting_meter_preview(const menu_entry_t *entry, uint32_t *preview)
          return -1.0f;
       value = *s->value.target.fraction;
    }
-   if (!(value >= s->min && value <= s->max))
+   if (!(value >= s->aux.range.min && value <= s->aux.range.max))
       return -1.0f;
-   if (menu_setting_is_gain(entry) && s->min < 0 && s->max > 0)
-      return menu_gain_fraction(value, s->min, s->max);
-   return (value - s->min) / (s->max - s->min);
+   if (menu_setting_is_gain(entry) && s->aux.range.min < 0 && s->aux.range.max > 0)
+      return menu_gain_fraction(value, s->aux.range.min, s->aux.range.max);
+   return (value - s->aux.range.min) / (s->aux.range.max - s->aux.range.min);
 }
 
 float menu_setting_meter_fraction(const menu_entry_t *entry)
@@ -16120,7 +16120,7 @@ static float menu_gain_from_fraction(float fraction, float low, float high)
 
 static void menu_slider_apply(rarch_setting_t *s, float fraction)
 {
-   float value = s->min + fraction * (s->max - s->min);
+   float value = s->aux.range.min + fraction * (s->aux.range.max - s->aux.range.min);
    if (s->enum_idx == MENU_ENUM_LABEL_VIDEO_FRAME_DELAY)
    {
       float rate = config_get_ptr()->floats.video_refresh_rate;
@@ -16150,33 +16150,33 @@ static void menu_slider_apply(rarch_setting_t *s, float fraction)
    else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_PERIOD
          || s->enum_idx == MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE)
-      value = fraction <= 0.5f ? s->min + 2.0f * fraction * (10.0f - s->min)
-            : 10.0f + (2.0f * fraction - 1.0f) * (s->max - 10.0f);
+      value = fraction <= 0.5f ? s->aux.range.min + 2.0f * fraction * (10.0f - s->aux.range.min)
+            : 10.0f + (2.0f * fraction - 1.0f) * (s->aux.range.max - 10.0f);
    else if (s->enum_idx == MENU_ENUM_LABEL_FASTFORWARD_RATIO)
    {
       float pos = fraction * 28.0f;
       value = pos <= 20.0f ? pos * 0.5f
-            : 10.0f + (pos - 20.0f) * (s->max - 10.0f) / 8.0f;
+            : 10.0f + (pos - 20.0f) * (s->aux.range.max - 10.0f) / 8.0f;
    }
    /* The timer starts at zero even though timeout starts at one. */
    else if (s->enum_idx == MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT)
-      value = fraction * s->max;
+      value = fraction * s->aux.range.max;
    else if (s->enum_idx == MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY)
       value = fraction * 100.0f;
    else if (s->enum_idx == MENU_ENUM_LABEL_AUDIO_VOLUME
          || s->enum_idx == MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME)
-      value = menu_gain_from_fraction(fraction, s->min, s->max);
+      value = menu_gain_from_fraction(fraction, s->aux.range.min, s->aux.range.max);
 #ifdef HAVE_REWIND
    /* Snap to whole buffer increments in bytes. Starting the grid at
     * the 1 MB minimum would turn the default 10 MB steps into 11, 21...
     * Keep both endpoints reachable for steps that don't divide 1024. */
    if (s->enum_idx == MENU_ENUM_LABEL_REWIND_BUFFER_SIZE)
-      value = fraction >= 1.0f ? s->max : fraction <= 0.0f ? s->min
+      value = fraction >= 1.0f ? s->aux.range.max : fraction <= 0.0f ? s->aux.range.min
             : floorf(value / s->data.number.step + 0.5f) * s->data.number.step;
    else
 #endif
-      value = s->min + floorf((value - s->min) / s->data.number.step + 0.5f) * s->data.number.step;
-   value = MAX(s->min, MIN(s->max, value));
+      value = s->aux.range.min + floorf((value - s->aux.range.min) / s->data.number.step + 0.5f) * s->data.number.step;
+   value = MAX(s->aux.range.min, MIN(s->aux.range.max, value));
    if (s->type == ST_UINT && s->value.target.unsigned_integer)
    {
       if (setting_uint_get(s) == (unsigned)value)
@@ -16490,8 +16490,8 @@ static bool menu_track_input(struct menu_state *menu_st, bool picker)
          int center = picker_tracks.drag.x + picker_tracks.drag.width / 2;
          int travel = picker_tracks.drag.width * (vertical ? 8 : 2);
          int motion = x - picker_tracks.grab_x;
-         float range = setting->max - setting->min;
-         float start = (picker_tracks.overlay_start - setting->min) / range;
+         float range = setting->aux.range.max - setting->aux.range.min;
+         float start = (picker_tracks.overlay_start - setting->aux.range.min) / range;
          /* Drag right to enlarge, or up for portrait height. */
          if (menu_overlay_frame(picker_tracks.drag_id) ? vertical
                : picker_tracks.grab_x < center)

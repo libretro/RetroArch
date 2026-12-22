@@ -111,11 +111,11 @@ static void check_native(const char *ident, bool streaming)
    assert(has_row(MENU_ENUM_LABEL_VIDEO_GPU_RECORD));
    assert(has_row(MENU_ENUM_LABEL_VIDEO_RECORD_ALLOW_FRAME_DROP));
    assert(has_row(MENU_ENUM_LABEL_VIDEO_RECORD_FIFO_FRAMES));
-   assert(buffer_setting.min == recording_native_buffer_min(ident));
-   assert(buffer_setting.max == RECORD_GPU_QUEUE_SLOTS);
+   assert(buffer_setting.aux.range.min == recording_native_buffer_min(ident));
+   assert(buffer_setting.aux.range.max == RECORD_GPU_QUEUE_SLOTS);
    assert(buffer_setting.data.number.step == 1 && buffer_setting.data.number.initial.unsigned_integer == 4);
-   assert(setting_uint_get(&buffer_setting) >= buffer_setting.min);
-   assert(setting_uint_get(&buffer_setting) <= buffer_setting.max);
+   assert(setting_uint_get(&buffer_setting) >= buffer_setting.aux.range.min);
+   assert(setting_uint_get(&buffer_setting) <= buffer_setting.aux.range.max);
    assert(!has_row(MENU_ENUM_LABEL_VIDEO_RECORD_THREADS));
    assert(!has_row(MENU_ENUM_LABEL_VIDEO_RECORD_QUALITY));
    assert(!has_row(MENU_ENUM_LABEL_VIDEO_RECORD_GAME_ONLY));
@@ -163,8 +163,8 @@ int main(void)
    assert(!has_row(MENU_ENUM_LABEL_STREAMING_URL));
    test_settings.uints.streaming_mode = STREAMING_MODE_LOCAL;
    select_driver("ffmpeg");
-   assert(buffer_setting.min == MIN_VIDEO_RECORD_FIFO_FRAMES);
-   assert(buffer_setting.max == MAX_VIDEO_RECORD_FIFO_FRAMES);
+   assert(buffer_setting.aux.range.min == MIN_VIDEO_RECORD_FIFO_FRAMES);
+   assert(buffer_setting.aux.range.max == MAX_VIDEO_RECORD_FIFO_FRAMES);
    assert(buffer_setting.data.number.step == 4);
    assert(buffer_setting.data.number.initial.unsigned_integer == DEFAULT_VIDEO_RECORD_FIFO_FRAMES);
    assert(has_row(MENU_ENUM_LABEL_UDP_STREAM_PORT));
@@ -179,8 +179,8 @@ int main(void)
 
    memset(&setting,0,sizeof(setting));
    setting.value.target.unsigned_integer = &test_settings.uints.streaming_mode;
-   setting.min = 0;
-   setting.max = STREAMING_MODE_CUSTOM;
+   setting.aux.range.min = 0;
+   setting.aux.range.max = STREAMING_MODE_CUSTOM;
    setting.flags = SD_FLAG_ENFORCE_MINRANGE | SD_FLAG_ENFORCE_MAXRANGE;
    test_settings.bools.menu_navigation_wraparound_enable = true;
    select_driver("metal");

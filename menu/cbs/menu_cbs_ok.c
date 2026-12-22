@@ -2001,18 +2001,18 @@ int generic_action_ok_displaylist_push(
             cheat_manager_copy_idx_to_working(type-MENU_SETTINGS_CHEAT_BEGIN);
             setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_IDX);
             if (setting)
-               setting->max = cheat_manager_get_size()-1;
+               setting->aux.range.max = cheat_manager_get_size()-1;
             setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_VALUE);
             if (setting)
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.working_cheat.memory_search_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.working_cheat.memory_search_size);
             setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_RUMBLE_VALUE);
             if (setting)
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.working_cheat.memory_search_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.working_cheat.memory_search_size);
             setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_ADDRESS_BIT_POSITION);
             if (setting)
             {
                int max_bit_position = cheat_manager_state.working_cheat.memory_search_size<3 ? 7 : 0;
-               setting->max = max_bit_position;
+               setting->aux.range.max = max_bit_position;
             }
             setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_ADDRESS);
             if (setting)
@@ -2026,13 +2026,13 @@ int generic_action_ok_displaylist_push(
          {
             rarch_setting_t *setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_SEARCH_EXACT);
             if (setting)
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
             setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_SEARCH_EQPLUS);
             if (setting)
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
             setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_SEARCH_EQMINUS);
             if (setting)
-               setting->max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
+               setting->aux.range.max = cheat_manager_get_state_search_size(cheat_manager_state.search_bit_size);
             ACTION_OK_DL_LBL(action_ok_dl_to_enum(action_type), DISPLAYLIST_GENERIC);
          }
 #endif
@@ -8276,15 +8276,15 @@ static int generic_action_ok_dropdown_setting(const char *path, const char *labe
       case ST_INT:
          {
             int32_t i_min  = (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
-               ? (int32_t)setting->min : 0;
+               ? (int32_t)setting->aux.range.min : 0;
             int32_t i_step = (int32_t)setting->data.number.step;
             int32_t value;
             if (i_step < 1)
                i_step = 1;
             value = i_min + (int32_t)idx * i_step;
             if (     (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
-                  && value > (int32_t)setting->max)
-               value = (int32_t)setting->max;
+                  && value > (int32_t)setting->aux.range.max)
+               value = (int32_t)setting->aux.range.max;
             setting_int_set(setting, value);
          }
          break;
@@ -8302,12 +8302,12 @@ static int generic_action_ok_dropdown_setting(const char *path, const char *labe
             if (setting->actions->repr)
             {
                float min = (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
-                  ? setting->min : 0.00f;
+                  ? setting->aux.range.min : 0.00f;
                float val = min + ((float)idx * setting->data.number.step);
 
                if (     (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
-                     && (val > setting->max))
-                  val    = setting->max;
+                     && (val > setting->aux.range.max))
+                  val    = setting->aux.range.max;
                *setting->value.target.fraction = val;
             }
             else

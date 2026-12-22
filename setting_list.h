@@ -162,15 +162,15 @@ struct rarch_setting_group_info
 struct rarch_setting
 {
 
-   float               min;
-   float               max;
-   /* Disjoint by type: float entries store their printf rounding
-    * string; option rows their '|'-separated choices, path and
-    * browser-action rows their extension filter. */
+   /* Numeric bounds and string choices / path filters are disjoint. */
    union
    {
-      const char        *rounding_fraction;   /* ST_FLOAT */
-      const char        *values;
+      struct
+      {
+         float min;
+         float max;
+      } range;
+      const char *values;
    } aux;
    const char           *name;
    const char           *short_description;
@@ -222,6 +222,7 @@ struct rarch_setting
    uint16_t             flags;
    union
    {
+      uint16_t          format;    /* ST_FLOAT */
       uint16_t          bind_type; /* ST_BIND */
       int16_t           offset_by; /* Numeric dropdowns */
    } detail;
@@ -233,6 +234,17 @@ struct rarch_setting
    unsigned type                   : 4;
    unsigned free_flags             : 7;
 };
+
+/* Index zero represents an unspecified format. */
+extern const char *setting_float_formats[128];
+
+static INLINE const char *setting_float_format(const rarch_setting_t *setting)
+{
+   if (setting->type != ST_FLOAT)
+      return NULL;
+   return setting->detail.format == UINT16_MAX
+         ? "%f" : setting_float_formats[setting->detail.format];
+}
 
 /* An ST_UINT or ST_INT row's value. Most rows own the word their
  * target addresses; a row flagged SD_FREE_FLAG_PACKED_HI or _LO owns

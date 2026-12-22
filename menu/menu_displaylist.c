@@ -11865,16 +11865,16 @@ static VIDEO_NOINLINE void menu_displaylist_monitor_index_range(void)
    if (!setting)
       return;
    if (range_max < 0.0f)
-      range_max             = setting->max;
+      range_max             = setting->aux.range.max;
    cap                      = (int)range_max;
    if (cap > (int)ARRAY_SIZE(outputs))
       cap                   = (int)ARRAY_SIZE(outputs);
    n                        = video_display_server_list_outputs(outputs, cap);
    cur                      = setting_uint_get(setting);
    if (n <= 0)
-      setting->max          = range_max;
+      setting->aux.range.max          = range_max;
    else
-      setting->max          = (float)(cur > (unsigned)n ? cur : (unsigned)n);
+      setting->aux.range.max          = (float)(cur > (unsigned)n ? cur : (unsigned)n);
 }
 
 /* The name a controller row shows, in @s, with the tag that tells it
@@ -14375,11 +14375,11 @@ unsigned menu_displaylist_build_list(
             {
                rarch_setting_t *setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_DELETE_MATCH);
                if (setting)
-                  setting->max          = cheat_manager_state.num_matches - 1;
+                  setting->aux.range.max          = cheat_manager_state.num_matches - 1;
                if ((setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_COPY_MATCH)))
-                  setting->max          = cheat_manager_state.num_matches - 1;
+                  setting->aux.range.max          = cheat_manager_state.num_matches - 1;
                if ((setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_BROWSE_MEMORY)))
-                  setting->max          = (cheat_manager_state.total_memory_size > 0)
+                  setting->aux.range.max          = (cheat_manager_state.total_memory_size > 0)
                         ? cheat_manager_state.total_memory_size - 1 : 0;
             }
          }
@@ -14394,17 +14394,17 @@ unsigned menu_displaylist_build_list(
             {
                rarch_setting_t *setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_ADDRESS);
                if (setting)
-                  setting->max = (cheat_manager_state.total_memory_size == 0)
+                  setting->aux.range.max = (cheat_manager_state.total_memory_size == 0)
                         ? 0 : cheat_manager_state.total_memory_size - 1;
 
                setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_ADDRESS_BIT_POSITION);
                if (setting)
-                  setting->max = (cheat_manager_state.working_cheat.memory_search_size < 3)
+                  setting->aux.range.max = (cheat_manager_state.working_cheat.memory_search_size < 3)
                         ? 255 : 0;
 
                setting = menu_setting_find_enum(MENU_ENUM_LABEL_CHEAT_BROWSE_MEMORY);
                if (setting)
-                  setting->max = (cheat_manager_state.total_memory_size > 0)
+                  setting->aux.range.max = (cheat_manager_state.total_memory_size > 0)
                         ? cheat_manager_state.total_memory_size - 1 : 0;
             }
 
@@ -14979,7 +14979,7 @@ unsigned menu_displaylist_build_list(
                      video_driver_get_gpu_api_devices(
                            video_context_driver_get_api());
                   if (gpu_setting && gpu_devices && gpu_devices->size > 0)
-                     gpu_setting->max = (float)(gpu_devices->size - 1);
+                     gpu_setting->aux.range.max = (float)(gpu_devices->size - 1);
                }
                menu_displaylist_monitor_index_range();
             }
@@ -21486,9 +21486,9 @@ static bool menu_displaylist_ctl_internal(
                               const char *val_d_row;
                               int64_t i;
                               int32_t i_min  = (setting->flags & SD_FLAG_ENFORCE_MINRANGE)
-                                    ? (int32_t)setting->min : 0;
+                                    ? (int32_t)setting->aux.range.min : 0;
                               int32_t i_max  = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE)
-                                    ? (int32_t)setting->max : (special || is_uint ? 9999 : 99999);
+                                    ? (int32_t)setting->aux.range.max : (special || is_uint ? 9999 : 99999);
                               int32_t i_step = (int32_t)setting->data.number.step;
 
                               /* Plain decimal callbacks only echo the value.
@@ -21655,7 +21655,7 @@ static bool menu_displaylist_ctl_internal(
                               float i;
                               bool has_repr          = setting->actions->repr != NULL;
                               const char *format = setting->actions->repr == menu_setting_float_repr
-                                    ? setting->aux.rounding_fraction : NULL;
+                                    ? setting_float_format(setting) : NULL;
                               char val_d[16];
                               const char *val_d_row;
                               float orig_value       = *setting->value.target.fraction;
@@ -21664,8 +21664,8 @@ static bool menu_displaylist_ctl_internal(
                                     : MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM;
                               float step             = setting->data.number.step;
                               float half_step        = step * 0.5f;
-                              float min              = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->min : 0.00f;
-                              float max              = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->max : 9999.00f;
+                              float min              = (setting->flags & SD_FLAG_ENFORCE_MINRANGE) ? setting->aux.range.min : 0.00f;
+                              float max              = (setting->flags & SD_FLAG_ENFORCE_MAXRANGE) ? setting->aux.range.max : 9999.00f;
 
                               val_d_row = menu_displaylist_lend_int(
                                     val_d + sizeof(val_d), setting->enum_idx);
