@@ -335,10 +335,10 @@ enum play_feature_delivery_install_task_status
 
 typedef struct play_feature_delivery_install_handle
 {
-   char *core_filename;
-   char *local_core_path;
+   const char *core_filename;
+   const char *local_core_path;
    char *backup_core_path;
-   char *display_name;
+   const char *display_name;
    enum play_feature_delivery_install_task_status status;
    bool success;
    bool core_already_installed;
@@ -356,8 +356,8 @@ enum play_feature_delivery_switch_cores_task_status
 
 typedef struct play_feature_delivery_switch_cores_handle
 {
-   char *path_dir_libretro;
-   char *path_libretro_info;
+   const char *path_dir_libretro;
+   const char *path_libretro_info;
    char *err_msg;
    core_updater_list_t* core_list;
    /* Completion of the install task this task is waiting on, shared
@@ -3477,23 +3477,37 @@ error:
 /* Play feature delivery core install */
 /**************************************/
 
-static void free_play_feature_delivery_install_handle(
-      play_feature_delivery_install_handle_t *pfd_install_handle)
+/* Snapshot each input behind the task state and return its owned view.
+ * A held install can start after the updater list has been released. */
+static retro_task_t *pfd_task_new(size_t state_size, const char **paths,
+      unsigned count)
 {
-   if (pfd_install_handle->core_filename)
-      free(pfd_install_handle->core_filename);
+   size_t lengths[3];
+   size_t size = state_size;
+   retro_task_t *task;
+   char *tail;
+   unsigned i;
 
-   if (pfd_install_handle->local_core_path)
-      free(pfd_install_handle->local_core_path);
-
-   if (pfd_install_handle->backup_core_path)
-      free(pfd_install_handle->backup_core_path);
-
-   if (pfd_install_handle->display_name)
-      free(pfd_install_handle->display_name);
-
-   free(pfd_install_handle);
-   pfd_install_handle = NULL;
+   if (count > ARRAY_SIZE(lengths))
+      return NULL;
+   for (i = 0; i < count; i++)
+   {
+      lengths[i] = strlen(paths[i]) + 1;
+      if (lengths[i] > SIZE_MAX - size)
+         return NULL;
+      size += lengths[i];
+   }
+   if (!(task = task_init_with_state(size)))
+      return NULL;
+   memset(task->state, 0, state_size);
+   tail = (char*)task->state + state_size;
+   for (i = 0; i < count; i++)
+   {
+      memcpy(tail, paths[i], lengths[i]);
+      paths[i] = tail;
+      tail += lengths[i];
+   }
+   return task;
 }
 
 static void task_play_feature_delivery_core_install_handler(
@@ -3708,21 +3722,13 @@ static void task_play_feature_delivery_core_install_handler(
 task_finished:
    if (task)
    {
-      /* Clear the state pointer before the handle is freed.  The
-       * worker runs handlers with running_lock released and the task
-       * still linked into tasks_running, so a task that has finished
-       * here stays visible to retro_task_threaded_find() until the
-       * worker retires it.  The finders in this file dereference
-       * task->state, so leaving it pointing at freed memory is a
-       * use-after-free - task_core_updater_download_finder() strcmps
-       * through it, which is a hard crash the moment
-       * task_update_installed_cores_handler() pushes the next core. */
+      /* Finished tasks can still be visible to queue finders. */
       task->state = NULL;
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    }
 
    if (pfd_install_handle)
-      free_play_feature_delivery_install_handle(pfd_install_handle);
+      free(pfd_install_handle->backup_core_path);
 }
 
 /* An install that has finished is no longer downloading, even while
@@ -3788,30 +3794,29 @@ static void *task_push_play_feature_delivery_core_install_internal(
       bool mute,
       core_updater_sub_task_done_t *install_done)
 {
+   const char *paths[3];
    bool hold = false;
    size_t _len;
    task_finder_data_t find_data;
    char task_title[128];
    const core_updater_list_entry_t *list_entry                = NULL;
    retro_task_t *task                                         = NULL;
-   play_feature_delivery_install_handle_t *pfd_install_handle = (play_feature_delivery_install_handle_t*)
-         calloc(1, sizeof(play_feature_delivery_install_handle_t));
+   play_feature_delivery_install_handle_t *pfd_install_handle;
 
    /* Sanity check */
    if (   !core_list
        ||  (!filename || !*filename)
-       || !pfd_install_handle
        || !play_feature_delivery_enabled())
-      goto error;
+      return NULL;
 
    /* Get core updater list entry */
    if (!core_updater_list_get_filename(
          core_list, filename, &list_entry))
-      goto error;
+      return NULL;
 
    if (   (!list_entry->local_core_path || !*list_entry->local_core_path)
        || (!list_entry->display_name || !*list_entry->display_name))
-      goto error;
+      return NULL;
 
    /* Only one core may be downloaded at a time: a pick from the menu
     * waits behind it, once, and anything else is refused */
@@ -3822,30 +3827,28 @@ static void *task_push_play_feature_delivery_core_install_internal(
    {
       unsigned i;
       if (install_done || pfd_installs_held_count >= PFD_INSTALLS_HELD_MAX)
-         goto error;
+         return NULL;
       for (i = 0; i < pfd_installs_held_count; i++)
       {
          play_feature_delivery_install_handle_t *h =
             (play_feature_delivery_install_handle_t*)
             pfd_installs_held[i]->state;
          if (string_is_equal(h->core_filename, list_entry->remote_filename))
-            goto error;
+            return NULL;
       }
       hold = true;
    }
 
-   /* Configure handle */
-   pfd_install_handle->core_filename          = strdup(list_entry->remote_filename);
-   pfd_install_handle->local_core_path        = strdup(list_entry->local_core_path);
-   pfd_install_handle->backup_core_path       = NULL;
-   pfd_install_handle->display_name           = strdup(list_entry->display_name);
-   pfd_install_handle->success                = false;
-   pfd_install_handle->core_already_installed = false;
-   pfd_install_handle->status                 = PLAY_FEATURE_DELIVERY_INSTALL_BEGIN;
-
-   /* Create task */
-   if (!(task = task_init()))
-      goto error;
+   paths[0] = list_entry->remote_filename;
+   paths[1] = list_entry->local_core_path;
+   paths[2] = list_entry->display_name;
+   if (!(task = pfd_task_new(sizeof(*pfd_install_handle), paths, ARRAY_SIZE(paths))))
+      return NULL;
+   pfd_install_handle = (play_feature_delivery_install_handle_t*)task->state;
+   pfd_install_handle->core_filename   = paths[0];
+   pfd_install_handle->local_core_path = paths[1];
+   pfd_install_handle->display_name    = paths[2];
+   pfd_install_handle->status          = PLAY_FEATURE_DELIVERY_INSTALL_BEGIN;
 
    /* Configure task */
    _len = strlcpy(task_title, msg_hash_to_str(MSG_UPDATING_CORE),
@@ -3855,7 +3858,6 @@ static void *task_push_play_feature_delivery_core_install_internal(
          sizeof(task_title) - _len);
 
    task->handler          = task_play_feature_delivery_core_install_handler;
-   task->state            = pfd_install_handle;
    task->title            = strdup(task_title);
    task->progress         = 0;
    task->progress_cb      = task_window_progress_cb;
@@ -3877,21 +3879,6 @@ static void *task_push_play_feature_delivery_core_install_internal(
       pfd_install_start(task);
 
    return task;
-
-error:
-
-   /* Clean up task */
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-
-   /* Clean up handle */
-   if (pfd_install_handle)
-      free_play_feature_delivery_install_handle(pfd_install_handle);
-
-   return NULL;
 }
 
 void *task_push_play_feature_delivery_core_install(
@@ -3910,15 +3897,9 @@ void *task_push_play_feature_delivery_core_install(
 /* Play feature delivery switch installed cores */
 /************************************************/
 
-static void free_play_feature_delivery_switch_cores_handle(
+static void pfd_switch_handle_deinit(
       play_feature_delivery_switch_cores_handle_t *pfd_switch_cores_handle)
 {
-   if (pfd_switch_cores_handle->path_dir_libretro)
-      free(pfd_switch_cores_handle->path_dir_libretro);
-
-   if (pfd_switch_cores_handle->path_libretro_info)
-      free(pfd_switch_cores_handle->path_libretro_info);
-
    if (pfd_switch_cores_handle->err_msg)
       free(pfd_switch_cores_handle->err_msg);
 
@@ -3929,9 +3910,6 @@ static void free_play_feature_delivery_switch_cores_handle(
          pfd_switch_cores_handle->install_done);
 
    core_updater_list_free(pfd_switch_cores_handle->core_list);
-
-   free(pfd_switch_cores_handle);
-   pfd_switch_cores_handle = NULL;
 }
 
 static void task_play_feature_delivery_switch_cores_handler(
@@ -4192,21 +4170,13 @@ static void task_play_feature_delivery_switch_cores_handler(
 task_finished:
    if (task)
    {
-      /* Clear the state pointer before the handle is freed.  The
-       * worker runs handlers with running_lock released and the task
-       * still linked into tasks_running, so a task that has finished
-       * here stays visible to retro_task_threaded_find() until the
-       * worker retires it.  The finders in this file dereference
-       * task->state, so leaving it pointing at freed memory is a
-       * use-after-free - task_core_updater_download_finder() strcmps
-       * through it, which is a hard crash the moment
-       * task_update_installed_cores_handler() pushes the next core. */
+      /* Finished tasks can still be visible to queue finders. */
       task->state = NULL;
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
    }
 
    if (pfd_switch_cores_handle)
-      free_play_feature_delivery_switch_cores_handle(pfd_switch_cores_handle);
+      pfd_switch_handle_deinit(pfd_switch_cores_handle);
 }
 
 static bool task_play_feature_delivery_switch_cores_finder(
@@ -4221,46 +4191,36 @@ void task_push_play_feature_delivery_switch_installed_cores(
       const char *path_libretro_info)
 {
    task_finder_data_t find_data;
-   retro_task_t *task                                                   = NULL;
-   play_feature_delivery_switch_cores_handle_t *pfd_switch_cores_handle =
-         (play_feature_delivery_switch_cores_handle_t*)
-               calloc(1, sizeof(play_feature_delivery_switch_cores_handle_t));
+   retro_task_t *task;
+   play_feature_delivery_switch_cores_handle_t *pfd_switch_cores_handle;
+   const char *paths[2];
 
-   /* Sanity check */
    if (    (!path_dir_libretro || !*path_dir_libretro)
        ||  (!path_libretro_info || !*path_libretro_info)
-       || !pfd_switch_cores_handle
        || !play_feature_delivery_enabled())
-      goto error;
+      return;
 
-   /* Only one instance of this task my run at a time */
    find_data.func     = task_play_feature_delivery_switch_cores_finder;
    find_data.userdata = NULL;
-
    if (task_queue_find(&find_data))
-      goto error;
+      return;
 
-   /* Configure handle */
-   pfd_switch_cores_handle->path_dir_libretro  = strdup(path_dir_libretro);
-   pfd_switch_cores_handle->path_libretro_info = strdup(path_libretro_info);
-   pfd_switch_cores_handle->err_msg            = NULL;
-   pfd_switch_cores_handle->core_list          = core_updater_list_init();
-   pfd_switch_cores_handle->install_done       = NULL;
-   pfd_switch_cores_handle->list_size          = 0;
-   pfd_switch_cores_handle->list_index         = 0;
-   pfd_switch_cores_handle->installed_index    = 0;
+   paths[0] = path_dir_libretro;
+   paths[1] = path_libretro_info;
+   if (!(task = pfd_task_new(sizeof(*pfd_switch_cores_handle), paths, ARRAY_SIZE(paths))))
+      return;
+   pfd_switch_cores_handle = (play_feature_delivery_switch_cores_handle_t*)task->state;
+   pfd_switch_cores_handle->path_dir_libretro  = paths[0];
+   pfd_switch_cores_handle->path_libretro_info = paths[1];
    pfd_switch_cores_handle->status             = PLAY_FEATURE_DELIVERY_SWITCH_CORES_BEGIN;
-
-   if (!pfd_switch_cores_handle->core_list)
-      goto error;
-
-   /* Create task */
-   if (!(task = task_init()))
-      goto error;
+   if (!(pfd_switch_cores_handle->core_list = core_updater_list_init()))
+   {
+      free(task);
+      return;
+   }
 
    /* Configure task */
    task->handler          = task_play_feature_delivery_switch_cores_handler;
-   task->state            = pfd_switch_cores_handle;
    task->title            = strdup(msg_hash_to_str(MSG_SCANNING_CORES));
    task->progress         = 0;
    task->progress_cb      = task_window_progress_cb;
@@ -4272,19 +4232,5 @@ void task_push_play_feature_delivery_switch_installed_cores(
 
    /* Push task */
    task_queue_push(task);
-
-   return;
-
-error:
-   /* Clean up task */
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-
-   /* Clean up handle */
-   if (pfd_switch_cores_handle)
-      free_play_feature_delivery_switch_cores_handle(pfd_switch_cores_handle);
 }
 #endif
