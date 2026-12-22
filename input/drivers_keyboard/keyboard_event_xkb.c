@@ -21,7 +21,8 @@
 
 #include <sys/mman.h>
 
-#include <lists/string_list.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "../input_driver.h"
 #include "../input_keymaps.h"
@@ -82,28 +83,34 @@ int init_xkb(int fd, size_t len)
       }
       else
       {
+         char fields[sizeof(((settings_t*)0)->arrays.input_keyboard_layout)];
          struct xkb_rule_names rule        = {0};
          const char *input_keyboard_layout =
             input_config_get_keyboard_layout();
 
          rule.rules = "evdev";
 
+         input_keyboard_layout += strspn(input_keyboard_layout, ":");
          if (*input_keyboard_layout)
          {
-            struct string_list list        = {0};
-            string_list_initialize(&list);
-
-            if (string_split_noalloc(&list, input_keyboard_layout, ":"))
+            rule.layout = input_keyboard_layout;
+            if (strchr(input_keyboard_layout, ':'))
             {
-               if (list.size >= 1)
+               char *variant, *end;
+               /* The setting fits fields, including its terminator. Keep
+                * the split names alive through xkb_keymap_new_from_names. */
+               memcpy(fields, input_keyboard_layout, strlen(input_keyboard_layout) + 1);
+               variant = strchr(fields, ':');
+               *variant++ = '\0';
+               variant += strspn(variant, ":");
+               rule.layout = fields;
+               if (*variant)
                {
-                  rule.layout     = list.elems[0].data;
-                  if (list.size >= 2)
-                     rule.variant = list.elems[1].data;
+                  if ((end = strchr(variant, ':')))
+                     *end = '\0';
+                  rule.variant = variant;
                }
             }
-
-            string_list_deinitialize(&list);
          }
 
          xkb_map = xkb_keymap_new_from_names(xkb_ctx,
