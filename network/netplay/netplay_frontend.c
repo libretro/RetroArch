@@ -11419,44 +11419,48 @@ bool netplay_compatible_version(const char *version)
 bool netplay_decode_hostname(const char *hostname,
       char *address, unsigned *port, char *session, size_t len)
 {
-   struct string_list hostname_data;
-   if (!hostname || !*hostname)
+   unsigned field;
+   const char *cursor = hostname;
+   if (!cursor || !*cursor)
       return false;
-   if (!string_list_initialize(&hostname_data))
-      return false;
-   if (!string_split_noalloc(&hostname_data, hostname, "|"))
-   {
-      string_list_deinitialize(&hostname_data);
-      return false;
-   }
 
-   if (hostname_data.size >= 1
-       && (hostname_data.elems[0].data && *hostname_data.elems[0].data))
+   /* Empty fields are skipped, and fields after the session are ignored. */
+   for (field = 0; field < 3; field++)
    {
-      if (address)
-         strlcpy(address, hostname_data.elems[0].data, len);
-   }
-   if (hostname_data.size >= 2
-       && (hostname_data.elems[1].data && *hostname_data.elems[1].data))
-   {
-      if (port)
+      const char *start;
+      size_t size;
+      while (*cursor == '|')
+         cursor++;
+      if (!*cursor)
+         break;
+      start = cursor;
+      while (*cursor && *cursor != '|')
+         cursor++;
+      size = cursor - start;
+      if (*cursor)
+         cursor++;
+
+      if (field == 1)
       {
-         unsigned long int tmp_port = (unsigned long int)
-            strtoul(hostname_data.elems[1].data, NULL, 10);
-
-         if (tmp_port && tmp_port <= 65535)
-            *port = (unsigned)tmp_port;
+         if (port)
+         {
+            unsigned long value = strtoul(start, NULL, 10);
+            if (value && value <= 65535)
+               *port = (unsigned)value;
+         }
+      }
+      else
+      {
+         char *out = field ? session : address;
+         if (out && len)
+         {
+            if (size >= len)
+               size = len - 1;
+            memmove(out, start, size);
+            out[size] = '\0';
+         }
       }
    }
-   if (hostname_data.size >= 3
-       && (hostname_data.elems[2].data && *hostname_data.elems[2].data))
-   {
-      if (session)
-         strlcpy(session, hostname_data.elems[2].data, len);
-   }
-
-   string_list_deinitialize(&hostname_data);
-
    return true;
 }
 

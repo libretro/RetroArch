@@ -16,7 +16,6 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <array/rbuf.h>
-#include <lists/string_list.h>
 #include <string/stdstring.h>
 #include <retro_miscellaneous.h>
 #include <time.h>
@@ -415,7 +414,6 @@ static bool connmanctl_connect_ssid(
    bool success                        = false;
    connman_t *connman                  = (connman_t*)data;
    settings_t *settings                = config_get_ptr();
-   static struct string_list* list     = NULL;
 #ifdef HAVE_GFX_WIDGETS
    bool widgets_active                 =
       connman->connmanctl_widgets_supported;
