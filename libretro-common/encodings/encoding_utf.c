@@ -80,6 +80,67 @@ static const uint8_t utf8_lut[256] = {
    7,7
 };
 
+/* Decode a non-ASCII lead and return the number of bytes consumed. */
+static INLINE unsigned utf8_decode_multibyte(const char *in, size_t in_size,
+      uint32_t *value)
+{
+   uint32_t c;
+   unsigned length;
+   uint8_t first = (uint8_t)*in++;
+
+   /* Dispatch on the lead byte with direct comparisons instead of
+    * the LUT: the table indexing puts a dependent load on the
+    * critical path of every multibyte character, and the compare
+    * chain resolves 2- and 3-byte leads (the common cases) first. */
+   if (first < 0xE0)
+   {
+      if (first < 0xC0)          /* Continuation byte: desync. */
+         return 0;
+      if (in_size < 2)           /* Not enough data. */
+         return 0;
+      c        = ((uint32_t)(first & 0x1F) << 6)
+               | ((uint8_t)*in++ & 0x3F);
+      length = 2;
+   }
+   else if (first < 0xF0)
+   {
+      if (in_size < 3)
+         return 0;
+      c        = (uint32_t)(first & 0x0F) << 6;
+      c        = (c | ((uint8_t)*in++ & 0x3F)) << 6;
+      c        =  c | ((uint8_t)*in++ & 0x3F);
+      length = 3;
+   }
+   else if (first < 0xF8)
+   {
+      if (in_size < 4)
+         return 0;
+      c        = (uint32_t)(first & 0x07) << 6;
+      c        = (c | ((uint8_t)*in++ & 0x3F)) << 6;
+      c        = (c | ((uint8_t)*in++ & 0x3F)) << 6;
+      c        =  c | ((uint8_t)*in++ & 0x3F);
+      length = 4;
+   }
+   else
+   {
+      /* 5/6-byte forms and 0xFE/0xFF: invalid UTF-8. Decode the
+       * 5/6-byte shapes as before (garbage in, garbage out), stop
+       * on 0xFE/0xFF. */
+      unsigned i;
+      unsigned ones = utf8_lut[first];
+      if (ones > 6)
+         return 0;
+      if (ones > in_size)
+         return 0;
+      c = first & ((1 << (7 - ones)) - 1);
+      for (i = 0; i < ones - 1; i++)
+         c = (c << 6) | ((uint8_t)*in++ & 0x3F);
+      length = ones;
+   }
+   *value = c;
+   return length;
+}
+
 /**
  * utf8_conv_utf32:
  *
@@ -96,8 +157,7 @@ size_t utf8_conv_utf32(uint32_t *out, size_t out_chars,
    while (in_size && out_chars)
    {
       uint32_t c;
-      uint8_t first;
-      unsigned ones;
+      unsigned length;
 
       /* Fast path: batch ASCII characters.
        *
@@ -145,58 +205,11 @@ size_t utf8_conv_utf32(uint32_t *out, size_t out_chars,
             break;
       }
 
-      first = (uint8_t)*in++;
-
-      /* Dispatch on the lead byte with direct comparisons instead of
-       * the LUT: the table indexing puts a dependent load on the
-       * critical path of every multibyte character, and the compare
-       * chain resolves 2- and 3-byte leads (the common cases) first. */
-      if (first < 0xE0)
-      {
-         if (first < 0xC0)          /* Continuation byte: desync. */
-            break;
-         if (in_size < 2)           /* Not enough data. */
-            break;
-         c        = ((uint32_t)(first & 0x1F) << 6)
-                  | ((uint8_t)*in++ & 0x3F);
-         in_size -= 2;
-      }
-      else if (first < 0xF0)
-      {
-         if (in_size < 3)
-            break;
-         c        = (uint32_t)(first & 0x0F) << 6;
-         c        = (c | ((uint8_t)*in++ & 0x3F)) << 6;
-         c        =  c | ((uint8_t)*in++ & 0x3F);
-         in_size -= 3;
-      }
-      else if (first < 0xF8)
-      {
-         if (in_size < 4)
-            break;
-         c        = (uint32_t)(first & 0x07) << 6;
-         c        = (c | ((uint8_t)*in++ & 0x3F)) << 6;
-         c        = (c | ((uint8_t)*in++ & 0x3F)) << 6;
-         c        =  c | ((uint8_t)*in++ & 0x3F);
-         in_size -= 4;
-      }
-      else
-      {
-         /* 5/6-byte forms and 0xFE/0xFF: invalid UTF-8. Decode the
-          * 5/6-byte shapes as before (garbage in, garbage out), stop
-          * on 0xFE/0xFF. */
-         unsigned i;
-         ones = utf8_lut[first];
-         if (ones > 6)
-            break;
-         if (ones > in_size)
-            break;
-         c = first & ((1 << (7 - ones)) - 1);
-         for (i = 0; i < ones - 1; i++)
-            c = (c << 6) | ((uint8_t)*in++ & 0x3F);
-         in_size -= ones;
-      }
-
+      length = utf8_decode_multibyte(in, in_size, &c);
+      if (!length)
+         break;
+      in += length;
+      in_size -= length;
       *out++   = c;
       out_chars--;
       ret++;
@@ -1006,59 +1019,41 @@ wchar_t *utf8_to_utf16_string_alloc(const char *str)
     * (only reachable from invalid input) become U+FFFD on the
     * 16-bit path. */
    {
-      uint32_t scratch[128];
-      uint32_t *u32 = scratch;
-      size_t n8 = strlen(str);
+      size_t remaining = strlen(str);
+      size_t written = 0;
 
-      /* At most one decoded scalar per input byte. */
-      if (n8 > sizeof(scratch) / sizeof(scratch[0]))
+      /* A surrogate pair consumes at least four input bytes. One wide
+       * unit per input byte therefore also bounds the 16-bit result. */
+      if (remaining >= (size_t)-1 / sizeof(*buf))
+         return NULL;
+      if (!(buf = (wchar_t*)malloc((remaining + 1) * sizeof(*buf))))
+         return NULL;
+      while (remaining)
       {
-         if (n8 > (size_t)-1 / sizeof(*u32))
-            return NULL;
-         if (!(u32 = (uint32_t*)malloc(n8 * sizeof(*u32))))
-            return NULL;
-      }
-
-      {
-         size_t n32 = utf8_conv_utf32(u32, n8, str, n8);
-         size_t i;
-
-         if (sizeof(wchar_t) == 2)
+         uint32_t cp = (uint8_t)*str;
+         unsigned length = 1;
+         if (cp >= 0x80)
          {
-            /* Worst case two units per scalar, plus terminator */
-            if ((buf = (wchar_t*)malloc((2 * n32 + 1) * sizeof(wchar_t))))
-            {
-               size_t o = 0;
-               for (i = 0; i < n32; i++)
-               {
-                  uint32_t cp = u32[i];
-                  if (cp < 0x10000)
-                     buf[o++] = (wchar_t)cp;
-                  else if (cp <= 0x10FFFF)
-                  {
-                     cp      -= 0x10000;
-                     buf[o++] = (wchar_t)(0xD800 | (cp >> 10));
-                     buf[o++] = (wchar_t)(0xDC00 | (cp & 0x3FF));
-                  }
-                  else
-                     buf[o++] = (wchar_t)0xFFFD;
-               }
-               buf[o] = 0;
-            }
+            length = utf8_decode_multibyte(str, remaining, &cp);
+            if (!length)
+               break;
          }
-         else
+         if (sizeof(wchar_t) == 2 && cp > 0xFFFF)
          {
-            if ((buf = (wchar_t*)malloc((n32 + 1) * sizeof(wchar_t))))
+            if (cp <= 0x10FFFF)
             {
-               for (i = 0; i < n32; i++)
-                  buf[i] = (wchar_t)u32[i];
-               buf[n32] = 0;
+               cp -= 0x10000;
+               buf[written++] = (wchar_t)(0xD800 | (cp >> 10));
+               cp = 0xDC00 | (cp & 0x3FF);
             }
+            else
+               cp = 0xFFFD;
          }
+         buf[written++] = (wchar_t)cp;
+         str += length;
+         remaining -= length;
       }
-
-      if (u32 != scratch)
-         free(u32);
+      buf[written] = 0;
    }
 #endif
 
