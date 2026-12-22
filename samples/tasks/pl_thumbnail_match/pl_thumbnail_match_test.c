@@ -3886,7 +3886,8 @@ static void lane_cache_lend(void)
             "plain and escaped strings survive cache release");
    }
    filestream_delete(m->cache_path);
-   pl_thumb_match_free(m);
+   pl_thumb_match_deinit(m);
+   free(m);
 }
 
 #ifdef HAVE_LIBRETRODB

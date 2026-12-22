@@ -542,20 +542,36 @@ static bool pl_thumb_http_pending(retro_task_t *task,
    return false;
 }
 
-static void free_pl_thumb_handle(pl_thumb_handle_t *pl_thumb)
+/* Both names must survive asynchronous playlist and HTTP work. */
+static retro_task_t *pl_thumb_task_new(const char *dir, const char *system)
 {
-   if (pl_thumb->system)
-   {
-      free(pl_thumb->system);
-      pl_thumb->system = NULL;
-   }
+   size_t dir_size = strlen(dir) + 1;
+   size_t sys_size = system ? strlen(system) + 1 : 0;
+   retro_task_t *task;
+   pl_thumb_handle_t *handle;
+   char *names;
 
-   if (pl_thumb->dir_thumbnails)
+   if (dir_size > (size_t)-1 - sizeof(*handle)
+         || sys_size > (size_t)-1 - sizeof(*handle) - dir_size)
+      return NULL;
+   if (!(task = task_init_with_state(sizeof(*handle) + dir_size + sys_size)))
+      return NULL;
+   handle = (pl_thumb_handle_t*)task->state;
+   memset(handle, 0, sizeof(*handle));
+   names = (char*)(handle + 1);
+   handle->dir_thumbnails = names;
+   memcpy(names, dir, dir_size);
+   if (system)
    {
-      free(pl_thumb->dir_thumbnails);
-      pl_thumb->dir_thumbnails = NULL;
+      handle->system = names + dir_size;
+      memcpy(names + dir_size, system, sys_size);
    }
+   return task;
+}
 
+static void task_pl_thumb_free(retro_task_t *task)
+{
+   pl_thumb_handle_t *pl_thumb = (pl_thumb_handle_t*)task->state;
    if (pl_thumb->playlist)
    {
       playlist_free(pl_thumb->playlist);
@@ -574,16 +590,6 @@ static void free_pl_thumb_handle(pl_thumb_handle_t *pl_thumb)
       pl_thumb->thumbnail_path_data = NULL;
    }
 
-   free(pl_thumb);
-   pl_thumb = NULL;
-}
-
-/* Not in the handler: a finder reads the handle until the task retires */
-static void task_pl_thumb_free(retro_task_t *task)
-{
-   pl_thumb_handle_t *pl_thumb = NULL;
-   if (task && (pl_thumb = (pl_thumb_handle_t*)task->state))
-      free_pl_thumb_handle(pl_thumb);
 }
 
 /*******************************/
@@ -846,16 +852,14 @@ bool task_push_pl_thumbnail_download(
    if (task_queue_find(&find_data))
       return false;
 
-   if (!(task = task_init()) ||
-         !(pl_thumb = (pl_thumb_handle_t*)calloc(1, sizeof(*pl_thumb))))
+   if (!(task = pl_thumb_task_new(dir_thumbnails, system)))
       goto error;
+   pl_thumb = (pl_thumb_handle_t*)task->state;
 
    /* Configure handle */
    if (!playlist_config_copy(playlist_config, &pl_thumb->playlist_config))
       goto error;
 
-   pl_thumb->system              = strdup(system);
-   pl_thumb->dir_thumbnails      = strdup(dir_thumbnails);
    pl_thumb->playlist            = NULL;
    pl_thumb->thumbnail_path_data = NULL;
    pl_thumb->http_task           = NULL;
@@ -868,7 +872,6 @@ bool task_push_pl_thumbnail_download(
 
    /* Configure task */
    task->handler                 = task_pl_thumbnail_download_handler;
-   task->state                   = pl_thumb;
    task->cleanup                 = task_pl_thumb_free;
    task->title                   = strdup(system);
    task->progress                = 0;
@@ -880,17 +883,7 @@ bool task_push_pl_thumbnail_download(
    return true;
 
 error:
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-
-   if (pl_thumb)
-   {
-      free(pl_thumb);
-      pl_thumb = NULL;
-   }
+   free(task);
 
    return false;
 }
@@ -1110,9 +1103,9 @@ bool task_push_pl_entry_thumbnail_download(
    if (task_queue_find(&find_data))
       return false;
 
-   if (!(task = task_init()) ||
-         !(pl_thumb = (pl_thumb_handle_t*)calloc(1, sizeof(*pl_thumb))))
+   if (!(task = pl_thumb_task_new(dir_thumbnails, NULL)))
       goto error;
+   pl_thumb = (pl_thumb_handle_t*)task->state;
 
    /* Capture the same fixed-size config path as the playlist task.
     * The entry task may outlive the caller's playlist. */
@@ -1178,8 +1171,6 @@ bool task_push_pl_entry_thumbnail_download(
    }
 
    /* Configure handle */
-   pl_thumb->system              = NULL;
-   pl_thumb->dir_thumbnails      = strdup(dir_thumbnails);
    pl_thumb->playlist            = NULL;
    pl_thumb->http_task           = NULL;
    pl_thumb->ident               = task->ident;
@@ -1193,7 +1184,6 @@ bool task_push_pl_entry_thumbnail_download(
 
    /* Configure task */
    task->handler                 = task_pl_entry_thumbnail_download_handler;
-   task->state                   = pl_thumb;
    task->title                   = strdup(system);
    task->progress                = 0;
    task->callback                = cb_task_pl_entry_thumbnail_refresh_menu;
@@ -1210,17 +1200,7 @@ bool task_push_pl_entry_thumbnail_download(
 
 error:
 
-   if (task)
-   {
-      free(task);
-      task = NULL;
-   }
-
-   if (pl_thumb)
-   {
-      free(pl_thumb);
-      pl_thumb = NULL;
-   }
+   free(task);
 
    if (thumbnail_path_data)
    {

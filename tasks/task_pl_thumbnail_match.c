@@ -1737,7 +1737,7 @@ static void pl_thumb_match_step(pl_thumb_match_t *m, nbio_budget_t *b)
    }
 }
 
-static void pl_thumb_match_free(pl_thumb_match_t *m)
+static void pl_thumb_match_deinit(pl_thumb_match_t *m)
 {
    size_t i;
    if (!m)
@@ -1758,7 +1758,6 @@ static void pl_thumb_match_free(pl_thumb_match_t *m)
    free(m->buf);
    gfx_thumbnail_results_free(m->results);
    gfx_thumbnail_results_free(m->notes);
-   free(m);
 }
 
 static void task_pl_thumbnail_match_handler(retro_task_t *task)
@@ -1941,7 +1940,7 @@ static void cb_task_pl_thumbnail_match(retro_task_t *task,
 static void task_pl_thumbnail_match_cleanup(retro_task_t *task)
 {
    if (task)
-      pl_thumb_match_free((pl_thumb_match_t*)task->state);
+      pl_thumb_match_deinit((pl_thumb_match_t*)task->state);
 }
 
 /* Takes @cores, @lend and @save's contents over, also on failure. A
@@ -1952,8 +1951,11 @@ static bool pl_thumb_match_push(const playlist_config_t *config,
       playlist_lend_t *lend, gfx_thumbnail_results_save_t *save)
 {
    size_t _len;
-   retro_task_t *task  = task_init();
-   pl_thumb_match_t *m = (pl_thumb_match_t*)calloc(1, sizeof(*m));
+   retro_task_t *task = task_init_with_state(sizeof(pl_thumb_match_t));
+   pl_thumb_match_t *m = task ? (pl_thumb_match_t*)task->state : NULL;
+
+   if (m)
+      memset(m, 0, sizeof(*m));
 
    if (save)
    {
@@ -1970,7 +1972,7 @@ static bool pl_thumb_match_push(const playlist_config_t *config,
       }
       free(save->playlist_path);
    }
-   if (     !task || !m
+   if (     !m
          || (!save && (!playlist_config_copy(config, &m->playlist_config)
             || !(m->results = gfx_thumbnail_results_new()))))
       goto error;
@@ -1999,7 +2001,6 @@ static bool pl_thumb_match_push(const playlist_config_t *config,
    m->lend        = lend;
 
    task->handler  = task_pl_thumbnail_match_handler;
-   task->state    = m;
    task->callback = cb_task_pl_thumbnail_match;
    task->cleanup  = task_pl_thumbnail_match_cleanup;
    task->flags   |= RETRO_TASK_FLG_MUTE;
@@ -2007,15 +2008,14 @@ static bool pl_thumb_match_push(const playlist_config_t *config,
    return true;
 
 error:
-   free(task);
    pl_thumb_match_cores_free(cores, core_count);
    playlist_lend_free(lend);
    if (m)
    {
       gfx_thumbnail_results_free(m->results);
       gfx_thumbnail_results_free(m->notes);
-      free(m);
    }
+   free(task);
    return false;
 }
 

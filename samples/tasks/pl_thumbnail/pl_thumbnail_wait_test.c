@@ -172,27 +172,16 @@ static void parent_callback(retro_task_t *task, void *task_data,
    retro_atomic_store_release_int(&parent_retired, 1);
 }
 
-static void parent_cleanup(retro_task_t *task)
-{
-   pl_thumb_handle_t *pl_thumb = (pl_thumb_handle_t*)task->state;
-   if (pl_thumb)
-      free_pl_thumb_handle(pl_thumb);
-   task->state = NULL;
-}
-
 static retro_task_t *push_entry(void)
 {
-   retro_task_t      *task     = task_init();
-   pl_thumb_handle_t *pl_thumb = (pl_thumb_handle_t*)calloc(1,
-         sizeof(*pl_thumb));
+   retro_task_t *task = pl_thumb_task_new("/tmp/pl_thumbnail_wait_test", "Lane System");
+   pl_thumb_handle_t *pl_thumb = (pl_thumb_handle_t*)task->state;
    gfx_thumbnail_path_data_t *pd = (gfx_thumbnail_path_data_t*)calloc(1,
          sizeof(*pd));
 
    strlcpy(pd->system,           "Lane System",  sizeof(pd->system));
    strlcpy(pd->content_img_full, "entry.png",    sizeof(pd->content_img_full));
    pl_thumb->thumbnail_path_data = pd;
-   pl_thumb->system              = strdup("Lane System");
-   pl_thumb->dir_thumbnails      = strdup("/tmp/pl_thumbnail_wait_test");
    pl_thumb->type_idx            = 1;
    pl_thumb->name_flags          = PLAYLIST_THUMBNAIL_FLAG_FULL_NAME;
    pl_thumb->status              = PL_THUMB_ITERATE_TYPE;
@@ -201,8 +190,7 @@ static retro_task_t *push_entry(void)
 
    task->handler  = task_pl_entry_thumbnail_download_handler;
    task->callback = parent_callback;
-   task->cleanup  = parent_cleanup;
-   task->state    = pl_thumb;
+   task->cleanup  = task_pl_thumb_free;
    task->flags   |= RETRO_TASK_FLG_MUTE;
 
    retro_atomic_store_release_int(&transfers_pushed, 0);
