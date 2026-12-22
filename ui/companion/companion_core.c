@@ -102,6 +102,12 @@ static void companion_core_download_orphan(companion_core_t *core);
 static companion_core_t *companion_core_scan_owner = NULL;
 #endif
 
+struct companion_playlist_file
+{
+   char *path;
+   char *name;
+};
+
 struct companion_core
 {
    companion_callbacks_t cb;
@@ -120,9 +126,8 @@ struct companion_core
    uint8_t shortcut_rows;
 
    /* Playlist files (*.lpl) in the playlist directory. */
-   struct string_list *playlist_files;
-   /* Display names, parallel to playlist_files. */
-   char **playlist_names;
+   struct companion_playlist_file *playlist_files;
+   size_t playlist_file_count;
 
    /* Selected playlist. */
    playlist_t *playlist;
@@ -232,17 +237,6 @@ struct companion_core
 };
 
 /* --- Helpers --------------------------------------------------------- */
-
-static void companion_core_free_playlist_names(companion_core_t *core)
-{
-   size_t i;
-   if (!core->playlist_names || !core->playlist_files)
-      return;
-   for (i = 0; i < core->playlist_files->size; i++)
-      free(core->playlist_names[i]);
-   free(core->playlist_names);
-   core->playlist_names = NULL;
-}
 
 static void companion_core_clear_playlist(companion_core_t *core)
 {
@@ -469,9 +463,7 @@ void companion_core_free(companion_core_t *core)
       companion_core_scan_owner = NULL;
 #endif
    companion_core_clear_playlist(core);
-   companion_core_free_playlist_names(core);
-   if (core->playlist_files)
-      string_list_free(core->playlist_files);
+   free(core->playlist_files);
    companion_core_browse_worker_stop(core);
    if (core->browse)
       string_list_free(core->browse);
@@ -2223,9 +2215,9 @@ static void companion_core_all_add(companion_core_t *core, playlist_t *pl)
 static bool companion_core_all_next(companion_core_t *core)
 {
    playlist_config_t *cfg = &core->playlist_cfg;
-   while (core->playlist_files && core->all_next < core->playlist_files->size)
+   while (core->playlist_files && core->all_next < core->playlist_file_count)
    {
-      const char *path = core->playlist_files->elems[core->all_next++].data;
+      const char *path = core->playlist_files[core->all_next++].path;
       companion_core_playlist_config_init(cfg, path);
       core->pending_parse = playlist_parse_begin(cfg);
       if (core->pending_parse)
@@ -2375,33 +2367,47 @@ void companion_core_refresh_playlists(companion_core_t *core)
    if (!core)
       return;
 
-   companion_core_free_playlist_names(core);
-   if (core->playlist_files)
-   {
-      string_list_free(core->playlist_files);
-      core->playlist_files = NULL;
-   }
-
+   free(core->playlist_files);
+   core->playlist_files      = NULL;
+   core->playlist_file_count = 0;
    if (!string_is_empty(dir))
-      core->playlist_files = dir_list_new(dir,
-            "lpl", false, true, false, false);
-
-   if (core->playlist_files && core->playlist_files->size > 0)
    {
-      dir_list_sort(core->playlist_files, false);
-      core->playlist_names = (char**)calloc(
-            core->playlist_files->size, sizeof(char*));
-      if (core->playlist_names)
+      size_t count;
+      dir_list_sorted_paths_t *paths = dir_list_sorted_paths_new(
+            dir, "lpl", false, true, &count);
+      if (paths && count && count <= SIZE_MAX / sizeof(*core->playlist_files))
       {
-         for (i = 0; i < core->playlist_files->size; i++)
+         size_t bytes = count * sizeof(*core->playlist_files);
+         for (i = 0; i < count; i++)
          {
-            const char *base = path_basename(
-                  core->playlist_files->elems[i].data);
-            core->playlist_names[i] = strdup(base ? base : "");
-            if (core->playlist_names[i])
-               path_remove_extension(core->playlist_names[i]);
+            const char *path = dir_list_sorted_path_at(paths, i);
+            size_t row_bytes = strlen(path) + strlen(path_basename(path)) + 2;
+            if (row_bytes > SIZE_MAX - bytes)
+               break;
+            bytes += row_bytes;
+         }
+         if (i == count && (core->playlist_files =
+                  (struct companion_playlist_file*)malloc(bytes)))
+         {
+            char *out = (char*)(core->playlist_files + count);
+            for (i = 0; i < count; i++)
+            {
+               const char *path = dir_list_sorted_path_at(paths, i);
+               const char *base = path_basename(path);
+               size_t path_len  = strlen(path) + 1;
+               size_t name_len  = strlen(base) + 1;
+               core->playlist_files[i].path = out;
+               memcpy(out, path, path_len);
+               out += path_len;
+               core->playlist_files[i].name = out;
+               memcpy(out, base, name_len);
+               path_remove_extension(out);
+               out += name_len;
+            }
+            core->playlist_file_count = count;
          }
       }
+      dir_list_sorted_paths_free(paths);
    }
 
    /* The previously selected playlist may have moved or vanished;
@@ -2496,10 +2502,10 @@ static bool companion_core_playlist_map_ex(companion_core_t *core, size_t idx,
    if (core->playlist_files)
    {
       seen = 0;
-      for (i = 0; i < core->playlist_files->size; i++)
+      for (i = 0; i < core->playlist_file_count; i++)
       {
          if (companion_core_playlist_is_hidden(core,
-                  core->playlist_files->elems[i].data) != hidden_only)
+                  core->playlist_files[i].path) != hidden_only)
             continue;
          if (seen == idx)
          {
@@ -2544,7 +2550,7 @@ const char *companion_core_playlist_name(companion_core_t *core, size_t i)
       return NULL;
    if (special)
       return msg_hash_to_str(companion_core_special_label(r));
-   return core->playlist_names ? core->playlist_names[r] : NULL;
+   return core->playlist_files[r].name;
 }
 
 const char *companion_core_playlist_path(companion_core_t *core, size_t i)
@@ -2559,7 +2565,7 @@ const char *companion_core_playlist_path(companion_core_t *core, size_t i)
       return NULL;
    if (special)
       return companion_core_special_path(core, r);
-   return core->playlist_files->elems[r].data;
+   return core->playlist_files[r].path;
 }
 
 /* --- Hidden playlists, new and delete ---------------------------------- */
@@ -2583,7 +2589,7 @@ const char *companion_core_hidden_name(companion_core_t *core, size_t i)
       return NULL;
    if (special)
       return msg_hash_to_str(companion_core_special_label(r));
-   return core->playlist_names ? core->playlist_names[r] : NULL;
+   return core->playlist_files[r].name;
 }
 
 const char *companion_core_hidden_path(companion_core_t *core, size_t i)
@@ -2594,7 +2600,7 @@ const char *companion_core_hidden_path(companion_core_t *core, size_t i)
       return NULL;
    if (special)
       return companion_core_special_path(core, r);
-   return core->playlist_files->elems[r].data;
+   return core->playlist_files[r].path;
 }
 
 bool companion_core_playlist_new(companion_core_t *core, const char *name,
