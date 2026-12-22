@@ -3240,7 +3240,7 @@ void gfx_thumbnail_leave_spread(gfx_thumbnail_t *t)
 
 static void gfx_spread_load_task(retro_task_t *task)
 {
-   struct gfx_spread_job *job = (struct gfx_spread_job*)task->user_data;
+   struct gfx_spread_job *job = (struct gfx_spread_job*)task->state;
    if (!gfx_spread_cancelled(&job->load) &&
          !(task_get_flags(task) & RETRO_TASK_FLG_CANCELLED))
    {
@@ -3265,7 +3265,7 @@ static void gfx_spread_load_task(retro_task_t *task)
 static void gfx_spread_loaded(retro_task_t *task, void *data,
       void *userdata, const char *err)
 {
-   struct gfx_spread_job *job = (struct gfx_spread_job*)userdata;
+   struct gfx_spread_job *job = (struct gfx_spread_job*)task->state;
    if (job->slot)
    {
       bool shown;
@@ -3283,7 +3283,6 @@ static void gfx_spread_loaded(retro_task_t *task, void *data,
    }
    if (!job->spread) image_texture_free(&job->image);
    gfx_spread_close(job->reader);
-   free(job);
 }
 
 /* A path toggles the layout. A scroll passes NULL and lends the current
@@ -3315,11 +3314,13 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
             (pos == row || r->first[(row+1)%2] == r->start + 2*(row+1)))
          return false;
    }
-   if (!(job = (struct gfx_spread_job*)calloc(1,sizeof(*job)))) return false;
-   if ((path && strlcpy(job->path,path,sizeof(job->path)) >= sizeof(job->path))
-         || !(task = task_init()))
+   if (!(task = task_init_with_state(sizeof(*job))))
+      return false;
+   job = (struct gfx_spread_job*)task->state;
+   memset(job, 0, sizeof(*job));
+   if (path && strlcpy(job->path, path, sizeof(job->path)) >= sizeof(job->path))
    {
-      free(job);
+      free(task);
       return false;
    }
    gfx_spread_load_init(&job->load);
@@ -3339,12 +3340,10 @@ bool gfx_spread_request(struct gfx_spread_job **slot,struct gfx_spread_reader **
    *slot = job;
    task->handler = gfx_spread_load_task;
    task->callback = gfx_spread_loaded;
-   task->user_data = job;
    if (task_queue_push(task)) return true;
    *slot = NULL;
    if (job->moving) *current = job->reader;
    free(task);
-   free(job);
    return false;
 }
 

@@ -2087,8 +2087,6 @@ static void scan_reader_cleanup(retro_task_t *task)
    if (!rd->gone)
       scan_reader_leave(rd);
    scan_readers_unref(rd->blk);
-   free(rd);
-   task->state = NULL;
 }
 
 /* One call: a claim and the open, or one quantum of the file in hand.
@@ -2260,18 +2258,16 @@ static void scan_readers_start(retro_task_t *task,
    retro_atomic_int_init(&blk->refs,   (int)n + 1);
    for (r = 0; r < n; r++)
    {
-      retro_task_t  *rt = NULL;
-      scan_reader_t *rd = (scan_reader_t*)calloc(1, sizeof(*rd));
+      retro_task_t *rt = task_init_with_state(sizeof(scan_reader_t));
+      scan_reader_t *rd;
 
-      if (!rd || !(rt = task_init()))
-      {
-         free(rd);
+      if (!rt)
          break;
-      }
+      rd = (scan_reader_t*)rt->state;
+      memset(rd, 0, sizeof(*rd));
       rd->blk              = blk;
       rt->handler          = scan_reader_handler;
       rt->cleanup          = scan_reader_cleanup;
-      rt->state            = rd;
       rt->parallel_workers = n;
       task_set_flags(rt, RETRO_TASK_FLG_PARALLEL
             | RETRO_TASK_FLG_DETACHABLE | RETRO_TASK_FLG_MUTE, true);
@@ -2279,7 +2275,6 @@ static void scan_readers_start(retro_task_t *task,
       /* A refused task is still ours. */
       if (!task_queue_push(rt))
       {
-         free(rd);
          free(rt);
          break;
       }
