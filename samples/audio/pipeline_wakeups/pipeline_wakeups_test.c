@@ -752,7 +752,6 @@ static void pipeline_down(void)
    free(st->synth_buf);
    free(st->output_samples_int16);
    free(st->upmix_buf);
-   free(st->upmix_i16);
    free(dev_ring);
    dev_ring = NULL;
 }

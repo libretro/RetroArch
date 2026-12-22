@@ -2683,8 +2683,7 @@ static void audio_driver_inline_free(audio_driver_state_t *audio_st)
    struct audio_inline_transport *t = audio_st->inline_transport;
    if (!t) return;
    audio_stretch_stream_free(t->stream);
-   memalign_free(t->output);
-   free(t);
+   memalign_free(t);
    audio_st->inline_transport = NULL;
 }
 
@@ -3032,8 +3031,8 @@ static bool audio_driver_deinit_internal(bool audio_enable)
    audio_driver_format_drop(audio_st);
 #endif
 
-   /* All scratch buffers live in the two arenas; the named pointers are
-    * views into them. */
+   /* All scratch buffers live in the two arenas, one block owned through
+    * arena_int16; the named pointers are views into them. */
    if (audio_st->arena_int16)
       memalign_free(audio_st->arena_int16);
    audio_st->arena_int16              = NULL;
@@ -3086,11 +3085,8 @@ static bool audio_driver_deinit_internal(bool audio_enable)
    audio_st->rewind_ptr               = 0;
 #endif
 
-   if (audio_st->arena_float)
-      memalign_free(audio_st->arena_float);
    audio_st->arena_float              = NULL;
    free(audio_st->upmix_buf);
-   free(audio_st->upmix_i16);
    audio_st->upmix_buf                = NULL;
    audio_st->upmix_i16                = NULL;
    audio_st->virtualize               = false;
@@ -5212,7 +5208,9 @@ static void audio_driver_extra_merge_s16(audio_driver_state_t *audio_st,
 /* A non-blocking write the ring cannot take is cut short. The discard
  * path means to lose that; the pitch-preserving stream is continuous, and
  * its first output after a press meets the ring the 1x blocking writes
- * left full. Wait for the room instead: the ring frees it within a period. */
+ * left full. Wait for the room instead: the ring frees it within a period.
+ * Never for the menu, whose clocked feed would owe the wait on its next
+ * frame and stay held to it. */
 static ssize_t audio_driver_dev_write(audio_driver_state_t *audio_st,
       const audio_driver_t *audio, const void *buf, size_t bytes,
       bool wait_room)
@@ -5225,7 +5223,10 @@ static ssize_t audio_driver_dev_write(audio_driver_state_t *audio_st,
          && audio_st->inline_transport
          && !audio_st->inline_transport->bypassed
          && !audio_st->transport_lpf_only
-         && audio->set_nonblock_state)
+         && audio->set_nonblock_state
+         && (retro_atomic_load_acquire_int(&audio_st->runloop_snapshot)
+            & (AUDIO_SNAP_FASTMOTION | AUDIO_SNAP_MENU_ALIVE))
+               == AUDIO_SNAP_FASTMOTION)
    {
       ssize_t rest;
       audio->set_nonblock_state(audio_st->context_audio_data, false);
@@ -8943,21 +8944,24 @@ static bool audio_driver_inline_prepare(audio_driver_state_t *audio_st,
 {
    struct audio_inline_transport *t;
    size_t bytes, capacity = AUDIO_CHUNK_SIZE_NONBLOCKING >> 1;
+   /* The output follows the state in its block, on a cache line. */
+   size_t head = (sizeof(*t) + 63) & ~(size_t)63;
    if (audio_st->inline_transport) return true;
-   t = (struct audio_inline_transport*)calloc(1, sizeof(*t));
+   bytes = capacity * channels * (floating ? sizeof(float) : sizeof(int16_t));
+   t = (struct audio_inline_transport*)memalign_alloc(64,
+         head + (channels > 2 ? bytes * 2 + bytes * 2 / channels : bytes));
    if (!t) return false;
+   memset(t, 0, sizeof(*t));
    t->floating = floating;
    t->channels = channels;
    t->layout = AUDIO_LAYOUT_STEREO;
+   t->output = (uint8_t*)t + head;
    t->stream = audio_stretch_stream_new((unsigned)audio_st->input, t->channels, t->floating, 3);
-   bytes = capacity * t->channels * (t->floating ? sizeof(float) : sizeof(int16_t));
-   t->output = memalign_alloc(64, t->channels > 2 ? bytes * 2 + bytes * 2 / t->channels : bytes);
-   if (!t->stream || !t->output || !audio_stretch_stream_bind(t->stream,
+   if (!t->stream || !audio_stretch_stream_bind(t->stream,
             t->output, AUDIO_CHUNK_SIZE_NONBLOCKING >> 1))
    {
       audio_stretch_stream_free(t->stream);
-      if (t->output) memalign_free(t->output);
-      free(t);
+      memalign_free(t);
       return false;
    }
    if (t->channels > 2)
@@ -9013,21 +9017,13 @@ static bool audio_driver_alloc_upmix(audio_driver_state_t *st, size_t frames,
    bool floating = (AUDIO_FLAGS_GET(st) & AUDIO_FLAG_USE_FLOAT) != 0;
    size_t render_frames = !floating && frames > AUDIO_UPMIX_SCRATCH_FRAMES
          ? AUDIO_UPMIX_SCRATCH_FRAMES : frames;
-   st->upmix_buf = (float*)malloc(render_frames * channels * sizeof(float));
-   st->upmix_i16 = NULL;
-   if (!st->upmix_buf)
-      return false;
-   if (!floating)
-   {
-      st->upmix_i16 = (int16_t*)malloc(frames * channels * sizeof(int16_t));
-      if (!st->upmix_i16)
-      {
-         free(st->upmix_buf);
-         st->upmix_buf = NULL;
-         return false;
-      }
-   }
-   return true;
+   size_t render = render_frames * channels * sizeof(float);
+   /* The PCM storage follows the float render in its block. */
+   st->upmix_buf = (float*)malloc(render
+         + (floating ? 0 : frames * channels * sizeof(int16_t)));
+   st->upmix_i16 = st->upmix_buf && !floating
+         ? (int16_t*)((uint8_t*)st->upmix_buf + render) : NULL;
+   return st->upmix_buf != NULL;
 }
 
 bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
@@ -9084,10 +9080,14 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          outsamples_max, AUDIO_ARENA_ALIGN_FLOAT);
 #endif
    size_t f32_total               = f32_fold + AUDIO_MULTI_FOLD_FRAMES * 2;
+   /* The float regions follow the int16 ones in the same block, on a
+    * cache line past a pad of one. */
+   size_t i16_span                = ((i16_total * sizeof(int16_t) + 63)
+         & ~(size_t)63) + 64;
    int16_t *arena_int16           = (int16_t*)memalign_alloc(64,
-         i16_total * sizeof(int16_t));
-   float *arena_float             = (float*)memalign_alloc(64,
-         f32_total * sizeof(float));
+         i16_span + f32_total * sizeof(float));
+   float *arena_float             = arena_int16
+         ? (float*)((uint8_t*)arena_int16 + i16_span) : NULL;
 
    /* An instance already up goes first, as driver_uninit() would take
     * it: one overwritten here is never freed, and on the threaded
@@ -9181,14 +9181,8 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       }
    }
 
-   if (!arena_int16 || !arena_float)
-   {
-      if (arena_int16)
-         memalign_free(arena_int16);
-      if (arena_float)
-         memalign_free(arena_float);
+   if (!arena_int16)
       goto error;
-   }
 
    memset(arena_float + f32_input, 0, audio_buf_length);
 
@@ -9397,6 +9391,8 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
                settings->uints.audio_output_sample_rate,
                audio_latency,
                &new_rate);
+      /* It opens blocking, whatever the last one was asked for. */
+      AUDIO_FLAGS_CLEAR(&audio_driver_st, AUDIO_FLAG_NONBLOCK);
       RARCH_LOG("[Audio] Started synchronous audio driver.\n");
    }
 
@@ -9452,7 +9448,6 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
          else
          {
             free(audio_driver_st.upmix_buf);
-            free(audio_driver_st.upmix_i16);
             audio_driver_st.upmix_buf = NULL;
             audio_driver_st.upmix_i16 = NULL;
             RARCH_WARN("[Audio] Device opened with layout 0x%03x but the upmix stage could not be set up; writing stereo.\n", layout);
@@ -17917,13 +17912,12 @@ void audio_driver_menu_sample(retro_time_t now)
 #ifdef HAVE_THREADS
    /* The audio consumer supplies menu silence at the device's cadence. */
    if (audio_st->pipe_threaded)
-   {
       audio_st->menu_source_enabled = true;
-      audio_driver_publish_runloop();
-      if (retro_atomic_load_acquire_int(&audio_st->runloop_snapshot) & AUDIO_SNAP_MENU_SOURCE)
-         check_flush = false;
-   }
 #endif
+   /* No core frame publishes behind the menu. */
+   audio_driver_publish_runloop();
+   if (retro_atomic_load_acquire_int(&audio_st->runloop_snapshot) & AUDIO_SNAP_MENU_SOURCE)
+      check_flush = false;
 
    memcpy(&rate_bits, &info->sample_rate, sizeof(rate_bits));
    memcpy(&fps_bits, &info->fps, sizeof(fps_bits));
