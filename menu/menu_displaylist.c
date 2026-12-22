@@ -9401,7 +9401,11 @@ static int menu_displaylist_append_devices(menu_rows_t *list,
    int selected = devices ? audio_device_list_find(devices, current) : -1;
    int count    = 0;
    int size     = devices ? (int)devices->size : 0;
+   size_t rows  = (devices ? devices->size : 0) + (include_default ? 1 : 0);
    int i;
+
+   if (list && rows > list->capacity)
+      menu_rows_reserve(list, rows);
 
    /* Device lists can change on refresh. Keep one snapshot of each
     * name for both fields of the row until the dropdown is cleared. */
@@ -9465,6 +9469,9 @@ static int menu_displaylist_parse_midi_device_list(menu_rows_t *info_list,
 
    if (!ptr)
       return 0;
+
+   if (info_list && ptr->count > info_list->capacity)
+      menu_rows_reserve(info_list, ptr->count);
 
    /* MIDI uses the audio device callback for reinitialisation. */
    current = setting->value.target.string;
