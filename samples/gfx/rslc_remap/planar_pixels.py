@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix="slang-planar-") as directory:
              "-DVULKAN_ANDROID_ONLY", "-DVULKAN_ANDROID_WITH_PIPELINE",
              str(root / "libretro-common/formats/image/image_yuv_blit.c")]
     args += [str(root / "libretro-common/gfx/shaders" / name) for name in (
-        "rslc_front.c", "rslc_ir.c", "rslc_emit.c", "rslc_dxbc.c")]
+        "rslc_front.c", "rslc_ir.c", "rslc_emit.c", "rslc_dxbc.c", "rslc_dxil.c")]
     args += ["-o", str(exe), "-lvulkan-1" if windows else "-lvulkan", "-lm"]
     subprocess.run(args, check=True)
     result = subprocess.run(shlex.split(os.environ.get("RUNNER", "")) + [str(exe)] +
