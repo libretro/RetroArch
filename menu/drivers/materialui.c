@@ -567,7 +567,7 @@ typedef struct
    float nav_bar_icon_active[16];
    float nav_bar_indicator[16];
    float popup_surface[16];
-   float popup_selected[16];
+   float popup_focus[16];
    float popup_ink[16];
    float row_hover_color[16];
    float nav_hover_color[16];
@@ -2386,7 +2386,7 @@ static void materialui_prepare_colors(
    const materialui_theme_t *current_theme = materialui_get_theme(color_theme);
    size_t i;
 
-   unsigned surface = 0, selected = 0;
+   unsigned surface = 0, focus = 0;
    materialui_theme_t palette = *current_theme;
 
    mui->cutie_highlight = config_get_ptr()->uints.menu_materialui_cutie_highlight;
@@ -2442,7 +2442,7 @@ static void materialui_prepare_colors(
       /* Keep the menu close to the list tone across light and dark palettes. */
       unsigned tone = (93 * bg + 4 * fg + 3 * accent + 50) / 100;
       surface |= tone << i;
-      selected |= ((90 * tone + 10 * accent + 50) / 100) << i;
+      focus |= ((90 * tone + 10 * fg + 50) / 100) << i;
       mui->tile_theme.hover |= ((92 * bg + 8 * fg + 50) / 100) << i;
       mui->tile_theme.button_hover |= ((92 * button + 8 * icon + 50) / 100) << i;
    }
@@ -2457,7 +2457,7 @@ static void materialui_prepare_colors(
    }
 
    hex32_to_rgba_normalized(surface, mui->colors.popup_surface, 1.0f);
-   hex32_to_rgba_normalized(selected, mui->colors.popup_selected, 1.0f);
+   hex32_to_rgba_normalized(focus, mui->colors.popup_focus, 1.0f);
    hex32_to_rgba_normalized(current_theme->list_text, mui->colors.popup_ink, 1.0f);
    hex32_to_rgba_normalized(current_theme->list_text, mui->colors.row_hover_color, 0.08f);
    hex32_to_rgba_normalized(current_theme->nav_bar_icon_passive, mui->colors.nav_hover_color, 0.08f);
@@ -13399,14 +13399,15 @@ static void materialui_popup_draw(materialui_handle_t *mui, gfx_display_t *disp,
       bool checked = popup->slider_choice ? idx + 1 == popup->slider_choice : cbs && cbs->checked;
       int top = popup->y + i * popup->row_height;
       int mid = top + popup->row_height / 2;
-      if (checked)
+      if (idx == focus)
+      {
          materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad, top,
                popup->width - 2 * pad, popup->row_height, pad,
-               mui->colors.popup_selected);
-      if (idx == focus)
+               mui->colors.popup_focus);
          materialui_draw_indicator(mui, disp, userdata, dims, popup->x + pad,
                top + pad, MAX(2U, pad / 2), popup->row_height - 2 * pad,
                pad / 4, mui->colors.popup_ink);
+      }
       if (checked)
          materialui_draw_icon(userdata, disp, dims, icon,
                GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]),
