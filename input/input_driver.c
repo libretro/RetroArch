@@ -18,6 +18,7 @@
  *  with RetroArch. If not, see <http://www.gnu.org/licenses/>.
  **/
 
+#include <array/rbuf.h>
 #include <memory/mem_stats.h>
 #include "libretro.h"
 #include <queues/message_queue.h>
@@ -14589,7 +14590,7 @@ void input_overlay_check_mouse_cursor(void)
 }
 
 static void input_overlay_loaded_move_images(input_overlay_t *ol,
-      struct string_list *image_list)
+      struct overlay_loaded_image *image_list)
 {
    size_t i;
 #ifdef HAVE_RPNG
@@ -14601,16 +14602,16 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
    if (!ol->images)
    {
       for (i = 0; i < ol->num_images; i++)
-         image_texture_free((struct texture_image*)image_list->elems[i].attr.p);
+         image_texture_free(image_list[i].image);
       ol->num_images = 0;
       RARCH_ERR("[Overlay] Couldn't allocate images array.\n");
    }
 
    for (i = 0; i < ol->num_images; i++)
    {
-      ol->images[i] = (struct texture_image*)image_list->elems[i].attr.p;
+      ol->images[i] = image_list[i].image;
 #ifdef HAVE_RPNG
-      if (image_list->elems[i].userdata)
+      if (image_list[i].anim.data)
          animated = true;
 #endif
    }
@@ -14639,8 +14640,8 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
          for (i = 0; i < ol->num_images; i++)
          {
             overlay_anim_src_t *src =
-               (overlay_anim_src_t*)image_list->elems[i].userdata;
-            if (!src)
+               &image_list[i].anim;
+            if (!src->data)
                continue;
             ol->anim_data[i]   = src->data;
             src->data          = NULL;
@@ -14721,11 +14722,9 @@ static void input_overlay_loaded_move_images(input_overlay_t *ol,
    }
 
    /* Allocation failed before the file bytes could transfer. */
-   for (i = 0; i < image_list->size; i++)
+   for (i = 0; i < RBUF_LEN(image_list); i++)
    {
-      overlay_anim_src_t *src = (overlay_anim_src_t*)image_list->elems[i].userdata;
-      if (src)
-         free(src->data);
+      free(image_list[i].anim.data);
    }
 #endif
 }
@@ -14739,15 +14738,12 @@ static void input_overlay_discard_load(overlay_task_data_t *data)
    size_t i;
    if (data->image_list)
    {
-      for (i = 0; i < data->image_list->size; i++)
+      for (i = 0; i < RBUF_LEN(data->image_list); i++)
       {
-         struct string_list_elem *elem = &data->image_list->elems[i];
-         overlay_anim_src_t *src = (overlay_anim_src_t*)elem->userdata;
-         image_texture_free((struct texture_image*)elem->attr.p);
-         if (src)
-            free(src->data);
+         image_texture_free(data->image_list[i].image);
+         free(data->image_list[i].anim.data);
       }
-      string_list_free(data->image_list);
+      RBUF_FREE(data->image_list);
    }
    for (i = 0; i < data->size; i++)
       input_overlay_free_overlay(&data->overlays[i]);
@@ -14784,7 +14780,7 @@ static void input_overlay_loaded(retro_task_t *task,
    ol->active      = data->active;
    ol->path        = data->overlay_path;
    ol->editable_conf = data->editable_conf;
-   ol->num_images  = data->image_list->size;
+   ol->num_images  = RBUF_LEN(data->image_list);
    ol->next_index  = (unsigned)((ol->index + 1) % ol->size);
    ol->flags      |= INPUT_OVERLAY_ALIVE;
    if (data->flags & OVERLAY_LOADER_IS_OSK)
@@ -14816,7 +14812,7 @@ static void input_overlay_loaded(retro_task_t *task,
 
    if (ol->num_images > 0)
       input_overlay_loaded_move_images(ol, data->image_list);
-   string_list_free(data->image_list);
+   RBUF_FREE(data->image_list);
 
    free(data);
 

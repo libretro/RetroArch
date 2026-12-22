@@ -19,7 +19,7 @@
 #include <string.h>
 
 #include <formats/rpng.h>
-#include <lists/string_list.h>
+#include <array/rbuf.h>
 #include <streams/file_stream.h>
 
 #include "input/input_overlay.h"
@@ -80,15 +80,14 @@ static void pack_free(input_overlay_t *ol)
    free(ol);
 }
 
-static void add_animation(struct string_list *images, const char *path)
+static void add_animation(struct overlay_loaded_image **images, const char *path)
 {
-   union string_list_elem_attr attr;
+   struct overlay_loaded_image row;
    struct texture_image *img  = (struct texture_image*)calloc(1, sizeof(*img));
-   overlay_anim_src_t *src    = (overlay_anim_src_t*)calloc(1, sizeof(*src));
    int64_t len                = 0;
    void *buf                  = NULL;
 
-   if (!images || !img || !src
+   if (!img
          || !filestream_read_file(path, &buf, &len))
    {
       printf("[FAIL] %s: fixture\n", path);
@@ -99,33 +98,32 @@ static void add_animation(struct string_list *images, const char *path)
    img->height        = H;
    img->supports_rgba = true;
    img->pixels        = (uint32_t*)calloc(W * H, sizeof(uint32_t));
-   src->data          = buf;
-   src->len           = (size_t)len;
-   attr.p = img;
-   if (!string_list_append(images, path, attr))
-      exit(1);
-   images->elems[images->size - 1].userdata = src;
+   row.image     = img;
+   row.anim.data = buf;
+   row.anim.len  = (size_t)len;
+   RBUF_PUSH(*images, row);
 }
 
 static input_overlay_t *load(const char *path, const char *extra)
 {
-   union string_list_elem_attr attr;
-   struct string_list *images = string_list_new();
+   struct overlay_loaded_image still = {0};
+   struct overlay_loaded_image *images = NULL;
    input_overlay_t *ol = (input_overlay_t*)calloc(1, sizeof(*ol));
    if (!ol)
       exit(1);
-   add_animation(images, path);
+   add_animation(&images, path);
 
    /* Include a still so a one-element stride cannot pass unnoticed. */
-   attr.p = calloc(1, sizeof(struct texture_image));
-   if (!attr.p || !string_list_append(images, "still.png", attr))
+   still.image = (struct texture_image*)calloc(1, sizeof(*still.image));
+   if (!still.image)
       exit(1);
+   RBUF_PUSH(images, still);
    if (extra)
-      add_animation(images, extra);
-   ol->num_images = images->size;
+      add_animation(&images, extra);
+   ol->num_images = RBUF_LEN(images);
    frame_copies   = 0;
    input_overlay_loaded_move_images(ol, images);
-   string_list_free(images);
+   RBUF_FREE(images);
    CHECK(ol->anim_data && !ol->anim_data[1] && !ol->anim_stream[1]
          && !ol->anim_player[1] && !ol->anim_2frame_pix[1]
          && !ol->anim_resend[1] && !ol->anim_2frame[1]

@@ -531,16 +531,28 @@ typedef struct overlay_desc overlay_desc_t;
 
 typedef struct input_overlay input_overlay_t;
 
+/* The file bytes of one animated overlay image, handed from the
+ * loader to the pack, which frees them with the image. */
+typedef struct
+{
+   void  *data;
+   size_t len;
+} overlay_anim_src_t;
+
+struct overlay_loaded_image
+{
+   struct texture_image *image;
+   overlay_anim_src_t anim;
+};
+
 typedef struct
 {
    char *overlay_path;
    struct config_file *editable_conf;
    struct overlay *overlays;
    struct overlay *active;
-   /* Each unique path has its page texture in attr.p and, for APNGs,
-    * an overlay_anim_src_t in userdata. The list frees the wrapper;
-    * the consumer takes or releases the file bytes. */
-   struct string_list *image_list;
+   /* One row per unique image. Animation bytes transfer with the texture. */
+   struct overlay_loaded_image *image_list;
    size_t size;
    uint16_t overlay_types;
    uint8_t flags;
@@ -585,14 +597,6 @@ void input_overlay_auto_rotate_(
       unsigned output_dims,
       bool input_overlay_enable,
       input_overlay_t *ol);
-
-/* The file bytes of one animated overlay image, handed from the
- * loader to the pack, which frees them with the image. */
-typedef struct
-{
-   void  *data;
-   size_t len;
-} overlay_anim_src_t;
 
 /* Advance the pack's animated images to the frame due at @now, one
  * per poll on the main thread; a pack with none is untouched. The
