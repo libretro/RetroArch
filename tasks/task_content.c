@@ -187,13 +187,13 @@ enum content_information_flags
 
 struct content_information_ctx
 {
-   char *name_ips;
-   char *name_bps;
-   char *name_ups;
-   char *name_xdelta;
+   const char *name_ips;
+   const char *name_bps;
+   const char *name_ups;
+   const char *name_xdelta;
 
-   char *valid_extensions;
-   char *directory_cache;
+   const char *valid_extensions;
+   const char *directory_cache;
 
    struct
    {
@@ -666,9 +666,7 @@ static const char *content_prepare_cache_directory(const settings_t *settings)
 /**
  * content_information_ctx_init:
  *
- * Initialises a content_information_ctx_t, reading
- * current settings and runloop state. Caller must
- * call content_information_ctx_free() when done.
+ * Borrows settings and runloop strings for the synchronous content_init() call.
  *
  * @param content_ctx          : context to initialise.
  * @param settings             : current settings (may be NULL).
@@ -711,26 +709,23 @@ static void content_information_ctx_init(
    {
       rarch_system_info_t *sys_info     = &runloop_st->system;
       struct retro_system_info *sysinfo = &sys_info->info;
-      const char *dir;
 
       if (*runloop_st->name.ips)
-         content_ctx->name_ips      = strdup(runloop_st->name.ips);
+         content_ctx->name_ips      = runloop_st->name.ips;
       if (*runloop_st->name.bps)
-         content_ctx->name_bps      = strdup(runloop_st->name.bps);
+         content_ctx->name_bps      = runloop_st->name.bps;
       if (*runloop_st->name.ups)
-         content_ctx->name_ups      = strdup(runloop_st->name.ups);
+         content_ctx->name_ups      = runloop_st->name.ups;
       if (*runloop_st->name.xdelta)
-         content_ctx->name_xdelta   = strdup(runloop_st->name.xdelta);
+         content_ctx->name_xdelta   = runloop_st->name.xdelta;
 
       if (settings && settings->bools.set_supports_no_game_enable)
          content_ctx->flags |= CONTENT_INFO_FLAG_SET_SUPPORTS_NO_GAME_ENABLE;
 
-      dir = content_prepare_cache_directory(settings);
-      if (dir)
-         content_ctx->directory_cache = strdup(dir);
+      content_ctx->directory_cache = content_prepare_cache_directory(settings);
 
       if (sysinfo->valid_extensions && *sysinfo->valid_extensions)
-         content_ctx->valid_extensions = strdup(sysinfo->valid_extensions);
+         content_ctx->valid_extensions = sysinfo->valid_extensions;
 
       if (sysinfo->block_extract)
          content_ctx->flags |= CONTENT_INFO_FLAG_BLOCK_EXTRACT;
@@ -740,28 +735,6 @@ static void content_information_ctx_init(
       content_ctx->subsystem.data = sys_info->subsystem.data;
       content_ctx->subsystem.size = sys_info->subsystem.size;
    }
-}
-
-/**
- * content_information_ctx_free:
- *
- * Frees all heap-allocated members of a content_information_ctx_t.
- **/
-static void content_information_ctx_free(
-      content_information_ctx_t *content_ctx)
-{
-   if (content_ctx->name_ips)
-      free(content_ctx->name_ips);
-   if (content_ctx->name_bps)
-      free(content_ctx->name_bps);
-   if (content_ctx->name_ups)
-      free(content_ctx->name_ups);
-   if (content_ctx->name_xdelta)
-      free(content_ctx->name_xdelta);
-   if (content_ctx->directory_cache)
-      free(content_ctx->directory_cache);
-   if (content_ctx->valid_extensions)
-      free(content_ctx->valid_extensions);
 }
 
 /***************************************************/
@@ -6280,8 +6253,6 @@ bool content_init(void)
       if (content.elems != local)
          free(content.elems);
    }
-
-   content_information_ctx_free(&content_ctx);
 
    if (error_enum != MSG_UNKNOWN)
    {
