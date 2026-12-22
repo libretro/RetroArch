@@ -148,9 +148,10 @@ static bool pulse_wait_ms(pa_t *pa, unsigned ms)
    ev = pa_context_rttime_new(pa->context,
          pa_rtclock_now() + (pa_usec_t)ms * PA_USEC_PER_MSEC,
          pulse_timeout_cb, pa);
+   if (!ev)
+      return false;
    pa_threaded_mainloop_wait(pa->mainloop);
-   if (ev)
-      pa_threaded_mainloop_get_api(pa->mainloop)->time_free(ev);
+   pa_threaded_mainloop_get_api(pa->mainloop)->time_free(ev);
    return !pa->timed_out;
 }
 
@@ -662,8 +663,8 @@ static bool pulse_start(void *data, bool is_shutdown)
    if (!pa->is_paused)
       return true;
 
-   pa->success = true; /* In case of spurious wakeup. Not critical. */
    pa_threaded_mainloop_lock(pa->mainloop);
+   pa->success = false;
    /* The operation object is ours to release once the callback has
     * reported; it was never being released, one per start or stop. */
    if ((op = pa_stream_cork(pa->stream, false, pulse_stream_success_cb, pa)))
@@ -681,7 +682,8 @@ static bool pulse_start(void *data, bool is_shutdown)
    }
    ret = pa->success;
    pa_threaded_mainloop_unlock(pa->mainloop);
-   pa->is_paused = false;
+   if (ret)
+      pa->is_paused = false;
    return ret;
 }
 
@@ -816,8 +818,8 @@ static bool pulse_stop(void *data)
    if (pa->is_paused)
       return true;
 
-   pa->success = true; /* In case of spurious wakeup. Not critical. */
    pa_threaded_mainloop_lock(pa->mainloop);
+   pa->success = false;
    /* The operation object is ours to release once the callback has
     * reported; it was never being released, one per start or stop. */
    if ((op = pa_stream_cork(pa->stream, true, pulse_stream_success_cb, pa)))
@@ -833,7 +835,8 @@ static bool pulse_stop(void *data)
    }
    ret = pa->success;
    pa_threaded_mainloop_unlock(pa->mainloop);
-   pa->is_paused = true;
+   if (ret)
+      pa->is_paused = true;
    return ret;
 }
 
