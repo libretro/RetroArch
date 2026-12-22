@@ -12374,13 +12374,11 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
    xmb_draw_settings_backdrop(xmb, video_info, userdata, p_disp);
 
+   /* Parent rows, list icons and tabs share the same blend state. */
+   gfx_display_blend_begin(dispctx, userdata);
    if (!xmb->assets_missing && current_menu_icon == XMB_CURRENT_MENU_ICON_NORMAL
          && (video_info->menu.flags & VIDEO_MENU_FLAG_XMB_ENTRY_ICONS))
-   {
-      gfx_display_blend_begin(dispctx, userdata);
       xmb_draw_settings_parent(xmb, video_info, p_disp, userdata, NULL, true);
-      gfx_display_blend_end(dispctx, userdata);
-   }
 
    selection = menu_st->selection_ptr;
 
@@ -12390,8 +12388,6 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
       float sine               = 0.0f; /* sine(rad) = sine(0) = 0.0f */
       gfx_display_rotate_z(p_disp, &mymat, cosine, sine, userdata);
    }
-
-   gfx_display_blend_begin(dispctx, userdata);
 
    /* List icons */
    if (xmb->context_active)
@@ -12475,10 +12471,6 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                &thumbnail_shadow);
       }
    }
-
-   gfx_display_blend_end(dispctx, userdata);
-
-   gfx_display_blend_begin(dispctx, userdata);
 
    /* Current menu icon + arrow */
    gfx_display_set_alpha(xmb_item_color, xmb->alpha * xmb->alpha_list);
@@ -12568,10 +12560,6 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                &mymat);
       }
    }
-
-   gfx_display_blend_end(dispctx, userdata);
-
-   gfx_display_blend_begin(dispctx, userdata);
 
    /* Horizontal tab icons */
    if (!xmb->assets_missing && xmb->show_horizontal_list)
