@@ -104,14 +104,22 @@ int pw_properties_set(struct pw_properties *p, const char *k, const char *v) { (
 int pw_properties_setf(struct pw_properties *p, const char *k, const char *f, ...) { (void)p; (void)k; (void)f; return 0; }
 void pw_stream_add_listener(struct pw_stream *s, struct spa_hook *l, const struct pw_stream_events *e, void *d) { (void)s; (void)l; (void)e; (void)d; }
 int pw_stream_connect(struct pw_stream *s, enum spa_direction d, uint32_t t, enum pw_stream_flags f, const struct spa_pod **p, uint32_t n) { (void)s; (void)d; (void)t; (void)f; (void)p; (void)n; return -1; }
-struct pw_buffer *pw_stream_dequeue_buffer(struct pw_stream *s) { (void)s; return NULL; }
+static struct pw_buffer *available_buffer;
+static unsigned buffers_queued;
+struct pw_buffer *pw_stream_dequeue_buffer(struct pw_stream *s)
+{
+   struct pw_buffer *b = available_buffer;
+   (void)s;
+   available_buffer = NULL;
+   return b;
+}
 /* libpipewire's own destroy dereferences the stream: a NULL here is a
  * crash on a real system, so it is counted as one. */
 static unsigned null_destroys = 0;
 void pw_stream_destroy(struct pw_stream *s) { if (!s) null_destroys++; }
 int pw_stream_get_time_n(struct pw_stream *s, struct pw_time *t, size_t z) { (void)s; (void)t; (void)z; return -1; }
 struct pw_stream *pw_stream_new(struct pw_core *c, const char *n, struct pw_properties *p) { (void)c; (void)n; (void)p; return NULL; }
-int pw_stream_queue_buffer(struct pw_stream *s, struct pw_buffer *b) { (void)s; (void)b; return 0; }
+int pw_stream_queue_buffer(struct pw_stream *s, struct pw_buffer *b) { (void)s; available_buffer = b; buffers_queued++; return 0; }
 const char *pw_stream_state_as_string(enum pw_stream_state st) { (void)st; return ""; }
 void pw_init(int *argc, char **argv[]) { (void)argc; (void)argv; }
 void pw_deinit(void) { }
@@ -276,6 +284,27 @@ int main(void)
          "a playback cycle with no buffer is counted",
          retro_atomic_load_acquire_size(&g_audio->xruns), 1);
    CHECK(log_lines == 0, "the playback callback logs nothing", log_lines, 0);
+
+   /* A buffer without mapped samples must remain available next cycle. */
+   {
+      struct spa_chunk chunk = {0};
+      struct spa_data plane = {0};
+      struct spa_buffer spa = {0};
+      struct pw_buffer buffer = {0};
+      plane.chunk = &chunk;
+      spa.n_datas = 1;
+      spa.datas = &plane;
+      buffer.buffer = &spa;
+      available_buffer = &buffer;
+      chunk.size = 128;
+      pwire_capture_process_cb(g_audio);
+      CHECK(available_buffer == &buffer && buffers_queued == 1,
+            "capture recycles an unmapped buffer", buffers_queued, 1);
+      pwire_playback_process_cb(g_audio);
+      CHECK(available_buffer == &buffer && buffers_queued == 2 && !chunk.size,
+            "playback recycles an unmapped buffer empty", buffers_queued, 2);
+      available_buffer = NULL;
+   }
 
    /* The lend pair: the ring's span to its wrap, published as a write
     * would put it, with no loop lock; refused while not streaming, and

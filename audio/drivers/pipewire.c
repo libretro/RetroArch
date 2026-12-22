@@ -203,6 +203,7 @@ static void pwire_capture_process_cb(void *data)
    buf = b->buffer;
    if ((p = buf->datas[0].data) == NULL)
    {
+      pw_stream_queue_buffer(mic->stream, b);
       pw_thread_loop_signal(mic->pw->thread_loop, false);
       return;
    }
@@ -687,6 +688,10 @@ static void pwire_playback_process_cb(void *data)
    buf = b->buffer;
    if ((p = buf->datas[0].data) == NULL)
    {
+      /* Queue an empty output chunk; the previous contents are stale. */
+      if (buf->datas[0].chunk)
+         buf->datas[0].chunk->size = 0;
+      pw_stream_queue_buffer(audio->stream, b);
       pw_thread_loop_signal(audio->pw->thread_loop, false);
       return;
    }
