@@ -25,7 +25,6 @@
 #include <string.h>
 
 #include <compat/strl.h>
-#include <lists/string_list.h>
 #include <array/rbuf.h>
 #include <array/rhmap.h>
 
@@ -193,12 +192,57 @@ static nested_list_item_t *nested_list_add_item_to_list(nested_list_t *list,
    /* Add new item to buffer */
    list->items[num_items] = new_item;
 
-   /* Update map
-    * > Note: the map must key off the item's own copy of the id,
-    *   not the caller's @id, which is a transient token owned by
-    *   the string_list built in nested_list_add_item() */
+   /* The map borrows the key from the item. */
    RHMAP_SET_STR(list->item_map, new_item->id, new_item);
    return new_item;
+}
+
+/* The map needs NUL-terminated keys. Borrow an unsplit key, or split
+ * a single writable copy while walking the tree. */
+static nested_list_item_t *nested_list_walk(nested_list_t *list,
+      const char *address, const char *delim, bool add, const void *value)
+{
+   nested_list_item_t *parent = NULL;
+   char *copy, *cursor;
+   size_t width;
+   if (!list || !address || !*address)
+      return NULL;
+   if (!delim || !*delim || !strstr(address, delim))
+      return add ? nested_list_add_item_to_list(list, NULL, address, value)
+                 : RHMAP_GET_STR(list->item_map, address);
+   if (!(copy = strdup(address)))
+      return NULL;
+   width = strlen(delim);
+   cursor = copy;
+   while (*cursor)
+   {
+      nested_list_item_t *item;
+      char *id = cursor;
+      char *end = strstr(cursor, delim);
+      if (end)
+      {
+         *end = '\0';
+         cursor = end + width;
+         while (!strncmp(cursor, delim, width))
+            cursor += width;
+      }
+      else
+         cursor += strlen(cursor);
+      if (!*id)
+         continue;
+      item = RHMAP_GET_STR(list->item_map, id);
+      if (add && !*cursor && item)
+         item = NULL; /* Duplicate leaf. */
+      else if (add && !item)
+         item = nested_list_add_item_to_list(list, parent, id,
+               *cursor ? NULL : value);
+      parent = item;
+      if (!item)
+         break;
+      list = item->children;
+   }
+   free(copy);
+   return parent;
 }
 
 /**
@@ -234,61 +278,7 @@ static nested_list_item_t *nested_list_add_item_to_list(nested_list_t *list,
 bool nested_list_add_item(nested_list_t *list,
       const char *address, const char *delim, const void *value)
 {
-   struct string_list id_list = {0};
-   const char *top_id         = NULL;
-   bool success               = false;
-   if (!list || !address || !*address)
-      return false;
-   if (!delim || !*delim)
-      top_id = address;
-   else
-   {
-      string_list_initialize(&id_list);
-      if (  !string_split_noalloc(&id_list, address, delim)
-          || (id_list.size < 1))
-         goto end;
-      if (id_list.size == 1)
-         top_id = id_list.elems[0].data;
-   }
-   if (top_id && *top_id)
-   {
-      if (nested_list_add_item_to_list(list, NULL, top_id, value))
-         success = true;
-   }
-   else
-   {
-      size_t i;
-      nested_list_t *current_list     = list;
-      nested_list_item_t *parent_item = NULL;
-      nested_list_item_t *next_item   = NULL;
-      for (i = 0; i < id_list.size; i++)
-      {
-         const char *id = id_list.elems[i].data;
-         if (!id || !*id)
-            goto end;
-         if (i == (id_list.size - 1))
-         {
-            if (nested_list_add_item_to_list(current_list,
-                  parent_item, id, value))
-               success = true;
-            break;
-         }
-         else
-         {
-            next_item = RHMAP_GET_STR(current_list->item_map, id);
-            if (!next_item)
-               next_item = nested_list_add_item_to_list(current_list,
-                     parent_item, id, NULL);
-            if (!next_item)
-               break;
-            parent_item  = next_item;
-            current_list = next_item->children;
-         }
-      }
-   }
-end:
-   string_list_deinitialize(&id_list);
-   return success;
+   return nested_list_walk(list, address, delim, true, value) != NULL;
 }
 
 /***********/
@@ -335,51 +325,7 @@ size_t nested_list_get_size(nested_list_t *list)
 nested_list_item_t *nested_list_get_item(nested_list_t *list,
       const char *address, const char *delim)
 {
-   nested_list_item_t *search_item = NULL;
-   struct string_list id_list      = {0};
-   const char *top_id              = NULL;
-   if (!list || !address || !*address)
-      return NULL;
-   if (!delim || !*delim)
-      top_id = address;
-   else
-   {
-      string_list_initialize(&id_list);
-      if (  !string_split_noalloc(&id_list, address, delim)
-          || (id_list.size < 1))
-         goto end;
-      if (id_list.size == 1)
-         top_id = id_list.elems[0].data;
-   }
-   if (top_id && *top_id)
-      search_item = RHMAP_GET_STR(list->item_map, top_id);
-   else
-   {
-      nested_list_t *current_list   = list;
-      nested_list_item_t *next_item = NULL;
-      size_t i;
-      for (i = 0; i < id_list.size; i++)
-      {
-         const char *id = id_list.elems[i].data;
-         if (!id || !*id)
-            goto end;
-         if (i == (id_list.size - 1))
-         {
-            search_item = RHMAP_GET_STR(current_list->item_map, id);
-            break;
-         }
-         else
-         {
-            next_item = RHMAP_GET_STR(current_list->item_map, id);
-            if (!next_item)
-               break;
-            current_list = next_item->children;
-         }
-      }
-   }
-end:
-   string_list_deinitialize(&id_list);
-   return search_item;
+   return nested_list_walk(list, address, delim, false, NULL);
 }
 
 /**
@@ -513,49 +459,39 @@ bool nested_list_item_get_address(nested_list_item_t *list_item,
     * of the item and all of its 'ancestors' */
    if (list_item->parent_item)
    {
-      size_t i;
-      union string_list_elem_attr attr;
-      struct string_list id_list       = {0};
-      nested_list_item_t *current_item = list_item;
-      string_list_initialize(&id_list);
-      attr.i     = 0;
-      /* Fetch all ids */
-      do
+      nested_list_item_t *item;
+      size_t total = 0, pos, width = strlen(delim);
+      /* Determine positions root-first, then fill them walking upward.
+       * A short buffer receives the same prefix as a forward copy. */
+      for (item = list_item; item; item = item->parent_item)
       {
-         if (!string_list_append(&id_list, current_item->id, attr))
-         {
-            string_list_deinitialize(&id_list);
+         size_t n = strlen(item->id);
+         if (n > (size_t)-1 - total)
             return false;
-         }
-         current_item = current_item->parent_item;
-      } while (current_item);
-      /* Build address string */
-      {
-         size_t _offset = 0;
-         for (i = id_list.size; i > 0; i--)
+         total += n;
+         if (item->parent_item)
          {
-            size_t _len;
-            const char *id = id_list.elems[i - 1].data;
-            _len    = strlcpy(s + _offset, id, len - _offset);
-            _offset += _len;
-            if (_offset >= len)
-            {
-               string_list_deinitialize(&id_list);
+            if (width > (size_t)-1 - total)
                return false;
-            }
-            if (i > 1)
-            {
-               _len     = strlcpy(s + _offset, delim, len - _offset);
-               _offset += _len;
-               if (_offset >= len)
-               {
-                  string_list_deinitialize(&id_list);
-                  return false;
-               }
-            }
+            total += width;
          }
       }
-      string_list_deinitialize(&id_list);
+      pos = total;
+      s[total < len ? total : len - 1] = '\0';
+      for (item = list_item; item; item = item->parent_item)
+      {
+         size_t n = strlen(item->id);
+         pos -= n;
+         if (pos < len - 1)
+            memcpy(s + pos, item->id, n < len - 1 - pos ? n : len - 1 - pos);
+         if (item->parent_item)
+         {
+            pos -= width;
+            if (pos < len - 1)
+               memcpy(s + pos, delim, width < len - 1 - pos ? width : len - 1 - pos);
+         }
+      }
+      return total < len;
    }
    /* If this is an item of the top level
     * list, just copy the item ID directly */

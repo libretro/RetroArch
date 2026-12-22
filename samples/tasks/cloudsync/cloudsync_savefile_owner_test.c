@@ -232,7 +232,7 @@ static void test_manifest_key_lookup(void)
 
 static void test_unlistable_directory_is_not_empty(void)
 {
-   struct string_list *list;
+   struct path_list *list;
    char                empty_dir[] = "/tmp/cs_empty_XXXXXX";
 
    printf("directory listing\n");
@@ -243,12 +243,12 @@ static void test_unlistable_directory_is_not_empty(void)
     * copies. A directory that could not be read is not that statement,
     * so it has to be distinguishable or the sync deletes data over a
     * missing mount point or an unset path. */
-   list = dir_list_new("/tmp/cs_no_such_directory_here", NULL,
+   list = dir_paths_new("/tmp/cs_no_such_directory_here", NULL,
          false, true, true, true);
    check(list == NULL,
          "a root that cannot be opened is reported as failure, not as empty");
    if (list)
-      string_list_free(list);
+      path_list_free(list);
 
    if (!mkdtemp(empty_dir))
    {
@@ -257,12 +257,12 @@ static void test_unlistable_directory_is_not_empty(void)
       return;
    }
 
-   list = dir_list_new(empty_dir, NULL, false, true, true, true);
+   list = dir_paths_new(empty_dir, NULL, false, true, true, true);
    check(list != NULL, "an empty directory lists successfully");
    if (list)
    {
       check(list->size == 0, "an empty directory lists no entries");
-      string_list_free(list);
+      path_list_free(list);
    }
 
    rmdir(empty_dir);

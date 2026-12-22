@@ -2,7 +2,7 @@
  * directory enumeration behind interactive menu list building.
  *
  * Lanes:
- *   parity     - a consumed result equals dir_list_new() + the same
+ *   parity     - a consumed result equals dir_paths_new() + the same
  *                sort, byte for byte, across the flag and sort-mode
  *                combinations the displaylist callers use.
  *   fast path  - a small directory completes DONE on the first
@@ -20,7 +20,7 @@
  *   bench      - the HARD PRECONDITION: wall-clock from first
  *                request to consumed result on the large fixture
  *                stays within BENCH_FACTOR of blocking
- *                dir_list_new() + sort.  A non-blocking walk that is
+ *                dir_paths_new() + sort.  A non-blocking walk that is
  *                slower overall is a regression, not a feature.
  *                Measured with the window held open (see the clock
  *                below): the number is the mechanism's cost, not
@@ -43,7 +43,7 @@
 
 #include <lists/dir_list.h>
 #include <lists/file_list.h>
-#include <lists/string_list.h>
+#include <lists/path_list.h>
 #include <queues/task_queue.h>
 #include <features/features_cpu.h>
 #include <file/file_path.h>
@@ -242,21 +242,21 @@ static void rm_rf(const char *path)
 /* Blocking reference                                                  */
 /* ------------------------------------------------------------------ */
 
-static struct string_list *reference_list(const char *dir,
+static struct path_list *reference_list(const char *dir,
       const char *ext, bool include_dirs, bool include_hidden,
       bool include_compressed, enum menu_dirwalk_sort sort_mode)
 {
-   struct string_list *list = dir_list_new(dir, ext, include_dirs,
+   struct path_list *list = dir_paths_new(dir, ext, include_dirs,
          include_hidden, include_compressed, false);
    if (!list)
       return NULL;
    switch (sort_mode)
    {
       case MENU_DIRWALK_SORT_DIR_FIRST:
-         dir_list_sort(list, true);
+         dir_paths_sort(list, true);
          break;
       case MENU_DIRWALK_SORT_IGNORE_EXT:
-         dir_list_sort_ignore_ext(list, true);
+         dir_paths_sort_ignore_ext(list, true);
          break;
       default:
          break;
@@ -264,7 +264,7 @@ static struct string_list *reference_list(const char *dir,
    return list;
 }
 
-static bool lists_equal(const struct string_list *a,
+static bool lists_equal(const struct path_list *a,
       const struct menu_dirwalk_list *b, const char *lane)
 {
    size_t i;
@@ -276,12 +276,12 @@ static bool lists_equal(const struct string_list *a,
    }
    for (i = 0; i < a->size; i++)
    {
-      if (   strcmp(a->elems[i].data, b->rows[i].name)
-          || a->elems[i].attr.i != b->rows[i].type)
+      if (   strcmp(a->entries[i].name, b->rows[i].name)
+          || a->entries[i].type != b->rows[i].type)
       {
          fprintf(stderr, "%s: entry %u differs: \"%s\"/%d vs \"%s\"/%d\n",
                lane, (unsigned)i,
-               a->elems[i].data, a->elems[i].attr.i,
+               a->entries[i].name, a->entries[i].type,
                b->rows[i].name, b->rows[i].type);
          return false;
       }
@@ -421,7 +421,7 @@ static bool check_parity(const char *dir, const char *lane)
 
    for (ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++)
    {
-      struct string_list *ref = reference_list(dir, cases[ci].ext,
+      struct path_list *ref = reference_list(dir, cases[ci].ext,
             cases[ci].include_dirs, cases[ci].include_hidden,
             cases[ci].include_compressed, cases[ci].sort_mode);
       struct menu_dirwalk_list *got = drive_to_done(dir, cases[ci].ext,
@@ -433,7 +433,7 @@ static bool check_parity(const char *dir, const char *lane)
       if (!ref || !got)
       {
          if (ref)
-            string_list_free(ref);
+            path_list_free(ref);
          if (got)
             menu_dirwalk_list_free(got);
          fprintf(stderr, "%s: case %u did not produce lists\n",
@@ -441,9 +441,9 @@ static bool check_parity(const char *dir, const char *lane)
          return false;
       }
       /* SORT_NONE parity holds because dir_list_iter documents its
-       * completed list as pre-sort-identical to dir_list_new(). */
+       * completed list as pre-sort-identical to dir_paths_new(). */
       equal = lists_equal(ref, got, lane);
-      string_list_free(ref);
+      path_list_free(ref);
       menu_dirwalk_list_free(got);
       if (!equal)
       {
@@ -681,7 +681,7 @@ finish:
 static bool check_core_rows(const char *dir)
 {
    file_list_t list = {0};
-   struct string_list *ref = reference_list(dir, "bin", true, false,
+   struct path_list *ref = reference_list(dir, "bin", true, false,
          false, MENU_DIRWALK_SORT_DIR_FIRST);
    unsigned pass;
    bool ok = false;
@@ -721,8 +721,8 @@ static bool check_core_rows(const char *dir)
       for (i = 0; ok && i < cores.size; i++)
       {
          struct menu_dirwalk_name *row = &cores.rows[i];
-         ok = row->type == ref->elems[i].attr.i
-               && !strcmp(row->name, path_basename_nocompression(ref->elems[i].data))
+         ok = row->type == ref->entries[i].type
+               && !strcmp(row->name, path_basename_nocompression(ref->entries[i].name))
                && file_list_strings_has(list.strings, row->name)
                && file_list_append_owned(&list, row->name, "", 0, 0, i)
                && list.list[i].path == row->name;
@@ -735,7 +735,7 @@ static bool check_core_rows(const char *dir)
    }
    /* Compare full action paths against the original directory walk,
     * including sort order, and check that all three menus reuse storage. */
-   string_list_free(ref);
+   path_list_free(ref);
    ref = reference_list(dir, "bin", false, false, false,
          MENU_DIRWALK_SORT_DIR_FIRST);
    if (!ref)
@@ -766,8 +766,8 @@ static bool check_core_rows(const char *dir)
          char *full = menu_dirwalk_full_path(&files.rows[i]);
          const char *label = pass ? full : name;
          const char *dot = strrchr(name, '.');
-         ok = !strcmp(name, path_basename_nocompression(ref->elems[i].data))
-               && (!pass || (full && !strcmp(full, ref->elems[i].data)
+         ok = !strcmp(name, path_basename_nocompression(ref->entries[i].name))
+               && (!pass || (full && !strcmp(full, ref->entries[i].name)
                      && full + files.prefix_len == name));
          if (!ok)
             break;
@@ -793,7 +793,7 @@ static bool check_core_rows(const char *dir)
    }
 done:
    file_list_deinitialize(&list);
-   string_list_free(ref);
+   path_list_free(ref);
    return ok;
 }
 
@@ -810,7 +810,7 @@ static bool check_core_packages(const char *dir)
 {
    struct menu_dirwalk_names names = {0};
    file_list_t menu = {0};
-   struct string_list *ref = dir_list_new(dir, "bin", true, false, false, false);
+   struct path_list *ref = dir_paths_new(dir, "bin", true, false, false, false);
    char path[512], package[512];
    size_t i;
    bool ok = false;
@@ -822,17 +822,17 @@ static bool check_core_packages(const char *dir)
       goto done;
    snprintf(path, sizeof(path), "%s/d00/archive.zip", dir);
    if (!write_stub_file(path)
-         || !dir_list_append(ref, package, "bin", true, false, true, false))
+         || !dir_paths_append(ref, package, "bin", true, false, true, false))
       goto done;
-   dir_list_sort(ref, true);
+   dir_paths_sort(ref, true);
    menu_dirwalk_read_core_packages(dir, "bin", false, visit_test_packages,
          &menu.strings, &names);
    if (!names.size || names.size != ref->size)
       goto done;
    for (i = 0; i < ref->size; i++)
    {
-      const char *full = ref->elems[i].data;
-      if (names.rows[i].type != ref->elems[i].attr.i
+      const char *full = ref->entries[i].name;
+      if (names.rows[i].type != ref->entries[i].type
             || strcmp(menu_dirwalk_full_path(&names.rows[i]), full)
             || strcmp(names.rows[i].name, path_basename_nocompression(full))
             || !file_list_append_owned(&menu, names.rows[i].name, "", 0, 0, i)
@@ -843,7 +843,7 @@ static bool check_core_packages(const char *dir)
 done:
    free(names.rows);
    file_list_deinitialize(&menu);
-   dir_list_free(ref);
+   path_list_free(ref);
    return ok;
 }
 
@@ -853,7 +853,7 @@ static bool check_playlist_rows(const char *root)
    char dir[512], request[512], path[768];
    struct menu_dirwalk_names tabs = {0}, menu = {0};
    file_list_t horizontal = {0}, regular = {0};
-   struct string_list *ref;
+   struct path_list *ref;
    unsigned fired = refresh_fired;
    size_t i, n = 0;
    bool ok = false;
@@ -882,7 +882,7 @@ static bool check_playlist_rows(const char *root)
       goto done;
    for (i = 0; i < ref->size; i++)
    {
-      const char *full = ref->elems[i].data;
+      const char *full = ref->entries[i].name;
       const char *file = path_basename_nocompression(full);
       const char *ext = path_get_extension(file);
       bool view = !strcmp(ext, "lvw");
@@ -907,7 +907,7 @@ static bool check_playlist_rows(const char *root)
       goto done;
    free(tabs.rows);
    memset(&tabs, 0, sizeof(tabs));
-   dir_list_sort(ref, true);
+   dir_paths_sort(ref, true);
    if (!menu_dirwalk_read_names(dir, false, false, &horizontal.strings, &tabs)
          || tabs.size != ref->size)
       goto done;
@@ -915,8 +915,8 @@ static bool check_playlist_rows(const char *root)
    {
       char *full = menu_dirwalk_full_path(&tabs.rows[i]);
       char *name = tabs.rows[i].name;
-      if (!full || strcmp(full, ref->elems[i].data)
-            || tabs.rows[i].type != ref->elems[i].attr.i
+      if (!full || strcmp(full, ref->entries[i].name)
+            || tabs.rows[i].type != ref->entries[i].type
             || !file_list_append_owned(&horizontal, name, full, 0, 0, 0)
             || horizontal.list[i].path != name || horizontal.list[i].label != full)
          goto done;
@@ -927,7 +927,7 @@ done:
    free(tabs.rows);
    file_list_deinitialize(&regular);
    file_list_deinitialize(&horizontal);
-   string_list_free(ref);
+   path_list_free(ref);
    return ok;
 }
 
@@ -971,14 +971,14 @@ int main(int argc, char *argv[])
    /* One unmeasured blocking warmup walk before any queue exists;
     * the timed blocking walks are paired with the bench rounds. */
    {
-      struct string_list *warm = reference_list(big_dir, NULL, true,
+      struct path_list *warm = reference_list(big_dir, NULL, true,
             false, true, MENU_DIRWALK_SORT_DIR_FIRST);
       if (!warm)
       {
          fprintf(stderr, "blocking reference failed\n");
          goto out;
       }
-      string_list_free(warm);
+      path_list_free(warm);
    }
 
    task_queue_init(false, msgq_push);
@@ -1039,7 +1039,7 @@ int main(int argc, char *argv[])
     * parity - which, with the tiny run/batch constants, drives the
     * run-sorting and merge machinery across many invocations. */
    {
-      struct string_list *ref = reference_list(small_dir, NULL, true,
+      struct path_list *ref = reference_list(small_dir, NULL, true,
             false, true, MENU_DIRWALK_SORT_DIR_FIRST);
       struct menu_dirwalk_list *got = NULL;
       bool deferred           = false;
@@ -1050,13 +1050,13 @@ int main(int argc, char *argv[])
       if (!ref || !got)
       {
          if (ref)
-            string_list_free(ref);
+            path_list_free(ref);
          if (got)
             menu_dirwalk_list_free(got);
          goto out_queue;
       }
       equal = lists_equal(ref, got, "sort-deferral");
-      string_list_free(ref);
+      path_list_free(ref);
       menu_dirwalk_list_free(got);
       if (!equal)
          goto out_queue;
@@ -1110,7 +1110,7 @@ int main(int argc, char *argv[])
       goto out_queue;
    }
    {
-      struct string_list *ref = NULL;
+      struct path_list *ref = NULL;
       struct menu_dirwalk_list *got = NULL;
       bool deferred           = false;
       bool equal;
@@ -1122,13 +1122,13 @@ int main(int argc, char *argv[])
       if (!ref || !got)
       {
          if (ref)
-            string_list_free(ref);
+            path_list_free(ref);
          if (got)
             menu_dirwalk_list_free(got);
          goto out_queue;
       }
       equal = lists_equal(ref, got, "deferred");
-      string_list_free(ref);
+      path_list_free(ref);
       menu_dirwalk_list_free(got);
       if (!equal)
          goto out_queue;
@@ -1243,7 +1243,7 @@ int main(int argc, char *argv[])
     * friendliest one).  Bench rounds run with the window held open:
     * best per-pair ratio of deferred total to blocking walk. */
    {
-      struct string_list *ref = NULL;
+      struct path_list *ref = NULL;
       retro_time_t max_stall  = 0;
       retro_time_t paced      = 0;
       retro_time_t total      = 0;
@@ -1275,7 +1275,7 @@ int main(int argc, char *argv[])
 
          if (frozen)
          {
-            struct string_list *blk;
+            struct path_list *blk;
             t0  = real_clock_usec();
             blk = reference_list(big_dir, NULL, true, false, true,
                   MENU_DIRWALK_SORT_DIR_FIRST);
@@ -1283,10 +1283,10 @@ int main(int argc, char *argv[])
             if (!blk)
             {
                fprintf(stderr, "blocking reference failed\n");
-               string_list_free(ref);
+               path_list_free(ref);
                goto out_queue;
             }
-            string_list_free(blk);
+            path_list_free(blk);
             if (bdt < 1)
                bdt = 1;
          }
@@ -1301,14 +1301,14 @@ int main(int argc, char *argv[])
 
          if (!got)
          {
-            string_list_free(ref);
+            path_list_free(ref);
             goto out_queue;
          }
          equal = lists_equal(ref, got, frozen ? "bench" : "pacing");
          menu_dirwalk_list_free(got);
          if (!equal)
          {
-            string_list_free(ref);
+            path_list_free(ref);
             goto out_queue;
          }
          if (frozen)
@@ -1328,7 +1328,7 @@ int main(int argc, char *argv[])
                paced = dt;
          }
       }
-      string_list_free(ref);
+      path_list_free(ref);
 
       /* Whether this machine's real clock took the fast or the
        * deferred path (any paced round deferring counts), the worst
@@ -1390,7 +1390,7 @@ int main(int argc, char *argv[])
       goto out_queue;
    }
    {
-      struct string_list *ref = reference_list(small_dir, NULL, true,
+      struct path_list *ref = reference_list(small_dir, NULL, true,
             false, true, MENU_DIRWALK_SORT_DIR_FIRST);
       struct menu_dirwalk_list *got = drive_to_done(small_dir, NULL, true,
             false, true, MENU_DIRWALK_SORT_DIR_FIRST, 4, NULL, NULL);
@@ -1398,7 +1398,7 @@ int main(int argc, char *argv[])
       if (ref && got)
          equal = lists_equal(ref, got, "threaded");
       if (ref)
-         string_list_free(ref);
+         path_list_free(ref);
       if (got)
          menu_dirwalk_list_free(got);
       if (!equal)

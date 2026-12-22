@@ -3712,14 +3712,14 @@ static void check_result(const char *what, unsigned added,
 static void delete_playlists(const char *dir)
 {
    size_t              i;
-   struct string_list *l = dir_list_new(dir, "lpl", false, false, false,
+   struct path_list *l = dir_paths_new(dir, "lpl", false, false, false,
          false);
 
    if (!l)
       return;
    for (i = 0; i < l->size; i++)
-      filestream_delete(l->elems[i].data);
-   string_list_free(l);
+      filestream_delete(l->entries[i].name);
+   path_list_free(l);
 }
 
 /* A file whose extension a core runs, but whose cores claim no
@@ -5001,7 +5001,7 @@ static void order_lane(const char *root, const char *pl_dir,
    static const char *const late_names[2] =
       { "Late In One", "Late In Two" };
    char                db[512], dir[512], p[1024], what[64], detail[64];
-   struct string_list *dbs;
+   struct path_list *dbs;
    db_rec_t            recs[2];
    unsigned            i, second, first = 0;
    retro_time_t        took = 0;
@@ -5019,16 +5019,16 @@ static void order_lane(const char *root, const char *pl_dir,
       if (!write_db(p, late_names[i], ORDER_LATE_CRC, ORDER_LATE_SIZE))
       { check(0, "fixture", "could not write database"); return; }
    }
-   if (   !(dbs = dir_list_new(db, "rdb", false, false, false, false))
+   if (   !(dbs = dir_paths_new(db, "rdb", false, false, false, false))
        || dbs->size != 2)
    {
       if (dbs)
-         string_list_free(dbs);
+         path_list_free(dbs);
       check(0, "fixture", "could not list the order databases");
       return;
    }
-   second = strstr(dbs->elems[1].data, db_names[1]) ? 1 : 0;
-   string_list_free(dbs);
+   second = strstr(dbs->entries[1].name, db_names[1]) ? 1 : 0;
+   path_list_free(dbs);
    memset(recs, 0, sizeof(recs));
    recs[0].name   = "First In Second";
    recs[0].serial = NULL;
@@ -10545,7 +10545,7 @@ static void first_match_whole_lane(const char *root, const char *pl_dir,
    char                db[512], dir[512], p[1024], lpl[1024], what[64];
    db_rec_t            recs[2];
    zip_entry_t         e;
-   struct string_list *dbs;
+   struct path_list *dbs;
    unsigned            i, second;
    bool                started;
    const char         *q = threaded ? "(threaded)" : "(regular)";
@@ -10561,15 +10561,15 @@ static void first_match_whole_lane(const char *root, const char *pl_dir,
       if (!write_db(p, "FM Other", 0x0BF200FFu, 64))
          goto fixture;
    }
-   if (   !(dbs = dir_list_new(db, "rdb", false, false, false, false))
+   if (   !(dbs = dir_paths_new(db, "rdb", false, false, false, false))
        || dbs->size != 2)
    {
       if (dbs)
-         string_list_free(dbs);
+         path_list_free(dbs);
       goto fixture;
    }
-   second = strstr(dbs->elems[1].data, db_names[1]) ? 1 : 0;
-   string_list_free(dbs);
+   second = strstr(dbs->entries[1].name, db_names[1]) ? 1 : 0;
+   path_list_free(dbs);
 
    for (i = 0; i < 2; i++)
    {
@@ -12394,13 +12394,13 @@ static bool listed_as(const char *dir, const char *name, char *detail,
 {
    size_t              i;
    bool                found = false;
-   struct string_list *l     = dir_list_new(dir, "lpl", false, false,
+   struct path_list *l     = dir_paths_new(dir, "lpl", false, false,
          false, false);
 
    *detail = '\0';
    for (i = 0; l && i < l->size; i++)
    {
-      const char *base = path_basename(l->elems[i].data);
+      const char *base = path_basename(l->entries[i].name);
 
       if (i)
          strlcat(detail, " ", size);
@@ -12408,7 +12408,7 @@ static bool listed_as(const char *dir, const char *name, char *detail,
       if (string_is_equal(base, name))
          found = true;
    }
-   string_list_free(l);
+   path_list_free(l);
    return found;
 }
 
@@ -12450,7 +12450,7 @@ static void smb_reason_lane(const char *root, bool threaded)
    const char         *q   = threaded ? "(threaded)" : "(regular)";
    char                out[512], err[512], log[512], pl[512], local[512];
    char                line[512], menu[512], what[96], detail[64];
-   struct string_list *l;
+   struct path_list *l;
    size_t              i;
    bool                captured, pushed, off_main = false;
    char               *saved_pl = strdup(
@@ -12567,10 +12567,10 @@ static void smb_reason_lane(const char *root, bool threaded)
          check(captured && file_contains(log, want), what, want);
       }
    }
-   l = dir_list_new(pl, "lpl", false, false, false, false);
+   l = dir_paths_new(pl, "lpl", false, false, false, false);
    sprintf(what, "smb %s: no playlist written", q);
    check(l && !l->size, what, pl);
-   string_list_free(l);
+   path_list_free(l);
 
    retro_atomic_store_release_int(&smb_stub_checks,   0);
    retro_atomic_store_release_int(&smb_stub_failures, 0);
@@ -16225,14 +16225,14 @@ int main(int argc, char **argv)
          { check(0, "fixture", "could not write image"); goto done; }
       }
       {
-         struct string_list *dbs = dir_list_new(first_db, "rdb", false,
+         struct path_list *dbs = dir_paths_new(first_db, "rdb", false,
                false, false, false);
          if (dbs && dbs->size
-               && !strcmp(path_basename(dbs->elems[0].data),
+               && !strcmp(path_basename(dbs->entries[0].name),
                   "Test 3DS.rdb"))
             printf("  note  first match: Test 3DS lists first, so this "
                   "lane cannot bite\n");
-         string_list_free(dbs);
+         path_list_free(dbs);
       }
 
       manual_content_scan_set_menu_scan_method(
@@ -16274,7 +16274,7 @@ int main(int argc, char **argv)
    }
 
    /* A strict scan hands every file to DATABASE_SCAN_ITERATE_NEXT.  32
-    * files fill string_list_new()'s initial capacity, so ASan catches a
+    * files fill path_list_new()'s initial capacity, so ASan catches a
     * read past the last entry. */
    {
       char pad_dir[512];

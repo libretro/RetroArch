@@ -36,7 +36,7 @@
 #include <compat/strl.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
+#include <lists/path_list.h>
 #include <encodings/crc32.h>
 #include <streams/file_stream.h>
 #include <vfs/vfs_implementation.h>
@@ -157,11 +157,11 @@ static void check_paths(void)
       fail("file_archive_get_file_backend", "not the RAR backend");
 }
 
-static bool list_has(const struct string_list *list, const char *name)
+static bool list_has(const struct path_list *list, const char *name)
 {
    size_t i;
    for (i = 0; list && i < list->size; i++)
-      if (string_is_equal(list->elems[i].data, name))
+      if (string_is_equal(list->entries[i].name, name))
          return true;
    return false;
 }
@@ -169,10 +169,10 @@ static bool list_has(const struct string_list *list, const char *name)
 static void check_list(const char *dir)
 {
    char path[2048];
-   struct string_list *list;
+   struct path_list *list;
 
    archive_path(path, sizeof(path), dir, "compress_best.rar", NULL);
-   if (!(list = file_archive_get_file_list(path, NULL)))
+   if (!(list = file_archive_read_paths(path, NULL)))
       fail("list compress_best.rar", "no list");
    else
    {
@@ -182,19 +182,19 @@ static void check_list(const char *dir)
             || !list_has(list, "testdir/test.txt")
             || !list_has(list, "testdir/LibarchiveAddingTest.html"))
          fail("list compress_best.rar", "not its four members");
-      string_list_free(list);
+      path_list_free(list);
    }
 
    /* Solid: only the first member stands alone, the rest are passed
     * over rather than listed and then refused. */
    archive_path(path, sizeof(path), dir, "rar5_multiple_files_solid.rar", NULL);
-   if (!(list = file_archive_get_file_list(path, NULL)))
+   if (!(list = file_archive_read_paths(path, NULL)))
       fail("list rar5_multiple_files_solid.rar", "no list");
    else
    {
       if (list->size != 1 || !list_has(list, "test1.bin"))
          fail("list rar5_multiple_files_solid.rar", "not its first member alone");
-      string_list_free(list);
+      path_list_free(list);
    }
 }
 
@@ -331,7 +331,7 @@ static void check_refused(const char *dir)
    void *buf   = NULL;
    int64_t len = 0;
    RFILE *f;
-   struct string_list *list;
+   struct path_list *list;
    const char *junk = "archive_rar_test_junk.rar";
 
    archive_path(path, sizeof(path), dir, "rar5_multiple_files_solid.rar", "test2.bin");
@@ -347,10 +347,10 @@ static void check_refused(const char *dir)
       filestream_write(f, not_rar, sizeof(not_rar) - 1);
       filestream_close(f);
    }
-   list = file_archive_get_file_list(junk, NULL);
+   list = file_archive_read_paths(junk, NULL);
    if (list && list->size)
       fail("junk.rar", "listed members");
-   string_list_free(list);
+   path_list_free(list);
    filestream_delete(junk);
 }
 

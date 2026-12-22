@@ -3,7 +3,6 @@
 #include <vfs/vfs.h>
 #if defined(HAVE_ZIP_ASSETS) && defined(VFS_HAVE_FILE_MAPPING)
 #define HAVE_ASSET_MOUNTS
-#include <lists/string_list.h>
 
 #define FILE_ARCHIVE_MAX_RANGES 16
 typedef struct
@@ -34,7 +33,9 @@ bool file_archive_validator(unsigned slot, const char *root, const char *name,
       uint32_t source, char *tag, size_t capacity);
 int file_archive_stat(const char *path, int64_t *size);
 bool file_archive_only_dir(const char *path);
-struct string_list *file_archive_children(const char *path, bool hidden);
+/* Owned snapshot: each entry is a type byte (1 file, 2 directory)
+ * and a NUL-terminated name. A zero type ends the sequence. */
+char *file_archive_child_names(const char *path, bool hidden);
 /* Return true if visit ran. The read-only bytes stay pinned until the
  * callback returns, even if it replaces or unmounts the archive. */
 bool file_archive_visit(const char *path,

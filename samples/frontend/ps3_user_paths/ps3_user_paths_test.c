@@ -59,18 +59,18 @@ static bool config_value_is(const char *path, const char *key,
 static void remove_tree(const char *dir)
 {
    size_t i;
-   struct string_list *list = dir_list_new(dir, NULL, true, true,
+   struct path_list *list = dir_paths_new(dir, NULL, true, true,
          false, false);
    if (list)
    {
       for (i = 0; i < list->size; i++)
       {
-         if (list->elems[i].attr.i == RARCH_DIRECTORY)
-            remove_tree(list->elems[i].data);
+         if (list->entries[i].type == RARCH_DIRECTORY)
+            remove_tree(list->entries[i].name);
          else
-            filestream_delete(list->elems[i].data);
+            filestream_delete(list->entries[i].name);
       }
-      string_list_free(list);
+      path_list_free(list);
    }
    path_rmdir(dir);
 }

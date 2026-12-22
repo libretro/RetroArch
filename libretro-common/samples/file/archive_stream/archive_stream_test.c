@@ -40,7 +40,7 @@
 #include <libretro.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
+#include <lists/path_list.h>
 #include <streams/file_stream.h>
 #include <encodings/crc32.h>
 #include <string/stdstring.h>
@@ -214,7 +214,7 @@ static bool write_fixture(void)
 static void check_list(const char *what, const char *path,
       const char *want, unsigned want_count, uint64_t max_read)
 {
-   struct string_list *list;
+   struct path_list *list;
    char detail[256];
    unsigned i;
    unsigned before = failures;
@@ -222,13 +222,13 @@ static void check_list(const char *what, const char *path,
 
    opens      = 0;
    bytes_read = 0;
-   if (!(list = file_archive_get_file_list(path, NULL)))
+   if (!(list = file_archive_read_paths(path, NULL)))
    {
       fail(what, "no list");
       return;
    }
    for (i = 0; i < list->size; i++)
-      if (string_is_equal(list->elems[i].data, want))
+      if (string_is_equal(list->entries[i].name, want))
          found = true;
    if (list->size != want_count || !found)
    {
@@ -236,7 +236,7 @@ static void check_list(const char *what, const char *path,
             (unsigned)list->size, want, found ? "listed" : "missing");
       fail(what, detail);
    }
-   string_list_free(list);
+   path_list_free(list);
    if (opens != 1)
    {
       snprintf(detail, sizeof(detail), "opened %u times", opens);
@@ -292,14 +292,14 @@ static void check_crc(const char *what, const char *path,
  * is sparse and not a real archive; only the open matters. */
 static void check_map_hint(void)
 {
-   struct string_list *list;
+   struct path_list *list;
    FILE *f;
    unsigned want;
 
    opens      = 0;
    last_hints = 0;
-   list       = file_archive_get_file_list(FIXTURE, NULL);
-   string_list_free(list);
+   list       = file_archive_read_paths(FIXTURE, NULL);
+   path_list_free(list);
    if (!opens || !(last_hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
       fail("map hint", "a small archive is not mapped");
 
@@ -318,8 +318,8 @@ static void check_map_hint(void)
    fclose(f);
    opens      = 0;
    last_hints = 0;
-   list       = file_archive_get_file_list(BIG_ZIP, NULL);
-   string_list_free(list);
+   list       = file_archive_read_paths(BIG_ZIP, NULL);
+   path_list_free(list);
    remove(BIG_ZIP);
    want = sizeof(size_t) >= 8 ? RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS : 0;
    if (!opens)

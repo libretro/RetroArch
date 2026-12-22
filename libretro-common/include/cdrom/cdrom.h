@@ -35,7 +35,6 @@
 
 #include <boolean.h>
 
-struct string_list;
 
 RETRO_BEGIN_DECLS
 
@@ -133,9 +132,6 @@ int cdrom_close_tray(libretro_vfs_implementation_file *stream);
  * and stops after the first drive. Returns true if any drive was found. */
 typedef void (*cdrom_drive_visit_t)(void *ctx, int drive, const char *model);
 bool cdrom_visit_available_drives(cdrom_drive_visit_t visit, void *ctx);
-
-/* The caller owns the returned list. */
-struct string_list* cdrom_get_available_drives(void);
 
 bool cdrom_is_media_inserted(libretro_vfs_implementation_file *stream);
 

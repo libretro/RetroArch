@@ -31,7 +31,7 @@
 #include <file/file_path.h>
 #include <streams/file_stream.h>
 #include <retro_miscellaneous.h>
-#include <lists/string_list.h>
+#include <lists/path_list.h>
 #include <string/stdstring.h>
 
 
@@ -95,25 +95,6 @@ static bool file_archive_list_accepts(const char *path, size_t len,
    if (!len || path[len - 1] == '/' || path[len - 1] == '\\')
       return false;
    return file_archive_matches_ext(valid_exts, path_get_extension(path), true);
-}
-
-static int file_archive_get_file_list_cb(
-      const char *path,
-      const char *valid_exts,
-      const uint8_t *cdata,
-      unsigned cmode,
-      uint64_t csize,
-      uint64_t size,
-      uint32_t checksum,
-      struct archive_extract_userdata *userdata)
-{
-   union string_list_elem_attr attr;
-   size_t len = strlen(path);
-
-   if (!file_archive_list_accepts(path, len, valid_exts))
-      return 1;
-   attr.i = RARCH_COMPRESSED_FILE_IN_ARCHIVE;
-   return string_list_append_n(userdata->list, path, len, attr);
 }
 
 static int file_archive_extract_cb(const char *name, const char *valid_exts,
@@ -623,8 +604,6 @@ bool file_archive_extract_file(
    userdata.current_file_path[0]            = '\0';
    userdata.first_extracted_file_path       = NULL;
    userdata.extraction_directory            = extraction_directory;
-   userdata.ext                             = NULL;
-   userdata.list                            = NULL;
    userdata.found_file                      = false;
    userdata.list_only                       = false;
    userdata.crc_wanted                      = false;
@@ -637,54 +616,28 @@ bool file_archive_extract_file(
 }
 
 /* Initializes a fresh list. Release any previous contents before reuse. */
-bool file_archive_get_file_list_noalloc(struct string_list *list,
-      const char *path,
-      const char *valid_exts)
+static void file_archive_collect_path(const char *name, void *ctx)
 {
-   struct archive_extract_userdata userdata;
-
-   if (!list)
-      return false;
-   /* The first accepted member grows the row array. */
-   memset(list, 0, sizeof(*list));
-
-   /* The archive iterator initializes archive_path when it opens the file. */
-   userdata.current_file_path[0]            = '\0';
-   userdata.first_extracted_file_path       = NULL;
-   userdata.extraction_directory            = NULL;
-   userdata.ext                             = NULL;
-   userdata.list                            = list;
-   userdata.found_file                      = false;
-   userdata.list_only                       = true;
-   userdata.crc_wanted                      = false;
-   userdata.crc                             = 0;
-   userdata.transfer                        = NULL;
-   userdata.dec                             = NULL;
-
-   return file_archive_walk(path, valid_exts,
-         file_archive_get_file_list_cb, &userdata, NULL, 0);
+   struct path_list **list = (struct path_list**)ctx;
+   if (*list && !path_list_append_n(*list, name, strlen(name),
+            RARCH_COMPRESSED_FILE_IN_ARCHIVE))
+   {
+      path_list_free(*list);
+      *list = NULL;
+   }
 }
 
-/**
- * file_archive_get_file_list:
- * @path                        : filename path of archive
- *
- * Returns: string listing of files from archive on success, otherwise NULL.
- **/
-struct string_list *file_archive_get_file_list(const char *path,
-      const char *valid_exts)
+struct path_list *file_archive_read_paths(const char *path, const char *valid_exts)
 {
-   struct string_list *list = (struct string_list*)malloc(sizeof(*list));
-   if (!list)
-      return NULL;
-   if (!file_archive_get_file_list_noalloc(list, path, valid_exts))
+   struct path_list *list = path_list_new();
+   if (list && !file_archive_visit_filtered_names(path, valid_exts,
+            file_archive_collect_path, &list))
    {
-      string_list_free(list);
+      path_list_free(list);
       return NULL;
    }
    return list;
 }
-
 
 /* Copies a complete temporary file over a target it could not be
  * renamed onto, with the platform's copy primitive where there is one.

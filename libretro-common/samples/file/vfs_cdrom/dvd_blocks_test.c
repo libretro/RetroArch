@@ -598,24 +598,25 @@ static void test_handle_geometry(unsigned char *buf)
 /* Drive enumeration identifies drives by INQUIRY alone: it must open
  * metadata-only device handles and never read a TOC, which would spin
  * up every drive (and drop empty ones) each time the menu is built. */
+static void check_drive(void *ctx, int drive, const char *model)
+{
+   unsigned *count = (unsigned*)ctx;
+   CHECK(drive == (*count == 0 ? 'd' : 'e'));
+   if (!*count)
+      CHECK(strstr(model, "LIBRETRO") != NULL);
+   (*count)++;
+}
+
 static void test_enumeration(void)
 {
    unsigned before_toc = toc_reads, before_inquiry = inquiries;
    unsigned before_opens = opens;
-   struct string_list *list = cdrom_get_available_drives();
-   CHECK(list != NULL);
-   if (!list)
-      return;
-   CHECK(list->size == 2);
-   if (list->size == 2)
-   {
-      CHECK(list->elems[0].attr.i == 'd' && list->elems[1].attr.i == 'e');
-      CHECK(strstr(list->elems[0].data, "LIBRETRO") != NULL);
-   }
+   unsigned count = 0;
+   CHECK(cdrom_visit_available_drives(check_drive, &count));
+   CHECK(count == 2);
    CHECK(opens == before_opens + 2);
    CHECK(inquiries == before_inquiry + 2);
    CHECK(toc_reads == before_toc);
-   string_list_free(list);
    CHECK(cdrom_visit_available_drives(NULL, NULL));
    CHECK(opens == before_opens + 3 && inquiries == before_inquiry + 3);
    CHECK(toc_reads == before_toc);

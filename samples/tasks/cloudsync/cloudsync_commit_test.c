@@ -136,7 +136,7 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
    task_cloud_sync_state_t *st = (task_cloud_sync_state_t*)calloc(1, sizeof(*st));
    unsigned i;
    char manifest[160], backup_dir[160];
-   struct string_list *backups;
+   struct path_list *backups;
    struct tcs_root root = { "saves", NULL };
    retired = 0;
    live = 0;
@@ -198,20 +198,20 @@ static void lane(bool threaded, bool deletion, bool owned, bool destructive)
       CHECK(!path_is_valid(local_path));
    CHECK(!path_is_valid(fetching_path));
    snprintf(backup_dir, sizeof(backup_dir), "%s/cloud_backups/saves", directory);
-   backups = dir_list_new(backup_dir, NULL, false, false, true, true);
+   backups = dir_paths_new(backup_dir, NULL, false, false, true, true);
    if (!destructive && !expect_old)
    {
       CHECK(backups && backups->size == 1);
       if (backups && backups->size)
-         CHECK(holds(backups->elems[0].data, "old"));
+         CHECK(holds(backups->entries[0].name, "old"));
    }
    else
       CHECK(!backups || backups->size == 0);
    if (backups)
    {
       for (i = 0; i < backups->size; i++)
-         filestream_delete(backups->elems[i].data);
-      string_list_free(backups);
+         filestream_delete(backups->entries[i].name);
+      path_list_free(backups);
    }
    task_queue_deinit();
    filestream_delete(local_path);

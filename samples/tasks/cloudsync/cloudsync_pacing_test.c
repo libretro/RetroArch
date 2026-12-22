@@ -27,7 +27,7 @@
  *    whole file itself, on the thread it ran on);
  *  - the directory walk that lists the local files runs as many entries
  *    per run as the grant allows, at least one, instead of reading every
- *    synced directory in one run, and lists what dir_list_new() listed:
+ *    synced directory in one run, and lists what dir_paths_new() listed:
  *    nested and hidden files, ignored names left out, two roots; a root
  *    that cannot be read still stops the sync;
  *  - pushed on the task queue and run to its end, the sync releases
@@ -483,28 +483,28 @@ static int key_cmp(const void *a, const void *b)
    return strcmp(*(const char*const*)a, *(const char*const*)b);
 }
 
-/* The keys dir_list_new() gives for @root under @name, as the manifest
+/* The keys dir_paths_new() gives for @root under @name, as the manifest
  * build made them before the walk. */
 static size_t reference_keys(const char *root, const char *name,
       char **keys, size_t at)
 {
    char slash[256], rel[256], alt[256];
-   struct string_list *l;
+   struct path_list *l;
    size_t i;
    strlcpy(slash, root, sizeof(slash));
    fill_pathname_slash(slash, sizeof(slash));
-   if (!(l = dir_list_new(slash, NULL, false, true, true, true)))
+   if (!(l = dir_paths_new(slash, NULL, false, true, true, true)))
       return at;
    for (i = 0; i < l->size; i++)
    {
-      path_relative_to(rel, l->elems[i].data, slash, sizeof(rel));
+      path_relative_to(rel, l->entries[i].name, slash, sizeof(rel));
       fill_pathname_join_special(alt, name, rel, sizeof(alt));
       if (task_cloud_sync_should_ignore_file(alt))
          continue;
       pathname_make_slashes_portable(alt);
       keys[at++] = strdup(alt);
    }
-   string_list_free(l);
+   path_list_free(l);
    return at;
 }
 
@@ -580,7 +580,7 @@ static void walk_lane(void)
    for (i = 0; same && i < nkeys; i++)
       if (strcmp(got[i], keys[i]))
          same = 0;
-   check("walk: the same files dir_list_new() lists, hidden ones too", same);
+   check("walk: the same files dir_paths_new() lists, hidden ones too", same);
    for (i = 0; same && i < nkeys; i++)
       if (     strstr(keys[i], ".rafetching") || strstr(keys[i], ".DS_Store")
             || strstr(keys[i], ".tmp"))

@@ -14,7 +14,7 @@
  *     millisecond freeze that this lane fails on the pre-split tree.
  *
  *  2. Throughput.  The total wall-clock time for the same fixed scan
- *     must stay within a small factor of the blocking dir_list_new()
+ *     must stay within a small factor of the blocking dir_paths_new()
  *     walk plus the DAT parse it replaces.  A scanner that no longer
  *     freezes the UI but takes twice as long is a regression, so the
  *     budget lane cannot pass on pacing alone.
@@ -34,7 +34,7 @@
 
 #include <queues/task_queue.h>
 #include <lists/dir_list.h>
-#include <lists/string_list.h>
+#include <lists/path_list.h>
 #include <retro_timers.h>
 #include <streams/file_stream.h>
 #include <file/file_path.h>
@@ -1088,7 +1088,7 @@ int main(int argc, char *argv[])
    char playlist_dir[4352];
    scan_metrics_t m;
    retro_time_t walk_usec, dat_usec, floor_usec;
-   struct string_list *list;
+   struct path_list *list;
    int64_t dat_len = 0;
    char *dat_buf   = NULL;
    int rc = 1;
@@ -1148,15 +1148,15 @@ int main(int argc, char *argv[])
       {
          retro_time_t w0 = cpu_features_get_time_usec();
          retro_time_t w;
-         list = dir_list_new(content_dir, "bin", false, false, false, true);
+         list = dir_paths_new(content_dir, "bin", false, false, false, true);
          if (!list || list->size != CONTENT_FILES)
          {
             fprintf(stderr, "reference walk produced %u entries\n",
                   list ? (unsigned)list->size : 0u);
             goto out;
          }
-         dir_list_sort(list, true);
-         string_list_free(list);
+         dir_paths_sort(list, true);
+         path_list_free(list);
          w = cpu_features_get_time_usec() - w0;
          if (w < walk_usec)
             walk_usec = w;

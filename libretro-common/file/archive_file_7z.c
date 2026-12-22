@@ -32,7 +32,6 @@
 #include <encodings/utf.h>
 #include <encodings/crc32.h>
 #include <string/stdstring.h>
-#include <lists/string_list.h>
 #include <file/file_path.h>
 #include <compat/strl.h>
 

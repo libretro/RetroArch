@@ -1074,8 +1074,7 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    settings_t *settings       = config_get_ptr();
    menu_ctx_driver_t *driver  = NULL;
    file_list_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
-   struct string_list oracle  = {0};
-   union string_list_elem_attr attr;
+   struct path_list oracle  = {0};
    file_list_t *buf;
    char zip[600], small[600], at17[32];
    size_t depth               = stack ? stack->size : 0;
@@ -1169,20 +1168,16 @@ static void large_archive_progressive(const char *fixture_dir, bool threaded)
    CHECK(buf && buf->size == LARGE_ARCHIVE_MEMBERS,
          "a large archive ends with every member and no loading row");
    /* The order is the folder sort's, applied to the same names. */
-   attr.i = RARCH_COMPRESSED_FILE_IN_ARCHIVE;
-   if (string_list_initialize(&oracle))
+   for (i = 0; i < LARGE_ARCHIVE_MEMBERS; i++)
    {
-      for (i = 0; i < LARGE_ARCHIVE_MEMBERS; i++)
-      {
-         char name[32];
-         archive_member_name(name, sizeof(name), i, LARGE_ARCHIVE_MEMBERS);
-         string_list_append(&oracle, name, attr);
-      }
-      dir_list_sort(&oracle, true);
-      for (i = 0; buf && i < buf->size && order && i < oracle.size; i++)
-         order = string_is_equal(buf->list[i].path, oracle.elems[i].data);
-      string_list_deinitialize(&oracle);
+      char name[32];
+      archive_member_name(name, sizeof(name), i, LARGE_ARCHIVE_MEMBERS);
+      path_list_append_n(&oracle, name, strlen(name), RARCH_COMPRESSED_FILE_IN_ARCHIVE);
    }
+   dir_paths_sort(&oracle, true);
+   for (i = 0; buf && i < buf->size && order && i < oracle.size; i++)
+      order = string_is_equal(buf->list[i].path, oracle.entries[i].name);
+   path_list_clear(&oracle);
    CHECK(order, "a large archive keeps nested member paths in sorted order");
    CHECK(buf && buf->list == rows_test_items,
          "a large archive is published by ownership transfer without copying rows");

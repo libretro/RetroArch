@@ -23,8 +23,8 @@
 #ifndef __LIBRETRO_SDK_FILE_WATCH_H
 #define __LIBRETRO_SDK_FILE_WATCH_H
 
+#include <stddef.h>
 #include <boolean.h>
-#include <lists/string_list.h>
 
 #include <retro_common_api.h>
 
@@ -49,19 +49,6 @@ typedef struct file_watch file_watch_t;
  **/
 bool file_watch_supported(void);
 
-/**
- * file_watch_new:
- * @paths      : list of file paths to watch.
- * @event_mask : bitmask of file_watch_event values to report.
- *
- * Starts watching the given files.  The list is copied; the caller
- * keeps ownership of @paths.
- *
- * @return a watch handle, or NULL if watching is unsupported on this
- * platform or setup failed.
- **/
-file_watch_t *file_watch_new(struct string_list *paths, int event_mask);
-
 /* Calls next(ctx) in order, at most count times, during setup only.
  * Each returned NUL-terminated path must remain valid until the next
  * call or until setup returns. */
@@ -71,7 +58,7 @@ file_watch_t *file_watch_new_iter(size_t count, file_watch_next_path_t next,
 
 /**
  * file_watch_poll:
- * @watch      : watch handle from file_watch_new.
+ * @watch      : watch handle from file_watch_new_iter().
  *
  * Non-blocking; intended to be called from a per-frame loop.
  *
@@ -82,7 +69,7 @@ bool file_watch_poll(file_watch_t *watch);
 
 /**
  * file_watch_free:
- * @watch      : watch handle from file_watch_new, may be NULL.
+ * @watch      : watch handle from file_watch_new_iter(), may be NULL.
  *
  * Stops watching and releases the handle.
  **/

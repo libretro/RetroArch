@@ -391,14 +391,17 @@ static void check_children(void)
    for (start = 0; start < 2; start++)
    {
       unsigned i;
-      struct string_list *list = file_archive_children("assets/menu", start == 0);
-      assert(list && list->size == 5 - start);
+      char *list = file_archive_child_names("assets/menu", start == 0);
+      const char *row = list;
+      assert(row);
       for (i = start; i < 5; i++)
       {
-         assert(!strcmp(list->elems[i - start].data, names[i]));
-         assert(list->elems[i - start].attr.i == (i != 1));
+         assert(!strcmp(row + 1, names[i]));
+         assert(*row == (i == 1 ? 1 : 2));
+         row += strlen(row + 1) + 2;
       }
-      string_list_free(list);
+      assert(!*row);
+      free(list);
    }
    file_archive_mount(0, NULL, NULL);
 }

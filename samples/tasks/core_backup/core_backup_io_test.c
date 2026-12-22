@@ -534,7 +534,7 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
 {
    uint8_t *payload;
    struct run_stats st;
-   struct string_list *files = NULL;
+   struct path_list *files = NULL;
    double bytes_per_tick;
 
    printf("  backup: %s, core=%luKB\n", label,
@@ -588,7 +588,7 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
       size_t i;
       bool found = false;
 
-      files = dir_list_new(g_assets_dir, NULL, true /* include dirs */,
+      files = dir_paths_new(g_assets_dir, NULL, true /* include dirs */,
             false, false, true /* recursive */);
       CHECK(files && files->size > 0, "no backup file was produced");
 
@@ -598,13 +598,13 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
          uint8_t *b;
          int64_t got;
 
-         if (path_is_directory(files->elems[i].data))
+         if (path_is_directory(files->entries[i].name))
             continue;
          /* rzip on HAVE_COMPRESSION builds, plain otherwise; accept
           * either so the lane is valid in both configurations. */
-         if (!(bf = intfstream_open_rzip_file(files->elems[i].data,
+         if (!(bf = intfstream_open_rzip_file(files->entries[i].name,
                      RETRO_VFS_FILE_ACCESS_READ)))
-            if (!(bf = intfstream_open_file(files->elems[i].data,
+            if (!(bf = intfstream_open_file(files->entries[i].name,
                         RETRO_VFS_FILE_ACCESS_READ,
                         RETRO_VFS_FILE_ACCESS_HINT_NONE)))
                continue;
@@ -615,7 +615,7 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
                   && memcmp(b, payload, core_size) == 0)
             {
                found = true;
-               strlcpy(g_last_backup, files->elems[i].data,
+               strlcpy(g_last_backup, files->entries[i].name,
                      sizeof(g_last_backup));
             }
             free(b);
@@ -625,7 +625,7 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
       }
       CHECK(found, "backup contents do not match the source byte for byte");
       if (files)
-         string_list_free(files);
+         path_list_free(files);
    }
 
    if (tick_ceiling > 0)
@@ -651,14 +651,14 @@ static void test_backup_throughput(size_t core_size, retro_time_t step,
    }
    /* Clear the assets dir between lanes so each starts clean. */
    {
-      struct string_list *old = dir_list_new(g_assets_dir, NULL, true,
+      struct path_list *old = dir_paths_new(g_assets_dir, NULL, true,
             false, false, true);
       size_t i;
       for (i = 0; old && i < old->size; i++)
-         if (!path_is_directory(old->elems[i].data))
-            filestream_delete(old->elems[i].data);
+         if (!path_is_directory(old->entries[i].name))
+            filestream_delete(old->entries[i].name);
       if (old)
-         string_list_free(old);
+         path_list_free(old);
    }
 }
 

@@ -48,7 +48,7 @@
 #include <boolean.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
-#include <lists/string_list.h>
+#include <lists/path_list.h>
 #include <encodings/crc32.h>
 #include <encodings/deflate.h>
 #include <streams/file_stream.h>
@@ -342,9 +342,9 @@ static void check_member(const char *what, const char *archive,
 
 static bool listed(const char *archive, unsigned n)
 {
-   struct string_list *list = file_archive_get_file_list(archive, NULL);
+   struct path_list *list = file_archive_read_paths(archive, NULL);
    bool ok = list && list->size == n;
-   string_list_free(list);
+   path_list_free(list);
    return ok;
 }
 

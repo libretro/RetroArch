@@ -17,7 +17,7 @@ def function_body(source, name):
     text = subprocess.check_output([
         'clang', '-std=gnu99', '-fsyntax-only', '-I.', '-Ilibretro-common/include',
         '-Ideps', '-Ideps/rcheevos/include', '-Iinput/include', '-DRARCH_INTERNAL',
-        '-DHAVE_MENU', '-DHAVE_CONFIGFILE', '-DHAVE_THREADS',
+        '-DHAVE_GLSL', '-DHAVE_MENU', '-DHAVE_CONFIGFILE', '-DHAVE_THREADS',
         '-Xclang', '-ast-dump=json', '-Xclang', '-ast-dump-filter=' + name, source
     ], cwd=Path(__file__).resolve().parents[1], text=True)
     # Clang writes separate JSON values for prototypes and definitions.
@@ -35,11 +35,11 @@ def function_body(source, name):
 
 def check():
     errors = []
-    for node in nodes(function_body('libretro-common/file/file_watch.c', 'file_watch_new')):
+    for node in nodes(function_body('gfx/video_shader_parse.c', 'video_shader_watch_preset_files')):
         if node.get('castKind') == 'BitCast' and node['type']['qualType'] == 'void *':
             src = node['inner'][0]['type']['qualType']
             if 'const ' in src and src.endswith('**'):
-                errors.append('C4090: file_watch_new passes ' + src + ' as void *')
+                errors.append('C4090: shader watcher passes ' + src + ' as void *')
 
     for node in nodes(function_body('menu/menu_driver.c', 'menu_button_textures_init')):
         if node.get('opcode') in ('<', '<=', '>', '>='):

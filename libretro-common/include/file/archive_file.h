@@ -25,6 +25,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <lists/path_list.h>
 #include <boolean.h>
 
 #ifdef _WIN32
@@ -154,8 +155,6 @@ struct archive_extract_userdata
    /* These are set or read by the archive processing */
    char *first_extracted_file_path;
    const char *extraction_directory;
-   struct string_list *ext;
-   struct string_list *list;
    file_archive_transfer_t *transfer;
    /* Not used by the processing, free to use outside or in iterate callback */
    decompress_state_t *dec;
@@ -233,28 +232,23 @@ bool file_archive_extract_file(const char *archive_path,
 /* The callback borrows the name until it returns. A later archive error
  * invalidates the walk, even after names were delivered. */
 typedef void (*file_archive_name_cb)(const char *name, void *ctx);
-/* Same member order and extension filter as file_archive_get_file_list(). */
+/* Same member order and extension filter as file_archive_read_paths(). */
 bool file_archive_visit_filtered_names(const char *path, const char *valid_exts,
       file_archive_name_cb visit, void *ctx);
 bool file_archive_visit_names(const char *path, file_archive_name_cb visit, void *ctx);
 
 bool file_archive_has_member(const char *path, const char *member);
 
-/* Initializes a fresh output header. Release any previous contents
- * before calling, and deinitialize the result even on failure. */
-bool file_archive_get_file_list_noalloc(struct string_list *list,
-      const char *path,
-      const char *valid_exts);
-
 /**
- * file_archive_get_file_list:
+ * file_archive_read_paths:
  * @path                        : filename path of archive
  * @valid_exts                  : Valid extensions of archive to be parsed.
  *                                If NULL, allow all.
  *
- * Returns: string listing of files from archive on success, otherwise NULL.
+ * Returns owned paths in archive order, or NULL on failure. Release
+ * the result with path_list_free().
  **/
-struct string_list* file_archive_get_file_list(const char *path, const char *valid_exts);
+struct path_list* file_archive_read_paths(const char *path, const char *valid_exts);
 
 /**
  * file_archive_read_at:

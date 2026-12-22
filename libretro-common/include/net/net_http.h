@@ -369,16 +369,6 @@ const char *net_http_header_value(const char *headers, const char *name);
 const char *net_http_header(struct http_t *state, const char *name);
 
 /**
- * net_http_headers:
- *
- * Legacy: the headers as a newly built string_list, owned by the
- * caller.  Costs an allocation per line; nothing in RetroArch uses it.
- * Same NULL rules as net_http_headers_take().
- **/
-struct string_list *net_http_headers(struct http_t *state);
-struct string_list *net_http_headers_ex(struct http_t *state, bool accept_error);
-
-/**
  * net_http_body_is_framed:
  * @headers : header block as net_http_headers_take() returns it
  *

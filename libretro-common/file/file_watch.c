@@ -27,7 +27,6 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <file/file_watch.h>
-#include <lists/string_list.h>
 #include <retro_miscellaneous.h>
 #include <string/stdstring.h>
 
@@ -844,26 +843,3 @@ void file_watch_free(file_watch_t *watch)
 }
 
 #endif
-
-/* VC8 warns when converting const struct string_list_elem ** to void *.
- * Keep the cursor mutable and the list elements read-only. */
-struct file_watch_cursor
-{
-   const struct string_list_elem *entry;
-};
-
-static const char *file_watch_list_next(void *ctx)
-{
-   struct file_watch_cursor *cursor = (struct file_watch_cursor*)ctx;
-   return (cursor->entry++)->data;
-}
-
-file_watch_t *file_watch_new(struct string_list *paths, int event_mask)
-{
-   struct file_watch_cursor cursor;
-   if (!paths)
-      return NULL;
-   cursor.entry = paths->elems;
-   return file_watch_new_iter(paths->size, file_watch_list_next,
-         &cursor, event_mask);
-}

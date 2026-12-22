@@ -15302,7 +15302,7 @@ bool audio_driver_dsp_filter_init(const char *device)
    audio_driver_dsp = retro_dsp_filter_new_with_source(device,
          audio_dsp_plugin_source, device,
 #else
-   audio_driver_dsp = retro_dsp_filter_new(device, NULL,
+   audio_driver_dsp = retro_dsp_filter_new_with_source(device, NULL, NULL,
 #endif
 #ifdef HAVE_THREADS
          audio_driver_input_rate(&audio_driver_st)

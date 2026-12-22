@@ -1,4 +1,5 @@
 """Run python test.py [--threads] with a native GCC-compatible CC on PATH."""
+from contextlib import ExitStack
 import os
 import struct
 import zlib
@@ -14,14 +15,15 @@ here = Path(__file__).resolve().parent
 root = here.parents[2]
 sources = """
 file/archive_mount file/file_path file/file_path_io file/retro_dirent
-streams/file_stream vfs/vfs_implementation lists/string_list
+streams/file_stream vfs/vfs_implementation
 formats/data_transfer streams/data_transfer_file memmap/memmap
 formats/zip/rzip_archive encodings/encoding_crc32 encodings/encoding_deflate
 encodings/encoding_utf compat/compat_strl compat/compat_posix_string
 compat/fopen_utf8 string/stdstring string/rstrtod features/features_cpu time/rtime
 """.split()
 
-with tempfile.TemporaryDirectory() as work:
+with tempfile.TemporaryDirectory() as work, ExitStack() as cleanup:
+    cleanup.callback(os.chdir, Path.cwd())
     os.chdir(work)
     Path("assets").mkdir()
     for version in ("old", "new"):

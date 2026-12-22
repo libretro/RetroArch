@@ -38,7 +38,6 @@
 #include <retro_miscellaneous.h>
 #include <vfs/vfs_implementation.h>
 #include <vfs/vfs_implementation_file.h>
-#include <lists/string_list.h>
 #include <retro_dirent.h>
 #include <string/stdstring.h>
 #include <memalign.h>
@@ -659,7 +658,7 @@ static bool cdrom_macos_find_bsd(io_service_t parent,
 }
 
 /* Return the io_service_t for the index-th optical drive in a stable
- * ordering (same ordering cdrom_get_available_drives uses).  Caller
+ * ordering (same ordering cdrom_visit_available_drives uses).  Caller
  * releases the returned service. */
 static io_service_t cdrom_macos_service_at(int index,
       char *bsd, size_t bsd_len)
@@ -980,7 +979,7 @@ retry:
             copied_bytes += copy_len;
 
             /* The sector cache only exists on cdrom:// handles. The
-             * raw device scan (cdrom_get_available_drives and
+             * raw device scan (cdrom_visit_available_drives and
              * friends) sends INQUIRY through a plain filestream open
              * of /dev/sg* or \\.\X:, where stream->cdrom is NULL. */
             if (stream->cdrom)
@@ -2386,21 +2385,6 @@ bool cdrom_visit_available_drives(cdrom_drive_visit_t visit, void *ctx)
    }
 #endif
    return found;
-}
-
-static void cdrom_append_drive(void *ctx, int drive, const char *model)
-{
-   union string_list_elem_attr attr;
-   attr.i = drive;
-   string_list_append((struct string_list*)ctx, model, attr);
-}
-
-struct string_list* cdrom_get_available_drives(void)
-{
-   struct string_list *list = string_list_new();
-   if (list)
-      cdrom_visit_available_drives(cdrom_append_drive, list);
-   return list;
 }
 
 bool cdrom_is_media_inserted(libretro_vfs_implementation_file *stream)

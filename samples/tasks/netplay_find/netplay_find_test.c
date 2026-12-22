@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <lists/string_list.h>
 
 #include "../../../tasks/task_netplay_find_content.c"
 
@@ -451,17 +452,17 @@ static void lane_playlist_snapshot(void)
 {
    struct netplay_crc_scan_data data = {0};
    char dir[sizeof(fixture_dir) + 2], history[] = "outside/history.lpl";
-   struct string_list *files;
+   struct path_list *files;
    size_t i;
    snprintf(dir, sizeof(dir), "%s/", fixture_dir);
-   files = dir_list_new(dir, "lpl", false, true, false, false);
+   files = dir_paths_new(dir, "lpl", false, true, false, false);
    netplay_collect_playlists(&data, dir, history);
    dir[0] = history[0] = '\0';
    CHECK(files && files->size, "expected playlist discovery fixtures");
    for (i = 0; files && i < files->size && data.find_playlist < data.history_offset; i++)
    {
       netplay_set_next_playlist(&data);
-      CHECK(!strcmp(data.playlist_config.path, files->elems[i].data),
+      CHECK(!strcmp(data.playlist_config.path, files->entries[i].name),
             "playlist path or discovery order changed");
    }
    CHECK(files && i == files->size && data.find_playlist == data.history_offset,
@@ -470,7 +471,7 @@ static void lane_playlist_snapshot(void)
       netplay_set_next_playlist(&data);
    CHECK(!strcmp(data.playlist_config.path, "outside/history.lpl") &&
          data.find_playlist == data.playlist_bytes, "expected independent history path last");
-   string_list_free(files);
+   path_list_free(files);
    free(data.playlist_names);
 }
 

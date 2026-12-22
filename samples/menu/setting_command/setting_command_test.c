@@ -33,7 +33,7 @@
 #include <file/config_file.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
-#include <lists/string_list.h>
+#include <lists/path_list.h>
 #include <streams/file_stream.h>
 #include <compat/strl.h>
 #include <string/stdstring.h>
@@ -2215,13 +2215,13 @@ static void lane_disc_insert(const char *dir)
 static void scratch_remove(const char *dir)
 {
    size_t i;
-   struct string_list *files = dir_list_new(dir, NULL,
+   struct path_list *files = dir_paths_new(dir, NULL,
          false, true, false, false);
 
    for (i = 0; files && i < files->size; i++)
-      filestream_delete(files->elems[i].data);
+      filestream_delete(files->entries[i].name);
    if (files)
-      dir_list_free(files);
+      path_list_free(files);
    rmdir(dir);
 }
 

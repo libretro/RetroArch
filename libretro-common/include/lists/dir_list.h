@@ -29,12 +29,12 @@
 #include <stdint.h>
 #include <string.h>
 
-#include <lists/string_list.h>
+#include <lists/path_list.h>
 
 RETRO_BEGIN_DECLS
 
 /**
- * dir_list_append:
+ * dir_paths_append:
  * @list               : existing list to append to.
  * @dir                : directory path.
  * @ext                : allowed extensions of file directory entries to include.
@@ -47,7 +47,7 @@ RETRO_BEGIN_DECLS
  *
  * @return Returns true on success, otherwise false.
  **/
-bool dir_list_append(struct string_list *list, const char *dir, const char *ext,
+bool dir_paths_append(struct path_list *list, const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed, bool recursive);
 
 /* True if an unfiltered, nonrecursive listing with directories included
@@ -56,7 +56,7 @@ bool dir_list_append(struct string_list *list, const char *dir, const char *ext,
 bool dir_list_has_visible_entry(const char *dir);
 
 /**
- * dir_list_new:
+ * dir_paths_new:
  * @dir                : directory path.
  * @ext                : allowed extensions of file directory entries to include.
  * @include_dirs       : include directories as part of the finished directory listing?
@@ -66,15 +66,15 @@ bool dir_list_has_visible_entry(const char *dir);
  *
  * Create a directory listing.
  *
- * @return pointer to a directory listing of type 'struct string_list *' on success,
+ * @return pointer to a directory listing of type 'struct path_list *' on success,
  * NULL in case of error. Has to be freed manually.
  **/
-struct string_list *dir_list_new(const char *dir, const char *ext,
+struct path_list *dir_paths_new(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed, bool recursive);
 
 /* Resumable directory walk.
  *
- * Produces, incrementally, exactly the listing dir_list_new() builds
+ * Produces, incrementally, exactly the listing dir_paths_new() builds
  * in one blocking call: same entries, same filters, same order,
  * including the post-order append of directories when @include_dirs
  * is set and the silent skip of unreadable subdirectories.  It exists
@@ -86,7 +86,7 @@ struct string_list *dir_list_new(const char *dir, const char *ext,
 typedef struct dir_list_iter dir_list_iter_t;
 
 /**
- * dir_list_iter_new:
+ * dir_paths_iter_new:
  * @dir                : directory path.
  * @ext                : allowed extensions of file directory entries to include.
  * @include_dirs       : include directories as part of the finished directory listing?
@@ -98,21 +98,21 @@ typedef struct dir_list_iter dir_list_iter_t;
  *                       until the iterator is freed.
  *
  * Begin a resumable directory walk equivalent to
- * dir_list_append(list, dir, ...).
+ * dir_paths_append(list, dir, ...).
  *
  * @return iterator on success, NULL if @dir cannot be opened (the
- * same condition under which dir_list_new() returns NULL) or on
+ * same condition under which dir_paths_new() returns NULL) or on
  * allocation failure.  Has to be freed with dir_list_iter_free().
  **/
-dir_list_iter_t *dir_list_iter_new(const char *dir, const char *ext,
+dir_list_iter_t *dir_paths_iter_new(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
-      bool recursive, struct string_list *list);
+      bool recursive, struct path_list *list);
 
 /* Flat owned names with the same full-path length limit and optional
- * stat keys as dir_list_iter_new(). The directory stays with the caller. */
-dir_list_iter_t *dir_list_iter_new_names(const char *dir, const char *ext,
+ * stat keys as dir_paths_iter_new(). The directory stays with the caller. */
+dir_list_iter_t *dir_paths_iter_new_names(const char *dir, const char *ext,
       bool include_dirs, bool include_hidden, bool include_compressed,
-      struct string_list *list);
+      struct path_list *list);
 
 /* Non-recursive walk with a caller-owned destination. The name is valid
  * only during emit(). Returning false fails the walk. No stat userdata. */
@@ -156,39 +156,21 @@ dir_list_sorted_paths_t *dir_list_sorted_paths_new(const char *dir,
 const char *dir_list_sorted_path_at(dir_list_sorted_paths_t *paths, size_t index);
 void dir_list_sorted_paths_free(dir_list_sorted_paths_t *paths);
 
-/* Optionally attach an owned int64_t to each entry's userdata during
- * enumeration. Missing metadata leaves userdata NULL. */
+/* Collect size or modification time with each directory row. */
 void dir_list_iter_collect_stat(dir_list_iter_t *iter, bool mtime);
-
-/* Opt-in flat name walks only. Successful stat keys follow the NUL in
- * the name allocation. Use these accessors instead of reading attr.i
- * directly. A negative attribute encodes the byte offset and file type
- * without growing string_list_elem, including on 32-bit targets. */
 void dir_list_iter_collect_name_stat(dir_list_iter_t *iter, bool mtime);
 
-static INLINE int dir_list_name_type(int attr)
+static INLINE bool dir_paths_name_stat(const struct path_entry *entry, int64_t *key)
 {
-   return attr < 0 ? ((-1 - attr) & 7) : attr;
-}
-
-static INLINE bool dir_list_name_stat(const struct string_list_elem *elem, int64_t *key)
-{
-   int attr = elem->attr.i;
-   if (attr < 0)
-   {
-      /* The filename need not end on an aligned address. */
-      memcpy(key, elem->data + ((-1 - attr) >> 3), sizeof(*key));
-      return true;
-   }
-   if (!elem->userdata)
+   if (!entry->has_stat)
       return false;
-   *key = *(const int64_t*)elem->userdata;
+   *key = entry->stat_value;
    return true;
 }
 
 /**
  * dir_list_iter_step:
- * @iter          : iterator from dir_list_iter_new().
+ * @iter          : iterator from dir_paths_iter_new().
  * @within_budget : optional; consulted between entries, return false
  *                  to make the step yield.  NULL runs to completion.
  * @userdata      : passed to @within_budget.
@@ -199,7 +181,7 @@ static INLINE bool dir_list_name_stat(const struct string_list_elem *elem, int64
  * @within_budget is consulted before each further entry.
  *
  * @return 1 when the walk has completed (the list now equals what
- * dir_list_new() would have produced, pre-sort), 0 when yielding with
+ * dir_paths_new() would have produced, pre-sort), 0 when yielding with
  * work remaining, -1 on allocation failure (the walk is abandoned;
  * free the iterator).
  **/
@@ -217,120 +199,110 @@ int dir_list_iter_step(dir_list_iter_t *iter,
 void dir_list_iter_free(dir_list_iter_t *iter);
 
 /**
- * dir_list_initialize:
+ * dir_paths_initialize:
  *
- * NOTE: @list must zero initialised before
- * calling this function, otherwise UB.
+ * Initialize a fresh header. Release earlier contents with
+ * path_list_clear() before reusing a header.
  **/
-bool dir_list_initialize(struct string_list *list,
+bool dir_paths_initialize(struct path_list *list,
       const char *dir,
       const char *ext, bool include_dirs,
       bool include_hidden, bool include_compressed,
       bool recursive);
 
 /* The comparator type dir_list orders listings with (qsort
- * signature over struct string_list_elem). */
+ * signature over struct path_entry). */
 typedef int (*dir_list_sort_cmp_t)(const void *a, const void *b);
 
 /* Compare borrowed paths in directory-list order. */
 int dir_list_compare_paths(const char *a, const char *b, bool ignore_ext);
 
-/* Compare two string_list_elem names including their extensions. */
-int dir_list_compare_name(const void *a, const void *b);
+/* Compare two path_entry names including their extensions. */
+int dir_paths_compare_name(const void *a, const void *b);
 
 /**
- * dir_list_sort_cmp:
+ * dir_paths_sort_cmp:
  * @dir_first  : sort directories before files?
  * @ignore_ext : ignore file extensions when comparing?
  *
- * The exact comparator dir_list_sort() / dir_list_sort_ignore_ext()
+ * The exact comparator dir_paths_sort() / dir_paths_sort_ignore_ext()
  * use, for callers that need the same ordering through a different
  * sorting strategy (e.g. an incremental sort under a time budget).
  * Two listings sorted with the same comparator agree everywhere
  * except among entries that compare equal, whose relative order was
  * never specified (qsort is not stable).
  **/
-dir_list_sort_cmp_t dir_list_sort_cmp(bool dir_first, bool ignore_ext);
+dir_list_sort_cmp_t dir_paths_sort_cmp(bool dir_first, bool ignore_ext);
 
 /**
- * dir_list_sort_shift:
+ * dir_paths_sort_shift:
  * @list : the directory listing.
  *
  * Every entry of a folder's listing starts with the folder's path, so
  * sorting what follows it gives the same order. Moves every entry's
  * string past the folder path all of them share (up to and including
- * a separator), for a sort through dir_list_sort_cmp() that then
- * need not compare it again and again. dir_list_sort() does this
+ * a separator), for a sort through dir_paths_sort_cmp() that then
+ * need not compare it again and again. dir_paths_sort() does this
  * itself.
  *
  * Returns: how far the strings were moved, for
- * dir_list_sort_unshift() to move them back before anything else
+ * dir_paths_sort_unshift() to move them back before anything else
  * reads or frees them. 0 when they share none.
  **/
-size_t dir_list_sort_shift(struct string_list *list);
+size_t dir_paths_sort_shift(struct path_list *list);
 
-void dir_list_sort_unshift(struct string_list *list, size_t shift);
+void dir_paths_sort_unshift(struct path_list *list, size_t shift);
 
 /**
- * dir_list_sort_keys_new:
+ * dir_paths_sort_keys_new:
  *
  * Case-folded copies of the entries' names (folded as
- * dir_list_sort_cmp() compares, each extension's place noted), so that
- * a sort through dir_list_sort_keys_cmp() compares bytes with
+ * dir_paths_sort_cmp() compares, each extension's place noted), so that
+ * a sort through dir_paths_sort_keys_cmp() compares bytes with
  * strcmp()/memcmp() rather than folding both names at every compare.
- * The same order as dir_list_sort_cmp(). Room for them is had here;
- * dir_list_sort_keys_fill() makes them, pointing each entry's data at
+ * The same order as dir_paths_sort_cmp(). Room for them is had here;
+ * dir_paths_sort_keys_fill() makes them, pointing each entry's name at
  * its key, with @budget_cb asked between batches whether to go on
  * (NULL: all at once), and is true once every entry is keyed: sort
- * only then. Folds what data points at, so after dir_list_sort_shift()
+ * only then. Folds the current name, so after dir_paths_sort_shift()
  * if that is used.
  *
- * dir_list_sort_keys_free() points each keyed entry back at its name,
+ * dir_paths_sort_keys_free() points each keyed entry back at its name,
  * in whatever order the sort has left the entries, and frees the
- * keys; nothing may read or change the entries' data in between but
- * the sort. dir_list_sort_keys_new() gives NULL (the list untouched)
- * when the keys could not be had: sort with dir_list_sort_cmp() then.
+ * keys; nothing may read or change the entries' names in between but
+ * the sort. dir_paths_sort_keys_new() gives NULL (the list untouched)
+ * when the keys could not be had: sort with dir_paths_sort_cmp() then.
  **/
 typedef struct dir_list_sort_keys dir_list_sort_keys_t;
-dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list);
+dir_list_sort_keys_t *dir_paths_sort_keys_new(struct path_list *list);
 /* When the order is known up front, store only the folded name or
- * stem. Compare either form with dir_list_sort_keys_cmp(dir_first, false)
+ * stem. Compare either form with dir_paths_sort_keys_cmp(dir_first, false)
  * since the key itself already excludes any ignored extension. */
-dir_list_sort_keys_t *dir_list_sort_keys_new_for_sort(struct string_list *list,
+dir_list_sort_keys_t *dir_paths_sort_keys_new_for_sort(struct path_list *list,
       bool ignore_ext);
-bool dir_list_sort_keys_fill(struct string_list *list,
+bool dir_paths_sort_keys_fill(struct path_list *list,
       dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud);
-void dir_list_sort_keys_free(struct string_list *list,
+void dir_paths_sort_keys_free(struct path_list *list,
       dir_list_sort_keys_t *keys);
-dir_list_sort_cmp_t dir_list_sort_keys_cmp(bool dir_first, bool ignore_ext);
+dir_list_sort_cmp_t dir_paths_sort_keys_cmp(bool dir_first, bool ignore_ext);
 
 /**
- * dir_list_sort:
+ * dir_paths_sort:
  * @list      : pointer to the directory listing.
  * @dir_first : move the directories in the listing to the top?
  *
  * Sorts a directory listing.
  **/
-void dir_list_sort(struct string_list *list, bool dir_first);
+void dir_paths_sort(struct path_list *list, bool dir_first);
 
 /**
- * dir_list_sort_ignore_ext:
+ * dir_paths_sort_ignore_ext:
  * @list      : pointer to the directory listing.
  * @dir_first : move the directories in the listing to the top?
  *
  * Sorts a directory listing. File extensions are ignored.
  **/
-void dir_list_sort_ignore_ext(struct string_list *list, bool dir_first);
-
-/**
- * dir_list_free:
- * @list : pointer to the directory listing
- *
- * Frees a directory listing.
- **/
-void dir_list_free(struct string_list *list);
-
-bool dir_list_deinitialize(struct string_list *list);
+void dir_paths_sort_ignore_ext(struct path_list *list, bool dir_first);
 
 RETRO_END_DECLS
 

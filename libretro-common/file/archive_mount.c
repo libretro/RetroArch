@@ -523,20 +523,21 @@ int file_archive_stat(const char *path, int64_t *size)
    return flags;
 }
 
-struct string_list *file_archive_children(const char *path, bool hidden)
+char *file_archive_child_names(const char *path, bool hidden)
 {
    char buf[PATH_MAX_LENGTH];
    const char *key;
    size_t n;
    layer_t *l = lookup_root(NULL, path, buf, &key, &n);
-   struct string_list *list = NULL;
+   char *names = NULL;
+   size_t used = 0, capacity = 0, last = 0;
    if (l)
    {
       unsigned i;
       key = directory_key(l, buf, key, &n);
       for (i = lower_member(l, key); i < l->count; i++)
       {
-         union string_list_elem_attr attr;
+         bool is_dir;
          const char *name = l->members[i].entry->name;
          const char *s;
          size_t len;
@@ -544,8 +545,8 @@ struct string_list *file_archive_children(const char *path, bool hidden)
             break;
          s = name + n;
          len = strcspn(s, "/");
-         attr.i = s[len] == '/';
-         if (attr.i && i + 1 < l->count
+         is_dir = s[len] == '/';
+         if (is_dir && i + 1 < l->count
                && !strncmp(l->members[i + 1].entry->name, name, n + len + 1))
          {
             /* Descendants share the prefix through the slash and are
@@ -564,17 +565,35 @@ struct string_list *file_archive_children(const char *path, bool hidden)
          }
          if (!hidden && *s == '.')
             continue;
-         if (!list && !(list = string_list_new()))
-            break;
-         if (list->size && !strncmp(list->elems[list->size-1].data, s, len)
-               && !list->elems[list->size-1].data[len])
+         if (used && !strncmp(names + last + 1, s, len)
+               && !names[last + 1 + len])
             continue;
-         if (!string_list_append_n(list, s, len, attr))
+         if (used > (size_t)-1 - 3 || len > (size_t)-1 - 3 - used)
             break;
+         if (capacity < used + len + 3)
+         {
+            size_t need = used + len + 3;
+            char *grown;
+            if (capacity <= (size_t)-1 / 2 && need < capacity * 2)
+               need = capacity * 2;
+            if (need < 128)
+               need = 128;
+            grown = (char*)realloc(names, need);
+            if (!grown)
+               break;
+            names = grown;
+            capacity = need;
+         }
+         last = used;
+         names[used++] = is_dir ? 2 : 1;
+         memcpy(names + used, s, len);
+         used += len;
+         names[used++] = '\0';
+         names[used] = '\0';
       }
       drop_layer(l);
    }
-   return list;
+   return names;
 }
 
 #define ARCHIVE_CACHE_LIMIT (16u * 1024 * 1024)

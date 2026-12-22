@@ -6378,8 +6378,8 @@ struct libretro_vfs_implementation_dir
    size_t entry_prefix_len;
 #endif
 #ifdef HAVE_ASSET_MOUNTS
-   struct string_list *children;
-   size_t child;
+   char *children;
+   const char *child;
    uint64_t native_names;
    bool virtual_only;
 #endif
@@ -7543,13 +7543,13 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
 {
    libretro_vfs_implementation_dir *d = vfs_native_opendir(name, include_hidden);
 #ifdef HAVE_ASSET_MOUNTS
-   struct string_list *children = file_archive_children(name, include_hidden);
+   char *children = file_archive_child_names(name, include_hidden);
    if (children && !d)
    {
       d = (libretro_vfs_implementation_dir*)calloc(1, sizeof(*d));
       if (!d)
       {
-         string_list_free(children);
+         free(children);
          return NULL;
       }
       d->virtual_only = true;
@@ -7726,10 +7726,15 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *rdir)
          }
          return true;
       }
-      while (rdir->child < rdir->children->size)
+      while (true)
       {
          char path[PATH_MAX_LENGTH];
-         const char *name = rdir->children->elems[rdir->child++].data;
+         const char *entry = rdir->child
+               ? rdir->child + strlen(rdir->child) + 1 : rdir->children;
+         const char *name;
+         if (!*entry)
+            break;
+         name = rdir->child = entry + 1;
          if (rdir->virtual_only || !rdir->native_names
                || (rdir->native_names != UINT64_MAX
                   && !(rdir->native_names & vfs_native_name_bit(name))))
@@ -7748,7 +7753,7 @@ const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *rdir
 {
 #ifdef HAVE_ASSET_MOUNTS
    if (rdir && rdir->child)
-      return rdir->children->elems[rdir->child - 1].data;
+      return rdir->child;
 #endif
 #ifdef VFS_HAVE_MTP
    if (rdir->mtp)
@@ -7838,7 +7843,7 @@ bool retro_vfs_dirent_is_dir_impl(libretro_vfs_implementation_dir *rdir)
 {
 #ifdef HAVE_ASSET_MOUNTS
    if (rdir && rdir->child)
-      return rdir->children->elems[rdir->child - 1].attr.i != 0;
+      return rdir->child[-1] == 2;
 #endif
 #ifdef VFS_HAVE_MTP
    if (rdir->mtp)
@@ -8151,7 +8156,7 @@ int retro_vfs_closedir_impl(libretro_vfs_implementation_dir *rdir)
 #ifdef HAVE_ASSET_MOUNTS
    if (rdir && rdir->children)
    {
-      string_list_free(rdir->children);
+      free(rdir->children);
       if (rdir->virtual_only)
       {
          free(rdir);

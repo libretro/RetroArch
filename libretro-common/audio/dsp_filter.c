@@ -31,7 +31,6 @@
 #include <file/file_path.h>
 #include <file/config_file_userdata.h>
 #include <features/features_cpu.h>
-#include <lists/string_list.h>
 #include <string/stdstring.h>
 #include <libretro_dspfilter.h>
 
@@ -283,25 +282,6 @@ retro_dsp_filter_t *retro_dsp_filter_new_with_source(const char *filter_config,
 error:
    retro_dsp_filter_free(dsp);
    return NULL;
-}
-
-static bool dsp_list_source(const void *source, retro_dsp_load_path_t load, void *ctx)
-{
-   const struct string_list *list = (const struct string_list*)source;
-   size_t i;
-   for (i = 0; i < list->size; i++)
-      if (!load(ctx, list->elems[i].data))
-         return false;
-   return true;
-}
-
-retro_dsp_filter_t *retro_dsp_filter_new(const char *filter_config,
-      void *string_data, float sample_rate)
-{
-   retro_dsp_filter_t *dsp = retro_dsp_filter_new_with_source(filter_config,
-         string_data ? dsp_list_source : NULL, string_data, sample_rate);
-   string_list_free((struct string_list*)string_data);
-   return dsp;
 }
 
 void retro_dsp_filter_free(retro_dsp_filter_t *dsp)

@@ -37,7 +37,6 @@
 #include <compat/strl.h>
 #include <encodings/base64.h>
 #include <features/features_cpu.h>
-#include <lists/string_list.h>
 #include <retro_common_api.h>
 #include <retro_miscellaneous.h>
 #include <string/stdstring.h>
@@ -194,9 +193,7 @@ typedef struct response
    /* Response header lines in one block: each "Name: value" line
     * NUL-terminated, the block ending in an empty line.  One
     * allocation for the whole set, grown by doubling and bounded by
-    * NET_HTTP_MAX_HEADER_BYTES; NULL until the first line.  This used
-    * to be a string_list - its struct, a 32-slot array and a strdup
-    * per line, for every transfer. */
+    * NET_HTTP_MAX_HEADER_BYTES; NULL until the first line. */
    char *hdr;
    size_t hdr_len;   /* bytes used, final terminator excluded */
    size_t hdr_cap;
@@ -4063,35 +4060,6 @@ bool net_http_body_is_framed(const char *headers)
          return true;
    }
    return false;
-}
-
-/* Legacy form, for code outside RetroArch that still takes the headers
- * as a string_list.  Nothing in-tree calls it: it costs the per-line
- * allocations net_http_headers_take() exists to avoid.  The list is a
- * fresh copy each call, owned by the caller; the block stays with the
- * handle. */
-struct string_list *net_http_headers_ex(struct http_t *state, bool accept_err)
-{
-   union string_list_elem_attr attr;
-   struct string_list *list;
-   const char *h = net_http_headers_block(state, accept_err);
-   if (!h || !(list = string_list_new()))
-      return NULL;
-   attr.i = 0;
-   for (; *h; h += strlen(h) + 1)
-   {
-      if (!string_list_append(list, h, attr))
-      {
-         string_list_free(list);
-         return NULL;
-      }
-   }
-   return list;
-}
-
-struct string_list *net_http_headers(struct http_t *state)
-{
-   return net_http_headers_ex(state, false);
 }
 
 /**

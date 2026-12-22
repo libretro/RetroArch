@@ -30,7 +30,6 @@
 
 #include <net/net_http.h>
 #include <net/net_compat.h>
-#include <lists/string_list.h>
 #include <features/features_cpu.h>
 
 #define MAX_CONNS   16
@@ -1221,14 +1220,10 @@ static char many_head[8192];
 static void run_section_headers(void)
 {
    struct xfer a;
-   struct string_list *l;
-   struct http_connection_t *conn;
-   struct http_t *h;
    const char *line;
    unsigned long few, many;
    size_t off, i;
    int n;
-   char url[128];
    struct step st[1];
    static const struct step s_one[] = {
       { "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", 0, B_NONE, 0 },
@@ -1279,22 +1274,7 @@ static void run_section_headers(void)
          "64 header lines cost no per-line allocations");
    xfer_free(&a);
 
-   /* Legacy string_list accessor, for code outside RetroArch. */
-   case_begin(s_vals, 1, 0);
-   snprintf(url, sizeof(url), "http://127.0.0.1:%d/legacy", srv_port);
-   conn = net_http_connection_new(url, "GET", NULL);
-   net_http_connection_iterate(conn);
-   net_http_connection_done(conn);
-   h = net_http_new(conn);
-   net_http_connection_free(conn);
-   while (h && !net_http_update(h, NULL, NULL))
-      net_http_wait(h, 20);
-   l = net_http_headers_ex(h, false);
-   check(l && l->size == 5 && !strcmp(l->elems[1].data, "ETag:   \"v1\""),
-         "net_http_headers_ex: legacy string_list still built from the block");
-   if (l)
-      string_list_free(l);
-   net_http_delete(h);
+
 }
 
 /* ---- interim responses do not frame the final one ---- */
