@@ -40,6 +40,13 @@
 
 RETRO_BEGIN_DECLS
 
+/* Both playlist commands borrow the entry for the duration of command_event(). */
+struct command_playlist_add
+{
+   const struct playlist_entry *entry;
+   const char *playlist_path;
+};
+
 enum event_command
 {
    CMD_SPECIAL = -1,

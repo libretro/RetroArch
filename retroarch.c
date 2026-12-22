@@ -5832,7 +5832,7 @@ bool command_event(enum event_command cmd, void *data)
          break;
       case CMD_EVENT_ADD_TO_FAVORITES:
          {
-            struct string_list *str_list = (struct string_list*)data;
+            const struct command_playlist_add *add = (const struct command_playlist_add*)data;
 
             /* Check whether favourites playlist is at capacity */
             if (     playlist_size(g_defaults.content_favorites)
@@ -5844,41 +5844,30 @@ bool command_event(enum event_command cmd, void *data)
                return true;
             }
 
-            if (str_list)
+            if (add && add->entry)
             {
-               if (str_list->size >= 6)
+               bool playlist_sort_alphabetical = settings->bools.playlist_sort_alphabetical;
+
+               /* Write playlist entry */
+               if (playlist_push(g_defaults.content_favorites, add->entry))
                {
-                  struct playlist_entry entry     = {0};
-                  bool playlist_sort_alphabetical = settings->bools.playlist_sort_alphabetical;
+                  const char *_msg;
+                  enum playlist_sort_mode current_sort_mode =
+                     playlist_get_sort_mode(g_defaults.content_favorites);
 
-                  entry.path      = str_list->elems[0].data; /* content_path */
-                  entry.label     = str_list->elems[1].data; /* content_label */
-                  entry.core_path = str_list->elems[2].data; /* core_path */
-                  entry.core_name = str_list->elems[3].data; /* core_name */
-                  entry.crc32     = str_list->elems[4].data; /* crc32 */
-                  entry.db_name   = str_list->elems[5].data; /* db_name */
+                  /* New addition - need to resort if option is enabled */
+                  if (     (playlist_sort_alphabetical
+                        && (current_sort_mode == PLAYLIST_SORT_MODE_DEFAULT))
+                        || (current_sort_mode == PLAYLIST_SORT_MODE_ALPHABETICAL))
+                     playlist_qsort(g_defaults.content_favorites);
 
-                  /* Write playlist entry */
-                  if (playlist_push(g_defaults.content_favorites, &entry))
-                  {
-                     const char *_msg;
-                     enum playlist_sort_mode current_sort_mode =
-                        playlist_get_sort_mode(g_defaults.content_favorites);
-
-                     /* New addition - need to resort if option is enabled */
-                     if (     (playlist_sort_alphabetical
-                           && (current_sort_mode == PLAYLIST_SORT_MODE_DEFAULT))
-                           || (current_sort_mode == PLAYLIST_SORT_MODE_ALPHABETICAL))
-                        playlist_qsort(g_defaults.content_favorites);
-
-                     playlist_write_file(g_defaults.content_favorites);
-                     _msg = msg_hash_to_str(MSG_ADDED_TO_FAVORITES);
-                     runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-                           MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+                  playlist_write_file(g_defaults.content_favorites);
+                  _msg = msg_hash_to_str(MSG_ADDED_TO_FAVORITES);
+                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
 #if TARGET_OS_TV
-                     update_topshelf();
+                  update_topshelf();
 #endif
-                  }
                }
             }
             break;
@@ -5886,72 +5875,61 @@ bool command_event(enum event_command cmd, void *data)
          case CMD_EVENT_ADD_TO_PLAYLIST:
          {
 #ifdef HAVE_MENU
-            struct string_list *str_list = (struct string_list*)data;
+            const struct command_playlist_add *add = (const struct command_playlist_add*)data;
 
-            if (str_list)
+            if (add && add->entry && add->playlist_path)
             {
-               if (str_list->size >= 7)
+               playlist_t * playlist;
+               playlist_config_t playlist_config;
+
+               bool playlist_sort_alphabetical = settings->bools.playlist_sort_alphabetical;
+
+               /* load the playlist */
+               playlist_config.capacity            = COLLECTION_SIZE;
+               playlist_config.old_format          = settings->bools.playlist_use_old_format;
+               playlist_config.compress            = settings->bools.playlist_compression;
+               playlist_config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+               playlist_config_set_base_content_directory(&playlist_config,
+                     settings->bools.playlist_portable_paths
+                     ? settings->paths.directory_menu_content
+                     : NULL);
+               playlist_config_set_path(&playlist_config, add->playlist_path);
+               playlist = playlist_init(&playlist_config);
+
+               /* Check whether favourites playlist is at capacity */
+               if (     playlist_size(playlist)
+                     >= playlist_capacity(playlist))
                {
-                  playlist_t * playlist;
-                  playlist_config_t playlist_config;
-
-                  struct playlist_entry entry     = {0};
-                  bool playlist_sort_alphabetical = settings->bools.playlist_sort_alphabetical;
-
-                  entry.path      = str_list->elems[0].data; /* content_path */
-                  entry.label     = str_list->elems[1].data; /* content_label */
-                  entry.core_path = str_list->elems[2].data; /* core_path */
-                  entry.core_name = str_list->elems[3].data; /* core_name */
-                  entry.crc32     = str_list->elems[4].data; /* crc32 */
-                  entry.db_name   = str_list->elems[5].data; /* db_name */
-
-                  /* load the playlist */
-                  playlist_config.capacity            = COLLECTION_SIZE;
-                  playlist_config.old_format          = settings->bools.playlist_use_old_format;
-                  playlist_config.compress            = settings->bools.playlist_compression;
-                  playlist_config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
-                  playlist_config_set_base_content_directory(&playlist_config,
-                        settings->bools.playlist_portable_paths
-                        ? settings->paths.directory_menu_content
-                        : NULL);
-                  playlist_config_set_path(&playlist_config, str_list->elems[6].data);
-                  playlist = playlist_init(&playlist_config);
-
-                  /* Check whether favourites playlist is at capacity */
-                  if (     playlist_size(playlist)
-                        >= playlist_capacity(playlist))
-                  {
-                     const char *_msg = msg_hash_to_str(MSG_ADD_TO_PLAYLIST_FAILED);
-                     runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-                           MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
-                     playlist_free(playlist);
-                     return true;
-                  }
-
-                  /* Write playlist entry */
-                  if (playlist_push(playlist, &entry))
-                  {
-                     const char *_msg = NULL;
-                     enum playlist_sort_mode current_sort_mode =
-                        playlist_get_sort_mode(playlist);
-
-                     /* New addition - need to resort if option is enabled */
-                     if (     (playlist_sort_alphabetical
-                           && (current_sort_mode == PLAYLIST_SORT_MODE_DEFAULT))
-                           || (current_sort_mode == PLAYLIST_SORT_MODE_ALPHABETICAL))
-                        playlist_qsort(playlist);
-
-                     playlist_write_file(playlist);
-                     _msg = msg_hash_to_str(MSG_ADDED_TO_PLAYLIST);
-                     runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
-                           MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-                  }
+                  const char *_msg = msg_hash_to_str(MSG_ADD_TO_PLAYLIST_FAILED);
+                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
                   playlist_free(playlist);
-                  menu_st->flags                  |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-                  if (menu_st->driver_ctx->environ_cb)
-                     menu_st->driver_ctx->environ_cb(MENU_ENVIRON_RESET_HORIZONTAL_LIST,
-                           NULL, menu_st->userdata);
+                  return true;
                }
+
+               /* Write playlist entry */
+               if (playlist_push(playlist, add->entry))
+               {
+                  const char *_msg = NULL;
+                  enum playlist_sort_mode current_sort_mode =
+                     playlist_get_sort_mode(playlist);
+
+                  /* New addition - need to resort if option is enabled */
+                  if (     (playlist_sort_alphabetical
+                        && (current_sort_mode == PLAYLIST_SORT_MODE_DEFAULT))
+                        || (current_sort_mode == PLAYLIST_SORT_MODE_ALPHABETICAL))
+                     playlist_qsort(playlist);
+
+                  playlist_write_file(playlist);
+                  _msg = msg_hash_to_str(MSG_ADDED_TO_PLAYLIST);
+                  runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+                        MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+               }
+               playlist_free(playlist);
+               menu_st->flags                  |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+               if (menu_st->driver_ctx->environ_cb)
+                  menu_st->driver_ctx->environ_cb(MENU_ENVIRON_RESET_HORIZONTAL_LIST,
+                        NULL, menu_st->userdata);
             }
 #endif
             break;

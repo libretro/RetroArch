@@ -7180,10 +7180,9 @@ static int action_ok_reset_core_association(const char *path,
    return 0;
 }
 
-/* This function is called when selecting 'add to favorites'
- * while viewing the quick menu (i.e. content is running) */
-static int action_ok_add_to_favorites(const char *path,
-      const char *label, unsigned type, size_t idx, size_t entry_idx)
+/* Shared by the quick menu's favorites and playlist actions. */
+static int action_ok_add_running_content(enum event_command event,
+      const char *destination)
 {
    const char *content_path = path_get(RARCH_PATH_CONTENT);
    int ret = 0;
@@ -7192,23 +7191,18 @@ static int action_ok_add_to_favorites(const char *path,
     * > If content path is empty, cannot do anything... */
    if (content_path && *content_path)
    {
-      union string_list_elem_attr attr;
+      struct playlist_entry incoming = {0};
+      struct command_playlist_add add = { &incoming, destination };
       char core_name[NAME_MAX_LENGTH];
       char content_label[NAME_MAX_LENGTH];
       char core_path[PATH_MAX_LENGTH];
       runloop_state_t *runloop_st       = runloop_state_get_ptr();
       struct retro_system_info *sysinfo = &runloop_st->system.info;
-      struct string_list *str_list      = NULL;
       const char *crc32                 = NULL;
       const char *db_name               = NULL;
 
       core_path[0]     = '\0';
       core_name[0]     = '\0';
-
-      /* Create string list container for playlist parameters */
-      attr.i           = 0;
-      if (!(str_list = string_list_new()))
-         return 0;
 
       /* Determine playlist parameters */
 
@@ -7274,32 +7268,24 @@ static int action_ok_add_to_favorites(const char *path,
          }
       }
 
-      /* Copy playlist parameters into string list
-       *   [0]: content_path
-       *   [1]: content_label
-       *   [2]: core_path
-       *   [3]: core_name
-       *   [4]: crc32
-       *   [5]: db_name */
-      string_list_append(str_list, content_path, attr);
-      string_list_append(str_list, content_label, attr);
-      string_list_append(str_list, core_path, attr);
-      string_list_append(str_list, core_name, attr);
-      string_list_append(str_list, (crc32 && *crc32)
-            ? crc32 : "", attr);
-      string_list_append(str_list, (db_name && *db_name)
-            ? db_name : "", attr);
+      incoming.path      = (char*)content_path;
+      incoming.label     = content_label;
+      incoming.core_path = core_path;
+      incoming.core_name = core_name;
+      incoming.crc32     = (char*)crc32;
+      incoming.db_name   = (char*)db_name;
 
-      /* Trigger 'ADD_TO_FAVORITES' event */
-      if (!command_event(CMD_EVENT_ADD_TO_FAVORITES, (void*)str_list))
+      if (!command_event(event, &add))
          ret = -1;
-
-      /* Clean up */
-      string_list_free(str_list);
-      str_list = NULL;
    }
 
    return ret;
+}
+
+static int action_ok_add_to_favorites(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return action_ok_add_running_content(CMD_EVENT_ADD_TO_FAVORITES, NULL);
 }
 
 /* This function is called when selecting 'add to playlist'
@@ -7307,128 +7293,12 @@ static int action_ok_add_to_favorites(const char *path,
 static int action_ok_add_entry_to_playlist_quickmenu(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   const char *content_path = path_get(RARCH_PATH_CONTENT);
-   int ret = 0;
-
-   /* Error checking
-    * > If content path is empty, cannot do anything... */
-   if (content_path && *content_path)
-   {
-      union string_list_elem_attr attr;
-      char core_name[NAME_MAX_LENGTH];
-      char content_label[NAME_MAX_LENGTH];
-      char core_path[PATH_MAX_LENGTH];
-      runloop_state_t *runloop_st       = runloop_state_get_ptr();
-      struct retro_system_info *sysinfo = &runloop_st->system.info;
-      struct string_list *str_list      = NULL;
-      const char *crc32                 = NULL;
-      const char *db_name               = NULL;
-
-      core_path[0]     = '\0';
-      core_name[0]     = '\0';
-
-      /* Create string list container for playlist parameters */
-      attr.i           = 0;
-      if (!(str_list = string_list_new()))
-         return 0;
-
-      /* Determine playlist parameters */
-
-      /* > content_label */
-      if (*runloop_st->name.label)
-         strlcpy(content_label, runloop_st->name.label,
-               sizeof(content_label));
-      else
-         content_label[0] = '\0';
-
-      /* Label is empty - use file name instead */
-      if (!*content_label)
-         fill_pathname(content_label,
-               path_basename(content_path), "",
-               sizeof(content_label));
-
-      /* > core_path + core_name */
-      if (sysinfo)
-      {
-         const char *a = path_get(RARCH_PATH_CORE);
-         if (a && *a)
-         {
-            core_info_t *core_info = NULL;
-            /* >> core_path */
-            strlcpy(core_path, a, sizeof(core_path));
-            /* >> core_name
-             * (always use display name, if available) */
-            if (core_info_find(core_path, &core_info))
-               if (core_info->display_name && *core_info->display_name)
-                  strlcpy(core_name, core_info->display_name,
-                        sizeof(core_name));
-         }
-
-         /* >> core_name (continued) */
-         if (      !*core_name
-               && (sysinfo->library_name && *sysinfo->library_name))
-            strlcpy(core_name, sysinfo->library_name, sizeof(core_name));
-      }
-
-      if (!*core_path || !*core_name)
-      {
-         strlcpy(core_path, FILE_PATH_DETECT, sizeof(core_path));
-         strlcpy(core_name, FILE_PATH_DETECT, sizeof(core_name));
-      }
-
-      /* > crc32 + db_name */
-      {
-         menu_handle_t *menu = menu_state_get_ptr()->driver_data;
-         if (menu)
-         {
-            playlist_t *playlist_curr = playlist_get_cached();
-
-            if (playlist_index_is_valid(playlist_curr,
-                     menu->rpl_entry_selection_ptr,
-                     content_path, core_path))
-            {
-               playlist_get_crc32(playlist_curr,
-                     menu->rpl_entry_selection_ptr, &crc32);
-               playlist_get_db_name(playlist_curr,
-                     menu->rpl_entry_selection_ptr, &db_name);
-            }
-         }
-      }
-
-      /* Copy playlist parameters into string list
-       *   [0]: content_path
-       *   [1]: content_label
-       *   [2]: core_path
-       *   [3]: core_name
-       *   [4]: crc32
-       *   [5]: db_name
-       *   [6]: playlist*/
-      string_list_append(str_list, content_path, attr);
-      string_list_append(str_list, content_label, attr);
-      string_list_append(str_list, core_path, attr);
-      string_list_append(str_list, core_name, attr);
-      string_list_append(str_list, (crc32 && *crc32)
-            ? crc32 : "", attr);
-      string_list_append(str_list, (db_name && *db_name)
-            ? db_name : "", attr);
-      string_list_append(str_list, label, attr);
-
-      /* Trigger 'ADD_TO_PLAYLIST' event */
-      if (!command_event(CMD_EVENT_ADD_TO_PLAYLIST, (void*)str_list))
-         ret = -1;
-
-      /* Clean up */
-      string_list_free(str_list);
-      str_list = NULL;
-   }
-
-   return ret;
+   return action_ok_add_running_content(CMD_EVENT_ADD_TO_PLAYLIST, label);
 }
 
-/* This function is called when selecting 'add to playlist'
- * while viewing a playlist entry */
-static int action_ok_add_entry_to_playlist(const char *path,
-      const char *label, unsigned type, size_t idx, size_t entry_idx)
+/* Shared by the selected playlist entry's favorites and playlist actions. */
+static int action_ok_add_selected_content(enum event_command event,
+      const char *destination)
 {
    playlist_t *playlist_curr           = playlist_get_cached();
    const struct playlist_entry *entry  = NULL;
@@ -7439,16 +7309,9 @@ static int action_ok_add_entry_to_playlist(const char *path,
       return 0;
    if (!menu)
       return -1;
-   if (!label)
+   if (event == CMD_EVENT_ADD_TO_PLAYLIST && !destination)
       return 0;
 
-   /*
-    *
-    * path = menu entry select.  use this to identify the menu item to add the content to
-    * entry->path = The file path of the currently selected content
-    * [INFO] [playlist] = Add to Favorites
-    * [INFO] [content_path] = C:\roms\Arcade - Mame 2003 Plus\aburner2.zip
-    */
    /* Read current playlist parameters */
    playlist_get_index(playlist_curr, menu->rpl_entry_selection_ptr, &entry);
 
@@ -7456,45 +7319,31 @@ static int action_ok_add_entry_to_playlist(const char *path,
     * > If content path is empty, cannot do anything... */
    if (entry->path && *entry->path)
    {
-      union string_list_elem_attr attr;
+      struct playlist_entry incoming = {0};
+      struct command_playlist_add add = { &incoming, destination };
+      char fallback_content_label[PATH_MAX_LENGTH];
       char core_display_name[NAME_MAX_LENGTH];
       char core_name[NAME_MAX_LENGTH];
       char core_path[PATH_MAX_LENGTH];
-      struct string_list *str_list         = NULL;
 
       core_display_name[0] = '\0';
       core_path[0]         = '\0';
       core_name[0]         = '\0';
 
-      /* Create string list container for playlist parameters */
-      attr.i               = 0;
-      if (!(str_list = string_list_new()))
-         return 0;
-
-      /* Copy playlist parameters into string list
-       *   [0]: content_path
-       *   [1]: content_label
-       *   [2]: core_path
-       *   [3]: core_name
-       *   [4]: crc32
-       *   [5]: db_name
-       *   [6]: playlist*/
-
       /* > content_path */
-      string_list_append(str_list, entry->path, attr);
+      incoming.path = entry->path;
 
       /* > content_label */
       if (entry->label && *entry->label)
-         string_list_append(str_list, entry->label, attr);
+         incoming.label = entry->label;
       else
       {
          /* Label is empty - use file name instead */
-         char fallback_content_label[PATH_MAX_LENGTH];
          fallback_content_label[0] = '\0';
          fill_pathname(fallback_content_label,
                path_basename(entry->path), "",
                sizeof(fallback_content_label));
-         string_list_append(str_list, fallback_content_label, attr);
+         incoming.label = fallback_content_label;
       }
 
       /* Replace "DETECT" with default_core_path + name if available */
@@ -7527,7 +7376,7 @@ static int action_ok_add_entry_to_playlist(const char *path,
          core_info_t *core_info = NULL;
 
          /* >> core_path */
-         string_list_append(str_list, core_path, attr);
+         incoming.core_path = core_path;
 
          /* >> core_name
           * (always use display name, if available) */
@@ -7536,36 +7385,30 @@ static int action_ok_add_entry_to_playlist(const char *path,
                strlcpy(core_display_name, core_info->display_name, sizeof(core_display_name));
 
          if (*core_display_name)
-            string_list_append(str_list, core_display_name, attr);
+            incoming.core_name = core_display_name;
          else
-            string_list_append(str_list, core_name, attr);
+            incoming.core_name = core_name;
       }
       else
       {
-         string_list_append_n(str_list, FILE_PATH_DETECT, STRLEN_CONST(FILE_PATH_DETECT), attr);
-         string_list_append_n(str_list, FILE_PATH_DETECT, STRLEN_CONST(FILE_PATH_DETECT), attr);
+         incoming.core_path = FILE_PATH_DETECT;
+         incoming.core_name = FILE_PATH_DETECT;
       }
 
-      /* crc32 */
-      string_list_append(str_list, (entry->crc32 && *entry->crc32) ? entry->crc32 : "", attr);
+      incoming.crc32   = entry->crc32;
+      incoming.db_name = entry->db_name;
 
-      /* db_name */
-      string_list_append(str_list, (entry->db_name && *entry->db_name) ? entry->db_name : "", attr);
-
-      /* db_name */
-      string_list_append(str_list, label, attr);
-
-
-      /* Trigger 'ADD_TO_FAVORITES' event */
-      if (!command_event(CMD_EVENT_ADD_TO_PLAYLIST, (void*)str_list))
+      if (!command_event(event, &add))
          ret = -1;
-
-      /* Clean up */
-      string_list_free(str_list);
-      str_list = NULL;
    }
 
    return ret;
+}
+
+static int action_ok_add_entry_to_playlist(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
+{
+   return action_ok_add_selected_content(CMD_EVENT_ADD_TO_PLAYLIST, label);
 }
 
 static void action_input_add_entry_to_new_playlist(void *userdata, const char *line)
@@ -7624,129 +7467,7 @@ static int action_ok_add_entry_to_new_playlist(const char *path,
 static int action_ok_add_to_favorites_playlist(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   playlist_t *playlist_curr           = playlist_get_cached();
-   const struct playlist_entry *entry  = NULL;
-   menu_handle_t *menu                 = menu_state_get_ptr()->driver_data;
-   int ret                             = 0;
-
-   if (!playlist_curr)
-      return 0;
-   if (!menu)
-      return -1;
-
-   /* Read current playlist parameters */
-   playlist_get_index(playlist_curr, menu->rpl_entry_selection_ptr, &entry);
-
-   /* Error checking
-    * > If content path is empty, cannot do anything... */
-   if (entry->path && *entry->path)
-   {
-      union string_list_elem_attr attr;
-      char core_display_name[NAME_MAX_LENGTH];
-      char core_name[NAME_MAX_LENGTH];
-      char core_path[PATH_MAX_LENGTH];
-      struct string_list *str_list         = NULL;
-
-      core_display_name[0] = '\0';
-      core_path[0]         = '\0';
-      core_name[0]         = '\0';
-
-      /* Create string list container for playlist parameters */
-      attr.i               = 0;
-      if (!(str_list = string_list_new()))
-         return 0;
-
-      /* Copy playlist parameters into string list
-       *   [0]: content_path
-       *   [1]: content_label
-       *   [2]: core_path
-       *   [3]: core_name
-       *   [4]: crc32
-       *   [5]: db_name */
-
-      /* > content_path */
-      string_list_append(str_list, entry->path, attr);
-
-      /* > content_label */
-      if (entry->label && *entry->label)
-         string_list_append(str_list, entry->label, attr);
-      else
-      {
-         /* Label is empty - use file name instead */
-         char fallback_content_label[PATH_MAX_LENGTH];
-         fallback_content_label[0] = '\0';
-         fill_pathname(fallback_content_label,
-               path_basename(entry->path), "",
-               sizeof(fallback_content_label));
-         string_list_append(str_list, fallback_content_label, attr);
-      }
-
-      /* Replace "DETECT" with default_core_path + name if available */
-      if (     (entry->core_path && *entry->core_path)
-            && (entry->core_name && *entry->core_name))
-      {
-         if (     string_is_equal(entry->core_path, FILE_PATH_DETECT)
-               && string_is_equal(entry->core_name, FILE_PATH_DETECT))
-         {
-            const char *default_core_path = playlist_get_default_core_path(playlist_curr);
-            const char *default_core_name = playlist_get_default_core_name(playlist_curr);
-
-            if (     (default_core_path && *default_core_path)
-                  && (default_core_name && *default_core_name))
-            {
-               strlcpy(core_path, default_core_path, sizeof(core_path));
-               strlcpy(core_name, default_core_name, sizeof(core_name));
-            }
-         }
-         else
-         {
-            strlcpy(core_path, entry->core_path, sizeof(core_path));
-            strlcpy(core_name, entry->core_name, sizeof(core_name));
-         }
-      }
-
-      /* > core_path + core_name */
-      if (*core_path && *core_name)
-      {
-         core_info_t *core_info = NULL;
-
-         /* >> core_path */
-         string_list_append(str_list, core_path, attr);
-
-         /* >> core_name
-          * (always use display name, if available) */
-         if (core_info_find(core_path, &core_info))
-            if (core_info->display_name && *core_info->display_name)
-               strlcpy(core_display_name, core_info->display_name,
-               sizeof(core_display_name));
-
-         if (*core_display_name)
-            string_list_append(str_list, core_display_name, attr);
-         else
-            string_list_append(str_list, core_name, attr);
-      }
-      else
-      {
-         string_list_append_n(str_list, FILE_PATH_DETECT, STRLEN_CONST(FILE_PATH_DETECT), attr);
-         string_list_append_n(str_list, FILE_PATH_DETECT, STRLEN_CONST(FILE_PATH_DETECT), attr);
-      }
-
-      /* crc32 */
-      string_list_append(str_list, (entry->crc32 && *entry->crc32) ? entry->crc32 : "", attr);
-
-      /* db_name */
-      string_list_append(str_list, (entry->db_name && *entry->db_name) ? entry->db_name : "", attr);
-
-      /* Trigger 'ADD_TO_FAVORITES' event */
-      if (!command_event(CMD_EVENT_ADD_TO_FAVORITES, (void*)str_list))
-         ret = -1;
-
-      /* Clean up */
-      string_list_free(str_list);
-      str_list = NULL;
-   }
-
-   return ret;
+   return action_ok_add_selected_content(CMD_EVENT_ADD_TO_FAVORITES, NULL);
 }
 
 static int action_ok_delete_entry(const char *path,
