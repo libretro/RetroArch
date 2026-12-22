@@ -771,46 +771,48 @@ size_t utf8_put(char *s, uint32_t cp)
    return 0;
 }
 
-static bool utf16_to_char(uint8_t **utf_data,
-      size_t *dest_len, const uint16_t *in)
-{
-   const uint16_t *p = in;
-   /* Find length in a single scan */
-   while (*p != 0)
-      p++;
-   {
-      size_t in_len = (size_t)(p - in);
-      /* Single pass with a worst-case allocation instead of the
-       * count-then-encode double pass: a UTF-16 unit encodes to at
-       * most three UTF-8 bytes (a surrogate pair is two units for
-       * four bytes, i.e. two bytes per unit), so 3n + 1 always fits
-       * and the counting pass cost half the throughput of this
-       * function. The buffer is short-lived - the only caller copies
-       * out of it and frees it immediately. */
-      if (in_len > (((size_t)-1) - 1) / 3)
-         return false;
-      if ((*utf_data = (uint8_t*)malloc(3 * in_len + 1)) != 0)
-         return utf16_conv_utf8(*utf_data, dest_len, in, in_len);
-   }
-   return false;
-}
-
-/**
- * utf16_to_char_string:
- **/
 bool utf16_to_char_string(const uint16_t *in, char *s, size_t len)
 {
-   size_t  _len        = 0;
-   uint8_t *utf16_data = NULL;
-   bool            ret = utf16_to_char(&utf16_data, &_len, in);
-   if (ret)
+   const uint16_t *end = in;
+   uint8_t scratch[256];
+   uint8_t *buf = scratch;
+   size_t units, bytes;
+   bool ok;
+
+   while (*end)
+      end++;
+   units = (size_t)(end - in);
+
+   /* Three bytes per UTF-16 unit covers the worst case. For longer
+    * names, count first so ASCII names can still use the stack. */
+   if (units > (sizeof(scratch) - 1) / 3)
    {
-      utf16_data[_len] = 0;
-      strlcpy(s, (const char*)utf16_data, len);
+      if (units > (((size_t)-1) - 1) / 3
+            || !utf16_conv_utf8(NULL, &bytes, in, units))
+         return false;
+      if (bytes >= sizeof(scratch))
+      {
+         /* Write straight to a sufficiently large, disjoint destination.
+          * Keep staging for overlap and byte-wise truncation. */
+         if (bytes < len && ((uintptr_t)s > (uintptr_t)end
+                  || ((uintptr_t)s < (uintptr_t)in
+                     && bytes < (uintptr_t)in - (uintptr_t)s)))
+            buf = (uint8_t*)s;
+         else if (!(buf = (uint8_t*)malloc(bytes + 1)))
+            return false;
+      }
    }
-   free(utf16_data);
-   utf16_data          = NULL;
-   return ret;
+
+   ok = utf16_conv_utf8(buf, &bytes, in, units);
+   if (ok)
+   {
+      buf[bytes] = 0;
+      if (buf != (uint8_t*)s)
+         strlcpy(s, (const char*)buf, len);
+   }
+   if (buf != scratch && buf != (uint8_t*)s)
+      free(buf);
+   return ok;
 }
 
 #if defined(_WIN32) && !defined(_XBOX) && !defined(UNICODE)
