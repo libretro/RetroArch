@@ -12100,6 +12100,23 @@ static bool xmb_draw_settings_parent(xmb_handle_t *xmb,
 
    if (backdrop || alpha <= 0)
       return true;
+   if (xmb->font && xmb->font->renderer && xmb->font->renderer->get_glyph)
+   {
+      const struct font_glyph *glyph = xmb->font->renderer->get_glyph(
+            xmb->font->renderer_data, 0x25c0);
+      if (glyph && VIDEO_SCALE_W(glyph->dims) && VIDEO_SCALE_H(glyph->dims))
+      {
+         float size = xmb->font_size * 0.65f;
+         float scale = size / MAX(VIDEO_SCALE_W(glyph->dims), VIDEO_SCALE_H(glyph->dims));
+         float arrow_x = centre - distance * 0.5f
+               - (VIDEO_SCALE_W(glyph->dims) * 0.5f + glyph->draw_offset_x) * scale;
+         float arrow_y = y
+               - (VIDEO_SCALE_H(glyph->dims) * 0.5f + glyph->draw_offset_y) * scale;
+         xmb_draw_text_internal(false, xmb, video, "\xe2\x97\x80", arrow_x, arrow_y,
+               scale, alpha, TEXT_ALIGN_LEFT, video->dims, xmb->font, false, true);
+         return true;
+      }
+   }
    icon = GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_ARROW]);
    bloom = xmb_focus_pulse(video->frame_time);
    for (i = 0; i < 4; i++)

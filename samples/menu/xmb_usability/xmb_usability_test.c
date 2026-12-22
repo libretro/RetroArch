@@ -52,6 +52,9 @@ static unsigned parent_icon_draws, passive_icon_draws, back_arrow_draws;
 static float parent_icon_x, passive_icon_x, back_arrow_alpha, back_arrow_halo;
 static float parent_icon_alpha, passive_icon_alpha;
 static unsigned failures;
+static unsigned triangle_draws;
+static float triangle_x, triangle_y, triangle_scale, triangle_alpha[2];
+static bool triangle_missing;
 static unsigned scrolling_icon_draws, fixed_meter_draws;
 static float scrolling_icon_alpha;
 static int fixed_meter_left, fixed_switch_right;
@@ -314,6 +317,13 @@ void xmb_test_draw_text(const font_data_t *font, const char *text,
       enum text_alignment align, float scale, bool shadows,
       float shadow_offset, bool outside)
 {
+   if (string_is_equal(text, "\xe2\x97\x80"))
+   {
+      triangle_x = x; triangle_y = y; triangle_scale = scale;
+      if (triangle_draws < 2)
+         triangle_alpha[triangle_draws] = rgba[3];
+      triangle_draws++;
+   }
    if (string_is_equal(text, "Back"))
       bar_text_alpha = rgba[3];
    if (dialog_audit && *text)
@@ -3131,6 +3141,15 @@ static void xmb_test_parent_draw(gfx_display_ctx_draw_t *draw,
    }
 }
 
+static const struct font_glyph *xmb_test_triangle_glyph(void *data, uint32_t code)
+{
+   static struct font_glyph glyph;
+   (void)data;
+   glyph.dims = VIDEO_SCALE_PACK(20, 24);
+   glyph.draw_offset_x = 1; glyph.draw_offset_y = -18;
+   return code == 0x25c0 && !triangle_missing ? &glyph : NULL;
+}
+
 static void xmb_test_settings_parent(void)
 {
    static xmb_handle_t handle;
@@ -3335,6 +3354,35 @@ static void xmb_test_settings_parent(void)
    xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
    CHECK(!parent_icon_draws, "retained rows borrow replacement surfaces rather than stale handles");
    active.handle = 111;
+   {
+      font_renderer_t renderer = {0};
+      font_data_t font = {0};
+      renderer.get_glyph = xmb_test_triangle_glyph;
+      font.renderer = &renderer;
+      handle.font = handle.font_bloom = &font;
+      for (step = 0; step < 5; step++)
+      {
+         video.frame_time = step * 300000;
+         triangle_draws = back_arrow_draws = 0;
+         xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+         CHECK(triangle_draws == 2 && !back_arrow_draws,
+               "PS3 back cue uses a filled glyph with one halo and one crisp foreground");
+         CHECK(fabsf(triangle_x + 11 * triangle_scale - 290) < 0.001f
+               && fabsf(triangle_y - 6 * triangle_scale - 320) < 0.001f,
+               "triangle ink is centered on the back cue in both axes");
+         CHECK(fabsf(triangle_scale * 24 - handle.font_size * 0.65f) < 0.001f,
+               "triangle ink scales with the menu text");
+         CHECK(triangle_alpha[1] == handle.alpha
+               && fabsf(triangle_alpha[0] - handle.alpha * xmb_focus_pulse(video.frame_time)) < 0.001f,
+               "triangle glow repeats in phase with the title without fading its foreground");
+      }
+      triangle_missing = true;
+      back_arrow_draws = 0;
+      xmb_draw_settings_parent(&handle, &video, display, NULL, &matrix, false);
+      CHECK(back_arrow_draws == 13, "fonts without a triangle retain the themed back icon");
+      triangle_missing = false;
+      handle.font = handle.font_bloom = NULL;
+   }
    handle.depth = 2;
    handle.submenu_from_depth = 1;
    handle.submenu_progress = 1;
