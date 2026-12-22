@@ -56,6 +56,13 @@ int main(void)
          assert(!*name);
    }
    {
+      char component[301];
+      (*env)->SetStaticIntField(env, list, scenario, 5);
+      assert(mediacodec_inventory_select(env, "video/hevc", 0, 1920, 1080,
+                   2, component, sizeof(component)) == 1);
+      assert(strspn(component, "x") == 300 && !component[300]);
+   }
+   {
       mediacodec_encoder_request_t request;
       memset(&request, 0, sizeof(request));
       request.mime = "video/hevc";

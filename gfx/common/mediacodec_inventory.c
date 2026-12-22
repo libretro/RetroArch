@@ -182,8 +182,7 @@ static int mediacodec_inventory_select_internal(JNIEnv *env, const char *mime,
    {
       jobject info, capability;
       jstring codec_name;
-      const char *utf;
-      jsize length;
+      jsize length, offset;
       jboolean value;
       if ((*env)->PushLocalFrame(env, 8) < 0)
          goto failed;
@@ -233,32 +232,35 @@ static int mediacodec_inventory_select_internal(JNIEnv *env, const char *mime,
          goto next;
       codec_name = (jstring)(*env)->CallObjectMethod(env, info, get_name);
       MC_CHECK(codec_name);
-      length = (*env)->GetStringUTFLength(env, codec_name);
+      length = (*env)->GetStringLength(env, codec_name);
       if ((*env)->ExceptionCheck(env))
          goto failed;
       if (length <= 0 || (size_t)length >= capacity)
          goto next;
-      utf = (*env)->GetStringUTFChars(env, codec_name, NULL);
-      MC_CHECK(utf);
-      /* Codec component names are ASCII; refuse modified-UTF8/NUL tricks. */
+      /* Printable ASCII takes one UTF-16 unit per output byte. */
+      for (offset = 0; offset < length; )
       {
-         jsize n;
-         int ascii = 1;
-         for (n = 0; n < length; n++)
-            if ((unsigned char)utf[n] < 33 || (unsigned char)utf[n] > 126)
-               ascii = 0;
-         if (ascii)
+         enum { region_size = 128 };
+         jchar units[region_size];
+         jsize n, count = length - offset;
+         if (count > region_size)
+            count = region_size;
+         (*env)->GetStringRegion(env, codec_name, offset, count, units);
+         if ((*env)->ExceptionCheck(env))
+            goto failed;
+         for (n = 0; n < count; n++)
          {
-            memcpy(name, utf, (size_t)length);
-            name[length] = 0;
-            result = 1;
+            if (units[n] < 33 || units[n] > 126)
+            {
+               name[0] = 0;
+               goto next;
+            }
+            name[offset++] = (char)units[n];
          }
       }
-      (*env)->ReleaseStringUTFChars(env, codec_name, utf);
-      if ((*env)->ExceptionCheck(env))
-         goto failed;
-      if (result)
-         goto done;
+      name[length] = 0;
+      result = 1;
+      goto done;
    next:
       (*env)->PopLocalFrame(env, NULL);
       inner = 0;
